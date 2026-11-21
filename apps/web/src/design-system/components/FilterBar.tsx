@@ -8,6 +8,7 @@ export interface FilterBarSearch {
   placeholder: string;
   ariaLabel?: string;
   clearLabel?: string;
+  inputType?: "text" | "search";
 }
 
 export interface FilterBarProps {
@@ -44,7 +45,7 @@ export function FilterBar({
         <label className="bm-filter-search">
           <Search size={14} className="bm-filter-search-icon" aria-hidden="true" />
           <input
-            type="text"
+            type={search.inputType ?? "text"}
             value={search.value}
             onChange={(event) => search.onChange(event.target.value)}
             placeholder={search.placeholder}

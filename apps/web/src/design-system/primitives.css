@@ -46,16 +46,16 @@
   }
 
   /* Sizes */
-  .bm-btn[data-size="xs"] { height: 26px; padding: 0 8px; font-size: 11px; border-radius: var(--bm-radius-pill); gap: 4px; }
-  .bm-btn[data-size="sm"] { height: 30px; padding: 0 10px; font-size: 12px; border-radius: 7px; gap: 5px; }
-  .bm-btn[data-size="md"] { height: 34px; padding: 0 12px; font-size: 12.5px; border-radius: var(--bm-radius-control); gap: 6px; }
-  .bm-btn[data-size="lg"] { height: 40px; padding: 0 16px; font-size: 14px; border-radius: var(--bm-radius-card); gap: 7px; font-weight: 600; }
+  .bm-btn[data-size="xs"] { height: var(--bm-btn-h-xs, 28px); padding: 0 9px; font-size: 11.5px; border-radius: 7px; gap: 4px; }
+  .bm-btn[data-size="sm"] { height: var(--bm-btn-h-sm, 32px); padding: 0 11px; font-size: 12.5px; border-radius: var(--bm-radius-control, 8px); gap: 5px; }
+  .bm-btn[data-size="md"] { height: var(--bm-btn-h-md, 36px); padding: 0 14px; font-size: var(--bm-text-control, 13px); border-radius: var(--bm-radius-control, 8px); gap: 6px; }
+  .bm-btn[data-size="lg"] { height: var(--bm-btn-h-lg, 40px); padding: 0 18px; font-size: 14px; border-radius: var(--bm-radius-card, 10px); gap: 7px; font-weight: 600; }
 
   .bm-btn[data-icon-only="true"] { padding: 0; }
-  .bm-btn[data-icon-only="true"][data-size="xs"] { width: 26px; }
-  .bm-btn[data-icon-only="true"][data-size="sm"] { width: 30px; }
-  .bm-btn[data-icon-only="true"][data-size="md"] { width: 34px; }
-  .bm-btn[data-icon-only="true"][data-size="lg"] { width: 40px; }
+  .bm-btn[data-icon-only="true"][data-size="xs"] { width: var(--bm-btn-h-xs, 28px); }
+  .bm-btn[data-icon-only="true"][data-size="sm"] { width: var(--bm-btn-h-sm, 32px); }
+  .bm-btn[data-icon-only="true"][data-size="md"] { width: var(--bm-btn-h-md, 36px); }
+  .bm-btn[data-icon-only="true"][data-size="lg"] { width: var(--bm-btn-h-lg, 40px); }
 
   /* Variant: Primary (≤ 1 per viewport) */
   .bm-btn[data-variant="primary"] {
@@ -1350,18 +1350,18 @@
   }
   .bm-page-header-title {
     margin: 0;
-    font-family: var(--font-serif);
-    font-size: 24px;
-    font-weight: 600;
-    line-height: 1.22;
-    letter-spacing: -0.025em;
+    font-family: var(--bm-font-ui, var(--font-sans));
+    font-size: var(--bm-text-page, 20px);
+    font-weight: 650;
+    line-height: var(--bm-leading-tight, 1.3);
+    letter-spacing: -0.02em;
     color: var(--ui-text);
   }
   .bm-page-header[data-compact="true"] .bm-page-header-title {
-    font-family: var(--font-sans);
-    font-size: 14px;
-    font-weight: 600;
-    letter-spacing: -0.01em;
+    font-family: var(--bm-font-ui, var(--font-sans));
+    font-size: 15px;
+    font-weight: 620;
+    letter-spacing: -0.015em;
   }
   .bm-page-header-meta {
     display: inline-flex;
@@ -1372,9 +1372,9 @@
   }
   .bm-page-header-desc {
     margin: 2px 0 0;
-    max-width: 620px;
-    font-size: 12.5px;
-    line-height: 1.55;
+    max-width: 680px;
+    font-size: var(--bm-text-caption, 12px);
+    line-height: 1.5;
     color: var(--ui-text-secondary);
   }
   .bm-page-header[data-compact="true"] .bm-page-header-desc {
@@ -1521,22 +1521,22 @@
   }
   .bm-empty-title {
     margin: 0;
-    font-family: var(--font-serif);
-    font-size: 18px;
-    font-weight: 600;
-    line-height: 1.3;
+    font-family: var(--bm-font-ui, var(--font-sans));
+    font-size: 16px;
+    font-weight: 620;
+    line-height: 1.35;
     letter-spacing: -0.015em;
     color: var(--ui-text);
   }
   .bm-empty-state[data-compact="true"] .bm-empty-title {
-    font-family: var(--font-sans);
-    font-size: 13.5px;
+    font-family: var(--bm-font-ui, var(--font-sans));
+    font-size: 14px;
   }
   .bm-empty-desc {
     margin: 0;
-    max-width: 440px;
-    font-size: 12.5px;
-    line-height: 1.65;
+    max-width: 480px;
+    font-size: var(--bm-text-caption, 12px);
+    line-height: 1.6;
     color: var(--ui-text-secondary);
   }
   .bm-empty-state[data-compact="true"] .bm-empty-desc {
@@ -1549,6 +1549,275 @@
     align-items: center;
     gap: 8px;
     margin-top: 6px;
+  }
+
+  /* ── 12. Global Cross-Workspace Normalization (Typography · Buttons · Inputs · Spacing) ──
+     Screen-only; strictly excludes .a4-sheet, .resume-document, and .template-mini paper. */
+  html[data-theme] .resource-workspace {
+    padding: var(--bm-space-page-top, 16px) var(--bm-space-page-x, 24px) var(--bm-space-page-bottom, 48px);
+    background: var(--ui-canvas);
+    color: var(--ui-text);
+  }
+  html[data-theme] .resource-workspace .resource-tabs {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 2px;
+    margin: 0;
+    padding: 3px;
+    border-radius: 9px;
+    background: var(--ui-surface-soft);
+    border: 1px solid var(--ui-border);
+  }
+  html[data-theme] .resource-workspace .resource-tabs button {
+    height: 28px;
+    min-height: 28px;
+    padding: 0 11px;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--ui-text-secondary);
+    font-size: 12px;
+    font-weight: 520;
+    transition: background-color var(--bm-dur-hover) var(--bm-ease-out), color var(--bm-dur-hover) var(--bm-ease-out);
+  }
+  html[data-theme] .resource-workspace .resource-tabs button:hover:not([aria-pressed="true"]) {
+    color: var(--ui-text);
+  }
+  html[data-theme] .resource-workspace .resource-tabs button[aria-pressed="true"] {
+    background: var(--ui-surface);
+    border-color: color-mix(in srgb, var(--ui-border) 80%, transparent);
+    color: var(--ui-accent);
+    font-weight: 600;
+    box-shadow: var(--bm-shadow-segmented);
+  }
+  html[data-theme] .resource-workspace .resource-grid {
+    gap: var(--bm-space-section, 16px);
+  }
+  html[data-theme] .resource-workspace .resource-card {
+    padding: var(--bm-space-card, 18px 20px);
+    border-radius: var(--bm-radius-panel, 14px);
+    box-shadow: var(--bm-shadow-card);
+  }
+  html[data-theme] .resource-workspace .resource-card > span {
+    font-size: var(--bm-text-micro, 11px);
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    color: var(--ui-accent);
+  }
+  html[data-theme] .resource-workspace .resource-card h2 {
+    margin: 6px 0 8px;
+    font-size: var(--bm-text-section, 15px);
+    font-weight: 620;
+    line-height: 1.35;
+    color: var(--ui-text);
+  }
+  html[data-theme] .resource-workspace .resource-card p {
+    font-size: var(--bm-text-body, 13.5px);
+    line-height: var(--bm-leading-body, 1.55);
+    color: var(--ui-text-secondary);
+  }
+  html[data-theme] .resource-workspace .resource-card details {
+    margin: 10px 0 12px;
+    font-size: var(--bm-text-caption, 12px);
+    color: var(--ui-text-muted);
+  }
+  html[data-theme] .resource-workspace .resource-card details summary {
+    cursor: pointer;
+    font-weight: 520;
+    color: var(--ui-text-secondary);
+  }
+  html[data-theme] .resource-workspace .resource-card a {
+    font-size: var(--bm-text-caption, 12px);
+    font-weight: 560;
+    color: var(--ui-accent);
+  }
+
+  /* Unified System Settings typography & spacing */
+  html[data-theme] .os-settings-content {
+    padding: 20px var(--bm-space-page-x, 24px) var(--bm-space-page-bottom, 48px);
+  }
+  html[data-theme] .os-settings-content h1 {
+    font-family: var(--bm-font-ui, var(--font-sans));
+    font-size: var(--bm-text-page, 20px);
+    font-weight: 650;
+    letter-spacing: -0.02em;
+    line-height: var(--bm-leading-tight, 1.3);
+  }
+  html[data-theme] .os-settings-content h2 {
+    font-size: var(--bm-text-caption, 12px);
+    font-weight: 600;
+    color: var(--ui-text-secondary);
+    letter-spacing: 0.01em;
+  }
+  html[data-theme] .os-settings-card {
+    border-radius: var(--bm-radius-panel, 14px);
+    box-shadow: var(--bm-shadow-card);
+  }
+
+  /* Unified Legacy Primary CTAs -> Calm Craft Primary Spec */
+  html[data-theme] :is(
+    .studio-button.primary,
+    .career-coach .coach-primary,
+    .career-studio .cs-primary,
+    .training-kit .training-primary,
+    .advisor-card .advisor-primary,
+    .network-button.is-primary,
+    .confirmation-actions .confirm
+  ) {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-height: var(--bm-btn-h-md, 36px);
+    padding: 0 14px;
+    border: 0;
+    border-radius: var(--bm-radius-control, 8px);
+    font-family: var(--bm-font-ui, var(--font-sans));
+    font-size: var(--bm-text-control, 13px);
+    font-weight: 560;
+    line-height: 1;
+    color: var(--ui-on-action);
+    background: linear-gradient(180deg, color-mix(in srgb, var(--ui-action) 90%, #ffffff) 0%, var(--ui-action) 100%);
+    box-shadow: var(--bm-highlight-primary), var(--bm-shadow-primary);
+    transition:
+      background-color var(--bm-dur-hover) var(--bm-ease-out),
+      box-shadow var(--bm-dur-hover) var(--bm-ease-out),
+      transform var(--bm-dur-press) ease-out,
+      opacity var(--bm-dur-hover) var(--bm-ease-out);
+  }
+  html[data-theme] :is(
+    .studio-button.primary,
+    .career-coach .coach-primary,
+    .career-studio .cs-primary,
+    .training-kit .training-primary,
+    .advisor-card .advisor-primary,
+    .network-button.is-primary,
+    .confirmation-actions .confirm
+  ):hover:not(:disabled) {
+    background: linear-gradient(180deg, color-mix(in srgb, var(--ui-action-hover) 92%, #ffffff) 0%, var(--ui-action-hover) 100%);
+    box-shadow: var(--bm-highlight-primary), var(--bm-shadow-primary-hover);
+  }
+  html[data-theme] :is(
+    .studio-button.primary,
+    .career-coach .coach-primary,
+    .career-studio .cs-primary,
+    .training-kit .training-primary,
+    .advisor-card .advisor-primary,
+    .network-button.is-primary,
+    .confirmation-actions .confirm
+  ):active:not(:disabled) {
+    transform: scale(0.975);
+  }
+
+  /* Unified Legacy Secondary Buttons -> Calm Craft Secondary Spec */
+  html[data-theme] :is(
+    .studio-button:not(.primary):not(.subtle):not(.icon-button),
+    .career-coach .coach-header-actions button,
+    .career-studio .cs-setup button:not(.cs-primary),
+    .training-kit button:not(.training-primary),
+    .agent-base-controls > button,
+    .workspace-notice button
+  ) {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-height: var(--bm-btn-h-sm, 32px);
+    padding: 0 12px;
+    border: 1px solid var(--ui-border);
+    border-radius: var(--bm-radius-control, 8px);
+    background: var(--ui-surface);
+    color: var(--ui-text);
+    font-family: var(--bm-font-ui, var(--font-sans));
+    font-size: 12.5px;
+    font-weight: 520;
+    line-height: 1;
+    box-shadow: var(--bm-highlight-top), 0 1px 2px rgba(15, 23, 42, 0.04);
+    transition:
+      background-color var(--bm-dur-hover) var(--bm-ease-out),
+      border-color var(--bm-dur-hover) var(--bm-ease-out),
+      color var(--bm-dur-hover) var(--bm-ease-out),
+      transform var(--bm-dur-press) ease-out;
+  }
+  html[data-theme] :is(
+    .studio-button:not(.primary):not(.subtle):not(.icon-button),
+    .career-coach .coach-header-actions button,
+    .career-studio .cs-setup button:not(.cs-primary),
+    .training-kit button:not(.training-primary),
+    .agent-base-controls > button,
+    .workspace-notice button
+  ):hover:not(:disabled) {
+    background: var(--ui-surface-raised);
+    border-color: var(--ui-border-strong);
+  }
+  html[data-theme] :is(
+    .studio-button:not(.primary):not(.subtle):not(.icon-button),
+    .career-coach .coach-header-actions button,
+    .career-studio .cs-setup button:not(.cs-primary),
+    .training-kit button:not(.training-primary),
+    .agent-base-controls > button,
+    .workspace-notice button
+  ):active:not(:disabled) {
+    transform: scale(0.975);
+  }
+
+  /* Unified Card Radii & Elevation Across All Workspaces */
+  html[data-theme] :is(
+    .career-coach .coach-compose,
+    .career-coach .coach-result,
+    .career-coach .coach-setup,
+    .career-coach .coach-agent-bar,
+    .career-studio .cs-step-card,
+    .advisor-handoff-panel .advisor-card,
+    .training-kit,
+    .opportunity-workspace .opportunity-stats > div
+  ) {
+    border-radius: var(--bm-radius-panel, 14px);
+    box-shadow: var(--bm-shadow-card);
+  }
+
+  /* Unified Form Inputs & Textareas (excluding resume paper & inline borderless search bars) */
+  html[data-theme] :is(
+    .career-coach,
+    .career-studio,
+    .advisor-handoff-panel,
+    .training-kit,
+    .learning-workspace,
+    .opportunity-form,
+    .opportunity-followup
+  ) :is(input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="file"]), textarea, select) {
+    border-radius: var(--bm-radius-control, 8px);
+    border: 1px solid var(--ui-border);
+    background-color: var(--ui-input);
+    color: var(--ui-text);
+    font-family: var(--bm-font-ui, var(--font-sans));
+    font-size: var(--bm-text-body, 13.5px);
+    transition: border-color var(--bm-dur-hover) var(--bm-ease-out), box-shadow var(--bm-dur-hover) var(--bm-ease-out);
+  }
+  html[data-theme] :is(
+    .career-coach,
+    .career-studio,
+    .advisor-handoff-panel,
+    .training-kit,
+    .learning-workspace,
+    .opportunity-form,
+    .opportunity-followup
+  ) :is(input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="file"]), select) {
+    min-height: var(--bm-btn-h-md, 36px);
+  }
+  html[data-theme] :is(
+    .career-coach,
+    .career-studio,
+    .advisor-handoff-panel,
+    .training-kit,
+    .learning-workspace,
+    .opportunity-form,
+    .opportunity-followup
+  ) :is(input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="file"]), textarea, select):focus {
+    outline: none;
+    border-color: var(--ui-focus);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--ui-focus) 14%, transparent);
   }
 
   /* Calm floating Agent launcher */

@@ -1,6 +1,7 @@
 import { useUiPreferences } from "../lib/ui-preferences";
 import { useState } from "react";
 import { ArrowUpRight, BookOpen } from "lucide-react";
+import { FilterBar, PageHeader, StatusPill } from "../design-system";
 import "./opportunities.css";
 
 
@@ -31,10 +32,31 @@ export function ResourceLibrary() {
   const filtered = RESOURCES.filter(resource => (category === "all" || resource.category === category) &&
     `${resource.name} ${resource.description} ${resource.context} ${CATEGORIES[resource.category]}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
   return <section className="resource-workspace" aria-label={t("求职资料库", "Career resource library")}>
-    <div className="opportunity-heading"><div><h1>{t("求职资料库", "Career resource library")}</h1><p>{t("常用招聘平台、技术社区与求职工具导航。", "Direct links to job platforms, engineering communities, and career tools.")}</p></div><BookOpen size={25} /></div>
-    <label className="workspace-search">{t("搜索名称或用途", "Search name or purpose")}<input type="search" value={query} onChange={event => setQuery(event.target.value)} placeholder={t("例如：面试、Python、模板", "For example: interview, Python, templates")} /></label>
-    <div className="resource-tabs" aria-label={t("资料分类", "Resource categories")}>{Object.entries(CATEGORIES).map(([key, label]) => <button key={key} aria-pressed={category === key} onClick={() => setCategory(key as keyof typeof CATEGORIES)}>{label}</button>)}</div>
-    <p role="status">{t(`找到 ${filtered.length} 条资料`, `${filtered.length} resources found`)}</p>
+    <PageHeader
+      icon={<BookOpen size={17} />}
+      title={t("求职资料库", "Career resource library")}
+      meta={<StatusPill tone="neutral">{t(`共 ${filtered.length} 条`, `${filtered.length} items`)}</StatusPill>}
+      description={t("常用招聘平台、技术社区与求职工具导航。", "Direct links to job platforms, engineering communities, and career tools.")}
+    />
+    <FilterBar
+      ariaLabel={t("搜索与筛选资料库", "Search and filter resources")}
+      search={{
+        value: query,
+        onChange: setQuery,
+        inputType: "search",
+        placeholder: t("搜索名称或用途，例如：面试、Python、模板…", "Search name or purpose, e.g. interview, Python, templates…"),
+        ariaLabel: t("搜索名称或用途", "Search name or purpose"),
+        clearLabel: t("清除搜索", "Clear search"),
+      }}
+      controls={
+        <div className="resource-tabs" aria-label={t("资料分类", "Resource categories")}>
+          {Object.entries(CATEGORIES).map(([key, label]) => (
+            <button key={key} type="button" aria-pressed={category === key} onClick={() => setCategory(key as keyof typeof CATEGORIES)}>{label}</button>
+          ))}
+        </div>
+      }
+      meta={<span role="status">{t(`找到 ${filtered.length} 条资料`, `${filtered.length} resources found`)}</span>}
+    />
     <div className="resource-grid">{filtered.map(resource => <article className="resource-card" key={resource.url}>
       <span>{CATEGORIES[resource.category]}</span><h2>{resource.name}</h2><p>{resource.description}</p>
       {resource.url.includes("Hopetree") ? <p className="workspace-notice">{resource.context}</p> : <details><summary>{t("适用说明", "Usage notes")}</summary><p>{resource.context}</p></details>}
