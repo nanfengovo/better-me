@@ -11,8 +11,10 @@
 .workspace-notice button:focus-visible,.workspace-reading button:focus-visible,.workspace-search input:focus-visible { outline:2px solid var(--ui-focus); outline-offset:3px; }
 .workspace-help { font-size:var(--workspace-caption-size,12px); line-height:1.5; color:var(--ui-text-secondary); }
 .workspace-search { display:flex; flex-direction:column; gap:8px; font-size:var(--workspace-body-size,14px); }
-.resume-import-dialog { margin:auto; padding:0; border:0; border-radius:16px; width:min(896px,calc(100vw - 32px)); max-width:100%; background:var(--ui-surface); color:var(--ui-text); }
-.resume-import-dialog::backdrop { background:color-mix(in srgb,var(--ui-text) 45%,transparent); backdrop-filter:blur(3px); }
+.resume-import-dialog { margin:auto; padding:0; border:0; border-radius:16px; width:min(920px,calc(100vw - 32px)); max-width:100%; background:transparent; color:var(--ui-text); overflow:visible; outline:none; }
+.resume-import-dialog[data-compact="true"] { width:min(640px,calc(100vw - 32px)); }
+.resume-import-dialog:focus { outline:none; }
+.resume-import-dialog::backdrop { background:color-mix(in srgb,var(--ui-text) 42%,transparent); backdrop-filter:blur(4px); -webkit-backdrop-filter:blur(4px); }
 .design-advanced>summary { cursor:pointer; min-height:44px; }
 .workspace-metric-details { border:1px solid var(--ui-warning-border); border-radius:8px; padding:12px; background:var(--ui-warning-soft); color:var(--ui-text); font-size:var(--workspace-body-size,14px); }
 .workspace-metric-details>summary { cursor:pointer; min-height:44px; line-height:1.5; }

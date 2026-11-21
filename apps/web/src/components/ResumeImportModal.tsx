@@ -379,20 +379,20 @@ export function ResumeImportModal({
   const canUseAi = llmConfig.provider !== "gemini" || Boolean(llmConfig.apiKey.trim());
 
   return (
-    <dialog ref={dialogRef} tabIndex={-1} onKeyDown={trapDialogTab} aria-labelledby="resume-import-title" onCancel={event => { event.preventDefault(); if (!isImporting) onClose(); }} className="resume-import-dialog">
-      <div className={`flex w-full flex-col rounded-2xl bg-[var(--ui-surface)] shadow-2xl border border-[var(--ui-border)] overflow-hidden ${extracted ? "h-[90vh] max-h-[820px] max-w-4xl" : "max-h-[86vh] max-w-2xl"}`}>
+    <dialog ref={dialogRef} tabIndex={-1} data-compact={!extracted ? "true" : undefined} onKeyDown={trapDialogTab} aria-labelledby="resume-import-title" onCancel={event => { event.preventDefault(); if (!isImporting) onClose(); }} className="resume-import-dialog">
+      <div className={`flex w-full flex-col rounded-2xl bg-[var(--ui-surface)] shadow-2xl border border-[var(--ui-border)] overflow-hidden ${extracted ? "h-[90vh] max-h-[820px]" : "max-h-[86vh]"}`}>
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-[var(--ui-border)] px-6 py-4 bg-[var(--ui-surface-raised)]">
-          <div className="flex items-center gap-3">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[var(--ui-action)] text-[var(--ui-on-action)] shadow-xs">
-              <UploadCloud className="h-5 w-5" />
+        <div className="flex items-center justify-between border-b border-[var(--ui-border)] px-5 py-3.5 bg-[var(--ui-surface-raised)]">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--ui-accent-soft)] text-[var(--ui-accent)] border border-[var(--ui-border)]">
+              <UploadCloud className="h-4.5 w-4.5" />
             </div>
-            <div>
-              <h2 id="resume-import-title" className="text-base font-bold text-[var(--ui-text)]">
+            <div className="min-w-0">
+              <h2 id="resume-import-title" className="text-[15px] font-semibold text-[var(--ui-text)] leading-snug">
                 {t("导入简历与自动结构化", "Import and structure a resume")}
               </h2>
-              <p className="text-xs text-[var(--ui-text-muted)]">
-                {t("支持 PDF、Word、图片、HTML、MD、TXT · 结构化内容导入，原版式需另保留", "PDF, Word, images, HTML, MD and TXT · Imports structured content; keep the original file for its layout")}
+              <p className="text-xs text-[var(--ui-text-muted)] mt-0.5 truncate">
+                {t("支持 PDF、Word、图片、HTML、MD、TXT · 结构化导入，原版式需另保留", "PDF, Word, images, HTML, MD & TXT · Structured import; keep original for layout")}
               </p>
             </div>
           </div>
@@ -401,27 +401,28 @@ export function ResumeImportModal({
             disabled={isImporting}
             aria-label={t("关闭导入窗口", "Close import dialog")}
             onClick={onClose}
-            className="rounded-lg p-1.5 text-[var(--ui-text-muted)] hover:bg-[var(--ui-hover)] hover:text-[var(--ui-text)] transition"
+            className="rounded-lg p-1.5 text-[var(--ui-text-muted)] hover:bg-[var(--ui-hover)] hover:text-[var(--ui-text)] transition shrink-0"
           >
-            <X className="h-5 w-5" />
+            <X className="h-4.5 w-4.5" />
           </button>
         </div>
 
         {(isParsing || isExtracting) && <div className="workspace-notice" role="status"><button type="button" onClick={cancelPendingParse}>{t("停止等待，保留已读取内容", "Stop waiting; keep extracted content")}</button></div>}
         {/* Content Body */}
-        <div className="flex-1 overflow-y-auto p-6 space-y-5">
+        <div className="flex-1 overflow-y-auto p-5 space-y-4">
           {/* Step 1: Upload Dropzone if no file selected yet */}
           {!extracted && (
-            <div className="space-y-4">
+            <div className="space-y-3.5">
               <div
                 onDragEnter={handleDrag}
                 onDragLeave={handleDrag}
                 onDragOver={handleDrag}
                 onDrop={handleDrop}
-                className={`relative flex flex-col items-center justify-center rounded-2xl border-2 border-dashed p-9 text-center transition cursor-pointer ${
+                onClick={() => { if (!isExtracting) fileInputRef.current?.click(); }}
+                className={`relative flex flex-col items-center justify-center rounded-xl border-[1.5px] border-dashed px-6 py-8 text-center transition cursor-pointer ${
                   dragActive
                     ? "border-[var(--ui-accent)] bg-[var(--ui-accent-soft)]"
-                    : "border-[var(--ui-border-strong)] bg-[var(--ui-surface-raised)] hover:border-[var(--ui-accent)]"
+                    : "border-[var(--ui-border-strong)] bg-[var(--ui-surface-raised)] hover:border-[var(--ui-accent)] hover:bg-[color-mix(in_srgb,var(--ui-accent-soft)_38%,var(--ui-surface-raised))]"
                 }`}
               >
                 <input
@@ -432,31 +433,38 @@ export function ResumeImportModal({
                   className="hidden"
                 />
 
-                <div className="flex h-13 w-13 items-center justify-center rounded-2xl bg-[var(--ui-accent-soft)] text-[var(--ui-accent)] mb-3.5 border border-[var(--ui-border)]">
-                  <UploadCloud className="h-6 w-6" />
+                <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[var(--ui-surface)] text-[var(--ui-accent)] mb-3.5 border border-[var(--ui-border)] shadow-2xs">
+                  <UploadCloud className="h-5 w-5" />
                 </div>
-                <button type="button" className="studio-button primary" disabled={isExtracting} onClick={() => fileInputRef.current?.click()}>
-                  {t("选择简历文件（也可拖放）", "Choose a resume file (or drop it here)")}
+                <button
+                  type="button"
+                  className="studio-button primary"
+                  disabled={isExtracting}
+                  onClick={(event) => { event.stopPropagation(); fileInputRef.current?.click(); }}
+                >
+                  {t("选择简历文件（也可拖放至此）", "Choose a resume file (or drop here)")}
                 </button>
                 <p className="text-xs text-[var(--ui-text-secondary)] max-w-md mt-3 mb-4 leading-relaxed">
-                  {t("提取文本后可选择离线规则或 AI 解析，核对后保存为结构化事实库（FactBase）。", "Extract text, choose offline or AI parsing, then review it before saving to your structured fact base.")}
+                  {t("提取文本后可选择离线规则或 AI 解析，核对后保存为结构化事实库（FactBase）。", "Extract text, choose offline or AI parsing, then review before saving to your FactBase.")}
                 </p>
 
-                {/* Badges */}
-                <div className="flex flex-wrap justify-center gap-1.5 text-[11px] font-medium text-[var(--ui-text-secondary)]">
-                  <span className="rounded-md bg-[var(--ui-surface)] border border-[var(--ui-border)] px-2.5 py-1">
+                {/* Supported Formats */}
+                <div className="flex flex-wrap justify-center gap-1.5 text-[11px] font-medium text-[var(--ui-text-muted)]">
+                  <span className="rounded-md bg-[var(--ui-surface)] border border-[var(--ui-border)] px-2 py-0.5">
                     {t("PDF (文字/扫描)", "PDF (text/scanned)")}
                   </span>
-                  <span className="rounded-md bg-[var(--ui-surface)] border border-[var(--ui-border)] px-2.5 py-1">
+                  <span className="rounded-md bg-[var(--ui-surface)] border border-[var(--ui-border)] px-2 py-0.5">
                     Word (DOCX / DOC)
                   </span>
-                  <span className="rounded-md bg-[var(--ui-surface)] border border-[var(--ui-border)] px-2.5 py-1">
-                    HTML / Markdown / TXT
+                  <span className="rounded-md bg-[var(--ui-surface)] border border-[var(--ui-border)] px-2 py-0.5">
+                    HTML / MD / TXT
                   </span>
-                  <span className="rounded-md bg-[var(--ui-surface)] border border-[var(--ui-border)] px-2.5 py-1">
-                    {t("JSON 备份 / JSON Resume", "JSON Backup / JSON Resume")}
+                  <span className="rounded-md bg-[var(--ui-surface)] border border-[var(--ui-border)] px-2 py-0.5">
+                    JSON Resume
                   </span>
-                  <span className="rounded-md bg-[var(--ui-surface)] border border-[var(--ui-border)] px-2.5 py-1">{t("图片 JPG / PNG / WebP", "Images JPG / PNG / WebP")}</span>
+                  <span className="rounded-md bg-[var(--ui-surface)] border border-[var(--ui-border)] px-2 py-0.5">
+                    {t("图片 JPG / PNG / WebP", "JPG / PNG / WebP")}
+                  </span>
                 </div>
               </div>
 
@@ -937,14 +945,14 @@ export function ResumeImportModal({
         </div>
 
         {/* Footer */}
-        <div className="border-t border-slate-200 bg-slate-50 px-6 py-3 flex items-center justify-between text-xs text-slate-500">
-          <span>{t("本地保存 · 离线规则不联网 · AI 解析将文本或页面图片直发所选模型服务商", "Saved locally · Offline rules use no network · AI sends text or page images directly to your selected provider")}</span>
+        <div className="border-t border-[var(--ui-border)] bg-[var(--ui-surface-raised)] px-5 py-3 flex items-center justify-between gap-4 text-[12px] text-[var(--ui-text-muted)]">
+          <span className="leading-snug">{t("本地保存 · 离线规则不联网 · AI 解析将文本或页面图片直发所选模型服务商", "Saved locally · Offline rules use no network · AI sends text or page images directly to your selected provider")}</span>
           <button
             type="button"
             disabled={isImporting}
             aria-label={t("关闭导入窗口", "Close import dialog")}
             onClick={onClose}
-            className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-medium text-slate-700 hover:bg-slate-100 transition"
+            className="shrink-0 rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)] px-3.5 py-1.5 text-[12px] font-medium text-[var(--ui-text-secondary)] hover:bg-[var(--ui-hover)] hover:text-[var(--ui-text)] transition cursor-pointer"
           >
             {t("取消", "Cancel")}
           </button>
