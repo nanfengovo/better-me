@@ -3,7 +3,7 @@
   flex-wrap: wrap;
   gap: 2px;
   padding: 3px;
-  margin: 16px auto 0;
+  margin: 0;
   border-radius: 10px;
   background: var(--ui-surface-soft, rgba(15, 23, 42, 0.04));
   border: 1px solid var(--ui-border, #dfe5d7);
@@ -12,9 +12,9 @@
 .growth-workspace {
   min-width: 0;
   width: 100%;
-  max-width: 1180px;
-  margin: 0 auto;
-  padding: 0 24px 28px;
+  max-width: none;
+  margin: 0;
+  padding: var(--agent-padding-top, 16px) var(--agent-gutter-x, 24px) var(--agent-padding-bottom, 48px);
   box-sizing: border-box;
   color: var(--ui-text, #293d31);
 }
@@ -48,7 +48,7 @@
   box-sizing: border-box;
   max-width: none;
   margin: 0;
-  padding: 16px 0 8px;
+  padding: 16px 0 0;
   display: grid;
   gap: 16px;
   min-width: 0;

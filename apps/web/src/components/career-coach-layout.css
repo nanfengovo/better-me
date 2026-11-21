@@ -1,13 +1,14 @@
 .career-coach {
   container: coach-workspace / inline-size;
   font-size: 14px;
-  scrollbar-gutter: stable;
   scroll-padding-top: 16px;
 }
 .career-coach .coach-top-bar {
-  max-width: 1180px;
-  margin: 0 auto;
-  padding: 16px 24px 10px;
+  width: 100%;
+  max-width: none;
+  margin: 0;
+  padding: var(--agent-padding-top, 16px) var(--agent-gutter-x, 24px) 12px;
+  box-sizing: border-box;
 }
 .career-coach .coach-header {
   max-width: none; margin: 0; padding: 0; gap: 14px;
@@ -56,14 +57,17 @@
   color: var(--coach-accent); box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
 }
 .career-coach .coach-recovery-alert {
-  max-width: 1180px;
-  margin: 0 auto 8px;
-  padding: 0 24px;
+  width: 100%;
+  max-width: none;
+  margin: 0 0 8px;
+  padding: 0 var(--agent-gutter-x, 24px);
+  box-sizing: border-box;
 }
 .career-coach .coach-layout {
   display: flex; flex-direction: column;
-  max-width: 1180px; margin: 0 auto;
-  padding: 6px 24px 28px; gap: 16px;
+  width: 100%; max-width: none; margin: 0;
+  padding: 4px var(--agent-gutter-x, 24px) var(--agent-padding-bottom, 48px); gap: 18px;
+  box-sizing: border-box;
 }
 .career-coach .coach-rail {
   display: flex;
@@ -151,9 +155,9 @@
 @container coach-workspace (min-width: 880px) {
   .career-coach .coach-layout {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 308px;
+    grid-template-columns: minmax(0, 1fr) clamp(310px, 27%, 380px);
     align-items: start;
-    gap: 18px;
+    gap: 20px;
   }
   .career-coach .coach-main { order: 1; }
   .career-coach .coach-rail { order: 2; position: sticky; top: 12px; }

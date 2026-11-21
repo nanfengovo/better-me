@@ -12,7 +12,7 @@
 .career-studio .cs-proposal del{color:var(--ui-danger,#e5afa4)}
 .career-studio .cs-proposal ins{color:var(--ui-accent,#add2c1)}
 @media(max-width:720px){.cs-header{align-items:flex-start;flex-direction:column;gap:12px}.cs-boundary{font-size:10px}.cs-tabs button{flex:1 1 125px}.cs-snapshot-bar{align-items:flex-start;flex-direction:column}.cs-report{padding:13px}.cs-content{padding:18px 0}.career-studio fieldset{padding:12px}.cs-header p{font-size:var(--workspace-body-size)}.career-studio th,.career-studio td{padding:7px}.cs-app-switch{padding:7px 10px}}
-.career-studio{max-width:1180px;padding:18px 24px 32px;font-size:var(--workspace-body-size,14px);line-height:var(--workspace-line-height,1.5)}
+.career-studio{width:100%;max-width:none;margin:0;padding:var(--agent-padding-top,16px) var(--agent-gutter-x,24px) var(--agent-padding-bottom,48px);box-sizing:border-box;font-size:var(--workspace-body-size,14px);line-height:var(--workspace-line-height,1.5)}
 .cs-header{padding-bottom:14px;align-items:center}
 .cs-header h1{margin:0 0 3px;font-size:20px;line-height:1.3;font-weight:650}
 .cs-header p{margin:0;font-size:12.5px}
