@@ -48,6 +48,8 @@ export function DynamicIsland() {
   const totalTokens = status.totals.input + status.totals.output;
   const inputShare = totalTokens > 0 ? Math.round((status.totals.input / totalTokens) * 100) : 0;
   const usageAvailable = Boolean(status.usage);
+  const hasReportedTokens = Boolean(status.usage && (!status.usage.models.length || status.usage.models.some(model => model.metered)));
+  const tokenSummary = hasReportedTokens ? formatTokens(totalTokens) : "—";
   const usageMessages: Record<string, [string, string]> = {
     loading: ["正在读取用量…", "Loading usage…"], unauthorized: ["登录已失效，请重新登录", "Session expired. Sign in again."],
     unavailable: ["服务不可达，用量未知", "Service unavailable; usage unknown"], error: ["读取失败，请重试（不是零用量）", "Failed to load. Retry; this is not zero usage."],
@@ -131,8 +133,8 @@ export function DynamicIsland() {
         aria-expanded={open}
         aria-controls={panelId}
         aria-label={t(
-          `系统状态：${summaryText}，今日 ${usageAvailable ? formatTokens(totalTokens) : "—"} tokens`,
-          `System status: ${summaryText}, ${usageAvailable ? formatTokens(totalTokens) : "—"} tokens today`,
+          `系统状态：${summaryText}，今日 ${tokenSummary} tokens`,
+          `System status: ${summaryText}, ${tokenSummary} tokens today`,
         )}
         onClick={() => { clearTimeout(closeTimer.current); setOpen(true); }}
       >
@@ -143,12 +145,13 @@ export function DynamicIsland() {
           <>
             <span className="os-island-text">{active.label}</span>
             <span className="os-island-wave" aria-hidden="true"><i /><i /><i /><i /></span>
+            <span className="os-island-chip">{tokenSummary}<small>tok</small></span>
           </>
         ) : (
           <>
             <span className="os-island-text">{open && active ? `${t("运行中", "Running")} · ${active.label}` : summaryText}</span>
             <span className="os-island-trailing">
-              <span className="os-island-chip">{usageAvailable ? formatTokens(totalTokens) : "—"}<small>tok</small></span>
+              <span className="os-island-chip">{tokenSummary}<small>tok</small></span>
               <ChevronDown size={12} className="os-island-chevron" aria-hidden="true" />
             </span>
           </>
@@ -163,14 +166,18 @@ export function DynamicIsland() {
               <span>{status.issues.length ? t(`${status.issues.length} 项需关注`, `${status.issues.length} warning`) : status.overall === "ok" ? t("链路就绪", "Ready") : t("部分状态未知", "Some status unknown")}</span>
             </header>
             <ul className="os-island-surface os-island-list">
-              {serviceRows.length ? serviceRows.map(item => (
-                <li key={item.id} className="os-island-row">
-                  <Dot health={item.health} />
-                  <span className="os-island-name">{statusLabel(item, t)}</span>
-                  {item.meta && <span className="os-island-sub">{t(item.meta, item.meta === "自动" ? "Auto" : item.meta.replace(" 次", " calls"))}</span>}
-                  <span className="os-island-badge" data-health={item.health}>{statusBadge(item, t)}</span>
-                </li>
-              )) : (
+              {serviceRows.length ? serviceRows.map(item => {
+                const label = statusLabel(item, t);
+                const metaText = item.meta ? t(item.meta, item.meta === "自动" ? "Auto" : item.meta.replace(" 次", " calls")) : null;
+                return (
+                  <li key={item.id} className="os-island-row">
+                    <Dot health={item.health} />
+                    <span className="os-island-name" title={label}>{label}</span>
+                    {metaText && <span className="os-island-sub" title={metaText}>{metaText}</span>}
+                    <span className="os-island-badge" data-health={item.health}>{statusBadge(item, t)}</span>
+                  </li>
+                );
+              }) : (
                 <li className="os-island-row">
                   <Dot health="unknown" />
                   <span className="os-island-name">{t("正在读取服务状态", "Checking services")}</span>
@@ -185,17 +192,15 @@ export function DynamicIsland() {
               <span>{sinceTime ? t(`${sinceTime} 起`, `Since ${sinceTime}`) : `${status.totals.calls} ${t("次调用", "calls")}`}</span>
             </header>
             <div className="os-island-surface os-island-usage-card">
-              {status.usage?.receivedAt && <p className="os-island-empty">{t("最近读取：", "Last read: ")}{new Date(status.usage.receivedAt).toLocaleTimeString(locale === "zh" ? "zh-CN" : "en-US")}</p>}
-              {usageMessage && <p role="status">{t(...usageMessage)} <button type="button" disabled={status.refreshing} onClick={() => void status.retry()}>{t("重试", "Retry")}</button></p>}
-              <p className="os-island-empty">{t("仅包含服务已上报的 token，未计量调用不包含在总数中；重启服务后重新计量。", "Only reported tokens are included; unmetered calls are excluded. Counters restart with the service.")}</p>
+              {usageMessage && <p className="os-island-usage-alert" role="status">{t(...usageMessage)} <button type="button" disabled={status.refreshing} onClick={() => void status.retry()}>{t("重试", "Retry")}</button></p>}
               <div className="os-island-meter-summary">
                 <div className="os-island-meter-total">
-                  <strong>{usageAvailable ? formatTokens(totalTokens) : "—"}</strong>
+                  <strong>{tokenSummary}</strong>
                   <span>tokens</span>
                 </div>
                 <div className="os-island-meter-legend" hidden={!usageAvailable}>
-                  <span data-tone="in"><i />{t("输入", "In")} {formatTokens(status.totals.input)}</span>
-                  <span data-tone="out"><i />{t("输出", "Out")} {formatTokens(status.totals.output)}</span>
+                  <span data-tone="in"><i />{t("输入", "In")} {hasReportedTokens ? formatTokens(status.totals.input) : "—"}</span>
+                  <span data-tone="out"><i />{t("输出", "Out")} {hasReportedTokens ? formatTokens(status.totals.output) : "—"}</span>
                   <span>{status.totals.calls} {t("次", "calls")}</span>
                 </div>
               </div>
@@ -247,6 +252,10 @@ export function DynamicIsland() {
                   {status.usage ? t("今日暂无模型调用记录", "No model calls recorded today") : t("尚无可显示的用量数据", "No usage data available")}
                 </p>
               )}
+              <div className="os-island-usage-footnote">
+                <span>{t("仅统计已上报 token（不含未计量调用）", "Reported tokens only (unmetered calls excluded)")}</span>
+                {status.usage?.receivedAt && <span>{t("更新于 ", "Updated ")}{new Date(status.usage.receivedAt).toLocaleTimeString(locale === "zh" ? "zh-CN" : "en-US")}</span>}
+              </div>
             </div>
           </section>
         </div>
