@@ -1200,7 +1200,7 @@ function AgentWorkspaceSession({
     {interviewRecovery.value.open&&interviewRecovery.value.selection&&<MockInterviewPanel key={privateKey(interviewRecovery.value.selection.id)} workspaceKey={interviewWorkspaceKey} selection={interviewRecovery.value.selection} resume={resume} llmConfig={llmConfig} blockingError={interviewRecovery.error} onClose={()=>interviewRecovery.field("open",false)} onOpenConfig={onOpenConfig}/>}
     <div hidden={interviewRecovery.value.open} style={{display:interviewRecovery.value.open?"none":"contents"}}>
     {interviewRecovery.error&&<WorkspaceRecoveryNotice {...interviewRecovery}/>}
-    {(recovery.error || (!showCareerCoach && taskView !== "handoff")) && <WorkspaceRecoveryNotice {...recovery} />}
+    {recovery.error && <WorkspaceRecoveryNotice {...recovery} />}
     <AgentTaskNavigation onOpenArea={onOpenArea} onTailor={careerTaskConfig ? () => openCareerTask() : undefined} tailoring={sidebar ? sidebar.open && sidebar.conversation === "task" : showCareerTask} onBack={onNavigateToResume} onEdit={currentJob?.description && !isEditingJob ? handleOpenJobEdit : undefined} needsConfig={!llmConfig.apiKey?.trim() && llmConfig.provider !== "ollama"} onConfig={onOpenConfig} active={showCareerCoach ? (taskView === "job" ? "career" : taskView) : taskView} onSelect={selectTask} jobTitle={(() => {
       if (!currentJob) return undefined;
       const parts = [currentJob.company?.trim(), currentJob.title?.trim()].filter((v): v is string => Boolean(v && v.length > 1));
@@ -1236,6 +1236,7 @@ function AgentWorkspaceSession({
         ref={splitContainerRef}
         data-pane={mobilePane}
         data-dual={showRightPane}
+        data-setup-single={isSetupMode && !showRightPane ? "true" : undefined}
         style={{ "--advisor-left": `${displaySplitPercent}%` } as React.CSSProperties}
         className={`advisor-panes flex-1 w-full min-h-0 p-4 md:p-5 flex flex-col lg:flex-row gap-0 overflow-hidden relative ${
           isDraggingSplitter ? "select-none cursor-col-resize" : ""

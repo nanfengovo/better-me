@@ -4,7 +4,7 @@
 .cs-advisor-slot{min-height:0;flex:1;display:flex;flex-direction:column}.cs-studio-slot{min-height:0;flex:1;overflow:auto}.cs-advisor-slot[hidden],.cs-studio-slot[hidden]{display:none}
 .secondary-workspace:has(>.cs-advisor-slot){flex-direction:column}
 .career-studio input:not([type=checkbox]),.career-studio select,.career-studio textarea{background:var(--ui-input,#182130);border-radius:9px}
-.career-studio select{appearance:none!important;-webkit-appearance:none!important;-moz-appearance:none!important;padding-right:34px;cursor:pointer;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%236b7280' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 10px center;background-size:14px 14px;transition:border-color 140ms ease,box-shadow 140ms ease}
+.career-studio select{cursor:pointer;transition:border-color 140ms ease,box-shadow 140ms ease}
 .career-studio select:hover{border-color:var(--ui-border-strong,var(--cs-accent))}
 .career-studio button{background:var(--ui-surface-raised,#192333)}
 .career-studio .cs-primary{color:var(--ui-on-action,#fff)!important}
@@ -12,14 +12,24 @@
 .career-studio .cs-proposal del{color:var(--ui-danger,#e5afa4)}
 .career-studio .cs-proposal ins{color:var(--ui-accent,#add2c1)}
 @media(max-width:720px){.cs-header{align-items:flex-start;flex-direction:column;gap:12px}.cs-boundary{font-size:10px}.cs-tabs button{flex:1 1 125px}.cs-snapshot-bar{align-items:flex-start;flex-direction:column}.cs-report{padding:13px}.cs-content{padding:18px 0}.career-studio fieldset{padding:12px}.cs-header p{font-size:var(--workspace-body-size)}.career-studio th,.career-studio td{padding:7px}.cs-app-switch{padding:7px 10px}}
-.career-studio{max-width:1320px;padding:28px 30px 36px;font-size:var(--workspace-body-size,14px);line-height:var(--workspace-line-height,1.5)}
-.cs-header{padding-bottom:20px;align-items:center}
-.cs-header h1{margin:5px 0 4px;font-size:var(--workspace-page-title-size,24px);line-height:1.35;font-weight:620}
-.cs-header p{margin:0;font-size:var(--workspace-body-size,14px)}
+.career-studio{max-width:1180px;padding:18px 24px 32px;font-size:var(--workspace-body-size,14px);line-height:var(--workspace-line-height,1.5)}
+.cs-header{padding-bottom:14px;align-items:center}
+.cs-header h1{margin:0 0 3px;font-size:20px;line-height:1.3;font-weight:650}
+.cs-header p{margin:0;font-size:12.5px}
 .cs-eyebrow{font-size:var(--workspace-caption-size,12px);letter-spacing:.12em}
 .cs-boundary{padding:6px 9px;border-radius:7px;background:transparent;font-size:var(--workspace-caption-size,12px);color:var(--cs-muted)}
-.cs-setup,.cs-content{padding:22px 0}
-.cs-setup{max-width:1080px}
+.cs-setup,.cs-content{padding:16px 0}
+.cs-setup{max-width:none;display:grid;gap:14px}
+.cs-setup-intro h2{margin:0 0 3px;font-size:16px;font-weight:620}
+.cs-setup-intro p{margin:0;font-size:12.5px;color:var(--cs-muted)}
+.cs-step-card{padding:18px 20px;border:1px solid var(--cs-border);border-radius:14px;background:var(--cs-surface);box-shadow:0 1px 2px rgba(15,23,42,.03)}
+.cs-step-card>h3{margin:0 0 4px;font-size:15px;font-weight:620}
+.cs-step-card>p{margin:0 0 12px;font-size:12.5px;color:var(--cs-muted)}
+.cs-step-card>details{margin:0;border:1px solid color-mix(in srgb,var(--cs-border) 82%,transparent);background:var(--ui-surface-soft,rgba(15,23,42,.025))}
+.cs-step-card>details+details{margin-top:10px}
+.career-studio .workspace-notice{margin:12px 0;padding:12px 14px;border-radius:10px;border:1px solid var(--ui-border);background:var(--ui-surface-soft,rgba(15,23,42,.03));color:var(--ui-text-secondary);font-size:12.5px}
+.career-studio .workspace-notice ul{margin:0;padding-left:18px}
+.career-studio .workspace-notice li{margin:3px 0}
 .career-studio h2{font-size:var(--workspace-section-title-size,18px);line-height:1.4;font-weight:620}
 .career-studio h3{font-size:var(--workspace-subtitle-size,16px);line-height:1.45}
 .career-studio h4{font-size:15px;line-height:1.45}

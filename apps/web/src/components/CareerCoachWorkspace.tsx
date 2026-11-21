@@ -400,30 +400,37 @@ function CareerCoachSession({ workspaceKey, embedded = false, onOpenResume, mode
   const currentMode = localizedModes.find(item => item.id === mode)!;
   const visibleModes = embedded ? localizedModes.filter(item => mode === "plan" || mode === "review" ? item.id === "plan" || item.id === "review" : mode === "drill" || mode === "interview" ? item.id === "drill" || item.id === "interview" : item.id === mode) : localizedModes;
   return <section ref={workspaceElement} className="career-coach" aria-label={t("成长工作区", "Learning workspace")} data-mode={mode}>
-    <header className="coach-header"><div className="coach-title"><currentMode.icon size={22} aria-hidden="true" /><div><h1>{currentMode.title}</h1><p>{currentMode.subtitle}</p></div></div>
-      <div className="coach-header-actions">{onOpenResume && <button type="button" onClick={onOpenResume}>{t("打开简历", "Open resume")}</button>}<button type="button" onClick={exportState} disabled={!ready}><Download size={15} />{t("下载备份", "Download backup")}</button></div></header>
-    {agent && <details className="coach-agent-bar"><summary>模型与记忆授权<span>{shareAgentMemory ? "已授权成长记忆" : "未共享成长记忆"}</span></summary><div role="group" aria-label="本轮 Agent 与授权">
-      <div className="coach-agent-controls"><AgentModelControls config={llmConfig} disabled={busy} client={chatGptClient} /><AgentContinuityButton /></div>
-      <AgentMemoryConsent scope="growth" checked={shareAgentMemory} onChange={setShareAgentMemory} />
-    </div></details>}
-    <WorkspaceRecoveryNotice {...recovery} />
-    {visibleModes.length > 1 && <nav className="coach-tabs" aria-label={t("成长任务", "Learning tasks")}>{visibleModes.map(item => <button key={item.id} type="button" aria-pressed={mode === item.id} onClick={() => { if (!agent) invalidate(true); setMode(item.id); if (!busy) carriedSources.current = []; setError(undefined); }}><item.icon size={15} /><span>{item.title}</span></button>)}</nav>}
-    <div className="coach-layout"><details className="coach-setup" open={setupOpen} onToggle={event => setSetupOpen(event.currentTarget.open)}><summary><Target size={17} /><strong>目标与资料</strong><span>{state.settings.goal.trim() || "尚未设置目标，点击补充"}</span></summary><div className="coach-setup-body"><p className="coach-muted">各任务共用此目标，资料仅在你明确授权后发送。</p>
-      {agentSnapshot?.data.goal && agentSnapshot.data.goal !== state.settings.goal && <button type="button" disabled={busy || !ready} onClick={() => changeSettings({ goal: agentSnapshot.data.goal })}>把统一目标带入本阶段（保留原计划）</button>}
-      <fieldset disabled={!ready || conflict}><label>本阶段目标<textarea value={state.settings.goal} maxLength={4000} rows={3} placeholder="例如：8 周内补齐接口设计与测试，准备全栈岗位面试" onChange={(event) => changeSettings({ goal: event.target.value })} /></label>
-        <label>背景与限制<textarea value={state.settings.background} maxLength={6000} rows={3} placeholder="已有经验、希望改善的方面、时间或精力限制" onChange={(event) => changeSettings({ background: event.target.value })} /></label>
-        <div className="coach-two-fields"><label>计划周数<input type="number" min={1} max={52} value={state.settings.durationWeeks} onChange={(event) => changeSettings({ durationWeeks: Math.min(52, Math.max(1, Number(event.target.value) || 1)) })} /></label><label>每周小时<input type="number" min={1} max={40} step={0.5} value={state.settings.weeklyHours} onChange={(event) => changeSettings({ weeklyHours: Math.min(40, Math.max(1, Number(event.target.value) || 1)) })} /></label></div>
-        <label>面试轮数<input type="number" min={2} max={8} value={state.settings.interviewRounds} onChange={(event) => changeSettings({ interviewRounds: Math.min(8, Math.max(2, Number(event.target.value) || 2)) })} /></label>
-      </fieldset>
-      <div className="coach-permissions"><h3><ShieldCheck size={16} />本次资料授权</h3><label><input type="checkbox" checked={shareResume} disabled={!resumeEditContext} onChange={(event) => { invalidate(true); setShareResume(event.target.checked); }} /><span>共享当前简历字段<small>{resumeEditContext ? "仅当前视图允许的简介、技能和经历" : "当前没有可共享的简历"}</small></span></label>
-        <label><input type="checkbox" checked={shareJob} disabled={!job} onChange={(event) => { invalidate(true); setShareJob(event.target.checked); }} /><span>共享当前目标岗位<small>{job ? [job.company, job.title].filter(Boolean).join(" · ") : "可先回 JD 工作区选择岗位"}</small></span></label>
-        <p>仅在点击生成时发送已选资料与本次输入，关闭授权不影响已有记录。</p></div>
-      <div className="coach-storage"><strong>只保存在此浏览器 · 当前简历视图</strong><p>{state.records.length} 条模型记录 · {state.submissions.length} 条学习提交</p><button type="button" className="coach-text-button" onClick={() => void reset()} disabled={!ready || busy}>清除成长记录</button></div>
-    </div></details><main className="coach-main">
-      {mode === "plan" && <CareerTrainingPanel state={state} job={job} confirmedGoal={goal?.goal}
-        selectedTaskId={selectedTask?.id} onSelectTask={setTaskId}
-        requested={modeRequest?.trainingRequirement} onUseRequirement={useTrainingRequirement}
-        disabled={disabled || Boolean(persistenceError)} onBind={bindTrainingTarget} onReview={reviewTrainingEvidence} />}
+    <div className="coach-top-bar">
+      <header className="coach-header">
+        <div className="coach-title"><currentMode.icon size={20} aria-hidden="true" /><div><h1>{currentMode.title}</h1><p>{currentMode.subtitle}</p></div></div>
+        <div className="coach-header-right">
+          {visibleModes.length > 1 && <nav className="coach-tabs" aria-label={t("成长任务", "Learning tasks")}>{visibleModes.map(item => <button key={item.id} type="button" aria-pressed={mode === item.id} onClick={() => { if (!agent) invalidate(true); setMode(item.id); if (!busy) carriedSources.current = []; setError(undefined); }}><item.icon size={14} /><span>{item.title}</span></button>)}</nav>}
+          <div className="coach-header-actions">{!embedded && onOpenResume && <button type="button" onClick={onOpenResume}>{t("打开简历", "Open resume")}</button>}<button type="button" onClick={exportState} disabled={!ready}><Download size={14} />{t("下载备份", "Download backup")}</button></div>
+        </div>
+      </header>
+    </div>
+    {recovery.error && <div className="coach-recovery-alert"><WorkspaceRecoveryNotice {...recovery} /></div>}
+    <div className="coach-layout">
+      <aside className="coach-rail" aria-label={t("目标与授权设置", "Goals and permissions")}>
+        <details className="coach-setup" open={setupOpen} onToggle={event => setSetupOpen(event.currentTarget.open)}><summary><Target size={16} /><strong>目标与资料</strong><span>{state.settings.goal.trim() || "尚未设置目标，点击补充"}</span></summary><div className="coach-setup-body"><p className="coach-muted">各任务共用此目标，资料仅在你明确授权后发送。</p>
+          {agentSnapshot?.data.goal && agentSnapshot.data.goal !== state.settings.goal && <button type="button" disabled={busy || !ready} onClick={() => changeSettings({ goal: agentSnapshot.data.goal })}>把统一目标带入本阶段（保留原计划）</button>}
+          <fieldset disabled={!ready || conflict}><label>本阶段目标<textarea value={state.settings.goal} maxLength={4000} rows={3} placeholder="例如：8 周内补齐接口设计与测试，准备全栈岗位面试" onChange={(event) => changeSettings({ goal: event.target.value })} /></label>
+            <label>背景与限制<textarea value={state.settings.background} maxLength={6000} rows={3} placeholder="已有经验、希望改善的方面、时间或精力限制" onChange={(event) => changeSettings({ background: event.target.value })} /></label>
+            <div className="coach-two-fields"><label>计划周数<input type="number" min={1} max={52} value={state.settings.durationWeeks} onChange={(event) => changeSettings({ durationWeeks: Math.min(52, Math.max(1, Number(event.target.value) || 1)) })} /></label><label>每周小时<input type="number" min={1} max={40} step={0.5} value={state.settings.weeklyHours} onChange={(event) => changeSettings({ weeklyHours: Math.min(40, Math.max(1, Number(event.target.value) || 1)) })} /></label></div>
+            <label>面试轮数<input type="number" min={2} max={8} value={state.settings.interviewRounds} onChange={(event) => changeSettings({ interviewRounds: Math.min(8, Math.max(2, Number(event.target.value) || 2)) })} /></label>
+          </fieldset>
+          <div className="coach-permissions"><h3><ShieldCheck size={15} />本次资料授权</h3><label><input type="checkbox" checked={shareResume} disabled={!resumeEditContext} onChange={(event) => { invalidate(true); setShareResume(event.target.checked); }} /><span>共享当前简历字段<small>{resumeEditContext ? "仅当前视图允许的简介、技能和经历" : "当前没有可共享的简历"}</small></span></label>
+            <label><input type="checkbox" checked={shareJob} disabled={!job} onChange={(event) => { invalidate(true); setShareJob(event.target.checked); }} /><span>共享当前目标岗位<small>{job ? [job.company, job.title].filter(Boolean).join(" · ") : "可先回 JD 工作区选择岗位"}</small></span></label>
+            <p>仅在点击生成时发送已选资料与本次输入，关闭授权不影响已有记录。</p></div>
+          <div className="coach-storage"><strong>只保存在此浏览器 · 当前简历视图</strong><p>{state.records.length} 条模型记录 · {state.submissions.length} 条学习提交</p><button type="button" className="coach-text-button" onClick={() => void reset()} disabled={!ready || busy}>清除成长记录</button></div>
+        </div></details>
+        {agent && <details className="coach-agent-bar"><summary><strong>模型与记忆授权</strong><span>{shareAgentMemory ? "已授权成长记忆" : "未共享成长记忆"}</span></summary><div role="group" aria-label="本轮 Agent 与授权">
+          <div className="coach-agent-controls"><AgentModelControls config={llmConfig} disabled={busy} client={chatGptClient} /><AgentContinuityButton /></div>
+          <AgentMemoryConsent scope="growth" checked={shareAgentMemory} onChange={setShareAgentMemory} />
+        </div></details>}
+        {!recovery.error && <div className="coach-rail-status"><WorkspaceRecoveryNotice {...recovery} /></div>}
+      </aside>
+      <main className="coach-main">
       {!ready && <p role="status">正在读取本地成长记录…</p>}
       {persistenceError && <div className="coach-alert" role="alert"><strong>{conflict ? "检测到跨窗口保存冲突" : "本地记录尚未可靠保存"}</strong><p>{persistenceError}</p><p>请先下载备份。重新读取会用已保存版本替换本页草稿。</p><button type="button" onClick={() => { void (async () => { if (await confirmAction("已下载需要保留的草稿？重新读取会替换当前内容。", { title: "重新读取记录", confirmLabel: "重新读取" })) { invalidate(); void reload(); } })(); }}>重新读取记录</button></div>}
       {error && <div className="coach-alert" role="alert"><strong>{t("这一步尚未完成", "This step is incomplete")}</strong><p>{error}</p><button type="button" onClick={onOpenConfig}>{t("检查模型配置", "Check model configuration")}</button></div>}
@@ -458,7 +465,11 @@ function CareerCoachSession({ workspaceKey, embedded = false, onOpenResume, mode
           <button type="button" className="coach-primary" disabled={disabled || state.activePlan?.id === latest.id} onClick={() => void adopt()}><Check size={17} />{state.activePlan?.id === latest.id ? "已采纳此方案" : state.activePlan ? "确认替换当前方案" : "采纳此学习方案"}</button></section> : <Empty title="让长期目标有每周的落点" text="设置周期与可用时间，生成包含阶段、任务、交付物和验收条件的方案。模型超出时间预算的结果不会被采用。" />}
         {!!state.planHistory?.length && <details className="coach-result"><summary>旧计划与进度 · {state.planHistory.length} 版</summary><div className="coach-history-scroll">{[...state.planHistory].reverse().map((version, index) => <details key={`${version.id}:${index}`}><summary>{version.plan.title} · {version.startDate}</summary><PlanContent plan={version.plan} /><p>原任务状态：{Object.entries(version.progress).map(([id, item]) => `${id}：${STATUS[item.status]}`).join("；")}</p><p>关联提交：{state.submissions.filter(item => item.planId === version.id).length} 次</p>
           {state.submissions.filter(item => item.planId === version.id).map(item => <details key={item.id}><summary>{new Date(item.createdAt).toLocaleString()} · {item.practice ? `实际测试 ${item.practice.checks.filter(check => check.passed).length}/${item.practice.checks.length}` : item.training ? trainingSubmissionTitle(item.training) : "本人提交证据"}</summary>{item.training ? <SavedTrainingEvidence text={item.evidence} /> : <pre className="coach-code">{item.evidence}</pre>}{item.practice && <details><summary>完整提交代码</summary><pre className="coach-code">{item.practice.source}</pre></details>}<p>当次模型参考：{JSON.stringify(state.records.find(record => record.id === item.feedbackRecordId)?.payload ?? "未评价")}</p></details>)}
-        </details>)}</div></details>}</>}
+        </details>)}</div></details>}
+        <CareerTrainingPanel state={state} job={job} confirmedGoal={goal?.goal}
+          selectedTaskId={selectedTask?.id} onSelectTask={setTaskId}
+          requested={modeRequest?.trainingRequirement} onUseRequirement={useTrainingRequirement}
+          disabled={disabled || Boolean(persistenceError)} onBind={bindTrainingTarget} onReview={reviewTrainingEvidence} /></>}
       {mode === "review" && (state.activePlan ? <>
         <div className="coach-metrics"><div><strong>{progress.selfCompleted}/{progress.total}</strong><span>本人自评完成</span></div><div><strong>{progress.submitted}</strong><span>待本人核对的提交</span></div><div><strong>{progress.overdue}</strong><span>已过计划周界</span></div><div><strong>{progress.totalMinutes}</strong><span>记录投入 / 分钟</span></div></div>
         <p className="coach-note">当前方案：{state.activePlan.plan.title}</p>
@@ -474,8 +485,9 @@ function CareerCoachSession({ workspaceKey, embedded = false, onOpenResume, mode
             <button type="button" disabled={disabled} onClick={() => carryToPlan(`本人请求基于这次提交和模型参考反馈调整方案；不要当能力认证：\n提交ID：${submission.id}\n${submission.evidence}\n反馈：${feedback.summary}\n${feedback.nextActions.join("\n")}`, record)}>用实践反馈调整方案</button></div> : <p className="coach-muted">已保留提交，尚无模型反馈。</p>}<button type="button" disabled={disabled} onClick={() => reviewSubmission(submission)}>{submission.training ? "共享练习证据并请求反馈" : feedback ? "重新请求反馈" : "请求模型反馈"}</button></article>;
         })}</section></> : <Empty title="先采纳一份学习方案" text="学习监督只跟踪你明确采纳的任务。到学习方案生成并采纳后，再提交证据、复盘和自评完成。" action={<button type="button" className="coach-primary" onClick={() => setMode("plan")}>去制定学习方案<ArrowRight size={16} /></button>} />)}
       {mode === "interview" && <>
-        {!state.settings.goal.trim() && <div className="coach-prerequisite"><Target size={16} /><span>设置目标岗位或想练习的方向，再开始面试。</span><button type="button" onClick={() => setSetupOpen(true)}>设置目标</button></div>}
-        <div className="coach-compose"><p>每轮一题，本场上限 {interview?.totalRounds ?? state.settings.interviewRounds} 轮。</p><label className="coach-consent"><input type="checkbox" checked={adaptiveInterview} disabled={disabled} onChange={event => setAdaptiveInterview(event.target.checked)} />新一场启用自适应追问与提前总结</label><div className="coach-inline-actions"><button type="button" className="coach-primary" disabled={disabled} onClick={() => { void startInterview(); }}><MessageSquare size={17} />{interview ? "重新开始面试" : "开始模拟面试"}</button>{interview?.status === "active" && <button type="button" onClick={() => { invalidate(true); mutate((current) => ({ ...current, interview: current.interview ? { ...current.interview, status: "stopped" } : undefined })); }}>停止本轮面试</button>}</div></div>
+        <div className="coach-compose"><p>每轮一题，本场上限 {interview?.totalRounds ?? state.settings.interviewRounds} 轮。</p><label className="coach-consent"><input type="checkbox" checked={adaptiveInterview} disabled={disabled} onChange={event => setAdaptiveInterview(event.target.checked)} />新一场启用自适应追问与提前总结</label><div className="coach-inline-actions"><button type="button" className="coach-primary" disabled={disabled} onClick={() => { void startInterview(); }}><MessageSquare size={17} />{interview ? "重新开始面试" : "开始模拟面试"}</button>{interview?.status === "active" && <button type="button" onClick={() => { invalidate(true); mutate((current) => ({ ...current, interview: current.interview ? { ...current.interview, status: "stopped" } : undefined })); }}>停止本轮面试</button>}</div>
+          {!state.settings.goal.trim() && <div className="coach-prerequisite"><Target size={15} /><span>设置目标岗位或想练习的方向，再开始面试。</span><button type="button" onClick={() => setSetupOpen(true)}>设置目标</button></div>}
+        </div>
         {interviewChanged && <p className="coach-alert" role="alert">面试使用的简历或岗位授权已变化。请恢复原资料授权后继续，或下载记录后重新开始；不会把新旧上下文静默混合。</p>}
         {!interview && <Empty title="把“我做过”讲成有证据的回答" text="练习项目细节、方案取舍和异常处理。先自行回答，再看模型基于文本提供的评分依据。" />}
         {interview && <section className="coach-result"><div className="coach-section-heading"><h3>本轮面试</h3><span className="coach-badge">已作答 {interview.turns.length}/{interview.totalRounds} · {({ active: "进行中", completed: "已完成", stopped: "已停止" })[interview.status]}</span></div>
@@ -507,5 +519,5 @@ function CareerCoachSession({ workspaceKey, embedded = false, onOpenResume, mode
 }
 
 function Empty({ title, text, action }: { title: string; text: string; action?: React.ReactNode }) {
-  return <div className="coach-empty"><div className="coach-empty-mark"><Compass size={30} strokeWidth={1.3} /></div><h3>{title}</h3><p>{text}</p>{action}</div>;
+  return <div className="coach-empty"><div className="coach-empty-mark"><Compass size={16} strokeWidth={1.6} /></div><div className="coach-empty-copy"><h3>{title}</h3><p>{text}</p></div>{action}</div>;
 }
