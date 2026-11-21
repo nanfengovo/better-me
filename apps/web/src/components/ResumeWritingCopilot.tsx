@@ -2,13 +2,13 @@ import { useCallback, useEffect, useId, useImperativeHandle, useMemo, useRef, us
 import { createPortal } from "react-dom";
 import { Bot, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, LocateFixed, Pause, RotateCcw, Settings2, ShieldAlert, Sparkles, Square, X } from "lucide-react";
 import { checkRewriteFactPreservation, type LlmConfig } from "@better-me/core";
-import type { InventorySession } from "@better-me/agent-contracts";
+import type { InventorySession, ExperienceRefineTask } from "@better-me/agent-contracts";
 import { inventoryRefinements } from "../lib/inventory-refinements";
 import { choiceLabels } from "../lib/inventory-interview";
 import type { ResumeProposalTarget, UnderstandingSession } from "@better-me/agent-contracts";
 import {
   generateWritingReply, inspectWriting, isLocalWritingModel, newWritingNote, readWritingSession, reconcileWritingNotes,
-  saveWritingSession, writingTargetKey, writingProjectSourceKey, writingOriginal, writingProposal, WritingReplyError, confirmedWritingProjectContext,
+  saveWritingSession, writingTargetKey, writingProjectSourceKey, writingOriginal, writingProposal, WritingReplyError, confirmedWritingProjectContext, writingDraft, writingAnswerWithDraft,
   type ConfirmedWritingProjectContext, type WritingMode, type WritingNote, type WritingSource,
 } from "../lib/resume-copilot";
 import type { ResumeProposalWrite } from "../lib/resume-agent-context";
@@ -33,6 +33,7 @@ import { useUiPreferences } from "../lib/ui-preferences";
 import { agentBaseLabel, useAgentRouting } from "../lib/agent-routing";
 import { AgentRoutingClientError } from "../services/agent-routing-client";
 import { defaultExperienceRefineTaskClient, ExperienceRefineTaskError } from "../services/experience-refine-task-client";
+import { AgentExecutionLog } from "./AgentExecutionLog";
 
 export type InventoryWritingControl = { openField: (field: WritingSource) => void };
 type Props = {
@@ -83,6 +84,7 @@ function WritingCopilotSession({ sessionKey, isolatedResumeId, sources, editoria
   const [shareAgentMemory, setShareAgentMemory] = useState(false);
   const sharedTask = useRef<string | undefined>(undefined);
   const hostRefinementTask = useRef<string | undefined>(undefined);
+  const [refinementActivity, setRefinementActivity] = useState<{ noteId: string; task: ExperienceRefineTask }>();
   const storageKey = `betterme.writing.v1:${sessionKey}`;
   const [session, setSession] = useState(() => readWritingSession(localStorage, storageKey));
   const [selected, setSelected] = useState<string>();
@@ -161,14 +163,14 @@ function WritingCopilotSession({ sessionKey, isolatedResumeId, sources, editoria
   const linkedAgentMemory = focusedNote ? agentSnapshot?.data.memories.find(mem => mem.valid && sameExperienceTargetKey(mem.targetKey, focusedTargetKey, isolatedResumeId)) : undefined;
   const linkedUserSupplement = useMemo(() => {
     if (!focusedNote) return "";
-    const fromSession = extractUnderstandingUserSupplement(linkedUnderstandingSession);
+    const fromSession = extractUnderstandingUserSupplement(linkedUnderstandingSession, "", false);
     if (fromSession) return fromSession;
     if (!linkedAgentTask) return "";
     const filler = /^(没有|没问题|没有问题|确认|对的|好的|无|ok|okay|那现在这里是闭环了吗.*)$/i;
     const msgs = (agentSnapshot?.data.messages ?? [])
       .filter(m => m.origin === "understanding" && m.taskId === linkedAgentTask.id && m.role === "user")
       .map(m => m.text.trim())
-      .filter(text => text.length > 0 && !filler.test(text));
+      .filter(text => text.length > 0 && !filler.test(text) && text !== writingOriginal(focusedNote.source).trim());
     return [...new Set(msgs)].join("\n");
   }, [focusedNote, linkedUnderstandingSession, linkedAgentTask, agentSnapshot?.data.messages]);
   const linkedSummary = usableContext?.understanding.summary ?? linkedUnderstandingSession?.understanding?.summary ?? linkedAgentMemory?.summary;
@@ -176,7 +178,17 @@ function WritingCopilotSession({ sessionKey, isolatedResumeId, sources, editoria
   const hasAgentContent = Boolean(focusedNote && visible || reviewedEdition || agentKind === "chatgpt" || understandingSource || applied || archived.length || storageError || message);
   const showAgentPane = sidebar ? sidebar.open && sidebar.tab === "conversation" && sidebar.conversation === "writing" : hasAgentContent && !agentCollapsed;
   const compactHint = !expanded && !understandingSource && !busy && agentKind !== "chatgpt";
-  const geometry = useWritingGeometry(shell, understandingSource ? understandingCard : card, active && visible && showAgentPane ? liveUnderstandingSource ?? focusedNote?.source : undefined, annotations, focusedNote?.id);
+  const connectorGroupRef = useRef<SVGGElement>(null);
+  const connectorHaloRef = useRef<SVGPathElement>(null);
+  const connectorLineRef = useRef<SVGPathElement>(null);
+  const connectorEndRef = useRef<SVGCircleElement>(null);
+  const connectorRefs = useMemo(() => ({
+    group: connectorGroupRef,
+    halo: connectorHaloRef,
+    line: connectorLineRef,
+    end: connectorEndRef,
+  }), []);
+  const geometry = useWritingGeometry(shell, understandingSource ? understandingCard : card, active && visible && showAgentPane ? liveUnderstandingSource ?? focusedNote?.source : undefined, annotations, focusedNote?.id, connectorRefs);
   useEffect(() => () => cancelAnimationFrame(revealFrame.current), []);
   useEffect(() => {
     const index = noteIndex.current;
@@ -375,7 +387,9 @@ function WritingCopilotSession({ sessionKey, isolatedResumeId, sources, editoria
               refinement:{source:note.source,...(context?{projectContext:context}:{}),...(sharedText?{sharedProjectBackgroundOnly:sharedText}:{})},
               supplement:note.answer,supplementConfirmed:true,signal,
               runtime:taskRuntime.runtime,preferredRuntimeId:taskRuntime.preferredRuntimeId,
-              onTask:task=>{if(epoch.current===id&&!signal.aborted)hostRefinementTask.current=task.id;else void refinementClient.pause(task.id).catch(()=>{});},
+              onTask:task=>{if(epoch.current===id&&!signal.aborted){hostRefinementTask.current=task.id;setRefinementActivity({noteId:note.id,task});
+                if(task.status!=="ready"&&task.conversation.messages.filter(item=>item.role==="user").at(-1)?.content===note.answer&&note.answer.trim())changeNote(note.id,{submittedAnswer:note.answer});
+              }else void refinementClient.pause(task.id).catch(()=>{});},
             }));
         signal.throwIfAborted();taskRuntime.assertSelected();
         if (context && focusedContext) {
@@ -398,7 +412,7 @@ function WritingCopilotSession({ sessionKey, isolatedResumeId, sources, editoria
       const current = latest.current.session.notes.find(n => n.id === note.id);
       const source = latest.current.sources.find(s => writingTargetKey(s.targetRef) === writingTargetKey(note.source.targetRef));
       if (epoch.current !== id || controller.signal.aborted || current?.state !== "open" || current.answer !== note.answer || source?.text !== note.source.text) return;
-      changeNote(note.id, { questions: reply.questions, rationale: reply.rationale, proposedText: note.answer.trim() ? reply.proposedText : undefined, evidenceQuotes: reply.evidenceQuotes });
+      changeNote(note.id, { submittedAnswer: note.answer || undefined, questions: reply.questions, rationale: reply.rationale, proposedText: note.answer.trim() ? reply.proposedText : undefined, evidenceQuotes: reply.evidenceQuotes });
       if (openOnReturn) setExpanded(true);
     } catch (error) {
       if (epoch.current === id) setMessage(controller.signal.aborted
@@ -544,11 +558,11 @@ function WritingCopilotSession({ sessionKey, isolatedResumeId, sources, editoria
             const answer = supplement && !note.answer.includes(supplement) ? [note.answer, supplement].filter(Boolean).join("\n\n") : note.answer;
             changeNote(note.id, { answer, proposedText: undefined, evidenceQuotes: undefined });
             setSelected(note.id);
-            setConfirmedAnswer(Boolean(answer.trim()));
+            setConfirmedAnswer(false);
           }
           setUnderstandingSource(undefined); setExpanded(true); setAgentCollapsed(false);
           setConfirmedProposal(false); setShareProjectContext(true);
-          setMessage("已同步项目理解与多轮对话补充，可直接点击下方「请 Agent 整理候选表达」生成改写。");
+          setMessage("项目共识已同步；原始对话仅作为待核对材料。请核对个人动作，再让 Agent 提炼候选表达。");
         }}
         onContribution={(supplement, context, question) => {
           const targetKey = writingTargetKey(understandingSource.targetRef);
@@ -584,9 +598,9 @@ function WritingCopilotSession({ sessionKey, isolatedResumeId, sources, editoria
           });
         }} /></div>}
       {applied && <div className="writing-applied"><Check size={14} />{t("已采用一条表达建议", "Applied 1 writing suggestion")}<button onClick={() => void apply(applied, true)}><RotateCcw size={12} />{t("撤销这次修改", "Undo change")}</button>{(() => { const s = sources.find(item => writingTargetKey(item.targetRef) === writingTargetKey(applied.source.targetRef)); return s ? <button onClick={() => reopenSourceNote(s, applied)}>{t("继续补充 / 二次修改", "Continue refining")}</button> : null; })()}</div>}
-      {!!archived.length && <details className="writing-archive" open><summary>{t(`已处理与历史批注（${archived.length}）`, `History & resolved notes (${archived.length})`)}</summary>{archived.map(note => {
+      {!!archived.length && <details className="writing-archive"><summary>{t(`已处理与历史批注（${archived.length}）`, `History & resolved notes (${archived.length})`)}</summary>{archived.map(note => {
         const current = sources.find(s => writingTargetKey(s.targetRef) === writingTargetKey(note.source.targetRef));
-        const adoptedText = note.proposedText || (note.state === "applied" && current && current.text !== writingOriginal(note.source) ? current.text : undefined);
+        const adoptedText = note.state === "applied" ? note.proposedText || (current && current.text !== writingOriginal(note.source) ? current.text : undefined) : undefined;
         return <article key={note.id} data-note-state={note.state}>
           <header className="writing-archive-header">
             <strong>{note.source.label}</strong>
@@ -595,7 +609,7 @@ function WritingCopilotSession({ sessionKey, isolatedResumeId, sources, editoria
             </span>
           </header>
           <blockquote className="writing-archive-old" title={t("修改前原句", "Original text before edit")}>
-            <del className="writing-old-text">{writingOriginal(note.source).slice(0, 180)}</del>
+            {note.state === "applied" ? <del className="writing-old-text">{writingOriginal(note.source).slice(0, 180)}</del> : <span>{writingOriginal(note.source).slice(0, 180)}</span>}
           </blockquote>
           {adoptedText && (
             <div className="writing-archive-new" title={t("已采用的新表达", "Adopted new phrasing")}>
@@ -605,10 +619,12 @@ function WritingCopilotSession({ sessionKey, isolatedResumeId, sources, editoria
           )}
           {note.answer && (
             <details className="writing-supplement-details">
-              <summary>{t(`💬 你的补充（${note.answer.length} 字 · 点击展开）`, `💬 Your input (${note.answer.length} chars)`)}</summary>
-              <p>{t("你的补充：", "Your input: ")}{note.answer}</p>
+              <summary>{t(`原始补充 · ${note.answer.length} 字（非最终简历）`, `Original input · ${note.answer.length} chars (not final resume)`)}</summary>
+              <p>{note.answer}</p>
             </details>
           )}
+          {note.rationale && <div className="writing-agent-output"><strong>{t("Agent 整理", "Agent review")}</strong><p>{note.rationale}</p></div>}
+          {!adoptedText && !note.rationale && <small>{t("尚无已核对的 Agent 候选；原始补充不是修改结果。", "No reviewed Agent candidate yet; raw input is not an edit result.")}</small>}
           {current && <button onClick={() => reopenSourceNote(current, note)}>{t("重新完善这条（保留补充）", "Refine again (keep input)")}</button>}
         </article>;
       })}</details>}
@@ -631,6 +647,7 @@ function WritingCopilotSession({ sessionKey, isolatedResumeId, sources, editoria
       </div>
       {expanded && <div className="writing-review">
         <div className="writing-review-body" role="region" aria-label="伴写建议与修改对照" tabIndex={0}>
+        {(busy || refinementActivity?.noteId === focusedNote.id) && <AgentExecutionLog live running={busy} status={busy ? "正在核对并提炼经历" : refinementActivity?.task.status === "awaiting_answer" ? "建议已返回 · 等待你核对" : "本轮已结束 · 查看回执"} entries={refinementActivity?.noteId === focusedNote.id ? refinementActivity.task.events.map(event => ({id:String(event.sequence),at:event.at,kind:event.kind,label:event.detail})) : []} />}
         {linkedMaterial&&<div className="writing-inventory-original" role="group" aria-label="本次精修原句">
           <strong>本版策略：{choiceLabels[linkedMaterial.disposition]}</strong><p>{writingOriginal(focusedNote.source)}</p>
         </div>}
@@ -646,23 +663,22 @@ function WritingCopilotSession({ sessionKey, isolatedResumeId, sources, editoria
             {usableContext && <span style={{ fontSize: "11px", opacity: 0.8 }}>{shareProjectContext ? "✓ 已勾选携带共识" : "可勾选携带共识"}</span>}
           </strong>
           {linkedSummary && <p style={{ margin: 0, lineHeight: 1.5, opacity: 0.9 }}><strong>项目理解：</strong>{linkedSummary}</p>}
-          {linkedUserSupplement && <p style={{ margin: 0, lineHeight: 1.5, opacity: 0.9 }}><strong>你在项目理解中的补充：</strong>{linkedUserSupplement}</p>}
+          {linkedUserSupplement && <details className="writing-supplement-details"><summary>原始对话材料 · {linkedUserSupplement.length} 字</summary><p>{linkedUserSupplement}</p></details>}
           {((linkedUserSupplement && !focusedNote.answer.includes(linkedUserSupplement)) || (usableContext && !shareProjectContext)) && <button type="button" onClick={() => {
             stop();
             const nextAnswer = linkedUserSupplement && !focusedNote.answer.includes(linkedUserSupplement)
               ? [focusedNote.answer, linkedUserSupplement].filter(Boolean).join("\n\n")
               : focusedNote.answer;
             changeNote(focusedNote.id, { answer: nextAnswer, proposedText: undefined, evidenceQuotes: undefined });
-            if (nextAnswer.trim()) setConfirmedAnswer(true);
+            setConfirmedAnswer(false);
             if (usableContext) setShareProjectContext(true);
             if (linkedAgentMemory && !linkedAgentMemory.shared) { agent?.shareMemory(linkedAgentMemory.id, true); setShareAgentMemory(true); }
-          }}>📥 一键同步项目理解与我的多轮补充到下方</button>}
+          }}>引用相关补充与共识（需核对）</button>}
         </section>}
         {(focusedNote.questions?.length ? focusedNote.questions : [focusedNote.issue.question]).map((question, index) => <p className="writing-question" key={index}>{question}</p>)}
         <ResumeWritingExamples />
         <details className="writing-send-details"><summary>本次发送范围与授权</summary><small>{hostWriting?"原句与本人补充仅交接到同一岗位任务面板，核对资料、底座和预算后再启动；不借用旧项目共识、记忆或目录授权。已有任务不会重置预算或自动扩大范围。":<>发送本条原文、本人补充{shareProjectContext && usableContext ? "及已确认项目术语背景" : ""}。不自动附带姓名、联系方式或其他简历字段；共享记忆由「模型与工具」中的简历伴写开关单独控制。项目共识、文件只读授权、本人贡献确认不能互相代替。请勿填入敏感信息。</>}</small></details>
-        {focusedNote.rationale && <p>{focusedNote.rationale}</p>}
-        {!hostWriting && focusedNote.answer.trim() && !focusedNote.proposedText && <button disabled={!confirmedAnswer} onClick={() => { stop(); changeNote(focusedNote.id, { proposedText: focusedNote.answer.trim(), evidenceQuotes: [focusedNote.answer.trim()], rationale: "候选直接来自你本人核对的补充，未由模型扩写；请继续检查表达和事实。" }); setConfirmedProposal(false); }}>用我的补充作为可编辑草稿</button>}
+        {focusedNote.rationale && <section className="writing-agent-output"><strong><Bot size={15} /> Agent 整理与下一步</strong><p>{focusedNote.rationale}</p></section>}
         {focusedNote.proposedText && (() => {
           const grounding = checkRewriteFactPreservation({
             sourceText: writingOriginal(focusedNote.source),
@@ -692,7 +708,8 @@ function WritingCopilotSession({ sessionKey, isolatedResumeId, sources, editoria
         </div>
         <div className="writing-review-compose" role="region" aria-label="伴写输入">
           <label htmlFor="writing-answer">补充你实际做过的事情</label>
-          <textarea id="writing-answer" data-agent-guide="writing-answer" rows={2} maxLength={6000} value={focusedNote.answer} placeholder="可以说不知道或没有数据，不需要编造结果。" onChange={e => { stop(); changeNote(focusedNote.id, { answer: e.target.value, proposedText: undefined, evidenceQuotes: undefined }); setConfirmedAnswer(false); setConfirmedProposal(false); }} />
+          {focusedNote.submittedAnswer && <details className="writing-supplement-details"><summary>已提交的本人补充 · {focusedNote.submittedAnswer.length} 字</summary><p>{focusedNote.submittedAnswer}</p></details>}
+          <textarea id="writing-answer" data-agent-guide="writing-answer" rows={2} maxLength={6000} value={writingDraft(focusedNote)} placeholder="继续补充或纠正，不需要重复已提交的内容。" onChange={e => { const answer=writingAnswerWithDraft(focusedNote,e.target.value);if(answer.length>6000){setMessage("补充总长度超过 6000 字，请缩短本轮输入。");return;}stop(); changeNote(focusedNote.id, { answer, proposedText: undefined, evidenceQuotes: undefined }); setConfirmedAnswer(false); setConfirmedProposal(false); }} />
           {focusedNote.answer.trim() && <label className="writing-check"><input type="checkbox" checked={confirmedAnswer} onChange={e => setConfirmedAnswer(e.target.checked)} />我确认这段补充来自实际经历</label>}
           {!hostWriting && usableContext && <label className="writing-check"><input type="checkbox" checked={shareProjectContext} onChange={event => { stop(); setShareProjectContext(event.target.checked); }} />本次携带已确认项目共识（仅术语和边界，不证明个人贡献）</label>}
           <small>{hostWriting?"下一步核对岗位任务授权；此处不会直接调用模型或保存简历。":<>发送至：{routing?.enabled ? agentBaseLabel(routing.policy) : agentKind === "chatgpt" ? `ChatGPT · ${chatGptChoice.model || "未选择模型"}` : `${config.provider} · ${config.model || "未配置"}`}{shareAgentMemory ? " · 简历伴写记忆已授权" : " · 未共享记忆"}</>}</small>
@@ -705,15 +722,25 @@ function WritingCopilotSession({ sessionKey, isolatedResumeId, sources, editoria
     </div>
     </div></AgentSurface>
     <div className="writing-document">{children}</div>
-    {active && visible && geometry && geometry.annotations.length > 0 && createPortal(<svg className="writing-overlay no-print" data-keyboard={keyboardNavigation ? "true" : undefined} aria-hidden="true">
+    {active && visible && geometry && geometry.paperHost && geometry.annotations.length > 0 && createPortal(<svg className="writing-paper-overlay no-print" data-keyboard={keyboardNavigation ? "true" : undefined} aria-hidden="true">
       {geometry.annotations.map(annotation => <g key={annotation.id} data-annotation-id={annotation.id} data-annotation-tone={annotation.tone} data-active={annotation.active ? "true" : undefined}>
         {annotation.lines.map((line, index) => <rect className="writing-annotation-highlight" key={index} {...line} rx="3" />)}
-        {annotation.active && geometry.path && <><path className="writing-connector-halo" d={geometry.path} pathLength="1" /><path className="writing-connector" d={geometry.path} pathLength="1" /><circle className="writing-connector-end" cx={geometry.tx} cy={geometry.ty} r="4" /></>}
         <circle className="writing-annotation-badge" cx={annotation.badge.x} cy={annotation.badge.y} r={annotation.active ? 11 : 9} />
         <text className="writing-annotation-number" x={annotation.badge.x} y={annotation.badge.y} dy=".35em" textAnchor="middle">{annotation.number}</text>
         {annotation.active && <circle key={annotation.id} className="writing-annotation-ping" cx={annotation.badge.x} cy={annotation.badge.y} r="14" />}
       </g>)}
-    </svg>, document.body)}
+    </svg>, geometry.paperHost)}
+    {(() => {
+      const activeAnnotation = active && visible && geometry ? geometry.annotations.find(a => a.active) : undefined;
+      if (!activeAnnotation || !geometry) return null;
+      return createPortal(<svg className="writing-overlay no-print" data-keyboard={keyboardNavigation ? "true" : undefined} aria-hidden="true">
+        <g key={activeAnnotation.id} ref={connectorGroupRef} data-annotation-id={activeAnnotation.id} data-annotation-tone={activeAnnotation.tone} data-active="true" style={{ visibility: geometry.path ? "visible" : "hidden" }}>
+          <path ref={connectorHaloRef} className="writing-connector-halo" d={geometry.path ?? ""} pathLength="1" />
+          <path ref={connectorLineRef} className="writing-connector" d={geometry.path ?? ""} pathLength="1" />
+          <circle ref={connectorEndRef} className="writing-connector-end" cx={geometry.tx} cy={geometry.ty} r="4" />
+        </g>
+      </svg>, document.body);
+    })()}
   </div>;
 }
 import { privateStorage as localStorage, privateStorageEvent } from "../lib/identity";

@@ -28,8 +28,21 @@ export function observeResumeWriting(root: HTMLElement, onActivity: (activity: W
 }
 
 type Line = { x: number; y: number; width: number; height: number };
+export type WritingConnectorRefs = {
+  group: RefObject<SVGGElement | null>;
+  halo: RefObject<SVGPathElement | null>;
+  line: RefObject<SVGPathElement | null>;
+  end: RefObject<SVGCircleElement | null>;
+};
+type ActivePaperBounds = {
+  last: Line;
+  top: number;
+  bottom: number;
+};
 export type WritingGeometry = {
+  paperHost: HTMLElement | null;
   annotations: (WritingAnnotation & { lines: Line[]; badge: { x: number; y: number }; active: boolean })[];
+  activeBounds?: ActivePaperBounds;
   visibility: "visible" | "above" | "below" | "unavailable";
   path?: string; x: number; y: number; tx: number; ty: number;
 };
@@ -49,18 +62,60 @@ function visibleRect(element: HTMLElement) {
   return { left, top, right, bottom };
 }
 
+function computeConnector(
+  canvas: HTMLElement,
+  paperHost: HTMLElement,
+  card: HTMLElement,
+  activeBounds?: ActivePaperBounds,
+): Pick<WritingGeometry, "visibility" | "path" | "x" | "y" | "tx" | "ty"> {
+  const empty: Pick<WritingGeometry, "visibility" | "path" | "x" | "y" | "tx" | "ty"> = {
+    visibility: "unavailable", x: 0, y: 0, tx: 0, ty: 0,
+  };
+  if (!activeBounds) return empty;
+  const to = visibleRect(card);
+  if (to.right <= to.left || to.bottom <= to.top) return empty;
+  const clip = visibleRect(canvas);
+  if (clip.right <= clip.left || clip.bottom <= clip.top) return empty;
+
+  const scaleRect = paperHost.getBoundingClientRect();
+  const scale = paperHost.offsetWidth > 0 ? scaleRect.width / paperHost.offsetWidth : 1;
+  const vpTop = scaleRect.top + activeBounds.top * scale;
+  const vpBottom = scaleRect.top + activeBounds.bottom * scale;
+  if (vpBottom <= clip.top) return { ...empty, visibility: "above" };
+  if (vpTop >= clip.bottom) return { ...empty, visibility: "below" };
+
+  const lastRight = scaleRect.left + (activeBounds.last.x + activeBounds.last.width) * scale;
+  const lastMidY = scaleRect.top + (activeBounds.last.y + activeBounds.last.height / 2) * scale;
+  const x = Math.max(clip.left + 4, Math.min(clip.right - 3, lastRight + 5));
+  const y = Math.max(clip.top + 6, Math.min(clip.bottom - 6, lastMidY));
+  const tx = to.left - 3;
+  const ty = Math.min(to.bottom - 12, to.top + 24);
+  const gutter = Math.min(tx - 12, Math.max(x + 8, scaleRect.right + 10));
+  const path = to.left >= clip.right && gutter > x && ty >= to.top
+    ? `M ${x} ${y} L ${gutter} ${y} L ${gutter} ${ty} L ${tx} ${ty}`
+    : undefined;
+  return { visibility: "visible", path, x, y, tx, ty };
+}
+
 /** One DOM pass per scheduled frame; no DOM writes, model calls or resume mutations. */
 export function measureWritingGeometry(root: HTMLElement, card: HTMLElement, source: WritingSource, annotations: WritingAnnotation[], activeId?: string): WritingGeometry | null {
   if (root.ownerDocument.querySelector('[role="dialog"][aria-modal="true"]:not(.agent-sidebar)')) return null;
   const to = visibleRect(card);
   if (to.right <= to.left || to.bottom <= to.top) return null;
-  const geometry: WritingGeometry = { annotations: [], visibility: "unavailable", x: 0, y: 0, tx: 0, ty: 0 };
+  const geometry: WritingGeometry = { paperHost: null, annotations: [], visibility: "unavailable", x: 0, y: 0, tx: 0, ty: 0 };
   const canvas = root.querySelector<HTMLElement>(".resume-preview-canvas");
   if (!canvas) return geometry;
+  const paperHost = canvas.querySelector<HTMLElement>(".resume-preview-scale");
+  if (!paperHost) return geometry;
   const clip = visibleRect(canvas);
   if (clip.right <= clip.left || clip.bottom <= clip.top) return geometry;
+
+  geometry.paperHost = paperHost;
+  const scaleRect = paperHost.getBoundingClientRect();
+  const scale = paperHost.offsetWidth > 0 ? scaleRect.width / paperHost.offsetWidth : 1;
   const anchors = new Map([...root.querySelectorAll<HTMLElement>("[data-preview-anchor]")].map(element => [element.dataset.previewAnchor, element]));
   const activeKey = writingTargetKey(source.targetRef);
+
   for (const annotation of annotations) {
     const anchor = anchors.get(writingPreviewAnchor(annotation.source));
     if (!anchor || anchor.textContent !== annotation.source.text) continue;
@@ -73,32 +128,35 @@ export function measureWritingGeometry(root: HTMLElement, card: HTMLElement, sou
     const rects = [...range.getClientRects()].filter(rect => rect.width > 0 && rect.height > 0);
     const lines: Line[] = [];
     for (const rect of rects) {
-      const x = Math.max(clip.left, rect.left), y = Math.max(clip.top, rect.top);
-      const width = Math.min(clip.right, rect.right) - x, height = Math.min(clip.bottom, rect.bottom) - y;
+      const x = (rect.left - scaleRect.left) / scale;
+      const y = (rect.top - scaleRect.top) / scale;
+      const width = rect.width / scale;
+      const height = rect.height / scale;
       if (width <= 0 || height <= 0) continue;
       // Inline formatting can return overlapping rects for one line. Merge them.
       const previous = lines.at(-1);
-      if (previous && Math.abs(previous.y - y) < 1 && Math.abs(previous.height - height) < 1 && x <= previous.x + previous.width + 3) {
+      if (previous && Math.abs(previous.y - y) < 1.5 && Math.abs(previous.height - height) < 1.5 && x <= previous.x + previous.width + 3) {
         const left = Math.min(previous.x, x), right = Math.max(previous.x + previous.width, x + width);
         previous.x = left; previous.width = right - left;
       } else lines.push({ x, y, width, height });
     }
-    if (active) {
-      geometry.visibility = lines.length ? "visible" : rects.length && rects.every(rect => rect.bottom <= clip.top) ? "above"
-        : rects.length && rects.every(rect => rect.top >= clip.bottom) ? "below" : "unavailable";
-    }
     const first = lines[0], last = lines.at(-1);
     if (!first || !last) continue;
-    geometry.annotations.push({ ...annotation, active, lines, badge: { x: Math.max(clip.left + 12, first.x - 23), y: Math.max(clip.top + 11, Math.min(clip.bottom - 11, first.y + first.height / 2)) } });
-    if (!active) continue;
-    const x = Math.min(clip.right - 3, last.x + last.width + 5), y = last.y + last.height / 2;
-    const tx = to.left - 3, ty = Math.min(to.bottom - 12, to.top + 24);
-    const paperRight = anchor.closest(".resume-preview-scale")?.getBoundingClientRect().right ?? x;
-    const gutter = Math.min(tx - 12, Math.max(x + 8, paperRight + 10));
-    Object.assign(geometry, { x, y, tx, ty });
-    // Only the active note gets a connector, and never through an overlapping drawer.
-    if (to.left >= clip.right && gutter > x && ty >= to.top) geometry.path = `M ${x} ${y} L ${gutter} ${y} L ${gutter} ${ty} L ${tx} ${ty}`;
+    geometry.annotations.push({
+      ...annotation,
+      active,
+      lines,
+      badge: { x: Math.max(-22, first.x - 23), y: first.y + first.height / 2 },
+    });
+    if (active) {
+      geometry.activeBounds = {
+        last,
+        top: Math.min(...lines.map(l => l.y)),
+        bottom: Math.max(...lines.map(l => l.y + l.height)),
+      };
+    }
   }
+  Object.assign(geometry, computeConnector(canvas, paperHost, card, geometry.activeBounds));
   return geometry;
 }
 
@@ -125,34 +183,103 @@ export function readWritingPreviewSelection(root: HTMLElement, sources: WritingS
   }
 }
 
-/** Overlay geometry is ephemeral, quote-checked, clipped and RAF-batched. */
-export function useWritingGeometry(shell: RefObject<HTMLElement | null>, card: RefObject<HTMLElement | null>, source: WritingSource | undefined, annotations: WritingAnnotation[], activeId?: string) {
+function applyConnectorToDom(
+  refs: WritingConnectorRefs | undefined,
+  connector: Pick<WritingGeometry, "path" | "tx" | "ty">,
+) {
+  if (!refs) return;
+  const group = refs.group.current;
+  if (!group) return;
+  if (connector.path) {
+    refs.halo.current?.setAttribute("d", connector.path);
+    refs.line.current?.setAttribute("d", connector.path);
+    refs.end.current?.setAttribute("cx", String(connector.tx));
+    refs.end.current?.setAttribute("cy", String(connector.ty));
+    group.style.visibility = "visible";
+  } else {
+    group.style.visibility = "hidden";
+  }
+}
+
+/** Paper highlights are GPU-compositor-locked inside `.resume-preview-scale`;
+ * only the active viewport connector tracks scroll synchronously without React re-renders. */
+export function useWritingGeometry(
+  shell: RefObject<HTMLElement | null>,
+  card: RefObject<HTMLElement | null>,
+  source: WritingSource | undefined,
+  annotations: WritingAnnotation[],
+  activeId?: string,
+  connectorRefs?: WritingConnectorRefs,
+) {
   const [geometry, setGeometry] = useState<WritingGeometry | null>(null);
   useEffect(() => {
     const root = shell.current;
     if (!root || !source) { setGeometry(null); return; }
     let frame = 0, disposed = false;
+    let latest: WritingGeometry | null = null;
     const measure = () => {
       frame = 0;
-      setGeometry(card.current ? measureWritingGeometry(root, card.current, source, annotations, activeId) : null);
+      const next = card.current ? measureWritingGeometry(root, card.current, source, annotations, activeId) : null;
+      latest = next;
+      setGeometry(next);
+      if (next) applyConnectorToDom(connectorRefs, next);
     };
     const schedule = () => { if (!disposed && !frame) frame = requestAnimationFrame(measure); };
-    const resize = new ResizeObserver(schedule); resize.observe(root);
+    const syncConnectorOnScroll = () => {
+      if (disposed || !latest?.paperHost || !latest.activeBounds || !card.current) return;
+      const canvas = root.querySelector<HTMLElement>(".resume-preview-canvas");
+      if (!canvas) return;
+      const next = computeConnector(canvas, latest.paperHost, card.current, latest.activeBounds);
+      latest.path = next.path;
+      latest.x = next.x;
+      latest.y = next.y;
+      latest.tx = next.tx;
+      latest.ty = next.ty;
+      applyConnectorToDom(connectorRefs, next);
+      if (latest.visibility !== next.visibility) {
+        latest.visibility = next.visibility;
+        setGeometry(prev => prev ? { ...prev, visibility: next.visibility, path: next.path, tx: next.tx, ty: next.ty } : prev);
+      }
+    };
+    const resize = new ResizeObserver(schedule);
+    resize.observe(root);
     if (card.current) resize.observe(card.current);
     const canvas = root.querySelector<HTMLElement>(".resume-preview-canvas");
     if (canvas) resize.observe(canvas);
-    const mutation = new MutationObserver(schedule);
+    const scaleEl = root.querySelector<HTMLElement>(".resume-preview-scale");
+    if (scaleEl) resize.observe(scaleEl);
+    const mutation = new MutationObserver(records => {
+      if (records.every(r => r.target instanceof Element && r.target.closest(".writing-paper-overlay, .writing-overlay"))) return;
+      schedule();
+    });
     const paper = root.querySelector(".resume-preview-stage");
     if (paper) mutation.observe(paper, { attributes: true, childList: true, subtree: true, characterData: true });
     const layout = root.ownerDocument.body ?? root.closest(".agent-layout") ?? root;
-    const visibility = new MutationObserver(schedule);
+    const visibility = new MutationObserver(records => {
+      if (records.every(r => r.target instanceof Element && r.target.closest(".writing-paper-overlay, .writing-overlay"))) return;
+      schedule();
+    });
     visibility.observe(layout, { childList: true, attributes: true, subtree: true, attributeFilter: ["hidden", "class", "aria-hidden", "aria-modal", "open"] });
-    document.addEventListener("scroll", schedule, true); window.addEventListener("resize", schedule);
+    document.addEventListener("scroll", syncConnectorOnScroll, { capture: true, passive: true });
+    window.addEventListener("resize", schedule);
     // Card/sidebar entrances may finish after the first geometry read.
-    document.addEventListener("animationend", schedule, true); document.addEventListener("transitionend", schedule, true);
-    document.fonts?.addEventListener("loadingdone", schedule); schedule();
-    return () => { disposed = true; cancelAnimationFrame(frame); resize.disconnect(); mutation.disconnect(); visibility.disconnect(); document.removeEventListener("scroll", schedule, true); window.removeEventListener("resize", schedule); document.removeEventListener("animationend", schedule, true); document.removeEventListener("transitionend", schedule, true); document.fonts?.removeEventListener("loadingdone", schedule); };
-  }, [shell, card, source, annotations, activeId]);
+    document.addEventListener("animationend", schedule, true);
+    document.addEventListener("transitionend", schedule, true);
+    document.fonts?.addEventListener("loadingdone", schedule);
+    schedule();
+    return () => {
+      disposed = true;
+      cancelAnimationFrame(frame);
+      resize.disconnect();
+      mutation.disconnect();
+      visibility.disconnect();
+      document.removeEventListener("scroll", syncConnectorOnScroll, true);
+      window.removeEventListener("resize", schedule);
+      document.removeEventListener("animationend", schedule, true);
+      document.removeEventListener("transitionend", schedule, true);
+      document.fonts?.removeEventListener("loadingdone", schedule);
+    };
+  }, [shell, card, source, annotations, activeId, connectorRefs]);
   return geometry;
 }
 
