@@ -3,6 +3,14 @@ import { readRuntimeConnection } from "../lib/runtime-connection";
 
 export const AGENT_HOST_DEV_TOKEN = "better-me-agent-token";
 
+export type VorkMaterialStyle = "gold" | "titanium" | "crystal" | "obsidian";
+
+export interface VorkSceneCustomization {
+  title?: string;
+  subtitle?: string;
+  materialStyle?: VorkMaterialStyle;
+}
+
 export interface VorkStatus {
   available: boolean;
   binaryPath: string | null;
@@ -14,7 +22,9 @@ export interface VorkStatus {
     name: string;
     category: string;
     description: string;
+    thumb?: string;
     defaultResolution: [number, number];
+    supportsCustomization?: boolean;
   }>;
 }
 
@@ -50,6 +60,8 @@ export async function triggerVorkRender(options: {
   presetId: string;
   resolution?: [number, number];
   profile?: "std/draft" | "std/final" | "std/path";
+  samples?: number;
+  customText?: VorkSceneCustomization;
 }): Promise<{ response: VorkRenderResponse; blob: Blob }> {
   const res = await ownedFetch(`${agentOrigin()}/api/v1/agent/vork/render`, {
     method: "POST",

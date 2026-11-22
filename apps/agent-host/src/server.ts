@@ -425,6 +425,12 @@ export function createAgentServer(opts: ServerOptions): http.Server {
           presetId: z.string().min(1).max(64).optional(),
           resolution: z.tuple([z.number().int().min(64).max(4096), z.number().int().min(64).max(4096)]).optional(),
           profile: z.enum(["std/draft", "std/final", "std/path"]).optional(),
+          samples: z.number().int().min(4).max(128).optional(),
+          customText: z.object({
+            title: z.string().max(32).optional(),
+            subtitle: z.string().max(48).optional(),
+            materialStyle: z.enum(["gold", "titanium", "crystal", "obsidian"]).optional(),
+          }).strict().optional(),
         }).strict().parse(await readBody(req));
         const result = await vorkService.render(request);
         return jsonResponse(res, 200, result);

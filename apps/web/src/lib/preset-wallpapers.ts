@@ -9,7 +9,7 @@ export interface PresetWallpaperItem {
 }
 
 export function resolveSavedWallpaper(wallpaper: string): string {
-  return wallpaper.replace(/^(\/wallpapers\/vork_(?:quantum_prism|cyber_neon|sunset_solitude))\.png$/, "$1.jpg");
+  return wallpaper.replace(/^(\/wallpapers\/vork_(?:personal_monogram|quantum_prism|cyber_neon|sunset_solitude))\.png$/, "$1.jpg");
 }
 
 export const WALLPAPER_CATEGORIES = [
@@ -25,33 +25,42 @@ export const WALLPAPER_CATEGORIES = [
 export type WallpaperCategoryId = typeof WALLPAPER_CATEGORIES[number]["id"];
 
 export const PRESET_WALLPAPERS: PresetWallpaperItem[] = [
-  // ================= 0. vork 3D 物理光线追踪 (Metal GPU Raytracing) =================
+  // ================= 0. vork 3D 物理光线追踪 (Metal GPU Path Tracing) =================
+  {
+    id: "vork-personal-monogram",
+    category: "vork",
+    title: { zh: "vork · 专属 3D 品牌铭牌", en: "vork · 3D Brand Monogram" },
+    subtitle: { zh: "OpenPBR 香槟金立体铭文 · 色散玻璃星环与竖棱影棚", en: "Path-Traced 3D Typography & Prism Halo" },
+    url: "/wallpapers/vork_personal_monogram.jpg",
+    thumb: "/wallpapers/thumbs/vork_personal_monogram.jpg",
+    badge: "vork 路径追踪",
+  },
   {
     id: "vork-quantum-prism",
     category: "vork",
-    title: { zh: "vork · 量子光学棱镜与金环", en: "vork · Quantum Prism & Gold" },
-    subtitle: { zh: "Metal GPU 硬件加速光线追踪 · OpenPBR 光学色散与反射", en: "Metal Raytraced · OpenPBR Dispersion Glass" },
+    title: { zh: "vork · 光学星环与晶棱陀螺", en: "vork · Optical Astrolabe" },
+    subtitle: { zh: "六棱光谱色散水晶内核 · 三层拉丝金与钛合金星环", en: "Path-Traced Spectral Dispersion Prism" },
     url: "/wallpapers/vork_quantum_prism.jpg",
     thumb: "/wallpapers/thumbs/vork_quantum_prism.jpg",
-    badge: "vork Metal 光追",
-  },
-  {
-    id: "vork-cyber-neon",
-    category: "vork",
-    title: { zh: "vork · 赛博黑曜石巨碑", en: "vork · Cyber Obsidian Monolith" },
-    subtitle: { zh: "Apple Silicon Metal 实时渲染 · 宝石红透光与矩阵青光", en: "Metal Raytraced · Cyberpunk Monolith" },
-    url: "/wallpapers/vork_cyber_neon.jpg",
-    thumb: "/wallpapers/thumbs/vork_cyber_neon.jpg",
-    badge: "vork Metal 光追",
+    badge: "vork 路径追踪",
   },
   {
     id: "vork-sunset-solitude",
     category: "vork",
-    title: { zh: "vork · 暮光深渊浮岛", en: "vork · Sunset Solitude" },
-    subtitle: { zh: "Slang 着色器几何微表面 · 暖金与深蓝微光漫射", en: "Metal Raytraced · Sunset Abyss" },
+    title: { zh: "vork · 暮金静水安藤拱廊", en: "vork · Golden Hour Sanctuary" },
+    subtitle: { zh: "Nishita 物理暮光天空 · 石灰岩圆拱与无边镜面静水", en: "Nishita Physical Sky & Still Water" },
     url: "/wallpapers/vork_sunset_solitude.jpg",
     thumb: "/wallpapers/thumbs/vork_sunset_solitude.jpg",
-    badge: "vork Metal 光追",
+    badge: "vork 路径追踪",
+  },
+  {
+    id: "vork-cyber-neon",
+    category: "vork",
+    title: { zh: "vork · 黑曜回廊与脉冲光刃", en: "vork · Obsidian Atelier" },
+    subtitle: { zh: "对称倒角黑曜廊柱 · 青琥珀光刃与二向色光学玻璃碑", en: "Path-Traced Obsidian Light Gallery" },
+    url: "/wallpapers/vork_cyber_neon.jpg",
+    thumb: "/wallpapers/thumbs/vork_cyber_neon.jpg",
+    badge: "vork 路径追踪",
   },
 
   // ================= 1. 自然雪山 (Nature & Alps) =================
