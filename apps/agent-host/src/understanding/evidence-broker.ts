@@ -9,7 +9,7 @@ export class EvidenceAccessError extends Error {
   constructor(readonly code: string, message: string) { super(message); this.name = "EvidenceAccessError"; }
 }
 
-export type EvidenceRequest = { operation: "list" | "search" | "read"; path?: string; query?: string; startLine?: number; endLine?: number; offset?: number; length?: number };
+export type EvidenceRequest = { operation: "list" | "search" | "read"; path?: string; query?: string; startLine?: number; endLine?: number; offset?: number; length?: number; maxEvidenceFiles?: number };
 export type EvidenceResult = {
   evidence: UnderstandingEvidence[];
   entries?: { path: string; kind: "file" | "directory" }[];
@@ -151,13 +151,14 @@ export class EvidenceBroker {
     const query = request.query.toLowerCase();
     const evidence: UnderstandingEvidence[] = [];
     const queue = [relative];
-    let scanned = 0, files = 0, skipped = 0;
-    while (queue.length && scanned < 2000 && files < 100 && evidence.length < 20) {
+    let scanned = 0, files = 0, skipped = 0, matchedFiles = 0;
+    const maxEvidenceFiles = Math.max(1, Math.min(20, request.maxEvidenceFiles ?? 20));
+    while (queue.length && scanned < 2000 && files < 100 && evidence.length < 20 && matchedFiles < maxEvidenceFiles) {
       const current = queue.shift()!;
       const directory = await fs.opendir(await this.resolve(grant, current));
       for await (const entry of directory) {
         signal?.throwIfAborted();
-        if (++scanned >= 2000 || files >= 100 || evidence.length >= 20) break;
+        if (++scanned >= 2000 || files >= 100 || evidence.length >= 20 || matchedFiles >= maxEvidenceFiles) break;
         if (deniedPart(entry.name) || entry.isSymbolicLink()) continue;
         const child = path.join(current, entry.name);
         try { await this.assertNotPrivate(path.join(grant.path, child)); }
@@ -166,15 +167,16 @@ export class EvidenceBroker {
         if (!entry.isFile() || !this.isSource(entry.name)) continue;
         files++;
         try {
-          const source = await this.textFile(grant, child, signal);
+          const source = await this.textFile(grant, child, signal), before = evidence.length;
           for (let index = 0; index < source.lines.length && evidence.length < 20; index++) {
             const line = source.lines[index]!;
             if (line.toLowerCase().includes(query) && line.length <= 2000) evidence.push(this.record(grant, child, source.hash, index + 1, index + 1, line, source.text));
           }
+          if (evidence.length > before) matchedFiles++;
         } catch (error) { signal?.throwIfAborted(); if (!(error instanceof EvidenceAccessError)) throw error; skipped++; }
       }
     }
-    return { evidence, skipped, truncated: queue.length > 0 || scanned >= 2000 || files >= 100 || evidence.length >= 20 };
+    return { evidence, skipped, truncated: queue.length > 0 || scanned >= 2000 || files >= 100 || evidence.length >= 20 || matchedFiles >= maxEvidenceFiles };
   }
 
   /** Revalidate scope and directory identity without enumerating it again. No file content cache. */

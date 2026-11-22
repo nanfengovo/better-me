@@ -5,6 +5,16 @@ import path from "node:path";
 import test from "node:test";
 import { ModelUsageMeter, providerTokenCounts, providerTokenUsage } from "../src/tasks/usage-meter.ts";
 
+test("provider cache observations distinguish reported zero, missing, and contradictory values",()=>{
+  const base={input_tokens:100,output_tokens:10};
+  assert.deepEqual(providerTokenCounts({...base,cached_input_tokens:40}),{inputTokens:100,outputTokens:10,cachedInputTokens:40});
+  assert.deepEqual(providerTokenCounts({...base,input_token_details:{cache_read:0}}),{inputTokens:100,outputTokens:10,cachedInputTokens:0});
+  assert.deepEqual(providerTokenCounts({...base,cache_read_input_tokens:20,input_token_details:{cache_read:20}}),{inputTokens:100,outputTokens:10,cachedInputTokens:20});
+  for(const invalid of [{cached_input_tokens:101},{cached_input_tokens:-1},{cached_input_tokens:10,input_token_details:{cache_read:20}},{input_token_details:{cache_read:1.5}}])
+    assert.deepEqual(providerTokenCounts({...base,...invalid}),{inputTokens:100,outputTokens:10});
+  assert.deepEqual(providerTokenCounts({cached_input_tokens:40}),{});
+});
+
 test("per-call counts distinguish reported zero, missing sides and invalid counts", () => {
   assert.deepEqual(providerTokenCounts(undefined), {});
   assert.deepEqual(providerTokenCounts({ total_tokens: 10 }), {});

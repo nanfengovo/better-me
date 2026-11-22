@@ -192,6 +192,29 @@ test("file edits between read and the next decision pause before stale ranked ev
     assert.equal(current.status,"paused");assert.equal(current.error,"source_changed_new_comparison_required");
     assert.equal(calls,1);assert.equal(current.usage.modelCalls,1);assert.equal(current.usage.toolCalls,2);
     assert.equal(current.evidence[0]!.excerpt,"C# 缓存测试，未上线。","original observation remains intact, not silently replaced");
+    const archive=await readPrivateJson(path.join(directory,"owner",current.id+".json")) as {recent:{kind?:string;check?:string;status?:string;call?:number;result?:unknown}[]};
+    const verification=archive.recent.find(row=>row.kind==="career_internal_tool_result");
+    assert.equal(verification?.check,"source_version");assert.equal(verification?.call,2);assert.equal(verification?.status,"observed");
+    assert.deepEqual(verification?.result,{verified:false,error:"source_changed_new_comparison_required"});
+  }finally{await kernel.close();await rm(directory,{recursive:true,force:true});}
+});
+
+test("ordinary directory search is capped by the remaining source verification budget before dispatch",async()=>{
+  const directory=await mkdtemp(path.join(os.tmpdir(),"betterme-closing-search-")),source=path.join(directory,"source");
+  await mkdir(source);for(const name of ["a.cs","b.cs","c.cs"])await writeFile(path.join(source,name),"合成缓存测试记录。");
+  const kernel=new AgentTaskKernel({ownerId:"synthetic-owner",directory:path.join(directory,"owner")});
+  try{
+    let current=await kernel.createTask({...input("closing-search"),directories:[{path:source,label:"合成源码"}],budget:{maxModelCalls:4,maxToolCalls:4,maxActiveMs:60_000}},access),calls=0;
+    await kernel.run(current.id,"start",runInput(current),{runtimeFingerprint:"synthetic-closing-search",reasoner:async prompt=>{
+      const state=JSON.parse(prompt.split("\n\n").at(-1)!);calls++;
+      if(calls===1)return JSON.stringify({kind:"tool",tool:"read_job"});
+      if(calls===2)return JSON.stringify({kind:"tool",tool:"read_resume",id:"f1"});
+      if(calls===3)return JSON.stringify({kind:"tool",tool:"search_directory",id:state.directoryManifest[0].id,query:"缓存"});
+      assert.equal(state.decisionState.closingPlan.requiredTools,1);assert.equal(state.usage.toolCalls,4);
+      assert.equal(state.evidenceIndex.filter((e:{sourceId:string})=>e.sourceId.startsWith("dir:")).length,1);
+      assert.equal(state.recentObservations.findLast((row:{tool?:string})=>row.tool==="search_directory").result.truncated,true);
+      return JSON.stringify({kind:"draft",patches:[],unknowns:["其余项目材料待核对。"]});
+    }},access);current=await settled(kernel,current.id);assert.equal(current.status,"awaiting_review",current.error);assert.equal(calls,4);assert.equal(current.usage.toolCalls,4);
   }finally{await kernel.close();await rm(directory,{recursive:true,force:true});}
 });
 
@@ -234,8 +257,12 @@ for (const stopAction of ["pause", "revoke", "invalidate-session"] as const) tes
     assert.equal(task.status, stopAction === "revoke" ? "revoked" : "paused");
     assert.deepEqual(task.evidence, []);
     assert.equal(task.events.filter(e => e.kind === "tool_result").length, 0);
-    const persisted = await readPrivateJson(path.join(owner, task.id + ".json")) as {recent: unknown[]};
-    assert.deepEqual(persisted.recent, [{ request, call: 1, status: "reserved" }]);
+    const persisted = await readPrivateJson(path.join(owner, task.id + ".json")) as {recent: Record<string,unknown>[]};
+    assert.equal(persisted.recent.length,2);
+    assert.equal(persisted.recent[0]?.kind,"career_model_receipt");
+    assert.equal(persisted.recent[0]?.disposition,"tool_dispatched");
+    const reserved={request,call:1,status:"reserved",runGeneration:persisted.recent[0]?.runGeneration};
+    assert.deepEqual(persisted.recent[1],reserved);
     if (stopAction === "revoke") {
       await assert.rejects(kernel.run(task.id, "resume", runInput(task), {
         runtimeFingerprint, reasoner: async () => { throw Error("revoked task dispatched"); },
@@ -250,7 +277,7 @@ for (const stopAction of ["pause", "revoke", "invalidate-session"] as const) tes
       },
     }, { ...access, session: "fresh-synthetic-session" });
     const end = await settled(kernel, task.id);
-    assert.deepEqual(recovered, [{ request, call: 1, status: "reserved" }]);
+    assert.deepEqual(recovered, [reserved]);
     assert.equal(reads, 1);
     assert.equal(end.usage.toolCalls, 2);
     assert.deepEqual(end.evidence.map(e => e.sourceId), ["job"]);

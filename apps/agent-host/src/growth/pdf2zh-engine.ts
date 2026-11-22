@@ -17,6 +17,7 @@ import { readBoundedJson } from "../privacy/http-cloud.js";
 import { sendPdfCloudText } from "./pdf2zh-cloud.js";
 import { PDF2ZH_PRIVATE_BOOTSTRAP } from "./pdf2zh-private.js";
 import { translationPrompt, validateTranslationCompletion } from "./pdf2zh-completion.js";
+import { AccountModelBudgetError } from "../tasks/account-dispatch.js";
 import {
   type LearningTranslationEngine,
   unavailableTranslationBackend,
@@ -378,7 +379,9 @@ export function createPdf2zhEngine(
             }),
           );
         } catch (error) {
-          if(cloud && !cloudFailure){
+          if(error instanceof AccountModelBudgetError && !cloudFailure){
+            cloudFailure=error.code; stopCloudChild?.();
+          }else if(cloud && !cloudFailure){
             const code=error instanceof Error?error.message:"";
             cloudFailure=/^translation_[a-z_]+$/.test(code)?code:"translation_cloud_request_failed";
             stopCloudChild?.();

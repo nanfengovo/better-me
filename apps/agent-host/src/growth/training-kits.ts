@@ -24,6 +24,7 @@ import {
   type TrainingScreen,
 } from "@better-me/agent-contracts";
 import type { CareerTaskAccess } from "../kernel/service.js";
+import { AccountModelBudgetError } from "../tasks/account-dispatch.js";
 import { LearningStore, learningFail } from "./learning-store.js";
 import {
   examples,
@@ -277,6 +278,7 @@ export class TrainingKits {
             ),
           );
         } catch (error) {
+          if (error instanceof AccountModelBudgetError) return learningFail(error.code, error.status);
           if (error instanceof Error && ["training_career_target_changed", "training_follow_source_changed", "training_transfer_source_changed", "training_kit_not_found"].includes(error.message)) throw error;
           return learningFail("training_local_diagnosis_failed", 422);
         }
@@ -373,6 +375,7 @@ export class TrainingKits {
               scene.steps.every((step, index) => step.mode === actions[index]))) learningFail("training_design_invalid", 422);
           }
         } catch (error) {
+          if (error instanceof AccountModelBudgetError) return learningFail(error.code, error.status);
           if (error instanceof Error && error.message === "training_retest_repeated")
             return learningFail("training_retest_repeated", 422);
           return learningFail("training_design_invalid", 422);
@@ -402,6 +405,7 @@ export class TrainingKits {
               checks = await qualify(source, d, signal);
               break;
             } catch (err) {
+              if (err instanceof AccountModelBudgetError) return learningFail(err.code, err.status);
               if (err instanceof Error && err.message === "training_career_target_changed") throw err;
               if (i === 1 || !(err instanceof TrainingProgramMismatch))
                 return learningFail("training_program_rejected", 422);
@@ -569,8 +573,9 @@ export class TrainingKits {
       let livePin: string;
       try {
         livePin = await this.author.pin(model, signal);
-      } catch {
+      } catch (error) {
         signal.throwIfAborted();
+        if (error instanceof AccountModelBudgetError) return learningFail(error.code, error.status);
         return learningFail("training_writing_review_failed", 422);
       }
       if (livePin !== pin) learningFail("training_writing_model_changed", 409);
@@ -584,8 +589,9 @@ export class TrainingKits {
         raw = await this.author.reviewWriting(model, pin, {
           goal: k.plan.goal, material: trainingWritingMaterial(screen), question: field.label, answer: original,
         }, signal);
-      } catch {
+      } catch (error) {
         signal.throwIfAborted();
+        if (error instanceof AccountModelBudgetError) return learningFail(error.code, error.status);
         return learningFail("training_writing_review_failed", 422);
       }
       signal.throwIfAborted();
@@ -612,14 +618,14 @@ export class TrainingKits {
     await this.once(command.requestId, access);
     let livePin;
     try { livePin = await this.author.pin(model, signal); }
-    catch { signal.throwIfAborted(); return learningFail("training_transfer_failed", 422); }
+    catch (error) { signal.throwIfAborted(); if(error instanceof AccountModelBudgetError)return learningFail(error.code,error.status); return learningFail("training_transfer_failed", 422); }
     if (livePin !== pin) learningFail("training_transfer_model_changed", 409);
     await this.assertCareer(k.plan.career, access);
     if ((await this.read(k.id, access)).revision !== command.revision) learningFail("training_revision_conflict", 409);
     signal.throwIfAborted();
     let raw: unknown;
     try { raw = await this.author.recommendTransfer(model, pin, input, signal); }
-    catch { signal.throwIfAborted(); return learningFail("training_transfer_failed", 422); }
+    catch (error) { signal.throwIfAborted(); if(error instanceof AccountModelBudgetError)return learningFail(error.code,error.status); return learningFail("training_transfer_failed", 422); }
     signal.throwIfAborted();
     await this.store.assert(access);
     await this.assertCareer(k.plan.career, access);

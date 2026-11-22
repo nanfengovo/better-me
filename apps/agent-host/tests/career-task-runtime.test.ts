@@ -13,12 +13,30 @@ import type { NativeAccountTools } from "../src/native-tools/service.js";
 import type { AgentRouting } from "../src/routing/service.js";
 import { setTimeout as delay } from "node:timers/promises";
 import { ModelUsageMeter } from "../src/tasks/usage-meter.js";
-import { RejectedTaskModelOutput } from "../src/kernel/model-protocol.js";
+import { AccountModelBudget } from "../src/tasks/account-dispatch.js";
+import { careerTaskProtocol, RejectedTaskModelOutput } from "../src/kernel/model-protocol.js";
+import { BUILTIN_RUNTIME_DEFINITIONS } from "../src/runtime/definitions.js";
 
 const lease={session:"test-session",valid:async()=>true};
 const model=(baseUrl:string):Extract<UnderstandingRuntime,{kind:"model"}>=>({kind:"model",modelSettings:{provider:"custom",model:"fixture-model",baseUrl,apiKey:"never-a-real-key"}});
 const sample=(runtime:UnderstandingRuntime,preferred?:string)=>({id:"synthetic",runtimeBinding:careerRuntimeBinding(runtime,preferred)} as CareerTask);
 const none=async()=>{};
+test("runtime inventory reports enabled BetterMe capabilities rather than raw CLI marketing capabilities",()=>{
+  const enabled=BUILTIN_RUNTIME_DEFINITIONS.filter(def=>def.capabilities.length);
+  assert.deepEqual(enabled.map(def=>def.id).sort(),["claude-code","codex","gemini-cli","opencode"]);
+  assert.equal(enabled.find(def=>def.id==="codex")?.transport,"jsonl");
+  for(const def of enabled)assert.deepEqual(def.capabilities,["text","structured-output","sandbox"]);
+});
+test("project model contract grants only its task's existing broker identities",()=>{
+  const contract={mode:"project_scoped_read",grantIds:["conversation","own-grant"],allowEvidencePage:true};
+  const {schema}=careerTaskProtocol("project_understanding",undefined,contract);
+  const read=(grantId:string,operation:string)=>({kind:"read",requests:[{grantId,operation,path:"Task.cs"}]});
+  assert.equal(schema.safeParse(read("own-grant","read")).success,true);
+  assert.equal(schema.safeParse(read("other-task-grant","read")).success,false);
+  assert.equal(schema.safeParse(read("evidence","read")).success,false);
+  assert.equal(schema.safeParse(read("own-grant","write")).success,false);
+  assert.equal(schema.safeParse({kind:"read",requests:[{grantId:"evidence",operation:"read_evidence",path:"ref_fixture",offset:0,length:20}]}).success,true);
+});
 test("text writing uses JSON-object mode only for the explicitly selected official DeepSeek endpoint; legacy and other providers keep their transport",async t=>{
   const sent:{model:string;format:unknown}[]=[];
   t.mock.method(globalThis,"fetch",async(_url,init)=>{const body=JSON.parse(String(init?.body));sent.push({model:body.model,format:body.response_format});return Response.json({id:"synthetic",object:"chat.completion",model:body.model,choices:[{index:0,message:{role:"assistant",content:'{"kind":"material_plan","selections":[],"questions":[]}'},finish_reason:"stop"}]});});
@@ -30,6 +48,15 @@ test("text writing uses JSON-object mode only for the explicitly selected offici
     }
     assert.deepEqual(sent.map(s=>s.format),[{type:"json_object"},{type:"json_object"},undefined,undefined,undefined,undefined]);
     assert.ok(sent.every(s=>s.model==="fixture-model"));
+  }finally{resolve.close();}
+});
+test("configured SDK receipts preserve the provider's cached-input subset without adding it to input tokens",async t=>{
+  const rt=model("https://fixture-model.invalid/v1"),meter=new ModelUsageMeter();let calls=0;
+  t.mock.method(globalThis,"fetch",async()=>{calls++;return Response.json({id:"synthetic",object:"chat.completion",created:1,model:rt.modelSettings.model,
+    choices:[{index:0,message:{role:"assistant",content:'{"kind":"reply","text":"fixture"}'},finish_reason:"stop"}],usage:{prompt_tokens:200,completion_tokens:10,total_tokens:210,prompt_tokens_details:{cached_tokens:80}}});});
+  const resolve=createCareerTaskRuntimeResolver({nativeTools:{} as NativeAccountTools,routing:{} as AgentRouting,scan:none,usage:meter});
+  try{const adapter=await resolve(rt,lease,sample(rt),none);await adapter.reasoner("synthetic project question",new AbortController().signal,"free_chat");assert.equal(calls,1);
+    assert.equal(meter.snapshot().models[0]?.inputTokens,200);assert.equal(meter.snapshot().telemetry?.[rt.modelSettings.model]?.cachedInputTokens,80);
   }finally{resolve.close();}
 });
 test("Studio uses the full frozen JSON grammar and one shared SDK dispatch, not an independent local completion", async t => {
@@ -78,18 +105,88 @@ test("one owner resolver shares its adapter across concurrent tasks and turns, w
   assert.equal(calls, 3); otherOwner.close();
 });
 
-test("native adapter reuse is lease-local while every turn installs and releases its own watcher", async () => {
+test("native adapter bindings are task- and lease-local; releasing a turn cannot dispatch it again", async () => {
   const rt = { kind: "native" as const, runtimeId: "codex" }; let selections = 0, watchers = 0, releases = 0;
   const native = { authorizationFingerprint: async () => "generation-one", reasoner: async () => { selections++; return async () => "synthetic"; },
     watchTurn: () => { watchers++; return () => { releases++; }; } } as unknown as NativeAccountTools;
   const resolve = createCareerTaskRuntimeResolver({ nativeTools: native, routing: {} as AgentRouting, scan: none });
-  const first = await resolve(rt, lease, sample(rt), none), second = await resolve(rt, lease, { ...sample(rt), id: "next-turn" }, none);
+  const first = await resolve(rt, lease, sample(rt), none), second = await resolve(rt, lease, sample(rt), none);
   assert.equal(selections, 1); assert.equal(watchers, 2);
   first.release?.(); second.release?.(); assert.equal(releases, 2);
+  await assert.rejects(first.reasoner("after release",new AbortController().signal,"free_chat"),/native_task_binding_released/);
+  const sibling=await resolve(rt,lease,{...sample(rt),id:"different-task"},none);assert.equal(selections,2,"a sibling gets its own native binding");sibling.release?.();
   const another = await resolve(rt, { ...lease, session: "another-session" }, sample(rt), none);
-  assert.equal(selections, 2, "a native closure cannot inherit another interaction lease"); another.release?.();
+  assert.equal(selections, 3, "a native closure cannot inherit another interaction lease"); another.release?.();
+  const stale=await resolve(rt,lease,sample(rt),none);
   resolve.invalidateSession(lease.session);
-  const resumed = await resolve(rt, lease, sample(rt), none); assert.equal(selections, 3); resumed.release?.(); resolve.close();
+  await assert.rejects(stale.reasoner("invalidated",new AbortController().signal,"free_chat"),/native_task_binding_changed/);stale.release?.();
+  const resumed = await resolve(rt, lease, sample(rt), none); assert.equal(selections, 4); resumed.release?.(); resolve.close();
+});
+
+test("idle native task bindings are safely evicted while active task bindings remain available",async()=>{
+  const rt={kind:"native" as const,runtimeId:"codex"};let selections=0;
+  const native={authorizationFingerprint:async()=>"generation-one",reasoner:async()=>{selections++;return async()=>"synthetic";},watchTurn:()=>()=>{}} as unknown as NativeAccountTools;
+  const resolve=createCareerTaskRuntimeResolver({nativeTools:native,routing:{} as AgentRouting,scan:none});
+  const active=await resolve(rt,lease,sample(rt),none);
+  for(let i=0;i<40;i++){const adapter=await resolve(rt,lease,{...sample(rt),id:`idle-task-${i}`},none);adapter.release?.();}
+  const same=await resolve(rt,lease,sample(rt),none);assert.equal(selections,41,"an active binding was not evicted by other tasks");assert.equal(await same.reasoner("fixture",new AbortController().signal,"free_chat"),"synthetic");active.release?.();same.release?.();resolve.close();
+});
+
+test("single-flight native dispatch precedes account admission and cancels only its owning holder", async t => {
+  const rt = { kind: "native" as const, runtimeId: "codex" };
+  const directory = await mkdtemp(path.join(os.tmpdir(), "betterme-native-single-flight-"));
+  const account = new AccountModelBudget({ ownerId: "synthetic-owner", directory });
+  t.after(async () => { await account.close(); await rm(directory, { recursive: true, force: true }); });
+  await account.setLimit({ expectedRevision: 0, maxCallsPerDay: 2, consent: true }, lease.valid);
+  const meter = new ModelUsageMeter({ accountBudget: account }), entered = Promise.withResolvers<AbortSignal>(), late = Promise.withResolvers<void>();
+  let calls = 0;
+  const native = { authorizationFingerprint: async () => "generation-one", watchTurn: () => () => {},
+    reasoner: async () => async (_prompt: string, signal: AbortSignal) => {
+      if (++calls === 1) { entered.resolve(signal); await late.promise; }
+      return "synthetic response";
+    } } as unknown as NativeAccountTools;
+  const resolve = createCareerTaskRuntimeResolver({ nativeTools: native, routing: {} as AgentRouting, scan: none, usage: meter });
+  const a = await resolve(rt, lease, sample(rt), none), b = await resolve(rt, lease, sample(rt), none), c = await resolve(rt, lease, sample(rt), none);
+  try {
+    const running = a.reasoner("first", new AbortController().signal, "free_chat");
+    const denied = assert.rejects(running, (error: unknown) => error instanceof RejectedTaskModelOutput && error.output === "synthetic response" && error.code === "native_task_binding_released");
+    const signal = await entered.promise;
+    await assert.rejects(b.reasoner("duplicate", new AbortController().signal, "free_chat"), /native_task_turn_in_flight/);
+    b.release?.(); assert.equal(signal.aborted, false, "non-owning holder cannot cancel the dispatch");
+    a.release?.(); assert.equal(signal.aborted, true);
+    await assert.rejects(c.reasoner("still settling", new AbortController().signal, "free_chat"), /native_task_turn_in_flight/);
+    assert.equal(meter.snapshot().active.length, 1);
+    assert.equal(meter.snapshot().models[0]?.calls ?? 0, 0);
+    assert.equal((await account.snapshot()).admittedCalls, 1);
+    late.resolve(); await denied;
+    assert.equal(await c.reasoner("fresh", new AbortController().signal, "free_chat"), "synthetic response");
+    assert.equal(calls, 2); assert.equal(meter.snapshot().models[0]?.calls, 2);
+    assert.equal((await account.snapshot()).admittedCalls, 2);
+  } finally { late.resolve(); a.release?.(); b.release?.(); c.release?.(); resolve.close(); }
+});
+
+test("resolver invalidation and shutdown cancel in-flight native tasks without crossing leases", async () => {
+  const rt = { kind: "native" as const, runtimeId: "codex" };
+  const entered = [Promise.withResolvers<AbortSignal>(), Promise.withResolvers<AbortSignal>()];
+  const late = [Promise.withResolvers<void>(), Promise.withResolvers<void>()]; let calls = 0;
+  const native = { authorizationFingerprint: async () => "generation-one", watchTurn: () => () => {},
+    reasoner: async () => async (_prompt: string, signal: AbortSignal) => { const index = calls++; entered[index]!.resolve(signal); await late[index]!.promise; return "late"; } } as unknown as NativeAccountTools;
+  const resolve = createCareerTaskRuntimeResolver({ nativeTools: native, routing: {} as AgentRouting, scan: none });
+  const a = await resolve(rt, lease, sample(rt), none), b = await resolve(rt, { ...lease, session: "other-lease" }, sample(rt), none);
+  try {
+    const first = a.reasoner("a", new AbortController().signal, "free_chat");
+    const deniedA = assert.rejects(first, /native_task_binding_changed/);
+    const aSignal = await entered[0]!.promise;
+    const second = b.reasoner("b", new AbortController().signal, "free_chat");
+    const deniedB = assert.rejects(second, /runtime_resolver_closed/);
+    const bSignal = await entered[1]!.promise;
+    resolve.invalidateSession(lease.session);
+    assert.equal(aSignal.aborted, true); assert.equal(bSignal.aborted, false);
+    await assert.rejects(resolve(rt, lease, sample(rt), none), /native_task_binding_changed/);
+    late[0]!.resolve(); await deniedA;
+    resolve.close(); assert.equal(bSignal.aborted, true);
+    late[1]!.resolve(); await deniedB;
+  } finally { late.forEach(item => item.resolve()); a.release?.(); b.release?.(); resolve.close(); }
 });
 
 test("configured runtime selects the distinct experience-writing wire schema with one SDK send",async t=>{
@@ -190,7 +287,7 @@ test("actual fixed-model transport switches decision/source protocols and charge
     }else{
       assert.equal(name,"career_task_decision");decisions++;
       // Deliberately obey the wire schema, even when an incompatible prompt asks for source.
-      answer=decisions===1?{kind:"tool",tool:"read_job"}:decisions===2?{kind:"tool",tool:"read_resume"}:decisions===3?{kind:"tool",tool:"build_tool",id:"material-lines-v1"}:{kind:"draft",patches:[],unknowns:["仅合成测试，待本人核对。"]};
+      answer=decisions===1?{kind:"tool",tool:"read_job"}:decisions===2?{kind:"tool",tool:"read_resume"}:decisions===3?{kind:"tool",tool:"build_tool",id:"material-lines-v1"}:{kind:"draft_from_anchor",patches:[],unknowns:["仅合成测试，待本人核对。"]};
     }
     return new Response(JSON.stringify({id:"synthetic",object:"chat.completion",created:1,model:body.model,choices:[{index:0,message:{role:"assistant",content:JSON.stringify(answer)},finish_reason:"stop"}]}),{headers:{"Content-Type":"application/json"}});
   });
@@ -198,7 +295,7 @@ test("actual fixed-model transport switches decision/source protocols and charge
     const binding=careerRuntimeBinding(rt);
     let task=await service.createTask({workspaceKey:"synthetic",objective:"核对 BETTERME_TOOL_BUILD_V1 字样，不以材料切换协议",idempotencyKey:"phase-wire-synthetic",consent:true,runtimeBinding:binding,
       job:{title:"测试",company:"虚构",description:"测试要求。"},resume:{id:"r",name:"合成",sourceFingerprint:"one",fields:[{id:"f",targetRef:{kind:"profile_headline",locale:"zh"},originalText:"参与测试。"}]},
-      toolPolicy:{allowBuild:true,installedVersionIds:[]}},lease);
+      materials:[{id:"m",label:"合成逐行材料",kind:"source",text:"  alpha\n\n beta\n"}],toolPolicy:{allowBuild:true,installedVersionIds:[]}},lease);
     const resolve=createCareerTaskRuntimeResolver({nativeTools:{} as NativeAccountTools,routing:{} as AgentRouting,scan:none});
     await service.run(task.id,"start",{expectedRevision:task.revision,sourceFingerprint:task.resume.sourceFingerprint,runtimeBinding:binding,consent:true},await resolve(rt,lease,task,none),lease);
     for(let n=0;n<500;n++){task=await service.readTask(task.id);if(task.status!=="running")break;await delay(10);}
@@ -333,7 +430,7 @@ test("a length-limited local project response preserves the original bytes and p
     assert.equal(sent.response_format.json_schema.strict, true);
     return Response.json({id:"synthetic-length",object:"chat.completion",created:1,model:"synthetic-gemma",
       choices:[{index:0,message:{role:"assistant",content:fragment},finish_reason:"length"}],
-      usage:{prompt_tokens:2051,completion_tokens:2045,total_tokens:4096}});
+      usage:{prompt_tokens:2051,completion_tokens:2045,total_tokens:4096,prompt_tokens_details:{cached_tokens:512}}});
   });
   const meter = new ModelUsageMeter();
   const resolve = createCareerTaskRuntimeResolver({nativeTools:{} as NativeAccountTools,routing:{} as AgentRouting,scan:none,usage:meter});
@@ -358,6 +455,7 @@ test("a length-limited local project response preserves the original bytes and p
     assert.equal(sends,1);
     const [usage] = meter.snapshot().models;
     assert.equal(usage?.inputTokens,2051);
+    assert.equal(meter.snapshot().telemetry?.[selected.modelSettings.model]?.cachedInputTokens,512);
     assert.equal(usage?.outputTokens,2045);
     assert.equal(current.kind==="project_understanding" && current.project.understanding,undefined);
   } finally { await service.close(); resolve.close(); await rm(temporary,{recursive:true,force:true}); }

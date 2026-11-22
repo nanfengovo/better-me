@@ -23,6 +23,16 @@ export const UnderstandingCheckpointSchema = z.object({
   turn: z.number().int().nonnegative(), status: z.enum(["reading", "synthesizing", "partial", "complete"]),
   used: z.number().int().nonnegative(), budget: z.number().int().positive(),
   evidenceIds: z.array(z.string()).max(2000), reusedDirectories: z.number().int().nonnegative(),
+  closingReserve: z.object({ modelCalls: z.number().int().nonnegative(), toolCalls: z.number().int().nonnegative() }).optional(),
+  confirmationTools: z.number().int().nonnegative().optional(),
+  stopReason: z.enum(["closing_reserve", "insufficient_budget", "unknown_outcome"]).optional(),
+  pendingSteps: z.number().int().nonnegative().optional(),
+  deferredSteps: z.number().int().nonnegative().optional(),
+  modelOutcomeUnknown: z.boolean().optional(),
+});
+export const UnderstandingExecutionBudgetSchema = z.object({
+  usage: z.object({modelCalls:z.number().int().nonnegative(),toolCalls:z.number().int().nonnegative(),activeMs:z.number().nonnegative()}),
+  budget: z.object({maxModelCalls:z.number().int().positive(),maxToolCalls:z.number().int().positive(),maxActiveMs:z.number().positive()}),
 });
 /** File type is only a provenance boundary; code is not proof of deployment or authorship. */
 export function isImplementationEvidencePath(file: string): boolean {
@@ -78,6 +88,7 @@ export type UnderstandingSession = {
   events: UnderstandingEvent[];
   understanding?: ProjectUnderstanding;
   checkpoint?: z.infer<typeof UnderstandingCheckpointSchema>;
+  executionBudget?: z.infer<typeof UnderstandingExecutionBudgetSchema>;
   summaryHash?: string;
   question?: UnderstandingQuestion;
   confirmation?: { revision: number; summaryHash: string; confirmedAt: string };
@@ -100,7 +111,7 @@ export const UnderstandingSessionSchema = z.object({
   messages: z.array(z.object({ id: z.string(), role: z.enum(["user", "agent", "system"]), text: z.string(), at: z.string(), question: UnderstandingQuestionSchema.optional(), selectedOptionIds: z.array(z.string()).optional(), supersedesSourceId: z.string().min(1).optional() })),
   events: z.array(z.object({ sequence: z.number().int(), at: z.string(), label: z.string(), kind: z.enum(["reading", "thinking", "waiting", "completed", "error", "cancelled"]) })),
   understanding: ProjectUnderstandingSchema.optional(), summaryHash: z.string().optional(), question: UnderstandingQuestionSchema.optional(),
-  checkpoint: UnderstandingCheckpointSchema.optional(),
+  checkpoint: UnderstandingCheckpointSchema.optional(), executionBudget: UnderstandingExecutionBudgetSchema.optional(),
   confirmation: z.object({ revision: z.number().int(), summaryHash: z.string(), confirmedAt: z.string() }).optional(),
   error: z.object({ code: z.string(), message: z.string(), recoverable: z.boolean() }).optional(),
 });
@@ -117,6 +128,7 @@ export const UnderstandingTurnSchema = z.object({
   answer: z.string().max(16000).default(""),
   selectedOptionIds: z.array(z.string().min(1).max(120)).max(8).default([]),
   consentToSend: z.literal(true),
+  resumeCheckpoint: z.object({ turn: z.number().int().positive(), mode: z.enum(["continue", "summarize"]) }).strict().optional(),
 });
 export type UnderstandingTurnInput = z.infer<typeof UnderstandingTurnSchema>;
 export const UnderstandingConfirmSchema = z.object({ expectedRevision: z.number().int().nonnegative(), summaryHash: z.string().min(1).max(128) });

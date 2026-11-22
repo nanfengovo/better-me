@@ -4,6 +4,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 import { privateDirectory } from "../identity/private-json.js";
+import { AccountModelBudgetError } from "../tasks/account-dispatch.js";
 import type { CodingCase, CodingCheck, CodingGenerator } from "./coding-engine.js";
 
 export class CodingTaskError extends Error {
@@ -101,6 +102,7 @@ const limited = (t: CodingTask) => t.attemptsUsed >= t.maxAttempts || t.activeMs
 const externalCodes = new Set(["coding_model_not_local", "coding_model_metadata_invalid", "coding_local_transport_unavailable",
   "coding_local_response_limit", "coding_invalid_model_output", "coding_request_limit"]);
 function safeEngineCode(err: unknown, fallback: string) {
+  if (err instanceof AccountModelBudgetError) return err.code;
   if (!(err instanceof Error)) return fallback;
   if (err.message === "coding_model_changed") return "coding_model_digest_changed";
   return externalCodes.has(err.message) ? err.message : fallback;
@@ -350,7 +352,7 @@ export class CodingTaskService {
       try {
         const timeout = deadline.aborted || Date.now() - s.reservation.started >= s.reservation.ms;
         const denied = !allowed || lease.signal?.aborted || issue === "coding_lease_invalid";
-        if (denied || controller.signal.aborted || timeout || bindingProblem(issue)) {
+        if (denied || controller.signal.aborted || timeout || bindingProblem(issue) || issue === "account_model_budget_exhausted" || issue?.startsWith("account_budget_")) {
           const code = denied ? "coding_lease_invalid" : timeout ? "coding_step_timeout" : issue ?? "coding_step_interrupted";
           this.interrupt(s, "paused", code, timeout);
           this.save(db, s);

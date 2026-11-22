@@ -3,8 +3,8 @@ import path from "node:path";
 import { nativeDefaults, type NativeId } from "../../src/native-tools/adapters.js";
 import type { NativeProcessInput, NativeProcessRunner } from "../../src/native-tools/process.js";
 
-export function nativeFrames(id: NativeId, text: string): string {
-  const events = id === "codex" ? [{ type: "thread.started" }, { type: "turn.started" }, { type: "item.completed", item: { type: "agent_message", text } }, { type: "turn.completed" }]
+export function nativeFrames(id: NativeId, text: string, usage?: unknown): string {
+  const events = id === "codex" ? [{ type: "thread.started" }, { type: "turn.started" }, { type: "item.completed", item: { type: "agent_message", text } }, { type: "turn.completed", usage }]
     : id === "claude-code" ? [{ type: "system", subtype: "init", tools: [], mcp_servers: [], plugins: [] }, { type: "assistant", message: { content: [{ type: "text", text }] } }, { type: "result", subtype: "success", is_error: false, result: text }]
     : id === "gemini-cli" ? [{ type: "init" }, { type: "message", role: "user", content: "synthetic" }, { type: "message", role: "assistant", content: text, delta: true }, { type: "result", status: "success" }]
     : [{ type: "step_start" }, { type: "text", part: { text } }, { type: "step_finish", part: { reason: "stop" } }];
@@ -15,6 +15,7 @@ export class FixtureNativeProcess implements NativeProcessRunner {
   isolated = true; executions: NativeProcessInput[] = []; text = '{"kind":"reply","text":"synthetic response"}';
   gate?: Promise<void>; deviceGate?: Promise<void>; deviceStarts = 0;
   claudeStarts = 0;
+  usage?: unknown;
   async isolation() { return this.isolated; }
   async run(input: NativeProcessInput) {
     if (input.args.includes("--help")) return Object.values(nativeDefaults).flatMap(item => item.flags).join(" ");
@@ -42,6 +43,6 @@ export class FixtureNativeProcess implements NativeProcessRunner {
     }
     this.executions.push(input); if (this.gate) await this.gate;
     const id: NativeId = input.args[0] === "exec" ? "codex" : input.args[0] === "run" ? "opencode" : input.args.includes("--print") ? "claude-code" : "gemini-cli";
-    const result = nativeFrames(id, this.text); input.onOutput?.(result); return result;
+    const result = nativeFrames(id, this.text, this.usage); input.onOutput?.(result); return result;
   }
 }

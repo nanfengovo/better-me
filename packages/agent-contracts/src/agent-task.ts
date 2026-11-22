@@ -94,7 +94,11 @@ export const ProjectUnderstandingTaskDecisionSchema=z.discriminatedUnion("kind",
   z.object({kind:z.literal("read"),requests:z.array(z.object({
     grantId:id,operation:z.enum(["list","search","read","read_evidence"]),path:z.string().max(2000).default(""),query:z.string().max(200).optional(),
     startLine:z.number().int().positive().optional(),endLine:z.number().int().positive().optional(),offset:z.number().int().nonnegative().optional(),length:z.number().int().positive().max(4000).optional(),
-  }).strict()).min(1).max(8)}).strict(),UnderstandingDecisionSchema.options[1],
+  }).strict()).min(1).max(8),
+    // Advisory investigation focus, not a command or an authorization. Optional
+    // for existing providers and persisted read decisions.
+    focus:z.object({question:z.string().trim().min(1).max(500),expectedEvidence:z.string().trim().min(1).max(500)}).strict().optional(),
+  }).strict(),UnderstandingDecisionSchema.options[1],
 ]);
 export type ProjectUnderstandingTaskDecision=z.infer<typeof ProjectUnderstandingTaskDecisionSchema>;
 export const JdMatchTaskCreateSchema=z.object({

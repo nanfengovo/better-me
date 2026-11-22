@@ -10,6 +10,11 @@ import { NativeOutput } from "../src/native-tools/adapters.js";
 import { IsolatedNativeProcess, NativeToolError, isPublicProviderAddress, nativeEnvironment, nativeSandboxProfile } from "../src/native-tools/process.js";
 import { FixtureNativeProcess, nativeFrames } from "./fixtures/native-process.js";
 import { windowsPowerShellEnvironment } from "./fixtures/windows-powershell.js";
+import { createCareerTaskRuntimeResolver } from "../src/tasks/runtime.js";
+import { ModelUsageMeter } from "../src/tasks/usage-meter.js";
+import { providerJournalFields } from "../src/tasks/provider-observation.js";
+import { careerRuntimeBinding } from "@better-me/agent-contracts";
+import type { AgentRouting } from "../src/routing/service.js";
 
 const lease = (session = "session-a"): NativeLease => ({ session, valid: async () => true });
 const authorization = (apiKey = "synthetic-account-a-key") => ({ mode: "api-key", apiKey, model: "synthetic-model", consent: true });
@@ -65,6 +70,71 @@ async function setup() {
   const b = new NativeAccountTools({ directory: path.join(directory, "b"), registry, runner });
   return { directory, runner, registry, a, b, async close() { await a.close(); await b.close(); await fs.rm(directory, { recursive: true, force: true }); } };
 }
+
+test("Codex terminal usage reaches the owner meter through the actual career task adapter", async () => {
+  const f = await setup();
+  const meter = new ModelUsageMeter();
+  const resolve = createCareerTaskRuntimeResolver({ nativeTools: f.a, routing: {} as AgentRouting, scan: async () => {}, usage: meter });
+  try {
+    await f.a.authorizeApi("codex", authorization(), lease());
+    const selected = { kind: "native" as const, runtimeId: "codex" };
+    const runtime = await resolve(selected, lease(), { id: "synthetic", runtimeBinding: careerRuntimeBinding(selected) }, async () => {});
+    f.runner.usage = { input_tokens: 1234, cached_input_tokens: 1000, output_tokens: 56 };
+    const first = await runtime.reasoner("synthetic prompt", new AbortController().signal, "free_chat");
+    f.runner.usage = { input_tokens: -1, output_tokens: 99 };
+    const second = await runtime.reasoner("synthetic prompt", new AbortController().signal, "free_chat");
+    const firstReceipt = providerJournalFields(first, 1).providerObservation?.nativeDispatch;
+    const secondReceipt = providerJournalFields(second, 2).providerObservation?.nativeDispatch;
+    assert.equal(firstReceipt?.mode, "one-shot-isolated");
+    assert.equal(providerJournalFields(first,1).providerObservation?.cachedInputTokens,1000);
+    assert.equal(secondReceipt?.mode, "one-shot-isolated", "missing usage must not suppress a completed dispatch receipt");
+    assert.match(firstReceipt!.dispatchId, /^[0-9a-f-]{36}$/);
+    assert.notEqual(firstReceipt?.dispatchId, secondReceipt?.dispatchId);
+    assert.equal(f.runner.executions.length, 2);
+    assert.notEqual(f.runner.executions[0]!.directory, f.runner.executions[1]!.directory);
+    for (const execution of f.runner.executions) await assert.rejects(fs.stat(execution.directory), /ENOENT/);
+    const [entry] = meter.snapshot().models;
+    assert.equal(entry?.calls, 2);
+    assert.equal(entry?.metered, true);
+    assert.equal(entry?.inputTokens, 1234);
+    assert.equal(entry?.outputTokens, 56);
+    assert.equal(meter.snapshot().telemetry?.codex?.cachedInputTokens,1000);
+    assert.deepEqual(meter.snapshot().active, []);
+    runtime.release?.();
+  } finally { resolve.close(); await f.close(); }
+});
+
+test("task release aborts the isolated dispatcher and a released queued task never launches", { timeout: 15_000 }, async () => {
+  const f = await setup(), meter = new ModelUsageMeter();
+  const resolve = createCareerTaskRuntimeResolver({ nativeTools: f.a, routing: {} as AgentRouting, scan: async () => {}, usage: meter });
+  const gate = Promise.withResolvers<void>();
+  try {
+    await f.a.authorizeApi("codex", authorization(), lease());
+    f.runner.gate = gate.promise;
+    const selected = { kind: "native" as const, runtimeId: "codex" };
+    const task = (id: string) => ({ id, runtimeBinding: careerRuntimeBinding(selected) });
+    const first = await resolve(selected, lease(), task("first"), async () => {});
+    const sibling = await resolve(selected, lease(), task("queued"), async () => {});
+    const running = first.reasoner("first synthetic prompt", new AbortController().signal, "free_chat");
+    const denied = assert.rejects(running, /native_task_binding_released/);
+    while (!f.runner.executions.length) await new Promise<void>(done => setTimeout(done, 1));
+    const queued = sibling.reasoner("queued synthetic prompt", new AbortController().signal, "free_chat");
+    const deniedQueued = assert.rejects(queued, /native_task_binding_released/);
+    while (meter.snapshot().active.length !== 2) await new Promise<void>(done => setTimeout(done, 1));
+    const isolatedSignal = f.runner.executions[0]!.signal!;
+    sibling.release?.(); assert.equal(isolatedSignal.aborted, false);
+    await deniedQueued; // Do not wait for the original process to settle.
+    assert.equal(meter.snapshot().active.length, 1);
+    assert.equal(f.runner.executions.length, 1);
+    first.release?.(); assert.equal(isolatedSignal.aborted, true);
+    gate.resolve(); await denied;
+    assert.equal(f.runner.executions.length, 1);
+    assert.equal(meter.snapshot().models[0]?.calls, 2, "already-admitted work is not refunded on cancellation");
+    assert.deepEqual(meter.snapshot().active, []);
+    await assert.rejects(fs.stat(f.runner.executions[0]!.directory), /ENOENT/);
+    assert.equal((await f.a.capabilities()).find(item => item.id === "codex")?.code, "needs_verification");
+  } finally { gate.resolve(); resolve.close(); await f.close(); }
+});
 
 test("installed tools require fresh owner authorization; no shared environment/key/history import", async () => {
   const fixture = await setup();
@@ -130,6 +200,27 @@ test("logout invalidates both running and queued native calls, including A to B 
     await assert.rejects(f.a.reasoner("opencode", lease()), /identity_changed/);
     const fresh = await f.a.reasoner("opencode", lease("session-a-returned")); assert.equal(await fresh("fresh", new AbortController().signal), f.runner.text);
   } finally { release?.(); await f.close(); }
+});
+
+test("canceling a queued native waiter settles immediately but preserves the physical process barrier", { timeout: 15_000 }, async () => {
+  const f = await setup(), gate = Promise.withResolvers<void>();
+  try {
+    await f.a.authorizeApi("opencode", authorization(), lease());
+    const run = await f.a.reasoner("opencode", lease());
+    f.runner.gate = gate.promise;
+    const first = run("first synthetic", new AbortController().signal);
+    while (!f.runner.executions.length) await new Promise<void>(done => setTimeout(done, 1));
+    const cancel = new AbortController();
+    const queued = run("canceled synthetic", cancel.signal);
+    const rejected = assert.rejects(queued, /native_task_binding_released/);
+    cancel.abort(new NativeToolError("native_task_binding_released", 409));
+    await rejected;
+    const third = run("third synthetic", new AbortController().signal);
+    assert.equal(f.runner.executions.length, 1);
+    gate.resolve(); await Promise.all([first, third]);
+    assert.deepEqual(f.runner.executions.map(execution => execution.stdin), ["first synthetic", "third synthetic"]);
+    for (const execution of f.runner.executions) await assert.rejects(fs.stat(execution.directory), /ENOENT/);
+  } finally { gate.resolve(); await f.close(); }
 });
 
 test("reauthorization and source cancellation reject late success without overwriting current credentials", async () => {
@@ -219,6 +310,25 @@ test("Claude native subscription metadata cannot enable tools or replace a compl
     const denied = new NativeOutput("claude-code"); denied.feed(lines[0] + "\n"); assert.throws(() => denied.feed(frame));
   }
   const incomplete = new NativeOutput("claude-code"); incomplete.feed(lines[0] + "\n" + allowed); assert.throws(() => incomplete.finish(), /incomplete_result/);
+});
+
+test("optional provider session identity is checked within an isolated dispatch and never needed for resuming", () => {
+  for (const id of ["codex", "claude-code", "opencode", "gemini-cli"] as const) {
+    const field = id === "codex" ? "thread_id" : id === "opencode" ? "sessionID" : "session_id";
+    const events = nativeFrames(id, "synthetic").trim().split("\n").map(line => JSON.parse(line) as Record<string, unknown>);
+    const valid = new NativeOutput(id);
+    for (const event of events) valid.feed(JSON.stringify({ ...event, [field]: "fixture-session" }) + "\n");
+    assert.equal(valid.finish(), "synthetic"); assert.equal(valid.providerSessionObserved, true);
+    const changed = new NativeOutput(id);
+    changed.feed(JSON.stringify({ ...events[0], [field]: "fixture-session" }) + "\n");
+    assert.throws(() => changed.feed(JSON.stringify({ ...events[1], [field]: "other-session" }) + "\n"), /protocol_violation/);
+    const absent = new NativeOutput(id); absent.feed(nativeFrames(id, "synthetic"));
+    assert.equal(absent.finish(), "synthetic"); assert.equal(absent.providerSessionObserved, false);
+  }
+  const duplicate = new NativeOutput("codex"); duplicate.feed('{"type":"thread.started"}\n{"type":"turn.started"}\n');
+  assert.throws(() => duplicate.feed('{"type":"turn.started"}\n'), /protocol_violation/);
+  const missing = new NativeOutput("codex"); missing.feed('{"type":"thread.started"}\n');
+  assert.throws(() => missing.feed('{"type":"turn.completed"}\n'), /protocol_violation/);
 });
 
 test("output decoders reject tools, duplicate completion, truncation and malformed JSON for every installed adapter", () => {

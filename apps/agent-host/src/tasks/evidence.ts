@@ -22,7 +22,7 @@ export function evidence(kind:CareerTaskEvidence["kind"],sourceId:string,label:s
   return {id:`ev_${digest([kind,sourceId,hash,startOffset,endOffset,excerpt]).slice(0,28)}`,kind,sourceId,label,excerpt,hash,startLine:full.slice(0,startOffset).split("\n").length,endLine:full.slice(0,endOffset).split("\n").length,startOffset,endOffset,sourceLength:full.length};
 }
 export type Observation={evidence:CareerTaskEvidence[];detail:unknown};
-export async function observe(task:CareerTask, grants:UnderstandingGrant[], broker:EvidenceBroker, req:Tool,signal:AbortSignal):Promise<Observation>{
+export async function observe(task:CareerTask, grants:UnderstandingGrant[], broker:EvidenceBroker, req:Tool,signal:AbortSignal,maxEvidenceFiles?:number):Promise<Observation>{
   signal.throwIfAborted();
   const start=req.startLine??1,end=req.endLine;
   switch(req.tool){
@@ -46,7 +46,7 @@ export async function observe(task:CareerTask, grants:UnderstandingGrant[], brok
     default:{
       const grant=grants.find(g=>g.id===req.id&&!g.revokedAt);if(!grant)throw new CareerTaskError("directory_not_granted",403);
       const operation=req.tool==="list_directory"?"list":req.tool==="search_directory"?"search":"read";
-      const res=await broker.execute(grant,{operation,path:req.path,query:req.query,startLine:req.startLine,endLine:req.endLine,offset:req.offset,length:req.length},signal);
+      const res=await broker.execute(grant,{operation,path:req.path,query:req.query,startLine:req.startLine,endLine:req.endLine,offset:req.offset,length:req.length,...(operation==="search"&&maxEvidenceFiles!==undefined?{maxEvidenceFiles}:{})},signal);
       return {evidence:res.evidence.map(e=>({id:e.id,kind:isImplementationEvidencePath(e.path)?"source":"design",sourceId:`dir:${grant.id}`,label:`${grant.label}/${e.path}`,excerpt:e.excerpt,hash:e.hash,path:e.path,startLine:e.startLine,endLine:e.endLine,startOffset:e.startOffset,endOffset:e.endOffset,sourceLength:e.sourceLength})),detail:{entries:res.entries,truncated:res.truncated,skipped:res.skipped}};
     }
   }

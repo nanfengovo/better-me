@@ -1,7 +1,14 @@
 import type { CareerTaskModelOutput } from "../kernel/model-protocol.js";
 import type { ProviderTokenUsage } from "./usage-meter.js";
 
-export type ProviderObservation = Readonly<{ wallMs: number } & Partial<ProviderTokenUsage>>;
+/** Host-generated receipt for a completed isolated dispatch, not a reusable
+ * provider session or permission. The provider's identifier never leaves the decoder. */
+export type NativeDispatchReceipt = Readonly<{
+  dispatchId: string;
+  mode: "one-shot-isolated";
+  providerSessionObserved: boolean;
+}>;
+export type ProviderObservation = Readonly<{ wallMs: number; nativeDispatch?: NativeDispatchReceipt } & Partial<ProviderTokenUsage>>;
 const observations = new WeakMap<object, ProviderObservation>();
 
 /** The configured adapter records its own response object, before parsing model text. */

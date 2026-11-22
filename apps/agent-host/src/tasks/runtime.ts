@@ -2,17 +2,19 @@ import { createHash } from "node:crypto";
 import { toJsonSchema } from "@langchain/core/utils/json_schema";
 import { ChatOpenAI } from "@langchain/openai";
 import { careerRuntimeBinding, type CareerTask, type ResumeCandidateSource } from "@better-me/agent-contracts";
-import { careerTaskProtocol, RejectedTaskModelOutput, type CareerTaskModelPhase, type CareerTaskReasoner } from "../kernel/model-protocol.js";
+import { careerTaskProtocol, RejectedTaskModelOutput, type CareerTaskModelOutput, type CareerTaskModelPhase, type CareerTaskReasoner } from "../kernel/model-protocol.js";
 import { buildModel,DeepSeekApiError } from "../model.js";
 import {CareerTaskError} from "./evidence.js";
 import type { UnderstandingRuntime } from "../understanding/http.js";
 import type { NativeAccountTools, NativeLease } from "../native-tools/service.js";
 import { NativeToolError } from "../native-tools/process.js";
+import { NativeTaskAdapters } from "../native-tools/task-adapters.js";
+import type { ProjectContextBudget } from "../kernel/project-context-compiler.js";
 import type { AgentRouting } from "../routing/service.js";
 import type { ChatGptPlanService } from "../chatgpt/service.js";
 import { ChatGptError } from "../chatgpt/errors.js";
-import { providerTokenCounts, type ModelUsageEntry, type ModelUsageMeter } from "./usage-meter.js";
-import { providerObservation, recordProviderObservation } from "./provider-observation.js";
+import { providerTokenCounts, type ModelUsageEntry, type ModelUsageMeter, type ProviderTokenUsage } from "./usage-meter.js";
+import { providerObservation, recordProviderObservation, type NativeDispatchReceipt } from "./provider-observation.js";
 
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
@@ -22,12 +24,14 @@ export function createCareerTaskRuntimeResolver(deps: {
   nativeTools: NativeAccountTools; routing: AgentRouting; scan: () => Promise<void>;
   chatGpt?: ChatGptPlanService;
   usage?: ModelUsageMeter;
+  projectContextBudget?: ProjectContextBudget;
   /** Trusted offline test seam. HTTP cannot inject a reasoner. */
   reasoner?: (runtime: UnderstandingRuntime) => Promise<CareerTaskReasoner>;
 }) {
   // makeOwner constructs this resolver exactly once. Adapters are reused across
   // task kinds and turns; per-turn lease checks/watchers are never cached.
   const adapters = new Map<string, { session?: string; pending: Promise<CareerTaskReasoner> }>();
+  const nativeAdapters = new NativeTaskAdapters();
   let closed = false;
   async function adapter(key: string, create: () => Promise<CareerTaskReasoner>, session?: string) {
     if (closed) throw new NativeToolError("runtime_resolver_closed", 409);
@@ -47,9 +51,12 @@ export function createCareerTaskRuntimeResolver(deps: {
   const resolve = async (runtime: UnderstandingRuntime, lease: NativeLease, task: Pick<CareerTask,"id"|"runtimeBinding">, cancel: () => Promise<void>) => {
     const checkLease = async () => { if (!await lease.valid()) throw new NativeToolError("identity_changed", 409); };
     await checkLease();
-    let reasoner: CareerTaskReasoner;
+    let reasoner: CareerTaskReasoner | undefined;
+    let nativeTurn: ((signal: AbortSignal, invoke: (inner: CareerTaskReasoner, signal: AbortSignal) => Promise<CareerTaskModelOutput>) => Promise<CareerTaskModelOutput>) | undefined;
     let runtimeFingerprint: string;
     let release: (() => void) | undefined;
+    let nativeReleased = false;
+    let nativeBindingCurrent: (()=>boolean) | undefined;
     let preferred: string | undefined;
     let authorization: { id: string; fingerprint: string } | undefined;
     let chatGptAuthorization: string | undefined;
@@ -76,12 +83,20 @@ export function createCareerTaskRuntimeResolver(deps: {
       reasoner = await adapter(runtimeFingerprint, async () => async (prompt, signal, phase, images, candidateSource, analysisContract) => {
         if (images?.length) throw new NativeToolError("task_images_not_supported", 422);
         const protocol = careerTaskProtocol(phase, candidateSource, analysisContract);
+        const started = performance.now();
         const result = await accountCall(() => account.respondTask({ profileId: runtime.profileId, model: runtime.model,
           instructions: [protocol.instructions, `Host output schema: ${JSON.stringify(protocol.jsonSchema??toJsonSchema(protocol.schema))}`].join("\n\n"),
           input: [{ role: "user", content: prompt }],
         }, signal, pin));
         if (result.profileId !== runtime.profileId || result.model !== runtime.model) throw new NativeToolError("runtime_binding_changed", 409);
-        return { text: result.text, finishReason: result.finishReason };
+        const output = { text: result.text, finishReason: result.finishReason };
+        recordProviderObservation(output, {
+          wallMs: Math.round(performance.now() - started),
+          ...(result.usage?.inputTokens !== undefined ? { inputTokens: result.usage.inputTokens } : {}),
+          ...(result.usage?.outputTokens !== undefined ? { outputTokens: result.usage.outputTokens } : {}),
+          ...(result.usage?.cachedInputTokens !== undefined ? { cachedInputTokens: result.usage.cachedInputTokens } : {}),
+        });
+        return output;
       });
     } else if (runtime.kind === "model") {
       const settings = structuredClone(runtime.modelSettings);
@@ -122,7 +137,7 @@ export function createCareerTaskRuntimeResolver(deps: {
             }
             const output = { text: choice.message.content, finishReason: choice.finish_reason };
             recordProviderObservation(output, { wallMs: Math.round(performance.now()-started),
-              ...providerTokenCounts(wire.usage && {input_tokens:wire.usage.prompt_tokens,output_tokens:wire.usage.completion_tokens}) });
+              ...providerTokenCounts(wire.usage && {input_tokens:wire.usage.prompt_tokens,output_tokens:wire.usage.completion_tokens,input_token_details:{cache_read:wire.usage.prompt_tokens_details?.cached_tokens}}) });
             return output;
           }
           const response = await model.invoke([{ role: "system", content: protocol.instructions }, { role: "user", content }], {
@@ -145,23 +160,37 @@ export function createCareerTaskRuntimeResolver(deps: {
       const pin = await deps.nativeTools.authorizationFingerprint(selected, lease);
       authorization = { id: selected, fingerprint: pin };
       runtimeFingerprint = hash(["owner-native-v1", selected, pin, runtime.kind === "unified" ? runtime.expectedRevision : null]);
-      // NativeAccountTools binds the execution closure to an interaction lease;
-      // sharing it with another session would borrow the wrong authorization.
-      reasoner = await adapter(hash([runtimeFingerprint, lease.session]), async () => {
+      // A stateless native binding is task-local, not shared by sibling tasks
+      // or sessions. Each individual subprocess still runs with fresh isolation.
+      const acquired = await nativeAdapters.acquire(hash([runtimeFingerprint, lease.session, task.id]), lease.session, async () => {
         const native = await deps.nativeTools.reasoner(selected, lease);
-        return (prompt, signal, phase, images, candidateSource, analysisContract) => {
+        return async (prompt, signal, phase, images, candidateSource, analysisContract) => {
           if(images?.length)throw new NativeToolError("task_images_not_supported",422);
           const protocol = careerTaskProtocol(phase, candidateSource, analysisContract);
-          return native([protocol.instructions, `Host output schema: ${JSON.stringify(protocol.jsonSchema??toJsonSchema(protocol.schema))}`, prompt].join("\n\n"), signal);
+          const started = performance.now();
+          let usage: ProviderTokenUsage | undefined;
+          let receipt: NativeDispatchReceipt | undefined;
+          const text = await native([protocol.instructions, `Host output schema: ${JSON.stringify(protocol.jsonSchema??toJsonSchema(protocol.schema))}`, prompt].join("\n\n"), signal, reported => { usage = reported; }, reported => { receipt = reported; });
+          if (!usage && !receipt) return text;
+          const output = { text };
+          recordProviderObservation(output, { wallMs: Math.round(performance.now()-started), ...usage, ...(receipt && { nativeDispatch: receipt }) });
+          return output;
         };
-      }, lease.session);
-      release = runtime.kind === "unified"
-        ? await deps.routing.watchTurn(`career-task:${task.id}`, lease, cancel)
-        : deps.nativeTools.watchTurn(`career-task:${task.id}`, selected, lease, cancel);
+      });
+      nativeTurn=acquired.dispatch;
+      nativeBindingCurrent=acquired.current;
+      try {
+        const unwatch = runtime.kind === "unified"
+          ? await deps.routing.watchTurn(`career-task:${task.id}`, lease, cancel)
+          : deps.nativeTools.watchTurn(`career-task:${task.id}`, selected, lease, cancel);
+        release=()=>{if(nativeReleased)return;nativeReleased=true;try{unwatch();}finally{acquired.release();}};
+      } catch(error) { acquired.release(); throw error; }
     }
     const inner = reasoner;
     const checkBinding = async () => {
       if (closed) throw new NativeToolError("runtime_resolver_closed", 409);
+      if (nativeReleased) throw new NativeToolError("native_task_binding_released", 409);
+      if (nativeBindingCurrent && !nativeBindingCurrent()) throw new NativeToolError("native_task_binding_changed", 409);
       await checkLease();
       if (runtime.kind === "unified") {
         const policy = await deps.routing.policy();
@@ -170,18 +199,25 @@ export function createCareerTaskRuntimeResolver(deps: {
       if (authorization && await deps.nativeTools.authorizationFingerprint(authorization.id, lease) !== authorization.fingerprint) throw new NativeToolError("authorization_changed", 409);
       if (runtime.kind === "chatgpt" && await accountCall(() => deps.chatGpt!.authorizationFingerprint(runtime.profileId)) !== chatGptAuthorization) throw new NativeToolError("authorization_changed", 409);
     };
-    return { runtimeFingerprint, release, supportsImages:runtime.kind==="model", reasoner: async (prompt: string, signal: AbortSignal, phase: CareerTaskModelPhase, images?:import("../kernel/model-protocol.js").TaskImage[], candidateSource?:ResumeCandidateSource, analysisContract?:Record<string,unknown>) => {
+    return { runtimeFingerprint, release, supportsImages:runtime.kind==="model", projectContextBudget:deps.projectContextBudget, reasoner: async (prompt: string, signal: AbortSignal, phase: CareerTaskModelPhase, images?:import("../kernel/model-protocol.js").TaskImage[], candidateSource?:ResumeCandidateSource, analysisContract?:Record<string,unknown>) => {
       try{
         careerTaskProtocol(phase, candidateSource, analysisContract);
         signal.throwIfAborted(); await checkBinding();
-        const finishUsage = deps.usage?.begin(usageLabel, usageKind);
-        let output: Awaited<ReturnType<CareerTaskReasoner>>;
-        try { output = await inner(prompt, signal, phase, images, candidateSource, analysisContract); }
-        catch (error) { finishUsage?.({ ok: false }); throw error; }
-        const observed = providerObservation(output);
-        const usage = observed?.inputTokens !== undefined && observed.outputTokens !== undefined
-          ? { inputTokens: observed.inputTokens, outputTokens: observed.outputTokens } : undefined;
-        finishUsage?.({ ok: true, usage });
+        const invoke = async (bound: CareerTaskReasoner, dispatchSignal: AbortSignal) => {
+          const send = () => bound(prompt, dispatchSignal, phase, images, candidateSource, analysisContract);
+          return deps.usage ? await deps.usage.dispatch(usageLabel, usageKind, dispatchSignal, async () => {
+            // Account admission can wait for durable storage; recheck the lease
+            // and pinned runtime after that wait, before dispatching the wire.
+            await checkBinding(); dispatchSignal.throwIfAborted(); return send();
+          }, result => {
+            const observed = providerObservation(result);
+            return observed?.inputTokens !== undefined && observed.outputTokens !== undefined
+              ? { inputTokens: observed.inputTokens, outputTokens: observed.outputTokens, ...(observed.cachedInputTokens !== undefined && {cachedInputTokens: observed.cachedInputTokens}) } : undefined;
+          }) : await send();
+        };
+        // Acquire the task slot before account admission. A duplicate in-flight
+        // request cannot reserve a second model call or launch a second CLI.
+        const output = nativeTurn ? await nativeTurn(signal, invoke) : await invoke(inner!, signal);
         try {
           if(signal.aborted)throw new CareerTaskError("stale_task_turn",409);
           await checkBinding();
@@ -205,7 +241,8 @@ export function createCareerTaskRuntimeResolver(deps: {
       // Do not retain configured credentials after sign-out; native closures
       // from other still-valid sessions stay in their own authorization scope.
       for (const [key, entry] of adapters) if (!entry.session || entry.session === session) adapters.delete(key);
+      nativeAdapters.invalidateSession(session);
     },
-    close() { closed = true; adapters.clear(); },
+    close() { closed = true; adapters.clear(); nativeAdapters.close(); },
   });
 }

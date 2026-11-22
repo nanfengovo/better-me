@@ -7,6 +7,7 @@ import {setTimeout as delay} from "node:timers/promises";
 import {careerRuntimeBinding,ProjectUnderstandingTaskSchema,type ProjectUnderstandingTask,type ProjectUnderstandingTaskCreate} from "@better-me/agent-contracts";
 import { careerTaskProtocol } from "../src/kernel/model-protocol.js";
 import {AgentTaskKernel,type CareerTaskRuntime} from "../src/kernel/service.js";
+import {EvidenceBroker} from "../src/understanding/evidence-broker.js";
 const access={session:"synthetic-project-session",valid:async()=>true},binding=careerRuntimeBinding({kind:"native",runtimeId:"codex"});
 const input=(key="synthetic-project-task"):ProjectUnderstandingTaskCreate=>({kind:"project_understanding",workspaceKey:"synthetic-project",objective:"建立可确认的项目共识",project:{projectKey:"synthetic-project-field",label:"合成协调项目",sourceText:"参与任务回执接口。"},runtimeBinding:binding,consent:true,idempotencyKey:key,budget:{maxModelCalls:8,maxToolCalls:20,maxActiveMs:60000}});
 const command=(task:ProjectUnderstandingTask,key:string,answer="",selectedOptionIds:string[]=[])=>({expectedRevision:task.revision,sourceFingerprint:task.sourceFingerprint,runtimeBinding:task.runtimeBinding,consent:true as const,projectTurn:{expectedRevision:task.revision,idempotencyKey:key,answer,selectedOptionIds,consentToSend:true as const}});
@@ -15,6 +16,131 @@ async function settled(kernel:AgentTaskKernel,id:string){for(let i=0;i<500;i++){
 function context(prompt:string){const json=prompt.split("\n\n").find(part=>part.startsWith('{"project":'));assert.ok(json);return JSON.parse(json);}
 function reply(prompt:string,ready=true,sourceId?:string){const ctx=context(prompt),user=ctx.context.messages.filter((message:{role:string})=>message.role==="user").at(-1);return JSON.stringify({kind:"reply",message:"合成项目共识，待本人核对。",understanding:{summary:"该项目处理任务回执；不证明个人完成或生产采用。",terms:[],boundaries:["源码不证明本人贡献"],claims:[{id:"scope",text:sourceId?"代码中有回执处理入口。":"本人说明参与任务回执接口。",kind:sourceId?"source":"user",evidenceIds:[sourceId??user.id]}],unknowns:["上线情况未确认"]},readyForConfirmation:ready,...(!ready?{question:{id:"meaning",text:"回执代表哪一步完成？",why:"确定业务完成语义",options:[{id:"accepted",label:"设备接受任务"},{id:"done",label:"设备完成动作"}],allowMultiple:false}}:{})});}
 async function fixture(){const directory=await mkdtemp(path.join(os.tmpdir(),"betterme-project-kernel-"));return {directory,kernel:new AgentTaskKernel({ownerId:"synthetic-owner",directory:path.join(directory,"tasks")})};}
+
+test("oversized mandatory project context stops before a model reservation and can resume the same original user turn",async t=>{
+  const {directory,kernel}=await fixture();t.after(async()=>{await kernel.close();await rm(directory,{recursive:true,force:true});});
+  let task=await kernel.createTask(input("context-budget-task"),access),calls=0;
+  const answer="   本人原样提供项目背景😀\r\n   ";
+  const runtime:CareerTaskRuntime={runtimeFingerprint:"context-budget-fixture",projectContextBudget:{maxTextBytes:100,maxEstimatedInputTokens:100,maxJournalReceipts:2},reasoner:async prompt=>{calls++;return reply(prompt);}};
+  await kernel.run(task.id,"start",command(task,"context-budget-turn",answer),runtime,access);task=await settled(kernel,task.id);
+  assert.equal(task.status,"budget_exhausted",task.error);assert.equal(task.error,"project_context_budget_exhausted");assert.equal(task.usage.modelCalls,0);assert.equal(calls,0);assert.equal(task.project.checkpoint?.modelOutcomeUnknown,false);assert.equal(task.project.messages.filter(message=>message.text===answer).length,1);
+  const original=JSON.parse(await readFile(path.join(directory,"tasks",`${task.id}.json`),"utf8"));assert.ok(original.recent.some((row:{kind?:string;planned?:boolean;fits?:boolean})=>row.kind==="project_context_receipt"&&row.planned===false&&row.fits===false));
+  const resumed=command(task,"context-budget-resume");
+  await kernel.run(task.id,"resume",{...resumed,projectTurn:{...resumed.projectTurn,resumeCheckpoint:{turn:1,mode:"continue"}}},{...runtime,projectContextBudget:undefined,reasoner:async prompt=>{calls++;assert.ok(context(prompt).context.messages.some((message:{text:string})=>message.text===answer));return reply(prompt);}},access);task=await settled(kernel,task.id);
+  assert.equal(task.status,"awaiting_review",task.error);assert.equal(task.project.turnCount,1);assert.equal(task.usage.modelCalls,1);assert.equal(calls,1);assert.equal(task.project.messages.filter(message=>message.text===answer).length,1);
+});
+
+test("project agent revises its evidence focus from observations without restarting exploration or inventing tool charges",async t=>{
+  const {directory,kernel}=await fixture();t.after(async()=>{await kernel.close();await rm(directory,{recursive:true,force:true});});
+  const notes=path.join(directory,"notes");await mkdir(notes);await writeFile(path.join(notes,"Entry.cs"),"class Entry { void Dispatch() {} }");await writeFile(path.join(notes,"Receipt.cs"),"class Receipt { void Complete() {} }");
+  let task=await kernel.createTask({...input("goal-directed-investigation"),objective:"理解派发与回执的真实边界"},access);
+  task=ProjectUnderstandingTaskSchema.parse(await kernel.grantProject(task.id,task.revision,notes,access));const grantId=task.project.grants[0]!.id;
+  const list={grantId,operation:"list",path:""},entry={grantId,operation:"read",path:"Entry.cs"},receipt={grantId,operation:"read",path:"Receipt.cs"};let calls=0;
+  const readWithFocus=(question:string,expectedEvidence:string,requests:unknown[])=>JSON.stringify({kind:"read",focus:{question,expectedEvidence},requests});
+  const runtime:CareerTaskRuntime={runtimeFingerprint:"goal-directed-investigation",reasoner:async prompt=>{
+    const state=JSON.parse(prompt.split("\n\n").find(part=>part.startsWith('{"taskId":'))!).investigation;calls++;
+    assert.equal(state.objective,"理解派发与回执的真实边界");assert.equal(state.latestRequest,"请找出派发及完成的职责边界");
+    if(calls===1){assert.equal(state.observations.completedReads,0);return readWithFocus("入口在哪里？","实际资料目录",[list]);}
+    if(calls===2){assert.equal(state.previousFocus.question,"入口在哪里？");assert.equal(state.observations.completedReads,1);assert.equal(state.observations.reusedObservations,0);assert.ok(prompt.includes("Entry.cs"));return readWithFocus("谁发起任务？","派发入口代码",[list,entry]);}
+    if(calls===3){assert.equal(state.previousFocus.question,"谁发起任务？");assert.equal(state.observations.completedReads,2);assert.equal(state.observations.reusedObservations,1);assert.equal(state.observations.activeEvidenceCount,1);return readWithFocus("完成回执的行为是什么？","回执处理实现",[entry,receipt]);}
+    assert.equal(state.previousFocus.question,"完成回执的行为是什么？");assert.equal(state.observations.completedReads,3);assert.equal(state.observations.reusedObservations,2);assert.equal(state.observations.turnEvidenceIds.length,2);return reply(prompt,true,context(prompt).context.evidence[0].id);
+  }};
+  await kernel.run(task.id,"start",command(task,"goal-directed-turn","请找出派发及完成的职责边界"),runtime,access);task=await settled(kernel,task.id);
+  assert.equal(task.status,"awaiting_review",task.error);assert.equal(calls,4);assert.equal(task.usage.toolCalls,6,"3 actual exploratory operations + 3 version checks; no reuse charges");
+  assert.equal(task.events.filter(e=>e.kind==="decision"&&e.detail.includes("调查重点（计划，非事实）")).length,3);
+  assert.equal(task.events.filter(e=>e.kind==="decision"&&e.detail.includes("复用本轮已提交")).length,2);
+  assert.equal(task.events.filter(e=>e.kind==="tool_call"&&e.detail==="project read: Entry.cs").length,1);
+  task=ProjectUnderstandingTaskSchema.parse(await kernel.confirmProject(task.id,task.revision,task.project.summaryHash!,access));assert.equal(task.usage.toolCalls,8,"confirmation still rereads both source versions");
+});
+
+test("failed read observations are not reused as successful results",async t=>{
+  const {directory,kernel}=await fixture();t.after(async()=>{await kernel.close();await rm(directory,{recursive:true,force:true});});
+  const notes=path.join(directory,"notes");await mkdir(notes);let task=await kernel.createTask(input("goal-directed-retry"),access);
+  task=ProjectUnderstandingTaskSchema.parse(await kernel.grantProject(task.id,task.revision,notes,access));const request={grantId:task.project.grants[0]!.id,operation:"read",path:"Missing.cs"};let calls=0;
+  const runtime:CareerTaskRuntime={runtimeFingerprint:"goal-directed-retry",reasoner:async prompt=>{const state=JSON.parse(prompt.split("\n\n").find(part=>part.startsWith('{"taskId":'))!).investigation;calls++;
+    if(calls<=2){assert.equal(state.observations.failedReads,calls-1);return JSON.stringify({kind:"read",requests:[request]});}
+    assert.equal(state.observations.failedReads,2);assert.equal(state.observations.reusedObservations,0);return reply(prompt);}};
+  await kernel.run(task.id,"start",command(task,"goal-retry-turn"),runtime,access);task=await settled(kernel,task.id);
+  assert.equal(task.status,"awaiting_review",task.error);assert.equal(calls,3);assert.equal(task.usage.toolCalls,2);
+});
+
+test("a new user objective can revisit an earlier source without being treated as a stalled investigation",async t=>{
+  const {directory,kernel}=await fixture();t.after(async()=>{await kernel.close();await rm(directory,{recursive:true,force:true});});
+  const notes=path.join(directory,"notes");await mkdir(notes);await writeFile(path.join(notes,"Entry.cs"),"class Entry {}");await writeFile(path.join(notes,"Receipt.cs"),"class Receipt {}");
+  let task=await kernel.createTask(input("goal-new-turn-task"),access);task=ProjectUnderstandingTaskSchema.parse(await kernel.grantProject(task.id,task.revision,notes,access));const grantId=task.project.grants[0]!.id;let calls=0;
+  const decision=(path:string)=>JSON.stringify({kind:"read",requests:[{grantId,operation:"read",path}]});
+  const runtime:CareerTaskRuntime={runtimeFingerprint:"goal-new-turn",reasoner:async prompt=>{calls++;
+    if(calls===1||calls===3)return decision("Entry.cs");
+    if(calls===4){assert.ok(!prompt.includes("SYNTHESIS_ONLY"),"a prior turn's observation is not a duplicate in this investigation");return decision("Receipt.cs");}
+    return reply(prompt);
+  }};
+  await kernel.run(task.id,"start",command(task,"goal-old-turn"),runtime,access);task=await settled(kernel,task.id);assert.equal(task.status,"awaiting_review",task.error);
+  await kernel.run(task.id,"resume",command(task,"goal-new-turn","请重新核对入口与完成回执的关系"),runtime,access);task=await settled(kernel,task.id);
+  assert.equal(task.status,"awaiting_review",task.error);assert.equal(calls,5);assert.equal(task.events.filter(e=>e.kind==="tool_call"&&e.detail==="project read: Entry.cs").length,2);assert.ok(task.project.evidence.some(item=>item.path==="Receipt.cs"));
+});
+
+test("batch admission leaves enough calls for synthesis and confirmation instead of exhausting the root",async t=>{
+  const {directory,kernel}=await fixture();t.after(async()=>{await kernel.close();await rm(directory,{recursive:true,force:true});});
+  const notes=path.join(directory,"notes");await mkdir(notes);for(let i=1;i<=5;i++)await writeFile(path.join(notes,`task${i}.cs`),`class Task${i} { void Receipt() {} }`);
+  let task=await kernel.createTask({...input("adaptive-budget-batch"),budget:{maxModelCalls:5,maxToolCalls:8,maxActiveMs:60000}},access);
+  task=ProjectUnderstandingTaskSchema.parse(await kernel.grantProject(task.id,task.revision,notes,access));const grantId=task.project.grants[0]!.id;let calls=0;
+  const runtime:CareerTaskRuntime={runtimeFingerprint:"adaptive-budget",reasoner:async prompt=>{calls++;if(calls===1)return JSON.stringify({kind:"read",requests:Array.from({length:5},(_,i)=>({grantId,operation:"read",path:`task${i+1}.cs`}))});assert.ok(prompt.includes("SYNTHESIS_ONLY"));return reply(prompt);}};
+  await kernel.run(task.id,"start",command(task,"adaptive-budget-turn"),runtime,access);task=await settled(kernel,task.id);
+  assert.equal(task.status,"awaiting_review",task.error);assert.equal(calls,2);assert.equal(task.project.checkpoint?.status,"complete");assert.equal(task.project.checkpoint?.pendingSteps,0);
+  assert.equal(task.usage.toolCalls,4);assert.equal(task.project.evidence.length,2);assert.equal(task.project.checkpoint?.deferredSteps,3);assert.ok(task.events.some(e=>e.kind==="budget"&&e.detail.includes("停止剩余 3 项")));
+  task=ProjectUnderstandingTaskSchema.parse(await kernel.confirmProject(task.id,task.revision,task.project.summaryHash!,access));assert.equal(task.status,"completed");assert.equal(task.usage.toolCalls,6);
+});
+
+test("search bounds its distinct result files to the available closure allowance",async t=>{
+  const {directory,kernel}=await fixture();t.after(async()=>{await kernel.close();await rm(directory,{recursive:true,force:true});});
+  const notes=path.join(directory,"notes");await mkdir(notes);for(let i=0;i<8;i++)await writeFile(path.join(notes,`task${i}.md`),`Task ${i} receipt`);
+  let task=await kernel.createTask({...input("adaptive-search-budget"),budget:{maxModelCalls:3,maxToolCalls:7,maxActiveMs:60000}},access);
+  task=ProjectUnderstandingTaskSchema.parse(await kernel.grantProject(task.id,task.revision,notes,access));const grantId=task.project.grants[0]!.id;let calls=0;
+  const runtime:CareerTaskRuntime={runtimeFingerprint:"adaptive-search",reasoner:async prompt=>++calls===1?JSON.stringify({kind:"read",requests:[{grantId,operation:"search",path:"",query:"receipt"}]}):reply(prompt)};
+  await kernel.run(task.id,"start",command(task,"adaptive-search-turn"),runtime,access);task=await settled(kernel,task.id);
+  assert.equal(task.status,"awaiting_review",task.error);assert.equal(task.project.evidence.length,3);assert.equal(task.usage.toolCalls,4);
+  task=ProjectUnderstandingTaskSchema.parse(await kernel.confirmProject(task.id,task.revision,task.project.summaryHash!,access));assert.equal(task.status,"completed");assert.equal(task.usage.toolCalls,7);
+});
+
+test("restart resumes the saved batch cursor without duplicating the completed read or user turn",async t=>{
+  const directory=await mkdtemp(path.join(os.tmpdir(),"betterme-project-budget-resume-")),tasks=path.join(directory,"tasks"),notes=path.join(directory,"notes");await mkdir(notes);
+  await writeFile(path.join(notes,"one.cs"),"class One {}");await writeFile(path.join(notes,"two.cs"),"class Two {}");
+  const broker=new EvidenceBroker({forbiddenRoots:[tasks]}),execute=broker.execute.bind(broker),entered=Promise.withResolvers<void>();
+  broker.execute=async(grant,request,signal)=>{if(request.operation==="read"&&request.path==="two.cs"){entered.resolve();await new Promise<void>((_resolve,reject)=>{signal?.addEventListener("abort",()=>reject(signal.reason),{once:true});});}return execute(grant,request,signal);};
+  let kernel=new AgentTaskKernel({ownerId:"synthetic-owner",directory:tasks,broker});t.after(async()=>{await kernel.close();await rm(directory,{recursive:true,force:true});});
+  let task=await kernel.createTask(input("adaptive-resume-task"),access);task=ProjectUnderstandingTaskSchema.parse(await kernel.grantProject(task.id,task.revision,notes,access));const grantId=task.project.grants[0]!.id;let calls=0;
+  const runtime:CareerTaskRuntime={runtimeFingerprint:"adaptive-resume",reasoner:async prompt=>{calls++;return calls===1?JSON.stringify({kind:"read",requests:[{grantId,operation:"read",path:"one.cs"},{grantId,operation:"read",path:"two.cs"}]}):reply(prompt);}};
+  await kernel.run(task.id,"start",command(task,"adaptive-first-turn","合成补充一次"),runtime,access);await entered.promise;await kernel.close();
+  kernel=new AgentTaskKernel({ownerId:"synthetic-owner",directory:tasks});task=await read(kernel,task.id);
+  assert.equal(task.status,"interrupted");assert.equal(task.project.turnCount,1);assert.equal(task.project.checkpoint?.pendingSteps,1);assert.equal(task.usage.toolCalls,2);assert.equal(task.project.evidence.length,1);
+  const resume={...command(task,"adaptive-resume-once"),projectTurn:{...command(task,"adaptive-resume-once").projectTurn,resumeCheckpoint:{turn:1,mode:"continue" as const}}};
+  await kernel.run(task.id,"resume",resume,runtime,access);task=await settled(kernel,task.id);assert.equal(task.status,"awaiting_review",task.error);assert.equal(calls,2);assert.equal(task.project.turnCount,1);
+  assert.equal(task.project.messages.filter(m=>m.role==="user"&&m.text==="合成补充一次").length,1);assert.equal(task.project.evidence.length,2);
+  assert.equal(task.events.filter(e=>e.kind==="tool_call"&&e.detail==="project read: one.cs").length,1);assert.equal(task.events.filter(e=>e.kind==="tool_call"&&e.detail==="project read: two.cs").length,2);
+  await kernel.run(task.id,"resume",resume,runtime,access);assert.equal(calls,2,"duplicate recovery receipt cannot dispatch another model");
+});
+
+test("unknown model outcome requires explicit new synthesis rather than replaying the pending request",async t=>{
+  const {directory,kernel}=await fixture();t.after(async()=>{await kernel.close();await rm(directory,{recursive:true,force:true});});
+  let task=await kernel.createTask(input("adaptive-unknown-model"),access);const entered=Promise.withResolvers<void>(),done=Promise.withResolvers<string>();let calls=0;
+  const runtime:CareerTaskRuntime={runtimeFingerprint:"adaptive-model-unknown",reasoner:async prompt=>{calls++;if(calls===1){entered.resolve();return done.promise;}assert.ok(prompt.includes("SYNTHESIS_ONLY"));return reply(prompt);}};
+  await kernel.run(task.id,"start",command(task,"adaptive-unknown-start"),runtime,access);await entered.promise;
+  task=ProjectUnderstandingTaskSchema.parse(await kernel.cancelProject(task.id,1,access));done.resolve("late data");assert.equal(task.project.checkpoint?.modelOutcomeUnknown,true);
+  const resume=(mode:"continue"|"summarize")=>{const base=command(task,`adaptive-model-${mode}`);return {...base,projectTurn:{...base.projectTurn,resumeCheckpoint:{turn:1,mode}}};};
+  await assert.rejects(kernel.run(task.id,"resume",resume("continue"),runtime,access),/project_model_outcome_unknown/);assert.equal(calls,1);
+  await kernel.run(task.id,"resume",resume("summarize"),runtime,access);task=await settled(kernel,task.id);assert.equal(task.status,"awaiting_review",task.error);assert.equal(task.project.turnCount,1);assert.equal(calls,2);
+});
+
+test("shared root prevents another task from taking the in-progress project's final model call",async t=>{
+  const {directory,kernel}=await fixture();const entered=Promise.withResolvers<void>(),release=Promise.withResolvers<void>();t.after(async()=>{release.resolve();await kernel.close();await rm(directory,{recursive:true,force:true});});
+  const root=await kernel.createTask({kind:"free_chat",workspaceKey:"adaptive-root",objective:"合成共享预算",conversation:{messages:[{id:"u1",role:"user",content:"核对材料"}]},runtimeBinding:binding,consent:true,idempotencyKey:"adaptive-root-task",budget:{maxModelCalls:3,maxToolCalls:30,maxActiveMs:60000}},access);
+  let task=await kernel.createTask({...input("adaptive-root-child"),parentTaskId:root.id,budget:undefined},access);const file=path.join(directory,"Evidence.cs");await writeFile(file,"class Evidence {}");task=ProjectUnderstandingTaskSchema.parse(await kernel.grantProject(task.id,task.revision,file,access));const grantId=task.project.grants[0]!.id;let calls=0;
+  const runtime:CareerTaskRuntime={runtimeFingerprint:"adaptive-root-runtime",reasoner:async prompt=>{calls++;if(calls===1)return JSON.stringify({kind:"read",requests:[{grantId,operation:"read",path:"Evidence.cs"}]});entered.resolve();await release.promise;return reply(prompt);}};
+  await kernel.run(task.id,"start",command(task,"adaptive-root-turn"),runtime,access);await entered.promise;
+  const current=await kernel.readTask(root.id);let siblingCalls=0;
+  await assert.rejects(kernel.run(root.id,"start",{expectedRevision:current.revision,sourceFingerprint:root.sourceFingerprint,runtimeBinding:root.runtimeBinding,consent:true},{runtimeFingerprint:"adaptive-root-runtime",reasoner:async()=>{siblingCalls++;return "{}";}},access),/model_call_budget/);
+  assert.equal(siblingCalls,0);release.resolve();task=await settled(kernel,task.id);assert.equal(task.status,"awaiting_review",task.error);assert.equal(task.rootLedger?.usage.modelCalls,2);
+});
 
 test("project-understanding is a real root-linked kind; reads, two turns, exact options and confirmation share one ledger",async t=>{
   const {directory,kernel}=await fixture();t.after(async()=>{await kernel.close();await rm(directory,{recursive:true,force:true});});
@@ -28,6 +154,9 @@ test("project-understanding is a real root-linked kind; reads, two turns, exact 
     return reply(prompt,calls===3,item.id);
   }};
   const first=command(task,"project-first-turn");await kernel.run(task.id,"start",first,runtime,access);task=await settled(kernel,task.id);assert.equal(task.status,"awaiting_answer",task.error);assert.equal(task.usage.modelCalls,2);assert.equal(task.usage.toolCalls,2);
+  assert.ok(task.events.some(event=>event.kind==="tool_call"&&event.detail.includes("Task.cs")),"journal identifies the actual file sent to the broker");
+  assert.ok(task.events.some(event=>event.kind==="tool_result"&&event.detail.includes("Task.cs:1–")),"journal identifies the actual returned evidence coordinates");
+  assert.ok(task.events.some(event=>event.kind==="model"&&event.detail.includes("有效消息")),"model dispatch records the real prepared context count");
   assert.equal((await kernel.run(task.id,"start",first,runtime,access)).id,task.id);assert.equal(calls,2,"same receipt never replays even with old revision");
   await assert.rejects(kernel.run(task.id,"answer",command(task,"invalid-option-key","",["forged"]),runtime,access),error=>(error as {code?:string}).code==="invalid_input");assert.equal(calls,2);
   await kernel.run(task.id,"answer",command(task,"project-second-turn","  本人只排查回执。  ",["done"]),runtime,access);task=await settled(kernel,task.id);assert.equal(task.status,"awaiting_review",task.error);assert.equal(task.usage.modelCalls,3);assert.equal(task.rootLedger!.usage.modelCalls,3);assert.equal(task.project.confirmation,undefined);
@@ -230,7 +359,8 @@ test("a repeated read of the same evidence switches the project model to the rep
   assert.equal(task.status, "awaiting_review", task.error);
   assert.equal(calls, 4);
   assert.ok(task.events.some(event => event.detail.includes("project_synthesis_required")));
-  assert.equal(task.events.filter(event => event.kind === "tool_result" && event.detail.startsWith("project read:")).length, 2);
+  assert.equal(task.events.filter(event => event.kind === "tool_result" && event.detail.startsWith("project read:")).length, 1);
+  assert.equal(task.events.filter(event => event.kind === "decision" && event.detail.includes("复用本轮已提交")).length, 1);
 });
 
 test("the final reserved model call can report unknowns without spending tools on unreadable future results", async t => {
@@ -423,6 +553,7 @@ test("two projects with the same label and filename keep their grants and citati
   second = await settled(kernel, second.id);
   assert.equal(second.status, "awaiting_review", second.error);
   assert.equal(calls, 4);
+  assert.equal(second.events.filter(event=>event.kind==="tool_call"&&event.detail==="project read: Task.cs").length,1,"foreign grant is rejected as a model decision before a tool dispatch");
   second = ProjectUnderstandingTaskSchema.parse(await kernel.confirmProject(second.id, second.revision, second.project.summaryHash!, access));
   await kernel.close();
   kernel = new AgentTaskKernel(options);

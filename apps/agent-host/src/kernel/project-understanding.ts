@@ -1,16 +1,41 @@
 import { randomUUID } from "node:crypto";
-import { ProjectUnderstandingTaskDecisionSchema, type ProjectUnderstandingTask, type UnderstandingEvidence, type UnderstandingTurnInput, type ProjectUnderstanding, type CareerTaskEvidence } from "@better-me/agent-contracts";
+import { ProjectUnderstandingTaskDecisionSchema, type ProjectUnderstandingTaskDecision, type ProjectUnderstandingTask, type UnderstandingEvidence, type UnderstandingTurnInput, type ProjectUnderstanding, type CareerTaskEvidence } from "@better-me/agent-contracts";
 import { UnderstandingProtocol, canonicalUnderstanding, type UnderstandingProtocolState } from "../understanding/protocol.js";
 import { UnderstandingError } from "../understanding/errors.js";
 import { CareerTaskError, digest } from "../tasks/evidence.js";
 import { EVIDENCE_RETRIEVAL_POLICY, evidenceManifest, rankEvidence, resolveEvidenceHandle } from "./evidence-retrieval.js";
 import { asksForProjectQuotes, buildProjectQuoteCatalog, mentionedProjectFiles } from "./project-quote-review.js";
-export type ProjectTaskState={agentContextFloor:number;recentContextFloor:number;turnToolStart:number;quoteRequest?:string;quoteObservationStart?:number;quoteKeepUnderstanding?:boolean;receipts:Record<string,{fingerprint:string}>;directories?:UnderstandingProtocolState["directories"]};
+import { investigationSnapshot } from "./project-investigation.js";
+import type { JournalProjection } from "./project-context-compiler.js";
+export type ProjectReadBatch = { requests: Extract<ProjectUnderstandingTaskDecision,{kind:"read"}>["requests"]; cursor: number; unchangedReads: number; inFlight?: number };
+export type ProjectExecution = { forceSynthesis: boolean; modelPending?: boolean; repairs: number; batch?: ProjectReadBatch };
+export type ProjectTaskState={agentContextFloor:number;recentContextFloor:number;turnToolStart:number;investigationStart?:number;quoteRequest?:string;quoteObservationStart?:number;quoteKeepUnderstanding?:boolean;receipts:Record<string,{fingerprint:string}>;directories?:UnderstandingProtocolState["directories"];execution?:ProjectExecution};
 export type ProjectStore={task:ProjectUnderstandingTask;recent:unknown[];exposedEvidenceIds?:string[];projectState?:ProjectTaskState};
 const now=()=>new Date().toISOString();
 const fail=(code:string):never=>{throw new CareerTaskError(code,422);};
 export const projectProtocol=(s:ProjectStore)=>new UnderstandingProtocol(s.task.budget.maxToolCalls);
 export function projectPrivate(s:ProjectStore):ProjectTaskState{return s.projectState??={agentContextFloor:0,recentContextFloor:0,turnToolStart:0,receipts:{}};}
+export function projectExecution(s:ProjectStore):ProjectExecution{return projectPrivate(s).execution??={forceSynthesis:false,repairs:0};}
+export function syncProjectCheckpoint(s:ProjectStore){
+  const checkpoint=s.task.project.checkpoint;if(!checkpoint)return;
+  const execution=projectExecution(s);checkpoint.budget=s.task.budget.maxToolCalls;
+  checkpoint.pendingSteps=execution.batch?execution.batch.requests.length-execution.batch.cursor:0;
+  checkpoint.modelOutcomeUnknown=Boolean(execution.modelPending);
+}
+export function resumeProjectTurn(s:ProjectStore,turn:UnderstandingTurnInput){
+  const session=s.task.project,checkpoint=session.checkpoint,resume=turn.resumeCheckpoint;
+  if(!resume||!checkpoint||checkpoint.status!=="partial"||resume.turn!==session.turnCount||checkpoint.turn!==resume.turn||turn.answer||turn.selectedOptionIds.length)fail("project_checkpoint_changed");
+  if(turn.expectedRevision!==s.task.revision)fail("task_revision_conflict");
+  // A pending model request or incomplete commit cannot be silently replayed.
+  const meta=projectPrivate(s),hadExecution=Boolean(meta.execution),execution=projectExecution(s);
+  if(execution.modelPending&&resume!.mode==="continue")fail("project_model_outcome_unknown");
+  if(resume!.mode==="summarize"||!hadExecution){execution.forceSynthesis=true;execution.modelPending=false;execution.repairs=0;}
+  else if(execution.batch){execution.forceSynthesis=false;delete execution.batch.inFlight;} // explicitly requested read-only retry, charged again
+  checkpoint!.status=execution.forceSynthesis?"synthesizing":"reading";delete checkpoint!.stopReason;delete checkpoint!.deferredSteps;
+  if(execution.forceSynthesis){checkpoint!.stopReason="closing_reserve";checkpoint!.deferredSteps=execution.batch?execution.batch.requests.length-execution.batch.cursor:checkpoint!.deferredSteps??0;}
+  delete session.error;syncProjectCheckpoint(s);
+  meta.receipts[digest(turn.idempotencyKey)]={fingerprint:digest(turn)};
+}
 export function protocolState(s:ProjectStore):UnderstandingProtocolState{
   const p=projectPrivate(s);return {session:s.task.project,agentContextFloor:p.agentContextFloor,directories:p.directories,citableEvidenceIds:s.exposedEvidenceIds??[]};
 }
@@ -29,9 +54,11 @@ export function beginProjectTurn(s:ProjectStore,turn:UnderstandingTurnInput){
   const requested=turn.answer.trim() || (session.turnCount===0 ? [s.task.objective,session.sourceText].join("\n") : "");
   meta.quoteRequest=asksForProjectQuotes(requested)?requested:undefined;
   meta.quoteObservationStart=s.recent.length;
+  meta.investigationStart=s.recent.length;
   meta.quoteKeepUnderstanding=Boolean(meta.quoteRequest && session.confirmation);
   delete session.confirmation;delete session.summaryHash;delete session.question;delete session.error;delete s.task.partialOutput;
   session.turnCount++;meta.turnToolStart=s.task.usage.toolCalls;
+  meta.execution={forceSynthesis:false,repairs:0};
   session.checkpoint={turn:session.turnCount,status:"reading",used:0,budget:s.task.budget.maxToolCalls,evidenceIds:[],reusedDirectories:0};
   meta.receipts[digest(turn.idempotencyKey)]={fingerprint:digest(turn)};
 }
@@ -39,7 +66,7 @@ export function invalidateProject(s:ProjectStore,clearUnderstanding=true){
   const session=s.task.project,meta=projectPrivate(s);
   delete session.confirmation;delete session.summaryHash;delete session.question;delete session.error;
   if(clearUnderstanding)delete session.understanding;
-  meta.agentContextFloor=session.messages.length;meta.recentContextFloor=s.recent.length;meta.directories=[];s.exposedEvidenceIds=[];
+  meta.agentContextFloor=session.messages.length;meta.recentContextFloor=s.recent.length;meta.directories=[];delete meta.execution;delete meta.investigationStart;s.exposedEvidenceIds=[];
 }
 export function activeProjectEvidence(s:ProjectStore){
   const active=new Set(s.task.project.grants.filter(grant=>!grant.revokedAt).map(grant=>grant.id));
@@ -64,7 +91,9 @@ export function projectContext(s:ProjectStore){
   const ranked=rankEvidence(files,[session.label,session.sourceText,lastUser].join("\n"));
   // Verification receipts are Host diagnostics, not a new requested page or
   // material observation. Leave the last explicit read_evidence page pinned.
-  const recent=s.recent.slice(projectPrivate(s).recentContextFloor).filter(item=>(item as {kind?:string}).kind!=="project_verification_result");
+  const recent=s.recent.slice(projectPrivate(s).recentContextFloor).filter(item=>{
+    const row=item as {operation?:string;request?:unknown};return row.operation!==undefined&&row.request!==undefined;
+  });
   const last=recent.at(-1) as {operation?:string;evidenceIds?:string[]}|undefined;
   const requested=last?.operation==="read_evidence"?eligible.filter(item=>last.evidenceIds?.includes(item.id)):[];
   const mounted=[...new Map([...eligible.filter(item=>item.grantId==="conversation"),...requested,...ranked.selected.map(item=>understandingEvidence(item.evidence))].map(item=>[item.id,item])).values()];
@@ -80,13 +109,20 @@ export function projectReplyContract(s:ProjectStore) {
   const references=activeProjectEvidence(s).filter(item=>mounted.has(item.id)).map(item=>item.id);
   return {mode:"project_reply_only", evidenceIds:[...new Set([...references,...activeUsers.map(message=>message.id)])]};
 }
-export function projectPrompt(s:ProjectStore,synthesisOnly=false){
-  const meta=projectPrivate(s), projection=projectContext(s), protocol=projectProtocol(s), state=protocolState(s);
-  const observations=s.recent.slice(meta.recentContextFloor).filter(item=>(item as {kind?:string}).kind!=="project_verification_result");
-  const parts=[protocol.prompt(state,observations,synthesisOnly,projection),
-    JSON.stringify({taskId:s.task.id,budget:s.task.budget,usage:s.task.usage,rootLedger:s.task.rootLedger})];
+/** A model turn may request only this task's active grants or its own
+ * conversation; paging is available after an active evidence manifest exists. */
+export function projectReadContract(s:ProjectStore) {
+  return {mode:"project_scoped_read",grantIds:["conversation",...s.task.project.grants.filter(grant=>!grant.revokedAt).map(grant=>grant.id)],allowEvidencePage:activeProjectEvidence(s).length>0};
+}
+export function projectPrompt(s:ProjectStore,synthesisOnly=false,journal?:{rows:unknown[];metadata:JournalProjection},projection=projectContext(s)){
+  const meta=projectPrivate(s), protocol=projectProtocol(s), state=protocolState(s);
+  const observations=journal?.rows??s.recent.slice(meta.recentContextFloor).filter(item=>(item as {kind?:string}).kind!=="project_verification_result");
+  const latestRequest=protocol.contextMessages(state).filter(message=>message.role==="user").at(-1)?.text??s.task.project.sourceText;
+  const parts=[protocol.prompt(state,observations,synthesisOnly,{...projection,...(journal?{journalProjection:journal.metadata}:{})}),
+    JSON.stringify({taskId:s.task.id,investigation:investigationSnapshot(s,activeProjectEvidence(s),latestRequest),budget:s.task.budget,usage:s.task.usage,rootLedger:s.task.rootLedger,closingReserve:s.task.project.checkpoint?.closingReserve}),
+    "Investigate the current objective and latest request, not a predefined checklist. Choose the next evidence gap yourself; after each observation reconsider the focus, follow a relevant dependency, change direction, or reply if enough is known. A read decision may include focus:{question,expectedEvidence} as a concise, revisable investigation intent, not a fact or an authorization. Use actual observations rather than a claimed completion percentage. Reused observations are historical results, not fresh reads. Prefer high-value evidence for remaining factual gaps; do not restart traversal or repeat a completed read. Closing reserve is protected for synthesis and source validation; the Host may shorten a batch. If steps were deferred, describe the unresolved scope rather than claiming exhaustive investigation."];
   if(synthesisOnly){
-    const userRequest=protocol.contextMessages(state).filter(message=>message.role==="user").at(-1)?.text??s.task.project.sourceText;
+    const userRequest=latestRequest;
     const files=projection.evidence.filter(item=>item.grantId!=="conversation");
     // Short passages can be repeated next to the question. Larger passages are
     // already available intact in context.evidence; keep the index compact.

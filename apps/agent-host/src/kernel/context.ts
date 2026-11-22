@@ -7,6 +7,9 @@ export function evidenceIndex(items:CareerTaskEvidence[]){
 /** Explicit ranked projection, not a shortened record. Full observations, personal
  * corrections and explicitly requested pages remain intact; every other source has a reread handle. */
 export function taskContext(task:CareerTask,recent:unknown[]){
+  // Audit receipts remain in the private journal; they are not new evidence,
+  // and must not displace the last explicit evidence page in the context.
+  recent=recent.filter(row=>!["career_model_receipt","career_internal_tool_result"].includes((row as {kind?:string})?.kind??""));
   const retrieval=rankEvidence(task.evidence.filter(item=>item.kind!=="user_statement"),[task.job.title,task.job.description,task.objective].join("\n"));
   const last=recent.at(-1) as {tool?:string;evidenceIds?:string[]}|undefined;
   const requested=last?.tool==="read_evidence"?task.evidence.filter(item=>last.evidenceIds?.includes(item.id)):[];

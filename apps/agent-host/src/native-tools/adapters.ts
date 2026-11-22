@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
 import { NativeToolError } from "./process.js";
+import { providerTokenUsage, type ProviderTokenUsage } from "../tasks/usage-meter.js";
 
 export const NativeId = z.enum(["codex", "claude-code", "opencode", "gemini-cli"]);
 export type NativeId = z.infer<typeof NativeId>;
@@ -109,8 +110,11 @@ export async function nativeLaunch(id: NativeId, credential: NativeCredential, d
 export class NativeOutput {
   private pending = ""; private answer = ""; private initialized = false; private completed = false;
   private turnStarted = false; private disabledHelperWarning = false; private metadataWarning = false;
+  private sessionId?: string;
   readonly diagnostics: string[] = [];
+  usage?: ProviderTokenUsage;
   constructor(private readonly id: NativeId) {}
+  get providerSessionObserved() { return this.sessionId !== undefined; }
   feed(chunk: string): void {
     this.pending += chunk;
     const lines = this.pending.split(/\r?\n/); this.pending = lines.pop() ?? "";
@@ -125,11 +129,19 @@ export class NativeOutput {
   private frame(line: string) {
     const event = z.record(z.string(), z.unknown()).parse(JSON.parse(line));
     if (this.completed) throw new NativeToolError("protocol_violation");
+    // Optional wire correlation is checked only within this isolated process.
+    // Never persist or resume using provider-supplied session identifiers.
+    const sessionField = this.id === "codex" ? "thread_id" : this.id === "opencode" ? "sessionID" : "session_id";
+    const sessionId = event[sessionField];
+    if (sessionId !== undefined) {
+      if (typeof sessionId !== "string" || !sessionId.trim() || sessionId.length > 256 || (this.sessionId !== undefined && this.sessionId !== sessionId)) throw new NativeToolError("protocol_violation");
+      this.sessionId = sessionId;
+    }
     const type = event["type"];
     if (this.id === "codex") {
       if (type === "thread.started" && !this.initialized) { this.initialized = true; return; }
       if (!this.initialized) throw new NativeToolError("protocol_violation");
-      if (type === "turn.started") { this.turnStarted = true; return; }
+      if (type === "turn.started" && !this.turnStarted) { this.turnStarted = true; return; }
       if (type === "item.started" || type === "item.updated" || type === "item.completed") {
         const item = event["item"] as Record<string, unknown> | undefined;
         // Current Codex emits this startup diagnostic even when the adapter
@@ -144,10 +156,16 @@ export class NativeOutput {
           this.metadataWarning = true; this.diagnostics.push(item["message"]); return;
         }
         if (!item || !["reasoning", "agent_message"].includes(String(item["type"]))) throw new NativeToolError("native_tools_denied");
+        if (!this.turnStarted) throw new NativeToolError("protocol_violation");
         if (type === "item.completed" && item["type"] === "agent_message" && typeof item["text"] === "string") this.answer += (this.answer ? "\n\n" : "") + item["text"];
         return;
       }
-      if (type === "turn.completed") { this.completed = true; return; }
+      if (type === "turn.completed" && this.turnStarted) {
+        // Codex CLI reports aggregate usage once in the terminal turn event.
+        // Cached input is already part of input_tokens; never add it again.
+        this.usage = providerTokenUsage(event["usage"]);
+        this.completed = true; return;
+      }
     } else if (this.id === "claude-code") {
       if (type === "system" && event["subtype"] === "init" && !this.initialized) {
         if (!Array.isArray(event["tools"]) || event["tools"].length || !Array.isArray(event["mcp_servers"]) || event["mcp_servers"].length
@@ -181,7 +199,7 @@ export class NativeOutput {
       if (type === "message" && event["role"] === "assistant" && typeof event["content"] === "string") { this.answer += event["content"]; return; }
       if (type === "result" && event["status"] === "success") { this.completed = true; return; }
     } else {
-      if (type === "step_start") { this.initialized = true; return; }
+      if (type === "step_start" && !this.initialized) { this.initialized = true; return; }
       if (!this.initialized) throw new NativeToolError("protocol_violation");
       if (type === "text" && typeof (event["part"] as { text?: unknown } | undefined)?.text === "string") {
         this.answer += (event["part"] as { text: string }).text; return;

@@ -17,6 +17,7 @@
 
 import { resolveCheckpointPath, createCheckpointer } from "./checkpointer.js";
 import { createAgentServer } from "./server.js";
+import { projectContextBudgetFromEnvironment } from "./kernel/project-context-compiler.js";
 import path from "node:path";
 import { loadIdentityDeployment, publicOrigins } from "./identity/deployment.js";
 import { ensureBuiltinOrConfiguredOidc } from "./identity/builtin-idp.js";
@@ -88,6 +89,7 @@ if (jobTokenReference) {
     careerVerifiedJobResolver = createLoopbackVerifiedJobResolver({ token: process.env[jobTokenReference] ?? "" });
   } catch { console.error("[career-studio] Read-only job authority is unavailable; office links remain unknown."); }
 }
+const projectContextBudget=projectContextBudgetFromEnvironment(process.env);
 console.log(`[agent-host] checkpoint: ${cpPath}`);
 const checkpointer = createCheckpointer(cpPath);
 const allowedOrigins = publicOrigins(process.env, origins.length > 0 ? origins : ["http://localhost:5173", "http://127.0.0.1:5173"]);
@@ -117,6 +119,7 @@ const server = createAgentServer({
   careerOperator,
   careerFinalExportRenderer,
   careerVerifiedJobResolver,
+  projectContextBudget,
 });
 server.once("close", () => {
   void builtinHandle?.close();

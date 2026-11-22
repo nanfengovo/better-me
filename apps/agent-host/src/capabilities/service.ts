@@ -6,6 +6,7 @@ import { CapabilityTaskRequest as RequestSchema, type CapabilityTaskRequest, typ
     JobComparisonInput, EvidenceReviewInput, EvidenceReviewCommand, EvidenceProposalCommand, type CapabilityAssessment, type CapabilityStage } from "@better-me/agent-contracts";
 import { privateDirectory, readPrivateJson, writePrivateJson } from "../identity/private-json.js";
 import { IdentityError } from "../identity/service.js";
+import { AccountModelBudgetError } from "../tasks/account-dispatch.js";
 import { executeTransform } from "./sandbox.js";
 import { CONTRACT, ENVIRONMENT, VERIFIER, hash, qualify, verifyTaskOutput, compareJobs, receipt } from "./verification.js";
 import { ollamaBuilder, localModelAvailable, type MeasureToolGeneration, type ToolBuilder } from "./ollama.js";
@@ -186,7 +187,13 @@ export class CareerCapabilities {
           });
           let built;
           try { built = await this.builder(feedback, controller.signal); }
-          catch {
+          catch (error) {
+            if (error instanceof AccountModelBudgetError) {
+              await this.step(id, access, "acquiring", "账户模型准入已停止；未发送请求，不再重试", (_state, current) => {
+                const build = current.builds.find(item => item.id === buildId)!; build.status = "rejected"; build.error = error.code;
+              });
+              throw error;
+            }
             feedback = "generation_failed_or_invalid_json";
             await this.step(id, access, "acquiring", "生成请求失败或未返回完整源码，按剩余预算重试", (_state, current) => {
               const build = current.builds.find(item => item.id === buildId)!; build.status = "rejected"; build.error = feedback;

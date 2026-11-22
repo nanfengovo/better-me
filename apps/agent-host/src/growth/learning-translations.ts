@@ -418,7 +418,7 @@ export class LearningTranslations {
           job.state = signal.aborted ? "cancelled" : "failed";
           job.stage = "stopped";
           const code = error instanceof Error ? error.message : "";
-          job.issue = /^translation_[a-z_]+$/.test(code)
+          job.issue = /^translation_[a-z_]+$/.test(code) || ["account_model_budget_exhausted", "account_budget_store_unavailable", "account_budget_closed"].includes(code)
             ? code
             : "translation_engine_failed";
           this.save(database, job);

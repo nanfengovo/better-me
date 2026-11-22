@@ -4,7 +4,7 @@ import { hash, CONTRACT } from "./verification.js";
 export type GeneratedTool = { source: string; provider: string; model: string; modelDigest?: string; promptHash: string;
   generatedTokens?: number; durationMs: number };
 export type ToolBuilder = (feedback: string | undefined, signal: AbortSignal) => Promise<GeneratedTool>;
-export type MeasureToolGeneration = (generate: () => Promise<GeneratedTool>) => Promise<GeneratedTool>;
+export type MeasureToolGeneration = (generate: () => Promise<GeneratedTool>, signal?: AbortSignal) => Promise<GeneratedTool>;
 export const LOCAL_MODEL = "gemma4:e2b-it-qat";
 const SPEC = `Write a short pure JavaScript function expression: function(input) { ... }. Return ONLY JavaScript, no JSON wrapper or markdown.
 Contract ${CONTRACT}. Input is {before:Export,after:Export}. Each Export is one of:
@@ -52,6 +52,6 @@ export function ollamaBuilder(measureGeneration: MeasureToolGeneration = generat
       const tool = z.object({ source: z.string().min(10).max(64 * 1024) }).strict().parse({ source });
       return { ...tool, provider: "ollama-local", model: LOCAL_MODEL, modelDigest: model.digest, promptHash: hash(prompt),
         generatedTokens: result.eval_count, durationMs: Date.now() - started };
-    });
+    }, linked);
   };
 }

@@ -98,7 +98,14 @@ export function providerTokenCounts(value: unknown): Partial<ProviderTokenUsage>
   if (!value || typeof value !== "object") return {};
   const usage = value as Record<string, unknown>;
   const inputTokens = count(usage.input_tokens), outputTokens = count(usage.output_tokens);
-  const cachedInputTokens = count(usage.cache_read_input_tokens);
+  // The installed SDK normalizes prompt_tokens_details.cached_tokens to
+  // input_token_details.cache_read. Codex JSONL uses cached_input_tokens.
+  // Accept only a reported, internally consistent subset of total input;
+  // unknown or contradictory telemetry is not a zero cache hit.
+  const details = usage.input_token_details && typeof usage.input_token_details === "object" ? usage.input_token_details as Record<string, unknown> : {};
+  const reportedCache = [usage.cache_read_input_tokens, usage.cached_input_tokens, details.cache_read].filter(value => value !== undefined && value !== null);
+  const cache = count(reportedCache[0]);
+  const cachedInputTokens = inputTokens !== undefined && cache !== undefined && cache <= inputTokens && reportedCache.every(value => count(value) === cache) ? cache : undefined;
   return {
     ...(inputTokens !== undefined && { inputTokens }),
     ...(outputTokens !== undefined && { outputTokens }),

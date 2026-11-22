@@ -1,11 +1,13 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
-import type { UnderstandingCapability, UnderstandingReasoner } from "@better-me/agent-contracts";
+import type { UnderstandingCapability } from "@better-me/agent-contracts";
 import type { RuntimeRegistry } from "../runtime/registry.js";
 import { privateDirectory, readPrivateJson, writePrivateJson } from "../identity/private-json.js";
 import { ApiAuthorization, ClaudeAuthorizationCode, ClaudeNativeAuth, NativeCredential, NativeId, NativeOutput, nativeDefaults, nativeLaunch } from "./adapters.js";
 import { IsolatedNativeProcess, NativeToolError, type NativeProcessRunner } from "./process.js";
+import type { ProviderTokenUsage } from "../tasks/usage-meter.js";
+import type { NativeDispatchReceipt } from "../tasks/provider-observation.js";
 
 export type NativeLease = { session: string; valid: () => Promise<boolean> };
 export type NativeCapability = UnderstandingCapability & {
@@ -283,7 +285,7 @@ export class NativeAccountTools {
       clearTimeout(turn.timer); this.turns.delete(key); await turn.cancel().catch(() => undefined);
     }
   }
-  async reasoner(idValue: string, lease: NativeLease): Promise<UnderstandingReasoner> {
+  async reasoner(idValue: string, lease: NativeLease): Promise<(prompt: string, signal: AbortSignal, onUsage?: (usage: ProviderTokenUsage) => void, onReceipt?: (receipt: NativeDispatchReceipt) => void) => Promise<string>> {
     const parsed = NativeId.safeParse(idValue);
     if (!parsed.success) throw new NativeToolError("runtime_identity_isolation_required", 403);
     const id = parsed.data, command = await this.usable(id);
@@ -292,11 +294,29 @@ export class NativeAccountTools {
     if (!initial) throw new NativeToolError("authorization_required", 403);
     if (!this.generation.has(id)) this.generation.set(id, initial.generation);
     if (this.generation.get(id) !== initial.generation) throw new NativeToolError("authorization_changed", 409);
-    return (prompt, signal) => {
+    return (prompt, signal, onUsage, onReceipt) => {
+      if (signal.aborted) return Promise.reject(signal.reason);
       const previous = this.execution.get(id) ?? Promise.resolve();
-      const next = previous.catch(() => undefined).then(() => this.execute(id, command, initial.generation, prompt, signal, lease));
+      let waiting = true;
+      const next = previous.catch(() => undefined).then(async () => {
+        waiting = false;
+        signal.throwIfAborted();
+        const result = await this.execute(id, command, initial.generation, prompt, signal, lease);
+        if (result.usage) onUsage?.(result.usage);
+        onReceipt?.(result.receipt);
+        return result.text;
+      });
       this.execution.set(id, next); void next.finally(() => { if (this.execution.get(id) === next) this.execution.delete(id); }).catch(() => undefined);
-      return next;
+      // A canceled waiter settles promptly without removing its position from
+      // the serialization chain. The next runnable dispatch still waits for
+      // the earlier process to finish cleanup; an executing caller settles
+      // only after its own process and temporary directory have been closed.
+      return new Promise<string>((resolve, reject) => {
+        const abort = () => { if (waiting) reject(signal.reason); };
+        signal.addEventListener("abort", abort, { once: true });
+        if (signal.aborted) abort();
+        void next.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
+      });
     };
   }
   /** Opaque consent-generation pin. Never export credentials or ambient auth. */
@@ -308,7 +328,7 @@ export class NativeAccountTools {
     if (this.generation.has(idValue) && this.generation.get(idValue) !== credential.generation) throw new NativeToolError("authorization_changed", 409);
     return createHash("sha256").update(JSON.stringify([idValue, credential.generation, credential.mode, credential.model, credential.endpoint])).digest("hex");
   }
-  private async execute(id: NativeId, command: string, generation: string, prompt: string, signal: AbortSignal, lease: NativeLease): Promise<string> {
+  private async execute(id: NativeId, command: string, generation: string, prompt: string, signal: AbortSignal, lease: NativeLease): Promise<{ text: string; usage?: ProviderTokenUsage; receipt: NativeDispatchReceipt }> {
     signal.throwIfAborted(); await this.assertLease(lease);
     const credential = await this.current(id);
     if (!credential || credential.generation !== generation || this.generation.get(id) !== generation) throw new NativeToolError("authorization_changed", 409);
@@ -330,6 +350,10 @@ export class NativeAccountTools {
       }
       const launch = await nativeLaunch(id, credential, directory);
       const decoder = new NativeOutput(id);
+      combined.throwIfAborted(); await this.assertLease(lease);
+      if (this.generation.get(id) !== generation) throw new NativeToolError("authorization_changed", 409);
+      combined.throwIfAborted();
+      const dispatchId = randomUUID();
       await this.runner.run({ command, ...launch, directory, stdin: prompt, signal: combined, onOutput: chunk => decoder.feed(chunk) });
       const answer = decoder.finish();
       const refreshed = credential.mode === "native" ? await readPrivateJson(path.join(directory, id === "claude-code" ? "claude" : "codex", id === "claude-code" ? ".credentials.json" : "auth.json")) : undefined;
@@ -345,7 +369,7 @@ export class NativeAccountTools {
         }
         await writePrivateJson(this.filename(id), { ...credential, verifiedAt: new Date().toISOString() });
       });
-      return answer;
+      return { text: answer, usage: decoder.usage, receipt: { dispatchId, mode: "one-shot-isolated", providerSessionObserved: decoder.providerSessionObserved } };
     } finally { active.delete(controller); processes.delete(controller); if (!processes.size) this.sessionProcesses.delete(lease.session); await fs.rm(directory, { recursive: true, force: true }); }
   }
   async close(): Promise<void> {

@@ -81,10 +81,10 @@ export const CareerTaskPatchSchema = z.object({ fieldId: id, targetRef: target, 
 }).strict();
 export type CareerTaskPatch = z.infer<typeof CareerTaskPatchSchema> & { id: string };
 export const CareerTaskDecisionSchema = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("tool"), tool: z.enum(["discover_tools","decompose_job","list_evidence","read_evidence","read_job","read_resume","search_materials","read_material","list_directory","search_directory","read_file","build_tool","use_tool"]),
+  z.object({ kind: z.literal("tool"), tool: z.enum(["discover_tools","decompose_job","list_evidence","read_evidence","read_job","read_resume","search_materials","read_material","list_directory","search_directory","read_file","build_tool","use_tool","review_evidence"]),
     id: id.optional(), path: z.string().max(2000).optional(), query: text(200).optional(), startLine: z.number().int().positive().optional(), endLine: z.number().int().positive().optional(),
     offset:z.number().int().nonnegative().optional(),length:z.number().int().min(1).max(4000).optional(),
-    materialId:id.optional(),
+    materialId:id.optional(), requirementId:id.optional(), evidenceIds:z.array(id).min(1).max(20).optional(),
   }).strict(),
   z.object({ kind: z.literal("ask_user"), question: text(2000), evidenceIds: z.array(id).max(40).default([]) }).strict(),
   z.object({ kind: z.literal("draft"), patches: z.array(CareerTaskPatchSchema).max(100), unknowns: z.array(text(2000)).max(60) }).strict(),

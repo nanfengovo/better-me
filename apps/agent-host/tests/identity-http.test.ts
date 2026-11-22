@@ -36,6 +36,14 @@ test("A/B private records, source grants, provider profiles, task IDs and thread
     const b = await registerTestIdentity(base, "fixture-transport", "bob", "http://fixture.invalid");
     assert.notEqual(a.principal.id, b.principal.id);
     assert.equal((await call({ ...b.headers, "X-BetterMe-Owner": a.principal.id }, "/tasks/summary")).status, 409);
+    const accountLimit={expectedRevision:0,maxCallsPerDay:5,maxToolCallsPerDay:9,consent:true};
+    assert.equal((await call({},"/usage/budget",accountLimit,"PUT")).status,401);
+    assert.equal((await call({...b.headers,"X-BetterMe-Owner":a.principal.id},"/usage/budget",accountLimit,"PUT")).status,409);
+    const updatedBudget=await call(a.headers,"/usage/budget",accountLimit,"PUT");assert.equal(updatedBudget.status,200);
+    assert.equal((await updatedBudget.json()).budget.maxToolCallsPerDay,9);
+    assert.equal((await call(a.headers,"/usage/budget",accountLimit,"PUT")).status,409,"stale budget revision cannot overwrite policy");
+    const aBudget=(await (await call(a.headers,"/usage")).json()).budget,bBudget=(await (await call(b.headers,"/usage")).json()).budget;
+    assert.equal(aBudget.maxCallsPerDay,5);assert.equal(bBudget.maxCallsPerDay,null);assert.equal(bBudget.maxToolCallsPerDay,null);
     const taskResponse = await call(a.headers, "/tasks", {
       kind: "free_chat", workspaceKey: "summary-fixture", objective: "A_ONLY_TASK_OBJECTIVE",
       conversation: { messages: [{ id: "u1", role: "user", content: "A_ONLY_PRIVATE_MESSAGE" }] },

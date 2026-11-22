@@ -62,10 +62,13 @@ import { CodingLeases } from "./sandbox/coding-leases.js";
 import { CodingAutoRuns } from "./sandbox/coding-auto.js";
 import { handleSandboxCoding } from "./sandbox/coding-http.js";
 import { AgentTaskKernel } from "./kernel/service.js";
+import type { ProjectContextBudget } from "./kernel/project-context-compiler.js";
 import { createCareerTaskHandler } from "./tasks/http.js";
 import { createCareerTaskRuntimeResolver } from "./tasks/runtime.js";
 import { ModelUsageMeter } from "./tasks/usage-meter.js";
+import { AccountModelBudget, AccountModelBudgetCommand, AccountModelBudgetError } from "./tasks/account-dispatch.js";
 import {
+  meteredCloudPrivacyAdapter,
   meteredCodingGenerator,
   meteredLocalOllamaClient,
   meteredToolBuilder,
@@ -114,6 +117,8 @@ export interface ServerOptions {
   understandingReasoner?: (runtime: UnderstandingRuntime) => Promise<UnderstandingReasoner>;
   /** Trusted synthetic task fixture only; never accepted from HTTP. */
   careerTaskReasoner?: (runtime: UnderstandingRuntime) => Promise<CareerTaskReasoner>;
+  /** Host startup policy; not supplied by task prompts or the HTTP request. */
+  projectContextBudget?: ProjectContextBudget;
   /** Trusted metadata fixture; never accepted from HTTP. */
   careerStudioLocalClient?: (runtime: StudioLocalRuntime) => LocalOllamaClient;
   /** Separate OAuth store; never a resume/jobs database or a CLI auth directory. */
@@ -207,7 +212,8 @@ export function createAgentServer(opts: ServerOptions): http.Server {
     const provider: ChatGptPlanService = opts.chatGptService && owners.size === 0 ? opts.chatGptService : chatGpt;
     const nativeTools = new NativeAccountTools({ directory: path.join(root, "native-tools-v1"), registry: understandingRegistry, runner: opts.nativeProcessRunner });
     const routing = new AgentRouting({ directory: path.join(root, "routing-v1"), native: nativeTools, scan: async () => { await understandingRegistry.discoverExecutables(); } });
-    const careerTasks = new AgentTaskKernel({ ownerId: principal.id, directory: path.join(root, "career-tasks-v1"),
+    const accountBudget = new AccountModelBudget({ ownerId: principal.id, directory: path.join(root, "model-dispatch-v1") });
+    const careerTasks = new AgentTaskKernel({ ownerId: principal.id, directory: path.join(root, "career-tasks-v1"), accountBudget,
       validateStudioAnalysis: async (task, access) => {
         try { await getStudioHttp().studio.validateAnalysis(task, access); }
         catch (error) { if (error instanceof StudioError) throw new CareerTaskError(error.code, error.status); throw error; }
@@ -219,8 +225,8 @@ export function createAgentServer(opts: ServerOptions): http.Server {
       broker: new EvidenceBroker({ forbiddenRoots: [identityRoot, path.dirname(resolveCheckpointPath()),
         ...[opts.runsDirectory, opts.understandingDirectory, opts.chatGptDirectory].filter((value): value is string => Boolean(value))] }),
     });
-    const modelUsage = new ModelUsageMeter({ filePath: path.join(root, "usage-metrics.json") });
-  const taskRuntime = createCareerTaskRuntimeResolver({ nativeTools, routing, chatGpt: provider, usage: modelUsage, reasoner: opts.careerTaskReasoner,
+    const modelUsage = new ModelUsageMeter({ filePath: path.join(root, "usage-metrics.json"), accountBudget });
+    const taskRuntime = createCareerTaskRuntimeResolver({ nativeTools, routing, chatGpt: provider, usage: modelUsage, reasoner: opts.careerTaskReasoner, projectContextBudget:opts.projectContextBudget,
       scan: async () => { await understandingRegistry.discoverExecutables(); } });
     // Studio's private ledger is opt-in. Ordinary resume/routing requests must
     // not create its stores or depend on its optional renderer/adapters.
@@ -249,7 +255,10 @@ export function createAgentServer(opts: ServerOptions): http.Server {
         ),
       });
       studioHttp = createCareerStudioHttp({ studio, ownerId: principal.id, baseURL: serverOrigin(), allowedOrigins: [...new Set([...opts.allowedOrigins, serverOrigin()])],
-        mcpServers: opts.careerMcpServers, cloud: opts.careerOperator?.configuredCloud ?? opts.careerPrivacyCloud,
+        mcpServers: opts.careerMcpServers, cloud: meteredCloudPrivacyAdapter(modelUsage, opts.careerOperator?.configuredCloud ?? opts.careerPrivacyCloud),
+        localEmbeddingClient: (runtime, embedding) => meteredLocalOllamaClient(modelUsage, createLocalOllamaClient({
+          model: runtime.model, expectedDigest: runtime.modelDigest, embeddingModel: embedding.model, expectedEmbeddingDigest: embedding.modelDigest,
+        }), runtime.model, embedding.model),
         ...(opts.careerOperator ? { getMcpServers: () => opts.careerOperator!.getMcpServers(), assertConfiguration: () => opts.careerOperator!.assertCurrent() } : {}),
         readInterviewKit: (id, access) => getLearning().training.get(id, access),
         privacyBroker: studioBroker, finalExportRenderer: opts.careerFinalExportRenderer, readBody, sendJson: jsonResponse });
@@ -260,7 +269,7 @@ export function createAgentServer(opts: ServerOptions): http.Server {
     let learning: LearningPaths | undefined;
     let learningKernel: AgentTaskKernel | undefined;
     const getLearning = () => {
-      learningKernel ??= new AgentTaskKernel({ ownerId: principal.id, directory: path.join(root, "growth-material-tasks-v1") });
+      learningKernel ??= new AgentTaskKernel({ ownerId: principal.id, directory: path.join(root, "growth-material-tasks-v1"), accountBudget });
       return learning ??= new LearningPaths({ ownerId: principal.id, directory: path.join(root, "growth-learning-v1"), kernel: learningKernel, clock: opts.learningClock,
         trainingAuthor: meteredTrainingAuthor(modelUsage, opts.learningTrainingAuthor ?? localTrainingAuthor),
         trainingCareerTarget: async (ref, access) => {
@@ -274,7 +283,7 @@ export function createAgentServer(opts: ServerOptions): http.Server {
     const getGrowthJourneys = () => {
       // Synthetic validation uses the existing Kernel implementation, but never
       // scans or claims the user's real career-task history or root ledger.
-      growthKernel ??= new AgentTaskKernel({ ownerId: principal.id, directory: path.join(root, "growth-synthetic-tasks-v1") });
+      growthKernel ??= new AgentTaskKernel({ ownerId: principal.id, directory: path.join(root, "growth-synthetic-tasks-v1"), accountBudget });
       return growthJourneys ??= new GrowthJourneys({ ownerId: principal.id, directory: path.join(root, "growth-journeys-v1"), kernel: growthKernel });
     };
     const closeGrowthJourneys = async () => { try { await growthJourneys?.close(); await learning?.close(); } finally { await growthKernel?.close(); await learningKernel?.close(); } };
@@ -285,7 +294,7 @@ export function createAgentServer(opts: ServerOptions): http.Server {
       getRunManager,
       handleChatGpt: createChatGptHandler({ service: provider, allowedOrigins: opts.allowedOrigins, readBody, sendJson: jsonResponse }),
       handleRouting: createRoutingHandler({ service: routing, readBody, sendJson: jsonResponse }),
-  modelUsage,
+      modelUsage, accountBudget,
       handleCareerTasks: createCareerTaskHandler({ ownerId:principal.id, service: careerTasks, readBody, sendJson: jsonResponse,
         resolveReasoner: async (runtime, lease, task, cancel) => {
           if (task.kind === "studio_analysis" || task.kind === "studio_committee") {
@@ -482,7 +491,18 @@ export function createAgentServer(opts: ServerOptions): http.Server {
         if (await handleCapabilities(req, res, pathname, capabilities, { session: capabilitySession(req.headers.cookie),
           valid: async () => (await identities.authenticate(req.headers.cookie))?.id === principal.id }, readBody, jsonResponse)) return;
       }
-      if (req.method === "GET" && pathname === "/api/v1/agent/usage") return jsonResponse(res, 200, { ownerId: principal.id, ...owner.modelUsage.snapshot() });
+      if (pathname === "/api/v1/agent/usage" && req.method === "GET") {
+        const budget = await owner.accountBudget.snapshot();
+        if ((await identities.authenticate(req.headers.cookie))?.id !== principal.id) return jsonResponse(res, 403, { error: "account_budget_access_invalid" });
+        return jsonResponse(res, 200, { ownerId: principal.id, ...owner.modelUsage.snapshot(), budget });
+      }
+      if (pathname === "/api/v1/agent/usage/budget" && req.method === "PUT") {
+        const command = AccountModelBudgetCommand.parse(await readBody(req));
+        const valid = async () => (await identities.authenticate(req.headers.cookie))?.id === principal.id;
+        const budget = await owner.accountBudget.setLimit(command, valid);
+        if (!await valid()) return jsonResponse(res, 403, { error: "account_budget_access_invalid" });
+        return jsonResponse(res, 200, { ownerId: principal.id, budget });
+      }
       if (req.method === "GET" && pathname === "/api/v1/agent/recovery") return jsonResponse(res, 200, { ownerId: principal.id, archives: await owner.recovery.list() });
       const recoveryDocument = pathname.match(/^\/api\/v1\/agent\/recovery\/([a-f0-9]{32})\/documents\/([a-zA-Z0-9_-]{1,100})$/);
       if (req.method === "GET" && recoveryDocument) return jsonResponse(res, 200, { ownerId: principal.id, document: await owner.recovery.document(recoveryDocument[1]!, recoveryDocument[2]!) });
@@ -647,6 +667,7 @@ export function createAgentServer(opts: ServerOptions): http.Server {
 
       return jsonResponse(res, 404, { error: "not_found" });
     } catch (err: any) {
+      if (err instanceof AccountModelBudgetError) return jsonResponse(res, err.status, { error: err.code });
       if (err instanceof CodingTaskError || err instanceof SandboxBuildError) return jsonResponse(res, err.status, { error:err.code });
       if (err instanceof VorkRenderError) return jsonResponse(res, err.status, { success: false, error: err.code, message: err.message });
       if (err instanceof GrowthJourneyError) return jsonResponse(res, err.status, { error: err.code });
@@ -685,7 +706,7 @@ export function createAgentServer(opts: ServerOptions): http.Server {
     for(const service of capabilityOwners.values())work.push(service.close());
     for(const coding of codingOwners.values())work.push(coding.auto.close().finally(()=>coding.tasks.close()));
     const results=await Promise.allSettled(work);
-    const flushed=await Promise.allSettled([...owners.values()].map(owner=>owner.modelUsage.flush()));
+    const flushed=await Promise.allSettled([...owners.values()].map(async owner=>{try {await owner.modelUsage.flush();} finally {await owner.accountBudget.close();}}));
     opts.careerOperator?.close();opts.careerFinalExportRenderer?.close();
     if([...results,...flushed].some(result=>result.status==="rejected"))throw Error("agent_shutdown_failed");
   })();

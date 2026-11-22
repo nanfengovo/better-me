@@ -13,7 +13,8 @@ const known = new Set(["coding_budget_exhausted", "coding_lease_invalid", "codin
   "coding_invalid_model_output", "coding_request_limit", "coding_invalid_candidate", "coding_incomplete_verification",
   "coding_generation_failed", "coding_verification_failed", "coding_step_timeout", "coding_step_interrupted", "coding_manually_paused",
   "coding_host_stopped", "coding_host_restarted", "coding_service_closed", "coding_single_writer_required",
-  "coding_unsafe_store", "coding_invalid_store", "coding_store_unavailable", "coding_task_capacity", "coding_invalid_progress"]);
+  "coding_unsafe_store", "coding_invalid_store", "coding_store_unavailable", "coding_task_capacity", "coding_invalid_progress",
+  "account_model_budget_exhausted", "account_budget_store_unavailable", "account_budget_closed"]);
 const safeReason = (code?: string) => code && known.has(code) ? code : "coding_auto_step_failed";
 function fenced(lease: CodingTaskLease, ...signals: AbortSignal[]): CodingTaskLease {
   return Object.assign(() => lease(), { signal: AbortSignal.any(lease.signal ? [...signals, lease.signal] : signals) });
