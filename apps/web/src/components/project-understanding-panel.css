@@ -7,9 +7,91 @@
 .understanding-question{min-width:0;margin:0;padding:10px 12px;border:1px solid var(--color-line);border-radius:10px}.understanding-question legend{font-size:12px;font-weight:650;max-width:100%;padding:0 5px}.understanding-question>p{color:var(--color-ink-muted);font-size:11px}.understanding-choices{display:grid;gap:6px;margin:8px 0}.understanding-choices label{display:flex;align-items:flex-start;gap:8px;padding:7px 9px;border:1px solid var(--color-line);border-radius:8px;cursor:pointer}.understanding-choices label.is-selected{border-color:var(--color-accent);background:color-mix(in srgb,var(--color-accent) 7%,var(--color-panel))}.understanding-compose{display:grid;gap:5px}.understanding-panel textarea,.understanding-panel input:not([type=checkbox]):not([type=radio]),.understanding-panel select{border:1px solid var(--color-line);border-radius:8px;background:var(--color-canvas,var(--color-panel));color:var(--color-ink);padding:6px 8px;font:inherit;min-width:0;max-width:100%}.understanding-panel textarea{width:100%;resize:vertical;min-height:36px;height:38px;transition:height 140ms ease}.understanding-panel textarea:focus{min-height:60px;height:60px}.understanding-panel .understanding-primary,.understanding-confirm button{background:var(--color-accent);color:var(--color-accent-contrast,#fff);border-color:transparent}.understanding-history ol,.understanding-event-history ol{list-style:none;padding:0;margin:6px 0;display:grid;gap:8px}.understanding-history li{padding:8px 10px;border-left:2px solid var(--color-line);background:var(--color-canvas,var(--color-panel));border-radius:0 8px 8px 0}.understanding-history li[data-role=user]{border-color:var(--color-accent)}.understanding-history li>div{display:flex;justify-content:space-between;gap:8px;margin-bottom:2px}.understanding-history p{white-space:pre-wrap}.understanding-history time,.understanding-event-history time,.understanding-history-question,.understanding-history small{font-size:10px;color:var(--color-ink-muted)}.understanding-evidence details{padding:6px 0;font-size:11px}.understanding-evidence pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:160px;overflow:auto;background:var(--color-canvas,var(--color-panel));padding:8px;font-size:10px}
 .understanding-meta-bar{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:flex-start;padding-bottom:6px;border-bottom:1px dashed var(--color-line);font-size:11px;color:var(--color-ink-muted)}.understanding-meta-bar>details{margin:0!important;padding:0!important;border:0!important}.understanding-meta-bar>details[open]{flex:1 1 100%;padding:6px 8px!important;border:1px solid var(--color-line)!important;border-radius:8px;background:var(--color-canvas,var(--color-panel))}
 .understanding-handoff-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:5px 10px;border-radius:8px;background:color-mix(in srgb,var(--color-accent,#16a34a) 9%,var(--color-panel));border:1px solid color-mix(in srgb,var(--color-accent,#16a34a) 35%,var(--color-line))}.understanding-handoff-hint{font-size:11px;font-weight:600;color:var(--color-ink);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.understanding-handoff-btn{flex-shrink:0;min-height:28px!important;padding:4px 10px!important;font-size:11px!important;font-weight:600}
-.understanding-compose-label{font-size:11px;font-weight:600;color:var(--color-ink-muted)}.understanding-compose-footer{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}.understanding-compose-actions{display:flex;align-items:center;gap:8px;margin-left:auto}.understanding-compose-actions button{min-height:30px;padding:4px 10px;font-size:11px;font-weight:600}
+.understanding-compose-label{font-size:11px;font-weight:600;color:var(--color-ink-muted)}.understanding-compose-footer{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}.understanding-compose-actions{display:flex;align-items:center;gap:8px;margin-left:auto}.understanding-compose-actions > .understanding-primary{min-height:30px;padding:4px 10px;font-size:11px;font-weight:600}
 @media(max-width:600px){.understanding-panel{max-height:75vh}.understanding-sticky{padding:10px 12px}.understanding-body{padding:12px}.understanding-path{align-items:stretch;flex-direction:column}.understanding-terms>div{grid-template-columns:1fr;gap:3px}}
 @media(prefers-reduced-motion:reduce){.understanding-panel button{transition:none}.understanding-panel button:active:not(:disabled){transform:none}}
 @media print{.understanding-panel{display:none!important}}
 .understanding-checkpoint{padding:12px;border:1px solid var(--color-line);border-radius:10px;background:var(--color-canvas,var(--color-panel))}.understanding-checkpoint p{color:var(--color-ink-muted)}
+.understanding-budget-meter{display:flex;flex-wrap:wrap;gap:8px;margin:.65rem 0;color:var(--color-ink);font-size:12px;font-variant-numeric:tabular-nums}.understanding-budget-meter span{background:var(--color-canvas);border:1px solid var(--color-line);border-radius:7px;padding:5px 8px}.understanding-resume-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}.understanding-resume-actions>p,.understanding-resume-actions>small{flex-basis:100%;margin:0}.understanding-resume-actions button{flex:0 1 auto}
 .understanding-contributions{display:grid;gap:10px}.contribution-lead{min-width:0;padding:12px;border:1px solid var(--color-line);border-radius:10px}.contribution-lead>summary{font-weight:600}.contribution-lead>summary>span{display:inline-block;font-size:11px;color:var(--color-ink-muted);font-weight:400;margin-left:6px}.contribution-lead[open]>:not(summary){margin-top:10px}.contribution-lead>label,.contribution-lead>select,.contribution-context>label,.contribution-context>input{display:block;width:100%}.contribution-context>label{margin-top:10px}.contribution-lead .understanding-consent{display:flex}.contribution-lead .understanding-actions button{text-align:left;white-space:normal;max-width:100%}.contribution-lead blockquote{margin:8px 0;padding:8px 10px;border-left:2px solid var(--color-line);max-height:180px;overflow:auto}.contribution-lead pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;margin:8px 0}.contribution-lead input[type=checkbox]{width:16px;height:16px;flex:0 0 16px}
+
+/* Project understanding: one conversation surface, a compact stepper and a
+   persistent composer. Use shared theme colors instead of fixed light tones. */
+.understanding-panel { font-size: 13px; line-height: 1.65; container-type: inline-size; }
+.understanding-panel .understanding-sticky { padding: 15px 16px; background: var(--color-panel); }
+.understanding-panel .understanding-heading { align-items: center; width: 100%; }
+.understanding-title { display: flex; align-items: center; gap: 11px; min-width: 0; }
+.understanding-title-icon { width: 39px; height: 39px; flex: 0 0 39px; display: grid; place-items: center; border-radius: 12px; color: var(--color-accent); background: color-mix(in srgb, var(--color-accent) 10%, var(--color-panel)); }
+.understanding-panel .understanding-heading h2 { font-size: 16px; font-weight: 700; letter-spacing: -.025em; margin: 0; }
+.understanding-panel .understanding-current { display: flex; align-items: center; gap: 5px; font-size: 11px; line-height: 1.45; white-space: normal; margin-top: 3px; color: var(--color-ink-muted); }
+.understanding-current > span { width: 6px; height: 6px; border-radius: 50%; flex: 0 0 6px; background: var(--color-ink-muted); opacity: .65; }
+.understanding-current[data-running=true] > span { background: var(--color-accent); opacity: 1; animation: understanding-pulse 1.5s ease-in-out infinite; }
+@keyframes understanding-pulse { 50% { opacity: .35; } }
+.understanding-panel .understanding-close { width: 32px; min-height: 32px; flex: 0 0 32px; padding: 0; border: 0; background: transparent; color: var(--color-ink-muted); }
+.understanding-panel .understanding-close:hover { background: var(--color-soft); color: var(--color-ink); }
+.understanding-panel .understanding-body { position: relative; background: var(--color-canvas, var(--color-panel)); display: flex; flex-direction: column; padding: 16px; gap: 16px; }
+.understanding-panel .understanding-body > * { flex-shrink: 0; }
+.understanding-panel .understanding-meta-bar { display: grid; gap: 0; padding: 12px 14px 4px; border: 1px solid var(--color-line); border-radius: 13px; background: var(--color-panel); color: var(--color-ink); font-size: 13px; }
+.understanding-steps { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); padding: 6px 0 13px; position: relative; gap: 4px; }
+.understanding-steps::before { content: ""; position: absolute; top: 18px; left: 12.5%; right: 12.5%; height: 1px; background: var(--color-line); }
+.understanding-steps > span { display: flex; align-items: center; flex-direction: column; gap: 6px; min-width: 0; text-align: center; position: relative; font-size: 11px; line-height: 1.35; color: var(--color-ink-muted); }
+.understanding-steps i { display: grid; place-items: center; background: var(--color-panel); border: 1px solid var(--color-line); border-radius: 50%; width: 25px; height: 25px; font-style: normal; font-weight: 650; font-variant-numeric: tabular-nums; }
+.understanding-steps b { font-weight: 500; overflow-wrap: normal; }
+.understanding-steps [data-step-state=active] { color: var(--color-ink); }
+.understanding-steps [data-step-state=active] b { font-weight: 700; }
+.understanding-steps [data-step-state=active] i { color: var(--ui-on-action, white); background: var(--ui-action, var(--color-accent)); border-color: transparent; box-shadow: 0 0 0 3px color-mix(in srgb, var(--ui-action, var(--color-accent)) 13%, transparent); }
+.understanding-steps [data-step-state=done] i { color: var(--color-accent); background: color-mix(in srgb, var(--color-accent) 10%, var(--color-panel)); border-color: transparent; }
+.understanding-panel .understanding-meta-bar > details, .understanding-panel .understanding-meta-bar > details[open] { margin: 0 !important; padding: 0 !important; border: 0 !important; border-top: 1px solid var(--color-line) !important; border-radius: 0; background: transparent; min-width: 0; }
+.understanding-meta-bar > details > summary { display: flex; align-items: center; gap: 8px; padding: 10px 0; font-size: 12px; font-weight: 600; min-width: 0; list-style: none; }
+.understanding-meta-bar > details > summary::-webkit-details-marker { display: none; }
+.understanding-meta-bar > details > summary::after { content: ""; margin-left: auto; flex: 0 0 5px; width: 5px; height: 5px; transform: rotate(-45deg); border-right: 1.5px solid var(--color-ink-muted); border-bottom: 1.5px solid var(--color-ink-muted); transition: transform 150ms ease; }
+.understanding-meta-bar > details[open] > summary::after { transform: rotate(45deg); }
+.understanding-meta-bar > details > summary > svg { flex-shrink: 0; color: var(--color-ink-muted); }
+.understanding-meta-bar > details > summary > span { flex-shrink: 0; max-width: 65%; }
+.understanding-meta-bar > details > summary > small { margin-left: auto; font-size: 11px; font-weight: 500; color: var(--color-ink-muted); text-align: right; min-width: 0; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.understanding-meta-bar > details > summary > small + * { flex-shrink: 0; }
+.understanding-meta-bar > details[open] > :last-child:not(summary) { margin-bottom: 12px; }
+.understanding-meta-bar > details[open] > p, .understanding-meta-bar > details[open] > small { font-size: 12px; line-height: 1.65; }
+.understanding-meta-bar > details[open] > button { margin-bottom: 8px; }
+.understanding-meta-bar .agent-execution-log { font-size: 12px; }
+.understanding-meta-bar .understanding-progress > span { display: block; line-height: 1.75; }
+.understanding-welcome { display: flex; flex-direction: column; align-items: center; text-align: center; padding: 30px 14px 24px; color: var(--color-ink-muted); gap: 6px; }
+.understanding-welcome > span { display: grid; place-items: center; width: 46px; height: 46px; border-radius: 14px; background: var(--color-panel); border: 1px solid var(--color-line); color: var(--color-accent); margin-bottom: 5px; }
+.understanding-welcome h3 { color: var(--color-ink); font-size: 15px; }
+.understanding-welcome p { max-width: 290px; font-size: 12px; line-height: 1.7; }
+.understanding-panel .understanding-history > summary { font-size: 12px; font-weight: 650; color: var(--color-ink-muted); }
+.understanding-panel .understanding-history ol { gap: 12px; margin-top: 10px; }
+.understanding-panel .understanding-history li { max-width: 94%; background: var(--color-panel); border: 1px solid var(--color-line); border-radius: 12px 12px 12px 4px; padding: 11px 13px; }
+.understanding-panel .understanding-history li[data-role=user] { margin-left: auto; border-color: color-mix(in srgb, var(--color-accent) 17%, var(--color-line)); border-radius: 12px 12px 4px 12px; background: color-mix(in srgb, var(--color-accent) 6%, var(--color-panel)); }
+.understanding-panel .understanding-history li > div { color: var(--color-ink-muted); font-size: 11px; margin-bottom: 5px; align-items: center; }
+.understanding-panel .understanding-history li p { line-height: 1.7; }
+.understanding-panel .understanding-card, .understanding-panel .understanding-checkpoint, .understanding-panel .understanding-question { border-radius: 13px; padding: 14px; background: var(--color-panel); border: 1px solid var(--color-line); }
+.understanding-panel .understanding-card-heading { align-items: flex-start; }
+.understanding-panel .understanding-card-heading > span { border-radius: 6px; background: color-mix(in srgb, var(--color-accent) 9%, var(--color-panel)); padding: 3px 7px; flex-shrink: 0; max-width: 42%; }
+.understanding-panel .understanding-compose { position: relative; z-index: 6; background: var(--color-panel); border-top: 1px solid var(--color-line); padding: 13px 16px 15px; gap: 9px; }
+.understanding-panel .understanding-compose-label { color: var(--color-ink); font-size: 12px; font-weight: 650; }
+.understanding-panel .understanding-compose textarea { height: 76px; min-height: 64px; max-height: 23dvh; resize: vertical; border-radius: 11px; font-size: 13px; line-height: 1.65; padding: 10px 12px; transition: border-color 140ms ease; background: var(--color-canvas, var(--color-panel)); }
+.understanding-panel .understanding-compose textarea:focus { height: 76px; min-height: 64px; border-color: var(--color-accent); }
+.understanding-panel .understanding-compose-footer { display: flex; gap: 10px; flex-wrap: wrap; align-items: flex-end; }
+.understanding-compose-consent-col { flex: 1 1 210px; display: grid; gap: 4px; min-width: 0; }
+.understanding-panel .understanding-compose .understanding-consent { font-size: 11px; line-height: 1.55; gap: 7px; cursor: pointer; }
+.understanding-panel .understanding-destination { color: var(--color-ink-muted); font-size: 11px; padding-left: 21px; }
+.understanding-panel .understanding-compose-actions { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; margin-left: auto; }
+.understanding-panel .understanding-compose-actions > .understanding-primary { flex: 0 0 auto; min-height: 36px; padding: 7px 12px; font-size: 12px; font-weight: 650; }
+@container (max-width: 380px) {
+  .understanding-panel .understanding-meta-bar { padding-inline: 10px; }
+  .understanding-steps > span { font-size: 10px; }
+  .understanding-panel .understanding-body { padding: 12px; }
+  .understanding-meta-bar > details > summary { gap: 5px; }
+  .understanding-meta-bar > details > summary > span { flex-shrink: 1; }
+  .understanding-panel .understanding-compose { padding: 10px 12px; }
+  .understanding-panel .understanding-compose-actions { flex: 1 0 100%; justify-content: flex-end; }
+}
+@media (max-height: 580px) {
+  .understanding-panel .understanding-sticky { padding-block: 8px; }
+  .understanding-panel .understanding-compose { padding-block: 8px; gap: 6px; }
+  .understanding-panel .understanding-compose textarea, .understanding-panel .understanding-compose textarea:focus { height: 48px; min-height: 48px; }
+}
+@media (prefers-reduced-motion: reduce) { .understanding-current[data-running=true] > span { animation: none; } }
+.understanding-context-card{padding:11px 13px;background:var(--color-panel);border:1px solid var(--color-line);border-radius:12px}
+.understanding-context-card>summary{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px}.understanding-context-card>summary small{font-size:11px;color:var(--color-ink-muted)}.understanding-context-card>div{display:grid;gap:5px;padding:10px 0 0;margin-top:10px;border-top:1px solid var(--color-line);font-size:12px}.understanding-context-card>div p:last-child{color:var(--color-ink-muted);font-size:11px}

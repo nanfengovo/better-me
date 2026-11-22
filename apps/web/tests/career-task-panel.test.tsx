@@ -230,10 +230,10 @@ test("closing and reopening a running task does not cancel or resume it; pause a
   assert.match(win.document.body.textContent!,/授权已撤销/);
 });
 test("budget is cumulative; raising a ceiling requires its own consent and does not resume the model", async()=>{
-  let server=reviewFixture({status:"budget_exhausted",usage:{modelCalls:12,toolCalls:5,activeMs:5000},draft:undefined,facts:[]}),edits=0,runs=0;
+  let server=reviewFixture({status:"budget_exhausted",error:"career_closing_budget",usage:{modelCalls:12,toolCalls:5,activeMs:5000},draft:undefined,facts:[]}),edits=0,runs=0;
   const client:Partial<CareerTaskClient>={list:async()=>[server],get:async()=>server,budget:async(_id,input)=>{edits++;server={...server,revision:5,budget:input.budget};return server;},
     run:async()=>{runs++;return {...server,status:"running",revision:6};}};
-  await openHistory(client);await check(/允许本任务/);assert.equal(button(/确认资料与底座并继续/).disabled,true);
+  await openHistory(client);assert.match(win.document.body.textContent!,/已保存 .* 段证据.*确认继续原任务/);await check(/允许本任务/);assert.equal(button(/确认资料与底座并继续/).disabled,true);
   await fill(/模型调用（次）/,"15");assert.equal(button(/确认增加预算/).disabled,true);
   await check(/我确认增加此任务额度/);await click(/确认增加预算/);assert.equal(edits,1);assert.equal(runs,0);
   assert.match(win.document.body.textContent!,/模型 12\/15 次/);assert.equal(button(/确认资料与底座并继续/).disabled,true);

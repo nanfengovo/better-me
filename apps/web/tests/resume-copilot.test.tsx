@@ -412,7 +412,8 @@ test("collapsing the Agent preserves the mounted draft and a running reply witho
   assert.equal(pane.hidden, true, "late results must not steal preview space");
   await click("展开 Agent 对话");
   assert.equal(pane.hidden, false); assert.equal(dom.document.querySelector("#writing-answer"), field);
-  assert.equal((field as unknown as HTMLTextAreaElement).value, "我编写了回执重试逻辑");
+  assert.equal((field as unknown as HTMLTextAreaElement).value, "", "successfully submitted text no longer occupies the composer");
+  assert.match(pane.querySelector(".writing-supplement-details")?.textContent ?? "", /我编写了回执重试逻辑/);
   assert.match(pane.textContent ?? "", /重试前如何核对回执状态/);
 });
 test("idle hints stay compact and model/memory settings have one disclosure without starting work", async () => {

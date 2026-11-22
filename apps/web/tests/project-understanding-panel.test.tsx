@@ -4,6 +4,8 @@ import { registerHooks } from "node:module";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { Window, type HTMLSelectElement } from "happy-dom";
 import type { UnderstandingSession } from "@better-me/agent-contracts";
+import type { ProjectUnderstandingTask } from "@better-me/agent-contracts";
+import { projectSessionView } from "../src/services/project-task-client";
 import type { UnderstandingClient, UnderstandingTurnRequest } from "../src/services/understanding-client";
 import { UnderstandingClientError } from "../src/services/understanding-client";
 import type { ConfirmedWritingProjectContext } from "../src/lib/resume-copilot";
@@ -45,6 +47,7 @@ function fakeClient() {
     revokeGrant: async () => change({ grants: [], phase: "idle", confirmation: undefined }),
     startTurn: async (_id, input) => {
       turns.push(input);
+      if(input.resumeCheckpoint)return change({phase:"awaiting-confirmation",understanding:fixtureUnderstanding,summaryHash:"resumed-hash",checkpoint:server.checkpoint?{...server.checkpoint,status:"complete"}:undefined});
       const question = { id: `q-${server.turnCount + 1}`, text: `动态追问 ${server.turnCount + 1}：这个词在项目中是什么意思？`, why: "先对齐语义", allowMultiple: false,
         options: [{ id: "a", label: "业务任务协调" }, { id: "b", label: "车辆路线规划" }] };
       return change({ phase: "awaiting-answer", turnCount: server.turnCount + 1, understanding: fixtureUnderstanding, summaryHash: "draft-hash", confirmation: undefined, question,
@@ -95,6 +98,10 @@ test("project input and send stay outside the independently scrollable conversat
   const composer = dom.document.querySelector('[role="region"][aria-label="项目理解输入"]');
   assert.ok(conversation, "conversation has its own accessible scroll region");
   assert.ok(composer, "input has a persistent, separately labelled region");
+  const steps = conversation.querySelector('[aria-label="项目协作进度"]')!;
+  assert.equal(steps.children.length, 4);
+  assert.equal(steps.querySelector('[aria-current="step"]')?.textContent, "1理解项目");
+  assert.equal(steps.querySelectorAll('[aria-current="step"]').length, 1);
   const input = dom.document.querySelector("textarea")!;
   assert.ok(composer.contains(input));
   assert.ok(composer.contains(button(/让 Agent 继续理解/)));
@@ -103,6 +110,22 @@ test("project input and send stay outside the independently scrollable conversat
   await click(/刷新状态/);
   assert.equal(dom.document.querySelector("textarea"), input);
   assert.equal(input.value, "只在隔离测试中的草稿");
+});
+
+test("kernel journal events reach the actual project panel instead of the empty legacy event array", async () => {
+  const fake = fakeClient();
+  const task = { status: "running", project: fixtureSession({phase:"running"}), events: [
+    {sequence:1, at:"2026-11-21T00:00:00Z",kind:"model",detail:"调用 Codex · 第 1 次模型请求"},
+    {sequence:2, at:"2026-11-21T00:00:01Z",kind:"tool_call",detail:"project read: synthetic/Task.cs"},
+    {sequence:3, at:"2026-11-21T00:00:02Z",kind:"tool_result",detail:"project read: 1 evidence records; returned · Task.cs:1–8"},
+  ] } as unknown as ProjectUnderstandingTask;
+  const projected=projectSessionView(task);
+  await seed(fake,{phase:"running",events:projected.events});
+  await render(fake);
+  const activity=dom.document.querySelector('[aria-label="Agent 执行动态"]')!;
+  assert.ok(activity);
+  assert.match(activity.textContent??"",/Task\.cs:1–8/);
+  assert.equal(activity.getAttribute("data-running"),"true");
 });
 
 test("contribution handoff excludes hypotheses, unknown ownership and private client notes by construction", () => {
@@ -128,6 +151,19 @@ test("partial checkpoint labels the old card and shows exactly which evidence su
   assert.match(dom.document.body.textContent ?? "", /读取操作 12 \/ 12 · 材料 1 段 · 目录复用 8 次/);
   assert.match(dom.document.body.textContent ?? "", /proposal.md · 1–20 行/);
   assert.equal(fake.turns.length, 0);
+});
+
+test("recovery uses same round, requires consent and sufficient budget, and keeps an unsent draft",async()=>{
+  const fake=fakeClient();await seed(fake,{id:"ct_00000000000000000000000000000001",phase:"error",turnCount:7,
+    checkpoint:{turn:7,status:"partial",used:30,budget:30,reusedDirectories:0,evidenceIds:[],pendingSteps:2,confirmationTools:9},
+    executionBudget:{usage:{modelCalls:5,toolCalls:30,activeMs:69000},budget:{maxModelCalls:12,maxToolCalls:30,maxActiveMs:600000}}},"还没有提交的补充");
+  await render(fake);assert.match(dom.document.body.textContent??"",/共享工具: 30\/30/);
+  await toggle(/允许本轮/);assert.equal(button(/仅整理已读证据/).disabled,true);assert.equal(fake.turns.length,0);
+  fake.change({executionBudget:{usage:{modelCalls:5,toolCalls:30,activeMs:69000},budget:{maxModelCalls:12,maxToolCalls:60,maxActiveMs:600000}}});await click(/刷新状态/);
+  const check=[...dom.document.querySelectorAll('input[type="checkbox"]')].find(node=>/允许本轮/.test(node.parentElement?.textContent??"")) as unknown as HTMLInputElement;
+  if(!check.checked)await toggle(/允许本轮/);
+  await click(/仅整理已读证据/);assert.equal(fake.turns.length,1);assert.deepEqual(fake.turns[0]?.resumeCheckpoint,{turn:7,mode:"summarize"});assert.equal(fake.turns[0]?.answer,"");assert.equal(fake.server.turnCount,7);
+  assert.equal((dom.document.querySelector("textarea") as unknown as HTMLTextAreaElement).value,"还没有提交的补充");
 });
 
 test("a grounded lead needs separate personal confirmation, retains drafts, and rechecks the server before handoff", async () => {
@@ -281,6 +317,7 @@ test("project claims open their own source excerpt and a replaced project field 
   assert.equal(dom.document.querySelectorAll(".understanding-history li strong").length, 4);
   assert.equal([...dom.document.querySelectorAll(".understanding-history li strong")].filter(label => label.textContent?.includes("已替换")).length, 2);
   assert.equal(extractUnderstandingUserSupplement(fake.server), statement + "\n" + correction);
+  assert.equal(extractUnderstandingUserSupplement(fake.server, "", false), statement, "confirmed source is already supplied separately; do not duplicate it as personal supplement");
   const reference = [...dom.document.querySelectorAll("summary")].find(label => label.textContent?.includes("查看这项结论的 1 处依据"))!;
   assert.ok(reference);
   await flush(() => {

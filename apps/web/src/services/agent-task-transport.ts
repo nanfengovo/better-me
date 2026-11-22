@@ -4,6 +4,9 @@ import { agentOrigin, captureIdentityLease, IdentityBoundaryError, ownedFetch } 
 import { readRuntimeConnection } from "../lib/runtime-connection";
 export class AgentTaskClientError extends Error { constructor(message:string,readonly code:string,readonly taskId?:string){super(message);this.name="AgentTaskClientError";} }
 export const taskIssueText:Record<string,string>={
+  project_checkpoint_changed:"保存的断点或本轮输入已变化，请刷新后核对；未重新提交资料。",
+  project_model_outcome_unknown:"上次模型调用的提交结果尚未确认。可以明确选择仅整理已取得证据，不会自动重发上一次调用。",
+  tool_call_budget:"工具额度不足以执行下一步或完成来源核验。已有证据与用量保留，请在共识与进度调整根额度后恢复。",
   model_call_budget:"这个工作区的模型调用额度已用尽。打开「共识与进度 → 任务 → 工作区共享额度」查看用量；需要更多次数时，可在那里确认调整。新建对话不会清零。",
   root_runtime_binding_changed:"这个工作区已绑定其他模型，本次请求没有发给新模型。打开「共识与进度 → 任务 → 工作区共享额度」可查看原模型；保存新配置或停止任务都不会更换它。",
   root_scope_changed:"父任务与工作区根账不一致，未继续或迁移旧授权。",

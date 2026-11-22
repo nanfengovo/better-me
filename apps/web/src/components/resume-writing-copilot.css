@@ -26,10 +26,10 @@
 .agent-sidebar .writing-understanding-navigation button{margin:0;min-height:24px;padding:2px 6px;font-size:11px}
 .writing-understanding-navigation>.writing-source{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .writing-agent-scroll.has-project-understanding .understanding-panel{display:grid;flex:1;min-height:0;overflow:hidden;grid-template-rows:auto minmax(0,1fr) auto}
-.writing-agent-scroll.has-project-understanding .understanding-sticky{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 10px;border-bottom:1px solid var(--color-line)}
+.writing-agent-scroll.has-project-understanding .understanding-sticky{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:14px 16px;border-bottom:1px solid var(--color-line)}
 .writing-agent-scroll.has-project-understanding .understanding-heading{position:static;padding:0;border:0;flex:1;min-width:0}
-.writing-agent-scroll.has-project-understanding .understanding-heading h2{font-size:13px;margin:0}
-.writing-agent-scroll.has-project-understanding .understanding-body{display:flex;flex-direction:column;overflow:auto;padding:8px 10px;gap:8px}
+.writing-agent-scroll.has-project-understanding .understanding-heading h2{font-size:16px;margin:0}
+.writing-agent-scroll.has-project-understanding .understanding-body{display:flex;flex-direction:column;overflow:auto;padding:16px;gap:16px}
 .has-project-understanding .understanding-body>*{flex-shrink:0}
 .writing-agent-scroll.has-project-understanding .understanding-progress{margin:0;padding:0;background:none;border-radius:0;display:block}
 .understanding-progress[open]>span{display:block}
@@ -110,6 +110,9 @@
 .writing-supplement-details{border-radius:6px;background:color-mix(in srgb,#6366f1 7%,var(--color-panel));border:1px solid color-mix(in srgb,#6366f1 22%,var(--color-line));padding:4px 8px}
 .writing-supplement-details>summary{cursor:pointer;font-size:11px;font-weight:550;color:#4338ca;user-select:none}
 .writing-supplement-details>p{margin:5px 0 2px;font-size:11px;line-height:1.55;color:var(--color-ink);white-space:pre-wrap}
+.writing-archive article:not([data-note-state=applied]) .writing-archive-old{border-left-color:var(--color-line);background:var(--color-canvas,var(--color-panel));color:var(--color-ink-muted)}
+.writing-agent-output{display:grid;gap:8px;padding:13px;background:var(--color-panel);border:1px solid var(--color-line);border-radius:11px;color:var(--color-ink);font-size:13px;line-height:1.65}.writing-agent-output strong{display:flex;align-items:center;gap:7px;color:var(--color-accent);font-size:12px}.writing-agent-output p{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}
+.writing-review .writing-supplement-details{background:var(--color-canvas,var(--color-panel));border-color:var(--color-line);max-height:150px;overflow:auto}.writing-review .writing-supplement-details>summary{color:var(--color-ink-muted);padding:3px 0}.writing-review .writing-supplement-details>p{font-size:12px}
 .writing-archive button{ justify-self:start;border:1px solid var(--color-line);padding:4px 9px;border-radius:6px;color:var(--color-ink);background:var(--color-panel);font-weight:550;cursor:pointer;transition:background-color 140ms ease,border-color 140ms ease,transform 140ms cubic-bezier(.23,1,.32,1)}.writing-review textarea:disabled{opacity:.65}.writing-note{overflow-wrap:anywhere}.writing-note>small{color:var(--color-ink-muted);font-size:10px}
 @media(hover:hover) and (pointer:fine){.writing-toolbar button:hover:not(:disabled),.writing-settings summary:hover,.writing-note button:not(.writing-primary):not(.writing-source):hover:not(:disabled),.writing-applied button:hover:not(:disabled),.writing-archive button:hover:not(:disabled){background:var(--ui-hover,var(--color-canvas));border-color:var(--ui-border-strong,var(--color-accent));color:var(--ui-text,var(--color-ink))}.writing-note .writing-primary:hover:not(:disabled){background:var(--ui-action-hover,var(--color-accent))}.writing-note .writing-source:hover{color:var(--color-accent);text-decoration:underline;text-underline-offset:3px}}
 .writing-toolbar button:active:not(:disabled),.writing-settings summary:active,.writing-note button:not(.writing-source):active:not(:disabled),.writing-applied button:active:not(:disabled),.writing-archive button:active:not(:disabled){transform:scale(.97)}

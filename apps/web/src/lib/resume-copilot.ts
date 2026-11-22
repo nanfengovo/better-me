@@ -11,13 +11,23 @@ export type WritingIssue = { kind: string; title: string; question: string };
 export type WritingNote = {
   id: string; source: WritingSource; issue: WritingIssue;
   state: "open" | "dismissed" | "applied" | "stale";
-  answer: string; questions?: string[]; proposedText?: string; rationale?: string;
+  answer: string; submittedAnswer?: string; questions?: string[]; proposedText?: string; rationale?: string;
   evidenceQuotes?: string[];
   autoAsked?: boolean;
   updatedAt: number;
 };
 export type WritingMode = "quiet" | "proactive" | "paused";
 export type WritingSession = { version: 1; mode: WritingMode; autoLocalModel?: boolean; notes: WritingNote[] };
+/** A submitted personal statement remains available for evidence validation;
+ * the composer only displays the still-unsent suffix. */
+export function writingDraft(note: Pick<WritingNote, "answer" | "submittedAnswer">): string {
+  const sent = note.submittedAnswer;
+  return sent && (note.answer === sent || note.answer.startsWith(`${sent}\n\n`)) ? note.answer.slice(sent.length).replace(/^\n\n/, "") : note.answer;
+}
+export function writingAnswerWithDraft(note: Pick<WritingNote, "answer" | "submittedAnswer">, draft: string): string {
+  const sent = note.submittedAnswer;
+  return sent && (note.answer === sent || note.answer.startsWith(`${sent}\n\n`)) ? [sent, draft].filter(Boolean).join("\n\n") : draft;
+}
 /** Background meaning only: never an additional source of personal-contribution evidence. */
 export type ConfirmedWritingProjectContext = {
   sessionId: string; revision: number; summaryHash: string; understanding: ProjectUnderstanding;
@@ -126,7 +136,7 @@ const Quote = z.object({ exact: z.string().min(1), prefix: z.string().max(32), s
 const Source = z.object({ targetRef: Target, text: z.string(), label: z.string().max(2000), quote: Quote.optional() });
 const Note = z.object({
   id: z.string(), source: Source, issue: z.object({ kind: z.string(), title: z.string(), question: z.string() }),
-  state: z.enum(["open", "dismissed", "applied", "stale"]), answer: z.string(),
+  state: z.enum(["open", "dismissed", "applied", "stale"]), answer: z.string(), submittedAnswer: z.string().optional(),
   questions: z.array(z.string()).max(3).optional(), proposedText: z.string().optional(),
   rationale: z.string().optional(), autoAsked: z.boolean().optional(), updatedAt: z.number(),
   evidenceQuotes: z.array(z.string()).optional(),

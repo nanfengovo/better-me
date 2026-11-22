@@ -11,7 +11,7 @@ export function useSystemStatus() {
   const engines = useSWR(!staticPreview && host.data?.health === "ok" ? "system-status:engines" : null, fetchEngineStatus, { ...quiet, refreshInterval: 60_000 });
   const usage = useSWR(!staticPreview && host.data?.health === "ok" ? "system-status:usage" : null, fetchUsage, {
     ...quiet, dedupingInterval: 2_000,
-    refreshInterval: latest => latest?.active.length ? 3_000 : 20_000,
+    refreshInterval: latest => latest?.active.length ? 3_000 : 5_000,
   });
   const models = modelStatus(usage.data);
   const groups: Array<{ id: "proxy" | "engines" | "models"; label: string; items: StatusItem[] }> = staticPreview
