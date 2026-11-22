@@ -78,10 +78,10 @@ const MATERIAL_OPTIONS: {
 const QUICK_TITLES = ["BETTER ME", "ENGINEER", "ARCHITECT", "迈向更好"];
 
 const PRESET_THUMB_FALLBACK: Record<string, string> = {
-  personal_monogram: "/wallpapers/thumbs/vork_personal_monogram.jpg?v=2",
-  quantum_prism: "/wallpapers/thumbs/vork_quantum_prism.jpg?v=2",
-  sunset_solitude: "/wallpapers/thumbs/vork_sunset_solitude.jpg?v=2",
-  cyber_neon: "/wallpapers/thumbs/vork_cyber_neon.jpg?v=2",
+  personal_monogram: "/wallpapers/thumbs/vork_personal_monogram.jpg?v=3",
+  quantum_prism: "/wallpapers/thumbs/vork_quantum_prism.jpg?v=3",
+  sunset_solitude: "/wallpapers/thumbs/vork_sunset_solitude.jpg?v=3",
+  cyber_neon: "/wallpapers/thumbs/vork_cyber_neon.jpg?v=3",
 };
 
 export function VorkStudioCard({ onApplied }: VorkStudioCardProps) {
@@ -236,7 +236,9 @@ export function VorkStudioCard({ onApplied }: VorkStudioCardProps) {
 
       {/* Visual 3D Scene Gallery Picker */}
       <div className="os-vork-scene-section">
-        <label className="os-vork-section-label">选择 3D 物理光追场景（全部已升级路径追踪 + 色散/物理天空）：</label>
+        <label className="os-vork-section-label">
+          选择开源旗舰级 3D 物理光追场景（支持弯曲时空光线传播、Slang 程序化材质、32-bit HDR 与 7 级 Karis 辉光色散）：
+        </label>
         <div className="os-vork-scene-grid">
           {(status?.presets || []).map((preset) => {
             const isSelected = selectedPreset === preset.id;

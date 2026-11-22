@@ -5,6 +5,7 @@ import path from "node:path";
 import os from "node:os";
 import {
   VORK_PRESETS,
+  resolveVorkExamplesDir,
   type VorkMaterialStyle,
   type VorkSceneCustomization,
 } from "./scenes.js";
@@ -137,6 +138,18 @@ export class VorkEngineService {
 
     const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "betterme-vork-"));
     await fs.chmod(tmpDir, 0o700).catch(() => {});
+
+    const examplesDir = resolveVorkExamplesDir();
+    if (examplesDir) {
+      const bhAssetsDir = path.join(examplesDir, "black-hole", "assets");
+      if (existsSync(bhAssetsDir)) {
+        await fs.symlink(bhAssetsDir, path.join(tmpDir, "assets")).catch(() => {});
+      }
+      const hdrFile = path.join(examplesDir, "assets", "forest_slope_1k.hdr");
+      if (existsSync(hdrFile)) {
+        await fs.symlink(hdrFile, path.join(tmpDir, "forest_slope_1k.hdr")).catch(() => {});
+      }
+    }
 
     const sceneFile = path.join(tmpDir, "scene.json");
     const outFile = path.join(tmpDir, "render.png");
