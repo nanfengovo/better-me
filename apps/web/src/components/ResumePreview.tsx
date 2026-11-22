@@ -12,6 +12,7 @@ import { getFitPreviewZoom, getPreviewScrollTop, resolvePreviewAnchor, type Prev
 import "./resume-design.css";
 import { Hand } from "lucide-react";
 import { usePreviewPan } from "./usePreviewPan";
+import { A4_PAGE_HEIGHT_PX, ResumeLayoutQuickControls } from "./ResumeLayoutQuickControls";
 import "./preview-pan.css";
 
 type Props = {
@@ -25,8 +26,6 @@ type Props = {
 };
 
 const FOLLOW_PREFERENCE_KEY = "betterme.preview.follow.v1";
-/** Standard A4 page height in CSS pixels at 96dpi (297mm ≈ 1122.5px). */
-const A4_PAGE_HEIGHT_PX = 1122.5;
 
 export function toAtsPlainText(markdown: string): string {
   return markdown
@@ -48,6 +47,7 @@ export function ResumePreview({ resume, onTemplateChange, view, onViewChange, fo
   const [previewMode, setPreviewMode] = useState<"visual" | "ats">("visual");
   const [showPageBreaks, setShowPageBreaks] = useState(true);
   const [pageCount, setPageCount] = useState(1);
+  const [exactPages, setExactPages] = useState(1);
   const [atsCopied, setAtsCopied] = useState(false);
   const [copied, setCopied] = useState(false);
   const [copyError, setCopyError] = useState("");
@@ -83,13 +83,17 @@ export function ResumePreview({ resume, onTemplateChange, view, onViewChange, fo
   const isAts = templateId === "en-ats";
   const hasExportablePhoto = useMemo(() => !isAts && showAvatar && canExportDocxPhoto(resume.profile.avatarUrl),
     [isAts, showAvatar, resume.profile.avatarUrl]);
+  const measureSheetHeight = useCallback(() => {
+    const sheet = paperRef.current?.querySelector<HTMLElement>(".resume-sheet") ?? paperRef.current;
+    return sheet ? (sheet.scrollHeight || sheet.offsetHeight) : 0;
+  }, []);
+
   useLayoutEffect(() => {
     if (previewMode !== "visual") return;
     const measure = () => {
-      const sheet = paperRef.current?.querySelector<HTMLElement>(".resume-sheet") ?? paperRef.current;
-      if (!sheet) return;
-      const height = sheet.scrollHeight || sheet.offsetHeight;
+      const height = measureSheetHeight();
       if (height > 0) {
+        setExactPages(Math.max(0.1, height / A4_PAGE_HEIGHT_PX));
         setPageCount(Math.max(1, Math.ceil((height - 10) / A4_PAGE_HEIGHT_PX)));
       }
     };
@@ -100,7 +104,7 @@ export function ResumePreview({ resume, onTemplateChange, view, onViewChange, fo
     const sheet = paperRef.current.querySelector<HTMLElement>(".resume-sheet");
     if (sheet) observer.observe(sheet);
     return () => observer.disconnect();
-  }, [previewMode, resume, templateId, showAvatar]);
+  }, [previewMode, resume, templateId, showAvatar, measureSheetHeight]);
 
   const updateFitWidth = useCallback(() => {
     const canvas = canvasRef.current;
@@ -327,6 +331,15 @@ export function ResumePreview({ resume, onTemplateChange, view, onViewChange, fo
                 else if (view && onViewChange) onViewChange({ ...view, templateId: nextId, updatedAt: new Date().toISOString() });
               }}
             />
+            {view && onViewChange && (
+              <ResumeLayoutQuickControls
+                view={view}
+                onViewChange={onViewChange}
+                pageCount={pageCount}
+                exactPages={exactPages}
+                measureHeight={measureSheetHeight}
+              />
+            )}
           </div>
           <div className="preview-export-actions">
             <div className="preview-help" ref={helpRef} onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node)) setIsHelpOpen(false); }}>
@@ -494,8 +507,11 @@ export function ResumePreview({ resume, onTemplateChange, view, onViewChange, fo
                       className="bm-page-break-line"
                       style={{ top: `${Math.round((index + 1) * A4_PAGE_HEIGHT_PX)}px` }}
                     >
-                      <span className="bm-page-break-label">
-                        {t(`第 ${index + 1} 页底 · 第 ${index + 2} 页起`, `Page ${index + 1} / ${index + 2}`)}
+                      <span
+                        className="bm-page-break-label"
+                        title={t(`第 ${index + 1} 页底 · 第 ${index + 2} 页起`, `End of page ${index + 1} · Start of page ${index + 2}`)}
+                      >
+                        {t(`${index + 1}/${index + 2} 页`, `P${index + 1}/${index + 2}`)}
                       </span>
                     </div>
                   ))}

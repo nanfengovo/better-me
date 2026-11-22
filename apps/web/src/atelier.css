@@ -273,7 +273,7 @@
   html .studio-app .studio-splitter-value { color: var(--ui-accent); background: var(--ui-surface); border-color: var(--ui-border); box-shadow: var(--ui-shadow); font-size: 11px; }
   html .studio-app .studio-preview-pane .resume-preview { border: 1px solid var(--ui-border); border-radius: 17px; background: var(--atelier-canvas); box-shadow: var(--atelier-panel-shadow); }
   html .studio-app .resume-preview-canvas { background-color: var(--atelier-canvas); background-image: radial-gradient(var(--atelier-dot) .7px,transparent .7px); background-size: 18px 18px; }
-  html .studio-app .resume-preview-stage { padding: 35px; }
+  html .studio-app .resume-preview-stage { padding: 32px 58px; }
   html .studio-app .resume-preview-scale { box-shadow: 0 30px 65px -35px #27312545; }
 
   /* Editing remains calm: dark readable text, white input faces, restrained chrome. */
