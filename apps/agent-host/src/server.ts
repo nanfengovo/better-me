@@ -43,6 +43,7 @@ import { StudioError } from "./career-studio/storage.js";
 import { CareerTaskError } from "./tasks/evidence.js";
 import { ChatGptPlanService } from "./chatgpt/service.js";
 import { createChatGptHandler } from "./chatgpt/http.js";
+import type { CredentialEncryption } from "@siwc/local";
 import { createHash } from "node:crypto";
 import { IdentityService, IdentityError, type Principal } from "./identity/service.js";
 import { OwnedStore } from "./identity/owned-store.js";
@@ -124,6 +125,8 @@ export interface ServerOptions {
   /** Separate OAuth store; never a resume/jobs database or a CLI auth directory. */
   chatGptDirectory?: string;
   chatGptAuthorizationUnavailableReason?: string;
+  /** OS-backed credential encryption provider for @siwc/local (e.g., Electron safeStorage IPC). */
+  chatGptCredentialEncryption?: CredentialEncryption;
   /** Trusted embedding/testing seam, never supplied through HTTP. */
   chatGptService?: ChatGptPlanService;
   /** New owner-only root. Legacy runs, sessions, credentials and checkpoints are never claimed. */
@@ -207,7 +210,11 @@ export function createAgentServer(opts: ServerOptions): http.Server {
       broker: new EvidenceBroker({ forbiddenRoots: [identityRoot, path.dirname(resolveCheckpointPath()),
         ...[opts.runsDirectory, opts.understandingDirectory, opts.chatGptDirectory].filter((value): value is string => Boolean(value))] }),
     });
-    const chatGpt = new ChatGptPlanService({ directory: path.join(root, "chatgpt"), authorizationUnavailableReason: opts.chatGptAuthorizationUnavailableReason });
+    const chatGpt = new ChatGptPlanService({
+      directory: path.join(root, "chatgpt"),
+      authorizationUnavailableReason: opts.chatGptAuthorizationUnavailableReason,
+      ...(opts.chatGptCredentialEncryption ? { credentialEncryption: opts.chatGptCredentialEncryption } : {}),
+    });
     // A trusted injected fixture is single-owner only; it can never become a shared credential service.
     const provider: ChatGptPlanService = opts.chatGptService && owners.size === 0 ? opts.chatGptService : chatGpt;
     const nativeTools = new NativeAccountTools({ directory: path.join(root, "native-tools-v1"), registry: understandingRegistry, runner: opts.nativeProcessRunner });

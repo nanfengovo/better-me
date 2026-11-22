@@ -19,6 +19,8 @@ import { useUiPreferences } from "../lib/ui-preferences";
 import "./agent-top-bar-status.css";
 import { useAgentSidebar } from "./AgentSidebar";
 import { agentBaseLabel, useAgentRouting } from "../lib/agent-routing";
+import { useBetterMeAgent } from "../lib/betterme-agent/react";
+import { openChatGptExternalUrl } from "../services/chatgpt-client";
 
 export type AgentTopBarStatusProps = {
   config: LlmConfig | null;
@@ -58,7 +60,11 @@ export function AgentTopBarStatus({
 }: AgentTopBarStatusProps) {
   const sidebar = useAgentSidebar();
   const routing = useAgentRouting();
+  const { snapshot: agentSnapshot } = useBetterMeAgent();
   const routingManaged = Boolean(routing?.enabled || routing?.blocked);
+  const chatGptSelected = !routingManaged && agentSnapshot?.data.selection.kind === "chatgpt";
+  const chatGptReady = Boolean(agentSnapshot?.chatGptReady);
+  const chatGptModel = agentSnapshot?.data.selection.model || "";
   const { t } = useUiPreferences();
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -115,7 +121,7 @@ export function AgentTopBarStatus({
   }, [t]);
 
   useEffect(() => {
-    if (routingManaged) { abortControllerRef.current?.abort(); return; }
+    if (routingManaged || chatGptSelected) { abortControllerRef.current?.abort(); return; }
     if (!isConfigured) {
       setProbeStatus("unconfigured");
       setProbeMessage(t("尚未配置大模型 API Key", "API key not configured"));
@@ -125,7 +131,7 @@ export function AgentTopBarStatus({
     return () => {
       abortControllerRef.current?.abort();
     };
-  }, [probeConfig, isConfigured, probe, t, routingManaged]);
+  }, [probeConfig, isConfigured, probe, t, routingManaged, chatGptSelected]);
 
   useEffect(() => {
     if (!dropdownOpen) return;
@@ -149,21 +155,29 @@ export function AgentTopBarStatus({
   }, [dropdownOpen]);
 
   const shortModel = getShortModelName(config?.model, config?.provider);
+  const shortChatGptModel = chatGptModel ? getShortModelName(chatGptModel) : "";
   const currentTrace = routing?.trace?.policyRevision === routing?.policy?.revision ? routing?.trace : undefined;
   const routeStopped = currentTrace?.state === "failed" || currentTrace?.state === "cancelled";
-  const liveStatus: AgentLiveStatus = !routingManaged ? probeStatus : routing?.blocked || currentTrace?.state === "running" ? "probing" : currentTrace?.state === "completed" ? "ready" : routeStopped ? "offline" : "unconfigured";
-  const liveMessage = !routingManaged ? probeMessage : routing?.error || (routing?.blocked ? "本账号底座状态尚未确认；不会使用旧 API 补发。" : currentTrace?.attempts.at(-1)?.reason || "底座选择已读取；尚未发送本轮资料，未调用模型。工具与资料仍需分别授权。");
+  const liveStatus: AgentLiveStatus = chatGptSelected
+    ? !agentSnapshot?.ready ? "probing" : chatGptReady ? "ready" : "unconfigured"
+    : !routingManaged ? probeStatus : routing?.blocked || currentTrace?.state === "running" ? "probing" : currentTrace?.state === "completed" ? "ready" : routeStopped ? "offline" : "unconfigured";
+  const liveMessage = chatGptSelected
+    ? chatGptReady
+      ? t("使用已授权的 ChatGPT 套餐，不切换付费 API", "Using your authorized ChatGPT plan")
+      : t("请在对话栏或设置中完成 ChatGPT 登录与模型选择", "Sign in with ChatGPT and select a model in the composer or settings")
+    : !routingManaged ? probeMessage : routing?.error || (routing?.blocked ? "本账号底座状态尚未确认；不会使用旧 API 补发。" : currentTrace?.attempts.at(-1)?.reason || "底座选择已读取；尚未发送本轮资料，未调用模型。工具与资料仍需分别授权。");
 
   const statusLabel = routingManaged
     ? routing?.blocked ? "底座待确认" : `${routing?.policy?.mode === "auto" ? "自动备援" : routing?.policy?.preferred} · ${currentTrace?.state === "completed" ? `最近 ${currentTrace.runtimeId}` : currentTrace?.state === "running" ? "执行中" : routeStopped ? "已停止" : "待执行"}`
-    :
-    probeStatus === "ready"
-      ? t(`在线 · ${shortModel}`, `Online · ${shortModel}`)
-      : probeStatus === "probing"
-        ? t("探测中…", "Probing…")
-        : probeStatus === "unconfigured"
-          ? t("待配置 Key", "Setup Key")
-          : t("连接异常", "Offline");
+    : chatGptSelected
+      ? shortChatGptModel ? `ChatGPT · ${shortChatGptModel}` : t("ChatGPT · 待选模型", "ChatGPT · Select")
+      : probeStatus === "ready"
+        ? t(`在线 · ${shortModel}`, `Online · ${shortModel}`)
+        : probeStatus === "probing"
+          ? t("探测中…", "Probing…")
+          : probeStatus === "unconfigured"
+            ? t("待配置 Key", "Setup Key")
+            : t("连接异常", "Offline");
 
   const statusDotClass =
     liveStatus === "ready"
@@ -185,7 +199,7 @@ export function AgentTopBarStatus({
 
   const handleMainClick = () => {
     if (sidebar) { sidebar.show(); }
-    else if (routingManaged) onNavigateToAgent();
+    else if (routingManaged || chatGptSelected) onNavigateToAgent();
     else if (probeStatus === "unconfigured") {
       onOpenAiConfig();
     } else {
@@ -205,11 +219,17 @@ export function AgentTopBarStatus({
           className="agent-top-bar-main-btn"
           onClick={handleMainClick}
           title={
-            routingManaged ? `${agentBaseLabel(routing?.policy)} · ${liveMessage}` : sidebar ? t("打开 BetterMe Agent · 对话、记忆与工具", "Open BetterMe Agent · Conversation, memory and tools") : probeStatus === "ready"
-              ? t(`AI Agent 已就绪（模型: ${config?.model}）· 点击进入工作台`, `AI Agent ready (${config?.model}) · Click to open`)
-              : probeStatus === "unconfigured"
-                ? t("尚未配置大模型 API Key · 点击立即配置", "API Key unconfigured · Click to setup")
-                : t(`AI 连接异常: ${probeMessage} · 点击检查`, `AI offline: ${probeMessage} · Click to check`)
+            routingManaged
+              ? `${agentBaseLabel(routing?.policy)} · ${liveMessage}`
+              : sidebar
+                ? t("打开 BetterMe Agent · 对话、记忆与工具", "Open BetterMe Agent · Conversation, memory and tools")
+                : chatGptSelected
+                  ? `${statusLabel} · ${liveMessage}`
+                  : probeStatus === "ready"
+                    ? t(`AI Agent 已就绪（模型: ${config?.model}）· 点击进入工作台`, `AI Agent ready (${config?.model}) · Click to open`)
+                    : probeStatus === "unconfigured"
+                      ? t("尚未配置大模型 API Key · 点击立即配置", "API Key unconfigured · Click to setup")
+                      : t(`AI 连接异常: ${probeMessage} · 点击检查`, `AI offline: ${probeMessage} · Click to check`)
           }
         >
           <div className="agent-status-dot-wrapper">
@@ -246,7 +266,7 @@ export function AgentTopBarStatus({
             </div>
             <span className={`agent-dropdown-status-pill ${badgeClass}`}>
               <StatusIcon status={liveStatus} />
-              <span>{routingManaged ? statusLabel : probeStatus === "ready" ? t("正常", "Ready") : probeStatus === "probing" ? t("探测中", "Probing") : probeStatus === "unconfigured" ? t("待配置", "Setup") : t("异常", "Offline")}</span>
+              <span>{routingManaged ? statusLabel : chatGptSelected ? (liveStatus === "ready" ? t("ChatGPT 套餐", "ChatGPT plan") : t("待连接", "Connect")) : probeStatus === "ready" ? t("正常", "Ready") : probeStatus === "probing" ? t("探测中", "Probing") : probeStatus === "unconfigured" ? t("待配置", "Setup") : t("异常", "Offline")}</span>
             </span>
           </div>
 
@@ -254,28 +274,30 @@ export function AgentTopBarStatus({
             <div className="agent-info-row">
               <span>{routingManaged ? "统一底座" : t("服务提供商", "Provider")}</span>
               <span className="agent-info-val">
-                {routingManaged ? agentBaseLabel(routing?.policy) : config?.provider === "ollama"
-                  ? "Ollama (本地私有)"
-                  : config?.provider === "gemini"
-                    ? "Google Gemini"
-                    : config?.provider === "openai-compatible"
-                      ? "DeepSeek / OpenAI兼容"
-                      : "自定义接口"}
+                {routingManaged ? agentBaseLabel(routing?.policy) : chatGptSelected
+                  ? t("ChatGPT 套餐", "ChatGPT plan")
+                  : config?.provider === "ollama"
+                    ? "Ollama (本地私有)"
+                    : config?.provider === "gemini"
+                      ? "Google Gemini"
+                      : config?.provider === "openai-compatible"
+                        ? "DeepSeek / OpenAI兼容"
+                        : "自定义接口"}
               </span>
             </div>
             <div className="agent-info-row">
               <span>{routingManaged ? "本策略最近执行" : t("驱动模型", "Model")}</span>
-              <span className="agent-info-val">{routingManaged ? currentTrace?.runtimeId || "尚未执行" : config?.model || "未指定"}</span>
+              <span className="agent-info-val">{routingManaged ? currentTrace?.runtimeId || "尚未执行" : chatGptSelected ? chatGptModel || t("待选择", "Not selected") : config?.model || "未指定"}</span>
             </div>
             <div className="agent-info-row">
               <span>{t("连通状态", "Health")}</span>
               <span
                 className={`agent-info-val agent-health-value ${badgeClass}`}
               >
-                {liveMessage || (probeStatus === "ready" ? "连通正常" : "待处理")}
+                {liveMessage || (liveStatus === "ready" ? "连通正常" : "待处理")}
               </span>
             </div>
-            {!routingManaged && lastProbeTime && (
+            {!routingManaged && !chatGptSelected && lastProbeTime && (
               <div className="agent-info-row">
                 <span>{t("最近探测", "Last Checked")}</span>
                 <span className="agent-info-val">{lastProbeTime}</span>
@@ -286,23 +308,37 @@ export function AgentTopBarStatus({
           <div className="agent-dropdown-actions">
             <button
               type="button"
-              className={`agent-dropdown-btn ${probeStatus === "unconfigured" ? "warning" : "primary"}`}
+              className={`agent-dropdown-btn ${!routingManaged && !chatGptSelected && probeStatus === "unconfigured" ? "warning" : "primary"}`}
               onClick={() => {
                 setDropdownOpen(false);
-                if (!routingManaged && probeStatus === "unconfigured") {
+                if (!routingManaged && !chatGptSelected && probeStatus === "unconfigured") {
                   onOpenAiConfig();
                 } else {
                   onNavigateToAgent();
                 }
               }}
             >
-              {probeStatus === "unconfigured" ? <Zap size={14} /> : <ExternalLink size={14} />}
+              {!routingManaged && !chatGptSelected && probeStatus === "unconfigured" ? <Zap size={14} /> : <ExternalLink size={14} />}
               <span>
-                {!routingManaged && probeStatus === "unconfigured"
+                {!routingManaged && !chatGptSelected && probeStatus === "unconfigured"
                   ? t("立即配置 API Key", "Setup API Key Now")
                   : t("进入 AI 顾问多智能体工作台", "Open Agent Workspace")}
               </span>
             </button>
+
+            {chatGptSelected && (
+              <button
+                type="button"
+                className="agent-dropdown-btn"
+                onClick={() => {
+                  setDropdownOpen(false);
+                  void openChatGptExternalUrl("https://chatgpt.com/settings/usage");
+                }}
+              >
+                <ExternalLink size={14} />
+                <span>{t("管理 ChatGPT 套餐用量", "Manage ChatGPT usage")}</span>
+              </button>
+            )}
 
             {!routingManaged && <button
               type="button"
@@ -316,20 +352,22 @@ export function AgentTopBarStatus({
               <span>{t("修改大模型与 API 配置", "Change AI Settings & Model")}</span>
             </button>}
 
-            <button
-              type="button"
-              className="agent-dropdown-btn"
-              disabled={routingManaged ? routing?.busy : probeStatus === "probing"}
-              onClick={() => {
-                if (routingManaged) void routing?.refresh(); else void probe(config);
-              }}
-            >
-              <RefreshCw
-                size={14}
-                className={probeStatus === "probing" ? "animate-spin" : ""}
-              />
-              <span>{routingManaged ? "刷新本账号底座状态（不调用模型）" : t("重新探测服务连通状态", "Re-probe Connection")}</span>
-            </button>
+            {!chatGptSelected && (
+              <button
+                type="button"
+                className="agent-dropdown-btn"
+                disabled={routingManaged ? routing?.busy : probeStatus === "probing"}
+                onClick={() => {
+                  if (routingManaged) void routing?.refresh(); else void probe(config);
+                }}
+              >
+                <RefreshCw
+                  size={14}
+                  className={probeStatus === "probing" ? "animate-spin" : ""}
+                />
+                <span>{routingManaged ? "刷新本账号底座状态（不调用模型）" : t("重新探测服务连通状态", "Re-probe Connection")}</span>
+              </button>
+            )}
           </div>
         </div>
       )}

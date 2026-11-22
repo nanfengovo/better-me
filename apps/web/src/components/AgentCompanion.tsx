@@ -52,6 +52,7 @@ import { CompanionRecoverySchema } from "../lib/advisor-recovery";
 import { privateKey } from "../lib/private-storage";
 import { WorkspaceRecoveryNotice } from "./WorkspaceRecoveryNotice";
 import { AgentAutoSpeechToggle, AgentSpeechControl, useAgentSpeech, useSessionAutoSpeech } from "./AgentSpeechControl";
+import { ChatGptComposerMenu } from "./ChatGptComposerMenu";
 
 export interface AgentCompanionProps {
   workspaceKey?: string;
@@ -823,6 +824,7 @@ function AgentCompanionSession({ workspaceKey = "active-resume", onOpenWorkspace
                   placeholder={t("向 Agent 提问…（Enter 发送，Shift + Enter 换行）", "Ask the Agent… (Enter to send, Shift + Enter for a new line)")}
                   disabled={chatLoading || readingChatAttachments}
                 />
+                <ChatGptComposerMenu llmConfig={llmConfig} disabled={chatLoading} compact client={chatGptClient} onOpenAiConfig={onOpenAiConfig} />
                 {chatLoading
                   ? <button type="button" className="agent-companion-stop-chat" aria-label={t("停止生成并编辑问题", "Stop generating and edit question")} title={t("停止并修改", "Stop and edit")} onClick={handleStopChat}><Square size={14} /></button>
                   : <button type="button" aria-label={t("发送消息", "Send message")} onClick={() => void handleSendChat()} disabled={readingChatAttachments || (chatAttachments.length > 0 && imageCapability === "unsupported") || (!chatDraft.trim() && chatReferences.length === 0 && chatAttachments.length === 0)}><Send size={14} /></button>}

@@ -47,6 +47,7 @@ import { getModelImageCapability, modelImageCapabilityDescription, modelImageCap
 import type { DrawerJobContext } from "./JdMatchDrawer";
 import { AgentMarkdownRenderer } from "./AgentMarkdownRenderer";
 import { AgentAutoSpeechToggle, AgentSpeechControl, useAgentSpeech, useSessionAutoSpeech } from "./AgentSpeechControl";
+import { ChatGptComposerMenu } from "./ChatGptComposerMenu";
 import { AgentReplyMeta } from "./AgentReplyMeta";
 import { CareerCoachWorkspace } from "./CareerCoachWorkspace";
 import type { TrainingRequirementSelection } from "./CareerTrainingPanel";
@@ -2069,19 +2070,22 @@ function AgentWorkspaceSession({
                         </div>
                       </div>
 
-                      {chatLoading ? <button type="button" onClick={handleStopChat} aria-label={t("停止生成并编辑问题", "Stop generating and edit question")} className="agent-btn-press flex items-center gap-1.5 rounded-xl bg-rose-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-rose-500"><Square size={13} /><span>{t("停止", "Stop")}</span></button> : <button
-                        type="button"
-                        onClick={() => void handleSendMessage()}
-                        disabled={readingChatImages || (!inputMessage.trim() && !pendingAttachments.length && !pendingReferences.length) || (pendingAttachments.length > 0 && imageCapability === "unsupported")}
-                        className={`agent-btn-press flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer select-none ${
-                          (inputMessage.trim() || pendingAttachments.length || pendingReferences.length) && !chatLoading
-                            ? "bg-emerald-600 hover:bg-emerald-500 text-white shadow-md shadow-emerald-500/25 active:scale-95"
-                            : "bg-slate-100 dark:bg-white/10 text-slate-400 dark:text-slate-400 disabled:opacity-40 cursor-not-allowed"
-                        }`}
-                      >
-                        <Send size={13} />
-                        <span>{t("发送", "Send")}</span>
-                      </button>}
+                      <div className="flex shrink-0 items-center gap-2">
+                        <ChatGptComposerMenu llmConfig={llmConfig} disabled={chatLoading} onOpenAiConfig={onOpenConfig} />
+                        {chatLoading ? <button type="button" onClick={handleStopChat} aria-label={t("停止生成并编辑问题", "Stop generating and edit question")} className="agent-btn-press flex items-center gap-1.5 rounded-xl bg-rose-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-rose-500"><Square size={13} /><span>{t("停止", "Stop")}</span></button> : <button
+                          type="button"
+                          onClick={() => void handleSendMessage()}
+                          disabled={readingChatImages || (!inputMessage.trim() && !pendingAttachments.length && !pendingReferences.length) || (pendingAttachments.length > 0 && imageCapability === "unsupported")}
+                          className={`agent-btn-press flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer select-none ${
+                            (inputMessage.trim() || pendingAttachments.length || pendingReferences.length) && !chatLoading
+                              ? "bg-emerald-600 hover:bg-emerald-500 text-white shadow-md shadow-emerald-500/25 active:scale-95"
+                              : "bg-slate-100 dark:bg-white/10 text-slate-400 dark:text-slate-400 disabled:opacity-40 cursor-not-allowed"
+                          }`}
+                        >
+                          <Send size={13} />
+                          <span>{t("发送", "Send")}</span>
+                        </button>}
+                      </div>
                     </div>
                   </div>
                 </div>

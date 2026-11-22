@@ -1,13 +1,16 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { AgentSettingsPanel } from "../AgentSidebar";
 import { Accessibility, ArrowUpRight, ChevronLeft, Globe, Keyboard, Monitor, Palette, Plug, Search, SlidersHorizontal } from "lucide-react";
-import { useUiPreferences } from "../../lib/ui-preferences";
+import { isAgentPetAccessory, isAgentPetId, useUiPreferences } from "../../lib/ui-preferences";
+import { AGENT_PET_ACCESSORY_CATALOG, AGENT_PET_CATALOG } from "../AgentPetLauncher";
 import { WORKSPACE_THEMES } from "../../themes/workspace-theme";
 import { DesktopWallpaperSettings } from "./DesktopWallpaperSettings";
 import { DesktopShortcutSettings } from "./DesktopShortcutSettings";
 import { DesktopMcpSettings } from "./DesktopMcpSettings";
 import { ProductMark } from "../ProductMark";
 import { SelectMenu } from "../../design-system";
+import { useBetterMeAgent } from "../../lib/betterme-agent/react";
+import { ChatGptAgentControls } from "../ChatGptAgentControls";
 
 function SettingRow({ label, children }: { label: string; children: ReactNode }) {
   return <div className="os-setting-row"><span>{label}</span><div>{children}</div></div>;
@@ -33,9 +36,12 @@ export function DesktopSettings({ onAiConfig, onNetwork, request }: { onAiConfig
     dockOpacity = 0.28,
     dockBlur = 24,
     reduceMotion = false,
+    agentPetId = "mochi-cat",
+    agentPetAccessory = "none",
     setDesktopPreferences,
     persistenceError,
   } = useUiPreferences();
+  const { agent, snapshot } = useBetterMeAgent();
   const [tab, setTab] = useState("appearance");
   const [query, setQuery] = useState("");
   const [mobileDetail, setMobileDetail] = useState(false);
@@ -92,6 +98,28 @@ export function DesktopSettings({ onAiConfig, onNetwork, request }: { onAiConfig
                 { value: "en", label: "English" },
               ]}
               onChange={(nextLocale) => setLocale(nextLocale === "en" ? "en" : "zh")}
+            />
+          </SettingRow>
+          <SettingRow label={t("Agent 3D 桌面萌宠", "Agent 3D desktop pet")}>
+            <SelectMenu
+              align="right"
+              ariaLabel={t("Agent 3D 桌面萌宠", "Agent 3D desktop pet")}
+              value={agentPetId}
+              options={AGENT_PET_CATALOG.map(item => ({ value: item.id, label: item.name[locale] }))}
+              onChange={(nextPet) => {
+                if (isAgentPetId(nextPet)) setDesktopPreferences({ agentPetId: nextPet });
+              }}
+            />
+          </SettingRow>
+          <SettingRow label={t("萌宠配饰", "Pet accessory")}>
+            <SelectMenu
+              align="right"
+              ariaLabel={t("萌宠配饰", "Pet accessory")}
+              value={agentPetAccessory}
+              options={AGENT_PET_ACCESSORY_CATALOG.map(item => ({ value: item.id, label: item.name[locale] }))}
+              onChange={(nextAcc) => {
+                if (isAgentPetAccessory(nextAcc)) setDesktopPreferences({ agentPetAccessory: nextAcc });
+              }}
             />
           </SettingRow>
         </div>
@@ -304,8 +332,23 @@ export function DesktopSettings({ onAiConfig, onNetwork, request }: { onAiConfig
         <p className="os-setting-note">{t("关闭窗口过渡、Dock 放大与回弹；始终尊重设备的减少动态设置。", "Disables window transitions and Dock magnification. Your device’s reduced-motion preference is always respected.")}</p>
       </>}
       {tab === "connections" && <>
-        <p className="os-setting-intro">{t("填写服务地址和 Key，请打开「模型与 AI 配置」。想改伴写或对话使用的模型，请选「选择 Agent 来源」。", "Open Models & AI configuration to enter an endpoint and key. To choose what writing and chat use, select Choose Agent source.")}</p>
+        <p className="os-setting-intro">{t("填写服务地址和 Key，请打开「模型与 AI 配置」，或直接登录 ChatGPT 使用你的订阅套餐。", "Open Models & AI configuration to enter an endpoint and key, or sign in with ChatGPT to use your ChatGPT plan.")}</p>
         <div className="os-settings-card os-settings-links"><button type="button" onClick={onAiConfig}><SlidersHorizontal size={18} /><span>{t("模型与 AI 配置", "Models & AI configuration")}</span><ArrowUpRight size={16} /></button><button type="button" onClick={()=>{setTab("tools");setMobileDetail(true);}}><Accessibility size={18}/><span>{t("选择 Agent 来源","Choose Agent source")}</span><ArrowUpRight size={16}/></button><button type="button" onClick={onNetwork}><Globe size={18} /><span>{t("网络与代理", "Network & proxy")}</span><ArrowUpRight size={16} /></button></div>
+        {agent && snapshot && <>
+          <h2>{t("使用 ChatGPT 套餐", "Sign in with ChatGPT")}</h2>
+          <ChatGptAgentControls
+            context="setup"
+            value={snapshot.data.selection.kind === "chatgpt" ? snapshot.data.selection : { profileId: "", model: "" }}
+            onChange={choice => {
+              if (choice.profileId || choice.model || snapshot.data.selection.kind === "chatgpt") {
+                agent.setSelection({ kind: "chatgpt", ...choice });
+              }
+            }}
+            onReady={ready => {
+              if (snapshot.data.selection.kind === "chatgpt") agent.setChatGptReady(ready);
+            }}
+          />
+        </>}
       </>}
       <section hidden={tab !== "tools"}><p className="os-setting-intro">{t("所有任务共用一份配置，资料授权仍由你逐项决定。", "Shared configuration, with explicit access to each source.")}</p><AgentSettingsPanel active={tab === "tools"} /></section>
       {tab === "research" && <>

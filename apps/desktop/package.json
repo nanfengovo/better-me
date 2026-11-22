@@ -20,6 +20,7 @@
   "dependencies": {
     "@better-me/agent-host": "workspace:*",
     "@better-me/job-service": "workspace:*",
+    "@siwc/local": "workspace:*",
     "better-sqlite3": "13.0.0",
     "pdfjs-dist": "^6.4.299"
   },

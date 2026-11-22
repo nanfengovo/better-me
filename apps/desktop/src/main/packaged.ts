@@ -1,10 +1,11 @@
-import { Notification, app, BrowserWindow, dialog, ipcMain, nativeTheme, shell } from "electron";
+import { Notification, app, BrowserWindow, dialog, ipcMain, nativeTheme, safeStorage, shell } from "electron";
 import { spawn, type ChildProcess } from "node:child_process";
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { createMainWindow, setupNativeMenu } from "./window.js";
 import { externalUrl, validateSmokeProfile } from "./launch-policy.js";
 import { exportWindowToPdf } from "./pdf-export.js";
+import { createElectronCredentialEncryption } from "./credential-encryption.js";
 
 export function startPackagedApp() {
   const smoke = app.commandLine.hasSwitch("betterme-smoke-test");
@@ -57,6 +58,29 @@ export function startPackagedApp() {
     for (const key of Object.keys(environment)) if (["NODE_OPTIONS", "NODE_PATH", "NODE_CHANNEL_FD", "NODE_CHANNEL_SERIALIZATION_MODE"].includes(key.toUpperCase())) delete environment[key];
     child = spawn(process.execPath, [path.join(app.getAppPath(), "dist/runtime/server.mjs")], {
       cwd: resources, env: { ...environment, ELECTRON_RUN_AS_NODE: "1", NODE_ENV: "production", BETTERME_DESKTOP_DATA: path.join(userData, "runtime"), BETTERME_DESKTOP_SMOKE: smoke ? "1" : "0" }, stdio: ["ignore", "pipe", "pipe", "ipc"], windowsHide: true,
+    });
+    const credentialEncryption = createElectronCredentialEncryption(safeStorage, () => app.isReady());
+    child.on("message", (message: unknown) => {
+      if (!message || typeof message !== "object") return;
+      const msg = message as { type?: unknown; id?: unknown; op?: unknown; payload?: unknown };
+      if (msg.type !== "betterme:siwc-crypto" || typeof msg.id !== "string") return;
+      void (async () => {
+        try {
+          if (msg.op === "available") {
+            child?.send({ type: "betterme:siwc-crypto-result", id: msg.id, ok: true, result: await credentialEncryption.isAvailable() });
+          } else if (msg.op === "encrypt" && typeof msg.payload === "string") {
+            const encrypted = await credentialEncryption.encrypt(msg.payload);
+            child?.send({ type: "betterme:siwc-crypto-result", id: msg.id, ok: true, result: Buffer.from(encrypted).toString("base64") });
+          } else if (msg.op === "decrypt" && typeof msg.payload === "string") {
+            const plaintext = await credentialEncryption.decrypt(Buffer.from(msg.payload, "base64"));
+            child?.send({ type: "betterme:siwc-crypto-result", id: msg.id, ok: true, result: plaintext });
+          } else {
+            child?.send({ type: "betterme:siwc-crypto-result", id: msg.id, ok: false, error: "Invalid credential crypto request." });
+          }
+        } catch {
+          child?.send({ type: "betterme:siwc-crypto-result", id: msg.id, ok: false, error: "OS credential encryption failed." });
+        }
+      })();
     });
     // Never relay tokens, URLs containing credentials or model payloads to the UI.
     let diagnostics = "";

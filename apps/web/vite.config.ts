@@ -83,6 +83,7 @@ export default defineConfig({
           }
           if (
             normalized.includes("/apps/web/src/components/AgentSidebar") ||
+            normalized.includes("/apps/web/src/components/AgentPetLauncher") ||
             normalized.includes("/apps/web/src/components/AgentWorkflowGuide") ||
             normalized.includes("/apps/web/src/components/AgentGuideCoach") ||
             normalized.includes("/apps/web/src/components/AgentHelpHome") ||

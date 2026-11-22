@@ -15,6 +15,7 @@ import { AgentExecutionLog } from "./AgentExecutionLog";
 import { useAgentSidebar } from "./AgentSidebar";
 import { nativeToolStatus } from "../lib/native-tool-status";
 import { useUiPreferences } from "../lib/ui-preferences";
+import { ChatGptComposerMenu } from "./ChatGptComposerMenu";
 
 type Props = {
   workspaceKey: string; projectKey: string; label: string; sourceText: string; config: LlmConfig;
@@ -418,6 +419,7 @@ export function ProjectUnderstandingPanel({ workspaceKey, projectKey, label, sou
           <p className="understanding-destination">{t("发送至：", "Send to: ")}{routing?.enabled ? agentBaseLabel(routing.policy, t) : runtime === "model" ? `${config.provider} · ${config.model || t("未配置", "Not configured")}` : runtime === "chatgpt" ? `ChatGPT · ${chatGpt?.model || t("未配置", "Not configured")}` : capabilities.find(item => item.id === runtime)?.name || runtime}{t(" · 可能使用云模型", " · may use a cloud model")}</p>
         </div>
         <div className="understanding-compose-actions">
+          <ChatGptComposerMenu llmConfig={config} disabled={busy || running} compact align="right" />
           <button type="button" className="understanding-primary" disabled={busy || running || sourceChanged || uncertain || missing || !scope || !consent || !runtimeReady || sourceText.length > 16000 || !sourceText.trim() || recoveringRound&&!answer.trim()&&!options.length} onClick={send}><Send size={13} />{operation === "send" ? t("正在提交…", "Submitting…") : recoveringRound?t("提交新补充 · 开启新轮次", "Submit new input · new round"):session?.phase === "confirmed" ? t("继续纠正，重新对齐", "Keep correcting and re-align") : t("让 Agent 继续理解", "Let the Agent keep reading")}</button>
         </div>
       </div>

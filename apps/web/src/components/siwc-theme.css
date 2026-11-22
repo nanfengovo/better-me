@@ -1,0 +1,167 @@
+/* Official OpenAI Sign in with ChatGPT DevKit (@siwc/react) styles + BetterMe Light/Dark adaptation */
+@import "@siwc/react/styles.css";
+
+/* Ensure official components fit fluidly inside BetterMe sidebars, settings cards, and composer popovers */
+.siwc-connection {
+  width: 100%;
+  padding: 20px 22px;
+  border-radius: 16px;
+}
+
+/* Shield SIWC headings from host container rules like `.os-settings-content h2` */
+.siwc h2.siwc-connection__title,
+.siwc h2.siwc-recovery__title,
+.os-settings-content .siwc h2.siwc-connection__title,
+.os-settings-content .siwc h2.siwc-recovery__title {
+  margin: 0;
+  color: var(--siwc-color-text);
+  font-family: var(--siwc-font-heading, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
+  font-size: 17px;
+  font-weight: 650;
+  line-height: 1.35;
+  letter-spacing: -0.015em;
+}
+
+.siwc p.siwc-connection__description,
+.siwc p.siwc-recovery__description {
+  margin: 0;
+  color: var(--siwc-color-muted);
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.siwc-connection--setup .siwc-connection__content,
+.siwc-connection--default .siwc-connection__content {
+  gap: 16px;
+}
+
+.siwc-connection__message {
+  gap: 6px;
+}
+
+.siwc-connection--connected .siwc-connection__description {
+  margin: 12px 0 14px;
+}
+
+.siwc-usage {
+  width: 100%;
+}
+
+.siwc-usage-callout {
+  width: 100%;
+}
+
+.siwc-recovery--inline {
+  width: 100%;
+  min-height: 0;
+  gap: 14px;
+  padding-bottom: 18px;
+  border-radius: 16px;
+}
+
+.siwc-recovery--inline .siwc-recovery__header {
+  height: 46px;
+  padding: 12px 20px;
+  font-size: 14px;
+}
+
+.siwc-recovery--inline .siwc-recovery__header::after {
+  top: 46px;
+}
+
+.siwc-recovery--inline .siwc-recovery__content,
+.siwc-recovery--inline .siwc-recovery__actions {
+  padding-inline: 20px;
+}
+
+.siwc-recovery--inline .siwc-recovery__copy {
+  gap: 6px;
+}
+
+.siwc-recovery--inline .siwc-recovery__actions {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+}
+
+.siwc-recovery--inline .siwc-action:not(.siwc-action--secondary) {
+  width: auto;
+  min-width: 120px;
+  min-height: 38px;
+  padding: 0 18px;
+  justify-content: center;
+  gap: 8px;
+  border-radius: 999px;
+  font-size: 13.5px;
+  font-weight: 500;
+}
+
+.siwc-recovery--inline .siwc-action--secondary {
+  width: auto;
+  padding: 4px 2px;
+  font-size: 13px;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+/* Dark theme harmony while retaining official OpenAI brand legibility & contrast */
+:root[data-theme="dark"] {
+  --siwc-color-text: #f3f4f6;
+  --siwc-color-on-primary: #0d0d0d;
+  --siwc-color-surface: #1e2028;
+  --siwc-color-muted: #a1a6b4;
+  --siwc-color-border: rgba(255, 255, 255, 0.12);
+  --siwc-color-subtle: #282b36;
+  --siwc-color-focus: #60a5fa;
+  --siwc-usage-background: rgba(56, 139, 253, 0.16);
+  --siwc-usage-detail-color: #b4bdd0;
+  --siwc-manage-border: rgba(255, 255, 255, 0.14);
+  --siwc-recovery-secondary-color: #d6dae6;
+}
+
+:root[data-theme="dark"] .siwc-usage .siwc-mark,
+:root[data-theme="dark"] .siwc-usage-callout .siwc-mark,
+:root[data-theme="dark"] .siwc-connection__header .siwc-mark,
+:root[data-theme="dark"] .siwc-recovery__header .siwc-mark,
+:root[data-theme="dark"] .siwc-recovery--dialog .siwc-mark,
+:root[data-theme="dark"] .siwc-manage--secondary .siwc-mark {
+  filter: invert(1) brightness(1.08);
+}
+
+:root[data-theme="dark"] .siwc .siwc-action:not(.siwc-action--secondary) {
+  background: #f3f4f6;
+  color: #0d0d0d;
+}
+
+:root[data-theme="dark"] .siwc .siwc-action:not(.siwc-action--secondary) .siwc-mark {
+  filter: invert(1);
+}
+
+:root[data-theme="dark"] .siwc-manage--secondary {
+  background: rgba(255, 255, 255, 0.08);
+  color: #f3f4f6;
+}
+
+:root[data-theme="dark"] .siwc-manage--primary {
+  background: #f3f4f6;
+  color: #0d0d0d;
+}
+
+:root[data-theme="dark"] .siwc-manage--primary .siwc-mark {
+  filter: invert(1);
+}
+
+:root[data-theme="dark"] .siwc-continue--black {
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.2);
+}
+
+html[data-theme="dark"] dialog.siwc-recovery--dialog {
+  background: #1e2028;
+  color: #f3f4f6;
+  border-color: rgba(255, 255, 255, 0.12);
+}
+
+:root[data-theme="dark"] .siwc-recovery--dialog::backdrop {
+  background: rgba(0, 0, 0, 0.56);
+}

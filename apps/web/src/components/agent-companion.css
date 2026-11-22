@@ -407,12 +407,12 @@
 .agent-companion-chat-compose textarea { min-width: 0; min-height: 42px; max-height: 100px; flex: 1; resize: vertical; padding: 4px 5px; color: var(--ui-text, #282e2b); background: transparent; border: 0; outline: 0; font: inherit; font-size: 10px; line-height: 1.5; }
 .agent-companion-chat-compose textarea::placeholder { color: var(--ui-text-muted, #72796f); }
 .agent-companion-chat-compose:focus-within { border-color: var(--ui-accent, #245345); box-shadow: 0 0 0 2px color-mix(in srgb, var(--ui-accent, #245345) 12%, transparent); }
-.agent-companion-chat-compose button { display: grid; width: 30px; height: 30px; flex: 0 0 auto; place-items: center; color: var(--ui-on-action, #fff); background: var(--ui-action, #244f42); border: 0; border-radius: 8px; cursor: pointer; transition: transform 140ms var(--agent-ease), background-color 140ms ease, opacity 140ms ease; }
-.agent-companion-chat-compose button:hover:not(:disabled) { background: var(--ui-action-hover, #326451); }
-.agent-companion-chat-compose button:active:not(:disabled) { transform: scale(.95); }
-.agent-companion-chat-compose button:disabled { cursor: not-allowed; opacity: .45; }
-.agent-companion-chat-compose .agent-companion-stop-chat { background: var(--ui-danger, #a2433d); }
-.agent-companion-chat-compose .agent-companion-stop-chat:hover:not(:disabled) { background: color-mix(in srgb, var(--ui-danger, #a2433d) 86%, #000); }
+.agent-companion-chat-compose > button { display: grid; width: 30px; height: 30px; flex: 0 0 auto; place-items: center; color: var(--ui-on-action, #fff); background: var(--ui-action, #244f42); border: 0; border-radius: 8px; cursor: pointer; transition: transform 140ms var(--agent-ease), background-color 140ms ease, opacity 140ms ease; }
+.agent-companion-chat-compose > button:hover:not(:disabled) { background: var(--ui-action-hover, #326451); }
+.agent-companion-chat-compose > button:active:not(:disabled) { transform: scale(.95); }
+.agent-companion-chat-compose > button:disabled { cursor: not-allowed; opacity: .45; }
+.agent-companion-chat-compose > .agent-companion-stop-chat { background: var(--ui-danger, #a2433d); }
+.agent-companion-chat-compose > .agent-companion-stop-chat:hover:not(:disabled) { background: color-mix(in srgb, var(--ui-danger, #a2433d) 86%, #000); }
 .agent-companion-chat-notice { margin: 0; color: var(--ui-accent, #245345); font-size: 10px; line-height: 1.45; }
 .agent-companion-chat-error { margin: 0; color: var(--ui-danger, #a2433d); font-size: 10px; line-height: 1.45; }
 .agent-companion-chat-continue { display: inline-flex; min-height: 27px; align-items: center; justify-content: center; gap: 5px; align-self: flex-start; padding: 4px 8px; color: var(--ui-accent, #245345); background: var(--ui-accent-soft, #e7eee7); border: 1px solid var(--ui-border, #deded6); border-radius: 7px; cursor: pointer; font: inherit; font-size: 9px; font-weight: 650; }

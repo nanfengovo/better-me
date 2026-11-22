@@ -66,6 +66,9 @@ importers:
       '@modelcontextprotocol/sdk':
         specifier: 1.32.2
         version: 1.32.2(@cfworker/json-schema@4.1.1)(zod@4.6.7)
+      '@siwc/local':
+        specifier: workspace:*
+        version: link:../../packages/siwc-local
       esbuild:
         specifier: ^0.28.2
         version: 0.28.2
@@ -75,6 +78,9 @@ importers:
       jose:
         specifier: ^6.2.14
         version: 6.2.14
+      openai:
+        specifier: 7.39.0
+        version: 7.39.0(undici@7.30.1)(ws@8.22.0)(zod@4.6.7)
       openid-client:
         specifier: 6.8.9
         version: 6.8.9
@@ -84,6 +90,9 @@ importers:
       playwright-core:
         specifier: 1.64.1
         version: 1.64.1
+      proper-lockfile:
+        specifier: 4.1.2
+        version: 4.1.2
       quickjs-emscripten:
         specifier: 0.32.0
         version: 0.32.0
@@ -121,6 +130,9 @@ importers:
       '@better-me/job-service':
         specifier: workspace:*
         version: link:../job-service
+      '@siwc/local':
+        specifier: workspace:*
+        version: link:../../packages/siwc-local
       better-sqlite3:
         specifier: 13.0.0
         version: 13.0.0
@@ -186,6 +198,9 @@ importers:
       '@better-me/storage':
         specifier: workspace:*
         version: link:../../packages/storage
+      '@siwc/react':
+        specifier: workspace:*
+        version: link:../../packages/siwc-react
       cesium:
         specifier: 1.146.0
         version: 1.146.0
@@ -316,6 +331,43 @@ importers:
         specifier: ^4.6.7
         version: 4.6.7
     devDependencies:
+      typescript:
+        specifier: ^5.8.3
+        version: 5.8.3
+
+  packages/siwc-local:
+    dependencies:
+      jose:
+        specifier: ^6.2.14
+        version: 6.2.15
+      openai:
+        specifier: 7.39.0
+        version: 7.39.0(undici@7.30.1)(ws@8.22.0)(zod@4.6.7)
+      proper-lockfile:
+        specifier: 4.1.2
+        version: 4.1.2
+    devDependencies:
+      '@types/node':
+        specifier: ^24.19.2
+        version: 24.19.2
+      typescript:
+        specifier: ^5.8.3
+        version: 5.8.3
+
+  packages/siwc-react:
+    devDependencies:
+      '@types/react':
+        specifier: ^19.1.6
+        version: 19.3.0
+      '@types/react-dom':
+        specifier: ^19.1.5
+        version: 19.3.0(@types/react@19.3.0)
+      react:
+        specifier: ^19.1.0
+        version: 19.3.1
+      react-dom:
+        specifier: ^19.1.0
+        version: 19.3.1(react@19.3.1)
       typescript:
         specifier: ^5.8.3
         version: 5.8.3

@@ -6,6 +6,7 @@ import { createServer } from "node:net";
 import { resolve } from "node:path";
 import { startLocalJobService } from "../../../job-service/src/lifecycle.js";
 import { createAgentServer } from "../../../agent-host/src/server.js";
+import { createIpcCredentialEncryption } from "../../../agent-host/src/chatgpt/credential-encryption.js";
 import { createCheckpointer } from "../../../agent-host/src/checkpointer.js";
 import { loadIdentityDeployment } from "../../../agent-host/src/identity/deployment.js";
 import { createRuntimeGateway } from "../../../web/server/runtime-gateway.js";
@@ -44,6 +45,7 @@ if (!checkpointer.db) throw new Error("Persistent checkpoint storage is unavaila
 checkpointer.db.prepare("SELECT 1").get();
 const agent = createAgentServer({ host: "127.0.0.1", port: agentPort!, allowedOrigins: [origin], authToken: agentToken,
   checkpointer, runsDirectory: resolve(data, "agent", "runs"), runtimeDefinitions: [], sandboxMode: "disabled", oidc: identity.oidc,
+  chatGptCredentialEncryption: createIpcCredentialEncryption(),
 });
 if (!agent.listening) await once(agent, "listening");
 let stopping = false;

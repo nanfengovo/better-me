@@ -4,19 +4,21 @@ import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
 import { ChatGptPlanService } from "../src/chatgpt/service.js";
+import { createTestCredentialEncryption } from "../src/chatgpt/credential-encryption.js";
 import { chatGptProviderFixture } from "./fixtures/chatgpt-provider.js";
 
 async function fixture(t: { after: (fn: () => Promise<void>) => void }, timeoutMs?: number) {
   const directory = await mkdtemp(path.join(os.tmpdir(), "betterme-chatgpt-test-"));
   const provider = await chatGptProviderFixture();
-  const service = new ChatGptPlanService({ directory, fetch: provider.fetch, authorizationTimeoutMs: timeoutMs });
+  const encryption = createTestCredentialEncryption();
+  const service = new ChatGptPlanService({ directory, fetch: provider.fetch, authorizationTimeoutMs: timeoutMs, credentialEncryption: encryption });
   t.after(async () => { service.dispose(); await rm(directory, { recursive: true, force: true }); });
-  return { directory, provider, service };
+  return { directory, provider, service, encryption };
 }
 const request = (profileId: string) => ({ profileId, model: "fixture-gpt", instructions: "Synthetic instructions", input: [{ role: "user" as const, content: "Synthetic question" }] });
 
-test("OAuth validates PKCE, signed identity, stable host and scoped token storage without exposing credentials", async t => {
-  const { directory, provider, service } = await fixture(t);
+test("OAuth validates PKCE, signed identity, encrypted v3 storage and scoped tokens without exposing credentials", async t => {
+  const { directory, provider, service, encryption } = await fixture(t);
   assert.deepEqual((await service.state()).profiles, []); assert.equal(provider.calls.length, 0);
   const login = await provider.login(service); assert.equal(login.response.status, 200); assert.equal(login.state.attempt?.phase, "completed");
   const profile = login.state.profiles[0]!; assert.equal(profile.state, "connected");
@@ -26,16 +28,22 @@ test("OAuth validates PKCE, signed identity, stable host and scoped token storag
   const tokenCall = provider.calls.find(call => call.url.endsWith("/oauth/token"))!;
   const form = new URLSearchParams(String(tokenCall.init?.body)); assert.equal(form.get("client_id"), "oaiapp_fixture"); assert.ok(form.get("code_verifier")); assert.equal(form.get("redirect_uri"), login.url.searchParams.get("redirect_uri"));
   assert.doesNotMatch(JSON.stringify(login.state), /FICTIONAL_ACCESS|FICTIONAL_REFRESH|id_token|access_token|refresh_token/);
-  if (process.platform !== "win32") { assert.equal((await stat(path.join(directory, "accounts.json"))).mode & 0o777, 0o600); assert.equal((await stat(directory)).mode & 0o777, 0o700); }
+  const authPath = path.join(directory, "chatgpt-auth.json");
+  if (process.platform !== "win32") { assert.equal((await stat(authPath)).mode & 0o777, 0o600); assert.equal((await stat(directory)).mode & 0o777, 0o700); }
+  const rawOnDisk = await readFile(authPath, "utf8");
+  assert.doesNotMatch(rawOnDisk, /FICTIONAL_ACCESS|FICTIONAL_REFRESH|person@example\.invalid/);
+  const envelope = JSON.parse(rawOnDisk) as { version: number; provider: string; ciphertext: string };
+  assert.equal(envelope.version, 3); assert.equal(envelope.provider, encryption.id);
   assert.equal((await service.models(profile.id))[0]?.slug, "fixture-gpt");
   const result = await service.respond(request(profile.id), new AbortController().signal); assert.equal(result.text, "Synthetic answer only");
   const wire = JSON.parse(String(provider.calls.find(call => call.url.endsWith("/responses"))!.init?.body));
   assert.equal(wire.store, false); assert.equal(wire.stream, true); assert.equal(wire.temperature, undefined); assert.equal(wire.max_output_tokens, undefined); assert.ok(Array.isArray(wire.input));
   assert.ok((await service.state()).profiles[0]?.lastCompletedAt);
-  const host = login.url.searchParams.get("ext_agent_host_id");
   await service.signOut(profile.id);
-  const returning = await provider.login(service, profile.id); assert.equal(returning.url.searchParams.get("ext_agent_host_id"), host); assert.equal(returning.url.searchParams.get("client_id"), "oaiapp_fixture"); assert.equal(returning.url.searchParams.has("agent_name_hint"), false);
-  const stored = JSON.parse(await readFile(path.join(directory, "accounts.json"), "utf8")); assert.equal(stored.profiles.length, 1);
+  const returning = await provider.login(service, profile.id); assert.equal(returning.url.searchParams.get("client_id"), "oaiapp_fixture"); assert.equal(returning.url.searchParams.has("agent_name_hint"), false);
+  const storedEnvelope = JSON.parse(await readFile(authPath, "utf8")) as { ciphertext: string };
+  const decrypted = JSON.parse(await encryption.decrypt(Buffer.from(storedEnvelope.ciphertext, "base64"))) as { profiles: unknown[] };
+  assert.equal(decrypted.profiles.length, 1);
 });
 
 for (const invalid of ["state", "nonce", "signature", "audience", "subject", "client"] as const) test(`OAuth rejects ${invalid} mismatch without replacing an existing account`, async t => {
@@ -47,16 +55,22 @@ for (const invalid of ["state", "nonce", "signature", "audience", "subject", "cl
   if (invalid === "audience") provider.settings.audience = "oaiapp_wrong";
   if (invalid === "subject") provider.settings.subject = "another-person";
   if (invalid === "client") callback.searchParams.set("client_id", "oaiapp_wrong");
-  const response = await fetch(callback); assert.equal(response.status, 400); await response.text();
-  const next = await service.state(); assert.equal(next.profiles[0]?.id, id); assert.equal(next.profiles[0]?.state, "connected");
+  const response = await fetch(callback); await response.text();
+  if (invalid === "state") {
+    assert.equal(response.status, 400);
+    service.cancelSignIn(launch.attemptId);
+  }
+  const next = await provider.settle(service);
+  assert.equal(next.profiles[0]?.id, id); assert.equal(next.profiles[0]?.state, "connected");
+  if (invalid !== "state") assert.equal(next.attempt?.phase, "error");
   assert.equal(provider.authCount, invalid === "state" || invalid === "client" ? 1 : 2);
 });
 
 test("declined consent and explicit cancellation do not exchange a token or send inference", async t => {
   const { provider, service } = await fixture(t);
   const launch = await service.startSignIn(); const { callback } = provider.prepare(launch.authorizationUrl); callback.searchParams.delete("code"); callback.searchParams.set("error", "access_denied");
-  await (await fetch(callback)).text(); assert.equal((await service.state()).attempt?.phase, "cancelled"); assert.equal(provider.authCount, 0);
-  const next = await service.startSignIn(); service.cancelSignIn(next.attemptId); assert.equal((await service.state()).attempt?.phase, "cancelled");
+  await (await fetch(callback)).text(); assert.equal((await provider.settle(service)).attempt?.phase, "cancelled"); assert.equal(provider.authCount, 0);
+  const next = await service.startSignIn(); service.cancelSignIn(next.attemptId); assert.equal((await provider.settle(service)).attempt?.phase, "cancelled");
   assert.equal(provider.calls.filter(call => call.url.endsWith("/responses")).length, 0);
 });
 
@@ -85,12 +99,14 @@ test("missing plan scope keeps identity signed in but refuses model requests", a
 });
 
 test("concurrent expiry refresh is serialized and tokens rotate together", async t => {
-  const { directory, provider, service } = await fixture(t); provider.settings.expiresIn = 1;
+  const { directory, provider, service, encryption } = await fixture(t); provider.settings.expiresIn = 1;
   const login = await provider.login(service); provider.settings.expiresIn = 3600;
   const id = login.state.profiles[0]!.id;
   await Promise.all([service.models(id), service.models(id), service.models(id)]); assert.equal(provider.refreshCount, 1);
-  const stored = JSON.parse(await readFile(path.join(directory, "accounts.json"), "utf8"));
-  assert.equal(stored.profiles[0].tokens.accessToken, "FICTIONAL_ACCESS_1"); assert.equal(stored.profiles[0].tokens.refreshToken, "FICTIONAL_REFRESH_1");
+  const envelope = JSON.parse(await readFile(path.join(directory, "chatgpt-auth.json"), "utf8")) as { version: number; ciphertext: string };
+  assert.equal(envelope.version, 3);
+  const stored = JSON.parse(await encryption.decrypt(Buffer.from(envelope.ciphertext, "base64"))) as { profiles: Array<{ credentials: { accessToken: string; refreshToken: string } }> };
+  assert.equal(stored.profiles[0]!.credentials.accessToken, "FICTIONAL_ACCESS_1"); assert.equal(stored.profiles[0]!.credentials.refreshToken, "FICTIONAL_REFRESH_1");
 });
 
 test("terminal refresh revocation requires reauth while transient failures preserve credentials", async t => {

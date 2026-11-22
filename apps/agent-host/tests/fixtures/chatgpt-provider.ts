@@ -42,10 +42,19 @@ export async function chatGptProviderFixture() {
     callback.searchParams.set("state", url.searchParams.get("state")!); callback.searchParams.set("code", "FICTIONAL_ONE_TIME_CODE"); callback.searchParams.set("client_id", settings.clientId);
     return { url, callback };
   };
+  const settle = async (service: ChatGptPlanService) => {
+    for (let i = 0; i < 400; i++) {
+      const state = await service.state();
+      if (!state.attempt || !["waiting", "exchanging"].includes(state.attempt.phase)) return state;
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
+    return service.state();
+  };
   const login = async (service: ChatGptPlanService, profileId?: string) => {
     const launch = await service.startSignIn(profileId); const { url, callback } = prepare(launch.authorizationUrl);
     const response = await fetch(callback); await response.text();
-    return { response, url, callback, state: await service.state(), launch };
+    const state = await settle(service);
+    return { response, url, callback, state, launch };
   };
-  return { fetch: fetchMock, calls, settings, prepare, login, get refreshCount() { return refreshCount; }, get authCount() { return authCount; } };
+  return { fetch: fetchMock, calls, settings, prepare, login, settle, get refreshCount() { return refreshCount; }, get authCount() { return authCount; } };
 }

@@ -4,9 +4,45 @@ import { readRuntimeConnection } from "../lib/runtime-connection";
 import { agentOrigin, ownedFetch, IdentityBoundaryError } from "../lib/identity";
 
 export type ChatGptChoice = { profileId: string; model: string };
+export type ChatGptSignInOptions = {
+  profileId?: string;
+  newProfile?: boolean;
+  reconsent?: boolean;
+  label?: string;
+};
+
 export class ChatGptClientError extends Error {
   constructor(message: string, readonly issue?: ChatGptIssue) { super(message); this.name = "ChatGptClientError"; }
 }
+
+const TRUSTED_EXTERNAL_ORIGINS = new Set(["https://auth.openai.com", "https://chatgpt.com"]);
+
+/**
+ * Safely open an official OpenAI / ChatGPT URL in the user's system browser
+ * (via Electron desktopApi.openExternal in BetterMe.app, or a detached browser tab in Web).
+ */
+export async function openChatGptExternalUrl(rawUrl: string): Promise<boolean> {
+  let parsed: URL;
+  try { parsed = new URL(rawUrl); } catch { return false; }
+  if (!TRUSTED_EXTERNAL_ORIGINS.has(parsed.origin) || parsed.username || parsed.password) return false;
+  if (typeof window !== "undefined" && window.desktopApi?.openExternal) {
+    await window.desktopApi.openExternal(parsed.href);
+    return true;
+  }
+  if (typeof window !== "undefined") {
+    const popup = window.open(parsed.href, "_blank", "noopener,noreferrer");
+    if (popup) popup.opener = null;
+    return Boolean(popup);
+  }
+  return false;
+}
+
+export function notifyChatGptStateChanged(): void {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new Event("betterme:chatgpt-state"));
+  }
+}
+
 export function createChatGptClient(options: { baseUrl?: string; fetch?: typeof fetch } = {}) {
   async function request<Schema extends z.ZodTypeAny>(route: string, schema: Schema, body?: unknown, signal?: AbortSignal): Promise<z.output<Schema>> {
     const connection = readRuntimeConnection();
@@ -32,8 +68,19 @@ export function createChatGptClient(options: { baseUrl?: string; fetch?: typeof 
   }
   return {
     state: (signal?: AbortSignal) => request("/state", ChatGptStateSchema, undefined, signal),
-    signIn: (profileId?: string, signal?: AbortSignal) => request("/sign-in", z.object({ attemptId: z.string(), authorizationUrl: z.string().url() }), { ...(profileId ? { profileId } : {}) }, signal),
+    signIn: (input?: string | ChatGptSignInOptions, signal?: AbortSignal) => {
+      const body = typeof input === "string"
+        ? { profileId: input }
+        : {
+            ...(input?.profileId ? { profileId: input.profileId } : {}),
+            ...(input?.newProfile ? { newProfile: true } : {}),
+            ...(input?.reconsent ? { reconsent: true } : {}),
+            ...(input?.label ? { label: input.label } : {}),
+          };
+      return request("/sign-in", z.object({ attemptId: z.string(), authorizationUrl: z.string().url() }), body, signal);
+    },
     cancelSignIn: (attemptId: string, signal?: AbortSignal) => request("/cancel-sign-in", ChatGptStateSchema, { attemptId }, signal),
+    selectProfile: (profileId: string, signal?: AbortSignal) => request("/select-profile", ChatGptStateSchema, { profileId }, signal),
     models: async (profileId: string, signal?: AbortSignal) => (await request("/models", z.object({ models: z.array(ChatGptModelSchema) }), { profileId }, signal)).models,
     signOut: (profileId: string, signal?: AbortSignal) => request("/sign-out", z.object({ remoteRevoked: z.boolean(), state: ChatGptStateSchema }), { profileId }, signal),
     retry: (profileId: string, signal?: AbortSignal) => request("/retry", ChatGptStateSchema, { profileId }, signal),
