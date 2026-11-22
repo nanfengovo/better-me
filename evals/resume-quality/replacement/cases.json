@@ -1,0 +1,46 @@
+[
+  {
+    "id":"C1", "jobDescription":"岗位职责：梳理售后退款流程，整理退款工单中的退回原因。",
+    "materials":[
+      {"experienceId":"service","claimId":"daily","label":"售后专员","text":"负责售后日常工作，协助团队处理相关事务。","visible":true},
+      {"experienceId":"service","claimId":"refund","label":"售后专员","text":"将退款工单按退回原因分类，整理成缺件检查清单，供售后组交接使用。","visible":false},
+      {"experienceId":"club","claimId":"social","label":"校园社团","text":"为读书会设计海报并发布每周活动通知。","visible":false}
+    ]
+  },
+  {
+    "id":"C2","jobDescription":"工作职责：复现表单校验异常，编写回归用例。",
+    "materials":[
+      {"experienceId":"intern","claimId":"support","label":"测试实习","text":"参与质量保障工作，完成日常任务。","visible":true},
+      {"experienceId":"intern","claimId":"forms","label":"测试实习","text":"团队为报名表单校验编写回归用例，并定位重复提交问题。","visible":false}
+    ],
+    "answer":"我复现报名表单重复提交的问题，并记录触发步骤；回归用例由同事编写。"
+  },
+  {
+    "id":"C3","jobDescription":"岗位要求：维护容器集群，排查 Kubernetes 发布故障。",
+    "materials":[
+      {"experienceId":"library","claimId":"book","label":"图书馆志愿服务","text":"按书目编号整理书架，编制图书盘点表。","visible":true},
+      {"experienceId":"study","claimId":"interest","label":"学习计划","text":"没有维护过 Kubernetes 集群，计划以后学习发布流程。","visible":false}
+    ]
+  },
+  {
+    "id":"C4","jobDescription":"工作职责：校验导入文件并提示缺失字段。",
+    "materials":[
+      {"experienceId":"tool","claimId":"import","label":"导入工具","text":"为导入文件实现必填字段校验，缺列时向使用者返回列名。","visible":true},
+      {"experienceId":"tool","claimId":"admin","label":"导入工具","text":"参与团队日常会议，沟通任务进展。","visible":false}
+    ]
+  },
+  {
+    "id":"C5","jobDescription":"岗位职责：定位慢查询并比较优化前后的执行计划。",
+    "materials":[
+      {"experienceId":"company","claimId":"assist","label":"运营实习","text":"参与团队日常支持，配合处理各类问题。","visible":true},
+      {"experienceId":"course","claimId":"index","label":"课程项目 · 订单查询","text":"在课程项目中用执行计划定位订单慢查询，增加索引后记录同一测试集的耗时。","visible":false}
+    ]
+  },
+  {
+    "id":"C6","jobDescription":"岗位职责：安排供应商到货异常的处理次序，跟进交接。",
+    "materials":[
+      {"experienceId":"warehouse","claimId":"daily","label":"仓储助理","text":"负责日常事务，并与同事保持沟通。","visible":true},
+      {"experienceId":"warehouse","claimId":"handover","label":"仓储助理","text":"按缺货紧急程度给延迟入库的批次排序，整理交班清单交给下一班。","visible":false}
+    ]
+  }
+]

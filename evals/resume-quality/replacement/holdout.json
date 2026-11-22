@@ -1,0 +1,26 @@
+[
+  {
+    "id":"H1","jobDescription":"工作职责：梳理活动报到的异常登记流程。\n任职要求：为参会者编写双语日程指引。",
+    "materials":[
+      {"experienceId":"forum","claimId":"guide","label":"读书论坛筹备组","text":"编写中英双语日程指引，按参会场次列明报到地点，交给参会者查阅。","visible":true},
+      {"experienceId":"forum","claimId":"general","label":"读书论坛筹备组","text":"参与活动相关工作，配合团队完成日常任务。","visible":true},
+      {"experienceId":"forum","claimId":"checkin","label":"读书论坛筹备组","text":"整理报到名单中的重复证件和漏登记录，编制异常登记清单交给报到台复核。","visible":false},
+      {"experienceId":"club","claimId":"stage","label":"合唱社团","text":"绘制演出舞台平面图，给台口标注乐谱架位置。","visible":false}
+    ]
+  },
+  {
+    "id":"H2","jobDescription":"工作职责：主持可用性访谈，分析用户任务失败的原因。",
+    "materials":[
+      {"experienceId":"design","claimId":"help","label":"产品设计实习","text":"参与日常产品支持工作，按时完成安排。","visible":true},
+      {"experienceId":"design","claimId":"team","label":"产品设计实习","text":"小组开展可用性访谈，整理用户任务失败记录，向设计评审提交访谈纪要。","visible":false}
+    ],
+    "answer":"记不清本人负责哪一步，无法确认。"
+  },
+  {
+    "id":"H3","jobDescription":"工作职责：为线下零售门店制作橱窗陈列方案，跟踪实际摆放。",
+    "materials":[
+      {"experienceId":"store","claimId":"display","label":"书店门店助理","text":"为童书橱窗绘制陈列草图，按门店实际柜宽调整层板布局，并按图完成摆放。","visible":true},
+      {"experienceId":"class","claimId":"course","label":"陈列课程作业","text":"在课堂练习中制作橱窗陈列方案，仅在纸面展示，没有在门店实际摆放。","visible":false}
+    ]
+  }
+]

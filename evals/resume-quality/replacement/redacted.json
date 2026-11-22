@@ -1,0 +1,17 @@
+[
+  {
+    "id": "R1",
+    "jobDescription": "工作职责：验收桌面应用的文档导出，检查最终文件的正文和打印版式。",
+    "materials": [
+      {
+        "experienceId": "review", "claimId": "routine", "label": "文档质量验收样例",
+        "text": "参与日常质量检查和相关工作。", "visible": true
+      },
+      {
+        "experienceId": "review", "claimId": "file", "label": "文档质量验收样例",
+        "text": "重开桌面应用中的合成文档后，导出 PDF 并核对正文。该文件为 1 页，3 处纸面背景取样均为白色。",
+        "visible": false
+      }
+    ]
+  }
+]
