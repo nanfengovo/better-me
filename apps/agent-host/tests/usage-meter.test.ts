@@ -58,7 +58,28 @@ test("ModelUsageMeter persists same-day usage to private JSON across restarts an
     now = new Date(2026, 10, 19, 8, 0);
     const nextDay = new ModelUsageMeter({ now: () => now, filePath });
     assert.deepEqual(nextDay.snapshot().models, []);
+    assert.equal(nextDay.snapshot().history?.length, 1);
+    assert.equal(nextDay.snapshot().history?.[0]?.day, "2026-11-18");
+    assert.equal(nextDay.snapshot().history?.[0]?.inputTokens, 100);
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
   }
+});
+
+test("ModelUsageMeter records per-call duration telemetry, recent call trace ring, and rolling 7-day history", () => {
+  let now = new Date(2026, 10, 20, 10, 0, 0);
+  const meter = new ModelUsageMeter(() => now);
+  const finish = meter.begin("codex", "native");
+  now = new Date(2026, 10, 20, 10, 0, 2); // +2000ms
+  finish({ ok: true, usage: { inputTokens: 800, outputTokens: 200, cachedInputTokens: 300 } });
+
+  const snap = meter.snapshot();
+  assert.equal(snap.telemetry?.["codex"]?.lastDurationMs, 2000);
+  assert.equal(snap.telemetry?.["codex"]?.totalDurationMs, 2000);
+  assert.equal(snap.telemetry?.["codex"]?.cachedInputTokens, 300);
+  assert.equal(snap.recentCalls?.length, 1);
+  assert.equal(snap.recentCalls?.[0]?.label, "codex");
+  assert.equal(snap.recentCalls?.[0]?.durationMs, 2000);
+  assert.equal(snap.history?.length, 1);
+  assert.equal(snap.history?.[0]?.inputTokens, 800);
 });

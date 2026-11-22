@@ -89,6 +89,10 @@ test("F08/F22: failed usage is not zero and model bars use the reported total wi
   const host = await mount(h(DynamicIsland));
   assert.equal(host.querySelector(".os-island-meter-total strong")!.textContent, "—");
   assert.match(host.textContent, /读取失败/); assert.doesNotMatch(host.textContent, /今日暂无模型调用记录/);
+  usageState = "ready"; usage = { day: "2026-11-14", since: "2026-11-14T00:00:00Z", active: [], models: [{ label: "codex", metered: false, calls: 6, failures: 0, inputTokens: 0, outputTokens: 0, lastAt: "2026-11-14T00:00:00Z" }] };
+  await flush(() => root!.render(h(DynamicIsland)));
+  assert.equal(host.querySelector(".os-island-meter-total strong")!.textContent, "—");
+  assert.match(host.textContent, /未上报 token/);
   usageState = "ready"; usage = { day: "2026-11-14", since: "2026-11-14T00:00:00Z", active: [], models: [99, 1, 0].map((inputTokens, i) => ({ label: `model-${i}`, metered: true, calls: 1, failures: 0, inputTokens, outputTokens: 0, lastAt: "2026-11-14T00:00:00Z" })) };
   await flush(() => root!.render(h(DynamicIsland)));
   assert.deepEqual([...host.querySelectorAll<HTMLElement>(".os-island-model-bar span")].map(node => node.style.width), ["99%", "1%"]);
@@ -355,4 +359,41 @@ test("OpportunityCard3D supports unsaving from front button, compact mode, and s
   assert.ok(compactRemove, "compact card also exposes unsave button");
   await flush(() => compactRemove!.click());
   assert.equal(removes, 3);
+});
+
+test("DynamicIsland expands inline service inspector on row click, switches 3 telemetry views, and treats standby models as healthy", async () => {
+  const standbyModels = modelStatus({ day: "2026-11-22", since: "2026-11-22T00:00:00Z", models: [], active: [] });
+  assert.equal(standbyModels[0]?.standby, true);
+  assert.equal(
+    worstHealth([{ id: "host", label: "Agent 服务", detail: "在线", health: "ok" }, ...standbyModels]),
+    "ok",
+    "standby model channel does not degrade overall health to unknown when services are ok",
+  );
+
+  usage = {
+    day: "2026-11-22",
+    since: "2026-11-22T00:00:00Z",
+    models: [{ label: "codex", kind: "native", calls: 3, failures: 0, metered: true, inputTokens: 1200, outputTokens: 300, lastAt: "2026-11-22T03:00:00Z" }],
+    active: [],
+    telemetry: { codex: { totalDurationMs: 4500, lastDurationMs: 1500, cachedInputTokens: 400 } },
+    recentCalls: [{ at: "2026-11-22T03:00:00Z", label: "codex", kind: "native", ok: true, durationMs: 1500, inputTokens: 400, outputTokens: 100 }],
+    history: [{ day: "2026-11-22", calls: 3, failures: 0, inputTokens: 1200, outputTokens: 300 }],
+  };
+
+  const host = await mount(h(UiPreferencesProvider, { initialPreferences: { locale: "zh", theme: "light" } }, h(DynamicIsland)));
+  const pill = host.querySelector<HTMLButtonElement>(".os-island-pill")!;
+  await flush(() => pill.click());
+
+  const firstRowBtn = host.querySelector<HTMLButtonElement>(".os-island-row-btn")!;
+  assert.equal(firstRowBtn.getAttribute("aria-expanded"), "false");
+  await flush(() => firstRowBtn.click());
+  assert.equal(firstRowBtn.getAttribute("aria-expanded"), "true");
+  assert.ok(host.querySelector(".os-island-inspector"), "clicking a service row opens inline inspector drawer");
+
+  const tabs = [...host.querySelectorAll<HTMLButtonElement>(".os-island-view-tab")];
+  assert.equal(tabs.length, 3);
+  await flush(() => tabs[1]!.click());
+  assert.ok(host.querySelector(".os-island-recent-list"), "Recent view renders recent call trace list");
+  await flush(() => tabs[2]!.click());
+  assert.ok(host.querySelector(".os-island-history-list"), "7-Day view renders rolling history sparkbars");
 });

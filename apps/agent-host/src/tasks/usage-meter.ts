@@ -1,25 +1,52 @@
 /** Per-owner usage observed at the Host's model-dispatch boundaries.
  * Tokens come only from provider usage reports; runtimes without one stay
- * `metered: false` instead of being estimated. Resets at local midnight and
- * optionally persists same-day counters to a private JSON store across Host restarts. */
+ * `metered: false` instead of being estimated. Resets daily counters at local
+ * midnight while preserving a 7-day rolling daily summary in private JSON. */
 import fsSync from "node:fs";
 import { z } from "zod";
 import { writePrivateJson } from "../identity/private-json.js";
+import type { AccountModelBudget } from "./account-dispatch.js";
 
 export type ModelUsageEntry = {
   label: string; kind: "model" | "chatgpt" | "native";
   calls: number; failures: number; metered: boolean;
   inputTokens: number; outputTokens: number; lastAt: string;
 };
+export type ModelTelemetryEntry = {
+  totalDurationMs: number;
+  lastDurationMs: number;
+  cachedInputTokens: number;
+};
+export type RecentModelCallEntry = {
+  at: string;
+  label: string;
+  kind: "model" | "chatgpt" | "native";
+  ok: boolean;
+  durationMs: number;
+  inputTokens?: number;
+  outputTokens?: number;
+};
+export type DailyUsageHistoryEntry = {
+  day: string;
+  calls: number;
+  failures: number;
+  inputTokens: number;
+  outputTokens: number;
+};
 export type ModelUsageSnapshot = {
   day: string; since: string;
   models: ModelUsageEntry[];
   active: Array<{ label: string; startedAt: string }>;
+  telemetry?: Record<string, ModelTelemetryEntry>;
+  recentCalls?: RecentModelCallEntry[];
+  history?: DailyUsageHistoryEntry[];
 };
-export type ProviderTokenUsage = { inputTokens: number; outputTokens: number };
+export type ProviderTokenUsage = { inputTokens: number; outputTokens: number; cachedInputTokens?: number };
 
 const MAX_MODELS = 32;
 const MAX_ACTIVE = 16;
+const MAX_RECENT_CALLS = 15;
+const MAX_HISTORY_DAYS = 7;
 const localDay = (date: Date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 const count = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 
@@ -34,35 +61,74 @@ const persistedEntrySchema = z.object({
   lastAt: z.string(),
 }).strict();
 
+const persistedTelemetrySchema = z.object({
+  totalDurationMs: z.number().int().nonnegative(),
+  lastDurationMs: z.number().int().nonnegative(),
+  cachedInputTokens: z.number().int().nonnegative(),
+}).strict();
+
+const persistedRecentCallSchema = z.object({
+  at: z.string(),
+  label: z.string().min(1).max(120),
+  kind: z.enum(["model", "chatgpt", "native"]),
+  ok: z.boolean(),
+  durationMs: z.number().int().nonnegative(),
+  inputTokens: z.number().int().nonnegative().optional(),
+  outputTokens: z.number().int().nonnegative().optional(),
+}).strict();
+
+const persistedHistorySchema = z.object({
+  day: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  calls: z.number().int().nonnegative(),
+  failures: z.number().int().nonnegative(),
+  inputTokens: z.number().int().nonnegative(),
+  outputTokens: z.number().int().nonnegative(),
+}).strict();
+
 const persistedSnapshotSchema = z.object({
   day: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   since: z.string().min(1),
   models: z.array(persistedEntrySchema).max(MAX_MODELS),
+  telemetry: z.record(z.string(), persistedTelemetrySchema).optional(),
+  recentCalls: z.array(persistedRecentCallSchema).max(MAX_RECENT_CALLS).optional(),
+  history: z.array(persistedHistorySchema).max(MAX_HISTORY_DAYS).optional(),
 }).passthrough();
 
 export function providerTokenCounts(value: unknown): Partial<ProviderTokenUsage> {
   if (!value || typeof value !== "object") return {};
   const usage = value as Record<string, unknown>;
   const inputTokens = count(usage.input_tokens), outputTokens = count(usage.output_tokens);
-  return { ...(inputTokens !== undefined && { inputTokens }), ...(outputTokens !== undefined && { outputTokens }) };
+  const cachedInputTokens = count(usage.cache_read_input_tokens);
+  return {
+    ...(inputTokens !== undefined && { inputTokens }),
+    ...(outputTokens !== undefined && { outputTokens }),
+    ...(cachedInputTokens !== undefined && { cachedInputTokens }),
+  };
 }
 
 export function providerTokenUsage(value: unknown): ProviderTokenUsage | undefined {
-  const { inputTokens, outputTokens } = providerTokenCounts(value);
-  return inputTokens === undefined || outputTokens === undefined ? undefined : { inputTokens, outputTokens };
+  const { inputTokens, outputTokens, cachedInputTokens } = providerTokenCounts(value);
+  return inputTokens === undefined || outputTokens === undefined
+    ? undefined
+    : { inputTokens, outputTokens, ...(cachedInputTokens !== undefined && { cachedInputTokens }) };
 }
 
 export type ModelUsageMeterOptions = (() => Date) | {
   now?: () => Date;
   filePath?: string;
+  accountBudget?: AccountModelBudget;
 };
 
 export class ModelUsageMeter {
   private readonly now: () => Date;
   private readonly filePath?: string;
+  private readonly accountBudget?: AccountModelBudget;
   private day: string;
   private since: string;
   private models = new Map<string, ModelUsageEntry>();
+  private telemetry = new Map<string, ModelTelemetryEntry>();
+  private recentCalls: RecentModelCallEntry[] = [];
+  private history = new Map<string, DailyUsageHistoryEntry>();
   private active = new Map<number, { label: string; startedAt: string }>();
   private sequence = 0;
   private persistTimer?: ReturnType<typeof setTimeout>;
@@ -75,11 +141,32 @@ export class ModelUsageMeter {
     } else {
       this.now = nowOrOptions.now ?? (() => new Date());
       this.filePath = nowOrOptions.filePath;
+      this.accountBudget = nowOrOptions.accountBudget;
     }
     const time = this.now();
     this.day = localDay(time);
     this.since = time.toISOString();
     this.hydrateFromDisk();
+  }
+
+  private syncTodayHistory() {
+    let calls = 0, failures = 0, inputTokens = 0, outputTokens = 0;
+    for (const model of this.models.values()) {
+      calls += model.calls;
+      failures += model.failures;
+      inputTokens += model.inputTokens;
+      outputTokens += model.outputTokens;
+    }
+    if (calls > 0 || this.history.has(this.day)) {
+      this.history.set(this.day, { day: this.day, calls, failures, inputTokens, outputTokens });
+    }
+    if (this.history.size > MAX_HISTORY_DAYS) {
+      const sortedDays = [...this.history.keys()].sort();
+      while (sortedDays.length > MAX_HISTORY_DAYS) {
+        const oldest = sortedDays.shift();
+        if (oldest) this.history.delete(oldest);
+      }
+    }
   }
 
   private hydrateFromDisk() {
@@ -90,11 +177,40 @@ export class ModelUsageMeter {
         || (process.platform !== "win32" && (stat.mode & 0o077) !== 0)) return;
       const raw: unknown = JSON.parse(fsSync.readFileSync(this.filePath, "utf8"));
       const parsed = persistedSnapshotSchema.safeParse(raw);
-      if (!parsed.success || parsed.data.day !== this.day) return;
+      if (!parsed.success) return;
+      if (parsed.data.history) {
+        for (const item of parsed.data.history) {
+          this.history.set(item.day, { ...item });
+        }
+      }
+      if (parsed.data.day !== this.day) {
+        // Archive previous day summary into rolling 7-day history if it had activity
+        const prevCalls = parsed.data.models.reduce((s, m) => s + m.calls, 0);
+        if (prevCalls > 0 && !this.history.has(parsed.data.day)) {
+          this.history.set(parsed.data.day, {
+            day: parsed.data.day,
+            calls: prevCalls,
+            failures: parsed.data.models.reduce((s, m) => s + m.failures, 0),
+            inputTokens: parsed.data.models.reduce((s, m) => s + m.inputTokens, 0),
+            outputTokens: parsed.data.models.reduce((s, m) => s + m.outputTokens, 0),
+          });
+        }
+        this.syncTodayHistory();
+        return;
+      }
       this.since = parsed.data.since;
       for (const entry of parsed.data.models) {
         this.models.set(entry.label, { ...entry });
       }
+      if (parsed.data.telemetry) {
+        for (const [key, val] of Object.entries(parsed.data.telemetry)) {
+          this.telemetry.set(key, { ...val });
+        }
+      }
+      if (parsed.data.recentCalls) {
+        this.recentCalls = parsed.data.recentCalls.map(c => ({ ...c }));
+      }
+      this.syncTodayHistory();
     } catch {
       // Missing, unreadable, or corrupt usage telemetry fails cleanly to zero state.
     }
@@ -117,7 +233,15 @@ export class ModelUsageMeter {
     if (!this.filePath) return;
     const target = this.filePath;
     const snap = this.snapshot();
-    const payload = { day: snap.day, since: snap.since, models: snap.models, active: [] };
+    const payload = {
+      day: snap.day,
+      since: snap.since,
+      models: snap.models,
+      telemetry: snap.telemetry,
+      recentCalls: snap.recentCalls,
+      history: snap.history,
+      active: [],
+    };
     this.writeQueue = this.writeQueue.then(
       () => writePrivateJson(target, payload).catch(() => undefined),
       () => writePrivateJson(target, payload).catch(() => undefined),
@@ -139,19 +263,28 @@ export class ModelUsageMeter {
   private roll() {
     const time = this.now(), day = localDay(time);
     if (day === this.day) return;
-    this.day = day; this.since = time.toISOString(); this.models.clear();
+    this.syncTodayHistory();
+    this.day = day;
+    this.since = time.toISOString();
+    this.models.clear();
+    this.telemetry.clear();
+    this.recentCalls = [];
     this.schedulePersist();
   }
 
   /** Returns a finish callback; call it exactly once with the provider usage, if any. */
   begin(label: string, kind: ModelUsageEntry["kind"]) {
     this.roll();
+    const startedTime = this.now();
+    const startedMs = startedTime.getTime();
     const id = ++this.sequence, safeLabel = label.slice(0, 120) || "unknown";
-    if (this.active.size < MAX_ACTIVE) this.active.set(id, { label: safeLabel, startedAt: this.now().toISOString() });
+    if (this.active.size < MAX_ACTIVE) this.active.set(id, { label: safeLabel, startedAt: startedTime.toISOString() });
     let done = false;
     return (outcome: { ok: boolean; usage?: ProviderTokenUsage }) => {
       if (done) return; done = true;
       this.active.delete(id); this.roll();
+      const finishedTime = this.now();
+      const durationMs = Math.max(0, Math.round(finishedTime.getTime() - startedMs));
       let entry = this.models.get(safeLabel);
       if (!entry) {
         if (this.models.size >= MAX_MODELS) return;
@@ -159,19 +292,70 @@ export class ModelUsageMeter {
         this.models.set(safeLabel, entry);
       }
       entry.calls++; if (!outcome.ok) entry.failures++;
-      entry.lastAt = this.now().toISOString();
-      if (outcome.usage) { entry.metered = true; entry.inputTokens += outcome.usage.inputTokens; entry.outputTokens += outcome.usage.outputTokens; }
+      entry.lastAt = finishedTime.toISOString();
+      if (outcome.usage) {
+        entry.metered = true;
+        entry.inputTokens += outcome.usage.inputTokens;
+        entry.outputTokens += outcome.usage.outputTokens;
+      }
+
+      const tel = this.telemetry.get(safeLabel) ?? { totalDurationMs: 0, lastDurationMs: 0, cachedInputTokens: 0 };
+      tel.totalDurationMs += durationMs;
+      tel.lastDurationMs = durationMs;
+      if (outcome.usage?.cachedInputTokens) {
+        tel.cachedInputTokens += outcome.usage.cachedInputTokens;
+      }
+      this.telemetry.set(safeLabel, tel);
+
+      this.recentCalls.unshift({
+        at: finishedTime.toISOString(),
+        label: safeLabel,
+        kind,
+        ok: outcome.ok,
+        durationMs,
+        ...(outcome.usage
+          ? { inputTokens: outcome.usage.inputTokens, outputTokens: outcome.usage.outputTokens }
+          : {}),
+      });
+      if (this.recentCalls.length > MAX_RECENT_CALLS) {
+        this.recentCalls.length = MAX_RECENT_CALLS;
+      }
+      this.syncTodayHistory();
       this.schedulePersist();
     };
   }
 
+  /** One provider-admission boundary for task runtimes and specialized adapters.
+   * The durable account quota is reserved before any provider operation; actual
+   * reported usage remains telemetry, not the quota authority. */
+  async dispatch<T>(label: string, kind: ModelUsageEntry["kind"], signal: AbortSignal | undefined,
+    send: () => Promise<T>, usage?: (result: T) => ProviderTokenUsage | undefined): Promise<T> {
+    signal?.throwIfAborted();
+    await this.accountBudget?.reserve(signal);
+    signal?.throwIfAborted();
+    const finish = this.begin(label, kind);
+    try {
+      const result = await send();
+      finish({ ok: true, usage: usage?.(result) });
+      return result;
+    } catch (error) { finish({ ok: false }); throw error; }
+  }
+
   snapshot(): ModelUsageSnapshot {
     this.roll();
+    this.syncTodayHistory();
+    const telemetryObj: Record<string, ModelTelemetryEntry> = {};
+    for (const [k, v] of this.telemetry.entries()) {
+      telemetryObj[k] = { ...v };
+    }
     return {
       day: this.day,
       since: this.since,
       models: [...this.models.values()].map(entry => ({ ...entry })),
       active: [...this.active.values()].map(item => ({ ...item })),
+      telemetry: telemetryObj,
+      recentCalls: this.recentCalls.map(c => ({ ...c })),
+      history: [...this.history.values()].sort((a, b) => a.day.localeCompare(b.day)).map(h => ({ ...h })),
     };
   }
 }
