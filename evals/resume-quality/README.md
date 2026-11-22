@@ -4,7 +4,32 @@
 
 ## 同题比较模型、提示和 Agent 检索版本
 
+### 普通简历 Agent 能力组合
+
+合成固定目标的独立证据评分：本人材料支持精确改稿 (`supported`)，只有团队计划、责任和数字不确定 (`context_only`)。Agent 自主选择直接读取、`decompose_job`、已验证材料整理及 `review_evidence`；组合不是硬性流程。真实本机验收用相同模型、案例、代码摘要和预算的独立任务运行：
+
+```sh
+pnpm evals:capability-composition --model EXACT_LOCAL_MODEL --case supported --out NEW_DIRECT_DIRECTORY
+pnpm evals:capability-composition --model EXACT_LOCAL_MODEL --case supported --allow-build --out NEW_BUILD_DIRECTORY
+pnpm evals:capability-composition --model EXACT_LOCAL_MODEL --case supported --reuse-qualified-fixture --out NEW_REUSE_DIRECTORY
+pnpm evals:capability-composition --model EXACT_LOCAL_MODEL --case context_only --out NEW_UNKNOWN_DIRECTORY
+```
+
+只允许已安装的本机 Ollama 模型。重用组在临时独立 owner 下由脚本资格夹具形成、验证、模拟明确批准并授予精确版本，setup 费用分列，不计为真实模型的生成或自主决定；未使用实际已有私人能力目录。所有组不采用职业事实或简历，输出原始任务、轨迹、版本和实际 Provider 计量覆盖。结果覆盖按原任务逐次编号归档计算，资格与实际输入/源版本核验单独计结果，重复固定读取复用原回执不增工具费用；未完成或缺测不算成功，供应商未报告的 token 不估算。评分核对任务原稿、目标原句、实际个人材料坐标、团队来源角色、复核回执引用和未知项。复核未被采用不是失败；如果采用，必须有有效回执。若简短任务直接读取成本更低，就不得把更多工具调用当作质量提高。离线回归：`node --import tsx --test evals/resume-quality/capability-composition.test.ts`。
+
 复验完整产品的项目取证流程，可运行 `pnpm evals:project-evidence --model EXACT_LOCAL_MODEL --case warehouse --out NEW_DIRECTORY`。案例可选 `warehouse`、`interface`、`inventory`。该命令在临时账号中创建合成材料目录，让本机模型经正常项目任务入口自行取证。评分会重开原始文本，核对引用权限、文件指纹、行号和字符范围，检查全部目标原句、无多余事实、推断前提和未知收益。第二版同时要求全部工具读取、来源复核和所引原句重读都有实际结果，本机模型每次返回的输入输出 token 都有回执。输出目录保存执行前计划、实际决策、证据、计量及结果；退出码 1 表示未通过。每次复跑使用新目录。
+
+### 连续调查的上下文效率对照
+
+普通调查（区别于逐字核对专用入口）增加 60 个合成无关目录项，两组仅改变目录回执投影方式。先启动已经安装的本机 Ollama；不自动下载模型或使用远程模型。相同模型标签、权重摘要、案例、预算、`scenario=investigation` 和源码下，分别运行：
+
+```sh
+pnpm evals:project-evidence --model EXACT_LOCAL_MODEL --case warehouse --scenario investigation --contextMode expanded --out NEW_EXPANDED_DIRECTORY
+pnpm evals:project-evidence --model EXACT_LOCAL_MODEL --case warehouse --scenario investigation --contextMode compact --out NEW_COMPACT_DIRECTORY
+node evals/resume-quality/project-context-efficiency.mjs --expanded NEW_EXPANDED_DIRECTORY --compact NEW_COMPACT_DIRECTORY
+```
+
+对 `interface`、`inventory` 同样复验。比较器要求两份独立任务的模型权重、案例、预算、问题、源码指纹等一致，且均通过证据评分、根用量与返回覆盖核对；失败/缺测不能推出效率提升。再对照每次模型和工具尝试数、Host 等待耗时、输入输出 token；缓存输入只在供应商实报且校验合法时纳入，不把缺测当作 0。`telemetry.context` 的 `savedTextBytes` 是**相同已选择回执**的完整 Host 提示及 Schema 预留字节差，非实际 token、实际传输字节或 KV-cache 命中；实际 A/B 需读取两次独立执行结果，不拿同一运行的反事实字节替代另一组结果。脚本化生产路径可用 `node --import tsx --test evals/resume-quality/project-context-efficiency.test.ts` 离线回归，仅证明上下文和结果协议等价，不证明模型质量或节约时间。
 
 仓储合成题要求从给定项目材料中引用两条完整技术原句，区分推断与已知事实，并判断上线收益是否有据。每格使用同一题、相同的生成参数和同一份评分规则。两个 Agent 版本调用生产环境的 BM25 和混合 TF-IDF 检索策略，保持相同的检索条数。程序记录实际交给模型的材料和完整回答。一次执行每格采样一次，重复实验可指定新的输出目录。[仓储题和逐条判据](gold/warehouse-replay-v1.json) · [提示版本](version-matrix/profiles.json)
 

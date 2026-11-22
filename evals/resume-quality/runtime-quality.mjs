@@ -5,11 +5,18 @@ const rate = (numerator, denominator) => ({
 });
 
 const directReads = new Set(["discover_tools", "decompose_job", "list_evidence", "read_evidence", "read_job",
-  "read_resume", "search_materials", "read_material", "list_directory", "search_directory", "read_file"]);
+  "read_resume", "search_materials", "read_material", "list_directory", "search_directory", "read_file", "review_evidence"]);
 const dispatchedTools = new Set([...directReads, "build_tool", "use_tool"]);
 const object = value => value !== null && typeof value === "object" && !Array.isArray(value);
+const sha256 = value => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
+const careerVerification = entry => entry.kind === "career_internal_tool_result"
+  && Number.isSafeInteger(entry.runGeneration) && entry.runGeneration > 0 && sha256(entry.sourceHash)
+  && (entry.check === "qualification" && Number.isSafeInteger(entry.attempt) && entry.attempt >= 1 && entry.attempt <= 3
+      && Number.isSafeInteger(entry.caseIndex) && entry.caseIndex >= 1 && entry.caseIndex <= 4
+    || entry.check === "actual_input" && typeof entry.versionId === "string" && /^tool_[a-f0-9]{32}$/.test(entry.versionId) && sha256(entry.inputHash)
+    || entry.check === "source_version" && sha256(entry.referenceHash));
 
-function toolOutcomes(record) {
+export function toolOutcomes(record) {
   const { kind, usage } = record.task;
   const career = kind === "resume_tailor" || kind === undefined;
   const byCall = new Map();
@@ -25,6 +32,9 @@ function toolOutcomes(record) {
           && dispatchedTools.has(entry.tool) && Array.isArray(entry.evidenceIds) && object(entry.result)) {
         if (!Object.hasOwn(entry.result, "error")) outcome = "success";
         else if (typeof entry.result.error === "string") outcome = "failure";
+      } else if (entry.status === "observed" && careerVerification(entry) && object(entry.result)) {
+        if (entry.result.verified === true && !Object.hasOwn(entry.result, "error")) outcome = "success";
+        else if (entry.result.verified === false && typeof entry.result.error === "string") outcome = "failure";
       }
       if (byCall.has(entry.call)) byCall.set(entry.call, null);
       else byCall.set(entry.call, outcome);
@@ -82,16 +92,20 @@ export function archivedProviderObservations({ task, recent }) {
     const writingOutput = (task.kind === "resume_tailor" || task.kind === undefined) && entry.kind === undefined
       && ["resume_text_plan", "resume_text_draft"].includes(entry.writingPhase) && typeof entry.output === "string"
       && Number.isSafeInteger(entry.runGeneration) && typeof entry.late === "boolean";
+    const careerOutput = (task.kind === "resume_tailor" || task.kind === undefined) && entry.kind === "career_model_receipt"
+      && ["decision", "tool_source"].includes(entry.phase) && entry.modelCall === ordinal && sha256(entry.outputHash)
+      && Number.isSafeInteger(entry.outputBytes) && entry.outputBytes >= 0 && Number.isSafeInteger(entry.runGeneration) && entry.runGeneration > 0 && typeof entry.late === "boolean";
     const projectOutput = task.kind === "project_understanding" && Number.isSafeInteger(entry.turn) && entry.turn > 0 && (
       entry.kind === "project_understanding_output" && typeof entry.output === "string"
       || entry.kind === "project_understanding_output_artifact" && task.outputArtifacts?.some(artifact => artifact.id === entry.artifact?.id
         && artifact.hash === entry.artifact.hash && artifact.bytes === entry.artifact.bytes));
-    if (!chatOutput && !writingOutput && !projectOutput) continue;
-    const { wallMs, inputTokens, outputTokens } = entry.providerObservation;
+    if (!chatOutput && !writingOutput && !projectOutput && !careerOutput) continue;
+    const { wallMs, inputTokens, outputTokens, cachedInputTokens } = entry.providerObservation;
     if (!Number.isFinite(wallMs) || wallMs < 0) continue;
     const observation = { wallMs };
     if (Number.isSafeInteger(inputTokens) && inputTokens >= 0) observation.inputTokens = inputTokens;
     if (Number.isSafeInteger(outputTokens) && outputTokens >= 0) observation.outputTokens = outputTokens;
+    if (observation.inputTokens !== undefined && Number.isSafeInteger(cachedInputTokens) && cachedInputTokens >= 0 && cachedInputTokens <= observation.inputTokens) observation.cachedInputTokens = cachedInputTokens;
     if (!byCall.has(ordinal)) byCall.set(ordinal, observation);
     else if (JSON.stringify(byCall.get(ordinal)) !== JSON.stringify(observation)) byCall.set(ordinal, null);
   }
@@ -120,6 +134,7 @@ export function summarizeProviderObservations(observations, denominator) {
   const inputs = observations.filter(row => row.inputTokens !== undefined);
   const outputs = observations.filter(row => row.outputTokens !== undefined);
   const paired = inputs.filter(row => row.outputTokens !== undefined);
+  const cacheReported = inputs.filter(row => Number.isSafeInteger(row.cachedInputTokens) && row.cachedInputTokens >= 0 && row.cachedInputTokens <= row.inputTokens);
   const waits = observations.map(row => row.wallMs).sort((a, b) => a - b);
   const subtotal = (entries, key) => entries.length > 0 ? entries.reduce((sum, item) => sum + item[key], 0) : null;
   return {
@@ -127,6 +142,9 @@ export function summarizeProviderObservations(observations, denominator) {
     inputTokenCoverage: rate(inputs.length, denominator), inputTokens: subtotal(inputs, "inputTokens"),
     outputTokenCoverage: rate(outputs.length, denominator), outputTokens: subtotal(outputs, "outputTokens"),
     tokenCoverage: rate(paired.length, denominator),
+    cachedInputTokenCoverage: rate(cacheReported.length, denominator), cachedInputTokens: subtotal(cacheReported, "cachedInputTokens"),
+    cacheCoveredInputTokens: subtotal(cacheReported, "inputTokens"),
+    cacheReadShareOfCoveredInputs: rate(subtotal(cacheReported, "cachedInputTokens") ?? 0, subtotal(cacheReported, "inputTokens")),
     pairedTokens: { inputTokens: subtotal(paired, "inputTokens"), outputTokens: subtotal(paired, "outputTokens") },
     timingCoverage: rate(waits.length, denominator),
     hostWaitMs: { observedSum: subtotal(observations, "wallMs"), median: median(waits), maximum: waits.at(-1) ?? null },
@@ -177,6 +195,7 @@ export function runtimeQualityMarkdown(metrics) {
     `- 有明确 Host 返回的工具调用成功 ${ratio(tools.returnedSuccess)}，返回错误 ${tools.returnedFailures} 次。结果覆盖 ${fraction(tools.outcomeCoverageOfCharges)} 个已登记工具尝试，结果未确认的次数为 ${tools.chargesWithoutOutcome ?? "未知"}。全批工具成功率${tools.campaignSuccessPercent === null ? "不可计算" : ` ${Number(tools.campaignSuccessPercent.toFixed(1))}%`}。`,
     `- 原任务首次启动至回复或停止的耗时覆盖 ${fraction(elapsed.caseCoverage)} 个计划案例，中位数 ${duration(elapsed.medianMs)}，最长 ${duration(elapsed.maximumMs)}。`,
     `- 已观测输入 token 小计 ${usage.inputTokens ?? "未知"}（覆盖 ${fraction(usage.inputTokenCoverage)} 次已登记模型尝试），输出小计 ${usage.outputTokens ?? "未知"}（${fraction(usage.outputTokenCoverage)}）。两侧完整回执 ${fraction(usage.tokenCoverage)}。`,
+    ...(usage.cachedInputTokenCoverage ? [`- 缓存输入实报覆盖 ${fraction(usage.cachedInputTokenCoverage)} 次模型尝试，已观测缓存输入 ${usage.cachedInputTokens ?? "未知"} / ${usage.cacheCoveredInputTokens ?? "未知"} tokens；未知不计作零，不代表全批命中率或实付优惠。`] : []),
     `- Host 等待提供商返回的耗时覆盖 ${fraction(usage.timingCoverage)}，中位数 ${duration(usage.hostWaitMs.median)}，最长 ${duration(usage.hostWaitMs.maximum)}。实付费用凭据覆盖 ${fraction(usage.billingCoverage)}，金额未知。`,
     `- 已核验根账中，${usage.chargesWithoutProviderObservation ?? "未知"} 次模型尝试缺少可关联到该次返回的观测。旧归档和传输中断均可能出现缺测。`,
   ].join("\n");

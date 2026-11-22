@@ -1,12 +1,39 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { campaignRuntimeQuality, observedRuntime, runtimeQualityMarkdown } from "./runtime-quality.mjs";
+import { campaignRuntimeQuality, observedRuntime, runtimeQualityMarkdown, toolOutcomes, archivedProviderObservations } from "./runtime-quality.mjs";
 
 const started = { kind: "started", sequence: 2, at: "2026-11-01T10:00:00.000Z" };
 const time = "2026-11-01T10:00:00.120Z";
 const full = [
   { caseId: "a", outcome: "frozen" }, { caseId: "b", outcome: "failure" }, { caseId: "c", outcome: "unresolved" },
 ];
+
+test("ordinary Agent counts internal verification by charged ordinal; reservation and exact reuse do not invent outcomes",()=>{
+  const task={kind:"resume_tailor",usage:{toolCalls:5,modelCalls:2,activeMs:10}};
+  const sourceHash="a".repeat(64),internal={kind:"career_internal_tool_result",runGeneration:1,sourceHash};
+  const recent=[
+    {...internal,call:1,status:"observed",check:"qualification",attempt:1,caseIndex:1,result:{verified:false,error:"frozen_case_1_mismatch"}},
+    {...internal,call:2,status:"observed",check:"qualification",attempt:2,caseIndex:1,result:{verified:true}},
+    {...internal,call:3,status:"reserved",check:"qualification",attempt:2,caseIndex:2},
+    {...internal,call:4,status:"observed",check:"actual_input",versionId:"tool_"+"b".repeat(32),inputHash:"c".repeat(64),result:{verified:false,error:"tool_actual_input_mismatch"}},
+    {...internal,call:5,status:"observed",check:"source_version",referenceHash:"d".repeat(64),result:{verified:true}},
+    {kind:"career_observation_reuse",originalCall:5,runGeneration:1,evidenceIds:["existing"]},
+    {kind:"career_model_receipt",modelCall:1,providerCallOrdinal:1,phase:"decision",runGeneration:1,late:false,outputHash:"e".repeat(64),outputBytes:40,providerObservation:{wallMs:3,inputTokens:10,outputTokens:4}},
+    {kind:"career_model_receipt",modelCall:2,providerCallOrdinal:2,phase:"tool_source",runGeneration:1,late:true,outputHash:"f".repeat(64),outputBytes:20,providerObservation:{wallMs:8}},
+  ];
+  assert.deepEqual(toolOutcomes({task,recent}),{succeeded:2,failed:2});
+  assert.deepEqual(toolOutcomes({task,recent:[...recent,recent[4]]}),{succeeded:1,failed:2});
+  assert.deepEqual(archivedProviderObservations({task,recent}),[{wallMs:3,inputTokens:10,outputTokens:4},{wallMs:8}]);
+});
+
+test("an evidence-review composition is a single observed tool outcome with no new evidence",()=>{
+  const usage={modelCalls:1,toolCalls:2,activeMs:30};
+  const task={id:"composition",kind:"resume_tailor",status:"awaiting_review",events:[],usage,rootLedger:{rootTaskId:"composition",memberCount:1,usage,budget:{maxActiveMs:1000}}};
+  const request={kind:"tool",tool:"review_evidence",id:"field",requirementId:"req-1",evidenceIds:["ev1","ev2"]};
+  const recent=[{call:1,status:"observed",tool:"review_evidence",request,evidenceIds:[],result:{schema:"resume-evidence-review-v1",evidenceCreated:false}},
+    {call:2,status:"observed",tool:"review_evidence",request,evidenceIds:[],result:{error:"review_requires_observed_source"}}];
+  const observation=observedRuntime(task,[{task,recent}],"model");assert.equal(observation.succeeded,1);assert.equal(observation.failed,1);assert.equal(observation.toolCalls,2);
+});
 
 test("frozen delivery includes archived failures and unresolved plans, with separately covered latency, tool outcomes and provider metrics", () => {
   const task = { id: "a", kind: "free_chat", events: [started], status: "awaiting_answer", reply: { createdAt: time },
@@ -95,7 +122,7 @@ test("project dispatch and source verification account for their actual per-call
   const task={id:"project",kind:"project_understanding",status:"awaiting_review",events:[started],usage,
     rootLedger:{rootTaskId:"project",memberCount:1,budget:{maxActiveMs:1000},usage}};
   const check={kind:"project_verification_result",check:"selected_quote",grantId:"g",path:"a.md",hash:"sha",result:{verified:true}};
-  const output={kind:"project_understanding_output",turn:1,output:"{}",providerCallOrdinal:1,providerObservation:{wallMs:80,inputTokens:20,outputTokens:30}};
+  const output={kind:"project_understanding_output",turn:1,output:"{}",providerCallOrdinal:1,providerObservation:{wallMs:80,inputTokens:20,outputTokens:30,cachedInputTokens:5}};
   const recent=[{call:1,operation:"read",request:{operation:"read"},evidenceIds:["ev"],result:{truncated:false}},
     {...check,call:2}, {...check,call:3,result:{error:{code:"source_changed_new_comparison_required"}}},
     {...check,call:4}, {...check,call:4}, output, { ...output, providerCallOrdinal:2, providerObservation:{wallMs:20,inputTokens:10,outputTokens:4}}];
@@ -106,6 +133,9 @@ test("project dispatch and source verification account for their actual per-call
   assert.equal(report.tools.chargesWithoutOutcome,2);
   assert.deepEqual(report.providerUsage.tokenCoverage,{numerator:2,denominator:2,percent:100});
   assert.deepEqual(report.providerUsage.pairedTokens,{inputTokens:30,outputTokens:34});
+  assert.deepEqual(report.providerUsage.cachedInputTokenCoverage,{numerator:1,denominator:2,percent:50});
+  assert.equal(report.providerUsage.cachedInputTokens,5);
+  assert.deepEqual(report.providerUsage.cacheReadShareOfCoveredInputs,{numerator:5,denominator:20,percent:25});
   assert.equal(report.providerUsage.billedAmount,null);
 });
 
