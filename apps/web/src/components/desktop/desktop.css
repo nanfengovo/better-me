@@ -1145,6 +1145,8 @@ html[data-dock-position="right"] .os-stage {
    vork 3D Raytracing Engine (voyager-so/vork) Studio UI Styling
    ==================================================================== */
 .os-vork-studio-card {
+  position: relative;
+  z-index: 12;
   margin-top: 10px;
   margin-bottom: 16px;
   padding: 16px 18px;

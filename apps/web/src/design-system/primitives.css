@@ -295,8 +295,9 @@
     left: 0;
     top: calc(100% + 6px);
     z-index: 60;
-    min-width: 180px;
-    max-width: min(320px, calc(100vw - 32px));
+    width: max-content;
+    min-width: max(180px, 100%);
+    max-width: min(360px, calc(100vw - 32px));
     max-height: min(320px, 50dvh);
     overflow: auto;
     padding: 5px;

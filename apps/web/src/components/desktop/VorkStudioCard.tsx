@@ -78,10 +78,10 @@ const MATERIAL_OPTIONS: {
 const QUICK_TITLES = ["BETTER ME", "ENGINEER", "ARCHITECT", "迈向更好"];
 
 const PRESET_THUMB_FALLBACK: Record<string, string> = {
-  personal_monogram: "/wallpapers/thumbs/vork_personal_monogram.jpg",
-  quantum_prism: "/wallpapers/thumbs/vork_quantum_prism.jpg",
-  sunset_solitude: "/wallpapers/thumbs/vork_sunset_solitude.jpg",
-  cyber_neon: "/wallpapers/thumbs/vork_cyber_neon.jpg",
+  personal_monogram: "/wallpapers/thumbs/vork_personal_monogram.jpg?v=2",
+  quantum_prism: "/wallpapers/thumbs/vork_quantum_prism.jpg?v=2",
+  sunset_solitude: "/wallpapers/thumbs/vork_sunset_solitude.jpg?v=2",
+  cyber_neon: "/wallpapers/thumbs/vork_cyber_neon.jpg?v=2",
 };
 
 export function VorkStudioCard({ onApplied }: VorkStudioCardProps) {
@@ -240,7 +240,7 @@ export function VorkStudioCard({ onApplied }: VorkStudioCardProps) {
         <div className="os-vork-scene-grid">
           {(status?.presets || []).map((preset) => {
             const isSelected = selectedPreset === preset.id;
-            const thumbSrc = preset.thumb || PRESET_THUMB_FALLBACK[preset.id];
+            const thumbSrc = PRESET_THUMB_FALLBACK[preset.id] || preset.thumb;
             return (
               <button
                 key={preset.id}
@@ -365,8 +365,8 @@ export function VorkStudioCard({ onApplied }: VorkStudioCardProps) {
               value={quality}
               disabled={rendering}
               options={[
-                { value: "std/path", label: "电影精追 (std/path · 真实色散与光影)" },
-                { value: "std/final", label: "极速直出 (std/final · 约 4~6 秒)" },
+                { value: "std/path", label: "电影精追 (std/path · 色散与光影)" },
+                { value: "std/final", label: "极速直出 (std/final · 约 5 秒)" },
               ]}
               onChange={(nextValue) => setQuality(nextValue as "std/path" | "std/final")}
             />
