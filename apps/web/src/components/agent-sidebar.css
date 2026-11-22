@@ -26,13 +26,13 @@
 .agent-sidebar-header{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 12px;flex-shrink:0}
 .agent-sidebar-header strong{display:flex;align-items:center;gap:6px;font-size:14px}.agent-sidebar-header small{display:none}
 .agent-sidebar-header-actions{display:flex;gap:6px}.agent-sidebar-work{display:flex;flex-direction:column;flex:1;min-height:0;overflow:hidden}
-.agent-sidebar button,.agent-sidebar-launcher{cursor:pointer;border:1px solid var(--color-line);border-radius:8px;background:var(--color-panel);color:var(--color-ink);padding:5px 9px;font:inherit;line-height:1.4;transition:background-color 150ms ease,border-color 150ms ease,color 150ms ease,box-shadow 150ms ease,transform 140ms var(--sidebar-ease)}
-.agent-sidebar button:disabled{opacity:.5;cursor:not-allowed}
-.agent-sidebar button:active:not(:disabled){transform:scale(.97)}
+.agent-sidebar button:not(.siwc):not([class*="siwc-"]):not([class*="chatgpt-composer-"]),.agent-sidebar-launcher{cursor:pointer;border:1px solid var(--color-line);border-radius:8px;background:var(--color-panel);color:var(--color-ink);padding:5px 9px;font:inherit;line-height:1.4;transition:background-color 150ms ease,border-color 150ms ease,color 150ms ease,box-shadow 150ms ease,transform 140ms var(--sidebar-ease)}
+.agent-sidebar button:not(.siwc):not([class*="siwc-"]):not([class*="chatgpt-composer-"]):disabled{opacity:.5;cursor:not-allowed}
+.agent-sidebar button:not(.siwc):not([class*="siwc-"]):not([class*="chatgpt-composer-"]):active:not(:disabled){transform:scale(.97)}
 .agent-sidebar-launcher:active:not(:disabled){transform:scale(.96)}
 /* A hover must keep foreground and background paired. Portals live outside .studio-app. */
 @media(hover:hover) and (pointer:fine){
-  .agent-sidebar button:hover:not(:disabled){background:var(--ui-canvas);color:var(--ui-text)}
+  .agent-sidebar button:not(.siwc):not([class*="siwc-"]):not([class*="chatgpt-composer-"]):hover:not(:disabled){background:var(--ui-canvas);color:var(--ui-text)}
   .agent-sidebar button[aria-pressed=true]:hover:not(:disabled),.agent-sidebar .writing-primary:hover:not(:disabled),.agent-sidebar .understanding-primary:hover:not(:disabled),.agent-sidebar .understanding-confirm button:hover:not(:disabled){background:var(--ui-action);color:var(--ui-on-action)}
   .agent-sidebar-tabs button[aria-selected=true]:hover:not(:disabled){background:var(--ui-surface);color:var(--ui-text)}
   .agent-sidebar-launcher:hover:not(:disabled){transform:translateY(-1px);box-shadow:0 8px 22px #00000024;border-color:var(--color-accent)}

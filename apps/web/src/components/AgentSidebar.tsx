@@ -11,6 +11,7 @@ import { readTutorial, tutorialKey, tutorialStorage } from "../lib/agent-tutoria
 import { privateStorage as localStorage } from "../lib/private-storage";
 import { useUiPreferences } from "../lib/ui-preferences";
 import { openSystemSettings } from "../lib/settings-navigation";
+import { AgentPetLauncher } from "./AgentPetLauncher";
 import type { UnderstandingClient } from "../services/understanding-client";
 import type { CareerTask } from "@better-me/agent-contracts";
 import type { CareerWritingFocus } from "../lib/career-task-focus";
@@ -106,6 +107,9 @@ export function AgentSidebarProvider({ children, understandingClient }: { childr
     try { localStorage.setItem(readerKey, runtime); setPreferenceError(""); } catch { setPreferenceError("本次工具选择仅在本页有效，浏览器未能保存偏好。"); }
   }, [readerKey, snapshot?.data.tasks]);
   const running = (snapshot?.data.tasks.filter(task => task.status === "running").length ?? 0)+(taskState?.status==="running"?1:0);
+  const completedCount = snapshot?.data.tasks.filter(task => task.status === "completed").length ?? 0;
+  const deepThinking = running > 0 && (taskState?.status === "running" || conversation === "task" || running >= 2);
+  const hasError = Boolean(snapshot?.error);
   const id = useId();
   useEffect(() => {
     const media = window.matchMedia("(max-width: 840px), (max-height: 500px)");
@@ -221,6 +225,15 @@ export function AgentSidebarProvider({ children, understandingClient }: { childr
       </section>
       </div>
     </aside>
-    <button ref={launcher} hidden={open} type="button" className="agent-sidebar-launcher no-print" aria-label={t("打开 BetterMe Agent", "Open BetterMe Agent")} aria-controls={id} aria-expanded={open} onClick={() => show()}><Bot size={20} />{running > 0 && <span>{running}</span>}</button>
+    <AgentPetLauncher
+      ref={launcher}
+      open={open}
+      running={running}
+      deepThinking={deepThinking}
+      hasError={hasError}
+      completedCount={completedCount}
+      controlsId={id}
+      onOpen={() => show()}
+    />
   </div></Context.Provider>;
 }

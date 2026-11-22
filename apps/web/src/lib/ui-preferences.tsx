@@ -18,6 +18,16 @@ export function useReducedMotion() {
 export type UiLocale = "zh" | "en";
 export type UiTheme = "light" | "dark";
 export type DockPosition = "bottom" | "left" | "right";
+export type AgentPetId = "pixar-corgi" | "wisdom-sheep" | "mochi-cat" | "luna-cat" | "shiba-pup" | "cloud-bunny" | "cyber-bot";
+export type AgentPetAccessory = "none" | "glasses" | "crown" | "bow" | "headset";
+export const AGENT_PET_IDS: readonly AgentPetId[] = ["pixar-corgi", "wisdom-sheep", "mochi-cat", "luna-cat", "shiba-pup", "cloud-bunny", "cyber-bot"] as const;
+export const AGENT_PET_ACCESSORIES: readonly AgentPetAccessory[] = ["none", "glasses", "crown", "bow", "headset"] as const;
+export function isAgentPetId(value: unknown): value is AgentPetId {
+  return typeof value === "string" && (AGENT_PET_IDS as readonly string[]).includes(value);
+}
+export function isAgentPetAccessory(value: unknown): value is AgentPetAccessory {
+  return typeof value === "string" && (AGENT_PET_ACCESSORIES as readonly string[]).includes(value);
+}
 export type DesktopPreferences = {
   menuBarAutoHide?: boolean;
   dockAutoHide?: boolean;
@@ -34,6 +44,8 @@ export type DesktopPreferences = {
   windowOpacity?: number;
   windowBlur?: number;
   menuOpacity?: number;
+  agentPetId?: AgentPetId;
+  agentPetAccessory?: AgentPetAccessory;
 };
 export type UiPreferences = DesktopPreferences & { locale: UiLocale; theme: UiTheme; workspaceThemeId?: WorkspaceThemeId };
 export const UI_PREFERENCES_KEY = "betterme.ui.preferences.v1";
@@ -54,6 +66,8 @@ const DEFAULT_PREFERENCES: UiPreferences = {
   windowOpacity: 0.92,
   windowBlur: 24,
   menuOpacity: 0.90,
+  agentPetId: "pixar-corgi",
+  agentPetAccessory: "none",
 };
 
 export function parseUiPreferences(raw: string | null): UiPreferences {
@@ -81,6 +95,8 @@ export function parseUiPreferences(raw: string | null): UiPreferences {
       ...(typeof saved.windowOpacity === "number" && saved.windowOpacity >= 0.2 && saved.windowOpacity <= 1 ? { windowOpacity: saved.windowOpacity } : {}),
       ...(typeof saved.windowBlur === "number" && saved.windowBlur >= 0 && saved.windowBlur <= 40 ? { windowBlur: saved.windowBlur } : {}),
       ...(typeof saved.menuOpacity === "number" && saved.menuOpacity >= 0.2 && saved.menuOpacity <= 1 ? { menuOpacity: saved.menuOpacity } : {}),
+      ...(isAgentPetId(saved.agentPetId) ? { agentPetId: saved.agentPetId } : {}),
+      ...(isAgentPetAccessory(saved.agentPetAccessory) ? { agentPetAccessory: saved.agentPetAccessory } : {}),
     };
   } catch { return { ...DEFAULT_PREFERENCES }; }
 }
@@ -163,7 +179,9 @@ export function UiPreferencesProvider({ children, initialPreferences }: { childr
         && preferencesRef.current.reduceMotion === next.reduceMotion
         && preferencesRef.current.wallpaper === next.wallpaper
         && preferencesRef.current.wallpaperOpacity === next.wallpaperOpacity
-        && preferencesRef.current.wallpaperBlur === next.wallpaperBlur) return;
+        && preferencesRef.current.wallpaperBlur === next.wallpaperBlur
+        && preferencesRef.current.agentPetId === next.agentPetId
+        && preferencesRef.current.agentPetAccessory === next.agentPetAccessory) return;
       preferencesRef.current = next;
       setPreferences(next);
       // Remote events only update appearance; never echo them into storage.
@@ -222,6 +240,12 @@ export function UiPreferencesProvider({ children, initialPreferences }: { childr
     }
     if (typeof patch.menuOpacity === "number" && !isNaN(patch.menuOpacity)) {
       desktop.menuOpacity = Math.max(0.2, Math.min(1, patch.menuOpacity));
+    }
+    if (isAgentPetId(patch.agentPetId)) {
+      desktop.agentPetId = patch.agentPetId;
+    }
+    if (isAgentPetAccessory(patch.agentPetAccessory)) {
+      desktop.agentPetAccessory = patch.agentPetAccessory;
     }
     commit(desktop);
   }, [commit]);

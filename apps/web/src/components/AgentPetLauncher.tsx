@@ -1,0 +1,1382 @@
+import {
+  forwardRef,
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type CSSProperties,
+  type MouseEvent,
+} from "react";
+import { Check, Copy, Download, Film, Hand, Heart, Image as ImageIcon, RotateCcw, Sparkles, Upload } from "lucide-react";
+import {
+  useReducedMotion,
+  useUiPreferences,
+  type AgentPetAccessory,
+  type AgentPetId,
+} from "../lib/ui-preferences";
+import {
+  AGENT_PET_STATES,
+  AGENT_PET_STATE_META,
+  BUILTIN_PET_MEDIA_PACKS,
+  deleteCustomPetMedia,
+  getPetImagePrompt,
+  getPetStateBadge,
+  getPetStateSpeech,
+  getPetVideoPrompt,
+  loadCustomPetMedia,
+  revokeCustomMediaUrls,
+  saveCustomPetMedia,
+  type AgentPetState,
+  type PetCustomMediaItem,
+} from "../lib/pet-media-store";
+import "./agent-pet-launcher.css";
+
+export interface PetCatalogItem {
+  id: AgentPetId;
+  mode: "media" | "vector";
+  name: { zh: string; en: string };
+  badge: { zh: string; en: string };
+  greeting: { zh: string; en: string };
+  purrText: { zh: string; en: string };
+  workingText: { zh: string; en: string };
+}
+
+export const AGENT_PET_CATALOG: readonly PetCatalogItem[] = [
+  {
+    id: "pixar-corgi",
+    mode: "media",
+    name: { zh: "皮克斯柯基", en: "Pixar Corgi" },
+    badge: { zh: "3D 动图", en: "3D Pixar" },
+    greeting: { zh: "汪～点我打开 BetterMe Agent", en: "Woof~ Click to open BetterMe Agent" },
+    purrText: { zh: "摇尾巴～好喜欢被摸摸头 ♡", en: "Tail wagging~ Love head pats ♡" },
+    workingText: { zh: "正在认真帮你推演分析任务汪…", en: "Carefully reasoning through your task…" },
+  },
+  {
+    id: "wisdom-sheep",
+    mode: "media",
+    name: { zh: "慢羊羊村长", en: "Chief Slowy" },
+    badge: { zh: "思考长草", en: "Sprout" },
+    greeting: { zh: "咩～思考时长智慧草，点我打开 Agent", en: "Baa~ My head sprouts when thinking! Click me" },
+    purrText: { zh: "咩嘿嘿～有了好主意，头上智慧草开花啦 ♡", en: "Baa~ Eureka! My wisdom sprout bloomed ♡" },
+    workingText: { zh: "慢羊羊正在长草深度思考中…", en: "Chief Slowy is sprouting wisdom while thinking…" },
+  },
+  {
+    id: "mochi-cat",
+    mode: "media",
+    name: { zh: "奶糖布偶", en: "Mochi Cat" },
+    badge: { zh: "3D 动图", en: "3D Kitty" },
+    greeting: { zh: "喵～点我打开 BetterMe Agent", en: "Meow~ Click to open BetterMe Agent" },
+    purrText: { zh: "呼噜呼噜～好舒服喵 ♡", en: "Purrrr~ That feels nice ♡" },
+    workingText: { zh: "正在帮你认真思考梳理喵…", en: "Thinking carefully for you meow…" },
+  },
+  {
+    id: "luna-cat",
+    mode: "media",
+    name: { zh: "星夜黑猫", en: "Luna Cat" },
+    badge: { zh: "3D 动图", en: "3D Luna" },
+    greeting: { zh: "喵呜！随时准备帮你改简历 ✦", en: "Meow! Ready to polish your resume ✦" },
+    purrText: { zh: "咕噜咕噜～再摸一下喵 ♪", en: "Purrrr~ Pet me again ♪" },
+    workingText: { zh: "星夜侦探正在全力推理中…", en: "Midnight detective reasoning…" },
+  },
+  {
+    id: "shiba-pup",
+    mode: "media",
+    name: { zh: "元气豆柴", en: "Shiba Pup" },
+    badge: { zh: "3D 动图", en: "3D Shiba" },
+    greeting: { zh: "汪！今天也一起冲刺心仪 Offer", en: "Woof! Let’s land your dream offer" },
+    purrText: { zh: "摇尾巴～最喜欢被摸摸头啦 ♡", en: "Tail wagging~ Love head pats ♡" },
+    workingText: { zh: "柴柴正在全力推演任务汪！", en: "Shiba is working hard on your task!" },
+  },
+  {
+    id: "cloud-bunny",
+    mode: "media",
+    name: { zh: "雪团垂耳", en: "Lop Bunny" },
+    badge: { zh: "3D 动图", en: "3D Bunny" },
+    greeting: { zh: "蹦蹦～需要 Agent 帮你梳理经历吗？", en: "Hop~ Need help organizing your story?" },
+    purrText: { zh: "耳朵晃晃～暖洋洋的好开心 ♡", en: "Ears wiggling~ So cozy and happy ♡" },
+    workingText: { zh: "兔兔正在飞快整理要点中…", en: "Bunny is quickly organizing your notes…" },
+  },
+  {
+    id: "cyber-bot",
+    mode: "vector",
+    name: { zh: "灵动机灵", en: "Cyber Bot" },
+    badge: { zh: "矢量3D", en: "Mini Bot" },
+    greeting: { zh: "哔哔～你的专属 AI 职业搭档已就绪", en: "Beep~ Your AI career partner is ready" },
+    purrText: { zh: "能量满格 100%！开心指数爆表 ✦", en: "Energy 100%! Happiness overloaded ✦" },
+    workingText: { zh: "核心引擎高速推理中…", en: "Core engine reasoning…" },
+  },
+] as const;
+
+export const AGENT_PET_ACCESSORY_CATALOG: ReadonlyArray<{
+  id: AgentPetAccessory;
+  name: { zh: string; en: string };
+}> = [
+  { id: "none", name: { zh: "无配饰", en: "None" } },
+  { id: "glasses", name: { zh: "学者镜", en: "Glasses" } },
+  { id: "crown", name: { zh: "小金冠", en: "Crown" } },
+  { id: "bow", name: { zh: "红领结", en: "Bow" } },
+  { id: "headset", name: { zh: "特工麦", en: "Headset" } },
+];
+
+interface ResolvedMediaSource {
+  url: string;
+  kind: "video" | "image";
+  poster?: string;
+}
+
+/**
+ * Dual-buffer crossfade media renderer for high-fidelity 3D video / animated WebP pet clips.
+ * Supports seamless state swaps with zero white flash, reduced-motion static poster fallback,
+ * and both `<video>` (MP4/WebM) and `<img>` (transparent animated WebP/GIF) assets.
+ */
+function PetMediaStage({
+  source,
+  alt,
+  reducedMotion,
+  state,
+}: {
+  source: ResolvedMediaSource;
+  alt: string;
+  reducedMotion: boolean;
+  state: AgentPetState;
+}) {
+  const effectiveUrl = reducedMotion && source.kind === "image" && source.poster ? source.poster : source.url;
+  const effectiveKind = reducedMotion && source.poster ? "image" : source.kind;
+  const [active, setActive] = useState<{ url: string; kind: "video" | "image" }>({
+    url: effectiveUrl,
+    kind: effectiveKind,
+  });
+  const [previous, setPrevious] = useState<{ url: string; kind: "video" | "image" } | null>(null);
+  const fadeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    if (effectiveUrl === active.url && effectiveKind === active.kind) return;
+    setPrevious(active);
+    setActive({ url: effectiveUrl, kind: effectiveKind });
+    if (fadeTimer.current) clearTimeout(fadeTimer.current);
+    fadeTimer.current = setTimeout(() => setPrevious(null), 240);
+  }, [effectiveUrl, effectiveKind, active]);
+
+  useEffect(() => () => {
+    if (fadeTimer.current) clearTimeout(fadeTimer.current);
+  }, []);
+
+  const renderLayer = (layer: { url: string; kind: "video" | "image" }, className: string) =>
+    layer.kind === "video" ? (
+      <video
+        key={layer.url}
+        src={layer.url}
+        poster={source.poster}
+        autoPlay={!reducedMotion}
+        loop
+        muted
+        playsInline
+        disablePictureInPicture
+        className={className}
+        aria-hidden="true"
+      />
+    ) : (
+      <img
+        key={layer.url}
+        src={layer.url}
+        alt={alt}
+        draggable={false}
+        decoding="async"
+        className={className}
+        aria-hidden="true"
+      />
+    );
+
+  return (
+    <div className={`agent-pet-media-stage is-state-${state}`} aria-hidden="true">
+      <span className="agent-pet-ground-shadow" />
+      <div className="agent-pet-media-frame">
+        {previous && renderLayer(previous, "agent-pet-media-el is-exiting")}
+        {renderLayer(active, "agent-pet-media-el is-active")}
+      </div>
+      {state === "resting" && (
+        <span className="agent-pet-zzz" aria-hidden="true">
+          <i>z</i>
+          <b>Z</b>
+        </span>
+      )}
+      {(state === "thinking" || state === "deep_thinking") && (
+        <span className={`agent-pet-think-aura ${state === "deep_thinking" ? "is-deep" : ""}`} aria-hidden="true" />
+      )}
+    </div>
+  );
+}
+
+/**
+ * Multi-layer 3D Volumetric Vector Figurine fallback for the 5 built-in lightweight companion styles.
+ */
+function PetVector3DModel({
+  petId,
+  accessory,
+  happy,
+  working,
+  lightX = 36,
+  lightY = 24,
+}: {
+  petId: Exclude<AgentPetId, "pixar-corgi" | "wisdom-sheep">;
+  accessory: AgentPetAccessory;
+  happy: boolean;
+  working: boolean;
+  lightX?: number;
+  lightY?: number;
+}) {
+  const uid = useId().replace(/:/g, "");
+  const effectiveAccessory = accessory === "none" && working ? "headset" : accessory;
+
+  const headFill =
+    petId === "mochi-cat"
+      ? `url(#${uid}-mochi-head)`
+      : petId === "luna-cat"
+        ? `url(#${uid}-luna-head)`
+        : petId === "shiba-pup"
+          ? `url(#${uid}-shiba-head)`
+          : petId === "cloud-bunny"
+            ? `url(#${uid}-bunny-head)`
+            : `url(#${uid}-bot-head)`;
+
+  return (
+    <div className={`agent-pet-3d-rig is-${petId} ${happy ? "is-happy" : ""} ${working ? "is-working" : ""}`} aria-hidden="true">
+      <svg width="0" height="0" className="agent-pet-defs" aria-hidden="true">
+        <defs>
+          <filter id={`${uid}-clay3d`} x="-20%" y="-20%" width="140%" height="145%" colorInterpolationFilters="sRGB">
+            <feGaussianBlur in="SourceAlpha" stdDeviation="2.6" result="blurAlpha" />
+            <feSpecularLighting
+              in="blurAlpha"
+              surfaceScale="4.5"
+              specularConstant="0.52"
+              specularExponent="22"
+              lightingColor="#ffffff"
+              result="specOut"
+            >
+              <fePointLight x={lightX} y={lightY} z="64" />
+            </feSpecularLighting>
+            <feComposite in="specOut" in2="SourceAlpha" operator="in" result="specMask" />
+            <feComposite in="SourceGraphic" in2="specMask" operator="arithmetic" k1="0" k2="1" k3="0.65" k4="0" result="litPaint" />
+            <feDropShadow in="litPaint" dx="0" dy="3.2" stdDeviation="2.4" floodColor="#0f172a" floodOpacity="0.22" />
+          </filter>
+          <filter id={`${uid}-soft3d`} x="-25%" y="-25%" width="150%" height="155%">
+            <feDropShadow dx="0" dy="2.1" stdDeviation="1.6" floodColor="#0f172a" floodOpacity="0.18" />
+          </filter>
+          <radialGradient id={`${uid}-mochi-head`} cx="35%" cy="26%" r="72%" fx="32%" fy="22%">
+            <stop offset="0%" stopColor="#ffffff" />
+            <stop offset="38%" stopColor="#fffaf2" />
+            <stop offset="72%" stopColor="#f5e3cc" />
+            <stop offset="92%" stopColor="#dec09e" />
+            <stop offset="100%" stopColor="#c7a27c" />
+          </radialGradient>
+          <radialGradient id={`${uid}-mochi-patch`} cx="38%" cy="28%" r="75%">
+            <stop offset="0%" stopColor="#f6c391" />
+            <stop offset="55%" stopColor="#e39f62" />
+            <stop offset="100%" stopColor="#b87338" />
+          </radialGradient>
+          <radialGradient id={`${uid}-luna-head`} cx="34%" cy="24%" r="74%" fx="30%" fy="20%">
+            <stop offset="0%" stopColor="#636b8c" />
+            <stop offset="28%" stopColor="#3c4159" />
+            <stop offset="68%" stopColor="#1e2030" />
+            <stop offset="92%" stopColor="#11121c" />
+            <stop offset="100%" stopColor="#2d324a" />
+          </radialGradient>
+          <radialGradient id={`${uid}-shiba-head`} cx="35%" cy="25%" r="74%" fx="31%" fy="21%">
+            <stop offset="0%" stopColor="#ffe1a8" />
+            <stop offset="36%" stopColor="#f7b257" />
+            <stop offset="74%" stopColor="#df892b" />
+            <stop offset="94%" stopColor="#b86614" />
+            <stop offset="100%" stopColor="#9c510a" />
+          </radialGradient>
+          <radialGradient id={`${uid}-bunny-head`} cx="35%" cy="25%" r="74%" fx="31%" fy="21%">
+            <stop offset="0%" stopColor="#ffffff" />
+            <stop offset="45%" stopColor="#fdf8fa" />
+            <stop offset="78%" stopColor="#ebe4ee" />
+            <stop offset="94%" stopColor="#d1c6d8" />
+            <stop offset="100%" stopColor="#bcaec7" />
+          </radialGradient>
+          <radialGradient id={`${uid}-bot-head`} cx="34%" cy="22%" r="76%" fx="30%" fy="18%">
+            <stop offset="0%" stopColor="#ffffff" />
+            <stop offset="40%" stopColor="#f1f5f9" />
+            <stop offset="75%" stopColor="#cbd5e1" />
+            <stop offset="94%" stopColor="#94a3b8" />
+            <stop offset="100%" stopColor="#64748b" />
+          </radialGradient>
+          <radialGradient id={`${uid}-cushion`} cx="45%" cy="30%" r="68%">
+            <stop offset="0%" stopColor="#ffffff" />
+            <stop offset="55%" stopColor="#e4efe9" />
+            <stop offset="88%" stopColor="#bfd4c8" />
+            <stop offset="100%" stopColor="#95b3a3" />
+          </radialGradient>
+          <linearGradient id={`${uid}-ear-cavity`} x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stopColor="#ff85a9" />
+            <stop offset="55%" stopColor="#ffacc5" />
+            <stop offset="100%" stopColor="#e06388" />
+          </linearGradient>
+          <radialGradient id={`${uid}-blush-grad`} cx="50%" cy="50%" r="50%">
+            <stop offset="0%" stopColor="#ff5c8a" stopOpacity="0.78" />
+            <stop offset="55%" stopColor="#ff85a9" stopOpacity="0.42" />
+            <stop offset="100%" stopColor="#ff85a9" stopOpacity="0" />
+          </radialGradient>
+          <radialGradient id={`${uid}-muzzle-grad`} cx="42%" cy="30%" r="72%">
+            <stop offset="0%" stopColor="#ffffff" />
+            <stop offset="68%" stopColor="#fff7ef" />
+            <stop offset="100%" stopColor="#dfc9b2" />
+          </radialGradient>
+          <radialGradient id={`${uid}-eye-sapphire`} cx="50%" cy="68%" r="65%">
+            <stop offset="0%" stopColor="#60a5fa" />
+            <stop offset="45%" stopColor="#2563eb" />
+            <stop offset="85%" stopColor="#1e3a8a" />
+            <stop offset="100%" stopColor="#0f172a" />
+          </radialGradient>
+          <radialGradient id={`${uid}-eye-amber`} cx="50%" cy="68%" r="65%">
+            <stop offset="0%" stopColor="#fde047" />
+            <stop offset="45%" stopColor="#f59e0b" />
+            <stop offset="85%" stopColor="#92400e" />
+            <stop offset="100%" stopColor="#271203" />
+          </radialGradient>
+          <radialGradient id={`${uid}-eye-espresso`} cx="50%" cy="68%" r="65%">
+            <stop offset="0%" stopColor="#785540" />
+            <stop offset="48%" stopColor="#3e271c" />
+            <stop offset="88%" stopColor="#1c110c" />
+            <stop offset="100%" stopColor="#0a0604" />
+          </radialGradient>
+          <radialGradient id={`${uid}-eye-ruby`} cx="50%" cy="68%" r="65%">
+            <stop offset="0%" stopColor="#fb7185" />
+            <stop offset="48%" stopColor="#e11d48" />
+            <stop offset="88%" stopColor="#881337" />
+            <stop offset="100%" stopColor="#310613" />
+          </radialGradient>
+          <linearGradient id={`${uid}-gold3d`} x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stopColor="#fef08a" />
+            <stop offset="45%" stopColor="#f59e0b" />
+            <stop offset="78%" stopColor="#b45309" />
+            <stop offset="100%" stopColor="#fde047" />
+          </linearGradient>
+          <radialGradient id={`${uid}-nose-pink`} cx="35%" cy="28%" r="70%">
+            <stop offset="0%" stopColor="#ffb3c6" />
+            <stop offset="48%" stopColor="#fb6f92" />
+            <stop offset="100%" stopColor="#c9184a" />
+          </radialGradient>
+          <radialGradient id={`${uid}-nose-dark`} cx="35%" cy="28%" r="70%">
+            <stop offset="0%" stopColor="#64534a" />
+            <stop offset="50%" stopColor="#2b211c" />
+            <stop offset="100%" stopColor="#120d0a" />
+          </radialGradient>
+        </defs>
+      </svg>
+
+      <div className="agent-pet-layer agent-pet-layer--back">
+        <svg viewBox="0 0 100 100" className="agent-pet-svg">
+          <ellipse cx="50" cy="88" rx="33" ry="8" fill="rgba(15, 23, 42, 0.22)" />
+          <ellipse cx="50" cy="84" rx="35" ry="10.5" fill={`url(#${uid}-cushion)`} stroke="rgba(255,255,255,0.85)" strokeWidth="1.2" />
+          <ellipse cx="50" cy="82.5" rx="28" ry="7" fill="rgba(255,255,255,0.45)" />
+          {petId === "mochi-cat" && (
+            <g className="agent-pet-tail" filter={`url(#${uid}-soft3d)`}>
+              <path d="M 71 74 C 92 70, 95 45, 81 42 C 73 41, 71 54, 76 61" fill="none" stroke="#c88246" strokeWidth="11" strokeLinecap="round" />
+              <path d="M 71 74 C 92 70, 95 45, 81 42 C 73 41, 71 54, 76 61" fill="none" stroke="#f3ba85" strokeWidth="7.5" strokeLinecap="round" />
+              <path d="M 74 71 C 89 67, 92 48, 81 44" fill="none" stroke="#fff5eb" strokeWidth="2.4" strokeLinecap="round" opacity="0.7" />
+            </g>
+          )}
+          {petId === "luna-cat" && (
+            <g className="agent-pet-tail" filter={`url(#${uid}-soft3d)`}>
+              <path d="M 71 74 C 92 68, 94 44, 80 42 C 72 41, 71 54, 76 61" fill="none" stroke="#141520" strokeWidth="10.5" strokeLinecap="round" />
+              <path d="M 71 74 C 92 68, 94 44, 80 42 C 72 41, 71 54, 76 61" fill="none" stroke="#383d54" strokeWidth="6.5" strokeLinecap="round" />
+              <path d="M 75 69 C 88 64, 90 48, 80 44" fill="none" stroke="#818cf8" strokeWidth="1.8" strokeLinecap="round" opacity="0.5" />
+            </g>
+          )}
+          {petId === "shiba-pup" && (
+            <g className="agent-pet-tail" filter={`url(#${uid}-soft3d)`}>
+              <path d="M 71 72 C 91 67, 93 47, 79 46 C 71 45, 71 58, 78 61" fill="none" stroke="#b86614" strokeWidth="12" strokeLinecap="round" />
+              <path d="M 71 72 C 91 67, 93 47, 79 46 C 71 45, 71 58, 78 61" fill="none" stroke="#f7b257" strokeWidth="8.5" strokeLinecap="round" />
+              <path d="M 75 68 C 88 64, 89 51, 79 48" fill="none" stroke="#fff8eb" strokeWidth="3.2" strokeLinecap="round" opacity="0.85" />
+            </g>
+          )}
+          {petId === "cloud-bunny" && (
+            <g className="agent-pet-tail" filter={`url(#${uid}-soft3d)`}>
+              <circle cx="80" cy="71" r="9.5" fill={`url(#${uid}-bunny-head)`} />
+              <circle cx="77.5" cy="68.5" r="3.2" fill="#ffffff" opacity="0.9" />
+            </g>
+          )}
+          {petId === "cyber-bot" && (
+            <ellipse className="agent-pet-tail" cx="50" cy="84" rx="38" ry="11.5" fill="none" stroke="#38bdf8" strokeWidth="2.2" strokeDasharray="7 4" opacity="0.82" />
+          )}
+        </svg>
+      </div>
+
+      <div className="agent-pet-layer agent-pet-layer--ears">
+        <svg viewBox="0 0 100 100" className="agent-pet-svg">
+          {(petId === "mochi-cat" || petId === "luna-cat") && (
+            <>
+              <g className="agent-pet-ear agent-pet-ear--left" filter={`url(#${uid}-soft3d)`}>
+                <path d="M 19 46 C 15 32, 13 18, 16 12 C 18 8, 24 9, 30 14 L 44 29 Z" fill={petId === "mochi-cat" ? `url(#${uid}-mochi-patch)` : `url(#${uid}-luna-head)`} />
+                <path d="M 22 40 C 19 30, 18 20, 20 15 C 22 13, 26 15, 36 28 Z" fill={`url(#${uid}-ear-cavity)`} opacity="0.9" />
+                <path d="M 21 37 Q 26 34 31 37" fill="none" stroke={petId === "mochi-cat" ? "#fff7ed" : "#475569"} strokeWidth="2.2" strokeLinecap="round" />
+              </g>
+              <g className="agent-pet-ear agent-pet-ear--right" filter={`url(#${uid}-soft3d)`}>
+                <path d="M 81 46 C 85 32, 87 18, 84 12 C 82 8, 76 9, 70 14 L 56 29 Z" fill={petId === "mochi-cat" ? `url(#${uid}-mochi-patch)` : `url(#${uid}-luna-head)`} />
+                <path d="M 78 40 C 81 30, 82 20, 80 15 C 78 13, 74 15, 64 28 Z" fill={`url(#${uid}-ear-cavity)`} opacity="0.9" />
+                <path d="M 79 37 Q 74 34 69 37" fill="none" stroke={petId === "mochi-cat" ? "#fff7ed" : "#475569"} strokeWidth="2.2" strokeLinecap="round" />
+              </g>
+            </>
+          )}
+          {petId === "shiba-pup" && (
+            <>
+              <g className="agent-pet-ear agent-pet-ear--left" filter={`url(#${uid}-soft3d)`}>
+                <path d="M 19 45 C 14 31, 14 17, 18 12 C 21 9, 27 11, 43 29 Z" fill={`url(#${uid}-shiba-head)`} />
+                <path d="M 23 39 C 20 29, 19 20, 21 16 C 23 15, 29 19, 37 29 Z" fill="#fff5e4" />
+              </g>
+              <g className="agent-pet-ear agent-pet-ear--right" filter={`url(#${uid}-soft3d)`}>
+                <path d="M 81 45 C 86 31, 86 17, 82 12 C 79 9, 73 11, 57 29 Z" fill={`url(#${uid}-shiba-head)`} />
+                <path d="M 77 39 C 80 29, 81 20, 79 16 C 77 15, 71 19, 63 29 Z" fill="#fff5e4" />
+              </g>
+            </>
+          )}
+          {petId === "cloud-bunny" && (
+            <>
+              <g className="agent-pet-ear agent-pet-ear--left" filter={`url(#${uid}-soft3d)`}>
+                <ellipse cx="27" cy="23" rx="9.5" ry="20" transform="rotate(-15 27 23)" fill={`url(#${uid}-bunny-head)`} />
+                <ellipse cx="27" cy="24" rx="5" ry="14" transform="rotate(-15 27 24)" fill={`url(#${uid}-ear-cavity)`} opacity="0.82" />
+              </g>
+              <g className="agent-pet-ear agent-pet-ear--right" filter={`url(#${uid}-soft3d)`}>
+                <ellipse cx="73" cy="23" rx="9.5" ry="20" transform="rotate(15 73 23)" fill={`url(#${uid}-bunny-head)`} />
+                <ellipse cx="73" cy="24" rx="5" ry="14" transform="rotate(15 73 24)" fill={`url(#${uid}-ear-cavity)`} opacity="0.82" />
+              </g>
+            </>
+          )}
+          {petId === "cyber-bot" && (
+            <g className="agent-pet-ear" filter={`url(#${uid}-soft3d)`}>
+              <line x1="50" y1="26" x2="50" y2="10" stroke="#64748b" strokeWidth="4" strokeLinecap="round" />
+              <circle cx="50" cy="9" r="5.5" fill="#0ea5e9" />
+              <circle cx="48.2" cy="7.3" r="2.1" fill="#ffffff" />
+              <rect x="11" y="43" width="8" height="20" rx="4" fill="#0284c7" stroke="#bae6fd" strokeWidth="1" />
+              <rect x="81" y="43" width="8" height="20" rx="4" fill="#0284c7" stroke="#bae6fd" strokeWidth="1" />
+            </g>
+          )}
+        </svg>
+      </div>
+
+      <div className="agent-pet-layer agent-pet-layer--head">
+        <svg viewBox="0 0 100 100" className="agent-pet-svg">
+          <path d="M 27 72 C 25 81, 33 87, 50 87 C 67 87, 75 81, 73 72 Z" fill={headFill} filter={`url(#${uid}-soft3d)`} />
+          <ellipse cx="50" cy="77" rx="21" ry="6" fill="rgba(15, 23, 42, 0.16)" />
+          <g filter={`url(#${uid}-clay3d)`}>
+            {petId !== "cyber-bot" ? (
+              <path d="M 50 22 C 74 22, 85 37, 85 57 C 85 75, 72 83, 50 83 C 28 83, 15 75, 15 57 C 15 37, 26 22, 50 22 Z" fill={headFill} />
+            ) : (
+              <rect x="17" y="24" width="66" height="58" rx="25" fill={headFill} />
+            )}
+            {petId === "mochi-cat" && (
+              <>
+                <path d="M 17 49 C 19 31, 32 22, 45 24 C 41 37, 30 47, 17 49 Z" fill={`url(#${uid}-mochi-patch)`} />
+                <path d="M 83 49 C 81 31, 68 22, 55 24 C 59 37, 70 47, 83 49 Z" fill={`url(#${uid}-mochi-patch)`} />
+                <path d="M 50 24 L 50 33 M 44.5 25.5 L 46 32 M 55.5 25.5 L 54 32" stroke="#c77d3e" strokeWidth="2.4" strokeLinecap="round" opacity="0.72" />
+              </>
+            )}
+            {petId === "luna-cat" && (
+              <path d="M 50 28 L 52 32.5 L 56.5 33.2 L 53.1 36.2 L 54 40.6 L 50 38.3 L 46 40.6 L 46.9 36.2 L 43.5 33.2 L 48 32.5 Z" fill={`url(#${uid}-gold3d)`} />
+            )}
+            {petId === "shiba-pup" && (
+              <>
+                <path d="M 50 51 C 62 51, 69 44, 77 52 C 83 58, 82 72, 74 78 C 67 82, 59 83, 50 83 C 41 83, 33 82, 26 78 C 18 72, 17 58, 23 52 C 31 44, 38 51, 50 51 Z" fill={`url(#${uid}-muzzle-grad)`} />
+                <ellipse cx="37" cy="40" rx="4.6" ry="2.8" transform="rotate(-12 37 40)" fill="#fffaf0" />
+                <ellipse cx="63" cy="40" rx="4.6" ry="2.8" transform="rotate(12 63 40)" fill="#fffaf0" />
+              </>
+            )}
+            {petId === "cyber-bot" && (
+              <>
+                <rect x="23" y="35" width="54" height="35" rx="15" fill="#0f172a" stroke="#475569" strokeWidth="2.2" />
+                <path d="M 28 39 C 38 37, 52 37, 64 39" fill="none" stroke="rgba(255,255,255,0.28)" strokeWidth="2.4" strokeLinecap="round" />
+              </>
+            )}
+          </g>
+          <ellipse cx={36 + (lightX - 36) * 0.4} cy={31 + (lightY - 24) * 0.35} rx="14" ry="6.5" transform="rotate(-18 36 31)" fill="rgba(255, 255, 255, 0.38)" style={{ pointerEvents: "none" }} />
+        </svg>
+      </div>
+
+      <div className="agent-pet-layer agent-pet-layer--cheeks">
+        <svg viewBox="0 0 100 100" className="agent-pet-svg">
+          {petId !== "cyber-bot" && (
+            <>
+              <ellipse cx="24.5" cy="61.5" rx="9.5" ry="6.2" fill={`url(#${uid}-blush-grad)`} opacity={happy ? "1" : "0.78"} />
+              <ellipse cx="75.5" cy="61.5" rx="9.5" ry="6.2" fill={`url(#${uid}-blush-grad)`} opacity={happy ? "1" : "0.78"} />
+              <circle cx="22.5" cy="60.5" r="1.3" fill="rgba(255,255,255,0.65)" />
+              <circle cx="77.5" cy="60.5" r="1.3" fill="rgba(255,255,255,0.65)" />
+              <g filter={`url(#${uid}-soft3d)`}>
+                <ellipse cx="44.2" cy="63.2" rx="8.2" ry="6.4" fill={petId === "luna-cat" ? "#30344a" : `url(#${uid}-muzzle-grad)`} />
+                <ellipse cx="55.8" cy="63.2" rx="8.2" ry="6.4" fill={petId === "luna-cat" ? "#30344a" : `url(#${uid}-muzzle-grad)`} />
+              </g>
+            </>
+          )}
+        </svg>
+      </div>
+
+      <div className="agent-pet-layer agent-pet-layer--eyes">
+        <svg viewBox="0 0 100 100" className="agent-pet-svg">
+          {petId === "cyber-bot" ? (
+            happy ? (
+              <>
+                <path d="M 32 53 Q 38 45 44 53" fill="none" stroke="#38bdf8" strokeWidth="3.5" strokeLinecap="round" />
+                <path d="M 56 53 Q 62 45 68 53" fill="none" stroke="#38bdf8" strokeWidth="3.5" strokeLinecap="round" />
+              </>
+            ) : (
+              <g className="agent-pet-pupils">
+                <ellipse cx="38" cy="52" rx="5.8" ry="6.8" fill="#0ea5e9" />
+                <ellipse cx="38" cy="52.5" rx="4.2" ry="5" fill="#38bdf8" />
+                <circle cx="36.2" cy="49.5" r="2.1" fill="#ffffff" />
+                <ellipse cx="62" cy="52" rx="5.8" ry="6.8" fill="#0ea5e9" />
+                <ellipse cx="62" cy="52.5" rx="4.2" ry="5" fill="#38bdf8" />
+                <circle cx="60.2" cy="49.5" r="2.1" fill="#ffffff" />
+              </g>
+            )
+          ) : happy ? (
+            <>
+              <path d="M 28.5 54.5 Q 35 44.5 41.5 54.5" fill="none" stroke={petId === "luna-cat" ? "#fde047" : "#2b1e19"} strokeWidth="3.4" strokeLinecap="round" />
+              <path d="M 58.5 54.5 Q 65 44.5 71.5 54.5" fill="none" stroke={petId === "luna-cat" ? "#fde047" : "#2b1e19"} strokeWidth="3.4" strokeLinecap="round" />
+            </>
+          ) : (
+            <g className="agent-pet-pupils">
+              <ellipse cx="34.5" cy="52.8" rx="8" ry="8.8" fill="rgba(15, 23, 42, 0.28)" />
+              <ellipse cx="65.5" cy="52.8" rx="8" ry="8.8" fill="rgba(15, 23, 42, 0.28)" />
+              <ellipse cx="34.5" cy="52.5" rx="7.3" ry="8.1" fill={petId === "mochi-cat" ? `url(#${uid}-eye-sapphire)` : petId === "luna-cat" ? `url(#${uid}-eye-amber)` : petId === "cloud-bunny" ? `url(#${uid}-eye-ruby)` : `url(#${uid}-eye-espresso)`} />
+              <ellipse cx="34.5" cy="52.5" rx="4.3" ry="5.2" fill="#09080a" />
+              <path d="M 30 56.5 Q 34.5 59.5 39 56.5" fill="none" stroke="rgba(255,255,255,0.45)" strokeWidth="1.5" strokeLinecap="round" />
+              <ellipse cx="31.8" cy="49.2" rx="2.6" ry="2.1" transform="rotate(-24 31.8 49.2)" fill="#ffffff" />
+              <circle cx="37.2" cy="55.4" r="1.25" fill="#ffffff" opacity="0.9" />
+              <ellipse cx="65.5" cy="52.5" rx="7.3" ry="8.1" fill={petId === "mochi-cat" ? `url(#${uid}-eye-sapphire)` : petId === "luna-cat" ? `url(#${uid}-eye-amber)` : petId === "cloud-bunny" ? `url(#${uid}-eye-ruby)` : `url(#${uid}-eye-espresso)`} />
+              <ellipse cx="65.5" cy="52.5" rx="4.3" ry="5.2" fill="#09080a" />
+              <path d="M 61 56.5 Q 65.5 59.5 70 56.5" fill="none" stroke="rgba(255,255,255,0.45)" strokeWidth="1.5" strokeLinecap="round" />
+              <ellipse cx="62.8" cy="49.2" rx="2.6" ry="2.1" transform="rotate(-24 62.8 49.2)" fill="#ffffff" />
+              <circle cx="68.2" cy="55.4" r="1.25" fill="#ffffff" opacity="0.9" />
+              <path d="M 26.8 49.5 Q 34.5 42.5 42 49.5" fill="none" stroke={petId === "luna-cat" ? "#090a10" : "#3b2820"} strokeWidth="1.7" strokeLinecap="round" />
+              <path d="M 58 49.5 Q 65.5 42.5 73.2 49.5" fill="none" stroke={petId === "luna-cat" ? "#090a10" : "#3b2820"} strokeWidth="1.7" strokeLinecap="round" />
+            </g>
+          )}
+        </svg>
+      </div>
+
+      <div className="agent-pet-layer agent-pet-layer--muzzle">
+        <svg viewBox="0 0 100 100" className="agent-pet-svg">
+          {petId !== "cyber-bot" && (
+            <>
+              {happy && <path d="M 46.2 64.5 Q 50 72.5 53.8 64.5 Z" fill={`url(#${uid}-nose-pink)`} stroke="#9f1239" strokeWidth="0.9" />}
+              <path d="M 43.5 64.2 Q 46.8 67.6 50 63.8 Q 53.2 67.6 56.5 64.2" fill="none" stroke={petId === "luna-cat" ? "#f1f5f9" : "#3b2820"} strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+              <g filter={`url(#${uid}-soft3d)`}>
+                <path d="M 46.2 58.2 C 46.2 56.6, 53.8 56.6, 53.8 58.2 C 53.8 60.4, 51.6 62.4, 50 62.4 C 48.4 62.4, 46.2 60.4, 46.2 58.2 Z" fill={petId === "shiba-pup" ? `url(#${uid}-nose-dark)` : `url(#${uid}-nose-pink)`} />
+                <ellipse cx="48.8" cy="57.9" rx="1.5" ry="0.75" fill="rgba(255,255,255,0.85)" />
+              </g>
+              {(petId === "mochi-cat" || petId === "luna-cat") && (
+                <g stroke={petId === "luna-cat" ? "rgba(255,255,255,0.68)" : "rgba(92,70,56,0.52)"} strokeWidth="1.5" strokeLinecap="round" fill="none">
+                  <path d="M 21 59 Q 14 57 8 58" />
+                  <path d="M 21 63 Q 14 63 7 64.5" />
+                  <path d="M 79 59 Q 86 57 92 58" />
+                  <path d="M 79 63 Q 86 63 93 64.5" />
+                </g>
+              )}
+            </>
+          )}
+          {effectiveAccessory === "glasses" && (
+            <g className="agent-pet-accessory" filter={`url(#${uid}-soft3d)`}>
+              <circle cx="34.5" cy="52.5" r="11" fill="rgba(255,255,255,0.16)" stroke={`url(#${uid}-gold3d)`} strokeWidth="2.6" />
+              <circle cx="65.5" cy="52.5" r="11" fill="rgba(255,255,255,0.16)" stroke={`url(#${uid}-gold3d)`} strokeWidth="2.6" />
+              <path d="M 28 46 L 33 44 M 59 46 L 64 44" stroke="rgba(255,255,255,0.7)" strokeWidth="1.8" strokeLinecap="round" />
+              <path d="M 45.5 52.5 Q 50 49.5 54.5 52.5" fill="none" stroke={`url(#${uid}-gold3d)`} strokeWidth="2.6" />
+            </g>
+          )}
+          {effectiveAccessory === "crown" && (
+            <g className="agent-pet-accessory" filter={`url(#${uid}-soft3d)`}>
+              <path d="M 35 25 L 37.5 11.5 L 44.5 18.5 L 50 8.5 L 55.5 18.5 L 62.5 11.5 L 65 25 C 56 27, 44 27, 35 25 Z" fill={`url(#${uid}-gold3d)`} stroke="#b45309" strokeWidth="1.4" strokeLinejoin="round" />
+              <circle cx="37.5" cy="10.5" r="1.8" fill="#fef08a" />
+              <circle cx="50" cy="7.5" r="2.2" fill="#fef08a" />
+              <circle cx="62.5" cy="10.5" r="1.8" fill="#fef08a" />
+              <circle cx="50" cy="20.5" r="2.5" fill="#e11d48" stroke="#fef08a" strokeWidth="0.9" />
+              <circle cx="49.3" cy="19.8" r="0.8" fill="#ffffff" />
+            </g>
+          )}
+          {effectiveAccessory === "bow" && (
+            <g className="agent-pet-accessory" filter={`url(#${uid}-soft3d)`}>
+              <path d="M 37 76 C 34 73, 34 87, 37 84 L 50 80 Z" fill="#e11d48" />
+              <path d="M 38 75 C 42 74, 47 77, 50 80 C 46 82, 41 84, 38 83 Z" fill="#fb7185" />
+              <path d="M 63 76 C 66 73, 66 87, 63 84 L 50 80 Z" fill="#e11d48" />
+              <path d="M 62 75 C 58 74, 53 77, 50 80 C 54 82, 59 84, 62 83 Z" fill="#fb7185" />
+              <circle cx="50" cy="80.5" r="4.2" fill={`url(#${uid}-gold3d)`} stroke="#b45309" strokeWidth="1" />
+              <circle cx="48.8" cy="79.2" r="1.2" fill="#ffffff" />
+            </g>
+          )}
+          {effectiveAccessory === "headset" && (
+            <g className="agent-pet-accessory" filter={`url(#${uid}-soft3d)`}>
+              <path d="M 15 53 C 15 28, 85 28, 85 53" fill="none" stroke="#06b6d4" strokeWidth="3.4" strokeLinecap="round" />
+              <rect x="10.5" y="46" width="8" height="16" rx="4" fill="#0891b2" stroke="#a5f3fc" strokeWidth="1.2" />
+              <rect x="81.5" y="46" width="8" height="16" rx="4" fill="#0891b2" stroke="#a5f3fc" strokeWidth="1.2" />
+              <path d="M 84 60 Q 77 70 61 69" fill="none" stroke="#22d3ee" strokeWidth="2.4" strokeLinecap="round" />
+              <circle cx="60" cy="69" r="3" fill="#22d3ee" />
+              <circle cx="59.2" cy="68.2" r="1" fill="#ffffff" />
+            </g>
+          )}
+        </svg>
+      </div>
+
+      <div className="agent-pet-layer agent-pet-layer--paws">
+        <svg viewBox="0 0 100 100" className="agent-pet-svg">
+          <g className="agent-pet-paw agent-pet-paw--left" filter={`url(#${uid}-soft3d)`}>
+            <ellipse cx="32" cy="81.5" rx="9.5" ry="6.8" fill={petId === "luna-cat" ? `url(#${uid}-luna-head)` : petId === "cyber-bot" ? `url(#${uid}-bot-head)` : `url(#${uid}-muzzle-grad)`} />
+            {petId !== "cyber-bot" && (
+              <>
+                <ellipse cx="32" cy="82.8" rx="3.4" ry="2.2" fill={`url(#${uid}-nose-pink)`} opacity="0.88" />
+                <circle cx="28.2" cy="79.2" r="1.4" fill={`url(#${uid}-nose-pink)`} opacity="0.85" />
+                <circle cx="32" cy="78.3" r="1.5" fill={`url(#${uid}-nose-pink)`} opacity="0.85" />
+                <circle cx="35.8" cy="79.2" r="1.4" fill={`url(#${uid}-nose-pink)`} opacity="0.85" />
+              </>
+            )}
+          </g>
+          <g className="agent-pet-paw agent-pet-paw--right" filter={`url(#${uid}-soft3d)`}>
+            <ellipse cx="68" cy="81.5" rx="9.5" ry="6.8" fill={petId === "luna-cat" ? `url(#${uid}-luna-head)` : petId === "cyber-bot" ? `url(#${uid}-bot-head)` : `url(#${uid}-muzzle-grad)`} />
+            {petId !== "cyber-bot" && (
+              <>
+                <ellipse cx="68" cy="82.8" rx="3.4" ry="2.2" fill={`url(#${uid}-nose-pink)`} opacity="0.88" />
+                <circle cx="64.2" cy="79.2" r="1.4" fill={`url(#${uid}-nose-pink)`} opacity="0.85" />
+                <circle cx="68" cy="78.3" r="1.5" fill={`url(#${uid}-nose-pink)`} opacity="0.85" />
+                <circle cx="71.8" cy="79.2" r="1.4" fill={`url(#${uid}-nose-pink)`} opacity="0.85" />
+              </>
+            )}
+          </g>
+        </svg>
+      </div>
+    </div>
+  );
+}
+
+export interface AgentPetLauncherProps {
+  open: boolean;
+  running: number;
+  deepThinking?: boolean;
+  hasError?: boolean;
+  completedCount?: number;
+  controlsId: string;
+  onOpen: () => void;
+}
+
+export const AgentPetLauncher = forwardRef<HTMLButtonElement, AgentPetLauncherProps>(
+  function AgentPetLauncher(
+    { open, running, deepThinking = false, hasError = false, completedCount = 0, controlsId, onOpen },
+    ref,
+  ) {
+    const {
+      t,
+      locale,
+      agentPetId = "pixar-corgi",
+      agentPetAccessory = "none",
+      setDesktopPreferences,
+    } = useUiPreferences();
+    const reducedMotion = useReducedMotion();
+    const dockRef = useRef<HTMLDivElement>(null);
+    const fileInputRef = useRef<HTMLInputElement>(null);
+
+    const [wardrobeOpen, setWardrobeOpen] = useState(false);
+    const [hovered, setHovered] = useState(false);
+    const [blinking, setBlinking] = useState(false);
+    const [isResting, setIsResting] = useState(false);
+    const [autoHeadTurn, setAutoHeadTurn] = useState(false);
+    const [transientState, setTransientState] = useState<AgentPetState | null>(null);
+    const [studioPreviewState, setStudioPreviewState] = useState<AgentPetState | null>(null);
+    const [customMedia, setCustomMedia] = useState<Partial<Record<AgentPetState, PetCustomMediaItem>>>({});
+    const [studioFeedback, setStudioFeedback] = useState<string | null>(null);
+    const [copiedKind, setCopiedKind] = useState<"image" | "video" | null>(null);
+    const [tilt, setTilt] = useState({ rx: 0, ry: 0, ex: 0, ey: 0, lx: 36, ly: 24 });
+
+    const strokeScore = useRef(0);
+    const lastPointerX = useRef<number | null>(null);
+    const transientTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const feedbackTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const restTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const prevCompletedRef = useRef(completedCount);
+    const customMediaRef = useRef(customMedia);
+    customMediaRef.current = customMedia;
+
+    const currentPet = AGENT_PET_CATALOG.find(item => item.id === agentPetId) ?? AGENT_PET_CATALOG[0]!;
+    const builtInPack = BUILTIN_PET_MEDIA_PACKS[currentPet.id];
+
+    const triggerTransientState = useCallback((state: AgentPetState, durationMs = 2600) => {
+      setIsResting(false);
+      setTransientState(state);
+      if (transientTimer.current) clearTimeout(transientTimer.current);
+      transientTimer.current = setTimeout(() => setTransientState(null), durationMs);
+    }, []);
+
+    const showFeedback = useCallback((text: string) => {
+      setStudioFeedback(text);
+      if (feedbackTimer.current) clearTimeout(feedbackTimer.current);
+      feedbackTimer.current = setTimeout(() => setStudioFeedback(null), 2600);
+    }, []);
+
+    // Load user-imported custom MP4/WebM/WebP/GIF clips from IndexedDB for current pet
+    useEffect(() => {
+      let cancelled = false;
+      void loadCustomPetMedia(currentPet.id).then((loaded) => {
+        if (cancelled) {
+          revokeCustomMediaUrls(loaded);
+          return;
+        }
+        setCustomMedia((prev) => {
+          revokeCustomMediaUrls(prev);
+          return loaded;
+        });
+      });
+      return () => {
+        cancelled = true;
+      };
+    }, [currentPet.id]);
+
+    useEffect(() => () => {
+      revokeCustomMediaUrls(customMediaRef.current);
+      if (transientTimer.current) clearTimeout(transientTimer.current);
+      if (feedbackTimer.current) clearTimeout(feedbackTimer.current);
+      if (copyTimer.current) clearTimeout(copyTimer.current);
+      if (restTimer.current) clearTimeout(restTimer.current);
+    }, []);
+
+    // Warm HTTP cache without starting a shared Blink animated-WebP clock (so state changes always play from Frame 0!)
+    useEffect(() => {
+      if (!builtInPack || typeof fetch !== "function") return;
+      const timer = setTimeout(() => {
+        for (const state of AGENT_PET_STATES) {
+          void fetch(builtInPack.states[state], { cache: "force-cache" }).catch(() => {});
+        }
+      }, 900);
+      return () => clearTimeout(timer);
+    }, [builtInPack]);
+
+    // Close studio when Agent sidebar opens
+    useEffect(() => {
+      if (open) {
+        setWardrobeOpen(false);
+        setStudioPreviewState(null);
+      }
+    }, [open]);
+
+    // Celebrate briefly when an Agent task finishes
+    useEffect(() => {
+      if (completedCount > prevCompletedRef.current) {
+        triggerTransientState("happy", 3200);
+      }
+      prevCompletedRef.current = completedCount;
+    }, [completedCount, triggerTransientState]);
+
+    // Periodic idle head-turn (Ping-Pong) + natural blink for vector fallback
+    useEffect(() => {
+      if (open || reducedMotion) return;
+      let blinkTimeout: ReturnType<typeof setTimeout>;
+      const blinkInterval = setInterval(() => {
+        setBlinking(true);
+        blinkTimeout = setTimeout(() => setBlinking(false), 170);
+      }, 4200);
+      return () => {
+        clearInterval(blinkInterval);
+        clearTimeout(blinkTimeout);
+      };
+    }, [open, reducedMotion]);
+
+    // Periodic Pixar Ping-Pong head turn every ~14s while idle
+    useEffect(() => {
+      if (open || reducedMotion || running > 0 || hasError || isResting || hovered || wardrobeOpen) {
+        setAutoHeadTurn(false);
+        return;
+      }
+      let turnEnd: ReturnType<typeof setTimeout>;
+      const interval = setInterval(() => {
+        setAutoHeadTurn(true);
+        turnEnd = setTimeout(() => setAutoHeadTurn(false), 2400);
+      }, 13500);
+      return () => {
+        clearInterval(interval);
+        clearTimeout(turnEnd);
+      };
+    }, [open, reducedMotion, running, hasError, isResting, hovered, wardrobeOpen]);
+
+    // Cozy auto-rest after 90s of idle inactivity
+    const resetIdleSleepTimer = useCallback(() => {
+      setIsResting(false);
+      if (restTimer.current) clearTimeout(restTimer.current);
+      if (open || running > 0 || hasError) return;
+      restTimer.current = setTimeout(() => setIsResting(true), 90000);
+    }, [open, running, hasError]);
+
+    useEffect(() => {
+      resetIdleSleepTimer();
+    }, [resetIdleSleepTimer]);
+
+    // Cursor tracking for gentle 3D tilt (reduced subtlety for photo-real media pets)
+    useEffect(() => {
+      if (open || reducedMotion || typeof window === "undefined") return;
+      let raf = 0;
+      const onMove = (event: globalThis.MouseEvent) => {
+        if (raf) return;
+        raf = window.requestAnimationFrame(() => {
+          raf = 0;
+          const node = dockRef.current;
+          if (!node) return;
+          const rect = node.getBoundingClientRect();
+          if (!rect.width || !rect.height) return;
+          const cx = rect.left + rect.width / 2;
+          const cy = rect.top + rect.height / 2;
+          const dx = Math.max(-1, Math.min(1, (event.clientX - cx) / 280));
+          const dy = Math.max(-1, Math.min(1, (event.clientY - cy) / 280));
+          setTilt({
+            rx: Number((-dy * 14).toFixed(2)),
+            ry: Number((dx * 16).toFixed(2)),
+            ex: Number((dx * 3.6).toFixed(2)),
+            ey: Number((dy * 3.0).toFixed(2)),
+            lx: Math.round(36 - dx * 22),
+            ly: Math.round(24 - dy * 18),
+          });
+        });
+      };
+      window.addEventListener("mousemove", onMove, { passive: true });
+      return () => {
+        window.removeEventListener("mousemove", onMove);
+        if (raf) window.cancelAnimationFrame(raf);
+      };
+    }, [open, reducedMotion]);
+
+    // Close studio popover on outside click or Escape
+    useEffect(() => {
+      if (!wardrobeOpen) return;
+      const onDown = (event: globalThis.MouseEvent) => {
+        if (dockRef.current && !dockRef.current.contains(event.target as Node)) {
+          setWardrobeOpen(false);
+          setStudioPreviewState(null);
+        }
+      };
+      const onKey = (event: globalThis.KeyboardEvent) => {
+        if (event.key === "Escape") {
+          event.stopPropagation();
+          setWardrobeOpen(false);
+          setStudioPreviewState(null);
+        }
+      };
+      document.addEventListener("mousedown", onDown);
+      document.addEventListener("keydown", onKey);
+      return () => {
+        document.removeEventListener("mousedown", onDown);
+        document.removeEventListener("keydown", onKey);
+      };
+    }, [wardrobeOpen]);
+
+    // Resolve live state machine
+    const autoState: AgentPetState = deepThinking && running > 0
+      ? "deep_thinking"
+      : running > 0
+        ? "thinking"
+        : hasError
+          ? "tired"
+          : isResting
+            ? "resting"
+            : autoHeadTurn
+              ? "head_turn"
+              : "idle";
+
+    const effectiveState: AgentPetState = wardrobeOpen && studioPreviewState
+      ? studioPreviewState
+      : transientState ?? autoState;
+
+    const studioSelectedState: AgentPetState = studioPreviewState ?? effectiveState;
+
+    // Increment a per-entry playback token whenever (petId, effectiveState) changes so
+    // animated WebPs ALWAYS restart cleanly at Frame 0 (clean head -> growth transition!).
+    const [playToken, setPlayToken] = useState(0);
+    const prevPlayKeyRef = useRef(`${currentPet.id}:${effectiveState}`);
+    useEffect(() => {
+      const nextKey = `${currentPet.id}:${effectiveState}`;
+      if (nextKey !== prevPlayKeyRef.current) {
+        prevPlayKeyRef.current = nextKey;
+        setPlayToken((n) => n + 1);
+      }
+    }, [currentPet.id, effectiveState]);
+
+    // Resolve media source: custom clip for active state > built-in Pixar media pack > vector fallback
+    const activeCustomClip = customMedia[effectiveState];
+    const resolvedMedia: ResolvedMediaSource | null = activeCustomClip
+      ? {
+          url: activeCustomClip.url,
+          kind: activeCustomClip.kind,
+          poster: builtInPack?.poster,
+        }
+      : builtInPack
+        ? {
+            url: playToken > 0 ? `${builtInPack.states[effectiveState]}?p=${playToken}` : builtInPack.states[effectiveState],
+            kind: "image",
+            poster: builtInPack.poster,
+          }
+        : null;
+
+    const isMediaMode = Boolean(resolvedMedia);
+    const isHappyOrCelebrate = effectiveState === "happy" || effectiveState === "high_five";
+    const isWorkingState = effectiveState === "thinking" || effectiveState === "deep_thinking";
+
+    function handlePetPointerMove(event: MouseEvent<HTMLButtonElement>) {
+      resetIdleSleepTimer();
+      if (lastPointerX.current !== null) {
+        const delta = Math.abs(event.clientX - lastPointerX.current);
+        if (delta > 6) {
+          strokeScore.current += delta;
+          if (strokeScore.current > 52 && transientState !== "happy") {
+            strokeScore.current = 0;
+            triggerTransientState("happy", 2400);
+          }
+        }
+      }
+      lastPointerX.current = event.clientX;
+    }
+
+    async function handleUploadFile(event: ChangeEvent<HTMLInputElement>) {
+      const file = event.target.files?.[0];
+      event.target.value = "";
+      if (!file) return;
+      const result = await saveCustomPetMedia(currentPet.id, studioSelectedState, file);
+      if (!result.ok) {
+        showFeedback(
+          result.error === "size"
+            ? t("文件超过 24MB 限制，请压缩后重试", "File exceeds 24MB limit")
+            : result.error === "type"
+              ? t("仅支持 MP4 / WebM / WebP / GIF / PNG 素材", "Supports MP4 / WebM / WebP / GIF / PNG")
+              : t("本地缓存写入失败，请重试", "Failed to save clip locally"),
+        );
+        return;
+      }
+      setCustomMedia((prev) => {
+        const existing = prev[studioSelectedState];
+        if (existing?.url?.startsWith("blob:")) {
+          try {
+            URL.revokeObjectURL(existing.url);
+          } catch {
+            // ignore
+          }
+        }
+        return { ...prev, [studioSelectedState]: result.item };
+      });
+      setStudioPreviewState(studioSelectedState);
+      showFeedback(
+        t(
+          `已替换「${AGENT_PET_STATE_META[studioSelectedState].label.zh}」素材`,
+          `Updated “${AGENT_PET_STATE_META[studioSelectedState].label.en}” clip`,
+        ),
+      );
+    }
+
+    async function handleResetStateClip() {
+      await deleteCustomPetMedia(currentPet.id, studioSelectedState);
+      setCustomMedia((prev) => {
+        const existing = prev[studioSelectedState];
+        if (existing?.url?.startsWith("blob:")) {
+          try {
+            URL.revokeObjectURL(existing.url);
+          } catch {
+            // ignore
+          }
+        }
+        const next = { ...prev };
+        delete next[studioSelectedState];
+        return next;
+      });
+      showFeedback(t("已恢复默认皮克斯动图", "Restored built-in Pixar clip"));
+    }
+
+    async function handleCopyImagePrompt() {
+      const promptText = getPetImagePrompt(currentPet.id, locale);
+      try {
+        await navigator.clipboard.writeText(promptText);
+        setCopiedKind("image");
+        if (copyTimer.current) clearTimeout(copyTimer.current);
+        copyTimer.current = setTimeout(() => setCopiedKind(null), 2000);
+        showFeedback(
+          t(
+            `已复制「${currentPet.name.zh}」8K 首帧生图提示词`,
+            `Copied 8K anchor image prompt for ${currentPet.name.en}`,
+          ),
+        );
+      } catch {
+        showFeedback(t("当前环境无法写入剪贴板", "Clipboard unavailable"));
+      }
+    }
+
+    async function handleCopyVideoPrompt() {
+      const promptText = getPetVideoPrompt(currentPet.id, studioSelectedState, locale);
+      try {
+        await navigator.clipboard.writeText(promptText);
+        setCopiedKind("video");
+        if (copyTimer.current) clearTimeout(copyTimer.current);
+        copyTimer.current = setTimeout(() => setCopiedKind(null), 2000);
+        showFeedback(
+          t(
+            `已复制「${currentPet.name.zh} · ${AGENT_PET_STATE_META[studioSelectedState].label.zh}」锁镜头视频提示词`,
+            `Copied locked-camera video prompt for ${currentPet.name.en} (${AGENT_PET_STATE_META[studioSelectedState].label.en})`,
+          ),
+        );
+      } catch {
+        showFeedback(t("当前环境无法写入剪贴板", "Clipboard unavailable"));
+      }
+    }
+
+    const styleVars = {
+      "--pet-rx": `${isMediaMode ? Number((tilt.rx * 0.35).toFixed(2)) : tilt.rx}deg`,
+      "--pet-ry": `${isMediaMode ? Number((tilt.ry * 0.4).toFixed(2)) : tilt.ry}deg`,
+      "--pet-eye-x": `${tilt.ex}px`,
+      "--pet-eye-y": `${tilt.ey}px`,
+    } as CSSProperties;
+
+    const stateMeta = AGENT_PET_STATE_META[effectiveState];
+    const stateBadgeText = getPetStateBadge(currentPet.id, effectiveState, locale);
+    const bubbleText = effectiveState === "idle"
+      ? currentPet.greeting[locale]
+      : isMediaMode
+        ? getPetStateSpeech(currentPet.id, effectiveState, locale)
+        : running > 0
+          ? currentPet.workingText[locale]
+          : isHappyOrCelebrate
+            ? currentPet.purrText[locale]
+            : currentPet.greeting[locale];
+
+    const selectedStudioMeta = AGENT_PET_STATE_META[studioSelectedState];
+    const selectedCustomClip = customMedia[studioSelectedState];
+
+    return (
+      <div
+        ref={dockRef}
+        hidden={open}
+        data-pet-id={currentPet.id}
+        data-pet-state={effectiveState}
+        className={`agent-pet-dock no-print ${isMediaMode ? "is-media-pet" : ""} ${hovered || wardrobeOpen ? "is-hovered" : ""} ${isHappyOrCelebrate ? "is-purring" : ""} ${isWorkingState ? "is-working" : ""}`}
+        style={styleVars}
+      >
+        {/* Hidden file picker for custom per-state MP4 / WebM / WebP / GIF clips */}
+        <input
+          ref={fileInputRef}
+          type="file"
+          hidden
+          accept="video/mp4,video/webm,image/webp,image/gif,image/png"
+          onChange={handleUploadFile}
+        />
+
+        {/* Speech bubble on hover / interaction / active task */}
+        {(hovered || isHappyOrCelebrate || isWorkingState || effectiveState === "tired") && !wardrobeOpen && (
+          <div className="agent-pet-speech" aria-hidden="true">
+            <span className="agent-pet-speech-tag">{stateBadgeText}</span>
+            <span>{bubbleText}</span>
+          </div>
+        )}
+
+        {/* Floating happy heart/sparkle particles */}
+        {isHappyOrCelebrate && (
+          <div className="agent-pet-particles" aria-hidden="true">
+            <span className="p1">{effectiveState === "high_five" ? "✦" : "♡"}</span>
+            <span className="p2">✦</span>
+            <span className="p3">{effectiveState === "high_five" ? "★" : "♪"}</span>
+          </div>
+        )}
+
+        {/* 3D Pet Studio & Multi-State Media Popover */}
+        {wardrobeOpen && (
+          <div
+            role="dialog"
+            aria-label={t("3D 桌面萌宠工坊", "3D Agent Pet Studio")}
+            className="agent-pet-wardrobe"
+          >
+            <div className="agent-pet-wardrobe-header">
+              <div>
+                <strong>{t("3D 桌面萌宠工坊", "3D Agent Pet Studio")}</strong>
+                <small>{t("支持多状态 3D 动图与锁镜头循环视频替换", "Multi-state 3D clips & custom Ping-Pong video slots")}</small>
+              </div>
+              <div className="agent-pet-quick-actions">
+                <button
+                  type="button"
+                  className="agent-pet-love-btn"
+                  onClick={() => {
+                    setStudioPreviewState("happy");
+                    triggerTransientState("happy", 2600);
+                  }}
+                  title={t("摸摸它的头", "Give head pats")}
+                >
+                  <Heart size={11} fill="currentColor" />
+                  <span>{t("摸摸", "Pet")}</span>
+                </button>
+                <button
+                  type="button"
+                  className="agent-pet-love-btn is-gold"
+                  onClick={() => {
+                    setStudioPreviewState("high_five");
+                    triggerTransientState("high_five", 2800);
+                  }}
+                  title={t("和它击个掌", "High-five")}
+                >
+                  <Hand size={11} />
+                  <span>{t("击掌", "Hi-5")}</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Character Selector */}
+            <div className="agent-pet-grid" role="radiogroup" aria-label={t("萌宠角色", "Pet character")}>
+              {AGENT_PET_CATALOG.map((item) => {
+                const selected = item.id === currentPet.id;
+                const itemPack = BUILTIN_PET_MEDIA_PACKS[item.id];
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={selected}
+                    className={`agent-pet-choice ${selected ? "is-selected" : ""}`}
+                    onClick={() => {
+                      setDesktopPreferences({ agentPetId: item.id });
+                      setStudioPreviewState(null);
+                      triggerTransientState("happy", 2200);
+                    }}
+                  >
+                    <div className="agent-pet-choice-preview">
+                      {itemPack ? (
+                        <img
+                          src={itemPack.poster}
+                          alt={item.name[locale]}
+                          draggable={false}
+                          className="agent-pet-choice-thumb"
+                        />
+                      ) : (
+                        <PetVector3DModel
+                          petId={item.id as Exclude<AgentPetId, "pixar-corgi" | "wisdom-sheep">}
+                          accessory={agentPetAccessory}
+                          happy={selected}
+                          working={false}
+                        />
+                      )}
+                    </div>
+                    <span className="agent-pet-choice-name">{item.name[locale]}</span>
+                    {item.id === "wisdom-sheep" ? (
+                      <span className="agent-pet-choice-tag is-sprout">{t("长草", "NEW")}</span>
+                    ) : item.mode === "media" ? (
+                      <span className="agent-pet-choice-tag">3D</span>
+                    ) : null}
+                    {selected && <Check size={11} className="agent-pet-choice-check" aria-hidden="true" />}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* 8-State Interactive State Machine Previewer */}
+            <div className="agent-pet-states-section">
+              <div className="agent-pet-section-head">
+                <span>
+                  <Film size={12} />
+                  {t("动作状态机（点击实时预览）", "Behavior states (live preview)")}
+                </span>
+                {studioPreviewState && (
+                  <button
+                    type="button"
+                    className="agent-pet-link-btn"
+                    onClick={() => setStudioPreviewState(null)}
+                  >
+                    {t("恢复自动", "Auto")}
+                  </button>
+                )}
+              </div>
+              <div className="agent-pet-state-grid" role="radiogroup" aria-label={t("萌宠动作状态", "Pet behavior states")}>
+                {AGENT_PET_STATES.map((stateId) => {
+                  const meta = AGENT_PET_STATE_META[stateId];
+                  const active = studioSelectedState === stateId;
+                  const hasCustom = Boolean(customMedia[stateId]);
+                  return (
+                    <button
+                      key={stateId}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      className={`agent-pet-state-pill ${active ? "is-selected" : ""}`}
+                      onClick={() => {
+                        setStudioPreviewState(stateId);
+                        resetIdleSleepTimer();
+                      }}
+                    >
+                      <span>{meta.label[locale]}</span>
+                      {hasCustom && <i className="agent-pet-custom-dot" title={t("已导入自定义素材", "Custom clip loaded")} />}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Custom Video/WebP Replacement & Locked-Camera Prompt Workbench */}
+            <div className="agent-pet-media-workbench">
+              <div className="agent-pet-workbench-meta">
+                <strong>
+                  {t(`「${selectedStudioMeta.label.zh}」素材槽`, `“${selectedStudioMeta.label.en}” slot`)}
+                </strong>
+                <small>
+                  {selectedCustomClip
+                    ? selectedCustomClip.fileName
+                    : builtInPack
+                      ? t("内置皮克斯 3D Ping-Pong 动图", "Built-in Pixar 3D Ping-Pong clip")
+                      : t("可导入 MP4 / WebM / WebP / GIF 覆盖", "Import MP4 / WebM / WebP / GIF")}
+                </small>
+              </div>
+              <div className="agent-pet-workbench-actions">
+                <button
+                  type="button"
+                  className="agent-pet-tool-btn is-primary"
+                  onClick={() => fileInputRef.current?.click()}
+                >
+                  <Upload size={12} />
+                  <span>{t("导入视频/动图", "Import clip")}</span>
+                </button>
+                {selectedCustomClip && (
+                  <button
+                    type="button"
+                    className="agent-pet-tool-btn"
+                    onClick={handleResetStateClip}
+                    title={t("恢复该状态的默认内置素材", "Reset this state to default")}
+                  >
+                    <RotateCcw size={12} />
+                    <span>{t("恢复", "Reset")}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="agent-pet-tool-btn"
+                  onClick={handleCopyImagePrompt}
+                  title={t("复制当前角色 8K 皮克斯 3D 首帧生图提示词", "Copy 8K Pixar 3D anchor image prompt")}
+                >
+                  {copiedKind === "image" ? <Check size={12} /> : <ImageIcon size={12} />}
+                  <span>{copiedKind === "image" ? t("已复制", "Copied") : t("生图提示词", "Img prompt")}</span>
+                </button>
+                <button
+                  type="button"
+                  className="agent-pet-tool-btn"
+                  onClick={handleCopyVideoPrompt}
+                  title={t("复制 Veo / 可灵 / Runway 锁镜头 + 倒放循环视频提示词", "Copy locked-camera Ping-Pong video prompt")}
+                >
+                  {copiedKind === "video" ? <Check size={12} /> : <Copy size={12} />}
+                  <span>{copiedKind === "video" ? t("已复制", "Copied") : t("视频提示词", "Vid prompt")}</span>
+                </button>
+                {builtInPack?.reference && (
+                  <a
+                    href={builtInPack.reference}
+                    download={`${currentPet.id}-reference.jpg`}
+                    className="agent-pet-tool-btn"
+                    title={t("下载当前角色高清首帧参考图", "Download high-res first-frame reference")}
+                  >
+                    <Download size={12} />
+                    <span>{t("基准图", "Ref")}</span>
+                  </a>
+                )}
+              </div>
+              {studioFeedback && (
+                <p className="agent-pet-workbench-status" role="status">
+                  {studioFeedback}
+                </p>
+              )}
+            </div>
+
+            {/* Vector accessories bar (shown for built-in vector pets) */}
+            {currentPet.mode === "vector" && (
+              <div className="agent-pet-accessory-bar" role="radiogroup" aria-label={t("萌宠配饰", "Pet accessory")}>
+                {AGENT_PET_ACCESSORY_CATALOG.map((acc) => {
+                  const selected = acc.id === agentPetAccessory;
+                  return (
+                    <button
+                      key={acc.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
+                      className={`agent-pet-acc-pill ${selected ? "is-selected" : ""}`}
+                      onClick={() => {
+                        setDesktopPreferences({ agentPetAccessory: acc.id });
+                        triggerTransientState("happy", 1800);
+                      }}
+                    >
+                      {acc.name[locale]}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Mini Studio Customizer Trigger Pill */}
+        <button
+          type="button"
+          hidden={open}
+          className={`agent-pet-wardrobe-trigger ${wardrobeOpen ? "is-active" : ""}`}
+          aria-label={t("更换 3D 萌宠与动作素材", "Change 3D pet and motion clips")}
+          aria-expanded={wardrobeOpen}
+          title={t("切换 3D 萌宠 / 预览状态 / 导入视频素材（也可右击萌宠）", "Customize 3D pet, preview states, or import clips (or right-click pet)")}
+          onClick={(event) => {
+            event.stopPropagation();
+            setWardrobeOpen((current) => {
+              if (current) setStudioPreviewState(null);
+              return !current;
+            });
+          }}
+        >
+          <Sparkles size={11} />
+          <span>{t("换宠", "Pet")}</span>
+        </button>
+
+        {/* Primary Agent Sidebar Launcher Button (preserves exact selector & aria-label for tests/a11y) */}
+        <button
+          ref={ref}
+          hidden={open}
+          type="button"
+          className={`agent-sidebar-launcher is-3d-pet ${isMediaMode ? "is-media-pet" : ""} no-print`}
+          aria-label={t("打开 BetterMe Agent", "Open BetterMe Agent")}
+          aria-controls={controlsId}
+          aria-expanded={open}
+          title={t(
+            `${currentPet.name.zh}（${stateMeta.label.zh}）· 点击打开 BetterMe Agent（左右滑动摸摸头，右击打开工坊）`,
+            `${currentPet.name.en} (${stateMeta.label.en}) · Click to open BetterMe Agent (rub to pet, right-click for studio)`,
+          )}
+          onMouseEnter={() => {
+            setHovered(true);
+            resetIdleSleepTimer();
+          }}
+          onMouseLeave={() => {
+            setHovered(false);
+            lastPointerX.current = null;
+            strokeScore.current = 0;
+          }}
+          onMouseMove={handlePetPointerMove}
+          onContextMenu={(event) => {
+            event.preventDefault();
+            setWardrobeOpen((current) => !current);
+          }}
+          onClick={() => {
+            setWardrobeOpen(false);
+            setStudioPreviewState(null);
+            resetIdleSleepTimer();
+            onOpen();
+          }}
+        >
+          {resolvedMedia ? (
+            <PetMediaStage
+              source={resolvedMedia}
+              alt={currentPet.name[locale]}
+              reducedMotion={reducedMotion}
+              state={effectiveState}
+            />
+          ) : (
+            <PetVector3DModel
+              petId={currentPet.id as Exclude<AgentPetId, "pixar-corgi" | "wisdom-sheep">}
+              accessory={agentPetAccessory}
+              happy={isHappyOrCelebrate || blinking}
+              working={isWorkingState}
+              lightX={tilt.lx}
+              lightY={tilt.ly}
+            />
+          )}
+          {running > 0 && <span className="agent-pet-running-badge">{running}</span>}
+        </button>
+      </div>
+    );
+  },
+);
