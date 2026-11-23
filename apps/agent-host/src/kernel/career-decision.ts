@@ -4,7 +4,7 @@ import { decomposeJdText } from "@better-me/core";
 import { CareerTaskError, digest, evidence } from "../tasks/evidence.js";
 import type { Store } from "./kernel-helpers.js";
 import type { ScopedCapabilityDiscovery } from "./capability-discovery.js";
-import { careerClosingPlan, careerSourceVersions, careerToolAllowance } from "./budget-controller.js";
+import { careerClosingPlan, decisionTimeEstimate, careerSourceVersions, careerToolAllowance } from "./budget-controller.js";
 
 type Tool=Extract<CareerTaskDecision,{kind:"tool"}>;
 const anchorId=z.string().trim().min(1).max(300);
@@ -109,17 +109,19 @@ export function careerDecisionState(s:Store,discovery:ScopedCapabilityDiscovery,
   const unreadMaterials=manifests.materialManifest.filter(item=>item.sourceStatus==="unread").map(({id,kind})=>({id,kind}));
   const noProgress=lastAction?.kind==="career_observation_reuse"?{originalCall:lastAction.originalCall,hint:"The exact earlier result was reused; no new evidence. Choose a different useful action or finish if grounded. Do not repeat the same read again."}:null;
   const sourceVersions=careerSourceVersions(s.task.evidence);
+  const estimatedModelMs=decisionTimeEstimate(s.recent),planningRemaining={...discovery.available,activeMs:Math.max(0,discovery.available.activeMs-(estimatedModelMs??0))};
+  const closingPlan=careerClosingPlan(planningRemaining,sourceVersions,estimatedModelMs);
   const capabilityActionBudget={
-    canBuildAndFinish:discovery.assessment==="gap"&&careerToolAllowance(discovery.available,sourceVersions,discovery.capability.buildCost),
-    canUseAndFinish:discovery.assessment==="ready"&&careerToolAllowance(discovery.available,sourceVersions,discovery.capability.reuseCost),
+    canBuildAndFinish:discovery.assessment==="gap"&&careerToolAllowance(planningRemaining,sourceVersions,discovery.capability.buildCost,0,estimatedModelMs),
+    canUseAndFinish:discovery.assessment==="ready"&&careerToolAllowance(planningRemaining,sourceVersions,discovery.capability.reuseCost,0,estimatedModelMs),
     basis:"One subsequent model decision and all current external source rechecks; not a reservation or authorization. Additional build retries must fit separately.",
   };
-  return {remainingAfterDecision:discovery.available,closingPlan:careerClosingPlan(discovery.available,sourceVersions),capabilityActionBudget,groundingInputs:{jobObserved:hasJob,resumeObserved:hasResume,minimumPresent:hasJob&&hasResume},
+  return {remainingAfterDecision:discovery.available,closingPlan,timeEstimate:estimatedModelMs===undefined?null:{observedDecisionMs:estimatedModelMs,estimatedRemainingAfterCurrentMs:planningRemaining.activeMs,basis:"Maximum of up to three recent completed decision durations; estimates are not guarantees."},capabilityActionBudget,groundingInputs:{jobObserved:hasJob,resumeObserved:hasResume,minimumPresent:hasJob&&hasResume},
     missingRequiredReads,canDispatchRead:discovery.available.toolCalls>0&&discovery.available.activeMs>0,lastFailure,recoveryHint,
     unreadMaterials,unreadPersonalReadActions:manifests.materialManifest.filter(item=>item.kind==="user_statement"&&item.readAction).map(item=>item.readAction),noProgress,personalEvidenceIds:observed.filter(item=>item.kind==="user_statement").map(item=>item.id),
     thisRun:{observedToolRequests:current.filter(row=>row.status==="observed"&&row.kind!=="career_internal_tool_result").length,
       failedToolRequests:current.filter(row=>row.status==="observed"&&row.kind!=="career_internal_tool_result"&&row.result?.error!==undefined).length,
       reusedExactReads:current.filter(row=>row.kind==="career_observation_reuse").length},
-    closingHint:discovery.available.modelCalls<=1||discovery.available.toolCalls===0?"Little or no capacity remains for investigation and synthesis. If minimum inputs are present, prefer a grounded draft or specific question; preserve unknowns. If insufficient, do not invent a draft. A remaining read may preserve necessary progress for explicit resumption.":"Prefer direct reads if sufficient; use a verified version only when it adds value. Reuse exact observations instead of requesting them again. Read relevant authorized materials (especially personal statements) before asking for facts they may already contain. Ask or draft once the goal can be met safely.",
+    closingHint:discovery.available.modelCalls<=1||closingPlan.closingOnly?"Little or no capacity remains for investigation and synthesis. If minimum inputs are present, prefer a grounded draft or specific question; preserve unknowns. If insufficient, do not invent a draft. A remaining read may preserve necessary progress for explicit resumption.":"Prefer direct reads if sufficient; use a verified version only when it adds value. Reuse exact observations instead of requesting them again. Read relevant authorized materials (especially personal statements) before asking for facts they may already contain. Ask or draft once the goal can be met safely.",
     limitation:"Counts and remaining budget are a Host snapshot, not semantic sufficiency, permission or a reservation."};
 }

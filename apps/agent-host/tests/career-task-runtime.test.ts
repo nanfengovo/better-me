@@ -105,6 +105,22 @@ test("one owner resolver shares its adapter across concurrent tasks and turns, w
   assert.equal(calls, 3); otherOwner.close();
 });
 
+test("released configured runtimes do not exhaust the pool or displace a live binding", async () => {
+  const original = model("https://live-model.fixture.invalid/v1");
+  const resolve = createCareerTaskRuntimeResolver({ nativeTools: {} as NativeAccountTools, routing: {} as AgentRouting, scan: none,
+    reasoner: async runtime => async () => runtime.kind === "model" ? runtime.modelSettings.baseUrl! : "invalid" });
+  const live = await resolve(original, lease, sample(original), none);
+  try {
+    for (let i = 0; i < 40; i++) {
+      const settings = model(`https://fixture-${i}.invalid/v1`);
+      const adapter = await resolve(settings, lease, sample(settings), none);
+      assert.equal(await adapter.reasoner("fixture", new AbortController().signal, "free_chat"), settings.modelSettings.baseUrl);
+      adapter.release?.();
+    }
+    assert.equal(await live.reasoner("live", new AbortController().signal, "free_chat"), original.modelSettings.baseUrl);
+  } finally { live.release?.(); resolve.close(); }
+});
+
 test("native adapter bindings are task- and lease-local; releasing a turn cannot dispatch it again", async () => {
   const rt = { kind: "native" as const, runtimeId: "codex" }; let selections = 0, watchers = 0, releases = 0;
   const native = { authorizationFingerprint: async () => "generation-one", reasoner: async () => { selections++; return async () => "synthetic"; },

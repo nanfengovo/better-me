@@ -57,6 +57,16 @@ test("four independent roles, cross reviews and final review execute inside the 
   await assert.rejects(f.kernel.fact(task.id, task.revision, "不自动采用", ["statement-1"], access), /task_kind_not_supported/);
 });
 
+test("a committee does not start the mandatory initial page decision if no assessment call can follow",async t=>{
+  const f=await fixture(t),data=input("committee-closing-minimum");data.budget!.maxModelCalls=1;let calls=0,task=await f.kernel.createTask(data,access);
+  const run=execution(async(...args)=>{calls++;return scripted(...args);});
+  await f.kernel.run(task.id,"start",command(task),run,access);task=await settled(f.kernel,task.id);
+  assert.equal(task.status,"budget_exhausted");assert.equal(task.error,"model_call_budget");assert.equal(calls,0);assert.equal(task.usage.modelCalls,0);assert.equal(task.usage.toolCalls,0);assert.notEqual(task.result?.status,"completed");
+  task=StudioCommitteeTaskSchema.parse(await f.kernel.budget(task.id,task.revision,{...task.budget,maxModelCalls:20},access));
+  await f.kernel.run(task.id,"resume",command(task),run,access);task=await settled(f.kernel,task.id);
+  assert.equal(task.status,"completed",task.error);assert.equal(calls,14);assert.equal(task.usage.modelCalls,14);assert.equal(task.usage.toolCalls,7);
+});
+
 test("committee inherits the prior chat root's ceiling, cannot spend a fresh allowance and stops before the next role call", async t => {
   const f = await fixture(t), data = input();
   const parent = await f.kernel.createTask({ kind: "free_chat", workspaceKey: "prior-chat", rootScopeKey: context.workspaceKey, objective: "已有会话",
@@ -66,8 +76,12 @@ test("committee inherits the prior chat root's ceiling, cannot spend a fresh all
   delete data.budget; let task = await f.kernel.createTask(data, access), calls = 0;
   assert.equal(task.rootTaskId, parent.id); assert.equal(task.budget.maxModelCalls, 4);
   await f.kernel.run(task.id, "start", command(task), execution(async (...args) => { calls++; assert.ok(!args[0].includes("不共享给委员会的私有旧聊天")); return scripted(...args); }), access);
-  task = await settled(f.kernel, task.id); assert.equal(task.status, "budget_exhausted"); assert.equal(task.error, "model_call_budget"); assert.equal(calls, 3); assert.equal(task.rootLedger?.usage.modelCalls, 4);
-  assert.notEqual(task.result?.status, "completed"); await assert.rejects(f.kernel.createTask({ ...input("another-committee"), budget: undefined }, access), /model_call_budget/);
+  task = await settled(f.kernel, task.id); assert.equal(task.status, "budget_exhausted"); assert.equal(task.error, "model_call_budget"); assert.equal(calls, 2); assert.equal(task.rootLedger?.usage.modelCalls, 3);
+  assert.notEqual(task.result?.status, "completed");
+  // One slot remains, but another mandatory page/assessment pair does not fit.
+  const another=await f.kernel.createTask({...input("another-committee"),budget:undefined},access);
+  await f.kernel.run(another.id,"start",command(another),execution(async(...args)=>{calls++;return scripted(...args);}),access);
+  const stopped=await settled(f.kernel,another.id);assert.equal(stopped.status,"budget_exhausted");assert.equal(stopped.usage.modelCalls,0);assert.equal(calls,2);assert.equal(stopped.rootLedger?.usage.modelCalls,3);
 });
 
 test("explicit resume replays only complete matching wire locally and charges the incomplete pending call again; reads never infer", async t => {
@@ -103,15 +117,15 @@ test("after the initial eight reads the kernel grammar still permits exact addit
 });
 
 test("malformed output stays complete and its repair cannot escape the exhausted original root", async t => {
-  const f = await fixture(t), data = input(); data.budget!.maxModelCalls = 1;
+  const f = await fixture(t), data = input(); data.budget!.maxModelCalls = 2;
   let task = await f.kernel.createTask(data, access), calls = 0; const malformed = "  非JSON完整回复😀\r\n" + "保留".repeat(20000) + "TAIL  ";
-  const run = execution(async (...args) => { calls++; return calls === 1 ? malformed : scripted(...args); });
+  const run = execution(async (...args) => { calls++; return calls <= 2 ? malformed : scripted(...args); });
   await f.kernel.run(task.id, "start", command(task), run, access); task = await settled(f.kernel, task.id);
-  assert.equal(task.status, "budget_exhausted"); assert.equal(task.error, "model_call_budget"); assert.equal(calls, 1);
+  assert.equal(task.status, "budget_exhausted"); assert.equal(task.error, "model_call_budget"); assert.equal(calls, 2);
   const stored = await readPrivateJson(path.join(f.directory, `${task.id}.json`)) as { recent: Array<{ output?: string }> }; assert.ok(stored.recent.some(row => row.output === malformed));
   task = StudioCommitteeTaskSchema.parse(await f.kernel.budget(task.id, task.revision, { maxModelCalls: 20, maxToolCalls: 50, maxActiveMs: 60000 }, access));
-  assert.equal(task.usage.modelCalls, 1); await f.kernel.run(task.id, "resume", command(task), run, access); task = await settled(f.kernel, task.id);
-  assert.equal(task.status, "completed", task.error); assert.equal(calls, 14); assert.equal(task.usage.modelCalls, 14);
+  assert.equal(task.usage.modelCalls, 2); await f.kernel.run(task.id, "resume", command(task), run, access); task = await settled(f.kernel, task.id);
+  assert.equal(task.status, "completed", task.error); assert.equal(calls, 15); assert.equal(task.usage.modelCalls, 15);
 });
 
 test("explicit pause fences a late committee result and reopening the task does not start another role", async t => {
@@ -142,6 +156,15 @@ test("source grant/read/revalidation are real charged broker operations and a ch
   let task = await f.kernel.createTask(data, access), calls = 0;
   await f.kernel.run(task.id, "start", command(task), execution(async (...args) => { calls++; await writeFile(path.join(project, "source.ts"), source + "\n// changed synthetic version\n"); return scripted(...args); }), access);
   task = await settled(f.kernel, task.id); assert.equal(task.error, "studio_source_changed"); assert.equal(calls, 1); assert.equal(task.usage.modelCalls, 1); assert.ok(task.usage.toolCalls >= 5); assert.notEqual(task.result?.status, "completed");
+});
+
+test("committee setup does not read source files unless its first role and mandatory revalidation fit",async t=>{
+  const project=await realpath(await mkdtemp(path.join(os.tmpdir(),"betterme-committee-minimum-source-")));t.after(()=>rm(project,{recursive:true,force:true}));
+  const {writeFile}=await import("node:fs/promises");await writeFile(path.join(project,"source.ts"),"export const synthetic = true;\n");
+  const f=await fixture(t,new EvidenceBroker()),data=input("committee-tool-minimum");data.request.code=[{root:project,files:[{path:"source.ts",startLine:1,endLine:1}]}];data.budget!.maxToolCalls=8;
+  let task=await f.kernel.createTask(data,access),calls=0;
+  await f.kernel.run(task.id,"start",command(task),execution(async(...args)=>{calls++;return scripted(...args);}),access);task=await settled(f.kernel,task.id);
+  assert.equal(task.status,"budget_exhausted");assert.equal(task.error,"tool_call_budget");assert.equal(calls,0);assert.equal(task.usage.modelCalls,0);assert.equal(task.usage.toolCalls,0);assert.notEqual(task.result?.status,"completed");
 });
 
 test("oversized wire remains complete in a private artifact; host reopen does not infer and explicit resume reuses completed turns", async t => {

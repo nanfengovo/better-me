@@ -7,6 +7,8 @@ import { CareerTaskError } from "./evidence.js";
 
 const dayKey = (date: Date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 const limitSchema = z.number().int().min(0).max(1_000_000).nullable();
+const closingSlotsSchema = z.object({modelCalls:z.number().int().min(0).max(500),toolCalls:z.number().int().min(0).max(2000)}).strict();
+const closingLeaseMs = 30_000;
 export const AccountModelBudgetCommand = z.object({ expectedRevision: z.number().int().nonnegative(), maxCallsPerDay: limitSchema, maxToolCallsPerDay: limitSchema.optional(), consent: z.literal(true) }).strict();
 export type AccountModelBudgetSnapshot = {
   day: string;
@@ -49,6 +51,7 @@ export class AccountModelBudget {
       try {
         db.exec("PRAGMA busy_timeout=1000; PRAGMA trusted_schema=OFF; PRAGMA synchronous=FULL; PRAGMA journal_mode=DELETE;");
         db.exec("BEGIN IMMEDIATE; CREATE TABLE IF NOT EXISTS policy(id INTEGER PRIMARY KEY CHECK(id=1), owner TEXT NOT NULL, revision INTEGER NOT NULL CHECK(revision>=0), max_calls INTEGER CHECK(max_calls>=0)); CREATE TABLE IF NOT EXISTS daily(day TEXT PRIMARY KEY, admitted INTEGER NOT NULL CHECK(admitted>=0)); CREATE TABLE IF NOT EXISTS tool_policy(id INTEGER PRIMARY KEY CHECK(id=1), max_calls INTEGER CHECK(max_calls>=0)); CREATE TABLE IF NOT EXISTS daily_tools(day TEXT PRIMARY KEY, admitted INTEGER NOT NULL CHECK(admitted>=0));");
+        db.exec("CREATE TABLE IF NOT EXISTS closing_holds(id TEXT PRIMARY KEY, day TEXT NOT NULL, model_slots INTEGER NOT NULL CHECK(model_slots>=0), tool_slots INTEGER NOT NULL CHECK(tool_slots>=0), expires_at INTEGER NOT NULL);");
         db.prepare("INSERT OR IGNORE INTO policy VALUES(1,?,0,NULL)").run(this.options.ownerId);
         if (db.prepare("SELECT owner FROM policy WHERE id=1").get()?.owner !== this.options.ownerId) deny("account_budget_owner_mismatch", 403);
         db.exec("INSERT OR IGNORE INTO tool_policy VALUES(1,NULL)");
@@ -83,6 +86,30 @@ export class AccountModelBudget {
       return deny("account_budget_store_unavailable", 503);
     }
   }
+  private nowMs(){return (this.options.now?.()??new Date()).getTime();}
+  /** Holds are not usage. Only physical admission increments the daily counters.
+   * Exclude the caller's own hold, while all other consumers see protected slots. */
+  private availableSnapshot(db:DatabaseSync,day:string,id?:string):AccountModelBudgetSnapshot{
+    const current=this.read(db,day), now=this.nowMs();
+    db.prepare("DELETE FROM closing_holds WHERE expires_at<=?").run(now);
+    const held=db.prepare("SELECT COALESCE(SUM(model_slots),0) AS models, COALESCE(SUM(tool_slots),0) AS tools FROM closing_holds WHERE day=? AND id<>?").get(day,id??"");
+    const models=Number(held?.models??0),tools=Number(held?.tools??0);
+    return {...current,remainingCalls:current.remainingCalls===null?null:Math.max(0,current.remainingCalls-models),remainingToolCalls:current.remainingToolCalls===null?null:Math.max(0,current.remainingToolCalls-tools)};
+  }
+  async available(id?:string):Promise<AccountModelBudgetSnapshot>{const db=await this.open();return this.transaction(db,()=>this.availableSnapshot(db,this.day(),id));}
+  /** Atomically replace a run's short-lived closing reservation. Heartbeats
+   * refresh it; expiry makes abandoned process holds recoverable without refunding sends. */
+  async holdClosing(id:string,slots:z.infer<typeof closingSlotsSchema>):Promise<void>{
+    if(!id||id.length>300)deny("account_budget_invalid_reservation",422);
+    const wanted=closingSlotsSchema.parse(slots),db=await this.open();
+    this.transaction(db,()=>{const day=this.day(),current=this.availableSnapshot(db,day,id);
+      if(current.remainingCalls!==null&&current.remainingCalls<wanted.modelCalls)deny("account_model_budget_exhausted",429);
+      if(current.remainingToolCalls!==null&&current.remainingToolCalls<wanted.toolCalls)deny("account_tool_budget_exhausted",429);
+      db.prepare("INSERT INTO closing_holds VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET day=excluded.day,model_slots=excluded.model_slots,tool_slots=excluded.tool_slots,expires_at=excluded.expires_at").run(id,day,wanted.modelCalls,wanted.toolCalls,this.nowMs()+closingLeaseMs);
+    });
+  }
+  async refreshClosing(id:string):Promise<void>{const db=await this.open();this.transaction(db,()=>{const now=this.nowMs();db.prepare("UPDATE closing_holds SET expires_at=? WHERE id=? AND day=? AND expires_at>?").run(now+closingLeaseMs,id,this.day(),now);});}
+  async releaseClosing(id:string):Promise<void>{const db=await this.open();this.transaction(db,()=>{db.prepare("DELETE FROM closing_holds WHERE id=?").run(id);});}
   async snapshot(): Promise<AccountModelBudgetSnapshot> {
     const db = await this.open();
     return this.transaction(db, () => this.read(db, this.day()));
@@ -100,32 +127,34 @@ export class AccountModelBudget {
       return this.read(db, day);
     });
   }
-  async reserve(signal?: AbortSignal): Promise<void> {
+  async reserve(signal?: AbortSignal, closingId?:string): Promise<void> {
     signal?.throwIfAborted();
     const db = await this.open();
     signal?.throwIfAborted();
     if (this.closed) deny("account_budget_closed", 503);
     this.transaction(db, () => {
-      const day = this.day(), current = this.read(db, day);
+      const day = this.day(), current = this.availableSnapshot(db, day, closingId);
       if (current.remainingCalls === 0) deny("account_model_budget_exhausted", 429);
       db.prepare("INSERT INTO daily(day,admitted) VALUES(?,1) ON CONFLICT(day) DO UPDATE SET admitted=admitted+1").run(day);
+      if(closingId)db.prepare("UPDATE closing_holds SET model_slots=MAX(0,model_slots-1) WHERE id=? AND day=?").run(closingId,day);
       // No refund on an unknown outcome or crash; keep the account ceiling hard.
     });
   }
   /** Non-consuming preflight for a task's own reservation. The atomic reserve
    * above remains necessary because another namespace may claim the last slot. */
-  async assertAvailable(): Promise<void> {
-    if ((await this.snapshot()).remainingCalls === 0) deny("account_model_budget_exhausted", 429);
+  async assertAvailable(closingId?:string): Promise<void> {
+    if ((await this.available(closingId)).remainingCalls === 0) deny("account_model_budget_exhausted", 429);
   }
   /** All three task-kernel namespaces share this admission counter. Domain
    * engines' non-kernel operations retain their own independent budgets. */
-  async reserveTool(): Promise<void> {
+  async reserveTool(closingId?:string): Promise<void> {
     const db = await this.open();
     if (this.closed) deny("account_budget_closed", 503);
     this.transaction(db, () => {
-      const day = this.day(), current = this.read(db, day);
+      const day = this.day(), current = this.availableSnapshot(db, day, closingId);
       if (current.remainingToolCalls === 0) deny("account_tool_budget_exhausted", 429);
       db.prepare("INSERT INTO daily_tools(day,admitted) VALUES(?,1) ON CONFLICT(day) DO UPDATE SET admitted=admitted+1").run(day);
+      if(closingId)db.prepare("UPDATE closing_holds SET tool_slots=MAX(0,tool_slots-1) WHERE id=? AND day=?").run(closingId,day);
     });
   }
   async close() {

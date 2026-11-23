@@ -24,3 +24,13 @@ export function providerJournalFields(output: CareerTaskModelOutput, providerCal
   const observation = providerObservation(output);
   return observation ? { providerObservation: observation, providerCallOrdinal } : {};
 }
+
+/** Keep exact decision/output observations, but never feed Host-only timing,
+ * metering or dispatch identifiers back as model evidence. */
+export function observationsForModel(rows:unknown[]){
+  return rows.map(row=>{
+    if(!row||typeof row!=="object"||Array.isArray(row)||!("providerObservation" in row||"providerCallOrdinal" in row||"observedWallMs" in row))return row;
+    const {providerObservation:_observation,providerCallOrdinal:_ordinal,observedWallMs:_wallMs,...data}=row as Record<string,unknown>;
+    return data;
+  });
+}

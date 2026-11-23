@@ -291,7 +291,7 @@ for (const stopAction of ["pause", "revoke", "invalidate-session"] as const) tes
 test("a legacy persisted span gains hash-checked coordinates without replacing its text or citation identity",async()=>{
   const directory=await mkdtemp(path.join(os.tmpdir(),"betterme-legacy-mount-")),source=path.join(directory,"source");
   await mkdir(source);const full="header\r\ncontext\r\nC# 缓存测试，未上线。";await writeFile(path.join(source,"legacy.cs"),full);
-  const broker=new EvidenceBroker(),ownerDirectory=path.join(directory,"owner"),kernel=new AgentTaskKernel({ownerId:"synthetic-owner",directory:ownerDirectory,broker});
+  const broker=new EvidenceBroker(),ownerDirectory=path.join(directory,"owner");let kernel=new AgentTaskKernel({ownerId:"synthetic-owner",directory:ownerDirectory,broker,storageMode:"legacy-json"});
   try{
     const data=input("synthetic-legacy-mount");data.directories=[{path:source,label:"合成源码"}];
     let current=await kernel.createTask(data,access);
@@ -301,6 +301,7 @@ test("a legacy persisted span gains hash-checked coordinates without replacing i
     stored.task.evidence=[evidence("job","job",data.job.title,[data.job.title,data.job.company,data.job.description].join("\n")),
       evidence("resume","resume:f1","f1",data.resume.fields[0]!.originalText),legacy];
     await writePrivateJson(file,stored);
+    await kernel.close();kernel=new AgentTaskKernel({ownerId:"synthetic-owner",directory:ownerDirectory,broker});
     let calls=0;
     await kernel.run(current.id,"start",runInput(current),{runtimeFingerprint:"synthetic-runtime",reasoner:async prompt=>{
       const state=JSON.parse(prompt.split("\n\n").at(-1)!);

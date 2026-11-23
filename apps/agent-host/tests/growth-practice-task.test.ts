@@ -393,7 +393,7 @@ test("the resume check requires the complete finish to equal the first checkpoin
 
 test("readTask rejects a stored growth task whose canonical request fingerprint was changed", async t => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "betterme-growth-binding-tamper-"));
-  let kernel = new AgentTaskKernel({ ownerId: "synthetic-growth-owner", directory });
+  let kernel = new AgentTaskKernel({ ownerId: "synthetic-growth-owner", directory, storageMode:"legacy-json" });
   t.after(async () => { await kernel.close(); await rm(directory, { recursive: true, force: true }); });
   const task = GrowthPracticeTaskSchema.parse(await kernel.createTask({
     kind: "growth_practice", workspaceKey: "synthetic-binding-tamper", objective: "拒绝失配的私有任务", rootScopeKey: "growth:synthetic-binding-tamper",

@@ -1,0 +1,202 @@
+import fs from "node:fs/promises";
+import path from "node:path";
+import { createHash } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
+import { isCareerTask, type AgentTask, type AgentTaskSummary } from "@better-me/agent-contracts";
+import { privateDirectory, readPrivateJson, writePrivateJson } from "../identity/private-json.js";
+import { CareerTaskError } from "../tasks/evidence.js";
+import type { AnyStore } from "./kernel-helpers.js";
+import { TaskArchiveIndex, sameTaskFile, statTaskFile, type TaskFileMetadata } from "./task-archive-index.js";
+
+export type TaskStorageMode="sqlite"|"legacy-json";
+const fail=(code:string,status=503):never=>{throw new CareerTaskError(code,status);};
+const sha=(value:string)=>createHash("sha256").update(value).digest("hex");
+const rootId=(task:AgentTask)=>task.rootTaskId??task.id;
+export const summarizeTask=(task:AgentTask):AgentTaskSummary=>{const kind=task.kind??"resume_tailor";return {id:task.id,kind,title:isCareerTask(task)?task.job.title.slice(0,160):kind,status:task.status,updatedAt:task.updatedAt};};
+type Row={id:string;root_id:string;parent_id:string|null;scope_key:string|null;payload_hash:string;mirror_hash:string|null;pending:number};
+type Heartbeat={id:string;payload_hash:string;run_generation:number;revision:number;active_ms:number;last_active_at:number};
+type CacheEntry={hash:string;store:AnyStore;bytes:number};
+
+/** The owner writer lease is held by the caller. A new namespace is migrated
+ * once: identity, history, usage and checkpoint are one SQLite snapshot. The
+ * original JSON is retained as a compatibility export, not a second ledger.
+ * The durable pending flag handles a crash between commit and export. */
+export class TaskJournalStore {
+  private readonly legacy:TaskArchiveIndex;
+  private db?:DatabaseSync;
+  private directoryStamp?:string;
+  private legacyChecked=false;
+  private readonly mirrors=new Map<string,TaskFileMetadata>();
+  private readonly cache=new Map<string,CacheEntry>();
+  private cacheBytes=0;
+  private readonly legacyCache=new Map<string,TaskFileMetadata&{store:AnyStore}>();
+  constructor(private readonly directory:string,private readonly ownerId:string,private readonly validate:(id:string,raw:unknown)=>AnyStore,readonly mode:TaskStorageMode="sqlite"){
+    this.legacy=new TaskArchiveIndex(directory,ownerId,async id=>{const value=await this.readLegacy(id);if(!value)fail("task_archive_missing");return value!.task;});
+  }
+  private file(id:string){if(!/^ct_[a-f0-9]{32}$/.test(id))fail("task_not_found",404);return path.join(this.directory,id+".json");}
+  private databaseFile(){return path.join(this.directory,"task-journal-v1","journal.sqlite");}
+  private authorityFile(){return path.join(this.directory,"task-journal-authority-v1.json");}
+  private async readLegacy(id:string){const raw=await readPrivateJson(this.file(id));return raw===undefined?undefined:this.validate(id,raw);}
+  private payload(store:AnyStore){const json=JSON.stringify(store);if(Buffer.byteLength(json)>16*1024*1024)fail("task_storage_budget",413);return json;}
+  private remember(id:string,hash:string,store:AnyStore,bytes:number){
+    const old=this.cache.get(id);if(old){this.cacheBytes-=old.bytes;this.cache.delete(id);}
+    const limit=32*1024*1024;if(bytes>limit)return;
+    this.cache.set(id,{hash,store:structuredClone(store),bytes});this.cacheBytes+=bytes;
+    while(this.cache.size>128||this.cacheBytes>limit){const key=this.cache.keys().next().value!;this.cacheBytes-=this.cache.get(key)!.bytes;this.cache.delete(key);}
+  }
+  private row(db:DatabaseSync,id:string){return db.prepare("SELECT id,root_id,parent_id,scope_key,payload_hash,mirror_hash,pending FROM task_journal WHERE id=?").get(id) as Row|undefined;}
+  private verifyIdentity(row:Row,task:AgentTask){if(row.id!==task.id||row.root_id!==rootId(task)||row.parent_id!==(task.parentTaskId??null)||row.scope_key!==(task.rootScopeKey??null))fail("invalid_task_lineage");}
+  private decode(db:DatabaseSync,row:Row){
+    const cached=this.cache.get(row.id);if(cached?.hash===row.payload_hash){this.verifyIdentity(row,cached.store.task);this.cache.delete(row.id);this.cache.set(row.id,cached);return structuredClone(cached.store);}
+    // A warm lease/read only needs the committed hash and identity. Avoid
+    // repeatedly copying a potentially multi-MiB payload from SQLite to JS.
+    const payload=db.prepare("SELECT payload FROM task_journal WHERE id=? AND payload_hash=?").get(row.id,row.payload_hash)?.payload;
+    if(typeof payload!=="string"||sha(payload)!==row.payload_hash)fail("invalid_task_journal");
+    const store=this.validate(row.id,JSON.parse(payload as string));this.verifyIdentity(row,store.task);this.remember(row.id,row.payload_hash,store,Buffer.byteLength(payload as string));return store;
+  }
+  /** Activity-only deltas share the authoritative DB and reference the exact
+   * committed checkpoint. They cannot introduce a model/tool receipt, change
+   * a public revision or move a task to another run. */
+  private applyHeartbeat(db:DatabaseSync,row:Row,store:AnyStore){
+    const lease=db.prepare("SELECT id,payload_hash,run_generation,revision,active_ms,last_active_at FROM task_heartbeat WHERE id=?").get(row.id) as Heartbeat|undefined;
+    if(!lease)return store;
+    if(row.pending||lease.payload_hash!==row.payload_hash||lease.run_generation!==store.runGeneration||lease.revision!==store.task.revision||store.task.status!=="running"||store.lastActiveAt===undefined||!Number.isSafeInteger(lease.active_ms)||lease.active_ms<store.task.usage.activeMs||lease.active_ms>store.task.budget.maxActiveMs||!Number.isSafeInteger(lease.last_active_at)||lease.last_active_at<0)fail("invalid_task_heartbeat");
+    store.task.usage.activeMs=lease.active_ms;store.lastActiveAt=lease.last_active_at;return store;
+  }
+  private put(db:DatabaseSync,store:AnyStore,payload:string,mirrorHash:string|null,pending:number){
+    const t=store.task,summary=summarizeTask(t);
+    db.prepare("INSERT INTO task_journal(id,root_id,parent_id,scope_key,payload,payload_hash,mirror_hash,pending,kind,title,status,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,payload_hash=excluded.payload_hash,mirror_hash=excluded.mirror_hash,pending=excluded.pending,kind=excluded.kind,title=excluded.title,status=excluded.status,updated_at=excluded.updated_at").run(t.id,rootId(t),t.parentTaskId??null,t.rootScopeKey??null,payload,sha(payload),mirrorHash,pending,summary.kind,summary.title,summary.status,summary.updatedAt);
+  }
+  private transact(db:DatabaseSync,fn:()=>void){db.exec("BEGIN IMMEDIATE");try{fn();db.exec("COMMIT");}catch(error){try{db.exec("ROLLBACK");}catch{/* a SQLite failure is not a successful commit */}throw error;}}
+  private async stamp(){const st=await fs.lstat(this.directory,{bigint:true});if(!st.isDirectory()||st.isSymbolicLink())fail("unsafe_private_directory");return `${st.ino}:${st.mtimeNs}:${st.ctimeNs}`;}
+  private async checkNamespace(db:DatabaseSync){
+    const before=await this.stamp();if(before===this.directoryStamp)return;
+    // An older executable may have created a new charged child after a
+    // downgrade. Never ignore it and thereby refund the original root.
+    const known=new Set(db.prepare("SELECT id FROM task_journal").all().map(row=>String(row.id)));
+    for(const filename of await fs.readdir(this.directory))if(/^ct_[a-f0-9]{32}\.json$/.test(filename)&&!known.has(filename.slice(0,-5)))fail("task_archive_mirror_diverged");
+    if(await this.stamp()!==before)fail("task_archive_changed_during_index");this.directoryStamp=before;
+  }
+
+  private async publishMirror(db:DatabaseSync,row:Row,store:AnyStore):Promise<TaskFileMetadata>{
+    const filename=this.file(row.id),meta=await statTaskFile(filename);
+    if(!row.pending&&sameTaskFile(this.mirrors.get(row.id),meta))return meta!;
+    const current=await readPrivateJson(filename),hash=current===undefined?null:sha(JSON.stringify(current));
+    // A cleanly exported mirror altered by an older client (or by hand) must
+    // never silently replace or be overwritten by the authoritative journal.
+    if(hash!==null&&hash!==row.payload_hash&&(!row.pending||hash!==row.mirror_hash))fail("task_archive_mirror_diverged");
+    const written=hash!==row.payload_hash;if(written)await writePrivateJson(filename,store);
+    const after=await statTaskFile(filename);if(!after)fail("unsafe_private_task_archive");
+    if(row.pending||row.mirror_hash!==row.payload_hash)db.prepare("UPDATE task_journal SET mirror_hash=payload_hash,pending=0 WHERE id=? AND payload_hash=?").run(row.id,row.payload_hash);
+    this.mirrors.set(row.id,after!);if(written)this.directoryStamp=await this.stamp();return after!;
+  }
+
+  private async initialize(){
+    if(this.db)return this.db;
+    const filename=this.databaseFile(),authority=await readPrivateJson(this.authorityFile()),marker={schema:2,ownerId:this.ownerId,storage:"sqlite"};
+    if(authority!==undefined){
+      if(!authority||typeof authority!=="object"||![1,2].includes((authority as typeof marker).schema)||(authority as typeof marker).ownerId!==this.ownerId||(authority as typeof marker).storage!=="sqlite")fail("invalid_private_task");
+      // The activation marker lives outside the DB folder. A missing or reset
+      // authoritative DB must not become an implicit import of stale mirrors.
+      try{await fs.lstat(filename);}catch(error){if((error as NodeJS.ErrnoException).code==="ENOENT")fail("task_journal_missing");throw error;}
+      await privateDirectory(path.dirname(filename));
+    }else{
+      await privateDirectory(path.dirname(filename));
+      try{const handle=await fs.open(filename,"wx",0o600);await handle.close();}catch(error){if((error as NodeJS.ErrnoException).code!=="EEXIST")throw error;}
+    }
+    const stat=await fs.lstat(filename);if(!stat.isFile()||stat.isSymbolicLink()||stat.nlink!==1||(process.platform!=="win32"&&(stat.mode&0o077)!==0))fail("unsafe_task_journal");
+    const db=new DatabaseSync(filename,{allowExtension:false});
+    try{
+      // Activated journals must not silently create an empty replacement for
+      // a missing authority table, even if the database file itself exists.
+      if(authority!==undefined){const required=(authority as typeof marker).schema===2?["journal_meta","task_journal","task_heartbeat"]:["journal_meta","task_journal"];
+        const table=db.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name=?");for(const name of required)if(!table.get(name))fail("task_journal_missing");}
+      db.exec("PRAGMA trusted_schema=OFF; PRAGMA synchronous=FULL; PRAGMA journal_mode=DELETE; CREATE TABLE IF NOT EXISTS journal_meta(id INTEGER PRIMARY KEY CHECK(id=1),owner TEXT NOT NULL,ready INTEGER NOT NULL CHECK(ready IN (0,1))); CREATE TABLE IF NOT EXISTS task_journal(id TEXT PRIMARY KEY,root_id TEXT NOT NULL,parent_id TEXT,scope_key TEXT,payload TEXT NOT NULL,payload_hash TEXT NOT NULL,mirror_hash TEXT,pending INTEGER NOT NULL CHECK(pending IN (0,1)),kind TEXT NOT NULL,title TEXT NOT NULL,status TEXT NOT NULL,updated_at TEXT NOT NULL); CREATE INDEX IF NOT EXISTS task_journal_root ON task_journal(root_id); CREATE INDEX IF NOT EXISTS task_journal_scope ON task_journal(scope_key); CREATE INDEX IF NOT EXISTS task_journal_pending ON task_journal(pending);");
+      db.prepare("INSERT OR IGNORE INTO journal_meta VALUES(1,?,0)").run(this.ownerId);
+      const state=db.prepare("SELECT owner,ready FROM journal_meta WHERE id=1").get();if(state?.owner!==this.ownerId)fail("invalid_private_task");
+      // The schema marker prevents a snapshot-only executable from ignoring
+      // committed activity deltas. Do not recreate a missing delta table in
+      // an already activated namespace: doing so could silently refund time.
+      const hotSchema=(authority as typeof marker|undefined)?.schema===2;
+      db.exec("CREATE TABLE IF NOT EXISTS task_heartbeat(id TEXT PRIMARY KEY,payload_hash TEXT NOT NULL,run_generation INTEGER NOT NULL,revision INTEGER NOT NULL,active_ms INTEGER NOT NULL,last_active_at INTEGER NOT NULL)");
+      if(!hotSchema&&db.prepare("SELECT id FROM task_heartbeat LIMIT 1").get())fail("invalid_task_heartbeat");
+      if(state!.ready!==1){
+        if(authority!==undefined)fail("task_journal_missing");
+        const ids=await this.legacy.ids();let bytes=0n;
+        for(const id of ids){const meta=await statTaskFile(this.file(id));if(!meta)fail("task_archive_missing");bytes+=meta!.size;}
+        const disk=await fs.statfs(this.directory,{bigint:true});if(disk.bavail*disk.bsize<bytes*2n+16n*1024n*1024n)fail("task_journal_insufficient_space");
+        // All legacy records and the activation marker commit together. No
+        // operation can see this connection before migration has completed.
+        db.exec("BEGIN IMMEDIATE");
+        try{
+          for(const id of ids){const before=await statTaskFile(this.file(id)),store=await this.readLegacy(id);if(!store)fail("task_archive_missing");
+            const after=await statTaskFile(this.file(id));if(!sameTaskFile(before,after))fail("task_archive_changed_during_index");
+            const payload=this.payload(store!);this.put(db,store!,payload,sha(payload),0);this.mirrors.set(id,after!);
+          }
+          db.prepare("UPDATE journal_meta SET ready=1 WHERE id=1").run();db.exec("COMMIT");
+        }catch(error){try{db.exec("ROLLBACK");}catch{/* preserve the original failure */}throw error;}
+      }
+      if(!hotSchema)await writePrivateJson(this.authorityFile(),marker);
+      this.legacy.close();
+      await this.checkNamespace(db);
+      for(const {id} of db.prepare("SELECT id FROM task_journal WHERE pending=1").all()){const row=this.row(db,String(id))!;await this.publishMirror(db,row,this.decode(db,row));}
+      // After an unclean exit, fold committed leases before exposing any
+      // snapshot. The normal pending-mirror protocol covers a second failure
+      // between folding and the compatibility export.
+      for(const {id} of db.prepare("SELECT id FROM task_heartbeat").all()){
+        const row=this.row(db,String(id));if(!row)fail("invalid_task_heartbeat");
+        const base=this.decode(db,row!);await this.publishMirror(db,row!,base);const store=this.applyHeartbeat(db,row!,base),payload=this.payload(store);
+        this.transact(db,()=>{this.put(db,store,payload,row!.payload_hash,1);db.prepare("DELETE FROM task_heartbeat WHERE id=?").run(row!.id);});
+        this.remember(String(id),sha(payload),store,Buffer.byteLength(payload));await this.publishMirror(db,this.row(db,String(id))!,store);
+      }
+      this.db=db;return db;
+    }catch(error){db.close();this.legacy.close();this.directoryStamp=undefined;this.mirrors.clear();this.cache.clear();this.cacheBytes=0;throw error;}
+  }
+  private async checkLegacy(){if(this.legacyChecked)return;for(const filename of [this.authorityFile(),this.databaseFile()]){try{await fs.lstat(filename);fail("task_journal_already_present");}catch(error){if((error as NodeJS.ErrnoException).code!=="ENOENT")throw error;}}this.legacyChecked=true;}
+
+  async read(id:string):Promise<AnyStore|undefined>{
+    if(this.mode==="legacy-json"){
+      await this.checkLegacy();await this.legacy.refresh();const meta=await statTaskFile(this.file(id)),cached=this.legacyCache.get(id);
+      if(cached&&sameTaskFile(cached,meta)){const store=structuredClone(cached.store);this.legacy.observe(store.task,meta);return store;}
+      this.legacyCache.delete(id);const store=await this.readLegacy(id);if(!store){if(this.legacy.known(id))fail("task_archive_missing");return undefined;}
+      this.legacy.observe(store.task,meta);if(meta)this.legacyCache.set(id,{...meta,store:structuredClone(store)});return store;
+    }
+    const db=await this.initialize();await this.checkNamespace(db);const row=this.row(db,id);if(!row)return undefined;
+    const store=this.decode(db,row);await this.publishMirror(db,row,store);return this.applyHeartbeat(db,row,store);
+  }
+  /** Only the two lease fields are persisted here. Full checkpoints and all
+   * dispatch admissions continue to synchronously export their exact JSON. */
+  async heartbeat(store:AnyStore):Promise<void>{
+    if(this.mode==="legacy-json"){await this.write(store);return;}
+    const db=await this.initialize();await this.checkNamespace(db);const row=this.row(db,store.task.id);if(!row)fail("task_not_found",404);
+    const base=this.decode(db,row!);await this.publishMirror(db,row!,base);const previous=this.applyHeartbeat(db,row!,base);
+    const time=store.lastActiveAt,active=store.task.usage.activeMs;
+    if(previous.task.status!=="running"||store.task.status!=="running"||store.runGeneration!==previous.runGeneration||store.task.revision!==previous.task.revision||store.task.usage.modelCalls!==previous.task.usage.modelCalls||store.task.usage.toolCalls!==previous.task.usage.toolCalls||previous.lastActiveAt===undefined||time===undefined||!Number.isSafeInteger(time)||time<0||!Number.isSafeInteger(active)||active<previous.task.usage.activeMs||active>previous.task.budget.maxActiveMs)fail("invalid_task_heartbeat");
+    this.transact(db,()=>{db.prepare("INSERT INTO task_heartbeat(id,payload_hash,run_generation,revision,active_ms,last_active_at) VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET active_ms=excluded.active_ms,last_active_at=excluded.last_active_at").run(row!.id,row!.payload_hash,store.runGeneration,store.task.revision,active,time!);});
+  }
+  async write(store:AnyStore):Promise<TaskFileMetadata|null>{
+    const id=store.task.id,filename=this.file(id);
+    if(this.mode==="legacy-json"){
+      await this.checkLegacy();await this.legacy.prepareWrite(store.task);this.legacyCache.delete(id);await writePrivateJson(filename,store);
+      const meta=await statTaskFile(filename);await this.legacy.published(store.task,meta);if(meta)this.legacyCache.set(id,{...meta,store:structuredClone(store)});return meta;
+    }
+    const db=await this.initialize();await this.checkNamespace(db);const previous=this.row(db,id);
+    if(previous){const old=this.decode(db,previous);this.verifyIdentity(previous,store.task);await this.publishMirror(db,previous,old);this.applyHeartbeat(db,previous,old);
+      if(store.inputHash!==old.inputHash||store.runGeneration<old.runGeneration||store.task.revision<old.task.revision||store.task.usage.modelCalls<old.task.usage.modelCalls||store.task.usage.toolCalls<old.task.usage.toolCalls||store.task.usage.activeMs<old.task.usage.activeMs)fail("task_journal_regression");
+    }else if(await readPrivateJson(filename)!==undefined)fail("task_archive_mirror_diverged");
+    this.validate(id,store);
+    const payload=this.payload(store);this.transact(db,()=>{this.put(db,store,payload,previous?.payload_hash??null,1);db.prepare("DELETE FROM task_heartbeat WHERE id=?").run(id);});
+    this.remember(id,sha(payload),store,Buffer.byteLength(payload));
+    return this.publishMirror(db,this.row(db,id)!,store);
+  }
+  private async queryDb(){const db=await this.initialize();await this.checkNamespace(db);return db;}
+  async members(id:string){if(this.mode==="legacy-json"){await this.checkLegacy();return this.legacy.members(id);}return (await this.queryDb()).prepare("SELECT id FROM task_journal WHERE root_id=? ORDER BY id").all(id).map(row=>String(row.id));}
+  async ids(){if(this.mode==="legacy-json"){await this.checkLegacy();return this.legacy.ids();}return (await this.queryDb()).prepare("SELECT id FROM task_journal ORDER BY id").all().map(row=>String(row.id));}
+  async scoped(scope:string){if(this.mode==="legacy-json"){await this.checkLegacy();return this.legacy.scoped(scope);}return (await this.queryDb()).prepare("SELECT id FROM task_journal WHERE scope_key=? ORDER BY id").all(scope).map(row=>String(row.id));}
+  async legacyRoots(){if(this.mode==="legacy-json"){await this.checkLegacy();return this.legacy.legacyRoots();}return (await this.queryDb()).prepare("SELECT id FROM task_journal WHERE root_id=id AND parent_id IS NULL AND scope_key IS NULL ORDER BY id").all().map(row=>String(row.id));}
+  /** Warm summary reads only compact committed rows, without acquiring the
+   * asynchronous task queue or reading the private snapshot bodies. */
+  summaryRows():AgentTaskSummary[]|undefined{return this.db?.prepare("SELECT id,kind,title,status,updated_at AS updatedAt FROM task_journal").all() as AgentTaskSummary[]|undefined;}
+  async prepareSummary(){if(this.mode==="sqlite")await this.initialize();else await this.checkLegacy();}
+  close(){this.db?.close();this.db=undefined;this.directoryStamp=undefined;this.legacy.close();this.mirrors.clear();this.cache.clear();this.cacheBytes=0;this.legacyCache.clear();}
+}

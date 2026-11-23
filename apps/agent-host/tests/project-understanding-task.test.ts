@@ -2,12 +2,13 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import os from "node:os";
 import path from "node:path";
-import {mkdir,mkdtemp,rm,writeFile,readFile} from "node:fs/promises";
+import {mkdir,mkdtemp,rm,writeFile,readFile,rename} from "node:fs/promises";
 import {setTimeout as delay} from "node:timers/promises";
 import {careerRuntimeBinding,ProjectUnderstandingTaskSchema,type ProjectUnderstandingTask,type ProjectUnderstandingTaskCreate} from "@better-me/agent-contracts";
 import { careerTaskProtocol } from "../src/kernel/model-protocol.js";
 import {AgentTaskKernel,type CareerTaskRuntime} from "../src/kernel/service.js";
 import {EvidenceBroker} from "../src/understanding/evidence-broker.js";
+import {recordProviderObservation} from "../src/tasks/provider-observation.js";
 const access={session:"synthetic-project-session",valid:async()=>true},binding=careerRuntimeBinding({kind:"native",runtimeId:"codex"});
 const input=(key="synthetic-project-task"):ProjectUnderstandingTaskCreate=>({kind:"project_understanding",workspaceKey:"synthetic-project",objective:"建立可确认的项目共识",project:{projectKey:"synthetic-project-field",label:"合成协调项目",sourceText:"参与任务回执接口。"},runtimeBinding:binding,consent:true,idempotencyKey:key,budget:{maxModelCalls:8,maxToolCalls:20,maxActiveMs:60000}});
 const command=(task:ProjectUnderstandingTask,key:string,answer="",selectedOptionIds:string[]=[])=>({expectedRevision:task.revision,sourceFingerprint:task.sourceFingerprint,runtimeBinding:task.runtimeBinding,consent:true as const,projectTurn:{expectedRevision:task.revision,idempotencyKey:key,answer,selectedOptionIds,consentToSend:true as const}});
@@ -16,6 +17,19 @@ async function settled(kernel:AgentTaskKernel,id:string){for(let i=0;i<500;i++){
 function context(prompt:string){const json=prompt.split("\n\n").find(part=>part.startsWith('{"project":'));assert.ok(json);return JSON.parse(json);}
 function reply(prompt:string,ready=true,sourceId?:string){const ctx=context(prompt),user=ctx.context.messages.filter((message:{role:string})=>message.role==="user").at(-1);return JSON.stringify({kind:"reply",message:"合成项目共识，待本人核对。",understanding:{summary:"该项目处理任务回执；不证明个人完成或生产采用。",terms:[],boundaries:["源码不证明本人贡献"],claims:[{id:"scope",text:sourceId?"代码中有回执处理入口。":"本人说明参与任务回执接口。",kind:sourceId?"source":"user",evidenceIds:[sourceId??user.id]}],unknowns:["上线情况未确认"]},readyForConfirmation:ready,...(!ready?{question:{id:"meaning",text:"回执代表哪一步完成？",why:"确定业务完成语义",options:[{id:"accepted",label:"设备接受任务"},{id:"done",label:"设备完成动作"}],allowMultiple:false}}:{})});}
 async function fixture(){const directory=await mkdtemp(path.join(os.tmpdir(),"betterme-project-kernel-"));return {directory,kernel:new AgentTaskKernel({ownerId:"synthetic-owner",directory:path.join(directory,"tasks")})};}
+
+test("project synthesis respects the last observed decision duration before spending another model call",async t=>{
+  const {directory,kernel}=await fixture();t.after(async()=>{await kernel.close();await rm(directory,{recursive:true,force:true});});
+  const file=path.join(directory,"Entry.cs");await writeFile(file,"class Entry {}\n");
+  let task=await kernel.createTask({...input("project-time-estimate"),budget:{maxModelCalls:4,maxToolCalls:10,maxActiveMs:10_000}},access);task=ProjectUnderstandingTaskSchema.parse(await kernel.grantProject(task.id,task.revision,file,access));
+  let calls=0;const grantId=task.project.grants[0]!.id;
+  const runtime:CareerTaskRuntime={runtimeFingerprint:"project-time-estimate",reasoner:async prompt=>{
+    const output={text:++calls===1?JSON.stringify({kind:"read",requests:[{grantId,operation:"read",path:"Entry.cs"}]}):reply(prompt)};
+    recordProviderObservation(output,{wallMs:12_000});return output;
+  }};
+  await kernel.run(task.id,"start",command(task,"project-time-estimate-turn"),runtime,access);task=await settled(kernel,task.id);
+  assert.equal(task.status,"budget_exhausted",task.error??task.status);assert.equal(task.error,"active_time_budget_estimate");assert.equal(task.usage.modelCalls,1);assert.equal(calls,1);assert.ok(task.project.evidence.some(item=>item.path==="Entry.cs"));
+});
 
 test("oversized mandatory project context stops before a model reservation and can resume the same original user turn",async t=>{
   const {directory,kernel}=await fixture();t.after(async()=>{await kernel.close();await rm(directory,{recursive:true,force:true});});
@@ -111,7 +125,9 @@ test("restart resumes the saved batch cursor without duplicating the completed r
   let task=await kernel.createTask(input("adaptive-resume-task"),access);task=ProjectUnderstandingTaskSchema.parse(await kernel.grantProject(task.id,task.revision,notes,access));const grantId=task.project.grants[0]!.id;let calls=0;
   const runtime:CareerTaskRuntime={runtimeFingerprint:"adaptive-resume",reasoner:async prompt=>{calls++;return calls===1?JSON.stringify({kind:"read",requests:[{grantId,operation:"read",path:"one.cs"},{grantId,operation:"read",path:"two.cs"}]}):reply(prompt);}};
   await kernel.run(task.id,"start",command(task,"adaptive-first-turn","合成补充一次"),runtime,access);await entered.promise;await kernel.close();
+  const mirror=path.join(tasks,task.id+".json"),backup=path.join(directory,"checkpoint-compatibility-backup.json");await rename(mirror,backup);
   kernel=new AgentTaskKernel({ownerId:"synthetic-owner",directory:tasks});task=await read(kernel,task.id);
+  assert.equal(await readFile(mirror,"utf8"),await readFile(backup,"utf8"));
   assert.equal(task.status,"interrupted");assert.equal(task.project.turnCount,1);assert.equal(task.project.checkpoint?.pendingSteps,1);assert.equal(task.usage.toolCalls,2);assert.equal(task.project.evidence.length,1);
   const resume={...command(task,"adaptive-resume-once"),projectTurn:{...command(task,"adaptive-resume-once").projectTurn,resumeCheckpoint:{turn:1,mode:"continue" as const}}};
   await kernel.run(task.id,"resume",resume,runtime,access);task=await settled(kernel,task.id);assert.equal(task.status,"awaiting_review",task.error);assert.equal(calls,2);assert.equal(task.project.turnCount,1);

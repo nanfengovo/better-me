@@ -59,6 +59,28 @@ test("Top-K retains every source and manifest, exact UTF-16 pages are charged an
   assert.equal(task.evidence.find(item=>item.startOffset===offset)!.startLine,2);
 });
 
+test("the last JD decision may close but cannot spend a page read that has no following model slot",async t=>{
+  const {kernel}=await fixture(t),data=input("jd-last-decision");data.budget={maxModelCalls:1,maxToolCalls:3,maxActiveMs:60000};let calls=0;
+  let task=await kernel.createTask(data,access);
+  await kernel.run(task.id,"start",command(task),{runtimeFingerprint:"synthetic-generation",reasoner:async prompt=>{
+    calls++;const state=context(prompt);return JSON.stringify({kind:"read_evidence",handle:state.evidenceManifest[0]!.handle,offset:0,length:20});
+  }},access);task=await settled(kernel,task.id);
+  assert.equal(task.status,"budget_exhausted");assert.equal(task.error,"model_call_budget");assert.equal(calls,1);assert.equal(task.usage.modelCalls,1);assert.equal(task.usage.toolCalls,0);assert.equal(task.result,undefined);
+  task=await kernel.budget(task.id,task.revision,{...task.budget,maxModelCalls:2},access) as JdMatchTask;
+  await kernel.run(task.id,"resume",command(task),{runtimeFingerprint:"synthetic-generation",reasoner:async prompt=>{calls++;assert.match(prompt,/read_deferred/);return match(context(prompt));}},access);task=await settled(kernel,task.id);
+  assert.equal(task.status,"awaiting_review",task.error);assert.equal(task.usage.modelCalls,2);assert.equal(task.usage.toolCalls,0);assert.equal(calls,2);
+});
+
+test("an exhausted JD page budget gives one closing correction without a fake read",async t=>{
+  const {kernel}=await fixture(t),data=input("jd-tool-closing"),budget={maxModelCalls:3,maxToolCalls:1,maxActiveMs:60000};let calls=0;
+  let task=await kernel.createTask({...data,budget},access);
+  await kernel.run(task.id,"start",command(task),{runtimeFingerprint:"synthetic-generation",reasoner:async prompt=>{
+    const state=context(prompt);if(++calls<=2)return JSON.stringify({kind:"read_evidence",handle:state.evidenceManifest[0]!.handle,offset:0,length:20});
+    assert.match(prompt,/read_deferred/);assert.match(prompt,/"mode":"closing"/);return match(state);
+  }},access);task=await settled(kernel,task.id);
+  assert.equal(task.status,"awaiting_review",task.error);assert.equal(calls,3);assert.equal(task.usage.toolCalls,1);assert.equal(task.usage.modelCalls,3);
+});
+
 test("explicit full reports share the JD ledger, charge missing-report repair and bind complete original claims locally",async t=>{
   const {kernel,directory}=await fixture(t),data=input("synthetic-jd-full-report");data.matching.reportRequested=true;
   let task=await kernel.createTask(data,access),calls=0;

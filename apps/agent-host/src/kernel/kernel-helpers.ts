@@ -10,6 +10,7 @@ import {
   type GrowthPracticeTask,
   type JdMatchTask,
   type MockInterviewTask,
+  type StudioCommitteeTask,
   type ProjectUnderstandingTask,
   type UnderstandingGrant,
 } from "@better-me/agent-contracts";
@@ -23,6 +24,7 @@ import type { ProjectContextBudget } from "./project-context-compiler.js";
 import type { CommitteeTaskState } from "./studio-committee.js";
 import type { ScopedCapabilityDiscovery } from "./capability-discovery.js";
 import { careerDecisionState, careerSourceManifests } from "./career-decision.js";
+import type { ClosingReservation } from "./budget-controller.js";
 
 export type Store<T extends AgentTask = CareerTask> = {
   schema: 1;
@@ -39,27 +41,20 @@ export type Store<T extends AgentTask = CareerTask> = {
   runGeneration: number;
   /** Only an explicit resume may reuse exact immutable observations from earlier runs. */
   careerResumeHistory?: boolean;
+  /** Historical field name; common non-project career decision closing slots, only while running. */
+  careerClosingReserve?: ClosingReservation;
+  /** Internal run-scoped lease, never exposed in task or user input. */
+  accountClosingId?: string;
 };
 
 export type AnyStore = Store<AgentTask>;
 export type CareerTaskAccess = { session: string; valid: () => Promise<boolean> };
-export type CareerTaskRuntime = { reasoner: CareerTaskReasoner; runtimeFingerprint: string; supportsImages?: boolean; release?: () => void; projectContextBudget?: ProjectContextBudget };
+export type CareerTaskRuntime = { reasoner: CareerTaskReasoner; runtimeFingerprint: string; supportsImages?: boolean; release?: () => void; projectContextBudget?: ProjectContextBudget; accountClosingId?:string };
 export type CareerTaskRun = z.infer<typeof AgentTaskRunSchema>;
 export type AgentTaskCommand =
   | { kind: "start" | "resume" | "answer"; input: Omit<CareerTaskRun, "expectedRevision">; runtime: CareerTaskRuntime }
   | { kind: "pause" | "revoke" }
   | { kind: "budget"; budget: CareerTaskBudget };
-export type Active = {
-  token: number;
-  startRevision: number;
-  session: string;
-  controller: AbortController;
-  elapsedTimer?: ReturnType<typeof setTimeout>;
-  heartbeat?: ReturnType<typeof setInterval>;
-  runtime: CareerTaskRuntime;
-  access: CareerTaskAccess;
-  released: boolean;
-};
 export type Change = (s: Store) => void | false | Promise<void | false>;
 export type AnyChange = (s: AnyStore) => void | false | Promise<void | false>;
 
@@ -91,6 +86,10 @@ export const jdStore = (s: AnyStore): Store<JdMatchTask> => {
 export const interviewStore = (s: AnyStore): Store<MockInterviewTask> => {
   if (s.task.kind !== "mock_interview") fail("task_kind_not_supported_by_operation", 422);
   return s as Store<MockInterviewTask>;
+};
+export const committeeStore = (s: AnyStore): Store<StudioCommitteeTask> => {
+  if (s.task.kind !== "studio_committee") fail("task_kind_not_supported_by_operation", 422);
+  return s as Store<StudioCommitteeTask>;
 };
 export const growthPracticeStore = (s: AnyStore): Store<GrowthPracticeTask> => {
   if (s.task.kind !== "growth_practice") fail("task_kind_not_supported_by_operation", 422);
@@ -145,7 +144,7 @@ export function stage(t: AgentTask, status: CareerTask["status"], code?: string)
     if (code) {
       t.project.error = {
         code,
-        message: code==="tool_call_budget"?"工具额度不足以继续并核验来源。已读证据与原轮次保留，调整额度后可恢复。":code==="model_call_budget"?"模型额度不足。已读证据与原轮次保留，调整额度后可恢复。":code==="active_time_budget"?"本轮活动时间额度已用尽。进度和回执保留，等待明确恢复。":`本轮已停止（${code}），历史与已用额度保留；请核对后明确继续。`,
+        message: code==="tool_call_budget"?"工具额度不足以继续并核验来源。已读证据与原轮次保留，调整额度后可恢复。":code==="model_call_budget"?"模型额度不足。已读证据与原轮次保留，调整额度后可恢复。":code==="active_time_budget"?"本轮活动时间额度已用尽。进度和回执保留，等待明确恢复。":code==="active_time_budget_estimate"?"根据最近的真实推理耗时，预计剩余活动时间不足以完成下一次推理。证据和原轮次已保留，调整额度后可明确恢复。":`本轮已停止（${code}），历史与已用额度保留；请核对后明确继续。`,
         recoverable: status !== "revoked",
       };
     } else {

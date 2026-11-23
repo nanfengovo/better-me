@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { toJsonSchema } from "@langchain/core/utils/json_schema";
 import { ChatOpenAI } from "@langchain/openai";
 import { careerRuntimeBinding, type CareerTask, type ResumeCandidateSource } from "@better-me/agent-contracts";
@@ -30,25 +30,39 @@ export function createCareerTaskRuntimeResolver(deps: {
 }) {
   // makeOwner constructs this resolver exactly once. Adapters are reused across
   // task kinds and turns; per-turn lease checks/watchers are never cached.
-  const adapters = new Map<string, { session?: string; pending: Promise<CareerTaskReasoner> }>();
+  const adapters = new Map<string, { session: string; pending: Promise<CareerTaskReasoner>; holders: number; used: number }>();
+  let adapterSequence = 0;
   const nativeAdapters = new NativeTaskAdapters();
   let closed = false;
-  async function adapter(key: string, create: () => Promise<CareerTaskReasoner>, session?: string) {
+  async function adapter(fingerprint: string, session: string, create: () => Promise<CareerTaskReasoner>) {
     if (closed) throw new NativeToolError("runtime_resolver_closed", 409);
+    const key = hash([session, fingerprint]);
     let entry = adapters.get(key);
     if (!entry) {
-      if (adapters.size >= 32) throw new NativeToolError("runtime_pool_capacity", 503);
+      if (adapters.size >= 32) {
+        const idle = [...adapters].filter(([, value]) => value.holders === 0).sort((a, b) => a[1].used - b[1].used)[0];
+        if (!idle) throw new NativeToolError("runtime_pool_capacity", 503);
+        adapters.delete(idle[0]);
+      }
       const pending = Promise.resolve().then(create);
-      entry = { session, pending }; adapters.set(key, entry);
+      entry = { session, pending, holders: 0, used: ++adapterSequence }; adapters.set(key, entry);
       // A rejected construction can be explicitly tried again; never retain a
       // failed promise or retry a model dispatch inside this pool.
       void pending.catch(() => { if (adapters.get(key)?.pending === pending) adapters.delete(key); });
     }
-    const selected = await entry.pending;
-    if (closed) throw new NativeToolError("runtime_resolver_closed", 409);
-    return selected;
+    const acquired = entry;
+    acquired.holders++; acquired.used = ++adapterSequence;
+    let released = false;
+    const release = () => { if (!released) { released = true; acquired.holders--; acquired.used = ++adapterSequence; } };
+    const current = () => !released && !closed && adapters.get(key) === acquired;
+    try {
+      const reasoner = await acquired.pending;
+      if (!current()) throw new NativeToolError(closed ? "runtime_resolver_closed" : "runtime_binding_changed", 409);
+      return { reasoner, current, release };
+    } catch (error) { release(); throw error; }
   }
   const resolve = async (runtime: UnderstandingRuntime, lease: NativeLease, task: Pick<CareerTask,"id"|"runtimeBinding">, cancel: () => Promise<void>) => {
+    const accountClosingId = deps.usage ? randomUUID() : undefined;
     const checkLease = async () => { if (!await lease.valid()) throw new NativeToolError("identity_changed", 409); };
     await checkLease();
     let reasoner: CareerTaskReasoner | undefined;
@@ -57,6 +71,7 @@ export function createCareerTaskRuntimeResolver(deps: {
     let release: (() => void) | undefined;
     let nativeReleased = false;
     let nativeBindingCurrent: (()=>boolean) | undefined;
+    let configuredBindingCurrent: (()=>boolean) | undefined;
     let preferred: string | undefined;
     let authorization: { id: string; fingerprint: string } | undefined;
     let chatGptAuthorization: string | undefined;
@@ -80,7 +95,7 @@ export function createCareerTaskRuntimeResolver(deps: {
       const pin = chatGptAuthorization;
       usageLabel = `ChatGPT · ${runtime.model}`; usageKind = "chatgpt";
       runtimeFingerprint = hash(["owner-chatgpt-v1", runtime.profileId, runtime.model, pin]);
-      reasoner = await adapter(runtimeFingerprint, async () => async (prompt, signal, phase, images, candidateSource, analysisContract) => {
+      const acquired = await adapter(runtimeFingerprint, lease.session, async () => async (prompt, signal, phase, images, candidateSource, analysisContract) => {
         if (images?.length) throw new NativeToolError("task_images_not_supported", 422);
         const protocol = careerTaskProtocol(phase, candidateSource, analysisContract);
         const started = performance.now();
@@ -98,6 +113,7 @@ export function createCareerTaskRuntimeResolver(deps: {
         });
         return output;
       });
+      reasoner = acquired.reasoner; release = acquired.release; configuredBindingCurrent = acquired.current;
     } else if (runtime.kind === "model") {
       const settings = structuredClone(runtime.modelSettings);
       if (!settings.baseUrl) throw new NativeToolError("explicit_endpoint_required", 400);
@@ -105,7 +121,7 @@ export function createCareerTaskRuntimeResolver(deps: {
       // credentials stay in this run's memory, never in the task JSON.
       runtimeFingerprint = hash(["configured-model-v1", settings]);
       usageLabel = settings.model; usageKind = "model";
-      reasoner = await adapter(runtimeFingerprint, async () => {
+      const acquired = await adapter(runtimeFingerprint, lease.session, async () => {
         if (deps.reasoner) return deps.reasoner(structuredClone(runtime));
         const model = buildModel(settings, { maxRetries: 0 });
         return async (prompt, signal, phase, images, candidateSource, analysisContract) => {
@@ -153,6 +169,7 @@ export function createCareerTaskRuntimeResolver(deps: {
           return output;
         };
       });
+      reasoner = acquired.reasoner; release = acquired.release; configuredBindingCurrent = acquired.current;
     } else {
       await deps.scan();
       const selected = runtime.kind === "native" ? runtime.runtimeId : preferred!;
@@ -191,6 +208,7 @@ export function createCareerTaskRuntimeResolver(deps: {
       if (closed) throw new NativeToolError("runtime_resolver_closed", 409);
       if (nativeReleased) throw new NativeToolError("native_task_binding_released", 409);
       if (nativeBindingCurrent && !nativeBindingCurrent()) throw new NativeToolError("native_task_binding_changed", 409);
+      if (configuredBindingCurrent && !configuredBindingCurrent()) throw new NativeToolError("runtime_binding_changed", 409);
       await checkLease();
       if (runtime.kind === "unified") {
         const policy = await deps.routing.policy();
@@ -199,7 +217,7 @@ export function createCareerTaskRuntimeResolver(deps: {
       if (authorization && await deps.nativeTools.authorizationFingerprint(authorization.id, lease) !== authorization.fingerprint) throw new NativeToolError("authorization_changed", 409);
       if (runtime.kind === "chatgpt" && await accountCall(() => deps.chatGpt!.authorizationFingerprint(runtime.profileId)) !== chatGptAuthorization) throw new NativeToolError("authorization_changed", 409);
     };
-    return { runtimeFingerprint, release, supportsImages:runtime.kind==="model", projectContextBudget:deps.projectContextBudget, reasoner: async (prompt: string, signal: AbortSignal, phase: CareerTaskModelPhase, images?:import("../kernel/model-protocol.js").TaskImage[], candidateSource?:ResumeCandidateSource, analysisContract?:Record<string,unknown>) => {
+    return { runtimeFingerprint, release, accountClosingId, supportsImages:runtime.kind==="model", projectContextBudget:deps.projectContextBudget, reasoner: async (prompt: string, signal: AbortSignal, phase: CareerTaskModelPhase, images?:import("../kernel/model-protocol.js").TaskImage[], candidateSource?:ResumeCandidateSource, analysisContract?:Record<string,unknown>) => {
       try{
         careerTaskProtocol(phase, candidateSource, analysisContract);
         signal.throwIfAborted(); await checkBinding();
@@ -213,7 +231,7 @@ export function createCareerTaskRuntimeResolver(deps: {
             const observed = providerObservation(result);
             return observed?.inputTokens !== undefined && observed.outputTokens !== undefined
               ? { inputTokens: observed.inputTokens, outputTokens: observed.outputTokens, ...(observed.cachedInputTokens !== undefined && {cachedInputTokens: observed.cachedInputTokens}) } : undefined;
-          }) : await send();
+          }, accountClosingId) : await send();
         };
         // Acquire the task slot before account admission. A duplicate in-flight
         // request cannot reserve a second model call or launch a second CLI.
@@ -240,7 +258,7 @@ export function createCareerTaskRuntimeResolver(deps: {
     invalidateSession(session: string) {
       // Do not retain configured credentials after sign-out; native closures
       // from other still-valid sessions stay in their own authorization scope.
-      for (const [key, entry] of adapters) if (!entry.session || entry.session === session) adapters.delete(key);
+      for (const [key, entry] of adapters) if (entry.session === session) adapters.delete(key);
       nativeAdapters.invalidateSession(session);
     },
     close() { closed = true; adapters.clear(); nativeAdapters.close(); },

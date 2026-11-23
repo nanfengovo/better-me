@@ -13,8 +13,8 @@ const chat=(key:string):FreeChatTaskCreate=>({kind:"free_chat",workspaceKey:key,
 const command=(task:AgentTask)=>({expectedRevision:task.revision,sourceFingerprint:"sourceFingerprint"in task?task.sourceFingerprint:"",runtimeBinding,consent:true as const});
 const association=(rootScopeKey:string,previewToken:string):TaskScopeAssociationRequest=>({rootScopeKey,previewToken,confirmation:"associate_records_and_usage_only"});
 async function stopped(kernel:AgentTaskKernel,id:string){for(let i=0;i<200;i++){const task=await kernel.readTask(id);if(task.status!=="running")return task;await delay(5);}throw new Error("synthetic task did not stop");}
-async function setup(t:test.TestContext){
-  const directory=await mkdtemp(path.join(os.tmpdir(),"betterme-task-association-")),kernel=new AgentTaskKernel({ownerId:"synthetic-owner",directory});
+async function setup(t:test.TestContext,legacy=false){
+  const directory=await mkdtemp(path.join(os.tmpdir(),"betterme-task-association-")),kernel=new AgentTaskKernel({ownerId:"synthetic-owner",directory,...(legacy?{storageMode:"legacy-json" as const}:{})});
   const kernels=[kernel],track=(next:AgentTaskKernel)=>{kernels.push(next);return next;};
   t.after(async()=>{for(const current of kernels)await current.close();await rm(directory,{recursive:true,force:true});});
   return {directory,kernel,track};
@@ -82,7 +82,7 @@ test("running and revoked groups require stopping/review; association cannot aut
 });
 
 test("atomic registry is owner-bound and rejects unconfirmed unscoped members or corrupted mappings",async t=>{
-  const {kernel,directory}=await setup(t),root=await kernel.createTask(chat("tamper-root"),access),token=(await kernel.previewLegacyScopes("target",access)).candidates[0]!.previewToken!;
+  const {kernel,directory}=await setup(t,true),root=await kernel.createTask(chat("tamper-root"),access),token=(await kernel.previewLegacyScopes("target",access)).candidates[0]!.previewToken!;
   await kernel.associateLegacyScope(root.id,association("target",token),access);
   const raw=JSON.parse(await readFile(path.join(directory,`${root.id}.json`),"utf8")),id=`ct_${"f".repeat(32)}`;
   raw.task={...raw.task,id,parentTaskId:root.id,rootTaskId:root.id};await writePrivateJson(path.join(directory,`${id}.json`),raw);
@@ -92,7 +92,7 @@ test("atomic registry is owner-bound and rejects unconfirmed unscoped members or
 });
 
 test("old records without stored rootTaskId obtain a derived lineage, not a journal rewrite",async t=>{
-  const {kernel,directory}=await setup(t),task=await kernel.createTask(chat("pre-lineage"),access),file=path.join(directory,`${task.id}.json`),raw=JSON.parse(await readFile(file,"utf8"));
+  const {kernel,directory}=await setup(t,true),task=await kernel.createTask(chat("pre-lineage"),access),file=path.join(directory,`${task.id}.json`),raw=JSON.parse(await readFile(file,"utf8"));
   delete raw.task.rootTaskId;await writePrivateJson(file,raw);const before=await readFile(file,"utf8");
   const token=(await kernel.previewLegacyScopes("oldest",access)).candidates[0]!.previewToken!,result=await kernel.associateLegacyScope(task.id,association("oldest",token),access);
   assert.equal(result.task.rootTaskId,task.id);assert.equal(result.task.rootScopeKey,"oldest");assert.equal(await readFile(file,"utf8"),before);

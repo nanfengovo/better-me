@@ -20,6 +20,36 @@ async function settled(kernel:AgentTaskKernel,id:string){
   for(let n=0;n<500;n++){const task=CareerTaskSchema.parse(await kernel.readTask(id));if(task.status!=="running")return task;await delay(8);}
   throw Error("task_not_settled");
 }
+test("ordinary career investigation preserves its final decision against a sibling on the shared root",async t=>{
+  const directory=await mkdtemp(path.join(os.tmpdir(),"betterme-career-shared-closing-")),kernel=new AgentTaskKernel({ownerId:"synthetic-owner",directory});
+  const entered=Promise.withResolvers<void>(), release=Promise.withResolvers<void>();
+  t.after(async()=>{release.resolve();await kernel.close();await rm(directory,{recursive:true,force:true});});
+  const root=await kernel.createTask({kind:"free_chat",workspaceKey:input.workspaceKey,objective:"合成共享任务",conversation:{messages:[{id:"u1",role:"user",content:"核对资料"}]},runtimeBinding:binding,consent:true,idempotencyKey:"shared-closing-root",budget:{maxModelCalls:3,maxToolCalls:5,maxActiveMs:60_000}},access);
+  let task=await kernel.createTask({...input,parentTaskId:root.id,budget:undefined,idempotencyKey:"shared-closing-child"},access),calls=0;
+  await kernel.run(task.id,"start",{expectedRevision:task.revision,sourceFingerprint:task.resume.sourceFingerprint,runtimeBinding:binding,consent:true},{runtimeFingerprint:"shared-closing",reasoner:async()=>{
+    if(++calls===1)return JSON.stringify(readJob);
+    if(calls===2){entered.resolve();await release.promise;return JSON.stringify(readResume);}
+    return JSON.stringify(draft);
+  }},access);
+  await entered.promise;
+  const ready=await kernel.readTask(root.id);
+  try{
+    await assert.rejects(kernel.run(root.id,"start",{expectedRevision:ready.revision,sourceFingerprint:root.sourceFingerprint,runtimeBinding:binding,consent:true},{runtimeFingerprint:"shared-closing",reasoner:async()=>"{}"},access),/model_call_budget/);
+  }finally{release.resolve();}
+  task=await settled(kernel,task.id);assert.equal(task.status,"awaiting_review",task.error);assert.equal(task.rootLedger?.usage.modelCalls,3);
+});
+test("observed decision latency stops an unaffordable next send without losing collected evidence",async t=>{
+  const directory=await mkdtemp(path.join(os.tmpdir(),"betterme-career-time-budget-")),kernel=new AgentTaskKernel({ownerId:"synthetic-owner",directory});
+  t.after(async()=>{await kernel.close();await rm(directory,{recursive:true,force:true});});
+  let task=await kernel.createTask({...input,idempotencyKey:"career-time-budget",budget:{maxModelCalls:4,maxToolCalls:5,maxActiveMs:10_000}},access),calls=0;
+  await kernel.run(task.id,"start",{expectedRevision:task.revision,sourceFingerprint:task.resume.sourceFingerprint,runtimeBinding:binding,consent:true},{runtimeFingerprint:"time-budget-fixture",reasoner:async()=>{
+    const output={text:JSON.stringify([readJob,readResume,draft][calls++])};
+    recordProviderObservation(output,{wallMs:12_000});return output;
+  }},access);task=await settled(kernel,task.id);
+  assert.equal(task.status,"budget_exhausted",task.error??task.status);assert.equal(task.error,"career_closing_budget");assert.equal(calls,1);
+  assert.ok(task.events.some(item=>item.kind==="budget"&&item.detail.includes("Estimated next decision 12000ms")));
+  assert.equal(task.usage.modelCalls,1);assert.equal(task.evidence.some(item=>item.kind==="job"),true);
+});
 test("closing decision refuses costly exploration, keeps evidence, and explicitly resumes immutable observations after restart",async t=>{
   const directory=await mkdtemp(path.join(os.tmpdir(),"betterme-career-closure-"));
   let kernel=new AgentTaskKernel({ownerId:"synthetic-owner",directory});

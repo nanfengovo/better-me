@@ -22,8 +22,8 @@ const cmd=(t:CareerTask)=>({expectedRevision:t.revision,sourceFingerprint:t.resu
 const options=(reasoner:UnderstandingReasoner,fp="faked-public-destination")=>({reasoner,runtimeFingerprint:fp});
 const state=(p:string)=>JSON.parse(p.split("\n\n").at(-1)!) as {evidence:CareerTaskEvidence[];directoryManifest:{id:string;label:string}[];recentObservations:unknown[]};
 const tool=(name:string,args:Record<string,unknown>={})=>JSON.stringify({kind:"tool",tool:name,...args});
-async function fixture(fn:(service:CareerTaskService,dir:string)=>Promise<void>){
-  const dir=await mkdtemp(path.join(os.tmpdir(),"betterme-career-synthetic-"));const s=new CareerTaskService({ownerId:"synthetic-A",directory:path.join(dir,"owner")});
+async function fixture(fn:(service:CareerTaskService,dir:string)=>Promise<void>,legacy=false){
+  const dir=await mkdtemp(path.join(os.tmpdir(),"betterme-career-synthetic-"));const s=new CareerTaskService({ownerId:"synthetic-A",directory:path.join(dir,"owner"),...(legacy?{storageMode:"legacy-json" as const}:{})});
   try{await fn(s,dir);}finally{await s.close();await rm(dir,{recursive:true,force:true});}
 }
 async function settled(s:CareerTaskService,id:string){for(let i=0;i<400;i++){const t=await s.get(id);if(t.status!=="running")return t;await delay(4);}throw Error("synthetic wait expired");}
@@ -128,7 +128,7 @@ test("crash orphan is recoverable but not running, bounded active-time charge; c
   try{t=await restart.get(t.id);assert.equal(t.status,"interrupted");assert.equal(t.usage.activeMs,2000);assert.equal(t.usage.modelCalls,2);
     assert.equal((await restart.list())[0]!.revision,t.revision);await assert.rejects(restart.run(t.id,"start",cmd(t),options(async()=>"{}"),access),/not_runnable/);
   }finally{await restart.close();}
-}));
+},true));
 
 test("no invented references, ownership upgrades, multiple changed sentences or draft without the selected original",()=>fixture(async s=>{
   let t=await s.create(sample());let calls=0;await s.run(t.id,"start",cmd(t),options(async p=>{

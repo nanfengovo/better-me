@@ -7,6 +7,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { careerRuntimeBinding,type MockInterviewTask,type MockInterviewTaskCreate,type JdMatchTask } from "@better-me/agent-contracts";
 import { AgentTaskKernel,type CareerTaskRuntime } from "../src/kernel/service.js";
 import { readPrivateJson } from "../src/identity/private-json.js";
+import { recordProviderObservation } from "../src/tasks/provider-observation.js";
 
 const access={session:"synthetic-interview",valid:async()=>true},binding=careerRuntimeBinding({kind:"native",runtimeId:"codex"});
 const focus={question:"请说明接口异常重试的测试边界？",gapItem:"接口异常重试",corePoints:["本人职责","异常覆盖"]};
@@ -56,6 +57,20 @@ test("wrong parent kind, changed parent snapshot, runtime, scope and child budge
   const runtime={runtimeFingerprint:"synthetic-generation",reasoner:async(prompt:string)=>question(context(prompt))};
   await assert.rejects(kernel.run(task.id,"start",{...command(task),interviewAction:"finish"},runtime,access),/interview_action_unexpected/);
   task=await read(kernel,task.id);assert.equal(task.status,"ready");assert.equal(task.usage.modelCalls,0);
+});
+
+test("interview defers an evidence read when observed model time cannot fund the next question",async t=>{
+  const {kernel}=await fixture(t),created=await parent(kernel,"interview-time-budget"),p=await kernel.budget(created.id,created.revision,{...created.budget,maxActiveMs:60000},access) as JdMatchTask;
+  let calls=0,task=await kernel.createTask(input(p,"interview-time"),access);
+  const run:CareerTaskRuntime={runtimeFingerprint:"synthetic-generation",reasoner:async prompt=>{
+    const state=context(prompt);calls++;if(calls===1){const response={text:JSON.stringify({kind:"read_evidence",handle:state.evidenceManifest[0]!.handle,offset:0,length:20}),finishReason:"stop"};recordProviderObservation(response,{wallMs:120000});return response;}
+    assert.equal(state.phase,"interview");assert.match(prompt,/read_deferred/);assert.match(prompt,/"estimatedDecisionMs":120000/);assert.doesNotMatch(prompt,/"providerObservation"|"providerCallOrdinal"|"observedWallMs"/);return question(state);
+  }};
+  await kernel.run(task.id,"start",command(task),run,access);task=await settled(kernel,task.id);
+  assert.equal(task.status,"budget_exhausted");assert.equal(task.error,"active_time_budget_estimate");assert.equal(calls,1);assert.equal(task.usage.toolCalls,0);assert.equal(task.conversation.messages.length,0);assert.equal(task.interview.receipt,undefined);
+  const root=await kernel.readTask(p.id);await kernel.budget(p.id,root.revision,{...root.budget,maxActiveMs:240000},access);
+  task=await read(kernel,task.id);await kernel.run(task.id,"resume",command(task),run,access);task=await settled(kernel,task.id);
+  assert.equal(task.status,"awaiting_answer",task.error);assert.equal(calls,2);assert.equal(task.usage.toolCalls,0);assert.equal(task.interview.receipt,undefined);
 });
 
 test("premature receipts, changed answer quotes and unsupported rewrite metrics are rejected and repairs share the ledger",async t=>{

@@ -336,9 +336,9 @@ export class ModelUsageMeter {
    * The durable account quota is reserved before any provider operation; actual
    * reported usage remains telemetry, not the quota authority. */
   async dispatch<T>(label: string, kind: ModelUsageEntry["kind"], signal: AbortSignal | undefined,
-    send: () => Promise<T>, usage?: (result: T) => ProviderTokenUsage | undefined): Promise<T> {
+    send: () => Promise<T>, usage?: (result: T) => ProviderTokenUsage | undefined, closingId?:string): Promise<T> {
     signal?.throwIfAborted();
-    await this.accountBudget?.reserve(signal);
+    await this.accountBudget?.reserve(signal,closingId);
     signal?.throwIfAborted();
     const finish = this.begin(label, kind);
     try {

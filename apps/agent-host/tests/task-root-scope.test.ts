@@ -12,7 +12,7 @@ const chat=(key:string):FreeChatTaskCreate=>({kind:"free_chat",workspaceKey:key,
 
 test("settings can inspect only the public workspace binding, without reconciling an interrupted archive",async t=>{
   const directory=await mkdtemp(path.join(os.tmpdir(),"betterme-inspect-binding-")),ownerId="synthetic-owner";
-  let kernel=new AgentTaskKernel({ownerId,directory});t.after(async()=>{await kernel.close();await rm(directory,{recursive:true,force:true});});
+  let kernel=new AgentTaskKernel({ownerId,directory,storageMode:"legacy-json"});t.after(async()=>{await kernel.close();await rm(directory,{recursive:true,force:true});});
   const root=await kernel.createTask(chat("pinned"),access),scope=root.rootScopeKey!;
   await kernel.close();
   // Simulate a process exiting without a final heartbeat, using only the temporary owner.
@@ -69,7 +69,7 @@ test("scope association rejects mismatched explicit parents and leaves legacy an
 
 test("task summary stays bounded and reports abandoned work without rewriting private archives", async t => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "betterme-task-summary-"));
-  const kernel = new AgentTaskKernel({ ownerId: "synthetic-owner", directory });
+  const kernel = new AgentTaskKernel({ ownerId: "synthetic-owner", directory, storageMode:"legacy-json" });
   t.after(async () => { await kernel.close(); await rm(directory, { recursive: true, force: true }); });
   const older = await kernel.createTask({
     kind: "project_understanding", workspaceKey: "summary-project", rootScopeKey: "summary-project",
@@ -125,7 +125,7 @@ test("manual group pause stops a pending descendant without overwriting its wait
 
 test("a cold many-task summary does not hold back pause and cannot overwrite its committed status", async t => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "betterme-task-summary-pause-"));
-  const kernel = new AgentTaskKernel({ ownerId: "synthetic-owner", directory });
+  const kernel = new AgentTaskKernel({ ownerId: "synthetic-owner", directory, storageMode:"legacy-json" });
   const entered = Promise.withResolvers<void>();
   const finish = Promise.withResolvers<string>();
   const summaryEntered = Promise.withResolvers<void>();

@@ -1,5 +1,6 @@
 import type { AgentTask, AgentTaskCreate, CareerTaskCreate } from "@better-me/agent-contracts";
-import type { Active, CareerTaskAccess } from "./kernel-helpers.js";
+import type { CareerTaskAccess } from "./kernel-helpers.js";
+import type { Active } from "./task-run-lifecycle.js";
 import { fail } from "./kernel-helpers.js";
 
 export type TaskKind = NonNullable<AgentTask["kind"]>;
