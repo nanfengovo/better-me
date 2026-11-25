@@ -94,6 +94,117 @@ test("role-led discovery accepts no client-supplied posting, keeps evidence sepa
   } finally { repo.close(); }
 });
 
+test("official saves append observations and versioned JD text, even with concurrent or late receipts", async () => {
+  let observedAt = "2026-11-25T02:00:00.000Z";
+  const repo = openJobRepository(":memory:", { now: () => observedAt });
+  const transport = { async request() { throw new Error("Fixture must not reach the network."); } };
+  const job = { url: "https://careers.example.org/jobs/1", company: "Example", title: "Software Engineer",
+    description: "3 years of C# experience. No travel required.", jobId: "1", availability: "open" as const,
+    verification: "official-detail" as const, verificationEvidence: "Official employer posting", travel: "unknown" as const, matchedSkills: ["C#"] };
+  const app = createToolRegistry([...createOfficialJobDiscoveryTools({ repository: repo, now: () => observedAt, transport, detailTransport: transport },
+    async () => ({ observedAt, status: "partial", queries: [], candidates: [{ ...job }], warnings: [] }))]);
+  const discover = async () => success(await app.execute<OfficialJobDiscoveryResult>("jobs.discover-official", { role: "Software Engineer", skills: ["C#"] }, context())).candidates[0]!.candidateId!;
+  const save = async (candidateId: string, key: string) => success(await app.execute<ImportReceipt>("jobs.import-discovered-official", { candidateId }, context(key)));
+  try {
+    const first = await save(await discover(), "first-details");
+    observedAt = "2026-11-25T02:05:00.000Z";
+    const same = await save(await discover(), "same-text-new-read");
+    assert.equal(same.counts.newObservations, 1);
+    assert.equal(same.counts.newSnapshots, 0);
+    const originalText = job.description;
+    job.description = "Intermediate unpublished revision of the job responsibilities.";
+    observedAt = "2026-11-25T02:10:00.000Z";
+    const intermediate = await discover();
+    job.description = "8 years of C# architecture experience. Frequent travel is mandatory.";
+    observedAt = "2026-11-25T02:20:00.000Z";
+    const current = await discover(), equivalent = await discover();
+    const changes = await Promise.all([save(current, "new-1"), save(equivalent, "new-2")]);
+    assert.ok(changes.every(item => item.jobIds[0] === first.jobIds[0]));
+    assert.equal(changes.reduce((total, item) => total + item.counts.newSnapshots, 0), 1);
+    assert.equal(changes.reduce((total, item) => total + item.counts.newObservations, 0), 1);
+    assert.equal(changes.reduce((total, item) => total + item.counts.updatedJobs, 0), 1);
+    const late = await save(intermediate, "read-before-latest");
+    assert.equal(late.counts.newSnapshots, 1);
+    assert.equal(late.counts.updatedJobs, 0);
+    const snapshot = await repo.readSnapshot();
+    assert.equal(snapshot.jobs.length, 1);
+    assert.equal(snapshot.jobs[0]!.description, job.description);
+    assert.equal(snapshot.jobs[0]!.selectedSnapshotId, changes.flatMap(item => item.snapshotIds)[0]);
+    assert.equal(snapshot.snapshots.find(item => item.id === first.snapshotIds[0])?.text, originalText);
+    assert.equal(snapshot.snapshots.length, 3);
+    assert.equal(snapshot.observations.length, 4);
+    assert.equal(snapshot.listings[0]!.recordLastSeenAt, observedAt);
+  } finally { repo.close(); }
+});
+
+test("an established publisher alias extends one job without changing its previous immutable detail", async () => {
+  let observedAt = "2026-11-25T02:00:00.000Z";
+  const original = "https://jobs.lever.co/example/software-engineer";
+  const alias = "https://jobs.lever.co/example/software-engineer-localized";
+  const job = { url: original, company: "Example", title: "Software Engineer", jobId: "req-1",
+    description: "C# software engineering role.", verification: "official-detail" as const, availability: "open" as const,
+    verificationEvidence: "Employer's Lever tenant", matchedSkills: ["C#"], travel: "unknown" as const, urlAliases: [] as string[] };
+  const repo = openJobRepository(":memory:", { now: () => observedAt });
+  const transport = { async request() { throw new Error("Fixture must not reach the network."); } };
+  const app = createToolRegistry([...createOfficialJobDiscoveryTools({ repository: repo, now: () => observedAt, transport, detailTransport: transport },
+    async () => ({ observedAt, status: "partial", queries: [], candidates: [{ ...job }], warnings: [] }))]);
+  const save = async (key: string) => {
+    const result = success(await app.execute<OfficialJobDiscoveryResult>("jobs.discover-official", { role: "Software Engineer", skills: ["C#"] }, context()));
+    return success(await app.execute<ImportReceipt>("jobs.import-discovered-official", { candidateId: result.candidates[0]!.candidateId }, context(key)));
+  };
+  try {
+    const first = await save("original-alias");
+    observedAt = "2026-11-25T02:05:00.000Z";
+    job.url = alias;
+    job.urlAliases = [original];
+    job.description = "C# and React software engineering role.";
+    const next = await save("second-alias");
+    assert.deepEqual(next.jobIds, first.jobIds);
+    const snapshot = await repo.readSnapshot();
+    assert.equal(snapshot.jobs.length, 1);
+    assert.equal(snapshot.listings.length, 1);
+    assert.equal(snapshot.listings[0]?.canonicalUrl, alias);
+    assert.deepEqual(snapshot.listings[0]?.discoveredViaUrls, [original]);
+    assert.equal(snapshot.snapshots.find(item => item.id === first.snapshotIds[0])?.sourceUrl, original);
+    assert.equal(snapshot.snapshots.find(item => item.id === first.snapshotIds[0])?.text, "C# software engineering role.");
+  } finally { repo.close(); }
+});
+
+test("a Workday requisition survives locale URL changes, while URL reuse with a new requisition keeps separate history", async () => {
+  let observedAt = "2026-11-25T02:00:00.000Z";
+  const url = "https://example.wd3.myworkdayjobs.com/External/job/Shanghai/Software-Engineer";
+  const alternate = url.replace("/External/", "/zh-CN/External/");
+  const job = { url, company: "Example", title: "Software Engineer", jobId: "R-01", description: "C# job 01.",
+    verification: "official-detail" as const, availability: "open" as const, verificationEvidence: "Employer's Workday tenant",
+    matchedSkills: ["C#"], travel: "unknown" as const };
+  const repo = openJobRepository(":memory:", { now: () => observedAt });
+  const transport = { async request() { throw new Error("Fixture must not reach the network."); } };
+  const app = createToolRegistry([...createOfficialJobDiscoveryTools({ repository: repo, now: () => observedAt, transport, detailTransport: transport },
+    async () => ({ observedAt, status: "partial", queries: [], candidates: [{ ...job }], warnings: [] }))]);
+  const save = async (key: string) => {
+    const result = success(await app.execute<OfficialJobDiscoveryResult>("jobs.discover-official", { role: "Software Engineer", skills: ["C#"] }, context()));
+    return success(await app.execute<ImportReceipt>("jobs.import-discovered-official", { candidateId: result.candidates[0]!.candidateId }, context(key)));
+  };
+  try {
+    const first = await save("workday-original");
+    observedAt = "2026-11-25T03:00:00.000Z";
+    job.url = alternate;
+    job.description = "C# job 01 updated.";
+    const same = await save("workday-locale-switch");
+    assert.deepEqual(same.jobIds, first.jobIds);
+    observedAt = "2026-11-25T04:00:00.000Z";
+    job.jobId = "R-02";
+    job.description = "Distinct C# job 02.";
+    const replacement = await save("workday-reused-url");
+    assert.notDeepEqual(replacement.jobIds, first.jobIds);
+    const snapshot = await repo.readSnapshot();
+    assert.equal(snapshot.jobs.length, 2);
+    assert.equal(snapshot.jobs.find(item => item.id === first.jobIds[0])?.description, "C# job 01 updated.");
+    assert.equal(snapshot.snapshots.find(item => item.id === first.snapshotIds[0])?.text, "C# job 01.");
+    assert.deepEqual(snapshot.listings.map(item => item.canonicalUrl), [alternate, alternate]);
+  } finally { repo.close(); }
+});
+
 import { createJobApplication } from "../src/application.ts";
 import { createJobHttpServer } from "../src/http.ts";
 import type { SourceTransport } from "@better-me/source-adapters";
@@ -163,3 +274,44 @@ for (const order of ["job-first", "source-first", "concurrent"] as const) {
     } finally { await http.close(); await app.shutdown(); repo.close(); }
   });
 }
+
+test("saving a Greenhouse alias and syncing its verified board keep one job regardless of ordering", async () => {
+  const { companyBoardFromOfficialJob } = await import("@better-me/source-adapters");
+  const original = "https://boards.greenhouse.io/example/jobs/5512";
+  const localized = "https://job-boards.greenhouse.io/example/jobs/5512";
+  const discovered = { url: original, company: "Example", title: "Software Engineer", description: "Build C# services.",
+    jobId: "5512", verification: "official-detail" as const, availability: "open" as const,
+    verificationEvidence: "Publisher job board", travel: "unknown" as const, matchedSkills: ["C#"] };
+  const { sourceProposal } = await companyBoardFromOfficialJob(discovered);
+  assert.ok(sourceProposal);
+  const source = { ...sourceProposal, enabled: true, status: "active" as const };
+  const transport: SourceTransport = { async request({ url }) {
+    assert.equal(url, source.entryUrl);
+    return { status: 200, url, headers: {}, text: JSON.stringify({ jobs: [{
+      id: 5512, title: "Software Engineer", company_name: "Example", content: "Build C# services.", absolute_url: localized,
+    }] }) };
+  } };
+  for (const sourceFirst of [false, true]) {
+    const now = () => "2026-11-25T09:00:00Z";
+    const repo = openJobRepository(":memory:", { now });
+    const app = createJobApplication({ repository: repo, transport, now, backgroundEnrichment: false });
+    const discovery = createToolRegistry([...createOfficialJobDiscoveryTools({ repository: repo, now, transport, detailTransport: transport },
+      async () => ({ observedAt: now(), status: "partial", candidates: [{ ...discovered, sourceProposal }], queries: [], warnings: [] }))]);
+    const research = async () => {
+      const result = success(await discovery.execute<OfficialJobDiscoveryResult>("jobs.discover-official", { role: "Software Engineer", skills: ["C#"] }, context()));
+      return success(await discovery.execute<ImportReceipt>("jobs.import-discovered-official", { candidateId: result.candidates[0]?.candidateId }, context("greenhouse-single")));
+    };
+    const refresh = async () => success(await app.registry.execute("sources.sync", { sourceId: source.sourceId, maxPages: 1 }, context("greenhouse-sync")));
+    try {
+      await repo.registerSource(source, { actorScope: "local-owner", idempotencyKey: "greenhouse-board" });
+      if (sourceFirst) await refresh();
+      const saved = await research();
+      if (!sourceFirst) await refresh();
+      const snapshot = await repo.readSnapshot();
+      assert.equal(snapshot.jobs.length, 1);
+      assert.equal(snapshot.jobs[0]?.id, saved.jobIds[0]);
+      assert.deepEqual(new Set(snapshot.listings.map(listing => listing.canonicalUrl)), new Set([original, localized]));
+      assert.ok(snapshot.listings.every(listing => listing.canonicalJobId === saved.jobIds[0]));
+    } finally { await app.shutdown(); repo.close(); }
+  }
+});

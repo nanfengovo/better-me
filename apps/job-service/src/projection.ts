@@ -4,6 +4,7 @@ import {
   type CanonicalJob, type EvidenceRef, type SourceDefinition,
 } from "@better-me/opportunities";
 import { SourceJobRecordSchema, type SourceJobRecord, type SourcePage, type ReviewedCardCompanyConflict } from "@better-me/source-adapters";
+import { configuredOfficialListingIdentity, isOfficialDiscoveryNativeIdentity } from "./official-job-identity.js";
 import type { ProjectionSelection } from "./projection-slice.js";
 
 function stableValue(value: unknown): unknown {
@@ -14,14 +15,12 @@ function stableValue(value: unknown): unknown {
 const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(stableValue(value))).digest("hex");
 const unique = <T>(values: readonly T[]) => [...new Set(values)];
 export const OFFICIAL_DISCOVERY_SOURCE_ID = "official-job-discovery";
-export function workableDiscoveryIdentity(nativeId: string | undefined): string | undefined {
-  return nativeId && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(nativeId) ? "workable:" + nativeId : undefined;
-}
-function savedDiscoveryIdentity(adapterId: string, record: { url?: string; sourceRecordId?: string }) {
-  if (adapterId === "workable") return workableDiscoveryIdentity(record.sourceRecordId);
-  // These official adapters repeat the original posting URL used when saving a discovery.
-  return record.url && ["smartrecruiters", "jobposting-jsonld", "eightfold-pcs"].includes(adapterId)
+function savedDiscoveryIdentities(source: SourceDefinition, record: { url?: string; sourceRecordId?: string }): string[] {
+  if (source.adapterId === "official-job-detail") return [];
+  const native = configuredOfficialListingIdentity(source, record);
+  const fallback = record.url && (["greenhouse", "lever", "ashby", "workable", "tencent", "smartrecruiters", "jobposting-jsonld", "eightfold-pcs"].includes(source.adapterId))
     ? normalizeSourceUrl(record.url) : undefined;
+  return [...new Set([native, fallback].filter((value): value is string => Boolean(value)))];
 }
 export function emptyDelta(revision = 0): AtlasDataset {
   return { schemaVersion: 1, revision, sources: [], companies: [], jobs: [], locations: [], compensations: [], listings: [], observations: [], snapshots: [] };
@@ -29,7 +28,13 @@ export function emptyDelta(revision = 0): AtlasDataset {
 export type ProjectedLead = { id: string; sourceId: string; observedAt: string; record: SourceJobRecord };
 export type SourceProjection = { delta: AtlasDataset; leads: ProjectedLead[]; unchangedJobs: number; conflicts?: ReviewedCardCompanyConflict[] };
 /** Host-selected provenance; source records and tool arguments cannot elevate their own trust. */
-export type SourceProjectionOptions = { mode?: "source" | "user-reviewed-browser"; isolateCompanyConflicts?: boolean };
+export type SourceProjectionOptions = {
+  mode?: "source" | "user-reviewed-browser";
+  isolateCompanyConflicts?: boolean;
+  officialDetailJobId?: string;
+  reviewedCardRawRecords?: ReadonlyMap<string, SourceJobRecord>;
+  reviewedCardConfirmedLocations?: ReadonlySet<string>;
+};
 const completenessRank = { lead: 0, excerpt: 1, detail: 2 } as const;
 
 /** Stable source identities needed before projection; never selects a whole source library. */
@@ -40,8 +45,9 @@ export async function sourceProjectionSelection(source: SourceDefinition, page: 
     const identity = record.sourceRecordId ?? normalizeSourceUrl(record.url!);
     const listingId = await deriveEntityId("listing", [source.sourceId, identity]);
     listings.add(listingId);
-    const discoveredId = savedDiscoveryIdentity(source.adapterId, record);
-    if (discoveredId) listings.add(await deriveEntityId("listing", [OFFICIAL_DISCOVERY_SOURCE_ID, discoveredId]));
+    for (const discovery of savedDiscoveryIdentities(source, record)) {
+      listings.add(await deriveEntityId("listing", [OFFICIAL_DISCOVERY_SOURCE_ID, discovery]));
+    }
     if (record.companyName) companies.add(await deriveEntityId("company", [source.sourceId, record.companyName.normalize("NFKC").trim().toLowerCase()]));
     for (const location of record.locations) for (const kind of ["office", "remote-region"]) {
       const fields = { raw: location.raw, countryCode: location.countryCode, region: location.region, city: location.city };
@@ -70,7 +76,11 @@ export async function projectSourcePage(snapshot: AtlasDataset, source: SourceDe
     const record = SourceJobRecordSchema.parse(input);
     const identity = record.sourceRecordId ?? normalizeSourceUrl(record.url!);
     const listingId = await deriveEntityId("listing", [source.sourceId, identity]);
-    const signature = reviewedBrowser ? digest({ record, mode: "user-reviewed-browser" }) : digest(record);
+    const rawRecord = reviewedBrowser ? options.reviewedCardRawRecords?.get(identity) : undefined;
+    // The same observed card retains its identity when parsers learn to interpret more fields.
+    const signature = reviewedBrowser
+      ? digest({ record: rawRecord ? SourceJobRecordSchema.parse(rawRecord) : record, mode: "user-reviewed-browser" })
+      : digest(record);
     if (seen.has(listingId)) {
       if (seen.get(listingId) !== signature) throw new Error("conflicting-source-record");
       continue;
@@ -84,11 +94,16 @@ export async function projectSourcePage(snapshot: AtlasDataset, source: SourceDe
     }
     const oldListing = snapshot.listings.find((listing) => listing.id === listingId);
     // A saved posting and the first refresh of its employer board share one canonical job.
-    const discoveredId = !oldListing && savedDiscoveryIdentity(source.adapterId, record);
-    const discoveryListingId = discoveredId && await deriveEntityId("listing", [OFFICIAL_DISCOVERY_SOURCE_ID, discoveredId]);
-    const previouslySaved = discoveryListingId && record.url ? snapshot.listings.find(item => item.id === discoveryListingId
-      && item.sourceId === OFFICIAL_DISCOVERY_SOURCE_ID && item.canonicalUrl === normalizeSourceUrl(record.url!)) : undefined;
-    const jobId = oldListing?.canonicalJobId ?? previouslySaved?.canonicalJobId ?? await deriveEntityId("job", [source.sourceId, identity]);
+    const discoveredIds = oldListing ? [] : await Promise.all(savedDiscoveryIdentities(source, record)
+      .map(identity => deriveEntityId("listing", [OFFICIAL_DISCOVERY_SOURCE_ID, identity])));
+    const previouslySaved = discoveredIds.map(id => snapshot.listings.find(item => item.id === id
+      && item.sourceId === OFFICIAL_DISCOVERY_SOURCE_ID
+      && (isOfficialDiscoveryNativeIdentity(item.sourceRecordId) || item.canonicalUrl === normalizeSourceUrl(record.url!))
+      && (isOfficialDiscoveryNativeIdentity(item.sourceRecordId) || !snapshot.listings.some(other =>
+        other.canonicalJobId === item.canonicalJobId && other.sourceId === OFFICIAL_DISCOVERY_SOURCE_ID && isOfficialDiscoveryNativeIdentity(other.sourceRecordId)))))
+      .find(Boolean);
+    const reviewedOfficialJobId = source.sourceId === OFFICIAL_DISCOVERY_SOURCE_ID ? options.officialDetailJobId : undefined;
+    const jobId = oldListing?.canonicalJobId ?? reviewedOfficialJobId ?? previouslySaved?.canonicalJobId ?? await deriveEntityId("job", [source.sourceId, identity]);
     const oldJob = snapshot.jobs.find((job) => job.id === jobId);
     const companyId = oldJob?.companyId ?? await deriveEntityId("company", [source.sourceId, record.companyName.normalize("NFKC").trim().toLowerCase()]);
     const oldCompany = snapshot.companies.find((company) => company.id === companyId);
@@ -115,9 +130,23 @@ export async function projectSourcePage(snapshot: AtlasDataset, source: SourceDe
     if (!snapshot.companies.some((company) => company.id === companyId) && !delta.companies.some((company) => company.id === companyId)) {
       delta.companies.push({ id: companyId, names: [record.companyName], domains: [], parentCompanyIds: [], manualOverrides: [], ultimateControllers: { value: [], evidence: [], method: "source-structured", verification: "unknown", revision: 0 } });
     }
-    const locationIds: string[] = [];
-    for (const location of record.locations) {
-      const kind = (record.workMode === "unknown" ? oldJob?.workMode : record.workMode) === "remote" ? "remote-region" : "office";
+    const selectedSnapshot = snapshot.snapshots.find((item) => item.id === oldJob?.selectedSnapshotId);
+    const retainDescription = Boolean(selectedSnapshot && completenessRank[selectedSnapshot.completeness] > completenessRank[record.completeness]);
+    const preferDetailedFields = reviewedBrowser && retainDescription;
+    const workMode = oldJob && (record.workMode === "unknown" || preferDetailedFields && oldJob.workMode !== "unknown")
+      ? oldJob.workMode : record.workMode;
+    const employmentType = oldJob && (record.employmentType === "unknown" || preferDetailedFields && oldJob.employmentType !== "unknown")
+      ? oldJob.employmentType : record.employmentType;
+    const cardLocationText = rawRecord?.locations[0]?.raw;
+    const previousLocations = oldListing?.locationIds ?? [];
+    const keepReviewedLocation = cardLocationText && previousLocations.some(id => {
+      if (!options.reviewedCardConfirmedLocations?.has(id)) return false;
+      const prior = snapshot.locations.find(location => location.id === id);
+      return prior?.raw === cardLocationText || prior?.evidence.some(ref => ref.quote === cardLocationText);
+    });
+    const locationIds: string[] = keepReviewedLocation ? [...previousLocations] : [];
+    for (const location of keepReviewedLocation ? [] : record.locations) {
+      const kind = workMode === "remote" ? "remote-region" : "office";
       // The pre-address identity stays compatible. Explicit address changes instead
       // identify a new source place; omitted fields cannot be spliced from the old office.
       const identityFields = { raw: location.raw, countryCode: location.countryCode, region: location.region, city: location.city };
@@ -181,7 +210,10 @@ export async function projectSourcePage(snapshot: AtlasDataset, source: SourceDe
       }
     }
     // No disclosed value is not evidence that a former address or salary was removed.
-    if (!record.locations.length) locationIds.push(...(oldListing?.locationIds ?? []).filter((id) => record.workMode !== "remote" || snapshot.locations.find((location) => location.id === id)?.kind === "remote-region"));
+    if (!keepReviewedLocation && !record.locations.length) {
+      const disclosedRemote = record.workMode === "remote" && workMode === "remote";
+      locationIds.push(...(oldListing?.locationIds ?? []).filter((id) => !disclosedRemote || snapshot.locations.find((location) => location.id === id)?.kind === "remote-region"));
+    }
     const compensationIds: string[] = [];
     for (const compensation of record.compensations) {
       const id = await deriveEntityId("compensation", [listingId, digest(compensation)]);
@@ -197,16 +229,14 @@ export async function projectSourcePage(snapshot: AtlasDataset, source: SourceDe
       && item.completeness === record.completeness && item.extractionMethod === extractionMethod);
     const snapshotId = description ? oldSnapshot?.id ?? await deriveEntityId("snapshot", [listingId, contentHash, record.completeness, extractionMethod]) : undefined;
     if (snapshotId && !oldSnapshot && !delta.snapshots.some((item) => item.id === snapshotId)) delta.snapshots.push({ id: snapshotId, listingId, observationId, text: description, contentHash, createdAt: page.observedAt, ...(record.url ? { sourceUrl: record.url } : {}), extractionMethod, completeness: record.completeness });
-    const selectedSnapshot = snapshot.snapshots.find((item) => item.id === oldJob?.selectedSnapshotId);
-    const retainDescription = Boolean(selectedSnapshot && completenessRank[selectedSnapshot.completeness] > completenessRank[record.completeness]);
-    const keepOther = (current: string[], oldContribution: string[] | undefined) => oldJob && (oldJob.listingIds.length > 1 || previouslySaved) ? current.filter((id) => !oldContribution?.includes(id)) : [];
+    const keepOther = (current: string[], oldContribution: string[] | undefined) => oldJob && (oldJob.listingIds.length > 1 || previouslySaved || reviewedOfficialJobId) ? current.filter((id) => !oldContribution?.includes(id)) : [];
     const title: CanonicalJob["title"] = oldJob?.title.value === record.title || oldJob?.title.method === "manual" ? oldJob.title : { value: record.title, evidence: evidence("title", record.title), method: titleMethod, verification: "unverified", revision: (oldJob?.title.revision ?? -1) + 1 };
     const next: CanonicalJob = {
       ...oldJob, id: jobId, companyId, title, description: retainDescription ? oldJob!.description : record.description ?? oldJob?.description ?? "",
       locationIds: unique([...keepOther(oldJob?.locationIds ?? [], oldListing?.locationIds), ...locationIds]),
       compensationIds: unique([...keepOther(oldJob?.compensationIds ?? [], oldListing?.compensationIds), ...compensationIds]),
       listingIds: unique([...(oldJob?.listingIds ?? []), listingId]),
-      ...(snapshotId && !retainDescription ? { selectedSnapshotId: snapshotId } : {}), workMode: record.workMode === "unknown" ? oldJob?.workMode ?? "unknown" : record.workMode, employmentType: record.employmentType === "unknown" ? oldJob?.employmentType ?? "unknown" : record.employmentType,
+      ...(snapshotId && !retainDescription ? { selectedSnapshotId: snapshotId } : {}), workMode, employmentType,
       remoteEligibleRegions: unique(record.remoteEligibleRegions.length ? record.remoteEligibleRegions : oldJob?.remoteEligibleRegions ?? []), status: record.availability === "unknown" ? oldJob?.status ?? "unknown" : record.availability,
       revision: oldJob?.revision ?? 0, updatedAt: oldJob?.updatedAt ?? page.observedAt,
     };

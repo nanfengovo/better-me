@@ -75,7 +75,7 @@ test("confirmation and revoke survive canonical merge and split without moving t
 
 test("v3 backup restores/replays sources, decisions and receipts; forged catalog/overlay/receipt backup is atomic rejection", async () => fixture(async repo => {
   const data = await repo.readSnapshot(); const confirm = await command(repo, input(data)); const saved = await repo.confirmLocation(confirm, options("confirm", data.revision)); const backup = await repo.backup();
-  assert.equal(backup.schemaVersion, 7); assert.deepEqual(backup.baseLocations, data.locations); assert.equal(backup.locationDecisions.length, 1);
+  assert.equal(backup.schemaVersion, 8); assert.deepEqual(backup.baseLocations, data.locations); assert.equal(backup.locationDecisions.length, 1);
   for (const mutate of [
     (value: typeof backup) => { value.dataset.locations[0]!.raw = "forged"; },
     (value: typeof backup) => { const event = value.locationDecisions[0]!; if (event.kind === "confirm") event.area.city = "Paris"; },

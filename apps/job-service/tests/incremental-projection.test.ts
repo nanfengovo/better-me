@@ -141,7 +141,7 @@ test("V6 migration preserves revision, epoch and facts; V7 restore rebuilds deri
     repo = openJobRepository(path, { now: () => AT });
     assert.deepEqual(await repo.readSnapshot(), before);
     if (baseline.kind === "snapshot") assert.equal((await repo.syncSnapshot({ cursor: baseline.cursor })).kind, "unchanged");
-    const backup = await repo.backup(); assert.equal(backup.schemaVersion, 7);
+    const backup = await repo.backup(); assert.equal(backup.schemaVersion, 8);
     await repo.restore(backup, { ...options("restore"), expectedRevision: before.revision });
     repo.close(); repo = openJobRepository(path, { now: () => AT });
     const count = observeReads(t);
@@ -189,6 +189,57 @@ test("a failed V7 migration rolls back derived tables and leaves V6 facts and sy
     } finally { inspector.close(); }
     repo = openJobRepository(path, { now: () => AT }); assert.deepEqual(await repo.readSnapshot(), before);
   } finally { t.mock.restoreAll(); repo.close(); await rm(directory, { recursive: true, force: true }); }
+});
+
+test("V7 to V8 adds indexed lookups and preserves facts, revision and incremental sync", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "better-me-projection-v8-")), path = join(directory, "jobs.sqlite");
+  let repo = openJobRepository(path, { now: () => AT });
+  try {
+    await repo.importSnapshot(syntheticAtlas(30), options("seed", "seed-owner"));
+    const before = await repo.readSnapshot(), baseline = await repo.syncSnapshot();
+    assert.equal(baseline.kind, "snapshot");
+    repo.close();
+    const legacy = new DatabaseSync(path);
+    try {
+      legacy.exec(`
+        DROP INDEX IF EXISTS observations_listing;
+        DROP INDEX IF EXISTS snapshots_listing;
+        DROP INDEX IF EXISTS snapshots_observation;
+        DROP INDEX IF EXISTS job_locations_location;
+        DROP INDEX IF EXISTS job_compensations_compensation;
+        DROP INDEX IF EXISTS job_listings_listing;
+        DROP INDEX IF EXISTS location_decisions_location;
+        DROP INDEX IF EXISTS office_decisions_location;
+        DROP INDEX IF EXISTS receipts_comp_audit;
+        PRAGMA user_version=7;
+        CREATE TRIGGER no_source_rewrite BEFORE UPDATE ON base_jobs BEGIN SELECT RAISE(ABORT,'must-not-rewrite'); END;
+      `);
+    } finally { legacy.close(); }
+
+    repo = openJobRepository(path, { now: () => AT });
+    assert.deepEqual(await repo.readSnapshot(), before);
+    const unchanged = await repo.syncSnapshot({ cursor: baseline.cursor });
+    assert.equal(unchanged.kind, "unchanged");
+    assert.deepEqual(unchanged.cursor, baseline.cursor);
+
+    const inspector = new DatabaseSync(path, { readOnly: true });
+    try {
+      assert.equal(inspector.prepare("PRAGMA user_version").get()?.user_version, 8);
+      const snapshotPlan = inspector.prepare("EXPLAIN QUERY PLAN SELECT * FROM snapshots WHERE observation_id=?").all(before.observations[0]!.id);
+      assert.match(snapshotPlan.map(row => row.detail).join("\n"), /SEARCH .* USING INDEX snapshots_observation/);
+      const compensationPlan = inspector.prepare(`EXPLAIN QUERY PLAN SELECT actor_scope,tool,response FROM receipts
+        WHERE json_extract(response,'$.compensation.id')=? AND tool IN ('compensations.confirm-audit','compensations.revoke-audit')
+        ORDER BY json_extract(response,'$.revision') DESC`).all("synthetic-compensation");
+      assert.match(compensationPlan.map(row => row.detail).join("\n"), /SEARCH .* USING INDEX receipts_comp_audit/);
+    } finally { inspector.close(); }
+
+    await repo.importSnapshot(syntheticAtlas(1, "after-upgrade"), options("new"));
+    const delta = await repo.syncSnapshot({ cursor: baseline.cursor });
+    assert.equal(delta.kind, "delta");
+    assert.deepEqual(delta.from, baseline.cursor);
+    assert.deepEqual(delta.to, { epoch: baseline.cursor.epoch, revision: before.revision + 1 });
+    assert.deepEqual(delta.upserts.jobs.map(job => job.id), ["job-after-upgrade-0"]);
+  } finally { repo.close(); await rm(directory, { recursive: true, force: true }); }
 });
 
 test("partial writes still enforce whole-library public entity limits and reject atomically", async () => {

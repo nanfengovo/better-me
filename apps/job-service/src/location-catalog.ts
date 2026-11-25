@@ -35,7 +35,7 @@ export function resolveLocationArea(input: LocationConfirmationProposal): Resolv
 }
 
 export type SourceNormalizationArea = { countryCode: string; region: string; regionId?: string; city?: string; aliases: readonly string[];
-  regionAliases?: readonly string[]; parentRequiredAliases?: readonly string[] };
+  regionAliases?: readonly string[]; parentRequiredAliases?: readonly string[]; districtNames?: readonly string[] };
 let normalizationAreas: readonly SourceNormalizationArea[] | undefined;
 /** Public administrative labels only; no geocoding, coordinates or user data. */
 export function listSourceNormalizationAreas(): readonly SourceNormalizationArea[] {
@@ -53,14 +53,18 @@ export function listSourceNormalizationAreas(): readonly SourceNormalizationArea
     || text.cities.some(area => !data.provinces.some(province => province.code === area.provinceCode
       && province.children?.some(city => city.code === area.code && city.name === area.name)))) throw new Error("invalid-location-text-aliases");
   const names = (name: string, aliases: readonly string[] = []) => [...new Set([name, name.replace(/[省市]$/u, ""), ...aliases])];
+  const districtNames = (nodes: readonly Node[]) => [...new Set(nodes.map(node => node.name)
+    .filter(name => /(?:区|县|旗|市)$/u.test(name) && !/^(?:市辖区|县|省直辖县级行政区划)$/u.test(name)))];
   normalizationAreas = data.provinces.filter(province => !["71", "81", "82"].includes(province.code)).flatMap(province => {
     const regionAliases = names(province.name, text.provinces.find(area => area.code === province.code)?.aliases);
     const base = { countryCode: "CN", region: province.name, regionId: data.mapIds[province.code], regionAliases };
-    if (["11", "12", "31", "50"].includes(province.code)) return [{ ...base, city: province.name, aliases: regionAliases }];
+    if (["11", "12", "31", "50"].includes(province.code)) return [{ ...base, city: province.name, aliases: regionAliases,
+      districtNames: districtNames((province.children ?? []).flatMap(group => group.children ?? [])) }];
     return [{ ...base, aliases: regionAliases }, ...(province.children ?? [])
       .filter(city => /市$/u.test(city.name) && !/直辖|市辖区/u.test(city.name))
       .map(city => { const translated = text.cities.find(area => area.code === city.code);
-        return { ...base, city: city.name, aliases: names(city.name, translated?.aliases), parentRequiredAliases: translated?.parentRequiredAliases }; })];
+        return { ...base, city: city.name, aliases: names(city.name, translated?.aliases),
+          parentRequiredAliases: translated?.parentRequiredAliases, districtNames: districtNames(city.children ?? []) }; })];
   });
   return normalizationAreas;
 }

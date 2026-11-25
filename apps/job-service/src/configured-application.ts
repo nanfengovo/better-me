@@ -9,13 +9,14 @@ import { createJobServiceProxyResolver } from "./proxy.js";
 /** Host-selected dependencies only; no endpoint/provider can be installed by an RPC. */
 export function configuredApplicationOptions(config: JobServiceConfig, repository: JobRepository) {
   const resolveProxy = createJobServiceProxyResolver(config.proxy);
-  const transport = createControlledSourceTransport({
+  const network = {
     ...(config.dns === "google-doh" ? { resolve: createGoogleDohResolver({ cacheMaxTtlMs: 30_000 }) } : {}),
     ...(resolveProxy ? { resolveProxy } : {}),
-    timeoutMs: 65_000,
-  });
+  };
+  const transport = createControlledSourceTransport({ ...network, timeoutMs: 65_000 });
+  const officialJobDetailTransport = createControlledSourceTransport({ ...network, allowFakeIp: false, timeoutMs: 5000 });
   return {
-    repository, transport, jobWatchDatabasePath: join(config.dataDirectory, "job-watch.sqlite"),
+    repository, transport, officialJobDetailTransport, jobWatchDatabasePath: join(config.dataDirectory, "job-watch.sqlite"),
     ...(config.officeGeocoder?.provider === "nominatim" ? { officeAddressProvider: createNominatimOfficeProvider(transport) } : {}),
     ...(config.officeGeocoder?.provider === "amap" ? { officeAddressProvider: createAmapOfficeProvider(transport, { key: config.officeGeocoder.key, dataDirectory: config.dataDirectory }) } : {}),
     ...(config.careerSearch ? { careerWebSearchProvider: createCareerWebSearchProvider(config.careerSearch) } : {}),

@@ -47,7 +47,7 @@ export function createProjectionSlice(db: DatabaseSync, validate: (input: unknow
         request("jobs", entry.jobId); request("locations", entry.locationId); request("listings", entry.listingId);
         if (entry.sourceLocation) references(entry.sourceLocation);
       };
-      const companyRoots = new Set(options.incoming?.companies.map(row => row.id) ?? []);
+      const companyRoots = new Set([...(options.incoming?.companies.map(row => row.id) ?? []), ...(options.companyContext ? options.seeds?.companies ?? [] : [])]);
       for (const table of DATASET_TABLES) {
         for (const id of options.seeds?.[table] ?? []) request(table, id);
         for (const row of options.incoming?.[table] ?? []) {

@@ -290,7 +290,7 @@ test("stale versions, tampered preview, wrong actor and cancelled transactions n
 }));
 
 test("versioned backups retain office decisions and receipts; forged overlay, event or receipt rejects atomically", async () => fixture(async repo => {
-  await confirm(repo); const backup = await repo.backup(); assert.equal(backup.schemaVersion, 7); assert.equal(backup.officeDecisions.length, 1);
+  await confirm(repo); const backup = await repo.backup(); assert.equal(backup.schemaVersion, 8); assert.equal(backup.officeDecisions.length, 1);
   for (const mutate of [
     (bad: typeof backup) => { bad.dataset.locations[0]!.coordinates!.longitude = 100; },
     (bad: typeof backup) => { const event = bad.officeDecisions[0]!; if (event.kind === "confirm") event.proposal.coordinates.longitude = 100; },
@@ -311,7 +311,7 @@ test("source enhancement cannot change a country, raw text, existing address or 
 test("v3 file migration and v3 backup compatibility do not alter existing source data", async () => fixture(async (repo, path) => {
   const before = await repo.readSnapshot(), legacyBackup = await repo.backup(); legacyBackup.schemaVersion = 3; legacyBackup.officeDecisions = []; legacyBackup.enrichmentTasks = [];
   repo.close(); const db = new DatabaseSync(path); try { db.exec("DROP TABLE base_job_dependencies; DROP TABLE dataset_changes; DELETE FROM metadata WHERE key IN ('sync_epoch','sync_floor'); DROP TRIGGER office_decisions_no_update; DROP TRIGGER office_decisions_no_delete; DROP TABLE office_decisions; DROP TABLE enrichment_tasks; PRAGMA user_version=3;"); } finally { db.close(); }
-  const reopened = openJobRepository(path, { now: () => AT }); try { assert.deepEqual(await reopened.readSnapshot(), before); assert.equal((await reopened.backup()).schemaVersion, 7); await confirm(reopened); } finally { reopened.close(); }
+  const reopened = openJobRepository(path, { now: () => AT }); try { assert.deepEqual(await reopened.readSnapshot(), before); assert.equal((await reopened.backup()).schemaVersion, 8); await confirm(reopened); } finally { reopened.close(); }
   const target = openJobRepository(":memory:", { now: () => AT }); try { await target.restore(legacyBackup, opts("restore-v3", 0)); assert.deepEqual((await target.readSnapshot()).locations, before.locations); } finally { target.close(); }
 }));
 

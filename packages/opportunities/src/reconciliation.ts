@@ -80,10 +80,13 @@ export function collectMergeConflicts(jobs: readonly CanonicalJob[]): MergeConfl
   });
 }
 /** Pure proposal only: strong evidence never silently commits a merge. */
-export async function explainMergeCandidate(datasetInput: AtlasDataset, input: {
-  leftJobId: string; rightJobId: string; requisitionLinks?: readonly OfficialRequisitionLink[];
-}): Promise<MergeCandidate> {
-  const dataset = AtlasDatasetSchema.parse(datasetInput);
+export async function explainMergeCandidate(dataset: AtlasDataset, input: MergePair): Promise<MergeCandidate> {
+  return explainValidatedPair(AtlasDatasetSchema.parse(dataset), input);
+}
+
+type MergePair = { leftJobId: string; rightJobId: string; requisitionLinks?: readonly OfficialRequisitionLink[] };
+
+async function explainValidatedPair(dataset: AtlasDataset, input: MergePair): Promise<MergeCandidate> {
   const left = dataset.jobs.find((job) => job.id === input.leftJobId);
   const right = dataset.jobs.find((job) => job.id === input.rightJobId);
   if (!left || !right || left.id === right.id) throw new TypeError("Merge candidates require two distinct existing jobs.");
@@ -139,7 +142,7 @@ export async function findMergeCandidates(dataset: AtlasDataset, options: { limi
   const candidates: MergeCandidate[] = [];
   for (const pair of pairs) {
     const [leftJobId, rightJobId] = JSON.parse(pair) as [string, string];
-    const candidate = await explainMergeCandidate(parsed, { leftJobId, rightJobId, requisitionLinks: options.requisitionLinks });
+    const candidate = await explainValidatedPair(parsed, { leftJobId, rightJobId, requisitionLinks: options.requisitionLinks });
     if (candidate.signals.some((signal) => signal.kind !== "same-title")) candidates.push(candidate);
   }
   return candidates.sort((a, b) => Number(b.strong) - Number(a.strong) || compare(a.id, b.id)).slice(0, limit);

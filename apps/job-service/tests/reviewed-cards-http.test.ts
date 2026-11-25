@@ -68,5 +68,32 @@ test("reviewed cards use the authenticated application routes and become searcha
     assert.deepEqual(await request("jobs/reviewed-cards/import", partialCommand, "synthetic-http-partial"), partialReceipt);
     const preserved = await request(`jobs/${preview.cards[0].jobId}`);
     assert.deepEqual(preserved.job, detail.job); assert.deepEqual(preserved.company, detail.company);
+    const finalBefore = await request("dataset/export");
+    const freshUrl = "https://www.liepin.com/job/1234567892.shtml";
+    const fresh = { ...card, url: freshUrl, evidence: { ...card.evidence,
+      fields: card.evidence.fields.map(field => field.field === "url" ? { ...field, text: freshUrl } : field) } };
+    const mixedInput = { ...input, capturedAt: "2026-10-19T01:59:00Z", expectedRevision: finalBefore.revision, cards: [card, fresh] };
+    const mixedPreview = await request("jobs/reviewed-cards/preview", mixedInput);
+    assert.equal(mixedPreview.cards.length, 1);
+    assert.deepEqual(mixedPreview.skippedStaleCards, [{ sourceRecordId: "1234567890", url: card.url, latestObservedAt: at }]);
+    const mixedCommand = { ...mixedInput, previewFingerprint: mixedPreview.previewFingerprint, reviewed: true };
+    const originalImport = repository.importSnapshot.bind(repository);
+    let lost = false;
+    repository.importSnapshot = async (...args) => {
+      const result = await originalImport(...args);
+      if (!lost) { lost = true; throw new Error("Synthetic fault after durable SQLite commit"); }
+      return result;
+    };
+    const first = await fetch(`${url}/api/v1/jobs/reviewed-cards/import`, {
+      method: "POST", headers: { Authorization: `Bearer ${token}`, Origin: "http://atlas-ui.invalid",
+        "Content-Type": "application/json", "Idempotency-Key": "synthetic-audit-mixed" },
+      body: JSON.stringify(mixedCommand),
+    });
+    assert.equal(first.ok, false);
+    const mixedReceipt = await request("jobs/reviewed-cards/import", mixedCommand, "synthetic-audit-mixed");
+    assert.equal(mixedReceipt.counts.newJobs, 1);
+    assert.deepEqual(mixedReceipt.skippedStaleCards, mixedPreview.skippedStaleCards);
+    assert.deepEqual(await request("jobs/reviewed-cards/receipt", mixedCommand, "synthetic-audit-mixed"), { receipt: mixedReceipt });
+    assert.deepEqual((await request(`jobs/${preview.cards[0].jobId}`)).job, detail.job);
   } finally { await app.shutdown(); await server.close(); repository.close(); }
 });

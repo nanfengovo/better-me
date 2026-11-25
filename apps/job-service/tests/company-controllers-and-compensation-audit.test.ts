@@ -290,7 +290,7 @@ test("compensation audit preview calculates normalized CNY annual salary and sav
 
     assert.equal(revoked.ok, true);
     assert.equal(revoked.compensation.verification, "unverified");
-    assert.equal(revoked.compensation.evidence.length, 0);
+    assert.deepEqual(revoked.compensation, data.compensations.find(item => item.id === compId));
   }));
 
 test("application registry exposes compensation and company controller tools", async () =>

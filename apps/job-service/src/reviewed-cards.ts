@@ -6,8 +6,8 @@ import {
 } from "@better-me/opportunities";
 import {
   ImportReviewedCardsInputSchema, PreviewReviewedCardsInputSchema, ReviewedCardsPreviewSchema,
-  REVIEWED_PLATFORM_NAMES, reviewedCardIdentity,
-  type PreviewReviewedCardsInput, type ReviewedCardsCapture, type ReviewedCardsPreview,
+  REVIEWED_PLATFORM_NAMES, parseDisclosedCardFields, reviewedCardIdentity,
+  type ImportReviewedCardsInput, type PreviewReviewedCardsInput, type ReviewedCardsCapture, type ReviewedCardsPreview,
 } from "@better-me/source-adapters";
 import type { SourceJobRecord, SourcePage } from "@better-me/source-adapters";
 import { projectSourcePage, sourceProjectionSelection } from "./projection.js";
@@ -49,8 +49,9 @@ export function reviewedCardsSource(provider: ReviewedCardsCapture["provider"]):
   });
 }
 
-/** No geocoding, salary inference, country inference or relative-time conversion occurs here. */
-export function reviewedCardsPage(capture: ReviewedCardsCapture): SourcePage {
+/** Keep the previous raw projection as the identity of an immutable card observation. */
+export function reviewedCardsPage(capture: ReviewedCardsCapture, options: { rawOnly?: boolean } = {}): SourcePage {
+  const parseFields = !options.rawOnly && ["51job", "boss", "liepin"].includes(capture.provider);
   const records: SourceJobRecord[] = capture.cards.map((card) => {
     const identity = reviewedCardIdentity(card.url, capture.provider);
     if (!identity) throw new ToolError("invalid-input");
@@ -58,9 +59,12 @@ export function reviewedCardsPage(capture: ReviewedCardsCapture): SourcePage {
     return {
       entityType: "job-posting", sourceRecordId: identity.id, url: identity.url,
       title: card.title, companyName: card.company, description: card.cardText,
-      locations: card.locationText ? [{ raw: card.locationText }] : [],
-      compensations: card.salaryText ? [{ raw: card.salaryText, period: "unknown", tax: "unknown", kind: "unknown" }] : [],
-      workMode: "unknown", employmentType: "unknown", remoteEligibleRegions: [],
+      ...(parseFields ? parseDisclosedCardFields(card) : {
+        locations: card.locationText ? [{ raw: card.locationText }] : [],
+        compensations: card.salaryText ? [{ raw: card.salaryText, period: "unknown", tax: "unknown", kind: "unknown" }] : [],
+        workMode: "unknown", employmentType: "unknown",
+      } as const),
+      remoteEligibleRegions: [],
       availability: "unknown", completeness: "excerpt",
       evidence: [
         ...card.evidence.fields.map((field) => ({ field: mapping[field.field], selector: field.selector, quote: field.text, sourceUrl: capture.pageUrl })),
@@ -93,26 +97,34 @@ export function createReviewedCardsTools(options: { repository: JobRepository; n
     context.throwIfCancelled();
     assertCaptureTime(input);
     const source = reviewedCardsSource(input.provider), page = reviewedCardsPage(input);
-    const before = await repository.readProjectionSnapshot(await sourceProjectionSelection(source, page));
+    const before = await repository.readProjectionSnapshot(await sourceProjectionSelection(source, page), undefined, { includeConfirmedLocations: true });
     context.throwIfCancelled();
     if (before.revision !== input.expectedRevision) throw new ToolError("stale-version");
     const existingSource = before.sources.find((entry) => entry.sourceId === source.sourceId);
     if (existingSource && digest(existingSource) !== digest(source)) throw new ToolError("source-changed");
-    for (const card of input.cards) {
+    const currentListings = new Map(before.listings.filter(entry => entry.sourceId === source.sourceId).map(entry => [entry.sourceRecordId, entry]));
+    const skippedStaleCards = input.cards.flatMap(card => {
       const identity = reviewedCardIdentity(card.url, input.provider)!;
-      const existing = before.listings.find((entry) => entry.sourceId === source.sourceId && entry.sourceRecordId === identity.id);
-      if (existing?.recordLastSeenAt && Date.parse(existing.recordLastSeenAt) > Date.parse(input.capturedAt)) throw new ToolError("stale-version");
-    }
+      const latestObservedAt = currentListings.get(identity.id)?.recordLastSeenAt;
+      return latestObservedAt && Date.parse(latestObservedAt) > Date.parse(input.capturedAt)
+        ? [{ sourceRecordId: identity.id, url: identity.url, latestObservedAt }] : [];
+    });
+    const staleIds = new Set(skippedStaleCards.map(card => card.sourceRecordId));
+    const currentPage = { ...page, records: page.records.filter(record => !record.sourceRecordId || !staleIds.has(record.sourceRecordId)) };
+    const skipped = skippedStaleCards.length ? { skippedStaleCards } : {};
     const fingerprint = reviewedCardsPreviewFingerprint(input);
     // A captured page is independent of the selected subset and its review order.
     // projectSourcePage adds each listing identity and record signature to its
     // observation ID, so changed card content still appends its own evidence.
     const captureFingerprint = digest({ version: VERSION, provider: input.provider, pageUrl: input.pageUrl, capturedAt: input.capturedAt });
-    const projection = await projectSourcePage(before, source, page, `reviewed-cards:${captureFingerprint}`, { mode: "user-reviewed-browser", isolateCompanyConflicts: true });
+    const reviewedCardRawRecords = new Map(reviewedCardsPage(input, { rawOnly: true }).records.map(record => [record.sourceRecordId!, record]));
+    const projection = await projectSourcePage(before, source, currentPage, `reviewed-cards:${captureFingerprint}`,
+      { mode: "user-reviewed-browser", isolateCompanyConflicts: true, reviewedCardRawRecords,
+        reviewedCardConfirmedLocations: new Set(before.confirmedLocationIds) });
     context.throwIfCancelled();
     // A location label may describe an area or remote eligibility; it is not office evidence.
     for (const location of projection.delta.locations) location.kind = "unknown";
-    const rejected = new Set(projection.conflicts?.map(conflict => conflict.sourceRecordId));
+    const rejected = new Set([...staleIds, ...(projection.conflicts ?? []).map(conflict => conflict.sourceRecordId)]);
     const cards: ReviewedCardsPreview["cards"] = input.cards.filter(card => !rejected.has(reviewedCardIdentity(card.url, input.provider)!.id)).map((card) => {
       const identity = reviewedCardIdentity(card.url, input.provider)!;
       const listing = projection.delta.listings.find((entry) => entry.sourceRecordId === identity.id)
@@ -123,8 +135,20 @@ export function createReviewedCardsTools(options: { repository: JobRepository; n
         ...(card.publicationText ? { publicationText: card.publicationText } : {}), existing: before.listings.some((entry) => entry.id === listing.id) };
     });
     const preview = ReviewedCardsPreviewSchema.parse({ expectedRevision: before.revision, previewFingerprint: fingerprint, sourceId: source.sourceId,
-      completeness: "excerpt", availability: "unknown", cards, ...(projection.conflicts ? { conflicts: projection.conflicts } : {}), warnings: WARNINGS });
-    return { projection, preview };
+      completeness: "excerpt", availability: "unknown", cards, ...skipped, ...(projection.conflicts ? { conflicts: projection.conflicts } : {}), warnings: WARNINGS });
+    return { projection, preview, skipped };
+  }
+  function importOptions(input: ImportReviewedCardsInput, context: ToolHandlerContext) {
+    context.throwIfCancelled();
+    if (!context.idempotencyKey) throw new ToolError("invalid-context");
+    if (reviewedCardsPreviewFingerprint(previewInput(input)) !== input.previewFingerprint) throw new ToolError("stale-version");
+    return { actorScope: context.actorScope, idempotencyKey: `reviewed-cards:${digest(context.idempotencyKey)}`,
+      requestFingerprint: digest({ version: VERSION, input }), expectedRevision: input.expectedRevision };
+  }
+  async function lookup(input: ImportReviewedCardsInput, context: ToolHandlerContext) {
+    const receipt = await repository.findImportReceipt(importOptions(input, context));
+    context.throwIfCancelled();
+    return receipt;
   }
   return [
     defineTool({ name: "jobs.preview-reviewed-cards", version: VERSION, effect: "read-index",
@@ -135,26 +159,21 @@ export function createReviewedCardsTools(options: { repository: JobRepository; n
     defineTool({ name: "jobs.import-reviewed-cards", version: VERSION, effect: "local-write",
       description: "明确核对后将四平台卡片摘要写入统一岗位索引；要求预览指纹、索引版本及持久幂等键，保留未知字段。",
       inputSchema: ImportReviewedCardsInputSchema, outputSchema: ImportReceiptSchema,
+      recoverInterrupted: lookup,
       execute: async (input, context) => {
-        context.throwIfCancelled();
-        if (!context.idempotencyKey) throw new ToolError("invalid-context");
-        const checkedInput = previewInput(input);
-        if (reviewedCardsPreviewFingerprint(checkedInput) !== input.previewFingerprint) throw new ToolError("stale-version");
-        const idempotencyKey = `reviewed-cards:${digest(context.idempotencyKey)}`;
-        const requestFingerprint = digest({ version: VERSION, input });
-        const importOptions = { actorScope: context.actorScope, idempotencyKey, requestFingerprint, expectedRevision: input.expectedRevision };
-        const cached = await repository.findImportReceipt(importOptions);
-        context.throwIfCancelled();
+        const write = importOptions(input, context);
+        const cached = await lookup(input, context);
         if (cached) return cached;
-        const { projection } = await prepare(checkedInput, context);
-        context.throwIfCancelled();
-        try { return await repository.importSnapshot(projection.delta, { ...importOptions, ...(projection.conflicts ? { conflicts: projection.conflicts } : {}) }); }
-        catch (error) {
-          // A concurrent retry can commit after our receipt lookup but before CAS.
-          // Recover only this exact request; never recompute against a newer revision.
-          if (!(error instanceof RepositoryError) || error.code !== "stale-version") throw error;
+        try {
+          const { projection, skipped } = await prepare(previewInput(input), context);
           context.throwIfCancelled();
-          const committed = await repository.findImportReceipt(importOptions);
+          return await repository.importSnapshot(projection.delta, { ...write, ...skipped,
+            ...(projection.conflicts ? { conflicts: projection.conflicts } : {}) });
+        } catch (error) {
+          // The same command can commit after the first lookup and before
+          // either preview projection or the final CAS.
+          if (!(error instanceof RepositoryError || error instanceof ToolError) || error.code !== "stale-version") throw error;
+          const committed = await lookup(input, context);
           if (!committed) throw error;
           return committed;
         }
@@ -164,16 +183,7 @@ export function createReviewedCardsTools(options: { repository: JobRepository; n
       description: "只读核对原卡片提交的持久回执；绑定原执行身份、完整请求和幂等键，不写入或重新采集。",
       inputSchema: ImportReviewedCardsInputSchema,
       outputSchema: z.object({ receipt: ImportReceiptSchema.nullable() }).strict(),
-      execute: async (input, context) => {
-        context.throwIfCancelled();
-        if (!context.idempotencyKey) throw new ToolError("invalid-context");
-        if (reviewedCardsPreviewFingerprint(previewInput(input)) !== input.previewFingerprint) throw new ToolError("stale-version");
-        const receipt = await repository.findImportReceipt({ actorScope: context.actorScope,
-          idempotencyKey: `reviewed-cards:${digest(context.idempotencyKey)}`,
-          requestFingerprint: digest({ version: VERSION, input }), expectedRevision: input.expectedRevision });
-        context.throwIfCancelled();
-        return { receipt: receipt ?? null };
-      },
+      execute: async (input, context) => ({ receipt: await lookup(input, context) ?? null }),
     }),
   ] as const;
 }

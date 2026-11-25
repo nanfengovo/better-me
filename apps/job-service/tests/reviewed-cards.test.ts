@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import test from "node:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -23,6 +24,15 @@ function capture(id = "123456789"): ReviewedCardsCapture {
     ] },
   }] });
 }
+function disclosedCapture(locationText = "上海、深圳"): ReviewedCardsCapture {
+  const original = capture(), oldCard = original.cards[0]!;
+  const title = "合成 C# 实习生（远程）", salaryText = "200-300元/天";
+  const disclosed = new Map(Object.entries({ title, locationText, salaryText }));
+  const fields = oldCard.evidence.fields.map(field => ({ ...field, text: disclosed.get(field.field) ?? field.text }));
+  const card = { ...oldCard, title, locationText, salaryText, evidence: { ...oldCard.evidence, fields },
+    cardText: `${title} ${oldCard.company} ${locationText} ${salaryText} ${oldCard.publicationText}` };
+  return ReviewedCardsCaptureSchema.parse({ ...original, cards: [card] });
+}
 function context(key = "review-1", signal = new AbortController().signal): ToolHandlerContext {
   return { requestId: `request-${key}`, actorScope: "local-ui:synthetic-review", idempotencyKey: key, signal,
     budget: { requests: 0, bytes: 2_000_000, timeoutMs: 30_000 },
@@ -31,6 +41,16 @@ function context(key = "review-1", signal = new AbortController().signal): ToolH
 }
 const hasCode = (code: string) => (error: unknown) => Boolean(error && typeof error === "object" && "code" in error && error.code === code);
 const makeTools = (repository: JobRepository) => createReviewedCardsTools({ repository, now: () => at });
+async function seedLegacyCapture(repo: JobRepository, capture: ReviewedCardsCapture) {
+  const { provider, pageUrl, capturedAt } = capture;
+  const captureId = createHash("sha256").update(JSON.stringify({ capturedAt, pageUrl, provider, version: 1 })).digest("hex");
+  const legacyPage = reviewedCardsPage(capture, { rawOnly: true });
+  const legacy = await projectSourcePage(await repo.readProjectionSnapshot(), reviewedCardsSource(provider), legacyPage,
+    `reviewed-cards:${captureId}`, { mode: "user-reviewed-browser" });
+  for (const location of legacy.delta.locations) location.kind = "unknown";
+  await repo.importSnapshot(legacy.delta, { actorScope: "synthetic-owner", idempotencyKey: "legacy-seed", expectedRevision: 0 });
+  return repo.readSnapshot();
+}
 async function preview(repository: JobRepository, input = capture()) {
   const expectedRevision = (await repository.readSnapshot()).revision;
   const tools = makeTools(repository);
@@ -143,7 +163,7 @@ test("preview is read-only; confirmed import adds real indexed excerpt and leave
     assert.equal(saved.observations[0]!.availabilityVerifiedAt, undefined);
     assert.equal(saved.locations[0]!.raw, "上海·浦东"); assert.equal(saved.locations[0]!.kind, "unknown");
     assert.equal(saved.locations[0]!.coordinates, undefined); assert.equal(saved.locations[0]!.countryCode, undefined); assert.equal(saved.locations[0]!.precision, "unknown");
-    assert.equal(saved.compensations[0]!.raw, "20–30k·13薪"); assert.equal(saved.compensations[0]!.min, undefined); assert.equal(saved.compensations[0]!.currency, undefined);
+    assert.equal(saved.compensations[0]!.raw, "20–30k·13薪"); assert.equal(saved.compensations[0]!.min, 20_000); assert.equal(saved.compensations[0]!.currency, undefined);
     assert.equal(saved.companies[0]!.ultimateControllers.verification, "unknown");
     assert.equal(saved.sources[0]!.sourceId, "reviewed-platform-liepin"); assert.equal(saved.sources[0]!.enabled, false);
     assert.deepEqual(saved.sources[0]!.capabilities, []); assert.equal(saved.sources[0]!.attribution.label, "猎聘");
@@ -151,6 +171,70 @@ test("preview is read-only; confirmed import adds real indexed excerpt and leave
     assert.equal(saved.jobs[0]!.title.evidence[0]!.observedAt, command.capturedAt);
     assert.ok((await repo.candidateIds({ search: "C#" })).jobIds.includes(saved.jobs[0]!.id));
     assert.deepEqual(await repo.listRuns(), []);
+  } finally { repo.close(); }
+});
+
+test("legacy raw card observations replay unchanged and new captures enrich the same job from disclosed fields", async () => {
+  const repo = openJobRepository(":memory:", { now: () => at });
+  try {
+    const input = disclosedCapture(), { locationText, salaryText } = input.cards[0]!;
+    const legacy = await seedLegacyCapture(repo, input);
+    assert.equal(legacy.jobs[0]!.workMode, "unknown");
+    assert.equal(legacy.compensations[0]!.min, undefined);
+
+    const replay = await preview(repo, input);
+    await replay.tools[1].execute(replay.command, context("legacy-replay"));
+    assert.deepEqual(await repo.readSnapshot(), legacy);
+
+    const refresh = await preview(repo, { ...input, capturedAt: "2026-10-19T00:01:00.000Z" });
+    const receipt = await refresh.tools[1].execute(refresh.command, context("new-capture"));
+    const refreshed = await repo.readSnapshot(), job = refreshed.jobs[0]!;
+    assert.equal(receipt.counts.newJobs, 0);
+    assert.equal(job.id, legacy.jobs[0]!.id);
+    assert.equal(job.selectedSnapshotId, legacy.jobs[0]!.selectedSnapshotId);
+    assert.equal(job.employmentType, "internship");
+    assert.equal(job.workMode, "remote");
+    assert.deepEqual(job.locationIds.map(id => {
+      const location = refreshed.locations.find(row => row.id === id)!;
+      return { raw: location.raw, quote: location.evidence[0]!.quote, coordinates: location.coordinates };
+    }), [{ raw: "上海", quote: locationText, coordinates: undefined }, { raw: "深圳", quote: locationText, coordinates: undefined }]);
+    const salary = refreshed.compensations.find(row => row.id === job.compensationIds[0])!;
+    assert.deepEqual({ raw: salary.raw, period: salary.period, min: salary.min, max: salary.max, currency: salary.currency, tax: salary.tax, kind: salary.kind },
+      { raw: salaryText, period: "day", min: 200, max: 300, currency: undefined, tax: "unknown", kind: "unknown" });
+    assert.equal(salary.evidence[0]!.quote, salaryText);
+    assert.deepEqual(refreshed.observations.find(row => row.id === legacy.observations[0]!.id), legacy.observations[0]);
+  } finally { repo.close(); }
+});
+
+test("reobserving a legacy location preserves an active user decision while changed source text gets its own location", async () => {
+  const repo = openJobRepository(":memory:", { now: () => at });
+  try {
+    const input = disclosedCapture("上海");
+    const legacy = await seedLegacyCapture(repo, input);
+    const locationId = legacy.locations[0]!.id, jobId = legacy.jobs[0]!.id;
+    const proposal = { jobId, locationId, expectedRevision: legacy.revision, proposal: {
+      locationKind: "unknown" as const, countryCode: "CN",
+      area: { kind: "china-catalog" as const, provinceCode: "31", cityCode: "3101", districtCode: "310115" },
+    }, reason: "Synthetic applicant confirmed the district." };
+    const confirmation = await repo.previewLocationConfirmation(proposal);
+    const decision = await repo.confirmLocation({ ...proposal, previewFingerprint: confirmation.previewFingerprint, reviewed: true },
+      { actorScope: "synthetic-owner", idempotencyKey: "confirm-area", expectedRevision: legacy.revision });
+
+    const same = await preview(repo, { ...input, capturedAt: "2026-10-19T00:01:00.000Z" });
+    await same.tools[1].execute(same.command, context("same-disclosed-area"));
+    const retained = await repo.readSnapshot();
+    assert.deepEqual(retained.jobs[0]!.locationIds, [locationId]);
+    assert.equal(retained.locations[0]!.userResolution?.decisionId, decision.decisionId);
+    assert.equal(retained.locations[0]!.district, "浦东新区");
+
+    const changed = await preview(repo, { ...disclosedCapture("深圳"), capturedAt: "2026-10-19T00:02:00.000Z" });
+    await changed.tools[1].execute(changed.command, context("changed-disclosed-area"));
+    const refreshed = await repo.readSnapshot();
+    const newLocation = refreshed.locations.find(location => refreshed.jobs[0]!.locationIds.includes(location.id))!;
+    assert.notEqual(newLocation.id, locationId);
+    assert.equal(newLocation.raw, "深圳");
+    assert.equal(newLocation.userResolution, undefined);
+    assert.equal((await repo.backup()).locationDecisions[0]!.id, decision.decisionId);
   } finally { repo.close(); }
 });
 
@@ -217,7 +301,7 @@ test("re-previewing the exact same capture at a newer index version does not app
   } finally { repo.close(); }
 });
 
-test("same provider record keeps identity across tracking variants; company replacement and older captures are blocked", async () => {
+test("same provider record keeps identity across tracking variants; company replacement is isolated and an older capture is skipped without writing", async () => {
   const repo = openJobRepository(":memory:", { now: () => at });
   try {
     const first = await preview(repo);
@@ -232,7 +316,13 @@ test("same provider record keeps identity across tracking variants; company repl
     const result = await second.tools[1].execute(second.command, context("second"));
     assert.equal(result.counts.newJobs, 0); assert.equal((await repo.readSnapshot()).jobs.length, 1);
     const before = await repo.readSnapshot();
-    await assert.rejects(first.tools[0].execute({ ...input, capturedAt: "2026-10-18T23:59:59.000Z", expectedRevision: before.revision }, context("older")), hasCode("stale-version"));
+    const older = await preview(repo, { ...input, capturedAt: "2026-10-18T23:59:59.000Z" });
+    assert.deepEqual(older.result.cards, []);
+    assert.deepEqual(older.result.skippedStaleCards, [{ sourceRecordId: "123456789", url: card.url, latestObservedAt: at }]);
+    const skipped = await older.tools[1].execute(older.command, context("older"));
+    assert.deepEqual(skipped.skippedStaleCards, older.result.skippedStaleCards);
+    assert.equal(skipped.revision, before.revision);
+    assert.deepEqual(await repo.readSnapshot(), before);
     const company = "另一家不相关企业";
     const differentCompany: ReviewedCardsCapture = { ...input, cards: [{ ...card, company, cardText: card.cardText.replace(card.company, company), evidence: { ...card.evidence,
       fields: card.evidence.fields.map((field) => field.field === "company" ? { ...field, text: company } : field) } }] };
@@ -247,20 +337,45 @@ test("same provider record keeps identity across tracking variants; company repl
   } finally { repo.close(); }
 });
 
+test("an older card cannot suppress a fresh sibling and both outcomes replay under the same key", async () => {
+  const repo = openJobRepository(":memory:", { now: () => at });
+  try {
+    const first = await preview(repo);
+    await first.tools[1].execute(first.command, context("newer"));
+    const current = await repo.readSnapshot();
+    const old = capture();
+    const next = capture("987654321");
+    const mixed = await preview(repo, { ...old, capturedAt: "2026-10-18T23:59:59.000Z", cards: [old.cards[0]!, next.cards[0]!] });
+    assert.equal(mixed.result.cards.length, 1);
+    assert.equal(mixed.result.skippedStaleCards?.length, 1);
+    const saved = await mixed.tools[1].execute(mixed.command, context("mixed-old-and-new"));
+    assert.deepEqual(saved.skippedStaleCards, mixed.result.skippedStaleCards);
+    assert.equal(saved.counts.newJobs, 1);
+    assert.equal(saved.counts.newObservations, 1);
+    assert.deepEqual(await mixed.tools[2].execute(mixed.command, context("mixed-old-and-new")), { receipt: saved });
+    const after = await repo.readSnapshot();
+    assert.equal(after.jobs.length, 2);
+    assert.deepEqual(after.jobs.find(job => job.id === current.jobs[0]!.id), current.jobs[0]);
+  } finally { repo.close(); }
+});
+
 test("a later card preserves full JD selection and prior complete source facts", async () => {
   const repo = openJobRepository(":memory:", { now: () => at });
   try {
     const source = reviewedCardsSource("liepin");
     const fullPage = reviewedCardsPage(capture());
-    fullPage.records[0] = { ...fullPage.records[0]!, description: "合成完整 JD：研发职责、任职要求与详细项目说明。", completeness: "detail" };
+    fullPage.records[0] = { ...fullPage.records[0]!, description: "合成完整 JD：研发职责、任职要求与详细项目说明。",
+      completeness: "detail", workMode: "on-site", employmentType: "social" };
     const full = await projectSourcePage(emptyDelta(), source, fullPage, "synthetic-full-detail");
     await repo.importSnapshot(full.delta, { actorScope: "synthetic-owner", idempotencyKey: "seed-detail" });
     const initial = await repo.readSnapshot();
-    const next = await preview(repo);
+    const next = await preview(repo, disclosedCapture());
     await next.tools[1].execute(next.command, context("card-after-full"));
     const saved = await repo.readSnapshot();
     assert.equal(saved.jobs[0]!.description, initial.jobs[0]!.description);
     assert.equal(saved.jobs[0]!.selectedSnapshotId, initial.jobs[0]!.selectedSnapshotId);
+    assert.equal(saved.jobs[0]!.workMode, "on-site");
+    assert.equal(saved.jobs[0]!.employmentType, "social");
     assert.equal(saved.snapshots.length, 2); assert.equal(saved.observations.length, 2);
     assert.equal(saved.snapshots.find((snapshot) => snapshot.id !== initial.snapshots[0]!.id)!.completeness, "excerpt");
   } finally { repo.close(); }
@@ -353,6 +468,25 @@ test("concurrent equal commands recover one durable receipt and one source obser
     const saved = await repo.readSnapshot();
     assert.equal(saved.revision, 1); assert.equal(saved.jobs.length, 1); assert.equal(saved.observations.length, 1);
     assert.equal(saved.snapshots.length, 1);
+  } finally { repo.close(); }
+});
+
+test("an equal request committed after lookup but before projection returns its existing receipt", async () => {
+  const repo = openJobRepository(":memory:", { now: () => at });
+  try {
+    const { command } = await preview(repo);
+    const importer = makeTools(repo)[1];
+    const writeContext = context("same-receipt-before-projection");
+    const read = repo.readProjectionSnapshot.bind(repo);
+    let inner: Awaited<ReturnType<typeof importer.execute>> | undefined;
+    let triggered = false;
+    repo.readProjectionSnapshot = async (...args) => {
+      if (!triggered) { triggered = true; inner = await importer.execute(command, writeContext); }
+      return read(...args);
+    };
+    assert.deepEqual(await importer.execute(command, writeContext), inner);
+    const stored = await repo.readSnapshot();
+    assert.equal(stored.jobs.length, 1); assert.equal(stored.observations.length, 1);
   } finally { repo.close(); }
 });
 

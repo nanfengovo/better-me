@@ -5,10 +5,10 @@ import {
   LocationConfirmationDecisionSchema, LocationConfirmationReceiptSchema, OfficeAddressDecisionSchema, OfficeAddressReceiptSchema,
   CompanyControllerOverrideReceiptSchema, CompensationAuditReceiptSchema,
 } from "@better-me/opportunities";
-import { SourceJobRecordSchema, ReviewedCardCompanyConflictSchema } from "@better-me/source-adapters";
+import { SourceJobRecordSchema, ReviewedCardCompanyConflictSchema, ReviewedCardStaleEvidenceSchema } from "@better-me/source-adapters";
 import { BackgroundEnrichmentTaskSchema } from "./background-enrichment.js";
 
-export const REPOSITORY_SCHEMA_VERSION = 7;
+export const REPOSITORY_SCHEMA_VERSION = 8;
 export const ActorScopeSchema = z.string().min(1).max(200).regex(/^[A-Za-z0-9._:/-]+$/);
 export const IdempotencyKeySchema = z.string().min(1).max(200).regex(/^[A-Za-z0-9._:-]+$/);
 export const RequestFingerprintSchema = z.string().regex(/^[a-f0-9]{64}$/);
@@ -24,6 +24,7 @@ export const RunScopeSchema = z.object({
   keywords: z.array(z.string().trim().min(1).max(300)).max(100).optional(),
   regions: z.array(z.string().trim().min(1).max(300)).max(100).optional(),
   countryCodes: z.array(CountryCodeSchema).max(300).optional(),
+  regionGroups: z.array(z.array(z.string().trim().min(1).max(300)).min(1).max(100)).min(1).max(8).optional(),
   companies: z.array(z.string().trim().min(1).max(300)).max(100).optional(),
   maxRecords: z.number().int().min(1).max(100_000).optional(),
   maxPages: z.number().int().min(1).max(10_000).optional(),
@@ -42,6 +43,7 @@ export const ImportReceiptSchema = z.object({
   ok: z.literal(true), revision: z.number().int().nonnegative(), jobIds: z.array(EntityIdSchema), snapshotIds: z.array(EntityIdSchema),
   counts: z.object({ newJobs: z.number().int().nonnegative(), updatedJobs: z.number().int().nonnegative(), unchangedJobs: z.number().int().nonnegative(), newListings: z.number().int().nonnegative(), newObservations: z.number().int().nonnegative(), newSnapshots: z.number().int().nonnegative() }).strict(),
   conflicts: z.array(ReviewedCardCompanyConflictSchema).min(1).max(50).optional(),
+  skippedStaleCards: z.array(ReviewedCardStaleEvidenceSchema).min(1).max(50).optional(),
 }).strict();
 export type ImportReceipt = z.infer<typeof ImportReceiptSchema>;
 export const DiscoveryLeadSchema = z.object({
@@ -73,7 +75,7 @@ export const StoredReceiptSchema = z.object({
 });
 export type StoredReceipt = z.infer<typeof StoredReceiptSchema>;
 export const RepositoryBackupSchema = z.object({
-  format: z.literal("better-me/job-repository"), schemaVersion: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4), z.literal(5), z.literal(6), z.literal(7)]),
+  format: z.literal("better-me/job-repository"), schemaVersion: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4), z.literal(5), z.literal(6), z.literal(7), z.literal(8)]),
   createdAt: TimestampSchema, dataset: AtlasDatasetSchema,
   runs: z.array(SyncRunSchema).max(100_000), receipts: z.array(StoredReceiptSchema).max(1_000_000),
   leads: z.array(DiscoveryLeadSchema).max(300_000).default([]),
@@ -195,4 +197,18 @@ CREATE TRIGGER observations_no_update BEFORE UPDATE ON observations BEGIN SELECT
 CREATE TRIGGER observations_no_delete BEFORE DELETE ON observations BEGIN SELECT RAISE(ABORT,'immutable-observation'); END;
 CREATE TRIGGER snapshots_no_update BEFORE UPDATE ON snapshots BEGIN SELECT RAISE(ABORT,'immutable-snapshot'); END;
 CREATE TRIGGER snapshots_no_delete BEFORE DELETE ON snapshots BEGIN SELECT RAISE(ABORT,'immutable-snapshot'); END;
+`;
+
+
+/** Lookup accelerators only. Source records and their revision remain intact. */
+export const REPOSITORY_MIGRATION_V8 = `
+CREATE INDEX IF NOT EXISTS observations_listing ON observations(listing_id);
+CREATE INDEX IF NOT EXISTS snapshots_listing ON snapshots(listing_id);
+CREATE INDEX IF NOT EXISTS snapshots_observation ON snapshots(observation_id);
+CREATE INDEX IF NOT EXISTS job_locations_location ON job_locations(location_id);
+CREATE INDEX IF NOT EXISTS job_compensations_compensation ON job_compensations(compensation_id);
+CREATE INDEX IF NOT EXISTS job_listings_listing ON job_listings(listing_id);
+CREATE INDEX IF NOT EXISTS location_decisions_location ON location_decisions(json_extract(document,'$.locationId'));
+CREATE INDEX IF NOT EXISTS office_decisions_location ON office_decisions(json_extract(document,'$.locationId'));
+CREATE INDEX IF NOT EXISTS receipts_comp_audit ON receipts(json_extract(response,'$.compensation.id'), tool, json_extract(response,'$.revision') DESC) WHERE tool IN ('compensations.confirm-audit','compensations.revoke-audit');
 `;

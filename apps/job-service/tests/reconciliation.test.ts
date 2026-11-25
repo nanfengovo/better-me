@@ -230,7 +230,7 @@ test("versioned backups preserve merge decisions and split origins while v1 publ
   const [a, b] = data.ids; const old = await repo.backup();
   const legacy = { format: old.format, schemaVersion: 1, createdAt: old.createdAt, dataset: old.dataset, runs: old.runs, receipts: old.receipts, leads: old.leads };
   const merge = await repo.mergeJobs({ targetJobId: a!.jobId, sourceJobId: b!.jobId, reason: "备份前确认同岗", companyIdentityConfirmed: true }, options("merge-before-backup", 1));
-  const backup = await repo.backup(); assert.equal(backup.schemaVersion, 7); assert.equal(backup.baseJobs!.length, 2);
+  const backup = await repo.backup(); assert.equal(backup.schemaVersion, 8); assert.equal(backup.baseJobs!.length, 2);
   const restored = openJobRepository(":memory:", { now: () => AT });
   try {
     const invalid = structuredClone(backup); invalid.mergeDecisions[0]!.id = "unrelated-replacement";
@@ -267,7 +267,7 @@ test("an actual persisted schema-v1 database migrates to v3 without changing ori
   try {
     assert.deepEqual(await upgraded.readSnapshot(), original); assert.deepEqual(await upgraded.readProjectionSnapshot(), original);
     const check = new DatabaseSync(path);
-    try { assert.equal((check.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 7); } finally { check.close(); }
+    try { assert.equal((check.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 8); } finally { check.close(); }
     for (const id of data.ids) assert.equal((await upgraded.resolveJobId(id.jobId))!.canonicalJobId, id.jobId);
     await upgraded.mergeJobs({ targetJobId: data.ids[0]!.jobId, sourceJobId: data.ids[1]!.jobId, reason: "升级后继续人工确认", companyIdentityConfirmed: true }, options("after-upgrade", original.revision));
     assert.equal((await upgraded.readSnapshot()).jobs.length, 1);

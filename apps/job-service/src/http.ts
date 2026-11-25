@@ -37,6 +37,7 @@ const ROUTES: Array<{ method: string; path: RegExp; tool: string; key?: string }
   { method: "POST", path: /^\/api\/v1\/jobs\/watch\/status$/, tool: "jobs.watch-status" },
   { method: "POST", path: /^\/api\/v1\/jobs\/watch\/enable$/, tool: "jobs.watch-enable" },
   { method: "POST", path: /^\/api\/v1\/jobs\/watch\/ack$/, tool: "jobs.watch-ack" },
+  { method: "POST", path: /^\/api\/v1\/jobs\/watch\/import$/, tool: "jobs.watch-import" },
   { method: "POST", path: /^\/api\/v1\/jobs\/discover-official\/import$/, tool: "jobs.import-discovered-official" },
   { method: "POST", path: /^\/api\/v1\/jobs\/reviewed-cards\/preview$/, tool: "jobs.preview-reviewed-cards" },
   { method: "POST", path: /^\/api\/v1\/jobs\/reviewed-cards\/import$/, tool: "jobs.import-reviewed-cards" },

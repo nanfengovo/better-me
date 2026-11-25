@@ -108,9 +108,12 @@ export function planBackgroundEnrichment(data: AtlasDataset, current: AtlasDatas
     if (location.verification === "verified" || effective?.userResolution || effective?.officeResolution) continue;
     const area = sourceArea(location, areas);
     if (!area) continue;
+    const disclosedDistricts = (area.districtNames ?? []).filter(district => normalized(location.raw).includes(normalized(district)));
+    const district = location.district ?? (disclosedDistricts.length === 1 ? disclosedDistricts[0] : undefined);
     const next: JobLocation = { ...location, countryCode: location.countryCode ?? area.countryCode,
       region: location.region ?? area.region, regionId: location.regionId ?? area.regionId,
       ...(location.city || area.city ? { city: location.city ?? area.city } : {}),
+      ...(district ? { district } : {}),
       precision: ["unknown", "country", "region"].includes(location.precision) ? area.city ? "city" : "region" : location.precision,
       verification: "unverified", provider: location.provider ?? "source-text:china-catalog",
     };

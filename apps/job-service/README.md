@@ -296,6 +296,9 @@ SmartRecruiters专项见`packages/source-adapters/tests/smartrecruiters.test.ts`
 
 功能`3a56bc6`的3文件冻结树86f43dc4经离线冻结安装、独立job-service135/135、仓库types10/10及lint通过，远端四任务success。原服务已实际返回新增字段；85岗／revision59、dataset及token哈希在本轮受控更新前后一致。严格国内C#26／22企业、全球48／33企业；平台卡片与逐项地区确认仍不等于完整JD、核实在招或办公定位。详见[本轮报告](../../docs/reports/job-atlas-domestic-source-expansion-2026-10-19.md)。
 
+
+国内招聘浏览器会在原站要求登录或验证时暂停。本批加强了 BOSS／猎聘／51job 等搜索读取的恢复判断，必须重新看见同一搜索范围的可核对页面才继续。智联招聘支持从 `www.zhaopin.com/jobdetail/…htm` 打开单职位专用浏览器会话。匿名页面的“登录查看完整内容”及对应折叠结构在 11 月 25 日已核对，测试夹具仅保留结构并以合成岗位替换实际内容。列表、摘要、其他岗位及公司介绍不作为完整 JD。智联批量搜索和登录后页面结构仍待实际验证。
+
 ## 已接入的归并工具与 HTTP
 
 岗位地图的“重复岗位核对”复用以下严格工具，执行身份／effect／预算由可信宿主提供。`candidates`和`history`输入默认limit50、最多100；`preview`绑定目标／来源、expectedRevision、reason和companyIdentityConfirmed，返回同版本双边公开详情、冲突及指纹。`merge`／`reject`必须提交同一input、previewFingerprint、reviewed:true及Idempotency-Key。
@@ -335,9 +338,9 @@ Web 展开“来源工具 → 企业官网招聘”后才读配置，点击发�
 
 `enumerationKind` 为 `sitemap-urlset` 或 `html-list`；`enumerationUrls` 为同源1–20个受审地址，`entryUrl` 必须等于第一项；`postingPathPrefixes` 限定岗位路径，`pageSize` 为1–20。可选 `priorityPostingUrls` 仅调整本次真实清单中已有地址的队列次序，不直接造岗位。所有请求仍经过已登记 endpointPolicy、公开DNS、HTTPS、禁止跳转及请求／字节／超时预算；不递归 sitemap index、不猜分页、不执行网站脚本或远程 JSON-LD context。
 
-静态HTML以 parse5 的WHATWG解析读取真实锚点，XML以saxes拒绝DTD／实体／畸形结构；每页2MiB、最多10,000候选URL，节点／深度／JSON脚本另有限额。候选URL数、实际详情请求数、返回记录数和本地匹配数分别计量。游标绑定来源配置、完整关注范围及本次队列；队列变化拒绝旧游标。404或不可用结构标partial，timeout保留成功结果并停止后续详情／续页，401／403／429及安全／预算错误不当空岗位。
+静态HTML以 parse5 的WHATWG解析读取真实锚点，XML以saxes拒绝DTD／实体／畸形结构；每页2MiB、最多10,000候选URL，节点／深度／JSON脚本另有限额。候选URL数、实际详情请求数、返回记录数和本地匹配数分别计量。游标绑定执行身份、来源配置、完整关注范围及本次队列。队列变化时从新清单重建进度；配置变化时清除该来源的旧游标。404 或不可用结构标记部分覆盖，超时保留成功结果并结束本轮，下一轮先重试一次再推进。401／403／429 及安全／预算错误保留为失败信息。
 
-角色／地区／国家／企业条件按已读字段本地筛选，无上游搜索承诺。每次新sync从有限队首开始，不提供跨次采集进度；ABB示例每页3详情、最多2页6个尝试，两个优先样本不等于搜遍ABB。缺雇主只保留线索，FULL_TIME不推定社招；date-only保留raw而不补午夜，薪资仅原文不进入可比税前年薪，城市geo不成为办公室或距离。国家只从明确country字段匹配共享249项ISO白名单及Node/ICU英中名称、有限既有别名，未知保留原文。
+角色／地区／国家／企业条件按已读字段本地筛选，无上游搜索承诺。SQLite 在页面和线索已写入后保存续采位置，同一身份和范围用新请求键就能在重启后继续。队尾完成后下一次重新枚举。续采回执只描述本轮覆盖，清单缺席和部分读取均不能关闭旧岗位。ABB 示例每页 3 个详情，每轮最多 2 页 6 次尝试。缺雇主只保留线索，FULL_TIME不推定社招；date-only保留raw而不补午夜，薪资仅原文不进入可比税前年薪，城市geo不成为办公室或距离。国家只从明确country字段匹配共享249项ISO白名单及Node/ICU英中名称、有限既有别名，未知保留原文。
 
 企业搜索可关联已登记同名源；陌生企业仍需官网线索／已配置宿主搜索与另行审核，不能据零命中认定官网无岗位。源码编译后仍需保留根目录 `config/geography/countries.json`；现有仓库与Docker构建布局已包含它。静态Pages／Docker网页需连接独立本机服务，并不内置这个采集后台。实测与限制见[官网结构化来源报告](../../docs/reports/job-atlas-jsonld-sources-2026-10-19.md)。
 

@@ -31,7 +31,7 @@ import {
 import {
   ActorScopeSchema, IdempotencyKeySchema, SyncRunSchema, RunScopeSchema, PublicRunSummarySchema,
   RequestFingerprintSchema,
-  ImportReceiptSchema, RepositoryBackupSchema, REPOSITORY_SCHEMA_VERSION, REPOSITORY_MIGRATION_V1, REPOSITORY_MIGRATION_V2, REPOSITORY_MIGRATION_V3, LOCATION_DECISION_TRIGGERS, REPOSITORY_MIGRATION_V4, OFFICE_DECISION_TRIGGERS, REPOSITORY_MIGRATION_V5, REPOSITORY_MIGRATION_V6, REPOSITORY_MIGRATION_V7,
+  ImportReceiptSchema, RepositoryBackupSchema, REPOSITORY_SCHEMA_VERSION, REPOSITORY_MIGRATION_V1, REPOSITORY_MIGRATION_V2, REPOSITORY_MIGRATION_V3, LOCATION_DECISION_TRIGGERS, REPOSITORY_MIGRATION_V4, OFFICE_DECISION_TRIGGERS, REPOSITORY_MIGRATION_V5, REPOSITORY_MIGRATION_V6, REPOSITORY_MIGRATION_V7, REPOSITORY_MIGRATION_V8,
   APPEND_ONLY_TRIGGERS, RECONCILIATION_TRIGGERS, type ImportReceipt, type SyncRun, type RunScope, type PublicRunSummary,
   type RepositoryBackup, type StoredReceipt, DiscoveryLeadSchema, DiscoveryLeadReceiptSchema,
   type DiscoveryLead, type DiscoveryLeadReceipt,
@@ -61,13 +61,21 @@ const PUBLIC_ERRORS: Record<RepositoryErrorCode, string> = {
 export class RepositoryError extends Error {
   constructor(public readonly code: RepositoryErrorCode) { super(PUBLIC_ERRORS[code]); this.name = "RepositoryError"; }
 }
+type SourceContinuation = { scopeFingerprint: string; cursor?: string };
+const SOURCE_CONTINUATION_PREFIX = "source-continuation:";
+const MAX_SOURCE_CONTINUATIONS = 64;
+
 export type ImportOptions = { expectedRevision?: number; actorScope: string; idempotencyKey: string; runId?: string;
   /** Writer-side compare-and-swap for a computed delta; the caller's command identity stays stable across retries. */
   projectedRevision?: number;
   /** Host-computed identity of a fully validated command, independent of its projected delta. */
   requestFingerprint?: string;
   /** Host-projected rejected claims; persisted atomically with the successful receipt. */
-  conflicts?: ImportReceipt["conflicts"] };
+  conflicts?: ImportReceipt["conflicts"];
+  skippedStaleCards?: ImportReceipt["skippedStaleCards"];
+  /** Host-only continuation committed with the page or with its final lead write. */
+  sourceContinuation?: SourceContinuation;
+};
 export type StartRunOptions = { sourceId: string; scope: RunScope; actorScope: string; idempotencyKey: string; requestFingerprint?: string };
 export type FindRunByRequestOptions = { actorScope: string; idempotencyKey: string; requestFingerprint: string };
 export type ReconciliationWriteOptions = Omit<ImportOptions, "runId"> & { expectedRevision: number; throwIfCancelled?: () => void };
@@ -135,6 +143,12 @@ function validateOptions(options: ImportOptions) {
   checked(ActorScopeSchema, options.actorScope); checked(IdempotencyKeySchema, options.idempotencyKey);
   if (options.requestFingerprint !== undefined) checked(RequestFingerprintSchema, options.requestFingerprint);
   if (options.projectedRevision !== undefined && (!Number.isSafeInteger(options.projectedRevision) || options.projectedRevision < 0)) throw new RepositoryError("invalid-data");
+  if (options.sourceContinuation) {
+    if (!options.runId) throw new RepositoryError("invalid-data");
+    checked(RequestFingerprintSchema, options.sourceContinuation.scopeFingerprint);
+    const cursor = options.sourceContinuation.cursor;
+    if (cursor !== undefined && (typeof cursor !== "string" || !cursor.length || cursor.length > 2000)) throw new RepositoryError("invalid-data");
+  }
   if (options.expectedRevision !== undefined && (!Number.isSafeInteger(options.expectedRevision) || options.expectedRevision < 0)) throw new RepositoryError("invalid-data");
 }
 function emptyDataset(revision = 0): AtlasDataset {
@@ -245,6 +259,11 @@ export function openJobRepository(path: string, options: { now?: () => string; r
     if (version < 7) {
       db.exec("BEGIN IMMEDIATE");
       try { db.exec(REPOSITORY_MIGRATION_V7); db.exec("PRAGMA user_version=7; COMMIT;"); }
+      catch (error) { db.exec("ROLLBACK"); throw error; }
+    }
+    if (version < 8) {
+      db.exec("BEGIN IMMEDIATE");
+      try { db.exec(REPOSITORY_MIGRATION_V8); db.exec("PRAGMA user_version=8; COMMIT;"); }
       catch (error) { db.exec("ROLLBACK"); throw error; }
     }
     if (!options.readOnly) db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;");
@@ -404,6 +423,26 @@ export function openJobRepository(path: string, options: { now?: () => string; r
     const generation = db.prepare("SELECT generation FROM source_generations WHERE source_id=?").get(run.sourceId) as { generation: number } | undefined;
     if (run.status !== "running" || !generation || generation.generation !== run.generation) throw new RepositoryError("stale-version");
     return run;
+  }
+  function sourceContinuationKey(sourceId: string): string {
+    return SOURCE_CONTINUATION_PREFIX + sourceId;
+  }
+  function readSourceContinuations(sourceId: string): Record<string, string> {
+    const row = prep("SELECT value FROM metadata WHERE key=?").get(sourceContinuationKey(sourceId)) as { value: string } | undefined;
+    // These entries are local execution state and are not imported from backups.
+    return row ? JSON.parse(row.value) as Record<string, string> : {};
+  }
+  function updateSourceContinuation(run: SyncRun, change: SourceContinuation) {
+    const entries = readSourceContinuations(run.sourceId);
+    const key = signature([run.actorScope, change.scopeFingerprint]);
+    if (entries[key] === change.cursor) return;
+    delete entries[key];
+    const metadataKey = sourceContinuationKey(run.sourceId);
+    const retained = Object.entries(entries).slice(change.cursor ? -(MAX_SOURCE_CONTINUATIONS - 1) : -MAX_SOURCE_CONTINUATIONS);
+    if (change.cursor) retained.push([key, change.cursor]);
+    if (retained.length) prep("INSERT INTO metadata(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value")
+      .run(metadataKey, JSON.stringify(Object.fromEntries(retained)));
+    else prep("DELETE FROM metadata WHERE key=?").run(metadataKey);
   }
   function saveRun(run: SyncRun) {
     const clean = checked(SyncRunSchema, run);
@@ -679,26 +718,30 @@ export function openJobRepository(path: string, options: { now?: () => string; r
     validateOptions(writeOptions);
     if (writeOptions.expectedRevision === undefined || writeOptions.expectedRevision !== current.revision) throw new RepositoryError("stale-version");
   }
-  function commitDecision(current: AtlasDataset, entry: MergeDecision, options: ReconciliationWriteOptions, tool: string, requestSignature: string): ReconciliationReceipt {
-    const base = baseSnapshot(current);
-    const prior = decisions();
+  type ReviewSlice = ReturnType<typeof projectionSlice.read>;
+  const sliceForJobs = (...jobs: string[]) => projectionSlice.read({ seeds: { jobs } });
+  const locationSlice = (target: { jobId: string; locationId: string }) =>
+    projectionSlice.read({ seeds: { jobs: [target.jobId], locations: [target.locationId] } });
+  function commitDecision(slice: ReviewSlice, entry: MergeDecision, options: ReconciliationWriteOptions, tool: string, requestSignature: string): ReconciliationReceipt {
+    const {current, base, merges: prior} = slice;
     const revoked = entry.kind === "revoke" ? prior.find((decision) => decision.id === entry.targetDecisionId) : undefined;
     const affected = entry.kind === "merge" ? [entry.targetJobId, entry.sourceJobId] : revoked?.kind === "merge" ? [aliasId(revoked.targetJobId), aliasId(revoked.sourceJobId)].filter((id): id is string => Boolean(id)) : [];
-    const projection = canonicalProjection(base, current, [...prior, entry], entry.at);
+    const projection = canonicalProjection(base, current, [...prior, entry], entry.at, slice.locations, slice.offices);
     projection.dataset.revision = entry.revision;
     db.prepare("INSERT INTO merge_decisions VALUES (?,?,?)").run(entry.id, entry.revision, json(entry));
-    write(projection.dataset);
-    saveAliases(projection.aliases, entry.revision, entry.at, entry.id);
+    write(projection.dataset, false, new Set(current.jobs.map(job => job.id)));
+    saveAliases(projection.aliases, entry.revision, entry.at, entry.id, true);
     if (affected.length) supersedeSources(current, affected, "reconciliation-changed");
-    const result: ReconciliationReceipt = { ok: true, revision: entry.revision, decision: entry, aliases: projection.aliases };
+    const aliases = db.prepare("SELECT job_id AS jobId,canonical_job_id AS canonicalJobId FROM job_aliases ORDER BY job_id").all();
+    const result = checked(ReconciliationReceiptSchema, { ok: true, revision: entry.revision, decision: entry, aliases });
     saveReceipt(options.actorScope, tool, options.idempotencyKey, requestSignature, result);
     return result;
   }
 
-  function locationTarget(current: AtlasDataset, jobId: string, locationId: string, requireCurrent = true) {
+  function locationTarget({current, base}: ReviewSlice, jobId: string, locationId: string) {
     const canonicalJobId = aliasId(jobId); const job = current.jobs.find(value => value.id === canonicalJobId);
-    const base = baseSnapshot(current); const original = base.locations.find(value => value.id === locationId);
-    if (!job || !original || requireCurrent && !job.locationIds.includes(locationId)) throw new RepositoryError("not-found");
+    const original = base.locations.find(value => value.id === locationId);
+    if (!job || !original || !job.locationIds.includes(locationId)) throw new RepositoryError("not-found");
     if (!original.evidence.length) throw new RepositoryError("conflict");
     const owners = base.jobs.filter(value => value.locationIds.includes(locationId));
     const listings = base.listings.filter(value => value.locationIds?.includes(locationId));
@@ -706,9 +749,10 @@ export function openJobRepository(path: string, options: { now?: () => string; r
     if (original.evidence.some(ref => base.observations.find(value => value.id === ref.observationId)?.listingId !== listings[0]!.id)) throw new RepositoryError("conflict");
     return { base, original, owner: owners[0]!, listing: listings[0]!, job };
   }
-  function prepareLocation(input: PreviewLocationConfirmationInput, current: AtlasDataset): { preview: LocationConfirmationPreview; target: ReturnType<typeof locationTarget>; area: Extract<LocationConfirmationDecision, { kind: "confirm" }>["area"] } {
+  function prepareLocation(input: PreviewLocationConfirmationInput, slice: ReviewSlice): { preview: LocationConfirmationPreview; target: ReturnType<typeof locationTarget>; area: Extract<LocationConfirmationDecision, { kind: "confirm" }>["area"] } {
+    const {current} = slice;
     if (current.revision !== input.expectedRevision) throw new RepositoryError("stale-version");
-    const target = locationTarget(current, input.jobId, input.locationId);
+    const target = locationTarget(slice, input.jobId, input.locationId);
     let area: Extract<LocationConfirmationDecision, { kind: "confirm" }>["area"];
     try { area = resolveLocationArea(input.proposal); } catch { throw new RepositoryError("invalid-data"); }
     const currentLocation = current.locations.find(value => value.id === input.locationId)!;
@@ -722,27 +766,29 @@ export function openJobRepository(path: string, options: { now?: () => string; r
       ] });
     return { preview, target, area };
   }
-  function commitLocation(current: AtlasDataset, entry: LocationConfirmationDecision, options: ReconciliationWriteOptions, tool: string, requestSignature: string, requestedJobId: string): LocationConfirmationReceipt {
-    const entries = [...locationDecisions(), entry];
-    const base = { ...baseSnapshot(current), revision: entry.revision };
-    const projection = canonicalProjection(base, current, decisions(), entry.at, entries);
+  function commitLocation(slice: ReviewSlice, entry: LocationConfirmationDecision, options: ReconciliationWriteOptions, tool: string, requestSignature: string, requestedJobId: string): LocationConfirmationReceipt {
+    const entries = [...slice.locations, entry];
+    const {current} = slice;
+    const base = { ...slice.base, revision: entry.revision };
+    const projection = canonicalProjection(base, current, slice.merges, entry.at, entries, slice.offices);
     projection.dataset.revision = entry.revision;
     db.prepare("INSERT INTO location_decisions VALUES (?,?,?)").run(entry.id, entry.revision, json(entry));
-    write(projection.dataset);
+    write(projection.dataset, false, new Set(current.jobs.map(job => job.id)));
     const location = projection.dataset.locations.find(value => value.id === entry.locationId)!;
     const result = checked(LocationConfirmationReceiptSchema, { ok: true, revision: entry.revision, jobId: requestedJobId, locationId: entry.locationId, decisionId: entry.id, ...(location.userResolution ? { activeDecisionId: location.userResolution.decisionId } : {}), location });
     saveReceipt(options.actorScope, tool, options.idempotencyKey, requestSignature, result);
     return result;
   }
-  function officeTarget(current: AtlasDataset, jobId: string, locationId: string) {
-    const target = locationTarget(current, jobId, locationId);
-    const sourceLocation = projectLocationConfirmations(target.base, locationDecisions()).locations.find(value => value.id === locationId)!;
+  function officeTarget(slice: ReviewSlice, jobId: string, locationId: string) {
+    const target = locationTarget(slice, jobId, locationId);
+    const sourceLocation = projectLocationConfirmations(target.base, slice.locations).locations.find(value => value.id === locationId)!;
     if (sourceLocation.kind !== "office" || target.job.workMode === "remote") throw new RepositoryError("conflict");
     return { ...target, sourceLocation };
   }
-  function prepareOffice(input: PreviewOfficeConfirmationInput, current: AtlasDataset) {
+  function prepareOffice(input: PreviewOfficeConfirmationInput, slice: ReviewSlice) {
+    const {current} = slice;
     if (current.revision !== input.expectedRevision) throw new RepositoryError("stale-version");
-    const target = officeTarget(current, input.jobId, input.locationId);
+    const target = officeTarget(slice, input.jobId, input.locationId);
     try { resolveLocationArea({ countryCode: input.proposal.countryCode, locationKind: "office", area: { kind: "manual-area" } }); } catch { throw new RepositoryError("invalid-data"); }
     const simple = (value: string | undefined) => value?.normalize("NFKC").replace(/\s/gu, "").toLowerCase();
     if ([target.sourceLocation.city, target.sourceLocation.region, target.sourceLocation.countryCode].some(value => value && simple(value) === simple(input.proposal.streetAddress))) throw new RepositoryError("invalid-data");
@@ -760,13 +806,14 @@ export function openJobRepository(path: string, options: { now?: () => string; r
       ] });
     return { preview, target };
   }
-  function commitOffice(current: AtlasDataset, entry: Exclude<OfficeAddressDecision, { kind: "invalidate" }>, options: ReconciliationWriteOptions, tool: string, requestSignature: string, requestedJobId: string): OfficeAddressReceipt {
+  function commitOffice(slice: ReviewSlice, entry: Exclude<OfficeAddressDecision, { kind: "invalidate" }>, options: ReconciliationWriteOptions, tool: string, requestSignature: string, requestedJobId: string): OfficeAddressReceipt {
     options.throwIfCancelled?.();
-    const base = { ...baseSnapshot(current), revision: entry.revision };
-    const projection = canonicalProjection(base, current, decisions(), entry.at, locationDecisions(), [...officeDecisions(), entry]);
+    const {current} = slice;
+    const base = { ...slice.base, revision: entry.revision };
+    const projection = canonicalProjection(base, current, slice.merges, entry.at, slice.locations, [...slice.offices, entry]);
     projection.dataset.revision = entry.revision;
     db.prepare("INSERT INTO office_decisions VALUES (?,?,?)").run(entry.id, entry.revision, json(entry));
-    write(projection.dataset);
+    write(projection.dataset, false, new Set(current.jobs.map(job => job.id)));
     const location = projection.dataset.locations.find(value => value.id === entry.locationId)!;
     const result = checked(OfficeAddressReceiptSchema, { ok: true, revision: entry.revision, jobId: requestedJobId, locationId: entry.locationId, decisionId: entry.id,
       ...(location.officeResolution ? { activeDecisionId: location.officeResolution.decisionId } : {}), location });
@@ -882,25 +929,27 @@ export function openJobRepository(path: string, options: { now?: () => string; r
     },
     async closeBaselineSession(session: string, actorScope = "local-owner") { ensureOpen(); return baselineStore.closeSession(session, actorScope); },
     /** Ingestion-only origins: never use this view for map totals or user-facing search. */
-    async readProjectionSnapshot(selection?: ProjectionSelection, exactListingUrl?: string): Promise<AtlasDataset> {
+    async readProjectionSnapshot(selection?: ProjectionSelection, exactListingUrl?: string, options?: { includeConfirmedLocations: boolean }): Promise<AtlasDataset & { confirmedLocationIds?: readonly string[] }> {
       return transaction(() => {
         if (!selection) return baseSnapshot();
         const linked = exactListingUrl ? db.prepare("SELECT id FROM listings WHERE json_extract(document,'$.canonicalUrl')=?").all(exactListingUrl) as { id: string }[] : [];
         const seeds = linked.length ? { ...selection, listings: [...(selection.listings ?? []), ...linked.map(row => row.id)] } : selection;
-        return projectionSlice.read({ seeds, listingHistory: true }).base;
+        const { base, current } = projectionSlice.read({ seeds, listingHistory: true });
+        if (!options?.includeConfirmedLocations) return base;
+        return { ...base, confirmedLocationIds: current.locations.flatMap(location => location.userResolution || location.officeResolution ? [location.id] : []) };
       });
     },
     async readOfficeAddressTarget(input: OfficeAddressCandidatesInput) {
       const parsed = checked(OfficeAddressCandidatesInputSchema, input);
       return transaction(() => {
-        const current = read(); if (current.revision !== parsed.expectedRevision) throw new RepositoryError("stale-version");
-        const target = officeTarget(current, parsed.jobId, parsed.locationId);
+        const slice = locationSlice(parsed), { current } = slice; if (current.revision !== parsed.expectedRevision) throw new RepositoryError("stale-version");
+        const target = officeTarget(slice, parsed.jobId, parsed.locationId);
         return { revision: current.revision, jobId: parsed.jobId, locationId: parsed.locationId, sourceLocation: target.sourceLocation };
       });
     },
     async previewOfficeConfirmation(input: unknown): Promise<OfficeAddressPreview> {
       const parsed = checked(PreviewOfficeConfirmationInputSchema, input);
-      return transaction(() => prepareOffice(parsed, read()).preview);
+      return transaction(() => prepareOffice(parsed, locationSlice(parsed)).preview);
     },
     async findOfficeAddressReceipt(tool: "locations.confirm-office-address" | "locations.revoke-office-address", input: unknown, options: ReconciliationWriteOptions): Promise<OfficeAddressReceipt | undefined> {
       validateOptions(options);
@@ -916,13 +965,13 @@ export function openJobRepository(path: string, options: { now?: () => string; r
       return transaction(() => {
         const cached = receipt<OfficeAddressReceipt>(options.actorScope, "locations.confirm-office-address", options.idempotencyKey, requestSignature);
         if (cached) return checked(OfficeAddressReceiptSchema, cached);
-        const current = read(); assertWriteVersion(options, current);
+        const slice = locationSlice(parsed), { current } = slice; assertWriteVersion(options, current);
         const { reviewed: _reviewed, previewFingerprint, ...previewInput } = parsed;
-        const { preview, target } = prepareOffice(previewInput, current);
+        const { preview, target } = prepareOffice(previewInput, slice);
         if (preview.previewFingerprint !== previewFingerprint) throw new RepositoryError("stale-version");
         const entry: OfficeAddressDecision = { id: `office-confirm_${randomUUID()}`, kind: "confirm", jobId: target.owner.id, listingId: target.listing.id, locationId: parsed.locationId,
           sourceLocation: target.sourceLocation, proposal: parsed.proposal, actorScope: options.actorScope, at: now(), revision: current.revision + 1, reason: parsed.reason };
-        return commitOffice(current, entry, options, "locations.confirm-office-address", requestSignature, parsed.jobId);
+        return commitOffice(slice, entry, options, "locations.confirm-office-address", requestSignature, parsed.jobId);
       });
     },
     async revokeOfficeAddress(input: RevokeOfficeAddressInput, options: ReconciliationWriteOptions): Promise<OfficeAddressReceipt> {
@@ -932,8 +981,8 @@ export function openJobRepository(path: string, options: { now?: () => string; r
       return transaction(() => {
         const cached = receipt<OfficeAddressReceipt>(options.actorScope, "locations.revoke-office-address", options.idempotencyKey, requestSignature);
         if (cached) return checked(OfficeAddressReceiptSchema, cached);
-        const current = read(); assertWriteVersion(options, current);
-        const entries = officeDecisions(), target = entries.find(value => value.id === parsed.decisionId);
+        const slice = locationSlice(parsed), { current } = slice; assertWriteVersion(options, current);
+        const entries = slice.offices, target = entries.find(value => value.id === parsed.decisionId);
         if (!target || target.kind !== "confirm" || target.locationId !== parsed.locationId) throw new RepositoryError("not-found");
         if (target.actorScope !== options.actorScope) throw new RepositoryError("not-authorized");
         const job = current.jobs.find(value => value.id === aliasId(parsed.jobId));
@@ -941,14 +990,14 @@ export function openJobRepository(path: string, options: { now?: () => string; r
         if (entries.some(value => value.kind === "revoke" && value.targetDecisionId === target.id)) throw new RepositoryError("conflict");
         const entry: OfficeAddressDecision = { id: `office-revoke_${randomUUID()}`, kind: "revoke", jobId: target.jobId, listingId: target.listingId, locationId: target.locationId,
           actorScope: options.actorScope, at: now(), revision: current.revision + 1, reason: parsed.reason, targetDecisionId: target.id,
-          sourceLocation: projectLocationConfirmations(baseSnapshot(current), locationDecisions()).locations.find(location => location.id === target.locationId)! };
-        return commitOffice(current, entry, options, "locations.revoke-office-address", requestSignature, parsed.jobId);
+          sourceLocation: projectLocationConfirmations(slice.base, slice.locations).locations.find(location => location.id === target.locationId)! };
+        return commitOffice(slice, entry, options, "locations.revoke-office-address", requestSignature, parsed.jobId);
       });
     },
     async previewCompanyControllerOverride(input: unknown): Promise<CompanyControllerOverridePreview> {
       const parsed = checked(PreviewCompanyControllerOverrideInputSchema, input);
       return transaction(() => {
-        const current = read();
+        const { current } = projectionSlice.read({ seeds: { companies: [parsed.companyId] }, companyContext: true });
         if (current.revision !== parsed.expectedRevision) throw new RepositoryError("stale-version");
         const company = current.companies.find(c => c.id === parsed.companyId);
         if (!company) throw new RepositoryError("not-found");
@@ -995,7 +1044,7 @@ export function openJobRepository(path: string, options: { now?: () => string; r
         const cached = receipt<CompanyControllerOverrideReceipt>(options.actorScope, "companies.confirm-controller-override", options.idempotencyKey, requestSignature);
         if (cached) return checked(CompanyControllerOverrideReceiptSchema, cached);
         options.throwIfCancelled?.();
-        const current = read();
+        const { current } = projectionSlice.read({ seeds: { companies: [parsed.companyId] }, companyContext: true });
         assertWriteVersion(options, current);
         const company = current.companies.find(c => c.id === parsed.companyId);
         if (!company) throw new RepositoryError("not-found");
@@ -1030,7 +1079,7 @@ export function openJobRepository(path: string, options: { now?: () => string; r
           revision: nextRevision,
           companies: current.companies.map(c => c.id === company.id ? updatedCompany : c),
         };
-        write(checked(AtlasDatasetSchema, nextDataset));
+        write(checked(AtlasDatasetSchema, nextDataset), false, new Set(current.jobs.map(job => job.id)));
         const classification = classifyCompany(updatedCompany);
         const colorMatch = resolveCompanyColor(updatedCompany);
         const result: CompanyControllerOverrideReceipt = {
@@ -1055,7 +1104,7 @@ export function openJobRepository(path: string, options: { now?: () => string; r
         const cached = receipt<CompanyControllerOverrideReceipt>(options.actorScope, "companies.revoke-controller-override", options.idempotencyKey, requestSignature);
         if (cached) return checked(CompanyControllerOverrideReceiptSchema, cached);
         options.throwIfCancelled?.();
-        const current = read();
+        const { current } = projectionSlice.read({ seeds: { companies: [parsed.companyId] }, companyContext: true });
         assertWriteVersion(options, current);
         const company = current.companies.find(c => c.id === parsed.companyId);
         if (!company) throw new RepositoryError("not-found");
@@ -1072,7 +1121,7 @@ export function openJobRepository(path: string, options: { now?: () => string; r
           revision: nextRevision,
           companies: current.companies.map(c => c.id === company.id ? updatedCompany : c),
         };
-        write(checked(AtlasDatasetSchema, nextDataset));
+        write(checked(AtlasDatasetSchema, nextDataset), false, new Set(current.jobs.map(job => job.id)));
         const classification = classifyCompany(updatedCompany);
         const colorMatch = resolveCompanyColor(updatedCompany);
         const result: CompanyControllerOverrideReceipt = {
@@ -1090,14 +1139,14 @@ export function openJobRepository(path: string, options: { now?: () => string; r
     async previewCompensationAudit(input: unknown): Promise<CompensationAuditPreview> {
       const parsed = checked(PreviewCompensationAuditInputSchema, input);
       return transaction(() => {
-        const current = read();
+        const current = projectionSlice.read({ seeds: { jobs: [parsed.jobId] } }).current;
         if (current.revision !== parsed.expectedRevision) throw new RepositoryError("stale-version");
         const canonicalJobId = aliasId(parsed.jobId);
         const job = current.jobs.find(j => j.id === canonicalJobId);
         if (!job || !job.compensationIds.includes(parsed.compensationId)) throw new RepositoryError("not-found");
         const target = current.compensations.find(c => c.id === parsed.compensationId);
         if (!target) throw new RepositoryError("not-found");
-        const obsIds = new Set(current.observations.map(o => o.id));
+        const obsIds = new Set(current.observations.filter(o => job.listingIds.includes(o.listingId)).map(o => o.id));
         if (parsed.proposal.evidence.some(ref => !obsIds.has(ref.observationId))) throw new RepositoryError("invalid-data");
         const proposed: Compensation = checked(CompensationSchema, {
           id: target.id,
@@ -1136,14 +1185,14 @@ export function openJobRepository(path: string, options: { now?: () => string; r
         const cached = receipt<CompensationAuditReceipt>(options.actorScope, "compensations.confirm-audit", options.idempotencyKey, requestSignature);
         if (cached) return checked(CompensationAuditReceiptSchema, cached);
         options.throwIfCancelled?.();
-        const current = read();
+        const current = projectionSlice.read({ seeds: { jobs: [parsed.jobId] } }).current;
         assertWriteVersion(options, current);
         const canonicalJobId = aliasId(parsed.jobId);
         const job = current.jobs.find(j => j.id === canonicalJobId);
         if (!job || !job.compensationIds.includes(parsed.compensationId)) throw new RepositoryError("not-found");
         const target = current.compensations.find(c => c.id === parsed.compensationId);
         if (!target) throw new RepositoryError("not-found");
-        const obsIds = new Set(current.observations.map(o => o.id));
+        const obsIds = new Set(current.observations.filter(o => job.listingIds.includes(o.listingId)).map(o => o.id));
         if (parsed.proposal.evidence.some(ref => !obsIds.has(ref.observationId))) throw new RepositoryError("invalid-data");
         const previewInput = { jobId: parsed.jobId, compensationId: parsed.compensationId, expectedRevision: parsed.expectedRevision, proposal: parsed.proposal };
         const previewFingerprint = signature({ input: previewInput, target });
@@ -1173,12 +1222,13 @@ export function openJobRepository(path: string, options: { now?: () => string; r
           revision: nextRevision,
           compensations: current.compensations.map(c => c.id === target.id ? updatedCompensation : c),
         };
-        write(checked(AtlasDatasetSchema, nextDataset));
+        write(checked(AtlasDatasetSchema, nextDataset), false, new Set(current.jobs.map(job => job.id)));
         const result: CompensationAuditReceipt = {
           ok: true,
           revision: nextRevision,
           decisionId,
           activeDecisionId: decisionId,
+          previousCompensation: target,
           compensation: updatedCompensation,
           normalized,
         };
@@ -1195,7 +1245,7 @@ export function openJobRepository(path: string, options: { now?: () => string; r
         const cached = receipt<CompensationAuditReceipt>(options.actorScope, "compensations.revoke-audit", options.idempotencyKey, requestSignature);
         if (cached) return checked(CompensationAuditReceiptSchema, cached);
         options.throwIfCancelled?.();
-        const current = read();
+        const current = projectionSlice.read({ seeds: { jobs: [parsed.jobId] } }).current;
         assertWriteVersion(options, current);
         const canonicalJobId = aliasId(parsed.jobId);
         const job = current.jobs.find(j => j.id === canonicalJobId);
@@ -1203,18 +1253,29 @@ export function openJobRepository(path: string, options: { now?: () => string; r
         const target = current.compensations.find(c => c.id === parsed.compensationId);
         if (!target) throw new RepositoryError("not-found");
         const nextRevision = current.revision + 1;
-        const revertedCompensation: Compensation = checked(CompensationSchema, {
-          ...target,
-          verification: "unverified",
-          evidence: [],
-        });
+        // Receipts survive backup and restore. Only the latest active audit can be revoked.
+        const decisions = db.prepare(`SELECT actor_scope,tool,response FROM receipts
+          WHERE json_extract(response,'$.compensation.id')=? AND tool IN ('compensations.confirm-audit','compensations.revoke-audit')
+          ORDER BY json_extract(response,'$.revision') DESC`).all(target.id) as { actor_scope: string; tool: string; response: string }[];
+        const revoked = new Set<string>();
+        let active: CompensationAuditReceipt | undefined;
+        for (const row of decisions) {
+          const audit = checked(CompensationAuditReceiptSchema, JSON.parse(row.response));
+          if (row.tool === "compensations.revoke-audit") { revoked.add(audit.decisionId); continue; }
+          if (revoked.has(audit.decisionId)) continue;
+          if (row.actor_scope !== options.actorScope) throw new RepositoryError("not-authorized");
+          active = audit;
+          break;
+        }
+        if (!active || active.decisionId !== parsed.decisionId || !same(target, active.compensation)) throw new RepositoryError("conflict");
+        const revertedCompensation = active.previousCompensation ?? checked(CompensationSchema, { ...target, verification: "unverified" });
         const normalized = normalizeCompensation(revertedCompensation);
         const nextDataset: AtlasDataset = {
           ...current,
           revision: nextRevision,
           compensations: current.compensations.map(c => c.id === target.id ? revertedCompensation : c),
         };
-        write(checked(AtlasDatasetSchema, nextDataset));
+        write(checked(AtlasDatasetSchema, nextDataset), false, new Set(current.jobs.map(job => job.id)));
         const result: CompensationAuditReceipt = {
           ok: true,
           revision: nextRevision,
@@ -1228,7 +1289,7 @@ export function openJobRepository(path: string, options: { now?: () => string; r
     },
     async previewLocationConfirmation(input: unknown): Promise<LocationConfirmationPreview> {
       const parsed = checked(PreviewLocationConfirmationInputSchema, input);
-      return transaction(() => prepareLocation(parsed, read()).preview);
+      return transaction(() => prepareLocation(parsed, locationSlice(parsed)).preview);
     },
     async confirmLocation(input: ConfirmLocationInput, options: ReconciliationWriteOptions): Promise<LocationConfirmationReceipt> {
       validateOptions(options); const parsed = checked(ConfirmLocationInputSchema, input);
@@ -1237,12 +1298,12 @@ export function openJobRepository(path: string, options: { now?: () => string; r
       return transaction(() => {
         const cached = receipt<LocationConfirmationReceipt>(options.actorScope, "locations.confirm", options.idempotencyKey, requestSignature);
         if (cached) return checked(LocationConfirmationReceiptSchema, cached);
-        const current = read(); assertWriteVersion(options, current);
+        const slice = locationSlice(parsed), { current } = slice; assertWriteVersion(options, current);
         const { reviewed: _reviewed, previewFingerprint, ...previewInput } = parsed;
-        const { preview, target, area } = prepareLocation(previewInput, current);
+        const { preview, target, area } = prepareLocation(previewInput, slice);
         if (preview.previewFingerprint !== previewFingerprint) throw new RepositoryError("stale-version");
         const entry: LocationConfirmationDecision = { id: `location-confirm_${randomUUID()}`, kind: "confirm", jobId: target.owner.id, listingId: target.listing.id, locationId: parsed.locationId, sourceLocation: target.original, area, actorScope: options.actorScope, at: now(), revision: current.revision + 1, reason: parsed.reason };
-        return commitLocation(current, entry, options, "locations.confirm", requestSignature, parsed.jobId);
+        return commitLocation(slice, entry, options, "locations.confirm", requestSignature, parsed.jobId);
       });
     },
     async revokeLocationConfirmation(input: RevokeLocationConfirmationInput, options: ReconciliationWriteOptions): Promise<LocationConfirmationReceipt> {
@@ -1252,16 +1313,16 @@ export function openJobRepository(path: string, options: { now?: () => string; r
       return transaction(() => {
         const cached = receipt<LocationConfirmationReceipt>(options.actorScope, "locations.revoke-confirmation", options.idempotencyKey, requestSignature);
         if (cached) return checked(LocationConfirmationReceiptSchema, cached);
-        const current = read(); assertWriteVersion(options, current);
-        const entries = locationDecisions(); const target = entries.find(value => value.id === parsed.decisionId);
+        const slice = locationSlice(parsed), { current } = slice; assertWriteVersion(options, current);
+        const entries = slice.locations; const target = entries.find(value => value.id === parsed.decisionId);
         if (!target || target.kind !== "confirm" || target.locationId !== parsed.locationId) throw new RepositoryError("not-found");
         if (target.actorScope !== options.actorScope) throw new RepositoryError("not-authorized");
         const job = current.jobs.find(value => value.id === aliasId(parsed.jobId));
         if (!job?.listingIds.includes(target.listingId)) throw new RepositoryError("not-found");
         if (entries.some(value => value.kind === "revoke" && value.targetDecisionId === target.id)) throw new RepositoryError("conflict");
         const entry: LocationConfirmationDecision = { id: `location-revoke_${randomUUID()}`, kind: "revoke", jobId: target.jobId, listingId: target.listingId, locationId: target.locationId, actorScope: options.actorScope, at: now(), revision: current.revision + 1, reason: parsed.reason, targetDecisionId: target.id,
-          sourceLocation: baseSnapshot(current).locations.find(location => location.id === target.locationId)! };
-        return commitLocation(current, entry, options, "locations.revoke-confirmation", requestSignature, parsed.jobId);
+          sourceLocation: slice.base.locations.find(location => location.id === target.locationId)! };
+        return commitLocation(slice, entry, options, "locations.revoke-confirmation", requestSignature, parsed.jobId);
       });
     },
     /** Recover a committed command before re-projecting against a newer index revision. */
@@ -1309,7 +1370,8 @@ export function openJobRepository(path: string, options: { now?: () => string; r
         const targets = new Set(incoming.jobs.map((job) => projection.aliases.find((alias) => alias.jobId === job.id)!.canonicalJobId));
         const effectiveIncoming = { ...incoming, jobs: next.jobs.filter((job) => targets.has(job.id)) };
         const result: ImportReceipt = checked(ImportReceiptSchema, { ok: true, revision: next.revision, jobIds: effectiveIncoming.jobs.map((job) => job.id), snapshotIds: incoming.snapshots.map((snapshot) => snapshot.id), counts: counts(current, next, effectiveIncoming),
-          ...(importOptions.conflicts ? { conflicts: importOptions.conflicts } : {}) });
+          ...(importOptions.conflicts ? { conflicts: importOptions.conflicts } : {}),
+          ...(importOptions.skippedStaleCards ? { skippedStaleCards: importOptions.skippedStaleCards } : {}) });
         if (changed) {
           if (invalidation) db.prepare("INSERT INTO office_decisions VALUES (?,?,?)").run(invalidation.id, invalidation.revision, json(invalidation));
           // Only an incoming origin can change the base tables. Manual overlays
@@ -1319,6 +1381,7 @@ export function openJobRepository(path: string, options: { now?: () => string; r
           write(next, false, new Set(current.jobs.map(job => job.id))); saveAliases(projection.aliases, next.revision, now(), undefined, true);
           enqueueEnrichment(base, nextBase, importOptions.actorScope);
         }
+        if (run && importOptions.sourceContinuation) updateSourceContinuation(run, importOptions.sourceContinuation);
         saveReceipt(importOptions.actorScope, "dataset.import", importOptions.idempotencyKey, requestSignature, result);
         return result;
       });
@@ -1373,7 +1436,7 @@ export function openJobRepository(path: string, options: { now?: () => string; r
       const state = transaction(() => {
         const cached = receipt<ReconciliationReceipt>(writeOptions.actorScope, "jobs.merge", writeOptions.idempotencyKey, requestSignature);
         if (cached) return { cached: checked(ReconciliationReceiptSchema, cached) };
-        const current = read(); assertWriteVersion(writeOptions, current);
+        const { current } = sliceForJobs(parsed.targetJobId, parsed.sourceJobId); assertWriteVersion(writeOptions, current);
         const targetJobId = aliasId(parsed.targetJobId); const sourceJobId = aliasId(parsed.sourceJobId);
         if (!targetJobId || !sourceJobId) throw new RepositoryError("not-found");
         if (targetJobId === sourceJobId) throw new RepositoryError("conflict");
@@ -1386,9 +1449,9 @@ export function openJobRepository(path: string, options: { now?: () => string; r
         const cached = receipt<ReconciliationReceipt>(writeOptions.actorScope, "jobs.merge", writeOptions.idempotencyKey, requestSignature);
         if (cached) return checked(ReconciliationReceiptSchema, cached);
         writeOptions.throwIfCancelled?.();
-        const current = read(); assertWriteVersion(writeOptions, current);
+        const slice = sliceForJobs(parsed.targetJobId, parsed.sourceJobId), { current } = slice; assertWriteVersion(writeOptions, current);
         const entry: MergeDecision = { id: `merge_${randomUUID()}`, kind: "merge", at: now(), revision: current.revision + 1, actorScope: writeOptions.actorScope, reason: parsed.reason, targetJobId: state.targetJobId!, sourceJobId: state.sourceJobId!, companyIdentityConfirmed: parsed.companyIdentityConfirmed, candidate };
-        return commitDecision(current, entry, writeOptions, "jobs.merge", requestSignature);
+        return commitDecision(slice, entry, writeOptions, "jobs.merge", requestSignature);
       });
     },
     async rejectMerge(input: { leftJobId: string; rightJobId: string; reason: string }, writeOptions: ReconciliationWriteOptions): Promise<ReconciliationReceipt> {
@@ -1397,7 +1460,7 @@ export function openJobRepository(path: string, options: { now?: () => string; r
       const state = transaction(() => {
         const cached = receipt<ReconciliationReceipt>(writeOptions.actorScope, "jobs.reject-merge", writeOptions.idempotencyKey, requestSignature);
         if (cached) return { cached: checked(ReconciliationReceiptSchema, cached) };
-        const current = read(); assertWriteVersion(writeOptions, current);
+        const { current } = sliceForJobs(parsed.leftJobId, parsed.rightJobId); assertWriteVersion(writeOptions, current);
         const leftJobId = aliasId(parsed.leftJobId), rightJobId = aliasId(parsed.rightJobId);
         if (!leftJobId || !rightJobId) throw new RepositoryError("not-found");
         if (leftJobId === rightJobId) throw new RepositoryError("conflict");
@@ -1409,9 +1472,9 @@ export function openJobRepository(path: string, options: { now?: () => string; r
         const cached = receipt<ReconciliationReceipt>(writeOptions.actorScope, "jobs.reject-merge", writeOptions.idempotencyKey, requestSignature);
         if (cached) return checked(ReconciliationReceiptSchema, cached);
         writeOptions.throwIfCancelled?.();
-        const current = read(); assertWriteVersion(writeOptions, current);
+        const slice = sliceForJobs(parsed.leftJobId, parsed.rightJobId), { current } = slice; assertWriteVersion(writeOptions, current);
         const entry: MergeDecision = { id: `merge-reject_${randomUUID()}`, kind: "reject", at: now(), revision: current.revision + 1, actorScope: writeOptions.actorScope, reason: parsed.reason, leftJobId: candidate.leftJobId, rightJobId: candidate.rightJobId, candidate };
-        return commitDecision(current, entry, writeOptions, "jobs.reject-merge", requestSignature);
+        return commitDecision(slice, entry, writeOptions, "jobs.reject-merge", requestSignature);
       });
     },
     async revokeMerge(input: { decisionId: string; reason: string }, writeOptions: ReconciliationWriteOptions): Promise<ReconciliationReceipt> {
@@ -1421,13 +1484,16 @@ export function openJobRepository(path: string, options: { now?: () => string; r
         const cached = receipt<ReconciliationReceipt>(writeOptions.actorScope, "jobs.revoke-merge", writeOptions.idempotencyKey, requestSignature);
         if (cached) return checked(ReconciliationReceiptSchema, cached);
         writeOptions.throwIfCancelled?.();
-        const current = read(); assertWriteVersion(writeOptions, current); const entries = decisions();
-        const target = entries.find((entry) => entry.id === parsed.decisionId);
-        if (!target) throw new RepositoryError("not-found");
+        const row = db.prepare("SELECT document FROM merge_decisions WHERE id=?").get(parsed.decisionId) as { document: string } | undefined;
+        if (!row) throw new RepositoryError("not-found");
+        const target = checked(MergeDecisionSchema, JSON.parse(row.document));
         if (target.actorScope !== writeOptions.actorScope) throw new RepositoryError("not-authorized");
-        if (target.kind === "revoke" || entries.some((entry) => entry.kind === "revoke" && entry.targetDecisionId === target.id)) throw new RepositoryError("conflict");
+        if (target.kind === "revoke") throw new RepositoryError("conflict");
+        const slice = target.kind === "merge" ? sliceForJobs(target.targetJobId, target.sourceJobId) : sliceForJobs(target.leftJobId, target.rightJobId);
+        const { current } = slice; assertWriteVersion(writeOptions, current);
+        if (slice.merges.some(entry => entry.kind === "revoke" && entry.targetDecisionId === target.id)) throw new RepositoryError("conflict");
         const entry: MergeDecision = { id: `merge-revoke_${randomUUID()}`, kind: "revoke", at: now(), revision: current.revision + 1, actorScope: writeOptions.actorScope, reason: parsed.reason, targetDecisionId: target.id };
-        return commitDecision(current, entry, writeOptions, "jobs.revoke-merge", requestSignature);
+        return commitDecision(slice, entry, writeOptions, "jobs.revoke-merge", requestSignature);
       });
     },
     /** Explicit trusted configuration action, kept separate from source observations/imports. */
@@ -1447,6 +1513,7 @@ export function openJobRepository(path: string, options: { now?: () => string; r
           current.sources = [...current.sources.filter((value) => value.sourceId !== source.sourceId), source].sort((a, b) => compareIds(a.sourceId, b.sourceId));
           current.revision++;
           write(checked(AtlasDatasetSchema, current));
+          prep("DELETE FROM metadata WHERE key=?").run(sourceContinuationKey(source.sourceId));
           // An in-flight fetch with the old endpoint/policy cannot commit after a configuration edit.
           const active = db.prepare("SELECT document FROM runs WHERE source_id=? AND status='running'").all(source.sourceId) as Array<{ document: string }>;
           for (const row of active) saveRun({ ...checked(SyncRunSchema, JSON.parse(row.document)), status: "superseded", finishedAt: now(), summary: { partial: true, errorCode: "source-config-changed" } });
@@ -1503,6 +1570,17 @@ export function openJobRepository(path: string, options: { now?: () => string; r
     async getRun(runId: string) { return runById(runId); },
     async listRuns(): Promise<SyncRun[]> { ensureOpen(); return (db.prepare("SELECT document FROM runs ORDER BY rowid DESC").all() as Array<{ document: string }>).map((row) => checked(SyncRunSchema, JSON.parse(row.document))); },
     async assertRunCurrent(runId: string, actorScope?: string) { return currentRun(runId, actorScope); },
+    async readSourceContinuation(runId: string, actorScope: string, scopeFingerprint: string): Promise<string | undefined> {
+      checked(RequestFingerprintSchema, scopeFingerprint);
+      return transaction(() => {
+        const run = currentRun(runId, actorScope);
+        return readSourceContinuations(run.sourceId)[signature([actorScope, scopeFingerprint])];
+      }, true);
+    },
+    async resetSourceContinuation(runId: string, actorScope: string, scopeFingerprint: string): Promise<void> {
+      checked(RequestFingerprintSchema, scopeFingerprint);
+      transaction(() => updateSourceContinuation(currentRun(runId, actorScope), { scopeFingerprint }));
+    },
     /** Invoke once after the service acquires exclusive process ownership, never on each DB open. */
     async recoverInterruptedRuns(): Promise<{ recovered: number }> {
       return transaction(() => {
@@ -1555,6 +1633,7 @@ export function openJobRepository(path: string, options: { now?: () => string; r
         const nextRevision = revision() + Number(changed);
         if (changed) { db.prepare("UPDATE metadata SET value=? WHERE key='revision'").run(String(nextRevision)); datasetSync.finish(nextRevision); }
         const result: DiscoveryLeadReceipt = { ok: true, revision: nextRevision, leadIds: leads.map((lead) => lead.id) };
+        if (run && importOptions.sourceContinuation) updateSourceContinuation(run, importOptions.sourceContinuation);
         saveReceipt(importOptions.actorScope, "leads.save", importOptions.idempotencyKey, requestSignature, result); return result;
       });
     },
@@ -1733,6 +1812,7 @@ export function openJobRepository(path: string, options: { now?: () => string; r
         saveAliases(restoredProjection.aliases, dataset.revision, now());
         db.exec(RECONCILIATION_TRIGGERS);
         db.exec("DELETE FROM runs; DELETE FROM source_generations;");
+        prep("DELETE FROM metadata WHERE key GLOB ?").run(`${SOURCE_CONTINUATION_PREFIX}*`);
         for (const run of restoredRuns) {
           saveRun(run);
           db.prepare("INSERT INTO source_generations VALUES (?,?) ON CONFLICT(source_id) DO UPDATE SET generation=MAX(generation,excluded.generation)").run(run.sourceId, run.generation);

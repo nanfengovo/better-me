@@ -6,7 +6,7 @@ import {
   type QueryOptions, type SourceDefinition, type ToolHandlerContext, type ToolDefinition,
 } from "@better-me/opportunities";
 import {
-  SourceScopeSchema, SourcePageSchema, SourceAdapterMetadataSchema, SourceRegistryError, SourceTransportError,
+  SourceScopeSchema, SourcePageSchema, SourceAdapterMetadataSchema, SourceRegistryError, SourceTransportError, SourceCursorChangedError,
   createSourceRegistry, createControlledSourceTransport, greenhouseAdapter, leverAdapter, ashbyAdapter, mappedJsonAdapter, githubJsonAdapter, tencentAdapter, smartRecruitersAdapter, eightfoldPcsAdapter, workableAdapter, discoveryPolicyAdapter, jobPostingJsonLdAdapter,
   discoverSourceCandidates, inspectSourceCandidate, proposeSourceRegistration,
   DiscoverSourceCandidatesInputSchema, SourceDiscoveryPageSchema, InspectSourceCandidateInputSchema, SourceCandidateInspectionSchema,
@@ -14,7 +14,7 @@ import {
   discoverCompanyCareers, DiscoverCompanyCareersRequestSchema, CompanyCareerDiscoveryResultSchema, CompanyCareerDiscoveryCapabilitiesSchema,
   createLocalGazetteerProvider, createGeocodingTool, type GeocodingProvider, type MapReferenceProvider,
   locallyMatchesSourceScope as locallyMatches, countSourceScopeMatches,
-  type SourceAdapter, type SourceTransport, type CareerWebSearchProvider,
+  type SourceAdapter, type SourcePage, type SourceTransport, type CareerWebSearchProvider,
 } from "@better-me/source-adapters";
 import { RepositoryError, type JobRepository } from "./repository.js";
 import { DiscoveryLeadSchema, ImportReceiptSchema, SyncRunSchema, type PublicRunSummary } from "./repository-schema.js";
@@ -47,7 +47,7 @@ const nameOnlyDiscoverySource = SourceDefinitionSchema.parse({
   refreshPolicy: { mode: "manual", minIntervalSeconds: 0, maxRecords: 20, maxPages: 3, requestsPerMinute: 30 },
 });
 const usableScope = SourceScopeSchema.superRefine((scope, context) => {
-  for (const [field, terms] of Object.entries(scope)) for (const term of terms ?? []) {
+  for (const [field, terms] of Object.entries(scope)) for (const term of terms?.flat() ?? []) {
     if (!normalizeSearchText(term).trim()) context.addIssue({ code: z.ZodIssueCode.custom, path: [field], message: "A scope term must contain searchable characters." });
   }
 });
@@ -175,7 +175,9 @@ export function createJobApplication(options: JobApplicationOptions) {
       repository, now, transport, searchProvider: options.careerWebSearchProvider,
       detailTransport,
     }).map(definition => ({ ...definition, execute: (input: any, context: ToolHandlerContext) => guarded(async () => definition.execute(input, context)) })),
-    ...createReviewedCardsTools({ repository, now }).map(definition => ({ ...definition, execute: (input: any, context: ToolHandlerContext) => guarded(async () => definition.execute(input, context)) })),
+    ...createReviewedCardsTools({ repository, now }).map(definition => ({ ...definition,
+      ...(definition.recoverInterrupted ? { recoverInterrupted: async (input: any, context: ToolHandlerContext) => (await guarded(async () => ({ receipt: await definition.recoverInterrupted!(input, context) }))).receipt } : {}),
+      execute: (input: any, context: ToolHandlerContext) => guarded(async () => definition.execute(input, context)) })),
     ...createReviewedDetailLocationsTools({ repository, now }).map(definition => ({ ...definition,
       ...(definition.recoverInterrupted ? { recoverInterrupted: async (input: any, context: ToolHandlerContext) => (await guarded(async () => ({ receipt: await definition.recoverInterrupted!(input, context) }))).receipt } : {}),
       execute: (input: any, context: ToolHandlerContext) => guarded(async () => definition.execute(input, context)) })),
@@ -233,7 +235,8 @@ export function createJobApplication(options: JobApplicationOptions) {
         const maxRecords = Math.min(input.maxRecords ?? source.refreshPolicy.maxRecords, source.refreshPolicy.maxRecords);
         const maxPages = Math.min(input.maxPages ?? source.refreshPolicy.maxPages, source.refreshPolicy.maxPages);
         const run = await repository.startRun({ sourceId: source.sourceId, scope: { keywords: input.scope.roles, regions: input.scope.regions, companies: input.scope.companyNames,
-          ...(input.scope.countryCodes ? { countryCodes: input.scope.countryCodes } : {}), maxRecords, maxPages }, actorScope: context.actorScope, idempotencyKey: sameKey, requestFingerprint });
+          ...(input.scope.countryCodes ? { countryCodes: input.scope.countryCodes } : {}),
+          ...(input.scope.regionGroups ? { regionGroups: input.scope.regionGroups } : {}), maxRecords, maxPages }, actorScope: context.actorScope, idempotencyKey: sameKey, requestFingerprint });
         if (run.status !== "running") return { run, localFilters: input.scope, warnings: ["This idempotent request already has a terminal run; use a new key for a new refresh."] };
         const controller = new AbortController();
         const forwardAbort = () => controller.abort();
@@ -244,15 +247,40 @@ export function createJobApplication(options: JobApplicationOptions) {
         const summary: PublicRunSummary = { added: 0, changed: 0, unchanged: 0, records: 0, pages: 0, leads: 0, partial: false };
         const warnings: string[] = [];
         const cursors = new Set<string>();
+        const supportsContinuation = [jobPostingJsonLdAdapter, workableAdapter].some(adapter =>
+          source.adapterId === adapter.adapterId && source.adapterVersion === adapter.version);
+        const continuationScope = supportsContinuation
+          ? createHash("sha256").update(JSON.stringify({ source, scope: input.scope })).digest("hex") : undefined;
         let cursor: string | undefined;
         try {
+          if (continuationScope) cursor = await repository.readSourceContinuation(run.runId, context.actorScope, continuationScope);
+          if (cursor) cursors.add(cursor);
           for (let pageNumber = 0; pageNumber < maxPages; pageNumber++) {
             syncContext.throwIfCancelled();
             await repository.assertRunCurrent(run.runId, context.actorScope);
             await assertSourceConfiguration(source);
             const remaining = maxRecords - summary.records!;
             if (remaining <= 0) { summary.partial = true; warnings.push("record-limit"); break; }
-            const page = await sources.list({ source: { ...source, refreshPolicy: { ...source.refreshPolicy, maxRecords: remaining } }, scope: input.scope, ...(cursor ? { cursor } : {}), context: { ...syncContext, observedAt: now() }, transport });
+            const listPage = (position?: string) => sources.list({
+              source: { ...source, refreshPolicy: { ...source.refreshPolicy, maxRecords: remaining } },
+              scope: input.scope, ...(position ? { cursor: position } : {}), context: { ...syncContext, observedAt: now() }, transport,
+            });
+            let page: SourcePage;
+            try { page = await listPage(cursor); }
+            catch (error) {
+              if (!(error instanceof SourceCursorChangedError) || !continuationScope || !cursor) throw error;
+              syncContext.throwIfCancelled();
+              await repository.resetSourceContinuation(run.runId, context.actorScope, continuationScope);
+              warnings.push("source-manifest-changed");
+              if (pageNumber > 0) throw error;
+              cursor = undefined;
+              cursors.clear();
+              page = await listPage();
+            }
+            if (pageNumber === 0 && cursor) {
+              summary.partial = true;
+              warnings.push("continued-source-scan");
+            }
             syncContext.throwIfCancelled();
             await repository.assertRunCurrent(run.runId, context.actorScope);
             await assertSourceConfiguration(source);
@@ -262,6 +290,10 @@ export function createJobApplication(options: JobApplicationOptions) {
             const unresolvedScope = countSourceScopeMatches(page.records, input.scope).unknown;
             if (unresolvedScope) summary.needsHuman = (summary.needsHuman ?? 0) + unresolvedScope;
             const matchedPage = { ...page, records: page.records.filter((record) => locallyMatches(record, input.scope)) };
+            const next = page.nextCursor ?? page.resumeCursor;
+            const sourceContinuation = continuationScope ? {
+              scopeFingerprint: continuationScope, ...(next && !cursors.has(next) ? { cursor: next } : {}),
+            } : undefined;
             // Network reads remain concurrent. Only each local read/project/write
             // sequence is serialized, so independent sources use the latest base.
             const leads = await serializePageMutation(async () => {
@@ -281,7 +313,10 @@ export function createJobApplication(options: JobApplicationOptions) {
                 await assertSourceConfiguration(source);
                 let receipt;
                 try {
-                  receipt = await repository.importSnapshot(projection.delta, { actorScope: context.actorScope, idempotencyKey: `${run.runId}.page-${pageNumber}`, expectedRevision: snapshot.revision, runId: run.runId });
+                  receipt = await repository.importSnapshot(projection.delta, {
+                    actorScope: context.actorScope, idempotencyKey: `${run.runId}.page-${pageNumber}`, expectedRevision: snapshot.revision, runId: run.runId,
+                    ...(!projection.leads.length && sourceContinuation ? { sourceContinuation } : {}),
+                  });
                 } catch (error) {
                   if (!(error instanceof RepositoryError) || error.code !== "stale-version") throw error;
                   syncContext.throwIfCancelled();
@@ -298,7 +333,10 @@ export function createJobApplication(options: JobApplicationOptions) {
                 summary.added! += receipt.counts.newJobs; summary.changed! += receipt.counts.updatedJobs; summary.unchanged! += receipt.counts.unchangedJobs;
                 if (projection.leads.length) {
                   syncContext.throwIfCancelled();
-                  await repository.saveDiscoveryLeads(projection.leads, { actorScope: context.actorScope, idempotencyKey: `${run.runId}.leads-${pageNumber}`, runId: run.runId });
+                  await repository.saveDiscoveryLeads(projection.leads, {
+                    actorScope: context.actorScope, idempotencyKey: `${run.runId}.leads-${pageNumber}`, runId: run.runId,
+                    ...(sourceContinuation ? { sourceContinuation } : {}),
+                  });
                 }
                 return projection.leads.length;
               }

@@ -69,6 +69,7 @@ export const CompensationAuditReceiptSchema = z.object({
   revision: RevisionSchema,
   decisionId: EntityIdSchema,
   activeDecisionId: EntityIdSchema.optional(),
+  previousCompensation: CompensationSchema.optional(),
   compensation: CompensationSchema,
   normalized: NormalizedCompensationSchema,
 }).strict();

@@ -4,7 +4,7 @@ import { createJobApplication } from "../src/application.js";
 import { openJobRepository } from "../src/repository.js";
 import { emptyDelta, projectSourcePage } from "../src/projection.js";
 import { reviewedCardsPage, reviewedCardsSource } from "../src/reviewed-cards.js";
-import type { TrustedToolContext } from "@better-me/opportunities";
+import { queryJobs, type TrustedToolContext } from "@better-me/opportunities";
 import { startBackgroundEnrichmentWorker } from "../src/background-enrichment-worker.js";
 
 function deferred() {
@@ -154,6 +154,9 @@ test("a worker started after import drains the real SQLite outbox once without o
   };
   const projection = await projectSourcePage(emptyDelta(), reviewedCardsSource("liepin"), reviewedCardsPage(capture), "synthetic-background-page");
   const receipt = await repository.importSnapshot(projection.delta, { actorScope: "local-owner", idempotencyKey: "synthetic-background-import" });
+  const before = await repository.readSnapshot();
+  assert.equal(before.locations[0]?.raw, "上海");
+  assert.equal(before.locations[0]?.city, "上海");
   assert.equal((await repository.getEnrichmentStatus()).pending, 1);
   const clock = fakeClock();
   const worker = startBackgroundEnrichmentWorker(repository, clock);
@@ -166,9 +169,10 @@ test("a worker started after import drains the real SQLite outbox once without o
     const snapshot = await repository.readSnapshot();
     assert.equal(snapshot.locations[0]?.raw, "上海");
     assert.equal(snapshot.locations[0]?.countryCode, "CN");
-    assert.equal(snapshot.locations[0]?.city, "上海市");
+    assert.equal(snapshot.locations[0]?.city, before.locations[0]?.city);
     assert.equal(snapshot.locations[0]?.coordinates, undefined);
     assert.equal(snapshot.locations[0]?.userResolution, undefined);
+    assert.equal((await queryJobs(snapshot, { workRegionText: "上海" })).totalJobs, 1);
     await clock.next();
     assert.equal((await repository.getEnrichmentStatus()).revision, status.revision, "finished work is not replayed at the next wake");
   } finally { await worker.stop(); repository.close(); }

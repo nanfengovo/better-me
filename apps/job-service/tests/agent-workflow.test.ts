@@ -21,9 +21,6 @@ import { projectSourcePage } from "../src/projection.js";
 import {
   normalizeAddressKey,
   createAmapOfficeProvider,
-  createAddressEmbedding,
-  cosineSimilarity,
-  resolveCityCode,
 } from "../src/office-address-provider.js";
 import type { SourceDefinition } from "@better-me/opportunities";
 import type { SourceJobRecord } from "@better-me/source-adapters";
@@ -340,200 +337,43 @@ describe("LangChain & LangGraph Thin Adapter for Job Audit Agent", () => {
     }
   });
 
-  it("normalizeAddressKey normalizes address strings and strips park/floor decorations", () => {
-    assert.equal(
-      normalizeAddressKey("上海市", "浦东新区科苑路399号张江创新园A座301室"),
-      "021:科苑路_399号"
-    );
-    assert.equal(
-      normalizeAddressKey("北京市", "海淀区东北旺西路8号中关村软件园二期（9号楼）"),
-      "010:东北旺西路_8号"
-    );
-    assert.equal(
-      normalizeAddressKey("杭州市", "余杭区文一西路969号阿里巴巴西溪园区"),
-      "0571:文一西路_969号"
-    );
-    assert.equal(
-      stripAddressDecorations("浦东新区科苑路399号张江创新园A座301室"),
-      "浦东新区科苑路399号"
-    );
-  });
+  it("uses only exact normalized AMap cache keys including districts, buildings and postal geography", async () => {
+    const base = "浦东新区科苑路399号张江创新园A座301室";
+    assert.notEqual(normalizeAddressKey("上海市", base), normalizeAddressKey("上海市", base.replace("A座", "B座")));
+    assert.notEqual(normalizeAddressKey("上海市", base), normalizeAddressKey("上海市", base.replace("浦东新区", "闵行区")));
+    assert.notEqual(normalizeAddressKey("上海市", base, { countryCode: "CN", postalCode: "000123" }),
+      normalizeAddressKey("上海市", base, { countryCode: "CN", postalCode: "000456" }));
+    assert.notEqual(normalizeAddressKey("上海市", base, { countryCode: "CN" }),
+      normalizeAddressKey("上海市", base, { countryCode: "JP" }));
+    assert.equal(stripAddressDecorations(base), "浦东新区科苑路399号");
 
-  it("persistent geo dictionary caches confirmed buildings and reuses them across address variants without transport calls", async () => {
     const tempDir = mkdtempSync(join(tmpdir(), "geo-cache-test-"));
-    let transportCalls = 0;
-
-    const mockTransport = {
-      request: async (req: any) => {
-        transportCalls++;
-        return {
-          status: 200,
-          url: req.url,
-          headers: { "content-type": "application/json" },
-          text: JSON.stringify({
-            status: "1",
-            info: "OK",
-            count: "1",
-            geocodes: [{
-              formatted_address: "上海市浦东新区科苑路399号",
-              country: "中国",
-              province: "上海市",
-              city: "上海市",
-              district: "浦东新区",
-              street: "科苑路",
-              number: "399号",
-              location: "121.594567,31.206789",
-              level: "门牌号",
-            }],
-          }),
-        };
-      },
-    };
-
+    let time = 100_000, transportCalls = 0;
+    const transport = { request: async ({ url }: { url: string }) => {
+      transportCalls++;
+      const query = new URL(url).searchParams.get("address")!;
+      return { status: 200, url, headers: {}, text: JSON.stringify({ status: "1", info: "OK", count: "1", geocodes: [{
+        formatted_address: "上海市" + query, country: "中国", province: "上海市", city: "上海市",
+        district: "浦东新区", street: "科苑路", number: "399号", location: "121.594567,31.206789", level: "门牌号",
+      }] }) };
+    } };
     try {
-      const provider = createAmapOfficeProvider(mockTransport as any, {
-        key: "test-amap-key",
-        dataDirectory: tempDir,
-      });
-
-      const dummyLocation = {
-        id: "loc-test-1",
-        kind: "office" as const,
-        countryCode: "CN",
-        coordinates: undefined,
-      };
-
-      const dummyContext: any = {
-        throwIfCancelled: () => {},
-      };
-
-      // 1. First call: hits transport
-      const cand1 = await provider.search({
-        query: "科苑路399号",
-        locality: "上海市",
-        location: dummyLocation as any,
-      }, dummyContext);
-
-      assert.equal(cand1.length, 1);
-      assert.equal(transportCalls, 1);
-      assert.ok(existsSync(join(tempDir, "geo-address-cache.json")), "Cache file must be persisted");
-
-      // 2. Second call with variant address (including park & room number):
-      // Should normalize to same key and hit persistent cache with ZERO transport calls!
-      const cand2 = await provider.search({
-        query: "科苑路399号张江创新园A座301室",
-        locality: "上海市",
-        location: dummyLocation as any,
-      }, dummyContext);
-
-      assert.equal(cand2.length, 1);
-      assert.equal(transportCalls, 1, "Must hit persistent geo cache without invoking transport");
-      assert.equal(cand2[0].proposal.coordinates.longitude, cand1[0].proposal.coordinates.longitude);
-    } finally {
-      rmSync(tempDir, { recursive: true, force: true });
-    }
-  });
-
-  it("semantic vector embedding and cosine similarity matches address variants without door numbers", async () => {
-    // 1. Direct unit verification of character n-gram embedding & cosine similarity
-    const v1 = createAddressEmbedding("阿里巴巴西溪园区");
-    const v2 = createAddressEmbedding("余杭区阿里巴巴西溪园区A区");
-    const v3 = createAddressEmbedding("杭州市滨江区网易大厦");
-
-    assert.equal(v1.length, 256);
-    assert.equal(v2.length, 256);
-
-    const simHigh = cosineSimilarity(v1, v2);
-    const simLow = cosineSimilarity(v1, v3);
-
-    assert.ok(simHigh >= 0.85, `Expected simHigh >= 0.85, got ${simHigh}`);
-    assert.ok(simLow < 0.3, `Expected simLow < 0.3, got ${simLow}`);
-
-    // 2. Integration verification in provider cache
-    const tempDir = mkdtempSync(join(tmpdir(), "geo-embed-test-"));
-    let transportCalls = 0;
-
-    const mockTransport = {
-      request: async (req: any) => {
-        transportCalls++;
-        return {
-          status: 200,
-          url: req.url,
-          headers: { "content-type": "application/json" },
-          text: JSON.stringify({
-            status: "1",
-            info: "OK",
-            count: "1",
-            geocodes: [{
-              formatted_address: "浙江省杭州市余杭区文一西路969号阿里巴巴西溪园区",
-              country: "中国",
-              province: "浙江省",
-              city: "杭州市",
-              district: "余杭区",
-              street: "文一西路",
-              number: "969号",
-              location: "120.024567,30.278912",
-              level: "兴趣点",
-            }],
-          }),
-        };
-      },
-    };
-
-    let fakeTime = 10000;
-    try {
-      const provider = createAmapOfficeProvider(mockTransport as any, {
-        key: "test-amap-key",
-        dataDirectory: tempDir,
-        now: () => fakeTime,
-      });
-
-      const dummyLocation = {
-        id: "loc-embed-1",
-        kind: "office" as const,
-        countryCode: "CN",
-        coordinates: undefined,
-      };
-
-      const dummyContext: any = { throwIfCancelled: () => {} };
-
-      // Query 1: standard road + number + landmark -> calls transport and persists
-      const res1 = await provider.search({
-        query: "文一西路969号阿里巴巴西溪园区",
-        locality: "杭州市",
-        location: dummyLocation as any,
-      }, dummyContext);
-
-      assert.equal(res1.length, 1);
-      assert.equal(transportCalls, 1);
-
-      // Query 2: landmark without road number ("余杭区阿里巴巴西溪园区A区")
-      // Stage 1 exact key will miss, but Stage 2 Semantic Vector Match hits! (0 transport calls)
-      const res2 = await provider.search({
-        query: "余杭区阿里巴巴西溪园区A区",
-        locality: "杭州市",
-        location: dummyLocation as any,
-      }, dummyContext);
-
-      assert.equal(res2.length, 1);
-      assert.equal(transportCalls, 1, "Semantic vector search should hit cached landmark with 0 transport calls");
-      assert.equal(res2[0].proposal.formattedAddress, "浙江省杭州市余杭区文一西路969号阿里巴巴西溪园区");
-
-      // Advance time beyond 1.1s rate gate
-      fakeTime += 2000;
-
-      // Query 3: completely different landmark in the same city ("滨江区网易大厦")
-      // Cosine similarity < 0.85 -> misses cache, calls transport
-      const res3 = await provider.search({
-        query: "滨江区网易大厦",
-        locality: "杭州市",
-        location: dummyLocation as any,
-      }, dummyContext);
-
-      assert.equal(transportCalls, 2, "Unrelated landmark in same city should not hit semantic cache");
-    } finally {
-      rmSync(tempDir, { recursive: true, force: true });
-    }
+      const provider = () => createAmapOfficeProvider(transport, { key: "test-amap-key", dataDirectory: tempDir, now: () => time });
+      const location = { id: "loc-test-1", kind: "office" as const, countryCode: "CN", evidence: [], precision: "unknown" as const,
+        verification: "unverified" as const, raw: base };
+      const toolContext = { throwIfCancelled() {} } as Parameters<OfficeAddressProvider["search"]>[1];
+      const input = { query: base, locality: "上海市", location };
+      const first = await provider().search(input, toolContext);
+      assert.equal(first.length, 1);
+      assert.ok(existsSync(join(tempDir, "geo-address-cache-v2.json")));
+      const reopened = provider();
+      assert.deepEqual(await reopened.search(input, toolContext), first);
+      assert.equal(transportCalls, 1, "same exact address replays the stored proposal after restart");
+      await reopened.search({ ...input, query: base.replace("A座", "B座") }, toolContext);
+      time += 2_000;
+      await reopened.search({ ...input, query: base.replace("浦东新区", "闵行区") }, toolContext);
+      assert.equal(transportCalls, 3, "distinct buildings and districts miss the exact cache");
+    } finally { rmSync(tempDir, { recursive: true, force: true }); }
   });
 
   it("JobAuditWorkflow respects autonomyMode=read-only by leaving audit in pending-review and requiring human review", async () => {
