@@ -256,8 +256,10 @@ function EnrichmentSession({ endpoint, token, data, jobIds, scope, loadedJobs, o
   return <section className="atlas-address-enrichment" aria-label="批量核对岗位办公地点" aria-busy={!!busy}>
     <header><div><span>OFFICE ADDRESS REVIEW</span><h2>补全岗位办公地点</h2></div><button type="button" aria-label="关闭批量地址核对" onClick={() => { closed.current = true; active.current?.controller.abort(); onClose(); }}><X size={17} /></button></header>
     <p>本次范围：当前已加载 {loadedJobs} 岗，选择前 {jobIds.length} 岗，单批最多 50 岗。{loadedJobs > 50 && "其余岗位未加入本批。"}以索引版本 {plan?.snapshotRevision ?? initialRevision.current} 的原岗位及地点为依据。</p>
-    <p className="atlas-enrichment-boundary">点击读取后，来源披露的街道、城市和邮编会发送给已配置的地址服务；同时读取同岗位公开详情。缺少街址时，使用岗位标题和企业名称查询原官网来源，再按公司去重查询招聘入口。并发最多 2 岗。地址候选、官网入口均需核对，不自动保存或生成办公坐标。</p>
+    <p>读取时会将来源地址发给已配置的地址服务；候选地点须经你核对，不会自动保存。</p>
+    <details><summary>查看查询范围与发送字段</summary><p>发送来源披露的街道、城市和邮编，并读取同岗位公开详情。缺少街址时，以岗位标题和企业名称查询原官网，再按公司查询招聘入口。每次最多并行读取两个岗位；招聘入口不是办公地址。</p></details>
     <div className="atlas-enrichment-actions"><button type="button" disabled={!!busy || !!pending || !jobIds.length} onClick={() => void read()}><FileSearch size={15} />读取所选岗位的办公地点</button>{busy && <button type="button" onClick={() => active.current?.controller.abort()}>{busy === "read" ? "取消本轮读取" : "停止等待保存"}</button>}</div>
+    {!!rows.length && <progress aria-label="办公地点读取进度" value={completed} max={rows.length} />}
     {!!rows.length && <p role="status">已处理 {completed} / {rows.length} 岗{busy === "read" && <Loader2 size={14} className="animate-spin" />}{stale && " · 原计划已过期"}</p>}
     {plan?.warnings.map(warning => <p className="atlas-enrichment-warning" key={warning}>{warning}</p>)}
     <div className="atlas-enrichment-rows">{rows.map(row => <article key={row.item.jobId} data-job-id={row.item.jobId}>

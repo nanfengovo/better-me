@@ -98,6 +98,7 @@ export function formatCardDistance(
 export function formatCardSalaryRMB(item: JobSearchItem, locale: "zh" | "en" = "zh"): {
   label: string;
   isNegotiable: boolean;
+  undisclosed?: boolean;
   tooltip: string;
 } {
   if (locale === "en") {
@@ -110,7 +111,7 @@ export function formatCardSalaryRMB(item: JobSearchItem, locale: "zh" | "en" = "
       const label = annual.min !== undefined && annual.max !== undefined ? annual.min === annual.max ? `CNY ${amount(annual.min)}/year` : `CNY ${amount(annual.min)}–${amount(annual.max)}/year` : annual.min !== undefined ? `CNY ≥${amount(annual.min)}/year` : `CNY ≤${amount(annual.max!)}/year`;
       return { label, isNegotiable: false, tooltip: `Fixed pre-tax annual salary: ${label}` };
     }
-    if (!raw) return { label: "Salary undisclosed", isNegotiable: false, tooltip: "No salary disclosed; this does not mean negotiable" };
+    if (!raw) return { undisclosed: true, label: "Salary undisclosed", isNegotiable: false, tooltip: "No salary disclosed; this does not mean negotiable" };
     if (corruptSalary(raw) || !/\d|面议|协商/.test(raw)) return { label: "Salary needs review", isNegotiable: false, tooltip: `Unverified source text: ${raw}` };
     if (/面议|协商/.test(raw) && !/\d/.test(raw)) return { label: "Negotiable", isNegotiable: true, tooltip: `Explicit source disclosure: ${raw}` };
     return { label: raw, isNegotiable: false, tooltip: `Original salary disclosure: ${raw} (${isCnySalary(item, raw) ? "CNY; annual salary not inferred" : "original currency retained; not converted to CNY"})` };
@@ -139,7 +140,7 @@ export function formatCardSalaryRMB(item: JobSearchItem, locale: "zh" | "en" = "
   }
 
   const raw = salaryRaw(item);
-  if (!raw) return { label: "薪资未披露", isNegotiable: false, tooltip: "来源未披露薪资，不能视为面议" };
+  if (!raw) return { undisclosed: true, label: "薪资未披露", isNegotiable: false, tooltip: "来源未披露薪资，不能视为面议" };
   if (corruptSalary(raw) || !/\d|面议|协商/.test(raw)) return { label: "薪资待核实", isNegotiable: false, tooltip: "来源薪资原文（待核实）：" + raw };
   if (/面议|协商/.test(raw) && !/\d/.test(raw)) return { label: "薪资面议", isNegotiable: true, tooltip: "来源明确披露：" + raw };
   return { label: raw, isNegotiable: false, tooltip: "来源薪资原文：" + raw + (isCnySalary(item, raw) ? "（人民币，未据此推算年薪）" : "（保留原币种；未换算人民币）") };

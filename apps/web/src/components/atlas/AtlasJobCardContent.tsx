@@ -44,9 +44,9 @@ export const AtlasJobCardContent = memo(function AtlasJobCardContent({
           <MapPin size={12} />
           {item.locations.map(location => location.officeResolution?.formattedAddress ?? location.streetAddress ?? (location.raw.trim() || location.city || location.region || t("地点待核实", "Location unverified"))).join(" / ") || t("地点待核实", "Location unverified")}
         </span>
-        <span className={`atlas-job-salary ${salaryBadge.isNegotiable ? "is-negotiable" : "has-salary"}`} title={salaryBadge.tooltip}>
+        {!salaryBadge.undisclosed && <span className={`atlas-job-salary ${salaryBadge.isNegotiable ? "is-negotiable" : "has-salary"}`} title={salaryBadge.tooltip}>
           {salaryBadge.label}
-        </span>
+        </span>}
         <div className="atlas-job-card-tags">
           {presentations.length ? <AtlasListingBadges presentations={presentations.slice(0, 1)} /> : <>
             <span className="atlas-badge-platform">{platformLabel}</span>

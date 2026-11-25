@@ -958,6 +958,24 @@ export function MapLibrePrototype(props: AtlasPrototypeProps) {
   const [viewportScanCenter, setViewportScanCenter] = useState<{ longitude: number; latitude: number; zoom: number } | null>(null);
   const [scanningViewportArea, setScanningViewportArea] = useState(false);
   const mapInstanceRef = useRef<Map | null>(null);
+  const [referenceMap, setReferenceMap] = useState<Map | null>(null);
+  useEffect(() => {
+    if (!referenceMap || !props.cityReferences?.length) return;
+    const markers = props.cityReferences.map(city => {
+      const element = document.createElement('button');
+      element.type = 'button'; element.className = 'atlas-city-halo';
+      element.textContent = String(city.jobCount);
+      element.style.width = element.style.height = `${Math.min(76, 35 + Math.sqrt(city.jobCount) * 4)}px`;
+      element.title = `${city.label} · ${city.jobCount} 岗 · 城市参考，非办公地址`;
+      element.setAttribute('aria-label', element.title);
+      const label = document.createElement('span'); label.textContent = `${city.label} · 城市参考`; element.append(label);
+      element.onclick = event => { event.stopPropagation(); latest.current.onSelectCityReference?.(city.id); };
+      return new Marker({ element, anchor: 'center' }).setLngLat([city.longitude, city.latitude]).addTo(referenceMap);
+    });
+    const zoomChanged = () => { for (const marker of markers) marker.getElement().hidden = referenceMap.getZoom() >= 11; };
+    zoomChanged(); referenceMap.on('zoomend', zoomChanged);
+    return () => { referenceMap.off('zoomend', zoomChanged); markers.forEach(marker => marker.remove()); };
+  }, [referenceMap, props.cityReferences]);
   const building3dRef = useRef<Building3DController | null>(null);
   const userFixRef = useRef<UserGeolocationFix | null>(null);
   const userLocationMarkerRef = useRef<Marker | null>(null);
@@ -1893,6 +1911,7 @@ export function MapLibrePrototype(props: AtlasPrototypeProps) {
         style: { version: 8, ...remote, projection: projection(), sources, layers } });
       const ownedMap = map;
       mapInstanceRef.current = ownedMap;
+        setReferenceMap(ownedMap);
       (ownedMap as { scrollZoom?: { setZoomRate?: (rate: number) => void; setWheelZoomRate?: (rate: number) => void } }).scrollZoom?.setZoomRate?.(1 / 72);
       (ownedMap as { scrollZoom?: { setZoomRate?: (rate: number) => void; setWheelZoomRate?: (rate: number) => void } }).scrollZoom?.setWheelZoomRate?.(1 / 280);
       let lastFocusLabelBelow: boolean | null = null;
@@ -2348,6 +2367,7 @@ export function MapLibrePrototype(props: AtlasPrototypeProps) {
       handle.current?.dispose();
       handle.current = null;
       mapInstanceRef.current = null;
+      setReferenceMap(null);
       mapLoadedRef.current = false;
       pickUserLocationRef.current = false;
       stopGeolocationTracking();

@@ -12,6 +12,8 @@ export type AtlasCamera = { zoom: number; center: [longitude: number, latitude: 
 export type AtlasPrototypeProps = {
   mode: AtlasMode;
   buckets: readonly MapBucket[];
+  cityReferences?: readonly MapBucket[];
+  onSelectCityReference?: (id: string) => void;
   /** Same-version compute projection, never synthesized coordinates. */
   geometry?: AtlasMapGeometry;
   selectedBucketId?: string;
