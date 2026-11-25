@@ -13,7 +13,13 @@ permissions:
 # GitHub Pages serves one complete artifact. Serialize the build and deployment
 # so each publisher resolves both branch revisions after obtaining the lock.
 concurrency:
-  group: github-pages
+  group: >-
+    ${{ github.ref == 'refs/heads/main' &&
+        (github.event_name == 'workflow_dispatch' ||
+         (github.event.workflow_run.conclusion == 'success' &&
+          github.event.workflow_run.head_repository.full_name == github.repository &&
+          (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch'))) &&
+        'github-pages' || format('github-pages-ignored-{0}', github.run_id) }}
   cancel-in-progress: false
 
 jobs:
