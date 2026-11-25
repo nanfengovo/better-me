@@ -8,7 +8,7 @@ import test from "node:test";
 import { containerModelBody, createRuntimeGateway } from "../server/runtime-gateway.ts";
 import { jdExtractionMiddleware } from "../server/jd-extractor.ts";
 import { getNetworkOperation } from "../server/network-proxy.ts";
-import { configureDesktopJdBridge } from "../server/jd-desktop-bridge.ts";
+import { configureDesktopJdBridge, desktopNativeBrowserSelection } from "../server/jd-desktop-bridge.ts";
 import { createNativeLiepinBrowser } from "../server/jd-native-liepin-browser.ts";
 import { checkCdpRunning, killRealChromeCdp } from "../server/jd-real-chrome-launcher.ts";
 import { readRuntimeConnection } from "../src/lib/runtime-connection.ts";
@@ -54,6 +54,11 @@ test("Docker gateway serves real static assets, scoped connections and truthful 
     const runtime = await fetch(url + "/__better-me/runtime.js"); assert.match(runtime.headers.get("cross-origin-resource-policy")!, /same-origin/);
     assert.match(await runtime.text(), /agentToken/);
     assert.equal((await fetch(url + "/api/jd/browser-session")).status, 501);
+    assert.equal((await fetch(url + "/api/opportunities/source")).status, 405);
+    assert.equal((await fetch(url + "/api/network/search-location")).status, 400);
+    const extract = (mode: string) => fetch(url + "/api/jd/extract", { method: "POST", headers: { Origin: url, "Content-Type": "application/json" }, body: JSON.stringify({ mode, input: "invalid" }) });
+    assert.equal((await extract("static")).status, 422);
+    assert.equal((await extract("browser")).status, 501);
     assert.equal((await fetch(url + "/healthz")).status, 200);
     health = false; assert.equal((await fetch(url + "/healthz")).status, 503);
   } finally { await close(gateway); await close(backend); await rm(root, { recursive: true, force: true }); }
@@ -159,7 +164,7 @@ test("desktop injection preserves the gateway origin and token guards", async ()
 test("desktop Windows-style dedicated profiles resolve below the private runtime directory", async () => {
   const root = await mkdtemp(join(tmpdir(), "betterme-desktop-profile-"));
   try {
-    configureDesktopJdBridge(root);
+    await configureDesktopJdBridge(root);
     const inspected: string[] = [];
     for (const platform of ["猎聘", "BOSS直聘", "51JOB"] as const) {
       const browser = createNativeLiepinBrowser({ platform, inspectProfileOccupancy: async profile => {
@@ -179,7 +184,7 @@ test("packaged desktop never attaches to or stops a pre-existing debug listener"
   const foreign = createServer((_req, res) => { requests++; res.end("{}"); });
   const port = Number(new URL(await listen(foreign)).port);
   try {
-    configureDesktopJdBridge(root);
+    await configureDesktopJdBridge(root);
     assert.equal(await checkCdpRunning(port), false);
     assert.equal(await killRealChromeCdp(port), true);
     assert.equal(foreign.listening, true);
@@ -233,4 +238,30 @@ test("desktop routes paired bridge transfers without opening unrelated APIs and 
     await (closing ?? close(gateway));
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test("desktop chooses native Windows engines only for the route attested before first use", async () => {
+  const matches = (host: string) => host === "m.liepin.com" || host === "m.zhipin.com";
+  const loadNetwork = async () => ({
+    fetch: async () => assert.fail("selection must not fetch a recruitment site"),
+    routeFor: (url: URL) => ({ mode: "manual" as const, source: "fixture", proxyUrl: matches(url.hostname) ? "http://127.0.0.1:17891" : "http://127.0.0.1:19000" }),
+  });
+  const checks: Array<string | undefined> = [];
+  const verify = async (proxy: string | undefined) => { checks.push(proxy); return proxy === "http://127.0.0.1:17891"; };
+  assert.deepEqual(await desktopNativeBrowserSelection("win32", loadNetwork, verify), {
+    useNativeLiepin: true, useNativeBoss: true, useNative51Job: false,
+  });
+  assert.deepEqual(checks, ["http://127.0.0.1:17891", "http://127.0.0.1:19000"]);
+  assert.deepEqual(await desktopNativeBrowserSelection("win32", async () => { throw new Error("fixture not configured"); }, verify), {
+    useNativeLiepin: false, useNativeBoss: false, useNative51Job: false,
+  });
+});
+
+test("the desktop managed search and standard JD share the window-specific private profile root", async () => {
+  const { getJobBrowserProfileRoot } = await import("../server/jd-browser.ts");
+  const root = await mkdtemp(join(tmpdir(), "betterme-desktop-managed-profile-"));
+  try {
+    await configureDesktopJdBridge(root);
+    assert.equal(getJobBrowserProfileRoot(), join(root, "recruitment-browser"));
+  } finally { await rm(root, { recursive: true, force: true }); }
 });

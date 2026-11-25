@@ -68,6 +68,10 @@ test("production adapter uses only fixed loopback reads with explicit token, bou
   for (const request of requests) { assert.equal(request.init.redirect, "error"); assert.equal(request.init.credentials, "omit"); assert.equal(new Headers(request.init.headers).get("Authorization"), `Bearer ${token}`); }
   const search = requests.find(request => request.init.method === "POST")!; assert.deepEqual(JSON.parse(String(search.init.body)).jobIds, ["job-1"]);
   assert.throws(() => createLoopbackVerifiedJobResolver({ token: "" }), /token_required/);
+  assert.throws(() => createLoopbackVerifiedJobResolver({ token, endpoint: "https://other.example" }), /invalid_endpoint/);
+  requests.length = 0;
+  assert.ok(await createLoopbackVerifiedJobResolver({ token, endpoint: "http://127.0.0.1:32743", fetch: fetcher })("job-1", new AbortController().signal));
+  assert.ok(requests.every(request => new URL(request.url).origin === "http://127.0.0.1:32743"));
   for (const bad of [new Response("{}", { status: 302 }), new Response("{}", { headers: { "Content-Type": "text/html" } }), new Response("{}", { headers: { "Content-Type": "application/json", "Content-Length": "1000001" } })]) {
     assert.equal(await createLoopbackVerifiedJobResolver({ token, fetch: async () => bad.clone() })("job-1", new AbortController().signal), undefined);
   }

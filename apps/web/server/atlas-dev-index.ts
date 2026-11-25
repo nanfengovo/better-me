@@ -1,3 +1,4 @@
+import { jobServiceRuntimeDefaults } from "../../job-service/src/runtime-defaults.js";
 import { spawn, type ChildProcess } from "node:child_process";
 import { constants } from "node:fs";
 import { existsSync } from "node:fs";
@@ -86,15 +87,15 @@ function launchJobService(spec: JobServiceStartSpec): StartedJobService {
   const url = new URL(spec.endpoint);
   const directory = jobServiceDirectory();
   const loader = createRequire(join(directory, "package.json")).resolve("tsx");
-  const hasAmap = existsSync(join(spec.dataDirectory, "amap.key")) || Boolean(process.env.AMAP_KEY) || Boolean(process.env.AMAP_WEB_KEY);
+  const defaults = jobServiceRuntimeDefaults(spec.dataDirectory);
   const child: ChildProcess = spawn(process.execPath, jobServiceLaunchArgs({
     dataDirectory: spec.dataDirectory,
     port: url.port || "5178",
     origins: spec.origins,
     cliPath: join(directory, "src", "cli.ts"),
     tsxLoader: loader,
-    proxy: "auto",
-    ...(hasAmap ? { officeGeocoder: "amap" } : {}),
+    proxy: defaults.proxy,
+    officeGeocoder: defaults.officeGeocoder?.provider,
   }), { cwd: directory, stdio: ["ignore", "ignore", "pipe"] });
   let stderr = "";
   let exitMessage: string | undefined;

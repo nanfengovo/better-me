@@ -1,3 +1,5 @@
+import { jobServiceRuntimeDefaults } from "../../job-service/src/runtime-defaults.js";
+import { createLoopbackVerifiedJobResolver } from "../../agent-host/src/career-studio/verified-jobs.js";
 import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
 import { resolve } from "node:path";
@@ -26,11 +28,12 @@ catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw er
 const agentToken = (await readFile(agentTokenFile, "utf8")).trim();
 if (!/^[A-Za-z0-9_-]{43,128}$/.test(agentToken)) throw new Error("Invalid agent.token; existing data preserved.");
 const lockDirectory = await mkdtemp(resolve(tmpdir(), "better-me-runtime-lock-"));
-const job = await startLocalJobService({ dataDirectory: resolve(data, "jobs"), port: jobPort, host: "127.0.0.1", allowedOrigins: origins }, { lockDirectory });
+const jobDirectory = resolve(data, "jobs");
+const job = await startLocalJobService({ ...jobServiceRuntimeDefaults(jobDirectory), dataDirectory: jobDirectory, port: jobPort, host: "127.0.0.1", allowedOrigins: origins }, { lockDirectory });
 const jobToken = (await readFile(job.tokenPath, "utf8")).trim();
 const checkpointer = createCheckpointer(resolve(data, "agent", "checkpoints.sqlite"));
 const agentEndpoint = "http://127.0.0.1:" + agentPort;
-const agent = createAgentServer({ host: "127.0.0.1", port: agentPort, allowedOrigins: origins, authToken: agentToken, checkpointer, runsDirectory: resolve(data, "agent", "runs"), runtimeDefinitions: [], sandboxMode: "disabled",
+const agent = createAgentServer({ careerVerifiedJobResolver: createLoopbackVerifiedJobResolver({ endpoint: job.url, token: jobToken }), host: "127.0.0.1", port: agentPort, allowedOrigins: origins, authToken: agentToken, checkpointer, runsDirectory: resolve(data, "agent", "runs"), runtimeDefinitions: [], sandboxMode: "disabled",
   oidc: identity.oidc,
   chatGptAuthorizationUnavailableReason: "此容器运行方式尚未支持宿主机 OAuth 回调。请使用本机启动的 BetterMe / Agent Host 授权；未尝试登录，也不会回退付费 API。",
 });

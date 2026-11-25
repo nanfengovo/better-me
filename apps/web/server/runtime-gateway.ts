@@ -89,7 +89,7 @@ const mime: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js
 
 export function createRuntimeGateway(options: GatewayOptions) {
   const isDesktop = options.mode === "desktop";
-  const opportunitySource = isDesktop ? createOpportunitySourceMiddleware() : undefined;
+  const opportunitySource = createOpportunitySourceMiddleware();
   let networkMiddleware: ReturnType<typeof createNetworkMiddleware> | undefined;
   let networkRuntime: ReturnType<typeof createNetworkRuntime> | undefined;
   if (isDesktop) {
@@ -124,6 +124,19 @@ export function createRuntimeGateway(options: GatewayOptions) {
       if (req.method !== "GET") return sendRuntimeJson(res, 405, { error: "method_not_allowed" });
       return sendRuntimeJson(res, 200, { endpoint: configured, token: options.jobToken });
     }
+    if (url.pathname === "/api/opportunities/source") {
+      await opportunitySource(req, res, () => sendRuntimeJson(res, 404, { error: "not_found" }));
+      return;
+    }
+    if (!isDesktop && url.pathname === "/api/network/search-location") {
+      const location = await handleLocalLocationRoute(url.pathname, url.searchParams, req.method);
+      if (location) return sendRuntimeJson(res, location.status, location.body);
+    }
+    if (!isDesktop && url.pathname === "/api/jd/extract") {
+      const { jdExtractRequest } = await import("./jd-extractor");
+      await jdExtractRequest(req, res);
+      return;
+    }
     if (isDesktop) {
       if (networkMiddleware && url.pathname.startsWith("/api/network/")) {
         let handled = true;
@@ -133,11 +146,6 @@ export function createRuntimeGateway(options: GatewayOptions) {
       const locationResponse = await handleLocalLocationRoute(url.pathname, url.searchParams, req.method);
       if (locationResponse) {
         return sendRuntimeJson(res, locationResponse.status, locationResponse.body);
-      }
-      if (opportunitySource && url.pathname === "/api/opportunities/source") {
-        let handled = true;
-        await opportunitySource(req, res, () => { handled = false; });
-        if (handled) return;
       }
       if (options.jdMiddleware && url.pathname.startsWith("/api/jd/")) {
         let handled = true;

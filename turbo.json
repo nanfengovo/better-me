@@ -5,6 +5,15 @@
       "dependsOn": ["^build"],
       "outputs": ["dist/**"]
     },
+    "@better-me/desktop#build": {
+      "dependsOn": ["^build"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/apps/web/server/**", "$TURBO_ROOT$/apps/web/src/**"],
+      "outputs": ["dist/**"]
+    },
+    "@better-me/desktop#typecheck": {
+      "dependsOn": ["^build"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/apps/web/server/**", "$TURBO_ROOT$/apps/web/src/**"]
+    },
     "dev": {
       "dependsOn": ["^build"],
       "cache": false,

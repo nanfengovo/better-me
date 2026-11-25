@@ -1,3 +1,4 @@
+import { greenhousePosting, leverDescription, leverLocations, leverSalary, sourcePlainText, sourceTimeValue, sourceWorkMode, tencentSearchPosting } from "@better-me/source-adapters";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Plugin } from "vite";
 import type { OpportunityInput, WorkMode } from "../src/lib/opportunities";
@@ -51,42 +52,16 @@ function endpoint(input: OpportunitySourceRequest): string {
     : `https://${LEVER_HOST}/v0/postings/${encoded}?mode=json&limit=${MAX_JOBS + 1}`;
 }
 
-function decodeEntities(value: string): string {
-  return value.replace(/&(#x[\da-f]+|#\d+|[a-z]+);/gi, (original, entity: string) => {
-    const entities: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ", ndash: "–", mdash: "—", bull: "•" };
-    if (!entity.startsWith("#")) return (Object.hasOwn(entities, entity.toLowerCase()) ? entities[entity.toLowerCase()] : undefined) ?? original;
-    const point = entity[1]?.toLowerCase() === "x" ? Number.parseInt(entity.slice(2), 16) : Number.parseInt(entity.slice(1), 10);
-    return Number.isFinite(point) && point >= 0 && point <= 0x10ffff ? String.fromCodePoint(point) : original;
-  });
-}
-
 function text(value: unknown): string {
   if (typeof value !== "string") return "";
-  // Greenhouse can encode the HTML content before placing it in JSON.
-  return decodeEntities(decodeEntities(value))
-    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, "")
-    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, "")
-    .replace(/<(?:br|\/p|\/div|\/li|\/h[1-6]|\/section)\b[^>]*>/gi, "\n")
-    .replace(/<li\b[^>]*>/gi, "• ")
-    .replace(/<[^>]*>/g, "")
-    .replace(/\r/g, "")
-    .replace(/[ \t]+/g, " ")
-    .replace(/ *\n */g, "\n")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
+  // The opportunity editor preserves visual list bullets in its plain-text draft.
+  return sourcePlainText(value.replace(/<li\b[^>]*>/gi, "• "));
 }
 
 function isoDate(value: unknown): string | undefined {
-  if (typeof value !== "string" && typeof value !== "number") return undefined;
-  if (typeof value === "number" && (!Number.isSafeInteger(value) || value < 0)) return undefined;
-  if (typeof value === "string") {
-    const parts = /^(\d{4})-(\d{2})-(\d{2})T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.exec(value);
-    if (!parts) return undefined;
-    const year = Number(parts[1]), month = Number(parts[2]), day = Number(parts[3]);
-    if (month < 1 || month > 12 || day < 1 || day > new Date(Date.UTC(year, month, 0)).getUTCDate()) return undefined;
-  }
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? undefined : date.toISOString();
+  if (typeof value === "string") return sourceTimeValue(value).at;
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0 || value > 8.64e15) return undefined;
+  return new Date(value).toISOString();
 }
 
 function publicLink(value: unknown): string {
@@ -105,10 +80,6 @@ function locationText(value: unknown): string {
   if (!value || typeof value !== "object" || Array.isArray(value)) return "";
   const record = value as Record<string, unknown>;
   return typeof record.name === "string" ? record.name.trim() : "";
-}
-
-function firstText(...values: unknown[]): string {
-  return values.find((value): value is string => typeof value === "string" && Boolean(value.trim())) ?? "";
 }
 
 function baseJob(input: OpportunitySourceRequest, observedAt: string, values: {
@@ -136,7 +107,7 @@ function baseJob(input: OpportunitySourceRequest, observedAt: string, values: {
     sourceJobId,
     sourcePublishedAt: isoDate(values.sourcePublishedAt), sourceUpdatedAt: isoDate(values.sourceUpdatedAt),
     sourcePublishedText: typeof values.sourcePublishedAt === "string" && values.sourcePublishedAt.length <= 1_000 ? values.sourcePublishedAt : undefined,
-    firstDiscoveredAt: observedAt, collectedAt: observedAt, lastVerifiedAt: observedAt, lastVerificationMethod: "source-read", status: "open",
+    firstDiscoveredAt: observedAt, collectedAt: observedAt, lastVerifiedAt: observedAt, lastVerificationMethod: "source-read", status: "unknown",
   };
   return job;
 }
@@ -166,11 +137,15 @@ function newestRawSlice(rows: readonly unknown[], getTime: (row: Record<string, 
 function greenhouseJobs(input: OpportunitySourceRequest, payload: unknown, observedAt: string): OpportunityInput[] {
   if (!payload || typeof payload !== "object" || Array.isArray(payload) || !Array.isArray((payload as Record<string, unknown>).jobs)) throw new Error("Greenhouse 返回格式不正确。");
   const discoveryUrl = endpoint(input);
-  return newestRawSlice((payload as { jobs: unknown[] }).jobs, (job) => job.updated_at ?? job.first_published).map((job) => {
-    const location = locationText(job.location);
-    const departments = Array.isArray(job.departments) ? job.departments.map((item) => item && typeof item === "object" ? (item as Record<string, unknown>).name : "").filter((item): item is string => typeof item === "string" && Boolean(item)).join(", ") : "";
-    const description = departments ? `${departments}\n\n${typeof job.content === "string" ? job.content : ""}` : job.content;
-    return baseJob(input, observedAt, { id: job.id, title: job.title, company: job.company_name, description, sourceUrl: job.absolute_url, applicationUrl: job.absolute_url, sourcePublishedAt: job.first_published, sourceUpdatedAt: job.updated_at, locationText: location, discoveryUrl });
+  return newestRawSlice((payload as { jobs: unknown[] }).jobs, job => job.updated_at ?? job.first_published).map((job, index) => {
+    const normalized = greenhousePosting(job, discoveryUrl, index, input.company, text);
+    const departments = Array.isArray(job.departments) ? job.departments.map(locationText).filter(Boolean).join(", ") : "";
+    const description = [departments, normalized.description].filter(Boolean).join("\n\n");
+    const opportunity = baseJob(input, observedAt, { id: normalized.sourceRecordId, title: normalized.title,
+      company: normalized.companyName, description, sourceUrl: job.absolute_url, applicationUrl: job.absolute_url,
+      sourcePublishedAt: job.first_published, sourceUpdatedAt: normalized.sourceUpdatedAt, locationText: locationText(job.location), discoveryUrl });
+    opportunity.salaryText = normalized.compensations.map(item => item.raw).join("；").slice(0, 1000);
+    return opportunity;
   });
 }
 
@@ -178,13 +153,13 @@ function leverJobs(input: OpportunitySourceRequest, payload: unknown, observedAt
   if (!Array.isArray(payload)) throw new Error("Lever 返回格式不正确。");
   const discoveryUrl = endpoint(input);
   return newestRawSlice(payload, (job) => job.createdAt).map((job) => {
-    const categories = job.categories && typeof job.categories === "object" && !Array.isArray(job.categories) ? job.categories as Record<string, unknown> : {};
-    const allLocations = Array.isArray(categories.allLocations) ? categories.allLocations.filter((item): item is string => typeof item === "string") : [];
-    const location = allLocations.length ? allLocations.join(", ") : locationText(categories.location);
-    const workplace = typeof job.workplaceType === "string" ? job.workplaceType.toLowerCase() : "";
-    const workType: WorkMode = workplace === "remote" ? "remote" : workplace === "hybrid" ? "hybrid" : ["onsite", "on-site"].includes(workplace) ? "on-site" : "unknown";
-    const sections = [firstText(job.descriptionPlain, job.openingPlain, job.description, job.opening), ...(Array.isArray(job.lists) ? job.lists.map((item) => item && typeof item === "object" ? `${firstText((item as Record<string, unknown>).text)}\n${firstText((item as Record<string, unknown>).content)}` : "") : []), firstText(job.additionalPlain, job.additional)].filter((item) => item.trim()).join("\n\n");
-    return baseJob(input, observedAt, { id: job.id, title: job.text, description: sections, sourceUrl: job.hostedUrl, applicationUrl: job.applyUrl ?? job.hostedUrl, sourcePublishedAt: job.createdAt, locationText: location, workMode: workType, discoveryUrl });
+    const { primary, additional } = leverLocations(job);
+    const location = additional.length ? additional.join(", ") : primary;
+    const opportunity = baseJob(input, observedAt, { id: job.id, title: job.text, description: leverDescription(job, text),
+      sourceUrl: job.hostedUrl, applicationUrl: job.applyUrl ?? job.hostedUrl, sourcePublishedAt: job.createdAt,
+      locationText: location, workMode: sourceWorkMode(job.workplaceType), discoveryUrl });
+    opportunity.salaryText = leverSalary(job.salaryRange)?.raw ?? "";
+    return opportunity;
   });
 }
 
@@ -197,41 +172,29 @@ function tencentData(payload: unknown): { Posts: unknown[]; Count: number } {
   return { Posts: data.Posts, Count: data.Count };
 }
 
-function tencentPostUrl(post: Record<string, unknown>): string {
-  // Use the posting ID, not RecruitPostId (which can cover several postings).
-  if (typeof post.PostId !== "string" || !/^\d{1,30}$/.test(post.PostId)) throw new Error("腾讯招聘岗位编号格式不正确。");
-  if (post.PostURL !== undefined && post.PostURL !== "") {
-    let original: URL;
-    try { original = new URL(String(post.PostURL)); } catch { throw new Error("腾讯招聘岗位链接格式不正确。"); }
-    // A current official search result delegates its detail/application to this
-    // Tencent Workday tenant. Preserve that exact HTTPS link without fetching it.
-    if (original.hostname === "tencent.wd1.myworkdayjobs.com" && original.pathname.startsWith("/Tencent_Careers/job/")) return publicLink(original.toString());
-    if (!["http:", "https:"].includes(original.protocol) || original.hostname !== TENCENT_HOST || original.port || original.username || original.password || original.pathname !== "/jobdesc.html" || original.searchParams.get("postId") !== post.PostId) throw new Error("腾讯招聘岗位链接必须来自固定官方岗位页。");
-  }
-  // The official API currently supplies HTTP links; the same official page supports HTTPS.
-  return `https://${TENCENT_HOST}/jobdesc.html?postId=${post.PostId}`;
-}
-
-function tencentJobs(input: OpportunitySourceRequest, payload: unknown, observedAt: string): OpportunityInput[] {
+function tencentJobs(input: OpportunitySourceRequest, posts: unknown[], observedAt: string): OpportunityInput[] {
   const discoveryUrl = endpoint(input);
-  return tencentData(payload).Posts.slice(0, TENCENT_PAGE_SIZE).map((value) => {
+  return posts.slice(0, TENCENT_PAGE_SIZE).map((value) => {
     const post = value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
-    const country = text(post.CountryName), city = text(post.LocationName);
+    const { country, city, singleCity, sourceUrl, title, updated, dateCreated, responsibility } = tencentSearchPosting(post, text);
+    if (!sourceUrl) throw new Error("腾讯招聘岗位编号或岗位链接无效。");
     const details = [
       "【官网搜索结果摘录】以下为搜索接口提供的岗位职责，可能不含完整任职要求；请打开原岗位核对后再用于匹配。",
       text(post.BGName) && `事业群（原文）：${text(post.BGName)}`,
       text(post.CategoryName) && `类别（原文）：${text(post.CategoryName)}`,
       text(post.RequireWorkYearsName) && `经验（原文）：${text(post.RequireWorkYearsName)}`,
       typeof post.RecruitPostId === "number" && Number.isSafeInteger(post.RecruitPostId) && `招聘编号（非唯一岗位编号）：${post.RecruitPostId}`,
-      text(post.LastUpdateTime) && `来源最后更新日期（原文）：${text(post.LastUpdateTime)}。来源未给出时分秒和时区，未补造精确时间；此日期不是原始发布日期。`,
-      text(post.Responsibility),
+      updated.raw && `来源最后更新日期（原文）：${text(updated.raw)}。${updated.at ? "" : "来源未给出时分秒和时区，未补造精确时间；"}此日期不是原始发布日期。`,
+      dateCreated && `来源 DateCreated 原文（字段语义待核对）：${dateCreated}`,
+      typeof post.IsValid === "boolean" && `来源列表 IsValid 标记（原文）：${post.IsValid}。申请状态待核对。`,
+      responsibility,
     ].filter(Boolean).join("\n\n");
-    const job = baseJob(input, observedAt, { id: post.PostId, title: post.RecruitPostName, company: "腾讯", description: details, sourceUrl: tencentPostUrl(post), locationText: [country, city].filter(Boolean).join(" · "), discoveryUrl });
-    job.location = { country, region: "", city: /[,，、/;；\n]/.test(city) ? "" : city };
+    const job = baseJob(input, observedAt, { id: post.PostId, title, company: "腾讯", description: details, sourceUrl,
+      sourceUpdatedAt: updated.at, locationText: [country, city].filter(Boolean).join(" · "), discoveryUrl });
+    job.location = { country, region: "", city: singleCity ?? "" };
     // Only this exact source country value has a defined domestic interpretation here.
     // Other country/region labels remain available verbatim for the user to classify.
     job.market = country === "中国" ? "domestic" : "unknown";
-    job.status = post.IsValid === true ? "open" : post.IsValid === false ? "closed" : "unknown";
     return job;
   });
 }
@@ -277,7 +240,7 @@ export async function fetchOpportunitySource(inputValue: unknown, request: typeo
     const payload = await readJson(response, controller.signal);
     if (input.provider === "tencent") {
       const data = tencentData(payload);
-      const jobs = tencentJobs(input, payload, observedAt);
+      const jobs = tencentJobs(input, data.Posts, observedAt);
       return { provider: input.provider, company: input.company, sourceUrl, observedAt, jobs, truncated: data.Count > jobs.length || data.Posts.length > TENCENT_PAGE_SIZE };
     }
     const rawJobs = input.provider === "greenhouse" ? (payload && typeof payload === "object" && !Array.isArray(payload) && Array.isArray((payload as Record<string, unknown>).jobs) ? (payload as { jobs: unknown[] }).jobs : []) : Array.isArray(payload) ? payload : [];

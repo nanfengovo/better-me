@@ -69,7 +69,7 @@ test("Greenhouse 采集保持原文、发布/更新/观察时间独立且不推�
   assert.equal(job.sourceUrl, greenhouse.absolute_url);
   assert.equal(job.applicationUrl, greenhouse.absolute_url);
   assert.equal(job.discoveryUrl, result.sourceUrl);
-  assert.equal(job.status, "open");
+  assert.equal(job.status, "unknown");
   assert.equal(job.sourcePublishedAt, PUBLISHED);
   assert.equal(job.sourceUpdatedAt, UPDATED);
   assert.equal(job.collectedAt, AT);
@@ -84,6 +84,25 @@ test("Greenhouse 采集保持原文、发布/更新/观察时间独立且不推�
   assert.match(job.description!, /Write tests/);
   assert.doesNotMatch(job.description!, /<\/?(?:p|ul|li|script)>|discard/);
   assert.equal(createOpportunity(job, AT).application.stage, "saved");
+});
+
+test("Greenhouse 一次读取保留明确的薪资披露，未标注招聘状态保持待核对", async () => {
+  let calls = 0;
+  const result = await fetchOpportunitySource({ provider: "greenhouse", company: "fixture" }, async (url, init) => {
+    calls++;
+    assert.match(String(url), /\/jobs\?content=true$/);
+    assert.equal(init?.redirect, "manual");
+    return json({ jobs: [
+      { ...greenhouse, content: "<p>NYC Annual Base Salary Range</p><p>USD 120,000 – 150,000</p><p>Product manages a $5 million budget.</p>" },
+      { ...greenhouse, id: 43, content: "<p>Manage a $10 million budget and sales quotas.</p>" },
+      { ...greenhouse, id: 44, pay_input_ranges: [{ min_cents: 5000000, max_cents: 7500000, currency_type: "USD", title: "NYC Salary Range" }] },
+    ] });
+  }, options);
+  assert.equal(calls, 1);
+  assert.equal(result.jobs[0]?.salaryText, "NYC Annual Base Salary Range · USD 120,000 – 150,000");
+  assert.equal(result.jobs[1]?.salaryText, "");
+  assert.equal(result.jobs[2]?.salaryText, "NYC Salary Range · USD 50000 – 75000");
+  assert.ok(result.jobs.every(job => job.status === "unknown"));
 });
 
 test("缺失或不合法的来源发布日期不会用更新时间和采集时间补齐", async () => {
@@ -108,6 +127,7 @@ test("Lever 保留原申请链接、毫秒创建时间、多地点和完整正�
   assert.equal(job.sourceUpdatedAt, undefined);
   assert.equal(job.lastVerifiedAt, AT);
   assert.equal(job.lastVerificationMethod, "source-read");
+  assert.equal(job.status, "unknown");
   assert.equal(job.workMode, "remote");
   assert.equal(job.market, "unknown");
   assert.deepEqual(job.remoteEligibleRegions, []);
@@ -118,6 +138,14 @@ test("Lever 保留原申请链接、毫秒创建时间、多地点和完整正�
   assert.match(job.description!, /Closing statement/);
   assert.doesNotMatch(job.description!, /<[^>]+>|Fallback location/);
   assert.equal(createOpportunity(job, AT).application.submittedAt, undefined);
+});
+
+test("Lever uses the full HTML description when plain full text is missing", async () => {
+  const { jobs } = await fetchOpportunitySource({ provider: "lever", company: "example" }, async () => json([{
+    ...lever, descriptionPlain: "", openingPlain: "Excerpt only", description: "<p>Complete requirements with List&lt;string&gt;.</p>",
+  }]), options);
+  assert.match(jobs[0]?.description ?? "", /Complete requirements with List<string>/);
+  assert.doesNotMatch(jobs[0]?.description ?? "", /Excerpt only/);
 });
 
 test("采集最多返回 300 条且截断明确，不把无岗位或格式不对当作同一种结果", async () => {
@@ -180,12 +208,13 @@ test("腾讯保留独立岗位号、官方HTTPS链接、明确地点与职责摘
   assert.equal(job.collectedAt, AT);
   assert.equal(job.lastVerifiedAt, AT);
   assert.equal(job.lastVerificationMethod, "source-read");
-  assert.equal(job.status, "open");
+  assert.equal(job.status, "unknown");
   assert.match(job.description!, /搜索结果摘录/);
   assert.match(job.description!, /完整任职要求/);
   assert.match(job.description!, /来源最后更新日期（原文）：2026年10月15日/);
   assert.match(job.description!, /不是原始发布日期/);
   assert.match(job.description!, /招聘编号（非唯一岗位编号）：120228/);
+  assert.match(job.description!, /IsValid 标记（原文）：true/);
   assert.match(job.description!, /参与服务端研发/);
   assert.doesNotMatch(job.description!, /<[^>]+>|discard/);
   assert.equal(createOpportunity(job, AT).application.stage, "saved");
@@ -203,7 +232,8 @@ test("腾讯多地点和其他国家保持原文待分类，同招聘编号的�
   assert.deepEqual(jobs[0]!.location, { country: "美国", region: "", city: "" });
   assert.match(jobs[0]!.description!, /洛杉矶\/纽约/);
   assert.equal(jobs[0]!.market, "unknown");
-  assert.equal(jobs[0]!.status, "closed");
+  assert.equal(jobs[0]!.status, "unknown");
+  assert.match(jobs[0]!.description!, /IsValid 标记（原文）：false/);
   assert.deepEqual(jobs[1]!.location, { country: "中国香港", region: "", city: "香港" });
   assert.equal(jobs[1]!.market, "unknown");
   assert.equal(jobs[1]!.status, "unknown");

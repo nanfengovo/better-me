@@ -78,11 +78,16 @@ async function responseJson(response: Response, signal: AbortSignal): Promise<un
 /** Fixed loopback, explicit separately configured token, no redirect, cookies,
  * proxy URL, mutation or environment discovery. This does not read token files
  * or existing browser credentials. Tests inject only the transport boundary. */
-export function createLoopbackVerifiedJobResolver(config: { token: string; fetch?: typeof fetch }): VerifiedJobResolver {
+export function createLoopbackVerifiedJobResolver(config: { token: string; endpoint?: string; fetch?: typeof fetch }): VerifiedJobResolver {
   if (!/^[A-Za-z0-9_-]{32,200}$/.test(config.token)) throw new StudioError("studio_job_authority_token_required", 400);
+  const endpoint = config.endpoint ?? JOB_AUTHORITY_ENDPOINT;
+  const url = new URL(endpoint);
+  if (url.protocol !== "http:" || url.hostname !== "127.0.0.1" || endpoint !== url.origin) {
+    throw new StudioError("studio_job_authority_invalid_endpoint", 400);
+  }
   const fetcher = config.fetch ?? fetch;
   const request = async (route: string, signal: AbortSignal, body?: unknown) => {
-    const response = await fetcher(`${JOB_AUTHORITY_ENDPOINT}${route}`, { method: body === undefined ? "GET" : "POST",
+    const response = await fetcher(`${endpoint}${route}`, { method: body === undefined ? "GET" : "POST",
       headers: { Authorization: `Bearer ${config.token}`, ...(body === undefined ? {} : { "Content-Type": "application/json" }) },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }), signal, redirect: "error", credentials: "omit", cache: "no-store" });
     return responseJson(response, signal);

@@ -1,3 +1,5 @@
+import { jobServiceRuntimeDefaults } from "../../../job-service/src/runtime-defaults.js";
+import { createLoopbackVerifiedJobResolver } from "../../../agent-host/src/career-studio/verified-jobs.js";
 import { randomBytes } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { once } from "node:events";
@@ -27,7 +29,6 @@ async function freePort(): Promise<number> {
 const [port, agentPort, jobPort] = smoke ? await Promise.all([freePort(), freePort(), freePort()]) : [32741, 32742, 32743];
 const origin = `http://127.0.0.1:${port}`;
 const volume = await acquireRuntimeVolume(data);
-configureDesktopJdBridge(data);
 await mkdir(resolve(data, "agent"), { recursive: true, mode: 0o700 });
 const tokenFile = resolve(data, "agent.token");
 try { await writeFile(tokenFile, randomBytes(32).toString("base64url"), { flag: "wx", mode: 0o600 }); }
@@ -35,7 +36,8 @@ catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw er
 const agentToken = (await readFile(tokenFile, "utf8")).trim();
 if (!/^[A-Za-z0-9_-]{43,128}$/.test(agentToken)) throw new Error("Invalid desktop token; data preserved.");
 const identity = await loadIdentityDeployment({ defaultConfigPath: resolve(data, "agent", "oidc.json") });
-const job = await startLocalJobService({ dataDirectory: resolve(data, "jobs"), host: "127.0.0.1", port: jobPort!, allowedOrigins: [origin] });
+const jobDirectory = resolve(data, "jobs");
+const job = await startLocalJobService({ ...jobServiceRuntimeDefaults(jobDirectory), dataDirectory: jobDirectory, host: "127.0.0.1", port: jobPort!, allowedOrigins: [origin] });
 const jobToken = (await readFile(job.tokenPath, "utf8")).trim();
 const agentEndpoint = `http://127.0.0.1:${agentPort}`;
 const checkpointer = createCheckpointer(resolve(data, "agent", "checkpoints.sqlite"));
@@ -43,7 +45,7 @@ const checkpointer = createCheckpointer(resolve(data, "agent", "checkpoints.sqli
 // was omitted or built for the wrong Electron ABI.
 if (!checkpointer.db) throw new Error("Persistent checkpoint storage is unavailable; data preserved.");
 checkpointer.db.prepare("SELECT 1").get();
-const agent = createAgentServer({ host: "127.0.0.1", port: agentPort!, allowedOrigins: [origin], authToken: agentToken,
+const agent = createAgentServer({ careerVerifiedJobResolver: createLoopbackVerifiedJobResolver({ endpoint: job.url, token: jobToken }), host: "127.0.0.1", port: agentPort!, allowedOrigins: [origin], authToken: agentToken,
   checkpointer, runsDirectory: resolve(data, "agent", "runs"), runtimeDefinitions: [], sandboxMode: "disabled", oidc: identity.oidc,
   chatGptCredentialEncryption: createIpcCredentialEncryption(),
 });
@@ -72,6 +74,7 @@ const gateway = createRuntimeGateway({
   onClose: stopDesktopJdBrowser,
   health: healthy,
 });
+await configureDesktopJdBridge(data);
 gateway.listen(port, "127.0.0.1"); await once(gateway, "listening");
 function closeHttp(server: HttpServer): Promise<void> {
   return new Promise((accept, reject) => {
