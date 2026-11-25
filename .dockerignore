@@ -24,6 +24,8 @@
 !apps/web/src/**/*.tsx
 !apps/web/src/**/*.css
 !apps/web/src/**/*.json
+!apps/web/src/components/desktop/assets/icon-*.png
+!apps/web/src/components/desktop/assets/wallpaper.webp
 !apps/web/src/components/atlas/geo/world-countries-110m.geojson
 !apps/web/src/components/atlas/geo/china-provinces-10m.geojson
 !apps/web/src/components/atlas/geo/world-land-dots.geojson

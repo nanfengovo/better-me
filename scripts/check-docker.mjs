@@ -161,6 +161,15 @@ try {
       assert.match(mime, /application\/geo\+json/, `${assetPath} GeoJSON MIME`);
     }
   }
+  const dockAssets = ["icon-atlas.png", "icon-resume.png", "icon-agent.png", "icon-opportunities.png",
+    "icon-files.png", "icon-settings.png", "wallpaper.webp"];
+  for (const file of dockAssets) {
+    const { name, ext } = path.parse(file);
+    const original = await readFile(path.join(root, "apps/web/src/components/desktop/assets", file));
+    const hash = createHash("sha256").update(original).digest("hex");
+    assert.ok(assetPaths.some(asset => asset.startsWith(`/assets/${name}-`) && asset.endsWith(ext) && publishedAssetHashes.get(asset) === hash),
+      `Desktop shell asset ${file} is included in the Docker distribution`);
+  }
   for (const worker of [...workerPaths, ...mapWorkerPaths]) {
     assert.ok(javascript.includes(path.posix.basename(worker)), `The app must reference its shipped worker: ${worker}`);
   }
