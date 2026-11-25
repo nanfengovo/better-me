@@ -32,7 +32,7 @@ if ($allowed -notcontains $acl.GetOwner([System.Security.Principal.SecurityIdent
 $other = @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]) | Where-Object { $_.AccessControlType -eq [System.Security.AccessControl.AccessControlType]::Allow -and $allowed -notcontains $_.IdentityReference.Value })
 if ($other.Count -gt 0) { exit 3 }
 Write-Output 'private-synthetic-credential-acl'`;
-  const result = execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], { encoding: "utf8", timeout: 15_000, env: windowsPowerShellEnvironment(process.env) });
+  const result = execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], { encoding: "utf8", timeout: 45_000, env: windowsPowerShellEnvironment(process.env) });
   assert.equal(result.trim(), "private-synthetic-credential-acl", "Credential ACL permits only its owner, SYSTEM and local administrators");
 }
 

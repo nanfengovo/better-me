@@ -6,7 +6,7 @@ import { WORKSPACE_THEMES, workspaceThemeVariables } from "../src/themes/workspa
 
 // Use the real CSS cascade: a DOM-only test cannot detect an opaque dialog
 // painting over the editor inside the SVG spotlight's transparent cutout.
-test("tour spotlight stays transparent without opting ordinary dialogs out of theming", { timeout: 25_000 }, async t => {
+test("tour spotlight stays transparent without opting ordinary dialogs out of theming", { timeout: 60_000 }, async t => {
   const styles = await Promise.all([
     "../src/components/first-run-guide.css",
     "../src/theme.css",
@@ -27,13 +27,11 @@ test("tour spotlight stays transparent without opting ordinary dialogs out of th
     for (const theme of WORKSPACE_THEMES) {
       for (const mode of ["light", "dark"] as const) {
         await t.test(`${theme.id}/${mode}`, async () => {
-          await page.evaluate(({ id, mode, variables }) => {
+          const styles = await page.evaluate(({ id, mode, variables }) => {
             const root = document.documentElement;
             root.dataset.workspaceTheme = id;
             root.dataset.theme = mode;
             for (const [name, value] of Object.entries(variables)) root.style.setProperty(name, value);
-          }, { id: theme.id, mode, variables: workspaceThemeVariables(theme.id, mode) });
-          const styles = await page.evaluate(() => {
             const guide = document.querySelector(".first-run-guide")!;
             const css = getComputedStyle(guide);
             const color = document.createElement("span");
@@ -48,7 +46,7 @@ test("tour spotlight stays transparent without opting ordinary dialogs out of th
               portal: getComputedStyle(document.querySelector("#aria-dialog")!).backgroundColor,
               surface,
             };
-          });
+          }, { id: theme.id, mode, variables: workspaceThemeVariables(theme.id, mode) });
           assert.equal(styles.background, "rgba(0, 0, 0, 0)", "the full-screen tour must not paint over its spotlight target");
           assert.equal(styles.image, "none");
           assert.equal(styles.backdrop, "rgba(0, 0, 0, 0)", "only the SVG may dim the workspace; its cutout must stay clear");

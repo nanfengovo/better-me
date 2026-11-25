@@ -71,7 +71,7 @@ async function fixture(reasoner:CareerTaskReasoner,modelProbe=false){
   return {wire,base,directory,ownerId:identity.principal.id,ledger:createTaskLedgerClient({baseUrl:base}),client:createFreeChatTaskClient({baseUrl:base,pollMs:5}),render:async()=>flush(render),open,loseCreate:()=>{loseCreate=true;},setPreview:(mode:typeof previewMode)=>{previewMode=mode;},
     remount:async()=>{await flush(()=>root.unmount());dom.document.body.innerHTML='<main id="fixture"></main>';root=createRoot(dom.document.getElementById("fixture")!);await flush(render);await open();},
     tasks:async()=>{const response=await fetch(base+"/api/v1/agent/tasks");return (await response.json()).tasks as FreeChatTask[];},
-    close:async()=>{await flush(()=>root.unmount());activatePrincipal(undefined);globalThis.fetch=originalFetch;await new Promise<void>((resolve,reject)=>server.close(error=>error?reject(error):resolve()));await rm(directory,{recursive:true,force:true});dom.localStorage.clear();},
+    close:async()=>{await flush(()=>root.unmount());activatePrincipal(undefined);globalThis.fetch=originalFetch;await new Promise<void>((resolve,reject)=>server.close(error=>error?reject(error):resolve()));await rm(directory,{recursive:true,force:true,maxRetries:5,retryDelay:100});dom.localStorage.clear();},
   };
 }
 

@@ -71,9 +71,14 @@ async function setup(t: test.TestContext) {
   };
   open("owner-a"); open("owner-b");
   const request = async <T = Record<string, unknown>>(route: string, body: unknown, owner = "owner-a", session = "session-a") => {
-    const response = await fetch(`${origin}/api/v1/agent/career-studio${route}`, { method: "POST", headers: { "Content-Type": "application/json", "X-Fixture-Owner": owner, "X-Fixture-Session": session },
-      body: JSON.stringify(body), signal: AbortSignal.timeout(5000) });
-    return { status: response.status, data: await response.json() as T };
+    try {
+      const response = await fetch(`${origin}/api/v1/agent/career-studio${route}`, { method: "POST", headers: { "Content-Type": "application/json", "X-Fixture-Owner": owner, "X-Fixture-Session": session },
+        body: JSON.stringify(body), signal: AbortSignal.any([t.signal, AbortSignal.timeout(30_000)]) });
+      return { status: response.status, data: await response.json() as T };
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : String(cause);
+      throw new Error(`Studio architecture fixture POST ${route} failed: ${message}`, { cause });
+    }
   };
   const createContext = async (override: Partial<StudioContextInput> = {}, owner = "owner-a", session = "session-a") => {
     const result = await request<{ context: StudioContext }>("/context/create", { ...input(), ...override }, owner, session); assert.equal(result.status, 200); return result.data.context;
@@ -83,11 +88,12 @@ async function setup(t: test.TestContext) {
     const pending = { status: 200, data: await harnesses.get("owner-a")!.start({ contextId: context.id, idempotencyKey: "synthetic-committee", runtime, consent: true,
       claimIds: ["claim-1"], statements: [], code: [{ root: sourceRoot, files: [{ path: "transaction.ts", startLine: 1, endLine: 2 }] }] }, { session: "session-a", valid: async () => sessions.get("owner-a:session-a") === true }) };
     assert.equal(pending.status, 200);
-    for (let step = 0; step < 300; step++) {
+    const deadline = performance.now() + 150_000;
+    while (performance.now() < deadline) {
       const operation = await request<StudioOperation>("/operation/read", { contextId: context.id, operationId: pending.data.id });
       assert.equal(operation.status, 200);
       if (operation.data.status !== "running") { assert.equal(operation.data.status, "completed", operation.data.errorCode); return operation.data; }
-      await new Promise(resolve => setTimeout(resolve, 5));
+      await new Promise(resolve => setTimeout(resolve, 25));
     }
     throw new Error("Synthetic committee exceeded bounded polling.");
   };

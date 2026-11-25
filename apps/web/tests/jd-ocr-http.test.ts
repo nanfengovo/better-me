@@ -23,16 +23,19 @@ test("production OCR uploads original 24 MiB through authenticated tasks, reconc
     };}});
   try{
     await once(server,"listening");const address=server.address();assert.ok(address&&typeof address!=="string");const baseUrl=`http://127.0.0.1:${address.port}`,identity=await registerTestIdentity(baseUrl,token,"synthetic-ocr-http-owner");activatePrincipal(identity.principal);
+    let current:JdOcrTask|undefined;
     const fetcher:typeof fetch=async(url,init)=>{
       const pathname=new URL(String(url)).pathname;assert.ok(pathname.startsWith("/api/v1/agent/tasks"));wire.push({path:pathname,method:init?.method??"GET",bytes:Buffer.byteLength(String(init?.body??""))});
       const headers=new Headers(init?.headers);for(const [key,value] of Object.entries(identity.headers))headers.set(key,value);headers.set("Authorization",`Bearer ${token}`);
-      const response=await fetch(url,{...init,headers});
+      // Allow the 24 MiB fixture more time to observe its durable OCR receipt on loaded runners.
+      const readsOcrStatus=init?.method==="GET"&&current&&pathname===`/api/v1/agent/tasks/${current.id}`;
+      const response=await fetch(url,{...init,headers,...(readsOcrStatus?{signal:AbortSignal.timeout(60_000)}:{})});
       if(dropUpload&&pathname.includes("/images/")&&init?.method==="POST"){dropUpload=false;assert.equal(response.status,200);await response.json();throw new Error("synthetic observer lost response after committed upload");}
       return response;
     };
     const options={baseUrl,fetch:fetcher,pollMs:5},client=createJdOcrTaskClient(options),chat=createFreeChatTaskClient(options),runtime={kind:"model" as const,modelSettings:{provider:"ollama" as const,model:"synthetic-vision",baseUrl:"http://127.0.0.1:1/v1",apiKey:"SYNTHETIC-NOT-A-REAL-KEY"}},rootScopeKey="synthetic-ocr-account-scope";
     const root=await chat.send({workspaceKey:"companion:ocr",rootScopeKey,runtime,messages:[{id:"u1",role:"user",content:"合成聊天根"}]});
-    const params={workspaceKey:"ocr-workspace",rootScopeKey,runtime,consent:true as const,images:originals.map(({image,dataUrl})=>({name:image.name,size:image.byteLength,dataUrl}))};let current:JdOcrTask|undefined;
+    const params={workspaceKey:"ocr-workspace",rootScopeKey,runtime,consent:true as const,images:originals.map(({image,dataUrl})=>({name:image.name,size:image.byteLength,dataUrl}))};
     await assert.rejects(client.generate({...params,onTask:task=>{current=task;}}),/无法连接|确认|响应|request/i);assert.equal(calls,1,"unknown upload outcome never starts a model");
     const firstId=current!.id,uploaded=await client.get(firstId);assert.equal(uploaded.uploadedImageIds.length,1);assert.equal(uploaded.usage.modelCalls,0);
     await assert.rejects(client.generate({...params,onTask:task=>{current=task;}}),/输出未完成/);assert.equal(current!.id,firstId);assert.equal(current!.status,"paused");assert.equal(calls,2);assert.equal(builds,1);

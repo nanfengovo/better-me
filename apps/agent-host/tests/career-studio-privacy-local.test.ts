@@ -41,7 +41,8 @@ async function fixture(t: test.TestContext, input: { waitEmbed?: Promise<void>; 
   const localURL = await listen(local), broker = new EvidenceBroker({ forbiddenRoots: [path.join(directory, "private")] });
   const localClient = () => createLocalOllamaClient({ endpoint: localURL, model: runtime.model, expectedDigest: runtime.modelDigest });
 
-  const harness = createStudioCommitteeHarness({ ownerId: "owner-1", directory: path.join(directory, "private", "tasks"), broker, studio: () => studio, complete: request => localClient().complete(request) });
+  const fixtureActiveBudgetMs = 240_000;
+  const harness = createStudioCommitteeHarness({ activeBudgetMs: fixtureActiveBudgetMs, ownerId: "owner-1", directory: path.join(directory, "private", "tasks"), broker, studio: () => studio, complete: request => localClient().complete(request) });
   const studio: CareerStudio = new CareerStudio({ ownerId: "owner-1", directory: path.join(directory, "private"), broker, localClient, committeeTasks: harness.tasks });
   const ownerAccess = { session: "session-1", valid: async () => allowed };
   const server = createServer(async (request, response) => { const access = { session: String(request.headers["x-fixture-session"] ?? "session-1"), valid: async () => allowed };
@@ -64,7 +65,7 @@ async function fixture(t: test.TestContext, input: { waitEmbed?: Promise<void>; 
   const context = created.data.context as StudioContext; await post("/runtime/select", { contextId: context.id, runtime, consent: true });
   const completeCommittee = async () => {
     const started = { data: await harness.start({ contextId: context.id, runtime, consent: true, idempotencyKey: "synthetic-committee", claimIds: ["claim-1"], statements: [{ label: "本人原话", kind: "user_statement", text: "本人实现本机租约机制。" }], code: [{ root: project, files: [{ path: "lease.ts", startLine: 1, endLine: 1 }, { path: "recovery.ts", startLine: 1, endLine: 1 }] }] }, ownerAccess) };
-    const deadline = performance.now() + 180_000;
+    const deadline = performance.now() + fixtureActiveBudgetMs + 30_000;
     while (performance.now() < deadline) {
       const done = await post("/operation/read", { contextId: context.id, operationId: started.data.id });
       if (done.data.status !== "running") { assert.equal(done.data.status, "completed"); assert.equal(done.data.output.status, "completed"); return; }

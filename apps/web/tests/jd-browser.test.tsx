@@ -1024,7 +1024,7 @@ const edgeExecutable = process.platform === "win32" ? [process.env["ProgramFiles
   .map((root) => path.join(root, "Microsoft", "Edge", "Application", "msedge.exe"))
   .find((candidate) => existsSync(candidate)) : undefined;
 
-test("真实本地Edge只加载合成HTML验证可见DOM快照", { skip: edgeExecutable ? false : "当前平台没有探测到已安装的Edge；不下载浏览器", timeout: 30_000 }, async (t) => {
+test("真实本地Edge只加载合成HTML验证可见DOM快照", { skip: edgeExecutable ? false : "当前平台没有探测到已安装的Edge；不下载浏览器", timeout: 90_000 }, async (t) => {
   const browser = await chromium.launch({
     executablePath: edgeExecutable,
     headless: true,

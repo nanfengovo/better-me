@@ -46,7 +46,7 @@ export function planUnitTests(files, shard) {
   // before parallel UI/HTTP fixtures can starve worker startup on Windows.
   return [
     ...(index === 1 ? [{ name: "bounded PDF parser (isolated)", concurrency: 1, files: [pdfParserTest] }] : []),
-    { name: shard ? `unit suite shard ${shard}` : "remaining complete unit suite", concurrency: 4, files: selected },
+    { name: shard ? `unit suite shard ${shard}` : "remaining complete unit suite", concurrency: count > 1 ? 2 : 4, files: selected },
   ];
 }
 

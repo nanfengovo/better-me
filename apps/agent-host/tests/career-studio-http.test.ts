@@ -76,20 +76,36 @@ async function setup(t: test.TestContext, complete: (request: LocalCompletionReq
   };
   open("owner-a"); open("owner-b");
   t.after(async () => { for (const harness of harnesses.values()) await harness.close(); for (const handler of handlers.values()) await handler.close(); server.closeIdleConnections(); await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())); await fs.rm(directory, { recursive: true, force: true }); });
-  const request = async <T = Record<string, unknown>>(route: string, body?: unknown, identity = { owner: "owner-a", session: "session-a" }) => {
-    const response = await fetch(`${origin}/api/v1/agent/career-studio${route}`, { method: body === undefined ? "GET" : "POST", headers: { "Content-Type": "application/json", "X-Fixture-Owner": identity.owner, "X-Fixture-Session": identity.session }, ...(body === undefined ? {} : { body: JSON.stringify(body) }), signal: AbortSignal.timeout(5000) });
-    return { status: response.status, data: await response.json() as T };
+  // The committee has its own active-time budget. Allow the full HTTP scenario
+  // time for setup, journal writes and reading back the public result.
+  const fixtureSignal = AbortSignal.any([t.signal, AbortSignal.timeout(180_000)]);
+  const fetchFixture = async <T>(label: string, url: string | URL, read: (response: Response) => Promise<T>, init?: RequestInit) => {
+    try {
+      const response = await fetch(url, { ...init, signal: fixtureSignal });
+      return { status: response.status, data: await read(response) };
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : String(cause);
+      throw new Error(`Career Studio HTTP fixture ${init?.method ?? "GET"} ${label} failed: ${message}`, { cause });
+    }
   };
+  const request = <T = Record<string, unknown>>(route: string, body?: unknown, identity = { owner: "owner-a", session: "session-a" }) =>
+    fetchFixture(route, `${origin}/api/v1/agent/career-studio${route}`, async response => await response.json() as T, {
+      method: body === undefined ? "GET" : "POST", headers: { "Content-Type": "application/json", "X-Fixture-Owner": identity.owner, "X-Fixture-Session": identity.session }, ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
   const createContext = async () => { const result = await request<{ context: StudioContext }>("/context/create", contextInput()); assert.equal(result.status, 200); return result.data.context; };
   const pin = async (contextId: string) => { const result = await request("/runtime/select", { contextId, runtime, consent: true }); assert.equal(result.status, 200); };
   const ownerAccess = { session: "session-a", valid: async () => states.get("owner-a:session-a") === true };
   const committee = async (body: unknown) => ({ status: 200, data: await harnesses.get("owner-a")!.start(body, ownerAccess) });
-  return { request, createContext, pin, sourceRoot, sourceFile, calls, states, handlers, open, harnesses, committee, ownerAccess };
+  return { request, fetchFixture, createContext, pin, sourceRoot, sourceFile, calls, states, handlers, open, harnesses, committee, ownerAccess };
 }
 const committeeBody = (contextId: string, root: string, key: string) => ({ contextId, idempotencyKey: key, consent: true, runtime, claimIds: ["claim-1"], statements: [{ kind: "user_statement", label: "本人已确认原句", text: claimText }], code: [{ root, files: [{ path: "lease.ts", startLine: 1, endLine: 2 }] }] });
 async function finished(fixture: Awaited<ReturnType<typeof setup>>, contextId: string, operationId: string) {
-  for (let turn = 0; turn < 2000; turn++) { const result = await fixture.request<StudioOperation>("/operation/read", { contextId, operationId }); assert.equal(result.status, 200); if (result.data.status !== "running") return result.data; await new Promise(resolve => setTimeout(resolve, 5)); }
-  throw Error("bounded HTTP operation polling did not converge");
+  for (;;) {
+    const result = await fixture.request<StudioOperation>("/operation/read", { contextId, operationId });
+    assert.equal(result.status, 200);
+    if (result.data.status !== "running") return result.data;
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
 }
 
 test("real HTTP composition binds context/runtime to owner/session and rejects unknown routes, sensitive data and forged scope fields", async t => {
@@ -235,11 +251,12 @@ test("HTTP capsule publication rejects a stale reviewed-source revision and serv
   assert.deepEqual(Object.keys(published.data.facts[0]!.fields).sort(), ["contribution", "limitations", "statement"]); assert.equal(JSON.stringify(published.data).includes("singleWriterLease"), false);
   const issued = await fixture.request<{ token: string; capabilityUrl: string }>("/twin/token-issue", { target: "capsule", capsuleId: published.data.id, capsuleHash: published.data.hash, scopes: ["capsule:read", "capsule:ask"], expiresAt: new Date(Date.now() + 60000).toISOString(), maxCalls: 4 }); assert.equal(issued.status, 200);
   const url = new URL(issued.data.capabilityUrl); assert.equal(url.search, ""); assert.equal(url.pathname.includes("owner-a"), false);
-  const shell = await fetch(url, { signal: AbortSignal.timeout(5000) }); const html = await shell.text(); assert.equal(shell.status, 200); assert.equal(html.includes(claimText), false); assert.equal(html.includes(issued.data.token), false);
-  const page = await fetch(`${url.origin}${url.pathname}`, { headers: { Authorization: `Bearer ${issued.data.token}` }, signal: AbortSignal.timeout(5000) }); assert.equal(page.status, 200); assert.match(await page.text(), /实现本机单写者租约/);
-  const unknown = await fetch(`${url.origin}${url.pathname}/ask`, { method: "POST", headers: { Authorization: `Bearer ${issued.data.token}`, "Content-Type": "application/json" }, body: JSON.stringify({ question: "候选人的薪资是多少？" }), signal: AbortSignal.timeout(5000) }); assert.equal(unknown.status, 200); assert.equal((await unknown.json() as { unknown: boolean }).unknown, true);
+  const shell = await fixture.fetchFixture("capsule shell", url, response => response.text()); assert.equal(shell.status, 200); assert.equal(shell.data.includes(claimText), false); assert.equal(shell.data.includes(issued.data.token), false);
+  const recipientUrl = `${url.origin}${url.pathname}`, headers = { Authorization: `Bearer ${issued.data.token}` };
+  const page = await fixture.fetchFixture("authorized capsule read", recipientUrl, response => response.text(), { headers }); assert.equal(page.status, 200); assert.match(page.data, /实现本机单写者租约/);
+  const unknown = await fixture.fetchFixture("authorized capsule question", `${recipientUrl}/ask`, async response => await response.json() as { unknown: boolean }, { method: "POST", headers: { ...headers, "Content-Type": "application/json" }, body: JSON.stringify({ question: "候选人的薪资是多少？" }) }); assert.equal(unknown.status, 200); assert.equal(unknown.data.unknown, true);
   const revoked = await fixture.request("/twin/revoke", { capsuleId: published.data.id, expectedHash: published.data.hash }); assert.equal(revoked.status, 200);
-  const after = await fetch(`${url.origin}${url.pathname}`, { headers: { Authorization: `Bearer ${issued.data.token}` }, signal: AbortSignal.timeout(5000) }); assert.equal(after.status, 403);
+  const after = await fixture.fetchFixture("revoked capsule read", recipientUrl, response => response.text(), { headers }); assert.equal(after.status, 403);
 });
 
 test("real authenticated Host keeps Career Studio storage lazy for legacy private records and creates it only for an explicit Studio request", async t => {

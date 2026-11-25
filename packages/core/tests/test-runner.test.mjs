@@ -39,6 +39,7 @@ test("CI shards run every original test file exactly once, including the isolate
   assert.deepEqual(combined.sort(), files);
   assert.deepEqual(groups[0][0].files, [pdfParserTest]);
   assert.equal(groups[0][0].concurrency, 1);
+  assert.ok(groups.every(plan => plan.at(-1).concurrency === 2));
   for (const shard of ["0/5", "6/5", "2/0", "2", "2.5/5", "1/9999999999999999999999"]) {
     assert.throws(() => planUnitTests(files, shard), /must be an index\/count pair/);
   }

@@ -4,6 +4,19 @@ import { chromium, type Page, type Route } from "playwright-core";
 import { createBrowserSessionManager } from "../server/jd-browser-session.ts";
 import { JdExtractionError } from "../src/lib/jd-errors.ts";
 
+async function inspectAfterNavigation(manager: ReturnType<typeof createBrowserSessionManager>, owner: string, sessionId: string) {
+  const deadline = performance.now() + 5_000;
+  for (;;) {
+    const inspection = await manager.inspect(owner, sessionId);
+    // Browser load and the manager's request-matched commit settle independently.
+    if (inspection.snapshotState !== "navigation_in_progress" || performance.now() >= deadline) {
+      assert.equal(inspection.snapshotState, "ready", `主文档导航应在有界等待内生成有效快照，主文档状态为 ${inspection.mainDocument.state}`);
+      return inspection;
+    }
+    await new Promise<void>((resolve) => setTimeout(resolve, 25));
+  }
+}
+
 // All responses below are synthetic and intercepted before network access. This
 // checks actual browser session semantics without touching a website or profile.
 test("真实本地Chromium的51job读取或检查取消超时保留同一DOM，迟到CDP快照settle后同SID可重试", { timeout: 25_000 }, async () => {
@@ -141,20 +154,6 @@ test("真实Chromium人工接续保留登录完成页，用户返回原岗位后
     const first = await manager.start(owner, original);
     assert.equal(first.url, original, "会话保留用户授权的原始分享链接");
     assert.equal(pages[0].url(), canonical, "初始导航使用规范桌面岗位页，仍由本地fixture响应");
-    const inspectAfterNavigation = async () => {
-      const deadline = Date.now() + 5_000;
-      for (;;) {
-        const inspection = await manager.inspect(owner, first.sessionId);
-        // goto/load and the manager's independent commit observer can settle
-        // in different turns. Retry only the public navigation-pending state;
-        // ready-but-unknown and failed snapshots must still fail immediately.
-        if (inspection.snapshotState !== "navigation_in_progress" || Date.now() >= deadline) {
-          assert.equal(inspection.snapshotState, "ready", "主文档导航应在有界等待内生成有效快照");
-          return inspection;
-        }
-        await new Promise<void>((resolve) => setImmediate(resolve));
-      }
-    };
     const afterStart = requested.length;
     await assert.rejects(manager.read(owner, first.sessionId), (error: unknown) => error instanceof JdExtractionError && error.failure.code === "login_required");
     assert.equal(requested.length, afterStart, "read遇到当前登录提示不能刷新页面");
@@ -175,7 +174,7 @@ test("真实Chromium人工接续保留登录完成页，用户返回原岗位后
     assert.equal(await pages[0].getByRole("textbox", { name: "合成验证进度" }).inputValue(), "fixture-progress", "合成验证页面的现场状态仍保留");
     await pages[0].goto(complete);
     const afterLogin = requested.length;
-    const intermediateStatus = await inspectAfterNavigation();
+    const intermediateStatus = await inspectAfterNavigation(manager, owner, first.sessionId);
     assert.equal(intermediateStatus.pageState, "platform_intermediate");
     assert.equal(intermediateStatus.gate, undefined);
     assert.equal(pages[0].url(), complete, "检查不会把刚完成登录的页面跳回原岗位");
@@ -209,7 +208,7 @@ test("真实Chromium人工接续保留登录完成页，用户返回原岗位后
     const automaticReloaded = pages[0].waitForEvent("load");
     await pages[0].evaluate("setTimeout(() => location.reload(), 0)");
     await automaticReloaded;
-    const afterAutomaticReload = await inspectAfterNavigation();
+    const afterAutomaticReload = await inspectAfterNavigation(manager, owner, first.sessionId);
     assert.equal(afterAutomaticReload.mainDocumentRequests, afterManualReturn + 1, "合成网页自行reload会增加主页面请求计数");
     assert.equal(requested.length, afterManualReturn + 1, "只有页面自行触发的一次主网络请求");
     const afterRead = requested.length;
@@ -223,7 +222,7 @@ test("真实Chromium人工接续保留登录完成页，用户返回原岗位后
     assert.equal((await manager.inspect(owner, first.sessionId)).mainDocumentRequests, afterAutomaticReload.mainDocumentRequests, "网页reload结束后read与inspect不再增加计数");
     await pages[0].goto("about:blank");
     assert.equal(requested.length, afterRead, "about:blank不发出网络请求");
-    const blank = await inspectAfterNavigation();
+    const blank = await inspectAfterNavigation(manager, owner, first.sessionId);
     assert.equal(blank.snapshotState, "ready");
     assert.equal(blank.pageState, "blank");
     assert.equal(blank.gate, undefined);
@@ -471,10 +470,11 @@ test("真实本地Chromium拒绝主世界eval伪造的空白与原岗快照，�
     assert.ok(page);
     assert.equal(info.url, original);
     assert.equal(page.url(), canonical);
-    assert.equal((await manager.inspect(fixtureOwner, info.sessionId)).pageState, "original_job");
+    assert.equal((await inspectAfterNavigation(manager, fixtureOwner, info.sessionId)).pageState, "original_job");
     assert.match((await manager.read(fixtureOwner, info.sessionId)).text, /SQL Server/);
     for (const actual of [original, differentJob]) {
       if (page.url() !== actual) await page.goto(actual, { waitUntil: "load" });
+      assert.equal((await inspectAfterNavigation(manager, fixtureOwner, info.sessionId)).pageState, actual === original ? "original_job" : "different_job");
       const candidate = actual === original
         ? { html: "", url: "about:blank", title: "", pageLoad: { readyState: "complete", content: "empty", visibleFrames: 0 } }
         : { html, url: original, title: "合成来源校验岗位" };
