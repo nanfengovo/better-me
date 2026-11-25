@@ -12,6 +12,7 @@ const defaultDesktopPreferences = {
   dockPosition: "bottom", dockSize: 48, dockMagnification: true, dockMagScale: 1.45,
   dockOpacity: 0.28, dockBlur: 24, dockAutoHide: true, menuBarAutoHide: false, wallpaperOpacity: 1,
   wallpaperBlur: 0, windowOpacity: 0.92, windowBlur: 24, menuOpacity: 0.9,
+  agentPetId: "pixar-corgi", agentPetAccessory: "none",
 };
 const React = await import("react");
 const globals = { window: dom, document: dom.document, navigator: dom.navigator, localStorage: dom.localStorage, HTMLElement: dom.HTMLElement, Element: dom.Element, React, IS_REACT_ACT_ENVIRONMENT: true, requestAnimationFrame: dom.requestAnimationFrame.bind(dom), cancelAnimationFrame: dom.cancelAnimationFrame.bind(dom) };

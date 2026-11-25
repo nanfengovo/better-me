@@ -18,6 +18,8 @@ const defaultDesktopPreferences = {
   windowOpacity: 0.92,
   windowBlur: 24,
   menuOpacity: 0.9,
+  agentPetId: "pixar-corgi",
+  agentPetAccessory: "none",
 };
 
 const dom = new Window({ url: "http://ui-fixture.invalid" });
@@ -66,6 +68,7 @@ test("invalid preference data recovers each setting without accepting extra valu
       dockAutoHide: "true", dockPosition: "top", dockSize: 31, dockMagnification: "true",
       dockMagScale: 0.99, dockOpacity: 0.09, dockBlur: -1, reduceMotion: "false", wallpaper: 42,
       wallpaperOpacity: 0.04, wallpaperBlur: -1, windowOpacity: 0.19, windowBlur: -1, menuOpacity: 0.19,
+      agentPetId: "unknown-pet", agentPetAccessory: 42,
     },
     {
       dockSize: 81, dockMagScale: 2.21, dockOpacity: 1.01, dockBlur: 41,

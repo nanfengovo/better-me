@@ -48,7 +48,10 @@ test("every numbered color has readable white text and annotation motion is fini
   assert.doesNotMatch(css, /\binfinite\b/);
   assert.match(css, /\.writing-note\[data-keyboard="true"\]\{animation:none\}/);
   assert.match(css, /@media\(prefers-reduced-motion:reduce\)/);
-  assert.match(css, /@media print\{\.writing-note-index\{display:none!important\}\}/);
+  const printRule = css.match(/@media\s+print\s*\{\s*([^{}]+)\{\s*display\s*:\s*none\s*!important\s*;?\s*\}\s*\}/);
+  assert.ok(printRule, "the print stylesheet hides annotation layers");
+  assert.deepEqual(printRule[1]!.split(",").map(selector => selector.trim()).sort(),
+    [".writing-note-index", ".writing-overlay", ".writing-paper-overlay"]);
 });
 
 /** Layout is synthetic and deterministic; no real browser data or network. */
@@ -91,23 +94,32 @@ function makeFixture() {
     setRanges: (value: ReturnType<typeof rect>[][]) => { ranges = value; } };
 }
 
-test("visible notes share viewport coordinates and only the active note has a connector", () => fixture(f => {
+test("notes use paper coordinates and only the active note has a viewport connector", () => fixture(f => {
   const html = f.root.innerHTML, geometry = f.measure()!;
   assert.equal(geometry.visibility, "visible"); assert.equal(geometry.annotations.length, 2);
   assert.deepEqual(geometry.annotations.map(item => item.active), [true, false]);
   assert.match(geometry.path!, /^M 555 169 L 650 169 L 650 144 L 797 144$/);
-  assert.deepEqual(geometry.annotations[0]!.lines[0], { x: 150, y: 160, width: 400, height: 18 });
+  assert.equal(geometry.paperHost, f.canvas.querySelector(".resume-preview-scale"));
+  assert.deepEqual(geometry.annotations[0]!.lines[0], { x: 10, y: 60, width: 400, height: 18 });
   assert.equal(f.measure(1)!.annotations.filter(item => item.active).length, 1);
   assert.equal(f.root.innerHTML, html, "measuring must never modify printable resume content");
 }));
 
-test("highlights clip to scrolling ancestors and report offscreen or hidden sources", () => fixture(f => {
+test("scrolling clips the connector while preserving text-aligned paper highlights", () => fixture(f => {
   f.clip.style.overflowY = "hidden"; f.bounds(f.clip, 100, 180, 600, 300);
-  assert.equal(f.measure()!.visibility, "above"); assert.equal(f.measure()!.annotations.length, 1);
+  let geometry = f.measure()!;
+  assert.equal(geometry.visibility, "above");
+  assert.equal(geometry.path, undefined);
+  assert.equal(geometry.annotations.length, 2, "the scrolling paper keeps both highlights available");
   f.setRanges([[f.rect(150, 550, 400, 18)], [f.rect(150, 210, 400, 18)]]);
-  assert.equal(f.measure()!.visibility, "below");
+  geometry = f.measure()!;
+  assert.equal(geometry.visibility, "below");
+  assert.equal(geometry.path, undefined);
   f.setRanges([[f.rect(90, 175, 400, 18)], [f.rect(150, 210, 400, 18)]]);
-  assert.deepEqual(f.measure()!.annotations[0]!.lines[0], { x: 100, y: 180, width: 390, height: 13 });
+  geometry = f.measure()!;
+  assert.equal(geometry.visibility, "visible");
+  assert.equal(geometry.y, 186, "the connector starts inside the visible viewport");
+  assert.deepEqual(geometry.annotations[0]!.lines[0], { x: -50, y: 75, width: 400, height: 18 });
   f.clip.hidden = true;
   assert.equal(f.measure()!.visibility, "unavailable"); assert.equal(f.measure()!.annotations.length, 0);
   f.clip.hidden = false; f.card.hidden = true;
@@ -125,8 +137,9 @@ test("stale or ambiguous quotes never attach to unrelated text", () => fixture(f
 }));
 
 test("inline formatting rects merge and overlapping drawers do not get crossing connectors", () => fixture(f => {
+  Object.defineProperty(f.canvas.querySelector(".resume-preview-scale")!, "offsetWidth", { value: 1000 });
   f.setRanges([[f.rect(150, 160, 180, 18), f.rect(300, 160, 180, 18), f.rect(150, 184, 240, 18)], []]);
-  assert.deepEqual(f.measure()!.annotations[0]!.lines, [{ x: 150, y: 160, width: 330, height: 18 }, { x: 150, y: 184, width: 240, height: 18 }]);
+  assert.deepEqual(f.measure()!.annotations[0]!.lines, [{ x: 20, y: 120, width: 660, height: 36 }, { x: 20, y: 168, width: 480, height: 36 }]);
   f.bounds(f.card, 500, 120, 300, 400);
   assert.equal(f.measure()!.path, undefined); assert.equal(f.measure()!.annotations.length, 1);
 }));
