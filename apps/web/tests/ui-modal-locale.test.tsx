@@ -118,7 +118,7 @@ test("English import UI opens without a network request or changing resume/confi
   await mount(h(ResumeImportModal, { isOpen: true, llmConfig: config, onClose() {}, onImportSuccess() { imported = true; }, onOpenAiConfig() {} }));
   const content = dom.document.body.textContent ?? "";
   assert.match(content, /Import and structure a resume/);
-  assert.match(content, /Choose a resume file \(or drop it here\)/);
+  assert.match(content, /Choose a resume file \(or drop here\)/);
   const dialog = dom.document.querySelector<HTMLDialogElement>(".resume-import-dialog")!;
   assert.ok(dialog.open);
   assert.equal(dialog.getAttribute("aria-labelledby"), "resume-import-title");
