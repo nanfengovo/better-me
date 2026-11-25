@@ -4,6 +4,7 @@ import net from "node:net";
 import path from "node:path";
 import { promisify } from "node:util";
 import { connectNativeCdp, nativeUnavailable, type NativeCdp } from "./jd-native-cdp";
+import { chromiumProfileOccupancy } from "./jd-chrome-profile";
 
 const exec = promisify(execFile);
 type ProcessIdentity = { pid: number; parent: number; created: string; executable: string; command: string; window: number };
@@ -36,13 +37,13 @@ function hasProfile(command: string, profile: string) {
   return args.map((arg) => arg.replaceAll('"', "")).some((arg) => arg.startsWith("--user-data-dir=") && normalized(arg.slice(16)) === normalized(profile));
 }
 export type NativeProfileOccupancy = "clear" | "occupied" | "unknown";
-/** No ownership is inferred: an exact profile argument only prevents a false successful stop. */
-export function nativeProfileOccupancySnapshot(value: unknown, profile: string): NativeProfileOccupancy {
-  if (!profile || !path.win32.isAbsolute(profile)) return "unknown";
-  if (!value || typeof value !== "object" || Array.isArray(value)) return "unknown";
+/** An exact profile argument can prove occupancy; it never grants process ownership. */
+export function nativeProfileOccupancySnapshots(value: unknown, profiles: readonly string[]): NativeProfileOccupancy[] {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return profiles.map(() => "unknown");
   const rows = (value as { processes?: unknown }).processes;
-  if (!Array.isArray(rows) || rows.length > 10_000) return "unknown";
+  if (!Array.isArray(rows) || rows.length > 10_000) return profiles.map(() => "unknown");
   let uncertain = false;
+  const found = new Set<string>();
   for (const row of rows) {
     if (!row || typeof row !== "object" || Array.isArray(row)) { uncertain = true; continue; }
     const command = (row as { command?: unknown }).command;
@@ -56,20 +57,40 @@ export function nativeProfileOccupancySnapshot(value: unknown, profile: string):
       if (lower !== "--user-data-dir" && !lower.startsWith("--user-data-dir=")) continue;
       const candidate = lower === "--user-data-dir" ? args[++index] : argument.slice(16);
       if (!candidate || candidate.startsWith("--") || !path.win32.isAbsolute(candidate)) { uncertain = true; continue; }
-      try { if (normalized(candidate) === normalized(profile)) return "occupied"; }
-      catch { uncertain = true; }
+      try { found.add(normalized(candidate)); } catch { uncertain = true; }
     }
   }
-  return uncertain ? "unknown" : "clear";
+  return profiles.map(profile => {
+    if (!profile || !path.win32.isAbsolute(profile)) return "unknown";
+    return found.has(normalized(profile)) ? "occupied" : uncertain ? "unknown" : "clear";
+  });
 }
-/** Read-only OS query. Never attaches, closes, kills, or reads the profile directory. */
+export function nativeProfileOccupancySnapshot(value: unknown, profile: string): NativeProfileOccupancy {
+  return nativeProfileOccupancySnapshots(value, [profile])[0] ?? "unknown";
+}
+
+/** Concurrent callers may reuse one in-flight inventory. Completed results are never cached. */
+export function createWindowsProfileOccupancyInspector(readSnapshot: () => Promise<unknown>) {
+  let inFlight: Promise<unknown> | undefined;
+  return async (profiles: readonly string[]) => {
+    if (!profiles.length) return [];
+    try {
+      const snapshot = await (inFlight ??= Promise.resolve().then(readSnapshot).finally(() => { inFlight = undefined; }));
+      return nativeProfileOccupancySnapshots(snapshot, profiles);
+    } catch { return profiles.map(() => "unknown" as const); }
+  };
+}
+const inspectWindowsProfiles = createWindowsProfileOccupancyInspector(async () => {
+  const script = `$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); [pscustomobject]@{processes=@(Get-CimInstance Win32_Process -Filter "Name='msedge.exe'"|ForEach-Object{[pscustomobject]@{command=$_.CommandLine}})}|ConvertTo-Json -Compress -Depth 3`;
+  const { stdout } = await exec("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], { windowsHide: true, timeout: 8000, maxBuffer: 512 * 1024 });
+  return JSON.parse(stdout.trim()) as unknown;
+});
+/** Read-only inventory: it cannot attach, close or signal a browser. */
+export async function inspectNativeProfileOccupancies(profiles: readonly string[]): Promise<NativeProfileOccupancy[]> {
+  return process.platform === "win32" ? inspectWindowsProfiles(profiles) : Promise.all(profiles.map(chromiumProfileOccupancy));
+}
 export async function inspectNativeProfileOccupancy(profile: string): Promise<NativeProfileOccupancy> {
-  if (process.platform !== "win32") return "clear";
-  try {
-    const script = `$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); [pscustomobject]@{processes=@(Get-CimInstance Win32_Process -Filter "Name='msedge.exe'"|ForEach-Object{[pscustomobject]@{command=$_.CommandLine}})}|ConvertTo-Json -Compress -Depth 3`;
-    const { stdout } = await exec("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], { windowsHide: true, timeout: 8000, maxBuffer: 512 * 1024 });
-    return nativeProfileOccupancySnapshot(JSON.parse(stdout.trim()) as unknown, profile);
-  } catch { return "unknown"; }
+  return (await inspectNativeProfileOccupancies([profile]))[0] ?? "unknown";
 }
 /** Snapshot proof is conservative about unobserved children; suspicion never grants kill ownership. */
 export function nativeExitSnapshotConfirmed(state: MachineState, before: MachineState, remembered: ProcessIdentity[], identity: ProcessIdentity | undefined, executable: string, profile: string, suspected = new Map<string, ProcessIdentity>()): boolean {

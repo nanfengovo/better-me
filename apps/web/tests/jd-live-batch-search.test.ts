@@ -62,7 +62,7 @@ for (const completion of ["empty", "login", "hung", "unrelated"] as const) {
       if (method === "Page.navigate") { navigations++; listener({ method: "Network.requestWillBeSent", sessionId: "bootstrap-session", params: { requestId: "dictionary", type: "XHR", request: { url: completion === "unrelated" ? "https://analytics.example.test/pixel" : "https://cupid.51job.com/open/noauth/dictionary/batch-dictionary" } } }); }
       if (method === "DOMSnapshot.captureSnapshot") return readinessSnapshot(url, complete && completion === "empty" ? "暂无匹配岗位" : "合成初始化界面") as T;
       if (method === "Runtime.evaluate") return { result: { value: String(params?.expression).includes("marker:") ? { url, marker: "" }
-        : String(params?.expression).includes("candidateLinks:") ? { readyState: "complete", route: "search", failure: complete && completion === "login" ? "login" : "unknown", loadingIndicators: 0 }
+        : String(params?.expression).includes("candidateLinks:") ? { readyState: "complete", route: "search", failure: complete && completion === "login" ? "login" : "unknown", loadingIndicators: 0, emptyMarkers: Number(complete && completion === "empty") }
         : [] } } as T;
       return {} as T;
     } };
@@ -388,7 +388,10 @@ test("BOSS collector reaches the next batch after scrolling through already capt
       if (method === "Target.attachToTarget") return { sessionId: "boss-session" } as T;
       if (method === "Target.activateTarget") { activatedTargets.push(String(params?.targetId)); return {} as T; }
       if (method === "Target.getTargets") return { targetInfos: [target] } as T;
-      if (method === "DOMSnapshot.captureSnapshot") { domSnapshotReads++; throw new Error("Fixture uses the primary card extractor"); }
+      if (method === "DOMSnapshot.captureSnapshot") {
+        domSnapshotReads++;
+        return syntheticSearchSnapshot(pageUrl, cards.slice(0, scrolls >= 5 ? 30 : 15), "BOSS直聘", target.targetId) as T;
+      }
       if (method !== "Runtime.evaluate") return {} as T;
       const expression = String(params?.expression);
       let value: unknown;
@@ -567,7 +570,16 @@ for (const [provider, delay, failedScript = false] of [["liepin", 4000], ["51job
         if (method === "Target.attachToTarget") return { sessionId: "slow-page-session" } as T;
         if (method === "Target.getTargets") return { targetInfos: [{ targetId: "slow-page", type: "page", url: currentUrl }] } as T;
         if (method === "Page.navigate") { navigate(String(params!.url)); return {} as T; }
-        if (method === "DOMSnapshot.captureSnapshot") throw new Error("Synthetic fixture exercises the live DOM extractor");
+        if (method === "DOMSnapshot.captureSnapshot") {
+          renderWhenReady();
+          if (!renderedPage) return readinessSnapshot(currentUrl, "正在加载岗位") as T;
+          capturedPages.add(renderedPage);
+          return syntheticSearchSnapshot(currentUrl, [{
+            title: `Java 工程师 ${renderedPage}`, company: `合成公司 ${renderedPage}`, locationText: "上海",
+            url: provider === "liepin" ? `https://www.liepin.com/job/${100000000 + renderedPage}.shtml`
+              : `https://jobs.51job.com/shanghai/${100000000 + renderedPage}.html`,
+          }], platform, "slow-page") as T;
+        }
         if (method !== "Runtime.evaluate") return {} as T;
         renderWhenReady();
         const expression = String(params?.expression);
@@ -598,7 +610,7 @@ for (const [provider, delay, failedScript = false] of [["liepin", 4000], ["51job
       assert.equal(result.cards.length, 2, "both pages must contribute their own cards after delayed rendering");
       assert.equal(result.coverage?.pagesVisited, 2);
       assert.ok(result.cards.some(item => item.evidence.pageUrl === pageUrl), "the first-page card must retain first-page provenance");
-      assert.equal(lazyScrollProbes, 4, "each numbered page gets one bounded two-step lazy-load probe");
+      assert.ok(lazyScrollProbes <= 2, "no page scrolls while still loading or after visible cards are found");
       if (failedScript) {
         assert.equal(secondPageNavigations, 2, "the failed second-page navigation gets only one script-shell recovery");
         assert.equal(result.coverage.failureKind, undefined);
@@ -611,19 +623,19 @@ for (const [provider, delay, failedScript = false] of [["liepin", 4000], ["51job
   });
 }
 
-function readinessSnapshot(pageUrl: string, message: string) {
+function readinessSnapshot(pageUrl: string, message: string, emptyClass = "search-empty", frameId = "readiness-target") {
   const strings: string[] = [];
   const str = (value: string) => { strings.push(value); return strings.length - 1; };
   const styles = ["block", "visible", "1", "visible", "visible", "visible", "clip", "none", "auto", "none", "none", "none", "none", "none", "rgb(0, 0, 0)"].map(str);
   return {
     strings,
     documents: [{
-      frameId: str("readiness-target"), documentURL: str(pageUrl), title: str("Synthetic search"),
+      frameId: str(frameId), documentURL: str(pageUrl), title: str("Synthetic search"),
       nodes: {
         nodeType: [9, 1, 1, 1, 1, 3], parentIndex: [-1, 0, 1, 1, 3, 4],
         nodeName: ["#document", "HTML", "HEAD", "BODY", "DIV", "#text"].map(str),
         nodeValue: [-1, -1, -1, -1, -1, str(message)], backendNodeId: [1, 2, 3, 4, 5, 6],
-        attributes: [[], [], [], [], [str("class"), str("search-empty")], []],
+        attributes: [[], [], [], [], [str("class"), str(emptyClass)], []],
       },
       layout: {
         nodeIndex: [1, 3, 4, 5], styles: [styles, styles, styles, []],
@@ -633,6 +645,44 @@ function readinessSnapshot(pageUrl: string, message: string) {
       textBoxes: { layoutIndex: [3], bounds: [[0, 0, 600, 20]], start: [0], length: [message.length] },
     }],
   };
+}
+
+function syntheticSearchSnapshot(pageUrl: string, cards: Array<Pick<JobSearchCard, "title" | "company" | "url" | "locationText">>, platform: "51JOB" | "猎聘" | "BOSS直聘", frameId: string) {
+  const strings: string[] = [];
+  const str = (value: string) => { strings.push(value); return strings.length - 1; };
+  const nodeName: number[] = [], nodeType: number[] = [], nodeValue: number[] = [], parentIndex: number[] = [];
+  const backendNodeId: number[] = [], attributes: number[][] = [];
+  const nodeIndex: number[] = [], layoutStyles: number[][] = [], bounds: number[][] = [], text: number[] = [];
+  const layoutIndex: number[] = [], textBounds: number[][] = [], textStart: number[] = [], textLength: number[] = [];
+  const styles = ["block", "visible", "1", "visible", "visible", "visible", "clip", "none", "auto", "none", "none", "none", "none", "none", "rgb(0, 0, 0)"].map(str);
+  function add(name: string, parent: number, attrs: string[] = [], value?: string) {
+    const index = nodeName.length, type = value !== undefined ? 3 : name === "#document" ? 9 : 1;
+    nodeName.push(str(name)); nodeType.push(type); nodeValue.push(value === undefined ? -1 : str(value));
+    parentIndex.push(parent); backendNodeId.push(index + 1); attributes.push(attrs.map(str));
+    if (type !== 9 && name !== "HEAD") {
+      const rect = [0, 0, 600, 30];
+      if (value !== undefined) { layoutIndex.push(nodeIndex.length); textBounds.push(rect); textStart.push(0); textLength.push(value.length); }
+      nodeIndex.push(index); layoutStyles.push(type === 3 ? [] : styles); bounds.push(rect); text.push(value === undefined ? -1 : str(value));
+    }
+    return index;
+  }
+  const root = add("#document", -1), html = add("HTML", root);
+  add("HEAD", html);
+  const body = add("BODY", html);
+  for (const card of cards) {
+    const classes = platform === "51JOB" ? ["joblist-item", "jname", "cname"]
+      : platform === "猎聘" ? ["jobCardPcContainer", "job-title", "companyName"] : ["job-card-wrapper", "job-name", "company-name"];
+    const item = add("ARTICLE", body, ["class", classes[0]!]);
+    const link = add("A", item, ["href", card.url]);
+    add("#text", add("SPAN", link, ["class", classes[1]!]), [], card.title);
+    add("#text", add("SPAN", item, ["class", classes[2]!]), [], card.company ?? "合成公司");
+    if (card.locationText) add("#text", add("SPAN", item, ["class", "job-area"]), [], card.locationText);
+  }
+  return { strings, documents: [{ frameId: str(frameId), documentURL: str(pageUrl), title: str("Synthetic platform search"),
+    nodes: { nodeName, nodeType, nodeValue, parentIndex, backendNodeId, attributes },
+    layout: { nodeIndex, styles: layoutStyles, bounds, text, textColorOpacities: bounds.map(() => 1) },
+    textBoxes: { layoutIndex, bounds: textBounds, start: textStart, length: textLength },
+  }] };
 }
 
 for (const recovers of [false, true]) test(`Liepin pagination operation timeout ${recovers ? "observes the document that loaded despite the command timeout" : "retains verified cards and a typed timeout when the final probe is unavailable"}`, async (t) => {
@@ -658,7 +708,13 @@ for (const recovers of [false, true]) test(`Liepin pagination operation timeout 
         }
         return {} as T;
       }
-      if (method === "DOMSnapshot.captureSnapshot") throw new Error("fixture uses visible DOM");
+      if (method === "DOMSnapshot.captureSnapshot") {
+        const second = navigations > 1 && recovers;
+        return syntheticSearchSnapshot(currentUrl, [{
+          url: `https://www.liepin.com/job/${second ? "123456790" : "123456789"}.shtml`,
+          title: second ? "C# 第二页工程师" : "C# 工程师", company: "合成公司", locationText: "上海",
+        }], "猎聘", "owned-timeout") as T;
+      }
       if (method !== "Runtime.evaluate") return {} as T;
       if (navigations > 1 && !recovers) throw new Error("final probe unavailable");
       return { result: { value: runInNewContext(String(params?.expression), {
@@ -716,7 +772,9 @@ for (const outcome of ["delayed-navigation", "blank-recovery", "navigation-timeo
           if (outcome === "blank-recovery" && navigations > 1) currentUrl = url;
           return {} as T;
         }
-        if (method === "DOMSnapshot.captureSnapshot") throw new Error("synthetic live DOM only");
+        if (method === "DOMSnapshot.captureSnapshot") return syntheticSearchSnapshot(currentUrl, [{
+          url: "https://www.liepin.com/job/123456789.shtml", title: "C# 工程师", company: "合成公司", locationText: "上海",
+        }], "猎聘", "owned-navigation") as T;
         if (method !== "Runtime.evaluate") return {} as T;
         if (outcome === "delayed-navigation" && Date.now() - started >= 1500) currentUrl = url;
         const scriptStuck = outcome === "persistent-script" || outcome === "script-http-limit" || outcome === "script-recovery" && navigations < 2;
@@ -794,6 +852,46 @@ test("verification redirect is a gate even when structural snapshot projection f
   assert.equal(result.coverage.partial, true);
 });
 
+test("a same-URL platform gate waits for the visible original search and never reads cookies or reloads it", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1000 });
+  const url = "https://www.zhipin.com/web/geek/job?query=C%23&city=101020100&multiBusinessDistrict=310115";
+  for (const resume of ["original", "changed-district", "still-blocked"] as const) {
+    let navigated = 0, focused = 0, readsWhileBlocked = 0;
+    const start = Date.now();
+    const cdp: NativeCdp = { ...cdpReturning(undefined), async send<T>(method, params): Promise<T> {
+      if (method === "Target.createTarget") return { targetId: "readiness-target" } as T;
+      if (method === "Target.attachToTarget") return { sessionId: "synthetic-session" } as T;
+      if (method === "Page.navigate") { navigated++; assert.equal(params?.url, url); }
+      assert.notEqual(method, "Network.getCookies");
+      const blocked = resume === "still-blocked" || Date.now() - start < 1600;
+      const current = resume === "changed-district" && !blocked ? url.replace("310115", "310104") : url;
+      if (method === "DOMSnapshot.captureSnapshot") return readinessSnapshot(current, blocked ? "请完成人机验证" : "暂无匹配岗位", "search-no-result") as T;
+      const expression = String(params?.expression);
+      if (expression.includes("return cards;") && blocked) readsWhileBlocked++;
+      if (method !== "Runtime.evaluate") return {} as T;
+      const value = expression.includes("marker:") ? { url: current, marker: "" }
+        : expression.includes("candidateLinks:") ? { readyState: "complete", route: blocked ? "verification" : "search", failure: blocked ? "verification" : "unknown", loadingIndicators: 0 }
+        : [];
+      return { result: { value } } as T;
+    } };
+    let settled = false;
+    const pending = captureProviderViaNativeCdp(cdp, { provider: "boss", platform: "BOSS直聘", url }, [], "C#", undefined, 3300, "quick", 1,
+      async () => { focused++; return true; }, undefined, async () => undefined).finally(() => { settled = true; });
+    for (let turn = 0; turn < 70 && !settled; turn++) {
+      t.mock.timers.tick(250);
+      await new Promise<void>(resolve => setImmediate(resolve));
+    }
+    assert.equal(settled, true);
+    const result = await pending;
+    assert.equal(navigated, 1);
+    assert.equal(focused, 1);
+    assert.equal(readsWhileBlocked, 0);
+    assert.equal(result.status, resume === "original" ? "empty" : "verification_required");
+    assert.equal(result.coverage.stopReason, resume === "original" ? "exhausted" : "gate");
+    assert.equal(result.cards.length, 0);
+  }
+});
+
 for (const outcome of ["loading-timeout", "loading-stuck", "cancelled", "empty", "gate"] as const) {
   test(`initial page readiness handles ${outcome} without advancing to another page`, async (t) => {
     t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000 });
@@ -841,7 +939,7 @@ for (const outcome of ["loading-timeout", "loading-stuck", "cancelled", "empty",
     assert.equal(result.coverage?.partial, outcome !== "empty");
     assert.equal(focusRequests, outcome === "gate" ? 1 : 0, "only an explicitly enabled interactive gate may request browser focus");
     if (outcome.startsWith("loading")) {
-      assert.ok(snapshotReads > 1, "an unknown loading shell must be re-read");
+      assert.ok(snapshotReads <= 2, "unchanged loading probes may not trigger repeated full snapshots");
       const deadline = outcome === "loading-stuck" ? 20_000 : 8_000;
       assert.ok(Date.now() - startedAt >= deadline && Date.now() - startedAt <= deadline + 2_000, "readiness waits are bounded even if the shell never changes");
     } else {
@@ -943,4 +1041,97 @@ test("BOSS virtual-list exhaustion is not mislabeled as a numbered-page limit", 
     advance: { advanced: false, kind: "scroll", exhausted: false }, provider: "boss", currentPage: 1,
     pageLimit: 1, currentPageUrl,
   }), { action: "stop", stopReason: "no_progress" });
+});
+
+test("same-route old district cards stay out of the receipt and only the requested document supplies cards", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 5_000 });
+  const plan = "https://www.zhipin.com/web/geek/jobs?query=Java&city=101020100&multiBusinessDistrict=310115";
+  const old = plan.replace("310115", "310101");
+  const frameId = "owned-scope", published: string[] = [];
+  let snapshots = 0, probeCount = 0, settled = false;
+  const cdp: NativeCdp = {
+    ...cdpReturning(undefined),
+    async send<T>(method: string, params?: Record<string, unknown>): Promise<T> {
+      if (method === "Target.createTarget") return { targetId: frameId } as T;
+      if (method === "Target.attachToTarget") return { sessionId: "scope-session" } as T;
+      if (method === "Page.navigate") return { loaderId: "new-document" } as T;
+      if (method === "Page.getFrameTree") return { frameTree: { frame: { id: frameId, url: plan, loaderId: probeCount < 4 ? "old-document" : "new-document" } } } as T;
+      if (method === "DOMSnapshot.captureSnapshot") {
+        snapshots++;
+        assert.ok(probeCount >= 4);
+        return readinessSnapshot(plan, "暂无匹配岗位", "search-no-result", frameId) as T;
+      }
+      if (method === "Runtime.evaluate") {
+        const expression = String(params?.expression);
+        return { result: { value: expression.includes("marker:") ? { url: ++probeCount < 2 ? old : plan, marker: "", documentAt: probeCount < 4 ? 1 : 2 }
+          : expression.includes("candidateLinks:") ? { readyState: "complete", candidateLinks: 1, loadingIndicators: 0 } : [] } } as T;
+      }
+      return {} as T;
+    },
+  };
+  const pending = captureProviderViaNativeCdp(cdp, { provider: "boss", platform: "BOSS直聘", url: plan }, [], "Java", undefined, 0, "quick", 1,
+    undefined, progress => { for (const card of progress.cards ?? []) published.push(card.url); },
+    async () => undefined).finally(() => { settled = true; });
+  for (let attempt = 0; attempt < 50 && !settled; attempt++) { t.mock.timers.tick(250); await new Promise<void>(resolve => setImmediate(resolve)); }
+  assert.equal((await pending).status, "empty");
+  assert.equal(snapshots, 1);
+  assert.deepEqual(published, []);
+});
+
+test("retains visible tail fields and omits private-use encoded salary", () => {
+  const search = "https://www.liepin.com/zhaopin/?key=机械维修技师";
+  const base = card(1, search);
+  const text = `机械维修技师 合成公司 ${"甲".repeat(1400)} 上海浦东新区 12-16K`;
+  const valid = { ...base, platform: "猎聘" as const, url: "https://www.liepin.com/job/123456789.shtml",
+    title: "机械维修技师", company: "合成公司", cardText: text, locationText: "上海浦东新区", salaryText: "12-16K" };
+  const normal = sanitizeReviewedCards([valid], "liepin", search)[0];
+  assert.equal(normal?.locationText, valid.locationText);
+  assert.equal(normal?.salaryText, valid.salaryText);
+  const encoded = sanitizeReviewedCards([{ ...valid, salaryText: "\uE001K", cardText: text + " \uE001K" }], "liepin", search)[0];
+  assert.equal(encoded?.salaryText, undefined);
+  assert.equal(encoded?.title, "机械维修技师");
+});
+
+test("ordinary multi-platform batches use the managed pool, and only explicit mode probes Chrome CDP", async () => {
+  const { runLiveBatchSearch } = await import("../server/jd-live-batch-search");
+  const events: string[] = [];
+  const runtime: Parameters<typeof runLiveBatchSearch>[4] = {
+    async getNetworkOperation() { return { fetch: async () => assert.fail("unexpected HTTP"), routeFor: () => ({ mode: "direct", source: "fixture" }) }; },
+    async captureManagedLiveSearch(plan) {
+      events.push("managed:" + plan.provider);
+      return { ...plan, pageUrl: plan.url, status: "empty", cards: [], rawCardCount: 0, warnings: [],
+        coverage: createLiveBatchCoverage({ pageLimit: 1, cardLimit: 500, stopReason: "exhausted" }) };
+    },
+    async checkCdpRunning() { events.push("chrome-probe"); return true; },
+    async launchRealChromeCdp() { throw new Error("fixture should never launch Chrome"); },
+    async connectRealChromeCdp() { events.push("chrome-connect"); throw new Error("synthetic CDP socket unavailable"); },
+  };
+  const input = { keyword: "Rust", providers: ["boss", "liepin"], collectionSessionId: "1c605fd5-6f24-4dea-b7b7-2ba6b416a820" };
+  const normal = await runLiveBatchSearch(input, undefined, undefined, "owner", runtime);
+  assert.deepEqual(events.sort(), ["managed:boss", "managed:liepin"]);
+  assert.deepEqual(normal.results.map(item => item.status), ["empty", "empty"]);
+  events.length = 0;
+  const explicit = await runLiveBatchSearch({ ...input, browserMode: "chrome-cdp" }, undefined, undefined, "owner", runtime);
+  assert.deepEqual(events, ["chrome-probe", "chrome-connect", "chrome-connect"]);
+  assert.deepEqual(explicit.results.map(item => item.status), ["error", "error"]);
+});
+
+test("managed release aborts only the matching owner and waits for its operation to drain", async () => {
+  const { runManagedLiveSearch, releaseManagedLiveSearch } = await import("../server/jd-managed-live-search");
+  const id = "a8eb2426-c265-4fcb-8013-40846f2e7ec9";
+  let aborted = false, finish = () => {};
+  const run = runManagedLiveSearch(id, "owner", undefined, signal => new Promise<void>(resolve => {
+    finish = resolve;
+    signal!.addEventListener("abort", () => { aborted = true; }, { once: true });
+  }));
+  assert.equal(await releaseManagedLiveSearch(id, "other"), false);
+  assert.equal(aborted, false);
+  let drained = false;
+  const release = releaseManagedLiveSearch(id, "owner").finally(() => { drained = true; });
+  assert.equal(aborted, true);
+  await Promise.resolve();
+  assert.equal(drained, false);
+  finish();
+  await run;
+  assert.equal(await release, true);
 });

@@ -61,3 +61,21 @@ test("hidden loading placeholders do not extend the owned-page readiness budget"
     assert.equal(observed.loadingIndicators, 1);
   } finally { await dom.happyDOM.abort(); }
 });
+
+test("lightweight gate probing shares prompts across languages and keeps a role's security vocabulary", async () => {
+  const { runInNewContext } = await import("node:vm");
+  const { HARVEST_PAGE_OBSERVATION } = await import("../server/jd-harvest-diagnostics");
+  const check = (text: string, title = "招聘列表", path = "/web/geek/jobs") => {
+    const document = { title, readyState: "complete", body: { innerText: text }, querySelectorAll: () => [], querySelector: () => null };
+    return runInNewContext(HARVEST_PAGE_OBSERVATION, { document, location: { pathname: path, protocol: "https:" } }).failure;
+  };
+  assert.equal(check("安全验证工程师。开发验证码、Captcha 和登录模块。"), "unknown");
+  assert.equal(check("请完成访问验证后继续"), "verification");
+  assert.equal(check("Please verify that you are human"), "verification");
+  assert.equal(check("请先登录查看"), "login");
+  assert.equal(check("Sign in to continue"), "login");
+  assert.equal(check(""), "unknown");
+  assert.equal(check("", "Access denied"), "platform_limit");
+  assert.equal(check("", "招聘列表", "/web/passport/zp/security.html"), "verification");
+  assert.equal(check("", "招聘列表", "/account/v1/toLogin"), "login");
+});

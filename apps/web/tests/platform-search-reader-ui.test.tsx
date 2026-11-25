@@ -82,6 +82,36 @@ async function startReady() {
   await waitFor(() => Boolean(dom.document.querySelector(".atlas-platform-card-list li")), "actual parsed cards");
 }
 
+test("a runtime capability refresh never closes an already opened dedicated session", async () => {
+  const calls = installFetch();
+  await render();
+  await startReady();
+  await act(async () => root!.render(h(PlatformSearchSessionPanel, { ...lastProps, available: false })));
+  assert.ok(button("再次读取当前页"));
+  assert.equal(calls.filter(call => call.body.action === "cancel-start").length, 0);
+  await click("结束搜索会话");
+  assert.equal(calls.filter(call => call.body.action === "cancel-start").length, 1);
+  assert.equal(dom.document.querySelector(".atlas-platform-reader"), null);
+});
+
+test("search and close in the dedicated browser reuse the district-bearing launch input", async () => {
+  const input = { provider: "boss", keyword: "C#", regionId: "cn-shanghai", districtCode: "310115" } as const;
+  const planned = buildPlatformSearchRequest(input);
+  const calls = installFetch(call => {
+    if (call.body.action === "start") return response(session(planned));
+    if (call.body.action === "read") return response({ status: "empty", platform: planned.platform, url: planned.url,
+      cards: [], partial: false, warnings: [], capturedAt: at });
+    return response({ cancelled: true, closed: true });
+  });
+  await render([planned]);
+  await click("搜索并读取当前页");
+  await waitFor(() => Boolean(dom.document.body.textContent?.includes("原站当前页明确显示暂无结果")), "district result");
+  assert.deepEqual(calls[0]?.body.input, input);
+  assert.match(dom.document.body.textContent ?? "", /区县 310115/);
+  await click("结束搜索会话");
+  assert.deepEqual(calls.at(-1)?.body.input, input);
+});
+
 afterEach(async () => {
   if (root) await act(async () => root!.unmount());
   root = undefined;

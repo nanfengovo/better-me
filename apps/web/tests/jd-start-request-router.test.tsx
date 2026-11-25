@@ -49,7 +49,7 @@ function fixture(options: { maxRecords?: number; startTimeoutMs?: number; cancel
     page.expires = Math.max(page.expires, time + 600_000);
     return { sessionId: id, platform: "猎聘", url: page.url, expiresAt: new Date(page.expires).toISOString() };
   };
-  const router = createJobSessionRouter(backend, backend, { useNativeLiepin: true, requestOptions: { now: () => time, ...options } });
+  const router = createJobSessionRouter(backend, backend, { useNativeLiepin: true, nativeBoss: backend, requestOptions: { now: () => time, ...options } });
   return { router, backend, pages, get starts() { return starts; }, get closes() { return closes; }, get stops() { return stops; },
     tick(ms: number) { time += ms; }, waitStart() { gate = deferred(); return gate; }, failClose(value: boolean) { closeFailure = value; } };
 }
@@ -73,6 +73,18 @@ test("search lost-response replay returns one owner-bound SID and renewal refres
   await f.router.close("owner", info.sessionId);
   await assert.rejects(f.router.startSearchRequest("owner", searchInput, id), code("browser_session_expired"));
   assert.equal(f.starts, 1);
+});
+
+test("dedicated BOSS search and retries retain the district from the canonical plan", async () => {
+  const f = fixture(), id = key(218);
+  const input = { provider: "boss", keyword: "C#", regionId: "cn-shanghai", districtCode: "310115" } as const;
+  const session = await f.router.startSearchRequest("owner", input, id);
+  assert.equal(session.url, buildPlatformSearchRequest(input).url);
+  assert.equal(new URL(session.url).searchParams.get("multiBusinessDistrict"), "310115");
+  assert.equal((await f.router.startSearchRequest("owner", input, id)).sessionId, session.sessionId);
+  await assert.rejects(f.router.cancelSearchStart("owner", { ...input, districtCode: "310112" }, id), code("job_mismatch"));
+  assert.equal(f.closes, 0);
+  assert.deepEqual(await f.router.cancelSearchStart("owner", input, id), { cancelled: true, closed: true });
 });
 
 test("search request binding rejects another owner, keyword, region, platform or detail action without closing any page", async () => {

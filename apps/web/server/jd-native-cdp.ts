@@ -7,6 +7,7 @@ export type NativeCdp = {
   on(listener: (event: NativeCdpEvent) => void): () => void;
   close(): void;
   readonly connected: boolean;
+  readonly browserGeneration?: string;
 };
 const METHODS = new Set([
   "Browser.getVersion", "Browser.close", "Browser.setDownloadBehavior",
@@ -51,7 +52,7 @@ export function nativeUnavailable(message = "岗位专用浏览器暂不可用�
 export type NativeSocket = Pick<WebSocket, "readyState" | "send" | "close" | "addEventListener">;
 
 /** No Runtime enable/evaluate, Console, Log, page globals or remote error strings. Only resume owned paused targets. */
-export function createNativeCdp(socket: NativeSocket): NativeCdp {
+export function createNativeCdp(socket: NativeSocket, browserGeneration?: string): NativeCdp {
   let sequence = 0; let closed = false;
   const listeners = new Set<(event: NativeCdpEvent) => void>();
   const attached = new Map<string, string>();
@@ -93,6 +94,7 @@ export function createNativeCdp(socket: NativeSocket): NativeCdp {
   });
   return {
     get connected() { return !closed && socket.readyState === 1; },
+    browserGeneration,
     send<T = CdpObject>(method: string, params: CdpObject = {}, sessionId?: string, timeoutMs = 5000): Promise<T> {
       if (!METHODS.has(method)) return Promise.reject(nativeUnavailable("原生浏览器拒绝了未授权的协议能力。"));
       if (method === "Runtime.runIfWaitingForDebugger" && (!sessionId || Object.keys(params).length)) return Promise.reject(nativeUnavailable("仅可恢复本工具已暂停的目标会话。"));
@@ -112,14 +114,24 @@ export function createNativeCdp(socket: NativeSocket): NativeCdp {
     close() { end(); socket.close(); listeners.clear(); },
   };
 }
-export async function connectNativeCdp(port: number): Promise<NativeCdp> {
-  let endpoint: URL;
+/** The browser-level DevTools path changes when the process is replaced. */
+export async function probeNativeCdpEndpoint(port: number, timeoutMs = 3000): Promise<URL | "absent" | "unknown"> {
   try {
-    const response = await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(3000) });
+    const response = await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(timeoutMs), redirect: "error" });
+    if (!response.ok) return "unknown";
     const value = await response.json() as { webSocketDebuggerUrl?: string };
-    endpoint = new URL(value.webSocketDebuggerUrl ?? "");
-  } catch { throw nativeUnavailable(); }
-  if (endpoint.protocol !== "ws:" || endpoint.hostname !== "127.0.0.1" || endpoint.port !== String(port) || !endpoint.pathname.startsWith("/devtools/browser/")) throw nativeUnavailable();
+    const endpoint = new URL(value.webSocketDebuggerUrl ?? "");
+    return endpoint.protocol === "ws:" && endpoint.hostname === "127.0.0.1" && endpoint.port === String(port)
+      && /^\/devtools\/browser\/[\w-]+$/.test(endpoint.pathname) && !endpoint.username && !endpoint.password && !endpoint.search && !endpoint.hash
+      ? endpoint : "unknown";
+  } catch (error) {
+    return error instanceof Error && (error.cause as { code?: string } | undefined)?.code === "ECONNREFUSED" ? "absent" : "unknown";
+  }
+}
+
+export async function connectNativeCdp(port: number): Promise<NativeCdp> {
+  const endpoint = await probeNativeCdpEndpoint(port);
+  if (typeof endpoint === "string") throw nativeUnavailable();
   const socket = new WebSocket(endpoint); let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     await new Promise<void>((resolve, reject) => {
@@ -128,7 +140,7 @@ export async function connectNativeCdp(port: number): Promise<NativeCdp> {
       socket.addEventListener("error", () => reject(nativeUnavailable()), { once: true });
     });
   } catch (error) { socket.close(); throw error; } finally { clearTimeout(timer); }
-  return createNativeCdp(socket);
+  return createNativeCdp(socket, endpoint.href);
 }
 
 export type NativeTargetList = { targetInfos: Array<{ targetId: string; url: string; type?: string; openerId?: string }> };

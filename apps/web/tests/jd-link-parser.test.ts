@@ -19,6 +19,22 @@ test("rule intake retains full exact source, never dispatches a model and metada
   }finally{globalThis.fetch=original;}
 });
 
+test("browser login and verification errors stay actionable without a second browser or a pasted share summary", async t => {
+  for (const code of ["login_required", "verification_required", "job_mismatch"] as const) {
+    const fetch = t.mock.method(globalThis, "fetch", async (_input: RequestInfo | URL) => Response.json({
+      error: "请核对原职位", failure: { code, stage: "page", message: "请核对原职位" },
+    }, { status: 422 }));
+    try {
+      await assert.rejects(extractAndParseJobLink(
+        "分享合成职位摘要，查看原岗位 https://www.zhipin.com/job_detail/synthetic.html",
+        { signal: new AbortController().signal, mode: "browser" },
+      ), { failure: { code, stage: "page", message: "请核对原职位" } });
+      assert.equal(fetch.mock.callCount(), 1);
+      assert.equal(fetch.mock.calls[0]?.arguments[0], "/api/jd/extract");
+    } finally { fetch.mock.restore(); }
+  }
+});
+
 test("cleanPlatformTitle strips platform suffixes and extracts delimiters", () => {
   const cases = [
     {

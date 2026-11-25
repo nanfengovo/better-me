@@ -145,3 +145,45 @@ test("closing every failed page between keywords cannot reset the collection vis
   assert.notEqual(newCollection.visualRecovery, first.visualRecovery);
   idleLiveSearchTabs(id, "origin-a");
 });
+
+test("same route with different search input relinquishes a user-navigated page", async () => {
+  const f = fixture();
+  const tabs = new LiveSearchTabs();
+  const previous = await tabs.acquire(f.cdp, "51job", url);
+  f.targets.set(previous.targetId, url);
+  previous.observeOwnedUrl(url);
+  await previous.release(true);
+  f.targets.set(previous.targetId, url.replace("Java", "UserQuery"));
+  const next = await tabs.acquire(f.cdp, "51job", url);
+  assert.notEqual(next.targetId, previous.targetId);
+  await next.release(false);
+  assert.ok(f.targets.has(previous.targetId));
+  assert.deepEqual(f.closed, [next.targetId]);
+});
+
+test("browser replacement invalidates old leases without closing reused target IDs", async () => {
+  const previous = fixture(), replacement = fixture();
+  const tabs = new LiveSearchTabs();
+  const lease = await tabs.acquire({ ...previous.cdp, browserGeneration: "browser-a" }, "51job", url);
+  const next = await tabs.acquire({ ...replacement.cdp, browserGeneration: "browser-b" }, "51job", url);
+  assert.equal(lease.targetId, next.targetId);
+  await lease.release(false);
+  assert.deepEqual(previous.closed, []);
+  await next.release(false);
+  assert.deepEqual(replacement.closed, [next.targetId]);
+});
+
+test("dead browser collection releases its slot without attempting to close a target", async () => {
+  const f = fixture(), owner = "origin-a";
+  const id = "55a30631-e3b0-41c0-adb7-7c001b003333";
+  const before = liveSearchTabsFor(id, owner, true);
+  const lease = await before.acquire({ ...f.cdp, browserGeneration: "browser-a" }, "51job", url);
+  await lease.release(true);
+  assert.equal(await releaseLiveSearchTabs(id, owner, {
+    async connect() { throw new Error("Synthetic CDP stopped"); },
+    async probe() { return "absent"; },
+  }), true);
+  assert.deepEqual(f.closed, []);
+  assert.notEqual(liveSearchTabsFor(id, owner), before);
+  assert.equal(await releaseLiveSearchTabs(id, owner), true);
+});

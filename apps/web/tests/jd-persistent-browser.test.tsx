@@ -675,3 +675,97 @@ test("closeAll waits for the cancelled pool's late page cleanup and releases a s
   assert.equal(context.closes, 0); assert.equal(context.allPages[1].isClosed(), false);
   assert.deepEqual(runtime.status(), [{ platform: "51JOB", state: "ready", activePages: 0 }]);
 });
+
+test("managed batch and single-job pages share one platform context with independently scoped leases", async t => {
+  const { captureManagedLiveSearch, focusManagedLiveSearchGate, releaseManagedLiveSearch } = await import("../server/jd-managed-live-search.ts");
+  const { runtime, calls } = await fixture(t);
+  const session = await runtime.acquirePage("BOSS直聘", operation(), { targetUrl: source });
+  const context = calls[0]!.context;
+  const plan = { provider: "boss" as const, platform: "BOSS直聘" as const, url: "https://www.zhipin.com/web/geek/jobs?query=Rust" };
+  let gate = true, failClose = false, navigations = 0, focused = 0;
+  const cdpPages = new Set<TestPage>();
+  Object.assign(context, {
+    async newCDPSession(page: TestPage) {
+      cdpPages.add(page);
+      if (failClose) page.closeFailures = 1;
+      Object.assign(page, { async bringToFront() { focused++; } });
+      return Object.assign(new EventEmitter(), {
+        async detach() {},
+        async send(method: string, params: Record<string, unknown>) {
+          if (method === "Page.navigate") { navigations++; await page.goto(String(params.url)); return {}; }
+          if (method === "Runtime.evaluate") {
+            const expression = String(params.expression);
+            return { result: { value: expression.includes("marker:") ? { url: page.url(), marker: "", documentAt: 1 }
+              : expression.includes("candidateLinks:") ? { readyState: "complete", failure: gate ? "login" : "unknown", route: "search" } : [] } };
+          }
+          if (method === "DOMSnapshot.captureSnapshot") {
+            const strings = ["frame-1", page.url(), "fixture", "#document", "HTML", "HEAD", "BODY", "DIV", "#text", "class", "search-no-result", "暂无匹配岗位"];
+            const styles = ["block", "visible", "1", "visible", "visible", "visible", "clip", "none", "auto", "none", "none", "none", "none", "none", "rgb(0, 0, 0)"].map(v => {
+              strings.push(v); return strings.length - 1;
+            });
+            return { strings, documents: [{ frameId: 0, documentURL: 1, title: 2,
+              nodes: { nodeType: [9, 1, 1, 1, 1, 3], parentIndex: [-1, 0, 1, 1, 3, 4], nodeName: [3, 4, 5, 6, 7, 8],
+                nodeValue: [-1, -1, -1, -1, -1, 11], backendNodeId: [1, 2, 3, 4, 5, 6], attributes: [[], [], [], [], [9, 10], []] },
+              layout: { nodeIndex: [1, 3, 4, 5], styles: [styles, styles, styles, []], bounds: [[0, 0, 1000, 1000], [0, 0, 1000, 1000], [0, 0, 600, 20], [0, 0, 600, 20]],
+                text: [-1, -1, -1, 11], textColorOpacities: [1, 1, 1, 1] },
+              textBoxes: { layoutIndex: [3], bounds: [[0, 0, 600, 20]], start: [0], length: [6] },
+            }] };
+          }
+          if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "frame-1", url: page.url() } } };
+          return {};
+        },
+      });
+    },
+  });
+  const deps = { acquire: runtime.acquirePage, retainDiagnostic: async () => undefined };
+  const result = await captureManagedLiveSearch(plan, { keyword: "Rust" }, operation(), "owner", undefined, undefined, undefined, deps);
+  assert.equal(result.status, "login_required");
+  assert.equal(await focusManagedLiveSearchGate("other-workbench"), false);
+  assert.equal(await focusManagedLiveSearchGate("owner"), true);
+  assert.equal(focused, 1);
+  await assert.rejects(captureManagedLiveSearch(plan, { keyword: "Rust" }, operation("http://127.0.0.1:19000"), "owner", undefined, undefined, undefined, deps), isUnavailable);
+  gate = false;
+  const resumed = await captureManagedLiveSearch(plan, { keyword: "Rust" }, operation(), "owner", undefined, undefined, undefined, deps);
+  assert.equal(resumed.status, "empty");
+  assert.equal(navigations, 1, "resuming the same gate never reloads it");
+  assert.equal(cdpPages.size, 1);
+  assert.equal(calls.length, 1);
+  assert.equal(session.page.isClosed(), false);
+  assert.equal(runtime.status()[0]?.activePages, 1);
+
+  failClose = true;
+  const collectionSessionId = "efaa81b1-5815-448d-b6e5-b7cc704bd6ec";
+  await assert.rejects(captureManagedLiveSearch(plan, { keyword: "Rust", collectionSessionId }, operation(), "owner", undefined, undefined, undefined, deps), isUnavailable);
+  assert.equal(runtime.status()[0]?.activePages, 2);
+  assert.equal(await releaseManagedLiveSearch(collectionSessionId, "other-workbench"), false);
+  assert.equal(await releaseManagedLiveSearch(collectionSessionId, "owner"), true);
+  assert.equal(runtime.status()[0]?.activePages, 1);
+  assert.equal(session.page.isClosed(), false);
+  await session.release();
+});
+
+test("managed release waits for a cancelled acquisition's late page to close", async t => {
+  const { captureManagedLiveSearch, runManagedLiveSearch, releaseManagedLiveSearch } = await import("../server/jd-managed-live-search.ts");
+  const { runtime, calls } = await fixture(t);
+  const detail = await runtime.acquirePage("BOSS直聘", operation(), { targetUrl: source });
+  const context = calls[0]!.context;
+  const pendingPage = deferred<TestPage>(), whenAcquiringPage = deferred<void>();
+  context.newPageHook = () => { whenAcquiringPage.resolve(); return pendingPage.promise; };
+  const id = "9a1a71e2-ccaa-4d3e-ad08-275f2cfa6614";
+  const plan = { provider: "boss" as const, platform: "BOSS直聘" as const, url: "https://www.zhipin.com/web/geek/jobs?query=Rust" };
+  const run = runManagedLiveSearch(id, "owner", undefined, signal => captureManagedLiveSearch(plan,
+    { keyword: "Rust", collectionSessionId: id }, operation(), "owner", signal, undefined, undefined, { acquire: runtime.acquirePage }));
+  const rejected = assert.rejects(run, { name: "AbortError" });
+  await whenAcquiringPage.promise;
+  let acknowledged = false;
+  const release = releaseManagedLiveSearch(id, "owner").finally(() => { acknowledged = true; });
+  await tick();
+  assert.equal(acknowledged, false);
+  const late = context.addPage();
+  pendingPage.resolve(late);
+  await rejected;
+  assert.equal(await release, true);
+  assert.equal(late.closed, true);
+  assert.equal(detail.page.isClosed(), false);
+  await detail.release();
+});

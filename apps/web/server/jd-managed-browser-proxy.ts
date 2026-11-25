@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { readFile, stat } from "node:fs/promises";
+import { readFile, readdir, stat } from "node:fs/promises";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import path from "node:path";
@@ -42,7 +42,7 @@ export function createManagedDomesticBrowserProxyVerifier(options: ManagedProxyV
   const executable = path.join(directory, "mihomo-windows-amd64-compatible.exe");
   const configuration = path.join(directory, "config.yaml");
   const processFile = path.join(directory, "process.json");
-  const manifestFile = path.join(directory, "candidates/20261018T002530801Z-51job-verification-tenant-verify/manifest.json");
+  const manifestDirectory = path.join(directory, "candidates");
   let executableCache: { identity: string; hash: string } | undefined;
   const fileIdentity = async (file: string) => {
     const value = await stat(file, { bigint: true });
@@ -66,13 +66,26 @@ export function createManagedDomesticBrowserProxyVerifier(options: ManagedProxyV
       if ((await fileIdentity(executable)).identity !== before.identity) throw new Error("executable changed");
       executableCache = { identity: before.identity, hash: hash.digest("hex") };
     }
-    const [config, state, manifest] = await Promise.all([smallFile(configuration), smallFile(processFile), smallFile(manifestFile)]);
+    const [config, state] = await Promise.all([smallFile(configuration), smallFile(processFile)]);
+    const stateValue = object(JSON.parse(state.bytes.toString("utf8")));
+    const entries = await readdir(manifestDirectory, { withFileTypes: true });
+    const candidates = entries.filter(entry => entry.isDirectory() && /^\d{8}T\d{9}Z-[a-z0-9-]+$/i.test(entry.name))
+      .map(entry => entry.name).sort().reverse().slice(0, 32);
+    let manifest: { value: Record<string, unknown>; identity: string } | undefined;
+    for (const name of candidates) {
+      try {
+        const file = await smallFile(path.join(manifestDirectory, name, "manifest.json"));
+        const value = object(JSON.parse(file.bytes.toString("utf8")));
+        if (value?.activeProcessId === stateValue?.processId && value?.candidateSha256 === CONFIG_SHA) {
+          manifest = { value, identity: file.identity };
+          break;
+        }
+      } catch { /* This candidate is not evidence for the running process. */ }
+    }
+    if (!manifest) throw new Error("active manifest unavailable");
     return {
-      config: config.bytes, configModifiedAt: config.modified,
-      state: JSON.parse(state.bytes.toString("utf8")) as unknown,
-      manifest: JSON.parse(manifest.bytes.toString("utf8")) as unknown,
-      executableSha256: executableCache.hash,
-      identity: [before.identity, config.identity, state.identity, manifest.identity].join("|"),
+      config: config.bytes, configModifiedAt: config.modified, state: stateValue, manifest: manifest.value,
+      executableSha256: executableCache.hash, identity: [before.identity, config.identity, state.identity, manifest.identity].join("|"),
     };
   });
   const readMachine = options.readMachine ?? (async (processId: number): Promise<ManagedProxyMachine> => {
@@ -103,8 +116,10 @@ export function createManagedDomesticBrowserProxyVerifier(options: ManagedProxyV
       // The pinned bytes include the complete existing allow rules, final
       // MATCH,REJECT, loopback-only binding, disabled TUN/controller, and DNS.
       // Any extra bypass, domain, port, rule provider or changed setting fails.
+      const interfaceName = Buffer.from(before.config).toString("utf8").match(/^interface-name: '([^'\r\n]+)'$/m)?.[1];
       if (!Number.isSafeInteger(state.processId) || Number(state.processId) <= 0 || state.port !== 17891
-        || state.interfaceName !== "WLAN" || state.interfaceIndex !== 14
+        || !interfaceName || state.interfaceName !== interfaceName
+        || !Number.isSafeInteger(state.interfaceIndex) || Number(state.interfaceIndex) <= 0
         || manifest.candidateSha256 !== CONFIG_SHA || manifest.activeProcessId !== state.processId
         || manifest.engineValidation !== "passed_exit_0" || manifest.activeConfigurationChanged !== true) return false;
       const machine = await readMachine(Number(state.processId));

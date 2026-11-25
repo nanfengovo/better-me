@@ -4,16 +4,37 @@ import { configureJobBrowserProfileRoot } from "./jd-browser";
 import { browserSessionManager } from "./jd-browser-session";
 import { jdExtractionMiddleware } from "./jd-extractor";
 import { configureDesktopChrome, stopDesktopChrome } from "./jd-real-chrome-launcher";
+import { getNetworkOperation } from "./network-proxy";
+import { verifyManagedDomesticBrowserProxy } from "./jd-managed-browser-proxy";
 
-export function configureDesktopJdBridge(privateData: string) {
+export async function desktopNativeBrowserSelection(
+  platform = process.platform, loadNetwork = getNetworkOperation, verifyProxy = verifyManagedDomesticBrowserProxy,
+) {
+  const standard = { useNativeLiepin: false, useNativeBoss: false, useNative51Job: false };
+  if (platform !== "win32") return standard;
+  try {
+    const operation = await loadNetwork();
+    const proofs = new Map<string, Promise<boolean>>();
+    const verify = (target: string) => {
+      const proxy = operation.routeFor(new URL(target)).proxyUrl;
+      if (!proxy) return Promise.resolve(false);
+      const existing = proofs.get(proxy);
+      if (existing) return existing;
+      const proof = Promise.resolve().then(() => verifyProxy(proxy)).catch(() => false);
+      proofs.set(proxy, proof);
+      return proof;
+    };
+    const [useNativeLiepin, useNativeBoss, useNative51Job] = await Promise.all([
+      verify("https://m.liepin.com"), verify("https://m.zhipin.com"), verify("https://jobs.51job.com"),
+    ]);
+    return { useNativeLiepin, useNativeBoss, useNative51Job };
+  } catch { return standard; }
+}
+
+export async function configureDesktopJdBridge(privateData: string) {
   configureJobBrowserProfileRoot(resolve(privateData, "recruitment-browser"));
   configureDesktopChrome(resolve(privateData, "recruitment-browser", "chrome", "profile"));
-  const isWin = process.platform === "win32";
-  browserSessionManager.configure({
-    useNativeLiepin: isWin,
-    useNativeBoss: isWin,
-    useNative51Job: isWin,
-  });
+  browserSessionManager.configure(await desktopNativeBrowserSelection());
 }
 
 export function handleDesktopJdRequest(

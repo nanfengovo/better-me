@@ -25,6 +25,7 @@ export const LiveBatchSearchInputSchema = z.object({
   maxPages: z.number().int().min(1).max(50).optional(),
   collectionSessionId: z.string().uuid().optional(),
   visualFallback: z.boolean().optional(),
+  browserMode: z.enum(["managed", "chrome-cdp"]).optional(),
 }).refine(input => !input.visualFallback || Boolean(input.collectionSessionId), {
   path: ["collectionSessionId"], message: "视觉兜底需要本轮后台采集会话，不能独立操作其他页面。",
 });
@@ -218,26 +219,18 @@ export function sanitizeReviewedCards(
     const canonicalPageUrl = reviewedCardsSearchPage(raw.evidence.pageUrl, provider);
     if (!canonicalPageUrl) continue;
 
-    const title = raw.title.trim();
-    const rawCardText = raw.cardText || `${raw.title} ${raw.company} ${raw.salaryText || ""} ${raw.locationText || ""}`;
-    const isManualLabor = /^(?:.*?(?:维修技师|机修|修车|焊工|钳工|电工|钣金|油漆工|保洁|保安|保洁员|前台|前台接待|客房服务|服务员|收银|普工|操作工|产线工|组装工|搬运|仓管员|装卸工|外卖员|骑手|司机|跟车|厨师|切配)).*$/i.test(title);
-    const hasTechMarker = /(?:c#|\.net|asp\.net|wpf|winform|winforms|上位机|软件|程序|算法|开发|代码|编程|全栈|架构|it|developer|engineer|software|java|python|c\+\+|vue|react)/i.test(`${title} ${rawCardText}`);
-    if (isManualLabor && !hasTechMarker) {
-      continue; // Filter out completely unrelated manual/labor ads returned by platform search (e.g. 车身设备维修技师)
-    }
-
-    // Return compact list evidence, not an unbounded page/detail dump. The exact
-    // vacancy URL remains available on the card; limiting excerpts keeps deep
-    // 3,000-card batches within a practical local-service response budget.
-    const excerptPrefix = `${raw.title} ${raw.company}`;
-    const excerptLength = Math.max(0, 1_200 - excerptPrefix.length - 1);
-    const cardText = `${excerptPrefix}\n${rawCardText.slice(0, excerptLength)}`;
-
-    const normCard = normalize(cardText);
-    const validLoc = raw.locationText && normCard.includes(normalize(raw.locationText)) ? raw.locationText : undefined;
-    const validSal = raw.salaryText && normCard.includes(normalize(raw.salaryText)) ? raw.salaryText : undefined;
+    const rawCardText = raw.cardText || `${raw.title} ${raw.company}`;
+    const normCard = normalize(rawCardText);
+    const observed = (field: string | undefined) => field && !/\p{Co}/u.test(field) && normCard.includes(normalize(field)) ? field : undefined;
+    const validLoc = observed(raw.locationText);
+    const validSal = observed(raw.salaryText);
     const isActivity = raw.publicationText && /更新|活跃|在线|上线|回复|刷新|updated?|active|replied|viewed|promoted/i.test(raw.publicationText);
-    const validPub = raw.publicationText && !isActivity && normCard.includes(normalize(raw.publicationText)) ? raw.publicationText : undefined;
+    const validPub = isActivity ? undefined : observed(raw.publicationText);
+
+    // Preserve already-verified visible fields even if they occur late in the raw text.
+    const excerptPrefix = [raw.title, raw.company, validLoc, validSal, validPub].filter(Boolean).join("\n");
+    const excerptLength = Math.max(0, 1_200 - excerptPrefix.length - 1);
+    const cardText = (excerptPrefix + "\n" + rawCardText.slice(0, excerptLength)).trimEnd();
 
     const fields: Array<{ field: "url" | "title" | "company" | "locationText" | "salaryText" | "publicationText"; selector: string; text: string }> = [
       { field: "url", selector: "a", text: identity.url },
@@ -305,243 +298,6 @@ export function sanitizeProgressCardBatches(
   return batches;
 }
 
-export function extractCardsFromRawDomSnapshot(
-  raw: any,
-  platform: JobPlatform,
-  pageUrl: string,
-): JobSearchCard[] {
-  if (!raw || !raw.documents || !raw.documents[0]) return [];
-  const doc = raw.documents[0];
-  const nodes = doc.nodes;
-  if (!nodes || !nodes.nodeName) return [];
-  const strings: string[] = raw.strings || [];
-  const s = (idx: number) => (typeof idx === "number" && idx >= 0 ? strings[idx] || "" : "");
-  const getAttrs = (idx: number): Record<string, string> => {
-    const arr = nodes.attributes?.[idx] || [];
-    const out: Record<string, string> = {};
-    for (let i = 0; i < arr.length; i += 2) out[s(arr[i])] = s(arr[i + 1]);
-    return out;
-  };
-  const children = new Map<number, number[]>();
-  for (let i = 0; i < nodes.parentIndex.length; i++) {
-    const p = nodes.parentIndex[i];
-    if (p >= 0) {
-      if (!children.has(p)) children.set(p, []);
-      children.get(p)!.push(i);
-    }
-  }
-  const textOf = (idx: number): string => {
-    if (nodes.nodeType[idx] === 3) return s(nodes.nodeValue[idx]);
-    let out = "";
-    for (const c of children.get(idx) || []) out += " " + textOf(c);
-    return out.replace(/\s+/g, " ").trim();
-  };
-
-  const cards: JobSearchCard[] = [];
-
-  if (platform === "51JOB") {
-    for (let i = 0; i < nodes.nodeName.length; i++) {
-      const attrs = getAttrs(i);
-      const cls = attrs.class || "";
-      if (cls.includes("joblist-item") || cls.includes("post-item") || cls.includes("job-item")) {
-        let data: any = null;
-        if (attrs.sensorsdata) {
-          try { data = JSON.parse(attrs.sensorsdata); } catch { /* Best-effort operation: preserve the surrounding fallback on failure. */ }
-        }
-        let title = String(data?.jobTitle || "").trim();
-        let salary = String(data?.jobSalary || "").trim();
-        let location = String(data?.jobArea || "").trim();
-        const publication = String(data?.jobTime || "").trim();
-        const jobId = String(data?.jobId || "");
-        let company = "";
-        let href = "";
-
-        const queue = [...(children.get(i) || [])];
-        while (queue.length > 0) {
-          const curr = queue.shift()!;
-          const cAttrs = getAttrs(curr);
-          const cCls = cAttrs.class || "";
-          if (cAttrs.href && (cAttrs.href.includes("jobs.51job.com") || cAttrs.href.includes("/job/"))) {
-            href = cAttrs.href.startsWith("http") ? cAttrs.href : `https://jobs.51job.com${cAttrs.href}`;
-          }
-          if (cCls.includes("jname") || cCls.includes("job-name") || cCls.includes("jobTitle")) {
-            if (!title) title = textOf(curr).trim();
-          }
-          if (cCls.includes("cname") || cCls.includes("company-name") || cCls.includes("companyTitle")) {
-            if (!company) company = textOf(curr).trim();
-          }
-          if (cCls.includes("sal") || cCls.includes("salary")) {
-            if (!salary) salary = textOf(curr).trim();
-          }
-          if (cCls.includes("dregion") || cCls.includes("area") || cCls.includes("location")) {
-            if (!location) location = textOf(curr).trim();
-          }
-          queue.push(...(children.get(curr) || []));
-        }
-
-        const url = href || (jobId ? `https://jobs.51job.com/all/${jobId}.html` : "");
-        if (title && company && (location || salary || url)) {
-          const cardText = textOf(i);
-          cards.push({
-            platform: "51JOB",
-            url: url || `${pageUrl}#${cards.length}`,
-            title,
-            company,
-            ...(location ? { locationText: location } : {}),
-            ...(salary ? { salaryText: salary } : {}),
-            ...(publication ? { publicationText: publication } : {}),
-            cardText: cardText || `${title} ${company} ${salary} ${location}`,
-            evidence: {
-              pageUrl,
-              cardSelector: ".joblist-item",
-              fields: [
-                { field: "url", selector: "a", text: url },
-                { field: "title", selector: ".jname", text: title },
-                { field: "company", selector: ".cname", text: company },
-                ...(location ? [{ field: "locationText" as const, selector: ".dregion", text: location }] : []),
-                ...(salary ? [{ field: "salaryText" as const, selector: ".sal", text: salary }] : []),
-              ],
-            },
-          });
-        }
-      }
-    }
-  } else if (platform === "猎聘") {
-    for (let i = 0; i < nodes.nodeName.length; i++) {
-      const attrs = getAttrs(i);
-      const cls = attrs.class || "";
-      if (cls.includes("jobCardPcContainer") || cls.includes("job-card-pc-container")) {
-        let href = "";
-        let title = "";
-        let company = "";
-        let salary = "";
-        let location = "";
-        let publication = "";
-        const queue = [...(children.get(i) || [])];
-        while (queue.length > 0) {
-          const curr = queue.shift()!;
-          const cAttrs = getAttrs(curr);
-          const cCls = cAttrs.class || "";
-          if (cAttrs.href && /^\/(?:job|a)\/\d+\.shtml/.test(cAttrs.href)) {
-            href = cAttrs.href.startsWith("http") ? cAttrs.href : `https://www.liepin.com${cAttrs.href.split("?")[0]}`;
-          }
-          if (cCls.includes("jobTitleBox") || cCls.includes("title-box")) {
-            title = textOf(curr).replace(/^招聘\s*/, "").trim();
-          }
-          if (cCls.includes("companyName") || cCls.includes("company-name")) {
-            company = textOf(curr).trim();
-          }
-          if (cCls.includes("salary")) {
-            salary = textOf(curr).trim();
-          }
-          if (cCls.includes("labels-box") || cCls.includes("job-labels-box")) {
-            const lblText = textOf(curr);
-            const locMatch = lblText.match(/【\s*([^】]+?)\s*】/);
-            if (locMatch) location = locMatch[1]!.trim();
-          }
-          if (cCls.includes("time") || cCls.includes("publish-time")) {
-            publication = textOf(curr).trim();
-          }
-          queue.push(...(children.get(curr) || []));
-        }
-        if (href && title && company) {
-          const cardText = textOf(i);
-          cards.push({
-            platform: "猎聘",
-            url: href,
-            title,
-            company,
-            ...(location ? { locationText: location } : {}),
-            ...(salary ? { salaryText: salary } : {}),
-            ...(publication ? { publicationText: publication } : {}),
-            cardText: cardText || `${title} ${company} ${salary} ${location}`,
-            evidence: {
-              pageUrl,
-              cardSelector: ".jobCardPcContainer",
-              fields: [
-                { field: "url", selector: "a", text: href },
-                { field: "title", selector: ".jobTitleBox", text: title },
-                { field: "company", selector: ".companyName", text: company },
-                ...(location ? [{ field: "locationText" as const, selector: ".labels-box", text: location }] : []),
-                ...(salary ? [{ field: "salaryText" as const, selector: ".salary", text: salary }] : []),
-              ],
-            },
-          });
-        }
-      }
-    }
-  } else if (platform === "BOSS直聘") {
-    for (let i = 0; i < nodes.nodeName.length; i++) {
-      const attrs = getAttrs(i);
-      const cls = attrs.class || "";
-      if (
-        cls.includes("job-card-box") ||
-        cls.includes("job-card-wrap") ||
-        cls.includes("job-card-wrapper") ||
-        cls.includes("job-primary")
-      ) {
-        let href = "";
-        let title = "";
-        let company = "";
-        let salary = "";
-        let location = "";
-        let publication = "";
-        const queue = [...(children.get(i) || [])];
-        while (queue.length > 0) {
-          const curr = queue.shift()!;
-          const cAttrs = getAttrs(curr);
-          const cCls = cAttrs.class || "";
-          if (cAttrs.href && /^\/job_detail\/[a-z\d_-]+\.html/i.test(cAttrs.href)) {
-            href = cAttrs.href.startsWith("http") ? cAttrs.href : `https://www.zhipin.com${cAttrs.href.split("?")[0]}`;
-          }
-          if (cCls.includes("job-name") || (cCls.includes("name") && (nodes.nodeName[curr] === "SPAN" || nodes.nodeName[curr] === "A"))) {
-            if (!title) title = textOf(curr).trim();
-          }
-          if (cCls.includes("company-name") || cCls.includes("boss-name") || (cCls.includes("name") && cCls.includes("company"))) {
-            if (!company) company = textOf(curr).trim();
-          }
-          if (cCls.includes("salary") || cCls.includes("job-salary")) {
-            if (!salary) salary = textOf(curr).trim();
-          }
-          if (cCls.includes("company-location") || cCls.includes("job-area") || cCls.includes("job-area-wrapper")) {
-            if (!location) location = textOf(curr).trim();
-          }
-          if (cCls.includes("job-pub-time") || cCls.includes("pub-time")) {
-            publication = textOf(curr).trim();
-          }
-          queue.push(...(children.get(curr) || []));
-        }
-        if (title && company && (location || salary || href)) {
-          const cardText = textOf(i);
-          cards.push({
-            platform: "BOSS直聘",
-            url: href || `${pageUrl}#${cards.length}`,
-            title,
-            company,
-            ...(location ? { locationText: location } : {}),
-            ...(salary ? { salaryText: salary } : {}),
-            ...(publication ? { publicationText: publication } : {}),
-            cardText: cardText.slice(0, 10_000) || `${title} ${company} ${salary} ${location}`,
-            evidence: {
-              pageUrl,
-              cardSelector: ".job-card-box",
-              fields: [
-                { field: "url", selector: "a", text: href },
-                { field: "title", selector: ".job-name", text: title },
-                { field: "company", selector: ".boss-name", text: company },
-                ...(location ? [{ field: "locationText" as const, selector: ".company-location", text: location }] : []),
-                ...(salary ? [{ field: "salaryText" as const, selector: ".job-salary", text: salary }] : []),
-              ],
-            },
-          });
-        }
-      }
-    }
-  }
-
-  return cards;
-}
-
 export async function extractCardsViaEvaluate(
   cdp: NativeCdp,
   sessionId: string,
@@ -590,7 +346,7 @@ export async function extractCardsViaEvaluate(
                   publicationText: publication || undefined,
                   cardText: el.innerText?.slice(0, 300) || (title + " " + company + " " + salary + " " + location),
                   evidence: {
-                    pageUrl: "${pageUrl}",
+                    pageUrl: ${JSON.stringify(pageUrl)},
                     cardSelector: ".joblist-item",
                     fields: [
                       { field: "url", selector: "a", text: href },
@@ -609,7 +365,7 @@ export async function extractCardsViaEvaluate(
             for (const el of items) {
               const a = el.querySelector("a.job-name, a[href*='/job_detail/']") || el.querySelector("a");
               const title = el.querySelector(".job-name, .title")?.textContent?.trim() || a?.textContent?.trim() || "";
-              const company = el.querySelector(".boss-name, .company-name, .company-text .name, .company-info .name")?.textContent?.trim() || "";
+              const company = el.querySelector(".company-name, .company-text .name, .company-info .name")?.textContent?.trim() || "";
               const salary = el.querySelector(".job-salary, .salary")?.textContent?.trim() || "";
               const location = el.querySelector(".company-location, .job-area")?.textContent?.trim() || "";
               let href = a?.getAttribute("href") || a?.href || "";
@@ -627,12 +383,12 @@ export async function extractCardsViaEvaluate(
                   locationText: location || undefined,
                   cardText: el.innerText?.slice(0, 300) || (title + " " + company + " " + salary + " " + location),
                   evidence: {
-                    pageUrl: "${pageUrl}",
+                    pageUrl: ${JSON.stringify(pageUrl)},
                     cardSelector: ".job-card-box",
                     fields: [
                       { field: "url", selector: "a", text: href },
                       { field: "title", selector: ".job-name", text: title },
-                      { field: "company", selector: ".boss-name", text: company },
+                      { field: "company", selector: ".company-name", text: company },
                       ...(location ? [{ field: "locationText", selector: ".company-location", text: location }] : []),
                       ...(salary ? [{ field: "salaryText", selector: ".job-salary", text: salary }] : [])
                     ]
@@ -660,7 +416,7 @@ export async function extractCardsViaEvaluate(
                   locationText: location || undefined,
                   cardText: el.innerText?.slice(0, 300) || (title + " " + company + " " + salary + " " + location),
                   evidence: {
-                    pageUrl: "${pageUrl}",
+                    pageUrl: ${JSON.stringify(pageUrl)},
                     cardSelector: ".jobCardPcContainer",
                     fields: [
                       { field: "url", selector: "a", text: href },
@@ -776,7 +532,7 @@ export function decideLiveBatchAdvance(options: {
   };
 }
 
-export type LiveSearchPageState = { url: string; marker: string };
+export type LiveSearchPageState = { url: string; marker: string; documentAt?: number };
 
 export type LiveSearchPageTransition =
   | { advanced: true; pageUrl: string; cards: JobSearchCard[] }
@@ -864,6 +620,11 @@ export async function waitForLiveSearchPageTransition(options: {
       && hasSearchPageAdvanced(options.before, state)
       && reviewedCardsSearchPage(state.url, options.provider)) {
       const cards = await options.readCards(state.url).catch(() => []);
+      const after = await options.readState().catch(() => undefined);
+      if (!after || after.url !== state.url || after.marker !== state.marker || after.documentAt !== state.documentAt) {
+        await pauseLiveSearchReadiness(interval, options.signal);
+        continue;
+      }
       const signature = searchCardSignature(cards, options.provider);
       // The page URL/active marker plus a changed, evidence-bearing card list
       // is sufficient. Requiring three identical reads adds ~500ms per page
@@ -910,7 +671,7 @@ export async function readLiveSearchPageState(
         : provider === 'liepin'
           ? document.querySelector('.ant-pagination-item-active, [aria-current="page"]')
           : document.querySelector('[aria-current="page"], .pagination-active, .page-item.active');
-      return {url: location.href, marker: (active?.textContent || active?.getAttribute('aria-label') || '').replace(/\\s+/g,' ').trim()};
+      return {url: location.href, documentAt: globalThis.performance?.timeOrigin, marker: (active?.textContent || active?.getAttribute('aria-label') || '').replace(/\\s+/g,' ').trim()};
     })()`;
     const response = await cdp.send<{ result?: { value?: LiveSearchPageState } }>(
       "Runtime.evaluate", { expression, returnByValue: true }, sessionId, 2000,

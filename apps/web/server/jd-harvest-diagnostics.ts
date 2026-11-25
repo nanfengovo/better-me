@@ -3,6 +3,7 @@ import { mkdir, readdir, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { z } from "zod";
+import { JD_LOGIN_PATH, JD_LOGIN_PROMPT, JD_LOGIN_TITLE, JD_PLATFORM_LIMIT_PROMPT, JD_VERIFICATION_PATH, JD_VERIFICATION_PROMPT, JD_VERIFICATION_TITLE } from "./jd-gate-patterns";
 
 // This is an allowlist, not a redacted DOM/HAR dump. Never add free-form page
 // text, URLs, errors, headers, cookies, input values or account identifiers.
@@ -73,9 +74,10 @@ export async function retainHarvestDiagnostic(input: HarvestDiagnostic, director
 export const HARVEST_PAGE_OBSERVATION = `(() => {
   const text = (document.body?.innerText || '').slice(0, 100000);
   const path = location.pathname;
-  const verification = /验证码|安全验证|访问异常|操作频繁|人机验证|captcha|security check|unusual traffic/i.test(text) || /verify|security-check|captcha/i.test(path);
-  const login = /请先登录|登录后查看|sign in to continue/i.test(text) || /\\/login|passport|\\/web\\/user/i.test(path);
-  const limited = /访问受限|请求过于频繁|access denied|too many requests/i.test(text);
+  const title = (document.title || '').trim();
+  const limited = ${JD_PLATFORM_LIMIT_PROMPT}.test(title) || ${JD_PLATFORM_LIMIT_PROMPT}.test(text);
+  const verification = (!limited && ${JD_VERIFICATION_TITLE}.test(title)) || ${JD_VERIFICATION_PROMPT}.test(text) || ${JD_VERIFICATION_PATH}.test(path);
+  const login = ${JD_LOGIN_TITLE}.test(title) || ${JD_LOGIN_PROMPT}.test(text) || ${JD_LOGIN_PATH}.test(path);
   const count = selector => Math.min(10000, document.querySelectorAll(selector).length);
   const visible = element => {
     for (let node = element; node; node = node.parentElement) {
@@ -91,6 +93,7 @@ export const HARVEST_PAGE_OBSERVATION = `(() => {
     failure: verification ? 'verification' : login ? 'login' : limited ? 'platform_limit' : 'unknown',
     candidateLinks: count('a[href*="/job/"],a[href*="jobs.51job.com/"],a[href*="/job_detail/"],a[href*="/jobs/view/"],a[href*="/a/"]'),
     listRoots: count('.job-list-box,.job-list,.joblist,.job-list-item,.job-card-wrapper,.job-card-box,.j_joblist,.base-search-card'),
+    emptyMarkers: Math.min(10000, [...document.querySelectorAll('.search-empty,.joblist-empty,.job-list-empty,.search-no-result,.job-empty,.no-result,.empty-result,.table_nolist')].filter(visible).length),
     loadingIndicators: Math.min(10000, [...document.querySelectorAll('[aria-busy="true"],.loading,.skeleton,.job-list-loading')].filter(visible).length),
     nextControls: count('.ant-pagination-next,.btn-next,.pagination-next,a[aria-label="下一页"]'),
     disabledNextControls: count('.ant-pagination-next.ant-pagination-disabled,.btn-next.disabled,.btn-next[disabled],.pagination-next.disabled'),

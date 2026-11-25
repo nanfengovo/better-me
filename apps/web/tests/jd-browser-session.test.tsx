@@ -2,12 +2,13 @@ import assert from "node:assert/strict";
 import { buildPlatformSearchRequest } from "@better-me/source-adapters/browser-contracts";
 import { VISIBLE_JOB_SEARCH_SNAPSHOT } from "../server/jd-search-capture.ts";
 import { EventEmitter } from "node:events";
+import { readFileSync } from "node:fs";
 import { createServer, request as httpRequest } from "node:http";
 import type { AddressInfo } from "node:net";
 import test from "node:test";
 import type { Browser, BrowserContext, Frame, LaunchOptions, Page, Request, Response, Route } from "playwright-core";
 import { createBrowserSessionManager, type BrowserSessionInspection, type BrowserSessionOptions } from "../server/jd-browser-session.ts";
-import { browserSessionMiddleware } from "../server/jd-extractor.ts";
+import { browserSessionMiddleware, fetchPublicJd } from "../server/jd-extractor.ts";
 import { JdExtractionError, type JdFailureCode } from "../src/lib/jd-errors.ts";
 import type { NetworkOperation } from "../server/network-proxy.ts";
 
@@ -115,6 +116,39 @@ function fixture(overrides: BrowserSessionOptions = {}) {
     socketRoute: () => socketRoute,
   };
 }
+
+test("Zhaopin standalone detail pauses on its observed guest clamp and only resumes on the original visible job", async () => {
+  const url = "https://www.zhaopin.com/jobdetail/CCL1000J12345.htm";
+  const title = "合成软件工程师";
+  const guest = readFileSync(new URL("./fixtures/zhaopin/standalone-guest.html", import.meta.url), "utf8");
+  const full = guest.replace(" describtion-card__detail-content--guest-clamp", "")
+    .replace(/<div class="job-detail-login-gate">[\s\S]*?<\/div>\s*<\/div>\s*(?=<\/div>)/, "");
+  const f = fixture();
+  f.setNavigation(url => ({ url, html: guest, title }));
+  try {
+    await assert.rejects(fetchPublicJd(url, async () => assert.fail("static HTTP must not fetch Zhaopin")), isFailure("unsupported_page"));
+    await assert.rejects(f.manager.start(owner, "https://www.zhaopin.com/jobs/?jl=538"), isFailure("invalid_link"));
+    const session = await f.manager.start(owner, url);
+    assert.equal(session.platform, "智联招聘");
+    assert.equal(f.launchOptions[0]?.headless, false);
+    await assert.rejects(f.manager.read(owner, session.sessionId), isFailure("login_required"));
+    assert.equal(f.manager.isActive(owner, session.sessionId), true);
+
+    const other = url.replace("12345", "12346");
+    f.setSnapshot({ url: other, html: full, title });
+    await assert.rejects(f.manager.read(owner, session.sessionId), isFailure("job_mismatch"));
+
+    f.setSnapshot({ url, html: `<link rel="canonical" href="${other}">${full}`, title });
+    await assert.rejects(f.manager.read(owner, session.sessionId), isFailure("job_mismatch"));
+
+    f.setSnapshot({ url, html: full, title });
+    const result = await f.manager.read(owner, session.sessionId);
+    assert.equal(result.provenance.url, url);
+    assert.equal(result.provenance.platform, "智联招聘");
+    assert.match(result.text, /自动化测试/);
+    assert.doesNotMatch(result.text, /推荐职位|登录查看/);
+  } finally { await f.manager.closeAll(); }
+});
 
 const linkedinSearchInput = { provider: "linkedin", keyword: "software", regionId: "us" } as const;
 const linkedinSearchUrl = buildPlatformSearchRequest(linkedinSearchInput).url;

@@ -96,6 +96,31 @@ async function request(body: unknown, signal?: AbortSignal, keepalive = false, m
   return payload;
 }
 
+const capabilityResponse = z.object({
+  batch: z.enum(["ready", "not-configured"]),
+  dedicated: z.boolean(),
+}).strict();
+export type PlatformCollectionCapabilities = z.infer<typeof capabilityResponse> | { batch: "unavailable" | "failed"; dedicated: false };
+
+export async function readPlatformCollectionCapabilities(signal?: AbortSignal): Promise<PlatformCollectionCapabilities> {
+  try {
+    const response = await fetch("/api/jd/search-session", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "capabilities" }), signal,
+    });
+    if ([404, 405, 501].includes(response.status) || response.ok && response.headers.get("content-type")?.includes("text/html")) {
+      return { batch: "unavailable", dedicated: false };
+    }
+    if (response.ok) {
+      const value = capabilityResponse.safeParse(await response.json());
+      if (value.success) return value.data;
+    }
+  } catch (cause) {
+    if (signal?.aborted) throw signal.reason ?? cause;
+  }
+  return { batch: "failed", dedicated: false };
+}
+
 export async function startPlatformSearch(input: PlatformSearchInput, signal?: AbortSignal, requestId = createJdStartRequestId()): Promise<JdBrowserSession> {
   const parsed = PlatformSearchInputSchema.parse(input), plan = buildPlatformSearchRequest(parsed);
   if (!isJdStartRequestId(requestId)) throw error("搜索启动标识无效，请重新打开搜索工具。");
@@ -326,6 +351,7 @@ export async function runLivePlatformBatchSearch(
     maxPages?: number;
     collectionSessionId?: string;
     visualFallback?: boolean;
+    browserMode?: "managed" | "chrome-cdp";
   },
   signal?: AbortSignal,
   callbacks?: LiveBatchSearchCallbacks,
@@ -336,6 +362,11 @@ export async function runLivePlatformBatchSearch(
   if (!parsed.success) throw error("实时采集响应缺少有效结果或覆盖信息；不能把无效响应当成空岗位。");
   if (parsed.data.collectionSessionId && parsed.data.collectionSessionId !== input.collectionSessionId) throw error("实时采集后台会话与本轮请求不一致。");
   return parsed.data;
+}
+
+export async function focusManagedPlatformSearchGate(): Promise<boolean> {
+  const payload = await request({ action: "focus-live-search-gate" }, AbortSignal.timeout(5_000));
+  return payload.focused === true;
 }
 
 /** Independent of the collection's aborted signal; releases only acknowledged owned tabs. */

@@ -1,4 +1,5 @@
 import { extractJdLink, extractJdLinkWithAutoBrowser, isJdLinkOnly, type JdImportResult } from "./jd-import";
+import { JdExtractionError } from "./jd-errors";
 import type { JdProvenance } from "./jd-source";
 import type { PlatformDetailLocations } from "@better-me/source-adapters/platform-detail-locations";
 import type { JdIntakeResult } from "@better-me/agent-contracts";
@@ -287,7 +288,7 @@ export async function extractAndParseJobLink(
       importResult = await extractJdLink(trimmed, options.signal, options.mode || "static");
     }
   } catch (err) {
-    if (options.mode === "browser") {
+    if (options.mode === "browser" && err instanceof JdExtractionError && err.failure.code === "service_unavailable") {
       try {
         importResult = await extractJdLinkWithAutoBrowser(trimmed, options.signal);
       } catch (autoErr) {
@@ -310,6 +311,9 @@ export async function extractAndParseJobLink(
     return heuristics;
   }
 
+  if (importError instanceof JdExtractionError && ["login_required", "verification_required", "job_mismatch", "unavailable"].includes(importError.failure.code)) {
+    throw importError;
+  }
   // If extraction failed because of unsupported domain or plain text with link:
   // Check if user pasted job description text or mobile share containing text
   if (trimmed.length >= 20 && !isJdLinkOnly(trimmed)) {

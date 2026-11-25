@@ -1,16 +1,17 @@
+import { randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { createLocalBridge, trustedBridgeWorkbench, readBridgeJson, bridgeFailure } from "./local-bridge";
 import type { Plugin } from "vite";
 import { load } from "cheerio";
-import { allowedJobUrl, normalizeJobShare, jobPostingPublication, readJdPublicationFields, type JdImportResult, type JdSourcePublication, type JobPlatform } from "../src/lib/jd-source";
+import { allowedJobUrl, normalizeJobShare, jobPostingPublication, readJdPublicationFields, zhaopinDetailId, type JdImportResult, type JdSourcePublication, type JobPlatform } from "../src/lib/jd-source";
 import { JdExtractionError, type JdFailureCode } from "../src/lib/jd-errors";
 import { getNetworkFetch, isTrustedLocalRequest } from "./network-proxy";
 import { browserSessionManager } from "./jd-browser-session";
-import { checkCdpRunning, realChromeCdpAddress } from "./jd-real-chrome-launcher";
 import type { JobSessionBackend } from "./jd-session-router";
 import { isJdStartRequestId } from "../src/lib/jd-start-request";
 import { isLiepinDescriptionHeading, isLiepinRequirementsHeading } from "./jd-liepin-description";
 import { PlatformDetailLocationsSchema, parsePlatformJobLocations, parsePlatformVisibleOfficeLocations, platformDetailProvider, type PlatformDetailLocations, type PlatformVisibleOfficeDisclosure } from "@better-me/source-adapters/platform-detail-locations";
+import { JD_LOGIN_PREFIX, JD_LOGIN_TITLE, JD_VERIFICATION_PREFIX, JD_VERIFICATION_TITLE } from "./jd-gate-patterns";
 
 const MAX_PAGE_BYTES = 2 * 1024 * 1024;
 const BLOCKED_MESSAGE = "平台未公开返回岗位正文，可能需要登录、验证码或页面加载。请打开原岗位页面，截图后用视觉识别，或手动粘贴文字。";
@@ -85,6 +86,7 @@ function desktop51JobIdentity(url: URL): string | undefined {
 
 /** Known public detail URL shapes; no private API or guessed page state is fetched. */
 export function detailIdentity(url: URL, platform: JobPlatform): string | undefined {
+  if (platform === "智联招聘") return zhaopinDetailId(url);
   // Public mobile sharing route supplied by the user; keep this URL rather than rewriting it.
   if (platform === "BOSS直聘") {
     const mobileId = url.pathname.match(/^\/mpa\/html\/weijd\/weijd-job\/([a-z\d_-]+)\/?$/i)?.[1];
@@ -100,7 +102,7 @@ export function detailIdentity(url: URL, platform: JobPlatform): string | undefi
     const jk = url.searchParams.get("jk");
     if (jk && /^[a-z\d_-]+$/i.test(jk)) return jk;
   }
-  const patterns: Record<JobPlatform, RegExp> = {
+  const patterns: Record<Exclude<JobPlatform, "智联招聘">, RegExp> = {
     BOSS直聘: /^\/(?:job_detail|job)\/([^/]+?)(?:\.html)?\/?$/i,
     猎聘: /^\/(?:job|a)\/(\d+)\.shtml\/?$/i,
     "51JOB": /^\/jobs\/(?:[^/]+\/)*(\d+)\.html\/?$/i,
@@ -187,11 +189,8 @@ export function extractPublicJobHtml(html: string, platform: JobPlatform, source
     pageFailure("verification_required", "平台返回了阿里云 WAF 的 JavaScript 访问验证页，尚未取得岗位正文。请打开原岗位核对，再提供可见正文或截图。");
   }
   const pageTitle = $("title").first().text().trim();
-  const titleBoundary = "(?:\\s*(?:[|·:：_—-]|$))";
-  const loginTitle = new RegExp(`^(?:(?:用户|账号|帐号|会员)?登录|sign[ -]?in|log[ -]?in)${titleBoundary}`, "i");
-  const verificationTitle = /^(?:安全验证|访问验证|人机验证|验证码|security verification|just a moment|access denied|robot check)(?:\s|[|·:：_—-]|$)/i;
-  if (loginTitle.test(pageTitle)) pageFailure("login_required");
-  if (verificationTitle.test(pageTitle)) pageFailure("verification_required");
+  if (JD_LOGIN_TITLE.test(pageTitle)) pageFailure("login_required");
+  if (JD_VERIFICATION_TITLE.test(pageTitle)) pageFailure("verification_required");
   const postings: Array<Record<string, unknown>> = [];
   $("script").each((_index, element) => {
     if ($(element).attr("type")?.trim().toLowerCase() !== "application/ld+json") return;
@@ -202,10 +201,38 @@ export function extractPublicJobHtml(html: string, platform: JobPlatform, source
   $("script,style,template,noscript,[hidden],[aria-hidden='true']").remove();
   const visibleText = cleanJobHtml($("body").html() ?? "");
   const primaryHeading = $("h1").first().text().trim();
-  if (loginTitle.test(primaryHeading) || /^(?:请先登录|请登录后查看|登录后查看|sign in to continue)/i.test(visibleText)) pageFailure("login_required");
-  if (verificationTitle.test(primaryHeading) || /^(?:请完成(?:安全|访问|人机)验证|请(?:输入|填写)验证码|verify (?:that )?you are human|checking your browser)/i.test(visibleText)) pageFailure("verification_required");
+  if (JD_LOGIN_TITLE.test(primaryHeading) || JD_LOGIN_PREFIX.test(visibleText)) pageFailure("login_required");
+  if (JD_VERIFICATION_TITLE.test(primaryHeading) || JD_VERIFICATION_PREFIX.test(visibleText)) pageFailure("verification_required");
   if (/^(?:职位|岗位)(?:已(?:下线|关闭|过期)|不存在)|^(?:job (?:not found|no longer available|has expired))/i.test(primaryHeading || pageTitle)) pageFailure("unavailable", "岗位已下线、失效或不存在，请打开原页面核对。");
   const source = sourceUrl ? new URL(sourceUrl) : undefined;
+  if (platform === "智联招聘") {
+    // Guest mode leaves partial prose and structured data under the login gate.
+    // Only the dedicated browser's visible, unclipped description is eligible.
+    if ($(".job-detail-login-gate,.describtion-card__detail-content--guest-clamp").length) {
+      pageFailure("login_required", "智联招聘要求登录后查看完整内容。请在专用浏览器中登录，返回原职位后重新读取。");
+    }
+    if (!options.requireVisibleDescription || !source || !zhaopinDetailId(source)
+      || source.protocol !== "https:" || !["www.zhaopin.com", "zhaopin.com"].includes(source.hostname)
+      || source.username || source.password || source.port) {
+      pageFailure("unsupported_page", "智联招聘仅支持在专用浏览器中核对原职位的完整可见正文。");
+    }
+    const canonical = $("link[rel='canonical']").attr("href");
+    if ((canonical && !matchesJobUrl(canonical, source, platform))
+      || postings.some(posting => postingUrls(posting).some(url => !matchesJobUrl(url, source, platform)))) {
+      pageFailure("job_mismatch", "智联招聘页面的岗位身份与原链接不一致。");
+    }
+    const descriptions = $(".describtion-card .describtion-card__detail-content")
+      .filter((_index, element) => !$(element).closest("aside,footer,.recommend,.recommendations,.related-jobs").length);
+    const titles = $("h1.summary-planes__title");
+    const title = titles.length === 1 ? titles.text().trim() : "";
+    if (descriptions.length !== 1 || !title) pageFailure("unsupported_page", "未确认智联招聘原职位的完整正文，请在原页面核对后重新读取。");
+    const description = cleanJobHtml(descriptions.html() ?? "");
+    if (description.length < 40 || /登录(?:后)?查看完整内容|展开(?:更多|全文)|查看完整职位描述/.test(description)) {
+      pageFailure("unsupported_page", "智联招聘当前只显示岗位摘要。请在浏览器中展开完整内容后重新读取。");
+    }
+    return { text: `${title}\n\n${description}`, title, method: "智联招聘可见岗位正文" };
+  }
+
   if (source && knownListingUrl(source)) pageFailure("unsupported_page", "链接尚不能确认是具体岗位详情；搜索页或推荐列表不会作为 JD，请打开具体岗位后复制链接，或截图识别。");
   const canonical = $("link[rel='canonical']").attr("href");
   // New aliases require both canonical and every source field of one posting
@@ -235,7 +262,7 @@ export function extractPublicJobHtml(html: string, platform: JobPlatform, source
   const validatedLiepinDescription = options.requireVisibleDescription === true && options.allowValidatedLiepinDescription === true
     && platform === "猎聘" && source?.protocol === "https:" && ["liepin.com", "m.liepin.com", "www.liepin.com"].includes(source.hostname)
     && !source.username && !source.password && (!source.port || source.port === "443") && /^\/(?:job|a)\/\d+\.shtml\/?$/.test(source.pathname);
-  const selectors: Record<JobPlatform, string> = {
+  const selectors: Record<Exclude<JobPlatform, "智联招聘">, string> = {
     LinkedIn: ".show-more-less-html__markup",
     猎聘: ".job-intro-content,.job-description,.job-desc-content",
     "51JOB": ".job_msg,.job-description,.job-detail",
@@ -453,6 +480,7 @@ export async function fetchPublicJd(input: string, request: typeof fetch = fetch
   let initial: ReturnType<typeof normalizeJobShare>;
   try { initial = normalizeJobShare(input); }
   catch (error) { throw new JdExtractionError({ code: "invalid_link", stage: "link", message: error instanceof Error ? error.message : "岗位链接格式不正确。" }, { cause: error }); }
+  if (initial.platform === "智联招聘") pageFailure("unsupported_page", "智联招聘请使用专用浏览器读取，并在原职位页面完成登录后核对全文。");
   const controller = new AbortController();
   const cancelRequest = () => controller.abort(externalSignal?.reason);
   externalSignal?.addEventListener("abort", cancelRequest, { once: true });
@@ -463,6 +491,7 @@ export async function fetchPublicJd(input: string, request: typeof fetch = fetch
     controller.signal.throwIfAborted();
     for (let redirects = 0; redirects <= 4; redirects += 1) {
       const source = allowedJobUrl(target);
+      if (source.platform === "智联招聘") pageFailure("unsupported_page", "智联招聘请使用专用浏览器读取。");
       let response: Response;
       try {
         response = await request(source.url, {
@@ -582,7 +611,7 @@ export async function waitForAutoBrowserJob(page: AutoBrowserGatePage, platform:
     const state = await page.evaluate<{ content?: boolean; gate?: typeof gate }>(AUTO_BROWSER_PAGE_STATE).catch(() => ({ content: false, gate: undefined }));
     const currentUrl = page.url();
     const onVerificationUrl = isBrowserVerificationUrl(currentUrl, platform);
-    if (state.content && !onVerificationUrl) return;
+    if (state.content && !onVerificationUrl && !state.gate) return;
     if (onVerificationUrl) gate = "verification_required";
     else if (state.gate) gate = state.gate;
     if (currentUrl !== lastUrl) { lastUrl = currentUrl; navigatedAt = now(); }
@@ -600,150 +629,10 @@ export async function waitForAutoBrowserJob(page: AutoBrowserGatePage, platform:
   });
 }
 
-export async function autoExtractWithBrowser(input: string, signal?: AbortSignal): Promise<JdImportResult> {
-  let normalizedInput = input.trim();
-  const bossMobileMatch = normalizedInput.match(/(?:https?:\/\/)?(?:m|www)\.zhipin\.com\/mpa\/html\/weijd\/weijd-job\/([a-z\d_-]+)/i);
-  if (bossMobileMatch) {
-    normalizedInput = `https://www.zhipin.com/job_detail/${bossMobileMatch[1]}.html`;
-  } else {
-    const bossShortMatch = normalizedInput.match(/^(?:https?:\/\/(?:www\.)?zhipin\.com\/)?(?:job|job_detail)\/([a-z\d_-]+)/i);
-    if (bossShortMatch) {
-      normalizedInput = `https://www.zhipin.com/job_detail/${bossShortMatch[1]}.html`;
-    }
-  }
-  const { url, platform } = normalizeJobShare(normalizedInput);
-  const { chromium } = await import("playwright-core");
-  const channel = process.platform === "win32" ? "msedge" : "chrome";
-
-  let browser;
-  let isCdp = false;
-
-  // 1. If real Chrome CDP port 9222 is active, connect directly (no new window, completely background)
-  try {
-    const cdpAddress = realChromeCdpAddress();
-    if (cdpAddress && await checkCdpRunning()) {
-      browser = await chromium.connectOverCDP(cdpAddress, { timeout: 2500 });
-      isCdp = true;
-    }
-  } catch {
-    // fallback to normal launch
-  }
-
-  // 2. Otherwise launch browser in background without stealing foreground focus
-  if (!browser) {
-    let frontmostApp: string | null = null;
-    if (process.platform === "darwin") {
-      try {
-        const { execFileSync } = await import("node:child_process");
-        frontmostApp = execFileSync("osascript", ["-e", 'tell application "System Events" to get name of first process whose frontmost is true'], { encoding: "utf8", timeout: 800 }).trim();
-      } catch { /* Best-effort operation: preserve the surrounding fallback on failure. */ }
-    }
-
-    try {
-      browser = await chromium.launch({
-        channel,
-        headless: false,
-        args: [
-          "--disable-blink-features=AutomationControlled",
-          "--no-first-run",
-          "--no-default-browser-check",
-        ],
-      });
-    } catch (cause) {
-      const browserName = process.platform === "win32" ? "Microsoft Edge" : "Google Chrome";
-      throw new JdExtractionError({
-        code: "browser_unavailable",
-        stage: "service",
-        message: `无法启动自动化浏览器（${browserName}），请确认已安装 Chrome 或 Edge。`,
-      }, { cause });
-    }
-
-    // Keep newly launched browser behind current application on macOS
-    if (frontmostApp && process.platform === "darwin") {
-      try {
-        const { execFile } = await import("node:child_process");
-        const appName = frontmostApp.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
-        execFile("osascript", ["-e", `tell application "${appName}" to activate`], () => {});
-      } catch { /* Best-effort operation: preserve the surrounding fallback on failure. */ }
-    }
-  }
-
-  let page: any = undefined;
-  try {
-    const context = isCdp
-      ? (browser.contexts()[0] || await browser.newContext())
-      : await browser.newContext({
-          locale: "zh-CN",
-          viewport: { width: 1280, height: 800 },
-        });
-
-    if (!isCdp) {
-      await context.addInitScript(`(() => {
-        try { Object.defineProperty(navigator, 'webdriver', { get: () => undefined }); } catch (_) {}
-        try { if (!window.chrome) { window.chrome = { runtime: {} }; } } catch (_) {}
-      })()`);
-    }
-
-    page = await context.newPage();
-
-    if (signal) {
-      if (signal.aborted) throw signal.reason;
-      signal.addEventListener("abort", () => {
-        if (isCdp) {
-          void page?.close().catch(() => undefined);
-        } else {
-          void browser?.close().catch(() => undefined);
-        }
-      }, { once: true });
-    }
-
-    await page.goto(url, { waitUntil: "domcontentloaded", timeout: 30000 });
-    await waitForAutoBrowserJob(page, platform, { signal });
-
-    const html = await page.content();
-    const capturedAt = new Date().toISOString();
-
-    // Capture the final URL after any browser-side redirects (e.g. mobile → desktop).
-    // Using the pre-navigation URL would cause identity mismatches when BOSS redirects
-    // from m.zhipin.com/mpa/... to www.zhipin.com/job_detail/...
-    const finalUrl = page.url();
-    let finalPlatform = platform;
-    try {
-      const resolved = normalizeJobShare(finalUrl);
-      finalPlatform = resolved.platform;
-    } catch { /* keep original platform if the final URL isn't a recognized job URL */ }
-
-    // requireVisibleDescription: only accept description text that is rendered in the live DOM.
-    //   This prevents LD+JSON entries for recommended/related jobs (embedded in BOSS pages)
-    //   from causing "ambiguous_jobs" — they aren't visible as the main job content.
-    // allowValidatedBossShareDescription: enables the .share-position .rec-detail selector
-    //   on validated BOSS mobile share pages.
-    const result = extractPublicJobHtml(html, finalPlatform, finalUrl, {
-      capturedAt,
-      requireVisibleDescription: true,
-      allowValidatedBossShareDescription: true,
-    });
-
-    return {
-      ...result,
-      provenance: {
-        kind: "link",
-        platform: finalPlatform,
-        url: finalUrl,
-        observedAt: capturedAt,
-        title: result.title,
-        ...readJdPublicationFields(result),
-      },
-    };
-  } finally {
-    if (isCdp) {
-      if (page && !page.isClosed()) {
-        await page.close().catch(() => undefined);
-      }
-    } else if (browser) {
-      await browser.close().catch(() => undefined);
-    }
-  }
+export async function autoExtractWithBrowser(input: string, signal?: AbortSignal, sessions: Pick<typeof browserSessionManager, "readOnce"> = browserSessionManager): Promise<JdImportResult> {
+  const shortBoss = input.trim().match(/^(?:https?:\/\/(?:www\.)?zhipin\.com\/)?(?:job|job_detail)\/([a-z\d_-]+)(?:\.html)?(?:[?#]|$)/i);
+  const source = shortBoss ? `https://www.zhipin.com/job_detail/${shortBoss[1]}.html` : input;
+  return sessions.readOnce(`standalone-detail:${randomUUID()}`, source, signal);
 }
 
 export async function jdExtractionMiddleware(request: IncomingMessage, response: ServerResponse, next: () => void, sessions: Pick<typeof browserSessionManager, "readOnce"> = browserSessionManager) {
@@ -767,7 +656,7 @@ export async function jdExtractionMiddleware(request: IncomingMessage, response:
       }
       const body = JSON.parse(Buffer.concat(chunks).toString("utf-8")) as { input?: unknown };
       if (typeof body.input !== "string") { sendJson(response, 400, { error: "请提供岗位分享链接。" }); return; }
-      const result = await autoExtractWithBrowser(body.input, operation.signal);
+      const result = await autoExtractWithBrowser(body.input, operation.signal, sessions);
       sendJson(response, 200, result);
     } catch (error) {
       const failure = error instanceof JdExtractionError ? error.failure : { code: "service_unavailable", stage: "service", message: error instanceof Error ? error.message : "自动化浏览器提取失败，请使用截图识别。" };
@@ -780,7 +669,7 @@ export async function jdExtractionMiddleware(request: IncomingMessage, response:
   }
   if (request.url?.split("?")[0] === "/api/jd/real-chrome") {
     if (!trustedBridgeWorkbench(request)) { sendJson(response, 403, { error: "浏览器控制仅允许本机工作台同源访问。" }); return; }
-    const { getRealChromeStatus, launchRealChromeCdp, focusRealChromeWindow, killRealChromeCdp, openRealChromeTab, openRealChromeTabs, getPlatformAuthStatuses, openPlatformLoginTab } = await import("./jd-real-chrome-launcher");
+    const { getRealChromeStatus, launchRealChromeCdp, focusRealChromeWindow, killRealChromeCdp, openRealChromeTab, openRealChromeTabs, isRealChromeRecruitmentUrl, getPlatformAuthStatuses, openPlatformLoginTab } = await import("./jd-real-chrome-launcher");
     if (request.method === "GET") {
       const status = await getRealChromeStatus();
       sendJson(response, 200, status);
@@ -792,11 +681,7 @@ export async function jdExtractionMiddleware(request: IncomingMessage, response:
         body = await readBridgeJson(request);
         if (body.port !== undefined && (!Number.isInteger(body.port) || body.port < 1024 || body.port > 65535)) { sendJson(response, 400, { error: "浏览器端口无效。" }); return; }
         if (!["launch", "restart", "kill", "platform-auth", "open-platform-login", "focus", "open-tab", "open-tabs", "inject-cookies"].includes(body.action ?? "")) { sendJson(response, 400, { error: "浏览器操作无效。" }); return; }
-        const validUrl = (value: unknown) => {
-          if (typeof value !== "string" || value.length > 2048) return false;
-          try { const url = new URL(value); return /^https?:$/.test(url.protocol) && !url.username && !url.password; } catch { return false; }
-        };
-        if (body.action === "open-tab" && !validUrl(body.url) || body.action === "open-tabs" && (!Array.isArray(body.urls) || !body.urls.length || body.urls.length > 32 || !body.urls.every(validUrl))) { sendJson(response, 400, { error: "请提供有效的 HTTP(S) 页面链接（最多 32 项）。" }); return; }
+        if (body.action === "open-tab" && !isRealChromeRecruitmentUrl(body.url) || body.action === "open-tabs" && (!Array.isArray(body.urls) || !body.urls.length || body.urls.length > 32 || !body.urls.every(isRealChromeRecruitmentUrl))) { sendJson(response, 400, { error: "请提供招聘平台的 HTTPS 页面链接（最多 32 项）。" }); return; }
         if (body.action === "open-platform-login" && body.platform !== undefined && !["boss", "liepin", "51job", "linkedin", "all"].includes(body.platform)) { sendJson(response, 400, { error: "招聘平台无效。" }); return; }
       } catch (error) { bridgeFailure(response, error); return; }
       if (body.action === "inject-cookies") { sendJson(response, 400, { error: "请通过 Cookie 桥接入口导入。" }); return; }
@@ -828,7 +713,11 @@ export async function jdExtractionMiddleware(request: IncomingMessage, response:
         return;
       }
       if (body.action === "kill" || body.action === "restart") {
-        await killRealChromeCdp(body.port);
+        const stopped = await killRealChromeCdp(body.port);
+        if (!stopped) {
+          sendJson(response, 409, { error: "无法确认当前招聘浏览器由 BetterMe 启动或已停止，请在原窗口核对。" });
+          return;
+        }
         if (body.action === "kill") {
           const status = await getRealChromeStatus(body.port);
           sendJson(response, 200, status);
@@ -847,6 +736,11 @@ export async function jdExtractionMiddleware(request: IncomingMessage, response:
   if (request.url?.split("?")[0] === "/api/jd/search-session") { const { jobSearchMiddleware } = await import("./jd-search-api"); await jobSearchMiddleware(request, response, browserSessionManager); return; }
   if (request.url?.split("?")[0] === "/api/jd/browser-session") { await browserSessionMiddleware(request, response); return; }
   if (request.url?.split("?")[0] !== "/api/jd/extract") { next(); return; }
+  await jdExtractRequest(request, response, sessions);
+}
+
+/** With no browser backend this route accepts static reads only. */
+export async function jdExtractRequest(request: IncomingMessage, response: ServerResponse, sessions?: Pick<typeof browserSessionManager, "readOnce">) {
   if (request.method !== "POST") { sendJson(response, 405, { error: "请使用 POST 提交岗位分享链接。" }); return; }
   if (!request.headers["content-type"]?.includes("application/json")) { sendJson(response, 415, { error: "仅接受 JSON 格式的岗位链接。" }); return; }
   if (request.headers.origin) {
@@ -872,6 +766,7 @@ export async function jdExtractionMiddleware(request: IncomingMessage, response:
     if (body.mode !== undefined && body.mode !== "static" && body.mode !== "browser") { sendJson(response, 400, { error: "请选择公开页面或浏览器读取。" }); return; }
     if (request.aborted || response.destroyed) abortOperation();
     if (body.mode === "browser") {
+      if (!sessions) { sendJson(response, 501, { error: "host_browser_required" }); return; }
       if (!isTrustedLocalRequest(request) || !request.headers.origin || !request.headers.host) { sendJson(response, 403, { error: "浏览器读取仅允许本机工作台同源访问。" }); return; }
       const owner = `${request.headers.origin}\n${request.headers.host}`;
       sendJson(response, 200, await sessions.readOnce(owner, body.input, operation.signal));

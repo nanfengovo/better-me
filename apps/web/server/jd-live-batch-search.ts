@@ -4,12 +4,12 @@ import {
   type PlatformSearchProvider,
 } from "@better-me/source-adapters";
 import { checkCdpRunning, connectRealChromeCdp, launchRealChromeCdp, focusRealChromeWindow } from "./jd-real-chrome-launcher";
-import type { NativeCdp, NativeTargetList } from "./jd-native-cdp";
+import type { NativeCdp } from "./jd-native-cdp";
 import { extractJobSearchCards, type JobSearchCard } from "./jd-search-capture";
-import { getNetworkFetch } from "./network-proxy";
+import { getNetworkFetch, getNetworkOperation } from "./network-proxy";
 import type { JobPlatform } from "../src/lib/jd-source";
 import { classifyHarvestFailure, harvestDiagnosticRetentionLabel, retainHarvestDiagnostic, type HarvestDiagnostic } from "./jd-harvest-diagnostics";
-import { idleLiveSearchTabs, liveSearchTabsFor, type LiveSearchTabs } from "./jd-live-search-tabs";
+import { idleLiveSearchTabs, liveSearchTabsFor, releaseLiveSearchTabs, type LiveSearchTabs } from "./jd-live-search-tabs";
 import {
   areAllLinkedInPagesExplicitlyEmpty,
   createLiveBatchCoverage,
@@ -30,6 +30,7 @@ import {
   type LiveBatchStopReason,
 } from "./jd-live-search-cards";
 import { captureProviderViaNativeCdp } from "./jd-live-cdp-capture";
+import { captureManagedLiveSearch, runManagedLiveSearch } from "./jd-managed-live-search";
 
 export * from "./jd-live-search-cards";
 export { captureProviderViaNativeCdp } from "./jd-live-cdp-capture";
@@ -245,11 +246,14 @@ export function buildLiveBatchSearchPlans(rawInput: unknown) {
   return plans;
 }
 
+const batchRuntime = { getNetworkOperation, captureManagedLiveSearch, checkCdpRunning, launchRealChromeCdp, connectRealChromeCdp };
+
 export async function runLiveBatchSearch(
   rawInput: unknown,
   signal?: AbortSignal,
   callbacks: LiveBatchSearchCallbacks = {},
   owner = "internal",
+  runtime = batchRuntime,
 ): Promise<LiveBatchSearchResult> {
   const input = LiveBatchSearchInputSchema.parse(rawInput);
   const plans = buildLiveBatchSearchPlans(input);
@@ -298,29 +302,56 @@ export async function runLiveBatchSearch(
   })();
 
   let browserResults: LiveBatchProviderResult[] = [];
-  if (browserPlans.length > 0) {
-    const isRunning = await checkCdpRunning(9222);
+  if (browserPlans.length > 0 && input.browserMode !== "chrome-cdp") {
+    const failed = (plan: typeof browserPlans[number], error: unknown, operationSignal?: AbortSignal): LiveBatchProviderResult => ({
+      provider: plan.provider, platform: plan.platform, pageUrl: plan.url, status: "error", cards: [], rawCardCount: 0, warnings: [],
+      coverage: createLiveBatchCoverage({ pageLimit: liveBatchProviderPageBudget(plan.provider, input.depth, input.maxPages),
+        cardLimit: liveBatchCardBudget(input.depth), stopReason: operationSignal?.aborted ? "cancelled" : "error" }),
+      error: error instanceof Error ? error.message : "未能读取平台数据",
+    });
+    try {
+      browserResults = await runManagedLiveSearch(input.collectionSessionId, owner, signal, async operationSignal => {
+        const network = await runtime.getNetworkOperation();
+        const visualRecovery = input.visualFallback && input.collectionSessionId
+          ? liveSearchTabsFor(input.collectionSessionId, owner, true).visualRecovery : undefined;
+        const output = await mapWithConcurrency(browserPlans, 2, async plan => {
+          if (operationSignal?.aborted) return undefined;
+          await safelyReport(() => callbacks.onProviderStart?.(plan.provider, plan.platform));
+          let result: LiveBatchProviderResult;
+          try {
+            result = await runtime.captureManagedLiveSearch(plan, input, network, owner, operationSignal, callbacks.onProviderProgress, visualRecovery);
+          } catch (error) { result = failed(plan, error, operationSignal); }
+          await reportResult(result);
+          return result;
+        });
+        return output.filter(result => result !== undefined);
+      });
+    } catch (error) {
+      browserResults = browserPlans.map(plan => failed(plan, error, signal));
+      for (const result of browserResults) await reportResult(result);
+    } finally { if (input.collectionSessionId) idleLiveSearchTabs(input.collectionSessionId, owner); }
+  } else if (browserPlans.length > 0) {
+    const isRunning = await runtime.checkCdpRunning(9222);
     if (!isRunning) {
       // The launch page is a neutral keep-alive, never a duplicate search.
-      await launchRealChromeCdp(9222, "about:blank");
+      await runtime.launchRealChromeCdp(9222, "about:blank");
     }
-    let cdp: NativeCdp | undefined;
     let tabs: LiveSearchTabs | undefined;
     try {
       tabs = input.collectionSessionId ? liveSearchTabsFor(input.collectionSessionId, owner, input.visualFallback === true) : undefined;
-      cdp = await connectRealChromeCdp();
-      const targets = await cdp.send<NativeTargetList>("Target.getTargets", {}, undefined, 3000);
       // Each provider gets an owned background target. A small concurrency cap
       // reduces additive cross-platform latency without opening an unbounded
       // number of tabs or making per-provider pagination less strict.
       browserResults = await mapWithConcurrency(browserPlans, 2, async (plan) => {
         if (signal?.aborted) return undefined;
         await safelyReport(() => callbacks.onProviderStart?.(plan.provider, plan.platform));
+        let connection: NativeCdp | undefined;
         try {
+          connection = await runtime.connectRealChromeCdp();
           const res = await captureProviderViaNativeCdp(
-            cdp!,
+            connection,
             plan,
-            targets.targetInfos,
+            [],
             input.keyword,
             signal,
             input.interactiveWaitMs,
@@ -348,7 +379,7 @@ export async function runLiveBatchSearch(
           };
           await reportResult(failed);
           return failed;
-        }
+        } finally { connection?.close(); }
       }).then((results) => results.filter((result): result is LiveBatchProviderResult => result !== undefined));
     } catch (error) {
       browserResults = browserPlans.map((plan) => ({
@@ -367,9 +398,10 @@ export async function runLiveBatchSearch(
         await reportResult(result);
       }
     } finally {
-      if (signal?.aborted && cdp) await tabs?.close(cdp);
-      cdp?.close();
-      if (input.collectionSessionId) idleLiveSearchTabs(input.collectionSessionId, owner);
+      if (input.collectionSessionId) {
+        if (signal?.aborted) await releaseLiveSearchTabs(input.collectionSessionId, owner);
+        else idleLiveSearchTabs(input.collectionSessionId, owner);
+      }
     }
   }
 

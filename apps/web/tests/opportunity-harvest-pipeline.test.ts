@@ -7,21 +7,16 @@ import {
 } from "../server/harvest-pipeline";
 import { classifyEnterpriseOwnershipAndOrigin } from "../src/components/atlas/company-intelligence-catalog";
 
-test("DomainTaxonomyTool dynamically expands technical domain intent without hardcoded companies", () => {
+test("DomainTaxonomyTool expands alternate skill names while retaining the requested occupation", () => {
   const csharpIntent = DomainTaxonomyTool.expandIntent("C#", "上海");
   assert.equal(csharpIntent.rawKeyword, "C#");
   assert.equal(csharpIntent.region, "上海");
-  assert.ok(csharpIntent.domainSynonyms.includes("C#"));
-  assert.ok(csharpIntent.domainSynonyms.includes(".NET"));
-  assert.ok(csharpIntent.domainSynonyms.includes("上位机"));
-  // Ensure no hardcoded company names were injected
-  for (const s of csharpIntent.domainSynonyms) {
-    assert.equal(/特斯拉|星逻|中科|卡斯柯|西门子/i.test(s), false, `Should not inject company name: ${s}`);
-  }
-
-  const cppIntent = DomainTaxonomyTool.expandIntent("C++", "北京");
-  assert.ok(cppIntent.domainSynonyms.includes("Qt"));
-  assert.ok(cppIntent.domainSynonyms.includes("嵌入式软件"));
+  assert.deepEqual(csharpIntent.domainSynonyms, ["C#", "CSharp"]);
+  assert.deepEqual(DomainTaxonomyTool.expandIntent("C++").domainSynonyms, ["C++", "CPP"]);
+  assert.deepEqual(DomainTaxonomyTool.expandIntent("JavaScript").domainSynonyms, ["JavaScript", "JS"]);
+  assert.deepEqual(DomainTaxonomyTool.expandIntent("Java").domainSynonyms, ["Java"]);
+  assert.deepEqual(DomainTaxonomyTool.expandIntent("Python").domainSynonyms, ["Python"]);
+  assert.deepEqual(DomainTaxonomyTool.expandIntent("Senior JavaScript Engineer").domainSynonyms, ["Senior JavaScript Engineer", "Senior JS Engineer"]);
 });
 
 test("classifyEnterpriseOwnershipAndOrigin correctly classifies enterprises using dynamic statutory rules without static company dictionary", () => {
@@ -137,5 +132,5 @@ test("OpportunityHarvestPipeline executes chained stages and emits progress even
   // Stage 5 Receipt assembly check
   const receipt = pipeline.stage5_AssembleReceipt();
   assert.equal(receipt.intent.rawKeyword, "C#");
-  assert.ok(receipt.intent.domainSynonyms.length >= 3);
+  assert.deepEqual(receipt.intent.domainSynonyms, ["C#", "CSharp"]);
 });

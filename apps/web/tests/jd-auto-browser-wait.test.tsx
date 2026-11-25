@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { waitForAutoBrowserJob, type AutoBrowserGatePage } from "../server/jd-extractor.ts";
+import { autoExtractWithBrowser, waitForAutoBrowserJob, type AutoBrowserGatePage } from "../server/jd-extractor.ts";
 import { JdExtractionError, type JdFailureCode } from "../src/lib/jd-errors.ts";
 
 const bossMobile = "https://m.zhipin.com/mpa/html/weijd/weijd-job/fixtureToken?fromSource=2";
@@ -34,7 +34,7 @@ test("自动化浏览器遇到 BOSS 访问验证页时保持等待，用户完�
 
 test("页面文字显示人机验证时同样等待，而不是提前读取验证页", async () => {
   const fake = fakePage([
-    ...Array.from({ length: 30 }, () => ({ url: bossMobile, gate: "verification_required" as const })),
+    ...Array.from({ length: 30 }, () => ({ url: bossMobile, content: true, gate: "verification_required" as const })),
     { url: bossMobile, content: true },
   ]);
   await waitForAutoBrowserJob(fake.page, "BOSS直聘", { now: fake.now, pollMs: 1_000 });
@@ -85,4 +85,18 @@ test("取消请求时停止等待", async () => {
   const original = fake.page.waitForTimeout;
   fake.page.waitForTimeout = async (ms) => { await original(ms); controller.abort(new DOMException("cancel", "AbortError")); };
   await assert.rejects(waitForAutoBrowserJob(fake.page, "BOSS直聘", { now: fake.now, signal: controller.signal }), { name: "AbortError" });
+});
+
+test("standalone browser extraction delegates to the scoped JD session with the original cancellation", async () => {
+  const signal = new AbortController().signal;
+  const output = { text: "合成正文", method: "synthetic", provenance: { kind: "text" as const, observedAt: "2026-11-25T00:00:00Z" } };
+  const value = await autoExtractWithBrowser("job/synthetic_1", signal, {
+    async readOnce(owner, input, observedSignal) {
+      assert.match(owner, /^standalone-detail:/);
+      assert.equal(input, "https://www.zhipin.com/job_detail/synthetic_1.html");
+      assert.equal(observedSignal, signal);
+      return output;
+    },
+  });
+  assert.equal(value, output);
 });

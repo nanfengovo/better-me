@@ -4,7 +4,7 @@ import type { PlatformDetailLocations } from "@better-me/source-adapters/platfor
 // Keep this Vite server boundary independent of workspace package runtime resolution.
 const SourceTimestampSchema = z.string().datetime({ offset: true }).max(64);
 
-export type JobPlatform = "LinkedIn" | "猎聘" | "51JOB" | "BOSS直聘" | "Seek" | "Indeed" | "GradConnection";
+export type JobPlatform = "LinkedIn" | "猎聘" | "51JOB" | "BOSS直聘" | "Seek" | "Indeed" | "GradConnection" | "智联招聘";
 
 const HOSTS: Record<string, JobPlatform> = {
   "linkedin.com": "LinkedIn", "www.linkedin.com": "LinkedIn",
@@ -17,6 +17,7 @@ const HOSTS: Record<string, JobPlatform> = {
   "liepin.com": "猎聘", "www.liepin.com": "猎聘", "m.liepin.com": "猎聘",
   "51job.com": "51JOB", "www.51job.com": "51JOB", "jobs.51job.com": "51JOB",
   "m.51job.com": "51JOB", "msearch.51job.com": "51JOB", "we.51job.com": "51JOB", "q.51job.com": "51JOB",
+  "www.zhaopin.com": "智联招聘", "zhaopin.com": "智联招聘",
   "zhipin.com": "BOSS直聘", "www.zhipin.com": "BOSS直聘", "m.zhipin.com": "BOSS直聘",
   "seek.com.au": "Seek", "www.seek.com.au": "Seek",
   "seek.co.nz": "Seek", "www.seek.co.nz": "Seek",
@@ -30,6 +31,11 @@ const HOSTS: Record<string, JobPlatform> = {
   "uk.gradconnection.com": "GradConnection", "sg.gradconnection.com": "GradConnection", "hk.gradconnection.com": "GradConnection",
 };
 
+/** The observed standalone route encodes the employer and posting in the same opaque ID. */
+export function zhaopinDetailId(url: URL): string | undefined {
+  return url.pathname.match(/^\/jobdetail\/((?:CC|CZ)[a-z0-9]*J[0-9]+)\.htm\/?$/i)?.[1]?.toUpperCase();
+}
+
 /** The extractor only fetches these exact HTTPS hosts, including every redirect. */
 export function allowedJobUrl(input: string): { url: string; platform: JobPlatform } {
   let url: URL;
@@ -37,8 +43,9 @@ export function allowedJobUrl(input: string): { url: string; platform: JobPlatfo
   const host = url.hostname.toLowerCase();
   const platform = Object.hasOwn(HOSTS, host) ? HOSTS[host] : undefined;
   if (!platform || url.protocol !== "https:" || url.username || url.password || (url.port && url.port !== "443")) {
-    throw new Error("仅支持 51JOB、BOSS直聘、猎聘、LinkedIn、Seek、Indeed 和 GradConnection 的官方 HTTPS 链接。");
+    throw new Error("仅支持 51JOB、BOSS直聘、猎聘、智联招聘、LinkedIn、Seek、Indeed 和 GradConnection 的官方 HTTPS 链接。");
   }
+  if (platform === "智联招聘" && !zhaopinDetailId(url)) throw new Error("请打开智联招聘单个职位的详情页后复制链接。");
   url.hash = "";
   return { url: url.toString(), platform };
 }

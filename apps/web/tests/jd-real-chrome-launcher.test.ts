@@ -4,6 +4,7 @@ import {
   findRealBrowserBinary,
   checkCdpRunning,
   getRealChromeStatus,
+  isRealChromeRecruitmentUrl,
   realChromeLaunchCommand,
   scheduleLaunchActivation,
 } from "../server/jd-real-chrome-launcher";
@@ -61,4 +62,13 @@ test("getRealChromeStatus returns structured information", async () => {
   assert.equal(typeof status.binaryFound, "boolean");
   assert.equal(typeof status.message, "string");
   assert.equal(status.port, 49151);
+});
+
+test("explicit tab opening accepts hiring and login pages but refuses local or unrelated URLs", () => {
+  for (const url of ["https://www.zhipin.com/web/geek/jobs?query=C%23", "https://passport.liepin.com/account/v1/toLogin", "https://login.51job.com/login.php"]) {
+    assert.equal(isRealChromeRecruitmentUrl(url), true);
+  }
+  for (const url of ["http://127.0.0.1:9222/json/version", "https://192.168.1.1/", "https://host.internal/", "https://example.org/", "https://www.zhipin.com.evil.org/", "https://someone@www.zhipin.com/", "https://www.zhipin.com:8443/"]) {
+    assert.equal(isRealChromeRecruitmentUrl(url), false);
+  }
 });

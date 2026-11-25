@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test, { afterEach, mock } from "node:test";
 import { buildPlatformSearchRequest } from "@better-me/source-adapters/browser-contracts";
-import { readPlatformSearch, runLivePlatformBatchSearch, startPlatformSearch, releaseLivePlatformSearchTabs } from "../src/lib/platform-search-client.ts";
+import { readPlatformCollectionCapabilities, readPlatformSearch, runLivePlatformBatchSearch, startPlatformSearch, releaseLivePlatformSearchTabs } from "../src/lib/platform-search-client.ts";
 import { createJdStartRequestId } from "../src/lib/jd-start-request.ts";
 
 const input = { provider: "liepin", keyword: "C#", regionId: "cn-shanghai" } as const;
@@ -32,6 +32,21 @@ test("background collection capabilities are acknowledged exactly and cleanup ha
   const before = calls.length;
   await assert.rejects(releaseLivePlatformSearchTabs("not-a-session"), /标识无效/);
   assert.equal(calls.length, before);
+});
+
+test("job collection capability distinguishes static deployments, missing browser configuration and service failure", async () => {
+  let reply = new Response("<html/>", { headers: { "Content-Type": "text/html" } });
+  mock.method(globalThis, "fetch", async (_url, init) => {
+    assert.deepEqual(JSON.parse(String(init?.body)), { action: "capabilities" });
+    return reply;
+  });
+  assert.deepEqual(await readPlatformCollectionCapabilities(), { batch: "unavailable", dedicated: false });
+  reply = Response.json({ batch: "not-configured", dedicated: true });
+  assert.deepEqual(await readPlatformCollectionCapabilities(), { batch: "not-configured", dedicated: true });
+  reply = Response.json({ batch: "ready", dedicated: true });
+  assert.deepEqual(await readPlatformCollectionCapabilities(), { batch: "ready", dedicated: true });
+  reply = Response.json({ error: "unavailable" }, { status: 503 });
+  assert.deepEqual(await readPlatformCollectionCapabilities(), { batch: "failed", dedicated: false });
 });
 
 test("platform client preserves exact search input and validates the returned session", async () => {

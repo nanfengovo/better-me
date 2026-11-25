@@ -10,10 +10,11 @@ import type { NetworkOperation } from "./network-proxy";
 import { detailIdentity, extractPublicJobHtml, matchesJobUrl } from "./jd-extractor";
 import { validateBrowserSnapshot } from "./jd-browser-snapshot";
 import { createPersistentJobBrowser, type PersistentJobPageLease } from "./jd-persistent-browser";
-import { inspectNativeProfileOccupancy } from "./jd-native-edge";
+import { inspectNativeProfileOccupancies } from "./jd-native-edge";
 import { createBossResponseObserver } from "./jd-boss-response";
 import { VERIFICATION_HOSTS_51JOB } from "../src/lib/jd-verification-network";
 import { rebindPlatformDetailLocations } from "@better-me/source-adapters/platform-detail-locations";
+import { JD_LOGIN_DIALOG, JD_VERIFICATION_DIALOG } from "./jd-gate-patterns";
 
 const TIMEOUT_MS = 60_000;
 const MAX_DOCUMENT_BYTES = 2 * 1024 * 1024;
@@ -26,7 +27,7 @@ export function allowedBrowserResource(input: string, platform: JobPlatform): bo
   if (url.protocol !== "https:" || url.username || url.password || (url.port && url.port !== "443")) return false;
   const domain = {
     "51JOB": "51job.com", BOSS直聘: "zhipin.com", 猎聘: "liepin.com", LinkedIn: "linkedin.com",
-    Seek: "seek.com.au", Indeed: "indeed.com", GradConnection: "gradconnection.com",
+    Seek: "seek.com.au", Indeed: "indeed.com", GradConnection: "gradconnection.com", 智联招聘: "zhaopin.com",
   }[platform];
   const observedCdnHosts: Record<JobPlatform, string[]> = {
     "51JOB": [
@@ -42,6 +43,7 @@ export function allowedBrowserResource(input: string, platform: JobPlatform): bo
     Seek: ["seek.com", "seek.co.nz", "seeklearning.com.au", "seekbusiness.com.au", "seek.com.au"],
     Indeed: ["indeed.com", "indeed.net", "indeedstatic.com", "indeed.ca", "indeed.co.uk", "indeed.com.au"],
     GradConnection: ["gradconnection.com", "gradconnection.co.nz", "gradconnection.co.uk"],
+    智联招聘: [],
   };
   return url.hostname === domain || url.hostname.endsWith(`.${domain}`)
     || observedCdnHosts[platform].includes(url.hostname)
@@ -148,8 +150,15 @@ export const VISIBLE_JOB_SNAPSHOT = `(() => {
     }
     if (hidden) continue;
     const text=modal.innerText||'';
-    const gate=/(?:安全验证|人机验证|访问验证|请.{0,8}验证码|verify.{0,15}human)/i.test(text)?'verification_required':/(?:请先登录|请登录|登录后查看|sign in to continue)/i.test(text)?'login_required':undefined;
+    const gate=${JD_VERIFICATION_DIALOG}.test(text)?'verification_required':${JD_LOGIN_DIALOG}.test(text)?'login_required':undefined;
     if (gate) return {html:'',url:location.href,title:document.title,gate,pageLoad};
+  }
+  // Zhaopin's guest clamp leaves text nodes in the DOM. A class marker or an
+  // actually clipped content box cannot be promoted to the complete JD.
+  const zhaopinDetail = /^(www\\.)?zhaopin\\.com$/.test(location.hostname) && /^\\/jobdetail\\//.test(location.pathname);
+  if (zhaopinDetail) {
+    const loginGate = document.querySelector('.job-detail-login-gate,.describtion-card__detail-content--guest-clamp');
+    if (loginGate && isVisible(loginGate)) return {html:'',url:location.href,title:document.title,gate:'login_required',pageLoad};
   }
   const clone = document.documentElement.cloneNode(true);
   const source = [document.documentElement, ...document.documentElement.querySelectorAll('*')];
@@ -164,6 +173,12 @@ export const VISIBLE_JOB_SNAPSHOT = `(() => {
     const style=getComputedStyle(element);
     if (element.hidden || element.getAttribute('aria-hidden')==='true' || style.display==='none' || style.visibility==='hidden' || style.visibility==='collapse' || style.opacity==='0') remove.push(copy);
     if (['iframe','template','noscript','input','textarea','select','button'].includes(tag)) remove.push(copy);
+    if (zhaopinDetail && element.matches('.describtion-card__detail-content')) {
+      for (let box=element;box&&!box.matches('.describtion-card');box=box.parentElement) {
+        const css=getComputedStyle(box);
+        if ((css.overflowY==='hidden'||css.overflowY==='clip')&&box.scrollHeight>box.clientHeight+1) { remove.push(copy); break; }
+      }
+    }
   }
   remove.forEach(element=>element.remove());
   clone.querySelectorAll('nav,aside,footer,.recommend,.recommendation,.recommendations,.job-recommend,.job-recommend-list,.related-jobs,.company-info-box').forEach(element=>element.remove());
@@ -173,7 +188,7 @@ export const VISIBLE_JOB_SNAPSHOT = `(() => {
 
 let jobBrowserProfileRoot = path.resolve(import.meta.dirname, "../../../data/recruitment-browser");
 const createBrowserPool = (rootDirectory: string) => createPersistentJobBrowser({
-  rootDirectory, allowedResource: allowedBrowserResource, inspectProfileOccupancy: inspectNativeProfileOccupancy,
+  rootDirectory, allowedResource: allowedBrowserResource, inspectProfileOccupancies: inspectNativeProfileOccupancies,
 });
 export let persistentJobBrowser = createBrowserPool(jobBrowserProfileRoot);
 export function getJobBrowserProfileRoot() { return jobBrowserProfileRoot; }

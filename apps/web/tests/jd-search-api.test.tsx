@@ -21,6 +21,15 @@ test("real loopback search HTTP checks same-origin, bounded JSON and input befor
   const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`, headers = { origin: url, "content-type": "application/json" };
   const send = (body: unknown, extra: Record<string, string> = {}) => fetch(url, { method: "POST", headers: { ...headers, ...extra }, body: JSON.stringify(body) });
   try {
+    assert.equal((await send({ action: "capabilities" }, { origin: "https://unrelated.invalid" })).status, 403);
+    const capabilities = await send({ action: "capabilities" });
+    assert.equal(capabilities.status, 200);
+    assert.equal(capabilities.headers.get("cache-control"), "no-store");
+    const reported = await capabilities.json();
+    assert.deepEqual(Object.keys(reported).sort(), ["batch", "dedicated"]);
+    assert.ok(["ready", "not-configured"].includes(reported.batch));
+    assert.equal(reported.dedicated, true);
+    assert.equal(calls.length, 0, "capability probing cannot start a platform session");
     assert.equal((await send({ action: "harvest-visual-status" }, { origin: "https://unrelated.invalid" })).status, 403);
     const visualStatus = await send({ action: "harvest-visual-status" });
     assert.equal(visualStatus.status, 200);

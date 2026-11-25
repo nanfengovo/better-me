@@ -3,8 +3,10 @@ import { z } from "zod";
 import { allowedJobUrl, type JobPlatform } from "../src/lib/jd-source";
 import type { JobSearchCard, JobSearchCaptureResult, JobSearchCaptureStatus } from "../src/lib/job-search-types";
 import { SearchProjectionDiagnosticsSchema, type BrowserSnapshot } from "./jd-browser-snapshot";
+import { JD_LOGIN_PROMPT, JD_VERIFICATION_PROMPT } from "./jd-gate-patterns";
 
 export type { JobSearchCard, JobSearchCaptureResult, JobSearchCaptureStatus, JobSearchField } from "../src/lib/job-search-types";
+type SearchJobPlatform = Exclude<JobPlatform, "智联招聘">;
 type DomNode = CheerioAPI["_root"]["children"][number];
 
 const MAX_HTML_BYTES = 2 * 1024 * 1024;
@@ -26,7 +28,7 @@ export const JobSearchCaptureConfigSchema = z.object({
 }).strict();
 export type JobSearchCaptureConfig = z.infer<typeof JobSearchCaptureConfigSchema>;
 
-export const JOB_SEARCH_CAPTURE_CONFIGS: Readonly<Record<JobPlatform, JobSearchCaptureConfig>> = {
+export const JOB_SEARCH_CAPTURE_CONFIGS: Readonly<Record<SearchJobPlatform, JobSearchCaptureConfig>> = {
   "51JOB": {
     platform: "51JOB", cardSelectors: [".joblist-item", ".joblistitem", ".job-list-item", ".j_joblist > .e"],
     titleSelectors: [".jobname", ".job-name", ".job-title", ".jname", ".t1 a"],
@@ -102,13 +104,11 @@ export type JobSearchSnapshot = Pick<BrowserSnapshot, "html" | "url" | "title" |
 
 const EXCLUDED = "script,style,template,noscript,iframe,frame,input,textarea,select,option,nav,aside,footer,.recommend,.recommendation,.recommendations,.job-recommend,.job-recommend-list,.related-jobs";
 const GATE_SELECTORS = "[role='dialog'],[aria-modal='true'],dialog[open],.login-mask,.login-panel,.login-page,.verify-wrap,.verify-box,.captcha-container,.geetest_panel,.security-check";
-const VERIFICATION = /请.{0,15}(?:安全验证|人机验证|访问验证|验证码)|完成.{0,8}(?:安全验证|人机验证)|拖动.{0,12}滑块|verify.{0,25}(?:human|identity)|checking your browser|security verification|安全中心发现您的.{0,20}(?:账号|帐号|IP)/i;
-const LOGIN = /请先登录|请登录后|登录后(?:查看|浏览|继续)|sign in to (?:view|continue|see)|join to (?:view|see)/i;
 const EMPTY = /(?:暂无|没有|未找到|暂未找到|未搜索到).{0,15}(?:相关|符合|匹配)?.{0,10}(?:职位|岗位)|no (?:matching |relevant |search )?(?:jobs|results)(?: found)?|we couldn.t find any jobs/i;
 const NOT_PUBLICATION = /更新|活跃|在线|上线|回复|刷新|updated?|active|replied|viewed|promoted/i;
 const text = (value: string) => value.replace(/\u00a0/g, " ").replace(/\s+/g, " ").trim();
 
-function detailIdentity(input: string, platform: JobPlatform, base: string): { url: string; id: string } | undefined {
+function detailIdentity(input: string, platform: SearchJobPlatform, base: string): { url: string; id: string } | undefined {
   try {
     const allowed = allowedJobUrl(new URL(input, base).toString());
     if (allowed.platform !== platform) return;
@@ -117,7 +117,7 @@ function detailIdentity(input: string, platform: JobPlatform, base: string): { u
       const jk = url.searchParams.get("jk");
       if (jk && /^[a-z\d_-]+$/i.test(jk)) return { url: allowed.url, id: jk };
     }
-    const patterns: Record<JobPlatform, RegExp[]> = {
+    const patterns: Record<SearchJobPlatform, RegExp[]> = {
       BOSS直聘: [/^\/job_detail\/([a-z\d_-]+)\.html\/?$/i, /^\/mpa\/html\/weijd\/weijd-job\/([a-z\d_-]+)\/?$/i],
       猎聘: [/^\/job\/(\d+)\.shtml\/?$/i],
       "51JOB": [/^\/jobs\/(?:[^/]+\/)*(\d+)\.html\/?$/i, ...(url.hostname === "jobs.51job.com" ? [/^\/(?!jobs\/)[^/]+\/(\d+)\.html\/?$/i] : [])],
@@ -133,8 +133,8 @@ function detailIdentity(input: string, platform: JobPlatform, base: string): { u
   } catch { /* A card must carry an actual allowed single-job URL. */ }
 }
 
-function searchPage(url: URL, platform: JobPlatform): boolean {
-  const patterns: Record<JobPlatform, RegExp> = {
+function searchPage(url: URL, platform: SearchJobPlatform): boolean {
+  const patterns: Record<SearchJobPlatform, RegExp> = {
     "51JOB": /^\/pc\/search\/?$/i,
     BOSS直聘: /^(?:\/web\/geek\/jobs?\/?|\/c\d{9}\/)$/i,
     猎聘: /^(?:\/zhaopin\/?|\/city-[a-z]+\/)$/i,
@@ -205,6 +205,7 @@ export function extractJobSearchCards(
     if (allowed.platform !== platform) return stopped("unsupported_page", "当前页面与所选岗位平台不一致。");
     base.url = allowed.url; page = new URL(allowed.url);
   } catch { return stopped("unsupported_page", "当前页面不是允许的官方 HTTPS 平台页面。"); }
+  if (platform === "智联招聘") return stopped("unsupported_page", "智联招聘请打开单个职位详情并使用专用浏览器读取。");
   const config = JobSearchCaptureConfigSchema.parse(options.config ?? JOB_SEARCH_CAPTURE_CONFIGS[platform]);
   if (config.platform !== platform || options.limit !== undefined && (!Number.isInteger(options.limit) || options.limit < 1 || options.limit > MAX_CARDS)) throw new Error("搜索卡片配置或数量上限无效。");
   const limit = options.limit ?? MAX_CARDS;
@@ -214,13 +215,13 @@ export function extractJobSearchCards(
   sanitize($);
   parserCounts.afterSanitize = configuredRootCount($, config);
   const visibleText = text($("body").text() || $.root().text());
-  if (snapshot.gate === "verification_required" || VERIFICATION.test(visibleText)) return stopped("verification_required", "原站要求人工完成访问验证，尚未确认搜索结果数量。");
+  if (snapshot.gate === "verification_required" || JD_VERIFICATION_PROMPT.test(visibleText)) return stopped("verification_required", "原站要求人工完成访问验证，尚未确认搜索结果数量。");
   if (snapshot.gate === "login_required") return stopped("login_required", "原站要求登录后查看，尚未确认搜索结果数量。");
   for (const node of $(GATE_SELECTORS).toArray()) {
-    if (LOGIN.test(text($(node).text()))) return stopped("login_required", "原站显示登录阻断，尚未确认搜索结果数量。");
+    if (JD_LOGIN_PROMPT.test(text($(node).text()))) return stopped("login_required", "原站显示登录阻断，尚未确认搜索结果数量。");
   }
   if (!searchPage(page, platform)) {
-    if (LOGIN.test(visibleText) || /\/(?:login|checkpoint|authwall|uas\/login)(?:\/|$)/i.test(page.pathname) && /登录|sign in|log in/i.test(visibleText)) return stopped("login_required", "当前为原站登录页面，尚未确认搜索结果数量。");
+    if (JD_LOGIN_PROMPT.test(visibleText) || /\/(?:login|checkpoint|authwall|uas\/login)(?:\/|$)/i.test(page.pathname) && /登录|sign in|log in/i.test(visibleText)) return stopped("login_required", "当前为原站登录页面，尚未确认搜索结果数量。");
     return stopped("unsupported_page", "当前页面不是已支持的岗位搜索列表，未读取详情页推荐岗位。");
   }
   $(EXCLUDED).remove();
@@ -278,7 +279,7 @@ export function extractJobSearchCards(
     seen.add(target.id);
   }
   if (!cards.length) {
-    if (LOGIN.test(visibleText)) return stopped("login_required", "原站提示登录后查看，尚未确认搜索结果数量。");
+    if (JD_LOGIN_PROMPT.test(visibleText)) return stopped("login_required", "原站提示登录后查看，尚未确认搜索结果数量。");
     let explicitEmpty = false;
     try { explicitEmpty = [".betterme-search-empty", ...config.emptySelectors].some((candidate) => $(candidate).toArray().some((node) => EMPTY.test(text($(node).text())))); }
     catch { /* An invalid empty selector is not evidence of zero matches. */ }
@@ -288,7 +289,7 @@ export function extractJobSearchCards(
   const warnings = ["仅读取当前已渲染搜索卡片；未读取完整 JD、核实在招状态或遍历其他页面。"];
   if (truncated) warnings.push(`本页读取达到预算或内容被截断，最多保留 ${limit} 张卡片。`);
   if (rejected) warnings.push(`${rejected} 张候选缺少唯一单岗链接或标题，已跳过，不能据此推断完整结果数。`);
-  if (LOGIN.test(visibleText)) warnings.push("页面另有登录后查看更多的提示，当前已读取卡片不代表全部结果。");
+  if (JD_LOGIN_PROMPT.test(visibleText)) warnings.push("页面另有登录后查看更多的提示，当前已读取卡片不代表全部结果。");
   return { ...base, status: "ready", cards, partial: true, warnings };
 }
 
@@ -322,7 +323,7 @@ export function buildVisibleJobSearchSnapshot(config?: JobSearchCaptureConfig): 
       }
       return value;
     };
-    const verification=${VERIFICATION.toString()},login=${LOGIN.toString()},empty=${EMPTY.toString()};
+    const verification=${JD_VERIFICATION_PROMPT.toString()},login=${JD_LOGIN_PROMPT.toString()},empty=${EMPTY.toString()};
     const bodyText=renderedText(document.body);
     for(const dialog of document.querySelectorAll(${JSON.stringify(GATE_SELECTORS)})){
       if(!visible(dialog))continue;const value=renderedText(dialog);

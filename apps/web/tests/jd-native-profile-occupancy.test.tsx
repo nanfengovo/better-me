@@ -130,3 +130,17 @@ test("concurrent no-handle stops share one observation and block acquisition unt
   await assert.rejects(browser.acquire(undefined, new AbortController().signal), isUnavailable);
   complete("clear"); await first; assert.equal(checks, 1); assert.equal(launches, 0); assert.equal(browser.hasUnclosed!(), false);
 });
+
+test("Windows exact-platform inspection coalesces eight and concurrent reads without retaining stale evidence", async () => {
+  const { createWindowsProfileOccupancyInspector } = await import("../server/jd-native-edge.ts");
+  const profiles = Array.from({ length: 8 }, (_, index) => `C:/synthetic/runtime/recruitment-browser/platform-${index}/profile`);
+  let reads = 0, state: unknown = snapshot(`msedge.exe --user-data-dir="${profiles[2]}"`);
+  const inspector = createWindowsProfileOccupancyInspector(async () => { reads++; return state; });
+  const [all, native] = await Promise.all([inspector(profiles), inspector([profiles[2]!])]);
+  assert.equal(reads, 1);
+  assert.deepEqual(all, ["clear", "clear", "occupied", "clear", "clear", "clear", "clear", "clear"]);
+  assert.deepEqual(native, ["occupied"]);
+  state = snapshot(null, `msedge.exe --user-data-dir="${profiles[7]}"`);
+  assert.deepEqual(await inspector(profiles), ["unknown", "unknown", "unknown", "unknown", "unknown", "unknown", "unknown", "occupied"]);
+  assert.equal(reads, 2);
+});

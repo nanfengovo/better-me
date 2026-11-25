@@ -59,7 +59,7 @@ export function createJobSessionRouter(standard: JobSessionBackend, liepin: JobS
   const now = options.requestOptions?.now ?? Date.now;
   const maxRecords = options.requestOptions?.maxRecords ?? 256;
   type StartRequest = {
-    owner: string; url: string; kind: "detail" | "search"; selected: JobSessionBackend; createdAt: number;
+    owner: string; url: string; searchScope?: string; kind: "detail" | "search"; selected: JobSessionBackend; createdAt: number;
     abort: AbortController; pending?: Promise<BrowserSessionInfo>; settled: boolean;
     ended: boolean; info?: BrowserSessionInfo; error?: unknown; cleanup?: Promise<boolean>;
   };
@@ -75,13 +75,10 @@ export function createJobSessionRouter(standard: JobSessionBackend, liepin: JobS
     try { return buildPlatformSearchRequest(input); }
     catch { throw new JdExtractionError({ code: "invalid_link", stage: "service", message: "平台搜索条件无效，请使用已配置的平台和地区。" }); }
   };
-  const searchInput = (source: ReturnType<typeof searchSourceFor>): PlatformSearchInput => ({
-    provider: source.provider, keyword: source.keyword, ...(source.region ? { regionId: source.region.id } : {}),
-  });
   const selectSearch = (source: ReturnType<typeof searchSourceFor>) => {
-    // Search routing is independent of legacy detail-route configuration.
-    const selected = source.platform === "51JOB" ? job51 : source.platform === "BOSS直聘" ? boss : source.platform === "猎聘" ? liepin : standard;
-    if (!selected?.startSearch) throw new JdExtractionError({ code: "service_unavailable", stage: "service", message: "当前平台尚未提供搜索页读取，请更新本地服务。" });
+    // Search routing uses the standard visible browser when the host has no native engine.
+    const selected = source.platform === "51JOB" ? job51 ?? standard : source.platform === "BOSS直聘" ? boss ?? standard : source.platform === "猎聘" ? liepin : standard;
+    if (!selected.startSearch) throw new JdExtractionError({ code: "service_unavailable", stage: "service", message: "当前平台尚未提供搜索页读取，请更新本地服务。" });
     return selected;
   };
   const select = (source: ReturnType<typeof sourceFor>) => {
@@ -106,15 +103,15 @@ export function createJobSessionRouter(standard: JobSessionBackend, liepin: JobS
       if (now() > request.createdAt + JD_START_REQUEST_WINDOW_MS && request.settled && !request.cleanup && !active(request) && cleared(request)) requests.delete(key);
     }
   };
-  type RequestSource = { url: string; kind: StartRequest["kind"]; select: () => JobSessionBackend; open: (signal: AbortSignal) => Promise<BrowserSessionInfo> };
-  const binding = (owner: string, source: Pick<RequestSource, "url" | "kind">, requestId: string, purpose: "start" | "cancel" = "start") => {
+  type RequestSource = { url: string; searchScope?: string; kind: StartRequest["kind"]; select: () => JobSessionBackend; open: (signal: AbortSignal) => Promise<BrowserSessionInfo> };
+  const binding = (owner: string, source: Pick<RequestSource, "url" | "kind" | "searchScope">, requestId: string, purpose: "start" | "cancel" = "start") => {
     const createdAt = jdStartRequestCreatedAt(requestId);
     if (!Number.isFinite(createdAt)) throw new JdExtractionError({ code: "invalid_link", stage: "service", message: "启动请求标识无效，请刷新本地工作台。" });
     prune();
     const existing = requests.get(requestId);
     // A logical request retains its original engine even after an idle routing
     // change. Replays cannot start again, and exact cleanup targets that engine.
-    if (existing && (existing.owner !== owner || existing.url !== source.url || existing.kind !== source.kind)) throw new JdExtractionError({ code: "job_mismatch", stage: "service", message: "启动请求已绑定其他岗位、搜索或窗口，未操作已有会话。" });
+    if (existing && (existing.owner !== owner || existing.url !== source.url || existing.kind !== source.kind || existing.searchScope !== source.searchScope)) throw new JdExtractionError({ code: "job_mismatch", stage: "service", message: "启动请求已绑定其他岗位、搜索或窗口，未操作已有会话。" });
     // An old ID cannot launch a new page, but exact cancellation remains useful
     // after a user pauses or a completed record has already been pruned.
     if (!existing && (createdAt > now() + JD_START_REQUEST_FUTURE_SKEW_MS || (purpose === "start" && now() > createdAt + JD_START_REQUEST_WINDOW_MS))) throw expired();
@@ -149,7 +146,7 @@ export function createJobSessionRouter(standard: JobSessionBackend, liepin: JobS
       if (existing.settled && !active(existing)) { existing.ended = true; throw expired(); }
       return waitForRequest(existing.settled && existing.info ? Promise.resolve(existing.info) : existing.pending!, signal, existing.abort.signal);
     }
-    const request: StartRequest = { owner, url: source.url, kind: source.kind, selected: source.select(), createdAt, abort: new AbortController(), settled: false, ended: false };
+    const request: StartRequest = { owner, url: source.url, searchScope: source.searchScope, kind: source.kind, selected: source.select(), createdAt, abort: new AbortController(), settled: false, ended: false };
     requests.set(requestId, request);
     // Waiter cancellation only detaches that HTTP call. Exact cancellation,
     // lifecycle cleanup, or the finite logical deadline owns this launch.
@@ -165,7 +162,7 @@ export function createJobSessionRouter(standard: JobSessionBackend, liepin: JobS
   };
   const cancelBoundRequest = async (owner: string, source: RequestSource, requestId: string): Promise<{ cancelled: true; closed: boolean }> => {
     const { existing, createdAt } = binding(owner, source, requestId, "cancel");
-    const request: StartRequest = existing ?? { owner, url: source.url, kind: source.kind, selected: source.select(), createdAt, abort: new AbortController(), settled: true, ended: true };
+    const request: StartRequest = existing ?? { owner, url: source.url, searchScope: source.searchScope, kind: source.kind, selected: source.select(), createdAt, abort: new AbortController(), settled: true, ended: true };
     // Preserve a pre-launch cancellation so a delayed POST cannot reopen it.
     if (!existing) requests.set(requestId, request);
     request.ended = true; request.abort.abort(expired());
@@ -224,8 +221,8 @@ export function createJobSessionRouter(standard: JobSessionBackend, liepin: JobS
     async startSearch(owner: string, input: PlatformSearchInput, signal?: AbortSignal): Promise<BrowserSessionInfo> {
       signal?.throwIfAborted();
       if (starting || draining || stopping) throw unavailable();
-      const request = searchSourceFor(input), selected = selectSearch(request), validated = searchInput(request);
-      return launch(owner, selected, operationSignal => selected.startSearch!(owner, validated, operationSignal), signal);
+      const request = searchSourceFor(input), selected = selectSearch(request);
+      return launch(owner, selected, operationSignal => selected.startSearch!(owner, request.input, operationSignal), signal);
     },
     async startRequest(owner: string, input: string, requestId: string, signal?: AbortSignal): Promise<BrowserSessionInfo> {
       signal?.throwIfAborted();
@@ -238,12 +235,12 @@ export function createJobSessionRouter(standard: JobSessionBackend, liepin: JobS
     },
     async startSearchRequest(owner: string, input: PlatformSearchInput, requestId: string, signal?: AbortSignal): Promise<BrowserSessionInfo> {
       signal?.throwIfAborted();
-      const source = searchSourceFor(input), validated = searchInput(source);
-      return startBoundRequest(owner, { url: source.url, kind: "search", select: () => selectSearch(source), open: operationSignal => router.startSearch(owner, validated, operationSignal) }, requestId, signal);
+      const source = searchSourceFor(input);
+      return startBoundRequest(owner, { url: source.url, searchScope: JSON.stringify(source.input), kind: "search", select: () => selectSearch(source), open: operationSignal => router.startSearch(owner, source.input, operationSignal) }, requestId, signal);
     },
     async cancelSearchStart(owner: string, input: PlatformSearchInput, requestId: string): Promise<{ cancelled: true; closed: boolean }> {
-      const source = searchSourceFor(input), validated = searchInput(source);
-      return cancelBoundRequest(owner, { url: source.url, kind: "search", select: () => selectSearch(source), open: operationSignal => router.startSearch(owner, validated, operationSignal) }, requestId);
+      const source = searchSourceFor(input);
+      return cancelBoundRequest(owner, { url: source.url, searchScope: JSON.stringify(source.input), kind: "search", select: () => selectSearch(source), open: operationSignal => router.startSearch(owner, source.input, operationSignal) }, requestId);
     },
     read: (owner: string, id: string, signal?: AbortSignal) => backend(id).read(owner, id, signal),
     readSearch: (owner: string, id: string, signal?: AbortSignal): Promise<JobSearchCaptureResult> => {

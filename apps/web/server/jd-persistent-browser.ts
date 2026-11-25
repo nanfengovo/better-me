@@ -1,5 +1,6 @@
 import { chromium, type BrowserContext, type Page } from "playwright-core";
-import { mkdir, unlink } from "node:fs/promises";
+import { mkdir } from "node:fs/promises";
+import { existsSync } from "node:fs";
 import path from "node:path";
 import type { JobPlatform } from "../src/lib/jd-source";
 import { JdExtractionError } from "../src/lib/jd-errors";
@@ -11,10 +12,9 @@ export type PersistentJobBrowserOptions = {
   /** A private application-data directory, never a person's daily browser profile. */
   rootDirectory?: string;
   launch?: PersistentJobBrowserLaunch;
-  /** Optional Chrome DevTools Protocol endpoint to take over an already opened real browser */
-  cdpUrl?: string;
   /** Read-only exact profile inspection; absence cannot prove an explicit stop. */
   inspectProfileOccupancy?: (profileDirectory: string) => Promise<"clear" | "occupied" | "unknown">;
+  inspectProfileOccupancies?: (profileDirectories: readonly string[]) => Promise<Array<"clear" | "occupied" | "unknown">>;
   allowedResource: (input: string, platform: JobPlatform) => boolean;
 };
 export type PersistentJobPageOptions = { signal?: AbortSignal; targetUrl?: string; acquisition?: PersistentJobPageAcquisitionObserver };
@@ -38,6 +38,7 @@ const PLATFORMS: Record<JobPlatform, { directory: string; origin: string }> = {
   "51JOB": { directory: "51job", origin: "https://msearch.51job.com" },
   BOSS直聘: { directory: "boss", origin: "https://m.zhipin.com" },
   猎聘: { directory: "liepin", origin: "https://m.liepin.com" },
+  智联招聘: { directory: "zhaopin", origin: "https://www.zhaopin.com" },
   LinkedIn: { directory: "linkedin", origin: "https://www.linkedin.com" },
   Seek: { directory: "seek", origin: "https://www.seek.com.au" },
   Indeed: { directory: "indeed", origin: "https://www.indeed.com" },
@@ -46,6 +47,14 @@ const PLATFORMS: Record<JobPlatform, { directory: string; origin: string }> = {
 
 function unavailable(message: string, cause?: unknown): JdExtractionError {
   return new JdExtractionError({ code: "browser_unavailable", stage: "service", message }, cause === undefined ? undefined : { cause });
+}
+
+/** Mirrors the native Playwright channel selected when launching a managed profile. */
+export function managedJobBrowserAvailable() {
+  if (process.platform === "darwin") return existsSync("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome");
+  if (process.platform === "win32") return [process.env.LOCALAPPDATA, process.env["ProgramFiles"], process.env["ProgramFiles(x86)"]]
+    .some(root => root && existsSync(path.join(root, "Microsoft", "Edge", "Application", "msedge.exe")));
+  return existsSync("/opt/google/chrome/chrome");
 }
 
 function platformDetails(platform: JobPlatform) {
@@ -213,14 +222,15 @@ export function createPersistentJobBrowser(options: PersistentJobBrowserOptions)
     try {
       await mkdir(slot.profileDirectory, { recursive: true, mode: 0o700 });
       if (slot.retired) throw slot.reason;
-      for (const file of ["SingletonLock", "SingletonSocket", "SingletonCookie"]) {
-        try {
-          await unlink(path.join(slot.profileDirectory, file));
-        } catch { /* Best-effort operation: preserve the surrounding fallback on failure. */ }
+      if (!options.launch && (options.inspectProfileOccupancies || options.inspectProfileOccupancy)) {
+        const occupancy = options.inspectProfileOccupancies
+          ? (await options.inspectProfileOccupancies([slot.profileDirectory]))[0]
+          : await options.inspectProfileOccupancy?.(slot.profileDirectory);
+        if (occupancy !== "clear") throw unavailable("专用浏览器登录目录仍被占用或无法核对，请处理原窗口后重试。");
       }
+      if (slot.retired) throw slot.reason;
       const isTestLaunch = Boolean(options.launch);
       const defaultArgs = isTestLaunch ? ["--no-proxy-server"] : [
-        "--disable-blink-features=AutomationControlled",
         "--no-default-browser-check",
         "--no-first-run",
         "--no-proxy-server",
@@ -237,28 +247,6 @@ export function createPersistentJobBrowser(options: PersistentJobBrowserOptions)
       state = { context, alive: true, closed: false, pages: new Set(), failedPages: new Set() };
       slot.state = state;
       unclosed.add(slot);
-      if (!isTestLaunch) {
-        await context.addInitScript(`(() => {
-          try {
-            Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
-          } catch (_) {}
-          try {
-            if (!window.chrome) {
-              window.chrome = { runtime: {} };
-            }
-          } catch (_) {}
-          try {
-            Object.defineProperty(navigator, 'plugins', {
-              get: () => [1, 2, 3, 4, 5],
-            });
-          } catch (_) {}
-          try {
-            Object.defineProperty(navigator, 'languages', {
-              get: () => ['zh-CN', 'zh', 'en'],
-            });
-          } catch (_) {}
-        })()`);
-      }
       const currentState = state;
       context.on("close", () => {
         currentState.alive = false;
@@ -438,13 +426,18 @@ export function createPersistentJobBrowser(options: PersistentJobBrowserOptions)
       if (mode === "owned-only") return;
       // The fixed profile list belongs to this pool. A process match prevents a
       // false success; it never grants ownership to attach, close, or kill it.
-      await Promise.all((Object.keys(PLATFORMS) as JobPlatform[]).map(async (platform) => {
-        let occupancy = "unknown";
-        try { occupancy = await options.inspectProfileOccupancy?.(path.join(rootDirectory, PLATFORMS[platform].directory, "profile")) ?? "unknown"; }
-        catch { /* Unreadable OS evidence cannot prove absence. */ }
-        if (occupancy === "clear") unconfirmedProfiles.delete(platform);
+      const platforms = Object.keys(PLATFORMS) as JobPlatform[];
+      const profiles = platforms.map(platform => path.join(rootDirectory, PLATFORMS[platform].directory, "profile"));
+      const states = options.inspectProfileOccupancies
+        ? await options.inspectProfileOccupancies(profiles).catch(() => [])
+        : await Promise.all(profiles.map(async profile => {
+          try { return await options.inspectProfileOccupancy?.(profile); }
+          catch { return undefined; }
+        }));
+      for (const [index, platform] of platforms.entries()) {
+        if (states[index] === "clear") unconfirmedProfiles.delete(platform);
         else unconfirmedProfiles.add(platform);
-      }));
+      }
       if (unconfirmedProfiles.size) throw unavailable("部分岗位专用目录仍被占用或尚未核实，本次服务未确认浏览器已关闭。请手动关闭该工具窗口，再重试关闭专用浏览器。");
     })().finally(() => { if (stopping === pending) { stopping = undefined; stoppingMode = undefined; } });
     stopping = pending;

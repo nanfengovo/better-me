@@ -4,6 +4,7 @@ import {
   type PlatformSearchProvider,
 } from "@better-me/source-adapters";
 import { focusRealChromeWindow } from "./jd-real-chrome-launcher";
+import { matchesPlannedJobSearchUrl } from "./jd-session-router";
 import { type NativeCdp, type NativeTargetList } from "./jd-native-cdp";
 import { NATIVE_ROOT_SCROLL_STYLES, projectNativeDomSnapshot } from "./jd-cdp-dom-snapshot";
 import { extractJobSearchCards, type JobSearchCard } from "./jd-search-capture";
@@ -23,7 +24,6 @@ import {
   createLiveBatchCoverage,
   decideBossScrollBoundary,
   decideLiveBatchAdvance,
-  extractCardsFromRawDomSnapshot,
   extractCardsViaEvaluate,
   getPlatformExpandedUrls,
   isBOSSListLoading,
@@ -58,7 +58,7 @@ export async function captureProviderViaNativeCdp(
   focusForInteractiveWait: (port: number) => Promise<boolean> = focusRealChromeWindow,
   onProviderProgress?: (progress: LiveBatchProviderProgress) => void | Promise<void>,
   retainDiagnostic: typeof retainHarvestDiagnostic = retainHarvestDiagnostic,
-  tabs?: LiveSearchTabs,
+  tabs?: Pick<LiveSearchTabs, "acquire">,
   visualRecovery?: HarvestVisualRecovery,
 ): Promise<LiveBatchProviderResult> {
   let targetId: string | undefined;
@@ -72,8 +72,10 @@ export async function captureProviderViaNativeCdp(
   let failedRequests = 0;
   let failedDocuments = 0, failedScripts = 0, failedDataRequests = 0, limitedDataResponses = 0;
   let documentStatus: number | undefined;
+  let mainFrameId: string | undefined;
   let lease: LiveSearchTabLease | undefined;
   let reusable = false;
+  let lastConfirmedUrl = plan.url;
 
   try {
     // Never attach to an arbitrary platform tab. Even a matching query can be
@@ -131,6 +133,7 @@ export async function captureProviderViaNativeCdp(
       const id = typeof params.requestId === "string" ? params.requestId : "";
       if (event.method === "Network.requestWillBeSent" && ["Document", "XHR", "Fetch", "Script"].includes(String(params.type)) && pendingRequests.size < 10000) {
         pendingRequests.add(id); requestTypes.set(id, String(params.type));
+        if (params.type === "Document" && (!params.frameId || params.frameId === mainFrameId)) documentStatus = undefined;
         if (isHarvestBootstrapRequest(plan.provider, String(params.type), (params.request as { url?: unknown } | undefined)?.url)) pendingBootstrapRequests.add(id);
       }
       if (event.method === "Network.loadingFinished" || event.method === "Network.loadingFailed") {
@@ -146,7 +149,7 @@ export async function captureProviderViaNativeCdp(
       // A restricted ad/analytics XHR alone is not a blocked jobs API.
       if (event.method === "Network.responseReceived" && ["XHR", "Fetch"].includes(String(params.type))
         && [401, 403, 429, 999].includes(Number((params.response as { status?: unknown } | undefined)?.status))) limitedDataResponses = Math.min(10000, limitedDataResponses + 1);
-      if (event.method === "Network.responseReceived" && params.type === "Document") {
+      if (event.method === "Network.responseReceived" && params.type === "Document" && (!params.frameId || params.frameId === mainFrameId)) {
         const status = (params.response as { status?: unknown } | undefined)?.status;
         if (typeof status === "number" && status >= 100 && status <= 999) documentStatus = status;
       }
@@ -196,9 +199,8 @@ export async function captureProviderViaNativeCdp(
       const added: JobSearchCard[] = [];
       for (const c of cards) {
         const identity = reviewedCardIdentity(c.url, plan.provider);
-        const key = identity?.id ?? `${c.title}__${c.company}`;
-        if (!seenCardKeys.has(key)) {
-          seenCardKeys.add(key);
+        if (identity && !seenCardKeys.has(identity.id)) {
+          seenCardKeys.add(identity.id);
           allRawCards.push(c);
           added.push(c);
         }
@@ -221,6 +223,76 @@ export async function captureProviderViaNativeCdp(
         return value && typeof value === "object" ? value : {};
       } catch { return {}; }
     };
+    function observationGate(evidence: Record<string, unknown>): "login_required" | "verification_required" | "error" | undefined {
+      return evidence.failure === "login" ? "login_required" : evidence.failure === "verification" ? "verification_required"
+        : evidence.failure === "platform_limit" ? "error" : undefined;
+    }
+    let expectedLoaderId: string | undefined;
+    async function navigateSearch(url: string, timeoutMs: number) {
+      expectedLoaderId = undefined;
+      documentStatus = undefined;
+      const receipt = await cdp.send<{ errorText?: string; loaderId?: string; frameId?: string }>("Page.navigate", { url }, sessionId, timeoutMs);
+      if (!receipt.errorText && typeof receipt.loaderId === "string") expectedLoaderId = receipt.loaderId;
+      if (!receipt.errorText && typeof receipt.frameId === "string") mainFrameId = receipt.frameId;
+      return receipt;
+    }
+    async function readVisibleSearch(url: string, afterUserGate = false) {
+      const tree = await cdp.send<{ frameTree?: { frame?: { id?: string; url?: string; loaderId?: string } } }>("Page.getFrameTree", {}, sessionId, 2000);
+      const frame = tree.frameTree?.frame;
+      if (frame?.id) mainFrameId = frame.id;
+      if (frame?.url && frame.url !== url || !afterUserGate && expectedLoaderId && frame?.loaderId !== expectedLoaderId) return;
+      const raw = await cdp.send("DOMSnapshot.captureSnapshot", {
+        computedStyles: [...NATIVE_ROOT_SCROLL_STYLES], includeDOMRects: true, includeTextColorOpacities: true,
+      }, sessionId, 4000);
+      const projected = projectNativeDomSnapshot(raw, { id: frame?.id ?? targetId!, url }, { readyState: "complete" },
+        { purpose: "search", detect51JobWaf: plan.platform === "51JOB" });
+      return { projected, extracted: extractJobSearchCards(projected, plan.platform) };
+    }
+    const readState = () => readLiveSearchPageState(cdp, sessionId!, plan.provider);
+    function matchesSearchScope(url: string, expected: string) {
+      return Boolean(reviewedCardsSearchPage(url, plan.provider) && matchesPlannedJobSearchUrl(url, expected));
+    }
+    async function readScopedSearch(before: LiveSearchPageState, expected: string, afterUserGate = false) {
+      if (!matchesSearchScope(before.url, expected)) return;
+      const view = await readVisibleSearch(before.url, afterUserGate);
+      if (!view) return;
+      const after = await readState();
+      if (!after || before.url !== after.url || before.marker !== after.marker || before.documentAt !== after.documentAt
+        || !matchesSearchScope(view.projected.url, before.url) || observationGate(await readPageEvidence())) return;
+      lastConfirmedUrl = before.url;
+      lease?.observeOwnedUrl(before.url);
+      return view.extracted;
+    }
+    async function readAfterScroll() {
+      const probe = await waitForUnseenCardsAfterScroll(cdp, sessionId!, plan.platform, plan.provider, lastPageUrl, seenCardKeys, signal);
+      const before = await readState();
+      if (!probe.length || !before || observationGate(await readPageEvidence())) return [];
+      const capture = await readScopedSearch(before, lastPageUrl).catch(() => undefined);
+      return capture?.status === "ready" ? capture.cards : [];
+    }
+    let interactiveWaitUsed = false;
+    async function waitForVisibleGateResolution(gate: "login_required" | "verification_required" | "error", expectedUrl: string) {
+      if (gate === "error" || !interactiveWaitMs || interactiveWaitUsed || !sessionId) return false;
+      interactiveWaitUsed = true;
+      preserveTargetForInteractiveLogin = true;
+      await focusForInteractiveWait(9222).catch(() => false);
+      if (targetId) await cdp.send("Target.activateTarget", { targetId }, undefined, 1500).catch(() => undefined);
+      const deadline = Date.now() + interactiveWaitMs;
+      while (!signal?.aborted && Date.now() < deadline) {
+        await pauseLiveSearchReadiness(Math.min(1_200, deadline - Date.now()), signal);
+        if (signal?.aborted) break;
+        const state = await readLiveSearchPageState(cdp, sessionId, plan.provider);
+        if (!state || !matchesPlannedJobSearchUrl(state.url, expectedUrl) || observationGate(await readPageEvidence())) continue;
+        try {
+          const extracted = await readScopedSearch(state, expectedUrl, true);
+          if (!extracted || !["ready", "empty"].includes(extracted.status)) continue;
+          expectedLoaderId = undefined;
+          allWarnings.push(`${plan.platform} 原搜索页已显示可核对的结果，继续读取。`);
+          return true;
+        } catch { /* Continue waiting for the user's original page to become readable. */ }
+      }
+      return false;
+    }
     const stillLoading = async () => {
       const evidence = await readPageEvidence();
       return evidence.readyState === "loading" || Number(evidence.loadingIndicators) > 0;
@@ -241,14 +313,14 @@ export async function captureProviderViaNativeCdp(
         failedRequests, failedDocuments, failedScripts, failedDataRequests, limitedDataResponses,
         navigationAttempts: 2, navigationCommandFailed, ...(documentStatus ? { httpStatus: documentStatus } : {}),
       });
-      await cdp.send("Page.navigate", { url }, sessionId, 5000).catch(() => { navigationCommandFailed = true; });
+      await navigateSearch(url, 5000).catch(() => { navigationCommandFailed = true; });
       return !signal?.aborted;
     };
     // A CDP response timeout is not a navigation cancellation: inspect the
     // document within the readiness budget before deciding it failed.
-    if (!signal?.aborted) {
+    if (!signal?.aborted && !lease?.resumeCurrent) {
       try {
-        const navigation = await cdp.send<{ errorText?: string }>("Page.navigate", { url: plan.url }, sessionId, 8000);
+        const navigation = await navigateSearch(plan.url, 8000);
         navigationCommandFailed = Boolean(navigation.errorText);
       } catch { navigationCommandFailed = true; }
     }
@@ -257,6 +329,8 @@ export async function captureProviderViaNativeCdp(
 
     let page = 1;
     let pageHasCards = false;
+    let lastProjectionKey: string | undefined;
+    let lastCardsSignature = "";
     while (page <= pageLimit) {
       if (signal?.aborted) { stopReason = "cancelled"; break; }
       if (allRawCards.length >= maxCardCap) { stopReason = "card_limit"; break; }
@@ -265,141 +339,66 @@ export async function captureProviderViaNativeCdp(
         pagesVisited++;
         lastVisitedPage = page;
         pageHasCards = false;
+        lastCardsSignature = "";
         await reportProgress();
       }
 
       try {
         const cardsBeforeCapture = allRawCards.length;
         let captureStatus: LiveBatchProviderResult["status"] = "unknown_layout";
-        // Give lazy lists one bounded chance to append cards without a pair of
-        // unconditional 350/450ms sleeps on every numbered result page.
-        if (plan.provider !== "boss" && !pageScrolled) {
-          await cdp.send("Runtime.evaluate", { expression: "window.scrollBy(0, 1200)" }, sessionId).catch(() => {});
-          await cdp.send("Runtime.evaluate", { expression: "window.scrollBy(0, 1200)" }, sessionId).catch(() => {});
-          pageScrolled = true;
-          const scrolledCards = await waitForUnseenCardsAfterScroll(
-            cdp, sessionId, plan.platform, plan.provider, lastPageUrl, seenCardKeys, signal,
-          );
-          await reportProgress(addCards(scrolledCards));
-        }
-
-        // 1. High-fidelity in-browser extraction via evaluate
-        const evalCards = await extractCardsViaEvaluate(cdp, sessionId, plan.platform, lastPageUrl);
-        await reportProgress(addCards(evalCards));
-        if (evalCards.length) pageHasCards = true;
-        const pageStateBeforeAdvance = await readLiveSearchPageState(cdp, sessionId, plan.provider);
+        const evidenceBeforeRead = await readPageEvidence();
+        const visibleGate = observationGate(evidenceBeforeRead) ?? (documentStatus === 401 ? "login_required"
+          : documentStatus && [403, 429, 999].includes(documentStatus) ? "error" : undefined);
+        const pageStateBeforeAdvance = await readState();
         lastPageState = pageStateBeforeAdvance;
-        const cardsSignatureBeforeAdvance = searchCardSignature(evalCards, plan.provider);
-
-        // 2. Structural DOM snapshot extraction
-        try {
-          const rawSnapshot = await cdp.send(
-            "DOMSnapshot.captureSnapshot",
-            {
-              computedStyles: [...NATIVE_ROOT_SCROLL_STYLES],
-              includeDOMRects: true,
-              includeTextColorOpacities: true,
-            },
-            sessionId,
-            4000,
-          );
-
-          const rawCards = extractCardsFromRawDomSnapshot(rawSnapshot, plan.platform, lastPageUrl);
-          const newlyAddedRawCards = addCards(rawCards);
-          await reportProgress(newlyAddedRawCards);
-          if (rawCards.length) pageHasCards = true;
-
-          const projected = projectNativeDomSnapshot(
-            rawSnapshot,
-            { id: targetId, url: pageStateBeforeAdvance?.url || lastPageUrl },
-            { readyState: "complete" },
-            { purpose: "search", detect51JobWaf: plan.platform === "51JOB" },
-          );
-          const extracted = extractJobSearchCards(projected, plan.platform);
-          await reportProgress(addCards(extracted.cards));
-          if (extracted.cards.length) pageHasCards = true;
-          captureStatus = extracted.status;
-          if (extracted.status !== "unknown_layout") lastStatus = extracted.status;
-          for (const w of extracted.warnings) {
-            if (!allWarnings.includes(w)) allWarnings.push(w);
-          }
-
-          const gateStatus = extracted.status === "login_required" || extracted.status === "verification_required"
-            ? extracted.status
-            : undefined;
-          const isLoginRedirect =
-            /\/web\/user\/|\/login|passport\.|security-check|verify/i.test(projected.url || lastPageUrl);
-          if (isLoginRedirect || gateStatus) {
-            const maxPauseMs = typeof interactiveWaitMs === "number" ? interactiveWaitMs : 0;
-            let userResolved = false;
-
-            if (maxPauseMs > 0) {
-              preserveTargetForInteractiveLogin = true;
-              await focusForInteractiveWait(9222).catch(() => false);
-              const pauseStart = Date.now();
-              while (Date.now() - pauseStart < maxPauseMs) {
-                if (signal?.aborted) break;
-                await new Promise((r) => setTimeout(r, 1200));
-
-                let hasAuthCookie = false;
-                try {
-                  if (plan.provider === "boss") {
-                    const cRes = await cdp.send<{ cookies?: Array<{ name: string; value: string }> }>(
-                      "Network.getCookies",
-                      { urls: ["https://www.zhipin.com"] },
-                      sessionId,
-                      2000,
-                    );
-                    hasAuthCookie = (cRes.cookies || []).some((c) => c.name === "wt2" && c.value.trim().length > 5);
-                  } else if (plan.provider === "liepin") {
-                    const cRes = await cdp.send<{ cookies?: Array<{ name: string; value: string }> }>(
-                      "Network.getCookies",
-                      { urls: ["https://www.liepin.com"] },
-                      sessionId,
-                      2000,
-                    );
-                    hasAuthCookie = (cRes.cookies || []).some(
-                      (c) => (c.name === "lt_token" || c.name === "user_id") && c.value.trim().length > 3,
-                    );
-                  }
-                } catch { /* Best-effort operation: preserve the surrounding fallback on failure. */ }
-
-                let leftGate = false;
-                try {
-                  const tg = await cdp.send<NativeTargetList>("Target.getTargets", {}, undefined, 2000);
-                  const curUrl = tg.targetInfos?.find((t) => t.targetId === targetId)?.url || "";
-                  if (curUrl && !/\/web\/user\/|passport\.liepin|security-check|verify/i.test(curUrl) && !curUrl.includes("blank")) {
-                    leftGate = true;
-                  }
-                } catch { /* Best-effort operation: preserve the surrounding fallback on failure. */ }
-
-                if (hasAuthCookie || leftGate) {
-                  userResolved = true;
-                  allWarnings.push(`${plan.platform} 登录或人机验证已通过人机协同接续完成`);
-                  break;
-                }
+        let cardsSignatureBeforeAdvance = lastCardsSignature;
+        let projectedGate: ReturnType<typeof observationGate>;
+        const scoped = pageStateBeforeAdvance && matchesSearchScope(pageStateBeforeAdvance.url, lastPageUrl);
+        const loading = evidenceBeforeRead.readyState === "loading" || Number(evidenceBeforeRead.loadingIndicators) > 0;
+        const snapshotKey = JSON.stringify([pageStateBeforeAdvance?.url, pageStateBeforeAdvance?.documentAt, pageStateBeforeAdvance?.marker,
+          evidenceBeforeRead.readyState, evidenceBeforeRead.candidateLinks, evidenceBeforeRead.listRoots, evidenceBeforeRead.emptyMarkers, pageScrolled]);
+        let accepted: JobSearchCard[] = [];
+        if (!visibleGate && scoped && !loading && lastProjectionKey !== snapshotKey) {
+          try {
+            const extracted = await readScopedSearch(pageStateBeforeAdvance, lastPageUrl);
+            if (extracted) {
+              lastProjectionKey = snapshotKey;
+              captureStatus = extracted.status;
+              projectedGate = extracted.status === "login_required" || extracted.status === "verification_required" ? extracted.status : undefined;
+              for (const warning of extracted.warnings) if (!allWarnings.includes(warning)) allWarnings.push(warning);
+              if (captureStatus === "ready") {
+                accepted = extracted.cards;
+                lastCardsSignature = cardsSignatureBeforeAdvance = searchCardSignature(accepted, plan.provider);
               }
             }
-
-            if (userResolved) {
-              await cdp.send("Page.navigate", { url: plan.url }, sessionId, 5000).catch(() => {});
-              pageReadinessDeadline = Date.now() + 8_000;
-              pageReadinessBudgetMs = 8_000;
-              readinessExtended = false;
-              pageHasCards = false;
-              pageScrolled = false;
-              continue;
-            }
-
-            lastStatus = gateStatus ?? (/security-check|verify/i.test(projected.url || lastPageUrl)
-              ? "verification_required"
-              : "login_required");
-            stopReason = "gate";
-            break;
-          }
-        } catch { /* Best-effort operation: preserve the surrounding fallback on failure. */ }
+          } catch { /* An unreadable snapshot cannot publish cards. */ }
+        }
 
         if (signal?.aborted) { stopReason = "cancelled"; break; }
+        const observedGate = visibleGate ?? projectedGate ?? observationGate(await readPageEvidence());
+        if (observedGate) {
+          lastStatus = observedGate;
+          if (observedGate !== "error") preserveTargetForInteractiveLogin = true;
+          if (await waitForVisibleGateResolution(observedGate, lastPageUrl)) {
+            pageReadinessDeadline = Date.now() + 8_000;
+            pageReadinessBudgetMs = 8_000;
+            readinessExtended = false;
+            pageHasCards = false;
+            pageScrolled = false;
+            lastProjectionKey = undefined;
+            continue;
+          }
+          stopReason = signal?.aborted ? "cancelled" : "gate";
+          break;
+        }
+        if (accepted.length) {
+          await reportProgress(addCards(accepted));
+          if (accepted.some(card => reviewedCardIdentity(card.url, plan.provider))) pageHasCards = true;
+        }
+        if (!pageHasCards && scoped && !loading && plan.provider !== "boss" && !pageScrolled) {
+          await cdp.send("Runtime.evaluate", { expression: "window.scrollBy(0, 1200)" }, sessionId).catch(() => undefined);
+          pageScrolled = true;
+        }
         if (!pageHasCards) {
           const evidence = await readPageEvidence();
           // The projection may reject a redirected document URL; a bounded,
@@ -414,7 +413,7 @@ export async function captureProviderViaNativeCdp(
           if (page === 1 && evidence.route === "blank" && !blankRecoveryUsed
             && !documentStatus && pendingRequests.size === 0 && Date.now() - navigationStartedAt >= 2_000) {
             blankRecoveryUsed = true;
-            await cdp.send("Page.navigate", { url: plan.url }, sessionId, 5000).catch(() => { navigationCommandFailed = true; });
+            await navigateSearch(plan.url, 5000).catch(() => { navigationCommandFailed = true; });
             continue;
           }
           if (captureStatus === "empty") { lastStatus = "empty"; stopReason = "exhausted"; break; }
@@ -434,14 +433,14 @@ export async function captureProviderViaNativeCdp(
             await pauseLiveSearchReadiness(Math.min(250, pageReadinessDeadline - Date.now()), signal);
             continue;
           }
-          if (await recoverScriptShell(page, lastPageUrl, pageFailedScriptsBaseline)) {
+          if (scoped && await recoverScriptShell(page, lastPageUrl, pageFailedScriptsBaseline)) {
             pageReadinessDeadline = Date.now() + 8_000;
             pageReadinessBudgetMs = 8_000;
             readinessExtended = false;
             pageScrolled = false;
             continue;
           }
-          if (visualRecovery) {
+          if (visualRecovery && scoped) {
             const visual = await visualRecovery.recover(nativeVisualDriver(cdp, sessionId!, signal), plan.url, plan.provider, signal);
             const usage = visualRecovery.usage;
             allWarnings.push(`本轮视觉预算：已分配 ${usage.reservedCalls}/${usage.maxCalls} 次模型调用；已返回用量 ${usage.inputTokens} 输入 / ${usage.outputTokens} 输出 token。超时调用的服务端计费可能尚未返回。`);
@@ -457,6 +456,7 @@ export async function captureProviderViaNativeCdp(
               pageReadinessBudgetMs = 4_000;
               readinessExtended = true;
               pageScrolled = false;
+              lastProjectionKey = undefined;
               continue;
             }
             allWarnings.push(`视觉兜底未继续操作（${visual.reason}）；未生成或补造岗位。`);
@@ -491,9 +491,7 @@ export async function captureProviderViaNativeCdp(
         const advance = await clickPlatformNextPage(cdp, sessionId, plan.platform);
         if (advance.kind === "scroll" && advance.advanced) {
           scrollSteps++;
-          const newlyLoaded = await waitForUnseenCardsAfterScroll(
-            cdp, sessionId, plan.platform, plan.provider, lastPageUrl, seenCardKeys, signal,
-          );
+          const newlyLoaded = await readAfterScroll();
           await reportProgress(addCards(newlyLoaded));
           // BOSS exposes the whole loaded batch before its bottom is visible.
           // Moving through those already captured cards is genuine progress:
@@ -508,9 +506,7 @@ export async function captureProviderViaNativeCdp(
           // Reaching scrollHeight does not prove that an infinite list is done:
           // BOSS may append the next batch after the scroll event settles.
           await new Promise((resolve) => setTimeout(resolve, 350));
-          const delayedCards = await waitForUnseenCardsAfterScroll(
-            cdp, sessionId, plan.platform, plan.provider, lastPageUrl, seenCardKeys, signal,
-          );
+          const delayedCards = await readAfterScroll();
           const delayedCount = addCards(delayedCards).length;
           await reportProgress(delayedCards);
           if (delayedCount > 0) {
@@ -550,7 +546,10 @@ export async function captureProviderViaNativeCdp(
                 beforeCardsSignature: cardsSignatureBeforeAdvance,
                 ...(expectedPageUrl ? { expectedPageUrl } : {}),
                 provider: plan.provider,
-                readState: () => readLiveSearchPageState(cdp, sessionId!, plan.provider),
+                readState: async () => {
+                  const state = await readState();
+                  return state && matchesSearchScope(state.url, plan.url) ? state : undefined;
+                },
                 readCards: (url) => extractCardsViaEvaluate(cdp, sessionId!, plan.platform, url),
                 signal,
                 ...(expectedPageUrl ? { isLoading: stillLoading } : {}),
@@ -563,7 +562,7 @@ export async function captureProviderViaNativeCdp(
             waitForTransition,
             navigateTo: async (pageUrl) => {
               await cdp.send("Page.stopLoading", {}, sessionId).catch(() => {});
-              await cdp.send("Page.navigate", { url: pageUrl }, sessionId, 7000);
+              await navigateSearch(pageUrl, 7000);
             },
           });
           if (!transition.advanced && nextUrl && await recoverScriptShell(page + 1, nextUrl, nextPageFailedScriptsBaseline)) {
@@ -584,7 +583,7 @@ export async function captureProviderViaNativeCdp(
           attemptedPage = page + 1;
           await cdp.send("Page.stopLoading", {}, sessionId).catch(() => {});
           try {
-            await cdp.send("Page.navigate", { url: decision.pageUrl }, sessionId, 7000);
+            await navigateSearch(decision.pageUrl, 7000);
           } catch (error) {
             if (classifyHarvestFailure(error) !== "timeout") throw error;
             // A protocol reply timeout does not prove the document failed to
@@ -599,7 +598,10 @@ export async function captureProviderViaNativeCdp(
                 beforeCardsSignature: cardsSignatureBeforeAdvance,
                 expectedPageUrl: decision.pageUrl,
                 provider: plan.provider,
-                readState: () => readLiveSearchPageState(cdp, sessionId!, plan.provider),
+                readState: async () => {
+                  const state = await readState();
+                  return state && matchesSearchScope(state.url, plan.url) ? state : undefined;
+                },
                 readCards: (url) => extractCardsViaEvaluate(cdp, sessionId!, plan.platform, url),
                 signal,
                 isLoading: stillLoading,
@@ -609,7 +611,10 @@ export async function captureProviderViaNativeCdp(
             transition = await waitForLiveSearchPageTransition({
               before: pageStateBeforeAdvance, beforeCardsSignature: cardsSignatureBeforeAdvance,
               expectedPageUrl: decision.pageUrl, provider: plan.provider,
-              readState: () => readLiveSearchPageState(cdp, sessionId!, plan.provider),
+              readState: async () => {
+                  const state = await readState();
+                  return state && matchesSearchScope(state.url, plan.url) ? state : undefined;
+                },
               readCards: (url) => extractCardsViaEvaluate(cdp, sessionId!, plan.platform, url),
               signal, isLoading: stillLoading,
             });
@@ -687,7 +692,7 @@ export async function captureProviderViaNativeCdp(
         provider: plan.provider,
         platform: plan.platform,
         pageUrl: plan.url,
-        status: "ready",
+        status: stopReason === "gate" ? lastStatus : "ready",
         cards,
         rawCardCount: allRawCards.length,
         warnings: allWarnings,
@@ -730,7 +735,12 @@ export async function captureProviderViaNativeCdp(
     if (lease) {
       await lease.release(reusable, preserveTargetForInteractiveLogin).catch(() => {});
     } else if (ownsTarget && targetId && !preserveTargetForInteractiveLogin) {
-      await cdp.send("Target.closeTarget", { targetId }, undefined, 1500).catch(() => {});
+      try {
+        const { targetInfos } = await cdp.send<NativeTargetList>("Target.getTargets", {}, undefined, 1500);
+        const current = targetInfos.find(target => target.targetId === targetId);
+        if (current?.url === "about:blank" || current && matchesPlannedJobSearchUrl(current.url, lastConfirmedUrl)
+          && matchesPlannedJobSearchUrl(lastConfirmedUrl, current.url)) await cdp.send("Target.closeTarget", { targetId }, undefined, 1500);
+      } catch { /* An unconfirmed target cannot be closed safely. */ }
     }
   }
 }

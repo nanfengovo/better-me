@@ -1,9 +1,11 @@
-import { spawn, execFileSync } from "node:child_process";
+import { spawn, execFileSync, type ChildProcess } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
 import fs from "node:fs";
-import { connectNativeCdp, nativeUnavailable, type NativeTargetList } from "./jd-native-cdp";
+import { connectNativeCdp, nativeUnavailable, probeNativeCdpEndpoint, type NativeTargetList } from "./jd-native-cdp";
 import { createDesktopChrome } from "./jd-desktop-chrome";
+import { chromiumProfileOccupancy } from "./jd-chrome-profile";
+import { allowedJobUrl } from "../src/lib/jd-source";
 
 export type RealChromeStatus = {
   running: boolean;
@@ -18,16 +20,13 @@ export type RealChromeLaunchOptions = {
   focusOnLaunch?: boolean;
 };
 
+const ownedLaunches = new Map<number, { process: ChildProcess; binary: string; profile: string; generation?: string }>();
 let desktopChrome: ReturnType<typeof createDesktopChrome> | undefined;
 export function configureDesktopChrome(profile: string) { desktopChrome = createDesktopChrome(profile); }
 export async function stopDesktopChrome() { await desktopChrome?.stop(); }
 
 function debugPort(port: number): number | undefined {
   return desktopChrome ? desktopChrome.endpoint() : port;
-}
-export function realChromeCdpAddress(port = 9222): string | undefined {
-  const activePort = debugPort(port);
-  return activePort ? `http://127.0.0.1:${activePort}` : undefined;
 }
 export async function connectRealChromeCdp(port = 9222) {
   const activePort = debugPort(port);
@@ -108,17 +107,13 @@ export function findRealBrowserBinary(): string | undefined {
   return undefined;
 }
 
+export async function probeRealChromeCdp(port = 9222) {
+  const activePort = debugPort(port);
+  return activePort ? probeNativeCdpEndpoint(activePort, 800) : "absent";
+}
+
 export async function checkCdpRunning(port = 9222): Promise<boolean> {
-  const address = realChromeCdpAddress(port);
-  if (!address) return false;
-  try {
-    const res = await fetch(address + "/json/version", {
-      signal: AbortSignal.timeout(800),
-    });
-    return res.ok;
-  } catch {
-    return false;
-  }
+  return (await probeRealChromeCdp(port)) instanceof URL;
 }
 
 export async function getRealChromeStatus(port = 9222): Promise<RealChromeStatus> {
@@ -137,11 +132,52 @@ export async function getRealChromeStatus(port = 9222): Promise<RealChromeStatus
   };
 }
 
+export function isRealChromeRecruitmentUrl(value: unknown): value is string {
+  if (typeof value !== "string" || value.length > 2048) return false;
+  try { allowedJobUrl(value); return true; }
+  catch {
+    try {
+      const url = new URL(value);
+      return url.protocol === "https:" && !url.username && !url.password && !url.port
+        && (url.hostname === "passport.liepin.com" && url.pathname === "/account/v1/toLogin"
+          || url.hostname === "login.51job.com" && url.pathname === "/login.php");
+    } catch { return false; }
+  }
+}
+
+function ownedListenerPid(port: number, launch: NonNullable<ReturnType<typeof ownedLaunches.get>>) {
+  try {
+    if (process.platform === "win32") {
+      const pid = launch.process.pid;
+      if (!pid || launch.process.exitCode !== null || launch.process.signalCode !== null) return;
+      const listeners = execFileSync("netstat.exe", ["-ano", "-p", "tcp"], { encoding: "utf8", timeout: 1500, windowsHide: true })
+        .split(/\r?\n/).map(line => line.trim().split(/\s+/)).filter(parts => parts[0] === "TCP" && parts[1] === `127.0.0.1:${port}` && parts[3] === "LISTENING");
+      return listeners.length === 1 && Number(listeners[0]?.[4]) === pid ? pid : undefined;
+    }
+    const ids = execFileSync("lsof", ["-ti", `TCP:${port}`, "-sTCP:LISTEN"], { encoding: "utf8", timeout: 800 }).trim().split(/\s+/);
+    if (ids.length !== 1 || !/^\d+$/.test(ids[0] ?? "")) return;
+    const pid = Number(ids[0]);
+    if (!Number.isSafeInteger(pid) || pid <= 0) return;
+    const command = execFileSync("ps", ["-ww", "-p", String(pid), "-o", "args="], { encoding: "utf8", timeout: 800 }).trim();
+    if (command.startsWith(launch.binary + " ") && command.includes(` --remote-debugging-port=${port} `)
+      && command.includes(` --user-data-dir=${launch.profile} `)) return pid;
+  } catch { /* No ownership proof from the operating system. */ }
+}
+
+function activateOwnedMacProcess(pid: number | undefined) {
+  if (process.platform !== "darwin" || !pid || !Number.isSafeInteger(pid)) return;
+  const script = `tell application "System Events" to set frontmost of first process whose unix id is ${pid} to true`;
+  const child = spawn("osascript", ["-e", script], { stdio: "ignore" });
+  child.on("error", () => undefined);
+  child.unref();
+}
+
 export async function launchRealChromeCdp(
   port = 9222,
   targetUrl = "https://www.zhipin.com",
   options: RealChromeLaunchOptions = {},
 ): Promise<RealChromeStatus> {
+  if (targetUrl !== "about:blank" && !isRealChromeRecruitmentUrl(targetUrl)) return { running: false, port, binaryFound: Boolean(findRealBrowserBinary()), message: "只允许打开招聘平台的 HTTPS 页面。" };
   const isAlreadyRunning = await checkCdpRunning(port);
   const binary = findRealBrowserBinary();
 
@@ -174,20 +210,14 @@ export async function launchRealChromeCdp(
 
   const profileDir = path.join(os.homedir(), ".betterme-chrome-profile");
   await fs.promises.mkdir(profileDir, { recursive: true });
-
-  // Clean stale singleton files so Chrome does not abort or freeze on startup
-  for (const f of ["SingletonLock", "SingletonSocket", "SingletonCookie"]) {
-    try {
-      await fs.promises.unlink(path.join(profileDir, f));
-    } catch {
-      // ignore if not present
-    }
-  }
+  if (process.platform !== "win32" && (await chromiumProfileOccupancy(profileDir)) !== "clear") return {
+    running: false, port, binaryFound: true, binaryPath: binary, message: "招聘专用浏览器目录仍被占用或归属无法确认，请核对原有窗口。",
+  };
 
   const args = [
     `--remote-debugging-port=${port}`,
+    "--remote-debugging-address=127.0.0.1",
     `--user-data-dir=${profileDir}`,
-    "--disable-blink-features=AutomationControlled",
     "--no-first-run",
     "--no-default-browser-check",
     "--proxy-bypass-list=<-loopback>;*.zhipin.com;*.bosszhipin.com;*.51job.com;*.51jobcdn.com;*.liepin.com;*.liepin-pc.com;*.lagou.com;*.tianyancha.com;*.qcc.com;*.aiqicha.com",
@@ -200,9 +230,9 @@ export async function launchRealChromeCdp(
       detached: true,
       stdio: "ignore",
     });
+    child.on("error", () => undefined);
     child.unref();
-
-    scheduleLaunchActivation(options);
+    ownedLaunches.set(port, { process: child, binary, profile: profileDir });
   } catch (error) {
     return {
       running: false,
@@ -217,13 +247,17 @@ export async function launchRealChromeCdp(
   const start = Date.now();
   while (Date.now() - start < 8000) {
     await new Promise((r) => setTimeout(r, 350));
-    if (await checkCdpRunning(port)) {
+    const endpoint = await probeRealChromeCdp(port);
+    if (endpoint instanceof URL) {
+      const owned = ownedLaunches.get(port);
+      if (owned && ownedListenerPid(port, owned)) owned.generation = endpoint.href;
+      if (options.focusOnLaunch) await focusRealChromeWindow(port);
       return {
         running: true,
         port,
         binaryFound: true,
         binaryPath: binary,
-        message: `真实 Chrome 浏览器已成功启动（调试端口 ${port}），已建立防风控原生接管！`,
+        message: `真实 Chrome 浏览器已成功启动（调试端口 ${port}），可在该窗口登录。`,
       };
     }
   }
@@ -241,45 +275,38 @@ export async function killRealChromeCdp(port = 9222): Promise<boolean> {
   try {
     if (desktopChrome) {
       await desktopChrome.stop();
-      return true;
+      return desktopChrome.processId() === undefined;
     }
-    if (process.platform === "darwin" || process.platform === "linux") {
-      try {
-        const output = execFileSync("lsof", ["-ti", `TCP:${Number(port)}`, "-sTCP:LISTEN"], { encoding: "utf8" }).trim();
-        if (output) {
-          for (const pidStr of output.split(/\s+/)) {
-            const pid = Number(pidStr);
-            if (Number.isInteger(pid) && pid > 0) {
-              try { process.kill(pid, "SIGKILL"); } catch { /* Best-effort operation: preserve the surrounding fallback on failure. */ }
-            }
-          }
-        }
-      } catch {
-        // lsof exits with 1 if no process found
+    const endpoint = await probeRealChromeCdp(port);
+    if (endpoint === "absent") { ownedLaunches.delete(port); return true; }
+    const launch = ownedLaunches.get(port);
+    if (!launch || !(endpoint instanceof URL) || launch.generation !== endpoint.href || !ownedListenerPid(port, launch)) return false;
+    const cdp = await connectRealChromeCdp(port);
+    try {
+      if (cdp.browserGeneration !== launch.generation) return false;
+      await cdp.send("Browser.close", {}, undefined, 1500).catch(() => undefined);
+    } finally { cdp.close(); }
+    for (let attempt = 0; attempt < 8; attempt++) {
+      await new Promise(resolve => setTimeout(resolve, 200));
+      const current = await probeRealChromeCdp(port);
+      if (current === "absent" || current instanceof URL && current.href !== launch.generation) {
+        ownedLaunches.delete(port);
+        return true;
       }
     }
-    const profileDir = path.join(os.homedir(), ".betterme-chrome-profile");
-    for (const f of ["SingletonLock", "SingletonSocket", "SingletonCookie"]) {
-      try {
-        await fs.promises.unlink(path.join(profileDir, f));
-      } catch { /* Best-effort operation: preserve the surrounding fallback on failure. */ }
-    }
-    return true;
-  } catch {
     return false;
-  }
+  } catch { return false; }
 }
 
 export async function focusRealChromeWindow(port = 9222): Promise<boolean> {
   try {
-    if (!desktopChrome && process.platform === "darwin") {
-      // Instant macOS focus
-      const script = 'tell application "Google Chrome" to activate';
-      const child = spawn("osascript", ["-e", script], { stdio: "ignore" });
-      child.unref();
-    }
     const cdp = await connectRealChromeCdp(port);
     try {
+      if (desktopChrome) activateOwnedMacProcess(desktopChrome.processId());
+      else {
+        const launch = ownedLaunches.get(port);
+        if (launch && launch.generation === cdp.browserGeneration) activateOwnedMacProcess(ownedListenerPid(port, launch));
+      }
       const targets = await cdp.send<NativeTargetList>("Target.getTargets", {}, undefined, 2500);
       const page = targets.targetInfos.find((t) => t.type === "page");
       if (page?.targetId) {
@@ -296,14 +323,11 @@ export async function focusRealChromeWindow(port = 9222): Promise<boolean> {
 
 export async function openRealChromeTab(url: string, port = 9222): Promise<boolean> {
   try {
+    if (!isRealChromeRecruitmentUrl(url)) return false;
     const isRunning = await checkCdpRunning(port);
     if (!isRunning) {
       const res = await launchRealChromeCdp(port, url, { focusOnLaunch: true });
       return res.running;
-    }
-    if (process.platform === "darwin") {
-      const script = 'tell application "Google Chrome" to activate';
-      spawn("osascript", ["-e", script], { stdio: "ignore" }).unref();
     }
     const cdp = await connectRealChromeCdp(port);
     try {
@@ -322,11 +346,12 @@ export async function openRealChromeTab(url: string, port = 9222): Promise<boole
 
 export async function openRealChromeTabs(urls: string[], port = 9222): Promise<boolean> {
   try {
-    if (!urls.length) return true;
+    if (!urls.length || !urls.every(isRealChromeRecruitmentUrl)) return false;
     const isRunning = await checkCdpRunning(port);
     let targetUrls = urls;
     if (!isRunning) {
-      await launchRealChromeCdp(port, targetUrls[0], { focusOnLaunch: true });
+      const started = await launchRealChromeCdp(port, targetUrls[0], { focusOnLaunch: true });
+      if (!started.running) return false;
       targetUrls = targetUrls.slice(1);
       // Wait a moment for CDP to be ready
       await new Promise((r) => setTimeout(r, 1200));
@@ -388,21 +413,21 @@ export async function getPlatformAuthStatuses(port = 9222): Promise<PlatformAuth
         platformId: "liepin",
         name: "猎聘",
         status: running ? "ready" : "unknown",
-        statusText: running ? "免密可用 / 登录更全" : "浏览器未运行",
+        statusText: running ? "可尝试公开搜索" : "浏览器未运行",
         loginUrl: "https://passport.liepin.com/account/v1/toLogin",
       },
       "51job": {
         platformId: "51job",
         name: "前程无忧 51JOB",
         status: running ? "ready" : "unknown",
-        statusText: running ? "免密检索已就绪" : "浏览器未运行",
+        statusText: running ? "可尝试公开搜索" : "浏览器未运行",
         loginUrl: "https://login.51job.com/login.php",
       },
       linkedin: {
         platformId: "linkedin",
         name: "领英 (LinkedIn)",
         status: running ? "guest" : "unknown",
-        statusText: running ? "免密访客检索中" : "浏览器未运行",
+        statusText: running ? "可尝试访客检索" : "浏览器未运行",
         loginUrl: "https://www.linkedin.com/login",
       },
     },
@@ -438,7 +463,7 @@ export async function getPlatformAuthStatuses(port = 9222): Promise<PlatformAuth
             const hasWt2 = cookies.some((c) => c.name === "wt2" && c.value.trim().length > 10);
             if (hasWt2) {
               defaultOverview.platforms.boss.status = "logged_in";
-              defaultOverview.platforms.boss.statusText = "已登录 (有效 Token)";
+              defaultOverview.platforms.boss.statusText = "检测到登录标记";
               defaultOverview.platforms.boss.cookieFound = true;
             } else if (bossPage.url?.includes("/web/user/") || bossPage.url?.includes("/login")) {
               defaultOverview.platforms.boss.status = "login_required";
@@ -472,14 +497,14 @@ export async function getPlatformAuthStatuses(port = 9222): Promise<PlatformAuth
             );
             if (hasUser) {
               defaultOverview.platforms.liepin.status = "logged_in";
-              defaultOverview.platforms.liepin.statusText = "已登录 (有效账号)";
+              defaultOverview.platforms.liepin.statusText = "检测到登录标记";
               defaultOverview.platforms.liepin.cookieFound = true;
             } else if (liepinPage.url?.includes("passport.liepin.com")) {
               defaultOverview.platforms.liepin.status = "login_required";
               defaultOverview.platforms.liepin.statusText = "正在登录页面";
             } else {
               defaultOverview.platforms.liepin.status = "ready";
-              defaultOverview.platforms.liepin.statusText = "免密检索就绪 (登录可查看更多)";
+              defaultOverview.platforms.liepin.statusText = "可尝试公开搜索";
             }
           }
         } catch { /* Best-effort operation: preserve the surrounding fallback on failure. */ }
@@ -507,11 +532,11 @@ export async function getPlatformAuthStatuses(port = 9222): Promise<PlatformAuth
             const hasLiAt = cookies.some((c) => c.name === "li_at" && c.value.trim().length > 10);
             if (hasLiAt) {
               defaultOverview.platforms.linkedin.status = "logged_in";
-              defaultOverview.platforms.linkedin.statusText = "已登录 (有效账号)";
+              defaultOverview.platforms.linkedin.statusText = "检测到登录标记";
               defaultOverview.platforms.linkedin.cookieFound = true;
             } else {
               defaultOverview.platforms.linkedin.status = "guest";
-              defaultOverview.platforms.linkedin.statusText = "免密访客检索中";
+              defaultOverview.platforms.linkedin.statusText = "可尝试访客检索";
             }
           }
         } catch { /* Best-effort operation: preserve the surrounding fallback on failure. */ }
@@ -519,7 +544,7 @@ export async function getPlatformAuthStatuses(port = 9222): Promise<PlatformAuth
 
       // 51job is always ready for live extraction
       defaultOverview.platforms["51job"].status = "ready";
-      defaultOverview.platforms["51job"].statusText = "免密全量检索已就绪";
+      defaultOverview.platforms["51job"].statusText = "可尝试公开搜索";
     } finally {
       cdp.close();
     }

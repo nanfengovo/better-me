@@ -147,7 +147,7 @@ function readJdImportPayload(payload: Record<string, unknown>, ok: boolean): JdI
     let detailLocations: PlatformDetailLocations | undefined;
     if (payload.detailLocations !== undefined) {
       const capture = PlatformDetailLocationsSchema.safeParse(payload.detailLocations);
-      if (!capture.success || source.kind !== "link" || source.platform !== normalized.platform || capture.data.provider !== platformDetailProvider(normalized.platform)
+      if (!capture.success || normalized.platform === "智联招聘" || source.kind !== "link" || source.platform !== normalized.platform || capture.data.provider !== platformDetailProvider(normalized.platform)
         || capture.data.url !== normalized.url || capture.data.capturedAt !== source.observedAt) throw new Error("Unbound or malformed platform location disclosure.");
       detailLocations = capture.data;
     }

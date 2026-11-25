@@ -107,13 +107,14 @@ test("PlatformAuthHub renders 4 platforms and triggers actions", async () => {
     }
 
     const text = dom.document.body.textContent || "";
-    assert.ok(text.includes("全网平台统一登录与会话接管中心"));
+    assert.ok(text.includes("Chrome 调试浏览器登录"));
     assert.ok(text.includes("BOSS直聘"));
     assert.ok(text.includes("待登录"));
     assert.ok(text.includes("猎聘"));
-    assert.ok(text.includes("免密可用"));
+    assert.ok(text.includes("可尝试公开读取"));
     assert.ok(text.includes("前程无忧 51JOB"));
     assert.ok(text.includes("领英 (LinkedIn)"));
+    assert.equal(text.match(/授权后的职位读取待核对/g)?.length, 4);
 
     // Find and click "一键打开全部平台登录页（推荐）"
     const buttons = [...dom.document.querySelectorAll("button")];

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { jobSearchSynonyms } from "../src/lib/job-search-synonyms";
 import {
   runLiveBatchSearch,
   type LiveBatchSearchResult,
@@ -64,26 +65,7 @@ export type HarvestPipelineReceipt = {
 export class DomainTaxonomyTool {
   static expandIntent(keyword: string, region: string = "上海"): ExpandedSearchIntent {
     const raw = keyword.trim();
-    const lower = raw.toLowerCase();
-    const synonyms: string[] = [raw];
-
-    if (/c#|\.net|csharp/i.test(lower)) {
-      synonyms.push("C#", ".NET", "上位机", "WPF", "WinForms", "ASP.NET Core");
-    } else if (/c\+\+|cpp/i.test(lower)) {
-      synonyms.push("C++", "Qt", "嵌入式软件", "底层开发");
-    } else if (/java/i.test(lower)) {
-      synonyms.push("Java", "Spring Boot", "后端架构", "微服务");
-    } else if (/python/i.test(lower)) {
-      synonyms.push("Python", "数据开发", "AI算法", "自动化测试");
-    } else if (/前端|frontend|react|vue/i.test(lower)) {
-      synonyms.push("前端开发", "React", "Vue", "TypeScript");
-    } else if (/golang|go语言/i.test(lower)) {
-      synonyms.push("Golang", "Go后端", "分布式系统");
-    } else if (/rust/i.test(lower)) {
-      synonyms.push("Rust", "系统开发", "底层安全");
-    }
-
-    const uniqueSynonyms = [...new Set(synonyms)];
+    const uniqueSynonyms = jobSearchSynonyms(raw);
     const platformQueries: Record<string, string[]> = {
       "51job": uniqueSynonyms.slice(0, 4),
       liepin: uniqueSynonyms.slice(0, 3),

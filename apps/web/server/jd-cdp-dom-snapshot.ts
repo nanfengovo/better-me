@@ -3,6 +3,7 @@ import { JOB_SEARCH_CAPTURE_CONFIGS } from "./jd-search-capture";
 import { allowedJobUrl } from "../src/lib/jd-source";
 import type { SnapshotVisibilityDetail, SnapshotFailureDetail } from "../src/lib/jd-capture-diagnostics";
 import { isLiepinDescriptionHeading, isLiepinRequirementsHeading } from "./jd-liepin-description";
+import { JD_LOGIN_DIALOG, JD_LOGIN_PREFIX, JD_LOGIN_PROMPT, JD_LOGIN_TITLE, JD_VERIFICATION_DIALOG, JD_VERIFICATION_PREFIX, JD_VERIFICATION_PROMPT, JD_VERIFICATION_TITLE } from "./jd-gate-patterns";
 
 /** The capture caller must use this exact order, includeDOMRects and includeTextColorOpacities. */
 export const NATIVE_SNAPSHOT_STYLES = [
@@ -425,8 +426,8 @@ export function projectNativeDomSnapshot(
     const node = nodeAt(i);
     if (node.type !== 1 || hidden(i) || !(node.attrs.get("role") === "dialog" || node.attrs.get("aria-modal") === "true" || (node.name === "DIALOG" && node.attrs.has("open")))) continue;
     const text = descendants(i);
-    if (/安全验证|人机验证|访问验证|验证码/.test(text)) { gate = "verification_required"; break; }
-    if (/请先登录|请登录|登录后查看/.test(text)) gate = "login_required";
+    if (JD_VERIFICATION_DIALOG.test(text)) { gate = "verification_required"; break; }
+    if (JD_LOGIN_DIALOG.test(text)) gate = "login_required";
   }
   const bodyIndices = nodes.flatMap((node, index) => node.type === 1 && node.name === "BODY" ? [index] : []);
   if (bodyIndices.length !== 1) fail("document_body_missing");
@@ -455,10 +456,10 @@ export function projectNativeDomSnapshot(
       return node.type === 3 ? node.value : node.children.map(rawTitle).join("");
     };
     const titles = [title.trim(), ...nodes.flatMap((node, index) => node.name === "TITLE" && node.parent >= 0 && nodeAt(node.parent).name === "HEAD" ? [rawTitle(index).trim()] : [])];
-    if (/安全验证|人机验证|访问验证|请.{0,12}验证码|拖动.{0,12}滑块|verify.{0,25}(?:human|identity)|checking your browser|猎聘安全中心发现您的(?:帐号|账号)或IP可能存在异常/i.test(gateText)
-      || titles.some(value => /^(?:安全验证|访问验证|人机验证|验证码|security verification|just a moment|access denied|robot check)(?:\s|[|·:：_—-]|$)/i.test(value))) gate = "verification_required";
-    else if (/请先登录|请登录后|登录后(?:查看|浏览|继续)|sign in to (?:view|continue|see)|join to (?:view|see)/i.test(gateText)
-      || titles.some(value => /^(?:(?:用户|账号|帐号|会员)?登录|sign[ -]?in|log[ -]?in)(?:\s*(?:[|·:：_—-]|$))/i.test(value))) gate = "login_required";
+    if (JD_VERIFICATION_PROMPT.test(gateText)
+      || titles.some(value => JD_VERIFICATION_TITLE.test(value))) gate = "verification_required";
+    else if (JD_LOGIN_PROMPT.test(gateText)
+      || titles.some(value => JD_LOGIN_TITLE.test(value))) gate = "login_required";
     if (gate) return { html: "<html><head></head><body></body></html>", url: frame.url, title, gate, pageLoad: { readyState: load.readyState, content: "unknown", visibleFrames } };
 
     const ordinary = (row: Layout) => hasRootStyleColumns(row.styles.length) && row.styles[15] === "1" && row.styles[16] === "ltr"
@@ -588,7 +589,10 @@ export function projectNativeDomSnapshot(
     // Only the configured class/tag root selectors are inspected. Do not retain
     // class names, attributes, text or URLs in the diagnostic result.
     let searchPlatform: SearchProjectionDiagnostics["platform"] | undefined;
-    try { searchPlatform = allowedJobUrl(frame.url).platform; } catch { /* Unrecognized pages receive no platform diagnostic. */ }
+    try {
+      const platform = allowedJobUrl(frame.url).platform;
+      if (platform !== "智联招聘") searchPlatform = platform;
+    } catch { /* Unrecognized pages receive no platform diagnostic. */ }
     const diagnosticSelectors = searchPlatform ? JOB_SEARCH_CAPTURE_CONFIGS[searchPlatform].cardSelectors : [];
     const simpleMatch = (index: number, selector: string): boolean => {
       const node = nodes[index];
@@ -737,10 +741,6 @@ export function projectNativeDomSnapshot(
       const hasVisibleText = (index: number): boolean => visible(index) || nodeAt(index).children.some(hasVisibleText);
       const heading = nodes.findIndex((node, index) => node.name === "H1" && node.type === 1 && withinBody(index) && !hidden(index) && !excluded(index) && hasVisibleText(index));
       const headingText = heading >= 0 ? normalize(publicText(heading)) : "";
-      const loginTitle = /^(?:(?:用户|账号|帐号|会员)?登录|sign[ -]?in|log[ -]?in)(?:\s*(?:[|·:：_—-]|$))/i;
-      const verificationTitle = /^(?:安全验证|访问验证|人机验证|验证码|security verification|just a moment|access denied|robot check)(?:\s|[|·:：_—-]|$)/i;
-      const loginPrefix = /^(?:请先登录|请登录后查看|登录后查看|sign in to continue)/i;
-      const verificationPrefix = /^(?:请完成(?:安全|访问|人机)验证|请(?:输入|填写)验证码|verify (?:that )?you are human|checking your browser)/i;
       const rawContent = (index: number): string => {
         const node = nodeAt(index);
         return node.type === 3 ? node.value : node.children.map(rawContent).join("");
@@ -751,8 +751,8 @@ export function projectNativeDomSnapshot(
         return false;
       });
       const pageTitles = [title.trim(), ...(firstTitle >= 0 ? [rawContent(firstTitle).trim()] : [])];
-      if (pageTitles.some(text => loginTitle.test(text)) || loginTitle.test(headingText) || loginPrefix.test(bodyText)) gate = "login_required";
-      if (!gate && (pageTitles.some(text => verificationTitle.test(text)) || verificationTitle.test(headingText) || verificationPrefix.test(bodyText))) gate = "verification_required";
+      if (pageTitles.some(text => JD_LOGIN_TITLE.test(text)) || JD_LOGIN_TITLE.test(headingText) || JD_LOGIN_PREFIX.test(bodyText)) gate = "login_required";
+      if (!gate && (pageTitles.some(text => JD_VERIFICATION_TITLE.test(text)) || JD_VERIFICATION_TITLE.test(headingText) || JD_VERIFICATION_PREFIX.test(bodyText))) gate = "verification_required";
       const bossLoginTitle = /^(?:【BOSS直聘注册登录】BOSS直聘在线注册登录|BOSS直聘注册登录|(?:注册[/·]?登录|登录[/·]?注册|登录))(?:[-—_|]BOSS直聘)?$/i;
       const compactBody = bodyText.replace(/\s+/g, "");
       if (!gate && bossScoped && pageTitles.some(text => bossLoginTitle.test(text.replace(/\s+/g, ""))) && (/(?:微信|手机|账号密码|账号|密码|短信|验证码|扫码)登录|(?:注册[/·]登录|登录[/·]注册)/.test(compactBody)

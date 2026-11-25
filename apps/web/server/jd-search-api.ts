@@ -6,6 +6,8 @@ import { JdExtractionError } from "../src/lib/jd-errors";
 import { isJdStartRequestId } from "../src/lib/jd-start-request";
 import { z } from "zod";
 import { releaseLiveSearchTabs } from "./jd-live-search-tabs";
+import { managedJobBrowserAvailable } from "./jd-persistent-browser";
+import { focusManagedLiveSearchGate, releaseManagedLiveSearch } from "./jd-managed-live-search";
 import { harvestVisualStatus } from "./jd-harvest-visual-runtime";
 import {
   LiveBatchSearchInputSchema,
@@ -22,10 +24,6 @@ import {
   lookupCompanyIntelligence,
   lookupCompanyIntelligenceBatch,
 } from "./company-intelligence";
-import {
-  HarvestPipelineInputSchema,
-  OpportunityHarvestPipeline,
-} from "./harvest-pipeline";
 
 const send = (response: ServerResponse, status: number, value: unknown) => {
   if (response.destroyed || response.writableEnded) return;
@@ -154,7 +152,12 @@ export async function jobSearchMiddleware(request: IncomingMessage, response: Se
     } catch { send(response, 400, { error: "搜索请求必须是有效 JSON。" }); return; }
     operation.signal.throwIfAborted();
     const owner = `${request.headers.origin}\n${request.headers.host}`;
-    if (body.action === "harvest-visual-status") {
+    if (body.action === "capabilities") {
+      send(response, 200, {
+        batch: managedJobBrowserAvailable() ? "ready" : "not-configured",
+        dedicated: Boolean(sessions.startSearchRequest && sessions.readSearch),
+      });
+    } else if (body.action === "harvest-visual-status") {
       send(response, 200, await harvestVisualStatus());
     } else if (body.action === "start") {
       const input = PlatformSearchInputSchema.safeParse(body.input);
@@ -183,19 +186,18 @@ export async function jobSearchMiddleware(request: IncomingMessage, response: Se
     } else if (body.action === "release-live-search-tabs") {
       const id = z.string().uuid().safeParse(body.collectionSessionId);
       if (!id.success) { send(response, 400, { error: "采集后台会话标识无效，未操作其他页面。" }); return; }
-      const closed = await releaseLiveSearchTabs(id.data, owner);
+      const managed = await releaseManagedLiveSearch(id.data, owner);
+      const closed = managed && await releaseLiveSearchTabs(id.data, owner);
       send(response, closed ? 200 : 409, { closed });
+    } else if (body.action === "focus-live-search-gate") {
+      send(response, 200, { focused: await focusManagedLiveSearchGate(owner) });
     } else if (body.action === "company-intelligence") {
       const input = CompanyIntelligenceLookupInputSchema.safeParse(body.input);
       if (!input.success) { send(response, 400, { error: "企业性质与办公地址查询参数无效。" }); return; }
       const result = await lookupCompanyIntelligence(input.data, operation.signal);
       send(response, 200, result);
     } else if (body.action === "harvest-pipeline") {
-      const input = HarvestPipelineInputSchema.safeParse(body.input);
-      if (!input.success) { send(response, 400, { error: "全链路流水线搜索参数无效。" }); return; }
-      const pipeline = new OpportunityHarvestPipeline(input.data);
-      const result = await pipeline.execute(operation.signal);
-      send(response, 200, result);
+      send(response, 410, { error: "此采集入口已停用，请在岗位地图使用实时搜索并核对导入回执。" });
     } else if (body.action === "company-intelligence-batch") {
       const input = CompanyIntelligenceBatchInputSchema.safeParse(body.input);
       if (!input.success) { send(response, 400, { error: "批量企业性质与办公地址查询参数无效。" }); return; }

@@ -276,3 +276,11 @@ test("a config or process record changed during the machine check fails and read
   const failed = createManagedDomesticBrowserProxyVerifier({ readEvidence: async () => { throw new Error("PRIVATE_CONFIGURATION_DETAIL"); } });
   assert.equal(await failed("http://127.0.0.1:17891"), false);
 });
+
+test("the observed network index can differ while exact startup attestation remains required", async () => {
+  const f = fixture();
+  (f.evidence.state as Record<string, unknown>).interfaceIndex = 27;
+  assert.equal(await f.verify("http://127.0.0.1:17891"), true);
+  (f.evidence.state as Record<string, unknown>).interfaceIndex = -1;
+  assert.equal(await f.verify("http://127.0.0.1:17891"), false);
+});

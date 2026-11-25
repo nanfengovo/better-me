@@ -10,10 +10,11 @@ const css = registerHooks({ load(url, context, nextLoad) {
   return url.endsWith(".css") ? { source: "export {};", format: "module", shortCircuit: true } : nextLoad(url, context);
 } });
 const dom = new Window({ url: "http://127.0.0.1:5199" });
-const globals = { window: dom, document: dom.document, navigator: dom.navigator, localStorage: dom.localStorage, HTMLElement: dom.HTMLElement, HTMLTextAreaElement: dom.HTMLTextAreaElement, IS_REACT_ACT_ENVIRONMENT: true };
+const React = await import("react");
+const globals = { window: dom, document: dom.document, navigator: dom.navigator, localStorage: dom.localStorage, HTMLElement: dom.HTMLElement, HTMLTextAreaElement: dom.HTMLTextAreaElement, React, IS_REACT_ACT_ENVIRONMENT: true };
 const descriptors = new Map(Object.keys(globals).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
 for (const [key, value] of Object.entries(globals)) Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
-const { createElement, act } = await import("react");
+const { createElement, act } = React;
 const { createRoot } = await import("react-dom/client");
 const { JdMatchModal } = await import("../src/components/JdMatchModal.tsx");
 const { jdBrowserCleanupTracker } = await import("../src/lib/jd-browser-cleanup.ts");
@@ -96,6 +97,37 @@ after(async () => {
   for (const [key, descriptor] of descriptors) {
     if (descriptor) Object.defineProperty(globalThis, key, descriptor);
     else Reflect.deleteProperty(globalThis, key);
+  }
+});
+
+test("Docker JD match offers public reading and gives original-page guidance for verification", async () => {
+  const token = "synthetic_modal_docker_token_not_a_real_secret";
+  Object.defineProperty(dom, "__BETTER_ME_RUNTIME__", { configurable: true,
+    value: { mode: "docker", origin: dom.location.origin, agentToken: token, jobToken: token } });
+  try {
+    await mount();
+    const buttons = [...dom.document.querySelectorAll("button")].map(element => element.textContent?.trim());
+    assert.ok(!buttons.includes("打开独立浏览器") && !buttons.includes("浏览器读取"));
+    const requests: string[] = [];
+    let readable = false;
+    globalThis.fetch = async (url, init) => {
+      requests.push(String(url));
+      assert.equal(url, "/api/jd/extract");
+      assert.deepEqual(JSON.parse(String(init?.body)), { input: linkA });
+      return readable ? response({ text: textB, method: "合成静态读取",
+        provenance: { kind: "link", url: linkA, observedAt: new Date().toISOString() } })
+        : response({ failure: { code: "verification_required", stage: "http", message: "合成原站验证" } }, 403);
+    };
+    await click("提取岗位正文");
+    const error = dom.document.querySelector('[role="alert"]')?.textContent ?? "";
+    assert.match(error, /合成原站验证/);
+    assert.match(error, /打开原岗位核对正文/);
+    readable = true;
+    await click("提取岗位正文");
+    assert.equal(fieldValue("jd-extracted"), textB);
+    assert.deepEqual(requests, ["/api/jd/extract", "/api/jd/extract"]);
+  } finally {
+    Reflect.deleteProperty(dom, "__BETTER_ME_RUNTIME__");
   }
 });
 

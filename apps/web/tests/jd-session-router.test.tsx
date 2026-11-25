@@ -3,6 +3,7 @@ import test from "node:test";
 import { createJobSessionRouter, matchesPlannedJobSearchUrl, type JobSessionBackend } from "../server/jd-session-router.ts";
 import { buildPlatformSearchRequest, type PlatformSearchInput } from "@better-me/source-adapters/browser-contracts";
 import { JdExtractionError } from "../src/lib/jd-errors.ts";
+import { createJdStartRequestId } from "../src/lib/jd-start-request.ts";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { EventEmitter } from "node:events";
@@ -107,9 +108,40 @@ test("search planner rejects arbitrary URLs and a missing search backend without
   for (const input of [{ provider: "boss", keyword: "software", url: "https://evil.test" }, { provider: "unknown", keyword: "software" }]) {
     await assert.rejects(f.router.startSearch("owner", input as PlatformSearchInput), error => error instanceof JdExtractionError && error.failure.code === "invalid_link");
   }
-  const missing = createJobSessionRouter(f.standard.backend, f.native.backend);
+  const unavailableStandard = fixture("no-search");
+  const missing = createJobSessionRouter(unavailableStandard.backend, f.native.backend);
   await assert.rejects(missing.startSearch("owner", { provider: "boss", keyword: "software" }), error => error instanceof JdExtractionError && error.failure.code === "service_unavailable");
+  assert.deepEqual(unavailableStandard.calls, []);
   for (const engine of [f.standard, f.native, f.boss, f.job51]) assert.deepEqual(engine.calls, []);
+});
+
+test("macOS-shaped packaged routing starts BOSS and 51job on the standard engine with the original request scope", async () => {
+  const f = searchRouterFixture();
+  const router = createJobSessionRouter(f.standard.backend, f.standard.backend);
+  for (const input of [
+    { provider: "boss", keyword: "C#", regionId: "cn-shanghai", districtCode: "310115" },
+    { provider: "51job", keyword: "C#", regionId: "cn-shanghai" },
+  ] as const) {
+    const requestId = createJdStartRequestId();
+    const plan = buildPlatformSearchRequest(input);
+    const session = await router.startSearchRequest("owner", input, requestId);
+    assert.equal(session.url, plan.url);
+    assert.equal(session.platform, plan.platform);
+    assert.equal(f.standard.sessions.get(session.sessionId), "owner");
+    await router.readSearch("owner", session.sessionId);
+    assert.deepEqual(await router.cancelSearchStart("owner", input, requestId), { cancelled: true, closed: true });
+    assert.equal(router.hasSession(), false);
+  }
+  assert.deepEqual(f.standard.calls, ["start", "readSearch", "close", "start", "readSearch", "close"]);
+  for (const native of [f.native, f.boss, f.job51]) assert.deepEqual(native.calls, []);
+});
+
+test("a provided native engine's verification stop does not launch the standard browser", async () => {
+  const f = searchRouterFixture();
+  const stop = new JdExtractionError({ code: "verification_required", stage: "page", message: "fixture human verification" });
+  f.boss.backend.startSearch = async () => { throw stop; };
+  await assert.rejects(f.router.startSearch("owner", { provider: "boss", keyword: "C#" }), error => error === stop);
+  assert.deepEqual(f.standard.calls, []);
 });
 
 test("search identity keeps every planned condition, rejects duplicate overrides and permits explicit next-page parameters", () => {
