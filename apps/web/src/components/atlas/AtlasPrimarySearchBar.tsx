@@ -59,6 +59,8 @@ type AtlasPrimarySearchBarProps = {
   platformReady: boolean;
   platformCapabilityMessage: string;
   collectionRegion: string;
+  connected: boolean;
+  onManageSources: () => void;
   onDiscoverOfficialJobs?: () => void;
   onOpenAuthHub: () => void;
   onSearchSourceJobs: () => Promise<void>;
@@ -119,6 +121,8 @@ export function AtlasPrimarySearchBar({
   platformReady,
   platformCapabilityMessage,
   collectionRegion,
+  connected,
+  onManageSources,
   onDiscoverOfficialJobs,
   onOpenAuthHub,
   onSearchSourceJobs,
@@ -136,6 +140,13 @@ export function AtlasPrimarySearchBar({
   indexError,
   t,
 }: AtlasPrimarySearchBarProps) {
+  const sourceCount = searchSourceId ? Number(searchableSources.some(entry => entry.sourceId === searchSourceId)) : searchableSources.length;
+  const canCollect = (collectionChannel === 'platforms' || sourceCount > 0) && (collectionChannel === 'configured' || (platformReady && Boolean(text.trim())));
+  function switchPanel(open: () => void) {
+    setAllowVisualFallback(false);
+    setCollectionOpen(false);
+    open();
+  }
   return (
     <>
       <div className="atlas-primary-search">
@@ -273,7 +284,12 @@ export function AtlasPrimarySearchBar({
           <div className="atlas-collection-actions">
             <button type="button" onClick={() => { setAllowVisualFallback(false); setCollectionOpen(false); setCommandOpen(true); }}>调整范围</button>
             <button type="button" onClick={() => { setAllowVisualFallback(false); setCollectionOpen(false); }}>暂不采集</button>
-            <button type="button" onClick={() => { setCollectionOpen(false); void onSearchSourceJobs(); }}>确认开始采集</button>
+            {!connected ? <button type="button" onClick={() => switchPanel(onOpenConnectionSettings)}>连接岗位索引</button>
+              : canCollect ? <button type="button" onClick={() => { setCollectionOpen(false); void onSearchSourceJobs(); }}>确认开始采集</button>
+              : <>
+                <button type="button" onClick={() => switchPanel(onManageSources)}>配置岗位来源</button>
+                {onDiscoverOfficialJobs && <button type="button" onClick={() => switchPanel(onDiscoverOfficialJobs)}>查找官网岗位</button>}
+              </>}
           </div>
         </AtlasSettingsDialog>
       )}

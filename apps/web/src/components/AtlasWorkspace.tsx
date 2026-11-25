@@ -1845,6 +1845,8 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
       platformReady={platformReady}
       platformCapabilityMessage={connected ? platformCapabilityMessage : ""}
       collectionRegion={[currentSearchPlan.platform.regionText, currentSearchPlan.district].filter(Boolean).join(" / ")}
+      connected={connected}
+      onManageSources={() => { setCommandOpen(true); setReconciliationOpen(false); setSourcesOpen(true); }}
       onDiscoverOfficialJobs={() => setDiscoveryOpen(true)}
       onOpenAuthHub={() => showRecruitmentAccounts()}
       onSearchSourceJobs={() => searchSourceJobs()}
@@ -1867,6 +1869,8 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
       <Suspense fallback={<p role="status">{t("正在打开岗位发现…", "Opening job discovery…")}</p>}>
         <AtlasResumeDiscovery key={resumeIdentity} endpoint={endpoint} token={token}
           {...discoveryCriteria}
+          targetRole={text.trim() || discoveryCriteria?.targetRole}
+          location={currentSearchPlan.platform.regionText || discoveryCriteria?.location}
           onManageSources={company => { closeDiscovery(); setDiscoveredCompany(company ?? ""); setCommandOpen(true); setSourcesOpen(true); }}
           onCollected={retryIndexConnection} />
       </Suspense>

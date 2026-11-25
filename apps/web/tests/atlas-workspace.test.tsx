@@ -1016,10 +1016,10 @@ test("main search without a connection opens connection settings and never sends
   const fetcher = installWorkspaceFetch(async () => { throw new Error("An unconnected search must never request a service"); });
   await render(true, false);
   await flush(() => changeInput(dom.document.querySelector<HTMLInputElement>('[aria-label="搜索地图岗位"]')!, "C#"));
-  await openCollection(); await flush(() => button("确认开始采集").click());
+  await openCollection(); await flush(() => button("连接岗位索引").click());
   assert.equal(fetcher.mock.calls.length, 0);
   assert.equal(dom.document.querySelector(".atlas-settings h2")!.textContent, "连接你的本机岗位索引");
-  assert.match(dom.document.querySelector(".atlas-search-notice")!.textContent!, /先连接本机来源服务/);
+  assert.equal(dom.document.querySelector('#atlas-collection-channel'), null);
   assert.equal(dom.document.querySelector<HTMLInputElement>('[aria-label="搜索地图岗位"]')!.value, "C#");
   assert.equal(dom.document.querySelectorAll(".atlas-job-card").length, 0);
 });
@@ -1331,6 +1331,20 @@ test("stopping an in-flight live harvest immediately settles platform UI and kee
   assert.match(dom.document.querySelector(".atlas-harvest-progress")!.textContent!, /已请求停止本轮采集/);
   assert.doesNotMatch(dom.document.querySelector(".atlas-live-harvest-coverage")!.textContent!, /继续读取/);
   assert.match(dom.document.querySelector(".atlas-live-harvest-coverage")!.textContent!, /已取消/);
+});
+
+test("empty collection offers official discovery without starting an empty harvest", async () => {
+  const data = searchFixture(true);
+  data.sources = [];
+  installWorkspaceFetch(async () => sourceResponse(data));
+  await render(true, false); await connectFixture();
+  await flush(() => changeInput(dom.document.querySelector<HTMLInputElement>('[aria-label="搜索地图岗位"]')!, "C#"));
+  await openCollection();
+  assert.ok(button("配置岗位来源"));
+  assert.ok(![...dom.document.querySelectorAll('button')].some(item => item.textContent === '确认开始采集'));
+  await flush(() => button("查找官网岗位").click());
+  await waitFor(() => Boolean(dom.document.querySelector('.atlas-resume-discovery')), 'official discovery to open');
+  assert.ok([...dom.document.querySelectorAll<HTMLInputElement>('.atlas-resume-discovery input')].some(input => input.value === 'C#'));
 });
 
 test("connected main search calls the selected source with exact C# and bounded limits, then rebuilds real coverage and filters", async () => {
