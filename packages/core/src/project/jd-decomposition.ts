@@ -220,7 +220,7 @@ export function decomposeJdText(
       category = "experience";
     } else if (keywords.length > 0 || /(语言|框架|数据库|中间件|架构|代码|系统|服务)/i.test(line)) {
       category = "tech_stack";
-    } else if (/(本科|硕士|博士|大专|学历|计算机相关专业|毕业)/i.test(line)) {
+    } else if (/(本科|硕士|博士|研究生|大专|专科|高中|中专|学历|计算机相关专业|毕业)/i.test(line)) {
       category = "education";
     } else if (/(金融|电商|游戏|音视频|医疗|制造|工控|仓储|物流|云原生|安全|供应链|领域)/i.test(line)) {
       category = "domain";
@@ -282,6 +282,15 @@ export function decomposeJdText(
 /**
  * Align decomposed JD items with a projected resume to produce an evidence-backed gap and match report.
  */
+const degreeLevels = [/高中|中专|职高|技校/, /大专|专科/, /本科|学士/, /硕士|研究生/, /博士/];
+
+/** Multiple degrees, preferences and unfinished study require a human reading of the clause. */
+function degreeRank(value: string): number | undefined {
+  if (/在读|肄业|未获|未完成|辍学|不限|优先|同等|或|预计|计划|非本科|非硕士/.test(value)) return undefined;
+  const ranks = degreeLevels.flatMap((pattern, index) => pattern.test(value) ? [index] : []);
+  return ranks.length === 1 ? ranks[0] : undefined;
+}
+
 export function alignJdWithResume(
   decomposedJd: DecomposedJd,
   resume: ProjectedResume
@@ -340,10 +349,21 @@ export function alignJdWithResume(
   for (const jdItem of allJdItems) {
     // 1. Education specific alignment
     if (jdItem.category === "education") {
-      const eduStr = resume.educationSummary || resume.profile?.education || "";
-      const reqRequiresDegree = /(本科|硕士|研究生)/.test(jdItem.originalQuote);
-      const isJuniorCollege = /(大专|专科)/.test(eduStr);
-      if (reqRequiresDegree && isJuniorCollege) {
+      const eduStr = resume.educationSummary?.trim() || resume.profile?.education?.trim();
+      if (!eduStr) {
+        gapCount++;
+        alignments.push({
+          id: `align-${jdItem.id}`,
+          status: "gap",
+          jdItem,
+          rationale: `当前简历未提供教育信息。请本人核对「${jdItem.originalQuote}」及对应的学历资料。`,
+          confidence: 0.8,
+        });
+        continue;
+      }
+      const required = degreeRank(jdItem.originalQuote);
+      const actual = degreeRank(eduStr);
+      if (required !== undefined && actual !== undefined && actual < required) {
         gapCount++;
         alignments.push({
           id: `align-${jdItem.id}`,
@@ -353,7 +373,7 @@ export function alignJdWithResume(
           confidence: 0.95,
         });
         continue;
-      } else if (eduStr) {
+      } else if (required !== undefined && actual !== undefined && !/专业|全日制|统招|经验|英语|资格/.test(jdItem.originalQuote)) {
         verifiedCount++;
         alignments.push({
           id: `align-${jdItem.id}`,
@@ -364,6 +384,10 @@ export function alignJdWithResume(
         });
         continue;
       }
+      weakCount++;
+      alignments.push({ id: `align-${jdItem.id}`, status: "weak_expression", jdItem,
+        rationale: `请核对学历自述「${eduStr}」与岗位条件「${jdItem.originalQuote}」中的限定。`, confidence: 0.4 });
+      continue;
     }
 
     const itemKeywords = jdItem.keywords;

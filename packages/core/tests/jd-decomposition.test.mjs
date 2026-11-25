@@ -217,3 +217,49 @@ test("inline sections from a copied JD retain separate raw clauses and the old f
     assert.equal(raw.slice(item.sourceSpan.start, item.sourceSpan.end), item.originalQuote);
   }
 });
+
+test("degree thresholds distinguish lower, sufficient and unfinished or ambiguous education", () => {
+  for (const [degree, requirement, expected] of [
+    ["高中", "本科及以上学历", "gap"], ["本科", "硕士及以上学历", "gap"],
+    ["硕士", "本科及以上学历", "verified_match"], ["硕士在读", "硕士及以上学历", "weak_expression"],
+    ["本科", "本科及以上学历，软件工程相关专业", "weak_expression"],
+  ]) {
+    const jd = decomposeJdText("岗位要求\n" + requirement);
+    const report = alignJdWithResume(jd, {...sampleResume, educationSummary:degree});
+    assert.equal(report.alignments[0].status, expected, degree + requirement);
+  }
+});
+
+test("an education requirement without education evidence cannot match a project claim", () => {
+  const requirement = "本科及以上学历，熟悉现场调试、故障、异常和调度。";
+  const jd = decomposeJdText(`岗位要求\n${requirement}`);
+  assert.equal(jd.hardRequirements[0].category, "education");
+  const resume = {
+    ...sampleResume,
+    experiences: [{
+      ...sampleResume.experiences[0],
+      type: "project",
+      claims: [{
+        ...sampleResume.experiences[0].claims[0],
+        text: "参与现场调试，记录故障、异常和调度过程。",
+      }],
+    }],
+  };
+
+  for (const educationSummary of [undefined, "   "]) {
+    const report = alignJdWithResume(jd, { ...resume, educationSummary });
+    assert.equal(report.alignments[0].status, "gap");
+    assert.equal(report.alignments[0].matchedClaimId, undefined);
+    assert.equal(report.alignments[0].matchedExperienceId, undefined);
+    assert.match(report.alignments[0].rationale, /未提供教育信息/);
+    assert.equal(report.metrics.verifiedCount, 0);
+  }
+
+  const degreeOnly = decomposeJdText("岗位要求\n本科及以上学历。");
+  const legacy = alignJdWithResume(degreeOnly, {
+    ...resume,
+    educationSummary: "   ",
+    profile: { ...resume.profile, education: "硕士" },
+  });
+  assert.equal(legacy.alignments[0].status, "verified_match");
+});
