@@ -237,7 +237,7 @@ export function createPersistentJobBrowser(options: PersistentJobBrowserOptions)
       ];
       const context = await (options.launch ?? chromium.launchPersistentContext.bind(chromium))(slot.profileDirectory, {
         channel: isTestLaunch ? "msedge" : (process.platform === "win32" ? "msedge" : "chrome"),
-        headless: false,
+        headless: process.platform === "linux" && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY,
         timeout: 12_000,
         serviceWorkers: isTestLaunch ? "block" : "allow",
         acceptDownloads: false,

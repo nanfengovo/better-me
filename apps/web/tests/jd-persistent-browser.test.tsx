@@ -125,7 +125,7 @@ test("岗位读取只关闭自己的新页，常驻Edge、保活页和专用prof
   const base = context.allPages[1];
   assert.equal(profile, path.join(rootDirectory, "boss", "profile"));
   assert.equal(options.channel, "msedge");
-  assert.equal(options.headless, false);
+  assert.equal(options.headless, process.platform === "linux" && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY);
   assert.equal(options.serviceWorkers, "block");
   assert.equal(options.acceptDownloads, false);
   assert.deepEqual(options.proxy, { server: "http://127.0.0.1:17891", bypass: "<-loopback>" });
