@@ -164,19 +164,27 @@ test("writing feedback and candidate comparison scroll independently of its inpu
   assert.ok([...composer.querySelectorAll("button")].some(button => button.textContent?.includes("请 Agent 进一步追问")));
 });
 
-test("running writing preserves exact DOM draft through route, tab, hide and completion", async () => {
+test("running writing preserves the exact supplement through route, tab, hide and submission", async () => {
   await render(); await click("检查当前简历"); await click("一起完善这条经历");
-  await fill("#writing-answer", "本人编写了接口重试校验");
-  const answer = dom.document.querySelector("#writing-answer");
+  const supplement = "本人编写了接口重试校验";
+  await fill("#writing-answer", supplement);
+  const answer = dom.document.querySelector<HTMLTextAreaElement>("#writing-answer")!;
   await act(async () => [...dom.document.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')].find(item => item.parentElement?.textContent?.includes("我确认这段补充"))!.click());
   await click("请 Agent 整理候选表达");
   await click("模型与工具"); await click("共识与进度"); active = false; await render(); await click("收起 BetterMe Agent");
   assert.equal(writingSignal?.aborted, false); assert.ok(dom.document.querySelector("#writing-answer") === answer);
+  assert.equal(answer.value, supplement);
   await act(async () => resolveWriting({ questions: ["如何验证接口重试？"], rationale: "隔离返回", evidenceQuotes: [] }));
   assert.equal(dom.document.querySelector<HTMLElement>(".agent-sidebar")?.hidden, true);
   assert.equal((await repository.load("isolated-sidebar"))?.tasks.at(-1)?.status, "completed");
   active = true; await render(); await click("打开 BetterMe Agent"); await click("当前经历");
-  assert.equal(dom.document.querySelector<HTMLTextAreaElement>("#writing-answer")?.value, "本人编写了接口重试校验");
+  assert.equal(dom.document.querySelector("#writing-answer"), answer);
+  assert.equal(answer.value, "", "the composer is ready for the next draft");
+  const submitted = dom.document.querySelector<HTMLDetailsElement>(".writing-supplement-details");
+  assert.ok(submitted);
+  await act(async () => submitted.querySelector("summary")!.click());
+  assert.equal(submitted.open, true);
+  assert.equal(submitted.querySelector("p")?.textContent, supplement);
   assert.match(dom.document.querySelector(".writing-note")?.textContent ?? "", /如何验证接口重试/);
 });
 
@@ -267,15 +275,18 @@ test("help opens the selected topic, restores focus and locates without sending 
   assert.equal(await repository.load("isolated-sidebar"), undefined, "teaching and locating do not create actual Agent tasks");
 });
 
-test("an active writing task completes behind a tutorial without losing the exact draft", async () => {
-  await render(); await click("检查当前简历"); await click("一起完善这条经历"); await fill("#writing-answer", "运行中仍保留的草稿");
-  const answer = dom.document.querySelector("#writing-answer");
+test("an active writing task completes behind a tutorial and keeps the exact submitted supplement", async () => {
+  const supplement = "运行中仍保留的草稿";
+  await render(); await click("检查当前简历"); await click("一起完善这条经历"); await fill("#writing-answer", supplement);
+  const answer = dom.document.querySelector<HTMLTextAreaElement>("#writing-answer")!;
   await act(async () => [...dom.document.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')].find(item => item.parentElement?.textContent?.includes("我确认这段补充"))!.click());
   await click("请 Agent 整理候选表达"); await click("打开 Agent 使用指南"); await click("安全地提供项目资料"); await click("下一步");
   assert.equal(writingSignal?.aborted, false); active = false; await render(); await click("收起 BetterMe Agent");
+  assert.equal(answer.value, supplement);
   await act(async () => resolveWriting({ questions: ["测试已完成，继续核对"], rationale: "隔离返回", evidenceQuotes: [] }));
   assert.ok(dom.document.querySelector("#writing-answer") === answer);
-  assert.equal(dom.document.querySelector<HTMLTextAreaElement>("#writing-answer")?.value, "运行中仍保留的草稿");
+  assert.equal(answer.value, "", "the composer is ready for the next draft");
+  assert.equal(dom.document.querySelector(".writing-supplement-details > p")?.textContent, supplement);
   assert.equal((await repository.load("isolated-sidebar"))?.tasks.at(-1)?.status, "completed");
 });
 

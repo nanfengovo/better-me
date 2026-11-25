@@ -16,11 +16,15 @@ test("VORK_PRESETS exposes 4 upgraded path-traced scenes with valid schemas and 
     const scene = preset.buildScene([1920, 1080]) as {
       version: number;
       nodes: Array<{ type: string }>;
-      render: { resolution: [number, number]; compositor?: unknown[] };
+      render: { resolution: [number, number]; compositor?: Array<{ material?: { program?: string; inputs?: { stage?: string } } }> };
     };
     assert.equal(scene.version, 2);
     assert.deepEqual(scene.render.resolution, [1920, 1080]);
-    assert.ok(Array.isArray(scene.render.compositor) && scene.render.compositor.length === 2, "bloom compositor enabled");
+    const bloomStages = (scene.render.compositor ?? []).flatMap(node =>
+      node.material?.program === "std/bloom" ? [node.material.inputs?.stage] : []);
+    for (const stage of ["prepare", "downsample", "upsample", "combine"]) {
+      assert.ok(bloomStages.includes(stage), `${preset.id} includes the ${stage} bloom stage`);
+    }
     assert.ok(scene.nodes.some((n) => n.type === "camera"), "scene includes physical camera");
     assert.ok(scene.nodes.some((n) => n.type === "light"), "scene includes lighting");
   }
@@ -29,21 +33,22 @@ test("VORK_PRESETS exposes 4 upgraded path-traced scenes with valid schemas and 
 test("buildPersonalMonogramScene adapts typography, font, aspect ratio, and OpenPBR materials", () => {
   const styles: VorkMaterialStyle[] = ["gold", "titanium", "crystal", "obsidian"];
   for (const materialStyle of styles) {
-    const scene = buildPersonalMonogramScene([1024, 1024], {
-      title: "迈向更好",
-      subtitle: "SENIOR ARCHITECT · 2026",
-      materialStyle,
-    }) as {
+    const customization = { title: "迈向更好", subtitle: "SENIOR ARCHITECT · 2026", materialStyle };
+    type MonogramScene = {
       nodes: Array<{ name: string; geometry?: { std?: string; body?: string; font?: string; size?: number }; translation?: number[] }>;
     };
+    const scene = buildPersonalMonogramScene([1024, 1024], customization) as MonogramScene;
+    const landscape = buildPersonalMonogramScene([1600, 900], customization) as MonogramScene;
     const titleNode = scene.nodes.find((n) => n.name === "hero_title");
     assert.ok(titleNode?.geometry);
     assert.equal(titleNode.geometry.std, "text");
     assert.equal(titleNode.geometry.body, "迈向更好");
     assert.match(titleNode.geometry.font ?? "", /Unicode|CJK|DejaVu/i);
 
-    const camNode = scene.nodes.find((n) => n.name === "main_cam");
-    assert.equal(camNode?.translation?.[2], 10.8, "1:1 square badge pulls camera closer");
+    const cameraZ = (input: MonogramScene) => input.nodes.find(node => node.name === "main_cam")?.translation?.[2];
+    const near = cameraZ(scene), far = cameraZ(landscape);
+    assert.ok(typeof near === "number" && typeof far === "number" && near > 0 && near < far,
+      "1:1 square badge pulls the camera closer than the same design in landscape");
   }
 
   // Sanitizes control characters and hides subtitle when blank
