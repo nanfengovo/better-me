@@ -6,6 +6,20 @@ import { readJdFailure, JdExtractionError } from "./jd-errors";
 import type { JdBrowserSession } from "./jd-import";
 import { createJdStartRequestId, isJdStartRequestId } from "./jd-start-request";
 
+import { atlasPreviewOrigin, atlasAuthHeaders } from "../components/atlas/preview-origin";
+import { requestDevJobIndex } from "../components/atlas/dev-index-bootstrap";
+
+async function fetchSearchSession(init: RequestInit) {
+  const path = "/api/jd/search-session";
+  const preview = atlasPreviewOrigin();
+  if (!preview?.startsWith("https://")) return fetch(path, init);
+  const session = await requestDevJobIndex(init.signal ?? AbortSignal.timeout(6000));
+  if (!session?.ok || session.endpoint !== preview) throw new Error("未取得当前预览的采集授权。");
+  const headers = new Headers(init.headers);
+  for (const [key, value] of Object.entries(atlasAuthHeaders(new URL(preview), session.token))) headers.set(key, value);
+  return fetch(path, { ...init, headers, credentials: "same-origin", redirect: "error" });
+}
+
 const platform = z.enum(["51JOB", "BOSS直聘", "猎聘", "LinkedIn", "Seek", "Indeed", "GradConnection", "智联招聘"]);
 const card = z.object({
   url: z.string().url().max(8_000), platform, title: z.string().trim().min(1).max(500),
@@ -85,7 +99,7 @@ export type PlatformSearchReceipt = z.infer<typeof result>;
 const error = (message: string) => new JdExtractionError({ code: "service_unavailable", stage: "service", message });
 async function request(body: unknown, signal?: AbortSignal, keepalive = false, maxResponseBytes = 3 * 1024 * 1024) {
   let response: Response;
-  try { response = await fetch("/api/jd/search-session", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal, keepalive }); }
+  try { response = await fetchSearchSession({ method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal, keepalive }); }
   catch (cause) { if (signal?.aborted) throw signal.reason ?? cause; throw error("无法连接本机搜索工具。请在本机开发工作台运行，静态 Pages/Docker 不包含招聘浏览器。"); }
   const text = await response.text();
   if (text.length > maxResponseBytes) throw error("搜索服务返回超出本次采集上限的内容。");
@@ -108,7 +122,7 @@ export type PlatformCollectionCapabilities = z.infer<typeof capabilityResponse> 
 
 export async function readPlatformCollectionCapabilities(signal?: AbortSignal): Promise<PlatformCollectionCapabilities> {
   try {
-    const response = await fetch("/api/jd/search-session", {
+    const response = await fetchSearchSession({
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ action: "capabilities" }), signal,
     });
@@ -219,7 +233,7 @@ async function runLivePlatformBatchSearchStream(
   };
   let response: Response;
   try {
-    response = await fetch("/api/jd/search-session", {
+    response = await fetchSearchSession({
       method: "POST",
       headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
       body: JSON.stringify({ action: "live-batch-search-stream", input }),

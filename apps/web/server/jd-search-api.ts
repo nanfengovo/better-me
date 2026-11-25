@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { PlatformSearchInputSchema } from "@better-me/source-adapters/platform-search";
 import type { JobSessionBackend } from "./jd-session-router";
+import { isVerifiedPreviewSearch } from "./atlas-preview";
 import { isTrustedLocalRequest } from "./network-proxy";
 import { JdExtractionError } from "../src/lib/jd-errors";
 import { isJdStartRequestId } from "../src/lib/jd-start-request";
@@ -135,7 +136,7 @@ export async function jobSearchMiddleware(
   request: IncomingMessage, response: ServerResponse, sessions: JobSessionBackend,
   runtime: JobSearchRuntime = { run: runLiveBatchSearch },
 ) {
-  if (!isTrustedLocalRequest(request) || !request.headers.origin || !request.headers.host) {
+  if ((!isVerifiedPreviewSearch(request) && !isTrustedLocalRequest(request)) || !request.headers.origin || !request.headers.host) {
     send(response, 403, { error: "平台岗位搜索仅允许本机工作台同源访问。" }); return;
   }
   if (request.method !== "POST") { send(response, 405, { error: "请使用 POST 搜索岗位。" }); return; }
