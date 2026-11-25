@@ -2,12 +2,8 @@
 import { useState } from "react";
 import { ShieldCheck, Sparkles, Layers, ArrowUpRight, Check, Globe2, MapPin } from "lucide-react";
 import { AtlasIllustration } from "./AtlasIllustration";
-import {
-  PLATFORM_SEARCH_PROVIDERS,
-  buildPlatformSearchRequest,
-  resolvePlatformSearchRegion,
-  type PlatformSearchRequest,
-} from "@better-me/source-adapters/browser-contracts";
+import type { PlatformSearchRequest } from "@better-me/source-adapters/browser-contracts";
+import { planAtlasPlatformSearch } from "./atlas-search-plan";
 import { openUrlInRealChrome, openUrlsInRealChrome } from "../../lib/real-chrome-client";
 import "./atlas-live-platform-quick-search.css";
 
@@ -15,6 +11,7 @@ export type AtlasLivePlatformQuickSearchProps = {
   keyword: string;
   regionText: string;
   countryCode: string;
+  districtCode?: string;
   onOpenAggregator: () => void;
   onLiveCaptureNow?: () => void;
   liveCapturing?: boolean;
@@ -36,6 +33,7 @@ export function AtlasLivePlatformQuickSearch({
   keyword,
   regionText,
   countryCode,
+  districtCode,
   onOpenAggregator,
   onLiveCaptureNow,
   liveCapturing = false,
@@ -46,30 +44,7 @@ export function AtlasLivePlatformQuickSearch({
   const [opening, setOpening] = useState<string | null>(null);
   const [openedNotice, setOpenedNotice] = useState<string | null>(null);
 
-  const region = regionText.trim()
-    ? resolvePlatformSearchRegion(regionText.trim())
-    : countryCode.trim()
-      ? resolvePlatformSearchRegion(countryCode.trim())
-      : undefined;
-
-  const searches: Array<{
-    provider: (typeof PLATFORM_SEARCH_PROVIDERS)[number];
-    request?: PlatformSearchRequest;
-    badge: string;
-  }> = PLATFORM_SEARCH_PROVIDERS.map((provider) => {
-    const badge = "平台原站";
-
-    try {
-      const request = buildPlatformSearchRequest({
-        provider: provider.id,
-        keyword: keyword.trim(),
-        ...(region ? { regionId: region.id } : {}),
-      });
-      return { provider, request, badge };
-    } catch {
-      return { provider, request: undefined, badge };
-    }
-  });
+  const { region, searches } = planAtlasPlatformSearch({ keyword, regionText, countryCode, districtCode });
 
   const available = searches.filter((s): s is typeof s & { request: PlatformSearchRequest } => Boolean(s.request));
   const domesticAvailable = available.filter((s) => ["boss", "liepin", "51job"].includes(s.provider.id));
@@ -188,11 +163,11 @@ export function AtlasLivePlatformQuickSearch({
       </div>
 
       <div className="atlas-live-tiles">
-        {searches.slice(0, 4).map(({ provider, request, badge }) => (
+        {searches.slice(0, 4).map(({ provider, request }) => (
           <div key={provider.id} className="atlas-live-tile">
             <div className="atlas-live-tile-head">
               <strong>{provider.name}</strong>
-              <span className="atlas-live-tile-badge">{badge}</span>
+              <span className="atlas-live-tile-badge">平台原站</span>
             </div>
             <div className="atlas-live-tile-query">
               <span>{displayRegion}</span> · <span>{displayKeyword}</span>

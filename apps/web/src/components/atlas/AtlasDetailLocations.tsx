@@ -6,6 +6,7 @@ import { REVIEWED_PLATFORM_NAMES, reviewedCardIdentity, type DetailLocationsPrev
 import { extractJdLink, startJdBrowserSession, readJdBrowserSession, closeJdBrowserSession, cancelJdBrowserStartRequest, type JdBrowserSession, type JdImportResult } from "../../lib/jd-import";
 import { JdBrowserStartCleanupError } from "../../lib/jd-errors";
 import { jdBrowserCleanupTracker } from "../../lib/jd-browser-cleanup";
+import { readRuntimeConnection } from "../../lib/runtime-connection";
 import { createAtlasSourceClient, AtlasSourceServiceError } from "./service-client";
 import "./AtlasDetailLocations.css";
 
@@ -61,6 +62,7 @@ export function AtlasDetailLocations(props: AtlasDetailLocationsProps) {
 }
 
 function DetailLocationReader({ endpoint, token, data, target, onSnapshot, onOfficeSnapshot }: AtlasDetailLocationsProps & { target: Target }) {
+  const browserReadingAvailable = readRuntimeConnection()?.mode !== "docker";
   const client = useMemo(() => createAtlasSourceClient(endpoint, token), [endpoint, token]);
   const scope = JSON.stringify([endpoint, token, target.jobId, target.listingId]);
   const [recovery] = useState(() => recoverableWrites.get(scope));
@@ -167,7 +169,7 @@ function DetailLocationReader({ endpoint, token, data, target, onSnapshot, onOff
     {expanded && <div className="atlas-detail-address-body" aria-busy={busy}>
       <p>从 {target.label} 的原岗位详情补充地点。来源未披露门牌时保留已有精度；坐标需另行核对。</p>
       <a href={target.url} target="_blank" rel="noopener noreferrer">打开该岗位原文</a>
-      {!saved && <div className="atlas-detail-address-actions"><button type="button" disabled={busy || !!pending} onClick={() => void readStatic()}>读取公开岗位页</button><button type="button" disabled={busy || !!pending || !!session || cleanupStatus.pending > 0 || cleanupStatus.retrying} onClick={() => void openBrowser()}>打开专用岗位页</button></div>}
+      {!saved && <div className="atlas-detail-address-actions"><button type="button" disabled={busy || !!pending} onClick={() => void readStatic()}>读取公开岗位页</button>{browserReadingAvailable && <button type="button" disabled={busy || !!pending || !!session || cleanupStatus.pending > 0 || cleanupStatus.retrying} onClick={() => void openBrowser()}>打开专用岗位页</button>}</div>}
       {session && <div className="atlas-detail-address-session"><p>本次专用岗位页 · {new Date(session.expiresAt).toLocaleTimeString()} 到期。只读取本岗位。</p><button type="button" disabled={busy || !!pending || !!saved} onClick={() => void readBrowser()}>读取当前岗位页</button><button type="button" disabled={busy} onClick={() => void endBrowser()}>结束本次岗位页</button></div>}
       {cleanupStatus.pending > 0 && <p role="status">有 {cleanupStatus.pending} 个先前岗位页尚未确认结束。<button type="button" disabled={busy || cleanupStatus.retrying} onClick={() => void jdBrowserCleanupTracker.retry()}>重试清理先前岗位页</button></p>}
       {pending && <p role="status">本次保存结果待确认。关闭后重新打开同一岗位，可继续核对原请求回执；页面刷新前请完成核对。</p>}

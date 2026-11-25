@@ -42,22 +42,22 @@ const PLATFORM_CONFIG: Record<
   boss: {
     color: "#00bebd",
     bg: "rgba(0, 190, 189, 0.1)",
-    tips: "BOSS 直聘对未登录或匿名访问有严格反爬，需微信扫码或验证码登录一次，后续自动复用 Cookie。",
+    tips: "请在招聘平台页面处理其要求的微信扫码或短信登录。",
   },
   liepin: {
     color: "#ff7000",
     bg: "rgba(255, 112, 0, 0.1)",
-    tips: "猎聘已支持免密检索；登录后可穿透更多猎头直聘 JD 与企业内部薪酬范围。",
+    tips: "在所属浏览器窗口核对列表及职位原文可见范围。",
   },
   "51job": {
     color: "#2a75d3",
     bg: "rgba(42, 117, 211, 0.1)",
-    tips: "前程无忧免密检索已就绪；登录后可解锁精准联系人及 HR 活跃状态。",
+    tips: "搜索列表与岗位正文的访问条件可能不同。",
   },
   linkedin: {
     color: "#0a66c2",
     bg: "rgba(10, 102, 194, 0.1)",
-    tips: "领英支持免密访客检索，登录后可查询外企跨国 Headcount 及全球直推岗位。",
+    tips: "在领英页面核对访客或登录后的可见内容。",
   },
 };
 
@@ -102,9 +102,12 @@ export function PlatformAuthHub({ isOpen, onClose, onRefreshSearch }: PlatformAu
     setActingPlatform(platformId);
     setMessage(platformId === "all" ? "正在接管 Chrome 打开所有平台登录页并置顶窗口…" : `正在打开 ${platformId.toUpperCase()} 登录页…`);
     try {
-      await openPlatformLogin(platformId);
-      await focusRealChrome();
-      setMessage(t("✅ 已在接管浏览器打开登录页并置顶窗口，请扫码或输入验证码完成登录。", "Login page opened. Please log in in the Chrome window."));
+      const opened = await openPlatformLogin(platformId);
+      if (!opened) throw new Error("Login page could not be opened.");
+      const focused = await focusRealChrome();
+      setMessage(focused
+        ? t("已打开并置顶招聘登录窗口，请完成平台登录。", "Login page opened and focused. Complete sign-in there.")
+        : t("已打开招聘登录页，请在 Chrome 窗口完成登录。", "Login page opened. Complete sign-in in Chrome."));
       setTimeout(() => {
         void fetchStatus();
       }, 3000);
@@ -175,7 +178,7 @@ export function PlatformAuthHub({ isOpen, onClose, onRefreshSearch }: PlatformAu
               <ShieldCheck size={24} className="platform-auth-hub-icon" />
             </div>
             <div>
-              <h2 id="platform-auth-title">全网平台统一登录与会话接管中心</h2>
+              <h2 id="platform-auth-title">Chrome 调试浏览器登录</h2>
               <p className="platform-auth-hub-subtitle">
                 BOSS直聘 · 猎聘 · 51JOB · 领英 · 一次登录持久复用 · 规避反爬与验证墙
               </p>
@@ -194,7 +197,7 @@ export function PlatformAuthHub({ isOpen, onClose, onRefreshSearch }: PlatformAu
             onClick={() => setActiveTab("browser")}
           >
             <Monitor size={15} />
-            <span>独立接管窗口（扫码登录 / 人机介入）</span>
+            <span>Chrome 调试窗口（扫码登录 / 人工验证）</span>
           </button>
           <button
             type="button"
@@ -211,7 +214,7 @@ export function PlatformAuthHub({ isOpen, onClose, onRefreshSearch }: PlatformAu
           {activeTab === "browser" ? (
             <p>
               商业招聘平台普遍拥有严格的登录与反爬策略（如 BOSS 直聘对匿名访问高频弹出滑块或重定向）。BetterMe 采用
-              <strong> 真实独立 Chrome 浏览器接管（端口 9222）</strong>。您只需在弹出的 Chrome 窗口中<strong>登录一次</strong>，本地 Profile 目录将永久持久化保存账号与 Cookie。后续所有全网检索将直接享受登录特权！
+              登录状态保存到该 Chrome 模式的专用目录。常规批量搜索和岗位原文读取共用按平台隔离的专用窗口，请在对应窗口处理登录。
             </p>
           ) : (
             <p>
@@ -276,13 +279,14 @@ export function PlatformAuthHub({ isOpen, onClose, onRefreshSearch }: PlatformAu
                       </div>
                       <span className={`platform-status-badge ${p.status}`}>
                         {isGood ? <CheckCircle2 size={13} /> : isWarning ? <AlertTriangle size={13} /> : <Lock size={13} />}
-                        {p.status === "logged_in" ? "已登录 (Cookie有效)" : p.status === "ready" ? "免密可用" : p.status === "guest" ? "访客模式" : "待登录"}
+                        {p.status === "logged_in" ? "发现登录标记" : p.status === "ready" ? "可尝试公开读取" : p.status === "guest" ? "访客模式" : p.status === "login_required" ? "待登录" : "状态待核对"}
                       </span>
                     </div>
 
                     <div className="platform-card-body">
                       <p className="platform-card-status-text">{p.statusText}</p>
                       <p className="platform-card-tips">{cfg.tips}</p>
+                      <p className="platform-card-tips">授权后的职位读取待核对。</p>
                     </div>
 
                     <div className="platform-card-footer">

@@ -228,7 +228,7 @@ export function AtlasNearbyRadar({
                         className="atlas-nearby-harvest-btn"
                         disabled={busyHarvesting}
                         onClick={() => onHarvestCompanyJobs(company)}
-                        title={connected ? `跨平台实时检索「${company.searchKeyword}」全部在招岗位（不限软件工程）` : "连接本机服务或通过全网平台检索"}
+                        title={connected ? `跨平台实时检索「${company.searchKeyword}」在当前地区的在招岗位（不限工种）` : "连接本机服务或通过全网平台检索"}
                       >
                         <Building2 size={10} aria-hidden="true" />
                         {connected ? "全网搜全职" : "搜全网岗位"}

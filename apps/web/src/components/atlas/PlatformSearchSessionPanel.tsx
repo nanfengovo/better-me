@@ -10,7 +10,7 @@ import { snapshotFailureMessage } from "../../lib/jd-capture-diagnostics";
 import { SourcePublicationBadges } from "./JobSourceBadges";
 import "./PlatformSearchSessionPanel.css";
 
-type Props = { requests: PlatformSearchRequest[]; onReviewCard?: (card: PlatformSearchCard, capturedAt: string) => void;
+type Props = { requests: PlatformSearchRequest[]; available?: boolean; onReviewCard?: (card: PlatformSearchCard, capturedAt: string) => void;
   onIndexCard?: (card: PlatformSearchCard, receipt: PlatformSearchReceipt, provider: PlatformSearchRequest["provider"]) => void;
   onIndexCards?: (cards: PlatformSearchCard[], receipt: PlatformSearchReceipt, provider: PlatformSearchRequest["provider"]) => void };
 const labels: Record<PlatformSearchReceipt["status"], string> = {
@@ -50,7 +50,7 @@ const resourceDetails: Record<JdBrowserSessionInspection["resources"][number]["d
 };
 
 /** One visible browser session, explicit read/close, no automatic applications or account actions. */
-export function PlatformSearchSessionPanel({ requests, onReviewCard, onIndexCard, onIndexCards }: Props) {
+export function PlatformSearchSessionPanel({ requests, available = true, onReviewCard, onIndexCard, onIndexCards }: Props) {
   const [provider, setProvider] = useState("liepin");
   const [session, setSession] = useState<JdBrowserSession>();
   const [scope, setScope] = useState<PlatformSearchRequest>();
@@ -92,7 +92,7 @@ export function PlatformSearchSessionPanel({ requests, onReviewCard, onIndexCard
   function start() {
     if ((!plan && !pending) || session) return;
     void run(async (signal) => {
-      const launch = pending ?? { input: { provider: plan!.provider, keyword: plan!.keyword, ...(plan!.region ? { regionId: plan!.region.id } : {}) }, requestId: createJdStartRequestId() };
+      const launch = pending ?? { input: plan!.input, requestId: createJdStartRequestId() };
       binding.current = launch; setPending(launch);
       setReceipt(undefined); setInspection(undefined); if (!pending) setScope(plan);
       const current = await startPlatformSearch(launch.input, signal, launch.requestId);
@@ -107,6 +107,7 @@ export function PlatformSearchSessionPanel({ requests, onReviewCard, onIndexCard
     binding.current = undefined;
     if (mounted.current) { setSession(undefined); setPending(undefined); setReceipt(undefined); setInspection(undefined); setScope(undefined); }
   });
+  if (!available && !pending) return null;
   return <section className="atlas-platform-reader" aria-label="平台真实搜索列表工具">
     <strong>读取原站搜索结果</strong>
     <p>使用本机专用浏览器读取当前页，最多 50 张可见岗位卡片。需要登录或验证时，在窗口中完成后继续；可在原站翻页后再次读取。卡片摘要与完整 JD 分开，缺失薪资、地址坐标和发布时间保持未知。</p>
@@ -141,7 +142,7 @@ export function PlatformSearchSessionPanel({ requests, onReviewCard, onIndexCard
       {pending && <button type="button" disabled={busy} onClick={() => void end()}>{session ? "结束搜索会话" : "结束本次搜索请求"}</button>}
     </div>
     {busy && <p className="atlas-platform-reader-loading" role="status"><Loader2 size={16} className="animate-spin" aria-hidden="true" />正在等待原站页面并核对可见卡片… 页面加载、身份与字段检查完成后会显示结果。</p>}
-    {scope && <p className="atlas-small">本次搜索：{scope.platform} · {scope.keyword || "不限关键词"} · {scope.region?.name ?? "原站默认地区"}。上方筛选改变后，结束本次会话再发起新的搜索。</p>}
+    {scope && <p className="atlas-small">本次搜索：{scope.platform} · {scope.keyword || "不限关键词"} · {scope.region?.name ?? "原站默认地区"}{scope.input.districtCode && (scope.provider === "boss" ? ` · 区县 ${scope.input.districtCode}` : " · 原站仅支持城市范围")}。上方筛选改变后，结束本次会话再发起新的搜索。</p>}
     {error && <p role="alert" className="atlas-platform-search-error">{error}</p>}
     {(receipt?.status === "verification_required" || error.includes("验证") || error.includes("verification")) && session && (
       <div className="atlas-platform-verification-box" role="alert">

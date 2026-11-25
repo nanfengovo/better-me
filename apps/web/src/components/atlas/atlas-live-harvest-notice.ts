@@ -21,6 +21,7 @@ export function formatLivePlatformNotice(summary: LivePlatformImportSummary | un
       return coverage.partial ? `${progress} · 未完成：${stopLabel}` : `${progress} · ${stopLabel}`;
     }).join("；")}。`);
   }
+  if (summary.skippedStaleCards) parts.push(`索引已有更新的来源记录，跳过 ${summary.skippedStaleCards} 张旧卡片。`);
   const conflicts = summary.importFailures.filter((failure) => failure.conflict);
   if (conflicts.length) {
     parts.push(`公司归属冲突已逐岗隔离 ${conflicts.reduce((sum, failure) => sum + failure.cards, 0)} 条（${conflicts.map((failure) => `${failure.platform}：${failure.error}`).join("；")}）。冲突记录已保留，其余岗位照常入库和补全地区。`);

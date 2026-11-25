@@ -59,14 +59,14 @@ export function RealChromeLaunchBar({ compact = false, onLaunched }: RealChromeL
       const res = await launchRealChrome();
       setStatus(res);
       if (res.running) {
-        setActionMessage(t("✅ 真实 Chrome 浏览器已成功启动并接管，可正常规避滑块与反爬！", "✅ Real Chrome browser launched and connected!"));
+        setActionMessage(t("招聘专用 Chrome 已连接。遇到登录或验证时，请在浏览器中完成。", "The dedicated Chrome browser is connected. Complete sign-in or verification in the browser if prompted."));
         onLaunched?.(res);
         return;
       }
       // If not immediately confirmed, poll automatically
       const ready = await pollUntilReady(14);
       if (ready?.running) {
-        setActionMessage(t("✅ 真实 Chrome 浏览器已成功启动并接管，可正常规避滑块与反爬！", "✅ Real Chrome browser launched and connected!"));
+        setActionMessage(t("招聘专用 Chrome 已连接。遇到登录或验证时，请在浏览器中完成。", "The dedicated Chrome browser is connected. Complete sign-in or verification in the browser if prompted."));
         onLaunched?.(ready);
       } else {
         const finalStatus = await getRealChromeStatus();
@@ -114,7 +114,7 @@ export function RealChromeLaunchBar({ compact = false, onLaunched }: RealChromeL
 
   const isRunning = status?.running ?? false;
 
-  if (readRuntimeConnection()?.mode === "docker") return <div className="real-chrome-bar-compact" role="note">{t("Docker 模式请粘贴岗位原文。也可使用桌面端或本机开发模式打开专用浏览器。", "Paste the job description in Docker. The desktop app and local dev support the dedicated browser.")}</div>;
+  if (readRuntimeConnection()?.mode === "docker") return <div className="real-chrome-bar-compact" role="note">{t("可读取公开岗位链接。需要在浏览器中登录或验证时，请使用桌面端或本机开发环境。", "Public job links can be read here. Use the desktop app or local development environment for browser sign-in or verification.")}</div>;
 
   if (compact) {
     return (
@@ -167,7 +167,7 @@ export function RealChromeLaunchBar({ compact = false, onLaunched }: RealChromeL
               {isRunning ? (
                 <>
                   <ShieldCheck size={14} />
-                  <span>{t("真实 Chrome 环境已接管 (防风控)", "Real Chrome Connected (Anti-Bot)")}</span>
+                  <span>{t("Chrome 调试窗口已连接", "Chrome Debug Window Connected")}</span>
                 </>
               ) : (
                 <span>{t("未连接独立调试浏览器", "No Debug Browser Connected")}</span>

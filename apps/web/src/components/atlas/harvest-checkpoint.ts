@@ -5,12 +5,21 @@ import type { createAtlasSourceClient } from "./service-client";
 
 export type HarvestProvider = LiveBatchProviderResultClient["provider"];
 export const HARVEST_PROVIDERS: readonly HarvestProvider[] = ["liepin", "51job", "boss", "linkedin"];
+export function harvestProviderIntervention(result: LiveBatchProviderResultClient): "login_required" | "verification_required" | undefined {
+  if (result.status === "verification_required" || result.coverage.failureKind === "verification") return "verification_required";
+  if (result.status === "login_required" || result.coverage.failureKind === "login") return "login_required";
+}
+export function isGatedHarvestProvider(result: LiveBatchProviderResultClient): boolean {
+  return harvestProviderIntervention(result) !== undefined || result.coverage.stopReason === "gate"
+    || result.coverage.failureKind === "platform_limit";
+}
 export type HarvestImportReceipt = Awaited<ReturnType<ReturnType<typeof createAtlasSourceClient>["importReviewedCards"]>>;
 export type HarvestRunState = "running" | "completed" | "needs-attention" | "cancelled" | "superseded";
 
 /** Search intent only. Connection credentials and browser cookies never enter the journal. */
 export type HarvestRunInput = {
   keyword: string;
+  companyName?: string;
   region?: string;
   chinaSelection?: ChinaRegionSelection;
   depth: "quick" | "standard" | "deep";
@@ -70,8 +79,9 @@ export interface HarvestCheckpoint {
 export interface HarvestJournal {
   readonly scope: string;
   findResumable(): Promise<HarvestCheckpoint | undefined>;
-  /** Latest run only. Paused/failed work is offered, not automatically restarted. */
+  /** Unfinished current work, or an older run with an unresolved submitted command. */
   findRecoverable(): Promise<HarvestCheckpoint | undefined>;
+  discardRecovery?(runId: string): Promise<void>;
   create(input: HarvestRunInput): Promise<HarvestCheckpoint>;
   close(): void;
 }

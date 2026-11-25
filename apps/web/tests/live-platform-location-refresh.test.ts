@@ -4,9 +4,7 @@ import { queryJobs, type ToolHandlerContext } from "@better-me/opportunities";
 import { ReviewedCardsCaptureSchema, type ReviewedCardsCapture } from "@better-me/source-adapters";
 import { openJobRepository, type JobRepository } from "../../job-service/src/repository";
 import { createReviewedCardsTools } from "../../job-service/src/reviewed-cards";
-import { enrichSnapshotCompaniesAndOffices } from "../src/components/atlas/live-platform-auto-import";
 import { groupLiveCardsForReviewedImport } from "../src/components/atlas/live-platform-import-utils";
-import type { createAtlasSourceClient } from "../src/components/atlas/service-client";
 
 const NOW = "2026-10-26T00:02:00.000Z";
 const PAGE = "https://www.liepin.com/zhaopin/?key=C%23&city=020&curPage=4&pageSize=40";
@@ -81,26 +79,19 @@ test("re-capturing an existing Minhang .NET card repairs its source location wit
     assert.equal(sourceLocation.evidence[0]!.sourceUrl, PAGE);
     assert.equal(sourceLocation.evidence[0]!.quote, "上海-闵行区");
 
-    const client = {
-      snapshot: () => repo.readSnapshot(),
-      previewLocationConfirmation: (input: Parameters<JobRepository["previewLocationConfirmation"]>[0]) => repo.previewLocationConfirmation(input),
-      confirmLocation: (input: Parameters<JobRepository["confirmLocation"]>[0], options: { idempotencyKey: string }) => repo.confirmLocation(input, {
-        actorScope: "synthetic-location-refresh", idempotencyKey: options.idempotencyKey,
-        expectedRevision: input.expectedRevision,
-      }),
-      previewCompanyControllerOverride: async () => { throw new Error("Company classification is outside this test."); },
-    } as unknown as ReturnType<typeof createAtlasSourceClient>;
-    const enriched = await enrichSnapshotCompaniesAndOffices({ client, snapshot: refreshed, jobIds: [jobId] });
-    assert.equal(enriched.locationsConfirmed, 1);
-    assert.equal(enriched.officeAddressesConfirmed, 0);
-    const location = enriched.snapshot.locations[0]!;
+    const automatic = await repo.processEnrichmentBatch({ actorScope: "synthetic-location-refresh" });
+    assert.equal(automatic.changedJobs, 1);
+    const enriched = await repo.readSnapshot();
+    const location = enriched.locations[0]!;
+    assert.equal(location.userResolution, undefined);
+    assert.equal(location.verification, "unverified");
     assert.equal(location.countryCode, "CN");
     assert.equal(location.city, "上海市");
     assert.equal(location.district, "闵行区");
     assert.equal(location.coordinates, undefined);
     assert.equal(location.streetAddress, undefined);
     assert.equal(location.officeResolution, undefined);
-    const result = await queryJobs(enriched.snapshot, query);
+    const result = await queryJobs(enriched, query);
     assert.equal(result.totalJobs, 1);
     assert.equal(result.items[0]!.job.id, jobId);
     assert.equal(result.mapBuckets.length, 0);

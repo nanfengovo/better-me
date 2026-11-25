@@ -25,6 +25,7 @@ const at = "2026-10-19T12:00:00.000Z";
 const pageUrl = "https://www.liepin.com/zhaopin/?key=C%23&city=020";
 const previewPath = "/api/v1/jobs/reviewed-cards/preview";
 const importPath = "/api/v1/jobs/reviewed-cards/import";
+const receiptPath = "/api/v1/jobs/reviewed-cards/receipt";
 const snapshotPath = "/api/v1/dataset/export";
 const previewLabel = "预览入库变化";
 const importLabel = "确认加入统一索引";
@@ -177,11 +178,12 @@ test("only an explicit preview and checkbox allow import; success refreshes the 
   assert.equal(dom.document.querySelector('input[type="checkbox"]'), null);
 });
 
-test("a lost import response preserves the exact body, preview revision and idempotency key across retry and unrelated revision changes", async () => {
+test("a lost import response reads the exact persisted receipt without a second write", async () => {
   let imports = 0; const snapshots: AtlasDataset[] = [];
   const calls = installFetch(call => {
     if (call.path === previewPath) return response(preview());
-    if (call.path === importPath) { if (++imports === 1) throw new TypeError("Synthetic response lost"); return response(receipt); }
+    if (call.path === importPath) { imports++; throw new TypeError("Synthetic response lost"); }
+    if (call.path === receiptPath) return response({ receipt });
     assert.equal(call.path, snapshotPath); return response(snapshot);
   });
   const props = fixture(); props.onSnapshot = value => { snapshots.push(value); };
@@ -190,9 +192,11 @@ test("a lost import response preserves the exact body, preview revision and idem
   assert.equal([...dom.document.querySelectorAll("button")].some(node => node.textContent === locationLabel), false, "an unknown receipt must not open administrative confirmation");
   assert.equal(button(previewLabel).disabled, true); assert.equal(dom.document.querySelector<HTMLInputElement>('input[type="checkbox"]')!.disabled, true);
   await render({ ...props, revision: 99 }); await click(retryLabel);
-  const writes = calls.filter(call => call.path === importPath);
-  assert.equal(writes.length, 2); assert.equal(writes[1]!.init!.body, writes[0]!.init!.body); assert.equal(writes[1]!.key, writes[0]!.key);
-  assert.equal(writes[1]!.body!.expectedRevision, 11); assert.deepEqual(snapshots, [snapshot]);
+  const write = calls.find(call => call.path === importPath)!;
+  const lookup = calls.find(call => call.path === receiptPath)!;
+  assert.equal(imports, 1);
+  assert.equal(lookup.init!.body, write.init!.body); assert.equal(lookup.key, write.key);
+  assert.equal(lookup.body!.expectedRevision, 11); assert.deepEqual(snapshots, [snapshot]);
   assert.equal(calls.filter(call => call.path === previewPath).length, 1);
 });
 

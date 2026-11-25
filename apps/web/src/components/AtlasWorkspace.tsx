@@ -1,8 +1,8 @@
 import { lazy, memo, startTransition, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, ArrowDownUp, Check, ChevronDown, ChevronUp, Database, ExternalLink, Globe2, Home, Loader2, LogIn, MapPin, Palette, RefreshCw, Search, ShieldCheck, SlidersHorizontal, Sparkles, X } from "lucide-react";
+import { AlertTriangle, ArrowDownUp, Check, ChevronDown, ChevronUp, Database, ExternalLink, Globe2, Home, Loader2, MapPin, Palette, RefreshCw, Search, ShieldCheck, SlidersHorizontal, Sparkles, X } from "lucide-react";
 import type { FactBase, LlmConfig, ProjectedResume } from "@better-me/core";
 import { extractResumePrefill } from "./atlas/resume-prefill";
-import { normalizeSearchText, DEFAULT_TECHNICAL_ALIASES, type AtlasDataset, type JobLocation, type JobQueryInput, type JobQueryResult, type JobSearchItem, type MapBucket, type QueryOptions, type GeocodingResult, type GeocodingCandidate } from "@better-me/opportunities";
+import { DEFAULT_TECHNICAL_ALIASES, type AtlasDataset, type JobLocation, type JobQueryInput, type JobQueryResult, type JobSearchItem, type MapBucket, type QueryOptions, type GeocodingResult, type GeocodingCandidate } from "@better-me/opportunities";
 import type { OpportunitySeed } from "./OpportunityWorkspace";
 import { createAtlasDemo } from "./atlas/demo";
 import type { AtlasCamera } from "./atlas/prototypes/types";
@@ -14,9 +14,12 @@ import { useAtlasJobEvidence } from "./atlas/use-atlas-job-evidence";
 import type { BaselineProgress } from "../../../job-service/src/dataset-baseline-contract";
 import { shouldAutoReconnectAtlas } from "./atlas/connection-recovery";
 import { AtlasActivityRail } from "./atlas/AtlasActivityRail";
+import { useConfirmOrFallback } from "./ConfirmationDialog";
 import { AtlasSettingsDialog } from "./atlas/AtlasSettingsDialog";
 import { AtlasSettingsModalBody } from "./atlas/AtlasSettingsModalBody";
 import { resumeDiscoveryCriteria } from "../lib/resume-discovery-criteria";
+import { createAtlasSearchPlan } from "./atlas/atlas-search-plan";
+import { focusManagedPlatformSearchGate, readPlatformCollectionCapabilities, type PlatformCollectionCapabilities } from "../lib/platform-search-client";
 import { AtlasPrimarySearchBar } from "./atlas/AtlasPrimarySearchBar";
 import { AtlasQuickFilters } from "./atlas/AtlasQuickFilters";
 import { AtlasToolbarMenu } from "./atlas/AtlasToolbarMenu";
@@ -72,7 +75,6 @@ import countryCatalog from "../../../../config/geography/countries.json";
 import { useUiPreferences } from "../lib/ui-preferences";
 import { ReviewedCardsCaptureSchema, type ReviewedCardsCapture } from "@better-me/source-adapters/browser-contracts";
 import { PlatformAuthHub } from "./atlas/PlatformAuthHub";
-import { focusRealChrome } from "../lib/real-chrome-client";
 import "./atlas/atlas.css";
 import "./atlas/atlas-harvest-progress.css";
 import "./atlas/background-enrichment.css";
@@ -162,6 +164,7 @@ const AtlasJobCardRow = memo(function AtlasJobCardRow({
 });
 
 export default function AtlasWorkspace({ active = true, resume, factBase, resumeIdentity, agentConfig, onAskAgentAboutHarvest, onSaveOpportunity, onAnalyze, onOpenOpportunitySources, devJobIndex = (import.meta.env?.DEV === true || readRuntimeConnection()) ? requestDevJobIndex : undefined }: Props) {
+  const confirmAction = useConfirmOrFallback();
   const { t, theme } = useUiPreferences();
   const { workspace, layout } = useAtlasPaneLayout(active);
   const resumePrefill = useMemo(() => extractResumePrefill(resume, factBase), [resume, factBase]);
@@ -202,6 +205,9 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
   const [sourcesOpen, setSourcesOpen] = useState(false);
   const [reconciliationOpen, setReconciliationOpen] = useState(false);
   const [searchSourceId, setSearchSourceId] = useState("");
+  const [collectionChannel, setCollectionChannel] = useState<"configured" | "platforms" | "both">();
+  const [platformCapability, setPlatformCapability] = useState<PlatformCollectionCapabilities>();
+
   const [sourceSearching, setSourceSearching] = useState(false);
   const [harvestStage, setHarvestStage] = useState<HarvestProgressState | null>(null);
   const [harvestCancelled, setHarvestCancelled] = useState(false);
@@ -401,6 +407,12 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
   const [queryError, setQueryError] = useState("");
   const [querying, setQuerying] = useState(false);
   const [platformSearchOpen, setPlatformSearchOpen] = useState(false);
+  const [gateFocusHint, setGateFocusHint] = useState("");
+  function focusHarvestGate() {
+    void focusManagedPlatformSearchGate()
+      .then(focused => setGateFocusHint(focused ? "" : "本轮招聘窗口已关闭，请重新发起采集后在该窗口登录。"))
+      .catch(() => setGateFocusHint("无法切换到招聘窗口，请检查该平台的专用浏览器。"));
+  }
   const [authHubOpen, setAuthHubOpen] = useState(false);
   const [intervenePlatforms, setIntervenePlatforms] = useState<string[]>([]);
   const [moreOpen, setMoreOpen] = useState(false);
@@ -456,7 +468,7 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
     onSnapshot: publishLiveSnapshot,
   });
   const harvestRecovery = useHarvestRecovery({
-    endpoint, token, enabled: active && connected && dataMode === "live",
+    endpoint, token, enabled: connected && dataMode === "live",
     onResume: async (input, checkpoint, signal) => {
       // This is the saved intent, not a new search. Update the scope guard before
       // restoring filters so their normal user-change effect cannot cancel it.
@@ -467,9 +479,38 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
       await searchLivePlatformsOnly({ input, checkpoint, signal });
     },
   });
+  const stoppingHarvest = harvestRecovery.state.phase === "stopping";
+  const canActOnHarvestRecovery = Boolean(harvestRecovery.state.canResume && !sourceSearching && !stoppingHarvest);
+  async function discardHarvestRecovery() {
+    const recoveryId = harvestRecovery.state.recoveryId;
+    if (!recoveryId || !canActOnHarvestRecovery) return;
+    if (await confirmAction("丢弃这轮采集的本地恢复记录？已提交的请求仍可能入库，可通过重新读取索引核对。", {
+      title: "丢弃采集恢复记录", confirmLabel: "丢弃恢复记录", danger: true,
+    })) await harvestRecovery.discardPrevious(recoveryId);
+  }
   const mapReferences = useAtlasMapReferences({ active, dataMode, connected, endpoint, token, snapshot: dataMode === "live" ? liveData : null });
   const searchableSources = (connected ? liveData?.sources : [])?.filter((entry) => entry.enabled && entry.status === "active" && entry.entityType === "job-posting" && entry.runtime.includes("local-service") && entry.capabilities.includes("list-jobs") && entry.entryUrl) ?? [];
   const selectedSearchSources = searchSourceId ? searchableSources.filter((entry) => entry.sourceId === searchSourceId) : searchableSources;
+  const platformReady = platformCapability?.batch === "ready";
+  const capabilityMessage = (capability?: PlatformCollectionCapabilities) => capability?.batch === "failed" ? "暂时无法读取招聘浏览器能力，请重新打开采集面板重试。"
+    : capability?.batch === "not-configured" ? "未检测到招聘专用 Chrome 或 Edge。"
+    : capability?.batch === "unavailable" ? "当前运行环境未提供招聘浏览器采集。"
+    : capability ? "" : "正在检查招聘浏览器能力…";
+  const platformCapabilityMessage = capabilityMessage(platformCapability);
+  const preferredChannel = collectionChannel ?? (platformReady && Boolean(text.trim()) && !searchSourceId
+    ? selectedSearchSources.length ? "both" : "platforms" : "configured");
+  const effectiveChannel = preferredChannel === "both" && !platformReady ? "configured" : preferredChannel;
+  useEffect(() => {
+    if (!active || !(platformSearchOpen || connected && collectionOpen)) return;
+    const abort = new AbortController();
+    const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(6000)]);
+    void readPlatformCollectionCapabilities(signal).then(result => {
+      if (!abort.signal.aborted) setPlatformCapability(result);
+    }).catch(() => {
+      if (!abort.signal.aborted) setPlatformCapability({ batch: "failed", dedicated: false });
+    });
+    return () => abort.abort();
+  }, [active, connected, collectionOpen, platformSearchOpen]);
   const reviewSource = sourceReview ? liveData?.sources.find((entry) => entry.sourceId === sourceReview.sourceId) : undefined;
   useEffect(() => { setSourceReview(undefined); setCardReview(undefined); }, [endpoint, token]);
   const emptyIndex = !!data && !data.jobs.length;
@@ -549,17 +590,29 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
   const chinaDistricts = getChinaDistricts(chinaSelection.provinceCode ?? "", chinaSelection.cityCode ?? "");
   const mapLevel = mapZoom >= 10 ? "location" : "city";
   const [pageSize, setPageSize] = useState<number>(30);
+  function planSearch(companyName?: string) {
+    return createAtlasSearchPlan({
+      keyword: companyName ?? text,
+      companyName,
+      configuredCompanies: selectedSearchSources.flatMap(entry => typeof entry.options?.companyName === "string" ? [entry.options.companyName] : []),
+      sourceId: searchSourceId || undefined,
+      mode, country, region, regionText,
+      regionLabel: region ? regions.find(entry => entry.id === region)?.label ?? region : "",
+      chinaSelection,
+      depth: searchDepth,
+    });
+  }
+  const currentSearchPlan = planSearch();
+  const liveSearchRegion = currentSearchPlan.harvestInput.region;
+  const liveSearchKeyword = currentSearchPlan.harvestInput.keyword;
+  const liveSearchDistrictCode = currentSearchPlan.platform.districtCode;
   const liveHarvestQuery = useMemo(() => {
-    const queryRegion = mode === "domestic"
-      ? (chinaFilter.selectedCity?.isGrouping && ["11", "12", "31", "50"].includes(chinaFilter.selectedProvince?.code ?? "")
-        ? chinaFilter.selectedProvince?.name : chinaFilter.selectedCity?.name) ?? chinaFilter.selectedProvince?.name ?? "中国"
-      : regionText || (region ? regions.find(entry => entry.id === region)?.label ?? region : "") || (country ? countryName(country) : "");
-    return { keyword: text.trim() || resumePrefill.targetRole || "软件工程师", region: queryRegion || undefined,
+    return { keyword: liveSearchKeyword, region: liveSearchRegion || undefined,
       ...harvestMarketScope(mode, country),
       ...(mode === "domestic" ? { regionGroups: chinaFilter.workRegionGroups,
         countryCodes: chinaFilter.workCountryCodes.length ? chinaFilter.workCountryCodes : countryCatalog.domesticCountryCodes } : {}),
-      ...(mode === "domestic" && chinaSelection.districtCode ? { districtCode: chinaSelection.districtCode } : {}) };
-  }, [text, resumePrefill.targetRole, mode, country, chinaFilter, chinaSelection.districtCode, regionText, region, regions]);
+      ...(liveSearchDistrictCode ? { districtCode: liveSearchDistrictCode } : {}) };
+  }, [liveSearchKeyword, liveSearchRegion, liveSearchDistrictCode, mode, country, chinaFilter]);
   const rawLiveCards = liveHarvest?.cards;
   const capturedQuery = liveHarvest?.query;
   const scopedCards = useMemo(() => rawLiveCards && capturedQuery ? scopeLiveHarvestCards(rawLiveCards, capturedQuery) : null, [rawLiveCards, capturedQuery]);
@@ -867,20 +920,6 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
     cancelConnection(); clearAtlasConnectionSession(); connectedIdentity.current = null;
     setToken(""); setLiveData(null); setDataMode("local"); setConnectionError(""); setConnectionNotice("已断开本机索引，并清除当前标签页的会话连接。");
   }
-  function currentPlatformRegionText(): string {
-    if (mode === "domestic") {
-      return (
-        (chinaFilter.selectedCity?.isGrouping &&
-        ["11", "12", "31", "50"].includes(chinaFilter.selectedProvince?.code ?? "")
-          ? chinaFilter.selectedProvince?.name
-          : chinaFilter.selectedCity?.name) ??
-        chinaFilter.selectedProvince?.name ??
-        "中国"
-      );
-    }
-    return regionText || (region ? regions.find((entry) => entry.id === region)?.label ?? region : "") || (country ? countryName(country) : "");
-  }
-
   const liveMarketScope = useRef({ mode, country });
   const cancelHarvestRecovery = harvestRecovery.cancel;
   useEffect(() => {
@@ -901,14 +940,9 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
     setSourceSearchError("");
   }, [mode, country, cancelHarvestRecovery]);
 
-  function harvestRunInput(keyword: string, clearRegionScope = false): HarvestRunInput {
-    return { keyword, region: clearRegionScope ? "" : currentPlatformRegionText(), depth: searchDepth,
-      maxPages: searchDepth === "deep" ? 50 : searchDepth === "standard" ? 20 : 5,
-      chinaSelection: clearRegionScope ? undefined : mode === "domestic" ? chinaSelection : undefined,
-      view: clearRegionScope ? { mode, country: "", region: "", regionText: "" } : { mode, country, region, regionText } };
-  }
-
   async function searchLivePlatformsOnly(restored?: { input: HarvestRunInput; checkpoint: HarvestCheckpoint; signal: AbortSignal }) {
+    if (!restored && stoppingHarvest) return;
+    if (!restored && !text.trim()) { setSourceSearchMessage("先填写招聘平台检索关键词。"); return; }
     if (!connected) {
       setSettings("connection");
       setSourceSearchMessage("先连接本机来源服务，再执行全网平台实时抓取入库。");
@@ -923,7 +957,21 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
     searchAbort.current?.abort();
     const abort = new AbortController();
     searchAbort.current = abort;
+    const savedInput = restored?.input ?? currentSearchPlan.harvestInput;
     setSourceSearching(true);
+    if (!restored && !platformReady) {
+      setSourceSearchMessage("正在检查招聘浏览器能力…");
+      let capability: PlatformCollectionCapabilities;
+      try { capability = await readPlatformCollectionCapabilities(AbortSignal.any([abort.signal, AbortSignal.timeout(6000)])); }
+      catch { capability = { batch: "failed", dedicated: false }; }
+      if (abort.signal.aborted || searchAbort.current !== abort) return;
+      setPlatformCapability(capability);
+      if (capability.batch !== "ready") {
+        setSourceSearchMessage(capabilityMessage(capability));
+        setSourceSearching(false);
+        return;
+      }
+    }
     setSourceSearchError("");
     setLiveHarvest(null);
     setHarvestCancelled(false);
@@ -938,13 +986,13 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
     setSourceReview(undefined);
     setBucket(null);
     const client = createAtlasSourceClient(endpoint, token);
-    const savedInput = restored?.input ?? harvestRunInput(text.trim() || resumePrefill.targetRole || "软件工程师");
     try {
       const execute = (checkpoint: HarvestCheckpoint, signal: AbortSignal) => executeOpportunityHarvestChainedPipeline(
         {
           client,
           checkpoint,
           keyword: savedInput.keyword,
+          companyName: savedInput.companyName,
           visualFallback,
           region: savedInput.region || (savedInput.view.mode === "domestic" ? "中国" : savedInput.view.country ? countryName(savedInput.view.country) : undefined),
           depth: savedInput.depth,
@@ -998,6 +1046,7 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
       if (searchAbort.current !== abort || abort.signal.aborted) return;
       setLiveCommitStats({ totalAdded: summary.totalAdded, totalUpdated: summary.totalUpdated });
       setHarvestFailed(hasIncompleteLiveHarvest(summary));
+      setIntervenePlatforms([...summary.loginRequiredPlatforms, ...summary.verificationRequiredPlatforms]);
       setHarvestImportFailures(summary.importFailures);
       if (summary.snapshot) {
         publishLiveSnapshot(summary.snapshot);
@@ -1025,9 +1074,11 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
     }
   }
 
-  async function searchSourceJobs(overrideKeyword?: string, overrideOptions?: { clearRegionScope?: boolean }) {
+  async function searchSourceJobs(companyName?: string) {
+    if (stoppingHarvest) return;
     if (!connected) { setSettings("connection"); setSourceSearchMessage("先连接本机来源服务，再按关键词从已配置来源获取岗位。"); return; }
-    const effectiveText = (overrideKeyword !== undefined ? overrideKeyword : text).trim();
+    const searchPlan = companyName ? planSearch(companyName) : currentSearchPlan;
+    const effectiveText = searchPlan.keyword;
     if (effectiveText.length > 300) { setSourceSearchError("来源搜索关键词最多 300 个字符。"); return; }
     const visualFallback = allowVisualFallback;
     setAllowVisualFallback(false);
@@ -1037,11 +1088,18 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
     setHarvestImportFailures([]); setHarvestFailureMessage(undefined);
     const client = createAtlasSourceClient(endpoint, token);
     const requestIdentities = new Map<string, string>();
-    const clearRegionScope = overrideOptions?.clearRegionScope === true;
-    const scopeCountry = clearRegionScope ? "" : mode === "global" ? country : "";
-    const requestedRegion = clearRegionScope ? "" : regionText.trim() || (region ? regions.find((entry) => entry.id === region)?.label ?? region : "");
-    const scopeRegions = clearRegionScope ? [] : mode === "domestic" ? chinaFilter.sourceRegions : requestedRegion ? [requestedRegion] : [];
-    const acquisitionCountries = mode === "domestic" ? (clearRegionScope || !chinaFilter.workCountryCodes.length ? countryCatalog.domesticCountryCodes : chinaFilter.workCountryCodes) : scopeCountry ? [scopeCountry] : [];
+    let capability = platformCapability;
+    if (!capability && companyName && collectionChannel !== "configured" && !searchPlan.sourceId) {
+      try { capability = await readPlatformCollectionCapabilities(AbortSignal.any([abort.signal, AbortSignal.timeout(6000)])); }
+      catch { capability = { batch: "failed", dedicated: false }; }
+      if (abort.signal.aborted || searchAbort.current !== abort) return;
+      setPlatformCapability(capability);
+    }
+    const liveReady = capability?.batch === "ready";
+    const channel = collectionChannel ?? (liveReady && searchPlan.harvestInput.keyword && !searchPlan.sourceId
+      ? selectedSearchSources.length ? "both" : "platforms" : "configured");
+    const configuredSources = channel === "platforms" ? [] : selectedSearchSources;
+    const enableLiveCommercialSearch = liveReady && channel !== "configured" && Boolean(searchPlan.harvestInput.keyword);
     // Serialize snapshot refreshes so a slower, older response cannot replace a newer index.
     let refresh: Promise<void> = Promise.resolve();
     let receiptSequence = 0, refreshedThroughReceipt = 0;
@@ -1058,12 +1116,10 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
         refreshedThroughReceipt = throughReceipt;
       } finally { clearTimeout(timer); }
     };
-    const enableLiveCommercialSearch = import.meta.env?.DEV === true && !searchSourceId;
     if (enableLiveCommercialSearch) {
       setHarvestStage({ stage: "intent-expansion", stageIndex: 1, totalStages: 5, message: "正在连接实时平台并准备本轮搜索…" });
     }
-    const liveKeyword = effectiveText || resumePrefill.targetRole || "软件工程师";
-    const liveInput = harvestRunInput(liveKeyword, clearRegionScope);
+    const liveInput = searchPlan.harvestInput;
     let liveSummary: LivePlatformImportSummary | undefined;
     let liveCommercialError: Error | undefined;
     const liveCommercialPromise: Promise<void> = enableLiveCommercialSearch
@@ -1071,13 +1127,14 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
           {
             client,
             checkpoint,
-            keyword: liveKeyword,
+            keyword: liveInput.keyword,
+            companyName: liveInput.companyName,
             visualFallback,
             region: liveInput.region,
-            depth: searchDepth,
+            depth: liveInput.depth,
             enrichAfterCommit: false,
-            maxPages: searchDepth === "deep" ? 50 : searchDepth === "standard" ? 20 : 5,
-            chinaSelection: clearRegionScope ? undefined : mode === "domestic" ? chinaSelection : undefined,
+            maxPages: liveInput.maxPages,
+            chinaSelection: liveInput.chinaSelection,
             marketScope: harvestMarketScope(liveInput.view.mode, liveInput.view.country),
             initialSnapshot: (dataMode === "live" && liveData) ? liveData : undefined,
             signal,
@@ -1149,14 +1206,17 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
           })
       : Promise.resolve();
 
-    if (!selectedSearchSources.length) {
+    if (!configuredSources.length) {
       try {
         await liveCommercialPromise;
         if (searchAbort.current !== abort) return;
         if (liveCommercialError) throw liveCommercialError;
         const liveNotice = formatLivePlatformNotice(liveSummary);
         setSourceSearchMessage(
-          liveNotice || "本轮没有收到平台采集回执，未确认有新岗位入库。",
+          liveNotice || (enableLiveCommercialSearch ? "本轮没有收到平台采集回执，尚未确认读取结果。"
+            : channel === "platforms" ? capabilityMessage(capability) || "先填写招聘平台检索关键词。"
+            : searchPlan.sourceId ? "所选来源当前未启用或不支持岗位采集。"
+            : "尚未配置已启用的岗位来源。可在来源管理中添加企业招聘源。"),
         );
       } catch (error) {
         if (searchAbort.current === abort) setSourceSearchError(error instanceof Error ? error.message : "全网平台实时抓取失败。");
@@ -1167,14 +1227,18 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
     }
 
     try {
-      const activeConcurrency = Math.min(Math.max(1, searchConcurrency), selectedSearchSources.length || 1, 16);
+      const activeConcurrency = Math.min(Math.max(1, searchConcurrency), configuredSources.length, 16);
       const aggregate = await runAtlasSourceSearch({
-        sources: selectedSearchSources, signal: abort.signal, concurrency: activeConcurrency,
+        sources: configuredSources, signal: abort.signal, concurrency: activeConcurrency,
         buildRequest: (entry) => {
-          const companyName = typeof entry.options?.companyName === "string" ? entry.options.companyName : "";
-          const companySearch = Boolean(text.trim() && companyName && normalizeSearchText(text) === normalizeSearchText(companyName));
-          const scope = { roles: text.trim() && !companySearch ? [text.trim()] : [], regions: scopeRegions.length ? scopeRegions : scopeCountry ? [scopeCountry] : [], ...(acquisitionCountries.length ? { countryCodes: acquisitionCountries } : {}), companyNames: companySearch ? [companyName] : [] };
-          const request = { scope, maxRecords: Math.min(searchDepth === "quick" ? 50 : searchDepth === "deep" ? 2000 : 500, entry.refreshPolicy.maxRecords), maxPages: Math.min(searchDepth === "quick" ? 2 : searchDepth === "deep" ? 50 : 20, entry.refreshPolicy.maxPages) };
+          const scope = {
+            roles: [...searchPlan.scope.roles],
+            regions: [...searchPlan.scope.regions],
+            ...(searchPlan.scope.countryCodes.length ? { countryCodes: [...searchPlan.scope.countryCodes] } : {}),
+            companyNames: [...searchPlan.scope.companyNames],
+            ...(searchPlan.scope.regionGroups.length ? { regionGroups: searchPlan.scope.regionGroups.map(group => [...group]) } : {}),
+          };
+          const request = { scope, maxRecords: Math.min(liveInput.depth === "quick" ? 50 : liveInput.depth === "deep" ? 2000 : 500, entry.refreshPolicy.maxRecords), maxPages: Math.min(liveInput.maxPages, entry.refreshPolicy.maxPages) };
           const identity = JSON.stringify([endpoint, entry.sourceId, request]);
           requestIdentities.set(entry.sourceId, identity);
           let idempotencyKey = searchKeys.current.get(identity);
@@ -1201,12 +1265,15 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
       const receipts = aggregate.sources.filter((entry) => entry.receipt);
       const records = receipts.reduce((n, entry) => n + (entry.receipt?.run.summary?.records ?? 0), 0);
       const added = receipts.reduce((n, entry) => n + (entry.receipt?.run.summary?.added ?? 0), 0);
+      const matched = receipts.reduce((n, entry) => n + (entry.receipt?.run.summary?.added ?? 0)
+        + (entry.receipt?.run.summary?.changed ?? 0) + (entry.receipt?.run.summary?.unchanged ?? 0), 0);
+      const allSourcesCompleted = aggregate.sources.every(entry => entry.status === "completed" && !entry.error);
       const failed = aggregate.sources.filter((entry) => entry.error || entry.status === "failed").length;
       const pendingRequirements = receipts.reduce((n, entry) => n + (entry.receipt?.run.summary?.needsHuman ?? 0), 0);
       const liveNotice = formatLivePlatformNotice(liveSummary);
       const totalAddedAll = added + (liveSummary?.totalAdded ?? 0) + (liveSummary?.totalUpdated ?? 0);
-      setSourceSearchMessage(`${liveNotice ? `${liveNotice} · ` : ""}${aggregate.cancelled ? "已停止等待" : "本次配置来源读取已结束"} · ${receipts.length}/${aggregate.total} 个来源返回回执，原始返回 ${records} 条，新增入库 ${added} 岗。原始条数不代表匹配岗位数；仅已确认匹配的结果进入索引。${pendingRequirements ? ` 另有 ${pendingRequirements} 条候选要求未读全，尚不能判断是否符合。` : ""}${failed ? ` ${failed} 个来源未成功，请展开逐源状态。` : ""}${aggregate.cancelled ? " 未确认的请求可能已保存部分数据，可重新读取索引核对。" : ""}${totalAddedAll === 0 ? " 💡 提示：企业官网公开源可能受网络或配额限制；已展开【全网商业平台聚合】，可查看平台当前页面在本轮预算内返回的岗位卡片，登录/验证需由你本人在 Chrome 中完成。" : ""}`);
-      if (totalAddedAll === 0) setPlatformSearchOpen(true);
+      setSourceSearchMessage(`${liveNotice ? `${liveNotice} · ` : ""}${aggregate.cancelled ? "已停止等待" : "本次配置来源读取已结束"} · ${receipts.length}/${aggregate.total} 个来源返回回执，原始返回 ${records} 条，新增入库 ${added} 岗。原始条数不代表匹配岗位数；仅已确认匹配的结果进入索引。${pendingRequirements ? ` 另有 ${pendingRequirements} 条候选要求未读全，尚不能判断是否符合。` : ""}${failed ? ` ${failed} 个来源未成功，请展开逐源状态。` : ""}${aggregate.cancelled ? " 未确认的请求可能已保存部分数据，可重新读取索引核对。" : ""}${allSourcesCompleted && !pendingRequirements && !matched ? " 本次范围内没有已核对匹配的配置来源岗位。" : ""}`);
+      if (totalAddedAll === 0 && enableLiveCommercialSearch) setPlatformSearchOpen(true);
       let refreshStillFailed = false;
       if (!abort.signal.aborted && refreshedThroughReceipt < receiptSequence) {
         // Recheck once after all source receipts; do not recollect or replay a
@@ -1556,12 +1623,14 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
       latitude: company.latitude,
     });
   }
-  function clearNarrowRoleFiltersForCompany(keyword: string) {
-    setCountry("");
-    setRegion("");
-    setRegionText("");
-    setChinaSelection({});
-    setAdminBoundary(null);
+  function clearNarrowRoleFiltersForCompany(keyword: string, preserveLocation = false) {
+    if (!preserveLocation) {
+      setCountry("");
+      setRegion("");
+      setRegionText("");
+      setChinaSelection({});
+      setAdminBoundary(null);
+    }
     setOrigin("");
     setOwnership("");
     setSource("");
@@ -1584,9 +1653,9 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
   }
   function handleHarvestNearbyCompanyJobs(company: NearbyCompanyHit) {
     setSelectedNearbyCompanyId(company.id);
-    clearNarrowRoleFiltersForCompany(company.searchKeyword);
+    clearNarrowRoleFiltersForCompany(company.searchKeyword, true);
     if (connected) {
-      void searchSourceJobs(company.searchKeyword, { clearRegionScope: true });
+      void searchSourceJobs(company.searchKeyword);
     } else {
       setCommandOpen(true);
       setPlatformSearchOpen(true);
@@ -1695,11 +1764,10 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
       country={country}
       setCountry={setCountry}
       countryOptions={countryOptions}
-      region={region}
       setRegion={setRegion}
       regionText={regionText}
       setRegionText={setRegionText}
-      sourceSearching={sourceSearching}
+      sourceSearching={sourceSearching || stoppingHarvest}
       connecting={connecting}
       filtersOpen={filtersOpen}
       setFiltersOpen={setFiltersOpen}
@@ -1720,7 +1788,11 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
       setCollectionOpen={setCollectionOpen}
       allowVisualFallback={allowVisualFallback}
       setAllowVisualFallback={setAllowVisualFallback}
-      resumeTargetRole={resumePrefill.targetRole}
+      collectionChannel={effectiveChannel}
+      setCollectionChannel={setCollectionChannel}
+      platformReady={platformReady}
+      platformCapabilityMessage={connected ? platformCapabilityMessage : ""}
+      collectionRegion={[currentSearchPlan.platform.regionText, currentSearchPlan.district].filter(Boolean).join(" / ")}
       onDiscoverOfficialJobs={() => setDiscoveryOpen(true)}
       onOpenAuthHub={() => setAuthHubOpen(true)}
       onSearchSourceJobs={() => searchSourceJobs()}
@@ -1887,20 +1959,16 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
       <div className="atlas-intervene-banner" role="alert">
         <div className="atlas-intervene-content">
           <strong><AlertTriangle size={14} /> 检测到【{intervenePlatforms.join("、")}】需要用户在接管浏览器中登录或安全验证</strong>
-          <span>商业招聘平台需在已接管的真实 Chrome 窗口中扫码或短信登录一次，本地持久保存后永久复用。</span>
+          <span>{gateFocusHint || "请在本轮的招聘专用窗口中完成登录或验证，返回原搜索页后继续上次采集。"}</span>
         </div>
         <div className="atlas-intervene-actions">
-          <button type="button" className="btn-intervene-open" onClick={() => setAuthHubOpen(true)}>
-            <LogIn size={13} />
-            <span>打开统一登录中心</span>
-          </button>
-          <button type="button" className="btn-intervene-focus" onClick={() => void focusRealChrome()}>
+          <button type="button" className="btn-intervene-focus" onClick={focusHarvestGate}>
             <ExternalLink size={13} />
-            <span>置顶 Chrome 扫码</span>
+            <span>置顶本轮招聘窗口</span>
           </button>
-          <button type="button" className="btn-intervene-retry" onClick={() => void searchSourceJobs()}>
+          <button type="button" className="btn-intervene-retry" disabled={!canActOnHarvestRecovery} onClick={() => void harvestRecovery.continuePrevious().catch(() => { /* Visible in harvest recovery status. */ })}>
             <RefreshCw size={13} />
-            <span>我已登录，重新检索</span>
+            <span>已完成，继续上次采集</span>
           </button>
         </div>
       </div>
@@ -1915,13 +1983,12 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
         setMoreOpen(open);
         if (!open) setPlatformSearchOpen(false);
       }}>来源说明、聚合与补全</summary>
-    <p className="atlas-small atlas-search-scope">{data ? `输入会实时筛选已收录的 ${data.jobs.length} 个岗位底池` : "索引尚未读取，成功读取后可筛选已收录岗位"}{text.trim() ? `（当前关键词${scopePlace ? `在${scopePlace}` : ""}命中 ${result?.totalJobs ?? 0} 岗）` : ""}；{connected ? `点击“从已配置官网源获取”查询 ${selectedSearchSources.length} 个海外及企业官网源；如需查看商业平台本轮搜索结果，请展开【全网商业平台聚合】。卡片直接来自本轮页面，不依赖是否已入库；地图与办公地点仍来自本机索引。` : "连接本机服务后，可查询已启用来源；全网实时平台抓取需要本机搜索服务。"}读取受页数、滚动和岗位预算约束，逐平台状态会标明实际覆盖。</p>
+    <p className="atlas-small atlas-search-scope">{data ? `输入会实时筛选已收录的 ${data.jobs.length} 个岗位底池` : "索引尚未读取，成功读取后可筛选已收录岗位"}{text.trim() ? `（当前关键词${scopePlace ? `在${scopePlace}` : ""}命中 ${result?.totalJobs ?? 0} 岗）` : ""}；{connected ? `采集面板可读取 ${selectedSearchSources.length} 个配置来源。地图与办公地点来自本机索引。` : "连接本机服务后，可查询已启用来源；全网实时平台抓取需要本机搜索服务。"}读取受页数、滚动和岗位预算约束，逐平台状态会标明实际覆盖。</p>
     <div className={`atlas-antibot-feature-card ${platformSearchOpen ? "open" : ""}`} aria-label="全网平台实时岗位读取">
       <div className="atlas-antibot-header">
         <div className="atlas-antibot-title">
           <ShieldCheck size={16} className="atlas-shield-icon" />
-          <strong>全网商业平台聚合（Chrome 页面实时读取）</strong>
-          <span className="atlas-antibot-tag">人工完成验证 · 覆盖范围可见</span>
+          <strong>招聘平台原站搜索</strong>
         </div>
         <div className="atlas-antibot-actions">
           <button
@@ -1935,10 +2002,10 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
         </div>
       </div>
       <p className="atlas-antibot-desc">
-        <strong>通过本机真实 Chrome（CDP 端口 9222）读取平台搜索页的岗位卡片。</strong>登录和人机验证由你在浏览器中完成；遇到验证、限流、页面结构变化或预算上限时会停止并标记部分覆盖，不绕过平台防护。实时卡片直接显示本轮结果；只有经过确认的卡片才进入本机索引，地图与办公地点仍使用索引数据。
+        {platformReady ? "招聘专用 Chrome 可读取可见岗位卡片。平台要求登录或验证时，完成后可继续上次采集。" : platformCapabilityMessage}
       </p>
     </div>
-    <PlatformSearchLinks open={platformSearchOpen} onToggleOpen={setPlatformSearchOpen} keyword={text} regionText={mode === "domestic" ? (chinaFilter.selectedCity?.isGrouping && ["11", "12", "31", "50"].includes(chinaFilter.selectedProvince?.code ?? "") ? chinaFilter.selectedProvince?.name : chinaFilter.selectedCity?.name) ?? chinaFilter.selectedProvince?.name ?? "" : regionText || (region ? regions.find((entry) => entry.id === region)?.label ?? region : "")} countryCode={mode === "domestic" ? chinaFilter.workCountryCodes[0] ?? "CN" : country} districtCode={chinaSelection.districtCode} onOpenSingleJob={onOpenOpportunitySources} onReviewCard={(card, capturedAt) => onSaveOpportunity({ token: crypto.randomUUID(), title: card.title, description: `[原站搜索列表卡片摘要，非完整 JD；请打开岗位原文核对]\n${card.cardText}`, sourceUrl: card.url, sourcePlatform: card.platform, collectedAt: capturedAt, sourcePublishedText: card.publicationText })} onIndexCard={(card, receipt, provider) => {
+    <PlatformSearchLinks open={platformSearchOpen} onToggleOpen={setPlatformSearchOpen} {...currentSearchPlan.platform} dedicatedBrowserAvailable={platformCapability?.dedicated ?? false} onOpenSingleJob={onOpenOpportunitySources} onReviewCard={(card, capturedAt) => onSaveOpportunity({ token: crypto.randomUUID(), title: card.title, description: `[原站搜索列表卡片摘要，非完整 JD；请打开岗位原文核对]\n${card.cardText}`, sourceUrl: card.url, sourcePlatform: card.platform, collectedAt: capturedAt, sourcePublishedText: card.publicationText })} onIndexCard={(card, receipt, provider) => {
       if (!connected) { setSettings("connection"); setSourceSearchMessage("请先连接本机岗位索引，再核对卡片入库。"); return; }
       const parsed = ReviewedCardsCaptureSchema.safeParse({ provider, pageUrl: receipt.url, capturedAt: receipt.capturedAt, cards: [card] });
       if (!parsed.success) { setSourceSearchError("这张卡片的来源或字段证据不足，未加入索引；请打开原岗位核对。"); return; }
@@ -1990,8 +2057,9 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
       cancelled={harvestCancelled}
       failed={harvestFailed}
       onCancel={sourceSearching && !harvestFailed && harvestStage?.stage !== "completed" ? cancelSourceSearch : undefined}
-      onOpenLogin={() => setAuthHubOpen(true)}
-      onResume={harvestRecovery.state.canResume && !sourceSearching ? () => void harvestRecovery.continuePrevious().catch(() => { /* The status keeps the actual recovery error visible. */ }) : undefined}
+      onOpenLogin={focusHarvestGate}
+      onResume={canActOnHarvestRecovery ? () => void harvestRecovery.continuePrevious().catch(() => { /* The status keeps the actual recovery error visible. */ }) : undefined}
+      onDiscardRecovery={canActOnHarvestRecovery && harvestRecovery.state.recoveryId ? () => void discardHarvestRecovery() : undefined}
       recoveryMessage={harvestRecovery.state.message}
       recoveryPhase={harvestRecovery.state.phase}
     />}
@@ -2029,7 +2097,7 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
                 {activeLiveHarvest ? "查看索引" : "查看实时结果"}
               </button>
             )}
-            {activeLiveHarvest && <button type="button" className="atlas-city-clear-btn" disabled={sourceSearching} onClick={() => void searchLivePlatformsOnly()}>重新实时抓取</button>}
+            {activeLiveHarvest && <button type="button" className="atlas-city-clear-btn" disabled={sourceSearching || stoppingHarvest} onClick={() => void searchLivePlatformsOnly()}>重新实时抓取</button>}
             {querying && <Loader2 size={16} className="animate-spin text-emerald-500" />}
             {bucket && (
               <button
@@ -2132,7 +2200,8 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
       {!showHarvestStatus && harvestRecovery.state.message && <div className="atlas-harvest-recovery" data-phase={harvestRecovery.state.phase} role={harvestRecovery.state.phase === "error" ? "alert" : "status"}>
         <Database size={14} aria-hidden="true" />
         <span>{sanitizeHarvestDiagnostic(harvestRecovery.state.message)}</span>
-        {harvestRecovery.state.canResume && <button type="button" disabled={sourceSearching} onClick={() => void harvestRecovery.continuePrevious().catch(() => { /* The independent status exposes its error. */ })}>继续上次采集</button>}
+        {canActOnHarvestRecovery && <button type="button" onClick={() => void harvestRecovery.continuePrevious().catch(() => { /* The independent status exposes its error. */ })}>继续上次采集</button>}
+        {canActOnHarvestRecovery && harvestRecovery.state.recoveryId && <button type="button" onClick={() => void discardHarvestRecovery()}>丢弃恢复记录</button>}
       </div>}
       {result && resultData !== data && <p className="atlas-small atlas-query-refresh" role="status">索引有更新，正在同步当前结果；可以继续阅读。</p>}
       {activeLiveHarvest && <AtlasLiveHarvestResults view={activeLiveHarvest} compactHeading indexedUrls={indexedLiveUrls} onOpenIndexedJob={openIndexedLiveCard} busy={sourceSearching && (!activeLiveHarvest.providers.length || activeLiveHarvest.providers.some(provider => provider.status === "queued" || provider.status === "running"))} />}
@@ -2210,7 +2279,7 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
             <button
               type="button"
               className="atlas-local-cache-btn"
-              disabled={sourceSearching}
+              disabled={sourceSearching || stoppingHarvest}
               onClick={() => void searchLivePlatformsOnly()}
               title="读取原站分页结果并入库；地图仅显示已有真实地址坐标的岗位"
             >
@@ -2236,11 +2305,9 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
 ))}{!activeLiveHarvest && !visibleItems.length && !querying && !sourceSearching && (
   (text.trim() || chinaFilter.selectedProvince || regionText.trim() || country) && !emptyIndex && data ? (
     <AtlasLivePlatformQuickSearch
-      keyword={text}
-      regionText={mode === "domestic" ? (chinaFilter.selectedCity?.isGrouping && ["11", "12", "31", "50"].includes(chinaFilter.selectedProvince?.code ?? "") ? chinaFilter.selectedProvince?.name : chinaFilter.selectedCity?.name) ?? chinaFilter.selectedProvince?.name ?? "" : regionText || (region ? regions.find((entry) => entry.id === region)?.label ?? region : "")}
-      countryCode={mode === "domestic" ? chinaFilter.workCountryCodes[0] ?? "CN" : country}
-      onLiveCaptureNow={() => void searchLivePlatformsOnly()}
-      liveCapturing={sourceSearching}
+      {...currentSearchPlan.platform}
+      onLiveCaptureNow={(platformReady || !platformCapability) && text.trim() ? () => void searchLivePlatformsOnly() : undefined}
+      liveCapturing={sourceSearching || stoppingHarvest}
       onOpenAggregator={() => {
         setPlatformSearchOpen(true);
         if (typeof document !== "undefined") {

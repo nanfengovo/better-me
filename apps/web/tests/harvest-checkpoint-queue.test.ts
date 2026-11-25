@@ -184,6 +184,29 @@ test("an authoritative missing receipt permits only the original idempotent comm
   assert.deepEqual(events, ["lookup", "import"]);
 });
 
+test("a stale reply is checked again under the original key before the writer can issue a new command", async () => {
+  const prepared = { ...batch(), command: command() };
+  const stored = checkpoint([prepared]);
+  const service = client().service;
+  let lookups = 0;
+  service.lookupReviewedCardsReceipt = async (value, options) => {
+    assert.deepEqual(value, prepared.command.input);
+    assert.equal(options.idempotencyKey, prepared.command.idempotencyKey);
+    return { receipt: ++lookups === 2 ? receipt() : null };
+  };
+  service.previewReviewedCards = async () => { throw new Error("a newly confirmed command must retain its key"); };
+  service.importReviewedCards = async (_value, options) => {
+    assert.equal(options.idempotencyKey, prepared.command.idempotencyKey);
+    throw Object.assign(new Error("changed during projection"), { code: "stale-version" });
+  };
+  const queue = new LiveCardCommitQueue({ client: service, checkpoint: stored.journal });
+  await queue.restore(stored.state.batches);
+  const result = await queue.finish();
+  assert.equal(result.stats.committedCards, 1);
+  assert.equal(lookups, 2);
+  assert.deepEqual(stored.state.batches[0]!.receipt, receipt());
+});
+
 test("confirmed batches seed counters and identities but never replay HTTP writes", async () => {
   const confirmed = { ...batch(), command: command(), receipt: receipt() };
   const stored = checkpoint([confirmed]);
@@ -326,7 +349,10 @@ test("a failed durable confirmation leaves the same command recoverable after se
 });
 
 test("the production journal accepts canonical queue commands and confirmed batches survive reopen", async () => {
-  let tables: Record<JournalTable, Map<string, { id: string }>> = { runs: new Map(), batches: new Map(), providers: new Map() };
+  const quota = { id: "total-bytes", bytes: 0 };
+  let tables: Record<JournalTable, Map<string, { id: string }>> = {
+    runs: new Map(), batches: new Map(), providers: new Map(), metadata: new Map([[quota.id, quota]]),
+  };
   let tail = Promise.resolve();
   const open = (): JournalStorage => ({ close() {}, transaction(mode, work) {
     const task = tail.then(async () => {

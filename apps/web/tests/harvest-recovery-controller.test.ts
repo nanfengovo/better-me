@@ -42,6 +42,26 @@ test("a refresh resumes the existing run without creating a second journal", asy
   assert.equal(f.counts().closed, 1);
 });
 
+test("a refresh after a durable verification gate waits for an explicit continuation", async () => {
+  const f = fixture();
+  const read = f.checkpoint.read.bind(f.checkpoint);
+  f.checkpoint.read = async () => ({
+    ...await read(), providers: [{ term: input.keyword, capturedAt: f.run.createdAt, result: {
+      provider: "boss", platform: "BOSS直聘", pageUrl: "https://www.zhipin.com/web/geek/job", status: "verification_required",
+      rawCardCount: 0, cards: [], warnings: [],
+      coverage: { pagesVisited: 0, scrollLimit: 2, scrollSteps: 0, pageLimit: 1, cardLimit: 2, stopReason: "gate", partial: true },
+    } }],
+  });
+  let executions = 0;
+  await f.controller.resume(async () => { executions++; });
+  assert.equal(executions, 0);
+  assert.equal(f.run.state, "needs-attention");
+  await f.controller.continue(async (_saved, checkpoint) => { executions++; await checkpoint.settle("completed"); });
+  assert.equal(executions, 1);
+  assert.equal(f.run.state, "completed");
+  await f.controller.dispose();
+});
+
 test("unmount aborts capture, drains ownership, and leaves a recoverable run", async () => {
   const f = fixture(); const started = deferred<AbortSignal>(); const drain = deferred<void>();
   const running = f.controller.resume(async (_input, _checkpoint, signal) => { started.resolve(signal); await drain.promise; });
@@ -59,12 +79,31 @@ test("explicit cancellation persists a terminal state and will not auto-resume",
   const f = fixture(); const started = deferred<AbortSignal>(); const drain = deferred<void>();
   const running = f.controller.start(input, async (_checkpoint, signal) => { started.resolve(signal); await drain.promise; });
   const signal = await started.promise;
-  await f.controller.cancel();
-  assert.equal(signal.aborted, true); assert.equal(f.run.state, "cancelled");
-  drain.resolve(); await running;
+  const cancelled = f.controller.cancel();
+  assert.equal(signal.aborted, true); assert.equal(f.run.state, "running");
+  assert.equal(f.counts().released, 0);
+  drain.resolve(); await cancelled; await running;
+  assert.equal(f.run.state, "cancelled");
   let resumed = false;
   await f.controller.resume(async () => { resumed = true; });
   assert.equal(resumed, false); assert.deepEqual(f.states, ["cancelled"]);
+  await f.controller.dispose();
+});
+
+test("a new click waits for a cancelled writer to durably drain and release the original lease", async () => {
+  const f = fixture(); const entered = deferred<void>(); const drain = deferred<void>();
+  const first = f.controller.start(input, async () => { entered.resolve(); await drain.promise; });
+  await entered.promise;
+  const stopped = f.controller.cancel();
+  let nextEntered = false;
+  const next = f.controller.start(input, async () => { nextEntered = true; });
+  await Promise.resolve();
+  assert.equal(nextEntered, false);
+  assert.equal(f.counts().released, 0);
+  drain.resolve();
+  await stopped; await next; await first;
+  assert.equal(nextEntered, true);
+  assert.equal(f.counts().released, 2);
   await f.controller.dispose();
 });
 

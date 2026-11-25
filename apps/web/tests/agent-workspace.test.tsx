@@ -874,6 +874,53 @@ async function openSetupSummary(fixture: HTMLElement) {
   await flush(() => toggle.click());
 }
 
+test("Docker link intake retains static extraction and preserves source failure without auto-browser fallback", async () => {
+  const initialUrl = dom.location.href, originalFetch = globalThis.fetch;
+  dom.happyDOM.setURL("https://agent-workspace-fixture.invalid/");
+  const token = "synthetic_docker_fixture_token_not_a_real_secret";
+  Object.defineProperty(dom, "__BETTER_ME_RUNTIME__", { configurable: true,
+    value: { mode: "docker", origin: dom.location.origin, agentToken: token, jobToken: token } });
+  const link = "https://www.liepin.com/job/123456789.shtml";
+  const calls: string[] = [];
+  let readable = false;
+  globalThis.fetch = async (input, init) => {
+    const url = String(input);
+    if (!url.startsWith("/api/jd/")) return originalFetch(input, init);
+    calls.push(url);
+    if (url !== "/api/jd/extract") return new Response(null, { status: 501 });
+    if (!readable) return Response.json({ failure: { code: "login_required", stage: "http", status: 401,
+      message: "合成岗位要求在原站登录。" } }, { status: 401 });
+    return Response.json({ text: "岗位职责：维护合成同步服务及集成测试，独立定位请求异常。", method: "公开页面",
+      provenance: { kind: "link", url: link, observedAt: "2026-11-25T04:00:00.000Z", title: "合成同步实习生" } });
+  };
+  try {
+    await mount(h(AgentWorkspace, { sendChat: widgetChat, workspaceKey: "synthetic-docker-jd",
+      job: null, resume: dummyResume, llmConfig: dummyLlmConfig, onOpenConfig() {}, onNavigateToResume() {} }));
+    const fixture = dom.document.getElementById("fixture")!;
+    const input = fixture.querySelector<HTMLTextAreaElement>('textarea[placeholder*="粘贴 BOSS直聘"]')!;
+    await flush(() => {
+      Object.getOwnPropertyDescriptor(dom.HTMLTextAreaElement.prototype, "value")!.set!.call(input, link);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const submit = [...fixture.querySelectorAll("button")].find(button => button.textContent?.includes("读取并自动填入"))!;
+    assert.equal(submit.disabled, false);
+    assert.doesNotMatch(fixture.textContent ?? "", /用浏览器读取/);
+    await flush(() => submit.click());
+    assert.match(fixture.textContent ?? "", /合成岗位要求在原站登录/);
+    assert.doesNotMatch(fixture.textContent ?? "", /重试（浏览器）/);
+    assert.deepEqual(calls, ["/api/jd/extract"]);
+
+    readable = true;
+    await flush(() => submit.click());
+    assert.ok([...fixture.querySelectorAll("textarea")].some(textarea => textarea.value.includes("维护合成同步服务及集成测试")));
+    assert.deepEqual(calls, ["/api/jd/extract", "/api/jd/extract"]);
+  } finally {
+    globalThis.fetch = originalFetch;
+    Reflect.deleteProperty(dom, "__BETTER_ME_RUNTIME__");
+    dom.happyDOM.setURL(initialUrl);
+  }
+});
+
 test("AgentWorkspace isolates setup view during JD creation/editing without squashed chat, and smoothly transitions on submit", async () => {
   await mount(
     h(AgentWorkspace, {...{sendChat:widgetChat},

@@ -60,6 +60,28 @@ function response(results: LiveBatchProviderResultClient[], streaming: boolean):
   ].map(event => `data: ${JSON.stringify(event)}\n\n`).join(""), { headers: { "Content-Type": "text/event-stream" } });
 }
 
+test("new JavaScript and company searches submit only the approved scope and never start Java searches", async () => {
+  const originalFetch = globalThis.fetch;
+  const queries: Array<{ keyword: string; districtCode?: string }> = [];
+  globalThis.fetch = async (_url, init) => {
+    const request = JSON.parse(String(init?.body));
+    queries.push(request.input);
+    return response(request.input.providers.map((provider: HarvestProvider) => result(provider)), request.action.endsWith("stream"));
+  };
+  try {
+    for (const companyName of [undefined, "JavaScript"]) {
+      queries.length = 0;
+      await new OpportunityHarvestChainedClientPipeline({
+        client: client().service, keyword: "JavaScript", companyName, region: "上海",
+        chinaSelection: { provinceCode: "31", cityCode: "3101", districtCode: "310115" },
+        enrichAfterCommit: false,
+      }).execute();
+      assert.deepEqual(queries.map(query => query.keyword), companyName ? ["JavaScript"] : ["JavaScript", "JS"]);
+      assert.ok(queries.every(query => query.districtCode === "310115"));
+    }
+  } finally { globalThis.fetch = originalFetch; }
+});
+
 for (const failure of ["login", "verification", "platform_limit"] as const) {
   test(`a ${failure} gate suspends only that provider for later terms and explicit continuation retries once`, async () => {
     const stored = memoryCheckpoint(["Java", "Spring Boot", "后端架构"]);
@@ -368,7 +390,10 @@ test("error, gate and no-progress receipts stay resumable instead of claiming co
 });
 
 test("the real journal completes SSE recovery when provider and complete timestamps differ", async () => {
-  let tables: Record<JournalTable, Map<string, { id: string }>> = { runs: new Map(), batches: new Map(), providers: new Map() };
+  const quota = { id: "total-bytes", bytes: 0 };
+  let tables: Record<JournalTable, Map<string, { id: string }>> = {
+    runs: new Map(), batches: new Map(), providers: new Map(), metadata: new Map([[quota.id, quota]]),
+  };
   let tail = Promise.resolve();
   const storage: JournalStorage = { close() {}, transaction(mode, work) {
     const task = tail.then(async () => {

@@ -52,5 +52,11 @@ export function useHarvestRecovery(input: {
       return latest.current.onResume(saved, checkpoint, signal);
     });
   }, []);
-  return { state, run, cancel, continuePrevious };
+  const discardPrevious = useCallback(async (runId: string) => {
+    const bound = owner.current;
+    await draining.current;
+    if (!bound || owner.current !== bound || !latest.current.enabled || bound.endpoint !== latest.current.endpoint || bound.token !== latest.current.token) return;
+    await bound.controller.discardRecovery(runId);
+  }, []);
+  return { state, run, cancel, continuePrevious, discardPrevious };
 }

@@ -18,6 +18,7 @@ export function AtlasHarvestProgress({
   discoveredCards,
   providers,
   onResume,
+  onDiscardRecovery,
   onOpenLogin,
   visualConsent,
   recoveryMessage,
@@ -37,6 +38,7 @@ export function AtlasHarvestProgress({
   discoveredCards?: number;
   providers?: readonly LiveHarvestProvider[];
   onResume?: () => void;
+  onDiscardRecovery?: () => void;
   onOpenLogin?: () => void;
   visualConsent?: ReactNode;
   recoveryMessage?: string;
@@ -120,6 +122,7 @@ export function AtlasHarvestProgress({
       {showResume && visualConsent}
       {!busy && (showResume || needsLogin && onOpenLogin) && <div className="atlas-harvest-actions" aria-label="继续处理本轮采集">
         {showResume && <button type="button" onClick={onResume} title="先核对原提交回执，再继续未完成的平台；不重复采集已完成项，不自动处理验证码。">后台核对并继续</button>}
+        {!busy && onDiscardRecovery && <button type="button" onClick={onDiscardRecovery}>丢弃恢复记录</button>}
         {needsLogin && onOpenLogin && <button type="button" onClick={onOpenLogin}>处理登录 / 验证</button>}
       </div>}
       {!busy && issues.length > 0 && <AtlasHarvestAdvisor issues={issues} saved={committedCards} config={agentConfig} active={active} onAskAgent={onAskAgent} />}

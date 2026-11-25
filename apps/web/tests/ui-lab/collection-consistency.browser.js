@@ -21,7 +21,15 @@ async page => {
     ] } });
   await page.route("**/api/jd/search-session", async route => {
     const request = route.request().postDataJSON();
-    check(request.action === "live-batch-search-stream", "Only synthetic SSE is permitted");
+    if (request.action === "capabilities") {
+      await route.fulfill({ json: { batch: "ready", dedicated: true } });
+      return;
+    }
+    if (request.action === "harvest-visual-status") {
+      await route.fulfill({ json: { configured: false, model: "gpt-6.1-sol", ocr: false, maxCalls: 4, maxOutputTokensPerCall: 1200 } });
+      return;
+    }
+    check(request.action === "live-batch-search-stream", `Unexpected synthetic collection action: ${request.action}`);
     requests.push(request.input);
     const cards = {
       linkedin: [makeCard("linkedin", requests.length === 1
@@ -46,7 +54,9 @@ async page => {
   await page.getByRole("button", { name: "采集新岗位", exact: true }).waitFor({ state: "visible" });
   await page.waitForFunction(() => document.querySelector(".atlas-map-footer")?.textContent.includes("22"));
   await page.getByRole("button", { name: "国内", exact: true }).click();
-  await page.getByRole("combobox", { name: "工作省份", exact: true }).selectOption("31");
+  const province = page.getByRole("combobox", { name: "工作省份", exact: true });
+  if (!await province.isVisible()) await page.getByText("全国", { exact: true }).first().click();
+  await province.selectOption("31");
   await page.getByRole("textbox", { name: "搜索地图岗位", exact: true }).fill("C#");
   await page.waitForFunction(() => document.querySelector(".atlas-map-footer .atlas-stat-grid strong")?.textContent === "2");
   const baseline = await page.evaluate(async () => {
@@ -54,6 +64,10 @@ async page => {
     return (await (await fetch("/api/v1/dataset/export", { headers: { authorization: `Bearer ${token}` } })).json()).value;
   });
   await page.getByRole("button", { name: "采集新岗位", exact: true }).click();
+  await page.waitForFunction(() => {
+    const select = document.querySelector("#atlas-collection-channel");
+    return select?.value === "platforms" || select?.value === "both";
+  });
   await page.getByRole("button", { name: "确认开始采集", exact: true }).click();
   await page.waitForFunction(() => document.querySelectorAll(".atlas-live-card-index:not(:disabled)").length === 2, undefined, { timeout: 30000 });
   await page.waitForFunction(() => !document.querySelector('button[aria-busy="true"].atlas-source-search'));
@@ -106,6 +120,7 @@ async page => {
   await page.getByRole("button", { name: "查看实时结果", exact: true }).click();
   await page.getByLabel("本轮与地图关联口径", { exact: true }).waitFor({ state: "visible" });
   await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole("group", { name: "地图与列表切换" }).getByRole("button", { name: "岗位列表", exact: true }).click();
   check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "Mobile overflow");
   await page.getByLabel("地区过滤回执", { exact: true }).scrollIntoViewIfNeeded();
   await page.screenshot({ path: "output/playwright/collection-consistency-mobile.png", fullPage: false });

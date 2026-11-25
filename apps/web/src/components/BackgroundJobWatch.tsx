@@ -12,6 +12,7 @@ import { resolveResumeJobConnection } from "../lib/resume-job-connection";
 import { primaryResumeSkills, uniqueSkills } from "../lib/resume-discovery-criteria";
 import { invalidateResumeJobCandidates } from "../lib/resume-job-source";
 import { useUiPreferences } from "../lib/ui-preferences";
+import type { DrawerJobContext } from "./JdMatchDrawer";
 import { AtlasSettingsDialog } from "./atlas/AtlasSettingsDialog";
 import { AtlasDiscoveredSourceReview } from "./atlas/AtlasDiscoveredSourceReview";
 import { createBackgroundJobWatchClient } from "./atlas/background-job-watch-client";
@@ -65,8 +66,8 @@ function defaultsFor(target: BackgroundWatchTarget) {
 const timeText = (value: string | undefined, locale: string) => value
   ? new Intl.DateTimeFormat(locale === "zh" ? "zh-CN" : "en-US", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }).format(new Date(value)) : "—";
 
-export function BackgroundJobWatchCenter({ target, onCloseTarget, onOpenMap }: {
-  target?: BackgroundWatchTarget; onCloseTarget: () => void; onOpenMap: () => void;
+export function BackgroundJobWatchCenter({ target, onCloseTarget, onOpenMap, onAnalyzeJob }: {
+  target?: BackgroundWatchTarget; onCloseTarget: () => void; onOpenMap: () => void; onAnalyzeJob?: (job: DrawerJobContext) => void;
 }) {
   const { t, locale } = useUiPreferences();
   const [storage] = useState(capturePrivateStorage);
@@ -166,13 +167,14 @@ export function BackgroundJobWatchCenter({ target, onCloseTarget, onOpenMap }: {
         {entries.map(entry => <option key={entry.record.handle.watchId} value={entry.record.handle.watchId}>{entry.record.name}{entry.status?.unread ? ` · ${entry.status.unread} ${t("新", "new")}` : ""}</option>)}
       </select></label>}
       <WatchDetail key={target ? scopeKey : active?.record.handle.watchId} target={target} entry={active} onRecord={updateRecord}
-        onChange={() => window.dispatchEvent(new Event(changedEvent))} onOpenMap={() => { close(); onOpenMap(); }} />
+        onChange={() => window.dispatchEvent(new Event(changedEvent))} onOpenMap={() => { close(); onOpenMap(); }}
+        onAnalyzeJob={onAnalyzeJob ? job => { close(); onAnalyzeJob(job); } : undefined} />
     </AtlasSettingsDialog>, document.body)}
   </>;
 }
 
-function WatchDetail({ target, entry, onRecord, onChange, onOpenMap }: {
-  target?: BackgroundWatchTarget; entry?: WatchEntry; onRecord: (record: WatchRecord) => void; onChange: () => void; onOpenMap: () => void;
+function WatchDetail({ target, entry, onRecord, onChange, onOpenMap, onAnalyzeJob }: {
+  target?: BackgroundWatchTarget; entry?: WatchEntry; onRecord: (record: WatchRecord) => void; onChange: () => void; onOpenMap: () => void; onAnalyzeJob?: (job: DrawerJobContext) => void;
 }) {
   const { t, locale } = useUiPreferences();
   const initial = entry?.record.config ?? { criteria: defaultsFor(target!), intervalMinutes: 30 as const };
@@ -192,6 +194,13 @@ function WatchDetail({ target, entry, onRecord, onChange, onOpenMap }: {
   const [busy, setBusy] = useState(false);
   const [sourceBusy, setSourceBusy] = useState(false);
   const [enabledSources, setEnabledSources] = useState<Set<string>>(new Set());
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const update = () => setNow(Date.now());
+    const timer = window.setInterval(update, 60_000);
+    window.addEventListener("focus", update);
+    return () => { window.clearInterval(timer); window.removeEventListener("focus", update); };
+  }, []);
   const [error, setError] = useState("");
   const handleRef = useRef(entry?.record.handle);
   const lifetime = useRef<AbortController | null>(null);
@@ -225,7 +234,9 @@ function WatchDetail({ target, entry, onRecord, onChange, onOpenMap }: {
   const status = detail ?? entry?.status;
   const config = status?.config;
   const paused = status?.phase === "paused";
+  const blocked = status?.phase === "blocked";
   const phaseLabel = status?.phase === "searching" ? t("正在探索招聘官网", "Exploring employer sites") : paused ? t("已暂停", "Paused")
+    : blocked ? t("等待处理官网登录或验证", "Waiting for login or verification")
     : status?.phase === "retry" ? t("等待自动重试", "Waiting to retry") : t("已开启，等待下一轮", "On · next round scheduled");
   const upcoming = status?.nextRunAt && status.phase !== "searching" ? timeText(status.nextRunAt, locale) : undefined;
 
@@ -267,6 +278,17 @@ function WatchDetail({ target, entry, onRecord, onChange, onOpenMap }: {
       setEdit(false); setDetail(undefined); setOffset(0); setView("matches");
     });
   }
+  function importHit(hit: JobWatchHit) {
+    const handle = handleRef.current;
+    if (!handle || !onAnalyzeJob || hit.job.availability !== "open" || hit.job.verification !== "official-detail" || !hit.job.description?.trim()) return;
+    void command(async (client, signal) => {
+      const saved = await client.importHit(handle, hit, signal);
+      signal.throwIfAborted();
+      invalidateResumeJobCandidates();
+      onAnalyzeJob({ id: saved.jobId, sourceSnapshotId: saved.snapshotId, title: saved.title, company: hit.job.company ?? "",
+        description: saved.description, sourceUrl: saved.url, sourcePlatform: "企业官网", location: hit.job.location });
+    });
+  }
   const matchedCount = (status?.priority ?? 0) + (status?.confirm ?? 0);
   const relatedCount = Math.max(0, (status?.total ?? 0) - matchedCount);
   const visibleCount = view === "matches" ? matchedCount : relatedCount;
@@ -282,8 +304,8 @@ function WatchDetail({ target, entry, onRecord, onChange, onOpenMap }: {
     <p className="resume-job-origin">{t("简历", "Resume")} · {target?.name ?? record?.name}</p>
     {status && <section className="job-watch-state" data-phase={status.phase}>
       <div className="job-watch-state-title"><div><Radar size={18} aria-hidden="true" /><strong>{phaseLabel}</strong></div>
-        <button type="button" disabled={busy || !handleRef.current} onClick={() => void command((client, signal) => client.enable(handleRef.current!, paused, signal))}>
-          {paused ? <Play size={14} /> : <Pause size={14} />}{paused ? t("继续后台寻岗", "Resume watch") : t("暂停", "Pause")}
+        <button type="button" disabled={busy || !handleRef.current} onClick={() => void command((client, signal) => client.enable(handleRef.current!, paused || blocked, signal))}>
+          {paused || blocked ? <Play size={14} /> : <Pause size={14} />}{blocked ? t("验证完成后继续", "Resume after verification") : paused ? t("继续后台寻岗", "Resume watch") : t("暂停", "Pause")}
         </button>
       </div>
       <div className="job-watch-metrics">
@@ -296,7 +318,13 @@ function WatchDetail({ target, entry, onRecord, onChange, onOpenMap }: {
         `${status.rounds} rounds · ${status.pages} further pages checked · ${status.pendingPages} queued`)}{upcoming && ` · ${t("下一轮", "Next")} ${upcoming}`}</p>
       {status.lastRunAt && <p className="job-watch-muted">{t("最近完成", "Last completed")} {timeText(status.lastRunAt, locale)}</p>}
       {!connection && entry?.error && <p role="status">{t("暂时无法读取服务进度，恢复连接后会同步。", "Progress is temporarily unavailable; it will sync on reconnection.")}</p>}
-      <details className="job-watch-details"><summary>{t("查看本轮状态", "Round status")}</summary>{status.warnings.length ? <ul>{status.warnings.map(warning => <li key={warning}>{warning}</li>)}</ul> : <p>{t("暂无本轮提示。", "No round messages.")}</p>}</details>
+      <details className="job-watch-details"><summary>{t("查看本轮状态", "Round status")}</summary>
+        {status.crawl && <p>{t(
+          `已读取 ${status.crawl.completed} · 确认关闭 ${status.crawl.closed} · 等待重试 ${status.crawl.retrying} · 等本人处理 ${status.crawl.blocked} · 失败 ${status.crawl.failed}`,
+          `${status.crawl.completed} checked · ${status.crawl.closed} closed · ${status.crawl.retrying} queued to retry · ${status.crawl.blocked} need attention · ${status.crawl.failed} failed`,
+        )}</p>}
+        {status.warnings.length ? <ul>{status.warnings.map(warning => <li key={warning}>{warning}</li>)}</ul> : <p>{t("暂无本轮提示。", "No round messages.")}</p>}
+      </details>
     </section>}
     {!status && record && entry?.error && <p className="job-watch-muted" role="status">{t("正在核对已保存任务。若未收到开启回执，可以重试原任务。", "Checking the saved task. Retry the same watch if the start receipt was lost.")}</p>}
     {status && !edit && <div className="job-watch-criteria-summary">
@@ -334,14 +362,14 @@ function WatchDetail({ target, entry, onRecord, onChange, onOpenMap }: {
         <button type="button" aria-pressed={view === "related"} disabled={sourceBusy || busy} onClick={() => { if (view !== "related") switchView("related"); }}>{t("其他相关线索", "Other related roles")} <span>{relatedCount}</span></button>
       </div>
       {!visibleCount && <div className="job-watch-empty"><Radar size={27} /><strong>{view === "related" ? t("暂无其他线索", "No related roles yet")
-        : status.phase === "paused" ? t("暂无待审阅匹配", "No matches to review") : t("Agent 正在寻找匹配岗位", "Looking for matching jobs")}</strong>
+        : paused || blocked ? t("暂无待审阅匹配", "No matches to review") : t("Agent 正在寻找匹配岗位", "Looking for matching jobs")}</strong>
         <p>{t("核对到企业招聘原文后，会在这里显示证据和待审阅公司。", "Verified employer postings and reviewable companies appear here.")}</p></div>}
       {visibleCount > 0 && !detail && <p role="status">{t("正在读取岗位详情…", "Loading job details…")}</p>}
       {[...groups].map(([company, jobs]) => {
         const proposals = new Map(jobs.flatMap(hit => hit.job.sourceProposal ? [[sourceCatalogIdentity(hit.job.sourceProposal), hit.job.sourceProposal] as const] : []));
         return <article className="ard-company job-watch-company" key={company}>
           <h4>{company}</h4>
-          {jobs.map(hit => <WatchJob key={hit.id} hit={hit} lastRunAt={status.lastRunAt} />)}
+          {jobs.map(hit => <WatchJob key={hit.id} hit={hit} now={now} savingDisabled={busy || sourceBusy} onImport={onAnalyzeJob ? () => importHit(hit) : undefined} />)}
           {connection && [...proposals].map(([id, proposal]) => <AtlasDiscoveredSourceReview key={id} proposal={proposal} {...connection}
             disabled={busy || sourceBusy} onBusy={setSourceBusy} alreadyEnabled={enabledSources.has(id)}
             onEnabled={() => { setEnabledSources(previous => new Set([...previous, id])); invalidateResumeJobCandidates(); }} />)}
@@ -355,11 +383,11 @@ function WatchDetail({ target, entry, onRecord, onChange, onOpenMap }: {
   </div>;
 }
 
-function WatchJob({ hit, lastRunAt }: { hit: JobWatchHit; lastRunAt?: string }) {
+function WatchJob({ hit, now, savingDisabled, onImport }: { hit: JobWatchHit; now: number; savingDisabled: boolean; onImport?: () => void }) {
   const { t, locale } = useUiPreferences();
   const { job, match } = hit;
   const tier = match.tier === "priority" ? t("优先匹配", "Priority match") : match.tier === "confirm" ? t("出差待确认", "Confirm travel") : t("相关线索", "Related");
-  const old = Boolean(lastRunAt && Date.parse(lastRunAt) - Date.parse(hit.lastObservedAt) > 24 * 60 * 60_000);
+  const old = now - Date.parse(hit.lastObservedAt) >= 24 * 60 * 60_000;
   const travel = { "not-required": t("无需出差", "No travel required"), "low-frequency": t("低频出差", "Infrequent travel"), required: t("有较高或明确出差要求", "Travel required"), mentioned: t("提到出差", "Travel mentioned"), unknown: t("官网未说明", "Not disclosed") }[job.travel];
   return <div className="job-watch-job">
     <div className="job-watch-job-title"><h5>{job.title}</h5><span className="job-watch-tier" data-tier={match.tier}>{tier}{hit.unread && ` · ${t("新", "New")}`}</span></div>
@@ -371,7 +399,10 @@ function WatchJob({ hit, lastRunAt }: { hit: JobWatchHit; lastRunAt?: string }) 
       {match.skillEvidence.map(item => <p key={item.skill}><strong>{item.skill}</strong> · {item.quote}</p>)}</details>
       : <p className="job-watch-muted">{t("核心技能要求尚未明确，建议核对岗位原文。", "Core skill requirements not established. Review the original posting.")}</p>}
     {match.secondaryMatches.length > 0 && <p className="job-watch-muted">{t("原文包含补充技能", "Additional skills in posting")} · {match.secondaryMatches.join(" / ")}</p>}
-    <div className="job-watch-link"><a href={job.url} target="_blank" rel="noopener noreferrer">{t("打开招聘官网岗位", "Open employer posting")} <ExternalLink size={13} /></a></div>
+    <div className="job-watch-link"><a href={job.url} target="_blank" rel="noopener noreferrer">{t("打开招聘官网岗位", "Open employer posting")} <ExternalLink size={13} /></a>
+      {onImport && job.availability === "open" && job.verification === "official-detail" && job.description?.trim() && <button type="button" className="job-watch-primary" disabled={savingDisabled} onClick={onImport}>
+        {t("保存并进入 JD 匹配", "Save and open JD match")}
+      </button>}</div>
     {job.description && <details className="job-watch-details"><summary>{t("查看职位正文", "View job description")}</summary><p className="ard-description">{job.description}</p></details>}
   </div>;
 }

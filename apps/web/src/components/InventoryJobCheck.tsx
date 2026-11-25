@@ -1,3 +1,4 @@
+/** @jsxRuntime automatic */
 import { useEffect, useState } from "react";
 import { inventoryJobSignals, type InventoryProfile } from "@better-me/agent-contracts";
 import { inventoryClient } from "../services/inventory-client";

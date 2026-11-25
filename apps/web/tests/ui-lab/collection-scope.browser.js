@@ -22,7 +22,15 @@ async page => {
     ] } }));
   await page.route("**/api/jd/search-session", async route => {
     const request = route.request().postDataJSON();
-    check(request.action === "live-batch-search-stream", "Only synthetic stream requests are allowed");
+    if (request.action === "capabilities") {
+      await route.fulfill({ json: { batch: "ready", dedicated: true } });
+      return;
+    }
+    if (request.action === "harvest-visual-status") {
+      await route.fulfill({ json: { configured: false, model: "gpt-6.1-sol", ocr: false, maxCalls: 4, maxOutputTokensPerCall: 1200 } });
+      return;
+    }
+    check(request.action === "live-batch-search-stream", `Unexpected synthetic collection action: ${request.action}`);
     captures++; requests.push(request.input);
     const coverage = { pagesVisited: 1, pageLimit: 5, scrollSteps: 0, scrollLimit: 0, cardLimit: 500, stopReason: "exhausted", partial: false };
     const results = [{ provider: "liepin", platform: "猎聘", pageUrl, status: "ready", cards, rawCardCount: 4, warnings: [], coverage },
@@ -44,6 +52,10 @@ async page => {
   await page.getByRole("button", { name: "国内", exact: true }).click();
   await page.getByRole("textbox", { name: "搜索地图岗位", exact: true }).fill("C#");
   await page.getByRole("button", { name: "采集新岗位", exact: true }).click();
+  await page.waitForFunction(() => {
+    const select = document.querySelector("#atlas-collection-channel");
+    return select?.value === "platforms" || select?.value === "both";
+  });
   await page.getByRole("button", { name: "确认开始采集", exact: true }).click();
   await page.waitForFunction(() => document.querySelectorAll(".atlas-live-harvest-card").length === 2);
   await page.waitForFunction(() => document.querySelector('[aria-label="本轮与地图关联口径"]')?.textContent.includes("当前索引匹配 2 岗"));
@@ -72,6 +84,7 @@ async page => {
   await page.getByRole("button", { name: "查看实时结果", exact: true }).click();
   await page.waitForFunction(() => document.querySelector('[aria-label="本轮与地图关联口径"]')?.textContent.includes("当前索引匹配 2 岗"));
   await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole("group", { name: "地图与列表切换" }).getByRole("button", { name: "岗位列表", exact: true }).click();
   check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "Mobile document overflows horizontally");
   await page.getByLabel("地区过滤回执", { exact: true }).scrollIntoViewIfNeeded();
   await page.screenshot({ path: "output/playwright/collection-scope-mobile.png", fullPage: false });

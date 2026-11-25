@@ -63,6 +63,7 @@ import {createInterviewSelection,requestMockInterview} from "../lib/mock-intervi
 
 export interface DrawerJobContext {
   id?: string;
+  sourceSnapshotId?: string;
   title: string;
   company: string;
   location?: string;

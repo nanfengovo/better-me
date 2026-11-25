@@ -168,6 +168,6 @@ test("all failed synonym searches expose their individual error details", async 
   };
   try {
     await assert.rejects(new OpportunityHarvestChainedClientPipeline({ client: {} as Client, keyword: "C#", depth: "quick" }).stage2_HarvestLivePlatforms(),
-      /C#.*synthetic provider unavailable.*\.NET.*synthetic provider unavailable/);
+      /C#.*synthetic provider unavailable.*CSharp.*synthetic provider unavailable/);
   } finally { globalThis.fetch = originalFetch; }
 });

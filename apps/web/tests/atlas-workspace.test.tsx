@@ -173,11 +173,13 @@ async function flush(action: () => void = () => {}) {
     && !dom.document.querySelector<HTMLButtonElement>(".atlas-load-more")?.disabled,
   "the current query, connection or next-page request to finish");
 }
-async function render(active = true, demo = true, resume?: ProjectedResume | null, factBase?: FactBase | null) {
+async function render(active = true, demo = true, resume?: ProjectedResume | null, factBase?: FactBase | null, waitForIdle = true) {
   const firstRender = !root;
   if (!root) { dom.document.body.innerHTML = "<main></main>"; root = createRoot(dom.document.querySelector("main")! as unknown as Element); }
-  await flush(() => root!.render(h(UiPreferencesProvider, { initialPreferences: { locale: "zh", theme: "light" },
-    children: h(AtlasWorkspace, { active, onSaveOpportunity: noAction, onAnalyze: noAction, resume, factBase }) })));
+  const update = () => root!.render(h(UiPreferencesProvider, { initialPreferences: { locale: "zh", theme: "light" },
+    children: h(AtlasWorkspace, { active, onSaveOpportunity: noAction, onAnalyze: noAction, resume, factBase }) }));
+  if (waitForIdle) await flush(update);
+  else await act(async () => update());
   if (firstRender && demo) await flush(() => {
     const dataView = dom.document.querySelector<HTMLSelectElement>('[aria-label="岗位数据视图"]')!;
     assert.equal(dataView.value, "local", "real local data must be the default");
@@ -231,10 +233,15 @@ function searchFixture(empty = false): AtlasDataset {
 }
 const sourceResponse = (value: unknown) => new Response(JSON.stringify({ ok: true, requestId: "synthetic-workspace-source-request", value }));
 // Existing scenarios return an explicit unresolved projection; city-reference scenarios supply their own response.
-function installWorkspaceFetch(handler: typeof fetch, mapReply?: (input: { expectedRevision: number }, init?: RequestInit) => Response | Promise<Response>) {
+function installWorkspaceFetch(handler: typeof fetch, mapReply?: (input: { expectedRevision: number }, init?: RequestInit) => Response | Promise<Response>, batch = "not-configured") {
   let latest: AtlasDataset | undefined;
   return mockLegacyAtlasFetch(async (url: RequestInfo | URL, init?: RequestInit) => {
     const path = new URL(String(url), dom.location.href).pathname;
+    if (path === "/api/jd/search-session" && init?.method === "POST" && init.body) {
+      const { action } = JSON.parse(String(init.body));
+      if (action === "capabilities") return Response.json({ batch, dedicated: true });
+      if (action === "harvest-visual-status") return Response.json({ configured: false, ocr: false, model: "gpt-6.1-sol", maxCalls: 4, maxOutputTokensPerCall: 1200 });
+    }
     if (path === "/api/v1/enrichment/status") return backgroundStatusReply?.()
       ?? sourceResponse({ revision: latest?.revision ?? 0, pending: 0, running: 0, completed: 0, failed: 0 });
     if (path === "/api/v1/locations/map-references") {
@@ -251,14 +258,6 @@ function installWorkspaceFetch(handler: typeof fetch, mapReply?: (input: { expec
     }
     return response;
   });
-}
-// Opening the explicit collection dialog may read local visual capabilities;
-// this is not a source read, model call, snapshot read, or collection command.
-function acquisitionCalls(fetcher: ReturnType<typeof mockLegacyAtlasFetch>) {
-  return fetcher.mock.calls.filter(call => {
-    const body = call.arguments[1]?.body;
-    try { return !body || JSON.parse(String(body)).action !== "harvest-visual-status"; } catch { return true; }
-  }).length;
 }
 const sourceReceipt = (scope: unknown) => ({ run: { runId: "synthetic-main-search-run", sourceId: "atlas-demo", actorScope: "local-owner", generation: 1,
   scope: {}, status: "partial", startedAt: "2026-10-18T12:00:00.000Z", summary: { records: 9, pages: 1, partial: true } }, localFilters: scope, warnings: ["Synthetic bounded fixture, not real recruitment coverage"] });
@@ -1024,7 +1023,7 @@ test("main search without a connection opens connection settings and never sends
   await render(true, false);
   await flush(() => changeInput(dom.document.querySelector<HTMLInputElement>('[aria-label="搜索地图岗位"]')!, "C#"));
   await openCollection(); await flush(() => button("确认开始采集").click());
-  assert.equal(acquisitionCalls(fetcher), 0);
+  assert.equal(fetcher.mock.calls.length, 0);
   assert.equal(dom.document.querySelector(".atlas-settings h2")!.textContent, "连接你的本机岗位索引");
   assert.match(dom.document.querySelector(".atlas-search-notice")!.textContent!, /先连接本机来源服务/);
   assert.equal(dom.document.querySelector<HTMLInputElement>('[aria-label="搜索地图岗位"]')!.value, "C#");
@@ -1037,14 +1036,14 @@ test("Enter, keyword chips and cancelled collection only filter the index; acqui
   const input = dom.document.querySelector<HTMLInputElement>('[aria-label="搜索地图岗位"]')!;
   await flush(() => changeInput(input, "C#"));
   await flush(() => input.closest("form")!.dispatchEvent(new dom.Event("submit", { bubbles: true, cancelable: true })));
-  assert.equal(acquisitionCalls(fetcher), 0);
+  assert.equal(fetcher.mock.calls.length, 0);
   await openCollection();
   assert.equal(dom.document.querySelector("dialog")?.getAttribute("aria-modal"), "true");
   assert.match(dom.document.querySelector(".atlas-collection-scope")!.textContent!, /C#.*地区.*来源.*预算上限/s);
-  assert.equal(acquisitionCalls(fetcher), 0);
+  assert.equal(fetcher.mock.calls.length, 0);
   await flush(() => button("暂不采集").click());
   assert.equal(dom.document.querySelector("dialog"), null);
-  assert.equal(acquisitionCalls(fetcher), 0);
+  assert.equal(fetcher.mock.calls.length, 0);
   assert.equal(input.value, "C#");
 });
 
@@ -1192,7 +1191,7 @@ for (const change of ["country", "market mode"] as const) test(`a live harvest r
     }
     assert.equal(path, "/api/v1/dataset/export");
     return sourceResponse(data);
-  });
+  }, undefined, "ready");
   await render(true, false); await connectFixture();
   await flush(() => changeInput(dom.document.querySelector<HTMLInputElement>('[aria-label="搜索地图岗位"]')!, "Rust"));
   const country = dom.document.querySelector<HTMLSelectElement>('[aria-label="工作国家或地区"]')!;
@@ -1237,7 +1236,7 @@ async function renderFailedSourceHarvest() {
     }
     assert.equal(path, "/api/v1/dataset/export");
     return sourceResponse(data);
-  });
+  }, undefined, "ready");
   await render(true, false); await connectFixture();
   await flush(() => changeInput(dom.document.querySelector<HTMLInputElement>('[aria-label="搜索地图岗位"]')!, "Rust"));
   const country = dom.document.querySelector<HTMLSelectElement>('[aria-label="工作国家或地区"]')!;
@@ -1314,7 +1313,7 @@ test("stopping an in-flight live harvest immediately settles platform UI and kee
     }
     assert.equal(path, "/api/v1/dataset/export");
     return sourceResponse(data);
-  });
+  }, undefined, "ready");
   await render(true, false); await connectFixture();
   await flush(() => changeInput(dom.document.querySelector<HTMLInputElement>('[aria-label="搜索地图岗位"]')!, "Rust"));
   const country = dom.document.querySelector<HTMLSelectElement>('[aria-label="工作国家或地区"]')!;
@@ -1325,6 +1324,10 @@ test("stopping an in-flight live harvest immediately settles platform UI and kee
   assert.equal(dom.document.querySelector(".atlas-live-harvest-results")!.getAttribute("aria-busy"), "true");
   assert.match(dom.document.querySelector(".atlas-live-harvest-card h4")!.textContent!, /Synthetic live Rust role/);
 
+  await render(false, false, undefined, undefined, false);
+  assert.equal(captureSignal!.aborted, false, "switching the main workspace tab must keep an owned capture alive");
+  await render(true, false, undefined, undefined, false);
+  assert.equal(captures, 1, "returning to the workspace does not restart the active capture");
   await act(async () => button("停止采集").click());
   await waitFor(() => dom.document.querySelector(".atlas-live-harvest-results")?.getAttribute("aria-busy") === "false", "cancelled platform rows to settle immediately");
   assert.equal(captureSignal!.aborted, true, "the stop action must propagate an AbortSignal to the live SSE request");
@@ -1876,7 +1879,7 @@ test("an empty real opportunity library offers acquisition instead of a vacant r
   assert.equal([...dom.document.querySelectorAll(".atlas-empty button")].some(node => node.textContent === "清除筛选"), false);
   await openCollection(); await flush(() => button("确认开始采集").click());
   assert.ok(dom.document.querySelector(".atlas-settings input[type=password]"));
-  assert.equal(acquisitionCalls(external), 0, "opening connection never collects or fabricates jobs");
+  assert.equal(external.mock.calls.length, 0, "opening connection never collects or fabricates jobs");
   assert.equal(dom.document.querySelector<HTMLSelectElement>('[aria-label="岗位数据视图"]')!.value, "local");
 });
 

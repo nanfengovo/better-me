@@ -7,7 +7,7 @@ import {
   SourcePageSchema, SourceRegistrationProposalSchema, SourceScopeSchema,
   DiscoverCompanyCareersRequestSchema, CompanyCareerDiscoveryResultSchema, CompanyCareerDiscoveryCapabilitiesSchema, type DiscoverCompanyCareersInput,
   type DiscoverSourceCandidatesInput, type InspectSourceCandidateInput, type ProposeSourceRegistrationInput,
-  PreviewReviewedCardsInputSchema, ReviewedCardsPreviewSchema, ImportReviewedCardsInputSchema, ReviewedCardCompanyConflictSchema, reviewedCompanyConflictsMatchCapture,
+  PreviewReviewedCardsInputSchema, ReviewedCardsPreviewSchema, ImportReviewedCardsInputSchema, ReviewedCardCompanyConflictSchema, ReviewedCardStaleEvidenceSchema, reviewedCompanyConflictsMatchCapture, reviewedStaleCardsMatchCapture,
   type PreviewReviewedCardsInput, type ImportReviewedCardsInput,
   PreviewDetailLocationsInputSchema, ImportDetailLocationsInputSchema, DetailLocationsPreviewSchema,
   type PreviewDetailLocationsInput, type ImportDetailLocationsInput,
@@ -48,11 +48,13 @@ const count = () => z.number().int().nonnegative();
 const ReceiptSchema = z.object({ ok: z.literal(true), revision: count(), jobIds: z.array(EntityIdSchema), snapshotIds: z.array(EntityIdSchema),
   counts: z.object({ newJobs: count(), updatedJobs: count(), unchangedJobs: count(), newListings: count(), newObservations: count(), newSnapshots: count() }).strict(),
   conflicts: z.array(ReviewedCardCompanyConflictSchema).min(1).max(50).optional(),
+  skippedStaleCards: z.array(ReviewedCardStaleEvidenceSchema).min(1).max(50).optional(),
 }).strict();
 const RunSchema = z.object({
   runId: EntityIdSchema, sourceId: EntityIdSchema, actorScope: z.string().min(1).max(200).regex(/^[A-Za-z0-9._:/-]+$/), generation: z.number().int().positive(),
   scope: z.object({ keywords: z.array(z.string().trim().min(1).max(300)).max(100).optional(), regions: z.array(z.string().trim().min(1).max(300)).max(100).optional(),
-    companies: z.array(z.string().trim().min(1).max(300)).max(100).optional(), countryCodes: z.array(z.string().regex(/^[A-Z]{2}$/)).max(100).optional(), maxRecords: z.number().int().min(1).max(100_000).optional(), maxPages: z.number().int().min(1).max(10_000).optional() }).strict(),
+    companies: z.array(z.string().trim().min(1).max(300)).max(100).optional(), countryCodes: z.array(z.string().regex(/^[A-Z]{2}$/)).max(300).optional(),
+    regionGroups: SourceScopeSchema.shape.regionGroups, maxRecords: z.number().int().min(1).max(100_000).optional(), maxPages: z.number().int().min(1).max(10_000).optional() }).strict(),
   requestFingerprint: z.string().regex(/^[a-f0-9]{64}$/).optional(), status: z.enum(["running", "completed", "partial", "failed", "cancelled", "superseded"]),
   startedAt: TimestampSchema, finishedAt: TimestampSchema.optional(), summary: z.object({
     added: count().optional(), changed: count().optional(), unchanged: count().optional(), closed: count().optional(), failed: count().optional(),
@@ -403,12 +405,14 @@ export function createAtlasSourceClient(endpoint: string, token: string) {
     lookupReviewedCardsReceipt: async (value: ImportReviewedCardsInput, options: WriteOptions) => {
       const result = await request("jobs/reviewed-cards/receipt", z.object({ receipt: ReceiptSchema.nullable() }).strict(), options,
         input(ImportReviewedCardsInputSchema, value), input(KeySchema, options.idempotencyKey));
-      if (result.receipt && !reviewedCompanyConflictsMatchCapture(value, result.receipt.conflicts)) throw new AtlasSourceServiceError("invalid-response", "入库回执与原卡片提交不一致，未重新写入。");
+      if (result.receipt && (!reviewedCompanyConflictsMatchCapture(value, result.receipt.conflicts)
+        || !reviewedStaleCardsMatchCapture(value, result.receipt.skippedStaleCards, result.receipt.conflicts))) throw new AtlasSourceServiceError("invalid-response", "入库回执与原卡片提交不一致，未重新写入。");
       return result;
     },
     importReviewedCards: async (value: ImportReviewedCardsInput, options: WriteOptions) => {
       const receipt = await request("jobs/reviewed-cards/import", ReceiptSchema, options, input(ImportReviewedCardsInputSchema, value), input(KeySchema, options.idempotencyKey));
-      if (!reviewedCompanyConflictsMatchCapture(value, receipt.conflicts)) throw new AtlasSourceServiceError("invalid-response", "冲突回执与本次来源卡片不一致，保存结果待核对。");
+      if (!reviewedCompanyConflictsMatchCapture(value, receipt.conflicts)
+        || !reviewedStaleCardsMatchCapture(value, receipt.skippedStaleCards, receipt.conflicts)) throw new AtlasSourceServiceError("invalid-response", "冲突回执与本次来源卡片不一致，保存结果待核对。");
       return receipt;
     },
     previewCompanyControllerOverride: (value: PreviewCompanyControllerOverrideInput, options: Options = {}) => request("companies/controllers/preview", CompanyControllerOverridePreviewSchema, options, input(PreviewCompanyControllerOverrideInputSchema, value)),

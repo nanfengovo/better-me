@@ -11,6 +11,10 @@ type Provider = LiveBatchProviderResultClient["provider"];
 type Card = LiveBatchProviderResultClient["cards"][number];
 type Batch = HarvestBatchCheckpoint & { bytes: number; released?: boolean; checkReceipt?: boolean };
 
+function isStaleIndex(error: unknown): boolean {
+  return error !== null && typeof error === "object" && "code" in error && error.code === "stale-version";
+}
+
 export class HarvestCheckpointError extends Error {
   constructor(error: unknown) {
     super(`采集检查点保存失败，已停止后续提交，请恢复后重试：${error instanceof Error ? error.message : "本地持久化不可用"}`, { cause: error });
@@ -27,6 +31,7 @@ export type LiveCommitStats = {
   failedCards: number;
   /** Definitively rejected company claims, not transport-ambiguous writes. */
   conflictedCards?: number;
+  skippedStaleCards?: number;
   /** Accepted cards cancelled without a confirmed receipt, including admission waiters. */
   cancelledCards: number;
   pendingBatches: number;
@@ -37,6 +42,7 @@ export type LiveCardCommitResult = {
   snapshot?: AtlasDataset;
   stats: LiveCommitStats;
   touchedJobIds: ReadonlySet<string>;
+  skippedStaleByPlatform: ReadonlyMap<string, number>;
   failures: LivePlatformImportSummary["importFailures"];
 };
 
@@ -68,6 +74,7 @@ export class LiveCardCommitQueue {
   private snapshotAttempted = false;
   private checkpointFailure?: HarvestCheckpointError;
   private finishPromise?: Promise<LiveCardCommitResult>;
+  private readonly skippedStaleByPlatform = new Map<string, number>();
   private readonly counts: LiveCommitStats = { totalAdded: 0, totalUpdated: 0, totalUnchanged: 0, committedCards: 0, failedCards: 0, cancelledCards: 0, pendingBatches: 0, pendingCards: 0 };
 
   constructor(private readonly options: {
@@ -126,7 +133,12 @@ export class LiveCardCommitQueue {
     this.counts.totalAdded += receipt.counts.newJobs;
     this.counts.totalUpdated += receipt.counts.updatedJobs;
     this.counts.totalUnchanged += receipt.counts.unchangedJobs ?? 0;
-    this.counts.committedCards += batch.cards.length - (receipt.conflicts?.length ?? 0);
+    const staleCards = receipt.skippedStaleCards?.length ?? 0;
+    this.counts.committedCards += batch.cards.length - (receipt.conflicts?.length ?? 0) - staleCards;
+    if (staleCards) {
+      this.counts.skippedStaleCards = (this.counts.skippedStaleCards ?? 0) + staleCards;
+      this.skippedStaleByPlatform.set(batch.platform, (this.skippedStaleByPlatform.get(batch.platform) ?? 0) + staleCards);
+    }
     if (receipt.conflicts?.length) {
       this.counts.conflictedCards = (this.counts.conflictedCards ?? 0) + receipt.conflicts.length;
       for (const conflict of receipt.conflicts) this.failures.push(companyConflictImportFailure(batch.platform, conflict));
@@ -335,8 +347,20 @@ export class LiveCardCommitQueue {
           batch.checkReceipt = false;
           checkingReceipt = false;
         }
-        const receipt = recovered ?? await this.options.client.importReviewedCards(batch.command.input,
-          { signal: this.options.signal, idempotencyKey: batch.command.idempotencyKey });
+        let receipt = recovered;
+        if (!receipt) {
+          const options = { signal: this.options.signal, idempotencyKey: batch.command.idempotencyKey };
+          try { receipt = await this.options.client.importReviewedCards(batch.command.input, options); }
+          catch (error) {
+            if (!isStaleIndex(error) || !this.options.client.lookupReviewedCardsReceipt) throw error;
+            checkingReceipt = true;
+            const result = await this.options.client.lookupReviewedCardsReceipt(batch.command.input, options);
+            this.assertHealthy();
+            checkingReceipt = false;
+            if (!result.receipt) throw error;
+            receipt = result.receipt;
+          }
+        }
         if (this.options.checkpoint) {
           // Even an abort after a successful HTTP response should durably save
           // that receipt; abort does not make an already committed write vanish.
@@ -352,10 +376,9 @@ export class LiveCardCommitQueue {
         return;
       } catch (error) {
         this.assertHealthy();
-        const stale = error !== null && typeof error === "object" && "code" in error && error.code === "stale-version";
         // A lookup rejection says nothing about whether the original write
         // committed. Only a definitive import rejection may authorize new CAS.
-        if (checkingReceipt || !stale || attempt === 2) throw error;
+        if (checkingReceipt || !isStaleIndex(error) || attempt === 2) throw error;
         batch.command = undefined;
         await this.readCommitRevision();
       }
@@ -410,6 +433,6 @@ export class LiveCardCommitQueue {
         }
       }
     }
-    return { snapshot: this.snapshot, stats: this.stats(), touchedJobIds: this.touched, failures: [...this.failures] };
+    return { snapshot: this.snapshot, stats: this.stats(), touchedJobIds: this.touched, failures: [...this.failures], skippedStaleByPlatform: this.skippedStaleByPlatform };
   }
 }

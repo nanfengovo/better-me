@@ -30,7 +30,6 @@ type AtlasPrimarySearchBarProps = {
   country: string;
   setCountry: Dispatch<SetStateAction<string>>;
   countryOptions: ReactNode;
-  region: string;
   setRegion: Dispatch<SetStateAction<string>>;
   regionText: string;
   setRegionText: Dispatch<SetStateAction<string>>;
@@ -55,7 +54,11 @@ type AtlasPrimarySearchBarProps = {
   setCollectionOpen: Dispatch<SetStateAction<boolean>>;
   allowVisualFallback: boolean;
   setAllowVisualFallback: Dispatch<SetStateAction<boolean>>;
-  resumeTargetRole: string;
+  collectionChannel: "configured" | "platforms" | "both";
+  setCollectionChannel: (value: "configured" | "platforms" | "both") => void;
+  platformReady: boolean;
+  platformCapabilityMessage: string;
+  collectionRegion: string;
   onDiscoverOfficialJobs?: () => void;
   onOpenAuthHub: () => void;
   onSearchSourceJobs: () => Promise<void>;
@@ -87,7 +90,6 @@ export function AtlasPrimarySearchBar({
   country,
   setCountry,
   countryOptions,
-  region,
   setRegion,
   regionText,
   setRegionText,
@@ -112,7 +114,11 @@ export function AtlasPrimarySearchBar({
   setCollectionOpen,
   allowVisualFallback,
   setAllowVisualFallback,
-  resumeTargetRole,
+  collectionChannel,
+  setCollectionChannel,
+  platformReady,
+  platformCapabilityMessage,
+  collectionRegion,
   onDiscoverOfficialJobs,
   onOpenAuthHub,
   onSearchSourceJobs,
@@ -245,15 +251,25 @@ export function AtlasPrimarySearchBar({
       </div>
       {collectionOpen && active && (
         <AtlasSettingsDialog title="采集新岗位" onClose={() => { setAllowVisualFallback(false); setCollectionOpen(false); }} closeLabel="取消岗位采集">
-          <HarvestVisualConsent checked={allowVisualFallback} onChange={setAllowVisualFallback} />
+          {platformReady && collectionChannel !== "configured" && <HarvestVisualConsent checked={allowVisualFallback} onChange={setAllowVisualFallback} />}
           <p>这会访问招聘来源，并把返回的岗位收录到当前索引。仅浏览或筛选已有岗位不需要采集。</p>
           <dl className="atlas-collection-scope">
-            <div><dt>关键词</dt><dd>{text.trim() || (!searchSourceId && import.meta.env?.DEV ? resumeTargetRole || "软件工程师（实时平台默认词）" : "未指定（来源默认范围）")}</dd></div>
-            <div><dt>地区</dt><dd>{mode === "domestic" ? ["中国", chinaFilter.selectedProvince?.name, chinaFilter.selectedCity?.name].filter(Boolean).join(" / ") : [country ? countryName(country) : "所有国家 / 地区", regionText || region].filter(Boolean).join(" / ")}</dd></div>
-            <div><dt>来源</dt><dd>{searchableSources.find((entry) => entry.sourceId === searchSourceId)?.attribution.label ?? (searchableSources.length ? "已配置来源（" + searchableSources.length + "）" + (!searchSourceId && import.meta.env?.DEV ? " + 实时平台（BOSS / 猎聘 / 51Job / 领英）" : "") : "连接后读取已配置来源")}</dd></div>
+            <div><dt>关键词</dt><dd>{text.trim() || "未指定（来源默认范围）"}</dd></div>
+            <div><dt>地区</dt><dd>{collectionRegion || (mode === "domestic" ? "中国" : country ? countryName(country) : "所有国家 / 地区")}</dd></div>
+            <div><dt><label htmlFor="atlas-collection-channel">来源</label></dt><dd>
+              <select id="atlas-collection-channel" value={collectionChannel} onChange={event => setCollectionChannel(event.target.value as AtlasPrimarySearchBarProps["collectionChannel"])}>
+                <option value="configured">已配置来源（{searchSourceId ? Number(searchableSources.some(entry => entry.sourceId === searchSourceId)) : searchableSources.length}）</option>
+                <option value="platforms" disabled={!platformReady || !text.trim()}>招聘平台</option>
+                <option value="both" disabled={!platformReady || !text.trim() || !searchableSources.length}>已配置来源与招聘平台</option>
+              </select>
+              {collectionChannel !== "platforms" && searchSourceId && <small>{searchableSources.find(entry => entry.sourceId === searchSourceId)?.attribution.label}</small>}
+            </dd></div>
             <div><dt>预算上限</dt><dd>{searchDepth === "deep" ? "每平台 50 页 / 3000 岗" : searchDepth === "standard" ? "每平台 20 页 / 1500 岗" : "每平台 5 页 / 500 岗"} · {searchConcurrency} 源并发</dd></div>
           </dl>
-          <p className="atlas-small">上限不是预期新增量；登录、来源限制或无新增会提前结束。可取消并保留已收到的结果。</p>
+          {platformCapabilityMessage && <p role="status" className="atlas-small">{platformCapabilityMessage}</p>}
+          {platformReady && !text.trim() && <p className="atlas-small">填写关键词后可读取招聘平台。</p>}
+          {collectionChannel !== "platforms" && !searchableSources.length && <p className="atlas-small">{dataMode === "live" && liveData ? "尚未配置已启用的岗位来源。" : "连接本机岗位服务后可读取配置来源。"}</p>}
+          <p className="atlas-small">登录、验证或来源限制会提前停止。取消后保留已收到的结果。</p>
           <div className="atlas-collection-actions">
             <button type="button" onClick={() => { setAllowVisualFallback(false); setCollectionOpen(false); setCommandOpen(true); }}>调整范围</button>
             <button type="button" onClick={() => { setAllowVisualFallback(false); setCollectionOpen(false); }}>暂不采集</button>

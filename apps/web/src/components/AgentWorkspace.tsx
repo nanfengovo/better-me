@@ -134,6 +134,7 @@ function AgentWorkspaceSession({
   careerTaskConfig,
 }: AgentWorkspaceProps) {
   const { t, theme } = useUiPreferences();
+  const browserReadingAvailable = readRuntimeConnection()?.mode !== "docker" && !isStaticPublicPreview();
   const {agent}=useBetterMeAgent();
   const taskRuntime=useAgentTaskRuntime(llmConfig);
   const sidebar=useAgentSidebar();
@@ -414,8 +415,7 @@ function AgentWorkspaceSession({
   const lastBrowserSync = useRef(Math.max(Date.now(), recovery.value.lastBrowserSyncAt ?? 0));
   const jobPaneActive = active && !showCareerCoach && !showCareerTask && taskView === "job" && !interviewRecovery.value.open;
   useEffect(() => {
-    // Docker and static public previews do not attach the host browser/profile.
-    if (!jobPaneActive || isStaticPublicPreview() || readRuntimeConnection()?.mode === "docker") return;
+    if (!jobPaneActive || !browserReadingAvailable) return;
     let request: AbortController | undefined;
     const isVisible = () => document.visibilityState !== "hidden";
     const checkSync = async () => {
@@ -451,7 +451,7 @@ function AgentWorkspaceSession({
       window.removeEventListener("focus", poll);
       document.removeEventListener("visibilitychange", visibilityChanged);
     };
-  }, [jobPaneActive, saveAdvisor]);
+  }, [jobPaneActive, browserReadingAvailable, saveAdvisor]);
 
   function importBrowserJob() {
     if (!browserJob) return;
@@ -569,6 +569,7 @@ function AgentWorkspaceSession({
   };
 
   const handleExtractLink = async (overrideInput?: string, forceMode?: "static" | "browser" | "auto-browser", authorizeModel=false) => {
+    if (forceMode === "auto-browser" && !browserReadingAvailable) return;
     const raw = overrideInput ?? linkInputValue;
     if (!raw.trim()) {
       setLinkError(t("请输入或粘贴岗位链接 / 招聘分享文字", "Please enter a job link or share message"));
@@ -601,9 +602,9 @@ function AgentWorkspaceSession({
             signal: controller.signal,
             mode: "static",
           });
-        } catch {
+        } catch (error) {
           if (version !== intakeVersion.current || controller.signal.aborted) return;
-          // If static extraction encounters network/anti-bot errors, auto-fallback to local automated browser engine
+          if (!browserReadingAvailable) throw error;
           setExtractingStepMessage(t("🤖 已启动自动化浏览器接续抓取...若出现滑块验证，请在浏览器中拖动完成，系统将自动继续！", "Automated browser active... If captcha slider appears, please complete it; system will auto-resume!"));
           parsed = await extractAndParseJobLink(inputToProcess, {
             signal: controller.signal,
@@ -1477,7 +1478,7 @@ function AgentWorkspaceSession({
                         className="agent-btn-press inline-flex items-center gap-1.5 rounded-lg border border-emerald-600/40 px-3 py-2 text-xs font-medium disabled:opacity-40">
                         {t("授权模型提取并填入", "Authorize model extraction & fill")}
                       </button>
-                      <button
+                      {browserReadingAvailable && <button
                         type="button"
                         disabled={isExtractingLink || !linkInputValue.trim()}
                         onClick={() => void handleExtractLink(undefined, "auto-browser")}
@@ -1486,7 +1487,7 @@ function AgentWorkspaceSession({
                         }`}
                       >
                         {t("用浏览器读取（验证码）", "Use browser (captcha)")}
-                      </button>
+                      </button>}
                     </div>
 
                     {intakeTask&&<section aria-label={t("岗位字段提取任务", "Job field extraction task")} className="space-y-2 rounded-lg border border-emerald-600/25 p-3 text-xs">
@@ -1517,14 +1518,14 @@ function AgentWorkspaceSession({
                       >
                         <p className="leading-relaxed">{linkError}</p>
                         <div className="flex flex-wrap items-center gap-2">
-                          <button
+                          {browserReadingAvailable && <button
                             type="button"
                             disabled={isExtractingLink}
                             onClick={() => void handleExtractLink(undefined, "auto-browser")}
                             className="agent-btn-press px-2 py-1 rounded-md bg-emerald-600 text-white text-[11px] font-semibold cursor-pointer disabled:opacity-50"
                           >
                             {t("重试（浏览器）", "Retry in browser")}
-                          </button>
+                          </button>}
                           {extractUrlFromText(linkInputValue) && (
                             <a
                               href={extractUrlFromText(linkInputValue)!}

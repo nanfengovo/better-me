@@ -1,3 +1,4 @@
+import { jobSearchSynonyms } from "../../lib/job-search-synonyms";
 import type { AtlasDataset } from "@better-me/opportunities";
 import {
   runLivePlatformBatchSearch,
@@ -13,12 +14,9 @@ import {
 import { scopeLiveHarvestCards } from "./harvest-scope";
 import { liveCardIdentity } from "./live-card-identity";
 import type { LiveHarvestQuery } from "./live-harvest-view";
-import {
-  enrichSnapshotCompaniesAndOffices,
-  type LivePlatformImportSummary,
-} from "./live-platform-auto-import";
+import type { LivePlatformImportSummary } from "./live-platform-auto-import";
 import { HarvestCheckpointError, LiveCardCommitQueue } from "./live-card-commit-queue";
-import { HARVEST_PROVIDERS, type HarvestCheckpoint, type HarvestCheckpointSnapshot } from "./harvest-checkpoint";
+import { HARVEST_PROVIDERS, harvestProviderIntervention, isGatedHarvestProvider, type HarvestCheckpoint, type HarvestCheckpointSnapshot } from "./harvest-checkpoint";
 import type { createAtlasSourceClient } from "./service-client";
 
 const mergedStopReasonPriority: Record<LiveBatchProviderResultClient["coverage"]["stopReason"], number> = {
@@ -75,7 +73,9 @@ export function mergeLiveBatchSearchReceipts(
     const scrollSteps = entries.reduce((total, entry) => total + entry.coverage.scrollSteps, 0);
     const scrollLimit = entries.reduce((total, entry) => total + entry.coverage.scrollLimit, 0);
     const capReached = uniqueCardCount > cardLimit;
-    const stopReason = capReached
+    const intervention = entries.map(harvestProviderIntervention).filter(Boolean).at(-1);
+    const stopReason = intervention
+      ? "gate" : capReached
       ? "card_limit"
       : entries.every((entry) => entry.coverage.stopReason === "exhausted")
         ? "exhausted"
@@ -101,7 +101,7 @@ export function mergeLiveBatchSearchReceipts(
 
     results.push({
       ...first,
-      status: cards.length > 0 ? "ready" : first.status,
+      status: cards.length > 0 ? "ready" : intervention ?? first.status,
       cards,
       rawCardCount,
       warnings: [...new Set(warnings)],
@@ -112,7 +112,8 @@ export function mergeLiveBatchSearchReceipts(
         scrollSteps,
         scrollLimit,
         stopReason,
-        ...(diagnosedCoverage ? { failureKind: diagnosedCoverage.failureKind } : {}),
+        ...(intervention ? { failureKind: intervention === "login_required" ? "login" as const : "verification" as const }
+          : diagnosedCoverage ? { failureKind: diagnosedCoverage.failureKind } : {}),
         partial: stopReason !== "exhausted",
       },
     });
@@ -146,11 +147,12 @@ export type OpportunityHarvestClientPipelineOptions = {
   client: ReturnType<typeof createAtlasSourceClient>;
   checkpoint?: HarvestCheckpoint;
   keyword: string;
+  companyName?: string;
   region?: string;
   chinaSelection?: ChinaRegionSelection;
   marketScope?: Pick<LiveHarvestQuery, "market" | "countryCodes">;
+  /** Accepted by older callers. The job service owns all source enrichment. */
   enableWebSearch?: boolean;
-  /** Keep enrichment available separately when capture should finish at commit. Default: true. */
   enrichAfterCommit?: boolean;
   /** Explicit per-run screenshot sharing. Never restored from the checkpoint. */
   visualFallback?: boolean;
@@ -170,7 +172,7 @@ export type OpportunityHarvestClientPipelineOptions = {
  * OpportunityHarvestChainedClientPipeline
  *
  * Five logical stages; harvesting and the single-writer commit queue overlap.
- * Enrichment is optional and begins only after an authoritative final snapshot.
+ * Source enrichment runs separately in the job service.
  *
  * Stage 1: Dynamic Semantic Intent & Query Expansion (DomainTaxonomy)
  * Stage 2: Multi-Platform Concurrent Live Harvest (CDP / Multi-Page)
@@ -181,11 +183,10 @@ export type OpportunityHarvestClientPipelineOptions = {
 export class OpportunityHarvestChainedClientPipeline {
   private client: ReturnType<typeof createAtlasSourceClient>;
   private keyword: string;
+  private companyName?: string;
   private region?: string;
   private chinaSelection?: ChinaRegionSelection;
   private marketScope?: OpportunityHarvestClientPipelineOptions["marketScope"];
-  private enableWebSearch?: boolean;
-  private enrichAfterCommit: boolean;
   private visualFallback: boolean;
   private depth?: "quick" | "standard" | "deep";
   private maxPages?: number;
@@ -204,7 +205,7 @@ export class OpportunityHarvestChainedClientPipeline {
   private committedAdded = 0;
   private committedUpdated = 0;
   private importFailures: LivePlatformImportSummary["importFailures"] = [];
-  private touchedJobIds = new Set<string>();
+  private skippedStaleByPlatform: ReadonlyMap<string, number> = new Map();
   private commitQueue?: LiveCardCommitQueue;
   private checkpoint?: HarvestCheckpoint;
   private checkpointSnapshot?: HarvestCheckpointSnapshot;
@@ -222,12 +223,11 @@ export class OpportunityHarvestChainedClientPipeline {
   constructor(options: OpportunityHarvestClientPipelineOptions) {
     this.client = options.client;
     this.checkpoint = options.checkpoint;
+    this.companyName = options.companyName;
     this.keyword = options.keyword.trim();
     this.region = options.region?.trim();
     this.chinaSelection = options.chinaSelection;
     this.marketScope = options.marketScope;
-    this.enableWebSearch = options.enableWebSearch;
-    this.enrichAfterCommit = options.enrichAfterCommit ?? true;
     this.visualFallback = options.visualFallback === true;
     this.depth = options.depth;
     this.maxPages = options.maxPages;
@@ -348,7 +348,10 @@ export class OpportunityHarvestChainedClientPipeline {
       if (!extra.length) continue;
       const warning = "保留上次已捕获的来源卡片；未完成的平台将重新读取查询，不恢复虚拟列表滚动位置。";
       results.set(batch.provider, previous ? {
-        ...previous, status: "ready", cards: [...previous.cards, ...extra], rawCardCount: Math.max(previous.rawCardCount, previous.cards.length + extra.length),
+        ...previous, status: "ready", cards: [...previous.cards, ...extra],
+        ...(harvestProviderIntervention(previous) ? { coverage: { ...previous.coverage, stopReason: "gate", partial: true,
+          failureKind: harvestProviderIntervention(previous) === "login_required" ? "login" : "verification" } } : {}),
+        rawCardCount: Math.max(previous.rawCardCount, previous.cards.length + extra.length),
         warnings: [...new Set([...previous.warnings, warning])],
       } : {
         provider: batch.provider, platform: batch.platform, pageUrl: batch.pageUrl, status: "ready", cards: [...extra], rawCardCount: extra.length,
@@ -403,24 +406,8 @@ export class OpportunityHarvestChainedClientPipeline {
    * Stage 1: Dynamic Semantic Intent & Query Expansion
    */
   stage1_ExpandIntent(): this {
-    const raw = this.keyword;
-    const lower = raw.toLowerCase();
-    const syns: string[] = [raw];
-
-    if (/c#|\.net|csharp/i.test(lower)) {
-      syns.push("C#", ".NET", "上位机", "WPF", "WinForms");
-    } else if (/c\+\+|cpp/i.test(lower)) {
-      syns.push("C++", "Qt", "嵌入式软件");
-    } else if (/java/i.test(lower)) {
-      syns.push("Java", "Spring Boot", "后端架构");
-    } else if (/python/i.test(lower)) {
-      syns.push("Python", "数据分析", "AI算法");
-    } else if (/前端|frontend|react|vue/i.test(lower)) {
-      syns.push("前端开发", "React", "Vue");
-    }
-
-    this.domainSynonyms = [...new Set(syns)];
-    this.emit("intent-expansion", 1, `检索意图动态泛化：生成 ${this.domainSynonyms.length} 个技术同义词`, {
+    this.domainSynonyms = this.companyName ? [this.keyword] : jobSearchSynonyms(this.keyword, this.depth === "deep");
+    this.emit("intent-expansion", 1, `本轮使用 ${this.domainSynonyms.length} 个检索表达`, {
       synonyms: this.domainSynonyms.join(", "),
     });
     return this;
@@ -470,10 +457,7 @@ export class OpportunityHarvestChainedClientPipeline {
     // again. Never manufacture receipts for terms that were not visited.
     const suspendedProviders = new Set<LiveBatchProviderResultClient["provider"]>();
     const suspendGatedProvider = (result: LiveBatchProviderResultClient) => {
-      if (result.status === "login_required" || result.status === "verification_required"
-        || result.coverage.stopReason === "gate"
-        || result.coverage.failureKind === "platform_limit" || result.coverage.failureKind === "login"
-        || result.coverage.failureKind === "verification") {
+      if (isGatedHarvestProvider(result)) {
         suspendedProviders.add(result.provider);
         this.harvestHasErrors = true;
       }
@@ -488,7 +472,7 @@ export class OpportunityHarvestChainedClientPipeline {
       ).results;
       return {
         failedPlatforms: providers.filter((result) => result.status === "error" || result.coverage.stopReason === "error").length,
-        blockedPlatforms: providers.filter((result) => result.status === "login_required" || result.status === "verification_required").length,
+        blockedPlatforms: providers.filter((result) => harvestProviderIntervention(result) !== undefined).length,
         partialPlatforms: providers.filter((result) => result.coverage.partial).length,
       };
     };
@@ -648,7 +632,7 @@ export class OpportunityHarvestChainedClientPipeline {
       `${r.platform} ${r.cards.length}岗 / ${r.coverage.pagesVisited}页${r.coverage.scrollSteps ? `·滚${r.coverage.scrollSteps}步` : ""} / ${r.coverage.stopReason}${r.coverage.partial ? "(部分)" : ""}`,
     ).join("；");
     const failedPlatforms = providerResults.filter((result) => result.status === "error" || result.coverage.stopReason === "error").length;
-    const blockedPlatforms = providerResults.filter((result) => result.status === "login_required" || result.status === "verification_required").length;
+    const blockedPlatforms = providerResults.filter((result) => harvestProviderIntervention(result) !== undefined).length;
     const partialPlatforms = providerResults.filter((result) => result.coverage.partial).length;
     const coverageOutcome = failedPlatforms > 0 || blockedPlatforms > 0 || partialPlatforms > 0
       ? `本轮平台读取已结束（部分覆盖：${failedPlatforms} 个失败、${blockedPlatforms} 个需登录/验证、${partialPlatforms} 个有预算或分页限制）`
@@ -680,7 +664,7 @@ export class OpportunityHarvestChainedClientPipeline {
     const committed = await this.commitQueue.finish();
     this.currentSnapshot = committed.snapshot ?? this.currentSnapshot;
     this.importFailures = committed.failures;
-    this.touchedJobIds = new Set(committed.touchedJobIds);
+    this.skippedStaleByPlatform = committed.skippedStaleByPlatform;
     this.committedAdded = committed.stats.totalAdded;
     this.committedUpdated = committed.stats.totalUpdated;
     this.emit("cas-ingestion", 3, `流式提交已排空：新增 ${this.committedAdded} 岗，更新 ${this.committedUpdated} 岗。`, {
@@ -708,81 +692,32 @@ export class OpportunityHarvestChainedClientPipeline {
     }));
     const importedPlatforms = readyProviders.flatMap(r => {
       const unconfirmed = this.importFailures.filter(failure => failure.platform === r.platform).reduce((sum, failure) => sum + failure.cards, 0);
-      const confirmed = Math.max(0, this.scopedCards(r.provider, r.platform, r.cards).length - unconfirmed);
+      const confirmed = Math.max(0, this.scopedCards(r.provider, r.platform, r.cards).length - unconfirmed - (this.skippedStaleByPlatform.get(r.platform) ?? 0));
       return confirmed ? [`${r.platform}(${confirmed}岗)`] : [];
     });
 
-    // Fast-path: If no new or updated jobs were touched, skip redundant full-dataset enrichment
-    if (!this.enrichAfterCommit || this.touchedJobIds.size === 0) {
-      this.summary = {
-        snapshot: this.currentSnapshot,
-        importedPlatforms,
-        importFailures: this.importFailures,
-        loginRequiredPlatforms: (this.batchReceipt?.results ?? [])
-          .filter((r) => r.status === "login_required")
-          .map((r) => r.platform),
-        verificationRequiredPlatforms: (this.batchReceipt?.results ?? [])
-          .filter((r) => r.status === "verification_required")
-          .map((r) => r.platform),
-        totalCardsFetched: readyProviders.reduce((acc, r) => acc + r.cards.length, 0),
-        totalAdded: this.committedAdded,
-        totalUpdated: this.committedUpdated,
-        locationsConfirmed: 0,
-        officeAddressesConfirmed: 0,
-        companiesClassified: 0,
-        platformCoverage,
-      };
-      this.emit("completed", 5, `本轮实时卡片处理完成：新增 ${this.committedAdded} 岗，更新 ${this.committedUpdated} 岗${this.importFailures.length ? `，另有 ${this.importFailures.reduce((sum, failure) => sum + failure.cards, 0)} 张卡片隔离或提交待核对` : ""}；本轮未生成办公坐标${this.enrichAfterCommit ? "。" : "；企业与地区信息可另行补全。"}`,
-        this.enrichAfterCommit ? undefined : { enrichmentSkipped: 1 });
-      return this.summary;
-    }
-
-    this.emit("enterprise-intelligence", 4, `正在按来源原文对齐行政地区，并生成关联企业的自动分类...`);
-    const enriched = await enrichSnapshotCompaniesAndOffices({
-      client: this.client,
-      snapshot: this.currentSnapshot,
-      jobIds: this.touchedJobIds,
-      enableWebSearch: Boolean(this.enableWebSearch),
-      ...(this.chinaSelection ? { fallbackChinaSelection: this.chinaSelection } : {}),
-      ...(this.signal ? { signal: this.signal } : {}),
-    });
-
-    if (this.onSnapshotAvailableCallback && enriched.snapshot) {
-      try {
-        this.onSnapshotAvailableCallback(enriched.snapshot);
-      } catch { /* A view observer cannot invalidate an enrichment receipt. */ }
-    }
-
-    this.emit("spatial-geocoding", 5, `行政地区处理完成；办公坐标仍以来源披露或本人核对为准，本轮不推断办公点。`, {
-      officesConfirmed: enriched.officeAddressesConfirmed,
-      companiesClassified: enriched.companiesClassified,
-    });
-
+    const results = this.batchReceipt?.results ?? [];
     this.summary = {
-      snapshot: enriched.snapshot,
+      snapshot: this.currentSnapshot,
       importedPlatforms,
       importFailures: this.importFailures,
-      loginRequiredPlatforms: (this.batchReceipt?.results ?? [])
-        .filter((r) => r.status === "login_required")
-        .map((r) => r.platform),
-      verificationRequiredPlatforms: (this.batchReceipt?.results ?? [])
-        .filter((r) => r.status === "verification_required")
-        .map((r) => r.platform),
-      totalCardsFetched: readyProviders.reduce((acc, r) => acc + r.cards.length, 0),
+      loginRequiredPlatforms: results.filter(result => harvestProviderIntervention(result) === "login_required").map(result => result.platform),
+      verificationRequiredPlatforms: results.filter(result => harvestProviderIntervention(result) === "verification_required").map(result => result.platform),
+      totalCardsFetched: readyProviders.reduce((acc, result) => acc + result.cards.length, 0),
       totalAdded: this.committedAdded,
       totalUpdated: this.committedUpdated,
-      locationsConfirmed: enriched.locationsConfirmed,
-      officeAddressesConfirmed: enriched.officeAddressesConfirmed,
-      companiesClassified: enriched.companiesClassified,
+      skippedStaleCards: [...this.skippedStaleByPlatform.values()].reduce((sum, count) => sum + count, 0),
+      locationsConfirmed: 0,
+      officeAddressesConfirmed: 0,
+      companiesClassified: 0,
       platformCoverage,
     };
-
-    this.emit("completed", 5, `本轮处理完成：新增 ${this.committedAdded} 岗，更新 ${this.committedUpdated} 岗；对齐 ${enriched.locationsConfirmed} 个行政地区、自动分类 ${enriched.companiesClassified} 家企业，本轮未生成办公坐标。`);
+    this.emit("completed", 5, `本轮卡片处理结束：新增 ${this.committedAdded} 岗，更新 ${this.committedUpdated} 岗。企业与地区由岗位服务在后台补全。`, { enrichmentSkipped: 1 });
     return this.summary;
   }
 
   /**
-   * Harvest and commit concurrently, drain, then optionally enrich.
+   * Harvest and commit concurrently; the service owns subsequent enrichment.
    */
   async execute(): Promise<LivePlatformImportSummary> {
     this.commitQueue ??= this.createCommitQueue();

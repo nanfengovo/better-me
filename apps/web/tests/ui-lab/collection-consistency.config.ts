@@ -60,9 +60,9 @@ function isolatedApi(): Plugin {
         json({ closing: true }); return;
       }
       if (!path.startsWith("/api/") && !path.startsWith("/__better-me/")) return next();
-      // The browser fixture supplies only /api/jd/search-session SSE events.
+      // The browser fixture supplies search-session capability and collection receipts.
       // All other collection, AI, resume and index mutation routes fail closed.
-      const permitted = /^\/api\/v1\/(?:dataset\/(?:export|sync|sync-page|baseline|baseline\/close)|enrichment\/status|sources|locations\/map-references|jobs\/(?:search|reviewed-cards\/(?:preview|import)|[^/]+))$/u.test(path);
+      const permitted = /^\/api\/v1\/(?:atlas\/(?:browse|query|penetration|detail)|dataset\/(?:export|sync|sync-page|baseline|baseline\/close)|enrichment\/status|sources|locations\/map-references|jobs\/(?:search|reviewed-cards\/(?:preview|import)|[^/]+))$/u.test(path);
       if (!permitted || (path === "/api/v1/sources" && request.method !== "GET")) {
         json({ error: "isolated-fixture-route-forbidden" }, 403); return;
       }

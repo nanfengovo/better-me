@@ -136,6 +136,17 @@ test("pipeline uses the SSE route and publishes platform progress before the nex
   } finally { globalThis.fetch = originalFetch; }
 });
 
+test("a later verification gate remains actionable alongside already captured cards", () => {
+  const ready = receipt("C#", [card("123456789")]);
+  const provider = ready.results[0]!;
+  const later: LiveBatchSearchReceipt = { ...ready, results: [{ ...provider, status: "verification_required", cards: [], rawCardCount: 0,
+    coverage: { ...provider.coverage, stopReason: "gate", partial: true } }] };
+  const merged = mergeLiveBatchSearchReceipts([ready, later], ["C#", "CSharp"]).results[0]!;
+  assert.equal(merged.cards.length, 1);
+  assert.equal(merged.coverage.stopReason, "gate");
+  assert.equal(merged.coverage.failureKind, "verification");
+});
+
 test("pipeline ends with explicit partial coverage when platforms return failures or login gates", async () => {
   const originalFetch = globalThis.fetch;
   const providers = [

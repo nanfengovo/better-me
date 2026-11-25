@@ -25,11 +25,13 @@ function sourceSnapshot(raw: string, companyName = "合成科技有限公司") {
   return data;
 }
 
-test("normalizes a disclosed administrative area without inventing a precise office from catalog intelligence", async () => {
+test("foreground capture leaves disclosed location, office and company classifications for background enrichment", async () => {
   const data = sourceSnapshot("上海-闵行区");
   let locationConfirms = 0;
   let officePreviews = 0;
   let officeConfirms = 0;
+  let companyConfirms = 0;
+  let externalRequests = 0;
   const client = {
     snapshot: async () => data,
     previewLocationConfirmation: async (input: unknown) => {
@@ -43,20 +45,24 @@ test("normalizes a disclosed administrative area without inventing a precise off
       data.locations[0]!.kind = "office";
       return { revision: data.revision };
     },
+    confirmCompanyControllerOverride: async () => { companyConfirms++; },
     previewOfficeConfirmation: async () => { officePreviews++; return { expectedRevision: data.revision, previewFingerprint: "synthetic" }; },
     confirmOfficeAddress: async () => { officeConfirms++; return { revision: ++data.revision }; },
   } as unknown as SourceClient;
   const originalFetch = globalThis.fetch;
-  globalThis.fetch = async () => Response.json({ results: {
+  globalThis.fetch = async () => { externalRequests++; return Response.json({ results: {
     [data.jobs[0]!.companyId]: { sourceMethod: "catalog-heuristic", resolvedOffice: {
       district: "闵行区", streetAddress: "紫竹高新技术产业开发区东川路555号",
       formattedAddress: "上海市闵行区紫竹高新技术产业开发区东川路555号", latitude: 31.0285, longitude: 121.4485,
     } },
-  } });
+  } }); };
   try {
     const result = await enrichSnapshotCompaniesAndOffices({ client, snapshot: data });
-    assert.equal(locationConfirms, 1);
-    assert.equal(result.locationsConfirmed, 1);
+    assert.equal(locationConfirms, 0);
+    assert.equal(companyConfirms, 0);
+    assert.equal(externalRequests, 0);
+    assert.equal(result.locationsConfirmed, 0);
+    assert.equal(result.companiesClassified, 0);
     assert.equal(officePreviews, 0);
     assert.equal(officeConfirms, 0);
     assert.equal(result.officeAddressesConfirmed, 0);

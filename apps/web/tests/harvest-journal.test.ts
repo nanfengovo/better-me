@@ -1,21 +1,28 @@
 import assert from "node:assert/strict";
 import test, { afterEach, mock } from "node:test";
+import { IDBFactory } from "fake-indexeddb";
 import { acquireHarvestLease, openHarvestJournal } from "../src/components/atlas/harvest-journal";
-import { harvestConnectionScope } from "../src/components/atlas/harvest-journal-idb";
+import { harvestConnectionScope, openJournalStorage } from "../src/components/atlas/harvest-journal-idb";
 import { createHarvestJournalAdapter, type JournalStorage, type JournalTable, type JournalTransaction } from "../src/components/atlas/harvest-journal-store";
-import type { HarvestCapturedBatch, HarvestImportReceipt, HarvestRunInput } from "../src/components/atlas/harvest-checkpoint";
+import type { HarvestCapturedBatch, HarvestImportReceipt, HarvestProviderCheckpoint, HarvestRunInput } from "../src/components/atlas/harvest-checkpoint";
 
 type Tables = Record<JournalTable, Map<string, { id: string }>>;
+const storedBytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).byteLength;
+function rowBytes(row: { id: string }) { return Number(Reflect.get(row, "bytes")); }
 function memoryDatabase() {
-  let tables: Tables = { runs: new Map(), batches: new Map(), providers: new Map() };
+  const quota = { id: "total-bytes", bytes: 0 };
+  let tables: Tables = { runs: new Map(), batches: new Map(), providers: new Map(), metadata: new Map([[quota.id, quota]]) };
   let tail = Promise.resolve();
   let failure: Error | undefined;
   let commitGate: Promise<void> | undefined;
+  let globalRunScans = 0;
   return {
     failNext(error: Error) { failure = error; },
     holdNextCommit() { let release!: () => void; commitGate = new Promise<void>(done => { release = done; }); return release; },
     corrupt(table: JournalTable, key: string, row: { id: string }) { tables[table].set(key, row); },
     rows(table: JournalTable) { return [...tables[table].values()]; },
+    globalRunScans: () => globalRunScans,
+    assertQuota: () => assert.equal(rowBytes(tables.metadata.get(quota.id)!), [...tables.runs.values()].reduce((sum, row) => sum + rowBytes(row), 0)),
     open(): JournalStorage {
       let closed = false;
       return {
@@ -26,7 +33,10 @@ function memoryDatabase() {
             const copy: Tables = structuredClone(tables);
             const result = await work({
               async get(table, id) { return structuredClone(copy[table].get(id)); },
-              async list(table, filter) { return structuredClone([...copy[table].values()].filter(row => !filter || Reflect.get(row, filter.index) === filter.value)); },
+              async list(table, filter) {
+                if (table === "runs" && !filter) globalRunScans++;
+                return structuredClone([...copy[table].values()].filter(row => !filter || Reflect.get(row, filter.index) === filter.value));
+              },
               async put(table, row) { assert.equal(mode, "readwrite"); copy[table].set(row.id, structuredClone(row)); },
               async delete(table, id) { assert.equal(mode, "readwrite"); copy[table].delete(id); },
             });
@@ -177,6 +187,200 @@ function prepared(batch: HarvestCapturedBatch, revision = 10) {
   const { id: _id, platform: _platform, ...capture } = batch;
   return { input: { ...capture, expectedRevision: revision, previewFingerprint: "b".repeat(64), reviewed: true as const }, idempotencyKey: `synthetic-key-${revision}` };
 }
+function providerReceipt(batch: HarvestCapturedBatch, term = "C#"): HarvestProviderCheckpoint {
+  return { term, capturedAt: batch.capturedAt, result: { provider: batch.provider, platform: batch.platform,
+    pageUrl: batch.pageUrl, cards: batch.cards, status: "ready", rawCardCount: batch.cards.length, warnings: [],
+    coverage: { pagesVisited: 1, pageLimit: 2, scrollSteps: 0, scrollLimit: 0, cardLimit: 50, stopReason: "page_limit", partial: true } } };
+}
+function openFixtureJournal(idb: IDBFactory, version: number, rows?: { runs: object[]; batches: object[]; providers: object[] }): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const opening = idb.open("better-me-atlas-harvest-v1", version);
+    opening.onupgradeneeded = () => {
+      if (!rows) { opening.transaction!.abort(); return; }
+      for (const table of ["runs", "batches", "providers"] as const) {
+        const index = table === "runs" ? "scope" : "runId";
+        const store = opening.result.createObjectStore(table, { keyPath: "id" });
+        store.createIndex(index, index);
+        for (const row of rows[table]) store.put(row);
+      }
+    };
+    opening.onsuccess = () => resolve(opening.result);
+    opening.onerror = () => reject(opening.error);
+  });
+}
+
+test("new rows reference captured cards while legacy rows replay the same serialized import body and key", async () => {
+  const database = memoryDatabase();
+  const scope = "a".repeat(64);
+  const journal = createHarvestJournalAdapter(database.open(), scope);
+  const run = await journal.create(runInput);
+  await run.initialize(["C#"], ["liepin"]);
+  const original = captured();
+  const expected = prepared(original);
+  await run.capture(original); await run.prepare(original.id, expected);
+  const storedBatch = database.rows("batches")[0] as unknown as { id: string; data: Record<string, unknown>; bytes: number };
+  assert.equal(storedBatch.data.command, undefined);
+  assert.ok(storedBatch.data.commandRef);
+  assert.equal(JSON.stringify((await run.read()).batches[0]?.command?.input), JSON.stringify(expected.input));
+  journal.close();
+  const legacyData = { ...original, command: expected };
+  const legacySize = storedBytes(legacyData);
+  const storedRun = database.rows("runs")[0] as { id: string; bytes: number };
+  database.corrupt("runs", storedRun.id, { ...storedRun, bytes: storedRun.bytes + legacySize - storedBatch.bytes } as { id: string });
+  database.corrupt("batches", storedBatch.id, { ...storedBatch, data: legacyData, bytes: legacySize } as { id: string });
+  const legacyQuota = { id: "total-bytes", bytes: storedRun.bytes + legacySize - storedBatch.bytes };
+  database.corrupt("metadata", legacyQuota.id, legacyQuota);
+  const reopened = createHarvestJournalAdapter(database.open(), scope);
+  const recovered = (await (await reopened.findResumable())!.read()).batches[0]?.command;
+  assert.equal(recovered?.idempotencyKey, expected.idempotencyKey);
+  assert.equal(JSON.stringify(recovered?.input), JSON.stringify(expected.input));
+});
+
+test("normal writes update quota without scanning all runs and rollback restores the atomic counter", async () => {
+  const database = memoryDatabase(), journal = createHarvestJournalAdapter(database.open(), "a".repeat(64), { terminalRuns: 1 });
+  const run = await journal.create(runInput), batch = captured();
+  await run.initialize(["C#"], ["liepin"]);
+  await run.capture(batch);
+  const before = structuredClone(database.rows("metadata"));
+  database.failNext(new DOMException("fixture quota abort", "QuotaExceededError"));
+  await assert.rejects(run.prepare(batch.id, prepared(batch)), /未能保存/);
+  assert.deepEqual(database.rows("metadata"), before);
+  database.assertQuota();
+  await run.prepare(batch.id, prepared(batch));
+  await run.recordProvider(providerReceipt(batch));
+  await run.confirm(batch.id, receipt);
+  await run.settle("completed");
+  const second = await journal.create(runInput);
+  const third = await journal.create(runInput);
+  await assert.rejects(run.read(), /损坏或版本/);
+  await journal.discardRecovery!(second.id);
+  assert.equal((await third.read()).run.state, "running");
+  database.assertQuota();
+  assert.equal(database.globalRunScans(), 0);
+});
+
+test("provider receipts reference exact captured cards and preserve unimported or changed payloads inline", async () => {
+  const database = memoryDatabase(), scope = "a".repeat(64), journal = createHarvestJournalAdapter(database.open(), scope);
+  const run = await journal.create(runInput);
+  const batch = captured();
+  const originalCard = batch.cards[0]!;
+  const unmatched = { ...originalCard, url: "https://www.liepin.com/job/100002.shtml",
+    cardText: "Synthetic unimportable excerpt", evidence: { ...originalCard.evidence, cardSelector: "." + "x".repeat(400) } };
+  const next = providerReceipt(batch);
+  next.result.cards = [unmatched, ...batch.cards];
+  next.result.rawCardCount = next.result.cards.length;
+  await run.initialize(["C#", ".NET"], ["liepin"]);
+  await run.capture(batch);
+  await run.prepare(batch.id, prepared(batch));
+  await run.recordProvider(next);
+  const stored = database.rows("providers")[0] as { id: string; bytes: number; data: { cardStorage: string; result: { cards: unknown[] } } };
+  assert.equal(stored.data.cardStorage, "batch-refs");
+  assert.deepEqual(stored.data.result.cards, [unmatched, { batchId: batch.id, cardIndex: 0, url: batch.cards[0]!.url }]);
+  assert.ok(stored.bytes < storedBytes(next));
+  const changed = providerReceipt(batch, ".NET");
+  changed.result.cards = batch.cards.map(card => ({ ...card, title: "Same URL, another title" }));
+  await run.recordProvider(changed);
+  assert.equal(Reflect.get(database.rows("providers")[1]!, "data").cardStorage, undefined);
+  const original = await run.read();
+  assert.deepEqual(original.providers, [next, changed]);
+  journal.close();
+  const reopened = createHarvestJournalAdapter(database.open(), scope);
+  assert.deepEqual((await (await reopened.findResumable())!.read()).providers, [next, changed]);
+  database.assertQuota();
+
+  const damaged = { ...stored.data, result: { ...stored.data.result,
+    cards: [unmatched, { batchId: batch.id, cardIndex: 1, url: batch.cards[0]!.url }] } };
+  const corrupted = { ...stored, data: damaged };
+  assert.equal(storedBytes(damaged), stored.bytes);
+  database.corrupt("providers", stored.id, corrupted);
+  await assert.rejects(reopened.findResumable(), /损坏或版本/);
+});
+
+test("IndexedDB v1 upgrades atomically and keeps exact historical commands and full provider payloads", async () => {
+  const idb = new IDBFactory(), scope = "a".repeat(64);
+  Object.defineProperty(globalThis, "indexedDB", { configurable: true, value: idb });
+  const original = memoryDatabase();
+  const seed = createHarvestJournalAdapter(original.open(), scope);
+  const run = await seed.create(runInput), batch = captured(), command = prepared(batch), checkpoint = providerReceipt(batch);
+  await run.initialize(["C#"], ["liepin"]);
+  await run.capture(batch);
+  const runRow = original.rows("runs")[0]!, batchRow = original.rows("batches")[0]!;
+  const oldBatch = { ...batch, command }, oldBatchBytes = storedBytes(oldBatch), providerBytes = storedBytes(checkpoint);
+  const quota = rowBytes(runRow) - rowBytes(batchRow) + oldBatchBytes + providerBytes;
+  const rows = { runs: [{ ...runRow, bytes: quota }], batches: [{ ...batchRow, data: oldBatch, bytes: oldBatchBytes }],
+    providers: [{ id: JSON.stringify([run.id, checkpoint.term, batch.provider]), runId: run.id, bytes: providerBytes, data: checkpoint }] };
+  (await openFixtureJournal(idb, 1, rows)).close();
+  const storage = await openJournalStorage();
+  const journal = createHarvestJournalAdapter(storage, scope);
+  try {
+    const upgraded = await openFixtureJournal(idb, 2);
+    assert.ok(upgraded.objectStoreNames.contains("metadata"));
+    upgraded.close();
+    const originalQuota = { id: "total-bytes", bytes: quota };
+    assert.deepEqual(await storage.transaction("readonly", tx => tx.get("metadata", "total-bytes")), originalQuota);
+    assert.deepEqual(await storage.transaction("readonly", tx => tx.list("providers")), rows.providers);
+    const resumed = await journal.findResumable();
+    assert.equal(resumed?.id, run.id);
+    assert.deepEqual((await resumed!.read()).batches[0]!.command, command);
+    assert.deepEqual((await resumed!.read()).providers, [checkpoint]);
+    await assert.rejects(storage.transaction("readwrite", async tx => {
+      const staged = { id: "total-bytes", bytes: 1 };
+      await tx.put("metadata", staged);
+      throw new Error("Synthetic rollback after staged write");
+    }), /Synthetic rollback/);
+    assert.deepEqual(await storage.transaction("readonly", tx => tx.get("metadata", "total-bytes")), originalQuota);
+    await resumed!.confirm(batch.id, receipt);
+    await resumed!.recordProvider(checkpoint);
+    assert.deepEqual((await resumed!.read()).batches[0]!.receipt, receipt);
+    assert.deepEqual((await resumed!.read()).providers, [checkpoint]);
+    const next = await storage.transaction("readonly", async tx => ({
+      quota: await tx.get("metadata", "total-bytes"), run: await tx.get("runs", run.id), providers: await tx.list("providers"),
+    }));
+    assert.deepEqual(next.quota, { id: "total-bytes", bytes: Reflect.get(next.run as object, "bytes") });
+    assert.equal(Reflect.get(Reflect.get(next.providers[0] as object, "data"), "cardStorage"), "batch-refs");
+  } finally { journal.close(); seed.close(); }
+});
+
+test("invalid v1 row aborts upgrade without creating the quota store or rewriting evidence", async () => {
+  const idb = new IDBFactory();
+  Object.defineProperty(globalThis, "indexedDB", { configurable: true, value: idb });
+  (await openFixtureJournal(idb, 1, { runs: [{ id: "synthetic-invalid", bytes: -1 }], batches: [], providers: [] })).close();
+  await assert.rejects(openJournalStorage(), /无法打开浏览器采集记录/);
+  const original = await openFixtureJournal(idb, 1);
+  try {
+    assert.equal(original.version, 1);
+    assert.deepEqual([...original.objectStoreNames], ["batches", "providers", "runs"]);
+    const row = await new Promise<unknown>((resolve, reject) => {
+      const lookup = original.transaction("runs").objectStore("runs").get("synthetic-invalid");
+      lookup.onsuccess = () => resolve(lookup.result);
+      lookup.onerror = () => reject(lookup.error);
+    });
+    assert.deepEqual(row, { id: "synthetic-invalid", bytes: -1 });
+  } finally { original.close(); }
+});
+
+test("parallel scopes on distinct IndexedDB connections commit one exact shared quota", async () => {
+  const idb = new IDBFactory();
+  Object.defineProperty(globalThis, "indexedDB", { configurable: true, value: idb });
+  const [leftStorage, rightStorage] = await Promise.all([openJournalStorage(), openJournalStorage()]);
+  const left = createHarvestJournalAdapter(leftStorage, "a".repeat(64));
+  const right = createHarvestJournalAdapter(rightStorage, "b".repeat(64));
+  try {
+    const [first, second] = await Promise.all([left.create(runInput), right.create(runInput)]);
+    await Promise.all([first.initialize(["C#"], ["liepin"]), second.initialize(["C#"], ["liepin"])]);
+    const batch = captured();
+    await Promise.all([first.capture(batch), second.capture(batch)]);
+    await Promise.all([first.recordProvider(providerReceipt(batch)), second.recordProvider(providerReceipt(batch))]);
+    await leftStorage.transaction("readonly", async tx => {
+      const runs = await tx.list("runs") as { id: string }[];
+      assert.equal(runs.length, 2);
+      assert.deepEqual(await tx.get("metadata", "total-bytes"),
+        { id: "total-bytes", bytes: runs.reduce((sum, row) => sum + rowBytes(row), 0) });
+    });
+    assert.equal((await left.findResumable())?.id, first.id);
+    assert.equal((await right.findResumable())?.id, second.id);
+  } finally { left.close(); right.close(); }
+});
 
 test("new run creation supersedes the previous writer atomically and rollback leaves it resumable", async () => {
   const database = memoryDatabase();
@@ -192,6 +396,45 @@ test("new run creation supersedes the previous writer atomically and rollback le
   await assert.rejects(first.initialize(["C#"], ["liepin"]), /已结束/);
   await second.settle("cancelled");
   assert.equal(await journal.findResumable(), undefined);
+});
+
+test("a protected old command does not block consecutive new runs and remains recoverable or discardable", async () => {
+  const database = memoryDatabase();
+  const journal = createHarvestJournalAdapter(database.open(), "a".repeat(64), { terminalRuns: 1 });
+  const original = await journal.create(runInput);
+  await original.initialize(["C#"], ["liepin"]);
+  const originalBatch = captured();
+  await original.capture(originalBatch);
+  await original.prepare(originalBatch.id, prepared(originalBatch));
+  const neverSubmitted = await journal.create(runInput);
+  await neverSubmitted.initialize(["C#"], ["liepin"]);
+  await neverSubmitted.capture(captured("never-submitted"));
+  for (let index = 0; index < 5; index++) {
+    const current = await journal.create({ ...runInput, keyword: `synthetic ${index}` });
+    await current.settle("completed");
+  }
+  await assert.rejects(neverSubmitted.read(), /损坏|版本/);
+  assert.equal(await journal.findResumable(), undefined);
+  const recovered = await journal.findRecoverable();
+  assert.equal(recovered?.id, original.id);
+  assert.deepEqual((await recovered!.read()).batches[0]?.command, prepared(originalBatch));
+  await recovered!.resume();
+  await recovered!.settle("cancelled");
+  await journal.discardRecovery!(original.id);
+  assert.equal(await journal.findRecoverable(), undefined);
+});
+
+test("space pressure reclaims resolved terminal runs across connection scopes", async () => {
+  const database = memoryDatabase();
+  const retired = createHarvestJournalAdapter(database.open(), "a".repeat(64), { totalBytes: 740 });
+  const finished = await retired.create(runInput);
+  await finished.settle("completed");
+  const current = createHarvestJournalAdapter(database.open(), "b".repeat(64), { totalBytes: 740 });
+  const other = await current.create({ ...runInput, region: "上".repeat(100) });
+  await assert.rejects(finished.read(), /损坏|版本/);
+  assert.equal((await other.read()).run.state, "running");
+  database.assertQuota();
+  assert.equal(database.globalRunScans(), 1);
 });
 
 test("each batch mutation acknowledges only a committed transaction and preserves state after commit failure", async () => {
@@ -320,18 +563,19 @@ test("run evidence budgets reject oversized new evidence atomically, preserving 
   assert.deepEqual((await run.read()).batches.map(batch => batch.id), ["batch-1"]);
 });
 
-test("retention never silently deletes unconfirmed evidence and refuses a new run when safe pruning is impossible", async () => {
-  mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-10-28T00:00:00Z") });
-  const journal = createHarvestJournalAdapter(memoryDatabase().open(), "a".repeat(64), { terminalRuns: 1 });
+test("protected history refuses a real byte-budget overrun rather than silently losing an unknown receipt", async () => {
+  const database = memoryDatabase();
+  const journal = createHarvestJournalAdapter(database.open(), "a".repeat(64), { terminalRuns: 1, totalBytes: 2050 });
   const pending = await journal.create(runInput);
-  await pending.initialize(["C#"], ["liepin"]); await pending.capture(captured());
-  mock.timers.tick(10);
-  const latest = await journal.create(runInput);
-  mock.timers.tick(10); await latest.settle("completed");
-  mock.timers.tick(10);
-  await assert.rejects(journal.create(runInput), /未确认入库证据/);
+  const cardBatch = captured();
+  await pending.initialize(["C#"], ["liepin"]); await pending.capture(cardBatch); await pending.prepare(cardBatch.id, prepared(cardBatch));
+  await pending.settle("cancelled");
+  await assert.rejects(journal.create({ ...runInput, region: "上".repeat(500) }), /存储预算/);
   assert.equal((await pending.read()).batches.length, 1);
-  assert.equal((await latest.read()).run.state, "completed");
+  assert.equal((await journal.findRecoverable())?.id, pending.id);
+  await journal.discardRecovery!(pending.id);
+  const current = await journal.create({ ...runInput, region: "上".repeat(500) });
+  assert.equal((await current.read()).run.state, "running");
 });
 
 test("only old fully confirmed terminal records are pruned; the three newest remain readable", async () => {
@@ -424,11 +668,11 @@ test("recovery offers only the latest created run and never falls back past comp
   assert.equal((await journal.findRecoverable())?.id, latest.id);
   await latest.settle("completed");
   assert.equal(await journal.findRecoverable(), undefined);
-  await assert.rejects(latest.resume(), /不能继续/);
+  await assert.rejects(latest.resume(), /没有可恢复/);
   mock.timers.tick(10);
   const superseded = await journal.create(runInput); await superseded.settle("superseded");
   assert.equal(await journal.findRecoverable(), undefined);
-  await assert.rejects(superseded.resume(), /不能继续/);
+  await assert.rejects(superseded.resume(), /没有可恢复/);
   assert.equal(await createHarvestJournalAdapter(database.open(), "c".repeat(64)).findRecoverable(), undefined);
 });
 

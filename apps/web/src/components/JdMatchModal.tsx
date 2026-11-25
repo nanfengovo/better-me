@@ -1,4 +1,5 @@
 import { useUiPreferences } from "../lib/ui-preferences";
+import { readRuntimeConnection } from "../lib/runtime-connection";
 import { InventoryJobCheck } from "./InventoryJobCheck";
 /** @jsxRuntime automatic */
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -128,6 +129,7 @@ export function JdMatchModal({
   onGrowthRequirement,
 }: Props) {
   const { t, locale } = useUiPreferences();
+  const browserReadingAvailable = readRuntimeConnection()?.mode !== "docker";
   const {agent}=useBetterMeAgent(),routing=useAgentRouting();
   const taskRuntime=useAgentTaskRuntime(llmConfig);
   const canonicalWorkspace=agent?.workspaceKey??workspaceKey;
@@ -380,7 +382,7 @@ export function JdMatchModal({
   }
 
   async function handleStartBrowserSession(readAfterOpen = false) {
-    if (browserSessionRef.current || acquisitionController.current || acquiring) return;
+    if (!browserReadingAvailable || browserSessionRef.current || acquisitionController.current || acquiring) return;
     invalidateAcquisition();
     requestVersion.current += 1;
     setLoading(false);
@@ -432,7 +434,7 @@ export function JdMatchModal({
     try {
       await focusJdBrowserSession(session, controller.signal);
       if (version !== acquisitionVersion.current || browserSessionRef.current?.sessionId !== session.sessionId) return;
-      setSessionNotice(t("已请求显示本次岗位页；若未切到前台，请从任务栏打开工具 Edge。", "Requested this job page to be shown. If it stays in the background, open the dedicated Edge from the taskbar."));
+      setSessionNotice(t("已请求显示本次岗位页；若未切到前台，请从任务栏打开招聘浏览器。", "Requested this job page to be shown. If it stays in the background, open the dedicated browser from the taskbar."));
     } catch (cause) {
       if (version !== acquisitionVersion.current || browserSessionRef.current?.sessionId !== session.sessionId) return;
       if (cause instanceof JdExtractionError && cause.failure.code === "browser_session_expired") {
@@ -441,8 +443,8 @@ export function JdMatchModal({
         setSessionInspection(null);
         void closeTrackedBrowserSession(session.sessionId).catch(() => undefined);
       }
-      setSessionNotice(controller.signal.aborted ? t("请求显示本次岗位页超时，未确认标签页已激活；请从任务栏打开工具 Edge 核对。", "Showing the job page timed out; tab activation is unconfirmed. Check the dedicated Edge from the taskbar.")
-        : cause instanceof JdExtractionError ? cause.failure.message : t("未能请求显示本次岗位页，请从任务栏打开工具 Edge 核对。", "Could not request this job page to be shown. Check the dedicated Edge from the taskbar."));
+      setSessionNotice(controller.signal.aborted ? t("请求显示本次岗位页超时，未确认标签页已激活；请从任务栏打开招聘浏览器 核对。", "Showing the job page timed out; tab activation is unconfirmed. Check the dedicated browser from the taskbar.")
+        : cause instanceof JdExtractionError ? cause.failure.message : t("未能请求显示本次岗位页，请从任务栏打开招聘浏览器 核对。", "Could not request this job page to be shown. Check the dedicated browser from the taskbar."));
     } finally {
       clearTimeout(timeout);
       if (acquisitionController.current === controller) acquisitionController.current = null;
@@ -794,7 +796,9 @@ ${report.interviewDefenseTips.map((tip) => `- ${tip}`).join("\n")}
   const displayedFailureGuidance = failureGuidance && linkFailure ? {
     ...failureGuidance,
     title: t(failureGuidance.title, englishFailureGuidance[linkFailure.code]?.[0] ?? "Job reading failed"),
-    guidance: t(failureGuidance.guidance, englishFailureGuidance[linkFailure.code]?.[1] ?? "Review the original job page before trying again."),
+    guidance: !browserReadingAvailable && (["login_required", "verification_required", "browser_required"] as const).some(code => code === linkFailure.code)
+      ? t("请打开原岗位核对正文，再粘贴文字、上传截图，或使用桌面端的专用浏览器读取。", "Open the original job and review its description, then paste the text, upload screenshots or use the dedicated browser in the desktop app.")
+      : t(failureGuidance.guidance, englishFailureGuidance[linkFailure.code]?.[1] ?? "Review the original job page before trying again."),
   } : null;
 
   const sessionStatus = (() => {
@@ -803,40 +807,40 @@ ${report.interviewDefenseTips.map((tip) => `- ${tip}`).join("\n")}
     const gate = sessionInspection?.snapshotState === "ready" ? sessionInspection.gate : undefined;
     if (gate === "verification_required" || linkFailure?.code === "verification_required") return {
       title: t("岗位页要求访问验证 · 尚未取得正文", "Verification required · No description retrieved"),
-      guidance: t("请在专用 Edge 中自行完成原网站的访问验证。若验证区域空白或按钮无响应，先查看下方资源错误并检查网络路线；完成后再检查或读取原岗位，当前岗位页已保留。", "Complete the site's verification yourself in the dedicated Edge. If the verification area is blank or unresponsive, check resource errors and the network route below. The current page is kept for inspection or reading afterward."),
+      guidance: t("请在专用浏览器中自行完成原网站的访问验证。若验证区域空白或按钮无响应，先查看下方资源错误并检查网络路线；完成后再检查或读取原岗位，当前岗位页已保留。", "Complete the site's verification yourself in the dedicated browser. If the verification area is blank or unresponsive, check resource errors and the network route below. The current page is kept for inspection or reading afterward."),
     };
     if (gate === "login_required" || linkFailure?.code === "login_required") return {
       title: t("岗位页要求登录 · 尚未取得正文", "Login required · No description retrieved"),
-      guidance: t("请在专用 Edge 中按原网站提示自行登录。看到完整岗位正文后，回到这里点击“完成后读取原岗位”；当前岗位页已保留。", "Follow the site's login instructions in the dedicated Edge. Once the full description is visible, return and choose Read original job when ready. The current page is kept."),
+      guidance: t("请在专用浏览器中按原网站提示自行登录。看到完整岗位正文后，回到这里点击“完成后读取原岗位”；当前岗位页已保留。", "Follow the site's login instructions in the dedicated browser. Once the full description is visible, return and choose Read original job when ready. The current page is kept."),
     };
     if (browserSession?.platform === "BOSS直聘" && sessionInspection?.snapshotState === "failed" && isBossDescriptionCollapsed(sessionInspection.snapshotFailure)) return {
       title: t("职位描述仍被折叠 · 尚未取得完整正文", "Description is collapsed · Full text not retrieved"),
-      guidance: t("请点击“显示岗位窗口”，在专用 Edge 的职位描述区域点击“查看全部”。确认职责和任职要求全部显示后，再点击“完成后读取原岗位”；当前岗位页已保留。", "Choose Show job window and expand the description on the original site. Once responsibilities and requirements are fully visible, choose Read original job when ready. The page is kept."),
+      guidance: t("请点击“显示岗位窗口”，在专用浏览器的职位描述区域点击“查看全部”。确认职责和任职要求全部显示后，再点击“完成后读取原岗位”；当前岗位页已保留。", "Choose Show job window and expand the description on the original site. Once responsibilities and requirements are fully visible, choose Read original job when ready. The page is kept."),
     };
     if (sessionInspection?.snapshotState === "ready") {
       if (sessionInspection.pageState === "blank") return {
         title: t("岗位页当前为空白 · 尚未取得正文", "Job page is blank · No description retrieved"),
-        guidance: t("请核对专用 Edge 的当前岗位标签页，并查看下方资源错误。页面恢复后点击“检查当前窗口”；看到完整岗位正文后再读取。当前岗位页已保留，空白页上无需重复登录。", "Check the dedicated Edge tab and resource errors below. Once the page recovers, inspect it and read after the full description appears. The page is kept; a blank page does not require repeated login."),
+        guidance: t("请核对专用浏览器的当前岗位标签页，并查看下方资源错误。页面恢复后点击“检查当前窗口”；看到完整岗位正文后再读取。当前岗位页已保留，空白页上无需重复登录。", "Check the dedicated browser tab and resource errors below. Once the page recovers, inspect it and read after the full description appears. The page is kept; a blank page does not require repeated login."),
       };
       if (sessionInspection.pageState === "original_job") return {
         title: t("最近检查已识别原岗位 · 等待读取正文", "Original job identified · Waiting to read"),
-        guidance: t("最近一次检查识别到了原岗位页面。请核对专用 Edge 中的标题与职责，再点击“完成后读取原岗位”，取得正文后还可核对并确认使用。", "The latest inspection identified the original job page. Check its title and responsibilities in Edge, then read it. You can review the retrieved text before using it."),
+        guidance: t("最近一次检查识别到了原岗位页面。请核对专用浏览器中的标题与职责，再点击“完成后读取原岗位”，取得正文后还可核对并确认使用。", "The latest inspection identified the original job page. Check its title and responsibilities in the dedicated browser, then read it. You can review the retrieved text before using it."),
       };
       if (sessionInspection.pageState === "different_job") return {
         title: t("当前页面与原岗位不匹配 · 尚未取得正文", "Page does not match original job · No text retrieved"),
-        guidance: t("请在专用 Edge 中核对当前岗位标签页，确认回到本次原岗位链接后，再点击“检查当前窗口”。当前岗位页已保留。", "Check the dedicated Edge tab, return to the original job link, then inspect the window. The current page is kept."),
+        guidance: t("请在专用浏览器中核对当前岗位标签页，确认回到本次原岗位链接后，再点击“检查当前窗口”。当前岗位页已保留。", "Check the dedicated browser tab, return to the original job link, then inspect the window. The current page is kept."),
       };
       if (sessionInspection.pageState === "platform_intermediate") return {
         title: t("岗位页停在平台中转页 · 待确认内容", "Platform redirect page · Content unconfirmed"),
-        guidance: t("请核对专用 Edge 中的当前页面，等待平台跳转或按原网站提示操作。看到原岗位正文后再读取；若页面没有变化，可再次检查加载记录。", "Check Edge and wait for the redirect or follow the original site's instructions. Read once the description appears; if the page does not change, inspect its loading records again."),
+        guidance: t("请核对专用浏览器中的当前页面，等待平台跳转或按原网站提示操作。看到原岗位正文后再读取；若页面没有变化，可再次检查加载记录。", "Check the dedicated browser and wait for the redirect or follow the original site's instructions. Read once the description appears; if the page does not change, inspect its loading records again."),
       };
     }
-    if (sessionInspection?.snapshotState === "navigation_in_progress") return { title: t("岗位页正在跳转 · 待确认内容", "Job page is navigating · Content unconfirmed"), guidance: t("请等待专用 Edge 中的页面跳转结束，再点击“检查当前窗口”。当前岗位页已保留。", "Wait for navigation to finish in Edge, then inspect the window. The current page is kept.") };
-    if (sessionInspection && sessionInspection.snapshotState !== "ready") return { title: t("岗位页内容尚未确认 · 请核对当前窗口", "Content unconfirmed · Check current window"), guidance: t("本次检查未能确认页面内容。请核对专用 Edge 中的当前岗位标签页及下方检查结果，稍后可再次检查；当前岗位页已保留。", "The inspection could not confirm page content. Check the Edge tab and results below, then inspect again later. The page is kept.") };
+    if (sessionInspection?.snapshotState === "navigation_in_progress") return { title: t("岗位页正在跳转 · 待确认内容", "Job page is navigating · Content unconfirmed"), guidance: t("请等待专用浏览器中的页面跳转结束，再点击“检查当前窗口”。当前岗位页已保留。", "Wait for navigation to finish in the dedicated browser, then inspect the window. The current page is kept.") };
+    if (sessionInspection && sessionInspection.snapshotState !== "ready") return { title: t("岗位页内容尚未确认 · 请核对当前窗口", "Content unconfirmed · Check current window"), guidance: t("本次检查未能确认页面内容。请核对专用浏览器中的当前岗位标签页及下方检查结果，稍后可再次检查；当前岗位页已保留。", "The inspection could not confirm page content. Check the dedicated browser tab and results below, then inspect again later. The page is kept.") };
     if (errorSource === "link" && linkFailure) return { title: t("岗位页已保留 · 尚未取得可确认正文", "Job page kept · No confirmed text retrieved"), guidance: t("请点击“检查当前窗口”查看当前页面和资源错误，再根据检查结果处理。看到完整原岗位正文后再读取。", "Inspect the current window for page and resource errors, then act on those results. Read after the full original description appears.") };
     return {
       title: t("岗位页已创建 · 待确认内容", "Job page created · Content unconfirmed"),
-      guidance: t("尚未确认当前页面是否显示原岗位正文。请先核对专用 Edge 中的岗位标签页；若显示登录或访问验证，按原网站提示自行完成。看到完整正文后，点击“完成后读取原岗位”。", "The original job description is not yet confirmed. Check the Edge job tab and complete any site login or verification yourself. Once the full text appears, choose Read original job when ready."),
+      guidance: t("尚未确认当前页面是否显示原岗位正文。请先核对专用浏览器中的岗位标签页；若显示登录或访问验证，按原网站提示自行完成。看到完整正文后，点击“完成后读取原岗位”。", "The original job description is not yet confirmed. Check the dedicated browser job tab and complete any site login or verification yourself. Once the full text appears, choose Read original job when ready."),
     };
   })();
   const handleManualInput = (nextTab: "text" | "screenshot") => {
@@ -930,25 +934,29 @@ ${report.interviewDefenseTips.map((tip) => `- ${tip}`).join("\n")}
               <textarea id="jd-share" value={shareInput} disabled={closingBrowser} onChange={(event) => { invalidateAcquisition(); setShareInput(event.target.value); setDraftEdited(true); setError(null); }} rows={3} placeholder={t("例如：我发现了这个职位，https://www.zhipin.com/job_detail/...", "For example: I found this role, https://www.zhipin.com/job_detail/...")} className="w-full rounded-lg border border-slate-200 bg-white p-3 text-xs leading-relaxed outline-none focus:border-[#244e43] disabled:opacity-45" />
               <div className="flex flex-wrap items-center gap-3">
                 <button type="button" onClick={() => void handleExtractLink()} disabled={!shareInput.trim() || !!acquiring || !!browserSession} className="inline-flex items-center gap-2 rounded-lg bg-[#244e43] px-4 py-2 text-xs font-semibold text-white hover:bg-[#193c32] disabled:opacity-45">{acquiring === "link" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <FileText className="h-3.5 w-3.5" />}{acquiring === "link" ? t("正在读取公开正文…", "Reading public description…") : t("提取岗位正文", "Extract job description")}</button>
-                <button type="button" onClick={() => void handleStartBrowserSession(true)} disabled={!shareInput.trim() || !!acquiring || !!browserSession} className="inline-flex items-center gap-2 rounded-lg border border-[#b9cdbf] bg-white px-4 py-2 text-xs font-semibold text-[#244e43] hover:bg-[#e9f0e8] disabled:opacity-45">{acquiring === "session-start" || acquiring === "session-read" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Globe className="h-3.5 w-3.5" />}{acquiring === "session-start" || acquiring === "session-read" ? t("浏览器正在加载正文…", "Browser is loading the description…") : t("浏览器读取", "Read in browser")}</button>
-                <button type="button" onClick={() => void (browserSession ? handleFocusBrowserSession() : handleStartBrowserSession())} disabled={!!acquiring || (!browserSession && !shareInput.trim())} className="inline-flex items-center gap-2 rounded-lg border border-[#b9cdbf] bg-white px-4 py-2 text-xs font-semibold text-[#244e43] hover:bg-[#e9f0e8] disabled:opacity-45">{acquiring === "session-start" || acquiring === "session-focus" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ExternalLink className="h-3.5 w-3.5" />}{acquiring === "session-focus" ? t("正在请求显示岗位页…", "Requesting job page display…") : acquiring === "session-start" ? t("正在打开独立浏览器…", "Opening dedicated browser…") : browserSession ? t("显示岗位窗口", "Show job window") : t("打开独立浏览器", "Open dedicated browser")}</button>
+                {browserReadingAvailable && <>
+                  <button type="button" onClick={() => void handleStartBrowserSession(true)} disabled={!shareInput.trim() || !!acquiring || !!browserSession} className="inline-flex items-center gap-2 rounded-lg border border-[#b9cdbf] bg-white px-4 py-2 text-xs font-semibold text-[#244e43] hover:bg-[#e9f0e8] disabled:opacity-45">{acquiring === "session-start" || acquiring === "session-read" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Globe className="h-3.5 w-3.5" />}{acquiring === "session-start" || acquiring === "session-read" ? t("浏览器正在加载正文…", "Browser is loading the description…") : t("浏览器读取", "Read in browser")}</button>
+                  <button type="button" onClick={() => void (browserSession ? handleFocusBrowserSession() : handleStartBrowserSession())} disabled={!!acquiring || (!browserSession && !shareInput.trim())} className="inline-flex items-center gap-2 rounded-lg border border-[#b9cdbf] bg-white px-4 py-2 text-xs font-semibold text-[#244e43] hover:bg-[#e9f0e8] disabled:opacity-45">{acquiring === "session-start" || acquiring === "session-focus" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ExternalLink className="h-3.5 w-3.5" />}{acquiring === "session-focus" ? t("正在请求显示岗位页…", "Requesting job page display…") : acquiring === "session-start" ? t("正在打开独立浏览器…", "Opening dedicated browser…") : browserSession ? t("显示岗位窗口", "Show job window") : t("打开独立浏览器", "Open dedicated browser")}</button>
+                </>}
                 {(["link", "browser", "session-start", "session-read", "session-inspect"] as const).some((state) => acquiring === state) && <button type="button" onClick={() => invalidateAcquisition()} className="text-xs font-medium text-slate-600 hover:underline">{acquiring === "session-inspect" ? t("取消检查并结束会话", "Cancel inspection and end session") : t("取消读取", "Cancel reading")}</button>}
                 {originalLink && <a href={originalLink} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-xs font-medium text-[#244e43] hover:underline"><ExternalLink className="h-3.5 w-3.5" />{t("打开原岗位", "Open original job")}</a>}
                 <button type="button" onClick={onOpenNetworkSettings} disabled={closingBrowser} className="inline-flex items-center gap-1 text-xs font-medium text-[#244e43] hover:underline disabled:opacity-45"><Settings2 className="h-3.5 w-3.5" />{t("网络与代理设置", "Network & proxy settings")}</button>
                 <button type="button" onClick={() => handleManualInput("screenshot")} disabled={closingBrowser} className="text-xs text-slate-600 hover:underline disabled:opacity-45">{t("无法复制？用截图识别", "Cannot copy? Use screenshot OCR")}</button>
               </div>
               <p className="text-[11px] leading-relaxed text-slate-500">{t("读取公开页面；登录、验证码或仅 App 可见的岗位可能无法提取。可在原页面截图后识别，保留来源链接。", "Reads public pages. Login, verification or app only jobs may prevent extraction. Use screenshots of the original page while keeping its source link.")}</p>
-              <p className="text-[11px] leading-relaxed text-slate-500">{t("浏览器读取会打开专用 Edge 并加载原岗位；遇到登录或访问验证时保留当前岗位页。请在该窗口自行操作，再回来点击“完成后读取原岗位”，取得正文后请核对再使用。", "Browser reading opens a dedicated Edge at the original job. The page stays open for login or verification. Complete those steps yourself, return and read the job, then review its text before use.")}</p>
-              <p className="text-[11px] leading-relaxed text-slate-500">{t("各平台的专用浏览器在本机保留本站登录。每次新开岗位页，结束读取只关闭该页；再次读取沿用同一专用浏览器。本软件不会自动处理验证码。", "Each platform's browser keeps its login locally. Reading opens a job tab and closes only that tab afterward. Later reads reuse the browser. Verification is not automated.")}</p>
-              <button type="button" onClick={() => void handleStopPersistentBrowser()} disabled={!!acquiring} className="text-xs font-medium text-slate-600 hover:underline disabled:opacity-45">{acquiring === "browser-stop" ? t("正在关闭招聘浏览器…", "Closing job browser…") : t("关闭招聘浏览器", "Close job browser")}</button>
+              {browserReadingAvailable && <>
+                <p className="text-[11px] leading-relaxed text-slate-500">{t("浏览器读取会打开专用浏览器并加载原岗位；遇到登录或访问验证时保留当前岗位页。请在该窗口自行操作，再回来点击“完成后读取原岗位”，取得正文后请核对再使用。", "Browser reading opens a dedicated browser at the original job. The page stays open for login or verification. Complete those steps yourself, return and read the job, then review its text before use.")}</p>
+                <p className="text-[11px] leading-relaxed text-slate-500">{t("各平台的专用浏览器在本机保留本站登录。每次新开岗位页，结束读取只关闭该页；再次读取沿用同一专用浏览器。本软件不会自动处理验证码。", "Each platform's browser keeps its login locally. Reading opens a job tab and closes only that tab afterward. Later reads reuse the browser. Verification is not automated.")}</p>
+                <button type="button" onClick={() => void handleStopPersistentBrowser()} disabled={!!acquiring} className="text-xs font-medium text-slate-600 hover:underline disabled:opacity-45">{acquiring === "browser-stop" ? t("正在关闭招聘浏览器…", "Closing job browser…") : t("关闭招聘浏览器", "Close job browser")}</button>
+              </>}
               {browserSession && <section aria-label={t("独立浏览器会话", "Dedicated browser session")} className="rounded-lg border border-slate-200 bg-white p-3 space-y-2.5">
                 <div role="status" className="rounded-md bg-slate-50 p-2.5 space-y-1.5">
                   <p className="text-xs font-semibold text-slate-800">{sessionStatus.title}</p>
                   <p className="text-[11px] text-slate-500">{browserSession.platform} {t("· 本次原岗位页", "· Current original job page")}</p>
                   <p className="text-xs leading-relaxed text-slate-600">{sessionStatus.guidance}</p>
                 </div>
-                <p className="text-[11px] leading-relaxed text-slate-500">{t("读取和检查都保留当前页面，不会自动刷新或返回原链接。请先在专用 Edge 中自行完成登录或验证，并回到原岗位正文，再点击读取。", "Reading and inspection keep the page without refreshing or navigating. Complete login or verification in Edge and return to the original description before reading.")}</p>
-                <p className="text-[11px] leading-relaxed text-slate-500">{t("没有看到 Edge 窗口时，先点击“显示岗位窗口”。若任务栏也没有该窗口，请先“关闭招聘浏览器”再重新打开；当前状态只说明岗位页已创建，尚未确认窗口可见。", "If Edge is not visible, choose Show job window. If it is missing from the taskbar too, close the job browser and reopen it. Page creation alone does not confirm window visibility.")}</p>
+                <p className="text-[11px] leading-relaxed text-slate-500">{t("读取和检查都保留当前页面，不会自动刷新或返回原链接。请先在专用浏览器中自行完成登录或验证，并回到原岗位正文，再点击读取。", "Reading and inspection keep the page without refreshing or navigating. Complete login or verification in the dedicated browser and return to the original description before reading.")}</p>
+                <p className="text-[11px] leading-relaxed text-slate-500">{t("没有看到招聘浏览器窗口时，先点击“显示岗位窗口”。若任务栏也没有该窗口，请先“关闭招聘浏览器”再重新打开；当前状态只说明岗位页已创建，尚未确认窗口可见。", "If the dedicated browser is not visible, choose Show job window. If it is missing from the taskbar too, close the job browser and reopen it. Page creation alone does not confirm window visibility.")}</p>
                 <p className="text-[11px] leading-relaxed text-slate-500">{t("页面空白、持续加载或按钮无响应时，可点击“检查当前窗口”查看加载状态与资源错误；检查不会刷新或跳转页面，也不会修改用于匹配的岗位正文。", "For blank, loading or unresponsive pages, inspect the window for loading status and resource errors. Inspection does not refresh, navigate or change the JD used for matching.")}</p>
                 <p className="text-[11px] leading-relaxed text-slate-500">{t("当前岗位页保留到", "Current job page kept until")} {new Date(browserSession.expiresAt).toLocaleTimeString(locale === "en" ? "en-US" : "zh-CN", { hour: "2-digit", minute: "2-digit" })}{t("，届时会尝试关闭。登录或验证需要更多时间时，请在到期前点击“再保留 10 分钟”，继续使用当前页面。关闭本面板、修改链接、切换采集方式或取消读取也会结束并尝试关闭本次岗位页；专用浏览器及本站登录保留。", "; closure will then be attempted. Extend before expiry if needed. Closing this panel, changing links or capture methods, or canceling reading ends this page. The browser and login are kept.")}</p>
                 <div className="flex flex-wrap items-center gap-3">
@@ -964,8 +972,8 @@ ${report.interviewDefenseTips.map((tip) => `- ${tip}`).join("\n")}
                     <p>{t("当前页面检查已完成。", "Current page inspection completed.")}</p>
                     <p>{{ loading: t("主页面仍在加载。", "The main page is still loading."), interactive: t("主页面文档已就绪，部分资源可能仍在加载。", "The main document is ready; some resources may still be loading."), complete: t("主页面已完成加载；动态内容仍可能继续更新。", "The main page finished loading; dynamic content may continue updating."), unknown: t("暂时无法确认主页面加载阶段。", "The main page loading stage is unconfirmed.") }[sessionInspection.pageLoad.readyState]}</p>
                     <p>{{ empty: t("主页面暂未检测到可见文字或可见内嵌页面；图片或画布仍可能有内容。", "No visible text or embedded frame was detected; images or canvases may still contain content."), visible_text: t("主页面检测到可见文字，尚需核对是否为原岗位正文。", "Visible text was detected; confirm that it is the original job description."), embedded_content: t("主页面没有可见文字，但有可见内嵌页面；本次未检查其中内容。", "No visible main page text, but an embedded frame is visible. Its content was not inspected."), unknown: t("本次无法确认页面是否显示内容。", "Could not confirm whether the page displays content.") }[sessionInspection.pageLoad.content]}{sessionInspection.pageLoad.visibleFrames > 0 && t(` 可见内嵌页面：${sessionInspection.pageLoad.visibleFrames} 个。`, ` Visible embedded frames: ${sessionInspection.pageLoad.visibleFrames}.`)}</p>
-                    <p>{{ original_job: t("当前窗口已识别为原岗位页面。", "This window was identified as the original job page."), platform_intermediate: t("当前窗口位于该平台的中转、登录或验证页面。", "This window is on the platform's redirect, login or verification page."), different_job: t("当前窗口与原岗位不匹配，请核对独立 Edge 中打开的页面。", "This window does not match the original job. Check the page open in the dedicated Edge."), blank: t("当前窗口停在浏览器空白页，尚未取得原岗位内容。", "This window is on a blank browser page; no original job content was retrieved."), unknown: t("暂时无法确认当前窗口是否为原岗位。", "Could not confirm whether this window is the original job.") }[sessionInspection.pageState]}</p>
-                    <p>{sessionInspection.gate === "login_required" ? t("当前页面仍要求登录，请在独立 Edge 中自行完成。", "Login is still required. Complete it yourself in the dedicated Edge.") : sessionInspection.gate === "verification_required" ? t("当前页面仍要求访问验证，请在独立 Edge 中自行完成。", "Verification is still required. Complete it yourself in the dedicated Edge.") : t("当前未识别到登录或验证提示。", "No login or verification prompt was detected.")}</p>
+                    <p>{{ original_job: t("当前窗口已识别为原岗位页面。", "This window was identified as the original job page."), platform_intermediate: t("当前窗口位于该平台的中转、登录或验证页面。", "This window is on the platform's redirect, login or verification page."), different_job: t("当前窗口与原岗位不匹配，请核对独立浏览器中打开的页面。", "This window does not match the original job. Check the page open in the dedicated browser."), blank: t("当前窗口停在浏览器空白页，尚未取得原岗位内容。", "This window is on a blank browser page; no original job content was retrieved."), unknown: t("暂时无法确认当前窗口是否为原岗位。", "Could not confirm whether this window is the original job.") }[sessionInspection.pageState]}</p>
+                    <p>{sessionInspection.gate === "login_required" ? t("当前页面仍要求登录，请在独立浏览器中自行完成。", "Login is still required. Complete it yourself in the dedicated browser.") : sessionInspection.gate === "verification_required" ? t("当前页面仍要求访问验证，请在独立浏览器中自行完成。", "Verification is still required. Complete it yourself in the dedicated browser.") : t("当前未识别到登录或验证提示。", "No login or verification prompt was detected.")}</p>
                   </> : <p>{{ navigation_in_progress: t("页面仍在跳转，请稍后再次检查；本次无法判断登录或访问验证状态。", "The page is navigating. Inspect again later; login and verification status are unconfirmed."), failed: t("本次未能检查当前页面，无法判断登录或访问验证状态，请稍后再次检查。", "The page could not be inspected. Login and verification status are unconfirmed; try again later."), oversized: t("当前页面过大，无法检查页面状态，也无法判断登录或访问验证状态。", "This page is too large to inspect; page, login and verification states are unconfirmed.") }[sessionInspection.snapshotState]}</p>}
                   {sessionInspection.snapshotFailure && <p>{snapshotFailureMessage(sessionInspection.snapshotFailure)}</p>}
                   <p>{sessionInspection.scriptErrorsCollected === false ? t("当前读取方式未采集脚本错误，无法判断页面是否发生脚本异常。", "This reading method does not collect script errors, so script failure status is unknown.") : sessionInspection.scriptErrors > 0 ? t(`本次会话已记录 ${sessionInspection.scriptErrors} 次未处理的脚本错误，尚不能据此确定页面故障原因。`, `${sessionInspection.scriptErrors} unhandled script errors recorded in this session; they do not establish the cause of a page failure.`) : t("本次会话暂未记录到未处理的脚本错误。", "No unhandled script errors have been recorded in this session.")}</p>
@@ -1075,7 +1083,7 @@ ${report.interviewDefenseTips.map((tip) => `- ${tip}`).join("\n")}
                 <div>
                   <p className="font-bold">{displayedFailureGuidance?.title ?? t("操作失败", "Operation failed")}</p>
                   <p className="mt-0.5 leading-relaxed text-rose-700">{error}</p>
-                  {failureGuidance && <p className="mt-2 leading-relaxed text-rose-700">{browserSession && (linkFailure?.code === "login_required" || linkFailure?.code === "verification_required") ? t("当前岗位页和专用浏览器仍保留。请在已打开的 Edge 中自行完成原网站的登录或访问验证，再点击“完成后读取原岗位”。本软件不会自动处理验证码。", "The job page and browser are kept. Complete the site's login or verification yourself in Edge, then read the original job. Verification is not automated.") : displayedFailureGuidance?.guidance}</p>}
+                  {failureGuidance && <p className="mt-2 leading-relaxed text-rose-700">{browserSession && (linkFailure?.code === "login_required" || linkFailure?.code === "verification_required") ? t("当前岗位页和专用浏览器仍保留。请在已打开的浏览器 中自行完成原网站的登录或访问验证，再点击“完成后读取原岗位”。本软件不会自动处理验证码。", "The job page and browser are kept. Complete the site's login or verification yourself in the dedicated browser, then read the original job. Verification is not automated.") : displayedFailureGuidance?.guidance}</p>}
                   {errorSource === "link" && linkFailure?.status !== undefined && <p className="mt-1 text-[11px] text-rose-600">{linkFailure.stage === "service" ? t("读取服务响应", "Reader service response") : t("网站响应", "Website response")}：HTTP {linkFailure.status}</p>}
                 </div>
               </div>

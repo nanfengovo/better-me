@@ -197,6 +197,26 @@ test("reading and preview remain read-only; explicit source review saves once an
   assert.ok(dom.document.querySelector('[aria-label="核对并保存办公地址"]')); assert.equal(calls.length, 4);
 });
 
+test("Docker preserves public detail location reads and omits the dedicated browser action", async () => {
+  const url = dom.location.href, token = "synthetic_detail_docker_token_not_a_real_secret";
+  dom.happyDOM.setURL("https://synthetic-detail-address.invalid/");
+  Object.defineProperty(dom, "__BETTER_ME_RUNTIME__", { configurable: true,
+    value: { mode: "docker", origin: dom.location.origin, agentToken: token, jobToken: token } });
+  try {
+    const calls = installFetch();
+    await render();
+    assert.equal(hasButton("打开专用岗位页"), false);
+    assert.equal(button(labels.read).disabled, false);
+    await click(labels.read);
+    assert.deepEqual(calls.map(call => call.path), [paths.extract]);
+    assert.deepEqual(calls[0]!.body, { input: JOB_URL });
+    assert.match(dom.document.querySelector('[aria-label="读取到的地点证据"]')!.textContent!, /Synthetic Example Road 10/);
+  } finally {
+    Reflect.deleteProperty(dom, "__BETTER_ME_RUNTIME__");
+    dom.happyDOM.setURL(url);
+  }
+});
+
 test("missing, edited, other-job and remote-only disclosures never erase current source locations or start a write", async () => {
   const emptyRemote = PlatformDetailLocationsSchema.parse({ ...CAPTURE, locations: [], workMode: "remote", workModeEvidence: { selector: "jobLocationType", quote: '"TELECOMMUTE"' } });
   const withoutAddress = { text: description, method: "Synthetic visible text", provenance: { kind: "link", platform: "猎聘", url: JOB_URL, observedAt: DETAIL_AT } };
