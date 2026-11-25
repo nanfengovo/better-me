@@ -69,6 +69,7 @@ import {
   localizeStudioNode,
   type StudioNode,
 } from "./autopilot/autopilot-nodes";
+import { StudioProcessIndex } from "./autopilot/StudioProcessIndex";
 import { BlueprintMicroChamber } from "./autopilot/BlueprintMicroChamber";
 import { CyberJobCard3D, type JobPipelineItem } from "./autopilot/CyberJobCard3D";
 import {
@@ -189,6 +190,7 @@ export function AutopilotWorkbenchPrototype({
   const [workspaceMode, setWorkspaceMode] = useState<"studio" | "space3d" | "split">("studio");
 
   // 3. 20-节点环流履带控制
+  const [directoryView, setDirectoryView] = useState(true);
   const [conveyorShiftMode, setConveyorShiftMode] = useState(true);
   const [autoLoopPlaying, setAutoLoopPlaying] = useState(false);
   const [activeNodeIdx, setActiveNodeIdx] = useState(12); // 默认聚焦 #13 ATS / 版式
@@ -375,10 +377,7 @@ export function AutopilotWorkbenchPrototype({
     return Math.round(annualNetWithFund / annualHours);
   }, [simBaseK, simMonths, simWeeklyHours]);
 
-  // 底部 ASCII 块状进度条
-  const progressPercent = Math.round(((activeNodeIdx + 1) / STUDIO_20_NODES.length) * 100);
-  const filledBlocks = Math.round(((activeNodeIdx + 1) / STUDIO_20_NODES.length) * 24);
-  const asciiBar = "■".repeat(filledBlocks) + "░".repeat(24 - filledBlocks);
+
 
   return (
     <div
@@ -561,6 +560,7 @@ export function AutopilotWorkbenchPrototype({
             </button>
           )}
 
+          {workspaceMode === "studio" && <button type="button" className="process-view-switch" aria-pressed={!directoryView} onClick={() => setDirectoryView(value => !value)}><Layers size={15} aria-hidden="true" />{t("环形视图", "Ring view")}</button>}
           {/* 系统设置快捷入口 (配置 CLI Agent 与模型) */}
           <button
             type="button"
@@ -597,9 +597,10 @@ export function AutopilotWorkbenchPrototype({
          ==================================================================== */}
       <main className="relative z-10 flex-1 min-h-0 w-full px-3 py-1 flex items-center justify-center">
         {workspaceMode === "studio" && (
-          <div className="relative w-full h-full max-w-[1580px] grid grid-cols-6 grid-rows-6 gap-2">
+          <div className={directoryView ? "studio-directory-layout" : "relative w-full h-full max-w-[1580px] grid grid-cols-6 grid-rows-6 gap-2"}>
+            {directoryView && <StudioProcessIndex nodes={studioNodes} active={activeNodeIdx} onSelect={index => { setActiveNodeIdx(index); setAutoLoopPlaying(false); setTerminalTab("inspector"); }} />}
             {/* 游走 AI Mascot 精灵 */}
-            <div hidden={!runtimeReady} data-testid="studio-agent-courier"
+            <div hidden={!runtimeReady || directoryView} data-testid="studio-agent-courier"
               style={{
                 top: `${(positionedCards.find((c) => c.isSpotlight)?.slot.row || 1) * 16 - 2}%`,
                 left: `${(positionedCards.find((c) => c.isSpotlight)?.slot.col || 3) * 16 - 4}%`,
@@ -612,7 +613,7 @@ export function AutopilotWorkbenchPrototype({
             </div>
 
             {/* 20 张外环技能卡片 */}
-            {positionedCards.map(({ node, nodeIndex, slot, isSpotlight }) => (
+            {!directoryView && positionedCards.map(({ node, nodeIndex, slot, isSpotlight }) => (
               <button
                 type="button"
                 aria-pressed={isSpotlight}
@@ -710,6 +711,7 @@ export function AutopilotWorkbenchPrototype({
               }}
               className="row-start-2 row-end-6 col-start-2 col-end-6 rounded-2xl border flex flex-col overflow-hidden z-20"
             >
+              {directoryView && <div className="process-focus"><div><span>{t("当前工序", "Selected process")} · {activeNode.code} / {studioNodes.length}</span><h2>{activeNode.name}</h2><p>{activeNode.sub}</p></div><div className="process-focus__diagram" aria-hidden="true"><BlueprintMicroChamber type={activeNode.vizType} isSpotlight={false} code={activeNode.code} agent={currentAgent} theme={theme} /></div></div>}
               {/* 控制台顶栏 */}
               <div
                 style={{
@@ -1767,12 +1769,7 @@ export function AutopilotWorkbenchPrototype({
 
         {/* 中间：ASCII 进度条与模式切换 */}
         <div className="studio-dock__panel studio-dock__modes hidden md:flex items-center gap-3">
-          <div className={`hidden xl:flex items-center gap-2 text-[11px] ${
-            theme === "light" ? "text-slate-600" : "text-slate-400"
-          }`}>
-            <span className={`font-bold ${theme === "light" ? "text-cyan-700" : "text-cyan-400"}`}>{asciiBar}</span>
-            <span>{progressPercent}%</span>
-          </div>
+
 
           <div className={`flex items-center gap-1 p-0.5 rounded-lg border ${
             theme === "light" ? "bg-slate-100 border-slate-300" : "bg-black/40 border-white/10"
@@ -1875,6 +1872,7 @@ export function AutopilotWorkbenchPrototype({
 
           <button
             type="button"
+            hidden={directoryView || workspaceMode !== "studio"}
             onClick={() => setConveyorShiftMode((p) => !p)}
             className={`px-2 py-1 rounded-lg text-[10.5px] border transition ${
               conveyorShiftMode
