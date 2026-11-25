@@ -30,6 +30,20 @@ test("unit plan fails closed when the PDF regression file is absent", () => {
   assert.throws(() => planUnitTests(["packages/core/tests/core.test.mjs"]), /Missing bounded PDF parser regression/);
 });
 
+test("CI shards run every original test file exactly once, including the isolated PDF case", () => {
+  const root = fileURLToPath(new URL("../../../", import.meta.url));
+  const files = discoverUnitTests(root);
+  const groups = Array.from({ length: 5 }, (_, index) => planUnitTests(files, `${index + 1}/5`));
+  const combined = groups.flatMap(plan => plan.flatMap(group => group.files));
+  assert.equal(new Set(combined).size, combined.length);
+  assert.deepEqual(combined.sort(), files);
+  assert.deepEqual(groups[0][0].files, [pdfParserTest]);
+  assert.equal(groups[0][0].concurrency, 1);
+  for (const shard of ["0/5", "6/5", "2/0", "2", "2.5/5", "1/9999999999999999999999"]) {
+    assert.throws(() => planUnitTests(files, shard), /must be an index\/count pair/);
+  }
+});
+
 test("unit runner propagates either group's failures and never masks child startup errors", () => {
   const root = fileURLToPath(new URL("../../../", import.meta.url));
   for (const statuses of [[7], [0, 9], [0, null], [0, 0]]) {

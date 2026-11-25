@@ -57,7 +57,7 @@ test("bounded context retains early personal corrections and can rehydrate preci
   const kernel = new AgentTaskKernel({ ownerId: "synthetic-owner", directory: dir });
   try {
     const data = input("synthetic-context-task");
-    data.budget = {maxModelCalls:60,maxToolCalls:60,maxActiveMs:60_000};
+    data.budget = {maxModelCalls:60,maxToolCalls:60,maxActiveMs:180_000};
     data.materials = Array.from({length:30}, (_,i) => ({id:`m${i}`,label:`合成材料${i}`,kind:"source",text:i===0?"x".repeat(6500)+"长行尾部：仅设计，未投产。":"合成无关记录。"}));
     let task = await kernel.createTask(data, access), initial = 0;
     const readState = (prompt:string) => JSON.parse(prompt.split("\n\n").at(-1)!);

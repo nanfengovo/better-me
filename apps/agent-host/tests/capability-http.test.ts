@@ -10,6 +10,13 @@ import { createAgentServer } from "../src/server.js";
 import { registerTestIdentity } from "./fixtures/identity.js";
 import { fixtureSource } from "./fixtures/capability-source.js";
 
+function capabilityTransportError(method: string, route: string, cause: unknown) {
+  const diagnostic = cause instanceof Error && cause.cause instanceof Error ? cause.cause : cause;
+  const code = diagnostic instanceof Error && "code" in diagnostic ? ` [${String(diagnostic.code)}]` : "";
+  const message = diagnostic instanceof Error ? diagnostic.message : String(diagnostic);
+  return new Error(`Capability HTTP fixture ${method} ${route} failed${code}: ${message}`, { cause });
+}
+
 for (const evidenceMode of [false, true]) test(`authenticated HTTP isolates A/B identical operation IDs, preserves old records and rejects late A→B→A publication (${evidenceMode ? "evidence" : "comparison"})`, async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "betterme-capability-http-"));
   const buildEntered = Promise.withResolvers<void>(), buildResult = Promise.withResolvers<void>(); let builds = 0;
@@ -19,8 +26,16 @@ for (const evidenceMode of [false, true]) test(`authenticated HTTP isolates A/B 
       return { source: fixtureSource, provider: "regression-substitute", model: "http-fixture", promptHash: "fixture", durationMs: 0 }; } });
   await once(server, "listening"); const addr = server.address(); assert.ok(addr && typeof addr !== "string"); const base = `http://127.0.0.1:${addr.port}`;
   const auth = { Authorization: "Bearer fixture-token", "Content-Type": "application/json" };
-  const call = (headers: Record<string, string>, route: string, body?: unknown) => fetch(`${base}/api/v1/agent${route}`, {
-    headers: { ...auth, ...headers }, method: body === undefined ? "GET" : "POST", ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+  const call = async (headers: Record<string, string>, route: string, body?: unknown) => {
+    const method = body === undefined ? "GET" : "POST";
+    try {
+      return await fetch(`${base}/api/v1/agent${route}`, {
+        headers: { ...auth, ...headers }, method, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+    } catch (cause) { throw capabilityTransportError(method, route, cause); }
+  };
+  const register = (username: string) => registerTestIdentity(base, "fixture-token", username).catch(cause => {
+    throw capabilityTransportError("POST", "/identity/register", cause);
+  });
   const request = (round = 1) => ({ input: syntheticJobComparison(round), idempotencyKey: "same-operation-id", expectedCatalogRevision: 0, consent: true,
     ...(evidenceMode ? { ...syntheticEvidenceReview(round), intent: "prepare-evidence-review" } : {}) });
   const wait = async (headers: Record<string, string>) => {
@@ -29,7 +44,7 @@ for (const evidenceMode of [false, true]) test(`authenticated HTTP isolates A/B 
       await new Promise(resolve => setTimeout(resolve, 20)); } throw Error("fixture_deadline");
   };
   try {
-    const alice = await registerTestIdentity(base, "fixture-token", "alice"), bob = await registerTestIdentity(base, "fixture-token", "bob");
+    const alice = await register("alice"), bob = await register("bob");
     assert.equal((await call({}, "/capabilities")).status, 401);
     assert.equal((await call({ ...bob.headers, "X-BetterMe-Owner": alice.principal.id }, "/capabilities")).status, 409);
     const record = { expectedRevision: 0, value: { workspaceKey: "existing", revision: 1, ownerId: alice.principal.id, note: "EXISTING-AGENT-RECORD" } };

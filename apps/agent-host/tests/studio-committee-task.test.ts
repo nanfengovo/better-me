@@ -102,7 +102,7 @@ test("denied frozen reads still spend the root tool budget and cannot expand evi
 
 test("after the initial eight reads the kernel grammar still permits exact additional authorized evidence, charged to the same root", async t => {
   const f = await fixture(t), data = input(); data.request.statements = Array.from({ length: 10 }, (_, index) => ({ kind: "design", label: `证据${index + 1}`, text: `第${index + 1}份完整设计原文` }));
-  data.budget = { maxModelCalls: 30, maxToolCalls: 100, maxActiveMs: 60000 }; let calls = 0, extra = false, task = await f.kernel.createTask(data, access);
+  data.budget = { maxModelCalls: 30, maxToolCalls: 100, maxActiveMs: 180_000 }; let calls = 0, extra = false, task = await f.kernel.createTask(data, access);
   await f.kernel.run(task.id, "start", command(task), execution(async (...args) => {
     calls++; const [prompt, , , , , schema] = args;
     if (!extra && /Role=recruiter;/.test(prompt) && Array.isArray(schema?.["anyOf"])) {

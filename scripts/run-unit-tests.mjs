@@ -25,19 +25,34 @@ export function discoverUnitTests(root) {
   return [...new Set(files)].sort();
 }
 
-export function planUnitTests(files) {
+function parseShard(value) {
+  if (value === undefined) return { index: 1, count: 1 };
+  const match = /^([1-9]\d*)\/([1-9]\d*)$/.exec(value);
+  const index = Number(match?.[1]);
+  const count = Number(match?.[2]);
+  if (!Number.isSafeInteger(index) || !Number.isSafeInteger(count) || index > count) {
+    throw new Error("BETTER_ME_UNIT_TEST_SHARD must be an index/count pair within range");
+  }
+  return { index, count };
+}
+
+export function planUnitTests(files, shard) {
   if (!files.includes(pdfParserTest)) throw new Error("Missing bounded PDF parser regression");
+  const { index, count } = parseShard(shard);
+  const remaining = files.filter(file => file !== pdfParserTest);
+  const selected = remaining.filter((_, offset) => offset % count === index - 1);
+  if (!selected.length) throw new Error("Selected unit-test shard has no files");
   // Exercise the real parser with its unchanged 20-second production limit,
   // before parallel UI/HTTP fixtures can starve worker startup on Windows.
   return [
-    { name: "bounded PDF parser (isolated)", concurrency: 1, files: [pdfParserTest] },
-    { name: "remaining complete unit suite", concurrency: 4, files: files.filter(file => file !== pdfParserTest) },
+    ...(index === 1 ? [{ name: "bounded PDF parser (isolated)", concurrency: 1, files: [pdfParserTest] }] : []),
+    { name: shard ? `unit suite shard ${shard}` : "remaining complete unit suite", concurrency: 4, files: selected },
   ];
 }
 
-export function runUnitTests(root, spawn = spawnSync) {
+export function runUnitTests(root, spawn = spawnSync, shard) {
   const require = createRequire(import.meta.url);
-  for (const group of planUnitTests(discoverUnitTests(root))) {
+  for (const group of planUnitTests(discoverUnitTests(root), shard)) {
     console.log(`[unit-tests] ${group.name}: ${group.files.length} files, concurrency ${group.concurrency}`);
     const result = spawn(process.execPath, [require.resolve("tsx/cli"),
       "--tsconfig", "apps/web/tsconfig.json", "--test", "--test-reporter=tap",
@@ -49,5 +64,5 @@ export function runUnitTests(root, spawn = spawnSync) {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  process.exitCode = runUnitTests(fileURLToPath(new URL("../", import.meta.url)));
+  process.exitCode = runUnitTests(fileURLToPath(new URL("../", import.meta.url)), spawnSync, process.env.BETTER_ME_UNIT_TEST_SHARD);
 }

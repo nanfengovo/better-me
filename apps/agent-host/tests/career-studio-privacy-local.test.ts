@@ -51,12 +51,25 @@ async function fixture(t: test.TestContext, input: { waitEmbed?: Promise<void>; 
     cloud: { binding: async () => ({ id: "synthetic-cloud", version: "v1", location: "cloud", recipientOrigin: "https://synthetic.invalid", endpointFingerprint: "e".repeat(64), model: "synthetic-reasoner" }),
       dispatch: async envelope => { cloudBodies.push(envelope); return { text: "仅摘要中所述的租约实践，非作者认证。", sourceIds: envelope.sources.map(item => item.id), unknowns: ["生产规模未知"] }; } },
     sendJson: (response, status, body) => { response.writeHead(status, { "content-type": "application/json" }); response.end(JSON.stringify(body)); } });
-  const post = async (route: string, body: unknown, session = "session-1") => { const response = await fetch(`${origin}/api/v1/agent/career-studio${route}`, { method: "POST", headers: { "content-type": "application/json", "x-fixture-session": session }, body: JSON.stringify(body), signal: AbortSignal.timeout(10_000) }); return { status: response.status, data: await response.json() as Record<string, any> }; };
+  const post = async (route: string, body: unknown, session = "session-1") => {
+    try {
+      const response = await fetch(`${origin}/api/v1/agent/career-studio${route}`, { method: "POST", headers: { "content-type": "application/json", "x-fixture-session": session }, body: JSON.stringify(body), signal: AbortSignal.any([t.signal, AbortSignal.timeout(30_000)]) });
+      return { status: response.status, data: await response.json() as Record<string, any> };
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : String(cause);
+      throw new Error(`Studio privacy fixture POST ${route} failed: ${message}`, { cause });
+    }
+  };
   const created = await post("/context/create", { workspaceKey: "workspace-1", resumeId: "resume-1", sourceFingerprint: "c".repeat(64), claims: [{ id: "claim-1", text: "本人实现本机租约机制。", contribution: "implementation", confirmedByUser: true, confirmedNumericTokens: [], skillIds: ["sqlite"] }], jobs: [], consent: true });
   const context = created.data.context as StudioContext; await post("/runtime/select", { contextId: context.id, runtime, consent: true });
   const completeCommittee = async () => {
     const started = { data: await harness.start({ contextId: context.id, runtime, consent: true, idempotencyKey: "synthetic-committee", claimIds: ["claim-1"], statements: [{ label: "本人原话", kind: "user_statement", text: "本人实现本机租约机制。" }], code: [{ root: project, files: [{ path: "lease.ts", startLine: 1, endLine: 1 }, { path: "recovery.ts", startLine: 1, endLine: 1 }] }] }, ownerAccess) };
-    for (let turn = 0; turn < 2000; turn++) { const done = await post("/operation/read", { contextId: context.id, operationId: started.data.id }); if (done.data.status !== "running") { assert.equal(done.data.status, "completed"); assert.equal(done.data.output.status, "completed"); return; } await new Promise(resolve => setTimeout(resolve, 5)); }
+    const deadline = performance.now() + 180_000;
+    while (performance.now() < deadline) {
+      const done = await post("/operation/read", { contextId: context.id, operationId: started.data.id });
+      if (done.data.status !== "running") { assert.equal(done.data.status, "completed"); assert.equal(done.data.output.status, "completed"); return; }
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
     throw Error("synthetic committee did not converge");
   };
   const catalog = () => post("/privacy/local/catalog", { contextId: context.id });

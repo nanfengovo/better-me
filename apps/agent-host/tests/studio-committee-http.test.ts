@@ -41,7 +41,7 @@ async function setup(t: TestContext, modelStepMs = 0) {
   const identity = await registerTestIdentity(base, "synthetic-committee-token", "synthetic-committee-owner");
   // Bound the whole authenticated scenario. A single request can queue behind
   // durable task writes on a busy runner.
-  const fixtureSignal = AbortSignal.any([t.signal, AbortSignal.timeout(90_000)]);
+  const fixtureSignal = AbortSignal.any([t.signal, AbortSignal.timeout(fixtureActiveBudgetMs + 60_000)]);
   const request = async (route: string, body?: unknown, headers = identity.headers) => {
     const method = body === undefined ? "GET" : "POST";
     try {
