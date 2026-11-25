@@ -1,4 +1,5 @@
 import type { AgentPetId } from "./ui-preferences";
+import { publicAssetUrl } from "./public-assets";
 
 export type AgentPetState =
   | "idle"
@@ -321,18 +322,19 @@ export interface BuiltInMediaPack {
 }
 
 function makePack(dir: string): BuiltInMediaPack {
+  const mediaPath = publicAssetUrl(`pets/${dir}/`);
   return {
-    poster: `/pets/${dir}/poster.webp`,
-    reference: `/pets/${dir}/reference.jpg`,
+    poster: `${mediaPath}poster.webp`,
+    reference: `${mediaPath}reference.jpg`,
     states: {
-      idle: `/pets/${dir}/idle.webp`,
-      head_turn: `/pets/${dir}/head_turn.webp`,
-      happy: `/pets/${dir}/happy.webp`,
-      high_five: `/pets/${dir}/high_five.webp`,
-      thinking: `/pets/${dir}/thinking.webp`,
-      deep_thinking: `/pets/${dir}/deep_thinking.webp`,
-      resting: `/pets/${dir}/resting.webp`,
-      tired: `/pets/${dir}/tired.webp`,
+      idle: `${mediaPath}idle.webp`,
+      head_turn: `${mediaPath}head_turn.webp`,
+      happy: `${mediaPath}happy.webp`,
+      high_five: `${mediaPath}high_five.webp`,
+      thinking: `${mediaPath}thinking.webp`,
+      deep_thinking: `${mediaPath}deep_thinking.webp`,
+      resting: `${mediaPath}resting.webp`,
+      tired: `${mediaPath}tired.webp`,
     },
   };
 }
