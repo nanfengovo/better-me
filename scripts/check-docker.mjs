@@ -169,7 +169,7 @@ try {
   await request("/assets/__missing__/chunk.css", { status: 404 });
   await request("/__better_me_missing__.js", { status: 404 });
 
-  for (const urlPath of ["/api", "/api/jd/extract", "/api/network/status", "/api/v1/jobs/search"]) {
+  for (const urlPath of ["/api", "/api/jd/extract", "/api/jd/embedded-accounts", "/api/network/status", "/api/v1/jobs/search"]) {
     for (const method of ["GET", "POST"]) {
       const api = await request(urlPath, { status: 501, method });
       assert.match(api.response.headers.get("content-type") ?? "", /application\/json/);

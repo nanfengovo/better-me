@@ -74,6 +74,10 @@ try {
   await request("/assets/missing.js", {}, 404);
   await request("/__better-me/runtime.js", { headers: { Origin: "https://unrelated.example" } }, 403);
   await request("/api/v1/agent/health", {}, 401);
+  const embedded = JSON.parse(await request("/api/jd/embedded-accounts", { method: "POST",
+    headers: { Origin: base, "Content-Type": "application/json" }, body: JSON.stringify({ action: "list" }),
+  }, 501));
+  assert.equal(embedded.error, "host_browser_required", "Docker cannot open desktop recruitment accounts");
   const config = await bootstrap();
   const headers = { Authorization: `Bearer ${config.jobToken}`, Origin: base, "Content-Type": "application/json" };
   const agentTransport = { ...headers, Authorization: `Bearer ${config.agentToken}` };
