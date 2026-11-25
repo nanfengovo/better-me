@@ -134,11 +134,11 @@
 > **说明**：macOS 使用 ad-hoc 签名，Windows 暂未签发商业代码证书，安装前请核对对应 `SHA256SUMS-*` 并遵循系统人工确认流程。
 
 
-### BetterMe v1.4.1 招聘账号
+### BetterMe v1.4.2 招聘账号
 
 在桌面端打开「岗位地图 → 招聘账号」，即可在同一个窗口连接 BOSS 直聘、智联招聘、猎聘和 51job。按各站的官方提示完成登录或验证后，BetterMe 会在本机按平台保存会话，供搜索和单岗详情读取复用。某个平台遇到验证时会保留原页面，其他平台可继续采集。
 
-内嵌采集覆盖当前结果页，每家最多读取 50 张可见岗位卡片。完整 JD 从对应单岗详情读取。地图和列表使用同一套地点证据和筛选条件。内嵌账号面板需要桌面端。 [v1.4.1 发布说明](docs/releases/v1.4.1.md)
+内嵌采集覆盖当前结果页，每家最多读取 50 张可见岗位卡片。完整 JD 从对应单岗详情读取。地图和列表使用同一套地点证据和筛选条件。内嵌账号面板需要桌面端。 [v1.4.2 发布说明](docs/releases/v1.4.2.md)
 
 ---
 
@@ -170,8 +170,8 @@ docker compose up -d --build --wait
 GitHub Releases 同时提供 **Linux amd64** 的完整运行镜像和静态预览镜像归档。核对 `SHA256SUMS-docker-linux-amd64.txt` 后，可在同版本源码目录直接加载完整镜像并启动。
 
 ```bash
-docker load -i BetterMe-1.4.1-docker-runtime-linux-amd64.tar.gz
-BETTER_ME_IMAGE=better-me:1.4.1 docker compose up -d --no-build --wait
+docker load -i BetterMe-1.4.2-docker-runtime-linux-amd64.tar.gz
+BETTER_ME_IMAGE=better-me:1.4.2 docker compose up -d --no-build --wait
 ```
 
 ---
@@ -230,5 +230,5 @@ pnpm desktop:build      # 构建并同步本地 Electron 桌面运行包
 - [产品边界 (`CONTEXT.md`)](CONTEXT.md)
 - [路线图 (`docs/ROADMAP.md`)](docs/ROADMAP.md)
 - [Docker 部署文档 (`docs/deployment.md`)](docs/deployment.md)
-- [v1.4.1 发布说明](docs/releases/v1.4.1.md)
+- [v1.4.2 发布说明](docs/releases/v1.4.2.md)
 - [v1.3.0 发布说明](docs/releases/v1.3.0.md)
