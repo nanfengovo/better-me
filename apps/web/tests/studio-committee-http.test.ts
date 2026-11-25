@@ -103,12 +103,23 @@ test("unknown create reconciles once; paused task never resumes from start/read 
 });
 
 test("root exhaustion remains visible and current adoption cannot bypass its tool ceiling or metadata authority", async t => {
-  const f = await fixture(t, undefined, 4), start = StudioOperationSchema.parse(await f.studio.request("/committee/start", f.body)), result = await f.settled(start.id);
-  assert.equal(result.taskStatus, "budget_exhausted"); assert.equal(result.errorCode, "model_call_budget"); assert.equal(f.counts().calls, 4);
-  await f.studio.request("/committee/start", f.body); assert.equal(f.counts().calls, 4);
+  const maxModelCalls = 4;
+  const f = await fixture(t, undefined, maxModelCalls);
+  const start = StudioOperationSchema.parse(await f.studio.request("/committee/start", f.body));
+  const result = await f.settled(start.id);
+  assert.equal(result.taskStatus, "budget_exhausted");
+  assert.equal(result.errorCode, "model_call_budget");
+  // Prior chat costs one call. Each committee role reserves its evidence request
+  // and assessment together, so the remaining single call cannot start a role.
+  const admittedModelCalls = 3;
+  const task = (await f.tasks()).find(row => row.id === start.id);
+  assert.equal(task?.rootLedger?.budget.maxModelCalls, maxModelCalls);
+  assert.equal(task?.rootLedger?.usage.modelCalls, admittedModelCalls);
+  assert.equal(f.counts().calls, admittedModelCalls);
+  await f.studio.request("/committee/start", f.body); assert.equal(f.counts().calls, admittedModelCalls);
   const before = f.wire.length; await assert.rejects(f.studio.request("/committee/start", { ...f.body, statements: [] }), /另一份完整资料/); assert.ok(f.wire.slice(before).every(row => row.method === "GET"));
   await assert.rejects(f.studio.request("/architecture/evidence", { contextId: f.context.id, operationId: start.id, consent: true }), /studio_committee_completed_required/);
-  f.changeDigest(); await assert.rejects(f.studio.request("/committee/resume", { contextId: f.context.id, operationId: start.id, runtime: selected, consent: true })); assert.equal(f.counts().calls, 4);
+  f.changeDigest(); await assert.rejects(f.studio.request("/committee/resume", { contextId: f.context.id, operationId: start.id, runtime: selected, consent: true })); assert.equal(f.counts().calls, admittedModelCalls);
 });
 
 for (const oversized of [false,true]) test(`actual owner runtime preserves a full late committee ${oversized?"artifact":"reply"} after the production client explicitly pauses`, async t => {

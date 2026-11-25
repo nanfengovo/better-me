@@ -142,7 +142,10 @@ test("ChatGPT is an explicit Agent option; disconnected accounts cannot fall bac
   await act(async () => { const field = dom.document.querySelector('[aria-label="伴写 Agent 来源"]')! as unknown as HTMLSelectElement; field.value = "chatgpt"; field.dispatchEvent(new dom.Event("change", { bubbles: true })); });
   await click("检查当前简历"); await click("一起完善");
   const button = [...dom.document.querySelectorAll("button")].find(node => node.textContent?.includes("进一步追问"))!;
-  assert.equal(button.disabled, true); assert.match(dom.document.body.textContent ?? "", /Continue with ChatGPT/);
+  const signIn = [...dom.document.querySelectorAll("button")].find(node => node.textContent?.trim() === "使用 ChatGPT 登录");
+  assert.equal(button.disabled, true);
+  assert.ok(signIn, "the disconnected account exposes the Chinese sign-in action");
+  assert.equal(signIn.disabled, false);
   assert.equal(accountCalls, 0); assert.equal(apiCalls, 0);
 });
 
