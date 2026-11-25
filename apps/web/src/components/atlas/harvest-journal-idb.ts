@@ -44,10 +44,11 @@ function upgradeJournal(database: IDBDatabase, transaction: IDBTransaction, oldV
   };
 }
 
+import { atlasPreviewOrigin } from './preview-origin';
 export async function harvestConnectionScope(endpoint: string, token: string): Promise<string> {
   let url: URL;
   try { url = new URL(endpoint); } catch { throw new HarvestJournalError("unsupported", "采集恢复只支持有效的本机岗位服务地址。"); }
-  if (!["http:", "https:"].includes(url.protocol) || !["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)
+  if (!["http:", "https:"].includes(url.protocol) || (!["localhost", "127.0.0.1", "[::1]"].includes(url.hostname) && url.origin !== atlasPreviewOrigin())
     || url.username || url.password || url.pathname !== "/" || url.search || url.hash
     || !token.trim() || token.length > 4096 || /[\r\n\0]/.test(token)) {
     throw new HarvestJournalError("unsupported", "采集恢复需要已授权的本机根地址与有效令牌。");

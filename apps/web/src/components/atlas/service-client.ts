@@ -126,10 +126,11 @@ function input<T>(schema: z.ZodType<T, unknown>, value: unknown): T {
   if (!parsed.success) throw new AtlasSourceServiceError("invalid-input", "输入不符合来源工具契约，请检查 JSON、范围或限制。");
   return parsed.data;
 }
+import { atlasPreviewOrigin, atlasAuthHeaders } from './preview-origin';
 function baseUrl(endpoint: string, token: string): URL {
   let url: URL;
   try { url = new URL(endpoint); } catch { throw new AtlasClientError("invalid-endpoint", "请输入有效的本机服务地址。"); }
-  if (!["127.0.0.1", "localhost", "[::1]"].includes(url.hostname) || !["http:", "https:"].includes(url.protocol)
+  if ((!["127.0.0.1", "localhost", "[::1]"].includes(url.hostname) && url.origin !== atlasPreviewOrigin()) || !["http:", "https:"].includes(url.protocol)
     || url.username || url.password || url.search || url.hash || url.pathname !== "/") {
     throw new AtlasClientError("invalid-endpoint", "来源工具仅连接本机 loopback 服务根地址。");
   }
@@ -171,8 +172,8 @@ export function createAtlasToolRequest(endpoint: string, token: string) {
     let response: Response;
     try {
       response = await fetch(new URL(`/api/v1/${path}`, base), { method: payload === undefined ? "GET" : "POST", signal: options.signal,
-        credentials: "omit", redirect: "error", cache: "no-store",
-        headers: { Authorization: `Bearer ${token.trim()}`, ...(payload === undefined ? {} : { "Content-Type": "application/json" }), ...(key === undefined ? {} : { "Idempotency-Key": key }) },
+        credentials: base.origin === atlasPreviewOrigin() ? 'same-origin' : 'omit', redirect: "error", cache: "no-store",
+        headers: { ...atlasAuthHeaders(base, token.trim()), ...(payload === undefined ? {} : { "Content-Type": "application/json" }), ...(key === undefined ? {} : { "Idempotency-Key": key }) },
         ...(payload === undefined ? {} : { body: JSON.stringify(payload) }),
       });
     } catch (error) {
