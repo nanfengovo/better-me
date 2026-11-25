@@ -65,6 +65,26 @@
 !packages/source-adapters/src/**/*.ts
 !packages/source-adapters/src/**/*.json
 
+!packages/siwc-local/package.json
+!packages/siwc-local/tsconfig.json
+!packages/siwc-local/src/**/*.ts
+!packages/siwc-local/LICENSE
+!packages/siwc-local/THIRD_PARTY_NOTICES.md
+!packages/siwc-react/package.json
+!packages/siwc-react/tsconfig.json
+!packages/siwc-react/src/**/*.ts
+!packages/siwc-react/src/**/*.tsx
+!packages/siwc-react/src/**/*.css
+!packages/siwc-react/assets/README.md
+!packages/siwc-react/assets/**/*.svg
+!packages/siwc-react/assets/**/*.woff2
+!packages/siwc-react/assets/**/*.css
+!packages/siwc-react/assets/**/*.txt
+!packages/siwc-react/assets/**/*.json
+!packages/siwc-react/scripts/copy-styles.mjs
+!packages/siwc-react/LICENSE
+!packages/siwc-react/THIRD_PARTY_NOTICES.md
+
 !templates/README.md
 !templates/CATALOG.md
 !templates/catalog.json

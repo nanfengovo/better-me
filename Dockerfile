@@ -21,6 +21,8 @@ COPY packages/core/package.json ./packages/core/package.json
 COPY packages/storage/package.json ./packages/storage/package.json
 COPY packages/opportunities/package.json ./packages/opportunities/package.json
 COPY packages/source-adapters/package.json ./packages/source-adapters/package.json
+COPY packages/siwc-local/package.json ./packages/siwc-local/package.json
+COPY packages/siwc-react/package.json ./packages/siwc-react/package.json
 RUN pnpm install --frozen-lockfile
 
 COPY apps/web ./apps/web
@@ -31,6 +33,8 @@ COPY packages/core ./packages/core
 COPY packages/storage ./packages/storage
 COPY packages/opportunities ./packages/opportunities
 COPY packages/source-adapters ./packages/source-adapters
+COPY packages/siwc-local ./packages/siwc-local
+COPY packages/siwc-react ./packages/siwc-react
 COPY config/geography/countries.json ./config/geography/countries.json
 COPY config/geography ./config/geography
 COPY config/sources/catalog.json ./config/sources/catalog.json

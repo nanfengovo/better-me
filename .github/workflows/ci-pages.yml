@@ -117,12 +117,46 @@ jobs:
         with:
           node-version: 24.15.0
           package-manager-cache: false
-      # Builds and runs the actual image, then removes only its own container.
-      # PRs validate the image locally on the runner; no registry credentials or push.
+      - name: Name the images from the package version
+        shell: bash
+        run: |
+          version="$(node -p 'require("./package.json").version')"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          {
+            echo "BETTER_ME_VERSION=$version"
+            echo "BETTER_ME_IMAGE=better-me:$version"
+            echo "BETTER_ME_STATIC_IMAGE=better-me:$version-static"
+            echo "VCS_REF=$GITHUB_SHA"
+          } >> "$GITHUB_ENV"
+      # Both checks build the actual images and remove only their own test containers.
       - name: Build and verify the static Docker distribution
-        run: node scripts/check-docker.mjs
-      - name: Verify full Compose runtime, persistence and crash recovery
+        run: node scripts/check-docker.mjs --image "$BETTER_ME_STATIC_IMAGE"
+      - name: Build and verify full Compose runtime, persistence and crash recovery
         run: node scripts/check-docker-runtime.mjs
+      - name: Export the verified Linux Docker images and checksums
+        if: startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push'
+        shell: bash
+        run: |
+          test "$GITHUB_REF_NAME" = "v$BETTER_ME_VERSION"
+          mkdir docker-release
+          for target in static runtime; do
+            image="$BETTER_ME_IMAGE"
+            if [[ "$target" = static ]]; then image="$BETTER_ME_STATIC_IMAGE"; fi
+            metadata="$(docker image inspect --format '{{.Os}}/{{.Architecture}} {{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")"
+            test "$metadata" = "linux/amd64 $GITHUB_SHA"
+            docker image save "$image" | gzip -n > "docker-release/BetterMe-$BETTER_ME_VERSION-docker-$target-linux-amd64.tar.gz"
+          done
+          cd docker-release
+          sha256sum BetterMe-*-docker-*-linux-amd64.tar.gz > SHA256SUMS-docker-linux-amd64.txt
+      - name: Upload verified Docker archives
+        if: startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: docker-linux-amd64
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+          path: docker-release/
 
   desktop:
     name: Desktop package (${{ matrix.name }})
@@ -173,7 +207,7 @@ jobs:
             release/*/SHA256SUMS-*.txt
 
   release:
-    name: Publish versioned desktop release
+    name: Publish versioned desktop and Docker release
     if: startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push'
     needs: [quality, build, docker, desktop]
     runs-on: ubuntu-24.04
@@ -189,9 +223,13 @@ jobs:
           pattern: desktop-*
           path: release-assets
           merge-multiple: true
-      - name: Verify tag, complete platform set and hashes before publication
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: docker-linux-amd64
+          path: release-assets/docker
+      - name: Verify tag, desktop packages, Docker archives and hashes
         run: node apps/desktop/scripts/verify-release.mjs release-assets
-      - name: Publish installers only after every required gate passes
+      - name: Publish verified packages after every required gate passes
         env:
           GH_TOKEN: ${{ github.token }}
         run: node apps/desktop/scripts/verify-release.mjs release-assets --publish
