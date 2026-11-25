@@ -707,8 +707,8 @@ export function createAgentServer(opts: ServerOptions): http.Server {
         owner.routing.close(),
         owner.nativeTools.close(),
         owner.understanding.dispose(),
+        owner.chatGpt.dispose(),
       );
-      owner.chatGpt.dispose();
     }
     for(const service of capabilityOwners.values())work.push(service.close());
     for(const coding of codingOwners.values())work.push(coding.auto.close().finally(()=>coding.tasks.close()));

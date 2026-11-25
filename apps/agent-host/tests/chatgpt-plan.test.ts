@@ -12,7 +12,7 @@ async function fixture(t: { after: (fn: () => Promise<void>) => void }, timeoutM
   const provider = await chatGptProviderFixture();
   const encryption = createTestCredentialEncryption();
   const service = new ChatGptPlanService({ directory, fetch: provider.fetch, authorizationTimeoutMs: timeoutMs, credentialEncryption: encryption });
-  t.after(async () => { service.dispose(); await rm(directory, { recursive: true, force: true }); });
+  t.after(async () => { await service.dispose(); await rm(directory, { recursive: true, force: true }); });
   return { directory, provider, service, encryption };
 }
 const request = (profileId: string) => ({ profileId, model: "fixture-gpt", instructions: "Synthetic instructions", input: [{ role: "user" as const, content: "Synthetic question" }] });
@@ -74,12 +74,36 @@ test("declined consent and explicit cancellation do not exchange a token or send
   assert.equal(provider.calls.filter(call => call.url.endsWith("/responses")).length, 0);
 });
 
-test("authorization wait expires without token exchange and can be explicitly restarted", async t => {
-  const { provider, service } = await fixture(t, 25);
+test("authorization wait expires without token exchange and can be explicitly restarted", { timeout: 5000 }, async t => {
+  const { provider, service, encryption } = await fixture(t, 25);
   const launch = await service.startSignIn();
   for (let i = 0; i < 100 && (await service.state()).attempt?.phase !== "expired"; i++) await new Promise(resolve => setTimeout(resolve, 5));
   assert.equal((await service.state()).attempt?.phase, "expired"); assert.equal(provider.authCount, 0);
-  const restarted = await service.startSignIn(); assert.notEqual(restarted.attemptId, launch.attemptId); service.cancelSignIn(restarted.attemptId);
+  const restarted = await service.startSignIn();
+  assert.notEqual(restarted.attemptId, launch.attemptId);
+
+  // Cancellation publishes the terminal phase before the SDK finishes its
+  // final storage read. Hold that read so shutdown must wait for the lock.
+  const reading = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  t.mock.method(encryption, "isAvailable", async () => {
+    reading.resolve();
+    await release.promise;
+    return true;
+  });
+  let disposing: Promise<unknown> | undefined;
+  try {
+    service.cancelSignIn(restarted.attemptId);
+    await reading.promise;
+    let disposed = false;
+    disposing = Promise.resolve(service.dispose()).then(() => { disposed = true; });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(disposed, false, "storage must remain available until sign-in cancellation settles");
+  } finally {
+    release.resolve();
+    await disposing;
+  }
+  assert.equal(provider.authCount, 0);
 });
 
 test("stopping an account response rejects late output without trying another model", async t => {

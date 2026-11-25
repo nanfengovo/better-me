@@ -90,5 +90,5 @@ test("container/remote hosts fail before opening an unreachable loopback authori
   let calls = 0;
   const service = new ChatGptPlanService({ directory, authorizationUnavailableReason: "需要本机 Agent Host", fetch: async () => { calls++; throw new Error("No network allowed"); } });
   try { assert.equal((await service.state()).authorizationUnavailableReason, "需要本机 Agent Host"); await assert.rejects(service.startSignIn(), /需要本机/); assert.equal(calls, 0); }
-  finally { service.dispose(); await rm(directory, { recursive: true, force: true }); }
+  finally { await service.dispose(); await rm(directory, { recursive: true, force: true }); }
 });

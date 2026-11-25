@@ -465,13 +465,16 @@ export class ChatGptPlanService {
     }
   }
 
-  dispose(): void {
+  async dispose(): Promise<void> {
     this.closed = true;
     if (this.attempt) {
       this.finishAttempt(this.attempt, "cancelled");
       this.sdk.cancelSignIn();
     }
     this.controllers.forEach(set => set.forEach(controller => controller.abort()));
+    // The SDK may acquire a storage lock while unwinding an aborted sign-in.
+    // Keep the owner directory alive until that work has settled.
+    await this.activeSignIn;
   }
 
   private record(id: string, error: unknown): ChatGptError {
