@@ -1,5 +1,6 @@
 import { includesSearchText, type SourceDefinition } from "@better-me/opportunities";
 import { z } from "zod";
+import { resolveSourceCountryCode, sourcePlaces } from "./source-country.js";
 import { plainText, publicUrl } from "./adapters/common.js";
 import { workableCompanyBoard } from "./adapters/workable.js";
 import { describeJobPreferences } from "./official-job-preferences.js";
@@ -113,7 +114,13 @@ export async function discoverWorkableJobs(input: DiscoverOfficialJobsInput, exe
       const skills = matchedSkills(item.title + "\n" + text, input);
       const relatedSkills = relatedOfficialSkills(item.title + "\n" + text, input);
       if (input.skills.length && !skills.some(s => input.skills.includes(s)) && !relatedSkills.length) return;
-      const brief = { title: item.title, company: item.company.title, jobId: item.id, location: locations(item).join(" / ").slice(0, 5000),
+      const actualLocations = locations(item);
+      const primary = item.location;
+      const countryCode = resolveSourceCountryCode(primary?.countryName ?? "");
+      const workLocations = actualLocations.flatMap((raw, index) => index === 0 && primary?.city
+        ? [{ raw, city: primary.city, ...(primary.subregion ? { region: primary.subregion } : {}), ...(countryCode ? { countryCode } : {}) }]
+        : sourcePlaces(raw));
+      const brief = { title: item.title, company: item.company.title, jobId: item.id, location: actualLocations.join(" / ").slice(0, 5000),
         matchedSkills: skills, ...(relatedSkills.length ? { relatedSkills } : {}), travel: "unknown" as const, availability: "unknown" as const };
       const agency = /\b(?:recruitment|recruiting agency|staffing|executive search|headhunters?)\b|人力资源服务|猎头/i.test(item.company.title)
         || /\b(?:our|a) client (?:is (?:seeking|looking for|hiring)|seeks)\b|on behalf of our client|为客户招聘|代客户招|受客户委托/i.test(text);
@@ -138,7 +145,7 @@ export async function discoverWorkableJobs(input: DiscoverOfficialJobsInput, exe
       const extra = await workableCompanyBoard(org.id, org.title, org.url, execution.registeredSources ?? []);
       const companyWebsite = publicUrl(org.website);
       result.candidates.push({ ...brief, ...extra, ...(companyWebsite ? { companyWebsite } : {}), ...describeJobPreferences(text, item.company.title), url: item.url, description: text,
-        verification: "official-detail", availability: "open", detailEvidenceUrl: new URL("jobs/" + item.id, endpoint).href, verificationEvidence: "已读取 Workable 职位详情与同一发布主体的招聘专页，招聘系统将该职位列为 published。" });
+        verification: "official-detail", availability: "open", locations: workLocations.slice(0, 1000), detailEvidenceUrl: new URL("jobs/" + item.id, endpoint).href, verificationEvidence: "已读取 Workable 职位详情与同一发布主体的招聘专页，招聘系统将该职位列为 published。" });
     } catch { context.throwIfCancelled(); readsFailed++; }
   });
   result.candidates.sort((a, b) => rankOfficialJob(b, input) - rankOfficialJob(a, input) || a.url.localeCompare(b.url));

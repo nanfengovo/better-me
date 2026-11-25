@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { createToolRegistry, MapReferencesResultSchema, JobQueryResultSchema, type AtlasDataset, type JobLocation, type SourceDefinition, type TrustedToolContext, type ToolResult } from "@better-me/opportunities";
@@ -117,6 +120,103 @@ test("authenticated map-reference HTTP and jobs.search reuse the bound projectio
     const stale = await fetch(route, { method: "POST", headers, body: JSON.stringify({ expectedRevision: revision - 1 }) });
     failure(await stale.json() as ToolResult, "stale-version");
   } finally { await http.close(); await application.shutdown(); repository.close(); }
+});
+
+test("jobs.search binds map references and jobs to one SQLite snapshot during enrichment", { timeout: 10_000 }, async () => {
+  const directory = await mkdtemp(join(tmpdir(), "betterme-city-reference-search-"));
+  const database = join(directory, "jobs.sqlite");
+  const at = "2026-10-19T00:00:00.000Z";
+  const writer = openJobRepository(database, { now: () => at });
+  const reader = openJobRepository(database, { readOnly: true });
+  const gazetteer = localProvider();
+  const entered = Promise.withResolvers<void>();
+  const released = Promise.withResolvers<void>();
+  let lookups = 0;
+  let reads = 0;
+  const application = createJobApplication({
+    repository: { ...reader, readSnapshot: async () => { reads++; return reader.readSnapshot(); } },
+    backgroundEnrichment: false,
+    now: () => at,
+    mapReferenceProvider: {
+      ...gazetteer,
+      async resolveMapReferences(locations, lookupContext) {
+        if (++lookups === 1) {
+          entered.resolve();
+          await released.promise;
+        }
+        return gazetteer.resolveMapReferences(locations, lookupContext);
+      },
+    },
+  });
+  const token = "synthetic-city-concurrency-token-1234567890";
+  const origin = "http://localhost:5173";
+  const http = createJobHttpServer({ registry: application.registry, token, allowedOrigins: [origin], port: 0 });
+  try {
+    const source: SourceDefinition = {
+      sourceId: "synthetic-city-concurrency", name: "Synthetic source", adapterId: "synthetic", adapterVersion: "1",
+      capabilities: ["list-jobs"], runtime: ["local-service"], entityType: "job-posting", enabled: false, status: "disabled", remoteFilters: [],
+      endpointPolicy: { allowedHosts: ["careers.example.test"], allowedPathPrefixes: ["/"], requireHttps: true, allowRedirects: false, maxRedirects: 0 },
+      attribution: { label: "Synthetic source", usage: "metadata", requiresAttribution: true },
+      refreshPolicy: { mode: "manual", minIntervalSeconds: 0, maxRecords: 10, maxPages: 1, requestsPerMinute: 10 },
+    };
+    const projection = await projectSourcePage(await writer.readSnapshot(), source, {
+      observedAt: at,
+      records: [{
+        entityType: "job-posting", sourceRecordId: "city-engineer", url: "https://careers.example.test/jobs/city-engineer",
+        title: "Synthetic engineer", companyName: "Synthetic company", description: "Synthetic job requirements.",
+        locations: [{ raw: "上海市-浦东新区", city: "上海市", countryCode: "CN" }],
+        compensations: [], workMode: "on-site", employmentType: "social", remoteEligibleRegions: [],
+        availability: "unknown", completeness: "detail", evidence: [], warnings: [],
+      }],
+      coverage: { complete: true, partial: false, fetchedRecords: 1, appliedFilters: [], ignoredFilters: [] },
+      warnings: [],
+    }, "synthetic-city-concurrency");
+    const imported = await writer.importSnapshot(projection.delta, { actorScope: "local-owner", idempotencyKey: "synthetic-city-concurrency" });
+    const { url } = await http.listen();
+    const input = { mapCityReferences: true, market: "domestic" };
+    const sendSearch = (auth?: string) => fetch(`${url}/api/v1/jobs/search`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: origin, ...(auth ? { Authorization: `Bearer ${auth}` } : {}) },
+      body: JSON.stringify(input),
+      signal: AbortSignal.timeout(5_000),
+    });
+    assert.equal((await sendSearch()).status, 401);
+    assert.deepEqual([reads, lookups], [0, 0]);
+
+    const firstRequest = sendSearch(token);
+    await Promise.race([entered.promise, firstRequest.then(() => { throw new Error("Search completed before the provider paused."); })]);
+    const enrichment = await writer.processEnrichmentBatch();
+    assert.equal(enrichment.changedJobs, 1);
+    assert.equal(enrichment.revision, imported.revision + 1);
+    released.resolve();
+
+    async function result(response: Response) {
+      const payload = await response.json() as ToolResult;
+      assert.equal(response.status, 200, JSON.stringify(payload));
+      assert.ok(payload.ok);
+      return JobQueryResultSchema.parse(payload.value);
+    }
+    const first = await result(await firstRequest);
+    assert.equal(first.snapshotVersion, imported.revision);
+    assert.equal(first.totalJobs, 1);
+    assert.equal(first.items[0]?.locations[0]?.district, undefined);
+    assert.equal(first.items[0]?.mapReferences?.[0]?.label, "上海市");
+    assert.equal(first.mapBuckets[0]?.positionBasis, "city-reference");
+    assert.equal(reads, 1, "The blocked search reads its index once.");
+
+    const next = await result(await sendSearch(token));
+    assert.equal(next.snapshotVersion, enrichment.revision);
+    assert.equal(next.items[0]?.locations[0]?.district, "浦东新区");
+    assert.equal(next.items[0]?.mapReferences?.[0]?.label, "上海市");
+    assert.equal(reads, 2, "The next search sees enrichment from its own single read.");
+  } finally {
+    released.resolve();
+    await http.close();
+    await application.shutdown();
+    reader.close();
+    writer.close();
+    await rm(directory, { recursive: true, force: true });
+  }
 });
 
 test("cancellation discards late provider results and leaves the source snapshot unchanged", async () => {

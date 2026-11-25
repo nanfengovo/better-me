@@ -31,7 +31,7 @@ export async function discoverEightfoldJobs(input: DiscoverOfficialJobsInput, ex
         if (input.skills.length ? !matchedSkills.some(s => input.skills.includes(s)) : !roleMatch) return;
         if (input.role && discoveryRoleScore("Software Engineer", input) && !roleMatch) return;
         return { url: row.url, company: "Microsoft", companyWebsite: "https://www.microsoft.com/", title: job.title, jobId: row.id,
-          location: job.locations.map(place => place.raw).join(" / ").slice(0, 5000), description: job.description.slice(0, 60_000), matchedSkills,
+          location: job.locations.map(place => place.raw).join(" / ").slice(0, 5000), locations: job.locations, workMode: job.workMode, description: job.description.slice(0, 60_000), matchedSkills,
           availability: "open", verification: "official-detail", detailEvidenceUrl: row.url,
           verificationEvidence: "微软当前招聘目录与其职位详情中的发布主体、职位编号相互对应。",
           ...describeJobPreferences(job.description, "Microsoft"),

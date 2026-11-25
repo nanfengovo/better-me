@@ -1,13 +1,17 @@
 import { z } from "zod";
-import { AtlasDatasetSchema, CountryCodeSchema, EntityIdSchema, type AtlasDataset, type CanonicalJob, type Company, type JobLocation } from "./schema.js";
+import { AtlasDatasetSchema, CountryCodeSchema, EntityIdSchema, type AtlasDataset, type CanonicalJob, type Company, type JobLocation, type SourceListing } from "./schema.js";
 import { deriveEntityId } from "./identity.js";
 import { normalizeCompensation, salaryMetric, FxSnapshotSchema, type FxSnapshot } from "./compensation.js";
 import { distanceToLocations, evaluateLocationDistance, Wgs84CoordinateSchema } from "./geo.js";
 import { classifyCompany, CompanyColorConfigSchema, resolveCompanyColor, type CompanyColorConfig } from "./colors.js";
 import { normalizeGeographicName } from "./geocoding.js";
+import { splitDisclosedLocationText } from "./disclosed-locations.js";
 import { MapReferencesResultSchema, type MapReferencesResult } from "./map-references.js";
 import { buildCityReferenceBuckets, prepareCityMapReferences, type ResolvedCityMapReference } from "./query-map-references.js";
 import { createJobQueryIndex, type JobQueryIndex, type QueryIndexContext } from "./query-index.js";
+import { analyzeAiJobRelevance } from "./ai-job-relevance.js";
+import { latestListingPublication, matchPublicationAgeDays, publicationAgeDays, PublicationFilterSchema } from "./publication.js";
+import { matchCardSalary, SalaryBandSchema } from "./salary-bands.js";
 
 const ids = () => z.array(z.string().trim().min(1).max(240)).max(200).default([]);
 const entityIds = () => z.array(EntityIdSchema).max(200).default([]);
@@ -19,6 +23,9 @@ const BoundsSchema = z.tuple([
 export const JobQuerySchema = z.object({
   schemaVersion: z.literal(1).default(1),
   search: z.object({ text: z.string().trim().max(300), mode: z.enum(["fuzzy", "exact"]).default("fuzzy") }).strict().optional(),
+  keywordLeadsOnly: z.boolean().optional(),
+  publication: PublicationFilterSchema.optional(),
+  salaryBand: SalaryBandSchema.optional(),
   market: z.enum(["domestic", "global", "overseas"]).default("global"),
   /** Country and region constraints must match the same office, including multi-office jobs. */
   workCountryCodes: z.array(CountryCodeSchema).max(300).default([]),
@@ -31,6 +38,8 @@ export const JobQuerySchema = z.object({
   workRegionGroups: z.array(z.array(z.string().trim().min(1).max(300)).min(1).max(500)).max(3).optional(),
   /** Explicit canonical-job subset; an empty subset matches nothing. */
   jobIds: z.array(EntityIdSchema).max(100_000).optional(),
+  /** Explicit office subset, applied to both matching and map locations. */
+  locationIds: z.array(EntityIdSchema).max(100_000).optional(),
   controllerJurisdictions: z.array(z.union([z.string().regex(/^[A-Z]{2}$/), z.literal("unknown")])).max(300).default([]),
   ownershipKinds: z.array(z.enum(["state", "private", "dispersed", "joint", "unknown"])).max(5).default([]), sourceIds: entityIds(),
   employmentTypes: z.array(z.enum(["social", "campus", "internship", "unknown"])).max(4).default([]),
@@ -48,6 +57,7 @@ export const JobQuerySchema = z.object({
   distance: z.object({
     anchorRef: z.string().min(1).max(200), maxKm: z.number().finite().nonnegative().max(40_100).optional(),
     allowCityEstimate: z.boolean().default(false), includeUnknown: z.boolean().default(false),
+    requireExact: z.boolean().optional(),
   }).strict().optional(),
   viewport: z.object({ enabled: z.boolean(), bounds: BoundsSchema }).strict().optional(),
   sort: z.object({ field: z.enum(["relevance", "salary", "distance", "updated"]).default("relevance"), direction: z.enum(["asc", "desc"]).default("desc") }).strict().prefault({}),
@@ -226,7 +236,24 @@ export function getSearchTermMatchQuality(haystack: string, term: string, fuzzy:
   return matchQuality(haystack, term, fuzzy);
 }
 
-function matchQuality(haystack: string, term: string, fuzzy: boolean, words?: Map<string, boolean>): number {
+function groupFuzzyWords(text: string): Map<number, string[]> {
+  const groups = new Map<number, string[]>();
+  for (const word of new Set(text.split(" "))) {
+    if (exactTechnicalTerms.has(word)) continue;
+    const group = groups.get(word.length);
+    if (group) group.push(word);
+    else groups.set(word.length, [word]);
+  }
+  return groups;
+}
+
+function matchQuality(
+  haystack: string,
+  term: string,
+  fuzzy: boolean,
+  words?: Map<string, boolean>,
+  descriptionWords?: () => Map<number, string[]>,
+): number {
   if (containsNormalizedPhrase(haystack, term)) return 1;
   if (!fuzzy || exactTechnicalTerms.has(term)) return 0;
   if (/^\p{Script=Han}{3,}$/u.test(term)) {
@@ -234,15 +261,27 @@ function matchQuality(haystack: string, term: string, fuzzy: boolean, words?: Ma
     const hits = [...grams].filter((gram) => haystack.includes(gram)).length;
     return hits >= Math.max(2, Math.ceil(grams.size * 0.65)) ? 0.55 : 0;
   }
-  return haystack.split(" ").some((word) => {
-    if (exactTechnicalTerms.has(word)) return false;
-    if (words?.has(word)) return words.get(word)!;
+  if (term.length < 4) return 0;
+  const matchesWord = (word: string) => {
+    const cached = words?.get(word);
+    if (cached !== undefined) return cached;
     const matches = closeWord(term, word);
     // Query-local and bounded: shared JD vocabulary need not run edit-distance
     // once per job, while arbitrary descriptions cannot grow an unbounded cache.
     if (words && words.size < 4096) words.set(word, matches);
     return matches;
-  }) ? 0.6 : 0;
+  };
+  if (descriptionWords) {
+    // Reuse this description's tokens across aliases and AND terms. The edit
+    // distance cannot match a token outside the same UTF-16 length window.
+    const groups = descriptionWords();
+    const max = term.length >= 8 ? 2 : 1;
+    for (let length = term.length - max; length <= term.length + max; length++) {
+      if (groups.get(length)?.some(matchesWord)) return 0.6;
+    }
+    return 0;
+  }
+  return haystack.split(" ").some(word => !exactTechnicalTerms.has(word) && matchesWord(word)) ? 0.6 : 0;
 }
 
 function lookupAliases(term: string, aliases?: Record<string, string[]>): string[] {
@@ -262,6 +301,9 @@ function searchScore(job: CanonicalJob, company: Company, locations: JobLocation
     ["description", 1, job.description],
   ] as Array<[string, number, string]>).map(([field, weight, value]) => ({ field, weight, value: normalizeSearchText(value) }));
   if (!alternatives.length) return { score: 0, fields: [] };
+  const description = normalized.find(field => field.field === "description")?.value ?? "";
+  let groupedDescription: Map<number, string[]> | undefined;
+  const descriptionWords = () => groupedDescription ??= groupFuzzyWords(description);
   let score = 0;
   const matched = new Set<string>();
   for (const candidates of alternatives) {
@@ -271,7 +313,7 @@ function searchScore(job: CanonicalJob, company: Company, locations: JobLocation
       for (const candidate of candidates) {
         let words = wordMatches?.get(candidate);
         if (wordMatches && !words) { words = new Map(); wordMatches.set(candidate, words); }
-        const candidateQuality = matchQuality(field.value, candidate, query.search!.mode === "fuzzy", words);
+        const candidateQuality = matchQuality(field.value, candidate, query.search!.mode === "fuzzy", words, field.field === "description" ? descriptionWords : undefined);
         if (candidateQuality > quality) {
           quality = candidateQuality;
           if (quality === 1) break;
@@ -308,16 +350,23 @@ function regionMatch(location: JobLocation, ids: string[]): boolean {
   return !ids.length || ids.some((id) => [location.regionId, location.countryCode, location.region, location.city, location.district].includes(id));
 }
 
-function regionTextMatch(location: JobLocation, text: string | undefined): boolean {
-  return text === undefined || [...(location.userResolution ? [] : [location.raw]), location.regionId, location.region, location.city, location.district].some((value) =>
-    value !== undefined && normalizeGeographicName(value).includes(text));
+function geographicFields(location: JobLocation) {
+  const fields = [location.regionId, location.region, location.city, location.district];
+  // Legacy multi-office strings remain display evidence, but cannot supply
+  // any missing field for an exact location filter.
+  if (!location.userResolution && splitDisclosedLocationText(location.raw).length === 1) fields.push(location.raw);
+  return fields.filter((value): value is string => value !== undefined).map(normalizeGeographicName);
 }
 
-function regionGroupsMatch(location: JobLocation, groups: string[][]): boolean {
-  if (!groups.length) return true;
-  const fields = [...(location.userResolution ? [] : [location.raw]), location.regionId, location.region, location.city, location.district]
-    .filter((value): value is string => value !== undefined).map(normalizeGeographicName);
-  return groups.every((group) => group.some((term) => fields.some((value) => value.includes(term))));
+/** A legacy single-listing job has unambiguous ownership even without ownership arrays. */
+function sourceContributions<T extends { id: string; evidence: readonly { observationId: string }[] }>(
+  values: readonly T[], selectedListings: readonly SourceListing[], field: "locationIds" | "compensationIds", singleListing: boolean,
+): T[] {
+  const explicit = new Set(selectedListings.flatMap(listing => listing[field] ?? []));
+  const legacy = selectedListings.filter(listing => listing[field] === undefined);
+  if (singleListing && legacy.length) return [...values];
+  const observationIds = new Set(legacy.flatMap(listing => listing.observationIds));
+  return values.filter(value => explicit.has(value.id) || value.evidence.some(ref => observationIds.has(ref.observationId)));
 }
 
 function filterSalary(salary: JobSearchItem["salary"], query: JobQuery): boolean {
@@ -403,12 +452,13 @@ export async function executeJobQuery(inputDataset: AtlasDataset, input: JobQuer
   const options = parsedOptions.data;
   // Freeze derived values for the UTC calendar day so cursors survive separate requests.
   const asOf = `${new Date(options.now ?? Date.now()).toISOString().slice(0, 10)}T00:00:00.000Z`;
+  const publicationAsOf = query.publication ? options.now ?? asOf : undefined;
   const dataset = index?.dataset ?? AtlasDatasetSchema.parse(inputDataset);
   if (query.mapCityReferences && !options.mapReferences) throw new JobQueryError("invalid-query", "城市分布参考尚未读取，请先取得当前索引的参考结果。");
   if ((query.distance || query.sort.field === "distance") && (!options.anchor || options.anchor.ref !== query.distance?.anchorRef)) throw new JobQueryError("anchor-required", "请先设置本次查询的本地距离参照点。");
   const { cursor, ...page } = query.page;
   const datasetFingerprint = index ? (index.fingerprint ??= fingerprint(dataset)) : fingerprint(dataset);
-  const queryId = await deriveEntityId("query", [await fingerprint({ ...query, page }), await datasetFingerprint, await fingerprint({ domestic: options.domesticCountryCodes ?? ["CN", "HK", "MO", "TW"], fx: options.fx, asOf, aliases: options.aliases, colors: options.colorConfig, ...(options.mapReferences ? { mapReferences: options.mapReferences } : {}) })]);
+  const queryId = await deriveEntityId("query", [await fingerprint({ ...query, page }), await datasetFingerprint, await fingerprint({ domestic: options.domesticCountryCodes ?? ["CN", "HK", "MO", "TW"], fx: options.fx, asOf, publicationAsOf, aliases: options.aliases, colors: options.colorConfig, ...(options.mapReferences ? { mapReferences: options.mapReferences } : {}) })]);
   let offset = 0;
   if (cursor) {
     const match = /^(query_[a-f0-9]{64}):(\d+)$/.exec(cursor);
@@ -419,15 +469,15 @@ export async function executeJobQuery(inputDataset: AtlasDataset, input: JobQuer
   void ignoredPage;
   const { now: ignoredNow, ...comparisonOptions } = options;
   void ignoredNow;
-  const key = JSON.stringify([filters, comparisonOptions, asOf]);
+  const key = JSON.stringify([filters, comparisonOptions, asOf, publicationAsOf]);
   let plan = index?.plans.get(key);
   if (!plan) {
     const { sort: ignoredSort, mapLevel: ignoredLevel, ...matchingFilters } = filters;
     void ignoredSort; void ignoredLevel;
-    const matchKey = JSON.stringify([matchingFilters, comparisonOptions, asOf]);
+    const matchKey = JSON.stringify([matchingFilters, comparisonOptions, asOf, publicationAsOf]);
     let matches = index?.matches.get(matchKey);
     if (!matches) {
-      matches = computeMatches(dataset, query, options, asOf, index);
+      matches = computeMatches(dataset, query, options, asOf, publicationAsOf, index);
       if (index) {
         index.matches.set(matchKey, matches);
         while (index.matches.size > 8) index.matches.delete(index.matches.keys().next().value!);
@@ -451,7 +501,7 @@ export async function executeJobQuery(inputDataset: AtlasDataset, input: JobQuer
   };
 }
 
-async function computeMatches(dataset: AtlasDataset, query: JobQuery, options: z.infer<typeof QueryOptionsSchema>, asOf: string, index?: QueryIndexContext): Promise<Omit<JobQueryResult, "queryId" | "normalizedQuery" | "nextCursor" | "mapBuckets">> {
+async function computeMatches(dataset: AtlasDataset, query: JobQuery, options: z.infer<typeof QueryOptionsSchema>, asOf: string, publicationAsOf: string | undefined, index?: QueryIndexContext): Promise<Omit<JobQueryResult, "queryId" | "normalizedQuery" | "nextCursor" | "mapBuckets">> {
   let cityReferences: Map<string, ResolvedCityMapReference> | undefined;
   if (options.mapReferences) {
     try { cityReferences = await prepareCityMapReferences(dataset, options.mapReferences); }
@@ -462,14 +512,17 @@ async function computeMatches(dataset: AtlasDataset, query: JobQuery, options: z
   const compensations = index?.compensations ?? new Map(dataset.compensations.map((compensation) => [compensation.id, compensation]));
   const listings = index?.listings ?? new Map(dataset.listings.map((listing) => [listing.id, listing]));
   const sources = index?.sources ?? new Map(dataset.sources.map((source) => [source.sourceId, source]));
+  const publicationObservations = publicationAsOf ? new Map(dataset.observations.map(row => [row.id, row])) : undefined;
+  const publicationTime = publicationAsOf ? Date.parse(publicationAsOf) : NaN;
   const alternatives = normalizeSearchText(query.search?.text ?? "").split(" ").filter(Boolean)
-    .map(term => [term, ...lookupAliases(term, options.aliases).map(normalizeSearchText).filter(Boolean)]);
+    .map(term => [...new Set([term, ...lookupAliases(term, options.aliases).map(normalizeSearchText).filter(Boolean)])]);
   const wordMatches = index ? new Map<string, Map<string, boolean>>() : undefined;
   const domestic = new Set(options.domesticCountryCodes ?? ["CN", "HK", "MO", "TW"]);
   const workRegionText = query.workRegionText === undefined ? undefined : normalizeGeographicName(query.workRegionText);
   const workRegionGroups = (query.workRegionGroups ?? []).map((group) => group.map(normalizeGeographicName));
   const hasLocationFilter = query.workCountryCodes.length > 0 || query.workRegionIds.length > 0 || workRegionText !== undefined || workRegionGroups.length > 0;
   const selectedJobIds = query.jobIds === undefined ? undefined : new Set(query.jobIds);
+  const selectedLocationIds = query.locationIds === undefined ? undefined : new Set(query.locationIds);
   const items: JobSearchItem[] = [];
   for (const job of index?.candidates(query) ?? dataset.jobs) {
     if (selectedJobIds && !selectedJobIds.has(job.id)) continue;
@@ -478,27 +531,49 @@ async function computeMatches(dataset: AtlasDataset, query: JobQuery, options: z
     const facts = index?.facts.get(company.id) ?? companyFacts(company);
     if ((query.controllerJurisdictions.length && !query.controllerJurisdictions.some((country) => facts.countries.includes(country))) || (query.ownershipKinds.length && !query.ownershipKinds.some((kind) => facts.ownership.includes(kind)))) continue;
     const jobListings = job.listingIds.map((id) => listings.get(id)!);
-    if (query.sourceIds.length && !jobListings.some((listing) => query.sourceIds.includes(listing.sourceId))) continue;
-    const jobLocations = job.locationIds.map((id) => locations.get(id)!);
-    let matchedLocations = jobLocations.filter((location) => (query.includeUnknownLocations || location.countryCode !== undefined)
-      && (!query.workCountryCodes.length || location.countryCode !== undefined && query.workCountryCodes.includes(location.countryCode))
-      && regionMatch(location, query.workRegionIds) && regionTextMatch(location, workRegionText) && regionGroupsMatch(location, workRegionGroups)
-      && (!query.viewport?.enabled || inBounds({ coordinates: location.coordinates ?? (job.workMode === "remote" ? undefined : cityReferences?.get(location.id)?.coordinates) }, query.viewport.bounds))
-      && (query.market === "global" || (location.countryCode ? domestic.has(location.countryCode) === (query.market === "domestic") : query.includeUnknownLocations)));
+    const selectedListings = query.sourceIds.length ? jobListings.filter(listing => query.sourceIds.includes(listing.sourceId)) : jobListings;
+    if (query.sourceIds.length && !selectedListings.length) continue;
+    const allJobLocations = job.locationIds.map((id) => locations.get(id)!);
+    const jobLocations = query.sourceIds.length ? sourceContributions(allJobLocations, selectedListings, "locationIds", jobListings.length === 1) : allJobLocations;
+    let matchedLocations = jobLocations.filter((location) => {
+      const fields = workRegionText !== undefined || workRegionGroups.length ? geographicFields(location) : [];
+      const contains = (term: string) => fields.some(value => value.includes(term));
+      return (!selectedLocationIds || selectedLocationIds.has(location.id))
+        && (query.includeUnknownLocations || location.countryCode !== undefined)
+        && (!query.workCountryCodes.length || location.countryCode !== undefined && query.workCountryCodes.includes(location.countryCode))
+        && regionMatch(location, query.workRegionIds) && (workRegionText === undefined || contains(workRegionText))
+        && workRegionGroups.every(group => group.some(contains))
+        && (!query.viewport?.enabled || inBounds({ coordinates: location.coordinates ?? (job.workMode === "remote" ? undefined : cityReferences?.get(location.id)?.coordinates) }, query.viewport.bounds))
+        && (query.market === "global" || (location.countryCode ? domestic.has(location.countryCode) === (query.market === "domestic") : query.includeUnknownLocations));
+    });
+    if (selectedLocationIds && !matchedLocations.length) continue;
     const spatialFilter = !query.includeUnknownLocations || query.market !== "global" || hasLocationFilter || query.viewport?.enabled;
     if (spatialFilter && !matchedLocations.length && !(query.includeUnknownLocations && !jobLocations.length && !query.viewport?.enabled && !hasLocationFilter)) continue;
     const anchor = options.anchor ? { latitude: options.anchor.latitude, longitude: options.anchor.longitude, coordinateSystem: options.anchor.coordinateSystem } : undefined;
     if (query.distance && anchor) {
+      const distanceFilter = query.distance;
       matchedLocations = matchedLocations.filter((location) => {
-        const value = evaluateLocationDistance(anchor, location, { allowCityEstimate: query.distance!.allowCityEstimate }).distance;
-        return value ? query.distance!.maxKm === undefined || value.km <= query.distance!.maxKm : query.distance!.includeUnknown;
+        const value = evaluateLocationDistance(anchor, location, { allowCityEstimate: distanceFilter.allowCityEstimate }).distance;
+        if (!value) return distanceFilter.includeUnknown && !distanceFilter.requireExact;
+        return (!distanceFilter.requireExact || !value.estimated) && (distanceFilter.maxKm === undefined || value.km <= distanceFilter.maxKm);
       });
-      if (!matchedLocations.length && (!query.distance.includeUnknown || jobLocations.length)) continue;
+      if (!matchedLocations.length && (!distanceFilter.includeUnknown || distanceFilter.requireExact || jobLocations.length)) continue;
     }
     const relevance = searchScore(job, company, matchedLocations, query, alternatives, index, wordMatches);
     if (!relevance) continue;
+    if (query.keywordLeadsOnly && !analyzeAiJobRelevance(job, query.search?.text ?? "", company.names[0]).isPenetrated) continue;
     const matchedLocationIds = new Set(matchedLocations.map((location) => location.id));
-    const salaryRecords = job.compensationIds.map((id) => compensations.get(id)!).filter((compensation) => !compensation.locationIds?.length || compensation.locationIds.some((id) => matchedLocationIds.has(id)));
+    const allSalaryRecords = job.compensationIds.map((id) => compensations.get(id)!);
+    // For merged jobs, a listing-wide amount from an office outside this view
+    // cannot become the salary of the selected office.
+    const officeScope = (spatialFilter || selectedLocationIds || query.distance) && jobListings.length > 1 && matchedLocations.length;
+    const salaryListings = officeScope
+      ? selectedListings.filter(listing => sourceContributions(matchedLocations, [listing], "locationIds", false).length)
+      : selectedListings;
+    const selectedSalaryRecords = query.sourceIds.length || officeScope
+      ? sourceContributions(allSalaryRecords, salaryListings, "compensationIds", jobListings.length === 1)
+      : allSalaryRecords;
+    const salaryRecords = selectedSalaryRecords.filter(compensation => !compensation.locationIds?.length || compensation.locationIds.some(id => matchedLocationIds.has(id)));
     const salaryCandidates = salaryRecords.map((compensation) => normalizeCompensation(compensation, { fx: options.fx, now: asOf, allowMonthlyEstimate: query.salary?.includeEstimates ?? true }));
     const metric = query.salary?.metric ?? "min";
     const comparable = salaryCandidates.filter((value) => value.cnyAnnual && (query.salary?.includeEstimates !== false || !value.estimated));
@@ -512,10 +587,17 @@ async function computeMatches(dataset: AtlasDataset, query: JobQuery, options: z
     if (query.distance && ((!distance && !query.distance.includeUnknown) || (distance && query.distance.maxKm !== undefined && distance.km > query.distance.maxKm))) continue;
     const color = resolveCompanyColor(company, options.colorConfig);
     const mapReferences = job.workMode === "remote" ? [] : matchedLocations.flatMap(location => cityReferences?.get(location.id) ?? []);
-    items.push({ job, company, locations: matchedLocations, ...(salary ? { salary } : {}), ...(salaryCny !== undefined ? { salaryCny } : {}), ...(distance ? { distance } : {}), salaryCandidates, salarySelection, salaryLocationScope: salaryRecords.some((record) => !record.locationIds?.length) ? "unscoped" : "bound", color, relevance: relevance.score, matchedFields: relevance.fields,
+    const item: JobSearchItem = { job, company, locations: matchedLocations, ...(salary ? { salary } : {}), ...(salaryCny !== undefined ? { salaryCny } : {}), ...(distance ? { distance } : {}), salaryCandidates, salarySelection, salaryLocationScope: salaryRecords.some((record) => !record.locationIds?.length) ? "unscoped" : "bound", color, relevance: relevance.score, matchedFields: relevance.fields,
       ...(mapReferences.length ? { mapReferences } : {}),
-      sources: jobListings.map((listing) => ({ sourceId: listing.sourceId, label: sources.get(listing.sourceId)!.name, ...(listing.canonicalUrl ? { url: listing.canonicalUrl } : {}), listingId: listing.id })),
-    });
+      sources: selectedListings.map((listing) => ({ sourceId: listing.sourceId, label: sources.get(listing.sourceId)!.name, ...(listing.canonicalUrl ? { url: listing.canonicalUrl } : {}), listingId: listing.id })),
+    };
+    if (query.salaryBand && !matchCardSalary(item, query.salaryBand)) continue;
+    if (query.publication && publicationObservations) {
+      const listing = item.sources[0] && listings.get(item.sources[0].listingId);
+      const disclosure = listing && latestListingPublication(listing, publicationObservations);
+      if (!disclosure || disclosure.conflicting || !matchPublicationAgeDays(publicationAgeDays(disclosure, publicationTime), query.publication)) continue;
+    }
+    items.push(item);
   }
   const facets: JobQueryResult["facets"] = { countries: {}, controllerJurisdictions: {}, ownership: {}, sources: {} };
   let mappedJobs = 0, locationPinCount = 0, cityReferenceJobs = 0, cityReferencePinCount = 0, mapVisibleJobs = 0;
@@ -593,8 +675,9 @@ export function createJobQueryService(repository: { readSnapshot(): Promise<Atla
     index: JobQueryIndex;
   }>();
   return {
-    search: async (input: JobQueryInput, options?: QueryOptions) => {
+    search: async (input: JobQueryInput, options?: QueryOptions | ((snapshot: AtlasDataset) => QueryOptions | Promise<QueryOptions>)) => {
       const snapshot = await repository.readSnapshot();
+      const resolvedOptions = typeof options === "function" ? await options(snapshot) : options;
       const cached = indexes.get(snapshot);
       if (
         cached
@@ -606,7 +689,7 @@ export function createJobQueryService(repository: { readSnapshot(): Promise<Atla
         && cached.observationCount === snapshot.observations.length
         && cached.sourceCount === snapshot.sources.length
       ) {
-        return cached.index.search(input, options);
+        return cached.index.search(input, resolvedOptions);
       }
       const index = createJobQueryIndex(snapshot);
       indexes.set(snapshot, {
@@ -619,7 +702,7 @@ export function createJobQueryService(repository: { readSnapshot(): Promise<Atla
         sourceCount: snapshot.sources.length,
         index,
       });
-      return index.search(input, options);
+      return index.search(input, resolvedOptions);
     },
   };
 }

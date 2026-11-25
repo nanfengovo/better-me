@@ -1,5 +1,6 @@
 import { includesSearchText, type SourceDefinition } from "@better-me/opportunities";
 import { z } from "zod";
+import { resolveSourceCountryCode } from "./source-country.js";
 import { plainText } from "./adapters/common.js";
 import { companyBoardFromOfficialJob } from "./career-discovery.js";
 import { discoveryRegion, discoveryRoleScore, interleaveEmployers, mapDiscoveryItems, matchedOfficialSkills, officialQuerySkills, relatedOfficialSkills } from "./official-discovery-coverage.js";
@@ -107,8 +108,11 @@ export async function discoverSmartRecruitersJobs(input: DiscoverOfficialJobsInp
       const company = record.company.name;
       const board = await companyBoardFromOfficialJob({ verification: "official-detail", url: posting.href, company }, execution.registeredSources);
       const located = record.location;
+      const raw = (located.fullLocation || [located.city, located.region, located.country].filter(Boolean).join(", ")).slice(0, 5000);
+      const countryCode = resolveSourceCountryCode(located.country ?? "");
       return { url: posting.href, company, jobId: record.id, title: record.name, description, matchedSkills: matched, ...(relatedSkills.length ? { relatedSkills } : {}), ...board,
-        location: (located.fullLocation || [located.city, located.region, located.country].filter(Boolean).join(", ")).slice(0, 5000),
+        location: raw, ...(raw ? { locations: [{ raw, ...(located.city ? { city: located.city } : {}),
+          ...(located.region ? { region: located.region } : {}), ...(countryCode ? { countryCode } : {}) }] } : {}),
         ...describeJobPreferences(description, company), verification: "official-detail", availability: "open", detailEvidenceUrl: url.href,
         verificationEvidence: "SmartRecruiters 企业租户与岗位编号一致，招聘系统的职位详情目前标为 active、PUBLIC。" };
     } catch { context.throwIfCancelled(); failures++; return; }

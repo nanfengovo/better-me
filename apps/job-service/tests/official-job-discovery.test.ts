@@ -3,7 +3,9 @@ import test from "node:test";
 import { createToolRegistry, type TrustedToolContext, type ToolResult } from "@better-me/opportunities";
 import type { OfficialJobDiscoveryResult } from "@better-me/source-adapters";
 import { createOfficialJobDiscoveryTools } from "../src/official-job-discovery.ts";
+import { applyOfficialJobAvailability } from "../src/official-job-closure.ts";
 import { openJobRepository } from "../src/repository.ts";
+import { projectSourcePage } from "../src/projection.ts";
 import type { ImportReceipt } from "../src/repository-schema.ts";
 
 function context(key?: string, actorScope = "local-owner"): TrustedToolContext {
@@ -314,4 +316,90 @@ test("saving a Greenhouse alias and syncing its verified board keep one job rega
       assert.ok(snapshot.listings.every(listing => listing.canonicalJobId === saved.jobIds[0]));
     } finally { await app.shutdown(); repo.close(); }
   }
+});
+
+test("official discovery preserves disclosed offices, and a later unknown observation cannot keep a closed job on the map", async () => {
+  let observedAt = "2026-11-25T01:00:00.000Z";
+  const job = { url: "https://jobs.lever.co/example/posting", company: "Example", title: "Software Engineer", jobId: "req-map",
+    description: "C# software development.", verification: "official-detail" as const, availability: "open" as "open" | "unknown",
+    verificationEvidence: "Employer tenant", matchedSkills: ["C#"], travel: "unknown" as const,
+    locations: [
+      { raw: "上海市浦东新区", city: "上海", countryCode: "CN" },
+      { raw: "深圳市南山区", city: "深圳", countryCode: "CN" },
+    ] };
+  const repo = openJobRepository(":memory:", { now: () => observedAt });
+  const transport = { async request() { throw new Error("No external reads"); } };
+  const tools = createToolRegistry(createOfficialJobDiscoveryTools({ repository: repo, now: () => observedAt, transport },
+    async () => ({ observedAt, status: "partial", queries: [], candidates: [job], warnings: [] })));
+  const app = createJobApplication({ repository: repo, now: () => observedAt, transport });
+  const save = async (key: string) => {
+    const result = success(await tools.execute<OfficialJobDiscoveryResult>("jobs.discover-official", { role: "Software Engineer", skills: ["C#"] }, context()));
+    return success(await tools.execute<ImportReceipt>("jobs.import-discovered-official", { candidateId: result.candidates[0]!.candidateId }, context(key)));
+  };
+  try {
+    await save("multi-office");
+    const current = await repo.readSnapshot();
+    assert.deepEqual(current.locations.map(place => place.city).sort(), ["上海", "深圳"]);
+    for (const location of current.locations) assert.deepEqual(location.evidence.map(ref => ref.quote), [location.raw]);
+    const shenzhen = success(await app.registry.execute<{ totalJobs: number; mapBuckets: { label: string }[] }>(
+      "jobs.search", { workRegionGroups: [["深圳"], ["南山区"]], mapCityReferences: true }, context(),
+    ));
+    assert.equal(shenzhen.totalJobs, 1);
+    assert.deepEqual(shenzhen.mapBuckets.map(row => row.label), ["深圳"]);
+    observedAt = "2026-11-25T03:00:00.000Z";
+    job.availability = "unknown";
+    await save("unknown-detail");
+    const closure = { url: job.url, evidenceUrl: job.url, observedAt: "2026-11-25T02:00:00.000Z", reason: "page-disclosure" as const, nativeJobId: job.jobId };
+    assert.equal(await applyOfficialJobAvailability(repo, job, closure, "local-owner", () => {}), "applied");
+    const closed = await repo.readSnapshot();
+    assert.equal(closed.jobs[0]!.status, "closed");
+    assert.deepEqual(closed.observations.map(row => row.availability).sort(), ["closed", "open", "unknown"]);
+    const filtered = success(await app.registry.execute<{ totalJobs: number; mapBuckets: unknown[] }>("jobs.search", { mapCityReferences: true }, context()));
+    assert.equal(filtered.totalJobs, 0);
+    assert.deepEqual(filtered.mapBuckets, []);
+  } finally { await app.shutdown(); repo.close(); }
+});
+
+test("verified publisher closure applies to every historical listing of the same official identity", async () => {
+  const at = "2026-11-25T01:00:00.000Z";
+  const later = "2026-11-25T02:00:00.000Z";
+  const job = { verification: "official-detail" as const, company: "Synthetic", description: "C# development",
+    verificationEvidence: "Employer job detail", availability: "open" as const, title: "C# Engineer",
+    url: "https://jobs.lever.co/example/office-1234", jobId: "office-1234", matchedSkills: ["C#"], travel: "unknown" as const };
+  const repo = openJobRepository(":memory:", { now: () => later });
+  async function index(sourceId: string) {
+    const source = {
+      sourceId, name: sourceId, adapterId: "lever", adapterVersion: "1", capabilities: ["list-jobs" as const],
+      runtime: ["local-service" as const], entityType: "job-posting" as const, enabled: true, status: "active" as const, remoteFilters: [],
+      options: { company: "example" }, endpointPolicy: {
+        allowedHosts: ["jobs.lever.co"], allowedPathPrefixes: ["/"], requireHttps: true, allowRedirects: false, maxRedirects: 0,
+      }, attribution: { label: sourceId, usage: "metadata" as const, requiresAttribution: true },
+      refreshPolicy: { mode: "manual" as const, minIntervalSeconds: 0, maxRecords: 10, maxPages: 1, requestsPerMinute: 10 },
+    };
+    const record = { url: job.url, sourceRecordId: job.jobId, entityType: "job-posting" as const, companyName: job.company, title: job.title,
+      description: job.description, availability: "open" as const, availabilityBasis: "source-explicit" as const, completeness: "detail" as const,
+      locations: [{ raw: "上海", countryCode: "CN", city: "上海" }], workMode: "on-site" as const, employmentType: "social" as const,
+      remoteEligibleRegions: [], compensations: [], evidence: [], warnings: [] };
+    const page = { observedAt: at, records: [record],
+      coverage: { complete: true, partial: false, fetchedRecords: 1, appliedFilters: [], ignoredFilters: [] }, warnings: [] };
+    const result = await projectSourcePage(await repo.readProjectionSnapshot(), source, page, "synthetic-" + sourceId);
+    await repo.importSnapshot(result.delta, { actorScope: "local-owner", idempotencyKey: "synthetic-" + sourceId });
+  }
+  try {
+    await index("historic-lever");
+    await index("replacement-lever");
+    assert.deepEqual((await repo.readSnapshot()).jobs.map(row => row.status), ["open", "open"]);
+    const closure = { url: job.url, evidenceUrl: job.url, observedAt: later, reason: "page-disclosure" as const, nativeJobId: job.jobId };
+    assert.equal(await applyOfficialJobAvailability(repo, job, closure, "local-owner", () => {}), "applied");
+    const closed = await repo.readSnapshot();
+    assert.deepEqual(closed.jobs.map(row => row.status), ["closed", "closed"]);
+    assert.equal(closed.observations.filter(row => row.availability === "closed").length, 2);
+    assert.equal(await applyOfficialJobAvailability(repo, job, closure, "local-owner", () => {}), "applied");
+    assert.deepEqual(await repo.readSnapshot(), closed);
+    await index("restored-lever");
+    assert.equal(await applyOfficialJobAvailability(repo, job, closure, "local-owner", () => {}), "applied");
+    const afterReplay = await repo.readSnapshot();
+    assert.deepEqual(afterReplay.jobs.map(row => row.status), ["closed", "closed", "closed"]);
+    assert.equal(afterReplay.observations.filter(row => row.availability === "closed").length, 3);
+  } finally { repo.close(); }
 });

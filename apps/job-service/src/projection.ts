@@ -123,7 +123,10 @@ export async function projectSourcePage(snapshot: AtlasDataset, source: SourceDe
     const observationId = await deriveEntityId("observation", [listingId, runId, signature]);
     if (snapshot.observations.some((observation) => observation.id === observationId)) { unchangedJobs++; continue; }
     const evidence = (field: string, quote?: string): EvidenceRef[] => {
-      const entries = record.evidence.filter((entry) => entry.field === field || entry.field.startsWith(`${field}.`));
+      const entries = record.evidence.filter(entry => {
+        if (field === "locations" && /^locations\.\d+(?:\.|$)/u.test(entry.field)) return false;
+        return entry.field === field || entry.field.startsWith(`${field}.`);
+      });
       if (entries.length) return entries.slice(0, 200).map(({ sourceUrl, selector, quote }) => ({ observationId, sourceUrl, observedAt: page.observedAt, ...(selector ? { selector } : {}), ...(quote ? { quote } : {}) }));
       return record.url && quote ? [{ observationId, sourceUrl: record.url, observedAt: page.observedAt, quote: quote.slice(0, 20_000) }] : [];
     };
@@ -145,7 +148,10 @@ export async function projectSourcePage(snapshot: AtlasDataset, source: SourceDe
       return prior?.raw === cardLocationText || prior?.evidence.some(ref => ref.quote === cardLocationText);
     });
     const locationIds: string[] = keepReviewedLocation ? [...previousLocations] : [];
-    for (const location of keepReviewedLocation ? [] : record.locations) {
+    for (const [locationIndex, location] of (keepReviewedLocation ? [] : record.locations).entries()) {
+      const indexed = "locations." + locationIndex;
+      const specificEvidence = record.evidence.some(entry => entry.field === indexed || entry.field.startsWith(indexed + "."));
+      const locationField = specificEvidence ? indexed : "locations";
       const kind = workMode === "remote" ? "remote-region" : "office";
       // The pre-address identity stays compatible. Explicit address changes instead
       // identify a new source place; omitted fields cannot be spliced from the old office.
@@ -168,7 +174,7 @@ export async function projectSourcePage(snapshot: AtlasDataset, source: SourceDe
         continue;
       }
       let existing = compatible.length === 1 ? compatible[0] : undefined;
-      let id = existing?.id ?? legacyId, supplied = location, locationEvidence = evidence("locations", location.raw);
+      let id = existing?.id ?? legacyId, supplied = location, locationEvidence = evidence(locationField, location.raw);
       const legacy = findLocation(legacyId);
       const previous = existing;
       const additions = previous && (["streetAddress", "postalCode"] as const).some(field => location[field] && !previous[field]);
@@ -203,7 +209,7 @@ export async function projectSourcePage(snapshot: AtlasDataset, source: SourceDe
           // Source projection is fed the repository's base snapshot. Do not import
           // a user overlay if a caller accidentally supplies the visible snapshot.
           if (existing.userResolution || existing.officeResolution) throw new ToolError("source-changed");
-          const refs = [...new Map([...existing.evidence, ...evidence("locations", location.raw)].map(ref => [digest(ref), ref])).values()].slice(0, 200);
+          const refs = [...new Map([...existing.evidence, ...evidence(locationField, location.raw)].map(ref => [digest(ref), ref])).values()].slice(0, 200);
           const enhanced = { ...existing, ...additions, evidence: refs };
           if (queued >= 0) delta.locations[queued] = enhanced; else delta.locations.push(enhanced);
         }

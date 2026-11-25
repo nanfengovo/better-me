@@ -4,7 +4,7 @@ import { z } from "zod";
 import { defineTool, deriveEntityId, normalizeSourceUrl, SourceDefinitionSchema, ToolError, type ToolHandlerContext } from "@better-me/opportunities";
 import {
   createCareerWebSearchProvider, discoverOfficialJobs, discoverWorkableJobs, discoverSmartRecruitersJobs, discoverWorkdayJobs, discoverEightfoldJobs, withEmployerGroupEvidence,
-  interleaveEmployers, rankOfficialJob, DiscoverOfficialJobsInputSchema, OfficialJobDiscoveryResultSchema,
+  interleaveEmployers, rankOfficialJob, sourcePlaces, DiscoverOfficialJobsInputSchema, OfficialJobDiscoveryResultSchema,
   createWebJobDiscoveryState, expandWebJobDiscovery, webDiscoveryReadyAt, workdaySearchBoards,
   type CareerWebSearchProvider, type OfficialJobDiscoveryCandidate, type OfficialJobDiscoveryExecution, type DiscoverOfficialJobsInput, type WebJobDiscoveryState, type OfficialJobDiscoveryResult, type SourcePage, type SourceTransport,
 } from "@better-me/source-adapters";
@@ -32,15 +32,16 @@ type OfficialImportCommand = ImportOptions & { requestFingerprint: string };
 function evidencePage({ job, observedAt }: OfficialJobEvidence): SourcePage {
   if (job.verification !== "official-detail" || !job.company || !job.description || !job.verificationEvidence) throw new ToolError("invalid-input");
   const sourceRecordId = officialDiscoveryListingIdentity(job.url, job.jobId, job.sourceId ?? job.sourceProposal?.sourceId);
+  const locations = job.locations?.length ? job.locations : job.location ? sourcePlaces(job.location) : [];
   const quote = (field: string, value: string) => ({ field, quote: value.slice(0, 20_000), sourceUrl: job.detailEvidenceUrl ?? job.url });
   return {
     observedAt, coverage: { complete: false, partial: true, fetchedRecords: 1, appliedFilters: [], ignoredFilters: [] }, warnings: [],
     records: [{
       title: job.title, companyName: job.company, url: job.url, ...(sourceRecordId ? { sourceRecordId } : {}), entityType: "job-posting", description: job.description,
-      locations: job.location ? [{ raw: job.location }] : [], compensations: [], workMode: "unknown", employmentType: "unknown", remoteEligibleRegions: [],
+      locations, compensations: [], workMode: job.workMode ?? "unknown", employmentType: "unknown", remoteEligibleRegions: [],
       availability: job.availability, ...(job.availability === "open" ? { availabilityBasis: "detail-explicit" as const } : {}), completeness: "detail",
       evidence: [quote("title", job.title), quote("companyName", job.company), quote("description", job.description),
-        ...(job.location ? [quote("locations", job.location)] : []), ...(job.travelEvidence ? [quote("description", job.travelEvidence)] : [])],
+        ...locations.slice(0, 200).map((location, index) => quote("locations." + index, location.raw)), ...(job.travelEvidence ? [quote("description", job.travelEvidence)] : [])],
       warnings: [],
     }],
   };
@@ -109,7 +110,7 @@ export async function saveOfficialJobEvidence(
       "official-job:" + digest(JSON.stringify([url, evidence.observedAt])), { officialDetailJobId: existing?.id });
     const delta = projected.jobs.length ? projected : emptyDelta(before.revision);
     if (!delta.jobs.length && existing) delta.jobs.push(existing);
-    for (const location of delta.locations) location.kind = "unknown";
+    for (const location of delta.locations) if (location.kind !== "remote-region") location.kind = "unknown";
     const listing = delta.listings[0];
     if (listing && scopedIdentity) {
       const oldUrl = officialListing?.canonicalUrl;

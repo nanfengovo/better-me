@@ -149,6 +149,7 @@ export function inspectOfficialJobPage(html: string, url: URL, input: DiscoverOf
   const location = job?.locations.map(item => item.raw).join(" / ").slice(0, 5000);
   return {
     url: url.href, title, company, ...(companyWebsite ? { companyWebsite } : {}), description: description.slice(0, 60_000), ...(location ? { location } : {}),
+    ...(job?.locations.length ? { locations: job.locations } : {}), ...(job && job.workMode !== "unknown" ? { workMode: job.workMode } : {}),
     ...(nativeId ? { jobId: nativeId } : {}), matchedSkills, ...(relatedSkills.length ? { relatedSkills } : {}), ...describeJobPreferences(description, company),
     verification: evidence ? "official-detail" : "unverified-lead", ...evidence,
     availability: rendered.apply && /(?:applications? (?:are )?(?:now )?open|currently (?:hiring|accepting applications)|正在招聘|正在招募)/i.test(rendered.text) ? "open" : "unknown",

@@ -3,7 +3,7 @@ import { z } from "zod";
 import { plainText, publicUrl } from "./adapters/common.js";
 import { enumerateJobPostingUrls } from "./jobposting-enumeration.js";
 import { discoveryRegion, discoveryRoleScore, matchedOfficialSkills, relatedOfficialSkills } from "./official-discovery-coverage.js";
-import { resolveSourceCountryCode } from "./source-country.js";
+import { resolveSourceCountryCode, sourcePlace, sourcePlaces } from "./source-country.js";
 import { describeJobPreferences } from "./official-job-preferences.js";
 import { workdayBoardDirectory } from "./employer-group-evidence.js";
 import type { DiscoverOfficialJobsInput, OfficialJobClosureEvidence, OfficialJobDiscoveryCandidate, OfficialJobDiscoveryResult, OfficialSourceDeferral } from "./official-job-discovery-contracts.js";
@@ -134,17 +134,22 @@ async function readWorkdayPosting(board: Board, url: string, input: DiscoverOffi
   const parsed = detail.safeParse(raw);
   if (!parsed.success || status.endDate && deadline === undefined) throw new WebDiscoveryRequestError("source-changed", "failed");
   const data = parsed.data, job = data.jobPostingInfo;
-  const location = [job.location, ...(job.additionalLocations ?? [])].filter(Boolean).join(" / ");
+  const countryCode = resolveSourceCountryCode(job.country?.descriptor ?? "");
+  const primaryLocations = job.location ? sourcePlaces(job.location) : [];
+  // The response's primary country does not qualify any secondary office.
+  if (primaryLocations.length === 1 && !primaryLocations[0]!.countryCode && countryCode) primaryLocations[0] = sourcePlace(primaryLocations[0]!.raw, countryCode);
+  const locations = [...primaryLocations, ...(job.additionalLocations ?? []).flatMap(sourcePlaces)].slice(0, 1000);
+  const location = locations.map(place => place.raw).join(" / ");
   const description = plainText(job.jobDescription).slice(0, 60_000), company = data.hiringOrganization.name;
   const text = job.title + "\n" + description, region = discoveryRegion(input.region);
   const matchedSkills = matchedOfficialSkills(text, input), relatedSkills = relatedOfficialSkills(text, input);
   const roleHit = discoveryRoleScore(job.title, input) > 0;
   let candidate: OfficialJobDiscoveryCandidate | undefined;
-  if (description && region.matches({ city: location, country: resolveSourceCountryCode(job.country?.descriptor ?? "") })
+  if (description && (!input.region || locations.some(place => region.matches({ city: place.city ?? place.raw, country: place.countryCode, region: place.region })))
     && (input.skills.length ? input.skills.some(skill => matchedSkills.includes(skill)) || relatedSkills.length > 0 : roleHit)
     && (!engineeringRole.test(input.role) || roleHit)) {
     const companyWebsite = publicUrl(data.hiringOrganization.url);
-    candidate = { url, ...(status.externalUrl === url ? {} : { urlAliases: [status.externalUrl] }), title: job.title, company, jobId: job.jobReqId, description, location: location.slice(0, 5000), matchedSkills, relatedSkills,
+    candidate = { url, ...(status.externalUrl === url ? {} : { urlAliases: [status.externalUrl] }), title: job.title, company, jobId: job.jobReqId, description, location: location.slice(0, 5000), locations, matchedSkills, relatedSkills,
       ...(companyWebsite ? { companyWebsite } : {}), verification: "official-detail", verificationEvidence: "企业招聘系统返回同一职位、招聘主体、正文，并明确接受申请。", detailEvidenceUrl: api,
       availability: "open", ...describeJobPreferences(description, company) };
   }

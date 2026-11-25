@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import {
-  AtlasDatasetObjectSchema, AtlasDatasetSchema, validateAtlasDatasetReferences, normalizeSearchText,
+  AtlasDatasetObjectSchema, AtlasDatasetSchema, validateAtlasDatasetReferences, freezeValidatedAtlasSnapshot, normalizeSearchText,
   SourceDefinitionSchema, CompanySchema, type SourceDefinition, type AtlasDataset, type Company, type CanonicalJob, type SourceListing,
   EntityIdSchema, MergeDecisionSchema, ReconciliationReceiptSchema, JobAliasEventSchema,
   ConfirmMergeInputSchema, RejectMergeInputSchema, RevokeMergeInputSchema, explainMergeCandidate,
@@ -101,12 +101,16 @@ function projectPublicOfficeLocations(dataset: AtlasDataset, entries: readonly O
     return decision.sourceLocation;
   });
   if (!affectedObservations.size) return dataset;
-  return { ...dataset, locations, observations: dataset.observations.map(observation => {
-    if (!affectedObservations.has(observation.id) || observation.warnings.includes(LEGACY_INFERRED_OFFICE_WARNING)) return observation;
+  const observations = dataset.observations.map(observation => {
+    if (!affectedObservations.delete(observation.id) || observation.warnings.includes(LEGACY_INFERRED_OFFICE_WARNING)) return observation;
     // Public warning lists have a 100-entry bound; keep the quarantine visible
     // even when a historical observation already uses the entire warning budget.
     return { ...observation, warnings: [...observation.warnings.slice(-99), LEGACY_INFERRED_OFFICE_WARNING] };
-  }) };
+  });
+  // The replacement locations keep their IDs. Only their evidence can
+  // introduce new references into the already validated snapshot.
+  if (affectedObservations.size) throw new RepositoryError("invalid-data");
+  return { ...dataset, locations, observations };
 }
 
 function json(value: unknown): string {
@@ -392,11 +396,18 @@ export function openJobRepository(path: string, options: { now?: () => string; r
     }
     const dataset = emptyDataset(key ? key.revision : revision());
     for (const table of TABLES) {
-      const rows = prep(`SELECT document FROM ${table} ORDER BY id`).all() as Array<{ document: string }>;
-      (dataset[table] as unknown[]) = rows.map((row) => JSON.parse(row.document) as unknown);
+      const statement = prep(`SELECT document FROM ${table} ORDER BY id`);
+      statement.setReturnArrays(true);
+      const rows: unknown[] = [];
+      // Decode each SQLite row before stepping, without retaining every raw JSON string.
+      for (const [document] of statement.iterate() as unknown as Iterable<[string]>) {
+        rows.push(JSON.parse(document) as unknown);
+      }
+      (dataset[table] as unknown[]) = rows;
     }
     const validated = checked(AtlasDatasetSchema, dataset);
     verifyContentHashes(validated);
+    if (options.readOnly) freezeValidatedAtlasSnapshot(validated);
     if (key) {
       cachedRead = { localWriteGen, dataVersion: key.dataVersion, revision: key.revision, dataset: validated };
     }
@@ -915,7 +926,9 @@ export function openJobRepository(path: string, options: { now?: () => string; r
         if (cachedSnapshot && cachedSnapshot.localWriteGen === localWriteGen && cachedSnapshot.dataVersion === key.dataVersion && cachedSnapshot.revision === key.revision) {
           return cachedSnapshot.snapshot;
         }
-        const snapshot = projectPublicOfficeLocations(read(), officeDecisions());
+        const stored = read();
+        const snapshot = projectPublicOfficeLocations(stored, officeDecisions());
+        if (options.readOnly && snapshot !== stored) freezeValidatedAtlasSnapshot(snapshot);
         cachedSnapshot = { localWriteGen, dataVersion: key.dataVersion, revision: key.revision, snapshot };
         return snapshot;
       }, true);

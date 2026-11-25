@@ -1,7 +1,7 @@
 import { ToolError } from '@better-me/opportunities';
 import type { SourceAdapter, SourceRecordCompensation } from '../contracts.js';
 import { baseRecord, companyName, idValue, jsonResponse, own, page, plainText, publicUrl, record, slug, stringValue, workMode } from './common.js';
-import { sourcePlace } from '../source-country.js';
+import { sourcePlace, sourcePlaces } from '../source-country.js';
 import { allocateDownloadedRecordQuota } from './bounded-records.js';
 
 export function leverSalary(value: unknown): SourceRecordCompensation | undefined {
@@ -54,7 +54,10 @@ export const leverAdapter: SourceAdapter = {
       const country = typeof job.country === 'string' && /^[A-Za-z]{2}$/.test(job.country) ? job.country.toUpperCase() : undefined;
       result.workMode = workMode(job.workplaceType);
       if (result.workMode === 'remote') result.remoteEligibleRegions = [...new Set(locations)];
-      else result.locations = [...new Set(locations)].map((raw) => sourcePlace(raw, raw === primary ? country : undefined));
+      else result.locations = [...new Set(locations)].flatMap(raw => {
+        const places = sourcePlaces(raw);
+        return raw === primary && country && places.length === 1 ? [sourcePlace(places[0]!.raw, country)] : places;
+      });
       if (locations.length) result.evidence.push({ field: result.workMode === 'remote' ? 'remoteEligibleRegions' : 'locations', selector: `[${index}].categories`, sourceUrl: response.url });
       const salary = leverSalary(job.salaryRange);
       if (salary) {

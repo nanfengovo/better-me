@@ -32,6 +32,7 @@ const entryUrls = {
   liepin: "https://www.liepin.com/zhaopin/", linkedin: "https://www.linkedin.com/jobs/search",
   seek: "https://www.seek.com.au/jobs", indeed: "https://www.indeed.com/jobs",
   gradconnection: "https://au.gradconnection.com/jobs/",
+  zhaopin: "https://www.zhaopin.com/jobs/?jl=489&kw=",
 } as const;
 
 /** A metadata-only reserved source: no sync adapter or network permission is installed by import. */

@@ -42,7 +42,7 @@ test("manual office preview is read-only; save preserves source and records addr
   await assert.rejects(repo.importSnapshot(data, opts("forged-public-overlay", data.revision)), code("conflict"));
 }));
 
-test("public snapshots quarantine only the active legacy inferred office decision without changing stored history", async () => fixture(async repo => {
+test("public snapshots quarantine only the active legacy inferred office decision without changing stored history", async () => fixture(async (repo, path) => {
   const initial = await repo.readSnapshot();
   const area = { jobId: initial.jobs[0]!.id, locationId: initial.jobs[0]!.locationIds[0]!, expectedRevision: initial.revision,
     reason: "Synthetic reviewed administrative area", proposal: { locationKind: "office" as const, countryCode: "CN",
@@ -65,7 +65,8 @@ test("public snapshots quarantine only the active legacy inferred office decisio
   assert.deepEqual(reconciliation.dataset.locations[0], source);
   assert.deepEqual(reconciliation.originDataset.locations[0], source);
 
-  const app = createJobApplication({ repository: repo, now: () => AT });
+  const reader = openJobRepository(path, { readOnly: true });
+  const app = createJobApplication({ repository: reader, now: () => AT, backgroundEnrichment: false });
   const context: TrustedToolContext = { requestId: "public-office-quarantine", actorScope: "owner", signal: new AbortController().signal,
     allowedEffects: ["read-index"], budget: { requests: 0, bytes: 1_000_000, timeoutMs: 5000 } };
   try {
@@ -80,7 +81,7 @@ test("public snapshots quarantine only the active legacy inferred office decisio
       assert.equal(result.mappedJobs, 0, "the inferred office point is not emitted as a map pin");
       assert.equal(result.locationPinCount, 0);
     }
-  } finally { await app.shutdown(); }
+  } finally { await app.shutdown(); reader.close(); }
   assert.deepEqual(await repo.backup(), before, "reading the safer projection must not rewrite decisions, receipts, locations, or observations");
 
   const manual = await confirm(repo, "actual-manual-review", { ...input(visible), reason: "本人对照招聘详情核对实际办公地址和坐标" });

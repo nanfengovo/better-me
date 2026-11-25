@@ -1,4 +1,4 @@
-import { CountryCodeSchema, getSearchTermMatchQuality, includesSearchText, normalizeSearchText } from "@better-me/opportunities";
+import { CountryCodeSchema, getSearchTermMatchQuality, includesSearchText, normalizeSearchText, splitDisclosedLocationText } from "@better-me/opportunities";
 import type { SourceJobRecord, SourceScope } from "./contracts.js";
 
 export type SourceScopeMatch = {
@@ -12,19 +12,22 @@ export type SourceScopeMatch = {
  * a country and its city must be disclosed on the same office. */
 export function assessSourceScopeMatch(record: SourceJobRecord, scope: SourceScope): SourceScopeMatch {
   const includes = (haystack: string, values: string[]) => !values.length || values.some((term) => includesSearchText(haystack, term));
-  const officeTexts = record.locations.map((location) => [location.raw, location.countryCode, location.region, location.city].filter(Boolean).join(" "));
-  const locationText = [...officeTexts, ...record.remoteEligibleRegions].join(" ");
-  const matchesRegion = !scope.regions.length || scope.regions.some((term) => CountryCodeSchema.safeParse(term).success
-    ? record.locations.some((location) => location.countryCode === term)
-    : includesSearchText(locationText, term));
+  const offices = record.locations.map(location => ({
+    location,
+    fields: [location.region, location.city, ...(splitDisclosedLocationText(location.raw).length === 1 ? [location.raw] : [])]
+      .filter((value): value is string => value !== undefined),
+  }));
+  const matchOfficeTerm = (office: typeof offices[number], term: string) => CountryCodeSchema.safeParse(term).success
+    ? office.location.countryCode === term : office.fields.some(field => includesSearchText(field, term));
+  const matchesRegion = !scope.regions.length || scope.regions.some(term => offices.some(office => matchOfficeTerm(office, term))
+    || !CountryCodeSchema.safeParse(term).success && record.remoteEligibleRegions.some(region => includesSearchText(region, term)));
   const hasLocalOfficeScope = Boolean(scope.countryCodes?.length || scope.regionGroups?.length);
-  const matchesOfficeScope = hasLocalOfficeScope ? record.locations.some(location => {
-    const text = [location.raw, location.region, location.city].filter(Boolean).join(" ");
-    return (!scope.countryCodes?.length || location.countryCode !== undefined && scope.countryCodes.includes(location.countryCode))
-      && (!scope.regions.length || scope.regions.some(term => CountryCodeSchema.safeParse(term).success
-        ? location.countryCode === term : includesSearchText(text, term)))
-      && (!scope.regionGroups || scope.regionGroups.every(group => includes(text, group)));
-  }) : matchesRegion;
+  const matchesOfficeScope = hasLocalOfficeScope ? offices.some(office =>
+    (!scope.countryCodes?.length || office.location.countryCode !== undefined && scope.countryCodes.includes(office.location.countryCode))
+    && (!scope.regions.length || scope.regions.some(term => matchOfficeTerm(office, term)))
+    && (!scope.regionGroups || scope.regionGroups.every(group => group.some(term => matchOfficeTerm(office, term))))
+  ) : matchesRegion;
+  const officeTexts = record.locations.map(location => [location.raw, location.countryCode, location.region, location.city].filter(Boolean).join(" "));
   const nonRoleMatch = includes(record.companyName ?? "", scope.companyNames) && matchesOfficeScope;
   const fields = [record.title, record.description ?? "", record.companyName ?? "", ...officeTexts].map(normalizeSearchText);
   const roleMatch = !scope.roles.length || scope.roles.some((interest) => {

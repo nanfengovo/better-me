@@ -1,4 +1,4 @@
-import { normalizeGeographicName, resolveLegacyCountryCode } from "@better-me/opportunities";
+import { disclosedChinaCity, normalizeGeographicName, resolveLegacyCountryCode, splitDisclosedLocationText } from "@better-me/opportunities";
 import { resolvePlatformSearchRegion } from "./platform-search.js";
 import type { SourceRecordLocation } from "./contracts.js";
 import countryCatalog from "../../../config/geography/countries.json" with { type: "json" };
@@ -30,13 +30,16 @@ export function sourcePlace(raw: string, primaryCountry?: string): SourceRecordL
   const trailing = parts.at(-1);
   const explicit = trailing && !/^[A-Za-z]{2}$/.test(trailing) ? resolveSourceCountryCode(trailing) : undefined;
   const area = name && !resolveSourceCountryCode(name) ? resolvePlatformSearchRegion(name) : undefined;
-  const countryCode = explicit ?? area?.countryCode ?? (primaryCountry ? resolveSourceCountryCode(primaryCountry) : undefined);
-  return { raw, ...(countryCode ? { countryCode } : {}), ...(area && area.countryCode === countryCode ? { city: area.name } : {}) };
+  const local = name && disclosedChinaCity(name);
+  const countryCode = explicit ?? (primaryCountry ? resolveSourceCountryCode(primaryCountry) : undefined)
+    ?? area?.countryCode ?? (local ? "CN" : undefined);
+  const city = area?.countryCode === countryCode ? area?.name : local && countryCode === "CN" ? local.city : undefined;
+  return { raw, ...(countryCode ? { countryCode } : {}), ...(city ? { city } : {}) };
 }
 
-/** Split a visible multi-city label only when every segment is a known city. */
+/** Retain one source location per explicitly disclosed place. */
 export function sourcePlaces(raw: string): SourceRecordLocation[] {
-  const parts = raw.split(/\s*(?:[·;；、]|\s+\/\s+)\s*/u).map(part => part.trim()).filter(Boolean);
-  const places = parts.map(part => sourcePlace(part));
-  return places.length > 1 && places.every(place => place.city) ? places : [sourcePlace(raw)];
+  return splitDisclosedLocationText(raw).filter(value => value.trim()).slice(0, 1000).map(value => sourcePlace(value));
 }
+
+export { splitDisclosedLocationText };

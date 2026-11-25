@@ -11,7 +11,11 @@ export type Verification = z.infer<typeof VerificationSchema>;
 
 /** Syntax validation only; an executor must separately enforce DNS/redirect/endpoint policy. */
 export const HttpUrlSchema = z.string().min(1).max(4096).refine((value) => {
-  if (value !== value.trim() || [...value].some((character) => character.charCodeAt(0) <= 32 || character.charCodeAt(0) === 127)) return false;
+  if (value !== value.trim()) return false;
+  for (let index = 0; index < value.length; index++) {
+    const code = value.charCodeAt(index);
+    if (code <= 32 || code === 127) return false;
+  }
   try {
     const url = new URL(value);
     return (url.protocol === "https:" || url.protocol === "http:") &&
@@ -25,10 +29,9 @@ export const DomainSchema = z.string().min(1).max(253).refine((value) =>
   /^(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$/.test(value),
 "Expected a hostname, without a URL, credentials, path, or port.");
 
-function uniqueArray<T extends z.ZodTypeAny>(schema: T, max: number) {
+function uniqueArray<T extends z.ZodType<string>>(schema: T, max: number) {
   return z.array(schema).max(max).superRefine((values, context) => {
-    const keys = values.map((value) => JSON.stringify(value));
-    if (new Set(keys).size !== keys.length) {
+    if (values.length > 1 && new Set(values).size !== values.length) {
       context.addIssue({ code: z.ZodIssueCode.custom, message: "Duplicate array values are not allowed." });
     }
   });

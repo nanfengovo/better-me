@@ -23,3 +23,22 @@ test("card descriptions with uncertain or conflicting labels remain source-only"
   assert.deepEqual(value.compensations, [{ raw: "35000-25000/月·15薪", period: "unknown", kind: "unknown", tax: "unknown" }]);
   assert.equal(parseDisclosedCardFields({ title: "Remote Desktop Engineer" }).workMode, "unknown");
 });
+
+test("adjacent cities retain their own district text, while address punctuation stays local", () => {
+  const locations = (locationText: string) => parseDisclosedCardFields({ title: "C# 工程师", locationText }).locations;
+  assert.deepEqual(locations("上海，深圳").map(place => [place.raw, place.city]), [["上海", "上海"], ["深圳", "深圳"]]);
+  assert.deepEqual(locations("上海·浦东新区/苏州·吴中区").map(place => [place.raw, place.city]),
+    [["上海·浦东新区", "上海市"], ["苏州·吴中区", "苏州市"]]);
+  assert.deepEqual(locations("南京市建邺区 · 徐州市鼓楼区").map(place => [place.raw, place.city]),
+    [["南京市建邺区", "南京市"], ["徐州市鼓楼区", "徐州市"]]);
+  assert.equal(locations("上海市, 中国")[0]?.city, "上海");
+  assert.deepEqual(locations("上海·浦东新区，世纪大道3/5号").map(place => place.raw), ["上海·浦东新区，世纪大道3/5号"]);
+});
+
+test("English domestic city labels do not borrow another city's comma-separated region", () => {
+  const value = parseDisclosedCardFields({ title: "Engineer", locationText: "Shanghai, China / Shenzhen, China" });
+  assert.deepEqual(value.locations.map(place => [place.raw, place.city, place.countryCode]),
+    [["Shanghai, China", "上海", "CN"], ["Shenzhen, China", "深圳", "CN"]]);
+  const comma = parseDisclosedCardFields({ title: "Engineer", locationText: "Shanghai, Shenzhen" });
+  assert.deepEqual(comma.locations.map(place => place.city), ["上海", "深圳"]);
+});

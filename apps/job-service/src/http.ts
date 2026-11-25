@@ -147,7 +147,7 @@ export function createJobHttpServer(options: JobHttpOptions) {
     try { url = new URL(request.url, "http://127.0.0.1"); }
     catch { return send(response, 400, { error: "invalid-request" }); }
     if (url.search) return send(response, 400, { error: "query-parameters-not-supported" });
-    if (request.method === "GET" && url.pathname === "/healthz") {
+    if (request.method === "GET" && ["/healthz", "/api/v1/jobs/health"].includes(url.pathname)) {
       const health = options.health?.() ?? { status: "ok" };
       return send(response, health.status === "ok" ? 200 : 503, { ...health, mode: "local-job-service", apiVersion: 1 });
     }

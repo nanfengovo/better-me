@@ -23,6 +23,13 @@
       "note": "Public responses confirmed Beijing, Shanghai, Guangzhou, Shenzhen, Hangzhou, Nanjing, Suzhou, Wuhan, Chengdu, Xian and nationwide 410 in page titles. Current application reads city/dq and key."
     },
     {
+      "provider": "zhaopin",
+      "url": "https://www.zhaopin.com/jobs/?jl=489&kw=",
+      "basis": "official-form",
+      "checkedAt": "2026-11-25",
+      "note": "The official public search form links to /jobs/ with jl and kw. The public 489 view displayed jobs across multiple Chinese cities. City and district codes have not been verified."
+    },
+    {
       "provider": "linkedin",
       "url": "https://www.linkedin.com/jobs/search?keywords=software&location=Shanghai%2C%20China",
       "basis": "official-form",
@@ -55,7 +62,7 @@
     {
       "id": "cn", "name": "中国", "countryCode": "CN",
       "aliases": ["CN", "中国", "中国大陆", "China", "全国"],
-      "platforms": { "51job": "000000", "boss": "100010000", "liepin": "410", "linkedin": "China", "seek": "China", "indeed": "China", "gradconnection": "China" }
+      "platforms": { "51job": "000000", "boss": "100010000", "liepin": "410", "zhaopin": "489", "linkedin": "China", "seek": "China", "indeed": "China", "gradconnection": "China" }
     },
     {
       "id": "cn-beijing", "name": "北京", "countryCode": "CN",

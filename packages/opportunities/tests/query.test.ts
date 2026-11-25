@@ -813,3 +813,71 @@ test("default relevance sorting breaks ties by updatedAt descending", async () =
   const searched = await queryJobs(dataset, { search: { text: "Platform" } }, OPTIONS);
   assert.deepEqual(ids(searched), ["job-b-newest", "job-c-mid", "job-a-old"]);
 });
+
+test("quick filters narrow the shared result and map before any paging", async () => {
+  const data = datasetFor([
+    { id: "street", locations: [{ precision: "street", coordinates: point(31.20, 121.42) }], salary: { min: 180_000, max: 192_000 } },
+    { id: "office", locations: [{ coordinates: point(31.21, 121.41) }], salary: { min: 180_000, max: 192_000 } },
+    { id: "high", locations: [{ coordinates: point(31.21, 121.42) }], salary: { min: 540_000, max: 600_000 } },
+    { id: "old", locations: [{ coordinates: point(31.21, 121.43) }], salary: { min: 180_000, max: 192_000 } },
+  ]);
+  for (const observation of data.observations) observation.sourcePublishedRaw = observation.id === "observation-old" ? "2026-09-30" : "2026-10-17";
+  const anchor = { ref: "synthetic-anchor", ...point(31.2, 121.4) };
+  const result = await queryJobs(data, {
+    salaryBand: "10-20k", publication: "3d", distance: { anchorRef: anchor.ref, requireExact: true },
+    mapLevel: "location", page: { limit: 1 },
+  }, { ...OPTIONS, anchor });
+  assert.deepEqual(ids(result), ["job-office"]);
+  assert.equal(result.totalJobs, 1);
+  assert.equal(result.nextCursor, undefined);
+  assert.deepEqual(result.mapBuckets.flatMap(bucket => bucket.jobIds), ["job-office"]);
+  assert.equal(result.items[0]?.distance?.estimated, false);
+});
+
+test("legacy compound location text cannot lend another office's city or district to a map point", async () => {
+  const dataset = datasetFor([
+    { id: "old-multicity", locations: [
+      { raw: "上海，深圳", city: "上海", countryCode: "CN", coordinates: point(31.2, 121.4) },
+      { raw: "南京市建邺区 · 徐州市鼓楼区", precision: "unknown" },
+    ] },
+  ]);
+  for (const region of [{ workRegionGroups: [["深圳"]] }, { workRegionText: "深圳" }, { workRegionGroups: [["南京"], ["鼓楼区"]] }]) {
+    const result = await queryJobs(dataset, region, OPTIONS);
+    assert.equal(result.totalJobs, 0);
+    assert.deepEqual(result.mapBuckets, []);
+  }
+  assert.equal((await queryJobs(dataset, { workRegionGroups: [["上海"]] }, OPTIONS)).totalJobs, 1);
+});
+
+test("source filter uses only that listing's office, publication source and salary contributions", async () => {
+  const dataset = datasetFor([
+    { id: "a", sourceId: "source-a", locations: [{ id: "shanghai", raw: "上海", city: "上海", coordinates: point(31.2, 121.4), countryCode: "CN" }],
+      salary: { min: 100_000, max: 120_000 } },
+    { id: "b", sourceId: "source-b", locations: [{ id: "shenzhen", raw: "深圳", city: "深圳", coordinates: point(22.5, 114.1), countryCode: "CN" }],
+      salary: { min: 300_000, max: 400_000 } },
+  ]);
+  const [first, second] = dataset.jobs;
+  first!.listingIds.push(...second!.listingIds);
+  first!.locationIds.push(...second!.locationIds);
+  first!.compensationIds.push(...second!.compensationIds);
+  dataset.jobs.pop();
+  dataset.listings[0]!.locationIds = ["shanghai"];
+  dataset.listings[0]!.compensationIds = ["salary-a"];
+  dataset.listings[1]!.canonicalJobId = first!.id;
+  // Legacy source evidence for one listing has no per-listing membership arrays.
+  dataset.locations[1]!.evidence = [{ observationId: "observation-b", sourceUrl: dataset.listings[1]!.canonicalUrl!, observedAt: AS_OF }];
+  assert.equal((await queryJobs(dataset, { sourceIds: ["source-a"], workRegionGroups: [["深圳"]] }, OPTIONS)).totalJobs, 0);
+  const matching = await queryJobs(dataset, { sourceIds: ["source-a"], workRegionGroups: [["上海"]] }, OPTIONS);
+  assert.deepEqual(matching.items[0]!.sources.map(row => row.sourceId), ["source-a"]);
+  assert.deepEqual(matching.items[0]!.locations.map(row => row.id), ["shanghai"]);
+  assert.deepEqual(matching.items[0]!.salaryCandidates.map(row => row.compensationId), ["salary-a"]);
+  assert.equal(matching.mapBuckets[0]!.latitude.toFixed(1), "31.2");
+  assert.equal((await queryJobs(dataset, { sourceIds: ["source-a"], salary: { includeUnknown: false, range: { min: 300_000 } } }, OPTIONS)).totalJobs, 0);
+  const legacy = await queryJobs(dataset, { sourceIds: ["source-b"], workRegionGroups: [["深圳"]] }, OPTIONS);
+  assert.deepEqual(legacy.items[0]!.salaryCandidates.map(row => row.compensationId), ["salary-b"]);
+  const acrossSources = await queryJobs(dataset, { sourceIds: ["source-a", "source-b"], workRegionGroups: [["深圳"]] }, OPTIONS);
+  assert.deepEqual(acrossSources.items[0]!.salaryCandidates.map(row => row.compensationId), ["salary-b"]);
+  const withoutSource = await queryJobs(dataset, { workRegionGroups: [["深圳"]] }, OPTIONS);
+  assert.deepEqual(withoutSource.items[0]!.salaryCandidates.map(row => row.compensationId), ["salary-b"]);
+  assert.equal((await queryJobs(dataset, {}, OPTIONS)).items[0]!.locations.length, 2);
+});

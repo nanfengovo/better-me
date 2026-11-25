@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { deriveEntityId, normalizeSourceUrl, type SourceListing } from "@better-me/opportunities";
+import { deriveEntityId, normalizeSourceUrl, type SourceListing, type SourceObservation } from "@better-me/opportunities";
 import type { OfficialJobClosureEvidence, OfficialJobDiscoveryCandidate } from "@better-me/source-adapters";
 import { emptyDelta, OFFICIAL_DISCOVERY_SOURCE_ID } from "./projection.js";
 import { configuredOfficialListingIdentity, isOfficialDiscoveryNativeIdentity, officialDiscoveryListingIdentity } from "./official-job-identity.js";
@@ -8,6 +8,19 @@ import { RepositoryError, type JobRepository } from "./repository.js";
 export type OfficialAvailabilityEvidence = OfficialJobClosureEvidence | (Omit<OfficialJobClosureEvidence, "reason"> & { reason: "availability-restored" });
 
 const observedKey = (evidence: OfficialAvailabilityEvidence) => createHash("sha256").update(JSON.stringify(evidence)).digest("hex");
+
+function latestKnownByListing(observations: SourceObservation[]): Map<string, SourceObservation> {
+  const latest = new Map<string, SourceObservation>();
+  for (const item of observations) {
+    if (item.availability === "unknown") continue;
+    const current = latest.get(item.listingId);
+    const ordering = current && (Date.parse(item.availabilityVerifiedAt ?? item.fetchedAt) - Date.parse(current.availabilityVerifiedAt ?? current.fetchedAt)
+      || Number(item.availabilityMethod === "detail-explicit") - Number(current.availabilityMethod === "detail-explicit")
+      || Number(item.availability === "closed") - Number(current.availability === "closed"));
+    if (ordering === undefined || ordering > 0) latest.set(item.listingId, item);
+  }
+  return latest;
+}
 
 /** Append publisher evidence to already indexed listings. This never creates a job. */
 export async function applyOfficialJobAvailability(
@@ -32,26 +45,21 @@ export async function applyOfficialJobAvailability(
   for (let attempt = 0; attempt < 5; attempt++) {
     check();
     const snapshot = await repository.readProjectionSnapshot({ listings: listingIds }, url);
-    const candidates = snapshot.listings.filter(listing => listing.canonicalJobId && (
-      identity && listingIdentity(listing, snapshot.sources) === identity
-      || listing.canonicalUrl === url && listing.sourceId === OFFICIAL_DISCOVERY_SOURCE_ID && !listing.sourceRecordId
-        && !snapshot.listings.some(sibling => sibling.canonicalJobId === listing.canonicalJobId
-          && isOfficialDiscoveryNativeIdentity(sibling.sourceRecordId) && sibling.sourceRecordId !== identity)
-      || !identity && !!job.sourceId && listing.sourceId === job.sourceId && listing.canonicalUrl === url && listing.sourceRecordId === job.jobId
-    ));
+    const scoped = snapshot.listings.filter(listing => listing.canonicalJobId && identity
+      && listingIdentity(listing, snapshot.sources) === identity);
+    const scopedOwners = new Set(scoped.map(listing => listing.canonicalJobId));
+    const legacy = snapshot.listings.filter(listing => listing.canonicalJobId && listing.canonicalUrl === url
+      && listing.sourceId === OFFICIAL_DISCOVERY_SOURCE_ID && !listing.sourceRecordId
+      && !snapshot.listings.some(sibling => sibling.canonicalJobId === listing.canonicalJobId
+        && isOfficialDiscoveryNativeIdentity(sibling.sourceRecordId) && sibling.sourceRecordId !== identity));
+    const fallback = !identity && job.sourceId ? snapshot.listings.filter(listing =>
+      listing.canonicalJobId && listing.sourceId === job.sourceId && listing.canonicalUrl === url && listing.sourceRecordId === job.jobId) : [];
+    const weak = [...legacy.filter(listing => !scopedOwners.size || scopedOwners.has(listing.canonicalJobId)), ...fallback];
+    if (!scoped.length && new Set(weak.map(listing => listing.canonicalJobId)).size > 1) return "ambiguous" as const;
+    const candidates = [...scoped, ...weak];
     const jobIds = new Set(candidates.map(listing => listing.canonicalJobId));
-    if (jobIds.size !== 1) return;
-    const existing = snapshot.jobs.find(item => jobIds.has(item.id));
-    if (!existing) return;
+    if (!jobIds.size) return "not-indexed" as const;
     const delta = emptyDelta(snapshot.revision);
-    const matched = new Set(candidates.map(item => item.id));
-    const newerEvidence = snapshot.observations.some(item => matched.has(item.listingId) && Date.parse(item.fetchedAt) > time);
-    const explicitlyOpenElsewhere = existing.listingIds.some(id => {
-      if (matched.has(id)) return false;
-      const latest = snapshot.observations.filter(item => item.listingId === id && item.availability !== "unknown")
-        .sort((a, b) => Date.parse(b.fetchedAt) - Date.parse(a.fetchedAt))[0];
-      return latest?.availability === "open";
-    });
     for (const listing of candidates) {
       const observationId = await deriveEntityId("observation", [listing.id, "official-closure", signature]);
       if (snapshot.observations.some(item => item.id === observationId)) continue;
@@ -62,18 +70,26 @@ export async function applyOfficialJobAvailability(
       });
       delta.listings.push({ ...listing, observationIds: [...listing.observationIds, observationId] });
     }
-    if (!delta.observations.length) return;
-    if (!newerEvidence && (availability === "open" || !explicitlyOpenElsewhere) && existing.status !== availability) {
-      delta.jobs.push({ ...existing, status: availability, revision: existing.revision + 1,
+    if (!delta.observations.length) return "applied" as const;
+    const latest = latestKnownByListing([...snapshot.observations, ...delta.observations]);
+    for (const existing of snapshot.jobs) {
+      if (!jobIds.has(existing.id)) continue;
+      const statuses = existing.listingIds.map(id => latest.get(id)?.availability);
+      const status = statuses.includes("open") ? "open" : statuses.includes("closed") ? "closed" : existing.status;
+      if (existing.status !== status) delta.jobs.push({ ...existing, status, revision: existing.revision + 1,
         updatedAt: Date.parse(existing.updatedAt) > time ? existing.updatedAt : evidence.observedAt });
     }
     check();
     try {
+      // The same publisher evidence can reach a listing first indexed later.
+      // Observation IDs stay tied to the original evidence and listing; receipts
+      // bind this write only to the still-pending set.
+      const writeFingerprint = createHash("sha256").update(JSON.stringify([signature, delta.listings.map(listing => listing.id).sort()])).digest("hex");
       await repository.importSnapshot(delta, {
-        actorScope, requestFingerprint: signature, idempotencyKey: "official-closure:" + signature,
+        actorScope, requestFingerprint: writeFingerprint, idempotencyKey: "official-closure:" + writeFingerprint,
         projectedRevision: snapshot.revision,
       });
-      return;
+      return "applied" as const;
     } catch (error) {
       if (!(error instanceof RepositoryError) || error.code !== "stale-version" || attempt === 4) throw error;
     }

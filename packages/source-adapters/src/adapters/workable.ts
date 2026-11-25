@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { SourceDefinitionSchema, ToolError, deriveEntityId, type SourceDefinition } from "@better-me/opportunities";
 import type { SourceAdapter, SourceJobRecord } from "../contracts.js";
 import { SourceCursorChangedError } from "../contracts.js";
-import { resolveSourceCountryCode } from "../source-country.js";
+import { resolveSourceCountryCode, sourcePlaces } from "../source-country.js";
 import { allocateDownloadedRecordQuota } from "./bounded-records.js";
 import { baseRecord, idValue, jsonResponse, page, plainText, publicUrl, record, timeValue, workMode } from "./common.js";
 
@@ -72,7 +72,16 @@ export const workableAdapter: SourceAdapter = {
       const place = record(job.location);
       const raw = [place.city, place.subregion, place.countryName].filter((location): location is string => typeof location === "string" && !!location.trim()).join(", ");
       if (raw) result.locations.push({ raw, ...(typeof place.city === "string" && place.city ? { city: place.city } : {}),
+        ...(typeof place.subregion === "string" && place.subregion ? { region: place.subregion } : {}),
         ...(typeof place.countryName === "string" ? { countryCode: resolveSourceCountryCode(place.countryName) } : {}) });
+      const additionalPlaces = Array.isArray(job.locations) ? job.locations.filter((value): value is string =>
+        typeof value === "string" && value.length <= 5000 && value.trim() !== raw).slice(0, 500) : [];
+      for (const additional of additionalPlaces) {
+        for (const location of sourcePlaces(additional)) {
+          if (result.locations.length === 1000) break;
+          if (!result.locations.some(existing => existing.raw === location.raw)) result.locations.push(location);
+        }
+      }
       const updated = timeValue(job.updated);
       if (updated.at) { result.sourceUpdatedAt = updated.at; result.sourceUpdatedRaw = updated.raw; }
       result.evidence.push({ field: "companyName", selector: "title", quote: data.title.slice(0, 500), sourceUrl: response.url });

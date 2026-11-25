@@ -13,6 +13,7 @@ export const ActorScopeSchema = z.string().min(1).max(200).regex(/^[A-Za-z0-9._:
 export const IdempotencyKeySchema = z.string().min(1).max(200).regex(/^[A-Za-z0-9._:-]+$/);
 export const RequestFingerprintSchema = z.string().regex(/^[a-f0-9]{64}$/);
 export const PublicRunSummarySchema = z.object({
+  confirmedJobIds: z.array(EntityIdSchema).max(100_000).optional(),
   added: z.number().int().nonnegative().optional(), changed: z.number().int().nonnegative().optional(),
   unchanged: z.number().int().nonnegative().optional(), closed: z.number().int().nonnegative().optional(),
   failed: z.number().int().nonnegative().optional(), needsHuman: z.number().int().nonnegative().optional(),

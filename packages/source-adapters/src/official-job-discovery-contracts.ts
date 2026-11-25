@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { HttpUrlSchema, SourceDefinitionSchema, TimestampSchema } from "@better-me/opportunities";
+import { SourceRecordLocationSchema } from "./contracts.js";
 
 const term = z.string().trim().min(1).max(120).refine(value => !/[\p{Cc}\p{Cs}]/u.test(value));
 const criteriaFields = {
@@ -23,7 +24,8 @@ export const OfficialJobDiscoveryCandidateSchema = z.object({
       && !/^\d+\.\d+\.\d+\.\d+$/.test(url.hostname) && !/(?:^|\.)(?:localhost|local|internal|lan|invalid|test)$/.test(url.hostname)
       && !url.hostname.endsWith(".home.arpa");
   }).optional(),
-  location: z.string().max(5000).optional(), jobId: z.string().max(1000).optional(),
+  location: z.string().max(5000).optional(), locations: z.array(SourceRecordLocationSchema).max(1000).optional(),
+  workMode: z.enum(["on-site", "hybrid", "remote", "unknown"]).optional(), jobId: z.string().max(1000).optional(),
   description: z.string().max(60_000).optional(), verification: z.enum(["official-detail", "unverified-lead"]),
   verificationEvidence: z.string().max(2000).optional(), detailEvidenceUrl: HttpUrlSchema.optional(), matchedSkills: z.array(term).max(28),
   relatedSkills: z.array(term).max(8).optional(),

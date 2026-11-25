@@ -201,7 +201,11 @@ test("source scope preview and sync preserve C#, C++ and .NET semantics despite 
       assert.equal(result.totalJobs, keyword === ".NET" ? 2 : 1);
       assert.ok(result.items.every((item: { sources: Array<{ listingId?: string }> }) => item.sources[0]?.listingId));
       const snapshot = await f.repository.readSnapshot();
-      assert.equal(snapshot.listings.filter((listing) => listing.sourceRecordId === expectedId).length, 1);
+      const listing = snapshot.listings.find(row => row.sourceRecordId === expectedId)!;
+      assert.ok(listing);
+      assert.deepEqual(synced.run.summary.confirmedJobIds, [listing.canonicalJobId]);
+      const replay = value(await f.application.registry.execute("sources.sync", input, context(`symbol-${expectedId}`)));
+      assert.deepEqual(replay.run.summary.confirmedJobIds, synced.run.summary.confirmedJobIds);
     }
     assert.equal((await f.repository.readSnapshot()).jobs.length, 3);
     const ordinary = value(await f.application.registry.execute("sources.preview", { sourceId: source.sourceId, scope: { ...scope, roles: ["产品经理"], regions: ["上海"], companyNames: ["Synthetic"] } }, context()));

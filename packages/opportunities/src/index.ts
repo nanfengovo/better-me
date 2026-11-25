@@ -1,8 +1,11 @@
 export * from "./schema.js";
 export * from "./identity.js";
 export * from "./compensation.js";
+export * from "./salary-bands.js";
+export * from "./publication.js";
 export * from "./geo.js";
 export * from "./geocoding.js";
+export { disclosedChinaCity, splitDisclosedLocationText } from "./disclosed-locations.js";
 export * from "./query-map-references.js";
 export * from "./map-references.js";
 export * from "./colors.js";
@@ -13,6 +16,7 @@ export {
   type MapDisplayGrade, type MapBucket, type JobQueryResult,
 } from "./query.js";
 export { createJobQueryIndex, type JobQueryIndex } from "./query-index.js";
+export { freezeValidatedAtlasSnapshot } from "./validated-snapshot.js";
 export { queryJobPage } from "./query-page.js";
 export * from "./ai-job-relevance.js";
 export * from "./query-output.js";

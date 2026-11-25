@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
-import { queryJobs, type AtlasDataset } from "@better-me/opportunities";
+import { createJobQueryIndex, queryJobs, type AtlasDataset } from "@better-me/opportunities";
 import { openJobRepository, RepositoryError, type JobRepository } from "../src/repository.ts";
 import type { DiscoveryLead } from "../src/repository-schema.ts";
 
@@ -179,6 +179,29 @@ test("incremental imports do not clear prior jobs and actual query service reads
   const snapshot = await repo.readSnapshot(); assert.equal(snapshot.jobs.length, 2); assert.equal(snapshot.revision, 2);
   const result = await queryJobs(snapshot, { search: { text: "后端 TypeScript" } }, { now: AT });
   assert.equal(result.totalJobs, 2); assert.equal(result.mapBuckets[0]!.jobCount, 2);
+}));
+
+test("a read-only query index reuses validated immutable rows and refreshes after a committed write", async () => tempRepo(async (writer, path) => {
+  await writer.importSnapshot(fixture("one"), options("seed"));
+  const reader = openJobRepository(path, { readOnly: true });
+  const query = { search: { text: "TypeScript" } };
+  try {
+    const synced = await reader.syncSnapshot({});
+    assert.equal(synced.kind, "snapshot");
+    assert.ok(Object.isFrozen(synced.dataset.jobs[0]!.title));
+    const snapshot = await reader.readSnapshot();
+    const indexed = await createJobQueryIndex(snapshot).search(query, { now: AT });
+    assert.strictEqual(indexed.items[0]!.job, snapshot.jobs[0]);
+    assert.ok(Object.isFrozen(snapshot.jobs[0]!.title.evidence));
+    assert.deepEqual(indexed, await queryJobs(snapshot, query, { now: AT }));
+    assert.strictEqual(await reader.readSnapshot(), snapshot);
+
+    await writer.importSnapshot(fixture("two"), options("next", snapshot.revision));
+    const refreshed = await reader.readSnapshot();
+    assert.equal(refreshed.revision, snapshot.revision + 1);
+    assert.equal((await createJobQueryIndex(refreshed).search(query, { now: AT })).totalJobs, 2);
+    assert.equal(snapshot.jobs.length, 1);
+  } finally { reader.close(); }
 }));
 
 test("durable idempotency survives reopening and actor scopes cannot collide", async () => tempRepo(async (repo, path) => {

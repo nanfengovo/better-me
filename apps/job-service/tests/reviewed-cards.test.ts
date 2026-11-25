@@ -162,7 +162,7 @@ test("preview is read-only; confirmed import adds real indexed excerpt and leave
     assert.equal(saved.observations[0]!.sourcePublishedRaw, "3天前发布"); assert.equal(saved.observations[0]!.sourcePublishedAt, undefined);
     assert.equal(saved.observations[0]!.availabilityVerifiedAt, undefined);
     assert.equal(saved.locations[0]!.raw, "上海·浦东"); assert.equal(saved.locations[0]!.kind, "unknown");
-    assert.equal(saved.locations[0]!.coordinates, undefined); assert.equal(saved.locations[0]!.countryCode, undefined); assert.equal(saved.locations[0]!.precision, "unknown");
+    assert.equal(saved.locations[0]!.coordinates, undefined); assert.equal(saved.locations[0]!.countryCode, "CN"); assert.equal(saved.locations[0]!.precision, "city");
     assert.equal(saved.compensations[0]!.raw, "20–30k·13薪"); assert.equal(saved.compensations[0]!.min, 20_000); assert.equal(saved.compensations[0]!.currency, undefined);
     assert.equal(saved.companies[0]!.ultimateControllers.verification, "unknown");
     assert.equal(saved.sources[0]!.sourceId, "reviewed-platform-liepin"); assert.equal(saved.sources[0]!.enabled, false);
@@ -532,4 +532,39 @@ test("changed card text under the same capture header appends a distinct immutab
     assert.notEqual(after.jobs[0]!.selectedSnapshotId, before.jobs[0]!.selectedSnapshotId);
     assert.equal(after.jobs[0]!.description, changed.cards[0]!.cardText);
   } finally { repo.close(); }
+});
+
+test("Zhaopin reviewed batches reuse a canonical source identity without creating office points or claiming a full JD", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "better-me-zhaopin-reviewed-"));
+  const path = join(dir, "isolated.sqlite");
+  let repository = openJobRepository(path, { now: () => at });
+  const pageUrl = "https://www.zhaopin.com/jobs/?jl=489&kw=C%23";
+  const card = (url: string) => {
+    const title = "合成 C# 工程师", company = "合成工具测试企业";
+    return { platform: "智联招聘" as const, url, title, company, cardText: title + " " + company,
+      evidence: { pageUrl, cardSelector: "visible job link + same-employer company link", fields: [
+        { field: "url" as const, selector: "a[href]", text: url }, { field: "title" as const, selector: "a[href]", text: title },
+        { field: "company" as const, selector: "a[href]", text: company },
+      ] } };
+  };
+  try {
+    const first = await preview(repository, { provider: "zhaopin", pageUrl, capturedAt: at,
+      cards: [card("https://www.zhaopin.com/jobdetail/CCL100001J100001.htm")] });
+    assert.equal(first.result.sourceId, "reviewed-platform-zhaopin");
+    const initial = await first.tools[1].execute(first.command, context("zhaopin-original"));
+    repository.close();
+    repository = openJobRepository(path, { now: () => at });
+    const alias = await preview(repository, { provider: "zhaopin", pageUrl, capturedAt: "2026-10-18T23:59:59.000Z",
+      cards: [card("https://zhaopin.com/jobdetail/ccl100001j100001.htm?from=fixture")] });
+    assert.equal(alias.result.cards.length, 0);
+    assert.equal(alias.result.skippedStaleCards?.length, 1);
+    const next = await alias.tools[1].execute(alias.command, context("zhaopin-old-alias"));
+    assert.equal(next.counts.newJobs, 0);
+    const persisted = await repository.readSnapshot();
+    assert.deepEqual(persisted.jobs.map(job => job.id), initial.jobIds);
+    assert.equal(persisted.listings[0]!.canonicalUrl, "https://www.zhaopin.com/jobdetail/CCL100001J100001.htm");
+    assert.equal(persisted.snapshots[0]!.completeness, "excerpt");
+    assert.equal(persisted.observations[0]!.availability, "unknown");
+    assert.deepEqual(persisted.locations, []);
+  } finally { repository.close(); await rm(dir, { recursive: true, force: true }); }
 });

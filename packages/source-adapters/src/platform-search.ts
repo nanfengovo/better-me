@@ -18,13 +18,14 @@ export const PlatformSearchRegionSchema = z.object({
     "51job": z.string().regex(/^\d{6}$/).optional(),
     boss: z.string().regex(/^10\d{7}$/).optional(),
     liepin: z.string().regex(/^\d{3}(?:\d{3})?$/).optional(),
+    zhaopin: z.string().regex(/^\d{1,9}$/).optional(),
     linkedin: safeText(240).optional(),
     seek: safeText(240).optional(),
     indeed: safeText(240).optional(),
     gradconnection: safeText(240).optional(),
   }).strict().refine((value) => Object.keys(value).length > 0, "A region requires at least one platform mapping."),
 }).strict().superRefine((region, context) => {
-  if (region.countryCode !== "CN" && ["51job", "boss", "liepin"].some((provider) => provider in region.platforms)) {
+  if (region.countryCode !== "CN" && ["51job", "boss", "liepin", "zhaopin"].some((provider) => provider in region.platforms)) {
     context.addIssue({ code: z.ZodIssueCode.custom, path: ["platforms"], message: "Domestic platform presets require an explicit CN region." });
   }
 });
@@ -96,6 +97,7 @@ export const PLATFORM_SEARCH_PROVIDERS = freezeDeep([
   { id: "51job", name: "51JOB", regionFilter: "native-code", countryScope: "CN", resultMode: "external-search" },
   { id: "boss", name: "BOSS直聘", regionFilter: "native-code", countryScope: "CN", resultMode: "external-search" },
   { id: "liepin", name: "猎聘", regionFilter: "native-code", countryScope: "CN", resultMode: "external-search" },
+  { id: "zhaopin", name: "智联招聘", regionFilter: "native-code", countryScope: "CN", resultMode: "external-search" },
   { id: "linkedin", name: "LinkedIn", regionFilter: "location-text", countryScope: "global", resultMode: "external-search" },
   { id: "seek", name: "Seek", regionFilter: "location-text", countryScope: "global", resultMode: "external-search" },
   { id: "indeed", name: "Indeed", regionFilter: "location-text", countryScope: "global", resultMode: "external-search" },
@@ -178,6 +180,7 @@ const endpoints: Record<PlatformSearchProvider, { platform: PlatformSearchJobPla
   "51job": { platform: "51JOB", url: "https://we.51job.com/pc/search", keywordParam: "keyword" },
   boss: { platform: "BOSS直聘", url: "https://www.zhipin.com/web/geek/job", keywordParam: "query" },
   liepin: { platform: "猎聘", url: "https://www.liepin.com/zhaopin/", keywordParam: "key" },
+  zhaopin: { platform: "智联招聘", url: "https://www.zhaopin.com/jobs/", keywordParam: "kw" },
   linkedin: { platform: "LinkedIn", url: "https://www.linkedin.com/jobs/search", keywordParam: "keywords" },
   seek: { platform: "Seek", url: "https://www.seek.com.au/jobs", keywordParam: "keywords" },
   indeed: { platform: "Indeed", url: "https://www.indeed.com/jobs", keywordParam: "q" },
@@ -196,16 +199,17 @@ export function buildPlatformSearchRequest(
   const region = regionId === undefined ? undefined : catalog.find((candidate) => candidate.id === regionId);
   if (regionId !== undefined && !region) throw new PlatformSearchError("unknown-region");
   const providerValue = region?.platforms[provider];
-  if (region && providerValue === undefined) throw new PlatformSearchError("unsupported-region");
+  if (region && providerValue === undefined || provider === "zhaopin" && districtCode) throw new PlatformSearchError("unsupported-region");
   const endpoint = endpoints[provider];
   const url = new URL(endpoint.url);
   url.searchParams.set(endpoint.keywordParam, keyword);
   if (provider === "51job") url.searchParams.set("searchType", "2");
+  if (provider === "zhaopin" && providerValue === undefined) url.searchParams.set("jl", "489");
   if (provider === "boss" && districtCode) url.searchParams.set("multiBusinessDistrict", districtCode);
   if (providerValue !== undefined) {
     const regionParams: Record<PlatformSearchProvider, readonly string[]> = {
       "51job": ["jobArea"], boss: ["city"], liepin: ["city", "dq"], linkedin: ["location"],
-      seek: ["where"], indeed: ["l"], gradconnection: ["location"],
+      seek: ["where"], indeed: ["l"], gradconnection: ["location"], zhaopin: ["jl"],
     };
     regionParams[provider].forEach((param) => url.searchParams.set(param, providerValue));
   }

@@ -13,3 +13,4 @@ export * from "./platform-detail-locations.js";
 export * from "./reviewed-detail-locations.js";
 export * from "./official-job-discovery-contracts.js";
 export * from "./job-watch-contracts.js";
+export { sourcePlaces, splitDisclosedLocationText } from "./source-country.js";

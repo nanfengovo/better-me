@@ -208,3 +208,14 @@ test("catalogue and request values cannot be changed through public helpers or r
   assert.ok(Object.isFrozen(request.warnings));
   assert.equal(PLATFORM_SEARCH_PROVIDERS.find((provider) => provider.id === "linkedin")?.regionFilter, "location-text");
 });
+
+test("Zhaopin uses only the checked public region code and never drops a requested district or city", () => {
+  const request = buildPlatformSearchRequest(input("zhaopin", "C# 合成示例", "cn"));
+  const url = new URL(request.url);
+  assert.equal(url.origin, "https://www.zhaopin.com");
+  assert.equal(url.pathname, "/jobs/");
+  assert.deepEqual(Object.fromEntries(url.searchParams), { jl: "489", kw: "C# 合成示例" });
+  assert.deepEqual(listPlatformSearchRegions("zhaopin").map(region => region.id), ["cn"]);
+  assert.throws(() => buildPlatformSearchRequest(input("zhaopin")), hasCode("unsupported-region"));
+  assert.throws(() => buildPlatformSearchRequest({ ...request.input, districtCode: "310115" }), hasCode("unsupported-region"));
+});

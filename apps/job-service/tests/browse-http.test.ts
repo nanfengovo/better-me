@@ -23,6 +23,11 @@ test("browse: heavy history stays server-side, full-library paging/map stays exa
     }
     await repository.importSnapshot(seed, { actorScope: "synthetic", idempotencyKey: "seed" });
     const { url } = await server.listen();
+    const healthPath = `${url}/api/v1/jobs/health`;
+    assert.equal((await fetch(healthPath, { headers: { Origin: origin } })).status, 401);
+    const health = await fetch(healthPath, { headers });
+    assert.equal(health.status, 200);
+    assert.deepEqual(await health.json(), { status: "ok", mode: "local-job-service", apiVersion: 1 });
     const post = (path: string, input: unknown) => fetch(`${url}/api/v1/${path}`, { method: "POST", headers, body: JSON.stringify(input) });
     const response = await post("atlas/browse", {});
     assert.equal(response.status, 200, "browse must not require a full public export");

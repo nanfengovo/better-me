@@ -424,13 +424,15 @@ export function createBackgroundJobWatch(options: Options) {
     for (const entry of due) {
       if (stopped) return;
       try {
-        await applyOfficialJobAvailability(options.repository, OfficialJobDiscoveryCandidateSchema.parse(JSON.parse(entry.job)),
+        const result = await applyOfficialJobAvailability(options.repository, OfficialJobDiscoveryCandidateSchema.parse(JSON.parse(entry.job)),
           JSON.parse(entry.evidence) as OfficialAvailabilityEvidence, entry.actor_scope, () => { if (stopped) throw new ToolError("cancelled"); });
-        db.prepare("DELETE FROM job_watch_closure_outbox WHERE id=?").run(entry.id);
-      } catch {
-        if (!stopped) db.prepare("UPDATE job_watch_closure_outbox SET attempts=attempts+1,next_at=? WHERE id=?")
-          .run(now() + Math.min(60 * 60_000, 15_000 * 2 ** Math.min(8, entry.attempts)), entry.id);
-      }
+        if (result !== "ambiguous") {
+          db.prepare("DELETE FROM job_watch_closure_outbox WHERE id=?").run(entry.id);
+          continue;
+        }
+      } catch { if (stopped) return; }
+      if (!stopped) db.prepare("UPDATE job_watch_closure_outbox SET attempts=attempts+1,next_at=? WHERE id=?")
+        .run(now() + Math.min(60 * 60_000, 15_000 * 2 ** Math.min(8, entry.attempts)), entry.id);
     }
   }
 

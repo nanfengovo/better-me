@@ -1,13 +1,14 @@
 import { createJobQueryService, DEFAULT_TECHNICAL_ALIASES, JobQueryError, JobQuerySchema, type JobQuery, type QueryOptions } from "./query.js";
 import { JobQueryResultSchema } from "./query-output.js";
+import type { AtlasDataset } from "./schema.js";
 import { defineTool, ToolError, type ToolHandlerContext } from "./tools.js";
 
 export type JobQueryService = ReturnType<typeof createJobQueryService>;
 
-/** Resolve private anchors/configuration inside the trusted host, outside tool arguments. */
+/** Resolve trusted host options against the snapshot used by the indexed search. */
 export function createJobsSearchTool(
   service: JobQueryService,
-  resolveOptions: (query: JobQuery, context: ToolHandlerContext) => QueryOptions | Promise<QueryOptions> = () => ({}),
+  resolveOptions: (query: JobQuery, context: ToolHandlerContext, snapshot: AtlasDataset) => QueryOptions | Promise<QueryOptions> = () => ({}),
 ) {
   return defineTool({
     name: "jobs.search", version: 1,
@@ -16,9 +17,12 @@ export function createJobsSearchTool(
     execute: async (query, context) => {
       context.throwIfCancelled();
       try {
-        const options = await resolveOptions(query, context);
-        context.throwIfCancelled();
-        const result = await service.search(query, { aliases: DEFAULT_TECHNICAL_ALIASES, ...options });
+        const result = await service.search(query, async snapshot => {
+          context.throwIfCancelled();
+          const options = await resolveOptions(query, context, snapshot);
+          context.throwIfCancelled();
+          return { aliases: DEFAULT_TECHNICAL_ALIASES, ...options };
+        });
         context.throwIfCancelled();
         // Zod domain inputs may contain explicit optional undefined. This known response is projected
         // into its JSON representation here; the general tool executor remains strict for all tools.

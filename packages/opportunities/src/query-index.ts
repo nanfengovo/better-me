@@ -1,6 +1,7 @@
 import { AtlasDatasetSchema, type AtlasDataset, type CanonicalJob, type Company, type JobLocation } from "./schema.js";
 import { classifyCompany } from "./colors.js";
 import { executeJobQuery, normalizeSearchText, type JobQueryInput, type JobQueryResult, type QueryOptions } from "./query.js";
+import { isFrozenValidatedAtlasSnapshot } from "./validated-snapshot.js";
 
 type SearchField = { field: string; weight: number; value: string };
 type StaticFields = { title: string; role: string; description: string };
@@ -51,8 +52,9 @@ export type JobQueryIndex = {
 /** One validated, immutable snapshot; bounded query plans and weak text indexes.
  * No persistence, UI state, worker lifecycle, network or revision-only identity. */
 export function createJobQueryIndex(input: AtlasDataset): JobQueryIndex {
-  const dataset = AtlasDatasetSchema.parse(input);
+  const dataset = isFrozenValidatedAtlasSnapshot(input) ? input : AtlasDatasetSchema.parse(input);
   const companies = new Map(dataset.companies.map(row => [row.id, row]));
+  const locations = new Map(dataset.locations.map(row => [row.id, row]));
   const facts = new Map(dataset.companies.map(company => {
     const value = classifyCompany(company);
     return [company.id, { countries: [...value.jurisdictions, ...(!value.jurisdictionComplete ? ["unknown"] : [])], ownership: [value.ownership] }];
@@ -60,8 +62,8 @@ export function createJobQueryIndex(input: AtlasDataset): JobQueryIndex {
   // Keep text preparation lazy: an initial unfiltered list need not process
   // every description, and selective postings may only need a handful of jobs.
   const rawJobs = new Map(input.jobs.map(job => [job.id, job]));
-  const rawCompanies = new Map(input.companies.map(company => [company.id, company]));
-  const rawLocations = new Map(input.locations.map(location => [location.id, location]));
+  const rawCompanies = dataset === input ? companies : new Map(input.companies.map(company => [company.id, company]));
+  const rawLocations = dataset === input ? locations : new Map(input.locations.map(location => [location.id, location]));
   const preparedJobs = new Map<string, StaticFields>();
   const preparedCompanies = new Map<string, string>();
   const preparedLocations = new Map<string, string>();
@@ -80,8 +82,7 @@ export function createJobQueryIndex(input: AtlasDataset): JobQueryIndex {
     for (const value of facts.get(job.companyId)!.ownership) add("ownership", value, job);
   }
   const context: QueryIndexContext = {
-    dataset, companies, facts, listings,
-    locations: new Map(dataset.locations.map(row => [row.id, row])),
+    dataset, companies, facts, listings, locations,
     compensations: new Map(dataset.compensations.map(row => [row.id, row])),
     sources: new Map(dataset.sources.map(row => [row.sourceId, row])), matches: new Map(), plans: new Map(),
     candidates(query) {

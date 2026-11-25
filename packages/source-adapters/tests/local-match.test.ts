@@ -56,3 +56,9 @@ test('optional city and district groups require evidence for the same office and
   assert.equal(locallyMatchesSourceScope(split, scope(['C#'], { countryCodes: ['CN'], regions: ['浦东新区'] })), true);
   assert.equal(locallyMatchesSourceScope(job({ locations: [{ raw: '中国 上海 浦东新区', countryCode: 'CN', city: '上海' }] }), scoped), true);
 });
+
+test('legacy multi-office source labels cannot satisfy conflicting precise geography', () => {
+  const mixed = job({ locations: [{ raw: '上海，深圳', countryCode: 'CN', city: '上海' }] });
+  assert.equal(locallyMatchesSourceScope(mixed, scope(['C#'], { countryCodes: ['CN'], regionGroups: [['深圳']] })), false);
+  assert.equal(locallyMatchesSourceScope(mixed, scope(['C#'], { countryCodes: ['CN'], regionGroups: [['上海']] })), true);
+});

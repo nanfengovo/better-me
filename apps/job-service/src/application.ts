@@ -25,7 +25,7 @@ import { createReviewedCardsTools } from "./reviewed-cards.js";
 import { createReviewedDetailLocationsTools } from "./reviewed-detail-locations.js";
 import { createLocationConfirmationTools } from "./location-confirmation.js";
 import { createReconciliationTools } from "./reconciliation.js";
-import { createLocationMapReferencesTool } from "./location-map-references.js";
+import { createLocationMapReferencesTool, projectLocationMapReferences } from "./location-map-references.js";
 import { createOfficeAddressTools, type OfficeAddressProvider } from "./office-address.js";
 import { createAddressEnrichmentTool } from "./address-enrichment.js";
 import { createCompanyControllerTools } from "./company-controllers.js";
@@ -135,13 +135,14 @@ export function createJobApplication(options: JobApplicationOptions) {
     manifestPath: fileURLToPath(new URL("../../../config/geography/gazetteer/manifest.json", import.meta.url)),
   });
   const geocodingTool = createGeocodingTool(options.geocodingProvider ?? localGazetteer);
-  const mapReferenceTool = createLocationMapReferencesTool(repository, options.mapReferenceProvider ?? localGazetteer);
+  const mapReferenceProvider = options.mapReferenceProvider ?? localGazetteer;
+  const mapReferenceTool = createLocationMapReferencesTool(repository, mapReferenceProvider);
   const addressEnrichmentTool = createAddressEnrichmentTool(repository, { canReadOfficialSource: source => {
     try { sources.resolve(source, "list-jobs", "local-service"); return true; } catch { return false; }
   } });
-  const searchTool = createJobsSearchTool(query, async (input, context) => ({ now: now(),
+  const searchTool = createJobsSearchTool(query, async (input, context, snapshot) => ({ now: now(),
     ...(options.resolveQueryOptions ? await options.resolveQueryOptions(context) : {}),
-    ...(input.mapCityReferences ? { mapReferences: await mapReferenceTool.execute({ expectedRevision: (await repository.readSnapshot()).revision, limit: 1000 }, context) } : {}),
+    ...(input.mapCityReferences ? { mapReferences: await projectLocationMapReferences(snapshot, mapReferenceProvider, { limit: 1000 }, context) } : {}),
   }));
   const detailTransport = options.officialJobDetailTransport ?? createControlledSourceTransport({ allowFakeIp: false, timeoutMs: 5000 });
   const jobWatch = options.backgroundEnrichment !== false && options.jobWatchDatabasePath ? createBackgroundJobWatch({
@@ -245,6 +246,8 @@ export function createJobApplication(options: JobApplicationOptions) {
         running.set(run.runId, controller);
         const syncContext: ToolHandlerContext = { ...context, signal: controller.signal, throwIfCancelled: () => { context.throwIfCancelled(); if (controller.signal.aborted) throw new ToolError("cancelled"); } };
         const summary: PublicRunSummary = { added: 0, changed: 0, unchanged: 0, records: 0, pages: 0, leads: 0, partial: false };
+        const confirmedJobIds = new Set<string>();
+        const summarize = (): PublicRunSummary => ({ ...summary, ...(confirmedJobIds.size ? { confirmedJobIds: [...confirmedJobIds] } : {}) });
         const warnings: string[] = [];
         const cursors = new Set<string>();
         const supportsContinuation = [jobPostingJsonLdAdapter, workableAdapter].some(adapter =>
@@ -331,6 +334,7 @@ export function createJobApplication(options: JobApplicationOptions) {
                   continue;
                 }
                 summary.added! += receipt.counts.newJobs; summary.changed! += receipt.counts.updatedJobs; summary.unchanged! += receipt.counts.unchangedJobs;
+                for (const jobId of receipt.jobIds) confirmedJobIds.add(jobId);
                 if (projection.leads.length) {
                   syncContext.throwIfCancelled();
                   await repository.saveDiscoveryLeads(projection.leads, {
@@ -348,7 +352,7 @@ export function createJobApplication(options: JobApplicationOptions) {
             if (pageNumber + 1 === maxPages) { summary.partial = true; warnings.push("page-limit"); }
           }
           syncContext.throwIfCancelled();
-          const finished = await repository.finishRun(run.runId, { actorScope: context.actorScope, status: summary.partial ? "partial" : "completed", summary });
+          const finished = await repository.finishRun(run.runId, { actorScope: context.actorScope, status: summary.partial ? "partial" : "completed", summary: summarize() });
           return { run: finished, localFilters: input.scope, warnings: [...new Set(warnings)].slice(0, 100) };
         } catch (error) {
           const failure = mappedError(error);
@@ -357,7 +361,7 @@ export function createJobApplication(options: JobApplicationOptions) {
           if (["cancelled", "superseded"].includes(current.status)) return { run: current, localFilters: input.scope, warnings: [failure.code], sourceError: { code: failure.code } };
           const finished = controller.signal.aborted
             ? await repository.cancelRun(run.runId, { actorScope: context.actorScope })
-            : await repository.finishRun(run.runId, { actorScope: context.actorScope, status: summary.pages ? "partial" : "failed", summary: { ...summary, partial: Boolean(summary.pages), errorCode: failure.code } });
+            : await repository.finishRun(run.runId, { actorScope: context.actorScope, status: summary.pages ? "partial" : "failed", summary: { ...summarize(), partial: Boolean(summary.pages), errorCode: failure.code } });
           return { run: finished, localFilters: input.scope, warnings: [...new Set([...warnings, failure.code])].slice(0, 100), sourceError: { code: failure.code, ...(error instanceof SourceTransportError && error.retryAfterSeconds !== undefined ? { retryAfterSeconds: error.retryAfterSeconds } : {}) } };
         } finally {
           context.signal.removeEventListener("abort", forwardAbort);

@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { EntityIdSchema, RevisionSchema, TimestampSchema } from "@better-me/opportunities";
 import { PlatformSearchProviderSchema, type PlatformSearchProvider } from "./platform-search.js";
-import { reviewedCardIdentity, reviewedPlatformUrl, REVIEWED_PLATFORM_NAMES } from "@better-me/source-adapters/platform-job-identity";
+import { reviewedCardIdentity, reviewedPlatformUrl, REVIEWED_PLATFORM_NAMES, zhaopinSearchPage } from "@better-me/source-adapters/platform-job-identity";
 export { reviewedCardIdentity, REVIEWED_PLATFORM_NAMES } from "@better-me/source-adapters/platform-job-identity";
 const text = (max: number) => z.string().trim().min(1).max(max)
   .refine((value) => !/[\p{Cc}\p{Cs}]/u.test(value), "Expected plain visible text.");
@@ -11,8 +11,12 @@ const visibleText = z.string().trim().min(1).max(10_000)
 const normalized = (value: string) => value.replace(/\s+/gu, " ").trim();
 
 export function reviewedCardsSearchPage(input: string, provider: PlatformSearchProvider): string | undefined {
+  if (provider === "zhaopin") {
+    const search = zhaopinSearchPage(input);
+    return search?.searchParams.get("kw")?.trim() ? search.toString() : undefined;
+  }
   const url = reviewedPlatformUrl(input, provider);
-  const patterns: Record<PlatformSearchProvider, RegExp> = {
+  const patterns: Record<Exclude<PlatformSearchProvider, "zhaopin">, RegExp> = {
     "51job": /^\/pc\/search\/?$/i,
     boss: /^(?:\/web\/geek\/jobs?\/?|\/c\d{9}\/)$/i,
     liepin: /^(?:\/zhaopin\/?|\/city-[a-z]+\/)$/i,
@@ -25,7 +29,7 @@ export function reviewedCardsSearchPage(input: string, provider: PlatformSearchP
 }
 
 export const ReviewedSearchCardSchema = z.object({
-  platform: z.enum(["51JOB", "BOSS直聘", "猎聘", "LinkedIn", "Seek", "Indeed", "GradConnection"]),
+  platform: z.enum(["51JOB", "BOSS直聘", "猎聘", "LinkedIn", "Seek", "Indeed", "GradConnection", "智联招聘"]),
   url: urlText,
   title: text(500),
   company: text(500),
