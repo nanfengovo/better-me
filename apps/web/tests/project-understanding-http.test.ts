@@ -21,7 +21,10 @@ test("production project facade uses authenticated tasks HTTP for both turns, re
     server=createAgentServer({host:"127.0.0.1",port:0,authToken:"synthetic-project-token",allowedOrigins:[],runtimeDefinitions:[],identityDirectory:path.join(directory,"identity"),runsDirectory:path.join(directory,"runs"),understandingDirectory:path.join(directory,"understanding"),checkpointer:new MemorySaver() as never,
       careerTaskReasoner:async()=>{adapters++;return async(prompt,_signal,phase)=>{calls++;assert.equal(phase,"project_understanding");const text=prompt.split("\n\n").find(part=>part.startsWith('{"project":'));assert.ok(text);const ctx=JSON.parse(text);assert.equal(ctx.project.sourceText,sourceText);assert.equal(ctx.context.messages[0].text,sourceText);
         if(calls===1)return "COMPLETE_INVALID_PROJECT_OUTPUT";
-        if(calls===2)assert.ok(prompt.includes("COMPLETE_INVALID_PROJECT_OUTPUT"));
+        if(calls===2){
+          assert.doesNotMatch(prompt,/COMPLETE_INVALID_PROJECT_OUTPUT/);
+          assert.ok(ctx.recentToolResults.some((item:{kind?:string;turn?:number;code?:string})=>item.kind==="project_understanding_rejected"&&item.turn===1&&item.code==="invalid_json"));
+        }
         if(calls===3){assert.ok(prompt.includes(answer));assert.ok(prompt.includes("动作完成"));assert.equal(ctx.context.messages.filter((message:{role:string})=>message.role==="agent").length,1);}
         const latest=ctx.context.messages.filter((message:{role:string})=>message.role==="user").at(-1);
         return {text:JSON.stringify({kind:"reply",message:"合成项目理解，待本人核对。",understanding:{summary:"项目协调设备任务回执。",terms:[],boundaries:["个人贡献与上线仍未确认"],claims:[{id:"user",kind:"user",text:"本人明确说明业务完成含义。",evidenceIds:[latest.id]}],unknowns:["上线情况未知"]},readyForConfirmation:calls===3,...(calls===3?{}:{question:{id:"complete",text:"什么表示业务完成？",why:"澄清完成语义",options:[{id:"done",label:"动作完成"}],allowMultiple:false}})}),finishReason:"stop"};};}});
