@@ -113,6 +113,24 @@ export function reviewedCompanyConflictsMatchCapture(capture: ReviewedCardsCaptu
   });
 }
 
+export const ReviewedCardStaleEvidenceSchema = z.object({
+  sourceRecordId: text(500), url: urlText, latestObservedAt: TimestampSchema,
+}).strict();
+export type ReviewedCardStaleEvidence = z.infer<typeof ReviewedCardStaleEvidenceSchema>;
+
+export function reviewedStaleCardsMatchCapture(capture: ReviewedCardsCapture, staleCards: readonly ReviewedCardStaleEvidence[] = [],
+  conflicts: readonly ReviewedCardCompanyConflict[] = []): boolean {
+  const used = new Set(conflicts.map(conflict => conflict.sourceRecordId));
+  return staleCards.every(skipped => {
+    const identity = reviewedCardIdentity(skipped.url, capture.provider);
+    if (!identity || identity.id !== skipped.sourceRecordId || used.has(identity.id)
+      || Date.parse(skipped.latestObservedAt) <= Date.parse(capture.capturedAt)
+      || !capture.cards.some(card => reviewedCardIdentity(card.url, capture.provider)?.url === identity.url)) return false;
+    used.add(identity.id);
+    return true;
+  });
+}
+
 export const ReviewedCardsPreviewSchema = z.object({
   expectedRevision: RevisionSchema,
   previewFingerprint: z.string().regex(/^[a-f0-9]{64}$/),
@@ -124,7 +142,10 @@ export const ReviewedCardsPreviewSchema = z.object({
     existing: z.boolean(),
   }).strict()).max(50),
   conflicts: z.array(ReviewedCardCompanyConflictSchema).min(1).max(50).optional(),
+  skippedStaleCards: z.array(ReviewedCardStaleEvidenceSchema).min(1).max(50).optional(),
   warnings: z.array(text(2000)).min(1).max(20),
-}).strict().refine(value => value.cards.length + (value.conflicts?.length ?? 0) >= 1
-  && value.cards.length + (value.conflicts?.length ?? 0) <= 50);
+}).strict().refine(value => {
+  const total = value.cards.length + (value.conflicts?.length ?? 0) + (value.skippedStaleCards?.length ?? 0);
+  return total >= 1 && total <= 50;
+});
 export type ReviewedCardsPreview = z.infer<typeof ReviewedCardsPreviewSchema>;

@@ -155,6 +155,7 @@ export const PlatformSearchInputSchema = z.object({
 export type PlatformSearchInput = z.infer<typeof PlatformSearchInputSchema>;
 export type PlatformSearchRequest = {
   readonly kind: "external-platform-search";
+  readonly input: Readonly<PlatformSearchInput>;
   readonly provider: PlatformSearchProvider;
   readonly platform: PlatformSearchJobPlatform;
   readonly url: string;
@@ -214,11 +215,12 @@ export function buildPlatformSearchRequest(
     ? reference.basis : "configured-unverified";
   const warnings = ["仅打开平台搜索页，尚未采集、导入或核实任何岗位；平台可能要求登录或人工验证。"];
   if (!region) warnings.push("未指定地区，平台可能采用其默认或上次选择的地区；这不代表全球或全国搜索。");
+  if (districtCode && provider !== "boss") warnings.push("该平台只接收城市或地区条件，不能保证搜索结果限于所选区县。");
   if (region && basis === "parameter-only") warnings.push("该平台当前仅核对了搜索参数，地区代码尚需在打开的官方页面确认。");
   if (region && basis === "configured-unverified") warnings.push("当前地区来自自定义映射，仅校验了格式；请在官方页面核实对应地区。");
   if (region && (provider === "linkedin" || provider === "seek" || provider === "indeed" || provider === "gradconnection")) warnings.push("已提交地区文本；平台可能将其解析为自己的地区范围，请检查页面所选地点。");
   return freezeDeep({
-    kind: "external-platform-search", provider, platform: endpoint.platform, url: url.toString(), keyword,
+    kind: "external-platform-search", input: parsed.data, provider, platform: endpoint.platform, url: url.toString(), keyword,
     regionMode: region ? "explicit" : "platform-default",
     ...(region && providerValue !== undefined ? { region: {
       id: region.id, name: region.name, countryCode: region.countryCode, providerValue, basis,

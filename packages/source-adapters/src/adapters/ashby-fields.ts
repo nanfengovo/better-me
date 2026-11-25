@@ -46,6 +46,9 @@ export function applyAshbyLocations(result: SourceJobRecord, job: Record<string,
 const monetaryKinds = new Map<string, SourceJobRecord['compensations'][number]['kind']>([
   ['Salary', 'base'], ['Bonus', 'bonus'], ['Commission', 'unknown'], ['EquityCashValue', 'equity'],
 ]);
+const periods = new Map<string, SourceJobRecord['compensations'][number]['period']>([
+  ['1 YEAR', 'year'], ['1 MONTH', 'month'], ['1 WEEK', 'week'], ['1 DAY', 'day'], ['1 HOUR', 'hour'],
+]);
 const amount = (value: unknown) => typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1_000_000_000_000 ? value : undefined;
 
 export function applyAshbyCompensation(result: SourceJobRecord, job: Record<string, unknown>, selector: string, sourceUrl: string): void {
@@ -78,7 +81,7 @@ export function applyAshbyCompensation(result: SourceJobRecord, job: Record<stri
       const min = monetary ? amount(component.minValue) : undefined;
       const max = monetary ? amount(component.maxValue) : undefined;
       const ordered = min === undefined || max === undefined || min <= max;
-      result.compensations.push({ raw, period: monetary && component.interval === '1 YEAR' ? 'year' : 'unknown', tax: 'unknown',
+      result.compensations.push({ raw, period: monetary && interval ? periods.get(interval.toUpperCase()) ?? 'unknown' : 'unknown', tax: 'unknown',
         kind: type ? monetaryKinds.get(type) ?? 'unknown' : 'unknown',
         ...(currency && /^[A-Z]{3}$/.test(currency) ? { currency } : {}),
         ...(ordered && min !== undefined ? { min } : {}), ...(ordered && max !== undefined ? { max } : {}) });

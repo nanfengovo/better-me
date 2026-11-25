@@ -113,6 +113,16 @@ test('429 exposes bounded Retry-After metadata without auto-retrying or leaking 
   });
 });
 
+test('503 conveys HTTP-date Retry-After for the scheduling caller', async () => {
+  const now = Date.parse('2026-11-25T02:00:00.000Z');
+  const transport = createControlledSourceTransport({
+    resolve: publicDns, now: () => now,
+    send: async () => response(503, ['temporary maintenance'], { 'retry-after': new Date(now + 130_000).toUTCString() }).value,
+  });
+  await assert.rejects(transport.request({ source: source(), context: context().value, url: 'https://careers.example.com/jobs' }),
+    (error: unknown) => error instanceof SourceTransportError && error.code === 'http-error' && error.status === 503 && error.retryAfterSeconds === 130);
+});
+
 test('abort and deadline interrupt stalled DNS and stalled response streams', async () => {
   const stalledDns = createControlledSourceTransport({ resolve: () => new Promise(() => undefined), send: async () => response(200, ['']).value, timeoutMs: 15 });
   await assert.rejects(stalledDns.request({ source: source(), context: context().value, url: 'https://careers.example.com/jobs' }), (error: unknown) => error instanceof SourceTransportError && error.code === 'timeout');
@@ -184,17 +194,54 @@ test('host proxy routing enforces URL allowlists, respects bypass rules, and rej
   });
   const proxied = await transport.request({ source: source(), context: context().value, url: 'https://careers.example.com/jobs' });
   assert.equal(proxied.text, 'ok');
-  assert.equal(dnsLookups, 0);
+  assert.equal(dnsLookups, 1);
   assert.deepEqual(seen[0], { url: 'https://careers.example.com/jobs', proxyUrl: 'http://127.0.0.1:7890/' });
 
   const bypassedSource = { ...source(), endpointPolicy: { ...source().endpointPolicy, allowedHosts: ['direct.example.com'] } };
   const direct = await transport.request({ source: bypassedSource, context: context().value, url: 'https://direct.example.com/jobs' });
   assert.equal(direct.text, 'ok');
-  assert.equal(dnsLookups, 1);
+  assert.equal(dnsLookups, 2);
   assert.deepEqual(seen[1], { url: 'https://direct.example.com/jobs' });
 
   await assert.rejects(
     transport.request({ source: source(), context: context().value, url: 'https://10.0.0.1/jobs' }),
     (error: unknown) => error instanceof SourceTransportError && error.code === 'unsafe-endpoint',
   );
+});
+
+test('production HTTPS sender starts TLS on the approved CONNECT socket with the origin SNI', async () => {
+  const { createServer } = await import('node:http');
+  const { once } = await import('node:events');
+  const server = createServer();
+  let authority: string | undefined;
+  let tlsHello: Buffer | undefined;
+  server.on('connect', (req, socket) => {
+    authority = req.url;
+    socket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+    socket.once('data', chunk => { tlsHello = Buffer.from(chunk); socket.destroy(); });
+  });
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  try {
+    const addr = server.address();
+    assert.ok(addr && typeof addr === 'object');
+    const transport = createControlledSourceTransport({ resolve: publicDns, proxy: { url: `http://127.0.0.1:${addr.port}` } });
+    await assert.rejects(transport.request({ source: source(), context: context().value, url: 'https://careers.example.com/jobs' }));
+    assert.equal(authority, '1.1.1.1:443');
+    assert.equal(tlsHello?.[0], 22);
+    assert.ok(tlsHello?.includes(Buffer.from('careers.example.com')));
+  } finally { await new Promise<void>(done => server.close(() => done())); }
+});
+
+test('Workday transports only the bounded public search shape on its declared tenant and site', async () => {
+  const origin = 'https://example.wd5.myworkdayjobs.com';
+  const path = '/wday/cxs/example/Careers/jobs';
+  const seen: PinnedSendRequest[] = [];
+  const client = createControlledSourceTransport({resolve: publicDns, send: async req => { seen.push(req); return response(200, ['{}']).value; }});
+  const input = { source: {...source({allowedHosts: ['example.wd5.myworkdayjobs.com'], allowedPathPrefixes: [path]}), entryUrl: origin + '/Careers/siteMap.xml'},
+    url: origin + path, searchText: 'software', limit: 20, offset: 0, context: context().value };
+  await client.searchWorkday!(input);
+  assert.deepEqual(JSON.parse(seen[0]!.workdaySearchBody!), {appliedFacets:{},limit:20,offset:0,searchText:'software'});
+  await assert.rejects(client.searchWorkday!({...input, limit:21}), SourceTransportError);
+  await assert.rejects(client.searchWorkday!({...input, source:{...input.source, entryUrl:origin+'/Different/siteMap.xml'}}), SourceTransportError);
+  assert.equal(seen.length, 1);
 });

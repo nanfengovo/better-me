@@ -239,3 +239,17 @@ test("contexts, references and script-like descriptions are data only and never 
   assert.equal((globalThis as Record<string, unknown>).__jobpostingExecuted, undefined);
   assert.match(result.warnings.join(" "), /not fetched or expanded/);
 });
+
+test("reads the main entity of a WebPage and closes only a disclosed elapsed deadline", () => {
+  const value = { "@type": "WebPage", mainEntity: job({ validThrough: "2026-10-18T12:00:00+08:00" }),
+    relatedLink: job({ title: "Different posting" }) };
+  const before = readJobPostingJsonLd(script(value), url, "2026-10-18T03:59:59Z");
+  const after = readJobPostingJsonLd(script(value), url, "2026-10-18T04:02:00Z");
+  assert.equal(before.record?.availability, "unknown");
+  assert.equal(after.record?.availability, "closed");
+  assert.equal(after.record?.availabilityBasis, "detail-explicit");
+  const invalid = readJobPostingJsonLd(script(job({ validThrough: "2026-02-30" })), url, "2026-10-19T00:00:00Z");
+  assert.equal(invalid.record?.availability, "unknown");
+  const noZone = readJobPostingJsonLd(script(job({ validThrough: "2026-10-18T12:00:00" })), url, "2026-10-19T00:00:00Z");
+  assert.equal(noZone.record?.availability, "unknown");
+});

@@ -10,19 +10,28 @@ import { inspectOfficialJobPage } from "./official-job-page.js";
 import { readJobPostingJsonLd } from "./jobposting-jsonld-reader.js";
 import { validateJobPostingJsonLdSource } from "./jobposting-jsonld-contracts.js";
 import { enumerateJobPostingUrls } from "./jobposting-enumeration.js";
-import { inspectDiscoveredWorkdayJob, workdayBoard } from "./workday-job-search.js";
+import { inspectDiscoveredWorkdayJob, isWorkdayPostingUrl, workdayBoard } from "./workday-job-search.js";
 import { discoverEmployerBackground } from "./discovered-employer-background.js";
 import { withEmployerGroupEvidence } from "./employer-group-evidence.js";
-import type { DiscoverOfficialJobsInput, OfficialJobDiscoveryCandidate, OfficialJobDiscoveryResult } from "./official-job-discovery-contracts.js";
+import { discoveryFailure, requireDiscoveryResponse, WebDiscoveryRequestError, type WebDiscoveryFailureCode } from "./web-discovery-request.js";
+import type { DiscoverOfficialJobsInput, OfficialJobClosureEvidence, OfficialJobDiscoveryCandidate, OfficialJobDiscoveryResult, WebJobDiscoverySummary } from "./official-job-discovery-contracts.js";
 
 const maxPages = 28;
 const maxQueued = 240;
 const maxVisited = 360;
 const maxRounds = 16;
+const maxAttempts = 3;
 const directoryOrigin = "https://jobseveryhour.com";
 
 type Link = { url: string; label: string; id?: string; company?: string };
-type Lead = { url: string; label: string; depth: number; priority: number; evidenceUrl?: string; company?: string };
+type Retry = { attempts?: number; lastErrorCode?: WebDiscoveryFailureCode; nextAttemptAt?: number };
+type Lead = Retry & { url: string; label: string; depth: number; priority: number; evidenceUrl?: string; company?: string };
+type SearchRequest = Retry & { query: string; page: number };
+type RequestFailure = {
+  url: string; attempts: number; lastAttemptAt: number; errorCode: WebDiscoveryFailureCode;
+  outcome: "blocked" | "failed"; lead?: Lead;
+};
+type SearchFailure = Omit<RequestFailure, "url" | "lead"> & { request: SearchRequest };
 type Listing = { url: string; links: string[]; kind: "html-list" | "sitemap-urlset" };
 export type WebJobDiscoveryState = {
   round: number;
@@ -38,6 +47,13 @@ export type WebJobDiscoveryState = {
   searchOffset?: number;
   /** Explicit closure observed in the latest batch; timeouts and unreadable pages never imply closure. */
   closedUrls?: string[];
+  closedEvidence?: OfficialJobClosureEvidence[];
+  postingChecks?: { url: string; at: number; outcome: "read" | "missing" | "unavailable" }[];
+  requestFailures?: RequestFailure[];
+  requestSummary?: WebJobDiscoverySummary;
+  searchRequest?: SearchRequest;
+  searchFailure?: SearchFailure;
+  originRetryAt?: Record<string, number>;
 };
 const identity = (job: OfficialJobDiscoveryCandidate) => normalizeSourceUrl(job.url);
 const companyKey = (company?: string) => company?.normalize("NFKC").trim().toLowerCase() ?? "";
@@ -54,6 +70,7 @@ function safeLink(value: string, base?: string): string | undefined {
     // forms, sign-in routes, arbitrary downloads or executable URL schemes.
     if (/\/(?:login|signin|sign-in|register|apply|application|account|unsubscribe)(?:\/|$)/i.test(url.pathname)
       || /\.(?:zip|exe|dmg|pdf|docx|xlsx|png|jpg|js|css)$/i.test(url.pathname)) return;
+    decodeURIComponent(url.pathname);
     return publicUrl(normalizeSourceUrl(url.href));
   } catch { return undefined; }
 }
@@ -112,7 +129,7 @@ export function readCareerLinks(html: string, pageUrl: string): Link[] {
 const careerWords = /careers?|\bjobs?\b|vacanc|openings|opportunit|recruit|招聘|岗位|职位|加入我们/i;
 const agencyWords = /\b(?:recruitment agency|staffing agency|headhunter)\b|代客户招聘|猎头/i;
 function queue(state: WebJobDiscoveryState, leads: Lead[]) {
-  const known = new Set([...state.visited, ...state.queued.map(item => item.url)]);
+  const known = new Set([...state.visited, ...state.queued.map(item => item.url), ...(state.requestFailures ?? []).map(item => item.url)]);
   for (const lead of leads) {
     if (state.queued.length >= maxQueued || lead.depth > 4 || known.has(lead.url)) continue;
     state.queued.push(lead); known.add(lead.url);
@@ -129,6 +146,15 @@ function countryDirectory(input: DiscoverOfficialJobsInput) {
 export function createWebJobDiscoveryState(input: DiscoverOfficialJobsInput, seed: OfficialJobDiscoveryResult): WebJobDiscoveryState {
   const state: WebJobDiscoveryState = { round: 0, queued: [], searched: new Set(seed.queries), visited: new Set(), knownCompanies: new Set(),
     knownJobs: new Map(), structuredJobs: new Set(), listings: new Map(), backgroundChecked: new Set() };
+  for (const source of seed.sourceDeferrals ?? []) {
+    if (source.outcome === "blocked") {
+      (state.requestFailures ??= []).push({ url: source.url, outcome: "blocked", errorCode: source.code, attempts: 1, lastAttemptAt: Date.parse(seed.observedAt) });
+    } else {
+      state.originRetryAt ??= {};
+      const origin = new URL(source.url).origin;
+      state.originRetryAt[origin] = Math.max(state.originRetryAt[origin] ?? 0, source.retryAt);
+    }
+  }
   for (const job of seed.candidates) {
     if (job.verification === "official-detail") {
       state.knownJobs.set(identity(job), job);
@@ -149,8 +175,41 @@ export function createWebJobDiscoveryState(input: DiscoverOfficialJobsInput, see
   if (directory) queue(state, [{ url: directory, label: "Public job directory", depth: 0, priority: 1000 }]);
   return state;
 }
+function examinedCount(state: WebJobDiscoveryState) {
+  return state.visited.size + (state.requestFailures ?? []).filter(item => !state.visited.has(item.url)).length;
+}
+
 export function canExpandWebDiscovery(state: WebJobDiscoveryState) {
-  return state.round < maxRounds && state.visited.size < maxVisited;
+  return state.round < maxRounds && examinedCount(state) < maxVisited;
+}
+
+function blockedOrigins(state: WebJobDiscoveryState) {
+  return new Set((state.requestFailures ?? []).filter(item => item.outcome === "blocked").map(item => new URL(item.url).origin));
+}
+
+function leadReadyAt(state: WebJobDiscoveryState, lead: Lead) {
+  return Math.max(lead.nextAttemptAt ?? 0, state.originRetryAt?.[new URL(lead.url).origin] ?? 0);
+}
+
+export function webDiscoveryReadyAt(state: WebJobDiscoveryState, now: number, searchAvailable = true) {
+  if (!canExpandWebDiscovery(state)) return;
+  const blocked = blockedOrigins(state);
+  const times = state.queued.filter(lead => !blocked.has(new URL(lead.url).origin)).map(lead => leadReadyAt(state, lead));
+  if (searchAvailable && !state.searchFailure) times.push(state.searchRequest?.nextAttemptAt ?? state.searchUnavailableUntil ?? 0);
+  return times.length ? Math.max(now, Math.min(...times)) : undefined;
+}
+
+export function resumeBlockedWebDiscovery(state: WebJobDiscoveryState) {
+  const blocked = (state.requestFailures ?? []).filter(item => item.outcome === "blocked");
+  state.requestFailures = (state.requestFailures ?? []).filter(item => item.outcome !== "blocked");
+  for (const item of blocked) state.visited.delete(item.url);
+  queue(state, blocked.flatMap(item => item.lead ? [{ ...item.lead, attempts: undefined, lastErrorCode: undefined, nextAttemptAt: undefined }] : []));
+  if (state.searchFailure?.outcome === "blocked") {
+    const { query, page } = state.searchFailure.request;
+    state.searchRequest = { query, page };
+    delete state.searchFailure;
+    delete state.searchUnavailableUntil;
+  }
 }
 
 /** Resume-derived phrases only; higher rounds change primary terms and job families and revisit more search pages. */
@@ -202,14 +261,11 @@ async function readPage(lead: Lead, execution: OfficialJobDiscoveryExecution) {
   // Known public directory requests use the configured network transport. Any newly
   // discovered web server uses the same DNS-pinned public detail transport as official discovery.
   const transport = isDirectory(lead.url) ? execution.transport : execution.detailTransport;
-  if (!transport) throw new Error("public detail transport unavailable");
+  if (!transport) throw new WebDiscoveryRequestError("transport-unavailable", "failed");
   const sitemap = /\.xml$/i.test(new URL(lead.url).pathname);
   const response = await transport.request({ url: lead.url, source: policy(lead.url), context: scoped, headers: { accept: sitemap ? "application/xml,text/xml" : "text/html,application/xhtml+xml" } });
   context.throwIfCancelled();
-  const mime = response.headers["content-type"]?.split(";")[0]?.trim();
-  if (response.status !== 200 || response.url !== lead.url || Buffer.byteLength(response.text) > 2 * 1024 * 1024
-    || (mime && !(sitemap ? ["application/xml", "text/xml"] : ["text/html", "application/xhtml+xml"]).includes(mime))) throw new Error("unavailable");
-  return response.text;
+  return requireDiscoveryResponse(response, lead.url, (execution.webDiscoveryNow ?? Date.now)(), sitemap ? ["application/xml", "text/xml"] : ["text/html", "application/xhtml+xml"]);
 }
 
 function directoryLeads(lead: Lead, links: Link[], input: DiscoverOfficialJobsInput): Lead[] {
@@ -271,101 +327,209 @@ async function collectionProposal(candidate: OfficialJobDiscoveryCandidate, stat
   }
 }
 
+type LeadResult = {
+  related: Lead[];
+  listing?: Listing;
+  closure?: OfficialJobClosureEvidence;
+  candidate?: OfficialJobDiscoveryCandidate;
+  structured?: boolean;
+  auxiliaryFailure?: WebDiscoveryRequestError;
+};
+async function inspectLead(lead: Lead, input: DiscoverOfficialJobsInput, execution: OfficialJobDiscoveryExecution): Promise<LeadResult> {
+  const { context } = execution;
+  // Only a provider-matched Workday detail can establish Workday vacancy status.
+  const target = new URL(lead.url);
+  if (isWorkdayPostingUrl(target)) {
+    if (!execution.detailTransport) throw new WebDiscoveryRequestError("transport-unavailable", "failed");
+    const record = await inspectDiscoveredWorkdayJob(lead.url, input, { ...execution, transport: execution.detailTransport });
+    if (!record) throw new WebDiscoveryRequestError("identity-mismatch", "failed");
+    const related = record.related.flatMap(url => {
+      const safe = safeLink(url);
+      return safe ? [{ url: safe, label: "", depth: lead.depth + 1, priority: 4, evidenceUrl: lead.url }] : [];
+    });
+    return { candidate: record.candidate, related, closure: record.closure, auxiliaryFailure: record.auxiliaryFailure };
+  }
+  const html = await readPage(lead, execution);
+  if (/\.xml$/i.test(new URL(lead.url).pathname)) {
+    const enumeration = enumerateJobPostingUrls(html, lead.url, { enumerationKind: "sitemap-urlset", enumerationUrls: [lead.url], postingPathPrefixes: ["/"], pageSize: 5 });
+    const urls = enumeration.urls.filter(url => careerWords.test(new URL(url).pathname));
+    const related = urls.map(url => ({ url, label: new URL(url).pathname, depth: lead.depth + 1, priority: priority(new URL(url).pathname, input) + 8, evidenceUrl: lead.url }))
+      .sort((a,b) => b.priority - a.priority).slice(0, 30);
+    return { related, listing: { url: lead.url, kind: "sitemap-urlset", links: urls } };
+  }
+  const links = readCareerLinks(html, lead.url);
+  if (isDirectory(lead.url)) return { related: directoryLeads(lead, links, input) };
+  const parsed = inspectOfficialJobPage(html, new URL(lead.url), input, execution.registeredSources ?? [], context.observedAt);
+  const related = linkedCareers(lead, links, input);
+  if (parsed === "different-region") return { related };
+  if (parsed && "closure" in parsed) return { related, closure: parsed.closure };
+  if (!parsed) {
+    if (related.length && careerWords.test(new URL(lead.url).pathname)) {
+      const enumeration = enumerateJobPostingUrls(html, lead.url, { enumerationKind: "html-list", enumerationUrls: [lead.url], postingPathPrefixes: ["/"], pageSize: 5 });
+      if (enumeration.urls.length) return { related, listing: { url: lead.url, kind: "html-list", links: enumeration.urls } };
+    }
+    // A public page without a supported listing/detail may still be a useful navigation page.
+    if (!related.length && (/\/(?:jobs?|positions?)\/[^/]+/i.test(target.pathname) || !/<(?:html|body|head|main|section|article|p|h[1-6]|div)\b/i.test(html)))
+      throw new WebDiscoveryRequestError("source-changed", "failed");
+    return { related };
+  }
+  const relevant = input.skills.length ? parsed.matchedSkills.some(skill => input.skills.includes(skill)) || parsed.relatedSkills?.length
+    : discoveryRoleScore(parsed.title, input) > 0;
+  if (!relevant || agencyWords.test(parsed.company ?? "")) return { related };
+  if (parsed.verification === "official-detail") {
+    Object.assign(parsed, await companyBoardFromOfficialJob(parsed, execution.registeredSources));
+    return { candidate: parsed, related, structured: Boolean(readJobPostingJsonLd(html, lead.url).record) };
+  }
+  return { related, candidate: parsed };
+}
+
+function nextAttemptAt(now: number, attempts: number, error: WebDiscoveryRequestError) {
+  return now + Math.max(Math.min(120_000, 15_000 * 2 ** (attempts - 1)), error.retryAfterMs ?? 0);
+}
+
+function recordFailure(state: WebJobDiscoveryState, lead: Lead, now: number, error: WebDiscoveryRequestError) {
+  const attempts = (lead.attempts ?? 0) + 1;
+  const retrying = error.recovery === "retry" && attempts < maxAttempts;
+  if (error.recovery === "retry") {
+    const until = nextAttemptAt(now, attempts, error), origin = new URL(lead.url).origin;
+    state.originRetryAt ??= {};
+    state.originRetryAt[origin] = Math.max(state.originRetryAt[origin] ?? 0, until);
+    if (retrying) state.queued.push({ ...lead, attempts, lastErrorCode: error.code, nextAttemptAt: until });
+  }
+  if (!retrying) {
+    state.requestFailures ??= [];
+    state.requestFailures.push({ url: lead.url, lead, attempts, lastAttemptAt: now, errorCode: error.code, outcome: error.recovery === "blocked" ? "blocked" : "failed" });
+  }
+}
+
 export async function expandWebJobDiscovery(input: DiscoverOfficialJobsInput, state: WebJobDiscoveryState, execution: OfficialJobDiscoveryExecution): Promise<OfficialJobDiscoveryResult> {
   const { context } = execution;
+  const clock = execution.webDiscoveryNow ?? Date.now;
+  const now = clock();
   state.round++;
   state.closedUrls = [];
+  state.closedEvidence = [];
+  state.postingChecks = [];
+  if (state.originRetryAt) for (const [origin, retryAt] of Object.entries(state.originRetryAt)) if (retryAt <= now) delete state.originRetryAt[origin];
   const result: OfficialJobDiscoveryResult = { observedAt: context.observedAt, status: "partial", candidates: [], queries: [], warnings: [] };
-  let pages = 0, failures = 0;
+  let pages = 0, completed = 0, searchSucceeded = false, searchPartial = false;
   const newJobs = new Map<string, OfficialJobDiscoveryCandidate>();
-  const planned = searchPlan(input, state);
-  if (planned && execution.searchProvider && (!state.searchUnavailableUntil || state.searchUnavailableUntil <= Date.parse(context.observedAt))) {
-    state.searched.add(planned.query);
-    result.queries.push(planned.query + (planned.page > 1 ? " · 第 " + planned.page + " 页" : ""));
+  const searchWarnings: string[] = [];
+  const planned: SearchRequest | undefined = state.searchRequest ?? searchPlan(input, state);
+  async function checkpoint() {
+    context.throwIfCancelled();
+    const blocked = blockedOrigins(state);
+    const failures = [...(state.requestFailures ?? []), ...(state.searchFailure ? [state.searchFailure] : [])];
+    const checkpointAt = clock();
+    const waiting = state.queued.filter(lead => !blocked.has(new URL(lead.url).origin)).map(lead => leadReadyAt(state, lead)).filter(retryAt => retryAt > checkpointAt);
+    const searchRetryAt = state.searchRequest?.nextAttemptAt ?? state.searchUnavailableUntil ?? 0;
+    if (searchRetryAt > checkpointAt) waiting.push(searchRetryAt);
+    const closed = state.closedEvidence!.length, blockedCount = failures.filter(failure => failure.outcome === "blocked").length;
+    const failed = failures.length - blockedCount, hasResults = completed > 0 || closed > 0 || searchSucceeded;
+    const hasPending = waiting.length > 0 || state.queued.some(lead => !blocked.has(new URL(lead.url).origin));
+    const status = hasPending || searchPartial || hasResults && (blockedCount || failed) ? "partial" : blockedCount ? "blocked" : failed ? "failed" : "complete";
+    const summary: WebJobDiscoverySummary = { status, attempted: pages, completed, closed, blocked: blockedCount, failed, retrying: waiting.length,
+      ...(waiting.length ? { nextRetryAt: Math.min(...waiting) } : {}) };
+    state.requestSummary = summary;
+    result.status = status === "blocked" || status === "failed" ? "provider-unavailable" : status;
+    result.crawl = summary;
+    if (closed) result.closures = [...state.closedEvidence!];
+    result.candidates = interleaveEmployers([...newJobs.values()].sort((a,b) => rankOfficialJob(b,input) - rankOfficialJob(a,input)), item => item.company ?? new URL(item.url).origin).slice(0, 36);
+    result.queries = [...new Set(result.queries)].slice(0, 48);
+    result.warnings = [...searchWarnings, "本轮检查 " + pages + " 个公开网页请求，" + state.queued.length + " 个链接留在队列中。"];
+    if (summary.retrying) result.warnings.push(summary.retrying + " 个请求已安排延迟重试。");
+    if (summary.blocked) result.warnings.push(summary.blocked + " 个请求需要登录或人工验证后才能继续。");
+    if (summary.failed) result.warnings.push(summary.failed + " 个请求失败，原因已记录。");
+    await execution.onWebDiscoveryCheckpoint?.(state, result);
+  }
+
+  if (planned && execution.searchProvider && !state.searchFailure && (planned.nextAttemptAt ?? state.searchUnavailableUntil ?? 0) <= now) {
+    result.queries.push((planned.query + (planned.page > 1 ? " · 第 " + planned.page + " 页" : "")).slice(0, 500));
     try {
       const signal = AbortSignal.any([context.signal, AbortSignal.timeout(6500)]);
-      const response = CareerWebSearchResultSchema.parse(await execution.searchProvider.search({ ...planned, limit: 15, companyName: "",
+      const response = CareerWebSearchResultSchema.parse(await execution.searchProvider.search({ query: planned.query, page: planned.page, limit: 15, companyName: "",
         source: policy("https://html.duckduckgo.com/html/"), transport: execution.transport,
         context: { ...context, signal, throwIfCancelled() { context.throwIfCancelled(); signal.throwIfAborted(); } } }));
+      searchSucceeded = true;
+      searchPartial = response.partial;
+      state.searched.add(planned.query);
+      delete state.searchRequest;
+      delete state.searchUnavailableUntil;
       queue(state, response.results.flatMap(item => {
         const url = safeLink(item.url);
         return url ? [{ url, label: item.title ?? "", depth: 0, priority: priority(item.title ?? "", input) + 20, evidenceUrl: item.evidenceUrl }] : [];
       }));
-    } catch {
+    } catch (error) {
       context.throwIfCancelled();
-      state.searchUnavailableUntil = Date.parse(context.observedAt) + 60_000;
-      result.warnings.push("通用网页搜索本轮未完成，Agent 继续核对已发现的公开招聘链接。");
+      const failure = discoveryFailure(error), attempts = (planned.attempts ?? 0) + 1, failedAt = clock();
+      delete state.searchUnavailableUntil;
+      if (failure.recovery === "retry" && attempts < maxAttempts) {
+        state.searchRequest = { ...planned, attempts, lastErrorCode: failure.code, nextAttemptAt: nextAttemptAt(failedAt, attempts, failure) };
+      } else {
+        state.searchFailure = { request: planned, attempts, errorCode: failure.code, outcome: failure.recovery === "blocked" ? "blocked" : "failed", lastAttemptAt: failedAt };
+        if (failure.recovery === "retry" && failure.retryAfterMs !== undefined)
+          state.searchUnavailableUntil = nextAttemptAt(failedAt, attempts, failure);
+        delete state.searchRequest;
+      }
+      searchWarnings.push("通用网页搜索本轮未完成，Agent 继续核对已发现的公开招聘链接。");
     }
+    await checkpoint();
   }
 
-  while (state.queued.length && pages < maxPages && state.visited.size < maxVisited) {
+  while (state.queued.length && pages < maxPages && examinedCount(state) < maxVisited) {
     context.throwIfCancelled();
-    const ordered = interleaveEmployers([...state.queued].sort((a,b) => b.priority - a.priority), employerKey);
-    const batch = ordered.slice(0, Math.min(5, maxPages - pages, maxVisited - state.visited.size));
+    const origins = blockedOrigins(state), dispatchAt = clock();
+    const ordered = interleaveEmployers([...state.queued].sort((a,b) => Number(Boolean(b.attempts)) - Number(Boolean(a.attempts)) || b.priority - a.priority), employerKey);
+    const batch = ordered.filter(lead => {
+      const origin = new URL(lead.url).origin;
+      if (origins.has(origin) || leadReadyAt(state, lead) > dispatchAt) return false;
+      origins.add(origin);
+      return true;
+    }).slice(0, Math.min(5, maxPages - pages, maxVisited - examinedCount(state)));
     if (!batch.length) break;
-    const ids = new Set(batch.map(item => item.url));
-    state.queued = state.queued.filter(item => !ids.has(item.url));
-    for (const item of batch) state.visited.add(item.url);
     pages += batch.length;
     const read = await mapDiscoveryItems(batch, 4, async lead => {
-      try {
-        // Resolve workday links from any discovered tenant using the actual job detail.
-        if (workdayBoard(lead.url) && new URL(lead.url).pathname.includes("/job/")) {
-          const record = await inspectDiscoveredWorkdayJob(lead.url, input, execution);
-          if (record) {
-            const related = record.related.flatMap(url => {
-              const safe = safeLink(url);
-              return safe ? [{ url: safe, label: "", depth: lead.depth + 1, priority: 4, evidenceUrl: lead.url }] : [];
-            });
-            return { candidate: record.candidate, related };
-          }
-        }
-        const html = await readPage(lead, execution);
-        if (/\.xml$/i.test(new URL(lead.url).pathname)) {
-          const enumeration = enumerateJobPostingUrls(html, lead.url, { enumerationKind: "sitemap-urlset", enumerationUrls: [lead.url], postingPathPrefixes: ["/"], pageSize: 5 });
-          const urls = enumeration.urls.filter(url => careerWords.test(new URL(url).pathname));
-          const related = urls.map(url => ({ url, label: new URL(url).pathname, depth: lead.depth + 1, priority: priority(new URL(url).pathname, input) + 8, evidenceUrl: lead.url }))
-            .sort((a,b) => b.priority - a.priority).slice(0, 30);
-          return { related, listing: { url: lead.url, kind: "sitemap-urlset" as const, links: urls } };
-        }
-        const links = readCareerLinks(html, lead.url);
-        if (isDirectory(lead.url)) {
-          if (new URL(lead.url).pathname.startsWith("/roles/")) result.queries.push("公开岗位索引 · " + lead.url);
-          return { related: directoryLeads(lead, links, input) };
-        }
-        const parsed = inspectOfficialJobPage(html, new URL(lead.url), input, execution.registeredSources ?? [], context.observedAt);
-        const related = linkedCareers(lead, links, input);
-        if (parsed === "closed") return { related, closed: true };
-        if (parsed === "different-region") return { related };
-        if (!parsed) {
-          if (related.length && careerWords.test(new URL(lead.url).pathname)) {
-            const enumeration = enumerateJobPostingUrls(html, lead.url, { enumerationKind: "html-list", enumerationUrls: [lead.url], postingPathPrefixes: ["/"], pageSize: 5 });
-            if (enumeration.urls.length) return { related, listing: { url: lead.url, kind: "html-list" as const, links: enumeration.urls } };
-          }
-          return { related };
-        }
-        const relevant = input.skills.length ? parsed.matchedSkills.some(skill => input.skills.includes(skill)) || parsed.relatedSkills?.length
-          : discoveryRoleScore(parsed.title, input) > 0;
-        if (!relevant || agencyWords.test(parsed.company ?? "")) return { related };
-        if (parsed.verification === "official-detail") {
-          const proposal = await companyBoardFromOfficialJob(parsed, execution.registeredSources);
-          Object.assign(parsed, proposal);
-          // The generic source only accepts actual structured posting details, not
-          // an HTML list or employment aggregator's copied description.
-          const structured = !!readJobPostingJsonLd(html, lead.url).record;
-          return { candidate: parsed, related, structured };
-        }
-        return { related, candidate: parsed };
-      } catch {
-        context.throwIfCancelled(); failures++;
-        return { related: [] as Lead[] };
+      try { return { data: await inspectLead(lead, input, execution) }; }
+      catch (error) {
+        context.throwIfCancelled();
+        return { error: discoveryFailure(error) };
       }
     });
+    context.throwIfCancelled();
+    const ids = new Set(batch.map(item => item.url));
+    state.queued = state.queued.filter(item => !ids.has(item.url));
     for (let index = 0; index < read.length; index++) {
-      const item = read[index]!, lead = batch[index]!;
+      const lead = batch[index]!, outcome = read[index]!;
+      const checkedAt = clock();
+      state.postingChecks.push({ url: lead.url, at: checkedAt,
+        outcome: outcome.error ? outcome.error.code === "posting-missing" && !isWorkdayPostingUrl(new URL(lead.url)) ? "missing" : "unavailable" : "read" });
+      if (outcome.error) { recordFailure(state, lead, checkedAt, outcome.error); continue; }
+      const item = outcome.data!;
+      state.visited.add(lead.url);
+      // The detail may succeed even when the optional collection listing needs verification.
+      if (item.auxiliaryFailure?.recovery === "blocked") recordFailure(state, lead, clock(), item.auxiliaryFailure);
+      else if (item.auxiliaryFailure?.recovery === "retry") {
+        state.originRetryAt ??= {};
+        state.originRetryAt[new URL(lead.url).origin] = nextAttemptAt(clock(), 1, item.auxiliaryFailure);
+      }
+      if (isDirectory(lead.url) && new URL(lead.url).pathname.startsWith("/roles/")) result.queries.push("公开岗位索引 · " + lead.url);
       queue(state, item.related);
       if (item.listing) state.listings.set(item.listing.url, item.listing);
-      if (item.closed) { state.closedUrls.push(lead.url); state.knownJobs.delete(lead.url); }
+      if (item.closure) {
+        const evidence = item.closure;
+        state.closedEvidence.push(evidence);
+        for (const url of [evidence.url, ...(evidence.aliases ?? [])]) {
+          const key = normalizeSourceUrl(url), known = state.knownJobs.get(key);
+          const nativeId = evidence.workday?.nativeJobId ?? evidence.nativeJobId;
+          if (nativeId && known?.jobId && known.jobId !== nativeId) continue;
+          state.closedUrls.push(key);
+          state.knownJobs.delete(key);
+          state.structuredJobs.delete(key);
+          newJobs.delete(key);
+        }
+        continue;
+      }
+      completed++;
       const candidate = item.candidate;
       if (!candidate) continue;
       if (lead.evidenceUrl && safeLink(lead.evidenceUrl)) candidate.discoveryEvidenceUrl = lead.evidenceUrl;
@@ -375,14 +539,21 @@ export async function expandWebJobDiscovery(input: DiscoverOfficialJobsInput, st
         await collectionProposal(candidate, state, execution);
       }
       const prior = state.knownJobs.get(key);
-      if (prior && (candidate.verification !== "official-detail" || prior.verification === "official-detail" &&
-        (prior.sourceId || prior.sourceProposal || !candidate.sourceId && !candidate.sourceProposal))) continue;
-      if (prior?.employerGroup && !candidate.employerGroup) candidate.employerGroup = prior.employerGroup;
-      if (!prior) candidate.discoveryRound = state.round;
-      else if (prior.discoveryRound) candidate.discoveryRound = prior.discoveryRound;
+      if (prior && candidate.verification !== "official-detail") continue;
+      const sameJob = prior && prior.jobId === candidate.jobId && companyKey(prior.company) === companyKey(candidate.company);
+      if (sameJob) {
+        if (prior.urlAliases?.length) candidate.urlAliases = [...new Set([...(candidate.urlAliases ?? []), ...prior.urlAliases])].slice(0, 16);
+        candidate.employerGroup ??= prior.employerGroup;
+        if (!candidate.sourceId && !candidate.sourceProposal) {
+          if (prior.sourceId && execution.registeredSources?.some(source => source.sourceId === prior.sourceId)) candidate.sourceId = prior.sourceId;
+          else if (prior.sourceProposal) candidate.sourceProposal = prior.sourceProposal;
+        }
+      }
+      candidate.discoveryRound = sameJob ? prior.discoveryRound ?? state.round : state.round;
       state.knownJobs.set(key, candidate); newJobs.set(key, candidate);
       if (candidate.verification === "official-detail") state.knownCompanies.add(companyKey(candidate.company));
     }
+    await checkpoint();
   }
   for (const key of state.structuredJobs) {
     const candidate = state.knownJobs.get(key);
@@ -418,9 +589,6 @@ export async function expandWebJobDiscovery(input: DiscoverOfficialJobsInput, st
       if (prior?.employerGroup) for (const job of group) { job.employerGroup ??= prior.employerGroup; job.companyWebsite ??= prior.companyWebsite; }
     }
   }
-  result.candidates = interleaveEmployers([...newJobs.values()].sort((a,b) => rankOfficialJob(b,input) - rankOfficialJob(a,input)), item => item.company ?? new URL(item.url).origin).slice(0, 36);
-  result.queries = [...new Set(result.queries)].slice(0, 48);
-  result.warnings.push("本轮新增读取 " + pages + " 个公开网页线索，" + state.queued.length + " 个链接可供继续探索。");
-  if (failures) result.warnings.push(failures + " 个链接暂时无法读取或结构不适用。");
+  await checkpoint();
   return result;
 }

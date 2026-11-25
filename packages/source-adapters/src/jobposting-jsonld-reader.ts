@@ -49,6 +49,9 @@ function isJob(value: unknown): boolean {
   const types = Array.isArray(value) ? value : [value];
   return types.some(type => type === "JobPosting" || type === "https://schema.org/JobPosting" || type === "http://schema.org/JobPosting");
 }
+function isWebPage(value: unknown): boolean {
+  return (Array.isArray(value) ? value : [value]).some(type => type === "WebPage" || type === "https://schema.org/WebPage" || type === "http://schema.org/WebPage");
+}
 function collectJobs(scripts: ReturnType<typeof jsonScripts>, warnings: string[]): Node[] {
   const jobs: Node[] = []; let nodes = 0;
   for (const script of scripts) {
@@ -63,7 +66,7 @@ function collectJobs(scripts: ReturnType<typeof jsonScripts>, warnings: string[]
       } else if (current.value && typeof current.value === "object") {
         const object = record(current.value);
         if (current.eligible && isJob(object["@type"])) jobs.push({ value: object, path: current.path, script: script.index });
-        for (const [key, value] of Object.entries(object).reverse()) pending.push({ value, path: `${current.path}[${JSON.stringify(key)}]`, depth: current.depth + 1, eligible: current.eligible && key === "@graph" });
+        for (const [key, value] of Object.entries(object).reverse()) pending.push({ value, path: `${current.path}[${JSON.stringify(key)}]`, depth: current.depth + 1, eligible: current.eligible && (key === "@graph" || key === "mainEntity" && isWebPage(object["@type"])) });
       }
     }
   }
@@ -97,8 +100,17 @@ function sourceIdentifier(value: unknown): string | undefined {
   return identifiers[0];
 }
 
+/** Date-only deadlines have no source timezone. Wait until the date ends in every timezone. */
+function disclosedDeadline(value: unknown): number | undefined {
+  const timestamp = timeValue(value).at;
+  if (timestamp) return Date.parse(timestamp);
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return undefined;
+  const day = timeValue(value + "T00:00:00Z").at;
+  return day ? Date.parse(day) + 36 * 60 * 60_000 : undefined;
+}
+
 /** Read one detail page's literal structured data; no script, context, reference or URL is fetched. */
-export function readJobPostingJsonLd(html: string, pageUrl: string): { record?: SourceJobRecord; warnings: string[] } {
+export function readJobPostingJsonLd(html: string, pageUrl: string, observedAt?: string): { record?: SourceJobRecord; warnings: string[] } {
   if (typeof html !== "string" || typeof pageUrl !== "string" || publicUrl(pageUrl) !== pageUrl || new URL(pageUrl).hash) throw new ToolError("invalid-input");
   const warnings: string[] = [], jobs = collectJobs(jsonScripts(html), warnings);
   if (!jobs.length) return { warnings: [...new Set([...warnings, "No inline Schema.org JobPosting was found on this detail page."])] };
@@ -138,7 +150,14 @@ export function readJobPostingJsonLd(html: string, pageUrl: string): { record?: 
   if (published.raw) { job.sourcePublishedRaw = published.raw; evidence("sourcePublishedRaw", "datePosted", input.datePosted); }
   if (published.at) job.sourcePublishedAt = published.at;
   for (const field of ["employmentType", "validThrough", "jobLocationType", "applicantLocationRequirements"] as const) if (input[field] !== undefined) evidence(`source.${field}`, field, input[field]);
-  if (input.employmentType !== undefined) warnings.push("Employment contract labels do not establish social, campus or internship recruitment; employment type remains unknown.");
+  const employment = Array.isArray(input.employmentType) ? input.employmentType : [input.employmentType];
+  if (employment.some(value => value === "INTERN")) job.employmentType = "internship";
+  else if (input.employmentType !== undefined) warnings.push("Employment contract labels do not establish social, campus or internship recruitment; employment type remains unknown.");
+  const deadline = disclosedDeadline(input.validThrough);
+  if (deadline !== undefined && observedAt && deadline <= Date.parse(observedAt)) {
+    job.availability = "closed";
+    job.availabilityBasis = "detail-explicit";
+  }
   if (input.jobLocationType === "TELECOMMUTE") job.workMode = "remote";
   if (input.applicantLocationRequirements !== undefined) {
     const values = Array.isArray(input.applicantLocationRequirements) ? input.applicantLocationRequirements : [input.applicantLocationRequirements];

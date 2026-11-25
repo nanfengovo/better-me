@@ -1,7 +1,7 @@
 import { z } from "zod";
 import {
   AvailabilitySchema, CompletenessSchema, CountryCodeSchema, CurrencyCodeSchema,
-  EntityIdSchema, HttpUrlSchema, SourceCapabilitySchema, TimestampSchema,
+  EntityIdSchema, HttpUrlSchema, SourceCapabilitySchema, TimestampSchema, ToolError,
   type SourceCapability, type SourceDefinition, type ToolHandlerContext,
 } from "@better-me/opportunities";
 
@@ -16,6 +16,8 @@ export const SourceScopeSchema = z.object({
   /** Structured work-country evidence, checked locally with regions on the same location.
    * This field is not an upstream SourceFilter capability. Omitted values preserve legacy scopes. */
   countryCodes: z.array(CountryCodeSchema).max(300).optional(),
+  /** Each group must match the same disclosed office, such as city AND district. */
+  regionGroups: z.array(scopeValues().min(1)).min(1).max(8).optional(),
 }).strict();
 export type SourceScope = z.infer<typeof SourceScopeSchema>;
 
@@ -89,10 +91,17 @@ export type SourceJobRecord = z.infer<typeof SourceJobRecordSchema>;
 export const SourceStopReasonSchema = z.enum(["page-limit", "record-limit", "budget", "rate-limit", "needs-human", "source-error"]);
 export type SourceStopReason = z.infer<typeof SourceStopReasonSchema>;
 const filters = () => z.array(SourceFilterSchema).max(3).refine((values) => new Set(values).size === values.length, "Filter keys must be unique.");
+/** A stable continuation no longer describes the current upstream enumeration. */
+export class SourceCursorChangedError extends ToolError {
+  constructor() { super("source-changed"); }
+}
+
 export const SourcePageSchema = z.object({
   records: z.array(SourceJobRecordSchema).max(100_000),
   observedAt: TimestampSchema,
   nextCursor: z.string().min(1).max(2000).optional(),
+  /** This page stopped early. Resume only in a later execution with a fresh budget. */
+  resumeCursor: z.string().min(1).max(2000).optional(),
   coverage: z.object({
     complete: z.boolean(),
     partial: z.boolean(),
@@ -105,6 +114,7 @@ export const SourcePageSchema = z.object({
   warnings: z.array(z.string().min(1).max(2000)).max(100),
 }).strict().superRefine((page, context) => {
   if (page.coverage.complete && (page.coverage.partial || page.nextCursor || page.stopReason)) context.addIssue({ code: z.ZodIssueCode.custom, path: ["coverage", "complete"], message: "Complete enumeration cannot also be partial, stopped, or have another cursor." });
+  if (page.resumeCursor && (!page.coverage.partial || page.nextCursor)) context.addIssue({ code: z.ZodIssueCode.custom, path: ["resumeCursor"], message: "A resume cursor requires a stopped partial page without immediate pagination." });
   if (page.stopReason && !page.coverage.partial) context.addIssue({ code: z.ZodIssueCode.custom, path: ["coverage", "partial"], message: "A stopped enumeration must report partial coverage." });
   if (!page.coverage.complete && !page.coverage.partial && !page.nextCursor) context.addIssue({ code: z.ZodIssueCode.custom, path: ["coverage"], message: "Incomplete coverage requires a continuation cursor or a partial result." });
   if (page.coverage.fetchedRecords < page.records.length) context.addIssue({ code: z.ZodIssueCode.custom, path: ["coverage", "fetchedRecords"], message: "Fetched record count cannot be below returned records." });
@@ -119,7 +129,13 @@ export type SourceTransportResponse = {
   readonly headers: Readonly<Record<string, string>>;
   readonly text: string;
 };
+export type WorkdaySearchRequest = {
+  url: string; source: SourceDefinition; context: SourceAdapterContext;
+  searchText: string; offset: number; limit: number;
+};
 export type SourceTransport = {
+  /** Only the public Workday board's read-only jobs search accepts a POST. */
+  searchWorkday?(input: WorkdaySearchRequest): Promise<SourceTransportResponse>;
   /** GET-only; trusted implementation enforces endpoint, DNS, redirect and response budgets. */
   request(input: {
     url: string;

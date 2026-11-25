@@ -8,6 +8,9 @@ import { inspectOfficialJobPage } from "./official-job-page.js";
 import { discoveryRegion, interleaveEmployers, mapDiscoveryItems, officialQuerySkills } from "./official-discovery-coverage.js";
 import { DiscoverOfficialJobsInputSchema, OfficialJobDiscoveryResultSchema, type DiscoverOfficialJobsInput, type OfficialJobDiscoveryCandidate, type OfficialJobDiscoveryResult } from "./official-job-discovery-contracts.js";
 
+import type { WebJobDiscoveryState } from "./web-job-discovery-agent.js";
+import { inspectDiscoveredWorkdayJob, isWorkdayPostingUrl, workdayPostingAddress } from "./workday-job-search.js";
+
 export type OfficialJobDiscoveryExecution = {
   searchProvider?: CareerWebSearchProvider;
   context: SourceAdapterContext;
@@ -15,6 +18,10 @@ export type OfficialJobDiscoveryExecution = {
   /** Dynamic destinations always require a direct, DNS-pinned public-address transport. */
   detailTransport?: SourceTransport;
   registeredSources?: readonly SourceDefinition[];
+  webDiscoveryNow?: () => number;
+  /** Already assigned to the separate CXS search in this sweep. */
+  workdaySearchBoardHomes?: ReadonlySet<string>;
+  onWebDiscoveryCheckpoint?: (state: WebJobDiscoveryState, result: OfficialJobDiscoveryResult) => void | Promise<void>;
 };
 const MAX_SEARCH_RESULTS = 12, MAX_DETAILS = 14;
 function pagePolicy(url: URL): SourceDefinition {
@@ -112,13 +119,27 @@ export async function discoverOfficialJobs(raw: DiscoverOfficialJobsInput, execu
     context.throwIfCancelled();
     let candidate: OfficialJobDiscoveryCandidate | undefined;
     try {
+      if (isWorkdayPostingUrl(url)) {
+        const board = workdayPostingAddress(url.href)?.board.home;
+        if (board && execution.workdaySearchBoardHomes?.has(board)) return;
+        const posting = await inspectDiscoveredWorkdayJob(url.href, input, { ...execution, transport: details }, false);
+        if (posting?.closure) {
+          (result.closures ??= []).push(posting.closure);
+          unavailable++;
+        }
+        return posting?.candidate;
+      }
       const response = await details.request({ url: url.href, source: pagePolicy(url), context, headers: { accept: "text/html,application/xhtml+xml" } });
       if ([404, 410].includes(response.status)) { unavailable++; return; }
       const mime = response.headers["content-type"]?.split(";")[0]?.trim().toLowerCase();
       if (response.status !== 200 || response.url !== url.href || (mime && !["text/html","application/xhtml+xml"].includes(mime)) || Buffer.byteLength(response.text) > 2 * 1024 * 1024) throw new Error("unverified");
       const record = inspectOfficialJobPage(response.text, url, input, execution.registeredSources ?? [], result.observedAt);
-      if (record === "closed") { unavailable++; return; }
       if (record === "different-region") { regionConflicts++; return; }
+      if (record && "closure" in record) {
+        (result.closures ??= []).push(record.closure);
+        unavailable++;
+        return;
+      }
       candidate = record;
     } catch (error) {
       context.throwIfCancelled();
@@ -138,8 +159,12 @@ export async function discoverOfficialJobs(raw: DiscoverOfficialJobsInput, execu
   });
   for (const candidate of inspected) {
     if (!candidate) continue;
-    const identity = candidate.company && candidate.jobId ? JSON.stringify([candidate.company.toLowerCase(), candidate.jobId]) : normalizeSourceUrl(candidate.url);
+    const identity = normalizeSourceUrl(candidate.url);
     const prior = candidates.get(identity);
+    if (prior?.jobId && prior.jobId === candidate.jobId && candidate.verification === "official-detail") {
+      const aliases = [...new Set([...(candidate.urlAliases ?? []), ...(prior.urlAliases ?? [])])].slice(0, 16);
+      if (aliases.length) candidate.urlAliases = prior.urlAliases = aliases;
+    }
     if (!prior || rankOfficialJob(candidate, input) > rankOfficialJob(prior, input)) candidates.set(identity, candidate);
     else if (!prior.sourceId && !prior.sourceProposal && candidate.verification === "official-detail") {
       if (candidate.sourceId) prior.sourceId = candidate.sourceId;

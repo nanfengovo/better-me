@@ -61,8 +61,9 @@ export class SourceRegistry {
     if (value.coverage.appliedFilters.some((filter) => !resolution.remoteFilters.includes(filter) || !requestedFilters.includes(filter)) ||
         value.coverage.ignoredFilters.some((filter) => !requestedFilters.includes(filter)) ||
         requestedFilters.some((filter) => !value.coverage.appliedFilters.includes(filter) && !value.coverage.ignoredFilters.includes(filter))) throw new SourceRegistryError("invalid-output");
-    return scope.data.countryCodes?.length ? { ...value, warnings: [...new Set([
-      "Country-code constraints are checked locally on the same location as region interests; no upstream country-filter support is claimed.",
+    return scope.data.countryCodes?.length || scope.data.regionGroups?.length ? { ...value, warnings: [...new Set([
+      ...(scope.data.countryCodes?.length ? ["Country-code constraints are checked locally on the same location as region interests; no upstream country-filter support is claimed."] : []),
+      ...(scope.data.regionGroups?.length ? ["Location groups require matching physical location evidence and are checked locally."] : []),
       ...value.warnings,
     ])].slice(0, 100) } : value;
   }

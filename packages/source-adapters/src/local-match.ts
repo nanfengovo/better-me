@@ -17,12 +17,15 @@ export function assessSourceScopeMatch(record: SourceJobRecord, scope: SourceSco
   const matchesRegion = !scope.regions.length || scope.regions.some((term) => CountryCodeSchema.safeParse(term).success
     ? record.locations.some((location) => location.countryCode === term)
     : includesSearchText(locationText, term));
-  const matchesCountryAndRegion = !scope.countryCodes?.length ? matchesRegion : record.locations.some((location) =>
-    location.countryCode !== undefined && scope.countryCodes!.includes(location.countryCode)
-    && (!scope.regions.length || scope.regions.some((term) => CountryCodeSchema.safeParse(term).success
-      ? location.countryCode === term
-      : includesSearchText([location.raw, location.region, location.city].filter(Boolean).join(" "), term))));
-  const nonRoleMatch = includes(record.companyName ?? "", scope.companyNames) && matchesCountryAndRegion;
+  const hasLocalOfficeScope = Boolean(scope.countryCodes?.length || scope.regionGroups?.length);
+  const matchesOfficeScope = hasLocalOfficeScope ? record.locations.some(location => {
+    const text = [location.raw, location.region, location.city].filter(Boolean).join(" ");
+    return (!scope.countryCodes?.length || location.countryCode !== undefined && scope.countryCodes.includes(location.countryCode))
+      && (!scope.regions.length || scope.regions.some(term => CountryCodeSchema.safeParse(term).success
+        ? location.countryCode === term : includesSearchText(text, term)))
+      && (!scope.regionGroups || scope.regionGroups.every(group => includes(text, group)));
+  }) : matchesRegion;
+  const nonRoleMatch = includes(record.companyName ?? "", scope.companyNames) && matchesOfficeScope;
   const fields = [record.title, record.description ?? "", record.companyName ?? "", ...officeTexts].map(normalizeSearchText);
   const roleMatch = !scope.roles.length || scope.roles.some((interest) => {
     const terms = normalizeSearchText(interest).split(" ").filter(Boolean);

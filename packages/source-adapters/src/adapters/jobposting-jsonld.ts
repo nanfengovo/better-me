@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { ToolError } from "@better-me/opportunities";
-import { SourceJobRecordSchema, SourcePageSchema, type SourceAdapter, type SourceAdapterRequest, type SourceJobRecord } from "../contracts.js";
+import { SourceCursorChangedError, SourceJobRecordSchema, SourcePageSchema, type SourceAdapter, type SourceAdapterRequest, type SourceJobRecord } from "../contracts.js";
 import { validateJobPostingJsonLdSource } from "../jobposting-jsonld-contracts.js";
 import { enumerateJobPostingUrls } from "../jobposting-enumeration.js";
 import { readJobPostingJsonLd } from "../jobposting-jsonld-reader.js";
@@ -9,10 +9,11 @@ import { SourceTransportError } from "../transport.js";
 import { page } from "./common.js";
 
 const MAX_MANIFEST_URLS = 10_000;
-const CursorSchema = z.object({
-  version: z.literal(1), fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
-  manifest: z.string().regex(/^[a-f0-9]{64}$/), offset: z.number().int().min(1).max(MAX_MANIFEST_URLS),
-}).strict();
+const cursorIdentity = { fingerprint: z.string().regex(/^[a-f0-9]{64}$/), manifest: z.string().regex(/^[a-f0-9]{64}$/) };
+const CursorSchema = z.discriminatedUnion("version", [
+  z.object({ version: z.literal(1), ...cursorIdentity, offset: z.number().int().min(1).max(MAX_MANIFEST_URLS) }).strict(),
+  z.object({ version: z.literal(2), ...cursorIdentity, offset: z.number().int().min(0).max(MAX_MANIFEST_URLS), retryTimeout: z.literal(true) }).strict(),
+]);
 
 function stableJson(value: unknown): string {
   return JSON.stringify(value, (_key, item: unknown) => item !== null && typeof item === "object" && !Array.isArray(item)
@@ -87,7 +88,7 @@ export const jobPostingJsonLdAdapter: SourceAdapter = {
     if (prioritized.length !== priority.length) warnings.push("Priority URLs absent from the reviewed manifests were not requested or treated as postings.");
     const prioritySet = new Set(prioritized), queue = [...prioritized, ...urls.filter((url) => !prioritySet.has(url))];
     const manifest = hash(queue);
-    if (cursor && (cursor.manifest !== manifest || cursor.offset >= queue.length)) throw new ToolError("source-changed");
+    if (cursor && (cursor.manifest !== manifest || cursor.offset >= queue.length)) throw new SourceCursorChangedError();
 
     const offset = cursor?.offset ?? 0, limit = Math.min(options.pageSize, request.source.refreshPolicy.maxRecords);
     const records: SourceJobRecord[] = [];
@@ -97,7 +98,7 @@ export const jobPostingJsonLdAdapter: SourceAdapter = {
       attempted++;
       try {
         const text = await readText(request, url, "text/html, application/xhtml+xml;q=0.9");
-        const result = readJobPostingJsonLd(text, url);
+        const result = readJobPostingJsonLd(text, url, request.context.observedAt);
         request.context.throwIfCancelled();
         warnings.push(...result.warnings);
         const parsed = SourceJobRecordSchema.safeParse(result.record);
@@ -117,14 +118,20 @@ export const jobPostingJsonLdAdapter: SourceAdapter = {
     }
     request.context.throwIfCancelled();
     const nextOffset = offset + attempted;
-    const next = !timedOut && nextOffset < queue.length
-      ? Buffer.from(JSON.stringify({ version: 1, fingerprint, manifest, offset: nextOffset })).toString("base64url") : undefined;
+    const encode = (position: number, retryTimeout = false) => Buffer.from(JSON.stringify(retryTimeout
+      ? { version: 2, fingerprint, manifest, offset: position, retryTimeout: true }
+      : { version: 1, fingerprint, manifest, offset: position })).toString("base64url");
+    const next = !timedOut && nextOffset < queue.length ? encode(nextOffset) : undefined;
+    const retryTimedOutDetail = timedOut && !(cursor?.version === 2 && attempted === 1);
+    const resume = timedOut ? retryTimedOutDetail ? encode(nextOffset - 1, true)
+      : nextOffset < queue.length ? encode(nextOffset) : undefined : undefined;
     const result = page(request, records, {
       fetchedRecords: attempted,
       ...(next ? { nextCursor: next } : {}),
       partial: truncated || emptyManifest || queue.length === 0 || failed > 0 || timedOut,
       stopReason: truncated ? "record-limit" : "source-error",
     });
+    if (resume) result.resumeCursor = resume;
     result.warnings = [...new Set([
       "This reads only reviewed static manifests and their same-origin JobPosting pages; it does not search all employers or the whole market.",
       "Manifest links are candidate page URLs, not verified vacancies or a total job count. Source availability, office coordinates and controlling ownership are not independently verified.",
@@ -132,7 +139,7 @@ export const jobPostingJsonLdAdapter: SourceAdapter = {
       ...(truncated ? ["Manifest enumeration reached a configured parser or 10000-URL collection bound; coverage remains partial."] : []),
       ...(emptyManifest || queue.length === 0 ? ["A reviewed manifest contained no readable in-scope posting links; dynamic content, a challenge or no published links cannot establish that there are no vacancies."] : []),
       ...(failed ? [`${failed} attempted detail pages lacked verifiable same-page JobPosting data or could not be read; prior successful records were retained and coverage is partial.`] : []),
-      ...(timedOut ? ["A detail request timed out; subsequent detail requests and pagination stopped, retaining previously downloaded records."] : []),
+      ...(timedOut ? ["A detail request timed out; this run stopped and retained earlier records. A later run can retry the detail once or advance to the remaining manifest."] : []),
       ...result.warnings,
       ...warnings,
     ])].slice(0, 100).map((warning) => warning.slice(0, 2000));

@@ -38,3 +38,6 @@ export * from "./adapters/eightfold-pcs.js";
 export * from "./eightfold-job-search.js";
 export * from "./job-watch-contracts.js";
 export * from "./job-watch-match.js";
+export * from "./disclosed-card-fields.js";
+
+export { plainText as sourcePlainText, timeValue as sourceTimeValue, workMode as sourceWorkMode } from "./adapters/common.js";

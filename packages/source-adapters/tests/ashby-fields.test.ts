@@ -249,3 +249,13 @@ test('tier-only summaries, top-level fallback and OTE prose remain separate raw 
   assert.equal(ote!.compensations[1]!.kind, 'unknown'); assert.equal(ote!.compensations[1]!.min, undefined); assert.equal(ote!.compensations[1]!.currency, undefined);
   assert.ok(ote!.evidence.some(entry => entry.selector === 'jobs[2].compensation.compensationTiers[0].additionalInformation'));
 });
+
+test("Ashby retains monthly and hourly pay periods alongside source amounts", async () => {
+  const { input } = request([job({ compensation: { compensationTiers: [{ components: [
+    component({ interval: "1 MONTH", minValue: 10000, maxValue: 16000 }),
+    component({ interval: "1 HOUR", minValue: 60, maxValue: 90 }),
+  ] }] } })]);
+  const result = await ashbyAdapter.list(input);
+  assert.deepEqual(result.records[0]?.compensations.map(row => [row.period, row.min, row.max, row.tax]),
+    [["month", 10000, 16000, "unknown"], ["hour", 60, 90, "unknown"]]);
+});

@@ -2,6 +2,7 @@ import { lookup } from 'node:dns/promises';
 import { request as httpRequest, type IncomingHttpHeaders } from 'node:http';
 import { Agent as HttpsAgent, request as httpsRequest } from 'node:https';
 import { isIP } from 'node:net';
+import { connect as tlsConnect } from 'node:tls';
 import type { Duplex } from 'node:stream';
 import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib';
 import { ToolError, type SourceDefinition } from '@better-me/opportunities';
@@ -23,6 +24,7 @@ export type PinnedSendRequest = {
   url: URL;
   address: DnsAddress;
   proxyUrl?: URL;
+  workdaySearchBody?: string;
   headers: Readonly<Record<string, string>>;
   signal: AbortSignal;
 };
@@ -109,7 +111,7 @@ function checkedUrl(value: string, source: SourceDefinition): URL {
   }
   let pathname: string;
   try { pathname = decodeURIComponent(url.pathname); } catch { throw new SourceTransportError('unsafe-endpoint'); }
-  if (pathname.includes('\\') || Array.from(pathname).some((character) => character.charCodeAt(0) < 32) || pathname.includes('%') || !source.endpointPolicy.allowedPathPrefixes.some((prefix) =>
+  if (/%2f|%5c/i.test(url.pathname) || pathname.split('/').some(segment => segment === '.' || segment === '..') || pathname.includes('\\') || Array.from(pathname).some((character) => character.charCodeAt(0) < 32) || pathname.includes('%') || !source.endpointPolicy.allowedPathPrefixes.some((prefix) =>
     pathname === prefix || (prefix.endsWith('/') ? pathname.startsWith(prefix) : pathname.startsWith(`${prefix}/`)))) {
     throw new SourceTransportError('unsafe-endpoint');
   }
@@ -186,10 +188,10 @@ function bypassesProxy(target: URL, rules?: string): boolean {
   });
 }
 
-function openConnectTunnel(proxy: URL, target: URL, signal: AbortSignal): Promise<Duplex> {
+function openConnectTunnel(proxy: URL, address: DnsAddress, signal: AbortSignal): Promise<Duplex> {
   return new Promise((resolve, reject) => {
     if (signal.aborted) { reject(new SourceTransportError('cancelled')); return; }
-    const authority = `${target.hostname}:${target.port || '443'}`;
+    const authority = `${address.family === 6 ? '[' + address.address + ']' : address.address}:443`;
     const headers: Record<string, string> = { host: authority };
     if (proxy.username || proxy.password) {
       headers['proxy-authorization'] = `Basic ${Buffer.from(`${decodeURIComponent(proxy.username)}:${decodeURIComponent(proxy.password)}`).toString('base64')}`;
@@ -203,13 +205,14 @@ function openConnectTunnel(proxy: URL, target: URL, signal: AbortSignal): Promis
       headers,
       signal,
     });
-    req.once('connect', (response, socket) => {
+    req.once('connect', (response, socket, head) => {
       if (signal.aborted) { socket.destroy(); reject(new SourceTransportError('cancelled')); return; }
       if ((response.statusCode ?? 0) !== 200) {
         socket.destroy();
         reject(new SourceTransportError('invalid-response'));
         return;
       }
+      if (head.length) socket.unshift(head);
       resolve(socket);
     });
     req.once('error', (error) => {
@@ -220,24 +223,18 @@ function openConnectTunnel(proxy: URL, target: URL, signal: AbortSignal): Promis
   });
 }
 
-async function nodeProxySender(request: {
-  url: URL;
-  proxyUrl: URL;
-  headers: Readonly<Record<string, string>>;
-  signal: AbortSignal;
-}): Promise<PinnedResponse> {
-  const socket = await openConnectTunnel(request.proxyUrl, request.url, request.signal);
+async function nodeProxySender(request: PinnedSendRequest & { proxyUrl: URL }): Promise<PinnedResponse> {
+  const socket = await openConnectTunnel(request.proxyUrl, request.address, request.signal);
+  if (request.signal.aborted) { socket.destroy(); throw new SourceTransportError('cancelled'); }
+  const agent = new HttpsAgent({ keepAlive: false });
+  // The agent owns the connection factory. Preserve the origin for SNI and certificate validation.
+  agent.createConnection = () => tlsConnect({ socket, servername: request.url.hostname, rejectUnauthorized: true });
   return await new Promise((resolve, reject) => {
     const req = httpsRequest(request.url, {
-      method: 'GET',
+      method: request.workdaySearchBody ? 'POST' : 'GET',
       headers: request.headers,
       signal: request.signal,
-      agent: new HttpsAgent({ keepAlive: false }),
-      servername: request.url.hostname,
-      createConnection: (_opts, cb) => {
-        if (cb) cb(null, socket);
-        return socket;
-      },
+      agent,
     }, (response) => {
       resolve({
         status: response.statusCode ?? 0,
@@ -250,19 +247,19 @@ async function nodeProxySender(request: {
       socket.destroy();
       reject(error);
     });
-    req.end();
+    req.end(request.workdaySearchBody);
   });
 }
 
-const nodeSender: PinnedSender = ({ url, address, headers, signal }) => new Promise((resolve, reject) => {
+const nodeSender: PinnedSender = ({ url, address, headers, signal, workdaySearchBody }) => new Promise((resolve, reject) => {
   const request = httpsRequest(url, {
-    method: 'GET', headers, signal, agent: pinnedAgent(url, address), family: address.family,
+    method: workdaySearchBody ? 'POST' : 'GET', headers, signal, agent: pinnedAgent(url, address), family: address.family,
     lookup: (_host, _options, callback) => callback(null, address.address, address.family),
   }, (response) => {
     resolve({ status: response.statusCode ?? 0, headers: responseHeadersFrom(response.headers), body: response, close: () => response.destroy() });
   });
   request.once('error', reject);
-  request.end();
+  request.end(workdaySearchBody);
 });
 
 function retryAfter(value: string | undefined, now: number): number | undefined {
@@ -388,138 +385,147 @@ export function createControlledSourceTransport(options: ControlledTransportOpti
   const now = options.now ?? Date.now;
   const maxResponseBytes = options.maxResponseBytes ?? 8 * 1024 * 1024;
   const timeoutMs = options.timeoutMs ?? 65_000;
-  const allowFakeIp = options.allowFakeIp ?? (!options.resolve && !process.env.NODE_TEST_CONTEXT);
+  const allowFakeIp = options.allowFakeIp ?? false;
   const requestWindows = new Map<string, number[]>();
   if (!Number.isSafeInteger(maxResponseBytes) || maxResponseBytes < 1 || maxResponseBytes > 64 * 1024 * 1024
     || !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 300_000) throw new SourceTransportError('invalid-response');
-  return {
-    async request({ url: initialUrl, source, context, headers: suppliedHeaders }) {
-      context.throwIfCancelled();
-      const controller = new AbortController();
-      let timedOut = false;
-      const onAbort = () => controller.abort();
-      context.signal.addEventListener('abort', onAbort, { once: true });
-      if (context.signal.aborted) controller.abort();
-      const timeout = setTimeout(() => { timedOut = true; controller.abort(); }, Math.min(timeoutMs, context.budget.timeoutMs));
-      const aborted = new Promise<never>((_accept, reject) => {
-        controller.signal.addEventListener('abort', () => reject(new SourceTransportError(timedOut ? 'timeout' : 'cancelled')), { once: true });
-        if (controller.signal.aborted) reject(new SourceTransportError(timedOut ? 'timeout' : 'cancelled'));
-      });
-      // Avoid an unhandled rejection when an injected resolver/sender fails synchronously.
-      void aborted.catch(() => undefined);
-      let activeResponse: PinnedResponse | undefined;
-      const waitForRateSlot = async (hostname: string) => {
-        const key = `${source.sourceId}\u0000${hostname}`;
-        while (true) {
-          context.throwIfCancelled();
-          const timestamp = now();
-          const prior = (requestWindows.get(key) ?? []).filter((value) => timestamp - value < 60_000);
-          if (prior.length < source.refreshPolicy.requestsPerMinute) {
-            prior.push(timestamp);
-            requestWindows.set(key, prior);
-            return;
-          }
-          const delay = Math.max(1, 60_000 - (timestamp - prior[0]!));
-          await new Promise<void>((accept, reject) => {
-            const stop = () => { clearTimeout(timer); reject(new SourceTransportError(timedOut ? 'timeout' : 'cancelled')); };
-            const timer = setTimeout(() => { controller.signal.removeEventListener('abort', stop); accept(); }, delay);
-            controller.signal.addEventListener('abort', stop, { once: true });
-            if (controller.signal.aborted) stop();
-          });
+  async function perform({ url: initialUrl, source, context, headers: suppliedHeaders }: Parameters<SourceTransport['request']>[0], workdaySearchBody?: string) {
+    context.throwIfCancelled();
+    const controller = new AbortController();
+    let timedOut = false;
+    const onAbort = () => controller.abort();
+    context.signal.addEventListener('abort', onAbort, { once: true });
+    if (context.signal.aborted) controller.abort();
+    const timeout = setTimeout(() => { timedOut = true; controller.abort(); }, Math.min(timeoutMs, context.budget.timeoutMs));
+    const aborted = new Promise<never>((_accept, reject) => {
+      controller.signal.addEventListener('abort', () => reject(new SourceTransportError(timedOut ? 'timeout' : 'cancelled')), { once: true });
+      if (controller.signal.aborted) reject(new SourceTransportError(timedOut ? 'timeout' : 'cancelled'));
+    });
+    // Avoid an unhandled rejection when an injected resolver/sender fails synchronously.
+    void aborted.catch(() => undefined);
+    let activeResponse: PinnedResponse | undefined;
+    const waitForRateSlot = async (hostname: string) => {
+      const key = `${source.sourceId}\u0000${hostname}`;
+      while (true) {
+        context.throwIfCancelled();
+        const timestamp = now();
+        const prior = (requestWindows.get(key) ?? []).filter((value) => timestamp - value < 60_000);
+        if (prior.length < source.refreshPolicy.requestsPerMinute) {
+          prior.push(timestamp);
+          requestWindows.set(key, prior);
+          return;
         }
-      };
-      try {
-        const headers: Record<string, string> = { accept: 'application/json, text/plain;q=0.9', 'accept-encoding': 'gzip, deflate, br', 'user-agent': 'BetterMe-JobSources/0.1 (local personal career workstation)' };
-        for (const [key, value] of Object.entries(suppliedHeaders ?? {})) {
-          const name = key.toLowerCase();
-          if (!['accept', 'if-none-match', 'if-modified-since'].includes(name) || typeof value !== 'string' || value.length > 1000 || Array.from(value).some((character) => [0, 10, 13].includes(character.charCodeAt(0)))) {
-            throw new SourceTransportError('unsafe-endpoint');
-          }
-          headers[name] = value;
-        }
-        const resolvedProxy = options.resolveProxy
-          ? await Promise.race([Promise.resolve(options.resolveProxy()), aborted])
-          : options.proxy;
-        let currentUrl = initialUrl;
-        for (let redirects = 0; ; redirects++) {
-          context.throwIfCancelled();
-          const parsedUrl = checkedUrl(currentUrl, source);
-          const useProxy = Boolean(resolvedProxy?.url && !bypassesProxy(parsedUrl, resolvedProxy.bypass));
-          let address: DnsAddress;
-          let proxyUrl: URL | undefined;
-          if (useProxy) {
-            proxyUrl = parseProxyEndpoint(resolvedProxy!.url);
-            const proxyHost = proxyUrl.hostname.replace(/^\[|\]$/g, '');
-            address = { address: isIP(proxyHost) ? proxyHost : '127.0.0.1', family: isIP(proxyHost) === 6 ? 6 : 4 };
-          } else {
-            const addresses = await Promise.race([resolve(parsedUrl.hostname, context, controller.signal), aborted]);
-            if (!addresses.length || addresses.length > 64 || addresses.some((entry) => !isPublicAddress(entry.address, { allowFakeIp }) || isIP(entry.address) !== entry.family)) {
-              throw new SourceTransportError('unsafe-endpoint');
-            }
-            context.throwIfCancelled();
-            address = addresses[0]!;
-          }
-          await waitForRateSlot(parsedUrl.hostname);
-          context.consumeRequests(1);
-          const dispatch = proxyUrl && !options.send
-            ? nodeProxySender({ url: parsedUrl, proxyUrl, headers, signal: controller.signal })
-            : send({ url: parsedUrl, address, ...(proxyUrl ? { proxyUrl } : {}), headers, signal: controller.signal });
-          const pendingResponse = dispatch.then((response) => {
-            if (controller.signal.aborted) { response.close(); throw new SourceTransportError(timedOut ? 'timeout' : 'cancelled'); }
-            return response;
-          });
-          activeResponse = await Promise.race([pendingResponse, aborted]);
-          const response = activeResponse;
-          const responseHeaders = Object.fromEntries(Object.entries(response.headers).map(([key, value]) => [key.toLowerCase(), value]));
-          if ([301, 302, 303, 307, 308].includes(response.status)) {
-            if (!source.endpointPolicy.allowRedirects || redirects >= source.endpointPolicy.maxRedirects || !responseHeaders.location) {
-              throw new SourceTransportError('unsafe-endpoint', response.status);
-            }
-            currentUrl = new URL(responseHeaders.location, parsedUrl).toString();
-            // Validate before the next DNS lookup and never forward credentials.
-            checkedUrl(currentUrl, source);
-            response.close(); activeResponse = undefined;
-            continue;
-          }
-          if (response.status === 429) throw new SourceTransportError('rate-limited', 429, retryAfter(responseHeaders['retry-after'], now()));
-          if (response.status < 200 || response.status >= 300) throw new SourceTransportError('http-error', response.status);
-          const contentEncoding = (responseHeaders['content-encoding'] ?? '').trim().toLowerCase();
-          const declaredLength = responseHeaders['content-length'];
-          if (declaredLength && (!/^\d+$/.test(declaredLength) || Number(declaredLength) > maxResponseBytes)) throw new SourceTransportError('response-too-large', response.status);
-          let data: Uint8Array;
-          if (!contentEncoding || contentEncoding === 'identity') {
-            const iterator = response.body[Symbol.asyncIterator]();
-            const chunks: Uint8Array[] = [];
-            let total = 0;
-            while (true) {
-              const next = await Promise.race([iterator.next(), aborted]);
-              if (next.done) break;
-              if (!(next.value instanceof Uint8Array)) throw new SourceTransportError('invalid-response', response.status);
-              context.consumeBytes(next.value.byteLength);
-              total += next.value.byteLength;
-              if (total > maxResponseBytes) throw new SourceTransportError('response-too-large', response.status);
-              chunks.push(next.value);
-              context.throwIfCancelled();
-            }
-            data = concatChunks(chunks, total);
-          } else if (contentEncoding === 'gzip' || contentEncoding === 'x-gzip' || contentEncoding === 'deflate' || contentEncoding === 'br') {
-            data = await readCompressedResponseBody(response, contentEncoding, maxResponseBytes, context, controller.signal, aborted);
-          } else {
-            throw new SourceTransportError('invalid-response', response.status);
-          }
-          let text: string;
-          try { text = new TextDecoder('utf-8', { fatal: true }).decode(data); } catch { throw new SourceTransportError('invalid-response', response.status); }
-          return { url: parsedUrl.toString(), status: response.status, headers: responseHeaders, text };
-        }
-      } catch (error) {
-        if (error instanceof SourceTransportError || error instanceof ToolError) throw error;
-        if (controller.signal.aborted) throw new SourceTransportError(timedOut ? 'timeout' : 'cancelled');
-        throw new SourceTransportError('invalid-response');
-      } finally {
-        clearTimeout(timeout);
-        context.signal.removeEventListener('abort', onAbort);
-        activeResponse?.close();
+        const delay = Math.max(1, 60_000 - (timestamp - prior[0]!));
+        await new Promise<void>((accept, reject) => {
+          const stop = () => { clearTimeout(timer); reject(new SourceTransportError(timedOut ? 'timeout' : 'cancelled')); };
+          const timer = setTimeout(() => { controller.signal.removeEventListener('abort', stop); accept(); }, delay);
+          controller.signal.addEventListener('abort', stop, { once: true });
+          if (controller.signal.aborted) stop();
+        });
       }
+    };
+    try {
+      const headers: Record<string, string> = { accept: 'application/json, text/plain;q=0.9', 'accept-encoding': 'gzip, deflate, br', 'user-agent': 'BetterMe-JobSources/0.1 (local personal career workstation)' };
+      for (const [key, value] of Object.entries(suppliedHeaders ?? {})) {
+        const name = key.toLowerCase();
+        if (!['accept', 'if-none-match', 'if-modified-since'].includes(name) || typeof value !== 'string' || value.length > 1000 || Array.from(value).some((character) => [0, 10, 13].includes(character.charCodeAt(0)))) {
+          throw new SourceTransportError('unsafe-endpoint');
+        }
+        headers[name] = value;
+      }
+      if (workdaySearchBody) headers['content-type'] = 'application/json';
+      const resolvedProxy = options.resolveProxy
+        ? await Promise.race([Promise.resolve(options.resolveProxy()), aborted])
+        : options.proxy;
+      let currentUrl = initialUrl;
+      for (let redirects = 0; ; redirects++) {
+        context.throwIfCancelled();
+        const parsedUrl = checkedUrl(currentUrl, source);
+        const useProxy = Boolean(resolvedProxy?.url && !bypassesProxy(parsedUrl, resolvedProxy.bypass));
+        const proxyUrl = useProxy ? parseProxyEndpoint(resolvedProxy!.url) : undefined;
+        const addresses = await Promise.race([resolve(parsedUrl.hostname, context, controller.signal), aborted]);
+        if (!addresses.length || addresses.length > 64 || addresses.some(entry =>
+          !isPublicAddress(entry.address, { allowFakeIp: allowFakeIp && !useProxy }) || isIP(entry.address) !== entry.family)) {
+          throw new SourceTransportError('unsafe-endpoint');
+        }
+        context.throwIfCancelled();
+        const address = addresses[0]!;
+        await waitForRateSlot(parsedUrl.hostname);
+        context.consumeRequests(1);
+        const dispatch = proxyUrl && !options.send
+          ? nodeProxySender({ url: parsedUrl, address, proxyUrl, workdaySearchBody, headers, signal: controller.signal })
+          : send({ url: parsedUrl, address, workdaySearchBody, ...(proxyUrl ? { proxyUrl } : {}), headers, signal: controller.signal });
+        const pendingResponse = dispatch.then((response) => {
+          if (controller.signal.aborted) { response.close(); throw new SourceTransportError(timedOut ? 'timeout' : 'cancelled'); }
+          return response;
+        });
+        activeResponse = await Promise.race([pendingResponse, aborted]);
+        const response = activeResponse;
+        const responseHeaders = Object.fromEntries(Object.entries(response.headers).map(([key, value]) => [key.toLowerCase(), value]));
+        if ([301, 302, 303, 307, 308].includes(response.status)) {
+          if (workdaySearchBody || !source.endpointPolicy.allowRedirects || redirects >= source.endpointPolicy.maxRedirects || !responseHeaders.location) {
+            throw new SourceTransportError('unsafe-endpoint', response.status);
+          }
+          currentUrl = new URL(responseHeaders.location, parsedUrl).toString();
+          // Validate before the next DNS lookup and never forward credentials.
+          checkedUrl(currentUrl, source);
+          response.close(); activeResponse = undefined;
+          continue;
+        }
+        if (response.status === 429) throw new SourceTransportError('rate-limited', 429, retryAfter(responseHeaders['retry-after'], now()));
+        if (response.status < 200 || response.status >= 300) throw new SourceTransportError('http-error', response.status, retryAfter(responseHeaders['retry-after'], now()));
+        const contentEncoding = (responseHeaders['content-encoding'] ?? '').trim().toLowerCase();
+        const declaredLength = responseHeaders['content-length'];
+        if (declaredLength && (!/^\d+$/.test(declaredLength) || Number(declaredLength) > maxResponseBytes)) throw new SourceTransportError('response-too-large', response.status);
+        let data: Uint8Array;
+        if (!contentEncoding || contentEncoding === 'identity') {
+          const iterator = response.body[Symbol.asyncIterator]();
+          const chunks: Uint8Array[] = [];
+          let total = 0;
+          while (true) {
+            const next = await Promise.race([iterator.next(), aborted]);
+            if (next.done) break;
+            if (!(next.value instanceof Uint8Array)) throw new SourceTransportError('invalid-response', response.status);
+            context.consumeBytes(next.value.byteLength);
+            total += next.value.byteLength;
+            if (total > maxResponseBytes) throw new SourceTransportError('response-too-large', response.status);
+            chunks.push(next.value);
+            context.throwIfCancelled();
+          }
+          data = concatChunks(chunks, total);
+        } else if (contentEncoding === 'gzip' || contentEncoding === 'x-gzip' || contentEncoding === 'deflate' || contentEncoding === 'br') {
+          data = await readCompressedResponseBody(response, contentEncoding, maxResponseBytes, context, controller.signal, aborted);
+        } else {
+          throw new SourceTransportError('invalid-response', response.status);
+        }
+        let text: string;
+        try { text = new TextDecoder('utf-8', { fatal: true }).decode(data); } catch { throw new SourceTransportError('invalid-response', response.status); }
+        return { url: parsedUrl.toString(), status: response.status, headers: responseHeaders, text };
+      }
+    } catch (error) {
+      if (error instanceof SourceTransportError || error instanceof ToolError) throw error;
+      if (controller.signal.aborted) throw new SourceTransportError(timedOut ? 'timeout' : 'cancelled');
+      throw new SourceTransportError('invalid-response');
+    } finally {
+      clearTimeout(timeout);
+      context.signal.removeEventListener('abort', onAbort);
+      activeResponse?.close();
+    }
+  }
+  return {
+    request: input => perform(input),
+    async searchWorkday(input) {
+      const url = checkedUrl(input.url, input.source);
+      const tenant = /^([a-z0-9][a-z0-9-]{0,60})\.wd\d+\.myworkdayjobs\.com$/.exec(url.hostname)?.[1];
+      const path = /^\/wday\/cxs\/([a-z0-9-]+)\/([A-Za-z0-9_-]{1,80})\/jobs$/.exec(url.pathname);
+      if (!tenant || !path || tenant !== path[1] || url.search || input.source.entryUrl !== `${url.origin}/${path[2]}/siteMap.xml`
+        || typeof input.searchText !== 'string' || input.searchText.length > 200 || /\p{Cc}/u.test(input.searchText)
+        || !Number.isSafeInteger(input.limit) || input.limit < 1 || input.limit > 20
+        || !Number.isSafeInteger(input.offset) || input.offset < 0 || input.offset > 1000) {
+        throw new SourceTransportError('unsafe-endpoint');
+      }
+      return perform({ url: url.href, source: input.source, context: input.context },
+        JSON.stringify({ appliedFacets: {}, limit: input.limit, offset: input.offset, searchText: input.searchText }));
     },
   };
 }

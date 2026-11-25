@@ -18,9 +18,19 @@ export function plainText(value: unknown): string {
       const code = number[0]?.toLowerCase() === 'x' ? Number.parseInt(number.slice(1), 16) : Number(number);
       return code >= 0 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff) ? String.fromCodePoint(code) : '';
     });
-  return decode(decode(value)).replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '').replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '')
-    .replace(/<(?:br|\/p|\/div|\/li|\/h[1-6]|\/section)\b[^>]*>/gi, '\n').replace(/<[^>]*>/g, '')
-    .replace(/\r/g, '').replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
+  // Some boards escape their formatting markup. Unwrap only recognized HTML
+  // tags before removing them; encoded type arguments stay ordinary text.
+  const formatting = /&(?:amp;)?lt;(\/?(?:a|abbr|article|b|blockquote|br|code|dd|div|dl|dt|em|h[1-6]|hr|i|img|li|ol|p|pre|script|section|span|strong|style|sub|sup|table|tbody|td|th|thead|tr|u|ul)(?:[\t\r\n /][^<>]{0,1000}?)?)&(?:amp;)?gt;/gi;
+  const marked = value.replace(formatting, (_tag, body: string) => "<" + decode(body) + ">");
+  const stripped = marked.replace(/<!--[^]*?(?:-->|$)/g, '').replace(/<(script|style)\b[^>]*>[^]*?(?:<\/\1\s*>|$)/gi, '')
+    .replace(/<(?:br|\/p|\/div|\/li|\/h[1-6]|\/section)\b[^>]*>/gi, '\n')
+    .replace(/<[^>]*>/g, (tag, offset: number, text: string) => {
+      const inlineType = /^<[\p{L}$_][\p{L}\p{N}.$_? [,<>\]&|]{0,200}>$/u.test(tag)
+        && offset > 0 && /[\p{L}\p{N}_$>]/u.test(text[offset - 1]!);
+      const htmlTag = /^<(?:a|abbr|article|b|blockquote|br|code|dd|div|dl|dt|em|h[1-6]|hr|i|img|li|ol|p|pre|script|section|span|strong|style|sub|sup|table|tbody|td|th|thead|tr|u|ul)(?:[\s/>])/i.test(tag);
+      return inlineType && !htmlTag ? tag : '';
+    });
+  return decode(decode(stripped)).replace(/\r/g, '').replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
 }
 export function stringValue(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim() ? value.trim() : undefined;

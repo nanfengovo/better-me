@@ -29,7 +29,7 @@ export type CompanyCareerDiscoveryExecution = SourceDiscoveryExecution & {
 
 type RecognizedEntry = { kind: Exclude<CareerEntryKind, "html">; homeUrl: string; apiUrl: string; boardToken?: string; companyIdentifier?: string };
 const slug = "([A-Za-z0-9][A-Za-z0-9_-]{0,99})";
-const sharedCareerHosts = new Set(["boards.greenhouse.io", "job-boards.greenhouse.io", "jobs.lever.co", "jobs.ashbyhq.com", "careers.smartrecruiters.com", "jobs.smartrecruiters.com", "api.smartrecruiters.com"]);
+const sharedCareerHosts = new Set(["boards.greenhouse.io", "job-boards.greenhouse.io", "jobs.lever.co", "jobs.eu.lever.co", "jobs.ashbyhq.com", "careers.smartrecruiters.com", "jobs.smartrecruiters.com", "api.smartrecruiters.com"]);
 const careerWords = /(?:\b(?:careers?|jobs?|recruit(?:ment|ing)?|vacanc(?:y|ies)|join[\s_-]*us|work[\s_-]*(?:with|for)[\s_-]*us|opportunities)\b|招聘|职位|岗位|加入我们|人才招聘)/i;
 const associationWarning = "Company affiliation and website ownership remain unverified; review the original evidence before registration. This is a source lead, not a verified current job.";
 
@@ -51,9 +51,9 @@ function recognize(value: string): RecognizedEntry | undefined {
     kind: "greenhouse", boardToken: board, homeUrl: `https://${url.hostname}/${board}`,
     apiUrl: `https://boards-api.greenhouse.io/v1/boards/${board}/jobs?content=true`,
   };
-  if (url.hostname === "jobs.lever.co" && board) return {
-    kind: "lever", boardToken: board, homeUrl: `https://jobs.lever.co/${board}`,
-    apiUrl: `https://api.lever.co/v0/postings/${board}?mode=json`,
+  if (["jobs.lever.co", "jobs.eu.lever.co"].includes(url.hostname) && board) return {
+    kind: "lever", boardToken: board, homeUrl: `https://${url.hostname}/${board}`,
+    apiUrl: `https://${url.hostname === "jobs.eu.lever.co" ? "api.eu.lever.co" : "api.lever.co"}/v0/postings/${board}?mode=json`,
   };
   if (url.hostname === "jobs.ashbyhq.com" && board) return {
     kind: "ashby", boardToken: board, homeUrl: `https://jobs.ashbyhq.com/${board}`,

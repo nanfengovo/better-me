@@ -16,7 +16,7 @@ export const DiscoverOfficialJobsInputSchema = z.object({ ...criteriaFields, con
 export type DiscoverOfficialJobsInput = z.infer<typeof DiscoverOfficialJobsInputSchema>;
 export const OfficialJobDiscoveryCandidateSchema = z.object({
   candidateId: z.string().min(1).max(100).optional(),
-  url: HttpUrlSchema, title: z.string().min(1).max(1000), company: z.string().min(1).max(500).optional(),
+  url: HttpUrlSchema, urlAliases: z.array(HttpUrlSchema).max(16).optional(), title: z.string().min(1).max(1000), company: z.string().min(1).max(500).optional(),
   companyWebsite: HttpUrlSchema.refine(value => {
     const url = new URL(value);
     return url.protocol === "https:" && !url.username && !url.password && !url.port && url.hostname.includes(".")
@@ -35,7 +35,7 @@ export const OfficialJobDiscoveryCandidateSchema = z.object({
   sourceProposal: SourceDefinitionSchema.refine(s => !s.enabled && s.status === "needs-review" && s.capabilities.includes("list-jobs")).optional(),
   availability: z.enum(["unknown", "open"]), sourceId: z.string().max(300).optional(),
 }).strict().superRefine((value, ctx) => {
-  if (value.verification === "unverified-lead" && (value.candidateId || value.sourceProposal))
+  if (value.verification === "unverified-lead" && (value.candidateId || value.sourceProposal || value.urlAliases?.length))
     ctx.addIssue({ code: "custom", message: "Unverified search leads cannot be imported or proposed as job sources." });
   if (value.employerNature === "foreign-disclosed" && !value.employerNatureEvidence?.trim())
     ctx.addIssue({ code: "custom", message: "Employer identity disclosure requires a source excerpt." });
@@ -49,6 +49,25 @@ export const OfficialDiscoveryProgressSchema = z.object({
   sessionId: z.uuid(), round: z.number().int().nonnegative(), checkedPages: z.number().int().nonnegative(),
   newCompanies: z.number().int().nonnegative(), pendingPages: z.number().int().nonnegative(), canContinue: z.boolean(),
 }).strict();
+export const OfficialJobClosureEvidenceSchema = z.object({
+  url: HttpUrlSchema, aliases: z.array(HttpUrlSchema).max(4).optional(), evidenceUrl: HttpUrlSchema, observedAt: TimestampSchema,
+  reason: z.enum(["posting-not-published", "applications-disabled", "expired", "page-disclosure", "repeated-not-found"]),
+  nativeJobId: z.string().min(1).max(1000).optional(),
+  workday: z.object({ tenant: z.string().min(1).max(61), site: z.string().min(1).max(80), nativeJobId: z.string().min(1).max(200) }).strict().optional(),
+}).strict();
+export type OfficialJobClosureEvidence = z.infer<typeof OfficialJobClosureEvidenceSchema>;
+export const WebJobDiscoverySummarySchema = z.object({
+  status: z.enum(["complete", "partial", "blocked", "failed"]),
+  attempted: z.number().int().nonnegative(), completed: z.number().int().nonnegative(), closed: z.number().int().nonnegative(),
+  blocked: z.number().int().nonnegative(), failed: z.number().int().nonnegative(), retrying: z.number().int().nonnegative(),
+  nextRetryAt: z.number().int().nonnegative().optional(),
+}).strict();
+export type WebJobDiscoverySummary = z.infer<typeof WebJobDiscoverySummarySchema>;
+const OfficialSourceDeferralSchema = z.discriminatedUnion("outcome", [
+  z.object({ url: HttpUrlSchema, outcome: z.literal("blocked"), code: z.enum(["needs-auth", "needs-human-verification"]) }).strict(),
+  z.object({ url: HttpUrlSchema, outcome: z.literal("retry"), retryAt: z.number().int().nonnegative() }).strict(),
+]);
+export type OfficialSourceDeferral = z.infer<typeof OfficialSourceDeferralSchema>;
 export const OfficialJobDiscoveryResultSchema = z.object({
   observedAt: TimestampSchema,
   status: z.enum(["complete", "partial", "provider-unavailable"]),
@@ -56,5 +75,8 @@ export const OfficialJobDiscoveryResultSchema = z.object({
   candidates: z.array(OfficialJobDiscoveryCandidateSchema).max(36),
   warnings: z.array(z.string().max(1000)).max(20),
   discovery: OfficialDiscoveryProgressSchema.optional(),
+  closures: z.array(OfficialJobClosureEvidenceSchema).max(100).optional(),
+  crawl: WebJobDiscoverySummarySchema.optional(),
+  sourceDeferrals: z.array(OfficialSourceDeferralSchema).max(20).optional(),
 }).strict();
 export type OfficialJobDiscoveryResult = z.infer<typeof OfficialJobDiscoveryResultSchema>;

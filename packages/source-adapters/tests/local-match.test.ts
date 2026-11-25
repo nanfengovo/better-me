@@ -46,3 +46,13 @@ test('main text can match disclosed city terms across the same fields offered by
   assert.equal(locallyMatchesSourceScope(job(), scope([])), true);
   assert.equal(locallyMatchesSourceScope(job(), scope(['!!!'])), false);
 });
+test('optional city and district groups require evidence for the same office and preserve old scopes', () => {
+  const split = job({ locations: [
+    { raw: '中国 上海 闵行区', countryCode: 'CN', city: '上海' },
+    { raw: '中国 南京 浦东新区', countryCode: 'CN', city: '南京' },
+  ] });
+  const scoped = scope(['C#'], { countryCodes: ['CN'], regions: ['浦东新区'], regionGroups: [['上海', 'Shanghai'], ['浦东新区']] });
+  assert.equal(locallyMatchesSourceScope(split, scoped), false);
+  assert.equal(locallyMatchesSourceScope(split, scope(['C#'], { countryCodes: ['CN'], regions: ['浦东新区'] })), true);
+  assert.equal(locallyMatchesSourceScope(job({ locations: [{ raw: '中国 上海 浦东新区', countryCode: 'CN', city: '上海' }] }), scoped), true);
+});

@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createWebJobDiscoveryState, expandWebJobDiscovery } from "../src/web-job-discovery-agent.js";
+import { createWebJobDiscoveryState, expandWebJobDiscovery, resumeBlockedWebDiscovery, webDiscoveryReadyAt, type WebJobDiscoveryState } from "../src/web-job-discovery-agent.js";
 import { jobPostingJsonLdAdapter } from "../src/adapters/jobposting-jsonld.js";
+import { SourceTransportError } from "../src/transport.js";
 import { discoverEmployerBackground } from "../src/discovered-employer-background.js";
 import type { SourceAdapterContext, SourceTransport } from "../src/contracts.js";
 import type { OfficialJobDiscoveryCandidate, OfficialJobDiscoveryResult } from "../src/official-job-discovery-contracts.js";
@@ -92,6 +93,9 @@ test("public role index leads reach an unknown Workday tenant and only open offi
   pages.set(api, JSON.stringify(closed));
   const again = await expandWebJobDiscovery(input, createWebJobDiscoveryState(input, seed), { context: context(), transport, detailTransport: transport });
   assert.equal(again.candidates.length, 0);
+  assert.deepEqual(again.closures, [{ url: job, evidenceUrl: api, observedAt, reason: "applications-disabled",
+    workday: { tenant: "futurelabs", site: "External", nativeJobId: "1" } }]);
+  assert.equal(again.crawl?.closed, 1);
 });
 
 test("public headquarters data requires the new verified ATS tenant and the corporate website to agree", async () => {
@@ -114,4 +118,155 @@ test("public headquarters data requires the new verified ATS tenant and the corp
   assert.equal(result?.group.name, "Nimbus Corporation");
   assert.equal(result?.group.evidenceKind, "public-entity");
   assert.equal((await discoverEmployerBackground({ ...candidate, company: "Unrelated Employer" }, { transport, context: context() })), undefined);
+});
+
+test("queue checkpoint preserves a 503 Retry-After across restart and reports success only after the detail is read", async () => {
+  const job = "https://careers.recovery-example.org/jobs/role-1";
+  const sibling = "https://careers.recovery-example.org/jobs/role-2";
+  let clock = Date.parse(observedAt), requests = 0;
+  const queried: string[] = [];
+  let checkpoint: WebJobDiscoveryState | undefined;
+  const transport: SourceTransport = { async request({ url }) {
+    assert.ok(url === job || url === sibling, url);
+    ++requests;
+    if (requests === 1) {
+      clock += 2500;
+      return { url, text: "Unavailable", status: 503, headers: { "retry-after": new Date(clock + 61_500).toUTCString() } };
+    }
+    return { url, text: fixturePage(url, "Recovery Example"), status: 200, headers: { "content-type": "text/html" } };
+  } };
+  const state = createWebJobDiscoveryState({ ...input, region: undefined }, seed);
+  const execution = {
+    context: context(), transport, detailTransport: transport, webDiscoveryNow: () => clock,
+    searchProvider: { async search({ query }: { query: string }) {
+      queried.push(query);
+      return { results: [job, sibling].map(url => ({ url, title: "C# Software Engineer" })), partial: false };
+    } },
+    onWebDiscoveryCheckpoint(state: WebJobDiscoveryState) { checkpoint = structuredClone(state); },
+  };
+  const criteria = { ...input, region: undefined };
+  const first = await expandWebJobDiscovery(criteria, state, execution);
+  const attemptAfter = Date.parse(observedAt) + 64_000;
+  assert.deepEqual(first.crawl, { status: "partial", attempted: 1, completed: 0, closed: 0, blocked: 0, failed: 0, retrying: 2, nextRetryAt: attemptAfter });
+  assert.equal(state.visited.has(job), false);
+  assert.equal(checkpoint?.queued.find(item => item.url === job)?.lastErrorCode, "server-error");
+  assert.equal(checkpoint?.queued.find(item => item.url === job)?.attempts, 1);
+  assert.equal(webDiscoveryReadyAt(checkpoint!, clock, false), attemptAfter);
+
+  // Reload the serialized request metadata and deliver duplicate leads before the retry.
+  const restored = { ...checkpoint!, ...JSON.parse(JSON.stringify({ queued: checkpoint!.queued, originRetryAt: checkpoint!.originRetryAt })) };
+  clock = attemptAfter - 1;
+  await expandWebJobDiscovery(criteria, restored, execution);
+  assert.equal(requests, 1);
+  assert.equal(restored.queued.length, 2);
+  assert.equal(restored.visited.has(job), false);
+  clock = attemptAfter;
+  const final = await expandWebJobDiscovery(criteria, restored, execution);
+  assert.equal(requests, 3);
+  assert.equal(final.candidates.length, 2);
+  assert.equal(final.crawl?.status, "complete");
+  assert.equal(final.crawl?.completed, 2);
+  assert.equal(restored.visited.has(job), true);
+  assert.equal(queried.length, 3);
+});
+
+test("per-request retry is bounded and a verification wall blocks sibling reads until explicit resume", async () => {
+  const job = "https://careers.verification-example.org/jobs/role-1", sibling = job.replace("role-1", "role-2");
+  let clock = Date.parse(observedAt), verified = false, calls = 0;
+  const state = createWebJobDiscoveryState({ ...input, region: undefined }, { ...seed, candidates: [job, sibling].map(url => ({
+    url, title: "C# Engineer", verification: "unverified-lead", matchedSkills: [], travel: "unknown", availability: "unknown",
+  })) });
+  const transport: SourceTransport = { async request({ url }) {
+    calls++;
+    if (!verified) return { url, status: 200, headers: {}, text: "<title>Just a moment...</title><h1>Verify you are human</h1>" };
+    return { url, status: 429, headers: { "retry-after": "90" }, text: "Wait" };
+  } };
+  const execution = { context: context(), transport, detailTransport: transport, webDiscoveryNow: () => clock };
+  const criteria = { ...input, region: undefined };
+  const blocked = await expandWebJobDiscovery(criteria, state, execution);
+  assert.equal(blocked.crawl?.status, "blocked");
+  assert.equal(state.requestFailures?.[0]?.errorCode, "needs-human-verification");
+  assert.equal(blocked.closures, undefined);
+  assert.equal(webDiscoveryReadyAt(state, clock, false), undefined);
+  await expandWebJobDiscovery(criteria, state, execution);
+  assert.equal(calls, 1);
+
+  verified = true;
+  resumeBlockedWebDiscovery(state);
+  assert.equal(state.queued.length, 2);
+  for (let count = 0; count < 3; count++) {
+    const priorCalls = calls;
+    await expandWebJobDiscovery(criteria, state, execution);
+    assert.equal(calls, priorCalls + 1);
+    clock += 90_000;
+  }
+  assert.equal(state.requestFailures?.filter(item => item.attempts === 3).length, 1);
+  assert.equal(state.requestFailures?.[0]?.outcome, "failed");
+  assert.equal(state.requestSummary?.status, "partial");
+  assert.equal(state.visited.size, 0);
+});
+
+test("search retry reuses the frozen request, and a verified newer JD for a known URL is emitted", async () => {
+  const url = "https://careers.search-recovery-example.org/jobs/role-1";
+  let clock = Date.parse(observedAt);
+  const criteria = { ...input, region: undefined };
+  const prior: OfficialJobDiscoveryCandidate = {
+    url, title: "Previous Software Engineer", company: "Search Recovery Example",
+    verification: "official-detail", verificationEvidence: "fixture", matchedSkills: ["C#"], travel: "unknown",
+    availability: "open", jobId: "role-1", description: "Previous JD",
+  };
+  const state = createWebJobDiscoveryState(criteria, { ...seed, candidates: [prior] });
+  const captured: string[] = [];
+  const transport: SourceTransport = { async request({ url }) {
+    return { url, status: 200, headers: {}, text: fixturePage(url, prior.company!) };
+  } };
+  const execution = { context: context(), transport, detailTransport: transport, webDiscoveryNow: () => clock,
+    searchProvider: { async search({ query, page }: { query: string; page?: number }) {
+      captured.push(query + "#" + page);
+      if (captured.length === 1) throw new SourceTransportError("rate-limited", 429, 100);
+      return { results: [], partial: false };
+    } },
+  };
+  const first = await expandWebJobDiscovery(criteria, state, execution);
+  assert.equal(first.candidates[0]?.description, "Develop C# and .NET APIs. No travel required.");
+  assert.equal(state.searched.size, 0);
+  assert.equal(state.searchRequest?.lastErrorCode, "rate-limited");
+  clock += 99_999;
+  await expandWebJobDiscovery(criteria, state, execution);
+  assert.equal(captured.length, 1);
+  clock += 1;
+  await expandWebJobDiscovery(criteria, state, execution);
+  assert.deepEqual(captured, [captured[0], captured[0]]);
+  assert.equal(state.searchRequest, undefined);
+});
+
+test("Workday temporary failure and identity mismatch preserve the prior known posting", async () => {
+  const url = "https://futurelabs.wd4.myworkdayjobs.com/External/job/Shanghai/Software-Engineer_1";
+  const api = "https://futurelabs.wd4.myworkdayjobs.com/wday/cxs/futurelabs/External/job/Shanghai/Software-Engineer_1";
+  const criteria = { ...input, region: undefined };
+  const state = createWebJobDiscoveryState(criteria, { ...seed, candidates: [{
+    url, title: "Software Engineer", company: "Future Labs", description: "C# developer", jobId: "1",
+    verification: "official-detail", verificationEvidence: "fixture", matchedSkills: ["C#"], travel: "unknown", availability: "open",
+  }] });
+  let clock = Date.parse(observedAt), calls = 0;
+  const transport: SourceTransport = { async request({ url: target }) {
+    assert.equal(target, api);
+    calls++;
+    if (calls === 1) return { url: api, status: 503, headers: { "Retry-After": "30" }, text: "Unavailable" };
+    return { url: api, status: 200, headers: {}, text: JSON.stringify({ jobPostingInfo: {
+      jobReqId: "2", jobPostingSiteId: "External", externalUrl: url.replace("Engineer_1", "Engineer_2"), posted: false,
+    } }) };
+  } };
+  const execution = { context: context(), transport, detailTransport: transport, webDiscoveryNow: () => clock };
+  const temporary = await expandWebJobDiscovery(criteria, state, execution);
+  assert.equal(temporary.closures, undefined);
+  assert.equal(temporary.crawl?.nextRetryAt, clock + 30_000);
+  assert.equal(state.knownJobs.get(url)?.availability, "open");
+  clock += 30_000;
+  const mismatch = await expandWebJobDiscovery(criteria, state, execution);
+  assert.equal(mismatch.crawl?.status, "failed");
+  assert.equal(mismatch.closures, undefined);
+  assert.equal(state.requestFailures?.[0]?.errorCode, "identity-mismatch");
+  assert.equal(state.knownJobs.get(url)?.availability, "open");
+  assert.equal(calls, 2);
 });

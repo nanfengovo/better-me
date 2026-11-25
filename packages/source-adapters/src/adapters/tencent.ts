@@ -16,7 +16,7 @@ const CursorSchema = z.object({
   pageSize: z.number().int().min(1).max(100),
 }).strict();
 
-function postUrl(post: Record<string, unknown>): string | undefined {
+export function tencentPostingUrl(post: Record<string, unknown>): string | undefined {
   // RecruitPostId can group multiple records; only PostId establishes listing identity.
   if (typeof post.PostId !== "string" || !/^\d{1,30}$/.test(post.PostId)) return undefined;
   if (post.PostURL !== undefined && post.PostURL !== "") {
@@ -29,6 +29,14 @@ function postUrl(post: Record<string, unknown>): string | undefined {
   }
   // The existing official API can supply HTTP detail links; use its same-ID HTTPS page.
   return `https://careers.tencent.com/jobdesc.html?postId=${post.PostId}`;
+}
+
+export function tencentSearchPosting(value: unknown, format: (value: unknown) => string = plainText) {
+  const post = record(value);
+  const country = format(post.CountryName), city = format(post.LocationName);
+  return { sourceUrl: tencentPostingUrl(post), title: format(post.RecruitPostName), responsibility: format(post.Responsibility),
+    dateCreated: format(post.DateCreated), updated: timeValue(post.LastUpdateTime), country, city,
+    singleCity: city && !/[,，、/;；\n]/.test(city) ? city : undefined };
 }
 
 /** Official public keyword search; regions and employer-name interests remain local filters. */
@@ -72,28 +80,24 @@ export const tencentAdapter: SourceAdapter = {
     let invalid = 0;
     const records: SourceJobRecord[] = [];
     for (const [index, value] of posts.slice(0, limit).entries()) {
-      const post = record(value), url = postUrl(post);
-      const title = plainText(post.RecruitPostName);
+      const post = record(value), claims = tencentSearchPosting(post);
+      const { sourceUrl: url, title, responsibility: description, dateCreated, country, city, singleCity, updated } = claims;
       if (!url || !title) { invalid++; continue; }
       const selector = `Data.Posts[${index}]`;
       const job = baseRecord(title, response.url, `${selector}.RecruitPostName`);
       job.sourceRecordId = String(post.PostId);
       job.url = url; job.applicationUrl = url; job.companyName = options.companyName;
-      const description = plainText(post.Responsibility);
-      const dateCreated = plainText(post.DateCreated);
       const details = [description, dateCreated ? `来源 DateCreated 原文（字段语义待核对，不作为岗位发布时间）：${dateCreated}` : ""].filter(Boolean).join("\n\n");
       if (details) job.description = details;
       // Search responsibilities are an excerpt; do not claim the full detail/requirements were fetched.
       job.completeness = "excerpt";
       if (description) job.evidence.push({ field: "description", selector: `${selector}.Responsibility`, sourceUrl: response.url });
       job.evidence.push({ field: "sourceRecordId", selector: `${selector}.PostId`, quote: String(post.PostId), sourceUrl: response.url });
-      const country = plainText(post.CountryName), city = plainText(post.LocationName);
       const raw = [country, city].filter(Boolean).join(" · ");
       if (raw) {
-        job.locations = [{ raw, ...(country === "中国" ? { countryCode: "CN" } : {}), ...(city && !/[,，、/;；\n]/.test(city) ? { city } : {}) }];
+        job.locations = [{ raw, ...(country === "中国" ? { countryCode: "CN" } : {}), ...(singleCity ? { city: singleCity } : {}) }];
         job.evidence.push({ field: "locations", selector: `${selector}.CountryName / LocationName`, quote: raw, sourceUrl: response.url });
       }
-      const updated = timeValue(post.LastUpdateTime);
       if (updated.raw) job.sourceUpdatedRaw = updated.raw;
       if (updated.at) job.sourceUpdatedAt = updated.at;
       if (updated.raw) job.evidence.push({ field: "sourceUpdatedRaw", selector: `${selector}.LastUpdateTime`, quote: updated.raw, sourceUrl: response.url });

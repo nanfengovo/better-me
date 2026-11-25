@@ -5,14 +5,16 @@ import { discoveryRegion, relatedOfficialSkills } from "./official-discovery-cov
 import { describeJobPreferences } from "./official-job-preferences.js";
 import { readJobPostingJsonLd } from "./jobposting-jsonld-reader.js";
 import { workdayBoard } from "./workday-job-search.js";
-import type { DiscoverOfficialJobsInput, OfficialJobDiscoveryCandidate } from "./official-job-discovery-contracts.js";
+import type { DiscoverOfficialJobsInput, OfficialJobClosureEvidence, OfficialJobDiscoveryCandidate } from "./official-job-discovery-contracts.js";
 
 type Element = DefaultTreeAdapterTypes.Element;
 type Node = DefaultTreeAdapterTypes.Node;
 const attribute = (node: Element, name: string) => node.attrs.find(attr => attr.name === name)?.value;
 const skip = new Set(["script", "style", "template", "noscript", "svg", "iframe", "nav", "footer", "aside", "head"]);
 function ignored(element: Element): boolean {
-  return skip.has(element.tagName) || attribute(element, "hidden") !== undefined || attribute(element, "aria-hidden") === "true";
+  const group = [attribute(element, "id"), attribute(element, "class"), attribute(element, "aria-label")].filter(Boolean).join(" ");
+  return skip.has(element.tagName) || attribute(element, "hidden") !== undefined || attribute(element, "aria-hidden") === "true"
+    || /(?:^|[\s_-])(?:similar|related|recommended|suggested)[\s_-]+(?:jobs?|positions?|postings?|vacancies)(?:$|[\s_-])|相似岗位|推荐岗位/i.test(group);
 }
 function elementText(node: Node): string {
   if (node.nodeName === "#text" && "value" in node) return node.value;
@@ -44,7 +46,7 @@ function readable(html: string) {
   return { text, title: headings.length === 1 ? headings[0] : undefined, company, apply };
 }
 
-const closed = /(?:this (?:position|job|role|vacancy|posting)(?: is| has been| was) (?:closed|filled|expired|no longer (?:open|available))|this (?:position|job|role|vacancy|posting) has (?:now )?expired|no longer accepting applications|(?:本[职岗][位务]|该职位|该岗位|此职位)(?:已经?|现已)?(?:下线|关闭|停止招聘|招满)|招聘已结束|岗位已过期)/i;
+const closed = /^(?:this (?:position|job|role|vacancy|posting)(?: is| has been| was) (?:closed|filled|expired|no longer (?:open|available))|this (?:position|job|role|vacancy|posting) has (?:now )?expired|no longer accepting applications|(?:本[职岗][位务]|该职位|该岗位|此职位)(?:已经?|现已)?(?:下线|关闭|停止招聘|招满)|招聘已结束|岗位已过期)[.。!！…]?$/i;
 function companyKey(text: string): string {
   return text.normalize("NFKC").toLowerCase().replace(/[^\p{L}\d]+/gu, "");
 }
@@ -62,6 +64,17 @@ function atsTenant(url: URL): string | undefined {
   if (url.hostname === "jobs.smartrecruiters.com" && /^\d{6,}(?:-|$)/.test(path[1] ?? "")) return path[0];
   if (/^[a-z\d-]+\.wd\d+\.myworkdayjobs\.com$/.test(url.hostname) && path.includes("job")) return url.hostname.split(".")[0];
   return undefined;
+}
+function atsPostingId(url: URL): string | undefined {
+  const [, posting, id] = url.pathname.split("/").filter(Boolean);
+  const tenant = atsTenant(url);
+  if (tenant && ["boards.greenhouse.io", "job-boards.greenhouse.io"].includes(url.hostname)) return id;
+  if (tenant && ["jobs.lever.co", "jobs.eu.lever.co", "jobs.ashbyhq.com"].includes(url.hostname)) return posting;
+  if (tenant && url.hostname === "jobs.smartrecruiters.com") return posting?.match(/^\d{6,}/)?.[0];
+  if (url.hostname === "careers.tencent.com" && url.pathname === "/jobdesc.html") {
+    const ids = url.searchParams.getAll("postId");
+    if (ids.length === 1 && ids[0] && /^[a-zA-Z0-9_-]{1,100}$/.test(ids[0])) return ids[0];
+  }
 }
 function hostWithin(host: string, domain: string): boolean {
   return host === domain || host.endsWith("." + domain);
@@ -90,14 +103,19 @@ function officialEvidence(url: URL, company: string, orgWebsite: string | undefi
   return undefined;
 }
 
-export function inspectOfficialJobPage(html: string, url: URL, input: DiscoverOfficialJobsInput, sources: readonly SourceDefinition[], now: string): OfficialJobDiscoveryCandidate | "closed" | "different-region" | undefined {
+export function inspectOfficialJobPage(html: string, url: URL, input: DiscoverOfficialJobsInput, sources: readonly SourceDefinition[], now: string):
+  OfficialJobDiscoveryCandidate | { closure: OfficialJobClosureEvidence } | "different-region" | undefined {
   const rendered = readable(html);
-  if (closed.test(rendered.text)) return "closed";
-  const job = readJobPostingJsonLd(html, url.href).record;
-  const expiry = job?.evidence.find(item => item.field === "source.validThrough")?.quote;
-  const deadline = expiry && Date.parse(/^\d{4}-\d\d-\d\d$/.test(expiry) ? expiry + "T23:59:59.999Z" : expiry);
-  if (typeof deadline === "number" && Number.isFinite(deadline) && deadline < Date.parse(now)) return "closed";
-  if (job?.description && closed.test(job.description)) return "closed";
+  const job = readJobPostingJsonLd(html, url.href, now).record;
+  const nativeId = atsPostingId(url) ?? job?.sourceRecordId;
+  const explicitPageClosure = !rendered.apply && rendered.text.length <= 500
+    && /(?:jobs?|positions?|postings?|vacanc|招聘|职位)/i.test(url.pathname)
+    && rendered.text.split("\n").some(line => closed.test(line.trim()));
+  if (job?.availability === "closed" || explicitPageClosure) {
+    return { closure: { url: url.href, evidenceUrl: url.href, observedAt: now,
+      reason: job?.availability === "closed" ? "expired" : "page-disclosure",
+      ...(nativeId ? { nativeJobId: nativeId } : {}) } };
+  }
   // Exclude a location conflict only when all disclosed offices have sufficient structured evidence.
   if (input.region && job?.locations.length && job.workMode !== "remote") {
     const { city, country } = discoveryRegion(input.region);
@@ -131,7 +149,7 @@ export function inspectOfficialJobPage(html: string, url: URL, input: DiscoverOf
   const location = job?.locations.map(item => item.raw).join(" / ").slice(0, 5000);
   return {
     url: url.href, title, company, ...(companyWebsite ? { companyWebsite } : {}), description: description.slice(0, 60_000), ...(location ? { location } : {}),
-    ...(job?.sourceRecordId ? { jobId: job.sourceRecordId } : {}), matchedSkills, ...(relatedSkills.length ? { relatedSkills } : {}), ...describeJobPreferences(description, company),
+    ...(nativeId ? { jobId: nativeId } : {}), matchedSkills, ...(relatedSkills.length ? { relatedSkills } : {}), ...describeJobPreferences(description, company),
     verification: evidence ? "official-detail" : "unverified-lead", ...evidence,
     availability: rendered.apply && /(?:applications? (?:are )?(?:now )?open|currently (?:hiring|accepting applications)|正在招聘|正在招募)/i.test(rendered.text) ? "open" : "unknown",
   };

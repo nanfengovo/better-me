@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { TimestampSchema } from "@better-me/opportunities";
-import { OfficialJobCriteriaSchema, OfficialJobDiscoveryCandidateSchema } from "./official-job-discovery-contracts.js";
+import { OfficialJobCriteriaSchema, OfficialJobDiscoveryCandidateSchema, OfficialJobDiscoveryResultSchema } from "./official-job-discovery-contracts.js";
 
 export const JobWatchHandleSchema = z.object({ watchId: z.uuid(), watchKey: z.uuid() }).strict();
 export type JobWatchHandle = z.infer<typeof JobWatchHandleSchema>;
@@ -40,8 +40,9 @@ const nonnegative = z.number().int().nonnegative();
 export const JobWatchStatusSchema = z.object({
   watchId: z.uuid(),
   config: JobWatchConfigSchema,
-  phase: z.enum(["scheduled", "searching", "paused", "retry"]),
+  phase: z.enum(["scheduled", "searching", "paused", "retry", "blocked"]),
   nextRunAt: TimestampSchema.optional(),
+  crawl: OfficialJobDiscoveryResultSchema.shape.crawl,
   lastRunAt: TimestampSchema.optional(),
   rounds: nonnegative,
   pages: nonnegative,

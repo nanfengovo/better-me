@@ -42,7 +42,8 @@ test('Greenhouse keeps field provenance and source dates, strips active HTML and
   assert.equal(record.availability, 'unknown'); assert.equal(record.availabilityBasis, undefined);
   assert.equal(record.sourcePublishedRaw, '2026-10-01'); assert.equal(record.sourcePublishedAt, undefined);
   assert.equal(record.sourceUpdatedAt, '2026-10-17T12:00:00.000Z');
-  assert.equal(record.locations[0]!.countryCode, undefined);
+  assert.equal(record.locations[0]!.countryCode, "CN");
+  assert.equal(record.locations[0]!.city, "上海");
   assert.equal(record.evidence.some((entry) => entry.selector === 'jobs[0].location.name'), true);
   assert.deepEqual(result.coverage.appliedFilters, []); assert.deepEqual(result.coverage.ignoredFilters, ['roles', 'regions']);
   assert.equal(result.coverage.complete, true);
@@ -136,6 +137,53 @@ test('schema drift, invalid board slugs and invented cursors fail explicitly ins
 
 test('encoded HTML is decoded before extraction and impossible dates remain raw instead of rolling into a new day', () => {
   assert.equal(plainText('&amp;lt;p&amp;gt;Synthetic text&amp;lt;/p&amp;gt;&lt;script&gt;sendSecret()&lt;/script&gt;'), 'Synthetic text');
+  assert.equal(plainText('<p>Build List&lt;string&gt; and Task&amp;lt;Result&amp;gt;.</p>'), 'Build List<string> and Task<Result>.');
+  assert.equal(plainText('<p>Type List<string>, Dictionary<string, List<Result>> and <strong>formatting</strong></p>'),
+    'Type List<string>, Dictionary<string, List<Result>> and formatting');
   assert.deepEqual(timeValue('2026-02-30T12:00:00Z'), { raw: '2026-02-30T12:00:00Z' });
   assert.deepEqual(timeValue('2026-10-17'), { raw: '2026-10-17' });
+});
+
+test("Lever EU requests its configured endpoint and applies the top-level country only to the primary place", async () => {
+  const input = request(leverAdapter, [{ id: "lever-eu", text: "Software Engineer",
+    hostedUrl: "https://jobs.eu.lever.co/synthetic/1", country: "FR",
+    categories: { location: "Paris", allLocations: ["Paris", "Berlin, Germany", "Unknown satellite"] },
+  }]);
+  input.source.entryUrl = "https://api.eu.lever.co/v0/postings/synthetic?mode=json";
+  const original = input.transport.request;
+  input.transport = { request: async request => {
+    assert.equal(new URL(request.url).hostname, "api.eu.lever.co");
+    return original(request);
+  } };
+  const result = await leverAdapter.list(input);
+  assert.deepEqual(result.records[0]?.locations.map(place => [place.raw, place.countryCode]), [
+    ["Paris", "FR"], ["Berlin, Germany", "DE"], ["Unknown satellite", undefined],
+  ]);
+});
+
+test("Greenhouse splits fully recognized city lists without inventing locations from arbitrary labels", async () => {
+  const result = await greenhouseAdapter.list(request(greenhouseAdapter, { jobs: [
+    { id: 201, title: "Engineering", location: { name: "上海·苏州" } },
+    { id: 202, title: "Design", location: { name: "Office · Innovation hub" } },
+  ] }));
+  assert.deepEqual(result.records[0]?.locations.map(place => [place.city, place.countryCode]), [["上海", "CN"], ["苏州", "CN"]]);
+  assert.deepEqual(result.records[1]?.locations, [{ raw: "Office · Innovation hub" }]);
+});
+
+
+test("Greenhouse salary evidence is retained from explicit published text or structured pay ranges", async () => {
+  const response = await greenhouseAdapter.list(request(greenhouseAdapter, { jobs: [
+    { id: 1, title: "Published role", content: "&lt;p&gt;Annual Salary Range&lt;/p&gt;&lt;p&gt;USD 50,000–75,000&lt;/p&gt;" },
+    { id: 2, title: "Published role", content: "<p>Manage an annual budget of $5,000,000.</p>" },
+    { id: 3, title: "Published role", pay_input_ranges: [{ min_cents: 5000000, max_cents: 7500000, currency_type: "USD", title: "NYC Salary Range" }] },
+  ] }));
+  const [text, noPay, range] = response.records;
+  assert.deepEqual(text?.compensations, [{ raw: "Annual Salary Range · USD 50,000–75,000", period: "year", tax: "unknown", kind: "unknown" }]);
+  assert.match(text!.evidence.find(item => item.field === "compensations")!.quote!, /USD 50,000/);
+  assert.deepEqual(noPay?.compensations, []);
+  assert.equal(range?.compensations[0]?.min, 50_000);
+  assert.equal(range?.compensations[0]?.max, 75_000);
+  assert.equal(range?.compensations[0]?.currency, "USD");
+  assert.equal(range?.compensations[0]?.period, "unknown");
+  assert.ok(response.records.every(job => job.availability === "unknown"));
 });
