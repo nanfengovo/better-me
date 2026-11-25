@@ -1,3 +1,4 @@
+import { atlasPreviewOrigin } from './preview-origin';
 import { readRuntimeConnection } from "../../lib/runtime-connection";
 
 export const ATLAS_CONNECTION_SESSION_KEY = "better-me:atlas-connection-session:v1";
@@ -21,7 +22,7 @@ function validIdentity(value: Record<string, unknown>): value is Record<string, 
       || typeof value.token !== "string" || !value.token.trim() || value.token.length > 4096 || /[\r\n\0]/.test(value.token)) return false;
   try {
     const url = new URL(value.endpoint);
-    return (["127.0.0.1", "localhost", "[::1]"].includes(url.hostname) || url.protocol === "https:" && readRuntimeConnection()?.origin === url.origin)
+    return (["127.0.0.1", "localhost", "[::1]"].includes(url.hostname) || url.protocol === "https:" && [readRuntimeConnection()?.origin, atlasPreviewOrigin()].includes(url.origin))
       && ["http:", "https:"].includes(url.protocol) && !url.username && !url.password
       && !url.search && !url.hash && url.pathname === "/";
   } catch { return false; }

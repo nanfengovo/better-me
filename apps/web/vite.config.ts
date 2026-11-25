@@ -1,6 +1,6 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { defineConfig } from "vite";
+import { defineConfig, loadEnv } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { jdExtractorPlugin } from "./server/jd-extractor";
@@ -14,8 +14,10 @@ import { cesiumAssetsPlugin } from "./server/cesium-assets";
 const isWin = process.platform === "win32";
 const appDir = path.dirname(fileURLToPath(import.meta.url));
 
+const configured = loadEnv('development', appDir, 'VITE_ATLAS_').VITE_ATLAS_PREVIEW_ORIGIN;
+const previewOrigin = process.env.V0_WORKSPACE_ROOT && /^https:\/\/workspace-[a-z0-9-]+\.v0\.build$/.test(configured ?? '') ? configured : undefined;
 export default defineConfig({
-  plugins: [react(), tailwindcss(), atlasAssetsPlugin(), cesiumAssetsPlugin(), agentHostDevPlugin(), atlasDevIndexPlugin(), networkProxyPlugin(), jdExtractorPlugin({ useNativeLiepin: isWin, useNativeBoss: isWin, useNative51Job: isWin }), opportunitySourcesPlugin()],
+  plugins: [react(), tailwindcss(), atlasAssetsPlugin(), cesiumAssetsPlugin(), agentHostDevPlugin(), atlasDevIndexPlugin({ previewOrigin }), networkProxyPlugin(), jdExtractorPlugin({ useNativeLiepin: isWin, useNativeBoss: isWin, useNative51Job: isWin }), opportunitySourcesPlugin()],
   resolve: {
     alias: {
       "@": path.resolve(appDir, "./src"),
@@ -23,7 +25,7 @@ export default defineConfig({
   },
   server: {
     port: 5173,
-    allowedHosts: [".vercel.run", "3-web.v0.build"],
+    allowedHosts: [".vercel.run", "3-web.v0.build", ...(previewOrigin ? [new URL(previewOrigin).host] : [])],
     // The browser talks to this same-origin dev proxy. Normalize its upstream Origin so
     // preview hostnames do not need to be copied into the local Agent Host allowlist.
     proxy: { "/api/v1/agent": {

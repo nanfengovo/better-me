@@ -9,6 +9,7 @@ import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Plugin } from "vite";
+import { atlasPreviewMiddleware } from './atlas-preview';
 import { watchDevService } from "./dev-service-watch.js";
 import { resolveJobAtlasDataDirectory } from "./job-atlas-paths.js";
 
@@ -286,12 +287,14 @@ export function createDevJobIndexMiddleware(broker: { ensure: () => Promise<Ensu
 export function atlasDevIndexPlugin(options: {
   createBroker?: () => ReturnType<typeof createDevJobIndexBroker>;
   healthIntervalMs?: number;
+  previewOrigin?: string;
 } = {}): Plugin {
   return {
     name: "better-me-atlas-dev-index",
     apply: "serve",
     configureServer(server) {
       const broker = options.createBroker?.() ?? createDevJobIndexBroker();
+      if (options.previewOrigin) server.middlewares.use(atlasPreviewMiddleware(options.previewOrigin, broker));
       server.middlewares.use(createDevJobIndexMiddleware(broker));
       const watch = watchDevService(broker, options.healthIntervalMs ?? 10_000, (error) => {
         console.error(`[atlas-dev-index] ${publicDevIndexError(error)}`);

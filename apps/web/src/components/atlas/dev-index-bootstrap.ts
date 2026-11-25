@@ -1,3 +1,4 @@
+import { atlasPreviewOrigin } from './preview-origin';
 import { DEFAULT_ATLAS_ENDPOINT, parseAtlasConnectionSession } from "./connection-session";
 import { readRuntimeConnection } from "../../lib/runtime-connection";
 
@@ -34,7 +35,7 @@ export function parseDevJobIndexBootstrap(value: unknown): DevJobIndexBootstrap 
   }
   if (keys.length !== 2 || typeof record.endpoint !== "string" || typeof record.token !== "string") return undefined;
   const session = parseAtlasConnectionSession({ schemaVersion: 1, dataMode: "live", endpoint: record.endpoint, token: record.token });
-  if (!session || session.dataMode !== "live" || ![DEFAULT_ATLAS_ENDPOINT, readRuntimeConnection()?.origin].includes(new URL(session.endpoint).origin)) return undefined;
+  if (!session || session.dataMode !== "live" || ![DEFAULT_ATLAS_ENDPOINT, readRuntimeConnection()?.origin, atlasPreviewOrigin()].includes(new URL(session.endpoint).origin)) return undefined;
   return { ok: true, endpoint: new URL(session.endpoint).origin, token: session.token };
 }
 
@@ -42,8 +43,9 @@ export async function requestDevJobIndex(signal: AbortSignal): Promise<DevJobInd
   signal.throwIfAborted();
   let response: Response;
   try {
+    const preview = atlasPreviewOrigin();
     response = await fetch(ATLAS_DEV_JOB_INDEX_PATH, {
-      signal, credentials: "same-origin", cache: "no-store", redirect: "error", headers: { Accept: "application/json" },
+      signal, method: preview ? 'POST' : 'GET', credentials: "same-origin", cache: "no-store", redirect: "error", headers: { Accept: "application/json", ...(preview ? { 'X-Atlas-Preview': preview } : {}) },
     });
   } catch (error) {
     if (signal.aborted) throw error;

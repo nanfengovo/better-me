@@ -1,3 +1,4 @@
+import { atlasPreviewOrigin, atlasAuthHeaders } from './preview-origin';
 import { AtlasDatasetSchema, type AtlasDataset } from "@better-me/opportunities";
 import { AtlasClientError } from "./client-error";
 import type { BaselineProgress } from "../../../../job-service/src/dataset-baseline-contract";
@@ -29,7 +30,7 @@ async function readSmallToolError(response: Response): Promise<string | undefine
 export function atlasConnection(endpoint: string, token: string, maxBytes = DEFAULT_MAX_BYTES) {
   let url: URL;
   try { url = new URL(endpoint); } catch { throw new AtlasClientError("invalid-endpoint", "请输入有效的本机服务地址。"); }
-  if (!["127.0.0.1", "localhost", "[::1]"].includes(url.hostname)
+  if ((!["127.0.0.1", "localhost", "[::1]"].includes(url.hostname) && url.origin !== atlasPreviewOrigin())
       || !["http:", "https:"].includes(url.protocol) || url.username || url.password
       || url.search || url.hash || url.pathname !== "/") {
     throw new AtlasClientError("invalid-endpoint", "请输入本机 loopback 服务地址，例如 http://127.0.0.1:5178。");
@@ -46,9 +47,9 @@ export async function readAtlasEnvelope(endpoint: string, token: string, { signa
   const connection = atlasConnection(endpoint, token, maxBytes);
   const response = await fetch(new URL(request.path, connection.url), {
     signal, ...(request.body === undefined ? {} : { method: "POST" }),
-    headers: { Authorization: `Bearer ${connection.token}`, ...(request.body === undefined ? {} : { "Content-Type": "application/json" }) },
+    headers: { ...atlasAuthHeaders(connection.url, connection.token), ...(request.body === undefined ? {} : { "Content-Type": "application/json" }) },
     ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }),
-    credentials: "omit", redirect: "error", cache: "no-store",
+    credentials: connection.url.origin === atlasPreviewOrigin() ? 'same-origin' : 'omit', redirect: "error", cache: "no-store",
   });
   if (signal?.aborted) void response.body?.cancel(signal.reason).catch(() => {});
   signal?.throwIfAborted();
