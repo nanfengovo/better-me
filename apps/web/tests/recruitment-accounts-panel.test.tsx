@@ -48,6 +48,7 @@ async function fixture(initial: Partial<Record<Provider, State>>, pending: reado
     root.render(h(RecruitmentAccountsPanel, {
       onClose: () => { closed++; },
       onCollect: providers => { collected = providers; },
+      onImportText: () => {},
       collectable: ["boss", "zhaopin", "liepin"],
       blocked: pending,
       requested,
@@ -113,10 +114,12 @@ test("only the blocked provider opens for a gate and collection selects eligible
   } finally { await routine.close(); }
 });
 
-test("ordinary web users receive an explicit desktop capability message", async () => {
+test("web users choose official sites without opening or transferring a remote session", async () => {
   const routine = await fixture({}, [], false);
   try {
-    assert.match(routine.element.textContent ?? "", /需要 BetterMe 桌面端/);
+    assert.match(routine.element.textContent ?? "", /在本机浏览器登录/);
+    assert.equal(routine.button("核对岗位草稿").disabled, true);
+    assert.deepEqual([...routine.element.querySelectorAll('a[target="_blank"][rel="noopener noreferrer"]')].map(a => new URL(a.getAttribute('href')!).hostname), ["www.zhipin.com", "www.zhaopin.com", "www.liepin.com", "www.51job.com"]);
     assert.deepEqual(routine.calls.map(call => call.action), ["list"]);
     assert.deepEqual(routine.opened, []);
   } finally { await routine.close(); }

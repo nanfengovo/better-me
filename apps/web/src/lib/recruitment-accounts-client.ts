@@ -33,7 +33,7 @@ export async function requestRecruitmentAccounts(input: AccountAction, signal?: 
     signal: input.action === "hide" ? undefined : signal,
     keepalive: input.action === "hide",
   });
-  if (response.status === 404 || response.status === 405 || response.status === 501 || response.headers.get("content-type")?.includes("text/html")) {
+  if ((input.action === "list" && response.status === 403) || response.status === 404 || response.status === 405 || response.status === 501 || response.headers.get("content-type")?.includes("text/html")) {
     return { available: false, accounts: [] };
   }
   const payload: unknown = await response.json().catch(() => undefined);

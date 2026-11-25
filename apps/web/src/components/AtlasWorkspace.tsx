@@ -2477,6 +2477,7 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
     {active && authHubOpen && <RecruitmentAccountsPanel
       onClose={() => setAuthHubOpen(false)}
       requested={authHubProvider}
+      onImportText={description => onSaveOpportunity({ token: crypto.randomUUID(), description })}
       collectable={planAtlasPlatformSearch(currentSearchPlan.platform).searches.flatMap(({ request }) => {
         const provider = request && recruitmentProviderForPlatform(request.platform);
         return provider && (provider !== "zhaopin" || platformCapability?.zhaopin) ? [provider] : [];

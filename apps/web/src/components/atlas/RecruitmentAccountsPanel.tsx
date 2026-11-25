@@ -10,12 +10,32 @@ import "./recruitment-accounts.css";
 
 type Props = {
   onClose: () => void;
+  onImportText: (description: string) => void;
   onCollect?: (providers: RecruitmentProvider[]) => void;
   collectable: readonly RecruitmentProvider[];
   blocked?: readonly RecruitmentProvider[];
   requested?: RecruitmentProvider;
   onContinue?: () => void;
 };
+
+const officialSites: Record<RecruitmentProvider, string> = {
+  boss: "https://www.zhipin.com/", zhaopin: "https://www.zhaopin.com/", liepin: "https://www.liepin.com/", "51job": "https://www.51job.com/",
+};
+
+function LocalRecruitmentImport({ onReview }: { onReview: (text: string) => void }) {
+  const { t } = useUiPreferences();
+  const [text, setText] = useState("");
+  return <div className="recruitment-accounts-layout">
+    <h3>{t("在本机浏览器登录", "Sign in on this device")}</h3>
+    <p>{t("选择招聘官网，在新标签页登录并复制岗位正文。BetterMe 不读取或上传你的登录凭据，也不能用这个登录状态自动采集。", "Open a platform in a new tab, sign in there, and copy the job description. BetterMe cannot read, upload, or use that session for collection.")}</p>
+    <nav className="recruitment-accounts-providers" aria-label={t("招聘官网（新标签页）", "Official sites (new tab)")}>
+      {recruitmentProviders.map(provider => <a key={provider} href={officialSites[provider]} target="_blank" rel="noopener noreferrer">{recruitmentProviderNames[provider]}</a>)}
+    </nav>
+    <label htmlFor="local-job-description">{t("粘贴选中的岗位正文", "Paste the selected job description")}</label>
+    <textarea id="local-job-description" rows={5} maxLength={30000} value={text} onChange={event => setText(event.target.value)} />
+    <footer className="recruitment-accounts-controls"><button type="button" className="recruitment-accounts-collect" disabled={!text.trim()} onClick={() => onReview(text.trim())}>{t("核对岗位草稿", "Review job draft")}</button></footer>
+  </div>;
+}
 
 function measurableBounds(element: HTMLDivElement | null): RecruitmentBounds | undefined {
   if (!element) return;
@@ -28,7 +48,7 @@ function canCollectAccount(account: RecruitmentAccount) {
   return !account.pending && (account.state === "connected" || account.state === "unchecked");
 }
 
-export function RecruitmentAccountsPanel({ onClose, onCollect, collectable, blocked, requested, onContinue }: Props) {
+export function RecruitmentAccountsPanel({ onClose, onImportText, onCollect, collectable, blocked, requested, onContinue }: Props) {
   const { t } = useUiPreferences();
   const [overview, setOverview] = useState<RecruitmentOverview>();
   const [error, setError] = useState("");
@@ -230,7 +250,7 @@ export function RecruitmentAccountsPanel({ onClose, onCollect, collectable, bloc
   return <AtlasSettingsDialog title={t("招聘账号", "Recruitment accounts")} onClose={() => dismiss()}
     closeLabel={t("关闭招聘账号", "Close recruitment accounts")} className="recruitment-accounts-dialog">
     {!overview && !error && <p role="status">{t("正在核对桌面招聘能力…", "Checking desktop recruitment support…")}</p>}
-    {available === false && <p role="status">{t("统一登录和内嵌采集需要 BetterMe 桌面端。", "Unified sign-in and embedded collection are available in the BetterMe desktop app.")}</p>}
+    {available === false && <LocalRecruitmentImport onReview={text => dismiss(() => onImportText(text))} />}
     {available && <div className="recruitment-accounts-layout">
       <div className="recruitment-accounts-providers" role="group" aria-label={t("招聘平台", "Recruitment platforms")}>
         {accounts.map(entry => <button type="button" key={entry.provider} aria-pressed={current === entry.provider}
