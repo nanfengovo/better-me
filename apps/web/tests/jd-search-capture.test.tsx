@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readFileSync } from "node:fs";
 import { Window } from "happy-dom";
 import {
   buildVisibleJobSearchSnapshot, extractJobSearchCards, JOB_SEARCH_CAPTURE_CONFIGS,
@@ -7,6 +8,8 @@ import {
   type JobSearchSnapshot,
 } from "../server/jd-search-capture";
 import type { JobPlatform } from "../src/lib/jd-source";
+
+type ExistingSearchPlatform = Exclude<JobPlatform, "智联招聘">;
 
 const fixtures = {
   "51JOB": {
@@ -44,10 +47,10 @@ const fixtures = {
     detail: "https://gradconnection.com/jobs/acme-corp-software-engineer-graduate/?from=search",
     card: "job-search-result", title: "job-title", company: "employer-name", location: "location-name", salary: "salary", publication: "closing-date",
   },
-} satisfies Record<JobPlatform, Record<string, string>>;
-const platforms = Object.keys(fixtures) as JobPlatform[];
+} satisfies Record<ExistingSearchPlatform, Record<string, string>>;
+const platforms = Object.keys(fixtures) as ExistingSearchPlatform[];
 function escape(value: string) { return value.replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;").replaceAll(">", "&gt;"); }
-function card(platform: JobPlatform, options: { href?: string | null; title?: string | null; extra?: string; fields?: boolean } = {}) {
+function card(platform: ExistingSearchPlatform, options: { href?: string | null; title?: string | null; extra?: string; fields?: boolean } = {}) {
   const spec = fixtures[platform];
   const title = options.title === null ? "" : platform === "Seek"
     ? `<span data-automation="${spec.title}">${escape(options.title ?? "C# / .NET 工程师")}</span>`
@@ -58,7 +61,7 @@ function card(platform: JobPlatform, options: { href?: string | null; title?: st
     : `<span class="${spec.company}">示例 &amp; Company</span><span class="${spec.location}">上海 · 浦东</span><span class="${spec.salary}">25–40K · 14薪</span><time class="${spec.publication}" datetime="2026-10-17">1 day ago</time>`;
   return `<article class="${spec.card}" ${platform === "Seek" ? 'data-card-type="JobCard"' : ""}>${link}${fields}${options.extra ?? ""}</article>`;
 }
-function snapshot(platform: JobPlatform, html: string, patch: Partial<JobSearchSnapshot> = {}): JobSearchSnapshot {
+function snapshot(platform: ExistingSearchPlatform, html: string, patch: Partial<JobSearchSnapshot> = {}): JobSearchSnapshot {
   return { url: fixtures[platform].search, title: "合成搜索结果", html: `<html><body>${html}</body></html>`, ...patch };
 }
 
@@ -413,4 +416,42 @@ test("DOM capture distinguishes visible gates and explicit empty state; unsuppor
   const unknown = await evaluate(card("BOSS直聘"), "https://example.invalid/search");
   assert.equal(unknown.html, "");
   assert.equal(extractJobSearchCards(unknown, "BOSS直聘").status, "unsupported_page");
+});
+
+test("Zhaopin visible capture binds same-employer links, deduplicates aliases and emits partial card evidence", async () => {
+  const url = "https://www.zhaopin.com/jobs/?jl=489&kw=C%23";
+  const rendered = await evaluate(readFileSync(new URL("./fixtures/zhaopin/search-visible-anchor-contract.html", import.meta.url), "utf8"), url);
+  const result = extractJobSearchCards(rendered, "智联招聘");
+  assert.equal(result.status, "ready");
+  assert.equal(result.partial, true);
+  assert.deepEqual(result.cards.map(item => [item.title, item.company, item.url]), [
+    ["C# 合成工程师", "甲示例公司", "https://www.zhaopin.com/jobdetail/CCL100001J100001.htm"],
+    ["C# 合成平台工程师", "乙示例公司", "https://www.zhaopin.com/jobdetail/CC100002J100002.htm"],
+  ]);
+  for (const item of result.cards) {
+    assert.equal(item.locationText, undefined);
+    assert.equal(item.salaryText, undefined);
+    assert.equal(item.publicationText, undefined);
+    assert.deepEqual(item.evidence.fields.map(field => field.field), ["url", "title", "company"]);
+    assert.equal(item.evidence.pageUrl, url);
+    assert.equal(item.cardText, item.title + " " + item.company);
+  }
+});
+
+test("Zhaopin returns login or verification gates before cards and rejects unsupported scopes", async () => {
+  const url = "https://www.zhaopin.com/jobs/?jl=489&kw=C%23";
+  const html = readFileSync(new URL("./fixtures/zhaopin/search-visible-anchor-contract.html", import.meta.url), "utf8");
+  const captured = await evaluate('<div role="dialog">请登录后查看</div>' + html, url);
+  assert.equal(extractJobSearchCards(captured, "智联招聘").status, "login_required");
+  const projected = { url, html, title: "Security Verification" };
+  assert.equal(extractJobSearchCards(projected, "智联招聘").status, "verification_required");
+  for (const unsupported of [url + "&district=310115", url + "&kw=Java", url.replace("/jobs/", "/zhaopin/recommended/"),
+    url.replace("kw=C%23", "kw="), "https://www.zhaopin.com/jobdetail/CCL100001J100001.htm"]) {
+    const capture = extractJobSearchCards({ ...projected, url: unsupported, title: "示例岗位" }, "智联招聘");
+    assert.equal(capture.status, "unsupported_page");
+    assert.equal(capture.cards.length, 0);
+  }
+  const unknown = extractJobSearchCards({ ...projected, title: "示例岗位", html: "<p>暂无岗位</p>" }, "智联招聘");
+  assert.equal(unknown.status, "unknown_layout");
+  assert.equal(unknown.partial, true);
 });

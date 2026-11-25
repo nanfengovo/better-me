@@ -1,4 +1,4 @@
-import { TimestampSchema, type AtlasDataset, type JobSearchItem } from "@better-me/opportunities";
+import { latestListingPublication, TimestampSchema, type AtlasDataset, type JobSearchItem } from "@better-me/opportunities";
 import catalog from "./presentation.json";
 
 export type AtlasBadgeColors = { foreground: string; background: string; border: string };
@@ -143,20 +143,11 @@ export function createAtlasListingPresenter(data: AtlasDataset, options: AtlasPu
     const entry = listings.get(reference.listingId);
     const listing = entry && entry.sourceId === reference.sourceId && item.job.listingIds.includes(entry.id)
       && (!entry.canonicalJobId || entry.canonicalJobId === item.job.id) ? entry : undefined;
-    const published = listing ? listing.observationIds.map((id) => observations.get(id)).filter((observation) => observation
-      && observation.listingId === listing.id && (observation.result === "read" || observation.result === "partial")
-      && (observation.sourcePublishedAt || observation.sourcePublishedRaw?.trim())).sort((a, b) => Date.parse(b!.fetchedAt) - Date.parse(a!.fetchedAt) || a!.id.localeCompare(b!.id)) : [];
-    const latest = published[0];
+    const disclosed = listing ? latestListingPublication(listing, observations) : undefined;
+    const latest = disclosed?.observation;
     const publication = formatAtlasPublication({ publishedAt: latest?.sourcePublishedAt, publishedRaw: latest?.sourcePublishedRaw }, stableOptions);
     if (latest) publication.observationId = latest.id;
-    const simultaneous = published.filter((observation) => Date.parse(observation!.fetchedAt) === Date.parse(latest?.fetchedAt ?? ""));
-    const disclosures = new Set(simultaneous.map((observation) => {
-      const raw = observation!.sourcePublishedRaw?.trim();
-      if (raw && /^\d{4}-\d{2}-\d{2}$/.test(raw)) return `date:${raw}`;
-      const at = observation!.sourcePublishedAt ?? (raw && TimestampSchema.safeParse(raw).success ? raw : undefined);
-      return at ? `instant:${Date.parse(at)}` : `raw:${raw}`;
-    }));
-    if (disclosures.size > 1) {
+    if (disclosed?.conflicting) {
       publication.status = "review"; publication.reason = "conflicting-publication"; publication.label = "发布时间待核对 · 同次来源记录冲突";
       publication.colors = { ...(stableOptions.config ?? defaults).publicationColors.review };
     }

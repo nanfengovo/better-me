@@ -52,7 +52,12 @@ export function startAtlasComputeWorker(port: WorkerPort) {
   port.onmessage = ({ data: message }) => {
     if (message.type === "ack") { const key = `${message.id}:${message.sequence}`; acknowledgements.get(key)?.(); acknowledgements.delete(key); return; }
     if (message.type === "cancel") { controllers.get(message.id)?.abort(); return; }
-    if (message.type === "install") { installing.set(message.snapshot, emptyComputeSnapshot(message.header)); return; }
+    if (message.type === "install") {
+      const dataset = emptyComputeSnapshot(message.header);
+      if (message.browseBinding) browse.attach(dataset, message.browseBinding);
+      installing.set(message.snapshot, dataset);
+      return;
+    }
     if (message.type === "install-chunk") { (installing.get(message.snapshot)?.[message.table] as unknown[] | undefined)?.push(...message.values); return; }
     if (message.type === "installed") {
       const dataset = installing.get(message.snapshot);
@@ -93,16 +98,17 @@ export function startAtlasComputeWorker(port: WorkerPort) {
         const key = snapshotKeys.get(dataset) ?? `service-${++snapshotSequence}`;
         const baseKey = base && snapshotKeys.get(base);
         put(key, dataset);
+        const browseId = browse.binding(dataset)?.id;
         if (previewKey === key || operation.knownSnapshots?.includes(key)) {
-          port.postMessage({ type: "use-snapshot", id, snapshot: key });
+          port.postMessage({ type: "use-snapshot", id, snapshot: key, browseId });
         } else if (delta && baseKey && operation.knownSnapshots?.includes(baseKey)) {
           const { upserts, ...header } = delta;
-          port.postMessage({ type: "begin-delta", id, snapshot: key, base: baseKey, delta: header });
+          port.postMessage({ type: "begin-delta", id, snapshot: key, base: baseKey, delta: header, browseId });
           for (const table of ATLAS_TABLES) await chunks(id, table, upserts[table], controller.signal);
         } else {
           // A cancelled/evicted UI transfer can be repaired from this worker's
           // validated baseline without forcing another full HTTP download.
-          port.postMessage({ type: "begin-snapshot", id, snapshot: key, header: { schemaVersion: dataset.schemaVersion, revision: dataset.revision, ...("view" in dataset && dataset.view === "browse" ? { view: "browse" as const } : {}) } });
+          port.postMessage({ type: "begin-snapshot", id, snapshot: key, browseId, header: { schemaVersion: dataset.schemaVersion, revision: dataset.revision, ...("view" in dataset && dataset.view === "browse" ? { view: "browse" as const } : {}) } });
           for (const table of ATLAS_TABLES) await chunks(id, table, dataset[table], controller.signal);
         }
       } else if (operation.kind === "page") {

@@ -195,7 +195,7 @@ export function createNativeLiepinBrowser(options: NativeBrowserOptions = {}): N
     await cdp.send("Fetch.enable", { patterns: [{ urlPattern: "*", requestStage: "Request" }] }, baseSession); assertCurrent();
     await cdp.send("Target.setDiscoverTargets", { discover: true }); assertCurrent();
     if (!managed) {
-      policy = createNativeTargetPolicy(cdp, baseId, { allow: (url) => allowedBrowserResource(url, platform), onFailure: () => { if (isCurrent()) failed = true; }, onSetup: (id) => { if (isCurrent()) { setupTargets.add(id); setupPending = true; setupRevision++; } }, onIssue: (url, type) => { if (isCurrent()) resourceIssue?.(url, type); }, onPopup: () => { if (isCurrent()) popupBlocked?.(); }, onBlockedSocket: () => { if (isCurrent()) socketBlocked?.(); } });
+      policy = createNativeTargetPolicy(cdp, baseId, { allow: (url, type) => allowedBrowserResource(url, platform, type), onFailure: () => { if (isCurrent()) failed = true; }, onSetup: (id) => { if (isCurrent()) { setupTargets.add(id); setupPending = true; setupRevision++; } }, onIssue: (url, type) => { if (isCurrent()) resourceIssue?.(url, type); }, onPopup: () => { if (isCurrent()) popupBlocked?.(); }, onBlockedSocket: () => { if (isCurrent()) socketBlocked?.(); } });
       await policy.install(); await policy.settled(); assertCurrent();
     }
     if (expectedBase) {

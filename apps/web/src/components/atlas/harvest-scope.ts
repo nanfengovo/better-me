@@ -1,5 +1,5 @@
 import { resolveLegacyCountryCode, type AtlasDataset } from "@better-me/opportunities";
-import { resolvePlatformSearchRegion } from "@better-me/source-adapters/browser-contracts";
+import { resolvePlatformSearchRegion, splitDisclosedLocationText } from "@better-me/source-adapters/browser-contracts";
 import countryCatalog from "../../../../../config/geography/countries.json";
 import { getChinaProvinces, matchDisclosedChinaCities } from "./china-regions";
 import type { LiveHarvestCard, LiveHarvestQuery } from "./live-harvest-view";
@@ -28,8 +28,13 @@ export function harvestMarketScope(mode: "domestic" | "global", country: string)
 /** Only the disclosed location field is evidence. Employer names, search intent and HQ are never inputs. */
 export function classifyHarvestLocation(location: string | undefined, query: LiveHarvestQuery): "matching" | "outside" | "unknown" {
   if (!query.countryCodes?.length && !query.region && !query.regionGroups?.length) return "matching";
-  const raw = normalized(location ?? "");
+  const raw = location?.trim();
   if (!raw) return "unknown";
+  const parts = splitDisclosedLocationText(raw).map(part => classifyDisclosedPlace(normalized(part), query));
+  return parts.includes("matching") ? "matching" : parts.includes("unknown") ? "unknown" : "outside";
+}
+
+function classifyDisclosedPlace(raw: string, query: LiveHarvestQuery): "matching" | "outside" | "unknown" {
   // Inner Mongolia and Mongol autonomous administrative names are not Mongolia.
   // Strip only these names from country detection, never from the source evidence.
   const countryText = raw.replace(/内蒙古|inner mongolia|蒙古(?:族)?自治/giu, " ");

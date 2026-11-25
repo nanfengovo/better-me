@@ -21,10 +21,16 @@ const MAX_DOCUMENT_BYTES = 2 * 1024 * 1024;
 let rendering = false;
 
 /** Checks requests observed by route; subsequent HTTP redirect hops may not trigger this check. */
-export function allowedBrowserResource(input: string, platform: JobPlatform): boolean {
+export function allowedBrowserResource(input: string, platform: JobPlatform, resourceType?: string): boolean {
   let url: URL;
   try { url = new URL(input); } catch { return false; }
   if (url.protocol !== "https:" || url.username || url.password || (url.port && url.port !== "443")) return false;
+  // The public 51JOB results page references its frontend bundles on these
+  // hosts. They may load assets, but do not extend the navigation boundary.
+  if (platform === "51JOB" && ["fecdn.51jobcdn.com", "fccdn.51jobcdn.com"].includes(url.hostname)) {
+    return resourceType === "script" || resourceType === "stylesheet"
+      || (resourceType === "other" && /^\/we\/static\/(?:js\/[\w.-]+\.js|css\/[\w.-]+\.css)$/.test(url.pathname));
+  }
   const domain = {
     "51JOB": "51job.com", BOSS直聘: "zhipin.com", 猎聘: "liepin.com", LinkedIn: "linkedin.com",
     Seek: "seek.com.au", Indeed: "indeed.com", GradConnection: "gradconnection.com", 智联招聘: "zhaopin.com",
@@ -91,6 +97,7 @@ export function isObservedLiepinVerification(html: string, input: string, platfo
   let url: URL;
   try { url = new URL(input); } catch { return false; }
   if (platform !== "猎聘" || !allowedBrowserResource(input, platform) || !(url.hostname === "liepin.com" || url.hostname.endsWith(".liepin.com"))) return false;
+  if (url.hostname === "safe.liepin.com" && url.pathname === "/page/liepin/captchaPage_ip_PC") return true;
   const $ = load(html);
   $("script,style,template,noscript,[hidden],[aria-hidden='true']").remove();
   const text = $("body").text().replace(/\s+/g, "");
@@ -282,7 +289,7 @@ export async function fetchBrowserJd(input: string, operation: NetworkOperation,
       const request = requestRoute.request();
       try {
         const url = new URL(request.url());
-        if (controller.signal.aborted || !allowedBrowserResource(url.href, initial.platform)) {
+        if (controller.signal.aborted || !allowedBrowserResource(url.href, initial.platform, request.resourceType())) {
           blockedHosts.add(url.hostname);
           await requestRoute.abort("blockedbyclient"); return;
         }

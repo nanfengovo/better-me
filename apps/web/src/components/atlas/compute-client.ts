@@ -6,6 +6,7 @@ import { ATLAS_CHUNK_SIZE, ATLAS_TABLES, emptyComputeSnapshot, type AtlasMetadat
 import { applyDatasetTableDelta, emptyDatasetUpserts, type DatasetDelta } from "../../../../job-service/src/dataset-sync-contract";
 import type { DatasetUpserts } from "../../../../job-service/src/dataset-sync-contract";
 import type { BaselineProgress } from "../../../../job-service/src/dataset-baseline-contract";
+import type { AtlasBrowseBinding } from "./browse-reader";
 import type { AtlasJobEvidence } from "../../../../job-service/src/browse-contract";
 
 export type AtlasComputePort = {
@@ -19,10 +20,13 @@ type Installed = { key: string; valid: boolean; ready: Promise<void>; data: Atla
 type Pending = {
   resolve(value: unknown): void; reject(reason: unknown): void; cleanup(): void;
   snapshot?: AtlasDataset; snapshotKey?: string; page?: AtlasPageResult;
+  browseConnection?: Pick<AtlasBrowseBinding, "endpoint" | "token">; browseId?: string;
   knownSnapshots?: Map<string, AtlasDataset>; patch?: { base: AtlasDataset; delta: DatasetDelta };
   preview?: AtlasDataset; fragment?: DatasetUpserts; previewHeader?: Pick<AtlasDataset, "schemaVersion" | "revision">;
   onProgress?: SnapshotOptions["onProgress"];
 };
+// The exact service binding follows the immutable UI projection across worker eviction or restart.
+const browseBindings = new WeakMap<AtlasDataset, AtlasBrowseBinding>();
 const nextTask = () => new Promise<void>(resolve => setTimeout(resolve, 0));
 export const atlasComputeAvailable = () => {
   const node = (globalThis as typeof globalThis & { process?: { versions?: { node?: string } } }).process?.versions?.node;
@@ -55,6 +59,10 @@ export function createAtlasComputeClient(port: AtlasComputePort, options: { yiel
   }
   function finishSnapshot(id: number, item: Pending, data: AtlasDataset) {
     if (pending.get(id) !== item || !item.snapshotKey) return;
+    if ("view" in data && data.view === "browse") {
+      if (!item.browseConnection || !item.browseId) { fail(); return; }
+      browseBindings.set(data, { ...item.browseConnection, id: item.browseId });
+    }
     pending.delete(id); item.cleanup();
     const record: Installed = { key: item.snapshotKey, valid: true, ready: Promise.resolve(), data };
     byData.set(data, record); remember(record); item.resolve(data);
@@ -86,15 +94,20 @@ export function createAtlasComputeClient(port: AtlasComputePort, options: { yiel
         await item.onProgress?.(data, message.progress);
       })().catch(fail).finally(() => port.postMessage({ type: "ack", id: message.id, sequence: message.sequence }));
     }
-    else if (message.type === "begin-snapshot") { item.snapshot = emptyComputeSnapshot(message.header); item.snapshotKey = message.snapshot; }
+    else if (message.type === "begin-snapshot") {
+      item.snapshot = emptyComputeSnapshot(message.header);
+      item.snapshotKey = message.snapshot;
+      item.browseId = message.browseId;
+    }
     else if (message.type === "use-snapshot") {
       const data = item.knownSnapshots?.get(message.snapshot);
       if (!data) { fail(); return; }
-      item.snapshot = data; item.snapshotKey = message.snapshot;
+      item.snapshot = data; item.snapshotKey = message.snapshot; item.browseId = message.browseId;
     } else if (message.type === "begin-delta") {
       const base = item.knownSnapshots?.get(message.base);
       if (!base || base.revision !== message.delta.from.revision) { fail(); return; }
       item.snapshotKey = message.snapshot;
+      item.browseId = message.browseId;
       item.patch = { base, delta: { ...message.delta, upserts: emptyDatasetUpserts() } };
     }
     else if (message.type === "begin-page") item.page = message.value;
@@ -148,10 +161,16 @@ export function createAtlasComputeClient(port: AtlasComputePort, options: { yiel
   async function ensureSnapshot(data: AtlasDataset): Promise<Installed> {
     const previous = byData.get(data);
     if (previous?.valid) { await previous.ready; if (previous.valid) { remember(previous); return previous; } }
+    const isBrowse = "view" in data && data.view === "browse";
+    const browseBinding = browseBindings.get(data);
+    if (isBrowse && !browseBinding) throw new AtlasClientError("invalid-response", "岗位浏览会话已释放，请重新读取索引。");
     const record: Installed = { key: `ui-${++sequence}`, valid: true, ready: Promise.resolve(), data };
     byData.set(data, record); remember(record);
     record.ready = request<void>(id => {
-      port.postMessage({ type: "install", id, snapshot: record.key, header: { schemaVersion: data.schemaVersion, revision: data.revision } });
+      port.postMessage({ type: "install", id, snapshot: record.key,
+        header: { schemaVersion: data.schemaVersion, revision: data.revision, ...(isBrowse ? { view: "browse" } : {}) },
+        ...(browseBinding ? { browseBinding } : {}),
+      });
       void (async () => {
         for (const table of ATLAS_TABLES) for (let offset = 0; offset < data[table].length; offset += ATLAS_CHUNK_SIZE) {
           if (failed) throw unavailable();
@@ -193,6 +212,7 @@ export function createAtlasComputeClient(port: AtlasComputePort, options: { yiel
       const promise = request<AtlasDataset>(id => {
         const known = new Map([...installed].filter(([, record]) => record.valid).map(([name, record]) => [name, record.data]));
         pending.get(id)!.knownSnapshots = known;
+        if (view === "browse") pending.get(id)!.browseConnection = { endpoint, token };
         pending.get(id)!.onProgress = async (data, progress) => {
           const current = reads.get(key);
           if (current) current.latest = { data, progress };

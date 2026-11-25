@@ -14,10 +14,13 @@ import { loadIdentityDeployment } from "../../../agent-host/src/identity/deploym
 import { createRuntimeGateway } from "../../../web/server/runtime-gateway.js";
 import { configureDesktopJdBridge, handleDesktopJdRequest, stopDesktopJdBrowser } from "../../../web/server/jd-desktop-bridge.js";
 import { acquireRuntimeVolume } from "../../../web/server/runtime-volume.js";
+import { createRecruitmentIpcClient } from "./recruitment-ipc.js";
 
 if (!process.send || !process.env.BETTERME_DESKTOP_DATA) throw new Error("Desktop runtime requires its owning application and a private data directory.");
 const data = resolve(process.env.BETTERME_DESKTOP_DATA);
 const smoke = process.env.BETTERME_DESKTOP_SMOKE === "1";
+const recruitmentWindowToken = process.env.BETTERME_RECRUITMENT_WINDOW_TOKEN;
+delete process.env.BETTERME_RECRUITMENT_WINDOW_TOKEN;
 async function freePort(): Promise<number> {
   const server = createServer(); server.listen(0, "127.0.0.1"); await once(server, "listening");
   const port = (server.address() as { port: number }).port;
@@ -74,7 +77,8 @@ const gateway = createRuntimeGateway({
   onClose: stopDesktopJdBrowser,
   health: healthy,
 });
-await configureDesktopJdBridge(data);
+await configureDesktopJdBridge(data, recruitmentWindowToken && /^[a-f0-9]{64}$/.test(recruitmentWindowToken)
+  ? { request: createRecruitmentIpcClient(), windowToken: recruitmentWindowToken } : undefined);
 gateway.listen(port, "127.0.0.1"); await once(gateway, "listening");
 function closeHttp(server: HttpServer): Promise<void> {
   return new Promise((accept, reject) => {

@@ -1,11 +1,13 @@
-import { Notification, app, BrowserWindow, dialog, ipcMain, nativeTheme, safeStorage, shell } from "electron";
+import { Notification, app, BrowserWindow, dialog, ipcMain, nativeTheme, safeStorage, session, shell } from "electron";
 import { spawn, type ChildProcess } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { createMainWindow, setupNativeMenu } from "./window.js";
 import { externalUrl, validateSmokeProfile } from "./launch-policy.js";
 import { exportWindowToPdf } from "./pdf-export.js";
 import { createElectronCredentialEncryption } from "./credential-encryption.js";
+import { createRecruitmentBrowserHost } from "./recruitment-browser.js";
 
 export function startPackagedApp() {
   const smoke = app.commandLine.hasSwitch("betterme-smoke-test");
@@ -23,6 +25,8 @@ export function startPackagedApp() {
   if (!app.requestSingleInstanceLock()) { app.quit(); return; }
   trace("user-data-ready");
   let child: ChildProcess | undefined, window: BrowserWindow | null = null;
+  const recruitment = createRecruitmentBrowserHost({ getWindow: () => window });
+  const recruitmentWindowToken = randomBytes(32).toString("hex");
   let ready: { origin: string; endpoint: string; token: string; port: number; runtimePid: number; node: string } | undefined;
   let opening: Promise<void> | undefined, quitting = false, stopped = false;
   const resources = path.join(process.resourcesPath, "runtime");
@@ -57,7 +61,18 @@ export function startPackagedApp() {
     const environment = { ...process.env };
     for (const key of Object.keys(environment)) if (["NODE_OPTIONS", "NODE_PATH", "NODE_CHANNEL_FD", "NODE_CHANNEL_SERIALIZATION_MODE"].includes(key.toUpperCase())) delete environment[key];
     child = spawn(process.execPath, [path.join(app.getAppPath(), "dist/runtime/server.mjs")], {
-      cwd: resources, env: { ...environment, ELECTRON_RUN_AS_NODE: "1", NODE_ENV: "production", BETTERME_DESKTOP_DATA: path.join(userData, "runtime"), BETTERME_DESKTOP_SMOKE: smoke ? "1" : "0" }, stdio: ["ignore", "pipe", "pipe", "ipc"], windowsHide: true,
+      cwd: resources, env: { ...environment, ELECTRON_RUN_AS_NODE: "1", NODE_ENV: "production", BETTERME_DESKTOP_DATA: path.join(userData, "runtime"), BETTERME_DESKTOP_SMOKE: smoke ? "1" : "0", BETTERME_RECRUITMENT_WINDOW_TOKEN: recruitmentWindowToken }, stdio: ["ignore", "pipe", "pipe", "ipc"], windowsHide: true,
+    });
+    const ownedRuntime = child;
+    child.on("message", (message: unknown) => {
+      if (!message || typeof message !== "object") return;
+      const request = message as { type?: unknown; id?: unknown; payload?: unknown };
+      if (request.type !== "betterme:recruitment" || typeof request.id !== "string"
+        || !/^[a-f0-9-]{36}$/.test(request.id) || ownedRuntime !== child || !ownedRuntime.connected) return;
+      void recruitment.dispatch(request.payload).then(
+        value => { if (ownedRuntime.connected) ownedRuntime.send({ type: "betterme:recruitment-result", id: request.id, ok: true, value }, () => {}); },
+        () => { if (ownedRuntime.connected) ownedRuntime.send({ type: "betterme:recruitment-result", id: request.id, ok: false }, () => {}); },
+      );
     });
     const credentialEncryption = createElectronCredentialEncryption(safeStorage, () => app.isReady());
     child.on("message", (message: unknown) => {
@@ -126,7 +141,27 @@ export function startPackagedApp() {
       trace("renderer-mounted");
       const health = await fetch(ready!.origin + "/healthz");
       if (!health.ok) throw new Error("Packaged runtime health check failed.");
-      const state = { version: app.getVersion(), platform: process.platform, arch: process.arch, rendererMounted: rendered, node: ready!.node, runtimePid: ready!.runtimePid, origin: ready!.origin };
+      const anonymousRecruitment = await fetch(ready!.origin + "/api/jd/embedded-accounts", {
+        method: "POST", headers: { Origin: ready!.origin, "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "list" }),
+      });
+      await anonymousRecruitment.body?.cancel();
+      if (anonymousRecruitment.status !== 403) throw new Error("Recruitment access accepted a request outside the desktop window.");
+      const recruitmentReady = await current.webContents.executeJavaScript(`(async () => {
+        const send = (path, body) => fetch(path, {
+          method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body),
+        }).then(response => response.ok ? response.json() : null);
+        const [capability, overview] = await Promise.all([
+          send("/api/jd/search-session", {action: "capabilities"}),
+          send("/api/jd/embedded-accounts", {action: "list"}),
+        ]);
+        return capability?.embedded === true && capability?.batch === "ready" && overview?.available === true
+          && overview.accounts?.length === 4
+          && overview.accounts.every(account => account.state === "not_connected");
+      })()`);
+      if (!recruitmentReady) throw new Error("The workspace could not access its embedded recruitment account overview.");
+      trace("recruitment-ready");
+      const state = { version: app.getVersion(), platform: process.platform, arch: process.arch, rendererMounted: rendered, recruitmentReady, node: ready!.node, runtimePid: ready!.runtimePid, origin: ready!.origin };
       writeFileSync(path.join(userData, "smoke-result.json"), JSON.stringify(state, null, 2), { flag: "wx", mode: 0o600 });
       app.quit();
     }
@@ -136,7 +171,20 @@ export function startPackagedApp() {
     else dialog.showErrorBox("无法打开 BetterMe", "本机服务无法启动。没有替换其他服务或清除资料。请检查端口占用，并重新打开应用。");
     app.quit();
   }).finally(() => { opening = undefined; });
-  app.whenReady().then(() => { trace("app-ready"); return bootstrap(); });
+  app.whenReady().then(() => {
+    // Put the proof on loopback requests from the owning workspace. The
+    // sandboxed third-party views have separate sessions and no preload.
+    session.defaultSession.webRequest.onBeforeSendHeaders({ urls: ["http://127.0.0.1/*"] }, (details, next) => {
+      const headers = details.requestHeaders;
+      const target = new URL(details.url);
+      if (target.origin === ready?.origin && target.pathname.startsWith("/api/jd/") && details.webContentsId === window?.webContents.id) {
+        headers["X-BetterMe-Recruitment-Window"] = recruitmentWindowToken;
+      }
+      next({ requestHeaders: headers });
+    });
+    trace("app-ready");
+    return bootstrap();
+  });
   app.on("activate", () => { if (!quitting) void bootstrap(); });
   app.on("second-instance", () => { if (!quitting) void bootstrap(); });
   app.on("window-all-closed", () => { if (process.platform !== "darwin" || smoke) app.quit(); });
@@ -146,7 +194,7 @@ export function startPackagedApp() {
     trace("runtime-shutdown");
     const owned = child;
     const deadline = setTimeout(() => owned.kill("SIGKILL"), 20_000);
-    owned.once("exit", () => { trace("runtime-exited"); clearTimeout(deadline); stopped = true; app.quit(); });
+    owned.once("exit", () => { recruitment.closeAll(); trace("runtime-exited"); clearTimeout(deadline); stopped = true; app.quit(); });
     if (owned.connected) owned.send({ type: "shutdown" }); else owned.kill("SIGTERM");
   });
 }

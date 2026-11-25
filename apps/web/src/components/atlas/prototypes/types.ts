@@ -42,7 +42,7 @@ export type AtlasPrototypeProps = {
   /** Focus request triggered by clicking a company card in the nearby radar list. */
   focusNearbyCompany?: { id: string; requestId: string; longitude: number; latitude: number };
   onSelectNearbyCompany?: (company: NearbyCompanyHit | null) => void;
-  onFilterNearbyCompanyJobs?: (company: NearbyCompanyHit) => void;
+  onHarvestNearbyCompanyJobs?: (company: NearbyCompanyHit) => void;
   onSearchNearbyCompanyJobs?: (company: NearbyCompanyHit) => void;
   onScanViewportArea?: (target: {
     longitude: number;

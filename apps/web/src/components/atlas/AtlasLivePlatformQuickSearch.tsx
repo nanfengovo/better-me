@@ -14,6 +14,7 @@ export type AtlasLivePlatformQuickSearchProps = {
   districtCode?: string;
   onOpenAggregator: () => void;
   onLiveCaptureNow?: () => void;
+  embedded?: boolean;
   liveCapturing?: boolean;
   onResetFilters: () => void;
   broaderMatches?: {
@@ -36,6 +37,7 @@ export function AtlasLivePlatformQuickSearch({
   districtCode,
   onOpenAggregator,
   onLiveCaptureNow,
+  embedded = false,
   liveCapturing = false,
   onResetFilters,
   broaderMatches,
@@ -143,16 +145,16 @@ export function AtlasLivePlatformQuickSearch({
 
       <details className="atlas-live-platform-disclosure">
         <summary>选择招聘平台与采集方式</summary>
-        <p>可在独立 Chrome 中打开来源，或从采集面板读取。平台可能要求登录、验证码，或限制可读取的页数。</p>
+        <p>{embedded ? "在招聘账号面板连接后可采集。遇到平台验证时可以在 BetterMe 内处理。" : "可在独立 Chrome 中打开来源，或从采集面板读取。平台可能要求登录、验证码，或限制可读取的页数。"}</p>
       <div className="atlas-live-batch-bar">
-        <button
+        {!embedded && <button
           type="button"
           className={onLiveCaptureNow ? "atlas-live-btn-batch-secondary" : "atlas-live-btn-batch-primary"}
           disabled={opening !== null}
           onClick={handleBatchOpenRealChrome}
         >
           <ShieldCheck size={14} /> 在 Chrome 中打开多个平台搜索
-        </button>
+        </button>}
         <button
           type="button"
           className="atlas-live-btn-batch-secondary"
@@ -174,7 +176,7 @@ export function AtlasLivePlatformQuickSearch({
             </div>
             {request ? (
               <div className="atlas-live-tile-actions">
-                <button
+                {!embedded && <button
                   type="button"
                   className="atlas-live-btn-chrome"
                   disabled={opening !== null}
@@ -182,7 +184,7 @@ export function AtlasLivePlatformQuickSearch({
                   title="在独立 Chrome 中打开原站；平台可能仍要求登录或验证"
                 >
                   <ShieldCheck size={12} /> Chrome 检索
-                </button>
+                </button>}
                 <a
                   href={request.url}
                   target="_blank"

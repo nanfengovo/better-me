@@ -33,7 +33,7 @@ catch {
   throw new Error("No smoke result.\n" + await diagnostics());
 }
 assert.equal(result.code, 0, outputText); assert.equal(result.signal, null);
-assert.equal(report.rendererMounted, true); assert.equal(report.platform, process.platform); assert.equal(report.arch, process.arch);
+assert.equal(report.rendererMounted, true); assert.equal(report.recruitmentReady, true); assert.equal(report.platform, process.platform); assert.equal(report.arch, process.arch);
 assert.ok(Number(report.node.split(".")[0]) >= 24, "The bundled runtime must support node:sqlite.");
 assert.throws(() => process.kill(report.runtimePid, 0), "Owned runtime must exit with its application.");
 await assert.rejects(fetch(report.origin + "/healthz", { signal: AbortSignal.timeout(1000) }), "No owned HTTP listener may survive exit.");

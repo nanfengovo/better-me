@@ -1,6 +1,7 @@
 import {
   reviewedCardIdentity,
   reviewedCardsSearchPage,
+  splitDisclosedLocationText,
   type PlatformSearchProvider,
 } from "@better-me/source-adapters/browser-contracts";
 import { getChinaDistricts, matchDisclosedChinaCities } from "./china-regions";
@@ -111,6 +112,28 @@ export function attachDisclosedLocation<TCard extends EvidenceBackedLiveCard>(ca
       fields: [...candidate.evidence.fields.filter((field) => field.field !== "locationText"), { field: "locationText", selector, text: locationText }],
     },
   } as TCard;
+}
+
+function evidencedLocation(card: CardWithLocationEvidence): string {
+  const captured = attachDisclosedLocation(card);
+  const text = captured.locationText?.trim();
+  if (!text || !captured.evidence.fields.some(field => field.field === "locationText" && field.text.trim() === text)) return "";
+  return text.normalize("NFKC").replace(/\s+/gu, "").toLowerCase();
+}
+
+/** Keep the whole observation and prefer a clearly richer location for the same posting. */
+export function preferLiveCardEvidence<T extends CardWithLocationEvidence>(previous: T, next: T): T {
+  const priorLocation = evidencedLocation(previous), nextLocation = evidencedLocation(next);
+  if (!nextLocation || priorLocation === nextLocation) return previous;
+  if (!priorLocation) return next;
+  // A longer value can be a conflicting location. Only accept an explicit
+  // continuation of the old region, not concatenation of separate locations.
+  if (!nextLocation.startsWith(priorLocation) || splitDisclosedLocationText(nextLocation).length !== 1) return previous;
+  const extension = nextLocation.slice(priorLocation.length);
+  if (/[市区县镇]$/u.test(priorLocation) || /^(?:市|区|县|镇|街道|[·—–-])/u.test(extension)) return next;
+  const cities = matchDisclosedChinaCities({ countryCode: "CN", raw: nextLocation });
+  if (cities.length === 1 && cities[0]!.matchedText === priorLocation) return next;
+  return previous;
 }
 
 function cardIdentity(card: EvidenceBackedLiveCard, provider: PlatformSearchProvider): string {

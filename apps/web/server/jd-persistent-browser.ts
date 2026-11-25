@@ -15,7 +15,7 @@ export type PersistentJobBrowserOptions = {
   /** Read-only exact profile inspection; absence cannot prove an explicit stop. */
   inspectProfileOccupancy?: (profileDirectory: string) => Promise<"clear" | "occupied" | "unknown">;
   inspectProfileOccupancies?: (profileDirectories: readonly string[]) => Promise<Array<"clear" | "occupied" | "unknown">>;
-  allowedResource: (input: string, platform: JobPlatform) => boolean;
+  allowedResource: (input: string, platform: JobPlatform, resourceType?: string) => boolean;
 };
 export type PersistentJobPageOptions = { signal?: AbortSignal; targetUrl?: string; acquisition?: PersistentJobPageAcquisitionObserver };
 export type PersistentJobPage = {
@@ -263,7 +263,8 @@ export function createPersistentJobBrowser(options: PersistentJobBrowserOptions)
       }
       await context.route("**/*", async (route) => {
         try {
-          if (slot.retired || !currentState.alive || !options.allowedResource(route.request().url(), slot.platform)) {
+          const request = route.request();
+          if (slot.retired || !currentState.alive || !options.allowedResource(request.url(), slot.platform, request.resourceType())) {
             await route.abort("blockedbyclient");
             return;
           }

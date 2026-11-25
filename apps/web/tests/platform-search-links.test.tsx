@@ -44,7 +44,7 @@ test("collapsed original-site search renders seven encoded links and no collecti
 test("an unmapped city blocks every platform instead of falling back to the selected country", () => {
   const document = render({ regionText: "未配置的城市" });
   assert.equal(document.querySelectorAll("a").length, 0);
-  assert.equal(document.querySelectorAll('[aria-disabled="true"]').length, 7);
+  assert.equal(document.querySelectorAll('[aria-disabled="true"]').length, 8);
   assert.match(document.querySelector('[role="status"]')!.textContent!, /未配置的城市.*尚无明确的平台映射/);
   assert.equal(document.body.textContent!.includes("平台默认地区"), false);
 });
@@ -62,8 +62,8 @@ test("an overseas country enables LinkedIn and Indeed while unmapped domestic pr
   const hostnames = [...links].map((link) => new URL(link.href).hostname);
   assert.ok(hostnames.includes("www.linkedin.com"));
   assert.ok(hostnames.includes("www.indeed.com"));
-  assert.equal(document.querySelectorAll('[aria-disabled="true"]').length, 5);
-  assert.equal(document.querySelectorAll(".atlas-platform-search-grid .atlas-platform-search-error").length, 5);
+  assert.equal(document.querySelectorAll('[aria-disabled="true"]').length, 6);
+  assert.equal(document.querySelectorAll(".atlas-platform-search-grid .atlas-platform-search-error").length, 6);
 });
 
 test("country-only CN retains nationwide platform mappings and empty scope discloses defaults", () => {
@@ -71,7 +71,7 @@ test("country-only CN retains nationwide platform mappings and empty scope discl
   const liepin = document.querySelector('[data-platform-search="liepin"] a')!;
   assert.equal(new URL(liepin.getAttribute("href")!).searchParams.get("dq"), "410");
   document = render({ regionText: "", countryCode: "" });
-  assert.equal(document.querySelectorAll("a").length, 7);
+  assert.equal(document.querySelectorAll("a").length, 8);
   assert.match(document.body.textContent!, /不代表全国或全球搜索/);
   assert.equal(new URL(document.querySelector('[data-platform-search="boss"] a')!.getAttribute("href")!).searchParams.has("city"), false);
 });
@@ -85,7 +85,7 @@ test("empty keywords allow browsing the selected region and invalid keywords rem
   for (const keyword of ["C#\n开发", "x".repeat(301)]) {
     const document = render({ keyword });
     assert.equal(document.querySelectorAll("a").length, 0);
-    assert.equal(document.querySelectorAll('[aria-disabled="true"]').length, 7);
+    assert.equal(document.querySelectorAll('[aria-disabled="true"]').length, 8);
   }
 });
 
@@ -99,4 +99,20 @@ test("untrusted keyword is escaped in the scope and stays text in the fixed plat
   assert.equal(url.searchParams.get("query"), keyword);
   assert.equal(url.searchParams.get("city"), "101020100");
   assert.equal(url.hash, "");
+});
+
+test("Zhaopin original search is available but the batch reader requires explicit runtime enablement and supported scope", () => {
+  const scope = { regionText: "", countryCode: "CN" };
+  const selector = 'select[aria-label="读取岗位平台"] option[value="zhaopin"]';
+  let document = render(scope);
+  const link = document.querySelector('[data-platform-search="zhaopin"] a')!;
+  assert.equal(new URL(link.getAttribute("href")!).searchParams.get("jl"), "489");
+  assert.equal(document.querySelector(selector), null);
+  assert.match(document.body.textContent!, /智联当前页批量读取尚未启用/);
+  document = render({ ...scope, zhaopinBatchAvailable: true });
+  assert.ok(document.querySelector(selector));
+  document = render({ ...scope, keyword: "", zhaopinBatchAvailable: true });
+  assert.equal(document.querySelector(selector), null);
+  document = render({ ...scope, districtCode: "310115", zhaopinBatchAvailable: true });
+  assert.equal(document.querySelector(selector), null);
 });

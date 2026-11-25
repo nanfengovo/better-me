@@ -1,7 +1,7 @@
 import type { AtlasDataset } from "@better-me/opportunities";
 import { liveCardIdentity } from "./live-card-identity";
 import type { LiveBatchProviderResultClient } from "../../lib/platform-search-client";
-import { groupLiveCardsForReviewedImport } from "./live-platform-import-utils";
+import { groupLiveCardsForReviewedImport, preferLiveCardEvidence } from "./live-platform-import-utils";
 import { companyConflictImportFailure, type LivePlatformImportSummary } from "./live-platform-auto-import";
 import type { createAtlasSourceClient } from "./service-client";
 import type { HarvestBatchCheckpoint, HarvestCheckpoint, HarvestImportReceipt, HarvestPreparedImport } from "./harvest-checkpoint";
@@ -54,7 +54,7 @@ export type LiveCardCommitResult = {
  */
 export class LiveCardCommitQueue {
   private readonly queue: Batch[] = [];
-  private readonly seen = new Set<string>();
+  private readonly seen = new Map<string, Card>();
   private readonly restored = new Set<string>();
   private readonly providerCounts = new Map<Provider, number>();
   private readonly touched = new Set<string>();
@@ -83,7 +83,7 @@ export class LiveCardCommitQueue {
     onCheckpointFailure?: (error: HarvestCheckpointError) => void;
     signal?: AbortSignal;
     onStats?: (stats: LiveCommitStats, failures: LivePlatformImportSummary["importFailures"]) => void;
-    onSnapshot?: (snapshot: AtlasDataset, stats: LiveCommitStats) => void;
+    onSnapshot?: (snapshot: AtlasDataset, stats: LiveCommitStats, jobIds: readonly string[]) => void;
     maxPendingBatches?: number;
     maxPendingBytes?: number;
     snapshotIntervalMs?: number;
@@ -155,8 +155,12 @@ export class LiveCardCommitQueue {
       this.restored.add(batch.id);
       for (const card of batch.cards) {
         const identity = this.identity(batch.provider, card);
-        if (this.seen.has(identity)) continue;
-        this.seen.add(identity);
+        const previous = this.seen.get(identity);
+        if (previous) {
+          this.seen.set(identity, preferLiveCardEvidence(previous, card));
+          continue;
+        }
+        this.seen.set(identity, card);
         this.providerCounts.set(batch.provider, (this.providerCounts.get(batch.provider) ?? 0) + 1);
       }
       if (batch.receipt) this.accountReceipt(batch, batch.receipt);
@@ -210,21 +214,23 @@ export class LiveCardCommitQueue {
 
   async enqueue(input: { provider: Provider; platform: LiveBatchProviderResultClient["platform"]; cards: readonly Card[]; capturedAt: string; cardLimit: number }): Promise<void> {
     this.assertHealthy();
-    const fresh: Card[] = [];
+    const fresh = new Map<string, Card>();
     let count = this.providerCounts.get(input.provider) ?? 0;
     for (const card of input.cards) {
       const key = this.identity(input.provider, card);
-      if (this.seen.has(key) || count >= input.cardLimit) continue;
-      this.seen.add(key);
-      count++;
-      fresh.push(card);
+      const previous = this.seen.get(key);
+      if (previous ? preferLiveCardEvidence(previous, card) === previous : count >= input.cardLimit) continue;
+      this.seen.set(key, card);
+      if (!previous) count++;
+      fresh.set(key, card);
     }
     this.providerCounts.set(input.provider, count);
-    if (!fresh.length) return;
+    const acceptedCards = [...fresh.values()];
+    if (!acceptedCards.length) return;
     let chunks: ReturnType<typeof groupLiveCardsForReviewedImport<Card>>;
-    try { chunks = groupLiveCardsForReviewedImport(fresh, input.provider); }
+    try { chunks = groupLiveCardsForReviewedImport(acceptedCards, input.provider); }
     catch (error) {
-      this.recordFailure(input.platform, fresh[0]?.evidence.pageUrl ?? "", fresh.length, error);
+      this.recordFailure(input.platform, acceptedCards[0]?.evidence.pageUrl ?? "", acceptedCards.length, error);
       return;
     }
     let index = 0;
@@ -287,13 +293,14 @@ export class LiveCardCommitQueue {
   }
 
   private async publishSnapshot(minimumRevision = this.revision, stats = this.stats()): Promise<void> {
+    const confirmedJobIds = [...this.touched];
     const snapshot = await this.readSnapshot(minimumRevision);
     this.lastSnapshotAt = this.now();
     this.published = true;
     this.publishedRevision = snapshot.revision;
     this.snapshotRefreshError = undefined;
     // Capture counters at request start: later receipts may not be in this view.
-    try { this.options.onSnapshot?.(snapshot, stats); } catch { /* Keep a committed receipt authoritative. */ }
+    try { this.options.onSnapshot?.(snapshot, stats, confirmedJobIds); } catch { /* Keep a committed receipt authoritative. */ }
   }
 
   private requestPublication(): void {

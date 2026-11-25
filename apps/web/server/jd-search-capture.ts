@@ -1,9 +1,10 @@
 import { load, type CheerioAPI } from "cheerio";
 import { z } from "zod";
+import { reviewedCardIdentity, reviewedPlatformUrl, zhaopinSearchPage } from "@better-me/source-adapters/platform-job-identity";
 import { allowedJobUrl, type JobPlatform } from "../src/lib/jd-source";
 import type { JobSearchCard, JobSearchCaptureResult, JobSearchCaptureStatus } from "../src/lib/job-search-types";
 import { SearchProjectionDiagnosticsSchema, type BrowserSnapshot } from "./jd-browser-snapshot";
-import { JD_LOGIN_PROMPT, JD_VERIFICATION_PROMPT } from "./jd-gate-patterns";
+import { JD_LOGIN_PROMPT, JD_LOGIN_TITLE, JD_VERIFICATION_PROMPT, JD_VERIFICATION_TITLE } from "./jd-gate-patterns";
 
 export type { JobSearchCard, JobSearchCaptureResult, JobSearchCaptureStatus, JobSearchField } from "../src/lib/job-search-types";
 type SearchJobPlatform = Exclude<JobPlatform, "智联招聘">;
@@ -186,6 +187,109 @@ function searchDiagnosticWarning(snapshot: JobSearchSnapshot, platform: JobPlatf
   return `结构诊断（非岗位数，计数上限25000）：${native}解析输入根=${count(counts.beforeSanitize)}，去隐藏后=${count(counts.afterSanitize)}，去排除区域后=${count(counts.afterExclusion)}，采用选择器候选=${count(counts.selected)}，单岗链接拒绝=${count(counts.rejectedLink)}，标题缺失=${count(counts.rejectedTitle)}，字段选择器拒绝=${count(counts.rejectedSelector)}；加载=${ready}，可见框架=${frames}。`;
 }
 
+/** Use only the visible official links disclosed on the public search list.
+ * The company and job number must identify the same employer in one bounded
+ * container. Unknown layouts leave coverage and card count unconfirmed. */
+function extractZhaopinSearchCards(snapshot: JobSearchSnapshot, limit: number): JobSearchCaptureResult {
+  if (!Number.isInteger(limit) || limit < 1 || limit > MAX_CARDS) throw new Error("搜索卡片数量上限无效。");
+  const base = { platform: "智联招聘" as const, url: snapshot.url, partial: true, cards: [] as JobSearchCard[] };
+  const stopped = (status: JobSearchCaptureStatus, warning: string): JobSearchCaptureResult =>
+    ({ ...base, status, warnings: [warning] });
+  let passport: URL | undefined;
+  try { passport = new URL(snapshot.url); } catch { /* Unsupported page. */ }
+  const officialPassport = passport?.protocol === "https:" && passport.hostname === "passport.zhaopin.com"
+    && !passport.username && !passport.password && !passport.port;
+  if (!officialPassport && !reviewedPlatformUrl(snapshot.url, "zhaopin")) {
+    return stopped("unsupported_page", "页面不在智联招聘官方搜索范围。");
+  }
+  const $ = load(snapshot.html);
+  sanitize($);
+  const visibleText = text($("body").text() || $.root().text());
+  if (snapshot.gate === "verification_required" || JD_VERIFICATION_TITLE.test(snapshot.title) || JD_VERIFICATION_PROMPT.test(visibleText)) {
+    return stopped("verification_required", "智联招聘要求人工完成访问验证。请处理后返回原搜索页继续。");
+  }
+  if (snapshot.gate === "login_required" || JD_LOGIN_TITLE.test(snapshot.title) || JD_LOGIN_PROMPT.test(visibleText)) {
+    return stopped("login_required", "智联招聘要求登录。请在专用浏览器完成后返回原搜索页继续。");
+  }
+  const page = zhaopinSearchPage(snapshot.url);
+  const keyword = page?.searchParams.get("kw")?.trim();
+  if (!page || !keyword) return stopped("unsupported_page", "智联招聘卡片读取需要官方搜索页和明确关键词。");
+  base.url = page.toString();
+  $(EXCLUDED).remove();
+
+  const companySelector = 'a[href*="/companydetail/"],a[href*="//company.zhaopin.com/P2/"]';
+  const jobSelector = 'a[href*="/jobdetail/"]';
+  const companyId = (href: string) => {
+    try {
+      const url = new URL(href, page);
+      if (url.protocol !== "https:" || url.username || url.password || url.port) return;
+      const path = url.pathname;
+      if (url.hostname === "www.zhaopin.com" || url.hostname === "zhaopin.com") {
+        return path.match(/^\/companydetail\/C[CZ]([a-z0-9]+)\.htm\/?$/i)?.[1]?.toUpperCase();
+      }
+      if (url.hostname === "company.zhaopin.com") {
+        return path.match(/^\/P2\/(?:[a-z0-9]+\/)+C[CZ]([a-z0-9]+)\.htm\/?$/i)?.[1]?.toUpperCase();
+      }
+    } catch { /* A link's text alone does not establish company ownership. */ }
+  };
+  const candidateLinks = $(jobSelector).toArray();
+  const cards: JobSearchCard[] = [];
+  const seen = new Set<string>();
+  const normalize = (value: string) => value.normalize("NFKC").toLowerCase();
+  const terms = normalize(keyword).split(/\s+/).map(term => {
+    if (!/^[a-z0-9+#.]+$/i.test(term)) return (label: string) => label.includes(term);
+    const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const pattern = new RegExp(`(?:^|[^a-z0-9+#])${escaped}(?=$|[^a-z0-9+#])`, "i");
+    return (label: string) => pattern.test(label);
+  });
+  let rejected = 0;
+  for (const anchor of candidateLinks.slice(0, MAX_CANDIDATES)) {
+    if (cards.length >= limit) break;
+    const href = $(anchor).attr("href") ?? "";
+    let candidate: ReturnType<typeof reviewedCardIdentity>;
+    try { candidate = reviewedCardIdentity(new URL(href, page).toString(), "zhaopin"); }
+    catch { /* Ignore malformed or off-platform anchors. */ }
+    const title = text($(anchor).text());
+    const employer = candidate?.id.match(/^C[CZ]([a-z0-9]+)J\d+$/i)?.[1];
+    if (!candidate || !employer || !title || title.length > 500) { rejected++; continue; }
+    if (seen.has(candidate.id)) continue;
+
+    let company = "";
+    for (let parent = $(anchor).parent(), depth = 0; parent.length && !parent.is("body,html,main") && depth < 8; parent = parent.parent(), depth++) {
+      if (parent.find(jobSelector).toArray().some(other => {
+        try { return reviewedCardIdentity(new URL($(other).attr("href") ?? "", page).toString(), "zhaopin")?.id !== candidate.id; }
+        catch { return true; }
+      })) break;
+      const companyLinks = parent.find(companySelector).toArray();
+      if (!companyLinks.length) continue;
+      const names = new Set(companyLinks.map(link => companyId($(link).attr("href") ?? "") === employer ? text($(link).text()) : undefined));
+      if (names.has(undefined)) break;
+      names.delete("");
+      if (names.size === 1) company = [...names][0] ?? "";
+      break;
+    }
+    const cardText = title + " " + company;
+    const normalizedCardText = normalize(cardText);
+    if (!company || company.length > 500 || !terms.every(matches => matches(normalizedCardText))) { rejected++; continue; }
+
+    // Until the page's remaining fields are independently identified, keep the
+    // excerpt to these two verified visible labels. Never infer salary, location,
+    // vacancy or full JD from neighboring text.
+    cards.push({ platform: base.platform, url: candidate.url, title, company, cardText,
+      evidence: { pageUrl: base.url, cardSelector: "visible job link + same-employer company link", fields: [
+        { field: "url", selector: jobSelector, text: candidate.url },
+        { field: "title", selector: jobSelector, text: title },
+        { field: "company", selector: companySelector, text: company },
+      ] } });
+    seen.add(candidate.id);
+  }
+  if (!cards.length) return stopped("unknown_layout", "智联当前页未提供可绑定为同一雇主的职位与企业可见链接，结果数量仍未知。");
+  const warnings = ["智联当前页仅读取同一雇主的职位与企业可见链接，覆盖范围为部分结果。"];
+  if (rejected) warnings.push(`已跳过 ${rejected} 条无法核对身份、标题、企业或关键词的候选。`);
+  if (snapshot.captureTruncated || candidateLinks.length > MAX_CANDIDATES || cards.length >= limit) warnings.push(`本页读取上限为 ${limit} 张卡片。`);
+  return { ...base, status: "ready", cards, warnings };
+}
+
 /** Caller supplies rendered, visibility-filtered HTML (native projection or the evaluation below).
  * Raw HTML can only be filtered for explicit hidden attributes/inline styles; CSS visibility is a capture responsibility. */
 export function extractJobSearchCards(
@@ -199,13 +303,13 @@ export function extractJobSearchCards(
     ...(status === "unknown_layout" && diagnostic.parserCounts ? [searchDiagnosticWarning(snapshot, platform, diagnostic.parserCounts)] : [])] });
   if (!snapshot || typeof snapshot.html !== "string" || typeof snapshot.title !== "string") return stopped("unknown_layout", "搜索快照格式无效，未确认结果数量。");
   if (snapshot.oversized || new TextEncoder().encode(snapshot.html).byteLength > MAX_HTML_BYTES) return stopped("oversized", "搜索快照超出单页读取上限，未确认结果数量。");
+  if (platform === "智联招聘") return extractZhaopinSearchCards(snapshot, options.limit ?? MAX_CARDS);
   let page: URL;
   try {
     const allowed = allowedJobUrl(snapshot.url);
     if (allowed.platform !== platform) return stopped("unsupported_page", "当前页面与所选岗位平台不一致。");
     base.url = allowed.url; page = new URL(allowed.url);
   } catch { return stopped("unsupported_page", "当前页面不是允许的官方 HTTPS 平台页面。"); }
-  if (platform === "智联招聘") return stopped("unsupported_page", "智联招聘请打开单个职位详情并使用专用浏览器读取。");
   const config = JobSearchCaptureConfigSchema.parse(options.config ?? JOB_SEARCH_CAPTURE_CONFIGS[platform]);
   if (config.platform !== platform || options.limit !== undefined && (!Number.isInteger(options.limit) || options.limit < 1 || options.limit > MAX_CARDS)) throw new Error("搜索卡片配置或数量上限无效。");
   const limit = options.limit ?? MAX_CARDS;
@@ -305,8 +409,9 @@ export function buildVisibleJobSearchSnapshot(config?: JobSearchCaptureConfig): 
     if(all.length>25000) return {...base,oversized:true};
     const host=new URL(url).hostname;
     const platform=host==='linkedin.com'||host.endsWith('.linkedin.com')?'LinkedIn':host==='liepin.com'||host.endsWith('.liepin.com')?'猎聘':host==='zhipin.com'||host.endsWith('.zhipin.com')?'BOSS直聘':host==='51job.com'||host.endsWith('.51job.com')?'51JOB':host==='seek.com.au'||host.endsWith('.seek.com.au')||host==='seek.co.nz'||host.endsWith('.seek.co.nz')?'Seek':host==='indeed.com'||host.endsWith('.indeed.com')?'Indeed':host==='gradconnection.com'||host.endsWith('.gradconnection.com')?'GradConnection':undefined;
+    const zhaopin=${config === undefined}&&(host==='www.zhaopin.com'||host==='zhaopin.com'||host==='passport.zhaopin.com');
     const config=configs.find(c=>c.platform===platform);
-    if(!config||!document.body) return base;
+    if((!config&&!zhaopin)||!document.body) return base;
     const visible=element=>{
       for(let node=element;node;node=node.parentElement){
         const style=getComputedStyle(node);
@@ -330,9 +435,11 @@ export function buildVisibleJobSearchSnapshot(config?: JobSearchCaptureConfig): 
       if(verification.test(value))return {...base,gate:'verification_required'};
       if(login.test(value))return {...base,gate:'login_required'};
     }
+    if(zhaopin&&${JD_VERIFICATION_TITLE}.test(title))return {...base,gate:'verification_required'};
+    if(zhaopin&&(${JD_LOGIN_TITLE}.test(title)||login.test(bodyText)))return {...base,gate:'login_required'};
     if(verification.test(bodyText))return {...base,gate:'verification_required'};
     let roots=[];
-    for(const selector of config.cardSelectors){
+    for(const selector of config?.cardSelectors??[]){
       try{roots=[...document.querySelectorAll(selector)].filter(node=>visible(node)&&!node.closest(excluded));}catch{return base;}
       if(roots.length)break;
     }
@@ -356,10 +463,13 @@ export function buildVisibleJobSearchSnapshot(config?: JobSearchCaptureConfig): 
       }
       return fragment;
     };
+    if(zhaopin&&host==='www.zhaopin.com'&&/^\\/jobs\\/?$/.test(new URL(url).pathname)){
+      for(const child of document.body.children)body.append(copyVisible(child));
+    }
     for(const root of roots.slice(0,${MAX_CANDIDATES})){
       const wrapper=output.createElement('article');wrapper.className='betterme-visible-search-card';wrapper.append(copyVisible(root));body.append(wrapper);
     }
-    for(const selector of config.emptySelectors){
+    for(const selector of config?.emptySelectors??[]){
       try{for(const node of document.querySelectorAll(selector)){if(visible(node)){const value=renderedText(node);if(empty.test(value)){const p=output.createElement('p');p.className='betterme-search-empty';p.textContent=value.slice(0,2000);body.append(p);}}}}catch{}
     }
     const html=result.outerHTML;

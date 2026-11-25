@@ -7,18 +7,23 @@ import type { AtlasPageOptions } from "./client";
 import type { SyncedSnapshot } from "./snapshot-sync";
 
 const invalid = () => new AtlasClientError("invalid-response", "岗位浏览投影或版本不一致，请重新读取索引；已入库数据不受影响。");
-type Binding = { endpoint: string; token: string; id: string };
-type State = { data?: AtlasDataset; binding?: Binding; epoch?: string; tail: Promise<unknown> };
+export type AtlasBrowseBinding = { endpoint: string; token: string; id: string };
+type State = { data?: AtlasDataset; binding?: AtlasBrowseBinding; epoch?: string; tail: Promise<unknown> };
 /** Runs in the page-owned worker. Heavy baseline JSON never passes through the renderer.
  * Browse projections are never used by local query/index or full export/import. */
 export function createAtlasBrowseReader() {
-  const states = new Map<string, State>(), bindings = new WeakMap<AtlasDataset, Binding>();
-  async function request(binding: Binding, path: string, body: unknown, signal?: AbortSignal) {
+  const states = new Map<string, State>(), bindings = new WeakMap<AtlasDataset, AtlasBrowseBinding>();
+  async function request(binding: AtlasBrowseBinding, path: string, body: unknown, signal?: AbortSignal) {
     const result = await readAtlasEnvelope(binding.endpoint, binding.token, { signal }, { path, body });
     if (!result.supported) throw invalid(); return result.value;
   }
   return {
     has: (data: AtlasDataset) => bindings.has(data),
+    binding: (data: AtlasDataset) => bindings.get(data),
+    attach: (data: AtlasDataset, binding: AtlasBrowseBinding) => {
+      if (!("view" in data) || data.view !== "browse") throw invalid();
+      bindings.set(data, binding);
+    },
     async read(endpoint: string, token: string, options: SnapshotOptions): Promise<SyncedSnapshot | undefined> {
       const key = JSON.stringify([endpoint, token, options.maxBytes]);
       const state = states.get(key) ?? { tail: Promise.resolve() };

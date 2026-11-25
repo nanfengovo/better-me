@@ -41,6 +41,7 @@ async function desktop({ externalHost = false, packaged = false, foreignWeb = fa
   }, ipcMain: { handle(channel) { handles.push(channel); } } };
   const modules = {
     electron, "node:path": path.posix, "node:os": { tmpdir: () => "/fixture/tmp" },
+    "node:crypto": require("node:crypto"),
     "node:fs": { existsSync: (file) => ["/src/cli.ts", "/tsx/dist/loader.mjs", "/package.json", "/.bin/vite"].some((suffix) => file.endsWith(suffix)) },
     "node:child_process": { spawn(command, args) {
       const service = args.some((s) => s.endsWith("/src/cli.ts")) ? "host" : command.endsWith("/vite") ? "web" : undefined;

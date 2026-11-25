@@ -129,7 +129,9 @@ export function JdMatchModal({
   onGrowthRequirement,
 }: Props) {
   const { t, locale } = useUiPreferences();
-  const browserReadingAvailable = readRuntimeConnection()?.mode !== "docker";
+  const runtimeMode = readRuntimeConnection()?.mode;
+  const browserReadingAvailable = runtimeMode !== "docker";
+  const integratedView = runtimeMode === "desktop" && typeof window !== "undefined" && window.desktopApi?.isElectron === true;
   const {agent}=useBetterMeAgent(),routing=useAgentRouting();
   const taskRuntime=useAgentTaskRuntime(llmConfig);
   const canonicalWorkspace=agent?.workspaceKey??workspaceKey;
@@ -416,9 +418,10 @@ export function JdMatchModal({
       if (acquisitionController.current === controller) acquisitionController.current = null;
       if (version === acquisitionVersion.current) setAcquiring(null);
     }
-    if (readAfterOpen && openedSession && version === acquisitionVersion.current
+    if (openedSession && version === acquisitionVersion.current
       && browserSessionRef.current?.sessionId === openedSession.sessionId && !controller.signal.aborted) {
-      await handleReadBrowserSession();
+      if (readAfterOpen) await handleReadBrowserSession();
+      else if (integratedView && ["BOSS直聘", "智联招聘", "猎聘", "51JOB"].includes(openedSession.platform)) await handleFocusBrowserSession();
     }
   }
 
@@ -434,7 +437,9 @@ export function JdMatchModal({
     try {
       await focusJdBrowserSession(session, controller.signal);
       if (version !== acquisitionVersion.current || browserSessionRef.current?.sessionId !== session.sessionId) return;
-      setSessionNotice(t("已请求显示本次岗位页；若未切到前台，请从任务栏打开招聘浏览器。", "Requested this job page to be shown. If it stays in the background, open the dedicated browser from the taskbar."));
+      setSessionNotice(integratedView && ["BOSS直聘", "智联招聘", "猎聘", "51JOB"].includes(session.platform)
+        ? t("岗位页已在 BetterMe 内打开。按 Esc 可以收起页面。", "The job page is open in BetterMe. Press Esc to hide it.")
+        : t("已请求显示本次岗位页；若未切到前台，请从任务栏打开招聘浏览器。", "Requested this job page to be shown. If it stays in the background, open the dedicated browser from the taskbar."));
     } catch (cause) {
       if (version !== acquisitionVersion.current || browserSessionRef.current?.sessionId !== session.sessionId) return;
       if (cause instanceof JdExtractionError && cause.failure.code === "browser_session_expired") {
@@ -936,7 +941,7 @@ ${report.interviewDefenseTips.map((tip) => `- ${tip}`).join("\n")}
                 <button type="button" onClick={() => void handleExtractLink()} disabled={!shareInput.trim() || !!acquiring || !!browserSession} className="inline-flex items-center gap-2 rounded-lg bg-[#244e43] px-4 py-2 text-xs font-semibold text-white hover:bg-[#193c32] disabled:opacity-45">{acquiring === "link" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <FileText className="h-3.5 w-3.5" />}{acquiring === "link" ? t("正在读取公开正文…", "Reading public description…") : t("提取岗位正文", "Extract job description")}</button>
                 {browserReadingAvailable && <>
                   <button type="button" onClick={() => void handleStartBrowserSession(true)} disabled={!shareInput.trim() || !!acquiring || !!browserSession} className="inline-flex items-center gap-2 rounded-lg border border-[#b9cdbf] bg-white px-4 py-2 text-xs font-semibold text-[#244e43] hover:bg-[#e9f0e8] disabled:opacity-45">{acquiring === "session-start" || acquiring === "session-read" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Globe className="h-3.5 w-3.5" />}{acquiring === "session-start" || acquiring === "session-read" ? t("浏览器正在加载正文…", "Browser is loading the description…") : t("浏览器读取", "Read in browser")}</button>
-                  <button type="button" onClick={() => void (browserSession ? handleFocusBrowserSession() : handleStartBrowserSession())} disabled={!!acquiring || (!browserSession && !shareInput.trim())} className="inline-flex items-center gap-2 rounded-lg border border-[#b9cdbf] bg-white px-4 py-2 text-xs font-semibold text-[#244e43] hover:bg-[#e9f0e8] disabled:opacity-45">{acquiring === "session-start" || acquiring === "session-focus" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ExternalLink className="h-3.5 w-3.5" />}{acquiring === "session-focus" ? t("正在请求显示岗位页…", "Requesting job page display…") : acquiring === "session-start" ? t("正在打开独立浏览器…", "Opening dedicated browser…") : browserSession ? t("显示岗位窗口", "Show job window") : t("打开独立浏览器", "Open dedicated browser")}</button>
+                  <button type="button" onClick={() => void (browserSession ? handleFocusBrowserSession() : handleStartBrowserSession())} disabled={!!acquiring || (!browserSession && !shareInput.trim())} className="inline-flex items-center gap-2 rounded-lg border border-[#b9cdbf] bg-white px-4 py-2 text-xs font-semibold text-[#244e43] hover:bg-[#e9f0e8] disabled:opacity-45">{acquiring === "session-start" || acquiring === "session-focus" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ExternalLink className="h-3.5 w-3.5" />}{acquiring === "session-focus" ? t("正在请求显示岗位页…", "Requesting job page display…") : acquiring === "session-start" ? t("正在打开独立浏览器…", "Opening dedicated browser…") : browserSession ? t("显示岗位窗口", "Show job window") : integratedView ? t("打开原站岗位页", "Open the original job page") : t("打开独立浏览器", "Open dedicated browser")}</button>
                 </>}
                 {(["link", "browser", "session-start", "session-read", "session-inspect"] as const).some((state) => acquiring === state) && <button type="button" onClick={() => invalidateAcquisition()} className="text-xs font-medium text-slate-600 hover:underline">{acquiring === "session-inspect" ? t("取消检查并结束会话", "Cancel inspection and end session") : t("取消读取", "Cancel reading")}</button>}
                 {originalLink && <a href={originalLink} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-xs font-medium text-[#244e43] hover:underline"><ExternalLink className="h-3.5 w-3.5" />{t("打开原岗位", "Open original job")}</a>}
@@ -945,7 +950,7 @@ ${report.interviewDefenseTips.map((tip) => `- ${tip}`).join("\n")}
               </div>
               <p className="text-[11px] leading-relaxed text-slate-500">{t("读取公开页面；登录、验证码或仅 App 可见的岗位可能无法提取。可在原页面截图后识别，保留来源链接。", "Reads public pages. Login, verification or app only jobs may prevent extraction. Use screenshots of the original page while keeping its source link.")}</p>
               {browserReadingAvailable && <>
-                <p className="text-[11px] leading-relaxed text-slate-500">{t("浏览器读取会打开专用浏览器并加载原岗位；遇到登录或访问验证时保留当前岗位页。请在该窗口自行操作，再回来点击“完成后读取原岗位”，取得正文后请核对再使用。", "Browser reading opens a dedicated browser at the original job. The page stays open for login or verification. Complete those steps yourself, return and read the job, then review its text before use.")}</p>
+                <p className="text-[11px] leading-relaxed text-slate-500">{integratedView ? t("四家国内平台的岗位页在 BetterMe 内加载。需要登录或验证时，可显示原页面并自行处理，完成后读取同一岗位。", "Job pages on the four Chinese platforms load inside BetterMe. If needed, show the original page and complete sign-in or verification yourself before reading the same job.") : t("浏览器读取会打开专用浏览器并加载原岗位；遇到登录或访问验证时保留当前岗位页。请在该窗口自行操作，再回来点击“完成后读取原岗位”，取得正文后请核对再使用。", "Browser reading opens a dedicated browser at the original job. The page stays open for login or verification. Complete those steps yourself, return and read the job, then review its text before use.")}</p>
                 <p className="text-[11px] leading-relaxed text-slate-500">{t("各平台的专用浏览器在本机保留本站登录。每次新开岗位页，结束读取只关闭该页；再次读取沿用同一专用浏览器。本软件不会自动处理验证码。", "Each platform's browser keeps its login locally. Reading opens a job tab and closes only that tab afterward. Later reads reuse the browser. Verification is not automated.")}</p>
                 <button type="button" onClick={() => void handleStopPersistentBrowser()} disabled={!!acquiring} className="text-xs font-medium text-slate-600 hover:underline disabled:opacity-45">{acquiring === "browser-stop" ? t("正在关闭招聘浏览器…", "Closing job browser…") : t("关闭招聘浏览器", "Close job browser")}</button>
               </>}
@@ -956,7 +961,7 @@ ${report.interviewDefenseTips.map((tip) => `- ${tip}`).join("\n")}
                   <p className="text-xs leading-relaxed text-slate-600">{sessionStatus.guidance}</p>
                 </div>
                 <p className="text-[11px] leading-relaxed text-slate-500">{t("读取和检查都保留当前页面，不会自动刷新或返回原链接。请先在专用浏览器中自行完成登录或验证，并回到原岗位正文，再点击读取。", "Reading and inspection keep the page without refreshing or navigating. Complete login or verification in the dedicated browser and return to the original description before reading.")}</p>
-                <p className="text-[11px] leading-relaxed text-slate-500">{t("没有看到招聘浏览器窗口时，先点击“显示岗位窗口”。若任务栏也没有该窗口，请先“关闭招聘浏览器”再重新打开；当前状态只说明岗位页已创建，尚未确认窗口可见。", "If the dedicated browser is not visible, choose Show job window. If it is missing from the taskbar too, close the job browser and reopen it. Page creation alone does not confirm window visibility.")}</p>
+                <p className="text-[11px] leading-relaxed text-slate-500">{integratedView && ["BOSS直聘", "智联招聘", "猎聘", "51JOB"].includes(browserSession.platform) ? t("点击“显示岗位窗口”即可在 BetterMe 内查看当前岗位页。处理完成后可按 Esc 收起页面，再继续读取。", "Show the job page within BetterMe, then press Esc to hide it and continue reading.") : t("没有看到招聘浏览器窗口时，先点击“显示岗位窗口”。若任务栏也没有该窗口，请先“关闭招聘浏览器”再重新打开；当前状态只说明岗位页已创建，尚未确认窗口可见。", "If the dedicated browser is not visible, choose Show job window. If it is missing from the taskbar too, close the job browser and reopen it. Page creation alone does not confirm window visibility.")}</p>
                 <p className="text-[11px] leading-relaxed text-slate-500">{t("页面空白、持续加载或按钮无响应时，可点击“检查当前窗口”查看加载状态与资源错误；检查不会刷新或跳转页面，也不会修改用于匹配的岗位正文。", "For blank, loading or unresponsive pages, inspect the window for loading status and resource errors. Inspection does not refresh, navigate or change the JD used for matching.")}</p>
                 <p className="text-[11px] leading-relaxed text-slate-500">{t("当前岗位页保留到", "Current job page kept until")} {new Date(browserSession.expiresAt).toLocaleTimeString(locale === "en" ? "en-US" : "zh-CN", { hour: "2-digit", minute: "2-digit" })}{t("，届时会尝试关闭。登录或验证需要更多时间时，请在到期前点击“再保留 10 分钟”，继续使用当前页面。关闭本面板、修改链接、切换采集方式或取消读取也会结束并尝试关闭本次岗位页；专用浏览器及本站登录保留。", "; closure will then be attempted. Extend before expiry if needed. Closing this panel, changing links or capture methods, or canceling reading ends this page. The browser and login are kept.")}</p>
                 <div className="flex flex-wrap items-center gap-3">

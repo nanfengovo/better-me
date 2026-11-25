@@ -7,6 +7,7 @@ import type { createAtlasSourceClient } from "./service-client";
 
 export type LivePlatformImportSummary = {
   snapshot?: AtlasDataset;
+  confirmedJobIds?: readonly string[];
   importedPlatforms: string[];
   importFailures: Array<{
     platform: string;

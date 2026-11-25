@@ -26,7 +26,8 @@ test("real loopback search HTTP checks same-origin, bounded JSON and input befor
     assert.equal(capabilities.status, 200);
     assert.equal(capabilities.headers.get("cache-control"), "no-store");
     const reported = await capabilities.json();
-    assert.deepEqual(Object.keys(reported).sort(), ["batch", "dedicated"]);
+    assert.deepEqual(Object.keys(reported).sort(), ["batch", "dedicated", "zhaopin"]);
+    assert.equal(typeof reported.zhaopin, "boolean");
     assert.ok(["ready", "not-configured"].includes(reported.batch));
     assert.equal(reported.dedicated, true);
     assert.equal(calls.length, 0, "capability probing cannot start a platform session");

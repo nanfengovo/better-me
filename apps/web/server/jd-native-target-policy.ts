@@ -1,7 +1,7 @@
 import { closeNativeTarget, nativeUnavailable, type CdpObject, type NativeCdp, type NativeCdpEvent, type NativeTargetList } from "./jd-native-cdp";
 
 export type NativeTargetPolicyOptions = {
-  allow(url: string): boolean;
+  allow(url: string, resourceType: string): boolean;
   /** Only actual Fetch denials in the seven diagnostic resource classes are reported. */
   onIssue(url: string, type: string): void;
   /** Called only after a popup target's disappearance and base survival were confirmed. */
@@ -211,9 +211,9 @@ export function createNativeTargetPolicy(cdp: NativeCdp, baseId: string, options
       const request = object(params.request);
       if (!request || typeof request.url !== "string" || typeof params.requestId !== "string") throw broken();
       const url = request.url;
-      let allowed = false;
-      if (entry.mode === "allowed" && !failure) { try { allowed = options.allow(url); } catch { broken(); } }
       const type = typeof params.resourceType === "string" ? params.resourceType.toLowerCase() : "other";
+      let allowed = false;
+      if (entry.mode === "allowed" && !failure) { try { allowed = options.allow(url, type); } catch { broken(); } }
       if (!allowed && RESOURCE_TYPES.has(type)) callback(() => options.onIssue(url, type));
       track(command(allowed ? "Fetch.continueRequest" : "Fetch.failRequest", allowed ? { requestId: params.requestId } : { requestId: params.requestId, errorReason: "BlockedByClient" }, entry.sessionId).catch(() => { throw broken(); }));
     }

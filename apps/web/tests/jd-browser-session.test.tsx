@@ -1130,6 +1130,23 @@ test("检查当前窗口不导航且不返回认证正文，安全验证后同�
   } finally { await f.manager.closeAll(); }
 });
 
+test("猎聘搜索停在已观测的安全中心页面，返回同一查询后可继续", async () => {
+  const f = fixture();
+  const request = buildPlatformSearchRequest({ provider: "liepin", keyword: "软件开发" });
+  const securityUrl = "https://safe.liepin.com/page/liepin/captchaPage_ip_PC";
+  try {
+    const info = await f.manager.startSearch(owner, request.input);
+    f.setSnapshot({ url: securityUrl, html: "<main>行为异常，访问受限</main>", title: "安全中心-验证码" });
+    assert.equal((await f.manager.inspect(owner, info.sessionId)).gate, "verification_required");
+    await assert.rejects(f.manager.readSearch(owner, info.sessionId), isFailure("verification_required"));
+    assert.equal(f.page.url(), securityUrl);
+    assert.deepEqual(f.navigations, [request.url]);
+    assert.equal(f.count().closed, 0);
+    f.setSnapshot({ url: request.url, html: '<main class="search-empty">暂无相关职位</main>', title: "岗位搜索" });
+    assert.equal((await f.manager.readSearch(owner, info.sessionId)).status, "empty");
+  } finally { await f.manager.closeAll(); }
+});
+
 test("检查区分原岗正文、错岗、平台中转和未知页，登录/验证状态独立返回", async () => {
   const f = fixture();
   try {
@@ -1976,12 +1993,12 @@ test("路由逐资源校验并拒绝弹窗导航，验证页允许显示，WebSo
       ["https://www.liepin.com/", "abort"],
     ]) {
       let action = "";
-      const route = { request: () => ({ url: () => url, isNavigationRequest: () => true, frame: () => ({ page: () => f.page }) }), abort: async () => { action = "abort"; }, continue: async () => { action = "continue"; } } as unknown as Route;
+      const route = { request: () => ({ url: () => url, resourceType: () => "document", isNavigationRequest: () => true, frame: () => ({ page: () => f.page }) }), abort: async () => { action = "abort"; }, continue: async () => { action = "continue"; } } as unknown as Route;
       await f.requestRoute()(route);
       assert.equal(action, expected);
     }
     let popupAborted = false;
-    await f.requestRoute()({ request: () => ({ url: () => source, isNavigationRequest: () => true, frame: () => ({ page: () => ({}) }) }), abort: async () => { popupAborted = true; } } as unknown as Route);
+    await f.requestRoute()({ request: () => ({ url: () => source, resourceType: () => "document", isNavigationRequest: () => true, frame: () => ({ page: () => ({}) }) }), abort: async () => { popupAborted = true; } } as unknown as Route);
     assert.equal(popupAborted, true);
     let socketClosed = false; f.socketRoute()({ close: () => { socketClosed = true; } }); assert.equal(socketClosed, true);
     let popupClosed = false; f.page.emit("popup", { close: async () => { popupClosed = true; } }); assert.equal(popupClosed, true);

@@ -330,6 +330,8 @@ export type StreetSearchHit = {
 
 export type NearbyCompanyKind = "company" | "research" | "park";
 
+export type NearbyOfficeJobs = { companyId: string; jobIds: string[]; locationIds: string[] };
+
 export type NearbyCompanyHit = {
   id: string;
   name: string;
@@ -344,8 +346,8 @@ export type NearbyCompanyHit = {
   ownershipColor: string;
   ownershipReason?: string;
   sourceTag?: "osm-map" | "street-web";
-  /** Number of matching jobs already indexed in BetterMe's local dataset, if any. */
-  indexedJobCount?: number;
+  /** Explicitly open jobs linked to this employer and this office in the local index. */
+  officeJobs?: NearbyOfficeJobs;
 };
 
 export type NearbyCompaniesGeoJson = {
@@ -653,9 +655,6 @@ export async function requestNearbyCompanies(
         : "#38BDF8",
       ...(typeof rec.ownershipReason === "string" && rec.ownershipReason.trim() ? { ownershipReason: rec.ownershipReason.trim() } : {}),
       ...(rec.sourceTag === "street-web" || rec.sourceTag === "osm-map" ? { sourceTag: rec.sourceTag } : {}),
-      ...(typeof rec.indexedJobCount === "number" && Number.isFinite(rec.indexedJobCount) && rec.indexedJobCount > 0
-        ? { indexedJobCount: Math.round(rec.indexedJobCount) }
-        : {}),
     });
   }
   return hits;
@@ -671,9 +670,9 @@ export function buildNearbyCompaniesGeoJson(
     const company = companies[index]!;
     if (!isValidLngLat(company.longitude, company.latitude)) continue;
     const distanceText = formatDistanceLabel(company.distanceMeters);
-    const indexedJobCount = company.indexedJobCount ?? 0;
+    const indexedJobCount = company.officeJobs?.jobIds.length ?? 0;
     const mapLabel = indexedJobCount > 0
-      ? `${company.shortName} · ${indexedJobCount}岗 · ${distanceText}`
+      ? `${company.shortName} · ${indexedJobCount}岗在招 · ${distanceText}`
       : `${company.shortName} · ${distanceText}`;
     const selected = Boolean(selectedCompanyId && company.id === selectedCompanyId);
     features.push({

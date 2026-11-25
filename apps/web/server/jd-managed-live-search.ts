@@ -154,12 +154,12 @@ async function captureOwnedSearch(
     signal?.throwIfAborted();
     connection = await pageConnection(page, plan, signal);
     const result = await captureProviderViaNativeCdp(connection.cdp, plan, [], input.keyword, signal,
-      input.interactiveWaitMs, input.depth, input.maxPages, async () => false, onProgress, dependencies.retainDiagnostic, {
+      plan.provider === "zhaopin" ? 0 : input.interactiveWaitMs, input.depth, input.maxPages, async () => false, onProgress, dependencies.retainDiagnostic, {
         async acquire(active, provider, url) {
           if (active !== connection?.cdp || provider !== plan.provider || url !== plan.url) throw nativeUnavailable();
           return { targetId: connection.targetId, resumeCurrent: Boolean(usablePrior), observeOwnedUrl() {}, async release(_reusable, preserve) { hold = Boolean(preserve); } };
         },
-      }, visualRecovery);
+      }, plan.provider === "zhaopin" ? undefined : visualRecovery);
     if (hold && (result.status === "login_required" || result.status === "verification_required") && (!prior || usablePrior)) {
       heldGates.set(plan.platform, { page, owner, url: plan.url, proxyUrl, status: result.status, busy: false });
       result.warnings.push("请在招聘专用浏览器完成登录或验证，返回原搜索页后继续。");

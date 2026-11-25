@@ -358,7 +358,7 @@ test("启动失败可重试，路由策略和WebSocket限制适用于持久conte
   const lease = await runtime.acquire("BOSS直聘", operation());
   const outcomes: string[] = [];
   for (const url of [source, "https://m.liepin.com/job/123.shtml", "http://m.zhipin.com/", "https://m.zhipin.com.evil.test/"]) {
-    await context.routes[0]({ request: () => ({ url: () => url }), continue: async () => { outcomes.push("continue"); }, abort: async () => { outcomes.push("abort"); } } as unknown as Route);
+    await context.routes[0]({ request: () => ({ url: () => url, resourceType: () => "document" }), continue: async () => { outcomes.push("continue"); }, abort: async () => { outcomes.push("abort"); } } as unknown as Route);
   }
   assert.deepEqual(outcomes, ["continue", "abort", "abort", "abort"]);
   let sockets = 0;

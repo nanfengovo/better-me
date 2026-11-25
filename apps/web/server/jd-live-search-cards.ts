@@ -8,6 +8,8 @@ import {
   type ReviewedSearchCard,
 } from "@better-me/source-adapters";
 import { z } from "zod";
+import { JdExtractionError } from "../src/lib/jd-errors";
+import { managedJobBrowserAvailable } from "./jd-persistent-browser";
 import type { NativeCdp } from "./jd-native-cdp";
 import type { JobSearchCard } from "./jd-search-capture";
 import type { JobPlatform } from "../src/lib/jd-source";
@@ -19,7 +21,7 @@ export const LiveBatchSearchInputSchema = z.object({
     .refine((value) => resolvePlatformSearchRegion(value) !== undefined, "未找到该地区的明确映射；请重新选择搜索地区。")
     .optional(),
   districtCode: z.string().regex(/^\d{6}$/).optional(),
-  providers: z.array(PlatformSearchProviderSchema).min(1).max(7).optional(),
+  providers: z.array(PlatformSearchProviderSchema).min(1).max(8).optional(),
   interactiveWaitMs: z.number().int().min(0).max(120_000).optional(),
   depth: z.enum(["quick", "standard", "deep"]).optional(),
   maxPages: z.number().int().min(1).max(50).optional(),
@@ -30,6 +32,22 @@ export const LiveBatchSearchInputSchema = z.object({
   path: ["collectionSessionId"], message: "视觉兜底需要本轮后台采集会话，不能独立操作其他页面。",
 });
 export type LiveBatchSearchInput = z.infer<typeof LiveBatchSearchInputSchema>;
+
+/** Dedicated browser opt-in while the live Zhaopin layout is still being verified. */
+export function zhaopinSearchAvailable(): boolean {
+  return process.env.BETTERME_ENABLE_ZHAOPIN_SEARCH === "1" && managedJobBrowserAvailable();
+}
+
+export function requireZhaopinSearch(
+  options: { keyword: string; browserMode?: LiveBatchSearchInput["browserMode"] }, runtime: { embedded?: boolean } = {},
+): void {
+  if (!runtime.embedded && (!zhaopinSearchAvailable() || options.browserMode === "chrome-cdp")) throw new JdExtractionError({
+    code: "service_unavailable", stage: "service", message: "智联批量读取需要已启用的招聘专用浏览器。",
+  });
+  if (!options.keyword.trim()) throw new JdExtractionError({
+    code: "invalid_link", stage: "service", message: "请输入明确的智联招聘搜索关键词。",
+  });
+}
 
 /** A bounded initialization grace, never a retry or a way around a platform gate. */
 export function isHarvestBootstrapRequest(provider: PlatformSearchProvider, type: string, value: unknown): boolean {
@@ -89,7 +107,7 @@ export function liveBatchProviderPageBudget(
   depth: "quick" | "standard" | "deep" = "standard",
   requested?: number,
 ): number {
-  return provider === "boss" ? 1 : liveBatchPageBudget(depth, requested);
+  return provider === "boss" || provider === "zhaopin" ? 1 : liveBatchPageBudget(depth, requested);
 }
 
 /**

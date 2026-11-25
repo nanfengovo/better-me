@@ -194,16 +194,14 @@ function button(text: string) {
 }
 async function openCollection() { await act(async () => button("采集新岗位").click()); }
 function resultsHeading() { return dom.document.querySelector(".atlas-results-heading h2")!.textContent!; }
-function exactDemoBucket() {
-  const demo = createAtlasDemo();
-  const job = demo.jobs[0]!;
-  const location = demo.locations.find(item => job.locationIds.includes(item.id))!;
-  return {
-    id: "synthetic-exact-office-address", label: "Synthetic reviewed office address",
-    latitude: location.coordinates!.latitude, longitude: location.coordinates!.longitude,
-    jobIds: [job.id], locationIds: [location.id], jobCount: 1, pinCount: 1, displayGrade: "address" as const,
-    categories: [{ ruleId: "synthetic", label: "Synthetic", color: "#315b64", jobCount: 1 }],
-  } as NonNullable<AtlasPrototypeProps["buckets"]>[number];
+async function renderOfficeMap() {
+  const data = createAtlasDemo();
+  const location = data.locations.find(item => data.jobs[0]!.locationIds.includes(item.id))!;
+  Object.assign(location, { kind: "office", precision: "address" });
+  installWorkspaceFetch(async () => sourceResponse(AtlasDatasetSchema.parse(data)));
+  await render(true, false); await connectFixture();
+  await waitFor(() => mapProps?.buckets.some(entry => entry.locationIds.includes(location.id)) === true, "address bucket in the current query");
+  return mapProps!.buckets.find(entry => entry.locationIds.includes(location.id))!;
 }
 function changeInput(element: HTMLInputElement, value: string) {
   Object.getOwnPropertyDescriptor(dom.HTMLInputElement.prototype, "value")!.set!.call(element, value);
@@ -485,10 +483,9 @@ test("manual source disclosure closes its own panels without collapsing independ
 });
 
 test("selecting an exact map location filters its jobs while the map keeps the complete search", async () => {
-  await render();
+  const location = await renderOfficeMap();
   assert.equal(dom.document.querySelectorAll(".atlas-job-card").length, 22);
-  assert.equal(mapProps!.buckets.length, 0, "synthetic city-centre estimates are not office-address map points");
-  const location = exactDemoBucket();
+  assert.equal(mapProps!.buckets.length, 1, "only the source-backed office enters the map");
   const originalBucketIds = mapProps!.buckets.map(bucket => bucket.id);
   await flush(() => mapProps!.onPick!(location));
   assert.equal(dom.document.querySelectorAll(".atlas-job-card").length, 1);
@@ -526,8 +523,7 @@ test("domestic mode exposes only province-city-district controls and never inven
 });
 
 test("switching workspace active state preserves search inputs and selected city", async () => {
-  await render();
-  const location = exactDemoBucket();
+  const location = await renderOfficeMap();
   await flush(() => mapProps!.onPick!(location));
   const before = mapMounts;
   await render(false); await render(true);
@@ -537,8 +533,7 @@ test("switching workspace active state preserves search inputs and selected city
 });
 
 test("sorting within a selected office location keeps the location selection", async () => {
-  await render();
-  const location = exactDemoBucket();
+  const location = await renderOfficeMap();
   await flush(() => mapProps!.onPick!(location));
   const select = dom.document.querySelector<HTMLSelectElement>('[aria-label="岗位排序"]')!;
   await flush(() => { select.value = "salary"; select.dispatchEvent(new dom.Event("change", { bubbles: true })); });
@@ -567,8 +562,7 @@ test("changing from an overseas location to domestic mode clears the foreign foc
 });
 
 test("the last street camera is passed back after workspace deactivation and does not discard a location selection", async () => {
-  await render();
-  const location = exactDemoBucket();
+  const location = await renderOfficeMap();
   await flush(() => mapProps!.onPick!(location));
   const view = { center: [121.47, 31.23] as [number, number], zoom: 13.4, bearing: 24, pitch: 42, bounds: [121.4, 31.2, 121.5, 31.3] as [number, number, number, number] };
   await flush(() => mapProps!.onViewChange!(view));
@@ -1014,7 +1008,7 @@ test("source region alignment remains automatic when the current filters hide ev
   assert.ok(statusReads > 0, "background region alignment must not require a matching job to already exist");
   assert.equal([...dom.document.querySelectorAll("button")].some(node => node.textContent?.includes("按来源对齐地区与企业性质")), false,
     "the foreground manual enrichment gate is replaced by automatic tasks");
-  assert.equal(button("补全当前结果办公地点").disabled, true,
+  assert.equal(button("补全当前页办公地点").disabled, true,
     "the empty current page must not start an unscoped office lookup");
 });
 
@@ -1079,6 +1073,8 @@ test("AI penetration counts follow Shanghai and overseas filters and include mat
   assert.equal(dom.document.querySelectorAll(".atlas-job-card").length, 3);
   assert.match(dom.document.querySelector(".atlas-ai-banner-headline")!.textContent!, /当前筛选内.*2/);
   await flush(() => button("仅看关键词规则命中 (2)").click());
+  assert.equal(mapProps!.buckets.some(bucket => bucket.jobIds.includes(data.jobs[2]!.id)), false,
+    "the title-only match is excluded from the map as well as the list");
   assert.equal(dom.document.querySelectorAll(".atlas-job-card").length, 2);
   assert.ok(jobCard("合成软件工程师 1"), "Shanghai's unlocated match must remain in the AI-filtered list");
 
@@ -1903,7 +1899,7 @@ test("desktop batches occupy only the reading column and leave the card's native
   const list = grid.querySelector<HTMLElement>(".atlas-job-list")!, listPane = grid.querySelector(".atlas-results");
   const first = dom.document.querySelector<HTMLButtonElement>(".atlas-job-card")!, mounts = mapMounts;
   const readCount = routes.length; list.scrollTop = 87;
-  await flush(() => button("补全当前结果办公地点").click());
+  await flush(() => button("补全当前页办公地点").click());
   await waitFor(() => !!dom.document.querySelector('[aria-label="关闭批量地址核对"]'), "batch reading column");
   const pane = dom.document.querySelector('[aria-label="岗位办公地点批量核对面板"]')!;
   assert.equal(pane.closest('[data-workbench-pane="detail"]')?.parentElement, grid); assert.equal(pane.id, "atlas-job-detail");
@@ -1928,7 +1924,7 @@ test("batch Escape and explicit close restore the two-pane desktop workspace wit
   installWorkspaceFetch(async () => sourceResponse(createAtlasDemo()));
   await render(true, false); await connectFixture();
   const grid = dom.document.querySelector(".atlas-main-grid")!, map = grid.querySelector("[data-map-probe]"), mounts = mapMounts;
-  await flush(() => button("补全当前结果办公地点").click());
+  await flush(() => button("补全当前页办公地点").click());
   await waitFor(() => !!dom.document.querySelector('[aria-label="关闭批量地址核对"]'), "batch close action");
   const consumed = new dom.KeyboardEvent("keydown", { key: "Escape", cancelable: true }); consumed.preventDefault();
   await act(async () => dom.dispatchEvent(consumed));
@@ -1938,7 +1934,7 @@ test("batch Escape and explicit close restore the two-pane desktop workspace wit
   await act(async () => dom.dispatchEvent(new dom.KeyboardEvent("keydown", { key: "Escape" })));
   assert.equal(dom.document.querySelector('[aria-label="岗位办公地点批量核对面板"]'), null);
   assert.equal(grid.querySelector(".atlas-detail-placeholder"), null); assert.equal(grid.querySelectorAll('[data-workbench-pane]:not([hidden])').length, 2);
-  await flush(() => button("补全当前结果办公地点").click());
+  await flush(() => button("补全当前页办公地点").click());
   await waitFor(() => !!dom.document.querySelector('[aria-label="关闭批量地址核对"]'), "batch reopen");
   await flush(() => dom.document.querySelector<HTMLButtonElement>('[aria-label="关闭批量地址核对"]')!.click());
   assert.equal(grid.querySelector(".atlas-detail-placeholder"), null); assert.equal(grid.querySelectorAll('[data-workbench-pane]:not([hidden])').length, 2);
@@ -1952,7 +1948,7 @@ test("entering a batch cancels an earlier in-flight office focus instead of movi
   const saved = await saveSecondPageOffice(data);
   await waitFor(() => Boolean(release), "earlier independent office focus query");
   await flush();
-  await flush(() => button("补全当前结果办公地点").click());
+  await flush(() => button("补全当前页办公地点").click());
   await waitFor(() => !!dom.document.querySelector('[aria-label="关闭批量地址核对"]'), "next batch review");
   assert.equal(signal!.aborted, true, "the explicit next review supersedes a prior pending focus");
   await act(async () => release!()); await flush();
@@ -1982,7 +1978,7 @@ test("a batch's exact saved office is rechecked and highlighted while its readin
   });
   await render(true, false); await connectFixture();
   const grid = dom.document.querySelector(".atlas-main-grid")!, map = grid.querySelector("[data-map-probe]"), mounts = mapMounts;
-  await flush(() => button("补全当前结果办公地点").click());
+  await flush(() => button("补全当前页办公地点").click());
   await waitFor(() => !!dom.document.querySelector('[aria-label="关闭批量地址核对"]'), "batch reading");
   await flush(() => button("读取所选岗位的办公地点").click());
   await flush(() => button("核对具体办公点").click());
@@ -2072,5 +2068,205 @@ test("a live index with no exact office coordinates shows the coverage gap and a
   assert.ok(coverage);
   assert.match(coverage.textContent!, /22 个岗位/);
   assert.match(coverage.textContent!, /没有可验证的办公地址|暂无可验证办公地址/);
-  assert.ok(coverage.querySelector("button")?.textContent?.includes("补全当前结果办公地点"));
+  assert.ok(coverage.querySelector("button")?.textContent?.includes("补全当前页办公地点"));
+});
+
+test("publication filters the full index before pagination and maps only matched jobs", async () => {
+  const data = syntheticAtlas(40, "MapReview");
+  const recent = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+  const old = new Date(Date.now() - 100 * 24 * 60 * 60 * 1000).toISOString();
+  data.jobs.forEach((job,index) => { job.title.value = `Synthetic visibility ${index}`; job.updatedAt = index === 39 ? old : recent; });
+  data.observations.forEach((obs,index) => { obs.sourcePublishedAt = index === 39 ? recent : old; });
+  Object.assign(data.locations[39]!, { precision: "address", countryCode: "CN",
+    coordinates: { latitude: 31.25, longitude: 121.45, coordinateSystem: "WGS84" } });
+  installWorkspaceFetch(async () => sourceResponse(AtlasDatasetSchema.parse(data)));
+  await render(true, false); await connectFixture();
+  await waitFor(() => dom.document.querySelectorAll(".atlas-job-card").length === 30, "first page of synthetic jobs");
+  const sort = dom.document.querySelector<HTMLSelectElement>('[aria-label="岗位排序"]')!;
+  await flush(() => { sort.value = "updated"; sort.dispatchEvent(new dom.Event("change", { bubbles: true })); });
+
+  await flush(() => button("3天内").click());
+  await waitFor(() => dom.document.querySelectorAll(".atlas-job-card").length === 1, "filtered index page");
+  assert.ok(jobCard("Synthetic visibility 39"));
+  assert.deepEqual(new Set(mapProps!.buckets.flatMap(bucket => bucket.jobIds)), new Set([data.jobs[39]!.id]));
+  assert.equal(dom.document.querySelector(".atlas-pager"), null);
+  assert.equal(dom.document.querySelector(".atlas-map-footer .atlas-stat-grid strong")?.textContent, "1");
+});
+
+test("live collection keeps office points when index is sorted by distance", async () => {
+  const data = createAtlasDemo();
+  const pageUrl = "https://www.liepin.com/zhaopin/?key=Rust";
+  const url = "https://www.liepin.com/job/123456789.shtml";
+  const title = "Synthetic live Rust role";
+
+  const job = data.jobs.find(job=>job.locationIds.some(id=>data.locations.find(loc=>loc.id===id)?.countryCode==="US"))!;
+  const company = data.companies.find(entry => entry.id === job.companyId)!.names[0]!;
+  const loc = data.locations.find(loc=>job.locationIds.includes(loc.id))!;
+  loc.precision="address"; loc.coordinates={latitude:40.7,longitude:-74.,coordinateSystem:"WGS84"};
+  job.title.value=title;
+  const listing = data.listings.find(row=>job.listingIds.includes(row.id))!;
+  listing.canonicalUrl=url;
+  dom.localStorage.setItem("better-me:atlas-anchor:v1",JSON.stringify({ref:"synth-anchor",latitude:40.68,longitude:-74.,coordinateSystem:"WGS84"}));
+  let captures = 0;
+  installWorkspaceFetch(async (request, init) => {
+    const path = new URL(String(request), dom.location.href).pathname;
+    if (path === "/api/jd/search-session") {
+      const body = JSON.parse(String(init?.body));
+      assert.equal(body.action, "live-batch-search-stream");
+      captures++;
+      const result = {
+        provider: "liepin", platform: "猎聘", pageUrl, status: "ready", rawCardCount: 1, warnings: [],
+        cards: [{ platform: "猎聘", url, title, company, locationText: "United States", cardText: `${title} ${company} United States`,
+          evidence: { pageUrl, cardSelector: ".synthetic-card", fields: [
+            { field: "url", selector: "a", text: url }, { field: "title", selector: ".title", text: title },
+            { field: "company", selector: ".company", text: company },
+          ] } }],
+        coverage: { pagesVisited: 1, pageLimit: 5, scrollSteps: 0, scrollLimit: 0, cardLimit: 500,
+          stopReason: "exhausted", partial: false },
+      };
+      const streamEvents = [
+        { type: "provider-queued", provider: "liepin", platform: "猎聘", pageLimit: 5, scrollLimit: 0, cardLimit: 500 },
+        { type: "provider-start", provider: "liepin", platform: "猎聘", pageLimit: 5, scrollLimit: 0, cardLimit: 500 },
+        { type: "provider-progress", provider: "liepin", platform: "猎聘", pagesVisited: 1, scrollSteps: 0, cardsCaptured: 1, pageLimit: 5, scrollLimit: 0, cardLimit: 500 },
+        { type: "provider-result", result },
+        { type: "complete", capturedAt: "2026-10-26T00:00:00.000Z", providers: ["liepin"] },
+      ];
+      return new Response(streamEvents.map(event => `data: ${JSON.stringify(event)}\n\n`).join(""), {
+        headers: { "Content-Type": "text/event-stream; charset=utf-8" },
+      });
+    }
+    if (path === "/api/v1/jobs/reviewed-cards/preview") {
+      // A live receipt remains visible even when this isolated fixture declines
+      // local indexing. No source/job repository is accessed by this UI test.
+      return Response.json({ ok: false, requestId: "synthetic-import-declined",
+        error: { code: "invalid-input", message: "Synthetic fixture does not import cards." } }, { status: 422 });
+    }
+    assert.equal(path, "/api/v1/dataset/export");
+    return sourceResponse(data);
+  }, undefined, "ready");
+  await render(true, false); await connectFixture();
+  await flush(() => changeInput(dom.document.querySelector<HTMLInputElement>('[aria-label="搜索地图岗位"]')!, "Rust"));
+  const country = dom.document.querySelector<HTMLSelectElement>('[aria-label="工作国家或地区"]')!;
+  await flush(() => { country.value = "US"; country.dispatchEvent(new dom.Event("change", { bubbles: true })); });
+
+  const sort = dom.document.querySelector<HTMLSelectElement>('[aria-label="岗位排序"]')!;
+  await flush(() => { sort.value="distance"; sort.dispatchEvent(new dom.Event("change",{bubbles:true})); });
+  assert.equal(mapProps!.buckets.length,1);
+  await flush(() => button("全网重新抓取").click());
+  await waitFor(() => dom.document.querySelector(".atlas-live-harvest-results") && mapProps!.buckets.length === 1, "live receipt and original mapped job");
+  assert.doesNotMatch(dom.document.body.textContent!, /请先设置本次查询的本地距离参照点/);
+  assert.equal(captures, 1);
+  assert.ok(dom.document.querySelector(".atlas-live-harvest-results"), "the original scope must show its actual live receipt first");
+  assert.match(dom.document.querySelector(".atlas-live-harvest-card h4")!.textContent!, /Synthetic live Rust role/);
+});
+
+test("a mixed collection preserves confirmed official jobs in the default map and list when a platform needs login", async () => {
+  const before = searchFixture(true);
+  const after = syntheticAtlas(1, "official-mixed");
+  after.revision = 2;
+  after.sources = [before.sources[0]!];
+  after.listings[0]!.sourceId = after.sources[0]!.sourceId;
+  const jobId = after.jobs[0]!.id;
+  let syncs = 0, captures = 0;
+  installWorkspaceFetch(async (url, init) => {
+    const path = new URL(String(url), dom.location.href).pathname;
+    if (path === "/api/v1/dataset/export") return sourceResponse(syncs ? after : before);
+    if (path === "/api/v1/sources/atlas-demo/sync") {
+      syncs++;
+      const receipt = sourceReceipt(JSON.parse(String(init?.body)).scope);
+      return sourceResponse({ ...receipt, run: { ...receipt.run, status: "completed",
+        summary: { records: 1, added: 1, changed: 0, unchanged: 0, pages: 1, partial: false, confirmedJobIds: [jobId] } } });
+    }
+    assert.equal(path, "/api/jd/search-session");
+    assert.equal(JSON.parse(String(init?.body)).action, "live-batch-search-stream");
+    captures++;
+    const result = { provider: "liepin", platform: "猎聘", pageUrl: "https://www.liepin.com/zhaopin/?key=C%23",
+      status: "login_required", cards: [], rawCardCount: 0, warnings: [],
+      coverage: { pagesVisited: 1, pageLimit: 5, scrollSteps: 0, scrollLimit: 1, cardLimit: 500, stopReason: "gate", partial: true, failureKind: "login" } };
+    const events = [{ type: "provider-result", result }, { type: "complete", capturedAt: "2026-11-25T01:00:00.000Z", providers: ["liepin"] }];
+    return new Response(events.map(event => `data: ${JSON.stringify(event)}\n\n`).join(""), { headers: { "Content-Type": "text/event-stream" } });
+  }, undefined, "ready");
+  await render(true, false); await connectFixture();
+  await flush(() => changeInput(dom.document.querySelector<HTMLInputElement>('[aria-label="搜索地图岗位"]')!, "C#"));
+  await openCollection();
+  await waitFor(() => dom.document.querySelector<HTMLSelectElement>("#atlas-collection-channel")?.value === "both", "both collection channels");
+  await flush(() => button("确认开始采集").click());
+  await waitFor(() => !button("采集新岗位").disabled && Boolean(dom.document.querySelector(".atlas-job-card")), "official job in the default collection list");
+  assert.equal(syncs, 1);
+  assert.ok(captures > 0);
+  assert.match(dom.document.querySelector(".atlas-results-heading h2")!.textContent!, /本轮已入库岗位.*1/);
+  assert.deepEqual(mapProps?.buckets.flatMap(bucket => bucket.jobIds), [jobId]);
+  assert.match(dom.document.querySelector(".atlas-harvest-progress")!.textContent!, /登录/);
+});
+
+test("an office selection disappears with its pin after a newer index removes its coordinates", async () => {
+  const before = syntheticAtlas(5, "retired-office");
+  before.revision = 21;
+  before.locations[0]!.raw = "上海浦东办公园区（合成旧址）";
+  const after = structuredClone(before);
+  after.revision = 22;
+  after.locations[0]!.raw = "上海（仅有城市）";
+  delete after.locations[0]!.coordinates;
+  after.locations[0]!.precision = "city";
+  let latest = before;
+  installWorkspaceFetch(async () => sourceResponse(AtlasDatasetSchema.parse(latest)));
+  await render(true, false); await connectFixture();
+  await waitFor(() => mapProps?.buckets.length === 2, "two office pins");
+  const selected = mapProps!.buckets.find(bucket => bucket.jobIds.includes(before.jobs[0]!.id))!;
+  await flush(() => mapProps!.onPick!(selected));
+  assert.match(resultsHeading(), /浦东办公园区/);
+  assert.equal(dom.document.querySelectorAll(".atlas-job-card").length, 1);
+
+  latest = after;
+  await flush(() => button("重新读取索引").click());
+  await waitFor(() => mapProps?.buckets.length === 1 && dom.document.querySelectorAll(".atlas-job-card").length === 5, "new revision and unscoped list");
+  assert.equal(mapProps!.selectedBucketId, undefined);
+  assert.doesNotMatch(resultsHeading(), /浦东办公园区/);
+});
+
+test("a nearby company's open-office action scopes the query to confirmed job and location IDs", async () => {
+  const data = syntheticAtlas(4, "nearby-office");
+  const office = data.locations[0]!;
+  const company = data.companies[0]!;
+  const job = data.jobs[0]!;
+  office.streetAddress = "浦东合成路88号";
+  job.status = "open";
+  Object.assign(data.observations[0]!, { availability: "open", availabilityMethod: "detail-explicit",
+    availabilityVerifiedAt: data.observations[0]!.fetchedAt });
+  job.title.value = "合成办公点开发岗";
+  const remoteOffice = data.locations[1]!;
+  Object.assign(remoteOffice, { countryCode: "CN", city: "北京", precision: "address",
+    coordinates: { latitude: 39.9, longitude: 116.4, coordinateSystem: "WGS84" } });
+  job.locationIds.push(remoteOffice.id);
+
+  const otherOfficeJob = data.jobs[2]!;
+  otherOfficeJob.companyId = company.id;
+  otherOfficeJob.status = "open";
+  otherOfficeJob.locationIds = [remoteOffice.id];
+  data.listings[2]!.locationIds = [remoteOffice.id];
+  Object.assign(data.observations[2]!, { availability: "open", availabilityMethod: "detail-explicit",
+    availabilityVerifiedAt: data.observations[2]!.fetchedAt });
+  const unresolved = data.jobs[3]!;
+  unresolved.companyId = company.id;
+  unresolved.locationIds = [office.id];
+
+  installWorkspaceFetch(async input => {
+    if (new URL(String(input), dom.location.href).pathname === "/api/network/nearby-companies") {
+      return Response.json({ ok: true, companies: [{
+        id: "synthetic-nearby-poi", name: company.names[0], longitude: office.coordinates!.longitude,
+        latitude: office.coordinates!.latitude, streetAddress: office.streetAddress,
+      }] });
+    }
+    return sourceResponse(AtlasDatasetSchema.parse(data));
+  });
+  await render(true, false); await connectFixture();
+  await flush(() => mapProps!.onScanViewportArea!({ latitude: office.coordinates!.latitude, longitude: office.coordinates!.longitude }));
+  await waitFor(() => mapProps?.nearbyCompanies?.some(item => item.id === "synthetic-nearby-poi" && item.officeJobs?.jobIds[0] === job.id) === true, "office evidence at the nearby POI");
+
+  await flush(() => button("查看此处 1 个在招岗").click());
+  await waitFor(() => mapProps?.buckets.length === 1 && dom.document.querySelectorAll(".atlas-job-card").length === 1, "the nearby office query");
+  assert.deepEqual(mapProps!.buckets[0]!.jobIds, [job.id]);
+  assert.deepEqual(mapProps!.buckets[0]!.locationIds, [office.id]);
+  assert.ok(jobCard(job.title.value));
+  assert.equal(dom.document.querySelector<HTMLInputElement>('[aria-label="搜索地图岗位"]')?.value, "");
 });

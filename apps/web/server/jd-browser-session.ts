@@ -399,7 +399,7 @@ export function createBrowserSessionManager(options: BrowserSessionOptions = {})
             let foreignNavigation = false;
             try { foreignNavigation = request.isNavigationRequest() && !!session.page && request.frame().page() !== session.page; }
             catch { /* Frame metadata may be unavailable during navigation; it must not abort an otherwise allowed resource. */ }
-            if (session.closed || !allowedBrowserResource(request.url(), session.platform)
+            if (session.closed || !allowedBrowserResource(request.url(), session.platform, request.resourceType())
               || foreignNavigation) {
               session.blockedRequests.add(request);
               resourceIssue(session, request, "blocked_by_tool");

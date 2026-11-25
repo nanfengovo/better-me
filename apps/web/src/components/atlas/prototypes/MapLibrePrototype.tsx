@@ -2630,7 +2630,7 @@ export function MapLibrePrototype(props: AtlasPrototypeProps) {
         {hoverNearbyCard.company.streetAddress && <span className="atlas-hover-subaddr">{hoverNearbyCard.company.streetAddress}</span>}
         <span>
           {hoverNearbyCard.company.ownershipLabel} · 距定位 {formatDistanceLabel(hoverNearbyCard.company.distanceMeters)}
-          {hoverNearbyCard.company.indexedJobCount ? ` · 库内 ${hoverNearbyCard.company.indexedJobCount} 岗` : " · 点击查在招"}
+          {hoverNearbyCard.company.officeJobs?.jobIds.length ? ` · 此处 ${hoverNearbyCard.company.officeJobs.jobIds.length} 岗在招` : " · 招聘待核实"}
         </span>
       </div>
     )}
@@ -2670,17 +2670,17 @@ export function MapLibrePrototype(props: AtlasPrototypeProps) {
               className="atlas-nearby-primary-action"
               onClick={() => latest.current.onSearchNearbyCompanyJobs?.(selectedCompany)}
             >
-              {selectedCompany.indexedJobCount
-                ? `查看库内 ${selectedCompany.indexedJobCount} 个在招岗（不限工种）`
-                : `全网搜「${selectedCompany.searchKeyword}」全职能岗`}
+              {selectedCompany.officeJobs?.jobIds.length
+                ? `查看此处 ${selectedCompany.officeJobs.jobIds.length} 个在招岗`
+                : `搜索「${selectedCompany.searchKeyword}」的岗位`}
             </button>
-            {Boolean(selectedCompany.indexedJobCount) && latest.current.onFilterNearbyCompanyJobs && (
+            {Boolean(selectedCompany.officeJobs?.jobIds.length) && latest.current.onHarvestNearbyCompanyJobs && (
               <button
                 type="button"
                 className="atlas-nearby-secondary-action"
-                onClick={() => latest.current.onFilterNearbyCompanyJobs?.(selectedCompany)}
+                onClick={() => latest.current.onHarvestNearbyCompanyJobs?.(selectedCompany)}
               >
-                全网补搜
+                搜索该公司其他岗位
               </button>
             )}
           </div>

@@ -8,15 +8,16 @@ const url = z.string().url().max(8_000).refine(value => {
   const parsed = new URL(value);
   return !parsed.username && !parsed.password && [...parsed.searchParams.keys()].every(key => !/^(?:access_?token|refresh_?token|token|authorization|cookie|session(?:id)?|password|secret|api_?key)$/i.test(key));
 });
-export const JournalProviderSchema = z.enum(["liepin", "51job", "boss", "linkedin", "seek", "indeed", "gradconnection"]);
-const platform = z.enum(["猎聘", "51JOB", "BOSS直聘", "LinkedIn", "Seek", "Indeed", "GradConnection"]);
-const platforms = { liepin: "猎聘", "51job": "51JOB", boss: "BOSS直聘", linkedin: "LinkedIn", seek: "Seek", indeed: "Indeed", gradconnection: "GradConnection" };
+export const JournalProviderSchema = z.enum(["liepin", "51job", "boss", "linkedin", "seek", "indeed", "gradconnection", "zhaopin"]);
+const platform = z.enum(["猎聘", "51JOB", "BOSS直聘", "LinkedIn", "Seek", "Indeed", "GradConnection", "智联招聘"]);
+const platforms = { liepin: "猎聘", "51job": "51JOB", boss: "BOSS直聘", linkedin: "LinkedIn", seek: "Seek", indeed: "Indeed", gradconnection: "GradConnection", zhaopin: "智联招聘" };
 export const JournalScopeSchema = z.string().regex(/^[a-f0-9]{64}$/);
 const id = z.string().regex(/^[A-Za-z0-9._:-]{1,200}$/);
 export const JournalRunInputSchema = z.object({
   keyword: visible(500), companyName: visible(300).optional(), region: z.string().max(1000).optional(),
   chinaSelection: z.object({ provinceCode: visible(20).optional(), cityCode: visible(20).optional(), districtCode: visible(20).optional() }).strict().optional(),
   depth: z.enum(["quick", "standard", "deep"]), maxPages: z.number().int().min(1).max(1000).optional(),
+  providers: z.array(JournalProviderSchema).min(1).max(8).refine(value => new Set(value).size === value.length).optional(),
   view: z.object({ mode: z.enum(["global", "domestic"]), country: z.string().max(100), region: z.string().max(1000), regionText: z.string().max(1000) }).strict(),
 }).strict();
 export const JournalRunSchema = z.object({
@@ -24,7 +25,7 @@ export const JournalRunSchema = z.object({
   state: z.enum(["running", "completed", "needs-attention", "cancelled", "superseded"]),
   createdAt: TimestampSchema, updatedAt: TimestampSchema,
   queryTerms: z.array(visible(500)).min(1).max(100).optional(),
-  providers: z.array(JournalProviderSchema).min(1).max(7).optional(),
+  providers: z.array(JournalProviderSchema).min(1).max(8).optional(),
 }).strict().refine(run => (run.queryTerms === undefined) === (run.providers === undefined)
   && (!run.queryTerms || new Set(run.queryTerms).size === run.queryTerms.length)
   && (!run.providers || new Set(run.providers).size === run.providers.length));

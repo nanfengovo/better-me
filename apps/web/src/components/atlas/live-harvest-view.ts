@@ -1,5 +1,6 @@
 import type { LiveBatchProviderResultClient, LiveBatchSearchReceipt, LiveBatchSearchStreamEvent } from "../../lib/platform-search-client";
 import { liveCardIdentity } from "./live-card-identity";
+import { preferLiveCardEvidence } from "./live-platform-import-utils";
 import { resolvePlatformSearchRegion } from "@better-me/source-adapters/browser-contracts";
 
 export type LiveHarvestQuery = {
@@ -152,7 +153,9 @@ export function mergeLiveHarvestViews(
     entry,
   ]));
   for (const entry of next.cards) {
-    cardsByIdentity.set(liveCardIdentity(entry.card.url, entry.provider), entry);
+    const identity = liveCardIdentity(entry.card.url, entry.provider);
+    const old = cardsByIdentity.get(identity);
+    if (!old || preferLiveCardEvidence(old.card, entry.card) !== old.card) cardsByIdentity.set(identity, entry);
   }
 
   const providersById = new Map(previous.providers.map((provider) => [provider.provider, provider]));
@@ -242,17 +245,20 @@ export function buildLiveHarvestProgressView(
   // Metadata arrives much more often than cards. Keep this path independent of
   // the accumulated card count and retain the reference used by list consumers.
   if (incoming.length > 0) {
-    const seen = new Set(cards.map((entry) => liveCardIdentity(entry.card.url, entry.provider)));
-    const appended: LiveHarvestCard[] = [];
+    const byIdentity = new Map(cards.map(entry => [liveCardIdentity(entry.card.url, entry.provider), entry]));
+    let changed = false;
     for (const entry of incoming) {
       const identity = liveCardIdentity(entry.card.url, entry.provider);
-      if (seen.has(identity)) continue;
-      seen.add(identity);
-      appended.push(entry);
-      const provider = results.get(entry.provider);
-      if (provider) results.set(entry.provider, { ...provider, cardCount: provider.cardCount + 1 });
+      const old = byIdentity.get(identity);
+      if (old && preferLiveCardEvidence(old.card, entry.card) === old.card) continue;
+      byIdentity.set(identity, entry);
+      changed = true;
+      if (!old) {
+        const provider = results.get(entry.provider);
+        if (provider) results.set(entry.provider, { ...provider, cardCount: provider.cardCount + 1 });
+      }
     }
-    if (appended.length > 0) cards = [...cards, ...appended];
+    if (changed) cards = [...byIdentity.values()];
   }
   const providers = [...results.values()];
   return {

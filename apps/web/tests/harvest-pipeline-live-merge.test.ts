@@ -86,6 +86,21 @@ test("synonym tracking links use platform identities without discarding raw capt
   assert.equal(next.results[0]!.cards.length, 2, "original keyword evidence is not mutated");
 });
 
+test("later verified location on a repeated posting keeps that entire card and search page", async () => {
+  const first = card("123456789");
+  const locationText = "上海市浦东新区";
+  const pageUrl = "https://we.51job.com/pc/search?keyword=CSharp";
+  const second = { ...first, locationText, cardText: first.cardText + " " + locationText, evidence: {
+    ...first.evidence, pageUrl, fields: [...first.evidence.fields, { field: "locationText" as const, selector: ".location", text: locationText }],
+  } };
+  const merged = mergeLiveBatchSearchReceipts([receipt("C#", [first]), receipt("CSharp", [second])], ["C#", "CSharp"]);
+  assert.equal(merged.results[0]!.cards.length, 1);
+  assert.deepEqual(merged.results[0]!.cards[0], second);
+  const laterUnverified = { ...second, locationText: "不具备证据的地址" };
+  const guarded = mergeLiveBatchSearchReceipts([receipt("C#", [first]), receipt("CSharp", [laterUnverified])], ["C#", "CSharp"]);
+  assert.deepEqual(guarded.results[0]!.cards[0], first);
+});
+
 test("merged card budget is explicit instead of returning an oversized result", () => {
   const merged = mergeLiveBatchSearchReceipts(
     [receipt("C#", [card("1"), card("2"), card("3")]), receipt(".NET", [card("4")])],

@@ -4,13 +4,14 @@ import { Loader2 } from "lucide-react";
 import type { PlatformSearchRequest, PlatformSearchInput } from "@better-me/source-adapters/browser-contracts";
 import { closeJdBrowserSession, focusJdBrowserSession, inspectJdBrowserSession, type JdBrowserSession, type JdBrowserSessionInspection } from "../../lib/jd-import";
 import { startPlatformSearch, readPlatformSearch, cancelPlatformSearch, type PlatformSearchReceipt, type PlatformSearchCard } from "../../lib/platform-search-client";
+import { recruitmentProviderForPlatform, type RecruitmentProvider } from "../../lib/recruitment-accounts-client";
 import { createJdStartRequestId } from "../../lib/jd-start-request";
 import { JdExtractionError } from "../../lib/jd-errors";
 import { snapshotFailureMessage } from "../../lib/jd-capture-diagnostics";
 import { SourcePublicationBadges } from "./JobSourceBadges";
 import "./PlatformSearchSessionPanel.css";
 
-type Props = { requests: PlatformSearchRequest[]; available?: boolean; onReviewCard?: (card: PlatformSearchCard, capturedAt: string) => void;
+type Props = { requests: PlatformSearchRequest[]; available?: boolean; embedded?: boolean; onOpenRecruitmentAccounts?: (provider?: RecruitmentProvider) => void; onReviewCard?: (card: PlatformSearchCard, capturedAt: string) => void;
   onIndexCard?: (card: PlatformSearchCard, receipt: PlatformSearchReceipt, provider: PlatformSearchRequest["provider"]) => void;
   onIndexCards?: (cards: PlatformSearchCard[], receipt: PlatformSearchReceipt, provider: PlatformSearchRequest["provider"]) => void };
 const labels: Record<PlatformSearchReceipt["status"], string> = {
@@ -50,7 +51,7 @@ const resourceDetails: Record<JdBrowserSessionInspection["resources"][number]["d
 };
 
 /** One visible browser session, explicit read/close, no automatic applications or account actions. */
-export function PlatformSearchSessionPanel({ requests, available = true, onReviewCard, onIndexCard, onIndexCards }: Props) {
+export function PlatformSearchSessionPanel({ requests, available = true, embedded = false, onOpenRecruitmentAccounts, onReviewCard, onIndexCard, onIndexCards }: Props) {
   const [provider, setProvider] = useState("liepin");
   const [session, setSession] = useState<JdBrowserSession>();
   const [scope, setScope] = useState<PlatformSearchRequest>();
@@ -110,7 +111,7 @@ export function PlatformSearchSessionPanel({ requests, available = true, onRevie
   if (!available && !pending) return null;
   return <section className="atlas-platform-reader" aria-label="平台真实搜索列表工具">
     <strong>读取原站搜索结果</strong>
-    <p>使用本机专用浏览器读取当前页，最多 50 张可见岗位卡片。需要登录或验证时，在窗口中完成后继续；可在原站翻页后再次读取。卡片摘要与完整 JD 分开，缺失薪资、地址坐标和发布时间保持未知。</p>
+    <p>{embedded ? "在 BetterMe 内读取当前页，最多 50 张可见岗位卡片。需要登录或验证时，可从招聘账号面板处理。" : "使用本机专用浏览器读取当前页，最多 50 张可见岗位卡片。需要登录或验证时，在窗口中完成后继续；可在原站翻页后再次读取。卡片摘要与完整 JD 分开，缺失薪资、地址坐标和发布时间保持未知。"}</p>
     <div className="atlas-platform-reader-actions">
       {requests.length > 0 && (
         <div className="atlas-platform-tab-group" role="tablist" aria-label="选择平台">
@@ -137,7 +138,7 @@ export function PlatformSearchSessionPanel({ requests, available = true, onRevie
       {session && <>
         <button type="button" disabled={busy} onClick={() => void read(session)}>{busy ? "正在读取…" : "再次读取当前页"}</button>
         <button type="button" disabled={busy} onClick={() => void inspect(session)}>检查页面状态</button>
-        <button type="button" disabled={busy} onClick={() => void run(async (signal) => { await focusJdBrowserSession(session, signal); })}>显示专用窗口</button>
+        {!embedded && <button type="button" disabled={busy} onClick={() => void run(async (signal) => { await focusJdBrowserSession(session, signal); })}>显示专用窗口</button>}
       </>}
       {pending && <button type="button" disabled={busy} onClick={() => void end()}>{session ? "结束搜索会话" : "结束本次搜索请求"}</button>}
     </div>
@@ -150,7 +151,7 @@ export function PlatformSearchSessionPanel({ requests, available = true, onRevie
           <strong>⚠️ 触发平台安全人机验证 / 滑块验证码</strong>
           <span>已自动熔断暂停采集以保护您的账号与 IP 信誉</span>
         </div>
-        <p>真实浏览器窗口已置顶。请在浏览器中手动滑过验证码或点击通过后，点击下方按钮立即恢复采集。</p>
+        <p>{embedded ? "请在招聘账号面板完成原站验证，然后返回这里继续读取。" : "请在专用浏览器中完成原站验证，然后继续读取。"}</p>
         <div className="atlas-platform-verification-actions">
           <button
             type="button"
@@ -163,9 +164,9 @@ export function PlatformSearchSessionPanel({ requests, available = true, onRevie
           <button
             type="button"
             disabled={busy}
-            onClick={() => void run(async (signal) => { await focusJdBrowserSession(session, signal); })}
+            onClick={embedded ? () => onOpenRecruitmentAccounts?.(recruitmentProviderForPlatform(session.platform)) : () => void run(async (signal) => { await focusJdBrowserSession(session, signal); })}
           >
-            再次置顶浏览器窗口
+            {embedded ? "招聘账号" : "再次置顶浏览器窗口"}
           </button>
         </div>
       </div>
@@ -176,7 +177,7 @@ export function PlatformSearchSessionPanel({ requests, available = true, onRevie
           <strong>🔒 原站需要账号登录</strong>
           <span>独立用户目录已启用，登录态与 Cookie 将自动持久化保存</span>
         </div>
-        <p>请在已置顶的专用浏览器窗口中登录一次（后续采集无需重复登录），完成后点击下方按钮继续。</p>
+        <p>{embedded ? "请在招聘账号面板完成原站登录，然后返回这里继续读取。" : "请在专用浏览器中登录，完成后继续读取。"}</p>
         <div className="atlas-platform-verification-actions">
           <button
             type="button"
@@ -189,9 +190,9 @@ export function PlatformSearchSessionPanel({ requests, available = true, onRevie
           <button
             type="button"
             disabled={busy}
-            onClick={() => void run(async (signal) => { await focusJdBrowserSession(session, signal); })}
+            onClick={embedded ? () => onOpenRecruitmentAccounts?.(recruitmentProviderForPlatform(session.platform)) : () => void run(async (signal) => { await focusJdBrowserSession(session, signal); })}
           >
-            再次置顶浏览器窗口
+            {embedded ? "招聘账号" : "再次置顶浏览器窗口"}
           </button>
         </div>
       </div>

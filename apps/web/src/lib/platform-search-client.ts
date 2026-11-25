@@ -1,11 +1,12 @@
 import { z } from "zod";
 import { PlatformSearchInputSchema, buildPlatformSearchRequest, type PlatformSearchInput } from "@better-me/source-adapters/browser-contracts";
-import { allowedJobUrl } from "./jd-source";
+import { allowedJobUrl, zhaopinDetailId } from "./jd-source";
+import { zhaopinSearchPage } from "@better-me/source-adapters/platform-job-identity";
 import { readJdFailure, JdExtractionError } from "./jd-errors";
 import type { JdBrowserSession } from "./jd-import";
 import { createJdStartRequestId, isJdStartRequestId } from "./jd-start-request";
 
-const platform = z.enum(["51JOB", "BOSS直聘", "猎聘", "LinkedIn", "Seek", "Indeed", "GradConnection"]);
+const platform = z.enum(["51JOB", "BOSS直聘", "猎聘", "LinkedIn", "Seek", "Indeed", "GradConnection", "智联招聘"]);
 const card = z.object({
   url: z.string().url().max(8_000), platform, title: z.string().trim().min(1).max(500),
   company: z.string().max(500).optional(), locationText: z.string().max(1_000).optional(),
@@ -41,6 +42,7 @@ const platformForProvider: Record<PlatformSearchInput["provider"], z.infer<typeo
   seek: "Seek",
   indeed: "Indeed",
   gradconnection: "GradConnection",
+  zhaopin: "智联招聘",
 };
 const liveBatchProviderResult = z.object({
   provider: PlatformSearchInputSchema.shape.provider,
@@ -74,7 +76,7 @@ const liveBatchProviderResult = z.object({
 });
 const liveBatchReceipt = z.object({
   capturedAt: z.string().datetime({ offset: true }),
-  results: z.array(liveBatchProviderResult).max(7),
+  results: z.array(liveBatchProviderResult).max(8),
   collectionSessionId: z.string().uuid().optional(),
 }).strict();
 export type PlatformSearchCard = z.infer<typeof card>;
@@ -99,8 +101,10 @@ async function request(body: unknown, signal?: AbortSignal, keepalive = false, m
 const capabilityResponse = z.object({
   batch: z.enum(["ready", "not-configured"]),
   dedicated: z.boolean(),
+  zhaopin: z.boolean().optional(),
+  embedded: z.boolean().optional(),
 }).strict();
-export type PlatformCollectionCapabilities = z.infer<typeof capabilityResponse> | { batch: "unavailable" | "failed"; dedicated: false };
+export type PlatformCollectionCapabilities = z.infer<typeof capabilityResponse> | { batch: "unavailable" | "failed"; dedicated: false; zhaopin?: false; embedded?: false };
 
 export async function readPlatformCollectionCapabilities(signal?: AbortSignal): Promise<PlatformCollectionCapabilities> {
   try {
@@ -142,6 +146,7 @@ export async function readPlatformSearch(session: JdBrowserSession, signal?: Abo
   const parsed = result.safeParse(await request({ action: "read", sessionId: session.sessionId }, signal));
   if (!parsed.success || parsed.data.platform !== session.platform) throw error("搜索服务返回的列表格式或平台不一致。");
   const receipt = parsed.data, initial = new URL(session.url), actual = new URL(receipt.url);
+  if (session.platform === "智联招聘" && !zhaopinSearchPage(receipt.url)) throw error("智联招聘搜索页的关键词或地区已改变。");
   if (actual.origin !== initial.origin || actual.pathname.replace(/\/$/, "") !== initial.pathname.replace(/\/$/, "")
     || [...new Set(initial.searchParams.keys())].some((key) => {
       const before = initial.searchParams.getAll(key), after = actual.searchParams.getAll(key);
@@ -151,8 +156,9 @@ export async function readPlatformSearch(session: JdBrowserSession, signal?: Abo
   for (const item of receipt.cards) {
     let source: ReturnType<typeof allowedJobUrl>;
     try { source = allowedJobUrl(item.url); } catch { throw error("搜索列表包含不支持的岗位来源链接。"); }
-    if (source.platform !== session.platform || item.platform !== session.platform || seen.has(source.url)) throw error("搜索列表包含重复或跨平台岗位链接。");
-    seen.add(source.url);
+    const identity = source.platform === "智联招聘" ? zhaopinDetailId(new URL(source.url)) : source.url;
+    if (source.platform !== session.platform || item.platform !== session.platform || !identity || seen.has(identity)) throw error("搜索列表包含重复或跨平台岗位链接。");
+    seen.add(identity);
   }
   if ((receipt.status === "ready" && !receipt.cards.length) || (receipt.status !== "ready" && receipt.cards.length)) throw error("搜索列表状态与实际岗位数量不一致。");
   return receipt;
@@ -281,7 +287,7 @@ async function runLivePlatformBatchSearchStream(
       results.set(event.data.result.provider, event.data.result);
       await callbacks.onEvent?.(event.data);
     } else if (payload.type === "complete") {
-      const event = z.object({ type: z.literal("complete"), capturedAt: z.string().datetime({ offset: true }), providers: z.array(PlatformSearchInputSchema.shape.provider).max(7),
+      const event = z.object({ type: z.literal("complete"), capturedAt: z.string().datetime({ offset: true }), providers: z.array(PlatformSearchInputSchema.shape.provider).max(8),
         collectionSessionId: z.string().uuid().optional() }).strict().safeParse(payload);
       if (!event.success || new Set(event.data?.providers ?? []).size !== (event.data?.providers.length ?? 0)) throw error("实时搜索最终回执无效，不能将其当作空结果。");
       if (completed) throw error("实时搜索进度流重复返回结束回执。");

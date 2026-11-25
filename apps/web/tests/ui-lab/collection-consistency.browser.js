@@ -71,11 +71,11 @@ async page => {
   await page.getByRole("button", { name: "确认开始采集", exact: true }).click();
   await page.waitForFunction(() => document.querySelectorAll(".atlas-live-card-index:not(:disabled)").length === 2, undefined, { timeout: 30000 });
   await page.waitForFunction(() => !document.querySelector('button[aria-busy="true"].atlas-source-search'));
-  await page.waitForFunction(() => document.querySelector('[aria-label="本轮与地图关联口径"]')?.textContent.includes("当前索引匹配 2 岗"));
+  await page.waitForFunction(() => document.querySelector('[aria-label="本轮与地图关联口径"]')?.textContent.includes("已入库且匹配 2 岗"));
   const scope = await page.getByLabel("本轮与地图关联口径", { exact: true }).innerText();
   const receipt = await page.getByLabel("地区过滤回执", { exact: true }).innerText();
   const statistics = await page.locator(".atlas-map-footer .atlas-stat-grid strong").allTextContents();
-  check(scope.includes("本轮地区匹配 2 张") && scope.includes("当前索引匹配 2 岗") && scope.includes("地图覆盖 0 岗"), "Unique live/index/map mismatch: " + scope);
+  check(scope.includes("本轮地区匹配 2 张平台卡片") && scope.includes("已入库且匹配 2 岗") && scope.includes("地图覆盖 0 岗"), "Unique live/index/map mismatch: " + scope);
   // Same employer text on different platforms is not proof of company identity.
   check(statistics.join(",") === "2,2,0,2", "Expected 2 jobs, 2 source companies, 0 coordinates, 2 unlocated: " + statistics);
   check(receipt.includes("地区匹配 2 张") && receipt.includes("范围外 1 张") && receipt.includes("地点待核实 1 张"), "Location evidence partition mismatch: " + receipt);
@@ -106,6 +106,12 @@ async page => {
     && audit.englishLocation.evidence.some(evidence => evidence.quote === "Shanghai, China" && evidence.selector === ".location"),
     "English location must become queryable while preserving literal source evidence and no office point");
   check(imported.length > 0 && imported.every(receipt => receipt.status === 200 && receipt.ok), "Actual import route did not succeed");
+  const coverageAction = page.getByLabel("地图地址覆盖", { exact: true }).getByRole("button", { name: "补全当前页办公地点", exact: true });
+  await coverageAction.click();
+  const review = page.getByLabel("批量核对岗位办公地点", { exact: true });
+  await review.waitFor({ state: "visible" });
+  check((await review.innerText()).includes("选择前 2 岗"), "Live cards must enable address review for the two linked index jobs");
+  await review.getByRole("button", { name: "关闭批量地址核对", exact: true }).click();
   for (let index = 0; index < 2; index++) {
     await page.getByRole("button", { name: "查看关联岗位／补全地址", exact: true }).nth(index).click();
     await page.getByLabel("地图岗位详情", { exact: true }).waitFor({ state: "visible" });

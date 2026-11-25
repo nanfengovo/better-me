@@ -24,6 +24,7 @@ export type HarvestRunInput = {
   chinaSelection?: ChinaRegionSelection;
   depth: "quick" | "standard" | "deep";
   maxPages?: number;
+  providers?: HarvestProvider[];
   view: { mode: "global" | "domestic"; country: string; region: string; regionText: string };
 };
 

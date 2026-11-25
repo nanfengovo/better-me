@@ -6,6 +6,7 @@ import { connectNativeCdp, nativeUnavailable, probeNativeCdpEndpoint, type Nativ
 import { createDesktopChrome } from "./jd-desktop-chrome";
 import { chromiumProfileOccupancy } from "./jd-chrome-profile";
 import { allowedJobUrl } from "../src/lib/jd-source";
+import { zhaopinSearchPage } from "@better-me/source-adapters/platform-job-identity";
 
 export type RealChromeStatus = {
   running: boolean;
@@ -134,6 +135,7 @@ export async function getRealChromeStatus(port = 9222): Promise<RealChromeStatus
 
 export function isRealChromeRecruitmentUrl(value: unknown): value is string {
   if (typeof value !== "string" || value.length > 2048) return false;
+  if (zhaopinSearchPage(value)) return true;
   try { allowedJobUrl(value); return true; }
   catch {
     try {

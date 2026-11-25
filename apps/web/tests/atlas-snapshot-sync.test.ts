@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import { createServer, type IncomingMessage } from "node:http";
+import { createHash } from "node:crypto";
+import { createAtlasBrowse } from "../../job-service/src/browse.ts";
+import type { ToolHandlerContext } from "@better-me/opportunities";
 import test from "node:test";
 import { AtlasClientError, queryAtlasPageDirect } from "../src/components/atlas/client.ts";
 import { createAtlasSnapshotSynchronizer } from "../src/components/atlas/snapshot-sync.ts";
@@ -93,6 +96,55 @@ test("worker cache eviction repairs from its revision state without downloading 
     assert.deepEqual(await client.readSnapshot(server.endpoint, "synthetic-token"), await repo.readSnapshot());
     assert.deepEqual(kinds, ["snapshot", "unchanged"]);
   } finally { client.dispose(); await server.close(); repo.close(); }
+});
+
+test("browse query and full evidence retain their exact server binding after eviction or worker restart", async () => {
+  const repo = openJobRepository(":memory:");
+  const browse = createAtlasBrowse(repo);
+  const seed = syntheticAtlas(1);
+  const text = seed.jobs[0]!.description + " volcanobutterfly";
+  const contentHash = createHash("sha256").update(text).digest("hex");
+  seed.jobs[0]!.description = text;
+  Object.assign(seed.snapshots[0]!, { text, contentHash });
+  Object.assign(seed.observations[0]!, { rawText: text, contentHash });
+  const context = { throwIfCancelled() {} } as ToolHandlerContext;
+  let queryRequests = 0;
+  const server = await mockServer(async (path, input) => {
+    if (path === "/api/v1/atlas/browse") return { value: await browse.read(input) };
+    if (path === "/api/v1/atlas/query") {
+      queryRequests++;
+      try { return { value: await browse.query(input, context) }; }
+      catch (error) {
+        if (!(error instanceof Error) || !("code" in error) || error.code !== "stale-version") throw error;
+        return { status: 409, raw: JSON.stringify({ ok: false, error: { code: error.code } }) };
+      }
+    }
+    assert.equal(path, "/api/v1/atlas/detail");
+    return { value: await browse.detail(input, context) };
+  });
+  const { client, requests } = compute();
+  const replacement = compute().client;
+  try {
+    await repo.importSnapshot(seed, opts("seed"));
+    const snapshot = await client.readSnapshot(server.endpoint, "synthetic-token", { view: "browse" });
+    assert.equal(snapshot.jobs[0]!.description, "");
+    const query = { search: { text: "volcanobutterfly" }, mapLevel: "location" as const };
+    const first = await client.queryPage(snapshot, query);
+    assert.equal(first.summary.totalJobs, 1);
+    assert.equal(first.summary.mappedJobs, 1);
+    for (let index = 0; index < 4; index++) await client.queryPage(syntheticAtlas(1, `other-${index}`), {});
+    assert.deepEqual(await client.queryPage(snapshot, query), first);
+    assert.deepEqual(await replacement.queryPage(snapshot, query), first);
+    assert.equal((await replacement.detail(snapshot, seed.jobs[0]!.id)).job.description, text);
+    assert.equal(queryRequests, 3);
+    assert.equal(requests.findLast(message => message.type === "install")?.header.view, "browse");
+    for (const key of ["revised-1", "revised-2"]) {
+      await repo.importSnapshot(syntheticAtlas(1, key), opts(key));
+      await replacement.readSnapshot(server.endpoint, "synthetic-token", { view: "browse" });
+    }
+    await assert.rejects(replacement.queryPage(snapshot, query, {}, { pageIndex: 0 }),
+      error => error instanceof AtlasClientError && /浏览版本已过期，请重新读取索引/.test(error.message));
+  } finally { client.dispose(); replacement.dispose(); await server.close(); repo.close(); }
 });
 
 test("concurrent UI refresh observers share one incremental read, while one observer can cancel independently", async () => {

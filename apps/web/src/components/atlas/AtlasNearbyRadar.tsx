@@ -68,7 +68,7 @@ export function AtlasNearbyRadar({
   const isCityOnly = radarCenter.source === "ip";
   const isViewportScan = radarCenter.origin === "map-viewport";
   const placeName = radarCenter.label;
-  const indexedMatchesCount = companies.filter((entry) => (entry.indexedJobCount ?? 0) > 0).length;
+  const openOfficeCount = companies.filter(company => company.officeJobs?.jobIds.length).length;
 
   return (
     <section className="atlas-nearby-radar" aria-label="周边求职公司雷达">
@@ -83,7 +83,7 @@ export function AtlasNearbyRadar({
             <span className="atlas-nearby-summary">
               {loading
                 ? "正在探测周边全行业企业与园区…"
-                : `周边 ${companies.length} 家企业（全工种可查${indexedMatchesCount > 0 ? ` · 库内 ${indexedMatchesCount} 家在招` : ""}${nearbyBuckets.length > 0 ? ` · 附近 ${nearbyBuckets.length} 处公点` : ""}）`}
+                : `周边 ${companies.length} 家企业（全工种可查${openOfficeCount > 0 ? ` · ${openOfficeCount} 处办公点有在招证据` : ""}${nearbyBuckets.length > 0 ? ` · 附近 ${nearbyBuckets.length} 处办公点` : ""}）`}
             </span>
           )}
         </div>
@@ -136,7 +136,7 @@ export function AtlasNearbyRadar({
 
       {!collapsed && isCityOnly && (
         <p className="atlas-nearby-city-hint">
-          当前仅获取到城市级网络定位（{placeName}），暂无精确街道坐标。请在地图右下角搜索街道、「地图点选」，或在任意区域放大后点击「扫此区域企业」探索周边在招单位。
+          当前仅获取到城市级网络定位（{placeName}），暂无精确街道坐标。请在地图右下角搜索街道、「地图点选」，或在任意区域放大后点击「扫此区域企业」探索周边公开企业。
         </p>
       )}
 
@@ -165,7 +165,7 @@ export function AtlasNearbyRadar({
                     type="button"
                     className="atlas-nearby-bucket-pill"
                     onClick={() => onSelectIndexedBucket(entry)}
-                    title={`${entry.bucket.label} · ${entry.bucket.jobCount} 岗${entry.outsideCurrentFilter ? "（点选自动放开当前筛选）" : ""}`}
+                    title={`${entry.bucket.label} · ${entry.bucket.jobCount} 岗${entry.outsideCurrentFilter ? "（查看这个办公点的库内岗位）" : ""}`}
                   >
                     <MapPin size={10} aria-hidden="true" />
                     <span>{entry.bucket.label}</span>
@@ -188,12 +188,12 @@ export function AtlasNearbyRadar({
             <div className="atlas-nearby-strip" role="list" aria-label="周边企业列表">
               {companies.map((company) => {
                 const isSelected = selectedCompanyId === company.id;
-                const hasIndexed = (company.indexedJobCount ?? 0) > 0;
+                const openCount = company.officeJobs?.jobIds.length ?? 0;
                 return (
                   <article
                     key={company.id}
                     role="listitem"
-                    className={`atlas-nearby-card${isSelected ? " is-selected" : ""}${hasIndexed ? " has-indexed-jobs" : ""}`}
+                    className={`atlas-nearby-card${isSelected ? " is-selected" : ""}${openCount > 0 ? " has-indexed-jobs" : ""}`}
                   >
                     <button
                       type="button"
@@ -214,24 +214,23 @@ export function AtlasNearbyRadar({
                       </div>
                     </button>
                     <div className="atlas-nearby-card-actions">
-                      <button
+                      {openCount > 0 && <button
                         type="button"
                         className="atlas-nearby-job-btn"
                         onClick={() => onFilterCompanyJobs(company)}
-                        title={`清空岗位工种/条件限制，只按「${company.searchKeyword}」筛本地全部岗位`}
                       >
                         <Search size={10} aria-hidden="true" />
-                        {hasIndexed ? `看库内 ${company.indexedJobCount} 岗` : `筛「${company.searchKeyword}」`}
-                      </button>
+                        {`查看此处 ${openCount} 个在招岗`}
+                      </button>}
                       <button
                         type="button"
                         className="atlas-nearby-harvest-btn"
                         disabled={busyHarvesting}
                         onClick={() => onHarvestCompanyJobs(company)}
-                        title={connected ? `跨平台实时检索「${company.searchKeyword}」在当前地区的在招岗位（不限工种）` : "连接本机服务或通过全网平台检索"}
+                        title={connected ? `按当前地区搜索「${company.searchKeyword}」的来源岗位` : "连接本机服务或通过全网平台检索"}
                       >
                         <Building2 size={10} aria-hidden="true" />
-                        {connected ? "全网搜全职" : "搜全网岗位"}
+                        {connected ? "搜索该公司岗位" : "打开招聘搜索"}
                       </button>
                     </div>
                   </article>

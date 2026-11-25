@@ -445,7 +445,7 @@ test("macos, search, and reverse-geocoded manual fixes display street labels whi
   ]);
 });
 
-test("nearby company helpers fetch real employers, match local indexed jobs by brand alias, and rank nearby buckets", async () => {
+test("nearby company helpers fetch real employers, match open jobs only by employer and office evidence, and rank nearby buckets", async () => {
   const companies = await requestNearbyCompanies(121.454, 31.028, 2500, async (url) => {
     assert.equal(url, "/api/network/nearby-companies?lon=121.454&lat=31.028&radius=2500");
     return {
@@ -462,7 +462,7 @@ test("nearby company helpers fetch real employers, match local indexed jobs by b
             longitude: 121.4506,
             latitude: 31.0238,
             distanceMeters: 563,
-            streetAddress: "闵行区 · 紫星路",
+            streetAddress: "闵行区 · 紫星路88号",
             ownershipLabel: "外资 / 跨国分支（待核实）",
             ownershipColor: "#76BD8A",
           },
@@ -489,30 +489,51 @@ test("nearby company helpers fetch real employers, match local indexed jobs by b
     revision: 1,
     generatedAt: "2026-11-16T00:00:00Z",
     companies: [
-      { id: "c-intel", names: ["Intel 英特尔中国"], sourceIds: [] },
+      { id: "c-intel", names: ["英特尔亚太研发有限公司"], sourceIds: [] },
+      { id: "c-similar", names: ["英特尔亚太研发软件有限公司"], sourceIds: [] },
       { id: "c-msft", names: ["Microsoft 微软"], sourceIds: [] },
     ],
     jobs: [
-      { id: "j1", companyId: "c-intel", status: "open", listingIds: [] },
-      { id: "j2", companyId: "c-intel", status: "open", listingIds: [] },
+      { id: "j1", companyId: "c-intel", status: "open", listingIds: ["listing-j1"], locationIds: ["loc-near", "loc-away"] },
+      { id: "j2", companyId: "c-intel", status: "open", listingIds: ["listing-j2"], locationIds: ["loc-near"] },
+      { id: "j-unknown", companyId: "c-intel", status: "unknown", listingIds: [], locationIds: ["loc-near"] },
+      { id: "j-away", companyId: "c-intel", status: "open", listingIds: ["listing-j-away"], locationIds: ["loc-away"] },
+      { id: "j-similar", companyId: "c-similar", status: "open", listingIds: ["listing-j-similar"], locationIds: ["loc-near"] },
       { id: "j3", companyId: "c-intel", status: "closed", listingIds: [] },
       { id: "j4", companyId: "c-msft", status: "closed", listingIds: [] },
     ],
-    listings: [],
-    observations: [],
+    listings: [
+      { id: "listing-j1", canonicalJobId: "j1", locationIds: ["loc-near"] },
+      { id: "listing-j2", canonicalJobId: "j2", locationIds: ["loc-near"] },
+      { id: "listing-j-away", canonicalJobId: "j-away", locationIds: ["loc-away"] },
+      { id: "listing-j-similar", canonicalJobId: "j-similar", locationIds: ["loc-near"] },
+    ],
+    observations: ["j1", "j2", "j-away", "j-similar"].map(id => ({
+      listingId: "listing-" + id, availability: "open", availabilityMethod: "detail-explicit", availabilityVerifiedAt: "2026-11-25T00:00:00Z",
+    })),
     snapshots: [],
-    locations: [],
+    locations: [
+      { id: "loc-near", kind: "office", precision: "address", streetAddress: "闵行区紫星路88号",
+        coordinates: { longitude: 121.4506, latitude: 31.0238 }, evidence: [{}] },
+      { id: "loc-away", kind: "office", precision: "address", streetAddress: "闵行区紫星路88号",
+        coordinates: { longitude: 116.39, latitude: 39.91 }, evidence: [{}] },
+    ],
     compensations: [],
     sources: [],
   } as any;
 
-  const enriched = enrichNearbyCompaniesWithIndex(companies, dataset);
-  assert.equal(enriched[0]?.indexedJobCount, 2);
-  assert.equal(enriched[1]?.indexedJobCount, undefined);
+  const enriched = enrichNearbyCompaniesWithIndex(companies, dataset, { longitude: 121.454, latitude: 31.028 });
+  assert.deepEqual(enriched[0]?.officeJobs, { companyId: "c-intel", jobIds: ["j1", "j2"], locationIds: ["loc-near"] });
+  assert.equal(enriched[1]?.officeJobs, undefined);
+  assert.deepEqual(enriched[2]?.officeJobs?.jobIds, ["j-similar"], "the similarly named employer keeps a separate source-backed marker");
+  const afterClosure = { ...dataset, observations: [...dataset.observations, {
+    listingId: "listing-j2", availability: "closed", availabilityMethod: "detail-explicit", availabilityVerifiedAt: "2026-11-25T01:00:00Z",
+  }] };
+  assert.deepEqual(enrichNearbyCompaniesWithIndex(companies, afterClosure, { longitude: 121.454, latitude: 31.028 })[0]?.officeJobs?.jobIds, ["j1"]);
 
   const geoJson = buildNearbyCompaniesGeoJson(enriched, "way-2");
-  assert.equal(geoJson.features.length, 2);
-  assert.equal(geoJson.features[0]?.properties.mapLabel, "英特尔亚太研发 · 2岗 · 563m");
+  assert.equal(geoJson.features.length, 3);
+  assert.equal(geoJson.features[0]?.properties.mapLabel, "英特尔亚太研发 · 2岗在招 · 563m");
   assert.equal(geoJson.features[1]?.properties.selected, true);
 
   const buckets = [
@@ -552,7 +573,7 @@ test("nearby company helpers fetch real employers, match local indexed jobs by b
     revision: 1,
     generatedAt: "2026-11-16T00:00:00Z",
     companies: [{ id: "c-mfg", names: ["精密制造股份有限公司"], sourceIds: [] }],
-    jobs: [{ id: "j-mfg", companyId: "c-mfg", status: "open", locationIds: ["l-mfg"], listingIds: [] }],
+    jobs: [{ id: "j-mfg", companyId: "c-mfg", status: "open", locationIds: ["l-mfg"], listingIds: ["listing-mfg"] }],
     locations: [
       {
         id: "l-mfg",
@@ -561,12 +582,12 @@ test("nearby company helpers fetch real employers, match local indexed jobs by b
         precision: "address",
         streetAddress: "江川东路388号",
         coordinates: { longitude: 121.4585, latitude: 31.0205 },
-        evidence: [],
+        evidence: [{}],
         verification: "unverified",
       },
     ],
-    listings: [],
-    observations: [],
+    listings: [{ id: "listing-mfg", canonicalJobId: "j-mfg", locationIds: ["l-mfg"] }],
+    observations: [{ listingId: "listing-mfg", availability: "open", availabilityMethod: "detail-explicit", availabilityVerifiedAt: "2026-11-25T00:00:00Z" }],
     snapshots: [],
     compensations: [],
     sources: [],
@@ -579,7 +600,7 @@ test("nearby company helpers fetch real employers, match local indexed jobs by b
   );
   assert.equal(recoveredBuckets.length, 1);
   assert.equal(recoveredBuckets[0]?.outsideCurrentFilter, true);
-  assert.equal(recoveredBuckets[0]?.companyKeyword, "精密制造股份有限公司");
+  assert.deepEqual(recoveredBuckets[0]?.bucket.jobIds, ["j-mfg"]);
 
   // Also supplements nearbyCompanies directly from local indexed locations when online API returns empty
   const offlineFallbackCompanies = enrichNearbyCompaniesWithIndex(
@@ -590,7 +611,7 @@ test("nearby company helpers fetch real employers, match local indexed jobs by b
   );
   assert.equal(offlineFallbackCompanies.length, 1);
   assert.equal(offlineFallbackCompanies[0]?.name, "精密制造股份有限公司");
-  assert.equal(offlineFallbackCompanies[0]?.indexedJobCount, 1);
+  assert.deepEqual(offlineFallbackCompanies[0]?.officeJobs?.jobIds, ["j-mfg"]);
 
   await requestNearbyCompanies(
     121.4585,

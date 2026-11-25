@@ -15,6 +15,8 @@ import {
   liveBatchProviderPageBudget,
   liveBatchScrollBudget,
   runLiveBatchSearch,
+  requireZhaopinSearch,
+  zhaopinSearchAvailable,
   type LiveBatchSearchInput,
   type LiveBatchSearchCallbacks,
 } from "./jd-live-batch-search";
@@ -32,6 +34,11 @@ const send = (response: ServerResponse, status: number, value: unknown) => {
 };
 
 const MAX_LIVE_STREAM_BYTES = 24 * 1024 * 1024;
+type JobSearchRuntime = {
+  run: typeof runLiveBatchSearch;
+  embedded?: boolean;
+  focusGate?: (owner: string) => Promise<boolean>;
+};
 
 export async function streamLiveBatchSearch(
   response: ServerResponse,
@@ -39,6 +46,7 @@ export async function streamLiveBatchSearch(
   operation: AbortController,
   runner: typeof runLiveBatchSearch = runLiveBatchSearch,
   owner = "internal",
+  embedded = false,
 ): Promise<void> {
   const { signal } = operation;
   response.writeHead(200, {
@@ -76,15 +84,17 @@ export async function streamLiveBatchSearch(
       if (response.destroyed || response.writableEnded || signal.aborted) finish(false);
     });
   };
+  const budget = (provider: Parameters<typeof liveBatchProviderPageBudget>[0]) => embedded && provider !== "linkedin"
+    ? { pageLimit: 1, scrollLimit: 0, cardLimit: 50 }
+    : { pageLimit: liveBatchProviderPageBudget(provider, input.depth, input.maxPages),
+      scrollLimit: liveBatchScrollBudget(provider, input.depth), cardLimit: liveBatchCardBudget(input.depth) };
   const callbacks: LiveBatchSearchCallbacks = {
     async onProviderQueued(provider, platform) {
       await writeEvent({
         type: "provider-queued",
         provider,
         platform,
-        pageLimit: liveBatchProviderPageBudget(provider, input.depth, input.maxPages),
-        scrollLimit: liveBatchScrollBudget(provider, input.depth),
-        cardLimit: liveBatchCardBudget(input.depth),
+        ...budget(provider),
       });
     },
     async onProviderStart(provider, platform) {
@@ -92,18 +102,14 @@ export async function streamLiveBatchSearch(
         type: "provider-start",
         provider,
         platform,
-        pageLimit: liveBatchProviderPageBudget(provider, input.depth, input.maxPages),
-        scrollLimit: liveBatchScrollBudget(provider, input.depth),
-        cardLimit: liveBatchCardBudget(input.depth),
+        ...budget(provider),
       });
     },
     async onProviderProgress(progress) {
       await writeEvent({
         type: "provider-progress",
         ...progress,
-        pageLimit: liveBatchProviderPageBudget(progress.provider, input.depth, input.maxPages),
-        scrollLimit: liveBatchScrollBudget(progress.provider, input.depth),
-        cardLimit: liveBatchCardBudget(input.depth),
+        ...budget(progress.provider),
       });
     },
     async onProviderResult(result) { await writeEvent({ type: "provider-result", result }); },
@@ -125,7 +131,10 @@ export async function streamLiveBatchSearch(
 }
 
 /** Uses the same browser owner and global page lease as the single-job reader. */
-export async function jobSearchMiddleware(request: IncomingMessage, response: ServerResponse, sessions: JobSessionBackend) {
+export async function jobSearchMiddleware(
+  request: IncomingMessage, response: ServerResponse, sessions: JobSessionBackend,
+  runtime: JobSearchRuntime = { run: runLiveBatchSearch },
+) {
   if (!isTrustedLocalRequest(request) || !request.headers.origin || !request.headers.host) {
     send(response, 403, { error: "平台岗位搜索仅允许本机工作台同源访问。" }); return;
   }
@@ -154,8 +163,10 @@ export async function jobSearchMiddleware(request: IncomingMessage, response: Se
     const owner = `${request.headers.origin}\n${request.headers.host}`;
     if (body.action === "capabilities") {
       send(response, 200, {
-        batch: managedJobBrowserAvailable() ? "ready" : "not-configured",
+        batch: runtime.embedded || managedJobBrowserAvailable() ? "ready" : "not-configured",
         dedicated: Boolean(sessions.startSearchRequest && sessions.readSearch),
+        zhaopin: Boolean(sessions.startSearchRequest && sessions.readSearch && (runtime.embedded || zhaopinSearchAvailable())),
+        ...(runtime.embedded ? { embedded: true } : {}),
       });
     } else if (body.action === "harvest-visual-status") {
       send(response, 200, await harvestVisualStatus());
@@ -163,6 +174,7 @@ export async function jobSearchMiddleware(request: IncomingMessage, response: Se
       const input = PlatformSearchInputSchema.safeParse(body.input);
       if (!input.success) { send(response, 400, { error: "平台、关键词或地区参数无效。" }); return; }
       if (!isJdStartRequestId(body.requestId)) { send(response, 400, { error: "搜索启动标识无效。" }); return; }
+      if (input.data.provider === "zhaopin") requireZhaopinSearch(input.data, { embedded: runtime.embedded });
       if (!sessions.startSearchRequest) throw new JdExtractionError({ code: "service_unavailable", stage: "service", message: "本机服务尚未加载可恢复搜索工具，请更新本地服务。" });
       send(response, 200, await sessions.startSearchRequest(owner, input.data, body.requestId, operation.signal));
     } else if (body.action === "cancel-start") {
@@ -177,12 +189,12 @@ export async function jobSearchMiddleware(request: IncomingMessage, response: Se
     } else if (body.action === "live-batch-search") {
       const input = LiveBatchSearchInputSchema.safeParse(body.input);
       if (!input.success) { send(response, 400, { error: "多平台实时搜索关键词或地区参数无效。" }); return; }
-      const result = await runLiveBatchSearch(input.data, operation.signal, undefined, owner);
+      const result = await runtime.run(input.data, operation.signal, undefined, owner);
       send(response, 200, result);
     } else if (body.action === "live-batch-search-stream") {
       const input = LiveBatchSearchInputSchema.safeParse(body.input);
       if (!input.success) { send(response, 400, { error: "多平台实时搜索关键词或地区参数无效。" }); return; }
-      await streamLiveBatchSearch(response, input.data, operation, undefined, owner);
+      await streamLiveBatchSearch(response, input.data, operation, runtime.run, owner, runtime.embedded);
     } else if (body.action === "release-live-search-tabs") {
       const id = z.string().uuid().safeParse(body.collectionSessionId);
       if (!id.success) { send(response, 400, { error: "采集后台会话标识无效，未操作其他页面。" }); return; }
@@ -190,7 +202,7 @@ export async function jobSearchMiddleware(request: IncomingMessage, response: Se
       const closed = managed && await releaseLiveSearchTabs(id.data, owner);
       send(response, closed ? 200 : 409, { closed });
     } else if (body.action === "focus-live-search-gate") {
-      send(response, 200, { focused: await focusManagedLiveSearchGate(owner) });
+      send(response, 200, { focused: await (runtime.focusGate ?? focusManagedLiveSearchGate)(owner) });
     } else if (body.action === "company-intelligence") {
       const input = CompanyIntelligenceLookupInputSchema.safeParse(body.input);
       if (!input.success) { send(response, 400, { error: "企业性质与办公地址查询参数无效。" }); return; }

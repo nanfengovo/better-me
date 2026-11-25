@@ -35,7 +35,7 @@ const Observation = z.object({
   pageMarkerChanged: z.boolean().optional(),
 }).strip();
 export const HarvestDiagnosticSchema = z.object({
-  provider: z.enum(["liepin", "51job", "boss", "linkedin", "seek", "indeed", "gradconnection"]),
+  provider: z.enum(["liepin", "51job", "boss", "linkedin", "seek", "indeed", "gradconnection", "zhaopin"]),
   observations: z.array(Observation).max(100),
 }).strip();
 export type HarvestDiagnostic = z.input<typeof HarvestDiagnosticSchema>;
@@ -91,7 +91,7 @@ export const HARVEST_PAGE_OBSERVATION = `(() => {
   const marker = Number((active?.textContent || '').trim());
   return {readyState: document.readyState, route: verification ? 'verification' : login ? 'login' : location.protocol === 'chrome-error:' ? 'browser_error' : location.protocol === 'about:' ? 'blank' : /search|zhaopin|jobs|job_list|jobs-list/i.test(path) ? 'search' : 'other',
     failure: verification ? 'verification' : login ? 'login' : limited ? 'platform_limit' : 'unknown',
-    candidateLinks: count('a[href*="/job/"],a[href*="jobs.51job.com/"],a[href*="/job_detail/"],a[href*="/jobs/view/"],a[href*="/a/"]'),
+    candidateLinks: count('a[href*="/job/"],a[href*="jobs.51job.com/"],a[href*="/job_detail/"],a[href*="/jobs/view/"],a[href*="/a/"],a[href*="/jobdetail/"]'),
     listRoots: count('.job-list-box,.job-list,.joblist,.job-list-item,.job-card-wrapper,.job-card-box,.j_joblist,.base-search-card'),
     emptyMarkers: Math.min(10000, [...document.querySelectorAll('.search-empty,.joblist-empty,.job-list-empty,.search-no-result,.job-empty,.no-result,.empty-result,.table_nolist')].filter(visible).length),
     loadingIndicators: Math.min(10000, [...document.querySelectorAll('[aria-busy="true"],.loading,.skeleton,.job-list-loading')].filter(visible).length),

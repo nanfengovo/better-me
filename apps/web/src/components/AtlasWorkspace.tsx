@@ -2,7 +2,7 @@ import { lazy, memo, startTransition, Suspense, useCallback, useEffect, useMemo,
 import { AlertTriangle, ArrowDownUp, Check, ChevronDown, ChevronUp, Database, ExternalLink, Globe2, Home, Loader2, MapPin, Palette, RefreshCw, Search, ShieldCheck, SlidersHorizontal, Sparkles, X } from "lucide-react";
 import type { FactBase, LlmConfig, ProjectedResume } from "@better-me/core";
 import { extractResumePrefill } from "./atlas/resume-prefill";
-import { DEFAULT_TECHNICAL_ALIASES, type AtlasDataset, type JobLocation, type JobQueryInput, type JobQueryResult, type JobSearchItem, type MapBucket, type QueryOptions, type GeocodingResult, type GeocodingCandidate } from "@better-me/opportunities";
+import { DEFAULT_TECHNICAL_ALIASES, PublicationFilterSchema, SalaryBandSchema, type AtlasDataset, type JobLocation, type JobQueryInput, type JobQueryResult, type JobSearchItem, type MapBucket, type QueryOptions, type GeocodingResult, type GeocodingCandidate } from "@better-me/opportunities";
 import type { OpportunitySeed } from "./OpportunityWorkspace";
 import { createAtlasDemo } from "./atlas/demo";
 import type { AtlasCamera } from "./atlas/prototypes/types";
@@ -18,7 +18,7 @@ import { useConfirmOrFallback } from "./ConfirmationDialog";
 import { AtlasSettingsDialog } from "./atlas/AtlasSettingsDialog";
 import { AtlasSettingsModalBody } from "./atlas/AtlasSettingsModalBody";
 import { resumeDiscoveryCriteria } from "../lib/resume-discovery-criteria";
-import { createAtlasSearchPlan } from "./atlas/atlas-search-plan";
+import { createAtlasSearchPlan, planAtlasPlatformSearch } from "./atlas/atlas-search-plan";
 import { focusManagedPlatformSearchGate, readPlatformCollectionCapabilities, type PlatformCollectionCapabilities } from "../lib/platform-search-client";
 import { AtlasPrimarySearchBar } from "./atlas/AtlasPrimarySearchBar";
 import { AtlasQuickFilters } from "./atlas/AtlasQuickFilters";
@@ -45,13 +45,8 @@ import { buildAtlasCityCandidateQuery } from "./atlas/city-candidate-query";
 import { useComputedAtlasMetadata } from "./atlas/use-computed-metadata";
 import { createAtlasListingPresenter } from "./atlas/presentation";
 import { readRuntimeConnection } from "../lib/runtime-connection";
-import {
-  matchCardPlatform,
-  matchCardSalary,
-  matchCardDistance,
-  matchCardPublication,
-} from "./atlas/card-badges";
-import { analyzeAiJobRelevance } from "./atlas/ai-job-relevance";
+import { matchCardPlatform } from "./atlas/card-badges";
+import { AtlasClientError } from "./atlas/client-error";
 import { PlatformSearchLinks } from "./atlas/PlatformSearchLinks";
 import { AtlasLivePlatformQuickSearch } from "./atlas/AtlasLivePlatformQuickSearch";
 import type { LivePlatformImportSummary } from "./atlas/live-platform-auto-import";
@@ -74,7 +69,8 @@ import { resolveAdminBoundaryHighlight, type AdminBoundaryHighlight } from "./at
 import countryCatalog from "../../../../config/geography/countries.json";
 import { useUiPreferences } from "../lib/ui-preferences";
 import { ReviewedCardsCaptureSchema, type ReviewedCardsCapture } from "@better-me/source-adapters/browser-contracts";
-import { PlatformAuthHub } from "./atlas/PlatformAuthHub";
+import { RecruitmentAccountsPanel } from "./atlas/RecruitmentAccountsPanel";
+import { recruitmentProviderForPlatform, type RecruitmentProvider } from "../lib/recruitment-accounts-client";
 import "./atlas/atlas.css";
 import "./atlas/atlas-harvest-progress.css";
 import "./atlas/background-enrichment.css";
@@ -85,7 +81,7 @@ import "./atlas/atlas-command-center.css";
 import { RecoverableModule } from "./atlas/RecoverableModule";
 import type { AtlasPrototypeProps } from "./atlas/prototypes/types";
 import { AtlasNearbyRadar, type NearbyRadarCenterView } from "./atlas/AtlasNearbyRadar";
-import { enrichNearbyCompaniesWithIndex, findNearbyIndexedOfficeBuckets, type NearbyIndexedBucket } from "./atlas/nearby-company-radar";
+import { enrichNearbyCompaniesWithIndex, findNearbyIndexedOfficeBuckets, resolveNearbyOfficeScope, type NearbyIndexedBucket } from "./atlas/nearby-company-radar";
 import { haversineDistanceMeters, requestNearbyCompanies, type NearbyCompanyHit, type UserGeolocationFix } from "./atlas/prototypes/user-location";
 import "./atlas/atlas-nearby-radar.css";
 import "./atlas/atlas-desktop-layout.css";
@@ -186,6 +182,11 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
     setLiveData(current => current && current.revision >= snapshot.revision ? current : snapshot);
   }, []);
   const [liveHarvest, setLiveHarvest] = useState<LiveHarvestView | null>(null);
+  const [liveConfirmedJobIds, setLiveConfirmedJobIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [hasLiveOfficialJobs, setHasLiveOfficialJobs] = useState(false);
+  function addLiveConfirmedJobs(ids: readonly string[] | undefined) {
+    if (ids?.length) setLiveConfirmedJobIds(previous => ids.every(id => previous.has(id)) ? previous : new Set([...previous, ...ids]));
+  }
   const [preferLiveResults, setPreferLiveResults] = useState(true);
   const [liveCommitStats, setLiveCommitStats] = useState<{ totalAdded: number; totalUpdated: number }>();
   const [dataMode, setDataMode] = useState<AtlasDataMode>(initialConnection?.dataMode ?? "local");
@@ -408,20 +409,30 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
   const [querying, setQuerying] = useState(false);
   const [platformSearchOpen, setPlatformSearchOpen] = useState(false);
   const [gateFocusHint, setGateFocusHint] = useState("");
+  const [authHubOpen, setAuthHubOpen] = useState(false);
+  const [authHubProvider, setAuthHubProvider] = useState<RecruitmentProvider>();
+  const [intervenePlatforms, setIntervenePlatforms] = useState<string[]>([]);
+  const embeddedRecruitment = platformCapability?.embedded === true
+    || platformCapability === undefined && typeof window !== "undefined" && window.desktopApi?.isElectron === true;
+  function showRecruitmentAccounts(provider?: RecruitmentProvider) {
+    setAuthHubProvider(provider);
+    setAuthHubOpen(true);
+  }
   function focusHarvestGate() {
+    if (embeddedRecruitment) { showRecruitmentAccounts(intervenePlatforms.map(recruitmentProviderForPlatform).find(Boolean)); return; }
     void focusManagedPlatformSearchGate()
       .then(focused => setGateFocusHint(focused ? "" : "本轮招聘窗口已关闭，请重新发起采集后在该窗口登录。"))
       .catch(() => setGateFocusHint("无法切换到招聘窗口，请检查该平台的专用浏览器。"));
   }
-  const [authHubOpen, setAuthHubOpen] = useState(false);
-  const [intervenePlatforms, setIntervenePlatforms] = useState<string[]>([]);
   const [moreOpen, setMoreOpen] = useState(false);
   const [commandOpen, setCommandOpen] = useState(false);
   const [collectionOpen, setCollectionOpen] = useState(false);
   const [readingRevision, setReadingRevision] = useState(0);
   const [selectedId, setSelectedId] = useState("");
   useEffect(() => { setLocationReview(undefined); }, [selectedId, endpoint, token]);
-  const [bucket, setBucket] = useState<MapBucket | null>(null);
+  const [selectedBucketId, setSelectedBucketId] = useState<string>();
+  const setBucket = useCallback((value: MapBucket | null) => setSelectedBucketId(value?.id), []);
+  const [nearbySelection, setNearbySelection] = useState<{ kind: "company" | "office"; id: string; label: string }>();
   const [mapError, setMapError] = useState("");
   const [rotating, setRotating] = useState(false);
   const [mapPresentation, setMapPresentation] = useState<{ mode: AtlasViewMode; animate: boolean }>({ mode: "spatial", animate: false });
@@ -493,7 +504,7 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
   const selectedSearchSources = searchSourceId ? searchableSources.filter((entry) => entry.sourceId === searchSourceId) : searchableSources;
   const platformReady = platformCapability?.batch === "ready";
   const capabilityMessage = (capability?: PlatformCollectionCapabilities) => capability?.batch === "failed" ? "暂时无法读取招聘浏览器能力，请重新打开采集面板重试。"
-    : capability?.batch === "not-configured" ? "未检测到招聘专用 Chrome 或 Edge。"
+    : capability?.batch === "not-configured" ? embeddedRecruitment ? "桌面招聘会话不可用，请重开 BetterMe 后重试。" : "未检测到招聘专用 Chrome 或 Edge。"
     : capability?.batch === "unavailable" ? "当前运行环境未提供招聘浏览器采集。"
     : capability ? "" : "正在检查招聘浏览器能力…";
   const platformCapabilityMessage = capabilityMessage(platformCapability);
@@ -501,7 +512,7 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
     ? selectedSearchSources.length ? "both" : "platforms" : "configured");
   const effectiveChannel = preferredChannel === "both" && !platformReady ? "configured" : preferredChannel;
   useEffect(() => {
-    if (!active || !(platformSearchOpen || connected && collectionOpen)) return;
+    if (!active || !(platformSearchOpen || authHubOpen || connected && collectionOpen)) return;
     const abort = new AbortController();
     const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(6000)]);
     void readPlatformCollectionCapabilities(signal).then(result => {
@@ -510,7 +521,7 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
       if (!abort.signal.aborted) setPlatformCapability({ batch: "failed", dedicated: false });
     });
     return () => abort.abort();
-  }, [active, connected, collectionOpen, platformSearchOpen]);
+  }, [active, connected, collectionOpen, platformSearchOpen, authHubOpen]);
   const reviewSource = sourceReview ? liveData?.sources.find((entry) => entry.sourceId === sourceReview.sourceId) : undefined;
   useEffect(() => { setSourceReview(undefined); setCardReview(undefined); }, [endpoint, token]);
   const emptyIndex = !!data && !data.jobs.length;
@@ -528,7 +539,7 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
     return () => abort.abort();
   }, [active, dataMode, localReload]);
   const metadataScope = useMemo(() => ({ dataMode, endpoint, token }), [dataMode, endpoint, token]);
-  const computedMetadata = useComputedAtlasMetadata(data, { anchor, now: publicationNow, includeEstimates: true, allowCityEstimate: true, workCountryCodes: country ? [country] : mode === "domestic" ? (chinaSelection.provinceCode && ["HK", "MO", "TW"].includes(chinaSelection.provinceCode) ? [chinaSelection.provinceCode] : countryCatalog.domesticCountryCodes) : [] }, text, metadataScope);
+  const computedMetadata = useComputedAtlasMetadata(data, { anchor, now: publicationNow, includeEstimates: true, allowCityEstimate: true, workCountryCodes: country ? [country] : mode === "domestic" ? (chinaSelection.provinceCode && ["HK", "MO", "TW"].includes(chinaSelection.provinceCode) ? [chinaSelection.provinceCode] : countryCatalog.domesticCountryCodes) : [] }, "", metadataScope);
   const coverage = computedMetadata.coverage;
   function applyResumePrefill() {
     if (!resumePrefill.hasResumeData) return;
@@ -619,16 +630,73 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
   const scopedLiveHarvest = useMemo(() => liveHarvest && scopedCards ? { ...liveHarvest, cards: scopedCards.matching,
     totalCards: scopedCards.matching.length, scopeSummary: { capturedCards: liveHarvest.cards.length, outside: scopedCards.outside, unknown: scopedCards.unknown } } : null, [liveHarvest, scopedCards]);
   const liveScopeActive = Boolean(preferLiveResults && liveHarvest && matchesLiveHarvestQuery(liveHarvest, liveHarvestQuery));
-  const liveIndexJobIds = useMemo(() => selectHarvestIndexJobIds(data, scopedCards?.matching ?? []), [data, scopedCards]);
+  const linkableLiveCards = useMemo(() => {
+    const conflicts = new Set(harvestImportFailures.flatMap(failure => failure.conflict ? [liveCardIdentity(failure.conflict.url)] : []));
+    return (scopedCards?.matching ?? []).filter(entry => !conflicts.has(liveCardIdentity(entry.card.url, entry.provider)));
+  }, [scopedCards, harvestImportFailures]);
+  const liveIndexJobIds = useMemo(() => {
+    const linkedIds = new Set(selectHarvestIndexJobIds(data, linkableLiveCards));
+    return data?.jobs.filter(job => liveConfirmedJobIds.has(job.id) || linkedIds.has(job.id)).map(job => job.id) ?? [];
+  }, [data, liveConfirmedJobIds, linkableLiveCards]);
   const indexedLiveUrls = useMemo(() => {
     const ids = new Set(liveIndexJobIds);
     const listingIds = new Set(data?.jobs.filter(job => ids.has(job.id)).flatMap(job => job.listingIds));
     const identities = new Set(data?.listings.filter(listing => listingIds.has(listing.id) && listing.canonicalUrl).map(listing => liveCardIdentity(listing.canonicalUrl!)));
-    return new Set(scopedCards?.matching.filter(entry => identities.has(liveCardIdentity(entry.card.url, entry.provider))).map(entry => entry.card.url));
-  }, [data, liveIndexJobIds, scopedCards]);
+    return new Set(linkableLiveCards.filter(entry => identities.has(liveCardIdentity(entry.card.url, entry.provider))).map(entry => entry.card.url));
+  }, [data, liveIndexJobIds, linkableLiveCards]);
+  const activeRadarTarget = useMemo(() => {
+    if (scannedViewportCenter) {
+      return {
+        longitude: scannedViewportCenter.longitude,
+        latitude: scannedViewportCenter.latitude,
+        label: scannedViewportCenter.label,
+        origin: "map-viewport" as const,
+        source: "viewport" as const,
+        hints: deriveStreetHintsFromLocation(scannedViewportCenter),
+      };
+    }
+    if (userLocationFix) {
+      return {
+        longitude: userLocationFix.longitude,
+        latitude: userLocationFix.latitude,
+        label: userLocationFix.streetLabel ?? userLocationFix.placeLabel ?? "当前定位",
+        origin: "user-location" as const,
+        source: userLocationFix.source,
+        hints: deriveStreetHintsFromLocation(userLocationFix),
+      };
+    }
+    return null;
+  }, [scannedViewportCenter, userLocationFix]);
+
+  const nearbyCompanies = useMemo(
+    () => enrichNearbyCompaniesWithIndex(nearbyRawCompanies, data, activeRadarTarget, nearbyRadiusMeters),
+    [nearbyRawCompanies, data, activeRadarTarget, nearbyRadiusMeters],
+  );
+  const nearbyScope = useMemo(() => !nearbySelection ? undefined : nearbySelection.kind === "company"
+    ? nearbyCompanies.find(company => company.id === nearbySelection.id)?.officeJobs
+    : resolveNearbyOfficeScope(data, activeRadarTarget, nearbyRadiusMeters, nearbySelection.id),
+  [nearbySelection, nearbyCompanies, data, activeRadarTarget, nearbyRadiusMeters]);
+  const scopedJobIds = useMemo(() => {
+    if (!nearbySelection) return liveScopeActive ? liveIndexJobIds : undefined;
+    const ids = nearbyScope?.jobIds ?? [];
+    if (!liveScopeActive) return ids;
+    const live = new Set(liveIndexJobIds);
+    return ids.filter(id => live.has(id));
+  }, [nearbySelection, nearbyScope, liveScopeActive, liveIndexJobIds]);
+  const distancePresetKm = distanceFilter.endsWith("km") ? Number(distanceFilter.slice(0, -2)) : undefined;
+  const distanceLimit = maxKm
+    ? Math.min(Number(maxKm), distancePresetKm ?? Infinity)
+    : distancePresetKm;
+  const salaryBand = SalaryBandSchema.safeParse(salaryFilter).data;
+  const publicationFilter = PublicationFilterSchema.safeParse(pubFilter).data;
   const query = useMemo<JobQueryInput>(() => ({
-    ...(liveScopeActive ? { jobIds: liveIndexJobIds } : {}),
+    jobIds: scopedJobIds,
+    ...(nearbySelection ? { locationIds: nearbyScope?.locationIds ?? [],
+      ...(nearbySelection.kind === "company" ? { statuses: ["open"] } : {}) } : {}),
     search: text.trim() ? { text, mode: "fuzzy" } : undefined,
+    keywordLeadsOnly: aiPenetratedOnly && text.trim() ? true : undefined,
+    salaryBand,
+    publication: publicationFilter,
     market: mode === "domestic" ? "domestic" : "global",
     includeUnknownLocations: mode === "global" || includeUnclassified,
     workCountryCodes: mode === "domestic" ? chinaFilter.workCountryCodes : country ? [country] : [],
@@ -657,13 +725,23 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
             )
         : [],
     salary: { range: salaryMin || salaryMax ? { min: salaryMin ? Number(salaryMin) * 10000 : undefined, max: salaryMax ? Number(salaryMax) * 10000 : undefined } : undefined, metric: "min", includeEstimates: true, includeUnknown: !salaryMin && !salaryMax },
-    distance: anchor ? { anchorRef: anchor.ref, maxKm: maxKm ? Number(maxKm) : undefined, allowCityEstimate: true, includeUnknown: !maxKm } : undefined,
-    sort: { field: sort, direction }, mapLevel: "location", page: { limit: pageSize },
-    // Index-only filters must not silently narrow the live-card map while their controls are hidden.
-    ...(liveScopeActive ? { search: undefined, controllerJurisdictions: [], ownershipKinds: [], sourceIds: [],
-      salary: undefined, distance: undefined } : {}),
-  }), [text, mode, country, region, regionText, chinaFilter, origin, foreignOrigins, ownership, source, platformFilter, data?.sources, salaryMin, salaryMax, anchor, maxKm, sort, direction, includeUnclassified, pageSize, liveScopeActive, liveIndexJobIds]);
-  const generation = useMemo(() => ({ data, query, now: new Date().toISOString() }), [data, query]);
+    distance: anchor ? {
+      anchorRef: anchor.ref,
+      maxKm: distanceLimit,
+      allowCityEstimate: distanceFilter !== "exact",
+      includeUnknown: distanceLimit === undefined && distanceFilter !== "exact",
+      requireExact: distanceFilter === "exact" || undefined,
+    } : undefined,
+    sort: { field: sort === "distance" && (liveScopeActive || !anchor) ? "relevance" : sort, direction },
+    mapLevel: "location", page: { limit: pageSize },
+    // The card view uses the current collection scope and ignores hidden index filters.
+    ...(liveScopeActive ? { search: undefined, keywordLeadsOnly: undefined, publication: undefined, salaryBand: undefined,
+      controllerJurisdictions: [], ownershipKinds: [], sourceIds: [], salary: undefined, distance: undefined } : {}),
+  }), [text, mode, country, region, regionText, chinaFilter, origin, foreignOrigins, ownership, source, platformFilter,
+    data?.sources, salaryMin, salaryMax, salaryBand, publicationFilter, anchor, distanceLimit, distanceFilter,
+    sort, direction, includeUnclassified, pageSize, liveScopeActive, scopedJobIds, nearbySelection, nearbyScope, aiPenetratedOnly]);
+  const publicationClock = query.publication ? publicationNow : undefined;
+  const generation = useMemo(() => ({ data, query, now: publicationClock ?? new Date().toISOString() }), [data, query, publicationClock]);
   const queryOptions = useMemo<QueryOptions>(() => ({
     now: generation.now,
     colorConfig: colors,
@@ -680,6 +758,10 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
   const displayedData = result ? resultData : data;
   const presentListing = useMemo(() => displayedData ? createAtlasListingPresenter(displayedData, { now: publicationNow }) : undefined, [displayedData, publicationNow]);
   const locatedBuckets = useMemo(() => (result?.mapBuckets ?? []).filter(isMappableOfficeBucket), [result?.mapBuckets]);
+  const bucket = selectedBucketId ? locatedBuckets.find(entry => entry.id === selectedBucketId) ?? null : null;
+  useEffect(() => {
+    if (result && resultData === data && selectedBucketId && !bucket) setSelectedBucketId(undefined);
+  }, [result, resultData, data, selectedBucketId, bucket]);
   const mappableJobIds = useMemo(() => new Set(locatedBuckets.flatMap((entry) => entry.jobIds)), [locatedBuckets]);
   const mappableJobCount = mappableJobIds.size;
   const mappableLocationCount = useMemo(() => new Set(locatedBuckets.flatMap((entry) => entry.locationIds)).size, [locatedBuckets]);
@@ -692,55 +774,45 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
     if (userLocationFix && userLocationFix.source !== "ip") return null;
     return mode === "domestic" ? frameAdminRegion(chinaFilter.selectedProvince?.mapId) : null;
   }, [adminBoundary, mapFrame, mode, chinaFilter.selectedProvince?.mapId, userLocationFix]);
-  const allPenetratedJobIds = computedMetadata.penetratedIds;
-  const aiPenetratedJobIds = aiPenetratedOnly ? allPenetratedJobIds : undefined;
   const [penetrationResult, setPenetrationResult] = useState<{ data: AtlasDataset; query: JobQueryInput; count: number }>();
   const penetratedCount = penetrationResult?.data === data && penetrationResult?.query === query
     ? penetrationResult.count : 0;
   useEffect(() => {
-    if (!data || !allPenetratedJobIds.length) { setPenetrationResult(undefined); return; }
+    if (!data || !query.search?.text) { setPenetrationResult(undefined); return; }
     const abort = new AbortController();
-    // Count within the same scope, including jobs without map coordinates.
-    void queryAtlasPage(data, { ...query, jobIds: allPenetratedJobIds, page: { limit: 1 } }, queryOptions, { signal: abort.signal })
+    // Apply the same geographical, salary and publication filters as the map.
+    void queryAtlasPage(data, { ...query, keywordLeadsOnly: true, page: { limit: 1 } }, queryOptions, { signal: abort.signal })
       .then(({ page }) => { if (!abort.signal.aborted) setPenetrationResult({ data, query, count: page.totalJobs }); })
       .catch(() => { if (!abort.signal.aborted) setPenetrationResult(undefined); });
     return () => abort.abort();
-  }, [data, query, queryOptions, allPenetratedJobIds]);
+  }, [data, query, queryOptions]);
 
-  const effectiveSelectedJobIds = useMemo(() => {
-    if (!bucket?.jobIds && !aiPenetratedJobIds) return undefined;
-    if (!bucket?.jobIds) return aiPenetratedJobIds;
-    if (!aiPenetratedJobIds) return bucket.jobIds;
-    const set = new Set(aiPenetratedJobIds);
-    return bucket.jobIds.filter((id) => set.has(id));
-  }, [bucket?.jobIds, aiPenetratedJobIds]);
-  const selectedIdsKey = useMemo(() => JSON.stringify(effectiveSelectedJobIds ?? null), [effectiveSelectedJobIds]);
+  const selectedIdsKey = JSON.stringify(bucket?.jobIds ?? null);
+  const effectiveSelectedJobIds = useMemo(() => JSON.parse(selectedIdsKey) as string[] | null, [selectedIdsKey]) ?? undefined;
   const listIdentity = useMemo(() => ({ queryIdentity, selectedIdsKey, bucketId: bucket?.id }), [queryIdentity, selectedIdsKey, bucket?.id]);
 
   const selectionKey = JSON.stringify({ ...query, ...(liveScopeActive ? { jobIds: "current-live-scope" } : {}), mapLevel: "city", sort: undefined, aiPenetratedOnly });
   useEffect(() => { setAiBannerDismissed(false); }, [text]);
-  useEffect(() => { mapActivationAbort.current?.abort(); cancelOfficeFocus(); setOfficeReview(undefined); setLocationChoices(undefined); setBucket(null); setSelectedId(""); setFocus(undefined); locationAbort.current?.abort(); locationAbort.current = null; setLocationSearch(undefined); }, [selectionKey, dataMode]);
+  useEffect(() => { mapActivationAbort.current?.abort(); cancelOfficeFocus(); setOfficeReview(undefined); setLocationChoices(undefined); setBucket(null); setSelectedId(""); setFocus(undefined); locationAbort.current?.abort(); locationAbort.current = null; setLocationSearch(undefined); }, [selectionKey, dataMode, setBucket]);
   useEffect(() => { if (!active) { cancelOfficeFocus(); setOfficeReview(undefined); setLocationChoices(undefined); } }, [active]);
   useEffect(() => { cancelOfficeFocus(); }, [endpoint, token]);
-  useEffect(() => { setBucket(null); recoveredOfficeSelection.current = undefined; selectedCard.current = undefined; setSelectedId(""); setLocationReview(undefined); setOfficeReview(undefined); setLocationChoices(undefined); setFocus(undefined); locationAbort.current?.abort(); locationAbort.current = null; setLocationSearch(undefined); }, [dataMode, endpoint, token]);
+  useEffect(() => { setBucket(null); setNearbySelection(undefined); recoveredOfficeSelection.current = undefined; selectedCard.current = undefined; setSelectedId(""); setLocationReview(undefined); setOfficeReview(undefined); setLocationChoices(undefined); setFocus(undefined); locationAbort.current?.abort(); locationAbort.current = null; setLocationSearch(undefined); }, [dataMode, endpoint, token, setBucket]);
   // Version-bound editing proposals must expire, but an unrelated ingestion
   // commit must not close the reading pane. The settled query rechecks selection.
   useEffect(() => { setLocationReview(undefined); setOfficeReview(undefined); setLocationChoices(undefined); locationAbort.current?.abort(); locationAbort.current = null; setLocationSearch(undefined); }, [data]);
   useEffect(() => {
-    setBucket(current => current?.positionBasis === "city-reference" ? null : current);
     setFocus(current => current?.positionBasis === "city-reference" ? undefined : current);
     if (selectedCard.current?.mapReferences?.length && recoveredOfficeSelection.current?.data !== data) { selectedCard.current = undefined; setSelectedId(""); setLocationReview(undefined); }
   }, [mapReferences.result, data]);
   useEffect(() => {
     queryAbort.current?.abort();
     const abort = new AbortController(); queryAbort.current = abort;
-    const listKey = `${queryKey}|${bucket?.id ?? ""}|${aiPenetratedOnly ? "penetrated" : "all"}|${dataMode}`;
+    const listKey = `${queryKey}|${listIdentity.bucketId ?? ""}|${selectedIdsKey}|${aiPenetratedOnly ? "penetrated" : "all"}|${dataMode}`;
     if (paging.current.key !== listKey) {
       paging.current = { key: listKey, queryId: "" };
       if (pageIndex !== 0) { setPageIndex(0); setQuerying(false); return; }
     }
     if (!data) { setResult(null); setListPage(null); setListItems([]); setQuerying(false); return; }
-    if (aiPenetratedOnly && !computedMetadata.ready) { setQuerying(!computedMetadata.error); return () => abort.abort(); }
     const cursor = pageIndex > 0 && paging.current.queryId && paging.current.data === data && paging.current.options === queryOptions
       ? `${paging.current.queryId}:${pageIndex * pageSize}` : undefined;
     setQuerying(true); setQueryError("");
@@ -754,11 +826,16 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
         if (abort.signal.aborted || paging.current.key !== listKey) return;
         const stale = error instanceof Error && error.message.includes("请从第一页");
         if (stale && pageIndex !== 0) { paging.current.queryId = ""; setPageIndex(0); setQuerying(false); return; }
-        setResult(null); setListPage(null); setListItems([]); setQuerying(false); setQueryError(error instanceof Error ? error.message : "查询失败");
+        // A rejected browse snapshot has no new results. Keep the last coherent
+        // projection for the same query while the user refreshes the index.
+        if (!(error instanceof AtlasClientError && error.code === "stale-snapshot")) {
+          setResult(null); setListPage(null); setListItems([]);
+        }
+        setQuerying(false); setQueryError(error instanceof Error ? error.message : "查询失败");
       });
     }, hasBaselinePreview ? 0 : 120);
     return () => { abort.abort(); clearTimeout(timer); };
-  }, [data, dataMode, query, queryKey, queryIdentity, listIdentity, queryOptions, bucket, pageIndex, pageSize, selectionKey, effectiveSelectedJobIds, aiPenetratedOnly, computedMetadata.ready, computedMetadata.error, hasBaselinePreview]);
+  }, [data, dataMode, query, queryKey, queryIdentity, listIdentity, queryOptions, selectedIdsKey, pageIndex, pageSize, selectionKey, effectiveSelectedJobIds, aiPenetratedOnly, hasBaselinePreview]);
   const [broaderCounts, setBroaderCounts] = useState<{ domestic: number; global: number } | null>(null);
   useEffect(() => {
     const keyword = text.trim();
@@ -901,6 +978,7 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
     restoreConnection.current = false;
     const abort = connectionAbort.current; connectionAbort.current = null; abort?.abort();
     searchAbort.current?.abort(); setConnecting(false); setBaselinePreview(undefined);
+    setLiveHarvest(null); setLiveConfirmedJobIds(new Set()); setHasLiveOfficialJobs(false);
     locationAbort.current?.abort(); locationAbort.current = null; setLocationSearch(undefined);
     setSourcesOpen(false); setReconciliationOpen(false); setSourceReview(undefined); setCardReview(undefined); setLocationReview(undefined);
   }
@@ -929,6 +1007,7 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
     searchAbort.current?.abort();
     searchAbort.current = null;
     setLiveHarvest(null);
+    setLiveConfirmedJobIds(new Set()); setHasLiveOfficialJobs(false);
     setLiveCommitStats(undefined);
     setSourceSearching(false);
     setHarvestFailed(false);
@@ -940,7 +1019,7 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
     setSourceSearchError("");
   }, [mode, country, cancelHarvestRecovery]);
 
-  async function searchLivePlatformsOnly(restored?: { input: HarvestRunInput; checkpoint: HarvestCheckpoint; signal: AbortSignal }) {
+  async function searchLivePlatformsOnly(restored?: { input: HarvestRunInput; checkpoint: HarvestCheckpoint; signal: AbortSignal }, selectedProviders?: readonly RecruitmentProvider[]) {
     if (!restored && stoppingHarvest) return;
     if (!restored && !text.trim()) { setSourceSearchMessage("先填写招聘平台检索关键词。"); return; }
     if (!connected) {
@@ -952,12 +1031,12 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
       setSourceSearchError("来源搜索关键词最多 300 个字符。");
       return;
     }
-    const visualFallback = allowVisualFallback;
+    const visualFallback = !restored?.input.providers && !selectedProviders && allowVisualFallback;
     setAllowVisualFallback(false);
     searchAbort.current?.abort();
     const abort = new AbortController();
     searchAbort.current = abort;
-    const savedInput = restored?.input ?? currentSearchPlan.harvestInput;
+    const savedInput = restored?.input ?? { ...currentSearchPlan.harvestInput, ...(selectedProviders ? { providers: [...selectedProviders] } : {}) };
     setSourceSearching(true);
     if (!restored && !platformReady) {
       setSourceSearchMessage("正在检查招聘浏览器能力…");
@@ -973,7 +1052,9 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
       }
     }
     setSourceSearchError("");
+    setNearbySelection(undefined);
     setLiveHarvest(null);
+    setLiveConfirmedJobIds(new Set()); setHasLiveOfficialJobs(false);
     setHarvestCancelled(false);
     setHarvestFailed(false);
     setPreferLiveResults(true);
@@ -981,7 +1062,7 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
     setHarvestFailureMessage(undefined);
     setLiveCommitStats(undefined);
     setSearchProgress(null);
-    setSourceSearchMessage(restored ? "正在核对上次入库回执并继续未完成的平台；已完成的平台不重复读取。" : "正在通过真实 Chrome CDP 读取猎聘、前程无忧 51JOB、BOSS直聘和 LinkedIn 的本轮搜索结果…");
+    setSourceSearchMessage(restored ? "正在核对上次入库回执并继续未完成的平台；已完成的平台不重复读取。" : "正在读取本轮选定的招聘平台并核对可见岗位卡片…");
     setHarvestStage({ stage: "intent-expansion", stageIndex: 1, totalStages: 5, message: "正在连接实时平台并准备本轮搜索…" });
     setSourceReview(undefined);
     setBucket(null);
@@ -998,6 +1079,7 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
           depth: savedInput.depth,
           enrichAfterCommit: false,
           maxPages: savedInput.maxPages,
+          providers: savedInput.providers,
           chinaSelection: savedInput.chinaSelection,
           marketScope: harvestMarketScope(savedInput.view.mode, savedInput.view.country),
           initialSnapshot: (dataMode === "live" && liveData) ? liveData : undefined,
@@ -1015,8 +1097,9 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
               setLiveHarvest(previous => applyLiveBatchStreamEvent(previous, receipt, query, event));
             }
           },
-          onCardsCommitted: (snapshot, stats) => {
+          onCardsCommitted: (snapshot, stats, jobIds) => {
             if (searchAbort.current === abort && !abort.signal.aborted) {
+              addLiveConfirmedJobs(jobIds);
               publishLiveSnapshot(snapshot);
               setDataMode("live");
               setLiveCommitStats(previous => mergeLiveCommitTotals(previous, stats));
@@ -1045,6 +1128,7 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
       if (!summary) return;
       if (searchAbort.current !== abort || abort.signal.aborted) return;
       setLiveCommitStats({ totalAdded: summary.totalAdded, totalUpdated: summary.totalUpdated });
+      addLiveConfirmedJobs(summary.confirmedJobIds);
       setHarvestFailed(hasIncompleteLiveHarvest(summary));
       setIntervenePlatforms([...summary.loginRequiredPlatforms, ...summary.verificationRequiredPlatforms]);
       setHarvestImportFailures(summary.importFailures);
@@ -1054,7 +1138,7 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
       }
       const notice = formatLivePlatformNotice(summary);
       setSourceSearchMessage(
-        notice || `已完成全网平台（BOSS · 51 · 猎聘 · 领英）实时检索，暂未发现新卡片。`,
+        notice || "已完成本轮实时检索，暂未发现新卡片。",
       );
     } catch (error) {
       if (searchAbort.current === abort) {
@@ -1084,8 +1168,9 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
     setAllowVisualFallback(false);
     searchAbort.current?.abort(); const abort = new AbortController(); searchAbort.current = abort;
     setSourceSearching(true); setSourceSearchError(""); setSourceSearchMessage(""); setSourceReview(undefined); setBucket(null); setIntervenePlatforms([]); setLiveHarvest(null);
-    setPreferLiveResults(true); setLiveCommitStats(undefined); setSearchProgress(null); setHarvestStage(null); setHarvestCancelled(false); setHarvestFailed(false);
+    setPreferLiveResults(true); setNearbySelection(undefined); setLiveCommitStats(undefined); setSearchProgress(null); setHarvestStage(null); setHarvestCancelled(false); setHarvestFailed(false);
     setHarvestImportFailures([]); setHarvestFailureMessage(undefined);
+    setLiveConfirmedJobIds(new Set()); setHasLiveOfficialJobs(false);
     const client = createAtlasSourceClient(endpoint, token);
     const requestIdentities = new Map<string, string>();
     let capability = platformCapability;
@@ -1151,8 +1236,9 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
                 setLiveHarvest(previous => applyLiveBatchStreamEvent(previous, receipt, query, event));
               }
             },
-            onCardsCommitted: (snapshot, stats) => {
+            onCardsCommitted: (snapshot, stats, jobIds) => {
               if (searchAbort.current === abort && !abort.signal.aborted) {
+                addLiveConfirmedJobs(jobIds);
                 publishLiveSnapshot(snapshot);
                 setDataMode("live");
                 setLiveCommitStats(previous => mergeLiveCommitTotals(previous, stats));
@@ -1178,6 +1264,7 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
           .then((summary) => {
             if (!summary || abort.signal.aborted || searchAbort.current !== abort) return;
             liveSummary = summary;
+            addLiveConfirmedJobs(summary.confirmedJobIds);
             setHarvestFailed(hasIncompleteLiveHarvest(summary));
             setHarvestImportFailures(summary.importFailures);
             setLiveCommitStats({ totalAdded: summary.totalAdded, totalUpdated: summary.totalUpdated });
@@ -1255,6 +1342,11 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
         onReceipt: async (receipt, entry) => {
           // Keep the key while the server is still running or the outcome is not confirmed.
           if (receipt.run.status !== "running") { const identity = requestIdentities.get(entry.sourceId); if (identity) searchKeys.current.delete(identity); }
+          const confirmedIds = receipt.run.summary?.confirmedJobIds;
+          if (searchAbort.current === abort && !abort.signal.aborted && confirmedIds?.length) {
+            addLiveConfirmedJobs(confirmedIds);
+            setHasLiveOfficialJobs(true);
+          }
           receiptSequence++;
           refresh = refresh.catch(() => {}).then(refreshSourceSnapshot);
           await refresh;
@@ -1292,33 +1384,21 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
       if (searchAbort.current === abort) setSourceSearchError(error instanceof Error ? error.message : "聚合来源搜索失败。");
     } finally { if (searchAbort.current === abort) setSourceSearching(false); }
   }
-  const visibleItems = useMemo(() => {
-    if (preferLiveResults && !bucket && liveHarvest && matchesLiveHarvestQuery(liveHarvest, liveHarvestQuery)) return [];
-    if (!result || listResultIdentity !== listIdentity) return [];
-    return listItems.filter((item) => {
-      if (salaryFilter && !matchCardSalary(item, salaryFilter)) return false;
-      if (pubFilter && !matchCardPublication(item, pubFilter, presentListing?.(item), displayedData)) return false;
-      if (distanceFilter && anchor && !matchCardDistance(item, distanceFilter)) return false;
-      if (distanceFilter === "exact" && (item.distance?.estimated || !item.distance)) return false;
-      if (aiPenetratedOnly) {
-        const rel = analyzeAiJobRelevance(item.job, text, item.company.names[0]);
-        if (!rel.isPenetrated) return false;
-      }
-      return true;
-    });
-  }, [preferLiveResults, bucket, liveHarvest, liveHarvestQuery, result, listResultIdentity, listIdentity, displayedData, listItems, salaryFilter, pubFilter, distanceFilter, anchor, presentListing, aiPenetratedOnly, text]);
-  const activeLiveHarvest = preferLiveResults && !bucket && liveHarvest && matchesLiveHarvestQuery(liveHarvest, liveHarvestQuery)
-    ? scopedLiveHarvest
-    : null;
+  const matchingPageItems = result && listResultIdentity === listIdentity ? listItems : [];
+  const activeLiveHarvest = liveScopeActive && !bucket && !nearbySelection ? scopedLiveHarvest : null;
+  const showLiveCardList = Boolean(activeLiveHarvest && !hasLiveOfficialJobs);
+  const liveCardResults = activeLiveHarvest && <AtlasLiveHarvestResults view={activeLiveHarvest} compactHeading indexedUrls={indexedLiveUrls}
+    onOpenIndexedJob={openIndexedLiveCard} busy={sourceSearching && (!activeLiveHarvest.providers.length || activeLiveHarvest.providers.some(provider => provider.status === "queued" || provider.status === "running"))} />;
+  const visibleItems = showLiveCardList ? [] : matchingPageItems;
   const showHarvestStatus = Boolean(activeLiveHarvest || harvestStage && (harvestStage.stage !== "intent-expansion"
     || sourceSearching || harvestFailed || harvestCancelled || Object.keys(harvestStage.stats ?? {}).length));
-  const unlocatedVisibleItems = useMemo(() => visibleItems.filter((item) => !mappableJobIds.has(item.job.id)), [visibleItems, mappableJobIds]);
+  const unlocatedPageItems = matchingPageItems.filter((item) => !mappableJobIds.has(item.job.id));
   function beginAddressEnrichment() {
     if (!connected || dataMode !== "live") return;
     // The review pane can also re-check an existing office. The map footer
     // calls this with missing-address rows; the folded workspace entry keeps
     // the broader review behavior for the current page.
-    const candidates = unlocatedVisibleItems.length ? unlocatedVisibleItems : visibleItems;
+    const candidates = unlocatedPageItems.length ? unlocatedPageItems : matchingPageItems;
     const jobIds = candidates.slice(0, 50).map((item) => item.job.id);
     if (!jobIds.length) {
       setSourceSearchMessage("当前页岗位已有来源坐标，或尚未完成列表读取；没有可补全的岗位。");
@@ -1397,12 +1477,12 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
     }).catch(() => { if (!abort.signal.aborted) setSourceSearchMessage("关联岗位尚未完成索引核对，请稍后重试；未改写岗位或地址。"); });
   }
   function activateMapBucket(next: MapBucket) {
-    const jobId = next.jobIds[0];
+    const jobId = locatedBuckets.find(current => current.id === next.id)?.jobIds[0];
     if (!jobId || !data) return;
     // A map bucket can contain a job beyond the current list page. Resolve that
     // one ID against the same query before opening the reading pane, so every
     // source-backed address has a deterministic next action.
-    const current = listItems.find((item) => item.job.id === jobId);
+    const current = resultData === data ? listItems.find((item) => item.job.id === jobId) : undefined;
     if (current) { openJob(current); return; }
     mapActivationAbort.current?.abort();
     const abort = new AbortController(); mapActivationAbort.current = abort;
@@ -1497,30 +1577,6 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
     };
   }
 
-  const activeRadarTarget = useMemo(() => {
-    if (scannedViewportCenter) {
-      return {
-        longitude: scannedViewportCenter.longitude,
-        latitude: scannedViewportCenter.latitude,
-        label: scannedViewportCenter.label,
-        origin: "map-viewport" as const,
-        source: "viewport" as const,
-        hints: deriveStreetHintsFromLocation(scannedViewportCenter),
-      };
-    }
-    if (userLocationFix) {
-      return {
-        longitude: userLocationFix.longitude,
-        latitude: userLocationFix.latitude,
-        label: userLocationFix.streetLabel ?? userLocationFix.placeLabel ?? "当前定位",
-        origin: "user-location" as const,
-        source: userLocationFix.source,
-        hints: deriveStreetHintsFromLocation(userLocationFix),
-      };
-    }
-    return null;
-  }, [scannedViewportCenter, userLocationFix]);
-
   const nearbyLocationKey = activeRadarTarget && activeRadarTarget.source !== "ip"
     ? `${activeRadarTarget.longitude.toFixed(4)},${activeRadarTarget.latitude.toFixed(4)},${nearbyRadiusMeters},${nearbyRefreshSeq}`
     : "";
@@ -1558,12 +1614,8 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
     // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed by quantized coordinates & radius so reverse-geocoding refinement does not cancel an identical lookup unnecessarily.
   }, [active, nearbyLocationKey]);
 
-  const nearbyCompanies = useMemo(
-    () => enrichNearbyCompaniesWithIndex(nearbyRawCompanies, displayedData ?? data, activeRadarTarget, nearbyRadiusMeters),
-    [nearbyRawCompanies, displayedData, data, activeRadarTarget, nearbyRadiusMeters],
-  );
   const nearbyIndexedBuckets = useMemo(
-    () => findNearbyIndexedOfficeBuckets(locatedBuckets, activeRadarTarget, Math.max(nearbyRadiusMeters, 8_000), displayedData ?? data),
+    () => findNearbyIndexedOfficeBuckets(locatedBuckets, activeRadarTarget, nearbyRadiusMeters, displayedData ?? data),
     [locatedBuckets, activeRadarTarget, nearbyRadiusMeters, displayedData, data],
   );
   const anchorSyncedToFix = Boolean(
@@ -1623,14 +1675,7 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
       latitude: company.latitude,
     });
   }
-  function clearNarrowRoleFiltersForCompany(keyword: string, preserveLocation = false) {
-    if (!preserveLocation) {
-      setCountry("");
-      setRegion("");
-      setRegionText("");
-      setChinaSelection({});
-      setAdminBoundary(null);
-    }
+  function clearNarrowRoleFiltersForCompany(keyword: string) {
     setOrigin("");
     setOwnership("");
     setSource("");
@@ -1646,14 +1691,17 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
     setText(keyword);
   }
   function handleFilterNearbyCompanyJobs(company: NearbyCompanyHit) {
-    setSelectedNearbyCompanyId(company.id);
+    if (!nearbyCompanies.find(place => place.id === company.id)?.officeJobs?.jobIds.length) return;
+    handleSelectNearbyCompany(company);
+    setNearbySelection({ kind: "company", id: company.id, label: company.name });
     setPreferLiveResults(false);
     setNearbyRadarCollapsed(true);
-    clearNarrowRoleFiltersForCompany(company.searchKeyword);
+    clearNarrowRoleFiltersForCompany("");
   }
   function handleHarvestNearbyCompanyJobs(company: NearbyCompanyHit) {
     setSelectedNearbyCompanyId(company.id);
-    clearNarrowRoleFiltersForCompany(company.searchKeyword, true);
+    setNearbySelection(undefined);
+    clearNarrowRoleFiltersForCompany(company.searchKeyword);
     if (connected) {
       void searchSourceJobs(company.searchKeyword);
     } else {
@@ -1663,7 +1711,11 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
   }
   function handleSelectIndexedNearbyBucket(entry: NearbyIndexedBucket) {
     if (entry.outsideCurrentFilter) {
-      clearNarrowRoleFiltersForCompany(entry.companyKeyword ?? "");
+      const locationId = entry.bucket.locationIds[0];
+      if (!locationId || !resolveNearbyOfficeScope(data, activeRadarTarget, nearbyRadiusMeters, locationId)?.jobIds.length) return;
+      setNearbySelection({ kind: "office", id: locationId, label: entry.bucket.label });
+      setPreferLiveResults(false);
+      clearNarrowRoleFiltersForCompany("");
       setNearbyRadarCollapsed(true);
       setFocusNearbyCompany({
         id: entry.bucket.id,
@@ -1680,7 +1732,7 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
   function resetCamera() { camera.current = undefined; setFocus(undefined); setMapZoom(mode === "global" ? 1.65 : 3.1); setMapKey((k) => k + 1); setMapError(""); }
   function changeMapMode(next: "global" | "domestic") { camera.current = undefined; setFocus(undefined); setMode(next); setMapZoom(next === "global" ? 1.65 : 3.1); setMapKey((k) => k + 1); setCountry(""); setRegion(""); setRegionText(""); setMapError(""); }
   function resetFilters() {
-    setText(""); setCountry(""); setRegion(""); setRegionText(""); setChinaSelection({}); setAdminBoundary(null);
+    setNearbySelection(undefined); setText(""); setCountry(""); setRegion(""); setRegionText(""); setChinaSelection({}); setAdminBoundary(null);
     setOrigin(""); setOwnership(""); setSource(""); setSalaryMin(""); setSalaryMax(""); setMaxKm("");
     setIncludeUnclassified(false); setSort("relevance"); setDirection("desc"); setBucket(null);
     setPlatformFilter(""); setSalaryFilter(""); setDistanceFilter(""); setPubFilter("");
@@ -1794,7 +1846,7 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
       platformCapabilityMessage={connected ? platformCapabilityMessage : ""}
       collectionRegion={[currentSearchPlan.platform.regionText, currentSearchPlan.district].filter(Boolean).join(" / ")}
       onDiscoverOfficialJobs={() => setDiscoveryOpen(true)}
-      onOpenAuthHub={() => setAuthHubOpen(true)}
+      onOpenAuthHub={() => showRecruitmentAccounts()}
       onSearchSourceJobs={() => searchSourceJobs()}
       connectionError={connectionError}
       dataMode={dataMode}
@@ -1958,13 +2010,13 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
     {intervenePlatforms.length > 0 && (
       <div className="atlas-intervene-banner" role="alert">
         <div className="atlas-intervene-content">
-          <strong><AlertTriangle size={14} /> 检测到【{intervenePlatforms.join("、")}】需要用户在接管浏览器中登录或安全验证</strong>
-          <span>{gateFocusHint || "请在本轮的招聘专用窗口中完成登录或验证，返回原搜索页后继续上次采集。"}</span>
+          <strong><AlertTriangle size={14} /> 检测到【{intervenePlatforms.join("、")}】需要登录或安全验证</strong>
+          <span>{gateFocusHint || (embeddedRecruitment ? "在招聘账号面板完成对应平台的验证，再继续上次采集。" : "请在本轮的招聘专用窗口中完成登录或验证，返回原搜索页后继续上次采集。")}</span>
         </div>
         <div className="atlas-intervene-actions">
           <button type="button" className="btn-intervene-focus" onClick={focusHarvestGate}>
             <ExternalLink size={13} />
-            <span>置顶本轮招聘窗口</span>
+            <span>{embeddedRecruitment ? "处理待验证平台" : "置顶本轮招聘窗口"}</span>
           </button>
           <button type="button" className="btn-intervene-retry" disabled={!canActOnHarvestRecovery} onClick={() => void harvestRecovery.continuePrevious().catch(() => { /* Visible in harvest recovery status. */ })}>
             <RefreshCw size={13} />
@@ -2002,10 +2054,10 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
         </div>
       </div>
       <p className="atlas-antibot-desc">
-        {platformReady ? "招聘专用 Chrome 可读取可见岗位卡片。平台要求登录或验证时，完成后可继续上次采集。" : platformCapabilityMessage}
+        {platformReady ? embeddedRecruitment ? "在 BetterMe 内读取已连接平台。需要登录或验证时，在招聘账号中处理。" : "招聘专用 Chrome 可读取可见岗位卡片。平台要求登录或验证时，完成后可继续上次采集。" : platformCapabilityMessage}
       </p>
     </div>
-    <PlatformSearchLinks open={platformSearchOpen} onToggleOpen={setPlatformSearchOpen} {...currentSearchPlan.platform} dedicatedBrowserAvailable={platformCapability?.dedicated ?? false} onOpenSingleJob={onOpenOpportunitySources} onReviewCard={(card, capturedAt) => onSaveOpportunity({ token: crypto.randomUUID(), title: card.title, description: `[原站搜索列表卡片摘要，非完整 JD；请打开岗位原文核对]\n${card.cardText}`, sourceUrl: card.url, sourcePlatform: card.platform, collectedAt: capturedAt, sourcePublishedText: card.publicationText })} onIndexCard={(card, receipt, provider) => {
+    <PlatformSearchLinks open={platformSearchOpen} onToggleOpen={setPlatformSearchOpen} {...currentSearchPlan.platform} dedicatedBrowserAvailable={platformCapability?.dedicated ?? false} zhaopinBatchAvailable={platformCapability?.zhaopin ?? false} embedded={embeddedRecruitment} onOpenRecruitmentAccounts={showRecruitmentAccounts} onOpenSingleJob={onOpenOpportunitySources} onReviewCard={(card, capturedAt) => onSaveOpportunity({ token: crypto.randomUUID(), title: card.title, description: `[原站搜索列表卡片摘要，非完整 JD；请打开岗位原文核对]\n${card.cardText}`, sourceUrl: card.url, sourcePlatform: card.platform, collectedAt: capturedAt, sourcePublishedText: card.publicationText })} onIndexCard={(card, receipt, provider) => {
       if (!connected) { setSettings("connection"); setSourceSearchMessage("请先连接本机岗位索引，再核对卡片入库。"); return; }
       const parsed = ReviewedCardsCaptureSchema.safeParse({ provider, pageUrl: receipt.url, capturedAt: receipt.capturedAt, cards: [card] });
       if (!parsed.success) { setSourceSearchError("这张卡片的来源或字段证据不足，未加入索引；请打开原岗位核对。"); return; }
@@ -2035,7 +2087,7 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
         </details>
       : <>{sourceSearchMessage && <p role="status" className="atlas-search-notice">{sourceSearchMessage}</p>}{sourceSearchError && <p role="alert" className="atlas-error">{sourceSearchError}</p>}</>}
     <div className="atlas-coverage" aria-label="当前索引筛选覆盖"><span>当前视图 {coverage.totalJobs} 岗{text.trim() || chinaFilter.selectedProvince || country ? `（命中 ${result?.totalJobs ?? 0} 岗）` : ""}</span><span>国家/地区 {coverage.country.jobs} 岗</span><span>可比较年薪 {coverage.salary.jobs} 岗</span><span>可计算距离 {coverage.distance.jobs} 岗</span><span>已核实企业性质 {coverage.ownership.jobs} 岗</span><span>已定位 {coverage.map.jobs} 岗</span></div>
-    {connected && dataMode === "live" && Boolean(data?.jobs.length) && <div className="atlas-enrichment-entry"><span>当前页 {visibleItems.length} 条，筛选共 {bucket?.jobCount ?? result?.totalJobs ?? 0} 个岗位（全库 {data?.jobs.length ?? coverage.totalJobs}）。地图只标有来源坐标的岗位。</span><button type="button" disabled={!visibleItems.length} onClick={beginAddressEnrichment}><MapPin size={14} />补全当前结果办公地点</button><small>办公地点补全本次最多读取 50 个未定位结果；来源地址和候选坐标都要核对，不自动生成办公坐标。</small></div>}
+    {connected && dataMode === "live" && Boolean(data?.jobs.length) && <div className="atlas-enrichment-entry"><span>当前页 {matchingPageItems.length} 条，筛选共 {bucket?.jobCount ?? result?.totalJobs ?? 0} 个岗位（全库 {data?.jobs.length ?? coverage.totalJobs}）。地图只标有来源坐标的岗位。</span><button type="button" disabled={!visibleItems.length} onClick={beginAddressEnrichment}><MapPin size={14} />补全当前页办公地点</button><small>办公地点补全本次最多读取 50 个未定位结果；来源地址和候选坐标都要核对，不自动生成办公坐标。</small></div>}
     {queryError && <p className="atlas-error" role="alert">{queryError}</p>}
     {computedMetadata.error && <p className="atlas-error" role="alert">{computedMetadata.error}</p>}
     {mapReferences.loading && <p className="atlas-small" role="status"><Loader2 size={14} className="animate-spin" /> 正在读取城市分布参考，岗位列表可继续使用… <button type="button" onClick={mapReferences.cancel}>取消地图参考读取</button></p>}
@@ -2064,26 +2116,26 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
       recoveryPhase={harvestRecovery.state.phase}
     />}
     {liveScopeActive && <div className="atlas-address-coverage" aria-label="本轮与地图关联口径" role="status"><div>
-      <strong>本轮地区匹配 {scopedLiveHarvest?.totalCards ?? 0} 张卡片 · 当前索引匹配 {result?.totalJobs ?? "—"} 岗 · 地图覆盖 {mappableJobCount} 岗</strong>
-      <span>地图仅关联本轮卡片的招聘链接，不展示其他历史岗位。卡片与规范岗位不是同一计数；缺少入库或地址证据的卡片不会生成办公点。</span>
+      <strong>本轮地区匹配 {scopedLiveHarvest?.totalCards ?? 0} 张平台卡片 · 已入库且匹配 {result?.totalJobs ?? "—"} 岗 · 地图覆盖 {mappableJobCount} 岗</strong>
+      <span>地图覆盖本轮已关联索引、符合当前地区且有办公地址证据的岗位。卡片数仅统计招聘平台。</span>
     </div></div>}
     {dataMode === "live" && connected && result && noPreciseLocationJobCount > 0 && <div className="atlas-address-coverage" aria-label="地图地址覆盖" role="status">
       <div><strong>{mappableCoordinateCount.toLocaleString("zh-CN")} 个坐标点 · {mappableLocationCount.toLocaleString("zh-CN")} 个来源地址 · 覆盖 {mappableJobCount.toLocaleString("zh-CN")} 岗</strong>
         <span>{noPreciseLocationJobCount.toLocaleString("zh-CN")} 个岗位暂无可验证办公地址；城市 / 区域不作为办公地址。</span></div>
-      <button type="button" disabled={!unlocatedVisibleItems.length} onClick={beginAddressEnrichment}><MapPin size={14} />补全当前结果办公地点</button>
+      <button type="button" disabled={!unlocatedPageItems.length} onClick={beginAddressEnrichment}><MapPin size={14} />补全当前页办公地点</button>
     </div>}
     <AtlasWorkbench detailKey={readingRevision} mapFocusKey={focus?.requestId} onCloseDetail={() => { closeJob(); setDetailReviewJobId(""); setEnrichmentScope(null); }} active={active} layout={layout} hasDetail={Boolean((selected && data) || detailReviewJobId || enrichmentScope)} empty={emptyIndex}
-      map={<div className="atlas-map-column"><div className={`atlas-map-card ${theme}`}><AtlasMapToolbar mode={mode} onModeChange={changeMapMode} viewMode={mapPresentation.mode} onViewChange={(mode, animate) => { setMapPresentation({ mode, animate }); setRotating(false); }} rotating={rotating} onToggleRotation={() => setRotating(!rotating)} onReset={resetCamera} globalLabel={t("全球", "Global")} domesticLabel={t("国内", "China")} /><div className="atlas-scene" ref={scene}>{active && <Suspense fallback={<div className="atlas-map-loading"><span className="atlas-map-loading-stack" aria-hidden="true"><i /><i /><i /></span><strong>正在准备地图</strong><small>岗位列表可先浏览，地图随后就绪。</small></div>}><AtlasMap resetRevision={mapKey} mode={mode} basemap={basemapId === "offline" ? null : basemapId === "auto" ? undefined : ATLAS_BASEMAPS.find((p) => p.id === basemapId)} buckets={locatedBuckets} geometry={result ? resultGeometry : undefined} framingKey={selectionKey} bounds={displayFrame?.bounds} boundsMaxZoom={displayFrame?.maxZoom} adminBoundary={adminBoundary} selectedBucketId={bucket?.id} selectedRegionId={mode === "domestic" ? chinaFilter.selectedProvince?.mapId : region || country || undefined} initialView={camera.current} focus={focus} selectedJobId={selectedId} onUserLocationChange={handleUserLocationFixChange} nearbyCompanies={nearbyCompanies} selectedNearbyCompanyId={selectedNearbyCompanyId} radarCenter={activeRadarTarget && activeRadarTarget.source !== "ip" ? { longitude: activeRadarTarget.longitude, latitude: activeRadarTarget.latitude, label: activeRadarTarget.label, origin: activeRadarTarget.origin } : undefined} focusNearbyCompany={focusNearbyCompany} onSelectNearbyCompany={handleSelectNearbyCompany} onFilterNearbyCompanyJobs={handleHarvestNearbyCompanyJobs} onSearchNearbyCompanyJobs={(company) => ((company.indexedJobCount ?? 0) > 0 ? handleFilterNearbyCompanyJobs(company) : handleHarvestNearbyCompanyJobs(company))} onScanViewportArea={handleScanViewportArea} visual={mapVisual} onViewChange={(view) => { camera.current = view; if ((mapZoom >= 10) !== (view.zoom >= 10)) startTransition(() => setMapZoom(view.zoom)); }} onPick={setBucket} onActivateBucket={activateMapBucket} onCountry={(pick) => { if (mode === "domestic") { const province = findChinaProvinceByMapId(pick.id); if (province) setChinaSelection({ provinceCode: province.code }); else setSourceSearchMessage("该区域尚未纳入当前国内行政目录，请按来源披露地点查询。"); } else if (pick.countryCode) { setCountry(pick.countryCode); setRegion(""); setRegionText(""); } }} onError={(error) => setMapError(error.message)} /></Suspense>}{!querying && !sourceSearching && !connecting && !locatedBuckets.length && !nearbyCompanies.length && !(activeRadarTarget && activeRadarTarget.source !== "ip") && (result?.totalJobs ?? 0) > 0 && <div className={`atlas-map-empty-overlay ${theme}`} role="status"><AtlasIllustration kind="discovery" interactive={false} /><strong>暂无可验证办公地址</strong><span>当前 {result?.totalJobs.toLocaleString()} 个匹配岗位只有城市或区域信息，地图不会绘制虚构点位。</span>{text.trim() && <button type="button" onClick={() => setText("")}><Search size={13} />扩大到全部关键词结果</button>}{connected && dataMode === "live" && visibleItems.length > 0 && <button type="button" onClick={() => { cancelOfficeFocus(); setDetailReviewJobId(""); setEnrichmentScope(visibleItems.slice(0, 50).map(item => item.job.id)); }}><MapPin size={13} />补全当前结果办公地点</button>}<small>补全后，来源披露或本人核对的真实坐标会出现在地图上，并可直接点击。</small></div>}</div>{mapError && <div role="alert" className="atlas-render-error">三维地图暂不可用：{mapError}。岗位列表仍可使用。<button onClick={() => { setMapKey((k) => k + 1); setMapError(""); }}>重试</button></div>}</div>
+      map={<div className="atlas-map-column"><div className={`atlas-map-card ${theme}`}><AtlasMapToolbar mode={mode} onModeChange={changeMapMode} viewMode={mapPresentation.mode} onViewChange={(mode, animate) => { setMapPresentation({ mode, animate }); setRotating(false); }} rotating={rotating} onToggleRotation={() => setRotating(!rotating)} onReset={resetCamera} globalLabel={t("全球", "Global")} domesticLabel={t("国内", "China")} /><div className="atlas-scene" ref={scene}>{active && <Suspense fallback={<div className="atlas-map-loading"><span className="atlas-map-loading-stack" aria-hidden="true"><i /><i /><i /></span><strong>正在准备地图</strong><small>岗位列表可先浏览，地图随后就绪。</small></div>}><AtlasMap resetRevision={mapKey} mode={mode} basemap={basemapId === "offline" ? null : basemapId === "auto" ? undefined : ATLAS_BASEMAPS.find((p) => p.id === basemapId)} buckets={locatedBuckets} geometry={result ? resultGeometry : undefined} framingKey={selectionKey} bounds={displayFrame?.bounds} boundsMaxZoom={displayFrame?.maxZoom} adminBoundary={adminBoundary} selectedBucketId={bucket?.id} selectedRegionId={mode === "domestic" ? chinaFilter.selectedProvince?.mapId : region || country || undefined} initialView={camera.current} focus={focus} selectedJobId={selectedId} onUserLocationChange={handleUserLocationFixChange} nearbyCompanies={nearbyCompanies} selectedNearbyCompanyId={selectedNearbyCompanyId} radarCenter={activeRadarTarget && activeRadarTarget.source !== "ip" ? { longitude: activeRadarTarget.longitude, latitude: activeRadarTarget.latitude, label: activeRadarTarget.label, origin: activeRadarTarget.origin } : undefined} focusNearbyCompany={focusNearbyCompany} onSelectNearbyCompany={handleSelectNearbyCompany} onHarvestNearbyCompanyJobs={handleHarvestNearbyCompanyJobs} onSearchNearbyCompanyJobs={(company) => (company.officeJobs?.jobIds.length ? handleFilterNearbyCompanyJobs(company) : handleHarvestNearbyCompanyJobs(company))} onScanViewportArea={handleScanViewportArea} visual={mapVisual} onViewChange={(view) => { camera.current = view; if ((mapZoom >= 10) !== (view.zoom >= 10)) startTransition(() => setMapZoom(view.zoom)); }} onPick={setBucket} onActivateBucket={activateMapBucket} onCountry={(pick) => { if (mode === "domestic") { const province = findChinaProvinceByMapId(pick.id); if (province) setChinaSelection({ provinceCode: province.code }); else setSourceSearchMessage("该区域尚未纳入当前国内行政目录，请按来源披露地点查询。"); } else if (pick.countryCode) { setCountry(pick.countryCode); setRegion(""); setRegionText(""); } }} onError={(error) => setMapError(error.message)} /></Suspense>}{!querying && !sourceSearching && !connecting && !locatedBuckets.length && !nearbyCompanies.length && !(activeRadarTarget && activeRadarTarget.source !== "ip") && (result?.totalJobs ?? 0) > 0 && <div className={`atlas-map-empty-overlay ${theme}`} role="status"><AtlasIllustration kind="discovery" interactive={false} /><strong>暂无可验证办公地址</strong><span>当前 {result?.totalJobs.toLocaleString()} 个匹配岗位暂无可绘制的办公地点。</span>{text.trim() && <button type="button" onClick={() => setText("")}><Search size={13} />扩大到全部关键词结果</button>}{connected && dataMode === "live" && unlocatedPageItems.length > 0 && <button type="button" onClick={beginAddressEnrichment}><MapPin size={13} />补全当前页办公地点</button>}<small>有来源或本人核对的办公坐标后，可点击地图点查看岗位。</small></div>}</div>{mapError && <div role="alert" className="atlas-render-error">三维地图暂不可用：{mapError}。岗位列表仍可使用。<button onClick={() => { setMapKey((k) => k + 1); setMapError(""); }}>重试</button></div>}</div>
       <div className="atlas-map-footer"><div className="atlas-stat-grid" aria-live="polite">{[[result?.totalJobs ?? 0, "匹配岗位"], [result?.companyCount ?? 0, "企业"], [mappableCoordinateCount, "坐标点"], [noPreciseLocationJobCount, "无精确位置岗位"]].map(([number, label]) => <div key={label}><strong>{!result ? "—" : number}</strong><span>{label}</span></div>)}</div>{mappableLocationCount > 0 && <small className="atlas-map-coordinate-note" aria-label="地图坐标统计">当前结果含 {mappableCoordinateCount} 个真实坐标，承载 {mappableLocationCount} 个来源地址、{mappableJobCount} 个岗位。地图标记按视角聚合，点击可逐个选择。</small>}</div></div>}
-      jobs={<aside className={`atlas-results ${activeLiveHarvest ? "is-live-source-results" : ""}`}>
+      jobs={<aside className={`atlas-results ${showLiveCardList ? "is-live-source-results" : ""}`}>
         <div className="atlas-results-heading">
           <div className="atlas-results-heading-left">
             <span className="atlas-eyebrow">YOUR OPPORTUNITY RADAR</span>
             <h2>
-              {activeLiveHarvest ? "原站实时岗位" : bucket ? bucket.label : t("探索机会", "Explore opportunities")}{" "}
-              <span>{activeLiveHarvest ? activeLiveHarvest.totalCards : bucket ? bucket.jobCount : result?.totalJobs ?? "—"}</span>
+              {showLiveCardList ? "原站实时岗位" : bucket?.label ?? nearbySelection?.label ?? (liveScopeActive ? "本轮已入库岗位" : t("探索机会", "Explore opportunities"))}{" "}
+              <span>{showLiveCardList ? activeLiveHarvest?.totalCards : bucket ? bucket.jobCount : result?.totalJobs ?? "—"}</span>
             </h2>
-            {!activeLiveHarvest && result && (
+            {!showLiveCardList && result && (
               <p className="atlas-results-map-summary" role="status">
                 <MapPin size={12} aria-hidden="true" />
                 {mappableCoordinateCount.toLocaleString("zh-CN")} 个坐标点 · {mappableLocationCount.toLocaleString("zh-CN")} 个来源地址 · 覆盖 {mappableJobCount.toLocaleString("zh-CN")} 岗
@@ -2094,9 +2146,10 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
           <div className="atlas-results-heading-actions">
             {liveHarvest && matchesLiveHarvestQuery(liveHarvest, liveHarvestQuery) && !bucket && (
               <button type="button" className="atlas-city-clear-btn" onClick={() => setPreferLiveResults(!preferLiveResults)}>
-                {activeLiveHarvest ? "查看索引" : "查看实时结果"}
+                {liveScopeActive ? "查看索引" : "查看实时结果"}
               </button>
             )}
+            {nearbySelection && <button type="button" className="atlas-city-clear-btn" onClick={() => setNearbySelection(undefined)}>清除附近办公点筛选</button>}
             {activeLiveHarvest && <button type="button" className="atlas-city-clear-btn" disabled={sourceSearching || stoppingHarvest} onClick={() => void searchLivePlatformsOnly()}>重新实时抓取</button>}
             {querying && <Loader2 size={16} className="animate-spin text-emerald-500" />}
             {bucket && (
@@ -2204,7 +2257,8 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
         {canActOnHarvestRecovery && harvestRecovery.state.recoveryId && <button type="button" onClick={() => void discardHarvestRecovery()}>丢弃恢复记录</button>}
       </div>}
       {result && resultData !== data && <p className="atlas-small atlas-query-refresh" role="status">索引有更新，正在同步当前结果；可以继续阅读。</p>}
-      {activeLiveHarvest && <AtlasLiveHarvestResults view={activeLiveHarvest} compactHeading indexedUrls={indexedLiveUrls} onOpenIndexedJob={openIndexedLiveCard} busy={sourceSearching && (!activeLiveHarvest.providers.length || activeLiveHarvest.providers.some(provider => provider.status === "queued" || provider.status === "running"))} />}
+      {liveCardResults && (showLiveCardList ? liveCardResults
+        : <details className="atlas-source-limits"><summary>原站卡片 · {activeLiveHarvest?.totalCards} 张</summary>{liveCardResults}</details>)}
       {liveCommitStats && !(showHarvestStatus && harvestStage?.stats?.totalAdded === liveCommitStats.totalAdded && harvestStage?.stats?.totalUpdated === liveCommitStats.totalUpdated) && <p className="atlas-small" role="status">本轮已提交：新增 {liveCommitStats.totalAdded} 岗 · 更新 {liveCommitStats.totalUpdated} 岗。地图仍需来源披露的精确坐标。</p>}
       {text.trim() && !sourceSearching && penetratedCount > 0 && !aiBannerDismissed && (
         <div className="atlas-ai-penetration-banner" role="status">
@@ -2306,7 +2360,8 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
   (text.trim() || chinaFilter.selectedProvince || regionText.trim() || country) && !emptyIndex && data ? (
     <AtlasLivePlatformQuickSearch
       {...currentSearchPlan.platform}
-      onLiveCaptureNow={(platformReady || !platformCapability) && text.trim() ? () => void searchLivePlatformsOnly() : undefined}
+      embedded={embeddedRecruitment}
+      onLiveCaptureNow={(platformReady || !platformCapability) && text.trim() ? embeddedRecruitment ? () => showRecruitmentAccounts() : () => void searchLivePlatformsOnly() : undefined}
       liveCapturing={sourceSearching || stoppingHarvest}
       onOpenAggregator={() => {
         setPlatformSearchOpen(true);
@@ -2415,10 +2470,19 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
       <p className="atlas-footnote">Natural Earth 概略边界 · OpenFreeMap / OpenStreetMap 街道 · WGS84 · 地图展示来源位置，并区分城市估算与办公地址，远程资格不作为办公地址。国内行政分组用于展示；本地图不用于正式测绘。多地点岗位可有多个标记，统计按岗位去重。</p>
     </div>
 
-    <PlatformAuthHub
-      isOpen={authHubOpen}
+    {active && authHubOpen && <RecruitmentAccountsPanel
       onClose={() => setAuthHubOpen(false)}
-      onRefreshSearch={() => void searchSourceJobs()}
-    />
+      requested={authHubProvider}
+      collectable={planAtlasPlatformSearch(currentSearchPlan.platform).searches.flatMap(({ request }) => {
+        const provider = request && recruitmentProviderForPlatform(request.platform);
+        return provider && (provider !== "zhaopin" || platformCapability?.zhaopin) ? [provider] : [];
+      })}
+      blocked={intervenePlatforms.flatMap(platform => {
+        const provider = recruitmentProviderForPlatform(platform);
+        return provider ? [provider] : [];
+      })}
+      onContinue={intervenePlatforms.length && canActOnHarvestRecovery ? () => void harvestRecovery.continuePrevious().catch(() => {}) : undefined}
+      onCollect={text.trim() && !sourceSearching && !stoppingHarvest ? providers => void searchLivePlatformsOnly(undefined, providers) : undefined}
+    />}
   </section>;
 }

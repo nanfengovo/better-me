@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createAtlasDemo } from "../src/components/atlas/demo";
 import { OpportunityHarvestChainedClientPipeline } from "../src/components/atlas/harvest-pipeline";
+import { applyLiveBatchStreamEvent, buildLiveHarvestView, mergeLiveHarvestViews, type LiveHarvestView } from "../src/components/atlas/live-harvest-view";
+import { scopeLiveHarvestCards } from "../src/components/atlas/harvest-scope";
 import { LiveCardCommitQueue, type LiveCommitStats } from "../src/components/atlas/live-card-commit-queue";
 import type { createAtlasSourceClient } from "../src/components/atlas/service-client";
 import type { LiveBatchProviderResultClient } from "../src/lib/platform-search-client";
@@ -34,6 +36,40 @@ test("domestic stream keeps raw evidence but only matching disclosed locations r
     }).execute();
     assert.equal(rawCount, 3, "raw outside/unknown evidence must not be silently discarded");
     assert.deepEqual(imported, [cards[0]!.url]);
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test("a richer observation of the same posting converges the displayed location and confirmed index IDs", async () => {
+  const first = card(1), locationText = "上海市浦东新区";
+  const stronger = { ...first, locationText, cardText: first.cardText + " " + locationText,
+    evidence: { ...first.evidence, fields: [...first.evidence.fields, { field: "locationText" as const, selector: ".location", text: locationText }] } };
+  const data = createAtlasDemo();
+  const jobId = data.jobs[0]!.id;
+  const imported: string[] = [];
+  const client = {
+    snapshot: async () => data,
+    previewReviewedCards: async (input: { expectedRevision: number }) => ({ expectedRevision: input.expectedRevision, previewFingerprint: "synthetic" }),
+    importReviewedCards: async (input: { cards: Array<typeof stronger> }) => {
+      imported.push(...input.cards.map(card => card.locationText));
+      return { revision: data.revision, jobIds: [jobId], counts: { newJobs: 0, updatedJobs: 1 } };
+    },
+  } as unknown as Client;
+  let reads = 0, view: LiveHarvestView | null = null;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => stream([++reads === 1 ? first : stronger]);
+  try {
+    const result = await new OpportunityHarvestChainedClientPipeline({ client, keyword: "C#", region: "上海", depth: "quick",
+      marketScope: { market: "domestic", countryCodes: ["CN"] },
+      onLiveProgress(event, receipt, query) { view = applyLiveBatchStreamEvent(view, receipt, query, event); },
+      onLiveResults(receipt, query) { view = mergeLiveHarvestViews(view, buildLiveHarvestView(receipt, query)); },
+    }).execute();
+    assert.deepEqual(imported, [locationText]);
+    assert.deepEqual(result.confirmedJobIds, [jobId]);
+    const captured = view as LiveHarvestView | null;
+    assert.ok(captured);
+    const scope = scopeLiveHarvestCards(captured.cards, captured.query);
+    assert.equal(captured.cards.length, 1);
+    assert.equal(scope.matching[0]?.card.locationText, locationText);
   } finally { globalThis.fetch = originalFetch; }
 });
 

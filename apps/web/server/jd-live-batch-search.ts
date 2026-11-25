@@ -8,6 +8,7 @@ import type { NativeCdp } from "./jd-native-cdp";
 import { extractJobSearchCards, type JobSearchCard } from "./jd-search-capture";
 import { getNetworkFetch, getNetworkOperation } from "./network-proxy";
 import type { JobPlatform } from "../src/lib/jd-source";
+import { JdExtractionError } from "../src/lib/jd-errors";
 import { classifyHarvestFailure, harvestDiagnosticRetentionLabel, retainHarvestDiagnostic, type HarvestDiagnostic } from "./jd-harvest-diagnostics";
 import { idleLiveSearchTabs, liveSearchTabsFor, releaseLiveSearchTabs, type LiveSearchTabs } from "./jd-live-search-tabs";
 import {
@@ -20,6 +21,7 @@ import {
   liveBatchPageBudget,
   liveBatchProviderPageBudget,
   mapWithConcurrency,
+  requireZhaopinSearch,
   safelyReport,
   sanitizeProgressCardBatches,
   sanitizeReviewedCards,
@@ -223,7 +225,10 @@ export function buildLiveBatchSearchPlans(rawInput: unknown) {
   const input = LiveBatchSearchInputSchema.parse(rawInput);
   const resolvedRegion = input.regionId ? resolvePlatformSearchRegion(input.regionId) : undefined;
   const providers: PlatformSearchProvider[] = input.providers ?? ["liepin", "51job", "boss", "linkedin"];
-  const plans = providers.map((provider) => {
+  const plans = [...new Set(providers)].map((provider) => {
+    if (provider === "zhaopin" && (input.districtCode || (input.regionId && !resolvedRegion?.platforms.zhaopin))) {
+      throw new JdExtractionError({ code: "invalid_link", stage: "service", message: "当前智联招聘搜索仅支持已核对的地区范围，暂无该城市或区县的映射。" });
+    }
     const plan = buildPlatformSearchRequest({
       provider,
       keyword: input.keyword,
@@ -256,6 +261,7 @@ export async function runLiveBatchSearch(
   runtime = batchRuntime,
 ): Promise<LiveBatchSearchResult> {
   const input = LiveBatchSearchInputSchema.parse(rawInput);
+  if (input.providers?.includes("zhaopin")) requireZhaopinSearch(input);
   const plans = buildLiveBatchSearchPlans(input);
 
   const capturedAt = new Date().toISOString();

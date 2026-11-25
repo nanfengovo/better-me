@@ -13,10 +13,11 @@ import {
 } from "./china-regions";
 import { scopeLiveHarvestCards } from "./harvest-scope";
 import { liveCardIdentity } from "./live-card-identity";
+import { preferLiveCardEvidence } from "./live-platform-import-utils";
 import type { LiveHarvestQuery } from "./live-harvest-view";
 import type { LivePlatformImportSummary } from "./live-platform-auto-import";
 import { HarvestCheckpointError, LiveCardCommitQueue } from "./live-card-commit-queue";
-import { HARVEST_PROVIDERS, harvestProviderIntervention, isGatedHarvestProvider, type HarvestCheckpoint, type HarvestCheckpointSnapshot } from "./harvest-checkpoint";
+import { HARVEST_PROVIDERS, harvestProviderIntervention, isGatedHarvestProvider, type HarvestCheckpoint, type HarvestCheckpointSnapshot, type HarvestProvider } from "./harvest-checkpoint";
 import type { createAtlasSourceClient } from "./service-client";
 
 const mergedStopReasonPriority: Record<LiveBatchProviderResultClient["coverage"]["stopReason"], number> = {
@@ -62,7 +63,8 @@ export function mergeLiveBatchSearchReceipts(
     for (const entry of entries) {
       for (const card of entry.cards) {
         const identity = liveCardIdentity(card.url, entry.provider);
-        if (!cardsByIdentity.has(identity)) cardsByIdentity.set(identity, card);
+        const previous = cardsByIdentity.get(identity);
+        cardsByIdentity.set(identity, previous ? preferLiveCardEvidence(previous, card) : card);
       }
     }
     const uniqueCardCount = cardsByIdentity.size;
@@ -159,10 +161,11 @@ export type OpportunityHarvestClientPipelineOptions = {
   initialSnapshot?: AtlasDataset;
   depth?: "quick" | "standard" | "deep";
   maxPages?: number;
+  providers?: readonly HarvestProvider[];
   signal?: AbortSignal;
   onLiveResults?: (receipt: LiveBatchSearchReceipt, query: LiveHarvestQuery) => void;
   onLiveProgress?: (event: LiveBatchSearchStreamEvent, receipt: LiveBatchSearchReceipt, query: LiveHarvestQuery) => void;
-  onCardsCommitted?: (snapshot: AtlasDataset, stats: { totalAdded: number; totalUpdated: number }) => void;
+  onCardsCommitted?: (snapshot: AtlasDataset, stats: { totalAdded: number; totalUpdated: number }, jobIds: readonly string[]) => void;
   onSnapshotAvailable?: (snapshot: AtlasDataset) => void;
   /** Includes durable per-card conflicts even if a later platform is stopped. */
   onImportFailures?: (failures: LivePlatformImportSummary["importFailures"]) => void;
@@ -190,6 +193,7 @@ export class OpportunityHarvestChainedClientPipeline {
   private visualFallback: boolean;
   private depth?: "quick" | "standard" | "deep";
   private maxPages?: number;
+  private providers: readonly HarvestProvider[];
   private signal?: AbortSignal;
   private callerSignal?: AbortSignal;
   private readonly checkpointFailureController = new AbortController();
@@ -204,6 +208,7 @@ export class OpportunityHarvestChainedClientPipeline {
   // report zero even when stage 3 already committed new or updated jobs.
   private committedAdded = 0;
   private committedUpdated = 0;
+  private confirmedJobIds: readonly string[] = [];
   private importFailures: LivePlatformImportSummary["importFailures"] = [];
   private skippedStaleByPlatform: ReadonlyMap<string, number> = new Map();
   private commitQueue?: LiveCardCommitQueue;
@@ -214,7 +219,7 @@ export class OpportunityHarvestChainedClientPipeline {
   private frozenQueryTerms?: string[];
   private harvestHasErrors = false;
   private initialSnapshot?: AtlasDataset;
-  private onCardsCommittedCallback?: (snapshot: AtlasDataset, stats: { totalAdded: number; totalUpdated: number }) => void;
+  private onCardsCommittedCallback?: (snapshot: AtlasDataset, stats: { totalAdded: number; totalUpdated: number }, jobIds: readonly string[]) => void;
   private onSnapshotAvailableCallback?: (snapshot: AtlasDataset) => void;
   private onLiveResultsCallback?: OpportunityHarvestClientPipelineOptions["onLiveResults"];
   private onLiveProgressCallback?: OpportunityHarvestClientPipelineOptions["onLiveProgress"];
@@ -231,6 +236,7 @@ export class OpportunityHarvestChainedClientPipeline {
     this.visualFallback = options.visualFallback === true;
     this.depth = options.depth;
     this.maxPages = options.maxPages;
+    this.providers = options.providers ?? HARVEST_PROVIDERS;
     this.callerSignal = options.signal;
     this.signal = options.checkpoint
       ? options.signal ? AbortSignal.any([options.signal, this.checkpointFailureController.signal]) : this.checkpointFailureController.signal
@@ -266,9 +272,9 @@ export class OpportunityHarvestChainedClientPipeline {
           `流式入库：新增 ${stats.totalAdded} 岗、更新 ${stats.totalUpdated} 岗；待提交 ${stats.pendingCards} 张卡片${stats.failedCards ? `，失败 ${stats.failedCards} 张` : ""}。`,
           { ...stats });
       },
-      onSnapshot: (snapshot, stats) => {
+      onSnapshot: (snapshot, stats, jobIds) => {
         this.currentSnapshot = snapshot;
-        try { this.onCardsCommittedCallback?.(snapshot, { totalAdded: stats.totalAdded, totalUpdated: stats.totalUpdated }); } catch { /* observer only */ }
+        try { this.onCardsCommittedCallback?.(snapshot, { totalAdded: stats.totalAdded, totalUpdated: stats.totalUpdated }, jobIds); } catch { /* observer only */ }
         try { this.onSnapshotAvailableCallback?.(snapshot); } catch { /* observer only */ }
       },
     });
@@ -312,7 +318,8 @@ export class OpportunityHarvestChainedClientPipeline {
       catch (error) { throw new HarvestCheckpointError(error); }
       if (!this.domainSynonyms.length) this.stage1_ExpandIntent();
       this.frozenQueryTerms = this.checkpointSnapshot.run.queryTerms ?? this.queryTerms();
-      await this.persistCheckpoint(() => this.checkpoint!.initialize(this.frozenQueryTerms!, HARVEST_PROVIDERS));
+      this.providers = this.checkpointSnapshot.run.providers ?? this.checkpointSnapshot.run.input.providers ?? this.providers;
+      await this.persistCheckpoint(() => this.checkpoint!.initialize(this.frozenQueryTerms!, this.providers));
       for (const value of this.checkpointSnapshot.providers) this.persistedProviderResults.set(`${value.term}\0${value.result.provider}`, JSON.stringify(value.result));
       this.commitQueue ??= this.createCommitQueue();
       this.batchReceipt = this.includeRecoveredCards(mergeLiveBatchSearchReceipts(
@@ -338,23 +345,25 @@ export class OpportunityHarvestChainedClientPipeline {
     const results = new Map(receipt.results.map(result => [result.provider, result]));
     for (const batch of this.checkpointSnapshot.batches) {
       const previous = results.get(batch.provider);
-      const known = new Set(previous?.cards.map(card => liveCardIdentity(card.url, batch.provider)));
-      const extra = batch.cards.filter(card => {
-        const identity = liveCardIdentity(card.url, batch.provider);
-        if (known.has(identity)) return false;
-        known.add(identity);
-        return true;
-      });
-      if (!extra.length) continue;
+      const byIdentity = new Map(previous?.cards.map(card => [liveCardIdentity(card.url, batch.provider), card]));
+      let changed = false;
+      for (const card of batch.cards) {
+        const identity = liveCardIdentity(card.url, batch.provider), old = byIdentity.get(identity);
+        if (old && preferLiveCardEvidence(old, card) === old) continue;
+        byIdentity.set(identity, card);
+        changed = true;
+      }
+      if (!changed) continue;
+      const cards = [...byIdentity.values()];
       const warning = "保留上次已捕获的来源卡片；未完成的平台将重新读取查询，不恢复虚拟列表滚动位置。";
       results.set(batch.provider, previous ? {
-        ...previous, status: "ready", cards: [...previous.cards, ...extra],
+        ...previous, status: "ready", cards,
         ...(harvestProviderIntervention(previous) ? { coverage: { ...previous.coverage, stopReason: "gate", partial: true,
           failureKind: harvestProviderIntervention(previous) === "login_required" ? "login" : "verification" } } : {}),
-        rawCardCount: Math.max(previous.rawCardCount, previous.cards.length + extra.length),
+        rawCardCount: Math.max(previous.rawCardCount, cards.length),
         warnings: [...new Set([...previous.warnings, warning])],
       } : {
-        provider: batch.provider, platform: batch.platform, pageUrl: batch.pageUrl, status: "ready", cards: [...extra], rawCardCount: extra.length,
+        provider: batch.provider, platform: batch.platform, pageUrl: batch.pageUrl, status: "ready", cards, rawCardCount: cards.length,
         warnings: [warning], coverage: { pagesVisited: 0, pageLimit: this.maxPages ?? 5, scrollSteps: 0, scrollLimit: 0, cardLimit: 3000, stopReason: "cancelled", partial: true },
       });
     }
@@ -508,7 +517,7 @@ export class OpportunityHarvestChainedClientPipeline {
       this.commitQueue?.assertHealthy();
       const priorReceipt = receipts[receiptIndexes.get(queryTerm) ?? -1];
       const currentQueryResults = new Map(priorReceipt?.results.map(result => [result.provider, result]));
-      const providers = HARVEST_PROVIDERS.filter(provider => !suspendedProviders.has(provider)
+      const providers = this.providers.filter(provider => !suspendedProviders.has(provider)
         && (!this.checkpoint || !this.providerReadComplete(currentQueryResults.get(provider))));
       if (!providers.length) {
         completedTerms.add(queryTerm);
@@ -663,6 +672,7 @@ export class OpportunityHarvestChainedClientPipeline {
     for (const result of this.batchReceipt.results) await this.enqueueResult(result, this.batchReceipt.capturedAt);
     const committed = await this.commitQueue.finish();
     this.currentSnapshot = committed.snapshot ?? this.currentSnapshot;
+    this.confirmedJobIds = [...committed.touchedJobIds];
     this.importFailures = committed.failures;
     this.skippedStaleByPlatform = committed.skippedStaleByPlatform;
     this.committedAdded = committed.stats.totalAdded;
@@ -699,6 +709,7 @@ export class OpportunityHarvestChainedClientPipeline {
     const results = this.batchReceipt?.results ?? [];
     this.summary = {
       snapshot: this.currentSnapshot,
+      confirmedJobIds: this.confirmedJobIds,
       importedPlatforms,
       importFailures: this.importFailures,
       loginRequiredPlatforms: results.filter(result => harvestProviderIntervention(result) === "login_required").map(result => result.platform),

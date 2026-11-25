@@ -629,13 +629,20 @@ export async function waitForAutoBrowserJob(page: AutoBrowserGatePage, platform:
   });
 }
 
-export async function autoExtractWithBrowser(input: string, signal?: AbortSignal, sessions: Pick<typeof browserSessionManager, "readOnce"> = browserSessionManager): Promise<JdImportResult> {
+export async function autoExtractWithBrowser(
+  input: string, signal?: AbortSignal, sessions: Pick<typeof browserSessionManager, "readOnce"> = browserSessionManager,
+  owner = `standalone-detail:${randomUUID()}`,
+): Promise<JdImportResult> {
   const shortBoss = input.trim().match(/^(?:https?:\/\/(?:www\.)?zhipin\.com\/)?(?:job|job_detail)\/([a-z\d_-]+)(?:\.html)?(?:[?#]|$)/i);
   const source = shortBoss ? `https://www.zhipin.com/job_detail/${shortBoss[1]}.html` : input;
-  return sessions.readOnce(`standalone-detail:${randomUUID()}`, source, signal);
+  return sessions.readOnce(owner, source, signal);
 }
 
-export async function jdExtractionMiddleware(request: IncomingMessage, response: ServerResponse, next: () => void, sessions: Pick<typeof browserSessionManager, "readOnce"> = browserSessionManager) {
+export async function jdExtractionMiddleware(
+  request: IncomingMessage, response: ServerResponse, next: () => void,
+  sessions: Pick<typeof browserSessionManager, "readOnce"> = browserSessionManager,
+  embedded = false,
+) {
   if (await localBridge(request, response)) return;
   if (request.url?.split("?")[0] === "/api/jd/auto-browser-extract") {
     if (request.method !== "POST") { sendJson(response, 405, { error: "请使用 POST 提交岗位分享链接。" }); return; }
@@ -656,7 +663,8 @@ export async function jdExtractionMiddleware(request: IncomingMessage, response:
       }
       const body = JSON.parse(Buffer.concat(chunks).toString("utf-8")) as { input?: unknown };
       if (typeof body.input !== "string") { sendJson(response, 400, { error: "请提供岗位分享链接。" }); return; }
-      const result = await autoExtractWithBrowser(body.input, operation.signal, sessions);
+      const owner = embedded ? `${request.headers.origin}\n${request.headers.host}` : undefined;
+      const result = await autoExtractWithBrowser(body.input, operation.signal, sessions, owner);
       sendJson(response, 200, result);
     } catch (error) {
       const failure = error instanceof JdExtractionError ? error.failure : { code: "service_unavailable", stage: "service", message: error instanceof Error ? error.message : "自动化浏览器提取失败，请使用截图识别。" };

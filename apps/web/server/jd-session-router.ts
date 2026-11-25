@@ -5,6 +5,7 @@ import type { NativeBrowserStopMode } from "./jd-native-liepin-browser";
 import { jdStartRequestCreatedAt, JD_START_REQUEST_WINDOW_MS, JD_START_REQUEST_FUTURE_SKEW_MS } from "../src/lib/jd-start-request";
 import { buildPlatformSearchRequest, type PlatformSearchInput } from "@better-me/source-adapters/platform-search";
 import type { JobSearchCaptureResult } from "./jd-search-capture";
+import { zhaopinSearchPage } from "@better-me/source-adapters/platform-job-identity";
 
 export type JobSessionBackend = {
   start(owner: string, input: string, signal?: AbortSignal): Promise<BrowserSessionInfo>;
@@ -35,6 +36,8 @@ export function matchesPlannedJobSearchUrl(current: string, planned: string): bo
     const actual = new URL(current), expected = new URL(planned);
     if (actual.username || actual.password || actual.origin !== expected.origin
       || actual.pathname.replace(/\/$/, "") !== expected.pathname.replace(/\/$/, "")) return false;
+    if (expected.hostname === "www.zhaopin.com" && expected.pathname.replace(/\/$/, "") === "/jobs"
+      && (!zhaopinSearchPage(current) || !zhaopinSearchPage(planned))) return false;
     for (const key of new Set(expected.searchParams.keys())) {
       const wanted = expected.searchParams.getAll(key), found = actual.searchParams.getAll(key);
       if (wanted.length === 1 && wanted[0] === "" && found.length === 0) continue;
@@ -44,14 +47,20 @@ export function matchesPlannedJobSearchUrl(current: string, planned: string): bo
   } catch { return false; }
 }
 
-/** Select a reader once at start, retaining one active job across all engines. */
+/** The native desktop view is limited to explicitly supported recruiting sites. */
+export function isEmbeddedRecruitmentPlatform(platform: string): boolean {
+  return ["51JOB", "BOSS直聘", "猎聘", "智联招聘"].includes(platform);
+}
+
+/** Select a reader once at start, retaining the original engine throughout the request. */
 export function createJobSessionRouter(standard: JobSessionBackend, liepin: JobSessionBackend, options: { useNativeLiepin?: boolean; useNativeBoss?: boolean; useNative51Job?: boolean; nativeBoss?: JobSessionBackend; native51Job?: JobSessionBackend; requestOptions?: { now?: () => number; maxRecords?: number; startTimeoutMs?: number; cancelWaitMs?: number } } = {}) {
   let useNativeLiepin = options.useNativeLiepin ?? false;
   let useNativeBoss = options.useNativeBoss ?? false;
   let useNative51Job = options.useNative51Job ?? false;
   const boss = options.nativeBoss;
   const job51 = options.native51Job;
-  const engines = [...new Set([standard, liepin, ...(boss ? [boss] : []), ...(job51 ? [job51] : [])])];
+  let embedded: JobSessionBackend | undefined;
+  const engines = () => [...new Set([standard, liepin, ...(boss ? [boss] : []), ...(job51 ? [job51] : []), ...(embedded ? [embedded] : [])])];
   let starting: { abort: AbortController; pending: Promise<BrowserSessionInfo> } | undefined;
   let draining: Promise<void> | undefined;
   let stopping: Promise<void> | undefined;
@@ -64,7 +73,7 @@ export function createJobSessionRouter(standard: JobSessionBackend, liepin: JobS
     ended: boolean; info?: BrowserSessionInfo; error?: unknown; cleanup?: Promise<boolean>;
   };
   const requests = new Map<string, StartRequest>();
-  const backend = (id: string) => job51?.owns(id) ? job51 : boss?.owns(id) ? boss : liepin.owns(id) ? liepin : standard;
+  const backend = (id: string) => embedded?.owns(id) ? embedded : job51?.owns(id) ? job51 : boss?.owns(id) ? boss : liepin.owns(id) ? liepin : standard;
   const unavailable = () => new JdExtractionError({ code: "browser_unavailable", stage: "service", message: "已有岗位会话正在运行或关闭，请先结束当前岗位页。" });
   const expired = () => new JdExtractionError({ code: "browser_session_expired", stage: "service", message: "本次启动请求已结束，请重新点击浏览器读取。" });
   const sourceFor = (input: string) => {
@@ -77,12 +86,14 @@ export function createJobSessionRouter(standard: JobSessionBackend, liepin: JobS
   };
   const selectSearch = (source: ReturnType<typeof searchSourceFor>) => {
     // Search routing uses the standard visible browser when the host has no native engine.
-    const selected = source.platform === "51JOB" ? job51 ?? standard : source.platform === "BOSS直聘" ? boss ?? standard : source.platform === "猎聘" ? liepin : standard;
+    const selected = embedded && isEmbeddedRecruitmentPlatform(source.platform) ? embedded
+      : source.platform === "51JOB" ? job51 ?? standard : source.platform === "BOSS直聘" ? boss ?? standard : source.platform === "猎聘" ? liepin : standard;
     if (!selected.startSearch) throw new JdExtractionError({ code: "service_unavailable", stage: "service", message: "当前平台尚未提供搜索页读取，请更新本地服务。" });
     return selected;
   };
   const select = (source: ReturnType<typeof sourceFor>) => {
     const { platform } = source;
+    if (embedded && isEmbeddedRecruitmentPlatform(platform)) return embedded;
     const url = new URL(source.url);
     // The established mobile reader keeps its own persistent profile. Native
     // 51job is opt-in only for the exact desktop detail route at start time;
@@ -193,12 +204,14 @@ export function createJobSessionRouter(standard: JobSessionBackend, liepin: JobS
     if (signal?.aborted) cancelled();
     const pending = Promise.resolve().then(async () => {
       abort.signal.throwIfAborted();
-      // Detail and search reserve this same slot before any asynchronous recovery.
-      await settle(engines.map(engine => engine.recoverExited?.() ?? Promise.resolve(false)));
+      // The external engines still share their original single interactive slot.
+      // An embedded platform owns its slot independently of other platforms.
+      const checked = selected === embedded ? [] : engines().filter(engine => engine !== embedded);
+      await settle(checked.map(engine => engine.recoverExited?.() ?? Promise.resolve(false)));
       abort.signal.throwIfAborted();
-      await settle(engines.map(engine => engine.retryEnded?.(owner) ?? Promise.resolve()));
+      await settle(checked.map(engine => engine.retryEnded?.(owner) ?? Promise.resolve()));
       abort.signal.throwIfAborted();
-      if (engines.some(engine => engine.hasSession())) throw unavailable();
+      if (selected !== embedded && checked.some(engine => engine.hasSession())) throw unavailable();
       const info = await open(abort.signal);
       if (abort.signal.aborted) {
         await selected.close(owner, info.sessionId);
@@ -274,6 +287,17 @@ export function createJobSessionRouter(standard: JobSessionBackend, liepin: JobS
     },
     async readOnce(owner: string, input: string, signal?: AbortSignal): Promise<JdImportResult> {
       const info = await router.start(owner, input, signal);
+      if (embedded && embedded.owns(info.sessionId)) {
+        let waitingForUser = false;
+        try { return await router.read(owner, info.sessionId, signal); }
+        catch (error) {
+          waitingForUser = !signal?.aborted && error instanceof JdExtractionError
+            && (error.failure.code === "login_required" || error.failure.code === "verification_required");
+          throw error;
+        } finally {
+          if (!waitingForUser) await router.close(owner, info.sessionId);
+        }
+      }
       try {
         const timeoutMs = 60_000;
         const start = Date.now();
@@ -318,10 +342,10 @@ export function createJobSessionRouter(standard: JobSessionBackend, liepin: JobS
       const launch = starting;
       launch?.abort.abort(unavailable());
       const pending = (async () => {
-        const results = await Promise.allSettled(engines.map(engine => engine.closeAll()));
+        const results = await Promise.allSettled(engines().map(engine => engine.closeAll()));
         if (launch) {
           await Promise.allSettled([launch.pending]);
-          await settle(engines.map(engine => engine.closeAll()));
+          await settle(engines().map(engine => engine.closeAll()));
         }
         const failed = results.find((result) => result.status === "rejected");
         if (failed?.status === "rejected") throw failed.reason;
@@ -338,24 +362,26 @@ export function createJobSessionRouter(standard: JobSessionBackend, liepin: JobS
       const pending = (async () => {
         // A failed tab release must not prevent either owned browser from stopping.
         await router.closeAll().catch(() => undefined);
-        await settle(engines.map(engine => engine.stopBrowser(mode)));
+        await settle(engines().map(engine => engine.stopBrowser(mode)));
       })().finally(() => { if (stopping === pending) { stopping = undefined; stoppingMode = undefined; } });
       stopping = pending;
       return pending;
     },
-    configure(settings: { useNativeLiepin: boolean; useNativeBoss?: boolean; useNative51Job?: boolean }) {
+    configure(settings: { useNativeLiepin: boolean; useNativeBoss?: boolean; useNative51Job?: boolean; embedded?: JobSessionBackend | null }) {
       const nextBoss = settings.useNativeBoss ?? useNativeBoss;
       const next51Job = settings.useNative51Job ?? useNative51Job;
-      if (settings.useNativeLiepin === useNativeLiepin && nextBoss === useNativeBoss && next51Job === useNative51Job) return;
+      const nextEmbedded = settings.embedded === undefined ? embedded : settings.embedded ?? undefined;
+      if (settings.useNativeLiepin === useNativeLiepin && nextBoss === useNativeBoss && next51Job === useNative51Job && nextEmbedded === embedded) return;
       if (router.hasSession()) throw unavailable();
       if (nextBoss && !boss) throw unavailable();
       if (next51Job && !job51) throw unavailable();
       useNativeLiepin = settings.useNativeLiepin;
       useNativeBoss = nextBoss;
       useNative51Job = next51Job;
+      embedded = nextEmbedded;
     },
-    owns: (id: string) => engines.some(engine => engine.owns(id)),
-    hasSession: (): boolean => !!starting || !!draining || !!stopping || engines.some(engine => engine.hasSession()),
+    owns: (id: string) => engines().some(engine => engine.owns(id)),
+    hasSession: (): boolean => !!starting || !!draining || !!stopping || engines().some(engine => engine.hasSession()),
   };
   return router;
 }

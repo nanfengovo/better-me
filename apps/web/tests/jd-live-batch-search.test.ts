@@ -3,6 +3,7 @@ import test from "node:test";
 import { runInNewContext } from "node:vm";
 import { Window } from "happy-dom";
 import {
+  buildLiveBatchSearchPlans,
   clickPlatformNextPage,
   captureProviderViaNativeCdp,
   confirmLiveSearchPageAdvance,
@@ -1134,4 +1135,38 @@ test("managed release aborts only the matching owner and waits for its operation
   finish();
   await run;
   assert.equal(await release, true);
+});
+
+test("Zhaopin batch planning stays opt-in, China-wide and capped to the current page", () => {
+  assert.equal(buildLiveBatchSearchPlans({ keyword: "C#" }).some(plan => plan.provider === "zhaopin"), false);
+  const plans = buildLiveBatchSearchPlans({ providers: ["zhaopin", "zhaopin"], keyword: "C#", regionId: "CN" });
+  assert.equal(plans.length, 1);
+  assert.equal(new URL(plans[0]!.url).searchParams.get("jl"), "489");
+  assert.equal(liveBatchProviderPageBudget("zhaopin", "deep", 50), 1);
+  for (const extra of [{ regionId: "cn-shanghai" }, { regionId: "cn", districtCode: "310115" }]) {
+    assert.throws(() => buildLiveBatchSearchPlans({ providers: ["zhaopin"], keyword: "C#", ...extra }), /暂无该城市或区县的映射/);
+  }
+});
+
+test("Zhaopin held browser lease pauses on a visible verification gate without clicking, reload or payload reads", async () => {
+  const plan = buildLiveBatchSearchPlans({ providers: ["zhaopin"], keyword: "C#", regionId: "cn" })[0]!;
+  const commands: string[] = [];
+  let preserved: boolean | undefined;
+  const cdp: NativeCdp = { ...cdpReturning(undefined), async send<T>(method: string, params?: Record<string, unknown>) {
+    commands.push(method);
+    if (method === "Target.attachToTarget") return { sessionId: "synthetic" } as T;
+    if (method === "Runtime.evaluate") return { result: { value: String(params?.expression).includes("candidateLinks:")
+      ? { route: "verification", failure: "verification", readyState: "complete" } : { url: plan.url, marker: "" } } } as T;
+    return {} as T;
+  } };
+  const result = await captureProviderViaNativeCdp(cdp, plan, [], "C#", undefined, 0, "deep", 50, undefined, undefined,
+    async () => undefined, { async acquire() {
+      return { targetId: "synthetic", resumeCurrent: true, observeOwnedUrl() {}, async release(_reuse, preserve) { preserved = preserve; } };
+    } });
+  assert.equal(result.status, "verification_required");
+  assert.equal(result.cards.length, 0);
+  assert.equal(result.coverage.stopReason, "gate");
+  assert.equal(result.coverage.partial, true);
+  assert.equal(preserved, true);
+  assert.equal(commands.some(method => /^(?:Input\.|Page.navigate|DOMSnapshot.captureSnapshot|Target.createTarget)/.test(method)), false);
 });

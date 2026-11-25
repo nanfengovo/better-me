@@ -9,8 +9,8 @@ import { createHarvestJournalAdapter, type JournalStorage, type JournalTable } f
 
 const capturedAt = "2026-10-28T00:00:00.000Z";
 type Client = ReturnType<typeof createAtlasSourceClient>;
-const platforms = { liepin: "猎聘", "51job": "51JOB", boss: "BOSS直聘", linkedin: "LinkedIn", indeed: "Indeed", seek: "Seek", gradconnection: "GradConnection" } as const;
-const pageUrls = { liepin: "https://www.liepin.com/zhaopin/?key=Rust", "51job": "https://we.51job.com/pc/search", boss: "https://www.zhipin.com/web/geek/job", linkedin: "https://www.linkedin.com/jobs/search/", indeed: "https://www.indeed.com/jobs", seek: "https://www.seek.com.au/jobs", gradconnection: "https://au.gradconnection.com/graduate-jobs/" } as const;
+const platforms = { liepin: "猎聘", "51job": "51JOB", boss: "BOSS直聘", linkedin: "LinkedIn", indeed: "Indeed", seek: "Seek", gradconnection: "GradConnection", zhaopin: "智联招聘" } as const;
+const pageUrls = { liepin: "https://www.liepin.com/zhaopin/?key=Rust", "51job": "https://we.51job.com/pc/search", boss: "https://www.zhipin.com/web/geek/job", linkedin: "https://www.linkedin.com/jobs/search/", indeed: "https://www.indeed.com/jobs", seek: "https://www.seek.com.au/jobs", gradconnection: "https://au.gradconnection.com/graduate-jobs/", zhaopin: "https://www.zhaopin.com/jobs/?kw=Rust&jl=489" } as const;
 
 function result(provider: HarvestProvider = "liepin", withCard = false): LiveBatchProviderResultClient {
   const pageUrl = pageUrls[provider];
@@ -59,6 +59,30 @@ function response(results: LiveBatchProviderResultClient[], streaming: boolean):
     { type: "complete", capturedAt, providers: results.map(result => result.provider) },
   ].map(event => `data: ${JSON.stringify(event)}\n\n`).join(""), { headers: { "Content-Type": "text/event-stream" } });
 }
+
+test("continuation restores a richer durable observation even when the provider receipt contains its older card", async () => {
+  const stored = memoryCheckpoint();
+  stored.state.providers = HARVEST_PROVIDERS.map(provider => ({ term: "Rust", capturedAt, result: result(provider, provider === "liepin") }));
+  const first = stored.state.providers.find(value => value.result.provider === "liepin")!.result.cards[0]!;
+  const locationText = "上海市浦东新区";
+  const stronger = { ...first, locationText, cardText: first.cardText + " " + locationText, evidence: {
+    ...first.evidence, fields: [...first.evidence.fields, { field: "locationText" as const, selector: ".address", text: locationText }],
+  } };
+  await stored.checkpoint.capture({ id: "durable-location", provider: "liepin", platform: "猎聘", capturedAt, pageUrl: first.evidence.pageUrl, cards: [stronger] });
+  const service = client();
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => { throw new Error("Completed provider terms must not reread the site."); };
+  try {
+    let restoredLocations: (string | undefined)[] = [];
+    await new OpportunityHarvestChainedClientPipeline({
+      client: service.service, checkpoint: stored.checkpoint, keyword: "Rust", onLiveResults(receipt) {
+        restoredLocations = receipt.results.find(value => value.provider === "liepin")?.cards.map(card => card.locationText) ?? [];
+      },
+    }).execute();
+    assert.deepEqual(restoredLocations, [locationText]);
+    assert.equal(service.imports(), 1, "the hydrated observation is not duplicated when recovery reaches final commit");
+  } finally { globalThis.fetch = originalFetch; }
+});
 
 test("new JavaScript and company searches submit only the approved scope and never start Java searches", async () => {
   const originalFetch = globalThis.fetch;
@@ -461,4 +485,29 @@ test("a checkpoint write failure aborts a quiet collection stream without mislab
     assert.equal(stored.state.run.state, "needs-attention");
     assert.equal(service.imports(), 0);
   } finally { caller.abort(new Error("synthetic test cleanup")); await running; globalThis.fetch = originalFetch; }
+});
+
+
+test("recruitment account collection uses only selected providers and honors the frozen set on restart", async () => {
+  const originalFetch = globalThis.fetch;
+  const requests: HarvestProvider[][] = [];
+  globalThis.fetch = async (_url, init) => {
+    const { action, input } = JSON.parse(String(init?.body));
+    requests.push(input.providers);
+    return response(input.providers.map((provider: HarvestProvider) => result(provider)), action.endsWith("stream"));
+  };
+  try {
+    const options = { client: client().service, keyword: "Rust", companyName: "Synthetic", enrichAfterCommit: false };
+    await new OpportunityHarvestChainedClientPipeline({ ...options, providers: ["zhaopin", "boss"] }).execute();
+    assert.deepEqual(requests, [["zhaopin", "boss"]]);
+
+    requests.length = 0;
+    const stored = memoryCheckpoint();
+    stored.state.run.input.providers = ["zhaopin", "boss"];
+    stored.state.run.providers = ["zhaopin", "boss"];
+    stored.state.providers = [{ term: "Rust", capturedAt, result: result("boss") }];
+    await new OpportunityHarvestChainedClientPipeline({ ...options, checkpoint: stored.checkpoint, providers: ["liepin"] }).execute();
+    assert.deepEqual(requests, [["zhaopin"]]);
+    assert.equal(stored.state.run.state, "completed");
+  } finally { globalThis.fetch = originalFetch; }
 });

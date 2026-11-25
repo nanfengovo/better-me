@@ -1154,7 +1154,7 @@ test("renders surrounding job-seeking companies on the map, supports click selec
       streetAddress: "闵行区 · 紫星路",
       ownershipLabel: "外资 / 跨国分支（待核实）",
       ownershipColor: "#76BD8A",
-      indexedJobCount: 3,
+      officeJobs: { companyId: "synthetic-company", jobIds: ["job-1", "job-2", "job-3"], locationIds: ["office"] },
     },
     {
       id: "way-131633574",
@@ -1193,13 +1193,13 @@ test("renders surrounding job-seeking companies on the map, supports click selec
     assert.ok(map.nearbyCompaniesData.length >= 1, "uploads nearby companies GeoJSON");
     const lastGeoJson = map.nearbyCompaniesData.at(-1) as { features: Array<{ properties: { mapLabel: string; selected: boolean } }> };
     assert.equal(lastGeoJson.features.length, 2);
-    assert.equal(lastGeoJson.features[0]?.properties.mapLabel, "英特尔亚太研发 · 3岗 · 563m");
+    assert.equal(lastGeoJson.features[0]?.properties.mapLabel, "英特尔亚太研发 · 3岗在招 · 563m");
     assert.equal(lastGeoJson.features[0]?.properties.selected, true);
 
     const card = host.querySelector(".atlas-nearby-selected-card");
     assert.ok(card, "renders interactive selected nearby company card on the map");
     assert.match(card.textContent ?? "", /英特尔亚太研发有限公司/);
-    assert.match(card.textContent ?? "", /查看库内 3 个在招岗/);
+    assert.match(card.textContent ?? "", /查看此处 3 个在招岗/);
 
     const primaryBtn = card.querySelector<HTMLButtonElement>(".atlas-nearby-primary-action")!;
     await act(async () => { primaryBtn.click(); await nextTurn(); });
@@ -1215,7 +1215,7 @@ test("renders surrounding job-seeking companies on the map, supports click selec
         nearbyCompanies,
         selectedNearbyCompanyId: "way-519940304",
         onSelectNearbyCompany: (c) => selectedCalls.push(c?.id ?? null),
-        onFilterNearbyCompanyJobs: (c) => filterCalls.push(c.searchKeyword),
+        onHarvestNearbyCompanyJobs: (c) => filterCalls.push(c.searchKeyword),
         onSearchNearbyCompanyJobs: (c) => searchCalls.push(c.searchKeyword),
         onScanViewportArea: (area) => scannedAreas.push(area),
         visual: { theme: "dark", autoRotate: false },

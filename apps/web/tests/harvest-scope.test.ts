@@ -30,6 +30,14 @@ test("country, city and district are independent required filters", () => {
   assert.equal(classifyHarvestLocation("Berlin, Germany", harvestMarketScope("global", "US")), "outside");
 });
 
+test("each matched city and district must belong to the same disclosed office", () => {
+  const query = { ...harvestMarketScope("domestic", ""), regionGroups: [["江苏", "南京", "徐州"], ["南京市", "南京"], ["鼓楼区"]] };
+  assert.equal(classifyHarvestLocation("南京市建邺区 · 徐州市鼓楼区", query), "outside");
+  assert.equal(classifyHarvestLocation("南京市鼓楼区 · 徐州市泉山区", query), "matching");
+  assert.equal(classifyHarvestLocation("南京市鼓楼区 / Berlin, Germany", query), "matching");
+  assert.equal(classifyHarvestLocation("上海·浦东", { ...harvestMarketScope("domestic", ""), regionGroups: [["上海"], ["浦东"]] }), "matching");
+});
+
 test("live map joins only captured listing URLs, never matching employer names", () => {
   const data = createAtlasDemo();
   const listing = data.listings[0]!;

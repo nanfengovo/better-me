@@ -238,8 +238,8 @@ export function AtlasPrimarySearchBar({
                     <option value={2}>2 源并发（排队）</option>
                   </select>
                 </AtlasToolbarMenu>
-                <button type="button" className="atlas-auth-hub-trigger" title="全网平台统一登录与会话接管中心（BOSS直聘 · 猎聘 · 51JOB · 领英）" onClick={onOpenAuthHub}>
-                  <KeyRound size={15} />平台登录态
+                <button type="button" className="atlas-auth-hub-trigger" onClick={onOpenAuthHub}>
+                  <KeyRound size={15} />{t("招聘账号", "Recruitment accounts")}
                 </button>
                 <button type="button" aria-expanded={platformSearchOpen} className="atlas-platform-trigger" title="BOSS · 猎聘 · 51 · 领英 · Seek · Indeed · GradConnection · 官网" onClick={() => { setCommandOpen(true); setPlatformSearchOpen(!platformSearchOpen); }}>
                   全网平台

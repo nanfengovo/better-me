@@ -1,0 +1,67 @@
+.atlas-workspace.atlas-command-center .atlas-settings-dialog.recruitment-accounts-dialog {
+  width: min(1000px, calc(100vw - 32px));
+}
+.recruitment-accounts-layout {
+  display: grid;
+  gap: 12px;
+}
+.recruitment-accounts-providers {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+.recruitment-accounts-providers button {
+  display: grid;
+  gap: 3px;
+  align-content: center;
+  text-align: left;
+  min-height: 58px;
+  padding: 8px 12px;
+  border: 1px solid var(--color-line);
+  border-radius: 8px;
+  background: var(--color-paper);
+}
+.recruitment-accounts-providers button[aria-pressed="true"] {
+  border-color: var(--color-accent);
+}
+.recruitment-accounts-providers span {
+  color: var(--color-ink-muted, inherit);
+  font-size: 12px;
+}
+.recruitment-accounts-providers span[data-state="connected"] {
+  color: var(--color-accent);
+}
+.recruitment-accounts-controls, .recruitment-accounts-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.recruitment-accounts-controls button, .recruitment-accounts-confirm button {
+  min-height: 34px;
+  padding: 5px 11px;
+  border: 1px solid var(--color-line);
+  border-radius: 7px;
+  background: var(--color-paper);
+}
+.recruitment-accounts-controls .recruitment-accounts-collect:not(:disabled) {
+  background: var(--color-accent);
+  color: var(--color-on-accent, #fff);
+}
+.recruitment-accounts-layout footer {
+  justify-content: flex-end;
+}
+.recruitment-accounts-page {
+  display: grid;
+  place-items: center;
+  min-width: 0;
+  height: clamp(250px, calc(100dvh - 340px), 570px);
+  border: 1px solid var(--color-line);
+  border-radius: 8px;
+  background: var(--color-paper);
+  padding: 12px;
+  text-align: center;
+}
+@media (max-width: 630px) {
+  .recruitment-accounts-providers { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

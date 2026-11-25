@@ -174,6 +174,24 @@ test("已观察的三国内平台CDN按精确HTTPS主机和平台允许，父域
   }
 });
 
+test("51JOB results can load frontend bundles without expanding the navigable hosts", () => {
+  for (const host of ["fecdn.51jobcdn.com", "fccdn.51jobcdn.com"]) {
+    assert.equal(allowedBrowserResource(`https://${host}/static/results.js`, "51JOB", "script"), true);
+    assert.equal(allowedBrowserResource(`https://${host}/static/results.css`, "51JOB", "stylesheet"), true);
+    assert.equal(allowedBrowserResource(`https://${host}/we/static/js/chunk-49829930-b153c13c.js`, "51JOB", "other"), true);
+    assert.equal(allowedBrowserResource(`https://${host}/we/static/css/chunk-49829930-f8e86a63.css`, "51JOB", "other"), true);
+    assert.equal(allowedBrowserResource(`https://${host}/we/static/css/chunk.css`, "51JOB", "document"), false);
+    assert.equal(allowedBrowserResource(`https://${host}/we/static/js/chunk.json`, "51JOB", "other"), false);
+    assert.equal(allowedBrowserResource(`https://${host}/unrelated/chunk.js`, "51JOB", "other"), false);
+    for (const type of ["document", "xhr", undefined]) {
+      assert.equal(allowedBrowserResource(`https://${host}/static/results.js`, "51JOB", type), false);
+    }
+    assert.equal(allowedBrowserResource(`https://${host}.example.test/a.js`, "51JOB", "script"), false);
+    assert.equal(allowedBrowserResource(`https://${host}/a.js`, "猎聘", "script"), false);
+    assert.equal(allowedBrowserResource(`http://${host}/a.js`, "51JOB", "script"), false);
+  }
+});
+
 test("BOSS现场被阻断的验证组件仅恢复五个精确HTTPS443资源主机", () => {
   for (const host of ["api.geetest.com", "api.geevisit.com", "static.geetest.com", "monitor.geetest.com", "static.geevisit.com"]) {
     for (const url of [`https://${host}/fixture.js`, `https://${host}:443/fixture.js`, `https://${host.toUpperCase()}/fixture.js`]) {
