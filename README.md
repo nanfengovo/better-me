@@ -133,6 +133,13 @@ Pre-built native Electron installers with bundled local services (`agent-host` +
 
 > **Note**: macOS builds use ad-hoc signing and Windows builds are currently unsigned. Verify the published SHA-256 checksums before installation.
 
+
+### Recruitment accounts in BetterMe v1.4.0
+
+Open **Job Atlas → Recruitment accounts** in the desktop app to connect BOSS Zhipin, Zhaopin, Liepin, and 51job from the same window. Complete each provider's sign-in or verification on its official page. BetterMe keeps a separate local session for each platform and reuses it for search and individual job descriptions. A provider that requires verification can be resumed from the original page while the other providers continue.
+
+Embedded collection reads the current results page, up to 50 visible cards per platform. Opening the corresponding job is required to read its full description. Atlas applies the same location evidence and filters to the list and the map. The embedded account panel requires the desktop app. [v1.4.0 release notes](docs/releases/v1.4.0.md)
+
 ---
 
 ## 🚀 Quick Start
@@ -159,6 +166,13 @@ docker compose up -d --build --wait
 ```
 
 Open `http://127.0.0.1:8080/`. See [docs/deployment.md](docs/deployment.md) for persistent volume and OIDC options.
+
+GitHub Releases also provides versioned **Linux amd64** Docker image archives for the full runtime and the static preview. Verify `SHA256SUMS-docker-linux-amd64.txt`, then load the runtime archive in a checkout of the same release.
+
+```bash
+docker load -i BetterMe-1.4.0-docker-runtime-linux-amd64.tar.gz
+BETTER_ME_IMAGE=better-me:1.4.0 docker compose up -d --no-build --wait
+```
 
 ---
 
@@ -216,4 +230,5 @@ pnpm desktop:build      # Build & sync native Electron desktop runtime
 - [Product Boundaries (`CONTEXT.md`)](CONTEXT.md)
 - [Roadmap (`docs/ROADMAP.md`)](docs/ROADMAP.md)
 - [Docker Deployment (`docs/deployment.md`)](docs/deployment.md)
-- [Release Notes (`docs/releases/v1.3.0.md`)](docs/releases/v1.3.0.md)
+- [v1.4.0 release notes](docs/releases/v1.4.0.md)
+- [v1.3.0 release notes](docs/releases/v1.3.0.md)
