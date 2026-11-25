@@ -120,6 +120,7 @@
 - **Agent OS 工作台**：👉 **[https://nanfengovo.github.io/better-me/](https://nanfengovo.github.io/better-me/)**
 - **免登录 ATS & JD 纯文本诊断**：👉 **[https://nanfengovo.github.io/better-me/?view=ats](https://nanfengovo.github.io/better-me/?view=ats)**（纯浏览器确定性评分，无需 API Key）
 - **产品概览 Landing Page**：👉 **[https://nanfengovo.github.io/better-me/?view=landing](https://nanfengovo.github.io/better-me/?view=landing)**
+- **Agent OS 分支预览** · [打开最近通过 CI 的 `agent-os` 版本](https://nanfengovo.github.io/better-me/agent-os/)。预览中的 BetterMe 文档使用独立的存储命名空间。
 
 ### 💻 桌面客户端下载（macOS / Windows / Linux）
 完整内置前端工作台、`agent-host` 与 `job-service`，所有平台均附带 `SHA256SUMS` 校验文件，前往 **[GitHub Releases](https://github.com/nanfengovo/better-me/releases/latest)** 下载：

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test, { after, afterEach, mock } from "node:test";
 import { Window } from "happy-dom";
 import { activatePrincipal, invalidateIdentity, captureIdentity, ownedFetch, privateStorage, capturePrivateStorage, ownerDatabase, privateStorageEvent, IdentityBoundaryError } from "../src/lib/identity";
+import { staticPreviewOwnerId } from "../src/lib/runtime-mode";
 import { createOwnedRecords } from "../src/services/owned-records";
 import { emptyAgentState } from "../src/lib/betterme-agent/storage";
 import { mergeAgentBackup } from "../src/lib/betterme-agent/backup";
@@ -29,6 +30,26 @@ test("private browser keys and history databases isolate equal names without cla
   assert.deepEqual(privateStorageEvent({ key: `betterme.owner.v1:${bob.id}:same`, newValue: "B", storageArea: dom.localStorage }), { key: "same", newValue: "B" });
   activatePrincipal(alice); assert.equal(privateStorage.getItem("same"), "A-secret"); assert.equal(privateStorage.getItem("late"), "A-late");
   assert.equal(dom.localStorage.getItem("same"), "legacy must stay"); assert.equal(dom.localStorage.getItem("better-me:auto-save:v1"), '{"enabled":false}');
+});
+
+test("the Agent OS Pages preview cannot reuse the existing public site's documents or model configuration", () => {
+  const production = { ...alice, id: staticPreviewOwnerId(false) };
+  const preview = { ...alice, id: staticPreviewOwnerId(true) };
+  assert.equal(production.id, "00000000-0000-4000-8000-000000000001");
+  activatePrincipal(production);
+  const history = ownerDatabase("history");
+  privateStorage.setItem("draft", "production draft");
+  privateStorage.setItem("better-me:llm-config", "production model configuration");
+
+  activatePrincipal(preview);
+  assert.notEqual(ownerDatabase("history"), history);
+  assert.equal(privateStorage.getItem("draft"), null);
+  assert.equal(privateStorage.getItem("better-me:llm-config"), null);
+  privateStorage.setItem("draft", "branch preview draft");
+
+  activatePrincipal(production);
+  assert.equal(privateStorage.getItem("draft"), "production draft");
+  assert.equal(privateStorage.getItem("better-me:llm-config"), "production model configuration");
 });
 
 test("private requests use HttpOnly credentials plus expected owner and refuse late headers", async () => {

@@ -6,6 +6,7 @@ import test, { after, afterEach } from "node:test";
 import { setImmediate as nextTurn, setTimeout as delay } from "node:timers/promises";
 import { Window } from "happy-dom";
 import "fake-indexeddb/auto";
+import { publicAssetUrl } from "../src/lib/public-assets";
 
 const dom = new Window({ url: "http://desktop-fixture.invalid", width: 1280, height: 900 });
 const defaultDesktopPreferences = {
@@ -22,6 +23,15 @@ const { createElement: h, act } = React;
 const { createRoot } = await import("react-dom/client");
 const { DesktopShell } = await import("../src/components/desktop/DesktopShell.tsx");
 const { UiPreferencesProvider, UI_PREFERENCES_KEY, parseUiPreferences, useUiPreferences } = await import("../src/lib/ui-preferences.tsx");
+
+test("packaged wallpaper and offline speech URLs follow the Pages base without changing desktop root paths", () => {
+  const previewBase = "/better-me/agent-os/";
+  const thumbnail = "/wallpapers/thumbs/vork_cyber_neon.jpg?v=3";
+  assert.equal(publicAssetUrl(thumbnail), thumbnail);
+  assert.equal(publicAssetUrl(thumbnail, previewBase), previewBase + thumbnail.slice(1));
+  assert.equal(publicAssetUrl("speech/vosk-cn-v1/") + "vosk.js", "/speech/vosk-cn-v1/vosk.js");
+  assert.equal(publicAssetUrl("speech/vosk-cn-v1/", previewBase) + "vosk.js", previewBase + "speech/vosk-cn-v1/vosk.js");
+});
 
 test("window focus counters are isolated below the shell navigation", async () => {
   const styles = await readFile(new URL("../src/components/desktop/desktop.css", import.meta.url), "utf8");

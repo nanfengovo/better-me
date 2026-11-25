@@ -120,6 +120,7 @@ Try the Agent OS UI, 119 resume templates, and zero-login browser tools directly
 - **Agent OS Workspace**: 👉 **[https://nanfengovo.github.io/better-me/](https://nanfengovo.github.io/better-me/)**
 - **Zero-Auth ATS & JD Diagnostics**: 👉 **[https://nanfengovo.github.io/better-me/?view=ats](https://nanfengovo.github.io/better-me/?view=ats)** (pure browser deterministic scoring, no upload, no API key)
 - **Editorial Product Overview**: 👉 **[https://nanfengovo.github.io/better-me/?view=landing](https://nanfengovo.github.io/better-me/?view=landing)**
+- **Agent OS branch preview** · [Open the latest CI-approved `agent-os` build](https://nanfengovo.github.io/better-me/agent-os/). This preview uses its own BetterMe document storage namespace.
 
 ### 💻 Desktop Installers (macOS / Windows / Linux)
 Pre-built native Electron installers with bundled local services (`agent-host` + `job-service`) and verified `SHA256SUMS` are published on **[GitHub Releases](https://github.com/nanfengovo/better-me/releases/latest)**:

@@ -10,6 +10,7 @@ import {
 import { useUiPreferences } from "../../lib/ui-preferences";
 import { prepareWallpaper, type WallpaperFit } from "../../lib/desktop-wallpaper";
 import { useDesktopWallpaper } from "../../lib/use-desktop-wallpaper";
+import { publicAssetUrl } from "../../lib/public-assets";
 import {
   PRESET_WALLPAPERS,
   resolveSavedWallpaper,
@@ -128,7 +129,7 @@ export function DesktopWallpaperSettings() {
                     <span className={`os-wallpaper-thumb ${item.id}`} />
                   ) : (
                     <img
-                      src={item.thumb}
+                      src={publicAssetUrl(item.thumb)}
                       alt={item.title[locale]}
                       loading="lazy"
                       className="os-wallpaper-card-img"

@@ -10,6 +10,7 @@ import { DesktopMenuBar } from "./DesktopMenuBar";
 import { DynamicIsland, StatusDots } from "./DynamicIsland";
 import { useDesktopWallpaper } from "../../lib/use-desktop-wallpaper";
 import { resolveSavedWallpaper } from "../../lib/preset-wallpapers";
+import { publicAssetUrl } from "../../lib/public-assets";
 import { useInstalledMicroApps, type InstalledMicroApp } from "../../lib/micro-app-registry";
 import { SandboxedAppHost } from "../SandboxedAppHost";
 import { ProductMark } from "../ProductMark";
@@ -65,7 +66,7 @@ export function DesktopShell({ children, page, onNavigate, onDesign, onHistory, 
   const presetSource = ["aurora", "midnight", "warm"].includes(wallpaper) ? undefined
     : resolveSavedWallpaper(wallpaper.startsWith("/") || wallpaper.startsWith("http") ? wallpaper : `/wallpapers/${wallpaper}.jpg`);
   const customSource = customWallpaper.data?.enabled ? customWallpaper.url : undefined;
-  const wallpaperSource = customSource || presetSource;
+  const wallpaperSource = customSource || (presetSource?.startsWith("/wallpapers/") ? publicAssetUrl(presetSource) : presetSource);
 
   return <div ref={shell} className="os-desktop" data-page={page} data-studio={page === "resume"} data-focused={page === "resume" && focused} data-wallpaper={wallpaper} data-reduced-motion={reduceMotion} data-electron={isElectron} onKeyDown={event => {
     if (event.key === "Escape" && !event.defaultPrevented && settingsOpen && (event.target as HTMLElement).closest(".os-settings-window")) {

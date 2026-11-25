@@ -1,6 +1,7 @@
 /** A question-scoped, local Mandarin recognizer. Only its editable text leaves this module.
  * No audio Blob, persistence, remote speech API or task transport. */
 import { finishDictation, type ReviewMark, type SpeechSegment } from "./dictation-review";
+import { publicAssetUrl } from "./public-assets";
 type Recognition = { on(event:"result"|"partialresult"|"error",cb:(e:{result?:Partial<SpeechSegment>})=>void):void;
   setWords(enabled:boolean):void;
   acceptWaveformFloat(samples:Float32Array,rate:number):void;retrieveFinalResult():void;remove():void };
@@ -9,7 +10,7 @@ type Model = { on(event:"load"|"error",cb:(e:{result?:boolean})=>void):void;
 type Engine = { Model:new(url:string,logLevel:number)=>Model };
 type VoiceWindow = Window & {Vosk?:Engine;__BETTER_ME_DESKTOP__?:boolean;desktopApi?:{
   armInventoryMicrophone?:()=>Promise<boolean>;disarmInventoryMicrophone?:()=>void }};
-const assets="/speech/vosk-cn-v1/", rate=16000, maxFrames=rate*30;
+const assets=publicAssetUrl("speech/vosk-cn-v1/"), rate=16000, maxFrames=rate*30;
 const integrity="sha384-nqyY8clHf93uBYFkgkACShMTuvE3U57yXSJaf0Ws+XgzcoUe6OB/1BiOfHqKOWeg";
 let library:Promise<Engine>|undefined;
 function loadEngine():Promise<Engine>{

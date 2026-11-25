@@ -4,13 +4,13 @@ import { ArrowRight, Eye, EyeOff, LoaderCircle, LockKeyhole, LogOut, ShieldCheck
 import { LoginShowcase } from "./LoginShowcase";
 import { LoginPreferences } from "./LoginPreferences";
 import { activatePrincipal, currentPrincipal, identityRequest, invalidateIdentity, type BetterMePrincipal } from "../lib/identity";
-import { isStaticPublicPreview } from "../lib/runtime-mode";
+import { isStaticPublicPreview, staticPreviewOwnerId } from "../lib/runtime-mode";
 import { useUiPreferences } from "../lib/ui-preferences";
 import "./identity.css";
 import { CasdoorAccess } from "./CasdoorAccess";
 
 const STATIC_PREVIEW_PRINCIPAL: BetterMePrincipal = {
-  id: "00000000-0000-4000-8000-000000000001",
+  id: staticPreviewOwnerId(),
   username: "preview",
   displayName: "Preview",
 };

@@ -19,6 +19,7 @@ import {
   type VorkStatus,
 } from "../../services/vork-client";
 import { prepareWallpaper } from "../../lib/desktop-wallpaper";
+import { publicAssetUrl } from "../../lib/public-assets";
 import { useDesktopWallpaper } from "../../lib/use-desktop-wallpaper";
 import { SelectMenu } from "../../design-system";
 
@@ -242,7 +243,8 @@ export function VorkStudioCard({ onApplied }: VorkStudioCardProps) {
         <div className="os-vork-scene-grid">
           {(status?.presets || []).map((preset) => {
             const isSelected = selectedPreset === preset.id;
-            const thumbSrc = PRESET_THUMB_FALLBACK[preset.id] || preset.thumb;
+            const packagedThumb = PRESET_THUMB_FALLBACK[preset.id];
+            const thumbSrc = packagedThumb ? publicAssetUrl(packagedThumb) : preset.thumb;
             return (
               <button
                 key={preset.id}
