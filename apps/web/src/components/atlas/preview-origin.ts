@@ -1,6 +1,7 @@
 export function atlasPreviewOrigin(): string | undefined {
   const configured = import.meta.env?.DEV && import.meta.env?.VITE_ATLAS_PREVIEW_ORIGIN;
-  if (configured && typeof window !== 'undefined' && [configured, 'http://localhost:5173'].includes(window.location.origin)) return window.location.origin;
+  const origin = globalThis.location?.origin;
+  if (configured && origin && [configured, 'http://localhost:5173'].includes(origin)) return origin;
 }
 
 export function atlasAuthHeaders(url: URL, token: string): Record<string, string> {

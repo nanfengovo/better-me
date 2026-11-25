@@ -781,9 +781,14 @@ test("map coverage separates job totals, source addresses, and shared exact coor
   assert.equal(new Set(mapProps!.buckets.map(bucket => `${bucket.longitude},${bucket.latitude}`)).size, 1);
   assert.match(dom.document.querySelector('[aria-label="地图坐标统计"]')!.textContent!, /1 个真实坐标，承载 2 个来源地址、2 个岗位/);
   assert.match(dom.document.querySelector('.atlas-results-map-summary')!.textContent!, /1 个坐标点 · 2 个来源地址 · 覆盖 2 岗/);
-  assert.match(dom.document.querySelector(".atlas-map-footer")!.textContent!, /匹配岗位.*坐标点.*无精确位置岗位/);
+  assert.match(dom.document.querySelector(".atlas-precision")!.textContent!, /2 \/ 22 岗已定位.*待定位20.*地址级.*街道级.*楼宇级/);
   assert.match(dom.document.querySelector('[aria-label="地图地址覆盖"]')!.textContent!, /20 个岗位暂无可验证办公地址/);
-  assert.equal(dom.document.querySelector(".atlas-map-address-gap"), null, "coverage has only one missing-address banner");
+  assert.equal(dom.document.querySelector('.atlas-map-empty-overlay'), null);
+  const grade = dom.document.querySelector<HTMLButtonElement>('.atlas-precision button:has([data-grade="address"])')!;
+  await flush(() => grade.click());
+  assert.equal(dom.document.querySelectorAll('.atlas-job-card').length, 2);
+  await flush(() => grade.click());
+  assert.equal(dom.document.querySelectorAll('.atlas-job-card').length, 22);
 });
 
 test("a saved job which no longer matches the active filters is never recovered", async () => {
@@ -1016,10 +1021,10 @@ test("main search without a connection opens connection settings and never sends
   const fetcher = installWorkspaceFetch(async () => { throw new Error("An unconnected search must never request a service"); });
   await render(true, false);
   await flush(() => changeInput(dom.document.querySelector<HTMLInputElement>('[aria-label="搜索地图岗位"]')!, "C#"));
-  await openCollection(); await flush(() => button("确认开始采集").click());
+  await openCollection(); await flush(() => button("连接岗位索引").click());
   assert.equal(fetcher.mock.calls.length, 0);
   assert.equal(dom.document.querySelector(".atlas-settings h2")!.textContent, "连接你的本机岗位索引");
-  assert.match(dom.document.querySelector(".atlas-search-notice")!.textContent!, /先连接本机来源服务/);
+  assert.equal(dom.document.querySelector('#atlas-collection-channel'), null);
   assert.equal(dom.document.querySelector<HTMLInputElement>('[aria-label="搜索地图岗位"]')!.value, "C#");
   assert.equal(dom.document.querySelectorAll(".atlas-job-card").length, 0);
 });
@@ -1331,6 +1336,20 @@ test("stopping an in-flight live harvest immediately settles platform UI and kee
   assert.match(dom.document.querySelector(".atlas-harvest-progress")!.textContent!, /已请求停止本轮采集/);
   assert.doesNotMatch(dom.document.querySelector(".atlas-live-harvest-coverage")!.textContent!, /继续读取/);
   assert.match(dom.document.querySelector(".atlas-live-harvest-coverage")!.textContent!, /已取消/);
+});
+
+test("empty collection offers official discovery without starting an empty harvest", async () => {
+  const data = searchFixture(true);
+  data.sources = [];
+  installWorkspaceFetch(async () => sourceResponse(data));
+  await render(true, false); await connectFixture();
+  await flush(() => changeInput(dom.document.querySelector<HTMLInputElement>('[aria-label="搜索地图岗位"]')!, "C#"));
+  await openCollection();
+  assert.ok(button("配置岗位来源"));
+  assert.ok(![...dom.document.querySelectorAll('button')].some(item => item.textContent === '确认开始采集'));
+  await flush(() => button("查找官网岗位").click());
+  await waitFor(() => Boolean(dom.document.querySelector('.atlas-resume-discovery')), 'official discovery to open');
+  assert.ok([...dom.document.querySelectorAll<HTMLInputElement>('.atlas-resume-discovery input')].some(input => input.value === 'C#'));
 });
 
 test("connected main search calls the selected source with exact C# and bounded limits, then rebuilds real coverage and filters", async () => {
@@ -1778,8 +1797,12 @@ test("live city distribution references share the real filters and bucket select
   }, input => { mapReads++; assert.equal(input.expectedRevision, data.revision); return sourceResponse(batch); });
   await render(true, false); await connectFixture();
   assert.equal(mapReads, 1); assert.equal(mapProps!.buckets.some(bucket => bucket.positionBasis === "city-reference"), false);
+  const city = mapProps!.cityReferences?.[0]; assert.ok(city);
+  await flush(() => mapProps!.onSelectCityReference!(city.id));
+  assert.equal(dom.document.querySelectorAll('.atlas-job-card').length, city.jobCount);
+  await flush(() => mapProps!.onSelectCityReference!(city.id));
   assert.match(dom.document.querySelector('[aria-label="地图位置口径"]')!.textContent!, /城市估算不作为办公地址落点/);
-  assert.match(dom.document.querySelector(".atlas-map-footer")!.textContent!, /坐标点.*无精确位置岗位/);
+  assert.match(dom.document.querySelector(".atlas-map-footer")!.textContent!, /待定位.*地址级.*街道级.*楼宇级/);
   const keyword = dom.document.querySelector<HTMLInputElement>('[aria-label="搜索地图岗位"]'); assert.ok(keyword);
   await flush(() => changeInput(keyword, "C#"));
   assert.equal(dom.document.querySelectorAll(".atlas-job-card").length, 3); assert.equal(mapReads, 1, "filters reuse this snapshot's projection");

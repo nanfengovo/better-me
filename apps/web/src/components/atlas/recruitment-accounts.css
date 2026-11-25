@@ -10,6 +10,8 @@
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 8px;
 }
+.recruitment-accounts-providers a { color: var(--color-accent); }
+.recruitment-accounts-providers a,
 .recruitment-accounts-providers button {
   display: grid;
   gap: 3px;
