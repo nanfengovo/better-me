@@ -51,6 +51,9 @@ export function createTaskTransport<T extends AgentTask>(schema:z.ZodType<T,unkn
       throw new AgentTaskClientError(taskIssueText[code]??`任务未接受本次操作（HTTP ${response.status}）；输入保留，没有自动重发。`,code);}
     return {raw,ownerId:lease.ownerId};
   }
+  function listWorkspaceTasks(kind: "jd_match" | "jd_ocr" | "jd_intake", workspaceKey: string, signal?: AbortSignal) {
+    return request(`?${new URLSearchParams({ kind, workspaceKey })}`, undefined, signal);
+  }
   async function read(id:string,signal?:AbortSignal,body?:unknown,suffix=""){
     const result=await request(`/${encodeURIComponent(id)}${suffix}`,body,signal),envelope=z.object({task:z.unknown()}).safeParse(result.raw);
     const parsed=schema.safeParse(envelope.success?envelope.data.task:undefined);
@@ -67,5 +70,5 @@ export function createTaskTransport<T extends AgentTask>(schema:z.ZodType<T,unkn
     throw new AgentTaskClientError("停止结果尚未确认，请读取任务。","outcome_unknown",id);
   }
 
-  return {request,read,pause};
+  return {request,read,pause,listWorkspaceTasks};
 }

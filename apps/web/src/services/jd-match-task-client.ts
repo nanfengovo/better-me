@@ -26,10 +26,10 @@ export function jdMatchResumeMaterial(resume:ProjectedResume|null):Pick<JdMatchM
   return {sessionClaims,allowedProfileEntryIds};
 }
 export function createJdMatchTaskClient(options:TaskClientOptions={}){
-  const {request,read,pause}=createTaskTransport(JdMatchTaskSchema,options),one=z.object({task:JdMatchTaskSchema});
+  const {request,read,pause,listWorkspaceTasks}=createTaskTransport(JdMatchTaskSchema,options),one=z.object({task:JdMatchTaskSchema});
   async function existing(params:{workspaceKey:string;matching:JdMatchMaterial;signal?:AbortSignal}){
     const workspaceKey=`jd:${await hash([params.workspaceKey,params.matching.rawJd,...(params.matching.reportRequested?["full-report"]:[])])}`;
-    const reply=await request("",undefined,params.signal);
+    const reply=await listWorkspaceTasks("jd_match",workspaceKey,params.signal);
     const rows=z.object({tasks:z.array(z.object({ownerId:z.string()}).passthrough())}).safeParse(reply.raw);
     if(!rows.success)throw new AgentTaskClientError("任务列表无法核对，未新建或派送。","invalid_response");
     if(rows.data.tasks.some(row=>row.ownerId!==reply.ownerId))throw new IdentityBoundaryError();

@@ -11,13 +11,13 @@ export type JdIntakeParams={workspaceKey:string;rootScopeKey:string;parentTaskId
 
 /** Complete frozen source, one owner task. Read/reconnect never replays inference. */
 export function createJdIntakeTaskClient(options:TaskClientOptions={}){
-  const {request,read,pause}=createTaskTransport(JdIntakeTaskSchema,options);
+  const {request,read,pause,listWorkspaceTasks}=createTaskTransport(JdIntakeTaskSchema,options);
   async function generate(params:JdIntakeParams){
     const lease=captureIdentityLease();lease.assert();params.signal?.throwIfAborted();
     if(!lease.ownerId)throw new AgentTaskClientError("请先登录 BetterMe；未从浏览器直调模型。","identity_required");
     if(params.consent!==true)throw new AgentTaskClientError("请先授权本次完整岗位文字的模型提取。","consent_required");
     const safe=JdIntakeRequestSchema.parse(params.request),binding=careerRuntimeBinding(params.runtime,params.preferredRuntimeId);
-    const rows=z.object({tasks:z.array(z.object({ownerId:z.string()}).passthrough())}).parse((await request("",undefined,params.signal)).raw);lease.assert();
+    const rows=z.object({tasks:z.array(z.object({ownerId:z.string()}).passthrough())}).parse((await listWorkspaceTasks("jd_intake",params.workspaceKey,params.signal)).raw);lease.assert();
     if(rows.tasks.some(row=>row.ownerId!==lease.ownerId))throw new IdentityBoundaryError();
     const matches=rows.tasks.filter(row=>row.kind==="jd_intake"&&row.workspaceKey===params.workspaceKey).map(row=>JdIntakeTaskSchema.parse(row)).filter(task=>same(task.request,safe));
     if(matches.length>1)throw new AgentTaskClientError("无法唯一核对原提取任务，未新建任务清账。","intake_task_unresolved");

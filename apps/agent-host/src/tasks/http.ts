@@ -56,7 +56,15 @@ export function createCareerTaskHandler(deps:Dependencies){
         deps.sendJson(res, 200, summary);
         return true;
       }
-      if(pathname===root&&req.method==="GET"){const tasks=root.endsWith("career-tasks")?await service.list():await service.listTasks();await valid();deps.sendJson(res,200,{tasks});return true;}
+      if (pathname === root && req.method === "GET") {
+        const query = new URL(req.url ?? "", "http://localhost").searchParams;
+        const filter = query.has("kind") || query.has("workspaceKey") ? {
+          kind: z.enum(["jd_intake", "jd_match", "jd_ocr"]).parse(query.get("kind")),
+          workspaceKey: z.string().min(1).max(400).parse(query.get("workspaceKey")),
+        } : undefined;
+        const tasks = root.endsWith("career-tasks") ? await service.list() : await service.listTasks(filter);
+        await valid(); deps.sendJson(res, 200, { tasks }); return true;
+      }
       if(pathname===root&&req.method==="POST"){
         const input=await deps.readBody(req),validated=AgentTaskCreateSchema.parse(input);
         // Synthetic growth is admitted only through its owner-bound facade,

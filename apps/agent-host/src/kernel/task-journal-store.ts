@@ -112,6 +112,7 @@ export class TaskJournalStore {
       if(authority!==undefined){const required=(authority as typeof marker).schema===2?["journal_meta","task_journal","task_heartbeat"]:["journal_meta","task_journal"];
         const table=db.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name=?");for(const name of required)if(!table.get(name))fail("task_journal_missing");}
       db.exec("PRAGMA trusted_schema=OFF; PRAGMA synchronous=FULL; PRAGMA journal_mode=DELETE; CREATE TABLE IF NOT EXISTS journal_meta(id INTEGER PRIMARY KEY CHECK(id=1),owner TEXT NOT NULL,ready INTEGER NOT NULL CHECK(ready IN (0,1))); CREATE TABLE IF NOT EXISTS task_journal(id TEXT PRIMARY KEY,root_id TEXT NOT NULL,parent_id TEXT,scope_key TEXT,payload TEXT NOT NULL,payload_hash TEXT NOT NULL,mirror_hash TEXT,pending INTEGER NOT NULL CHECK(pending IN (0,1)),kind TEXT NOT NULL,title TEXT NOT NULL,status TEXT NOT NULL,updated_at TEXT NOT NULL); CREATE INDEX IF NOT EXISTS task_journal_root ON task_journal(root_id); CREATE INDEX IF NOT EXISTS task_journal_scope ON task_journal(scope_key); CREATE INDEX IF NOT EXISTS task_journal_pending ON task_journal(pending);");
+      db.exec("CREATE INDEX IF NOT EXISTS task_journal_workspace_kind ON task_journal(kind,json_extract(payload,'$.task.workspaceKey'))");
       db.prepare("INSERT OR IGNORE INTO journal_meta VALUES(1,?,0)").run(this.ownerId);
       const state=db.prepare("SELECT owner,ready FROM journal_meta WHERE id=1").get();if(state?.owner!==this.ownerId)fail("invalid_private_task");
       // The schema marker prevents a snapshot-only executable from ignoring
@@ -192,6 +193,12 @@ export class TaskJournalStore {
   private async queryDb(){const db=await this.initialize();await this.checkNamespace(db);return db;}
   async members(id:string){if(this.mode==="legacy-json"){await this.checkLegacy();return this.legacy.members(id);}return (await this.queryDb()).prepare("SELECT id FROM task_journal WHERE root_id=? ORDER BY id").all(id).map(row=>String(row.id));}
   async ids(){if(this.mode==="legacy-json"){await this.checkLegacy();return this.legacy.ids();}return (await this.queryDb()).prepare("SELECT id FROM task_journal ORDER BY id").all().map(row=>String(row.id));}
+  async matchingWorkspace(kind: string, workspaceKey: string) {
+    if (this.mode === "legacy-json") return this.ids();
+    const db = await this.queryDb();
+    return db.prepare("SELECT id FROM task_journal WHERE kind=? AND json_extract(payload,'$.task.workspaceKey')=? ORDER BY id")
+      .all(kind, workspaceKey).map(row => String(row.id));
+  }
   async scoped(scope:string){if(this.mode==="legacy-json"){await this.checkLegacy();return this.legacy.scoped(scope);}return (await this.queryDb()).prepare("SELECT id FROM task_journal WHERE scope_key=? ORDER BY id").all(scope).map(row=>String(row.id));}
   async legacyRoots(){if(this.mode==="legacy-json"){await this.checkLegacy();return this.legacy.legacyRoots();}return (await this.queryDb()).prepare("SELECT id FROM task_journal WHERE root_id=id AND parent_id IS NULL AND scope_key IS NULL ORDER BY id").all().map(row=>String(row.id));}
   /** Warm summary reads only compact committed rows, without acquiring the

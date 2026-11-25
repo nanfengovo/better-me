@@ -66,5 +66,5 @@ test("malformed or failed task replies never activate browser direct generation"
   t.after(()=>activatePrincipal(undefined));
   t.mock.method(globalThis,"fetch",async url=>{calls.push(String(url));return Response.json({tasks:null});});
   await assert.rejects(startJdMatch({threadId:"synthetic",rawJd:"任职要求\n掌握 C#。",allowedProfileEntryIds:[],llmConfig:{provider:"ollama",model:"synthetic",baseUrl:"http://127.0.0.1:1/v1"},consent:true}),error=>error instanceof AgentTaskClientError&&error.code==="invalid_response");
-  assert.equal(calls.length,1);assert.ok(calls[0]!.endsWith("/api/v1/agent/tasks"));
+  assert.equal(calls.length,1);const queried = new URL(calls[0]!, "http://localhost"); assert.equal(queried.pathname, "/api/v1/agent/tasks"); assert.equal(queried.searchParams.get("kind"), "jd_match"); assert.ok(queried.searchParams.get("workspaceKey")?.startsWith("jd:"));
 });

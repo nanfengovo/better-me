@@ -21,9 +21,9 @@ export async function ocrManifest(images:OcrOriginalImage[],sourceUrl?:string):P
 
 /** One frozen task and ordered original uploads. Reads/reconnects never replay inference. */
 export function createJdOcrTaskClient(options:TaskClientOptions={}){
-  const {request,read,pause}=createTaskTransport(JdOcrTaskSchema,options);
+  const {request,read,pause,listWorkspaceTasks}=createTaskTransport(JdOcrTaskSchema,options);
   async function list(workspaceKey:string,signal?:AbortSignal){
-    const {raw,ownerId}=await request("",undefined,signal),rows=z.object({tasks:z.array(z.object({ownerId:z.string()}).passthrough())}).parse(raw).tasks;
+    const {raw,ownerId}=await listWorkspaceTasks("jd_ocr",workspaceKey,signal),rows=z.object({tasks:z.array(z.object({ownerId:z.string()}).passthrough())}).parse(raw).tasks;
     if(rows.some(row=>row.ownerId!==ownerId))throw new IdentityBoundaryError();
     return rows.filter(row=>row.kind==="jd_ocr"&&row.workspaceKey===workspaceKey).map(row=>JdOcrTaskSchema.parse(row));
   }

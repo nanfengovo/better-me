@@ -469,9 +469,17 @@ export class AgentTaskKernel{
   async list(){return this.atomic(async()=>{
     const tasks:CareerTask[]=[];for(const id of await this.taskJournal.ids()){const s=await this.loadAny(id);if(isCareerTask(s.task))tasks.push(await this.view(s as Store));}
     return tasks.sort((a,b)=>b.updatedAt.localeCompare(a.updatedAt));});}
-  async listTasks(){return this.atomic(async()=>{
-    const tasks:AgentTask[]=[];for(const id of await this.taskJournal.ids())tasks.push(await this.view(await this.loadAny(id)));
-    return tasks.sort((a,b)=>b.updatedAt.localeCompare(a.updatedAt));});}
+  async listTasks(filter?: { kind: string; workspaceKey: string }) {
+    return this.atomic(async () => {
+      const ids = filter ? await this.taskJournal.matchingWorkspace(filter.kind, filter.workspaceKey) : await this.taskJournal.ids();
+      const tasks: AgentTask[] = [];
+      for (const id of ids) {
+        const store = await this.loadAny(id);
+        if (!filter || (store.task.kind === filter.kind && store.task.workspaceKey === filter.workspaceKey)) tasks.push(await this.view(store));
+      }
+      return tasks.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    });
+  }
   private async readSummaryEntry(id: string, cached?: TaskSummaryEntry): Promise<TaskSummaryEntry | undefined> {
     const filename = this.file(id);
     let meta = await this.statPrivateStore(filename);
