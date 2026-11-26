@@ -116,7 +116,7 @@ test("compact task bar keeps discovered, receipt-confirmed and queued cards dist
   }));
   const compactBar = markup.slice(0, markup.indexOf("<details"));
   assert.match(compactBar, /<dt>发现<\/dt><dd>38<\/dd>/);
-  assert.match(compactBar, /<dt>已保存<\/dt><dd>23<\/dd>/);
+  assert.match(compactBar, /<dt>已确认入库<\/dt><dd>23<\/dd>/);
   assert.match(compactBar, /<dt>待处理<\/dt><dd>4<\/dd>/);
   assert.match(markup, /<details class="atlas-harvest-progress-details">/);
   assert.doesNotMatch(markup, /<details[^>]+open/);
@@ -127,7 +127,7 @@ test("compact task bar keeps discovered, receipt-confirmed and queued cards dist
 
 test("missing save and queue receipts remain unknown instead of inferred from discovered cards", () => {
   const markup = renderToStaticMarkup(createElement(AtlasHarvestProgress, { progress: stage, busy: true }));
-  assert.match(markup, /<dt>已保存<\/dt><dd>—<\/dd>/);
+  assert.match(markup, /<dt>已确认入库<\/dt><dd>—<\/dd>/);
   assert.match(markup, /<dt>待处理<\/dt><dd>—<\/dd>/);
 });
 
@@ -145,9 +145,12 @@ test("cancelled queue cards remain visible as unconfirmed rather than disappeari
     busy: false,
     cancelled: true,
   }));
+  assert.match(markup, /<dt>已确认入库<\/dt><dd>10<\/dd>/);
+  assert.match(markup, /<dt>入库待核对<\/dt><dd>3<\/dd>/);
   assert.match(markup, /<dt>取消 \/ 未确认<\/dt><dd>2<\/dd>/);
-  assert.match(markup, /提交结果仍需核对/);
-  assert.match(markup, /不会在刷新后自动恢复/);
+  assert.match(markup, /<dt>失败 \/ 未确认<\/dt><dd>1<\/dd>/);
+  assert.match(markup, /可重新读取岗位索引核对已经保存的结果/);
+  assert.doesNotMatch(markup, /后台核对并继续/);
 });
 
 test("platform failures, verification gates and limited coverage remain distinct after the pipeline ends", () => {
@@ -180,7 +183,7 @@ test("settled acquisition gives one plain-language summary instead of repeating 
   }));
   const overview = markup.split('<details class="atlas-harvest-progress-details">')[0]!;
   assert.match(overview, /3 个来源/);
-  assert.match(overview, /已保存.*20/);
+  assert.match(overview, /<dt>已确认入库<\/dt><dd>20<\/dd>/);
   assert.doesNotMatch(overview, /timeout|原始岗位链接/);
   assert.match(markup, /原始诊断.*timeout/);
 });

@@ -153,10 +153,12 @@ test("failed synonym warnings retain the real error without changing queried-ter
       onLiveResults: receipt => { finalReceipt = receipt; },
     }).stage2_HarvestLivePlatforms();
     assert.equal(requests, 2);
-    const warnings = finalReceipt!.results[0]!.warnings.join("\n");
+    const result = finalReceipt!.results[0]!;
+    const warnings = result.warnings.join("\n");
+    assert.equal(result.coverage.partial, true);
+    assert.equal(result.coverage.stopReason, "error");
     assert.match(warnings, /2 个技术词/);
-    assert.match(warnings, /未完成实时读取：C#/);
-    assert.match(warnings, /C#.*HTTP 422: invalid-search-scope/);
+    assert.match(warnings, /技术词 C# 读取失败：HTTP 422: invalid-search-scope/);
   } finally { globalThis.fetch = originalFetch; }
 });
 
