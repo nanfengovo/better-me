@@ -21,6 +21,7 @@ export type LivePlatformImportSummary = {
   totalCardsFetched: number;
   totalAdded: number;
   totalUpdated: number;
+  failedQueryTerms?: number;
   skippedStaleCards?: number;
   locationsConfirmed: number;
   officeAddressesConfirmed: number;

@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { formatLivePlatformNotice } from "../src/components/atlas/atlas-live-harvest-notice";
 import { createAtlasDemo } from "../src/components/atlas/demo";
-import { OpportunityHarvestChainedClientPipeline } from "../src/components/atlas/harvest-pipeline";
+import { OpportunityHarvestChainedClientPipeline, type ClientPipelineProgress } from "../src/components/atlas/harvest-pipeline";
 import { applyLiveBatchStreamEvent, buildLiveHarvestView, mergeLiveHarvestViews, type LiveHarvestView } from "../src/components/atlas/live-harvest-view";
 import { scopeLiveHarvestCards } from "../src/components/atlas/harvest-scope";
 import { LiveCardCommitQueue, type LiveCommitStats } from "../src/components/atlas/live-card-commit-queue";
@@ -353,6 +354,66 @@ test("a broken SSE tail preserves committed page cards and still reports incompl
     assert.equal(imports, 2);
     assert.deepEqual(published, [1, 2], "failure terminal drains already accepted pages and publishes their final authoritative view");
   } finally { globalThis.fetch = originalFetch; }
+});
+
+for (const failure of ["provider receipt", "run receipt"] as const) {
+  test(`a later keyword stream failure preserves evidence when the ${failure} is missing`, async () => {
+    const originalFetch = globalThis.fetch;
+    const data = createAtlasDemo();
+    let imports = 0;
+    const keywords: string[] = [];
+    const progress: ClientPipelineProgress[] = [];
+    const client = {
+      snapshot: async () => ({ ...data, revision: data.revision + imports }),
+      previewReviewedCards: async (input: { expectedRevision: number }) => ({ expectedRevision: input.expectedRevision, previewFingerprint: "synthetic" }),
+      importReviewedCards: async () => ({ revision: data.revision + ++imports, jobIds: [], counts: { newJobs: 1, updatedJobs: 0, unchangedJobs: 0 } }),
+    } as unknown as Client;
+    globalThis.fetch = async (_url, init) => {
+      const request = JSON.parse(String(init?.body));
+      assert.equal(request.action, "live-batch-search-stream");
+      keywords.push(request.input.keyword);
+      if (keywords.length === 1) return stream([card()]);
+      if (failure === "run receipt") {
+        const completed = await stream([]).text();
+        return new Response(completed.slice(0, completed.indexOf('data: {"type":"complete"')), {
+          headers: { "Content-Type": "text/event-stream" },
+        });
+      }
+      return new Response(`data: ${JSON.stringify({ type: "error", message: "Synthetic keyword stream failed" })}\n\n`,
+        { headers: { "Content-Type": "text/event-stream" } });
+    };
+    try {
+      const pipeline = new OpportunityHarvestChainedClientPipeline({ client, keyword: "C#", depth: "quick", providers: ["liepin"], onLiveProgress() {} });
+      pipeline.onProgress(event => progress.push(event));
+      const result = await pipeline.execute();
+      assert.equal(keywords.length, 2);
+      assert.equal(imports, 1);
+      assert.equal(result.totalAdded, 1);
+      const missingProvider = failure === "provider receipt";
+      assert.equal(result.platformCoverage[0]?.coverage.partial, missingProvider);
+      assert.equal(result.platformCoverage[0]?.coverage.pagesVisited, missingProvider ? 1 : 2, "only pages with evidence count");
+      assert.equal(result.platformCoverage[0]?.coverage.stopReason, missingProvider ? "error" : "exhausted");
+      assert.equal(result.failedQueryTerms, 1);
+      assert.match(progress.findLast(event => event.stage === "platform-harvest")?.message ?? "", /部分覆盖/);
+      assert.equal(progress.at(-1)?.stats?.failedQueryTerms, 1);
+      assert.match(formatLivePlatformNotice(result), /1 个检索词未收到完整回执/);
+    } finally { globalThis.fetch = originalFetch; }
+  });
+}
+
+test("gate notices describe the runtime's available action and require an explicit desktop resume", () => {
+  const summary = {
+    importedPlatforms: [], importFailures: [], loginRequiredPlatforms: ["BOSS直聘"], verificationRequiredPlatforms: ["智联招聘"],
+    totalCardsFetched: 0, totalAdded: 0, totalUpdated: 0, locationsConfirmed: 0, officeAddressesConfirmed: 0,
+    companiesClassified: 0, platformCoverage: [],
+  };
+  const desktop = formatLivePlatformNotice(summary, true);
+  assert.match(desktop, /BOSS直聘 需要登录/);
+  assert.match(desktop, /智联招聘 需要完成原站安全验证/);
+  assert.match(desktop, /招聘账号.*继续待处理采集/);
+  const web = formatLivePlatformNotice(summary, false);
+  assert.match(web, /招聘账号.*手动导入岗位原文/);
+  assert.doesNotMatch(web, /继续待处理采集|Chrome/);
 });
 
 test("failed batches remain accounted for without replaying an ambiguous import", async () => {

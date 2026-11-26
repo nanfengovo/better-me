@@ -1,7 +1,7 @@
 import type { LivePlatformImportSummary } from "./live-platform-auto-import";
 import { liveHarvestStopReasonLabel } from "./live-harvest-view";
 
-export function formatLivePlatformNotice(summary: LivePlatformImportSummary | undefined): string {
+export function formatLivePlatformNotice(summary: LivePlatformImportSummary | undefined, embeddedRecruitment = false): string {
   if (!summary) return "";
   const parts: string[] = [];
   if (summary.importedPlatforms.length > 0) {
@@ -21,6 +21,7 @@ export function formatLivePlatformNotice(summary: LivePlatformImportSummary | un
       return coverage.partial ? `${progress} · 未完成：${stopLabel}` : `${progress} · ${stopLabel}`;
     }).join("；")}。`);
   }
+  if (summary.failedQueryTerms) parts.push(`${summary.failedQueryTerms} 个检索词未收到完整回执，已保留收到的岗位和平台回执。`);
   if (summary.skippedStaleCards) parts.push(`索引已有更新的来源记录，跳过 ${summary.skippedStaleCards} 张旧卡片。`);
   const conflicts = summary.importFailures.filter((failure) => failure.conflict);
   if (conflicts.length) {
@@ -32,14 +33,15 @@ export function formatLivePlatformNotice(summary: LivePlatformImportSummary | un
     parts.push(`实时卡片提交未确认 ${failedCards} 条（${unconfirmedImports.map((failure) => `${failure.platform}：${failure.error}`).join("；")}）。卡片仍保留在原站实时列表；未收到成功回执不等于未写入，索引与地图以已确认结果为准。`);
   }
   if (summary.loginRequiredPlatforms.length > 0) {
-    parts.push(
-      `提示：${summary.loginRequiredPlatforms.join("、")} 需在已开启的独立 Chrome 窗口扫码登录一次以解锁实时卡片抓取。`,
-    );
+    parts.push(`${summary.loginRequiredPlatforms.join("、")} 需要登录。`);
   }
   if (summary.verificationRequiredPlatforms.length > 0) {
-    parts.push(
-      `提示：${summary.verificationRequiredPlatforms.join("、")} 触发页面安全验证，可在独立 Chrome 窗口完成后重试。`,
-    );
+    parts.push(`${summary.verificationRequiredPlatforms.join("、")} 需要完成原站安全验证。`);
+  }
+  if (summary.loginRequiredPlatforms.length || summary.verificationRequiredPlatforms.length) {
+    parts.push(embeddedRecruitment
+      ? "在「招聘账号」中完成平台操作后，选择「继续待处理采集」。"
+      : "当前网页可在「招聘账号」中手动导入岗位原文。BetterMe 桌面版可在应用内完成登录和验证。");
   }
   return parts.join(" ");
 }

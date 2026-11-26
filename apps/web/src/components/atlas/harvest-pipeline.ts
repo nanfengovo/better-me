@@ -31,6 +31,12 @@ const mergedStopReasonPriority: Record<LiveBatchProviderResultClient["coverage"]
   exhausted: 1,
 };
 
+type FailedLiveQuery = {
+  term: string;
+  error: string;
+  providers: readonly LiveBatchProviderResultClient["provider"][];
+};
+
 /**
  * Merge sequential keyword captures without losing page evidence or claiming
  * that one query covered another query's pages. Each provider keeps a summed
@@ -39,8 +45,7 @@ const mergedStopReasonPriority: Record<LiveBatchProviderResultClient["coverage"]
 export function mergeLiveBatchSearchReceipts(
   receipts: readonly LiveBatchSearchReceipt[],
   queryTerms: readonly string[],
-  failedTerms: readonly string[] = [],
-  failedTermDetails: readonly { term: string; error: string }[] = [],
+  failedQueries: readonly FailedLiveQuery[] = [],
 ): LiveBatchSearchReceipt {
   if (receipts.length === 0) {
     return { capturedAt: new Date().toISOString(), results: [] };
@@ -58,6 +63,7 @@ export function mergeLiveBatchSearchReceipts(
   const results: LiveBatchProviderResultClient[] = [];
   for (const entries of byProvider.values()) {
     const first = entries[0]!;
+    const providerFailures = failedQueries.filter(query => query.providers.includes(first.provider));
     const cardLimit = first.coverage.cardLimit;
     const cardsByIdentity = new Map<string, LiveBatchProviderResultClient["cards"][number]>();
     for (const entry of entries) {
@@ -77,7 +83,8 @@ export function mergeLiveBatchSearchReceipts(
     const capReached = uniqueCardCount > cardLimit;
     const intervention = entries.map(harvestProviderIntervention).filter(Boolean).at(-1);
     const stopReason = intervention
-      ? "gate" : capReached
+      ? "gate" : providerFailures.length > 0
+      ? "error" : capReached
       ? "card_limit"
       : entries.every((entry) => entry.coverage.stopReason === "exhausted")
         ? "exhausted"
@@ -96,9 +103,8 @@ export function mergeLiveBatchSearchReceipts(
     if (queryTerms.length > 1) {
       warnings.push(`本平台串行检索 ${queryTerms.length} 个技术词并合并去重：${queryTerms.join("、")}`);
     }
-    if (failedTerms.length > 0) {
-      warnings.push(`以下技术词未完成实时读取：${failedTerms.join("、")}`);
-      warnings.push(...failedTermDetails.map(({ term, error }) => `技术词 ${term} 读取失败：${error}`));
+    if (providerFailures.length > 0) {
+      warnings.push(...providerFailures.map(({ term, error }) => `技术词 ${term} 读取失败：${error}`));
     }
 
     results.push({
@@ -218,6 +224,7 @@ export class OpportunityHarvestChainedClientPipeline {
   private readonly persistedProviderResults = new Map<string, string>();
   private frozenQueryTerms?: string[];
   private harvestHasErrors = false;
+  private failedQueryTerms = 0;
   private initialSnapshot?: AtlasDataset;
   private onCardsCommittedCallback?: (snapshot: AtlasDataset, stats: { totalAdded: number; totalUpdated: number }, jobIds: readonly string[]) => void;
   private onSnapshotAvailableCallback?: (snapshot: AtlasDataset) => void;
@@ -459,8 +466,7 @@ export class OpportunityHarvestChainedClientPipeline {
       const previous = receipts[receiptIndexes.get(provider.term) ?? -1];
       upsertReceipt(provider.term, { capturedAt: provider.capturedAt, results: [...(previous?.results ?? []), provider.result] });
     }
-    const failedTerms: string[] = [];
-    const failedTermDetails: Array<{ term: string; error: string }> = [];
+    const failedQueries: FailedLiveQuery[] = [];
     // A gate belongs to a platform session, not to a keyword. Keep this set
     // invocation-local: only an explicit continuation may try that platform
     // again. Never manufacture receipts for terms that were not visited.
@@ -475,9 +481,8 @@ export class OpportunityHarvestChainedClientPipeline {
     const providerOutcomeStats = () => {
       const providers = mergeLiveBatchSearchReceipts(
         receipts,
-        queryTerms.slice(0, receipts.length),
-        failedTerms,
-        failedTermDetails,
+        queryTerms,
+        failedQueries,
       ).results;
       return {
         failedPlatforms: providers.filter((result) => result.status === "error" || result.coverage.stopReason === "error").length,
@@ -499,8 +504,8 @@ export class OpportunityHarvestChainedClientPipeline {
       queryTermTotal,
       queryTerm,
       queryTermStatus: status,
-      completedQueryTerms: completedTerms.size + failedTerms.length,
-      failedQueryTerms: failedTerms.length,
+      completedQueryTerms: completedTerms.size + failedQueries.length,
+      failedQueryTerms: failedQueries.length,
       ...providerOutcomeStats(),
       ...extra,
     });
@@ -533,9 +538,10 @@ export class OpportunityHarvestChainedClientPipeline {
         `正在实时检索技术词 ${index + 1}/${queryTermTotal}：${queryTerm}`,
         queryTermStats(index + 1, queryTerm, "running"),
       );
+      const terminalProviders = new Set<LiveBatchProviderResultClient["provider"]>();
       try {
         const capturedAt = new Date().toISOString();
-        let accumulatedReceipt = this.includeRecoveredCards(mergeLiveBatchSearchReceipts(receipts, queryTerms, failedTerms, failedTermDetails));
+        let accumulatedReceipt = this.includeRecoveredCards(mergeLiveBatchSearchReceipts(receipts, queryTerms, failedQueries));
         const publishStreamProgress = async (event: LiveBatchSearchStreamEvent) => {
           this.commitQueue?.assertHealthy();
           // Numeric page/scroll progress must not re-merge every previously
@@ -543,9 +549,10 @@ export class OpportunityHarvestChainedClientPipeline {
           if (event.type === "provider-result") {
             await this.persistProvider(queryTerm, event.result, capturedAt);
             suspendGatedProvider(event.result);
+            terminalProviders.add(event.result.provider);
             currentQueryResults.set(event.result.provider, event.result);
             upsertReceipt(queryTerm, { capturedAt, results: [...currentQueryResults.values()] });
-            accumulatedReceipt = this.includeRecoveredCards(mergeLiveBatchSearchReceipts(receipts, queryTerms, failedTerms, failedTermDetails));
+            accumulatedReceipt = this.includeRecoveredCards(mergeLiveBatchSearchReceipts(receipts, queryTerms, failedQueries));
           }
           const query = this.liveQuery();
           try {
@@ -582,7 +589,7 @@ export class OpportunityHarvestChainedClientPipeline {
         if (this.checkpoint && providers.some(provider => !this.providerReadComplete(currentQueryResults.get(provider)))) this.harvestHasErrors = true;
         // Publish completed keyword captures immediately. Later synonym reads
         // can take minutes; their wait must not hide cards already captured.
-        this.batchReceipt = this.includeRecoveredCards(mergeLiveBatchSearchReceipts(receipts, queryTerms, failedTerms, failedTermDetails));
+        this.batchReceipt = this.includeRecoveredCards(mergeLiveBatchSearchReceipts(receipts, queryTerms, failedQueries));
         this.publishLiveResults();
         const cardsFetched = this.batchReceipt.results.reduce((total, result) => total + result.cards.length, 0);
         this.emit(
@@ -595,15 +602,14 @@ export class OpportunityHarvestChainedClientPipeline {
         if (this.signal?.aborted) throw error;
         if (error instanceof HarvestCheckpointError) throw error;
         this.harvestHasErrors = true;
-        failedTerms.push(queryTerm);
         const errorMessage = (error instanceof Error ? error.message : "实时读取失败，未返回明确错误信息。").slice(0, 1_000);
-        failedTermDetails.push({ term: queryTerm, error: errorMessage });
+        failedQueries.push({ term: queryTerm, error: errorMessage, providers: providers.filter(provider => !terminalProviders.has(provider)) });
 
         // Do not wait for all synonym searches before exposing the cards and
         // failure reason already known. The merged receipt carries the
         // warning for providers with cards; the progress stats carry it even
         // when this was the first/all failed query and no provider exists yet.
-        this.batchReceipt = this.includeRecoveredCards(mergeLiveBatchSearchReceipts(receipts, queryTerms, failedTerms, failedTermDetails));
+        this.batchReceipt = this.includeRecoveredCards(mergeLiveBatchSearchReceipts(receipts, queryTerms, failedQueries));
         this.publishLiveResults();
         const cardsFetched = this.batchReceipt.results.reduce((total, result) => total + result.cards.length, 0);
         this.emit(
@@ -615,7 +621,7 @@ export class OpportunityHarvestChainedClientPipeline {
       }
     }
     if (receipts.length === 0) {
-      const failedMessage = failedTermDetails.map(({ term, error }) => `${term}：${error}`).join("；");
+      const failedMessage = failedQueries.map(({ term, error }) => `${term}：${error}`).join("；");
       this.emit(
         "platform-harvest",
         2,
@@ -624,11 +630,12 @@ export class OpportunityHarvestChainedClientPipeline {
           ...(failedMessage ? { queryTermError: failedMessage } : {}),
         }),
       );
-      throw new Error(failedTerms.length > 0
+      throw new Error(failedQueries.length > 0
         ? `实时技术词检索全部失败：${failedMessage}`
         : "实时技术词检索未返回结果。");
     }
-    this.batchReceipt = this.includeRecoveredCards(mergeLiveBatchSearchReceipts(receipts, queryTerms, failedTerms, failedTermDetails));
+    this.failedQueryTerms = failedQueries.length;
+    this.batchReceipt = this.includeRecoveredCards(mergeLiveBatchSearchReceipts(receipts, queryTerms, failedQueries));
     console.log(`[pipeline] Stage 2 HarvestLivePlatforms took ${Date.now() - t0}ms`);
     this.publishLiveResults();
 
@@ -643,8 +650,9 @@ export class OpportunityHarvestChainedClientPipeline {
     const failedPlatforms = providerResults.filter((result) => result.status === "error" || result.coverage.stopReason === "error").length;
     const blockedPlatforms = providerResults.filter((result) => harvestProviderIntervention(result) !== undefined).length;
     const partialPlatforms = providerResults.filter((result) => result.coverage.partial).length;
-    const coverageOutcome = failedPlatforms > 0 || blockedPlatforms > 0 || partialPlatforms > 0
-      ? `本轮平台读取已结束（部分覆盖：${failedPlatforms} 个失败、${blockedPlatforms} 个需登录/验证、${partialPlatforms} 个有预算或分页限制）`
+    const queryFailures = failedQueries.length > 0 ? `、${failedQueries.length} 个检索词未收到完整回执` : "";
+    const coverageOutcome = failedPlatforms > 0 || blockedPlatforms > 0 || partialPlatforms > 0 || failedQueries.length > 0
+      ? `本轮平台读取已结束（部分覆盖：${failedPlatforms} 个失败、${blockedPlatforms} 个需登录/验证、${partialPlatforms} 个未完整覆盖${queryFailures}）`
       : "本轮平台读取已结束";
 
     this.emit("platform-harvest", 2, `${coverageOutcome}：${queryTermTotal} 个检索词已处理；${readyProviders.length} 个平台返回 ${totalFound} 张岗位卡片。${coverageMessage}`, {
@@ -717,13 +725,18 @@ export class OpportunityHarvestChainedClientPipeline {
       totalCardsFetched: readyProviders.reduce((acc, result) => acc + result.cards.length, 0),
       totalAdded: this.committedAdded,
       totalUpdated: this.committedUpdated,
+      ...(this.failedQueryTerms > 0 ? { failedQueryTerms: this.failedQueryTerms } : {}),
       skippedStaleCards: [...this.skippedStaleByPlatform.values()].reduce((sum, count) => sum + count, 0),
       locationsConfirmed: 0,
       officeAddressesConfirmed: 0,
       companiesClassified: 0,
       platformCoverage,
     };
-    this.emit("completed", 5, `本轮卡片处理结束：新增 ${this.committedAdded} 岗，更新 ${this.committedUpdated} 岗。企业与地区由岗位服务在后台补全。`, { enrichmentSkipped: 1 });
+    const incomplete = this.failedQueryTerms > 0 ? ` ${this.failedQueryTerms} 个检索词未收到完整回执。` : "";
+    this.emit("completed", 5, `本轮卡片处理结束：新增 ${this.committedAdded} 岗，更新 ${this.committedUpdated} 岗。${incomplete}企业与地区由岗位服务在后台补全。`, {
+      enrichmentSkipped: 1,
+      ...(this.failedQueryTerms > 0 ? { failedQueryTerms: this.failedQueryTerms } : {}),
+    });
     return this.summary;
   }
 
