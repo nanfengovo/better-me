@@ -18,6 +18,8 @@ import { createCareerStudioClient } from "../src/services/career-studio-client";
 const dom = new Window({ url: "http://synthetic-committee.invalid" });
 for (const [key, value] of Object.entries({ window: dom, document: dom.document, navigator: dom.navigator, localStorage: dom.localStorage })) Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
 const scope = "synthetic-committee-client", selected = { model: "synthetic-committee-client-model", modelDigest: "a".repeat(64) }, runtime = studioAnalysisRuntime(selected.model);
+// Synthetic committee scenarios verify HTTP ownership and model/tool ceilings.
+const fixtureActiveBudgetMs = 180_000;
 const claim = "本人实现本地租约检查；生产部署未知。", statement = "  完整自述😀\r\n" + claim.repeat(40) + "\r\nTAIL  ";
 const scripted: CareerTaskReasoner = async (prompt, _signal, phase, _images, _source, schema) => {
   if (phase === "free_chat") return JSON.stringify({ kind: "reply", content: "已有根，不共享聊天资料。" });
@@ -41,14 +43,16 @@ async function fixture(t: TestContext, override?: CareerTaskReasoner, maxModelCa
   const identity = await registerTestIdentity(base, "synthetic-committee-client-token", "synthetic-committee-client-owner"); activatePrincipal(identity.principal);
   t.after(async () => { activatePrincipal(undefined); server.closeIdleConnections(); await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())); await rm(directory, { recursive: true, force: true }); dom.localStorage.clear(); });
   const wire: Array<{ path: string; method: string; body?: unknown }> = [], original = globalThis.fetch;
+  const fixtureSignal = AbortSignal.any([t.signal, AbortSignal.timeout(fixtureActiveBudgetMs + 60_000)]);
   const fetcher: typeof fetch = async (url, init) => {
     const pathname = new URL(String(url)).pathname, method = init?.method ?? "GET"; wire.push({ path: pathname, method, ...(init?.body ? { body: JSON.parse(String(init.body)) } : {}) });
     const headers = new Headers(init?.headers); for (const [key, value] of Object.entries(identity.headers)) headers.set(key, value); headers.set("Authorization", "Bearer synthetic-committee-client-token");
-    const response = await original(base + pathname, { ...init, headers });
+    const signal = init?.signal ? AbortSignal.any([fixtureSignal, init.signal]) : fixtureSignal;
+    const response = await original(base + pathname, { ...init, headers, signal });
     if (lost && pathname === "/api/v1/agent/tasks" && method === "POST") { lost = false; throw Error("synthetic committed create response lost"); } return response;
   };
   const post = async (route: string, body: unknown) => { const response = await fetcher(base + "/api/v1/agent" + route, { method: "POST", body: JSON.stringify(body), headers: { "Content-Type": "application/json" } }); const data = await response.json(); assert.ok(response.ok, `${response.status}:${JSON.stringify(data)}`); return data; };
-  let parent = (await post("/tasks", { kind: "free_chat", workspaceKey: "prior-chat", rootScopeKey: scope, objective: "合成原根", conversation: { messages: [{ id: "prior-message", role: "user", content: "PRIVATE-PRIOR-CHAT" }] }, runtimeBinding: careerRuntimeBinding(runtime), budget: { maxModelCalls, maxToolCalls: 500, maxActiveMs: 60000 }, consent: true, idempotencyKey: "synthetic-prior-chat-root" })).task as AgentTask;
+  let parent = (await post("/tasks", { kind: "free_chat", workspaceKey: "prior-chat", rootScopeKey: scope, objective: "合成原根", conversation: { messages: [{ id: "prior-message", role: "user", content: "PRIVATE-PRIOR-CHAT" }] }, runtimeBinding: careerRuntimeBinding(runtime), budget: { maxModelCalls, maxToolCalls: 500, maxActiveMs: fixtureActiveBudgetMs }, consent: true, idempotencyKey: "synthetic-prior-chat-root" })).task as AgentTask;
   await post(`/tasks/${parent.id}/start`, { expectedRevision: parent.revision, sourceFingerprint: parent.sourceFingerprint, runtimeBinding: parent.runtimeBinding, consent: true, runtime });
   const tasks = async () => (await (await fetcher(base + "/api/v1/agent/tasks")).json()).tasks as AgentTask[];
   for (let i = 0; i < 300; i++) { parent = (await tasks()).find(row => row.id === parent.id)!; if (parent.status !== "running") break; await delay(5); } assert.equal(parent.status, "awaiting_answer");
@@ -57,7 +61,13 @@ async function fixture(t: TestContext, override?: CareerTaskReasoner, maxModelCa
   await studio.request("/runtime/select", { contextId: context.id, runtime: selected, consent: true });
   const body = { contextId: context.id, runtime: selected, consent: true, idempotencyKey: "synthetic-committee-stable-input", claimIds: ["claim-a"], statements: [{ kind: "user_statement", label: "完整合成自述", text: statement }], code: [{ root: source, files: [{ path: "lease.ts", startLine: 1, endLine: 2 }] }] };
   const read = async (id: string) => StudioOperationSchema.parse(await studio.request("/operation/read", { contextId: context.id, operationId: id }));
-  const settled = async (id: string): Promise<StudioOperation> => { for (let i = 0; i < 1500; i++) { const operation = await read(id); if (operation.status !== "running") return operation; await delay(5); } throw Error("committee client did not settle"); };
+  const settled = async (id: string): Promise<StudioOperation> => {
+    for (;;) {
+      const operation = await read(id);
+      if (operation.status !== "running") return operation;
+      await delay(25, undefined, { signal: fixtureSignal });
+    }
+  };
   return { studio, context, parent, body, tasks, post, read, settled, wire, directory, sourceFile, originalText: text, counts: () => ({ calls, adapters, legacy }), loseCreate: () => { lost = true; }, changeDigest: () => { digest = "d".repeat(64); } };
 }
 
@@ -83,7 +93,7 @@ test("production committee client -> authenticated task -> same owner/root; publ
   await assert.rejects(f.studio.request("/architecture/evidence", { contextId: f.context.id, operationId: task.id, consent: true }), /studio_source_changed/); assert.equal(f.counts().calls, 15);
   await writeFile(f.sourceFile, f.originalText);
   const root = (await f.tasks()).find(row => row.id === f.parent.id)!;
-  await f.post(`/tasks/${root.id}/budget`, { expectedRevision: root.revision, consent: true, budget: { maxModelCalls: 15, maxToolCalls: root.rootLedger!.usage.toolCalls, maxActiveMs: 60000 } });
+  await f.post(`/tasks/${root.id}/budget`, { expectedRevision: root.revision, consent: true, budget: { maxModelCalls: 15, maxToolCalls: root.rootLedger!.usage.toolCalls, maxActiveMs: root.rootLedger!.budget.maxActiveMs } });
   await assert.rejects(f.studio.request("/architecture/evidence", { contextId: f.context.id, operationId: task.id, consent: true }), /tool_call_budget/);
   assert.equal((await f.tasks()).find(row => row.id === task.id)!.rootLedger?.usage.toolCalls, root.rootLedger!.usage.toolCalls); assert.equal(f.counts().calls, 15);
 });

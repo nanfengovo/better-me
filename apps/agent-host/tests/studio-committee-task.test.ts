@@ -13,6 +13,9 @@ import { digest } from "../src/tasks/evidence.js";
 import { careerTaskProtocol, type CareerTaskReasoner } from "../src/kernel/model-protocol.js";
 
 const access = { session: "synthetic-committee-session", valid: async () => true }, runtime = studioAnalysisRuntime("synthetic-committee-model");
+// These fixtures exercise durable role transitions and archival on real disks.
+// Dedicated root-ledger tests exercise active-time exhaustion.
+const fixtureActiveBudgetMs = 180_000;
 const statement = "  完整证据😀\r\n" + "来源只证明本地合成设计，不证明个人主导或生产部署。".repeat(60) + "\r\n完整结尾  ";
 const context: StudioContext = { id: "synthetic-context", ownerId: "synthetic-committee-owner", workspaceKey: "synthetic-workspace", resumeId: "synthetic-resume", sourceFingerprint: "b".repeat(64),
   claims: [{ id: "claim-a", text: "参与本地合成模块设计。", skillIds: [], contribution: "design", confirmedByUser: false, confirmedNumericTokens: [] }], jobs: [], session: access.session,
@@ -20,9 +23,17 @@ const context: StudioContext = { id: "synthetic-context", ownerId: "synthetic-co
 const input = (key = "synthetic-committee-request"): StudioCommitteeTaskCreate => ({ kind: "studio_committee", workspaceKey: `studio-committee:${context.workspaceKey}`, rootScopeKey: context.workspaceKey,
   objective: "按证据完成四角色审查", request: { contextId: context.id, idempotencyKey: key, consent: true, runtime: { model: runtime.modelSettings.model, modelDigest: "a".repeat(64) },
     claimIds: ["claim-a"], statements: [{ kind: "design", label: "完整合成资料", text: statement }], code: [] }, runtimeBinding: careerRuntimeBinding(runtime), consent: true, idempotencyKey: key,
-  budget: { maxModelCalls: 20, maxToolCalls: 50, maxActiveMs: 60000 } });
+  budget: { maxModelCalls: 20, maxToolCalls: 50, maxActiveMs: fixtureActiveBudgetMs } });
 const command = (task: StudioCommitteeTask) => ({ expectedRevision: task.revision, sourceFingerprint: task.sourceFingerprint, runtimeBinding: task.runtimeBinding, consent: true as const });
-async function settled(kernel: AgentTaskKernel, id: string) { for (let i = 0; i < 1000; i++) { const task = StudioCommitteeTaskSchema.parse(await kernel.readTask(id)); if (task.status !== "running") return task; await delay(5); } throw Error("committee did not settle"); }
+async function settled(kernel: AgentTaskKernel, id: string) {
+  const deadline = performance.now() + fixtureActiveBudgetMs + 60_000;
+  do {
+    const task = StudioCommitteeTaskSchema.parse(await kernel.readTask(id));
+    if (task.status !== "running") return task;
+    await delay(25);
+  } while (performance.now() < deadline);
+  throw Error("committee did not settle within its fixture deadline");
+}
 async function fixture(t: TestContext, broker?: EvidenceBroker) {
   const directory = await realpath(await mkdtemp(path.join(os.tmpdir(), "betterme-committee-kernel-"))); let valid = true, checks = 0;
   const options = { ownerId: context.ownerId, directory, broker, validateStudioCommittee: async (task: StudioCommitteeTask) => {
@@ -70,7 +81,7 @@ test("a committee does not start the mandatory initial page decision if no asses
 test("committee inherits the prior chat root's ceiling, cannot spend a fresh allowance and stops before the next role call", async t => {
   const f = await fixture(t), data = input();
   const parent = await f.kernel.createTask({ kind: "free_chat", workspaceKey: "prior-chat", rootScopeKey: context.workspaceKey, objective: "已有会话",
-    conversation: { messages: [{ id: "user-first", role: "user", content: "不共享给委员会的私有旧聊天" }] }, runtimeBinding: data.runtimeBinding, budget: { maxModelCalls: 4, maxToolCalls: 50, maxActiveMs: 60000 }, consent: true, idempotencyKey: "synthetic-prior-chat" }, access);
+    conversation: { messages: [{ id: "user-first", role: "user", content: "不共享给委员会的私有旧聊天" }] }, runtimeBinding: data.runtimeBinding, budget: { maxModelCalls: 4, maxToolCalls: 50, maxActiveMs: fixtureActiveBudgetMs }, consent: true, idempotencyKey: "synthetic-prior-chat" }, access);
   await f.kernel.run(parent.id, "start", { expectedRevision: parent.revision, sourceFingerprint: parent.sourceFingerprint, runtimeBinding: parent.runtimeBinding, consent: true }, execution(async () => JSON.stringify({ kind: "reply", content: "已记录" })), access);
   for (let i = 0; i < 300 && (await f.kernel.readTask(parent.id)).status === "running"; i++) await delay(5);
   delete data.budget; let task = await f.kernel.createTask(data, access), calls = 0;
@@ -102,7 +113,7 @@ test("denied frozen reads still spend the root tool budget and cannot expand evi
 
 test("after the initial eight reads the kernel grammar still permits exact additional authorized evidence, charged to the same root", async t => {
   const f = await fixture(t), data = input(); data.request.statements = Array.from({ length: 10 }, (_, index) => ({ kind: "design", label: `证据${index + 1}`, text: `第${index + 1}份完整设计原文` }));
-  data.budget = { maxModelCalls: 30, maxToolCalls: 100, maxActiveMs: 180_000 }; let calls = 0, extra = false, task = await f.kernel.createTask(data, access);
+  data.budget = { maxModelCalls: 30, maxToolCalls: 100, maxActiveMs: fixtureActiveBudgetMs }; let calls = 0, extra = false, task = await f.kernel.createTask(data, access);
   await f.kernel.run(task.id, "start", command(task), execution(async (...args) => {
     calls++; const [prompt, , , , , schema] = args;
     if (!extra && /Role=recruiter;/.test(prompt) && Array.isArray(schema?.["anyOf"])) {
@@ -120,7 +131,7 @@ test("malformed output stays complete and its repair cannot escape the exhausted
   const f = await fixture(t), data = input();
   // Archive the full malformed output and persist the resumed roles even on
   // slow disks. This fixture exhausts the original model-call budget.
-  const budget = { maxModelCalls: 2, maxToolCalls: 50, maxActiveMs: 180_000 };
+  const budget = { maxModelCalls: 2, maxToolCalls: 50, maxActiveMs: fixtureActiveBudgetMs };
   data.budget = budget;
   let task = await f.kernel.createTask(data, access), calls = 0; const malformed = "  非JSON完整回复😀\r\n" + "保留".repeat(20000) + "TAIL  ";
   const run = execution(async (...args) => { calls++; return calls <= 2 ? malformed : scripted(...args); });
