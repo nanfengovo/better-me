@@ -4,9 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { createToolRegistry, type AtlasDataset, type ToolHandlerContext, type TrustedToolContext } from "@better-me/opportunities";
-import { PlatformDetailLocationsSchema, parsePlatformJobLocations, parsePlatformVisibleOfficeLocations, type PreviewDetailLocationsInput, type ImportDetailLocationsInput } from "@better-me/source-adapters";
+import { PlatformDetailLocationsSchema, ReviewedCardsCaptureSchema, parsePlatformJobLocations, parsePlatformVisibleOfficeLocations, type PreviewDetailLocationsInput, type ImportDetailLocationsInput } from "@better-me/source-adapters";
 import { reviewedCardsPage, reviewedCardsSource } from "../src/reviewed-cards.ts";
-import { projectSourcePage } from "../src/projection.ts";
+import { projectSourcePage, sourceProjectionSelection } from "../src/projection.ts";
 import { openJobRepository, RepositoryError, type JobRepository } from "../src/repository.ts";
 import { createReviewedDetailLocationsTools } from "../src/reviewed-detail-locations.ts";
 import { createJobApplication } from "../src/application.ts";
@@ -50,6 +50,87 @@ function visibleDisclosure(raw = VISIBLE_STREET) {
   return PlatformDetailLocationsSchema.parse({ version: 2, provider: "liepin", url: "https://m.liepin.com/job/123456789.shtml?synthetic=visible-detail", capturedAt: CAPTURED,
     ...parsePlatformVisibleOfficeLocations([{ selector: "liepin-work-address", label: "工作地址", text: raw }]) });
 }
+
+test("an unchanged summary refresh keeps the office confirmed from the same listing's stronger detail evidence", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "betterme-card-office-refresh-"));
+  const repository = openJobRepository(join(directory, "synthetic.sqlite"), { now: () => NOW });
+  const application = createJobApplication({ repository, now: () => NOW, backgroundEnrichment: false });
+  const token = "synthetic-card-office-refresh-token-0123456789", origin = "http://synthetic-atlas.invalid";
+  const http = createJobHttpServer({ registry: application.registry, token, allowedOrigins: [origin], port: 0 });
+  const { url } = await http.listen();
+  async function post<T>(route: string, input: unknown, key?: string): Promise<T> {
+    const response = await fetch(`${url}/api/v1/${route}`, { method: "POST", headers: {
+      Authorization: `Bearer ${token}`, Origin: origin, "Content-Type": "application/json", ...(key ? { "Idempotency-Key": key } : {}),
+    }, body: JSON.stringify(input) });
+    const result = await response.json() as { ok: boolean; value: T };
+    assert.equal(response.status, 200, JSON.stringify(result));
+    assert.equal(result.ok, true);
+    return result.value;
+  }
+  const pageUrl = "https://www.liepin.com/zhaopin/?key=C%23", cardUrl = "https://www.liepin.com/job/123456789.shtml";
+  const title = "合成 C# 工程师", company = "合成企业";
+  function captureCard(locationText: string, capturedAt: string) {
+    return ReviewedCardsCaptureSchema.parse({ provider: "liepin", pageUrl, capturedAt, cards: [{ platform: "猎聘", url: cardUrl, title, company, locationText,
+      cardText: `${title} ${company} ${locationText}`, evidence: { pageUrl, cardSelector: ".card", fields: [
+        { field: "url", selector: "a", text: cardUrl }, { field: "title", selector: ".title", text: title },
+        { field: "company", selector: ".company", text: company }, { field: "locationText", selector: ".location", text: locationText },
+      ] } }] });
+  }
+  async function importCard(locationText: string, capturedAt: string, expectedRevision: number, key: string) {
+    const input = { ...captureCard(locationText, capturedAt), expectedRevision };
+    const preview = await post<{ previewFingerprint: string; cards: Array<{ jobId: string; listingId: string }> }>("jobs/reviewed-cards/preview", input);
+    await post("jobs/reviewed-cards/import", { ...input, reviewed: true, previewFingerprint: preview.previewFingerprint }, key);
+    const { jobId, listingId } = preview.cards[0]!;
+    return { jobId, listingId };
+  }
+  const search = () => post<{ totalJobs: number; mappedJobs: number }>("jobs/search", { search: { text: "C#" }, market: "global" });
+  try {
+    const ids = await importCard("上海", AT, 0, "first-card");
+    const detail = { ...ids, expectedRevision: (await repository.readSnapshot()).revision, capture: disclosure() };
+    const preview = await post<{ previewFingerprint: string; newLocations: Array<{ id: string }> }>("jobs/detail-locations/preview", detail);
+    await post("jobs/detail-locations/import", { ...detail, reviewed: true, previewFingerprint: preview.previewFingerprint }, "detail-address");
+    assert.equal((await search()).mappedJobs, 0, "source disclosure alone cannot create a map office");
+
+    const locationId = preview.newLocations[0]!.id;
+    const afterDetail = await repository.readSnapshot();
+    const sameCard = captureCard("上海", "2026-10-19T00:15:00.000Z");
+    const source = reviewedCardsSource("liepin"), page = reviewedCardsPage(sameCard);
+    const legacy = await repository.readProjectionSnapshot(await sourceProjectionSelection(source, page));
+    const legacyLocation = legacy.locations.find(location => location.id === locationId)!;
+    assert.equal(legacyLocation.evidence.length, 2);
+    legacyLocation.evidence = legacyLocation.evidence.slice(0, 1); // Databases created before detail retained the card ref.
+    const legacyRefresh = await projectSourcePage(legacy, source, page, "unchanged-legacy-card", { mode: "user-reviewed-browser",
+      reviewedCardRawRecords: new Map(reviewedCardsPage(sameCard, { rawOnly: true }).records.map(record => [record.sourceRecordId!, record])) });
+    assert.deepEqual(legacyRefresh.delta.jobs[0]!.locationIds, [locationId]);
+    await importCard("上海", "2026-10-19T00:15:00.000Z", afterDetail.revision, "unchanged-before-review");
+    const expectedRevision = (await repository.readSnapshot()).revision;
+    const plan = await post<{ items: Array<{ status: string; sourceStreetTargets: Array<{ locationId: string }> }> }>(
+      "jobs/address-enrichment/plan", { jobIds: [ids.jobId], expectedRevision });
+    assert.equal(plan.items[0]!.status, "source-street");
+    assert.deepEqual(plan.items[0]!.sourceStreetTargets.map(target => target.locationId), [locationId]);
+    assert.equal((await search()).mappedJobs, 0, "the preserved address remains a candidate until explicit confirmation");
+    const confirmation = { jobId: ids.jobId, locationId, expectedRevision, reason: "Synthetic address review",
+      proposal: { basis: "manual-user-confirmation", countryCode: "CN", formattedAddress: "Shanghai Synthetic Road 10", streetAddress: "Synthetic Road 10",
+        coordinates: { latitude: 31.2, longitude: 121.5, coordinateSystem: "WGS84" }, coordinateMeaning: "building", evidenceUrl: cardUrl } };
+    const office = await post<{ previewFingerprint: string }>("locations/office-address/preview", confirmation);
+    const accepted = await post<{ revision: number; decisionId: string }>("locations/office-address/confirmations", { ...confirmation, reviewed: true, previewFingerprint: office.previewFingerprint }, "confirm-address");
+    assert.equal((await search()).mappedJobs, 1);
+
+    // A later summary still discloses exactly the same city. It cannot replace the reviewed same-job detail.
+    assert.deepEqual(await importCard("上海", "2026-10-19T00:20:00.000Z", accepted.revision, "unchanged-card"), ids);
+    const refreshed = await repository.readSnapshot();
+    assert.equal((await search()).mappedJobs, 1, "one confirmed office should remain visible after a matching summary refresh");
+    assert.deepEqual(refreshed.jobs[0]!.locationIds, [locationId]);
+    assert.equal(refreshed.locations.find(location => location.id === locationId)?.officeResolution?.decisionId, accepted.decisionId);
+
+    // Conflicting visible geography is allowed to withdraw the previous map point, pending a new review.
+    await importCard("北京", "2026-10-19T00:30:00.000Z", refreshed.revision, "changed-city");
+    assert.equal((await search()).mappedJobs, 0);
+    assert.ok((await repository.backup()).officeDecisions.some(decision => decision.kind === "invalidate" && decision.targetDecisionIds.includes(accepted.decisionId)));
+    await importCard("上海", "2026-10-19T00:40:00.000Z", (await repository.readSnapshot()).revision, "old-city-returns");
+    assert.equal((await search()).mappedJobs, 0, "an old summary cannot restore an invalidated office point");
+  } finally { await http.close(); await application.shutdown(); repository.close(); await rm(directory, { recursive: true, force: true }); }
+});
 async function prepare(repo: JobRepository, target?: { jobId: string; listingId: string }, capture = disclosure()) {
   const before = await repo.readSnapshot(); const listing = before.listings.find(entry => entry.sourceRecordId === "123456789")!;
   const input: PreviewDetailLocationsInput = { ...(target ?? { jobId: listing.canonicalJobId!, listingId: listing.id }), expectedRevision: before.revision, capture };

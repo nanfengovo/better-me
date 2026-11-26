@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import {
   AtlasDatasetObjectSchema, deriveEntityId, normalizeSourceUrl, ToolError, type AtlasDataset,
-  type CanonicalJob, type EvidenceRef, type SourceDefinition,
+  type CanonicalJob, type EvidenceRef, type SourceDefinition, type SourceListing,
 } from "@better-me/opportunities";
 import { SourceJobRecordSchema, type SourceJobRecord, type SourcePage, type ReviewedCardCompanyConflict } from "@better-me/source-adapters";
 import { configuredOfficialListingIdentity, isOfficialDiscoveryNativeIdentity } from "./official-job-identity.js";
@@ -36,6 +36,29 @@ export type SourceProjectionOptions = {
   reviewedCardConfirmedLocations?: ReadonlySet<string>;
 };
 const completenessRank = { lead: 0, excerpt: 1, detail: 2 } as const;
+
+function followsSameReviewedSummary(snapshot: AtlasDataset, listing: SourceListing, cardLocationText: string) {
+  const locationIds = new Set(listing.locationIds);
+  const activeOffices = snapshot.locations.filter(location => locationIds.has(location.id) && location.kind === "office" && location.streetAddress);
+  if (!activeOffices.length) return false;
+  const observations = new Map(snapshot.observations.filter(observation => observation.listingId === listing.id)
+    .map(observation => [observation.id, observation]));
+  const detailIds = new Set(activeOffices.flatMap(location => location.evidence.map(ref => ref.observationId)));
+  const detail = [...listing.observationIds].reverse().find(id => {
+    const observation = observations.get(id);
+    return detailIds.has(id) && observation?.detailFetchedAt && !observation.feedFetchedAt && observation.rawText && !observation.snapshotId;
+  });
+  if (!detail) return false;
+  const previousCards = new Set(listing.observationIds.slice(0, listing.observationIds.indexOf(detail))
+    .filter(id => observations.get(id)?.feedFetchedAt && observations.get(id)?.completeness === "excerpt"));
+  // New detail captures retain the same listing's current summary evidence.
+  if (activeOffices.some(location => location.evidence.some(ref => previousCards.has(ref.observationId) && ref.quote === cardLocationText))) return true;
+  // Older captures did not retain their summary refs. A historical location
+  // only proves compatibility if the immediately preceding card disclosed it.
+  const previousCard = [...previousCards].at(-1);
+  return Boolean(previousCard && snapshot.locations.some(location => location.evidence.some(ref =>
+    ref.observationId === previousCard && ref.quote === cardLocationText)));
+}
 
 /** Stable source identities needed before projection; never selects a whole source library. */
 export async function sourceProjectionSelection(source: SourceDefinition, page: Pick<SourcePage, "records">): Promise<ProjectionSelection> {
@@ -142,11 +165,12 @@ export async function projectSourcePage(snapshot: AtlasDataset, source: SourceDe
       ? oldJob.employmentType : record.employmentType;
     const cardLocationText = rawRecord?.locations[0]?.raw;
     const previousLocations = oldListing?.locationIds ?? [];
-    const keepReviewedLocation = cardLocationText && previousLocations.some(id => {
+    const keepReviewedLocation = cardLocationText && (previousLocations.some(id => {
       if (!options.reviewedCardConfirmedLocations?.has(id)) return false;
       const prior = snapshot.locations.find(location => location.id === id);
-      return prior?.raw === cardLocationText || prior?.evidence.some(ref => ref.quote === cardLocationText);
-    });
+      return prior?.raw === cardLocationText || (record.workMode !== "remote" || !prior?.streetAddress)
+        && prior?.evidence.some(ref => ref.quote === cardLocationText);
+    }) || (record.workMode !== "remote" && oldListing && followsSameReviewedSummary(snapshot, oldListing, cardLocationText)));
     const locationIds: string[] = keepReviewedLocation ? [...previousLocations] : [];
     for (const [locationIndex, location] of (keepReviewedLocation ? [] : record.locations).entries()) {
       const indexed = "locations." + locationIndex;

@@ -73,18 +73,26 @@ export function createReviewedDetailLocationsTools(options: { repository: JobRep
     if (requested.snapshotRevision !== before.revision || owner.snapshotRevision !== before.revision) throw new ToolError("stale-version");
     if (listing.recordLastSeenAt && Date.parse(listing.recordLastSeenAt) > Date.parse(capture.capturedAt)) throw new ToolError("stale-version");
     const observationId = await deriveEntityId("observation", [listing.id, "reviewed-detail-locations", digest(capture)]);
+    const previousLocationIds = [...listing.locationIds];
+    const cardObservationIds = new Set(before.observations.filter(entry => entry.listingId === listing.id && entry.feedFetchedAt
+      && entry.completeness === "excerpt" && listing.observationIds.includes(entry.id)).map(entry => entry.id));
+    // Retain the prior card's disclosed scope as context for a later summary
+    // refresh. The precise address remains attached to the detail observation.
+    const cardLocationEvidence = [...new Map(before.locations.filter(entry => previousLocationIds.includes(entry.id))
+      .flatMap(entry => entry.evidence.filter(ref => cardObservationIds.has(ref.observationId) && ref.quote))
+      .map(ref => [digest(ref), ref])).values()].slice(-100);
     const locations: JobLocation[] = [];
     for (const { evidence, ...address } of capture.locations) {
       const kind = capture.workMode === "remote" ? "remote-region" : "office";
       const id = await deriveEntityId("location", [listing.id, "reviewed-detail-locations", digest({ ...address, kind })]);
       const location = JobLocationSchema.parse({ ...address, id, kind,
         precision: address.city ? "city" : address.region ? "region" : address.countryCode ? "country" : "unknown",
-        verification: "unverified", evidence: [{ observationId, sourceUrl: capture.url, observedAt: capture.capturedAt, selector: evidence.selector, quote: evidence.quote }] });
+        verification: "unverified", evidence: [{ observationId, sourceUrl: capture.url, observedAt: capture.capturedAt, selector: evidence.selector, quote: evidence.quote },
+          ...(kind === "office" && address.streetAddress ? cardLocationEvidence : [])] });
       const existing = locations.find(entry => entry.id === id);
       if (existing) existing.evidence.push(...location.evidence.filter(entry => !existing.evidence.some(prior => digest(prior) === digest(entry))));
       else locations.push(location);
     }
-    const previousLocationIds = [...listing.locationIds];
     const otherContributions = new Set(before.listings.filter(entry => entry.id !== listing.id && job.listingIds.includes(entry.id)).flatMap(entry => entry.locationIds ?? []));
     const locationIds = unique([...job.locationIds.filter(id => !previousLocationIds.includes(id) || otherContributions.has(id)), ...locations.map(entry => entry.id)]);
     if (before.compensations.some(entry => job.compensationIds.includes(entry.id) && entry.locationIds?.some(id => !locationIds.includes(id)))) throw new ToolError("source-changed");
