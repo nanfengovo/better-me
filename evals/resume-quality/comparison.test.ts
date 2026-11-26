@@ -108,8 +108,13 @@ test("actual HTTP fixtures retain full failures; periodic selection refreshes wi
         ownerId: account.principal.id, recordDirectory: path.join(root, "accounts", "owners", account.principal.id, "career-tasks-v1"),
         metadata: { execution: "scripted_fixture", provider: "fixture", id: name, revision: "test-only", runtimeId: runtimeBinding.id },
         runtimeBinding, runtime, budget: { maxModelCalls: 1, maxToolCalls: 1, maxActiveMs: 60_000 }, outputDirectory: directory,
-        baseUrl, headers: { ...account.headers, Authorization: `Bearer ${token}` }, pollMs: 5, observationMs: 5000 });
-      assert.equal(collected.frozen, name === "fixture-a" ? 4 : 5); assert.equal(collected.failed, name === "fixture-a" ? 1 : 0);
+        baseUrl, headers: { ...account.headers, Authorization: `Bearer ${token}` }, pollMs: 50 });
+      const outcomes = JSON.stringify(collected.results.map(({ caseId, outcome, reason }: {
+        caseId: string; outcome: string; reason?: unknown;
+      }) => ({ caseId, outcome, reason })));
+      assert.equal(collected.unresolved, 0, outcomes);
+      assert.equal(collected.frozen, name === "fixture-a" ? 4 : 5, outcomes);
+      assert.equal(collected.failed, name === "fixture-a" ? 1 : 0, outcomes);
       selections.push({ directory });
     }
   } finally { await new Promise<void>((resolve, reject) => server.close(e => e ? reject(e) : resolve())); }

@@ -117,13 +117,17 @@ test("after the initial eight reads the kernel grammar still permits exact addit
 });
 
 test("malformed output stays complete and its repair cannot escape the exhausted original root", async t => {
-  const f = await fixture(t), data = input(); data.budget!.maxModelCalls = 2;
+  const f = await fixture(t), data = input();
+  // Archive the full malformed output and persist the resumed roles even on
+  // slow disks. This fixture exhausts the original model-call budget.
+  const budget = { maxModelCalls: 2, maxToolCalls: 50, maxActiveMs: 180_000 };
+  data.budget = budget;
   let task = await f.kernel.createTask(data, access), calls = 0; const malformed = "  非JSON完整回复😀\r\n" + "保留".repeat(20000) + "TAIL  ";
   const run = execution(async (...args) => { calls++; return calls <= 2 ? malformed : scripted(...args); });
   await f.kernel.run(task.id, "start", command(task), run, access); task = await settled(f.kernel, task.id);
   assert.equal(task.status, "budget_exhausted"); assert.equal(task.error, "model_call_budget"); assert.equal(calls, 2);
   const stored = await readPrivateJson(path.join(f.directory, `${task.id}.json`)) as { recent: Array<{ output?: string }> }; assert.ok(stored.recent.some(row => row.output === malformed));
-  task = StudioCommitteeTaskSchema.parse(await f.kernel.budget(task.id, task.revision, { maxModelCalls: 20, maxToolCalls: 50, maxActiveMs: 60000 }, access));
+  task = StudioCommitteeTaskSchema.parse(await f.kernel.budget(task.id, task.revision, { ...budget, maxModelCalls: 20 }, access));
   assert.equal(task.usage.modelCalls, 2); await f.kernel.run(task.id, "resume", command(task), run, access); task = await settled(f.kernel, task.id);
   assert.equal(task.status, "completed", task.error); assert.equal(calls, 15); assert.equal(task.usage.modelCalls, 15);
 });

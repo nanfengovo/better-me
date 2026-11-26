@@ -130,7 +130,9 @@ test("batch opening is inert, discloses provider data and scopes at most fifty u
   const calls = installFetch(call => { assert.equal(call.path, paths.plan); return response(plan((call.body.jobIds as string[]).map(id => item(id, { status: "remote-only", exactPlatformTargets: [] })))); });
   await render(value, true); assert.equal(calls.length, 0);
   assert.match(dom.document.body.textContent!, /当前已加载 55 岗.*选择前 50 岗/s);
-  assert.match(dom.document.body.textContent!, /街道、城市和邮编会发送给已配置的地址服务/);
+  assert.match(dom.document.body.textContent!, /读取时会将来源地址发给已配置的地址服务/);
+  const disclosure = dom.document.querySelector("details");
+  assert.match(disclosure?.textContent ?? "", /发送来源披露的街道、城市和邮编/);
   assert.equal(checks().length, 0); await click(labels.read);
   assert.deepEqual(calls[0]!.body, { jobIds: ids.slice(0, 50), expectedRevision: BASE.revision });
   assert.equal(calls.length, 1); assert.equal(dom.document.querySelectorAll('article [data-status="skipped"]').length, 50);

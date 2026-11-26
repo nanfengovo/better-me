@@ -18,7 +18,9 @@ const { MemorySaver } = createRequire(new URL("../../apps/agent-host/package.jso
 const datasetDirectory = fileURLToPath(new URL("./gold/v1/", import.meta.url));
 const spanFor = (e: { id: string; sha256: string; text: string }) => ({ evidenceId: e.id, sourceSha256: e.sha256, start: 0, end: e.text.length, quote: e.text });
 
-test("source-review overlay exhaustively binds accepted, rejected and full overflow outputs without changing old scores or self-certifying facts", { timeout: 30_000 }, async () => {
+// Each invalid review reloads and verifies the on-disk collection, including
+// the archived full output.
+test("source-review overlay exhaustively binds accepted, rejected and full overflow outputs without changing old scores or self-certifying facts", { timeout: 180_000 }, async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "betterme-semantic-review-")), token = "synthetic-semantic-token";
   const runtime = { kind: "model" as const, modelSettings: { provider: "ollama" as const, model: "scripted-semantic-not-real-model", baseUrl: "http://127.0.0.1:11434/v1" } };
   const runtimeBinding = careerRuntimeBinding(runtime), overflow = "FULL-OUTPUT-😀\r\n".repeat(12000) + "FULL-END";
@@ -44,8 +46,14 @@ test("source-review overlay exhaustively binds accepted, rejected and full overf
       ownerId: account.principal.id, recordDirectory: path.join(root, "accounts", "owners", account.principal.id, "career-tasks-v1"),
       metadata: { execution: "scripted_fixture", provider: "fixture", id: runtime.modelSettings.model, revision: "fixture-v1", runtimeId: runtimeBinding.id },
       runtimeBinding, runtime, budget: { maxModelCalls: 1, maxToolCalls: 1, maxActiveMs: 60000 }, outputDirectory: campaignDirectory, baseUrl,
-      headers: { ...account.headers, Authorization: `Bearer ${token}` }, pollMs: 5, observationMs: 5000 });
-    assert.equal(summary.frozen, 1); assert.equal(summary.failed, 2); assert.equal(calls, 3);
+      headers: { ...account.headers, Authorization: `Bearer ${token}` }, pollMs: 50 });
+    const outcomes = JSON.stringify(summary.results.map(({ caseId, outcome, reason }: {
+      caseId: string; outcome: string; reason?: unknown;
+    }) => ({ caseId, outcome, reason })));
+    assert.equal(summary.unresolved, 0, outcomes);
+    assert.equal(summary.frozen, 1, outcomes);
+    assert.equal(summary.failed, 2, outcomes);
+    assert.equal(calls, 3);
     const options = { datasetDirectory, campaignDirectory };
     const material = await loadSemanticReviewMaterial(options);
     const enriched = await reviewCollection({ ...options, verifyOnly: true });

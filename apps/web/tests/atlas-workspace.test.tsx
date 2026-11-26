@@ -421,7 +421,9 @@ test("failed index reads stay unknown and offer a direct retry without losing th
   assert.match(banner.textContent!, /索引尚未读取/);
   assert.doesNotMatch(banner.textContent!, /0 个来源岗位/);
   assert.match(resultsHeading(), /—/);
-  assert.deepEqual([...dom.document.querySelectorAll('.atlas-stat-grid strong')].map(node => node.textContent), ["—", "—", "—", "—"]);
+  const precision = dom.document.querySelector('[aria-label="办公地点定位精度"]')!;
+  assert.equal(precision.querySelector('[aria-live="polite"]')?.textContent, "等待读取");
+  assert.deepEqual([...precision.querySelectorAll("button b")].map(node => node.textContent), ["—", "—", "—", "—"]);
   assert.match(dom.document.querySelector('dialog.atlas-settings [role="alert"]')!.textContent!, /422/, "a failed manual connection is visible inside its modal");
   const alert = dom.document.querySelector(".atlas-connection-alert")!;
   assert.equal(alert.getAttribute("role"), "alert");
@@ -1900,8 +1902,12 @@ test("an empty real opportunity library offers acquisition instead of a vacant r
   assert.match(dom.document.querySelector(".atlas-empty")!.textContent!, /先把真实岗位接入地图/);
   assert.ok(button("连接真实来源搜索"));
   assert.equal([...dom.document.querySelectorAll(".atlas-empty button")].some(node => node.textContent === "清除筛选"), false);
-  await openCollection(); await flush(() => button("确认开始采集").click());
-  assert.ok(dom.document.querySelector(".atlas-settings input[type=password]"));
+  await openCollection();
+  const collection = dom.document.querySelector("dialog.atlas-settings[open]")!;
+  assert.equal(collection.querySelector("h2")?.textContent, "采集新岗位");
+  assert.ok(![...collection.querySelectorAll("button")].some(item => item.textContent === "确认开始采集"));
+  await flush(() => button("连接岗位索引").click());
+  assert.ok(dom.document.querySelector("dialog.atlas-settings[open] input[type=password]"));
   assert.equal(external.mock.calls.length, 0, "opening connection never collects or fabricates jobs");
   assert.equal(dom.document.querySelector<HTMLSelectElement>('[aria-label="岗位数据视图"]')!.value, "local");
 });
@@ -2117,7 +2123,9 @@ test("publication filters the full index before pagination and maps only matched
   assert.ok(jobCard("Synthetic visibility 39"));
   assert.deepEqual(new Set(mapProps!.buckets.flatMap(bucket => bucket.jobIds)), new Set([data.jobs[39]!.id]));
   assert.equal(dom.document.querySelector(".atlas-pager"), null);
-  assert.equal(dom.document.querySelector(".atlas-map-footer .atlas-stat-grid strong")?.textContent, "1");
+  const precision = dom.document.querySelector('[aria-label="办公地点定位精度"]')!;
+  assert.equal(precision.querySelector('[aria-live="polite"]')?.textContent, "1 / 1 岗已定位");
+  assert.equal(precision.querySelector('[data-grade="address"]')?.closest("button")?.querySelector("b")?.textContent, "1");
 });
 
 test("live collection keeps office points when index is sorted by distance", async () => {
