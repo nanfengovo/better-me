@@ -104,7 +104,7 @@ function backgroundHarvestProgress(progress: ClientPipelineProgress): ClientPipe
 }
 
 function hasIncompleteLiveHarvest(summary: LivePlatformImportSummary): boolean {
-  return summary.importFailures.length > 0 || summary.platformCoverage.some((platform) =>
+  return (summary.failedQueryTerms ?? 0) > 0 || summary.importFailures.length > 0 || summary.platformCoverage.some((platform) =>
     platform.status === "error"
       || platform.status === "login_required"
       || platform.status === "verification_required"
@@ -185,7 +185,6 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
   }, []);
   const [liveHarvest, setLiveHarvest] = useState<LiveHarvestView | null>(null);
   const [liveConfirmedJobIds, setLiveConfirmedJobIds] = useState<ReadonlySet<string>>(() => new Set());
-  const [hasLiveOfficialJobs, setHasLiveOfficialJobs] = useState(false);
   function addLiveConfirmedJobs(ids: readonly string[] | undefined) {
     if (ids?.length) setLiveConfirmedJobIds(previous => ids.every(id => previous.has(id)) ? previous : new Set([...previous, ...ids]));
   }
@@ -224,6 +223,10 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
   const [officeReview, setOfficeReview] = useState<{ jobId: string; location: JobLocation }>();
   const [detailReviewJobId, setDetailReviewJobId] = useState("");
   const [enrichmentScope, setEnrichmentScope] = useState<string[] | null>(null);
+  const liveCardsRegion = useRef<HTMLElement>(null);
+  const liveAddressAbort = useRef<AbortController>(null);
+  const [liveAddressLoading, setLiveAddressLoading] = useState(false);
+  const [liveAddressError, setLiveAddressError] = useState("");
   const [locationChoices, setLocationChoices] = useState<string>();
   const [officeFocusRequest, setOfficeFocusRequest] = useState<{ id: string; jobId: string; locationId: string; snapshot: AtlasDataset; selectionKey: string; endpoint: string; token: string }>();
   const officeFocusAbort = useRef<AbortController | null>(null);
@@ -988,7 +991,7 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
     restoreConnection.current = false;
     const abort = connectionAbort.current; connectionAbort.current = null; abort?.abort();
     searchAbort.current?.abort(); setConnecting(false); setBaselinePreview(undefined);
-    setLiveHarvest(null); setLiveConfirmedJobIds(new Set()); setHasLiveOfficialJobs(false);
+    setLiveHarvest(null); setLiveConfirmedJobIds(new Set());
     locationAbort.current?.abort(); locationAbort.current = null; setLocationSearch(undefined);
     setSourcesOpen(false); setReconciliationOpen(false); setSourceReview(undefined); setCardReview(undefined); setLocationReview(undefined);
   }
@@ -1017,7 +1020,7 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
     searchAbort.current?.abort();
     searchAbort.current = null;
     setLiveHarvest(null);
-    setLiveConfirmedJobIds(new Set()); setHasLiveOfficialJobs(false);
+    setLiveConfirmedJobIds(new Set());
     setLiveCommitStats(undefined);
     setSourceSearching(false);
     setHarvestFailed(false);
@@ -1064,7 +1067,8 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
     setSourceSearchError("");
     setNearbySelection(undefined);
     setLiveHarvest(null);
-    setLiveConfirmedJobIds(new Set()); setHasLiveOfficialJobs(false);
+    setLiveConfirmedJobIds(new Set());
+    setEnrichmentScope(null);
     setHarvestCancelled(false);
     setHarvestFailed(false);
     setPreferLiveResults(true);
@@ -1146,7 +1150,7 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
         publishLiveSnapshot(summary.snapshot);
         setDataMode("live");
       }
-      const notice = formatLivePlatformNotice(summary);
+      const notice = formatLivePlatformNotice(summary, embeddedRecruitment);
       setSourceSearchMessage(
         notice || "已完成本轮实时检索，暂未发现新卡片。",
       );
@@ -1180,7 +1184,8 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
     setSourceSearching(true); setSourceSearchError(""); setSourceSearchMessage(""); setSourceReview(undefined); setBucket(null); setIntervenePlatforms([]); setLiveHarvest(null);
     setPreferLiveResults(true); setNearbySelection(undefined); setLiveCommitStats(undefined); setSearchProgress(null); setHarvestStage(null); setHarvestCancelled(false); setHarvestFailed(false);
     setHarvestImportFailures([]); setHarvestFailureMessage(undefined);
-    setLiveConfirmedJobIds(new Set()); setHasLiveOfficialJobs(false);
+    setLiveConfirmedJobIds(new Set());
+    setEnrichmentScope(null);
     const client = createAtlasSourceClient(endpoint, token);
     const requestIdentities = new Map<string, string>();
     let capability = platformCapability;
@@ -1287,7 +1292,7 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
             } else {
               setIntervenePlatforms([]);
             }
-            const notice = formatLivePlatformNotice(summary);
+            const notice = formatLivePlatformNotice(summary, embeddedRecruitment);
             if (notice) setSourceSearchMessage(notice);
           })
           .catch((error: unknown) => {
@@ -1308,7 +1313,7 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
         await liveCommercialPromise;
         if (searchAbort.current !== abort) return;
         if (liveCommercialError) throw liveCommercialError;
-        const liveNotice = formatLivePlatformNotice(liveSummary);
+        const liveNotice = formatLivePlatformNotice(liveSummary, embeddedRecruitment);
         setSourceSearchMessage(
           liveNotice || (enableLiveCommercialSearch ? "本轮没有收到平台采集回执，尚未确认读取结果。"
             : channel === "platforms" ? capabilityMessage(capability) || "先填写招聘平台检索关键词。"
@@ -1355,7 +1360,6 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
           const confirmedIds = receipt.run.summary?.confirmedJobIds;
           if (searchAbort.current === abort && !abort.signal.aborted && confirmedIds?.length) {
             addLiveConfirmedJobs(confirmedIds);
-            setHasLiveOfficialJobs(true);
           }
           receiptSequence++;
           refresh = refresh.catch(() => {}).then(refreshSourceSnapshot);
@@ -1372,7 +1376,7 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
       const allSourcesCompleted = aggregate.sources.every(entry => entry.status === "completed" && !entry.error);
       const failed = aggregate.sources.filter((entry) => entry.error || entry.status === "failed").length;
       const pendingRequirements = receipts.reduce((n, entry) => n + (entry.receipt?.run.summary?.needsHuman ?? 0), 0);
-      const liveNotice = formatLivePlatformNotice(liveSummary);
+      const liveNotice = formatLivePlatformNotice(liveSummary, embeddedRecruitment);
       const totalAddedAll = added + (liveSummary?.totalAdded ?? 0) + (liveSummary?.totalUpdated ?? 0);
       setSourceSearchMessage(`${liveNotice ? `${liveNotice} · ` : ""}${aggregate.cancelled ? "已停止等待" : "本次配置来源读取已结束"} · ${receipts.length}/${aggregate.total} 个来源返回回执，原始返回 ${records} 条，新增入库 ${added} 岗。原始条数不代表匹配岗位数；仅已确认匹配的结果进入索引。${pendingRequirements ? ` 另有 ${pendingRequirements} 条候选要求未读全，尚不能判断是否符合。` : ""}${failed ? ` ${failed} 个来源未成功，请展开逐源状态。` : ""}${aggregate.cancelled ? " 未确认的请求可能已保存部分数据，可重新读取索引核对。" : ""}${allSourcesCompleted && !pendingRequirements && !matched ? " 本次范围内没有已核对匹配的配置来源岗位。" : ""}`);
       if (totalAddedAll === 0 && enableLiveCommercialSearch) setPlatformSearchOpen(true);
@@ -1396,13 +1400,59 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
   }
   const matchingPageItems = result && listResultIdentity === listIdentity ? listItems : [];
   const activeLiveHarvest = liveScopeActive && !bucket && !nearbySelection ? scopedLiveHarvest : null;
-  const showLiveCardList = Boolean(activeLiveHarvest && !hasLiveOfficialJobs);
-  const liveCardResults = activeLiveHarvest && <AtlasLiveHarvestResults view={activeLiveHarvest} compactHeading indexedUrls={indexedLiveUrls}
-    onOpenIndexedJob={openIndexedLiveCard} busy={sourceSearching && (!activeLiveHarvest.providers.length || activeLiveHarvest.providers.some(provider => provider.status === "queued" || provider.status === "running"))} />;
+  const showLiveCardList = Boolean(activeLiveHarvest && !(result?.totalJobs ?? liveIndexJobIds.length));
+  const liveCardResults = activeLiveHarvest && <section ref={liveCardsRegion} tabIndex={-1} aria-label="本轮原站卡片">
+    <AtlasLiveHarvestResults view={activeLiveHarvest} compactHeading indexedUrls={indexedLiveUrls}
+      onOpenIndexedJob={openIndexedLiveCard} busy={sourceSearching && (!activeLiveHarvest.providers.length || activeLiveHarvest.providers.some(provider => provider.status === "queued" || provider.status === "running"))} />
+  </section>;
   const visibleItems = showLiveCardList ? [] : matchingPageItems;
-  const showHarvestStatus = Boolean(activeLiveHarvest || harvestStage && (harvestStage.stage !== "intent-expansion"
+  const showHarvestStatus = Boolean(activeLiveHarvest || canActOnHarvestRecovery
+    || harvestRecovery.state.phase === "error" && harvestRecovery.state.message || harvestStage && (harvestStage.stage !== "intent-expansion"
     || sourceSearching || harvestFailed || harvestCancelled || Object.keys(harvestStage.stats ?? {}).length));
   const unlocatedPageItems = matchingPageItems.filter((item) => !mappableJobIds.has(item.job.id));
+  const showingLiveRun = Boolean(activeLiveHarvest);
+  const addressCoverage = showingLiveRun && !sourceSearching && !querying && result && resultData === data
+    ? { indexedJobs: result.totalJobs, mappableJobs: mappableJobCount } : undefined;
+  const canReviewLiveAddresses = connected && dataMode === "live" && Boolean(addressCoverage && noPreciseLocationJobCount > 0);
+  useEffect(() => {
+    setLiveAddressError("");
+    return () => { liveAddressAbort.current?.abort(); };
+  }, [data, queryIdentity, showingLiveRun, sourceSearching, active]);
+  function openLiveCards() {
+    const region = liveCardsRegion.current;
+    if (!region) return;
+    const disclosure = region.closest("details");
+    if (disclosure) disclosure.open = true;
+    region.focus();
+  }
+  async function beginLiveAddressEnrichment() {
+    if (!data || !canReviewLiveAddresses || liveAddressAbort.current) return;
+    const abort = new AbortController();
+    liveAddressAbort.current = abort;
+    setLiveAddressLoading(true);
+    setLiveAddressError("");
+    try {
+      // Use the same filters and snapshot as the map, including candidates beyond the list page.
+      const jobIds = liveIndexJobIds.filter(id => !mappableJobIds.has(id));
+      const { page } = await queryAtlasPage(data, { ...query, jobIds, page: { limit: 50 } }, queryOptions, { signal: abort.signal });
+      if (abort.signal.aborted) return;
+      if (!page.items.length) {
+        setLiveAddressError("本轮当前范围没有可补全的岗位。");
+        return;
+      }
+      openAddressEnrichment(page.items.map(item => item.job.id));
+    } catch {
+      if (!abort.signal.aborted) setLiveAddressError("暂时无法读取本轮待补全岗位，请重新读取岗位索引后再试。");
+    } finally {
+      liveAddressAbort.current = null;
+      if (active) setLiveAddressLoading(false);
+    }
+  }
+  function openAddressEnrichment(jobIds: string[]) {
+    cancelOfficeFocus();
+    setDetailReviewJobId("");
+    setEnrichmentScope(jobIds);
+  }
   function beginAddressEnrichment() {
     if (!connected || dataMode !== "live") return;
     // The review pane can also re-check an existing office. The map footer
@@ -1414,9 +1464,7 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
       setSourceSearchMessage("当前页岗位已有来源坐标，或尚未完成列表读取；没有可补全的岗位。");
       return;
     }
-    cancelOfficeFocus();
-    setDetailReviewJobId("");
-    setEnrichmentScope(jobIds);
+    openAddressEnrichment(jobIds);
   }
   const selected = result && listPage?.totalJobs !== 0 && listResultIdentity === listIdentity ? visibleItems.find((item) => item.job.id === selectedId)
     ?? (recheckedSelection?.data === data && recheckedSelection.identity === listIdentity && recheckedSelection.item.job.id === selectedId ? recheckedSelection.item : undefined)
@@ -2128,12 +2176,16 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
       onDiscardRecovery={canActOnHarvestRecovery && harvestRecovery.state.recoveryId ? () => void discardHarvestRecovery() : undefined}
       recoveryMessage={harvestRecovery.state.message}
       recoveryPhase={harvestRecovery.state.phase}
+      addressCoverage={addressCoverage}
+      onReviewAddresses={canReviewLiveAddresses && !liveAddressLoading ? () => void beginLiveAddressEnrichment() : undefined}
+      onViewLiveCards={activeLiveHarvest?.totalCards ? openLiveCards : undefined}
     />}
     {liveScopeActive && <div className="atlas-address-coverage" aria-label="本轮与地图关联口径" role="status"><div>
-      <strong>本轮地区匹配 {scopedLiveHarvest?.totalCards ?? 0} 张平台卡片 · 已入库且匹配 {result?.totalJobs ?? "—"} 岗 · 地图覆盖 {mappableJobCount} 岗</strong>
-      <span>地图覆盖本轮已关联索引、符合当前地区且有办公地址证据的岗位。卡片数仅统计招聘平台。</span>
+      <strong>本轮地区匹配 {scopedLiveHarvest?.totalCards ?? 0} 张平台卡片{result && resultData === data ? ` · 已入库且匹配 ${result.totalJobs} 岗 · 地图覆盖 ${mappableJobCount} 岗` : " · 索引与地图同步中"}</strong>
+      <span>{liveAddressLoading ? "正在核对本轮索引范围…" : "地图覆盖本轮已关联索引、符合当前地区且有办公地址证据的岗位。卡片数仅统计招聘平台。"}</span>
+      {liveAddressError && <span role="alert">{liveAddressError}</span>}
     </div></div>}
-    {dataMode === "live" && connected && result && noPreciseLocationJobCount > 0 && <div className="atlas-address-coverage" aria-label="地图地址覆盖" role="status">
+    {!showingLiveRun && dataMode === "live" && connected && result && noPreciseLocationJobCount > 0 && <div className="atlas-address-coverage" aria-label="地图地址覆盖" role="status">
       <div><strong>{mappableCoordinateCount.toLocaleString("zh-CN")} 个坐标点 · {mappableLocationCount.toLocaleString("zh-CN")} 个来源地址 · 覆盖 {mappableJobCount.toLocaleString("zh-CN")} 岗</strong>
         <span>{noPreciseLocationJobCount.toLocaleString("zh-CN")} 个岗位暂无可验证办公地址；城市 / 区域不作为办公地址。</span></div>
       <button type="button" disabled={!unlocatedPageItems.length} onClick={beginAddressEnrichment}><MapPin size={14} />补全当前页办公地点</button>
@@ -2273,7 +2325,7 @@ export default function AtlasWorkspace({ active = true, resume, factBase, resume
       </div>}
       {result && resultData !== data && <p className="atlas-small atlas-query-refresh" role="status">索引有更新，正在同步当前结果；可以继续阅读。</p>}
       {liveCardResults && (showLiveCardList ? liveCardResults
-        : <details className="atlas-source-limits"><summary>原站卡片 · {activeLiveHarvest?.totalCards} 张</summary>{liveCardResults}</details>)}
+        : <details className="atlas-source-limits atlas-live-card-fold"><summary>原站卡片 · {activeLiveHarvest?.totalCards} 张</summary>{liveCardResults}</details>)}
       {liveCommitStats && !(showHarvestStatus && harvestStage?.stats?.totalAdded === liveCommitStats.totalAdded && harvestStage?.stats?.totalUpdated === liveCommitStats.totalUpdated) && <p className="atlas-small" role="status">本轮已提交：新增 {liveCommitStats.totalAdded} 岗 · 更新 {liveCommitStats.totalUpdated} 岗。地图仍需来源披露的精确坐标。</p>}
       {text.trim() && !sourceSearching && penetratedCount > 0 && !aiBannerDismissed && (
         <div className="atlas-ai-penetration-banner" role="status">

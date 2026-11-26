@@ -11,6 +11,7 @@ const descriptors = new Map(Object.keys(globals).map(key => [key, Object.getOwnP
 for (const [key, value] of Object.entries(globals)) Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
 const { createRoot } = await import("react-dom/client");
 const { AtlasLiveHarvestResults } = await import("../src/components/atlas/AtlasLiveHarvestResults");
+const { AtlasHarvestProgress } = await import("../src/components/atlas/AtlasHarvestProgress");
 let root: ReturnType<typeof createRoot> | undefined;
 
 function card(index: number): LiveHarvestCard {
@@ -81,4 +82,48 @@ test("zero region matches disclose captured exclusions instead of claiming the s
   assert.doesNotMatch(dom.document.querySelector(".atlas-live-harvest-empty")!.textContent!, /没有拿到可验证/);
   await render(value, true);
   assert.match(dom.document.querySelector(".atlas-live-harvest-empty")!.textContent!, /暂未找到当前地区.*仍在读取/);
+});
+
+test("empty source receipts and gated source receipts have different settled messages", async () => {
+  const empty = view([]);
+  const provider = empty.providers[0]!;
+  empty.providers = [{ ...provider, status: "empty", coverage: { ...provider.coverage, stopReason: "exhausted", partial: false } }];
+  await render(empty, false);
+  const status = () => dom.document.querySelector(".atlas-live-harvest-empty")!.textContent!;
+  assert.match(status(), /已核对来源明确返回空列表/);
+  assert.doesNotMatch(status(), /登录或验证/);
+
+  await render({ ...empty, providers: [{ ...provider, status: "login_required",
+    coverage: { ...provider.coverage, stopReason: "gate", failureKind: "login", partial: true } }] }, false);
+  assert.match(status(), /尚未取得可核验岗位卡片.*展开「来源状态」/);
+  assert.doesNotMatch(status(), /明确返回空列表/);
+  assert.match(dom.document.querySelector(".atlas-live-harvest-sources")!.textContent!, /需要登录/);
+});
+
+test("a settled embedded BOSS source shows verified pages and flags a missing final receipt", async () => {
+  const value = view([]);
+  const provider = value.providers[0]!;
+  value.providers = [{ ...provider, provider: "boss", platform: "BOSS直聘",
+    coverage: { ...provider.coverage, pagesVisited: 1, pageLimit: 1, scrollLimit: 0 } }];
+  await render(value, false);
+  const sources = dom.document.querySelector(".atlas-live-harvest-sources")!.textContent!;
+  assert.match(sources, /1 个需关注/);
+  assert.match(sources, /已读 1 页.*未收到最终回执/);
+  assert.doesNotMatch(sources, /已滚动|继续读取/);
+});
+
+test("run actions open cards and address review only after the requested interaction", async () => {
+  dom.document.body.innerHTML = "<main></main>";
+  root = createRoot(dom.document.querySelector("main")! as unknown as Element);
+  const actions: string[] = [];
+  await act(async () => root!.render(h(AtlasHarvestProgress, {
+    progress: { stage: "completed", stageIndex: 5, totalStages: 5, message: "读取结束" },
+    discoveredCards: 3, busy: false, addressCoverage: { indexedJobs: 2, mappableJobs: 1 },
+    onViewLiveCards: () => actions.push("cards"), onReviewAddresses: () => actions.push("addresses"),
+  })));
+  assert.deepEqual(actions, []);
+  await act(async () => button("查看原站卡片").click());
+  assert.deepEqual(actions, ["cards"]);
+  await act(async () => button("核对待补办公地址").click());
+  assert.deepEqual(actions, ["cards", "addresses"]);
 });

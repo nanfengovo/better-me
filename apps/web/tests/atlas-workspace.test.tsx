@@ -1137,7 +1137,8 @@ for (const savedState of ["running", "cancelled", "needs-attention"] as const) t
   await render(true, false); await connectFixture();
   if (savedState !== "running") {
     assert.equal(captures, 0, "stopped or failed work cannot silently restart after refresh");
-    await act(async () => button("继续上次采集").click());
+    await waitFor(() => dom.document.querySelector(".atlas-harvest-progress")?.textContent?.includes("可继续上次采集"), "retained checkpoint shown before a new search");
+    await act(async () => button("后台核对并继续").click());
   }
   await waitFor(() => recoveryFixture?.saved.run.state === "completed", "the recovered bounded run to finish without a manual search");
   assert.equal(captures, 1);
@@ -1199,7 +1200,7 @@ for (const change of ["country", "market mode"] as const) test(`a live harvest r
   await flush(() => { country.value = "US"; country.dispatchEvent(new dom.Event("change", { bubbles: true })); });
   await flush(() => button("全网重新抓取").click());
   assert.equal(captures, 1);
-  assert.ok(dom.document.querySelector(".atlas-live-harvest-results"), "the original scope must show its actual live receipt first");
+  assert.match(dom.document.querySelector(".atlas-results-heading h2")!.textContent!, /原站实时岗位.*1/);
   assert.match(dom.document.querySelector(".atlas-live-harvest-card h4")!.textContent!, /Synthetic live Rust role/);
   assert.match(dom.document.querySelector(".atlas-harvest-progress")!.textContent!, /本轮采集未完整完成/,
     "the workspace should surface the reviewed-card import failure in its real progress panel");
@@ -1276,8 +1277,11 @@ test("changing country after a failed harvest clears failure flags instead of sh
   await flush(() => { fixture.country.value = "DE"; fixture.country.dispatchEvent(new dom.Event("change", { bubbles: true })); });
   assert.equal(fixture.country.value, "DE");
   assert.equal(dom.document.querySelector(".atlas-live-harvest-results"), null);
-  assert.equal(dom.document.querySelector(".atlas-harvest-progress"), null,
+  const progress = dom.document.querySelector(".atlas-harvest-progress")?.textContent ?? "";
+  assert.doesNotMatch(progress, /本轮采集未完整完成|已请求停止本轮采集/,
     "the new scope's intent placeholder must not inherit the previous run's failed or cancelled flags");
+  assert.match(progress, /可继续上次采集/,
+    "changing scope should still leave the actual saved checkpoint available");
   assert.equal(fixture.captures(), 1, "changing country alone does not start another collection");
 });
 
@@ -2179,7 +2183,12 @@ test("live collection keeps office points when index is sorted by distance", asy
   await waitFor(() => dom.document.querySelector(".atlas-live-harvest-results") && mapProps!.buckets.length === 1, "live receipt and original mapped job");
   assert.doesNotMatch(dom.document.body.textContent!, /请先设置本次查询的本地距离参照点/);
   assert.equal(captures, 1);
-  assert.ok(dom.document.querySelector(".atlas-live-harvest-results"), "the original scope must show its actual live receipt first");
+  assert.match(dom.document.querySelector(".atlas-results-heading h2")!.textContent!, /本轮已入库岗位.*1/);
+  assert.match(dom.document.querySelector(".atlas-job-card")?.textContent ?? "", /Synthetic live Rust role/);
+  const originalCards = dom.document.querySelector<HTMLDetailsElement>(".atlas-live-card-fold");
+  assert.ok(originalCards && !originalCards.open, "source cards remain a separate, collapsed receipt");
+  await flush(() => button("查看原站卡片").click());
+  assert.equal(originalCards.open, true);
   assert.match(dom.document.querySelector(".atlas-live-harvest-card h4")!.textContent!, /Synthetic live Rust role/);
 });
 

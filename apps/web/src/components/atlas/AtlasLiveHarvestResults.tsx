@@ -43,8 +43,11 @@ export function AtlasLiveHarvestResults({ view, busy = false, compactHeading = f
   const acknowledged = resetReading ? view.totalCards : reading.acknowledged;
   const newCards = acknowledged > 0 ? Math.max(0, view.totalCards - acknowledged) : 0;
   const currentPage = useMemo(() => getLiveHarvestPage(view.cards, page, LIVE_CARDS_PER_PAGE), [view.cards, page]);
-  const runningProviders = view.providers.filter(provider => provider.status === "running").length;
-  const attentionProviders = view.providers.filter(provider => provider.status !== "running" && provider.status !== "queued" && (provider.status !== "ready" && provider.status !== "empty" || provider.coverage.partial)).length;
+  const runningProviders = busy ? view.providers.filter(provider => provider.status === "running").length : 0;
+  const attentionProviders = view.providers.filter(provider => provider.status === "running" || provider.status === "queued"
+    ? !busy : provider.status !== "ready" && provider.status !== "empty" || provider.coverage.partial).length;
+  const confirmedEmpty = view.providers.length > 0 && view.providers.every(provider =>
+    provider.status === "empty" && provider.coverage.stopReason === "exhausted" && !provider.coverage.partial);
 
   useEffect(() => {
     if (resetReading || reading.acknowledged === 0 && view.totalCards > 0) {
@@ -59,7 +62,7 @@ export function AtlasLiveHarvestResults({ view, busy = false, compactHeading = f
       {!compactHeading && <header className="atlas-live-harvest-heading">
         <div>
           <span className="atlas-live-harvest-kicker">{view.query.keyword || "全部岗位"}</span>
-          <h3>本轮原站岗位 <strong>{view.totalCards}</strong></h3>
+          <h3>本轮原站卡片 <strong>{view.totalCards}</strong></h3>
           <p>{busy ? "已核验卡片持续追加，当前阅读页保持不变。" : `原站卡片 · 最近回执 ${new Date(view.capturedAt).toLocaleString()}`}</p>
         </div>
         <span className="atlas-live-harvest-live-dot">{busy ? "采集中" : "本轮回执"}</span>
@@ -71,20 +74,26 @@ export function AtlasLiveHarvestResults({ view, busy = false, compactHeading = f
         {[...view.scopeSummary.outside, ...view.scopeSummary.unknown].slice(0, 20).map(({ provider, card }) => <p key={`${provider}:${card.url}`}>
           <a href={card.url} target="_blank" rel="noreferrer">{card.title}</a> · {card.locationText || "地点未披露"}
         </p>)}
-        {view.scopeSummary.outside.length + view.scopeSummary.unknown.length > 20 && <small>此处展示前20张待核对卡片；完整原始回执保留在本轮采集记录中。</small>}
+        {view.scopeSummary.outside.length + view.scopeSummary.unknown.length > 20 && <small>此处展示前 20 张待核对卡片。</small>}
       </details>}
       <details className="atlas-live-harvest-sources">
         <summary><ChevronDown size={13} aria-hidden="true" /><span>来源状态</span><small>{view.providers.length} 个平台{runningProviders > 0 ? ` · ${runningProviders} 个读取中` : ""}</small>{attentionProviders > 0 && <em>{attentionProviders} 个需关注</em>}</summary>
         <div className="atlas-live-harvest-coverage" aria-label="实时采集覆盖范围">
-          {view.providers.map((provider) => (
-            <details key={provider.provider} data-state={provider.status}>
+          {view.providers.map((provider) => {
+            const reading = provider.status === "queued" || provider.status === "running";
+            const missingReceipt = reading && !busy;
+            const coverage = provider.coverage;
+            const pages = provider.provider === "boss" && coverage.scrollLimit > 0
+              ? `已滚动 ${coverage.scrollSteps} 步 · 预算 ${coverage.scrollLimit} 步`
+              : `已读 ${coverage.pagesVisited} 页 · 预算 ${coverage.pageLimit} 页`;
+            return <details key={provider.provider} data-state={missingReceipt ? "missing-receipt" : provider.status}>
               <summary>
                 <span className="atlas-live-harvest-provider-name">{provider.platform}<i aria-hidden="true" /></span>
                 <strong>{provider.cardCount} 张</strong>
-                <small>{provider.status === "queued" ? `排队等待 · 预算 ${provider.coverage.cardLimit} 卡片`
-                  : provider.status === "running" ? `${provider.provider === "boss" ? `当前关键词 · 已滚动 ${provider.coverage.scrollSteps} 步 · 预算 ${provider.coverage.scrollLimit} 步` : `当前关键词 · 已读 ${provider.coverage.pagesVisited} 页 · 预算 ${provider.coverage.pageLimit} 页`} · 候选 ${provider.progressCardsCaptured ?? 0} 张 · 继续读取`
-                    : provider.provider === "boss" ? `已滚动 ${provider.coverage.scrollSteps} 步 · 预算 ${provider.coverage.scrollLimit} 步` : `已读 ${provider.coverage.pagesVisited} 页 · 预算 ${provider.coverage.pageLimit} 页`}
-                  {provider.status !== "queued" && provider.status !== "running" && (provider.coverage.partial ? ` · 部分：${liveHarvestStopReasonLabel(provider.status, provider.coverage.stopReason, provider.coverage.failureKind)}` : ` · ${liveHarvestStopReasonLabel(provider.status, provider.coverage.stopReason, provider.coverage.failureKind)}`)}
+                <small>{missingReceipt ? `${pages} · 未收到最终回执`
+                  : provider.status === "queued" ? `排队等待 · 预算 ${coverage.cardLimit} 张卡片`
+                    : provider.status === "running" ? `当前关键词 · ${pages} · 候选 ${provider.progressCardsCaptured ?? "—"} 张 · 继续读取`
+                      : `${pages} · ${coverage.partial ? "部分：" : ""}${liveHarvestStopReasonLabel(provider.status, coverage.stopReason, coverage.failureKind)}`}
                 </small>
               </summary>
               {(provider.error || provider.warnings.length > 0) && (
@@ -93,8 +102,8 @@ export function AtlasLiveHarvestResults({ view, busy = false, compactHeading = f
                   {provider.warnings.map((warning, index) => <li key={`${index}:${warning}`}>{sanitizeHarvestDiagnostic(warning)}</li>)}
                 </ul>
               )}
-            </details>
-          ))}
+            </details>;
+          })}
         </div>
         <p className="atlas-live-harvest-source-note">页数与滚动次数是本轮读取量和预算，不是网站总量；不同关键词按平台岗位 ID 合并去重，追踪链接不会重复计数；候选卡片不计入已核验列表，原始捕获证据保留在回执中。</p>
       </details>
@@ -124,7 +133,9 @@ export function AtlasLiveHarvestResults({ view, busy = false, compactHeading = f
         </div>
       ) : (
         <div className="atlas-live-harvest-empty" role="status">
-          本轮没有拿到可验证的岗位卡片；上方逐个平台状态会说明是空列表、登录验证、页面结构变化或读取异常。此结果不代表招聘网站没有岗位。
+          {confirmedEmpty ? "已核对来源明确返回空列表，结论仅覆盖本轮实际读取范围。"
+            : attentionProviders > 0 ? "本轮尚未取得可核验岗位卡片。展开「来源状态」核对未完成的平台。"
+              : "本轮尚未收到可核验的岗位卡片。"}
         </div>
       )}
 

@@ -7,6 +7,53 @@ import { AtlasBackgroundEnrichmentStatus } from "../src/components/atlas/AtlasBa
 
 Object.assign(globalThis, { React });
 
+test("a settled run with missing import receipts shows the unconfirmed count instead of a success state", () => {
+  const markup = renderToStaticMarkup(React.createElement(AtlasHarvestProgress, {
+    progress: { stage: "completed", stageIndex: 5, totalStages: 5, message: "平台读取已结束",
+      stats: { committedCards: 2, failedCards: 1 } },
+    busy: false, discoveredCards: 3,
+  }));
+  const headline = markup.slice(0, markup.indexOf("</header>"));
+  assert.match(headline, /data-state="attention"/);
+  assert.match(headline, /发现<\/dt><dd>3/);
+  assert.match(headline, /已确认入库<\/dt><dd>2/);
+  assert.match(headline, /入库待核对<\/dt><dd>1/);
+});
+
+test("a completed receipt with partial source coverage keeps the next step visible", () => {
+  const markup = renderToStaticMarkup(React.createElement(AtlasHarvestProgress, {
+    progress: { stage: "completed", stageIndex: 5, totalStages: 5, message: "平台读取已结束",
+      stats: { committedCards: 2, partialPlatforms: 1 } },
+    busy: false, discoveredCards: 2,
+  }));
+  assert.match(markup.slice(0, markup.indexOf("<details")), /仅覆盖部分来源/);
+  assert.match(markup, /<summary>[^<]*(?:<svg[\s\S]*?<\/svg>)?<span>查看来源状态<\/span>/);
+});
+
+test("a recovered journal is visible without a current run or fabricated counters", () => {
+  const markup = renderToStaticMarkup(React.createElement(AtlasHarvestProgress, {
+    progress: null, busy: false, onResume: () => {}, onDiscardRecovery: () => {},
+  }));
+  assert.match(markup, /可继续上次采集/);
+  assert.match(markup, /后台核对并继续/);
+  assert.match(markup, /丢弃恢复记录/);
+  assert.doesNotMatch(markup, /本轮卡片处理状态|采集处理阶段/);
+});
+
+test("address coverage is separate from captured and saved cards, with review only when needed", () => {
+  const props = {
+    progress: { stage: "completed", stageIndex: 5, totalStages: 5, message: "读取结束", stats: { committedCards: 3 } } as const,
+    busy: false, discoveredCards: 5, onViewLiveCards: () => {}, onReviewAddresses: () => {},
+  };
+  const render = (mappableJobs: number) => renderToStaticMarkup(React.createElement(AtlasHarvestProgress, {
+    ...props, addressCoverage: { indexedJobs: 2, mappableJobs },
+  }));
+  assert.match(render(1), /办公地址.*1 \/ 2 岗可上图.*1 岗待核对/);
+  assert.match(render(1), /查看原站卡片/);
+  assert.match(render(1), /核对待补办公地址/);
+  assert.doesNotMatch(render(2), /核对待补办公地址/);
+});
+
 test("a known failure category is visible and its exact diagnostic remains available in details", () => {
   const markup = renderToStaticMarkup(React.createElement(AtlasHarvestProgress, {
     progress: { stage: "completed", stageIndex: 5, totalStages: 5, message: "采集已结束", stats: {

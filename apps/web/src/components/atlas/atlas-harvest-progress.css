@@ -36,10 +36,13 @@
 .atlas-harvest-progress.is-cancelled .atlas-harvest-progress-indicator { color: var(--harvest-warn); border-color: color-mix(in srgb, var(--harvest-warn) 26%, var(--color-line)); background: color-mix(in srgb, var(--harvest-warn) 8%, var(--color-panel)); }
 .atlas-harvest-progress-copy { flex: 1 1 170px; min-width: 0; }
 .atlas-harvest-progress-copy > strong { font-size: 12px; line-height: 1.5; font-weight: 600; }
-.atlas-harvest-progress-summary { display: flex; flex: 1 0 auto; justify-content: flex-start; gap: 16px; margin: 0; }
+.atlas-harvest-progress-summary { display: flex; flex: 1 1 auto; flex-wrap: wrap; justify-content: flex-start; gap: 6px 16px; min-width: 0; margin: 0; }
 .atlas-harvest-progress-summary > div { display: grid; gap: 1px; min-width: 36px; }
 .atlas-harvest-progress-summary dt { font-size: 9px; color: var(--color-ink-muted); }
 .atlas-harvest-progress-summary dd { margin: 0; font-size: 15px; line-height: 1.2; font-weight: 600; font-variant-numeric: tabular-nums; }
+.atlas-harvest-progress .atlas-harvest-progress-summary > div[data-warning="true"] > dd { color: var(--harvest-warn); }
+.atlas-harvest-address-status { margin: 8px 0 0; color: var(--color-ink-muted); font-size: 13px; line-height: 1.5; }
+.atlas-harvest-address-status > strong { color: var(--color-ink); font-weight: 600; }
 .atlas-workspace > .atlas-harvest-progress { margin: 5px 0 9px; }
 .atlas-harvest-progress-overview { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; margin-top: 6px; color: var(--color-ink-muted); font-size: 11px; line-height: 1.5; }
 .atlas-harvest-progress-overview > span { min-width: 0; overflow-wrap: anywhere; }
@@ -63,11 +66,11 @@
 .atlas-harvest-progress-stages > li { display: flex; align-items: center; gap: 5px; min-width: 0; color: var(--color-ink-muted); font-size: 9px; line-height: 1.4; }
 .atlas-harvest-progress-stages > li[data-state="complete"] { color: var(--harvest-good); }
 .atlas-harvest-progress-stages > li[data-state="current"] { color: var(--color-ink); font-weight: 600; }
-.atlas-harvest-progress-stages > li[data-state="stopped"] { color: var(--harvest-warn); font-weight: 600; }
+.atlas-harvest-progress-stages > li:is([data-state="stopped"], [data-state="attention"]) { color: var(--harvest-warn); font-weight: 600; }
 .atlas-harvest-progress-step-icon { display: grid; place-items: center; flex: 0 0 17px; height: 17px; border: 1px solid var(--color-line); border-radius: 50%; }
 .atlas-harvest-progress-stages > li[data-state="complete"] .atlas-harvest-progress-step-icon { border-color: color-mix(in srgb, var(--harvest-good) 34%, var(--color-line)); background: color-mix(in srgb, var(--harvest-good) 9%, var(--color-panel)); }
 .atlas-harvest-progress-stages > li[data-state="current"] .atlas-harvest-progress-step-icon { border-color: var(--harvest-good); color: var(--harvest-good); box-shadow: 0 0 0 3px color-mix(in srgb, var(--harvest-good) 10%, transparent); }
-.atlas-harvest-progress-stages > li[data-state="stopped"] .atlas-harvest-progress-step-icon { border-color: var(--harvest-warn); }
+.atlas-harvest-progress-stages > li:is([data-state="stopped"], [data-state="attention"]) .atlas-harvest-progress-step-icon { border-color: var(--harvest-warn); }
 .atlas-harvest-progress-stages > li[data-state="skipped"] .atlas-harvest-progress-step-icon { border-style: dashed; }
 .atlas-harvest-progress-stages > li > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .atlas-harvest-progress-stages > li[data-state="skipped"] > span:last-child { white-space: normal; }
