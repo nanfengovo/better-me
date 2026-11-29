@@ -1,6 +1,21 @@
 import { z } from "zod";
 import hash from "hash.js";
 import { ResumeProposalTargetSchema, type ResumeProposalTarget } from "./index.js";
+import {
+  ReadCoverageSchema,
+  RemoteGrantRequestSchema,
+  SnapshotStatusSchema,
+  SourceKindSchema,
+  SourceProviderSchema,
+  SourceVisibilitySchema,
+  VerificationBasisSchema,
+  type ReadCoverage,
+  type SnapshotStatus,
+  type SourceKind,
+  type SourceProvider,
+  type SourceVisibility,
+  type VerificationBasis,
+} from "./remote-sources.js";
 
 const id = z.string().trim().min(1).max(300);
 const target: z.ZodType<ResumeProposalTarget> = z.lazy(() => ResumeProposalTargetSchema);
@@ -60,6 +75,7 @@ export const CareerTaskCreateSchema = z.object({
   workspaceKey: id, objective: text(12000), job: CareerJobSchema, resume: CareerResumeSchema,
   materials: z.array(CareerMaterialSchema).max(40).default([]),
   directories: z.array(z.object({ path: text(3000), label: text(300) }).strict()).max(10).default([]),
+  remoteSources: z.array(RemoteGrantRequestSchema).max(10).optional(),
   runtimeBinding: CareerRuntimeBindingSchema, budget: CareerTaskBudgetSchema.default(CAREER_TASK_DEFAULT_BUDGET),
   toolPolicy:CareerToolPolicySchema.default({allowBuild:false,installedVersionIds:[]}),
   consent: z.literal(true), idempotencyKey: text(160).min(8),
@@ -73,8 +89,37 @@ export type CareerTaskCreate = z.input<typeof CareerTaskCreateSchema>;
 export type CareerTaskInput = z.infer<typeof CareerTaskCreateSchema>;
 export const CareerTaskStatusSchema = z.enum(["ready","running","awaiting_answer","awaiting_review","paused","interrupted","budget_exhausted","failed","revoked","completed"]);
 export type CareerTaskStatus = z.infer<typeof CareerTaskStatusSchema>;
-export type CareerTaskEvidence = { id: string; kind: "job"|"resume"|"user_statement"|"source"|"design"; label: string; excerpt: string; sourceId: string; hash: string; path?: string; startLine?: number; endLine?: number; startOffset?:number; endOffset?:number; sourceLength?:number };
-export const CareerTaskEvidenceSchema=z.object({id,kind:z.enum(["job","resume","user_statement","source","design"]),label:z.string(),excerpt:z.string(),sourceId:id,hash:id,path:z.string().optional(),startLine:z.number().int().optional(),endLine:z.number().int().optional(),startOffset:z.number().int().optional(),endOffset:z.number().int().optional(),sourceLength:z.number().int().optional()});
+export type CareerTaskEvidence = {
+  id: string;
+  kind: "job"|"resume"|"user_statement"|"source"|"design";
+  label: string;
+  excerpt: string;
+  sourceId: string;
+  hash: string;
+  path?: string;
+  startLine?: number;
+  endLine?: number;
+  startOffset?: number;
+  endOffset?: number;
+  sourceLength?: number;
+  offlineVerifiable?: boolean;
+  snapshotStatus?: SnapshotStatus;
+  verificationBasis?: VerificationBasis;
+  pinnedCommitSha?: string;
+  branch?: string;
+  pageNumber?: number;
+  sectionTitle?: string;
+  readCoverage?: ReadCoverage;
+  revokedSource?: boolean;
+};
+export const CareerTaskEvidenceSchema=z.object({
+  id,kind:z.enum(["job","resume","user_statement","source","design"]),label:z.string(),excerpt:z.string(),sourceId:id,hash:id,
+  path:z.string().optional(),startLine:z.number().int().optional(),endLine:z.number().int().optional(),
+  startOffset:z.number().int().optional(),endOffset:z.number().int().optional(),sourceLength:z.number().int().optional(),
+  offlineVerifiable:z.boolean().optional(),snapshotStatus:SnapshotStatusSchema.optional(),verificationBasis:VerificationBasisSchema.optional(),
+  pinnedCommitSha:z.string().optional(),branch:z.string().optional(),pageNumber:z.number().int().positive().optional(),
+  sectionTitle:z.string().optional(),readCoverage:ReadCoverageSchema.optional(),revokedSource:z.boolean().optional(),
+});
 const citations = z.array(id).min(1).max(40);
 export const CareerTaskPatchSchema = z.object({ fieldId: id, targetRef: target, originalText: text(12000), proposedText: text(12000), evidenceIds: citations, rationale: text(2000),
   sentences: z.array(z.object({ text: text(12000), evidenceIds: citations }).strict()).max(80).optional(),
@@ -90,6 +135,42 @@ export const CareerTaskDecisionSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("draft"), patches: z.array(CareerTaskPatchSchema).max(100), unknowns: z.array(text(2000)).max(60) }).strict(),
 ]);
 export type CareerTaskDecision = z.infer<typeof CareerTaskDecisionSchema>;
+/** Semantic review is a local-model second opinion AFTER the deterministic
+ * guards. It flags wording the person's own evidence does not entail; it is
+ * never a certification that a supported sentence is true. */
+export const SEMANTIC_ISSUE_CATEGORIES = ["skill", "title", "responsibility", "scope", "outcome", "other"] as const;
+export const SemanticIssueSchema = z.object({
+  claimText: text(2000), category: z.enum(SEMANTIC_ISSUE_CATEGORIES), premiseQuote: text(2000).optional(),
+}).strict();
+export const SemanticFindingSchema = z.object({
+  patchId: id, sentenceIndex: z.number().int().nonnegative(), claim: text(12000),
+  verdict: z.enum(["supported", "not_supported", "contradicted", "unchecked"]),
+  issues: z.array(SemanticIssueSchema).max(20),
+  reason: z.string().min(1).max(200).optional(),
+  premiseHash: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+}).strict();
+export const SemanticVerifierIdentitySchema = z.object({
+  adapter: z.enum(["instruct-json", "minicheck"]), model: text(200), modelDigest: z.string().regex(/^[a-f0-9]{64}$/), promptVersion: id,
+}).strict();
+export const CareerSemanticReviewSchema = z.object({
+  version: z.literal("semantic-review-v1"), draftHash: id,
+  /** checked: every new sentence was judged; partial: some stayed unchecked; unavailable: no verifier ran. */
+  status: z.enum(["checked", "partial", "unavailable"]),
+  verifier: SemanticVerifierIdentitySchema.optional(),
+  reason: z.string().min(1).max(200).optional(),
+  findings: z.array(SemanticFindingSchema).max(400),
+  /** Patches that need an explicit per-item human acknowledgement before adoption. */
+  flaggedPatchIds: z.array(id).max(100),
+}).strict();
+export type SemanticIssue = z.infer<typeof SemanticIssueSchema>;
+export type SemanticFinding = z.infer<typeof SemanticFindingSchema>;
+export type CareerSemanticReview = z.infer<typeof CareerSemanticReviewSchema>;
+/** Approved patches that a semantic review flagged but the person did not acknowledge item by item. */
+export function unacknowledgedSemanticPatchIds(review: CareerSemanticReview | undefined, approvedPatchIds: readonly string[], acknowledgedPatchIds: readonly string[] = []): string[] {
+  if (!review) return [];
+  const acknowledged = new Set(acknowledgedPatchIds);
+  return approvedPatchIds.filter(patchId => review.flaggedPatchIds.includes(patchId) && !acknowledged.has(patchId));
+}
 export type CareerTaskEvent = { sequence: number; at: string; kind: "created"|"started"|"model"|"tool_call"|"tool_result"|"decision"|"question"|"answer"|"draft"|"stopped"|"budget"|"receipt"|"fact"; detail: string };
 export type CareerTask = TaskLineage & {
   kind?:"resume_tailor";
@@ -98,17 +179,17 @@ export type CareerTask = TaskLineage & {
   writingConfirmation?:WritingConfirmation;
   id: string; ownerId: string; workspaceKey: string; objective: string; revision: number; status: CareerTaskStatus;
   createdAt: string; updatedAt: string; job: CareerTaskInput["job"]; resume: CareerTaskInput["resume"];
-  materials: CareerTaskInput["materials"]; directories: {id:string;label:string}[]; runtimeBinding: CareerRuntimeBinding;
+  materials: CareerTaskInput["materials"]; directories: {id:string;label:string;sourceKind?:SourceKind;provider?:SourceProvider;visibility?:SourceVisibility;pinnedCommitSha?:string;branch?:string}[]; runtimeBinding: CareerRuntimeBinding;
   budget: CareerTaskBudget; usage: {modelCalls:number;toolCalls:number;activeMs:number};
   events: CareerTaskEvent[]; evidence: CareerTaskEvidence[]; question?: string; questionEvidenceIds?: string[];
-  draft?: {hash:string; patches:CareerTaskPatch[]; unknowns:string[]};
+  draft?: {hash:string; patches:CareerTaskPatch[]; unknowns:string[]; semanticReview?:CareerSemanticReview};
   facts: {id:string;text:string;evidenceIds:string[];status:"proposed"|"approved"|"rejected"}[];
   toolPolicy?:z.infer<typeof CareerToolPolicySchema>;tools?:CareerToolArtifact[];toolUsage?:{builds:number;executions:number};
-  receipt?: {versionId:string;receiptId?:string;draftHash:string;approvedPatchIds:string[];at:string}; error?:string;
+  receipt?: {versionId:string;receiptId?:string;draftHash:string;approvedPatchIds:string[];acknowledgedSemanticPatchIds?:string[];at:string}; error?:string;
 };
 export const CareerTaskMutationSchema = z.object({expectedRevision:z.number().int().positive()}).strict();
 export const CareerTaskRunSchema = CareerTaskMutationSchema.extend({sourceFingerprint:id,runtimeBinding:CareerRuntimeBindingSchema,consent:z.literal(true),answer:text(12000).optional()}).strict();
-export const CareerTaskReceiptSchema = CareerTaskMutationSchema.extend({draftHash:id,versionId:id,receiptId:id.optional(),approvedPatchIds:z.array(id).min(1).max(100)}).strict();
+export const CareerTaskReceiptSchema = CareerTaskMutationSchema.extend({draftHash:id,versionId:id,receiptId:id.optional(),approvedPatchIds:z.array(id).min(1).max(100),acknowledgedSemanticPatchIds:z.array(id).max(100).optional()}).strict();
 export const CareerTaskSchema: z.ZodType<CareerTask> = z.object({
   kind:z.literal("resume_tailor").optional(),
   workflow:z.literal("text_v1").optional(),
@@ -116,13 +197,13 @@ export const CareerTaskSchema: z.ZodType<CareerTask> = z.object({
   rootScopeKey:id.optional(),rootTaskId:id.optional(),parentTaskId:id.optional(),rootLedger:TaskRootLedgerSchema.optional(),
   id, ownerId:id, workspaceKey:id, objective:text(12000), revision:z.number().int().positive(), status:CareerTaskStatusSchema,
   createdAt:z.string(), updatedAt:z.string(), job:CareerJobSchema, resume:CareerResumeSchema, materials:z.array(CareerMaterialSchema),
-  directories:z.array(z.object({id,label:text(300)})), runtimeBinding:CareerRuntimeBindingSchema, budget:CareerTaskBudgetSchema,
+  directories:z.array(z.object({id,label:text(300),sourceKind:SourceKindSchema.optional(),provider:SourceProviderSchema.optional(),visibility:SourceVisibilitySchema.optional(),pinnedCommitSha:z.string().optional(),branch:z.string().optional()})), runtimeBinding:CareerRuntimeBindingSchema, budget:CareerTaskBudgetSchema,
   usage:z.object({modelCalls:z.number().int().nonnegative(),toolCalls:z.number().int().nonnegative(),activeMs:z.number().int().nonnegative()}),
   events:z.array(z.object({sequence:z.number().int(),at:z.string(),kind:z.enum(["created","started","model","tool_call","tool_result","decision","question","answer","draft","stopped","budget","receipt","fact"]),detail:z.string()})),
   evidence:z.array(CareerTaskEvidenceSchema),
   question:z.string().optional(),questionEvidenceIds:z.array(id).optional(),error:z.string().optional(),
-  draft:z.object({hash:id,patches:z.array(CareerTaskPatchSchema.extend({id})),unknowns:z.array(z.string())}).optional(),
+  draft:z.object({hash:id,patches:z.array(CareerTaskPatchSchema.extend({id})),unknowns:z.array(z.string()),semanticReview:CareerSemanticReviewSchema.optional()}).optional(),
   facts:z.array(z.object({id,text:z.string(),evidenceIds:z.array(id),status:z.enum(["proposed","approved","rejected"])})),
   toolPolicy:CareerToolPolicySchema.optional(),tools:z.array(CareerToolArtifactSchema).max(3).optional(),toolUsage:z.object({builds:z.number().int().nonnegative(),executions:z.number().int().nonnegative()}).optional(),
-  receipt:z.object({versionId:id,receiptId:id.optional(),draftHash:id,approvedPatchIds:z.array(id),at:z.string()}).optional(),
+  receipt:z.object({versionId:id,receiptId:id.optional(),draftHash:id,approvedPatchIds:z.array(id),acknowledgedSemanticPatchIds:z.array(id).optional(),at:z.string()}).optional(),
 });

@@ -3,6 +3,7 @@ export * from "./chatgpt-plan.js";
 export * from "./social-login.js";
 export * from "./career-inventory.js";
 export * from "./agent-routing.js";
+export * from "./remote-sources.js";
 
 /** JSON values accepted at process and persistence boundaries. */
 export const JsonValueSchema: z.ZodType<JsonValue> = z.lazy(() =>
@@ -291,3 +292,5 @@ export * from "./jd-intake.js";
 export * from "./jd-ocr.js";
 export * from "./task-scope.js";
 export * from "./studio-committee.js";
+export * from "./evals.js";
+export * from "./job-search-preview.js";

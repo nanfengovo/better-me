@@ -65,8 +65,7 @@ export interface ChatGPTConfig {
   credentialEncryption: CredentialEncryption;
   openBrowser?: (url: string) => Promise<void> | void;
   /**
-   * Include the persisted host ID in authorization requests. Defaults to false.
-   * Enable only when the authorization provider supports ext_agent_host_id.
+   * Include the persisted host ID in authorization requests (default true).
    */
   sendHostId?: boolean;
   /** Optional trusted fetch implementation (for proxy or isolated test fixtures). */
@@ -112,11 +111,14 @@ export interface ChatGPTClient {
   cancelSignIn(): void;
   getSession(): Promise<SessionState>;
   listProfiles(): Promise<LoginProfile[]>;
+  getAccounts(): Promise<{ profiles: LoginProfile[]; activeProfileId?: string }>;
   selectProfile(id: string): Promise<SessionState>;
   listModels(options?: { signal?: AbortSignal; profileId?: string }): Promise<ChatGPTModel[]>;
   subscribe(listener: (session: SessionState) => void): () => void;
   /** Sign out of the selected (or specified) profile. Its registration and identity remain saved. */
   disconnect(profileId?: string): Promise<void>;
+  /** Forget one saved or unfinished registration on this device. */
+  removeProfile(id: string): Promise<"revoked" | "unconfirmed" | "no-local-session">;
   /** Opaque non-secret grant fingerprint for local task binding; never exposes tokens. */
   getGrantFingerprint(profileId?: string): Promise<string>;
   streamResponse(options: StreamResponseOptions): Promise<{ text: string; usage?: ResponseUsage }>;

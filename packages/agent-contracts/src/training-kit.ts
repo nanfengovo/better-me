@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { TrainingCareerContextSchema, TrainingCareerRefSchema } from "./career-training.js";
+import { MockInterviewLanguageSchema, MockInterviewTrackSchema } from "./mock-interview.js";
 
 import { StudioDesign, StudioEvidence } from "./training-studio.js";
 export * from "./training-studio.js";
@@ -47,6 +48,24 @@ export const TrainingFollowSource = TrainingFollowRef.extend({
   nextStep: StudioEvidence.shape.nextStep,
 });
 export type TrainingFollowSource = z.infer<typeof TrainingFollowSource>;
+export const TrainingMockInterviewRefSchema = z
+  .object({
+    taskId: z.string().regex(/^ct_[a-f0-9]{32}$/),
+    answerId: prose(160),
+  })
+  .strict();
+export type TrainingMockInterviewRef = z.infer<typeof TrainingMockInterviewRefSchema>;
+export const TrainingMockInterviewSourceSchema = TrainingMockInterviewRefSchema.extend({
+  quote: prose(1600),
+  assessment: z.enum(["partial", "unsupported"]),
+  gap: prose(600),
+  focusQuestion: prose(600),
+  gapItem: prose(400),
+  // Present only for non-default sessions so legacy kit provenance stays byte-identical.
+  interviewLanguage: MockInterviewLanguageSchema.optional(),
+  interviewTrack: MockInterviewTrackSchema.optional(),
+}).strict();
+export type TrainingMockInterviewSource = z.infer<typeof TrainingMockInterviewSourceSchema>;
 export const TrainingStart = z
   .object({
     requestId: id,
@@ -54,6 +73,7 @@ export const TrainingStart = z
     evidence: z.string().trim().max(800).default(""),
     careerTarget: TrainingCareerRefSchema.optional(),
     interviewRef,
+    mockInterviewRef: TrainingMockInterviewRefSchema.optional(),
     followFrom: TrainingFollowRef.optional(),
     transferFrom: TrainingTransferRef.optional(),
     consent: z.literal(true),
@@ -76,6 +96,7 @@ export const TrainingPlan = z
     evidence: z.string().trim().max(800),
     career: TrainingCareerContextSchema.optional(),
     interviewRef,
+    mockInterviewSource: TrainingMockInterviewSourceSchema.optional(),
     followFrom: TrainingFollowSource.optional(),
     transferFrom: TrainingTransferSource.optional(),
     advice: TrainingAdvice,
@@ -328,6 +349,7 @@ export const TrainingView = z
     goal: prose(600),
     career: TrainingCareerContextSchema.optional(),
     interviewRef,
+    mockInterviewSource: TrainingMockInterviewSourceSchema.optional(),
     followFrom: TrainingFollowSource.optional(),
     transferFrom: TrainingTransferSource.optional(),
     focus: prose(500),
@@ -362,6 +384,7 @@ export const TrainingSummary = TrainingView.pick({
   stage: true,
   career: true,
   interviewRef: true,
+  mockInterviewSource: true,
 });
 export type TrainingSummary = z.infer<typeof TrainingSummary>;
 export const TrainingBuild = z

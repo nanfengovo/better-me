@@ -1,6 +1,7 @@
 import type { ProjectedResume } from "../project/resume-projection.js";
 import { getJdMatchReadiness } from "../project/jd-match-readiness.js";
 import { resumeWritingMethod } from "./resume-writing-method.js";
+import { verifyGroundedRewrite } from "./grounding.js";
 import { isOfficialDeepSeek, deepSeekRequestParameters, deepSeekErrorMessage, jsonObjectOptions } from "./deepseek.js";
 import {
   type LlmConfig,
@@ -297,7 +298,11 @@ ${jdText.trim()}`;
       const original = sourceClaims.get(suggestion.claimId);
       if (typeof original !== "string" || !normalizeQuote(original) ||
         normalizeQuote(suggestion.currentText) !== normalizeQuote(original)) return [];
-      return [{ ...suggestion, currentText: original }];
+      const suggested = suggestion.suggestedText?.trim() ?? "";
+      if (!suggested) return [];
+      const grounding = verifyGroundedRewrite(suggested, [original], [original]);
+      if (!grounding.ok) return [];
+      return [{ ...suggestion, currentText: original, suggestedText: suggested }];
     });
     return {
       ...parsed,

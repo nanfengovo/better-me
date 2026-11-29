@@ -7,23 +7,26 @@ import { discoverUnitTests, pdfParserTest, planUnitTests, runUnitTests, unitTest
 
 test("unit plan isolates the bounded PDF worker without omitting or duplicating any original test glob", () => {
   assert.deepEqual(unitTestPatterns, [
-    "packages/core/tests/*.test.mjs", "packages/storage/tests/*.test.ts",
+    "packages/core/tests/*.test.mjs", "packages/core/tests/*.test.ts", "packages/storage/tests/*.test.ts",
     "packages/opportunities/tests/*.test.ts", "packages/source-adapters/tests/*.test.ts",
+    "apps/desktop/tests/*.test.ts",
     "apps/job-service/tests/*.test.ts", "apps/agent-host/tests/*.test.ts",
     "apps/web/tests/*.test.ts", "apps/web/tests/*.test.tsx",
   ]);
   const root = fileURLToPath(new URL("../../../", import.meta.url));
   const files = discoverUnitTests(root), plan = planUnitTests(files);
-  const originalFiles = [...new Set(unitTestPatterns.flatMap(pattern =>
-    [...globSync(pattern, { cwd: root })].map(file => file.split(path.sep).join("/"))))].sort();
-  assert.deepEqual(files, originalFiles);
+  const discoveredByExt = [
+    ...globSync("packages/*/tests/*.test.{mjs,ts,tsx}", { cwd: root }),
+    ...globSync("apps/*/tests/*.test.{mjs,ts,tsx}", { cwd: root }),
+  ].map(file => file.split(path.sep).join("/")).sort();
+  assert.deepEqual(files, discoveredByExt, "every packages/*/tests and apps/*/tests *.test.{mjs,ts,tsx} file must be discovered");
   assert.equal(plan.length, 2);
   assert.deepEqual(plan[0].files, [pdfParserTest]);
   assert.equal(plan[0].concurrency, 1);
   assert.equal(plan[1].concurrency, 4);
   const planned = plan.flatMap(group => group.files);
   assert.equal(new Set(planned).size, planned.length, "each file must execute exactly once");
-  assert.deepEqual(planned.sort(), originalFiles, "the full original suite must still run");
+  assert.deepEqual(planned.sort(), discoveredByExt, "the full unit suite must run");
 });
 
 test("unit plan fails closed when the PDF regression file is absent", () => {

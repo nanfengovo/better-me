@@ -7,6 +7,7 @@
   "types": "./dist/index.d.ts",
   "exports": {
     "./experience-writing": { "types": "./src/ai/experience-writing.ts", "import": "./src/ai/experience-writing.ts", "default": "./dist/ai/experience-writing.js" },
+    "./grounding": { "types": "./src/ai/grounding.ts", "import": "./src/ai/grounding.ts", "default": "./dist/ai/grounding.js" },
     "./writing-grounding": { "types": "./src/ai/writing-grounding.ts", "import": "./src/ai/writing-grounding.ts", "default": "./dist/ai/writing-grounding.js" },
     "./resume-writing-method": { "types": "./src/ai/resume-writing-method.ts", "import": "./src/ai/resume-writing-method.ts", "default": "./dist/ai/resume-writing-method.js" },
     "./career-intelligence": { "types": "./src/career-intelligence/index.ts", "import": "./src/career-intelligence/index.ts", "default": "./dist/career-intelligence/index.js" },

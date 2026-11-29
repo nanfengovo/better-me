@@ -181,3 +181,18 @@ test("transport failure remains visible for the user to choose a retry or offlin
   await assert.rejects(parseResumeWithAi(config, work(["行动"])), /model unreachable/);
   await assert.rejects(parseResumeWithVisionAi(config, ["page"], work(["行动"])), /未自动生成离线简历/);
 });
+
+test("AI parser extracts fenced JSON blocks surrounded by explanatory prose", async (t) => {
+  const fact = aiFact();
+  const wrapped = `Here is the structured JSON for the resume:\n\`\`\`json\n${JSON.stringify(fact, null, 2)}\n\`\`\`\nPlease review all extracted dates.`;
+  respond(t, wrapped);
+  const parsed = await parseResumeWithAi(config, work(["行动"]));
+  assert.equal(parsed.profile.displayName.zh, "李明");
+  assert.equal(parsed.experiences.length, 1);
+
+  const visionFact = aiFact();
+  const visionWrapped = `好的，以下是识别结果：\n\`\`\`JSON\n${JSON.stringify({ ...visionFact, ocrText: "李明\n示例公司 软件工程师" })}\n\`\`\``;
+  respond(t, visionWrapped);
+  const visionParsed = await parseResumeWithVisionAi(config, ["data:image/png;base64,page"]);
+  assert.equal(visionParsed.profile.displayName.zh, "李明");
+});

@@ -9,6 +9,7 @@ import {
   LocalDocumentHistory,
   LocalJsonStore,
   createInitialDocument,
+  describeDocumentChanges,
   getDocumentFieldChanges,
   type DocumentVersion,
   type VersionRepository,
@@ -1024,4 +1025,45 @@ test("whole-version restore and backup import keep the latest reviews of that do
   const legacy = { ...a, documentId: undefined };
   assert.ok(await restarted.replace(legacy, "older résumé without stable identity", "restore"));
   assert.equal((await store.load())?.requirementEvidence, undefined);
+});
+
+test("whole-version restore preserves newer active personalStatements without resurrecting superseded ones, and describeDocumentChanges surfaces statement and traitTranslation diffs", async t => {
+  const { controller, doc, store } = await setup(t);
+  const makeStatement = (id: string, text: string, approvedAt: string, supersedes?: string) => ({
+    id,
+    text,
+    kind: "user_statement" as const,
+    taskId: `task-${id}`,
+    evidence: [{ id: `ev-${id}`, hash: "f".repeat(64), excerpt: text, label: "本人确认", kind: "user_statement" as const }],
+    approvedAt,
+    ...(supersedes ? { supersedes } : {}),
+  });
+
+  const s1 = makeStatement("stmt-1", "早期个人陈述版本", "2026-11-01T00:00:00.000Z");
+  const s2 = makeStatement("stmt-2", "修订后的个人陈述版本", "2026-11-02T00:00:00.000Z", "stmt-1");
+  const s3 = makeStatement("stmt-3", "检查点之后新增的长期盘点陈述", "2026-11-03T00:00:00.000Z");
+
+  const checkpointDoc = structuredClone(doc);
+  checkpointDoc.factBase.profile.phone = "checkpoint-phone";
+  checkpointDoc.factBase.personalStatements = [s1];
+  assert.equal(await controller.replace(checkpointDoc, "早期检查点", "checkpoint"), true);
+
+  // Compacted active ledger: s2 superseded s1 (so s1 is omitted) and s3 was added after the checkpoint
+  const newerDoc = structuredClone(checkpointDoc);
+  newerDoc.factBase.profile.phone = "newer-phone";
+  newerDoc.factBase.profile.traits = ["系统架构"];
+  newerDoc.factBase.profile.traitTranslations = { 系统架构: "System Architecture" };
+  newerDoc.factBase.personalStatements = [s2, s3];
+  assert.equal(await controller.replace(newerDoc, "后续盘点更新", "checkpoint"), true);
+
+  const summary = describeDocumentChanges(checkpointDoc, newerDoc);
+  assert.ok(summary.includes("个人补充陈述"));
+  assert.ok(summary.includes("优势（英文）"));
+
+  // Restoring checkpointDoc restores phone, keeps s2 & s3, and does NOT resurrect superseded s1
+  assert.equal(await controller.replace(checkpointDoc, "恢复早期检查点", "restore"), true);
+  const afterRestore = controller.getState().doc!;
+  assert.equal(afterRestore.factBase.profile.phone, "checkpoint-phone");
+  assert.deepEqual(afterRestore.factBase.personalStatements, [s2, s3]);
+  assert.deepEqual((await store.load())?.factBase.personalStatements, [s2, s3]);
 });

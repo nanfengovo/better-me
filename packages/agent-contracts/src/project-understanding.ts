@@ -1,4 +1,25 @@
 import { z } from "zod";
+import { CareerRuntimeBindingSchema, type CareerRuntimeBinding } from "./career-task.js";
+import {
+  ContentEgressPolicySchema,
+  ReadCoverageSchema,
+  RemoteSourceScopeSchema,
+  SnapshotStatusSchema,
+  SourceKindSchema,
+  SourceProviderSchema,
+  SourceReadModeSchema,
+  SourceVisibilitySchema,
+  VerificationBasisSchema,
+  type ContentEgressPolicy,
+  type ReadCoverage,
+  type RemoteSourceScope,
+  type SnapshotStatus,
+  type SourceKind,
+  type SourceProvider,
+  type SourceReadMode,
+  type SourceVisibility,
+  type VerificationBasis,
+} from "./remote-sources.js";
 
 /** A project consensus is context, never proof of the user's personal contribution. */
 export const UnderstandingQuestionSchema = z.object({
@@ -50,8 +71,82 @@ export const ProjectUnderstandingSchema = z.object({
 });
 export type ProjectUnderstanding = z.infer<typeof ProjectUnderstandingSchema>;
 
-export type UnderstandingGrant = { id: string; path: string; label: string; createdAt: string; revokedAt?: string };
-export type UnderstandingEvidence = { id: string; grantId: string; path: string; hash: string; startLine: number; endLine: number; excerpt: string; collectedAt: string; startOffset?: number; endOffset?: number; sourceLength?: number };
+export const UnderstandingGrantSchema = z.object({
+  id: z.string(),
+  path: z.string(),
+  label: z.string(),
+  createdAt: z.string(),
+  revokedAt: z.string().optional(),
+  sourceKind: SourceKindSchema.optional(),
+  provider: SourceProviderSchema.optional(),
+  readMode: SourceReadModeSchema.optional(),
+  visibility: SourceVisibilitySchema.optional(),
+  scope: RemoteSourceScopeSchema.optional(),
+  contentEgressPolicy: ContentEgressPolicySchema.optional(),
+  libraryItemId: z.string().optional(),
+  purgedAt: z.string().optional(),
+  lastOnlineCheckedAt: z.string().optional(),
+});
+export type UnderstandingGrant = {
+  id: string;
+  path: string;
+  label: string;
+  createdAt: string;
+  revokedAt?: string;
+  sourceKind?: SourceKind;
+  provider?: SourceProvider;
+  readMode?: SourceReadMode;
+  visibility?: SourceVisibility;
+  scope?: RemoteSourceScope;
+  contentEgressPolicy?: ContentEgressPolicy;
+  libraryItemId?: string;
+  purgedAt?: string;
+  lastOnlineCheckedAt?: string;
+};
+export const UnderstandingEvidenceSchema = z.object({
+  id: z.string(),
+  grantId: z.string(),
+  path: z.string(),
+  hash: z.string(),
+  startLine: z.number().int(),
+  endLine: z.number().int(),
+  excerpt: z.string(),
+  collectedAt: z.string(),
+  startOffset: z.number().int().nonnegative().optional(),
+  endOffset: z.number().int().nonnegative().optional(),
+  sourceLength: z.number().int().nonnegative().optional(),
+  offlineVerifiable: z.boolean().optional(),
+  snapshotStatus: SnapshotStatusSchema.optional(),
+  verificationBasis: VerificationBasisSchema.optional(),
+  pinnedCommitSha: z.string().optional(),
+  branch: z.string().optional(),
+  pageNumber: z.number().int().positive().optional(),
+  sectionTitle: z.string().optional(),
+  readCoverage: ReadCoverageSchema.optional(),
+  revokedSource: z.boolean().optional(),
+});
+export type UnderstandingEvidence = {
+  id: string;
+  grantId: string;
+  path: string;
+  hash: string;
+  startLine: number;
+  endLine: number;
+  excerpt: string;
+  collectedAt: string;
+  startOffset?: number;
+  endOffset?: number;
+  sourceLength?: number;
+  offlineVerifiable?: boolean;
+  snapshotStatus?: SnapshotStatus;
+  verificationBasis?: VerificationBasis;
+  pinnedCommitSha?: string;
+  branch?: string;
+  pageNumber?: number;
+  sectionTitle?: string;
+  readCoverage?: ReadCoverage;
+  revokedSource?: boolean;
+};
 export type UnderstandingEvent = { sequence: number; at: string; label: string; kind: "reading" | "thinking" | "waiting" | "completed" | "error" | "cancelled" };
 export type UnderstandingMessage = { id: string; role: "user" | "agent" | "system"; text: string; at: string; question?: UnderstandingQuestion; selectedOptionIds?: string[]; supersedesSourceId?: string };
 export const projectSourceUpdatePrefix = "用户更新了项目原文：\n";
@@ -89,6 +184,8 @@ export type UnderstandingSession = {
   understanding?: ProjectUnderstanding;
   checkpoint?: z.infer<typeof UnderstandingCheckpointSchema>;
   executionBudget?: z.infer<typeof UnderstandingExecutionBudgetSchema>;
+  /** Public projection of the already-dispatched task's immutable model, not a default. */
+  executionRuntimeBinding?: CareerRuntimeBinding;
   summaryHash?: string;
   question?: UnderstandingQuestion;
   confirmation?: { revision: number; summaryHash: string; confirmedAt: string };
@@ -106,12 +203,12 @@ export const UnderstandingSessionSchema = z.object({
   label: z.string(), sourceText: z.string(), revision: z.number().int().nonnegative(),
   phase: z.enum(["idle", "running", "awaiting-answer", "awaiting-confirmation", "confirmed", "error", "cancelled"]),
   turnCount: z.number().int().nonnegative(), createdAt: z.string(), updatedAt: z.string(),
-  grants: z.array(z.object({ id: z.string(), path: z.string(), label: z.string(), createdAt: z.string(), revokedAt: z.string().optional() })),
-  evidence: z.array(z.object({ id: z.string(), grantId: z.string(), path: z.string(), hash: z.string(), startLine: z.number().int(), endLine: z.number().int(), excerpt: z.string(), collectedAt: z.string(), startOffset: z.number().int().nonnegative().optional(), endOffset: z.number().int().nonnegative().optional(), sourceLength: z.number().int().nonnegative().optional() })),
+  grants: z.array(UnderstandingGrantSchema),
+  evidence: z.array(UnderstandingEvidenceSchema),
   messages: z.array(z.object({ id: z.string(), role: z.enum(["user", "agent", "system"]), text: z.string(), at: z.string(), question: UnderstandingQuestionSchema.optional(), selectedOptionIds: z.array(z.string()).optional(), supersedesSourceId: z.string().min(1).optional() })),
   events: z.array(z.object({ sequence: z.number().int(), at: z.string(), label: z.string(), kind: z.enum(["reading", "thinking", "waiting", "completed", "error", "cancelled"]) })),
   understanding: ProjectUnderstandingSchema.optional(), summaryHash: z.string().optional(), question: UnderstandingQuestionSchema.optional(),
-  checkpoint: UnderstandingCheckpointSchema.optional(), executionBudget: UnderstandingExecutionBudgetSchema.optional(),
+  checkpoint: UnderstandingCheckpointSchema.optional(), executionBudget: UnderstandingExecutionBudgetSchema.optional(), executionRuntimeBinding:CareerRuntimeBindingSchema.optional(),
   confirmation: z.object({ revision: z.number().int(), summaryHash: z.string(), confirmedAt: z.string() }).optional(),
   error: z.object({ code: z.string(), message: z.string(), recoverable: z.boolean() }).optional(),
 });

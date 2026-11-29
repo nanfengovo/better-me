@@ -125,3 +125,27 @@ test("large diffs retain all changed claims rather than silently limiting the re
   assert.equal(changes.filter((item) => item.label.endsWith("正文（中文）")).length, 45);
   assert.ok(changes.some((item) => item.after === "完整更新 原始要点 44"));
 });
+
+test("getDocumentFieldChanges surfaces personalStatements and isolated view labels without leaking raw IDs or empty translation noise", () => {
+  const before = createInitialDocument();
+  before.factBase.profile.traitTranslations = {};
+  const after = structuredClone(before);
+  delete after.factBase.profile.traitTranslations;
+  assert.deepEqual(getDocumentFieldChanges(before, after), []);
+
+  after.factBase.personalStatements = [{
+    id: "stmt-secret-id-1",
+    text: "本人独立完成核心调度模块压测与容量规划",
+    kind: "user_statement",
+    taskId: "task-secret-1",
+    evidence: [{ id: "ev-secret-1", hash: "a".repeat(64), excerpt: "容量规划记录", label: "本人补充", kind: "user_statement" }],
+    approvedAt: "2026-11-20T00:00:00.000Z",
+  }];
+  const changes = getDocumentFieldChanges(before, after);
+  assert.equal(changes.length, 1);
+  assert.match(changes[0]!.label, /个人补充陈述/);
+  assert.equal(changes[0]!.kind, "added");
+  assert.match(changes[0]!.after, /核心调度模块压测/);
+  assert.ok(!JSON.stringify(changes).includes("stmt-secret-id-1"));
+  assert.ok(!JSON.stringify(changes).includes("task-secret-1"));
+});

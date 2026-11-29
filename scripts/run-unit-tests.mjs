@@ -6,9 +6,11 @@ import { fileURLToPath } from "node:url";
 
 export const unitTestPatterns = [
   "packages/core/tests/*.test.mjs",
+  "packages/core/tests/*.test.ts",
   "packages/storage/tests/*.test.ts",
   "packages/opportunities/tests/*.test.ts",
   "packages/source-adapters/tests/*.test.ts",
+  "apps/desktop/tests/*.test.ts",
   "apps/job-service/tests/*.test.ts",
   "apps/agent-host/tests/*.test.ts",
   "apps/web/tests/*.test.ts",

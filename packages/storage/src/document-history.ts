@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { FactBaseSchema, type PersonalStatement } from "@better-me/core";
 import { DocumentSchema, LocalJsonStore, STORAGE_KEY, createInitialDocument } from "./local-json.js";
 import type { BetterMeDocument } from "./types.js";
 import { normalizeAutoSaveSettings, type AutoSaveSettings } from "./autosave-policy.js";
@@ -56,7 +57,38 @@ export const DraftDocumentSchema = editingSchema(DocumentSchema).refine((value: 
 const DraftEnvelopeSchema = z.object({ schemaVersion: z.literal(1), savedAt: z.string().datetime(), document: DraftDocumentSchema });
 // A document can outlive the bounded list of résumé versions or its named checkpoints.
 const evidenceArchiveKey = (documentId: string) => `${STORAGE_KEY}:requirement-evidence:v1:${documentId}`;
+const personalStatementsArchiveKey = (documentId: string) => `${STORAGE_KEY}:personal-statements:v1:${documentId}:ledger`;
 class EvidenceArchiveError extends Error {}
+
+function mergePersonalStatements(
+  older: readonly PersonalStatement[] | undefined,
+  newer: readonly PersonalStatement[] | undefined,
+  historicalSets: readonly (readonly PersonalStatement[])[] = [],
+): PersonalStatement[] | undefined {
+  if (older === undefined && newer === undefined && historicalSets.length === 0) return undefined;
+  const all = [...(older ?? []), ...historicalSets.flat(), ...(newer ?? [])];
+  if (all.length === 0) return newer !== undefined || older !== undefined ? [] : undefined;
+  const superseded = new Set<string>();
+  for (const item of all) {
+    if (item.supersedes && item.supersedes !== item.id) superseded.add(item.supersedes);
+  }
+  const byId = new Map<string, PersonalStatement>();
+  for (const item of all) {
+    const existing = byId.get(item.id);
+    if (!existing || Date.parse(item.approvedAt) >= Date.parse(existing.approvedAt)) {
+      byId.set(item.id, item);
+    }
+  }
+  const latestReference = newer ?? historicalSets.at(-1);
+  const latestIds = new Set((latestReference ?? []).map((item) => item.id));
+  const merged = [...byId.values()].filter((item) => {
+    if (!superseded.has(item.id)) return true;
+    // Keep superseded audit-chain entries only if the newest ledger retained them and the target did not compact them away.
+    const compactedInTarget = Boolean(older && !older.some((entry) => entry.id === item.id) && older.some((entry) => entry.supersedes === item.id));
+    return latestIds.has(item.id) && !compactedInTarget;
+  });
+  return FactBaseSchema.shape.personalStatements.unwrap().parse(merged.slice(-2000));
+}
 
 const VersionSchema = z.object({ id: z.string().min(1), createdAt: z.string().datetime(), label: z.string(), kind: z.enum(["automatic", "checkpoint", "restore", "import"]), coalesceStartedAt: z.string().datetime().optional(), document: DocumentSchema });
 
@@ -67,7 +99,7 @@ function decodeDraft(raw: string): unknown {
   return JSON.parse(raw, (_key, item) => item && typeof item === "object" && !Array.isArray(item) && Object.keys(item).length === 1 && item.$betterMeNumber === "NaN" ? Number.NaN : item);
 }
 
-function clone<T>(value: T): T { return JSON.parse(JSON.stringify(value)) as T; }
+function clone<T>(value: T): T { return structuredClone(value); }
 function storageError(error: unknown): string {
   return error instanceof Error && error.name === "QuotaExceededError"
     ? "浏览器本地存储空间不足，请下载备份并检查可用空间。"
@@ -262,6 +294,21 @@ export class IndexedDbDraftRepository implements DraftRepository {
   constructor(private readonly slot = "active", private readonly databaseName = "better-me:document-draft:v1") {}
   private database: Promise<IDBDatabase> | null = null;
 
+  reset(): void {
+    if (this.database) {
+      const pending = this.database;
+      this.database = null;
+      void pending.then(
+        (db) => {
+          try {
+            db.close();
+          } catch { /* The connection may already be closed by the browser. */ }
+        },
+        () => {},
+      );
+    }
+  }
+
   private open(): Promise<IDBDatabase> {
     if (!this.database) {
       this.database = new Promise((resolve, reject) => {
@@ -271,13 +318,14 @@ export class IndexedDbDraftRepository implements DraftRepository {
         }
         const request = indexedDB.open(this.databaseName, 1);
         request.onupgradeneeded = () => {
-          request.result.createObjectStore("drafts");
+          if (!request.result.objectStoreNames.contains("drafts")) {
+            request.result.createObjectStore("drafts");
+          }
         };
         request.onsuccess = () => {
           const database = request.result;
           database.onversionchange = () => {
-            database.close();
-            this.database = null;
+            this.reset();
           };
           database.onclose = () => { this.database = null; };
           database.onerror = () => { this.database = null; };
@@ -296,26 +344,82 @@ export class IndexedDbDraftRepository implements DraftRepository {
     return this.database;
   }
 
+  private async withStore<T>(
+    mode: IDBTransactionMode,
+    operation: (store: IDBObjectStore, transaction: IDBTransaction) => Promise<T>,
+  ): Promise<T> {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      let database: IDBDatabase;
+      try {
+        database = await this.open();
+      } catch (err) {
+        this.reset();
+        throw err;
+      }
+
+      let transaction: IDBTransaction;
+      try {
+        transaction = database.transaction("drafts", mode);
+      } catch (err) {
+        this.reset();
+        if (attempt === 0 && isConnectionClosingError(err)) {
+          continue;
+        }
+        throw err;
+      }
+
+      try {
+        return await new Promise<T>((resolve, reject) => {
+          const onError = () => {
+            if (isConnectionClosingError(transaction.error)) this.reset();
+            reject(transaction.error ?? new Error(mode === "readonly" ? "IndexedDB 草稿读取失败。" : "IndexedDB 草稿保存失败。"));
+          };
+          const onAbort = () => {
+            if (isConnectionClosingError(transaction.error)) this.reset();
+            reject(transaction.error ?? new Error(mode === "readonly" ? "IndexedDB 草稿读取被中断。" : "IndexedDB 草稿保存被中断。"));
+          };
+          transaction.addEventListener?.("error", onError, { once: true });
+          transaction.onerror = onError;
+          transaction.addEventListener?.("abort", onAbort, { once: true });
+          transaction.onabort = onAbort;
+
+          const store = transaction.objectStore("drafts");
+          operation(store, transaction)
+            .then(resolve)
+            .catch((err) => {
+              try {
+                transaction.abort();
+              } catch { /* A settled transaction cannot be aborted again. */ }
+              reject(err);
+            });
+        });
+      } catch (err) {
+        if (attempt === 0 && isConnectionClosingError(err)) {
+          this.reset();
+          continue;
+        }
+        throw err;
+      }
+    }
+    throw new Error("IndexedDB 草稿库操作失败，请重试。");
+  }
+
   async load(): Promise<string | null> {
-    const database = await this.open();
-    return new Promise((resolve, reject) => {
-      const transaction = database.transaction("drafts", "readonly");
-      const request = transaction.objectStore("drafts").get(this.slot);
+    return this.withStore("readonly", (store) => new Promise<string | null>((resolve, reject) => {
+      const request = store.get(this.slot);
       request.onsuccess = () => resolve(typeof request.result === "string" ? request.result : null);
       request.onerror = () => reject(request.error ?? new Error("IndexedDB 草稿读取失败。"));
-      transaction.onabort = () => reject(transaction.error ?? new Error("IndexedDB 草稿读取被中断。"));
-    });
+    }));
   }
 
   async save(raw: string): Promise<void> {
-    const database = await this.open();
-    return new Promise((resolve, reject) => {
-      const transaction = database.transaction("drafts", "readwrite");
-      transaction.objectStore("drafts").put(raw, this.slot);
-      transaction.oncomplete = () => resolve();
-      transaction.onerror = () => reject(transaction.error ?? new Error("IndexedDB 草稿保存失败。"));
-      transaction.onabort = () => reject(transaction.error ?? new Error("IndexedDB 草稿保存被中断。"));
-    });
+    return this.withStore("readwrite", (store, transaction) => new Promise<void>((resolve, reject) => {
+      const request = store.put(raw, this.slot);
+      request.onerror = () => reject(request.error ?? new Error("IndexedDB 草稿保存失败。"));
+      const onComplete = () => resolve();
+      transaction.addEventListener?.("complete", onComplete, { once: true });
+      transaction.oncomplete = onComplete;
+    }));
   }
 }
 
@@ -372,7 +476,7 @@ export class LocalDocumentHistory {
         coalesceStartedAt: kind === "automatic" ? coalesce ? latest.coalesceStartedAt ?? latest.createdAt : now.toISOString() : undefined,
         label: label.trim().slice(0, 100) || (kind === "checkpoint" ? "手动检查点" : "自动保存"),
         kind,
-        document: clone(validated),
+        document: validated,
       }, HISTORY_LIMIT);
     });
     this.queue = task.catch(() => undefined);
@@ -404,6 +508,8 @@ export class DocumentPersistenceController {
   private persistedFingerprint: string | null = null;
   private persistedDocument: BetterMeDocument | null = null;
   private draftTimestamp = 0;
+  private lastOfficialRaw: string | null = null;
+  private lastOfficialTimestamp = Number.NaN;
   private storage: Pick<Storage, "getItem" | "setItem" | "removeItem">;
   constructor(options: { history?: LocalDocumentHistory; store?: LocalJsonStore; storage?: Pick<Storage, "getItem" | "setItem" | "removeItem">; draftRepository?: DraftRepository; previousDraftRepository?: DraftRepository; delayMs?: number; autoSave?: AutoSaveSettings; commitLock?: OfficialCommitLock } = {}) {
     this.storage = options.storage ?? globalThis.localStorage;
@@ -581,10 +687,16 @@ export class DocumentPersistenceController {
       try { officialRaw = this.storage.getItem(STORAGE_KEY); }
       catch { /* Still attempt the draft write and IndexedDB fallback if localStorage access is blocked. */ }
       if (officialRaw) {
-        try {
-          const officialTimestamp = Date.parse(JSON.parse(officialRaw)._betterMeSavedAt);
-          if (Number.isFinite(officialTimestamp)) timestamp = Math.max(timestamp, officialTimestamp + 1);
-        } catch { /* A protected draft can coexist with corrupt official bytes. */ }
+        let officialTimestamp: number;
+        if (officialRaw === this.lastOfficialRaw) {
+          officialTimestamp = this.lastOfficialTimestamp;
+        } else {
+          try { officialTimestamp = Date.parse(JSON.parse(officialRaw)._betterMeSavedAt); }
+          catch { officialTimestamp = Number.NaN; /* A protected draft can coexist with corrupt official bytes. */ }
+          this.lastOfficialRaw = officialRaw;
+          this.lastOfficialTimestamp = officialTimestamp;
+        }
+        if (Number.isFinite(officialTimestamp)) timestamp = Math.max(timestamp, officialTimestamp + 1);
       }
       now = new Date(timestamp).toISOString();
       this.draftTimestamp = timestamp;
@@ -680,6 +792,42 @@ export class DocumentPersistenceController {
       throw new EvidenceArchiveError("无法核对这份简历最新的岗位证据记录，当前简历已保留。请检查浏览器存储后重试。", { cause });
     }
   }
+  private async retainPersonalStatements(target: BetterMeDocument, previous: BetterMeDocument | null, current: () => boolean) {
+    try {
+      if ((target.documentId && previous?.documentId === target.documentId) || (!target.documentId && previous && !previous.documentId)) {
+        const merged = mergePersonalStatements(target.factBase.personalStatements, previous.factBase.personalStatements);
+        if (merged !== undefined) target.factBase.personalStatements = merged;
+        return;
+      }
+      if (previous?.documentId && previous.factBase.personalStatements !== undefined) {
+        this.storage.setItem(personalStatementsArchiveKey(previous.documentId), JSON.stringify(previous.factBase.personalStatements));
+      }
+      if (!target.documentId) {
+        if (target.factBase.personalStatements) {
+          target.factBase.personalStatements = target.factBase.personalStatements.filter((item) => !item.inventoryBinding?.documentId);
+        }
+        return;
+      }
+      const archived = this.storage.getItem(personalStatementsArchiveKey(target.documentId));
+      if (archived !== null) {
+        const parsedArchived = FactBaseSchema.shape.personalStatements.unwrap().parse(JSON.parse(archived));
+        const merged = mergePersonalStatements(target.factBase.personalStatements, parsedArchived);
+        if (merged !== undefined) target.factBase.personalStatements = merged;
+        return;
+      }
+      const history = await this.history.list();
+      if (!current()) return;
+      const known = history.reverse()
+        .filter((version) => version.document.documentId === target.documentId && version.document.factBase.personalStatements !== undefined)
+        .map((version) => version.document.factBase.personalStatements!);
+      if (known.length) {
+        const merged = mergePersonalStatements(target.factBase.personalStatements, known.at(-1), known.slice(0, -1));
+        if (merged !== undefined) target.factBase.personalStatements = merged;
+      }
+    } catch (cause) {
+      throw new EvidenceArchiveError("无法核对这份简历最新的个人补充陈述记录，当前简历已保留。请检查浏览器存储后重试。", { cause });
+    }
+  }
   private async writeOfficial(document: BetterMeDocument, operation: number, autoSaveRevision?: number, review?: ReviewedWrite, recoverCorrupt = false,
     restoringFrom?: BetterMeDocument | null): Promise<boolean> {
     const current = () => operation === this.operation && (autoSaveRevision === undefined || autoSaveRevision === this.autoSaveRevision)
@@ -712,6 +860,8 @@ export class DocumentPersistenceController {
       }
       if (restoringFrom !== undefined) {
         await this.retainRequirementReviews(document, restoringFrom, current);
+        if (!current()) return false;
+        await this.retainPersonalStatements(document, restoringFrom, current);
         if (!current()) return false;
       }
       await this.store.save(document);
@@ -833,7 +983,8 @@ export class DocumentPersistenceController {
     if (expected && !this.commitLock) { this.reportUnavailableReviewLock(); return false; }
     const restoreContent = kind === "restore" || kind === "import";
     if (restoreContent && this.state.status.externalConflict &&
-        (this.state.doc?.requirementEvidence?.length || this.externalVersion?.requirementEvidence?.length || next.requirementEvidence?.length)) {
+        (this.state.doc?.requirementEvidence?.length || this.externalVersion?.requirementEvidence?.length || next.requirementEvidence?.length ||
+         this.state.doc?.factBase.personalStatements?.length || this.externalVersion?.factBase.personalStatements?.length || next.factBase.personalStatements?.length)) {
       this.emit({ status: { ...this.state.status, kind: "error", message: "另一窗口修改了当前简历，请先处理窗口冲突，再恢复带有岗位证据的版本。" } });
       return false;
     }
@@ -1045,8 +1196,18 @@ export function describeDocumentChanges(before: BetterMeDocument, after: BetterM
   const changes: string[] = [];
   const oldProfile = before.factBase.profile;
   const newProfile = after.factBase.profile;
-  const profileLabels: Record<string, string> = { displayName: "姓名", headline: "职位", email: "邮箱", phone: "电话", avatarUrl: "照片", education: "学历", location: "所在地", links: "个人链接", traits: "优势", targetRoles: "目标岗位" };
+  const profileLabels: Record<string, string> = { displayName: "姓名", headline: "职位", email: "邮箱", phone: "电话", avatarUrl: "照片", education: "学历", location: "所在地", links: "个人链接", traits: "优势", traitTranslations: "优势（英文）", targetRoles: "目标岗位" };
+  const normTranslations = (translations?: Record<string, string>) => {
+    const keys = translations ? Object.keys(translations).sort() : [];
+    return keys.length ? keys.map((key) => [key, translations![key]] as const) : undefined;
+  };
   for (const key of new Set([...Object.keys(oldProfile), ...Object.keys(newProfile)])) {
+    if (key === "traitTranslations") {
+      if (JSON.stringify(normTranslations(oldProfile.traitTranslations)) !== JSON.stringify(normTranslations(newProfile.traitTranslations))) {
+        changes.push(profileLabels[key]!);
+      }
+      continue;
+    }
     if (JSON.stringify(oldProfile[key as keyof typeof oldProfile]) !== JSON.stringify(newProfile[key as keyof typeof newProfile])) changes.push(profileLabels[key] ?? "个人信息");
   }
   const oldExperiences = before.factBase.experiences;
@@ -1055,6 +1216,9 @@ export function describeDocumentChanges(before: BetterMeDocument, after: BetterM
     const beforeClaims = oldExperiences.reduce((sum, item) => sum + item.claims.length, 0);
     const afterClaims = newExperiences.reduce((sum, item) => sum + item.claims.length, 0);
     changes.push(`经历 / 要点（${oldExperiences.length} → ${newExperiences.length} 段，${beforeClaims} → ${afterClaims} 条）`);
+  }
+  if (JSON.stringify(before.factBase.personalStatements ?? []) !== JSON.stringify(after.factBase.personalStatements ?? [])) {
+    changes.push("个人补充陈述");
   }
   if (documentFingerprint({ ...before, resumeViews: after.resumeViews }) !== documentFingerprint(before)) changes.push("简历模板、布局或展示设置");
   if (JSON.stringify(before.requirementEvidence) !== JSON.stringify(after.requirementEvidence)) changes.push("岗位要求的证据关联");

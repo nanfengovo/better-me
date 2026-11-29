@@ -129,3 +129,14 @@ test("Markdown emphasis preserves selected whitespace while using valid delimite
   const projected = projectResume(base, { ...view, textStyles: { "claim:spaces:zh": [{ start: 0, end: 6, bold: true }] } });
   assert.match(projectedResumeToMarkdown(projected), /-  \*\*前后留白\*\* \n/);
 });
+
+test("ResumeViewSchema remains backward-compatible with legacy views lacking resumePreset", () => {
+  const { view } = fixture();
+  const legacy = { ...view };
+  delete legacy.resumePreset;
+  const parsedLegacy = ResumeViewSchema.parse(legacy);
+  assert.equal(parsedLegacy.resumePreset, undefined);
+  assert.equal(ResumeViewSchema.parse({ ...view, resumePreset: "default" }).resumePreset, "default");
+  assert.equal(ResumeViewSchema.parse({ ...view, resumePreset: "ats-en" }).resumePreset, "ats-en");
+  assert.equal(ResumeViewSchema.safeParse({ ...view, resumePreset: "unknown-preset" }).success, false);
+});

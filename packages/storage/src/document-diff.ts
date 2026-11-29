@@ -7,12 +7,13 @@ import {
   type Experience,
   type FactClaim,
   type LocalizedString,
+  type PersonalStatement,
   type ResumeView,
   type ResumeSectionId,
   type ResumeProfileField,
 } from "@better-me/core";
 import type { BetterMeDocument } from "./types.js";
-import { createDocumentFieldChange, type DocumentFieldChange, type DocumentFieldTarget } from "./document-field-restore.js";
+import { createDocumentDiffLookup, createDocumentFieldChange, type DocumentDiffLookup, type DocumentFieldChange, type DocumentFieldTarget } from "./document-field-restore.js";
 export { applyDocumentFieldChange } from "./document-field-restore.js";
 export type { DocumentFieldChange, DocumentFieldTarget, DocumentFieldRestoreResult } from "./document-field-restore.js";
 const SECTION_LABELS: Record<ResumeSectionId, string> = { summary: "个人优势", experience: "工作经历", projects: "项目经历", skills: "技能", education: "教育背景", custom: "其他经历" };
@@ -42,30 +43,53 @@ function experienceSummary(item: Experience): string {
 }
 function claimSummary(item: FactClaim): string { return `${CLAIM_LABELS[item.kind] ?? item.kind}\n${localized(item.text)}\n${metricSummary(item)}${item.tags.length ? `\n标签：${item.tags.join("、")}` : ""}`; }
 function activeViewName(document: BetterMeDocument): string { return document.resumeViews.find((item) => item.id === document.activeResumeId)?.name || "未命名简历"; }
-function selectedExperiences(document: BetterMeDocument, view: ResumeView): string {
+function viewFactBase(document: BetterMeDocument, view?: ResumeView) { return view?.isolatedFactBase ?? document.factBase; }
+function selectedExperiences(document: BetterMeDocument, view: ResumeView, lookup?: DocumentDiffLookup): string {
+  const base = viewFactBase(document, view);
   const all = view.experienceSelection === "all" || (!view.experienceSelection && view.includedExperienceIds.length === 0);
-  return all ? "全部经历" : view.includedExperienceIds.length ? list(view.includedExperienceIds.map((id) => experienceName(document.factBase.experiences.find((item) => item.id === id)))) : "不展示任何经历";
+  if (all) return "全部经历";
+  if (!view.includedExperienceIds.length) return "不展示任何经历";
+  const byId = !view.isolatedFactBase && lookup ? lookup.experiences : new Map(base.experiences.map((item) => [item.id, item]));
+  return list(view.includedExperienceIds.map((id) => experienceName(byId.get(id))));
 }
-function selectedClaims(document: BetterMeDocument, view: ResumeView): string {
+function selectedClaims(document: BetterMeDocument, view: ResumeView, lookup?: DocumentDiffLookup): string {
+  const base = viewFactBase(document, view);
   const all = view.claimSelection === "all" || (!view.claimSelection && view.includedClaimIds.length === 0);
-  const claims = document.factBase.experiences.flatMap((item) => item.claims);
-  return all ? "全部可展示要点" : view.includedClaimIds.length ? list(view.includedClaimIds.map((id) => localized(claims.find((item) => item.id === id)?.text))) : "不展示任何要点";
+  if (all) return "全部可展示要点";
+  if (!view.includedClaimIds.length) return "不展示任何要点";
+  let byId: Map<string, FactClaim>;
+  if (!view.isolatedFactBase && lookup) {
+    byId = lookup.allClaims;
+  } else {
+    byId = new Map<string, FactClaim>();
+    for (const item of base.experiences) for (const c of item.claims) if (!byId.has(c.id)) byId.set(c.id, c);
+  }
+  return list(view.includedClaimIds.map((id) => localized(byId.get(id)?.text)));
 }
 function selectionSignature(mode: "all" | "selected" | undefined, ids: string[]): string { return mode === "all" || (!mode && !ids.length) ? "all" : [...ids].sort().join("\u0000"); }
-function styleTarget(document: BetterMeDocument, key: string): { label: string; text: string } {
+function styleTarget(document: BetterMeDocument, key: string, view?: ResumeView, lookup?: DocumentDiffLookup): { label: string; text: string } {
+  const base = viewFactBase(document, view);
   const locale = key.endsWith(":en") ? "en" : "zh";
   const suffix = locale === "en" ? "英文" : "中文";
-  if (key.startsWith("profile:displayName:")) return { label: `姓名（${suffix}）`, text: document.factBase.profile.displayName[locale] ?? "" };
-  if (key.startsWith("profile:headline:")) return { label: `职位（${suffix}）`, text: document.factBase.profile.headline?.[locale] ?? "" };
+  if (key.startsWith("profile:displayName:")) return { label: `姓名（${suffix}）`, text: base.profile.displayName[locale] ?? "" };
+  if (key.startsWith("profile:headline:")) return { label: `职位（${suffix}）`, text: base.profile.headline?.[locale] ?? "" };
   if (key.startsWith("claim:")) {
     const id = key.slice("claim:".length, -(locale.length + 1));
-    const claim = document.factBase.experiences.flatMap((item) => item.claims).find((item) => item.id === id);
+    let claim: FactClaim | undefined;
+    if (!view?.isolatedFactBase && lookup) {
+      claim = lookup.allClaims.get(id);
+    } else {
+      for (const exp of base.experiences) {
+        const found = exp.claims.find((item) => item.id === id);
+        if (found) { claim = found; break; }
+      }
+    }
     return { label: `要点「${claimName(claim)}」（${suffix}）`, text: claim?.text[locale] ?? "" };
   }
   return { label: "正文文本", text: "" };
 }
-function styleSummary(document: BetterMeDocument, view: ResumeView, key: string): string {
-  const target = styleTarget(document, key);
+function styleSummary(document: BetterMeDocument, view: ResumeView, key: string, lookup?: DocumentDiffLookup): string {
+  const target = styleTarget(document, key, view, lookup);
   const parts = splitStyledText(target.text, view.textStyles?.[key] ?? []);
   const formatted = parts.filter((part) => Object.keys(part.style).length > 0).map((part) => {
     const descriptions: string[] = [];
@@ -84,9 +108,10 @@ function styleSummary(document: BetterMeDocument, view: ResumeView, key: string)
 
 /** Match stable IDs; reordered arrays cannot turn an edit into a fabricated deletion/addition. */
 export function getDocumentFieldChanges(before: BetterMeDocument, after: BetterMeDocument): DocumentFieldChange[] {
+  const diffContext = { before: createDocumentDiffLookup(before), after: createDocumentDiffLookup(after) };
   const changes: DocumentFieldChange[] = [];
   const add = (target: DocumentFieldTarget, label: string, previous: string, next: string, kind: DocumentFieldChange["kind"] = "changed", force = false) => {
-    if (previous !== next || force) changes.push(createDocumentFieldChange(before, after, target, { label, before: previous, after: next, kind }));
+    if (previous !== next || force) changes.push(createDocumentFieldChange(before, after, target, { label, before: previous, after: next, kind }, diffContext));
   };
   const rawDiffers = (previous: unknown, next: unknown) => JSON.stringify(previous) !== JSON.stringify(next);
   const localizedFields = (target: Extract<DocumentFieldTarget, { scope: "profile" | "experience" | "claim" }>, label: string, previous?: LocalizedString, next?: LocalizedString) => {
@@ -108,6 +133,20 @@ export function getDocumentFieldChanges(before: BetterMeDocument, after: BetterM
   if (rawDiffers(oldProfile.avatarBbox, newProfile.avatarBbox)) add({ scope: "profile", field: "avatarBbox" }, "照片裁剪", oldProfile.avatarBbox ? "已设置裁剪范围" : "未设置裁剪", newProfile.avatarBbox ? oldProfile.avatarBbox ? "已调整裁剪范围" : "已设置裁剪范围" : "未设置裁剪", "changed", true);
   add({ scope: "profile", field: "links" }, "个人链接", list(oldProfile.links.map((item) => `${item.label || "链接"} · ${item.url}`)), list(newProfile.links.map((item) => `${item.label || "链接"} · ${item.url}`)), "changed", rawDiffers(oldProfile.links, newProfile.links));
   add({ scope: "profile", field: "traits" }, "个人优势", list(oldProfile.traits), list(newProfile.traits), "changed", rawDiffers(oldProfile.traits, newProfile.traits));
+  const sortedTranslations = (translations: typeof oldProfile.traitTranslations) => {
+    const keys = translations ? Object.keys(translations).sort() : [];
+    return keys.length ? keys.map((source) => [source, translations![source]] as const) : undefined;
+  };
+  const oldTranslations = sortedTranslations(oldProfile.traitTranslations);
+  const newTranslations = sortedTranslations(newProfile.traitTranslations);
+  add(
+    { scope: "profile", field: "traitTranslations" },
+    "个人优势（英文）",
+    list(oldTranslations?.map(([source, translation]) => `${source} → ${translation}`)),
+    list(newTranslations?.map(([source, translation]) => `${source} → ${translation}`)),
+    "changed",
+    rawDiffers(oldTranslations, newTranslations),
+  );
   add({ scope: "profile", field: "targetRoles" }, "目标岗位", list(oldProfile.targetRoles.map(localized)), list(newProfile.targetRoles.map(localized)), "changed", rawDiffers(oldProfile.targetRoles, newProfile.targetRoles));
   add({ scope: "profile", field: "constraints" }, "求职约束", list(oldProfile.constraints), list(newProfile.constraints), "changed", rawDiffers(oldProfile.constraints, newProfile.constraints));
   const salary = (profile: typeof oldProfile) => profile.salaryRange ? `${profile.salaryRange.currency} ${text(profile.salaryRange.minK)}–${text(profile.salaryRange.maxK)} K` : EMPTY;
@@ -133,7 +172,8 @@ export function getDocumentFieldChanges(before: BetterMeDocument, after: BetterM
       add({ scope: "experience", experienceId: id, field: "techStack" }, `${prefix}技术栈`, list(previous.techStack), list(next.techStack), "changed", rawDiffers(previous.techStack, next.techStack));
       const priorOrder = previous.claims.map((item) => item.id);
       const nextOrder = next.claims.map((item) => item.id);
-      if (rawDiffers(priorOrder, nextOrder) && priorOrder.length === nextOrder.length && priorOrder.every((claimId) => nextOrder.includes(claimId))) add({ scope: "order", collection: "claims", experienceId: id }, `${prefix}要点顺序`, list(previous.claims.map(claimName)), list(next.claims.map(claimName)), "changed", true);
+      const nextOrderSet = new Set(nextOrder);
+      if (rawDiffers(priorOrder, nextOrder) && priorOrder.length === nextOrder.length && priorOrder.every((claimId) => nextOrderSet.has(claimId))) add({ scope: "order", collection: "claims", experienceId: id }, `${prefix}要点顺序`, list(previous.claims.map(claimName)), list(next.claims.map(claimName)), "changed", true);
     }
     const oldClaims = new Map((previous?.claims ?? []).map((item) => [item.id, item]));
     const newClaims = new Map((next?.claims ?? []).map((item) => [item.id, item]));
@@ -153,7 +193,36 @@ export function getDocumentFieldChanges(before: BetterMeDocument, after: BetterM
   }
   const priorExperienceIds = before.factBase.experiences.map((item) => item.id);
   const nextExperienceIds = after.factBase.experiences.map((item) => item.id);
-  if (rawDiffers(priorExperienceIds, nextExperienceIds) && priorExperienceIds.length === nextExperienceIds.length && priorExperienceIds.every((id) => nextExperienceIds.includes(id))) add({ scope: "order", collection: "experiences" }, "经历排列顺序", list(before.factBase.experiences.map(experienceName)), list(after.factBase.experiences.map(experienceName)), "changed", true);
+  const nextExperienceIdSet = new Set(nextExperienceIds);
+  if (rawDiffers(priorExperienceIds, nextExperienceIds) && priorExperienceIds.length === nextExperienceIds.length && priorExperienceIds.every((id) => nextExperienceIdSet.has(id))) add({ scope: "order", collection: "experiences" }, "经历排列顺序", list(before.factBase.experiences.map(experienceName)), list(after.factBase.experiences.map(experienceName)), "changed", true);
+
+  const supersededIds = (items?: readonly PersonalStatement[]) => {
+    const ids = new Set<string>();
+    for (const item of items ?? []) if (item.supersedes && item.supersedes !== item.id) ids.add(item.supersedes);
+    return ids;
+  };
+  const statementName = (item?: PersonalStatement) => {
+    const value = item?.text.trim() || "未命名陈述";
+    return value.length > 32 ? `${value.slice(0, 32)}…` : value;
+  };
+  const statementSummary = (item: PersonalStatement, superseded: Set<string>) =>
+    `${item.text}\n状态：${superseded.has(item.id) ? "已被新陈述替代" : "当前有效"}`;
+  const oldStatements = new Map((before.factBase.personalStatements ?? []).map((item) => [item.id, item]));
+  const newStatements = new Map((after.factBase.personalStatements ?? []).map((item) => [item.id, item]));
+  const beforeSuperseded = supersededIds(before.factBase.personalStatements);
+  const afterSuperseded = supersededIds(after.factBase.personalStatements);
+  for (const id of new Set([...oldStatements.keys(), ...newStatements.keys()])) {
+    const oldStmt = oldStatements.get(id);
+    const newStmt = newStatements.get(id);
+    const title = statementName(newStmt ?? oldStmt);
+    if (!oldStmt && newStmt) {
+      add({ scope: "personal-statement", statementId: id }, `新增个人补充陈述 · 「${title}」`, "不存在", statementSummary(newStmt, afterSuperseded), "added");
+    } else if (oldStmt && !newStmt) {
+      add({ scope: "personal-statement", statementId: id }, `删除个人补充陈述 · 「${title}」`, statementSummary(oldStmt, beforeSuperseded), "不存在", "removed");
+    } else if (oldStmt && newStmt && (rawDiffers(oldStmt, newStmt) || beforeSuperseded.has(id) !== afterSuperseded.has(id))) {
+      add({ scope: "personal-statement", statementId: id }, `个人补充陈述 · 「${title}」`, statementSummary(oldStmt, beforeSuperseded), statementSummary(newStmt, afterSuperseded), "changed", true);
+    }
+  }
 
   const oldViews = new Map(before.resumeViews.map((item) => [item.id, item]));
   const newViews = new Map(after.resumeViews.map((item) => [item.id, item]));
@@ -188,8 +257,8 @@ export function getDocumentFieldChanges(before: BetterMeDocument, after: BetterM
     add({ scope: "view", viewId: id, field: "sectionOrder" }, `${prefix}区块顺序`, getResumeSectionOrder(previous.sectionOrder).map((section) => SECTION_LABELS[section]).join(" → "), getResumeSectionOrder(next.sectionOrder).map((section) => SECTION_LABELS[section]).join(" → "));
     for (const section of Object.keys(SECTION_LABELS) as ResumeSectionId[]) add({ scope: "section-visibility", viewId: id, field: section }, `${prefix}${SECTION_LABELS[section]}展示`, previous.sectionVisibility?.[section] === false ? "隐藏" : "显示", next.sectionVisibility?.[section] === false ? "隐藏" : "显示");
     for (const field of Object.keys(PROFILE_LABELS) as ResumeProfileField[]) add({ scope: "profile-visibility", viewId: id, field }, `${prefix}${PROFILE_LABELS[field]}展示`, previous.profileVisibility?.[field] === false ? "隐藏" : "显示", next.profileVisibility?.[field] === false ? "隐藏" : "显示");
-    if (selectionSignature(previous.experienceSelection, previous.includedExperienceIds) !== selectionSignature(next.experienceSelection, next.includedExperienceIds)) add({ scope: "selection", viewId: id, field: "experiences" }, `${prefix}所选经历`, selectedExperiences(before, previous), selectedExperiences(after, next), "changed", true);
-    if (selectionSignature(previous.claimSelection, previous.includedClaimIds) !== selectionSignature(next.claimSelection, next.includedClaimIds)) add({ scope: "selection", viewId: id, field: "claims" }, `${prefix}所选要点`, selectedClaims(before, previous), selectedClaims(after, next), "changed", true);
+    if (selectionSignature(previous.experienceSelection, previous.includedExperienceIds) !== selectionSignature(next.experienceSelection, next.includedExperienceIds)) add({ scope: "selection", viewId: id, field: "experiences" }, `${prefix}所选经历`, selectedExperiences(before, previous, diffContext.before), selectedExperiences(after, next, diffContext.after), "changed", true);
+    if (selectionSignature(previous.claimSelection, previous.includedClaimIds) !== selectionSignature(next.claimSelection, next.includedClaimIds)) add({ scope: "selection", viewId: id, field: "claims" }, `${prefix}所选要点`, selectedClaims(before, previous, diffContext.before), selectedClaims(after, next, diffContext.after), "changed", true);
     const oldLayout = getResumeLayout(previous.layout);
     const newLayout = getResumeLayout(next.layout);
     for (const [key, label, unit] of [["bodyFontSize", "正文字号", "pt"], ["nameFontSize", "姓名字号", "pt"], ["headingFontSize", "标题字号", "pt"], ["lineHeight", "行高", "倍"], ["sectionSpacing", "区块间距", "px"], ["pageMargin", "页边距", "mm"]] as const) add({ scope: "layout", viewId: id, field: key }, `${prefix}${label}`, `${text(oldLayout[key])} ${unit}`, `${text(newLayout[key])} ${unit}`);
@@ -199,12 +268,15 @@ export function getDocumentFieldChanges(before: BetterMeDocument, after: BetterM
     for (const key of new Set([...Object.keys(previous.textStyles ?? {}), ...Object.keys(next.textStyles ?? {})])) {
       const oldRanges = previous.textStyles?.[key] ?? [];
       const newRanges = next.textStyles?.[key] ?? [];
-      const target = styleTarget(after, key);
-      if (rawDiffers(oldRanges, newRanges)) add({ scope: "text-style", viewId: id, key }, `${prefix}文字格式 · ${target.text ? target.label : styleTarget(before, key).label}`, styleSummary(before, previous, key), styleSummary(after, next, key), "changed", true);
+      if (rawDiffers(oldRanges, newRanges)) {
+        const target = styleTarget(after, key, next, diffContext.after);
+        add({ scope: "text-style", viewId: id, key }, `${prefix}文字格式 · ${target.text ? target.label : styleTarget(before, key, previous, diffContext.before).label}`, styleSummary(before, previous, key, diffContext.before), styleSummary(after, next, key, diffContext.after), "changed", true);
+      }
     }
   }
   const oldViewIds = before.resumeViews.map((item) => item.id), newViewIds = after.resumeViews.map((item) => item.id);
-  if (rawDiffers(oldViewIds, newViewIds) && oldViewIds.length === newViewIds.length && oldViewIds.every((id) => newViewIds.includes(id))) add({ scope: "order", collection: "views" }, "简历排列顺序", list(before.resumeViews.map((item) => item.name)), list(after.resumeViews.map((item) => item.name)), "changed", true);
+  const newViewIdSet = new Set(newViewIds);
+  if (rawDiffers(oldViewIds, newViewIds) && oldViewIds.length === newViewIds.length && oldViewIds.every((id) => newViewIdSet.has(id))) add({ scope: "order", collection: "views" }, "简历排列顺序", list(before.resumeViews.map((item) => item.name)), list(after.resumeViews.map((item) => item.name)), "changed", true);
   if (before.activeResumeId !== after.activeResumeId) add({ scope: "active-view" }, "当前简历", `${activeViewName(before)}（当前激活）`, `${activeViewName(after)}（所选版本激活）`);
   return changes;
 }

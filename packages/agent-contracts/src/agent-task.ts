@@ -7,7 +7,7 @@ import { ResumeProposalTargetSchema } from "./index.js";
 import { ProjectUnderstandingSchema, UnderstandingCreateSchema, UnderstandingSessionSchema, UnderstandingTurnSchema, UnderstandingDecisionSchema, type UnderstandingSession } from "./project-understanding.js";
 import { AgentActionCardSchema, AgentChatContextSchema, ChatMessageSchema, validChatMaterial } from "./agent-chat.js";
 import { JdMatchMaterialSchema, JdMatchResultSchema, JdMatchReviewSchema, JdMatchStructuredSchema } from "./jd-match.js";
-import { MockInterviewFocusSchema,MockInterviewReceiptSchema } from "./mock-interview.js";
+import { MockInterviewFocusSchema,MockInterviewLanguageSchema,MockInterviewReceiptSchema,MockInterviewTrackSchema } from "./mock-interview.js";
 import { CoachPayloadSchema, type CoachGeneration, type CoachRequest } from "./career-coach.js";
 import { CoachRequestSchema } from "./career-coach-protocol.js";
 import { JdIntakeRequestSchema, JdIntakeResultSchema, type JdIntakeRequest, type JdIntakeResult } from "./jd-intake.js";
@@ -20,7 +20,7 @@ export * from "./studio-analysis.js";
 import { CAREER_TASK_DEFAULT_BUDGET, CareerTaskBudgetSchema, CareerTaskCreateSchema, CareerTaskRunSchema, CareerTaskSchema, CareerTaskEvidenceSchema, CareerTaskStatusSchema, CareerRuntimeBindingSchema, TaskRootLedgerSchema, type TaskLineage, type CareerTask } from "./career-task.js";
 
 const id=z.string().trim().min(1).max(300);
-const conversationResponseContract = z.union([ResumeCandidateResponseContractSchema, z.literal("resume_replacement_v1")]);
+const conversationResponseContract = z.union([ResumeCandidateResponseContractSchema, z.enum(["resume_replacement_v1", "job_search_comparison_v1"])]);
 /** Free conversation has no job/resume placeholders and grants no tools or record writes. */
 export const FreeChatTaskCreateSchema=z.object({
   kind:z.literal("free_chat"),workspaceKey:id,objective:z.string().min(1).max(12000),
@@ -33,11 +33,11 @@ export const FreeChatTaskCreateSchema=z.object({
   if(!value.conversation.messages.some(message=>message.role==="user"))ctx.addIssue({code:"custom",message:"user message required"});
   if(new Set(value.conversation.messages.map(message=>message.id)).size!==value.conversation.messages.length)ctx.addIssue({code:"custom",message:"duplicate message identity"});
   if(!validChatMaterial(value.conversation))ctx.addIssue({code:"custom",message:"conversation task material budget or image contract exceeded; no bytes are discarded"});
-  if(value.responseContract==="resume_replacement_v1"){
+  if(value.responseContract==="resume_replacement_v1" || value.responseContract==="job_search_comparison_v1"){
     const [first]=value.conversation.messages;
     if(value.conversation.context || value.conversation.messages.length!==1 || first?.role!=="user" || !first.content.trim()
       || first.attachments?.length || first.references?.length || first.actions?.length)
-      ctx.addIssue({code:"custom",message:"replacement selection requires one standalone text request"});
+      ctx.addIssue({code:"custom",message:"single-turn response contract requires one standalone text request"});
   }
   validateResumeCandidateBinding(value,ctx);
 });
@@ -81,14 +81,24 @@ export type ExperienceRefineTaskCreate=z.input<typeof ExperienceRefineTaskCreate
 export type ExperienceRefineTask=Omit<FreeChatTask,"kind"> & {kind:"experience_refine";refinement:z.infer<typeof ExperienceRefinementSchema>;refinementReply?:WritingReply};
 export const ExperienceRefineTaskSchema:z.ZodType<ExperienceRefineTask,unknown>=conversationTaskRecord.extend({kind:z.literal("experience_refine"),refinement:ExperienceRefinementSchema,refinementReply:WritingReplySchema.optional()});
 export type ConversationTask=FreeChatTask|ExperienceRefineTask;
+/** A local-only project draft has no model destination until its first authorized run. */
+export const PROJECT_PREPARATION_RUNTIME={id:"project:unbound",label:"未绑定 · 资料准备",location:"unknown" as const};
 export const ProjectUnderstandingTaskCreateSchema=z.object({
   kind:z.literal("project_understanding"),workspaceKey:id,objective:z.string().min(1).max(12000),parentTaskId:id.optional(),rootScopeKey:id.optional(),
-  project:UnderstandingCreateSchema.omit({workspaceKey:true}).strict(),runtimeBinding:CareerRuntimeBindingSchema,
+  project:UnderstandingCreateSchema.omit({workspaceKey:true}).strict(),runtimeBinding:CareerRuntimeBindingSchema.default(PROJECT_PREPARATION_RUNTIME),
   budget:CareerTaskBudgetSchema.default(CAREER_TASK_DEFAULT_BUDGET),consent:z.literal(true),idempotencyKey:z.string().min(8).max(160),
 }).strict();
 export type ProjectUnderstandingTaskCreate=z.input<typeof ProjectUnderstandingTaskCreateSchema>;
 export type ProjectUnderstandingTask=Omit<FreeChatTask,"kind"|"conversation"|"turn"|"reply"> & {kind:"project_understanding";project:UnderstandingSession};
 export const ProjectUnderstandingTaskSchema:z.ZodType<ProjectUnderstandingTask,unknown>=conversationTaskRecord.omit({conversation:true,turn:true,reply:true}).extend({kind:z.literal("project_understanding"),project:UnderstandingSessionSchema});
+/** Also covers pre-upgrade project drafts prepared but never dispatched. Once
+ * a turn starts, even if its model call fails, its destination remains fixed. */
+export function canBindPreparedProject(task:AgentTask):boolean {
+  return task.kind==="project_understanding"&&task.status==="ready"&&(
+    task.runtimeBinding.id===PROJECT_PREPARATION_RUNTIME.id
+    || (task.project.turnCount===0&&task.usage.modelCalls===0&&task.usage.toolCalls===0&&task.usage.activeMs===0)
+  );
+}
 /** Paging is explicit. A manifest handle grants no path and is not itself citable evidence. */
 export const ProjectUnderstandingTaskDecisionSchema=z.discriminatedUnion("kind",[
   z.object({kind:z.literal("read"),requests:z.array(z.object({
@@ -118,16 +128,20 @@ export const JdMatchTaskSchema:z.ZodType<JdMatchTask,unknown>=conversationTaskRe
 export const MockInterviewTaskCreateSchema=z.object({
   kind:z.literal("mock_interview"),workspaceKey:id,objective:z.string().min(1).max(12000),parentTaskId:id,rootScopeKey:id.optional(),
   parentSourceFingerprint:id,focus:MockInterviewFocusSchema,runtimeBinding:CareerRuntimeBindingSchema,
+  // Optional mode; absent means the legacy Chinese technical interview (no default injected, so legacy input hashes are unchanged).
+  interviewLanguage:MockInterviewLanguageSchema.optional(),interviewTrack:MockInterviewTrackSchema.optional(),
   budget:CareerTaskBudgetSchema.default(CAREER_TASK_DEFAULT_BUDGET),consent:z.literal(true),idempotencyKey:z.string().min(8).max(160),
 }).strict();
 export type MockInterviewTaskCreate=z.input<typeof MockInterviewTaskCreateSchema>;
 export type MockInterviewTask=Omit<FreeChatTask,"kind"> & {
   kind:"mock_interview";matching:z.infer<typeof JdMatchMaterialSchema>;evidence:CareerTask["evidence"];
-  interview:{focus:z.infer<typeof MockInterviewFocusSchema>;parentSourceFingerprint:string;phase:"interview"|"evaluation";receipt?:z.infer<typeof MockInterviewReceiptSchema>};
+  interview:{focus:z.infer<typeof MockInterviewFocusSchema>;parentSourceFingerprint:string;phase:"interview"|"evaluation";receipt?:z.infer<typeof MockInterviewReceiptSchema>;
+    interviewLanguage?:z.infer<typeof MockInterviewLanguageSchema>;interviewTrack?:z.infer<typeof MockInterviewTrackSchema>};
 };
 export const MockInterviewTaskSchema:z.ZodType<MockInterviewTask,unknown>=conversationTaskRecord.extend({
   kind:z.literal("mock_interview"),matching:JdMatchMaterialSchema,evidence:z.array(CareerTaskEvidenceSchema),
-  interview:z.object({focus:MockInterviewFocusSchema,parentSourceFingerprint:id,phase:z.enum(["interview","evaluation"]),receipt:MockInterviewReceiptSchema.optional()}).strict(),
+  interview:z.object({focus:MockInterviewFocusSchema,parentSourceFingerprint:id,phase:z.enum(["interview","evaluation"]),receipt:MockInterviewReceiptSchema.optional(),
+    interviewLanguage:MockInterviewLanguageSchema.optional(),interviewTrack:MockInterviewTrackSchema.optional()}).strict(),
 });
 /** A frozen explicitly authorized coaching operation; no browser inference or writes. */
 export const CoachGuidanceTaskCreateSchema=z.object({

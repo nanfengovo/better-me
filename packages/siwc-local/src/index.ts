@@ -57,11 +57,18 @@ function pendingConnection(pending: PendingRegistration): StoredConnection {
   return { version: 1, clientId: pending.clientId, status: "disconnected", scopes: [], savedAt: pending.savedAt };
 }
 
+function hasAsciiControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    if (value.charCodeAt(i) < 0x20) return true;
+  }
+  return false;
+}
+
 function connectionLabel(saved: StoredState, requested?: string): string {
   const used = new Set([...saved.profiles, ...saved.pendingRegistrations].map((entry) => entry.label));
   if (requested !== undefined) {
     const label = requested.trim();
-    if (!label || label.length > 100 || /[\u0000-\u001f]/.test(label)) throw new ChatGPTError("invalid_config", "Use a connection label between 1 and 100 characters.");
+    if (!label || label.length > 100 || hasAsciiControlChar(label)) throw new ChatGPTError("invalid_config", "Use a connection label between 1 and 100 characters.");
     if (!used.has(label)) return label;
     for (let number = 2; ; number++) if (!used.has(`${label} (${number})`)) return `${label} (${number})`;
   }
@@ -76,7 +83,7 @@ function computeGrantFingerprint(profile: StoredProfile): string {
 
 /** Create one instance in your local runtime; expose only safe methods over your app's IPC. */
 export function createChatGPT(config: ChatGPTConfig): ChatGPTClient {
-  if (!config.appName.trim() || config.appName.length > 120 || /[\u0000-\u001f]/.test(config.appName)) throw new ChatGPTError("invalid_config", "Provide a short, human-readable app name.");
+  if (!config.appName.trim() || config.appName.length > 120 || hasAsciiControlChar(config.appName)) throw new ChatGPTError("invalid_config", "Provide a short, human-readable app name.");
   if (!/^[a-z0-9][a-z0-9._-]{0,99}$/.test(config.appId)) throw new ChatGPTError("invalid_config", "Use a stable app ID containing lowercase letters, digits, dots, underscores, or hyphens.");
   if (!Number.isInteger(config.redirectPort) || config.redirectPort < 0 || config.redirectPort > 65535) throw new ChatGPTError("invalid_config", "Provide a valid loopback redirect port, or 0 to select an available port.");
   if (config.storageDir && !isAbsolute(config.storageDir)) throw new ChatGPTError("invalid_config", "ChatGPT storageDir must be an absolute path.");
@@ -85,7 +92,7 @@ export function createChatGPT(config: ChatGPTConfig): ChatGPTClient {
   const authTimeoutMs = config.authorizationTimeoutMs ?? 10 * 60_000;
   const store = new ConnectionStore(config.storageDir ?? join(homedir(), ".config", config.appId), config.credentialEncryption);
   const subscribers = new Set<(state: SessionState) => void>();
-  const requests = new Set<AbortController>();
+  const requests = new Map<AbortController, string | undefined>();
   const activeRefreshes = new Map<string, { grantId?: string; promise: Promise<{ accessToken: string; session: SessionState }> }>();
   let state: SessionState = { status: "disconnected", sharing: false };
   let pendingSignIn: AbortController | undefined;
@@ -100,7 +107,7 @@ export function createChatGPT(config: ChatGPTConfig): ChatGPTClient {
     return snapshot();
   };
   const read = () => store.withLock(async () => (await store.read()) ?? emptyState());
-  const cancelRequests = () => { epoch++; for (const request of requests) request.abort(); };
+  const cancelRequests = () => { epoch++; for (const request of requests.keys()) request.abort(); };
   const assertIdle = () => {
     if (pendingSignIn || changingProfile) throw new ChatGPTError("connection_busy", "Finish the connection change before continuing.");
   };
@@ -198,7 +205,11 @@ export function createChatGPT(config: ChatGPTConfig): ChatGPTClient {
         return { kind: "ready" as const, accessToken: profile.credentials.accessToken, session: safeSession(saved) };
       }
       const earliest = profile.credentials.earliestRefreshAt;
-      const earliestMs = typeof earliest === "number" ? earliest * 1000 : typeof earliest === "string" ? Date.parse(earliest) : 0;
+      const earliestMs = typeof earliest === "number"
+        ? (earliest > 1e11 ? earliest : earliest * 1000)
+        : typeof earliest === "string"
+          ? Date.parse(earliest)
+          : 0;
       if (profile.pendingRefresh || earliestMs <= Date.now() || !Number.isFinite(earliestMs)) {
         return { kind: "refresh" as const, profile: structuredClone(profile) };
       }
@@ -222,7 +233,7 @@ export function createChatGPT(config: ChatGPTConfig): ChatGPTClient {
   ): Promise<T> {
     assertIdle();
     const controller = new AbortController();
-    requests.add(controller);
+    requests.set(controller, profileId);
     const signal = callerSignal ? AbortSignal.any([callerSignal, controller.signal]) : controller.signal;
     const currentEpoch = epoch;
     try {
@@ -238,12 +249,56 @@ export function createChatGPT(config: ChatGPTConfig): ChatGPTClient {
       if (typed.code !== "cancelled" && currentEpoch === epoch) {
         // HTTP authorization failures alone do not establish that OAuth was revoked.
         const saved = await read().catch(() => undefined);
-        publish({ ...(saved ? safeSession(saved) : state), error: typed.toJSON() });
+        const activeId = saved?.activeProfileId ?? state.profileId;
+        const targetsActiveProfile = profileId === undefined || profileId === activeId;
+        if (targetsActiveProfile) {
+          publish({ ...(saved ? safeSession(saved) : state), error: typed.toJSON() });
+        } else if (saved) {
+          publish(safeSession(saved));
+        }
       }
       throw typed;
     } finally {
       requests.delete(controller);
     }
+  }
+
+  async function endSession(id: string | undefined, forget: boolean): Promise<"revoked" | "unconfirmed" | "no-local-session"> {
+    if (changingProfile || (forget && pendingSignIn)) throw new ChatGPTError("connection_busy", "A connection change is already in progress.");
+    changingProfile = true;
+    try {
+      if (forget) {
+        for (const [controller, target] of requests) {
+          if ((target ?? state.profileId) === id) controller.abort();
+        }
+      } else {
+        cancelRequests();
+        pendingSignIn?.abort();
+      }
+      const target = id ?? state.profileId;
+      if (target) await activeRefreshes.get(target)?.promise.catch(() => undefined);
+      let revocation: "revoked" | "unconfirmed" | "no-local-session" = "no-local-session";
+      const saved = await store.withLock(async () => {
+        const latest = (await store.read()) ?? emptyState();
+        const profile = selectedProfile(latest, id);
+        if (profile?.credentials || profile?.pendingRefresh) {
+          try { await revokeConnection(profile, fetchImpl); revocation = "revoked"; }
+          catch { revocation = "unconfirmed"; }
+        }
+        if (forget) {
+          if (!profile && !latest.pendingRegistrations.some(entry => entry.id === id)) return latest;
+          latest.profiles = latest.profiles.filter(entry => entry.id !== id);
+          latest.pendingRegistrations = latest.pendingRegistrations.filter(entry => entry.id !== id);
+          if (latest.activeProfileId === id) delete latest.activeProfileId;
+        } else if (profile) {
+          latest.profiles = latest.profiles.map(entry => entry.id === profile.id ? withoutCredentials(profile, "disconnected") : entry);
+        } else return latest;
+        await store.write(latest);
+        return latest;
+      });
+      publish(safeSession(saved));
+      return revocation;
+    } finally { changingProfile = false; }
   }
 
   return {
@@ -279,6 +334,7 @@ export function createChatGPT(config: ChatGPTConfig): ChatGPTClient {
         }, signal);
         let previous = prepared.previous;
         let issuedClientId = previous?.clientId;
+        let registrationSaved = Boolean(previous);
         let record: StoredConnection | undefined;
         for (let attempt = 0; attempt < 2; attempt++) {
           try {
@@ -302,9 +358,11 @@ export function createChatGPT(config: ChatGPTConfig): ChatGPTClient {
                   const pending = saved.pendingRegistrations.find((entry) => entry.id === prepared.id);
                   if (pending && pending.clientId !== clientId) throw new ChatGPTError("connection_changed", "The pending registration changed. Select the profile and try again.");
                   if (!pending) {
+                    if (registrationSaved) throw new ChatGPTError("connection_changed", "The pending ChatGPT registration was removed.");
                     saved.pendingRegistrations.push({ id: prepared.id, label: connectionLabel(saved, prepared.label), clientId, savedAt: new Date().toISOString() });
                     await store.write(saved);
                   }
+                  registrationSaved = true;
                 }, signal);
               },
             });
@@ -327,14 +385,20 @@ export function createChatGPT(config: ChatGPTConfig): ChatGPTClient {
             throw new ChatGPTError("connection_changed", "The selected ChatGPT connection changed during sign-in. Try again.");
           }
           const pending = latest.pendingRegistrations.find((entry) => entry.id === prepared.id);
-          if (pending && pending.clientId !== result.clientId) throw new ChatGPTError("connection_changed", "The pending ChatGPT registration changed. Try again.");
+          if (!current && pending?.clientId !== result.clientId) throw new ChatGPTError("connection_changed", "The pending ChatGPT registration changed. Try again.");
           const profile: StoredProfile = { ...result, id: prepared.id, label: current?.label ?? pending?.label ?? prepared.label };
           latest.profiles = [...latest.profiles.filter((entry) => entry.id !== profile.id), profile];
           latest.pendingRegistrations = latest.pendingRegistrations.filter((entry) => entry.id !== profile.id);
           latest.activeProfileId = profile.id;
           await store.write(latest);
           return latest;
-        }, signal);
+        }, signal).catch(async (error: unknown) => {
+          // Another host can forget the registration while this callback is exchanging its code.
+          if (error instanceof ChatGPTError && error.code === "connection_changed") {
+            await revokeConnection(result, fetchImpl).catch(() => undefined);
+          }
+          throw error;
+        });
         return publish(safeSession(saved));
       } catch (error) {
         const typed = asError(error);
@@ -361,6 +425,10 @@ export function createChatGPT(config: ChatGPTConfig): ChatGPTClient {
     },
 
     async listProfiles() { return safeProfiles(await read()); },
+    async getAccounts() {
+      const saved = await read();
+      return { profiles: safeProfiles(saved), activeProfileId: saved.activeProfileId };
+    },
 
     async selectProfile(id) {
       assertIdle();
@@ -385,29 +453,15 @@ export function createChatGPT(config: ChatGPTConfig): ChatGPTClient {
     },
 
     async disconnect(profileId?: string) {
-      if (changingProfile) throw new ChatGPTError("connection_busy", "A connection change is already in progress.");
-      changingProfile = true;
-      cancelRequests();
-      pendingSignIn?.abort();
-      let revocationFailed = false;
-      try {
-        const saved = await store.withLock(async () => {
-          const latest = (await store.read()) ?? emptyState();
-          const profile = selectedProfile(latest, profileId);
-          if (profile) {
-            if (profile.credentials || profile.pendingRefresh) {
-              try { await revokeConnection(profile, fetchImpl); }
-              catch { revocationFailed = true; }
-            }
-            latest.profiles = latest.profiles.map((entry) => entry.id === profile.id ? withoutCredentials(profile, "disconnected") : entry);
-            await store.write(latest);
-          }
-          return latest;
-        });
-        const error = revocationFailed ? new ChatGPTError("revocation_failed", "Local credentials were removed, but remote disconnection could not be confirmed. Disconnect the app in ChatGPT Settings.", true) : undefined;
-        publish({ ...safeSession(saved), ...(error ? { error: error.toJSON() } : {}) });
-        if (error) throw error;
-      } finally { changingProfile = false; }
+      if (await endSession(profileId, false) === "unconfirmed") {
+        const error = new ChatGPTError("revocation_failed", "Local credentials were removed, but remote disconnection could not be confirmed. Disconnect the app in ChatGPT Settings.", true);
+        publish({ ...state, error: error.toJSON() });
+        throw error;
+      }
+    },
+    removeProfile(id) {
+      if (!id) throw new ChatGPTError("invalid_config", "Select a ChatGPT registration to remove.");
+      return endSession(id, true);
     },
 
     async getGrantFingerprint(profileId?: string) {

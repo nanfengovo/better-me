@@ -180,7 +180,14 @@ export function projectResume(
       phone: isResumeProfileVisible(view, "phone") ? base.profile.phone : undefined,
       links: isResumeProfileVisible(view, "links") ? base.profile.links : [],
       targetRoles: isResumeProfileVisible(view, "targetRoles") && isResumeSectionVisible(view, "summary") ? base.profile.targetRoles.map((r) => pickLocale(r, locale)) : [],
-      traits: isResumeProfileVisible(view, "traits") && isResumeSectionVisible(view, "summary") ? base.profile.traits : [],
+      traits: isResumeProfileVisible(view, "traits") && isResumeSectionVisible(view, "summary")
+        ? base.profile.traits.map(trait => {
+          const translations = base.profile.traitTranslations;
+          return locale === "en" && translations && Object.hasOwn(translations, trait)
+            ? translations[trait]?.trim() || trait
+            : trait;
+        })
+        : [],
     },
     experiences: visibleExperiences,
   };

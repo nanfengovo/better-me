@@ -146,3 +146,17 @@ test("the prompt treats unmentioned skills as unknown and makes no prior truth-v
   assert.match(prompt, /不是能力认证或录用概率/);
   assert.doesNotMatch(prompt, /已通过事实库校验/);
 });
+
+test("D-6: analyzeJdMatch excludes suggestions whose suggestedText introduces uncited numbers, unbacked ownership, or whitespace-only text", async (t) => {
+  const suggestions = [
+    proposal(),
+    proposal({ suggestedText: "   " }),
+    proposal({ suggestedText: "维护订单接口，将 P99 响应延迟降低 80%，支撑 2万QPS。" }),
+    proposal({ suggestedText: "独立主导上线订单接口，优化异常重试与链路追踪。" }),
+    proposal({ suggestedText: "维护订单接口，节约成本 $50万。" }),
+  ];
+  mockReport(t, rawReport({ tailoredSuggestions: suggestions }));
+  const report = await analyzeJdMatch(config, resume(), jdText);
+  assert.equal(report.tailoredSuggestions.length, 1);
+  assert.equal(report.unverifiedSuggestionCount, suggestions.length - 1);
+});

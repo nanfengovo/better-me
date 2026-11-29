@@ -124,14 +124,67 @@ const TECH_KEYWORDS = [
   "ABP", "AI Agent", "RAG", "LLM"
 ];
 
+const TECH_KEYWORDS_SET = new Set(TECH_KEYWORDS);
+const CJK_CHAR_REGEX = /[\u4e00-\u9fff]/;
+const CAN_UPPER_REGEX = /(?:^|[^a-zA-Z0-9#+])CAN(?=[^a-zA-Z0-9#+]|$)/;
+const CAN_CN_REGEX = /(?:^|[^a-zA-Z0-9#+])can\s*(?:总线|协议|通讯|open)(?=[^a-zA-Z0-9#+]|$)/i;
+const GO_TOKEN_REGEX = /(?:^|[^a-zA-Z0-9#+])(go)(?=[^a-zA-Z0-9#+]|$)/gi;
+const LOWER_ALPHA_BEFORE_REGEX = /[a-z]\s+$/;
+const LOWER_ALPHA_AFTER_REGEX = /^\s+[a-z]/;
+const COMMON_ACTION_TERMS = [
+  "单元测试", "需求分析", "技术手册", "接口文档", "现场调试", "试运行",
+  "工艺控制", "数据采集", "生产联动", "新技术", "排障", "故障", "稳定性",
+  "重连", "上位机", "传感器", "工控机", "死锁", "高并发", "避障", "心跳",
+  "性能优化", "软硬件", "落地", "架构", "通讯", "调度", "异常",
+] as const;
+const INDUSTRIAL_KEYWORDS = new Set(["PLC", "Modbus", "S7", "MES", "WCS", "RCS", "上位机", "传感器", "工控机"]);
+const BACKEND_KEYWORDS = new Set(["Redis", "高并发", "SQL Server", "MySQL", "性能优化", "分布式", "微服务"]);
+const SUMMARY_SPLIT_REGEX = /[\s,，;；、]/;
+const QUANTIFIED_REGEX = /\d+(%|倍|万|ms|TPS|QPS|次|个|台|人)/i;
+const techKeywordRegexCache = new Map<string, RegExp>();
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function getTechKeywordRegex(kw: string): RegExp {
+  let regex = techKeywordRegexCache.get(kw);
+  if (!regex) {
+    regex = new RegExp(`(?:^|[^a-zA-Z0-9#+])${escapeRegExp(kw)}(?=[^a-zA-Z0-9#+]|$)`, "i");
+    if (techKeywordRegexCache.size >= 512) techKeywordRegexCache.clear();
+    techKeywordRegexCache.set(kw, regex);
+  }
+  return regex;
+}
+
+function matchesTechKeyword(text: string, kw: string): boolean {
+  if (!kw || !text) return false;
+  if (CJK_CHAR_REGEX.test(kw)) {
+    return text.includes(kw);
+  }
+  if (kw === "CAN") {
+    return CAN_UPPER_REGEX.test(text) || CAN_CN_REGEX.test(text);
+  }
+  if (kw === "Go") {
+    const goMatches = text.matchAll(GO_TOKEN_REGEX);
+    for (const m of goMatches) {
+      const token = m[1]!;
+      if (token !== "go") return true;
+      const start = m.index! + m[0].length - token.length;
+      const before = text.slice(Math.max(0, start - 16), start);
+      const after = text.slice(start + token.length, start + token.length + 16);
+      if (!LOWER_ALPHA_BEFORE_REGEX.test(before) && !LOWER_ALPHA_AFTER_REGEX.test(after)) return true;
+    }
+    return false;
+  }
+  return getTechKeywordRegex(kw).test(text);
+}
+
 function extractKeywords(text: string): string[] {
   const found: string[] = [];
   for (const kw of TECH_KEYWORDS) {
-    const kwLower = kw.toLowerCase();
-    // exact word boundary or chinese text inclusion
-    const regex = new RegExp(`(^|[^a-zA-Z0-9#+])${kwLower.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}([^a-zA-Z0-9#+]|$)`, "i");
-    if (regex.test(text) || (/[一-龥]/.test(kw) && text.includes(kw))) {
-      if (!found.includes(kw)) found.push(kw);
+    if (matchesTechKeyword(text, kw)) {
+      found.push(kw);
     }
   }
   return found;
@@ -303,14 +356,17 @@ export function alignJdWithResume(
     ...decomposedJd.preferredQualifications,
   ];
 
-  const COMMON_ACTION_TERMS = [
-    "单元测试", "需求分析", "技术手册", "接口文档", "现场调试", "试运行",
-    "工艺控制", "数据采集", "生产联动", "新技术", "排障", "故障", "稳定性",
-    "重连", "上位机", "传感器", "工控机", "死锁", "高并发", "避障", "心跳",
-    "性能优化", "软硬件", "落地", "架构", "通讯", "调度", "异常"
-  ];
-
-  const allResumeSkills = (resume.skills || []).map((s) => s.toLowerCase());
+  const allResumeSkills = resume.skills || [];
+  const allResumeSkillsLower = new Set(allResumeSkills.map((s) => s.trim().toLowerCase()));
+  const skillMatchCache = new Map<string, boolean>();
+  const skillMatchesKeyword = (kw: string, kwLower: string): boolean => {
+    let matched = skillMatchCache.get(kw);
+    if (matched === undefined) {
+      matched = allResumeSkillsLower.has(kwLower) || allResumeSkills.some((s) => matchesTechKeyword(s, kw));
+      skillMatchCache.set(kw, matched);
+    }
+    return matched;
+  };
 
   const resumeClaims: Array<{
     claimId: string;
@@ -318,25 +374,31 @@ export function alignJdWithResume(
     expId: string;
     expOrg: string;
     expTitle: string;
-    keywords: string[];
+    keywordSet: Set<string>;
     techStack: string[];
+    techStackLower: Set<string>;
+    techStackMatchCache: Map<string, boolean>;
     isQuantified: boolean;
   }> = [];
 
   for (const exp of resume.experiences) {
-    const expTech = (exp.techStack || []).map((t) => t.toLowerCase());
+    const expTech = exp.techStack || [];
+    const expTechLower = new Set(expTech.map((t) => t.trim().toLowerCase()));
+    const expTechMatchCache = new Map<string, boolean>();
     for (const claim of exp.claims) {
       const claimText = claim.text || "";
       const claimKeywords = extractKeywords(claimText);
-      const isQuantified = /\d+(%|倍|万|ms|TPS|QPS|次|个|台|人)/i.test(claimText);
+      const isQuantified = QUANTIFIED_REGEX.test(claimText);
       resumeClaims.push({
         claimId: claim.id,
         text: claimText,
         expId: exp.id,
         expOrg: exp.org || "",
         expTitle: exp.title || "",
-        keywords: claimKeywords,
+        keywordSet: new Set(claimKeywords),
         techStack: expTech,
+        techStackLower: expTechLower,
+        techStackMatchCache: expTechMatchCache,
         isQuantified,
       });
     }
@@ -345,11 +407,12 @@ export function alignJdWithResume(
   let verifiedCount = 0;
   let weakCount = 0;
   let gapCount = 0;
+  const eduStr = resume.educationSummary?.trim() || resume.profile?.education?.trim();
+  const actualEduRank = eduStr ? degreeRank(eduStr) : undefined;
 
   for (const jdItem of allJdItems) {
     // 1. Education specific alignment
     if (jdItem.category === "education") {
-      const eduStr = resume.educationSummary?.trim() || resume.profile?.education?.trim();
       if (!eduStr) {
         gapCount++;
         alignments.push({
@@ -362,7 +425,7 @@ export function alignJdWithResume(
         continue;
       }
       const required = degreeRank(jdItem.originalQuote);
-      const actual = degreeRank(eduStr);
+      const actual = actualEduRank;
       if (required !== undefined && actual !== undefined && actual < required) {
         gapCount++;
         alignments.push({
@@ -391,35 +454,50 @@ export function alignJdWithResume(
     }
 
     const itemKeywords = jdItem.keywords;
+    const preparedKeywords = itemKeywords.map((kw) => ({
+      kw,
+      kwLower: kw.toLowerCase(),
+      isKnown: TECH_KEYWORDS_SET.has(kw),
+    }));
+    const matchedActionTerms = COMMON_ACTION_TERMS.filter((term) => jdItem.summary.includes(term));
+    const summaryTokens = jdItem.summary
+      .split(SUMMARY_SPLIT_REGEX)
+      .filter((t) => (t.length >= 3 || TECH_KEYWORDS_SET.has(t)) && t.length <= 12)
+      .map((token) => ({ token, isCjk: CJK_CHAR_REGEX.test(token) }));
     let bestMatch: (typeof resumeClaims)[0] | null = null;
     let maxOverlap = 0;
 
     for (const claim of resumeClaims) {
       let overlap = 0;
-      for (const kw of itemKeywords) {
-        const kwLower = kw.toLowerCase();
-        if (claim.text.toLowerCase().includes(kwLower)) {
+      for (const { kw, kwLower, isKnown } of preparedKeywords) {
+        if (isKnown ? claim.keywordSet.has(kw) : matchesTechKeyword(claim.text, kw)) {
           overlap += 2;
-        } else if (claim.techStack.includes(kwLower)) {
-          overlap += 1.5;
-        } else if (allResumeSkills.includes(kwLower)) {
-          overlap += 1;
+        } else {
+          let inTechStack = claim.techStackMatchCache.get(kw);
+          if (inTechStack === undefined) {
+            inTechStack = claim.techStackLower.has(kwLower) || claim.techStack.some((t) => matchesTechKeyword(t, kw));
+            claim.techStackMatchCache.set(kw, inTechStack);
+          }
+          if (inTechStack) {
+            overlap += 1.5;
+          } else if (skillMatchesKeyword(kw, kwLower)) {
+            overlap += 1;
+          }
         }
       }
 
       // Match common engineering action/domain terms
-      for (const term of COMMON_ACTION_TERMS) {
-        if (jdItem.summary.includes(term) && claim.text.includes(term)) {
+      for (const term of matchedActionTerms) {
+        if (claim.text.includes(term)) {
           overlap += 1.5;
         }
       }
 
       // Sentence segment / punctuation token matching
-      const summaryTokens = jdItem.summary
-        .split(/[\s,，;；、]/)
-        .filter((t) => t.length >= 3 && t.length <= 12);
-      for (const token of summaryTokens) {
-        if (claim.text.includes(token)) overlap += 1;
+      for (const { token, isCjk } of summaryTokens) {
+        if (isCjk ? claim.text.includes(token) : matchesTechKeyword(claim.text, token)) {
+          overlap += 1;
+        }
       }
 
       if (overlap > maxOverlap) {
@@ -524,12 +602,8 @@ export function alignJdWithResume(
   for (const item of weakOrGapItems) {
     if (interviewDefenses.length >= 4) break;
     const keywords = item.jdItem.keywords;
-    const isIndustrial = keywords.some((k) =>
-      ["PLC", "Modbus", "S7", "MES", "WCS", "RCS", "上位机", "传感器", "工控机"].includes(k)
-    );
-    const isBackend = keywords.some((k) =>
-      ["Redis", "高并发", "SQL Server", "MySQL", "性能优化", "分布式", "微服务"].includes(k)
-    );
+    const isIndustrial = keywords.some((k) => INDUSTRIAL_KEYWORDS.has(k));
+    const isBackend = keywords.some((k) => BACKEND_KEYWORDS.has(k));
 
     if (isIndustrial) {
       interviewDefenses.push({

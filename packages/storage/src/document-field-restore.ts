@@ -1,4 +1,4 @@
-import { ResumeThemeIdSchema, ResumeThemeOverridesSchema, type Experience, type FactClaim, type Profile, type ResumeImportSource, type ResumeLayout, type ResumeProfileField, type ResumeSectionId, type ResumeThemeOverrides, type ResumeView, type TextStyleRange } from "@better-me/core";
+import { ResumeThemeIdSchema, ResumeThemeOverridesSchema, type Experience, type FactClaim, type PersonalStatement, type Profile, type ResumeImportSource, type ResumeLayout, type ResumeProfileField, type ResumeSectionId, type ResumeThemeOverrides, type ResumeView, type TextStyleRange } from "@better-me/core";
 import type { BetterMeDocument } from "./types.js";
 
 type ExperienceField = "type" | "org" | "title" | "projectName" | "start" | "end" | "url" | "techStack";
@@ -15,6 +15,7 @@ export type DocumentFieldTarget =
   | { scope: "claim"; experienceId: string; claimId: string; field: ClaimField; locale?: "zh" | "en" }
   | { scope: "experience-item"; experienceId: string }
   | { scope: "claim-item"; experienceId: string; claimId: string }
+  | { scope: "personal-statement"; statementId: string }
   | { scope: "view-item"; viewId: string }
   | { scope: "order"; collection: "experiences" | "views"; experienceId?: never }
   | { scope: "order"; collection: "claims"; experienceId: string }
@@ -52,129 +53,258 @@ function same(a: unknown, b: unknown): boolean {
   const ak = Object.keys(a), bk = Object.keys(b);
   return ak.length === bk.length && ak.every((key) => own(b, key) && same((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key]));
 }
-function uniqueIds(document: BetterMeDocument): boolean {
-  const unique = (ids: string[]) => new Set(ids).size === ids.length;
-  return unique(document.factBase.experiences.map((item) => item.id)) && unique(document.resumeViews.map((item) => item.id)) &&
-    unique(document.factBase.experiences.flatMap((item) => item.claims.map((claim) => claim.id)));
+function hasUniqueIds(items: readonly { id: string }[]): boolean {
+  const seen = new Set<string>();
+  for (const item of items) {
+    if (seen.has(item.id)) return false;
+    seen.add(item.id);
+  }
+  return true;
 }
-function experience(document: BetterMeDocument, id: string) { return document.factBase.experiences.find((item) => item.id === id); }
-function claim(document: BetterMeDocument, experienceId: string, claimId: string) { return experience(document, experienceId)?.claims.find((item) => item.id === claimId); }
-function view(document: BetterMeDocument, id: string) { return document.resumeViews.find((item) => item.id === id); }
-function styleText(document: BetterMeDocument, key: string): string | undefined {
+function hasUniqueClaimIds(experiences: readonly Experience[]): boolean {
+  const seen = new Set<string>();
+  for (const exp of experiences) {
+    for (const claim of exp.claims) {
+      if (seen.has(claim.id)) return false;
+      seen.add(claim.id);
+    }
+  }
+  return true;
+}
+function uniqueIds(document: BetterMeDocument): boolean {
+  return hasUniqueIds(document.factBase.experiences)
+    && hasUniqueIds(document.resumeViews)
+    && hasUniqueClaimIds(document.factBase.experiences)
+    && hasUniqueIds(document.factBase.personalStatements ?? [])
+    && document.resumeViews.every((item) => !item.isolatedFactBase || (
+      hasUniqueIds(item.isolatedFactBase.experiences)
+      && hasUniqueClaimIds(item.isolatedFactBase.experiences)
+    ));
+}
+export type DocumentDiffLookup = {
+  readonly uniqueIds: boolean;
+  readonly experiences: Map<string, Experience>;
+  readonly claimsByExperience: Map<string, Map<string, FactClaim>>;
+  readonly allClaims: Map<string, FactClaim>;
+  readonly views: Map<string, ResumeView>;
+  readonly statements: Map<string, PersonalStatement>;
+  readonly supersededStatements: Set<string>;
+  readonly traits: Set<string>;
+};
+export function createDocumentDiffLookup(document: BetterMeDocument): DocumentDiffLookup {
+  const experiences = new Map<string, Experience>();
+  const claimsByExperience = new Map<string, Map<string, FactClaim>>();
+  const allClaims = new Map<string, FactClaim>();
+  for (const exp of document.factBase.experiences) {
+    if (!experiences.has(exp.id)) experiences.set(exp.id, exp);
+    let expClaims = claimsByExperience.get(exp.id);
+    if (!expClaims) {
+      expClaims = new Map<string, FactClaim>();
+      claimsByExperience.set(exp.id, expClaims);
+    }
+    for (const entry of exp.claims) {
+      if (!expClaims.has(entry.id)) expClaims.set(entry.id, entry);
+      if (!allClaims.has(entry.id)) allClaims.set(entry.id, entry);
+    }
+  }
+  const views = new Map<string, ResumeView>();
+  for (const item of document.resumeViews) if (!views.has(item.id)) views.set(item.id, item);
+  const statements = new Map<string, PersonalStatement>();
+  for (const item of document.factBase.personalStatements ?? []) if (!statements.has(item.id)) statements.set(item.id, item);
+  return {
+    uniqueIds: uniqueIds(document),
+    experiences,
+    claimsByExperience,
+    allClaims,
+    views,
+    statements,
+    supersededStatements: supersededStatementIds(document.factBase.personalStatements),
+    traits: new Set(document.factBase.profile.traits),
+  };
+}
+function experience(document: BetterMeDocument, id: string, lookup?: DocumentDiffLookup) {
+  return lookup ? lookup.experiences.get(id) : document.factBase.experiences.find((item) => item.id === id);
+}
+function claim(document: BetterMeDocument, experienceId: string, claimId: string, lookup?: DocumentDiffLookup) {
+  return lookup ? lookup.claimsByExperience.get(experienceId)?.get(claimId) : experience(document, experienceId)?.claims.find((item) => item.id === claimId);
+}
+function personalStatement(document: BetterMeDocument, id: string, lookup?: DocumentDiffLookup) {
+  return lookup ? lookup.statements.get(id) : document.factBase.personalStatements?.find((item) => item.id === id);
+}
+function supersededStatementIds(statements?: readonly PersonalStatement[]): Set<string> {
+  const ids = new Set<string>();
+  for (const item of statements ?? []) if (item.supersedes && item.supersedes !== item.id) ids.add(item.supersedes);
+  return ids;
+}
+function view(document: BetterMeDocument, id: string, lookup?: DocumentDiffLookup) {
+  return lookup ? lookup.views.get(id) : document.resumeViews.find((item) => item.id === id);
+}
+function viewFactBase(document: BetterMeDocument, candidate?: ResumeView) { return candidate?.isolatedFactBase ?? document.factBase; }
+function styleText(document: BetterMeDocument, key: string, candidate?: ResumeView, lookup?: DocumentDiffLookup): string | undefined {
+  const base = viewFactBase(document, candidate);
   const profile = key.match(/^profile:(displayName|headline):(zh|en)$/);
-  if (profile) return document.factBase.profile[profile[1] as "displayName" | "headline"]?.[profile[2] as "zh" | "en"] ?? "";
+  if (profile) return base.profile[profile[1] as "displayName" | "headline"]?.[profile[2] as "zh" | "en"] ?? "";
   const match = key.match(/^claim:(.+):(zh|en)$/);
   if (!match) return undefined;
-  const item = document.factBase.experiences.flatMap((entry) => entry.claims).find((entry) => entry.id === match[1]);
+  let item: FactClaim | undefined;
+  if (!candidate?.isolatedFactBase && lookup) {
+    item = lookup.allClaims.get(match[1]!);
+  } else {
+    for (const exp of base.experiences) {
+      const found = exp.claims.find((entry) => entry.id === match[1]);
+      if (found) { item = found; break; }
+    }
+  }
   return item ? item.text[match[2] as "zh" | "en"] ?? "" : undefined;
 }
 function localizedValue(object: object, field: string, locale?: "zh" | "en"): unknown {
   const value = (object as Record<string, unknown>)[field];
   return locale ? (value as Record<string, unknown> | undefined)?.[locale] : value;
 }
-function read(document: BetterMeDocument, target: DocumentFieldTarget): unknown {
+function read(document: BetterMeDocument, target: DocumentFieldTarget, lookup?: DocumentDiffLookup): unknown {
   switch (target.scope) {
     case "profile": return localizedValue(document.factBase.profile, target.field, target.locale);
     case "source": return document.factBase.importSource?.[target.field];
     case "source-item": return document.factBase.importSource;
-    case "experience": { const item = experience(document, target.experienceId); return item && localizedValue(item, target.field, target.locale); }
-    case "claim": { const item = claim(document, target.experienceId, target.claimId); return item && localizedValue(item, target.field, target.locale); }
-    case "experience-item": return experience(document, target.experienceId);
-    case "claim-item": return claim(document, target.experienceId, target.claimId);
-    case "view-item": return view(document, target.viewId);
+    case "experience": { const item = experience(document, target.experienceId, lookup); return item && localizedValue(item, target.field, target.locale); }
+    case "claim": { const item = claim(document, target.experienceId, target.claimId, lookup); return item && localizedValue(item, target.field, target.locale); }
+    case "experience-item": return experience(document, target.experienceId, lookup);
+    case "claim-item": return claim(document, target.experienceId, target.claimId, lookup);
+    case "personal-statement": return personalStatement(document, target.statementId, lookup);
+    case "view-item": return view(document, target.viewId, lookup);
     case "order": return target.collection === "experiences" ? document.factBase.experiences.map((item) => item.id)
-      : target.collection === "views" ? document.resumeViews.map((item) => item.id) : experience(document, target.experienceId!)?.claims.map((item) => item.id);
-    case "view": return view(document, target.viewId)?.[target.field];
-    case "selection": { const item = view(document, target.viewId); return item && (target.field === "experiences"
+      : target.collection === "views" ? document.resumeViews.map((item) => item.id) : experience(document, target.experienceId!, lookup)?.claims.map((item) => item.id);
+    case "view": return view(document, target.viewId, lookup)?.[target.field];
+    case "selection": { const item = view(document, target.viewId, lookup); return item && (target.field === "experiences"
       ? { mode: item.experienceSelection, ids: item.includedExperienceIds } : { mode: item.claimSelection, ids: item.includedClaimIds }); }
-    case "layout": return view(document, target.viewId)?.layout?.[target.field];
-    case "theme-token": return (view(document, target.viewId)?.themeOverrides?.[target.group] as Record<string, unknown> | undefined)?.[target.field];
-    case "section-visibility": return view(document, target.viewId)?.sectionVisibility?.[target.field];
-    case "profile-visibility": return view(document, target.viewId)?.profileVisibility?.[target.field];
-    case "text-style": return view(document, target.viewId)?.textStyles?.[target.key];
+    case "layout": return view(document, target.viewId, lookup)?.layout?.[target.field];
+    case "theme-token": return (view(document, target.viewId, lookup)?.themeOverrides?.[target.group] as Record<string, unknown> | undefined)?.[target.field];
+    case "section-visibility": return view(document, target.viewId, lookup)?.sectionVisibility?.[target.field];
+    case "profile-visibility": return view(document, target.viewId, lookup)?.profileVisibility?.[target.field];
+    case "text-style": return view(document, target.viewId, lookup)?.textStyles?.[target.key];
     case "active-view": return document.activeResumeId;
   }
 }
-function structuralGuard(document: BetterMeDocument, target: DocumentFieldTarget): unknown {
-  if (target.scope === "text-style") return { text: styleText(document, target.key), exists: !!view(document, target.viewId) };
+function structuralGuard(document: BetterMeDocument, target: DocumentFieldTarget, lookup?: DocumentDiffLookup): unknown {
+  if (target.scope === "text-style") {
+    const candidate = view(document, target.viewId, lookup);
+    return { text: styleText(document, target.key, candidate, lookup), exists: !!candidate };
+  }
   if (target.scope === "source") return !!document.factBase.importSource;
-  if (target.scope === "experience" || target.scope === "claim") return { experience: !!experience(document, target.experienceId), claim: target.scope === "claim" ? !!claim(document, target.experienceId, target.claimId) : true };
+  if (target.scope === "experience" || target.scope === "claim") return { experience: !!experience(document, target.experienceId, lookup), claim: target.scope === "claim" ? !!claim(document, target.experienceId, target.claimId, lookup) : true };
   if (target.scope === "experience-item") return document.factBase.experiences.map((item) => item.id);
-  if (target.scope === "claim-item") return experience(document, target.experienceId)?.claims.map((item) => item.id);
+  if (target.scope === "claim-item") return experience(document, target.experienceId, lookup)?.claims.map((item) => item.id);
+  if (target.scope === "personal-statement") return (document.factBase.personalStatements ?? []).map((item) => item.id);
   if (target.scope === "view-item") return document.resumeViews.map((item) => item.id);
-  if ("viewId" in target) return !!view(document, target.viewId);
+  if ("viewId" in target) return !!view(document, target.viewId, lookup);
   return null;
 }
-function missingReferences(document: BetterMeDocument, candidate: ResumeView): boolean {
-  const experiences = new Set(document.factBase.experiences.map((item) => item.id));
-  const claims = new Set(document.factBase.experiences.flatMap((item) => item.claims.map((entry) => entry.id)));
-  return candidate.includedExperienceIds.some((id) => !experiences.has(id)) || candidate.includedClaimIds.some((id) => !claims.has(id)) ||
-    Object.keys(candidate.textStyles ?? {}).some((key) => styleText(document, key) === undefined);
+function missingReferences(document: BetterMeDocument, candidate: ResumeView, lookup?: DocumentDiffLookup): boolean {
+  const base = candidate.isolatedFactBase ?? document.factBase;
+  const experiences = !candidate.isolatedFactBase && lookup ? lookup.experiences : new Set(base.experiences.map((item) => item.id));
+  const claims = !candidate.isolatedFactBase && lookup ? lookup.allClaims : new Set(base.experiences.flatMap((item) => item.claims.map((entry) => entry.id)));
+  return Boolean(candidate.careerTaskReceipt && (!candidate.isolatedFactBase || candidate.careerTaskReceipt.resumeId !== candidate.id)) ||
+    candidate.includedExperienceIds.some((id) => !experiences.has(id)) || candidate.includedClaimIds.some((id) => !claims.has(id)) ||
+    Object.keys(candidate.textStyles ?? {}).some((key) => styleText(document, key, candidate, lookup) === undefined);
 }
-function dependencyGuard(document: BetterMeDocument, target: DocumentFieldTarget, desired: unknown): unknown {
-  if (target.scope === "claim" && target.field === "metric" && (desired as FactClaim["metric"])?.confirmed) return claim(document, target.experienceId, target.claimId)?.text;
-  if (target.scope === "view-item" && desired) return Object.keys((desired as ResumeView).textStyles ?? {}).map((key) => [key, styleText(document, key)]);
+function dependencyGuard(document: BetterMeDocument, target: DocumentFieldTarget, desired: unknown, lookup?: DocumentDiffLookup): unknown {
+  if (target.scope === "profile" && target.field === "traitTranslations" && desired) {
+    const known = lookup ? lookup.traits : new Set(document.factBase.profile.traits);
+    return Object.keys(desired as Record<string, string>).every((key) => known.has(key));
+  }
+  if (target.scope === "claim" && target.field === "metric" && (desired as FactClaim["metric"])?.confirmed) return claim(document, target.experienceId, target.claimId, lookup)?.text;
+  if (target.scope === "personal-statement" && desired) {
+    return {
+      superseded: (lookup ? lookup.supersededStatements : supersededStatementIds(document.factBase.personalStatements)).has(target.statementId),
+      documentId: document.documentId ?? null,
+    };
+  }
+  if (target.scope === "view-item" && desired) {
+    const candidate = desired as ResumeView;
+    return candidate.isolatedFactBase ? null : Object.keys(candidate.textStyles ?? {}).map((key) => [key, styleText(document, key, undefined, lookup)]);
+  }
   return null;
 }
-function invalidDate(document: BetterMeDocument, target: DocumentFieldTarget, desired: unknown): boolean {
+function invalidDate(document: BetterMeDocument, target: DocumentFieldTarget, desired: unknown, lookup?: DocumentDiffLookup): boolean {
   if (target.scope !== "experience" || (target.field !== "start" && target.field !== "end")) return false;
-  const item = experience(document, target.experienceId);
+  const item = experience(document, target.experienceId, lookup);
   if (!item) return true;
   const start = target.field === "start" ? desired : item.start, end = target.field === "end" ? desired : item.end;
   return typeof start === "string" && typeof end === "string" && /^\d{4}-(0[1-9]|1[0-2])$/.test(start) && /^\d{4}-(0[1-9]|1[0-2])$/.test(end) && end < start;
 }
-function unavailable(before: BetterMeDocument, after: BetterMeDocument, target: DocumentFieldTarget): string | undefined {
-  if (!uniqueIds(before) || !uniqueIds(after)) return "文档存在重复经历、要点或简历 ID，无法安全定位单项。";
-  if (target.scope === "view" && target.field === "themeId" && !ResumeThemeIdSchema.optional().safeParse(read(after, target)).success ||
-    target.scope === "theme-token" && !ResumeThemeOverridesSchema.safeParse({ [target.group]: { [target.field]: read(after, target) } }).success) return "主题设置不符合当前支持的颜色、字体或装饰规范，不能恢复此项。";
+function unavailable(before: BetterMeDocument, after: BetterMeDocument, target: DocumentFieldTarget, beforeLookup?: DocumentDiffLookup, afterLookup?: DocumentDiffLookup): string | undefined {
+  if (!(beforeLookup ? beforeLookup.uniqueIds : uniqueIds(before)) || !(afterLookup ? afterLookup.uniqueIds : uniqueIds(after))) return "文档存在重复经历、要点或简历 ID，无法安全定位单项。";
+  if (target.scope === "view" && target.field === "themeId" && !ResumeThemeIdSchema.optional().safeParse(read(after, target, afterLookup)).success ||
+    target.scope === "theme-token" && !ResumeThemeOverridesSchema.safeParse({ [target.group]: { [target.field]: read(after, target, afterLookup) } }).success) return "主题设置不符合当前支持的颜色、字体或装饰规范，不能恢复此项。";
   if (target.scope === "source" && (!before.factBase.importSource || !after.factBase.importSource)) return "导入来源不存在或需整体移除，请先恢复“导入来源资料（整组）”后重新比较。";
-  if (invalidDate(before, target, read(after, target))) return "单独恢复会使结束月份早于开始月份，请先恢复另一日期后重新比较。";
+  if (invalidDate(before, target, read(after, target, afterLookup), beforeLookup)) return "单独恢复会使结束月份早于开始月份，请先恢复另一日期后重新比较。";
+  if (target.scope === "profile" && target.field === "traitTranslations") {
+    const desired = read(after, target, afterLookup) as Profile["traitTranslations"];
+    const known = beforeLookup ? beforeLookup.traits : new Set(before.factBase.profile.traits);
+    if (desired && Object.keys(desired).some((key) => !known.has(key))) return "部分英文优势对应的中文条目当前不存在，请先恢复“个人优势”后重新比较。";
+  }
+  if (target.scope === "personal-statement") {
+    const desired = personalStatement(after, target.statementId, afterLookup);
+    if (!desired) return "已确认的个人补充陈述属于长期事实台账，不能通过旧版本差异直接删除。";
+    if ((beforeLookup ? beforeLookup.supersededStatements : supersededStatementIds(before.factBase.personalStatements)).has(target.statementId)) return "该条个人补充陈述已被更新的陈述替代，不能单独恢复旧条目。";
+    if (desired.inventoryBinding?.documentId && before.documentId && desired.inventoryBinding.documentId !== before.documentId) return "该条个人补充陈述绑定于其他简历文档，不能跨文档恢复。";
+  }
   if ((target.scope === "profile" || target.scope === "experience" || target.scope === "claim") && target.locale) {
-    const owner = target.scope === "profile" ? before.factBase.profile : target.scope === "experience" ? experience(before, target.experienceId) : claim(before, target.experienceId, target.claimId);
+    const owner = target.scope === "profile" ? before.factBase.profile : target.scope === "experience" ? experience(before, target.experienceId, beforeLookup) : claim(before, target.experienceId, target.claimId, beforeLookup);
     const container = owner && localizedValue(owner, target.field) as Record<string, unknown> | undefined;
-    if (target.locale === "en" && !container && read(after, target) !== undefined) return "请先恢复该字段的中文内容，再重新比较英文内容。";
-    if (target.locale === "zh" && read(after, target) === undefined && container && own(container, "en")) return "中文字段仍有英文内容，不能连带移除；请先核对并恢复英文项。";
+    if (target.locale === "en" && !container && read(after, target, afterLookup) !== undefined) return "请先恢复该字段的中文内容，再重新比较英文内容。";
+    if (target.locale === "zh" && read(after, target, afterLookup) === undefined && container && own(container, "en")) return "中文字段仍有英文内容，不能连带移除；请先核对并恢复英文项。";
   }
   if (target.scope === "claim" || target.scope === "claim-item") {
-    if (!experience(before, target.experienceId)) return "请先恢复所属经历，再重新比较要点。";
-    if (target.scope === "claim" && !claim(before, target.experienceId, target.claimId)) return "要点已不存在，请先恢复要点。";
+    if (!experience(before, target.experienceId, beforeLookup)) return "请先恢复所属经历，再重新比较要点。";
+    if (target.scope === "claim" && !claim(before, target.experienceId, target.claimId, beforeLookup)) return "要点已不存在，请先恢复要点。";
     if (target.scope === "claim" && target.field === "metric") {
-      const next = claim(after, target.experienceId, target.claimId);
-      if (next?.metric?.confirmed && !same(claim(before, target.experienceId, target.claimId)?.text, next.text)) return "已核实指标依赖对应原文，请先恢复要点正文再重新比较。";
+      const next = claim(after, target.experienceId, target.claimId, afterLookup);
+      if (next?.metric?.confirmed && !same(claim(before, target.experienceId, target.claimId, beforeLookup)?.text, next.text)) return "已核实指标依赖对应原文，请先恢复要点正文再重新比较。";
     }
   }
-  if (target.scope === "text-style" && (styleText(before, target.key) === undefined || styleText(before, target.key) !== styleText(after, target.key))) return "格式对应的文字与当前不同，请先恢复对应文字再重新比较。";
+  if (target.scope === "text-style") {
+    const beforeView = view(before, target.viewId, beforeLookup), afterView = view(after, target.viewId, afterLookup);
+    if (styleText(before, target.key, beforeView, beforeLookup) === undefined || styleText(before, target.key, beforeView, beforeLookup) !== styleText(after, target.key, afterView, afterLookup)) return "格式对应的文字与当前不同，请先恢复对应文字再重新比较。";
+  }
   if (target.scope === "view-item") {
-    const desired = view(after, target.viewId);
+    const desired = view(after, target.viewId, afterLookup);
     if (!desired && before.resumeViews.length <= 1) return "至少需要保留一份简历，不能单独删除最后一份。";
-    if (desired && missingReferences(before, desired)) return "该简历引用当前不存在的经历、要点或格式原文，请先恢复这些内容。";
-    if (desired && Object.keys(desired.textStyles ?? {}).some((key) => styleText(before, key) !== styleText(after, key))) return "该简历格式依赖不同的原文，请先恢复对应正文。";
+    if (desired && missingReferences(before, desired, beforeLookup)) return "该简历引用当前不存在的经历、要点或格式原文，请先恢复这些内容。";
+    if (desired && !desired.isolatedFactBase && Object.keys(desired.textStyles ?? {}).some((key) => styleText(before, key, undefined, beforeLookup) !== styleText(after, key, undefined, afterLookup))) return "该简历格式依赖不同的原文，请先恢复对应正文。";
   }
   if (target.scope === "selection") {
-    const desired = view(after, target.viewId);
+    const currentView = view(before, target.viewId, beforeLookup), desired = view(after, target.viewId, afterLookup);
     if (desired) {
+      const base = currentView?.isolatedFactBase ?? before.factBase;
       const ids = target.field === "experiences" ? desired.includedExperienceIds : desired.includedClaimIds;
-      const known = new Set(target.field === "experiences" ? before.factBase.experiences.map((item) => item.id) : before.factBase.experiences.flatMap((item) => item.claims.map((entry) => entry.id)));
+      const known = !currentView?.isolatedFactBase && beforeLookup
+        ? (target.field === "experiences" ? beforeLookup.experiences : beforeLookup.allClaims)
+        : new Set(target.field === "experiences" ? base.experiences.map((item) => item.id) : base.experiences.flatMap((item) => item.claims.map((entry) => entry.id)));
       if (ids.some((id) => !known.has(id))) return "所选内容当前不存在，请先恢复相应经历或要点。";
     }
   }
-  if (target.scope === "active-view" && !view(before, after.activeResumeId)) return "目标简历当前不存在，请先恢复该简历。";
+  if (target.scope === "active-view" && !view(before, after.activeResumeId, beforeLookup)) return "目标简历当前不存在，请先恢复该简历。";
   return undefined;
 }
 
 /** Build an opaque, immutable review handle. Callers never parse display labels. */
 export function createDocumentFieldChange(before: BetterMeDocument, after: BetterMeDocument, target: DocumentFieldTarget,
-  display: Pick<DocumentFieldChange, "label" | "before" | "after" | "kind">): DocumentFieldChange {
-  const reason = unavailable(before, after, target);
+  display: Pick<DocumentFieldChange, "label" | "before" | "after" | "kind">,
+  context?: { before: DocumentDiffLookup; after: DocumentDiffLookup }): DocumentFieldChange {
+  const beforeLookup = context?.before, afterLookup = context?.after;
+  const reason = unavailable(before, after, target, beforeLookup, afterLookup);
   const change = { ...display, restore: Object.freeze({ available: !reason, ...(reason ? { reason } : {}) }) } as DocumentFieldChange;
   Object.defineProperties(change, {
     id: { value: JSON.stringify(target), enumerable: false },
     target: { value: Object.freeze(structuredClone(target)), enumerable: false },
   });
   const sourceOrder = target.scope === "experience-item" ? after.factBase.experiences.map((item) => item.id)
-    : target.scope === "claim-item" ? experience(after, target.experienceId)?.claims.map((item) => item.id)
+    : target.scope === "claim-item" ? experience(after, target.experienceId, afterLookup)?.claims.map((item) => item.id)
+    : target.scope === "personal-statement" ? (after.factBase.personalStatements ?? []).map((item) => item.id)
     : target.scope === "view-item" ? after.resumeViews.map((item) => item.id) : undefined;
-  snapshots.set(change, structuredClone({ expected: read(before, target), value: read(after, target), guard: structuralGuard(before, target), dependencies: dependencyGuard(before, target, read(after, target)), sourceOrder }));
+  const desired = read(after, target, afterLookup);
+  snapshots.set(change, structuredClone({ expected: read(before, target, beforeLookup), value: desired, guard: structuralGuard(before, target, beforeLookup), dependencies: dependencyGuard(before, target, desired, beforeLookup), sourceOrder }));
   return Object.freeze(change);
 }
 
@@ -230,12 +360,29 @@ function rebaseRanges(previous: string, next: string, ranges: TextStyleRange[]):
   ].filter((range) => range.start < range.end));
 }
 function repairDependencies(before: BetterMeDocument, next: BetterMeDocument, adjustments: string[]) {
+  const nextTraits = new Set(next.factBase.profile.traits);
+  const removedTraits = new Set(before.factBase.profile.traits.filter((trait) => !nextTraits.has(trait)));
+  if (removedTraits.size && next.factBase.profile.traitTranslations) {
+    const currentTranslations = next.factBase.profile.traitTranslations;
+    const entries = Object.entries(currentTranslations).filter(([key]) => !removedTraits.has(key));
+    if (entries.length !== Object.keys(currentTranslations).length) {
+      if (entries.length) {
+        const cleaned: Record<string, string> = {};
+        for (const [key, val] of entries) assign(cleaned, key, val);
+        assign(next.factBase.profile, "traitTranslations", cleaned);
+      } else {
+        assign(next.factBase.profile, "traitTranslations", undefined);
+      }
+      adjustments.push("已清理已移除个人优势对应的英文翻译。");
+    }
+  }
   const experienceIds = new Set(next.factBase.experiences.map((item) => item.id));
   const claimIds = new Set(next.factBase.experiences.flatMap((item) => item.claims.map((entry) => entry.id)));
   const removedExperiences = new Set(before.factBase.experiences.filter((item) => !experienceIds.has(item.id)).map((item) => item.id));
   const removedClaims = new Set(before.factBase.experiences.flatMap((item) => item.claims.filter((entry) => !claimIds.has(entry.id)).map((entry) => entry.id)));
   const oldFields = textFields(before), newFields = textFields(next);
   for (const item of next.resumeViews) {
+    if (item.isolatedFactBase) continue;
     const oldExperienceLength = item.includedExperienceIds.length, oldClaimLength = item.includedClaimIds.length;
     item.includedExperienceIds = item.includedExperienceIds.filter((id) => !removedExperiences.has(id));
     item.includedClaimIds = item.includedClaimIds.filter((id) => !removedClaims.has(id));
@@ -269,7 +416,17 @@ export function applyDocumentFieldChange(current: BetterMeDocument, change: Docu
   const value = structuredClone(snapshot.value);
   let valid = true;
   switch (target.scope) {
-    case "profile": valid = setLocalized(next.factBase.profile, target.field, target.locale, value); break;
+    case "profile": {
+      if (target.field === "traitTranslations" && value !== undefined) {
+        const known = new Set(next.factBase.profile.traits);
+        if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value as Record<string, unknown>).some((key) => !known.has(key))) {
+          valid = false;
+          break;
+        }
+      }
+      valid = setLocalized(next.factBase.profile, target.field, target.locale, value);
+      break;
+    }
     case "source": assign(next.factBase.importSource!, target.field, value); break;
     case "source-item": assign(next.factBase, "importSource", value); break;
     case "experience": valid = setLocalized(experience(next, target.experienceId)!, target.field, target.locale, value); break;
@@ -281,6 +438,16 @@ export function applyDocumentFieldChange(current: BetterMeDocument, change: Docu
     }
     case "experience-item": next.factBase.experiences = putItem(next.factBase.experiences, target.experienceId, value as Experience | undefined, snapshot.sourceOrder); break;
     case "claim-item": { const item = experience(next, target.experienceId)!; item.claims = putItem(item.claims, target.claimId, value as FactClaim | undefined, snapshot.sourceOrder); break; }
+    case "personal-statement": {
+      const candidate = value as PersonalStatement | undefined;
+      if (!candidate || supersededStatementIds(next.factBase.personalStatements).has(target.statementId) ||
+          (candidate.inventoryBinding?.documentId && next.documentId && candidate.inventoryBinding.documentId !== next.documentId)) {
+        valid = false;
+        break;
+      }
+      next.factBase.personalStatements = putItem(next.factBase.personalStatements ?? [], target.statementId, candidate, snapshot.sourceOrder);
+      break;
+    }
     case "view-item": {
       const candidate = value as ResumeView | undefined;
       if (candidate && missingReferences(next, candidate) || !candidate && next.resumeViews.length <= 1) { valid = false; break; }
@@ -297,7 +464,8 @@ export function applyDocumentFieldChange(current: BetterMeDocument, change: Docu
     case "view": assign(view(next, target.viewId)!, target.field, value); break;
     case "selection": {
       const item = view(next, target.viewId)!, selection = value as { mode?: "all" | "selected"; ids: string[] };
-      const known = new Set(target.field === "experiences" ? next.factBase.experiences.map((entry) => entry.id) : next.factBase.experiences.flatMap((entry) => entry.claims.map((entry) => entry.id)));
+      const base = item.isolatedFactBase ?? next.factBase;
+      const known = new Set(target.field === "experiences" ? base.experiences.map((entry) => entry.id) : base.experiences.flatMap((entry) => entry.claims.map((entry) => entry.id)));
       if (selection.ids.some((id) => !known.has(id))) { valid = false; break; }
       assign(item, target.field === "experiences" ? "experienceSelection" : "claimSelection", selection.mode);
       assign(item, target.field === "experiences" ? "includedExperienceIds" : "includedClaimIds", selection.ids);

@@ -11,10 +11,17 @@ import { LocalizedStringSchema } from "../schema/locale.js";
 import { type LlmConfig } from "./types.js";
 import { fetchChatCompletion, type ChatMessageContent } from "./client.js";
 import { jsonObjectOptions } from "./deepseek.js";
+import { extractMetricFromText } from "./grounding.js";
 
 function extractJsonString(raw: string): string {
   const trimmed = raw.trim();
-  const match = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+  if (trimmed.startsWith("{")) {
+    try {
+      JSON.parse(trimmed);
+      return trimmed;
+    } catch { /* Fall through to fenced block extraction. */ }
+  }
+  const match = trimmed.match(/```(?:json)?\s*([\s\S]*?)\s*```/i);
   return match?.[1]?.trim() ?? trimmed;
 }
 
@@ -288,7 +295,7 @@ function validateAiResult(
       // Never trust the model to confer the user's confirmation.
       if (claim.metric) claim.metric.confirmed = false;
       else {
-        const metric = extractMetric(claim.text.zh);
+        const metric = extractMetric(claim.text.zh) ?? (claim.text.en ? extractMetric(claim.text.en) : undefined);
         if (metric) {
           claim.kind = "metric";
           claim.metric = metric;
@@ -474,14 +481,9 @@ function isDateBoundary(text: string): boolean {
     /\d{4}\s*(?:[-~～—–－]+|至|到)\s*(?:\d{4}|至今|现在|目前|present|current)(?![a-z\d])/i.test(text);
 }
 
-/** Only explicit measures/counts; years, versions and bare numbers do not qualify. */
+/** Only explicit measures/counts (CN & EN, including currencies and Chinese numerals); years, versions and bare numbers do not qualify. */
 function extractMetric(text: string): Metric | undefined {
-  const pattern = /(?<![\w.])([-+]?\d{1,3}(?:,\d{3})+(?:\.\d+)?|[-+]?\d+(?:\.\d+)?)\s*(%|％|毫秒|微秒|分钟|小时|亿元|万元|亿(?:元|人|次|条|个)?|万(?:元|人|次|台|条|个)?|千(?:元|人|次|台|条|个)?|ms\b|μs\b|us\b|ns\b|GB\b|MB\b|TB\b|KB\b|QPS\b|TPS\b|RPS\b|req\/s\b|倍|秒|人|台|次|条|笔|个|元|s\b)/i;
-  const match = pattern.exec(text);
-  if (!match?.[1] || !match[2]) return undefined;
-  const value = Number(match[1].replace(/,/g, ""));
-  if (!Number.isFinite(value)) return undefined;
-  return { value, unit: match[2] === "％" ? "%" : match[2], confirmed: false };
+  return extractMetricFromText(text);
 }
 
 /**

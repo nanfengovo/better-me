@@ -127,7 +127,7 @@ export function apiError(body: unknown, status?: number, requestId?: string | nu
   // OAuth errors use a string `error`; Responses errors use `error.code`.
   // In particular, admission `detail` text is not a machine-readable code.
   const code = safeIdentifier(typeof detail.error === "string" ? detail.error : detail.code, 100) ?? "api_error";
-  const safeRequestId = safeIdentifier(requestId);
+  const safeRequestId = safeIdentifier(requestId) ?? safeIdentifier(detail.request_id) ?? (isObject(body) ? safeIdentifier(body.request_id) : undefined);
   const param = safeIdentifier(detail.param);
   const diagnostics: ErrorDiagnostics = {
     responseShape: shapeOf(body),

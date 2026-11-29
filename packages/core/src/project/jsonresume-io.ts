@@ -1,5 +1,8 @@
-import { FactBaseSchema, type Experience, type FactBase, type FactClaim } from "../schema/fact.js";
+import { FactBaseSchema, type Experience, type FactBase } from "../schema/fact.js";
 import type { Locale, LocalizedString } from "../schema/locale.js";
+import type { ResumeView } from "../schema/resume.js";
+import { createDefaultResumeView, projectResume, type ProjectedResume } from "./resume-projection.js";
+import { extractMetricFromText } from "../ai/grounding.js";
 
 export interface JsonResumeDocument {
   $schema: string;
@@ -45,88 +48,134 @@ export interface JsonResumeDocument {
   }>;
 }
 
-function pickLocale(value: LocalizedString | undefined, locale: Locale): string {
-  if (!value) return "";
-  return locale === "en" ? value.en?.trim() || value.zh : value.zh || value.en?.trim() || "";
+export interface JsonResumeImportDiagnostics {
+  factBase: FactBase;
+  unparsedLines: string[];
+  warnings: string[];
 }
 
-function claimHighlightText(claim: FactClaim, locale: Locale): string {
-  const base = pickLocale(claim.text, locale).trim();
-  if (!claim.metric?.confirmed) return base;
-  const metricText = `${claim.metric.value}${claim.metric.unit}`;
-  if (base.includes(metricText)) return base;
-  const extra = [claim.metric.baseline, claim.metric.causal].filter(Boolean).join(" · ");
-  return extra ? `${base} (${metricText}; ${extra})` : `${base} (${metricText})`;
+function safeUrl(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (!/^https?:\/\//i.test(trimmed)) return undefined;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed.toString() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function safeEmail(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed) ? trimmed : undefined;
 }
 
 /**
- * Export a BetterMe FactBase to standard JSON Resume v1 (`jsonresume.org`),
- * respecting BetterMe's zero-fabrication rule (unconfirmed metrics are excluded).
+ * Export an already-projected `ProjectedResume` (respecting visibility filters,
+ * selected experiences/claims, and zero-fabrication rules) to standard JSON Resume v1.
  */
-export function factBaseToJsonResume(factBase: FactBase, locale: Locale = "zh"): JsonResumeDocument {
-  const { profile, experiences } = factBase;
-  const workExps = experiences.filter((e) => e.type === "work");
-  const projectExps = experiences.filter((e) => e.type === "opensource" || e.type === "other");
-  const eduExps = experiences.filter((e) => e.type === "education");
-  const allSkills = [...new Set(experiences.flatMap((e) => e.techStack).map((s) => s.trim()).filter(Boolean))];
+export function projectedResumeToJsonResume(projected: ProjectedResume): JsonResumeDocument {
+  const { locale, profile, experiences } = projected;
+  const sectionVisible = (section: "experience" | "projects" | "education" | "skills" | "summary") =>
+    projected.sectionVisibility?.[section] !== false;
+
+  const workExps = sectionVisible("experience") ? experiences.filter((e) => e.type === "work") : [];
+  const projectExps = sectionVisible("projects")
+    ? experiences.filter((e) => e.type === "opensource" || e.type === "other")
+    : [];
+  const eduExps = sectionVisible("education") ? experiences.filter((e) => e.type === "education") : [];
+  const allSkills = sectionVisible("skills")
+    ? [...new Set((projected.skills ?? experiences.flatMap((e) => e.techStack)).map((s) => s.trim()).filter(Boolean))]
+    : [];
+  const exportedTraits = sectionVisible("summary") ? profile.traits.map((t) => t.trim()).filter(Boolean) : [];
+
+  const safeLinks = profile.links
+    .map((link) => {
+      const url = safeUrl(link.url);
+      return url ? { network: link.label, url } : undefined;
+    })
+    .filter((entry): entry is { network: string; url: string } => Boolean(entry));
 
   const doc: JsonResumeDocument = {
     $schema: "https://raw.githubusercontent.com/jsonresume/resume-schema/v1.0.0/schema.json",
     basics: {
-      name: pickLocale(profile.displayName, locale),
-      ...(profile.targetRoles[0] ? { label: pickLocale(profile.targetRoles[0], locale) } : {}),
+      name: profile.displayName,
+      ...(sectionVisible("summary") && profile.targetRoles[0] ? { label: profile.targetRoles[0] } : {}),
       ...(profile.email ? { email: profile.email } : {}),
       ...(profile.phone ? { phone: profile.phone } : {}),
-      ...(profile.links[0]?.url ? { url: profile.links[0].url } : {}),
-      ...(profile.headline ? { summary: pickLocale(profile.headline, locale) } : {}),
-      ...(profile.location ? { location: { city: pickLocale(profile.location, locale) } } : {}),
-      ...(profile.links.length > 0
-        ? { profiles: profile.links.map((link) => ({ network: link.label, url: link.url })) }
-        : {}),
+      ...(safeLinks[0]?.url ? { url: safeLinks[0].url } : {}),
+      ...(profile.headline ? { summary: profile.headline } : {}),
+      ...(profile.location ? { location: { city: profile.location } } : {}),
+      ...(safeLinks.length > 0 ? { profiles: safeLinks } : {}),
     },
   };
 
   if (workExps.length > 0) {
-    doc.work = workExps.map((exp) => ({
-      name: pickLocale(exp.org, locale),
-      position: pickLocale(exp.title, locale),
-      startDate: exp.start,
-      ...(exp.end ? { endDate: exp.end } : {}),
-      ...(exp.url ? { url: exp.url } : {}),
-      highlights: exp.claims.map((c) => claimHighlightText(c, locale)).filter(Boolean),
-      ...(exp.techStack.length > 0 ? { keywords: exp.techStack } : {}),
-    }));
+    doc.work = workExps.map((exp) => {
+      const url = safeUrl(exp.url);
+      return {
+        name: exp.org,
+        position: exp.title,
+        startDate: exp.start,
+        ...(exp.end ? { endDate: exp.end } : {}),
+        ...(url ? { url } : {}),
+        highlights: exp.claims.map((c) => c.text.trim()).filter(Boolean),
+        ...(exp.techStack.length > 0 ? { keywords: exp.techStack } : {}),
+      };
+    });
   }
 
   if (projectExps.length > 0) {
-    doc.projects = projectExps.map((exp) => ({
-      name: pickLocale(exp.projectName ?? exp.org, locale),
-      roles: [pickLocale(exp.title, locale)].filter(Boolean),
-      startDate: exp.start,
-      ...(exp.end ? { endDate: exp.end } : {}),
-      ...(exp.url ? { url: exp.url } : {}),
-      highlights: exp.claims.map((c) => claimHighlightText(c, locale)).filter(Boolean),
-      ...(exp.techStack.length > 0 ? { keywords: exp.techStack } : {}),
-    }));
+    doc.projects = projectExps.map((exp) => {
+      const url = safeUrl(exp.url);
+      return {
+        name: exp.projectName || exp.org,
+        roles: [exp.title].filter(Boolean),
+        startDate: exp.start,
+        ...(exp.end ? { endDate: exp.end } : {}),
+        ...(url ? { url } : {}),
+        highlights: exp.claims.map((c) => c.text.trim()).filter(Boolean),
+        ...(exp.techStack.length > 0 ? { keywords: exp.techStack } : {}),
+      };
+    });
   }
 
   if (eduExps.length > 0) {
     doc.education = eduExps.map((exp) => ({
-      institution: pickLocale(exp.org, locale),
-      area: pickLocale(exp.title, locale),
+      institution: exp.org,
+      area: exp.title,
       startDate: exp.start,
       ...(exp.end ? { endDate: exp.end } : {}),
     }));
   }
 
-  if (allSkills.length > 0 || profile.traits.length > 0) {
+  if (allSkills.length > 0 || exportedTraits.length > 0) {
     doc.skills = [
       ...(allSkills.length > 0 ? [{ name: locale === "en" ? "Technical Skills" : "专业技能", keywords: allSkills }] : []),
-      ...(profile.traits.length > 0 ? [{ name: locale === "en" ? "Core Strengths" : "核心优势", keywords: profile.traits }] : []),
+      ...(exportedTraits.length > 0 ? [{ name: locale === "en" ? "Core Strengths" : "核心优势", keywords: exportedTraits }] : []),
     ];
   }
 
   return doc;
+}
+
+/**
+ * Export a BetterMe FactBase (projected through `view` when provided, or the default ResumeView)
+ * to standard JSON Resume v1 (`jsonresume.org`), respecting visibility filters, URL hygiene,
+ * and BetterMe's zero-fabrication rule (unconfirmed metrics and private claims are excluded).
+ */
+export function factBaseToJsonResume(
+  factBase: FactBase,
+  locale: Locale = "zh",
+  view?: ResumeView,
+): JsonResumeDocument {
+  const effectiveView: ResumeView = view
+    ? { ...view, locale: view.locale ?? locale }
+    : { ...createDefaultResumeView(factBase), locale };
+  const projected = projectResume(factBase, effectiveView);
+  return projectedResumeToJsonResume(projected);
 }
 
 /** Detect whether an arbitrary parsed JSON object looks like a JSON Resume payload (vs a BetterMe backup). */
@@ -142,57 +191,64 @@ export function isJsonResumePayload(raw: unknown): raw is Record<string, unknown
   );
 }
 
-function normalizeYearMonth(raw: unknown, fallback: string): string {
-  if (typeof raw !== "string") return fallback;
+function parseYearMonth(raw: unknown): { value?: string; yearOnly?: boolean } {
+  if (typeof raw !== "string") return {};
   const trimmed = raw.trim();
+  if (!trimmed) return {};
   const ym = trimmed.match(/((?:19|20)\d{2})[-./](\d{1,2})/);
   if (ym) {
     const month = ym[2]!.padStart(2, "0");
-    if (Number(month) >= 1 && Number(month) <= 12) return `${ym[1]}-${month}`;
+    if (Number(month) >= 1 && Number(month) <= 12) return { value: `${ym[1]}-${month}` };
+    return {};
   }
-  const yOnly = trimmed.match(/\b((?:19|20)\d{2})\b/);
-  if (yOnly) return `${yOnly[1]}-01`;
-  return fallback;
+  const yOnly = trimmed.match(/^\s*((?:19|20)\d{2})\s*$/);
+  if (yOnly) return { value: `${yOnly[1]}-01`, yearOnly: true };
+  return {};
 }
 
-function normalizeOptionalEnd(raw: unknown, start: string): string | null {
-  if (typeof raw !== "string" || !raw.trim() || /present|current|now|至今/i.test(raw)) return null;
-  const parsed = normalizeYearMonth(raw, "");
-  if (!parsed) return null;
-  return parsed >= start ? parsed : start;
-}
-
-function safeUrl(raw: unknown): string | undefined {
-  if (typeof raw !== "string") return undefined;
+function parseOptionalEnd(raw: unknown, start: string): { end: string | null; valid: boolean } {
+  if (raw === undefined || raw === null) return { end: null, valid: true };
+  if (typeof raw !== "string") return { end: null, valid: false };
   const trimmed = raw.trim();
-  if (!/^https?:\/\//i.test(trimmed)) return undefined;
-  try {
-    return new URL(trimmed).toString();
-  } catch {
-    return undefined;
-  }
-}
-
-function safeEmail(raw: unknown): string | undefined {
-  if (typeof raw !== "string") return undefined;
-  const trimmed = raw.trim();
-  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed) ? trimmed : undefined;
+  if (!trimmed || /^(?:present|current|now|至今|在职)$/i.test(trimmed)) return { end: null, valid: true };
+  const parsed = parseYearMonth(trimmed);
+  if (!parsed.value) return { end: null, valid: false };
+  if (parsed.value < start) return { end: null, valid: false };
+  return { end: parsed.value, valid: true };
 }
 
 function toLoc(value: string): LocalizedString {
   return { zh: value, ...(value && !/[\u4e00-\u9fa5]/.test(value) ? { en: value } : {}) };
 }
 
+function buildImportedClaim(id: string, text: string, now: string) {
+  const metric = extractMetricFromText(text);
+  return {
+    id,
+    kind: metric ? ("metric" as const) : ("action" as const),
+    text: toLoc(text),
+    tags: [] as string[],
+    ...(metric ? { metric: { ...metric, confirmed: false } } : {}),
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
 /**
- * Import a standard `jsonresume.org` JSON object into a schema-validated BetterMe `FactBase`.
+ * Import a standard `jsonresume.org` JSON object into a schema-validated BetterMe `FactBase`
+ * plus diagnostics (`unparsedLines`, `warnings`). Never fabricates missing dates, organizations,
+ * or job titles, and marks all imported metrics as `confirmed: false`.
  */
-export function jsonResumeToFactBase(raw: unknown, now = new Date().toISOString()): FactBase {
+export function jsonResumeToFactBaseWithDiagnostics(
+  raw: unknown,
+  now = new Date().toISOString(),
+): JsonResumeImportDiagnostics {
   if (!isJsonResumePayload(raw)) {
     throw new Error("不是有效的 JSON Resume 文件（缺少 basics / work / education 等字段）。");
   }
   const obj = raw;
   const basics = (obj.basics && typeof obj.basics === "object" ? obj.basics : {}) as Record<string, unknown>;
-  const name = typeof basics.name === "string" && basics.name.trim() ? basics.name.trim() : "未命名候选人";
+  const name = typeof basics.name === "string" && basics.name.trim() ? basics.name.trim() : "姓名待确认";
   const label = typeof basics.label === "string" ? basics.label.trim() : "";
   const summary = typeof basics.summary === "string" ? basics.summary.trim() : "";
   const email = safeEmail(basics.email);
@@ -226,16 +282,28 @@ export function jsonResumeToFactBase(raw: unknown, now = new Date().toISOString(
   }
 
   const experiences: Experience[] = [];
-  const defaultYearMonth = now.slice(0, 7);
+  const unparsedLines: string[] = [];
+  const warnings: string[] = ["JSON Resume 导入的所有指标均默认标记为未核实（confirmed: false），请逐项确认。"];
 
   if (Array.isArray(obj.work)) {
     obj.work.forEach((item, idx) => {
       if (!item || typeof item !== "object") return;
       const w = item as Record<string, unknown>;
-      const org = (typeof w.name === "string" && w.name.trim()) || (typeof w.company === "string" && w.company.trim()) || `公司 ${idx + 1}`;
-      const title = (typeof w.position === "string" && w.position.trim()) || "Engineer";
-      const start = normalizeYearMonth(w.startDate, defaultYearMonth);
-      const end = normalizeOptionalEnd(w.endDate, start);
+      const org = (typeof w.name === "string" && w.name.trim()) || (typeof w.company === "string" && w.company.trim()) || "";
+      const title = typeof w.position === "string" ? w.position.trim() : "";
+      const parsedStart = parseYearMonth(w.startDate);
+      if (!org || !title || !parsedStart.value) {
+        unparsedLines.push(`work[${idx}] 缺少必填单位/职位/起始日期，未自动补造：${JSON.stringify(w)}`);
+        return;
+      }
+      const parsedEnd = parseOptionalEnd(w.endDate, parsedStart.value);
+      if (!parsedEnd.valid) {
+        unparsedLines.push(`work[${idx}] 结束日期无效，未自动补造：${JSON.stringify(w)}`);
+        return;
+      }
+      if (parsedStart.yearOnly) {
+        warnings.push(`work[${idx}] (${org}) 仅提供年份 "${String(w.startDate)}"，暂按 ${parsedStart.value} 导入，请核对真实月份。`);
+      }
       const highlights = [
         ...(typeof w.summary === "string" && w.summary.trim() ? [w.summary.trim()] : []),
         ...(Array.isArray(w.highlights) ? w.highlights.filter((h): h is string => typeof h === "string" && Boolean(h.trim())).map((h) => h.trim()) : []),
@@ -250,18 +318,11 @@ export function jsonResumeToFactBase(raw: unknown, now = new Date().toISOString(
         type: "work",
         org: toLoc(org),
         title: toLoc(title),
-        start,
-        end,
+        start: parsedStart.value,
+        end: parsedEnd.end,
         url: safeUrl(w.url),
         techStack: keywords,
-        claims: highlights.map((text, cIdx) => ({
-          id: `claim-jr-work-${idx + 1}-${cIdx + 1}`,
-          kind: "action",
-          text: toLoc(text),
-          tags: [],
-          createdAt: now,
-          updatedAt: now,
-        })),
+        claims: highlights.map((text, cIdx) => buildImportedClaim(`claim-jr-work-${idx + 1}-${cIdx + 1}`, text, now)),
       });
     });
   }
@@ -270,10 +331,21 @@ export function jsonResumeToFactBase(raw: unknown, now = new Date().toISOString(
     obj.projects.forEach((item, idx) => {
       if (!item || typeof item !== "object") return;
       const p = item as Record<string, unknown>;
-      const nameStr = (typeof p.name === "string" && p.name.trim()) || `项目 ${idx + 1}`;
-      const roleStr = Array.isArray(p.roles) && typeof p.roles[0] === "string" && p.roles[0].trim() ? p.roles[0].trim() : "Contributor";
-      const start = normalizeYearMonth(p.startDate, defaultYearMonth);
-      const end = normalizeOptionalEnd(p.endDate, start);
+      const nameStr = typeof p.name === "string" ? p.name.trim() : "";
+      const roleStr = Array.isArray(p.roles) && typeof p.roles[0] === "string" && p.roles[0].trim() ? p.roles[0].trim() : "";
+      const parsedStart = parseYearMonth(p.startDate);
+      if (!nameStr || !roleStr || !parsedStart.value) {
+        unparsedLines.push(`projects[${idx}] 缺少必填项目名/角色/起始日期，未自动补造：${JSON.stringify(p)}`);
+        return;
+      }
+      const parsedEnd = parseOptionalEnd(p.endDate, parsedStart.value);
+      if (!parsedEnd.valid) {
+        unparsedLines.push(`projects[${idx}] 结束日期无效，未自动补造：${JSON.stringify(p)}`);
+        return;
+      }
+      if (parsedStart.yearOnly) {
+        warnings.push(`projects[${idx}] (${nameStr}) 仅提供年份 "${String(p.startDate)}"，暂按 ${parsedStart.value} 导入，请核对真实月份。`);
+      }
       const highlights = [
         ...(typeof p.description === "string" && p.description.trim() ? [p.description.trim()] : []),
         ...(Array.isArray(p.highlights) ? p.highlights.filter((h): h is string => typeof h === "string" && Boolean(h.trim())).map((h) => h.trim()) : []),
@@ -286,18 +358,11 @@ export function jsonResumeToFactBase(raw: unknown, now = new Date().toISOString(
         type: "opensource",
         org: toLoc(nameStr),
         title: toLoc(roleStr),
-        start,
-        end,
+        start: parsedStart.value,
+        end: parsedEnd.end,
         url: safeUrl(p.url),
         techStack: keywords,
-        claims: highlights.map((text, cIdx) => ({
-          id: `claim-jr-proj-${idx + 1}-${cIdx + 1}`,
-          kind: "action",
-          text: toLoc(text),
-          tags: [],
-          createdAt: now,
-          updatedAt: now,
-        })),
+        claims: highlights.map((text, cIdx) => buildImportedClaim(`claim-jr-proj-${idx + 1}-${cIdx + 1}`, text, now)),
       });
     });
   }
@@ -307,26 +372,34 @@ export function jsonResumeToFactBase(raw: unknown, now = new Date().toISOString(
     obj.education.forEach((item, idx) => {
       if (!item || typeof item !== "object") return;
       const e = item as Record<string, unknown>;
-      const inst = (typeof e.institution === "string" && e.institution.trim()) || `院校 ${idx + 1}`;
+      const inst = typeof e.institution === "string" ? e.institution.trim() : "";
       const degreeParts = [e.studyType, e.area].filter((v): v is string => typeof v === "string" && Boolean(v.trim())).map((v) => v.trim());
-      const title = degreeParts.join(" · ") || "Education";
+      const title = degreeParts.join(" · ");
+      const parsedStart = parseYearMonth(e.startDate);
+      if (!inst || !title || !parsedStart.value) {
+        unparsedLines.push(`education[${idx}] 缺少必填院校/专业学历/起始日期，未自动补造：${JSON.stringify(e)}`);
+        return;
+      }
+      const parsedEnd = parseOptionalEnd(e.endDate, parsedStart.value);
+      if (!parsedEnd.valid) {
+        unparsedLines.push(`education[${idx}] 结束日期无效，未自动补造：${JSON.stringify(e)}`);
+        return;
+      }
       if (!educationSummary) educationSummary = `${inst} · ${title}`;
-      const start = normalizeYearMonth(e.startDate, defaultYearMonth);
-      const end = normalizeOptionalEnd(e.endDate, start);
       experiences.push({
         id: `exp-jr-edu-${idx + 1}`,
         type: "education",
         org: toLoc(inst),
         title: toLoc(title),
-        start,
-        end,
+        start: parsedStart.value,
+        end: parsedEnd.end,
         techStack: [],
         claims: [],
       });
     });
   }
 
-  return FactBaseSchema.parse({
+  const factBase = FactBaseSchema.parse({
     schemaVersion: 1,
     updatedAt: now,
     profile: {
@@ -343,4 +416,13 @@ export function jsonResumeToFactBase(raw: unknown, now = new Date().toISOString(
     },
     experiences,
   });
+
+  return { factBase, unparsedLines, warnings };
+}
+
+/**
+ * Import a standard `jsonresume.org` JSON object into a schema-validated BetterMe `FactBase`.
+ */
+export function jsonResumeToFactBase(raw: unknown, now = new Date().toISOString()): FactBase {
+  return jsonResumeToFactBaseWithDiagnostics(raw, now).factBase;
 }

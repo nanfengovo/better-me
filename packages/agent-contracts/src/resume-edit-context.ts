@@ -16,6 +16,25 @@ const ResumeEditFieldSchema = z.object({
   text: z.string().min(1).max(12_000),
 });
 
+/** Deterministic, PII-free career & ATS diagnostic signals derived locally from authorized resume facts. */
+export const CareerDiagnosticSnapshotSchema = z.object({
+  referenceDate: z.string().max(32).optional(),
+  yearsOfExperience: z.number().nonnegative().max(80).optional(),
+  location: z.string().max(160).optional(),
+  educationSummary: z.string().max(400).optional(),
+  salaryExpectationTag: z.string().max(120).optional(),
+  candidateConstraints: z.array(z.string().max(200)).max(20).optional(),
+  hasPhotoVisible: z.boolean().default(false),
+  estimatedPages: z.number().int().min(1).max(20).optional(),
+  sparseTrailingPageWarning: z.boolean().optional(),
+  headerAntiPatterns: z.array(z.string().max(320)).max(12).default([]),
+  timelineSignals: z.array(z.string().max(360)).max(20).default([]),
+  onsiteStigmaSignals: z.array(z.string().max(360)).max(12).default([]),
+  educationSignals: z.array(z.string().max(360)).max(8).default([]),
+  portfolioAssets: z.array(z.string().max(360)).max(12).default([]),
+});
+export type CareerDiagnosticSnapshot = z.infer<typeof CareerDiagnosticSnapshotSchema>;
+
 /** Whitelisted, non-contact resume context shared only after an explicit user action. */
 export const ResumeEditContextSchema = z.object({
   locale: z.enum(["zh", "en"]),
@@ -25,6 +44,12 @@ export const ResumeEditContextSchema = z.object({
     type: z.enum(["work", "opensource", "education", "other"]),
     organization: z.string().max(500),
     title: z.string().max(500),
+    start: z.string().max(32).optional(),
+    end: z.string().max(32).nullable().optional(),
+    tenureMonths: z.number().int().nonnegative().max(600).optional(),
+    projectName: z.string().max(500).optional(),
+    techStack: z.array(z.string().max(120)).max(60).optional(),
+    hasPublicRepoUrl: z.boolean().optional(),
     claims: z.array(z.object({
       targetRef: ResumeProposalTargetSchema,
       kind: z.string().max(100),
@@ -32,6 +57,7 @@ export const ResumeEditContextSchema = z.object({
       tags: z.array(z.string().max(120)).max(40),
     })).max(120),
   })).max(80),
+  diagnostics: CareerDiagnosticSnapshotSchema.optional(),
 }).superRefine((value, context) => {
   if (JSON.stringify(value).length > 80_000) {
     context.addIssue({ code: "custom", message: "resume edit context exceeds 80KB" });

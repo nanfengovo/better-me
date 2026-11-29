@@ -1,6 +1,12 @@
 import { z } from "zod";
 import { resumeWritingMethod } from "./resume-writing-method.js";
-import { claimsWritingImplementation, hasUnbackedWritingScope, hasUncitedWritingNumber } from "./writing-grounding.js";
+import {
+  claimsWritingImplementation,
+  hasUnbackedStrongerClaims,
+  hasUnbackedWritingScope,
+  hasUncitedWritingNumber,
+  isDesignOnlyContribution,
+} from "./grounding.js";
 /** Pure writing rules shared by Host and review UI; no model or storage effects. */
 type WritingSource = { targetRef: { kind: "profile_headline" | "claim_text" }; text: string; quote?: { exact: string } };
 type ConfirmedWritingProjectContext = { revision: number; understanding: { summary: string; terms: { term: string; meaning: string }[]; boundaries: string[]; unknowns: string[] } };
@@ -30,15 +36,13 @@ export function parseWritingReply(content: string, source: WritingSource, answer
       rationale: "尚无本人确认的补充，本轮只追问，未生成可采用的改写。",
     };
     if (!reply.evidenceQuotes.length) throw new WritingReplyError("改写缺少原文依据，未采用。");
-    if (supplement.includes("个人贡献口径：设计方案，未声明已实现或上线。") && claimsWritingImplementation(reply.proposedText)) {
+    if (isDesignOnlyContribution([original, supplement]) && claimsWritingImplementation(reply.proposedText)) {
       return { ...reply, proposedText: undefined, rationale: `${reply.rationale}\n这条贡献只确认了设计方案，候选却包含实现或交付措辞，已收起。请保持设计口径；确实落地时先补充本人动作与使用阶段。` };
     }
-    const cited = reply.evidenceQuotes.join("\n");
     if (hasUncitedWritingNumber(reply.proposedText, [original, supplement], reply.evidenceQuotes)) {
       throw new WritingReplyError("候选中的数字或单位没有对应的原文引用，已拦截；请核对依据后重试。");
     }
-    const strongerClaims = ["显著", "大幅", "有效提升", "准确性", "稳定性", "效率"];
-    if (strongerClaims.some(phrase => reply.proposedText!.includes(phrase) && !cited.includes(phrase))
+    if (hasUnbackedStrongerClaims(reply.proposedText, [original, supplement], reply.evidenceQuotes)
       || hasUnbackedWritingScope(reply.proposedText, [original, supplement], reply.evidenceQuotes)) {
       return { ...reply, proposedText: undefined, rationale: `${reply.rationale}\n自动核对发现候选包含材料未支持的贡献或效果表述，已收起候选。可以继续补充，或直接采用自己核对过的补充作为草稿。` };
     }

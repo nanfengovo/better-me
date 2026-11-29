@@ -76,6 +76,8 @@ export const ResumeViewSchema = z.object({
   name: z.string().min(1),
   locale: LocaleSchema.default("zh"),
   templateId: z.string().min(1).default("zh-classic"),
+  /** Optional delivery preset (e.g. "ats-en" for international English ATS mode). */
+  resumePreset: z.enum(["default", "ats-en"]).optional(),
   /** Absent in legacy views: preserve the template's original visual defaults. */
   themeId: ResumeThemeIdSchema.optional(),
   themeOverrides: ResumeThemeOverridesSchema.optional(),

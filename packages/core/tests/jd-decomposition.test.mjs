@@ -263,3 +263,67 @@ test("an education requirement without education evidence cannot match a project
   });
   assert.equal(legacy.alignments[0].status, "verified_match");
 });
+
+test("alignJdWithResume respects ASCII token boundaries while keeping CJK substring and symbol tech matching intact", () => {
+  const jd = decomposeJdText([
+    "任职要求",
+    "1. 熟悉 Java 后端开发。",
+    "2. 精通 Go 语言并发编程。",
+    "3. 熟悉 CAN 总线工业通讯协议。",
+    "4. 熟悉 C# 与 C++ 及微服务架构。",
+  ].join("\n"));
+
+  const falsePositiveResume = {
+    locale: "en",
+    templateId: "en-ats",
+    skills: ["JavaScript"],
+    profile: { displayName: "Alex", links: [], targetRoles: [], traits: [] },
+    experiences: [{
+      id: "exp-fp",
+      type: "work",
+      org: "Web Corp",
+      title: "Frontend Engineer",
+      start: "2023-01",
+      end: null,
+      techStack: ["JavaScript", "MongoDB", "Django"],
+      claims: [{
+        id: "claim-fp",
+        kind: "action",
+        text: "Built JavaScript widgets for Google Workspace; good candidates can scan 100% of pages.",
+        tags: [],
+      }],
+    }],
+  };
+
+  const falseReport = alignJdWithResume(jd, falsePositiveResume);
+  assert.deepEqual(
+    falseReport.alignments.map((item) => item.status),
+    ["gap", "gap", "gap", "gap"],
+    "Java/Go/CAN/C#/C++ must not match JavaScript, Google/good/MongoDB/Django, or lowercase English can/scan",
+  );
+
+  const truePositiveResume = {
+    locale: "zh",
+    templateId: "zh-classic",
+    skills: ["Java", "Go", "CAN", "C#", "C++"],
+    profile: { displayName: "李工", links: [], targetRoles: [], traits: [] },
+    experiences: [{
+      id: "exp-tp",
+      type: "work",
+      org: "智造科技",
+      title: "系统工程师",
+      start: "2022-01",
+      end: null,
+      techStack: ["Java", "Go", "CAN", "C#", "C++"],
+      claims: [{
+        id: "claim-tp",
+        kind: "action",
+        text: "使用 Java 与 Go 重构微服务网关，并通过 C#/C++ 对接底层 CAN 总线设备，延迟下降 40%。",
+        tags: [],
+      }],
+    }],
+  };
+
+  const trueReport = alignJdWithResume(jd, truePositiveResume);
+  assert.ok(trueReport.alignments.every((item) => item.status === "verified_match"));
+});

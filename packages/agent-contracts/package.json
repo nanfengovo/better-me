@@ -14,6 +14,11 @@
       "import": "./src/career-studio.ts",
       "default": "./dist/career-studio.js"
     },
+    "./social-login": {
+      "types": "./src/social-login.ts",
+      "import": "./src/social-login.ts",
+      "default": "./dist/social-login.js"
+    },
     ".": {
       "types": "./src/index.ts",
       "import": "./src/index.ts",
@@ -27,6 +32,7 @@
   },
   "dependencies": {
     "@better-me/core": "workspace:*",
+    "@better-me/opportunities": "workspace:*",
     "hash.js": "1.1.7",
     "zod": "^4.6.7"
   },

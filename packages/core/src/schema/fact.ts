@@ -75,6 +75,7 @@ export const ProfileSchema = z.object({
     .default([]),
   /** Soft signals for later coach — not hard truths. */
   traits: z.array(z.string()).default([]),
+  traitTranslations: z.record(z.string(), z.string()).optional(),
   targetRoles: z.array(LocalizedStringSchema).default([]),
   constraints: z.array(z.string()).default([]),
   salaryRange: z
@@ -118,6 +119,14 @@ export const PersonalStatementSchema = z.object({
   }).strict().optional(),
 }).strict();
 export type PersonalStatement = z.infer<typeof PersonalStatementSchema>;
+
+export function activePersonalStatements(statements: readonly PersonalStatement[] = []): PersonalStatement[] {
+  const superseded = new Set<string>();
+  for (const { id, supersedes } of statements) {
+    if (supersedes && supersedes !== id) superseded.add(supersedes);
+  }
+  return statements.filter(statement => !superseded.has(statement.id));
+}
 
 export const FactBaseSchema = z.object({
   schemaVersion: z.literal(1),

@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { careerTaskSourceFingerprint, createCareerTaskResume } from "@better-me/core";
 import { applyDocumentFieldChange, createInitialDocument, getDocumentFieldChanges, type BetterMeDocument, type DocumentFieldChange, type DocumentFieldTarget } from "../src/index.ts";
 
 const NOW = "2026-10-18T12:00:00.000Z";
@@ -318,4 +319,97 @@ test("opaque stable IDs tolerate punctuation without parsing labels or array pos
   const selected = change(current, historical, target);
   assert.equal(restored(current, selected).document.factBase.experiences[0]!.claims[0]!.text.en, "Restored English");
   assert.ok(!JSON.stringify(selected).includes("__proto__"));
+});
+
+test("single-field restore on shared factBase never mutates isolatedFactBase job editions or invalidates careerTaskReceipt snapshotHash", async () => {
+  const base = fixture();
+  base.documentId = "doc-isolated-guard";
+  base.factBase.profile.headline = { zh: "通用后端工程师", en: "General Backend Engineer" };
+  base.resumeViews[0]!.experienceSelection = "selected";
+  base.resumeViews[0]!.includedExperienceIds = ["exp-a"];
+  base.resumeViews[0]!.claimSelection = "selected";
+  base.resumeViews[0]!.includedClaimIds = ["claim-a", "claim-b"];
+  base.resumeViews[0]!.textStyles = {
+    "claim:claim-a:zh": [{ start: 0, end: 6, bold: true }],
+    "profile:headline:zh": [{ start: 0, end: 4, italic: true }],
+  };
+  const cmd = {
+    taskId: "task-frozen-1",
+    sourceResumeId: base.resumeViews[0]!.id,
+    sourceFingerprint: await careerTaskSourceFingerprint(base, base.resumeViews[0]!.id),
+    name: "岗位专版A",
+    job: { id: "job-1", title: "分布式工程师", company: "示例科技" },
+    patches: [{
+      targetRef: { kind: "claim_text" as const, experienceId: "exp-a", claimId: "claim-b", locale: "zh" as const },
+      originalText: "另一要点",
+      proposedText: "针对岗位审阅后的要点",
+      evidenceIds: ["ev-1"],
+    }],
+  };
+  const created = await createCareerTaskResume(base, cmd, NOW);
+  const current = created.document as BetterMeDocument;
+  const frozenBefore = structuredClone(current.resumeViews.find((v) => v.id === created.receipt.resumeId)!);
+
+  // 1) Restore shared claim text: shared view rebases styles, frozen job edition stays untouched
+  const textHistory = structuredClone(current);
+  textHistory.factBase.experiences[0]!.claims[0]!.text.zh = "前缀完全替换后的正文后缀";
+  const afterTextRestore = restored(current, change(current, textHistory, body)).document;
+  assert.deepEqual(afterTextRestore.resumeViews.find((v) => v.id === created.receipt.resumeId), frozenBefore);
+  const replayAfterText = await createCareerTaskResume(afterTextRestore, cmd, NOW);
+  assert.equal(replayAfterText.reused, true);
+  assert.equal(replayAfterText.editionState, "as_saved");
+
+  // 2) Delete shared experience via single-field restore: shared view drops exp-a/claims, frozen job edition keeps its selections and styles
+  const deletedExpHistory = structuredClone(afterTextRestore);
+  deletedExpHistory.factBase.experiences = [];
+  const afterExpDelete = restored(afterTextRestore, change(afterTextRestore, deletedExpHistory, { scope: "experience-item", experienceId: "exp-a" })).document;
+  const sharedAfterDelete = afterExpDelete.resumeViews[0]!;
+  assert.deepEqual(sharedAfterDelete.includedExperienceIds, []);
+  assert.deepEqual(sharedAfterDelete.includedClaimIds, []);
+  const frozenAfterDelete = afterExpDelete.resumeViews.find((v) => v.id === created.receipt.resumeId)!;
+  assert.deepEqual(frozenAfterDelete, frozenBefore);
+  const replayAfterDelete = await createCareerTaskResume(afterExpDelete, cmd, NOW);
+  assert.equal(replayAfterDelete.editionState, "as_saved");
+
+  // 3) Restoring a deleted frozen job edition (view-item) succeeds even when shared factBase no longer has exp-a
+  const withoutFrozen = structuredClone(afterExpDelete);
+  withoutFrozen.resumeViews = [withoutFrozen.resumeViews[0]!];
+  withoutFrozen.activeResumeId = withoutFrozen.resumeViews[0]!.id;
+  const restoreFrozenView = change(withoutFrozen, afterExpDelete, { scope: "view-item", viewId: created.receipt.resumeId });
+  assert.equal(restoreFrozenView.restore.available, true);
+  const recoveredDoc = restored(withoutFrozen, restoreFrozenView).document;
+  assert.deepEqual(recoveredDoc.resumeViews.find((v) => v.id === created.receipt.resumeId), frozenBefore);
+});
+
+test("traitTranslations prunes orphaned keys when shared traits are removed without touching isolatedFactBase", () => {
+  const current = fixture(), historical = structuredClone(current);
+  current.factBase.profile.traits = ["系统架构", "高并发调优"];
+  current.factBase.profile.traitTranslations = {
+    系统架构: "System Architecture",
+    高并发调优: "High-Concurrency Tuning",
+  };
+  const isolatedView = structuredClone(current.resumeViews[0]!);
+  isolatedView.id = "isolated-view";
+  isolatedView.isolatedFactBase = structuredClone(current.factBase);
+  current.resumeViews.push(isolatedView);
+  historical.resumeViews.push(structuredClone(isolatedView));
+
+  historical.factBase.profile.traits = ["系统架构"];
+  historical.factBase.profile.traitTranslations = {
+    系统架构: "System Architecture",
+    高并发调优: "High-Concurrency Tuning",
+  };
+
+  const traitsChange = change(current, historical, { scope: "profile", field: "traits" });
+  const result = restored(current, traitsChange);
+  assert.deepEqual(result.document.factBase.profile.traits, ["系统架构"]);
+  assert.deepEqual(result.document.factBase.profile.traitTranslations, { 系统架构: "System Architecture" });
+  assert.deepEqual(
+    result.document.resumeViews.find((v) => v.id === "isolated-view")!.isolatedFactBase!.profile.traitTranslations,
+    { 系统架构: "System Architecture", 高并发调优: "High-Concurrency Tuning" },
+  );
+
+  // Restoring traitTranslations containing a key missing from current traits is blocked until traits are restored
+  const blocked = change(result.document, current, { scope: "profile", field: "traitTranslations" });
+  assert.equal(blocked.restore.available, false);
 });

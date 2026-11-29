@@ -183,6 +183,8 @@ async function listenForCallback(port: number, state: string, savedClientId: str
   // The callback can arrive while the browser-opening promise is still pending.
   void result.catch(() => undefined);
   let selectedPort = port;
+  const launchPath = `/auth/continue/${randomValue()}`;
+  let launchTarget: string | undefined;
   const finish = (value: CallbackResult | ChatGPTError) => {
     if (settled) return;
     settled = true;
@@ -198,7 +200,16 @@ async function listenForCallback(port: number, state: string, savedClientId: str
     let url: URL;
     try { url = new URL(request.url ?? "/", `http://127.0.0.1:${selectedPort}`); }
     catch { response.writeHead(400).end("Invalid request"); return; }
-    if (request.method !== "GET" || request.headers.host !== `127.0.0.1:${selectedPort}` || url.origin !== `http://127.0.0.1:${selectedPort}` || url.pathname !== CALLBACK_PATH || settled) {
+    if (request.method !== "GET" || request.headers.host !== `127.0.0.1:${selectedPort}` || url.origin !== `http://127.0.0.1:${selectedPort}` || settled) {
+      response.writeHead(404).end("Not found");
+      return;
+    }
+    if (url.pathname === launchPath && !url.search && launchTarget) {
+      response.writeHead(302, { Location: launchTarget }).end();
+      launchTarget = undefined;
+      return;
+    }
+    if (url.pathname !== CALLBACK_PATH) {
       response.writeHead(404).end("Not found");
       return;
     }
@@ -212,7 +223,7 @@ async function listenForCallback(port: number, state: string, savedClientId: str
     response.setHeader("Content-Type", "text/html; charset=utf-8");
     response.end(`<!doctype html><html lang="en"><meta charset="utf-8"><title>Return to your app</title><style>body{font:17px system-ui;max-width:32rem;margin:18vh auto;padding:24px;color:#202123}h1{font-size:26px}</style><h1>Return to your app</h1><p>The app will finish checking your ChatGPT connection. You can close this tab.</p><script>${script}</script></html>`);
     if (url.searchParams.has("error")) {
-      finish(apiError({ error: url.searchParams.get("error") }));
+      finish(apiError({ error: url.searchParams.get("error") }, undefined, url.searchParams.get("request_id")));
       return;
     }
     const code = url.searchParams.get("code");
@@ -255,7 +266,15 @@ async function listenForCallback(port: number, state: string, savedClientId: str
     }
     signal.addEventListener("abort", abort, { once: true });
     signal.throwIfAborted();
-    return { result, close, redirectUri: `http://127.0.0.1:${selectedPort}${CALLBACK_PATH}` };
+    const origin = `http://127.0.0.1:${selectedPort}`;
+    return { result, close, redirectUri: origin + CALLBACK_PATH,
+      browserUrl(authorization: URL) {
+        if (!authorization.searchParams.has("id_token_hint")) return authorization.href;
+        // Only the system browser receives the saved ID token, in a redirect to the verified issuer.
+        launchTarget = authorization.href;
+        return origin + launchPath;
+      },
+    };
   } catch (error) {
     close();
     throw error;
@@ -297,13 +316,12 @@ export async function authorize(
       code_challenge_method: "S256",
       code_challenge: createHash("sha256").update(verifier).digest("base64url"),
     }).toString();
-    if (config.sendHostId) authorization.searchParams.set("ext_agent_host_id", hostId);
+    if (config.sendHostId !== false) authorization.searchParams.set("ext_agent_host_id", hostId);
     if (!previous?.clientId) authorization.searchParams.set("agent_name_hint", config.appName);
-    // Keep saved tokens out of browser URLs, which default openers expose in
-    // process arguments. The verified subject check below binds saved profiles.
+    if (previous?.profileIdToken) authorization.searchParams.set("id_token_hint", previous.profileIdToken);
     if (previous?.identity?.email) authorization.searchParams.set("login_hint", previous.identity.email);
     if (options.reconsent) authorization.searchParams.set("prompt", "consent");
-    await (config.openBrowser ?? defaultOpenBrowser)(authorization.toString());
+    await (config.openBrowser ?? defaultOpenBrowser)(listener.browserUrl(authorization));
     const callback = await listener.result;
     options.onExchanging?.();
     // A one-time code can fail or expire after registration succeeds. Retain the
