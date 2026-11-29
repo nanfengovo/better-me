@@ -27,6 +27,18 @@ const SECURITY_HOSTS: Record<Platform, readonly string[]> = {
   猎聘: ["turing.captcha.qcloud.com", "turing.captcha.gtimg.com"],
   智联招聘: [],
 };
+const PUBLIC_ASSET_SETS: Record<Platform, ReadonlySet<string>> = {
+  "51JOB": new Set(PUBLIC_ASSETS["51JOB"]),
+  BOSS直聘: new Set(PUBLIC_ASSETS.BOSS直聘),
+  猎聘: new Set(PUBLIC_ASSETS.猎聘),
+  智联招聘: new Set(PUBLIC_ASSETS.智联招聘),
+};
+const SECURITY_HOST_SETS: Record<Platform, ReadonlySet<string>> = {
+  "51JOB": new Set(SECURITY_HOSTS["51JOB"]),
+  BOSS直聘: new Set(SECURITY_HOSTS.BOSS直聘),
+  猎聘: new Set(SECURITY_HOSTS.猎聘),
+  智联招聘: new Set(SECURITY_HOSTS.智联招聘),
+};
 const MAX_PAGES = 16;
 const MAX_SNAPSHOT_BYTES = 3 * 1024 * 1024;
 
@@ -35,6 +47,8 @@ type PageGate = "login_required" | "verification_required";
 type Partition = { browserSession: Session; proxy?: string | null; pendingProxy?: Promise<void>; disconnecting: boolean };
 type Page = {
   id: string;
+  initialUrl: string;
+  searchPage: boolean;
   platform: Platform;
   partition: Partition;
   view: WebContentsView;
@@ -50,6 +64,8 @@ type ElectronFactory = {
 };
 
 function productionFactory(): ElectronFactory {
+  // The Electron-only dependency is deferred so the injected host can run under Node tests.
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
   const electron = require("electron") as typeof import("electron");
   return { fromPartition: partition => electron.session.fromPartition(partition), createView: options => new electron.WebContentsView(options) };
 }
@@ -91,7 +107,7 @@ function nativeNavigation(platform: Platform, value: unknown, interactive: boole
   if (!mainFrame && value === "about:blank") return true;
   const url = httpsUrl(value);
   return Boolean(url && (platformUrl(platform, url)
-    || (!mainFrame && SECURITY_HOSTS[platform].includes(url.hostname))
+    || (!mainFrame && SECURITY_HOST_SETS[platform].has(url.hostname))
     || ((!mainFrame || interactive) && wechatUrl(url))));
 }
 
@@ -117,6 +133,7 @@ function getPartitionKey(owner: unknown, platform: unknown): { key: string; plat
 
 export function createRecruitmentBrowserHost(options: { getWindow: () => BrowserWindow | null | undefined; electron?: ElectronFactory }) {
   const pages = new Map<string, Page>();
+  const pagesByWebContentsId = new Map<number, Page>();
   const partitions = new Map<string, Partition>();
   let shown: { page: Page; window: BrowserWindow; bounds?: Rectangle } | undefined;
 
@@ -140,18 +157,42 @@ export function createRecruitmentBrowserHost(options: { getWindow: () => Browser
     window.removeListener("resize", place);
     window.removeListener("closed", hideOnWindowClose);
     if (!window.isDestroyed()) window.contentView.removeChildView(page.view);
+    return page;
   }
 
-  function hideOnWindowClose() { hide(); }
+  async function flushPartition(partition: Partition) {
+    partition.browserSession.flushStorageData();
+    await partition.browserSession.cookies.flushStore();
+  }
+
+  function hideAndFlush(id?: string) {
+    const page = hide(id);
+    return page ? flushPartition(page.partition) : Promise.resolve();
+  }
+
+  function hideOnWindowClose() { void hideAndFlush().catch(() => {}); }
 
   function closePage(page: Page) {
     hide(page.id);
     pages.delete(page.id);
+    if (pagesByWebContentsId.get(page.view.webContents.id) === page) pagesByWebContentsId.delete(page.view.webContents.id);
     if (!page.view.webContents.isDestroyed()) page.view.webContents.close({ waitForBeforeUnload: false });
   }
 
-  function closeAll() {
+  async function closeAll() {
     for (const page of pages.values()) closePage(page);
+    await Promise.all([...partitions.values()].map(flushPartition));
+  }
+
+  function loadPage(page: Page, url: string) {
+    const contents = page.view.webContents;
+    page.state = "loading";
+    page.generation++;
+    page.blockedUrl = undefined;
+    page.httpStatus = undefined;
+    void contents.loadURL(url).catch(() => {
+      if (pages.get(page.id) === page && page.state === "loading" && !contents.isLoadingMainFrame()) page.state = "failed";
+    });
   }
 
   function getPartition(key: string, platform: Platform): Partition {
@@ -164,7 +205,7 @@ export function createRecruitmentBrowserHost(options: { getWindow: () => Browser
     browserSession.setPermissionRequestHandler((_source, _permission, respond) => respond(false));
     browserSession.on("will-download", event => event.preventDefault());
     browserSession.webRequest.onBeforeRequest((details, callback) => {
-      const page = [...pages.values()].find(candidate => candidate.view.webContents.id === details.webContentsId);
+      const page = details.webContentsId !== undefined ? pagesByWebContentsId.get(details.webContentsId) : undefined;
       if (details.resourceType === "mainFrame" || details.resourceType === "subFrame") {
         const mainFrame = details.resourceType === "mainFrame";
         const allowed = nativeNavigation(platform, details.url, Boolean(page?.interactive || (page && shown?.page === page)), mainFrame);
@@ -177,8 +218,8 @@ export function createRecruitmentBrowserHost(options: { getWindow: () => Browser
       }
       const url = httpsUrl(details.url);
       const localImage = details.resourceType === "image" && details.url.startsWith("data:image/");
-      const allowed = localImage || Boolean(url && (platformUrl(platform, url) || PUBLIC_ASSETS[platform].includes(url.hostname)
-        || SECURITY_HOSTS[platform].includes(url.hostname) || wechatUrl(url) || url.hostname === "res.wx.qq.com"));
+      const allowed = localImage || Boolean(url && (platformUrl(platform, url) || PUBLIC_ASSET_SETS[platform].has(url.hostname)
+        || SECURITY_HOST_SETS[platform].has(url.hostname) || wechatUrl(url) || url.hostname === "res.wx.qq.com"));
       callback({ cancel: !allowed });
     });
     return partition;
@@ -225,16 +266,24 @@ export function createRecruitmentBrowserHost(options: { getWindow: () => Browser
     });
     // An unattached page still needs a desktop viewport for responsive search results.
     view.setBounds({ x: 0, y: 0, width: 1280, height: 900 });
-    const page: Page = { id, platform, partition, view, interactive: input.interactive === true, state: "loading", generation: 0 };
+    const page: Page = {
+      id, initialUrl: destination.href, searchPage: input.searchPage === true, platform, partition, view,
+      interactive: input.interactive === true, state: "loading", generation: 0,
+    };
     pages.set(id, page);
     const contents = view.webContents;
+    pagesByWebContentsId.set(contents.id, page);
     contents.setAudioMuted(true);
     contents.once("destroyed", () => {
       if (pages.get(id) === page) { hide(id); pages.delete(id); }
+      if (pagesByWebContentsId.get(contents.id) === page) pagesByWebContentsId.delete(contents.id);
     });
     contents.on("will-attach-webview", event => event.preventDefault());
     contents.on("before-input-event", (event, input) => {
-      if (shown?.page === page && input.type === "keyDown" && input.key === "Escape") { event.preventDefault(); hide(id); }
+      if (shown?.page === page && input.type === "keyDown" && input.key === "Escape") {
+        event.preventDefault();
+        void hideAndFlush(id).catch(() => {});
+      }
     });
     const rejectNavigation = (event: { preventDefault(): void; url: string; isMainFrame: boolean }) => {
       if (nativeNavigation(platform, event.url, page.interactive || shown?.page === page, event.isMainFrame)) return;
@@ -262,15 +311,10 @@ export function createRecruitmentBrowserHost(options: { getWindow: () => Browser
       if (isMainFrame && code !== -3 && page.state !== "blocked") page.state = "failed";
     });
     contents.on("render-process-gone", () => { page.state = "failed"; page.generation++; });
-    const load = (url: string) => {
-      void contents.loadURL(url).catch(() => {
-        if (pages.get(id) === page && page.state === "loading" && !contents.isLoadingMainFrame()) page.state = "failed";
-      });
-    };
     contents.setWindowOpenHandler(({ url }) => {
       if (shown?.page === page && nativeNavigation(platform, url, true, true)) {
         queueMicrotask(() => {
-          if (shown?.page === page && !contents.isDestroyed()) load(url);
+          if (shown?.page === page && !contents.isDestroyed()) loadPage(page, url);
         });
       }
       return { action: "deny" };
@@ -289,7 +333,7 @@ export function createRecruitmentBrowserHost(options: { getWindow: () => Browser
         finally { if (partition.pendingProxy === configure) partition.pendingProxy = undefined; }
       }
       if (pages.get(id) !== page || partition.disconnecting) throw new Error("招聘页面已关闭。");
-      load(destination.href);
+      loadPage(page, page.initialUrl);
       return describe(page);
     } catch (error) {
       if (pages.get(id) === page) closePage(page);
@@ -327,7 +371,7 @@ export function createRecruitmentBrowserHost(options: { getWindow: () => Browser
       await partition.pendingProxy;
       await partition.browserSession.closeAllConnections();
       await partition.browserSession.clearData();
-      await partition.browserSession.cookies.flushStore();
+      await flushPartition(partition);
     } finally { partition.disconnecting = false; }
   }
 
@@ -339,6 +383,12 @@ export function createRecruitmentBrowserHost(options: { getWindow: () => Browser
       switch (input.op) {
         case "open": return open(input);
         case "snapshot": return snapshot(getPage(input.id), input.script);
+        case "restore-search": {
+          const page = getPage(input.id);
+          if (!page.searchPage || page.partition.disconnecting || describe(page).gate === "verification_required") throw new Error("当前招聘页面不能恢复搜索。");
+          loadPage(page, page.initialUrl);
+          break;
+        }
         case "show": {
           const page = getPage(input.id);
           const window = options.getWindow();
@@ -349,7 +399,7 @@ export function createRecruitmentBrowserHost(options: { getWindow: () => Browser
             place();
             break;
           }
-          hide();
+          void hideAndFlush().catch(() => {});
           shown = { page, window, bounds };
           window.contentView.addChildView(page.view);
           window.on("resize", place);
@@ -368,9 +418,7 @@ export function createRecruitmentBrowserHost(options: { getWindow: () => Browser
         }
         case "hide": {
           if (input.id !== undefined && typeof input.id !== "string") throw new Error("招聘页面标识无效。");
-          const page = input.id === undefined || shown?.page.id === input.id ? shown?.page : undefined;
-          hide(input.id);
-          await page?.partition.browserSession.cookies.flushStore();
+          await hideAndFlush(input.id);
           break;
         }
         case "close": {
@@ -378,13 +426,12 @@ export function createRecruitmentBrowserHost(options: { getWindow: () => Browser
           const page = pages.get(input.id);
           if (page) {
             closePage(page);
-            await page.partition.browserSession.cookies.flushStore();
+            await flushPartition(page.partition);
           }
           break;
         }
         case "close-all":
-          closeAll();
-          await Promise.all([...partitions.values()].map(partition => partition.browserSession.cookies.flushStore()));
+          await closeAll();
           break;
         case "disconnect": await disconnect(input); break;
         default: throw new Error("招聘浏览器操作无效。");

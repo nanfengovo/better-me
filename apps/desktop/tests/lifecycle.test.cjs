@@ -20,13 +20,13 @@ async function desktop({ externalHost = false, packaged = false, foreignWeb = fa
   const live = new Set(), created = [], handles = [], health = [], starts = [], stops = [], errors = [];
   const services = new Set(externalHost ? ["host"] : []);
   let quits = 0;
-  Object.assign(app, { getAppPath: () => "/fixture/desktop", getName: () => "better-me-desktop", isPackaged: packaged,
+  Object.assign(app, { getAppPath: () => "/fixture/desktop", getPath: (name) => `/fixture/${name}`, getName: () => "better-me-desktop", isPackaged: packaged,
     whenReady: async () => undefined, quit: () => { quits++; } });
   class BrowserWindow extends EventEmitter {
     constructor() {
       super(); live.add(this); created.push(this);
       this.messages = [];
-      this.webContents = Object.assign(new EventEmitter(), { setWindowOpenHandler() {}, send: (...args) => this.messages.push(args), ipc: { handle() {}, on() {} }, session: { setPermissionCheckHandler() {}, setPermissionRequestHandler() {} } });
+      this.webContents = Object.assign(new EventEmitter(), { setWindowOpenHandler() {}, send: (...args) => this.messages.push(args), ipc: { handle() {}, on() {} }, session: { setPermissionCheckHandler() {}, setPermissionRequestHandler() {}, setDisplayMediaRequestHandler() {} } });
     }
     static getAllWindows() { return Array.from(live); }
     async loadURL(url) { this.url = url; }
@@ -38,11 +38,15 @@ async function desktop({ externalHost = false, packaged = false, foreignWeb = fa
   }
   const electron = { app, nativeTheme, BrowserWindow, shell: {}, dialog: { showErrorBox: (...args) => errors.push(args) }, Menu: {
     buildFromTemplate: (items) => items, setApplicationMenu() {},
-  }, ipcMain: { handle(channel) { handles.push(channel); } } };
+  }, desktopCapturer: { getSources: async () => [] }, ipcMain: { handle(channel) { handles.push(channel); }, on() {} } };
   const modules = {
-    electron, "node:path": path.posix, "node:os": { tmpdir: () => "/fixture/tmp" },
+    electron, "node:path": path.posix, "node:os": { tmpdir: () => "/fixture/tmp", homedir: () => "/fixture/home", release: () => "24.0.0" },
     "node:crypto": require("node:crypto"),
+    "node:events": { EventEmitter },
+    "node:net": {},
+    "node:url": { fileURLToPath: (u) => String(u).replace(/^file:\/\//, "") },
     "node:fs": { existsSync: (file) => ["/src/cli.ts", "/tsx/dist/loader.mjs", "/package.json", "/.bin/vite"].some((suffix) => file.endsWith(suffix)) },
+    "node:fs/promises": { mkdir: async () => undefined, readFile: async () => "", writeFile: async () => undefined, unlink: async () => undefined, access: async () => undefined },
     "node:child_process": { spawn(command, args) {
       const service = args.some((s) => s.endsWith("/src/cli.ts")) ? "host" : command.endsWith("/vite") ? "web" : undefined;
       assert.ok(service, "only the fixture host and Vite may start");
@@ -139,7 +143,7 @@ test("distributable packages always dispatch to the bundled runtime, never devel
   const compiled = buildSync({
     entryPoints: [path.resolve(__dirname, "../src/main/index.ts")], bundle: true,
     platform: "node", format: "cjs", target: "node22", write: false,
-    external: ["electron", "./agent-host-manager.js", "./web-server-manager.js", "./window.js", "./hud-window.js", "./isolated-qa-config.js", "./packaged.js"],
+    external: ["electron", "./agent-host-manager.js", "./web-server-manager.js", "./window.js", "./hud-window.js", "./isolated-qa-config.js", "./iphone-mirror-bridge.js", "./packaged.js"],
   }).outputFiles[0].text;
   for (const name of ["@better-me/desktop", "BetterMe", undefined]) {
     let bundledStarts = 0;
@@ -151,6 +155,7 @@ test("distributable packages always dispatch to the bundled runtime, never devel
       "./web-server-manager.js": { WebServerManager: unexpected },
       "./window.js": {}, "./hud-window.js": {},
       "./isolated-qa-config.js": { resolveDesktopQaConfig: unexpected },
+      "./iphone-mirror-bridge.js": { registerIphoneMirrorIpc: unexpected },
     };
     vm.runInNewContext(compiled, { require: id => { assert.ok(Object.hasOwn(modules, id), id); return modules[id]; } });
     assert.equal(bundledStarts, 1);

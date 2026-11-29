@@ -29,12 +29,19 @@ export async function exportWindowToPdf(win: BrowserWindow | null, suggestedFile
   if (canceled || !filePath) {
     return { ok: false, cancelled: true };
   }
-  const pdfBuffer = await win.webContents.printToPDF({
-    printBackground: true,
-    preferCSSPageSize: true,
-    pageSize: "A4",
-  });
-  const { writeFile } = await import("node:fs/promises");
-  await writeFile(filePath, pdfBuffer);
-  return { ok: true, filePath };
+  if (win.isDestroyed() || win.webContents.isDestroyed()) {
+    return { ok: false, error: "当前窗口已关闭。" };
+  }
+  try {
+    const pdfBuffer = await win.webContents.printToPDF({
+      printBackground: true,
+      preferCSSPageSize: true,
+      pageSize: "A4",
+    });
+    const { writeFile } = await import("node:fs/promises");
+    await writeFile(filePath, pdfBuffer);
+    return { ok: true, filePath };
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : "导出 PDF 失败。" };
+  }
 }

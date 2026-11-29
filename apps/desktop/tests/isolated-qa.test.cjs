@@ -109,11 +109,11 @@ test("the real desktop bootstrap sets every private profile path before readines
     setPath: (name, location) => { assert.equal(readyObserved, false); assert.ok(location.startsWith(root + path.sep)); profilePaths.set(name, location); },
     whenReady: async () => { readyObserved = true; assert.equal(profilePaths.size, 4, "profile boundaries must precede Electron readiness"); }, quit() {} });
   class BrowserWindow extends EventEmitter {
-    constructor() { super(); windows.push(this); this.webContents = Object.assign(new EventEmitter(), { mainFrame: {}, setWindowOpenHandler() {}, send() {}, ipc: { handle() {}, on() {} }, session: { setPermissionCheckHandler() {}, setPermissionRequestHandler() {} } }); }
+    constructor() { super(); windows.push(this); this.webContents = Object.assign(new EventEmitter(), { mainFrame: {}, setWindowOpenHandler() {}, send() {}, ipc: { handle() {}, on() {} }, session: { setPermissionCheckHandler() {}, setPermissionRequestHandler() {}, setDisplayMediaRequestHandler() {} } }); }
     static getAllWindows() { return windows; }
     async loadURL(url) { this.url = url; }
   }
-  const electron = { app, nativeTheme, BrowserWindow, shell: {}, ipcMain: { handle: (name, callback) => handlers.set(name, callback) },
+  const electron = { app, nativeTheme, BrowserWindow, shell: {}, desktopCapturer: { getSources: async () => [] }, ipcMain: { handle: (name, callback) => handlers.set(name, callback), on() {} },
     Menu: { buildFromTemplate: value => value, setApplicationMenu() {} }, dialog: { showErrorBox: (...value) => errors.push(value) } };
   const forbiddenSpawn = { spawn() { starts++; throw Error("external-only must never spawn a service"); } };
   try {

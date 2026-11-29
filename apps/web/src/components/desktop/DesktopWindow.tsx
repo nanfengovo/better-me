@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useRef, useState, type CSSProperties, type PointerEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent, type ReactNode } from "react";
 import { Maximize2, Minimize2, Minus, X, SlidersHorizontal, RotateCcw, Check, Layout } from "lucide-react";
 import { useUiPreferences } from "../../lib/ui-preferences";
+import { useAnimatedPresence } from "../../lib/useAnimatedPresence";
 import "./window-resize.css";
 
 const edges = ["n", "s", "e", "w", "ne", "nw", "se", "sw"] as const;
@@ -92,24 +93,37 @@ export function DesktopWindow({
   hidden = false,
   inactive = false,
   settings = false,
+  genieCloaked = false,
+  genieSettled = false,
   onHide,
   actions,
   layoutKey = "window",
   defaultSnap = "maximized",
   onFocus,
+  onSnapModeChange,
 }: {
   title: string;
   children: ReactNode;
   hidden?: boolean;
   inactive?: boolean;
   settings?: boolean;
-  onHide: () => void;
+  genieCloaked?: boolean;
+  genieSettled?: boolean;
+  onHide: (options?: { shiftKey?: boolean }) => void;
   actions?: ReactNode;
   layoutKey?: string;
   defaultSnap?: SnapMode;
   onFocus?: () => void;
+  onSnapModeChange?: (mode: SnapMode) => void;
 }) {
-  const { t, windowOpacity: globalWindowOpacity = 0.92, windowBlur: globalWindowBlur = 24, setDesktopPreferences } = useUiPreferences();
+  const {
+    t,
+    windowOpacity: globalWindowOpacity = 0.92,
+    windowBlur: globalWindowBlur = 24,
+    stageRailOpen = false,
+    reduceMotion = false,
+    setDesktopPreferences,
+  } = useUiPreferences();
   
   // 1. Initial State from Storage
   const [layouts, setLayouts] = useState<Record<string, WindowLayoutState>>(readSavedLayouts);
@@ -143,6 +157,36 @@ export function DesktopWindow({
     prevHiddenRef.current = hidden;
   }, [hidden]);
 
+  // Trigger measured FLIP 3D stage-swap entrance animation when switching workspace pages with Stage Manager open.
+  const prevLayoutKeyRef = useRef(layoutKey);
+  const [stageSwapPhase, setStageSwapPhase] = useState<0 | 1 | 2>(0);
+  useLayoutEffect(() => {
+    if (prevLayoutKeyRef.current !== layoutKey) {
+      prevLayoutKeyRef.current = layoutKey;
+      if (!settings && stageRailOpen && !reduceMotion && !hidden && !inactive && node.current) {
+        const sourceCard =
+          document.querySelector<HTMLElement>(`[data-stage-page="${layoutKey}"] .os-stage-card-window`) ??
+          document.querySelector<HTMLElement>(".os-stage-rail");
+        const winRect = node.current.getBoundingClientRect();
+        const cardRect = sourceCard?.getBoundingClientRect();
+        const hasRects = winRect.width > 0 && cardRect && cardRect.width > 0;
+        const dx = hasRects
+          ? cardRect.left + cardRect.width * 0.5 - (winRect.left + winRect.width * 0.5)
+          : -380;
+        const dy = hasRects
+          ? cardRect.top + cardRect.height * 0.5 - (winRect.top + winRect.height * 0.5)
+          : 0;
+        const scale = hasRects
+          ? Math.max(0.22, Math.min(0.45, cardRect.width / Math.max(1, winRect.width)))
+          : 0.3;
+        node.current.style.setProperty("--stage-from-x", `${dx.toFixed(1)}px`);
+        node.current.style.setProperty("--stage-from-y", `${dy.toFixed(1)}px`);
+        node.current.style.setProperty("--stage-from-scale", scale.toFixed(3));
+        setStageSwapPhase((phase) => (phase === 1 ? 2 : 1));
+      }
+    }
+  }, [layoutKey, settings, stageRailOpen, reduceMotion, hidden, inactive]);
+
   // 2. Dragging & Snapping State
   const [dragging, setDragging] = useState(false);
   const [resizing, setResizing] = useState(false);
@@ -151,6 +195,8 @@ export function DesktopWindow({
   // Toolbar Popover Menus
   const [showSnapMenu, setShowSnapMenu] = useState(false);
   const [showOpacityMenu, setShowOpacityMenu] = useState(false);
+  const snapPresence = useAnimatedPresence(showSnapMenu, 140);
+  const opacityPresence = useAnimatedPresence(showOpacityMenu, 140);
 
   const node = useRef<HTMLElement>(null);
   const snapWrapRef = useRef<HTMLDivElement>(null);
@@ -178,18 +224,42 @@ export function DesktopWindow({
     bounds: WindowBounds;
   } | null>(null);
 
-  const interactiveTarget = "button, a, input, select, textarea, [role=button], [contenteditable=true]";
+  const interactiveTarget = "button, a, input, select, textarea, summary, details, label, .workspace-menu-panel, .os-toolbar-popover, [role=button], [contenteditable=true]";
+  const DRAG_PERSIST_INTERVAL_MS = 120;
+  const pendingPersistRef = useRef<{ key: string; state: WindowLayoutState } | null>(null);
+  const lastPersistAtRef = useRef(0);
+  const flushPendingLayout = useCallback(() => {
+    const pending = pendingPersistRef.current;
+    if (!pending) return;
+    pendingPersistRef.current = null;
+    lastPersistAtRef.current = 0;
+    saveLayout(pending.key, pending.state);
+  }, []);
 
-  // Helper to commit layout change
-  function updateLayout(patch: Partial<WindowLayoutState>) {
+  // Helper to commit layout change; high-frequency drag/resize frames throttle localStorage writes with a leading write + release flush.
+  function updateLayout(patch: Partial<WindowLayoutState>, persistMode: "immediate" | "throttled" = "immediate") {
     setLayouts((prev) => {
       const next = { ...(prev[layoutKey] ?? initialLayout(settings, defaultSnap)), ...patch };
-      saveLayout(layoutKey, next);
+      if (persistMode === "immediate") {
+        if (pendingPersistRef.current?.key === layoutKey) pendingPersistRef.current = null;
+        lastPersistAtRef.current = 0;
+        saveLayout(layoutKey, next);
+      } else {
+        const now = Date.now();
+        if (now - lastPersistAtRef.current >= DRAG_PERSIST_INTERVAL_MS) {
+          if (pendingPersistRef.current?.key === layoutKey) pendingPersistRef.current = null;
+          lastPersistAtRef.current = now;
+          saveLayout(layoutKey, next);
+        } else {
+          pendingPersistRef.current = { key: layoutKey, state: next };
+        }
+      }
       return { ...prev, [layoutKey]: next };
     });
   }
 
   const clearInteraction = useCallback(() => {
+    flushPendingLayout();
     dragRef.current = null;
     resize.current = null;
     const owned = capture.current;
@@ -197,7 +267,7 @@ export function DesktopWindow({
     try {
       if (owned?.element.hasPointerCapture?.(owned.pointerId)) owned.element.releasePointerCapture(owned.pointerId);
     } catch { /* A removed capture target must not retain the interaction. */ }
-  }, []);
+  }, [flushPendingLayout]);
   const cancelInteraction = useCallback(() => {
     clearInteraction();
     setDragging(false);
@@ -257,6 +327,32 @@ export function DesktopWindow({
     }
   }
 
+  useEffect(() => {
+    onSnapModeChange?.(snapMode);
+  }, [snapMode, onSnapModeChange]);
+
+  useEffect(() => {
+    if (settings || inactive) return;
+    const onToggleFloat = () => {
+      if (hidden) return;
+      if (snapMode === "maximized") {
+        applySnap(restoreModes.current[layoutKey] ?? "centered");
+      } else {
+        applySnap("maximized");
+      }
+    };
+    const onSetSnap = (raw: Event) => {
+      const nextMode = (raw as CustomEvent<SnapMode>).detail;
+      if (nextMode) applySnap(nextMode);
+    };
+    window.addEventListener("betterme:toggle-window-float", onToggleFloat);
+    window.addEventListener("betterme:set-window-snap", onSetSnap);
+    return () => {
+      window.removeEventListener("betterme:toggle-window-float", onToggleFloat);
+      window.removeEventListener("betterme:set-window-snap", onSetSnap);
+    };
+  });
+
   // 4. Drag Lifecycle
   function startDrag(event: PointerEvent<HTMLElement>) {
     if (hidden || inactive || event.button !== 0 || (event.target as HTMLElement).closest(interactiveTarget)) return;
@@ -281,6 +377,7 @@ export function DesktopWindow({
     };
 
     capture.current = { element: event.currentTarget, pointerId: event.pointerId, layoutKey };
+    lastPersistAtRef.current = 0;
     setDragging(true);
     event.currentTarget.setPointerCapture(event.pointerId);
   }
@@ -311,14 +408,14 @@ export function DesktopWindow({
         snapMode: "custom",
         position: { x: newX, y: newY },
         size: { width: floatWidth, height: floatHeight },
-      });
+      }, "throttled");
       return;
     }
 
     if (!d.wasSnapped || d.hasDetached) {
       const nextX = Math.max(d.bounds.left, Math.min(d.bounds.right - d.rect.width, d.bounds.x + d.origX + dx)) - d.bounds.x;
       const nextY = Math.max(d.bounds.top, Math.min(d.bounds.bottom - d.rect.height, d.bounds.y + d.origY + dy)) - d.bounds.y;
-      updateLayout({ position: { x: nextX, y: nextY } });
+      updateLayout({ position: { x: nextX, y: nextY } }, "throttled");
 
       // Edge Snap Detection
       if (event.clientX < 24) {
@@ -359,7 +456,8 @@ export function DesktopWindow({
 
     const rect = node.current!.getBoundingClientRect();
     const bounds = windowBounds(node.current!);
-    applyResize(edge, 0, 0, rect, bounds);
+    applyResize(edge, 0, 0, rect, bounds, "immediate");
+    lastPersistAtRef.current = 0;
     resize.current = { edge, pointerId: event.pointerId, x: event.clientX, y: event.clientY, rect, bounds };
     capture.current = { element: event.currentTarget, pointerId: event.pointerId, layoutKey };
     setResizing(true);
@@ -370,10 +468,10 @@ export function DesktopWindow({
     const r = resize.current;
     if (hidden || inactive || capture.current?.layoutKey !== layoutKey || !r || r.pointerId !== event.pointerId) return;
 
-    applyResize(r.edge, event.clientX - r.x, event.clientY - r.y, r.rect, r.bounds);
+    applyResize(r.edge, event.clientX - r.x, event.clientY - r.y, r.rect, r.bounds, "throttled");
   }
 
-  function applyResize(edge: Edge, dx: number, dy: number, rect: DOMRect, bounds: WindowBounds) {
+  function applyResize(edge: Edge, dx: number, dy: number, rect: DOMRect, bounds: WindowBounds, persistMode: "immediate" | "throttled" = "immediate") {
     const minWidth = Math.min(420, bounds.right - bounds.left);
     const minHeight = Math.min(300, bounds.bottom - bounds.top);
     let left = Math.max(bounds.left, Math.min(bounds.right - minWidth, rect.left));
@@ -395,7 +493,7 @@ export function DesktopWindow({
       snapMode: "custom",
       position: { x: newX, y: newY },
       size: { width: newWidth, height: newHeight },
-    });
+    }, persistMode);
   }
 
   // 6. Opacity & Texture Helpers
@@ -430,17 +528,18 @@ export function DesktopWindow({
       setShowOpacityMenu(false);
     }
     function handleKeyDown(e: KeyboardEvent) {
-      if (e.key === "Escape") {
+      if (e.key === "Escape" && !e.isComposing) {
+        e.preventDefault();
         e.stopPropagation();
         setShowSnapMenu(false);
         setShowOpacityMenu(false);
       }
     }
     window.addEventListener("mousedown", handleClickOutside);
-    window.addEventListener("keydown", handleKeyDown);
+    window.addEventListener("keydown", handleKeyDown, true);
     return () => {
       window.removeEventListener("mousedown", handleClickOutside);
-      window.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("keydown", handleKeyDown, true);
     };
   }, [showSnapMenu, showOpacityMenu]);
 
@@ -463,6 +562,24 @@ export function DesktopWindow({
         data-resizing={resizing}
         data-sized={snapMode === "custom"}
         data-hidden={hidden}
+        data-genie-cloaked={genieCloaked && !hidden && !reduceMotion ? "true" : undefined}
+        data-genie-settled={genieSettled && !hidden && !reduceMotion ? "true" : undefined}
+        data-stage-swap={
+          !settings && stageRailOpen && !reduceMotion && stageSwapPhase > 0
+            ? stageSwapPhase === 1
+              ? "a"
+              : "b"
+            : undefined
+        }
+        onAnimationEnd={(event) => {
+          if (
+            event.target === event.currentTarget &&
+            (event.animationName === "os-stage-window-enter" ||
+              event.animationName === "os-stage-window-enter-b")
+          ) {
+            setStageSwapPhase(0);
+          }
+        }}
         inert={hidden || inactive}
         style={
           {
@@ -493,14 +610,14 @@ export function DesktopWindow({
               type="button"
               aria-label={t(`关闭${title}窗口`, `Close ${title} window`)}
               title={t("关闭视图，保留草稿与任务", "Close view")}
-              onClick={onHide}
+              onClick={(event) => onHide({ shiftKey: event.shiftKey })}
             >
               <X size={10} />
             </button>
             <button
               type="button"
               aria-label={t(`最小化${title}`, `Minimize ${title}`)}
-              onClick={onHide}
+              onClick={(event) => onHide({ shiftKey: event.shiftKey })}
             >
               <Minus size={10} />
             </button>
@@ -525,78 +642,102 @@ export function DesktopWindow({
               }}
               title={t("分屏与智能窗口布局", "Window Snapping & Layouts")}
               aria-label={t("分屏布局", "Snap layouts")}
+              aria-expanded={showSnapMenu}
+              aria-haspopup="menu"
             >
               <Layout size={13} />
               <span className="os-snap-label-tag">
                 {snapMode === "split-left"
-                  ? "左半屏"
+                  ? t("左半屏", "Left")
                   : snapMode === "split-right"
-                  ? "右半屏"
+                  ? t("右半屏", "Right")
                   : snapMode === "centered"
-                  ? "居中"
+                  ? t("居中", "Center")
+                  : snapMode === "compact"
+                  ? t("紧凑", "Compact")
+                  : snapMode === "top-left"
+                  ? t("左上角", "Top-Left")
+                  : snapMode === "top-right"
+                  ? t("右上角", "Top-Right")
+                  : snapMode === "bottom-left"
+                  ? t("左下角", "Bottom-Left")
+                  : snapMode === "bottom-right"
+                  ? t("右下角", "Bottom-Right")
                   : snapMode === "custom"
-                  ? "自由"
-                  : "铺满"}
+                  ? t("自由", "Custom")
+                  : t("铺满", "Full")}
               </span>
             </button>
 
             {/* Snap Layout Dropdown Popover */}
-            {showSnapMenu && (
-              <div className="os-snap-menu-popover" role="menu">
+            {snapPresence.mounted && (
+              <div
+                className="os-snap-menu-popover"
+                role="menu"
+                data-state={snapPresence.phase}
+                aria-hidden={snapPresence.phase === "closing" ? "true" : undefined}
+                onAnimationEnd={snapPresence.onAnimationEnd}
+              >
                 <div className="os-snap-menu-header">
                   <strong>{t("分屏与多窗口布局", "Window Snap Layouts")}</strong>
                 </div>
                 <div className="os-snap-grid-tiles">
                   <button
                     type="button"
+                    role="menuitem"
                     className={`os-snap-tile ${snapMode === "split-left" ? "is-active" : ""}`}
                     onClick={() => applySnap("split-left")}
-                    title="靠左半屏对齐 (50%)"
+                    title={t("靠左半屏对齐 (50%)", "Snap to left half (50%)")}
                   >
                     <div className="os-tile-preview left-half" />
                     <span>{t("◧ 左半屏", "Left Half")}</span>
                   </button>
                   <button
                     type="button"
+                    role="menuitem"
                     className={`os-snap-tile ${snapMode === "split-right" ? "is-active" : ""}`}
                     onClick={() => applySnap("split-right")}
-                    title="靠右半屏对齐 (50%)"
+                    title={t("靠右半屏对齐 (50%)", "Snap to right half (50%)")}
                   >
                     <div className="os-tile-preview right-half" />
                     <span>{t("◨ 右半屏", "Right Half")}</span>
                   </button>
                   <button
                     type="button"
+                    role="menuitem"
                     className={`os-snap-tile ${snapMode === "maximized" ? "is-active" : ""}`}
                     onClick={() => applySnap("maximized")}
-                    title="铺满整个工作区 (100%)"
+                    title={t("铺满整个工作区 (100%)", "Fill entire workspace (100%)")}
                   >
                     <div className="os-tile-preview full-screen" />
                     <span>{t("⤢ 最大化", "Maximize")}</span>
                   </button>
                   <button
                     type="button"
+                    role="menuitem"
                     className={`os-snap-tile ${snapMode === "centered" ? "is-active" : ""}`}
                     onClick={() => applySnap("centered")}
-                    title="居中沉浸式视窗 (75%)"
+                    title={t("居中沉浸式视窗 (75%)", "Centered window (75%)")}
                   >
                     <div className="os-tile-preview centered-box" />
                     <span>{t("◰ 居中视窗", "Centered")}</span>
                   </button>
                   <button
                     type="button"
+                    role="menuitem"
                     className={`os-snap-tile ${snapMode === "compact" ? "is-active" : ""}`}
                     onClick={() => applySnap("compact")}
-                    title="精巧浮动小窗 (960×600)"
+                    title={t("精巧浮动小窗 (960×600)", "Compact floating window (960×600)")}
                   >
                     <div className="os-tile-preview compact-box" />
                     <span>{t("◲ 紧凑浮动", "Compact")}</span>
                   </button>
                   <button
                     type="button"
+                    role="menuitem"
                     className={`os-snap-tile ${snapMode === "top-left" ? "is-active" : ""}`}
                     onClick={() => applySnap("top-left")}
-                    title="左上四分屏"
+                    title={t("左上四分屏", "Top-left quarter")}
                   >
                     <div className="os-tile-preview top-left-box" />
                     <span>{t("◱ 左上角", "Top-Left")}</span>
@@ -615,23 +756,32 @@ export function DesktopWindow({
                 setShowOpacityMenu((v) => !v);
                 setShowSnapMenu(false);
               }}
-              title={t(`调节此窗口透明度 (${Math.round(currentOpacity * 100)}%)`, "Adjust window opacity")}
+              title={t(`调节此窗口透明度 (${Math.round(currentOpacity * 100)}%)`, `Adjust window opacity (${Math.round(currentOpacity * 100)}%)`)}
               aria-label={t("窗口透明度", "Window opacity")}
+              aria-expanded={showOpacityMenu}
+              aria-haspopup="dialog"
             >
               <SlidersHorizontal size={13} />
               <span className="os-opacity-val-badge">{Math.round(currentOpacity * 100)}%</span>
             </button>
 
             {/* Opacity Dropdown Popover */}
-            {showOpacityMenu && (
-              <div className="os-window-opacity-popover" role="dialog" aria-label="窗口透明度调节">
+            {opacityPresence.mounted && (
+              <div
+                className="os-window-opacity-popover"
+                role="dialog"
+                data-state={opacityPresence.phase}
+                aria-hidden={opacityPresence.phase === "closing" ? "true" : undefined}
+                onAnimationEnd={opacityPresence.onAnimationEnd}
+                aria-label={t("窗口透明度调节", "Window opacity controls")}
+              >
                 <div className="os-opacity-pop-header">
                   <strong>{t("窗口透明度与毛玻璃", "Window Glass Opacity")}</strong>
                   <button
                     type="button"
                     className="os-opacity-pop-reset"
                     onClick={handleResetWindowTexture}
-                    title="重置为默认值"
+                    title={t("重置为默认值", "Reset to default")}
                   >
                     <RotateCcw size={11} />
                     <span>{t("重置", "Reset")}</span>
@@ -652,7 +802,7 @@ export function DesktopWindow({
                     value={currentOpacity}
                     onChange={(e) => handleSetOpacity(parseFloat(e.target.value))}
                     className="os-effect-slider"
-                    aria-label="窗口透明度滑块"
+                    aria-label={t("窗口透明度滑块", "Window opacity slider")}
                   />
                 </div>
 
@@ -692,7 +842,7 @@ export function DesktopWindow({
                     value={currentBlur}
                     onChange={(e) => handleSetBlur(parseInt(e.target.value, 10))}
                     className="os-effect-slider"
-                    aria-label="毛玻璃虚化滑块"
+                    aria-label={t("毛玻璃虚化滑块", "Glass blur slider")}
                   />
                 </div>
 

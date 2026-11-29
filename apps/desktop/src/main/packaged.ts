@@ -1,4 +1,4 @@
-import { Notification, app, BrowserWindow, dialog, ipcMain, nativeTheme, safeStorage, session, shell } from "electron";
+import { Notification, app, BrowserWindow, desktopCapturer, dialog, ipcMain, nativeTheme, safeStorage, session, shell } from "electron";
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
@@ -7,6 +7,7 @@ import { createMainWindow, setupNativeMenu } from "./window.js";
 import { externalUrl, validateSmokeProfile } from "./launch-policy.js";
 import { exportWindowToPdf } from "./pdf-export.js";
 import { createElectronCredentialEncryption } from "./credential-encryption.js";
+import { registerIphoneMirrorIpc } from "./iphone-mirror-bridge.js";
 import { createRecruitmentBrowserHost } from "./recruitment-browser.js";
 
 export function startPackagedApp() {
@@ -42,6 +43,12 @@ export function startPackagedApp() {
   ipcMain.handle("desktop:export-pdf", async (event, suggestedFilename?: unknown) => {
     if (!trusted(event)) throw new Error("Untrusted PDF export request.");
     return exportWindowToPdf(window, suggestedFilename);
+  });
+  const iphoneMirror = registerIphoneMirrorIpc({
+    app,
+    ipcMain,
+    desktopCapturer,
+    getWindow: () => window,
   });
   const explainHud = () => { void dialog.showMessageBox({ type: "info", message: "请先在工作台准备并核对面试材料。", detail: "此版本不展示预置的个人经历、指标或未经核对的防守话术。" }); };
   let lastJobWatchNotice = 0;
@@ -79,21 +86,26 @@ export function startPackagedApp() {
       if (!message || typeof message !== "object") return;
       const msg = message as { type?: unknown; id?: unknown; op?: unknown; payload?: unknown };
       if (msg.type !== "betterme:siwc-crypto" || typeof msg.id !== "string") return;
+      const sendCrypto = (payload: Record<string, unknown>) => {
+        if (ownedRuntime === child && ownedRuntime.connected) {
+          ownedRuntime.send(payload, () => {});
+        }
+      };
       void (async () => {
         try {
           if (msg.op === "available") {
-            child?.send({ type: "betterme:siwc-crypto-result", id: msg.id, ok: true, result: await credentialEncryption.isAvailable() });
+            sendCrypto({ type: "betterme:siwc-crypto-result", id: msg.id, ok: true, result: await credentialEncryption.isAvailable() });
           } else if (msg.op === "encrypt" && typeof msg.payload === "string") {
             const encrypted = await credentialEncryption.encrypt(msg.payload);
-            child?.send({ type: "betterme:siwc-crypto-result", id: msg.id, ok: true, result: Buffer.from(encrypted).toString("base64") });
+            sendCrypto({ type: "betterme:siwc-crypto-result", id: msg.id, ok: true, result: Buffer.from(encrypted).toString("base64") });
           } else if (msg.op === "decrypt" && typeof msg.payload === "string") {
             const plaintext = await credentialEncryption.decrypt(Buffer.from(msg.payload, "base64"));
-            child?.send({ type: "betterme:siwc-crypto-result", id: msg.id, ok: true, result: plaintext });
+            sendCrypto({ type: "betterme:siwc-crypto-result", id: msg.id, ok: true, result: plaintext });
           } else {
-            child?.send({ type: "betterme:siwc-crypto-result", id: msg.id, ok: false, error: "Invalid credential crypto request." });
+            sendCrypto({ type: "betterme:siwc-crypto-result", id: msg.id, ok: false, error: "Invalid credential crypto request." });
           }
         } catch {
-          child?.send({ type: "betterme:siwc-crypto-result", id: msg.id, ok: false, error: "OS credential encryption failed." });
+          sendCrypto({ type: "betterme:siwc-crypto-result", id: msg.id, ok: false, error: "OS credential encryption failed." });
         }
       })();
     });
@@ -102,10 +114,15 @@ export function startPackagedApp() {
     child.stdout?.resume();
     child.stderr?.on("data", data => { diagnostics = (diagnostics + String(data)).slice(-6000); });
     await new Promise<void>((accept, reject) => {
-      const timer = setTimeout(() => reject(new Error("Bundled services did not become ready in time.")), 30_000);
-      const fail = () => { clearTimeout(timer); reject(new Error("Bundled services failed to start. " + diagnostics.replace(/Bearer\s+\S+/gi, "Bearer <REDACTED>"))); };
-      child!.once("error", fail); child!.once("exit", fail);
-      child!.on("message", (message: unknown) => {
+      const cleanup = () => {
+        clearTimeout(timer);
+        child!.removeListener("error", fail);
+        child!.removeListener("exit", fail);
+        child!.removeListener("message", onReady);
+      };
+      const timer = setTimeout(() => { cleanup(); reject(new Error("Bundled services did not become ready in time.")); }, 30_000);
+      const fail = () => { cleanup(); reject(new Error("Bundled services failed to start. " + diagnostics.replace(/Bearer\s+\S+/gi, "Bearer <REDACTED>"))); };
+      const onReady = (message: unknown) => {
         const value = message as Record<string, unknown>;
         if (value?.type !== "betterme:ready") return;
         try {
@@ -113,10 +130,12 @@ export function startPackagedApp() {
           if (origin.hostname !== "127.0.0.1" || origin.protocol !== "http:" || origin.pathname !== "/" || !smoke && origin.port !== "32741"
             || endpoint.hostname !== "127.0.0.1" || endpoint.protocol !== "http:" || !/^[A-Za-z0-9_-]{43,128}$/.test(String(value.agentToken))) throw new Error("Invalid bundled service handshake.");
           ready = { origin: origin.origin, endpoint: endpoint.origin, token: String(value.agentToken), port: Number(value.port), runtimePid: Number(value.runtimePid), node: String(value.node) };
-          clearTimeout(timer); child!.removeListener("error", fail); child!.removeListener("exit", fail); accept();
+          cleanup(); accept();
           trace("runtime-ready");
-        } catch (error) { clearTimeout(timer); reject(error); }
-      });
+        } catch (error) { cleanup(); reject(error); }
+      };
+      child!.once("error", fail); child!.once("exit", fail);
+      child!.on("message", onReady);
     });
     child!.once("exit", () => { ready = undefined; if (!quitting) { dialog.showErrorBox("本机服务已停止", "已保存的资料仍保留。请重新打开 BetterMe；不会接管其他进程或重置资料。"); app.quit(); } });
   }
@@ -125,8 +144,14 @@ export function startPackagedApp() {
     if (!ready) await runtime();
     trace("window-create");
     setupNativeMenu(explainHud);
-    window = createMainWindow({ preloadPath, workspaceUrl: ready!.origin + "/?workspace=resume", restrictOrigin: true, iconPath: path.join(resources, "icon.png") });
-    window.on("closed", () => { window = null; });
+    window = createMainWindow({
+      preloadPath,
+      workspaceUrl: ready!.origin + "/?workspace=resume",
+      restrictOrigin: true,
+      iconPath: path.join(resources, "icon.png"),
+      onMirrorWindowDisarmOrClose: () => iphoneMirror.stopRemoteControl(),
+    });
+    window.on("closed", () => { iphoneMirror.stopRemoteControl(); window = null; });
     if (smoke) {
       const current = window;
       await new Promise<void>((accept, reject) => { current.webContents.once("did-finish-load", () => accept()); current.webContents.once("did-fail-load", (_event, _code, message) => reject(new Error(message))); });
@@ -176,9 +201,21 @@ export function startPackagedApp() {
     // sandboxed third-party views have separate sessions and no preload.
     session.defaultSession.webRequest.onBeforeSendHeaders({ urls: ["http://127.0.0.1/*"] }, (details, next) => {
       const headers = details.requestHeaders;
-      const target = new URL(details.url);
-      if (target.origin === ready?.origin && target.pathname.startsWith("/api/jd/") && details.webContentsId === window?.webContents.id) {
-        headers["X-BetterMe-Recruitment-Window"] = recruitmentWindowToken;
+      const origin = ready?.origin;
+      const url = details.url;
+      if (
+        origin &&
+        details.webContentsId === window?.webContents.id &&
+        (url === origin || url.startsWith(origin + "/") || url.startsWith(origin + "?"))
+      ) {
+        if (url.startsWith(origin + "/api/jd/") && !url.includes("/..")) {
+          headers["X-BetterMe-Recruitment-Window"] = recruitmentWindowToken;
+        } else if (url.includes("jd")) {
+          const target = new URL(url);
+          if (target.origin === origin && target.pathname.startsWith("/api/jd/")) {
+            headers["X-BetterMe-Recruitment-Window"] = recruitmentWindowToken;
+          }
+        }
       }
       next({ requestHeaders: headers });
     });
@@ -187,14 +224,19 @@ export function startPackagedApp() {
   });
   app.on("activate", () => { if (!quitting) void bootstrap(); });
   app.on("second-instance", () => { if (!quitting) void bootstrap(); });
-  app.on("window-all-closed", () => { if (process.platform !== "darwin" || smoke) app.quit(); });
+  app.on("window-all-closed", () => { iphoneMirror.stopRemoteControl(); if (process.platform !== "darwin" || smoke) app.quit(); });
   app.on("before-quit", event => {
-    if (stopped || !child?.pid || child.exitCode !== null || child.signalCode !== null) return;
+    iphoneMirror.stopRemoteControl();
+    if (stopped) return;
     event.preventDefault(); if (quitting) return; quitting = true;
     trace("runtime-shutdown");
+    const finish = () => {
+      void recruitment.closeAll().catch(() => {}).finally(() => { trace("runtime-exited"); stopped = true; app.quit(); });
+    };
     const owned = child;
+    if (!owned?.pid || owned.exitCode !== null || owned.signalCode !== null) { finish(); return; }
     const deadline = setTimeout(() => owned.kill("SIGKILL"), 20_000);
-    owned.once("exit", () => { recruitment.closeAll(); trace("runtime-exited"); clearTimeout(deadline); stopped = true; app.quit(); });
+    owned.once("exit", () => { clearTimeout(deadline); finish(); });
     if (owned.connected) owned.send({ type: "shutdown" }); else owned.kill("SIGTERM");
   });
 }

@@ -1,15 +1,18 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { AgentSettingsPanel } from "../AgentSidebar";
-import { Accessibility, ArrowUpRight, ChevronLeft, Globe, Keyboard, Monitor, Palette, Plug, Search, SlidersHorizontal } from "lucide-react";
+import { Accessibility, ArrowUpRight, ChevronLeft, FlaskConical, Globe, Keyboard, Link2, Monitor, Palette, Plug, Search, SlidersHorizontal } from "lucide-react";
 import { isAgentPetAccessory, isAgentPetId, useUiPreferences } from "../../lib/ui-preferences";
 import { AGENT_PET_ACCESSORY_CATALOG, AGENT_PET_CATALOG } from "../AgentPetLauncher";
 import { WORKSPACE_THEMES } from "../../themes/workspace-theme";
 import { DesktopWallpaperSettings } from "./DesktopWallpaperSettings";
 import { DesktopShortcutSettings } from "./DesktopShortcutSettings";
 import { DesktopMcpSettings } from "./DesktopMcpSettings";
+import { DesktopEvalSettings } from "./DesktopEvalSettings";
+import { DesktopSourcesSettings } from "./DesktopSourcesSettings";
 import { ProductMark } from "../ProductMark";
 import { SelectMenu } from "../../design-system";
 import { useBetterMeAgent } from "../../lib/betterme-agent/react";
+import { useMinimizeEffect, type MinimizeEffectKind } from "../../lib/desktop-minimize-effect";
 import { ChatGptAgentControls } from "../ChatGptAgentControls";
 
 function SettingRow({ label, children }: { label: string; children: ReactNode }) {
@@ -36,12 +39,14 @@ export function DesktopSettings({ onAiConfig, onNetwork, request }: { onAiConfig
     dockOpacity = 0.28,
     dockBlur = 24,
     reduceMotion = false,
+    stageRailOpen = false,
     agentPetId = "mochi-cat",
     agentPetAccessory = "none",
     setDesktopPreferences,
     persistenceError,
   } = useUiPreferences();
   const { agent, snapshot } = useBetterMeAgent();
+  const [minimizeEffect, setMinimizeEffect] = useMinimizeEffect();
   const [tab, setTab] = useState("appearance");
   const [query, setQuery] = useState("");
   const [mobileDetail, setMobileDetail] = useState(false);
@@ -49,22 +54,28 @@ export function DesktopSettings({ onAiConfig, onNetwork, request }: { onAiConfig
     if (request) { setTab(request.section); setMobileDetail(true); }
   }, [request]);
   const tabs = [
-    { id: "appearance", name: t("外观", "Appearance"), icon: Palette },
-    { id: "desktop", name: t("桌面与 Dock", "Desktop & Dock"), icon: Monitor },
-    { id: "shortcuts", name: t("快捷键", "Keyboard shortcuts"), icon: Keyboard },
-    { id: "mcp", name: t("MCP 本地连接", "MCP Connector"), icon: Plug },
-    { id: "accessibility", name: t("辅助功能", "Accessibility"), icon: Accessibility },
-    { id: "connections", name: t("模型与推理", "Models & inference"), icon: SlidersHorizontal },
-    { id: "tools", name: t("工具与授权", "Tools & permissions"), icon: Accessibility },
-    { id: "research", name: t("联网与外部协作", "Research & handoff"), icon: Globe },
+    { id: "appearance", name: t("外观", "Appearance"), keywords: "深色 浅色 主题 语言 萌宠 配色 dark light theme locale pet", icon: Palette },
+    { id: "desktop", name: t("桌面与 Dock", "Desktop & Dock"), keywords: "壁纸 dock 透明度 菜单栏 最小化 神奇 缩放 wallpaper opacity blur minimize genie scale", icon: Monitor },
+    { id: "shortcuts", name: t("快捷键", "Keyboard shortcuts"), keywords: "hotkey keybinding 快捷键 组合键", icon: Keyboard },
+    { id: "mcp", name: t("MCP 本地连接", "MCP Connector"), keywords: "mcp server stdio ide claude cursor 本地连接", icon: Plug },
+    { id: "accessibility", name: t("辅助功能", "Accessibility"), keywords: "motion contrast 动效 减弱 无障碍", icon: Accessibility },
+    { id: "connections", name: t("模型与推理", "Models & inference"), keywords: "ai key api 模型 chatgpt openai claude gemini 推理", icon: SlidersHorizontal },
+    { id: "tools", name: t("工具与授权", "Tools & permissions"), keywords: "agent tools permission 授权 路由", icon: Accessibility },
+    { id: "sources", name: t("外部来源与凭据", "Remote sources & tokens"), keywords: "github gitlab token 凭据 来源", icon: Link2 },
+    { id: "evals", name: t("领域基准评测", "Domain Evals"), keywords: "benchmark eval 评测 基准", icon: FlaskConical },
+    { id: "research", name: t("联网与外部协作", "Research & handoff"), keywords: "网络 代理 联网 协作 高德 proxy network amap", icon: Globe },
   ];
+  const normalizedQuery = query.trim().toLowerCase();
+  const filteredTabs = normalizedQuery
+    ? tabs.filter(item => item.name.toLowerCase().includes(normalizedQuery) || item.keywords.toLowerCase().includes(normalizedQuery))
+    : tabs;
   const title = tabs.find(item => item.id === tab)!.name;
   return <div className="os-settings" data-detail={mobileDetail}>
     <aside className="os-settings-sidebar">
       <div className="os-settings-identity"><ProductMark size={38} /><div><strong>BetterMe</strong><small>{t("你的职业工作空间", "Your career workspace")}</small></div></div>
       <label className="os-settings-search"><Search size={14} /><input value={query} onChange={e => setQuery(e.target.value)} aria-label={t("搜索设置分类", "Search settings categories")} placeholder={t("搜索分类名称", "Search category names")} /></label>
-      <nav aria-label={t("设置分类", "Settings categories")}>{tabs.filter(item => item.name.toLowerCase().includes(query.toLowerCase())).map(item => <button key={item.id} type="button" aria-current={tab === item.id ? "page" : undefined} onClick={() => { setTab(item.id); setMobileDetail(true); }}><span className={`os-category-icon ${item.id}`}><item.icon size={15} /></span>{item.name}</button>)}</nav>
-      {query && !tabs.some(item => item.name.toLowerCase().includes(query.toLowerCase())) && <p className="os-setting-note">{t("没有匹配的设置分类", "No matching settings")}</p>}
+      <nav aria-label={t("设置分类", "Settings categories")}>{filteredTabs.map(item => <button key={item.id} type="button" aria-current={tab === item.id ? "page" : undefined} onClick={() => { setTab(item.id); setMobileDetail(true); }}><span className={`os-category-icon ${item.id}`}><item.icon size={15} /></span>{item.name}</button>)}</nav>
+      {normalizedQuery && filteredTabs.length === 0 && <p className="os-setting-note">{t("没有匹配的设置分类", "No matching settings")}</p>}
     </aside>
     <div className="os-settings-content">
       <button type="button" className="os-settings-back" onClick={() => setMobileDetail(false)}><ChevronLeft size={17} />{t("设置", "Settings")}</button>
@@ -130,7 +141,7 @@ export function DesktopSettings({ onAiConfig, onNetwork, request }: { onAiConfig
         <h2>{t("桌面壁纸", "Wallpaper")}</h2>
         <DesktopWallpaperSettings />
         <h2>Dock</h2>
-        <div className="os-settings-card">
+        <div className="os-settings-card" style={{ overflow: "visible" }}>
           {/* 1. 屏幕上的位置 (Position on screen) */}
           <div className="os-setting-row">
             <div>
@@ -303,8 +314,35 @@ export function DesktopSettings({ onAiConfig, onNetwork, request }: { onAiConfig
             </div>
           </div>
 
+          <div className="os-setting-row">
+            <div style={{ flex: 1 }}>
+              <span style={{ fontWeight: 600 }}>{t("最小化窗口时使用", "Minimize windows using")}</span>
+              <small style={{ display: "block", color: "var(--os-muted)", fontSize: 11, marginTop: 2 }}>
+                {t("Shift + 点击最小化或 Dock 图标可触发 3.2× 慢动作", "Shift + click Minimize or Dock icon for 3.2× slow motion")}
+              </small>
+            </div>
+            <div>
+              <SelectMenu
+                align="right"
+                ariaLabel={t("最小化窗口时使用", "Minimize windows using")}
+                value={minimizeEffect}
+                options={[
+                  { value: "genie", label: t("神奇效果 (Genie)", "Genie Effect") },
+                  { value: "scale", label: t("缩放效果 (Scale)", "Scale Effect") },
+                ]}
+                onChange={(nextValue) => {
+                  const next: MinimizeEffectKind = nextValue === "scale" ? "scale" : "genie";
+                  setMinimizeEffect(next);
+                }}
+              />
+            </div>
+          </div>
+
           <SettingRow label={t("自动隐藏与显示菜单栏", "Automatically hide menu bar")}>
             <Toggle label={t("自动隐藏菜单栏", "Auto-hide menu bar")} value={menuBarAutoHide} onChange={value => setDesktopPreferences({ menuBarAutoHide: value })} />
+          </SettingRow>
+          <SettingRow label={t("台前调度工作区侧栏", "Stage Manager workspace rail")}>
+            <Toggle label={t("开启台前调度侧栏", "Enable Stage Manager rail")} value={stageRailOpen} onChange={value => setDesktopPreferences({ stageRailOpen: value })} />
           </SettingRow>
           {/* 6. 自动隐藏与显示 Dock */}
           <SettingRow label={t("自动隐藏与显示 Dock", "Automatically hide Dock")}>
@@ -338,6 +376,7 @@ export function DesktopSettings({ onAiConfig, onNetwork, request }: { onAiConfig
           <h2>{t("使用 ChatGPT 套餐", "Sign in with ChatGPT")}</h2>
           <ChatGptAgentControls
             context="setup"
+            active={tab === "connections"}
             value={snapshot.data.selection.kind === "chatgpt" ? snapshot.data.selection : { profileId: "", model: "" }}
             onChange={choice => {
               if (choice.profileId || choice.model || snapshot.data.selection.kind === "chatgpt") {
@@ -350,7 +389,9 @@ export function DesktopSettings({ onAiConfig, onNetwork, request }: { onAiConfig
           />
         </>}
       </>}
-      <section hidden={tab !== "tools"}><p className="os-setting-intro">{t("所有任务共用一份配置，资料授权仍由你逐项决定。", "Shared configuration, with explicit access to each source.")}</p><AgentSettingsPanel active={tab === "tools"} /></section>
+      <section className="os-agent-settings" hidden={tab !== "tools"}><p className="os-setting-intro">{t("选择任务执行方式与推理模型。资料按每轮授权使用。", "Choose an execution source and model. Material access is granted per turn.")}</p><AgentSettingsPanel active={tab === "tools"} /></section>
+      {tab === "sources" && <DesktopSourcesSettings />}
+      {tab === "evals" && <DesktopEvalSettings onAiConfig={onAiConfig} />}
       {tab === "research" && <>
         <p className="os-setting-intro">{t("推理不等于检索，来源与时效需要单独核对。", "Inference is not retrieval. Verify sources and freshness separately.")}</p>
         <div className="os-settings-card">

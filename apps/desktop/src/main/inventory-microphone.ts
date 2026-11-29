@@ -19,7 +19,11 @@ export class InventoryMicPermit{
     this.disarm();return true;
   }
 }
-export function installInventoryMic(win:BrowserWindow,url:string){
+export interface InventoryMediaHooks{
+  allowVideoCapture?:(frame:Frame,types:readonly string[])=>boolean;
+  requestVideoCapture?:(frame:Frame,types:readonly string[])=>boolean;
+}
+export function installInventoryMic(win:BrowserWindow,url:string,hooks?:InventoryMediaHooks){
   const permit=new InventoryMicPermit(url),wc=win.webContents,ctx=wc.ipc;
   const frame=(e:IpcMainInvokeEvent|IpcMainEvent)=>{
     const f=e.senderFrame;return {window:e.sender===wc,mainFrame:!!f&&f===wc.mainFrame,url:f?.url,origin:f?.origin};
@@ -27,9 +31,13 @@ export function installInventoryMic(win:BrowserWindow,url:string){
   ctx.handle("inventory:arm-microphone",e=>!win.isDestroyed()&&win.isFocused()&&permit.arm(frame(e)));
   ctx.on("inventory:disarm-microphone",e=>{if(e.sender===wc&&e.senderFrame===wc.mainFrame)permit.disarm();});
   wc.on("did-start-navigation",()=>permit.disarm());win.on("blur",()=>permit.disarm());win.on("closed",()=>permit.disarm());
-  wc.session.setPermissionCheckHandler((sender,permission,origin,details)=>permission==="clipboard-sanitized-write"||
-    (permission==="geolocation"&&permit.allowGeolocation({window:sender===wc,mainFrame:details.isMainFrame,url:details.requestingUrl,origin:origin?.replace(/\/$/,"")}))||
-    permission==="media"&&permit.allow({window:sender===wc,mainFrame:details.isMainFrame,url:details.requestingUrl,origin},[details.mediaType??"unknown"]));
+  wc.session.setPermissionCheckHandler((sender,permission,origin,details)=>{
+    const f={window:sender===wc,mainFrame:details.isMainFrame,url:details.requestingUrl,origin:origin?.replace(/\/$/,"")};
+    const types=[details.mediaType??"unknown"];
+    return permission==="clipboard-sanitized-write"||
+      (permission==="geolocation"&&permit.allowGeolocation(f))||
+      (permission==="media"&&(permit.allow(f,types)||Boolean(hooks?.allowVideoCapture?.(f,types))));
+  });
   wc.session.setPermissionRequestHandler((sender,permission,callback,details)=>{
     if(permission==="geolocation"){
       let geoOrigin=(details as {securityOrigin?:string}).securityOrigin?.replace(/\/$/,"");
@@ -39,6 +47,8 @@ export function installInventoryMic(win:BrowserWindow,url:string){
     }
     if(permission!=="media"){callback(permission==="clipboard-sanitized-write");return;}
     const media=details as Electron.MediaAccessPermissionRequest;
-    callback(permit.request({window:sender===wc,mainFrame:media.isMainFrame,url:media.requestingUrl,origin:media.securityOrigin?.replace(/\/$/,"")},media.mediaTypes??[]));
+    const f={window:sender===wc,mainFrame:media.isMainFrame,url:media.requestingUrl,origin:media.securityOrigin?.replace(/\/$/,"")};
+    const types=media.mediaTypes??[];
+    callback(permit.request(f,types)||Boolean(hooks?.requestVideoCapture?.(f,types)));
   });
 }

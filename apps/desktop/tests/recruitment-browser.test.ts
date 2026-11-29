@@ -11,6 +11,7 @@ class FakeSession extends EventEmitter {
   requestPermission?: (source: unknown, permission: string, respond: (allowed: boolean) => void) => void;
   beforeRequest?: (request: Request, respond: (value: { cancel: boolean }) => void) => void;
   flushCount = 0;
+  storageFlushCount = 0;
   clearCount = 0;
   closeConnections = 0;
   proxyOptions: unknown[] = [];
@@ -19,6 +20,7 @@ class FakeSession extends EventEmitter {
   setPermissionCheckHandler(handler: NonNullable<FakeSession["checkPermission"]>) { this.checkPermission = handler; }
   setPermissionRequestHandler(handler: NonNullable<FakeSession["requestPermission"]>) { this.requestPermission = handler; }
   async setProxy(config: unknown) { this.proxyOptions.push(config); }
+  flushStorageData() { this.storageFlushCount++; }
   async clearData() { this.clearCount++; }
   async closeAllConnections() { this.closeConnections++; }
   permits(url: string, resourceType: string, webContentsId: number) {
@@ -143,6 +145,7 @@ test("embedded searches are background by default and share only the same owner'
   assert.deepEqual(f.window.attached, []);
   assert.equal(d.webContents.destroyed, false);
   assert.equal((d.options.webPreferences?.session as unknown as FakeSession).flushCount, 1);
+  assert.equal((d.options.webPreferences?.session as unknown as FakeSession).storageFlushCount, 1);
   await f.host.dispatch({ op: "resize", id: IDS[3], bounds: { x: 10, y: 10, width: 400, height: 300 } });
   assert.deepEqual(f.window.attached, [], "A late size update does not reopen the authorization view");
 
@@ -153,8 +156,9 @@ test("embedded searches are background by default and share only the same owner'
   assert.equal(d.webContents.destroyed, false);
   assert.deepEqual([...f.sessions.values()].map(session => session.clearCount), [1, 0, 0]);
   assert.deepEqual([...f.sessions.values()].map(session => session.closeConnections), [1, 0, 0]);
-  f.host.closeAll();
+  await f.host.closeAll();
   assert.ok(f.views.every(view => view.webContents.destroyed));
+  assert.ok([...f.sessions.values()].every(session => session.storageFlushCount === session.flushCount));
 });
 
 test("exact HTTPS navigation, provider assets, and same-view auth stay isolated", async () => {
@@ -204,7 +208,7 @@ test("exact HTTPS navigation, provider assets, and same-view auth stay isolated"
   assert.equal((blocked as { blockedUrl: string }).blockedUrl, "https://other.test/oauth");
   assert.equal((blocked as { state: string }).state, "blocked");
   assert.equal(contents.evaluations, 1);
-  f.host.closeAll();
+  await f.host.closeAll();
 });
 
 test("a main document change during snapshot never publishes the previous visible response", async () => {
@@ -221,5 +225,19 @@ test("a main document change during snapshot never publishes the previous visibl
   };
   const changed = await f.host.dispatch(snapshot(id));
   assert.deepEqual(changed, { url: BOSS + "&page=2", title: "公开职位", loading: true, state: "loading", httpStatus: 200 });
-  f.host.closeAll();
+  await f.host.closeAll();
+});
+
+test("explicit search restore uses the owned original URL and preserves a verification page", async () => {
+  const f = setup(), id = IDS[0];
+  await f.host.dispatch({ op: "open", owner: "local", platform: "BOSS直聘", id, url: BOSS, searchPage: true });
+  const contents = f.views[0]!.webContents;
+  contents.ready("https://www.zhipin.com/web/common/security-check.html");
+  await assert.rejects(f.host.dispatch({ op: "restore-search", id }), /不能恢复搜索/);
+  assert.deepEqual(contents.navigations, [BOSS]);
+  contents.ready("https://www.zhipin.com/web/user/");
+  await f.host.dispatch({ op: "restore-search", id, url: "https://www.zhipin.com/other" });
+  assert.deepEqual(contents.navigations, [BOSS, BOSS]);
+  assert.equal(f.views.length, 1);
+  await f.host.closeAll();
 });

@@ -1,12 +1,14 @@
-import { BrowserWindow, shell, nativeTheme, Menu, app, dialog } from "electron";
+import { BrowserWindow, desktopCapturer, shell, nativeTheme, Menu, app, dialog } from "electron";
 import { externalUrl } from "./launch-policy.js";
 import { installInventoryMic } from "./inventory-microphone.js";
+import { installIphoneMirrorWindowSession } from "./iphone-mirror-bridge.js";
 
 export interface MainWindowOptions {
   preloadPath: string;
   workspaceUrl: string;
   restrictOrigin: boolean;
   iconPath?: string;
+  onMirrorWindowDisarmOrClose?: () => void;
 }
 
 export function createMainWindow(options: MainWindowOptions): BrowserWindow {
@@ -56,7 +58,14 @@ export function createMainWindow(options: MainWindowOptions): BrowserWindow {
     win.webContents.on("will-navigate", stayOnWorkspace);
     win.webContents.on("will-redirect", stayOnWorkspace);
   }
-  installInventoryMic(win,options.workspaceUrl);
+  const mirrorPermit = installIphoneMirrorWindowSession(win, options.workspaceUrl, {
+    desktopCapturer,
+    onDisarmOrClose: options.onMirrorWindowDisarmOrClose,
+  });
+  installInventoryMic(win, options.workspaceUrl, {
+    allowVideoCapture: (frame, types) => mirrorPermit.allowVideoCapture(frame, types),
+    requestVideoCapture: (frame, types) => mirrorPermit.requestVideoCapture(frame, types),
+  });
   void win.loadURL(options.workspaceUrl).catch(() => {
     if (win.isDestroyed()) return;
     dialog.showErrorBox("无法打开 BetterMe 工作台", "本机工作台页面加载失败。请检查本机 BetterMe Web 服务后重新打开窗口。");

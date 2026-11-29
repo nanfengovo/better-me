@@ -2,14 +2,15 @@
   "appId": "io.github.nanfengovo.betterme",
   "productName": "BetterMe",
   "asar": true,
-  "asarUnpack": ["**/*.node", "**/esbuild/**", "**/@esbuild/**"],
-  "files": ["dist/**", "resources/icon.png", "package.json"],
+  "asarUnpack": ["**/*.node", "**/esbuild/**", "**/@esbuild/**", "src/native/iphone-mirror-helper.swift"],
+  "files": ["dist/**", "resources/icon.png", "package.json", "src/native/iphone-mirror-helper.swift"],
   "forceCodeSigning": false,
   "npmRebuild": false,
   "publish": null,
   "mac": {
     "category": "public.app-category.productivity",
     "extendInfo": {
+      "NSCameraUsageDescription": "BetterMe 需要访问视频采集设备，以连接并显示通过 USB 有线接入的 iPhone 屏幕镜像画面。",
       "NSMicrophoneUsageDescription": "仅在你按住履历盘点的说话按钮时，用于本机普通话转写；不会上传录音。",
       "NSLocationWhenInUseUsageDescription": "BetterMe 岗位地图需要您的位置，以在地图上标定您所在的精确街道及计算通勤距离。",
       "NSLocationUsageDescription": "BetterMe 岗位地图需要您的位置，以在地图上标定您所在的精确街道及计算通勤距离。"

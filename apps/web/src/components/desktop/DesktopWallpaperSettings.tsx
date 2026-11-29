@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ImagePlus,
   Loader2,
@@ -7,8 +7,15 @@ import {
   Sliders,
   RotateCcw,
 } from "lucide-react";
-import { useUiPreferences } from "../../lib/ui-preferences";
-import { prepareWallpaper, type WallpaperFit } from "../../lib/desktop-wallpaper";
+import { useReducedMotion, useUiPreferences } from "../../lib/ui-preferences";
+import {
+  WALLPAPER_LIVE_CHANGED_EVENT,
+  WALLPAPER_LIVE_PLAY_KEY,
+  prepareWallpaper,
+  readWallpaperLivePlay,
+  writeWallpaperLivePlay,
+  type WallpaperFit,
+} from "../../lib/desktop-wallpaper";
 import { useDesktopWallpaper } from "../../lib/use-desktop-wallpaper";
 import { publicAssetUrl } from "../../lib/public-assets";
 import {
@@ -33,11 +40,58 @@ export function DesktopWallpaperSettings() {
     setDesktopPreferences,
   } = useUiPreferences();
   const { data, url, busy, isLoading, error, change } = useDesktopWallpaper();
+  const reduceMotion = useReducedMotion();
   const input = useRef<HTMLInputElement>(null);
+  const previewVideoRef = useRef<HTMLVideoElement>(null);
   const [activeCategory, setActiveCategory] = useState<WallpaperCategoryId>("all");
+  const [livePlay, setLivePlay] = useState(() => readWallpaperLivePlay(true));
 
+  useEffect(() => {
+    const syncLivePlay = () => setLivePlay(readWallpaperLivePlay(true));
+    const onStorage = (event: StorageEvent) => {
+      if (!event.key || event.key === WALLPAPER_LIVE_PLAY_KEY) {
+        syncLivePlay();
+      }
+    };
+    window.addEventListener(WALLPAPER_LIVE_CHANGED_EVENT, syncLivePlay);
+    window.addEventListener("storage", onStorage);
+    return () => {
+      window.removeEventListener(WALLPAPER_LIVE_CHANGED_EVENT, syncLivePlay);
+      window.removeEventListener("storage", onStorage);
+    };
+  }, []);
+
+  const handleToggleLivePlay = () => {
+    const next = !livePlay;
+    setLivePlay(next);
+    writeWallpaperLivePlay(next);
+  };
+
+  const isLocalVideo = data?.mediaKind === "video";
+  const shouldPlayPreview = Boolean(isLocalVideo && url && livePlay && !reduceMotion);
+
+  useEffect(() => {
+    const preview = previewVideoRef.current;
+    if (!preview || !isLocalVideo || !url) return;
+    if (!shouldPlayPreview) {
+      if (typeof preview.pause === "function") {
+        try {
+          preview.pause();
+        } catch {
+          /* Ignore in synthetic DOM. */
+        }
+      }
+    } else if (typeof preview.play === "function") {
+      try {
+        void Promise.resolve(preview.play()).catch(() => {});
+      } catch {
+        /* Ignore in synthetic DOM. */
+      }
+    }
+  }, [isLocalVideo, url, shouldPlayPreview]);
   const highResolution =
     data &&
+    !isLocalVideo &&
     Math.max(data.width, data.height) >= 7680 &&
     Math.min(data.width, data.height) >= 4320;
 
@@ -50,6 +104,7 @@ export function DesktopWallpaperSettings() {
   // Check if a wallpaper item is currently active
   const isWallpaperActive = (item: PresetWallpaperItem) => {
     if (data?.enabled) return false;
+    if (item.url === "sequoia-dynamic") return wallpaper === "sequoia-dynamic";
     if (item.url === "aurora" && (!wallpaper || wallpaper === "aurora")) return true;
     if (item.url === "midnight" && wallpaper === "midnight") return true;
     if (item.url === "warm" && wallpaper === "warm") return true;
@@ -121,12 +176,27 @@ export function DesktopWallpaperSettings() {
                 key={item.id}
                 type="button"
                 aria-pressed={active}
-                className={`os-wallpaper-card ${active ? "is-active" : ""}`}
+                className={`os-wallpaper-card ${active ? "is-active" : ""} ${item.isLiveVideo ? "is-live-video" : ""}`}
                 onClick={() => handleSelectPreset(item)}
               >
                 <div className="os-wallpaper-card-media">
                   {item.category === "classic" ? (
                     <span className={`os-wallpaper-thumb ${item.id}`} />
+                  ) : item.darkThumb ? (
+                    <div className="os-wallpaper-dynamic-split" aria-hidden="true">
+                      <img
+                        src={publicAssetUrl(item.thumb)}
+                        alt=""
+                        loading="lazy"
+                        className="os-wallpaper-card-img os-wallpaper-split-day"
+                      />
+                      <img
+                        src={publicAssetUrl(item.darkThumb)}
+                        alt=""
+                        loading="lazy"
+                        className="os-wallpaper-card-img os-wallpaper-split-night"
+                      />
+                    </div>
                   ) : (
                     <img
                       src={publicAssetUrl(item.thumb)}
@@ -135,7 +205,15 @@ export function DesktopWallpaperSettings() {
                       className="os-wallpaper-card-img"
                     />
                   )}
-                  {item.badge && <span className="os-wallpaper-badge">{item.badge}</span>}
+                  {item.badge && (
+                    <span className={`os-wallpaper-badge ${item.isLiveVideo ? "is-live" : ""}`}>{item.badge}</span>
+                  )}
+                  {item.isLiveVideo && (
+                    <span className="os-wallpaper-live-pill" aria-hidden="true">
+                      <i className="os-wallpaper-live-dot" />
+                      <span>LIVE</span>
+                    </span>
+                  )}
                   {active && (
                     <div className="os-wallpaper-active-pill">
                       <Check size={11} strokeWidth={3} />
@@ -172,6 +250,33 @@ export function DesktopWallpaperSettings() {
                 <span>{t("恢复默认", "Reset")}</span>
               </button>
             )}
+          </div>
+
+          {/* 动态航拍壁纸播放开关 (Live Aerial Playback Switch) */}
+          <div className="os-effect-row os-effect-live-row">
+            <div className="os-effect-label">
+              <span>{t("动态航拍壁纸播放", "Live Aerial Playback")}</span>
+              <small>
+                {livePlay
+                  ? t("慢速丝滑播放实景航拍视频，标签页后台自动暂停节能", "Smooth slow-motion aerial glide, auto-pauses in background")
+                  : t("保持超清红杉航拍静止首帧，零解码功耗", "Static high-res aerial poster frame with zero video decode")}
+              </small>
+            </div>
+            <div className="os-effect-live-toggle">
+              <span className={`os-live-state-tag ${livePlay ? "is-playing" : "is-paused"}`}>
+                {livePlay ? t("播放实景动态", "Live Playing") : t("静止帧节能", "Static Saver")}
+              </span>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={livePlay}
+                aria-label={t("动态航拍壁纸播放", "Live Aerial Playback")}
+                className="os-switch"
+                onClick={handleToggleLivePlay}
+              >
+                <span />
+              </button>
+            </div>
           </div>
 
           {/* 透明度 (Opacity) 滑块 */}
@@ -264,7 +369,7 @@ export function DesktopWallpaperSettings() {
           <div className="os-effect-row">
             <div className="os-effect-label">
               <span>{t("全局窗口不透明度 (透明度)", "Global Window Opacity")}</span>
-              <small>{t("可让底层 8K 壁纸若隐若现透出，通透灵动", "Allows 8K wallpaper to glow through all windows")}</small>
+              <small>{t("可让底层动态实景壁纸若隐若现透出，通透灵动", "Allows live scenic wallpaper to glow through all windows")}</small>
             </div>
             <div className="os-effect-control">
               <input
@@ -366,7 +471,7 @@ export function DesktopWallpaperSettings() {
         </div>
 
         {/* ====================================================================
-            4. 自定义本地图片上传 (Local 8K Upload)
+            4. 自定义本地图片 / 动态航拍视频上传 (Local 8K Image & Aerial Video Upload)
            ==================================================================== */}
         <div className="os-local-wallpaper">
           {data && url && (
@@ -377,7 +482,19 @@ export function DesktopWallpaperSettings() {
               aria-label="使用这张本地壁纸"
               onClick={() => void change(async () => ({ ...data, enabled: true }))}
             >
-              <img src={url} alt="已选择的本地壁纸预览" />
+              {isLocalVideo ? (
+                <video
+                  ref={previewVideoRef}
+                  src={url}
+                  muted
+                  autoPlay={shouldPlayPreview}
+                  loop
+                  playsInline
+                  preload="auto"
+                />
+              ) : (
+                <img src={url} alt="已选择的本地壁纸预览" />
+              )}
               <span>{data.enabled ? "正在使用" : "点击使用"}</span>
             </button>
           )}
@@ -389,16 +506,20 @@ export function DesktopWallpaperSettings() {
                     data.blob.size /
                     1024 /
                     1024
-                  ).toFixed(1)} MB${highResolution ? " · 8K 原图" : ""}`
+                  ).toFixed(1)} MB${isLocalVideo ? ` · ${t("动态视频", "Live Video")}` : highResolution ? " · 8K 原图" : ""}`
                 : t(
-                    "支持 8K 原图 · 零损无压 · 本地私密直读",
-                    "Supports 8K RAW · Zero compression · Local direct read"
+                    "支持最高 8K 原图与 MP4 / WebM / MOV 动态视频 · macOS 用户也可直接选择本地航拍 .mp4 / .mov 视频",
+                    "Supports 8K RAW images & MP4/WebM/MOV live videos · macOS users can also pick local Aerial .mp4 / .mov files"
                   )}
             </span>
             <div className="os-local-wallpaper-actions">
               <button type="button" onClick={() => input.current?.click()}>
                 {busy ? <Loader2 size={15} className="animate-spin" /> : <ImagePlus size={15} />}
-                {busy ? t("正在处理…", "Processing...") : data ? t("替换图片", "Replace") : t("选择本地图片", "Choose local image")}
+                {busy
+                  ? t("正在处理…", "Processing...")
+                  : data
+                    ? t("替换壁纸", "Replace")
+                    : t("选择本地图片或动态视频", "Choose local image or video")}
               </button>
               {data && (
                 <button
@@ -415,8 +536,8 @@ export function DesktopWallpaperSettings() {
           <input
             ref={input}
             type="file"
-            accept="image/jpeg,image/png,image/webp,image/avif"
-            aria-label="选择本地壁纸图片"
+            accept="image/jpeg,image/png,image/webp,image/avif,video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov"
+            aria-label="选择本地壁纸图片或动态视频"
             hidden
             onChange={(event) => {
               const file = event.currentTarget.files?.[0];
@@ -446,8 +567,8 @@ export function DesktopWallpaperSettings() {
 
       <p className="os-setting-note">
         {t(
-          "全库精选 8K/4K 超高清壁纸，涵盖自然雪山、深空星云、极简流体与赛博工业等高热度题材；支持透明度与磨砂景深实时调节。全量支持 Web 端与 macOS 桌面端同步渲染。",
-          "Curated 8K/4K wallpapers across Nature, Space, Minimalist & Cyberpunk. Real-time opacity & blur controls synchronized across Web and Desktop."
+          "内置 macOS 红杉日夜动态实景与高清精选壁纸库，涵盖自然风景、vork 物理光追、深空星云、极简流体与赛博工业；支持自定义上传最高 8K 本地原图、透明度与磨砂景深实时调节。",
+          "Built-in macOS Sequoia dynamic scenic and curated HD wallpapers across Nature, vork Raytracing, Space, Minimalist & Cyberpunk, plus local RAW uploads up to 8K with real-time opacity & blur."
         )}
       </p>
       <p className="os-setting-note" role="status">

@@ -8,6 +8,7 @@ import { createServer } from "node:net";
 import { resolve } from "node:path";
 import { startLocalJobService } from "../../../job-service/src/lifecycle.js";
 import { createAgentServer } from "../../../agent-host/src/server.js";
+import { BUILTIN_RUNTIME_DEFINITIONS } from "../../../agent-host/src/runtime/registry.js";
 import { createIpcCredentialEncryption } from "../../../agent-host/src/chatgpt/credential-encryption.js";
 import { createCheckpointer } from "../../../agent-host/src/checkpointer.js";
 import { loadIdentityDeployment } from "../../../agent-host/src/identity/deployment.js";
@@ -32,25 +33,65 @@ async function freePort(): Promise<number> {
 const [port, agentPort, jobPort] = smoke ? await Promise.all([freePort(), freePort(), freePort()]) : [32741, 32742, 32743];
 const origin = `http://127.0.0.1:${port}`;
 const volume = await acquireRuntimeVolume(data);
-await mkdir(resolve(data, "agent"), { recursive: true, mode: 0o700 });
-const tokenFile = resolve(data, "agent.token");
-try { await writeFile(tokenFile, randomBytes(32).toString("base64url"), { flag: "wx", mode: 0o600 }); }
-catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
-const agentToken = (await readFile(tokenFile, "utf8")).trim();
-if (!/^[A-Za-z0-9_-]{43,128}$/.test(agentToken)) throw new Error("Invalid desktop token; data preserved.");
-const identity = await loadIdentityDeployment({ defaultConfigPath: resolve(data, "agent", "oidc.json") });
 const jobDirectory = resolve(data, "jobs");
-const job = await startLocalJobService({ ...jobServiceRuntimeDefaults(jobDirectory), dataDirectory: jobDirectory, host: "127.0.0.1", port: jobPort!, allowedOrigins: [origin] });
-const jobToken = (await readFile(job.tokenPath, "utf8")).trim();
 const agentEndpoint = `http://127.0.0.1:${agentPort}`;
-const checkpointer = createCheckpointer(resolve(data, "agent", "checkpoints.sqlite"));
-// A portable release must not silently lose checkpoints if a native dependency
-// was omitted or built for the wrong Electron ABI.
-if (!checkpointer.db) throw new Error("Persistent checkpoint storage is unavailable; data preserved.");
-checkpointer.db.prepare("SELECT 1").get();
+const jdBridgeOptions = recruitmentWindowToken && /^[a-f0-9]{64}$/.test(recruitmentWindowToken)
+  ? { request: createRecruitmentIpcClient(), windowToken: recruitmentWindowToken }
+  : undefined;
+
+let startedJob: Awaited<ReturnType<typeof startLocalJobService>> | undefined;
+let openedCheckpointer: ReturnType<typeof createCheckpointer> | undefined;
+let bootResult: {
+  agentToken: string;
+  identity: Awaited<ReturnType<typeof loadIdentityDeployment>>;
+  job: Awaited<ReturnType<typeof startLocalJobService>>;
+  jobToken: string;
+  checkpointer: ReturnType<typeof createCheckpointer>;
+};
+try {
+  const [agentPrep, jobPrep] = await Promise.all([
+    (async () => {
+      await mkdir(resolve(data, "agent"), { recursive: true, mode: 0o700 });
+      const tokenFile = resolve(data, "agent.token");
+      try { await writeFile(tokenFile, randomBytes(32).toString("base64url"), { flag: "wx", mode: 0o600 }); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
+      const [rawToken, loadedIdentity] = await Promise.all([
+        readFile(tokenFile, "utf8"),
+        loadIdentityDeployment({ defaultConfigPath: resolve(data, "agent", "oidc.json") }),
+      ]);
+      const parsedAgentToken = rawToken.trim();
+      if (!/^[A-Za-z0-9_-]{43,128}$/.test(parsedAgentToken)) throw new Error("Invalid desktop token; data preserved.");
+      const cp = createCheckpointer(resolve(data, "agent", "checkpoints.sqlite"));
+      openedCheckpointer = cp;
+      // A portable release must not silently lose checkpoints if a native dependency
+      // was omitted or built for the wrong Electron ABI.
+      if (!cp.db) throw new Error("Persistent checkpoint storage is unavailable; data preserved.");
+      cp.db.prepare("SELECT 1").get();
+      return { agentToken: parsedAgentToken, identity: loadedIdentity, checkpointer: cp };
+    })(),
+    (async () => {
+      const svc = await startLocalJobService({ ...jobServiceRuntimeDefaults(jobDirectory), dataDirectory: jobDirectory, host: "127.0.0.1", port: jobPort!, allowedOrigins: [origin] });
+      startedJob = svc;
+      const token = (await readFile(svc.tokenPath, "utf8")).trim();
+      return { job: svc, jobToken: token };
+    })(),
+    configureDesktopJdBridge(data, jdBridgeOptions),
+  ]);
+  bootResult = { ...agentPrep, ...jobPrep };
+} catch (error) {
+  await startedJob?.close().catch(() => {});
+  try { openedCheckpointer?.db?.close(); } catch { /* ignore cleanup error */ }
+  try { volume.close(); } catch { /* ignore cleanup error */ }
+  throw error;
+}
+const { agentToken, identity, job, jobToken, checkpointer } = bootResult;
 const agent = createAgentServer({ careerVerifiedJobResolver: createLoopbackVerifiedJobResolver({ endpoint: job.url, token: jobToken }), host: "127.0.0.1", port: agentPort!, allowedOrigins: [origin], authToken: agentToken,
-  checkpointer, runsDirectory: resolve(data, "agent", "runs"), runtimeDefinitions: [], sandboxMode: "disabled", oidc: identity.oidc,
+  checkpointer, runsDirectory: resolve(data, "agent", "runs"), runtimeDefinitions: BUILTIN_RUNTIME_DEFINITIONS.filter((def) => def.id !== "echo"), sandboxMode: "disabled", oidc: identity.oidc,
   chatGptCredentialEncryption: createIpcCredentialEncryption(),
+  pricingDbPath: resolve(data, "agent", "model-pricing.sqlite"),
+  pricingNetworkSettingsPath: resolve(data, "network-settings.json"),
+  pricingSyncEnabled: !smoke,
+  ...(smoke ? {} : { careerSemanticVerifier: "environment" }),
 });
 if (!agent.listening) await once(agent, "listening");
 let stopping = false;
@@ -77,8 +118,6 @@ const gateway = createRuntimeGateway({
   onClose: stopDesktopJdBrowser,
   health: healthy,
 });
-await configureDesktopJdBridge(data, recruitmentWindowToken && /^[a-f0-9]{64}$/.test(recruitmentWindowToken)
-  ? { request: createRecruitmentIpcClient(), windowToken: recruitmentWindowToken } : undefined);
 gateway.listen(port, "127.0.0.1"); await once(gateway, "listening");
 function closeHttp(server: HttpServer): Promise<void> {
   return new Promise((accept, reject) => {
