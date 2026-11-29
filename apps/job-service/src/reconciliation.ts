@@ -8,6 +8,7 @@ import {
   type PreviewMergeReviewInput, type PreviewRevokeMergeReviewInput, type MergeReviewPreview, type ToolHandlerContext, type MergeDecision,
 } from "@better-me/opportunities";
 import { RepositoryError, type JobRepository } from "./repository.js";
+import { resolveOwnerId } from "./repository-schema.js";
 
 type State = Awaited<ReturnType<JobRepository["readReconciliationState"]>>;
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -85,9 +86,11 @@ export function createReconciliationTools(repository: JobRepository) {
     defineTool({ name: "jobs.list-merge-candidates", version: 1, effect: "read-index", description: "有限扫描已收录岗位的跨源同岗候选，显示信号与冲突，不自动认定企业或合并。", inputSchema: ListMergeCandidatesInputSchema, outputSchema: MergeCandidatesPageSchema,
       execute: async (input, context) => {
         context.throwIfCancelled(); const state = await repository.readReconciliationState();
+        const callerOwnerId = resolveOwnerId(context.actorScope);
+        const ownerDecisions = state.decisions.filter(value => resolveOwnerId(value.actorScope) === callerOwnerId);
         const canonicalJobId = input.jobId ? canonicalId(state, input.jobId) : undefined;
-        const revoked = revokedIds(state.decisions);
-        const rejected = new Set(state.decisions.filter((value): value is Extract<MergeDecision, { kind: "reject" }> => value.kind === "reject" && !revoked.has(value.id)).map(value => JSON.stringify([value.leftJobId, value.rightJobId].sort())));
+        const revoked = revokedIds(ownerDecisions);
+        const rejected = new Set(ownerDecisions.filter((value): value is Extract<MergeDecision, { kind: "reject" }> => value.kind === "reject" && !revoked.has(value.id)).map(value => JSON.stringify([value.leftJobId, value.rightJobId].sort())));
         const scanned = await findMergeCandidates(state.dataset, { limit: 1000 });
         const eligible = scanned.filter(value => !rejected.has(JSON.stringify([value.leftJobId, value.rightJobId].sort())) && (!canonicalJobId || value.leftJobId === canonicalJobId || value.rightJobId === canonicalJobId));
         context.throwIfCancelled();
@@ -119,11 +122,13 @@ export function createReconciliationTools(repository: JobRepository) {
     defineTool({ name: "jobs.list-merge-decisions", version: 1, effect: "read-index", description: "按同一快照有界读取归并、拒绝及撤销历史，标记当前有效状态。", inputSchema: ListMergeDecisionsInputSchema, outputSchema: MergeDecisionsPageSchema,
       execute: async (input, context) => {
         context.throwIfCancelled(); const state = await repository.readReconciliationState();
+        const callerOwnerId = resolveOwnerId(context.actorScope);
+        const ownerDecisions = state.decisions.filter(value => resolveOwnerId(value.actorScope) === callerOwnerId);
         const canonicalJobId = input.jobId ? canonicalId(state, input.jobId) : undefined;
         const relatedIds = new Set(canonicalJobId ? state.aliases.filter(alias => alias.canonicalJobId === canonicalJobId).map(alias => alias.jobId) : []);
-        const related = new Set(state.decisions.filter(value => value.kind === "merge" ? !canonicalJobId || relatedIds.has(value.targetJobId) || relatedIds.has(value.sourceJobId) : value.kind === "reject" ? !canonicalJobId || relatedIds.has(value.leftJobId) || relatedIds.has(value.rightJobId) : false).map(value => value.id));
-        const all = state.decisions.filter(value => !canonicalJobId || related.has(value.id) || value.kind === "revoke" && related.has(value.targetDecisionId)).sort((a, b) => b.revision - a.revision);
-        const revoked = revokedIds(state.decisions); context.throwIfCancelled();
+        const related = new Set(ownerDecisions.filter(value => value.kind === "merge" ? !canonicalJobId || relatedIds.has(value.targetJobId) || relatedIds.has(value.sourceJobId) : value.kind === "reject" ? !canonicalJobId || relatedIds.has(value.leftJobId) || relatedIds.has(value.rightJobId) : false).map(value => value.id));
+        const all = ownerDecisions.filter(value => !canonicalJobId || related.has(value.id) || value.kind === "revoke" && related.has(value.targetDecisionId)).sort((a, b) => b.revision - a.revision);
+        const revoked = revokedIds(ownerDecisions); context.throwIfCancelled();
         return { snapshotRevision: state.dataset.revision, items: all.slice(0, input.limit).map(decision => ({ decision, status: decision.kind === "revoke" ? "revocation" as const : revoked.has(decision.id) ? "revoked" as const : "active" as const })),
           totalAvailable: all.length, limit: input.limit, truncated: all.length > input.limit, warnings: ["历史为追加决议；撤销恢复分开后的来源贡献，不会删除原始观察或JD。", "拒绝只针对当时这对岗位；来源变化或后续归并可能产生新的待核对候选。"] };
       } }),

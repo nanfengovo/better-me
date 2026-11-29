@@ -3,7 +3,7 @@ import test from "node:test";
 import type { JobLocation, ToolHandlerContext } from "@better-me/opportunities";
 import type { SourceTransport, SourceTransportRequest, SourceTransportResponse } from "@better-me/source-adapters";
 import {
-  gcj02ToWgs84, parseAmapOfficeCandidates, createAmapOfficeProvider, resolveAmapApiKey,
+  gcj02ToWgs84, parseAmapOfficeCandidates, parseAmapPoiCandidates, createAmapOfficeProvider, resolveAmapApiKey,
 } from "../src/office-address-provider.js";
 import { parseJobServiceArgs } from "../src/cli.js";
 
@@ -200,4 +200,99 @@ test("CLI argument parsing accepts --office-geocoder amap and --amap-key", () =>
     "--office-geocoder", "nominatim",
     "--amap-key", "test-key-12345",
   ]), /--amap-key option requires --office-geocoder amap/);
+});
+
+test("parseAmapOfficeCandidates enforces postalCode, supports HK/MO/TW, and rejects foreign items", () => {
+  const mkResp = (geocodes: unknown[]) => ({ status: "1", info: "OK", geocodes });
+  const shanghaiItem = {
+    formatted_address: "上海市浦东新区博云路2号",
+    country: "中国",
+    province: "上海市",
+    city: "上海市",
+    district: "浦东新区",
+    street: "博云路",
+    number: "2号",
+    postcode: "201203",
+    location: "121.603306,31.200155",
+    level: "门牌号",
+  };
+  assert.equal(parseAmapOfficeCandidates(mkResp([shanghaiItem]), "CN", { postalCode: "201203" }).length, 1);
+  assert.equal(parseAmapOfficeCandidates(mkResp([shanghaiItem]), "CN", { postalCode: "100000" }).length, 0);
+  assert.equal(parseAmapOfficeCandidates(mkResp([{ ...shanghaiItem, postcode: undefined }]), "CN", { postalCode: "201203" }).length, 0);
+
+  const hkItem = {
+    formatted_address: "香港特别行政区中西区金融街8号",
+    country: "中国",
+    province: "香港特别行政区",
+    city: "香港特别行政区",
+    street: "金融街",
+    number: "8号",
+    location: "114.1588,22.2855",
+    level: "楼宇",
+  };
+  const hk = parseAmapOfficeCandidates(mkResp([hkItem]), "HK");
+  assert.equal(hk.length, 1);
+  assert.equal(hk[0]!.proposal.countryCode, "HK");
+  assert.equal(parseAmapOfficeCandidates(mkResp([hkItem]), "CN").length, 0);
+
+  const foreignItem = {
+    formatted_address: "1600 Amphitheatre Pkwy",
+    country: "US",
+    province: "CA",
+    city: "Mountain View",
+    location: "-122.084,37.422",
+    level: "门牌号",
+  };
+  assert.equal(parseAmapOfficeCandidates(mkResp([foreignItem]), "CN").length, 0);
+});
+
+test("parseAmapPoiCandidates converts GCJ-02 POI hits to WGS-84 and createAmapOfficeProvider falls back to POI search when geocode has no building hit", async () => {
+  const poiPayload = {
+    status: "1",
+    info: "OK",
+    pois: [
+      {
+        id: "B00155M777",
+        name: "腾讯滨海大厦",
+        address: "海天二路33号",
+        pname: "广东省",
+        cityname: "深圳市",
+        adname: "南山区",
+        location: "113.934457,22.522807",
+      },
+    ],
+  };
+  const parsed = parseAmapPoiCandidates(poiPayload, "CN", { locality: "深圳" });
+  assert.equal(parsed.length, 1);
+  assert.equal(parsed[0]!.proposal.coordinateMeaning, "building");
+  assert.equal(parsed[0]!.evidenceUrl, "https://ditu.amap.com/place/B00155M777");
+  assert.equal(parseAmapPoiCandidates(poiPayload, "CN", { locality: "上海" }).length, 0);
+
+  const requestedUrls: string[] = [];
+  const fallbackTransport: SourceTransport = {
+    request: async (req: SourceTransportRequest): Promise<SourceTransportResponse> => {
+      requestedUrls.push(req.url);
+      if (req.url.includes("/v3/geocode/geo")) {
+        return {
+          status: 200,
+          url: req.url,
+          text: JSON.stringify({ status: "1", info: "OK", count: "0", geocodes: [] }),
+          headers: { "content-type": "application/json" },
+        };
+      }
+      return {
+        status: 200,
+        url: req.url,
+        text: JSON.stringify(poiPayload),
+        headers: { "content-type": "application/json" },
+      };
+    },
+  };
+
+  const provider = createAmapOfficeProvider(fallbackTransport, { key: "synthetic-test-key" });
+  const results = await provider.search({ query: "腾讯滨海大厦", location: officeLocation, locality: "深圳" }, context());
+  assert.equal(results.length, 1);
+  assert.equal(requestedUrls.length, 2);
+  assert.match(requestedUrls[0]!, /\/v3\/geocode\/geo/);
+  assert.match(requestedUrls[1]!, /\/v3\/place\/text/);
 });

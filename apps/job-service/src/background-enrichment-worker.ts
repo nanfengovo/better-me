@@ -52,6 +52,7 @@ export function startBackgroundEnrichmentWorker(repository: Processor, options: 
   let inFlight: Promise<void> | undefined;
   let stopped = false;
   let wakeRequested = false;
+  let idleStreak = 0;
 
   function queue(delayMs: number): void {
     if (stopped || cancelScheduled) return;
@@ -74,12 +75,20 @@ export function startBackgroundEnrichmentWorker(repository: Processor, options: 
       };
       const result = await (options.runLocalBatch ? options.runLocalBatch(operation) : operation());
       state = { workerState: "idle" };
-      if (result.processed > 0) delayMs = 0;
-      else if (result.status.nextRetryAt) {
+      if (result.processed > 0) {
+        idleStreak = 0;
+        delayMs = 0;
+      } else if (result.status.nextRetryAt) {
+        idleStreak = 0;
         const retryAt = Date.parse(result.status.nextRetryAt);
         if (Number.isFinite(retryAt)) delayMs = Math.max(1, Math.min(30_000, retryAt - (options.now?.() ?? Date.now())));
+      } else {
+        // Back off repeated idle ticks because writes wake this worker explicitly.
+        idleStreak = Math.min(idleStreak + 1, 4);
+        delayMs = Math.min(15_000, interval * (1 << (idleStreak - 1)));
       }
     } catch {
+      idleStreak = 0;
       // Do not leak storage paths, source excerpts or credentials in a public status.
       state = { workerState: "error", workerError: "后台补全暂不可用，将自动重试。" };
     } finally {
@@ -95,6 +104,7 @@ export function startBackgroundEnrichmentWorker(repository: Processor, options: 
   const worker: BackgroundEnrichmentWorker = {
     wake() {
       if (stopped) return;
+      idleStreak = 0;
       if (inFlight) { wakeRequested = true; return; }
       cancelScheduled?.();
       cancelScheduled = undefined;

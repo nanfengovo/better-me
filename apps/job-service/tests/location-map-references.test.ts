@@ -230,3 +230,71 @@ test("cancellation discards late provider results and leaves the source snapshot
   const running = f.registry.execute("locations.map-references", { expectedRevision: 7 }, context({ signal: controller.signal }));
   await entered; controller.abort(); release(); failure(await running, "cancelled"); assert.deepEqual(data, before);
 });
+
+test("map-references reuses active browse snapshots after concurrent writes and matches browse-stripped evidence fingerprints", async () => {
+  const at = "2026-10-19T00:00:00.000Z";
+  const source: SourceDefinition = {
+    sourceId: "synthetic-browse-city-source", name: "Synthetic browse city source", adapterId: "synthetic", adapterVersion: "1",
+    capabilities: ["list-jobs"], runtime: ["local-service"], entityType: "job-posting", enabled: false, status: "active", remoteFilters: [],
+    endpointPolicy: { allowedHosts: ["careers.example.test"], allowedPathPrefixes: ["/"], requireHttps: true, allowRedirects: false, maxRedirects: 0 },
+    attribution: { label: "Synthetic source", usage: "metadata", requiresAttribution: true },
+    refreshPolicy: { mode: "manual", minIntervalSeconds: 0, maxRecords: 10, maxPages: 1, requestsPerMinute: 10 },
+  };
+  const repository = openJobRepository(":memory:", { now: () => at });
+  const application = createJobApplication({ repository, backgroundEnrichment: false, now: () => at });
+  try {
+    const firstPage = await projectSourcePage(await repository.readSnapshot(), source, {
+      observedAt: at,
+      records: [{
+        entityType: "job-posting", sourceRecordId: "one", url: "https://careers.example.test/jobs/one",
+        title: "Synthetic C# engineer", companyName: "Synthetic company", description: "Synthetic C# job requirements.",
+        locations: [{ raw: "上海市-浦东新区", city: "上海市", countryCode: "CN" }],
+        compensations: [], workMode: "on-site", employmentType: "social", remoteEligibleRegions: [],
+        availability: "unknown", completeness: "detail",
+        evidence: [{ field: "locations.0", quote: "上海市-浦东新区", selector: ".loc", sourceUrl: "https://careers.example.test/jobs/one" }],
+        warnings: [],
+      }],
+      coverage: { complete: true, partial: false, fetchedRecords: 1, appliedFilters: [], ignoredFilters: [] }, warnings: [],
+    }, "browse-city-seed-1");
+    await repository.importSnapshot(firstPage.delta, { actorScope: "local-owner", idempotencyKey: "browse-city-seed-1", expectedRevision: 0 });
+    const browseRes = await application.registry.execute("jobs.browse", {}, context());
+    assert.equal(browseRes.ok, true);
+    if (!browseRes.ok) return;
+    const browseView = browseRes.value as { kind: "view"; snapshot: string; dataset: AtlasDataset };
+    const capturedRevision = browseView.dataset.revision;
+
+    // Advance repository revision with a subsequent write while browse snapshot remains cached.
+    const secondPage = await projectSourcePage(await repository.readSnapshot(), source, {
+      observedAt: at,
+      records: [{
+        entityType: "job-posting", sourceRecordId: "two", url: "https://careers.example.test/jobs/two",
+        title: "Synthetic Go engineer", companyName: "Synthetic company", description: "Synthetic Go job requirements.",
+        locations: [{ raw: "北京市-海淀区", city: "北京市", countryCode: "CN" }],
+        compensations: [], workMode: "on-site", employmentType: "social", remoteEligibleRegions: [],
+        availability: "unknown", completeness: "detail", evidence: [], warnings: [],
+      }],
+      coverage: { complete: true, partial: false, fetchedRecords: 1, appliedFilters: [], ignoredFilters: [] }, warnings: [],
+    }, "browse-city-seed-2");
+    await repository.importSnapshot(secondPage.delta, { actorScope: "local-owner", idempotencyKey: "browse-city-seed-2", expectedRevision: capturedRevision });
+
+    // Even though SQLite is now at capturedRevision + 1, map-references for the active browse snapshot succeeds without 409.
+    const refs = value(await application.registry.execute("locations.map-references", { expectedRevision: capturedRevision }, context()));
+    assert.equal(refs.snapshotRevision, capturedRevision);
+    assert.equal(refs.references.length, 1);
+
+    // And browse-query using that snapshot + refs succeeds with city-reference buckets.
+    const queryRes = await application.registry.execute("jobs.browse-query", {
+      snapshot: browseView.snapshot,
+      query: { mapLevel: "location", page: { limit: 10 } },
+      options: { now: at, mapReferences: refs },
+    }, context());
+    assert.equal(queryRes.ok, true, JSON.stringify(queryRes));
+    if (queryRes.ok) {
+      const paged = queryRes.value as { summary: { mapBuckets: Array<{ positionBasis?: string; jobCount: number }> } };
+      assert.equal(paged.summary.mapBuckets.some(b => b.positionBasis === "city-reference" && b.jobCount === 1), true);
+    }
+  } finally {
+    await application.shutdown();
+    repository.close();
+  }
+});

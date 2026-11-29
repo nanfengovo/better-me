@@ -1,6 +1,6 @@
 import { z } from "zod";
 import catalogJson from "./platform-search-regions.json" with { type: "json" };
-import { PlatformSearchProviderSchema, type PlatformSearchProvider, type PlatformSearchJobPlatform } from "@better-me/source-adapters/platform-job-identity";
+import { PlatformSearchProviderSchema, zhaopinSearchPage, type PlatformSearchProvider, type PlatformSearchJobPlatform } from "@better-me/source-adapters/platform-job-identity";
 export { PlatformSearchProviderSchema, type PlatformSearchProvider, type PlatformSearchJobPlatform } from "@better-me/source-adapters/platform-job-identity";
 
 /** Pure request planning: no browser, transport, storage or platform session is accessed. */
@@ -178,7 +178,7 @@ export type PlatformSearchRequest = {
 
 const endpoints: Record<PlatformSearchProvider, { platform: PlatformSearchJobPlatform; url: string; keywordParam: string }> = {
   "51job": { platform: "51JOB", url: "https://we.51job.com/pc/search", keywordParam: "keyword" },
-  boss: { platform: "BOSS直聘", url: "https://www.zhipin.com/web/geek/job", keywordParam: "query" },
+  boss: { platform: "BOSS直聘", url: "https://www.zhipin.com/web/geek/jobs", keywordParam: "query" },
   liepin: { platform: "猎聘", url: "https://www.liepin.com/zhaopin/", keywordParam: "key" },
   zhaopin: { platform: "智联招聘", url: "https://www.zhaopin.com/jobs/", keywordParam: "kw" },
   linkedin: { platform: "LinkedIn", url: "https://www.linkedin.com/jobs/search", keywordParam: "keywords" },
@@ -186,6 +186,34 @@ const endpoints: Record<PlatformSearchProvider, { platform: PlatformSearchJobPla
   indeed: { platform: "Indeed", url: "https://www.indeed.com/jobs", keywordParam: "q" },
   gradconnection: { platform: "GradConnection", url: "https://gradconnection.com/jobs/", keywordParam: "q" },
 };
+
+/** Keep the frozen search conditions while allowing platform paging/tracking additions. */
+export function matchesPlannedJobSearchUrl(current: string, planned: string): boolean {
+  try {
+    const actual = new URL(current), expected = new URL(planned);
+    if (actual.username || actual.password || expected.username || expected.password || actual.origin !== expected.origin) return false;
+    const actualPath = actual.pathname.replace(/\/$/, ""), expectedPath = expected.pathname.replace(/\/$/, "");
+    // Recognize the former BOSS route for sessions opened before the canonical route changed.
+    const bossPath = /^\/web\/geek\/jobs?$/;
+    const bossSearch = expected.origin === "https://www.zhipin.com" && bossPath.test(expectedPath) && bossPath.test(actualPath);
+    if (actualPath !== expectedPath && !bossSearch) return false;
+    if (expected.hostname === "www.zhaopin.com" && expectedPath === "/jobs"
+      && (!zhaopinSearchPage(current, { allowExtraParams: true }) || !zhaopinSearchPage(planned))) return false;
+    if (bossSearch) {
+      // BOSS may fill its city default; a new district is a new search condition.
+      const cities = actual.searchParams.getAll("city");
+      if (!expected.searchParams.has("city") && (cities.length > 1 || (cities[0] && !/^10\d{7}$/.test(cities[0])))) return false;
+      const districts = actual.searchParams.getAll("multiBusinessDistrict");
+      if (!expected.searchParams.has("multiBusinessDistrict") && (districts.length > 1 || districts[0])) return false;
+    }
+    for (const key of new Set(expected.searchParams.keys())) {
+      const wanted = expected.searchParams.getAll(key), found = actual.searchParams.getAll(key);
+      if (wanted.length === 1 && wanted[0] === "" && found.length === 0) continue;
+      if (wanted.length !== found.length || wanted.some((value, index) => value !== found[index])) return false;
+    }
+    return true;
+  } catch { return false; }
+}
 
 /** Builds a launch request only. The caller chooses when to open it and when to read a single job. */
 export function buildPlatformSearchRequest(

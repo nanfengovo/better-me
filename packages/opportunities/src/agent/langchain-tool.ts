@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { ToolDefinition, TrustedToolContext, ToolResult } from "../tools.js";
+import { createToolRegistry, type ToolDefinition, type ToolEffect, type TrustedToolContext, type ToolResult } from "../tools.js";
 
 /**
  * Standard structured tool compatible with LangChain Core tool contracts.
@@ -24,26 +24,35 @@ export interface LangChainStructuredTool<TInput = any, TOutput = any> {
 export type AgentContextFactory<TInput = any> = (
   toolName: string,
   input: TInput,
-  options?: { signal?: AbortSignal }
+  options?: { signal?: AbortSignal; actorScope?: string; allowedEffects?: readonly ToolEffect[]; idempotencyKey?: string }
 ) => TrustedToolContext;
 
 /**
- * Default context factory with safe defaults for Agent execution.
+ * Default context factory with least-privilege read-only defaults for Agent execution.
+ * Callers must explicitly pass `allowedEffects` (and deterministic retry `idempotencyKey`s)
+ * before invoking mutating (`local-write`) or external (`external-read` / `external-action`) tools.
  */
 export function createDefaultAgentContext(
   toolName: string,
   _input: any,
-  options?: { signal?: AbortSignal; actorScope?: string }
+  options?: {
+    signal?: AbortSignal;
+    actorScope?: string;
+    allowedEffects?: readonly ToolEffect[];
+    idempotencyKey?: string;
+  }
 ): TrustedToolContext {
   const actorScope = options?.actorScope ?? "agent";
   const idPrefix = toolName.replace(/[^a-zA-Z0-9]/g, "-");
-  const randomSuffix = Math.random().toString(36).substring(2, 9);
+  const nonce = typeof globalThis.crypto?.randomUUID === "function"
+    ? globalThis.crypto.randomUUID()
+    : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
   return {
-    requestId: `agent-${idPrefix}-${Date.now()}-${randomSuffix}`,
+    requestId: `agent-${idPrefix}-${nonce}`,
     actorScope,
-    idempotencyKey: `idem-${idPrefix}-${Date.now()}-${randomSuffix}`,
+    ...(options?.idempotencyKey ? { idempotencyKey: options.idempotencyKey } : {}),
     signal: options?.signal ?? new AbortController().signal,
-    allowedEffects: ["read-index", "external-read", "local-write", "external-action"],
+    allowedEffects: options?.allowedEffects ?? ["read-index"],
     budget: {
       requests: 50,
       timeoutMs: 15_000,
@@ -56,6 +65,17 @@ export function createDefaultAgentContext(
  * Convert a Zod schema to an OpenAI/JSON-Schema compatible parameter dictionary.
  */
 export function zodToJsonSchemaObject(schema: z.ZodType<any>): Record<string, unknown> {
+  if (typeof z.toJSONSchema === "function") {
+    try {
+      const converted = z.toJSONSchema(schema, { unrepresentable: "any" }) as Record<string, unknown>;
+      if (converted && typeof converted === "object" && converted.type === "object") {
+        const { $schema: _ignored, ...rest } = converted;
+        return rest;
+      }
+    } catch {
+      // Fall back to structural inspection below for custom/non-representable schemas.
+    }
+  }
   if (schema instanceof z.ZodObject) {
     const shape = schema.shape;
     const properties: Record<string, unknown> = {};
@@ -85,8 +105,14 @@ export function zodToJsonSchemaObject(schema: z.ZodType<any>): Record<string, un
 }
 
 function describeZodField(field: z.core.$ZodType): Record<string, unknown> {
-  if (field instanceof z.ZodOptional || field instanceof z.ZodNullable) {
-    return describeZodField(field.unwrap());
+  if (field instanceof z.ZodOptional || field instanceof z.ZodNullable || field instanceof z.ZodDefault || field instanceof z.ZodPrefault) {
+    return describeZodField((field as unknown as { unwrap: () => z.core.$ZodType }).unwrap());
+  }
+  if (field instanceof z.ZodLiteral) {
+    const values = Array.from((field as unknown as { values?: Iterable<unknown> }).values ?? []);
+    if (values.length === 1) return { const: values[0] };
+    if (values.length > 1) return { enum: values };
+    return { type: "string" };
   }
   if (field instanceof z.ZodString) {
     return { type: "string" };
@@ -109,6 +135,18 @@ function describeZodField(field: z.core.$ZodType): Record<string, unknown> {
       enum: field.options,
     };
   }
+  if (field instanceof z.ZodTuple) {
+    const items = ((field as unknown as { def?: { items?: z.core.$ZodType[] } }).def?.items ?? []).map(describeZodField);
+    return { type: "array", prefixItems: items };
+  }
+  if (field instanceof z.ZodRecord) {
+    const valueType = (field as unknown as { def?: { valueType?: z.core.$ZodType } }).def?.valueType;
+    return { type: "object", ...(valueType ? { additionalProperties: describeZodField(valueType) } : {}) };
+  }
+  if (field instanceof z.ZodUnion || field instanceof z.ZodDiscriminatedUnion) {
+    const options = ((field as unknown as { options?: z.core.$ZodType[] }).options ?? []).map(describeZodField);
+    return { anyOf: options };
+  }
   if (field instanceof z.ZodObject) {
     return zodToJsonSchemaObject(field);
   }
@@ -116,52 +154,24 @@ function describeZodField(field: z.core.$ZodType): Record<string, unknown> {
 }
 
 /**
- * Wraps a native ToolDefinition into a LangChain-compatible structured tool.
+ * Wraps a native ToolDefinition into a LangChain-compatible structured tool,
+ * routing every execution through `createToolRegistry` so effect authorization,
+ * budget limits, JSON validation, and idempotency guarantees are never bypassed.
  */
 export function toLangChainTool<I, O>(
   definition: ToolDefinition<I, O>,
   contextFactory: AgentContextFactory<I> = createDefaultAgentContext
 ): LangChainStructuredTool<I, O> {
   const jsonSchema = zodToJsonSchemaObject(definition.inputSchema);
+  const registry = createToolRegistry([definition]);
 
   async function invoke(input: I, options?: { signal?: AbortSignal }): Promise<O> {
     const context = contextFactory(definition.name, input, options);
-    // Construct single handler context
-    let bytesCharged = 0;
-    let requestsCharged = 0;
-    const deadline = Date.now() + context.budget.timeoutMs;
-
-    const handlerContext = {
-      requestId: context.requestId,
-      signal: context.signal,
-      budget: context.budget,
-      idempotencyKey: context.idempotencyKey,
-      actorScope: context.actorScope,
-      consumeRequests: (count = 1) => {
-        requestsCharged += count;
-        if (requestsCharged > context.budget.requests) {
-          throw new Error("Tool budget exceeded: requests");
-        }
-      },
-      consumeBytes: (count: number) => {
-        bytesCharged += count;
-        if (bytesCharged > context.budget.bytes) {
-          throw new Error("Tool budget exceeded: bytes");
-        }
-      },
-      throwIfCancelled: () => {
-        if (context.signal.aborted) {
-          throw new Error("Tool execution cancelled");
-        }
-        if (Date.now() >= deadline) {
-          throw new Error("Tool execution timed out");
-        }
-      },
-    };
-
-    const parsedInput = await definition.inputSchema.parseAsync(input);
-    const result = await definition.execute(parsedInput, handlerContext);
-    return definition.outputSchema.parseAsync(result);
+    const res = await registry.execute(definition.name, input, context);
+    if (!res.ok) {
+      throw new Error(`[${definition.name}] Tool execution failed: ${res.error.code} - ${res.error.message}`);
+    }
+    return res.value as O;
   }
 
   return {

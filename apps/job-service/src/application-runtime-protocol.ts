@@ -5,9 +5,10 @@ import type { JobServiceConfig } from "./lifecycle.js";
 // All mutation/preview/external-source orchestration stays with the single writer.
 export const READ_LANE_TOOLS: ReadonlySet<string> = new Set([
   "jobs.browse", "jobs.browse-query", "jobs.browse-penetration", "jobs.browse-detail",
+  "locations.map-references",
   "jobs.search", "jobs.export-public", "jobs.sync-public", "jobs.sync-pages", "jobs.baseline-page", "jobs.baseline-close", "jobs.read-detail", "enrichment.status", "sources.list", "runs.list", "runs.read", "leads.list",
 ]);
-export type RuntimeConfig = { databasePath: string; config: JobServiceConfig; readOnly: boolean };
+export type RuntimeConfig = { databasePath: string; config: JobServiceConfig; readOnly: boolean; recoverInterruptedRuns?: boolean };
 export type RuntimeCall = { type: "execute"; id: number; tool: string; input: unknown; context: Omit<TrustedToolContext, "signal"> };
 export type RuntimeRequest = RuntimeCall | { type: "cancel"; id: number } | { type: "close" };
 export type SerializedToolResult = { ok: boolean; errorCode?: ToolErrorCode; temporarilyUnavailable?: true; json: Uint8Array };

@@ -60,9 +60,26 @@ export const CompanyColorConfigSchema = z.object({
 export type CompanyColorConfig = z.infer<typeof CompanyColorConfigSchema>;
 export type CompanyColorRule = z.infer<typeof CompanyColorRuleSchema>;
 
+type CompiledColorConfig = {
+  settings: CompanyColorConfig;
+  sortedRules: CompanyColorRule[];
+  groupsById: Map<string, CompanyColorConfig['groups'][number]>;
+};
+
+function compileColorConfig(settings: CompanyColorConfig): CompiledColorConfig {
+  return {
+    settings,
+    sortedRules: [...settings.rules].sort((left, right) => right.priority - left.priority || compareIds(left.id, right.id)),
+    groupsById: new Map(settings.groups.map((item) => [item.id, item])),
+  };
+}
+
+const DEFAULT_COLOR_CONFIG: CompanyColorConfig = CompanyColorConfigSchema.parse(defaultColorsJson);
+const COMPILED_DEFAULT_COLOR_CONFIG: CompiledColorConfig = compileColorConfig(DEFAULT_COLOR_CONFIG);
+
 /** Return an independent configuration for editing; never mutate a global theme or company fact. */
 export function getDefaultCompanyColorConfig(): CompanyColorConfig {
-  return CompanyColorConfigSchema.parse(defaultColorsJson);
+  return structuredClone(DEFAULT_COLOR_CONFIG);
 }
 
 export function importCompanyColorConfig(input: string | unknown): CompanyColorConfig {
@@ -133,13 +150,15 @@ const OWNERSHIP_LABELS: Record<CompanyOwnership, string> = {
   state: '国有控制', private: '私人控制', dispersed: '股权分散 / 无实际控制人', joint: '共同控制 / 合资', unknown: '所有制待核实',
 };
 
-/** Resolve audited manual edits without overwriting source observations or accepting future revisions. */
-export function effectiveCompanyControllers(company: Company): Company['ultimateControllers'] {
+function effectiveCompanyControllersInternal(company: Company): Company['ultimateControllers'] {
   const base = company.ultimateControllers;
+  if (!company.manualOverrides.length) return base;
   let effective = base;
   const knownManualRevisions = new Set<number>();
-  const edits = [...company.manualOverrides].sort((left, right) =>
-    Date.parse(left.at) - Date.parse(right.at) || compareIds(left.id, right.id));
+  const edits = company.manualOverrides.length === 1
+    ? company.manualOverrides
+    : [...company.manualOverrides].sort((left, right) =>
+        Date.parse(left.at) - Date.parse(right.at) || compareIds(left.id, right.id));
   for (const input of edits) {
     const parsed = CompanyManualOverrideSchema.safeParse(input);
     if (!parsed.success || parsed.data.field !== 'ultimateControllers') continue;
@@ -149,12 +168,15 @@ export function effectiveCompanyControllers(company: Company): Company['ultimate
     effective = edit.value;
     knownManualRevisions.add(edit.value.revision);
   }
-  return structuredClone(effective);
+  return effective;
 }
 
-/** Only evidenced, verified ultimate control participates. Office location is deliberately unused. */
-export function classifyCompany(company: Company): CompanyClassification {
-  const controllers = effectiveCompanyControllers(company);
+/** Resolve audited manual edits without overwriting source observations or accepting future revisions. */
+export function effectiveCompanyControllers(company: Company): Company['ultimateControllers'] {
+  return structuredClone(effectiveCompanyControllersInternal(company));
+}
+
+function classifyFromControllers(controllers: Company['ultimateControllers'] | undefined): CompanyClassification {
   const classification: CompanyClassification = {
     status: controllers?.verification ?? 'unknown',
     ownership: 'unknown',
@@ -176,9 +198,15 @@ export function classifyCompany(company: Company): CompanyClassification {
   return classification;
 }
 
-export function resolveCompanyColor(company: Company, config?: CompanyColorConfig): CompanyColorMatch {
-  const settings = config === undefined ? getDefaultCompanyColorConfig() : CompanyColorConfigSchema.parse(config);
-  const classification = classifyCompany(company);
+/** Only evidenced, verified ultimate control participates. Office location is deliberately unused. */
+export function classifyCompany(company: Company): CompanyClassification {
+  return classifyFromControllers(effectiveCompanyControllersInternal(company));
+}
+
+function resolveWithCompiled(company: Company, compiled: CompiledColorConfig): CompanyColorMatch {
+  const { settings, sortedRules, groupsById } = compiled;
+  const effectiveControllers = effectiveCompanyControllersInternal(company);
+  const classification = classifyFromControllers(effectiveControllers);
   const base: CompanyColorMatch = {
     configId: settings.id,
     ruleId: 'unknown',
@@ -195,24 +223,33 @@ export function resolveCompanyColor(company: Company, config?: CompanyColorConfi
     return { ...base, ruleId: 'unverified', label: settings.unverifiedLabel, reason: 'controllers-unverified' };
   }
   if (classification.status !== 'verified') return base;
-  const effectiveControllers = effectiveCompanyControllers(company);
   if (!effectiveControllers.evidence.length || effectiveControllers.method === 'model-proposal') {
     return { ...base, reason: 'controllers-evidence-missing' };
   }
-  const rules = [...settings.rules].sort((left, right) => right.priority - left.priority || compareIds(left.id, right.id));
-  for (const rule of rules) {
+  for (const rule of sortedRules) {
     if (rule.ownership && rule.ownership !== classification.ownership) continue;
     // A multi-country controller set only matches a regional rule when all known parties match.
     // Joint-control styling has its own configurable rule, never an arbitrary first controller.
     if (rule.jurisdictions && (!classification.jurisdictionComplete || classification.jurisdictions.length === 0 || !classification.jurisdictions.every((code) => rule.jurisdictions!.includes(code)))) continue;
     if (rule.group) {
-      const group = settings.groups.find((item) => item.id === rule.group)!;
+      const group = groupsById.get(rule.group)!;
       if (!classification.jurisdictionComplete || classification.jurisdictions.length === 0 || !classification.jurisdictions.every((code) =>
         group.match === 'include' ? group.jurisdictions.includes(code) : !group.jurisdictions.includes(code))) continue;
     }
     return { ...base, ruleId: rule.id, color: rule.color, label: rule.label, reason: 'matched-rule' };
   }
   return { ...base, reason: 'no-rule' };
+}
+
+/** Pre-validates and compiles a color config once for batch company color resolution. */
+export function createCompanyColorResolver(config?: CompanyColorConfig): (company: Company) => CompanyColorMatch {
+  const compiled = config === undefined ? COMPILED_DEFAULT_COLOR_CONFIG : compileColorConfig(CompanyColorConfigSchema.parse(config));
+  return (company: Company) => resolveWithCompiled(company, compiled);
+}
+
+export function resolveCompanyColor(company: Company, config?: CompanyColorConfig): CompanyColorMatch {
+  const compiled = config === undefined ? COMPILED_DEFAULT_COLOR_CONFIG : compileColorConfig(CompanyColorConfigSchema.parse(config));
+  return resolveWithCompiled(company, compiled);
 }
 
 function compareIds(left: string, right: string): number {

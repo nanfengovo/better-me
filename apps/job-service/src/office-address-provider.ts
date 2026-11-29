@@ -176,8 +176,8 @@ export function gcj02ToWgs84(gcjLon: number, gcjLat: number): { longitude: numbe
 const amapPolicy = SourceDefinitionSchema.parse({
   sourceId: "host-office-address-amap", name: "AMap Web Service geocoding lookup", adapterId: "office-address-amap", adapterVersion: "1",
   capabilities: ["discover-sources"], runtime: ["local-service"], entityType: "company-directory", enabled: true, status: "active", entryUrl: "https://restapi.amap.com/v3/geocode/geo",
-  remoteFilters: [], endpointPolicy: { allowedHosts: ["restapi.amap.com"], allowedPathPrefixes: ["/v3/geocode/geo"], requireHttps: true, allowRedirects: false, maxRedirects: 0 },
-  attribution: { label: "© 高德开放平台 · 地理编码服务", homepageUrl: "https://lbs.amap.com/", usage: "link-only", requiresAttribution: true },
+  remoteFilters: [], endpointPolicy: { allowedHosts: ["restapi.amap.com"], allowedPathPrefixes: ["/v3/geocode/geo", "/v3/place/text"], requireHttps: true, allowRedirects: false, maxRedirects: 0 },
+  attribution: { label: "© 高德开放平台 · 地理编码与POI服务", homepageUrl: "https://lbs.amap.com/", usage: "link-only", requiresAttribution: true },
   refreshPolicy: { mode: "manual", minIntervalSeconds: 0, maxRecords: 5, maxPages: 1, requestsPerMinute: 50 },
 });
 
@@ -189,6 +189,7 @@ const amapGeocodeItem = z.object({
   district: z.union([z.string().max(200), z.array(z.unknown())]).optional(),
   street: z.union([z.string().max(1000), z.array(z.unknown())]).optional(),
   number: z.union([z.string().max(200), z.array(z.unknown())]).optional(),
+  postcode: z.union([z.string().max(64), z.array(z.unknown())]).optional(),
   location: z.string().regex(/^-?\d+(?:\.\d+)?[,-]-?\d+(?:\.\d+)?$/),
   level: z.string().max(200).optional(),
 }).passthrough();
@@ -215,16 +216,34 @@ export function parseAmapOfficeCandidates(value: unknown, countryCode?: string, 
   const constraints = constraintsSchema.safeParse(options);
   if (!constraints.success) throw new ToolError("invalid-input");
   const candidates: OfficeAddressCandidate[] = [];
+  const requestedCountry = countryCode?.trim().toUpperCase();
+  const allowedCountries = new Set(["CN", "HK", "MO", "TW"]);
+  const normalizePostal = (raw: string) => raw.replace(/[\s-]+/g, "").toUpperCase();
+  const requiredPostal = constraints.data.postalCode ? normalizePostal(constraints.data.postalCode) : undefined;
   const geocodes = parsed.data.geocodes ?? [];
   for (const item of geocodes) {
     if (!item.level || !amapBuildingLevels.has(item.level)) continue;
+    if (requestedCountry && !allowedCountries.has(requestedCountry)) continue;
     const country = typeof item.country === "string" ? item.country.trim() : "";
-    if (country && country !== "中国" && country !== "CN" && countryCode && countryCode !== "CN") continue;
-    if (countryCode && countryCode !== "CN") continue;
+    if (country && !["中国", "CN", "中国香港", "香港", "HK", "中国澳门", "澳门", "MO", "中国台湾", "台湾", "TW"].includes(country)) continue;
 
     const city = typeof item.city === "string" ? item.city.trim() : "";
     const district = typeof item.district === "string" ? item.district.trim() : "";
     const province = typeof item.province === "string" ? item.province.trim() : "";
+    const regionProbe = `${country} ${province} ${city}`;
+    const resolvedCountryCode = /香港|\bHK\b/i.test(regionProbe)
+      ? "HK"
+      : /澳门|\bMO\b/i.test(regionProbe)
+        ? "MO"
+        : /台湾|\bTW\b/i.test(regionProbe)
+          ? "TW"
+          : "CN";
+    if (requestedCountry && resolvedCountryCode !== requestedCountry) continue;
+
+    if (requiredPostal) {
+      const candidatePostal = typeof item.postcode === "string" ? normalizePostal(item.postcode) : "";
+      if (!candidatePostal || candidatePostal !== requiredPostal) continue;
+    }
 
     if (constraints.data.locality) {
       const loc = constraints.data.locality.toLowerCase().trim();
@@ -250,7 +269,7 @@ export function parseAmapOfficeCandidates(value: unknown, countryCode?: string, 
 
     const proposal = {
       basis: "manual-user-confirmation" as const,
-      countryCode: "CN",
+      countryCode: resolvedCountryCode,
       formattedAddress: item.formatted_address,
       streetAddress,
       coordinates: { latitude: wgs.latitude, longitude: wgs.longitude, coordinateSystem: "WGS84" as const },
@@ -275,6 +294,97 @@ export function parseAmapOfficeCandidates(value: unknown, countryCode?: string, 
   return candidates;
 }
 
+const amapPoiItem = z.object({
+  id: z.string().max(128).optional(),
+  name: z.string().trim().min(1).max(1000),
+  address: z.union([z.string().max(1000), z.array(z.unknown())]).optional(),
+  pname: z.union([z.string().max(200), z.array(z.unknown())]).optional(),
+  cityname: z.union([z.string().max(200), z.array(z.unknown())]).optional(),
+  adname: z.union([z.string().max(200), z.array(z.unknown())]).optional(),
+  location: z.string().regex(/^-?\d+(?:\.\d+)?[,-]-?\d+(?:\.\d+)?$/),
+}).passthrough();
+
+const amapPoiPayloadSchema = z.object({
+  status: z.string(),
+  info: z.string(),
+  infocode: z.string().optional(),
+  pois: z.array(amapPoiItem).optional(),
+}).passthrough();
+
+export function parseAmapPoiCandidates(value: unknown, countryCode?: string, options: OfficeAddressConstraints = {}): OfficeAddressCandidate[] {
+  const parsed = amapPoiPayloadSchema.safeParse(value);
+  if (!parsed.success) throw new ToolError("source-changed");
+  if (parsed.data.status !== "1") {
+    const code = parsed.data.infocode ?? "";
+    if (code === "10001" || code === "10002") throw new ToolError("needs-auth");
+    if (code === "10003" || code === "10004" || code === "10044") throw new ToolError("rate-limited");
+    throw new ToolError("source-changed");
+  }
+  const constraints = constraintsSchema.safeParse(options);
+  if (!constraints.success) throw new ToolError("invalid-input");
+  const requestedCountry = countryCode?.trim().toUpperCase();
+  const allowedCountries = new Set(["CN", "HK", "MO", "TW"]);
+  if (requestedCountry && !allowedCountries.has(requestedCountry)) return [];
+
+  const candidates: OfficeAddressCandidate[] = [];
+  for (const poi of (parsed.data.pois ?? []).slice(0, 5)) {
+    const pname = typeof poi.pname === "string" ? poi.pname.trim() : "";
+    const cityname = typeof poi.cityname === "string" ? poi.cityname.trim() : "";
+    const adname = typeof poi.adname === "string" ? poi.adname.trim() : "";
+    const addr = typeof poi.address === "string" ? poi.address.trim() : "";
+    const regionProbe = `${pname} ${cityname} ${adname}`;
+    const resolvedCountryCode = /香港|\bHK\b/i.test(regionProbe)
+      ? "HK"
+      : /澳门|\bMO\b/i.test(regionProbe)
+        ? "MO"
+        : /台湾|\bTW\b/i.test(regionProbe)
+          ? "TW"
+          : "CN";
+    if (requestedCountry && resolvedCountryCode !== requestedCountry) continue;
+    if (constraints.data.locality) {
+      const loc = constraints.data.locality.toLowerCase().trim();
+      if (!`${regionProbe} ${addr} ${poi.name}`.toLowerCase().includes(loc)) continue;
+    }
+
+    const [lonStr, latStr] = poi.location.split(",");
+    const gcjLon = Number(lonStr);
+    const gcjLat = Number(latStr);
+    if (!Number.isFinite(gcjLon) || !Number.isFinite(gcjLat)) continue;
+
+    const wgs = gcj02ToWgs84(gcjLon, gcjLat);
+    const formattedAddress = `${cityname || pname}${adname}${addr ? `${addr} ` : ""}${poi.name}`.trim();
+    const streetAddress = addr || poi.name;
+    const evidenceUrl = poi.id
+      ? `https://ditu.amap.com/place/${encodeURIComponent(poi.id)}`
+      : "https://lbs.amap.com/api/webservice/guide/api/search";
+    const coordinateMeaning = /(?:大厦|大楼|座|号楼|写字楼|中心)/.test(poi.name) ? "building" as const : "site" as const;
+
+    const proposal = {
+      basis: "manual-user-confirmation" as const,
+      countryCode: resolvedCountryCode,
+      formattedAddress,
+      streetAddress,
+      coordinates: { latitude: wgs.latitude, longitude: wgs.longitude, coordinateSystem: "WGS84" as const },
+      evidenceUrl,
+      coordinateMeaning,
+    };
+
+    const candidate = OfficeAddressCandidateSchema.safeParse({
+      id: `amap-poi-${createHash("sha256").update(JSON.stringify({ evidenceUrl, proposal })).digest("hex")}`,
+      providerId: "amap",
+      proposal,
+      attribution: "© 高德开放平台 · POI 搜索服务",
+      evidenceUrl,
+      estimated: true,
+      verification: "unverified",
+    });
+    if (candidate.success && !candidates.some(entry => entry.id === candidate.data.id)) {
+      candidates.push(candidate.data);
+    }
+  }
+  return candidates;
+}
+
 export function resolveAmapApiKey(explicitKey?: string, dataDirectory?: string): string | undefined {
   if (explicitKey !== undefined) {
     const trimmed = explicitKey.trim();
@@ -282,18 +392,15 @@ export function resolveAmapApiKey(explicitKey?: string, dataDirectory?: string):
   }
   const envKey = process.env.AMAP_KEY?.trim() || process.env.AMAP_WEB_KEY?.trim();
   if (envKey) return envKey;
-  const candidates = [
-    dataDirectory ? join(dataDirectory, "amap.key") : undefined,
-    join(homedir(), "Library", "Application Support", "BetterMe", "job-atlas", "amap.key"),
-  ].filter(Boolean) as string[];
-  for (const path of candidates) {
-    try {
-      if (existsSync(path)) {
-        const content = readFileSync(path, "utf8").trim();
-        if (content && /^[A-Za-z0-9_-]{16,64}$/.test(content)) return content;
-      }
-    } catch { /* ignore read failure */ }
-  }
+  const keyPath = dataDirectory
+    ? join(dataDirectory, "amap.key")
+    : join(homedir(), "Library", "Application Support", "BetterMe", "job-atlas", "amap.key");
+  try {
+    if (existsSync(keyPath)) {
+      const content = readFileSync(keyPath, "utf8").trim();
+      if (content && /^[A-Za-z0-9_-]{16,128}$/.test(content)) return content;
+    }
+  } catch { /* ignore read failure */ }
   return undefined;
 }
 
@@ -534,8 +641,57 @@ export function createAmapOfficeProvider(transport: SourceTransport, options: { 
 
         let value: unknown;
         try { value = JSON.parse(response.text) as unknown; } catch { throw new ToolError("source-changed"); }
-        const candidates = parseAmapOfficeCandidates(value, input.location.countryCode, constraints);
+        let candidates = parseAmapOfficeCandidates(value, input.location.countryCode, constraints);
         context.throwIfCancelled();
+
+        // Fallback to AMap POI search (/v3/place/text) when street geocoding returns no building/door match (e.g. company/park names).
+        let definitiveEmpty = true;
+        if (!candidates.length && !constraints.postalCode) {
+          const poiUrl = new URL("https://restapi.amap.com/v3/place/text");
+          poiUrl.searchParams.set("key", apiKey);
+          poiUrl.searchParams.set("keywords", query);
+          if (constraints.locality) {
+            poiUrl.searchParams.set("city", constraints.locality);
+            poiUrl.searchParams.set("citylimit", "true");
+          }
+          poiUrl.searchParams.set("offset", "5");
+          poiUrl.searchParams.set("page", "1");
+          poiUrl.searchParams.set("output", "JSON");
+
+          try {
+            const poiResponse = await transport.request({
+              url: poiUrl.toString(),
+              source: amapPolicy,
+              context: { ...context, observedAt: new Date(now()).toISOString() },
+              headers: { accept: "application/json" },
+            });
+            context.throwIfCancelled();
+            if (poiResponse.status === 429) {
+              const retry = poiResponse.headers["retry-after"];
+              const seconds = retry && /^\d+$/.test(retry) ? Number(retry) : 60;
+              rateLimit(seconds);
+              throw new ToolError("rate-limited");
+            }
+            if ([401, 403].includes(poiResponse.status)) throw new ToolError("needs-auth");
+            if (poiResponse.status === 200) {
+              if (new TextEncoder().encode(poiResponse.text).byteLength > 512 * 1024) throw new ToolError("budget-exceeded");
+              const poiPayload = JSON.parse(poiResponse.text) as unknown;
+              candidates = parseAmapPoiCandidates(poiPayload, input.location.countryCode, constraints);
+            } else {
+              definitiveEmpty = false;
+            }
+          } catch (poiError) {
+            if (poiError instanceof ToolError && ["cancelled", "needs-auth", "rate-limited", "budget-exceeded"].includes(poiError.code)) {
+              throw poiError;
+            }
+            if (poiError instanceof SourceTransportError && (poiError.code === "cancelled" || poiError.code === "rate-limited" || [401, 403].includes(poiError.status ?? 0))) {
+              throw poiError;
+            }
+            // Non-fatal POI fallback failure (e.g. transport test double without POI route or transient error):
+            // preserve empty geocode result without caching [] for 15 minutes.
+            definitiveEmpty = false;
+          }
+        }
 
         if (candidates.length) {
           if (persistentMap.size >= 2000) persistentMap.delete(persistentMap.keys().next().value!);
@@ -543,8 +699,10 @@ export function createAmapOfficeProvider(transport: SourceTransport, options: { 
           savePersistentCache();
         }
 
-        if (cache.size >= 64) cache.delete(cache.keys().next().value!);
-        cache.set(key, { at: now(), candidates: structuredClone(candidates) });
+        if (candidates.length || definitiveEmpty) {
+          if (cache.size >= 64) cache.delete(cache.keys().next().value!);
+          cache.set(key, { at: now(), candidates: structuredClone(candidates) });
+        }
         return candidates;
       } catch (error) {
         if (error instanceof SourceTransportError && error.code === "rate-limited") rateLimit(error.retryAfterSeconds);

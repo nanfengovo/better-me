@@ -11,7 +11,7 @@ import {
 import { emptyDelta, OFFICIAL_DISCOVERY_SOURCE_ID, projectSourcePage, sourceProjectionSelection } from "./projection.js";
 import { type ImportOptions, type JobRepository, RepositoryError } from "./repository.js";
 import { ImportReceiptSchema, type ImportReceipt } from "./repository-schema.js";
-import { configuredOfficialListingIdentity, isOfficialDiscoveryNativeIdentity, officialDiscoveryListingIdentity, officialSourceKey } from "./official-job-identity.js";
+import { configuredOfficialListingIdentity, isOfficialDiscoveryNativeIdentity, officialDiscoveryListingIdentity, officialPublisherKey, officialSourceKey } from "./official-job-identity.js";
 
 const evidenceTtlMs = 60 * 60_000;
 const maxRemembered = 800;
@@ -61,6 +61,7 @@ export async function saveOfficialJobEvidence(
   const aliases = new Set((evidence.job.urlAliases ?? []).map(normalizeSourceUrl)
     .filter(alias => officialSourceKey({ ...evidence.job, url: alias }) === sourceKey));
   const configuredSource = evidence.job.sourceId ?? evidence.job.sourceProposal?.sourceId;
+  const canBackfillLegacyUrl = Boolean(configuredSource || officialPublisherKey(url, evidence.job.jobId));
   const historicalListings = await Promise.all([
     ...[url, ...aliases].map(alias => deriveEntityId("listing", [OFFICIAL_DISCOVERY_SOURCE_ID, alias])),
     ...(configuredSource && evidence.job.jobId ? [deriveEntityId("listing", [configuredSource, evidence.job.jobId])] : []),
@@ -101,8 +102,8 @@ export async function saveOfficialJobEvidence(
       }
       if (item.sourceRecordId) return item.sourceRecordId === scopedIdentity;
       // Keep a legacy URL-only job while backfilling its first supported native
-      // identity. A subsequent occupant of that URL cannot claim the old job.
-      return !before.listings.some(other => other.canonicalJobId === item.canonicalJobId && other.sourceId === OFFICIAL_DISCOVERY_SOURCE_ID
+      // identity. An unrecognized publisher's old URL alone cannot establish its earlier posting number.
+      return canBackfillLegacyUrl && !before.listings.some(other => other.canonicalJobId === item.canonicalJobId && other.sourceId === OFFICIAL_DISCOVERY_SOURCE_ID
         && isOfficialDiscoveryNativeIdentity(other.sourceRecordId) && other.sourceRecordId !== scopedIdentity);
     }).map(item => item.canonicalJobId));
     const existing = before.jobs.find(job => job.id === officialListing?.canonicalJobId || (!officialListing && owners.has(job.id)));

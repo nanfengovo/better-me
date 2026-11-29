@@ -1,7 +1,7 @@
-import { includesSearchText } from "@better-me/opportunities";
+import { JOB_SEARCH_PREVIEW_LIMITS, evaluateJobSearchRow, includesSearchText } from "@better-me/opportunities";
 import { discoveryRoleScore, officialQuerySkills } from "./official-discovery-coverage.js";
 import type { DiscoverOfficialJobsInput, OfficialJobDiscoveryCandidate } from "./official-job-discovery-contracts.js";
-import type { JobWatchMatch } from "./job-watch-contracts.js";
+import type { JobWatchConfig, JobWatchMatch } from "./job-watch-contracts.js";
 
 const requirementHeading = /^(?:(?:minimum |basic |required |essential |technical |job |key )?(?:qualifications|requirements|skills|competencies)|what (?:you(?:'ll| will) need|we (?:are looking for|expect)|you bring)|(?:you (?:must|should) have)|任职(?:要求|资格)|岗位要求|职位要求|必备(?:条件|技能)|能力要求)\b\s*[:：]?/i;
 const chineseRequirementHeading = /^(?:任职(?:要求|资格)|岗位要求|职位要求|必备(?:条件|技能)|能力要求)\s*[:：]?/;
@@ -13,7 +13,7 @@ const titledSpecialism = /^(?:c#|csharp|\.net(?: core| framework)?|dotnet|asp\.n
 const excludedHeading = /^(?:education|equal opportunity|accommodations?|about the company|experience level)\s*[:：]?$/i;
 
 /** Alert only on official, currently observed openings with demonstrable role and technical relevance. */
-export function assessJobWatchMatch(job: OfficialJobDiscoveryCandidate, input: DiscoverOfficialJobsInput): JobWatchMatch | undefined {
+export function assessJobWatchMatch(job: OfficialJobDiscoveryCandidate, input: DiscoverOfficialJobsInput, rules?: JobWatchConfig["rules"]): JobWatchMatch | undefined {
   if (job.verification !== "official-detail" || job.availability !== "open" || !job.description || !job.company) return;
   const roleMatches = !input.role || discoveryRoleScore(job.title, input) >= 6;
   const primary = [...new Set([...input.skills, ...officialQuerySkills(input).filter(skill => titledSpecialism.test(skill) && input.skills.some(own => titledSpecialism.test(own)))])];
@@ -46,7 +46,15 @@ export function assessJobWatchMatch(job: OfficialJobDiscoveryCandidate, input: D
   const relevant = roleMatches && (skillMatches || primary.some(skill => includesSearchText(job.description!, skill)))
     || skillMatches && input.skills.length > 0;
   if (!relevant) return;
-  const tier = !roleMatches || !skillMatches || travelConflicts || !employerMatches ? "related" : hasDisclosedTravel ? "priority" : "confirm";
+  const tier: JobWatchMatch["tier"] = !roleMatches || !skillMatches || travelConflicts || !employerMatches ? "related" : hasDisclosedTravel ? "priority" : "confirm";
   const secondaryMatches = (input.secondarySkills ?? []).filter(skill => includesSearchText(job.description!, skill));
-  return { tier, skillEvidence: requiredSkills, foreignConfirmed, secondaryMatches };
+  const baseMatch = { tier, skillEvidence: requiredSkills, foreignConfirmed, secondaryMatches };
+  if (!rules?.length) return baseMatch;
+  // The same evidence limits apply to the interactive preview and future rounds.
+  const complete = job.title.length <= JOB_SEARCH_PREVIEW_LIMITS.titleLength && job.description.length <= JOB_SEARCH_PREVIEW_LIMITS.descriptionLength;
+  const result = complete ? evaluateJobSearchRow({ id: job.url, title: job.title, description: job.description }, rules)
+    : { tier: "review", evidence: [] };
+  const adjustedTier = tier === "related" || result.tier === "conflict" ? "related"
+    : tier === "confirm" || result.tier === "review" ? "confirm" : "priority";
+  return { ...baseMatch, tier: adjustedTier, ruleEvidence: result.evidence };
 }

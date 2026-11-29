@@ -86,30 +86,64 @@ export async function explainMergeCandidate(dataset: AtlasDataset, input: MergeP
 
 type MergePair = { leftJobId: string; rightJobId: string; requisitionLinks?: readonly OfficialRequisitionLink[] };
 
-async function explainValidatedPair(dataset: AtlasDataset, input: MergePair): Promise<MergeCandidate> {
-  const left = dataset.jobs.find((job) => job.id === input.leftJobId);
-  const right = dataset.jobs.find((job) => job.id === input.rightJobId);
+type DatasetLookup = {
+  jobsById: Map<string, CanonicalJob>;
+  companiesById: Map<string, AtlasDataset["companies"][number]>;
+  listingsById: Map<string, AtlasDataset["listings"][number]>;
+  observationListingById: Map<string, string>;
+};
+
+function createDatasetLookup(dataset: AtlasDataset): DatasetLookup {
+  return {
+    jobsById: new Map(dataset.jobs.map((job) => [job.id, job])),
+    companiesById: new Map(dataset.companies.map((company) => [company.id, company])),
+    listingsById: new Map(dataset.listings.map((listing) => [listing.id, listing])),
+    observationListingById: new Map(dataset.observations.map((obs) => [obs.id, obs.listingId])),
+  };
+}
+
+async function explainValidatedPair(
+  dataset: AtlasDataset,
+  input: MergePair,
+  lookup: DatasetLookup = createDatasetLookup(dataset),
+  validatedLinks?: readonly OfficialRequisitionLink[],
+): Promise<MergeCandidate> {
+  const left = lookup.jobsById.get(input.leftJobId);
+  const right = lookup.jobsById.get(input.rightJobId);
   if (!left || !right || left.id === right.id) throw new TypeError("Merge candidates require two distinct existing jobs.");
   const ids = [left.id, right.id].sort(compare);
-  const listings = dataset.listings.filter((listing) => left.listingIds.includes(listing.id) || right.listingIds.includes(listing.id));
+  const leftListingSet = new Set(left.listingIds);
+  const rightListingSet = new Set(right.listingIds);
+  const leftListings = left.listingIds.map((id) => lookup.listingsById.get(id)).filter((l): l is NonNullable<typeof l> => Boolean(l));
+  const rightListings = right.listingIds.map((id) => lookup.listingsById.get(id)).filter((l): l is NonNullable<typeof l> => Boolean(l));
   const signals: MergeSignal[] = [];
   const add = (kind: MergeSignal["kind"], value: string, listingIds: string[] = [], evidence: MergeSignal["evidence"] = []) => signals.push({ kind, strength: kind === "same-application-url" || kind === "same-official-requisition" ? "strong" : "weak", value, listingIds: unique(listingIds), evidence });
-  for (const a of listings.filter((listing) => left.listingIds.includes(listing.id))) for (const b of listings.filter((listing) => right.listingIds.includes(listing.id))) {
-    if (a.sourceId === b.sourceId) continue;
+  for (const a of leftListings) {
     const aUrl = a.applicationUrl ? jobSpecificApplicationUrl(a.applicationUrl) : undefined;
-    const bUrl = b.applicationUrl ? jobSpecificApplicationUrl(b.applicationUrl) : undefined;
-    if (aUrl && aUrl === bUrl && !signals.some((signal) => signal.kind === "same-application-url" && signal.value === aUrl)) add("same-application-url", aUrl, [a.id, b.id]);
+    if (!aUrl) continue;
+    for (const b of rightListings) {
+      if (a.sourceId === b.sourceId) continue;
+      const bUrl = b.applicationUrl ? jobSpecificApplicationUrl(b.applicationUrl) : undefined;
+      if (bUrl && aUrl === bUrl && !signals.some((signal) => signal.kind === "same-application-url" && signal.value === aUrl)) add("same-application-url", aUrl, [a.id, b.id]);
+    }
   }
-  const links = (input.requisitionLinks ?? []).map((link) => OfficialRequisitionLinkSchema.parse(link));
-  for (const link of links) {
-    if (!dataset.listings.some((listing) => listing.id === link.listingId) || link.evidence.some((evidence) => !dataset.observations.some((observation) => observation.id === evidence.observationId && observation.listingId === link.listingId))) throw new TypeError("Requisition evidence must refer to its existing source observation.");
+  const links = validatedLinks ?? (input.requisitionLinks ?? []).map((link) => OfficialRequisitionLinkSchema.parse(link));
+  if (!validatedLinks) {
+    for (const link of links) {
+      if (!lookup.listingsById.has(link.listingId) || link.evidence.some((evidence) => lookup.observationListingById.get(evidence.observationId) !== link.listingId)) throw new TypeError("Requisition evidence must refer to its existing source observation.");
+    }
   }
-  for (const a of links.filter((link) => left.listingIds.includes(link.listingId))) for (const b of links.filter((link) => right.listingIds.includes(link.listingId))) {
-    const aListing = listings.find((listing) => listing.id === a.listingId)!; const bListing = listings.find((listing) => listing.id === b.listingId)!;
-    if (aListing.sourceId !== bListing.sourceId && normalizeSourceUrl(a.namespace) === normalizeSourceUrl(b.namespace) && a.value === b.value) add("same-official-requisition", `${normalizeSourceUrl(a.namespace)} :: ${a.value}`, [a.listingId, b.listingId], [...a.evidence, ...b.evidence].slice(0, 200));
+  if (links.length) {
+    const leftLinks = links.filter((link) => leftListingSet.has(link.listingId));
+    const rightLinks = links.filter((link) => rightListingSet.has(link.listingId));
+    for (const a of leftLinks) for (const b of rightLinks) {
+      const aListing = lookup.listingsById.get(a.listingId)!;
+      const bListing = lookup.listingsById.get(b.listingId)!;
+      if (aListing.sourceId !== bListing.sourceId && normalizeSourceUrl(a.namespace) === normalizeSourceUrl(b.namespace) && a.value === b.value) add("same-official-requisition", `${normalizeSourceUrl(a.namespace)} :: ${a.value}`, [a.listingId, b.listingId], [...a.evidence, ...b.evidence].slice(0, 200));
+    }
   }
-  const leftCompany = dataset.companies.find((company) => company.id === left.companyId)!;
-  const rightCompany = dataset.companies.find((company) => company.id === right.companyId)!;
+  const leftCompany = lookup.companiesById.get(left.companyId)!;
+  const rightCompany = lookup.companiesById.get(right.companyId)!;
   if (left.companyId === right.companyId) add("same-company-id", left.companyId);
   else if (leftCompany.names.some((a) => rightCompany.names.some((b) => name(a) === name(b)))) add("same-employer-name", leftCompany.names[0]!);
   const legalIdentity = leftCompany.legalEntity?.verification === "verified" && rightCompany.legalEntity?.verification === "verified" && name(leftCompany.legalEntity.value) === name(rightCompany.legalEntity.value);
@@ -122,27 +156,39 @@ async function explainValidatedPair(dataset: AtlasDataset, input: MergePair): Pr
 export async function findMergeCandidates(dataset: AtlasDataset, options: { limit?: number; requisitionLinks?: readonly OfficialRequisitionLink[] } = {}): Promise<MergeCandidate[]> {
   const parsed = AtlasDatasetSchema.parse(dataset); const limit = options.limit ?? 100;
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000) throw new TypeError("Candidate limit must be 1-1000.");
+  const lookup = createDatasetLookup(parsed);
+  const jobByListingId = new Map<string, CanonicalJob>();
   const pairs = new Set<string>(); const groups = new Map<string, Set<string>>();
   const add = (key: string, jobId: string) => { const group = groups.get(key) ?? new Set<string>(); group.add(jobId); groups.set(key, group); };
   for (const job of parsed.jobs) {
-    const company = parsed.companies.find((company) => company.id === job.companyId)!;
-    for (const companyName of company.names) add(`weak:${JSON.stringify([name(companyName), name(job.title.value)])}`, job.id);
-    for (const listing of parsed.listings.filter((listing) => job.listingIds.includes(listing.id))) {
-      if (listing.applicationUrl) { const url = jobSpecificApplicationUrl(listing.applicationUrl); if (url) add(`url:${url}`, job.id); }
+    const company = lookup.companiesById.get(job.companyId)!;
+    const normalizedTitle = name(job.title.value);
+    for (const companyName of company.names) add(`weak:${JSON.stringify([name(companyName), normalizedTitle])}`, job.id);
+    for (const listingId of job.listingIds) {
+      if (!jobByListingId.has(listingId)) jobByListingId.set(listingId, job);
+      const listing = lookup.listingsById.get(listingId);
+      if (listing?.applicationUrl) { const url = jobSpecificApplicationUrl(listing.applicationUrl); if (url) add(`url:${url}`, job.id); }
     }
   }
-  for (const input of options.requisitionLinks ?? []) {
-    const link = OfficialRequisitionLinkSchema.parse(input); const job = parsed.jobs.find((job) => job.listingIds.includes(link.listingId));
+  const validatedLinks = (options.requisitionLinks ?? []).map((input) => OfficialRequisitionLinkSchema.parse(input));
+  for (const link of validatedLinks) {
+    const job = jobByListingId.get(link.listingId);
     if (job) add(`req:${JSON.stringify([normalizeSourceUrl(link.namespace), link.value])}`, job.id);
   }
   for (const group of groups.values()) {
+    if (group.size < 2) continue;
     const ids = [...group].sort(compare);
     for (let a = 0; a < ids.length && pairs.size < limit * 10; a++) for (let b = a + 1; b < ids.length && pairs.size < limit * 10; b++) pairs.add(JSON.stringify([ids[a], ids[b]]));
+  }
+  if (pairs.size && validatedLinks.length) {
+    for (const link of validatedLinks) {
+      if (!lookup.listingsById.has(link.listingId) || link.evidence.some((evidence) => lookup.observationListingById.get(evidence.observationId) !== link.listingId)) throw new TypeError("Requisition evidence must refer to its existing source observation.");
+    }
   }
   const candidates: MergeCandidate[] = [];
   for (const pair of pairs) {
     const [leftJobId, rightJobId] = JSON.parse(pair) as [string, string];
-    const candidate = await explainValidatedPair(parsed, { leftJobId, rightJobId, requisitionLinks: options.requisitionLinks });
+    const candidate = await explainValidatedPair(parsed, { leftJobId, rightJobId, requisitionLinks: options.requisitionLinks }, lookup, validatedLinks);
     if (candidate.signals.some((signal) => signal.kind !== "same-title")) candidates.push(candidate);
   }
   return candidates.sort((a, b) => Number(b.strong) - Number(a.strong) || compare(a.id, b.id)).slice(0, limit);
@@ -158,17 +204,29 @@ export function projectReconciliation(baseInput: AtlasDataset, decisionsInput: r
   for (const merge of merges) { const target = root(merge.targetJobId); const source = root(merge.sourceJobId); if (target !== source) parent.set(source, target); }
   const grouped = new Map<string, CanonicalJob[]>();
   for (const job of base.jobs) { const id = root(job.id); const group = grouped.get(id) ?? []; group.push(job); grouped.set(id, group); }
+  const mergesByRoot = new Map<string, Extract<MergeDecision, { kind: "merge" }>[]>();
+  for (const merge of merges) {
+    const groupRoot = root(merge.targetJobId);
+    const list = mergesByRoot.get(groupRoot);
+    if (list) list.push(merge); else mergesByRoot.set(groupRoot, [merge]);
+  }
   const aliases: Array<{ jobId: string; canonicalJobId: string }> = [];
   const conflicts: Array<{ canonicalJobId: string; summaryJobId: string; conflicts: MergeConflict[]; decisionIds: string[] }> = [];
   const jobs: CanonicalJob[] = [];
-  for (const group of grouped.values()) {
-    const ids = new Set(group.map((job) => job.id)); const relevant = merges.filter((merge) => ids.has(merge.targetJobId) && ids.has(merge.sourceJobId));
+  for (const [groupRoot, group] of grouped) {
+    if (group.length === 1) {
+      const only = group[0]!;
+      jobs.push(only);
+      aliases.push({ jobId: only.id, canonicalJobId: only.id });
+      continue;
+    }
+    const relevant = mergesByRoot.get(groupRoot) ?? [];
     const summaryId = relevant.at(-1)?.targetJobId ?? group[0]!.id;
     const summary = group.find((job) => job.id === summaryId)!;
     const ordered = [summary, ...group.filter((job) => job.id !== summaryId).sort((a, b) => compare(a.id, b.id))];
     jobs.push({ ...summary, listingIds: unique(ordered.flatMap((job) => job.listingIds)), locationIds: unique(ordered.flatMap((job) => job.locationIds)), compensationIds: unique(ordered.flatMap((job) => job.compensationIds)), remoteEligibleRegions: unique(ordered.flatMap((job) => job.remoteEligibleRegions)) });
     for (const job of group) aliases.push({ jobId: job.id, canonicalJobId: summaryId });
-    if (group.length > 1) conflicts.push({ canonicalJobId: summaryId, summaryJobId: summaryId, conflicts: collectMergeConflicts(group), decisionIds: relevant.map((decision) => decision.id) });
+    conflicts.push({ canonicalJobId: summaryId, summaryJobId: summaryId, conflicts: collectMergeConflicts(group), decisionIds: relevant.map((decision) => decision.id) });
   }
   const owner = new Map(aliases.map((alias) => [alias.jobId, alias.canonicalJobId]));
   const dataset = AtlasDatasetSchema.parse({ ...base, jobs: jobs.sort((a, b) => compare(a.id, b.id)), listings: base.listings.map((listing) => ({ ...listing, ...(listing.canonicalJobId ? { canonicalJobId: owner.get(listing.canonicalJobId)! } : {}) })) });

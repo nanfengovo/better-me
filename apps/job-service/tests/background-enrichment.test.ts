@@ -485,6 +485,56 @@ test("invalid base entity structure and dangling base references reject backgrou
   }
 });
 
+test("unambiguous global cities and countries enrich conservatively while preserving revoked location decision history", async () => {
+  const globalCases: Array<[string, string | undefined, string | undefined]> = [
+    ["Berlin", "DE", "Berlin"],
+    ["Paris, France", "FR", "Paris"],
+    ["Zürich, Zürich, Schweiz", "CH", "Zürich"],
+    ["Remote - US", "US", undefined],
+    ["Lincoln, NE, United States", "US", undefined],
+    ["美国 加利福尼亚 旧金山", "US", undefined],
+    ["Paris, United States", undefined, undefined],
+    ["London / Berlin", undefined, undefined],
+    ["Remote", undefined, undefined],
+  ];
+  for (const [raw, expectedCountry, expectedCity] of globalCases) {
+    const repo = openJobRepository(":memory:", { now: () => AT });
+    try {
+      await repo.importSnapshot(fixture("global", raw), opts("global-import", 0));
+      await repo.processEnrichmentBatch({ actorScope });
+      const loc = (await repo.readSnapshot()).locations[0]!;
+      assert.equal(loc.countryCode, expectedCountry, raw);
+      assert.equal(loc.city, expectedCity, raw);
+      assert.equal(loc.coordinates, undefined, raw);
+    } finally {
+      repo.close();
+    }
+  }
+
+  // Revoked location_decision still binds its historical sourceLocation; enrichment must skip protected locations cleanly
+  const repo = openJobRepository(":memory:", { now: () => AT });
+  try {
+    await repo.importSnapshot(fixture("revoked-loc", "上海"), opts("seed-revoked", 0));
+    const cmd = {
+      jobId: "job-revoked-loc",
+      locationId: "location-revoked-loc",
+      expectedRevision: 1,
+      reason: "Temporary manual confirmation",
+      proposal: { locationKind: "office" as const, countryCode: "CN", area: { kind: "china-catalog" as const, provinceCode: "31", cityCode: "3101" } },
+    };
+    const preview = await repo.previewLocationConfirmation(cmd);
+    const confirmed = await repo.confirmLocation({ ...cmd, previewFingerprint: preview.previewFingerprint, reviewed: true }, opts("confirm-rev", 1));
+    await repo.revokeLocationConfirmation(
+      { jobId: "job-revoked-loc", locationId: "location-revoked-loc", decisionId: confirmed.decisionId, expectedRevision: confirmed.revision, reason: "Undo manual confirmation", reviewed: true },
+      opts("revoke-rev", confirmed.revision),
+    );
+    const batch = await repo.processEnrichmentBatch({ actorScope });
+    assert.equal(batch.failed, 0);
+  } finally {
+    repo.close();
+  }
+});
+
 test("synthetic bounded-batch latency probe", { skip: process.env.BETTER_ME_ENRICHMENT_BENCH !== "1" }, async (t) => {
   for (const size of [10, 100, 5000]) {
     const repo = openJobRepository(":memory:", { now: () => AT });

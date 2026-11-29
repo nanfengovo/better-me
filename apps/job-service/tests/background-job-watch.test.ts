@@ -40,11 +40,67 @@ test("requires official open postings, real primary-skill requirements and emplo
   assert.equal(sample(other({ verification: "unverified-lead" })), undefined);
 });
 
+test("a remote product description does not trigger a remote work alert", () => {
+  const rules: NonNullable<JobWatchConfig["rules"]> = [
+    { id: "remote", label: "远程", mode: "require", match: ["远程办公", "远程工作", "全远程", "fully remote"], exempt: ["不支持远程", "不可远程", "不接受远程"] },
+  ];
+  const criteria = { role: "Software Engineer", skills: [] };
+  const match = (description: string) => assessJobWatchMatch(other({ description }), criteria, rules);
+  assert.equal(match("负责远程办公软件的研发。")?.tier, "confirm");
+  assert.equal(match("远程办公SaaS产品研发")?.tier, "confirm");
+  assert.equal(match("研发和交付办公产品，远程办公")?.tier, "confirm");
+  assert.equal(match("本岗位支持远程办公。")?.tier, "priority");
+  assert.equal(match("研发和交付办公产品，可远程办公")?.tier, "priority");
+  assert.equal(match("本岗位不可远程。")?.tier, "related");
+  for (const description of ["远程办公：不支持", "是否支持远程办公：否", "远程工作：否", "目前不支持远程", "团队不接受远程"]) {
+    const result = match(description);
+    assert.equal(result?.tier, "related", description);
+    assert.deepEqual(result.ruleEvidence, [{ ruleId: "remote", quote: description }]);
+  }
+});
+
 function context(actorScope = "local-owner"): TrustedToolContext {
   return { requestId: randomUUID(), idempotencyKey: randomUUID(), actorScope, allowedEffects: ["read-index", "local-write"],
     budget: { requests: 0, bytes: 8 * 1024 * 1024, timeoutMs: 5000 }, signal: new AbortController().signal };
 }
 function success<T>(result: ToolResult<T>): T { assert.ok(result.ok, JSON.stringify(result)); return result.value; }
+
+test("a conversation watch retains its rules across restart and sends only public criteria to discovery", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "betterme-intent-watch-"));
+  const repo = openJobRepository(":memory:");
+  const handle = { watchId: randomUUID(), watchKey: randomUUID() };
+  const rules: NonNullable<JobWatchConfig["rules"]> = [{ id: "onsite", label: "排除长期驻场", mode: "exclude", match: ["长期驻场"], exempt: [] }];
+  const criteria = { role: "Software Engineer", skills: [], region: "上海" };
+  const expected = ["需长期驻场", "无需长期驻场", "参与产品开发"];
+  const makeWatch = () => createBackgroundJobWatch({ databasePath: join(directory, "watch.sqlite"), repository: repo, autoStart: false,
+    seed: async (input, { context }) => {
+      assert.deepEqual(input, criteria);
+      return { observedAt: context.observedAt, status: "complete", candidates: expected.map((description, i) =>
+        other({ description, jobId: "job" + i, url: "https://careers.example.org/job/" + i })), queries: [], warnings: [] };
+    },
+  });
+  let worker = makeWatch();
+  try {
+    const registry = createToolRegistry([...worker.definitions]);
+    success(await registry.execute("jobs.watch-start", { ...handle, config: { criteria, rules, intervalMinutes: 30 } }, context()));
+    await worker.runDue();
+    await worker.stop();
+    worker = makeWatch();
+    const restored = createToolRegistry([...worker.definitions]);
+    const result = success(await restored.execute<JobWatchStatus>("jobs.watch-status", { ...handle, offset: 0 }, context()));
+    assert.deepEqual(result.config.rules, rules);
+    assert.deepEqual([result.total, result.priority, result.confirm, result.unread], [3, 1, 1, 2]);
+    const byId = new Map(result.hits?.map(hit => [hit.job.jobId, hit]));
+    assert.equal(byId.get("job0")?.match.tier, "related");
+    assert.equal(byId.get("job0")?.unread, false);
+    assert.deepEqual(byId.get("job1")?.match.ruleEvidence, [{ ruleId: "onsite", quote: "无需长期驻场" }]);
+    assert.equal(byId.get("job2")?.match.tier, "confirm");
+  } finally {
+    await worker.stop();
+    repo.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
 
 test("durable automatic rounds resume after restart and acknowledge only selected alerts", async () => {
   const directory = mkdtempSync(join(tmpdir(), "betterme-job-watch-"));

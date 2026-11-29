@@ -1,11 +1,13 @@
 import { z } from "zod";
-import { TimestampSchema } from "@better-me/opportunities";
+import { JOB_SEARCH_PREVIEW_LIMITS, JobSearchPreviewRowSchema, JobSearchRuleSchema, TimestampSchema } from "@better-me/opportunities";
 import { OfficialJobCriteriaSchema, OfficialJobDiscoveryCandidateSchema, OfficialJobDiscoveryResultSchema } from "./official-job-discovery-contracts.js";
 
 export const JobWatchHandleSchema = z.object({ watchId: z.uuid(), watchKey: z.uuid() }).strict();
 export type JobWatchHandle = z.infer<typeof JobWatchHandleSchema>;
 export const JobWatchConfigSchema = z.object({
   criteria: OfficialJobCriteriaSchema,
+  // These rules only process returned postings. They never become public search terms.
+  rules: z.array(JobSearchRuleSchema).max(JOB_SEARCH_PREVIEW_LIMITS.rules).refine(rules => new Set(rules.map(rule => rule.id)).size === rules.length).optional(),
   intervalMinutes: z.union([z.literal(15), z.literal(30), z.literal(60)]).default(30),
 }).strict();
 export type JobWatchConfig = z.infer<typeof JobWatchConfigSchema>;
@@ -22,6 +24,7 @@ export const JobWatchReceiptSchema = z.object({ saved: z.literal(true) }).strict
 
 export const JobWatchMatchSchema = z.object({
   tier: z.enum(["priority", "confirm", "related"]),
+  ruleEvidence: JobSearchPreviewRowSchema.shape.evidence.optional(),
   skillEvidence: z.array(z.object({ skill: z.string().max(120), quote: z.string().min(1).max(500) }).strict()).max(12),
   foreignConfirmed: z.boolean(),
   secondaryMatches: z.array(z.string().max(120)).max(16).default([]),

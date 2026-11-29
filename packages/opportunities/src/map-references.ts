@@ -38,9 +38,9 @@ export type UnresolvedMapReference = z.infer<typeof UnresolvedMapReferenceSchema
 const projectionShape = {
   providerId: EntityIdSchema,
   provenance: GazetteerProvenanceSchema.optional(),
-  places: z.array(MapReferencePlaceSchema).max(1000),
-  references: z.array(LocationMapReferenceSchema).max(1000),
-  unresolved: z.array(UnresolvedMapReferenceSchema).max(1000),
+  places: z.array(MapReferencePlaceSchema).max(200_000),
+  references: z.array(LocationMapReferenceSchema).max(200_000),
+  unresolved: z.array(UnresolvedMapReferenceSchema).max(200_000),
   warnings: z.array(z.string().min(1).max(3000)).max(100),
 };
 function validateProjection(value: MapReferenceProjection, context: z.RefinementCtx) {
@@ -77,7 +77,7 @@ export const MapReferencesResultSchema = z.object({
   snapshotRevision: RevisionSchema,
   ...projectionShape,
   totalLocations: z.number().int().min(0).max(200_000),
-  processedLocations: z.number().int().min(0).max(1000),
+  processedLocations: z.number().int().min(0).max(200_000),
   truncated: z.boolean(),
 }).strict().superRefine((value, context) => {
   validateProjection(value, context);
@@ -86,14 +86,65 @@ export const MapReferencesResultSchema = z.object({
 });
 export type MapReferencesResult = z.infer<typeof MapReferencesResultSchema>;
 
+/** Merge bounded single-revision city-reference batches without inventing or altering source locations. */
+export function mergeMapReferences(batches: readonly MapReferencesResult[], totalLocations?: number): MapReferencesResult {
+  if (!batches.length) throw new Error("At least one map-reference batch is required.");
+  const first = batches[0]!;
+  if (batches.length === 1 && (totalLocations === undefined || totalLocations === first.totalLocations)) return first;
+  const places = new Map<string, MapReferencePlace>();
+  const references: LocationMapReference[] = [];
+  const unresolved: UnresolvedMapReference[] = [];
+  const warnings: string[] = [];
+  const seenWarnings = new Set<string>();
+  let provenance = first.provenance;
+  for (const batch of batches) {
+    if (batch.snapshotRevision !== first.snapshotRevision || batch.providerId !== first.providerId) {
+      throw new Error("Map-reference batches must belong to the same revision and provider.");
+    }
+    if (!provenance && batch.provenance) provenance = batch.provenance;
+    for (const place of batch.places) {
+      if (!places.has(place.place.id)) places.set(place.place.id, place);
+    }
+    references.push(...batch.references);
+    unresolved.push(...batch.unresolved);
+    for (const warning of batch.warnings) {
+      if (!seenWarnings.has(warning) && warnings.length < 100) { seenWarnings.add(warning); warnings.push(warning); }
+    }
+  }
+  references.sort((a, b) => a.locationId < b.locationId ? -1 : a.locationId > b.locationId ? 1 : 0);
+  unresolved.sort((a, b) => a.locationId < b.locationId ? -1 : a.locationId > b.locationId ? 1 : 0);
+  const sortedPlaces = [...places.values()].sort((a, b) => a.place.id < b.place.id ? -1 : a.place.id > b.place.id ? 1 : 0);
+  const processedLocations = references.length + unresolved.length;
+  const resolvedTotal = totalLocations ?? Math.max(processedLocations, batches.reduce((sum, batch) => sum + batch.totalLocations, 0));
+  return MapReferencesResultSchema.parse({
+    schemaVersion: 1,
+    snapshotRevision: first.snapshotRevision,
+    providerId: first.providerId,
+    ...(provenance ? { provenance } : {}),
+    places: sortedPlaces,
+    references,
+    unresolved,
+    warnings,
+    totalLocations: resolvedTotal,
+    processedLocations,
+    truncated: resolvedTotal > processedLocations,
+  });
+}
+
 function canonical(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(canonical);
   if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([key, item]) => [key, canonical(item)]));
   return value;
 }
-/** Shared browser/server binding. A changed source, local decision or coordinate invalidates its reference. */
+/** Shared browser/server binding. A changed source, local decision or coordinate invalidates its reference.
+ * Excerpt-only fields omitted from browse views (quote, selector) do not alter location identity. */
 export async function fingerprintMapReferenceLocation(location: JobLocation): Promise<string> {
-  const value = canonical(JobLocationSchema.parse(location));
+  const parsed = JobLocationSchema.parse(location);
+  const normalized: JobLocation = {
+    ...parsed,
+    evidence: parsed.evidence.map(({ quote: _quote, selector: _selector, ...reference }) => reference),
+  };
+  const value = canonical(normalized);
   const bytes = new TextEncoder().encode(JSON.stringify(["better-me/map-reference-location", 1, value]));
   const digest = await globalThis.crypto.subtle.digest("SHA-256", bytes);
   return [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, "0")).join("");

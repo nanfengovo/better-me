@@ -1,28 +1,37 @@
-import type { DatabaseSync } from "node:sqlite";
+import { DatabaseSync, type StatementSync } from "node:sqlite";
 import type { AtlasDataset, MergeDecision, LocationConfirmationDecision, OfficeAddressDecision } from "@better-me/opportunities";
 import { DATASET_TABLES, type DatasetTable } from "./dataset-tables.js";
 
 export type ProjectionSelection = Partial<Record<DatasetTable, readonly string[]>>;
 type Row = Record<string, unknown>;
+const nativePrepare = DatabaseSync.prototype.prepare;
 const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
 
 /** Transaction-local dependency closure. No whole-library cache or second source of truth. */
 export function createProjectionSlice(db: DatabaseSync, validate: (input: unknown) => AtlasDataset) {
+  const cachedStatements = new Map<string, StatementSync>();
+  const statement = (sql: string): StatementSync => {
+    if (db.prepare !== nativePrepare) return db.prepare(sql);
+    let value = cachedStatements.get(sql);
+    if (!value) {
+      value = db.prepare(sql);
+      cachedStatements.set(sql, value);
+    }
+    return value;
+  };
   return {
     read(options: { incoming?: AtlasDataset; seeds?: ProjectionSelection; companyContext?: boolean; listingHistory?: boolean } = {}) {
       const stored = new Map(DATASET_TABLES.map(table => [table, new Map<string, Row>()]));
       const origins = new Map<string, Row>(), sourceLocations = new Map<string, Row>();
       const requested = new Set<string>(), queue: [DatasetTable, string][] = [];
       const pendingHistory = new Set<string>();
-      const statements = new Map<string, ReturnType<DatabaseSync["prepare"]>>();
-      const statement = (sql: string) => { let value = statements.get(sql); if (!value) { value = db.prepare(sql); statements.set(sql, value); } return value; };
       const doc = (table: string, id: string): Row | undefined => {
         const row = statement(`SELECT document FROM ${table} WHERE id=?`).get(id) as { document: string } | undefined;
         return row && JSON.parse(row.document) as Row;
       };
       const request = (table: DatasetTable, id: unknown) => {
         if (typeof id !== "string") return;
-        const key = JSON.stringify([table, id]); if (requested.has(key)) return;
+        const key = `${table}\0${id}`; if (requested.has(key)) return;
         requested.add(key); queue.push([table, id]);
       };
       const requestJobs = (sql: string, id: string) => {
@@ -61,7 +70,9 @@ export function createProjectionSlice(db: DatabaseSync, validate: (input: unknow
           // Only source-page preparation needs unselected historical snapshots.
           // Read all requested listings together, never rescan history per row.
           const ids = [...pendingHistory]; pendingHistory.clear();
-          for (const row of statement("SELECT id FROM snapshots WHERE listing_id IN (SELECT value FROM json_each(?))").all(JSON.stringify(ids)) as { id: string }[]) request("snapshots", row.id);
+          const idsJson = JSON.stringify(ids);
+          for (const row of statement("SELECT id FROM observations WHERE listing_id IN (SELECT value FROM json_each(?))").all(idsJson) as { id: string }[]) request("observations", row.id);
+          for (const row of statement("SELECT id FROM snapshots WHERE listing_id IN (SELECT value FROM json_each(?))").all(idsJson) as { id: string }[]) request("snapshots", row.id);
           if (index === queue.length) break;
         }
         const [table, id] = queue[index]!;

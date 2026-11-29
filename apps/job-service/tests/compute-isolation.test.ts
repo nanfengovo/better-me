@@ -124,7 +124,12 @@ test("read worker failure degrades health, preserves the writer and replaces old
     assert.equal(state.status, "degraded");
     assert.equal(state.writerReady, true);
     assert.deepEqual(state.readers, { ready: 1, total: 2 });
-    assert.equal((await post("/api/v1/atlas/query", { snapshot, query: {} })).status, 503);
+    const failedOverQuery = await post("/api/v1/atlas/query", { snapshot, query: {} });
+    assert.equal(failedOverQuery.status, 409);
+    assert.equal((await failedOverQuery.json()).error.code, "stale-version");
+    const failedOverBrowse = await post("/api/v1/atlas/browse", {});
+    assert.equal(failedOverBrowse.status, 200);
+    assert.equal((await failedOverBrowse.json()).value.dataset.jobs.length, 3);
     const healthyReader = await get("/api/v1/dataset/export");
     assert.equal(healthyReader.status, 200);
     assert.equal((await healthyReader.json()).value.jobs.length, 3);

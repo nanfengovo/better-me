@@ -1,8 +1,10 @@
 import { ToolError } from '@better-me/opportunities';
-import type { SourceAdapter, SourceJobRecord, SourceRecordCompensation } from '../contracts.js';
-import { baseRecord, companyName, idValue, jsonResponse, own, page, plainText, publicUrl, record, slug, stringValue, timeValue } from './common.js';
+import { SourceJobRecordSchema, type SourceAdapter, type SourceJobRecord, type SourceRecordCompensation } from '../contracts.js';
+import { assessSourceScopeMatch } from '../local-match.js';
+import { SourceTransportError } from '../transport.js';
+import { baseRecord, companyName, disclosedEmploymentType, disclosedLocationWorkMode, idValue, jsonResponse, own, page, plainText, publicUrl, record, slug, stringValue, timeValue, workMode } from './common.js';
 import { sourcePlaces } from '../source-country.js';
-import { allocateDownloadedRecordQuota } from './bounded-records.js';
+import { allocateDownloadedRecordQuota, compareRecordRecencyDesc } from './bounded-records.js';
 
 const payLabel = /(?:^|\b)(?:salary(?: range)?|base pay|pay range|compensation range|hourly rate)(?:\b|:)|薪资(?:范围|区间)?|月薪|年薪/i;
 const payAmount = /(?:[$€£¥￥]|\b(?:USD|CAD|AUD|EUR|GBP|CNY|RMB)\s*)\s*\d|\d(?:[\d,.]*)(?:\s*[kK万]|\s*(?:USD|CAD|AUD|EUR|GBP|CNY|RMB|元))\b|\d[\d,.]*\s*(?:万元|元)/iu;
@@ -56,6 +58,7 @@ export function greenhousePosting(value: unknown, sourceUrl: string, index: numb
   const job = record(value);
   const selector = `jobs[${index}]`;
   const result = baseRecord(format(job.title), sourceUrl, selector + '.title');
+  result.employmentType = disclosedEmploymentType(result.title);
   result.sourceRecordId = idValue(job.id);
   result.url = publicUrl(job.absolute_url);
   result.applicationUrl = result.url;
@@ -65,7 +68,21 @@ export function greenhousePosting(value: unknown, sourceUrl: string, index: numb
   const location = format(own(job.location, 'name'));
   if (location) {
     result.locations = sourcePlaces(location);
+    if (result.workMode === 'unknown') result.workMode = disclosedLocationWorkMode(location);
     result.evidence.push({ field: 'locations', selector: selector + '.location.name', quote: location, sourceUrl });
+  }
+  if (result.workMode === 'unknown' && Array.isArray(job.metadata)) {
+    for (const [metaIndex, metaValue] of job.metadata.slice(0, 50).entries()) {
+      const item = record(metaValue);
+      if (!/^workplace\s*type$/i.test(plainText(item.name))) continue;
+      const rawMode = plainText(item.value);
+      const resolvedMode = workMode(rawMode);
+      if (resolvedMode !== 'unknown') {
+        result.workMode = resolvedMode;
+        result.evidence.push({ field: 'workMode', selector: `${selector}.metadata[${metaIndex}].value`, quote: rawMode.slice(0, 240), sourceUrl });
+        break;
+      }
+    }
   }
   for (const offer of greenhousePay(job, description)) {
     result.compensations.push(offer.field);
@@ -84,19 +101,115 @@ export const greenhouseAdapter: SourceAdapter = {
   adapterId: 'greenhouse', version: '1', capabilities: ['list-jobs'], remoteFilters: [], entityTypes: ['job-posting'],
   async list(request) {
     if (request.cursor) throw new ToolError('invalid-input');
-    const endpoint = `https://boards-api.greenhouse.io/v1/boards/${slug(request.source)}/jobs?content=true`;
-    const response = await jsonResponse(request, endpoint);
+    const board = slug(request.source);
+    const baseEndpoint = `https://boards-api.greenhouse.io/v1/boards/${board}/jobs`;
+    const fullEndpoint = `${baseEndpoint}?content=true`;
+    const canFallbackToCompact = request.context.budget.requests > 1;
+    const fullRequest = canFallbackToCompact && request.context.budget.timeoutMs >= 20_000
+      ? {
+          ...request,
+          context: {
+            ...request.context,
+            budget: {
+              ...request.context.budget,
+              timeoutMs: Math.min(18_000, Math.floor(request.context.budget.timeoutMs * 0.45)),
+            },
+          },
+        }
+      : request;
+    let response: { data: unknown; url: string };
+    let usedCompactFallback = false;
+    try {
+      response = await jsonResponse(fullRequest, fullEndpoint);
+    } catch (error) {
+      if (
+        canFallbackToCompact
+        && !request.context.signal.aborted
+        && error instanceof SourceTransportError
+        && (error.code === 'timeout' || error.code === 'response-too-large')
+      ) {
+        usedCompactFallback = true;
+        response = await jsonResponse(request, baseEndpoint);
+      } else {
+        throw error;
+      }
+    }
     const jobs = own(response.data, 'jobs');
     if (!Array.isArray(jobs)) throw new ToolError('source-changed');
     const limit = request.source.refreshPolicy.maxRecords;
-    const downloaded = jobs.map((value, index) => greenhousePosting(value, response.url, index, companyName(request.source)));
+    const defaultEmployer = companyName(request.source);
+    const downloaded = jobs.map((value, index) => greenhousePosting(value, response.url, index, defaultEmployer));
+    let fallbackDetailIncomplete = false;
+    if (usedCompactFallback) {
+      const candidates = downloaded
+        .map((item, index) => ({ item, index, match: assessSourceScopeMatch(item, request.scope) }))
+        .filter(({ item, match }) =>
+          match.nonRoleMatch
+          && item.completeness !== 'detail'
+          && item.sourceRecordId !== undefined
+          && /^\d{1,30}$/.test(item.sourceRecordId)
+          && SourceJobRecordSchema.safeParse(item).success)
+        .sort((left, right) =>
+          Number(right.match.roleMatch) - Number(left.match.roleMatch)
+          || compareRecordRecencyDesc(left.item, right.item)
+          || left.index - right.index);
+      const maxDetails = Math.min(
+        6,
+        Math.max(0, request.source.refreshPolicy.requestsPerMinute - 2),
+        Math.max(0, request.context.budget.requests - 2),
+      );
+      const detailRequest = {
+        ...request,
+        context: {
+          ...request.context,
+          budget: { ...request.context.budget, timeoutMs: Math.min(request.context.budget.timeoutMs, 10_000) },
+        },
+      };
+      for (const { item, index } of candidates.slice(0, maxDetails)) {
+        request.context.throwIfCancelled();
+        try {
+          const detailResponse = await jsonResponse(detailRequest, `${baseEndpoint}/${item.sourceRecordId}`);
+          if (idValue(own(detailResponse.data, 'id')) !== item.sourceRecordId) throw new ToolError('source-changed');
+          const detailed = greenhousePosting(detailResponse.data, detailResponse.url, index, defaultEmployer);
+          if (SourceJobRecordSchema.safeParse(detailed).success) {
+            downloaded[index] = detailed;
+          }
+        } catch (detailError) {
+          request.context.throwIfCancelled();
+          if (
+            (detailError instanceof SourceTransportError && (detailError.code === 'timeout' || detailError.code === 'rate-limited'))
+            || (detailError instanceof ToolError && detailError.code === 'budget-exceeded')
+          ) {
+            break;
+          }
+          if (
+            (detailError instanceof ToolError && detailError.code === 'source-changed')
+            || (detailError instanceof SourceTransportError
+              && ['http-error', 'response-too-large', 'invalid-response'].includes(detailError.code)
+              && detailError.status !== 401
+              && detailError.status !== 403)
+          ) {
+            continue;
+          }
+          throw detailError;
+        }
+      }
+      fallbackDetailIncomplete = downloaded.some((item) => item.completeness !== 'detail' && SourceJobRecordSchema.safeParse(item).success);
+    }
     const declaredTotal = own(own(response.data, 'meta'), 'total');
     const total = typeof declaredTotal === 'number' && Number.isSafeInteger(declaredTotal) && declaredTotal >= jobs.length ? declaredTotal : jobs.length;
     const selected = allocateDownloadedRecordQuota(downloaded, request, limit);
+    const warnings: string[] = [];
+    if (selected.invalidRecords) {
+      warnings.push(`${selected.invalidRecords} downloaded source records failed validation and were omitted; enumeration is partial.`);
+    }
+    if (usedCompactFallback) {
+      warnings.push('Full-content Greenhouse board response timed out or exceeded size limits; fell back to compact board index with targeted detail reads.');
+    }
     return page(request, selected.records, { totalAvailable: total, fetchedRecords: jobs.length,
-      partial: jobs.length > limit || total > jobs.length || selected.invalidRecords > 0,
+      partial: jobs.length > limit || total > jobs.length || selected.invalidRecords > 0 || fallbackDetailIncomplete,
       stopReason: jobs.length > limit ? 'record-limit' : 'source-error',
-      ...(selected.invalidRecords ? { warning: `${selected.invalidRecords} downloaded source records failed validation and were omitted; enumeration is partial.` } : {}),
+      ...(warnings.length ? { warning: warnings.join(' ') } : {}),
     });
   },
 };

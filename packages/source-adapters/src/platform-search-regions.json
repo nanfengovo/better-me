@@ -10,7 +10,7 @@
     },
     {
       "provider": "boss",
-      "url": "https://www.zhipin.com/web/geek/job",
+      "url": "https://www.zhipin.com/web/geek/jobs",
       "basis": "parameter-only",
       "checkedAt": "2026-10-18",
       "note": "Official homepage and application link to query-based job search. Search shell was readable; the public city catalogue rejected this machine. City-code bindings need confirmation in the opened platform page."

@@ -13,9 +13,36 @@ export function corruptSalary(raw: string): boolean { return /[\p{Co}\uFFFD]/u.t
 function salaryCandidate(item: JobSearchItem) {
   return item.salaryCandidates.find(entry => entry.compensationId === item.salary?.compensationId) ?? (item.salaryCandidates.length === 1 ? item.salaryCandidates[0] : undefined);
 }
+
+const NON_CNY_CURRENCY_RE =
+  /\b(?:USD|EUR|GBP|AUD|CAD|SGD|HKD|JPY|KRW|INR|TWD|CHF|SEK|NOK|DKK|NZD|BRL)\b|US\$|HK\$|NT\$|JP[¥￥]|[$€£]|美元|美金|港币|港元|欧元|英镑|日元|円|韩元|新台币|瑞郎/i;
+
+const DOMESTIC_CN_SOURCE_RE = /(?:51job|liepin|boss|zhaopin|tencent|lagou|shixiseng)/i;
+const SUB_MONTHLY_PERIOD_RE = /(?:[/／]|每|按)\s*(?:小时|时|天|日|周)|[时日周]薪|\/(?:hour|hr|day|week)\b/i;
+
 export function isCnySalary(item: JobSearchItem, raw: string): boolean {
-  if (/USD|EUR|GBP|AUD|CAD|SGD|HKD|US\$|[$€£]|美元|港币|欧元/i.test(raw)) return false;
-  return (item.salary?.originalAnnual?.currency ?? salaryCandidate(item)?.originalAnnual?.currency) === "CNY" || /[¥￥]|CNY|RMB|人民币/i.test(raw);
+  const knownCurrency = item.salary?.originalAnnual?.currency ?? salaryCandidate(item)?.originalAnnual?.currency;
+  if (knownCurrency) {
+    return knownCurrency.toUpperCase() === "CNY";
+  }
+  if (NON_CNY_CURRENCY_RE.test(raw)) return false;
+  if (/[¥￥]|CNY|RMB|人民币|[万千]|\d\s*元|\d{1,2}\s*薪/i.test(raw)) return true;
+  if (
+    /\d+(?:\.\d+)?\s*[kK](?![a-zA-Z])/.test(raw)
+    && item.locations?.some((loc) => loc.countryCode === "CN")
+    && item.sources?.some((src) => DOMESTIC_CN_SOURCE_RE.test(src.sourceId))
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function scaleAmountToK(value: number, unit: string): number {
+  const normalized = unit.trim().toLowerCase();
+  if (normalized === "万" || normalized === "万元") return value * 10;
+  if (normalized === "元") return Math.round((value / 1000) * 1000) / 1000;
+  // "k" | "千"
+  return value;
 }
 
 /**
@@ -41,45 +68,42 @@ export function parseSalaryToMonthlyK(item: JobSearchItem): {
   const raw = salaryRaw(item);
   if (!raw || corruptSalary(raw)) return { isNegotiable: false };
   if (/面议|协商/.test(raw) && !/\d/.test(raw)) return { isNegotiable: true };
-  if (!isCnySalary(item, raw) || !/月|年|\/month|\/year/i.test(raw)) return { isNegotiable: false };
+  if (!isCnySalary(item, raw) || SUB_MONTHLY_PERIOD_RE.test(raw)) return { isNegotiable: false };
 
-  const isAnnual = /年|\/year/i.test(raw);
+  const explicitAnnual = /年|\/year|\/yr\b/i.test(raw);
+  const explicitMonthly = /月|\/month|\/mo\b|\d{1,2}\s*薪/i.test(raw);
 
-  // Pattern A: "1.5-3万" or "1.5-3万·13薪" or "10-20k"
-  const rangeMatch = /(\d+(?:\.\d+)?)\s*[-~至到]\s*(\d+(?:\.\d+)?)\s*([kK千万元])/.exec(raw);
-  if (rangeMatch && rangeMatch[1] && rangeMatch[2] && rangeMatch[3]) {
-    let low = parseFloat(rangeMatch[1]);
-    let high = parseFloat(rangeMatch[2]);
-    const unit = rangeMatch[3];
-    if (unit === "万") {
-      low *= 10;
-      high *= 10;
+  // Pattern A & B unified: "1.5-3万", "1.5-3万元", "10-20k", "5000-8000元/月", "8千-1.5万", "8k-1.5万"
+  const rangeMatch = /(\d+(?:\.\d+)?)\s*(万元|万|千|元|[kK])?\s*[-~至到–—]\s*(\d+(?:\.\d+)?)\s*(万元|万|千|元|[kK])/.exec(raw);
+  if (rangeMatch && rangeMatch[1] && rangeMatch[3] && rangeMatch[4]) {
+    const highUnit = rangeMatch[4];
+    const lowUnit = rangeMatch[2] || highUnit;
+    let low = scaleAmountToK(parseFloat(rangeMatch[1]), lowUnit);
+    let high = scaleAmountToK(parseFloat(rangeMatch[3]), highUnit);
+    if (!Number.isFinite(low) || !Number.isFinite(high) || low > high) {
+      return { isNegotiable: false };
     }
-    if (isAnnual) {
+    // Reject bare small 元 amounts without explicit 月/年 (e.g. "200-300元" intern daily pay)
+    if (!explicitMonthly && !explicitAnnual && highUnit === "元" && high < 1) {
+      return { isNegotiable: false };
+    }
+    const inferredAnnualWan = !explicitMonthly && !explicitAnnual && /万/.test(highUnit) && low >= 120;
+    if (explicitAnnual || inferredAnnualWan) {
       low = Math.round((low / 12) * 10) / 10;
       high = Math.round((high / 12) * 10) / 10;
     }
     return { minK: low, maxK: high, isNegotiable: false };
   }
 
-  // Pattern B: "8千-1.5万"
-  const mixedMatch = /(\d+(?:\.\d+)?)\s*千\s*[-~至到]\s*(\d+(?:\.\d+)?)\s*万/.exec(raw);
-  if (mixedMatch && mixedMatch[1] && mixedMatch[2]) {
-    let low = parseFloat(mixedMatch[1]);
-    let high = parseFloat(mixedMatch[2]) * 10;
-    if (isAnnual) {
-      low = Math.round((low / 12) * 10) / 10;
-      high = Math.round((high / 12) * 10) / 10;
-    }
-    return { minK: low, maxK: high, isNegotiable: false };
-  }
-
-  // Pattern C: "20k以上" / "20k+"
-  const plusMatch = /(\d+(?:\.\d+)?)\s*([kK万])\s*(?:以上|\+|起)/.exec(raw);
+  // Pattern C: "20k以上" / "20k+" / "2万元以上" / "8000元以上"
+  const plusMatch = /(\d+(?:\.\d+)?)\s*(万元|万|千|元|[kK])\s*(?:以上|\+|起)/.exec(raw);
   if (plusMatch && plusMatch[1] && plusMatch[2]) {
-    let val = parseFloat(plusMatch[1]);
-    if (plusMatch[2] === "万") val *= 10;
-    if (isAnnual) val = Math.round((val / 12) * 10) / 10;
+    const unit = plusMatch[2];
+    let val = scaleAmountToK(parseFloat(plusMatch[1]), unit);
+    if (!Number.isFinite(val)) return { isNegotiable: false };
+    if (!explicitMonthly && !explicitAnnual && unit === "元" && val < 1) return { isNegotiable: false };
+    const inferredAnnualWan = !explicitMonthly && !explicitAnnual && /万/.test(unit) && val >= 120;
+    if (explicitAnnual || inferredAnnualWan) val = Math.round((val / 12) * 10) / 10;
     return { minK: val, isNegotiable: false };
   }
 

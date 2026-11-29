@@ -1,7 +1,9 @@
-import { MapReferencesInputSchema, MapReferencesResultSchema, MapReferenceProjectionSchema, ToolError, defineTool, fingerprintMapReferenceLocation,
-  type AtlasDataset, type ToolHandlerContext } from "@better-me/opportunities";
+import { MapReferencesInputSchema, MapReferencesResultSchema, MapReferenceProjectionSchema, ToolError, defineTool, fingerprintMapReferenceLocation, mergeMapReferences,
+  type AtlasDataset, type MapReferencesResult, type ToolHandlerContext } from "@better-me/opportunities";
 import { GeocodingProviderError, type MapReferenceProvider } from "@better-me/source-adapters";
 import type { JobRepository } from "./repository.js";
+
+const MAP_REFERENCE_BATCH_SIZE = 1000;
 
 /** Derive references for an already captured snapshot without rereading the index. */
 export async function projectLocationMapReferences(
@@ -38,8 +40,36 @@ export async function projectLocationMapReferences(
   }
 }
 
+/** Resolve all city-eligible locations on one captured snapshot in bounded 1,000-location batches. */
+export async function projectAllCityMapReferences(
+  snapshot: Pick<AtlasDataset, "revision" | "locations">,
+  provider: MapReferenceProvider,
+  context: ToolHandlerContext,
+): Promise<MapReferencesResult> {
+  if (snapshot.locations.length <= MAP_REFERENCE_BATCH_SIZE) {
+    return projectLocationMapReferences(snapshot, provider, { limit: MAP_REFERENCE_BATCH_SIZE }, context);
+  }
+  const eligibleIds = snapshot.locations
+    .filter(location => location.kind !== "remote-region" && !location.coordinates && !!location.countryCode && !!location.city && location.verification !== "conflicting")
+    .map(location => location.id)
+    .sort((a, b) => a < b ? -1 : a > b ? 1 : 0);
+  if (!eligibleIds.length) {
+    return projectLocationMapReferences(snapshot, provider, { locationIds: [], limit: MAP_REFERENCE_BATCH_SIZE }, context);
+  }
+  const batches: MapReferencesResult[] = [];
+  for (let offset = 0; offset < eligibleIds.length; offset += MAP_REFERENCE_BATCH_SIZE) {
+    const chunk = eligibleIds.slice(offset, offset + MAP_REFERENCE_BATCH_SIZE);
+    batches.push(await projectLocationMapReferences(snapshot, provider, { locationIds: chunk, limit: MAP_REFERENCE_BATCH_SIZE }, context));
+  }
+  return mergeMapReferences(batches, eligibleIds.length);
+}
+
 /** Snapshot-bound derived map data. No repository write, address confirmation or private anchor is involved. */
-export function createLocationMapReferencesTool(repository: Pick<JobRepository, "readSnapshot">, provider: MapReferenceProvider) {
+export function createLocationMapReferencesTool(
+  repository: Pick<JobRepository, "readSnapshot">,
+  provider: MapReferenceProvider,
+  options?: { findCachedSnapshot?: (revision: number) => Pick<AtlasDataset, "revision" | "locations"> | undefined },
+) {
   return defineTool({
     name: "locations.map-references", version: 1, effect: "read-index",
     description: "从同版本岗位地点的明确国家和城市派生离线城市分布参考，保留地名来源和歧义；不核实办公地址、不写索引、不计算离家距离。",
@@ -48,7 +78,8 @@ export function createLocationMapReferencesTool(repository: Pick<JobRepository, 
     execute: async (input, context) => {
       context.throwIfCancelled();
       if (provider.offline !== true) throw new ToolError("unsupported-capability");
-      const snapshot = await repository.readSnapshot(); context.throwIfCancelled();
+      const snapshot = options?.findCachedSnapshot?.(input.expectedRevision) ?? await repository.readSnapshot();
+      context.throwIfCancelled();
       if (snapshot.revision !== input.expectedRevision) throw new ToolError("stale-version");
       return projectLocationMapReferences(snapshot, provider, input, context);
     },

@@ -31,7 +31,14 @@ type DomainDefinition = {
   extractRegex: RegExp;
 };
 
-const DOMAIN_DEFINITIONS: DomainDefinition[] = [
+type CompiledDomainDefinition = DomainDefinition & {
+  lowerAliases: string[];
+  aliasMatchers: Array<{ alias: string; regex: RegExp }>;
+  titleSynonymRegex: RegExp;
+  extractTestRegex: RegExp;
+};
+
+const RAW_DOMAIN_DEFINITIONS: DomainDefinition[] = [
   {
     domain: "csharp",
     aliases: ["c#", "csharp", ".net", "dotnet", "asp.net", "wpf", "winform", "winforms", "上位机", "工控上位机"],
@@ -80,6 +87,56 @@ const DOMAIN_DEFINITIONS: DomainDefinition[] = [
   },
 ];
 
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function compileAliasMatcher(alias: string): RegExp {
+  const escaped = escapeRegex(alias);
+  const startsAscii = /^[a-z0-9_+#.]/i.test(alias);
+  const endsAscii = /[a-z0-9_+#]$/i.test(alias);
+  const left = startsAscii ? "(?:^|[^a-zA-Z0-9_+#])" : "";
+  const right = endsAscii ? "(?:$|[^a-zA-Z0-9_+#])" : "";
+  return new RegExp(`${left}${escaped}${right}`, "i");
+}
+
+const DOMAIN_DEFINITIONS: CompiledDomainDefinition[] = RAW_DOMAIN_DEFINITIONS.map((def) => {
+  const lowerAliases = def.aliases.map((a) => a.toLowerCase());
+  const aliasMatchers = [...lowerAliases]
+    .sort((a, b) => b.length - a.length)
+    .map((alias) => ({ alias, regex: compileAliasMatcher(alias) }));
+  return {
+    ...def,
+    lowerAliases,
+    aliasMatchers,
+    titleSynonymRegex: new RegExp(
+      `(?:^|[^a-zA-Z0-9_+#])(?:${def.titleSynonyms.map(escapeRegex).join("|")})(?:$|[^a-zA-Z0-9_+#])`,
+      "i",
+    ),
+    extractTestRegex: new RegExp(def.extractRegex.source, "i"),
+  };
+});
+
+// Flatten all alias matchers sorted by alias length descending so longer specific aliases
+// (e.g. "javascript", "typescript", "spring boot", "golang", "c++", "c#") always win over shorter ones ("java", "go").
+const RANKED_ALIAS_MATCHERS: Array<{ alias: string; regex: RegExp; def: CompiledDomainDefinition }> =
+  DOMAIN_DEFINITIONS.flatMap((def) => def.aliasMatchers.map((m) => ({ ...m, def })))
+    .sort((a, b) => b.alias.length - a.alias.length);
+
+const GENERIC_BASE_PATTERN =
+  /^(?:软件|开发|研发|后台|后端|前端|全栈|应用|系统|算法|数据|AI|人工智能|初级|中级|高级|资深|专家|助理|管培生|核心|业务|平台|项目|测试)?(?:开发|软件|研发|工程|算法)?(?:工程师|专家|骨干|开发员|程序员|专员|技术员|架构师|主管|顾问|Developer|Engineer|Architect)$/i;
+const GENERIC_ENG_PATTERN =
+  /(?:开发工程师|软件工程师|研发工程师|系统工程师|应用工程师|后端工程师|算法工程师|数据工程师|程序员|Software Engineer|Developer)/i;
+const SPECIFIC_TECH_PATTERN =
+  /(?:(?:^|[^a-zA-Z0-9_+#])(?:c#|\.net|java|javascript|typescript|python|c\+\+|golang|go|rust|vue|react|ios|android|flutter|unity|php|k8s|kubernetes)(?:$|[^a-zA-Z0-9_+#])|go语言)/i;
+const CORE_SKILL_PATTERN = /^(?:C#|\.NET|\.NET Core|ASP\.NET Core|Java|Python|C\+\+|Go|Golang|React|Vue|TypeScript)$/i;
+const DESCRIPTIVE_SENTENCE_PATTERN = /熟练|精通|熟悉|掌握|经验|职责|要求|负责|使用|基础|深入|规范|框架|语言|平台/i;
+const DB_TEST_PATTERN = /(?:mysql|sql server|postgresql|redis|mongodb)/i;
+const DB_MATCH_PATTERN = /\b(?:MySQL|SQL\s*Server|PostgreSQL|Redis|MongoDB)\b/gi;
+
+const TRAILING_TAG_HINT_RE =
+  /(?:北京|上海|深圳|广州|杭州|成都|武汉|南京|西安|苏州|厦门|天津|重庆|青岛|大连|长沙|宁波|郑州|合肥|福州|无锡|珠海|佛山|东莞|香港|澳门|台北|海外|远程|中国|全国|总部|园区|新区|团队|部门|事业部|中心|方向|组|基地|研发部|工程部|Shanghai|Beijing|Shenzhen|Guangzhou|Hangzhou|Chengdu|Remote|Team|Dept|Department|Group|Division|China|APAC|US|UK|AU)/i;
+
 /**
  * Strips cohort prefixes (2026届, 校招, 0-2年经验等) and department/location suffixes
  * (e.g. "，上海（Manufacturing & Engineering Applications）", "（智能制造团队）")
@@ -87,15 +144,25 @@ const DOMAIN_DEFINITIONS: DomainDefinition[] = [
  */
 export function normalizeCoreJobTitle(rawTitle: string): string {
   let title = (rawTitle || "").trim();
-  // Strip bracketed text: e.g. [上海], (智能制造), 【校招】, (Manufacturing & Engineering Applications)
-  title = title.replace(/[[【（(][^\]】）)]*[\]】）)]/gu, " ");
-  // Strip trailing locations or department tags after commas, dashes or middots
-  title = title.replace(/(?:，|,|·|——|-)\s*[\u4e00-\u9fa5A-Za-z0-9\s/&]+$/gu, "");
-  // Strip recruitment & cohort prefixes: e.g. 2026届, 2026届校园招聘-, 校招-, 社招-, 应届生-, 0-2年经验-, 0-2年毕业生-
+  // 1. Strip bracketed text: e.g. [上海], (智能制造), 【校招】, (Manufacturing & Engineering Applications)
+  title = title.replace(/[[【（(][^\]】）)]*[\]】）)]/gu, " ").trim();
+  // 2. Strip recruitment & cohort prefixes FIRST so "2026届校招-Java开发工程师" keeps "Java开发工程师"
   title = title.replace(
-    /^\s*(?:202[4-9]届(?:[秋春夏季]?校园招聘|校招|毕业生)?|校园招聘|校招|社招|实习生(?:招聘)?|应届生(?:招聘)?|\d+[-~至到]\d+年(?:毕业生|应届生|经验)?)\s*[-_—]?\s*/iu,
+    /^\s*(?:202[4-9]届(?:[秋春夏季]?校园招聘|校招|毕业生)?|校园招聘|校招|社招|实习生(?:招聘)?|应届生(?:招聘)?|\d+[-~至到]\d+年(?:毕业生|应届生|经验)?)\s*[-_—·:：]?\s*/iu,
     "",
-  );
+  ).trim();
+  // 3. Strip trailing locations or department tags after commas/middots/spaced dashes (never erasing the core title)
+  const commaOrDotMatch = /(?:，|,|·|——)\s*([\u4e00-\u9fa5A-Za-z0-9\s/&]+)$/u.exec(title);
+  if (commaOrDotMatch && commaOrDotMatch.index > 0) {
+    const candidate = title.slice(0, commaOrDotMatch.index).trim();
+    if (candidate) title = candidate;
+  } else {
+    const dashMatch = /(?:(?:\s+-\s+)|(?:-))\s*([\u4e00-\u9fa5A-Za-z0-9\s/&]+)$/u.exec(title);
+    if (dashMatch && dashMatch.index > 0 && TRAILING_TAG_HINT_RE.test(dashMatch[1] ?? "")) {
+      const candidate = title.slice(0, dashMatch.index).trim();
+      if (candidate) title = candidate;
+    }
+  }
   return title.replace(/\s+/gu, " ").trim();
 }
 
@@ -108,34 +175,32 @@ export function isGenericJobTitle(title: string): boolean {
   if (!normalized) return true;
 
   // Broad generic patterns without specific tech qualifiers
-  const genericBasePattern =
-    /^(?:软件|开发|研发|后台|后端|前端|全栈|应用|系统|算法|数据|AI|人工智能|初级|中级|高级|资深|专家|助理|管培生|核心|业务|平台|项目|测试)?(?:开发|软件|研发|工程|算法)?(?:工程师|专家|骨干|开发员|程序员|专员|技术员|架构师|主管|顾问|Developer|Engineer|Architect)$/i;
-  if (genericBasePattern.test(normalized)) {
+  if (GENERIC_BASE_PATTERN.test(normalized)) {
     return true;
   }
 
   // Engineering / Developer titles that lack explicit language markers
-  if (
-    /(?:开发工程师|软件工程师|研发工程师|系统工程师|应用工程师|后端工程师|算法工程师|数据工程师|程序员|Software Engineer|Developer)/i.test(
-      normalized,
-    )
-  ) {
-    const hasSpecificTech =
-      /(?:c#|\.net|java|python|c\+\+|golang|go语言|rust|vue|react|ios|android|flutter|unity|php)/i.test(
-        normalized,
-      );
-    if (!hasSpecificTech) return true;
+  if (GENERIC_ENG_PATTERN.test(normalized)) {
+    if (!SPECIFIC_TECH_PATTERN.test(normalized)) return true;
   }
 
   return false;
 }
 
-function findMatchingDomain(queryText?: string): DomainDefinition | undefined {
+function findMatchingDomain(queryText?: string): CompiledDomainDefinition | undefined {
   if (!queryText) return undefined;
   const lower = queryText.trim().toLowerCase();
+  if (!lower) return undefined;
+  // 1. Exact alias match first
   for (const def of DOMAIN_DEFINITIONS) {
-    if (def.aliases.some((a) => lower === a.toLowerCase() || lower.includes(a.toLowerCase()))) {
+    if (def.lowerAliases.includes(lower)) {
       return def;
+    }
+  }
+  // 2. Longest token-boundary alias match (prevents "JavaScript" -> java, "Google"/"MongoDB"/"Algorithm" -> go)
+  for (const entry of RANKED_ALIAS_MATCHERS) {
+    if (entry.regex.test(lower)) {
+      return entry.def;
     }
   }
   return undefined;
@@ -143,9 +208,9 @@ function findMatchingDomain(queryText?: string): DomainDefinition | undefined {
 
 function extractKeyRequirementSnippet(
   description: string,
-  domain: DomainDefinition,
+  domain: CompiledDomainDefinition,
 ): { snippet?: string; extractedSkills: string[] } {
-  if (!description) return { extractedSkills: [] };
+  if (!description || !domain.extractTestRegex.test(description)) return { extractedSkills: [] };
 
   const rawMatches = description.match(domain.extractRegex) || [];
   const normalizedSet = new Set<string>();
@@ -164,16 +229,16 @@ function extractKeyRequirementSnippet(
   }
 
   // Also check database & other tech keywords mentioned alongside
-  if (rawMatches.length > 0 && /(?:mysql|sql server|postgresql|redis|mongodb)/i.test(description)) {
-    const dbs = description.match(/\b(?:MySQL|SQL\s*Server|PostgreSQL|Redis|MongoDB)\b/gi) || [];
+  if (rawMatches.length > 0 && DB_TEST_PATTERN.test(description)) {
+    const dbs = description.match(DB_MATCH_PATTERN) || [];
     for (const db of dbs) normalizedSet.add(db.trim());
   }
 
   // Sort skills so core programming languages and frameworks appear first
   const extractedSkills = [...normalizedSet]
     .sort((a, b) => {
-      const isCoreA = /^(?:C#|\.NET|\.NET Core|ASP\.NET Core|Java|Python|C\+\+|Go|Golang|React|Vue|TypeScript)$/i.test(a);
-      const isCoreB = /^(?:C#|\.NET|\.NET Core|ASP\.NET Core|Java|Python|C\+\+|Go|Golang|React|Vue|TypeScript)$/i.test(b);
+      const isCoreA = CORE_SKILL_PATTERN.test(a);
+      const isCoreB = CORE_SKILL_PATTERN.test(b);
       if (isCoreA && !isCoreB) return -1;
       if (!isCoreA && isCoreB) return 1;
       return 0;
@@ -182,18 +247,13 @@ function extractKeyRequirementSnippet(
 
   // Find the most descriptive sentence containing the tech requirement
   const sentences = description.split(/[\n\r]+|[；;。]/);
-  const testPattern = new RegExp(domain.extractRegex.source, "i");
+  const testPattern = domain.extractTestRegex;
   let bestSentence = "";
   for (const s of sentences) {
     const trimmed = s.trim().replace(/^[•·\-\d.\s]+/, "");
     if (!trimmed) continue;
-    const hasDomainTech = testPattern.test(trimmed);
-    if (hasDomainTech) {
-      if (
-        /熟练|精通|熟悉|掌握|经验|职责|要求|负责|使用|基础|深入|规范|框架|语言|平台/i.test(
-          trimmed,
-        )
-      ) {
+    if (testPattern.test(trimmed)) {
+      if (DESCRIPTIVE_SENTENCE_PATTERN.test(trimmed)) {
         bestSentence = trimmed;
         break;
       }
@@ -203,12 +263,7 @@ function extractKeyRequirementSnippet(
     }
   }
 
-  let snippet: string | undefined;
-  if (bestSentence) {
-    snippet = bestSentence;
-  }
-
-  return { snippet, extractedSkills };
+  return { snippet: bestSentence || undefined, extractedSkills };
 }
 
 /**
@@ -242,10 +297,7 @@ export function analyzeAiJobRelevance(
   }
 
   // 1. Direct Title Match
-  const titleHasDomain = domain.titleSynonyms.some((syn) => {
-    const re = new RegExp(`(?:^|[^a-zA-Z0-9_])${syn.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?:$|[^a-zA-Z0-9_])`, "i");
-    return re.test(title);
-  });
+  const titleHasDomain = domain.titleSynonymRegex.test(title);
 
   if (titleHasDomain) {
     const { extractedSkills } = extractKeyRequirementSnippet(desc, domain);

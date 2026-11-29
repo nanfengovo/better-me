@@ -15,28 +15,53 @@ export const ResolvedCityMapReferenceSchema = z.object({
 }).strict();
 export type ResolvedCityMapReference = z.infer<typeof ResolvedCityMapReferenceSchema>;
 
+const resolvedCityRefCache = new WeakMap<
+  AtlasDataset,
+  WeakMap<
+    MapReferencesResult,
+    { revision: number; locationCount: number; promise: Promise<Map<string, ResolvedCityMapReference>> }
+  >
+>();
+
 export async function prepareCityMapReferences(dataset: AtlasDataset, batch: MapReferencesResult): Promise<Map<string, ResolvedCityMapReference>> {
   if (batch.snapshotRevision !== dataset.revision) throw new Error("Map references belong to a different index revision.");
-  const locations = new Map(dataset.locations.map(location => [location.id, location]));
-  const places = new Map(batch.places.map(entry => [entry.place.id, entry.place]));
-  const references = new Map<string, ResolvedCityMapReference>();
-  for (const reference of batch.references) {
-    const location = locations.get(reference.locationId), place = places.get(reference.placeId);
-    if (!location || !place || !batch.provenance || location.coordinates || location.kind === "remote-region" || location.verification === "conflicting"
-      || !location.city || !location.countryCode || reference.countryCode !== location.countryCode || reference.city !== location.city
-      || ![place.countryCode, ...place.alternateCountryCodes].includes(location.countryCode)
-      || normalizeGeographicName(reference.matchedName) !== normalizeGeographicName(location.city)
-      || reference.locationFingerprint !== await fingerprintMapReferenceLocation(location)) {
-      throw new Error("Map reference no longer matches its source location.");
-    }
-    references.set(location.id, ResolvedCityMapReferenceSchema.parse({
-      locationId: location.id, locationFingerprint: reference.locationFingerprint, placeId: place.id,
-      label: location.city, countryCode: location.countryCode, coordinates: place.coordinates,
-      precision: "city", estimated: true, coordinateMeaning: "populated-place-reference-point",
-      providerId: batch.providerId, datasetVersion: batch.provenance.version, sourceRecordUrl: place.sourceRecordUrl,
-    }));
+  let perDataset = resolvedCityRefCache.get(dataset);
+  const existing = perDataset?.get(batch);
+  if (existing && existing.revision === dataset.revision && existing.locationCount === dataset.locations.length) {
+    return existing.promise;
   }
-  return references;
+  const compute = (async () => {
+    const locations = new Map(dataset.locations.map(location => [location.id, location]));
+    const places = new Map(batch.places.map(entry => [entry.place.id, entry.place]));
+    const references = new Map<string, ResolvedCityMapReference>();
+    for (const reference of batch.references) {
+      const location = locations.get(reference.locationId), place = places.get(reference.placeId);
+      if (!location || !place || !batch.provenance || location.coordinates || location.kind === "remote-region" || location.verification === "conflicting"
+        || !location.city || !location.countryCode || reference.countryCode !== location.countryCode || reference.city !== location.city
+        || ![place.countryCode, ...place.alternateCountryCodes].includes(location.countryCode)
+        || normalizeGeographicName(reference.matchedName) !== normalizeGeographicName(location.city)
+        || reference.locationFingerprint !== await fingerprintMapReferenceLocation(location)) {
+        throw new Error("Map reference no longer matches its source location.");
+      }
+      references.set(location.id, ResolvedCityMapReferenceSchema.parse({
+        locationId: location.id, locationFingerprint: reference.locationFingerprint, placeId: place.id,
+        label: location.city, countryCode: location.countryCode, coordinates: place.coordinates,
+        precision: "city", estimated: true, coordinateMeaning: "populated-place-reference-point",
+        providerId: batch.providerId, datasetVersion: batch.provenance.version, sourceRecordUrl: place.sourceRecordUrl,
+      }));
+    }
+    return references;
+  })();
+  if (!perDataset) {
+    perDataset = new WeakMap();
+    resolvedCityRefCache.set(dataset, perDataset);
+  }
+  const entry = { revision: dataset.revision, locationCount: dataset.locations.length, promise: compute };
+  perDataset.set(batch, entry);
+  void compute.catch(() => {
+    if (perDataset?.get(batch) === entry) perDataset.delete(batch);
+  });
+  return compute;
 }
 
 /** Separate buckets keep city representatives distinct from supplied source coordinates at every zoom level. */

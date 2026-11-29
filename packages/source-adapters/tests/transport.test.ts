@@ -245,3 +245,48 @@ test('Workday transports only the bounded public search shape on its declared te
   await assert.rejects(client.searchWorkday!({...input, source:{...input.source, entryUrl:origin+'/Different/siteMap.xml'}}), SourceTransportError);
   assert.equal(seen.length, 1);
 });
+
+test('production proxy sender retries second approved DNS address on pre-header tunnel disconnect and maps ETIMEDOUT to timeout', async () => {
+  const { createServer } = await import('node:http');
+  const { once } = await import('node:events');
+  const server = createServer();
+  const authorities: string[] = [];
+  server.on('connect', (req, socket) => {
+    authorities.push(req.url ?? '');
+    if (authorities.length === 1) {
+      socket.destroy();
+      return;
+    }
+    socket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+    socket.once('data', () => socket.destroy());
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  try {
+    const addr = server.address();
+    assert.ok(addr && typeof addr === 'object');
+    const multiDns = async () => [
+      { address: '1.1.1.1', family: 4 as const },
+      { address: '8.8.8.8', family: 4 as const },
+    ];
+    const transport = createControlledSourceTransport({
+      resolve: multiDns,
+      proxy: { url: `http://127.0.0.1:${addr.port}` },
+    });
+    await assert.rejects(transport.request({ source: source(), context: context().value, url: 'https://careers.example.com/jobs' }));
+    assert.deepEqual(authorities, ['1.1.1.1:443', '8.8.8.8:443']);
+  } finally {
+    await new Promise<void>((done) => server.close(() => done()));
+  }
+
+  const timedOutSocket = createControlledSourceTransport({
+    resolve: publicDns,
+    send: async () => {
+      throw Object.assign(new Error('connect ETIMEDOUT'), { code: 'ETIMEDOUT' });
+    },
+  });
+  await assert.rejects(
+    timedOutSocket.request({ source: source(), context: context().value, url: 'https://careers.example.com/jobs' }),
+    (error: unknown) => error instanceof SourceTransportError && error.code === 'timeout',
+  );
+});

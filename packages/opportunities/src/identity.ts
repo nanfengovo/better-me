@@ -14,6 +14,13 @@ export function normalizeSourceUrl(value: string): string {
   return url.toString();
 }
 
+/** Canonical posting keys tolerate reordered names while preserving repeated values in order. */
+export function normalizeOfficialPostingUrl(value: string): string {
+  const url = new URL(normalizeSourceUrl(value));
+  url.searchParams.sort();
+  return url.toString();
+}
+
 /** Structured JSON identity avoids delimiter collisions and needs no Node runtime. */
 export async function deriveEntityId(kind: string, parts: readonly string[]): Promise<string> {
   if (!/^[a-z][a-z0-9-]{0,63}$/.test(kind)) throw new TypeError("Invalid entity kind.");

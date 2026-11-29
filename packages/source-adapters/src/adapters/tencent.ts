@@ -6,7 +6,7 @@ import { TencentSourceOptionsSchema } from "../tencent-contracts.js";
 import { SourceTransportError } from "../transport.js";
 import { assessSourceScopeMatch, countSourceScopeMatches } from "../local-match.js";
 import { compareRecordRecencyDesc } from "./bounded-records.js";
-import { baseRecord, jsonResponse, page, plainText, publicUrl, record, timeValue } from "./common.js";
+import { baseRecord, disclosedEmploymentType, disclosedLocationWorkMode, jsonResponse, page, plainText, publicUrl, record, timeValue } from "./common.js";
 
 const QUERY_PATH = "/tencentcareer/api/post/Query";
 const DETAIL_PATH = "/tencentcareer/api/post/ByPostId";
@@ -85,6 +85,8 @@ export const tencentAdapter: SourceAdapter = {
       if (!url || !title) { invalid++; continue; }
       const selector = `Data.Posts[${index}]`;
       const job = baseRecord(title, response.url, `${selector}.RecruitPostName`);
+      job.employmentType = disclosedEmploymentType(title);
+      if (city) job.workMode = disclosedLocationWorkMode(city);
       job.sourceRecordId = String(post.PostId);
       job.url = url; job.applicationUrl = url; job.companyName = options.companyName;
       const details = [description, dateCreated ? `来源 DateCreated 原文（字段语义待核对，不作为岗位发布时间）：${dateCreated}` : ""].filter(Boolean).join("\n\n");

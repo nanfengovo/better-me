@@ -98,3 +98,12 @@ test("activity text cannot be relabeled as publication; absent optional disclosu
   assert.equal(parsed.cards[0]!.salaryText, undefined);
   assert.equal(parsed.cards[0]!.publicationText, undefined);
 });
+
+test("reviewedCardsSearchPage accepts paginated Zhaopin search URLs while rejecting wrong hosts or empty keywords", () => {
+  assert.equal(
+    reviewedCardsSearchPage("https://www.zhaopin.com/jobs/?jl=489&kw=C%23&p=2&kt=3", "zhaopin"),
+    "https://www.zhaopin.com/jobs/?jl=489&kw=C%23&p=2&kt=3",
+  );
+  assert.equal(reviewedCardsSearchPage("https://www.zhaopin.com/jobs/?jl=489&kw=&p=2", "zhaopin"), undefined);
+  assert.equal(reviewedCardsSearchPage("https://evil.zhaopin.com/jobs/?jl=489&kw=C%23&p=2", "zhaopin"), undefined);
+});

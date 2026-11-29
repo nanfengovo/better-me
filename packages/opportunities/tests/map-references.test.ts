@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { fingerprintMapReferenceLocation, MapReferencesInputSchema, MapReferencesResultSchema, type JobLocation, type MapReferencesResult } from "../src/index.js";
+import { fingerprintMapReferenceLocation, MapReferencesInputSchema, MapReferencesResultSchema, mergeMapReferences, type JobLocation, type MapReferencesResult } from "../src/index.js";
 
 const location: JobLocation = { id: "location.one", raw: "Original city", kind: "unknown", countryCode: "US", city: "Example City", precision: "city", verification: "unverified", evidence: [] };
 async function result(): Promise<MapReferencesResult> {
@@ -40,4 +40,29 @@ test("reference requests are bounded and accept no provider, path, coordinates o
   for (const extra of [{ providerId: "foreign" }, { manifestPath: "private/file" }, { homeAddress: "PRIVATE" }, { coordinates: [20, 30] }, { locationIds: ["same", "same"] }, { locationIds: Array.from({ length: 1001 }, (_, i) => `location.${i}`) }, { limit: 1001 }]) {
     assert.equal(MapReferencesInputSchema.safeParse({ expectedRevision: 1, ...extra }).success, false);
   }
+});
+
+test("browse-stripped evidence excerpts keep identical location fingerprints and multi-batch results merge cleanly", async () => {
+  const full: JobLocation = {
+    ...location,
+    evidence: [{ observationId: "obs.1", sourceUrl: "https://jobs.example.test/1", observedAt: "2026-10-18T12:00:00.000Z", quote: "Example City", selector: ".loc" }],
+  };
+  const browse: JobLocation = {
+    ...location,
+    evidence: [{ observationId: "obs.1", sourceUrl: "https://jobs.example.test/1", observedAt: "2026-10-18T12:00:00.000Z" }],
+  };
+  assert.equal(await fingerprintMapReferenceLocation(full), await fingerprintMapReferenceLocation(browse));
+
+  const batch1 = await result();
+  const secondLocation: JobLocation = { ...location, id: "location.two" };
+  const batch2 = MapReferencesResultSchema.parse({
+    ...batch1,
+    references: [{ ...batch1.references[0]!, locationId: secondLocation.id, locationFingerprint: await fingerprintMapReferenceLocation(secondLocation) }],
+  });
+  const merged = mergeMapReferences([batch2, batch1], 2);
+  assert.equal(merged.totalLocations, 2);
+  assert.equal(merged.processedLocations, 2);
+  assert.equal(merged.truncated, false);
+  assert.equal(merged.places.length, 1);
+  assert.deepEqual(merged.references.map(r => r.locationId), ["location.one", "location.two"]);
 });

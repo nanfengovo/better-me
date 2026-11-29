@@ -42,3 +42,25 @@ test("English domestic city labels do not borrow another city's comma-separated 
   const comma = parseDisclosedCardFields({ title: "Engineer", locationText: "Shanghai, Shenzhen" });
   assert.deepEqual(comma.locations.map(place => place.city), ["上海", "深圳"]);
 });
+
+test("bracketed domestic cities in Liepin titles are extracted when locationText is absent, while non-location tags are ignored", () => {
+  const shanghai = parseDisclosedCardFields({ title: ".net后端开发专家【上海】", salaryText: "25-40k·13薪" });
+  assert.deepEqual(shanghai.locations.map(place => [place.raw, place.city, place.countryCode]), [["上海", "上海", "CN"]]);
+
+  const datong = parseDisclosedCardFields({ title: "大同沃飞科技【大同-平城区】", salaryText: "20-30k" });
+  assert.deepEqual(datong.locations.map(place => [place.raw, place.city, place.countryCode]), [["大同-平城区", "大同市", "CN"]]);
+
+  const dongguan = parseDisclosedCardFields({ title: "出纳主管【东莞-莞城区】" });
+  assert.deepEqual(dongguan.locations.map(place => [place.raw, place.city, place.countryCode]), [["东莞-莞城区", "东莞市", "CN"]]);
+
+  const nonPlace = parseDisclosedCardFields({ title: "高级架构师【急招】【25-40K】【后端开发】" });
+  assert.deepEqual(nonPlace.locations, []);
+});
+
+test("explicit campus, social and English intern role titles classify employmentType conservatively", () => {
+  assert.equal(parseDisclosedCardFields({ title: "2026届校招后端开发工程师" }).employmentType, "campus");
+  assert.equal(parseDisclosedCardFields({ title: "Software Engineer - New Grad 2027" }).employmentType, "campus");
+  assert.equal(parseDisclosedCardFields({ title: "Software Engineer Intern" }).employmentType, "internship");
+  assert.equal(parseDisclosedCardFields({ title: "【社招】高级Java开发工程师" }).employmentType, "social");
+  assert.equal(parseDisclosedCardFields({ title: "Internal Platform Engineer" }).employmentType, "unknown");
+});

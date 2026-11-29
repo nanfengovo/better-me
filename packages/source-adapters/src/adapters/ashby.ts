@@ -1,6 +1,6 @@
 import { ToolError } from '@better-me/opportunities';
 import type { SourceAdapter } from '../contracts.js';
-import { baseRecord, companyName, idValue, jsonResponse, own, page, plainText, publicUrl, record, slug, timeValue, workMode } from './common.js';
+import { baseRecord, companyName, disclosedEmploymentType, idValue, jsonResponse, own, page, plainText, publicUrl, record, slug, timeValue, workMode } from './common.js';
 import { allocateDownloadedRecordQuota } from './bounded-records.js';
 import { applyAshbyCompensation, applyAshbyLocations } from './ashby-fields.js';
 
@@ -16,6 +16,7 @@ export const ashbyAdapter: SourceAdapter = {
     const downloaded = jobs.map((value, index) => {
       const job = record(value);
       const result = baseRecord(plainText(job.title), response.url, `jobs[${index}].title`);
+      result.employmentType = disclosedEmploymentType(result.title);
       result.sourceRecordId = idValue(job.id);
       result.url = publicUrl(job.jobUrl);
       result.applicationUrl = publicUrl(job.applyUrl) ?? result.url;

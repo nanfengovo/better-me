@@ -94,6 +94,29 @@ export async function projectSourcePage(snapshot: AtlasDataset, source: SourceDe
   const leads: ProjectedLead[] = [];
   const conflicts: ReviewedCardCompanyConflict[] = [];
   const seen = new Map<string, string>();
+  const snapshotListingsById = new Map(snapshot.listings.map(item => [item.id, item]));
+  const snapshotNativeOfficialJobs = new Set<string>();
+  for (const item of snapshot.listings) {
+    if (item.canonicalJobId && item.sourceId === OFFICIAL_DISCOVERY_SOURCE_ID && isOfficialDiscoveryNativeIdentity(item.sourceRecordId)) {
+      snapshotNativeOfficialJobs.add(item.canonicalJobId);
+    }
+  }
+  const snapshotJobsById = new Map(snapshot.jobs.map(item => [item.id, item]));
+  const snapshotCompaniesById = new Map(snapshot.companies.map(item => [item.id, item]));
+  const snapshotObservationIds = new Set(snapshot.observations.map(item => item.id));
+  const snapshotLocationsById = new Map(snapshot.locations.map(item => [item.id, item]));
+  const snapshotCompensationIds = new Set(snapshot.compensations.map(item => item.id));
+  const snapshotSnapshotsById = new Map(snapshot.snapshots.map(item => [item.id, item]));
+  const snapshotSnapshotsByListing = new Map<string, AtlasDataset["snapshots"]>();
+  for (const item of snapshot.snapshots) {
+    const list = snapshotSnapshotsByListing.get(item.listingId);
+    if (list) list.push(item); else snapshotSnapshotsByListing.set(item.listingId, [item]);
+  }
+  const deltaCompanyIds = new Set<string>();
+  const deltaLocationsById = new Map<string, number>();
+  const deltaCompensationIds = new Set<string>();
+  const deltaSnapshotIds = new Set<string>();
+  const normalizeName = (name: string) => name.normalize("NFKC").trim().toLowerCase();
   let unchangedJobs = 0;
   for (const input of page.records) {
     const record = SourceJobRecordSchema.parse(input);
@@ -115,22 +138,23 @@ export async function projectSourcePage(snapshot: AtlasDataset, source: SourceDe
         record: { ...record, entityType: record.entityType === "recruitment-campaign" ? "recruitment-campaign" : "discovery-lead", completeness: "lead" } });
       continue;
     }
-    const oldListing = snapshot.listings.find((listing) => listing.id === listingId);
+    const oldListing = snapshotListingsById.get(listingId);
     // A saved posting and the first refresh of its employer board share one canonical job.
     const discoveredIds = oldListing ? [] : await Promise.all(savedDiscoveryIdentities(source, record)
       .map(identity => deriveEntityId("listing", [OFFICIAL_DISCOVERY_SOURCE_ID, identity])));
-    const previouslySaved = discoveredIds.map(id => snapshot.listings.find(item => item.id === id
-      && item.sourceId === OFFICIAL_DISCOVERY_SOURCE_ID
-      && (isOfficialDiscoveryNativeIdentity(item.sourceRecordId) || item.canonicalUrl === normalizeSourceUrl(record.url!))
-      && (isOfficialDiscoveryNativeIdentity(item.sourceRecordId) || !snapshot.listings.some(other =>
-        other.canonicalJobId === item.canonicalJobId && other.sourceId === OFFICIAL_DISCOVERY_SOURCE_ID && isOfficialDiscoveryNativeIdentity(other.sourceRecordId)))))
-      .find(Boolean);
+    const normalizedRecordUrl = discoveredIds.length && record.url ? normalizeSourceUrl(record.url) : undefined;
+    const previouslySaved = discoveredIds.map(id => {
+      const item = snapshotListingsById.get(id);
+      if (!item || item.sourceId !== OFFICIAL_DISCOVERY_SOURCE_ID) return undefined;
+      if (isOfficialDiscoveryNativeIdentity(item.sourceRecordId)) return item;
+      if (item.canonicalUrl === normalizedRecordUrl && !(item.canonicalJobId && snapshotNativeOfficialJobs.has(item.canonicalJobId))) return item;
+      return undefined;
+    }).find(Boolean);
     const reviewedOfficialJobId = source.sourceId === OFFICIAL_DISCOVERY_SOURCE_ID ? options.officialDetailJobId : undefined;
     const jobId = oldListing?.canonicalJobId ?? reviewedOfficialJobId ?? previouslySaved?.canonicalJobId ?? await deriveEntityId("job", [source.sourceId, identity]);
-    const oldJob = snapshot.jobs.find((job) => job.id === jobId);
+    const oldJob = snapshotJobsById.get(jobId);
     const companyId = oldJob?.companyId ?? await deriveEntityId("company", [source.sourceId, record.companyName.normalize("NFKC").trim().toLowerCase()]);
-    const oldCompany = snapshot.companies.find((company) => company.id === companyId);
-    const normalizeName = (name: string) => name.normalize("NFKC").trim().toLowerCase();
+    const oldCompany = snapshotCompaniesById.get(companyId);
     if (oldCompany && !oldCompany.names.some((name) => normalizeName(name) === normalizeName(record.companyName!))) {
       if (!reviewedBrowser || !options.isolateCompanyConflicts) throw new ToolError("source-changed");
       // Reject before projecting any fields, observations, locations or employer
@@ -144,7 +168,7 @@ export async function projectSourcePage(snapshot: AtlasDataset, source: SourceDe
     // Cursor overlap is common. Replaying an identical record in one run must not conflict
     // with its immutable observation, while changed content gets a separate observation.
     const observationId = await deriveEntityId("observation", [listingId, runId, signature]);
-    if (snapshot.observations.some((observation) => observation.id === observationId)) { unchangedJobs++; continue; }
+    if (snapshotObservationIds.has(observationId)) { unchangedJobs++; continue; }
     const evidence = (field: string, quote?: string): EvidenceRef[] => {
       const entries = record.evidence.filter(entry => {
         if (field === "locations" && /^locations\.\d+(?:\.|$)/u.test(entry.field)) return false;
@@ -153,10 +177,11 @@ export async function projectSourcePage(snapshot: AtlasDataset, source: SourceDe
       if (entries.length) return entries.slice(0, 200).map(({ sourceUrl, selector, quote }) => ({ observationId, sourceUrl, observedAt: page.observedAt, ...(selector ? { selector } : {}), ...(quote ? { quote } : {}) }));
       return record.url && quote ? [{ observationId, sourceUrl: record.url, observedAt: page.observedAt, quote: quote.slice(0, 20_000) }] : [];
     };
-    if (!snapshot.companies.some((company) => company.id === companyId) && !delta.companies.some((company) => company.id === companyId)) {
+    if (!snapshotCompaniesById.has(companyId) && !deltaCompanyIds.has(companyId)) {
+      deltaCompanyIds.add(companyId);
       delta.companies.push({ id: companyId, names: [record.companyName], domains: [], parentCompanyIds: [], manualOverrides: [], ultimateControllers: { value: [], evidence: [], method: "source-structured", verification: "unknown", revision: 0 } });
     }
-    const selectedSnapshot = snapshot.snapshots.find((item) => item.id === oldJob?.selectedSnapshotId);
+    const selectedSnapshot = oldJob?.selectedSnapshotId ? snapshotSnapshotsById.get(oldJob.selectedSnapshotId) : undefined;
     const retainDescription = Boolean(selectedSnapshot && completenessRank[selectedSnapshot.completeness] > completenessRank[record.completeness]);
     const preferDetailedFields = reviewedBrowser && retainDescription;
     const workMode = oldJob && (record.workMode === "unknown" || preferDetailedFields && oldJob.workMode !== "unknown")
@@ -167,11 +192,15 @@ export async function projectSourcePage(snapshot: AtlasDataset, source: SourceDe
     const previousLocations = oldListing?.locationIds ?? [];
     const keepReviewedLocation = cardLocationText && (previousLocations.some(id => {
       if (!options.reviewedCardConfirmedLocations?.has(id)) return false;
-      const prior = snapshot.locations.find(location => location.id === id);
+      const prior = snapshotLocationsById.get(id);
       return prior?.raw === cardLocationText || (record.workMode !== "remote" || !prior?.streetAddress)
         && prior?.evidence.some(ref => ref.quote === cardLocationText);
     }) || (record.workMode !== "remote" && oldListing && followsSameReviewedSummary(snapshot, oldListing, cardLocationText)));
     const locationIds: string[] = keepReviewedLocation ? [...previousLocations] : [];
+    const findLocation = (id: string) => {
+      const queuedIdx = deltaLocationsById.get(id);
+      return queuedIdx !== undefined ? delta.locations[queuedIdx] : snapshotLocationsById.get(id);
+    };
     for (const [locationIndex, location] of (keepReviewedLocation ? [] : record.locations).entries()) {
       const indexed = "locations." + locationIndex;
       const specificEvidence = record.evidence.some(entry => entry.field === indexed || entry.field.startsWith(indexed + "."));
@@ -182,7 +211,6 @@ export async function projectSourcePage(snapshot: AtlasDataset, source: SourceDe
       const identityFields = { raw: location.raw, countryCode: location.countryCode, region: location.region, city: location.city };
       const identityDigest = digest(identityFields);
       const legacyId = await deriveEntityId("location", [listingId, kind, identityDigest]);
-      const findLocation = (id: string) => delta.locations.find(item => item.id === id) ?? snapshot.locations.find(item => item.id === id);
       const samePlace = (item: NonNullable<ReturnType<typeof findLocation>>) => item.kind === kind
         && digest({ raw: item.raw, countryCode: item.countryCode, region: item.region, city: item.city }) === identityDigest;
       const conflicts = (item: NonNullable<ReturnType<typeof findLocation>>) => (["streetAddress", "postalCode"] as const)
@@ -218,8 +246,9 @@ export async function projectSourcePage(snapshot: AtlasDataset, source: SourceDe
       } else if (!existing) existing = legacy;
       if (existing?.userResolution || existing?.officeResolution) throw new ToolError("source-changed");
       locationIds.push(id);
-      const queued = delta.locations.findIndex((item) => item.id === id);
+      const queued = deltaLocationsById.get(id);
       if (!existing) {
+        deltaLocationsById.set(id, delta.locations.length);
         delta.locations.push({ id, ...supplied, kind, precision: location.city ? "city" : location.region ? "region" : location.countryCode ? "country" : "unknown", evidence: locationEvidence, verification: "unverified" });
       } else {
         const additions: { streetAddress?: string; postalCode?: string } = {};
@@ -235,30 +264,37 @@ export async function projectSourcePage(snapshot: AtlasDataset, source: SourceDe
           if (existing.userResolution || existing.officeResolution) throw new ToolError("source-changed");
           const refs = [...new Map([...existing.evidence, ...evidence(locationField, location.raw)].map(ref => [digest(ref), ref])).values()].slice(0, 200);
           const enhanced = { ...existing, ...additions, evidence: refs };
-          if (queued >= 0) delta.locations[queued] = enhanced; else delta.locations.push(enhanced);
+          if (queued !== undefined) delta.locations[queued] = enhanced;
+          else { deltaLocationsById.set(id, delta.locations.length); delta.locations.push(enhanced); }
         }
       }
     }
     // No disclosed value is not evidence that a former address or salary was removed.
     if (!keepReviewedLocation && !record.locations.length) {
       const disclosedRemote = record.workMode === "remote" && workMode === "remote";
-      locationIds.push(...(oldListing?.locationIds ?? []).filter((id) => !disclosedRemote || snapshot.locations.find((location) => location.id === id)?.kind === "remote-region"));
+      locationIds.push(...(oldListing?.locationIds ?? []).filter((id) => !disclosedRemote || snapshotLocationsById.get(id)?.kind === "remote-region"));
     }
     const compensationIds: string[] = [];
     for (const compensation of record.compensations) {
       const id = await deriveEntityId("compensation", [listingId, digest(compensation)]);
       compensationIds.push(id);
-      if (!snapshot.compensations.some((item) => item.id === id) && !delta.compensations.some((item) => item.id === id)) delta.compensations.push({ id, ...compensation, evidence: evidence("compensations", compensation.raw), verification: "unverified" });
+      if (!snapshotCompensationIds.has(id) && !deltaCompensationIds.has(id)) {
+        deltaCompensationIds.add(id);
+        delta.compensations.push({ id, ...compensation, evidence: evidence("compensations", compensation.raw), verification: "unverified" });
+      }
     }
     if (!record.compensations.length) compensationIds.push(...(oldListing?.compensationIds ?? []));
     const description = record.description ?? "";
     const contentHash = createHash("sha256").update(description).digest("hex");
     // Reuse legacy IDs when their content and provenance match, while keeping a card
     // excerpt distinct from a later complete JD or another extraction method.
-    const oldSnapshot = snapshot.snapshots.find((item) => item.listingId === listingId && item.contentHash === contentHash && item.text === description
+    const oldSnapshot = snapshotSnapshotsByListing.get(listingId)?.find((item) => item.contentHash === contentHash && item.text === description
       && item.completeness === record.completeness && item.extractionMethod === extractionMethod);
     const snapshotId = description ? oldSnapshot?.id ?? await deriveEntityId("snapshot", [listingId, contentHash, record.completeness, extractionMethod]) : undefined;
-    if (snapshotId && !oldSnapshot && !delta.snapshots.some((item) => item.id === snapshotId)) delta.snapshots.push({ id: snapshotId, listingId, observationId, text: description, contentHash, createdAt: page.observedAt, ...(record.url ? { sourceUrl: record.url } : {}), extractionMethod, completeness: record.completeness });
+    if (snapshotId && !oldSnapshot && !deltaSnapshotIds.has(snapshotId)) {
+      deltaSnapshotIds.add(snapshotId);
+      delta.snapshots.push({ id: snapshotId, listingId, observationId, text: description, contentHash, createdAt: page.observedAt, ...(record.url ? { sourceUrl: record.url } : {}), extractionMethod, completeness: record.completeness });
+    }
     const keepOther = (current: string[], oldContribution: string[] | undefined) => oldJob && (oldJob.listingIds.length > 1 || previouslySaved || reviewedOfficialJobId) ? current.filter((id) => !oldContribution?.includes(id)) : [];
     const title: CanonicalJob["title"] = oldJob?.title.value === record.title || oldJob?.title.method === "manual" ? oldJob.title : { value: record.title, evidence: evidence("title", record.title), method: titleMethod, verification: "unverified", revision: (oldJob?.title.revision ?? -1) + 1 };
     const next: CanonicalJob = {

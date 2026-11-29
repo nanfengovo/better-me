@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { normalizeSourceUrl, type SourceDefinition } from "@better-me/opportunities";
+import { normalizeOfficialPostingUrl, normalizeSourceUrl, type SourceDefinition } from "@better-me/opportunities";
 import { workdayPostingAddress, type OfficialJobDiscoveryCandidate } from "@better-me/source-adapters";
 
 /** Native identifiers are only comparable within a verified publisher namespace. */
@@ -43,10 +43,11 @@ export function officialPublisherKey(value: string, nativeId?: string): string |
 }
 
 export function officialDiscoveryListingIdentity(url: string | undefined, nativeId?: string, sourceId?: string): string | undefined {
-  if (!url) return;
-  const scope = officialPublisherKey(url, nativeId) ?? (sourceId && nativeId
-    ? JSON.stringify(["source", sourceId, new URL(url).origin, nativeId]) : undefined);
-  if (!scope || scope.startsWith("workable:")) return scope;
+  if (!url || !nativeId) return;
+  const scope = officialPublisherKey(url, nativeId) ?? (sourceId
+    ? JSON.stringify(["source", sourceId, new URL(url).origin, nativeId])
+    : JSON.stringify(["page", normalizeOfficialPostingUrl(url), nativeId]));
+  if (scope.startsWith("workable:")) return scope;
   return "publisher:" + (scope.length <= 990 ? scope : "sha256:" + createHash("sha256").update(scope).digest("hex"));
 }
 
@@ -81,10 +82,10 @@ export function isOfficialDiscoveryNativeIdentity(value: string | undefined): bo
 }
 
 export function officialSourceKey(job: OfficialJobDiscoveryCandidate): string {
-  const canonical = normalizeSourceUrl(job.url);
+  const canonical = normalizeOfficialPostingUrl(job.url);
   if (job.verification !== "official-detail" || !job.jobId) return JSON.stringify(["url", canonical]);
   const publisher = officialPublisherKey(canonical, job.jobId);
   if (publisher) return publisher;
   const identified = job.sourceId ?? job.sourceProposal?.sourceId;
-  return JSON.stringify(identified ? ["source", identified, new URL(canonical).origin, job.jobId] : ["url", canonical]);
+  return JSON.stringify(identified ? ["source", identified, new URL(canonical).origin, job.jobId] : ["page", canonical, job.jobId]);
 }

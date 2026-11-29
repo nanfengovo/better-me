@@ -7,6 +7,7 @@ import { leverAdapter } from '../src/adapters/lever.js';
 import { ashbyAdapter } from '../src/adapters/ashby.js';
 import { githubJsonAdapter, JsonFieldMappingSchema, mappedJsonAdapter, readJsonField } from '../src/adapters/mapped-json.js';
 import { plainText, timeValue } from '../src/adapters/common.js';
+import { SourceTransportError } from '../src/transport.js';
 
 const NOW = '2026-10-18T00:00:00.000Z';
 const context: SourceAdapterContext = {
@@ -186,4 +187,106 @@ test("Greenhouse salary evidence is retained from explicit published text or str
   assert.equal(range?.compensations[0]?.currency, "USD");
   assert.equal(range?.compensations[0]?.period, "unknown");
   assert.ok(response.records.every(job => job.availability === "unknown"));
+});
+
+test("mappedJsonAdapter supports verified same-origin nextPageUrlPath pagination and explicit remoteFlagPath", async () => {
+  const pages: Record<string, unknown> = {
+    "https://feeds.example.com/jobs.json": {
+      data: [{ slug: "job-1", title: "Backend Intern", url: "https://careers.example.com/1", company_name: "Acme", location: "Berlin", remote: true }],
+      links: { next: "https://feeds.example.com/jobs.json?page=2" },
+    },
+    "https://feeds.example.com/jobs.json?page=2": {
+      data: [{ slug: "job-2", title: "2026届后端工程师", url: "https://careers.example.com/2", company_name: "Acme", location: "Munich", remote: false }],
+      links: { next: null },
+    },
+  };
+  const baseInput = request(mappedJsonAdapter, {}, {
+    recordsPath: "data", idPath: "slug", titlePath: "title", urlPath: "url", companyPath: "company_name",
+    locationsPath: "location", nextPageUrlPath: "links.next", remoteFlagPath: "remote", enumerationComplete: false, discoveryOnly: false,
+  });
+  baseInput.transport = { request: async ({ url }) => ({ url, status: 200, headers: {}, text: JSON.stringify(pages[url]) }) };
+  const first = await mappedJsonAdapter.list(baseInput);
+  assert.ok(first.nextCursor);
+  assert.equal(first.records[0]?.workMode, "remote");
+  assert.equal(first.records[0]?.employmentType, "internship");
+  const second = await mappedJsonAdapter.list({ ...baseInput, cursor: first.nextCursor });
+  assert.equal(second.nextCursor, undefined);
+  assert.equal(second.records[0]?.sourceRecordId, "job-2");
+  assert.equal(second.records[0]?.workMode, "unknown");
+  assert.equal(second.records[0]?.employmentType, "campus");
+});
+
+test("Greenhouse falls back to compact board index plus targeted detail reads when full-content stream times out", async () => {
+  const seenUrls: string[] = [];
+  const input = request(greenhouseAdapter, {});
+  input.scope = { roles: ["Machine Learning"], regions: ["Shanghai", "China"], companyNames: [] };
+  input.context = {
+    ...context,
+    budget: { requests: 12, bytes: 2_000_000, timeoutMs: 60_000 },
+  };
+  input.transport = {
+    request: async ({ url }) => {
+      seenUrls.push(url);
+      if (url.endsWith("?content=true")) {
+        throw new SourceTransportError("timeout");
+      }
+      if (url.endsWith("/v1/boards/synthetic-board/jobs")) {
+        return {
+          url,
+          status: 200,
+          headers: {},
+          text: JSON.stringify({
+            meta: { total: 2 },
+            jobs: [
+              {
+                id: 1001,
+                title: "Account Executive",
+                absolute_url: "https://careers.example.com/jobs/1001",
+                location: { name: "Barcelona, Spain" },
+                metadata: [{ name: "Workplace Type", value: "On-site" }],
+              },
+              {
+                id: 7716341,
+                title: "Machine Learning Engineer",
+                absolute_url: "https://careers.example.com/jobs/7716341",
+                location: { name: "Shanghai, China" },
+                metadata: [{ name: "Workplace Type", value: "Hybrid" }],
+              },
+            ],
+          }),
+        };
+      }
+      if (url.endsWith("/v1/boards/synthetic-board/jobs/7716341")) {
+        return {
+          url,
+          status: 200,
+          headers: {},
+          text: JSON.stringify({
+            id: 7716341,
+            title: "Machine Learning Engineer",
+            absolute_url: "https://careers.example.com/jobs/7716341",
+            location: { name: "Shanghai, China" },
+            metadata: [{ name: "Workplace Type", value: "Hybrid" }],
+            content: "<p>Build distributed Machine Learning systems in Shanghai.</p>",
+          }),
+        };
+      }
+      throw new Error(`Unexpected URL ${url}`);
+    },
+  };
+
+  const result = await greenhouseAdapter.list(input);
+  assert.deepEqual(seenUrls, [
+    "https://boards-api.greenhouse.io/v1/boards/synthetic-board/jobs?content=true",
+    "https://boards-api.greenhouse.io/v1/boards/synthetic-board/jobs",
+    "https://boards-api.greenhouse.io/v1/boards/synthetic-board/jobs/7716341",
+  ]);
+  assert.equal(result.records.length, 2);
+  assert.equal(result.records[0]?.completeness, "excerpt");
+  assert.equal(result.records[0]?.workMode, "on-site");
+  assert.equal(result.records[1]?.completeness, "detail");
+  assert.equal(result.records[1]?.workMode, "hybrid");
+  assert.match(result.records[1]?.description ?? "", /Machine Learning systems/);
+  assert.equal(result.coverage.partial, true);
+  assert.ok(result.warnings.some((w) => w.includes("fell back to compact board index")));
 });

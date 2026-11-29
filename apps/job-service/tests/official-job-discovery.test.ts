@@ -207,6 +207,45 @@ test("a Workday requisition survives locale URL changes, while URL reuse with a 
   } finally { repo.close(); }
 });
 
+test("a generic employer URL with a replacement publishing number preserves both posting histories", async () => {
+  let observedAt = "2026-11-25T02:00:00.000Z";
+  let url = "https://example.org/careers/job?lang=en&dept=dev";
+  let jobId: string | undefined;
+  let description = "Archived posting from a legacy URL-only source.";
+  const repo = openJobRepository(":memory:", { now: () => observedAt });
+  const transport = { async request() { throw new Error("Fixture must not reach the network."); } };
+  const app = createToolRegistry(createOfficialJobDiscoveryTools({ repository: repo, now: () => observedAt, transport, detailTransport: transport },
+    async () => ({ observedAt, status: "partial", queries: [], warnings: [], candidates: [{ url, ...(jobId ? { jobId } : {}), description,
+      company: "Example", title: "Software Engineer", verification: "official-detail", availability: "open",
+      verificationEvidence: "Employer's public posting page", matchedSkills: [], travel: "unknown" }] })));
+  async function save(key: string) {
+    const found = success(await app.execute<OfficialJobDiscoveryResult>("jobs.discover-official", { role: "Engineer", skills: [] }, context()));
+    return success(await app.execute<ImportReceipt>("jobs.import-discovered-official", { candidateId: found.candidates[0]!.candidateId }, context(key)));
+  }
+  try {
+    const legacy = await save("old-generic-url");
+    jobId = "req-01";
+    description = "First independently identified posting.";
+    observedAt = "2026-11-25T03:00:00.000Z";
+    const first = await save("first-generic-number");
+    assert.notDeepEqual(first.jobIds, legacy.jobIds);
+    url = "https://example.org/careers/job?dept=dev&lang=en&utm_source=careers";
+    const reordered = await save("same-generic-number");
+    assert.deepEqual(reordered.jobIds, first.jobIds);
+    jobId = "req-02";
+    description = "Replacement posting from the same URL.";
+    observedAt = "2026-11-25T04:00:00.000Z";
+    const next = await save("new-generic-number");
+    assert.notDeepEqual(next.jobIds, first.jobIds);
+    assert.notDeepEqual(next.jobIds, legacy.jobIds);
+    const saved = await repo.readSnapshot();
+    assert.equal(saved.jobs.length, 3);
+    assert.equal(saved.jobs.find(job => job.id === legacy.jobIds[0])?.description, "Archived posting from a legacy URL-only source.");
+    assert.equal(saved.jobs.find(job => job.id === first.jobIds[0])?.description, "First independently identified posting.");
+    assert.equal(saved.jobs.find(job => job.id === next.jobIds[0])?.description, "Replacement posting from the same URL.");
+  } finally { repo.close(); }
+});
+
 import { createJobApplication } from "../src/application.ts";
 import { createJobHttpServer } from "../src/http.ts";
 import type { SourceTransport } from "@better-me/source-adapters";

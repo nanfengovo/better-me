@@ -1,6 +1,6 @@
 import { ToolError } from '@better-me/opportunities';
 import type { SourceAdapter, SourceRecordCompensation } from '../contracts.js';
-import { baseRecord, companyName, idValue, jsonResponse, own, page, plainText, publicUrl, record, slug, stringValue, workMode } from './common.js';
+import { baseRecord, companyName, disclosedEmploymentType, idValue, jsonResponse, own, page, plainText, publicUrl, record, slug, stringValue, workMode } from './common.js';
 import { sourcePlace, sourcePlaces } from '../source-country.js';
 import { allocateDownloadedRecordQuota } from './bounded-records.js';
 
@@ -43,6 +43,7 @@ export const leverAdapter: SourceAdapter = {
     const downloaded = response.data.map((value, index) => {
       const job = record(value);
       const result = baseRecord(plainText(job.text), response.url, `[${index}].text`);
+      result.employmentType = disclosedEmploymentType(result.title);
       result.sourceRecordId = idValue(job.id);
       result.url = publicUrl(job.hostedUrl);
       result.applicationUrl = publicUrl(job.applyUrl) ?? result.url;

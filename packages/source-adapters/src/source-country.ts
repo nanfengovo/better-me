@@ -23,17 +23,117 @@ export function resolveSourceCountryCode(value: string): string | undefined {
 }
 
 
+const UNAMBIGUOUS_GLOBAL_CITIES: ReadonlyMap<string, { countryCode: string; city: string }> = new Map(
+  [
+    ["paris", "FR", "Paris"],
+    ["lyon", "FR", "Lyon"],
+    ["toulouse", "FR", "Toulouse"],
+    ["berlin", "DE", "Berlin"],
+    ["munich", "DE", "Munich"],
+    ["münchen", "DE", "Munich"],
+    ["munchen", "DE", "Munich"],
+    ["hamburg", "DE", "Hamburg"],
+    ["stuttgart", "DE", "Stuttgart"],
+    ["düsseldorf", "DE", "Düsseldorf"],
+    ["dusseldorf", "DE", "Düsseldorf"],
+    ["frankfurt", "DE", "Frankfurt"],
+    ["nuremberg", "DE", "Nuremberg"],
+    ["nürnberg", "DE", "Nuremberg"],
+    ["cologne", "DE", "Cologne"],
+    ["köln", "DE", "Cologne"],
+    ["london", "GB", "London"],
+    ["oxford", "GB", "Oxford"],
+    ["bristol", "GB", "Bristol"],
+    ["manchester", "GB", "Manchester"],
+    ["edinburgh", "GB", "Edinburgh"],
+    ["amsterdam", "NL", "Amsterdam"],
+    ["utrecht", "NL", "Utrecht"],
+    ["rotterdam", "NL", "Rotterdam"],
+    ["eindhoven", "NL", "Eindhoven"],
+    ["zürich", "CH", "Zürich"],
+    ["zurich", "CH", "Zürich"],
+    ["lausanne", "CH", "Lausanne"],
+    ["geneva", "CH", "Geneva"],
+    ["genève", "CH", "Geneva"],
+    ["basel", "CH", "Basel"],
+    ["bern", "CH", "Bern"],
+    ["vienna", "AT", "Vienna"],
+    ["wien", "AT", "Vienna"],
+    ["dublin", "IE", "Dublin"],
+    ["stockholm", "SE", "Stockholm"],
+    ["copenhagen", "DK", "Copenhagen"],
+    ["oslo", "NO", "Oslo"],
+    ["helsinki", "FI", "Helsinki"],
+    ["madrid", "ES", "Madrid"],
+    ["barcelona", "ES", "Barcelona"],
+    ["milan", "IT", "Milan"],
+    ["milano", "IT", "Milan"],
+    ["rome", "IT", "Rome"],
+    ["roma", "IT", "Rome"],
+    ["warsaw", "PL", "Warsaw"],
+    ["prague", "CZ", "Prague"],
+    ["lisbon", "PT", "Lisbon"],
+    ["brussels", "BE", "Brussels"],
+    ["tokyo", "JP", "Tokyo"],
+    ["osaka", "JP", "Osaka"],
+    ["seoul", "KR", "Seoul"],
+    ["toronto", "CA", "Toronto"],
+    ["vancouver", "CA", "Vancouver"],
+    ["montreal", "CA", "Montreal"],
+    ["sydney", "AU", "Sydney"],
+    ["melbourne", "AU", "Melbourne"],
+  ].map(([key, countryCode, city]) => [normalizeGeographicName(key!), { countryCode: countryCode!, city: city! }]),
+);
+
+const NATIVE_COUNTRY_SYNONYMS: ReadonlyMap<string, string> = new Map(
+  [
+    ["schweiz", "CH"],
+    ["suisse", "CH"],
+    ["svizzera", "CH"],
+    ["deutschland", "DE"],
+    ["österreich", "AT"],
+    ["osterreich", "AT"],
+    ["nederland", "NL"],
+    ["españa", "ES"],
+    ["italia", "IT"],
+    ["polska", "PL"],
+  ].map(([name, code]) => [normalizeGeographicName(name!), code!]),
+);
+
+function resolveExtendedCountryToken(value: string): string | undefined {
+  return resolveSourceCountryCode(value) ?? NATIVE_COUNTRY_SYNONYMS.get(normalizeGeographicName(value));
+}
+
 /** Resolve only separately named countries and exact aliases of catalogued cities. */
 export function sourcePlace(raw: string, primaryCountry?: string): SourceRecordLocation {
   const parts = raw.split(/[,，]/).map(part => part.trim()).filter(Boolean);
   const name = parts[0];
   const trailing = parts.at(-1);
-  const explicit = trailing && !/^[A-Za-z]{2}$/.test(trailing) ? resolveSourceCountryCode(trailing) : undefined;
-  const area = name && !resolveSourceCountryCode(name) ? resolvePlatformSearchRegion(name) : undefined;
+  let explicit = trailing && !/^[A-Za-z]{2}$/.test(trailing) ? resolveExtendedCountryToken(trailing) : undefined;
+  if (!explicit && parts.length === 1) {
+    const remoteMatch = /^(?:remote|hybrid)\s*[-–—:(（]\s*([A-Za-z]{2}|[A-Za-z\s]{3,32})[)）]?$/i.exec(raw.trim());
+    if (remoteMatch?.[1]) explicit = resolveSourceCountryCode(remoteMatch[1].trim());
+    if (!explicit) {
+      const zhTokens = raw.trim().split(/\s+/u).filter(Boolean);
+      if (zhTokens.length >= 2) {
+        const leadingCountry = resolveExtendedCountryToken(zhTokens[0]!);
+        if (leadingCountry) explicit = leadingCountry;
+      }
+    }
+  }
+  const area = name && !resolveExtendedCountryToken(name) ? resolvePlatformSearchRegion(name) : undefined;
   const local = name && disclosedChinaCity(name);
+  const globalCity = name && !local && !area ? UNAMBIGUOUS_GLOBAL_CITIES.get(normalizeGeographicName(name)) : undefined;
   const countryCode = explicit ?? (primaryCountry ? resolveSourceCountryCode(primaryCountry) : undefined)
-    ?? area?.countryCode ?? (local ? "CN" : undefined);
-  const city = area?.countryCode === countryCode ? area?.name : local && countryCode === "CN" ? local.city : undefined;
+    ?? area?.countryCode ?? (local ? "CN" : undefined)
+    ?? (globalCity && (!explicit || explicit === globalCity.countryCode) ? globalCity.countryCode : undefined);
+  const city = area?.countryCode === countryCode
+    ? area?.name
+    : local && countryCode === "CN"
+      ? local.city
+      : globalCity && globalCity.countryCode === countryCode
+        ? globalCity.city
+        : undefined;
   return { raw, ...(countryCode ? { countryCode } : {}), ...(city ? { city } : {}) };
 }
 

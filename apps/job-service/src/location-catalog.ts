@@ -70,26 +70,115 @@ export function listSourceNormalizationAreas(): readonly SourceNormalizationArea
 }
 
 const normalized = (value: string) => value.normalize("NFKC").replace(/\s+/gu, " ").trim().toLowerCase();
+const aliasRegexCache = new Map<string, RegExp>();
+const MAX_ALIAS_REGEX_CACHE = 4096;
+
+function aliasRegexFor(term: string): RegExp {
+  let regex = aliasRegexCache.get(term);
+  if (!regex) {
+    const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    regex = new RegExp(`(?<![\\p{L}])${escaped}(?![\\p{L}])`, "u");
+    if (aliasRegexCache.size >= MAX_ALIAS_REGEX_CACHE) aliasRegexCache.clear();
+    aliasRegexCache.set(term, regex);
+  }
+  return regex;
+}
+
+function matchNormalizedAlias(normalizedValue: string, term: string, hasLatin: boolean): boolean {
+  if (!hasLatin) return normalizedValue.includes(term);
+  return aliasRegexFor(term).test(normalizedValue);
+}
+
 /** Match a disclosed English phrase as whole words, not Shanghai inside NewShanghai. */
 export function hasLocationTextAlias(raw: string, alias: string): boolean {
   const value = normalized(raw), term = normalized(alias);
-  if (!/[a-z]/u.test(term)) return value.includes(term);
-  const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return new RegExp(`(?<![\\p{L}])${escaped}(?![\\p{L}])`, "u").test(value);
+  return matchNormalizedAlias(value, term, /[a-z]/u.test(term));
 }
 
-let countryNames: Array<{ code: string; name: string }> | undefined;
+type CountryLatinEntry = { code: string; term: string; singleWord: boolean };
+type CountryNonLatinEntry = { code: string; term: string };
+type CountryNameIndex = {
+  latinByFirstWord: Map<string, CountryLatinEntry[]>;
+  latinFallback: CountryLatinEntry[];
+  nonLatinByFirstChar: Map<number, CountryNonLatinEntry[]>;
+};
+const INNER_MONGOLIA_RE = /内蒙古|inner\s+mongolia|nei\s+mongol/giu;
+const ASCII_LATIN_RE = /[a-z]/u;
+const LETTER_WORD_RE = /\p{L}+/gu;
+const SINGLE_LETTER_WORD_RE = /^\p{L}+$/u;
+const FIRST_LETTER_WORD_RE = /^\p{L}+/u;
+const COUNTRY_SPLIT_RE = /[，,、;；/|()（）]+/u;
+let countryNameIndex: CountryNameIndex | undefined;
+function getCountryNameIndex(): CountryNameIndex {
+  if (countryNameIndex) return countryNameIndex;
+  const displays = [new Intl.DisplayNames(["en"], { type: "region" }), new Intl.DisplayNames(["zh"], { type: "region" })];
+  const latinByFirstWord = new Map<string, CountryLatinEntry[]>();
+  const latinFallback: CountryLatinEntry[] = [];
+  const nonLatinByFirstChar = new Map<number, CountryNonLatinEntry[]>();
+  for (const code of catalog().countries) {
+    for (const display of displays) {
+      const term = normalized(display.of(code) ?? code);
+      if (!term) continue;
+      if (ASCII_LATIN_RE.test(term)) {
+        const entry: CountryLatinEntry = { code, term, singleWord: SINGLE_LETTER_WORD_RE.test(term) };
+        const firstWord = FIRST_LETTER_WORD_RE.exec(term)?.[0];
+        if (firstWord) {
+          let list = latinByFirstWord.get(firstWord);
+          if (!list) { list = []; latinByFirstWord.set(firstWord, list); }
+          list.push(entry);
+        } else {
+          latinFallback.push(entry);
+        }
+      } else {
+        const ch = term.charCodeAt(0);
+        let list = nonLatinByFirstChar.get(ch);
+        if (!list) { list = []; nonLatinByFirstChar.set(ch, list); }
+        list.push({ code, term });
+      }
+    }
+  }
+  countryNameIndex = { latinByFirstWord, latinFallback, nonLatinByFirstChar };
+  return countryNameIndex;
+}
 /** An explicit different country/territory blocks inference from a Chinese city. */
 export function hasConflictingSourceCountry(raw: string, expected: string): boolean {
-  if (!countryNames) {
-    const displays = [new Intl.DisplayNames(["en"], { type: "region" }), new Intl.DisplayNames(["zh"], { type: "region" })];
-    countryNames = [...catalog().countries].flatMap(code => displays.map(display => ({ code, name: display.of(code) ?? code })));
-  }
+  const index = getCountryNameIndex();
   // Mongolia inside Inner Mongolia is not a separate country disclosure.
-  const text = raw.replace(/内蒙古|inner\s+mongolia|nei\s+mongol/giu, " ");
-  if (countryNames.some(({ code, name }) => code !== expected && hasLocationTextAlias(text, name))) return true;
-  return text.split(/[，,、;；/|()（）]+/u).some(part => {
-    const code = resolveLegacyCountryCode(part) ?? (catalog().countries.has(part.trim().toUpperCase()) ? part.trim().toUpperCase() : undefined);
-    return code !== undefined && code !== expected;
-  });
+  const text = raw.replace(INNER_MONGOLIA_RE, " ");
+  const normalizedText = normalized(text);
+  if (ASCII_LATIN_RE.test(normalizedText)) {
+    const words = normalizedText.match(LETTER_WORD_RE);
+    if (words) {
+      for (let i = 0; i < words.length; i++) {
+        const entries = index.latinByFirstWord.get(words[i]!);
+        if (!entries) continue;
+        for (let j = 0; j < entries.length; j++) {
+          const entry = entries[j]!;
+          if (entry.code === expected) continue;
+          if (entry.singleWord || aliasRegexFor(entry.term).test(normalizedText)) return true;
+        }
+      }
+    }
+    for (let i = 0; i < index.latinFallback.length; i++) {
+      const entry = index.latinFallback[i]!;
+      if (entry.code !== expected && aliasRegexFor(entry.term).test(normalizedText)) return true;
+    }
+  }
+  for (let i = 0; i < normalizedText.length; i++) {
+    const entries = index.nonLatinByFirstChar.get(normalizedText.charCodeAt(i));
+    if (!entries) continue;
+    for (let j = 0; j < entries.length; j++) {
+      const entry = entries[j]!;
+      if (entry.code !== expected && normalizedText.startsWith(entry.term, i)) return true;
+    }
+  }
+  const countries = catalog().countries;
+  const parts = text.split(COUNTRY_SPLIT_RE);
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i]!;
+    const trimmed = part.trim().toUpperCase();
+    const code = resolveLegacyCountryCode(part) ?? (countries.has(trimmed) ? trimmed : undefined);
+    if (code !== undefined && code !== expected) return true;
+  }
+  return false;
 }

@@ -3,7 +3,7 @@ import { AtlasDatasetSchema, CountryCodeSchema, EntityIdSchema, type AtlasDatase
 import { deriveEntityId } from "./identity.js";
 import { normalizeCompensation, salaryMetric, FxSnapshotSchema, type FxSnapshot } from "./compensation.js";
 import { distanceToLocations, evaluateLocationDistance, Wgs84CoordinateSchema } from "./geo.js";
-import { classifyCompany, CompanyColorConfigSchema, resolveCompanyColor, type CompanyColorConfig } from "./colors.js";
+import { classifyCompany, CompanyColorConfigSchema, createCompanyColorResolver, type CompanyColorConfig, type CompanyColorMatch } from "./colors.js";
 import { normalizeGeographicName } from "./geocoding.js";
 import { splitDisclosedLocationText } from "./disclosed-locations.js";
 import { MapReferencesResultSchema, type MapReferencesResult } from "./map-references.js";
@@ -12,6 +12,11 @@ import { createJobQueryIndex, type JobQueryIndex, type QueryIndexContext } from 
 import { analyzeAiJobRelevance } from "./ai-job-relevance.js";
 import { latestListingPublication, matchPublicationAgeDays, publicationAgeDays, PublicationFilterSchema } from "./publication.js";
 import { matchCardSalary, SalaryBandSchema } from "./salary-bands.js";
+import {
+  EmploymentSignalFilterSchema, EnglishSignalSchema, RemoteEligibleRegionGroupSchema, TeamRoleSignalSchema, WorkArrangementSignalSchema,
+  extractForeignDecisionSignals, hasForeignDecisionSignals, matchesForeignSignalFilters, matchesRemoteEligibleRegionGroups,
+  type ForeignDecisionSignals,
+} from "./foreign-signals.js";
 
 const ids = () => z.array(z.string().trim().min(1).max(240)).max(200).default([]);
 const entityIds = () => z.array(EntityIdSchema).max(200).default([]);
@@ -44,6 +49,11 @@ export const JobQuerySchema = z.object({
   ownershipKinds: z.array(z.enum(["state", "private", "dispersed", "joint", "unknown"])).max(5).default([]), sourceIds: entityIds(),
   employmentTypes: z.array(z.enum(["social", "campus", "internship", "unknown"])).max(4).default([]),
   workModes: z.array(z.enum(["on-site", "hybrid", "remote", "unknown"])).max(4).default([]),
+  employmentSignals: z.array(EmploymentSignalFilterSchema).max(3).optional(),
+  workArrangementSignals: z.array(WorkArrangementSignalSchema).max(3).optional(),
+  englishSignals: z.array(EnglishSignalSchema).max(2).optional(),
+  teamRoleSignals: z.array(TeamRoleSignalSchema).max(3).optional(),
+  remoteEligibleRegionGroups: z.array(RemoteEligibleRegionGroupSchema).max(3).optional(),
   statuses: z.array(z.enum(["open", "closed", "unknown"])).min(1).max(3).default(["open", "unknown"]),
   includeUnknownLocations: z.boolean().default(true),
   salary: z.object({
@@ -102,10 +112,11 @@ export type JobSearchItem = {
   salarySelection: "none" | "single" | "equivalent" | "ambiguous";
   salaryLocationScope: "bound" | "unscoped";
   distance?: ReturnType<typeof distanceToLocations>;
-  color: ReturnType<typeof resolveCompanyColor>;
+  color: CompanyColorMatch;
   relevance: number; matchedFields: string[];
   sources: Array<{ sourceId: string; label: string; url?: string; listingId: string }>;
   mapReferences?: ResolvedCityMapReference[];
+  foreignSignals?: ForeignDecisionSignals;
 };
 export type MapDisplayGrade = "building" | "street" | "address" | "city";
 export type MapBucket = {
@@ -131,7 +142,11 @@ export type JobQueryResult = {
 
 const technicalAliases: Record<string, string> = { "dotnet": "dotnet", "csharp": "csharp", "cpp": "cpp", "js": "javascript", "ts": "typescript" };
 const exactTechnicalTerms = new Set(["cpp", "csharp", "dotnet"]);
-const asciiWord = (value: string | undefined) => value !== undefined && /^[a-z0-9_]$/.test(value);
+const HAN_RE = /\p{Script=Han}/u;
+const HAN_FUZZY_TERM_RE = /^\p{Script=Han}{3,}$/u;
+function isAsciiWordCode(code: number): boolean {
+  return (code >= 97 && code <= 122) || (code >= 48 && code <= 57) || code === 95;
+}
 const compareIds = (left: string, right: string) => left < right ? -1 : left > right ? 1 : 0;
 
 export const DEFAULT_TECHNICAL_ALIASES: Record<string, string[]> = {
@@ -141,7 +156,7 @@ export const DEFAULT_TECHNICAL_ALIASES: Record<string, string[]> = {
   ],
   dotnet: [
     "csharp", "c#", ".net", "dotnet", "asp.net", "asp.net core", ".net core", "wpf", "winform", "winforms",
-    "上位机", "工控上位机", "上位机开发", "上位机软件", "avalonia"
+    "上位机", "工控上位机", "上位机开发", "上位机软件", "avalonia", "entity framework", "blazor"
   ],
   上位机: [
     "上位机", "csharp", "c#", ".net", "dotnet", "wpf", "winform", "winforms",
@@ -157,46 +172,163 @@ export const DEFAULT_TECHNICAL_ALIASES: Record<string, string[]> = {
     "winform", "winforms", "csharp", "c#", ".net", "dotnet", "上位机"
   ],
   java: [
-    "java", "spring", "springboot", "spring boot", "springcloud", "spring cloud", "mybatis", "jvm", "后端开发", "微服务"
+    "java", "spring", "springboot", "spring boot", "springcloud", "spring cloud", "mybatis", "jvm", "后端开发", "微服务", "dubbo", "kafka"
   ],
   python: [
-    "python", "django", "flask", "fastapi", "pytorch", "tensorflow", "数据分析", "爬虫", "ai算法", "大模型"
+    "python", "django", "flask", "fastapi", "pytorch", "tensorflow", "数据分析", "爬虫", "ai算法", "大模型", "pandas"
   ],
   cpp: [
-    "cpp", "c++", "qt", "嵌入式", "底层开发", "系统软件", "音视频", "音视频开发"
+    "cpp", "c++", "qt", "嵌入式", "底层开发", "系统软件", "音视频", "音视频开发", "linux c++", "cmake"
   ],
   前端: [
-    "前端", "vue", "vuejs", "vue.js", "react", "reactjs", "typescript", "javascript", "web前端", "h5", "uniapp"
+    "前端", "前端开发", "web前端", "frontend", "front end", "vue", "vuejs", "vue.js", "react", "reactjs", "typescript", "javascript", "h5", "uniapp", "nextjs"
+  ],
+  前端开发: [
+    "前端", "前端开发", "web前端", "frontend", "front end", "vue", "react", "typescript", "javascript"
+  ],
+  frontend: [
+    "frontend", "front end", "前端", "前端开发", "web前端", "react", "vue", "typescript", "javascript", "nextjs"
+  ],
+  react: [
+    "react", "reactjs", "next.js", "nextjs", "typescript", "javascript", "前端", "frontend"
+  ],
+  vue: [
+    "vue", "vuejs", "vue.js", "vue3", "nuxt", "typescript", "javascript", "前端", "web前端"
+  ],
+  javascript: [
+    "javascript", "typescript", "react", "vue", "nodejs", "node.js", "前端", "frontend"
+  ],
+  typescript: [
+    "typescript", "javascript", "react", "vue", "nodejs", "node.js", "前端", "frontend", "fullstack"
+  ],
+  后端: [
+    "后端", "后端开发", "服务端", "服务端开发", "backend", "back end", "微服务", "分布式", "java", "golang", "python", "dotnet", "nodejs"
+  ],
+  后端开发: [
+    "后端", "后端开发", "服务端", "服务端开发", "backend", "微服务", "分布式", "java", "golang", "python", "dotnet"
+  ],
+  backend: [
+    "backend", "back end", "后端", "后端开发", "服务端开发", "microservices", "distributed", "java", "golang", "python", "dotnet", "nodejs"
+  ],
+  全栈: [
+    "全栈", "全栈开发", "全栈工程师", "fullstack", "full stack", "react", "nodejs", "typescript"
+  ],
+  fullstack: [
+    "fullstack", "full stack", "全栈", "全栈开发", "全栈工程师", "react", "nodejs", "typescript"
   ],
   golang: [
-    "golang", "go", "go语言", "gin", "gorm"
+    "golang", "go", "go语言", "go开发", "gin", "gorm", "云原生", "kubernetes"
+  ],
+  go: [
+    "golang", "go", "go语言", "go开发", "gin", "gorm", "云原生"
   ],
   rust: [
-    "rust", "cargo", "系统编程", "底层开发"
+    "rust", "cargo", "tokio", "系统编程", "底层开发"
+  ],
+  ai: [
+    "ai", "人工智能", "大模型", "llm", "agent", "智能体", "aigc", "rag", "机器学习", "machine learning", "深度学习", "算法工程师", "pytorch"
+  ],
+  人工智能: [
+    "人工智能", "ai", "大模型", "llm", "agent", "智能体", "机器学习", "深度学习", "算法工程师", "视觉算法", "nlp"
+  ],
+  大模型: [
+    "大模型", "大语言模型", "llm", "agent", "智能体", "rag", "aigc", "prompt", "langchain", "transformer", "nlp", "算法工程师"
+  ],
+  llm: [
+    "llm", "large language model", "大模型", "大语言模型", "agent", "智能体", "rag", "aigc", "generative ai", "nlp"
+  ],
+  agent: [
+    "agent", "ai agent", "智能体", "大模型", "llm", "rag", "langchain", "multi agent", "workflow"
+  ],
+  智能体: [
+    "智能体", "agent", "ai agent", "大模型", "llm", "rag", "aigc"
+  ],
+  算法: [
+    "算法", "算法工程师", "机器学习", "深度学习", "大模型", "llm", "计算机视觉", "cv", "nlp", "推荐算法", "pytorch"
+  ],
+  产品经理: [
+    "产品经理", "产品", "product manager", "pm", "ai产品经理", "b端产品", "商业化产品"
+  ],
+  测试: [
+    "测试", "测试工程师", "测试开发", "软件测试", "qa", "自动化测试", "sdet", "quality assurance"
+  ],
+  运维: [
+    "运维", "运维工程师", "devops", "sre", "云原生", "kubernetes", "k8s", "docker", "linux运维", "platform engineer"
+  ],
+  devops: [
+    "devops", "sre", "运维", "运维工程师", "kubernetes", "k8s", "docker", "ci cd", "terraform", "cloud engineer"
+  ],
+  嵌入式: [
+    "嵌入式", "嵌入式开发", "嵌入式软件", "embedded", "firmware", "单片机", "stm32", "rtos", "arm", "驱动开发", "mcu"
+  ],
+  机器人: [
+    "机器人", "机器人算法", "具身智能", "robotics", "ros", "ros2", "slam", "运动控制", "机械臂", "自动驾驶"
+  ],
+  数据分析: [
+    "数据分析", "数据分析师", "商业分析", "data analyst", "bi", "sql", "数据挖掘", "数据科学", "data scientist"
   ],
 };
+const TECHNICAL_ALIAS_WORD_RE = /(?<![\p{L}\p{N}_])(?:js|ts)(?![\p{L}\p{N}_])/gu;
 export function normalizeSearchText(value: string): string {
   return value.normalize("NFKC").toLowerCase()
     .replace(/(?<![a-z0-9_])\.net(?=$|[^a-z_])|(?<=\basp)\.net(?=$|[^a-z_])|(?<=\bvb)\.net(?=$|[^a-z_])/g, " dotnet ")
     .replace(/(?<![a-z0-9_])c\+\+/g, " cpp ").replace(/(?<![a-z0-9_])c#/g, " csharp ")
-    .replace(/[\p{L}\p{N}_]+/gu, (word) => Object.hasOwn(technicalAliases, word) ? technicalAliases[word]! : word).replace(/[^\p{L}\p{N}_]+/gu, " ").trim().replace(/\s+/g, " ");
+    .replace(TECHNICAL_ALIAS_WORD_RE, (word) => technicalAliases[word]!)
+    .replace(/[^\p{L}\p{N}_]+/gu, " ").trim().replace(/\s+/g, " ");
+}
+
+type CompiledCandidate = {
+  term: string;
+  asciiStart: boolean;
+  asciiEnd: boolean;
+  isExactTech: boolean;
+  hanGrams?: string[];
+  hanThreshold: number;
+  canFuzzyWord: boolean;
+  maxEdit: number;
+  wordCache?: Map<string, boolean>;
+};
+
+function compileCandidate(term: string, withWordCache: boolean): CompiledCandidate {
+  const asciiStart = term.length > 0 && isAsciiWordCode(term.charCodeAt(0));
+  const asciiEnd = term.length > 0 && isAsciiWordCode(term.charCodeAt(term.length - 1));
+  const isExactTech = exactTechnicalTerms.has(term);
+  if (!isExactTech && HAN_FUZZY_TERM_RE.test(term)) {
+    const gramSet = new Set<string>();
+    for (let i = 0; i < term.length - 1; i++) gramSet.add(term.slice(i, i + 2));
+    const hanGrams = [...gramSet];
+    return {
+      term, asciiStart, asciiEnd, isExactTech,
+      hanGrams, hanThreshold: Math.max(2, Math.ceil(hanGrams.length * 0.65)),
+      canFuzzyWord: false, maxEdit: 0,
+    };
+  }
+  const canFuzzyWord = !isExactTech && term.length >= 4 && !HAN_RE.test(term);
+  return {
+    term, asciiStart, asciiEnd, isExactTech,
+    hanThreshold: 0,
+    canFuzzyWord,
+    maxEdit: term.length >= 8 ? 2 : 1,
+    ...(canFuzzyWord && withWordCache ? { wordCache: new Map<string, boolean>() } : {}),
+  };
 }
 
 /** Literal substring matching keeps symbol-bearing languages distinct from C and near spellings. */
-function containsNormalizedPhrase(haystack: string, term: string): boolean {
+function containsCompiledPhrase(haystack: string, term: string, asciiStart: boolean, asciiEnd: boolean): boolean {
   if (!term) return false;
-  const words = term.split(" ");
-  const asciiStart = asciiWord(words[0]![0]);
-  const asciiEnd = asciiWord(words.at(-1)!.slice(-1));
+  const termLen = term.length;
+  const hayLen = haystack.length;
   let offset = haystack.indexOf(term);
   while (offset !== -1) {
-    const end = offset + term.length;
-    if ((!asciiStart || !asciiWord(haystack[offset - 1])) && (!asciiEnd || !asciiWord(haystack[end]))) {
+    const end = offset + termLen;
+    const prevOk = !asciiStart || offset === 0 || !isAsciiWordCode(haystack.charCodeAt(offset - 1));
+    const nextOk = !asciiEnd || end === hayLen || !isAsciiWordCode(haystack.charCodeAt(end));
+    if (prevOk && nextOk) {
       let firstStart = offset, firstEnd = offset, lastStart = end, lastEnd = end;
-      while (asciiWord(haystack[firstStart - 1])) firstStart--;
-      while (asciiWord(haystack[firstEnd])) firstEnd++;
-      while (asciiWord(haystack[lastStart - 1])) lastStart--;
-      while (asciiWord(haystack[lastEnd])) lastEnd++;
+      while (firstStart > 0 && isAsciiWordCode(haystack.charCodeAt(firstStart - 1))) firstStart--;
+      while (firstEnd < hayLen && isAsciiWordCode(haystack.charCodeAt(firstEnd))) firstEnd++;
+      while (lastStart > 0 && isAsciiWordCode(haystack.charCodeAt(lastStart - 1))) lastStart--;
+      while (lastEnd < hayLen && isAsciiWordCode(haystack.charCodeAt(lastEnd))) lastEnd++;
       const startsInsideTechnical = firstStart < offset && exactTechnicalTerms.has(haystack.slice(firstStart, firstEnd));
       const endsInsideTechnical = lastEnd > end && exactTechnicalTerms.has(haystack.slice(lastStart, lastEnd));
       if (!startsInsideTechnical && !endsInsideTechnical) return true;
@@ -206,28 +338,63 @@ function containsNormalizedPhrase(haystack: string, term: string): boolean {
   return false;
 }
 
+function containsNormalizedPhrase(haystack: string, term: string): boolean {
+  if (!term) return false;
+  return containsCompiledPhrase(haystack, term, isAsciiWordCode(term.charCodeAt(0)), isAsciiWordCode(term.charCodeAt(term.length - 1)));
+}
+
 /** Shared source-scope phrase check; no fuzzy rewrite of an upstream keyword or original record. */
 export function includesSearchText(haystack: string, term: string): boolean {
   return containsNormalizedPhrase(normalizeSearchText(haystack), normalizeSearchText(term));
 }
 
+let editPrev = new Int32Array(64);
+let editBeforePrev = new Int32Array(64);
+let editCurr = new Int32Array(64);
+
 /** Bounded edit distance over word candidates; short technical tokens retain exact meaning. */
-function closeWord(a: string, b: string): boolean {
-  const max = a.length >= 8 ? 2 : 1;
-  if (a.length < 4 || Math.abs(a.length - b.length) > max || /\p{Script=Han}/u.test(a + b)) return false;
-  let previous = Array.from({ length: b.length + 1 }, (_, i) => i);
-  let beforePrevious: number[] = [];
-  for (let i = 1; i <= a.length; i++) {
-    const current = [i];
-    for (let j = 1; j <= b.length; j++) {
-      let cost = Math.min(current[j - 1]! + 1, previous[j]! + 1, previous[j - 1]! + (a[i - 1] === b[j - 1] ? 0 : 1));
-      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) cost = Math.min(cost, beforePrevious[j - 2]! + 1);
-      current.push(cost);
-    }
-    if (Math.min(...current) > max) return false;
-    beforePrevious = previous; previous = current;
+function closeWord(a: string, b: string, skipHanCheck = false): boolean {
+  const aLen = a.length;
+  const bLen = b.length;
+  const max = aLen >= 8 ? 2 : 1;
+  if (aLen < 4 || Math.abs(aLen - bLen) > max) return false;
+  if (!skipHanCheck && (HAN_RE.test(a) || HAN_RE.test(b))) return false;
+  const needed = bLen + 1;
+  if (editPrev.length < needed) {
+    const cap = Math.max(needed, editPrev.length * 2);
+    editPrev = new Int32Array(cap);
+    editBeforePrev = new Int32Array(cap);
+    editCurr = new Int32Array(cap);
   }
-  return previous[b.length]! <= max;
+  let previous = editPrev;
+  let beforePrevious = editBeforePrev;
+  let current = editCurr;
+  for (let j = 0; j <= bLen; j++) previous[j] = j;
+  for (let i = 1; i <= aLen; i++) {
+    const ai = a.charCodeAt(i - 1);
+    const aiPrev = i > 1 ? a.charCodeAt(i - 2) : -1;
+    current[0] = i;
+    let rowMin = i;
+    for (let j = 1; j <= bLen; j++) {
+      const bj = b.charCodeAt(j - 1);
+      const del = previous[j]! + 1;
+      const ins = current[j - 1]! + 1;
+      const sub = previous[j - 1]! + (ai === bj ? 0 : 1);
+      let cost = del < ins ? (del < sub ? del : sub) : (ins < sub ? ins : sub);
+      if (i > 1 && j > 1 && ai === b.charCodeAt(j - 2) && aiPrev === bj) {
+        const trans = beforePrevious[j - 2]! + 1;
+        if (trans < cost) cost = trans;
+      }
+      current[j] = cost;
+      if (cost < rowMin) rowMin = cost;
+    }
+    if (rowMin > max) return false;
+    const tmp = beforePrevious;
+    beforePrevious = previous;
+    previous = current;
+    current = tmp;
+  }
+  return previous[bLen]! <= max;
 }
 
 /** Shared matching quality for a normalized field and one normalized query term.
@@ -238,13 +405,56 @@ export function getSearchTermMatchQuality(haystack: string, term: string, fuzzy:
 
 function groupFuzzyWords(text: string): Map<number, string[]> {
   const groups = new Map<number, string[]>();
-  for (const word of new Set(text.split(" "))) {
-    if (exactTechnicalTerms.has(word)) continue;
-    const group = groups.get(word.length);
+  const seen = new Set<string>();
+  const parts = text.split(" ");
+  for (let i = 0; i < parts.length; i++) {
+    const word = parts[i]!;
+    const len = word.length;
+    if (len < 2 || exactTechnicalTerms.has(word) || seen.has(word) || HAN_RE.test(word)) continue;
+    seen.add(word);
+    const group = groups.get(len);
     if (group) group.push(word);
-    else groups.set(word.length, [word]);
+    else groups.set(len, [word]);
   }
   return groups;
+}
+
+function fuzzyQualityForCompiled(
+  haystack: string,
+  candidate: CompiledCandidate,
+  getGroupedWords: () => Map<number, string[]>,
+): number {
+  if (candidate.hanGrams) {
+    let hits = 0;
+    const grams = candidate.hanGrams;
+    const threshold = candidate.hanThreshold;
+    for (let i = 0; i < grams.length; i++) {
+      if (haystack.includes(grams[i]!)) {
+        hits++;
+        if (hits >= threshold) return 0.55;
+      }
+    }
+    return 0;
+  }
+  if (!candidate.canFuzzyWord) return 0;
+  const groups = getGroupedWords();
+  const max = candidate.maxEdit;
+  const term = candidate.term;
+  const words = candidate.wordCache;
+  for (let length = term.length - max; length <= term.length + max; length++) {
+    const bucket = groups.get(length);
+    if (!bucket) continue;
+    for (let i = 0; i < bucket.length; i++) {
+      const word = bucket[i]!;
+      let matched = words?.get(word);
+      if (matched === undefined) {
+        matched = closeWord(term, word, true);
+        if (words && words.size < 4096) words.set(word, matched);
+      }
+      if (matched) return 0.6;
+    }
+  }
+  return 0;
 }
 
 function matchQuality(
@@ -256,13 +466,15 @@ function matchQuality(
 ): number {
   if (containsNormalizedPhrase(haystack, term)) return 1;
   if (!fuzzy || exactTechnicalTerms.has(term)) return 0;
-  if (/^\p{Script=Han}{3,}$/u.test(term)) {
+  if (HAN_FUZZY_TERM_RE.test(term)) {
     const grams = new Set(Array.from({ length: term.length - 1 }, (_, i) => term.slice(i, i + 2)));
     const hits = [...grams].filter((gram) => haystack.includes(gram)).length;
     return hits >= Math.max(2, Math.ceil(grams.size * 0.65)) ? 0.55 : 0;
   }
-  if (term.length < 4) return 0;
+  if (term.length < 4 || HAN_RE.test(term)) return 0;
+  const max = term.length >= 8 ? 2 : 1;
   const matchesWord = (word: string) => {
+    if (Math.abs(term.length - word.length) > max) return false;
     const cached = words?.get(word);
     if (cached !== undefined) return cached;
     const matches = closeWord(term, word);
@@ -275,7 +487,6 @@ function matchQuality(
     // Reuse this description's tokens across aliases and AND terms. The edit
     // distance cannot match a token outside the same UTF-16 length window.
     const groups = descriptionWords();
-    const max = term.length >= 8 ? 2 : 1;
     for (let length = term.length - max; length <= term.length + max; length++) {
       if (groups.get(length)?.some(matchesWord)) return 0.6;
     }
@@ -292,7 +503,7 @@ function lookupAliases(term: string, aliases?: Record<string, string[]>): string
   return [];
 }
 
-function searchScore(job: CanonicalJob, company: Company, locations: JobLocation[], query: JobQuery, alternatives: string[][], index?: QueryIndexContext, wordMatches?: Map<string, Map<string, boolean>>): { score: number; fields: string[] } | undefined {
+function searchScore(job: CanonicalJob, company: Company, locations: JobLocation[], query: JobQuery, alternatives: CompiledCandidate[][], index?: QueryIndexContext): { score: number; fields: string[] } | undefined {
   if (!query.search?.text) return { score: 0, fields: [] };
   const normalized = index?.fields(job, company, locations) ?? ([
     ["title", 5, job.title.value], ["company", 4, company.names.join(" ")],
@@ -301,25 +512,56 @@ function searchScore(job: CanonicalJob, company: Company, locations: JobLocation
     ["description", 1, job.description],
   ] as Array<[string, number, string]>).map(([field, weight, value]) => ({ field, weight, value: normalizeSearchText(value) }));
   if (!alternatives.length) return { score: 0, fields: [] };
-  const description = normalized.find(field => field.field === "description")?.value ?? "";
+  const fuzzy = query.search.mode === "fuzzy";
   let groupedDescription: Map<number, string[]> | undefined;
-  const descriptionWords = () => groupedDescription ??= groupFuzzyWords(description);
+  const fieldWordGroups: Array<Map<number, string[]> | undefined> = new Array(normalized.length);
+  const getFieldWords = (fieldIndex: number): Map<number, string[]> => {
+    const field = normalized[fieldIndex]!;
+    if (field.field === "description") {
+      if (groupedDescription) return groupedDescription;
+      const cached = index?.fuzzyDescriptionWords.get(job.id);
+      if (cached) { groupedDescription = cached; return cached; }
+      groupedDescription = groupFuzzyWords(field.value);
+      index?.fuzzyDescriptionWords.set(job.id, groupedDescription);
+      return groupedDescription;
+    }
+    let grouped = fieldWordGroups[fieldIndex];
+    if (!grouped) {
+      grouped = groupFuzzyWords(field.value);
+      fieldWordGroups[fieldIndex] = grouped;
+    }
+    return grouped;
+  };
   let score = 0;
   const matched = new Set<string>();
-  for (const candidates of alternatives) {
+  for (let a = 0; a < alternatives.length; a++) {
+    const candidates = alternatives[a]!;
     let best = 0;
-    for (const field of normalized) {
+    for (let f = 0; f < normalized.length; f++) {
+      const field = normalized[f]!;
+      const value = field.value;
+      if (!value) continue;
       let quality = 0;
-      for (const candidate of candidates) {
-        let words = wordMatches?.get(candidate);
-        if (wordMatches && !words) { words = new Map(); wordMatches.set(candidate, words); }
-        const candidateQuality = matchQuality(field.value, candidate, query.search!.mode === "fuzzy", words, field.field === "description" ? descriptionWords : undefined);
-        if (candidateQuality > quality) {
-          quality = candidateQuality;
-          if (quality === 1) break;
+      // Pass 1: check all exact phrase candidates before any fuzzy tokenization or edit distance.
+      for (let c = 0; c < candidates.length; c++) {
+        const candidate = candidates[c]!;
+        if (containsCompiledPhrase(value, candidate.term, candidate.asciiStart, candidate.asciiEnd)) {
+          quality = 1;
+          break;
         }
       }
-      if (quality) { matched.add(field.field); best = Math.max(best, quality * field.weight); }
+      // Pass 2: fuzzy matching only when no exact alias matched this field.
+      if (fuzzy && quality === 0) {
+        const getWords = () => getFieldWords(f);
+        for (let c = 0; c < candidates.length; c++) {
+          const candidateQuality = fuzzyQualityForCompiled(value, candidates[c]!, getWords);
+          if (candidateQuality > quality) {
+            quality = candidateQuality;
+            if (quality >= 0.6) break;
+          }
+        }
+      }
+      if (quality) { matched.add(field.field); const weighted = quality * field.weight; if (weighted > best) best = weighted; }
     }
     if (!best) return undefined;
     score += best;
@@ -442,14 +684,29 @@ export async function queryJobs(inputDataset: AtlasDataset, input: JobQueryInput
   return executeJobQuery(inputDataset, input, inputOptions);
 }
 
+const validatedMapReferencesCache = new WeakMap<object, { parsed: MapReferencesResult; digest: Promise<string> }>();
+
 /** @internal Shared reference/index executor; indexed state is never accepted from a wire request. */
 export async function executeJobQuery(inputDataset: AtlasDataset, input: JobQueryInput, inputOptions: QueryOptions = {}, index?: QueryIndexContext): Promise<JobQueryResult> {
   const parsed = JobQuerySchema.safeParse(input);
   if (!parsed.success) throw new JobQueryError("invalid-query", "岗位查询参数不受支持。");
   const query = parsed.data;
-  const parsedOptions = QueryOptionsSchema.safeParse(inputOptions);
+  let cachedMapRef: { parsed: MapReferencesResult; digest: Promise<string> } | undefined;
+  let optionsToParse: QueryOptions = inputOptions;
+  if (inputOptions.mapReferences && typeof inputOptions.mapReferences === "object") {
+    cachedMapRef = validatedMapReferencesCache.get(inputOptions.mapReferences);
+    if (!cachedMapRef) {
+      const mrParsed = MapReferencesResultSchema.safeParse(inputOptions.mapReferences);
+      if (!mrParsed.success) throw new JobQueryError("invalid-query", "查询上下文不受支持。");
+      cachedMapRef = { parsed: mrParsed.data, digest: fingerprint(mrParsed.data) };
+      validatedMapReferencesCache.set(inputOptions.mapReferences, cachedMapRef);
+      validatedMapReferencesCache.set(mrParsed.data, cachedMapRef);
+    }
+    optionsToParse = { ...inputOptions, mapReferences: undefined };
+  }
+  const parsedOptions = QueryOptionsSchema.safeParse(optionsToParse);
   if (!parsedOptions.success) throw new JobQueryError("invalid-query", "查询上下文不受支持。");
-  const options = parsedOptions.data;
+  const options = cachedMapRef ? { ...parsedOptions.data, mapReferences: cachedMapRef.parsed } : parsedOptions.data;
   // Freeze derived values for the UTC calendar day so cursors survive separate requests.
   const asOf = `${new Date(options.now ?? Date.now()).toISOString().slice(0, 10)}T00:00:00.000Z`;
   const publicationAsOf = query.publication ? options.now ?? asOf : undefined;
@@ -458,7 +715,8 @@ export async function executeJobQuery(inputDataset: AtlasDataset, input: JobQuer
   if ((query.distance || query.sort.field === "distance") && (!options.anchor || options.anchor.ref !== query.distance?.anchorRef)) throw new JobQueryError("anchor-required", "请先设置本次查询的本地距离参照点。");
   const { cursor, ...page } = query.page;
   const datasetFingerprint = index ? (index.fingerprint ??= fingerprint(dataset)) : fingerprint(dataset);
-  const queryId = await deriveEntityId("query", [await fingerprint({ ...query, page }), await datasetFingerprint, await fingerprint({ domestic: options.domesticCountryCodes ?? ["CN", "HK", "MO", "TW"], fx: options.fx, asOf, publicationAsOf, aliases: options.aliases, colors: options.colorConfig, ...(options.mapReferences ? { mapReferences: options.mapReferences } : {}) })]);
+  const mapRefDigest = cachedMapRef ? await cachedMapRef.digest : undefined;
+  const queryId = await deriveEntityId("query", [await fingerprint({ ...query, page }), await datasetFingerprint, await fingerprint({ domestic: options.domesticCountryCodes ?? ["CN", "HK", "MO", "TW"], fx: options.fx, asOf, publicationAsOf, aliases: options.aliases, colors: options.colorConfig, ...(mapRefDigest ? { mapRefDigest } : {}) })]);
   let offset = 0;
   if (cursor) {
     const match = /^(query_[a-f0-9]{64}):(\d+)$/.exec(cursor);
@@ -467,14 +725,15 @@ export async function executeJobQuery(inputDataset: AtlasDataset, input: JobQuer
   }
   const { page: ignoredPage, ...filters } = query;
   void ignoredPage;
-  const { now: ignoredNow, ...comparisonOptions } = options;
-  void ignoredNow;
-  const key = JSON.stringify([filters, comparisonOptions, asOf, publicationAsOf]);
+  const { now: ignoredNow, mapReferences: ignoredMapRefs, ...lightComparisonOptions } = options;
+  void ignoredNow; void ignoredMapRefs;
+  const comparisonKey = mapRefDigest ? { ...lightComparisonOptions, mapRefDigest } : lightComparisonOptions;
+  const key = JSON.stringify([filters, comparisonKey, asOf, publicationAsOf]);
   let plan = index?.plans.get(key);
   if (!plan) {
     const { sort: ignoredSort, mapLevel: ignoredLevel, ...matchingFilters } = filters;
     void ignoredSort; void ignoredLevel;
-    const matchKey = JSON.stringify([matchingFilters, comparisonOptions, asOf, publicationAsOf]);
+    const matchKey = JSON.stringify([matchingFilters, comparisonKey, asOf, publicationAsOf]);
     let matches = index?.matches.get(matchKey);
     if (!matches) {
       matches = computeMatches(dataset, query, options, asOf, publicationAsOf, index);
@@ -485,7 +744,7 @@ export async function executeJobQuery(inputDataset: AtlasDataset, input: JobQuer
       }
     } else if (index) { index.matches.delete(matchKey); index.matches.set(matchKey, matches); }
     plan = matches.then(result => {
-      const items = sortQueryItems(result.items, query);
+      const items = sortQueryItems(result.items, query, index);
       return { ...result, items, mapBuckets: [...buildMapBuckets(items, query.mapLevel), ...buildCityReferenceBuckets(items, query.mapLevel)] };
     });
     if (index) {
@@ -495,8 +754,15 @@ export async function executeJobQuery(inputDataset: AtlasDataset, input: JobQuer
     }
   } else if (index) { index.plans.delete(key); index.plans.set(key, plan); }
   const result = await plan;
+  const pageItems = result.items.slice(offset, offset + query.page.limit).map((item) => {
+    if (item.foreignSignals !== undefined) return item;
+    const signals = index
+      ? index.foreignSignals(item.job)
+      : extractForeignDecisionSignals({ title: item.job.title.value, description: item.job.description });
+    return hasForeignDecisionSignals(signals) ? { ...item, foreignSignals: signals } : item;
+  });
   return { ...result, queryId, normalizedQuery: query,
-    items: result.items.slice(offset, offset + query.page.limit),
+    items: pageItems,
     ...(offset + query.page.limit < result.items.length ? { nextCursor: `${queryId}:${offset + query.page.limit}` } : {}),
   };
 }
@@ -514,33 +780,74 @@ async function computeMatches(dataset: AtlasDataset, query: JobQuery, options: z
   const sources = index?.sources ?? new Map(dataset.sources.map((source) => [source.sourceId, source]));
   const publicationObservations = publicationAsOf ? new Map(dataset.observations.map(row => [row.id, row])) : undefined;
   const publicationTime = publicationAsOf ? Date.parse(publicationAsOf) : NaN;
-  const alternatives = normalizeSearchText(query.search?.text ?? "").split(" ").filter(Boolean)
-    .map(term => [...new Set([term, ...lookupAliases(term, options.aliases).map(normalizeSearchText).filter(Boolean)])]);
-  const wordMatches = index ? new Map<string, Map<string, boolean>>() : undefined;
+  const withWordCache = Boolean(index);
+  const alternatives: CompiledCandidate[][] = normalizeSearchText(query.search?.text ?? "").split(" ").filter(Boolean)
+    .map(term => [...new Set([term, ...lookupAliases(term, options.aliases).map(normalizeSearchText).filter(Boolean)])]
+      .map(candidate => compileCandidate(candidate, withWordCache)));
   const domestic = new Set(options.domesticCountryCodes ?? ["CN", "HK", "MO", "TW"]);
   const workRegionText = query.workRegionText === undefined ? undefined : normalizeGeographicName(query.workRegionText);
   const workRegionGroups = (query.workRegionGroups ?? []).map((group) => group.map(normalizeGeographicName));
   const hasLocationFilter = query.workCountryCodes.length > 0 || query.workRegionIds.length > 0 || workRegionText !== undefined || workRegionGroups.length > 0;
   const selectedJobIds = query.jobIds === undefined ? undefined : new Set(query.jobIds);
   const selectedLocationIds = query.locationIds === undefined ? undefined : new Set(query.locationIds);
+  const statusSet = new Set(query.statuses);
+  const companyIdSet = query.companyIds.length ? new Set(query.companyIds) : undefined;
+  const workModeSet = query.workModes.length ? new Set(query.workModes) : undefined;
+  const employmentTypeSet = query.employmentTypes.length ? new Set(query.employmentTypes) : undefined;
+  const controllerSet = query.controllerJurisdictions.length ? new Set<string>(query.controllerJurisdictions) : undefined;
+  const ownershipSet = query.ownershipKinds.length ? new Set<string>(query.ownershipKinds) : undefined;
+  const sourceIdSet = query.sourceIds.length ? new Set(query.sourceIds) : undefined;
+  const workCountrySet = query.workCountryCodes.length ? new Set(query.workCountryCodes) : undefined;
+  const hasForeignSignalFilter = Boolean(
+    query.employmentSignals?.length
+    || query.workArrangementSignals?.length
+    || query.englishSignals?.length
+    || query.teamRoleSignals?.length,
+  );
+  const localSignals = hasForeignSignalFilter && !index ? new Map<string, ForeignDecisionSignals>() : undefined;
+  const getForeignSignals = (job: CanonicalJob) => {
+    if (index) return index.foreignSignals(job);
+    let cached = localSignals?.get(job.id);
+    if (!cached) {
+      cached = extractForeignDecisionSignals({ title: job.title.value, description: job.description });
+      localSignals?.set(job.id, cached);
+    }
+    return cached;
+  };
+  const resolveColor = createCompanyColorResolver(options.colorConfig);
+  const companyColors = new Map<string, CompanyColorMatch>();
+  const getCompanyColor = (company: Company) => {
+    let color = companyColors.get(company.id);
+    if (!color) { color = resolveColor(company); companyColors.set(company.id, color); }
+    return color;
+  };
+  const getGeographicFields = (location: JobLocation) => {
+    let fields = index?.geographicFields.get(location.id);
+    if (!fields) {
+      fields = geographicFields(location);
+      index?.geographicFields.set(location.id, fields);
+    }
+    return fields;
+  };
   const items: JobSearchItem[] = [];
   for (const job of index?.candidates(query) ?? dataset.jobs) {
     if (selectedJobIds && !selectedJobIds.has(job.id)) continue;
-    if (!query.statuses.includes(job.status) || (query.companyIds.length && !query.companyIds.includes(job.companyId)) || (query.workModes.length && !query.workModes.includes(job.workMode)) || (query.employmentTypes.length && !query.employmentTypes.includes(job.employmentType))) continue;
+    if (!statusSet.has(job.status) || (companyIdSet && !companyIdSet.has(job.companyId)) || (workModeSet && !workModeSet.has(job.workMode)) || (employmentTypeSet && !employmentTypeSet.has(job.employmentType))) continue;
     const company = companies.get(job.companyId)!;
     const facts = index?.facts.get(company.id) ?? companyFacts(company);
-    if ((query.controllerJurisdictions.length && !query.controllerJurisdictions.some((country) => facts.countries.includes(country))) || (query.ownershipKinds.length && !query.ownershipKinds.some((kind) => facts.ownership.includes(kind)))) continue;
+    if ((controllerSet && !facts.countries.some((country) => controllerSet.has(country))) || (ownershipSet && !facts.ownership.some((kind) => ownershipSet.has(kind)))) continue;
     const jobListings = job.listingIds.map((id) => listings.get(id)!);
-    const selectedListings = query.sourceIds.length ? jobListings.filter(listing => query.sourceIds.includes(listing.sourceId)) : jobListings;
-    if (query.sourceIds.length && !selectedListings.length) continue;
+    const selectedListings = sourceIdSet ? jobListings.filter(listing => sourceIdSet.has(listing.sourceId)) : jobListings;
+    if (sourceIdSet && !selectedListings.length) continue;
     const allJobLocations = job.locationIds.map((id) => locations.get(id)!);
-    const jobLocations = query.sourceIds.length ? sourceContributions(allJobLocations, selectedListings, "locationIds", jobListings.length === 1) : allJobLocations;
+    const jobLocations = sourceIdSet ? sourceContributions(allJobLocations, selectedListings, "locationIds", jobListings.length === 1) : allJobLocations;
+    const needsGeoText = workRegionText !== undefined || workRegionGroups.length > 0;
     let matchedLocations = jobLocations.filter((location) => {
-      const fields = workRegionText !== undefined || workRegionGroups.length ? geographicFields(location) : [];
-      const contains = (term: string) => fields.some(value => value.includes(term));
+      const fields = needsGeoText ? getGeographicFields(location) : undefined;
+      const contains = (term: string) => fields!.some(value => value.includes(term));
       return (!selectedLocationIds || selectedLocationIds.has(location.id))
         && (query.includeUnknownLocations || location.countryCode !== undefined)
-        && (!query.workCountryCodes.length || location.countryCode !== undefined && query.workCountryCodes.includes(location.countryCode))
+        && (!workCountrySet || location.countryCode !== undefined && workCountrySet.has(location.countryCode))
         && regionMatch(location, query.workRegionIds) && (workRegionText === undefined || contains(workRegionText))
         && workRegionGroups.every(group => group.some(contains))
         && (!query.viewport?.enabled || inBounds({ coordinates: location.coordinates ?? (job.workMode === "remote" ? undefined : cityReferences?.get(location.id)?.coordinates) }, query.viewport.bounds))
@@ -549,6 +856,7 @@ async function computeMatches(dataset: AtlasDataset, query: JobQuery, options: z
     if (selectedLocationIds && !matchedLocations.length) continue;
     const spatialFilter = !query.includeUnknownLocations || query.market !== "global" || hasLocationFilter || query.viewport?.enabled;
     if (spatialFilter && !matchedLocations.length && !(query.includeUnknownLocations && !jobLocations.length && !query.viewport?.enabled && !hasLocationFilter)) continue;
+    if (query.remoteEligibleRegionGroups?.length && !matchesRemoteEligibleRegionGroups(job, matchedLocations, query.remoteEligibleRegionGroups)) continue;
     const anchor = options.anchor ? { latitude: options.anchor.latitude, longitude: options.anchor.longitude, coordinateSystem: options.anchor.coordinateSystem } : undefined;
     if (query.distance && anchor) {
       const distanceFilter = query.distance;
@@ -559,9 +867,10 @@ async function computeMatches(dataset: AtlasDataset, query: JobQuery, options: z
       });
       if (!matchedLocations.length && (!distanceFilter.includeUnknown || distanceFilter.requireExact || jobLocations.length)) continue;
     }
-    const relevance = searchScore(job, company, matchedLocations, query, alternatives, index, wordMatches);
+    const relevance = searchScore(job, company, matchedLocations, query, alternatives, index);
     if (!relevance) continue;
     if (query.keywordLeadsOnly && !analyzeAiJobRelevance(job, query.search?.text ?? "", company.names[0]).isPenetrated) continue;
+    if (hasForeignSignalFilter && !matchesForeignSignalFilters(getForeignSignals(job), query)) continue;
     const matchedLocationIds = new Set(matchedLocations.map((location) => location.id));
     const allSalaryRecords = job.compensationIds.map((id) => compensations.get(id)!);
     // For merged jobs, a listing-wide amount from an office outside this view
@@ -570,22 +879,24 @@ async function computeMatches(dataset: AtlasDataset, query: JobQuery, options: z
     const salaryListings = officeScope
       ? selectedListings.filter(listing => sourceContributions(matchedLocations, [listing], "locationIds", false).length)
       : selectedListings;
-    const selectedSalaryRecords = query.sourceIds.length || officeScope
+    const selectedSalaryRecords = sourceIdSet || officeScope
       ? sourceContributions(allSalaryRecords, salaryListings, "compensationIds", jobListings.length === 1)
       : allSalaryRecords;
     const salaryRecords = selectedSalaryRecords.filter(compensation => !compensation.locationIds?.length || compensation.locationIds.some(id => matchedLocationIds.has(id)));
     const salaryCandidates = salaryRecords.map((compensation) => normalizeCompensation(compensation, { fx: options.fx, now: asOf, allowMonthlyEstimate: query.salary?.includeEstimates ?? true }));
     const metric = query.salary?.metric ?? "min";
     const comparable = salaryCandidates.filter((value) => value.cnyAnnual && (query.salary?.includeEstimates !== false || !value.estimated));
-    const intervals = new Set(comparable.map((value) => JSON.stringify([value.cnyAnnual!.min, value.cnyAnnual!.max])));
+    const intervals = new Set(comparable.map((value) => `${value.cnyAnnual!.min ?? ""}:${value.cnyAnnual!.max ?? ""}`));
     const salarySelection = intervals.size > 1 ? "ambiguous" : comparable.length > 1 ? "equivalent" : comparable.length ? "single" : "none";
-    const orderedSalaries = [...(comparable.length ? comparable : salaryCandidates)].sort((a, b) => Number(a.estimated) - Number(b.estimated) || Number(b.verification === "verified") - Number(a.verification === "verified") || compareIds(a.compensationId, b.compensationId));
+    const orderedSalaries = comparable.length <= 1 && salaryCandidates.length <= 1
+      ? (comparable.length ? comparable : salaryCandidates)
+      : [...(comparable.length ? comparable : salaryCandidates)].sort((a, b) => Number(a.estimated) - Number(b.estimated) || Number(b.verification === "verified") - Number(a.verification === "verified") || compareIds(a.compensationId, b.compensationId));
     const salary = salarySelection === "ambiguous" ? undefined : orderedSalaries[0];
     const salaryCny = salary ? salaryMetric(salary, metric) : undefined;
     if (!filterSalary(salary, query)) continue;
     const distance = anchor && query.distance ? distanceToLocations(anchor, matchedLocations, { allowCityEstimate: query.distance.allowCityEstimate }) : undefined;
     if (query.distance && ((!distance && !query.distance.includeUnknown) || (distance && query.distance.maxKm !== undefined && distance.km > query.distance.maxKm))) continue;
-    const color = resolveCompanyColor(company, options.colorConfig);
+    const color = getCompanyColor(company);
     const mapReferences = job.workMode === "remote" ? [] : matchedLocations.flatMap(location => cityReferences?.get(location.id) ?? []);
     const item: JobSearchItem = { job, company, locations: matchedLocations, ...(salary ? { salary } : {}), ...(salaryCny !== undefined ? { salaryCny } : {}), ...(distance ? { distance } : {}), salaryCandidates, salarySelection, salaryLocationScope: salaryRecords.some((record) => !record.locationIds?.length) ? "unscoped" : "bound", color, relevance: relevance.score, matchedFields: relevance.fields,
       ...(mapReferences.length ? { mapReferences } : {}),
@@ -601,35 +912,100 @@ async function computeMatches(dataset: AtlasDataset, query: JobQuery, options: z
   }
   const facets: JobQueryResult["facets"] = { countries: {}, controllerJurisdictions: {}, ownership: {}, sources: {} };
   let mappedJobs = 0, locationPinCount = 0, cityReferenceJobs = 0, cityReferencePinCount = 0, mapVisibleJobs = 0;
+  let unknownSalaryCount = 0, unknownDistanceCount = 0;
+  const uniqueCompanies = new Set<string>();
   for (const item of items) {
-    const mapped = new Set(item.locations.filter((l) => l.coordinates).map((l) => l.id));
-    if (mapped.size) mappedJobs++;
-    locationPinCount += mapped.size;
-    const references = new Set((item.mapReferences ?? []).map(reference => reference.locationId));
-    if (references.size) cityReferenceJobs++;
-    cityReferencePinCount += references.size;
-    if (mapped.size || references.size) mapVisibleJobs++;
-    for (const country of new Set(item.locations.map((l) => l.countryCode ?? "unknown"))) increment(facets.countries, country);
-    if (!item.locations.length) increment(facets.countries, "unknown");
+    uniqueCompanies.add(item.company.id);
+    if (item.salaryCny === undefined) unknownSalaryCount++;
+    if (!item.distance) unknownDistanceCount++;
+    let mappedCount = 0;
+    if (item.locations.length === 1) {
+      const loc = item.locations[0]!;
+      if (loc.coordinates) mappedCount = 1;
+      increment(facets.countries, loc.countryCode ?? "unknown");
+    } else if (item.locations.length === 0) {
+      increment(facets.countries, "unknown");
+    } else {
+      const mapped = new Set<string>();
+      const seenCountries = new Set<string>();
+      for (const l of item.locations) {
+        if (l.coordinates) mapped.add(l.id);
+        seenCountries.add(l.countryCode ?? "unknown");
+      }
+      mappedCount = mapped.size;
+      for (const country of seenCountries) increment(facets.countries, country);
+    }
+    if (mappedCount) mappedJobs++;
+    locationPinCount += mappedCount;
+    const refList = item.mapReferences;
+    let refCount = 0;
+    if (refList && refList.length) {
+      if (refList.length === 1) refCount = 1;
+      else refCount = new Set(refList.map(reference => reference.locationId)).size;
+      cityReferenceJobs++;
+      cityReferencePinCount += refCount;
+    }
+    if (mappedCount || refCount) mapVisibleJobs++;
     const facts = index?.facts.get(item.company.id) ?? companyFacts(item.company);
     for (const kind of facts.ownership) increment(facets.ownership, kind);
     for (const country of facts.countries) increment(facets.controllerJurisdictions, country);
-    for (const sourceId of new Set(item.sources.map((s) => s.sourceId))) increment(facets.sources, sourceId);
+    if (item.sources.length === 1) {
+      increment(facets.sources, item.sources[0]!.sourceId);
+    } else if (item.sources.length > 1) {
+      for (const sourceId of new Set(item.sources.map((s) => s.sourceId))) increment(facets.sources, sourceId);
+    }
   }
-  const allCoverage = index?.coverage ?? dataset.sources.map((source) => {
-    const sourceListings = dataset.listings.filter((listing) => listing.sourceId === source.sourceId);
-    const listingIds = new Set(sourceListings.map((l) => l.id));
-    const observations = dataset.observations.filter((o) => listingIds.has(o.listingId)).sort((a, b) => Date.parse(b.fetchedAt) - Date.parse(a.fetchedAt) || compareIds(a.id, b.id));
-    const latest = new Map<string, typeof observations[number]>();
-    for (const observation of observations) if (!latest.has(observation.listingId)) latest.set(observation.listingId, observation);
-    // Coverage describes current indexed listings, not completion of a remote enumeration run.
-    return { sourceId: source.sourceId, listings: sourceListings.length, ...(observations[0] ? { lastObservedAt: observations[0].fetchedAt } : {}), partial: [...latest.values()].some((o) => o.result === "partial"), failed: [...latest.values()].some((o) => o.result === "failed"), needsHuman: [...latest.values()].some((o) => o.result === "needs-human") };
-  });
-  if (index) index.coverage = allCoverage;
-  const sourceCoverage = allCoverage.filter(source => !query.sourceIds.length || query.sourceIds.includes(source.sourceId));
+  let allCoverage = index?.coverage;
+  if (!allCoverage) {
+    const listingSource = new Map<string, string>();
+    const listingCounts = new Map<string, number>();
+    for (const listing of dataset.listings) {
+      listingSource.set(listing.id, listing.sourceId);
+      listingCounts.set(listing.sourceId, (listingCounts.get(listing.sourceId) ?? 0) + 1);
+    }
+    const latestByListing = new Map<string, { obs: AtlasDataset["observations"][number]; ts: number }>();
+    const latestBySource = new Map<string, { obs: AtlasDataset["observations"][number]; ts: number }>();
+    for (const obs of dataset.observations) {
+      const sourceId = listingSource.get(obs.listingId);
+      if (sourceId === undefined) continue;
+      const ts = Date.parse(obs.fetchedAt);
+      const prevListing = latestByListing.get(obs.listingId);
+      if (!prevListing || ts > prevListing.ts || (ts === prevListing.ts && compareIds(obs.id, prevListing.obs.id) < 0)) {
+        latestByListing.set(obs.listingId, { obs, ts });
+      }
+      const prevSource = latestBySource.get(sourceId);
+      if (!prevSource || ts > prevSource.ts || (ts === prevSource.ts && compareIds(obs.id, prevSource.obs.id) < 0)) {
+        latestBySource.set(sourceId, { obs, ts });
+      }
+    }
+    const flagsBySource = new Map<string, { partial: boolean; failed: boolean; needsHuman: boolean }>();
+    for (const [listingId, { obs }] of latestByListing) {
+      const sourceId = listingSource.get(listingId)!;
+      let flags = flagsBySource.get(sourceId);
+      if (!flags) { flags = { partial: false, failed: false, needsHuman: false }; flagsBySource.set(sourceId, flags); }
+      if (obs.result === "partial") flags.partial = true;
+      else if (obs.result === "failed") flags.failed = true;
+      else if (obs.result === "needs-human") flags.needsHuman = true;
+    }
+    allCoverage = dataset.sources.map((source) => {
+      const latestObs = latestBySource.get(source.sourceId)?.obs;
+      const flags = flagsBySource.get(source.sourceId);
+      // Coverage describes current indexed listings, not completion of a remote enumeration run.
+      return {
+        sourceId: source.sourceId,
+        listings: listingCounts.get(source.sourceId) ?? 0,
+        ...(latestObs ? { lastObservedAt: latestObs.fetchedAt } : {}),
+        partial: flags?.partial ?? false,
+        failed: flags?.failed ?? false,
+        needsHuman: flags?.needsHuman ?? false,
+      };
+    });
+    if (index) index.coverage = allCoverage;
+  }
+  const sourceCoverage = sourceIdSet ? allCoverage.filter(source => sourceIdSet.has(source.sourceId)) : allCoverage;
   return { snapshotVersion: dataset.revision, asOf,
-    totalJobs: items.length, companyCount: new Set(items.map((item) => item.company.id)).size, mappedJobs, unlocatedJobs: items.length - mappedJobs, locationPinCount,
-    unknownSalaryCount: items.filter((item) => item.salaryCny === undefined).length, unknownDistanceCount: items.filter((item) => !item.distance).length,
+    totalJobs: items.length, companyCount: uniqueCompanies.size, mappedJobs, unlocatedJobs: items.length - mappedJobs, locationPinCount,
+    unknownSalaryCount, unknownDistanceCount,
     items,
     facets, sourceCoverage,
     ...(options.mapReferences ? { mapReferenceCoverage: { cityReferenceJobs, cityReferencePinCount, mapVisibleJobs, mapPendingJobs: items.length - mapVisibleJobs,
@@ -637,9 +1013,7 @@ async function computeMatches(dataset: AtlasDataset, query: JobQuery, options: z
   };
 }
 
-function compareUpdatedDesc(a: JobSearchItem, b: JobSearchItem): number {
-  const left = Date.parse(a.job.updatedAt);
-  const right = Date.parse(b.job.updatedAt);
+function compareTimestampsDesc(left: number, right: number): number {
   const leftValid = Number.isFinite(left);
   const rightValid = Number.isFinite(right);
   if (leftValid && rightValid) return right - left;
@@ -647,16 +1021,24 @@ function compareUpdatedDesc(a: JobSearchItem, b: JobSearchItem): number {
   return 0;
 }
 
-function sortQueryItems(input: JobSearchItem[], query: JobQuery): JobSearchItem[] {
+function sortQueryItems(input: JobSearchItem[], query: JobQuery, index?: QueryIndexContext): JobSearchItem[] {
   const field = query.sort.field;
   const direction = query.sort.direction === "asc" ? 1 : -1;
+  const needsUpdated = field === "updated" || field === "relevance";
+  const updatedByJob = needsUpdated ? (index?.updatedMs ?? new Map<string, number>()) : undefined;
+  if (updatedByJob) {
+    for (let i = 0; i < input.length; i++) {
+      const job = input[i]!.job;
+      if (!updatedByJob.has(job.id)) updatedByJob.set(job.id, Date.parse(job.updatedAt));
+    }
+  }
   return [...input].sort((a, b) => {
-    const left = field === "salary" ? a.salaryCny : field === "distance" ? a.distance?.km : field === "updated" ? Date.parse(a.job.updatedAt) : a.relevance;
-    const right = field === "salary" ? b.salaryCny : field === "distance" ? b.distance?.km : field === "updated" ? Date.parse(b.job.updatedAt) : b.relevance;
+    const left = field === "salary" ? a.salaryCny : field === "distance" ? a.distance?.km : field === "updated" ? updatedByJob!.get(a.job.id)! : a.relevance;
+    const right = field === "salary" ? b.salaryCny : field === "distance" ? b.distance?.km : field === "updated" ? updatedByJob!.get(b.job.id)! : b.relevance;
     if (left === undefined && right !== undefined) return 1;
     if (right === undefined && left !== undefined) return -1;
     return (left !== undefined && right !== undefined ? (left - right) * direction : 0)
-      || (field === "relevance" ? compareUpdatedDesc(a, b) : 0)
+      || (field === "relevance" ? compareTimestampsDesc(updatedByJob!.get(a.job.id)!, updatedByJob!.get(b.job.id)!) : 0)
       || compareIds(a.job.id, b.job.id);
   });
 }

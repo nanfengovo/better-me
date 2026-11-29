@@ -46,6 +46,12 @@ test("indexed queries equal the reference for search, compound filters, sorting,
     { salary: { range: { max: 200_000 }, rangeMode: "contained", metric: "max" }, sort: { field: "salary", direction: "desc" } },
     { sort: { field: "updated", direction: "asc" }, mapLevel: "country" },
     { mapLevel: "location", viewport: { enabled: true, bounds: [120, 30, 123, 33] } },
+    { employmentSignals: ["fte"] },
+    { employmentSignals: ["exclude-contractor"] },
+    { workArrangementSignals: ["hybrid"] },
+    { englishSignals: ["working-env"] },
+    { teamRoleSignals: ["rnd-center"] },
+    { remoteEligibleRegionGroups: ["china-apac"] },
   ];
   for (const query of queries) {
     const paged = { ...query, page: { limit: 3 } };
@@ -181,4 +187,41 @@ test("initial unfiltered listings prepare no full descriptions until text search
     await index.search({ companyIds: [data.companies[0]!.id], search: { text: "engineer" } }, options);
     assert.equal(descriptions, 1, "selective postings prepare only the candidate job");
   } finally { String.prototype.normalize = normalize; }
+});
+
+test("indexed and reference queries maintain exact parity on foreign decision signals and remote APAC eligibility", async () => {
+  const data = fixture();
+  data.jobs[0]!.status = "open";
+  data.jobs[0]!.description = "本岗位为正式编制，混合办公每周3天到岗，英语作为工作语言，加入上海研发中心。";
+  data.jobs[1]!.status = "open";
+  data.jobs[1]!.title.value = "后端开发（外包）";
+  data.jobs[1]!.description = "驻场开发，要求英语读写流畅。";
+  data.jobs[2]!.status = "open";
+  data.jobs[2]!.workMode = "remote";
+  data.jobs[2]!.remoteEligibleRegions = ["China", "APAC"];
+  data.jobs[2]!.description = "Full-time, permanent remote role reporting to a global director.";
+  data.jobs[3]!.status = "open";
+  data.jobs[3]!.workMode = "remote";
+  data.jobs[3]!.remoteEligibleRegions = ["US Only"];
+  data.jobs[3]!.description = "Permanent remote role in US timezones only.";
+  const index = createJobQueryIndex(data);
+  const queries: JobQueryInput[] = [
+    { employmentSignals: ["fte"] },
+    { employmentSignals: ["contractor"] },
+    { employmentSignals: ["exclude-contractor"] },
+    { workArrangementSignals: ["hybrid"] },
+    { englishSignals: ["working-env"] },
+    { teamRoleSignals: ["rnd-center"] },
+    { workModes: ["remote"], remoteEligibleRegionGroups: ["china-apac"] },
+    { employmentSignals: ["fte"], englishSignals: ["working-env"], workArrangementSignals: ["hybrid"] },
+  ];
+  for (const query of queries) {
+    const expected = await queryJobs(data, query, options);
+    const actual = await index.search(query, options);
+    assert.deepEqual(actual, expected, JSON.stringify(query));
+  }
+  const apac = await index.search({ workModes: ["remote"], remoteEligibleRegionGroups: ["china-apac"] }, options);
+  assert.deepEqual(apac.items.map(item => item.job.id), [data.jobs[2]!.id]);
+  assert.equal(apac.items[0]!.foreignSignals?.employment?.value, "fte");
+  assert.equal(apac.items[0]!.foreignSignals?.english?.value, "working-env");
 });

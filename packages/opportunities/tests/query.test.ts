@@ -881,3 +881,73 @@ test("source filter uses only that listing's office, publication source and sala
   assert.deepEqual(withoutSource.items[0]!.salaryCandidates.map(row => row.compensationId), ["salary-b"]);
   assert.equal((await queryJobs(dataset, {}, OPTIONS)).items[0]!.locations.length, 2);
 });
+
+test("foreign decision signals and remote APAC eligibility filter cleanly and attach verbatim quotes on page items", async () => {
+  const dataset = datasetFor([
+    {
+      id: "fte-hybrid-en",
+      title: "Staff Engineer",
+      companyCountry: "US",
+      description: "Full-time, permanent role. Hybrid 3 days in office. Report directly to a global director at our Shanghai R&D center.",
+      locations: [{ countryCode: "CN", city: "上海", raw: "上海" }],
+    },
+    {
+      id: "contractor",
+      title: "Java 开发（外包）",
+      companyCountry: "US",
+      description: "驻场开发，不接受远程办公，要求英语读写流畅。",
+      locations: [{ countryCode: "CN", city: "上海", raw: "上海" }],
+    },
+    {
+      id: "remote-apac",
+      title: "Platform Engineer",
+      companyCountry: "DE",
+      description: "Permanent remote role collaborating daily with global teams.",
+      locations: [{ kind: "remote-region", countryCode: "SG", raw: "Remote - APAC", precision: "country" }],
+    },
+    {
+      id: "remote-us",
+      title: "Backend Engineer",
+      companyCountry: "US",
+      description: "Permanent remote role for US residents only.",
+      locations: [{ kind: "remote-region", countryCode: "US", raw: "Remote - US", precision: "country" }],
+    },
+    {
+      id: "plain",
+      title: "后端工程师",
+      companyCountry: "CN",
+      description: "负责后台接口开发与维护。",
+      locations: [{ countryCode: "CN", city: "北京", raw: "北京" }],
+    },
+  ]);
+  dataset.jobs.find(j => j.id === "job-remote-apac")!.workMode = "remote";
+  dataset.jobs.find(j => j.id === "job-remote-apac")!.remoteEligibleRegions = ["APAC"];
+  dataset.jobs.find(j => j.id === "job-remote-us")!.workMode = "remote";
+  dataset.jobs.find(j => j.id === "job-remote-us")!.remoteEligibleRegions = ["US Only"];
+
+  const fteOnly = await queryJobs(dataset, { employmentSignals: ["fte"] }, OPTIONS);
+  assert.deepEqual(ids(fteOnly).sort(), ["job-fte-hybrid-en", "job-remote-apac", "job-remote-us"]);
+  assert.equal(fteOnly.items.find(i => i.job.id === "job-fte-hybrid-en")?.foreignSignals?.workArrangement?.daysInOffice, 3);
+
+  const excludeContractor = await queryJobs(dataset, { employmentSignals: ["exclude-contractor"] }, OPTIONS);
+  assert.equal(excludeContractor.items.some(i => i.job.id === "job-contractor"), false);
+  assert.equal(excludeContractor.totalJobs, 4);
+
+  const hybridEnRnd = await queryJobs(dataset, {
+    workArrangementSignals: ["hybrid"],
+    englishSignals: ["working-env"],
+    teamRoleSignals: ["rnd-center"],
+  }, OPTIONS);
+  assert.deepEqual(ids(hybridEnRnd), ["job-fte-hybrid-en"]);
+  assert.ok(hybridEnRnd.items[0]!.foreignSignals?.teamRole?.quote.includes("R&D center"));
+
+  const remoteApac = await queryJobs(dataset, {
+    workModes: ["remote"],
+    remoteEligibleRegionGroups: ["china-apac"],
+    controllerJurisdictions: ["US", "DE"],
+  }, OPTIONS);
+  assert.deepEqual(ids(remoteApac), ["job-remote-apac"]);
+
+  const plain = await queryJobs(dataset, { jobIds: ["job-plain"] }, OPTIONS);
+  assert.equal(plain.items[0]!.foreignSignals, undefined, "jobs with no explicit signals omit foreignSignals");
+});

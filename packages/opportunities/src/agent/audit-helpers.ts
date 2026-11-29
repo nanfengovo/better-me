@@ -29,9 +29,10 @@ export function stripAddressDecorations(raw: string): string {
  */
 export function stripDuplicateLocality(query: string, locality?: string): string {
   if (!locality) return query;
-  const loc = locality.replace(/市|省|区/g, "").trim();
+  const loc = locality.trim().replace(/[市省区]+$/u, "").trim();
   if (loc && query.startsWith(loc)) {
-    return query.replace(new RegExp(`^${loc}[市省区]?`), "").trim();
+    const escaped = loc.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return query.replace(new RegExp(`^${escaped}[市省区]?`, "u"), "").trim();
   }
   return query;
 }

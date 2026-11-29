@@ -5,7 +5,7 @@ import { SourceJobRecordSchema, SourcePageSchema, type SourceAdapter, type Sourc
 import { SmartRecruitersSourceOptionsSchema } from "../smartrecruiters-contracts.js";
 import { SourceTransportError } from "../transport.js";
 import { assessSourceScopeMatch, countSourceScopeMatches } from "../local-match.js";
-import { baseRecord, jsonResponse, page, plainText, publicUrl, record, timeValue } from "./common.js";
+import { baseRecord, disclosedEmploymentType, jsonResponse, page, plainText, publicUrl, record, timeValue } from "./common.js";
 
 const API_ORIGIN = "https://api.smartrecruiters.com";
 const PUBLIC_ORIGIN = "https://jobs.smartrecruiters.com";
@@ -141,6 +141,7 @@ export const smartRecruitersAdapter: SourceAdapter = {
       const originalUrl = postingUrl(post.postingUrl, tenant, id), title = plainText(post.name);
       if (!title || (post.postingUrl !== undefined && post.postingUrl !== "" && !originalUrl)) { invalid++; continue; }
       const selector = `content[${index}]`, job = baseRecord(title, response.url, `${selector}.name`);
+      job.employmentType = disclosedEmploymentType(title);
       job.sourceRecordId = id;
       if (originalUrl) { job.url = originalUrl; job.applicationUrl = originalUrl; }
       job.companyName = plainText(company.name) || options.companyName;
@@ -154,12 +155,13 @@ export const smartRecruitersAdapter: SourceAdapter = {
       if (!SourceJobRecordSchema.safeParse(job).success) { invalid++; continue; }
       seen.add(id); records.push(job);
     }
-    let detailed = 0, detailFailures = 0, detailTimedOut = false;
+    let detailed = 0, detailFailures = 0, detailTimedOut = false, eligibleDetailCount = 0;
     if (options.fetchDetails) {
       const candidates = records.map((job, index) => ({ job, index, match: assessSourceScopeMatch(job, request.scope) }))
         .filter(({ match }) => match.nonRoleMatch)
         .sort((left, right) => Number(!right.job.url && right.match.roleMatch) - Number(!left.job.url && left.match.roleMatch)
           || Number(left.match.roleMatch) - Number(right.match.roleMatch) || left.index - right.index);
+      eligibleDetailCount = candidates.length;
       for (const { job } of candidates.slice(0, options.maxDetailRequestsPerPage)) {
         request.context.throwIfCancelled();
         try {
@@ -229,7 +231,7 @@ export const smartRecruitersAdapter: SourceAdapter = {
     const next = !detailTimedOut && !truncated && !shortPage && !inconsistentTotal && (expectedMore || nextTerm)
       ? { version: 1 as const, fingerprint, term: expectedMore ? term : term + 1, offset: expectedMore ? offset + pageSize : 0, pageSize } : undefined;
     const detailIncomplete = options.fetchDetails && detailed < records.length;
-    const detailCapped = options.fetchDetails && records.filter((job) => assessSourceScopeMatch(job, request.scope).nonRoleMatch).length > options.maxDetailRequestsPerPage;
+    const detailCapped = options.fetchDetails && eligibleDetailCount > options.maxDetailRequestsPerPage;
     const result = page(request, linkedRecords, {
       fetchedRecords: posts.length, ...(terms.length === 1 ? { totalAvailable: total } : {}),
       ...(next ? { nextCursor: Buffer.from(JSON.stringify(next)).toString("base64url") } : {}),

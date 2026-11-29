@@ -10,12 +10,19 @@ const inert = new Set(["template", "noscript", "textarea", "title", "style", "if
 type Node = { value: Record<string, unknown>; path: string; script: number };
 const changed = () => new ToolError("source-changed");
 const bounded = () => new ToolError("budget-exceeded");
-const controls = (value: string, includeSpace = false) => [...value].some(character => character.charCodeAt(0) <= (includeSpace ? 32 : 31) || character.charCodeAt(0) === 127);
+const controls = (value: string, includeSpace = false) => {
+  const max = includeSpace ? 32 : 31;
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code <= max || code === 127) return true;
+  }
+  return false;
+};
 
-function jsonScripts(html: string): Array<{ text: string; index: number }> {
+function jsonScripts(html: string, parsedDocument?: DefaultTreeAdapterTypes.Document): Array<{ text: string; index: number }> {
   if (Buffer.byteLength(html, "utf8") > PAGE_BYTES) throw bounded();
   // WHATWG parsing preserves raw-text, script escaping and foreign-content boundaries without executing scripts.
-  const document = parse(html, { scriptingEnabled: true });
+  const document = parsedDocument ?? parse(html, { scriptingEnabled: true });
   const scripts: Array<{ text: string; index: number }> = [];
   const pending: Array<{ node: DefaultTreeAdapterTypes.Node; depth: number; excluded: boolean }> = [{ node: document, depth: 0, excluded: false }];
   let count = 0, totalBytes = 0, nodes = 0;
@@ -110,9 +117,9 @@ function disclosedDeadline(value: unknown): number | undefined {
 }
 
 /** Read one detail page's literal structured data; no script, context, reference or URL is fetched. */
-export function readJobPostingJsonLd(html: string, pageUrl: string, observedAt?: string): { record?: SourceJobRecord; warnings: string[] } {
+export function readJobPostingJsonLd(html: string, pageUrl: string, observedAt?: string, parsedDocument?: DefaultTreeAdapterTypes.Document): { record?: SourceJobRecord; warnings: string[] } {
   if (typeof html !== "string" || typeof pageUrl !== "string" || publicUrl(pageUrl) !== pageUrl || new URL(pageUrl).hash) throw new ToolError("invalid-input");
-  const warnings: string[] = [], jobs = collectJobs(jsonScripts(html), warnings);
+  const warnings: string[] = [], jobs = collectJobs(jsonScripts(html, parsedDocument), warnings);
   if (!jobs.length) return { warnings: [...new Set([...warnings, "No inline Schema.org JobPosting was found on this detail page."])] };
   const unique = new Map(jobs.map(node => [JSON.stringify(stable(node.value)), node]));
   if (unique.size !== 1) throw changed();
@@ -168,6 +175,7 @@ export function readJobPostingJsonLd(html: string, pageUrl: string, observedAt?:
   }
   const locations = input.jobLocation === undefined ? [] : Array.isArray(input.jobLocation) ? input.jobLocation : [input.jobLocation];
   if (locations.length > 100) throw bounded();
+  const seenLocations = new Set<string>();
   for (const [index, value] of locations.entries()) {
     const place = record(value), address = record(place.address);
     const name = text(typeof value === "string" ? value : place.name, 5000), addressText = typeof place.address === "string" ? text(place.address, 5000) : undefined;
@@ -180,7 +188,8 @@ export function readJobPostingJsonLd(html: string, pageUrl: string, observedAt?:
     if (raw.length > 5000) throw changed();
     const location: SourceRecordLocation = { raw, ...(countryCode ? { countryCode } : {}), ...(region ? { region } : {}), ...(city ? { city } : {}),
       ...(street ? { streetAddress: street } : {}), ...(postal ? { postalCode: postal } : {}) };
-    if (!job.locations.some(old => JSON.stringify(old) === JSON.stringify(location))) job.locations.push(location);
+    const key = JSON.stringify(location);
+    if (!seenLocations.has(key)) { seenLocations.add(key); job.locations.push(location); }
     evidence("locations", `jobLocation[${index}]`, value);
   }
   if (input.baseSalary !== undefined) {

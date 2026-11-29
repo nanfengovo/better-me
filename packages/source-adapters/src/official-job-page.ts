@@ -22,8 +22,7 @@ function elementText(node: Node): string {
   const text = node.childNodes.map(elementText).join("");
   return "tagName" in node && ["p", "div", "li", "br", "section", "h1", "h2", "h3", "h4"].includes(node.tagName) ? "\n" + text + "\n" : text;
 }
-function readable(html: string) {
-  const root = parse(html);
+function readable(root: DefaultTreeAdapterTypes.Document) {
   const nodes: Element[] = [];
   const queue = [{ node: root as Node, depth: 0 }];
   let count = 0;
@@ -105,8 +104,9 @@ function officialEvidence(url: URL, company: string, orgWebsite: string | undefi
 
 export function inspectOfficialJobPage(html: string, url: URL, input: DiscoverOfficialJobsInput, sources: readonly SourceDefinition[], now: string):
   OfficialJobDiscoveryCandidate | { closure: OfficialJobClosureEvidence } | "different-region" | undefined {
-  const rendered = readable(html);
-  const job = readJobPostingJsonLd(html, url.href, now).record;
+  const document = parse(html, { scriptingEnabled: true });
+  const rendered = readable(document);
+  const job = readJobPostingJsonLd(html, url.href, now, document).record;
   const nativeId = atsPostingId(url) ?? job?.sourceRecordId;
   const explicitPageClosure = !rendered.apply && rendered.text.length <= 500
     && /(?:jobs?|positions?|postings?|vacanc|招聘|职位)/i.test(url.pathname)

@@ -12,7 +12,7 @@ const normalized = (value: string) => value.replace(/\s+/gu, " ").trim();
 
 export function reviewedCardsSearchPage(input: string, provider: PlatformSearchProvider): string | undefined {
   if (provider === "zhaopin") {
-    const search = zhaopinSearchPage(input);
+    const search = zhaopinSearchPage(input, { allowExtraParams: true });
     return search?.searchParams.get("kw")?.trim() ? search.toString() : undefined;
   }
   const url = reviewedPlatformUrl(input, provider);

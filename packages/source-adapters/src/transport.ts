@@ -383,7 +383,7 @@ export function createControlledSourceTransport(options: ControlledTransportOpti
   });
   const send = options.send ?? nodeSender;
   const now = options.now ?? Date.now;
-  const maxResponseBytes = options.maxResponseBytes ?? 8 * 1024 * 1024;
+  const maxResponseBytes = options.maxResponseBytes ?? 24 * 1024 * 1024;
   const timeoutMs = options.timeoutMs ?? 65_000;
   const allowFakeIp = options.allowFakeIp ?? false;
   const requestWindows = new Map<string, number[]>();
@@ -396,7 +396,8 @@ export function createControlledSourceTransport(options: ControlledTransportOpti
     const onAbort = () => controller.abort();
     context.signal.addEventListener('abort', onAbort, { once: true });
     if (context.signal.aborted) controller.abort();
-    const timeout = setTimeout(() => { timedOut = true; controller.abort(); }, Math.min(timeoutMs, context.budget.timeoutMs));
+    const effectiveTimeoutMs = Math.min(timeoutMs, context.budget.timeoutMs);
+    const timeout = setTimeout(() => { timedOut = true; controller.abort(); }, effectiveTimeoutMs);
     const aborted = new Promise<never>((_accept, reject) => {
       controller.signal.addEventListener('abort', () => reject(new SourceTransportError(timedOut ? 'timeout' : 'cancelled')), { once: true });
       if (controller.signal.aborted) reject(new SourceTransportError(timedOut ? 'timeout' : 'cancelled'));
@@ -449,18 +450,55 @@ export function createControlledSourceTransport(options: ControlledTransportOpti
           throw new SourceTransportError('unsafe-endpoint');
         }
         context.throwIfCancelled();
-        const address = addresses[0]!;
         await waitForRateSlot(parsedUrl.hostname);
         context.consumeRequests(1);
-        const dispatch = proxyUrl && !options.send
-          ? nodeProxySender({ url: parsedUrl, address, proxyUrl, workdaySearchBody, headers, signal: controller.signal })
-          : send({ url: parsedUrl, address, workdaySearchBody, ...(proxyUrl ? { proxyUrl } : {}), headers, signal: controller.signal });
-        const pendingResponse = dispatch.then((response) => {
-          if (controller.signal.aborted) { response.close(); throw new SourceTransportError(timedOut ? 'timeout' : 'cancelled'); }
-          return response;
-        });
-        activeResponse = await Promise.race([pendingResponse, aborted]);
-        const response = activeResponse;
+        const dialTargets = !options.send && !workdaySearchBody
+          ? addresses.length >= 2
+            ? [addresses[0]!, addresses[1]!]
+            : effectiveTimeoutMs >= 2_000
+              ? [addresses[0]!, addresses[0]!]
+              : [addresses[0]!]
+          : [addresses[0]!];
+        for (let attempt = 0; attempt < dialTargets.length; attempt++) {
+          const address = dialTargets[attempt]!;
+          try {
+            const dispatch = proxyUrl && !options.send
+              ? nodeProxySender({ url: parsedUrl, address, proxyUrl, workdaySearchBody, headers, signal: controller.signal })
+              : send({ url: parsedUrl, address, workdaySearchBody, ...(proxyUrl ? { proxyUrl } : {}), headers, signal: controller.signal });
+            const pendingResponse = dispatch.then((candidate) => {
+              if (controller.signal.aborted) { candidate.close(); throw new SourceTransportError(timedOut ? 'timeout' : 'cancelled'); }
+              return candidate;
+            });
+            const candidateResponse = await Promise.race([pendingResponse, aborted]);
+            const candidateHeaders = Object.fromEntries(Object.entries(candidateResponse.headers).map(([key, value]) => [key.toLowerCase(), value]));
+            if (
+              attempt + 1 < dialTargets.length
+              && !options.send
+              && !workdaySearchBody
+              && effectiveTimeoutMs >= 2_000
+              && [502, 503, 504].includes(candidateResponse.status)
+              && retryAfter(candidateHeaders['retry-after'], now()) === undefined
+            ) {
+              candidateResponse.close();
+              continue;
+            }
+            activeResponse = candidateResponse;
+            break;
+          } catch (dialError) {
+            if (controller.signal.aborted || dialError instanceof ToolError || attempt + 1 >= dialTargets.length) {
+              throw dialError;
+            }
+            if (dialTargets[attempt + 1] === address) {
+              await new Promise<void>((accept, reject) => {
+                const stop = () => { clearTimeout(timer); reject(new SourceTransportError(timedOut ? 'timeout' : 'cancelled')); };
+                const timer = setTimeout(() => { controller.signal.removeEventListener('abort', stop); accept(); }, 60);
+                controller.signal.addEventListener('abort', stop, { once: true });
+                if (controller.signal.aborted) stop();
+              });
+            }
+          }
+        }
+        const response = activeResponse!;
         const responseHeaders = Object.fromEntries(Object.entries(response.headers).map(([key, value]) => [key.toLowerCase(), value]));
         if ([301, 302, 303, 307, 308].includes(response.status)) {
           if (workdaySearchBody || !source.endpointPolicy.allowRedirects || redirects >= source.endpointPolicy.maxRedirects || !responseHeaders.location) {
@@ -505,6 +543,12 @@ export function createControlledSourceTransport(options: ControlledTransportOpti
     } catch (error) {
       if (error instanceof SourceTransportError || error instanceof ToolError) throw error;
       if (controller.signal.aborted) throw new SourceTransportError(timedOut ? 'timeout' : 'cancelled');
+      const netCode = error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string'
+        ? (error as { code: string }).code
+        : '';
+      if (netCode === 'ETIMEDOUT' || netCode === 'ESOCKETTIMEDOUT' || netCode === 'UND_ERR_CONNECT_TIMEOUT') {
+        throw new SourceTransportError('timeout');
+      }
       throw new SourceTransportError('invalid-response');
     } finally {
       clearTimeout(timeout);

@@ -8,6 +8,7 @@ export const JsonFieldMappingSchema = z.object({
   urlPath: JsonMappingPathSchema.optional(), applicationUrlPath: JsonMappingPathSchema.optional(), companyPath: JsonMappingPathSchema.optional(),
   descriptionPath: JsonMappingPathSchema.optional(), locationsPath: JsonMappingPathSchema.optional(), salaryTextPath: JsonMappingPathSchema.optional(),
   publishedPath: JsonMappingPathSchema.optional(), updatedPath: JsonMappingPathSchema.optional(),
+  nextPageUrlPath: JsonMappingPathSchema.optional(), remoteFlagPath: JsonMappingPathSchema.optional(),
   /** Feed bodies can be excerpts even when the API supplies non-empty text. */
   descriptionCompleteness: z.enum(['excerpt', 'detail']).default('detail'),
   /** False for a latest-jobs window or one known page of a larger feed. */

@@ -96,33 +96,89 @@ export function defineTool<I, O>(definition: ToolDefinition<I, O>): ToolDefiniti
   return Object.freeze({ ...definition });
 }
 
-/** JSON-only serialization also rejects hidden getters, Date, undefined, cycles and non-finite numbers. */
-function jsonText(value: unknown, code: ToolErrorCode, maxBytes = Number.POSITIVE_INFINITY): string {
+/** JSON-only validation/serialization also rejects hidden getters, Date, undefined, cycles and non-finite numbers. */
+function stringJsonBytes(value: string): number {
+  let delta = 2;
+  for (let index = 0; index < value.length; index++) {
+    const point = value.charCodeAt(index);
+    if (point >= 32 && point < 128) {
+      delta += point === 34 || point === 92 ? 2 : 1;
+    } else if (point < 32) {
+      delta += point === 8 || point === 9 || point === 10 || point === 12 || point === 13 ? 2 : 6;
+    } else if (point < 2048) {
+      delta += 2;
+    } else if (point >= 0xd800 && point <= 0xdbff && value.charCodeAt(index + 1) >= 0xdc00 && value.charCodeAt(index + 1) <= 0xdfff) {
+      delta += 4; index++;
+    } else if (point >= 0xd800 && point <= 0xdfff) {
+      delta += 6;
+    } else {
+      delta += 3;
+    }
+  }
+  return delta;
+}
+
+/** Zero-allocation validator enforcing the exact JSON-only + byte-budget invariants. */
+function validateJsonValue(value: unknown, code: ToolErrorCode, maxBytes = Number.POSITIVE_INFINITY): number {
   const seen = new Set<object>();
   let bytes = 0;
   const charge = (count: number) => {
     bytes += count;
     if (bytes > maxBytes) throw new ToolError("budget-exceeded");
   };
-  const chargeString = (value: string) => {
-    charge(2);
-    for (let index = 0; index < value.length; index++) {
-      const point = value.charCodeAt(index);
-      if (point === 34 || point === 92 || point === 8 || point === 9 || point === 10 || point === 12 || point === 13) charge(2);
-      else if (point < 32) charge(6);
-      else if (point < 128) charge(1);
-      else if (point < 2048) charge(2);
-      else if (point >= 0xd800 && point <= 0xdbff && value.charCodeAt(index + 1) >= 0xdc00 && value.charCodeAt(index + 1) <= 0xdfff) { charge(4); index++; }
-      else if (point >= 0xd800 && point <= 0xdfff) charge(6);
-      else charge(3);
+  function visit(item: unknown, depth: number): void {
+    if (depth > 100) throw new ToolError(code);
+    if (item === null) { charge(4); return; }
+    if (typeof item === "string") { charge(stringJsonBytes(item)); return; }
+    if (typeof item === "boolean") { charge(item ? 4 : 5); return; }
+    if (typeof item === "number" && Number.isFinite(item)) { charge(String(item).length); return; }
+    if (typeof item !== "object" || !item) throw new ToolError(code);
+    if (seen.has(item) || Object.getOwnPropertySymbols(item).length) throw new ToolError(code);
+    const prototype: unknown = Object.getPrototypeOf(item);
+    if (!Array.isArray(item) && prototype !== Object.prototype && prototype !== null) throw new ToolError(code);
+    seen.add(item);
+    if (Array.isArray(item)) {
+      charge(2 + Math.max(0, item.length - 1));
+      if (Object.getOwnPropertyNames(item).length !== item.length + 1) throw new ToolError(code);
+      for (let index = 0; index < item.length; index++) {
+        const descriptor = Object.getOwnPropertyDescriptor(item, index);
+        if (!descriptor || !("value" in descriptor)) throw new ToolError(code);
+        visit(descriptor.value, depth + 1);
+      }
+    } else {
+      const keys = Object.getOwnPropertyNames(item);
+      charge(2 + Math.max(0, keys.length - 1));
+      for (let i = 0; i < keys.length; i++) {
+        const key = keys[i]!;
+        const descriptor = Object.getOwnPropertyDescriptor(item, key);
+        if (!descriptor || !("value" in descriptor) || !descriptor.enumerable) throw new ToolError(code);
+        charge(stringJsonBytes(key) + 1);
+        visit(descriptor.value, depth + 1);
+      }
     }
+    seen.delete(item);
+  }
+  visit(value, 0);
+  return bytes;
+}
+
+function jsonText(value: unknown, code: ToolErrorCode, maxBytes = Number.POSITIVE_INFINITY, canonical = true): { text: string; bytes: number } {
+  if (!canonical) {
+    const bytes = validateJsonValue(value, code, maxBytes);
+    return { text: JSON.stringify(value), bytes };
+  }
+  const seen = new Set<object>();
+  let bytes = 0;
+  const charge = (count: number) => {
+    bytes += count;
+    if (bytes > maxBytes) throw new ToolError("budget-exceeded");
   };
   function visit(item: unknown, depth: number): unknown {
     if (depth > 100) throw new ToolError(code);
     if (item === null) { charge(4); return item; }
-    if (typeof item === "string") { chargeString(item); return item; }
+    if (typeof item === "string") { charge(stringJsonBytes(item)); return item; }
     if (typeof item === "boolean") { charge(item ? 4 : 5); return item; }
-    if (typeof item === "number" && Number.isFinite(item)) { charge(JSON.stringify(item).length); return item; }
+    if (typeof item === "number" && Number.isFinite(item)) { charge(String(item).length); return item; }
     if (typeof item !== "object" || !item) throw new ToolError(code);
     if (seen.has(item) || Object.getOwnPropertySymbols(item).length) throw new ToolError(code);
     const prototype: unknown = Object.getPrototypeOf(item);
@@ -131,12 +187,12 @@ function jsonText(value: unknown, code: ToolErrorCode, maxBytes = Number.POSITIV
     let output: unknown;
     if (Array.isArray(item)) {
       charge(2 + Math.max(0, item.length - 1));
+      if (Object.getOwnPropertyNames(item).length !== item.length + 1) throw new ToolError(code);
       output = Array.from({ length: item.length }, (_, index) => {
-        const descriptor = Object.getOwnPropertyDescriptor(item, String(index));
+        const descriptor = Object.getOwnPropertyDescriptor(item, index);
         if (!descriptor || !("value" in descriptor)) throw new ToolError(code);
         return visit(descriptor.value, depth + 1);
       });
-      if (Object.getOwnPropertyNames(item).length !== item.length + 1) throw new ToolError(code);
     } else {
       const keys = Object.getOwnPropertyNames(item).sort();
       charge(2 + Math.max(0, keys.length - 1));
@@ -144,7 +200,7 @@ function jsonText(value: unknown, code: ToolErrorCode, maxBytes = Number.POSITIV
       for (const key of keys) {
         const descriptor = Object.getOwnPropertyDescriptor(item, key);
         if (!descriptor || !("value" in descriptor) || !descriptor.enumerable) throw new ToolError(code);
-        chargeString(key); charge(1);
+        charge(stringJsonBytes(key) + 1);
         result[key] = visit(descriptor.value, depth + 1);
       }
       output = result;
@@ -152,7 +208,7 @@ function jsonText(value: unknown, code: ToolErrorCode, maxBytes = Number.POSITIV
     seen.delete(item);
     return output;
   }
-  return JSON.stringify(visit(value, 0));
+  return { text: JSON.stringify(visit(value, 0)), bytes };
 }
 
 function failure(error: unknown, requestId: string): ToolResult<never> {
@@ -191,7 +247,9 @@ export function createToolRegistry(definitions: readonly ToolDefinition<any, any
     tools.set(tool.name, tool);
   }
 
-  async function execute<O = unknown>(name: string, input: unknown, context: TrustedToolContext): Promise<ToolResult<O>> {
+  type ExecutionOutcome = { result: ToolResult; serializedJson?: string };
+
+  async function executeInternal(name: string, input: unknown, context: TrustedToolContext, wantSerialized: boolean): Promise<ExecutionOutcome> {
     let requestId = "invalid-context";
     try {
       const trusted = CONTEXT_SCHEMA.safeParse({
@@ -205,7 +263,7 @@ export function createToolRegistry(definitions: readonly ToolDefinition<any, any
       if (!tool) throw new ToolError("unsupported-capability");
       if (!trusted.data.allowedEffects.includes(tool.effect)) throw new ToolError("not-authorized");
       if (context.signal.aborted) throw new ToolError("cancelled");
-      const inputText = jsonText(input, "invalid-input", trusted.data.budget.bytes);
+      const inputText = jsonText(input, "invalid-input", trusted.data.budget.bytes, true).text;
       const mutating = tool.effect === "local-write" || tool.effect === "external-action";
       if (mutating && !trusted.data.idempotencyKey) throw new ToolError("invalid-context");
       const receiptKey = mutating ? JSON.stringify([trusted.data.actorScope, tool.name, trusted.data.idempotencyKey]) : undefined;
@@ -227,14 +285,15 @@ export function createToolRegistry(definitions: readonly ToolDefinition<any, any
           // validation failed. Lookup is read-only for any cached failure; absent a receipt the
           // original failure remains and the mutation is never submitted a second time.
           if (!result.ok && tool.recoverInterrupted) { recoveryOf = result; break; }
-          if (result.ok) jsonText(result.value, "invalid-output", trusted.data.budget.bytes);
-          const detached = detachedResult<O>(result, requestId);
+          if (result.ok) validateJsonValue(result.value, "invalid-output", trusted.data.budget.bytes);
+          const detached = detachedResult(result, requestId);
           if (Date.now() >= deadline) throw new ToolError("timeout");
-          return detached;
+          return { result: detached };
         }
       }
       if (receiptKey && !receipts.has(receiptKey) && receipts.size >= 10_000) throw new ToolError("budget-exceeded");
 
+      let directSerializedValue: string | undefined;
       const run = async (): Promise<ToolResult> => {
         const controller = new AbortController();
         let abortCode: "cancelled" | "timeout" = "cancelled";
@@ -274,12 +333,17 @@ export function createToolRegistry(definitions: readonly ToolDefinition<any, any
             if (recoveryOf && output === undefined) throw new ToolError(recoveryOf.error.code);
             check();
             // Validate before and after parsing: coercions must not conceal an unserializable service result.
-            jsonText(output, "invalid-output", trusted.data.budget.bytes - bytes);
+            validateJsonValue(output, "invalid-output", trusted.data.budget.bytes - bytes);
             const validated = await tool.outputSchema.safeParseAsync(output);
             if (!validated.success) throw new ToolError("invalid-output");
             check();
-            const serialized = jsonText(validated.data, "invalid-output", trusted.data.budget.bytes - bytes);
-            consume("bytes", new TextEncoder().encode(serialized).byteLength);
+            const { text: serialized, bytes: serializedBytes } = jsonText(validated.data, "invalid-output", trusted.data.budget.bytes - bytes, false);
+            consume("bytes", serializedBytes);
+            if (wantSerialized && !receiptKey) {
+              check();
+              directSerializedValue = serialized;
+              return undefined;
+            }
             const detached: unknown = JSON.parse(serialized);
             check();
             return detached;
@@ -300,16 +364,37 @@ export function createToolRegistry(definitions: readonly ToolDefinition<any, any
         // Mutations never rerun here. Only an explicitly supplied read-only recovery callback
         // can replace an interrupted result with its durable receipt under the original key/body.
       }
-      const result = detachedResult<O>(await pending, requestId);
+      const resolved = await pending;
       if (Date.now() >= deadline) throw new ToolError("timeout");
-      return result;
+      if (wantSerialized && !receiptKey && resolved.ok && directSerializedValue !== undefined) {
+        return { result: resolved, serializedJson: `{"ok":true,"requestId":${JSON.stringify(requestId)},"value":${directSerializedValue}}` };
+      }
+      // Read-only tools are never stored in `receipts` and `resolved.value` was freshly JSON.parsed.
+      const result = receiptKey ? detachedResult(resolved, requestId) : resolved;
+      return { result };
     } catch (error) {
-      return failure(error, requestId);
+      return { result: failure(error, requestId) };
     }
+  }
+
+  async function execute<O = unknown>(name: string, input: unknown, context: TrustedToolContext): Promise<ToolResult<O>> {
+    const outcome = await executeInternal(name, input, context, false);
+    return outcome.result as ToolResult<O>;
+  }
+
+  async function executeSerialized(name: string, input: unknown, context: TrustedToolContext): Promise<{ ok: boolean; errorCode?: ToolErrorCode; json: string }> {
+    const outcome = await executeInternal(name, input, context, true);
+    const json = outcome.serializedJson ?? JSON.stringify(outcome.result);
+    return {
+      ok: outcome.result.ok,
+      ...(!outcome.result.ok ? { errorCode: outcome.result.error.code } : {}),
+      json,
+    };
   }
 
   return Object.freeze({
     list: () => [...tools.values()].map(({ name, version, description, inputSchema, outputSchema, effect }) => ({ name, version, description, inputSchema, outputSchema, effect })),
     execute,
+    executeSerialized,
   });
 }

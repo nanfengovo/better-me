@@ -3,7 +3,7 @@ import test from "node:test";
 import {
   BUILTIN_PLATFORM_SEARCH_CATALOG, BUILTIN_PLATFORM_SEARCH_REGIONS, PLATFORM_SEARCH_PROVIDERS,
   PlatformSearchCatalogSchema, PlatformSearchError, PlatformSearchRegionsSchema,
-  buildPlatformSearchRequest, listPlatformSearchRegions, resolvePlatformSearchRegion,
+  buildPlatformSearchRequest, listPlatformSearchRegions, matchesPlannedJobSearchUrl, resolvePlatformSearchRegion,
   type PlatformSearchInput, type PlatformSearchProvider, type PlatformSearchRegion,
 } from "../src/platform-search.js";
 
@@ -14,7 +14,7 @@ const hasCode = (code: string) => (error: unknown) => error instanceof PlatformS
 test("four platform searches use fixed official endpoints and platform-specific Shanghai mapping", () => {
   const expected = {
     "51job": { origin: "https://we.51job.com", path: "/pc/search", params: { keyword: "C#", searchType: "2", jobArea: "020000" } },
-    boss: { origin: "https://www.zhipin.com", path: "/web/geek/job", params: { query: "C#", city: "101020100" } },
+    boss: { origin: "https://www.zhipin.com", path: "/web/geek/jobs", params: { query: "C#", city: "101020100" } },
     liepin: { origin: "https://www.liepin.com", path: "/zhaopin/", params: { key: "C#", city: "020", dq: "020" } },
     linkedin: { origin: "https://www.linkedin.com", path: "/jobs/search", params: { keywords: "C#", location: "Shanghai, China" } },
   };
@@ -218,4 +218,12 @@ test("Zhaopin uses only the checked public region code and never drops a request
   assert.deepEqual(listPlatformSearchRegions("zhaopin").map(region => region.id), ["cn"]);
   assert.throws(() => buildPlatformSearchRequest(input("zhaopin")), hasCode("unsupported-region"));
   assert.throws(() => buildPlatformSearchRequest({ ...request.input, districtCode: "310115" }), hasCode("unsupported-region"));
+});
+
+test("matchesPlannedJobSearchUrl allows Zhaopin pagination and tracking params while preserving search conditions", () => {
+  const planned = buildPlatformSearchRequest(input("zhaopin", "C#", "cn")).url;
+  assert.equal(matchesPlannedJobSearchUrl("https://www.zhaopin.com/jobs/?jl=489&kw=C%23&p=2&kt=3", planned), true);
+  assert.equal(matchesPlannedJobSearchUrl("https://www.zhaopin.com/jobs/?jl=530&kw=C%23&p=2", planned), false);
+  assert.equal(matchesPlannedJobSearchUrl("https://www.zhaopin.com/jobs/?jl=489&kw=Java&p=2", planned), false);
+  assert.equal(matchesPlannedJobSearchUrl("https://evil.zhaopin.com/jobs/?jl=489&kw=C%23&p=2", planned), false);
 });

@@ -32,3 +32,6 @@ export * from "./compensation-audit.js";
 export * from "./company-controllers.js";
 export * from "./company-backcheck.js";
 export * from "./agent/index.js";
+export * from "./job-search-rules.js";
+export * from "./commute-housing.js";
+export * from "./foreign-signals.js";

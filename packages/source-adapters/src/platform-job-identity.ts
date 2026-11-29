@@ -36,15 +36,18 @@ export function zhaopinDetailId(url: URL): string | undefined {
   return url.pathname.match(/^\/jobdetail\/((?:CC|CZ)[a-z0-9]*J[0-9]+)\.htm\/?$/i)?.[1]?.toUpperCase();
 }
 
-/** Only the public search form route and its observed query keys. */
-export function zhaopinSearchPage(input: string): URL | undefined {
+/** Only the public search form route and its observed query keys (plus optional paging/tracking keys). */
+export function zhaopinSearchPage(input: string, options?: { readonly allowExtraParams?: boolean }): URL | undefined {
   const url = reviewedPlatformUrl(input, "zhaopin");
   const keyword = url?.searchParams.get("kw");
   if (!url || url.hostname !== "www.zhaopin.com" || !/^\/jobs\/?$/i.test(url.pathname)
     || url.searchParams.getAll("jl").length !== 1 || !/^\d{1,9}$/.test(url.searchParams.get("jl") ?? "")
     || keyword === null || keyword === undefined || keyword.length > 300 || /[\p{Cc}\p{Cs}]/u.test(keyword)
-    || url.searchParams.getAll("kw").length !== 1
-    || [...url.searchParams.keys()].some(key => key !== "jl" && key !== "kw")) return;
+    || url.searchParams.getAll("kw").length !== 1) return;
+  for (const [key, value] of url.searchParams.entries()) {
+    if (/[\p{Cc}\p{Cs}]/u.test(key) || /[\p{Cc}\p{Cs}]/u.test(value)) return;
+    if (!options?.allowExtraParams && key !== "jl" && key !== "kw") return;
+  }
   return url;
 }
 

@@ -1,5 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync, type StatementSync } from "node:sqlite";
+
+const nativePrepare = DatabaseSync.prototype.prepare;
 import {
   AtlasDatasetObjectSchema, AtlasDatasetSchema, validateAtlasDatasetReferences, freezeValidatedAtlasSnapshot, normalizeSearchText,
   SourceDefinitionSchema, CompanySchema, type SourceDefinition, type AtlasDataset, type Company, type CanonicalJob, type SourceListing,
@@ -29,15 +31,15 @@ import {
   type CompensationAuditPreview, type CompensationAuditReceipt,
 } from "@better-me/opportunities";
 import {
-  ActorScopeSchema, IdempotencyKeySchema, SyncRunSchema, RunScopeSchema, PublicRunSummarySchema,
-  RequestFingerprintSchema,
+  ActorScopeSchema, DEFAULT_OWNER_ID, IdempotencyKeySchema, OWNER_SCOPED_TABLES, OwnerIdSchema, SyncRunSchema, RunScopeSchema, PublicRunSummarySchema,
+  RequestFingerprintSchema, resolveOwnerId,
   ImportReceiptSchema, RepositoryBackupSchema, REPOSITORY_SCHEMA_VERSION, REPOSITORY_MIGRATION_V1, REPOSITORY_MIGRATION_V2, REPOSITORY_MIGRATION_V3, LOCATION_DECISION_TRIGGERS, REPOSITORY_MIGRATION_V4, OFFICE_DECISION_TRIGGERS, REPOSITORY_MIGRATION_V5, REPOSITORY_MIGRATION_V6, REPOSITORY_MIGRATION_V7, REPOSITORY_MIGRATION_V8,
   APPEND_ONLY_TRIGGERS, RECONCILIATION_TRIGGERS, type ImportReceipt, type SyncRun, type RunScope, type PublicRunSummary,
   type RepositoryBackup, type StoredReceipt, DiscoveryLeadSchema, DiscoveryLeadReceiptSchema,
-  type DiscoveryLead, type DiscoveryLeadReceipt,
+  type DiscoveryLead, type DiscoveryLeadReceipt, type OwnerScopedTable,
 } from "./repository-schema.js";
 import { resolveLocationArea, listSourceNormalizationAreas } from "./location-catalog.js";
-import { BackgroundEnrichmentTaskSchema, ENRICHMENT_MAX_ATTEMPTS, backgroundEnrichmentSource, planBackgroundEnrichment, applyBackgroundEnrichment,
+import { BackgroundEnrichmentTaskSchema, ENRICHMENT_MAX_ATTEMPTS, backgroundEnrichmentSource, createBackgroundEnrichmentIndex, planBackgroundEnrichment, applyBackgroundEnrichment,
   type BackgroundEnrichmentTask, type BackgroundEnrichmentOptions, type BackgroundEnrichmentStatus, type BackgroundEnrichmentBatchResult } from "./background-enrichment.js";
 import { createDatasetSyncStore } from "./dataset-sync.js";
 import { createDatasetBaselineStore } from "./dataset-baseline.js";
@@ -65,7 +67,8 @@ type SourceContinuation = { scopeFingerprint: string; cursor?: string };
 const SOURCE_CONTINUATION_PREFIX = "source-continuation:";
 const MAX_SOURCE_CONTINUATIONS = 64;
 
-export type ImportOptions = { expectedRevision?: number; actorScope: string; idempotencyKey: string; runId?: string;
+export type OwnerFilterOptions = { ownerId?: string; actorScope?: string };
+export type ImportOptions = { expectedRevision?: number; actorScope: string; ownerId?: string; idempotencyKey: string; runId?: string;
   /** Writer-side compare-and-swap for a computed delta; the caller's command identity stays stable across retries. */
   projectedRevision?: number;
   /** Host-computed identity of a fully validated command, independent of its projected delta. */
@@ -76,8 +79,8 @@ export type ImportOptions = { expectedRevision?: number; actorScope: string; ide
   /** Host-only continuation committed with the page or with its final lead write. */
   sourceContinuation?: SourceContinuation;
 };
-export type StartRunOptions = { sourceId: string; scope: RunScope; actorScope: string; idempotencyKey: string; requestFingerprint?: string };
-export type FindRunByRequestOptions = { actorScope: string; idempotencyKey: string; requestFingerprint: string };
+export type StartRunOptions = { sourceId: string; scope: RunScope; actorScope: string; ownerId?: string; idempotencyKey: string; requestFingerprint?: string };
+export type FindRunByRequestOptions = { actorScope: string; ownerId?: string; idempotencyKey: string; requestFingerprint: string };
 export type ReconciliationWriteOptions = Omit<ImportOptions, "runId"> & { expectedRevision: number; throwIfCancelled?: () => void };
 export type CandidateQuery = { search?: string; mode?: "exact" | "fuzzy"; viewport?: [number, number, number, number] };
 export type CandidateResult = { jobIds: string[]; indexedHits: string[]; exact: false; reason: "safe-superset"; snapshotVersion: number };
@@ -113,26 +116,53 @@ function projectPublicOfficeLocations(dataset: AtlasDataset, entries: readonly O
   return { ...dataset, locations, observations };
 }
 
-function json(value: unknown): string {
-  function sorted(item: unknown): unknown {
-    if (Array.isArray(item)) return item.map(sorted);
-    if (item && typeof item === "object") {
-      const result: Record<string, unknown> = {};
-      for (const key of Object.keys(item).sort()) {
-        const val: unknown = (item as Record<string, unknown>)[key];
-        if (val !== undefined) Object.defineProperty(result, key, { value: sorted(val), enumerable: true });
-      }
-      return result;
-    }
-    return item;
+function canonicalJson(item: unknown): string | undefined {
+  if (item === null) return "null";
+  const type = typeof item;
+  if (type === "string" || type === "boolean") return JSON.stringify(item);
+  if (type === "number") return Number.isFinite(item) ? String(item) : "null";
+  if (type !== "object") return undefined;
+  if (typeof (item as { toJSON?: unknown }).toJSON === "function") {
+    return canonicalJson((item as { toJSON(): unknown }).toJSON());
   }
-  return JSON.stringify(sorted(value));
+  if (Array.isArray(item)) {
+    let out = "[";
+    for (let i = 0; i < item.length; i++) {
+      if (i > 0) out += ",";
+      const v = canonicalJson(item[i]);
+      out += v === undefined ? "null" : v;
+    }
+    return out + "]";
+  }
+  const obj = item as Record<string, unknown>;
+  const keys = Object.keys(obj);
+  if (keys.length > 1) keys.sort();
+  let out = "{";
+  let first = true;
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i]!;
+    const raw = obj[key];
+    if (raw === undefined) continue;
+    const v = canonicalJson(raw);
+    if (v === undefined) continue;
+    if (!first) out += ",";
+    first = false;
+    out += JSON.stringify(key) + ":" + v;
+  }
+  return out + "}";
+}
+function json(value: unknown): string {
+  return canonicalJson(value) ?? "";
 }
 function signature(value: unknown) { return createHash("sha256").update(json(value)).digest("hex"); }
 function reconciliationSignature(input: unknown, options: ReconciliationWriteOptions) {
   return signature({ input, expectedRevision: options.expectedRevision, ...(options.requestFingerprint === undefined ? {} : { requestFingerprint: options.requestFingerprint }) });
 }
-function same(a: unknown, b: unknown) { return json(a) === json(b); }
+function same(a: unknown, b: unknown) {
+  if (a === b) return true;
+  if (a === undefined || b === undefined) return false;
+  return json(a) === json(b);
+}
 function compareIds(a: string, b: string) { return a < b ? -1 : a > b ? 1 : 0; }
 function union<T>(left: readonly T[], right: readonly T[]) { return [...new Set([...left, ...right])]; }
 function sourceIdOrId(table: Table, value: unknown): string {
@@ -145,6 +175,7 @@ function checked<T>(schema: { safeParse(input: unknown): { success: boolean; dat
 }
 function validateOptions(options: ImportOptions) {
   checked(ActorScopeSchema, options.actorScope); checked(IdempotencyKeySchema, options.idempotencyKey);
+  if (options.ownerId !== undefined) checked(OwnerIdSchema, options.ownerId);
   if (options.requestFingerprint !== undefined) checked(RequestFingerprintSchema, options.requestFingerprint);
   if (options.projectedRevision !== undefined && (!Number.isSafeInteger(options.projectedRevision) || options.projectedRevision < 0)) throw new RepositoryError("invalid-data");
   if (options.sourceContinuation) {
@@ -212,12 +243,67 @@ function mergeListing(current: SourceListing, incoming: SourceListing): SourceLi
   };
 }
 
+/** Code-point safe CJK unigram + overlapping bigram tokenization for FTS5. */
+function extractCjkTokens(text: string): string[] {
+  const tokens = new Set<string>();
+  for (const segment of text.normalize("NFKC").match(/\p{Script=Han}+/gu) ?? []) {
+    const chars = Array.from(segment);
+    for (let index = 0; index < chars.length; index++) {
+      tokens.add(chars[index]!);
+      if (index + 1 < chars.length) tokens.add(chars[index]! + chars[index + 1]!);
+    }
+  }
+  return [...tokens];
+}
+
+/** Build an FTS5 MATCH expression with code-point safe overlapping CJK bigrams for 3+ char Han runs. */
+function buildFtsSearchExpression(search: string): string {
+  const words = normalizeSearchText(search).split(" ").filter(Boolean);
+  const escape = (token: string) => token.replace(/"/g, '""');
+  const clauses: string[] = [];
+  for (const word of words) {
+    for (const segment of word.match(/\p{Script=Han}+|[^\p{Script=Han}]+/gu) ?? []) {
+      if (/\p{Script=Han}/u.test(segment)) {
+        const chars = Array.from(segment);
+        if (chars.length <= 2) {
+          clauses.push(`"${escape(chars.join(""))}"*`);
+        } else {
+          const bigrams: string[] = [];
+          const seen = new Set<string>();
+          for (let index = 0; index < chars.length - 1 && bigrams.length < 32; index++) {
+            const gram = chars[index]! + chars[index + 1]!;
+            if (!seen.has(gram)) {
+              seen.add(gram);
+              bigrams.push(gram);
+            }
+          }
+          if (bigrams.length) {
+            clauses.push(`(${bigrams.map((gram) => `cjk:"${escape(gram)}"`).join(" AND ")})`);
+          }
+        }
+      } else {
+        clauses.push(`"${escape(segment)}"*`);
+      }
+    }
+  }
+  return clauses.join(" OR ");
+}
+
+function ownerFor(actorScope?: string, explicitOwnerId?: string): string {
+  try {
+    return resolveOwnerId(actorScope, explicitOwnerId);
+  } catch {
+    throw new RepositoryError("invalid-data");
+  }
+}
+
 /** Open only a caller-selected path. The repository never discovers user profiles or browser data. */
 export function openJobRepository(path: string, options: { now?: () => string; readOnly?: boolean } = {}) {
   if (typeof path !== "string" || !path || path.includes("\0")) throw new RepositoryError("invalid-data");
   let db: DatabaseSync;
   try { db = new DatabaseSync(path, { readOnly: options.readOnly ?? false }); } catch { throw new RepositoryError("storage-error"); }
   let closed = false;
+  const hasOwnerId = new Map<OwnerScopedTable, boolean>();
   const now = () => {
     const value = options.now?.() ?? new Date().toISOString();
     if (!Number.isFinite(Date.parse(value))) throw new RepositoryError("invalid-data");
@@ -269,6 +355,51 @@ export function openJobRepository(path: string, options: { now?: () => string; r
       db.exec("BEGIN IMMEDIATE");
       try { db.exec(REPOSITORY_MIGRATION_V8); db.exec("PRAGMA user_version=8; COMMIT;"); }
       catch (error) { db.exec("ROLLBACK"); throw error; }
+    } else if (!options.readOnly) {
+      // Idempotently ensure lookup-only secondary indexes on existing V8 databases without changing user_version or facts.
+      db.exec(REPOSITORY_MIGRATION_V8);
+    }
+    for (const table of OWNER_SCOPED_TABLES) {
+      const columns = (db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).map(col => col.name);
+      if (!columns.includes("owner_id")) {
+        if (!options.readOnly) {
+          db.exec(`ALTER TABLE ${table} ADD COLUMN owner_id TEXT NOT NULL DEFAULT '${DEFAULT_OWNER_ID}';`);
+          hasOwnerId.set(table, true);
+        } else {
+          hasOwnerId.set(table, false);
+        }
+      } else {
+        hasOwnerId.set(table, true);
+      }
+      if (!options.readOnly) {
+        db.exec(`CREATE INDEX IF NOT EXISTS ${table}_owner ON ${table}(owner_id);`);
+      }
+    }
+    if (!options.readOnly) {
+      const jobCount = (db.prepare("SELECT COUNT(*) AS count FROM jobs").get() as { count: number }).count;
+      const ftsCount = (db.prepare("SELECT COUNT(*) AS count FROM jobs_fts").get() as { count: number }).count;
+      if (jobCount > 0 && ftsCount === 0) {
+        db.exec("BEGIN IMMEDIATE");
+        try {
+          const companies = new Map(
+            (db.prepare("SELECT id,document FROM companies").all() as Array<{ id: string; document: string }>)
+              .map(row => [row.id, (JSON.parse(row.document) as Company).names.join(" ")]),
+          );
+          const insertFts = db.prepare("INSERT INTO jobs_fts(job_id,title,company,description,cjk) VALUES (?,?,?,?,?)");
+          for (const row of db.prepare("SELECT document FROM jobs").all() as Array<{ document: string }>) {
+            const job = JSON.parse(row.document) as CanonicalJob;
+            const company = companies.get(job.companyId) ?? "";
+            insertFts.run(
+              job.id,
+              normalizeSearchText(job.title.value),
+              normalizeSearchText(company),
+              normalizeSearchText(job.description),
+              extractCjkTokens([job.title.value, company, job.description].join(" ")).join(" "),
+            );
+          }
+          db.exec("COMMIT");
+        } catch (error) { db.exec("ROLLBACK"); throw error; }
+      }
     }
     if (!options.readOnly) db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;");
     db.exec("PRAGMA temp_store=MEMORY; PRAGMA cache_size=-32000;");
@@ -294,7 +425,8 @@ export function openJobRepository(path: string, options: { now?: () => string; r
   let activeTxReadOnly = false;
   let cachedRead: { localWriteGen: number; dataVersion: number; revision: number; dataset: AtlasDataset } | undefined;
   let cachedSnapshot: { localWriteGen: number; dataVersion: number; revision: number; snapshot: AtlasDataset } | undefined;
-  function prep(sql: string) {
+  function prep(sql: string): StatementSync {
+    if (db.prepare !== nativePrepare) return db.prepare(sql);
     let statement = statements.get(sql);
     if (!statement) {
       statement = db.prepare(sql);
@@ -341,25 +473,26 @@ export function openJobRepository(path: string, options: { now?: () => string; r
   function markPublicOfficeEvidence(location: JobLocation | undefined, atRevision: number) {
     const id = location?.officeResolution?.decisionId;
     if (!id) return;
-    const row = db.prepare("SELECT document FROM office_decisions WHERE id=?").get(id) as { document: string } | undefined;
+    const row = prep("SELECT document FROM office_decisions WHERE id=?").get(id) as { document: string } | undefined;
     if (!row) return;
     const entry = checked(OfficeAddressDecisionSchema, JSON.parse(row.document));
     if (entry.kind !== "confirm" || !entry.reason.startsWith(LEGACY_INFERRED_OFFICE_REASON_PREFIX) || entry.locationId !== location!.id) return;
     for (const evidence of entry.sourceLocation.evidence) datasetSync.changed("observations", evidence.observationId, atRevision);
   }
-  function saveEnrichmentTask(task: BackgroundEnrichmentTask) {
+  function saveEnrichmentTask(task: BackgroundEnrichmentTask, explicitOwnerId?: string) {
     const value = checked(BackgroundEnrichmentTaskSchema, task);
-    db.prepare("INSERT INTO enrichment_tasks(id,actor_scope,kind,job_id,state,next_retry_at,document) VALUES (?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET state=excluded.state,next_retry_at=excluded.next_retry_at,document=excluded.document")
-      .run(value.id, value.actorScope, value.kind, value.jobId, value.state, value.nextRetryAt ?? null, json(value));
+    const ownerId = ownerFor(value.actorScope, explicitOwnerId);
+    prep("INSERT INTO enrichment_tasks(id,actor_scope,kind,job_id,state,next_retry_at,document,owner_id) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET state=excluded.state,next_retry_at=excluded.next_retry_at,document=excluded.document,owner_id=excluded.owner_id")
+      .run(value.id, value.actorScope, value.kind, value.jobId, value.state, value.nextRetryAt ?? null, json(value), ownerId);
   }
   function enrichmentTasks(actorScope?: string): BackgroundEnrichmentTask[] {
-    const rows = actorScope === undefined ? db.prepare("SELECT document FROM enrichment_tasks ORDER BY id").all()
-      : db.prepare("SELECT document FROM enrichment_tasks WHERE actor_scope=? ORDER BY id").all(actorScope);
+    const rows = actorScope === undefined ? prep("SELECT document FROM enrichment_tasks ORDER BY id").all()
+      : prep("SELECT document FROM enrichment_tasks WHERE actor_scope=? ORDER BY id").all(actorScope);
     return (rows as { document: string }[]).map(row => checked(BackgroundEnrichmentTaskSchema, JSON.parse(row.document)));
   }
   function enrichmentStatus(actorScope: string): BackgroundEnrichmentStatus {
     const result: BackgroundEnrichmentStatus = { revision: revision(), pending: 0, running: 0, completed: 0, failed: 0 };
-    const rows = db.prepare("SELECT state,COUNT(*) AS count,MIN(next_retry_at) AS next FROM enrichment_tasks WHERE actor_scope=? GROUP BY state").all(actorScope) as { state: BackgroundEnrichmentTask["state"]; count: number; next: string | null }[];
+    const rows = prep("SELECT state,COUNT(*) AS count,MIN(next_retry_at) AS next FROM enrichment_tasks WHERE actor_scope=? GROUP BY state").all(actorScope) as { state: BackgroundEnrichmentTask["state"]; count: number; next: string | null }[];
     for (const row of rows) {
       result[row.state] = row.count;
       if (row.next && (!result.nextRetryAt || row.next < result.nextRetryAt)) result.nextRetryAt = row.next;
@@ -368,18 +501,28 @@ export function openJobRepository(path: string, options: { now?: () => string; r
   }
   function enqueueEnrichment(before: AtlasDataset, after: AtlasDataset, actorScope: string) {
     const changedIds = (table: "jobs" | "locations" | "companies" | "listings") => {
+      if (!before[table].length) return new Set(after[table].map(value => value.id));
       const old = new Map(before[table].map(value => [value.id, value]));
-      return new Set(after[table].filter(value => !same(old.get(value.id), value)).map(value => value.id));
+      const changed = new Set<string>();
+      for (const value of after[table]) {
+        const prev = old.get(value.id);
+        if (!prev || !same(prev, value)) changed.add(value.id);
+      }
+      return changed;
     };
     const jobs = changedIds("jobs"), locations = changedIds("locations"), companies = changedIds("companies"), listings = changedIds("listings");
+    if (!jobs.size && !locations.size && !companies.size && !listings.size) return;
+    const enrichmentIndex = createBackgroundEnrichmentIndex(after);
+    const selectTask = prep("SELECT document FROM enrichment_tasks WHERE id=?");
+    const timestamp = now();
     for (const job of after.jobs) {
       if (!jobs.has(job.id) && !companies.has(job.companyId) && !job.locationIds.some(id => locations.has(id)) && !job.listingIds.some(id => listings.has(id))) continue;
       const id = `enrichment_${signature({ actorScope, kind: "source-metadata-v1", jobId: job.id })}`;
-      const sourceFingerprint = signature(backgroundEnrichmentSource(after, job.id));
-      const row = db.prepare("SELECT document FROM enrichment_tasks WHERE id=?").get(id) as { document: string } | undefined;
+      const sourceFingerprint = signature(backgroundEnrichmentSource(after, job.id, enrichmentIndex));
+      const row = selectTask.get(id) as { document: string } | undefined;
       const previous = row && checked(BackgroundEnrichmentTaskSchema, JSON.parse(row.document));
       if (previous?.sourceFingerprint === sourceFingerprint) continue;
-      saveEnrichmentTask({ id, kind: "source-metadata-v1", jobId: job.id, actorScope, sourceFingerprint, state: "pending", attempts: 0, createdAt: previous?.createdAt ?? now(), updatedAt: now() });
+      saveEnrichmentTask({ id, kind: "source-metadata-v1", jobId: job.id, actorScope, sourceFingerprint, state: "pending", attempts: 0, createdAt: previous?.createdAt ?? timestamp, updatedAt: timestamp });
     }
   }
   function releaseEnrichment(task: BackgroundEnrichmentTask, state: "pending" | "failed", at: string): BackgroundEnrichmentTask {
@@ -413,18 +556,33 @@ export function openJobRepository(path: string, options: { now?: () => string; r
     }
     return validated;
   }
-  function receipt<T>(actorScope: string, tool: string, idempotencyKey: string, expectedSignature: string): T | undefined {
-    const row = db.prepare("SELECT signature,response FROM receipts WHERE actor_scope=? AND tool=? AND idempotency_key=?").get(actorScope, tool, idempotencyKey) as { signature: string; response: string } | undefined;
+  function receipt<T>(actorScope: string, tool: string, idempotencyKey: string, expectedSignature: string, explicitOwnerId?: string): T | undefined {
+    const row = (hasOwnerId.get("receipts")
+      ? db.prepare("SELECT signature,response,owner_id FROM receipts WHERE actor_scope=? AND tool=? AND idempotency_key=?").get(actorScope, tool, idempotencyKey)
+      : db.prepare("SELECT signature,response FROM receipts WHERE actor_scope=? AND tool=? AND idempotency_key=?").get(actorScope, tool, idempotencyKey)) as { signature: string; response: string; owner_id?: string } | undefined;
     if (!row) return undefined;
+    if (explicitOwnerId !== undefined && hasOwnerId.get("receipts") && (row.owner_id ?? DEFAULT_OWNER_ID) !== ownerFor(actorScope, explicitOwnerId)) {
+      throw new RepositoryError("not-authorized");
+    }
     if (row.signature !== expectedSignature) throw new RepositoryError("idempotency-conflict");
     return JSON.parse(row.response) as T;
   }
-  function saveReceipt(actorScope: string, tool: string, idempotencyKey: string, requestSignature: string, result: ImportReceipt | SyncRun | DiscoveryLeadReceipt | ReconciliationReceipt | LocationConfirmationReceipt | OfficeAddressReceipt | CompanyControllerOverrideReceipt | CompensationAuditReceipt) {
-    db.prepare("INSERT INTO receipts(actor_scope,tool,idempotency_key,signature,response,created_at) VALUES (?,?,?,?,?,?)").run(actorScope, tool, idempotencyKey, requestSignature, json(result), now());
+  function saveReceipt(actorScope: string, tool: string, idempotencyKey: string, requestSignature: string, result: ImportReceipt | SyncRun | DiscoveryLeadReceipt | ReconciliationReceipt | LocationConfirmationReceipt | OfficeAddressReceipt | CompanyControllerOverrideReceipt | CompensationAuditReceipt, explicitOwnerId?: string) {
+    db.prepare("INSERT INTO receipts(actor_scope,tool,idempotency_key,signature,response,created_at,owner_id) VALUES (?,?,?,?,?,?,?)").run(actorScope, tool, idempotencyKey, requestSignature, json(result), now(), ownerFor(actorScope, explicitOwnerId));
   }
-  function runById(runId: string): SyncRun | undefined {
-    ensureOpen(); const row = db.prepare("SELECT document FROM runs WHERE id=?").get(runId) as { document: string } | undefined;
-    return row ? checked(SyncRunSchema, JSON.parse(row.document)) : undefined;
+  function runById(runId: string, filter?: OwnerFilterOptions): SyncRun | undefined {
+    ensureOpen();
+    const row = (hasOwnerId.get("runs")
+      ? db.prepare("SELECT document,owner_id FROM runs WHERE id=?").get(runId)
+      : db.prepare("SELECT document FROM runs WHERE id=?").get(runId)) as { document: string; owner_id?: string } | undefined;
+    if (!row) return undefined;
+    const run = checked(SyncRunSchema, JSON.parse(row.document));
+    if (filter && (filter.ownerId !== undefined || filter.actorScope !== undefined)) {
+      const expectedOwner = ownerFor(filter.actorScope, filter.ownerId);
+      const actualOwner = hasOwnerId.get("runs") ? (row.owner_id ?? DEFAULT_OWNER_ID) : ownerFor(run.actorScope);
+      if (actualOwner !== expectedOwner) throw new RepositoryError("not-authorized");
+    }
+    return run;
   }
   function currentRun(runId: string, actorScope?: string): SyncRun {
     const run = runById(runId);
@@ -455,18 +613,48 @@ export function openJobRepository(path: string, options: { now?: () => string; r
       .run(metadataKey, JSON.stringify(Object.fromEntries(retained)));
     else prep("DELETE FROM metadata WHERE key=?").run(metadataKey);
   }
-  function saveRun(run: SyncRun) {
+  function saveRun(run: SyncRun, explicitOwnerId?: string) {
     const clean = checked(SyncRunSchema, run);
-    db.prepare("INSERT INTO runs(id,source_id,generation,status,document) VALUES (?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET status=excluded.status,document=excluded.document").run(clean.runId, clean.sourceId, clean.generation, clean.status, json(clean));
+    const ownerId = ownerFor(clean.actorScope, explicitOwnerId);
+    db.prepare("INSERT INTO runs(id,source_id,generation,status,document,owner_id) VALUES (?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET status=excluded.status,document=excluded.document").run(clean.runId, clean.sourceId, clean.generation, clean.status, json(clean), ownerId);
   }
-  function decisions(): MergeDecision[] {
-    return (db.prepare("SELECT document FROM merge_decisions ORDER BY revision").all() as Array<{ document: string }>).map((row) => checked(MergeDecisionSchema, JSON.parse(row.document)));
+  function rowOwnerId(table: "merge_decisions" | "location_decisions" | "office_decisions", id: string, fallbackActorScope: string): string {
+    if (!hasOwnerId.get(table)) return ownerFor(fallbackActorScope);
+    const row = db.prepare(`SELECT owner_id FROM ${table} WHERE id=?`).get(id) as { owner_id: string } | undefined;
+    return row?.owner_id ?? DEFAULT_OWNER_ID;
   }
-  function locationDecisions(): LocationConfirmationDecision[] {
-    return (db.prepare("SELECT document FROM location_decisions ORDER BY revision").all() as Array<{ document: string }>).map(row => checked(LocationConfirmationDecisionSchema, JSON.parse(row.document)));
+  function decisions(filter?: OwnerFilterOptions): MergeDecision[] {
+    const filtered = Boolean(filter && (filter.ownerId !== undefined || filter.actorScope !== undefined));
+    const expectedOwner = filtered ? ownerFor(filter!.actorScope, filter!.ownerId) : undefined;
+    const rows = (filtered && hasOwnerId.get("merge_decisions")
+      ? db.prepare("SELECT document FROM merge_decisions WHERE owner_id=? ORDER BY revision").all(expectedOwner!)
+      : db.prepare("SELECT document FROM merge_decisions ORDER BY revision").all()) as Array<{ document: string }>;
+    const parsed = rows.map((row) => checked(MergeDecisionSchema, JSON.parse(row.document)));
+    return filtered && !hasOwnerId.get("merge_decisions")
+      ? parsed.filter((entry) => ownerFor(entry.actorScope) === expectedOwner)
+      : parsed;
   }
-  function officeDecisions(): OfficeAddressDecision[] {
-    return (db.prepare("SELECT document FROM office_decisions ORDER BY revision").all() as Array<{ document: string }>).map(row => checked(OfficeAddressDecisionSchema, JSON.parse(row.document)));
+  function locationDecisions(filter?: OwnerFilterOptions): LocationConfirmationDecision[] {
+    const filtered = Boolean(filter && (filter.ownerId !== undefined || filter.actorScope !== undefined));
+    const expectedOwner = filtered ? ownerFor(filter!.actorScope, filter!.ownerId) : undefined;
+    const rows = (filtered && hasOwnerId.get("location_decisions")
+      ? db.prepare("SELECT document FROM location_decisions WHERE owner_id=? ORDER BY revision").all(expectedOwner!)
+      : db.prepare("SELECT document FROM location_decisions ORDER BY revision").all()) as Array<{ document: string }>;
+    const parsed = rows.map(row => checked(LocationConfirmationDecisionSchema, JSON.parse(row.document)));
+    return filtered && !hasOwnerId.get("location_decisions")
+      ? parsed.filter((entry) => ownerFor(entry.actorScope) === expectedOwner)
+      : parsed;
+  }
+  function officeDecisions(filter?: OwnerFilterOptions): OfficeAddressDecision[] {
+    const filtered = Boolean(filter && (filter.ownerId !== undefined || filter.actorScope !== undefined));
+    const expectedOwner = filtered ? ownerFor(filter!.actorScope, filter!.ownerId) : undefined;
+    const rows = (filtered && hasOwnerId.get("office_decisions")
+      ? db.prepare("SELECT document FROM office_decisions WHERE owner_id=? ORDER BY revision").all(expectedOwner!)
+      : db.prepare("SELECT document FROM office_decisions ORDER BY revision").all()) as Array<{ document: string }>;
+    const parsed = rows.map(row => checked(OfficeAddressDecisionSchema, JSON.parse(row.document)));
+    return filtered && !hasOwnerId.get("office_decisions")
+      ? parsed.filter((entry) => ownerFor(entry.actorScope) === expectedOwner)
+      : parsed;
   }
   function baseSnapshot(current = read()): AtlasDataset {
     // Every caller supplies read()'s validated current snapshot (or uses the
@@ -483,8 +671,8 @@ export function openJobRepository(path: string, options: { now?: () => string; r
   }
   function writeBaseJobs(jobs: readonly CanonicalJob[], replace = false) {
     if (replace) { projectionDependencies.clear(); db.exec("DELETE FROM base_jobs"); }
-    const existing = db.prepare("SELECT document FROM base_jobs WHERE id=?");
-    const insert = db.prepare("INSERT INTO base_jobs(id,document) VALUES (?,?) ON CONFLICT(id) DO UPDATE SET document=excluded.document");
+    const existing = prep("SELECT document FROM base_jobs WHERE id=?");
+    const insert = prep("INSERT INTO base_jobs(id,document) VALUES (?,?) ON CONFLICT(id) DO UPDATE SET document=excluded.document");
     for (const job of jobs) {
       const document = json(job);
       if ((existing.get(job.id) as { document: string } | undefined)?.document !== document) {
@@ -494,8 +682,8 @@ export function openJobRepository(path: string, options: { now?: () => string; r
   }
   function writeBaseLocations(locations: readonly JobLocation[], replace = false) {
     if (replace) db.exec("DELETE FROM base_locations");
-    const existing = db.prepare("SELECT document FROM base_locations WHERE id=?");
-    const insert = db.prepare("INSERT INTO base_locations(id,document) VALUES (?,?) ON CONFLICT(id) DO UPDATE SET document=excluded.document");
+    const existing = prep("SELECT document FROM base_locations WHERE id=?");
+    const insert = prep("INSERT INTO base_locations(id,document) VALUES (?,?) ON CONFLICT(id) DO UPDATE SET document=excluded.document");
     for (const location of locations) {
       if (location.userResolution || location.officeResolution) throw new RepositoryError("conflict");
       const document = json(location);
@@ -519,12 +707,13 @@ export function openJobRepository(path: string, options: { now?: () => string; r
     const aliasCounts = new Map<string, number>();
     for (const alias of projection.aliases) aliasCounts.set(alias.canonicalJobId, (aliasCounts.get(alias.canonicalJobId) ?? 0) + 1);
     const body = (job: CanonicalJob, locations: ReadonlyMap<string, JobLocation>) => { const { revision: _revision, updatedAt: _updatedAt, ...value } = job; return { job: value, locations: job.locationIds.map(id => locations.get(id)) }; };
+    const selectJobVersion = prep("SELECT revision FROM job_versions WHERE job_id=?");
     projection.dataset.jobs = projection.dataset.jobs.map((job) => {
       const previous = old.get(job.id);
-      if (!previous && !db.prepare("SELECT job_id FROM job_versions WHERE job_id=?").get(job.id)) return job;
+      const counter = selectJobVersion.get(job.id) as { revision: number } | undefined;
+      if (!previous && !counter) return job;
       const count = aliasCounts.get(job.id) ?? 0;
       if (previous && same(body(previous, currentLocations), body(job, projectedLocations))) return count === 1 && job.revision > previous.revision ? job : previous;
-      const counter = db.prepare("SELECT revision FROM job_versions WHERE job_id=?").get(job.id) as { revision: number } | undefined;
       const version = Math.max(job.revision, counter ? counter.revision + 1 : 0, previous ? previous.revision + 1 : 0);
       const updatedAt = [job.updatedAt, ...(previous ? [previous.updatedAt] : []), changedAt].sort((a, b) => Date.parse(b) - Date.parse(a))[0]!;
       return { ...job, revision: version, updatedAt };
@@ -533,14 +722,14 @@ export function openJobRepository(path: string, options: { now?: () => string; r
     return projection;
   }
   function saveAliases(aliases: readonly { jobId: string; canonicalJobId: string }[], version: number, at: string, decisionId?: string, partial = false) {
-    const select = db.prepare("SELECT job_id,canonical_job_id FROM job_aliases WHERE job_id=?");
-    const rows = partial ? aliases.flatMap(alias => { const row = select.get(alias.jobId); return row ? [row] : []; }) : db.prepare("SELECT job_id,canonical_job_id FROM job_aliases").all();
+    const select = prep("SELECT job_id,canonical_job_id FROM job_aliases WHERE job_id=?");
+    const rows = partial ? aliases.flatMap(alias => { const row = select.get(alias.jobId); return row ? [row] : []; }) : prep("SELECT job_id,canonical_job_id FROM job_aliases").all();
     const previous = new Map((rows as Array<{ job_id: string; canonical_job_id: string }>).map((row) => [row.job_id, row.canonical_job_id]));
     const currentIds = new Set(aliases.map(alias => alias.jobId));
-    const remove = db.prepare("DELETE FROM job_aliases WHERE job_id=?");
+    const remove = prep("DELETE FROM job_aliases WHERE job_id=?");
     for (const id of previous.keys()) if (!currentIds.has(id)) remove.run(id);
-    const insert = db.prepare("INSERT INTO job_aliases VALUES (?,?) ON CONFLICT(job_id) DO UPDATE SET canonical_job_id=excluded.canonical_job_id");
-    const history = db.prepare("INSERT INTO job_alias_history(job_id,revision,document) VALUES (?,?,?)");
+    const insert = prep("INSERT INTO job_aliases VALUES (?,?) ON CONFLICT(job_id) DO UPDATE SET canonical_job_id=excluded.canonical_job_id");
+    const history = prep("INSERT INTO job_alias_history(job_id,revision,document) VALUES (?,?,?)");
     for (const alias of aliases) {
       if (previous.get(alias.jobId) !== alias.canonicalJobId) {
         insert.run(alias.jobId, alias.canonicalJobId);
@@ -550,8 +739,9 @@ export function openJobRepository(path: string, options: { now?: () => string; r
     }
   }
   function supersedeSources(dataset: AtlasDataset, jobIds: readonly string[], reason: string) {
-    const sources = new Set(dataset.listings.filter((listing) => listing.canonicalJobId && jobIds.includes(listing.canonicalJobId)).map((listing) => listing.sourceId));
-    const active = db.prepare("SELECT document FROM runs WHERE status='running'").all() as Array<{ document: string }>;
+    const jobIdSet = new Set(jobIds);
+    const sources = new Set(dataset.listings.filter((listing) => listing.canonicalJobId && jobIdSet.has(listing.canonicalJobId)).map((listing) => listing.sourceId));
+    const active = prep("SELECT document FROM runs WHERE status='running'").all() as Array<{ document: string }>;
     for (const row of active) {
       const run = checked(SyncRunSchema, JSON.parse(row.document));
       if (sources.has(run.sourceId)) saveRun({ ...run, status: "superseded", finishedAt: now(), summary: { partial: true, errorCode: reason } });
@@ -570,97 +760,139 @@ export function openJobRepository(path: string, options: { now?: () => string; r
     const changedCompanyNames = new Set<string>();
     const changedListingObservations = new Set<string>();
     const changedCoordinates = new Set<string>();
-    const selectExisting = new Map(TABLES.map(table => [table, db.prepare(`SELECT document FROM ${table} WHERE id=?`)]));
-    for (const table of TABLES) for (const value of dataset[table]) {
-      const id = sourceIdOrId(table, value); const document = json(value);
-      const existing = selectExisting.get(table)!.get(id) as { document: string } | undefined;
-      if (existing?.document === document) continue;
-      if ((table === "observations" || table === "snapshots") && existing) throw new RepositoryError("conflict");
-      if (table === "jobs") {
-        const job = value as CanonicalJob;
-        changedJobs.add(id);
-        db.prepare("INSERT INTO jobs(id,company_id,document) VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET company_id=excluded.company_id,document=excluded.document").run(id, job.companyId, document);
-      } else if (table === "locations") {
-        const location = value as AtlasDataset["locations"][number];
-        const previous = existing ? JSON.parse(existing.document) as JobLocation : undefined;
-        if (!replace) { markPublicOfficeEvidence(previous, dataset.revision); markPublicOfficeEvidence(location, dataset.revision); }
-        if (!same(previous?.coordinates, location.coordinates)) changedCoordinates.add(id);
-        db.prepare("INSERT INTO locations(id,latitude,longitude,document) VALUES (?,?,?,?) ON CONFLICT(id) DO UPDATE SET latitude=excluded.latitude,longitude=excluded.longitude,document=excluded.document").run(id, location.coordinates?.latitude ?? null, location.coordinates?.longitude ?? null, document);
-      } else if (table === "listings") {
-        const listing = value as SourceListing;
-        const previous = existing ? JSON.parse(existing.document) as SourceListing : undefined;
-        if (!previous || !same(previous.observationIds, listing.observationIds)) changedListingObservations.add(id);
-        db.prepare("INSERT INTO listings(id,source_id,job_id,document) VALUES (?,?,?,?) ON CONFLICT(id) DO UPDATE SET source_id=excluded.source_id,job_id=excluded.job_id,document=excluded.document").run(id, listing.sourceId, listing.canonicalJobId ?? null, document);
-      } else if (table === "observations") {
-        const observation = value as AtlasDataset["observations"][number];
-        db.prepare("INSERT INTO observations(id,listing_id,document) VALUES (?,?,?)").run(id, observation.listingId, document);
-      } else if (table === "snapshots") {
-        const snapshot = value as AtlasDataset["snapshots"][number];
-        db.prepare("INSERT INTO snapshots(id,listing_id,observation_id,document) VALUES (?,?,?,?)").run(id, snapshot.listingId, snapshot.observationId, document);
-      } else {
-        if (table === "companies") {
-          const previous = existing ? JSON.parse(existing.document) as Company : undefined;
-          if (!previous || !same(previous.names, (value as Company).names)) changedCompanyNames.add(id);
+    let upsertJob: StatementSync | undefined;
+    let upsertLocation: StatementSync | undefined;
+    let upsertListing: StatementSync | undefined;
+    let insertObservation: StatementSync | undefined;
+    let insertSnapshot: StatementSync | undefined;
+    for (const table of TABLES) {
+      const rows = dataset[table];
+      if (!rows.length) continue;
+      const selectTable = prep(`SELECT document FROM ${table} WHERE id=?`);
+      let upsertGeneric: StatementSync | undefined;
+      for (const value of rows) {
+        const id = sourceIdOrId(table, value); const document = json(value);
+        const existing = selectTable.get(id) as { document: string } | undefined;
+        if (existing?.document === document) continue;
+        if ((table === "observations" || table === "snapshots") && existing) throw new RepositoryError("conflict");
+        if (table === "jobs") {
+          const job = value as CanonicalJob;
+          changedJobs.add(id);
+          (upsertJob ??= prep("INSERT INTO jobs(id,company_id,document) VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET company_id=excluded.company_id,document=excluded.document")).run(id, job.companyId, document);
+        } else if (table === "locations") {
+          const location = value as AtlasDataset["locations"][number];
+          const previous = existing ? JSON.parse(existing.document) as JobLocation : undefined;
+          if (!replace) { markPublicOfficeEvidence(previous, dataset.revision); markPublicOfficeEvidence(location, dataset.revision); }
+          if (!same(previous?.coordinates, location.coordinates)) changedCoordinates.add(id);
+          (upsertLocation ??= prep("INSERT INTO locations(id,latitude,longitude,document) VALUES (?,?,?,?) ON CONFLICT(id) DO UPDATE SET latitude=excluded.latitude,longitude=excluded.longitude,document=excluded.document")).run(id, location.coordinates?.latitude ?? null, location.coordinates?.longitude ?? null, document);
+        } else if (table === "listings") {
+          const listing = value as SourceListing;
+          const previous = existing ? JSON.parse(existing.document) as SourceListing : undefined;
+          if (!previous || !same(previous.observationIds, listing.observationIds)) changedListingObservations.add(id);
+          (upsertListing ??= prep("INSERT INTO listings(id,source_id,job_id,document) VALUES (?,?,?,?) ON CONFLICT(id) DO UPDATE SET source_id=excluded.source_id,job_id=excluded.job_id,document=excluded.document")).run(id, listing.sourceId, listing.canonicalJobId ?? null, document);
+        } else if (table === "observations") {
+          const observation = value as AtlasDataset["observations"][number];
+          (insertObservation ??= prep("INSERT INTO observations(id,listing_id,document) VALUES (?,?,?)")).run(id, observation.listingId, document);
+        } else if (table === "snapshots") {
+          const snapshot = value as AtlasDataset["snapshots"][number];
+          (insertSnapshot ??= prep("INSERT INTO snapshots(id,listing_id,observation_id,document) VALUES (?,?,?,?)")).run(id, snapshot.listingId, snapshot.observationId, document);
+        } else {
+          if (table === "companies") {
+            const previous = existing ? JSON.parse(existing.document) as Company : undefined;
+            if (!previous || !same(previous.names, (value as Company).names)) changedCompanyNames.add(id);
+          }
+          (upsertGeneric ??= prep(`INSERT INTO ${table}(id,document) VALUES (?,?) ON CONFLICT(id) DO UPDATE SET document=excluded.document`)).run(id, document);
         }
-        db.prepare(`INSERT INTO ${table}(id,document) VALUES (?,?) ON CONFLICT(id) DO UPDATE SET document=excluded.document`).run(id, document);
+        if (!replace) datasetSync.changed(table, id, dataset.revision);
       }
-      if (!replace) datasetSync.changed(table, id, dataset.revision);
     }
     const activeJobIds = new Set(dataset.jobs.map((job) => job.id));
     const removedJobIds = scope ? [...scope].filter(id => !activeJobIds.has(id))
-      : (db.prepare("SELECT id FROM jobs").all() as Array<{ id: string }>).filter(row => !activeJobIds.has(row.id)).map(row => row.id);
-    for (const id of [...changedJobs, ...removedJobIds]) {
-      db.prepare("DELETE FROM job_locations WHERE job_id=?").run(id);
-      db.prepare("DELETE FROM job_compensations WHERE job_id=?").run(id);
-      db.prepare("DELETE FROM job_listings WHERE job_id=?").run(id);
+      : (prep("SELECT id FROM jobs").all() as Array<{ id: string }>).filter(row => !activeJobIds.has(row.id)).map(row => row.id);
+    if (changedJobs.size || removedJobIds.length) {
+      const deleteJobLocations = prep("DELETE FROM job_locations WHERE job_id=?");
+      const deleteJobCompensations = prep("DELETE FROM job_compensations WHERE job_id=?");
+      const deleteJobListings = prep("DELETE FROM job_listings WHERE job_id=?");
+      for (const id of [...changedJobs, ...removedJobIds]) {
+        deleteJobLocations.run(id);
+        deleteJobCompensations.run(id);
+        deleteJobListings.run(id);
+      }
     }
     const reindexedJobs = new Set([...changedJobs, ...removedJobIds]);
     // A company-only edit changes FTS text for its jobs even if their documents
     // (and therefore job revisions and relationship rows) remain unchanged.
     for (const job of dataset.jobs) if (changedCompanyNames.has(job.companyId)) reindexedJobs.add(job.id);
-    for (const id of reindexedJobs) db.prepare("DELETE FROM jobs_fts WHERE job_id=?").run(id);
-    for (const id of removedJobIds) {
-      db.prepare("DELETE FROM jobs WHERE id=?").run(id);
-      if (!replace) datasetSync.changed("jobs", id, dataset.revision, true);
+    if (reindexedJobs.size) {
+      const deleteJobsFts = prep("DELETE FROM jobs_fts WHERE job_id=?");
+      for (const id of reindexedJobs) deleteJobsFts.run(id);
     }
-    const companyById = new Map(dataset.companies.map((company) => [company.id, company]));
-    for (const job of dataset.jobs) {
-      if (changedJobs.has(job.id)) {
-        db.prepare("INSERT INTO job_versions VALUES (?,?) ON CONFLICT(job_id) DO UPDATE SET revision=MAX(revision,excluded.revision)").run(job.id, job.revision);
-        for (const id of job.locationIds) db.prepare("INSERT INTO job_locations VALUES (?,?)").run(job.id, id);
-        for (const id of job.compensationIds) db.prepare("INSERT INTO job_compensations VALUES (?,?)").run(job.id, id);
-        for (const id of job.listingIds) db.prepare("INSERT INTO job_listings VALUES (?,?)").run(job.id, id);
+    if (removedJobIds.length) {
+      const deleteJob = prep("DELETE FROM jobs WHERE id=?");
+      for (const id of removedJobIds) {
+        deleteJob.run(id);
+        if (!replace) datasetSync.changed("jobs", id, dataset.revision, true);
       }
-      if (!reindexedJobs.has(job.id)) continue;
-      const company = companyById.get(job.companyId)!.names.join(" ");
-      const cjkText = [job.title.value, company, job.description].join(" ").normalize("NFKC");
-      const cjk: string[] = [];
-      for (const segment of cjkText.match(/\p{Script=Han}+/gu) ?? []) {
-        cjk.push(...segment);
-        for (let index = 0; index < segment.length - 1; index++) cjk.push(segment.slice(index, index + 2));
-      }
-      db.prepare("INSERT INTO jobs_fts(job_id,title,company,description,cjk) VALUES (?,?,?,?,?)").run(job.id, normalizeSearchText(job.title.value), normalizeSearchText(company), normalizeSearchText(job.description), [...new Set(cjk)].join(" "));
     }
-    for (const listing of dataset.listings) if (changedListingObservations.has(listing.id)) {
-      db.prepare("DELETE FROM listing_observations WHERE listing_id=?").run(listing.id);
-      for (const observationId of listing.observationIds) db.prepare("INSERT INTO listing_observations VALUES (?,?)").run(listing.id, observationId);
-    }
-    for (const location of dataset.locations) if (changedCoordinates.has(location.id)) {
-      const existing = db.prepare("SELECT rid FROM location_rtree_ids WHERE location_id=?").get(location.id) as { rid: number } | undefined;
-      if (!location.coordinates) {
-        if (existing) db.prepare("DELETE FROM location_rtree WHERE rid=?").run(existing.rid);
-        // Retain the location-to-rid identity if a confirmation is revoked and
-        // later re-added. No RTree row means it is not a spatial candidate.
-        continue;
+    if (changedJobs.size || reindexedJobs.size) {
+      const companyById = new Map(dataset.companies.map((company) => [company.id, company]));
+      let upsertJobVersion: StatementSync | undefined;
+      let insertJobLocation: StatementSync | undefined;
+      let insertJobCompensation: StatementSync | undefined;
+      let insertJobListing: StatementSync | undefined;
+      let insertJobFts: StatementSync | undefined;
+      for (const job of dataset.jobs) {
+        if (changedJobs.has(job.id)) {
+          (upsertJobVersion ??= prep("INSERT INTO job_versions VALUES (?,?) ON CONFLICT(job_id) DO UPDATE SET revision=MAX(revision,excluded.revision)")).run(job.id, job.revision);
+          if (job.locationIds.length) {
+            const stmt = (insertJobLocation ??= prep("INSERT INTO job_locations VALUES (?,?)"));
+            for (const id of job.locationIds) stmt.run(job.id, id);
+          }
+          if (job.compensationIds.length) {
+            const stmt = (insertJobCompensation ??= prep("INSERT INTO job_compensations VALUES (?,?)"));
+            for (const id of job.compensationIds) stmt.run(job.id, id);
+          }
+          if (job.listingIds.length) {
+            const stmt = (insertJobListing ??= prep("INSERT INTO job_listings VALUES (?,?)"));
+            for (const id of job.listingIds) stmt.run(job.id, id);
+          }
+        }
+        if (!reindexedJobs.has(job.id)) continue;
+        const company = companyById.get(job.companyId)!.names.join(" ");
+        const cjk = extractCjkTokens([job.title.value, company, job.description].join(" "));
+        (insertJobFts ??= prep("INSERT INTO jobs_fts(job_id,title,company,description,cjk) VALUES (?,?,?,?,?)")).run(job.id, normalizeSearchText(job.title.value), normalizeSearchText(company), normalizeSearchText(job.description), cjk.join(" "));
       }
-      const rid = existing?.rid ?? db.prepare("INSERT INTO location_rtree_ids(location_id) VALUES (?)").run(location.id).lastInsertRowid;
-      db.prepare("INSERT OR REPLACE INTO location_rtree VALUES (?,?,?,?,?)").run(rid, location.coordinates.longitude, location.coordinates.longitude, location.coordinates.latitude, location.coordinates.latitude);
+    }
+    if (changedListingObservations.size) {
+      const deleteListingObs = prep("DELETE FROM listing_observations WHERE listing_id=?");
+      const insertListingObs = prep("INSERT INTO listing_observations VALUES (?,?)");
+      for (const listing of dataset.listings) if (changedListingObservations.has(listing.id)) {
+        deleteListingObs.run(listing.id);
+        for (const observationId of listing.observationIds) insertListingObs.run(listing.id, observationId);
+      }
+    }
+    if (changedCoordinates.size) {
+      const selectRtreeId = prep("SELECT rid FROM location_rtree_ids WHERE location_id=?");
+      let deleteRtree: StatementSync | undefined;
+      let insertRtreeId: StatementSync | undefined;
+      let upsertRtree: StatementSync | undefined;
+      for (const location of dataset.locations) if (changedCoordinates.has(location.id)) {
+        const existing = selectRtreeId.get(location.id) as { rid: number } | undefined;
+        if (!location.coordinates) {
+          if (existing) (deleteRtree ??= prep("DELETE FROM location_rtree WHERE rid=?")).run(existing.rid);
+          // Retain the location-to-rid identity if a confirmation is revoked and
+          // later re-added. No RTree row means it is not a spatial candidate.
+          continue;
+        }
+        const rid = existing?.rid ?? (insertRtreeId ??= prep("INSERT INTO location_rtree_ids(location_id) VALUES (?)")).run(location.id).lastInsertRowid;
+        (upsertRtree ??= prep("INSERT OR REPLACE INTO location_rtree VALUES (?,?,?,?,?)")).run(rid, location.coordinates.longitude, location.coordinates.longitude, location.coordinates.latitude, location.coordinates.latitude);
+      }
     }
     if (scope) {
       // Partial validation must preserve the public contract's global array caps.
-      for (const table of TABLES) if ((db.prepare(`SELECT COUNT(*) AS count FROM ${table}`).get() as { count: number }).count > DATASET_ENTITY_LIMITS[table]) throw new RepositoryError("invalid-data");
+      for (const table of TABLES) if ((prep(`SELECT COUNT(*) AS count FROM ${table}`).get() as { count: number }).count > DATASET_ENTITY_LIMITS[table]) throw new RepositoryError("invalid-data");
     }
-    db.prepare("UPDATE metadata SET value=? WHERE key='revision'").run(String(dataset.revision));
+    prep("UPDATE metadata SET value=? WHERE key='revision'").run(String(dataset.revision));
     datasetSync.finish(dataset.revision, replace);
     if (replace) db.exec(APPEND_ONLY_TRIGGERS);
   }
@@ -684,10 +916,30 @@ export function openJobRepository(path: string, options: { now?: () => string; r
             evidence: [...before.evidence, ...after.evidence.filter(entry => !before.evidence.some(previous => same(entry, previous)))] });
           if (!compatibleSourceLocation(before, combined) || before.userResolution || before.officeResolution || after.userResolution || after.officeResolution) throw new RepositoryError("conflict");
           values.set(id, combined);
-        } else if (table === "compensations") throw new RepositoryError("conflict");
+        } else if (table === "compensations") {
+          const active = activeCompensationAudit(id);
+          if (active && same(old, active.entry.compensation) && active.entry.previousCompensation && same(value, active.entry.previousCompensation)) {
+            const referenced = current.jobs.some((job) => job.compensationIds.includes(id));
+            values.set(id, referenced ? old : value);
+          } else {
+            throw new RepositoryError("conflict");
+          }
+        }
       }
       (result[table] as unknown[]) = [...values.values()].sort((a, b) => compareIds(sourceIdOrId(table, a), sourceIdOrId(table, b)));
     }
+    // If an orphaned audited compensation (detached during A -> B) is re-activated by B -> A,
+    // reset it to its unverified baseline instead of resurrecting stale manual audit verification.
+    const previouslyReferenced = new Set(current.jobs.flatMap((job) => job.compensationIds));
+    const nowReferenced = new Set(result.jobs.flatMap((job) => job.compensationIds));
+    result.compensations = result.compensations.map((comp) => {
+      if (previouslyReferenced.has(comp.id) || !nowReferenced.has(comp.id)) return comp;
+      const active = activeCompensationAudit(comp.id);
+      if (active && same(comp, active.entry.compensation) && active.entry.previousCompensation) {
+        return active.entry.previousCompensation;
+      }
+      return comp;
+    });
     return checked(AtlasDatasetSchema, result);
   }
   function validateRunDelta(incoming: AtlasDataset, next: AtlasDataset, current: AtlasDataset, run: SyncRun) {
@@ -723,7 +975,20 @@ export function openJobRepository(path: string, options: { now?: () => string; r
     return { newJobs: added, updatedJobs: updated, unchangedJobs: unchanged, newListings: addedIds("listings"), newObservations: addedIds("observations"), newSnapshots: addedIds("snapshots") };
   }
   function aliasId(jobId: string): string | undefined {
-    return (db.prepare("SELECT canonical_job_id FROM job_aliases WHERE job_id=?").get(jobId) as { canonical_job_id: string } | undefined)?.canonical_job_id;
+    return (prep("SELECT canonical_job_id FROM job_aliases WHERE job_id=?").get(jobId) as { canonical_job_id: string } | undefined)?.canonical_job_id;
+  }
+  function activeCompensationAudit(compensationId: string): { actorScope: string; entry: CompensationAuditReceipt } | undefined {
+    const decisions = prep(`SELECT actor_scope,tool,response FROM receipts
+      WHERE json_extract(response,'$.compensation.id')=? AND tool IN ('compensations.confirm-audit','compensations.revoke-audit')
+      ORDER BY json_extract(response,'$.revision') DESC`).all(compensationId) as { actor_scope: string; tool: string; response: string }[];
+    const revoked = new Set<string>();
+    for (const row of decisions) {
+      const audit = checked(CompensationAuditReceiptSchema, JSON.parse(row.response));
+      if (row.tool === "compensations.revoke-audit") { revoked.add(audit.decisionId); continue; }
+      if (revoked.has(audit.decisionId)) continue;
+      return { actorScope: row.actor_scope, entry: audit };
+    }
+    return undefined;
   }
   function assertWriteVersion(writeOptions: ReconciliationWriteOptions, current: AtlasDataset) {
     validateOptions(writeOptions);
@@ -739,13 +1004,13 @@ export function openJobRepository(path: string, options: { now?: () => string; r
     const affected = entry.kind === "merge" ? [entry.targetJobId, entry.sourceJobId] : revoked?.kind === "merge" ? [aliasId(revoked.targetJobId), aliasId(revoked.sourceJobId)].filter((id): id is string => Boolean(id)) : [];
     const projection = canonicalProjection(base, current, [...prior, entry], entry.at, slice.locations, slice.offices);
     projection.dataset.revision = entry.revision;
-    db.prepare("INSERT INTO merge_decisions VALUES (?,?,?)").run(entry.id, entry.revision, json(entry));
+    db.prepare("INSERT INTO merge_decisions(id,revision,document,owner_id) VALUES (?,?,?,?)").run(entry.id, entry.revision, json(entry), ownerFor(options.actorScope, options.ownerId));
     write(projection.dataset, false, new Set(current.jobs.map(job => job.id)));
     saveAliases(projection.aliases, entry.revision, entry.at, entry.id, true);
     if (affected.length) supersedeSources(current, affected, "reconciliation-changed");
     const aliases = db.prepare("SELECT job_id AS jobId,canonical_job_id AS canonicalJobId FROM job_aliases ORDER BY job_id").all();
     const result = checked(ReconciliationReceiptSchema, { ok: true, revision: entry.revision, decision: entry, aliases });
-    saveReceipt(options.actorScope, tool, options.idempotencyKey, requestSignature, result);
+    saveReceipt(options.actorScope, tool, options.idempotencyKey, requestSignature, result, options.ownerId);
     return result;
   }
 
@@ -783,11 +1048,11 @@ export function openJobRepository(path: string, options: { now?: () => string; r
     const base = { ...slice.base, revision: entry.revision };
     const projection = canonicalProjection(base, current, slice.merges, entry.at, entries, slice.offices);
     projection.dataset.revision = entry.revision;
-    db.prepare("INSERT INTO location_decisions VALUES (?,?,?)").run(entry.id, entry.revision, json(entry));
+    db.prepare("INSERT INTO location_decisions(id,revision,document,owner_id) VALUES (?,?,?,?)").run(entry.id, entry.revision, json(entry), ownerFor(options.actorScope, options.ownerId));
     write(projection.dataset, false, new Set(current.jobs.map(job => job.id)));
     const location = projection.dataset.locations.find(value => value.id === entry.locationId)!;
     const result = checked(LocationConfirmationReceiptSchema, { ok: true, revision: entry.revision, jobId: requestedJobId, locationId: entry.locationId, decisionId: entry.id, ...(location.userResolution ? { activeDecisionId: location.userResolution.decisionId } : {}), location });
-    saveReceipt(options.actorScope, tool, options.idempotencyKey, requestSignature, result);
+    saveReceipt(options.actorScope, tool, options.idempotencyKey, requestSignature, result, options.ownerId);
     return result;
   }
   function officeTarget(slice: ReviewSlice, jobId: string, locationId: string) {
@@ -823,30 +1088,39 @@ export function openJobRepository(path: string, options: { now?: () => string; r
     const base = { ...slice.base, revision: entry.revision };
     const projection = canonicalProjection(base, current, slice.merges, entry.at, slice.locations, [...slice.offices, entry]);
     projection.dataset.revision = entry.revision;
-    db.prepare("INSERT INTO office_decisions VALUES (?,?,?)").run(entry.id, entry.revision, json(entry));
+    db.prepare("INSERT INTO office_decisions(id,revision,document,owner_id) VALUES (?,?,?,?)").run(entry.id, entry.revision, json(entry), ownerFor(options.actorScope, options.ownerId));
     write(projection.dataset, false, new Set(current.jobs.map(job => job.id)));
     const location = projection.dataset.locations.find(value => value.id === entry.locationId)!;
     const result = checked(OfficeAddressReceiptSchema, { ok: true, revision: entry.revision, jobId: requestedJobId, locationId: entry.locationId, decisionId: entry.id,
       ...(location.officeResolution ? { activeDecisionId: location.officeResolution.decisionId } : {}), location });
-    saveReceipt(options.actorScope, tool, options.idempotencyKey, requestSignature, result);
+    saveReceipt(options.actorScope, tool, options.idempotencyKey, requestSignature, result, options.ownerId);
     return result;
   }
 
-  return {
+  const repo = {
     async getEnrichmentStatus(options: Pick<BackgroundEnrichmentOptions, "actorScope"> = {}): Promise<BackgroundEnrichmentStatus> {
       const actorScope = checked(ActorScopeSchema, options.actorScope ?? "local-owner");
-      return transaction(() => enrichmentStatus(actorScope));
+      return transaction(() => enrichmentStatus(actorScope), true);
     },
     async processEnrichmentBatch(options: BackgroundEnrichmentOptions = {}): Promise<BackgroundEnrichmentBatchResult> {
       const actorScope = checked(ActorScopeSchema, options.actorScope ?? "local-owner");
       const limit = options.limit ?? 8;
       if (!Number.isSafeInteger(limit) || limit < 1 || limit > 32) throw new RepositoryError("invalid-data");
       options.signal?.throwIfAborted();
+      // Fast read-only probe so idle polling never acquires a SQLite write lock.
+      const idleStatus = transaction(() => {
+        const at = now();
+        const hasWork = prep("SELECT 1 FROM enrichment_tasks WHERE actor_scope=? AND (state='pending' OR (state='failed' AND next_retry_at<=?) OR (state='running' AND json_extract(document,'$.leaseExpiresAt')<=?)) LIMIT 1").get(actorScope, at, at);
+        return hasWork ? undefined : enrichmentStatus(actorScope);
+      }, true);
+      if (idleStatus) {
+        return { processed: 0, completed: 0, failed: 0, changedJobs: 0, revision: idleStatus.revision, status: idleStatus };
+      }
       const claimed = transaction(() => {
         const at = now();
-        const expired = db.prepare("SELECT document FROM enrichment_tasks WHERE actor_scope=? AND state='running' AND json_extract(document,'$.leaseExpiresAt')<=?").all(actorScope, at) as { document: string }[];
+        const expired = prep("SELECT document FROM enrichment_tasks WHERE actor_scope=? AND state='running' AND json_extract(document,'$.leaseExpiresAt')<=?").all(actorScope, at) as { document: string }[];
         for (const row of expired) saveEnrichmentTask(releaseEnrichment(checked(BackgroundEnrichmentTaskSchema, JSON.parse(row.document)), "pending", at));
-        const rows = db.prepare("SELECT document FROM enrichment_tasks WHERE actor_scope=? AND (state='pending' OR (state='failed' AND next_retry_at<=?)) ORDER BY rowid LIMIT ?").all(actorScope, at, limit) as { document: string }[];
+        const rows = prep("SELECT document FROM enrichment_tasks WHERE actor_scope=? AND (state='pending' OR (state='failed' AND next_retry_at<=?)) ORDER BY rowid LIMIT ?").all(actorScope, at, limit) as { document: string }[];
         return rows.map(row => {
           const task = checked(BackgroundEnrichmentTaskSchema, JSON.parse(row.document));
           const running: BackgroundEnrichmentTask = { ...task, state: "running", attempts: task.attempts + 1, updatedAt: at, leaseId: `lease_${randomUUID()}`, leaseExpiresAt: new Date(Date.parse(at) + 60_000).toISOString(), nextRetryAt: undefined };
@@ -854,7 +1128,7 @@ export function openJobRepository(path: string, options: { now?: () => string; r
         });
       });
       if (!claimed.length) {
-        const status = transaction(() => enrichmentStatus(actorScope));
+        const status = transaction(() => enrichmentStatus(actorScope), true);
         return { processed: 0, completed: 0, failed: 0, changedJobs: 0, revision: status.revision, status };
       }
       try {
@@ -862,26 +1136,34 @@ export function openJobRepository(path: string, options: { now?: () => string; r
           options.signal?.throwIfAborted();
           const slice = projectionSlice.read({ seeds: { jobs: claimed.map(task => task.jobId) }, companyContext: true });
           const { current, base } = slice;
+          const baseIndex = createBackgroundEnrichmentIndex(base);
           let nextBase = base;
+          const protectedLocationIds = new Set<string>([
+            ...slice.locations.map((entry) => entry.locationId),
+            ...slice.offices.flatMap((entry) => (entry.kind === "invalidate" ? [] : [entry.locationId])),
+          ]);
+          const nextIndex = createBackgroundEnrichmentIndex(base, current, protectedLocationIds);
+          const areas = listSourceNormalizationAreas();
+          const selectTaskDoc = prep("SELECT document FROM enrichment_tasks WHERE id=?");
           const completed: Array<{ task: BackgroundEnrichmentTask; changed: boolean }> = [];
           const changedBaseLocationIds = new Set<string>();
           let failed = 0;
           for (const task of claimed) {
-            const row = db.prepare("SELECT document FROM enrichment_tasks WHERE id=?").get(task.id) as { document: string } | undefined;
+            const row = selectTaskDoc.get(task.id) as { document: string } | undefined;
             if (!row || checked(BackgroundEnrichmentTaskSchema, JSON.parse(row.document)).leaseId !== task.leaseId) continue;
-            const fingerprint = signature(backgroundEnrichmentSource(base, task.jobId));
+            const fingerprint = signature(backgroundEnrichmentSource(base, task.jobId, baseIndex));
             if (fingerprint !== task.sourceFingerprint) {
               saveEnrichmentTask({ ...releaseEnrichment(task, "pending", now()), state: "pending", attempts: 0, sourceFingerprint: fingerprint, errorCode: undefined });
               continue;
             }
             try {
-              const plan = planBackgroundEnrichment(nextBase, current, task.jobId, listSourceNormalizationAreas());
+              const plan = planBackgroundEnrichment(nextBase, current, task.jobId, areas, nextIndex);
               // Validate each task's small delta here; canonicalProjection below
               // validates the complete batch, including all cross-record references.
               const validated = { locations: plan.locations.map(value => checked(JobLocationSchema, value)), companies: plan.companies.map(value => checked(CompanySchema, value)) };
               completed.push({ task, changed: validated.locations.length > 0 || validated.companies.length > 0 });
               for (const location of validated.locations) changedBaseLocationIds.add(location.id);
-              nextBase = applyBackgroundEnrichment(nextBase, validated);
+              nextBase = applyBackgroundEnrichment(nextBase, validated, nextIndex);
             } catch { saveEnrichmentTask(releaseEnrichment(task, "failed", now())); failed++; }
           }
           const projection = canonicalProjection(nextBase, current, slice.merges, now(), slice.locations, slice.offices);
@@ -898,7 +1180,7 @@ export function openJobRepository(path: string, options: { now?: () => string; r
           if (changed) { writeBaseLocations(nextBase.locations.filter(location => changedBaseLocationIds.has(location.id))); write(next, false, new Set(current.jobs.map(job => job.id))); saveAliases(projection.aliases, next.revision, now(), undefined, true); }
           for (const { task, changed: taskChanged } of completed) {
             const clean = releaseEnrichment(task, "pending", now());
-            saveEnrichmentTask({ ...clean, state: "completed", errorCode: undefined, nextRetryAt: undefined, sourceFingerprint: signature(backgroundEnrichmentSource(nextBase, task.jobId)), result: { revision: next.revision, changedJobs: Number(taskChanged) } });
+            saveEnrichmentTask({ ...clean, state: "completed", errorCode: undefined, nextRetryAt: undefined, sourceFingerprint: signature(backgroundEnrichmentSource(nextBase, task.jobId, nextIndex)), result: { revision: next.revision, changedJobs: Number(taskChanged) } });
           }
           const status = enrichmentStatus(actorScope);
           return { processed: claimed.length, completed: completed.length, failed, changedJobs, revision: next.revision, status };
@@ -931,6 +1213,40 @@ export function openJobRepository(path: string, options: { now?: () => string; r
         if (options.readOnly && snapshot !== stored) freezeValidatedAtlasSnapshot(snapshot);
         cachedSnapshot = { localWriteGen, dataVersion: key.dataVersion, revision: key.revision, snapshot };
         return snapshot;
+      }, true);
+    },
+    async readJobDetail(this: { readSnapshot?: unknown; resolveJobId?: unknown }, jobId: string) {
+      if (this !== repo || this.readSnapshot !== repo.readSnapshot || this.resolveJobId !== repo.resolveJobId) {
+        return "fallback" as const;
+      }
+      checked(EntityIdSchema, jobId);
+      return transaction(() => {
+        const key = snapshotKey();
+        const canonicalJobId = aliasId(jobId);
+        if (!canonicalJobId) return undefined;
+        let snapshot: AtlasDataset;
+        if (cachedSnapshot && cachedSnapshot.localWriteGen === localWriteGen && cachedSnapshot.dataVersion === key.dataVersion && cachedSnapshot.revision === key.revision) {
+          snapshot = cachedSnapshot.snapshot;
+        } else {
+          const slice = projectionSlice.read({ seeds: { jobs: [canonicalJobId] }, listingHistory: true });
+          snapshot = projectPublicOfficeLocations(slice.current, slice.offices);
+        }
+        const job = snapshot.jobs.find(item => item.id === canonicalJobId);
+        if (!job) return undefined;
+        const locationIds = new Set(job.locationIds), compensationIds = new Set(job.compensationIds), listingIds = new Set(job.listingIds);
+        const listings = snapshot.listings.filter(listing => listingIds.has(listing.id));
+        const sourceIds = new Set(listings.map(listing => listing.sourceId));
+        return {
+          snapshotRevision: snapshot.revision,
+          job,
+          company: snapshot.companies.find(company => company.id === job.companyId)!,
+          locations: snapshot.locations.filter(location => locationIds.has(location.id)),
+          compensations: snapshot.compensations.filter(compensation => compensationIds.has(compensation.id)),
+          listings,
+          observations: snapshot.observations.filter(observation => listingIds.has(observation.listingId)),
+          snapshots: snapshot.snapshots.filter(item => listingIds.has(item.listingId)),
+          sources: snapshot.sources.filter(source => sourceIds.has(source.sourceId)),
+        };
       }, true);
     },
     async syncSnapshot(input: DatasetSyncRequest = {}, paged = false): Promise<DatasetSyncResponse> {
@@ -997,7 +1313,7 @@ export function openJobRepository(path: string, options: { now?: () => string; r
         const slice = locationSlice(parsed), { current } = slice; assertWriteVersion(options, current);
         const entries = slice.offices, target = entries.find(value => value.id === parsed.decisionId);
         if (!target || target.kind !== "confirm" || target.locationId !== parsed.locationId) throw new RepositoryError("not-found");
-        if (target.actorScope !== options.actorScope) throw new RepositoryError("not-authorized");
+        if (target.actorScope !== options.actorScope || rowOwnerId("office_decisions", target.id, target.actorScope) !== ownerFor(options.actorScope, options.ownerId)) throw new RepositoryError("not-authorized");
         const job = current.jobs.find(value => value.id === aliasId(parsed.jobId));
         if (!job?.listingIds.includes(target.listingId)) throw new RepositoryError("not-found");
         if (entries.some(value => value.kind === "revoke" && value.targetDecisionId === target.id)) throw new RepositoryError("conflict");
@@ -1267,19 +1583,9 @@ export function openJobRepository(path: string, options: { now?: () => string; r
         if (!target) throw new RepositoryError("not-found");
         const nextRevision = current.revision + 1;
         // Receipts survive backup and restore. Only the latest active audit can be revoked.
-        const decisions = db.prepare(`SELECT actor_scope,tool,response FROM receipts
-          WHERE json_extract(response,'$.compensation.id')=? AND tool IN ('compensations.confirm-audit','compensations.revoke-audit')
-          ORDER BY json_extract(response,'$.revision') DESC`).all(target.id) as { actor_scope: string; tool: string; response: string }[];
-        const revoked = new Set<string>();
-        let active: CompensationAuditReceipt | undefined;
-        for (const row of decisions) {
-          const audit = checked(CompensationAuditReceiptSchema, JSON.parse(row.response));
-          if (row.tool === "compensations.revoke-audit") { revoked.add(audit.decisionId); continue; }
-          if (revoked.has(audit.decisionId)) continue;
-          if (row.actor_scope !== options.actorScope) throw new RepositoryError("not-authorized");
-          active = audit;
-          break;
-        }
+        const latest = activeCompensationAudit(target.id);
+        if (latest && latest.actorScope !== options.actorScope) throw new RepositoryError("not-authorized");
+        const active = latest?.entry;
         if (!active || active.decisionId !== parsed.decisionId || !same(target, active.compensation)) throw new RepositoryError("conflict");
         const revertedCompensation = active.previousCompensation ?? checked(CompensationSchema, { ...target, verification: "unverified" });
         const normalized = normalizeCompensation(revertedCompensation);
@@ -1329,7 +1635,7 @@ export function openJobRepository(path: string, options: { now?: () => string; r
         const slice = locationSlice(parsed), { current } = slice; assertWriteVersion(options, current);
         const entries = slice.locations; const target = entries.find(value => value.id === parsed.decisionId);
         if (!target || target.kind !== "confirm" || target.locationId !== parsed.locationId) throw new RepositoryError("not-found");
-        if (target.actorScope !== options.actorScope) throw new RepositoryError("not-authorized");
+        if (target.actorScope !== options.actorScope || rowOwnerId("location_decisions", target.id, target.actorScope) !== ownerFor(options.actorScope, options.ownerId)) throw new RepositoryError("not-authorized");
         const job = current.jobs.find(value => value.id === aliasId(parsed.jobId));
         if (!job?.listingIds.includes(target.listingId)) throw new RepositoryError("not-found");
         if (entries.some(value => value.kind === "revoke" && value.targetDecisionId === target.id)) throw new RepositoryError("conflict");
@@ -1386,7 +1692,7 @@ export function openJobRepository(path: string, options: { now?: () => string; r
           ...(importOptions.conflicts ? { conflicts: importOptions.conflicts } : {}),
           ...(importOptions.skippedStaleCards ? { skippedStaleCards: importOptions.skippedStaleCards } : {}) });
         if (changed) {
-          if (invalidation) db.prepare("INSERT INTO office_decisions VALUES (?,?,?)").run(invalidation.id, invalidation.revision, json(invalidation));
+          if (invalidation) db.prepare("INSERT INTO office_decisions(id,revision,document,owner_id) VALUES (?,?,?,?)").run(invalidation.id, invalidation.revision, json(invalidation), ownerFor(importOptions.actorScope, importOptions.ownerId));
           // Only an incoming origin can change the base tables. Manual overlays
           // and merges are projected into effective tables, never back into base.
           const jobIds = new Set(incoming.jobs.map(job => job.id)), locationIds = new Set(incoming.locations.map(location => location.id));
@@ -1395,17 +1701,19 @@ export function openJobRepository(path: string, options: { now?: () => string; r
           enqueueEnrichment(base, nextBase, importOptions.actorScope);
         }
         if (run && importOptions.sourceContinuation) updateSourceContinuation(run, importOptions.sourceContinuation);
-        saveReceipt(importOptions.actorScope, "dataset.import", importOptions.idempotencyKey, requestSignature, result);
+        saveReceipt(importOptions.actorScope, "dataset.import", importOptions.idempotencyKey, requestSignature, result, importOptions.ownerId);
         return result;
       });
     },
-    async listMergeCandidates(options: { limit?: number; requisitionLinks?: readonly OfficialRequisitionLink[] } = {}) {
-      const state = transaction(() => ({ dataset: read(), decisions: decisions() }));
+    async listMergeCandidates(options: { limit?: number; requisitionLinks?: readonly OfficialRequisitionLink[]; ownerId?: string; actorScope?: string } = {}) {
+      const state = transaction(() => ({ dataset: read(), decisions: decisions(options) }));
       const revoked = new Set(state.decisions.filter((decision) => decision.kind === "revoke").map((decision) => decision.targetDecisionId));
       const rejected = new Set(state.decisions.filter((decision): decision is Extract<MergeDecision, { kind: "reject" }> => decision.kind === "reject" && !revoked.has(decision.id)).map((decision) => JSON.stringify([decision.leftJobId, decision.rightJobId].sort(compareIds))));
       return (await findMergeCandidates(state.dataset, options)).filter((candidate) => !rejected.has(JSON.stringify([candidate.leftJobId, candidate.rightJobId].sort(compareIds))));
     },
-    async listMergeDecisions(): Promise<MergeDecision[]> { return transaction(decisions); },
+    async listMergeDecisions(filter?: OwnerFilterOptions): Promise<MergeDecision[]> { return transaction(() => decisions(filter), true); },
+    async listLocationDecisions(filter?: OwnerFilterOptions): Promise<LocationConfirmationDecision[]> { return transaction(() => locationDecisions(filter), true); },
+    async listOfficeDecisions(filter?: OwnerFilterOptions): Promise<OfficeAddressDecision[]> { return transaction(() => officeDecisions(filter), true); },
     /** Public review composition reads aliases, evidence and decisions under one SQLite version. */
     async readReconciliationState() {
       return transaction(() => {
@@ -1500,7 +1808,7 @@ export function openJobRepository(path: string, options: { now?: () => string; r
         const row = db.prepare("SELECT document FROM merge_decisions WHERE id=?").get(parsed.decisionId) as { document: string } | undefined;
         if (!row) throw new RepositoryError("not-found");
         const target = checked(MergeDecisionSchema, JSON.parse(row.document));
-        if (target.actorScope !== writeOptions.actorScope) throw new RepositoryError("not-authorized");
+        if (target.actorScope !== writeOptions.actorScope || rowOwnerId("merge_decisions", target.id, target.actorScope) !== ownerFor(writeOptions.actorScope, writeOptions.ownerId)) throw new RepositoryError("not-authorized");
         if (target.kind === "revoke") throw new RepositoryError("conflict");
         const slice = target.kind === "merge" ? sliceForJobs(target.targetJobId, target.sourceJobId) : sliceForJobs(target.leftJobId, target.rightJobId);
         const { current } = slice; assertWriteVersion(writeOptions, current);
@@ -1537,13 +1845,14 @@ export function openJobRepository(path: string, options: { now?: () => string; r
     },
     async startRun(input: StartRunOptions): Promise<SyncRun> {
       checked(ActorScopeSchema, input.actorScope); checked(IdempotencyKeySchema, input.idempotencyKey);
+      if (input.ownerId !== undefined) checked(OwnerIdSchema, input.ownerId);
       const scope = checked(RunScopeSchema, input.scope);
       const requestFingerprint = input.requestFingerprint === undefined ? undefined : checked(RequestFingerprintSchema, input.requestFingerprint);
       // Effective limits depend on editable source policy. Request identity uses the full
       // normalized caller input when the trusted application supplies its fingerprint.
       const requestSignature = signature(requestFingerprint === undefined ? { sourceId: input.sourceId, scope } : { sourceId: input.sourceId, requestFingerprint });
       return transaction(() => {
-        const cached = receipt<SyncRun>(input.actorScope, "runs.start", input.idempotencyKey, requestSignature);
+        const cached = receipt<SyncRun>(input.actorScope, "runs.start", input.idempotencyKey, requestSignature, input.ownerId);
         if (cached) {
           const current = runById(checked(SyncRunSchema, cached).runId);
           if (!current) throw new RepositoryError("stale-version");
@@ -1561,12 +1870,13 @@ export function openJobRepository(path: string, options: { now?: () => string; r
         const generation = (oldGeneration?.generation ?? 0) + 1;
         db.prepare("INSERT INTO source_generations VALUES (?,?) ON CONFLICT(source_id) DO UPDATE SET generation=excluded.generation").run(input.sourceId, generation);
         const run: SyncRun = { runId: `run_${randomUUID()}`, sourceId: input.sourceId, actorScope: input.actorScope, generation, scope, ...(requestFingerprint === undefined ? {} : { requestFingerprint }), status: "running", startedAt };
-        saveRun(run); saveReceipt(input.actorScope, "runs.start", input.idempotencyKey, requestSignature, run); return run;
+        saveRun(run, input.ownerId); saveReceipt(input.actorScope, "runs.start", input.idempotencyKey, requestSignature, run, input.ownerId); return run;
       });
     },
     /** Resolve durable ownership before consulting a source's current availability or policy. */
     async findRunByRequest(input: FindRunByRequestOptions): Promise<SyncRun | undefined> {
       checked(ActorScopeSchema, input.actorScope); checked(IdempotencyKeySchema, input.idempotencyKey);
+      if (input.ownerId !== undefined) checked(OwnerIdSchema, input.ownerId);
       const requestFingerprint = checked(RequestFingerprintSchema, input.requestFingerprint);
       return transaction(() => {
         const row = db.prepare("SELECT signature,response FROM receipts WHERE actor_scope=? AND tool='runs.start' AND idempotency_key=?").get(input.actorScope, input.idempotencyKey) as { signature: string; response: string } | undefined;
@@ -1580,8 +1890,19 @@ export function openJobRepository(path: string, options: { now?: () => string; r
         return current;
       });
     },
-    async getRun(runId: string) { return runById(runId); },
-    async listRuns(): Promise<SyncRun[]> { ensureOpen(); return (db.prepare("SELECT document FROM runs ORDER BY rowid DESC").all() as Array<{ document: string }>).map((row) => checked(SyncRunSchema, JSON.parse(row.document))); },
+    async getRun(runId: string, filter?: OwnerFilterOptions) { return runById(runId, filter); },
+    async listRuns(filter?: OwnerFilterOptions): Promise<SyncRun[]> {
+      ensureOpen();
+      const filtered = Boolean(filter && (filter.ownerId !== undefined || filter.actorScope !== undefined));
+      const expectedOwner = filtered ? ownerFor(filter!.actorScope, filter!.ownerId) : undefined;
+      const rows = (filtered && hasOwnerId.get("runs")
+        ? db.prepare("SELECT document FROM runs WHERE owner_id=? ORDER BY rowid DESC").all(expectedOwner!)
+        : db.prepare("SELECT document FROM runs ORDER BY rowid DESC").all()) as Array<{ document: string }>;
+      const parsed = rows.map((row) => checked(SyncRunSchema, JSON.parse(row.document)));
+      return filtered && !hasOwnerId.get("runs")
+        ? parsed.filter((run) => ownerFor(run.actorScope) === expectedOwner)
+        : parsed;
+    },
     async assertRunCurrent(runId: string, actorScope?: string) { return currentRun(runId, actorScope); },
     async readSourceContinuation(runId: string, actorScope: string, scopeFingerprint: string): Promise<string | undefined> {
       checked(RequestFingerprintSchema, scopeFingerprint);
@@ -1597,21 +1918,23 @@ export function openJobRepository(path: string, options: { now?: () => string; r
     /** Invoke once after the service acquires exclusive process ownership, never on each DB open. */
     async recoverInterruptedRuns(): Promise<{ recovered: number }> {
       return transaction(() => {
-        for (const task of enrichmentTasks()) if (task.state === "running") saveEnrichmentTask(releaseEnrichment(task, "pending", now()));
-        const interrupted = db.prepare("SELECT document FROM runs WHERE status='running'").all() as Array<{ document: string }>;
+        const runningTasks = prep("SELECT document FROM enrichment_tasks WHERE state='running'").all() as Array<{ document: string }>;
+        for (const row of runningTasks) saveEnrichmentTask(releaseEnrichment(checked(BackgroundEnrichmentTaskSchema, JSON.parse(row.document)), "pending", now()));
+        const interrupted = prep("SELECT document FROM runs WHERE status='running'").all() as Array<{ document: string }>;
         for (const row of interrupted) saveRun({ ...checked(SyncRunSchema, JSON.parse(row.document)), status: "failed", finishedAt: now(), summary: { errorCode: "service-restarted", partial: true } });
         return { recovered: interrupted.length };
       });
     },
-    async cancelRun(runId: string, input: { actorScope: string }): Promise<SyncRun> {
+    async cancelRun(runId: string, input: { actorScope: string; ownerId?: string }): Promise<SyncRun> {
       checked(ActorScopeSchema, input.actorScope);
+      if (input.ownerId !== undefined) checked(OwnerIdSchema, input.ownerId);
       return transaction(() => {
-        const run = runById(runId);
+        const run = runById(runId, input);
         if (!run) throw new RepositoryError("not-found");
         if (run.actorScope !== input.actorScope) throw new RepositoryError("not-authorized");
         if (run.status === "cancelled") return run;
         currentRun(runId, input.actorScope);
-        const cancelled: SyncRun = { ...run, status: "cancelled", finishedAt: now() }; saveRun(cancelled); return cancelled;
+        const cancelled: SyncRun = { ...run, status: "cancelled", finishedAt: now() }; saveRun(cancelled, input.ownerId); return cancelled;
       });
     },
     async finishRun(runId: string, input: { actorScope: string; status: "completed" | "partial" | "failed"; summary?: PublicRunSummary }): Promise<SyncRun> {
@@ -1634,14 +1957,17 @@ export function openJobRepository(path: string, options: { now?: () => string; r
         if (cached) return checked(DiscoveryLeadReceiptSchema, cached);
         const run = importOptions.runId ? currentRun(importOptions.runId, importOptions.actorScope) : undefined;
         let changed = false;
+        const selectSource = prep("SELECT id FROM sources WHERE id=?");
+        const selectLead = prep("SELECT source_id,document FROM discovery_leads WHERE id=?");
+        const upsertLead = prep("INSERT INTO discovery_leads VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET document=excluded.document");
         for (const lead of leads) {
           if (run && lead.sourceId !== run.sourceId) throw new RepositoryError("conflict");
-          if (!db.prepare("SELECT id FROM sources WHERE id=?").get(lead.sourceId)) throw new RepositoryError("invalid-data");
-          const row = db.prepare("SELECT source_id,document FROM discovery_leads WHERE id=?").get(lead.id) as { source_id: string; document: string } | undefined;
+          if (!selectSource.get(lead.sourceId)) throw new RepositoryError("invalid-data");
+          const row = selectLead.get(lead.id) as { source_id: string; document: string } | undefined;
           if (row && (row.source_id !== lead.sourceId || Date.parse((JSON.parse(row.document) as DiscoveryLead).observedAt) > Date.parse(lead.observedAt))) throw new RepositoryError("conflict");
           if (row && same(JSON.parse(row.document), lead)) continue;
           changed = true;
-          db.prepare("INSERT INTO discovery_leads VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET document=excluded.document").run(lead.id, lead.sourceId, json(lead));
+          upsertLead.run(lead.id, lead.sourceId, json(lead));
         }
         const nextRevision = revision() + Number(changed);
         if (changed) { db.prepare("UPDATE metadata SET value=? WHERE key='revision'").run(String(nextRevision)); datasetSync.finish(nextRevision); }
@@ -1654,36 +1980,38 @@ export function openJobRepository(path: string, options: { now?: () => string; r
       ensureOpen(); return (db.prepare("SELECT document FROM discovery_leads ORDER BY id").all() as Array<{ document: string }>).map((row) => checked(DiscoveryLeadSchema, JSON.parse(row.document)));
     },
     async candidateIds(input: CandidateQuery = {}): Promise<CandidateResult> {
-      const dataset = read();
-      let hits = dataset.jobs.map((job) => job.id);
-      if (input.search?.trim()) {
-        const words = normalizeSearchText(input.search).split(" ").filter(Boolean);
-        const expression = words.map((word) => `"${word.replace(/"/g, '""')}"*`).join(" OR ");
-        hits = expression ? (db.prepare("SELECT job_id FROM jobs_fts WHERE jobs_fts MATCH ?").all(expression) as Array<{ job_id: string }>).map((row) => row.job_id) : [];
-      }
-      if (input.viewport) {
-        const [west, south, east, north] = input.viewport;
-        if (![west, south, east, north].every(Number.isFinite) || west < -180 || west > 180 || east < -180 || east > 180 || south < -90 || north > 90 || south > north) throw new RepositoryError("invalid-data");
-        const sql = `SELECT DISTINCT jl.job_id FROM location_rtree r JOIN location_rtree_ids li ON li.rid=r.rid JOIN job_locations jl ON jl.location_id=li.location_id WHERE r.max_lat>=? AND r.min_lat<=? AND ${west <= east ? "r.max_lon>=? AND r.min_lon<=?" : "(r.max_lon>=? OR r.min_lon<=?)"}`;
-        const geoHits = new Set((db.prepare(sql).all(south, north, west, east) as Array<{ job_id: string }>).map((row) => row.job_id));
-        hits = hits.filter((id) => geoHits.has(id));
-      }
-      // FTS token/prefix and RTree points do not cover all fuzzy aliases/unknown-location modes.
-      // Expose useful indexed hits while returning a proven safe superset for actual filtering.
-      return { jobIds: dataset.jobs.map((job) => job.id), indexedHits: [...new Set(hits)].sort(), exact: false, reason: "safe-superset", snapshotVersion: dataset.revision };
+      return transaction(() => {
+        const snapshotVersion = revision();
+        const jobIds = (prep("SELECT id FROM jobs ORDER BY id").all() as Array<{ id: string }>).map((row) => row.id);
+        let hits = jobIds;
+        if (input.search?.trim()) {
+          const expression = buildFtsSearchExpression(input.search);
+          hits = expression ? (prep("SELECT job_id FROM jobs_fts WHERE jobs_fts MATCH ?").all(expression) as Array<{ job_id: string }>).map((row) => row.job_id) : [];
+        }
+        if (input.viewport) {
+          const [west, south, east, north] = input.viewport;
+          if (![west, south, east, north].every(Number.isFinite) || west < -180 || west > 180 || east < -180 || east > 180 || south < -90 || north > 90 || south > north) throw new RepositoryError("invalid-data");
+          const sql = `SELECT DISTINCT jl.job_id FROM location_rtree r JOIN location_rtree_ids li ON li.rid=r.rid JOIN job_locations jl ON jl.location_id=li.location_id WHERE r.max_lat>=? AND r.min_lat<=? AND ${west <= east ? "r.max_lon>=? AND r.min_lon<=?" : "(r.max_lon>=? OR r.min_lon<=?)"}`;
+          const geoHits = new Set((prep(sql).all(south, north, west, east) as Array<{ job_id: string }>).map((row) => row.job_id));
+          hits = hits.filter((id) => geoHits.has(id));
+        }
+        // FTS token/prefix and RTree points do not cover all fuzzy aliases/unknown-location modes.
+        // Expose useful indexed hits while returning a proven safe superset for actual filtering.
+        return { jobIds, indexedHits: [...new Set(hits)].sort(), exact: false, reason: "safe-superset", snapshotVersion };
+      }, true);
     },
     async backup(): Promise<RepositoryBackup> {
       ensureOpen();
       return transaction(() => {
         const dataset = read();
-        const runs = (db.prepare("SELECT document FROM runs ORDER BY id").all() as Array<{ document: string }>).map((row) => JSON.parse(row.document) as SyncRun);
-        const receipts = (db.prepare("SELECT * FROM receipts ORDER BY actor_scope,tool,idempotency_key").all() as Array<{ actor_scope: string; tool: StoredReceipt["tool"]; idempotency_key: string; signature: string; response: string; created_at: string }>).map((row) => ({ actorScope: row.actor_scope, tool: row.tool, idempotencyKey: row.idempotency_key, signature: row.signature, response: JSON.parse(row.response) as StoredReceipt["response"], createdAt: row.created_at }));
-        const leads = (db.prepare("SELECT document FROM discovery_leads ORDER BY id").all() as Array<{ document: string }>).map((row) => JSON.parse(row.document) as DiscoveryLead);
-        const baseJobs = baseSnapshot(dataset).jobs;
-        const aliasHistory = (db.prepare("SELECT document FROM job_alias_history ORDER BY sequence").all() as Array<{ document: string }>).map((row) => checked(JobAliasEventSchema, JSON.parse(row.document)));
-        const jobVersions = (db.prepare("SELECT job_id,revision FROM job_versions ORDER BY job_id").all() as Array<{ job_id: string; revision: number }>).map((row) => ({ jobId: row.job_id, revision: row.revision }));
-        return checked(RepositoryBackupSchema, { format: "better-me/job-repository", schemaVersion: REPOSITORY_SCHEMA_VERSION, createdAt: now(), dataset, runs, receipts, leads, baseJobs, baseLocations: baseSnapshot(dataset).locations, locationDecisions: locationDecisions(), officeDecisions: officeDecisions(), mergeDecisions: decisions(), aliasHistory, jobVersions, enrichmentTasks: enrichmentTasks() }, "invalid-backup");
-      });
+        const runs = (prep("SELECT document FROM runs ORDER BY id").all() as Array<{ document: string }>).map((row) => JSON.parse(row.document) as SyncRun);
+        const receipts = (prep("SELECT * FROM receipts ORDER BY actor_scope,tool,idempotency_key").all() as Array<{ actor_scope: string; tool: StoredReceipt["tool"]; idempotency_key: string; signature: string; response: string; created_at: string }>).map((row) => ({ actorScope: row.actor_scope, tool: row.tool, idempotencyKey: row.idempotency_key, signature: row.signature, response: JSON.parse(row.response) as StoredReceipt["response"], createdAt: row.created_at }));
+        const leads = (prep("SELECT document FROM discovery_leads ORDER BY id").all() as Array<{ document: string }>).map((row) => JSON.parse(row.document) as DiscoveryLead);
+        const base = baseSnapshot(dataset);
+        const aliasHistory = (prep("SELECT document FROM job_alias_history ORDER BY sequence").all() as Array<{ document: string }>).map((row) => checked(JobAliasEventSchema, JSON.parse(row.document)));
+        const jobVersions = (prep("SELECT job_id,revision FROM job_versions ORDER BY job_id").all() as Array<{ job_id: string; revision: number }>).map((row) => ({ jobId: row.job_id, revision: row.revision }));
+        return checked(RepositoryBackupSchema, { format: "better-me/job-repository", schemaVersion: REPOSITORY_SCHEMA_VERSION, createdAt: now(), dataset, runs, receipts, leads, baseJobs: base.jobs, baseLocations: base.locations, locationDecisions: locationDecisions(), officeDecisions: officeDecisions(), mergeDecisions: decisions(), aliasHistory, jobVersions, enrichmentTasks: enrichmentTasks() }, "invalid-backup");
+      }, true);
     },
     async restore(input: unknown, restoreOptions: Omit<ImportOptions, "runId"> & { expectedRevision: number }): Promise<ImportReceipt> {
       validateOptions(restoreOptions);
@@ -1812,13 +2140,13 @@ export function openJobRepository(path: string, options: { now?: () => string; r
         db.exec("DELETE FROM enrichment_tasks;");
         for (const task of backup.enrichmentTasks) saveEnrichmentTask(task.state === "running" ? releaseEnrichment(task, "pending", now()) : task);
         db.exec("DROP TRIGGER location_decisions_no_update; DROP TRIGGER location_decisions_no_delete; DELETE FROM location_decisions;");
-        for (const entry of backup.locationDecisions) db.prepare("INSERT INTO location_decisions VALUES (?,?,?)").run(entry.id, entry.revision, json(entry));
+        for (const entry of backup.locationDecisions) db.prepare("INSERT INTO location_decisions(id,revision,document,owner_id) VALUES (?,?,?,?)").run(entry.id, entry.revision, json(entry), ownerFor(entry.actorScope));
         db.exec(LOCATION_DECISION_TRIGGERS);
         db.exec("DROP TRIGGER office_decisions_no_update; DROP TRIGGER office_decisions_no_delete; DELETE FROM office_decisions;");
-        for (const entry of backup.officeDecisions) db.prepare("INSERT INTO office_decisions VALUES (?,?,?)").run(entry.id, entry.revision, json(entry));
+        for (const entry of backup.officeDecisions) db.prepare("INSERT INTO office_decisions(id,revision,document,owner_id) VALUES (?,?,?,?)").run(entry.id, entry.revision, json(entry), ownerFor(entry.actorScope));
         db.exec(OFFICE_DECISION_TRIGGERS);
         db.exec("DROP TRIGGER merge_decisions_no_update; DROP TRIGGER merge_decisions_no_delete; DROP TRIGGER job_alias_history_no_update; DROP TRIGGER job_alias_history_no_delete; DELETE FROM merge_decisions; DELETE FROM job_alias_history; DELETE FROM job_aliases; DELETE FROM job_versions;");
-        for (const entry of backup.mergeDecisions) db.prepare("INSERT INTO merge_decisions VALUES (?,?,?)").run(entry.id, entry.revision, json(entry));
+        for (const entry of backup.mergeDecisions) db.prepare("INSERT INTO merge_decisions(id,revision,document,owner_id) VALUES (?,?,?,?)").run(entry.id, entry.revision, json(entry), ownerFor(entry.actorScope));
         for (const event of backup.aliasHistory) db.prepare("INSERT INTO job_alias_history(job_id,revision,document) VALUES (?,?,?)").run(event.jobId, event.revision, json(event));
         for (const value of backup.jobVersions) db.prepare("INSERT INTO job_versions VALUES (?,?)").run(value.jobId, value.revision);
         for (const job of dataset.jobs) db.prepare("INSERT INTO job_versions VALUES (?,?) ON CONFLICT(job_id) DO UPDATE SET revision=MAX(revision,excluded.revision)").run(job.id, job.revision);
@@ -1834,7 +2162,7 @@ export function openJobRepository(path: string, options: { now?: () => string; r
         for (const stored of backup.receipts) {
           const old = db.prepare("SELECT signature,response FROM receipts WHERE actor_scope=? AND tool=? AND idempotency_key=?").get(stored.actorScope, stored.tool, stored.idempotencyKey) as { signature: string; response: string } | undefined;
           if (old && (old.signature !== stored.signature || !same(JSON.parse(old.response), stored.response))) throw new RepositoryError("conflict");
-          if (!old) db.prepare("INSERT INTO receipts VALUES (?,?,?,?,?,?)").run(stored.actorScope, stored.tool, stored.idempotencyKey, stored.signature, json(stored.response), stored.createdAt);
+          if (!old) db.prepare("INSERT INTO receipts(actor_scope,tool,idempotency_key,signature,response,created_at,owner_id) VALUES (?,?,?,?,?,?,?)").run(stored.actorScope, stored.tool, stored.idempotencyKey, stored.signature, json(stored.response), stored.createdAt, ownerFor(stored.actorScope));
         }
         const result: ImportReceipt = { ok: true, revision: dataset.revision, jobIds: dataset.jobs.map((job) => job.id), snapshotIds: dataset.snapshots.map((snapshot) => snapshot.id), counts: { newJobs: dataset.jobs.length, updatedJobs: 0, unchangedJobs: 0, newListings: dataset.listings.length, newObservations: dataset.observations.length, newSnapshots: dataset.snapshots.length } };
         saveReceipt(restoreOptions.actorScope, "dataset.restore", restoreOptions.idempotencyKey, requestSignature, result);
@@ -1843,5 +2171,6 @@ export function openJobRepository(path: string, options: { now?: () => string; r
     },
     close() { if (!closed) { baselineStore.close(); db.close(); closed = true; } },
   };
+  return repo;
 }
 export type JobRepository = ReturnType<typeof openJobRepository>;

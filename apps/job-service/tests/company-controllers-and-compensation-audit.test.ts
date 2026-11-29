@@ -12,6 +12,7 @@ import {
 } from "@better-me/opportunities";
 import type { SourceJobRecord } from "@better-me/source-adapters";
 import { createJobApplication } from "../src/application.js";
+import { createJobHttpServer } from "../src/http.js";
 import { openJobRepository, RepositoryError, type JobRepository } from "../src/repository.js";
 import { projectSourcePage } from "../src/projection.js";
 
@@ -346,3 +347,95 @@ test("application registry exposes compensation and company controller tools", a
       await app.shutdown();
     }
   }));
+
+test("compensation audit HTTP routes work end-to-end, pre-audit snapshot re-import succeeds, and A->B->A does not resurrect stale audit", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "better-me-comp-http-"));
+  const dbPath = join(dir, "jobs.sqlite");
+  const repo = openJobRepository(dbPath, { now: () => AT });
+  await ingest(repo, "seed");
+  const preAuditSnapshot = await repo.readSnapshot();
+  const app = await createJobApplication({ repository: repo, now: () => AT });
+  const token = "synthetic-comp-audit-http-token-1234567890";
+  const origin = "http://localhost:5173";
+  const server = createJobHttpServer({ registry: app.registry, token, allowedOrigins: [origin], port: 0 });
+  const { url } = await server.listen();
+  const headers = { Authorization: `Bearer ${token}`, "Content-Type": "application/json", Origin: origin };
+  try {
+    const job = preAuditSnapshot.jobs[0]!;
+    const compId = job.compensationIds[0]!;
+    const observation = preAuditSnapshot.observations[0]!;
+    const proposal: CompensationAuditProposal = {
+      currency: "CNY", period: "month", min: 30000, max: 45000, tax: "gross", kind: "base", monthsPerYear: 15,
+      evidence: [{ observationId: observation.id, sourceUrl: "https://careers.example.test/jobs/audit-42", quote: "15薪", observedAt: AT }],
+      reason: "核实为15薪",
+    };
+
+    const previewRes = await fetch(`${url}/api/v1/compensations/audit/preview`, {
+      method: "POST", headers, body: JSON.stringify({ jobId: job.id, compensationId: compId, expectedRevision: preAuditSnapshot.revision, proposal }),
+    });
+    assert.equal(previewRes.status, 200);
+    const previewBody = await previewRes.json() as { value: CompensationAuditPreview };
+    assert.equal(previewBody.value.normalized.cnyAnnual?.min, 450000);
+
+    const confirmRes = await fetch(`${url}/api/v1/compensations/audit/confirm`, {
+      method: "POST",
+      headers: { ...headers, "Idempotency-Key": "http-comp-confirm" },
+      body: JSON.stringify({
+        jobId: job.id, compensationId: compId, expectedRevision: preAuditSnapshot.revision,
+        proposal, previewFingerprint: previewBody.value.previewFingerprint, reviewed: true,
+      }),
+    });
+    assert.equal(confirmRes.status, 200);
+    const confirmBody = await confirmRes.json() as { value: { revision: number; decisionId: string } };
+
+    // Re-importing the pre-audit public snapshot must not throw conflict and must retain the verified audit
+    const reimportRes = await repo.importSnapshot(preAuditSnapshot, opts("reimport-pre-audit", confirmBody.value.revision));
+    assert.equal(reimportRes.ok, true);
+    assert.equal((await repo.readSnapshot()).compensations.find(c => c.id === compId)?.verification, "verified");
+
+    // A -> B -> A: when source moves to B (detaching comp_A) and later moves back to A, stale verified audit must not resurrect
+    const beforeB = await repo.readProjectionSnapshot();
+    const recB: SourceJobRecord = {
+      ...record(),
+      compensations: [{ raw: "40k/月", currency: "CNY", period: "month", min: 40000, max: 40000, tax: "gross", kind: "base" }],
+    };
+    const projB = await projectSourcePage(beforeB, source, { records: [recB], observedAt: AT, coverage: { complete: true, partial: false, fetchedRecords: 1, appliedFilters: [], ignoredFilters: [] }, warnings: [] }, "move-to-b");
+    await repo.importSnapshot(projB.delta, opts("move-to-b", beforeB.revision));
+
+    const beforeA2 = await repo.readProjectionSnapshot();
+    const projA2 = await projectSourcePage(beforeA2, source, { records: [record()], observedAt: AT, coverage: { complete: true, partial: false, fetchedRecords: 1, appliedFilters: [], ignoredFilters: [] }, warnings: [] }, "back-to-a");
+    await repo.importSnapshot(projA2.delta, opts("back-to-a", beforeA2.revision));
+    const afterA2 = await repo.readSnapshot();
+    assert.equal(afterA2.compensations.find(c => c.id === compId)?.verification, "unverified");
+
+    // Re-confirm on fresh job via HTTP and revoke via HTTP
+    const p2Res = await fetch(`${url}/api/v1/compensations/audit/preview`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ jobId: job.id, compensationId: compId, expectedRevision: afterA2.revision, proposal }),
+    });
+    assert.equal(p2Res.status, 200);
+    const p2Body = await p2Res.json() as { value: { previewFingerprint: string } };
+    const c2Res = await fetch(`${url}/api/v1/compensations/audit/confirm`, {
+      method: "POST",
+      headers: { ...headers, "Idempotency-Key": "http-comp-reconfirm" },
+      body: JSON.stringify({
+        jobId: job.id, compensationId: compId, expectedRevision: afterA2.revision,
+        proposal, previewFingerprint: p2Body.value.previewFingerprint, reviewed: true,
+      }),
+    });
+    assert.equal(c2Res.status, 200);
+    const c2Body = await c2Res.json() as { value: { revision: number; decisionId: string } };
+    const revokeRes = await fetch(`${url}/api/v1/compensations/audit/revoke`, {
+      method: "POST",
+      headers: { ...headers, "Idempotency-Key": "http-comp-revoke" },
+      body: JSON.stringify({ jobId: job.id, compensationId: compId, expectedRevision: c2Body.value.revision, decisionId: c2Body.value.decisionId, reason: "撤回", reviewed: true }),
+    });
+    assert.equal(revokeRes.status, 200);
+    assert.equal((await repo.readSnapshot()).compensations.find(c => c.id === compId)?.verification, "unverified");
+  } finally {
+    await server.close();
+    await app.shutdown();
+    await rm(dir, { recursive: true, force: true });
+  }
+});

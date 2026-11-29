@@ -20,7 +20,7 @@ import {
   type Evidenced,
   type SourceDefinition,
 } from "../src/schema.js";
-import { deriveEntityId, normalizeSourceUrl } from "../src/identity.js";
+import { deriveEntityId, normalizeOfficialPostingUrl, normalizeSourceUrl } from "../src/identity.js";
 
 const at = "2026-10-18T08:00:00Z";
 const url = "https://careers.example.com/jobs/42";
@@ -233,6 +233,14 @@ test("URL normalization removes only recognized tracking keys and preserves iden
   assert.equal(normalized.searchParams.has("gclid"), false);
   assert.equal(normalized.hash, "#/role/42");
   assert.equal(normalizeSourceUrl(normalized.toString()), normalized.toString());
+});
+
+test("official posting keys sort query parameter names without reordering their repeated values", () => {
+  const original = "https://example.org/careers?department=dev&step=1&step=2&location=shanghai";
+  const reordered = "https://example.org/careers?location=shanghai&step=1&department=dev&step=2&utm_source=board";
+  const reversedSteps = "https://example.org/careers?department=dev&step=2&step=1&location=shanghai";
+  assert.equal(normalizeOfficialPostingUrl(original), normalizeOfficialPostingUrl(reordered));
+  assert.notEqual(normalizeOfficialPostingUrl(original), normalizeOfficialPostingUrl(reversedSteps));
 });
 
 test("entity IDs are stable and structured parts cannot collide through delimiters", async () => {

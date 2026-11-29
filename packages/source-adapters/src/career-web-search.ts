@@ -32,19 +32,31 @@ function policy(endpoint: URL, label: string): SourceDefinition {
     refreshPolicy: { mode: "manual", minIntervalSeconds: 0, maxRecords: 20, maxPages: 1, requestsPerMinute: 6 },
   });
 }
+const NAMED_ENTITIES: Record<string, string> = { "&amp;": "&", "&quot;": '"', "&apos;": "'", "&lt;": "<", "&gt;": ">", "&nbsp;": " " };
+const DECODE_ENTITY_RE = /&(?:amp|quot|apos|lt|gt|nbsp);|&#(?:x[0-9a-f]+|\d+);/gi;
+const ATTR_EXPRESSION_RE = /([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g;
+const RAW_TAGS = new Set(["script", "style", "textarea", "title", "xmp", "iframe", "noembed", "noframes", "plaintext"]);
+const RAW_CLOSE_REGEXES = new Map<string, RegExp>([...RAW_TAGS].filter(name => name !== "plaintext").map(name => [name, new RegExp(`</${name}\\s*>`, "ig")]));
+const INERT_TAGS = new Set(["template", "object", "svg", "math", "noscript"]);
+const VOID_TAGS = new Set(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"]);
+const TAG_PARSE_RE = /^(\/?)([a-z][\w:-]*)([\s\S]*)$/i;
+const HIDDEN_STYLE_RE = /(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)(?:\s*!important)?\s*(?:;|$)/i;
+const NO_RESULTS_CLASS_RE = /^no-results(?:$|__|-)/;
+
 function decode(value: string): string {
-  return value.replace(/&(?:amp|quot|apos|lt|gt|nbsp);|&#(?:x[0-9a-f]+|\d+);/gi, (entity) => {
-    const named: Record<string, string> = { "&amp;": "&", "&quot;": '"', "&apos;": "'", "&lt;": "<", "&gt;": ">", "&nbsp;": " " };
+  if (!value.includes("&")) return value;
+  return value.replace(DECODE_ENTITY_RE, (entity) => {
     const key = entity.toLowerCase();
-    if (named[key]) return named[key]!;
+    if (NAMED_ENTITIES[key]) return NAMED_ENTITIES[key]!;
     const code = key.startsWith("&#x") ? Number.parseInt(key.slice(3, -1), 16) : Number(key.slice(2, -1));
     return code > 0 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff) ? String.fromCodePoint(code) : "";
   });
 }
 function attributes(value: string): Record<string, string> {
   const result: Record<string, string> = Object.create(null) as Record<string, string>;
-  const expression = /([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g;
-  for (const match of value.matchAll(expression)) {
+  ATTR_EXPRESSION_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = ATTR_EXPRESSION_RE.exec(value)) !== null) {
     const name = match[1]!.toLowerCase();
     if (Object.hasOwn(result, name)) throw new ToolError("source-changed");
     result[name] = decode(match[2] ?? match[3] ?? match[4] ?? "");
@@ -56,9 +68,6 @@ type Anchor = { href: string; classes: string[]; text: string };
 function anchors(html: string): { items: Anchor[]; empty: boolean } {
   const found: Anchor[] = [];
   const frames: { name: string; blocked: boolean; raw: boolean; empty: boolean }[] = [];
-  const rawTags = new Set(["script", "style", "textarea", "title", "xmp", "iframe", "noembed", "noframes", "plaintext"]);
-  const inertTags = new Set(["template", "object", "svg", "math", "noscript"]);
-  const voidTags = new Set(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"]);
   let cursor = 0, tags = 0, empty = false;
   let pending: { attributes: Record<string, string>; text: string } | undefined;
   const text = (value: string) => {
@@ -72,7 +81,7 @@ function anchors(html: string): { items: Anchor[]; empty: boolean } {
       if (frame.name === "plaintext") break;
       // A space after </ is literal raw text, not an HTML closing tag. Unsupported
       // malformed endings stay blocked rather than exposing text as result anchors.
-      const close = new RegExp(`</${frame.name}\\s*>`, "ig");
+      const close = RAW_CLOSE_REGEXES.get(frame.name)!;
       close.lastIndex = cursor;
       const match = close.exec(html);
       if (!match) throw new ToolError("source-changed");
@@ -95,15 +104,22 @@ function anchors(html: string): { items: Anchor[]; empty: boolean } {
       else if (char === ">") break;
     }
     if (end >= html.length || end - start > 8192) throw new ToolError("source-changed");
-    const tag = html.slice(start + 1, end).match(/^(\/?)([a-z][\w:-]*)([\s\S]*)$/i);
+    const tag = TAG_PARSE_RE.exec(html.slice(start + 1, end));
     cursor = end + 1;
     if (!tag) continue;
     const closing = Boolean(tag[1]), name = tag[2]!.toLowerCase();
     if (closing) {
-      const index = frames.map(item => item.name).lastIndexOf(name);
+      let index = -1;
+      for (let i = frames.length - 1; i >= 0; i--) {
+        if (frames[i]!.name === name) { index = i; break; }
+      }
       // This bounded reader does not implement browser error recovery. In particular,
       // an outer closing tag inside a template/hidden subtree cannot escape that scope.
-      if (index >= 0 && frames.slice(index + 1).some(item => item.blocked)) throw new ToolError("source-changed");
+      if (index >= 0) {
+        for (let i = index + 1; i < frames.length; i++) {
+          if (frames[i]!.blocked) throw new ToolError("source-changed");
+        }
+      }
       if (name === "a" && pending && !frames.at(-1)?.blocked) {
         const attr = pending.attributes;
         if (attr.href && attr.class) found.push({ href: attr.href, classes: attr.class.split(/\s+/), text: pending.text.replace(/\s+/g, " ").trim().slice(0, 2000) });
@@ -114,16 +130,16 @@ function anchors(html: string): { items: Anchor[]; empty: boolean } {
     }
     const attr = attributes(tag[3]!);
     const classes = (attr.class ?? "").split(/\s+/);
-    const blocked = Boolean(frames.at(-1)?.blocked) || rawTags.has(name) || inertTags.has(name)
+    const blocked = Boolean(frames.at(-1)?.blocked) || RAW_TAGS.has(name) || INERT_TAGS.has(name)
       || Object.hasOwn(attr, "hidden") || attr["aria-hidden"]?.toLowerCase() === "true"
-      || /(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)(?:\s*!important)?\s*(?:;|$)/i.test(attr.style ?? "");
+      || HIDDEN_STYLE_RE.test(attr.style ?? "");
     if (name === "a" && !blocked) {
       if (pending) throw new ToolError("source-changed");
       pending = { attributes: attr, text: "" };
     }
     // HTML ignores a self-closing slash on non-void elements, including script,
     // textarea, template and hidden divs. Keep their full contents inside the scope.
-    if (!voidTags.has(name)) frames.push({ name, blocked, raw: rawTags.has(name), empty: !blocked && classes.some(value => /^no-results(?:$|__|-)/.test(value)) });
+    if (!VOID_TAGS.has(name)) frames.push({ name, blocked, raw: RAW_TAGS.has(name), empty: !blocked && classes.some(value => NO_RESULTS_CLASS_RE.test(value)) });
   }
   if (pending) throw new ToolError("source-changed");
   return { items: found, empty };
@@ -209,7 +225,7 @@ export function createCareerWebSearchProvider(config: CareerWebSearchConfig): Ca
     if (response.status === 429) throw new ToolError("rate-limited");
     if ([401, 403].includes(response.status)) throw new ToolError("needs-auth");
     if (response.status < 200 || response.status >= 300 || response.url !== url.toString()) throw new ToolError("source-changed");
-    if (new TextEncoder().encode(response.text).byteLength > RESPONSE_LIMIT) throw new ToolError("budget-exceeded");
+    if (Buffer.byteLength(response.text, "utf8") > RESPONSE_LIMIT) throw new ToolError("budget-exceeded");
     const type = response.headers["content-type"]?.split(";", 1)[0]?.trim().toLowerCase();
     if (type && !(provider.provider === "searxng" ? ["application/json", "text/json"] : ["text/html", "application/xhtml+xml"]).includes(type)) throw new ToolError("source-changed");
     return CareerWebSearchResultSchema.parse(provider.provider === "duckduckgo-html" ? duckDuckGo(response.text, url.toString(), input.limit) : searxng(response.text, url.toString(), input.limit));

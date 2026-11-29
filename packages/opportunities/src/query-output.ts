@@ -5,6 +5,7 @@ import { LocationDistanceSchema } from "./geo.js";
 import { CompanyColorMatchSchema } from "./colors.js";
 import { JobQuerySchema, type JobQueryResult } from "./query.js";
 import { ResolvedCityMapReferenceSchema } from "./query-map-references.js";
+import { ForeignDecisionSignalsSchema } from "./foreign-signals.js";
 
 const CountSchema = z.number().int().nonnegative();
 const FacetSchema = z.record(z.string(), CountSchema);
@@ -16,6 +17,7 @@ export const JobSearchItemSchema = z.object({
   salaryLocationScope: z.enum(["bound", "unscoped"]),
   distance: LocationDistanceSchema.optional(), color: CompanyColorMatchSchema,
   mapReferences: z.array(ResolvedCityMapReferenceSchema).max(1000).optional(),
+  foreignSignals: ForeignDecisionSignalsSchema.optional(),
   relevance: z.number().finite().nonnegative(), matchedFields: z.array(z.string()),
   sources: z.array(z.object({ sourceId: EntityIdSchema, label: z.string().min(1), url: HttpUrlSchema.optional(), listingId: EntityIdSchema }).strict()),
 }).strict().superRefine((item, context) => {

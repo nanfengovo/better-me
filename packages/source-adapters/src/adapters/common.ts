@@ -11,26 +11,50 @@ export function own(value: unknown, key: string): unknown {
   const object = record(value);
   return Object.hasOwn(object, key) ? object[key] : undefined;
 }
-export function plainText(value: unknown): string {
-  if (typeof value !== 'string') return '';
-  const decode = (input: string) => input.replace(/&(?:amp|lt|gt|quot|apos|nbsp);/gi, (entity) => ({ '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&apos;': "'", '&nbsp;': ' ' })[entity.toLowerCase()] ?? entity)
-    .replace(/&#(x[0-9a-f]+|\d+);/gi, (_all, number: string) => {
+const NAMED_ENTITIES: Record<string, string> = {
+  '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&apos;': "'", '&nbsp;': ' ',
+};
+const NAMED_ENTITY_RE = /&(?:amp|lt|gt|quot|apos|nbsp);/gi;
+const NUMERIC_ENTITY_RE = /&#(x[0-9a-f]+|\d+);/gi;
+const FORMATTING_ENTITY_RE = /&(?:amp;)?lt;(\/?(?:a|abbr|article|b|blockquote|br|code|dd|div|dl|dt|em|h[1-6]|hr|i|img|li|ol|p|pre|script|section|span|strong|style|sub|sup|table|tbody|td|th|thead|tr|u|ul)(?:[\t\r\n /][^<>]{0,1000}?)?)&(?:amp;)?gt;/gi;
+const HTML_COMMENT_RE = /<!--[^]*?(?:-->|$)/g;
+const SCRIPT_STYLE_RE = /<(script|style)\b[^>]*>[^]*?(?:<\/\1\s*>|$)/gi;
+const BLOCK_BREAK_RE = /<(?:br|\/p|\/div|\/li|\/h[1-6]|\/section)\b[^>]*>/gi;
+const HTML_ANY_TAG_RE = /<[^>]*>/g;
+const INLINE_TYPE_RE = /^<[\p{L}$_][\p{L}\p{N}.$_? [,<>\]&|]{0,200}>$/u;
+const PREV_TYPE_CHAR_RE = /[\p{L}\p{N}_$>]/u;
+const KNOWN_HTML_TAG_RE = /^<(?:a|abbr|article|b|blockquote|br|code|dd|div|dl|dt|em|h[1-6]|hr|i|img|li|ol|p|pre|script|section|span|strong|style|sub|sup|table|tbody|td|th|thead|tr|u|ul)(?:[\s/>])/i;
+const CR_RE = /\r/g;
+const HORIZONTAL_SPACE_RE = /[ \t]+/g;
+const MULTI_NEWLINE_RE = /\n{3,}/g;
+
+function decodeHtmlEntities(input: string): string {
+  if (!input.includes('&')) return input;
+  return input
+    .replace(NAMED_ENTITY_RE, (entity) => NAMED_ENTITIES[entity.toLowerCase()] ?? entity)
+    .replace(NUMERIC_ENTITY_RE, (_all, number: string) => {
       const code = number[0]?.toLowerCase() === 'x' ? Number.parseInt(number.slice(1), 16) : Number(number);
       return code >= 0 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff) ? String.fromCodePoint(code) : '';
     });
+}
+
+export function plainText(value: unknown): string {
+  if (typeof value !== 'string') return '';
   // Some boards escape their formatting markup. Unwrap only recognized HTML
   // tags before removing them; encoded type arguments stay ordinary text.
-  const formatting = /&(?:amp;)?lt;(\/?(?:a|abbr|article|b|blockquote|br|code|dd|div|dl|dt|em|h[1-6]|hr|i|img|li|ol|p|pre|script|section|span|strong|style|sub|sup|table|tbody|td|th|thead|tr|u|ul)(?:[\t\r\n /][^<>]{0,1000}?)?)&(?:amp;)?gt;/gi;
-  const marked = value.replace(formatting, (_tag, body: string) => "<" + decode(body) + ">");
-  const stripped = marked.replace(/<!--[^]*?(?:-->|$)/g, '').replace(/<(script|style)\b[^>]*>[^]*?(?:<\/\1\s*>|$)/gi, '')
-    .replace(/<(?:br|\/p|\/div|\/li|\/h[1-6]|\/section)\b[^>]*>/gi, '\n')
-    .replace(/<[^>]*>/g, (tag, offset: number, text: string) => {
-      const inlineType = /^<[\p{L}$_][\p{L}\p{N}.$_? [,<>\]&|]{0,200}>$/u.test(tag)
-        && offset > 0 && /[\p{L}\p{N}_$>]/u.test(text[offset - 1]!);
-      const htmlTag = /^<(?:a|abbr|article|b|blockquote|br|code|dd|div|dl|dt|em|h[1-6]|hr|i|img|li|ol|p|pre|script|section|span|strong|style|sub|sup|table|tbody|td|th|thead|tr|u|ul)(?:[\s/>])/i.test(tag);
-      return inlineType && !htmlTag ? tag : '';
-    });
-  return decode(decode(stripped)).replace(/\r/g, '').replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
+  const marked = value.includes('&')
+    ? value.replace(FORMATTING_ENTITY_RE, (_tag, body: string) => "<" + decodeHtmlEntities(body) + ">")
+    : value;
+  const stripped = marked.includes('<')
+    ? marked.replace(HTML_COMMENT_RE, '').replace(SCRIPT_STYLE_RE, '')
+      .replace(BLOCK_BREAK_RE, '\n')
+      .replace(HTML_ANY_TAG_RE, (tag, offset: number, text: string) => {
+        const inlineType = INLINE_TYPE_RE.test(tag) && offset > 0 && PREV_TYPE_CHAR_RE.test(text[offset - 1]!);
+        const htmlTag = KNOWN_HTML_TAG_RE.test(tag);
+        return inlineType && !htmlTag ? tag : '';
+      })
+    : marked;
+  return decodeHtmlEntities(decodeHtmlEntities(stripped)).replace(CR_RE, '').replace(HORIZONTAL_SPACE_RE, ' ').replace(MULTI_NEWLINE_RE, '\n\n').trim();
 }
 export function stringValue(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim() ? value.trim() : undefined;
@@ -107,4 +131,30 @@ export function page(
 export function workMode(value: unknown): SourceJobRecord['workMode'] {
   const mode = typeof value === 'string' ? value.toLowerCase() : '';
   return mode === 'remote' ? 'remote' : mode === 'hybrid' ? 'hybrid' : ['onsite', 'on-site', 'on_site'].includes(mode) ? 'on-site' : 'unknown';
+}
+
+const INTERN_TITLE_RE = /(?:实习生|实习岗位|实习职位|日常实习|暑期实习|寒假实习)(?=$|[\s\p{P}])|(?:^|[\s\p{P}])实习(?=$|[\s\p{P}])|\bintern(?:ship)?\b/iu;
+const CAMPUS_TITLE_RE = /(?:校园招聘|校招|应届(?:生|毕业生)|202[5-9]\s*届|\bcampus\s+(?:hire|hiring|recruitment|recruiting|graduate|program)\b|\bnew\s+grad(?:uate)?s?\b|\bgraduate\s+(?:program|scheme|trainee|engineer)\b)/iu;
+const SOCIAL_TITLE_RE = /(?:社会招聘|社招)/u;
+const REMOTE_LOCATION_RE = /^(?:fully\s+remote|remote(?:\s*[-–—,:·|(（]\s*[^/]+)?|anywhere|work\s+from\s+anywhere|全远程|完全远程|远程(?:办公|工作)?|可远程|居家办公)$/iu;
+const HYBRID_LOCATION_RE = /^(?:hybrid(?:\s*[-–—,:·|(（]\s*[^/]+)?|混合办公|混合工作)$/iu;
+
+export function disclosedEmploymentType(title: string): SourceJobRecord['employmentType'] {
+  const text = title.trim();
+  if (!text) return 'unknown';
+  if (INTERN_TITLE_RE.test(text)) return 'internship';
+  if (CAMPUS_TITLE_RE.test(text)) return 'campus';
+  if (SOCIAL_TITLE_RE.test(text)) return 'social';
+  return 'unknown';
+}
+
+export function disclosedLocationWorkMode(locationText?: string): SourceJobRecord['workMode'] {
+  const text = locationText?.trim();
+  if (!text) return 'unknown';
+  const hasRemote = /\bremote\b|远程|居家办公/iu.test(text);
+  const hasHybrid = /\bhybrid\b|混合/iu.test(text);
+  if (hasRemote && hasHybrid) return 'unknown';
+  if (REMOTE_LOCATION_RE.test(text)) return 'remote';
+  if (HYBRID_LOCATION_RE.test(text)) return 'hybrid';
+  return 'unknown';
 }

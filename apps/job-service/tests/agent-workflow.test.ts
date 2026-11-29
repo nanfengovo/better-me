@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   defineTool,
+  createDefaultAgentContext,
   toLangChainTool,
   toLangChainRegistryTools,
   StateGraph,
@@ -86,6 +87,19 @@ describe("LangChain & LangGraph Thin Adapter for Job Audit Agent", () => {
     assert.equal(openAiDef.description, "Echo test items");
     assert.equal((openAiDef.parameters as any).type, "object");
     assert.ok((openAiDef.parameters as any).properties.query);
+
+    // Default context must enforce least-privilege read-only (refuse local-write)
+    const writeTool = defineTool({
+      name: "test.write",
+      version: 1,
+      description: "Mutating write tool",
+      effect: "local-write",
+      inputSchema: z.object({ value: z.string() }),
+      outputSchema: z.object({ saved: z.boolean() }),
+      execute: () => ({ saved: true }),
+    });
+    const lcWrite = toLangChainTool(writeTool);
+    await assert.rejects(() => lcWrite.invoke({ value: "x" }), /not-authorized/);
   });
 
   it("StateGraph executes nodes, handles conditional routing, and supports streaming", async () => {
@@ -212,8 +226,14 @@ describe("LangChain & LangGraph Thin Adapter for Job Audit Agent", () => {
       const importedJob = snapshotAfterImport.jobs.find((j) => j.title.value.includes(".NET"));
       assert.ok(importedJob, "Job must be imported into repository");
 
-      // Wrap app registry tools with LangChain adapter
-      const tools = toLangChainRegistryTools(app.registry);
+      // Wrap app registry tools with explicit write/external grants for the full audit workflow test
+      const tools = toLangChainRegistryTools(app.registry, (toolName, input, options) =>
+        createDefaultAgentContext(toolName, input, {
+          ...options,
+          allowedEffects: ["read-index", "external-read", "local-write"],
+          idempotencyKey: `wf-test-${toolName}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        }),
+      );
       assert.ok(tools.has("jobs.read-detail"));
       assert.ok(tools.has("locations.confirm-office-address"));
       assert.ok(tools.has("compensations.confirm-audit"));
@@ -247,16 +267,15 @@ describe("LangChain & LangGraph Thin Adapter for Job Audit Agent", () => {
       assert.equal(finalState.compensationAudit?.annualMax, 45000 * 15); // 675,000
       assert.ok(finalState.compensationAudit?.receiptId);
 
-      // 3. Controller Verified
-      assert.equal(finalState.controllerAudit?.status, "confirmed");
-      assert.equal(finalState.controllerAudit?.classification, "private-domestic");
-      assert.ok(finalState.controllerAudit?.receiptId);
+      // 3. Controller must NOT be fabricated when real registry evidence is absent
+      assert.equal(finalState.controllerAudit?.status, "skipped");
+      assert.equal(finalState.controllerAudit?.receiptId, undefined);
 
-      // 4. Final Report Synthesized
-      assert.equal(finalState.finalReport?.overallGrade, "verified-complete");
+      // 4. Final Report Synthesized (partial because controller evidence is absent)
+      assert.equal(finalState.finalReport?.overallGrade, "verified-partial");
       assert.ok(finalState.finalReport?.salarySummary.includes("45.0万 - 67.5万 CNY/年"));
       assert.ok(finalState.finalReport?.locationSummary.includes("已核实办公楼"));
-      assert.ok(finalState.finalReport?.controllerSummary.includes("民营企业（国内实控）"));
+      assert.ok(finalState.finalReport?.controllerSummary.includes("企业控制权待核查"));
 
       // 5. Verify repository state was persisted with building displayGrade and verified salary
       const finalSnapshot = await repo.readSnapshot();
@@ -315,7 +334,13 @@ describe("LangChain & LangGraph Thin Adapter for Job Audit Agent", () => {
       const importedJob = snapshotAfterImport.jobs.find((j) => j.title.value.includes("初级软件工程师"))!;
       assert.ok(importedJob);
 
-      const tools = toLangChainRegistryTools(app.registry);
+      // Read-only autonomy mode only needs read-index and external-read (no local-write grant!)
+      const tools = toLangChainRegistryTools(app.registry, (toolName, input, options) =>
+        createDefaultAgentContext(toolName, input, {
+          ...options,
+          allowedEffects: ["read-index", "external-read"],
+        }),
+      );
       const workflow = createJobAuditWorkflow(tools);
 
       const finalState = await workflow.invoke({
@@ -327,7 +352,8 @@ describe("LangChain & LangGraph Thin Adapter for Job Audit Agent", () => {
       // Assertions
       assert.equal(finalState.officeAudit?.status, "skipped");
       assert.equal(finalState.compensationAudit?.status, "skipped");
-      assert.equal(finalState.finalReport?.overallGrade, "verified-partial"); // controller verified or partial
+      assert.equal(finalState.controllerAudit?.status, "skipped");
+      assert.equal(finalState.finalReport?.overallGrade, "unverified");
       assert.equal(finalState.errors.length, 0);
       assert.ok(finalState.finalReport?.salarySummary.includes("未核实薪资"));
       assert.ok(finalState.finalReport?.locationSummary.includes("未确认办公楼"));
@@ -454,7 +480,13 @@ describe("LangChain & LangGraph Thin Adapter for Job Audit Agent", () => {
       const snapshotAfterImport = await repo.readSnapshot();
       const importedJob = snapshotAfterImport.jobs.find((j) => j.id === "job-ro-test") || snapshotAfterImport.jobs[0]!;
 
-      const tools = toLangChainRegistryTools(app.registry);
+      // Read-only autonomy mode only needs read-index and external-read (no local-write grant!)
+      const tools = toLangChainRegistryTools(app.registry, (toolName, input, options) =>
+        createDefaultAgentContext(toolName, input, {
+          ...options,
+          allowedEffects: ["read-index", "external-read"],
+        }),
+      );
       const workflow = createJobAuditWorkflow(tools);
 
       // Run in read-only autonomy mode

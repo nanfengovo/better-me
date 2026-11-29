@@ -9,6 +9,29 @@ import { SourceJobRecordSchema, ReviewedCardCompanyConflictSchema, ReviewedCardS
 import { BackgroundEnrichmentTaskSchema } from "./background-enrichment.js";
 
 export const REPOSITORY_SCHEMA_VERSION = 8;
+export const DEFAULT_OWNER_ID = "local" as const;
+export const OwnerIdSchema = z.string().min(1).max(160).regex(/^[A-Za-z0-9._:/-]+$/);
+export const OWNER_SCOPED_TABLES = [
+  "merge_decisions",
+  "location_decisions",
+  "office_decisions",
+  "enrichment_tasks",
+  "runs",
+  "receipts",
+] as const;
+export type OwnerScopedTable = typeof OWNER_SCOPED_TABLES[number];
+
+export function resolveOwnerId(actorScope?: string, explicitOwnerId?: string): string {
+  if (explicitOwnerId !== undefined) return OwnerIdSchema.parse(explicitOwnerId);
+  if (actorScope?.startsWith("owner:")) return OwnerIdSchema.parse(actorScope.slice("owner:".length));
+  return DEFAULT_OWNER_ID;
+}
+
+export function actorScopeForOwner(ownerId?: string): string {
+  if (!ownerId || ownerId === DEFAULT_OWNER_ID) return "local-owner";
+  return `owner:${OwnerIdSchema.parse(ownerId)}`;
+}
+
 export const ActorScopeSchema = z.string().min(1).max(200).regex(/^[A-Za-z0-9._:/-]+$/);
 export const IdempotencyKeySchema = z.string().min(1).max(200).regex(/^[A-Za-z0-9._:-]+$/);
 export const RequestFingerprintSchema = z.string().regex(/^[a-f0-9]{64}$/);
@@ -127,9 +150,9 @@ CREATE TABLE listing_observations (listing_id TEXT NOT NULL REFERENCES listings(
 CREATE TABLE location_rtree_ids (rid INTEGER PRIMARY KEY, location_id TEXT NOT NULL UNIQUE REFERENCES locations(id) DEFERRABLE INITIALLY DEFERRED) STRICT;
 CREATE VIRTUAL TABLE location_rtree USING rtree(rid,min_lon,max_lon,min_lat,max_lat);
 CREATE VIRTUAL TABLE jobs_fts USING fts5(job_id UNINDEXED,title,company,description,cjk,tokenize='unicode61 remove_diacritics 2');
-CREATE TABLE runs (id TEXT PRIMARY KEY, source_id TEXT NOT NULL, generation INTEGER NOT NULL, status TEXT NOT NULL, document TEXT NOT NULL CHECK(json_valid(document)), UNIQUE(source_id,generation)) STRICT;
+CREATE TABLE runs (id TEXT PRIMARY KEY, source_id TEXT NOT NULL, generation INTEGER NOT NULL, status TEXT NOT NULL, document TEXT NOT NULL CHECK(json_valid(document)), owner_id TEXT NOT NULL DEFAULT 'local', UNIQUE(source_id,generation)) STRICT;
 CREATE TABLE source_generations (source_id TEXT PRIMARY KEY, generation INTEGER NOT NULL) STRICT;
-CREATE TABLE receipts (actor_scope TEXT NOT NULL, tool TEXT NOT NULL, idempotency_key TEXT NOT NULL, signature TEXT NOT NULL, response TEXT NOT NULL CHECK(json_valid(response)), created_at TEXT NOT NULL, PRIMARY KEY(actor_scope,tool,idempotency_key)) STRICT;
+CREATE TABLE receipts (actor_scope TEXT NOT NULL, tool TEXT NOT NULL, idempotency_key TEXT NOT NULL, signature TEXT NOT NULL, response TEXT NOT NULL CHECK(json_valid(response)), created_at TEXT NOT NULL, owner_id TEXT NOT NULL DEFAULT 'local', PRIMARY KEY(actor_scope,tool,idempotency_key)) STRICT;
 CREATE TABLE discovery_leads (id TEXT PRIMARY KEY, source_id TEXT NOT NULL REFERENCES sources(id) DEFERRABLE INITIALLY DEFERRED, document TEXT NOT NULL CHECK(json_valid(document))) STRICT;
 CREATE INDEX listing_sources ON listings(source_id);
 CREATE INDEX jobs_company ON jobs(company_id);
@@ -137,7 +160,7 @@ CREATE INDEX runs_status ON runs(source_id,status);
 `;
 
 export const REPOSITORY_MIGRATION_V5 = `
-CREATE TABLE enrichment_tasks (id TEXT PRIMARY KEY, actor_scope TEXT NOT NULL, kind TEXT NOT NULL, job_id TEXT NOT NULL, state TEXT NOT NULL, next_retry_at TEXT, document TEXT NOT NULL CHECK(json_valid(document)), UNIQUE(actor_scope,kind,job_id)) STRICT;
+CREATE TABLE enrichment_tasks (id TEXT PRIMARY KEY, actor_scope TEXT NOT NULL, kind TEXT NOT NULL, job_id TEXT NOT NULL, state TEXT NOT NULL, next_retry_at TEXT, document TEXT NOT NULL CHECK(json_valid(document)), owner_id TEXT NOT NULL DEFAULT 'local', UNIQUE(actor_scope,kind,job_id)) STRICT;
 CREATE INDEX enrichment_tasks_ready ON enrichment_tasks(actor_scope,state,next_retry_at);
 `;
 
@@ -163,7 +186,7 @@ INSERT OR IGNORE INTO base_job_dependencies SELECT j.id,'listing',v.value FROM b
 export const REPOSITORY_MIGRATION_V2 = `
 CREATE TABLE base_jobs (id TEXT PRIMARY KEY,document TEXT NOT NULL CHECK(json_valid(document))) STRICT;
 INSERT INTO base_jobs(id,document) SELECT id,document FROM jobs;
-CREATE TABLE merge_decisions (id TEXT PRIMARY KEY,revision INTEGER NOT NULL UNIQUE,document TEXT NOT NULL CHECK(json_valid(document))) STRICT;
+CREATE TABLE merge_decisions (id TEXT PRIMARY KEY,revision INTEGER NOT NULL UNIQUE,document TEXT NOT NULL CHECK(json_valid(document)),owner_id TEXT NOT NULL DEFAULT 'local') STRICT;
 CREATE TABLE job_aliases (job_id TEXT PRIMARY KEY,canonical_job_id TEXT NOT NULL) STRICT;
 INSERT INTO job_aliases(job_id,canonical_job_id) SELECT id,id FROM jobs;
 CREATE TABLE job_alias_history (sequence INTEGER PRIMARY KEY,job_id TEXT NOT NULL,revision INTEGER NOT NULL,document TEXT NOT NULL CHECK(json_valid(document))) STRICT;
@@ -180,14 +203,14 @@ CREATE TRIGGER job_alias_history_no_delete BEFORE DELETE ON job_alias_history BE
 export const REPOSITORY_MIGRATION_V3 = `
 CREATE TABLE base_locations (id TEXT PRIMARY KEY,document TEXT NOT NULL CHECK(json_valid(document))) STRICT;
 INSERT INTO base_locations(id,document) SELECT id,document FROM locations;
-CREATE TABLE location_decisions (id TEXT PRIMARY KEY,revision INTEGER NOT NULL UNIQUE,document TEXT NOT NULL CHECK(json_valid(document))) STRICT;
+CREATE TABLE location_decisions (id TEXT PRIMARY KEY,revision INTEGER NOT NULL UNIQUE,document TEXT NOT NULL CHECK(json_valid(document)),owner_id TEXT NOT NULL DEFAULT 'local') STRICT;
 `;
 export const LOCATION_DECISION_TRIGGERS = `
 CREATE TRIGGER location_decisions_no_update BEFORE UPDATE ON location_decisions BEGIN SELECT RAISE(ABORT,'immutable-location-decision'); END;
 CREATE TRIGGER location_decisions_no_delete BEFORE DELETE ON location_decisions BEGIN SELECT RAISE(ABORT,'immutable-location-decision'); END;
 `;
 export const REPOSITORY_MIGRATION_V4 = `
-CREATE TABLE office_decisions (id TEXT PRIMARY KEY,revision INTEGER NOT NULL UNIQUE,document TEXT NOT NULL CHECK(json_valid(document))) STRICT;
+CREATE TABLE office_decisions (id TEXT PRIMARY KEY,revision INTEGER NOT NULL UNIQUE,document TEXT NOT NULL CHECK(json_valid(document)),owner_id TEXT NOT NULL DEFAULT 'local') STRICT;
 `;
 export const OFFICE_DECISION_TRIGGERS = `
 CREATE TRIGGER office_decisions_no_update BEFORE UPDATE ON office_decisions BEGIN SELECT RAISE(ABORT,'immutable-office-decision'); END;
@@ -211,5 +234,15 @@ CREATE INDEX IF NOT EXISTS job_compensations_compensation ON job_compensations(c
 CREATE INDEX IF NOT EXISTS job_listings_listing ON job_listings(listing_id);
 CREATE INDEX IF NOT EXISTS location_decisions_location ON location_decisions(json_extract(document,'$.locationId'));
 CREATE INDEX IF NOT EXISTS office_decisions_location ON office_decisions(json_extract(document,'$.locationId'));
+CREATE INDEX IF NOT EXISTS office_decisions_kind ON office_decisions(json_extract(document,'$.kind'));
+CREATE INDEX IF NOT EXISTS merge_decisions_target_job ON merge_decisions(json_extract(document,'$.targetJobId'));
+CREATE INDEX IF NOT EXISTS merge_decisions_source_job ON merge_decisions(json_extract(document,'$.sourceJobId'));
+CREATE INDEX IF NOT EXISTS merge_decisions_left_job ON merge_decisions(json_extract(document,'$.leftJobId'));
+CREATE INDEX IF NOT EXISTS merge_decisions_right_job ON merge_decisions(json_extract(document,'$.rightJobId'));
+CREATE INDEX IF NOT EXISTS merge_decisions_target_decision ON merge_decisions(json_extract(document,'$.targetDecisionId'));
 CREATE INDEX IF NOT EXISTS receipts_comp_audit ON receipts(json_extract(response,'$.compensation.id'), tool, json_extract(response,'$.revision') DESC) WHERE tool IN ('compensations.confirm-audit','compensations.revoke-audit');
+CREATE INDEX IF NOT EXISTS job_aliases_canonical ON job_aliases(canonical_job_id);
+CREATE INDEX IF NOT EXISTS job_alias_history_job ON job_alias_history(job_id, revision, sequence);
+CREATE INDEX IF NOT EXISTS runs_status_only ON runs(status);
+CREATE INDEX IF NOT EXISTS listings_canonical_url ON listings(json_extract(document,'$.canonicalUrl'));
 `;

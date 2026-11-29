@@ -38,6 +38,7 @@ function createLane(config: RuntimeConfig, onFailure: () => void, spawn: SpawnWo
     const error = new Error("Job compute lane unavailable; inspect durable command receipts before retrying.");
     readyReject(error); closedReject(error);
     for (const item of pending.values()) item.finish(fixedFailure(item.context, "internal-error", config.readOnly));
+    void worker.terminate().catch(() => {});
     onFailure();
   }
   const startupTimeout = setTimeout(fail, 30_000);
@@ -99,17 +100,44 @@ function createLane(config: RuntimeConfig, onFailure: () => void, spawn: SpawnWo
 }
 
 /** Single writer + independent WAL read lane; neither runs CPU work on HTTP. */
-export async function startJobApplicationRuntime(config: Omit<RuntimeConfig, "readOnly">, spawn = spawnWorker) {
-  const writer = createLane({ ...config, readOnly: false }, () => {}, spawn);
+export async function startJobApplicationRuntime(config: Omit<RuntimeConfig, "readOnly" | "recoverInterruptedRuns">, spawn = spawnWorker) {
   const { officeGeocoder: _office, careerSearch: _career, ...readConfig } = config.config;
   type Lane = ReturnType<typeof createLane>;
-  type ReaderSlot = { lane?: Lane; failures: number; restartTimer?: NodeJS.Timeout };
+  type Slot = { lane?: Lane; failures: number; restartTimer?: NodeJS.Timeout };
+  const writerSlot: Slot = { failures: 0 };
   // Keep one idle worker warm for sequential requests and a second for overlapping reads.
-  const readPool: ReaderSlot[] = [{ failures: 0 }, { failures: 0 }];
-  let started = false, stopping = false, tieBreaker = 0;
+  const readPool: Slot[] = [{ failures: 0 }, { failures: 0 }];
+  let started = false, stopping = false, tieBreaker = 0, primaryReaderIndex = 0;
 
-  function scheduleReaderReplacement(slot: ReaderSlot) {
-    if (!started || stopping || !writer.available || slot.restartTimer) return;
+  function scheduleWriterReplacement() {
+    if (!started || stopping || writerSlot.restartTimer) return;
+    const backoff = Math.min(30_000, 250 * 2 ** Math.min(writerSlot.failures++, 7));
+    writerSlot.restartTimer = setTimeout(() => {
+      writerSlot.restartTimer = undefined;
+      void replaceWriter();
+    }, backoff);
+    writerSlot.restartTimer.unref();
+  }
+  function openWriter(recoverInterruptedRuns: boolean) {
+    const lane = createLane({ ...config, readOnly: false, ...(recoverInterruptedRuns ? { recoverInterruptedRuns: true } : {}) }, () => scheduleWriterReplacement(), spawn);
+    writerSlot.lane = lane;
+    return lane;
+  }
+  async function replaceWriter() {
+    try {
+      await writerSlot.lane?.close().catch(() => {});
+      if (stopping) return;
+      await openWriter(true).ready;
+      writerSlot.failures = 0;
+      for (const slot of readPool) {
+        if (!slot.lane?.available) scheduleReaderReplacement(slot);
+      }
+    } catch {
+      scheduleWriterReplacement();
+    }
+  }
+  function scheduleReaderReplacement(slot: Slot) {
+    if (!started || stopping || !writerSlot.lane?.available || slot.restartTimer) return;
     const backoff = Math.min(30_000, 250 * 2 ** Math.min(slot.failures++, 7));
     slot.restartTimer = setTimeout(() => {
       slot.restartTimer = undefined;
@@ -117,15 +145,15 @@ export async function startJobApplicationRuntime(config: Omit<RuntimeConfig, "re
     }, backoff);
     slot.restartTimer.unref();
   }
-  function openReader(slot: ReaderSlot) {
+  function openReader(slot: Slot) {
     const lane = createLane({ ...config, config: readConfig, readOnly: true }, () => scheduleReaderReplacement(slot), spawn);
     slot.lane = lane;
     return lane;
   }
-  async function replaceReader(slot: ReaderSlot) {
+  async function replaceReader(slot: Slot) {
     try {
       await slot.lane?.close();
-      if (stopping || !writer.available) return;
+      if (stopping || !writerSlot.lane?.available) return;
       await openReader(slot).ready;
       slot.failures = 0;
     } catch {
@@ -134,30 +162,41 @@ export async function startJobApplicationRuntime(config: Omit<RuntimeConfig, "re
   }
   async function shutdown() {
     stopping = true;
+    clearTimeout(writerSlot.restartTimer);
     for (const slot of readPool) clearTimeout(slot.restartTimer);
-    const results = await Promise.allSettled([writer.close(), ...readPool.map(slot => slot.lane?.close())]);
+    const results = await Promise.allSettled([writerSlot.lane?.close(), ...readPool.map(slot => slot.lane?.close())]);
     const failure = results.find(result => result.status === "rejected");
     if (failure) throw failure.reason;
   }
   try {
-    await writer.ready;
+    await openWriter(false).ready;
     await Promise.all(readPool.map(slot => openReader(slot).ready));
-    if (!writer.available || readPool.some(slot => !slot.lane?.available)) throw new Error("Job compute lanes failed to initialize.");
+    if (!writerSlot.lane?.available || readPool.some(slot => !slot.lane?.available)) throw new Error("Job compute lanes failed to initialize.");
     started = true;
   } catch (error) { await shutdown().catch(() => {}); throw error; }
 
   function chooseReader(tool: string) {
-    // Keep each cursor-based family on one worker. A replacement owns fresh
-    // sessions, so old browse snapshots and baseline pages expire normally.
-    if (tool.startsWith("jobs.browse") || tool.startsWith("jobs.baseline-")) return readPool[0]!.lane;
+    // Keep each cursor-based family on a sticky primary reader, failing over to
+    // any available reader slot whenever the primary reader is unavailable.
+    if (tool.startsWith("jobs.browse") || tool.startsWith("jobs.baseline-") || tool === "locations.map-references") {
+      const primary = readPool[primaryReaderIndex]?.lane;
+      if (primary?.available) return primary;
+      const fallbackIndex = readPool.findIndex((slot, index) => index !== primaryReaderIndex && slot.lane?.available);
+      if (fallbackIndex >= 0) {
+        primaryReaderIndex = fallbackIndex;
+        return readPool[fallbackIndex]!.lane;
+      }
+      return undefined;
+    }
     const ready = readPool.flatMap(slot => slot.lane?.available ? [slot.lane] : []);
+    if (!ready.length) return undefined;
     const minFlight = Math.min(...ready.map(lane => lane.inFlight));
     const leastBusy = ready.filter(lane => lane.inFlight === minFlight);
     return leastBusy[minFlight > 0 && leastBusy.length > 1 ? tieBreaker++ % leastBusy.length : 0];
   }
   async function executeSerialized(tool: string, input: unknown, context: TrustedToolContext) {
     if (context.signal.aborted) return fixedFailure(context, "cancelled");
-    const lane = READ_LANE_TOOLS.has(tool) ? chooseReader(tool) : writer;
+    const lane = READ_LANE_TOOLS.has(tool) ? chooseReader(tool) : writerSlot.lane;
     if (stopping || !lane) return fixedFailure(context, "internal-error", true);
     return lane.execute(tool, input, context);
   }
@@ -169,7 +208,7 @@ export async function startJobApplicationRuntime(config: Omit<RuntimeConfig, "re
       },
     },
     health(): JobRuntimeHealth {
-      const writerReady = !stopping && writer.available;
+      const writerReady = !stopping && Boolean(writerSlot.lane?.available);
       const ready = stopping ? 0 : readPool.filter(slot => slot.lane?.available).length;
       const total = readPool.length;
       return { status: !writerReady ? "unavailable" : ready < total ? "degraded" : "ok", writerReady, readers: { ready, total } };

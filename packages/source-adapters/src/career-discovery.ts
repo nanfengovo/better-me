@@ -29,6 +29,15 @@ export type CompanyCareerDiscoveryExecution = SourceDiscoveryExecution & {
 
 type RecognizedEntry = { kind: Exclude<CareerEntryKind, "html">; homeUrl: string; apiUrl: string; boardToken?: string; companyIdentifier?: string };
 const slug = "([A-Za-z0-9][A-Za-z0-9_-]{0,99})";
+const BOARD_SLUG_RE = new RegExp(`^/${slug}(?:/|$)`);
+const NAMED_ENTITIES: Record<string, string> = { "&amp;": "&", "&quot;": '"', "&apos;": "'", "&lt;": "<", "&gt;": ">", "&nbsp;": " " };
+const DECODE_ATTR_RE = /&(?:amp|quot|apos|lt|gt|nbsp);|&#(?:x[0-9a-f]+|\d+);/gi;
+const META_OPEN_RE = /^<meta[\t\n\f\r />]/i;
+const TOKEN_TAG_RE = /^\s*(\/?)\s*([a-z][a-z0-9:-]*)\b/i;
+const RAW_SKIP_CLOSE_REGEXES = new Map<string, RegExp>(
+  ["script", "style", "textarea", "title", "xmp"].map(tag => [tag, new RegExp(`</${tag}\\s*>`, "gi")]),
+);
+const BLOCKED_CONTAINER_TAGS = new Set(["template", "noscript", "iframe", "object"]);
 const sharedCareerHosts = new Set(["boards.greenhouse.io", "job-boards.greenhouse.io", "jobs.lever.co", "jobs.eu.lever.co", "jobs.ashbyhq.com", "careers.smartrecruiters.com", "jobs.smartrecruiters.com", "api.smartrecruiters.com"]);
 const careerWords = /(?:\b(?:careers?|jobs?|recruit(?:ment|ing)?|vacanc(?:y|ies)|join[\s_-]*us|work[\s_-]*(?:with|for)[\s_-]*us|opportunities)\b|招聘|职位|岗位|加入我们|人才招聘)/i;
 const associationWarning = "Company affiliation and website ownership remain unverified; review the original evidence before registration. This is a source lead, not a verified current job.";
@@ -46,7 +55,7 @@ function safeUrl(value: string, base?: string): string | undefined {
 function normalizeName(value: string): string { return value.normalize("NFKC").trim().replace(/\s+/g, " ").toLocaleLowerCase("en-US"); }
 function recognize(value: string): RecognizedEntry | undefined {
   const url = new URL(value);
-  const board = url.pathname.match(new RegExp(`^/${slug}(?:/|$)`))?.[1];
+  const board = BOARD_SLUG_RE.exec(url.pathname)?.[1];
   if (["boards.greenhouse.io", "job-boards.greenhouse.io"].includes(url.hostname) && board) return {
     kind: "greenhouse", boardToken: board, homeUrl: `https://${url.hostname}/${board}`,
     apiUrl: `https://boards-api.greenhouse.io/v1/boards/${board}/jobs?content=true`,
@@ -77,10 +86,10 @@ function permitted(url: string, source: SourceDefinition): boolean {
     && source.endpointPolicy.allowedPathPrefixes.some((prefix) => path === prefix || path.startsWith(prefix.endsWith("/") ? prefix : `${prefix}/`));
 }
 function decodeAttribute(value: string): string {
-  return value.replace(/&(?:amp|quot|apos|lt|gt|nbsp);|&#(?:x[0-9a-f]+|\d+);/gi, (entity) => {
-    const named: Record<string, string> = { "&amp;": "&", "&quot;": '"', "&apos;": "'", "&lt;": "<", "&gt;": ">", "&nbsp;": " " };
+  if (!value.includes("&")) return value;
+  return value.replace(DECODE_ATTR_RE, (entity) => {
     const key = entity.toLowerCase();
-    if (named[key]) return named[key]!;
+    if (NAMED_ENTITIES[key]) return NAMED_ENTITIES[key]!;
     const code = key.startsWith("&#x") ? Number.parseInt(key.slice(3, -1), 16) : Number(key.slice(2, -1));
     return code > 0 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff) ? String.fromCodePoint(code) : "";
   });
@@ -139,7 +148,7 @@ function anchorLinks(html: string): { links: { href: string; text: string }[]; t
     // Only an exact opening meta tag gets a 64K UTF-16 code-unit total-length
     // skip budget. Its attributes are never links/text and it introduces no scope.
     // The caller separately enforces the 2 MiB response byte limit.
-    const metadata = /^<meta[\t\n\f\r />]/i.test(html.slice(start, start + 6));
+    const metadata = META_OPEN_RE.test(html.slice(start, start + 6));
     const maxOffset = metadata ? 64 * 1024 - 1 : 8192;
     let end = start + 1, quote = "";
     // Quotes in attributes cannot manufacture nested anchor tags.
@@ -158,18 +167,19 @@ function anchorLinks(html: string): { links: { href: string; text: string }[]; t
       }
       cursor = end + 1; continue;
     }
-    const token = html.slice(start + 1, end), match = token.match(/^\s*(\/?)\s*([a-z][a-z0-9:-]*)\b/i);
+    const token = html.slice(start + 1, end), match = TOKEN_TAG_RE.exec(token);
     cursor = end + 1;
     if (!match) continue;
     const closing = Boolean(match[1]), tag = match[2]!.toLowerCase();
     if (!closing && tag === "plaintext") { flush(start); cursor = html.length; continue; }
-    if (!closing && ["script", "style", "textarea", "title", "xmp"].includes(tag)) {
+    const rawClose = !closing ? RAW_SKIP_CLOSE_REGEXES.get(tag) : undefined;
+    if (rawClose) {
       flush(start);
-      const close = new RegExp(`</${tag}\\s*>`, "gi"); close.lastIndex = cursor;
-      cursor = close.exec(html) ? close.lastIndex : html.length;
+      rawClose.lastIndex = cursor;
+      cursor = rawClose.exec(html) ? rawClose.lastIndex : html.length;
       continue;
     }
-    if (["template", "noscript", "iframe", "object"].includes(tag)) {
+    if (BLOCKED_CONTAINER_TAGS.has(tag)) {
       flush(start);
       if (!closing) blocked.push(tag);
       else { const index = blocked.lastIndexOf(tag); if (index >= 0) blocked.splice(index); }
@@ -358,7 +368,7 @@ export async function discoverCompanyCareers(input: DiscoverCompanyCareersInput,
     if (response.status < 200 || response.status >= 300) throw new ToolError("source-changed");
     const finalUrl = safeUrl(response.url);
     if (!finalUrl || new URL(finalUrl).origin !== page.origin || !permitted(finalUrl, source)) throw new ToolError("not-authorized");
-    if (new TextEncoder().encode(response.text).byteLength > 2 * 1024 * 1024) throw new ToolError("budget-exceeded");
+    if (Buffer.byteLength(response.text, "utf8") > 2 * 1024 * 1024) throw new ToolError("budget-exceeded");
     result.visitedUrls.push(finalUrl);
     const contentType = response.headers["content-type"]?.split(";", 1)[0]?.trim().toLowerCase();
     if ((contentType && !["text/html", "application/xhtml+xml"].includes(contentType)) || !/<(?:html|body|a)\b/i.test(response.text)) {

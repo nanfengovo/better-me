@@ -1,5 +1,6 @@
 import { AtlasDatasetSchema, type AtlasDataset, type CanonicalJob, type Company, type JobLocation } from "./schema.js";
 import { classifyCompany } from "./colors.js";
+import { extractForeignDecisionSignals, type ForeignDecisionSignals } from "./foreign-signals.js";
 import { executeJobQuery, normalizeSearchText, type JobQueryInput, type JobQueryResult, type QueryOptions } from "./query.js";
 import { isFrozenValidatedAtlasSnapshot } from "./validated-snapshot.js";
 
@@ -9,6 +10,7 @@ type PreparedText = { source: string; value: string };
 // Delta snapshots retain unchanged entity identities. Weak keys neither retain
 // old snapshots nor confuse two independent stores with the same revision.
 const jobText = new WeakMap<CanonicalJob, { source: StaticFields; value: StaticFields }>();
+const jobSignals = new WeakMap<CanonicalJob, { title: string; description: string; value: ForeignDecisionSignals }>();
 const companyText = new WeakMap<Company, PreparedText>();
 const locationText = new WeakMap<JobLocation, PreparedText>();
 
@@ -35,8 +37,12 @@ export type QueryIndexContext = {
   listings: Map<string, AtlasDataset["listings"][number]>;
   sources: Map<string, AtlasDataset["sources"][number]>;
   facts: Map<string, { countries: string[]; ownership: string[] }>;
+  geographicFields: Map<string, string[]>;
+  updatedMs: Map<string, number>;
+  fuzzyDescriptionWords: Map<string, Map<number, string[]>>;
   candidates(query: import("./query.js").JobQuery): CanonicalJob[];
   fields(job: CanonicalJob, company: Company, locations: JobLocation[]): SearchField[];
+  foreignSignals(job: CanonicalJob): ForeignDecisionSignals;
   fingerprint?: Promise<string>;
   coverage?: JobQueryResult["sourceCoverage"];
   matches: Map<string, Promise<Omit<JobQueryResult, "queryId" | "normalizedQuery" | "nextCursor" | "mapBuckets">>>;
@@ -65,6 +71,7 @@ export function createJobQueryIndex(input: AtlasDataset): JobQueryIndex {
   const rawCompanies = dataset === input ? companies : new Map(input.companies.map(company => [company.id, company]));
   const rawLocations = dataset === input ? locations : new Map(input.locations.map(location => [location.id, location]));
   const preparedJobs = new Map<string, StaticFields>();
+  const preparedSignals = new Map<string, ForeignDecisionSignals>();
   const preparedCompanies = new Map<string, string>();
   const preparedLocations = new Map<string, string>();
   const listings = new Map(dataset.listings.map(row => [row.id, row]));
@@ -84,7 +91,11 @@ export function createJobQueryIndex(input: AtlasDataset): JobQueryIndex {
   const context: QueryIndexContext = {
     dataset, companies, facts, listings, locations,
     compensations: new Map(dataset.compensations.map(row => [row.id, row])),
-    sources: new Map(dataset.sources.map(row => [row.sourceId, row])), matches: new Map(), plans: new Map(),
+    sources: new Map(dataset.sources.map(row => [row.sourceId, row])),
+    geographicFields: new Map(),
+    updatedMs: new Map(),
+    fuzzyDescriptionWords: new Map(),
+    matches: new Map(), plans: new Map(),
     candidates(query) {
       // OR within a filter, AND across filters. Spatial predicates still run on
       // the same office below; independent country/region postings would be wrong.
@@ -93,16 +104,43 @@ export function createJobQueryIndex(input: AtlasDataset): JobQueryIndex {
         ["workMode", query.workModes], ["employment", query.employmentTypes],
         ["source", query.sourceIds], ["controller", query.controllerJurisdictions], ["ownership", query.ownershipKinds],
       ];
-      let candidates: Set<CanonicalJob> | undefined;
+      const active: Array<{ sets: Array<Set<CanonicalJob>>; estimate: number }> = [];
       for (const [field, values] of groups) {
         if (values === undefined || (!values.length && field !== "id")) continue;
-        const union = new Set<CanonicalJob>();
-        for (const value of values) for (const job of postings.get(field)?.get(value) ?? []) union.add(job);
-        if (!candidates) candidates = union;
-        else for (const job of candidates) if (!union.has(job)) candidates.delete(job);
+        if (!values.length) return [];
+        const fieldPostings = postings.get(field);
+        const sets: Array<Set<CanonicalJob>> = [];
+        let estimate = 0;
+        for (const value of values) {
+          const bucket = fieldPostings?.get(value);
+          if (bucket && bucket.size) { sets.push(bucket); estimate += bucket.size; }
+        }
+        if (!sets.length) return [];
+        // Skip copying the entire dataset when a single filter covers every job (e.g. default statuses).
+        if (sets.length === 1 && sets[0]!.size === dataset.jobs.length) continue;
+        active.push({ sets, estimate });
+      }
+      if (!active.length) return dataset.jobs;
+      active.sort((a, b) => a.estimate - b.estimate);
+      const first = active[0]!;
+      if (first.sets.length === 1 && active.length === 1) return [...first.sets[0]!];
+      const candidates = new Set<CanonicalJob>();
+      for (const bucket of first.sets) for (const job of bucket) candidates.add(job);
+      for (let i = 1; i < active.length; i++) {
+        const sets = active[i]!.sets;
+        if (sets.length === 1) {
+          const only = sets[0]!;
+          for (const job of candidates) if (!only.has(job)) candidates.delete(job);
+        } else {
+          for (const job of candidates) {
+            let hit = false;
+            for (let j = 0; j < sets.length; j++) if (sets[j]!.has(job)) { hit = true; break; }
+            if (!hit) candidates.delete(job);
+          }
+        }
         if (!candidates.size) return [];
       }
-      return candidates ? [...candidates] : dataset.jobs;
+      return [...candidates];
     },
     fields(job, company, locations) {
       let values = preparedJobs.get(job.id);
@@ -124,6 +162,21 @@ export function createJobQueryIndex(input: AtlasDataset): JobQueryIndex {
         { field: "location", weight: 2, value: locationValues.filter(Boolean).join(" ") },
         { field: "description", weight: 1, value: values.description },
       ];
+    },
+    foreignSignals(job) {
+      let value = preparedSignals.get(job.id);
+      if (!value) {
+        const raw = rawJobs.get(job.id) ?? job;
+        const previous = jobSignals.get(raw);
+        if (previous && previous.title === job.title.value && previous.description === job.description) {
+          value = previous.value;
+        } else {
+          value = extractForeignDecisionSignals({ title: job.title.value, description: job.description });
+          jobSignals.set(raw, { title: job.title.value, description: job.description, value });
+        }
+        preparedSignals.set(job.id, value);
+      }
+      return value;
     },
   };
   return { search: (query, options = {}) => executeJobQuery(input, query, options, context) };
