@@ -1,14 +1,18 @@
+import { type PricingCatalogSnapshot, type ModelPriceRate, type PricingAlias, type PricingSyncSourceStatus } from "@better-me/core";
+import { z } from "zod";
 import { agentOrigin, ownedFetch } from "../lib/identity";
-import { readRuntimeConnection } from "../lib/runtime-connection";
+import { readRuntimeConnection, SESSION_AUTH_TOKEN } from "../lib/runtime-connection";
 import { checkAgentHostHealth, listLocalAgentRuntimes, type LocalRuntimeInfo } from "./agent-client";
+import { requestDevJobIndex } from "../components/atlas/dev-index-bootstrap";
 import { fetchVorkStatus } from "./vork-client";
 import { detectNetworkProxies, getNetworkSettings } from "../lib/network-settings";
 import type { SettingsSection } from "../lib/settings-navigation";
+import { buildProbeCacheKey, runDedupedProbe } from "./probe-cache";
 
 export type Health = "ok" | "warn" | "down" | "unknown";
 
 export type StatusInspectorData = {
-  kind: "proxy" | "host" | "runtime" | "vork" | "model";
+  kind: "proxy" | "host" | "jobs" | "runtime" | "vork" | "model";
   settingsSection?: SettingsSection;
   // proxy
   proxyMode?: "direct" | "auto" | "manual";
@@ -16,6 +20,10 @@ export type StatusInspectorData = {
   proxyCandidates?: Array<{ url: string; reachable: boolean }>;
   // host
   hostOrigin?: string;
+  // jobs
+  jobEndpoint?: string;
+  jobMode?: "runtime" | "dev-local" | "public";
+  jobError?: string;
   // runtime (Claude Code, OpenCode, Gemini CLI, Codex)
   runtimeId?: string;
   version?: string;
@@ -66,10 +74,12 @@ export type RecentModelCall = {
   durationMs: number;
   inputTokens?: number;
   outputTokens?: number;
+  cachedInputTokens?: number;
 };
 
 export type DailyUsageHistory = {
   day: string;
+  estimatedCostUsd?: number;
   calls: number;
   failures: number;
   inputTokens: number;
@@ -77,6 +87,7 @@ export type DailyUsageHistory = {
 };
 
 export type UsageSnapshot = {
+  pricing?: PricingCatalogSnapshot;
   receivedAt?: string;
   day: string;
   since: string;
@@ -93,20 +104,126 @@ const compactHost = (raw: string) => {
   try { return new URL(raw).host || raw; } catch { return raw; }
 };
 
-export async function fetchHostHealth(): Promise<StatusItem> {
-  const online = await checkAgentHostHealth();
-  return {
-    id: "host",
-    label: "Agent 服务",
-    health: online ? "ok" : "down",
-    detail: online ? "在线" : "无法连接本机服务",
-    badge: online ? "在线" : "离线",
-    inspector: {
-      kind: "host",
-      hostOrigin: agentOrigin(),
-      settingsSection: "connections",
-    },
+export function fetchHostHealth(): Promise<StatusItem> {
+  return runDedupedProbe(buildProbeCacheKey("system:host"), async () => {
+    const online = await checkAgentHostHealth();
+    return {
+      id: "host",
+      label: "Agent 服务",
+      health: online ? "ok" : "down",
+      detail: online ? "在线" : "无法连接本机服务",
+      badge: online ? "在线" : "离线",
+      inspector: {
+        kind: "host",
+        hostOrigin: agentOrigin(),
+        settingsSection: "connections",
+      },
+    };
+  }, { ttlMs: 0 });
+}
+
+export function fetchJobServiceHealth(): Promise<StatusItem> {
+  return runDedupedProbe(buildProbeCacheKey("system:jobs"), async () => fetchJobServiceHealthUncached(), { ttlMs: 0 });
+}
+
+async function fetchJobServiceHealthUncached(): Promise<StatusItem> {
+  const runtime = readRuntimeConnection();
+  const baseInspector = (extra?: Partial<StatusInspectorData>): StatusInspectorData => ({
+    kind: "jobs",
+    jobMode: runtime ? "runtime" : import.meta.env.DEV ? "dev-local" : "public",
+    jobEndpoint: runtime?.origin,
+    settingsSection: "sources",
+    ...extra,
+  });
+  const item: StatusItem = {
+    id: "jobs",
+    label: "岗位服务",
+    health: "unknown",
+    detail: "未检测",
+    inspector: baseInspector(),
   };
+  if (!runtime && !import.meta.env.DEV) {
+    return {
+      ...item,
+      inspector: baseInspector({ jobError: "公网静态页模式未配置本机岗位服务连接" }),
+    };
+  }
+  const signal = AbortSignal.timeout(4_000);
+  let resolvedEndpoint: string | undefined = runtime?.origin;
+  try {
+    const connection = runtime
+      ? { ok: true as const, endpoint: runtime.origin, token: runtime.sessionAuth ? SESSION_AUTH_TOKEN : runtime.jobToken }
+      : await requestDevJobIndex(signal);
+    if (!connection) {
+      return {
+        ...item,
+        inspector: baseInspector({ jobError: "未发现本地开发岗位引导接口（/__better-me/dev/local-job-index）" }),
+      };
+    }
+    if (!connection.ok) {
+      return {
+        ...item,
+        health: "warn",
+        detail: "连接未就绪",
+        inspector: baseInspector({ jobError: connection.error || "本地岗位连接尚未就绪" }),
+      };
+    }
+    resolvedEndpoint = connection.endpoint;
+    const path = runtime ? "/api/v1/jobs/health" : "/healthz";
+    const healthUrl = new URL(path, connection.endpoint);
+    const isSessionAuth = connection.token === SESSION_AUTH_TOKEN;
+    const response = await fetch(healthUrl, {
+      ...(isSessionAuth ? { credentials: "same-origin" as const } : { headers: { Authorization: `Bearer ${connection.token}` } }),
+      signal, cache: "no-store", redirect: "error",
+    });
+    if (response.status === 401 || response.status === 403) {
+      return {
+        ...item,
+        health: "warn",
+        detail: "鉴权失败",
+        inspector: baseInspector({ jobEndpoint: resolvedEndpoint, jobError: `HTTP ${response.status}（访问令牌校验未通过）` }),
+      };
+    }
+    const payload = await response.json();
+    if (payload?.mode !== "local-job-service") {
+      return {
+        ...item,
+        health: "warn",
+        detail: "健康检查异常",
+        inspector: baseInspector({ jobEndpoint: resolvedEndpoint, jobError: `服务响应 mode 异常（${String(payload?.mode ?? "unknown")}）` }),
+      };
+    }
+    if (response.ok && payload.status === "ok") {
+      return {
+        ...item,
+        health: "ok",
+        detail: "在线",
+        inspector: baseInspector({ jobEndpoint: resolvedEndpoint }),
+      };
+    }
+    if (payload.status === "degraded") {
+      return {
+        ...item,
+        health: "warn",
+        detail: "部分读线程未就绪",
+        inspector: baseInspector({ jobEndpoint: resolvedEndpoint, jobError: "岗位索引部分读线程未就绪，基础列表仍可用" }),
+      };
+    }
+    return {
+      ...item,
+      health: "down",
+      detail: "离线",
+      inspector: baseInspector({ jobEndpoint: resolvedEndpoint, jobError: `HTTP ${response.status} · status=${String(payload?.status ?? "unknown")}` }),
+    };
+  } catch (error) {
+    const reason = error instanceof Error && error.message ? error.message : "连接超时或端口未监听";
+    return {
+      ...item,
+      health: "down",
+      detail: "不可达",
+      inspector: baseInspector({ jobEndpoint: resolvedEndpoint, jobError: reason }),
+    };
+  }
 }
 
 export async function fetchProxyStatus(): Promise<StatusItem> {
@@ -207,7 +324,11 @@ const runtimeDetail: Record<LocalRuntimeInfo["status"], string> = {
   "not-installed": "未安装",
 };
 
-export async function fetchEngineStatus(): Promise<StatusItem[]> {
+export function fetchEngineStatus(): Promise<StatusItem[]> {
+  return runDedupedProbe(buildProbeCacheKey("system:engines"), () => fetchEngineStatusUncached(), { ttlMs: 0 });
+}
+
+async function fetchEngineStatusUncached(): Promise<StatusItem[]> {
   const [runtimes, vork] = await Promise.allSettled([listLocalAgentRuntimes(), fetchVorkStatus()]);
   const items: StatusItem[] = runtimes.status === "fulfilled"
     ? runtimes.value.filter(runtime => runtime.status !== "not-installed").map(runtime => ({
@@ -257,9 +378,86 @@ export async function fetchEngineStatus(): Promise<StatusItem[]> {
   return items;
 }
 
-export async function fetchUsage(): Promise<UsageSnapshot | null> {
+const priceProvider = z.enum(["openai", "deepseek", "gemini", "anthropic", "local", "custom", "open-weights"]);
+const priceTimestamp = z.iso.datetime({ offset: true }).optional();
+const priceText = z.string().optional();
+const priceAmount = z.number().nonnegative();
+const pricingRate = z.object({
+  id: z.string().trim().min(1),
+  provider: priceProvider,
+  inputPerMillionUsd: priceAmount,
+  outputPerMillionUsd: priceAmount,
+  cachedInputPerMillionUsd: priceAmount.optional(),
+  sourceTier: z.enum(["official", "registry", "seed", "user_override"]).optional(),
+  sourceUrl: priceText,
+  fetchedAt: priceTimestamp,
+  updatedAt: priceTimestamp,
+  displayName: priceText,
+  contextTier: priceText,
+  note: priceText,
+});
+const pricingAlias = z.object({
+  aliasId: z.string().trim().min(1),
+  targetProvider: priceProvider,
+  targetModelId: z.string().trim().min(1),
+  matchKind: z.enum(["exact", "family_fallback"]),
+  note: priceText,
+});
+const pricingSource = z.object({
+  provider: z.string().min(1),
+  sourceUrl: z.string(),
+  status: z.enum(["ok", "failed", "pending"]),
+  lastAttemptAt: priceTimestamp,
+  lastSuccessAt: priceTimestamp,
+  lastErrorCode: priceText,
+  lastErrorMessage: priceText,
+  modelsParsed: z.number().int().nonnegative(),
+});
+
+function pricingEntries<T>(values: unknown, schema: z.ZodType<T>): T[] {
+  return Array.isArray(values) ? values.flatMap(value => {
+    const parsed = schema.safeParse(value);
+    return parsed.success ? [parsed.data] : [];
+  }) : [];
+}
+
+function sanitizePricing(value: unknown): PricingCatalogSnapshot | undefined {
+  if (!value || typeof value !== "object" || !("rates" in value) || !Array.isArray(value.rates)) return;
+  const rates = pricingEntries<ModelPriceRate>(value.rates, pricingRate);
+  const aliases = pricingEntries<PricingAlias>("aliases" in value ? value.aliases : undefined, pricingAlias);
+  const sources: Array<[string, PricingSyncSourceStatus]> = [];
+  if ("sources" in value && value.sources && typeof value.sources === "object") {
+    for (const [key, source] of Object.entries(value.sources)) {
+      const parsed = pricingSource.safeParse(source);
+      if (parsed.success && parsed.data.provider === key) sources.push([key, parsed.data]);
+    }
+  }
+  return { rates, aliases, ...("sources" in value && { sources: Object.fromEntries(sources) }) };
+}
+
+export async function refreshAgentPricing(options?: { providers?: string[]; force?: boolean; reason?: string }): Promise<PricingCatalogSnapshot | null> {
+  const response = await ownedFetch(`${agentOrigin()}/api/v1/agent/pricing/refresh`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token()}`, "Content-Type": "application/json" },
+    body: JSON.stringify(options ?? {}),
+    signal: AbortSignal.timeout(20_000),
+  });
+  if (response.status === 401) return null;
+  if (!response.ok) throw new Error(`pricing_refresh_${response.status}`);
+  const data = await response.json();
+  const pricing = sanitizePricing(data?.pricing);
+  if (!pricing) throw new Error("pricing_invalid_response");
+  return pricing;
+}
+
+export function fetchUsage(): Promise<UsageSnapshot | null> {
+  return runDedupedProbe(buildProbeCacheKey("system:usage"), () => fetchUsageUncached(), { ttlMs: 0 });
+}
+
+async function fetchUsageUncached(): Promise<UsageSnapshot | null> {
+  const runtime = readRuntimeConnection();
   const response = await ownedFetch(`${agentOrigin()}/api/v1/agent/usage`, {
-    headers: { Authorization: `Bearer ${token()}` },
+    ...(runtime?.sessionAuth === true ? {} : { headers: { Authorization: `Bearer ${token()}` } }),
     signal: AbortSignal.timeout(4_000),
   });
   if (response.status === 401) return null;
@@ -288,6 +486,8 @@ export async function fetchUsage(): Promise<UsageSnapshot | null> {
         ok: Boolean(c.ok),
         durationMs: nonNegative(c.durationMs),
         ...(typeof c.inputTokens === "number" ? { inputTokens: nonNegative(c.inputTokens) } : {}),
+        ...(typeof c.cachedInputTokens === "number" && Number.isFinite(c.cachedInputTokens) && c.cachedInputTokens >= 0
+          ? { cachedInputTokens: c.cachedInputTokens } : {}),
         ...(typeof c.outputTokens === "number" ? { outputTokens: nonNegative(c.outputTokens) } : {}),
       }))
     : [];
@@ -295,6 +495,8 @@ export async function fetchUsage(): Promise<UsageSnapshot | null> {
   const history: DailyUsageHistory[] = Array.isArray(data.history)
     ? data.history.map((h) => ({
         day: String(h.day ?? ""),
+        ...(typeof h.estimatedCostUsd === "number" && Number.isFinite(h.estimatedCostUsd) && h.estimatedCostUsd >= 0
+          ? { estimatedCostUsd: h.estimatedCostUsd } : {}),
         calls: nonNegative(h.calls),
         failures: nonNegative(h.failures),
         inputTokens: nonNegative(h.inputTokens),
@@ -304,6 +506,7 @@ export async function fetchUsage(): Promise<UsageSnapshot | null> {
 
   return {
     receivedAt: new Date().toISOString(),
+    pricing: sanitizePricing(data.pricing),
     day: String(data.day ?? ""),
     since: String(data.since ?? ""),
     models: Array.isArray(data.models) ? data.models.map(item => ({

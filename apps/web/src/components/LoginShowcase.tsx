@@ -218,7 +218,7 @@ export function LoginShowcase() {
           <path
             className="ss-connector-track"
             d="M 288 86 C 345 86, 355 34, 412 34"
-            stroke="rgba(110, 231, 183, 0.2)"
+            stroke="rgba(83, 205, 239, 0.24)"
             strokeWidth="1.2"
             strokeDasharray="3 4"
           />
@@ -226,7 +226,7 @@ export function LoginShowcase() {
             className="ss-connector-draw"
             data-active={isPayoff || undefined}
             d="M 288 86 C 345 86, 355 34, 412 34"
-            stroke="#6ee7b7"
+            stroke="#53cdef"
             strokeWidth="1.6"
             strokeLinecap="round"
           />
@@ -236,7 +236,7 @@ export function LoginShowcase() {
             cx="412"
             cy="34"
             r="3.2"
-            fill="#6ee7b7"
+            fill="#53cdef"
           />
         </svg>
 
@@ -348,8 +348,8 @@ export function LoginShowcase() {
             <svg width="18" height="22" viewBox="0 0 18 22" fill="none">
               <path
                 d="M2.2 1.8L15.6 11.4L9.4 12.6L12.8 19.4L10.1 20.6L6.7 13.8L2.2 17.6V1.8Z"
-                fill="#0b151e"
-                stroke="#e6fff8"
+                fill="#0b1220"
+                stroke="#e0f2fe"
                 strokeWidth="1.5"
                 strokeLinejoin="round"
               />

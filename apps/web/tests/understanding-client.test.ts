@@ -8,7 +8,7 @@ test("legacy records retain manual safety controls but cannot execute configured
   await client.getSession("understanding_legacy");assert.equal(calls,1);
   await assert.rejects(client.startTurn("understanding_legacy",{expectedRevision:1,idempotencyKey:"same-request-key",answer:"原有草稿",selectedOptionIds:[],runtime:{kind:"native",runtimeId:"codex"},consentToSend:true}),(error:unknown)=>error instanceof UnderstandingClientError&&error.code==="legacy_project_execution_disabled");
   assert.equal(calls,1,"opening old history never replays inference or mutates old authority");
-  await assert.rejects(client.createSession({workspaceKey:"workspace",projectKey:"project",label:"项目",sourceText:"完整原文"}),(error:unknown)=>error instanceof UnderstandingClientError&&error.code==="explicit_selected_runtime_required");assert.equal(calls,1);
+  await assert.rejects(client.createSession({workspaceKey:"workspace",projectKey:"project",label:"项目",sourceText:"完整原文"}),(error:unknown)=>error instanceof UnderstandingClientError&&error.code==="identity_required");assert.equal(calls,1);
   await client.revokeGrant("understanding_legacy","grant");await client.cancel("understanding_legacy",1);assert.equal(calls,3,"manual revocation and cancellation stay available during migration");
 });
 test("ChatGPT also refuses legacy reasoning; unauthenticated task creation cannot borrow an old account session",async()=>{

@@ -16,6 +16,7 @@ import {
   Bot,
   Key,
   Globe,
+  ChevronDown,
   Cpu,
   X,
   Check,
@@ -32,6 +33,7 @@ import {
 import {MODEL_CONFIGURATION_PROBE,OneOffAgentTask} from "./OneOffAgentTask";
 
 export { DEFAULT_LLM_CONFIG } from "../lib/llm-config";
+import { DEFAULT_GEMINI_MODEL } from "../lib/llm-config";
 
 
 
@@ -57,8 +59,8 @@ const PRESETS = [
     name: "Google Gemini / AI Studio",
     provider: "gemini" as const,
     baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai/",
-    defaultModel: "gemini-1.5-flash",
-    fallbackModels: ["gemini-1.5-flash", "gemini-1.5-pro", "gemini-2.0-flash-exp"],
+    defaultModel: DEFAULT_GEMINI_MODEL,
+    fallbackModels: [DEFAULT_GEMINI_MODEL],
     keyDocUrl: "https://aistudio.google.com/app/apikey",
     keyDocLabel: t("前往 Google AI Studio 获取 Key", "Get a key from Google AI Studio"),
   },
@@ -279,6 +281,10 @@ const PRESETS = [
     availableModels.length > 0
       ? availableModels
       : currentPreset?.fallbackModels ?? [];
+  const selectedModelLabel =
+    !displayModels.includes(formData.model) && formData.model
+      ? `${formData.model} ${t("(当前自定义)", "(current custom model)")}`
+      : formData.model || displayModels[0] || t("未选择模型", "No model selected");
 
   return createPortal(
       <dialog ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby="ai-config-title" onCancel={event=>{event.preventDefault();if(!saving)handleClose();}} className="ai-config-modal w-full min-w-0 max-w-2xl rounded-3xl bg-white/95 p-4 shadow-2xl border border-white/70 space-y-5">
@@ -407,15 +413,15 @@ const PRESETS = [
           )}
 
           {/* Form Inputs */}
-          <div className="ai-config-section min-w-0 space-y-4 rounded-2xl border border-slate-200/80 bg-white p-3.5 shadow-sm sm:p-4">
-            <div className="flex items-center gap-2 border-b border-slate-100 pb-2">
+          <div className="ai-config-section ai-config-connection-card min-w-0 space-y-4">
+            <div className="ai-config-connection-head flex items-center gap-2">
               <div className="h-1.5 w-1.5 rounded-full bg-[var(--color-accent)]" />
-              <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">{t("连接参数", "Connection details")}</span>
+              <span className="text-xs font-semibold uppercase tracking-wide">{t("连接参数", "Connection details")}</span>
             </div>
             {/* Base URL */}
             <div>
-              <label htmlFor="ai-base-url" className="block text-xs font-semibold text-slate-700 mb-1 flex items-center gap-1.5">
-                <Globe className="h-3.5 w-3.5 text-slate-400" />
+              <label htmlFor="ai-base-url" className="flex items-center gap-1.5 text-xs font-semibold">
+                <Globe className="h-3.5 w-3.5" />
                 API Base URL
               </label>
               <input
@@ -425,16 +431,16 @@ const PRESETS = [
                 onChange={(e) =>
                   updateDraft({ baseUrl: e.target.value })
                 }
-                className="w-full rounded-xl border border-slate-200 bg-white/80 px-3 py-2 text-xs outline-none transition focus:border-[var(--color-accent)] focus:ring-2 focus:ring-[var(--color-accent)]/15 font-mono"
+                className="ai-config-connection-control font-mono"
                 placeholder="https://generativelanguage.googleapis.com/v1beta/openai/"
               />
             </div>
 
             {/* API Key */}
             <div>
-              <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 mb-1">
-                <label htmlFor="ai-api-key" className="shrink-0 text-xs font-semibold text-slate-700 flex items-center gap-1.5">
-                  <Key className="h-3.5 w-3.5 text-slate-400" />
+              <div className="ai-config-field-head">
+                <label htmlFor="ai-api-key" className="flex shrink-0 items-center gap-1.5 text-xs font-semibold">
+                  <Key className="h-3.5 w-3.5" />
                   API Key
                 </label>
                 <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -443,7 +449,7 @@ const PRESETS = [
                       href={currentPreset.keyDocUrl}
                       target="_blank"
                       rel="noreferrer"
-                      className="text-[11px] text-[var(--color-accent)] hover:underline inline-flex items-center gap-0.5"
+                      className="text-[11px] text-[var(--color-accent)] ai-config-key-link inline-flex items-center gap-0.5"
                     >
                       <span>{currentPreset.keyDocLabel}</span>
                       <ExternalLink className="h-3 w-3" />
@@ -455,7 +461,7 @@ const PRESETS = [
                     aria-pressed={showKey}
                     aria-label={showKey ? t("隐藏 API Key", "Hide API key") : t("显示 API Key", "Show API key")}
                     onClick={() => setShowKey(!showKey)}
-                    className="shrink-0 text-[11px] text-slate-400 hover:text-slate-600"
+                    className="ai-config-key-toggle shrink-0"
                   >
                     {showKey ? t("隐藏", "Hide") : t("显示", "Show")}
                   </button>
@@ -472,7 +478,7 @@ const PRESETS = [
                 onChange={(e) =>
                   updateDraft({ apiKey: e.target.value })
                 }
-                className="w-full rounded-xl border border-slate-200 bg-white/80 px-3 py-2 text-xs outline-none transition focus:border-[var(--color-accent)] focus:ring-2 focus:ring-[var(--color-accent)]/15 font-mono"
+                className="ai-config-connection-control font-mono"
                 placeholder={
                   isGemini
                     ? t("AIzaSy... (在 aistudio.google.com 创建的 Key)", "AIzaSy... (key created at aistudio.google.com)")
@@ -480,7 +486,7 @@ const PRESETS = [
                 }
               />
               {isDeepSeek && (
-                <p id="ai-deepseek-key-help" role="note" className={`mt-1.5 text-[11px] leading-relaxed ${looksLikeDeepSeekTrackingId ? "text-amber-700" : "text-slate-500"}`}>
+                <p id="ai-deepseek-key-help" role="note" className={`mt-1.5 text-[11px] leading-relaxed ${looksLikeDeepSeekTrackingId ? "text-[var(--ui-warning)]" : "text-[var(--ui-text-muted)]"}`}>
                   {looksLikeDeepSeekTrackingId ? trackingIdMessage : t(
                     "填写 Key 列对应的完整密钥，不是 Tracking ID（追踪编号）。完整 Key 仅在创建时可复制；旧 Key 已遮蔽时，需要使用之前保存的密钥或新建一把。",
                     "Use the complete secret for the Key column, not the Tracking ID. The full key can only be copied when created; use your saved secret or create a new one if the old key is masked.",
@@ -491,16 +497,17 @@ const PRESETS = [
 
             {/* Model Name & Dynamic Model Selector */}
             <div>
-              <div className="flex items-center justify-between mb-1">
-                <label htmlFor="ai-model" className="text-xs font-semibold text-slate-700 flex items-center gap-1.5">
-                  <Cpu className="h-3.5 w-3.5 text-slate-400" />
+              <div className="ai-config-field-head">
+                <label htmlFor="ai-model" className="flex items-center gap-1.5 text-xs font-semibold">
+                  <Cpu className="h-3.5 w-3.5" />
                   {t("模型名称 (Model)", "Model name")}
                 </label>
-                <div className="flex items-center gap-2">
+                <div className="flex shrink-0 items-center gap-2">
                   <button
                     type="button"
+                    data-active={customModelMode ? "true" : undefined}
                     onClick={() => setCustomModelMode(!customModelMode)}
-                    className="text-[11px] text-slate-500 hover:text-slate-800 flex items-center gap-1"
+                    className="ai-config-mode-pill shrink-0"
                   >
                     {customModelMode ? (
                       <>
@@ -526,41 +533,50 @@ const PRESETS = [
                   onChange={(e) =>
                     updateDraft({ model: e.target.value })
                   }
-                  className="w-full rounded-xl border border-slate-200 bg-white/80 px-3 py-2 text-xs outline-none transition focus:border-[var(--color-accent)] focus:ring-2 focus:ring-[var(--color-accent)]/15 font-mono"
+                  className="ai-config-connection-control font-mono"
                   placeholder={t("例如：deepseek-flash, deepseek-v4-pro", "For example: deepseek-flash, deepseek-v4-pro")}
                 />
               ) : (
                 <div className="ai-config-model-row flex min-w-0 flex-wrap gap-2 sm:flex-nowrap">
-                  <select
-                    id="ai-model"
-                    aria-describedby="ai-model-help"
-                    value={formData.model}
-                    onChange={(e) =>
-                      updateDraft({ model: e.target.value })
-                    }
-                    className="min-w-0 flex-1 basis-44 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs outline-none focus:border-[var(--color-accent)] font-mono"
-                  >
-                    {displayModels.map((m) => (
-                      <option key={m} value={m}>
-                        {m}
-                      </option>
-                    ))}
-                    {/* Keep current model in options if not listed */}
-                    {!displayModels.includes(formData.model) && formData.model && (
-                      <option value={formData.model}>
-                        {formData.model} {t("(当前自定义)", "(current custom model)")}
-                      </option>
-                    )}
-                  </select>
+                  <div className="ai-config-select-wrap">
+                    <div
+                      className="ai-config-select-display"
+                      data-value={selectedModelLabel}
+                      aria-hidden="true"
+                    >
+                      <ChevronDown size={15} className="ai-config-select-chevron" />
+                    </div>
+                    <select
+                      id="ai-model"
+                      aria-describedby="ai-model-help"
+                      value={formData.model}
+                      onChange={(e) =>
+                        updateDraft({ model: e.target.value })
+                      }
+                      className="ai-config-native-select font-mono"
+                    >
+                      {displayModels.map((m) => (
+                        <option key={m} value={m}>
+                          {m}
+                        </option>
+                      ))}
+                      {/* Keep current model in options if not listed */}
+                      {!displayModels.includes(formData.model) && formData.model && (
+                        <option value={formData.model}>
+                          {formData.model} {t("(当前自定义)", "(current custom model)")}
+                        </option>
+                      )}
+                    </select>
+                  </div>
                   <button
                     type="button"
                     onClick={() => void handleTestConnection()}
                     disabled={testing}
-                    className="shrink-0 flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 transition disabled:opacity-50"
+                    className="ai-config-refresh-btn inline-flex shrink-0 items-center gap-1.5 disabled:opacity-50"
                     title={t("请求服务商的模型列表；不发送生成请求", "Request the provider's model list; no generation request is sent")}
                   >
                     <RefreshCw
-                      className={`h-3 w-3 ${testing ? "animate-spin" : ""}`}
+                      className={`h-3.5 w-3.5 ${testing ? "motion-safe:animate-spin" : ""}`}
                     />
                     <span>{t("刷新列表", "Refresh list")}</span>
                   </button>
@@ -568,17 +584,17 @@ const PRESETS = [
               )}
 
               {availableModels.length > 0 && (
-                <p className="text-[10px] text-emerald-600 mt-1 flex items-center gap-1">
+                <p className="ai-config-model-status">
                   <CheckCircle2 className="h-3 w-3" />
-                  {t("已获取", "Retrieved")} {availableModels.length} {t("个模型标识；生成权限与文本/视觉能力尚未验证", "model identifiers; generation access and text/vision capabilities have not been verified")}
+                  <span>{t("已获取", "Retrieved")} {availableModels.length} {t("个模型标识；生成权限与文本/视觉能力尚未验证", "model identifiers; generation access and text/vision capabilities have not been verified")}</span>
                 </p>
               )}
               {availableModels.length === 0 && (
-                <p className="ai-config-model-help text-[11px] text-slate-500 mt-2">
+                <p className="ai-config-model-help text-[11px] text-slate-500">
                   {t("预设名称仅作示例，可能已变更或停用。请获取列表或按服务商文档手动填写。", "Preset names are examples and may change or be retired. Retrieve the list or enter a name from the provider's documentation.")}
                 </p>
               )}
-              <p id="ai-model-help" className="ai-config-model-help text-[11px] text-slate-500 mt-2">
+              <p id="ai-model-help" className="ai-config-model-help text-[11px] text-slate-500">
                 {availableModels.length>0 && !availableModels.includes(formData.model)
                   ? t(`服务商返回的列表中没有「${formData.model}」。已保留原选择；如要更换，请从上方列表选择服务商返回的名称。`,`The provider’s list does not include “${formData.model}”. Your selection was kept. To change it, choose a returned model above.`)
                   : t("获取列表只检查浏览器能否读取服务商的模型名称，不会测试生成或替你更换模型。","Retrieving the list checks model discovery in the browser. It does not test generation or change your model.")}
@@ -586,16 +602,17 @@ const PRESETS = [
             </div>
 
             {/* Test Connection Banner & Button */}
-            <div className="ai-config-section ai-config-checks rounded-2xl border border-slate-200/80 bg-slate-50/60 p-3.5 sm:p-4">
-              <div className="mb-3 flex items-center gap-2">
-                <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">{t("连接检查（可选）", "Connection checks (optional)")}</span>
+            <div className="ai-config-section ai-config-checks">
+              <div className="ai-config-checks-head">
+                <span className="text-xs font-semibold tracking-wide text-slate-700">{t("连接检查", "Connection checks")}</span>
+                <span className="ai-config-checks-badge">{t("可选", "Optional")}</span>
               </div>
               <div className="ai-config-check-actions">
                 <button
                   type="button"
                   onClick={() => void handleTestConnection()}
                   disabled={testing}
-                  className="flex items-center gap-1.5 rounded-lg border border-slate-300 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-2xs hover:bg-white hover:border-[var(--color-accent)] hover:text-[var(--color-accent)] transition disabled:opacity-50"
+                  className="inline-flex items-center gap-1.5"
                 >
                   {testing && testKind !== "generation" ? (
                     <>
@@ -604,19 +621,23 @@ const PRESETS = [
                     </>
                   ) : (
                     <>
-                      <Sparkles className="h-3.5 w-3.5" />
+                      <List className="h-3.5 w-3.5" />
                       <span>{t("获取模型列表（不测试生成）", "Get model list (no generation test)")}</span>
                     </>
                   )}
                 </button>
-              <button type="button" onClick={() => void handleTestConnection("generation")} disabled={testing}
-                aria-busy={testing && testKind === "generation"}
-                className="flex items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700">
-                {testing && testKind === "generation" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
-                <span>{t("测试文本生成（计入总额度）", "Test text generation (shared budget)")}</span>
-              </button>
+                <button
+                  type="button"
+                  onClick={() => void handleTestConnection("generation")}
+                  disabled={testing}
+                  aria-busy={testing && testKind === "generation"}
+                  className="inline-flex items-center gap-1.5"
+                >
+                  {testing && testKind === "generation" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
+                  <span>{t("测试文本生成（计入总额度）", "Test text generation (shared budget)")}</span>
+                </button>
               </div>
-              <p className="mt-3 text-[11px] text-slate-500">{t("测试不是保存的前提。打开测试只检查当前工作区；勾选授权并开始运行后，才会通过本机 Agent Host 尝试生成，可能产生费用。","Testing is optional. Opening the check only inspects this workspace. Generation through the local Agent Host starts only after you authorize and run it; charges may apply.")}</p>
+              <p className="ai-config-checks-note">{t("测试不是保存的前提。打开测试只检查当前工作区；勾选授权并开始运行后，才会通过本机 Agent Host 尝试生成，可能产生费用。","Testing is optional. Opening the check only inspects this workspace. Generation through the local Agent Host starts only after you authorize and run it; charges may apply.")}</p>
               {probeConfig&&<OneOffAgentTask key={rootScopeKey} workspaceKey={`model-probe:${rootScopeKey}`} rootScopeKey={rootScopeKey} config={probeConfig} prompt={MODEL_CONFIGURATION_PROBE} onPromptChange={()=>{}} onDiscoverModels={()=>void handleTestConnection("models")} configurationProbe/>}
 
               {testResult && (
@@ -671,7 +692,7 @@ const PRESETS = [
             type="button"
             onClick={handleSave}
             disabled={saving || testing}
-            className="ai-config-save flex items-center gap-1 rounded-lg px-4 py-1.5 text-xs font-semibold shadow-xs transition"
+            className="ai-config-save bm-pill-cta flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold transition-colors"
           >
             <Check className="h-3.5 w-3.5" />
             {saving ? t("正在保存...", "Saving...") : t("保存配置", "Save configuration")}

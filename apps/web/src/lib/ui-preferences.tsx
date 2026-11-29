@@ -46,6 +46,7 @@ export type DesktopPreferences = {
   menuOpacity?: number;
   agentPetId?: AgentPetId;
   agentPetAccessory?: AgentPetAccessory;
+  stageRailOpen?: boolean;
 };
 export type UiPreferences = DesktopPreferences & { locale: UiLocale; theme: UiTheme; workspaceThemeId?: WorkspaceThemeId };
 export const UI_PREFERENCES_KEY = "betterme.ui.preferences.v1";
@@ -97,6 +98,7 @@ export function parseUiPreferences(raw: string | null): UiPreferences {
       ...(typeof saved.menuOpacity === "number" && saved.menuOpacity >= 0.2 && saved.menuOpacity <= 1 ? { menuOpacity: saved.menuOpacity } : {}),
       ...(isAgentPetId(saved.agentPetId) ? { agentPetId: saved.agentPetId } : {}),
       ...(isAgentPetAccessory(saved.agentPetAccessory) ? { agentPetAccessory: saved.agentPetAccessory } : {}),
+      ...(typeof saved.stageRailOpen === "boolean" ? { stageRailOpen: saved.stageRailOpen } : {}),
     };
   } catch { return { ...DEFAULT_PREFERENCES }; }
 }
@@ -104,8 +106,16 @@ export function readUiPreferences(): UiPreferences {
   try { return parseUiPreferences(localStorage.getItem(UI_PREFERENCES_KEY)); }
   catch { return { ...DEFAULT_PREFERENCES }; }
 }
+let themeSwitchRaf = 0;
+let themeSwitchTimeout: ReturnType<typeof setTimeout> | undefined;
+
 export function applyUiAppearance(preferences: UiPreferences): void {
   if (typeof document === "undefined") return;
+  const prevTheme = document.documentElement.dataset.theme;
+  const isThemeFlip = (prevTheme === "light" || prevTheme === "dark") && prevTheme !== preferences.theme;
+  if (isThemeFlip) {
+    document.documentElement.classList.add("is-theme-switching");
+  }
   document.documentElement.lang = preferences.locale === "zh" ? "zh-CN" : "en";
   document.title = preferences.locale === "en" ? "BetterMe · Career workspace" : "迈向更好 · BetterMe";
   document.documentElement.dataset.uiLocale = preferences.locale;
@@ -122,7 +132,14 @@ export function applyUiAppearance(preferences: UiPreferences): void {
   const dockOpacity = preferences.dockOpacity ?? 0.28;
   const dockBlur = preferences.dockBlur ?? 24;
   const dockSize = preferences.dockSize ?? 48;
+  const sysReduce =
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const reduced = preferences.reduceMotion || sysReduce ? "true" : "false";
   document.documentElement.dataset.dockPosition = dockPosition;
+  document.documentElement.dataset.reduceMotion = reduced;
+  document.documentElement.dataset.reducedMotion = reduced;
   document.documentElement.style.setProperty("--os-window-opacity", String(winOpacity));
   document.documentElement.style.setProperty("--os-window-blur", `${winBlur}px`);
   document.documentElement.style.setProperty("--os-menu-opacity", String(menuOpacity));
@@ -130,6 +147,36 @@ export function applyUiAppearance(preferences: UiPreferences): void {
   document.documentElement.style.setProperty("--os-dock-opacity", String(dockOpacity));
   document.documentElement.style.setProperty("--os-dock-blur", `${dockBlur}px`);
   document.documentElement.style.setProperty("--os-dock-size", `${dockSize}px`);
+  if (isThemeFlip) {
+    void document.documentElement.offsetWidth;
+    const clearSwitchGuard = () => {
+      document.documentElement.classList.remove("is-theme-switching");
+      if (themeSwitchRaf && typeof window !== "undefined" && typeof window.cancelAnimationFrame === "function") {
+        window.cancelAnimationFrame(themeSwitchRaf);
+      }
+      themeSwitchRaf = 0;
+      if (themeSwitchTimeout !== undefined) {
+        clearTimeout(themeSwitchTimeout);
+        themeSwitchTimeout = undefined;
+      }
+    };
+    if (themeSwitchRaf && typeof window !== "undefined" && typeof window.cancelAnimationFrame === "function") {
+      window.cancelAnimationFrame(themeSwitchRaf);
+      themeSwitchRaf = 0;
+    }
+    if (themeSwitchTimeout !== undefined) {
+      clearTimeout(themeSwitchTimeout);
+      themeSwitchTimeout = undefined;
+    }
+    if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+      themeSwitchTimeout = setTimeout(clearSwitchGuard, 120);
+      themeSwitchRaf = window.requestAnimationFrame(() => {
+        themeSwitchRaf = window.requestAnimationFrame(clearSwitchGuard);
+      });
+    } else {
+      clearSwitchGuard();
+    }
+  }
 }
 // Run before mounting React so a saved dark theme does not flash light on load.
 export function initializeUiAppearance(): UiPreferences {
@@ -158,6 +205,18 @@ export function UiPreferencesProvider({ children, initialPreferences }: { childr
   const [persistenceError, setPersistenceError] = useState(false);
   useLayoutEffect(() => { applyUiAppearance(preferences); }, [preferences]);
   useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const media = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const syncReduced = () => {
+      if (typeof document === "undefined") return;
+      const reduced = preferencesRef.current.reduceMotion || media.matches ? "true" : "false";
+      document.documentElement.dataset.reduceMotion = reduced;
+      document.documentElement.dataset.reducedMotion = reduced;
+    };
+    media.addEventListener("change", syncReduced);
+    return () => media.removeEventListener("change", syncReduced);
+  }, []);
+  useEffect(() => {
     const onStorage = (event: StorageEvent) => {
       if (event.key !== UI_PREFERENCES_KEY && event.key !== null) return;
       let next: UiPreferences;
@@ -180,8 +239,12 @@ export function UiPreferencesProvider({ children, initialPreferences }: { childr
         && preferencesRef.current.wallpaper === next.wallpaper
         && preferencesRef.current.wallpaperOpacity === next.wallpaperOpacity
         && preferencesRef.current.wallpaperBlur === next.wallpaperBlur
+        && preferencesRef.current.windowOpacity === next.windowOpacity
+        && preferencesRef.current.windowBlur === next.windowBlur
+        && preferencesRef.current.menuOpacity === next.menuOpacity
         && preferencesRef.current.agentPetId === next.agentPetId
-        && preferencesRef.current.agentPetAccessory === next.agentPetAccessory) return;
+        && preferencesRef.current.agentPetAccessory === next.agentPetAccessory
+        && preferencesRef.current.stageRailOpen === next.stageRailOpen) return;
       preferencesRef.current = next;
       setPreferences(next);
       // Remote events only update appearance; never echo them into storage.
@@ -246,6 +309,9 @@ export function UiPreferencesProvider({ children, initialPreferences }: { childr
     }
     if (isAgentPetAccessory(patch.agentPetAccessory)) {
       desktop.agentPetAccessory = patch.agentPetAccessory;
+    }
+    if (typeof patch.stageRailOpen === "boolean") {
+      desktop.stageRailOpen = patch.stageRailOpen;
     }
     commit(desktop);
   }, [commit]);

@@ -5,12 +5,14 @@ import { readChatImage, chatImageErrorMessage, MAX_CHAT_IMAGES } from "../lib/ch
 import { useAgentRouting } from "../lib/agent-routing";
 import { useBetterMeAgent } from "../lib/betterme-agent/react";
 import { useAgentTaskRuntime } from "../lib/agent-task-runtime";
-import {alignJdWithResume,decomposeJdText,type InterviewDefenseStrategy,type LlmConfig,type ProjectedResume} from "@better-me/core";
-import { careerJobSnapshotVersion, careerTrainingRequirements, type ResumeEditContext, type ResumeProposalTarget } from "@better-me/agent-contracts";
+import {alignJdWithResume,decomposeJdText,type InterviewDefenseStrategy,type LlmConfig,type PersonalStatement,type ProjectedResume} from "@better-me/core";
+import { careerJobSnapshotVersion, careerTrainingRequirements, MOCK_INTERVIEW_DEFAULT_MODE, mockInterviewModeIdentity, type MockInterviewMode, type ResumeEditContext, type ResumeProposalTarget } from "@better-me/agent-contracts";
+import { MockInterviewModePicker } from "./MockInterviewModePicker";
 import {
   Bot,
   Check,
   CheckCircle2,
+  Compass,
   Copy,
   FileText,
   Loader2,
@@ -72,6 +74,7 @@ import { jdMatchResumeMaterial } from "../services/jd-match-task-client";
 import {MockInterviewPanel} from "./MockInterviewPanel";
 import {createInterviewSelection,isInterviewSelectionCurrent,InterviewLaunchSchema,InterviewWorkspaceStateSchema,interviewLaunchEvent} from "../lib/mock-interview-launch";
 import { AgentReplyActionsCard } from "./agent-workspace/AgentReplyActionsCard";
+import { StrategyBriefingCanvas, type StrategyBriefingData } from "./agent-workspace/StrategyBriefingCanvas";
 import { AgentJdDetailsView } from "./agent-workspace/AgentJdDetailsView";
 import { AgentProposalListSection } from "./agent-workspace/AgentProposalListSection";
 import { AgentApplyModal } from "./agent-workspace/AgentApplyModal";
@@ -81,7 +84,10 @@ import { RequirementEvidencePanel } from "./RequirementEvidencePanel";
 import type { EvidenceWorkspace } from "../lib/requirement-evidence";
 import { Button, PageHeader } from "../design-system";
 
+import { isJobSearchRequest } from "../lib/job-search-intent";
+
 export interface AgentWorkspaceProps {
+  onOpenJobSearch?: (message?: string) => void;
   evidenceWorkspace?: EvidenceWorkspace;
   sendChat?:typeof sendAgentChat;
   workspaceKey?: string;
@@ -91,6 +97,7 @@ export interface AgentWorkspaceProps {
   onOpenArea?: (area: "growth" | "studio") => void;
   job: DrawerJobContext | null;
   resume: ProjectedResume | null;
+  personalStatements?: readonly PersonalStatement[];
   llmConfig: LlmConfig;
   onOpenConfig: () => void;
   onNavigateToResume: () => void;
@@ -105,6 +112,7 @@ export interface AgentWorkspaceProps {
   onReferenceConsumed?: () => void;
   resumeEditContext?: ResumeEditContext;
   onApplyResumeProposal?: (proposal: { targetRef: ResumeProposalTarget; originalText: string; proposedText: string }) => Promise<{ ok: boolean; message?: string }>;
+  onPracticeFromInterviewAnswer?: (source: import("@better-me/agent-contracts").TrainingMockInterviewSource) => void;
   careerTaskConfig?: Omit<CareerTaskPanelProps, "job" | "resumeFields" | "llmConfig" | "initialObjective">;
 }
 
@@ -120,8 +128,10 @@ function AgentWorkspaceSession({
   onActivate,
   navigationRequest,
   onOpenArea,
+  onOpenJobSearch,
   job,
   resume,
+  personalStatements,
   llmConfig,
   onOpenConfig,
   onNavigateToResume,
@@ -131,6 +141,7 @@ function AgentWorkspaceSession({
   onReferenceConsumed,
   resumeEditContext,
   onApplyResumeProposal,
+  onPracticeFromInterviewAnswer,
   careerTaskConfig,
 }: AgentWorkspaceProps) {
   const { t, theme } = useUiPreferences();
@@ -147,6 +158,7 @@ function AgentWorkspaceSession({
   const [showCareerCoach, setShowCareerCoach] = useRecoveryField(recovery, "showCareerCoach");
   const [showCareerTask, setShowCareerTask] = useState(false);
   const [taskObjective, setTaskObjective] = useState<string>();
+  const [interviewMode, setInterviewMode] = useState<MockInterviewMode>(MOCK_INTERVIEW_DEFAULT_MODE);
   const [taskView, setTaskView] = useRecoveryField(recovery, "taskView");
   const speech = useAgentSpeech(`advisor:${privateKey(workspaceKey)}`, active && !showCareerCoach && taskView !== "handoff" && !showCareerTask);
   const [coachRequest, setCoachRequest] = useState<{ mode: CoachMode; id: number; trainingRequirement?: TrainingRequirementSelection }>();
@@ -173,7 +185,13 @@ function AgentWorkspaceSession({
     description: "",
   };
   const [isEditingJob, setIsEditingJob] = useRecoveryField(recovery, "isEditingJob");
-  const isSetupMode = !currentJob?.description || isEditingJob;
+  const [globalAdvisorMode, setGlobalAdvisorMode] = useRecoveryField(recovery, "globalAdvisorMode");
+  const [leftViewMode, setLeftViewMode] = useState<"jd" | "chat">("chat");
+  const isGlobalAdvisorActive =
+    !currentJob?.description &&
+    !isEditingJob &&
+    (globalAdvisorMode || (leftViewMode === "chat" && (recovery.value.pendingReferences.length > 0 || recovery.value.messages.length > 0)));
+  const isSetupMode = (!currentJob?.description && !isGlobalAdvisorActive) || isEditingJob;
   const [inputTitle, setInputTitle] = useRecoveryField(recovery, "inputTitle");
   const [inputCompany, setInputCompany] = useRecoveryField(recovery, "inputCompany");
   const [inputSalary, setInputSalary] = useRecoveryField(recovery, "inputSalary");
@@ -198,12 +216,27 @@ function AgentWorkspaceSession({
   const [linkSuccessNotice, setLinkSuccessNotice] = useState<string | null>(null);
   const { sourceUrl, sourcePlatform } = recovery.value;
 
-  const [leftViewMode, setLeftViewMode] = useState<"jd" | "chat">("chat");
   const [pageMotion, setPageMotion] = useState<"forward" | "back" | "none">("none");
   const [rightPaneOpen, setRightPaneOpen] = useState(true);
   const [setupSummaryOpen, setSetupSummaryOpen] = useState(false);
-  const showRightPane = isSetupMode ? setupSummaryOpen : rightPaneOpen;
+  const [selectedBriefing, setSelectedBriefing] = useState<StrategyBriefingData | null>(null);
+  const [strategyCanvasDismissed, setStrategyCanvasDismissed] = useState(false);
   const [mobilePane, setMobilePane] = useState<"material" | "result">("material");
+
+  function enterGlobalAdvisorMode() {
+    cancelIntake();
+    setIsEditingJob(false);
+    setGlobalAdvisorMode(true);
+    setLeftViewMode("chat");
+    queueMicrotask(() => chatComposerRef.current?.focus());
+  }
+
+  function openJobSetupFromGlobal() {
+    setGlobalAdvisorMode(false);
+    if (recovery.value.messages.length > 0 || recovery.value.pendingReferences.length > 0) {
+      setIsEditingJob(true);
+    }
+  }
 
   function showLeftPage(next: "jd" | "chat") {
     if (next === leftViewMode) return;
@@ -279,7 +312,7 @@ function AgentWorkspaceSession({
 
   const documentKey = careerTaskConfig?.workspaceKey;
   const jobKey = useMemo(() => advisorJobKey(currentJob), [currentJob]);
-  const matchKey = useMemo(() => advisorMatchKey(currentJob, resume, documentKey), [currentJob, resume, documentKey]);
+  const matchKey = useMemo(() => advisorMatchKey(currentJob, resume, documentKey, personalStatements), [currentJob, resume, documentKey, personalStatements]);
   const liveContext = useRef({ jobKey, matchKey, mounted: true });
   useLayoutEffect(() => {
     liveContext.current = { jobKey, matchKey, mounted: true };
@@ -317,9 +350,53 @@ function AgentWorkspaceSession({
 
   // Chat state
   const [messages, setMessages] = useRecoveryField(recovery, "messages");
+  const latestStrategyBriefing = useMemo<StrategyBriefingData | null>(() => {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const msg = messages[i];
+      if (msg?.role !== "assistant" || !msg.actions?.length) continue;
+      for (let j = msg.actions.length - 1; j >= 0; j--) {
+        const card = msg.actions[j];
+        if (card?.type === "strategy_briefing" && card.title && card.executiveSummary && card.anchors?.length) {
+          return {
+            title: card.title,
+            subtitle: card.subtitle,
+            executiveSummary: card.executiveSummary,
+            anchors: card.anchors,
+            riskChecklist: card.riskChecklist,
+            bilingualScripts: card.bilingualScripts,
+            pathMatrix: card.pathMatrix,
+            resumeRefactor: card.resumeRefactor,
+            phases: card.phases,
+          };
+        }
+      }
+    }
+    return null;
+  }, [messages]);
+  const activeStrategyBriefing = selectedBriefing ?? latestStrategyBriefing;
+  const lastBriefingTitleRef = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (latestStrategyBriefing?.title && latestStrategyBriefing.title !== lastBriefingTitleRef.current) {
+      lastBriefingTitleRef.current = latestStrategyBriefing.title;
+      setSelectedBriefing(null);
+      setStrategyCanvasDismissed(false);
+    }
+  }, [latestStrategyBriefing?.title]);
+  const showStrategyCanvasInRightPane =
+    Boolean(activeStrategyBriefing) &&
+    !strategyCanvasDismissed &&
+    (isGlobalAdvisorActive || Boolean(selectedBriefing) || !currentJob?.description);
+  const showRightPane = showStrategyCanvasInRightPane
+    ? true
+    : isGlobalAdvisorActive
+      ? false
+      : isSetupMode
+        ? setupSummaryOpen
+        : rightPaneOpen;
   const autoSpeech = useSessionAutoSpeech(messages, speech, active && !showCareerCoach && taskView !== "handoff" && !showCareerTask, `${workspaceKey}:${jobKey}`);
   const [shareResumeForEditing, setShareResumeForEditing] = useState(false);
   const [resumeProposalStates, setResumeProposalStates] = useState<Record<string, { status: "saving" | "approved" | "rejected" | "conflict" | "error"; message?: string }>>({});
+  const [submittedClarifications, setSubmittedClarifications] = useState<Record<string, string>>({});
   const lastAssistantMessageId = [...messages].reverse().find((message) => message.role === "assistant")?.id;
   const [inputMessage, setInputMessage] = useRecoveryField(recovery, "inputMessage");
   const [chatLoading, setChatLoading] = useState(false);
@@ -350,6 +427,9 @@ function AgentWorkspaceSession({
     setAttachmentError(null);
     setShareResumeForEditing(false);
     setResumeProposalStates({});
+    setSubmittedClarifications({});
+    setSelectedBriefing(null);
+    setStrategyCanvasDismissed(false);
   }
 
   const decideResumeProposal = async (key: string, action: NonNullable<ChatMessage["actions"]>[number], approve: boolean) => {
@@ -712,7 +792,7 @@ function AgentWorkspaceSession({
   // Only an explicitly labeled user action grants this frozen JD + resume projection.
   // Mount, navigation and history restoration never dispatch analysis.
   const runMatching = async (targetJob: DrawerJobContext) => {
-    const scope = advisorMatchKey(targetJob, resume, documentKey);
+    const scope = advisorMatchKey(targetJob, resume, documentKey, personalStatements);
     if (!active || !scope || pendingMatches.current.has(scope)) return;
     const controller = new AbortController();
     pendingMatches.current.set(scope, controller);
@@ -724,7 +804,7 @@ function AgentWorkspaceSession({
       const rootScopeKey = agent?.workspaceKey ?? workspaceKey;
       const result = await startJdMatch({
         threadId: "explicit-jd-analysis", workspaceKey: `${rootScopeKey}:advisor:${scope}`, rootScopeKey,
-        rawJd: targetJob.description, ...jdMatchResumeMaterial(resume), llmConfig, consent: true,
+        rawJd: targetJob.description, ...jdMatchResumeMaterial(resume, personalStatements), llmConfig, consent: true,
         runtime: taskRuntime.runtime, preferredRuntimeId: taskRuntime.preferredRuntimeId, signal: controller.signal,
       });
       if (controller.signal.aborted) return;
@@ -785,14 +865,19 @@ function AgentWorkspaceSession({
     if (advisorJobKey(newJob) !== jobKey) leaveJobConversation();
     saveAdvisor(previous => ({
       ...switchAdvisorConversation(previous, newJob), ...advisorJobDraft(newJob),
-      currentJob: newJob, beforeBrowserImport: previous.beforeBrowserImport,
+      currentJob: newJob, globalAdvisorMode: false, beforeBrowserImport: previous.beforeBrowserImport,
     }));
     void runMatching(newJob);
   };
 
   const handleCancelJobEdit = () => {
     cancelIntake();
-    saveAdvisor(previous => ({ ...previous, ...advisorJobDraft(previous.currentJob), beforeBrowserImport: previous.beforeBrowserImport }));
+    saveAdvisor(previous => ({
+      ...previous,
+      ...advisorJobDraft(previous.currentJob),
+      globalAdvisorMode: !previous.currentJob?.description && (previous.messages.length > 0 || previous.pendingReferences.length > 0),
+      beforeBrowserImport: previous.beforeBrowserImport,
+    }));
     setIsLinkInputOpen(false);
   };
 
@@ -854,21 +939,26 @@ function AgentWorkspaceSession({
   };
 
   // Chat message submission
-  const handleSendMessage = async (customText?: string) => {
-    if (chatImageRead.current) { setAttachmentError(t("图片尚未读取完成，本轮未发送。", "Images are still being read. Nothing was sent.")); return; }
+  const handleSendMessage = async (customText?: string): Promise<boolean> => {
+    if (chatImageRead.current) { setAttachmentError(t("图片尚未读取完成，本轮未发送。", "Images are still being read. Nothing was sent.")); return false; }
     const selectedAttachments = customText ? [] : pendingAttachments;
     if (selectedAttachments.length && taskRuntime.runtime.kind === "chatgpt") {
-      setAttachmentError("当前 ChatGPT 账号任务只支持文字；图片仍保留，本轮未发送。"); return;
+      setAttachmentError("当前 ChatGPT 账号任务只支持文字；图片仍保留，本轮未发送。"); return false;
     }
     if (selectedAttachments.length && imageCapability === "unsupported") {
       setAttachmentError(modelImageCapabilityDescription(imageCapability, t));
-      return;
+      return false;
     }
     const selectedReferences = pendingReferences;
     const typedText = customText ?? inputMessage;
     const textToSend = typedText.trim() ? typedText : (selectedAttachments.length ? t("请帮我分析这张图片。", "Please analyze the attached image.") : selectedReferences.length ? t("请结合引用的简历内容帮我分析。", "Please analyze the quoted resume text.") : "");
-    if ((!textToSend && selectedAttachments.length === 0 && selectedReferences.length === 0) || chatLoading || chatAbortRef.current) return;
+    if ((!textToSend && selectedAttachments.length === 0 && selectedReferences.length === 0) || chatLoading || chatAbortRef.current) return false;
 
+    if (onOpenJobSearch && !selectedAttachments.length && !selectedReferences.length && isJobSearchRequest(textToSend)) {
+      onOpenJobSearch(textToSend);
+      if (!customText) setInputMessage("");
+      return true;
+    }
     if (leftViewMode === "jd") {
       showLeftPage("chat");
     }
@@ -886,7 +976,7 @@ function AgentWorkspaceSession({
       openCareerTask(textToSend);
       setMessages(prev => [...prev, userMsg, { id: `task-consent-${Date.now()}`, role: "assistant", content: t("已打开岗位定制任务。请先确认底座、材料范围和预算；尚未发送模型请求，也未保存或投递。", "The tailoring task is ready for your runtime, material and budget consent. No model request, save or submission has occurred.") }]);
       if (!customText) setInputMessage("");
-      return;
+      return true;
     }
 
     const controller = new AbortController();
@@ -925,15 +1015,19 @@ function AgentWorkspaceSession({
               }
             : undefined,
           resumeEditContext: shareResumeForEditing ? resumeEditContext : undefined,
+          workspaceSignals: {
+            referenceDate: new Date().toISOString().slice(0, 10),
+          },
         },
       });
-      if (controller.signal.aborted || chatAbortRef.current !== controller) return;
+      if (controller.signal.aborted || chatAbortRef.current !== controller) return false;
       taskRuntime.assertSelected();
       setMessages((prev) => [...prev, reply]);
       pendingChatRef.current = null;
       recovery.field("pendingChatId", undefined);
+      return true;
     } catch (err) {
-      if (controller.signal.aborted || chatAbortRef.current !== controller) return;
+      if (controller.signal.aborted || chatAbortRef.current !== controller) return false;
       const errorMsg: ChatMessage = {
         id: `msg-err-${Date.now()}`,
         role: "assistant",
@@ -942,6 +1036,7 @@ function AgentWorkspaceSession({
       setMessages((prev) => [...prev, errorMsg]);
       pendingChatRef.current = null;
       recovery.field("pendingChatId", undefined);
+      return false;
     } finally {
       if (chatAbortRef.current === controller) {
         chatAbortRef.current = null;
@@ -1007,7 +1102,7 @@ function AgentWorkspaceSession({
     if(/^ct_[a-f0-9]{32}$/.test(threadId)){
       pendingReviews.current.add(matchKey);
       setApplyingMatchKey(matchKey);
-      try{await resumeJdMatch({threadId,decisions,currentProposals:proposals,llmConfig,matching:{rawJd:currentJob?.description??"",...jdMatchResumeMaterial(resume)}});}
+      try{await resumeJdMatch({threadId,decisions,currentProposals:proposals,llmConfig,matching:{rawJd:currentJob?.description??"",...jdMatchResumeMaterial(resume, personalStatements)}});}
       catch(error){
         if (liveContext.current.mounted) {
           setErrorNotice(error instanceof Error ? error.message : "任务选择未确认，未应用。");
@@ -1174,7 +1269,7 @@ function AgentWorkspaceSession({
   const startDefense=async(defense:InterviewDefenseStrategy)=>{
     if(!currentJob?.description||!resume)return;
     try{
-      const selection=await createInterviewSelection({matching:{rawJd:currentJob.description,...jdMatchResumeMaterial(resume)},focus:{question:defense.question,gapItem:defense.targetTopic,corePoints:[defense.coreDefenseStrategy,...defense.suggestedAnswerFramework]}});
+      const selection=await createInterviewSelection({matching:{rawJd:currentJob.description,...jdMatchResumeMaterial(resume, personalStatements)},focus:{question:defense.question,gapItem:defense.targetTopic,corePoints:[defense.coreDefenseStrategy,...defense.suggestedAnswerFramework]},...mockInterviewModeIdentity(interviewMode)});
       if (liveContext.current.mounted && liveContext.current.matchKey === matchKey) interviewRecovery.set({selection,open:true});
     }catch(error){setErrorNotice(error instanceof Error?error.message:"无法打开对练，未发送资料。");}
   };
@@ -1182,12 +1277,12 @@ function AgentWorkspaceSession({
     const openInterview=(event:Event)=>{
       const request=InterviewLaunchSchema.safeParse((event as CustomEvent).detail);
       if(!request.success||request.data.workspaceKey!==interviewWorkspaceKey||interviewStorageError)return;
-      if(!isInterviewSelectionCurrent(request.data.selection,resume))return;
+      if(!isInterviewSelectionCurrent(request.data.selection,resume,personalStatements))return;
       saveInterview({selection:request.data.selection,open:true});event.preventDefault();onActivate?.();
     };
     window.addEventListener(interviewLaunchEvent,openInterview);
     return ()=>window.removeEventListener(interviewLaunchEvent,openInterview);
-  },[interviewWorkspaceKey,interviewStorageError,saveInterview,resume,onActivate]);
+  },[interviewWorkspaceKey,interviewStorageError,saveInterview,resume,personalStatements,onActivate]);
 
   const careerCoachPanel = (showCareerCoach || careerCoachInitialized) && (
     <section className="career-coach-shell" hidden={!showCareerCoach} style={{ display: showCareerCoach ? undefined : "none" }}>
@@ -1199,7 +1294,7 @@ function AgentWorkspaceSession({
 
   return (
     <div className="advisor-workspace">
-    {interviewRecovery.value.open&&interviewRecovery.value.selection&&<MockInterviewPanel key={privateKey(interviewRecovery.value.selection.id)} workspaceKey={interviewWorkspaceKey} selection={interviewRecovery.value.selection} resume={resume} llmConfig={llmConfig} blockingError={interviewRecovery.error} onClose={()=>interviewRecovery.field("open",false)} onOpenConfig={onOpenConfig}/>}
+    {interviewRecovery.value.open&&interviewRecovery.value.selection&&<MockInterviewPanel key={privateKey(interviewRecovery.value.selection.id)} workspaceKey={interviewWorkspaceKey} selection={interviewRecovery.value.selection} resume={resume} personalStatements={personalStatements} llmConfig={llmConfig} blockingError={interviewRecovery.error} onClose={()=>interviewRecovery.field("open",false)} onOpenConfig={onOpenConfig} onPracticeFromAnswer={onPracticeFromInterviewAnswer}/>}
     <div hidden={interviewRecovery.value.open} style={{display:interviewRecovery.value.open?"none":"contents"}}>
     {interviewRecovery.error&&<WorkspaceRecoveryNotice {...interviewRecovery}/>}
     {recovery.error && <WorkspaceRecoveryNotice {...recovery} />}
@@ -1220,7 +1315,7 @@ function AgentWorkspaceSession({
       </div>
     )}
     {interviewRecovery.value.selection&&<button type="button" className="studio-button" onClick={()=>interviewRecovery.field("open",true)}>{t("回到对练会话", "Return to interview practice")}</button>}
-    {defenseOptions.length>0&&!showCareerCoach&&<details className="mock-interview-topics"><summary>{t("面试攻防 · 选择题目开始对练", "Interview practice · Choose a question")}</summary>{defenseOptions.map(defense=><article key={defense.id}><strong>{defense.targetTopic}</strong><p>{defense.question}</p><button type="button" disabled={Boolean(interviewRecovery.error)} onClick={()=>void startDefense(defense)}>{t("与 AI 顾问对练这道题", "Practice this question with the AI advisor")}</button></article>)}</details>}
+    {defenseOptions.length>0&&!showCareerCoach&&<details className="mock-interview-topics"><summary>{t("面试攻防 · 选择题目开始对练", "Interview practice · Choose a question")}</summary><MockInterviewModePicker value={interviewMode} onChange={setInterviewMode}/>{defenseOptions.map(defense=><article key={defense.id}><strong>{defense.targetTopic}</strong><p>{defense.question}</p><button type="button" disabled={Boolean(interviewRecovery.error)} onClick={()=>void startDefense(defense)}>{t("与 AI 顾问对练这道题", "Practice this question with the AI advisor")}</button></article>)}</details>}
     <div hidden={showCareerTask} style={{ display: showCareerTask ? "none" : "contents" }}>{careerCoachPanel}</div>
     {careerTaskConfig && showCareerTask && <CareerTaskPanel {...careerTaskConfig} job={careerCoachJob ?? undefined} resumeFields={resumeEditContext} llmConfig={llmConfig} initialObjective={taskObjective} />}
     <div hidden={taskView !== "handoff" || showCareerTask} style={{ display: taskView === "handoff" && !showCareerTask ? "flex" : "none", flex: 1, minHeight: 0 }}><AgentExternalHandoff workspaceKey={workspaceKey} job={currentJob} /></div>
@@ -1247,13 +1342,13 @@ function AgentWorkspaceSession({
         {/* ── LEFT PANE: Complete Job Profile (JD) & Copilot ── */}
         <div
           style={{ width: typeof window !== "undefined" && window.innerWidth >= 1024 && showRightPane ? `calc(${splitPercent}% - 8px)` : "100%" }}
-          className={`flex-1 lg:flex-none flex flex-col min-h-0 min-w-[340px] rounded-3xl border shadow-md overflow-hidden ${isDraggingSplitter ? "" : "transition-[width] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]"} ${
+          className={`flex-1 lg:flex-none flex flex-col min-h-0 min-w-[340px] rounded-3xl border shadow-md overflow-hidden ${isDraggingSplitter ? "" : "transition-[width] duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-none"} ${
             isDark
               ? "bg-[var(--ui-surface,#27282f)] border-[var(--ui-border,#484b58)] shadow-xl"
               : "bg-white border-slate-200/90 shadow-sm"
           }`}
         >
-          {(isEditingJob || (!currentJob?.description && !(leftViewMode === "chat" && (pendingReferences.length > 0 || messages.length > 0)))) ? (
+          {isSetupMode ? (
             /* ── VIEW 1: Dedicated Job Setup & Link Extraction Screen (Full Left Pane Height) ── */
             <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
               {/* Setup View Top Header */}
@@ -1262,12 +1357,27 @@ function AgentWorkspaceSession({
                 headingLevel={3}
                 icon={<Bot size={15} />}
                 title={isEditingJob ? t("编辑目标岗位", "Edit target role") : t("目标岗位", "Target role")}
-                description={t("粘贴招聘链接或 JD 原文", "Paste a job link or description")}
-                actions={isEditingJob && currentJob?.description ? (
-                  <Button variant="secondary" size="xs" onClick={handleCancelJobEdit}>
-                    {t("取消修改", "Cancel")}
-                  </Button>
-                ) : undefined}
+                description={t("粘贴招聘链接或 JD 原文，或先进入全局求职策略对话", "Paste a job link or JD, or start a global strategy chat")}
+                actions={
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {!currentJob?.description && (
+                      <Button
+                        variant="secondary"
+                        size="xs"
+                        data-testid="enter-global-advisor-btn"
+                        onClick={enterGlobalAdvisorMode}
+                      >
+                        <Compass size={12} aria-hidden="true" />
+                        {t("全局策略对话", "Global advisor chat")}
+                      </Button>
+                    )}
+                    {isEditingJob && (currentJob?.description || messages.length > 0 || pendingReferences.length > 0) && (
+                      <Button variant="secondary" size="xs" onClick={handleCancelJobEdit}>
+                        {t("取消修改", "Cancel")}
+                      </Button>
+                    )}
+                  </div>
+                }
               />
 
               {/* Scrollable Form Body */}
@@ -1291,6 +1401,18 @@ function AgentWorkspaceSession({
                       </span>
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={enterGlobalAdvisorMode}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold transition cursor-pointer ${
+                          isDark
+                            ? "border-emerald-500/45 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25"
+                            : "border-emerald-300 bg-emerald-50 text-emerald-900 hover:bg-emerald-100/80"
+                        }`}
+                      >
+                        <Compass size={12} aria-hidden="true" />
+                        {t("先不填 JD，直接全局策略对话", "Start global strategy chat (no JD)")}
+                      </button>
                       <button
                         type="button"
                         onClick={() => {
@@ -1687,7 +1809,13 @@ function AgentWorkspaceSession({
                     type="button"
                     disabled={loading || !inputDescription.trim()}
                     onClick={handleSubmitJobSetup}
-                    className="agent-btn-press inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition disabled:opacity-40 disabled:cursor-not-allowed shadow-sm shadow-emerald-950/20 cursor-pointer"
+                    className={`agent-btn-press inline-flex items-center gap-2 px-5 py-2.5 rounded-full text-xs font-semibold disabled:cursor-not-allowed cursor-pointer ${
+                      loading || !inputDescription.trim()
+                        ? isDark
+                          ? "bg-slate-800/90 border border-slate-600/80 text-slate-200 disabled:opacity-100"
+                          : "bg-slate-100 border border-slate-300 text-slate-700 disabled:opacity-100"
+                        : "bm-pill-cta"
+                    }`}
                   >
                     {loading ? (
                       <>
@@ -1698,7 +1826,9 @@ function AgentWorkspaceSession({
                       <>
                         <Sparkles size={14} />
                         <span>
-                          {isEditingJob
+                          {personalStatements?.length && !isJdLinkOnly(inputDescription)
+                            ? t("授权简历和已确认陈述并分析", "Share resume and reviewed statements for analysis")
+                            : isEditingJob
                             ? t("授权当前简历并重新分析", "Share current resume & re-analyze")
                             : isJdLinkOnly(inputDescription) ? t("读取岗位链接", "Read job link") : t("授权当前简历并开始拆解", "Share current resume & analyze")}
                         </span>
@@ -1712,60 +1842,110 @@ function AgentWorkspaceSession({
             /* ── VIEW 2: Active Job Profile Banner + Full Height Dynamic JD & Copilot ── */
             <>
               <div
+                data-global-advisor={isGlobalAdvisorActive ? "true" : undefined}
                 className={`px-3.5 py-3 border-b shrink-0 space-y-2.5 ${
                   isDark ? "bg-[var(--ui-surface-raised,#2e3038)] border-[var(--ui-border,#484b58)]" : "bg-white border-slate-200"
                 }`}
               >
                 {evidencePanel}
-                <AgentActiveJobHeader
-                  isDark={isDark}
-                  t={t}
-                  jobView={currentJobView}
-                  canEdit={Boolean(currentJob)}
-                  onEdit={handleOpenJobEdit}
-                  onSave={onSaveOpportunity && currentJob ? () => onSaveOpportunity(currentJob) : undefined}
-                />
-
-                <div
-                  className={`relative grid grid-cols-2 p-0.5 rounded-lg ${isDark ? "bg-[var(--ui-surface,#27282f)]" : "bg-slate-100"}`}
-                  role="tablist"
-                >
-                  <span
-                    aria-hidden
-                    className={`pointer-events-none absolute top-0.5 bottom-0.5 left-0.5 w-[calc(50%-2px)] rounded-md shadow-sm transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-                      isDark ? "bg-[var(--ui-surface-soft,#363842)]" : "bg-white"
-                    } ${leftViewMode === "chat" ? "translate-x-full" : "translate-x-0"}`}
-                  />
-                  {(
-                    [
-                      ["jd", t("岗位画像", "Job profile"), FileText],
-                      ["chat", t("助理对话", "Advisor chat"), Bot],
-                    ] as const
-                  ).map(([mode, label, Icon]) => {
-                    const active = leftViewMode === mode;
-                    return (
-                      <button
-                        key={mode}
-                        type="button"
-                        role="tab"
-                        aria-selected={active}
-                        onClick={() => showLeftPage(mode)}
-                        className={`relative z-10 agent-btn-press inline-flex items-center justify-center gap-1.5 py-1.5 rounded-md text-[12px] font-medium cursor-pointer ${
-                          active
-                            ? isDark
-                              ? "text-[var(--ui-text,#edeef4)]"
-                              : "text-slate-900"
-                            : isDark
-                              ? "text-[var(--ui-text-muted,#a7adbd)]"
-                              : "text-slate-500"
+                {isGlobalAdvisorActive ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2.5">
+                    <div className="flex min-w-0 items-start gap-2.5">
+                      <div
+                        className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border ${
+                          isDark
+                            ? "border-emerald-500/30 bg-emerald-500/15 text-emerald-300"
+                            : "border-emerald-200 bg-emerald-50 text-emerald-700"
                         }`}
                       >
-                        <Icon size={13} />
-                        <span>{label}</span>
-                      </button>
-                    );
-                  })}
-                </div>
+                        <Compass size={15} />
+                      </div>
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h2 className={`text-sm font-semibold leading-snug ${isDark ? "text-[var(--ui-text,#edeef4)]" : "text-slate-900"}`}>
+                            {t("全局求职顾问模式", "Global Career Advisor Mode")}
+                          </h2>
+                          <span
+                            className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
+                              isDark
+                                ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-300"
+                                : "border-emerald-200 bg-emerald-50 text-emerald-800"
+                            }`}
+                          >
+                            {t("无需绑定单个 JD", "No JD bound")}
+                          </span>
+                        </div>
+                        <p className={`text-[11px] leading-relaxed ${isDark ? "text-[var(--ui-text-muted,#a7adbd)]" : "text-slate-500"}`}>
+                          {t(
+                            "支持先诊断再澄清、多路径对比、简历定位重构与面试口径梳理；随时可绑定具体目标岗位切入双栏匹配。",
+                            "Run diagnosis-first strategy, multi-path comparisons, resume repositioning, and interview prep. Bind a specific JD anytime.",
+                          )}
+                        </p>
+                      </div>
+                    </div>
+                    <Button
+                      variant="secondary"
+                      size="xs"
+                      data-testid="bind-job-from-global-btn"
+                      onClick={openJobSetupFromGlobal}
+                    >
+                      <FileText size={12} aria-hidden="true" />
+                      {t("绑定目标岗位 JD", "Bind target JD")}
+                    </Button>
+                  </div>
+                ) : (
+                  <>
+                    <AgentActiveJobHeader
+                      isDark={isDark}
+                      t={t}
+                      jobView={currentJobView}
+                      canEdit={Boolean(currentJob)}
+                      onEdit={handleOpenJobEdit}
+                      onSave={onSaveOpportunity && currentJob ? () => onSaveOpportunity(currentJob) : undefined}
+                    />
+
+                    <div
+                      className={`relative grid grid-cols-2 p-0.5 rounded-lg ${isDark ? "bg-[var(--ui-surface,#27282f)]" : "bg-slate-100"}`}
+                      role="tablist"
+                    >
+                      <span
+                        aria-hidden
+                        className={`pointer-events-none absolute top-0.5 bottom-0.5 left-0.5 w-[calc(50%-2px)] rounded-md shadow-sm transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                          isDark ? "bg-[var(--ui-surface-soft,#363842)]" : "bg-white"
+                        } ${leftViewMode === "chat" ? "translate-x-full" : "translate-x-0"}`}
+                      />
+                      {(
+                        [
+                          ["jd", t("岗位画像", "Job profile"), FileText],
+                          ["chat", t("助理对话", "Advisor chat"), Bot],
+                        ] as const
+                      ).map(([mode, label, Icon]) => {
+                        const active = leftViewMode === mode;
+                        return (
+                          <button
+                            key={mode}
+                            type="button"
+                            role="tab"
+                            aria-selected={active}
+                            onClick={() => showLeftPage(mode)}
+                            className={`relative z-10 agent-btn-press inline-flex items-center justify-center gap-1.5 py-1.5 rounded-md text-[12px] font-medium cursor-pointer ${
+                              active
+                                ? isDark
+                                  ? "text-[var(--ui-text,#edeef4)]"
+                                  : "text-slate-900"
+                                : isDark
+                                  ? "text-[var(--ui-text-muted,#a7adbd)]"
+                                  : "text-slate-500"
+                            }`}
+                          >
+                            <Icon size={13} />
+                            <span>{label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </>
+                )}
               </div>
 
               <div
@@ -1826,17 +2006,51 @@ function AgentWorkspaceSession({
                       <span>{shareResumeForEditing ? t("简历字段已授权", "Resume fields shared") : t("允许 Agent 读取简历字段", "Allow resume fields")}</span>
                     </button>}
                     <span className={`text-[10px] hidden sm:inline ${isDark ? "text-[var(--ui-text-muted,#a7adbd)]" : "text-slate-400"}`}>
-                      {t("支持查企业 · 优化经历 · 答辩攻略", "Company check · Polish resume · Interview tips")}
+                      {isGlobalAdvisorActive
+                        ? t("支持全局策略 · 澄清收敛 · 简历重构 · 英文面试", "Strategy · Clarify · Resume refactor · English prep")
+                        : t("支持查企业 · 优化经历 · 答辩攻略", "Company check · Polish resume · Interview tips")}
                     </span>
                   </div>
                 </div>
 
                 {/* Message List */}
                 <div className="flex-1 overflow-y-auto p-4 space-y-3.5 min-h-0 agent-custom-scrollbar">
+                  {isGlobalAdvisorActive && resumeEditContext && !shareResumeForEditing && (
+                    <div
+                      data-testid="resume-diagnostics-consent-callout"
+                      className={`rounded-2xl border px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5 text-xs ${
+                        isDark
+                          ? "border-emerald-500/30 bg-emerald-500/8 text-slate-200"
+                          : "border-emerald-200 bg-emerald-50/70 text-slate-800"
+                      }`}
+                    >
+                      <div className="flex items-start gap-2 min-w-0 flex-1">
+                        <ShieldCheck size={15} className="mt-0.5 text-emerald-500 shrink-0" />
+                        <p className="leading-relaxed text-[11px]">
+                          {t(
+                            "开启简历诊断授权后，Agent 可精准读取你的在职起止月份、短经历与学历措辞、以及页眉/页数版式体检信号（绝不发送姓名、电话、邮箱或头像原图）。",
+                            "Enable resume diagnostics so the advisor can inspect employment dates, education wording, and layout anti-patterns (name, phone, email, and photo bytes are never sent).",
+                          )}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        data-testid="enable-resume-diagnostics-banner-btn"
+                        disabled={chatLoading}
+                        onClick={() => setShareResumeForEditing(true)}
+                        className="agent-btn-press shrink-0 inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-1.5 text-[11px] font-bold text-white shadow-xs transition hover:bg-emerald-500 disabled:opacity-50 cursor-pointer"
+                      >
+                        <ShieldCheck size={12} />
+                        <span>{t("一键开启脱敏简历诊断", "Enable scrubbed resume context")}</span>
+                      </button>
+                    </div>
+                  )}
+
                   {messages.length === 0 && (
                     <AgentEmptyPromptCards
                       isDark={isDark}
                       t={t}
+                      mode={isGlobalAdvisorActive ? "global" : "job"}
                       company={currentJob?.company}
                       onSendMessage={handleSendMessage}
                       onTriggerGuide={triggerAgentGuide}
@@ -1849,12 +2063,12 @@ function AgentWorkspaceSession({
                       className={`flex flex-col ${msg.role === "user" ? "items-end" : "items-start"} space-y-2`}
                     >
                       <div
-                        className={`rounded-2xl px-4 py-3 text-xs leading-relaxed group relative transition-colors ${
+                        className={`rounded-2xl px-4 py-3 text-[13px] leading-[1.72] group relative transition-colors ${
                           msg.role === "user"
-                            ? "max-w-[85%] bg-emerald-600 text-white rounded-br-xs shadow-md shadow-emerald-950/30"
+                            ? "max-w-[85%] bg-[linear-gradient(90deg,#137CEF_0%,#3D69E6_52%,#525BDD_100%)] text-white rounded-br-xs shadow-[0_10px_24px_-8px_rgba(37,99,235,0.45),inset_0_1px_0_rgba(255,255,255,0.32)]"
                             : isDark
-                              ? "w-full max-w-[96%] bg-[var(--ui-surface-raised,#2e3038)] text-[var(--ui-text,#edeef4)] border border-[var(--ui-border,#484b58)] shadow-md rounded-bl-xs"
-                              : "w-full max-w-[96%] bg-white text-slate-800 border border-slate-200 shadow-2xs rounded-bl-xs"
+                              ? "w-full max-w-[96%] bg-[var(--ui-surface-raised,#1e232d)] text-[var(--ui-text,#f8fafc)] border border-[var(--bm-bento-border,rgba(255,255,255,0.14))] shadow-[var(--bm-specular-rim),var(--bm-shadow-card)] rounded-bl-xs"
+                              : "w-full max-w-[96%] bg-[var(--ui-surface,#ffffff)] text-[var(--ui-text,#0f172a)] border border-[var(--bm-bento-border,rgba(148,163,184,0.28))] shadow-[var(--bm-specular-rim),var(--bm-shadow-card)] rounded-bl-xs"
                         }`}
                       >
                         {msg.role === "user" ? (
@@ -1925,6 +2139,21 @@ function AgentWorkspaceSession({
                           onCopy={handleCopy}
                           resumeProposalStates={resumeProposalStates}
                           onDecideResumeProposal={decideResumeProposal}
+                          chatBusy={chatLoading}
+                          submittedClarifications={submittedClarifications}
+                          onSubmitClarification={async (key, formattedAnswer) => {
+                            const sent = await handleSendMessage(formattedAnswer);
+                            if (sent) setSubmittedClarifications((prev) => ({ ...prev, [key]: formattedAnswer }));
+                            return sent;
+                          }}
+                          onSelectNextStep={async (nextPrompt) => {
+                            await handleSendMessage(nextPrompt);
+                          }}
+                          onOpenStrategyBriefing={(briefing) => {
+                            setSelectedBriefing(briefing);
+                            setStrategyCanvasDismissed(false);
+                            setRightPaneOpen(true);
+                          }}
                         />
                       )}
                     </div>
@@ -1948,68 +2177,113 @@ function AgentWorkspaceSession({
                   }`}
                 >
                   <span className={`shrink-0 font-medium ${isDark ? "text-[var(--ui-text-muted,#a7adbd)]" : "text-slate-400"}`}>{t("快捷指令:", "Quick prompts:")}</span>
+                  {onOpenJobSearch && <button type="button" disabled={chatLoading} className="shrink-0 rounded-full border px-3 py-1"
+                    onClick={() => onOpenJobSearch()}>{t("对话寻岗", "Find jobs in chat")}</button>}
                   {([{ id: "plan", zh: "引导规划", en: "Guided plan", promptZh: "请先问我职业目标和约束，再一起制定分步规划；等我反馈后调整下一步。", promptEn: "Ask about my career goal and constraints, then build a step-by-step plan with me and adjust after my feedback." }, { id: "interview", zh: "逐题面试", en: "One-question interview", promptZh: "请先确认目标岗位与级别，然后一次问一道模拟面试题，等我回答后给反馈和下一题。", promptEn: "Confirm my target role and level, ask one mock interview question at a time, then give feedback after I answer." }] as const).map((guide) => <button key={guide.id} type="button" data-testid={`workspace-guide-${guide.id}`} disabled={chatLoading} onClick={() => { setInputMessage((current) => current.trim() ? `${current.trim()}\n\n${t(guide.promptZh, guide.promptEn)}` : t(guide.promptZh, guide.promptEn)); chatComposerRef.current?.focus(); }} className="shrink-0 rounded-full border border-emerald-300 px-3 py-1 text-emerald-800 hover:bg-emerald-50 disabled:opacity-50 dark:border-emerald-700 dark:text-emerald-300 dark:hover:bg-emerald-950/30">{t(guide.zh, guide.en)}</button>)}
-                  <button
-                    type="button"
-                    onClick={() => void handleSendMessage(t("帮我深入调研这家公司的控股背景、实控人与业务稳定性", "Inspect company ownership, background and stability"))}
-                    disabled={chatLoading}
-                    className={`agent-btn-press shrink-0 px-3 py-1 rounded-full border transition disabled:opacity-50 cursor-pointer shadow-xs ${
-                      isDark
-                        ? "bg-[var(--ui-surface,#27282f)] hover:bg-[var(--ui-hover,#41434e)] hover:text-emerald-300 hover:border-emerald-500/40 border-[var(--ui-border,#484b58)] text-[var(--ui-text-secondary,#c7cad4)]"
-                        : "bg-white hover:bg-emerald-50 hover:text-emerald-800 hover:border-emerald-200 border-slate-200 text-slate-700 shadow-2xs"
-                    }`}
-                  >
-                    🔍 {t("调研实控人与背景", "Inspect company background")}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleSendMessage(t("对照目标岗位，找一条最有依据的经历，写清交付对象和本人动作；缺少关键细节就先问我。", "Help me refine one supported contribution for the target role. Ask me for missing details before suggesting a rewrite."))}
-                    disabled={chatLoading}
-                    className={`agent-btn-press shrink-0 px-3 py-1 rounded-full border transition disabled:opacity-50 cursor-pointer shadow-xs ${
-                      isDark
-                        ? "bg-[var(--ui-surface,#27282f)] hover:bg-[var(--ui-hover,#41434e)] hover:text-emerald-300 hover:border-emerald-500/40 border-[var(--ui-border,#484b58)] text-[var(--ui-text-secondary,#c7cad4)]"
-                        : "bg-white hover:bg-emerald-50 hover:text-emerald-800 hover:border-emerald-200 border-slate-200 text-slate-700 shadow-2xs"
-                    }`}
-                  >
-                    ✍️ {t("打磨一条核心经历", "Refine a key contribution")}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleSendMessage(t("分析这个岗位面试官最可能深挖的技术考点，并为我提供高情商防守话术", "Analyze tricky interview questions and provide defense script"))}
-                    disabled={chatLoading}
-                    className={`agent-btn-press shrink-0 px-3 py-1 rounded-full border transition disabled:opacity-50 cursor-pointer shadow-xs ${
-                      isDark
-                        ? "bg-[var(--ui-surface,#27282f)] hover:bg-[var(--ui-hover,#41434e)] hover:text-emerald-300 hover:border-emerald-500/40 border-[var(--ui-border,#484b58)] text-[var(--ui-text-secondary,#c7cad4)]"
-                        : "bg-white hover:bg-emerald-50 hover:text-emerald-800 hover:border-emerald-200 border-slate-200 text-slate-700 shadow-2xs"
-                    }`}
-                  >
-                    🛡️ {t("面试考点与防守策略", "Interview defense tips")}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleSendMessage(t("针对目标岗位，分析我目前最大的技能或经历缺口，给出短期攻坚建议", "Diagnose skill gaps and suggest learning roadmap"))}
-                    disabled={chatLoading}
-                    className={`agent-btn-press shrink-0 px-3 py-1 rounded-full border transition disabled:opacity-50 cursor-pointer shadow-xs ${
-                      isDark
-                        ? "bg-[var(--ui-surface,#27282f)] hover:bg-[var(--ui-hover,#41434e)] hover:text-emerald-300 hover:border-emerald-500/40 border-[var(--ui-border,#484b58)] text-[var(--ui-text-secondary,#c7cad4)]"
-                        : "bg-white hover:bg-emerald-50 hover:text-emerald-800 hover:border-emerald-200 border-slate-200 text-slate-700 shadow-2xs"
-                    }`}
-                  >
-                    🎯 {t("技能缺口诊断建议", "Skill gap diagnosis")}
-                  </button>
+                  {isGlobalAdvisorActive ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => void handleSendMessage(t("请先给我做一次坦诚诊断，再用澄清问题卡一次性确认我的目标方向、薪资底线与出差/办公方式红线，然后用表格对比可行路径。", "Diagnose my current profile, ask my target roles, salary floor, and travel/work-mode boundaries in one clarification card, then compare viable paths in a table."))}
+                        disabled={chatLoading}
+                        className={`agent-btn-press shrink-0 px-3 py-1 rounded-full border transition disabled:opacity-50 cursor-pointer shadow-xs ${
+                          isDark
+                            ? "bg-[var(--ui-surface,#27282f)] hover:bg-[var(--ui-hover,#41434e)] hover:text-emerald-300 hover:border-emerald-500/40 border-[var(--ui-border,#484b58)] text-[var(--ui-text-secondary,#c7cad4)]"
+                            : "bg-white hover:bg-emerald-50 hover:text-emerald-800 hover:border-emerald-200 border-slate-200 text-slate-700 shadow-2xs"
+                        }`}
+                      >
+                        🧭 {t("多路径求职策略", "Multi-path strategy")}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleSendMessage(t("帮我用表格逐模块排查当前简历中容易被 HR 误判的信号，并给出针对目标方向的简历重构建议。", "Audit signals in my resume that might mislead recruiters and provide a module-by-module refactor table."))}
+                        disabled={chatLoading}
+                        className={`agent-btn-press shrink-0 px-3 py-1 rounded-full border transition disabled:opacity-50 cursor-pointer shadow-xs ${
+                          isDark
+                            ? "bg-[var(--ui-surface,#27282f)] hover:bg-[var(--ui-hover,#41434e)] hover:text-emerald-300 hover:border-emerald-500/40 border-[var(--ui-border,#484b58)] text-[var(--ui-text-secondary,#c7cad4)]"
+                            : "bg-white hover:bg-emerald-50 hover:text-emerald-800 hover:border-emerald-200 border-slate-200 text-slate-700 shadow-2xs"
+                        }`}
+                      >
+                        ✍️ {t("简历模块重构对照", "Resume refactor matrix")}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleSendMessage(t("帮我梳理离职证明、背调风险以及短期经历的中英双语标准面试口径，缺少背景先用澄清问题卡问我。", "Prepare background-check safeguards and bilingual interview scripts for sensitive tenures or layoffs; ask missing details in a clarification card first."))}
+                        disabled={chatLoading}
+                        className={`agent-btn-press shrink-0 px-3 py-1 rounded-full border transition disabled:opacity-50 cursor-pointer shadow-xs ${
+                          isDark
+                            ? "bg-[var(--ui-surface,#27282f)] hover:bg-[var(--ui-hover,#41434e)] hover:text-emerald-300 hover:border-emerald-500/40 border-[var(--ui-border,#484b58)] text-[var(--ui-text-secondary,#c7cad4)]"
+                            : "bg-white hover:bg-emerald-50 hover:text-emerald-800 hover:border-emerald-200 border-slate-200 text-slate-700 shadow-2xs"
+                        }`}
+                      >
+                        🛡️ {t("背调与离职口径", "Backcheck & layoff scripts")}
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => void handleSendMessage(t("帮我深入调研这家公司的控股背景、实控人与业务稳定性", "Inspect company ownership, background and stability"))}
+                        disabled={chatLoading}
+                        className={`agent-btn-press shrink-0 px-3 py-1 rounded-full border transition disabled:opacity-50 cursor-pointer shadow-xs ${
+                          isDark
+                            ? "bg-[var(--ui-surface,#27282f)] hover:bg-[var(--ui-hover,#41434e)] hover:text-emerald-300 hover:border-emerald-500/40 border-[var(--ui-border,#484b58)] text-[var(--ui-text-secondary,#c7cad4)]"
+                            : "bg-white hover:bg-emerald-50 hover:text-emerald-800 hover:border-emerald-200 border-slate-200 text-slate-700 shadow-2xs"
+                        }`}
+                      >
+                        🔍 {t("调研实控人与背景", "Inspect company background")}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleSendMessage(t("对照目标岗位，找一条最有依据的经历，写清交付对象和本人动作；缺少关键细节就先问我。", "Help me refine one supported contribution for the target role. Ask me for missing details before suggesting a rewrite."))}
+                        disabled={chatLoading}
+                        className={`agent-btn-press shrink-0 px-3 py-1 rounded-full border transition disabled:opacity-50 cursor-pointer shadow-xs ${
+                          isDark
+                            ? "bg-[var(--ui-surface,#27282f)] hover:bg-[var(--ui-hover,#41434e)] hover:text-emerald-300 hover:border-emerald-500/40 border-[var(--ui-border,#484b58)] text-[var(--ui-text-secondary,#c7cad4)]"
+                            : "bg-white hover:bg-emerald-50 hover:text-emerald-800 hover:border-emerald-200 border-slate-200 text-slate-700 shadow-2xs"
+                        }`}
+                      >
+                        ✍️ {t("打磨一条核心经历", "Refine a key contribution")}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleSendMessage(t("分析这个岗位面试官最可能深挖的技术考点，并为我提供高情商防守话术", "Analyze tricky interview questions and provide defense script"))}
+                        disabled={chatLoading}
+                        className={`agent-btn-press shrink-0 px-3 py-1 rounded-full border transition disabled:opacity-50 cursor-pointer shadow-xs ${
+                          isDark
+                            ? "bg-[var(--ui-surface,#27282f)] hover:bg-[var(--ui-hover,#41434e)] hover:text-emerald-300 hover:border-emerald-500/40 border-[var(--ui-border,#484b58)] text-[var(--ui-text-secondary,#c7cad4)]"
+                            : "bg-white hover:bg-emerald-50 hover:text-emerald-800 hover:border-emerald-200 border-slate-200 text-slate-700 shadow-2xs"
+                        }`}
+                      >
+                        🛡️ {t("面试考点与防守策略", "Interview defense tips")}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleSendMessage(t("针对目标岗位，分析我目前最大的技能或经历缺口，给出短期攻坚建议", "Diagnose skill gaps and suggest learning roadmap"))}
+                        disabled={chatLoading}
+                        className={`agent-btn-press shrink-0 px-3 py-1 rounded-full border transition disabled:opacity-50 cursor-pointer shadow-xs ${
+                          isDark
+                            ? "bg-[var(--ui-surface,#27282f)] hover:bg-[var(--ui-hover,#41434e)] hover:text-emerald-300 hover:border-emerald-500/40 border-[var(--ui-border,#484b58)] text-[var(--ui-text-secondary,#c7cad4)]"
+                            : "bg-white hover:bg-emerald-50 hover:text-emerald-800 hover:border-emerald-200 border-slate-200 text-slate-700 shadow-2xs"
+                        }`}
+                      >
+                        🎯 {t("技能缺口诊断建议", "Skill gap diagnosis")}
+                      </button>
+                    </>
+                  )}
                 </div>
 
-                {/* Modern AI Chat Composer Deck */}
+                {/* Refractive Squircle AI Chat Composer Deck */}
                 <div
                   className={`p-3 border-t shrink-0 ${
-                    isDark ? "border-[var(--ui-border,#484b58)] bg-[var(--ui-surface-raised,#2e3038)]" : "border-slate-200/80 bg-slate-50/50"
+                    isDark ? "border-[var(--ui-border,#262f3d)] bg-[var(--ui-surface-raised,#1e232d)]" : "border-[var(--ui-border,#d5dfec)] bg-[var(--ui-surface-raised,#f6f9fd)]"
                   }`}
                 >
                   <div
-                    className={`agent-composer-deck rounded-2xl border p-2.5 space-y-2 transition-all shadow-xs ${
+                    className={`agent-composer-deck rounded-[18px] border p-3 space-y-2 transition-[border-color,box-shadow,background-color,transform] duration-[180ms] ease-[cubic-bezier(0.23,1,0.32,1)] shadow-[var(--bm-specular-rim),var(--bm-shadow-card)] ${
                       isDark
-                        ? "bg-[var(--ui-surface,#22232a)] border-[var(--ui-border,#484b58)]"
-                        : "bg-white border-slate-200"
+                        ? "bg-[var(--ui-input,#131922)] border-[var(--bm-bento-border,rgba(255,255,255,0.16))]"
+                        : "bg-[var(--ui-input,#ffffff)] border-[var(--bm-bento-border,rgba(148,163,184,0.3))]"
                     }`}
                   >
                     <input ref={chatImageInputRef} type="file" accept="image/png,image/jpeg,image/webp" multiple className="hidden" aria-label={t("上传图片给 Agent", "Upload images for Agent")} onChange={(event) => { void handleChatImageSelection(event); }} />
@@ -2057,7 +2331,7 @@ function AgentWorkspaceSession({
                     {/* Composer Footer Actions */}
                     <div className="flex items-center justify-between pt-1 border-t border-slate-100 dark:border-slate-800/80">
                       <div className="flex min-w-0 items-center gap-1.5 text-[11px] select-none">
-                        <button type="button" disabled={chatLoading || readingChatImages || pendingAttachments.length >= MAX_CHAT_IMAGES} onClick={() => chatImageInputRef.current?.click()} title={t("添加原始图片（最多 3 张，单张不超过 2 MB，不压缩）", "Attach original images (up to 3, at most 2 MB each, no compression)")} className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border transition disabled:opacity-40 ${isDark ? "border-[var(--ui-border,#484b58)] text-[var(--ui-text-secondary,#c7cad4)] hover:border-emerald-500/40 hover:text-emerald-300" : "border-slate-200 text-slate-600 hover:border-emerald-300 hover:text-emerald-700"}`} aria-label={t("上传图片", "Upload image")}><ImagePlus size={15} /></button>
+                        <button type="button" disabled={chatLoading || readingChatImages || pendingAttachments.length >= MAX_CHAT_IMAGES} onClick={() => chatImageInputRef.current?.click()} title={t("添加原始图片（最多 3 张，单张不超过 2 MB，不压缩）", "Attach original images (up to 3, at most 2 MB each, no compression)")} className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border transition-colors duration-150 disabled:opacity-40 ${isDark ? "border-[var(--ui-border,#484b58)] text-[var(--ui-text-secondary,#c7cad4)] hover:border-emerald-500/40 hover:text-emerald-300" : "border-slate-200 text-slate-600 hover:border-emerald-300 hover:text-emerald-700"}`} aria-label={t("上传图片", "Upload image")}><ImagePlus size={15} /></button>
                         <div className="min-w-0">
                           <div className="flex items-center gap-1.5">
                             <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500 shadow-[0_0_6px_#10b981] animate-pulse" />
@@ -2073,14 +2347,16 @@ function AgentWorkspaceSession({
 
                       <div className="flex shrink-0 items-center gap-2">
                         <ChatGptComposerMenu llmConfig={llmConfig} disabled={chatLoading} onOpenAiConfig={onOpenConfig} />
-                        {chatLoading ? <button type="button" onClick={handleStopChat} aria-label={t("停止生成并编辑问题", "Stop generating and edit question")} className="agent-btn-press flex items-center gap-1.5 rounded-xl bg-rose-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-rose-500"><Square size={13} /><span>{t("停止", "Stop")}</span></button> : <button
+                        {chatLoading ? <button type="button" onClick={handleStopChat} aria-label={t("停止生成并编辑问题", "Stop generating and edit question")} className="agent-btn-press inline-flex h-8 items-center gap-1.5 rounded-full bg-rose-600 px-3.5 text-xs font-bold text-white transition-colors duration-150 hover:bg-rose-500"><Square size={13} /><span>{t("停止", "Stop")}</span></button> : <button
                           type="button"
                           onClick={() => void handleSendMessage()}
                           disabled={readingChatImages || (!inputMessage.trim() && !pendingAttachments.length && !pendingReferences.length) || (pendingAttachments.length > 0 && imageCapability === "unsupported")}
-                          className={`agent-btn-press flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer select-none ${
+                          className={`agent-btn-press inline-flex h-8 items-center gap-1.5 px-3.5 rounded-full text-xs font-semibold transition-[background-color,border-color,color,box-shadow,transform] duration-150 cursor-pointer select-none ${
                             (inputMessage.trim() || pendingAttachments.length || pendingReferences.length) && !chatLoading
-                              ? "bg-emerald-600 hover:bg-emerald-500 text-white shadow-md shadow-emerald-500/25 active:scale-95"
-                              : "bg-slate-100 dark:bg-white/10 text-slate-400 dark:text-slate-400 disabled:opacity-40 cursor-not-allowed"
+                              ? "bg-[linear-gradient(90deg,#137CEF_0%,#3D69E6_52%,#525BDD_100%)] hover:brightness-105 text-white border border-blue-200/45 shadow-[0_8px_20px_-4px_rgba(37,99,235,0.45),inset_0_1px_0_rgba(255,255,255,0.36)] active:scale-95"
+                              : isDark
+                                ? "bg-slate-800/90 border border-slate-600/80 text-slate-400 shadow-none disabled:opacity-100 cursor-not-allowed"
+                                : "bg-slate-100 border border-slate-300 text-slate-400 shadow-none disabled:opacity-100 cursor-not-allowed"
                           }`}
                         >
                           <Send size={13} />
@@ -2097,19 +2373,24 @@ function AgentWorkspaceSession({
       )}
     </div>
 
-        {!isSetupMode && !showRightPane && (
+        {!isSetupMode && !showRightPane && (!isGlobalAdvisorActive || Boolean(activeStrategyBriefing)) && (
           <button
             type="button"
-            onClick={() => setRightPaneOpen(true)}
+            onClick={() => {
+              if (activeStrategyBriefing) setStrategyCanvasDismissed(false);
+              setRightPaneOpen(true);
+            }}
             className={`hidden lg:flex w-9 shrink-0 my-4 ml-2 flex-col items-center justify-center gap-1 rounded-2xl border text-[11px] font-medium cursor-pointer ${
               isDark
                 ? "border-[var(--ui-border,#484b58)] bg-[var(--ui-surface,#27282f)] text-[var(--ui-text-secondary,#c7cad4)] hover:text-white"
                 : "border-slate-200 bg-white text-slate-600 hover:text-slate-900 shadow-sm"
             }`}
-            title={t("展开匹配结果", "Show match results")}
+            title={activeStrategyBriefing ? t("展开策略画布", "Open strategy canvas") : t("展开匹配结果", "Show match results")}
           >
             <PanelRightOpen size={14} />
-            <span className="[writing-mode:vertical-rl] tracking-widest">{t("匹配", "Match")}</span>
+            <span className="[writing-mode:vertical-rl] tracking-widest">
+              {activeStrategyBriefing ? t("画布", "Canvas") : t("匹配", "Match")}
+            </span>
           </button>
         )}
 
@@ -2140,15 +2421,15 @@ function AgentWorkspaceSession({
         >
           {/* Center line */}
           <div
-            className={`h-[calc(100%-20px)] rounded-full transition-all duration-150 ${
+            className={`h-[calc(100%-20px)] w-[2px] origin-center rounded-full transition-[transform,background-color,box-shadow] duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] ${
               isDraggingSplitter
-                ? "w-[3px] bg-emerald-500 shadow-sm shadow-emerald-500/50"
-                : "w-[2px] bg-[var(--ui-border,#484b58)] group-hover:w-[3px] group-hover:bg-emerald-500/80"
+                ? "scale-x-150 bg-emerald-500 shadow-sm shadow-emerald-500/50"
+                : "bg-[var(--ui-border,#484b58)] group-hover:scale-x-150 group-hover:bg-emerald-500/80"
             }`}
           />
           {/* Grip pill button */}
           <div
-            className={`absolute h-10 w-4 rounded-md border flex items-center justify-center transition-all duration-150 shadow-xs ${
+            className={`absolute h-10 w-4 rounded-md border flex items-center justify-center transition-[transform,background-color,border-color,color,box-shadow] duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] shadow-xs ${
               isDraggingSplitter
                 ? "bg-[var(--ui-surface-raised,#2e3038)] border-emerald-500 text-emerald-400 scale-110 shadow-md"
                 : "bg-[var(--ui-surface,#27282f)] border-[var(--ui-border,#484b58)] text-[var(--ui-text-muted,#a7adbd)] group-hover:border-emerald-500/60 group-hover:text-emerald-400"
@@ -2170,13 +2451,31 @@ function AgentWorkspaceSession({
         {showRightPane && (
         <div
           style={{ width: typeof window !== "undefined" && window.innerWidth >= 1024 ? `calc(${100 - splitPercent}% - 8px)` : "100%" }}
-          className={`flex-1 lg:flex-none flex flex-col min-h-0 min-w-[340px] rounded-3xl border shadow-md overflow-hidden ${isDraggingSplitter ? "" : "transition-[width] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]"} ${
+          className={`flex-1 lg:flex-none flex flex-col min-h-0 min-w-[340px] rounded-3xl border shadow-md overflow-hidden ${isDraggingSplitter ? "" : "transition-[width] duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-none"} ${
             isDark
               ? "bg-[var(--ui-surface,#27282f)] border-[var(--ui-border,#484b58)] shadow-xl"
               : "bg-white border-slate-200/90 shadow-sm"
           }`}
         >
-          {isSetupMode ? (
+          {showStrategyCanvasInRightPane && activeStrategyBriefing ? (
+            <StrategyBriefingCanvas
+              briefing={activeStrategyBriefing}
+              isDark={isDark}
+              t={t}
+              copiedId={copiedId}
+              onCopy={handleCopy}
+              onClose={() => {
+                setSelectedBriefing(null);
+                setStrategyCanvasDismissed(true);
+              }}
+              onOpenJobSearch={onOpenJobSearch}
+              onNavigateToResume={onNavigateToResume}
+              onSendFollowUp={(prompt) => {
+                void handleSendMessage(prompt);
+              }}
+              chatBusy={chatLoading}
+            />
+          ) : isSetupMode ? (
             /* ── SETUP RIGHT PANE: Quiet job summary + sample chips ── */
             <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
               <div
@@ -2304,6 +2603,7 @@ function AgentWorkspaceSession({
               proposalFilter={proposalFilter}
               onChangeFilter={setProposalFilter}
               onHideRightPane={() => setRightPaneOpen(false)}
+              sharesPersonalStatements={Boolean(personalStatements?.length)}
               onRunMatching={() => {
                 if (currentJob?.description) {
                   void runMatching(currentJob);

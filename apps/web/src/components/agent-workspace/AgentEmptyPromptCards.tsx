@@ -1,4 +1,4 @@
-import { Building2, PenLine, ShieldCheck, Sparkles } from "lucide-react";
+import { Building2, Compass, FileText, Languages, PenLine, ShieldCheck, Sparkles } from "lucide-react";
 import { Button, EmptyState } from "../../design-system";
 
 type Translate = (chinese: string, english: string) => string;
@@ -6,17 +6,102 @@ type Translate = (chinese: string, english: string) => string;
 interface AgentEmptyPromptCardsProps {
   isDark: boolean;
   t: Translate;
+  mode?: "job" | "global";
   company?: string;
-  onSendMessage: (message: string) => Promise<void> | void;
+  onSendMessage: (message: string) => Promise<boolean> | Promise<void> | void;
   onTriggerGuide: (guide: { section: "headline" | "experience"; label: string }) => void;
 }
 
 export function AgentEmptyPromptCards({
   t,
+  mode = "job",
   company,
   onSendMessage,
   onTriggerGuide,
 }: AgentEmptyPromptCardsProps) {
+  if (mode === "global") {
+    return (
+      <EmptyState
+        compact
+        align="start"
+        icon={<Compass size={15} />}
+        title={t("全局职业顾问已就绪（无需先绑定 JD）", "Global Career Advisor Ready (No JD Required)")}
+        description={t(
+          "可以直接聊求职策略、转型/离职应对、简历定位重构或英语面试准备；Agent 会先做诊断并用结构化问题卡收敛你的约束。",
+          "Discuss job-search strategy, career pivots, resume repositioning, or interview prep. The advisor diagnoses first and gathers constraints with structured clarification cards.",
+        )}
+        actions={
+          <>
+            <Button
+              variant="secondary"
+              size="xs"
+              onClick={() =>
+                void onSendMessage(
+                  t(
+                    "请先结合我已授权的简历概况做一次坦诚诊断，再用 1 张结构化澄清问题卡一次性向我确认目标岗位方向、薪资底线、办公方式/出差红线与时间窗口，最后给出分路径求职策略（用表格对比）。",
+                    "Give me a candid initial diagnosis based on my shared context, then use one structured clarification card to confirm my target roles, salary floor, travel/work-mode boundaries, and timeline before building a multi-path strategy table.",
+                  ),
+                )
+              }
+            >
+              <Compass size={12} aria-hidden="true" />
+              {t("全局求职策略诊断", "Strategy diagnosis")}
+            </Button>
+            <Button
+              variant="secondary"
+              size="xs"
+              onClick={() => {
+                onTriggerGuide({
+                  section: "headline",
+                  label: t("Agent 正在诊断简历整体定位", "Diagnosing overall resume positioning"),
+                });
+                void onSendMessage(
+                  t(
+                    "请先找出我当前简历中最容易让 HR 误判的信号，若有目标方向不明确的地方先用澄清问题卡问我，再用表格给出各模块的重构对照方案。",
+                    "Identify signals in my resume that could cause recruiter misreads, clarify my target positioning if needed via a clarification card, and present a section-by-section refactor comparison table.",
+                  ),
+                );
+              }}
+            >
+              <FileText size={12} aria-hidden="true" />
+              {t("简历定位重构", "Resume repositioning")}
+            </Button>
+            <Button
+              variant="secondary"
+              size="xs"
+              onClick={() =>
+                void onSendMessage(
+                  t(
+                    "帮我梳理离职原因、短期经历或空窗期的背调风险与中英双语面试标准口径；不清楚的背景请先用澄清问题卡问我。",
+                    "Help me prepare background-check precautions and bilingual interview scripts for layoffs, short tenures, or career gaps. Ask missing context first via a clarification card.",
+                  ),
+                )
+              }
+            >
+              <ShieldCheck size={12} aria-hidden="true" />
+              {t("背调与敏感经历口径", "Tenure & layoff scripts")}
+            </Button>
+            <Button
+              variant="secondary"
+              size="xs"
+              onClick={() =>
+                void onSendMessage(
+                  t(
+                    "请先通过澄清问题卡了解我的英语听说读写现状和目标面试类型，再帮我制定可落地的英文面试准备计划与核心逐字稿。",
+                    "First clarify my current spoken/written English level and target interview format via a clarification card, then create an actionable English interview prep plan and scripts.",
+                  ),
+                )
+              }
+            >
+              <Languages size={12} aria-hidden="true" />
+              {t("英文面试速成规划", "English interview prep")}
+            </Button>
+          </>
+        }
+      />
+    );
+  }
+
   return (
     <EmptyState
       compact

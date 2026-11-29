@@ -39,6 +39,7 @@ import { getModelImageCapability, modelImageCapabilityDescription, modelImageCap
 import { AgentBrandIcon as RuntimeIcon } from "./AgentBrandIcon";
 import { AgentMarkdownRenderer } from "./AgentMarkdownRenderer";
 import { AgentReplyMeta } from "./AgentReplyMeta";
+import { AgentReplyActionsCard } from "./agent-workspace/AgentReplyActionsCard";
 import "./agent-companion.css";
 import { useBetterMeAgent } from "../lib/betterme-agent/react";
 import { useAgentTaskRuntime } from "../lib/agent-task-runtime";
@@ -54,7 +55,10 @@ import { WorkspaceRecoveryNotice } from "./WorkspaceRecoveryNotice";
 import { AgentAutoSpeechToggle, AgentSpeechControl, useAgentSpeech, useSessionAutoSpeech } from "./AgentSpeechControl";
 import { ChatGptComposerMenu } from "./ChatGptComposerMenu";
 
+import { isJobSearchRequest } from "../lib/job-search-intent";
+
 export interface AgentCompanionProps {
+  onOpenJobSearch?: (message?: string) => void;
   workspaceKey?: string;
   onOpenWorkspace: () => void;
   llmConfig: LlmConfig;
@@ -230,7 +234,7 @@ export function AgentCompanion(props: AgentCompanionProps) {
   return <AgentCompanionSession key={privateKey(props.workspaceKey ?? "active-resume")} {...props} />;
 }
 
-function AgentCompanionSession({ workspaceKey = "active-resume", onOpenWorkspace, llmConfig, onOpenAiConfig, resume, initialReference, onReferenceConsumed, initialPrompt, onPromptConsumed, chatGptClient = defaultChatGptClient, sendChat = sendAgentChat }: AgentCompanionProps) {
+function AgentCompanionSession({ workspaceKey = "active-resume", onOpenWorkspace, onOpenJobSearch, llmConfig, onOpenAiConfig, resume, initialReference, onReferenceConsumed, initialPrompt, onPromptConsumed, chatGptClient = defaultChatGptClient, sendChat = sendAgentChat }: AgentCompanionProps) {
   const recovery = useWorkspaceRecovery(`companion:${workspaceKey}`, CompanionRecoverySchema, () => ({ messages: [], draft: "", references: [], attachments: [], prompt: "", pending: false }));
   const saveRecoveryField = recovery.field;
   const { agent, snapshot: agentSnapshot } = useBetterMeAgent();
@@ -280,6 +284,8 @@ function AgentCompanionSession({ workspaceKey = "active-resume", onOpenWorkspace
   const [chatNotice, setChatNotice] = useState(recovery.value.pending ? "上次请求已中断，问题和已完成的对话已保留；请核对后手动重试，未自动重发。" : "");
   const [typingReplyId, setTypingReplyId] = useState<string | null>(null);
   const [chatError, setChatError] = useState("");
+  const [copiedActionId, setCopiedActionId] = useState<string | null>(null);
+  const [submittedClarifications, setSubmittedClarifications] = useState<Record<string, string>>({});
   const chatAbortRef = useRef<AbortController | null>(null);
   const kernelChatId = useRef<string|undefined>(undefined);
   const pendingChatRef = useRef<ChatMessage | null>(null);
@@ -387,13 +393,19 @@ function AgentCompanionSession({ workspaceKey = "active-resume", onOpenWorkspace
         : t("暂无可用本机 Agent", "No local agent ready");
 
 
-  const handleSendChat = useCallback(async (customPrompt?: string) => {
+  const handleSendChat = useCallback(async (customPrompt?: string): Promise<boolean> => {
     const references = customPrompt ? [] : chatReferences;
     const attachments = customPrompt ? [] : chatAttachments;
     const typedText = customPrompt ?? chatDraft;
     const textToSend = typedText.trim() ? typedText : (references.length ? t("请结合引用的简历内容帮我分析。", "Please analyze the quoted resume text.") : "");
-    if ((!textToSend && references.length === 0 && attachments.length === 0) || chatLoading || chatAbortRef.current || readingChatAttachments) return;
+    if ((!textToSend && references.length === 0 && attachments.length === 0) || chatLoading || chatAbortRef.current || readingChatAttachments) return false;
 
+    if (onOpenJobSearch && !references.length && !attachments.length && isJobSearchRequest(textToSend)) {
+      onOpenJobSearch(textToSend);
+      if (!customPrompt) setChatDraft("");
+      setOpen(false);
+      return true;
+    }
     const userMessage: ChatMessage = {
       id: `companion-user-${Date.now()}`,
       role: "user",
@@ -403,13 +415,13 @@ function AgentCompanionSession({ workspaceKey = "active-resume", onOpenWorkspace
       createdAt: new Date().toISOString(),
     };
     const nextMessages = [...chatMessages, userMessage];
-    if (account && !accountReady) { setChatError("请先完成 ChatGPT 授权并选择模型；未改用当前 API 配置。"); return; }
-    if (routing?.blocked) { setChatError("本账号底座状态尚未确认；请刷新模型与工具。未使用旧 API 配置补发。"); return; }
-    if (routing?.enabled && attachments.length) { setChatAttachmentError("当前原生底座适配仅支持文本；请移除图片后发送，不会悄悄丢弃图片或改用付费 API。"); return; }
-    if (account && attachments.length) { setChatAttachmentError("当前账号通道仅接入文本对话，请移除图片后发送；不会回退到其他 API。"); return; }
+    if (account && !accountReady) { setChatError("请先完成 ChatGPT 授权并选择模型；未改用当前 API 配置。"); return false; }
+    if (routing?.blocked) { setChatError("本账号底座状态尚未确认；请刷新模型与工具。未使用旧 API 配置补发。"); return false; }
+    if (routing?.enabled && attachments.length) { setChatAttachmentError("当前原生底座适配仅支持文本；请移除图片后发送，不会悄悄丢弃图片或改用付费 API。"); return false; }
+    if (account && attachments.length) { setChatAttachmentError("当前账号通道仅接入文本对话，请移除图片后发送；不会回退到其他 API。"); return false; }
     if (attachments.length && imageCapability === "unsupported") {
       setChatAttachmentError(modelImageCapabilityDescription(imageCapability, t));
-      return;
+      return false;
     }
     const history = agent ? agent.reusableCompanionHistory(shareAgentMemory, shareResumeContext).map(message => chatMessages.find(item=>item.id===message.id)??({ id: message.id, role: message.role === "user" ? "user" as const : "assistant" as const, content: message.text })) : chatMessages;
     const requestMessages = chatMessagesForRequest([...history, userMessage]);
@@ -444,14 +456,15 @@ function AgentCompanionSession({ workspaceKey = "active-resume", onOpenWorkspace
         destination: routing?.enabled ? agentBaseLabel(routing.policy) : account ? `ChatGPT · ${selection?.model}` : `${llmConfig.provider} · ${llmConfig.model}`, shareMemories: shareAgentMemory, resumeShared: shareResumeContext, messageIds },
         async (signal, shared) => {const result=await produce(AbortSignal.any([signal, controller.signal]), shared.text);messageIds.reply=result.id;return result;}, value => value.content)
         : await produce(controller.signal);
-      if (controller.signal.aborted || chatAbortRef.current !== controller) return;
+      if (controller.signal.aborted || chatAbortRef.current !== controller) return false;
       setChatMessages((current) => [...current, reply]);
       setChatAttachments([]);
       setTypingReplyId(reply.id);
       pendingChatRef.current = null;
       saveRecoveryField("pending", false);
+      return true;
     } catch (error) {
-      if (controller.signal.aborted || chatAbortRef.current !== controller) return;
+      if (controller.signal.aborted || chatAbortRef.current !== controller) return false;
       const message = error instanceof Error ? error.message : t("对话服务暂时不可用，请检查模型配置后重试。", "Chat is temporarily unavailable. Check model settings and try again.");
       setChatError(message);
       if (!customPrompt) {
@@ -467,6 +480,7 @@ function AgentCompanionSession({ workspaceKey = "active-resume", onOpenWorkspace
       setChatMessages((current) => [...current, errorMessage]);
       pendingChatRef.current = null;
       saveRecoveryField("pending", false);
+      return false;
     } finally {
       if (chatAbortRef.current === controller) {
         chatAbortRef.current = null;
@@ -474,7 +488,7 @@ function AgentCompanionSession({ workspaceKey = "active-resume", onOpenWorkspace
         setChatLoading(false);
       }
     }
-  }, [workspaceKey, account, accountReady, agent, selection, shareAgentMemory, taskRuntime, sendChat, chatAttachments, chatDraft, chatLoading, chatMessages, chatReferences, imageCapability, llmConfig, readingChatAttachments, resume, shareResumeContext, t, routing, saveRecoveryField, setChatAttachments, setChatDraft, setChatMessages, setChatReferences]);
+  }, [onOpenJobSearch, setOpen, workspaceKey, account, accountReady, agent, selection, shareAgentMemory, taskRuntime, sendChat, chatAttachments, chatDraft, chatLoading, chatMessages, chatReferences, imageCapability, llmConfig, readingChatAttachments, resume, shareResumeContext, t, routing, saveRecoveryField, setChatAttachments, setChatDraft, setChatMessages, setChatReferences]);
 
   const handleStopChat = useCallback(() => {
     const controller = chatAbortRef.current;
@@ -704,6 +718,8 @@ function AgentCompanionSession({ workspaceKey = "active-resume", onOpenWorkspace
                 </div>
               </div>
               <div className="agent-companion-chat-guides" aria-label={t("引导对话", "Guided conversation")}>
+                {onOpenJobSearch && <button type="button" disabled={chatLoading} onClick={() => { setOpen(false); onOpenJobSearch(); }}>
+                  {t("对话寻岗", "Find jobs in chat")}</button>}
                 {CHAT_GUIDES.map((guide) => <button
                   key={guide.id}
                   type="button"
@@ -737,6 +753,34 @@ function AgentCompanionSession({ workspaceKey = "active-resume", onOpenWorkspace
                         {message.id === typingReplyId
                           ? <AgentCompanionReply content={message.content} animate isDark={theme === "dark"} skipLabel={t("显示完整回复", "Show full reply")} messageId={message.id} onComplete={finishReplyTyping} onProgress={keepChatAtBottom} />
                           : <AgentMarkdownRenderer content={message.content} isDark={theme === "dark"} />}
+                        {message.id !== typingReplyId && message.actions && message.actions.length > 0 && (
+                          <div className="mt-2">
+                            <AgentReplyActionsCard
+                              msgId={message.id}
+                              actions={message.actions}
+                              isDark={theme === "dark"}
+                              t={t}
+                              copiedId={copiedActionId}
+                              onCopy={(text, id) => {
+                                void navigator.clipboard?.writeText(text);
+                                setCopiedActionId(id);
+                                window.setTimeout(() => setCopiedActionId((cur) => (cur === id ? null : cur)), 2000);
+                              }}
+                              resumeProposalStates={{}}
+                              onDecideResumeProposal={() => {}}
+                              chatBusy={chatLoading}
+                              submittedClarifications={submittedClarifications}
+                              onSubmitClarification={async (key, formattedAnswer) => {
+                                const sent = await handleSendChat(formattedAnswer);
+                                if (sent) setSubmittedClarifications((prev) => ({ ...prev, [key]: formattedAnswer }));
+                                return sent;
+                              }}
+                              onSelectNextStep={async (nextPrompt) => {
+                                await handleSendChat(nextPrompt);
+                              }}
+                            />
+                          </div>
+                        )}
                       </>
                     )}
                   </article>

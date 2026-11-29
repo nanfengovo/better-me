@@ -22,7 +22,14 @@ export function invalidateIdentity() { lifetime.abort(); epoch++; }
 export function agentOrigin() {
   return readRuntimeConnection()?.origin ?? (typeof window === "undefined" ? "http://127.0.0.1:5179" : window.location.origin);
 }
-function transportHeaders() { return { Authorization: `Bearer ${readRuntimeConnection()?.agentToken ?? "better-me-agent-token"}` }; }
+function transportHeaders(): Record<string, string> {
+  const connection = readRuntimeConnection();
+  if (connection?.agentToken) return { Authorization: `Bearer ${connection.agentToken}` };
+  // In Docker/OIDC session-auth mode, the same-origin gateway injects internal Bearer tokens
+  // server-side after validating the HttpOnly session cookie.
+  if (connection?.sessionAuth === true) return {};
+  return { Authorization: "Bearer better-me-agent-token" };
+}
 export class IdentityRequestError extends Error {
   constructor(readonly code: string, message: string) { super(message); this.name = "IdentityRequestError"; }
 }

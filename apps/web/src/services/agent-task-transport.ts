@@ -2,73 +2,203 @@ import { z } from "zod";
 import type { AgentTask } from "@better-me/agent-contracts";
 import { agentOrigin, captureIdentityLease, IdentityBoundaryError, ownedFetch } from "../lib/identity";
 import { readRuntimeConnection } from "../lib/runtime-connection";
-export class AgentTaskClientError extends Error { constructor(message:string,readonly code:string,readonly taskId?:string){super(message);this.name="AgentTaskClientError";} }
-export const taskIssueText:Record<string,string>={
-  project_checkpoint_changed:"保存的断点或本轮输入已变化，请刷新后核对；未重新提交资料。",
-  project_model_outcome_unknown:"上次模型调用的提交结果尚未确认。可以明确选择仅整理已取得证据，不会自动重发上一次调用。",
-  tool_call_budget:"工具额度不足以执行下一步或完成来源核验。已有证据与用量保留，请在共识与进度调整根额度后恢复。",
-  model_call_budget:"这个工作区的模型调用额度已用尽。打开「共识与进度 → 任务 → 工作区共享额度」查看用量；需要更多次数时，可在那里确认调整。新建对话不会清零。",
-  root_runtime_binding_changed:"这个工作区已绑定其他模型，本次请求没有发给新模型。打开「共识与进度 → 任务 → 工作区共享额度」可查看原模型；保存新配置或停止任务都不会更换它。",
-  root_scope_changed:"父任务与工作区根账不一致，未继续或迁移旧授权。",
-  root_scope_ambiguous:"工作区存在不唯一的根账，已停止派送；历史和用量保留。",
-  root_scope_occupied:"当前工作区已有另一根账。未合并历史、免除旧用量或恢复授权，请核对两份记录。",
-  scope_association_preview_changed:"旧任务或工作区状态已变化，请重新读取并核对整组记录；没有自动关联。",
-  pause_before_scope_association:"旧任务组仍在运行。请先明确停止整组，再读取并核对关联。",
-  task_scope_already_associated:"这份旧根账已经关联，不能覆盖到另一工作区；请刷新根账核对。",
-  legacy_root_scope_required:"只能关联尚无工作区归属的原根任务，未改动历史。",
-  invalid_task_scope_associations:"本机历史关联记录无法安全核对，已停止操作；原记录和用量保留。",
-  child_budget_must_inherit_root:"子任务必须继承工作区根额度；请核对根任务预算，未自动扩额。",
-  root_task_revoked:"工作区根任务已撤权，不能从其他入口继续发送。",
-  pause_before_adjusting_budget:"请先停止整组运行，再核对根上限；没有自动中止或调额。",
-  budget_below_usage:"根上限不能小于整组已经发生的用量；没有清零历史或修改额度。",
-  task_revision_conflict:"任务状态已变化，请先读取现有结果；没有自动重发。",
-  runtime_binding_changed:"本任务的底座已变化，不能用新选择继续原任务。到「共识与进度 → 任务 → 工作区共享额度」查看原模型；原文和用量保留。",
-  runtime_authorization_changed_new_task_required:"模型端点或账号授权已变化，本任务未继续。",
-  root_runtime_authorization_changed:"此工作区原先使用的模型连接或账号授权已变化，本次没有发送。请在「共识与进度 → 任务 → 工作区共享额度」查看原模型，再到「系统设置 → 工具与授权」核对来源。重新保存 Key 不会改绑旧任务。",
-  task_images_not_supported:"所选底座不支持图片；图片完整保留，未丢弃或换用其他通道。",
-  model_output_incomplete:"模型报告输出未完成；原始输出已保存，未自动续答或标记为完整。",
-  decision_output_budget:"输出超过任务解析额度，完整原文已另存到本任务，没有裁短或自动重试。",
-  project_context_changed:"项目共识或来源已变化，本轮已停止；请重新核对完整项目理解，没有自动采用候选或重置额度。",
+
+export class AgentTaskClientError extends Error {
+  constructor(
+    message: string,
+    readonly code: string,
+    readonly taskId?: string,
+  ) {
+    super(message);
+    this.name = "AgentTaskClientError";
+  }
+}
+
+export const taskIssueText: Record<string, string> = {
+  grant_path_required: "请填写完整的本机项目目录或源码文件绝对路径。",
+  grant_path_denied: "这个路径不存在、不可访问、经过符号链接，或不是允许授权的源码文件。请核对实际路径。",
+  grant_too_broad: "授权范围过大或包含受限制目录，请选择具体项目目录或源码文件。",
+  private_store_denied: "BetterMe 的账号、记忆、任务与凭据目录不能作为项目资料授权。",
+  grant_unavailable: "该授权记录已不可用，请核对当前项目授权列表。",
+  project_checkpoint_changed: "保存的断点或本轮输入已变化，请刷新后核对；未重新提交资料。",
+  project_model_outcome_unknown: "上次模型调用的提交结果尚未确认。可以明确选择仅整理已取得证据，不会自动重发上一次调用。",
+  tool_call_budget: "工具额度不足以执行下一步或完成来源核验。已有证据与用量保留，请在共识与进度调整根额度后恢复。",
+  model_call_budget: "这个工作区的模型调用额度已用尽。打开「共识与进度 → 任务 → 工作区共享额度」查看用量；需要更多次数时，可在那里确认调整。新建对话不会清零。",
+  root_runtime_binding_changed: "当前本机 Agent Host 仍使用旧版工作区模型锁定规则。更新服务后可在保留共享额度的情况下使用其他模型。未发送模型请求。",
+  root_scope_changed: "父任务与工作区根账不一致，未继续或迁移旧授权。",
+  root_scope_ambiguous: "工作区存在不唯一的根账，已停止派送；历史和用量保留。",
+  root_scope_occupied: "当前工作区已有另一根账。未合并历史、免除旧用量或恢复授权，请核对两份记录。",
+  scope_association_preview_changed: "旧任务或工作区状态已变化，请重新读取并核对整组记录；没有自动关联。",
+  pause_before_scope_association: "旧任务组仍在运行。请先明确停止整组，再读取并核对关联。",
+  task_scope_already_associated: "这份旧根账已经关联，不能覆盖到另一工作区；请刷新根账核对。",
+  legacy_root_scope_required: "只能关联尚无工作区归属的原根任务，未改动历史。",
+  invalid_task_scope_associations: "本机历史关联记录无法安全核对，已停止操作；原记录和用量保留。",
+  child_budget_must_inherit_root: "子任务必须继承工作区根额度；请核对根任务预算，未自动扩额。",
+  root_task_revoked: "工作区根任务已撤权，不能从其他入口继续发送。",
+  pause_before_adjusting_budget: "请先停止整组运行，再核对根上限；没有自动中止或调额。",
+  budget_below_usage: "根上限不能小于整组已经发生的用量；没有清零历史或修改额度。",
+  task_revision_conflict: "任务状态已变化，请先读取现有结果；没有自动重发。",
+  runtime_binding_changed: "此任务已固定使用原模型；请选回原模型继续，或明确创建新任务。工作区累计用量和原记录保留。",
+  runtime_authorization_changed_new_task_required: "模型端点或账号授权已变化，本任务未继续。",
+  root_runtime_authorization_changed: "此工作区原先使用的模型连接或账号授权已变化，本次没有发送。请在「共识与进度 → 任务 → 工作区共享额度」查看原模型，再到「系统设置 → 工具与授权」核对来源。重新保存 Key 不会改绑旧任务。",
+  task_images_not_supported: "所选底座不支持图片；图片完整保留，未丢弃或换用其他通道。",
+  model_output_incomplete: "模型报告输出未完成；原始输出已保存，未自动续答或标记为完整。",
+  decision_output_budget: "输出超过任务解析额度，完整原文已另存到本任务，没有裁短或自动重试。",
+  project_context_changed: "项目共识或来源已变化，本轮已停止；请重新核对完整项目理解，没有自动采用候选或重置额度。",
+  private_source_egress_denied: "私有来源受「仅本机处理」或指定云模型交集策略保护，已在发送前拦截（云端收到 0 个请求）。请切换至已开启 OLLAMA_NO_CLOUD=1 且具备本地权重的 Ollama 运行时，或重建不含私有来源的公开上下文继续。",
+  local_runtime_changed: "本机推理运行时的模型权重、Modelfile 或禁云状态在执行期间发生变化，本次结果未采用。",
+  pinned_commit_unavailable: "该锁定版本的检索未完成：无法从远端获取锁定提交，未对新提交执行检索。",
+  platform_access_restricted: "目标平台受登录墙或人机验证限制，BetterMe 不会绕过验证码或读取浏览器 Cookie；请先导出到本地目录再授权读取。",
+  ssrf_blocked_host: "目标主机属于内网或保留地址，未登记受信内网实例前已拒绝访问。",
+  ssrf_blocked_private_ip: "目标地址解析到私有或保留 IP，已被安全边界拦截。",
+  credential_origin_mismatch: "平台凭据绑定实例与目标地址不一致，已拒绝发送凭据。",
+  credential_encryption_unavailable: "本机 OS 安全加密后端不可用，已拒绝明文保存凭据。",
+  remote_auth_required: "目标私有来源需要有效的只读平台凭据，请在「设置 → 外部来源与凭据」中配置。",
+  no_private_sources_to_strip: "当前会话没有需要剥离的私有来源。",
 };
 
+export async function sha256Text(text: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+}
 
-export type TaskClientOptions={fetch?:typeof fetch;baseUrl?:string;pollMs?:number};
+export function sha256Json(value: unknown): Promise<string> {
+  return sha256Text(JSON.stringify(value));
+}
+
+export type TaskClientOptions = { fetch?: typeof fetch; baseUrl?: string; pollMs?: number };
+
 /** Authenticated transport only; never dispatches a model or retries an inference. */
-export function createTaskTransport<T extends AgentTask>(schema:z.ZodType<T,unknown>,options:TaskClientOptions={}){
-  async function request(path:string,body?:unknown,signal?:AbortSignal){
-    const lease=captureIdentityLease();lease.assert();
-    if(!lease.ownerId)throw new AgentTaskClientError("请先登录 BetterMe 账号；未从浏览器直接调用其他模型。","identity_required");
-    let response:Response;
-    try{response=await ownedFetch(`${options.baseUrl??agentOrigin()}/api/v1/agent/tasks${path}`,{
-      method:body===undefined?"GET":"POST",headers:{"Content-Type":"application/json",Authorization:`Bearer ${readRuntimeConnection()?.agentToken??"better-me-agent-token"}`},
-      ...(body===undefined?{}:{body:JSON.stringify(body)}),signal:signal?AbortSignal.any([signal,AbortSignal.timeout(15000)]):AbortSignal.timeout(15000),
-    },options.fetch??fetch);}catch(error){
-      if(signal?.aborted||error instanceof IdentityBoundaryError)throw error;
-      throw new AgentTaskClientError("未收到任务服务回执。结果尚未确认；请读取现有任务，没有自动重发或切换模型。","outcome_unknown");
+export function createTaskTransport<T extends AgentTask>(schema: z.ZodType<T, unknown>, options: TaskClientOptions = {}) {
+  async function request(path: string, body?: unknown, signal?: AbortSignal) {
+    const lease = captureIdentityLease();
+    lease.assert();
+    if (!lease.ownerId) {
+      throw new AgentTaskClientError("请先登录 BetterMe 账号；未从浏览器直接调用其他模型。", "identity_required");
     }
-    const raw:unknown=await response.json().catch((error:unknown)=>{if(error instanceof IdentityBoundaryError)throw error;return undefined;});lease.assert();
-    if(!response.ok){const issue=z.object({error:z.string()}).safeParse(raw),code=issue.success?issue.data.error:"task_request_failed";
-      throw new AgentTaskClientError(taskIssueText[code]??`任务未接受本次操作（HTTP ${response.status}）；输入保留，没有自动重发。`,code);}
-    return {raw,ownerId:lease.ownerId};
-  }
-  function listWorkspaceTasks(kind: "jd_match" | "jd_ocr" | "jd_intake", workspaceKey: string, signal?: AbortSignal) {
-    return request(`?${new URLSearchParams({ kind, workspaceKey })}`, undefined, signal);
-  }
-  async function read(id:string,signal?:AbortSignal,body?:unknown,suffix=""){
-    const result=await request(`/${encodeURIComponent(id)}${suffix}`,body,signal),envelope=z.object({task:z.unknown()}).safeParse(result.raw);
-    const parsed=schema.safeParse(envelope.success?envelope.data.task:undefined);
-    if(!parsed.success||parsed.data.id!==id)throw new AgentTaskClientError("任务回执不完整或标识不匹配，未采用。","invalid_response",id);
-    if(parsed.data.ownerId!==result.ownerId)throw new IdentityBoundaryError();return parsed.data;
-  }
-  async function pause(id:string){
-    const lease=captureIdentityLease();lease.assert();
-    for(let attempt=0;attempt<2;attempt++){
-      lease.assert();const task=await read(id);lease.assert();if(!["running","ready"].includes(task.status))return task;
-      try{return await read(id,undefined,{expectedRevision:task.revision},"/pause");}
-      catch(error){if(!(error instanceof AgentTaskClientError)||error.code!=="task_revision_conflict"||attempt===1)throw error;}
+    let response: Response;
+    try {
+      response = await ownedFetch(
+        `${options.baseUrl ?? agentOrigin()}/api/v1/agent/tasks${path}`,
+        {
+          method: body === undefined ? "GET" : "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${readRuntimeConnection()?.agentToken ?? "better-me-agent-token"}`,
+          },
+          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+          signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(15000)]) : AbortSignal.timeout(15000),
+        },
+        options.fetch ?? fetch,
+      );
+    } catch (error) {
+      if (signal?.aborted || error instanceof IdentityBoundaryError) throw error;
+      throw new AgentTaskClientError("未收到任务服务回执。结果尚未确认；请读取现有任务，没有自动重发或切换模型。", "outcome_unknown");
     }
-    throw new AgentTaskClientError("停止结果尚未确认，请读取任务。","outcome_unknown",id);
+    const raw: unknown = await response.json().catch((error: unknown) => {
+      if (error instanceof IdentityBoundaryError) throw error;
+      return undefined;
+    });
+    lease.assert();
+    if (!response.ok) {
+      const issue = z.object({ error: z.string() }).safeParse(raw);
+      const code = issue.success ? issue.data.error : "task_request_failed";
+      throw new AgentTaskClientError(
+        taskIssueText[code] ?? `任务未接受本次操作（HTTP ${response.status}）；输入保留，没有自动重发。`,
+        code,
+      );
+    }
+    return { raw, ownerId: lease.ownerId };
   }
 
-  return {request,read,pause,listWorkspaceTasks};
+  function listWorkspaceTasks(kind: NonNullable<T["kind"]>, workspaceKey: string, signal?: AbortSignal) {
+    return request(`?${new URLSearchParams({ kind: String(kind), workspaceKey })}`, undefined, signal);
+  }
+
+  async function listOwnedTasks(params: {
+    kind: T["kind"];
+    workspaceKey: string;
+    signal?: AbortSignal;
+    queryFiltered?: boolean;
+    invalidMessage?: string;
+  }): Promise<T[]> {
+    const lease = captureIdentityLease();
+    lease.assert();
+    const result = params.queryFiltered && params.kind !== undefined
+      ? await listWorkspaceTasks(params.kind, params.workspaceKey, params.signal)
+      : await request("", undefined, params.signal);
+    lease.assert();
+    const rows = z.object({ tasks: z.array(z.object({ ownerId: z.string() }).passthrough()) }).safeParse(result.raw);
+    if (!rows.success) {
+      throw new AgentTaskClientError(params.invalidMessage ?? "任务列表无法核对，未新建或派送。", "invalid_response");
+    }
+    if (rows.data.tasks.some(row => row.ownerId !== result.ownerId || row.ownerId !== lease.ownerId)) {
+      throw new IdentityBoundaryError();
+    }
+    return rows.data.tasks
+      .filter(row => row.kind === params.kind && row.workspaceKey === params.workspaceKey)
+      .map(row => schema.parse(row));
+  }
+
+  async function read(id: string, signal?: AbortSignal, body?: unknown, suffix = "") {
+    const result = await request(`/${encodeURIComponent(id)}${suffix}`, body, signal);
+    const envelope = z.object({ task: z.unknown() }).safeParse(result.raw);
+    const parsed = schema.safeParse(envelope.success ? envelope.data.task : undefined);
+    if (!parsed.success || parsed.data.id !== id) {
+      throw new AgentTaskClientError("任务回执不完整或标识不匹配，未采用。", "invalid_response", id);
+    }
+    if (parsed.data.ownerId !== result.ownerId) throw new IdentityBoundaryError();
+    return parsed.data;
+  }
+
+  async function observeUntilSettled(
+    initialTask: T,
+    signal?: AbortSignal,
+    onTask?: (task: T) => void,
+    optionsOverride?: { emitInitial?: boolean; throwOnFinalAbort?: boolean },
+  ): Promise<T> {
+    const lease = captureIdentityLease();
+    lease.assert();
+    let task = initialTask;
+    if (optionsOverride?.emitInitial) onTask?.(task);
+    while (task.status === "running") {
+      await new Promise<void>((resolve, reject) => {
+        const abort = () => {
+          clearTimeout(timer);
+          reject(signal?.reason ?? new DOMException("Observer stopped", "AbortError"));
+        };
+        const timer = setTimeout(() => {
+          signal?.removeEventListener("abort", abort);
+          resolve();
+        }, options.pollMs ?? 400);
+        signal?.addEventListener("abort", abort, { once: true });
+        if (signal?.aborted) abort();
+      });
+      lease.assert();
+      task = await read(task.id, signal);
+      onTask?.(task);
+    }
+    lease.assert();
+    if (optionsOverride?.throwOnFinalAbort !== false) signal?.throwIfAborted();
+    return task;
+  }
+
+  async function pause(id: string) {
+    const lease = captureIdentityLease();
+    lease.assert();
+    for (let attempt = 0; attempt < 2; attempt++) {
+      lease.assert();
+      const task = await read(id);
+      lease.assert();
+      if (!["running", "ready"].includes(task.status)) return task;
+      try {
+        return await read(id, undefined, { expectedRevision: task.revision }, "/pause");
+      } catch (error) {
+        if (!(error instanceof AgentTaskClientError) || error.code !== "task_revision_conflict" || attempt === 1) throw error;
+      }
+    }
+    throw new AgentTaskClientError("停止结果尚未确认，请读取任务。", "outcome_unknown", id);
+  }
+
+  return { request, read, pause, listWorkspaceTasks, listOwnedTasks, observeUntilSettled };
 }

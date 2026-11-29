@@ -7,34 +7,7 @@ import type {
 } from "@better-me/agent-contracts";
 import type { LearningClient } from "../services/learning-client";
 
-const assets = {
-  cMapUrl: import.meta.glob<string>(
-    "../../node_modules/pdfjs-dist/cmaps/*.bcmap",
-    { eager: true, query: "?url", import: "default" },
-  ),
-  standardFontDataUrl: import.meta.glob<string>(
-    "../../node_modules/pdfjs-dist/standard_fonts/*.{pfb,ttf}",
-    { eager: true, query: "?url", import: "default" },
-  ),
-};
-// Only bundled, matching PDF.js assets. No document-controlled external URLs.
-class LearningBinaryDataFactory {
-  async fetch({ kind, filename }: { kind: string; filename: string }) {
-    const catalog =
-      kind === "cMapUrl"
-        ? assets.cMapUrl
-        : kind === "standardFontDataUrl"
-          ? assets.standardFontDataUrl
-          : {};
-    const url = Object.entries(catalog).find(
-      ([key]) => key.split("/").at(-1) === filename,
-    )?.[1];
-    if (!url) throw new Error("PDF 本地字体资源不可用");
-    const result = await fetch(url, { credentials: "omit" });
-    if (!result.ok) throw new Error("PDF 本地字体资源读取失败");
-    return new Uint8Array(await result.arrayBuffer());
-  }
-}
+import { PdfLocalBinaryDataFactory } from "../lib/pdf-local-assets";
 
 export function LearningOriginalPage({
   material,
@@ -108,7 +81,7 @@ export function LearningPdfPreview({
       loading = pdfjs.getDocument({
         data: bytes,
         useWorkerFetch: false,
-        BinaryDataFactory: LearningBinaryDataFactory,
+        BinaryDataFactory: PdfLocalBinaryDataFactory,
         useWasm: false,
         stopAtErrors: true,
         maxImageSize: 16_000_000,

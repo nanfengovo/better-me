@@ -21,6 +21,8 @@ window.fetch = async (input, init) => {
 };
 const accountState = { profiles: [], usageUrl: "https://chatgpt.com/settings/usage" as const, automaticBillingFallback: false as const };
 const accountClient: ChatGptClient = {
+  selectProfile: async () => accountState,
+  removeProfile: async () => ({ revocation: "no-local-session", state: accountState }),
   state: async () => accountState, models: async () => [], signIn: async () => { throw new Error("本夹具不进行真实授权"); },
   signOut: async () => ({ state: accountState, remoteRevoked: false }), cancelSignIn: async () => accountState, retry: async () => accountState,
   respond: async () => { throw new Error("本夹具未连接 ChatGPT；不得回退 API"); },

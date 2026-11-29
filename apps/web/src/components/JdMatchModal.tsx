@@ -9,6 +9,7 @@ import {
   decomposeJdText,
   type JdMatchReport,
   type LlmConfig,
+  type PersonalStatement,
   type ProjectedResume,
 } from "@better-me/core";
 import {
@@ -88,6 +89,7 @@ type Props = {
   isOpen: boolean;
   onClose: () => void;
   resume: ProjectedResume;
+  personalStatements?: readonly PersonalStatement[];
   llmConfig: LlmConfig;
   onOpenConfig: () => void;
   onOpenNetworkSettings: () => void;
@@ -118,6 +120,7 @@ export function JdMatchModal({
   isOpen,
   onClose,
   resume,
+  personalStatements,
   llmConfig,
   onOpenConfig,
   onOpenNetworkSettings,
@@ -208,19 +211,19 @@ export function JdMatchModal({
     setLinkFailure(null);
     setCopied(false);
     return () => { requestVersion.current += 1;analysisObserver.current?.abort();analysisObserver.current=null; };
-  }, [isOpen, jdText, resume, llmConfig,canonicalWorkspace,routingVersion]);
+  }, [isOpen, jdText, resume, personalStatements, llmConfig,canonicalWorkspace,routingVersion]);
 
   useEffect(()=>{
     if(!isOpen||loading||report||!readiness.ready||!jdText.trim()||isJdLinkOnly(jdText)||routing?.blocked)return;
     const observer=new AbortController(),version=requestVersion.current;
     const timer=setTimeout(()=>{
-      void defaultJdMatchTaskClient.findReport({workspaceKey:canonicalWorkspace,rootScopeKey:canonicalWorkspace,rawJd:jdText,resume,signal:observer.signal,
+      void defaultJdMatchTaskClient.findReport({workspaceKey:canonicalWorkspace,rootScopeKey:canonicalWorkspace,rawJd:jdText,resume,personalStatements,signal:observer.signal,
         runtime:taskRuntime.runtime,preferredRuntimeId:taskRuntime.preferredRuntimeId,
       }).then(cached=>{if(!observer.signal.aborted&&version===requestVersion.current&&cached?.report){setReport(cached.report);setRestoredReport(true);}})
         .catch(failure=>{if(!observer.signal.aborted&&version===requestVersion.current)setError(failure instanceof Error?failure.message:"无法读取上次报告；没有重新推理。");});
     },250);
     return ()=>{clearTimeout(timer);observer.abort();};
-  },[isOpen,loading,report,readiness.ready,jdText,resume,llmConfig,canonicalWorkspace,routingVersion,routing,taskRuntime]);
+  },[isOpen,loading,report,readiness.ready,jdText,resume,personalStatements,llmConfig,canonicalWorkspace,routingVersion,routing,taskRuntime]);
 
   useEffect(() => {
     sessionUiActive.current = isOpen;
@@ -716,7 +719,7 @@ export function JdMatchModal({
       if(routing?.blocked)throw new Error("底座状态尚未确认，未用旧 API 配置补发。");
       taskRuntime.assertSelected();
       const res = await defaultJdMatchTaskClient.report({workspaceKey:canonicalWorkspace,rootScopeKey:canonicalWorkspace,
-        rawJd:jdText,resume,consent:true,signal:observer.signal,
+        rawJd:jdText,resume,personalStatements,consent:true,signal:observer.signal,
         runtime:taskRuntime.runtime,preferredRuntimeId:taskRuntime.preferredRuntimeId,
       });
       if (version !== requestVersion.current) return;
@@ -738,7 +741,7 @@ export function JdMatchModal({
     const version = requestVersion.current;
     const text = `# BetterMe 岗位材料匹配参考报告
 AI 文本参考评分：${report.matchScore} / 100
-仅比较当前选择的简历内容与岗位文本，不是能力认证或录用概率；简历未提及不等于本人不会。
+比较当前选择的简历内容${personalStatements?.length ? "、已确认的本人陈述" : ""}与岗位文本，不是能力认证或录用概率；缺少佐证的要求仍需核对。
 AI 结论与改写均待核实。引用对应原文，不代表改写中的技能、数字、职责或业务场景已确认。
 总体评价：${report.scoreSummary}
 
@@ -809,7 +812,7 @@ ${report.interviewDefenseTips.map((tip) => `- ${tip}`).join("\n")}
   const sessionStatus = (() => {
     if (acquiring === "session-inspect") return { title: t("岗位页已创建 · 正在检查内容", "Job page created · Inspecting content"), guidance: t("正在检查当前岗位页的显示内容与加载记录，请稍候。", "Checking the current job page and loading records. Please wait.") };
     if (acquiring === "session-read") return { title: t("岗位页已创建 · 正在读取原岗位", "Job page created · Reading original job"), guidance: t("正在核对当前页面是否属于原岗位，并等待可见正文稳定。读取结果将在完成后供你核对。", "Verifying that this is the original job and waiting for visible text to stabilize. Review the result when reading finishes.") };
-    const gate = sessionInspection?.snapshotState === "ready" ? sessionInspection.gate : undefined;
+    const gate = sessionInspection?.navigationGate ?? sessionInspection?.gate;
     if (gate === "verification_required" || linkFailure?.code === "verification_required") return {
       title: t("岗位页要求访问验证 · 尚未取得正文", "Verification required · No description retrieved"),
       guidance: t("请在专用浏览器中自行完成原网站的访问验证。若验证区域空白或按钮无响应，先查看下方资源错误并检查网络路线；完成后再检查或读取原岗位，当前岗位页已保留。", "Complete the site's verification yourself in the dedicated browser. If the verification area is blank or unresponsive, check resource errors and the network route below. The current page is kept for inspection or reading afterward."),
@@ -860,9 +863,9 @@ ${report.interviewDefenseTips.map((tip) => `- ${tip}`).join("\n")}
         if (tab !== "screenshot") return;
         const files = Array.from(event.clipboardData.files).filter((file) => file.type.startsWith("image/"));
         if (files.length) { event.preventDefault(); void addScreenshots(files); }
-      }} className={`flex ${report || loading ? "h-full max-h-[92vh] max-w-5xl" : "max-h-[88vh] max-w-3xl"} w-full flex-col rounded-2xl bg-[#fbfaf7] shadow-2xl border border-slate-200 overflow-hidden animate-in fade-in zoom-in-95 duration-150`}>
+      }} className={`flex ${report || loading ? "h-full max-h-[92vh] max-w-5xl" : "max-h-[88vh] max-w-3xl"} w-full flex-col rounded-[22px] bg-[var(--ui-surface,#ffffff)] text-[var(--ui-text,#0f172a)] shadow-[var(--bm-specular-rim),var(--bm-shadow-float)] border border-[var(--bm-bento-border,var(--ui-border))] overflow-hidden animate-in fade-in zoom-in-95 duration-150`}>
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-slate-100 px-5 py-3.5 bg-slate-50/70">
+        <div className="flex items-center justify-between border-b border-[var(--ui-border)] px-5 py-3.5 bg-[var(--ui-surface-raised)]">
           <div className="flex items-center gap-2.5">
             <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--color-accent)] text-white shadow-xs">
               <Target className="h-4 w-4" />
@@ -926,27 +929,27 @@ ${report.interviewDefenseTips.map((tip) => `- ${tip}`).join("\n")}
                 <h3 className="text-sm font-semibold text-slate-900">{t("把目标岗位带进来", "Bring in a target job")}</h3>
                 <p className="mt-1 text-xs text-slate-500">{t("文字、分享链接或截图，提取后核对正文再分析。", "Use text, a shared link or screenshots. Review extracted text before analysis.")}</p>
               </div>
-              <div role="tablist" aria-label={t("岗位采集方式", "Job capture method")} className="flex rounded-xl bg-[#f1f2ee] p-1">
+              <div role="tablist" aria-label={t("岗位采集方式", "Job capture method")} className="flex rounded-full bg-[var(--ui-surface-soft)] border border-[var(--ui-border)] p-1">
                 {([{ id: "text", label: t("粘贴文字", "Paste text"), icon: FileText }, { id: "link", label: t("分享链接", "Shared link"), icon: Link2 }, { id: "screenshot", label: t("截图识别", "Screenshot OCR"), icon: ImagePlus }] as const).map(({ id, label, icon: Icon }) => (
-                  <button key={id} type="button" role="tab" aria-selected={tab === id} aria-controls={`jd-${id}-panel`} disabled={closingBrowser} onClick={() => { invalidateAcquisition(); setTab(id); setError(null); }} className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium transition disabled:opacity-45 ${tab === id ? "bg-white text-[#244e43] shadow-sm" : "text-slate-500 hover:text-slate-800"}`}><Icon className="h-3.5 w-3.5" />{label}</button>
+                  <button key={id} type="button" role="tab" aria-selected={tab === id} aria-controls={`jd-${id}-panel`} disabled={closingBrowser} onClick={() => { invalidateAcquisition(); setTab(id); setError(null); }} className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium transition-colors disabled:opacity-45 ${tab === id ? "bg-[var(--bm-nav-pill-active-bg)] text-[var(--bm-nav-pill-active-text)] shadow-xs font-semibold" : "text-[var(--ui-text-secondary)] hover:text-[var(--ui-text)]"}`}><Icon className="h-3.5 w-3.5" />{label}</button>
                 ))}
               </div>
             </div>
 
-            {tab === "link" && <div id="jd-link-panel" role="tabpanel" className="rounded-xl border border-[#dce5dd] bg-[#f4f7f2] p-4 space-y-3">
-              <div className="flex items-center gap-2 text-xs font-semibold text-[#244e43]"><Link2 className="h-4 w-4" />{t("LinkedIn · 猎聘 · 51JOB · BOSS直聘", "LinkedIn · Liepin · 51JOB · BOSS Zhipin")}</div>
-              <label htmlFor="jd-share" className="block text-xs text-slate-600">{t("粘贴岗位链接或完整分享消息", "Paste a job URL or the full shared message")}</label>
-              <textarea id="jd-share" value={shareInput} disabled={closingBrowser} onChange={(event) => { invalidateAcquisition(); setShareInput(event.target.value); setDraftEdited(true); setError(null); }} rows={3} placeholder={t("例如：我发现了这个职位，https://www.zhipin.com/job_detail/...", "For example: I found this role, https://www.zhipin.com/job_detail/...")} className="w-full rounded-lg border border-slate-200 bg-white p-3 text-xs leading-relaxed outline-none focus:border-[#244e43] disabled:opacity-45" />
+            {tab === "link" && <div id="jd-link-panel" role="tabpanel" className="rounded-2xl border border-[var(--bm-bento-border,var(--ui-border))] bg-[var(--ui-surface-raised)] p-4 space-y-3">
+              <div className="flex items-center gap-2 text-xs font-semibold text-[var(--ui-accent)]"><Link2 className="h-4 w-4" />{t("LinkedIn · 猎聘 · 51JOB · BOSS直聘", "LinkedIn · Liepin · 51JOB · BOSS Zhipin")}</div>
+              <label htmlFor="jd-share" className="block text-xs text-[var(--ui-text-secondary)]">{t("粘贴岗位链接或完整分享消息", "Paste a job URL or the full shared message")}</label>
+              <textarea id="jd-share" value={shareInput} disabled={closingBrowser} onChange={(event) => { invalidateAcquisition(); setShareInput(event.target.value); setDraftEdited(true); setError(null); }} rows={3} placeholder={t("例如：我发现了这个职位，https://www.zhipin.com/job_detail/...", "For example: I found this role, https://www.zhipin.com/job_detail/...")} className="w-full rounded-xl border border-[var(--ui-border)] bg-[var(--ui-input)] text-[var(--ui-text)] p-3 text-xs leading-relaxed outline-none focus:border-[var(--ui-focus)] disabled:opacity-45" />
               <div className="flex flex-wrap items-center gap-3">
-                <button type="button" onClick={() => void handleExtractLink()} disabled={!shareInput.trim() || !!acquiring || !!browserSession} className="inline-flex items-center gap-2 rounded-lg bg-[#244e43] px-4 py-2 text-xs font-semibold text-white hover:bg-[#193c32] disabled:opacity-45">{acquiring === "link" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <FileText className="h-3.5 w-3.5" />}{acquiring === "link" ? t("正在读取公开正文…", "Reading public description…") : t("提取岗位正文", "Extract job description")}</button>
+                <button type="button" onClick={() => void handleExtractLink()} disabled={!shareInput.trim() || !!acquiring || !!browserSession} className="bm-pill-cta inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold disabled:opacity-45">{acquiring === "link" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <FileText className="h-3.5 w-3.5" />}{acquiring === "link" ? t("正在读取公开正文…", "Reading public description…") : t("提取岗位正文", "Extract job description")}</button>
                 {browserReadingAvailable && <>
-                  <button type="button" onClick={() => void handleStartBrowserSession(true)} disabled={!shareInput.trim() || !!acquiring || !!browserSession} className="inline-flex items-center gap-2 rounded-lg border border-[#b9cdbf] bg-white px-4 py-2 text-xs font-semibold text-[#244e43] hover:bg-[#e9f0e8] disabled:opacity-45">{acquiring === "session-start" || acquiring === "session-read" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Globe className="h-3.5 w-3.5" />}{acquiring === "session-start" || acquiring === "session-read" ? t("浏览器正在加载正文…", "Browser is loading the description…") : t("浏览器读取", "Read in browser")}</button>
-                  <button type="button" onClick={() => void (browserSession ? handleFocusBrowserSession() : handleStartBrowserSession())} disabled={!!acquiring || (!browserSession && !shareInput.trim())} className="inline-flex items-center gap-2 rounded-lg border border-[#b9cdbf] bg-white px-4 py-2 text-xs font-semibold text-[#244e43] hover:bg-[#e9f0e8] disabled:opacity-45">{acquiring === "session-start" || acquiring === "session-focus" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ExternalLink className="h-3.5 w-3.5" />}{acquiring === "session-focus" ? t("正在请求显示岗位页…", "Requesting job page display…") : acquiring === "session-start" ? t("正在打开独立浏览器…", "Opening dedicated browser…") : browserSession ? t("显示岗位窗口", "Show job window") : integratedView ? t("打开原站岗位页", "Open the original job page") : t("打开独立浏览器", "Open dedicated browser")}</button>
+                  <button type="button" onClick={() => void handleStartBrowserSession(true)} disabled={!shareInput.trim() || !!acquiring || !!browserSession} className="inline-flex items-center gap-2 rounded-full border border-[var(--ui-border)] bg-[var(--ui-surface)] px-4 py-2 text-xs font-semibold text-[var(--ui-accent)] hover:bg-[var(--ui-hover)] disabled:opacity-45">{acquiring === "session-start" || acquiring === "session-read" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Globe className="h-3.5 w-3.5" />}{acquiring === "session-start" || acquiring === "session-read" ? t("浏览器正在加载正文…", "Browser is loading the description…") : t("浏览器读取", "Read in browser")}</button>
+                  <button type="button" onClick={() => void (browserSession ? handleFocusBrowserSession() : handleStartBrowserSession())} disabled={!!acquiring || (!browserSession && !shareInput.trim())} className="inline-flex items-center gap-2 rounded-full border border-[var(--ui-border)] bg-[var(--ui-surface)] px-4 py-2 text-xs font-semibold text-[var(--ui-accent)] hover:bg-[var(--ui-hover)] disabled:opacity-45">{acquiring === "session-start" || acquiring === "session-focus" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ExternalLink className="h-3.5 w-3.5" />}{acquiring === "session-focus" ? t("正在请求显示岗位页…", "Requesting job page display…") : acquiring === "session-start" ? t("正在打开独立浏览器…", "Opening dedicated browser…") : browserSession ? t("显示岗位窗口", "Show job window") : integratedView ? t("打开原站岗位页", "Open the original job page") : t("打开独立浏览器", "Open dedicated browser")}</button>
                 </>}
-                {(["link", "browser", "session-start", "session-read", "session-inspect"] as const).some((state) => acquiring === state) && <button type="button" onClick={() => invalidateAcquisition()} className="text-xs font-medium text-slate-600 hover:underline">{acquiring === "session-inspect" ? t("取消检查并结束会话", "Cancel inspection and end session") : t("取消读取", "Cancel reading")}</button>}
-                {originalLink && <a href={originalLink} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-xs font-medium text-[#244e43] hover:underline"><ExternalLink className="h-3.5 w-3.5" />{t("打开原岗位", "Open original job")}</a>}
-                <button type="button" onClick={onOpenNetworkSettings} disabled={closingBrowser} className="inline-flex items-center gap-1 text-xs font-medium text-[#244e43] hover:underline disabled:opacity-45"><Settings2 className="h-3.5 w-3.5" />{t("网络与代理设置", "Network & proxy settings")}</button>
-                <button type="button" onClick={() => handleManualInput("screenshot")} disabled={closingBrowser} className="text-xs text-slate-600 hover:underline disabled:opacity-45">{t("无法复制？用截图识别", "Cannot copy? Use screenshot OCR")}</button>
+                {(["link", "browser", "session-start", "session-read", "session-inspect"] as const).some((state) => acquiring === state) && <button type="button" onClick={() => invalidateAcquisition()} className="text-xs font-medium text-[var(--ui-text-secondary)] hover:underline">{acquiring === "session-inspect" ? t("取消检查并结束会话", "Cancel inspection and end session") : t("取消读取", "Cancel reading")}</button>}
+                {originalLink && <a href={originalLink} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-xs font-medium text-[var(--ui-accent)] hover:underline"><ExternalLink className="h-3.5 w-3.5" />{t("打开原岗位", "Open original job")}</a>}
+                <button type="button" onClick={onOpenNetworkSettings} disabled={closingBrowser} className="inline-flex items-center gap-1 text-xs font-medium text-[var(--ui-accent)] hover:underline disabled:opacity-45"><Settings2 className="h-3.5 w-3.5" />{t("网络与代理设置", "Network & proxy settings")}</button>
+                <button type="button" onClick={() => handleManualInput("screenshot")} disabled={closingBrowser} className="text-xs text-[var(--ui-text-secondary)] hover:underline disabled:opacity-45">{t("无法复制？用截图识别", "Cannot copy? Use screenshot OCR")}</button>
               </div>
               <p className="text-[11px] leading-relaxed text-slate-500">{t("读取公开页面；登录、验证码或仅 App 可见的岗位可能无法提取。可在原页面截图后识别，保留来源链接。", "Reads public pages. Login, verification or app only jobs may prevent extraction. Use screenshots of the original page while keeping its source link.")}</p>
               {browserReadingAvailable && <>
@@ -979,7 +982,8 @@ ${report.interviewDefenseTips.map((tip) => `- ${tip}`).join("\n")}
                     <p>{{ empty: t("主页面暂未检测到可见文字或可见内嵌页面；图片或画布仍可能有内容。", "No visible text or embedded frame was detected; images or canvases may still contain content."), visible_text: t("主页面检测到可见文字，尚需核对是否为原岗位正文。", "Visible text was detected; confirm that it is the original job description."), embedded_content: t("主页面没有可见文字，但有可见内嵌页面；本次未检查其中内容。", "No visible main page text, but an embedded frame is visible. Its content was not inspected."), unknown: t("本次无法确认页面是否显示内容。", "Could not confirm whether the page displays content.") }[sessionInspection.pageLoad.content]}{sessionInspection.pageLoad.visibleFrames > 0 && t(` 可见内嵌页面：${sessionInspection.pageLoad.visibleFrames} 个。`, ` Visible embedded frames: ${sessionInspection.pageLoad.visibleFrames}.`)}</p>
                     <p>{{ original_job: t("当前窗口已识别为原岗位页面。", "This window was identified as the original job page."), platform_intermediate: t("当前窗口位于该平台的中转、登录或验证页面。", "This window is on the platform's redirect, login or verification page."), different_job: t("当前窗口与原岗位不匹配，请核对独立浏览器中打开的页面。", "This window does not match the original job. Check the page open in the dedicated browser."), blank: t("当前窗口停在浏览器空白页，尚未取得原岗位内容。", "This window is on a blank browser page; no original job content was retrieved."), unknown: t("暂时无法确认当前窗口是否为原岗位。", "Could not confirm whether this window is the original job.") }[sessionInspection.pageState]}</p>
                     <p>{sessionInspection.gate === "login_required" ? t("当前页面仍要求登录，请在独立浏览器中自行完成。", "Login is still required. Complete it yourself in the dedicated browser.") : sessionInspection.gate === "verification_required" ? t("当前页面仍要求访问验证，请在独立浏览器中自行完成。", "Verification is still required. Complete it yourself in the dedicated browser.") : t("当前未识别到登录或验证提示。", "No login or verification prompt was detected.")}</p>
-                  </> : <p>{{ navigation_in_progress: t("页面仍在跳转，请稍后再次检查；本次无法判断登录或访问验证状态。", "The page is navigating. Inspect again later; login and verification status are unconfirmed."), failed: t("本次未能检查当前页面，无法判断登录或访问验证状态，请稍后再次检查。", "The page could not be inspected. Login and verification status are unconfirmed; try again later."), oversized: t("当前页面过大，无法检查页面状态，也无法判断登录或访问验证状态。", "This page is too large to inspect; page, login and verification states are unconfirmed.") }[sessionInspection.snapshotState]}</p>}
+                  </> : sessionInspection.navigationGate ? <p>{t("已从原站跳转确认当前页面要求登录或访问验证，尚未取得岗位正文。", "The site's redirect confirmed a login or verification requirement. The job description has yet to be retrieved.")}</p>
+                    : <p>{{ navigation_in_progress: t("页面仍在跳转，请稍后再次检查；本次无法判断登录或访问验证状态。", "The page is navigating. Inspect again later; login and verification status are unconfirmed."), failed: t("本次未能检查当前页面，无法判断登录或访问验证状态，请稍后再次检查。", "The page could not be inspected. Login and verification status are unconfirmed; try again later."), oversized: t("当前页面过大，无法检查页面状态，也无法判断登录或访问验证状态。", "This page is too large to inspect; page, login and verification states are unconfirmed.") }[sessionInspection.snapshotState]}</p>}
                   {sessionInspection.snapshotFailure && <p>{snapshotFailureMessage(sessionInspection.snapshotFailure)}</p>}
                   <p>{sessionInspection.scriptErrorsCollected === false ? t("当前读取方式未采集脚本错误，无法判断页面是否发生脚本异常。", "This reading method does not collect script errors, so script failure status is unknown.") : sessionInspection.scriptErrors > 0 ? t(`本次会话已记录 ${sessionInspection.scriptErrors} 次未处理的脚本错误，尚不能据此确定页面故障原因。`, `${sessionInspection.scriptErrors} unhandled script errors recorded in this session; they do not establish the cause of a page failure.`) : t("本次会话暂未记录到未处理的脚本错误。", "No unhandled script errors have been recorded in this session.")}</p>
                   {sessionInspection.blockedPopups > 0 && <p>{t("本工具已阻止", "This tool blocked")} {sessionInspection.blockedPopups} {t("个新窗口。", "new windows.")}</p>}
@@ -1073,7 +1077,7 @@ ${report.interviewDefenseTips.map((tip) => `- ${tip}`).join("\n")}
                 ) : (
                   <>
                     <Sparkles className="h-3.5 w-3.5" />
-                    <span>{t("授权当前简历并生成报告", "Share current resume & create report")}</span>
+                    <span>{personalStatements?.length ? t("授权简历和已确认陈述并生成报告", "Share resume and reviewed statements to create report") : t("授权当前简历并生成报告", "Share current resume & create report")}</span>
                   </>
                 )}
               </button>
@@ -1143,7 +1147,9 @@ ${report.interviewDefenseTips.map((tip) => `- ${tip}`).join("\n")}
                     <p className="mt-1 text-xs text-emerald-800 leading-relaxed max-w-xl">
                       {report.scoreSummary}
                     </p>
-                    <p className="mt-1.5 text-[11px] text-slate-600 leading-relaxed max-w-xl">{t("仅比较当前选择的简历内容与岗位文本，不是能力认证或录用概率。所有 AI 结论均待核对；简历未提及不等于本人不会。", "Compares only the selected resume content and job text; this is not a capability assessment or hiring probability. Verify all AI conclusions. Missing resume details do not imply missing skills.")}</p>
+                    <p className="mt-1.5 text-[11px] text-slate-600 leading-relaxed max-w-xl">{personalStatements?.length
+                      ? t("报告比较岗位文本、所选简历和已确认的本人陈述。请核对 AI 结论及缺少佐证的要求。", "The report compares the posting, selected resume and reviewed statements. Check the AI conclusions and requirements that need more evidence.")
+                      : t("仅比较当前选择的简历内容与岗位文本，不是能力认证或录用概率。所有 AI 结论均待核对；简历未提及不等于本人不会。", "Compares only the selected resume content and job text; this is not a capability assessment or hiring probability. Verify all AI conclusions. Missing resume details do not imply missing skills.")}</p>
                   </div>
                 </div>
 

@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type SetStateAction } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent, type SetStateAction } from "react";
 import { z } from "zod";
 import type { LlmConfig } from "@better-me/core";
 import type { CoachGuidanceTask, ResumeEditContext, CoachTrainingTarget, TrainingView } from "@better-me/agent-contracts";
-import { ArrowRight, BookOpen, Check, Compass, Download, MessageSquare, ShieldCheck, Sparkles, Target, X } from "lucide-react";
+import { ArrowRight, BookOpen, Check, ChevronDown, ChevronRight, Compass, Download, MessageSquare, ShieldCheck, Sparkles, Target, X } from "lucide-react";
 import type { DrawerJobContext } from "./JdMatchDrawer";
 import { findResumeContextSource, type ResumeProposalWrite } from "../lib/resume-agent-context";
 import { addCareerTrainingTarget, addCareerTrainingEvidence, addCoachRecord, addCoachSubmission, adoptCoachPlan, contextFingerprint, createCoachRecord, getCoachProgress, goalFingerprint, updateCoachTask } from "../lib/career-coach/state";
@@ -14,6 +14,8 @@ import { CareerTrainingPanel, type TrainingRequirementSelection } from "./Career
 import { useCareerCoach } from "../lib/career-coach/use-career-coach";
 import type { CoachRepository } from "../lib/career-coach/storage";
 import type { CoachContext, CoachGenerate, CoachInterviewFeedback, CoachMode, CoachPlan, CoachRecord, CoachRequest, CoachSettings, CoachState, CoachSubmission, CoachTaskStatus } from "../lib/career-coach/types";
+import "../design-system/tokens.css";
+import "../design-system/primitives.css";
 import "./career-coach-workspace.css";
 import "./career-coach-layout.css";
 import { useBetterMeAgent } from "../lib/betterme-agent/react";
@@ -62,6 +64,42 @@ const MODES = [
 const STATUS: Record<CoachTaskStatus, string> = { todo: "未开始", in_progress: "进行中", submitted: "已提交", self_completed: "本人自评完成" };
 const messageOf = (error: unknown) => error instanceof Error ? error.message : "操作未完成，请重试；原记录未被清除。";
 
+const coachSpotlightFrames = new WeakMap<HTMLElement, number>();
+function isReducedMotionPreferred(target?: HTMLElement) {
+  return typeof document !== "undefined" && (
+    document.documentElement.dataset.reduceMotion === "true" ||
+    document.documentElement.dataset.reducedMotion === "true" ||
+    Boolean(target?.closest('[data-reduced-motion="true"]')) ||
+    window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true
+  );
+}
+
+function handleCoachSpotlightMove(event: PointerEvent<HTMLElement>) {
+  if (event.pointerType === "touch" || isReducedMotionPreferred(event.currentTarget)) return;
+  const target = event.currentTarget;
+  const clientX = event.clientX;
+  const clientY = event.clientY;
+  if (coachSpotlightFrames.has(target)) return;
+  const frame = requestAnimationFrame(() => {
+    coachSpotlightFrames.delete(target);
+    const rect = target.getBoundingClientRect();
+    target.style.setProperty("--spot-x", `${clientX - rect.left}px`);
+    target.style.setProperty("--spot-y", `${clientY - rect.top}px`);
+    target.style.setProperty("--spot-opacity", "1");
+  });
+  coachSpotlightFrames.set(target, frame);
+}
+
+function handleCoachSpotlightLeave(event: PointerEvent<HTMLElement>) {
+  const target = event.currentTarget;
+  const pending = coachSpotlightFrames.get(target);
+  if (pending !== undefined) {
+    cancelAnimationFrame(pending);
+    coachSpotlightFrames.delete(target);
+  }
+  target.style.setProperty("--spot-opacity", "0");
+}
+
 function trainingSubmissionTitle(training: NonNullable<CoachSubmission["training"]>) {
   const round = training.round === "practice" ? "首练" : "换题复测";
   const note = training.transferEvidenceVersion ? " · 含下一练建议" : training.writingVersion ? " · 含作答点评" : "";
@@ -79,7 +117,7 @@ function Feedback({ value }: { value: CoachInterviewFeedback }) {
 function PlanContent({ plan }: { plan: CoachPlan }) {
   return <><p>{plan.goal}</p><div className="coach-pill-row"><span>{plan.durationWeeks} 周</span><span>每周 ≤ {plan.weeklyHours} 小时</span><span>{plan.phases.flatMap((phase) => phase.tasks).length} 项任务</span></div>
     {plan.phases.map((phase, index) => <section className="coach-phase" key={index}><header><span className="coach-step">{String(index + 1).padStart(2, "0")}</span><div><h3>{phase.title}</h3><small>第 {phase.startWeek}–{phase.endWeek} 周 · {phase.objective}</small></div></header>
-      {phase.tasks.map((task) => <details className="coach-task" key={task.id}><summary><span>第 {task.week} 周 · {task.title}</span><small>{task.minutes} 分钟</small></summary><p><strong>交付物：</strong>{task.deliverable}</p><Points title="验收条件" items={task.acceptanceCriteria} /><Points title="资源检索词（尚未联网核验）" items={task.resourceQueries} /></details>)}</section>)}
+      {phase.tasks.map((task) => <details className="coach-task" key={task.id}><summary><ChevronRight size={14} strokeWidth={1.75} className="bm-details-chevron" aria-hidden="true" /><span>第 {task.week} 周 · {task.title}</span><small>{task.minutes} 分钟</small></summary><p><strong>交付物：</strong>{task.deliverable}</p><Points title="验收条件" items={task.acceptanceCriteria} /><Points title="资源检索词（尚未联网核验）" items={task.resourceQueries} /></details>)}</section>)}
     <Points title="风险与调整" items={plan.risks} /><p className="coach-note">复盘节奏：{plan.reviewCadence}</p></>;
 }
 
@@ -397,6 +435,7 @@ function CareerCoachSession({ workspaceKey, embedded = false, onOpenResume, mode
 
   const modeCopy = { analysis: ["Career planning", "Find your next step"], resume: ["Resume suggestions", "Make real experience clearer"], plan: ["Learning plan", "Turn goals into weekly actions"], review: ["Progress review", "Review progress using evidence"], drill: ["Focused practice", "Keep answers and review evidence"], interview: ["Mock interview", "Practice one question at a time"] } as const;
   const localizedModes = MODES.map(item => ({ ...item, title: t(item.title, modeCopy[item.id][0]), subtitle: t(item.subtitle, modeCopy[item.id][1]) }));
+  const goalPreview = state.settings.goal.trim();
   const currentMode = localizedModes.find(item => item.id === mode)!;
   const visibleModes = embedded ? localizedModes.filter(item => mode === "plan" || mode === "review" ? item.id === "plan" || item.id === "review" : mode === "drill" || mode === "interview" ? item.id === "drill" || item.id === "interview" : item.id === mode) : localizedModes;
   return <section ref={workspaceElement} className="career-coach" aria-label={t("成长工作区", "Learning workspace")} data-mode={mode}>
@@ -404,7 +443,7 @@ function CareerCoachSession({ workspaceKey, embedded = false, onOpenResume, mode
       <header className="coach-header">
         <div className="coach-title"><currentMode.icon size={20} aria-hidden="true" /><div><h1>{currentMode.title}</h1><p>{currentMode.subtitle}</p></div></div>
         <div className="coach-header-right">
-          {visibleModes.length > 1 && <nav className="coach-tabs" aria-label={t("成长任务", "Learning tasks")}>{visibleModes.map(item => <button key={item.id} type="button" aria-pressed={mode === item.id} onClick={() => { if (!agent) invalidate(true); setMode(item.id); if (!busy) carriedSources.current = []; setError(undefined); }}><item.icon size={14} /><span>{item.title}</span></button>)}</nav>}
+          {visibleModes.length > 1 && <nav className="coach-tabs" aria-label={t("成长任务", "Learning tasks")}>{visibleModes.map(item => <button key={item.id} type="button" data-tone={item.id === "resume" || item.id === "review" || item.id === "drill" ? "warm" : "cool"} aria-pressed={mode === item.id} onClick={() => { if (!agent) invalidate(true); setMode(item.id); if (!busy) carriedSources.current = []; setError(undefined); }}><item.icon size={14} /><span>{item.title}</span></button>)}</nav>}
           <div className="coach-header-actions">{!embedded && onOpenResume && <button type="button" onClick={onOpenResume}>{t("打开简历", "Open resume")}</button>}<button type="button" onClick={exportState} disabled={!ready}><Download size={14} />{t("下载备份", "Download backup")}</button></div>
         </div>
       </header>
@@ -412,19 +451,41 @@ function CareerCoachSession({ workspaceKey, embedded = false, onOpenResume, mode
     {recovery.error && <div className="coach-recovery-alert"><WorkspaceRecoveryNotice {...recovery} /></div>}
     <div className="coach-layout">
       <aside className="coach-rail" aria-label={t("目标与授权设置", "Goals and permissions")}>
-        <details className="coach-setup" open={setupOpen} onToggle={event => setSetupOpen(event.currentTarget.open)}><summary><Target size={16} /><strong>目标与资料</strong><span>{state.settings.goal.trim() || "尚未设置目标，点击补充"}</span></summary><div className="coach-setup-body"><p className="coach-muted">各任务共用此目标，资料仅在你明确授权后发送。</p>
+        <details
+          className="coach-setup bm-spotlight-card bm-card-pattern-dots"
+          open={setupOpen}
+          onToggle={event => setSetupOpen(event.currentTarget.open)}
+          onPointerMove={handleCoachSpotlightMove}
+          onPointerLeave={handleCoachSpotlightLeave}
+        ><summary>
+          <span className="coach-rail-icon-well bm-icon-well" aria-hidden="true"><Target size={20} strokeWidth={1.75} className="coach-rail-icon" aria-hidden="true" /></span>
+          <span className="coach-rail-heading"><strong>{t("目标与资料", "Goal and sources")}</strong><span className="coach-rail-pill" data-status={goalPreview ? "complete" : "pending"}>{goalPreview ? t("已设置", "Set") : t("待补充", "Needed")}</span></span>
+          <ChevronDown size={15} className="coach-rail-chevron" aria-hidden="true" />
+          <span className="coach-rail-preview">{goalPreview || t("尚未设置目标，点击补充", "Add a goal for this stage")}</span>
+        </summary><div className="coach-setup-body"><p className="coach-muted">各任务共用此目标，资料仅在你明确授权后发送。</p>
           {agentSnapshot?.data.goal && agentSnapshot.data.goal !== state.settings.goal && <button type="button" disabled={busy || !ready} onClick={() => changeSettings({ goal: agentSnapshot.data.goal })}>把统一目标带入本阶段（保留原计划）</button>}
           <fieldset disabled={!ready || conflict}><label>本阶段目标<textarea value={state.settings.goal} maxLength={4000} rows={3} placeholder="例如：8 周内补齐接口设计与测试，准备全栈岗位面试" onChange={(event) => changeSettings({ goal: event.target.value })} /></label>
             <label>背景与限制<textarea value={state.settings.background} maxLength={6000} rows={3} placeholder="已有经验、希望改善的方面、时间或精力限制" onChange={(event) => changeSettings({ background: event.target.value })} /></label>
             <div className="coach-two-fields"><label>计划周数<input type="number" min={1} max={52} value={state.settings.durationWeeks} onChange={(event) => changeSettings({ durationWeeks: Math.min(52, Math.max(1, Number(event.target.value) || 1)) })} /></label><label>每周小时<input type="number" min={1} max={40} step={0.5} value={state.settings.weeklyHours} onChange={(event) => changeSettings({ weeklyHours: Math.min(40, Math.max(1, Number(event.target.value) || 1)) })} /></label></div>
             <label>面试轮数<input type="number" min={2} max={8} value={state.settings.interviewRounds} onChange={(event) => changeSettings({ interviewRounds: Math.min(8, Math.max(2, Number(event.target.value) || 2)) })} /></label>
           </fieldset>
+          <hr className="coach-glow-divider bm-glow-divider" aria-hidden="true" />
           <div className="coach-permissions"><h3><ShieldCheck size={15} />本次资料授权</h3><label><input type="checkbox" checked={shareResume} disabled={!resumeEditContext} onChange={(event) => { invalidate(true); setShareResume(event.target.checked); }} /><span>共享当前简历字段<small>{resumeEditContext ? "仅当前视图允许的简介、技能和经历" : "当前没有可共享的简历"}</small></span></label>
             <label><input type="checkbox" checked={shareJob} disabled={!job} onChange={(event) => { invalidate(true); setShareJob(event.target.checked); }} /><span>共享当前目标岗位<small>{job ? [job.company, job.title].filter(Boolean).join(" · ") : "可先回 JD 工作区选择岗位"}</small></span></label>
             <p>仅在点击生成时发送已选资料与本次输入，关闭授权不影响已有记录。</p></div>
+          <hr className="coach-glow-divider bm-glow-divider" aria-hidden="true" />
           <div className="coach-storage"><strong>只保存在此浏览器 · 当前简历视图</strong><p>{state.records.length} 条模型记录 · {state.submissions.length} 条学习提交</p><button type="button" className="coach-text-button" onClick={() => void reset()} disabled={!ready || busy}>清除成长记录</button></div>
         </div></details>
-        {agent && <details className="coach-agent-bar"><summary><strong>模型与记忆授权</strong><span>{shareAgentMemory ? "已授权成长记忆" : "未共享成长记忆"}</span></summary><div role="group" aria-label="本轮 Agent 与授权">
+        {agent && <details
+          className="coach-agent-bar bm-spotlight-card bm-card-pattern-dots"
+          onPointerMove={handleCoachSpotlightMove}
+          onPointerLeave={handleCoachSpotlightLeave}
+        ><summary>
+          <span className="coach-rail-icon-well bm-icon-well" aria-hidden="true"><ShieldCheck size={20} strokeWidth={1.75} className="coach-rail-icon" aria-hidden="true" /></span>
+          <span className="coach-rail-heading"><strong>{t("模型与记忆授权", "Model and memory access")}</strong><span className="coach-rail-pill" data-status={shareAgentMemory ? "complete" : undefined}>{shareAgentMemory ? t("已共享", "Shared") : t("未共享", "Private")}</span></span>
+          <ChevronDown size={15} className="coach-rail-chevron" aria-hidden="true" />
+          <span className="coach-rail-preview">{shareAgentMemory ? t("已授权成长记忆", "Growth memory access granted") : t("未共享成长记忆", "Growth memory stays private")}</span>
+        </summary><div role="group" aria-label="本轮 Agent 与授权">
           <div className="coach-agent-controls"><AgentModelControls config={llmConfig} disabled={busy} client={chatGptClient} /><AgentContinuityButton /></div>
           <AgentMemoryConsent scope="growth" checked={shareAgentMemory} onChange={setShareAgentMemory} />
         </div></details>}
@@ -434,23 +495,43 @@ function CareerCoachSession({ workspaceKey, embedded = false, onOpenResume, mode
       {!ready && <p role="status">正在读取本地成长记录…</p>}
       {persistenceError && <div className="coach-alert" role="alert"><strong>{conflict ? "检测到跨窗口保存冲突" : "本地记录尚未可靠保存"}</strong><p>{persistenceError}</p><p>请先下载备份。重新读取会用已保存版本替换本页草稿。</p><button type="button" onClick={() => { void (async () => { if (await confirmAction("已下载需要保留的草稿？重新读取会替换当前内容。", { title: "重新读取记录", confirmLabel: "重新读取" })) { invalidate(); void reload(); } })(); }}>重新读取记录</button></div>}
       {error && <div className="coach-alert" role="alert"><strong>{t("这一步尚未完成", "This step is incomplete")}</strong><p>{error}</p><button type="button" onClick={onOpenConfig}>{t("检查模型配置", "Check model configuration")}</button></div>}
-      {resumeCandidate && resumeCandidate.scope===scope && <section className="coach-alert"><strong>核对原任务后恢复</strong><p>{resumeCandidate.task.id} · {resumeCandidate.task.status} · 已用模型 {resumeCandidate.task.rootLedger?.usage.modelCalls??resumeCandidate.task.usage.modelCalls} 次；恢复沿用原账本。</p><details><summary>查看本次完整请求与已有输出</summary><pre style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere"}}>{JSON.stringify({request:resumeCandidate.request,partialOutput:resumeCandidate.task.partialOutput,outputArtifacts:resumeCandidate.task.outputArtifacts},null,2)}</pre></details><label><input type="checkbox" checked={resumeConsent} disabled={busy} onChange={event=>setResumeConsent(event.target.checked)} />我已核对以上目标、资料和当前底座，授权恢复原任务</label><button type="button" disabled={busy||!resumeConsent} onClick={()=>void run(resumeCandidate.request,resumeCandidate.apply,true,resumeCandidate.task.id)}>恢复原任务（保留已用额度）</button></section>}
+      {resumeCandidate && resumeCandidate.scope===scope && <section className="coach-alert"><strong>核对原任务后恢复</strong><p>{resumeCandidate.task.id} · {resumeCandidate.task.status} · 已用模型 {resumeCandidate.task.rootLedger?.usage.modelCalls??resumeCandidate.task.usage.modelCalls} 次；恢复沿用原账本。</p><details><summary><ChevronRight size={14} strokeWidth={1.75} className="bm-details-chevron" aria-hidden="true" /><span>查看本次完整请求与已有输出</span></summary><pre style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere"}}>{JSON.stringify({request:resumeCandidate.request,partialOutput:resumeCandidate.task.partialOutput,outputArtifacts:resumeCandidate.task.outputArtifacts},null,2)}</pre></details><label><input type="checkbox" checked={resumeConsent} disabled={busy} onChange={event=>setResumeConsent(event.target.checked)} />我已核对以上目标、资料和当前底座，授权恢复原任务</label><button type="button" disabled={busy||!resumeConsent} onClick={()=>void run(resumeCandidate.request,resumeCandidate.apply,true,resumeCandidate.task.id)}>恢复原任务（保留已用额度）</button></section>}
       {notice && <p className="coach-notice" role="status">{notice}</p>}
-      {(goal || state.activePlan || state.submissions.length > 0) && <div className="coach-journey" aria-label="成长进度"><span>{goal ? "目标已确认" : "目标待确认"}</span><span>{state.activePlan ? "方案已采纳" : "待制定学习方案"}</span><span>{state.submissions.length ? `已留存 ${state.submissions.length} 次实践` : "尚无实践记录"}</span></div>}
+      {(goal || state.activePlan || state.submissions.length > 0) && <div className="coach-journey" aria-label="成长进度">
+        <span data-complete={Boolean(goal)}>{goal ? t("目标已确认", "Goal confirmed") : t("目标待确认", "Confirm goal")}</span>
+        <span data-complete={Boolean(state.activePlan)}>{state.activePlan ? t("方案已采纳", "Plan adopted") : t("待制定学习方案", "Create a plan")}</span>
+        <span data-complete={state.submissions.length > 0}>{state.submissions.length ? t(`已留存 ${state.submissions.length} 次实践`, `Practice records: ${state.submissions.length}`) : t("尚无实践记录", "No practice recorded")}</span>
+      </div>}
       {busy && <div className="coach-running" role="status"><span className="coach-busy-dot" />{t(`等待已选模型 · ${elapsed} 秒`, `Waiting for the selected model · ${elapsed}s`)}{elapsed >= 30 ? t(" · 耗时较长，可停止后核对原任务，未切换提供方", " · Taking longer; stop and review the original task. Provider unchanged.") : ""}<button type="button" onClick={() => invalidate(true)}><X size={16} />{t("取消生成", "Cancel generation")}</button></div>}
 
       {(mode === "analysis" || mode === "resume" || mode === "plan") && modeRecords.length > 1 && <label>查看本类历史结果<select value={latest?.id ?? ""} disabled={disabled} onChange={(event) => setSelectedRecordId(event.target.value)}>{modeRecords.map((record) => <option key={record.id} value={record.id}>{new Date(record.createdAt).toLocaleString()} · {record.payload.kind === "plan" ? record.payload.title : record.payload.kind === "analysis" || record.payload.kind === "resume" ? record.payload.summary.slice(0, 45) : record.mode}</option>)}</select></label>}
-      {(mode === "analysis" || mode === "resume" || mode === "plan") && <section className="coach-compose">
-        {mode === "plan" && !goal && <p className="coach-note">需要先核对目标理解。<button type="button" onClick={() => setMode("analysis")}>去对齐目标</button></p>}
-        <p>        {mode === "analysis" ? "从目标、约束和证据出发。" : mode === "resume" ? "只调整表达，不改变事实。" : "把目标拆成可执行的周期。"}</p>
+      {(mode === "analysis" || mode === "resume" || mode === "plan") && <section className="coach-compose bm-gradient-border bm-card-pattern-dots">
+        <header className="coach-compose-head">
+          <span className="coach-compose-icon-well bm-icon-well" aria-hidden="true"><currentMode.icon size={20} strokeWidth={1.75} /></span>
+          <div className="coach-compose-copy">
+            <h2>{currentMode.title}</h2>
+            <p>{mode === "analysis" ? t("从目标、约束和证据出发。", "Start with your goals, constraints, and evidence.") : mode === "resume" ? t("只调整表达，不改变事实。", "Refine the wording while preserving the facts.") : t("把目标拆成可执行的周期。", "Break your goal into actionable stages.")}</p>
+          </div>
+        </header>
+        {mode === "plan" && !goal && <div className="coach-nudge-strip">
+          <Compass size={17} aria-hidden="true" />
+          <span>{goalPreview ? t("需要先核对目标理解。", "Review your goal before generating a plan.") : t("先补充本阶段目标，再核对目标理解。", "Set a goal for this stage, then review it.")}</span>
+          <div className="coach-nudge-actions">
+            {!goalPreview && <button type="button" onClick={() => setSetupOpen(true)}>{t("设置目标", "Set goal")}</button>}
+            <button type="button" onClick={() => setMode("analysis")}>{t("去对齐目标", "Review goal")}</button>
+          </div>
+        </div>}
         {mode === "plan" && state.activePlan && <p className="coach-note">{reusablePlan ? `本次会一并发送已采纳方案「${state.activePlan.plan.title}」用于调整；发送前核对来源授权，不会自动替换。` : "旧计划源资料的共享范围已变化，本次不发送旧计划；仍保留在本地，可在当前授权下生成新方案。"}</p>}
         <label>{mode === "analysis" ? "本轮问题或补充回答" : mode === "resume" ? "希望怎样改善表达" : "本轮学习重点"}<textarea value={input} rows={3} maxLength={12000} disabled={disabled} placeholder={mode === "analysis" ? "例如：我想提高收入，但希望保持可持续的工作节奏，应该先补什么？" : mode === "resume" ? "例如：让职责描述更明确，保持事实与原意" : "例如：优先练接口设计、异常处理和自动化测试"} onChange={(event) => setInput(event.target.value)} /></label>
-        <button type="button" className="coach-primary" disabled={disabled || (mode === "resume" && !shareResume)} onClick={() => mode === "analysis" ? generateAnalysis() : void run({ ...makeRequest(mode), ...(mode === "plan" ? { plan: reusablePlan } : {}) })}><Sparkles size={17} />{mode === "analysis" ? "开始规划分析" : "resume" === mode ? "生成修改建议" : "生成学习方案"}<ArrowRight size={16} /></button>
-        {mode === "resume" && !shareResume && <div className="coach-prerequisite"><ShieldCheck size={16} /><span>{resumeEditContext ? "生成前，需要你授权使用当前简历。" : "请先打开简历，添加需要优化的真实经历。"}</span><button type="button" onClick={() => setSetupOpen(true)}>查看资料授权</button></div>}
-        {mode !== "resume" && !state.settings.goal.trim() && <div className="coach-prerequisite"><Target size={16} /><span>先补充本阶段目标，让建议更有针对性。</span><button type="button" onClick={() => setSetupOpen(true)}>设置目标</button></div>}
+        <hr className="coach-glow-divider bm-glow-divider" aria-hidden="true" />
+        <div className="coach-compose-footer">
+          {mode === "resume" && !shareResume && <div className="coach-prerequisite"><ShieldCheck size={16} /><span>{resumeEditContext ? "生成前，需要你授权使用当前简历。" : "请先打开简历，添加需要优化的真实经历。"}</span><button type="button" onClick={() => setSetupOpen(true)}>查看资料授权</button></div>}
+          {mode === "analysis" && !goalPreview && <div className="coach-prerequisite"><Target size={16} /><span>先补充本阶段目标，让建议更有针对性。</span><button type="button" onClick={() => setSetupOpen(true)}>设置目标</button></div>}
+          <button type="button" className="coach-primary" disabled={disabled || (mode === "resume" && !shareResume)} onClick={() => mode === "analysis" ? generateAnalysis() : void run({ ...makeRequest(mode), ...(mode === "plan" ? { plan: reusablePlan } : {}) })}><Sparkles size={17} />{mode === "analysis" ? "开始规划分析" : "resume" === mode ? "生成修改建议" : "生成学习方案"}<ArrowRight size={16} /></button>
+        </div>
       </section>}
       {latest && (mode === "analysis" || mode === "resume" || mode === "plan") && <div className="coach-result-meta"><span>模型参考 · {latest.model.name}</span><span>{new Date(latest.createdAt).toLocaleString()} · {latest.basis.resumeShared ? "含简历" : "无简历"} / {latest.basis.jobShared ? "含岗位" : "无岗位"}</span></div>}
-      {mode === "analysis" && (analysis ? <section className="coach-result"><h3>本轮判断</h3><p className="coach-summary">{analysis.summary}</p><div className="coach-direction-grid">{analysis.directions.map((direction, index) => <article key={index}><span className="coach-kicker">方向 {index + 1}</span><h3>{direction.title}</h3><p>{direction.reason}</p><Points title="材料依据" items={direction.evidence} /><Points title="需要权衡" items={direction.tradeoffs} /></article>)}</div><Points title="已有优势" items={analysis.strengths} />
+      {mode === "analysis" && (analysis ? <section className="coach-result"><h3>本轮判断</h3><p className="coach-summary">{analysis.summary}</p><div className="coach-direction-grid">{analysis.directions.map((direction, index) => <article key={index} className="bm-spotlight-card bm-card-pattern-dots" onPointerMove={handleCoachSpotlightMove} onPointerLeave={handleCoachSpotlightLeave}><span className="coach-kicker">方向 {index + 1}</span><h3>{direction.title}</h3><p>{direction.reason}</p><Points title="材料依据" items={direction.evidence} /><Points title="需要权衡" items={direction.tradeoffs} /></article>)}</div><Points title="已有优势" items={analysis.strengths} />
         {analysis.gaps.length > 0 && <div className="coach-gap-list"><h3>值得补充或练习</h3>{analysis.gaps.map((gap, index) => <div key={index}><span className="coach-badge">{gap.status === "unknown" ? "尚无依据，不代表不会" : "建议练习"}</span><strong>{gap.skill}</strong><p>{gap.reason}</p></div>)}</div>}
         {analysis.questions.map((question, index) => <div className="coach-question" key={index}><h3>{question.question}</h3><p>{question.why}</p><div className="coach-choice-row">{[...question.options, "都不符合，我来补充"].map((option, choice) => <button type="button" key={choice} disabled={disabled} onClick={() => setInput((current) => `${current}${current ? "\n" : ""}${question.question}：${option}`)}>{option}</button>)}</div></div>)}
         {analysis.questions.length > 0 && <p className="coach-note">选项只填入上方输入框，核对后点击「开始规划分析」提交；支持自由补充，不限制对齐轮数。</p>}<Points title="下一步行动" items={analysis.nextActions} />
@@ -463,17 +544,17 @@ function CareerCoachSession({ workspaceKey, embedded = false, onOpenResume, mode
         {candidate && latest ? <section className="coach-result"><div className="coach-section-heading"><h3>{candidate.title}</h3><span className="coach-badge">{state.activePlan?.id === latest.id ? "已采纳" : "候选方案 · 尚未执行"}</span></div><PlanContent plan={candidate} />
           {state.activePlan && state.activePlan.id !== latest.id && <div className="coach-feedback"><h4>与当前方案的实际差异</h4><Points title="新增或修改的任务" items={planChanges(state.activePlan.plan, candidate).added} /><Points title="不再沿用的任务（旧进度保留）" items={planChanges(state.activePlan.plan, candidate).removed} /><p>{planChanges(state.activePlan.plan, candidate).goalChanged ? "计划目标有调整；" : "计划目标未变；"}{planChanges(state.activePlan.plan, candidate).budgetChanged ? "时间预算已调整" : "时间预算未变"}</p></div>}
           <button type="button" className="coach-primary" disabled={disabled || state.activePlan?.id === latest.id} onClick={() => void adopt()}><Check size={17} />{state.activePlan?.id === latest.id ? "已采纳此方案" : state.activePlan ? "确认替换当前方案" : "采纳此学习方案"}</button></section> : <Empty title="让长期目标有每周的落点" text="设置周期与可用时间，生成包含阶段、任务、交付物和验收条件的方案。模型超出时间预算的结果不会被采用。" />}
-        {!!state.planHistory?.length && <details className="coach-result"><summary>旧计划与进度 · {state.planHistory.length} 版</summary><div className="coach-history-scroll">{[...state.planHistory].reverse().map((version, index) => <details key={`${version.id}:${index}`}><summary>{version.plan.title} · {version.startDate}</summary><PlanContent plan={version.plan} /><p>原任务状态：{Object.entries(version.progress).map(([id, item]) => `${id}：${STATUS[item.status]}`).join("；")}</p><p>关联提交：{state.submissions.filter(item => item.planId === version.id).length} 次</p>
-          {state.submissions.filter(item => item.planId === version.id).map(item => <details key={item.id}><summary>{new Date(item.createdAt).toLocaleString()} · {item.practice ? `实际测试 ${item.practice.checks.filter(check => check.passed).length}/${item.practice.checks.length}` : item.training ? trainingSubmissionTitle(item.training) : "本人提交证据"}</summary>{item.training ? <SavedTrainingEvidence text={item.evidence} /> : <pre className="coach-code">{item.evidence}</pre>}{item.practice && <details><summary>完整提交代码</summary><pre className="coach-code">{item.practice.source}</pre></details>}<p>当次模型参考：{JSON.stringify(state.records.find(record => record.id === item.feedbackRecordId)?.payload ?? "未评价")}</p></details>)}
+        {!!state.planHistory?.length && <details className="coach-result"><summary><ChevronRight size={14} strokeWidth={1.75} className="bm-details-chevron" aria-hidden="true" /><span>旧计划与进度 · {state.planHistory.length} 版</span></summary><div className="coach-history-scroll">{[...state.planHistory].reverse().map((version, index) => <details key={`${version.id}:${index}`}><summary><ChevronRight size={14} strokeWidth={1.75} className="bm-details-chevron" aria-hidden="true" /><span>{version.plan.title} · {version.startDate}</span></summary><PlanContent plan={version.plan} /><p>原任务状态：{Object.entries(version.progress).map(([id, item]) => `${id}：${STATUS[item.status]}`).join("；")}</p><p>关联提交：{state.submissions.filter(item => item.planId === version.id).length} 次</p>
+          {state.submissions.filter(item => item.planId === version.id).map(item => <details key={item.id}><summary><ChevronRight size={14} strokeWidth={1.75} className="bm-details-chevron" aria-hidden="true" /><span>{new Date(item.createdAt).toLocaleString()} · {item.practice ? `实际测试 ${item.practice.checks.filter(check => check.passed).length}/${item.practice.checks.length}` : item.training ? trainingSubmissionTitle(item.training) : "本人提交证据"}</span></summary>{item.training ? <SavedTrainingEvidence text={item.evidence} /> : <pre className="coach-code">{item.evidence}</pre>}{item.practice && <details><summary><ChevronRight size={14} strokeWidth={1.75} className="bm-details-chevron" aria-hidden="true" /><span>完整提交代码</span></summary><pre className="coach-code">{item.practice.source}</pre></details>}<p>当次模型参考：{JSON.stringify(state.records.find(record => record.id === item.feedbackRecordId)?.payload ?? "未评价")}</p></details>)}
         </details>)}</div></details>}
         <CareerTrainingPanel state={state} job={job} confirmedGoal={goal?.goal}
           selectedTaskId={selectedTask?.id} onSelectTask={setTaskId}
           requested={modeRequest?.trainingRequirement} onUseRequirement={useTrainingRequirement}
           disabled={disabled || Boolean(persistenceError)} onBind={bindTrainingTarget} onReview={reviewTrainingEvidence} /></>}
       {mode === "review" && (state.activePlan ? <>
-        <div className="coach-metrics"><div><strong>{progress.selfCompleted}/{progress.total}</strong><span>本人自评完成</span></div><div><strong>{progress.submitted}</strong><span>待本人核对的提交</span></div><div><strong>{progress.overdue}</strong><span>已过计划周界</span></div><div><strong>{progress.totalMinutes}</strong><span>记录投入 / 分钟</span></div></div>
+        <div className="coach-metrics"><div className="bm-spotlight-card bm-card-pattern-dots" onPointerMove={handleCoachSpotlightMove} onPointerLeave={handleCoachSpotlightLeave}><strong>{progress.selfCompleted}/{progress.total}</strong><span>本人自评完成</span></div><div className="bm-spotlight-card bm-card-pattern-dots" onPointerMove={handleCoachSpotlightMove} onPointerLeave={handleCoachSpotlightLeave}><strong>{progress.submitted}</strong><span>待本人核对的提交</span></div><div className="bm-spotlight-card bm-card-pattern-dots" onPointerMove={handleCoachSpotlightMove} onPointerLeave={handleCoachSpotlightLeave}><strong>{progress.overdue}</strong><span>已过计划周界</span></div><div className="bm-spotlight-card bm-card-pattern-dots" onPointerMove={handleCoachSpotlightMove} onPointerLeave={handleCoachSpotlightLeave}><strong>{progress.totalMinutes}</strong><span>记录投入 / 分钟</span></div></div>
         <p className="coach-note">当前方案：{state.activePlan.plan.title}</p>
-        <section className="coach-compose"><label>选择学习任务<select value={selectedTask?.id ?? ""} onChange={(event) => setTaskId(event.target.value)} disabled={disabled}>{tasks.map((task) => <option key={task.id} value={task.id}>第 {task.week} 周 · {task.title}</option>)}</select></label>
+        <section className="coach-compose bm-gradient-border bm-card-pattern-dots"><label>选择学习任务<select value={selectedTask?.id ?? ""} onChange={(event) => setTaskId(event.target.value)} disabled={disabled}>{tasks.map((task) => <option key={task.id} value={task.id}>第 {task.week} 周 · {task.title}</option>)}</select></label>
           {selectedTask && <><p><strong>交付物：</strong>{selectedTask.deliverable}</p><Points title="本人验收条件" items={selectedTask.acceptanceCriteria} /><label>任务状态<select aria-label="任务状态" value={state.activePlan.progress[selectedTask.id]?.status ?? "todo"} disabled={disabled} onChange={(event) => changeTaskStatus(event.target.value as CoachTaskStatus)}>{Object.entries(STATUS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label></>}
           <label>学习证据<textarea value={evidence} onChange={(event) => setEvidence(event.target.value)} maxLength={12000} rows={5} placeholder="粘贴实际实现说明、代码片段、测试结果或自己的解释。只有链接时，模型不能宣称已访问验证。" /></label>
           <label>本次投入分钟<input type="number" min={0} max={1440} value={minutes} onChange={(event) => setMinutes(Math.min(1440, Math.max(0, Math.round(Number(event.target.value) || 0))))} /></label>
@@ -481,11 +562,11 @@ function CareerCoachSession({ workspaceKey, embedded = false, onOpenResume, mode
         </section><section className="coach-result"><h3>当前任务的学习提交</h3>{submissions.length === 0 && <p>还没有提交。完成一小步后，把可阅读的证据留在这里。</p>}{[...submissions].reverse().map((submission) => {
           const record = state.records.find((item) => item.id === submission.feedbackRecordId);
           const feedback = record?.payload.kind === "review" ? record.payload : undefined;
-          return <article className="coach-submission" key={submission.id}><small>{new Date(submission.createdAt).toLocaleString()} · {submission.minutes} 分钟{ submission.practice ? ` · 实际测试 ${submission.practice.checks.filter(check => check.passed).length}/${submission.practice.checks.length}` : submission.training ? ` · ${trainingSubmissionTitle(submission.training)}` : " · 本人提交，未自动运行"}</small><details><summary>查看本次证据与代码</summary>{submission.training ? <SavedTrainingEvidence text={submission.evidence} /> : <pre className="coach-code coach-history-scroll">{submission.evidence}</pre>}</details>{feedback ? <div className="coach-feedback"><span className="coach-badge">{({ insufficient: "证据不足", needs_revision: "还需修改", ready_for_self_check: "可以进入本人自查" })[feedback.evidenceAssessment]}</span><p>{feedback.summary}</p><Points title="证据中的优势" items={feedback.strengths} /><Points title="改进建议" items={feedback.improvements} /><Points title="下一步" items={feedback.nextActions} /><Points title="本人核对问题" items={feedback.checkQuestions} />
+          return <article className="coach-submission" key={submission.id}><small>{new Date(submission.createdAt).toLocaleString()} · {submission.minutes} 分钟{ submission.practice ? ` · 实际测试 ${submission.practice.checks.filter(check => check.passed).length}/${submission.practice.checks.length}` : submission.training ? ` · ${trainingSubmissionTitle(submission.training)}` : " · 本人提交，未自动运行"}</small><details><summary><ChevronRight size={14} strokeWidth={1.75} className="bm-details-chevron" aria-hidden="true" /><span>查看本次证据与代码</span></summary>{submission.training ? <SavedTrainingEvidence text={submission.evidence} /> : <pre className="coach-code coach-history-scroll">{submission.evidence}</pre>}</details>{feedback ? <div className="coach-feedback"><span className="coach-badge">{({ insufficient: "证据不足", needs_revision: "还需修改", ready_for_self_check: "可以进入本人自查" })[feedback.evidenceAssessment]}</span><p>{feedback.summary}</p><Points title="证据中的优势" items={feedback.strengths} /><Points title="改进建议" items={feedback.improvements} /><Points title="下一步" items={feedback.nextActions} /><Points title="本人核对问题" items={feedback.checkQuestions} />
             <button type="button" disabled={disabled} onClick={() => carryToPlan(`本人请求基于这次提交和模型参考反馈调整方案；不要当能力认证：\n提交ID：${submission.id}\n${submission.evidence}\n反馈：${feedback.summary}\n${feedback.nextActions.join("\n")}`, record)}>用实践反馈调整方案</button></div> : <p className="coach-muted">已保留提交，尚无模型反馈。</p>}<button type="button" disabled={disabled} onClick={() => reviewSubmission(submission)}>{submission.training ? "共享练习证据并请求反馈" : feedback ? "重新请求反馈" : "请求模型反馈"}</button></article>;
         })}</section></> : <Empty title="先采纳一份学习方案" text="学习监督只跟踪你明确采纳的任务。到学习方案生成并采纳后，再提交证据、复盘和自评完成。" action={<button type="button" className="coach-primary" onClick={() => setMode("plan")}>去制定学习方案<ArrowRight size={16} /></button>} />)}
       {mode === "interview" && <>
-        <div className="coach-compose"><p>每轮一题，本场上限 {interview?.totalRounds ?? state.settings.interviewRounds} 轮。</p><label className="coach-consent"><input type="checkbox" checked={adaptiveInterview} disabled={disabled} onChange={event => setAdaptiveInterview(event.target.checked)} />新一场启用自适应追问与提前总结</label><div className="coach-inline-actions"><button type="button" className="coach-primary" disabled={disabled} onClick={() => { void startInterview(); }}><MessageSquare size={17} />{interview ? "重新开始面试" : "开始模拟面试"}</button>{interview?.status === "active" && <button type="button" onClick={() => { invalidate(true); mutate((current) => ({ ...current, interview: current.interview ? { ...current.interview, status: "stopped" } : undefined })); }}>停止本轮面试</button>}</div>
+        <div className="coach-compose bm-gradient-border bm-card-pattern-dots"><p>每轮一题，本场上限 {interview?.totalRounds ?? state.settings.interviewRounds} 轮。</p><label className="coach-consent"><input type="checkbox" checked={adaptiveInterview} disabled={disabled} onChange={event => setAdaptiveInterview(event.target.checked)} />新一场启用自适应追问与提前总结</label><div className="coach-inline-actions"><button type="button" className="coach-primary" disabled={disabled} onClick={() => { void startInterview(); }}><MessageSquare size={17} />{interview ? "重新开始面试" : "开始模拟面试"}</button>{interview?.status === "active" && <button type="button" onClick={() => { invalidate(true); mutate((current) => ({ ...current, interview: current.interview ? { ...current.interview, status: "stopped" } : undefined })); }}>停止本轮面试</button>}</div>
           {!state.settings.goal.trim() && <div className="coach-prerequisite"><Target size={15} /><span>设置目标岗位或想练习的方向，再开始面试。</span><button type="button" onClick={() => setSetupOpen(true)}>设置目标</button></div>}
         </div>
         {interviewChanged && <p className="coach-alert" role="alert">面试使用的简历或岗位授权已变化。请恢复原资料授权后继续，或下载记录后重新开始；不会把新旧上下文静默混合。</p>}
@@ -496,7 +577,7 @@ function CareerCoachSession({ workspaceKey, embedded = false, onOpenResume, mode
             <div className="coach-inline-actions"><button type="button" className="coach-primary" disabled={disabled || interviewChanged} onClick={submitAnswer}>{interview.question ? "提交回答并继续" : "重试本轮生成"}<ArrowRight size={16} /></button>{interview.question && interview.turns.length > 0 && <button type="button" disabled={disabled || interviewChanged || Boolean(answer.trim())} onClick={() => requestInterview(interview)}>重新生成上一题反馈与本题</button>}</div></div>}
           {interview.status === "completed" && interviewSummary?.payload.kind === "interview" && interviewSummary.payload.complete && <div className="coach-final-summary"><h3>面试复盘</h3><p>{interviewSummary.payload.summary}</p><Points title="建议继续练习" items={interviewSummary.payload.nextActions} /><button type="button" disabled={disabled} onClick={() => { if (interviewSummary.payload.kind === "interview") carryToPlan(`请先核对这次模拟面试的参考反馈，再调整学习重点：\n${interviewSummary.payload.summary}\n${interviewSummary.payload.nextActions.join("\n")}`, interviewSummary); }}>用面试反馈调整方案<ArrowRight size={16} /></button></div>}
         </section>}
-        {!!state.interviewHistory?.length && <details className="coach-result"><summary>历史面试 · {state.interviewHistory.length} 场</summary><div className="coach-history-scroll">{state.interviewHistory.map(item => <article key={item.id}><h3>{item.id.slice(0, 8)} · {item.turns.length} 次作答</h3>{item.turns.map((turn, index) => <div key={index}><p>{turn.question}</p><p className="coach-prewrap">{turn.answer}</p>{turn.feedback && <Feedback value={turn.feedback} />}</div>)}{item.draft && <p>保留的草稿：{item.draft}</p>}</article>)}</div></details>}
+        {!!state.interviewHistory?.length && <details className="coach-result"><summary><ChevronRight size={14} strokeWidth={1.75} className="bm-details-chevron" aria-hidden="true" /><span>历史面试 · {state.interviewHistory.length} 场</span></summary><div className="coach-history-scroll">{state.interviewHistory.map(item => <article key={item.id}><h3>{item.id.slice(0, 8)} · {item.turns.length} 次作答</h3>{item.turns.map((turn, index) => <div key={index}><p>{turn.question}</p><p className="coach-prewrap">{turn.answer}</p>{turn.feedback && <Feedback value={turn.feedback} />}</div>)}{item.draft && <p>保留的草稿：{item.draft}</p>}</article>)}</div></details>}
       </>}
       {state.activePlan && selectedTask && <div hidden={mode !== "review"}>
         <CareerPractice key={`${state.activePlan.id}:${selectedTask.id}`} disabled={!ready || conflict || busy}
@@ -519,5 +600,25 @@ function CareerCoachSession({ workspaceKey, embedded = false, onOpenResume, mode
 }
 
 function Empty({ title, text, action }: { title: string; text: string; action?: React.ReactNode }) {
-  return <div className="coach-empty"><div className="coach-empty-mark"><Compass size={16} strokeWidth={1.6} /></div><div className="coach-empty-copy"><h3>{title}</h3><p>{text}</p></div>{action}</div>;
+  return (
+    <div
+      className="coach-empty bm-spotlight-card bm-card-pattern-dots"
+      onPointerMove={handleCoachSpotlightMove}
+      onPointerLeave={handleCoachSpotlightLeave}
+    >
+      <div className="coach-empty-mark bm-icon-well" aria-hidden="true">
+        <Compass size={20} strokeWidth={1.75} />
+      </div>
+      <div className="coach-empty-copy">
+        <h3>{title}</h3>
+        <p>{text}</p>
+      </div>
+      {action && (
+        <>
+          <hr className="coach-glow-divider bm-glow-divider" aria-hidden="true" />
+          <div className="coach-empty-action">{action}</div>
+        </>
+      )}
+    </div>
+  );
 }

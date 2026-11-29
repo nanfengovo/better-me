@@ -1,5 +1,6 @@
 import { BookmarkPlus, Edit3, ExternalLink, MapPin } from "lucide-react";
 import type { DrawerJobContext } from "../JdMatchDrawer";
+import { safeHref } from "../../lib/safe-href";
 
 type Translate = (chinese: string, english: string) => string;
 
@@ -50,17 +51,20 @@ export function AgentActiveJobHeader({
                 {jobView.salary}
               </span>
             ) : null}
-            {jobView.sourceUrl ? (
-              <a
-                href={jobView.sourceUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className={`inline-flex items-center gap-0.5 hover:underline ${isDark ? "text-emerald-300" : "text-emerald-700"}`}
-              >
-                {jobView.sourcePlatform || t("来源", "Source")}
-                <ExternalLink size={10} />
-              </a>
-            ) : null}
+            {(() => {
+              const safeSourceUrl = safeHref(jobView.sourceUrl);
+              return safeSourceUrl ? (
+                <a
+                  href={safeSourceUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className={`inline-flex items-center gap-0.5 hover:underline ${isDark ? "text-emerald-300" : "text-emerald-700"}`}
+                >
+                  {jobView.sourcePlatform || t("来源", "Source")}
+                  <ExternalLink size={10} />
+                </a>
+              ) : null;
+            })()}
           </div>
         </div>
         <div className="flex items-center gap-1 shrink-0">
@@ -68,7 +72,7 @@ export function AgentActiveJobHeader({
             <button
               type="button"
               onClick={onEdit}
-              className={`agent-btn-press inline-flex items-center gap-1 text-[11px] px-2 py-1 rounded-lg border cursor-pointer ${
+              className={`agent-btn-press inline-flex h-7 items-center gap-1 text-[11px] px-2.5 rounded-lg border transition-colors duration-150 cursor-pointer ${
                 isDark
                   ? "text-[var(--ui-text-secondary,#c7cad4)] border-[var(--ui-border,#484b58)] hover:text-white"
                   : "text-slate-600 border-slate-200 bg-white hover:text-slate-900"

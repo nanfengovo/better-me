@@ -1,6 +1,7 @@
 import { useId, useState } from "react";
 import { z } from "zod";
 import type { ContributionLead, UnderstandingSession } from "@better-me/agent-contracts";
+import { capturePrivateStorage } from "../lib/identity";
 import { ContributionDraftSchema, contributionSupplement, emptyContributionDraft, type ContributionDraft } from "../lib/project-contribution";
 
 type Props = { session: UnderstandingSession; lead: ContributionLead; enabled: boolean;
@@ -10,9 +11,10 @@ const StoredDraftSchema = z.object({ summaryHash: z.string(), draft: Contributio
 /** Mounted by versioned lead identity; no model request or résumé mutation occurs here. */
 export function ProjectContributionReview({ session, lead, enabled, onDiscuss, onPrepare }: Props) {
   const uid = useId();
+  const [storage] = useState(() => capturePrivateStorage());
   const storageKey = `betterme.contribution.v1:${session.id}:${lead.id}`;
   const [restored] = useState(() => {
-    try { const raw = localStorage.getItem(storageKey); if (raw) return { ...StoredDraftSchema.parse(JSON.parse(raw)), error: "" }; }
+    try { const raw = storage.getItem(storageKey); if (raw) return { ...StoredDraftSchema.parse(JSON.parse(raw)), error: "" }; }
     catch { return { summaryHash: session.summaryHash ?? "", draft: emptyContributionDraft(), error: "贡献草稿未能恢复；原记录没有被自动覆盖，请先保留重要输入。" }; }
     return { summaryHash: session.summaryHash ?? "", draft: emptyContributionDraft(), error: "" };
   });
@@ -21,7 +23,7 @@ export function ProjectContributionReview({ session, lead, enabled, onDiscuss, o
   const [error, setError] = useState(restored.error);
   function update(patch: Partial<ContributionDraft>) {
     const next = { ...draft, ...patch }; setDraft(next); setChecked(false);
-    try { localStorage.setItem(storageKey, JSON.stringify({ summaryHash: session.summaryHash ?? "", draft: next })); setError(""); }
+    try { storage.setItem(storageKey, JSON.stringify({ summaryHash: session.summaryHash ?? "", draft: next })); setError(""); }
     catch { setError("贡献草稿尚未保存，请保留输入；不会写入简历或自动发送。"); }
   }
   const supplement = contributionSupplement(draft);

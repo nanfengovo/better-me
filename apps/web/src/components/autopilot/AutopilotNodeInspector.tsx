@@ -68,7 +68,7 @@ export function AutopilotNodeInspector({
         {node.cmdDetail}
       </div>
 
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[10.5px] font-mono">
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[10.5px] font-mono tabular-nums">
         <div className={`p-2 rounded-lg border ${isLight ? "bg-white border-slate-200 text-slate-800" : "bg-black/50 border-white/10 text-slate-200"}`}>
           <div className="opacity-65">{t("求职任务总数", "All career tasks")}</div>
           <div className="font-bold mt-0.5 flex items-center gap-1">
@@ -136,7 +136,7 @@ export function AutopilotNodeInspector({
             <button
               type="button"
               onClick={onAnalyzeActiveJob}
-              className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-gradient-to-r from-amber-400 to-cyan-400 text-slate-950 hover:brightness-110 shadow transition flex items-center gap-1"
+              className="studio-dock-pill-active px-3.5 py-1.5 rounded-full text-[11px] font-bold transition-[transform,opacity,box-shadow] duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] active:scale-[0.97] flex items-center gap-1"
             >
               <span>{t("送入顾问执行", "Run in advisor")}</span>
               <ArrowUpRight className="w-3.5 h-3.5" />
@@ -146,7 +146,7 @@ export function AutopilotNodeInspector({
             <button
               type="button"
               onClick={onOpenActiveRecord}
-              className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition ${isLight ? "bg-white border-slate-300 text-slate-800 hover:bg-slate-100" : "bg-white/10 border-white/15 text-slate-100 hover:bg-white/15"}`}
+              className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-[transform,opacity,border-color] duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] active:scale-[0.97] ${isLight ? "bg-white border-slate-300 text-slate-800 hover:bg-slate-100" : "bg-white/10 border-white/15 text-slate-100 hover:bg-white/15"}`}
             >
               {t("核对岗位记录", "Open opportunity")}
             </button>
@@ -155,7 +155,7 @@ export function AutopilotNodeInspector({
             <button
               type="button"
               onClick={onOpenOpportunitySources}
-              className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition ${isLight ? "bg-white border-slate-300 text-slate-800 hover:bg-slate-100" : "bg-white/10 border-white/15 text-slate-100 hover:bg-white/15"}`}
+              className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-[transform,opacity,border-color] duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] active:scale-[0.97] ${isLight ? "bg-white border-slate-300 text-slate-800 hover:bg-slate-100" : "bg-white/10 border-white/15 text-slate-100 hover:bg-white/15"}`}
             >
               {t("打开真实岗位库", "Open opportunities")}
             </button>

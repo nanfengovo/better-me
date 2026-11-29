@@ -78,6 +78,12 @@ function coachResult(request: CoachRequest): CoachGeneration {
 }
 const accountState: ChatGptState = { profiles: [{ id: "isolated-account", label: "虚构账号 · 非真实授权", state: "connected" }], usageUrl: "https://chatgpt.com/settings/usage", automaticBillingFallback: false };
 const accountClient: ChatGptClient = {
+  selectProfile: async id => { accountState.activeProfileId = id; return structuredClone(accountState); },
+  removeProfile: async id => {
+    accountState.profiles = accountState.profiles.filter(profile => profile.id !== id);
+    if (accountState.activeProfileId === id) delete accountState.activeProfileId;
+    return { revocation: "no-local-session", state: structuredClone(accountState) };
+  },
   state: async () => structuredClone(accountState), models: async () => [{ slug: "synthetic-gpt", displayName: "隔离 GPT 提供方" }], retry: async () => { fixture.quota = false; accountState.profiles[0]!.issue = undefined; return structuredClone(accountState); },
   signIn: async () => { throw new Error("隔离夹具不触发真实登录"); }, cancelSignIn: async () => structuredClone(accountState), signOut: async () => ({ remoteRevoked: true, state: { ...accountState, profiles: [] } }),
   respond: async (input: ChatGptResponseRequest, signal) => {

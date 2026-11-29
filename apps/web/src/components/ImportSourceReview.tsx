@@ -10,7 +10,7 @@ function isWrappedContinuationLine(prevText: string, nextText: string): boolean 
   const prev = prevText.trim();
   const next = nextText.trim();
   if (!prev || !next) return false;
-  if (/^(?:内容|个人职责|主要职责|工作职责|职责|业绩|主要业绩|项目业绩|成果|核心项目|项目名称|项目背景|项目简介|项目内容|代码库|技术栈)\s*[：:]/.test(prev)) return false;
+  if (/^(?:内容|个人职责|主要职责|工作职责|职责|业绩|主要业绩|项目业绩|成果|核心项目|项目名称|代码库|技术栈)\s*[：:]/.test(prev)) return false;
   if (/^(?:内容|个人职责|主要职责|工作职责|职责|业绩|主要业绩|项目业绩|成果|核心项目|项目名称|项目背景|项目简介|项目内容|代码库|技术栈)\s*[：:]/.test(next)) return false;
   if (next.includes("|") || /(?:19|20)\d{2}\s*[-–—~至到.]/.test(next)) return false;
   if (/[。！？；.!?;:：]$/.test(prev)) return false;

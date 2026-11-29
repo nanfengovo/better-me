@@ -1,14 +1,22 @@
 import { downloadResumeMarkdown } from "../lib/resume-markdown-download";
 import { useUiPreferences } from "../lib/ui-preferences";
-import { useState, useRef, useLayoutEffect, useEffect, useCallback, useId, useMemo } from "react";
-import { projectedResumeToMarkdown, projectedResumeToRenderCvYaml, type ProjectedResume, type ResumeView } from "@better-me/core";
+import { memo, useState, useRef, useLayoutEffect, useEffect, useCallback, useId, useMemo } from "react";
+import { projectResume, projectedResumeToMarkdown, projectedResumeToRenderCvYaml, type FactBase, type ProjectedResume, type ResumeView } from "@better-me/core";
+import { buildEnglishAtsChecklist } from "../lib/ats-diagnostics";
+import { isAtsEnglishPreset } from "../lib/ats-english-preset";
+import { needsResumeTranslation, resumeTranslationFields } from "../lib/resume-translation";
+import { AtsEnglishChecklist } from "./resume/AtsEnglishChecklist";
 import { getResumePrintCss } from "../lib/resume-print";
 import { canExportDocxPhoto, projectedResumeToDocx } from "../lib/docx-export";
-import { Printer, FileDown, Copy, Check, Layout, ZoomIn, ZoomOut, User, Maximize2, ScanLine, HelpCircle, FileSearch, Scissors } from "lucide-react";
+import { Printer, FileDown, FileText, FileCode2, Image, Copy, Check, Layout, ZoomIn, ZoomOut, User, Maximize2, ScanLine, HelpCircle, FileSearch, Scissors, X } from "lucide-react";
 import { Button, SegmentedControl, SelectMenu, SplitButton, type SplitButtonMenuEntry } from "../design-system";
+import { useAnimatedPresence } from "../lib/useAnimatedPresence";
 import { RESUME_TEMPLATES, resolveResumeTemplate, ResumeTemplate } from "./ResumeTemplate";
 import { getTemplateUiMetadata, TEMPLATE_SOURCES } from "./template-catalog";
-import { getFitPreviewZoom, getPreviewScrollTop, resolvePreviewAnchor, type PreviewFollowTarget } from "../lib/preview-follow";
+import { getFitPreviewZoom, getPreviewScrollTop, resolvePreviewAnchor, type PreviewFollowChannel, type PreviewFollowTarget } from "../lib/preview-follow";
+import "../design-system/tokens.css";
+import "../design-system/primitives.css";
+import "./preview-toolbar.css";
 import "./resume-design.css";
 import { Hand } from "lucide-react";
 import { usePreviewPan } from "./usePreviewPan";
@@ -19,10 +27,17 @@ type Props = {
   resume: ProjectedResume;
   onTemplateChange?: (templateId: string) => void;
   view?: ResumeView;
+  factBase?: FactBase;
+  targetJdText?: string;
   onViewChange?: (view: ResumeView) => void;
   followTarget?: PreviewFollowTarget | null;
+  followChannel?: PreviewFollowChannel | null;
   onSelectAnchor?: (anchor: string) => void;
   onOpenAtsDiagnostics?: () => void;
+  onOpenTranslation?: () => void;
+  translationReveal?: { requestId: number; anchors: string[]; count: number } | null;
+  onDismissTranslationReveal?: () => void;
+  onFocusTranslatedEditor?: () => void;
 };
 
 const FOLLOW_PREFERENCE_KEY = "betterme.preview.follow.v1";
@@ -40,7 +55,7 @@ export function toAtsPlainText(markdown: string): string {
     .trim();
 }
 
-export function ResumePreview({ resume, onTemplateChange, view, onViewChange, followTarget, onSelectAnchor, onOpenAtsDiagnostics }: Props) {
+export const ResumePreview = memo(function ResumePreview({ resume, onTemplateChange, view, factBase, targetJdText, onViewChange, followTarget, followChannel, onSelectAnchor, onOpenAtsDiagnostics, onOpenTranslation, translationReveal, onDismissTranslationReveal, onFocusTranslatedEditor }: Props) {
   const { t, locale } = useUiPreferences();
   const printHint = t("在打印窗口选择「另存为 PDF」。如果预览出现日期、标题或网址，请关闭「页眉和页脚」（Chrome：更多设置），并逐页检查。", "Choose Save as PDF in the print dialog. If a date, title or URL appears, turn off Headers and footers (Chrome: More settings) and check each page.");
 
@@ -55,10 +70,13 @@ export function ResumePreview({ resume, onTemplateChange, view, onViewChange, fo
   const [docxExporting, setDocxExporting] = useState(false);
   const [pdfExporting, setPdfExporting] = useState(false);
   const [isHelpOpen, setIsHelpOpen] = useState(false);
+  const helpPresence = useAnimatedPresence(isHelpOpen, 140);
   const helpRef = useRef<HTMLDivElement>(null);
   const helpTriggerRef = useRef<HTMLButtonElement>(null);
   const helpPanelRef = useRef<HTMLDivElement>(null);
   const helpId = useId();
+  const translationBannerRef = useRef<HTMLDivElement>(null);
+  const revealedRequestRef = useRef<number | null>(null);
   const paperRef = useRef<HTMLDivElement>(null);
   const animatedTemplateRef = useRef<string | null>(null);
   const [zoom, setZoom] = useState(80);
@@ -71,6 +89,7 @@ export function ResumePreview({ resume, onTemplateChange, view, onViewChange, fo
   const stageRef = useRef<HTMLDivElement>(null);
   const highlightedRef = useRef<HTMLElement | null>(null);
   const previousTargetRef = useRef<PreviewFollowTarget | null | undefined>(null);
+  const channelTargetRef = useRef<PreviewFollowTarget | null>(followChannel ? followChannel.get() : null);
   const manualPreviewRef = useRef(false);
   const [localShowAvatar, setLocalShowAvatar] = useState(true);
   const showAvatar = view ? view.profileVisibility?.photo !== false : localShowAvatar;
@@ -115,37 +134,167 @@ export function ResumePreview({ resume, onTemplateChange, view, onViewChange, fo
     setZoom(getFitPreviewZoom(canvas.clientWidth, padding));
   }, []);
 
-  const followCurrentTarget = useCallback(() => {
+  const followCurrentTarget = useCallback((explicitTarget?: PreviewFollowTarget | null) => {
     const canvas = canvasRef.current;
-    if (!canvas || manualPreviewRef.current) return;
-    if (!followEnabled || !followTarget) {
-      highlightedRef.current?.removeAttribute("data-preview-followed");
-      highlightedRef.current = null;
+    if (!canvas || manualPreviewRef.current || paperRef.current?.dataset.translationReveal === "active") return;
+    const activeTarget = explicitTarget !== undefined
+      ? explicitTarget
+      : (followTarget !== undefined ? followTarget : (followChannel ? channelTargetRef.current : null));
+    if (!followEnabled || !activeTarget) {
+      if (highlightedRef.current) {
+        highlightedRef.current.removeAttribute("data-preview-followed");
+        highlightedRef.current = null;
+      }
       return;
     }
-    const anchor = resolvePreviewAnchor(canvas.querySelectorAll<HTMLElement>("[data-preview-anchor]"), followTarget);
-    highlightedRef.current?.removeAttribute("data-preview-followed");
-    highlightedRef.current = anchor ?? null;
+    const anchor = resolvePreviewAnchor(canvas.querySelectorAll<HTMLElement>("[data-preview-anchor]"), activeTarget) ?? null;
+    if (highlightedRef.current !== anchor) {
+      highlightedRef.current?.removeAttribute("data-preview-followed");
+      highlightedRef.current = anchor;
+      if (anchor) {
+        anchor.setAttribute("data-preview-followed", "true");
+      }
+    } else if (anchor && anchor.getAttribute("data-preview-followed") !== "true") {
+      anchor.setAttribute("data-preview-followed", "true");
+    }
     if (!anchor) return;
-    anchor.setAttribute("data-preview-followed", "true");
     const anchorRect = anchor.getBoundingClientRect();
     const canvasRect = canvas.getBoundingClientRect();
     const top = getPreviewScrollTop({
       anchorTop: anchorRect.top, anchorHeight: anchorRect.height,
       canvasTop: canvasRect.top, canvasBorderTop: canvas.clientTop,
       scrollTop: canvas.scrollTop, viewportHeight: canvas.clientHeight, scrollHeight: canvas.scrollHeight,
-    }, followTarget);
+    }, activeTarget);
     // This assignment deliberately affects only our canvas, never the editor or page.
     if (Math.abs(canvas.scrollTop - top) > .5) canvas.scrollTop = top;
-  }, [followEnabled, followTarget]);
+  }, [followEnabled, followTarget, followChannel]);
+
+  useEffect(() => {
+    if (!followChannel) {
+      channelTargetRef.current = null;
+      return;
+    }
+    channelTargetRef.current = followChannel.get();
+    return followChannel.subscribe((next) => {
+      if (channelTargetRef.current !== next) {
+        channelTargetRef.current = next;
+        manualPreviewRef.current = false;
+      }
+      if (!translationReveal || translationReveal.requestId === revealedRequestRef.current) {
+        followCurrentTarget(next);
+      }
+    });
+  }, [followChannel, followCurrentTarget, translationReveal]);
 
   useLayoutEffect(() => {
-    if (previousTargetRef.current !== followTarget) {
-      previousTargetRef.current = followTarget;
+    const activeTarget = followTarget !== undefined ? followTarget : (followChannel ? followChannel.get() : null);
+    if (previousTargetRef.current !== activeTarget) {
+      previousTargetRef.current = activeTarget;
       manualPreviewRef.current = false;
     }
-    followCurrentTarget();
-  }, [followTarget, followCurrentTarget, resume, zoom, showAvatar]);
+    if (!translationReveal || translationReveal.requestId === revealedRequestRef.current) followCurrentTarget(activeTarget);
+  }, [followTarget, followChannel, followCurrentTarget, resume, zoom, showAvatar, translationReveal]);
+
+  useLayoutEffect(() => {
+    if (!translationReveal) return;
+    setPreviewMode("visual");
+  }, [translationReveal]);
+
+  useLayoutEffect(() => {
+    const canvas = canvasRef.current;
+    const paper = paperRef.current;
+    if (!translationReveal || !canvas || !paper) return;
+
+    const elementsByAnchor = new Map<string, HTMLElement[]>();
+    for (const element of canvas.querySelectorAll<HTMLElement>("[data-preview-anchor]")) {
+      const anchor = element.dataset.previewAnchor!;
+      const elements = elementsByAnchor.get(anchor) ?? [];
+      elements.push(element);
+      elementsByAnchor.set(anchor, elements);
+    }
+    const matches = translationReveal.anchors.flatMap(anchor => elementsByAnchor.get(anchor) ?? []);
+    const first = matches[0];
+    if (first) {
+      const bounds = first.getBoundingClientRect();
+      const visibleTop = canvas.getBoundingClientRect().top + canvas.clientTop;
+      const visibleBottom = visibleTop + canvas.clientHeight;
+      if (bounds.top < visibleTop || bounds.bottom > visibleBottom) {
+        const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+        const offset = bounds.top < visibleTop || bounds.height > canvas.clientHeight
+          ? bounds.top - visibleTop : bounds.bottom - visibleBottom;
+        canvas.scrollTo({ top: canvas.scrollTop + offset, behavior: reducedMotion ? "auto" : "smooth" });
+      }
+    }
+
+    revealedRequestRef.current = translationReveal.requestId;
+    paper.dataset.translationReveal = "active";
+    matches.forEach((element, index) => {
+      element.dataset.translationWritten = "true";
+      element.style.setProperty("--rt-write-delay", `${Math.min(index, 7) * 45}ms`);
+    });
+    const clearPaper = () => { delete paper.dataset.translationReveal; };
+    const clearHighlights = () => {
+      for (const element of matches) {
+        delete element.dataset.translationWritten;
+        element.style.removeProperty("--rt-write-delay");
+      }
+    };
+    const paperTimer = window.setTimeout(clearPaper, 550);
+    const highlightTimer = window.setTimeout(clearHighlights, 2100);
+    return () => {
+      window.clearTimeout(paperTimer);
+      window.clearTimeout(highlightTimer);
+      clearPaper();
+      clearHighlights();
+    };
+  }, [translationReveal, previewMode]);
+
+  useEffect(() => {
+    const banner = translationBannerRef.current;
+    if (!translationReveal || !banner || !onDismissTranslationReveal) return;
+    const finePointer = window.matchMedia?.("(hover: hover) and (pointer: fine)");
+    let hovered = Boolean(finePointer?.matches && banner.matches(":hover"));
+    let focused = banner.contains(document.activeElement);
+    let remaining = 6500;
+    let started = 0;
+    let timer: number | undefined;
+
+    const schedule = () => {
+      if (hovered || focused || timer !== undefined) return;
+      started = performance.now();
+      timer = window.setTimeout(onDismissTranslationReveal, remaining);
+    };
+    const pause = () => {
+      if (timer === undefined) return;
+      window.clearTimeout(timer);
+      timer = undefined;
+      remaining = Math.max(0, remaining - (performance.now() - started));
+    };
+    const enter = (event: PointerEvent) => {
+      if (event.pointerType === "touch" || !finePointer?.matches) return;
+      hovered = true;
+      pause();
+    };
+    const leave = () => { hovered = false; schedule(); };
+    const focusIn = () => { focused = true; pause(); };
+    const focusOut = (event: FocusEvent) => {
+      if (event.relatedTarget instanceof Node && banner.contains(event.relatedTarget)) return;
+      focused = false;
+      schedule();
+    };
+    banner.addEventListener("pointerenter", enter);
+    banner.addEventListener("pointerleave", leave);
+    banner.addEventListener("focusin", focusIn);
+    banner.addEventListener("focusout", focusOut);
+    schedule();
+    return () => {
+      pause();
+      banner.removeEventListener("pointerenter", enter);
+      banner.removeEventListener("pointerleave", leave);
+      banner.removeEventListener("focusin", focusIn);
+      banner.removeEventListener("focusout", focusOut);
+    };
+  }, [translationReveal, onDismissTranslationReveal]);
 
   useEffect(() => {
     if (!followEnabled) {
@@ -180,10 +329,15 @@ export function ResumePreview({ resume, onTemplateChange, view, onViewChange, fo
         if (toolbar) helpPanelRef.current.style.top = `${helpTriggerRef.current.getBoundingClientRect().bottom - toolbar.getBoundingClientRect().top + 9}px`;
       }
     };
+    let frame = 0;
+    const onResize = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(place);
+    };
     place();
     panel.scrollIntoView?.({ block: "nearest", inline: "nearest" });
-    window.addEventListener("resize", place);
-    return () => window.removeEventListener("resize", place);
+    window.addEventListener("resize", onResize);
+    return () => { window.removeEventListener("resize", onResize); cancelAnimationFrame(frame); };
   }, [isHelpOpen]);
 
   // Animate only an explicit template change. Typing, zooming and saving keep
@@ -308,9 +462,54 @@ export function ResumePreview({ resume, onTemplateChange, view, onViewChange, fo
     }
   }
 
+  const printCss = useMemo(() => getResumePrintCss(resume), [resume]);
+  const templateGroups = useMemo(() => TEMPLATE_SOURCES.map((source) => ({
+    label: source[locale],
+    options: RESUME_TEMPLATES.filter((item) => item.source === source.id).map((item) => ({
+      value: item.id,
+      label: getTemplateUiMetadata(item.id, locale).name,
+    })),
+  })), [locale]);
+  const atsSnapshot = useMemo(() => {
+    if (previewMode !== "ats") return null;
+    const plain = toAtsPlainText(projectedResumeToMarkdown(resume));
+    const charCount = plain.replace(/\s+/g, "").length;
+    const expCount = resume.experiences.length;
+    const claimCount = resume.experiences.reduce((sum, item) => sum + item.claims.length, 0);
+    return { plain, charCount, expCount, claimCount };
+  }, [previewMode, resume]);
+
+  const atsEnglishChecklistState = useMemo(() => {
+    if (!view || !isAtsEnglishPreset(view)) return null;
+    const englishResume =
+      factBase && resume.locale !== "en"
+        ? projectResume(factBase, { ...view, locale: "en" })
+        : resume;
+    const markdown = projectedResumeToMarkdown(englishResume);
+    const plainText = toAtsPlainText(markdown);
+    const hasEmbeddedImage = /!\[[^\]]*\]\([^)]*\)/i.test(markdown);
+    const translationFields = factBase ? resumeTranslationFields(factBase, view) : null;
+    const missingTranslationCount = translationFields
+      ? translationFields.filter(needsResumeTranslation).length
+      : 0;
+    const checklist = buildEnglishAtsChecklist({
+      resumeText: plainText,
+      templateId,
+      hasPhoto: Boolean(resume.profile.avatarUrl) || hasEmbeddedImage,
+      photoVisibility: view.profileVisibility?.photo,
+      locale: view.locale,
+      translationStats: translationFields
+        ? { total: translationFields.length, missing: missingTranslationCount }
+        : undefined,
+      jdText: targetJdText,
+      targetRole: englishResume.profile.targetRoles[0] ?? englishResume.profile.headline,
+    });
+    return { checklist, missingTranslationCount };
+  }, [view, factBase, resume, templateId, targetJdText]);
+
   return (
     <section className="resume-preview flex min-h-0 flex-col overflow-hidden" aria-label={t("简历预览", "Resume preview")}>
-      <style media="print">{getResumePrintCss(resume)}</style>
+      <style media="print">{printCss}</style>
       <div className="preview-toolbar no-print">
         <div className="preview-toolbar-main">
           <div className="preview-template-control">
@@ -319,13 +518,7 @@ export function ResumePreview({ resume, onTemplateChange, view, onViewChange, fo
               id="resume-template"
               ariaLabel={t("选择简历模板", "Select resume template")}
               value={templateId}
-              groups={TEMPLATE_SOURCES.map((source) => ({
-                label: source[locale],
-                options: RESUME_TEMPLATES.filter((item) => item.source === source.id).map((item) => ({
-                  value: item.id,
-                  label: getTemplateUiMetadata(item.id, locale).name,
-                })),
-              }))}
+              groups={templateGroups}
               onChange={(nextId) => {
                 if (onTemplateChange) onTemplateChange(nextId);
                 else if (view && onViewChange) onViewChange({ ...view, templateId: nextId, updatedAt: new Date().toISOString() });
@@ -344,15 +537,27 @@ export function ResumePreview({ resume, onTemplateChange, view, onViewChange, fo
           <div className="preview-export-actions">
             <div className="preview-help" ref={helpRef} onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node)) setIsHelpOpen(false); }}>
               <Button ref={helpTriggerRef} variant="ghost" size="sm" iconOnly className="preview-icon-button" aria-label={t("预览与导出说明", "Preview and export information")} aria-expanded={isHelpOpen} aria-controls={helpId} onClick={() => setIsHelpOpen((value) => !value)}><HelpCircle size={15} /></Button>
-              {isHelpOpen && <div ref={helpPanelRef} id={helpId} className="preview-help-panel" role="region" aria-label={t("预览与导出说明", "Preview and export information")}>
-                <strong>{template.name}</strong><p>{template.description}</p>
-                <p>{t("缩放仅影响预览。DOCX 为可编辑单栏文档，默认省略照片；预览显示支持的本地照片时，可选择带照片的 DOCX。PDF 保留所选模板。", "Zoom affects preview only. The editable, single-column DOCX omits photos by default. If a supported local photo is visible, you can export a DOCX with it. PDF keeps the selected template.")}</p>
-                <p>{printHint}</p>
-              </div>}
+              {helpPresence.mounted && (
+                <div
+                  ref={helpPanelRef}
+                  id={helpId}
+                  className="preview-help-panel"
+                  data-state={helpPresence.phase}
+                  aria-hidden={helpPresence.phase === "closing" ? "true" : undefined}
+                  onAnimationEnd={helpPresence.onAnimationEnd}
+                  role="region"
+                  aria-label={t("预览与导出说明", "Preview and export information")}
+                >
+                  <strong>{template.name}</strong><p>{template.description}</p>
+                  <p>{t("缩放仅影响预览。DOCX 为可编辑单栏文档，默认省略照片；预览显示支持的本地照片时，可选择带照片的 DOCX。PDF 保留所选模板。", "Zoom affects preview only. The editable, single-column DOCX omits photos by default. If a supported local photo is visible, you can export a DOCX with it. PDF keeps the selected template.")}</p>
+                  <p>{printHint}</p>
+                </div>
+              )}
             </div>
             <SplitButton
               variant="primary"
               size="sm"
+              className="preview-export-cta"
               primaryLabel={pdfExporting ? t("正在导出…", "Exporting…") : t("导出", "Export")}
               primaryAriaLabel={t("导出 PDF / 打印", "Export PDF / Print")}
               primaryTitle={printHint}
@@ -368,7 +573,7 @@ export function ResumePreview({ resume, onTemplateChange, view, onViewChange, fo
                   label: docxExporting ? t("正在生成 DOCX…", "Creating DOCX…") : t("下载 DOCX", "Download DOCX"),
                   description: t("可编辑文档 · 无照片", "Editable document · no photo"),
                   badge: ".docx",
-                  icon: <FileDown size={15} />,
+                  icon: <FileText size={15} />,
                   disabled: docxExporting,
                   busy: docxExporting,
                   onSelect: () => { void handleDocxExport(false); },
@@ -378,7 +583,7 @@ export function ResumePreview({ resume, onTemplateChange, view, onViewChange, fo
                   label: t("下载带照片的 DOCX", "Download photo DOCX"),
                   description: t("包含预览中的本地照片", "Includes the local photo shown in preview"),
                   badge: ".docx",
-                  icon: <FileDown size={15} />,
+                  icon: <Image size={15} />,
                   disabled: docxExporting,
                   onSelect: () => { void handleDocxExport(true); },
                 }] : []),
@@ -403,7 +608,7 @@ export function ResumePreview({ resume, onTemplateChange, view, onViewChange, fo
                   label: t("导出 RenderCV YAML", "Export RenderCV YAML"),
                   description: t("用于本地 RenderCV", "For local RenderCV"),
                   badge: ".yaml",
-                  icon: <FileDown size={15} />,
+                  icon: <FileCode2 size={15} />,
                   onSelect: handleRenderCvExport,
                 },
               ] satisfies SplitButtonMenuEntry[]}
@@ -424,54 +629,69 @@ export function ResumePreview({ resume, onTemplateChange, view, onViewChange, fo
         {copyError && <p role="status" className="preview-feedback preview-feedback-error">{copyError}</p>}
         {exportNotes.length > 0 && <details className="preview-export-notes"><summary>{t(`导出说明（${exportNotes.length}）`, `Export notes (${exportNotes.length})`)}</summary><ul role="status">{exportNotes.map((note, index) => <li key={index}>{note}</li>)}</ul></details>}
       </div>
-      {previewMode === "ats" ? (
+      {atsEnglishChecklistState && (
+        <AtsEnglishChecklist
+          checklist={atsEnglishChecklistState.checklist}
+          missingTranslationCount={atsEnglishChecklistState.missingTranslationCount}
+          onOpenTranslation={onOpenTranslation}
+        />
+      )}
+      {translationReveal && (
+        <div className="resume-translation-banner-position no-print">
+          <div ref={translationBannerRef} className="resume-translation-banner" role="status">
+            <div className="resume-translation-status">
+              <Check size={15} aria-hidden="true" />
+              <span>{t(`已将 ${translationReveal.count} 项英文内容写入右侧预览`, `Applied ${translationReveal.count} English fields to preview`)}</span>
+            </div>
+            {onFocusTranslatedEditor && <Button variant="ghost" size="xs" onClick={onFocusTranslatedEditor}>{t("双语对照编辑", "Edit bilingual")}</Button>}
+            {onDismissTranslationReveal && (
+              <Button variant="ghost" size="xs" aria-label={t("关闭回写提示", "Dismiss translation confirmation")} onClick={onDismissTranslationReveal}>
+                <X size={14} aria-hidden="true" />
+              </Button>
+            )}
+          </div>
+        </div>
+      )}
+      {previewMode === "ats" && atsSnapshot ? (
         <div className="bm-ats-view" role="region" aria-label={t("ATS 纯文本解析视角", "ATS plain-text parser view")}>
-          {(() => {
-            const plain = toAtsPlainText(projectedResumeToMarkdown(resume));
-            const charCount = plain.replace(/\s+/g, "").length;
-            const expCount = resume.experiences.length;
-            const claimCount = resume.experiences.reduce((sum, item) => sum + item.claims.length, 0);
-            return (
-              <div className="bm-ats-sheet">
-                <div className="bm-ats-header">
-                  <div className="bm-ats-stats">
-                    <strong>{t("ATS 解析器读取视角", "What a parser reads")}</strong>
-                    <span>·</span>
-                    <span>{t(`${charCount} 字`, `${charCount} chars`)}</span>
-                    <span>·</span>
-                    <span>{t(`${expCount} 段经历`, `${expCount} roles`)}</span>
-                    <span>·</span>
-                    <span>{t(`${claimCount} 条已展示要点`, `${claimCount} visible bullets`)}</span>
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    {onOpenAtsDiagnostics && (
-                      <Button variant="tinted" size="xs" onClick={onOpenAtsDiagnostics}>
-                        <FileSearch size={12} aria-hidden="true" />
-                        <span>{t("ATS 评分与 JD 诊断", "ATS & JD Check")}</span>
-                      </Button>
-                    )}
-                    <Button
-                      variant="secondary"
-                      size="xs"
-                      onClick={async () => {
-                        try {
-                          await navigator.clipboard.writeText(plain);
-                          setAtsCopied(true);
-                          setTimeout(() => setAtsCopied(false), 1800);
-                        } catch {
-                          /* Clipboard may be unavailable in restricted contexts. */
-                        }
-                      }}
-                    >
-                      {atsCopied ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
-                      <span>{atsCopied ? t("已复制纯文本", "Copied text") : t("复制纯文本", "Copy plain text")}</span>
-                    </Button>
-                  </div>
-                </div>
-                <pre className="bm-ats-pre">{plain}</pre>
+          <div className="bm-ats-sheet">
+            <div className="bm-ats-header">
+              <div className="bm-ats-stats">
+                <strong>{t("ATS 解析器读取视角", "What a parser reads")}</strong>
+                <span>·</span>
+                <span>{t(`${atsSnapshot.charCount} 字`, `${atsSnapshot.charCount} chars`)}</span>
+                <span>·</span>
+                <span>{t(`${atsSnapshot.expCount} 段经历`, `${atsSnapshot.expCount} roles`)}</span>
+                <span>·</span>
+                <span>{t(`${atsSnapshot.claimCount} 条已展示要点`, `${atsSnapshot.claimCount} visible bullets`)}</span>
               </div>
-            );
-          })()}
+              <div className="flex items-center gap-1.5">
+                {onOpenAtsDiagnostics && (
+                  <Button variant="tinted" size="xs" onClick={onOpenAtsDiagnostics}>
+                    <FileSearch size={12} aria-hidden="true" />
+                    <span>{t("ATS 评分与 JD 诊断", "ATS & JD Check")}</span>
+                  </Button>
+                )}
+                <Button
+                  variant="secondary"
+                  size="xs"
+                  onClick={async () => {
+                    try {
+                      await navigator.clipboard.writeText(atsSnapshot.plain);
+                      setAtsCopied(true);
+                      setTimeout(() => setAtsCopied(false), 1800);
+                    } catch {
+                      /* Clipboard may be unavailable in restricted contexts. */
+                    }
+                  }}
+                >
+                  {atsCopied ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
+                  <span>{atsCopied ? t("已复制纯文本", "Copied text") : t("复制纯文本", "Copy plain text")}</span>
+                </Button>
+              </div>
+            </div>
+            <pre className="bm-ats-pre">{atsSnapshot.plain}</pre>
+          </div>
         </div>
       ) : (
         <div
@@ -496,8 +716,8 @@ export function ResumePreview({ resume, onTemplateChange, view, onViewChange, fo
           }}
           onKeyDownCapture={(event) => { if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(event.key)) pauseForManualPreview(); }}
         >
-          <div ref={stageRef} className="resume-preview-stage" onLoadCapture={followCurrentTarget}>
-            <div ref={paperRef} className="resume-preview-scale" style={{ zoom: zoom / 100, position: "relative" }}>
+          <div ref={stageRef} className="resume-preview-stage" onLoadCapture={() => followCurrentTarget()}>
+            <div ref={paperRef} className="resume-preview-scale resume-preview-paper" style={{ zoom: zoom / 100, position: "relative" }}>
               <ResumeTemplate resume={resume} templateId={templateId} showAvatar={showAvatar} />
               {showPageBreaks && pageCount > 1 && (
                 <div className="bm-page-break-overlay no-print" aria-hidden="true">
@@ -505,16 +725,20 @@ export function ResumePreview({ resume, onTemplateChange, view, onViewChange, fo
                     <div
                       key={index + 1}
                       className="bm-page-break-line"
+                      data-page-break={index + 1}
                       style={{ top: `${Math.round((index + 1) * A4_PAGE_HEIGHT_PX)}px` }}
                     >
                       <span
                         className="bm-page-break-label"
-                        title={t(`第 ${index + 1} 页底 · 第 ${index + 2} 页起`, `End of page ${index + 1} · Start of page ${index + 2}`)}
+                        title={t(`第 ${index + 1} 页结束 · 第 ${index + 2} 页起`, `End of page ${index + 1} · Start of page ${index + 2}`)}
                       >
-                        {t(`${index + 1}/${index + 2} 页`, `P${index + 1}/${index + 2}`)}
+                        {t(`第 ${index + 1} 页结束 · 第 ${index + 2} 页起`, `End of page ${index + 1} · Page ${index + 2}`)}
                       </span>
                     </div>
                   ))}
+                  <span className="bm-page-end-badge">
+                    {t(`第 ${pageCount} / ${pageCount} 页`, `Page ${pageCount} / ${pageCount}`)}
+                  </span>
                 </div>
               )}
             </div>
@@ -540,4 +764,4 @@ export function ResumePreview({ resume, onTemplateChange, view, onViewChange, fo
       </div>
     </section>
   );
-}
+});

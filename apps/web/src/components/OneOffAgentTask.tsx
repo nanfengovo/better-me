@@ -112,7 +112,7 @@ export function OneOffAgentTask({workspaceKey,rootScopeKey,config,prompt,onPromp
   const output=task?.reply?.content;
   const state=check.result.state;
   const probeHint=!configurationProbe?undefined:check.result.state==="conflict"
-    ?t(`这个工作区已绑定「${check.result.current}」，不能在这里测试「${config.model}」。本次没有发送生成请求，也没有验证 Key。仍可保存配置，或只检查模型列表。`,`This workspace is bound to “${check.result.current}”, so it cannot test “${config.model}” here. No generation request was sent or API key verified. You can still save the connection or just check the model list.`)
+    ?t(`工作区已有「${check.result.current}」的历史任务，本次新测试将使用「${config.model}」，继续累计原工作区额度。尚未发送请求。`,`The workspace has historical tasks using “${check.result.current}”. This new check will use “${config.model}” and the same cumulative budget. Nothing has been sent.`)
     :state==="checking"?t("正在查看这个工作区是否已选定模型…","Checking which model this workspace uses…")
     :state==="login"?t("请先登录 BetterMe 再测试生成。只想保存连接？可以直接点「保存配置」。","Sign in to BetterMe to test generation. You can save the connection without a test.")
     :state==="unsafe"?t("测试无法使用这个 API 地址。请使用不带账号、密码或查询参数的 HTTPS 地址；本机服务也可用 HTTP。","Use an HTTPS endpoint without embedded credentials or query parameters. Local endpoints can also use HTTP.")
@@ -120,7 +120,7 @@ export function OneOffAgentTask({workspaceKey,rootScopeKey,config,prompt,onPromp
     :state==="legacy"?t("当前 Agent Host 不支持提前显示已绑定的模型。可到「共识与进度 → 任务 → 工作区共享额度」查看。授权运行时仍会核对；模型不同就不会发送。","This Agent Host cannot preview the model here. See Shared memory → Tasks → Shared workspace budget. The Host still checks on run and refuses a mismatch.")
     :done?t("下方是已完成任务的记录。查看不会再次生成；需要重测时，点「新任务 · 沿用总额度」后重新授权。","The completed task is shown below. Reading it does not generate again. For a new check, choose New task · same budget and authorize it.")
     :active?t("正在核对任务进度。关闭面板不会停止已开始的测试。","Checking progress. Closing this panel does not stop a running check.")
-    :state==="first"?t(`这个工作区还没有绑定模型。运行首次测试会把「${config.model}」定为此工作区任务的模型；只想保存连接，请点「保存配置」。`,`Running this first check will bind this workspace’s tasks to “${config.model}”. To store the connection only, choose Save configuration.`)
+    :state==="first"?t(`运行首次测试会为本任务绑定「${config.model}」并建立工作区额度；后续新任务可以选择其他模型。`,`The first check pins this task to “${config.model}” and establishes the workspace budget; future tasks may select other models.`)
     :t("模型与工作区记录一致。勾选下方授权后可测试；模型是否能生成文本仍需看测试结果。","The model matches the workspace record. Authorize below to test whether it can generate text.");
   return <section className="agent-companion-run" aria-label={configurationProbe?t("模型配置生成测试","Model configuration check"):t("单次文本任务","One-off text task")}>
     <div className="agent-companion-run-heading"><div><span>{configurationProbe?t("模型配置生成测试","Model configuration check"):t("单次文本任务","One-off text task")}</span><small>{configurationProbe?t("只发送固定测试句和任务协议，不附加简历或历史。关闭面板不会停止已开始的测试。","Only the fixed check and task protocol are sent, not your resume or history. Closing does not stop a running check."):t("与当前对话共用底座和工作区总额度；只发送下方完整原文，不自动附加对话、简历或文件。","Uses the selected runtime and shared workspace budget. Sends only the complete text below, without chat, resume or files.")}</small></div></div>

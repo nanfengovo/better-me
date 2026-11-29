@@ -1,7 +1,19 @@
 import { decomposeJdText, type LlmConfig } from "@better-me/core";
 import { readRuntimeConnection } from "../lib/runtime-connection";
 import { agentOrigin, ownedFetch as fetch, captureIdentity } from "../lib/identity";
-import type { AgentChatContext, FreeChatTask, JdMatchTask, JdMatchMaterial, ResumeEditContext, ResumeProposalTarget } from "@better-me/agent-contracts";
+import type {
+  AgentChatContext,
+  FreeChatTask,
+  JdMatchTask,
+  JdMatchMaterial,
+  ResumeEditContext,
+  ResumeProposalTarget,
+  StrategyBilingualScript,
+  StrategyBriefingAnchor,
+  StrategyPathTier,
+  StrategyPhaseItem,
+  StrategyResumeRefactorItem,
+} from "@better-me/agent-contracts";
 import { findResumeContextSource } from "../lib/resume-agent-context";
 import { createFreeChatTaskClient, defaultFreeChatTaskClient } from "./free-chat-task-client";
 import { understandingModelRuntime, type UnderstandingRuntime } from "./understanding-client";
@@ -35,8 +47,31 @@ export interface StructuredJd {
   techStack: string[];
 }
 
+export interface ClarificationOption {
+  id: string;
+  label: string;
+}
+
+export interface ClarificationQuestion {
+  id: string;
+  prompt: string;
+  whyItMatters?: string;
+  selection: "single" | "multiple";
+  options: ClarificationOption[];
+  allowFreeText: boolean;
+  placeholder?: string;
+  canSkip: boolean;
+}
+
+export interface NextStepItem {
+  id: string;
+  label: string;
+  description?: string;
+  prompt: string;
+}
+
 export interface AgentActionCard {
-  type: "company_card" | "resume_proposal" | "job_match" | "interview_defense" | "badge_3d";
+  type: "company_card" | "resume_proposal" | "job_match" | "interview_defense" | "badge_3d" | "clarification_bundle" | "next_steps" | "strategy_briefing";
   companyName?: string;
   ownership?: string;
   jurisdiction?: string;
@@ -53,6 +88,14 @@ export interface AgentActionCard {
   sourceIssue?: "missing_target" | "not_shared" | "original_mismatch";
   jobId?: string;
   title?: string;
+  subtitle?: string;
+  executiveSummary?: string;
+  anchors?: StrategyBriefingAnchor[];
+  riskChecklist?: string[];
+  bilingualScripts?: StrategyBilingualScript[];
+  pathMatrix?: StrategyPathTier[];
+  resumeRefactor?: StrategyResumeRefactorItem[];
+  phases?: StrategyPhaseItem[];
   company?: string;
   salary?: string;
   location?: string;
@@ -63,6 +106,9 @@ export interface AgentActionCard {
   style?: "quantum_prism" | "cyber_neon" | "sunset_solitude";
   imageUrl?: string;
   renderDurationMs?: number;
+  questions?: ClarificationQuestion[];
+  submitLabel?: string;
+  items?: NextStepItem[];
 }
 
 export type AgentResponseSource = "agent-host" | "browser-direct";

@@ -21,7 +21,7 @@ const jdText = `岗位1：
 • 有AGV/AMR调度系统(RCS)、智能仓储(WCS/WMS)或现场软硬件调试经验者优先
 • 具备良好的团队协作与抗压能力，能配合现场实施与技术攻关`;
 
-// 2. Candidate Resume (张海东 - 软件工程师 - 3年经验)
+// 2. Anonymized Synthetic Candidate Fixture (S12: zero real candidate PII in Git)
 const candidateResume = {
   locale: "zh-CN",
   templateId: "default",
@@ -29,99 +29,99 @@ const candidateResume = {
     "C#", ".NET 8", "ASP.NET Core", "WPF", "WinForms",
     "西门子 S7", "Modbus TCP", "Modbus RTU", "OPC UA", "TCP/IP", "串口通讯",
     "RCS", "WCS", "WMS", "AGV/AMR调度", "MES对接", "工控机上位机",
-    "ABP vNext", "EF Core", "Dapper", "SQL Server", "MySQL", "Redis",
+    "EF Core", "Dapper", "SQL Server", "MySQL", "Redis",
     "AI Agent", "RAG", "Docker", "Linux", "Vue3", "TypeScript"
   ],
-  educationSummary: "江苏电子信息职业学院 · 电子信息工程技术 · 大专 (2020.09 - 2023.06)",
+  educationSummary: "示例理工学院 · 自动化工程 · 本科 (2019.09 - 2023.06)",
   profile: {
-    displayName: "张海东",
-    headline: "3年经验 | C# 软件工程师 | 工业自动化与调度系统",
-    education: "江苏电子信息职业学院 · 大专 · 电子信息工程技术",
+    displayName: "示例候选人A",
+    headline: "3年经验 | C# 软件工程师 | 工业自动化与调度系统（合成测试样例）",
+    education: "示例理工学院 · 本科 · 自动化工程",
     location: "上海",
-    email: "haidong.zhang@example.com",
-    phone: "138xxxxxxxx",
+    email: "synthetic-candidate@example.invalid",
+    phone: "000-0000-0000",
     links: [],
     targetRoles: ["C# 软件工程师", "上位机软件工程师", "MES系统开发工程师"],
     traits: ["工业协议互联", "上位机高并发", "软硬件现场调试", "工业AI Agent探索"]
   },
   experiences: [
     {
-      id: "exp-xinsong",
+      id: "exp-synth-1",
       type: "work",
-      org: "中科新松有限公司 (新松机器人华东基地)",
-      title: "软件开发工程师 (全栈开发)",
+      org: "示例机器人自动化有限公司（合成测试企业A）",
+      title: "软件开发工程师",
       start: "2025-09",
       end: null,
-      techStack: ["C#", ".NET 8", "ABP vNext", "WPF", "Vue3", "Modbus TCP", "西门子 S7", "SQL Server", "Redis"],
+      techStack: ["C#", ".NET 8", "WPF", "Vue3", "Modbus TCP", "西门子 S7", "SQL Server", "Redis"],
       claims: [
         {
-          id: "claim-xs-1",
+          id: "claim-s1-1",
           kind: "achievement",
-          text: "负责中科新松工厂RCS机器人控制系统上位机开发，对接车间西门子S7与Modbus TCP协议PLC及工控机，采集100+台设备传感器状态与生产工艺数据，实现毫秒级数据同步与设备生产联动控制。",
+          text: "负责工厂RCS机器人控制系统上位机开发，对接车间西门子S7与Modbus TCP协议PLC及工控机，采集100+台设备传感器状态与生产工艺数据，实现毫秒级数据同步与设备生产联动控制。",
           tags: ["上位机", "工控协议", "PLC", "数据采集"]
         },
         {
-          id: "claim-xs-2",
+          id: "claim-s1-2",
           kind: "achievement",
           text: "主导设计多AGV/AMR交通管制与动态避障算法，通过Redis分布式锁与状态机机制解决死锁卡顿，提升车间综合调度流转效率达25%，并在生产现场完成稳定部署运行。",
           tags: ["AGV调度", "高并发", "性能优化"]
         },
         {
-          id: "claim-xs-3",
+          id: "claim-s1-3",
           kind: "responsibility",
-          text: "主导编写完整的上位机软件架构设计说明书、PLC接口通讯协议规范与现场调试技术手册，独立完成单元测试与异常容错排查，保障软件系统零致命故障交付。",
+          text: "编写完整的上位机软件架构设计说明书、PLC接口通讯协议规范与现场调试技术手册，完成单元测试与异常容错排查。",
           tags: ["文档规范", "单元测试", "系统稳定性"]
         },
         {
-          id: "claim-xs-4",
+          id: "claim-s1-4",
           kind: "achievement",
-          text: "前沿技术探索：引入开源大模型结合RAG架构构建工业设备运维Agent，解析设备报警日志并自动化匹配故障排查指引，将现场平均排障响应时间缩短40%。",
+          text: "引入开源大模型结合RAG架构构建工业设备运维Agent，解析设备报警日志并自动化匹配故障排查指引，将现场平均排障响应时间缩短40%。",
           tags: ["AI Agent", "技术创新", "故障排障"]
         }
       ]
     },
     {
-      id: "exp-dajie",
+      id: "exp-synth-2",
       type: "work",
-      org: "上海大界机器人科技有限公司",
+      org: "示例智能制造科技有限公司（合成测试企业B）",
       title: "后端开发工程师",
       start: "2025-05",
       end: "2025-08",
-      techStack: ["C#", ".NET 8", "WPF", "Dapper", "MySQL", "OpenCV", "串口通讯", "TCP/IP"],
+      techStack: ["C#", ".NET 8", "WPF", "Dapper", "MySQL", "串口通讯", "TCP/IP"],
       claims: [
         {
-          id: "claim-dj-1",
+          id: "claim-s2-1",
           kind: "achievement",
-          text: "基于C# .NET 8与WPF开发钢结构激光切割机器人上位机人机交互系统，完成工控机与激光传感器、工控PLC硬件对接，实现实时工控指令下发与切割轨迹闭环控制。",
+          text: "基于C# .NET 8与WPF开发激光切割机器人上位机人机交互系统，完成工控机与激光传感器、工控PLC硬件对接，实现实时工控指令下发与切割轨迹闭环控制。",
           tags: ["上位机", "WPF", "工控硬件", "PLC"]
         },
         {
-          id: "claim-dj-2",
+          id: "claim-s2-2",
           kind: "responsibility",
-          text: "深入车间一线参与软硬件系统现场调试部署与试运行，解决多工位传感器电磁干扰导致的偶发通讯丢包问题，建立通信心跳检测与断线自动重连机制。",
+          text: "参与软硬件系统现场调试部署与试运行，解决多工位传感器通讯丢包问题，建立通信心跳检测与断线自动重连机制。",
           tags: ["现场调试", "软硬件通讯", "容错机制"]
         }
       ]
     },
     {
-      id: "exp-guanhong",
+      id: "exp-synth-3",
       type: "work",
-      org: "苏州冠鸿智能装备有限公司",
+      org: "示例智能装备有限公司（合成测试企业C）",
       title: "软件开发工程师",
       start: "2023-07",
       end: "2025-04",
       techStack: ["C#", "ASP.NET Core", "EF Core", "SQL Server", "Modbus", "PLC", "Redis"],
       claims: [
         {
-          id: "claim-gh-1",
+          id: "claim-s3-1",
           kind: "achievement",
           text: "负责自动化立体仓库WCS系统核心调度模块开发，向上打通工厂MES与ERP制造执行系统，向下对接堆垛机PLC与条码扫码器，日均处理生产物料出入库任务超20,000批次。",
           tags: ["MES对接", "WCS", "数据交互", "高并发"]
         },
         {
-          id: "claim-gh-2",
+          id: "claim-s3-2",
           kind: "responsibility",
-          text: "负责各制造车间现场部署与联调，处理生产现场各种工况下的网络抖动与PLC数据不同步异常，输出标准实施接口文档，获得客户项目整体验收。",
+          text: "负责各制造车间现场部署与联调，处理生产现场网络抖动与PLC数据不同步异常，输出标准实施接口文档。",
           tags: ["现场部署", "数据同步", "接口文档"]
         }
       ]
@@ -133,8 +133,8 @@ console.log("-----------------------------------------");
 console.log("1. 正在运行 JD 确定性原句深度拆解引擎...");
 const decomposed = decomposeJdText(jdText, {
   title: "软件工程师",
-  company: "梅特勒托利多科技（中国）有限公司",
-  location: "上海徐汇漕河泾"
+  company: "示例工业自动化科技公司",
+  location: "上海"
 });
 
 console.log(`[JD拆解完成]`);
@@ -153,5 +153,5 @@ console.log(`- 强有力实证 (Verified Matches): ${report.metrics.verifiedCoun
 console.log(`- 弱表达待强化 (Weak Expressions): ${report.metrics.weakCount} 条`);
 console.log(`- 真实能力/门槛缺口 (Gaps - 严禁伪造): ${report.metrics.gapCount} 条`);
 
-fs.writeFileSync("./data/zhanghaidong-alignment-result.json", JSON.stringify(report, null, 2), "utf8");
-console.log("\n已输出详细对齐结果到 ./data/zhanghaidong-alignment-result.json");
+fs.writeFileSync("./data/synthetic-jd-alignment-result.json", JSON.stringify(report, null, 2), "utf8");
+console.log("\n已输出详细对齐结果到 ./data/synthetic-jd-alignment-result.json");

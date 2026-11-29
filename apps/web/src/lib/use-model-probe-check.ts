@@ -40,5 +40,5 @@ export function useModelProbeCheck(scope:string,config:Pick<LlmConfig,"model"|"b
   },[scope,selection,model,baseUrl,provider,attempt]);
   const current=record?.selection===selection?record:undefined;
   const result=current&&(current.attempt===attempt||current.result.state==="first")?current.result:{state:"checking"} as const;
-  return {result,blocked:Boolean(config)&&!["first","match","legacy"].includes(result.state),refresh:()=>setAttempt(value=>value+1)};
+  return {result,blocked:Boolean(config)&&!["first","match","conflict","legacy"].includes(result.state),refresh:()=>setAttempt(value=>value+1)};
 }

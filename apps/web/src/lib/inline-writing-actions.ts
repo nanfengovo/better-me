@@ -50,22 +50,22 @@ const WEAK_ZH_REPLACEMENTS: Array<[RegExp, string]> = [
   [/^主要负责(?:了)?/, "主导设计与交付"],
   [/^负责日常/, "系统化建设并维护"],
   [/^负责(?:了)?/, "主导实现"],
-  [/^深度参与(?:了)?/, "核心参与并交付"],
-  [/^参与(?:了)?/, "独立实现"],
-  [/^协助完成(?:了)?/, "协作交付"],
-  [/^协助(?:了)?/, "协同实现"],
-  [/^配合完成(?:了)?/, "协同交付"],
-  [/^配合(?:了)?/, "协同实现"],
+  [/^深度参与(?:了)?/, "核心参与[负责其中 X 模块]的"],
+  [/^参与(?:了)?/, "参与[负责其中 X 模块]的"],
+  [/^协助完成(?:了)?/, "协助完成[负责其中 X 部分]："],
+  [/^协助(?:了)?/, "协助推进[负责其中 X 部分]："],
+  [/^配合完成(?:了)?/, "配合完成[负责其中 X 部分]："],
+  [/^配合(?:了)?/, "配合推进[负责其中 X 部分]："],
 ];
 
 const WEAK_EN_REPLACEMENTS: Array<[RegExp, string]> = [
   [/^responsible for\s+/i, "Owned and delivered "],
-  [/^helped (?:with|to)\s+/i, "Built and shipped "],
-  [/^helped\s+/i, "Delivered "],
-  [/^assisted (?:with|in)\s+/i, "Implemented "],
-  [/^worked on\s+/i, "Designed and built "],
-  [/^involved in\s+/i, "Contributed directly to "],
-  [/^participated in\s+/i, "Delivered "],
+  [/^helped (?:with|to)\s+/i, "Contributed [specific part] to "],
+  [/^helped\s+/i, "Assisted with [specific part] of "],
+  [/^assisted (?:with|in)\s+/i, "Assisted with [specific part] in "],
+  [/^worked on\s+/i, "Contributed to [specific module] of "],
+  [/^involved in\s+/i, "Participated in [specific scope] of "],
+  [/^participated in\s+/i, "Participated in [specific scope] of "],
 ];
 
 /**
@@ -100,9 +100,7 @@ export function applyInlineWritingAction(
         break;
       }
     }
-    if (updated === trimmedStart) {
-      updated = isZh ? `主导实现${trimmedStart}` : `Built ${trimmedStart.charAt(0).toLowerCase()}${trimmedStart.slice(1)}`;
-    }
+    // Never prepend fabricated ownership verbs or create double-verb artifacts when no weak verb matched.
     replacement = `${leadingWs}${updated}`;
   } else if (action === "metric_placeholder") {
     const clean = selected.replace(/[。.;；\s]+$/, "");

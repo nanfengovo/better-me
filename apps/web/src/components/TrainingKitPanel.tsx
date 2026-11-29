@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type PointerEvent } from "react";
 import { BookOpen, Boxes, ChevronRight, FlaskConical } from "lucide-react";
 import { trainingRewriteSourceDetail, trainingWritingMaterial } from "@better-me/agent-contracts";
+import { mockInterviewPracticeSeed } from "../lib/mock-interview-launch";
 import type {
   TrainingAnswer,
   TrainingAction,
@@ -11,6 +12,7 @@ import type {
   TrainingFeedback,
   TrainingScreen,
   TrainingCareerContext,
+  TrainingMockInterviewSource,
   TrainingPlan,
   TrainingStart,
   TrainingSummary,
@@ -24,6 +26,72 @@ import { readableStudioAnswer, StudioActionPicker, StudioOrderField, StudioOrigi
 import { StudioWritingReview, type WritingCommand } from "./StudioWritingReview";
 import { retestLabel, TrainingTransferPanel, TransferOrigin } from "./TrainingTransferPanel";
 import "./training-kit.css";
+
+const trainingHoloFrames = new WeakMap<HTMLElement, number>();
+const trainingSpotFrames = new WeakMap<HTMLElement, number>();
+function isTrainingReducedMotion(target?: HTMLElement) {
+  return typeof document !== "undefined" && (
+    document.documentElement.dataset.reduceMotion === "true" ||
+    document.documentElement.dataset.reducedMotion === "true" ||
+    Boolean(target?.closest('[data-reduced-motion="true"]')) ||
+    window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true
+  );
+}
+
+function handleTrainingHoloMove(event: PointerEvent<HTMLElement>) {
+  if (event.pointerType === "touch" || isTrainingReducedMotion(event.currentTarget)) return;
+  const target = event.currentTarget;
+  const clientX = event.clientX;
+  const clientY = event.clientY;
+  if (trainingHoloFrames.has(target)) return;
+  const frame = requestAnimationFrame(() => {
+    trainingHoloFrames.delete(target);
+    const rect = target.getBoundingClientRect();
+    const px = rect.width ? ((clientX - rect.left) / rect.width) * 100 : 50;
+    const py = rect.height ? ((clientY - rect.top) / rect.height) * 100 : 50;
+    target.style.setProperty("--holo-x", `${px.toFixed(1)}%`);
+    target.style.setProperty("--holo-y", `${py.toFixed(1)}%`);
+    target.style.setProperty("--holo-angle", `${(105 + (px - 50) * 0.45).toFixed(1)}deg`);
+    target.style.setProperty("--holo-opacity", "1");
+  });
+  trainingHoloFrames.set(target, frame);
+}
+
+function handleTrainingHoloLeave(event: PointerEvent<HTMLElement>) {
+  const target = event.currentTarget;
+  const pending = trainingHoloFrames.get(target);
+  if (pending !== undefined) {
+    cancelAnimationFrame(pending);
+    trainingHoloFrames.delete(target);
+  }
+  target.style.setProperty("--holo-opacity", "0");
+}
+
+function handleTrainingSpotMove(event: PointerEvent<HTMLElement>) {
+  if (event.pointerType === "touch" || isTrainingReducedMotion(event.currentTarget)) return;
+  const target = event.currentTarget;
+  const clientX = event.clientX;
+  const clientY = event.clientY;
+  if (trainingSpotFrames.has(target)) return;
+  const frame = requestAnimationFrame(() => {
+    trainingSpotFrames.delete(target);
+    const rect = target.getBoundingClientRect();
+    target.style.setProperty("--spot-x", `${clientX - rect.left}px`);
+    target.style.setProperty("--spot-y", `${clientY - rect.top}px`);
+    target.style.setProperty("--spot-opacity", "1");
+  });
+  trainingSpotFrames.set(target, frame);
+}
+
+function handleTrainingSpotLeave(event: PointerEvent<HTMLElement>) {
+  const target = event.currentTarget;
+  const pending = trainingSpotFrames.get(target);
+  if (pending !== undefined) {
+    cancelAnimationFrame(pending);
+    trainingSpotFrames.delete(target);
+  }
+  target.style.setProperty("--spot-opacity", "0");
+}
 
 const starters = {
   concurrency: {
@@ -140,16 +208,34 @@ export function TrainingKitPanel({
   confirmedGoal,
   career,
   interview,
+  mockInterviewSeed,
   historical = false,
   onReview,
-}: { confirmedGoal?: string; career?: TrainingCareerContext; interview?: InterviewPractice; historical?: boolean; onReview?: (kit: TrainingView, signal: AbortSignal) => Promise<void> } = {}) {
+}: {
+  confirmedGoal?: string;
+  career?: TrainingCareerContext;
+  interview?: InterviewPractice;
+  mockInterviewSeed?: TrainingMockInterviewSource;
+  historical?: boolean;
+  onReview?: (kit: TrainingView, signal: AbortSignal) => Promise<void>;
+} = {}) {
   return (
     <Workshop
-      key={JSON.stringify([currentPrincipal()?.id ?? "guest", career, interview?.followUpId, interview?.criterion, interview?.savedKit, historical])}
+      key={JSON.stringify([
+        currentPrincipal()?.id ?? "guest",
+        career,
+        interview?.followUpId,
+        interview?.criterion,
+        interview?.savedKit,
+        mockInterviewSeed?.taskId,
+        mockInterviewSeed?.answerId,
+        historical,
+      ])}
       owner={currentPrincipal()?.id}
       confirmedGoal={confirmedGoal}
       career={career}
       interview={interview}
+      mockInterviewSeed={mockInterviewSeed}
       historical={historical}
       onReview={onReview}
     />
@@ -160,6 +246,7 @@ function Workshop({
   confirmedGoal,
   career,
   interview,
+  mockInterviewSeed,
   historical,
   onReview,
 }: {
@@ -167,13 +254,15 @@ function Workshop({
   confirmedGoal?: string;
   career?: TrainingCareerContext;
   interview?: InterviewPractice;
+  mockInterviewSeed?: TrainingMockInterviewSource;
   historical: boolean;
   onReview?: (kit: TrainingView, signal: AbortSignal) => Promise<void>;
 }) {
   const { t, locale } = useUiPreferences(),
     client = defaultLearningClient.training;
-  const [goal, setGoal] = useState(interview?.criterion ?? career?.competency ?? ""),
-    [evidence, setEvidence] = useState(interview?.evidence.slice(0, 800) ?? ""),
+  const { goal: seedGoal, evidence: seedEvidence } = mockInterviewPracticeSeed(mockInterviewSeed);
+  const [goal, setGoal] = useState(interview?.criterion ?? career?.competency ?? seedGoal),
+    [evidence, setEvidence] = useState(interview?.evidence.slice(0, 800) ?? seedEvidence),
     [model, setModel] = useState("gemma4:e2b-it-qat");
   const [plan, setPlan] = useState<TrainingPlan>(),
     [kit, setKit] = useState<TrainingView>(),
@@ -297,6 +386,9 @@ function Workshop({
           goal: g,
           evidence: e,
           ...(interviewRef ? { interviewRef } : {}),
+          ...(mockInterviewSeed && !example
+            ? { mockInterviewRef: { taskId: mockInterviewSeed.taskId, answerId: mockInterviewSeed.answerId } }
+            : {}),
           ...(continuation && !example ? { followFrom: continuation.ref } : {}),
           ...(target ? { careerTarget: { workspaceKey: target.workspaceKey, targetId: target.targetId } } : {}),
           consent: true,
@@ -393,6 +485,7 @@ function Workshop({
               origin: k.origin,
               career: k.career,
               interviewRef: k.interviewRef,
+              mockInterviewSource: k.mockInterviewSource,
             },
             ...prior.filter((s) => s.id !== k.id),
           ]);
@@ -425,6 +518,7 @@ function Workshop({
         : error;
   const matchingShelf = shelf.filter(scopeMatches);
   const association = kit?.career ?? plan?.career ?? target;
+  const activeMockInterviewSource = kit?.mockInterviewSource ?? plan?.mockInterviewSource ?? mockInterviewSeed;
   const sourceAttempt = kit?.followFrom ?? plan?.followFrom;
   const latestAttempt = kit?.attempts.at(-1);
   const studioRecorded = kit?.kind === "studio" && (kit.stage === "waiting" || kit.stage === "complete");
@@ -512,22 +606,30 @@ function Workshop({
         : undefined;
   return (
     <section
-      className="training-kit"
+      className="training-kit bm-card-pattern-grid"
       aria-label={t("按需训练工坊", "Personal training workshop")}
     >
-      <header>
-        <div>
-          <small>
-            <Boxes size={15} />
-            {t("学习提升 · 训练工坊", "Learning · Workshop")}
-          </small>
-          <h2>
-            {kit?.title ??
-              t(
-                "设计我的练习",
-                "Design my practice",
-              )}
-          </h2>
+      <header
+        className="training-kit-header bm-holo-card bm-card-grain"
+        onPointerMove={handleTrainingHoloMove}
+        onPointerLeave={handleTrainingHoloLeave}
+      >
+        <div className="training-header-lead">
+          <span className="training-icon-well bm-icon-well" aria-hidden="true">
+            <Boxes size={20} strokeWidth={1.75} />
+          </span>
+          <div>
+            <small>
+              {t("学习提升 · 训练工坊", "Learning · Workshop")}
+            </small>
+            <h2>
+              {kit?.title ??
+                t(
+                  "设计我的练习",
+                  "Design my practice",
+                )}
+            </h2>
+          </div>
         </div>
         {kit && (
           <span className="training-tag">
@@ -535,6 +637,7 @@ function Workshop({
           </span>
         )}
       </header>
+      <hr className="training-glow-divider bm-glow-divider" aria-hidden="true" />
       {!owner ? (
         <p>
           {t(
@@ -545,6 +648,14 @@ function Workshop({
       ) : (
         <>
           {kit?.interviewRef && <p>{t("面试复盘的验收标准", "Interview success criterion")} · {kit.goal}</p>}
+          {activeMockInterviewSource && (
+            <div className="training-result" aria-label={t("面试原答靶向来由", "Mock interview answer provenance")}>
+              <p><strong>{t("来自模拟面试原答漏洞", "Seeded from mock interview answer gap")} · {activeMockInterviewSource.gapItem}</strong></p>
+              <small>{t("面试追问", "Interview prompt")} · {activeMockInterviewSource.focusQuestion}</small>
+              <blockquote>“{activeMockInterviewSource.quote}”</blockquote>
+              <small>{t("暴露短板", "Diagnosed gap")} · {activeMockInterviewSource.gap}</small>
+            </div>
+          )}
           {association && (
             <div className="training-result">
               <p><strong>{association.planTitle} · {association.taskTitle}</strong></p>
@@ -631,27 +742,37 @@ function Workshop({
               </button>
               {!continuation && !interview && <details className="training-demos">
                 <summary>
+                  <ChevronRight size={14} strokeWidth={1.75} className="bm-details-chevron" aria-hidden="true" />
                   <FlaskConical size={14} />
-                  {t("只体验，不调用模型", "Examples · no model calls")}
+                  <span>{t("只体验，不调用模型", "Examples · no model calls")}</span>
                 </summary>
                 <div className="training-examples">
-                <button disabled={!!busy} onClick={() => void analyze("concurrency")}>
+                <button className="bm-spotlight-card" disabled={!!busy} onPointerMove={handleTrainingSpotMove} onPointerLeave={handleTrainingSpotLeave} onClick={() => void analyze("concurrency")}>
                   {t("并发冲突与库存扣减", "Concurrency and inventory")}
                 </button>
                 <button
+                  className="bm-spotlight-card"
                   disabled={!!busy}
+                  onPointerMove={handleTrainingSpotMove}
+                  onPointerLeave={handleTrainingSpotLeave}
                   onClick={() => void analyze("rewrite")}
                 >
                   {t("英文邮件改写", "English email rewrite")}
                 </button>
                 <button
+                  className="bm-spotlight-card"
                   disabled={!!busy}
+                  onPointerMove={handleTrainingSpotMove}
+                  onPointerLeave={handleTrainingSpotLeave}
                   onClick={() => void analyze("dependency")}
                 >
                   {t("项目排期推演", "Project scheduling")}
                 </button>
                 <button
+                  className="bm-spotlight-card"
                   disabled={!!busy}
+                  onPointerMove={handleTrainingSpotMove}
+                  onPointerLeave={handleTrainingSpotLeave}
                   onClick={() => void analyze("canvas")}
                 >
                   {t("一分钟汇报", "One-minute briefing")}
@@ -817,6 +938,7 @@ function Workshop({
                         onChange={e => setValues({ ...values, [f.key]: e.target.value })} />
                     ) : "options" in f ? (
                       <select
+                        disabled={studioRecorded || !!busy}
                         value={values[f.key] ?? ""}
                         onChange={(e) =>
                           setValues({ ...values, [f.key]: e.target.value })
@@ -833,6 +955,7 @@ function Workshop({
                       <>
                         <input
                           type={f.control}
+                          disabled={studioRecorded || !!busy}
                           min={f.min}
                           max={f.max}
                           step={1}
@@ -887,8 +1010,11 @@ function Workshop({
               {!referenceLocked && kit.attempts.length > 0 && (
                 <details open={historyOpened || undefined}>
                   <summary>
-                    {t("原答与练习记录", "Original attempts")} ·{" "}
-                    {kit.attempts.length}
+                    <ChevronRight size={14} strokeWidth={1.75} className="bm-details-chevron" aria-hidden="true" />
+                    <span>
+                      {t("原答与练习记录", "Original attempts")} ·{" "}
+                      {kit.attempts.length}
+                    </span>
                   </summary>
                   {kit.attempts.map((a) => (
                     <div key={a.round}>
@@ -919,7 +1045,7 @@ function Workshop({
                       onContinue={kit.saved && a.questionVersion && !historical && !busy && (!studioRecorded || a.round !== latestAttempt?.round)
                         ? entry => continueStep(entry, a) : undefined} />}
                     {a.question && <details>
-                      <summary title={a.questionVersion}>{t("当时的题目", "Question snapshot")} · v{a.questionVersion?.slice(0, 10)}</summary>
+                      <summary title={a.questionVersion}><ChevronRight size={14} strokeWidth={1.75} className="bm-details-chevron" aria-hidden="true" /><span>{t("当时的题目", "Question snapshot")} · v{a.questionVersion?.slice(0, 10)}</span></summary>
                       <p>{a.question.brief} · {a.question.instruction}</p>
                       <ul>{a.question.notes.map((note, i) => <li key={i}>{note}</li>)}</ul>
                       <ul>{a.question.fields.map(field => <li key={field.key}>{field.label}{"options" in field ? " · " + field.options.join(" / ") : ""}</li>)}</ul>
@@ -1020,7 +1146,10 @@ function Workshop({
               {matchingShelf.map((k) => (
                 <button
                   key={k.id}
+                  className="bm-spotlight-card"
                   disabled={!!busy}
+                  onPointerMove={handleTrainingSpotMove}
+                  onPointerLeave={handleTrainingSpotLeave}
                   onClick={() =>
                     void perform(t("读取版本…", "Opening…"), async (s) => {
                       const item = await client.get(k.id, s);

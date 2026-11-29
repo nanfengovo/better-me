@@ -88,9 +88,69 @@ async function fill(value: string) {
   const field = dom.document.querySelector("textarea")!;
   await flush(() => { Object.getOwnPropertyDescriptor(dom.HTMLTextAreaElement.prototype, "value")!.set!.call(field, value); field.dispatchEvent(new dom.Event("input", { bubbles: true })); });
 }
+async function fillGrantPath(value: string) {
+  const details = dom.document.querySelector(".understanding-permissions") as unknown as HTMLDetailsElement;
+  details.open = true;
+  const field = details.querySelector("input")!;
+  await flush(() => { Object.getOwnPropertyDescriptor(dom.HTMLInputElement.prototype, "value")!.set!.call(field, value); field.dispatchEvent(new dom.Event("input", { bubbles: true })); });
+  return field;
+}
 async function unmount() { await act(async () => { root?.unmount(); root = undefined; }); dom.document.body.replaceChildren(); }
 afterEach(async () => { await unmount(); dom.localStorage.clear(); assert.equal(externalRequests, 0); });
 after(() => { dom.happyDOM.abort(); for (const [key, value] of originals) { if (value) Object.defineProperty(globalThis, key, value); else Reflect.deleteProperty(globalThis, key); } });
+
+test("read-only grant shows pending, acknowledged success, and a persistent path receipt without dispatching a model", async () => {
+  const fake = fakeClient();
+  const add = fake.client.addGrant;
+  let finish!: () => void;
+  const gate = new Promise<void>(resolve => { finish = resolve; });
+  fake.client.addGrant = async (id, path, signal) => { await gate; return add(id, path, signal); };
+  await render(fake);
+  const path = await fillGrantPath("/synthetic/fixture");
+  await click(/^授权只读$/);
+  assert.equal(dom.document.querySelector(".understanding-grant-feedback")?.getAttribute("data-state"), "pending");
+  assert.equal(button(/授权中/).disabled, true);
+  await flush(finish);
+  await waitFor(() => dom.document.querySelector(".understanding-grant-feedback")?.getAttribute("data-state") === "success");
+  assert.match(dom.document.querySelector(".understanding-grant")?.textContent ?? "", /\/synthetic\/fixture.*已授权 · 只读/);
+  assert.equal(dom.document.querySelector(".understanding-grant-count")?.textContent, "1 项已授权");
+  assert.equal(path.value, "");
+  assert.equal(fake.turns.length, 0);
+});
+
+test("a rejected grant displays inline error without losing the path", async () => {
+  const fake = fakeClient();
+  fake.client.addGrant = async () => { throw new UnderstandingClientError("请输入实际源码路径。", 400, "grant_path_denied"); };
+  await render(fake);
+  const path = await fillGrantPath("/synthetic/not-found");
+  await click(/^授权只读$/);
+  await waitFor(() => dom.document.querySelector(".understanding-grant-feedback")?.getAttribute("data-state") === "error");
+  assert.match(dom.document.querySelector(".understanding-grant-feedback")?.textContent ?? "", /授权操作未成功.*请输入实际源码路径/);
+  assert.equal(path.value, "/synthetic/not-found");
+  assert.equal(button(/^授权只读$/).disabled, false);
+  assert.equal(fake.turns.length, 0);
+});
+
+test("an unknown grant outcome cannot be repeated until the existing record is checked", async () => {
+  const fake = fakeClient();
+  let grants = 0;
+  fake.client.addGrant = async (_id, path) => {
+    grants++;
+    fake.change({ grants: [{ id: "grant-late", path, label: "合成授权", createdAt: new Date().toISOString() }] });
+    throw new UnderstandingClientError("未收到回执。", undefined, "outcome_unknown");
+  };
+  await render(fake);
+  const path = await fillGrantPath("/synthetic/late");
+  await click(/^授权只读$/);
+  await waitFor(() => dom.document.querySelector(".understanding-grant-feedback")?.getAttribute("data-state") === "unknown");
+  assert.equal(button(/^授权只读$/).disabled, true);
+  assert.equal(path.value, "/synthetic/late");
+  await click(/核对授权状态/);
+  await waitFor(() => dom.document.querySelector(".understanding-grant-feedback")?.getAttribute("data-state") === "success");
+  assert.equal(grants, 1, "status check must not repeat the grant request");
+  assert.equal(path.value, "");
+  assert.match(dom.document.querySelector(".understanding-grant")?.textContent ?? "", /\/synthetic\/late/);
+});
 
 test("project input and send stay outside the independently scrollable conversation region", async () => {
   const fake = fakeClient(); await render(fake);

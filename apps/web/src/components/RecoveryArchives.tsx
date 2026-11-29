@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { listRecoveryArchives, prepareRecoverySpace, readRecoverySession, type RecoveryArchive } from "../lib/recovery";
+import { Archive } from "lucide-react";
+import type { RecoveryArchive } from "../lib/recovery";
 import { recoverySpace } from "../lib/private-storage";
 import { useUiPreferences } from "../lib/ui-preferences";
 import type { UnderstandingSession } from "@better-me/agent-contracts";
@@ -17,7 +18,7 @@ function DocumentSpaceGate({ children }: { children: ReactNode }) {
   useEffect(() => {
     let active = true, space: string | undefined;
     try { space = recoverySpace(window.location.search); } catch { return; }
-    if (space) void prepareRecoverySpace(space).then(() => { if (active) setState({ ready: true, error: "" }); })
+    if (space) void import("../lib/recovery").then(({ prepareRecoverySpace }) => prepareRecoverySpace(space!)).then(() => { if (active) setState({ ready: true, error: "" }); })
       .catch(error => { if (active) setState({ ready: false, error: error instanceof Error ? error.message : t("恢复未完成，原资料未改动。", "Recovery did not finish. Original data was not changed.") }); });
     return () => { active = false; };
   }, [t]);
@@ -30,7 +31,7 @@ function ArchivedSession({ reference }: { reference: string }) {
   const [session, setSession] = useState<UnderstandingSession>(), [error, setError] = useState("");
   useEffect(() => {
     let active = true;
-    void readRecoverySession(reference).then(value => { if (active) setSession(value); })
+    void import("../lib/recovery").then(({ readRecoverySession }) => readRecoverySession(reference)).then(value => { if (active) setSession(value); })
       .catch(() => { if (active) setError(t("当前账号无法打开此会话。原记录未改变。", "The current account cannot open this session. Original records were not changed.")); });
     return () => { active = false; };
   }, [reference, t]);
@@ -54,14 +55,16 @@ export function RecoveryArchives() {
   const { t } = useUiPreferences();
   const [archives, setArchives] = useState<RecoveryArchive[]>(), [error, setError] = useState("");
   return <details className="recovery-archives" onToggle={event => {
-    if (event.currentTarget.open && !archives) void listRecoveryArchives().then(setArchives).catch(error => setError(error instanceof Error ? error.message : t("档案读取失败。", "Failed to load recovery archives.")));
-  }}><summary>{t("恢复档案", "Recovery archives")}</summary>
-    <p>{t("独立打开，不替换当前文档。原始版本与 Agent 历史保留；旧授权不会自动恢复。", "Opens in an isolated tab without replacing the current document. Original versions and Agent history remain intact.")}</p>
-    {error && <p role="alert">{error}</p>}
-    {archives?.length === 0 && <p>{t("当前账号没有已确认的恢复档案。", "No confirmed recovery archives for this account.")}</p>}
-    {archives?.map(archive => <section key={archive.id}><strong>{archive.label}</strong><small> · {t(`${archive.sessionCount} 份项目会话 · ${archive.artifactCount} 份原始资料`, `${archive.sessionCount} sessions · ${archive.artifactCount} artifacts`)}</small>
-      <ul>{archive.documents.map(document => <li key={document.key}><a target="_blank" rel="noopener noreferrer" href={`${window.location.pathname}?recovery=${archive.id}.${document.key}`}>{document.label}</a></li>)}</ul>
-      <ul>{archive.sessions.map(session => <li key={session.id}><a target="_blank" rel="noopener noreferrer" href={`${window.location.pathname}?recoverySession=${archive.id}.${session.id}`}>{session.label} · {t(`${session.messageCount} 条消息（只读）`, `${session.messageCount} messages (read-only)`)}</a></li>)}</ul>
-    </section>)}
+    if (event.currentTarget.open && !archives) void import("../lib/recovery").then(({ listRecoveryArchives }) => listRecoveryArchives()).then(setArchives).catch(error => setError(error instanceof Error ? error.message : t("档案读取失败。", "Failed to load recovery archives.")));
+  }}><summary><Archive size={15} aria-hidden="true" />{t("恢复档案", "Recovery archives")}</summary>
+    <div className="recovery-archives-body">
+      <p>{t("独立打开，不替换当前文档。原始版本与 Agent 历史保留；旧授权不会自动恢复。", "Opens in an isolated tab without replacing the current document. Original versions and Agent history remain intact.")}</p>
+      {error && <p role="alert">{error}</p>}
+      {archives?.length === 0 && <p className="recovery-archives-empty">{t("当前账号没有已确认的恢复档案。", "No confirmed recovery archives for this account.")}</p>}
+      {archives?.map(archive => <section key={archive.id} className="recovery-archive-group"><strong>{archive.label}</strong><small> · {t(`${archive.sessionCount} 份项目会话 · ${archive.artifactCount} 份原始资料`, `${archive.sessionCount} sessions · ${archive.artifactCount} artifacts`)}</small>
+        <ul>{archive.documents.map(document => <li key={document.key}><a target="_blank" rel="noopener noreferrer" href={`${window.location.pathname}?recovery=${archive.id}.${document.key}`}>{document.label}</a></li>)}</ul>
+        <ul>{archive.sessions.map(session => <li key={session.id}><a target="_blank" rel="noopener noreferrer" href={`${window.location.pathname}?recoverySession=${archive.id}.${session.id}`}>{session.label} · {t(`${session.messageCount} 条消息（只读）`, `${session.messageCount} messages (read-only)`)}</a></li>)}</ul>
+      </section>)}
+    </div>
   </details>;
 }

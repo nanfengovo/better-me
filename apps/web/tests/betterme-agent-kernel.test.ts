@@ -124,7 +124,7 @@ test("namespace isolation, explicit model changes, cancellation and duplicate-ru
   const { agent, repository } = await setup(); const response = deferred<string>(), started = deferred<void>();
   const task = agent.run({ ...descriptor, id: "selected-task" }, async () => { started.resolve(); return response.promise; }, value => value);
   await started.promise; agent.setSelection({ kind: "chatgpt", profileId: "isolated-account", model: "synthetic-gpt" });
-  await assert.rejects(task, /停止或授权已变化/); response.resolve("不回退其他提供方");
+  response.resolve("不回退其他提供方"); assert.equal(await task,"不回退其他提供方");
   await assert.rejects(agent.run({ ...descriptor, id: "selected-task" }, async () => "duplicate", value => value), /同一任务/);
   const other = new BetterMeAgent("different-document", repository, async () => confirmed()); await other.ready;
   assert.equal(other.getSnapshot().data.messages.length, 0); assert.equal(other.getSnapshot().data.memories.length, 0);

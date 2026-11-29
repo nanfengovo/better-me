@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { useUiPreferences } from "../lib/ui-preferences";
 
 const recoveryErrors: Record<string, string> = {
@@ -8,9 +9,27 @@ const recoveryErrors: Record<string, string> = {
   "另一窗口已更新记录，本页保留当前内容且不覆盖。请下载本页备份，再刷新页面核对。": "Another window updated these records. This page kept its current content without overwriting anything; download this page backup, then refresh to verify.",
 };
 
-export function WorkspaceRecoveryNotice({ error, restored, download }: { error: string; restored: boolean; download: () => void }) {
+export function WorkspaceRecoveryNotice({ error, restored, download, dismiss }: { error: string; restored: boolean; download: () => void; dismiss?: () => void }) {
   const { t } = useUiPreferences();
+  const [dismissedError, setDismissedError] = useState("");
+  if (error && error === dismissedError) return null;
   const visibleError = error ? t(error, recoveryErrors[error] ?? error) : "";
-  return visibleError ? <div className="coach-alert" role="alert"><p>{visibleError}</p><button type="button" onClick={download}>{t("下载本页备份", "Download this page backup")}</button></div>
-    : <p className="coach-note" role="status">{restored ? t("已恢复本机记录 · 输入自动保存", "Local records restored · Input saves automatically") : t("输入与交互记录自动保存在本机", "Input and interaction history save automatically on this device")}</p>;
+  return visibleError ? (
+    <div className="coach-alert" role="alert">
+      <p>{visibleError}</p>
+      <div className="coach-alert-actions">
+        <button type="button" onClick={download}>{t("下载本页备份", "Download this page backup")}</button>
+        <button
+          type="button"
+          className="coach-alert-dismiss"
+          onClick={() => {
+            setDismissedError(error);
+            dismiss?.();
+          }}
+        >
+          {t("关闭", "Dismiss")}
+        </button>
+      </div>
+    </div>
+  ) : <p className="coach-note" role="status">{restored ? t("已恢复本机记录 · 输入自动保存", "Local records restored · Input saves automatically") : t("输入与交互记录自动保存在本机", "Input and interaction history save automatically on this device")}</p>;
 }

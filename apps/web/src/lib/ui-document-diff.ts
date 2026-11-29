@@ -7,6 +7,7 @@ const PROFILE_FIELDS: Record<TargetField<"profile">, string> = {
   displayName: "Name", headline: "Headline", education: "Education", location: "Location",
   email: "Email", phone: "Phone", yearsOfExperience: "Years of experience",
   avatarUrl: "Photo", avatarBbox: "Photo crop", links: "Links", traits: "Strengths",
+  traitTranslations: "Strengths (English)",
   targetRoles: "Target roles", constraints: "Job search constraints", salaryRange: "Salary expectations",
 };
 const SOURCE_FIELDS: Record<TargetField<"source">, string> = {
@@ -54,6 +55,7 @@ function englishFieldLabel(change: DocumentFieldChange): string {
     case "claim": return `Entry · ${CLAIM_FIELDS[target.field]}${languageSuffix(target.locale)}`;
     case "experience-item": return itemLabel("experience", change.kind);
     case "claim-item": return itemLabel("entry", change.kind);
+    case "personal-statement": return itemLabel("personal statement", change.kind);
     case "view-item": return itemLabel("resume", change.kind);
     case "order": return target.collection === "experiences" ? "Experience order" : target.collection === "claims" ? "Entry order" : "Resume order";
     case "view": return `Resume · ${VIEW_FIELDS[target.field]}`;

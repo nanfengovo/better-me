@@ -1,25 +1,54 @@
 import { z } from "zod";
 import { careerJobSnapshotVersion, inventoryDigest, ResumeProposalTargetSchema } from "@better-me/agent-contracts";
-import { LlmConfigSchema, type ProjectedResume } from "@better-me/core";
+import { LlmConfigSchema, type PersonalStatement, type ProjectedResume } from "@better-me/core";
 import type { ChatMessage, MatchProposal, ProposalDecision, StructuredJd } from "../services/agent-client";
 import { jdMatchResumeMaterial } from "../services/jd-match-task-client";
 
-export const RecoveryJobSchema = z.object({ id: z.string().optional(), title: z.string(), company: z.string(), description: z.string(),
+export const RecoveryJobSchema = z.object({ id: z.string().optional(), sourceSnapshotId: z.string().optional(), title: z.string(), company: z.string(), description: z.string(),
   salary: z.string().optional(), location: z.string().optional(), sourceUrl: z.string().optional(), sourcePlatform: z.string().optional() }).strict();
 export const RecoveryReferenceSchema = z.object({ type: z.literal("resume_text"), text: z.string(), sourceLabel: z.string() }).strict();
 export const RecoveryImageSchema = z.object({ name: z.string(), mimeType: z.string(), dataUrl: z.string() }).strict();
+const RecoveryClarificationOptionSchema = z.object({ id: z.string(), label: z.string() }).strict();
+const RecoveryClarificationQuestionSchema = z.object({
+  id: z.string(), prompt: z.string(), whyItMatters: z.string().optional(),
+  selection: z.enum(["single", "multiple"]), options: z.array(RecoveryClarificationOptionSchema),
+  allowFreeText: z.boolean(), placeholder: z.string().optional(), canSkip: z.boolean(),
+}).strict();
+const RecoveryNextStepItemSchema = z.object({
+  id: z.string(), label: z.string(), description: z.string().optional(), prompt: z.string(),
+}).strict();
+const RecoveryStrategyAnchorSchema = z.object({
+  label: z.string(), value: z.string(), detail: z.string(),
+}).strict();
+const RecoveryBilingualScriptSchema = z.object({
+  scenario: z.string(), en: z.string(), zh: z.string(), note: z.string().optional(),
+}).strict();
+const RecoveryPathTierSchema = z.object({
+  tier: z.string(), targetProfile: z.string(), salaryRange: z.string(), workMode: z.string(), tactic: z.string(),
+}).strict();
+const RecoveryResumeRefactorSchema = z.object({
+  section: z.string(), issue: z.string(), action: z.string(),
+}).strict();
+const RecoveryStrategyPhaseSchema = z.object({
+  window: z.string(), title: z.string(), actions: z.string(), gate: z.string().optional(),
+}).strict();
 export const RecoveryMessageSchema: z.ZodType<ChatMessage> = z.object({
   id: z.string(), role: z.enum(["user", "assistant", "system"]), content: z.string(), createdAt: z.string().optional(),
   attachments: z.array(RecoveryImageSchema).optional(), references: z.array(RecoveryReferenceSchema).optional(),
-  actions: z.array(z.object({ type: z.enum(["company_card", "resume_proposal", "job_match", "interview_defense", "badge_3d"]),
+  actions: z.array(z.object({ type: z.enum(["company_card", "resume_proposal", "job_match", "interview_defense", "badge_3d", "clarification_bundle", "next_steps", "strategy_briefing"]),
     targetRef: ResumeProposalTargetSchema.optional(), sourceVerified: z.boolean().optional(),
     sourceIssue: z.enum(["missing_target", "not_shared", "original_mismatch"]).optional(),
     style: z.enum(["quantum_prism", "cyber_neon", "sunset_solitude"]).optional(),
     companyName: z.string().optional(), ownership: z.string().optional(), jurisdiction: z.string().optional(), summary: z.string().optional(),
     verified: z.boolean().optional(), officialUrl: z.string().optional(), targetSection: z.string().optional(), originalText: z.string().optional(),
     proposedText: z.string().optional(), rationale: z.string().optional(), jobId: z.string().optional(), title: z.string().optional(),
+    subtitle: z.string().optional(), executiveSummary: z.string().optional(),
+    anchors: z.array(RecoveryStrategyAnchorSchema).optional(), riskChecklist: z.array(z.string()).optional(),
+    bilingualScripts: z.array(RecoveryBilingualScriptSchema).optional(), pathMatrix: z.array(RecoveryPathTierSchema).optional(),
+    resumeRefactor: z.array(RecoveryResumeRefactorSchema).optional(), phases: z.array(RecoveryStrategyPhaseSchema).optional(),
     company: z.string().optional(), salary: z.string().optional(), location: z.string().optional(), highlight: z.string().optional(),
     gapItem: z.string().optional(), strategy: z.string().optional(), sampleAnswer: z.string().optional(), imageUrl: z.string().optional(), renderDurationMs: z.number().optional(),
+    questions: z.array(RecoveryClarificationQuestionSchema).optional(), submitLabel: z.string().optional(), items: z.array(RecoveryNextStepItemSchema).optional(),
   }).strict()).optional(),
   meta: z.object({ provider: LlmConfigSchema.shape.provider.removeDefault(), providerLabel: z.string(), model: z.string(),
     source: z.enum(["agent-host", "browser-direct"]), status: z.enum(["ready", "fallback", "error", "truncated"]),
@@ -63,18 +92,20 @@ export const AdvisorRecoverySchema = z.object({
   ...AdvisorMatchSchema.shape,
   matches: z.record(z.string(), AdvisorMatchSchema).default({}),
   taskView: z.enum(["job", "resume", "career", "learning", "practice", "handoff"]), showCareerCoach: z.boolean(),
+  globalAdvisorMode: z.boolean().default(false),
 }).strict();
 
 type RecoveryJob = z.infer<typeof RecoveryJobSchema>;
 export function advisorJobKey(job: RecoveryJob | null) {
-  return job ? inventoryDigest([careerJobSnapshotVersion(job), job.salary ?? null, job.location ?? null]) : "unassigned";
+  return job ? inventoryDigest([careerJobSnapshotVersion(job), job.salary ?? null, job.location ?? null,
+    ...(job.sourceSnapshotId ? [job.sourceSnapshotId] : [])]) : "unassigned";
 }
 
-export function advisorMatchKey(job: RecoveryJob | null, resume: ProjectedResume | null, documentKey?: string) {
+export function advisorMatchKey(job: RecoveryJob | null, resume: ProjectedResume | null, documentKey?: string, personalStatements?: readonly PersonalStatement[]) {
   if (!job?.description) return undefined;
   const basis = [advisorJobKey(job), documentKey ?? null, Boolean(resume)];
   try {
-    return inventoryDigest([...basis, jdMatchResumeMaterial(resume)]);
+    return inventoryDigest([...basis, jdMatchResumeMaterial(resume, personalStatements)]);
   } catch {
     // Invalid résumé sources have a UI scope for the validation error, but cannot start a match.
     return inventoryDigest([...basis, "invalid-resume"]);
@@ -97,6 +128,7 @@ export function switchAdvisorJob(state: z.infer<typeof AdvisorRecoverySchema>, j
   return {
     ...switchAdvisorConversation(state, job), ...next, beforeBrowserImport: next.beforeBrowserImport,
     jobSeed: job, currentJob: job, jobDrafts,
+    ...(job?.description ? { globalAdvisorMode: false } : {}),
   };
 }
 
@@ -115,7 +147,7 @@ export function switchAdvisorConversation(state: z.infer<typeof AdvisorRecoveryS
 
 export function initialAdvisorRecovery(job: RecoveryJob | null): z.infer<typeof AdvisorRecoverySchema> {
   return { jobSeed: job, currentJob: job, ...advisorJobDraft(job), jobDrafts: {}, ...emptyConversation, conversations: {},
-    ...emptyAdvisorMatch, matches: {}, taskView: "job", showCareerCoach: false };
+    ...emptyAdvisorMatch, matches: {}, taskView: "job", showCareerCoach: false, globalAdvisorMode: false };
 }
 
 export function captureAdvisorJobDraft(state: z.infer<typeof AdvisorRecoverySchema>) {

@@ -11,6 +11,7 @@ import {
 } from "../lib/opportunities";
 import { useUiPreferences } from "../lib/ui-preferences";
 import { captureIdentityLease, currentPrincipal } from "../lib/identity";
+import { resolveUserDisplayName } from "../lib/user-display-name";
 import {
   buildSandboxedMicroApp,
   openReviewedPreset,
@@ -131,6 +132,7 @@ export function AutopilotStudioWorkspace(props: AutopilotStudioWorkspaceProps) {
   return (
     <AutopilotWorkbenchPrototype
       {...props}
+      active={active}
       opportunities={jobs}
       loadingOpportunities={!libraryState}
       opportunityError={libraryState?.error}
@@ -141,6 +143,7 @@ export function AutopilotStudioWorkspace(props: AutopilotStudioWorkspaceProps) {
 }
 
 export function AutopilotWorkbenchPrototype({
+  active = true,
   factBase,
   resume,
   projectedResume,
@@ -165,7 +168,7 @@ export function AutopilotWorkbenchPrototype({
   kernelTelemetry?: AutopilotKernelTelemetry;
   onRefreshOpportunities?: () => void;
 }) {
-  const { theme, setTheme, t } = useUiPreferences();
+  const { locale, theme, setTheme, t } = useUiPreferences();
 
   // 1. 工坊身份跟随系统设置；视觉配色不再决定执行运行时。
   const { selectedRuntime, selectedRuntimeId, ready: runtimeReady, loading: runtimeLoading, online } = useLocalAgentRuntime();
@@ -235,7 +238,10 @@ export function AutopilotWorkbenchPrototype({
     return count;
   }, [factBase]);
 
-  const operatorName = factBase?.profile?.displayName?.zh || factBase?.profile?.displayName?.en || t("本地用户", "Local user");
+  const operatorName = resolveUserDisplayName(factBase, currentPrincipal(), {
+    locale,
+    fallback: t("本地用户", "Local user"),
+  });
   const operatorRole = factBase?.profile?.targetRoles?.[0]?.zh || t("职业方向未填写", "Target role not set");
 
   const triggerToast = useCallback((title: string, desc: string) => {
@@ -249,17 +255,18 @@ export function AutopilotWorkbenchPrototype({
 
   // 自动环流定时器
   useEffect(() => {
-    if (!runtimeReady || !autoLoopPlaying || workspaceMode === "space3d") return;
+    if (!active || !runtimeReady || !autoLoopPlaying || workspaceMode === "space3d") return;
     const timer = setInterval(() => {
       setActiveNodeIdx((prev) => (prev + 1) % STUDIO_20_NODES.length);
     }, 2400);
     return () => clearInterval(timer);
-  }, [autoLoopPlaying, workspaceMode, runtimeReady]);
+  }, [active, autoLoopPlaying, workspaceMode, runtimeReady]);
 
   useEffect(() => { setAutoLoopPlaying(false); }, [selectedRuntimeId, runtimeReady]);
 
   // 键盘快捷键 (Space 暂停/继续，左右箭头单步)
   useEffect(() => {
+    if (!active) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || (e.target instanceof HTMLElement && e.target.closest("input,textarea,select,button,summary,[contenteditable=true],[role=button],[role=dialog]"))) return;
       if (e.code === "Space") {
@@ -276,7 +283,7 @@ export function AutopilotWorkbenchPrototype({
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [runtimeReady]);
+  }, [active, runtimeReady]);
 
   // 20 张卡片在 6x6 外环物理槽位坐标映射
   const positionedCards = useMemo(() => {
@@ -377,8 +384,18 @@ export function AutopilotWorkbenchPrototype({
 
   // 底部 ASCII 块状进度条
   const progressPercent = Math.round(((activeNodeIdx + 1) / STUDIO_20_NODES.length) * 100);
-  const filledBlocks = Math.round(((activeNodeIdx + 1) / STUDIO_20_NODES.length) * 24);
-  const asciiBar = "■".repeat(filledBlocks) + "░".repeat(24 - filledBlocks);
+  const barBlocks = 12;
+  const filledBlocks = Math.round(((activeNodeIdx + 1) / STUDIO_20_NODES.length) * barBlocks);
+  const asciiBar = "■".repeat(filledBlocks) + "░".repeat(barBlocks - filledBlocks);
+  const spotlightSlot = positionedCards.find((c) => c.isSpotlight)?.slot ?? { row: 1, col: 3 };
+  const courierRimPos =
+    spotlightSlot.row === 1
+      ? "studio-courier-pos-top"
+      : spotlightSlot.row === 6
+        ? "studio-courier-pos-bottom"
+        : spotlightSlot.col === 1
+          ? "studio-courier-pos-left"
+          : "studio-courier-pos-right";
 
   return (
     <div
@@ -393,7 +410,7 @@ export function AutopilotWorkbenchPrototype({
         backgroundSize: "100% 100%, 16px 16px, 64px 64px, 64px 64px",
       }}
       data-theme={theme}
-      className={`studio-workshop relative w-full h-full min-h-0 overflow-hidden flex flex-col justify-between select-none transition-colors duration-500 font-sans ${theme === "light" ? "text-slate-900" : "text-slate-100"}`}
+      className={`studio-workshop relative w-full h-full min-h-0 overflow-hidden flex flex-col justify-between select-none font-sans ${theme === "light" ? "text-slate-900" : "text-slate-100"}`}
     >
       {/* Toast 提示横幅 */}
       {toast && (
@@ -402,7 +419,7 @@ export function AutopilotWorkbenchPrototype({
             borderColor: currentAgent.primaryHex,
             boxShadow: `0 16px 40px -8px rgba(0,0,0,0.85), 0 0 28px ${currentAgent.glowRgba}`,
           }}
-          className="fixed top-16 right-4 z-[130] w-96 max-w-[calc(100vw-32px)] p-3.5 rounded-2xl bg-[#0A101A]/95 border backdrop-blur-2xl flex items-start gap-3 animate-in fade-in slide-in-from-top-2 duration-200"
+          className="fixed bottom-16 left-1/2 -translate-x-1/2 z-[130] w-96 max-w-[calc(100vw-32px)] p-3.5 rounded-2xl bg-[#0A101A]/95 border backdrop-blur-2xl flex items-start gap-3 animate-in fade-in slide-in-from-bottom-2 duration-200"
         >
           <div className="p-1.5 rounded-xl bg-white/[0.04] border border-white/10 shrink-0">
             <StudioRuntimeIcon agentId={currentAgent.id} className="w-8 h-7" />
@@ -417,7 +434,7 @@ export function AutopilotWorkbenchPrototype({
             type="button"
             aria-label={t("关闭提示", "Dismiss notification")}
             onClick={() => setToast(null)}
-            className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 transition shrink-0"
+            className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 transition-[color,background-color,transform] duration-150 active:scale-[0.97] shrink-0"
           >
             <X size={14} />
           </button>
@@ -455,7 +472,11 @@ export function AutopilotWorkbenchPrototype({
                 <span className={`text-xs font-bold ${theme === "light" ? "text-slate-800" : "text-white"}`}>
                   @{operatorName}
                 </span>
-                <span className="px-1.5 py-0.2 rounded bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 text-[9px] font-bold">
+                <span className={`px-1.5 py-0.2 rounded border text-[9px] font-bold ${
+                  theme === "light"
+                    ? "bg-emerald-100 text-emerald-800 border-emerald-300"
+                    : "bg-emerald-500/15 text-emerald-400 border-emerald-500/30"
+                }`}>
                   FactBase: {claimCount}
                 </span>
               </div>
@@ -479,7 +500,7 @@ export function AutopilotWorkbenchPrototype({
                       setActiveJobId(j.id);
                       triggerToast(t(`✦ 目标切换：${j.company}`, `Target switched: ${j.company}`), t(`岗位「${j.role}」已载入控制台`, `${j.role} loaded into console`));
                     }}
-                    className={`px-2 py-0.5 rounded text-[10px] transition ${
+                    className={`px-2 py-0.5 rounded text-[10px] transition-transform duration-150 active:scale-[0.97] ${
                       activeJob?.id === j.id
                         ? theme === "light"
                           ? "bg-amber-100 text-amber-900 border border-amber-300 font-bold shadow-sm"
@@ -501,7 +522,7 @@ export function AutopilotWorkbenchPrototype({
                 <button
                   type="button"
                   onClick={onOpenOpportunitySources}
-                  className="px-2 py-0.5 rounded text-[10px] font-bold bg-cyan-500 text-slate-950 hover:bg-cyan-400 transition"
+                  className="px-2 py-0.5 rounded text-[10px] font-bold bg-cyan-500 text-slate-950 hover:bg-cyan-400 transition-[transform,opacity,background-color] duration-150 active:scale-[0.97]"
                 >
                   {t("接入真实岗位", "Connect real opportunities")}
                 </button>
@@ -517,29 +538,44 @@ export function AutopilotWorkbenchPrototype({
           className="border-0 p-0 m-0"
           eyebrow={<span className="inline-flex items-center gap-1.5"><span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />BETTERME AUTOPILOT · 20-NODE DAG</span>}
           title={t("求职全链路自动化工坊", "End-to-end job-search automation studio")}
-          meta={<StatusPill tone={jobs.length > 0 ? "accent" : "neutral"}>{jobs.length} {t("岗位", "jobs")} · {claimCount} {t("事实", "claims")}</StatusPill>}
+          meta={
+            <StatusPill tone={runtimeReady ? "accent" : "neutral"}>
+              {runtimeReady
+                ? t("就绪 · 本机模式", "Ready · Local mode")
+                : t(`${runtimeStatus} · 本机模式`, `${runtimeStatus} · Local mode`)}
+            </StatusPill>
+          }
         />
 
         {/* 右侧：遥测指标舱 + 刷新 + 前往系统设置 + 主题切换 */}
         <div className="flex items-center gap-2 shrink-0">
           {/* 实时真实数据计数胶囊 */}
-          <div className={`studio-live-summary hidden md:flex items-center gap-2 px-2.5 py-1.5 rounded-xl border font-mono text-[11px] whitespace-nowrap shrink-0 ${
+          <div className={`studio-live-summary hidden md:flex items-center gap-2 px-3 py-1.5 rounded-full border font-mono text-[11px] tabular-nums whitespace-nowrap shrink-0 backdrop-blur-md ${
             theme === "light"
-              ? "bg-white border-slate-200 text-slate-700 shadow-sm"
-              : "bg-[#0A1018] border-[#1E2E42] text-slate-300"
+              ? "bg-white/92 border-slate-300/80 text-slate-700 shadow-[inset_0_1px_0_rgba(255,255,255,0.96),0_4px_12px_-4px_rgba(15,23,42,0.07)]"
+              : "bg-[#161E2B]/90 border-white/14 text-slate-200 shadow-[inset_0_1px_0_rgba(255,255,255,0.18),0_8px_20px_-6px_rgba(4,8,18,0.5)]"
           }`} aria-label={t("真实数据概览", "Real data summary")}>
             <span className="flex items-center gap-1.5 shrink-0">
               <span className={`w-2 h-2 rounded-full ${jobs.length > 0 ? "bg-emerald-500 animate-pulse" : "bg-slate-400"}`} />
               <span className="font-semibold">{jobs.length}{t(" 岗位", " jobs")}</span>
             </span>
             <span className="opacity-30">·</span>
-            <span className="text-amber-500 font-semibold shrink-0">{sourcedJobsCount}{t(" 带来源", " sourced")}</span>
+            <span className={`${theme === "light" ? "text-amber-700" : "text-amber-400"} font-semibold shrink-0`}>{sourcedJobsCount}{t(" 带来源", " sourced")}</span>
             <span className="opacity-30">·</span>
-            <span className="text-cyan-500 font-semibold shrink-0">{t(`事实库要点${claimCount}`, `${claimCount} fact claims`)}</span>
+            <span className={`${theme === "light" ? "text-cyan-700" : "text-cyan-400"} font-semibold shrink-0 tabular-nums`}>
+              {locale === "en" ? (
+                `${claimCount} fact claims`
+              ) : (
+                <span className="inline-flex items-baseline gap-1">
+                  <span>事实库要点</span>
+                  <span>{claimCount}</span>
+                </span>
+              )}
+            </span>
             {kernelTelemetry.authenticated && (
               <>
                 <span className="opacity-30">·</span>
-                <span className="text-emerald-500 font-semibold shrink-0">
+                <span className={`${theme === "light" ? "text-emerald-700" : "text-emerald-400"} font-semibold shrink-0`}>
                   {t(`内核任务 ${kernelTelemetry.totalTasks}`, `${kernelTelemetry.totalTasks} tasks`)}
                 </span>
               </>
@@ -550,11 +586,7 @@ export function AutopilotWorkbenchPrototype({
             <button
               type="button"
               onClick={onRefreshOpportunities}
-              className={`px-2.5 py-1.5 rounded-xl border flex items-center gap-1.5 font-mono text-xs font-bold transition ${
-                theme === "light"
-                  ? "bg-white border-slate-300 text-slate-800 hover:bg-slate-50 shadow-sm"
-                  : "bg-[#0A1018] border-[#1E2E42] text-slate-200 hover:bg-[#121c2a]"
-              }`}
+              className="studio-header-btn px-3 py-1.5 rounded-full border flex items-center gap-1.5 font-mono text-xs font-bold whitespace-nowrap shrink-0 backdrop-blur-md"
             >
               <RotateCw className="w-3.5 h-3.5 text-emerald-500" />
               <span>{t("刷新", "Refresh")}</span>
@@ -565,14 +597,10 @@ export function AutopilotWorkbenchPrototype({
           <button
             type="button"
             onClick={() => openSystemSettings("tools")}
-            className={`px-3 py-1.5 rounded-xl border flex items-center gap-1.5 font-mono text-xs font-bold transition hover:scale-[1.02] ${
-              theme === "light"
-                ? "bg-white border-slate-300 text-slate-800 hover:bg-slate-50 shadow-sm"
-                : "bg-[#0A1018] border-[#1E2E42] text-slate-200 hover:bg-[#121c2a]"
-            }`}
+            className="studio-header-btn px-3.5 py-1.5 rounded-full border flex items-center gap-1.5 font-mono text-xs font-bold whitespace-nowrap shrink-0 backdrop-blur-md"
             title={t("在系统设置中配置本地 CLI Agent 与大模型内核", "Configure local CLI agents and model kernels in System settings")}
           >
-            <Sliders className="w-3.5 h-3.5 text-cyan-500" />
+            <Sliders className="w-3.5 h-3.5 text-sky-500" />
             <span>{t("系统设置", "System settings")}</span>
           </button>
 
@@ -580,11 +608,7 @@ export function AutopilotWorkbenchPrototype({
           <button
             type="button"
             onClick={() => setTheme(theme === "light" ? "dark" : "light")}
-            className={`p-2 rounded-xl border flex items-center justify-center transition ${
-              theme === "light"
-                ? "bg-white border-slate-200 text-slate-700 hover:bg-slate-50 shadow-sm"
-                : "bg-[#0A1018] border-[#1E2E42] text-slate-300 hover:bg-[#121c2a]"
-            }`}
+            className="studio-header-btn studio-header-icon-btn p-2 rounded-full border flex items-center justify-center shrink-0 backdrop-blur-md"
             title={theme === "light" ? t("切换深色黑曜石工业风", "Switch to the dark obsidian industrial look") : t("切换浅色钛金风", "Switch to the light titanium look")}
           >
             {theme === "light" ? <Moon size={16} /> : <Sun size={16} />}
@@ -595,19 +619,24 @@ export function AutopilotWorkbenchPrototype({
       {/* ====================================================================
           2. 中央主舞台：20-NODE 环流工坊 OR 3D 机会金库
          ==================================================================== */}
-      <main className="relative z-10 flex-1 min-h-0 w-full px-3 py-1 flex items-center justify-center">
+      <section
+        aria-label={t("工坊主视图", "Studio stage")}
+        className="studio-stage relative z-10 flex-1 min-h-0 w-full px-3 pt-4 pb-1 flex items-center justify-center"
+      >
         {workspaceMode === "studio" && (
           <div className="relative w-full h-full max-w-[1580px] grid grid-cols-6 grid-rows-6 gap-2">
-            {/* 游走 AI Mascot 精灵 */}
-            <div hidden={!runtimeReady} data-testid="studio-agent-courier"
+            {/* 游走 AI Mascot 精灵（内嵌聚焦卡片右上角，绝不超出卡片边框或遮挡顶栏与节点标签） */}
+            <div
+              hidden={!runtimeReady}
+              data-testid="studio-agent-courier"
               style={{
-                top: `${(positionedCards.find((c) => c.isSpotlight)?.slot.row || 1) * 16 - 2}%`,
-                left: `${(positionedCards.find((c) => c.isSpotlight)?.slot.col || 3) * 16 - 4}%`,
+                gridRowStart: spotlightSlot.row,
+                gridColumnStart: spotlightSlot.col,
               }}
-              className="pointer-events-none absolute z-40 transition-all duration-700 ease-out flex flex-col items-center"
+              className={`studio-agent-courier ${courierRimPos} pointer-events-none relative z-30 w-full h-full`}
             >
-              <div style={{ animation: "ap-rover-float 2.2s ease-in-out infinite" }}>
-                <StudioRuntimeIcon agentId={currentAgent.id} className="w-10 h-10 drop-shadow-[0_4px_14px_rgba(245,158,11,0.6)]" />
+              <div className="studio-agent-courier__badge">
+                <StudioRuntimeIcon agentId={currentAgent.id} className="w-3.5 h-3.5" />
               </div>
             </div>
 
@@ -627,41 +656,34 @@ export function AutopilotWorkbenchPrototype({
                 style={{
                   gridRowStart: slot.row,
                   gridColumnStart: slot.col,
-                  backgroundColor: theme === "light"
-                    ? "#FFFFFF"
-                    : isSpotlight
-                      ? "rgba(18, 28, 44, 0.98)"
-                      : "rgba(10, 16, 26, 0.92)",
+                  backgroundColor: "var(--ap-tone-31)",
                   borderColor: isSpotlight
                     ? "var(--ap-tone-12)"
                     : "var(--ap-tone-33)",
-                  boxShadow: isSpotlight
-                    ? theme === "light"
-                      ? "0 0 0 2px rgba(14, 165, 233, 0.45), 0 14px 34px -4px rgba(14, 165, 233, 0.35), 0 4px 12px rgba(15, 23, 42, 0.08), inset 0 1px 0 #FFFFFF"
-                      : "0 0 0 2px rgba(56, 189, 248, 0.55), 0 18px 40px -6px rgba(0, 0, 0, 0.85), 0 0 28px rgba(56, 189, 248, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.2)"
-                    : theme === "light"
-                      ? "0 4px 14px -2px rgba(15, 23, 42, 0.08), 0 2px 5px -1px rgba(15, 23, 42, 0.04), inset 0 1px 0 #FFFFFF"
-                      : "0 6px 18px -3px rgba(0, 0, 0, 0.65), 0 1px 2px rgba(0, 0, 0, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.09)",
-                  animation: isSpotlight
-                    ? theme === "light"
-                      ? "ap-spotlight-breathe 2.4s ease-in-out infinite"
-                      : "ap-spotlight-breathe-dark 2.4s ease-in-out infinite"
-                    : undefined,
+                  boxShadow: theme === "light"
+                    ? "0 6px 18px -6px rgba(15, 23, 42, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.94)"
+                    : "0 10px 24px -6px rgba(4, 8, 18, 0.62), inset 0 1px 0 rgba(255, 255, 255, 0.20)",
                 }}
-                className={`relative rounded-xl border p-2 flex flex-col justify-between overflow-hidden cursor-pointer transition-all duration-300 group hover:scale-[1.01] ${
+                className={`studio-node-card relative rounded-[14px] border p-2 flex flex-col justify-between overflow-hidden cursor-pointer transition-[transform,border-color,opacity] duration-180 ease-[cubic-bezier(0.23,1,0.32,1)] group active:scale-[0.98] ${
                   isSpotlight ? "z-20" : ""
                 }`}
               >
+                <span
+                  aria-hidden="true"
+                  className={`studio-node-halo pointer-events-none absolute inset-0 rounded-[13px] transition-opacity duration-180 ease-[cubic-bezier(0.23,1,0.32,1)] ${
+                    isSpotlight ? "opacity-100 is-active" : "opacity-0"
+                  }`}
+                />
                 {/* 顶部微排版 */}
-                <div className="flex items-start justify-between gap-1 font-mono">
+                <div className={`relative z-10 flex items-start justify-between gap-1 font-mono ${isSpotlight && runtimeReady ? "pr-6" : ""}`}>
                   <div className="flex items-center gap-1.5 min-w-0">
                     <span
-                      className={`px-1.5 py-0.2 rounded text-[10px] font-black shrink-0 transition-colors ${
+                      className={`px-1.5 py-0.2 rounded-full text-[10px] font-black shrink-0 ${
                         isSpotlight
-                          ? "bg-cyan-500 text-slate-950 shadow-sm"
+                          ? "studio-dock-pill-active"
                           : theme === "light"
                             ? "bg-slate-100 text-slate-700 border border-slate-200"
-                            : "bg-[#141E2B] text-slate-400 border border-white/5"
+                            : "bg-[#1C2636] text-slate-300 border border-white/10"
                       }`}
                     >
                       {node.code}
@@ -669,16 +691,16 @@ export function AutopilotWorkbenchPrototype({
                     <span className={`text-xs font-bold truncate ${
                       isSpotlight
                         ? theme === "light"
-                          ? "text-cyan-900 font-black"
-                          : "text-cyan-300 font-black"
+                          ? "text-[#0B5CAB] font-black"
+                          : "text-sky-300 font-black"
                         : theme === "light"
                           ? "text-slate-800"
-                          : "text-slate-200"
+                          : "text-slate-100"
                     }`}>
                       {node.name}
                     </span>
                   </div>
-                  <span className={`px-1.5 py-0.2 rounded text-[8.5px] font-bold font-mono border uppercase tracking-wider shrink-0 ${getNodeTagBadge(node.tag, theme)}`}>
+                  <span className={`px-1.5 py-0.2 rounded-full text-[8.5px] font-bold font-mono border uppercase tracking-wider shrink-0 ${getNodeTagBadge(node.tag, theme)}`}>
                     {node.tag}
                   </span>
                 </div>
@@ -705,10 +727,12 @@ export function AutopilotWorkbenchPrototype({
             <div
               style={{
                 backgroundColor: "var(--ap-tone-34)",
-                borderColor: currentAgent.borderAccent,
-                boxShadow: `0 24px 70px -16px rgba(0,0,0,0.92), 0 0 32px ${currentAgent.glowRgba}`,
+                borderColor: "var(--ap-tone-36)",
+                boxShadow: theme === "light"
+                  ? "0 18px 46px -14px rgba(15, 23, 42, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.96)"
+                  : "0 24px 64px -14px rgba(4, 8, 18, 0.85), inset 0 1px 0 rgba(255, 255, 255, 0.22)",
               }}
-              className="row-start-2 row-end-6 col-start-2 col-end-6 rounded-2xl border flex flex-col overflow-hidden z-20"
+              className="studio-central-console row-start-2 row-end-6 col-start-2 col-end-6 rounded-[20px] border flex flex-col overflow-hidden z-20"
             >
               {/* 控制台顶栏 */}
               <div
@@ -716,7 +740,7 @@ export function AutopilotWorkbenchPrototype({
                   backgroundColor: "var(--ap-tone-35)",
                   borderColor: "var(--ap-tone-36)",
                 }}
-                className="h-10 px-4 border-b flex items-center justify-between shrink-0 font-mono text-xs select-none"
+                className="h-11 px-4 border-b flex items-center justify-between shrink-0 font-mono text-xs select-none"
               >
                 {/* 顶栏左侧品牌 */}
                 <div className="flex items-center gap-3">
@@ -727,35 +751,29 @@ export function AutopilotWorkbenchPrototype({
                   </button>
 
                   {/* 视图 Tab 切换 */}
-                  <div className={`flex items-center gap-1 p-0.5 rounded-lg border ${
-                    theme === "light"
-                      ? "bg-slate-200/80 border-slate-300"
-                      : "bg-black/40 border-white/10"
-                  }`}>
+                  <div className="studio-console-tab-group flex items-center gap-1 p-0.5 rounded-full border">
                     <button
+                      type="button"
                       onClick={() => setTerminalTab("terminal")}
-                      className={`px-2.5 py-1 rounded text-[11px] font-bold transition flex items-center gap-1.5 ${
+                      className={`px-3 py-1 rounded-full text-[11px] font-bold whitespace-nowrap transition-transform duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] active:scale-[0.97] flex items-center gap-1.5 ${
                         terminalTab === "terminal"
-                          ? "bg-cyan-500 text-slate-950 shadow"
-                          : theme === "light"
-                            ? "text-slate-600 hover:text-slate-900"
-                            : "text-slate-400 hover:text-white"
+                          ? "studio-dock-pill-active"
+                          : "studio-console-tab-btn"
                       }`}
                     >
-                      <Terminal className="w-3 h-3" />
+                      <Terminal className="w-3 h-3 shrink-0" />
                       <span>{t("能力流程", "Capability flow")}</span>
                     </button>
                     <button
+                      type="button"
                       onClick={() => setTerminalTab("inspector")}
-                      className={`px-2.5 py-1 rounded text-[11px] font-bold transition flex items-center gap-1.5 ${
+                      className={`px-3 py-1 rounded-full text-[11px] font-bold whitespace-nowrap transition-transform duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] active:scale-[0.97] flex items-center gap-1.5 ${
                         terminalTab === "inspector"
-                          ? "bg-cyan-500 text-slate-950 shadow"
-                          : theme === "light"
-                            ? "text-slate-600 hover:text-slate-900"
-                            : "text-slate-400 hover:text-white"
+                          ? "studio-dock-pill-active"
+                          : "studio-console-tab-btn"
                       }`}
                     >
-                      <Eye className="w-3 h-3" />
+                      <Eye className="w-3 h-3 shrink-0" />
                       <span>{t("深度工件舱", "Artifact inspector")} (#{activeNode.code})</span>
                     </button>
                   </div>
@@ -766,11 +784,7 @@ export function AutopilotWorkbenchPrototype({
                   <button
                     type="button"
                     onClick={handleOpen3DVault}
-                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold font-mono transition flex items-center gap-1 ${
-                      theme === "light"
-                        ? "text-amber-900 bg-amber-100 border border-amber-300 hover:bg-amber-200"
-                        : "text-amber-300 bg-amber-400/15 border border-amber-400/35 hover:bg-amber-400/25"
-                    }`}
+                    className="studio-console-vault-btn px-3 py-1 rounded-full text-[11px] font-bold font-mono border whitespace-nowrap transition-transform duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] active:scale-[0.97] flex items-center gap-1.5"
                   >
                     <Orbit className="w-3 h-3" />
                     <span>{t(`3D 机会金库 (${collected3DJobs.length})`, `3D opportunity vault (${collected3DJobs.length})`)}</span>
@@ -791,10 +805,12 @@ export function AutopilotWorkbenchPrototype({
                     <div
                       style={{
                         backgroundColor: "var(--ap-tone-37)",
-                        borderColor: theme === "light" ? "var(--ap-tone-36)" : currentAgent.borderAccent,
-                        boxShadow: theme === "light" ? "0 4px 16px rgba(0,0,0,0.03)" : undefined,
+                        borderColor: "var(--ap-tone-36)",
+                        boxShadow: theme === "light"
+                          ? "0 6px 20px -6px rgba(15, 23, 42, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.94)"
+                          : "0 10px 26px -8px rgba(4, 8, 18, 0.50), inset 0 1px 0 rgba(255, 255, 255, 0.16)",
                       }}
-                      className="p-4 rounded-xl border flex items-start gap-4"
+                      className="p-4 rounded-2xl border flex items-start gap-4"
                     >
                       <StudioRuntimeIcon agentId={currentAgent.id} className="w-14 h-14 shrink-0" />
                       <div className="min-w-0 flex-1 space-y-1">
@@ -906,7 +922,7 @@ export function AutopilotWorkbenchPrototype({
                                 key={j.id}
                                 type="button"
                                 onClick={() => setActiveJobId(j.id)}
-                                className={`px-2 py-1 rounded-lg border text-[10.5px] font-mono transition ${
+                                className={`px-2 py-1 rounded-lg border text-[10.5px] font-mono transition-[transform,opacity,border-color] duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] active:scale-[0.97] ${
                                   activeJob.id === j.id
                                     ? "bg-cyan-500 text-slate-950 border-cyan-400 font-bold"
                                     : theme === "light"
@@ -965,7 +981,7 @@ export function AutopilotWorkbenchPrototype({
                               <button
                                 type="button"
                                 onClick={() => onAnalyzeOpportunity(activeJob.sourceJob)}
-                                className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-gradient-to-r from-amber-400 to-cyan-400 text-slate-950 hover:brightness-110 shadow transition"
+                                className="studio-dock-pill-active px-3.5 py-1.5 rounded-full text-[11px] font-bold transition-[transform,opacity,box-shadow] duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] active:scale-[0.97]"
                               >
                                 {t("送入顾问核验", "Run Advisor review")} ➔
                               </button>
@@ -974,7 +990,7 @@ export function AutopilotWorkbenchPrototype({
                               <button
                                 type="button"
                                 onClick={() => onOpenOpportunity(activeJob.id)}
-                                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition ${
+                                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-[transform,opacity,border-color] duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] active:scale-[0.97] ${
                                   theme === "light"
                                     ? "bg-slate-100 border-slate-300 text-slate-800 hover:bg-slate-200"
                                     : "bg-white/10 border-white/15 text-slate-100 hover:bg-white/15"
@@ -1111,7 +1127,7 @@ export function AutopilotWorkbenchPrototype({
                                 <button
                                   type="button"
                                   onClick={() => onAnalyzeOpportunity(activeJob.sourceJob)}
-                                  className="px-3 py-1.5 rounded-lg text-xs font-bold bg-cyan-500 text-slate-950 hover:bg-cyan-400 transition"
+                                  className="px-3 py-1.5 rounded-lg text-xs font-bold bg-cyan-500 text-slate-950 hover:bg-cyan-400 transition-[transform,opacity,background-color] duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] active:scale-[0.97]"
                                 >
                                   {t("送入顾问生成 Diff 建议", "Send to Advisor for rewrite diffs")}
                                 </button>
@@ -1120,7 +1136,7 @@ export function AutopilotWorkbenchPrototype({
                                 <button
                                   type="button"
                                   onClick={() => onOpenOpportunity(activeJob.id)}
-                                  className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition ${
+                                  className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition-[transform,opacity,border-color] duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] active:scale-[0.97] ${
                                     theme === "light"
                                       ? "bg-white border-slate-300 text-slate-700 hover:bg-slate-100"
                                       : "bg-white/10 border-white/15 text-slate-200 hover:bg-white/15"
@@ -1160,7 +1176,7 @@ export function AutopilotWorkbenchPrototype({
                           </span>
                         </div>
 
-                        <div className="grid grid-cols-3 gap-3">
+                        <div className="grid grid-cols-3 gap-3 tabular-nums">
                           <div className={`p-3 rounded-xl border text-center ${
                             theme === "light" ? "bg-slate-50 border-slate-200" : "bg-black/40 border-white/10"
                           }`}>
@@ -1335,7 +1351,7 @@ export function AutopilotWorkbenchPrototype({
                             <div className={`text-[10px] ${theme === "light" ? "text-slate-600" : "text-slate-400"}`}>
                               {t("折算假设净时薪 (滑块参数 / 每年 50 周)", "Assumed net hourly rate (slider inputs / 50 weeks)")}
                             </div>
-                            <div className={`text-3xl font-black mt-1 ${
+                            <div className={`text-3xl font-black mt-1 tabular-nums ${
                               theme === "light" ? "text-amber-600" : "text-amber-400"
                             }`}>
                               ¥{netHourlyWage} / hr
@@ -1488,7 +1504,7 @@ export function AutopilotWorkbenchPrototype({
                             return (
                               <div
                                 key={appId}
-                                className={`p-3 rounded-xl border transition-all ${
+                                className={`p-3 rounded-xl border transition-colors duration-150 ${
                                   isInstalled
                                     ? theme === "light"
                                       ? "bg-emerald-50/50 border-emerald-300 shadow-sm"
@@ -1538,7 +1554,7 @@ export function AutopilotWorkbenchPrototype({
                                           type="button"
                                           disabled={buildStatus === "building"}
                                           onClick={() => handleTriggerSandboxBuild(appId)}
-                                          className={`px-2 py-1 rounded-lg text-[11px] font-medium border transition ${
+                                          className={`px-2 py-1 rounded-lg text-[11px] font-medium border transition-[transform,opacity,border-color] duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] active:scale-[0.97] ${
                                             theme === "light"
                                               ? "border-slate-300 text-slate-600 hover:bg-slate-100"
                                               : "border-white/10 text-slate-400 hover:bg-white/10"
@@ -1553,7 +1569,7 @@ export function AutopilotWorkbenchPrototype({
                                         type="button"
                                         disabled={buildStatus === "building"}
                                         onClick={() => handleTriggerSandboxBuild(appId)}
-                                        className="px-3 py-1.5 rounded-lg text-xs font-bold bg-gradient-to-r from-amber-400 to-cyan-400 text-slate-950 hover:brightness-110 shadow flex items-center gap-1.5 transition-all disabled:opacity-50"
+                                        className="studio-dock-pill-active px-3.5 py-1.5 rounded-full text-xs font-bold flex items-center gap-1.5 transition-[transform,opacity,box-shadow] duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] active:scale-[0.97] disabled:opacity-50"
                                       >
                                         {isCompilingThis ? (
                                           <>
@@ -1623,18 +1639,18 @@ export function AutopilotWorkbenchPrototype({
                   backgroundColor: "var(--ap-tone-35)",
                   borderColor: "var(--ap-tone-36)",
                 }}
-                className="h-8 px-4 border-t flex items-center justify-between font-mono text-[10px] text-slate-400 shrink-0"
+                className={`min-h-8 py-1.5 px-3 sm:px-4 border-t flex flex-wrap items-center justify-between gap-x-3 gap-y-1 font-mono text-[10px] shrink-0 ${theme === "light" ? "text-slate-600" : "text-slate-400"}`}
               >
-                <div className="flex items-center gap-2">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse shrink-0" />
                   <span>
                     &gt;&gt; auto mode {autoLoopPlaying ? "on (patrolling)" : "paused"} • Space to toggle
                   </span>
                 </div>
-                <div className="flex items-center gap-3">
+                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
                   <span>{jobs.length}{t(" 岗位", " jobs")} · FactBase {claimCount}</span>
                   <span>•</span>
-                  <span style={{ color: currentAgent.primaryHex }} className="font-bold">
+                  <span style={{ color: theme === "light" ? "#925509" : currentAgent.primaryHex }} className="font-bold">
                     {currentAgent.shortName}
                   </span>
                   <span>•</span>
@@ -1667,18 +1683,14 @@ export function AutopilotWorkbenchPrototype({
                 <button
                   type="button"
                   onClick={() => setSpace3DLayout(space3DLayout === "grid" ? "carousel" : "grid")}
-                  className={`px-3 py-1 rounded-lg text-xs font-mono border transition ${
-                    theme === "light"
-                      ? "bg-slate-100 border-slate-300 text-slate-700 hover:bg-slate-200"
-                      : "bg-white/[0.05] border-white/10 text-slate-300 hover:text-white"
-                  }`}
+                  className="studio-vault-secondary-btn px-3 py-1 rounded-lg text-xs font-mono border whitespace-nowrap"
                 >
                   {space3DLayout === "grid" ? t("切换 3D 环视轮播", "Switch to 3D carousel") : t("切换 2x2 网格", "Switch to 2x2 grid")}
                 </button>
                 <button
                   type="button"
                   onClick={() => setWorkspaceMode("studio")}
-                  className="px-3 py-1 rounded-lg text-xs font-mono font-bold bg-cyan-500 text-slate-950 hover:bg-cyan-400 shadow"
+                  className="studio-vault-primary-btn px-3 py-1 rounded-lg text-xs font-mono font-bold whitespace-nowrap shadow"
                 >
                   {t("返回 20-Node 工坊", "Back to the 20-Node studio")}
                 </button>
@@ -1726,7 +1738,7 @@ export function AutopilotWorkbenchPrototype({
                     <button
                       type="button"
                       onClick={onOpenOpportunitySources}
-                      className="px-3.5 py-1.5 rounded-lg text-xs font-bold bg-cyan-500 text-slate-950 hover:bg-cyan-400 transition"
+                      className="studio-vault-primary-btn px-3.5 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap"
                     >
                       {t("接入真实岗位", "Connect real opportunities")}
                     </button>
@@ -1734,9 +1746,7 @@ export function AutopilotWorkbenchPrototype({
                   <button
                     type="button"
                     onClick={() => setWorkspaceMode("studio")}
-                    className={`px-3.5 py-1.5 rounded-lg text-xs font-bold border transition ${
-                      theme === "light" ? "bg-slate-100 border-slate-300 text-slate-700 hover:bg-slate-200" : "bg-white/10 border-white/15 text-slate-200 hover:bg-white/15"
-                    }`}
+                    className="studio-vault-secondary-btn px-3.5 py-1.5 rounded-lg text-xs font-bold border whitespace-nowrap"
                   >
                     {t("返回 20-Node 工坊", "Back to the 20-Node studio")}
                   </button>
@@ -1745,18 +1755,18 @@ export function AutopilotWorkbenchPrototype({
             )}
           </div>
         )}
-      </main>
+      </section>
 
       {/* ====================================================================
           3. 底部 CONTROL TRAY & DOCK 栏
          ==================================================================== */}
       <footer
         aria-label={t("工坊控制 Dock", "Studio control Dock")}
-        className="studio-dock relative z-30 px-4 pt-1 pb-2 flex items-center justify-between gap-3 shrink-0 font-mono text-xs select-none"
+        className="studio-dock relative z-30 px-4 pt-1 pb-2 flex items-center justify-between gap-2 shrink-0 font-mono text-xs select-none"
       >
         {/* 左侧：当前循环节点信息 */}
-        <div className="studio-dock__panel studio-dock__status flex items-center gap-3">
-          <div className="flex items-center gap-1.5 font-bold" style={{ color: currentAgent.primaryHex }}>
+        <div className="studio-dock__panel studio-dock__status flex items-center gap-2">
+          <div className="flex items-center gap-1.5 font-bold whitespace-nowrap shrink-0" style={{ color: theme === "light" ? "#925509" : currentAgent.primaryHex }}>
             <span>✦</span>
             <span>{currentAgent.shortName}: The loop</span>
           </div>
@@ -1766,37 +1776,35 @@ export function AutopilotWorkbenchPrototype({
         </div>
 
         {/* 中间：ASCII 进度条与模式切换 */}
-        <div className="studio-dock__panel studio-dock__modes hidden md:flex items-center gap-3">
-          <div className={`hidden xl:flex items-center gap-2 text-[11px] ${
+        <div className="studio-dock__panel studio-dock__modes hidden md:flex items-center gap-2 shrink-0">
+          <div className={`hidden 2xl:flex items-center gap-1.5 text-[11px] tabular-nums whitespace-nowrap shrink-0 ${
             theme === "light" ? "text-slate-600" : "text-slate-400"
           }`}>
             <span className={`font-bold ${theme === "light" ? "text-cyan-700" : "text-cyan-400"}`}>{asciiBar}</span>
             <span>{progressPercent}%</span>
           </div>
 
-          <div className={`flex items-center gap-1 p-0.5 rounded-lg border ${
-            theme === "light" ? "bg-slate-100 border-slate-300" : "bg-black/40 border-white/10"
+          <div className={`studio-dock__mode-group flex items-center gap-1 p-0.5 rounded-full border shrink-0 ${
+            theme === "light" ? "bg-slate-100/90 border-slate-300/80" : "bg-[#0E141F] border-white/12"
           }`}>
             <button
+              type="button"
               onClick={() => setWorkspaceMode("studio")}
-              className={`px-2.5 py-1 rounded text-[10.5px] font-bold transition ${
+              className={`studio-dock-pill px-2.5 py-1 rounded-full text-[10.5px] font-bold whitespace-nowrap shrink-0 transition-transform duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] active:scale-[0.97] ${
                 workspaceMode === "studio"
-                  ? "bg-amber-400 text-slate-950 shadow"
-                  : theme === "light"
-                    ? "text-slate-600 hover:text-slate-900"
-                    : "text-slate-400 hover:text-white"
+                  ? "studio-dock-pill-active"
+                  : "studio-dock-mode-btn"
               }`}
             >
               {t("20-Node 工坊", "20-Node studio")}
             </button>
             <button
+              type="button"
               onClick={() => setWorkspaceMode("space3d")}
-              className={`px-2.5 py-1 rounded text-[10.5px] font-bold transition ${
+              className={`studio-dock-pill px-2.5 py-1 rounded-full text-[10.5px] font-bold whitespace-nowrap shrink-0 transition-transform duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] active:scale-[0.97] ${
                 workspaceMode === "space3d"
-                  ? "bg-amber-400 text-slate-950 shadow"
-                  : theme === "light"
-                    ? "text-slate-600 hover:text-slate-900"
-                    : "text-slate-400 hover:text-white"
+                  ? "studio-dock-pill-active"
+                  : "studio-dock-mode-btn"
               }`}
             >
               {t(`3D 机会金库 (${collected3DJobs.length})`, `3D opportunity vault (${collected3DJobs.length})`)}
@@ -1810,63 +1818,50 @@ export function AutopilotWorkbenchPrototype({
                   triggerToast(t("🎙 STAR 提词 HUD", "STAR prompter HUD"), t("桌面端专享：全局置顶、毛玻璃半透明、多屏跟随悬浮提词窗 (快捷键 ⌘+Shift+H)", "Desktop only: an always-on-top, frosted translucent prompter window that follows you across screens (shortcut ⌘+Shift+H)"));
                 }
               }}
-              className={`px-2.5 py-1 rounded text-[10.5px] font-bold flex items-center gap-1.5 transition ${
-                theme === "light"
-                  ? "bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/20"
-                  : "bg-emerald-500/15 text-emerald-400 hover:bg-emerald-500/25"
-              }`}
+              className="studio-dock-pill studio-dock-hud-btn px-2.5 py-1 rounded-full text-[10.5px] font-bold flex items-center gap-1 whitespace-nowrap shrink-0 transition-transform duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] active:scale-[0.97]"
               title={t("切换/呼出 STAR 面试全局置顶提词 HUD 悬浮窗 (桌面端快捷键 ⌘+Shift+H)", "Toggle the always-on-top STAR interview prompter HUD (desktop shortcut ⌘+Shift+H)")}
             >
-              <Mic className="w-3 h-3 text-emerald-500" />
+              <Mic className="w-3 h-3 text-emerald-500 shrink-0" />
               <span>{t("STAR 提词 HUD", "STAR prompter HUD")}</span>
             </button>
           </div>
         </div>
 
         {/* 右侧：步进控制器与 Dock 入口 */}
-        <div className="studio-dock__panel studio-dock__controls flex items-center gap-2">
-          <div className="flex items-center gap-1">
+        <div className="studio-dock__panel studio-dock__controls flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-1 shrink-0">
             <button
+              type="button"
               onClick={() => {
                 setAutoLoopPlaying(false);
                 setActiveNodeIdx((p) => (p - 1 + STUDIO_20_NODES.length) % STUDIO_20_NODES.length);
               }}
-              className={`p-1.5 rounded-lg border transition ${
-                theme === "light"
-                  ? "bg-slate-100 border-slate-300 hover:bg-slate-200 text-slate-700"
-                  : "bg-white/[0.05] border-white/10 hover:bg-white/10 text-slate-300"
-              }`}
+              className="studio-dock-step-btn p-1.5 rounded-full border shrink-0 transition-transform duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] active:scale-[0.97]"
               title={t("上一步", "Previous")}
             >
               <SkipBack className="w-3.5 h-3.5" />
             </button>
 
             <button
+              type="button"
               onClick={() => setAutoLoopPlaying((p) => !p)}
               disabled={!runtimeReady}
               title={runtimeReady ? t("仅预览工序，不执行真实任务", "Preview the process only; no real task is run") : t("请先在系统设置中配置可用 Agent", "Configure an available Agent in System settings first")}
-              className={`px-3 py-1 rounded-lg font-bold flex items-center gap-1.5 transition disabled:opacity-50 disabled:cursor-not-allowed ${
-                autoLoopPlaying
-                  ? "bg-amber-400 text-slate-950 shadow"
-                  : theme === "light"
-                    ? "bg-slate-200 text-slate-900 border border-slate-300 hover:bg-slate-300"
-                    : "bg-white/10 text-white hover:bg-white/20"
+              className={`studio-dock-pill px-2.5 py-1 rounded-full font-bold flex items-center gap-1 whitespace-nowrap shrink-0 transition-transform duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] active:scale-[0.97] disabled:cursor-not-allowed ${
+                autoLoopPlaying ? "studio-dock-pill-active" : "studio-dock-play-btn"
               }`}
             >
-              {autoLoopPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+              {autoLoopPlaying ? <Pause className="w-3.5 h-3.5 shrink-0" /> : <Play className="w-3.5 h-3.5 shrink-0" />}
               <span>{!runtimeReady ? t("Agent 未就绪", "Agent not ready") : autoLoopPlaying ? t("预览中", "Previewing") : t("播放工序", "Play process")}</span>
             </button>
 
             <button
+              type="button"
               onClick={() => {
                 setAutoLoopPlaying(false);
                 setActiveNodeIdx((p) => (p + 1) % STUDIO_20_NODES.length);
               }}
-              className={`p-1.5 rounded-lg border transition ${
-                theme === "light"
-                  ? "bg-slate-100 border-slate-300 hover:bg-slate-200 text-slate-700"
-                  : "bg-white/[0.05] border-white/10 hover:bg-white/10 text-slate-300"
-              }`}
+              className="studio-dock-step-btn p-1.5 rounded-full border shrink-0 transition-transform duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] active:scale-[0.97]"
               title={t("下一步", "Next")}
             >
               <SkipForward className="w-3.5 h-3.5" />
@@ -1876,26 +1871,15 @@ export function AutopilotWorkbenchPrototype({
           <button
             type="button"
             onClick={() => setConveyorShiftMode((p) => !p)}
-            className={`px-2 py-1 rounded-lg text-[10.5px] border transition ${
-              conveyorShiftMode
-                ? theme === "light"
-                  ? "bg-cyan-500/15 text-cyan-800 border-cyan-500/40 font-bold"
-                  : "bg-cyan-400/20 text-cyan-200 border-cyan-400/50 font-bold"
-                : theme === "light"
-                  ? "bg-slate-100 text-slate-700 border-slate-300"
-                  : "bg-white/[0.06] text-slate-300 border-white/15"
-            }`}
+            data-active={conveyorShiftMode ? "true" : undefined}
+            className="studio-dock-pill studio-dock-toggle-btn px-2.5 py-1 rounded-full text-[10.5px] border whitespace-nowrap shrink-0 transition-transform duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] active:scale-[0.97]"
           >
             {t("履带旋转: ", "Conveyor rotation: ")}{conveyorShiftMode ? "ON" : "OFF"}
           </button>
 
           {/* 沙箱微应用挂载提示 */}
-          <div className={`hidden xl:flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[10.5px] ${
-            theme === "light"
-              ? "bg-slate-100 border-slate-300 text-slate-800"
-              : "bg-[#0E1724] border-[#1E2E42] text-slate-300"
-          }`}>
-            <Layers className="w-3 h-3 text-cyan-500" />
+          <div className="studio-dock-pill studio-dock-microapps hidden xl:flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[10.5px] whitespace-nowrap shrink-0">
+            <Layers className="w-3 h-3 text-cyan-500 shrink-0" />
             <span>{t(`已安装微应用 (${installedMicroApps.length})`, `Installed micro-apps (${installedMicroApps.length})`)}</span>
           </div>
         </div>

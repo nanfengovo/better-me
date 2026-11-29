@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Bot, CircleHelp, PanelRightClose, Settings2 } from "lucide-react";
 import { useBetterMeAgent } from "../lib/betterme-agent/react";
@@ -11,6 +11,7 @@ import { readTutorial, tutorialKey, tutorialStorage } from "../lib/agent-tutoria
 import { privateStorage as localStorage } from "../lib/private-storage";
 import { useUiPreferences } from "../lib/ui-preferences";
 import { openSystemSettings } from "../lib/settings-navigation";
+import { useShellEvent } from "../lib/shell-bus";
 import { AgentPetLauncher } from "./AgentPetLauncher";
 import type { UnderstandingClient } from "../services/understanding-client";
 import type { CareerTask } from "@better-me/agent-contracts";
@@ -33,11 +34,50 @@ type Sidebar = {
 };
 const Context = createContext<Sidebar | null>(null);
 const AGENT_WIDTH_KEY = "betterme.agent.sidebar-width.v1";
-const AGENT_WIDTH_DEFAULT = 380;
-const AGENT_WIDTH_MIN = 320;
-function clampAgentWidth(value: number) {
-  const viewportMax = Math.max(AGENT_WIDTH_MIN, Math.min(680, Math.round(window.innerWidth * .52)));
-  return Math.min(viewportMax, Math.max(AGENT_WIDTH_MIN, Math.round(value)));
+const AGENT_USER_RESIZED_KEY = "betterme.agent.sidebar-user-resized.v1";
+export const AGENT_WIDTH_DEFAULT = 380;
+export const AGENT_WIDTH_MIN = 280;
+const AGENT_SNAP_THRESHOLD = 8;
+
+type ResizeSnapLabel = "默认" | "50%" | null;
+
+export function clampAgentWidth(
+  value: number,
+  viewportWidth = typeof window !== "undefined" ? window.innerWidth : 1440,
+): number {
+  const safeViewport = Number.isFinite(viewportWidth) && viewportWidth > 0 ? viewportWidth : 1440;
+  const viewportMax = Math.max(
+    AGENT_WIDTH_MIN,
+    Math.min(Math.round(safeViewport * 0.82), Math.max(AGENT_WIDTH_MIN, Math.round(safeViewport - 260))),
+  );
+  if (value === Number.POSITIVE_INFINITY) return viewportMax;
+  if (value === Number.NEGATIVE_INFINITY) return AGENT_WIDTH_MIN;
+  const numeric = Number.isFinite(value) ? value : AGENT_WIDTH_DEFAULT;
+  return Math.min(viewportMax, Math.max(AGENT_WIDTH_MIN, Math.round(numeric)));
+}
+
+function resolveSnappedAgentWidth(
+  rawWidth: number,
+  viewportWidth: number,
+  disableSnap: boolean,
+): { width: number; snappedLabel: ResizeSnapLabel } {
+  const clamped = clampAgentWidth(rawWidth, viewportWidth);
+  if (disableSnap) return { width: clamped, snappedLabel: null };
+  if (Math.abs(rawWidth - AGENT_WIDTH_DEFAULT) <= AGENT_SNAP_THRESHOLD) {
+    return { width: clampAgentWidth(AGENT_WIDTH_DEFAULT, viewportWidth), snappedLabel: "默认" };
+  }
+  const maxWidth = clampAgentWidth(Number.POSITIVE_INFINITY, viewportWidth);
+  const halfWidth = Math.round(viewportWidth * 0.5);
+  if (halfWidth >= AGENT_WIDTH_MIN && halfWidth <= maxWidth && Math.abs(rawWidth - halfWidth) <= AGENT_SNAP_THRESHOLD) {
+    return { width: halfWidth, snappedLabel: "50%" };
+  }
+  return { width: clamped, snappedLabel: null };
+}
+
+function formatAgentResizeHud(width: number, snappedLabel: ResizeSnapLabel, viewportWidth: number): string {
+  const safeViewport = Number.isFinite(viewportWidth) && viewportWidth > 0 ? viewportWidth : 1440;
+  const suffix = snappedLabel ?? `${Math.round((width / safeViewport) * 100)}%`;
+  return `${width}px · ${suffix}`;
 }
 export const useAgentSidebar = () => useContext(Context);
 
@@ -54,9 +94,9 @@ export function AgentSettingsPanel({ understandingClient, active = true }: { und
   if (!sidebar) return null;
   understandingClient ??= sidebar.understandingClient;
   return <div className="agent-sidebar-settings unified-agent-settings">
-    <h3>{t("统一推理与对话授权", "Inference & conversation access")}</h3><Slot name="companion-settings" /><Slot name="tools" />
+    <Slot name="companion-settings" />
     <h3>{t("伴写参与方式", "Writing participation")}</h3><Slot name="writing-settings" />
-    <h3>{t("已安装 Agent 与受控取证", "Installed agents & evidence tools")}</h3><AgentReaderTools client={understandingClient} active={active} />
+    <h3>{t("本机 Agent 与工具", "Local agents & tools")}</h3><Slot name="tools" /><AgentReaderTools client={understandingClient} active={active} />
   </div>;
 }
 function Slot({ name }: { name: Surface }) {
@@ -72,12 +112,38 @@ export function AgentSidebarProvider({ children, understandingClient }: { childr
     try { return clampAgentWidth(Number(localStorage.getItem(AGENT_WIDTH_KEY)) || AGENT_WIDTH_DEFAULT); }
     catch { return clampAgentWidth(AGENT_WIDTH_DEFAULT); }
   });
+  const [userResized, setUserResized] = useState(() => {
+    try {
+      if (localStorage.getItem(AGENT_USER_RESIZED_KEY) === "true") return true;
+      const stored = localStorage.getItem(AGENT_WIDTH_KEY);
+      return stored !== null && Number(stored) !== AGENT_WIDTH_DEFAULT;
+    } catch {
+      return false;
+    }
+  });
+  const [maxWidth, setMaxWidth] = useState(() => clampAgentWidth(Number.POSITIVE_INFINITY));
   const [resizing, setResizing] = useState(false);
-  const resizeStart = useRef<{ x: number; width: number } | null>(null);
+  const layoutRef = useRef<HTMLDivElement>(null);
+  const resizerRef = useRef<HTMLDivElement>(null);
+  const resizeHudRef = useRef<HTMLSpanElement>(null);
+  const resizeStart = useRef<{
+    pointerId: number;
+    x: number;
+    width: number;
+    restoreWidth: number;
+    liveWidth: number;
+    snappedLabel: ResizeSnapLabel;
+    moved: boolean;
+  } | null>(null);
+  const resizeFrame = useRef<number | null>(null);
+  const resizeListenersCleanup = useRef<(() => void) | null>(null);
+  const handledPointerEvents = useRef(new WeakSet<Event>());
   const [slots, setSlots] = useState<Sidebar["slots"]>({});
   const [taskRequest,setTaskRequest]=useState<TaskRequest>();
   const [taskState,setTaskState]=useState<Sidebar["taskState"]>();
-  const [coversApp, setCoversApp] = useState(() => window.matchMedia("(max-width: 840px), (max-height: 500px)").matches);
+  const [coversApp, setCoversApp] = useState(() => window.matchMedia("(max-width: 940px), (max-height: 500px)").matches);
+  const coversAppRef = useRef(coversApp);
+  coversAppRef.current = coversApp;
   const panel = useRef<HTMLElement>(null), close = useRef<HTMLButtonElement>(null), trigger = useRef<HTMLElement | null>(null);
   const launcher = useRef<HTMLButtonElement>(null), wasOpen = useRef(false), closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const tutorialButton = useRef<HTMLButtonElement>(null), tutorialTrigger = useRef<HTMLElement | null>(null);
@@ -112,10 +178,22 @@ export function AgentSidebarProvider({ children, understandingClient }: { childr
   const hasError = Boolean(snapshot?.error);
   const id = useId();
   useEffect(() => {
-    const media = window.matchMedia("(max-width: 840px), (max-height: 500px)");
-    const update = () => { setCoversApp(media.matches); setSidebarWidth(width => clampAgentWidth(width)); };
+    const media = window.matchMedia("(max-width: 940px), (max-height: 500px)");
+    const update = () => {
+      setCoversApp(media.matches);
+      setMaxWidth(clampAgentWidth(Number.POSITIVE_INFINITY));
+      setSidebarWidth(width => clampAgentWidth(width));
+    };
     media.addEventListener("change", update); window.addEventListener("resize", update);
     return () => { media.removeEventListener("change", update); window.removeEventListener("resize", update); };
+  }, []);
+  useEffect(() => () => {
+    if (resizeFrame.current !== null) {
+      cancelAnimationFrame(resizeFrame.current);
+      resizeFrame.current = null;
+    }
+    resizeListenersCleanup.current?.();
+    resizeListenersCleanup.current = null;
   }, []);
   const register = useCallback((name: Surface, node: HTMLDivElement | null) => setSlots(current => {
     if (current[name] === (node ?? undefined)) return current;
@@ -160,11 +238,21 @@ export function AgentSidebarProvider({ children, understandingClient }: { childr
     else closeTimer.current = setTimeout(() => setMounted(false), 240);
   }, []);
   useEffect(() => () => { if (closeTimer.current) clearTimeout(closeTimer.current); }, []);
+  useShellEvent("betterme:open-settings", () => { if (coversAppRef.current) hide(); });
+  useShellEvent("betterme:open-micro-app", () => { if (coversAppRef.current) hide(); });
+  useEffect(() => {
+    if (!open || !coversApp) return;
+    if (document.querySelector(".os-settings-window:not([data-hidden='true']), dialog[open], .bm-cmd-backdrop")) {
+      hide();
+    }
+  }, [open, coversApp, hide]);
   useEffect(() => {
     if (open) { if (!document.querySelector("dialog[open]")) close.current?.focus(); }
     else if (wasOpen.current) {
-      const target = trigger.current?.isConnected && !trigger.current.closest("[hidden]") ? trigger.current : launcher.current;
-      target?.focus();
+      if (!document.querySelector(".os-settings-window:not([data-hidden='true']), dialog[open], .bm-cmd-backdrop")) {
+        const target = trigger.current?.isConnected && !trigger.current.closest("[hidden]") ? trigger.current : launcher.current;
+        target?.focus();
+      }
     }
     wasOpen.current = open;
   }, [open]);
@@ -173,24 +261,210 @@ export function AgentSidebarProvider({ children, understandingClient }: { childr
   const value = useMemo(() => ({ open, tab, conversation, show, hide, slots, register, learn, readerRuntime, setReaderRuntime, understandingClient,taskRequest,requestTask,taskState,setTaskState }), [open, tab, conversation, show, hide, slots, register, learn, readerRuntime, setReaderRuntime, understandingClient,taskRequest,requestTask,taskState]);
   const tabs = [["conversation", t("伴写对话", "Writing & chat")], ["memory", t("共识与进度", "Shared memory")], ["settings", t("模型与工具", "Models & tools")]] as const;
   // Layout/visibility only; no model selection, authorization or autosave mutations here.
-  const commitSidebarWidth = (width: number) => {
-    const next = clampAgentWidth(width); setSidebarWidth(next);
-    try { localStorage.setItem(AGENT_WIDTH_KEY, String(next)); } catch { /* Width remains available for this session. */ }
-  };
-  return <Context.Provider value={value}><div className={`agent-layout ${open ? "is-agent-open" : ""} ${resizing ? "is-agent-resizing" : ""}`} style={{ "--agent-sidebar-width": `${sidebarWidth}px` } as CSSProperties}>
+  const applyLiveResizeDom = useCallback((width: number, snappedLabel: ResizeSnapLabel, viewportWidth: number) => {
+    layoutRef.current?.style.setProperty("--agent-sidebar-width", `${width}px`);
+    resizerRef.current?.setAttribute("aria-valuenow", String(width));
+    if (resizeHudRef.current) {
+      resizeHudRef.current.textContent = formatAgentResizeHud(width, snappedLabel, viewportWidth);
+    }
+  }, []);
+
+  const commitSidebarWidth = useCallback((width: number) => {
+    const next = clampAgentWidth(width);
+    setSidebarWidth(next);
+    setUserResized(true);
+    layoutRef.current?.style.setProperty("--agent-sidebar-width", `${next}px`);
+    try {
+      localStorage.setItem(AGENT_WIDTH_KEY, String(next));
+      localStorage.setItem(AGENT_USER_RESIZED_KEY, "true");
+    } catch { /* Width remains available for this session. */ }
+  }, []);
+
+  const resetSidebarWidth = useCallback(() => {
+    const next = clampAgentWidth(AGENT_WIDTH_DEFAULT);
+    setSidebarWidth(next);
+    setUserResized(false);
+    layoutRef.current?.style.setProperty("--agent-sidebar-width", `${next}px`);
+    resizerRef.current?.setAttribute("aria-valuenow", String(next));
+    try {
+      localStorage.setItem(AGENT_WIDTH_KEY, String(next));
+      localStorage.removeItem(AGENT_USER_RESIZED_KEY);
+    } catch { /* Width remains available for this session. */ }
+  }, []);
+
+  const finishPointerResize = useCallback((commit: boolean) => {
+    const activeDrag = resizeStart.current;
+    if (!activeDrag) return;
+    resizeStart.current = null;
+    if (resizeFrame.current !== null) {
+      cancelAnimationFrame(resizeFrame.current);
+      resizeFrame.current = null;
+    }
+    resizeListenersCleanup.current?.();
+    resizeListenersCleanup.current = null;
+    const resizer = resizerRef.current;
+    if (resizer?.hasPointerCapture?.(activeDrag.pointerId)) {
+      try { resizer.releasePointerCapture(activeDrag.pointerId); } catch { /* Already released. */ }
+    }
+    if (!activeDrag.moved) return;
+    setResizing(false);
+    if (commit) {
+      commitSidebarWidth(activeDrag.liveWidth);
+    } else {
+      const restored = clampAgentWidth(activeDrag.restoreWidth);
+      applyLiveResizeDom(restored, null, window.innerWidth);
+      setSidebarWidth(restored);
+    }
+  }, [applyLiveResizeDom, commitSidebarWidth]);
+
+  const processPointerMove = useCallback((clientX: number, pointerId: number, altKey: boolean) => {
+    const activeDrag = resizeStart.current;
+    if (!activeDrag || activeDrag.pointerId !== pointerId) return;
+    if (!activeDrag.moved) {
+      if (Math.abs(clientX - activeDrag.x) <= 2) return;
+      activeDrag.moved = true;
+      try { resizerRef.current?.setPointerCapture(pointerId); } catch { /* Ignore synthetic capture limitations. */ }
+      setResizing(true);
+    }
+    const viewportWidth = window.innerWidth;
+    const rawWidth = activeDrag.width + (activeDrag.x - clientX);
+    const { width: next, snappedLabel } = resolveSnappedAgentWidth(rawWidth, viewportWidth, altKey);
+    activeDrag.liveWidth = next;
+    activeDrag.snappedLabel = snappedLabel;
+    if (resizeFrame.current === null) {
+      resizeFrame.current = requestAnimationFrame(() => {
+        resizeFrame.current = null;
+        const latest = resizeStart.current;
+        if (!latest || !latest.moved) return;
+        applyLiveResizeDom(latest.liveWidth, latest.snappedLabel, window.innerWidth);
+      });
+    }
+  }, [applyLiveResizeDom]);
+
+  const handleResizePointerDown = useCallback((event: PointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    if (resizeStart.current) finishPointerResize(false);
+    const viewportWidth = window.innerWidth;
+    const currentMax = clampAgentWidth(Number.POSITIVE_INFINITY, viewportWidth);
+    if (currentMax !== maxWidth) setMaxWidth(currentMax);
+    const renderedWidth = panel.current ? Math.round(panel.current.getBoundingClientRect().width) : 0;
+    const currentWidth = renderedWidth >= AGENT_WIDTH_MIN ? clampAgentWidth(renderedWidth, viewportWidth) : sidebarWidth;
+    const initialSnap: ResizeSnapLabel = currentWidth === AGENT_WIDTH_DEFAULT ? "默认" : null;
+    resizeStart.current = {
+      pointerId: event.pointerId,
+      x: event.clientX,
+      width: currentWidth,
+      restoreWidth: sidebarWidth,
+      liveWidth: currentWidth,
+      snappedLabel: initialSnap,
+      moved: false,
+    };
+
+    const onWindowPointerMove = (moveEvent: globalThis.PointerEvent) => {
+      if (handledPointerEvents.current.has(moveEvent)) return;
+      handledPointerEvents.current.add(moveEvent);
+      processPointerMove(moveEvent.clientX, moveEvent.pointerId, moveEvent.altKey);
+    };
+    const onWindowPointerUp = (upEvent: globalThis.PointerEvent) => {
+      if (!resizeStart.current || resizeStart.current.pointerId !== upEvent.pointerId) return;
+      finishPointerResize(true);
+    };
+    const onWindowPointerCancel = (cancelEvent: globalThis.PointerEvent) => {
+      if (!resizeStart.current || resizeStart.current.pointerId !== cancelEvent.pointerId) return;
+      finishPointerResize(false);
+    };
+    const onWindowKeyDown = (keyEvent: globalThis.KeyboardEvent) => {
+      if (keyEvent.key !== "Escape") return;
+      keyEvent.preventDefault();
+      keyEvent.stopPropagation();
+      finishPointerResize(false);
+    };
+    const onWindowBlur = () => {
+      finishPointerResize(true);
+    };
+    window.addEventListener("pointermove", onWindowPointerMove);
+    window.addEventListener("pointerup", onWindowPointerUp);
+    window.addEventListener("pointercancel", onWindowPointerCancel);
+    window.addEventListener("keydown", onWindowKeyDown, true);
+    window.addEventListener("blur", onWindowBlur);
+    resizeListenersCleanup.current = () => {
+      window.removeEventListener("pointermove", onWindowPointerMove);
+      window.removeEventListener("pointerup", onWindowPointerUp);
+      window.removeEventListener("pointercancel", onWindowPointerCancel);
+      window.removeEventListener("keydown", onWindowKeyDown, true);
+      window.removeEventListener("blur", onWindowBlur);
+    };
+  }, [finishPointerResize, maxWidth, processPointerMove, sidebarWidth]);
+
+  const handleResizePointerMove = useCallback((event: PointerEvent<HTMLDivElement>) => {
+    const rawEvent = event.nativeEvent;
+    if (handledPointerEvents.current.has(rawEvent)) return;
+    handledPointerEvents.current.add(rawEvent);
+    processPointerMove(event.clientX, event.pointerId, event.altKey);
+  }, [processPointerMove]);
+
+  const handleResizePointerUp = useCallback((event: PointerEvent<HTMLDivElement>) => {
+    if (!resizeStart.current || resizeStart.current.pointerId !== event.pointerId) return;
+    finishPointerResize(true);
+  }, [finishPointerResize]);
+
+  const handleResizePointerCancel = useCallback((event: PointerEvent<HTMLDivElement>) => {
+    if (!resizeStart.current || resizeStart.current.pointerId !== event.pointerId) return;
+    finishPointerResize(false);
+  }, [finishPointerResize]);
+
+  const handleResizeLostPointerCapture = useCallback((event: PointerEvent<HTMLDivElement>) => {
+    if (!resizeStart.current || resizeStart.current.pointerId !== event.pointerId) return;
+    finishPointerResize(true);
+  }, [finishPointerResize]);
+
+  const handleResizeKeyDown = useCallback((event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      resetSidebarWidth();
+      return;
+    }
+    const viewportWidth = window.innerWidth;
+    const currentMax = clampAgentWidth(Number.POSITIVE_INFINITY, viewportWidth);
+    if (currentMax !== maxWidth) setMaxWidth(currentMax);
+    const renderedWidth = panel.current ? Math.round(panel.current.getBoundingClientRect().width) : 0;
+    const baseWidth = !userResized && renderedWidth >= AGENT_WIDTH_MIN ? clampAgentWidth(renderedWidth, viewportWidth) : sidebarWidth;
+    const step = event.shiftKey ? 32 : 8;
+    const next =
+      event.key === "Home" ? AGENT_WIDTH_MIN
+        : event.key === "End" ? currentMax
+          : event.key === "ArrowLeft" ? baseWidth + step
+            : event.key === "ArrowRight" ? baseWidth - step
+              : undefined;
+    if (next === undefined) return;
+    event.preventDefault();
+    commitSidebarWidth(next);
+  }, [commitSidebarWidth, maxWidth, resetSidebarWidth, sidebarWidth, userResized]);
+
+  const displayedWidth = resizeStart.current ? resizeStart.current.liveWidth : sidebarWidth;
+  const displayedSnap = resizeStart.current ? resizeStart.current.snappedLabel : null;
+  const layoutStyle = useMemo(() => ({ "--agent-sidebar-width": `${displayedWidth}px` }) as CSSProperties, [displayedWidth]);
+
+  return <Context.Provider value={value}><div ref={layoutRef} className={`agent-layout ${open ? "is-agent-open" : ""} ${resizing ? "is-agent-resizing" : ""}`} data-user-resized={userResized ? "true" : undefined} style={layoutStyle}>
     <div className="agent-layout-app" inert={open && coversApp} aria-hidden={open && coversApp ? true : undefined}>{children}</div>
-    <div className="agent-sidebar-resizer no-print" role="separator" aria-label={t("调节 Agent 面板宽度", "Resize Agent panel")} aria-orientation="vertical" aria-valuemin={AGENT_WIDTH_MIN} aria-valuemax={clampAgentWidth(Number.POSITIVE_INFINITY)} aria-valuenow={sidebarWidth} tabIndex={open && !coversApp ? 0 : -1} hidden={!open || coversApp}
-      title={t("拖动调节宽度，双击恢复默认", "Drag to resize; double-click to reset")}
-      onDoubleClick={() => commitSidebarWidth(AGENT_WIDTH_DEFAULT)}
-      onPointerDown={event => { event.preventDefault(); resizeStart.current = { x: event.clientX, width: sidebarWidth }; event.currentTarget.setPointerCapture(event.pointerId); setResizing(true); }}
-      onPointerMove={event => { if (!resizeStart.current || !event.currentTarget.hasPointerCapture(event.pointerId)) return; setSidebarWidth(clampAgentWidth(resizeStart.current.width + resizeStart.current.x - event.clientX)); }}
-      onPointerUp={event => { if (!resizeStart.current) return; const next = clampAgentWidth(resizeStart.current.width + resizeStart.current.x - event.clientX); resizeStart.current = null; if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId); setResizing(false); commitSidebarWidth(next); }}
-      onPointerCancel={() => { if (resizeStart.current) setSidebarWidth(resizeStart.current.width); resizeStart.current = null; setResizing(false); }}
-      onKeyDown={event => { const step = event.shiftKey ? 32 : 8; const next = event.key === "Home" ? AGENT_WIDTH_MIN : event.key === "End" ? clampAgentWidth(Number.POSITIVE_INFINITY) : event.key === "ArrowLeft" ? sidebarWidth + step : event.key === "ArrowRight" ? sidebarWidth - step : undefined; if (next === undefined) return; event.preventDefault(); commitSidebarWidth(next); }} />
+    <div ref={resizerRef} className="agent-sidebar-resizer no-print" role="separator" aria-label={t("调节 Agent 面板宽度", "Resize Agent panel")} aria-orientation="vertical" aria-valuemin={AGENT_WIDTH_MIN} aria-valuemax={maxWidth} aria-valuenow={displayedWidth} tabIndex={open && !coversApp ? 0 : -1} hidden={!open || coversApp}
+      title={t("拖动调节宽度（按住 Alt 取消吸附），双击或按 Enter 恢复默认", "Drag to resize (hold Alt to disable snap); double-click or press Enter to reset")}
+      onDoubleClick={resetSidebarWidth}
+      onPointerDown={handleResizePointerDown}
+      onPointerMove={handleResizePointerMove}
+      onPointerUp={handleResizePointerUp}
+      onPointerCancel={handleResizePointerCancel}
+      onLostPointerCapture={handleResizeLostPointerCapture}
+      onKeyDown={handleResizeKeyDown}>
+      <span ref={resizeHudRef} className="agent-sidebar-resize-hud" aria-hidden="true">
+        {formatAgentResizeHud(displayedWidth, displayedSnap, typeof window !== "undefined" ? window.innerWidth : 1440)}
+      </span>
+    </div>
     <aside ref={panel} id={id} className="agent-sidebar no-print" role={coversApp ? "dialog" : undefined} aria-modal={coversApp ? true : undefined} aria-label="BetterMe Agent" aria-hidden={!open} inert={!open} hidden={!mounted} data-state={open ? "open" : "closed"}
       onAnimationEnd={event => { if (event.currentTarget === event.target && !open && event.animationName === "agent-sidebar-exit") { if (closeTimer.current) clearTimeout(closeTimer.current); setMounted(false); } }}
       onKeyDown={event => {
-        if (event.key === "Escape" && !event.defaultPrevented) { event.stopPropagation(); hide(); }
+        if (event.key === "Escape" && !event.defaultPrevented && !event.nativeEvent.isComposing) { event.stopPropagation(); hide(); }
         if (coversApp && event.key === "Tab") {
           const items = [...event.currentTarget.querySelectorAll<HTMLElement>('button:not(:disabled),input:not(:disabled),textarea:not(:disabled),select:not(:disabled),a[href],[tabindex="0"]')].filter(item => item.tabIndex >= 0 && item.getClientRects().length > 0 && !item.closest("[hidden]"));
           const target = event.shiftKey && document.activeElement === items[0] ? items.at(-1) : !event.shiftKey && document.activeElement === items.at(-1) ? items[0] : undefined;
@@ -198,7 +472,7 @@ export function AgentSidebarProvider({ children, understandingClient }: { childr
         }
       }}>
       <header className="agent-sidebar-header"><div><strong><Bot size={18} />BetterMe Agent</strong><small role="status">{running ? t(`${running} 项任务运行中 · 收起不停止`, `${running} running · Hiding keeps tasks active`) : t("同一份记忆，继续当前对话", "Shared memory across your current conversation")}</small></div>
-        <div className="agent-sidebar-header-actions"><button ref={tutorialButton} type="button" className="agent-help-launcher" aria-label={t("打开 Agent 使用指南", "Open Agent guide")} aria-haspopup="dialog" title={t("指南", "Guide")} onClick={openHelp}><CircleHelp size={18} /></button><button ref={close} type="button" aria-label={t("收起 BetterMe Agent", "Collapse BetterMe Agent")} onClick={hide}><PanelRightClose size={18} /></button></div></header>
+        <div className="agent-sidebar-header-actions"><button ref={tutorialButton} type="button" className="agent-help-launcher" aria-label={t("打开 Agent 使用指南", "Open Agent guide")} aria-haspopup="dialog" title={t("指南", "Guide")} onClick={openHelp}><CircleHelp size={16} strokeWidth={1.9} /></button><button ref={close} type="button" className="agent-sidebar-collapse-btn" aria-label={t("收起 BetterMe Agent", "Collapse BetterMe Agent")} onClick={hide}><PanelRightClose size={16} strokeWidth={1.9} /></button></div></header>
       {helpOpen && open && <AgentHelpHome context={guideOrigin.current?.tab ?? tab} onLesson={learn} onClose={closeHelp} />}
       {guide !== null && <AgentWorkflowGuide key={guideKey} step={guide} active={open} storageKey={guideKey} onStep={prepareGuide} onDirectory={() => { setGuide(null); setHelpOpen(true); }} onClose={closeHelp} onAction={(destination, lesson) => { tutorialFocus.current = "coach"; setGuide(null); show(destination === "writing" ? "conversation" : destination, destination === "writing" ? "writing" : undefined); setCoach(lesson); }} />}
       <div className="agent-sidebar-work">

@@ -1,5 +1,5 @@
 /** @jsxRuntime automatic */
-import type { ReactNode } from "react";
+import type { CSSProperties, ReactNode } from "react";
 
 export interface SegmentedOption<T extends string> {
   value: T;
@@ -21,12 +21,21 @@ export function SegmentedControl<T extends string>({
   title?: string;
   className?: string;
 }) {
+  const matchedIndex = options.findIndex((option) => option.value === value);
+  const hasThumb = options.length > 0 && matchedIndex >= 0;
   return (
     <div
       className={className ? `bm-segmented ${className}` : "bm-segmented"}
       role="group"
       aria-label={ariaLabel}
       title={title}
+      data-has-thumb={hasThumb ? "true" : undefined}
+      style={
+        {
+          "--seg-count": Math.max(1, options.length),
+          "--seg-index": Math.max(0, matchedIndex),
+        } as CSSProperties
+      }
     >
       {options.map((option) => (
         <button
@@ -39,6 +48,7 @@ export function SegmentedControl<T extends string>({
           {option.label}
         </button>
       ))}
+      {hasThumb ? <span className="bm-segmented-thumb" aria-hidden="true" /> : null}
     </div>
   );
 }

@@ -1,13 +1,14 @@
 import type { LlmConfig } from "@better-me/core";
 import {
   UnderstandingCreateSchema, UnderstandingSessionSchema,
-  type UnderstandingCapability, type UnderstandingSession, type UnderstandingTurnInput, type CareerRuntimeBinding,
+  type UnderstandingCapability, type UnderstandingSession, type UnderstandingTurnInput, type CareerRuntimeBinding, type RemoteGrantRequest,
 } from "@better-me/agent-contracts";
 import { z } from "zod";
 import { readRuntimeConnection } from "../lib/runtime-connection";
 import { agentOrigin, ownedFetch, IdentityBoundaryError } from "../lib/identity";
 import { createProjectTaskClient } from "./project-task-client";
 import { AgentTaskClientError } from "./agent-task-transport";
+import { buildProbeCacheKey, invalidateProbeCache, runDedupedProbe } from "./probe-cache";
 
 const SessionResponse = UnderstandingSessionSchema;
 const CapabilitiesResponse = z.object({ runtimes: z.array(z.object({ id: z.string(), name: z.string(), available: z.boolean(), supported: z.boolean(), reason: z.string().optional(),
@@ -27,7 +28,7 @@ export type UnderstandingRuntime = { kind: "model"; modelSettings: {
   thinkingMode?: "enabled" | "disabled"; reasoningEffort?: "low" | "high" | "max"; maxTokens?: number;
 } } | { kind: "native"; runtimeId: string } | { kind: "chatgpt"; profileId: string; model: string } | { kind: "unified"; expectedRevision: number };
 export type UnderstandingCreateInput = z.infer<typeof UnderstandingCreateSchema>&{runtimeBinding?:CareerRuntimeBinding;parentTaskId?:string;rootScopeKey?:string};
-export type UnderstandingTurnRequest = UnderstandingTurnInput & { runtime: UnderstandingRuntime };
+export type UnderstandingTurnRequest = UnderstandingTurnInput & { runtime: UnderstandingRuntime; preferredRuntimeId?:string };
 export class UnderstandingClientError extends Error {
   constructor(message: string, readonly status?: number, readonly code?: string) { super(message); this.name = "UnderstandingClientError"; }
 }
@@ -36,7 +37,10 @@ export interface UnderstandingClient {
   getSession(id: string, signal?: AbortSignal): Promise<UnderstandingSession>;
   updateSource(id: string, input: { expectedRevision: number; sourceText: string }, signal?: AbortSignal): Promise<UnderstandingSession>;
   addGrant(id: string, path: string, signal?: AbortSignal): Promise<UnderstandingSession>;
-  revokeGrant(id: string, grantId: string, signal?: AbortSignal): Promise<UnderstandingSession>;
+  addRemoteGrant?(id: string, remote: RemoteGrantRequest, signal?: AbortSignal): Promise<UnderstandingSession>;
+  revokeGrant(id: string, grantId: string, signal?: AbortSignal, options?: { purgeExcerpts?: boolean }): Promise<UnderstandingSession>;
+  rebuildPublicContext?(id: string, signal?: AbortSignal): Promise<UnderstandingSession>;
+  checkGrantLatest?(id: string, grantId: string, signal?: AbortSignal): Promise<{ session: UnderstandingSession; check: { checkedAt: string; verificationBasis: "remote_live"; pinnedCommitSha?: string; remoteHeadSha?: string; upToDate: boolean; note: string } }>;
   startTurn(id: string, input: UnderstandingTurnRequest, signal?: AbortSignal): Promise<UnderstandingSession>;
   confirm(id: string, input: { expectedRevision: number; summaryHash: string }, signal?: AbortSignal): Promise<UnderstandingSession>;
   cancel(id: string, expectedTurnCount: number, signal?: AbortSignal): Promise<UnderstandingSession>;
@@ -99,22 +103,51 @@ export function createUnderstandingClient(options: { baseUrl?: string; fetch?: t
   };
   const sessionPath = (id: string) => `/sessions/${encodeURIComponent(id)}`;
   return {
-    createSession: (input, signal) => taskCall(()=>{if(!input.runtimeBinding)throw new UnderstandingClientError("请先明确选择本项目任务使用的底座。",409,"explicit_selected_runtime_required");
-      return tasks.create({...UnderstandingCreateSchema.parse(input),runtimeBinding:input.runtimeBinding,...(input.parentTaskId?{parentTaskId:input.parentTaskId}:{}),...(input.rootScopeKey?{rootScopeKey:input.rootScopeKey}:{})},signal);}),
+    createSession: (input, signal) => taskCall(()=>tasks.create({...UnderstandingCreateSchema.parse(input),...(input.runtimeBinding?{runtimeBinding:input.runtimeBinding}:{}),...(input.parentTaskId?{parentTaskId:input.parentTaskId}:{}),...(input.rootScopeKey?{rootScopeKey:input.rootScopeKey}:{})},signal)),
     getSession: (id, signal) => isTask(id)?taskCall(()=>tasks.get(id,signal)):request(sessionPath(id), SessionResponse, "GET", undefined, signal),
     updateSource: (id, input, signal) => isTask(id)?taskCall(()=>tasks.source(id,input,signal)):request(`${sessionPath(id)}/source`,SessionResponse,"POST",input,signal),
     addGrant: (id, path, signal) => isTask(id)?taskCall(()=>tasks.grant(id,path,signal)):request(`${sessionPath(id)}/grants`,SessionResponse,"POST",{path},signal),
-    revokeGrant: (id, grantId, signal) => isTask(id)?taskCall(()=>tasks.revoke(id,grantId,signal)):request(`${sessionPath(id)}/grants/${encodeURIComponent(grantId)}`,SessionResponse,"DELETE",undefined,signal),
+    addRemoteGrant: (id, remote, signal) => taskCall(()=>tasks.grantRemote(id,remote,signal)),
+    revokeGrant: (id, grantId, signal, options) => isTask(id)?taskCall(()=>tasks.revoke(id,grantId,signal,options)):request(`${sessionPath(id)}/grants/${encodeURIComponent(grantId)}`,SessionResponse,"DELETE",undefined,signal),
+    rebuildPublicContext: (id, signal) => taskCall(()=>tasks.rebuildPublicContext(id,signal)),
+    checkGrantLatest: (id, grantId, signal) => taskCall(()=>tasks.checkGrantLatest(id,grantId,signal)),
     startTurn: (id, input, signal) => isTask(id)?taskCall(()=>tasks.start(id,input,signal)):legacy(),
     confirm: (id, input, signal) => isTask(id)?taskCall(()=>tasks.confirm(id,input,signal)):request(`${sessionPath(id)}/confirm`,SessionResponse,"POST",input,signal),
     cancel: (id, expectedTurnCount, signal) => isTask(id)?taskCall(()=>tasks.cancel(id,expectedTurnCount,signal)):request(`${sessionPath(id)}/cancel`,SessionResponse,"POST",{expectedTurnCount},signal),
-    getCapabilities: async signal => (await request("/capabilities", CapabilitiesResponse, "GET", undefined, signal)).runtimes,
-    authorizeNative: (id, input, signal) => request(`/native/${encodeURIComponent(id)}/authorization`, z.object({ saved: z.literal(true) }), "POST", input, signal),
-    disconnectNative: (id, signal) => request(`/native/${encodeURIComponent(id)}/authorization`, z.object({ disconnected: z.literal(true) }), "DELETE", undefined, signal),
-    startNativeLogin: (signal, id = "codex") => request(`/native/${id}/login`, NativeLoginResponse, "POST", { consent: true }, signal),
+    getCapabilities: signal => {
+      const key = buildProbeCacheKey("understanding:capabilities", { baseUrl: options.baseUrl, fetchImpl: options.fetch });
+      return runDedupedProbe(
+        key,
+        async () => (await request("/capabilities", CapabilitiesResponse, "GET")).runtimes,
+        { ttlMs: 1_500, signal },
+      );
+    },
+    authorizeNative: async (id, input, signal) => {
+      const result = await request(`/native/${encodeURIComponent(id)}/authorization`, z.object({ saved: z.literal(true) }), "POST", input, signal);
+      invalidateProbeCache("understanding:capabilities");
+      return result;
+    },
+    disconnectNative: async (id, signal) => {
+      const result = await request(`/native/${encodeURIComponent(id)}/authorization`, z.object({ disconnected: z.literal(true) }), "DELETE", undefined, signal);
+      invalidateProbeCache("understanding:capabilities");
+      return result;
+    },
+    startNativeLogin: async (signal, id = "codex") => {
+      const result = await request(`/native/${id}/login`, NativeLoginResponse, "POST", { consent: true }, signal);
+      invalidateProbeCache("understanding:capabilities");
+      return result;
+    },
     getNativeLogin: (signal, id = "codex") => request(`/native/${id}/login`, NativeLoginResponse, "GET", undefined, signal),
-    cancelNativeLogin: (signal, id = "codex") => request(`/native/${id}/login`, z.object({ cancelled: z.literal(true) }), "DELETE", undefined, signal),
-    submitNativeCode: (code, signal) => request("/native/claude-code/login-code", z.object({ submitted: z.literal(true) }), "POST", { code }, signal),
+    cancelNativeLogin: async (signal, id = "codex") => {
+      const result = await request(`/native/${id}/login`, z.object({ cancelled: z.literal(true) }), "DELETE", undefined, signal);
+      invalidateProbeCache("understanding:capabilities");
+      return result;
+    },
+    submitNativeCode: async (code, signal) => {
+      const result = await request("/native/claude-code/login-code", z.object({ submitted: z.literal(true) }), "POST", { code }, signal);
+      invalidateProbeCache("understanding:capabilities");
+      return result;
+    },
   };
 }
 export const defaultUnderstandingClient = createUnderstandingClient();

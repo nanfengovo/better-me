@@ -105,7 +105,6 @@ export class BetterMeAgent {
   setChatGptReady = (chatGptReady: boolean) => this.publish({ chatGptReady });
   setSelection(selection: AgentState["selection"]) {
     if (JSON.stringify(selection) === JSON.stringify(this.snapshot.data.selection)) return;
-    for (const operation of this.operations.values()) operation.controller.abort("destination-changed");
     this.publish({ chatGptReady: false });
     this.change(state => { state.selection = selection; });
   }

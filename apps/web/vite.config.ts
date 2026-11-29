@@ -16,6 +16,24 @@ const appDir = path.dirname(fileURLToPath(import.meta.url));
 
 const configured = loadEnv('development', appDir, 'VITE_ATLAS_').VITE_ATLAS_PREVIEW_ORIGIN;
 const previewOrigin = process.env.V0_WORKSPACE_ROOT && /^https:\/\/workspace-[a-z0-9-]+\.v0\.build$/.test(configured ?? '') ? configured : undefined;
+const configuredPublicOrigin = (() => {
+  const raw = process.env.BETTER_ME_PUBLIC_ORIGIN?.trim();
+  if (!raw) return undefined;
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol === "https:" && !parsed.username && !parsed.password && parsed.pathname === "/" && !parsed.search && !parsed.hash) {
+      return parsed.origin;
+    }
+  } catch { /* ignore invalid */ }
+  return undefined;
+})();
+const trustedLocalDevOrigins = new Set(["http://127.0.0.1:5173", "http://localhost:5173"]);
+const trustedHttpsDevOrigins = new Set([
+  ...(previewOrigin ? [previewOrigin] : []),
+  ...(configuredPublicOrigin ? [configuredPublicOrigin] : []),
+]);
+const trustedDevProxyOrigins = new Set([...trustedLocalDevOrigins, ...trustedHttpsDevOrigins]);
+
 export default defineConfig({
   plugins: [react(), tailwindcss(), atlasAssetsPlugin(), cesiumAssetsPlugin(), agentHostDevPlugin(), atlasDevIndexPlugin({ previewOrigin }), networkProxyPlugin(), jdExtractorPlugin({ useNativeLiepin: isWin, useNativeBoss: isWin, useNative51Job: isWin }), opportunitySourcesPlugin()],
   resolve: {
@@ -26,15 +44,20 @@ export default defineConfig({
   server: {
     port: 5173,
     allowedHosts: [".vercel.run", "3-web.v0.build", ...(previewOrigin ? [new URL(previewOrigin).host] : [])],
-    // The browser talks to this same-origin dev proxy. Normalize its upstream Origin so
-    // preview hostnames do not need to be copied into the local Agent Host allowlist.
+    // S6: Restrict dev proxy Origin normalization and SameSite cookie rewrite strictly to trusted local/configured origins.
     proxy: { "/api/v1/agent": {
       target: "http://127.0.0.1:5179",
       changeOrigin: false,
       configure(proxy) {
-        proxy.on("proxyReq", (request) => request.setHeader("Origin", "http://127.0.0.1:5173"));
+        proxy.on("proxyReq", (proxyReq, incomingReq) => {
+          const reqOrigin = incomingReq.headers.origin;
+          if (!reqOrigin || trustedDevProxyOrigins.has(reqOrigin)) {
+            proxyReq.setHeader("Origin", "http://127.0.0.1:5173");
+          }
+        });
         proxy.on("proxyRes", (response, request) => {
-          if (!request.headers.origin?.startsWith("https://")) return;
+          const reqOrigin = request.headers.origin;
+          if (!reqOrigin || !trustedHttpsDevOrigins.has(reqOrigin)) return;
           const cookies = response.headers["set-cookie"];
           if (!cookies) return;
           response.headers["set-cookie"] = cookies.map(cookie =>
@@ -55,6 +78,9 @@ export default defineConfig({
     rollupOptions: {
       output: {
         manualChunks(id) {
+          if (id.includes("vite/preload-helper")) {
+            return "boot-runtime";
+          }
           const normalized = id.split(path.sep).join("/");
           if (normalized.includes("/node_modules/react/") || normalized.includes("/node_modules/react-dom/") || normalized.includes("/node_modules/scheduler/")) {
             return "vendor-react";
@@ -72,7 +98,23 @@ export default defineConfig({
             return "fact-editor";
           }
           if (normalized.includes("/apps/web/src/components/templates/")) {
+            if (normalized.endsWith(".css") || normalized.includes(".css?")) {
+              return "resume-theme-styles";
+            }
             return "template-catalogs";
+          }
+          if (
+            normalized.includes("/apps/web/src/lib/ui-preferences") ||
+            normalized.includes("/apps/web/src/lib/identity") ||
+            normalized.includes("/apps/web/src/lib/private-storage") ||
+            normalized.includes("/apps/web/src/lib/runtime-mode") ||
+            normalized.includes("/apps/web/src/components/ConfirmationDialog") ||
+            normalized.includes("/apps/web/src/components/ProductMark") ||
+            normalized.includes("/apps/web/src/components/atlas/RecoverableModule") ||
+            normalized.includes("/packages/agent-contracts/src/social-login") ||
+            normalized.includes("/packages/agent-contracts/dist/social-login")
+          ) {
+            return "boot-runtime";
           }
           if (normalized.includes("/packages/core/") || normalized.includes("/packages/storage/") || normalized.includes("/packages/agent-contracts/")) {
             return "better-me-core";

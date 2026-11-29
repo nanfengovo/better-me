@@ -52,7 +52,7 @@ if (typeof proto.close !== "function") {
 const { createRoot } = await import("react-dom/client");
 const { UiPreferencesProvider } = await import("../src/lib/ui-preferences");
 const { BetterMeAgentProvider, useBetterMeAgent } = await import("../src/lib/betterme-agent/react");
-const { ChatGptComposerMenu } = await import("../src/components/ChatGptComposerMenu");
+const { ChatGptComposerMenu, composerPopoverPlacement } = await import("../src/components/ChatGptComposerMenu");
 const { ChatGptAgentControls } = await import("../src/components/ChatGptAgentControls");
 const { AgentTopBarStatus } = await import("../src/components/AgentTopBarStatus");
 const { AgentPetLauncher } = await import("../src/components/AgentPetLauncher");
@@ -94,6 +94,11 @@ function makeFakeClient(initialState: ChatGptState, modelsByProfile: Record<stri
       return currentState;
     },
     signOut: async () => ({ state: { ...currentState, profiles: [] }, remoteRevoked: true }),
+    removeProfile: async id => {
+      currentState = { ...currentState, profiles: currentState.profiles.filter(profile => profile.id !== id),
+        activeProfileId: currentState.activeProfileId === id ? undefined : currentState.activeProfileId };
+      return { state: currentState, revocation: "no-local-session" };
+    },
     models: async (profileId) => { calls.models.push(profileId); return modelsByProfile[profileId] ?? []; },
     retry: async (profileId) => { calls.retry.push(profileId); return currentState; },
     respond: async () => { throw new Error("not used in UI test"); },
@@ -145,6 +150,7 @@ test("ChatGptComposerMenu stays lazy when closed and opens official Continue wit
   const trigger = dom.document.querySelector(".chatgpt-composer-trigger") as HTMLButtonElement;
   assert.ok(trigger);
   await flush(() => trigger.click());
+  assert.equal(dom.document.querySelector(".chatgpt-composer-popover")?.parentElement, dom.document.body, "popover escapes the clipped composer and sidebar");
 
   assert.equal(fake.calls.state, 1);
   const continueBtn = dom.document.querySelector("[data-oai-siwc-composer-button]") as HTMLButtonElement;
@@ -154,6 +160,20 @@ test("ChatGptComposerMenu stays lazy when closed and opens official Continue wit
   await flush(() => continueBtn.click());
   assert.equal(fake.calls.signIn.length, 1);
   assert.deepEqual(openedUrls, ["https://auth.openai.com/oauth/authorize?client_id=test"]);
+});
+
+test("composer popover positions within the sidebar or viewport and flips above/below its trigger", () => {
+  const sidebar = { left: 1100, right: 1600 }, viewport = { width: 1600, height: 900 };
+  const leftEdge = composerPopoverPlacement({ left: 1112, right: 1240, top: 840, bottom: 870 }, viewport, 332, "right", sidebar);
+  assert.equal(leftEdge.side, "above");
+  assert.equal(leftEdge.left, 1112);
+  assert.equal(leftEdge.width, 332);
+  assert.ok(leftEdge.left + leftEdge.width <= sidebar.right - 12);
+  const short = composerPopoverPlacement({ left: 7, right: 102, top: 10, bottom: 37 }, { width: 280, height: 220 }, 344, "left");
+  assert.equal(short.side, "below");
+  assert.equal(short.left, 12);
+  assert.equal(short.width, 256);
+  assert.ok(short.top! + short.maxHeight <= 208);
 });
 
 test("ChatGptComposerMenu lists real models, toggles ChatGPT plan switch, renders official usage banner, and syncs AgentTopBarStatus", async () => {
@@ -285,6 +305,95 @@ test("ChatGptAgentControls renders official connection card, usage callout, and 
   assert.deepEqual(fake.calls.retry, ["prof-limit"]);
 });
 
+test("ChatGptAgentControls groups labeled native selects and shows both phases of refresh", async () => {
+  const connected: ChatGptState = {
+    activeProfileId: "profile",
+    profiles: [{
+      id: "profile", label: "Alex", name: "Alex", email: "alex@example.com", state: "connected", sharing: true,
+    }],
+    usageUrl: "https://chatgpt.com/settings/usage",
+    automaticBillingFallback: false,
+  };
+  const fake = makeFakeClient(connected);
+  const openedUrls: string[] = [];
+  (dom as unknown as { desktopApi: { openExternal: (url: string) => Promise<void> } }).desktopApi = {
+    openExternal: async url => { openedUrls.push(url); },
+  };
+  const modelList = [{ slug: "gpt-5", displayName: "GPT-5" }];
+  const refreshedState = Promise.withResolvers<ChatGptState>();
+  const refreshedModels = Promise.withResolvers<ChatGptModel[]>();
+  let refreshStarted = false;
+  const client: ChatGptClient = {
+    ...fake.client,
+    state: () => refreshStarted ? refreshedState.promise : Promise.resolve(connected),
+    models: () => refreshStarted ? refreshedModels.promise : Promise.resolve(modelList),
+  };
+  const selection = { profileId: "profile", model: "" };
+  const changes: typeof selection[] = [];
+  const host = dom.document.createElement("div");
+  dom.document.body.append(host);
+  root = createRoot(host as unknown as Element);
+
+  await flush(() => root!.render(
+    <UiPreferencesProvider initialPreferences={{ locale: "zh", theme: "light", workspaceThemeId: "atelier" }}>
+      <ChatGptAgentControls value={selection} onChange={value => changes.push(value)} onReady={() => {}} client={client} />
+    </UiPreferencesProvider>,
+  ));
+
+  const controls = host.querySelector('section[aria-label="ChatGPT 账号 Agent"]');
+  assert.ok(controls);
+  const connection = controls.querySelector('section.siwc-connection--connected[aria-label="ChatGPT 连接"]');
+  assert.ok(connection);
+  assert.equal(connection.querySelector(".siwc-connection__identity strong")?.textContent, "Alex");
+  assert.equal(connection.querySelector(".siwc-connection__status")?.textContent, "已连接");
+  const manageButton = connection.querySelector("button.siwc-manage--secondary");
+  assert.ok(manageButton);
+  await flush(() => manageButton.click());
+  assert.deepEqual(openedUrls, [connected.usageUrl]);
+  assert.ok(connection.querySelector(".siwc-connection__actions .siwc-action--secondary"));
+
+  const fields = controls.querySelectorAll(".chatgpt-agent-fields > .chatgpt-agent-field-item");
+  assert.equal(fields.length, 2);
+  for (const [field, labelText] of [[fields[0], "ChatGPT 账号"], [fields[1], "GPT 推理模型"]] as const) {
+    const label = field.querySelector("label.chatgpt-agent-field-label");
+    const select = field.querySelector(".chatgpt-agent-select-wrap > select");
+    assert.ok(select?.id);
+    assert.equal(label?.getAttribute("for"), select.id);
+    assert.equal(label?.textContent, labelText);
+    assert.ok(label?.querySelector('svg[aria-hidden="true"]'));
+    assert.ok(select.parentElement?.querySelector('.chatgpt-agent-select-chevron[aria-hidden="true"]'));
+  }
+
+  const modelSelect = fields[1].querySelector("select");
+  const refreshButton = fields[1].querySelector("button.chatgpt-agent-inline-btn");
+  assert.ok(modelSelect);
+  assert.ok(refreshButton);
+  const addButton = fields[0].querySelector("button.chatgpt-agent-inline-btn");
+  assert.ok(addButton);
+  assert.equal(addButton.textContent, "添加账号");
+  await flush(() => {
+    modelSelect.value = "gpt-5";
+    modelSelect.dispatchEvent(new dom.Event("change", { bubbles: true }));
+  });
+  assert.deepEqual(changes, [{ profileId: "profile", model: "gpt-5" }]);
+
+  refreshStarted = true;
+  await flush(() => refreshButton.click());
+  assert.equal(refreshButton.disabled, true);
+  assert.ok(refreshButton.querySelector(".is-spinning"));
+  await flush(() => refreshedState.resolve(connected));
+  assert.equal(refreshButton.disabled, false);
+  assert.equal(modelSelect.disabled, true);
+  assert.ok(refreshButton.querySelector(".is-spinning"));
+  await flush(() => refreshedModels.resolve(modelList));
+  assert.equal(refreshButton.querySelector(".is-spinning"), null);
+  assert.equal(modelSelect.disabled, false);
+
+  await flush(() => addButton.click());
+  assert.deepEqual(fake.calls.signIn, [{ newProfile: true }]);
+  assert.equal(openedUrls.at(-1), "https://auth.openai.com/oauth/authorize?client_id=test");
+});
+
 test("ChatGptAgentControls hides empty selects when disconnected and localizes all SIWC copy in zh and en", async () => {
   const failingClient: ChatGptClient = {
     ...makeFakeClient({ profiles: [], usageUrl: "https://chatgpt.com/settings/usage", automaticBillingFallback: false }).client,
@@ -409,4 +518,103 @@ test("AgentPetLauncher renders Pixar 3D Corgi media state machine, previews all 
   const launcher = dom.document.querySelector<HTMLButtonElement>(".agent-sidebar-launcher")!;
   await flush(() => launcher.click());
   assert.equal(opened, 1);
+});
+
+test("ChatGptAgentControls preserves network error details and retries the model catalog", async () => {
+  const message = "无法连接 ChatGPT 服务，请检查网络或代理设置；输入已保留，未切换付费 API。";
+  const fake = makeFakeClient({
+    activeProfileId: "prof-notice",
+    profiles: [{ id: "prof-notice", label: "Test account", state: "connected", sharing: true }],
+    usageUrl: "https://chatgpt.com/settings/usage",
+    automaticBillingFallback: false,
+  });
+  let catalogRequests = 0;
+  const client: ChatGptClient = {
+    ...fake.client,
+    models: async () => {
+      if (++catalogRequests === 1) throw new Error(message);
+      return [];
+    },
+  };
+  const host = dom.document.createElement("div");
+  dom.document.body.append(host);
+  root = createRoot(host as unknown as Element);
+  await flush(() => root!.render(
+    <UiPreferencesProvider initialPreferences={{ locale: "zh", theme: "light", workspaceThemeId: "atelier" }}>
+      <ChatGptAgentControls value={{ profileId: "prof-notice", model: "old-model" }}
+        onChange={() => {}} onReady={() => {}} client={client} />
+    </UiPreferencesProvider>,
+  ));
+
+  const error = host.querySelector('.chatgpt-agent-notice.is-error[role="alert"]');
+  assert.ok(error?.querySelector(".lucide-wifi-off"));
+  assert.equal(error.querySelector(".chatgpt-agent-notice__title")?.textContent, "暂时无法连接 ChatGPT 服务");
+  assert.equal(error.querySelector(".chatgpt-agent-notice__body")?.textContent, message);
+  assert.deepEqual([...error.querySelectorAll(".chatgpt-agent-notice__meta > span")].map(chip => chip.textContent),
+    ["输入已保留", "未切换付费 API"]);
+
+  assert.equal(host.querySelector(".chatgpt-agent-notice.is-warning"), null);
+
+  const retry = error.querySelector("button");
+  assert.equal(retry?.textContent, "重试");
+  const stateRequests = fake.calls.state;
+  await flush(() => retry!.click());
+  assert.equal(fake.calls.state, stateRequests + 1);
+  assert.equal(catalogRequests, 2);
+  assert.equal(host.querySelector(".chatgpt-agent-notice.is-error"), null);
+  assert.equal(host.querySelector('.chatgpt-agent-notice.is-info[role="status"] strong')?.textContent, "暂无可用模型");
+  assert.equal(host.querySelector('.chatgpt-agent-notice.is-warning[role="alert"] strong')?.textContent, "所选模型暂不可用");
+});
+
+test("account picker waits for selection to commit and removes only the confirmed saved or pending account", async () => {
+  const { ConfirmationProvider } = await import("../src/components/ConfirmationDialog");
+  const state: ChatGptState = { profiles: [
+    { id: "saved-a", label: "Account A", state: "connected" },
+    { id: "saved-b", label: "Account B", state: "connected" },
+    { id: "unfinished", label: "Pending C", state: "signed-out", pending: true },
+  ], activeProfileId: "saved-a", automaticBillingFallback: false, usageUrl: "https://chatgpt.com/settings/usage" };
+  const fake = makeFakeClient(state, { "saved-a": [{ slug: "a", displayName: "A model" }], "saved-b": [{ slug: "b", displayName: "B model" }] });
+  const selecting = Promise.withResolvers<void>();
+  const removed: string[] = [];
+  const client: ChatGptClient = { ...fake.client,
+    selectProfile: async id => { await selecting.promise; return fake.client.selectProfile(id); },
+    removeProfile: async id => { removed.push(id); return fake.client.removeProfile(id); },
+  };
+  function Accounts() {
+    const [value, onChange] = React.useState({ profileId: "saved-a", model: "a" });
+    return <ChatGptAgentControls value={value} onChange={onChange} onReady={() => {}} client={client} />;
+  }
+  const host = dom.document.createElement("div");
+  dom.document.body.append(host);
+  root = createRoot(host as unknown as Element);
+  await flush(() => root!.render(<UiPreferencesProvider><ConfirmationProvider><Accounts /></ConfirmationProvider></UiPreferencesProvider>));
+  const picker = host.querySelector("select")!;
+  await flush(() => { picker.value = "saved-b"; picker.dispatchEvent(new dom.Event("change", { bubbles: true })); });
+  assert.deepEqual(fake.calls.models, ["saved-a"]);
+  await flush(() => selecting.resolve());
+  assert.deepEqual(fake.calls.models, ["saved-a", "saved-b"]);
+  assert.equal(host.querySelectorAll("select")[1]!.value, "");
+  const click = async (selector: string) => {
+    const button = host.querySelector(selector);
+    assert.ok(button, selector);
+    await flush(() => (button as HTMLButtonElement).click());
+  };
+  await click('button[title*="Pending C"]');
+  await click("dialog button:first-of-type");
+  assert.deepEqual(removed, []);
+  await click('button[title*="Pending C"]');
+  await click("dialog button:last-of-type");
+  assert.deepEqual(removed, ["unfinished"]);
+  assert.equal(picker.value, "saved-b");
+  await click('button[title*="Account B"]');
+  await click("dialog button:last-of-type");
+  assert.deepEqual(removed, ["unfinished", "saved-b"]);
+  assert.equal(picker.value, "");
+  assert.ok(host.textContent?.includes("Account A"));
+  assert.doesNotMatch(host.textContent ?? "", /Account B|Pending C/);
+  assert.match(host.textContent ?? "", /本机账号记录已删除/);
+  (dom as unknown as { desktopApi: { openExternal: () => Promise<void> } }).desktopApi = { openExternal: async () => {} };
+  await click('button[title="添加新的 ChatGPT 账号"]');
+  assert.deepEqual(fake.calls.signIn, [{ newProfile: true }]);
+  assert.doesNotMatch(host.textContent ?? "", /本机账号记录已删除/);
 });

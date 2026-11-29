@@ -1,5 +1,6 @@
-import { lazy, Suspense, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import type { LlmConfig } from "@better-me/core";
+import type { TrainingMockInterviewSource } from "@better-me/agent-contracts";
 import { capturePrivateStorage } from "../lib/identity";
 import { useUiPreferences } from "../lib/ui-preferences";
 import { LearningPathWorkspace } from "./LearningPathWorkspace";
@@ -7,41 +8,49 @@ import { TrainingKitPanel } from "./TrainingKitPanel";
 import "./learning-path-workspace.css";
 
 const Synthetic = lazy(() =>
-  import("./GrowthJourneyWorkspace").then((module) => ({
+  import("./GrowthJourneyWorkspace").then(module => ({
     default: module.GrowthJourneyWorkspace,
   })),
 );
 
 /** Both paths use the existing entry. An unfinished legacy exercise stays intact. */
-export function GrowthWorkspace({cloudConfig}:{cloudConfig?:LlmConfig}={}) {
+export function GrowthWorkspace({
+  cloudConfig,
+  mockInterviewSeed,
+  initialTab,
+}: {
+  cloudConfig?: LlmConfig;
+  mockInterviewSeed?: TrainingMockInterviewSource;
+  initialTab?: "materials" | "synthetic" | "workshop";
+} = {}) {
   const { t } = useUiPreferences();
   const [tab, setTab] = useState<"materials" | "synthetic" | "workshop">(() => {
+    if (mockInterviewSeed) return "workshop";
+    if (initialTab) return initialTab;
     try {
-      return capturePrivateStorage().getItem("growth-journey.active.v1")
-        ? "synthetic"
-        : "materials";
+      return capturePrivateStorage().getItem("growth-journey.active.v1") ? "synthetic" : "materials";
     } catch {
       return "materials";
     }
   });
+
+  useEffect(() => {
+    if (mockInterviewSeed) setTab("workshop");
+    else if (initialTab) setTab(initialTab);
+  }, [mockInterviewSeed, initialTab]);
+
   return (
     <div className="growth-workspace">
       <nav className="learning-tabs" aria-label={t("成长练习方式", "Learning exercise type")}>
-        <button
-          type="button"
-          aria-pressed={tab === "materials"}
-          onClick={() => setTab("materials")}
-        >
+        <button type="button" className="bm-context-pill" aria-pressed={tab === "materials"} onClick={() => setTab("materials")}>
           {t("资料与隔时复测", "Materials & delayed retest")}
         </button>
-        <button
-          type="button"
-          aria-pressed={tab === "synthetic"}
-          onClick={() => setTab("synthetic")}
-        >
+        <button type="button" className="bm-context-pill" aria-pressed={tab === "workshop"} onClick={() => setTab("workshop")}>
+          {t("按需训练工坊", "Personal training workshop")}
+        </button>
+        <button type="button" className="bm-context-pill" data-tone="warm" aria-pressed={tab === "synthetic"} onClick={() => setTab("synthetic")}>
           {t("演示练习（非掌握证明）", "Demo exercise (not proof of mastery)")}
         </button>
-        <button type="button" aria-pressed={tab === "workshop"} onClick={() => setTab("workshop")}>{t("按需训练工坊", "Personal training workshop")}</button>
       </nav>
       <Suspense
         fallback={
@@ -50,7 +59,13 @@ export function GrowthWorkspace({cloudConfig}:{cloudConfig?:LlmConfig}={}) {
           </p>
         }
       >
-        {tab === "materials" ? <LearningPathWorkspace cloudConfig={cloudConfig} /> : tab === "workshop" ? <TrainingKitPanel /> : <Synthetic />}
+        {tab === "materials" ? (
+          <LearningPathWorkspace cloudConfig={cloudConfig} />
+        ) : tab === "workshop" ? (
+          <TrainingKitPanel mockInterviewSeed={mockInterviewSeed} />
+        ) : (
+          <Synthetic />
+        )}
       </Suspense>
     </div>
   );

@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type PointerEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type PointerEvent } from "react";
 import { useReducedMotion } from "../lib/ui-preferences";
 import { ArrowUpRight, BookmarkX, Building2, CalendarClock, MapPin, RotateCcw } from "lucide-react";
 import type { Opportunity } from "../lib/opportunities";
@@ -6,6 +6,7 @@ import { SourcePublicationBadges } from "./atlas/JobSourceBadges";
 
 type Props = {
   compact?: boolean;
+  featured?: boolean;
   job: Opportunity;
   location: string;
   modeLabel: string;
@@ -25,57 +26,12 @@ type Props = {
   onRemove?: () => void;
 };
 
-function CardTechOverlay({ uid, badge }: { uid: string; badge: string }) {
-  return (
-    <svg className="opportunity-card-svg" viewBox="0 0 304 384" preserveAspectRatio="none" aria-hidden="true">
-      <defs>
-        <pattern id={`tech-grid-${uid}`} width="18" height="18" patternUnits="userSpaceOnUse">
-          <path d="M 18 0 L 0 0 0 18" fill="none" stroke="currentColor" strokeOpacity="0.06" strokeWidth="0.7" />
-          <circle cx="0" cy="0" r="0.9" fill="currentColor" fillOpacity="0.14" />
-        </pattern>
-        <linearGradient id={`tech-frame-${uid}`} x1="0%" y1="0%" x2="100%" y2="100%">
-          <stop offset="0%" stopColor="var(--card-accent)" stopOpacity="0.85" />
-          <stop offset="50%" stopColor="var(--card-accent-secondary)" stopOpacity="0.28" />
-          <stop offset="100%" stopColor="var(--card-accent)" stopOpacity="0.85" />
-        </linearGradient>
-        <linearGradient id={`tech-beam-${uid}`} x1="0%" y1="0%" x2="100%" y2="100%">
-          <stop offset="0%" stopColor="var(--card-accent)" stopOpacity="0" />
-          <stop offset="45%" stopColor="var(--card-accent)" stopOpacity="0.12" />
-          <stop offset="55%" stopColor="#ffffff" stopOpacity="0.22" />
-          <stop offset="100%" stopColor="var(--card-accent)" stopOpacity="0" />
-        </linearGradient>
-      </defs>
-      <rect x="6" y="6" width="292" height="372" rx="14" fill={`url(#tech-grid-${uid})`} />
-      <rect className="tech-holo-beam" x="-140" y="-40" width="160" height="464" fill={`url(#tech-beam-${uid})`} />
-      <path
-        className="tech-chassis"
-        d="M 18 5 L 286 5 L 299 18 L 299 366 L 286 379 L 18 379 L 5 366 L 5 18 Z"
-        fill="none"
-        stroke={`url(#tech-frame-${uid})`}
-        strokeWidth="1.25"
-      />
-      <path
-        className="tech-corner"
-        d="M 10 26 L 10 14 L 18 8 L 36 8 M 268 8 L 286 8 L 294 14 L 294 26 M 10 358 L 10 370 L 18 376 L 36 376 M 268 376 L 286 376 L 294 370 L 294 358"
-        fill="none"
-        stroke="var(--card-accent)"
-        strokeWidth="2"
-        strokeLinecap="round"
-      />
-      <g className="tech-hud-ticks" opacity="0.65">
-        <line x1="56" y1="8" x2="112" y2="8" stroke="var(--card-accent)" strokeWidth="1" strokeDasharray="4 3" />
-        <circle cx="250" cy="8" r="1.8" fill="var(--card-accent)" />
-        <circle cx="258" cy="8" r="1.4" fill="var(--card-accent-secondary)" />
-        <text x="152" y="13" textAnchor="middle" fontSize="6.5" letterSpacing="1.6" fill="var(--card-accent)" fontFamily="ui-monospace, SFMono-Regular, monospace">
-          {badge}
-        </text>
-      </g>
-    </svg>
-  );
-}
+const TILT_LERP = 0.22;
+const TILT_EPSILON = 0.05;
 
 export function OpportunityCard3D({
   compact = false,
+  featured = false,
   job,
   location,
   modeLabel,
@@ -94,62 +50,163 @@ export function OpportunityCard3D({
   onStageChange,
   onRemove,
 }: Props) {
-  const uid = useId().replace(/:/g, "");
   const [backVisible, setFlipped] = useState(false);
   const flipped = !compact && backVisible;
   const reducedMotion = useReducedMotion();
   const sceneRef = useRef<HTMLElement>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
+  const objectRef = useRef<HTMLDivElement>(null);
+  const frontFaceRef = useRef<HTMLElement>(null);
   const frontTrigger = useRef<HTMLButtonElement>(null);
   const backAction = useRef<HTMLButtonElement>(null);
   const moveFocus = useRef(false);
-  const flip = (value: boolean) => { moveFocus.current = true; setFlipped(value); };
-  useEffect(() => {
-    if (flipped) {
-      const object = sceneRef.current?.querySelector<HTMLElement>(".opportunity-card-object");
-      object?.style.removeProperty("--card-rotate-x");
-      object?.style.removeProperty("--card-rotate-y");
+  const tiltRef = useRef({
+    rafId: 0,
+    currentRx: 0,
+    currentRy: 0,
+    targetRx: 0,
+    targetRy: 0,
+    lightX: 50,
+    lightY: 12,
+    spotX: 0,
+    spotY: 0,
+    pointerX: 0,
+    pointerY: 0,
+    pointerDirty: false,
+    hasSpot: false,
+  });
+
+  const clearTiltVars = useCallback(() => {
+    const state = tiltRef.current;
+    if (state.rafId && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(state.rafId);
     }
+    state.rafId = 0;
+    state.currentRx = 0;
+    state.currentRy = 0;
+    state.targetRx = 0;
+    state.targetRy = 0;
+    state.pointerDirty = false;
+    state.hasSpot = false;
+    const object = objectRef.current;
+    if (object) {
+      object.removeAttribute("data-tilting");
+      object.style.removeProperty("--card-rotate-x");
+      object.style.removeProperty("--card-rotate-y");
+      object.style.removeProperty("--card-light-x");
+      object.style.removeProperty("--card-light-y");
+    }
+  }, []);
+
+  const flip = (value: boolean) => { moveFocus.current = true; setFlipped(value); };
+
+  useEffect(() => {
+    if (flipped || compact || reducedMotion) {
+      clearTiltVars();
+    }
+  }, [flipped, compact, reducedMotion, clearTiltVars]);
+
+  useEffect(() => {
     if (moveFocus.current) (flipped ? backAction : frontTrigger).current?.focus();
     moveFocus.current = false;
   }, [flipped]);
 
-  function updatePerspective(event: PointerEvent<HTMLElement>) {
-    if (compact || flipped || event.pointerType === "touch" || reducedMotion) { resetPerspective(event); return; }
-    const rect = event.currentTarget.getBoundingClientRect();
-    const x = (event.clientX - rect.left) / rect.width;
-    const y = (event.clientY - rect.top) / rect.height;
-    const object = event.currentTarget.querySelector<HTMLElement>(".opportunity-card-object");
-    object?.style.setProperty("--card-rotate-x", `${(0.5 - y) * 12}deg`);
-    object?.style.setProperty("--card-rotate-y", `${(x - 0.5) * 14}deg`);
-    object?.style.setProperty("--card-light-x", `${x * 100}%`);
-    object?.style.setProperty("--card-light-y", `${y * 100}%`);
-  }
+  useEffect(() => clearTiltVars, [clearTiltVars]);
 
-  function resetPerspective(event: PointerEvent<HTMLElement>) {
-    const object = event.currentTarget.querySelector<HTMLElement>(".opportunity-card-object");
-    object?.style.removeProperty("--card-rotate-x");
-    object?.style.removeProperty("--card-rotate-y");
-    object?.style.removeProperty("--card-light-x");
-    object?.style.removeProperty("--card-light-y");
-  }
+  const stepTilt = useCallback(() => {
+    const state = tiltRef.current;
+    state.rafId = 0;
+    const object = objectRef.current;
+    const stage = stageRef.current;
+    if (!object || !stage) return;
+
+    if (state.pointerDirty) {
+      state.pointerDirty = false;
+      const rect = stage.getBoundingClientRect();
+      const px = state.pointerX - rect.left;
+      const py = state.pointerY - rect.top;
+      const x = Math.max(0, Math.min(1, px / Math.max(1, rect.width)));
+      const y = Math.max(0, Math.min(1, py / Math.max(1, rect.height)));
+      state.targetRx = (0.5 - y) * 14;
+      state.targetRy = (x - 0.5) * 14;
+      state.lightX = x * 100;
+      state.lightY = y * 100;
+      state.spotX = Math.round(px);
+      state.spotY = Math.round(py);
+      state.hasSpot = true;
+    }
+
+    state.currentRx += (state.targetRx - state.currentRx) * TILT_LERP;
+    state.currentRy += (state.targetRy - state.currentRy) * TILT_LERP;
+    const dx = Math.abs(state.targetRx - state.currentRx);
+    const dy = Math.abs(state.targetRy - state.currentRy);
+    if (dx < TILT_EPSILON && dy < TILT_EPSILON) {
+      state.currentRx = state.targetRx;
+      state.currentRy = state.targetRy;
+    }
+
+    object.setAttribute("data-tilting", "true");
+    object.style.setProperty("--card-rotate-x", `${state.currentRx.toFixed(2)}deg`);
+    object.style.setProperty("--card-rotate-y", `${state.currentRy.toFixed(2)}deg`);
+    object.style.setProperty("--card-light-x", `${state.lightX.toFixed(1)}%`);
+    object.style.setProperty("--card-light-y", `${state.lightY.toFixed(1)}%`);
+    if (state.hasSpot && frontFaceRef.current) {
+      frontFaceRef.current.style.setProperty("--spot-x", `${state.spotX}px`);
+      frontFaceRef.current.style.setProperty("--spot-y", `${state.spotY}px`);
+    }
+
+    if ((dx >= TILT_EPSILON || dy >= TILT_EPSILON) && typeof requestAnimationFrame === "function") {
+      state.rafId = requestAnimationFrame(stepTilt);
+    }
+  }, []);
+
+  const updatePerspective = useCallback(
+    (event: PointerEvent<HTMLElement>) => {
+      if (compact || flipped || event.pointerType === "touch" || reducedMotion) {
+        clearTiltVars();
+        return;
+      }
+      const state = tiltRef.current;
+      state.pointerX = event.clientX;
+      state.pointerY = event.clientY;
+      state.pointerDirty = true;
+      if (!state.rafId) {
+        if (typeof requestAnimationFrame === "function") {
+          state.rafId = requestAnimationFrame(stepTilt);
+        } else {
+          stepTilt();
+        }
+      }
+    },
+    [compact, flipped, reducedMotion, clearTiltVars, stepTilt],
+  );
+
+  const resetPerspective = useCallback(() => {
+    clearTiltVars();
+  }, [clearTiltVars]);
 
   const description = job.description.trim().replace(/\s+/g, " ");
+  const cardSurfaceClasses = !compact
+    ? ` bm-spotlight-card bm-card-pattern-dots bm-card-elevated${featured ? " bm-gradient-border" : ""}`
+    : "";
 
   return (
-    <article ref={sceneRef} data-reduce-motion={reducedMotion} className={`opportunity-row opportunity-3d-card stage-${job.application.stage}${flipped ? " is-flipped" : ""}`}>
-      <div className="opportunity-card-scene" onPointerMove={updatePerspective} onPointerLeave={resetPerspective}>
-        <div className="opportunity-card-object">
-          <section className="opportunity-card-face opportunity-card-front" aria-hidden={flipped} inert={flipped}>
-            <CardTechOverlay uid={`${uid}-front`} badge={`OP // ${job.application.stage.toUpperCase()}`} />
+    <article
+      ref={sceneRef}
+      data-reduce-motion={reducedMotion}
+      data-featured={featured && !compact ? "true" : undefined}
+      className={`opportunity-row opportunity-3d-card stage-${job.application.stage}${flipped ? " is-flipped" : ""}`}
+    >
+      <div ref={stageRef} className="opportunity-card-scene" onPointerMove={updatePerspective} onPointerLeave={resetPerspective}>
+        <div ref={objectRef} className="opportunity-card-object">
+          <section ref={frontFaceRef} className={`opportunity-card-face opportunity-card-front${cardSurfaceClasses}`} aria-hidden={flipped} inert={flipped}>
+            <span className="opportunity-card-sheen" aria-hidden="true" />
+            <span className="opportunity-card-rim" aria-hidden="true" />
             <div className="opportunity-card-body">
               <button type="button" className="opportunity-row-main" onClick={onOpen} tabIndex={flipped ? -1 : 0}>
                 <span className="opportunity-card-top-bar">
                   <span className="company-crest-wrap" aria-hidden="true">
-                    <svg className="company-crest-ring" viewBox="0 0 56 56" aria-hidden="true">
-                      <circle className="crest-orbit" cx="28" cy="28" r="25" fill="none" stroke="var(--card-accent)" strokeWidth="1" strokeDasharray="6 4 2 4" strokeOpacity="0.65" />
-                      <circle className="crest-inner" cx="28" cy="28" r="21" fill="none" stroke="var(--card-accent-secondary)" strokeWidth="1.2" strokeDasharray="18 10" strokeOpacity="0.55" />
-                    </svg>
-                    <span className="company-initial">
+                    <span className="bm-icon-well company-initial">
                       {job.company.trim() ? job.company.trim().slice(0, 2).toUpperCase() : <Building2 size={18} />}
                     </span>
                   </span>
@@ -172,6 +229,7 @@ export function OpportunityCard3D({
                 <span>{job.application.nextAction || nextActionFallback}</span>
               </p>
             </div>
+            <hr className="bm-glow-divider opportunity-card-divider" aria-hidden="true" />
             <div className="opportunity-card-footer">
               <div className="opportunity-row-side">
                 <span className={`job-status ${job.status}`}>{statusLabel}</span>
@@ -201,13 +259,15 @@ export function OpportunityCard3D({
             </div>
           </section>
 
-          <section className="opportunity-card-face opportunity-card-back" aria-hidden={!flipped} inert={!flipped}>
-            <CardTechOverlay uid={`${uid}-back`} badge={`LOG // ${job.application.stage.toUpperCase()}`} />
+          <section className={`opportunity-card-face opportunity-card-back${cardSurfaceClasses}`} aria-hidden={!flipped} inert={!flipped}>
+            <span className="opportunity-card-sheen" aria-hidden="true" />
+            <span className="opportunity-card-rim" aria-hidden="true" />
             <header>
               <span className="opportunity-card-stage">{stageLabel} · {job.application.stage}</span>
               <strong>{job.title}</strong>
               <small>{job.company}</small>
             </header>
+            <hr className="bm-glow-divider opportunity-card-divider" aria-hidden="true" />
             <div className="opportunity-card-note">
               <span>{job.application.nextAction || nextActionFallback}</span>
               <p>{description || nextActionFallback}</p>

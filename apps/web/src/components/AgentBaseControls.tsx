@@ -1,4 +1,5 @@
 import { useEffect, useId, useState } from "react";
+import { ArrowRight, Bot, Brain, RefreshCw, SlidersHorizontal } from "lucide-react";
 import { useUiPreferences } from "../lib/ui-preferences";
 import type { AgentRoutingPolicy, UnderstandingCapability } from "@better-me/agent-contracts";
 import { useAgentRouting } from "../lib/agent-routing";
@@ -6,8 +7,8 @@ import { defaultUnderstandingClient, type UnderstandingClient } from "../service
 import { nativeToolStatus } from "../lib/native-tool-status";
 import "./agent-base-controls.css";
 
-export function AgentBaseControls({ legacy, onLegacy, model, disabled, client = defaultUnderstandingClient }: {
-  legacy: "current" | "chatgpt"; onLegacy: (kind: "current" | "chatgpt") => void; model: string; disabled?: boolean; client?: UnderstandingClient;
+export function AgentBaseControls({ legacy, onLegacy, model, chatGptModel, disabled, client = defaultUnderstandingClient }: {
+  legacy: "current" | "chatgpt"; onLegacy: (kind: "current" | "chatgpt") => void; model: string; chatGptModel?: string; disabled?: boolean; client?: UnderstandingClient;
 }) {
   const routing = useAgentRouting();
   const {t}=useUiPreferences(), helpId=useId();
@@ -41,14 +42,29 @@ export function AgentBaseControls({ legacy, onLegacy, model, disabled, client = 
   const name = (id: string) => items.find(item => item.id === id)?.name ?? id;
   const failure = routing?.error;
   return <section className="agent-base-controls" aria-label={t("统一 Agent 底座设置", "Unified Agent source settings")}>
-    <label>{t("统一 Agent 来源", "Agent source")}<select aria-label={t("统一 Agent 来源", "Agent source")} aria-describedby={helpId} value={value} disabled={routing?.busy || (!policy && disabled)} onChange={event => choose(event.target.value)}>
-      <option value="current">{t(`当前明确配置模型 · ${model || "未配置"}（不自动计费备援）`, `Configured API model · ${model || "not set"} (no automatic paid fallback)`)}</option><option value="chatgpt">{t("ChatGPT 账号授权 · 不回退 API", "ChatGPT account authorization · no API fallback")}</option>
+    <label className="agent-base-source-field">{t("统一 Agent 来源", "Agent source")}<select aria-label={t("统一 Agent 来源", "Agent source")} aria-describedby={helpId} value={value} disabled={routing?.busy || (!policy && disabled)} onChange={event => choose(event.target.value)}>
+      <option value="current">{t(`当前明确配置模型 · ${model || "未配置"}`, `Configured API model · ${model || "not set"}`)}</option><option value="chatgpt">{t("ChatGPT 套餐共享", "ChatGPT plan sharing")}</option>
       {policy && <option value="auto">{t("自动选择 · 仅本人批准的备选", "Automatic selection · approved backups only")}</option>}
       {items.map(item => <option key={item.id} value={item.id}>{item.name} · {nativeToolStatus(item)}</option>)}
       {policy && !items.some(item => item.id === policy.preferred) && policy.mode === "manual" && <option value={policy.preferred}>{policy.preferred} · {t("状态待核对", "Status unverified")}</option>}
     </select></label>
-    <p id={helpId}>{t(`要使用已保存的 API 连接，选「当前明确配置模型 · ${model || "未配置"}」。切换来源可能中断正在运行的请求，不会给已绑定的工作区换模型。`,`To use your saved API connection, select the configured model (${model || "not set"}). Switching may interrupt active requests and cannot rebind an existing workspace.`)}</p>
-    {policy && !draft && <button type="button" onClick={() => { setDraft({ ...policy }); setConsent(false); }}>{t("调整首选与备用顺序", "Configure preferred and backup order")}</button>}
+    <div className="agent-base-route" data-kind={value}>
+      {(value === "chatgpt" || value === "current") ? <div className="agent-base-route-flow" aria-label={t("执行与推理", "Execution and reasoning")}>
+        <div className="agent-base-route-node"><Bot size={19} aria-hidden="true" /><div><span>{t("任务执行", "Task execution")}</span><strong>BetterMe Agent</strong></div></div>
+        <ArrowRight className="agent-base-route-arrow" size={16} aria-hidden="true" />
+        <div className="agent-base-route-node"><Brain size={19} aria-hidden="true" /><div><span>{value === "chatgpt" ? t("GPT 推理 · 套餐额度", "GPT reasoning · plan quota") : t("API 模型推理", "API model reasoning")}</span><strong title={value === "chatgpt" ? chatGptModel : model}>{(value === "chatgpt" ? chatGptModel : model) || t("尚未选择", "Not selected")}</strong></div></div>
+      </div> : <strong>{value === "auto" ? t("按已批准的顺序选择 Agent", "Choose an Agent in approved order") : name(value)}</strong>}
+      <p id={helpId}>{value === "chatgpt"
+        ? t("BetterMe 调用工具、管理任务；GPT 提供推理。不是 Codex CLI，授权或额度异常时停止。", "BetterMe runs tools and manages tasks; GPT provides reasoning. This is not Codex CLI. Stops on authorization or quota errors.")
+        : value === "current"
+          ? t("BetterMe 执行任务，使用已配置的 API 模型。", "BetterMe executes tasks using the configured API model.")
+          : t("使用所选原生 Agent 或已批准的自动备援链。", "Uses the selected native Agent or approved automatic fallback chain.")}</p>
+    </div>
+    <p className="agent-base-binding-note">{t("切换来源可能中断请求，已绑定任务保留原模型。", "Switching may interrupt requests. Bound tasks retain their original model.")}</p>
+    <div className="agent-base-actions">
+      {policy && !draft && <button type="button" onClick={() => { setDraft({ ...policy }); setConsent(false); }}><SlidersHorizontal size={14} />{t("调整首选与备用顺序", "Configure preferred and backup order")}</button>}
+      {routing && <button type="button" disabled={routing.busy} onClick={() => void routing.refresh()}><RefreshCw size={14} />{t("刷新底座状态", "Refresh source status")}</button>}
+    </div>
     {draft && <form onSubmit={event => { event.preventDefault(); if (!consent || !routing) return; void routing.update(draft).then(() => { setDraft(undefined); setNotice(t("本账号底座配置已保存；没有发送资料或调用模型。", "Source configuration saved for this account; no materials were sent or models called.")); }).catch((err: unknown) => { setNotice(err instanceof Error ? err.message : t("底座配置保存失败，请刷新状态后重试。", "Failed to save source configuration; refresh status and retry.")); }); }}>
       <label>{t("运行策略", "Routing mode")}<select value={draft.mode} onChange={event => { setDraft({ ...draft, mode: event.target.value as AgentRoutingPolicy["mode"] }); setConsent(false); }}><option value="manual">{t("手动固定底座", "Pinned manual source")}</option><option value="auto">{t("自动选择与启动前备援", "Automatic selection with pre-launch backup")}</option><option value="legacy">{t("明确配置模型 / ChatGPT", "Configured API model / ChatGPT")}</option></select></label>
       {draft.mode !== "legacy" && <><label>{t("首选底座", "Preferred source")}<select value={draft.preferred} onChange={event => { const preferred = event.target.value; setDraft({ ...draft, preferred, backups: draft.backups.filter(id => id !== preferred) }); setConsent(false); }}>{items.map(item => <option key={item.id} value={item.id}>{item.name} · {nativeToolStatus(item)}</option>)}</select></label>
@@ -61,7 +77,6 @@ export function AgentBaseControls({ legacy, onLegacy, model, disabled, client = 
     </form>}
     {failure && <p role="alert">{failure}</p>}
     {notice && <p role="status">{notice}</p>}
-    {routing && <button type="button" disabled={routing.busy} onClick={() => void routing.refresh()}>{t("刷新底座状态", "Refresh source status")}</button>}
     {routing?.trace && <details open className="agent-base-trace"><summary>{t("最近一轮底座", "Latest source")} · {routing.trace.runtimeId ? name(routing.trace.runtimeId) : t("尚未选中", "Not selected")} · {routing.trace.state === "completed" ? t("已完成", "Completed") : routing.trace.state === "running" ? t("运行中", "Running") : t("已停止", "Stopped")}</summary><ol>{routing.trace.attempts.map((attempt, index) => <li key={index}><strong>{name(attempt.runtimeId)}</strong><span>{attempt.reason}</span><small>{attempt.code}</small></li>)}</ol></details>}
   </section>;
 }

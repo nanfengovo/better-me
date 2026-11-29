@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { BookOpen, Check, FilePlus2, Pause, Volume2 } from "lucide-react";
+import { useEffect, useRef, useState, useSyncExternalStore, type PointerEvent } from "react";
+import { Award, BookOpen, Check, ChevronRight, Compass, FilePlus2, Pause, Volume2 } from "lucide-react";
 import { z } from "zod";
 import {
   GROWTH_PRACTICE_STARTER_SOURCE,
@@ -138,6 +138,74 @@ const date = (value: string) =>
     minute: "2-digit",
   });
 
+const growthHoloFrames = new WeakMap<HTMLElement, number>();
+const growthSpotFrames = new WeakMap<HTMLElement, number>();
+function isGrowthReducedMotion(target?: HTMLElement) {
+  return typeof document !== "undefined" && (
+    document.documentElement.dataset.reduceMotion === "true" ||
+    document.documentElement.dataset.reducedMotion === "true" ||
+    Boolean(target?.closest('[data-reduced-motion="true"]')) ||
+    window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true
+  );
+}
+
+function handleGrowthHoloMove(event: PointerEvent<HTMLElement>) {
+  if (event.pointerType === "touch" || isGrowthReducedMotion(event.currentTarget)) return;
+  const target = event.currentTarget;
+  const clientX = event.clientX;
+  const clientY = event.clientY;
+  if (growthHoloFrames.has(target)) return;
+  const frame = requestAnimationFrame(() => {
+    growthHoloFrames.delete(target);
+    const rect = target.getBoundingClientRect();
+    const x = clientX - rect.left;
+    const y = clientY - rect.top;
+    const px = rect.width ? (x / rect.width) * 100 : 50;
+    const py = rect.height ? (y / rect.height) * 100 : 50;
+    target.style.setProperty("--holo-x", `${px.toFixed(1)}%`);
+    target.style.setProperty("--holo-y", `${py.toFixed(1)}%`);
+    target.style.setProperty("--holo-angle", `${(105 + (px - 50) * 0.45).toFixed(1)}deg`);
+    target.style.setProperty("--holo-opacity", "1");
+  });
+  growthHoloFrames.set(target, frame);
+}
+
+function handleGrowthHoloLeave(event: PointerEvent<HTMLElement>) {
+  const target = event.currentTarget;
+  const pending = growthHoloFrames.get(target);
+  if (pending !== undefined) {
+    cancelAnimationFrame(pending);
+    growthHoloFrames.delete(target);
+  }
+  target.style.setProperty("--holo-opacity", "0");
+}
+
+function handleGrowthSpotMove(event: PointerEvent<HTMLElement>) {
+  if (event.pointerType === "touch" || isGrowthReducedMotion(event.currentTarget)) return;
+  const target = event.currentTarget;
+  const clientX = event.clientX;
+  const clientY = event.clientY;
+  if (growthSpotFrames.has(target)) return;
+  const frame = requestAnimationFrame(() => {
+    growthSpotFrames.delete(target);
+    const rect = target.getBoundingClientRect();
+    target.style.setProperty("--spot-x", `${clientX - rect.left}px`);
+    target.style.setProperty("--spot-y", `${clientY - rect.top}px`);
+    target.style.setProperty("--spot-opacity", "1");
+  });
+  growthSpotFrames.set(target, frame);
+}
+
+function handleGrowthSpotLeave(event: PointerEvent<HTMLElement>) {
+  const target = event.currentTarget;
+  const pending = growthSpotFrames.get(target);
+  if (pending !== undefined) {
+    cancelAnimationFrame(pending);
+    growthSpotFrames.delete(target);
+  }
+  target.style.setProperty("--spot-opacity", "0");
+}
+
 export function LearningPathWorkspace({
   client = defaultLearningClient,
   cloudConfig,
@@ -154,8 +222,21 @@ export function LearningPathWorkspace({
   if (!generation)
     return (
       <section className="learning-workspace">
-        <h2>{t("把读过的资料，变成可验证的进步", "Turn reading into verifiable progress")}</h2>
-        <p>{t("请先登录 BetterMe。资料和练习只属于当前账号，不会读取旧简历或求职记录。", "Sign in to BetterMe. Materials and exercises belong only to this account; existing resumes and career records are not read.")}</p>
+        <div
+          className="learning-heading learning-gate-card bm-holo-card bm-card-grain"
+          onPointerMove={handleGrowthHoloMove}
+          onPointerLeave={handleGrowthHoloLeave}
+        >
+          <div className="learning-heading-lead">
+            <span className="learning-icon-well bm-icon-well" aria-hidden="true">
+              <Award size={20} strokeWidth={1.75} />
+            </span>
+            <div>
+              <h2>{t("把读过的资料，变成可验证的进步", "Turn reading into verifiable progress")}</h2>
+              <p>{t("请先登录 BetterMe。资料和练习只属于当前账号，不会读取旧简历或求职记录。", "Sign in to BetterMe. Materials and exercises belong only to this account; existing resumes and career records are not read.")}</p>
+            </div>
+          </div>
+        </div>
       </section>
     );
   if (!keys.has(generation)) keys.set(generation, ++sequence);
@@ -548,27 +629,53 @@ function LearningSession({ client,cloudConfig }: { client: LearningClient;cloudC
   }
   return (
     <section className="learning-workspace" aria-label={t("资料与隔时复测", "Materials and delayed retest")}>
-      <header className="learning-heading">
-        <div>
-          <span className="learning-eyebrow">
-            <BookOpen size={15} />
-            {t("一次有出处的进步", "Progress backed by sources")}
+      <header
+        className="learning-heading bm-holo-card bm-card-grain"
+        onPointerMove={handleGrowthHoloMove}
+        onPointerLeave={handleGrowthHoloLeave}
+      >
+        <div className="learning-heading-lead">
+          <span className="learning-icon-well bm-icon-well" aria-hidden="true">
+            <Award size={20} strokeWidth={1.75} />
           </span>
-          <h2>{record?.title ?? t("把读过的资料，变成可验证的进步", "Turn reading into verifiable progress")}</h2>
-          <p>
-            {t("一份资料，一次练习，再用不同情境验证。学习记录独立保存，不写入简历或求职数据。", "One source, one exercise, then a check in a different context. Learning records stay separate from resumes and career data.")}
-          </p>
+          <div>
+            <span className="learning-eyebrow">
+              <BookOpen size={14} />
+              {t("一次有出处的进步", "Progress backed by sources")}
+            </span>
+            <h2>{record?.title ?? t("把读过的资料，变成可验证的进步", "Turn reading into verifiable progress")}</h2>
+            <p>
+              {t("一份资料，一次练习，再用不同情境验证。学习记录独立保存，不写入简历或求职数据。", "One source, one exercise, then a check in a different context. Learning records stay separate from resumes and career data.")}
+            </p>
+          </div>
         </div>
-        {record && (
-          <span className="learning-badge">{stageLabel(record.stage)}</span>
-        )}
+        <div className="learning-heading-badges">
+          {record && (
+            <span className="learning-badge">{stageLabel(record.stage)}</span>
+          )}
+          <span className="learning-holo-stamp">
+            {record
+              ? t(`实证 · ${record.attempts.length} 次尝试`, `Evidence · ${record.attempts.length} attempt(s)`)
+              : t(`${materials.filter((item) => !item.revoked).length} 份资料 · ${paths.length} 个目标`, `${materials.filter((item) => !item.revoked).length} sources · ${paths.length} goals`)}
+          </span>
+        </div>
       </header>
       {record && (
-        <div className="learning-next" aria-label={t("今天的下一步", "Today's next step")}>
-          <div>
-            <span>{t("上次停在", "Last stage")} · {stageLabel(record.stage)}</span>
-            <h3>{record.next.title}</h3>
-            <p>{record.next.reason}</p>
+        <div
+          className="learning-next bm-gradient-border bm-spotlight-card bm-card-pattern-grid"
+          aria-label={t("今天的下一步", "Today's next step")}
+          onPointerMove={handleGrowthSpotMove}
+          onPointerLeave={handleGrowthSpotLeave}
+        >
+          <div className="learning-next-main">
+            <span className="learning-icon-well bm-icon-well" aria-hidden="true">
+              <Compass size={20} strokeWidth={1.75} />
+            </span>
+            <div>
+              <span>{t("上次停在", "Last stage")} · {stageLabel(record.stage)}</span>
+              <h3>{record.next.title}</h3>
+              <p>{record.next.reason}</p>
+            </div>
           </div>
           <div className="learning-next-action">
             <span className="learning-time">
@@ -609,7 +716,7 @@ function LearningSession({ client,cloudConfig }: { client: LearningClient;cloudC
         <div className="learning-warning" role="alert">
           <h3>{t("上次动作的回执还需核对", "The previous action's receipt needs reconciliation")}</h3>
           <p>{t("先读取已有结果；只有你明确确认后才能继续。重开页面不会重发。", "Read existing results first; continuing requires explicit confirmation. Reopening never resends.")}</p>
-          <details><summary>技术与审计详情</summary><p>原操作编号：{pending.id}</p></details>
+          <details><summary><ChevronRight size={14} strokeWidth={1.75} className="bm-details-chevron" aria-hidden="true" /><span>技术与审计详情</span></summary><p>原操作编号：{pending.id}</p></details>
           <div className="learning-actions">
             <button
               disabled={busy}
@@ -649,7 +756,7 @@ function LearningSession({ client,cloudConfig }: { client: LearningClient;cloudC
         <div className="learning-warning">
           <h3>有一个结果尚未确认的操作</h3>
           <p>仅核对原操作，不创建新动作或自动重试。</p>
-          <details><summary>技术与审计详情</summary><p>{record.pendingCommand.kind} · {record.pendingCommand.requestId}</p></details>
+          <details><summary><ChevronRight size={14} strokeWidth={1.75} className="bm-details-chevron" aria-hidden="true" /><span>技术与审计详情</span></summary><p>{record.pendingCommand.kind} · {record.pendingCommand.requestId}</p></details>
           <button
             disabled={busy || !!recovery.error}
             onClick={() => {
@@ -670,7 +777,9 @@ function LearningSession({ client,cloudConfig }: { client: LearningClient;cloudC
       )}
       {loaded && !record && (
         <form
-          className="learning-card learning-create"
+          className="learning-card learning-create bm-spotlight-card bm-card-pattern-grid"
+          onPointerMove={handleGrowthSpotMove}
+          onPointerLeave={handleGrowthSpotLeave}
           onSubmit={(event) => {
             event.preventDefault();
             if (blocked || !recovery.value.title.trim()) return;
@@ -693,9 +802,9 @@ function LearningSession({ client,cloudConfig }: { client: LearningClient;cloudC
           </div>
           <label>
             {t("目标名称", "Goal name")}
-            <textarea
+            <input
+              type="text"
               name="learning-goal"
-              rows={2}
               value={recovery.value.title}
               placeholder={t("例如：做出能复用回执、识别未知结果的小 Agent", "For example: an agent that reuses receipts and recognizes unknown outcomes")}
               onChange={(event) => {
@@ -734,6 +843,7 @@ function LearningSession({ client,cloudConfig }: { client: LearningClient;cloudC
           open={!record?.citation}
         >
           <summary>
+            <ChevronRight size={14} strokeWidth={1.75} className="bm-details-chevron" aria-hidden="true" />
             <span>资料库</span>
             <span>
               {materials.filter((item) => !item.revoked).length} 份可用 ·
@@ -788,13 +898,17 @@ function LearningSession({ client,cloudConfig }: { client: LearningClient;cloudC
             {materials.map((item) => (
               <button
                 key={item.id}
-                className={
-                  selection?.materialId === item.id ? "is-selected" : ""
-                }
+                className={`bm-spotlight-card bm-card-pattern-grid${selection?.materialId === item.id ? " is-selected" : ""}`}
                 disabled={busy || item.revoked}
+                onPointerMove={handleGrowthSpotMove}
+                onPointerLeave={handleGrowthSpotLeave}
                 onClick={() => choose(item.id, 1)}
               >
+                <span className="learning-version-icon bm-icon-well" aria-hidden="true">
+                  <BookOpen size={20} strokeWidth={1.75} />
+                </span>
                 <strong>{item.name}</strong>
+                <hr className="learning-glow-divider bm-glow-divider" aria-hidden="true" />
                 <span>
                   {item.revoked ? "已撤权" : `${item.pages.length} 页`} ·{" "}
                   {shortHash(item.hash)} · {date(item.importedAt)}
@@ -815,7 +929,8 @@ function LearningSession({ client,cloudConfig }: { client: LearningClient;cloudC
           }}
         >
           <summary>
-            浏览资料 · {material.name} · {shortHash(material.hash)}
+            <ChevronRight size={14} strokeWidth={1.75} className="bm-details-chevron" aria-hidden="true" />
+            <span>浏览资料 · {material.name} · {shortHash(material.hash)}</span>
           </summary>
           <div className="learning-section-heading">
             <div>
@@ -1099,7 +1214,7 @@ function LearningSession({ client,cloudConfig }: { client: LearningClient;cloudC
                 <aside className="learning-warning" key={hint.at}>
                   <p>{hint.content}</p>
                   <details>
-                    <summary>查看提示前原答</summary>
+                    <summary><ChevronRight size={14} strokeWidth={1.75} className="bm-details-chevron" aria-hidden="true" /><span>查看提示前原答</span></summary>
                     <pre>{hint.draftAnswer || "当时尚未作答"}</pre>
                   </details>
                 </aside>
@@ -1252,7 +1367,7 @@ function LearningSession({ client,cloudConfig }: { client: LearningClient;cloudC
           className="learning-card learning-history"
           open={record.stage === "review" || record.stage === "project"}
         >
-          <summary>原答与验证历史 · {record.attempts.length} 次尝试</summary>
+          <summary><ChevronRight size={14} strokeWidth={1.75} className="bm-details-chevron" aria-hidden="true" /><span>原答与验证历史 · {record.attempts.length} 次尝试</span></summary>
           <p className="learning-muted">
             通过和失败均保留。固定用例检查代码行为，不给解释正文打分，不代表永久掌握。
           </p>
@@ -1280,7 +1395,7 @@ function LearningSession({ client,cloudConfig }: { client: LearningClient;cloudC
                     : "代码尚未验收"}
               </p>
               <details>
-                <summary>题目、原答、解释与运行回执</summary>
+                <summary><ChevronRight size={14} strokeWidth={1.75} className="bm-details-chevron" aria-hidden="true" /><span>题目、原答、解释与运行回执</span></summary>
                 <p>{item.prompt}</p>
                 <blockquote>{item.answer ?? "尚未作答"}</blockquote>
                 <p>{item.explanation}</p>
@@ -1307,7 +1422,7 @@ function LearningSession({ client,cloudConfig }: { client: LearningClient;cloudC
                     </ul>
                     {item.task.practice.verification?.observations && (
                       <details>
-                        <summary>实际行为观测（输入哈希与输出决定）</summary>
+                        <summary><ChevronRight size={14} strokeWidth={1.75} className="bm-details-chevron" aria-hidden="true" /><span>实际行为观测（输入哈希与输出决定）</span></summary>
                         <pre>
                           {JSON.stringify(
                             item.task.practice.verification.observations,
@@ -1465,13 +1580,17 @@ function LearningSession({ client,cloudConfig }: { client: LearningClient;cloudC
         </div>
       )}
       {record?.project && (
-        <div className="learning-card learning-completed">
+        <div
+          className="learning-card learning-completed bm-holo-card bm-card-grain"
+          onPointerMove={handleGrowthHoloMove}
+          onPointerLeave={handleGrowthHoloLeave}
+        >
           <h3>有一份可复核的学习项目了</h3>
           <p>
             已保存代码、样例、运行说明、限制和贡献边界。能力状态仍是“已观察、非认证”，不等于生产部署或职业经历。
           </p>
           <details>
-            <summary>查看本人验收说明</summary>
+            <summary><ChevronRight size={14} strokeWidth={1.75} className="bm-details-chevron" aria-hidden="true" /><span>查看本人验收说明</span></summary>
             {(
               [
                 ["runInstructions", "运行说明"],
@@ -1519,13 +1638,16 @@ function LearningSession({ client,cloudConfig }: { client: LearningClient;cloudC
         </footer>
       )}
       {loaded && !record && paths.length > 0 && (
-        <div className="learning-card">
+        <div className="learning-card bm-card-pattern-grid">
           <h3>继续本账号的目标</h3>
           <div className="learning-versions">
             {paths.map((item) => (
               <button
+                className="bm-spotlight-card bm-card-pattern-grid"
                 disabled={busy}
                 key={item.id}
+                onPointerMove={handleGrowthSpotMove}
+                onPointerLeave={handleGrowthSpotLeave}
                 onClick={() =>
                   void guarded(async () => {
                     accept(await client.get(item.id));
@@ -1533,9 +1655,13 @@ function LearningSession({ client,cloudConfig }: { client: LearningClient;cloudC
                   })
                 }
               >
+                <span className="learning-version-icon bm-icon-well" aria-hidden="true">
+                  <Compass size={20} strokeWidth={1.75} />
+                </span>
                 <strong>{item.title}</strong>
+                <hr className="learning-glow-divider bm-glow-divider" aria-hidden="true" />
                 <span>
-                  {statusLabels[item.stage]} · {date(item.updatedAt)}
+                  {stageLabel(item.stage)} · {date(item.updatedAt)}
                 </span>
               </button>
             ))}
@@ -1543,7 +1669,7 @@ function LearningSession({ client,cloudConfig }: { client: LearningClient;cloudC
         </div>
       )}
       <details className="learning-boundaries">
-        <summary>本轮能力与外部引擎边界</summary>
+        <summary><ChevronRight size={14} strokeWidth={1.75} className="bm-details-chevron" aria-hidden="true" /><span>本轮能力与外部引擎边界</span></summary>
         <p>
           资料提取、朗读和练习留在本机。导入不会授予模型访问权。PDF 中译英由你为单份原件选择本机或云端，云端另需一次对外发送许可；没有可用引擎就不启动。OXR 尚未接入。DeepTutor
           教学方法已用于目标、练习、复测设计，尚未接入其共享账号服务。

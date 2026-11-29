@@ -38,8 +38,8 @@ export function AgentModelControls({ config, disabled, client = defaultChatGptCl
   const routing = useAgentRouting();
   if (!agent || !snapshot) return null;
   if (!editable) return <span className="agent-model-summary">{routing?.enabled ? "使用统一 Agent 策略" : snapshot.data.selection.kind === "chatgpt" ? "使用已选 ChatGPT" : config.model || "推理尚未配置"}</span>;
-  return <div className="betterme-agent-model"><AgentBaseControls legacy={snapshot.data.selection.kind} model={config.model} disabled={disabled || !snapshot.ready || Boolean(snapshot.error)} onLegacy={kind => agent.setSelection({ kind, profileId: "", model: "" })} />
-    {!routing?.enabled && snapshot.data.selection.kind === "chatgpt" && <ChatGptAgentControls value={snapshot.data.selection} onChange={choice => agent.setSelection({ kind: "chatgpt", ...choice })} onReady={agent.setChatGptReady} client={client} disabled={disabled} />}
+  return <div className="betterme-agent-model"><AgentBaseControls legacy={snapshot.data.selection.kind} model={config.model} chatGptModel={snapshot.data.selection.model} disabled={disabled || !snapshot.ready || Boolean(snapshot.error)} onLegacy={kind => agent.setSelection({ kind, profileId: "", model: "" })} />
+    {!routing?.enabled && snapshot.data.selection.kind === "chatgpt" && <ChatGptAgentControls context="setup" value={snapshot.data.selection} onChange={choice => agent.setSelection({ kind: "chatgpt", ...choice })} onReady={agent.setChatGptReady} client={client} disabled={disabled} />}
   </div>;
 }
 export function BetterMeAgentCenter({ onNavigate }: { onNavigate: (origin: AgentOrigin) => void }) {

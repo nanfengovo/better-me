@@ -2,40 +2,40 @@
    The shell owns these tokens locally so white paper keeps its own color system. */
 @media screen {
   html .studio-app {
-    --ui-canvas: #f0efeb;
-    --ui-surface: #fffefa;
-    --ui-surface-raised: #f8f7f3;
-    --ui-surface-soft: #efeee9;
+    --ui-canvas: #eef2f8;
+    --ui-surface: #ffffff;
+    --ui-surface-raised: #f6f9fd;
+    --ui-surface-soft: #e5ecf6;
     --ui-input: #ffffff;
-    --ui-hover: #eaece6;
-    --ui-border: #deded6;
-    --ui-border-strong: #b7bdb3;
-    --ui-text: #282e2b;
-    --ui-text-secondary: #555f58;
-    --ui-text-muted: #72796f;
-    --ui-accent: #245345;
-    --ui-accent-soft: #e7eee7;
-    --ui-action: #244f42;
-    --ui-action-hover: #326451;
+    --ui-hover: #e1eaf6;
+    --ui-border: #d5dfec;
+    --ui-border-strong: #9fb1c9;
+    --ui-text: #0f172a;
+    --ui-text-secondary: #334155;
+    --ui-text-muted: #52627a;
+    --ui-accent: #0b5cab;
+    --ui-accent-soft: #e0eeff;
+    --ui-action: #1364c8;
+    --ui-action-hover: #0f54ac;
     --ui-on-action: #ffffff;
-    --ui-focus: #46765e;
-    --ui-warning: #865b21;
-    --ui-warning-soft: #fff6e4;
-    --ui-warning-border: #e8d2a7;
-    --ui-danger: #a2433d;
-    --ui-danger-soft: #fff0eb;
-    --ui-danger-border: #e7bdb1;
-    --ui-info: #3b6180;
-    --ui-info-soft: #eef4f7;
-    --ui-info-border: #c9dbe6;
-    --ui-shadow: 0 22px 60px #252e2521, 0 3px 8px #252e2509;
-    --atelier-rail: #193d34;
-    --atelier-rail-text: #b1c4b9;
+    --ui-focus: #137cef;
+    --ui-warning: #854d00;
+    --ui-warning-soft: #fff4db;
+    --ui-warning-border: #e9c985;
+    --ui-danger: #b4232c;
+    --ui-danger-soft: #ffebeb;
+    --ui-danger-border: #eaa8ac;
+    --ui-info: #0d5685;
+    --ui-info-soft: #e6f4fe;
+    --ui-info-border: #a8d5f7;
+    --ui-shadow: 0 22px 60px #0f172a1f, 0 3px 8px #0f172a0a;
+    --atelier-rail: #162030;
+    --atelier-rail-text: #cbd5e1;
     --atelier-rail-active: #ffffff;
-    --atelier-rail-selected: #ffffff14;
-    --atelier-panel-shadow: 0 3px 8px #242c2103, 0 18px 34px -28px #242c213b;
-    --atelier-canvas: #e7e6df;
-    --atelier-dot: #8b8c7c26;
+    --atelier-rail-selected: #ffffff18;
+    --atelier-panel-shadow: 0 3px 8px #0f172a08, 0 18px 34px -28px #0f172a2e;
+    --atelier-canvas: #e4eaf3;
+    --atelier-dot: #64748b24;
     --atelier-gutter: 28px;
     --atelier-ease: cubic-bezier(.23,1,.32,1);
     color: var(--ui-text);
@@ -43,38 +43,38 @@
   }
 
   html[data-theme="dark"] .studio-app {
-    --ui-canvas: #181b1a;
-    --ui-surface: #232725;
-    --ui-surface-raised: #292d2a;
-    --ui-surface-soft: #303632;
-    --ui-input: #1e2320;
-    --ui-hover: #363e37;
-    --ui-border: #3b423c;
-    --ui-border-strong: #627064;
-    --ui-text: #eceee8;
-    --ui-text-secondary: #c2c8bd;
-    --ui-text-muted: #a0aa9a;
-    --ui-accent: #b5d1ba;
-    --ui-accent-soft: #324437;
-    --ui-action: #41694f;
-    --ui-action-hover: #4f7b5e;
-    --ui-focus: #b6d0b9;
-    --ui-warning: #f0d39b;
-    --ui-warning-soft: #393124;
-    --ui-warning-border: #79603c;
-    --ui-danger: #f4b5aa;
-    --ui-danger-soft: #3e2a29;
-    --ui-danger-border: #805551;
-    --ui-info: #b7cedc;
-    --ui-info-soft: #28343e;
-    --ui-info-border: #536c7d;
-    --ui-shadow: 0 22px 60px #00000055, 0 3px 8px #00000025;
-    --atelier-rail: #111a16;
-    --atelier-rail-text: #a8b7aa;
-    --atelier-rail-selected: #c1ddc515;
-    --atelier-panel-shadow: 0 1px 0 #ffffff03, 0 18px 34px -28px #00000080;
-    --atelier-canvas: #151917;
-    --atelier-dot: #a5b49e1a;
+    --ui-canvas: #11171e;
+    --ui-surface: #171e27;
+    --ui-surface-raised: #1e232d;
+    --ui-surface-soft: #232935;
+    --ui-input: #131922;
+    --ui-hover: #262d3a;
+    --ui-border: #262f3d;
+    --ui-border-strong: #4a586e;
+    --ui-text: #f8fafc;
+    --ui-text-secondary: #cbd5e1;
+    --ui-text-muted: #9fb0c4;
+    --ui-accent: #7dd3fc;
+    --ui-accent-soft: #142e46;
+    --ui-action: #1864d9;
+    --ui-action-hover: #2574eb;
+    --ui-focus: #53cdef;
+    --ui-warning: #ffd27d;
+    --ui-warning-soft: #352812;
+    --ui-warning-border: #785c2a;
+    --ui-danger: #ffb4b8;
+    --ui-danger-soft: #381b20;
+    --ui-danger-border: #7d3e47;
+    --ui-info: #93d5ff;
+    --ui-info-soft: #132b43;
+    --ui-info-border: #2e5c8a;
+    --ui-shadow: 0 22px 60px #02061070, 0 3px 8px #02061036;
+    --atelier-rail: #1e232d;
+    --atelier-rail-text: #cbd5e1;
+    --atelier-rail-selected: #53cdef1c;
+    --atelier-panel-shadow: 0 1px 0 #ffffff08, 0 18px 34px -28px #02061094;
+    --atelier-canvas: #0c1117;
+    --atelier-dot: #94a3b81c;
   }
 
   /* A dark, quiet spine gives the working paper a recognizable setting. */
@@ -261,7 +261,7 @@
   html .studio-app .document-dropdown hr { border-color: var(--ui-border); margin: 5px 0; }
 
   /* Full-height panels: one outer surface, precise internal dividers. */
-  html .studio-app :is(.resume-workspace-body,.secondary-workspace,.studio-panel-slot):not([hidden]) { animation: atelier-panel-enter 160ms var(--atelier-ease) both; }
+  html .studio-app :is(.resume-workspace-body,.secondary-workspace,.studio-panel-slot):not([hidden]) { animation: atelier-panel-enter 160ms var(--atelier-ease) backwards; }
   html .studio-app .studio-main { padding: 0 var(--atelier-gutter); grid-template-columns: minmax(0,var(--studio-editor-share,38fr)) 24px minmax(0,var(--studio-preview-share,62fr)); }
   html .studio-app .studio-editor-pane { border-color: var(--ui-border); border-radius: 17px; background: var(--ui-surface); box-shadow: var(--atelier-panel-shadow); }
   html .studio-app .studio-panel-slot > .fact-editor { background: var(--ui-surface-raised); }

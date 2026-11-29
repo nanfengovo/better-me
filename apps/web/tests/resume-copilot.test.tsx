@@ -137,6 +137,7 @@ test("ChatGPT is an explicit Agent option; disconnected accounts cannot fall bac
   let apiCalls = 0, accountCalls = 0;
   const state: ChatGptState = { profiles: [], usageUrl: "https://chatgpt.com/settings/usage", automaticBillingFallback: false };
   const client: ChatGptClient = { state: async () => state, models: async () => [], respond: async () => { accountCalls++; throw new Error("must not run"); }, signIn: async () => { throw new Error("No real login in a fixture"); },
+    selectProfile: async () => state, removeProfile: async () => ({ revocation: "no-local-session", state }),
     cancelSignIn: async () => state, signOut: async () => ({ remoteRevoked: true, state }), retry: async () => state };
   await render({ chatGptClient: client, generate: async () => { apiCalls++; throw new Error("fallback forbidden"); } });
   await act(async () => { const field = dom.document.querySelector('[aria-label="伴写 Agent 来源"]')! as unknown as HTMLSelectElement; field.value = "chatgpt"; field.dispatchEvent(new dom.Event("change", { bubbles: true })); });
@@ -154,6 +155,7 @@ test("ChatGPT account/model selection routes writing only to the account and ret
   const state: ChatGptState = { profiles: [{ id: "synthetic-account", label: "虚构账号", state: "connected" }], usageUrl: "https://chatgpt.com/settings/usage", automaticBillingFallback: false };
   const client: ChatGptClient = { state: async () => structuredClone(state), models: async () => [{ slug: "synthetic-gpt", displayName: "虚构 GPT" }],
     respond: async () => { legacyCalls++; throw new Error("legacy executor forbidden"); },
+    selectProfile: async () => state, removeProfile: async () => ({ revocation: "no-local-session", state: { ...state, profiles: [] } }),
     signIn: async () => { throw new Error("No real login"); }, cancelSignIn: async () => state, signOut: async () => ({ remoteRevoked: true, state }), retry: async () => state };
   await render({ chatGptClient: client, generate: async () => { apiCalls++; throw new Error("fallback forbidden"); },
     refinementClient:{...defaultExperienceRefineTaskClient,refine:async input=>{sent.push(input);throw new ExperienceRefineTaskError("测试额度达到限制，未切换付费 API。","subscription_sharing_usage_limit_exceeded");}} });

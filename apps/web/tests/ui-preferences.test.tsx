@@ -192,7 +192,7 @@ test("old preferences use the original atelier palette and unsafe palette IDs ar
   dom.localStorage.setItem(UI_PREFERENCES_KEY, '{"locale":"en","theme":"dark"}');
   initializeUiAppearance();
   assert.equal(dom.document.documentElement.dataset.workspaceTheme, "atelier");
-  assert.equal(dom.document.documentElement.style.getPropertyValue("--workspace-action"), "#41694f");
+  assert.equal(dom.document.documentElement.style.getPropertyValue("--workspace-action"), "#1864d9");
   await mount();
   assert.equal(palettePicker().value, "atelier");
   assert.equal(palettePicker().getAttribute("aria-label"), "Workspace color palette");
@@ -211,7 +211,7 @@ test("workspace palette persists independently of language, light mode, and resu
   assert.equal(dom.document.documentElement.style.getPropertyValue("--workspace-action"), "#294e80");
   await click("English"); await click("Dark theme");
   assert.equal(palettePicker().value, "navy");
-  assert.equal(dom.document.documentElement.style.getPropertyValue("--workspace-action"), "#3e6192");
+  assert.equal(dom.document.documentElement.style.getPropertyValue("--workspace-action"), "#2f5c9e");
   assert.deepEqual(JSON.parse(dom.localStorage.getItem(UI_PREFERENCES_KEY)!), { locale: "en", theme: "dark", ...defaultDesktopPreferences, workspaceThemeId: "navy" });
   assert.equal(dom.document.querySelector(".resume-document")!.outerHTML, paperBefore);
   assert.deepEqual({ facts, view }, before);

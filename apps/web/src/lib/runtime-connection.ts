@@ -1,5 +1,12 @@
+/** Placeholder sentinel for clients expecting a non-empty token string when gateway injects Bearer tokens server-side per session. */
+export const SESSION_AUTH_TOKEN = "__better_me_session_auth__";
+
 /** Supplied by this deployment's same-origin gateway, before the application module loads. */
-export type RuntimeConnection = { mode: "docker" | "desktop"; origin: string; agentToken: string; jobToken: string };
+export type RuntimeConnection =
+  | { mode: "docker" | "desktop"; origin: string; agentToken: string; jobToken: string; sessionAuth?: false }
+  | { mode: "docker" | "desktop"; origin: string; sessionAuth: true; agentToken?: undefined; jobToken?: undefined };
+
+const TOKEN_RE = /^[A-Za-z0-9_-]{43,128}$/;
 
 export function readRuntimeConnection(): RuntimeConnection | undefined {
   if (typeof window === "undefined") return undefined;
@@ -8,9 +15,22 @@ export function readRuntimeConnection(): RuntimeConnection | undefined {
   const config = value as Record<string, unknown>;
   try {
     const origin = new URL(String(config.origin));
-    if (!["docker", "desktop"].includes(String(config.mode)) || origin.origin !== window.location.origin || origin.href !== origin.origin + "/"
-      || origin.protocol !== "https:" && !(origin.protocol === "http:" && (["127.0.0.1", "localhost", "[::1]"].includes(origin.hostname) || origin.hostname.endsWith(".localhost")))
-      || !["agentToken", "jobToken"].every(key => typeof config[key] === "string" && /^[A-Za-z0-9_-]{43,128}$/.test(config[key] as string))) return undefined;
+    if (
+      !["docker", "desktop"].includes(String(config.mode))
+      || origin.origin !== window.location.origin
+      || origin.href !== origin.origin + "/"
+      || (origin.protocol !== "https:" && !(origin.protocol === "http:" && (["127.0.0.1", "localhost", "[::1]"].includes(origin.hostname) || origin.hostname.endsWith(".localhost"))))
+    ) {
+      return undefined;
+    }
+    if (config.sessionAuth === true) {
+      if (config.agentToken !== undefined || config.jobToken !== undefined) return undefined;
+      return config as RuntimeConnection;
+    }
+    if (config.sessionAuth !== undefined && config.sessionAuth !== false) return undefined;
+    if (!["agentToken", "jobToken"].every(key => typeof config[key] === "string" && TOKEN_RE.test(config[key] as string))) {
+      return undefined;
+    }
     return config as RuntimeConnection;
   } catch { return undefined; }
 }

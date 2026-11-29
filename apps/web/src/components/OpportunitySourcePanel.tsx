@@ -2,6 +2,7 @@ import { useUiPreferences, type UiTranslator } from "../lib/ui-preferences";
 import { useEffect, useRef, useState } from "react";
 import { Download, ExternalLink, Loader2, Search } from "lucide-react";
 import type { OpportunityInput } from "../lib/opportunities";
+import { safeHref } from "../lib/safe-href";
 
 type Result = { provider: "greenhouse" | "lever" | "tencent"; company: string; sourceUrl: string; observedAt: string; jobs: OpportunityInput[]; truncated: boolean };
 type Props = { onImport: (jobs: OpportunityInput[]) => boolean; disabled?: boolean; onOpenNetworkSettings: () => void };
@@ -9,7 +10,12 @@ type Props = { onImport: (jobs: OpportunityInput[]) => boolean; disabled?: boole
 function boardSlug(value: string, provider: Result["provider"], t: UiTranslator) {
   const trimmed = value.trim();
   if (!trimmed.includes("://")) return trimmed;
-  const url = new URL(trimmed);
+  let url: URL;
+  try {
+    url = new URL(trimmed);
+  } catch {
+    throw new Error(t("招聘页链接格式无效，请输入完整的 https:// 官方招聘页链接或公司标识。", "Invalid career page URL. Enter a valid https:// official career page URL or company identifier."));
+  }
   const hosts = provider === "greenhouse" ? ["boards.greenhouse.io", "job-boards.greenhouse.io"] : ["jobs.lever.co"];
   if (url.protocol !== "https:" || !hosts.includes(url.hostname) || url.port || url.username || url.password) throw new Error(t("请选择与招聘页链接相符的系统。Greenhouse 和 Lever 仅接受各自官方招聘页。", "Select the system matching the career page. Greenhouse and Lever accept only their own official career pages."));
   const slug = url.pathname.split("/").filter(Boolean)[0];
@@ -64,16 +70,19 @@ export function OpportunitySourcePanel({ onImport, disabled, onOpenNetworkSettin
     {error && <div role="alert" className="opportunity-muted">{error} <button type="button" className="studio-button" onClick={onOpenNetworkSettings}>{t("网络与代理设置", "Network & proxy settings")}</button></div>}
     {message && <div role="status" className="opportunity-muted">{message}</div>}
     {result && <div className="opportunity-source-results">
-      <div><strong>{t("返回", "Returned")} {result.jobs.length} {t("个岗位", "jobs")}{result.truncated ? t("（仅本次预览，来源仍有更多结果）", "(preview only; the source has more results)") : ""}</strong><a href={result.sourceUrl} target="_blank" rel="noreferrer">{t("查看公开来源", "View public source")}<ExternalLink size={12} /></a></div>
+      <div><strong>{t("返回", "Returned")} {result.jobs.length} {t("个岗位", "jobs")}{result.truncated ? t("（仅本次预览，来源仍有更多结果）", "(preview only; the source has more results)") : ""}</strong>{(() => { const safeSourceUrl = safeHref(result.sourceUrl); return safeSourceUrl ? <a href={safeSourceUrl} target="_blank" rel="noreferrer">{t("查看公开来源", "View public source")}<ExternalLink size={12} /></a> : null; })()}</div>
       <div className="opportunity-source-select">
         <label><input type="checkbox" checked={result.jobs.length > 0 && checked.length === result.jobs.length} onChange={(event) => setChecked(event.target.checked ? result.jobs.map((_, index) => index) : [])} />{t("选择全部", "Select all")}</label>
         <button className="studio-button primary" disabled={!checked.length || disabled} onClick={() => { if (onImport(result.jobs.filter((_, index) => checked.includes(index)))) { setChecked([]); setMessage(t("已处理所选岗位。已有相同来源的记录会保留，不会覆盖投递进度。", "Selected jobs processed. Existing source records and application progress are kept.")); } }}><Download size={13} />{t("收藏所选", "Save selected")} {checked.length} {t("个", "items")}</button>
       </div>
-      <div className="opportunity-source-jobs">{result.jobs.map((job, index) => <label key={job.sourceJobId ?? job.sourceUrl ?? index}>
+      <div className="opportunity-source-jobs">{result.jobs.map((job, index) => {
+        const safeAppUrl = safeHref(job.applicationUrl);
+        return <label key={job.sourceJobId ?? job.sourceUrl ?? index}>
         <input type="checkbox" checked={checked.includes(index)} onChange={(event) => setChecked((current) => event.target.checked ? [...current, index] : current.filter((value) => value !== index))} />
         <span><strong>{job.title}</strong><small>{job.company} · {job.sourcePlatform}{result.provider === "tencent" && job.location ? ` · ${[job.location.country, job.location.city].filter(Boolean).join(" / ") || t("地点待核对", "Location needs review")}` : ""}</small></span>
-        {job.applicationUrl && <a href={job.applicationUrl} target="_blank" rel="noreferrer" aria-label={t(`查看 ${job.title} 原岗位`, `View original job: ${job.title}`)}><ExternalLink size={13} /></a>}
-      </label>)}</div>
+        {safeAppUrl && <a href={safeAppUrl} target="_blank" rel="noreferrer" aria-label={t(`查看 ${job.title} 原岗位`, `View original job: ${job.title}`)}><ExternalLink size={13} /></a>}
+      </label>;
+      })}</div>
     </div>}
   </details>;
 }

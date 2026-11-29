@@ -2,6 +2,7 @@ import { useUiPreferences } from "../lib/ui-preferences";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import type { AutoSaveSettings } from "@better-me/storage";
 import { Check, ChevronDown, Save, Settings2, X } from "lucide-react";
+import { useAnimatedPresence } from "../lib/useAnimatedPresence";
 import "./autosave-controls.css";
 
 type Props = {
@@ -11,6 +12,8 @@ type Props = {
   saving?: boolean;
   preferenceError?: string;
   compactStatus?: ReactNode;
+  compactTitle?: string;
+  statusDetail?: ReactNode;
 };
 
 type SecondsFieldProps = {
@@ -64,10 +67,11 @@ function SecondsField({ label, valueMs, min, max, onCommit }: SecondsFieldProps)
   );
 }
 
-export function AutoSaveControls({ settings, onChange, onSave, saving = false, preferenceError, compactStatus }: Props) {
+export function AutoSaveControls({ settings, onChange, onSave, saving = false, preferenceError, compactStatus, compactTitle, statusDetail }: Props) {
   const { t } = useUiPreferences();
 
   const [open, setOpen] = useState(false);
+  const popoverPresence = useAnimatedPresence(open, 140);
   const rootRef = useRef<HTMLDivElement>(null);
   const settingsButtonRef = useRef<HTMLButtonElement>(null);
   const panelId = useId();
@@ -94,7 +98,21 @@ export function AutoSaveControls({ settings, onChange, onSave, saving = false, p
 
   return (
     <div className={`autosave-controls ${compactStatus ? "is-compact" : ""}`} ref={rootRef}>
-      {compactStatus && <button ref={settingsButtonRef} type="button" className="save-status-trigger" aria-label={t("保存状态与设置", "Save status and settings")} aria-expanded={open} aria-controls={panelId} onClick={() => setOpen(value => !value)}>{compactStatus}<ChevronDown size={12} /></button>}
+      {compactStatus && (
+        <button
+          ref={settingsButtonRef}
+          type="button"
+          className="save-status-trigger"
+          aria-label={t("保存状态与设置", "Save status and settings")}
+          title={compactTitle}
+          aria-expanded={open}
+          aria-controls={panelId}
+          onClick={() => setOpen(value => !value)}
+        >
+          {compactStatus}
+          <ChevronDown size={12} className="save-status-chevron" aria-hidden="true" />
+        </button>
+      )}
       {!compactStatus && <div className="autosave-control-group">
         <button
           type="button"
@@ -124,12 +142,21 @@ export function AutoSaveControls({ settings, onChange, onSave, saving = false, p
       {!compactStatus && <button type="button" className="studio-button autosave-now" aria-label={t("立即保存", "Save now")} title={t("立即保存", "Save now")} onClick={onSave} disabled={saving}>
         <Save size={13} /><span>{saving ? t("正在保存", "Saving") : t("立即保存", "Save now")}</span>
       </button>}
-      {open && (
-        <section className="autosave-popover" id={panelId} role="dialog" aria-labelledby={titleId}>
+      {popoverPresence.mounted && (
+        <section
+          className="autosave-popover"
+          id={panelId}
+          role="dialog"
+          aria-labelledby={titleId}
+          data-state={popoverPresence.phase}
+          aria-hidden={popoverPresence.phase === "closing" ? "true" : undefined}
+          onAnimationEnd={popoverPresence.onAnimationEnd}
+        >
           <div className="autosave-popover-heading">
             <div><span className="autosave-eyebrow">{t("按你的节奏保存", "Save at your pace")}</span><h2 id={titleId}>{t("自动保存设置", "Autosave settings")}</h2></div>
             <button type="button" className="autosave-close" aria-label={t("关闭自动保存设置", "Close autosave settings")} onClick={() => { setOpen(false); settingsButtonRef.current?.focus(); }}><X size={15} /></button>
           </div>
+          {statusDetail && <div className="autosave-status-detail">{statusDetail}</div>}
           {compactStatus && <div className="autosave-compact-actions"><button type="button" role="switch" aria-label={t("自动保存", "Autosave")} aria-checked={settings.enabled} onClick={() => onChange({ ...settings, enabled: !settings.enabled })}>{t("自动保存", "Autosave")} · {settings.enabled ? t("已开启", "On") : t("已关闭", "Off")}</button><button type="button" onClick={onSave} disabled={saving}><Save size={14} />{t("立即保存", "Save now")}</button></div>}
           <label className="autosave-setting-field">
             <span>{t("何时保存完整版本", "When to save a complete version")}</span>

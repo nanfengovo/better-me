@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
-import { ArrowUpRight, RefreshCw, ShieldCheck } from "lucide-react";
+import { ArrowUpRight, Eye, EyeOff, LockKeyhole, RefreshCw, ShieldCheck } from "lucide-react";
 import { siDiscord, siGithub, siGitlab, siGoogle, siQq, siWechat } from "simple-icons";
-import { SOCIAL_PROVIDERS, LoginMethodsSchema, SocialLoginCatalogSchema, type LoginMethods, type SocialChannel, type SocialLoginCatalog, type SocialProviderId } from "@better-me/agent-contracts";
+import { SOCIAL_PROVIDERS, LoginMethodsSchema, SocialLoginCatalogSchema, type LoginMethods, type SocialChannel, type SocialLoginCatalog, type SocialProviderId } from "@better-me/agent-contracts/social-login";
 import { captureIdentity, captureIdentityTransition, identityRequest } from "../lib/identity";
 import { useUiPreferences } from "../lib/ui-preferences";
 
@@ -19,6 +19,9 @@ export function CasdoorAccess({ link = false }: { link?: boolean }) {
   const [methods, setMethods] = useState<LoginMethods>();
   const [loading, setLoading] = useState(true), [busy, setBusy] = useState(false), [error, setError] = useState("");
   const [selected, setSelected] = useState<string>("");
+  const [showLocalPassword, setShowLocalPassword] = useState(false);
+  const [passwordMaskLen, setPasswordMaskLen] = useState(0);
+  const passwordMaskRef = useRef<HTMLSpanElement>(null);
   const generation = useRef({ value: 0 }).current;
   const starting = useRef(false);
   const load = useCallback(async (fresh = false) => {
@@ -86,20 +89,75 @@ export function CasdoorAccess({ link = false }: { link?: boolean }) {
     {busy && <p className="social-login-status" role="status">{t(`正在保护记录并连接${selected}…`, `Saving records and connecting to ${selected}…`)}</p>}
     <button type="button" className="social-login-refresh" disabled={loading || busy} onClick={() => void load(true)}><RefreshCw size={13} aria-hidden="true" />{t("重新检查登录方式", "Recheck sign-in methods")}</button>
   </>;
-  const linkForm = <form className="social-link-form" onSubmit={submit}>
+  const linkForm = <form
+    className="social-link-form"
+    onSubmit={submit}
+    onReset={() => {
+      setPasswordMaskLen(0);
+      setShowLocalPassword(false);
+    }}
+  >
     <p>{t("核对本机密码后关联。原简历、Agent 记忆和历史保留，不按昵称、邮箱或手机号自动合并账号。", "Verify your local password to link. Resumes, Agent memory, and history remain intact; accounts are never auto-merged by name, email, or phone.")}</p>
-    <label>{t("当前本机账号密码", "Current local account password")}<input name="localPassword" type="password" autoComplete="current-password" minLength={12} maxLength={128} required disabled={busy} /></label>
+    <label className="social-password-label">
+      <span className="social-field-head">
+        <span>
+          {t("当前本机账号密码", "Current local account password")}
+          <span className="social-field-required" aria-hidden="true">*</span>
+        </span>
+        <span className="social-field-count" data-ready={passwordMaskLen >= 12 ? "true" : undefined}>
+          {passwordMaskLen > 0 ? t(`${passwordMaskLen} / 12+ 位`, `${passwordMaskLen} / 12+`) : t("12–128 位", "12–128 chars")}
+        </span>
+      </span>
+      <span className="social-password-wrap">
+        <LockKeyhole size={14} className="social-password-leading" aria-hidden="true" />
+        <input
+          name="localPassword"
+          type={showLocalPassword ? "text" : "password"}
+          autoComplete="current-password"
+          minLength={12}
+          maxLength={128}
+          required
+          disabled={busy}
+          placeholder="************"
+          data-asterisk-mask={!showLocalPassword && passwordMaskLen > 0 ? "true" : undefined}
+          onInput={event => {
+            setPasswordMaskLen(event.currentTarget.value.length);
+            if (passwordMaskRef.current) passwordMaskRef.current.scrollLeft = event.currentTarget.scrollLeft;
+          }}
+          onScroll={event => {
+            if (passwordMaskRef.current) passwordMaskRef.current.scrollLeft = event.currentTarget.scrollLeft;
+          }}
+        />
+        {!showLocalPassword && passwordMaskLen > 0 && (
+          <span ref={passwordMaskRef} className="social-password-mask" aria-hidden="true">
+            {"*".repeat(passwordMaskLen)}
+          </span>
+        )}
+        <button
+          type="button"
+          className="social-password-toggle"
+          disabled={busy}
+          aria-label={showLocalPassword ? t("隐藏本机密码", "Hide local password") : t("显示本机密码", "Show local password")}
+          aria-pressed={showLocalPassword}
+          onClick={() => setShowLocalPassword(value => !value)}
+        >
+          {showLocalPassword ? <EyeOff size={14} aria-hidden="true" /> : <Eye size={14} aria-hidden="true" />}
+        </button>
+      </span>
+    </label>
     {channels}
     {catalog?.unifiedLoginAvailable && <button type="submit" className="studio-button subtle" disabled={busy}>{t("关联统一账号", "Link unified account")}</button>}
   </form>;
   if (link) return <details className="social-account"><summary><ShieldCheck size={15} aria-hidden="true" />{t("登录方式与账号关联", "Sign-in & linked accounts")}</summary>
-    {methods && <dl className="social-login-methods"><div><dt>{t("本机密码", "Local password")}</dt><dd>{methods.localPassword ? t("已设置", "Configured") : t("未设置", "Not set")}</dd></div>
-      <div><dt>{t("统一账号", "Unified account")}</dt><dd>{methods.unifiedLinked ? t("已关联", "Linked") : t("未关联", "Not linked")}</dd></div></dl>}
-    {methods?.unifiedLinked && <><button type="button" className="studio-button subtle" disabled={busy || !catalog?.unifiedLoginAvailable} onClick={() => void start(undefined, "manage")}>{t("管理已绑定的第三方账号", "Manage linked external accounts")}<ArrowUpRight size={14} aria-hidden="true" /></button>
-      <p className="social-login-status">{t("需重新验证已关联的统一身份，再进入账号中心添加或解除平台绑定。不会更换 BetterMe 账号。", "Re-verify your linked unified identity to add or remove platform bindings in Account Center without switching your BetterMe account.")}</p></>}
-    {methods?.localPassword && (methods.unifiedLinked ? <details><summary>{t("关联另一个统一身份", "Link another unified identity")}</summary>{linkForm}</details> : linkForm)}
-    {methods && !methods.localPassword && !methods.unifiedLinked && <p>{t("此账号没有可用的本机密码，也未关联当前登录平台。请联系管理员核对原身份，不要创建新账号代替。", "This account has no local password and is not linked to the identity platform. Contact an administrator instead of creating a duplicate account.")}</p>}
-    {status}
+    <div className="social-account-body">
+      {methods && <dl className="social-login-methods"><div><dt>{t("本机密码", "Local password")}</dt><dd data-state={methods.localPassword ? "set" : "unset"}>{methods.localPassword ? t("已设置", "Configured") : t("未设置", "Not set")}</dd></div>
+        <div><dt>{t("统一账号", "Unified account")}</dt><dd data-state={methods.unifiedLinked ? "set" : "unset"}>{methods.unifiedLinked ? t("已关联", "Linked") : t("未关联", "Not linked")}</dd></div></dl>}
+      {methods?.unifiedLinked && <><button type="button" className="studio-button subtle" disabled={busy || !catalog?.unifiedLoginAvailable} onClick={() => void start(undefined, "manage")}>{t("管理已绑定的第三方账号", "Manage linked external accounts")}<ArrowUpRight size={14} aria-hidden="true" /></button>
+        <p className="social-login-status">{t("需重新验证已关联的统一身份，再进入账号中心添加或解除平台绑定。不会更换 BetterMe 账号。", "Re-verify your linked unified identity to add or remove platform bindings in Account Center without switching your BetterMe account.")}</p></>}
+      {methods?.localPassword && (methods.unifiedLinked ? <details className="social-link-more"><summary>{t("关联另一个统一身份", "Link another unified identity")}</summary>{linkForm}</details> : linkForm)}
+      {methods && !methods.localPassword && !methods.unifiedLinked && <p className="social-login-status">{t("此账号没有可用的本机密码，也未关联当前登录平台。请联系管理员核对原身份，不要创建新账号代替。", "This account has no local password and is not linked to the identity platform. Contact an administrator instead of creating a duplicate account.")}</p>}
+      {status}
+    </div>
   </details>;
   return <section className="social-login" aria-label={t("快捷登录", "Quick sign-in")}>
     {visibleChannels.length > 0 && <h2>{t("使用已有账号登录", "Sign in with an existing account")}</h2>}

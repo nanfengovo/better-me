@@ -1,5 +1,5 @@
 import { useUiPreferences } from "../lib/ui-preferences";
-import { useState, useRef, useEffect, useLayoutEffect, useCallback, type SyntheticEvent } from "react";
+import { memo, useState, useRef, useEffect, useLayoutEffect, useCallback, useMemo, type SyntheticEvent } from "react";
 import { scanClaim } from "@better-me/core";
 import type {
   FactBase,
@@ -13,11 +13,15 @@ import { TextFormattingField } from "./TextFormattingField";
 import { TagListEditor } from "./TagListEditor";
 import { ClaimKindSelector } from "./ClaimKindSelector";
 import { Button, SelectMenu, useSortableList } from "../design-system";
+import "../design-system/tokens.css";
+import "../design-system/primitives.css";
+import "./resume-design.css";
 import { useConfirm } from "./ConfirmationDialog";
 import { selectEditorFollowTarget } from "../lib/editor-follow";
 import type { PreviewFollowTarget } from "../lib/preview-follow";
 import { getIssueGuidance } from "../lib/issue-guidance";
 import type { IssueNavigationRequest } from "../lib/issue-navigation";
+import { updateResumeTraitSource } from "../lib/resume-translation";
 import {
   Briefcase,
   User,
@@ -43,32 +47,35 @@ type Props = {
   onDismissIssue?: () => void;
   writingFocus?: { key: string; experienceId?: string; locale: "zh" | "en"; requestId: number } | null;
   focusAnchor?: { anchor: string; requestId: number } | null;
+  translationSync?: { requestId: number; mode: "bilingual" | "en"; anchors: string[] } | null;
 };
 
 type ViewMode = "bilingual" | "zh" | "en";
 
-export function FactEditor({ factBase, onChange, onAskAgentReference, textStyles, onTextStylesChange, onPreviewTargetChange, issueNavigation, onDismissIssue, writingFocus, focusAnchor }: Props) {
+export const FactEditor = memo(function FactEditor({ factBase, onChange, onAskAgentReference, textStyles, onTextStylesChange, onPreviewTargetChange, issueNavigation, onDismissIssue, writingFocus, focusAnchor, translationSync }: Props) {
   const { t, locale } = useUiPreferences();
-  const EXPERIENCE_TYPES: { value: Experience["type"]; label: string }[] = [
+  const EXPERIENCE_TYPES = useMemo<{ value: Experience["type"]; label: string }[]>(() => [
     { value: "work", label: t("工作经历", "Work experience") },
     { value: "opensource", label: t("项目 / 开源经历", "Project / open-source") },
     { value: "education", label: t("教育经历", "Education") },
     { value: "other", label: t("其他经历", "Other experience") },
-  ];
-  const EXPERIENCE_BADGE_LABELS: Record<Experience["type"], string> = {
+  ], [t]);
+  const EXPERIENCE_BADGE_LABELS = useMemo<Record<Experience["type"], string>>(() => ({
     work: t("工作", "Work"),
     opensource: t("项目", "Project"),
     education: t("教育", "Education"),
     other: t("其他", "Other"),
-  };
+  }), [t]);
   const sortableExperiences = useSortableList(factBase.experiences, (nextExperiences) => {
     onChange({ ...factBase, experiences: nextExperiences });
   });
 
   const confirm = useConfirm();
   const [activeTab, setActiveTab] = useState<"experiences" | "profile">("experiences");
+  const languageToggleRef = useRef<HTMLDivElement>(null);
   const [viewMode, setViewMode] = useState<ViewMode>("zh");
   const [collapsedExps, setCollapsedExps] = useState<Record<string, boolean>>({});
+  const [animatingExps, setAnimatingExps] = useState<Record<string, boolean>>({});
   const [newExperienceType, setNewExperienceType] = useState<Experience["type"]>("work");
   const [avatarError, setAvatarError] = useState("");
   const [deletedClaims, setDeletedClaims] = useState<Array<{ expId: string; claim: FactClaim; index: number }>>([]);
@@ -81,6 +88,13 @@ export function FactEditor({ factBase, onChange, onAskAgentReference, textStyles
   const pendingFollowFrameRef = useRef<number | undefined>(undefined);
   const pendingHoverFrameRef = useRef<number | undefined>(undefined);
   const lastHoverAnchorRef = useRef<string | undefined>(undefined);
+  const scrollingRef = useRef(false);
+  const scrollSettleTimerRef = useRef<number | undefined>(undefined);
+  const scrollThrottleTimerRef = useRef<number | undefined>(undefined);
+  const lastScrollMeasureRef = useRef(0);
+  const lastScrollTopRef = useRef(0);
+  const lastScrollAtRef = useRef(0);
+  const collapseTimersRef = useRef<Map<string, number>>(new Map());
   const focusedIssueRequestRef = useRef<IssueNavigationRequest | null>(null);
 
   const captureResumeSelection = useCallback((event: SyntheticEvent) => {
@@ -157,6 +171,44 @@ export function FactEditor({ factBase, onChange, onAskAgentReference, textStyles
     return () => cancelAnimationFrame(frame);
   }, [focusAnchor, factBase.experiences]);
 
+  useEffect(() => {
+    if (!translationSync) return;
+    setViewMode(previous => previous === "zh" ? translationSync.mode : previous);
+    const anchor = translationSync.anchors[0];
+    if (anchor?.startsWith("profile:")) setActiveTab("profile");
+    if (anchor?.startsWith("experience:") || anchor?.startsWith("claim:")) {
+      setActiveTab("experiences");
+      const experience = factBaseRef.current.experiences.find(exp =>
+        anchor === `experience:${exp.id}` || exp.claims.some(claim => anchor === `claim:${claim.id}`));
+      if (experience) setCollapsedExps(previous => ({ ...previous, [experience.id]: false }));
+    }
+
+    const toggle = languageToggleRef.current;
+    const highlighted: HTMLElement[] = toggle ? [toggle] : [];
+    const frame = requestAnimationFrame(() => {
+      const scroller = scrollerRef.current;
+      if (scroller) {
+        const targets = [...scroller.querySelectorAll<HTMLElement>("[data-editor-anchor]")];
+        const first = targets.find(element => element.dataset.editorAnchor === anchor);
+        if (first) {
+          const top = first.getBoundingClientRect().top - scroller.getBoundingClientRect().top - scroller.clientTop;
+          scroller.scrollTo({ top: scroller.scrollTop + top, behavior: "instant" });
+        }
+        highlighted.push(...targets.filter(element => translationSync.anchors.includes(element.dataset.editorAnchor!)));
+      }
+      for (const element of highlighted) element.dataset.translationWritten = "true";
+    });
+    const clearHighlights = () => {
+      for (const element of highlighted) delete element.dataset.translationWritten;
+    };
+    const timer = window.setTimeout(clearHighlights, 1800);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.clearTimeout(timer);
+      clearHighlights();
+    };
+  }, [translationSync]);
+
   useEffect(() => () => {
     if (pendingFollowFrameRef.current !== undefined) cancelAnimationFrame(pendingFollowFrameRef.current);
   }, []);
@@ -172,7 +224,7 @@ export function FactEditor({ factBase, onChange, onAskAgentReference, textStyles
   const targetForElement = useCallback((element: Element) => {
     const scroller = scrollerRef.current;
     const block = element.closest<HTMLElement>("[data-editor-anchor]");
-    if (!scroller || !block || !scroller.contains(block)) return;
+    if (!scroller || !block || !scroller.contains(block) || block.closest('[data-collapsed="true"]')) return;
     const anchor = block.dataset.editorAnchor;
     if (!anchor) return;
     const fallbacks: string[] = [];
@@ -199,6 +251,7 @@ export function FactEditor({ factBase, onChange, onAskAgentReference, textStyles
   }, [emitPreviewTarget, targetForElement]);
 
   const followHoverTarget = useCallback((event: React.PointerEvent) => {
+    if (scrollingRef.current) return;
     if (!(event.target instanceof Element)) return;
     const target = targetForElement(event.target);
     if (!target) return;
@@ -208,19 +261,23 @@ export function FactEditor({ factBase, onChange, onAskAgentReference, textStyles
     }
     pendingHoverFrameRef.current = requestAnimationFrame(() => {
       pendingHoverFrameRef.current = undefined;
+      if (scrollingRef.current) return;
       lastHoverAnchorRef.current = target.anchor;
       emitPreviewTarget({ ...target, source: "focus" });
     });
   }, [emitPreviewTarget, targetForElement]);
 
-  const followEditorScroll = useCallback(() => {
+  const scheduleScrollMeasure = useCallback(() => {
     if (!followCallbackRef.current || pendingFollowFrameRef.current !== undefined) return;
     pendingFollowFrameRef.current = requestAnimationFrame(() => {
       pendingFollowFrameRef.current = undefined;
       const scroller = scrollerRef.current;
       if (!scroller || !scroller.isConnected || scroller.clientWidth === 0 || scroller.clientHeight === 0) return;
+      const visibleAnchors = Array.from(scroller.querySelectorAll<HTMLElement>("[data-editor-anchor]"))
+        .filter((element) => !element.closest('[data-collapsed="true"]'));
+      if (visibleAnchors.length === 0) return;
       const bounds = scroller.getBoundingClientRect();
-      const candidates = Array.from(scroller.querySelectorAll<HTMLElement>("[data-editor-anchor]")).map((element) => {
+      const candidates = visibleAnchors.map((element) => {
         const target = targetForElement(element);
         if (!target) return undefined;
         const rect = element.getBoundingClientRect();
@@ -233,6 +290,68 @@ export function FactEditor({ factBase, onChange, onAskAgentReference, textStyles
       if (target) emitPreviewTarget(target);
     });
   }, [emitPreviewTarget, targetForElement]);
+
+  const followEditorScroll = useCallback(() => {
+    const scroller = scrollerRef.current;
+    const now = performance.now();
+    const currentScrollTop = scroller?.scrollTop ?? 0;
+    const wasScrolling = scrollingRef.current;
+    const delta = Math.abs(currentScrollTop - lastScrollTopRef.current);
+    const dt = now - lastScrollAtRef.current;
+    lastScrollTopRef.current = currentScrollTop;
+    lastScrollAtRef.current = now;
+    scrollingRef.current = true;
+
+    if (pendingHoverFrameRef.current !== undefined) {
+      cancelAnimationFrame(pendingHoverFrameRef.current);
+      pendingHoverFrameRef.current = undefined;
+    }
+    if (scrollSettleTimerRef.current !== undefined) {
+      window.clearTimeout(scrollSettleTimerRef.current);
+    }
+    scrollSettleTimerRef.current = window.setTimeout(() => {
+      scrollSettleTimerRef.current = undefined;
+      scrollingRef.current = false;
+      if (scrollThrottleTimerRef.current !== undefined) {
+        window.clearTimeout(scrollThrottleTimerRef.current);
+        scrollThrottleTimerRef.current = undefined;
+      }
+      lastScrollTopRef.current = scrollerRef.current?.scrollTop ?? 0;
+      lastScrollMeasureRef.current = performance.now();
+      scheduleScrollMeasure();
+    }, 140);
+
+    if (!followCallbackRef.current) return;
+    const isFastScroll = delta > 48 || (wasScrolling && dt < 80);
+    if (isFastScroll) {
+      if (scrollThrottleTimerRef.current !== undefined) {
+        window.clearTimeout(scrollThrottleTimerRef.current);
+        scrollThrottleTimerRef.current = undefined;
+      }
+      if (pendingFollowFrameRef.current !== undefined) {
+        cancelAnimationFrame(pendingFollowFrameRef.current);
+        pendingFollowFrameRef.current = undefined;
+      }
+      return;
+    }
+
+    const elapsed = now - lastScrollMeasureRef.current;
+    if (elapsed >= 220) {
+      if (scrollThrottleTimerRef.current !== undefined) {
+        window.clearTimeout(scrollThrottleTimerRef.current);
+        scrollThrottleTimerRef.current = undefined;
+      }
+      lastScrollMeasureRef.current = now;
+      scheduleScrollMeasure();
+    } else if (scrollThrottleTimerRef.current === undefined) {
+      scrollThrottleTimerRef.current = window.setTimeout(() => {
+        scrollThrottleTimerRef.current = undefined;
+        if (!scrollingRef.current) return;
+        lastScrollMeasureRef.current = performance.now();
+        scheduleScrollMeasure();
+      }, 220 - elapsed);
+    }
+  }, [scheduleScrollMeasure]);
 
   const experienceTarget = (id: string): PreviewFollowTarget => ({ anchor: `experience:${id}`, source: "focus" });
 
@@ -247,7 +366,7 @@ export function FactEditor({ factBase, onChange, onAskAgentReference, textStyles
       .find((element) => element.dataset.editorAnchor === `claim:${issueNavigation.issue.claimId}`);
     const field = claim?.querySelector<HTMLElement>(`[data-issue-field="${issueNavigation.field}"]`);
     const control = field?.matches("input, textarea") ? field : field?.querySelector<HTMLElement>("textarea, input");
-    if (!control || control.matches(":disabled")) return;
+    if (!control || control.matches(":disabled") || control.closest('[data-collapsed="true"], [inert]')) return;
     focusedIssueRequestRef.current = issueNavigation;
     if (pendingFollowFrameRef.current !== undefined) {
       cancelAnimationFrame(pendingFollowFrameRef.current);
@@ -263,9 +382,32 @@ export function FactEditor({ factBase, onChange, onAskAgentReference, textStyles
     if (pendingHoverFrameRef.current !== undefined) {
       cancelAnimationFrame(pendingHoverFrameRef.current);
     }
+    if (scrollSettleTimerRef.current !== undefined) {
+      window.clearTimeout(scrollSettleTimerRef.current);
+    }
+    if (scrollThrottleTimerRef.current !== undefined) {
+      window.clearTimeout(scrollThrottleTimerRef.current);
+    }
+    for (const timer of collapseTimersRef.current.values()) {
+      window.clearTimeout(timer);
+    }
+    collapseTimersRef.current.clear();
   }, []);
 
   const toggleExpCollapse = (id: string) => {
+    const existingTimer = collapseTimersRef.current.get(id);
+    if (existingTimer !== undefined) window.clearTimeout(existingTimer);
+    setAnimatingExps((prev) => ({ ...prev, [id]: true }));
+    const timer = window.setTimeout(() => {
+      collapseTimersRef.current.delete(id);
+      setAnimatingExps((prev) => {
+        if (!prev[id]) return prev;
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
+    }, 220);
+    collapseTimersRef.current.set(id, timer);
     setCollapsedExps((prev) => ({
       ...prev,
       [id]: !(prev[id] ?? (factBaseRef.current.experiences.findIndex((item) => item.id === id) > 0)),
@@ -282,6 +424,19 @@ export function FactEditor({ factBase, onChange, onAskAgentReference, textStyles
     factBaseRef.current = next;
     onChangeRef.current(next);
   }, []);
+
+  function updateTraitSource(index: number, value?: string) {
+    updateProfile(profile => updateResumeTraitSource(profile, index, value));
+  }
+
+  function updateTraitEnglish(source: string, value: string) {
+    if (!source.trim()) return;
+    updateProfile(profile => {
+      const translations = { ...profile.traitTranslations, [source]: value };
+      if (!value.trim()) delete translations[source];
+      return { ...profile, traitTranslations: translations };
+    });
+  }
 
   const readAvatar = useCallback((file: File) => {
     if (!file.type.startsWith("image/")) {
@@ -364,6 +519,7 @@ export function FactEditor({ factBase, onChange, onAskAgentReference, textStyles
 
   const deleteExperience = async (id: string) => {
     if (await confirm(t("确定要删除这条经历及其所有事实要点吗？", "Delete this experience and all its fact entries?"), { title: t("删除经历", "Delete experience"), confirmLabel: t("删除经历", "Delete experience"), danger: true })) {
+      setDeletedClaims((previous) => previous.filter((item) => item.expId !== id));
       updateExperiences((exps) => exps.filter((e) => e.id !== id));
     }
   };
@@ -440,11 +596,13 @@ export function FactEditor({ factBase, onChange, onAskAgentReference, textStyles
         <button type="button" onClick={() => setDeletedClaims([])}>{t("关闭提示", "Dismiss")}</button>
       </div>}
       {/* Editor Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--color-line)] px-5 py-3.5 bg-slate-50/50">
-        <div className="flex items-center gap-2">
-          <div className="flex rounded-lg border border-[var(--color-line)] bg-white p-0.5 shadow-xs">
+      <div className="flex flex-nowrap items-center justify-between gap-2 border-b border-[var(--color-line)] px-5 py-3.5 bg-slate-50/50">
+        <div className="flex min-w-0 flex-1 flex-nowrap items-center gap-2 overflow-x-auto">
+          <div role="tablist" aria-label={t("编辑分区", "Editor sections")} className="flex shrink-0 flex-nowrap rounded-lg border border-[var(--color-line)] bg-white p-0.5 shadow-xs">
             <button
               type="button"
+              role="tab"
+              aria-selected={activeTab === "experiences"}
               onClick={() => {
                 setActiveTab("experiences");
                 const first = factBase.experiences[0];
@@ -458,12 +616,14 @@ export function FactEditor({ factBase, onChange, onAskAgentReference, textStyles
             >
               <Briefcase className="h-3.5 w-3.5" />
               <span>{t("经历与成果", "Experience & achievements")}</span>
-              <span className="ml-1 rounded-full bg-slate-200/60 px-1.5 py-0.2 text-[10px] text-slate-700">
+              <span className={`ml-1 rounded-full px-1.5 py-0.2 text-[10px] ${activeTab === "experiences" ? "bg-white/20 text-white" : "bg-slate-200/70 text-slate-700"}`}>
                 {factBase.experiences.length}
               </span>
             </button>
             <button
               type="button"
+              role="tab"
+              aria-selected={activeTab === "profile"}
               onClick={() => { setActiveTab("profile"); emitPreviewTarget({ anchor: "profile", source: "focus" }); }}
               className={`flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition ${
                 activeTab === "profile"
@@ -478,7 +638,7 @@ export function FactEditor({ factBase, onChange, onAskAgentReference, textStyles
         </div>
 
         {/* Bilingual / Locale Toggle */}
-        <div className="flex flex-wrap items-center gap-1.5 text-xs text-[var(--color-ink-muted)]" aria-describedby="editor-fields-help">
+        <div ref={languageToggleRef} className="flex flex-wrap items-center gap-1.5 text-xs text-[var(--color-ink-muted)]" aria-describedby="editor-fields-help">
           <SelectMenu
             appearance="ghost"
             align="right"
@@ -497,20 +657,20 @@ export function FactEditor({ factBase, onChange, onAskAgentReference, textStyles
       </div>
 
       {onAskAgentReference && selectedResumeText && (
-        <div className="no-print flex items-center gap-2 border-b border-emerald-100 bg-emerald-50/80 px-5 py-2 text-[11px] text-emerald-900">
-          <MessageSquare className="h-3.5 w-3.5 shrink-0 text-emerald-700" />
+        <div className="fact-quote-banner no-print">
+          <MessageSquare className="h-3.5 w-3.5 shrink-0 text-[var(--ui-accent)]" />
           <span className="min-w-0 flex-1 truncate" title={selectedResumeText.text}>
             {t("已选中简历内容：", "Resume text selected: ")}{selectedResumeText.text}
           </span>
           <button
             type="button"
-            className="shrink-0 rounded-md bg-emerald-700 px-2.5 py-1 font-semibold text-white shadow-xs transition hover:bg-emerald-800"
+            className="fact-quote-banner-cta"
             onMouseDown={(event) => event.preventDefault()}
             onClick={() => onAskAgentReference({ type: "resume_text", ...selectedResumeText })}
           >
             {t("在伴侣中提问", "Ask in Companion")}
           </button>
-          <button type="button" className="shrink-0 rounded-md px-1.5 py-1 text-emerald-700 hover:bg-emerald-100" onClick={() => setSelectedResumeText(null)} aria-label={t("清除引用", "Clear quote")}>×</button>
+          <button type="button" className="fact-quote-banner-clear" onClick={() => setSelectedResumeText(null)} aria-label={t("清除引用", "Clear quote")}>×</button>
         </div>
       )}
 
@@ -682,44 +842,48 @@ export function FactEditor({ factBase, onChange, onAskAgentReference, textStyles
                 )}
               </div>
 
-              {/* Education & Location */}
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1">
-                <div data-editor-anchor="profile:education">
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    {t("学历 (Education)", "Education")}</label>
-                  <input
-                    type="text"
-                    value={factBase.profile.education?.zh ?? ""}
-                    onChange={(e) =>
-                      updateProfile((p) => ({
-                        ...p,
-                        education: {
-                          zh: e.target.value,
-                          en: p.education?.en ?? e.target.value,
-                        },
-                      }))
-                    }
-                    className="w-full rounded-lg border border-[var(--color-line)] px-3 py-1.5 text-sm focus:border-[var(--color-accent)] outline-none"
-                  />
-                </div>
-                <div data-editor-anchor="profile:location">
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    {t("所在城市 (Location)", "Location")}</label>
-                  <input
-                    type="text"
-                    value={factBase.profile.location?.zh ?? ""}
-                    onChange={(e) =>
-                      updateProfile((p) => ({
-                        ...p,
-                        location: {
-                          zh: e.target.value,
-                          en: p.location?.en ?? e.target.value,
-                        },
-                      }))
-                    }
-                    className="w-full rounded-lg border border-[var(--color-line)] px-3 py-1.5 text-sm focus:border-[var(--color-accent)] outline-none"
-                  />
-                </div>
+                {([
+                  { field: "education", zh: t("学历（中文）", "Education (Chinese)"), en: t("学历（英文）", "Education (English)") },
+                  { field: "location", zh: t("所在城市（中文）", "Location (Chinese)"), en: t("所在城市（英文）", "Location (English)") },
+                ] as const).map(({ field, zh, en }) => (
+                  <div key={field} data-editor-anchor={`profile:${field}`} className="space-y-2">
+                    {viewMode !== "en" && (
+                      <label className="block text-xs font-semibold text-slate-700">
+                        {zh}
+                        <input
+                          type="text"
+                          value={factBase.profile[field]?.zh ?? ""}
+                          onChange={event => {
+                            const value = event.target.value;
+                            updateProfile(profile => ({
+                              ...profile,
+                              [field]: { ...profile[field], zh: value },
+                            }));
+                          }}
+                          className="mt-1 w-full rounded-lg border border-[var(--color-line)] px-3 py-1.5 text-sm focus:border-[var(--color-accent)] outline-none"
+                        />
+                      </label>
+                    )}
+                    {viewMode !== "zh" && (
+                      <label className="block text-xs font-semibold text-slate-700">
+                        {en}
+                        <input
+                          type="text"
+                          value={factBase.profile[field]?.en ?? ""}
+                          onChange={event => {
+                            const value = event.target.value;
+                            updateProfile(profile => ({
+                              ...profile,
+                              [field]: { zh: profile[field]?.zh ?? "", en: value },
+                            }));
+                          }}
+                          className="mt-1 w-full rounded-lg border border-[var(--color-line)] px-3 py-1.5 text-sm focus:border-[var(--color-accent)] outline-none"
+                        />
+                      </label>
+                    )}
+                  </div>
+                ))}
               </div>
 
               {/* Contact */}
@@ -788,15 +952,28 @@ export function FactEditor({ factBase, onChange, onAskAgentReference, textStyles
               <div data-editor-anchor="profile:traits" className="space-y-2 border-t border-slate-100 pt-3">
                 <div className="flex items-center justify-between gap-2">
                   <h4 className="text-xs font-semibold text-slate-700">{t("核心优势与专长", "Strengths & expertise")}</h4>
-                  <button type="button" onClick={() => updateProfile((profile) => ({ ...profile, traits: [...profile.traits, ""] }))} className="text-xs font-medium text-[var(--color-accent)]">{t("+ 添加优势", "+ Add strength")}</button>
+                  <button type="button" onClick={() => {
+                    if (viewMode === "en") setViewMode("bilingual");
+                    updateProfile(profile => ({ ...profile, traits: [...profile.traits, ""] }));
+                  }} className="text-xs font-medium text-[var(--color-accent)]">{t("+ 添加优势", "+ Add strength")}</button>
                 </div>
                 {factBase.profile.traits.map((trait, index) => (
-                  <div key={index} className="flex items-center gap-2">
-                    <input aria-label={t(`第 ${index + 1} 条核心优势`, `Strength ${index + 1}`)} value={trait} placeholder={t("填写有经历或作品支持的优势", "Enter a strength supported by experience or work samples")} onChange={(event) => updateProfile((profile) => ({ ...profile, traits: profile.traits.map((item, itemIndex) => itemIndex === index ? event.target.value : item) }))} className="w-full rounded border border-slate-200 px-2 py-1 text-xs outline-none focus:border-[var(--color-accent)]" />
-                    <button type="button" aria-label={t(`删除第 ${index + 1} 条核心优势`, `Delete strength ${index + 1}`)} onClick={() => updateProfile((profile) => ({ ...profile, traits: profile.traits.filter((_, itemIndex) => itemIndex !== index) }))} className="rounded p-1 text-slate-400 hover:text-rose-600"><Trash2 className="h-3.5 w-3.5" /></button>
+                  <div key={index} className="flex items-end gap-2">
+                    <div className="grid min-w-0 flex-1 gap-2">
+                      {viewMode !== "en" && (
+                        <input aria-label={t(`第 ${index + 1} 条核心优势`, `Strength ${index + 1}`)} value={trait} placeholder={t("填写有经历或作品支持的优势", "Enter a strength supported by experience or work samples")} onChange={event => updateTraitSource(index, event.target.value)} className="w-full rounded border border-slate-200 px-2 py-1 text-xs outline-none focus:border-[var(--color-accent)]" />
+                      )}
+                      {viewMode !== "zh" && (
+                        <label className="block text-xs text-slate-600">
+                          {t("核心优势（英文）", "Key competency (English)")}
+                          <input value={Object.hasOwn(factBase.profile.traitTranslations ?? {}, trait) ? factBase.profile.traitTranslations?.[trait] ?? "" : ""} placeholder="Optional English competency" disabled={!trait.trim()} onChange={event => updateTraitEnglish(trait, event.target.value)} className="w-full rounded border border-slate-200 px-2 py-1 text-xs outline-none focus:border-[var(--color-accent)]" />
+                        </label>
+                      )}
+                    </div>
+                    <button type="button" aria-label={t(`删除第 ${index + 1} 条核心优势`, `Delete strength ${index + 1}`)} onClick={() => updateTraitSource(index)} className="rounded p-1 text-slate-400 hover:text-rose-600"><Trash2 className="h-3.5 w-3.5" /></button>
                   </div>
                 ))}
-                <p className="text-[11px] text-slate-500">{t("中英文简历共用此内容，不自动翻译。", "Shared across resume languages; not automatically translated.")}</p>
+                <p className="text-[11px] text-slate-500">{t("支持中英文对照；可通过顶部「生成英文简历」自动生成英文表达，也可在此直接微调。", "Supports Chinese/English; generate drafts via “Generate English resume” or edit directly here.")}</p>
               </div>
 
               <div data-editor-anchor="profile:links" className="space-y-2 border-t border-slate-100 pt-3">
@@ -822,6 +999,7 @@ export function FactEditor({ factBase, onChange, onAskAgentReference, textStyles
                 <div className="flex items-center gap-2 max-w-xs">
                   <input
                     type="number"
+                    aria-label={t("最低期望薪资 (K/月)", "Minimum expected salary (K/month)")}
                     value={factBase.profile.salaryRange?.minK ?? 20}
                     onChange={(e) =>
                       updateProfile((p) => ({
@@ -838,6 +1016,7 @@ export function FactEditor({ factBase, onChange, onAskAgentReference, textStyles
                   <span className="text-slate-400">{t("至", "to")}</span>
                   <input
                     type="number"
+                    aria-label={t("最高期望薪资 (K/月)", "Maximum expected salary (K/month)")}
                     value={factBase.profile.salaryRange?.maxK ?? 28}
                     onChange={(e) =>
                       updateProfile((p) => ({
@@ -877,18 +1056,25 @@ export function FactEditor({ factBase, onChange, onAskAgentReference, textStyles
         ) : (
           /* ================= Experiences Editor ================= */
           <div className="space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="fact-section-header">
               <p className="sr-only">
                 {t("新增内容保持空白，补齐必填字段后保存。未核实的量化不会投影到最终简历。", "New entries start blank. Complete required fields before saving. Unverified metrics stay out of the final resume.")}</p>
-              <div className="flex items-center gap-2">
+              <div className="fact-section-heading">
+                <h3 className="fact-section-title">{t("工作与项目经历", "Experiences")}</h3>
+                <span className="fact-section-count" aria-label={t(`共 ${factBase.experiences.length} 段经历`, `${factBase.experiences.length} experiences`)}>
+                  {factBase.experiences.length}
+                </span>
+              </div>
+              <div className="fact-section-actions">
                 <SelectMenu
                   appearance="control"
+                  triggerClassName="fact-type-select"
                   ariaLabel={t("新增经历类型", "New experience type")}
                   value={newExperienceType}
                   options={EXPERIENCE_TYPES}
                   onChange={(value) => setNewExperienceType(value as Experience["type"])}
                 />
-                <Button variant="tinted" size="sm" onClick={addExperience}>
+                <Button variant="tinted" size="sm" className="fact-add-experience-btn" onClick={addExperience}>
                   <Plus size={14} aria-hidden="true" />
                   {t("新增经历", "Add experience")}
                 </Button>
@@ -909,10 +1095,10 @@ export function FactEditor({ factBase, onChange, onAskAgentReference, textStyles
                   data-dragging={sortItemProps["data-dragging"]}
                   data-sorting={sortItemProps["data-sorting"]}
                   data-editor-anchor={`experience:${exp.id}`}
-                  className="bm-sortable-item rounded-xl border border-[var(--color-line)] bg-white shadow-xs overflow-hidden"
+                  className="bm-sortable-item rounded-xl border border-[var(--color-line)] bg-white shadow-xs"
                 >
                   {/* Experience Card Header */}
-                  <div className="flex items-center justify-between gap-2 border-b border-slate-100 bg-slate-50/80 px-4 py-3">
+                  <div className="rounded-t-[11px] flex items-center justify-between gap-2 border-b border-slate-100 bg-slate-50/80 px-4 py-3">
                     <div className="flex items-center gap-1.5 min-w-0 flex-1">
                       <button
                         type="button"
@@ -925,14 +1111,15 @@ export function FactEditor({ factBase, onChange, onAskAgentReference, textStyles
                       </button>
                       <button
                         type="button"
+                        aria-expanded={!isCollapsed}
                         onClick={() => toggleExpCollapse(exp.id)}
                         className="flex items-center gap-2 text-left min-w-0 flex-1"
                       >
-                        {isCollapsed ? (
-                          <ChevronRight className="h-4 w-4 shrink-0 text-slate-400" />
-                        ) : (
-                          <ChevronDown className="h-4 w-4 shrink-0 text-slate-400" />
-                        )}
+                        <ChevronRight
+                          data-expanded={isCollapsed ? "false" : "true"}
+                          className="bm-exp-chevron h-4 w-4 shrink-0 text-slate-400"
+                          aria-hidden="true"
+                        />
                         <div className="min-w-0">
                           <div className="flex items-center gap-2">
                             <span className="font-bold text-sm text-slate-900 truncate">
@@ -944,7 +1131,7 @@ export function FactEditor({ factBase, onChange, onAskAgentReference, textStyles
                           </div>
                           <p className="text-xs text-slate-500 truncate">
                             {(viewMode === "en" ? exp.title.en || exp.title.zh : exp.title.zh || exp.title.en) || t("职位 / 学位待填写", "Role / degree not entered")}
-                            {exp.projectName?.zh ? ` · ${exp.projectName.zh}` : ""} (
+                            {(viewMode === "en" ? exp.projectName?.en || exp.projectName?.zh : exp.projectName?.zh || exp.projectName?.en) ? ` · ${viewMode === "en" ? exp.projectName?.en || exp.projectName?.zh : exp.projectName?.zh || exp.projectName?.en}` : ""} (
                             {exp.start || t("起始月份待填", "Start month not entered")} ~ {exp.end === null ? t("至今", "Present") : exp.end || t("结束月份待填", "End month not entered")})
                           </p>
                         </div>
@@ -971,8 +1158,15 @@ export function FactEditor({ factBase, onChange, onAskAgentReference, textStyles
                   </div>
 
                   {/* Experience Card Body */}
-                  {!isCollapsed && (
-                    <div className="p-4 space-y-4">
+                  <div
+                    className="bm-exp-collapse"
+                    data-collapsed={isCollapsed ? "true" : "false"}
+                    data-open={isCollapsed ? "false" : "true"}
+                    data-animating={animatingExps[exp.id] ? "true" : undefined}
+                    inert={isCollapsed || undefined}
+                  >
+                    <div className="bm-exp-collapse-inner">
+                      <div className="bm-exp-collapse-body p-4 space-y-4">
                       {/* Basic Meta Inputs */}
                       <details className="experience-metadata" open={!exp.org.zh.trim() || !exp.title.zh.trim() || !exp.start ? true : undefined}>
                         <summary><span>{t("公司、职位与任职时间", "Organization, role & dates")}</span><span className="metadata-edit">{t("编辑", "Edit")} <Plus size={13} /></span></summary>
@@ -1110,26 +1304,56 @@ export function FactEditor({ factBase, onChange, onAskAgentReference, textStyles
                         <div>
                           <label className="block text-[11px] font-semibold text-slate-600 mb-1">
                             {t("项目名称 (可选)", "Project name (optional)")}</label>
-                          <input
-                            type="text"
-                            value={exp.projectName?.zh ?? ""}
-                            onChange={(e) =>
-                              updateExperiences((exps) =>
-                                exps.map((it) =>
-                                  it.id === exp.id
-                                    ? {
-                                        ...it,
-                                        projectName: {
-                                          zh: e.target.value,
-                                          en: it.projectName?.en ?? "",
-                                        },
-                                      }
-                                    : it,
-                                ),
-                              )
-                            }
-                            className="w-full rounded-md border border-[var(--color-line)] px-2.5 py-1 text-xs outline-none focus:border-[var(--color-accent)]"
-                          />
+                          <div className="space-y-1.5">
+                            {(viewMode === "bilingual" || viewMode === "zh") && (
+                              <input
+                                type="text"
+                                aria-label={t("项目名称（中文）", "Project name (Chinese)")}
+                                placeholder={viewMode === "bilingual" ? t("中文项目名称", "Chinese project name") : undefined}
+                                value={exp.projectName?.zh ?? ""}
+                                onChange={(e) =>
+                                  updateExperiences((exps) =>
+                                    exps.map((it) =>
+                                      it.id === exp.id
+                                        ? {
+                                            ...it,
+                                            projectName: {
+                                              zh: e.target.value,
+                                              en: it.projectName?.en ?? "",
+                                            },
+                                          }
+                                        : it,
+                                    ),
+                                  )
+                                }
+                                className="w-full rounded-md border border-[var(--color-line)] px-2.5 py-1 text-xs outline-none focus:border-[var(--color-accent)]"
+                              />
+                            )}
+                            {(viewMode === "bilingual" || viewMode === "en") && (
+                              <input
+                                type="text"
+                                aria-label={t("项目名称（英文）", "Project name (English)")}
+                                placeholder={t("English project name", "English project name")}
+                                value={exp.projectName?.en ?? ""}
+                                onChange={(e) =>
+                                  updateExperiences((exps) =>
+                                    exps.map((it) =>
+                                      it.id === exp.id
+                                        ? {
+                                            ...it,
+                                            projectName: {
+                                              zh: it.projectName?.zh ?? "",
+                                              en: e.target.value,
+                                            },
+                                          }
+                                        : it,
+                                    ),
+                                  )
+                                }
+                                className="w-full rounded-md border border-[var(--color-line)] px-2.5 py-1 text-xs outline-none focus:border-[var(--color-accent)]"
+                              />
+                            )}
+                          </div>
                         </div>
                       </div>
 
@@ -1160,11 +1384,11 @@ export function FactEditor({ factBase, onChange, onAskAgentReference, textStyles
                       </details>
 
                       {/* Claims / Bullets Section */}
-                      <div className="border-t border-slate-100 pt-3">
-                        <div className="flex items-center justify-between mb-3">
-                          <h4 className="text-xs font-bold text-slate-800 uppercase tracking-wider">
+                      <div className="border-t border-[var(--ui-border)] pt-3">
+                        <div className="fact-claims-header">
+                          <h4 className="text-xs font-bold text-[var(--ui-text)] uppercase tracking-wider">
                             {t("成果与职责", "Achievements & responsibilities")}</h4>
-                          <Button variant="secondary" size="xs" onClick={() => addClaim(exp.id)}>
+                          <Button variant="secondary" size="xs" className="fact-add-claim-btn" onClick={() => addClaim(exp.id)}>
                             <Plus size={12} aria-hidden="true" />
                             {t("添加要点", "Add entry")}
                           </Button>
@@ -1176,7 +1400,7 @@ export function FactEditor({ factBase, onChange, onAskAgentReference, textStyles
                               key={claim.id}
                               data-editor-anchor={`claim:${claim.id}`}
                               data-issue-active={issueNavigation?.issue.experienceId === exp.id && issueNavigation.issue.claimId === claim.id ? "true" : undefined}
-                              className="rounded-lg border border-slate-200/90 bg-slate-50/40 p-3 space-y-2.5 hover:border-slate-300 transition"
+                              className="rounded-lg border border-slate-200/90 bg-slate-50/40 p-3 space-y-2.5 hover:border-slate-300 transition-colors duration-150"
                             >
                               {/* Claim Header / Controls */}
                               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1242,7 +1466,8 @@ export function FactEditor({ factBase, onChange, onAskAgentReference, textStyles
                                 <button
                                   type="button"
                                   onClick={() => deleteClaim(exp.id, claim.id)}
-                                  className="text-slate-400 hover:text-rose-600 p-1 rounded transition"
+                                  className="text-slate-400 hover:text-rose-600 p-1 rounded transition-colors duration-150"
+                                  aria-label={t("删除此要点", "Delete this entry")}
                                   title={t("删除此要点", "Delete this entry")}
                                 >
                                   <Trash2 className="h-3.5 w-3.5" />
@@ -1427,8 +1652,9 @@ export function FactEditor({ factBase, onChange, onAskAgentReference, textStyles
                           ))}
                         </div>
                       </div>
+                      </div>
                     </div>
-                  )}
+                  </div>
                 </article>
               );
             })}
@@ -1437,4 +1663,4 @@ export function FactEditor({ factBase, onChange, onAskAgentReference, textStyles
       </div>
     </section>
   );
-}
+});

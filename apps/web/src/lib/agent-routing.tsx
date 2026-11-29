@@ -1,7 +1,9 @@
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { AgentRoutingPolicy, AgentRoutingTrace } from "@better-me/agent-contracts";
 import { currentPrincipal } from "./identity";
+import { isStaticPublicPreview } from "./runtime-mode";
 import { AgentRoutingClientError, defaultAgentRoutingClient, type AgentRoutingClient } from "../services/agent-routing-client";
+import { buildProbeCacheKey, invalidateProbeCache, runDedupedProbe } from "../services/probe-cache";
 
 export type AgentBaseReply = { text: string; runtimeId: string };
 type RoutingContext = {
@@ -15,32 +17,81 @@ export function AgentRoutingProvider({ children, client = defaultAgentRoutingCli
   const [policy, setPolicy] = useState<AgentRoutingPolicy>(), [trace, setTrace] = useState<AgentRoutingTrace>();
   const [error, setError] = useState(""), [busy, setBusy] = useState(false);
   const current = useRef(policy); current.current = policy;
+  const currentJson = useRef<string | undefined>(undefined);
+  const traceJson = useRef<string | undefined>(undefined);
+  const busyRef = useRef(busy); busyRef.current = busy;
+  const onSelectionChangeRef = useRef(onSelectionChange); onSelectionChangeRef.current = onSelectionChange;
   const lifetime = useRef(new AbortController());
-  const adopt = (next: AgentRoutingPolicy) => {
+  const setTraceIfChanged = useCallback((next: AgentRoutingTrace | undefined) => {
+    const serialized = next === undefined ? undefined : JSON.stringify(next);
+    if (serialized === traceJson.current) return;
+    traceJson.current = serialized;
+    setTrace(next);
+  }, []);
+  const adopt = useCallback((next: AgentRoutingPolicy) => {
     if (current.current && current.current.revision > next.revision) return false;
-    if (current.current && current.current.revision !== next.revision) onSelectionChange?.();
-    current.current = next; setPolicy(next); return true;
-  };
-  const refresh = async () => {
+    if (current.current && current.current.revision !== next.revision) onSelectionChangeRef.current?.();
+    const serialized = JSON.stringify(next);
+    if (serialized === currentJson.current) return true;
+    currentJson.current = serialized;
+    current.current = next;
+    setPolicy(next);
+    return true;
+  }, []);
+  const refresh = useCallback(async () => {
     const signal = lifetime.current.signal;
-    try { const status = await client.status(signal); if (signal.aborted) return; if (adopt(status.policy)) { setTrace(status.trace); setError(""); } }
-    catch (failure) { if (!signal.aborted) setError(failure instanceof Error ? failure.message : "底座状态尚未确认；未自动改变原有选择。"); }
-  };
+    try {
+      const status = client === defaultAgentRoutingClient
+        ? await runDedupedProbe(
+            buildProbeCacheKey("agent:routing"),
+            () => client.status(),
+            { ttlMs: 1_500, signal },
+          )
+        : await client.status(signal);
+      if (signal.aborted) return;
+      if (adopt(status.policy)) {
+        setTraceIfChanged(status.trace);
+        setError((prev) => (prev === "" ? prev : ""));
+      }
+    } catch (failure) {
+      if (!signal.aborted) {
+        const message = failure instanceof Error ? failure.message : "底座状态尚未确认；未自动改变原有选择。";
+        setError((prev) => (prev === message ? prev : message));
+      }
+    }
+  }, [client, adopt, setTraceIfChanged]);
   useEffect(() => {
     const controller = new AbortController(); lifetime.current = controller;
-    if (!currentPrincipal() && client === defaultAgentRoutingClient) return () => controller.abort();
-    void refresh(); const timer = setInterval(() => void refresh(), 5000);
-    return () => { controller.abort(); clearInterval(timer); };
+    if ((!currentPrincipal() || isStaticPublicPreview()) && client === defaultAgentRoutingClient) return () => controller.abort();
+    void refresh();
+    const poll = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      void refresh();
+    };
+    const onVisibility = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "visible") void refresh();
+    };
+    const timer = setInterval(poll, 5000);
+    if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      controller.abort();
+      clearInterval(timer);
+      if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibility);
+    };
     // One provider per authenticated app scope; no browser persistence.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [client]);
-  const update = async (next: AgentRoutingPolicy) => {
-    if (busy) return; setBusy(true); setError(""); const signal = lifetime.current.signal;
-    try { const saved = await client.update(next, signal); if (!signal.aborted) adopt(saved); }
+  const update = useCallback(async (next: AgentRoutingPolicy) => {
+    if (busyRef.current) return; setBusy(true); setError(""); const signal = lifetime.current.signal;
+    try {
+      const saved = await client.update(next, signal);
+      if (client === defaultAgentRoutingClient) invalidateProbeCache("agent:routing");
+      if (!signal.aborted) adopt(saved);
+    }
     catch (failure) { if (!signal.aborted) setError(failure instanceof Error ? failure.message : "底座选择未保存；原配置不变。"); throw failure; }
     finally { if (!signal.aborted) setBusy(false); }
-  };
-  const respond: RoutingContext["respond"] = async (instructions, messages, signal) => {
+  }, [client, adopt]);
+  const respond: RoutingContext["respond"] = useCallback(async (instructions, messages, signal) => {
     const selected = policy;
     if (!selected || selected.mode === "legacy") throw new AgentRoutingClientError("routing_not_enabled");
     if (current.current?.revision !== selected.revision) throw new AgentRoutingClientError("routing_revision_conflict");
@@ -49,13 +100,20 @@ export function AgentRoutingProvider({ children, client = defaultAgentRoutingCli
       const result = await client.respond({ id: crypto.randomUUID(), expectedRevision: selected.revision, instructions, messages }, combined);
       combined.throwIfAborted();
       if (current.current?.revision !== selected.revision) throw new AgentRoutingClientError("routing_revision_conflict");
-      setTrace(result.trace); return { text: result.text, runtimeId: result.trace.runtimeId! };
-    } catch (failure) { if (!combined.aborted && failure instanceof AgentRoutingClientError && failure.trace) setTrace(failure.trace); throw failure; }
-  };
-  const assertSelected = () => {
-    if (currentPrincipal() && !policy || current.current?.revision !== policy?.revision) throw new AgentRoutingClientError("routing_revision_conflict");
-  };
-  return <Context.Provider value={{ policy, trace, error, busy, enabled: Boolean(policy && policy.mode !== "legacy"), blocked: Boolean((currentPrincipal() || client !== defaultAgentRoutingClient) && !policy), refresh, update, respond, assertSelected }}>{children}</Context.Provider>;
+      setTraceIfChanged(result.trace); return { text: result.text, runtimeId: result.trace.runtimeId! };
+    } catch (failure) { if (!combined.aborted && failure instanceof AgentRoutingClientError && failure.trace) setTraceIfChanged(failure.trace); throw failure; }
+  }, [client, policy, setTraceIfChanged]);
+  const routingActive = Boolean(currentPrincipal() && !isStaticPublicPreview());
+  const assertSelected = useCallback(() => {
+    if (routingActive && !policy || current.current?.revision !== policy?.revision) throw new AgentRoutingClientError("routing_revision_conflict");
+  }, [routingActive, policy]);
+  const contextValue = useMemo<RoutingContext>(() => ({
+    policy, trace, error, busy,
+    enabled: Boolean(policy && policy.mode !== "legacy"),
+    blocked: Boolean((routingActive || client !== defaultAgentRoutingClient) && !policy),
+    refresh, update, respond, assertSelected,
+  }), [policy, trace, error, busy, routingActive, client, refresh, update, respond, assertSelected]);
+  return <Context.Provider value={contextValue}>{children}</Context.Provider>;
 }
 export function useAgentRouting() { return useContext(Context); }
 export function agentBaseLabel(policy?: AgentRoutingPolicy, t: (chinese: string, english: string) => string = chinese => chinese) {

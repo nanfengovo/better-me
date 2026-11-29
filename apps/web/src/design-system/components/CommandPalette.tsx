@@ -1,6 +1,7 @@
 /** @jsxRuntime automatic */
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
-import { Search } from "lucide-react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { LayoutGrid, List, Search } from "lucide-react";
+import { useAnimatedPresence } from "../../lib/useAnimatedPresence";
 
 export interface CommandItem {
   id: string;
@@ -21,6 +22,7 @@ export function CommandPalette({
   placeholder,
   emptyLabel,
   ariaLabel,
+  triggerSource = "keyboard",
 }: {
   open: boolean;
   onClose: () => void;
@@ -28,12 +30,25 @@ export function CommandPalette({
   placeholder: string;
   emptyLabel: string;
   ariaLabel: string;
+  triggerSource?: "keyboard" | "pointer";
 }) {
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
+  const [mode, setMode] = useState<"launchpad" | "commands">("launchpad");
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const listId = useId();
+  const lastTriggerRef = useRef<"keyboard" | "pointer">(triggerSource);
+  if (open) lastTriggerRef.current = triggerSource;
+  const effectiveTrigger = open ? triggerSource : lastTriggerRef.current;
+  const presence = useAnimatedPresence(open, 145);
+  const mounted = effectiveTrigger === "keyboard" ? open : presence.mounted;
+  const phase = effectiveTrigger === "keyboard" ? "open" : presence.phase;
+
+  const launchpadItems = useMemo(
+    () => items.filter((item) => item.id.startsWith("nav-") && !item.disabled).slice(0, 8),
+    [items],
+  );
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -54,14 +69,17 @@ export function CommandPalette({
     return [...map.entries()];
   }, [filtered]);
 
-  useEffect(() => {
-    if (!open) {
+  useLayoutEffect(() => {
+    if (!mounted) {
       setQuery("");
       setActiveIndex(0);
+      setMode("launchpad");
       return;
     }
-    requestAnimationFrame(() => inputRef.current?.focus());
-  }, [open]);
+    if (open) {
+      inputRef.current?.focus({ preventScroll: true });
+    }
+  }, [open, mounted]);
 
   useEffect(() => {
     setActiveIndex(0);
@@ -80,11 +98,19 @@ export function CommandPalette({
     return () => document.removeEventListener("keydown", onKeyDown, true);
   }, [open, onClose]);
 
-  if (!open) return null;
-
   const flatEnabled = filtered.filter((item) => !item.disabled);
   const safeIndex = flatEnabled.length > 0 ? Math.min(activeIndex, flatEnabled.length - 1) : -1;
   const activeItem = safeIndex >= 0 ? flatEnabled[safeIndex] : undefined;
+
+  useEffect(() => {
+    if (!open || !activeItem) return;
+    const activeNode = listRef.current?.querySelector<HTMLElement>('[data-active="true"]');
+    activeNode?.scrollIntoView?.({ block: "nearest" });
+  }, [open, activeItem]);
+
+  if (!mounted) return null;
+  const showLaunchpadGrid = query.trim() === "" && mode === "launchpad" && launchpadItems.length > 0;
+  const isCjk = /[\u4e00-\u9fa5]/.test(`${placeholder}${ariaLabel}`);
 
   function run(item: CommandItem) {
     if (item.disabled) return;
@@ -95,39 +121,87 @@ export function CommandPalette({
   return (
     <div
       className="bm-cmd-backdrop no-print"
+      data-trigger={effectiveTrigger}
+      data-state={phase}
+      aria-hidden={phase === "closing" ? "true" : undefined}
       role="presentation"
       onPointerDown={(event) => {
+        if (phase === "closing") return;
         if (event.target === event.currentTarget) onClose();
       }}
     >
-      <div className="bm-cmd-dialog" role="dialog" aria-modal="true" aria-label={ariaLabel}>
+      <div
+        className="bm-cmd-dialog"
+        data-state={phase}
+        onAnimationEnd={effectiveTrigger === "pointer" ? presence.onAnimationEnd : undefined}
+        role="dialog"
+        aria-modal="true"
+        aria-label={ariaLabel}
+      >
         <div className="bm-cmd-search">
-          <Search size={15} className="bm-cmd-search-icon" aria-hidden="true" />
-          <input
-            ref={inputRef}
-            type="text"
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            placeholder={placeholder}
-            aria-label={placeholder}
-            aria-controls={listId}
-            aria-activedescendant={activeItem ? `${listId}-${activeItem.id}` : undefined}
-            onKeyDown={(event) => {
-              if (!flatEnabled.length) return;
-              if (event.key === "ArrowDown") {
-                event.preventDefault();
-                setActiveIndex((prev) => (prev + 1) % flatEnabled.length);
-              } else if (event.key === "ArrowUp") {
-                event.preventDefault();
-                setActiveIndex((prev) => (prev - 1 + flatEnabled.length) % flatEnabled.length);
-              } else if (event.key === "Enter" && activeItem) {
-                event.preventDefault();
-                run(activeItem);
-              }
-            }}
-          />
+          <div className="bm-cmd-search-field">
+            <Search size={15} className="bm-cmd-search-icon" aria-hidden="true" />
+            <input
+              ref={inputRef}
+              type="text"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder={placeholder}
+              aria-label={placeholder}
+              aria-controls={listId}
+              aria-activedescendant={activeItem ? `${listId}-${activeItem.id}` : undefined}
+              onKeyDown={(event) => {
+                if (!flatEnabled.length) return;
+                if (event.key === "ArrowDown") {
+                  event.preventDefault();
+                  setActiveIndex((prev) => (prev + 1) % flatEnabled.length);
+                } else if (event.key === "ArrowUp") {
+                  event.preventDefault();
+                  setActiveIndex((prev) => (prev - 1 + flatEnabled.length) % flatEnabled.length);
+                } else if (event.key === "Enter" && activeItem) {
+                  event.preventDefault();
+                  run(activeItem);
+                }
+              }}
+            />
+          </div>
+          {launchpadItems.length > 0 && (
+            <button
+              type="button"
+              className="bm-cmd-mode-pill"
+              aria-pressed={mode === "launchpad"}
+              onClick={() => setMode((prev) => (prev === "launchpad" ? "commands" : "launchpad"))}
+            >
+              {mode === "launchpad" ? <LayoutGrid size={12} aria-hidden="true" /> : <List size={12} aria-hidden="true" />}
+              <span>
+                {mode === "launchpad"
+                  ? isCjk ? "启动台" : "Launchpad"
+                  : isCjk ? "命令流" : "Commands"}
+              </span>
+            </button>
+          )}
           <kbd className="bm-kbd">Esc</kbd>
         </div>
+
+        {showLaunchpadGrid && (
+          <div className="bm-cmd-launchpad" role="group" aria-label={isCjk ? "工作台启动台" : "Workspace Launchpad"}>
+            <div className="bm-cmd-launchpad-grid">
+              {launchpadItems.map((item) => (
+                <button
+                  key={`tile-${item.id}`}
+                  type="button"
+                  className="bm-cmd-tile"
+                  onClick={() => run(item)}
+                >
+                  <span className="bm-cmd-tile-icon" aria-hidden="true">
+                    {item.icon}
+                  </span>
+                  <span className="bm-cmd-tile-label">{item.label}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
 
         <div ref={listRef} id={listId} className="bm-cmd-list" role="listbox" aria-label={ariaLabel}>
           {grouped.length === 0 ? (

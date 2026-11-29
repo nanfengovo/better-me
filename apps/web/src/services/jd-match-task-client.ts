@@ -1,28 +1,32 @@
 import { z } from "zod";
 import { JdMatchMaterialSchema,JdMatchTaskCreateSchema,JdMatchTaskSchema,careerRuntimeBinding,type JdMatchMaterial,type JdMatchTask } from "@better-me/agent-contracts";
-import { getJdMatchReadiness,type ProjectedResume } from "@better-me/core";
+import { activePersonalStatements,getJdMatchReadiness,type PersonalStatement,type ProjectedResume } from "@better-me/core";
 import { captureIdentityLease,IdentityBoundaryError } from "../lib/identity";
 import type { UnderstandingRuntime } from "./understanding-client";
 import { assertTaskScope,taskCreatePayload } from "./agent-task-scope";
 import { AgentTaskClientError,createTaskTransport,taskIssueText,type TaskClientOptions } from "./agent-task-transport";
 import type { MatchProposal,ProposalDecision } from "./agent-client";
 
+export { activePersonalStatements } from "@better-me/core";
+
 const hash=async(value:unknown)=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(JSON.stringify(value)))),byte=>byte.toString(16).padStart(2,"0")).join("");
 const same=(a:unknown,b:unknown)=>JSON.stringify(a)===JSON.stringify(b);
-/** Only the visible projection, not hidden facts, is explicitly shared. IDs locate self-report, never verify it. */
-export function jdMatchResumeMaterial(resume:ProjectedResume|null):Pick<JdMatchMaterial,"allowedProfileEntryIds"|"sessionClaims">{
+/** Share the visible projection and reviewed statements. Only projected claim IDs can locate editable text. */
+export function jdMatchResumeMaterial(resume:ProjectedResume|null,personalStatements?:readonly PersonalStatement[]):Pick<JdMatchMaterial,"allowedProfileEntryIds"|"sessionClaims">{
   const sessionClaims:Record<string,string>=Object.create(null),allowedProfileEntryIds:string[]=[];
   const put=(key:string,value:string)=>{
     if(Object.hasOwn(sessionClaims,key))throw new AgentTaskClientError("简历条目标识重复，未发送混淆的资料。","duplicate_profile_id");
     sessionClaims[key]=value;
   };
-  if(!resume)return {sessionClaims,allowedProfileEntryIds};
-  for(const [key,value] of Object.entries({headline:resume.profile.headline,education:resume.profile.education,education_summary:resume.educationSummary,
-    location:resume.profile.location,skills:resume.skills?.join(", "),traits:resume.profile.traits?.join(", "),target_roles:resume.profile.targetRoles?.join(", ")}))if(value)put(`profile:${key}`,value);
-  for(const exp of resume.experiences){
-    put(`experience:${exp.id}`,[exp.type,exp.org,exp.title,exp.start,exp.end??"至今",exp.projectName??"",...exp.techStack].join("\n"));
-    for(const claim of exp.claims){put(claim.id,claim.text);allowedProfileEntryIds.push(claim.id);}
+  if(resume){
+    for(const [key,value] of Object.entries({headline:resume.profile.headline,education:resume.profile.education,education_summary:resume.educationSummary,
+      location:resume.profile.location,skills:resume.skills?.join(", "),traits:resume.profile.traits?.join(", "),target_roles:resume.profile.targetRoles?.join(", ")}))if(value)put(`profile:${key}`,value);
+    for(const exp of resume.experiences){
+      put(`experience:${exp.id}`,[exp.type,exp.org,exp.title,exp.start,exp.end??"至今",exp.projectName??"",...exp.techStack].join("\n"));
+      for(const claim of exp.claims){put(claim.id,claim.text);allowedProfileEntryIds.push(claim.id);}
+    }
   }
+  for(const statement of activePersonalStatements(personalStatements))put(`statement:${statement.id}`,statement.text);
   return {sessionClaims,allowedProfileEntryIds};
 }
 export function createJdMatchTaskClient(options:TaskClientOptions={}){
@@ -87,11 +91,11 @@ export function createJdMatchTaskClient(options:TaskClientOptions={}){
     }
     return read(id,undefined,{expectedRevision:task.revision,consent:true,decisions:complete},"/jd-review");
   }
-  type ReportParams=Omit<Parameters<typeof match>[0],"matching">&{rawJd:string;resume:ProjectedResume};
+  type ReportParams=Omit<Parameters<typeof match>[0],"matching">&{rawJd:string;resume:ProjectedResume;personalStatements?:readonly PersonalStatement[]};
   async function report(params:ReportParams){
     const readiness=getJdMatchReadiness(params.resume);
     if(!readiness.ready)throw new AgentTaskClientError(readiness.message,"resume_not_ready");
-    const task=await match({...params,matching:{rawJd:params.rawJd,...jdMatchResumeMaterial(params.resume),reportRequested:true}});
+    const task=await match({...params,matching:{rawJd:params.rawJd,...jdMatchResumeMaterial(params.resume,params.personalStatements),reportRequested:true}});
     if(!task.result?.report)throw new AgentTaskClientError("完整报告尚未形成；原任务记录保留，没有另发模型请求。","jd_full_report_required",task.id);
     return {task,report:task.result.report};
   }
@@ -99,7 +103,7 @@ export function createJdMatchTaskClient(options:TaskClientOptions={}){
   async function findReport(params:Omit<ReportParams,"consent">){
     const lease=captureIdentityLease();lease.assert();
     if(!lease.ownerId||!getJdMatchReadiness(params.resume).ready)return undefined;
-    const matching=JdMatchMaterialSchema.parse({rawJd:params.rawJd,...jdMatchResumeMaterial(params.resume),reportRequested:true});
+    const matching=JdMatchMaterialSchema.parse({rawJd:params.rawJd,...jdMatchResumeMaterial(params.resume,params.personalStatements),reportRequested:true});
     const {task}=await existing({...params,matching});lease.assert();params.signal?.throwIfAborted();
     if(!task||!same(task.matching,matching)||!same(task.runtimeBinding,careerRuntimeBinding(params.runtime,params.preferredRuntimeId)))return undefined;
     assertTaskScope(task,params.rootScopeKey);

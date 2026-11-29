@@ -99,6 +99,8 @@ const client: UnderstandingClient = {
 };
 const emptyAccountState: ChatGptState = { profiles: [], usageUrl: "https://chatgpt.com/settings/usage", automaticBillingFallback: false };
 const chatGptClient: ChatGptClient = {
+  selectProfile: async () => emptyAccountState,
+  removeProfile: async () => ({ revocation: "no-local-session", state: emptyAccountState }),
   state: async () => emptyAccountState, models: async () => [], retry: async () => emptyAccountState,
   cancelSignIn: async () => emptyAccountState, signOut: async () => ({ remoteRevoked: true, state: emptyAccountState }),
   signIn: async () => { throw new Error("布局夹具不进行真实授权"); },

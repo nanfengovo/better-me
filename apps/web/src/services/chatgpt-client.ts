@@ -17,6 +17,14 @@ export class ChatGptClientError extends Error {
 
 const TRUSTED_EXTERNAL_ORIGINS = new Set(["https://auth.openai.com", "https://chatgpt.com"]);
 
+/** A single-use loopback launch keeps retained OpenID hints out of the renderer. */
+export function isChatGptSignInUrl(url: URL): boolean {
+  if (url.username || url.password || url.hash) return false;
+  if (url.origin === "https://auth.openai.com") return !url.searchParams.has("id_token_hint");
+  return url.protocol === "http:" && url.hostname === "127.0.0.1" && Boolean(url.port)
+    && !url.search && /^\/auth\/continue\/[A-Za-z0-9_-]{43}$/.test(url.pathname);
+}
+
 /**
  * Safely open an official OpenAI / ChatGPT URL in the user's system browser
  * (via Electron desktopApi.openExternal in BetterMe.app, or a detached browser tab in Web).
@@ -24,7 +32,8 @@ const TRUSTED_EXTERNAL_ORIGINS = new Set(["https://auth.openai.com", "https://ch
 export async function openChatGptExternalUrl(rawUrl: string): Promise<boolean> {
   let parsed: URL;
   try { parsed = new URL(rawUrl); } catch { return false; }
-  if (!TRUSTED_EXTERNAL_ORIGINS.has(parsed.origin) || parsed.username || parsed.password) return false;
+  if (parsed.username || parsed.password || parsed.searchParams.has("id_token_hint")) return false;
+  if (!TRUSTED_EXTERNAL_ORIGINS.has(parsed.origin) && !isChatGptSignInUrl(parsed)) return false;
   if (typeof window !== "undefined" && window.desktopApi?.openExternal) {
     await window.desktopApi.openExternal(parsed.href);
     return true;
@@ -40,13 +49,72 @@ export async function openChatGptExternalUrl(rawUrl: string): Promise<boolean> {
 export function notifyChatGptStateChanged(): void {
   if (typeof window !== "undefined") {
     window.dispatchEvent(new Event("betterme:chatgpt-state"));
+    try { window.localStorage.setItem("betterme.chatgpt-state-change", crypto.randomUUID()); } catch { /* Same-window notification still works. */ }
   }
 }
 
+export function onChatGptStateChanged(refresh: () => void) {
+  const storage = (event: StorageEvent) => { if (event.key === "betterme.chatgpt-state-change") refresh(); };
+  window.addEventListener("storage", storage);
+  window.addEventListener("betterme:chatgpt-state", refresh);
+  return () => {
+    window.removeEventListener("storage", storage);
+    window.removeEventListener("betterme:chatgpt-state", refresh);
+  };
+}
+
 export function createChatGptClient(options: { baseUrl?: string; fetch?: typeof fetch } = {}) {
+  let inflightState: { promise: Promise<z.output<typeof ChatGptStateSchema>>; controller: AbortController; waiters: number } | null = null;
+  const inflightModels = new Map<
+    string,
+    { promise: Promise<Array<z.output<typeof ChatGptModelSchema>>>; controller: AbortController; waiters: number }
+  >();
+
+  function attachCallerSignal<T>(
+    shared: { promise: Promise<T>; controller: AbortController; waiters: number },
+    callerSignal?: AbortSignal,
+  ): Promise<T> {
+    if (callerSignal?.aborted) {
+      return Promise.reject(callerSignal.reason ?? new DOMException("The operation was aborted.", "AbortError"));
+    }
+    shared.waiters += 1;
+    let released = false;
+    const release = (aborted: boolean) => {
+      if (released) return;
+      released = true;
+      shared.waiters = Math.max(0, shared.waiters - 1);
+      if (aborted && shared.waiters === 0) {
+        shared.controller.abort();
+      }
+    };
+    if (!callerSignal) {
+      return shared.promise.finally(() => release(false));
+    }
+    return new Promise<T>((resolve, reject) => {
+      const onAbort = () => {
+        release(true);
+        reject(callerSignal.reason ?? new DOMException("The operation was aborted.", "AbortError"));
+      };
+      callerSignal.addEventListener("abort", onAbort, { once: true });
+      shared.promise.then(
+        (val) => {
+          callerSignal.removeEventListener("abort", onAbort);
+          release(false);
+          resolve(val);
+        },
+        (err) => {
+          callerSignal.removeEventListener("abort", onAbort);
+          release(false);
+          reject(err);
+        },
+      );
+    });
+  }
+
   async function request<Schema extends z.ZodTypeAny>(route: string, schema: Schema, body?: unknown, signal?: AbortSignal): Promise<z.output<Schema>> {
     const connection = readRuntimeConnection();
-    const timeout = AbortSignal.timeout(30_000);
+    // Sign-out may include OIDC discovery and two bounded revocation attempts.
+    const timeout = AbortSignal.timeout(route === "/remove-profile" || route === "/sign-out" ? 120_000 : 30_000);
     try {
       const response = await ownedFetch(`${options.baseUrl ?? agentOrigin()}/api/v1/agent/chatgpt${route}`, {
         method: body === undefined ? "GET" : "POST", signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
@@ -67,7 +135,21 @@ export function createChatGptClient(options: { baseUrl?: string; fetch?: typeof 
     }
   }
   return {
-    state: (signal?: AbortSignal) => request("/state", ChatGptStateSchema, undefined, signal),
+    state: (signal?: AbortSignal) => {
+      if (!inflightState) {
+        const controller = new AbortController();
+        const entry = {
+          controller,
+          waiters: 0,
+          promise: request("/state", ChatGptStateSchema, undefined, controller.signal).finally(() => {
+            if (inflightState === entry) inflightState = null;
+          }),
+        };
+        void entry.promise.catch(() => undefined);
+        inflightState = entry;
+      }
+      return attachCallerSignal(inflightState, signal);
+    },
     signIn: (input?: string | ChatGptSignInOptions, signal?: AbortSignal) => {
       const body = typeof input === "string"
         ? { profileId: input }
@@ -81,8 +163,29 @@ export function createChatGptClient(options: { baseUrl?: string; fetch?: typeof 
     },
     cancelSignIn: (attemptId: string, signal?: AbortSignal) => request("/cancel-sign-in", ChatGptStateSchema, { attemptId }, signal),
     selectProfile: (profileId: string, signal?: AbortSignal) => request("/select-profile", ChatGptStateSchema, { profileId }, signal),
-    models: async (profileId: string, signal?: AbortSignal) => (await request("/models", z.object({ models: z.array(ChatGptModelSchema) }), { profileId }, signal)).models,
+    models: async (profileId: string, signal?: AbortSignal) => {
+      const trimmedId = profileId.trim();
+      if (!trimmedId) return [];
+      let entry = inflightModels.get(trimmedId);
+      if (!entry) {
+        const controller = new AbortController();
+        const created = {
+          controller,
+          waiters: 0,
+          promise: request("/models", z.object({ models: z.array(ChatGptModelSchema) }), { profileId: trimmedId }, controller.signal)
+            .then((res) => res.models)
+            .finally(() => {
+              if (inflightModels.get(trimmedId) === created) inflightModels.delete(trimmedId);
+            }),
+        };
+        void created.promise.catch(() => undefined);
+        inflightModels.set(trimmedId, created);
+        entry = created;
+      }
+      return attachCallerSignal(entry, signal);
+    },
     signOut: (profileId: string, signal?: AbortSignal) => request("/sign-out", z.object({ remoteRevoked: z.boolean(), state: ChatGptStateSchema }), { profileId }, signal),
+    removeProfile: (profileId: string, signal?: AbortSignal) => request("/remove-profile", z.object({ revocation: z.enum(["revoked", "unconfirmed", "no-local-session"]), state: ChatGptStateSchema }), { profileId }, signal),
     retry: (profileId: string, signal?: AbortSignal) => request("/retry", ChatGptStateSchema, { profileId }, signal),
     /** @deprecated Account inference is a task; state/sign-in/catalogue remain available. */
     respond: async (_input: ChatGptResponseRequest, _signal?: AbortSignal): Promise<{text:string;model:string;profileId:string}> => {

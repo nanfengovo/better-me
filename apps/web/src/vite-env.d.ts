@@ -1,5 +1,104 @@
 /// <reference types="vite/client" />
 
+export type MirrorDeviceType = "ios-continuity" | "android-scrcpy";
+
+export type MirrorActionKind = "home" | "back" | "switcher" | "spotlight";
+
+export interface IosStreamEngineStatus {
+  screenCaptureKitAvailable: boolean;
+  helperBinaryReady: boolean;
+  windowBounds?: { width: number; height: number } | null;
+}
+
+export interface AndroidMirrorDevice {
+  serial: string;
+  state: string;
+  model?: string;
+  product?: string;
+  transport: "usb" | "wifi";
+}
+
+export interface AndroidMirrorStatus {
+  adbInstalled: boolean;
+  scrcpyInstalled: boolean;
+  scrcpyVersion: string | null;
+  scrcpyServerPath: string | null;
+  devices: AndroidMirrorDevice[];
+}
+
+export interface HostDeviceMirrorStatus {
+  platform: string;
+  iphoneMirroringAppInstalled: boolean;
+  iphoneMirroringRunning: boolean;
+  iphoneMirroringWindowFound: boolean;
+  iphoneMirroringBundleId: "com.apple.ScreenContinuity";
+  quickTimeInstalled: boolean;
+  usbIosDevices: Array<{ name: string; serialSuffix?: string; productId?: string }>;
+  permissions: {
+    screenRecording: "granted" | "denied" | "unknown";
+    accessibility: "granted" | "denied" | "unknown";
+  };
+  iosStreamEngine?: IosStreamEngineStatus;
+  android?: AndroidMirrorStatus;
+  checkedAt: number;
+}
+
+export interface DesktopCaptureWindowSource {
+  id: string;
+  name: string;
+  isIphoneMirroring: boolean;
+  isQuickTime: boolean;
+}
+
+export interface MirrorCropInsets {
+  top: number;
+  bottom: number;
+  left: number;
+  right: number;
+}
+
+export type MirrorControlEvent =
+  | { type: "pointerDown"; nx: number; ny: number; button?: "left" | "right"; crop?: MirrorCropInsets }
+  | { type: "pointerMove"; nx: number; ny: number; buttons?: number; crop?: MirrorCropInsets }
+  | { type: "pointerUp"; nx: number; ny: number; button?: "left" | "right"; crop?: MirrorCropInsets }
+  | { type: "wheel"; nx: number; ny: number; deltaX: number; deltaY: number; crop?: MirrorCropInsets }
+  | {
+      type: "key";
+      key: string;
+      code?: string;
+      text?: string;
+      meta?: boolean;
+      ctrl?: boolean;
+      alt?: boolean;
+      shift?: boolean;
+    }
+  | { type: "text"; text: string }
+  | { type: "action"; action: MirrorActionKind };
+
+export interface DesktopIphoneMirrorApi {
+  getStatus: () => Promise<
+    HostDeviceMirrorStatus & {
+      helperReady: boolean;
+      helperError?: string;
+      remoteControlActive: boolean;
+      matchedSourceId: string | null;
+      sources: DesktopCaptureWindowSource[];
+    }
+  >;
+  launchMirroringApp: (target?: "iphone-mirroring" | "quicktime") => Promise<{
+    ok: boolean;
+    matchedSourceId: string | null;
+    error?: string;
+  }>;
+  listCaptureWindows: () => Promise<DesktopCaptureWindowSource[]>;
+  armDisplayCapture: (sourceId: string) => Promise<boolean>;
+  armUsbVideoCapture: () => Promise<boolean>;
+  disarmCapture: () => void;
+  openPrivacySettings: (pane: "screen-recording" | "accessibility") => Promise<{ ok: boolean; error?: string }>;
+  setRemoteControl: (enabled: boolean) => Promise<{ ok: boolean; active: boolean; error?: string }>;
+  sendControlEvent: (event: MirrorControlEvent) => Promise<{ ok: boolean; error?: string }>;
+}
+
 export interface DesktopBridgeApi {
   isElectron: true;
   platform: string;
@@ -17,6 +116,7 @@ export interface DesktopBridgeApi {
   armInventoryMicrophone?: () => Promise<boolean>;
   disarmInventoryMicrophone?: () => void;
   onThemeChange?: (callback: (theme: "dark" | "light") => void) => () => void;
+  iphoneMirror?: DesktopIphoneMirrorApi;
 }
 
 declare global {

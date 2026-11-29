@@ -1,6 +1,6 @@
 /** @jsxRuntime automatic */
 import { useUiPreferences } from "../lib/ui-preferences";
-import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { memo, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { DEFAULT_HIGHLIGHT_COLOR, getHighlightColor, splitStyledText, type TextStyleRange } from "@better-me/core";
 import { Bold, Italic, Underline, Highlighter, RemoveFormatting, Type, ChevronDown, Wand2, Gauge, MessageSquare } from "lucide-react";
 import { formatSelection, type TextStylePatch } from "../lib/text-formatting";
@@ -25,7 +25,7 @@ type Props = {
   onAskAgent?: (selectedText: string) => void;
 };
 
-export function TextFormattingField({ value, onChange, ranges = [], onStylesChange, label, placeholder, rows = 1, describedBy, writingKey, allowScaffolds = false, fieldLocale, onAskAgent }: Props) {
+export const TextFormattingField = memo(function TextFormattingField({ value, onChange, ranges = [], onStylesChange, label, placeholder, rows = 1, describedBy, writingKey, allowScaffolds = false, fieldLocale, onAskAgent }: Props) {
   const { t, locale } = useUiPreferences();
   const effectiveLocale = fieldLocale ?? locale;
 
@@ -45,11 +45,14 @@ export function TextFormattingField({ value, onChange, ranges = [], onStylesChan
   const colorOpen = colorSelection !== null && colorSelection.text === value;
   // A changed document permanently invalidates the captured range, even after undo.
   if (colorSelection && colorSelection.text !== value) setColorSelection(null);
-  let offset = 0;
-  const selectedStyles = splitStyledText(value, ranges).flatMap((segment) => {
-    const start = offset; offset += segment.text.length;
-    return start < selection.end && offset > selection.start ? [segment.style] : [];
-  });
+  let selectedStyles: ReturnType<typeof splitStyledText>[number]["style"][] = [];
+  if (hasSelection) {
+    let offset = 0;
+    selectedStyles = splitStyledText(value, ranges).flatMap((segment) => {
+      const start = offset; offset += segment.text.length;
+      return start < selection.end && offset > selection.start ? [segment.style] : [];
+    });
+  }
   const selectionStyle = (key: keyof TextStylePatch) => hasSelection && selectedStyles.length > 0 && selectedStyles.every((style) => Boolean(style[key]));
   const selectedColors = [...new Set(selectedStyles.filter((style) => style.highlight).map((style) => getHighlightColor(style)))];
   const fullyHighlighted = selectionStyle("highlight");
@@ -166,10 +169,11 @@ export function TextFormattingField({ value, onChange, ranges = [], onStylesChan
         </div>
       )}
       <textarea ref={ref} data-writing-key={writingKey} aria-label={label} aria-describedby={describedBy} value={value} onChange={(event) => onChange(event.target.value)} onSelect={(event) => {
-        const next = { start: event.currentTarget.selectionStart, end: event.currentTarget.selectionEnd };
-        setSelection(next);
-        if (colorSelection && (next.start !== colorSelection.start || next.end !== colorSelection.end)) setColorSelection(null);
+        const start = event.currentTarget.selectionStart;
+        const end = event.currentTarget.selectionEnd;
+        setSelection((prev) => (prev.start === start && prev.end === end ? prev : { start, end }));
+        if (colorSelection && (start !== colorSelection.start || end !== colorSelection.end)) setColorSelection(null);
       }} onKeyDown={handleKeyDown} rows={rows} placeholder={placeholder} />
     </div>
   );
-}
+});

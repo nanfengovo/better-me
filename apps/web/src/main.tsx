@@ -15,9 +15,9 @@ import "./themes/workspace-theme.css";
 import "./components/responsive-workspace.css";
 import "./components/studio-workbench.css";
 import "./components/studio-materials.css";
+import "./components/scroll-perf.css";
 import "./design-system/tokens.css";
 import "./design-system/primitives.css";
-import "./components/skill-evidence-atlas.css";
 
 const loadApp = () => import("./App").then(module => ({ default: module.App }));
 const PublicLanding = lazy(() => import("./components/PublicLanding").then(m => ({ default: m.PublicLanding })));

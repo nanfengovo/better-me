@@ -132,6 +132,16 @@ export function matchesShortcut(
   return eventKeyName(event) === parsed.key;
 }
 
+export function isEditableOrOverlayShortcutTarget(target: EventTarget | null): boolean {
+  if (!target || typeof (target as Element).closest !== "function") return false;
+  const element = target as Element;
+  return Boolean(
+    element.closest(
+      "input, textarea, select, [contenteditable='true'], [contenteditable=''], .agent-sidebar, [role='dialog'], [aria-modal='true'], .os-settings-window, .confirmation-dialog",
+    ),
+  );
+}
+
 const MODIFIER_ONLY_KEYS = new Set(["control", "meta", "shift", "alt", "os", "altgraph"]);
 
 export function eventToShortcutSpec(

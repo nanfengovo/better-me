@@ -62,14 +62,14 @@ export function AgentJdDetailsView({
           <button
             type="button"
             onClick={onToggleFold}
-            className={`agent-btn-press text-[11px] flex items-center gap-1 px-2.5 py-1 rounded-lg border cursor-pointer transition ${
+            className={`agent-btn-press text-[11px] inline-flex h-7 items-center gap-1 px-2.5 rounded-lg border cursor-pointer transition-[background-color,border-color,color,transform] duration-150 ${
               isDark
                 ? "text-[var(--ui-text-secondary,#c7cad4)] hover:text-white border-[var(--ui-border,#484b58)] bg-[var(--ui-surface-soft,#363842)] hover:bg-[var(--ui-hover,#41434e)]"
                 : "text-slate-600 hover:text-slate-900 border-slate-200 bg-white shadow-2xs"
             }`}
             title={isJobSpecFolded ? t("展开岗位JD要求", "Expand Job Spec") : t("收起岗位JD要求", "Collapse Job Spec")}
           >
-            <ChevronDown size={12} className={`transition-transform duration-200 ${isJobSpecFolded ? "-rotate-90" : ""}`} />
+            <ChevronDown size={12} className={`transition-transform duration-[180ms] ease-[cubic-bezier(0.23,1,0.32,1)] ${isJobSpecFolded ? "-rotate-90" : ""}`} />
             <span>{isJobSpecFolded ? t("展开JD", "Expand") : t("收起JD", "Collapse")}</span>
           </button>
 
@@ -77,7 +77,7 @@ export function AgentJdDetailsView({
             <button
               type="button"
               onClick={() => onCopy(currentJobView.description, "raw-jd")}
-              className={`agent-btn-press text-[11px] flex items-center gap-1 px-2.5 py-1 rounded-lg border cursor-pointer transition ${
+              className={`agent-btn-press text-[11px] inline-flex h-7 items-center gap-1 px-2.5 rounded-lg border cursor-pointer transition-[background-color,border-color,color,transform] duration-150 ${
                 isDark
                   ? "text-[var(--ui-text-secondary,#c7cad4)] hover:text-white border-[var(--ui-border,#484b58)] bg-[var(--ui-surface-soft,#363842)] hover:bg-[var(--ui-hover,#41434e)]"
                   : "text-slate-600 hover:text-slate-900 border-slate-200 bg-white shadow-2xs"
@@ -131,7 +131,7 @@ export function AgentJdDetailsView({
                   {matched.map((tech) => (
                     <span
                       key={tech}
-                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium border font-mono transition shadow-2xs ${
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium border font-mono transition-colors duration-150 shadow-2xs ${
                         isDark
                           ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/35 shadow-[0_0_8px_rgba(16,185,129,0.15)]"
                           : "bg-emerald-50 text-emerald-800 border-emerald-300"
@@ -144,7 +144,7 @@ export function AgentJdDetailsView({
                   {unmatched.map((tech) => (
                     <span
                       key={tech}
-                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium border font-mono transition ${
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium border font-mono transition-colors duration-150 ${
                         isDark
                           ? "bg-[var(--ui-surface-raised,#2e3038)] text-[var(--ui-text-secondary,#c7cad4)] border-[var(--ui-border,#484b58)] hover:border-[var(--ui-border-strong,#656877)]"
                           : "bg-slate-50 text-slate-700 border-slate-200 hover:border-slate-300"
@@ -178,7 +178,7 @@ export function AgentJdDetailsView({
               {displayResponsibilities.map((item, idx) => (
                 <div
                   key={idx}
-                  className={`p-3 rounded-xl border transition-all duration-150 flex items-start gap-2.5 ${
+                  className={`p-3 rounded-xl border transition-colors duration-150 flex items-start gap-2.5 ${
                     isDark
                       ? "bg-[var(--ui-surface-raised,#2e3038)] border-[var(--ui-border,#484b58)] hover:border-[var(--ui-border-strong,#656877)] text-[var(--ui-text-secondary,#c7cad4)]"
                       : "bg-slate-50/80 border-slate-200/80 hover:border-slate-300 text-slate-800 shadow-2xs"
@@ -221,7 +221,7 @@ export function AgentJdDetailsView({
                 return (
                   <div
                     key={idx}
-                    className={`p-3 rounded-xl border transition-all duration-150 flex items-start gap-2.5 ${
+                    className={`p-3 rounded-xl border transition-colors duration-150 flex items-start gap-2.5 ${
                       isVerified
                         ? isDark
                           ? "bg-emerald-950/20 border-emerald-500/30 text-emerald-200"

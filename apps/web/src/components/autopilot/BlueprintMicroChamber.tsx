@@ -26,20 +26,20 @@ export function BlueprintMicroChamber({
     <div
       style={{
         backgroundColor: isLight
-          ? isSpotlight ? "#ECFDF5" : "#EBF1F6"
-          : isSpotlight ? "#020810" : "#03060A",
+          ? isSpotlight ? "#E6F1FC" : "#EDF3FA"
+          : isSpotlight ? "#0E1A2C" : "#0D1420",
         boxShadow: isLight
           ? isSpotlight
-            ? "inset 0 3px 6px -1px rgba(6, 95, 70, 0.18), inset 0 1px 2px rgba(6, 95, 70, 0.15), 0 0 12px rgba(16, 185, 129, 0.22), 0 1px 0 rgba(255, 255, 255, 0.95)"
-            : "inset 0 3px 6px -1px rgba(15, 23, 42, 0.18), inset 0 1px 2px rgba(15, 23, 42, 0.15), inset 0 0 0 1px rgba(15, 23, 42, 0.06), 0 1px 0 rgba(255, 255, 255, 0.95)"
+            ? "inset 0 2px 6px -1px rgba(19, 124, 239, 0.16), 0 0 12px rgba(19, 124, 239, 0.14), 0 1px 0 rgba(255, 255, 255, 0.96)"
+            : "inset 0 2px 5px -1px rgba(15, 23, 42, 0.10), inset 0 0 0 1px rgba(148, 163, 184, 0.16), 0 1px 0 rgba(255, 255, 255, 0.94)"
           : isSpotlight
-            ? "inset 0 4px 10px rgba(0, 0, 0, 0.98), inset 0 1px 4px rgba(0, 0, 0, 0.95), 0 0 16px rgba(56, 189, 248, 0.25), 0 1px 0 rgba(255, 255, 255, 0.12)"
-            : "inset 0 4px 10px rgba(0, 0, 0, 0.98), inset 0 1px 4px rgba(0, 0, 0, 0.95), inset 0 0 0 1px rgba(255, 255, 255, 0.03), 0 1px 0 rgba(255, 255, 255, 0.08)",
+            ? "inset 0 3px 10px rgba(4, 8, 18, 0.84), 0 0 14px rgba(60, 178, 217, 0.22), 0 1px 0 rgba(255, 255, 255, 0.14)"
+            : "inset 0 3px 10px rgba(4, 8, 18, 0.78), inset 0 0 0 1px rgba(255, 255, 255, 0.04), 0 1px 0 rgba(255, 255, 255, 0.08)",
         border: isLight
-          ? isSpotlight ? "1px solid rgba(16, 185, 129, 0.5)" : "1px solid rgba(203, 213, 225, 0.8)"
-          : isSpotlight ? "1px solid rgba(56, 189, 248, 0.45)" : "1px solid rgba(0, 0, 0, 0.9)",
+          ? isSpotlight ? "1px solid rgba(19, 124, 239, 0.36)" : "1px solid rgba(203, 213, 225, 0.72)"
+          : isSpotlight ? "1px solid rgba(60, 178, 217, 0.42)" : "1px solid rgba(255, 255, 255, 0.07)",
       }}
-      className="relative w-full h-[52px] rounded-lg overflow-hidden flex items-center justify-between px-2.5 py-1 transition-all duration-300"
+      className="relative w-full h-[52px] rounded-lg overflow-hidden flex items-center justify-between px-2.5 py-1 transition-[border-color,opacity] duration-180"
     >
       <div
         style={{
@@ -303,7 +303,7 @@ export function BlueprintMicroChamber({
           boxShadow: isSpotlight ? `0 0 10px ${cSecondary}55` : "none",
           animation: isSpotlight ? "ap-glow-pulse 2s ease-in-out infinite" : undefined,
         }}
-        className="relative z-10 w-[18px] h-[18px] rounded-[5px] flex items-center justify-center border shrink-0 transition-all"
+        className="relative z-10 w-[18px] h-[18px] rounded-[5px] flex items-center justify-center border shrink-0 transition-[border-color,opacity,transform] duration-150"
       >
         <Check className="w-2.5 h-2.5 stroke-[2.8]" />
       </div>

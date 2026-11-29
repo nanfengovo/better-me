@@ -1,9 +1,52 @@
 import { useUiPreferences } from "../lib/ui-preferences";
-import { useState } from "react";
-import { ArrowUpRight, BookOpen } from "lucide-react";
+import { useState, type PointerEvent } from "react";
+import { ArrowUpRight, BookOpen, BriefcaseBusiness, ChevronRight, FileText, Globe, MessageSquareText } from "lucide-react";
 import { FilterBar, PageHeader, StatusPill } from "../design-system";
 import "./opportunities.css";
+import "./knowledge-hub.css";
 
+const resourceSpotlightFrames = new WeakMap<HTMLElement, number>();
+function isResourceReducedMotion(target?: HTMLElement) {
+  return typeof document !== "undefined" && (
+    document.documentElement.dataset.reduceMotion === "true" ||
+    document.documentElement.dataset.reducedMotion === "true" ||
+    Boolean(target?.closest('[data-reduced-motion="true"]')) ||
+    window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true
+  );
+}
+
+function handleSpotlightMove(event: PointerEvent<HTMLElement>) {
+  if (event.pointerType === "touch" || isResourceReducedMotion(event.currentTarget)) return;
+  const target = event.currentTarget;
+  const clientX = event.clientX;
+  const clientY = event.clientY;
+  if (resourceSpotlightFrames.has(target)) return;
+  const frame = requestAnimationFrame(() => {
+    resourceSpotlightFrames.delete(target);
+    const rect = target.getBoundingClientRect();
+    target.style.setProperty("--spot-x", `${clientX - rect.left}px`);
+    target.style.setProperty("--spot-y", `${clientY - rect.top}px`);
+    target.style.setProperty("--spot-opacity", "1");
+  });
+  resourceSpotlightFrames.set(target, frame);
+}
+
+function handleSpotlightLeave(event: PointerEvent<HTMLElement>) {
+  const target = event.currentTarget;
+  const pending = resourceSpotlightFrames.get(target);
+  if (pending !== undefined) {
+    cancelAnimationFrame(pending);
+    resourceSpotlightFrames.delete(target);
+  }
+  target.style.setProperty("--spot-opacity", "0");
+}
+
+const CATEGORY_ICONS = {
+  jobs: BriefcaseBusiness,
+  resume: FileText,
+  interview: MessageSquareText,
+  overseas: Globe,
+} as const;
 
 export function ResourceLibrary() {
   const { t } = useUiPreferences();
@@ -57,11 +100,30 @@ export function ResourceLibrary() {
       }
       meta={<span role="status">{t(`找到 ${filtered.length} 条资料`, `${filtered.length} resources found`)}</span>}
     />
-    <div className="resource-grid">{filtered.map(resource => <article className="resource-card" key={resource.url}>
-      <span>{CATEGORIES[resource.category]}</span><h2>{resource.name}</h2><p>{resource.description}</p>
-      {resource.url.includes("Hopetree") ? <p className="workspace-notice">{resource.context}</p> : <details><summary>{t("适用说明", "Usage notes")}</summary><p>{resource.context}</p></details>}
-      <a href={resource.url} target="_blank" rel="noopener noreferrer" aria-label={t(`打开 ${resource.name}（新窗口）`, `Open ${resource.name} (new window)`)}>{t("查看原项目", "View source project")} · {new URL(resource.url).hostname}<ArrowUpRight size={14} /></a>
-    </article>)}</div>
-    {!filtered.length && <p>{t("没有匹配资料。请更换关键词或分类。", "No matches. Try another keyword or category.")}</p>}
+    <div className="resource-grid">{filtered.map(resource => {
+      const CategoryIcon = CATEGORY_ICONS[resource.category];
+      return <article
+        className="resource-card bm-bento-card bm-spotlight-card bm-card-pattern-dots"
+        data-category={resource.category}
+        key={resource.url}
+        onPointerMove={handleSpotlightMove}
+        onPointerLeave={handleSpotlightLeave}
+      >
+        <div className="resource-card-head">
+          <span className="resource-icon-well bm-icon-well" aria-hidden="true">
+            <CategoryIcon size={20} strokeWidth={1.75} />
+          </span>
+          <span className="resource-category-pill">{CATEGORIES[resource.category]}</span>
+        </div>
+        <h2>{resource.name}</h2>
+        <p className="resource-card-desc">{resource.description}</p>
+        {resource.url.includes("Hopetree") ? <p className="workspace-notice resource-notice">{resource.context}</p> : <details className="resource-details"><summary><ChevronRight size={14} strokeWidth={1.75} className="bm-details-chevron" aria-hidden="true" /><span>{t("适用说明", "Usage notes")}</span></summary><p>{resource.context}</p></details>}
+        <hr className="resource-glow-divider bm-glow-divider" aria-hidden="true" />
+        <div className="resource-card-footer">
+          <a href={resource.url} target="_blank" rel="noopener noreferrer" aria-label={t(`打开 ${resource.name}（新窗口）`, `Open ${resource.name} (new window)`)}><span>{t("查看原项目", "View source project")} · {new URL(resource.url).hostname}</span><ArrowUpRight size={14} /></a>
+        </div>
+      </article>;
+    })}</div>
+    {!filtered.length && <p className="resource-empty">{t("没有匹配资料。请更换关键词或分类。", "No matches. Try another keyword or category.")}</p>}
   </section>;
 }

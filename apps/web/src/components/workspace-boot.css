@@ -1,15 +1,95 @@
-.workspace-boot{position:fixed;inset:0;z-index:10000;display:grid;place-items:center;background:#000;color:#f5f5f7;animation:workspace-boot-away .35s 1.45s ease both}
-.workspace-boot-center{display:flex;flex-direction:column;align-items:center;gap:18px;animation:workspace-boot-appear .45s ease both}
-.workspace-boot-center>svg{color:#c0eddf}
-.workspace-boot-name{font-size:20px;font-weight:500;letter-spacing:-.5px}
-.workspace-boot-track{width:154px;height:3px;margin-top:24px;background:#343436;border-radius:8px;overflow:hidden}
-.workspace-boot-track span{display:block;width:100%;height:100%;background:#e6e6e8;transform-origin:left;animation:workspace-boot-fill 1.4s cubic-bezier(.25,.65,.3,1) both}
-.workspace-boot-center p{font-size:12px;color:#a1a1a6;margin:0}
-.workspace-boot>button{position:absolute;bottom:max(32px,env(safe-area-inset-bottom));padding:10px 18px;min-height:44px;background:transparent;border:1px solid #363638;border-radius:24px;color:#c5c5ca;font:inherit;font-size:12px;cursor:pointer}
-.workspace-boot>button:hover{background:#1d1d1f;color:#fff}
-.workspace-boot>button:focus-visible{outline:2px solid #c0eddf;outline-offset:4px}
-@keyframes workspace-boot-appear{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:translateY(0)}}
-@keyframes workspace-boot-fill{from{transform:scaleX(0)}to{transform:scaleX(1)}}
-@keyframes workspace-boot-away{to{opacity:0}}
-@media(prefers-reduced-motion:reduce){.workspace-boot,.workspace-boot-center,.workspace-boot-track span{animation:none}}
-@media print{.workspace-boot{display:none!important}}
+.workspace-boot,
+html body .workspace-boot[role="dialog"] {
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+  display: grid;
+  place-items: center;
+  background: radial-gradient(640px 420px at 50% 42%, rgba(14, 165, 233, 0.14), transparent 70%), #F1F5FB !important;
+  color: #0F172A !important;
+  border: 0 !important;
+  box-shadow: none !important;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "PingFang SC", sans-serif;
+  animation: workspace-boot-away 0.35s 1.45s ease both;
+}
+html[data-theme="dark"] body .workspace-boot[role="dialog"],
+html[data-theme="dark"] .workspace-boot {
+  background: radial-gradient(640px 420px at 50% 42%, rgba(56, 189, 248, 0.16), transparent 70%), #080B17 !important;
+  color: #F8FAFC !important;
+}
+.workspace-boot-center {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 18px;
+  animation: workspace-boot-appear 0.45s ease both;
+}
+.workspace-boot-center > svg { color: #0284C7; }
+html[data-theme="dark"] .workspace-boot-center > svg { color: #7DD3FC; }
+.workspace-boot-name { font-size: 20px; font-weight: 680; letter-spacing: -0.025em; color: inherit; }
+.workspace-boot-track {
+  width: 160px;
+  height: 4px;
+  margin-top: 22px;
+  background: rgba(15, 23, 42, 0.14);
+  border-radius: 999px;
+  overflow: hidden;
+}
+html[data-theme="dark"] .workspace-boot-track {
+  background: rgba(255, 255, 255, 0.16);
+}
+.workspace-boot-track span {
+  display: block;
+  width: 100%;
+  height: 100%;
+  background: linear-gradient(90deg, #137cef 0%, #53cdef 55%, #818cf8 100%);
+  transform-origin: left;
+  animation: workspace-boot-fill 1.4s cubic-bezier(0.25, 0.65, 0.3, 1) both;
+}
+.workspace-boot-center p {
+  font-size: 13px;
+  font-weight: 560;
+  color: #1E293B;
+  margin: 0;
+}
+html[data-theme="dark"] .workspace-boot-center p {
+  color: #E2E8F0;
+}
+.workspace-boot > button {
+  position: absolute;
+  bottom: max(32px, env(safe-area-inset-bottom));
+  padding: 10px 20px;
+  min-height: 44px;
+  background: #FFFFFF;
+  border: 1px solid #94A3B8;
+  border-radius: 9999px;
+  color: #0F172A;
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.08);
+  backdrop-filter: blur(12px);
+}
+.workspace-boot > button:hover {
+  background: #F8FAFC;
+  border-color: #64748B;
+  color: #0F172A;
+}
+html[data-theme="dark"] .workspace-boot > button {
+  background: rgba(30, 41, 59, 0.92);
+  border-color: rgba(148, 163, 184, 0.48);
+  color: #F8FAFC;
+  box-shadow: 0 8px 20px rgba(2, 6, 23, 0.45);
+}
+html[data-theme="dark"] .workspace-boot > button:hover {
+  background: rgba(51, 65, 85, 0.96);
+  border-color: rgba(203, 213, 225, 0.65);
+  color: #FFFFFF;
+}
+.workspace-boot > button:focus-visible { outline: 2px solid #53cdef; outline-offset: 4px; }
+@keyframes workspace-boot-appear { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
+@keyframes workspace-boot-fill { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+@keyframes workspace-boot-away { to { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .workspace-boot, .workspace-boot-center, .workspace-boot-track span { animation: none; } }
+@media print { .workspace-boot { display: none !important; } }

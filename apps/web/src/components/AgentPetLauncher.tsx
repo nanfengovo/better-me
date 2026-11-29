@@ -684,7 +684,6 @@ export const AgentPetLauncher = forwardRef<HTMLButtonElement, AgentPetLauncherPr
     const [customMedia, setCustomMedia] = useState<Partial<Record<AgentPetState, PetCustomMediaItem>>>({});
     const [studioFeedback, setStudioFeedback] = useState<string | null>(null);
     const [copiedKind, setCopiedKind] = useState<"image" | "video" | null>(null);
-    const [tilt, setTilt] = useState({ rx: 0, ry: 0, ex: 0, ey: 0, lx: 36, ly: 24 });
 
     const strokeScore = useRef(0);
     const lastPointerX = useRef<number | null>(null);
@@ -808,35 +807,112 @@ export const AgentPetLauncher = forwardRef<HTMLButtonElement, AgentPetLauncherPr
       resetIdleSleepTimer();
     }, [resetIdleSleepTimer]);
 
-    // Cursor tracking for gentle 3D tilt (reduced subtlety for photo-real media pets)
+    // Allow Dock / Control Center to open the 3D Pet Studio popover directly
+    useEffect(() => {
+      if (typeof window === "undefined") return;
+      const onOpenStudio = () => {
+        resetIdleSleepTimer();
+        setWardrobeOpen(true);
+      };
+      window.addEventListener("betterme:open-pet-studio", onOpenStudio);
+      return () => window.removeEventListener("betterme:open-pet-studio", onOpenStudio);
+    }, [resetIdleSleepTimer]);
+
+    // Resolve live state machine
+    const autoState: AgentPetState = deepThinking && running > 0
+      ? "deep_thinking"
+      : running > 0
+        ? "thinking"
+        : hasError
+          ? "tired"
+          : isResting
+            ? "resting"
+            : autoHeadTurn
+              ? "head_turn"
+              : "idle";
+
+    const effectiveState: AgentPetState = wardrobeOpen && studioPreviewState
+      ? studioPreviewState
+      : transientState ?? autoState;
+
+    const studioSelectedState: AgentPetState = studioPreviewState ?? effectiveState;
+
+    // Increment playback token on state/pet changes so animated WebPs always start cleanly at Frame 0
+    const [playToken, setPlayToken] = useState(0);
+    const prevPlayKeyRef = useRef(`${currentPet.id}:${effectiveState}`);
+    useEffect(() => {
+      const nextKey = `${currentPet.id}:${effectiveState}`;
+      if (nextKey !== prevPlayKeyRef.current) {
+        const prev = prevPlayKeyRef.current;
+        prevPlayKeyRef.current = nextKey;
+        const isReturnToIdle =
+          prev === `${currentPet.id}:head_turn` && effectiveState === "idle";
+        if (!isReturnToIdle) {
+          setPlayToken((n) => n + 1);
+        }
+      }
+    }, [currentPet.id, effectiveState]);
+
+    // Resolve media source: custom clip for active state > built-in Pixar media pack > vector fallback
+    const activeCustomClip = customMedia[effectiveState];
+    const resolvedMedia: ResolvedMediaSource | null = activeCustomClip
+      ? {
+          url: activeCustomClip.url,
+          kind: activeCustomClip.kind,
+          poster: builtInPack?.poster,
+        }
+      : builtInPack
+        ? {
+            url: playToken > 0 && effectiveState !== "idle" ? `${builtInPack.states[effectiveState]}?p=${playToken}` : builtInPack.states[effectiveState],
+            kind: "image",
+            poster: builtInPack.poster,
+          }
+        : null;
+
+    const isMediaMode = Boolean(resolvedMedia);
+    const isMediaModeRef = useRef(isMediaMode);
+    isMediaModeRef.current = isMediaMode;
+
+    // Cursor tracking for gentle 3D tilt: mutate CSS variables via ref without React re-renders
     useEffect(() => {
       if (open || reducedMotion || typeof window === "undefined") return;
       let raf = 0;
+      let cachedRect: DOMRect | null = null;
+      const invalidateRect = () => { cachedRect = null; };
+      const ro = typeof ResizeObserver === "function" && dockRef.current ? new ResizeObserver(invalidateRect) : null;
+      if (ro && dockRef.current) ro.observe(dockRef.current);
+      window.addEventListener("resize", invalidateRect, { passive: true });
+      let lastRx = "", lastRy = "", lastEx = "", lastEy = "";
       const onMove = (event: globalThis.MouseEvent) => {
         if (raf) return;
         raf = window.requestAnimationFrame(() => {
           raf = 0;
           const node = dockRef.current;
           if (!node) return;
-          const rect = node.getBoundingClientRect();
+          const rect = cachedRect ?? (cachedRect = node.getBoundingClientRect());
           if (!rect.width || !rect.height) return;
           const cx = rect.left + rect.width / 2;
           const cy = rect.top + rect.height / 2;
           const dx = Math.max(-1, Math.min(1, (event.clientX - cx) / 280));
           const dy = Math.max(-1, Math.min(1, (event.clientY - cy) / 280));
-          setTilt({
-            rx: Number((-dy * 14).toFixed(2)),
-            ry: Number((dx * 16).toFixed(2)),
-            ex: Number((dx * 3.6).toFixed(2)),
-            ey: Number((dy * 3.0).toFixed(2)),
-            lx: Math.round(36 - dx * 22),
-            ly: Math.round(24 - dy * 18),
-          });
+          const rawRx = -dy * 14;
+          const rawRy = dx * 16;
+          const media = isMediaModeRef.current;
+          const rxStr = `${(media ? rawRx * 0.35 : rawRx).toFixed(2)}deg`;
+          const ryStr = `${(media ? rawRy * 0.4 : rawRy).toFixed(2)}deg`;
+          const exStr = `${(dx * 3.6).toFixed(2)}px`;
+          const eyStr = `${(dy * 3.0).toFixed(2)}px`;
+          if (rxStr !== lastRx) { lastRx = rxStr; node.style.setProperty("--pet-rx", rxStr); }
+          if (ryStr !== lastRy) { lastRy = ryStr; node.style.setProperty("--pet-ry", ryStr); }
+          if (exStr !== lastEx) { lastEx = exStr; node.style.setProperty("--pet-eye-x", exStr); }
+          if (eyStr !== lastEy) { lastEy = eyStr; node.style.setProperty("--pet-eye-y", eyStr); }
         });
       };
       window.addEventListener("mousemove", onMove, { passive: true });
       return () => {
         window.removeEventListener("mousemove", onMove);
+        window.removeEventListener("resize", invalidateRect);
+        ro?.disconnect();
         if (raf) window.cancelAnimationFrame(raf);
       };
     }, [open, reducedMotion]);
@@ -864,55 +940,6 @@ export const AgentPetLauncher = forwardRef<HTMLButtonElement, AgentPetLauncherPr
         document.removeEventListener("keydown", onKey);
       };
     }, [wardrobeOpen]);
-
-    // Resolve live state machine
-    const autoState: AgentPetState = deepThinking && running > 0
-      ? "deep_thinking"
-      : running > 0
-        ? "thinking"
-        : hasError
-          ? "tired"
-          : isResting
-            ? "resting"
-            : autoHeadTurn
-              ? "head_turn"
-              : "idle";
-
-    const effectiveState: AgentPetState = wardrobeOpen && studioPreviewState
-      ? studioPreviewState
-      : transientState ?? autoState;
-
-    const studioSelectedState: AgentPetState = studioPreviewState ?? effectiveState;
-
-    // Increment a per-entry playback token whenever (petId, effectiveState) changes so
-    // animated WebPs ALWAYS restart cleanly at Frame 0 (clean head -> growth transition!).
-    const [playToken, setPlayToken] = useState(0);
-    const prevPlayKeyRef = useRef(`${currentPet.id}:${effectiveState}`);
-    useEffect(() => {
-      const nextKey = `${currentPet.id}:${effectiveState}`;
-      if (nextKey !== prevPlayKeyRef.current) {
-        prevPlayKeyRef.current = nextKey;
-        setPlayToken((n) => n + 1);
-      }
-    }, [currentPet.id, effectiveState]);
-
-    // Resolve media source: custom clip for active state > built-in Pixar media pack > vector fallback
-    const activeCustomClip = customMedia[effectiveState];
-    const resolvedMedia: ResolvedMediaSource | null = activeCustomClip
-      ? {
-          url: activeCustomClip.url,
-          kind: activeCustomClip.kind,
-          poster: builtInPack?.poster,
-        }
-      : builtInPack
-        ? {
-            url: playToken > 0 ? `${builtInPack.states[effectiveState]}?p=${playToken}` : builtInPack.states[effectiveState],
-            kind: "image",
-            poster: builtInPack.poster,
-          }
-        : null;
-
-    const isMediaMode = Boolean(resolvedMedia);
     const isHappyOrCelebrate = effectiveState === "happy" || effectiveState === "high_five";
     const isWorkingState = effectiveState === "thinking" || effectiveState === "deep_thinking";
 
@@ -1021,10 +1048,10 @@ export const AgentPetLauncher = forwardRef<HTMLButtonElement, AgentPetLauncherPr
     }
 
     const styleVars = {
-      "--pet-rx": `${isMediaMode ? Number((tilt.rx * 0.35).toFixed(2)) : tilt.rx}deg`,
-      "--pet-ry": `${isMediaMode ? Number((tilt.ry * 0.4).toFixed(2)) : tilt.ry}deg`,
-      "--pet-eye-x": `${tilt.ex}px`,
-      "--pet-eye-y": `${tilt.ey}px`,
+      "--pet-rx": "0deg",
+      "--pet-ry": "0deg",
+      "--pet-eye-x": "0px",
+      "--pet-eye-y": "0px",
     } as CSSProperties;
 
     const stateMeta = AGENT_PET_STATE_META[effectiveState];
@@ -1048,7 +1075,7 @@ export const AgentPetLauncher = forwardRef<HTMLButtonElement, AgentPetLauncherPr
         hidden={open}
         data-pet-id={currentPet.id}
         data-pet-state={effectiveState}
-        className={`agent-pet-dock no-print ${isMediaMode ? "is-media-pet" : ""} ${hovered || wardrobeOpen ? "is-hovered" : ""} ${isHappyOrCelebrate ? "is-purring" : ""} ${isWorkingState ? "is-working" : ""}`}
+        className={`agent-pet-dock no-print ${isMediaMode ? "is-media-pet" : ""} ${hovered || wardrobeOpen ? "is-hovered" : ""} ${wardrobeOpen ? "is-studio-open" : ""} ${isHappyOrCelebrate ? "is-purring" : ""} ${isWorkingState ? "is-working" : ""}`}
         style={styleVars}
       >
         {/* Hidden file picker for custom per-state MP4 / WebM / WebP / GIF clips */}
@@ -1345,6 +1372,13 @@ export const AgentPetLauncher = forwardRef<HTMLButtonElement, AgentPetLauncherPr
             lastPointerX.current = null;
             strokeScore.current = 0;
           }}
+          onFocus={() => {
+            setHovered(true);
+            resetIdleSleepTimer();
+          }}
+          onBlur={() => {
+            setHovered(false);
+          }}
           onMouseMove={handlePetPointerMove}
           onContextMenu={(event) => {
             event.preventDefault();
@@ -1370,8 +1404,8 @@ export const AgentPetLauncher = forwardRef<HTMLButtonElement, AgentPetLauncherPr
               accessory={agentPetAccessory}
               happy={isHappyOrCelebrate || blinking}
               working={isWorkingState}
-              lightX={tilt.lx}
-              lightY={tilt.ly}
+              lightX={34}
+              lightY={24}
             />
           )}
           {running > 0 && <span className="agent-pet-running-badge">{running}</span>}

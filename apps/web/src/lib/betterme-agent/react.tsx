@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useState, useSyncExternalStore, t
 import { BetterMeAgent } from "./kernel";
 import { IndexedDbAgentRepository, createOwnedAgentRepository, type AgentRepository } from "./storage";
 import { currentPrincipal } from "../identity";
+import { isStaticPublicPreview } from "../runtime-mode";
 import { defaultUnderstandingClient, type UnderstandingClient } from "../../services/understanding-client";
 import { AgentRoutingProvider } from "../agent-routing";
 
@@ -11,7 +12,7 @@ const instances = new WeakMap<AgentRepository, Map<string, BetterMeAgent>>();
 export function BetterMeAgentProvider({ workspaceKey, children, repository: provided, understandingClient = defaultUnderstandingClient }: {
   workspaceKey: string; children: ReactNode; repository?: AgentRepository; understandingClient?: UnderstandingClient;
 }) {
-  const [store] = useState(() => provided ?? (currentPrincipal() ? createOwnedAgentRepository() : repository));
+  const [store] = useState(() => provided ?? (currentPrincipal() && !isStaticPublicPreview() ? createOwnedAgentRepository() : repository));
   return <AgentScope key={workspaceKey} {...{ workspaceKey, store, understandingClient }}>{children}</AgentScope>;
 }
 function AgentScope({ workspaceKey, store, understandingClient, children }: { workspaceKey: string; store: AgentRepository; understandingClient: UnderstandingClient; children: ReactNode }) {
@@ -23,6 +24,7 @@ function AgentScope({ workspaceKey, store, understandingClient, children }: { wo
     return existing;
   });
   useEffect(() => {
+    if (isStaticPublicPreview()) return;
     // Remote project work lives in Agent Host. Polling here survives every view change.
     const timer = setInterval(() => { void agent.refreshUnderstanding(); }, 3000);
     return () => clearInterval(timer);
@@ -32,7 +34,7 @@ function AgentScope({ workspaceKey, store, understandingClient, children }: { wo
     window.addEventListener("betterme:before-sign-out", prepare);
     return () => window.removeEventListener("betterme:before-sign-out", prepare);
   }, [agent]);
-  return <Context.Provider value={agent}><AgentRoutingProvider onSelectionChange={() => agent.cancelModelOperations()}>{children}</AgentRoutingProvider></Context.Provider>;
+  return <Context.Provider value={agent}><AgentRoutingProvider>{children}</AgentRoutingProvider></Context.Provider>;
 }
 const noSubscribe = () => () => {};
 const noSnapshot = () => undefined;

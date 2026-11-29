@@ -1,5 +1,5 @@
 import {useEffect,useRef,useState} from "react";
-import {CareerTaskBudgetSchema,type CareerTaskBudget} from "@better-me/agent-contracts";
+import {CareerTaskBudgetSchema,PROJECT_PREPARATION_RUNTIME,type CareerTaskBudget} from "@better-me/agent-contracts";
 import {defaultTaskLedgerClient} from "../services/agent-task-scope";
 import {captureIdentityLease,currentPrincipal} from "../lib/identity";
 import {TaskOutputArtifacts} from "./TaskOutputArtifacts";
@@ -26,12 +26,13 @@ export function AgentTaskLedger({rootScopeKey,client=defaultTaskLedgerClient}:{r
   const root=ledger?.root,totals=root?.rootLedger,valid=CareerTaskBudgetSchema.safeParse(budget),token=JSON.stringify([root?.id,root?.revision,budget]),running=ledger?.members.some(task=>task.status==="running");
   const changed=!!root&&!!budget&&JSON.stringify(budget)!==JSON.stringify(root.budget);
   const outputTasks=ledger?.members.filter(task=>"outputArtifacts"in task&&task.outputArtifacts?.length)??[];
+  const taskModels=[...new Map((ledger?.members??[]).filter(task=>task.runtimeBinding.id!==PROJECT_PREPARATION_RUNTIME.id).map(task=>[task.runtimeBinding.id,task.runtimeBinding.label])).values()];
   const reserved=ledger?.members.reduce((sum,task)=>{if(task.kind!=="project_understanding"||!["running","awaiting_review"].includes(task.status))return sum;const reserve=task.project.checkpoint?.closingReserve;return {modelCalls:sum.modelCalls+(task.status==="running"?reserve?.modelCalls??0:0),toolCalls:sum.toolCalls+(reserve?.toolCalls??0)};},{modelCalls:0,toolCalls:0});
   return <details className="agent-task-ledger"><summary>{t("工作区共享额度","Shared workspace budget")}{totals?t(` · 模型 ${totals.usage.modelCalls}/${totals.budget.maxModelCalls}`,` · Model ${totals.usage.modelCalls}/${totals.budget.maxModelCalls}`):""}{outputTasks.length?t(` · 原始输出 ${outputTasks.length} 项任务`,` · Raw output from ${outputTasks.length} tasks`):""}</summary>
     {error&&<p role="alert">{error}</p>}
     {loading?<p role="status">{t("正在核对根账…","Verifying root ledger…")}</p>:!root?(error||invalid?null:<p>{t("尚未建立共享根账。首次明确发送时建立，不自动认领旧记录或重发请求。","No shared root ledger exists yet. It is created on the first explicit send; legacy records are not claimed and requests are not resent automatically.")}</p>):<>
       <p role="status">{t(`${totals?.memberCount??ledger!.members.length} 项任务 · 模型 ${totals?.usage.modelCalls??root.usage.modelCalls}/${root.budget.maxModelCalls} 次 · 读取 ${totals?.usage.toolCalls??root.usage.toolCalls}/${root.budget.maxToolCalls} 次 · 主动 ${Math.ceil((totals?.usage.activeMs??root.usage.activeMs)/1000)} 秒`,`${totals?.memberCount??ledger!.members.length} tasks · Model ${totals?.usage.modelCalls??root.usage.modelCalls}/${root.budget.maxModelCalls} · Reads ${totals?.usage.toolCalls??root.usage.toolCalls}/${root.budget.maxToolCalls} · Active ${Math.ceil((totals?.usage.activeMs??root.usage.activeMs)/1000)} seconds`)}</p>
-      <p><strong>{t("此工作区已绑定的模型：","Model bound to this workspace: ")}{root.runtimeBinding.label}</strong><br/>{t("保存其他 API 配置或停止任务都不会更换这个模型。资料仍需逐次授权。","Saving other API settings or stopping a task does not change this model. Sharing materials still requires your permission each time.")}</p>
+      <p><strong>{t("任务使用的模型：","Task models: ")}{taskModels.join(" / ")||t("尚未开始推理","No inference yet")}</strong><br/>{t("模型按任务固定，新任务可用新选择，所有任务仍共享这份累计额度。资料仍需逐次授权。","Models are pinned per task. New tasks may use a different selection; all share this same cumulative budget. Material sharing still requires consent.")}</p>
       {reserved&&(reserved.modelCalls>0||reserved.toolCalls>0)&&<p>{t(`收尾预留：模型 ${reserved.modelCalls} 次、工具 ${reserved.toolCalls} 次（尚未消费，其他任务不可占用）。`,`Closing reserve: ${reserved.modelCalls} model, ${reserved.toolCalls} tool calls (not yet spent; protected from other tasks).`)}</p>}
       {outputTasks.map(task=><div key={task.id}><p>{task.objective} · {task.status}</p><TaskOutputArtifacts task={task}/></div>)}
       <div className="agent-task-ledger-fields">{fields.map(([key,label,scale,max])=><label key={key}>{t(label[0],label[1])}<input type="number" min={1} max={max} step={1} disabled={busy||running||root.status==="revoked"} value={(budget?.[key]??root.budget[key])/scale} onChange={event=>{setBudget(previous=>({...previous!,[key]:Number(event.target.value)*scale}));setConfirmed("");}}/></label>)}</div>

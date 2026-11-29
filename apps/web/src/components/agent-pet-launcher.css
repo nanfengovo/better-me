@@ -1,4 +1,5 @@
-/* Interactive 3D Pixar Media & Volumetric Desktop Pet Launcher + Studio */
+/* Interactive 3D Pixar Media & Volumetric Desktop Pet Launcher + Studio
+   Harmonized with iOS 26 Ice-Crystal Liquid Glass (Daylight & Deep Obsidian-Slate) */
 
 .agent-pet-dock {
   --pet-rx: 0deg;
@@ -6,22 +7,26 @@
   --pet-eye-x: 0px;
   --pet-eye-y: 0px;
   position: fixed;
-  right: 18px;
-  bottom: 18px;
-  z-index: 34;
-  width: 72px;
-  height: 72px;
-  display: inline-flex;
+  right: 12px;
+  bottom: 32px;
+  z-index: 38;
+  width: 74px;
+  height: 74px;
+  display: flex;
   align-items: center;
   justify-content: center;
   pointer-events: none;
 }
 
 .agent-pet-dock.is-media-pet {
-  width: 96px;
-  height: 96px;
-  right: 16px;
-  bottom: 14px;
+  width: 74px;
+  height: 74px;
+  right: 12px;
+  bottom: 32px;
+}
+
+.agent-pet-dock.is-studio-open {
+  z-index: 72;
 }
 
 .agent-pet-dock[hidden] {
@@ -40,51 +45,57 @@
   pointer-events: none;
 }
 
-/* Primary 3D Pet Launcher Button */
+/* Primary 3D Pet Launcher Button (Vector Figurine Stage — Ice-Crystal Glass Cushion) */
 .agent-sidebar-launcher.is-3d-pet {
   position: relative;
   right: auto;
   bottom: auto;
-  width: 72px;
-  height: 72px;
-  min-width: 72px;
-  min-height: 72px;
+  width: 74px;
+  height: 74px;
+  min-width: 74px;
+  min-height: 74px;
   padding: 0;
-  border: 1.5px solid rgba(255, 255, 255, 0.88);
-  border-radius: 26px;
+  border: 1px solid rgba(255, 255, 255, 0.88);
+  border-radius: 24px;
   background:
-    radial-gradient(circle at 28% 22%, rgba(255, 255, 255, 0.98), rgba(242, 248, 244, 0.9) 62%, rgba(214, 230, 222, 0.88) 100%);
+    radial-gradient(circle at 28% 22%, rgba(255, 255, 255, 0.96), rgba(236, 244, 254, 0.84) 64%, rgba(214, 228, 246, 0.78) 100%);
   box-shadow:
-    0 18px 36px -8px rgba(15, 23, 42, 0.28),
-    0 6px 14px rgba(15, 23, 42, 0.1),
-    inset 0 2px 5px rgba(255, 255, 255, 0.96),
-    inset 0 -3px 6px rgba(15, 23, 42, 0.08);
-  backdrop-filter: blur(18px) saturate(1.5);
-  -webkit-backdrop-filter: blur(18px) saturate(1.5);
+    inset 0 1px 0 rgba(255, 255, 255, 0.96),
+    inset 0 12px 18px -10px rgba(255, 255, 255, 0.75),
+    0 18px 36px -8px rgba(15, 23, 42, 0.24),
+    0 6px 14px rgba(15, 23, 42, 0.08);
+  backdrop-filter: blur(20px) saturate(180%);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
   perspective: 360px;
   overflow: visible;
   cursor: pointer;
+  transform-origin: bottom right;
   transition:
-    transform 220ms cubic-bezier(0.23, 1, 0.32, 1),
-    box-shadow 220ms ease,
-    border-color 220ms ease;
+    transform 200ms var(--bm-ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
+    box-shadow 180ms ease,
+    border-color 180ms ease,
+    background-color 180ms ease;
 }
 
-:root[data-theme="dark"] .agent-sidebar-launcher.is-3d-pet {
-  border-color: rgba(255, 255, 255, 0.18);
-  background: radial-gradient(circle at 32% 24%, rgba(56, 68, 62, 0.95), rgba(31, 39, 36, 0.9) 70%, rgba(20, 26, 24, 0.92));
+:root[data-theme="dark"] .agent-sidebar-launcher.is-3d-pet,
+html[data-theme="dark"] .agent-sidebar-launcher.is-3d-pet {
+  border-color: rgba(255, 255, 255, 0.22);
+  background:
+    radial-gradient(circle at 32% 24%, rgba(56, 68, 88, 0.86), rgba(28, 36, 50, 0.88) 70%, rgba(16, 22, 33, 0.92) 100%);
   box-shadow:
-    0 16px 36px -6px rgba(0, 0, 0, 0.55),
-    0 0 0 1px rgba(255, 255, 255, 0.08),
-    inset 0 1px 2px rgba(255, 255, 255, 0.2);
+    inset 0 1px 0 rgba(255, 255, 255, 0.34),
+    0 18px 38px -6px rgba(0, 0, 0, 0.58),
+    0 0 0 0.5px rgba(255, 255, 255, 0.08);
 }
 
-/* Frameless Floating Pixar 3D Pet Stage (zero boxy frame!) */
-.agent-sidebar-launcher.is-3d-pet.is-media-pet {
-  width: 96px;
-  height: 96px;
-  min-width: 96px;
-  min-height: 96px;
+/* Frameless Floating Pixar 3D Pet Stage (zero boxy frame — transparent full-body sprite) */
+.agent-sidebar-launcher.is-3d-pet.is-media-pet,
+:root[data-theme="dark"] .agent-sidebar-launcher.is-3d-pet.is-media-pet,
+html[data-theme="dark"] .agent-sidebar-launcher.is-3d-pet.is-media-pet {
+  width: 74px;
+  height: 74px;
+  min-width: 74px;
+  min-height: 74px;
   border: none;
   border-radius: 999px;
   background: transparent;
@@ -93,30 +104,111 @@
   -webkit-backdrop-filter: none;
 }
 
-:root[data-theme="dark"] .agent-sidebar-launcher.is-3d-pet.is-media-pet {
-  border: none;
+.agent-sidebar-launcher.is-3d-pet:hover:not(:disabled) {
+  border-color: rgba(56, 189, 248, 0.62);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.98),
+    0 20px 40px -6px rgba(15, 23, 42, 0.28),
+    0 0 0 3px rgba(56, 189, 248, 0.2);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .agent-sidebar-launcher.is-3d-pet:hover:not(:disabled),
+  .agent-sidebar-launcher.is-3d-pet.is-media-pet:hover:not(:disabled) {
+    transform: translateY(-2px);
+  }
+}
+
+:root[data-theme="dark"] .agent-sidebar-launcher.is-3d-pet:hover:not(:disabled),
+html[data-theme="dark"] .agent-sidebar-launcher.is-3d-pet:hover:not(:disabled) {
+  border-color: rgba(125, 211, 252, 0.48);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.42),
+    0 20px 42px -6px rgba(0, 0, 0, 0.65),
+    0 0 0 3px rgba(56, 189, 248, 0.22);
+}
+
+.agent-sidebar-launcher.is-3d-pet.is-media-pet:hover:not(:disabled),
+:root[data-theme="dark"] .agent-sidebar-launcher.is-3d-pet.is-media-pet:hover:not(:disabled),
+html[data-theme="dark"] .agent-sidebar-launcher.is-3d-pet.is-media-pet:hover:not(:disabled) {
+  border-color: transparent;
   background: transparent;
   box-shadow: none;
 }
 
-.agent-sidebar-launcher.is-3d-pet:hover:not(:disabled) {
-  transform: translateY(-3px) scale(1.04);
-  border-color: var(--color-accent, #245345);
-  box-shadow:
-    0 18px 38px -6px rgba(15, 23, 42, 0.28),
-    0 0 0 3px color-mix(in srgb, var(--color-accent, #245345) 18%, transparent),
-    inset 0 2px 4px rgba(255, 255, 255, 0.95);
-}
-
-.agent-sidebar-launcher.is-3d-pet.is-media-pet:hover:not(:disabled) {
-  transform: translateY(-4px) scale(1.05);
-  border-color: transparent;
-  box-shadow: none;
-}
-
+.agent-sidebar-launcher.is-3d-pet:focus-visible,
 .agent-sidebar-launcher.is-3d-pet.is-media-pet:focus-visible {
-  outline: 2.5px solid var(--color-accent, #245345);
+  outline: 2.5px solid var(--ui-focus, #38bdf8);
   outline-offset: 2px;
+}
+
+/* Zero-Reflow GPU Transform Scale on Hover/Focus + Compact 56x56 Corner Park on Dense Spatial Canvases */
+@media (min-width: 941px) {
+  .agent-pet-dock.is-studio-open .agent-sidebar-launcher.is-3d-pet,
+  .agent-pet-dock:focus-within .agent-sidebar-launcher.is-3d-pet {
+    transform: scale(1.18);
+  }
+
+  /* Compact 56x56 corner park on dense spatial canvases (atlas & autopilot) so .atlas-job-locate & Node #01 stay 100% clear */
+  html .agent-layout:has(.os-desktop:is([data-page="atlas"], [data-page="autopilot"])) .agent-pet-dock,
+  html .agent-layout:has(.os-desktop:is([data-page="atlas"], [data-page="autopilot"])) .agent-pet-dock.is-media-pet,
+  html .os-desktop:is([data-page="atlas"], [data-page="autopilot"]) ~ .agent-pet-dock {
+    width: 56px;
+    height: 56px;
+    right: 8px;
+    bottom: 8px;
+  }
+
+  html .agent-layout:has(.os-desktop:is([data-page="atlas"], [data-page="autopilot"])) .agent-sidebar-launcher.is-3d-pet,
+  html .agent-layout:has(.os-desktop:is([data-page="atlas"], [data-page="autopilot"])) .agent-sidebar-launcher.is-3d-pet.is-media-pet,
+  html .os-desktop:is([data-page="atlas"], [data-page="autopilot"]) ~ .agent-pet-dock .agent-sidebar-launcher.is-3d-pet {
+    width: 56px;
+    height: 56px;
+    min-width: 56px;
+    min-height: 56px;
+  }
+
+  html .agent-layout:has(.os-desktop:is([data-page="atlas"], [data-page="autopilot"])) :is(.agent-pet-media-stage, .agent-pet-media-frame),
+  html .os-desktop:is([data-page="atlas"], [data-page="autopilot"]) ~ .agent-pet-dock :is(.agent-pet-media-stage, .agent-pet-media-frame) {
+    width: 56px;
+    height: 56px;
+  }
+
+  html .agent-layout:has(.os-desktop:is([data-page="atlas"], [data-page="autopilot"])) .agent-pet-ground-shadow,
+  html .os-desktop:is([data-page="atlas"], [data-page="autopilot"]) ~ .agent-pet-dock .agent-pet-ground-shadow {
+    width: 40px;
+    height: 9px;
+  }
+
+  html .agent-layout:has(.os-desktop:is([data-page="atlas"], [data-page="autopilot"])) .agent-pet-3d-rig,
+  html .os-desktop:is([data-page="atlas"], [data-page="autopilot"]) ~ .agent-pet-dock .agent-pet-3d-rig {
+    width: 46px;
+    height: 46px;
+  }
+
+  /* Reserve right-side footer & preview-bottom clearance when 3D pet is visible */
+  html .agent-layout:not(:has(.os-desktop)):not(.is-agent-open) .studio-app .studio-footer {
+    padding-right: 128px;
+  }
+
+  html .agent-layout:not(:has(.os-desktop)):not(.is-agent-open) .studio-app .preview-bottom {
+    padding-right: 124px;
+  }
+}
+
+@media (hover: hover) and (pointer: fine) and (min-width: 941px) {
+  .agent-pet-dock:is(.is-hovered, :hover) .agent-sidebar-launcher.is-3d-pet,
+  .agent-pet-dock:is(.is-hovered, :hover) .agent-sidebar-launcher.is-3d-pet.is-media-pet,
+  :root[data-theme="dark"] .agent-pet-dock:is(.is-hovered, :hover) .agent-sidebar-launcher.is-3d-pet.is-media-pet,
+  html[data-theme="dark"] .agent-pet-dock:is(.is-hovered, :hover) .agent-sidebar-launcher.is-3d-pet.is-media-pet {
+    transform: scale(1.22);
+  }
+}
+
+.agent-sidebar-launcher.is-3d-pet:active:not(:disabled),
+.agent-sidebar-launcher.is-3d-pet.is-media-pet:active:not(:disabled) {
+  transform: scale(0.95) !important;
+  transition-duration: 90ms;
 }
 
 .agent-pet-dock.is-purring .agent-sidebar-launcher.is-3d-pet {
@@ -129,44 +221,52 @@
   75% { transform: translateY(-2px) scale(0.98, 1.03); }
 }
 
-/* Dual-Buffer Pixar Media Stage */
+/* Dual-Buffer Pixar Media Stage (Full-Body 3D Pet with Idle Breathing & Ground Shadow) */
 .agent-pet-media-stage {
   position: relative;
-  width: 96px;
-  height: 96px;
+  width: 74px;
+  height: 74px;
   display: grid;
   place-items: center;
   transform-style: preserve-3d;
   transform: rotateX(var(--pet-rx, 0deg)) rotateY(var(--pet-ry, 0deg));
   transition: transform 120ms ease-out;
+  animation: agentPetMediaBreathing 3.8s ease-in-out infinite;
+}
+
+@keyframes agentPetMediaBreathing {
+  0%, 100% { translate: 0 0; }
+  50% { translate: 0 -2.4px; }
 }
 
 .agent-pet-ground-shadow {
   position: absolute;
   bottom: 2px;
   left: 50%;
-  width: 66px;
-  height: 14px;
+  width: 52px;
+  height: 11px;
   transform: translateX(-50%);
   border-radius: 999px;
-  background: radial-gradient(ellipse at center, rgba(15, 23, 42, 0.26) 0%, rgba(15, 23, 42, 0.1) 52%, transparent 76%);
+  background: radial-gradient(ellipse at center, rgba(15, 23, 42, 0.25) 0%, rgba(15, 23, 42, 0.09) 52%, transparent 76%);
   pointer-events: none;
 }
 
-:root[data-theme="dark"] .agent-pet-ground-shadow {
-  background: radial-gradient(ellipse at center, rgba(0, 0, 0, 0.56) 0%, rgba(0, 0, 0, 0.24) 52%, transparent 78%);
+:root[data-theme="dark"] .agent-pet-ground-shadow,
+html[data-theme="dark"] .agent-pet-ground-shadow {
+  background: radial-gradient(ellipse at center, rgba(0, 0, 0, 0.58) 0%, rgba(0, 0, 0, 0.24) 52%, transparent 78%);
 }
 
 .agent-pet-media-frame {
   position: relative;
-  width: 94px;
-  height: 94px;
+  width: 72px;
+  height: 72px;
   pointer-events: none;
-  filter: drop-shadow(0 9px 14px rgba(15, 23, 42, 0.18));
+  filter: drop-shadow(0 8px 12px rgba(15, 23, 42, 0.18));
 }
 
-:root[data-theme="dark"] .agent-pet-media-frame {
-  filter: drop-shadow(0 10px 18px rgba(0, 0, 0, 0.45));
+:root[data-theme="dark"] .agent-pet-media-frame,
+html[data-theme="dark"] .agent-pet-media-frame {
+  filter: drop-shadow(0 10px 18px rgba(0, 0, 0, 0.48));
 }
 
 .agent-pet-media-el {
@@ -196,14 +296,14 @@
   position: absolute;
   inset: 8px;
   border-radius: 999px;
-  background: radial-gradient(circle, rgba(16, 185, 129, 0.22) 0%, rgba(56, 189, 248, 0.08) 54%, transparent 72%);
+  background: radial-gradient(circle, rgba(56, 189, 248, 0.26) 0%, rgba(16, 185, 129, 0.10) 54%, transparent 72%);
   animation: agentPetAuraPulse 2s ease-in-out infinite;
   pointer-events: none;
   z-index: 0;
 }
 
 .agent-pet-think-aura.is-deep {
-  background: radial-gradient(circle, rgba(56, 189, 248, 0.28) 0%, rgba(251, 191, 36, 0.12) 55%, transparent 74%);
+  background: radial-gradient(circle, rgba(56, 189, 248, 0.34) 0%, rgba(99, 102, 241, 0.16) 55%, transparent 74%);
 }
 
 @keyframes agentPetAuraPulse {
@@ -222,8 +322,8 @@
   gap: 1px;
   font-family: ui-rounded, system-ui, sans-serif;
   font-weight: 800;
-  color: #6366f1;
-  text-shadow: 0 2px 6px rgba(255, 255, 255, 0.9);
+  color: #4f46e5;
+  text-shadow: 0 2px 6px rgba(255, 255, 255, 0.92);
   animation: agentPetZzzFloat 2.4s ease-in-out infinite;
   pointer-events: none;
 }
@@ -237,9 +337,10 @@
   font-size: 15px;
 }
 
-:root[data-theme="dark"] .agent-pet-zzz {
+:root[data-theme="dark"] .agent-pet-zzz,
+html[data-theme="dark"] .agent-pet-zzz {
   color: #a5b4fc;
-  text-shadow: 0 2px 8px rgba(0, 0, 0, 0.7);
+  text-shadow: 0 2px 8px rgba(0, 0, 0, 0.72);
 }
 
 @keyframes agentPetZzzFloat {
@@ -250,8 +351,8 @@
 /* True 3D Multi-Plane Rig (vector companions) */
 .agent-pet-3d-rig {
   position: relative;
-  width: 66px;
-  height: 66px;
+  width: 60px;
+  height: 60px;
   transform-style: preserve-3d;
   transform: rotateX(var(--pet-rx, 0deg)) rotateY(var(--pet-ry, 0deg));
   transition: transform 95ms ease-out;
@@ -343,8 +444,8 @@
 /* Running tasks badge on the 3D pet */
 .agent-pet-running-badge {
   position: absolute;
-  top: 0;
-  left: 0;
+  top: 2px;
+  left: 2px;
   z-index: 41;
   min-width: 21px;
   height: 21px;
@@ -352,102 +453,203 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border-radius: 999px;
-  background: var(--color-accent, #16a34a);
+  border-radius: 9999px;
+  background: var(--bm-cta-gradient, linear-gradient(90deg, #137cef 0%, #3d69e6 52%, #525bdd 100%));
   color: #ffffff;
   font-size: 11px;
   font-weight: 700;
-  box-shadow: 0 3px 10px rgba(22, 163, 74, 0.42);
+  border: 1.5px solid rgba(255, 255, 255, 0.92);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.38),
+    0 4px 12px rgba(19, 124, 239, 0.44);
 }
 
-/* Mini "换宠" Studio Pill Trigger */
+:root[data-theme="dark"] .agent-pet-running-badge,
+html[data-theme="dark"] .agent-pet-running-badge {
+  border-color: rgba(15, 23, 42, 0.9);
+}
+
+/* Mini "换宠" Studio Pill Trigger — pure compositor transform/opacity reveal (zero layout reflow) */
 .agent-pet-wardrobe-trigger {
   position: absolute;
-  top: -16px;
-  right: -2px;
+  top: -11px;
+  right: 0;
   z-index: 42;
   display: inline-flex;
   align-items: center;
   gap: 3px;
+  width: max-content;
+  white-space: nowrap;
   height: 22px;
-  padding: 0 8px;
-  border: 1px solid rgba(15, 23, 42, 0.12);
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.94);
-  color: #1e293b;
-  font-size: 10.5px;
-  font-weight: 600;
-  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.14);
+  padding: 0 8.5px;
+  border: 1px solid rgba(255, 255, 255, 0.72);
+  border-radius: 9999px;
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.78) 0%, rgba(236, 244, 254, 0.66) 100%);
+  color: #0f172a;
+  font-size: 10px;
+  font-weight: 620;
+  letter-spacing: 0.01em;
+  backdrop-filter: blur(16px) saturate(170%);
+  -webkit-backdrop-filter: blur(16px) saturate(170%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.88),
+    0 3px 10px -2px rgba(15, 23, 42, 0.12);
   cursor: pointer;
-  opacity: 0.86;
-  transform: scale(0.95);
-  transition: opacity 160ms ease, transform 160ms cubic-bezier(0.23, 1, 0.32, 1), background-color 150ms ease;
+  opacity: 0.40;
+  transform: translate3d(0, 4px, 0) scale(0.86);
+  transform-origin: right bottom;
+  transition:
+    opacity 150ms ease,
+    transform 180ms var(--bm-ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
+    background-color 150ms ease,
+    border-color 150ms ease,
+    box-shadow 150ms ease;
 }
 
 .agent-pet-dock.is-hovered .agent-pet-wardrobe-trigger,
+.agent-pet-dock:hover .agent-pet-wardrobe-trigger,
+.agent-pet-dock:focus-within .agent-pet-wardrobe-trigger,
+.agent-pet-wardrobe-trigger:hover,
 .agent-pet-wardrobe-trigger:focus-visible,
 .agent-pet-wardrobe-trigger.is-active {
   opacity: 1;
-  transform: scale(1);
+  transform: translate3d(0, -1px, 0) scale(1);
+}
+
+.agent-pet-wardrobe-trigger:active {
+  transform: translate3d(0, 0, 0) scale(0.95);
+  transition-duration: 90ms;
+}
+
+.agent-pet-wardrobe-trigger:hover:not(.is-active) {
+  border-color: rgba(56, 189, 248, 0.65);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.98),
+    0 0 0 1px rgba(56, 189, 248, 0.22),
+    0 8px 20px -3px rgba(15, 23, 42, 0.18);
+}
+
+:root[data-theme="dark"] .agent-pet-wardrobe-trigger:not(.is-active),
+html[data-theme="dark"] .agent-pet-wardrobe-trigger:not(.is-active) {
+  background:
+    linear-gradient(180deg, rgba(44, 54, 74, 0.84) 0%, rgba(20, 26, 38, 0.90) 100%);
+  border-color: rgba(255, 255, 255, 0.22);
+  color: #f8fafc;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.32),
+    0 8px 20px -2px rgba(0, 0, 0, 0.52);
+}
+
+:root[data-theme="dark"] .agent-pet-wardrobe-trigger:hover:not(.is-active),
+html[data-theme="dark"] .agent-pet-wardrobe-trigger:hover:not(.is-active) {
+  border-color: rgba(125, 211, 252, 0.48);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.40),
+    0 0 0 1px rgba(56, 189, 248, 0.24),
+    0 10px 24px -2px rgba(0, 0, 0, 0.62);
 }
 
 .agent-pet-wardrobe-trigger.is-active {
-  background: var(--color-accent, #245345);
-  border-color: transparent;
+  background: var(--bm-cta-gradient, linear-gradient(90deg, #137cef 0%, #3d69e6 52%, #525bdd 100%));
+  border-color: rgba(191, 219, 254, 0.55);
   color: #ffffff;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.42),
+    0 8px 20px -4px rgba(37, 99, 235, 0.48);
 }
 
-:root[data-theme="dark"] .agent-pet-wardrobe-trigger:not(.is-active) {
-  background: rgba(30, 35, 44, 0.94);
-  border-color: rgba(255, 255, 255, 0.16);
-  color: #f1f5f9;
-}
-
-/* Speech Bubble */
+/* Speech Bubble & Mood Pill — iOS 26 Ice-Crystal Liquid Glass (Light & Dark) */
 .agent-pet-speech {
   position: absolute;
-  bottom: calc(100% + 10px);
+  bottom: calc(100% + 20px);
   right: 0;
   z-index: 44;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
   padding: 7px 12px;
   width: max-content;
-  max-width: 260px;
-  border: 1px solid rgba(15, 23, 42, 0.09);
-  border-radius: 14px 14px 4px 14px;
-  background: rgba(255, 255, 255, 0.96);
-  color: #1e293b;
+  max-width: min(272px, calc(100vw - 32px));
+  border: 1px solid rgba(255, 255, 255, 0.86);
+  border-radius: 16px 16px 5px 16px;
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.90) 0%, rgba(240, 246, 255, 0.78) 100%);
+  color: #0f172a;
   font-size: 11.5px;
-  font-weight: 550;
+  font-weight: 560;
   line-height: 1.4;
-  box-shadow: 0 10px 26px rgba(15, 23, 42, 0.14);
-  backdrop-filter: blur(12px);
-  animation: agentPetSpeechIn 180ms cubic-bezier(0.23, 1, 0.32, 1) both;
+  backdrop-filter: blur(20px) saturate(180%);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.96),
+    0 0 0 0.5px rgba(15, 23, 42, 0.09),
+    0 14px 32px -6px rgba(15, 23, 42, 0.16),
+    0 4px 10px rgba(15, 23, 42, 0.06);
+  pointer-events: none;
+  animation: agentPetSpeechIn 180ms var(--bm-ease-out, cubic-bezier(0.23, 1, 0.32, 1)) both;
 }
 
 .agent-pet-speech-tag {
   display: inline-flex;
   align-items: center;
-  padding: 1px 6px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--color-accent, #245345) 14%, transparent);
-  color: var(--color-accent, #245345);
+  padding: 1.5px 7px;
+  border-radius: 9999px;
+  border: 1px solid rgba(19, 124, 239, 0.22);
+  background: rgba(19, 124, 239, 0.12);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.75);
+  color: #0b5cab;
   font-size: 10px;
   font-weight: 700;
+  letter-spacing: 0.01em;
   white-space: nowrap;
+  flex-shrink: 0;
 }
 
-:root[data-theme="dark"] .agent-pet-speech {
-  background: rgba(30, 34, 44, 0.96);
-  border-color: rgba(255, 255, 255, 0.14);
-  color: #f1f5f9;
+.agent-pet-dock.is-purring .agent-pet-speech-tag {
+  border-color: rgba(16, 185, 129, 0.26);
+  background: rgba(16, 185, 129, 0.14);
+  color: #047857;
 }
 
-:root[data-theme="dark"] .agent-pet-speech-tag {
-  background: rgba(110, 231, 183, 0.16);
-  color: #6ee7b7;
+.agent-pet-dock[data-pet-state="tired"] .agent-pet-speech-tag {
+  border-color: rgba(245, 158, 11, 0.30);
+  background: rgba(245, 158, 11, 0.15);
+  color: #92400e;
+}
+
+:root[data-theme="dark"] .agent-pet-speech,
+html[data-theme="dark"] .agent-pet-speech {
+  background:
+    linear-gradient(180deg, rgba(38, 47, 66, 0.86) 0%, rgba(18, 24, 36, 0.92) 100%);
+  border-color: rgba(255, 255, 255, 0.20);
+  color: #f8fafc;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.32),
+    0 16px 36px -6px rgba(0, 0, 0, 0.58),
+    0 4px 12px rgba(0, 0, 0, 0.32);
+}
+
+:root[data-theme="dark"] .agent-pet-speech-tag,
+html[data-theme="dark"] .agent-pet-speech-tag {
+  border-color: rgba(96, 165, 250, 0.34);
+  background: var(--bm-pill-blue-bg, #102744);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18);
+  color: var(--bm-pill-blue-text, #93c5fd);
+}
+
+:root[data-theme="dark"] .agent-pet-dock.is-purring .agent-pet-speech-tag,
+html[data-theme="dark"] .agent-pet-dock.is-purring .agent-pet-speech-tag {
+  border-color: rgba(110, 231, 183, 0.34);
+  background: var(--bm-pill-green-bg, #133a26);
+  color: var(--bm-pill-green-text, #86efac);
+}
+
+:root[data-theme="dark"] .agent-pet-dock[data-pet-state="tired"] .agent-pet-speech-tag,
+html[data-theme="dark"] .agent-pet-dock[data-pet-state="tired"] .agent-pet-speech-tag {
+  border-color: rgba(251, 191, 36, 0.34);
+  background: rgba(90, 75, 45, 0.78);
+  color: #fde68a;
 }
 
 @keyframes agentPetSpeechIn {
@@ -458,10 +660,11 @@
 /* Floating Heart / Sparkle Particles */
 .agent-pet-particles {
   position: absolute;
-  bottom: 84px;
+  bottom: 86px;
   right: 16px;
-  width: 60px;
-  height: 46px;
+  z-index: 43;
+  width: 64px;
+  height: 48px;
   pointer-events: none;
 }
 
@@ -470,12 +673,18 @@
   font-size: 14px;
   font-weight: 700;
   color: #f43f5e;
+  text-shadow: 0 2px 6px rgba(255, 255, 255, 0.65);
   animation: agentPetFloatUp 1.1s ease-out infinite;
 }
 
+:root[data-theme="dark"] .agent-pet-particles span,
+html[data-theme="dark"] .agent-pet-particles span {
+  text-shadow: 0 2px 8px rgba(0, 0, 0, 0.6);
+}
+
 .agent-pet-particles .p1 { left: 4px; animation-delay: 0ms; }
-.agent-pet-particles .p2 { left: 24px; color: #f59e0b; animation-delay: 220ms; }
-.agent-pet-particles .p3 { left: 42px; color: #ec4899; animation-delay: 420ms; }
+.agent-pet-particles .p2 { left: 25px; color: #f59e0b; animation-delay: 220ms; }
+.agent-pet-particles .p3 { left: 44px; color: #ec4899; animation-delay: 420ms; }
 
 @keyframes agentPetFloatUp {
   0% { opacity: 0; transform: translateY(8px) scale(0.7); }
@@ -483,36 +692,47 @@
   100% { opacity: 0; transform: translateY(-22px) scale(0.9); }
 }
 
-/* 3D Pet Studio Popover Card */
-.agent-pet-wardrobe {
+/* 3D Pet Studio Popover Card — Ice-Crystal & Obsidian-Slate Liquid Glass
+   High-specificity & !important guard against theme.css / workspace-theme.css [role="dialog"]:not(...) rules */
+.agent-pet-wardrobe,
+html .agent-pet-dock .agent-pet-wardrobe[role="dialog"] {
   position: absolute;
-  bottom: calc(100% + 12px);
+  bottom: calc(100% + 22px);
   right: 0;
-  z-index: 45;
+  z-index: 75;
   width: min(378px, calc(100vw - 24px));
+  max-height: min(480px, calc(100dvh - 140px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 14px;
-  border: 1px solid rgba(15, 23, 42, 0.1);
-  border-radius: 20px;
-  background: rgba(255, 255, 255, 0.97);
-  color: #0f172a;
+  border: 1px solid rgba(255, 255, 255, 0.86) !important;
+  border-radius: var(--bm-radius-bento, 22px);
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.94) 0%, rgba(242, 247, 255, 0.90) 100%) !important;
+  color: #0f172a !important;
   box-shadow:
-    0 20px 48px rgba(15, 23, 42, 0.22),
-    0 4px 12px rgba(15, 23, 42, 0.08);
-  backdrop-filter: blur(22px) saturate(1.4);
-  -webkit-backdrop-filter: blur(22px) saturate(1.4);
+    inset 0 1px 0 rgba(255, 255, 255, 0.96),
+    0 0 0 0.5px rgba(15, 23, 42, 0.08),
+    0 22px 50px -8px rgba(15, 23, 42, 0.22),
+    0 4px 12px rgba(15, 23, 42, 0.08) !important;
+  backdrop-filter: blur(28px) saturate(185%);
+  -webkit-backdrop-filter: blur(28px) saturate(185%);
   display: flex;
   flex-direction: column;
   gap: 11px;
-  animation: agentPetSpeechIn 160ms cubic-bezier(0.23, 1, 0.32, 1) both;
+  animation: agentPetSpeechIn 160ms var(--bm-ease-out, cubic-bezier(0.23, 1, 0.32, 1)) both;
 }
 
 :root[data-theme="dark"] .agent-pet-wardrobe,
 html[data-theme="dark"] .agent-pet-dock .agent-pet-wardrobe[role="dialog"],
 html[data-workspace-theme][data-theme="dark"] .agent-pet-dock .agent-pet-wardrobe[role="dialog"] {
-  background: rgba(24, 28, 36, 0.97);
-  border-color: rgba(255, 255, 255, 0.14);
-  color: #f3f4f6;
-  box-shadow: 0 22px 52px rgba(0, 0, 0, 0.55);
+  background:
+    linear-gradient(180deg, rgba(32, 40, 56, 0.95) 0%, rgba(16, 22, 33, 0.97) 100%) !important;
+  border-color: rgba(255, 255, 255, 0.20) !important;
+  color: #f8fafc !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.28),
+    0 24px 56px -8px rgba(0, 0, 0, 0.65) !important;
 }
 
 .agent-pet-wardrobe-header {
@@ -526,6 +746,7 @@ html[data-workspace-theme][data-theme="dark"] .agent-pet-dock .agent-pet-wardrob
   display: block;
   font-size: 13px;
   font-weight: 650;
+  letter-spacing: -0.01em;
 }
 
 .agent-pet-wardrobe-header small {
@@ -535,7 +756,8 @@ html[data-workspace-theme][data-theme="dark"] .agent-pet-dock .agent-pet-wardrob
   font-size: 11px;
 }
 
-:root[data-theme="dark"] .agent-pet-wardrobe-header small {
+:root[data-theme="dark"] .agent-pet-wardrobe-header small,
+html[data-theme="dark"] .agent-pet-wardrobe-header small {
   color: #94a3b8;
 }
 
@@ -553,7 +775,7 @@ html[data-workspace-theme][data-theme="dark"] .agent-pet-dock .agent-pet-wardrob
   height: 26px;
   padding: 0 9px;
   border: 1px solid rgba(244, 63, 94, 0.25);
-  border-radius: 999px;
+  border-radius: 9999px;
   background: rgba(244, 63, 94, 0.08);
   color: #e11d48;
   font-size: 11px;
@@ -570,16 +792,23 @@ html[data-workspace-theme][data-theme="dark"] .agent-pet-dock .agent-pet-wardrob
 }
 
 .agent-pet-love-btn:hover {
-  transform: scale(1.04);
   filter: brightness(0.97);
 }
 
-:root[data-theme="dark"] .agent-pet-love-btn {
+@media (hover: hover) and (pointer: fine) {
+  .agent-pet-love-btn:hover {
+    transform: scale(1.04);
+  }
+}
+
+:root[data-theme="dark"] .agent-pet-love-btn,
+html[data-theme="dark"] .agent-pet-love-btn {
   color: #fb7185;
   background: rgba(244, 63, 94, 0.16);
 }
 
-:root[data-theme="dark"] .agent-pet-love-btn.is-gold {
+:root[data-theme="dark"] .agent-pet-love-btn.is-gold,
+html[data-theme="dark"] .agent-pet-love-btn.is-gold {
   color: #fcd34d;
   background: rgba(245, 158, 11, 0.18);
 }
@@ -600,30 +829,39 @@ html[data-workspace-theme][data-theme="dark"] .agent-pet-dock .agent-pet-wardrob
   padding: 6px 4px 6px;
   border: 1.5px solid rgba(15, 23, 42, 0.08);
   border-radius: 13px;
-  background: rgba(248, 250, 252, 0.8);
+  background: rgba(248, 250, 252, 0.82);
   color: inherit;
   cursor: pointer;
   transition: border-color 140ms ease, background-color 140ms ease, transform 140ms ease;
 }
 
 .agent-pet-choice:hover {
-  transform: translateY(-1.5px);
-  border-color: rgba(15, 23, 42, 0.2);
+  border-color: rgba(19, 124, 239, 0.32);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .agent-pet-choice:hover {
+    transform: translateY(-1.5px);
+  }
 }
 
 .agent-pet-choice.is-selected {
-  border-color: var(--color-accent, #245345);
-  background: color-mix(in srgb, var(--color-accent, #245345) 10%, rgba(255, 255, 255, 0.92));
+  border-color: #137cef;
+  background: rgba(19, 124, 239, 0.10);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.8);
 }
 
-:root[data-theme="dark"] .agent-pet-choice {
+:root[data-theme="dark"] .agent-pet-choice,
+html[data-theme="dark"] .agent-pet-choice {
   background: rgba(255, 255, 255, 0.05);
-  border-color: rgba(255, 255, 255, 0.1);
+  border-color: rgba(255, 255, 255, 0.10);
 }
 
-:root[data-theme="dark"] .agent-pet-choice.is-selected {
-  border-color: #6ee7b7;
-  background: rgba(110, 231, 183, 0.12);
+:root[data-theme="dark"] .agent-pet-choice.is-selected,
+html[data-theme="dark"] .agent-pet-choice.is-selected {
+  border-color: #60a5fa;
+  background: rgba(37, 99, 235, 0.22);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
 }
 
 .agent-pet-choice-preview {
@@ -649,7 +887,7 @@ html[data-workspace-theme][data-theme="dark"] .agent-pet-dock .agent-pet-wardrob
 
 .agent-pet-choice-name {
   font-size: 10.5px;
-  font-weight: 550;
+  font-weight: 560;
   text-align: center;
   line-height: 1.2;
   white-space: nowrap;
@@ -664,7 +902,7 @@ html[data-workspace-theme][data-theme="dark"] .agent-pet-dock .agent-pet-wardrob
   left: 4px;
   padding: 1px 4px;
   border-radius: 6px;
-  background: linear-gradient(135deg, #245345, #0f766e);
+  background: linear-gradient(135deg, #137cef, #525bdd);
   color: #ffffff;
   font-size: 8.5px;
   font-weight: 700;
@@ -672,18 +910,19 @@ html[data-workspace-theme][data-theme="dark"] .agent-pet-dock .agent-pet-wardrob
 }
 
 .agent-pet-choice-tag.is-sprout {
-  background: linear-gradient(135deg, #16a34a, #65a30d);
+  background: linear-gradient(135deg, #10b981, #059669);
 }
 
 .agent-pet-choice-check {
   position: absolute;
   top: 4px;
   right: 4px;
-  color: var(--color-accent, #245345);
+  color: #137cef;
 }
 
-:root[data-theme="dark"] .agent-pet-choice-check {
-  color: #6ee7b7;
+:root[data-theme="dark"] .agent-pet-choice-check,
+html[data-theme="dark"] .agent-pet-choice-check {
+  color: #60a5fa;
 }
 
 /* 8-State Behavior Previewer */
@@ -695,8 +934,9 @@ html[data-workspace-theme][data-theme="dark"] .agent-pet-dock .agent-pet-wardrob
   border-top: 1px solid rgba(15, 23, 42, 0.08);
 }
 
-:root[data-theme="dark"] .agent-pet-states-section {
-  border-top-color: rgba(255, 255, 255, 0.1);
+:root[data-theme="dark"] .agent-pet-states-section,
+html[data-theme="dark"] .agent-pet-states-section {
+  border-top-color: rgba(255, 255, 255, 0.10);
 }
 
 .agent-pet-section-head {
@@ -714,22 +954,24 @@ html[data-workspace-theme][data-theme="dark"] .agent-pet-dock .agent-pet-wardrob
   gap: 5px;
 }
 
-:root[data-theme="dark"] .agent-pet-section-head {
+:root[data-theme="dark"] .agent-pet-section-head,
+html[data-theme="dark"] .agent-pet-section-head {
   color: #cbd5e1;
 }
 
 .agent-pet-link-btn {
   border: none;
   background: transparent;
-  color: var(--color-accent, #245345);
+  color: #0b5cab;
   font-size: 11px;
   font-weight: 600;
   cursor: pointer;
   padding: 0 2px;
 }
 
-:root[data-theme="dark"] .agent-pet-link-btn {
-  color: #6ee7b7;
+:root[data-theme="dark"] .agent-pet-link-btn,
+html[data-theme="dark"] .agent-pet-link-btn {
+  color: #60a5fa;
 }
 
 .agent-pet-state-grid {
@@ -746,36 +988,42 @@ html[data-workspace-theme][data-theme="dark"] .agent-pet-dock .agent-pet-wardrob
   gap: 4px;
   min-height: 27px;
   padding: 3px 6px;
-  border: 1px solid rgba(15, 23, 42, 0.1);
-  border-radius: 10px;
-  background: rgba(248, 250, 252, 0.7);
+  border: 1px solid rgba(15, 23, 42, 0.10);
+  border-radius: 9999px;
+  background: rgba(248, 250, 252, 0.78);
   color: inherit;
   font-size: 11px;
-  font-weight: 500;
+  font-weight: 520;
   cursor: pointer;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
   transition: background-color 130ms ease, border-color 130ms ease, color 130ms ease;
 }
 
 .agent-pet-state-pill:hover {
-  border-color: rgba(15, 23, 42, 0.24);
+  border-color: rgba(19, 124, 239, 0.32);
 }
 
 .agent-pet-state-pill.is-selected {
-  background: var(--color-accent, #245345);
-  border-color: transparent;
-  color: #ffffff;
-  font-weight: 600;
+  background: var(--bm-nav-pill-active-bg, rgba(19, 124, 239, 0.14));
+  border-color: rgba(19, 124, 239, 0.36);
+  color: var(--bm-nav-pill-active-text, #0b5cab);
+  font-weight: 650;
 }
 
-:root[data-theme="dark"] .agent-pet-state-pill {
+:root[data-theme="dark"] .agent-pet-state-pill,
+html[data-theme="dark"] .agent-pet-state-pill {
   background: rgba(255, 255, 255, 0.05);
   border-color: rgba(255, 255, 255, 0.12);
 }
 
-:root[data-theme="dark"] .agent-pet-state-pill.is-selected {
-  background: #10b981;
-  color: #06281e;
+:root[data-theme="dark"] .agent-pet-state-pill.is-selected,
+html[data-theme="dark"] .agent-pet-state-pill.is-selected {
+  background: var(--bm-nav-pill-active-bg, #1b3f65);
+  border-color: rgba(96, 165, 250, 0.42);
+  color: var(--bm-nav-pill-active-text, #f8fafc);
 }
 
 .agent-pet-custom-dot {
@@ -786,7 +1034,7 @@ html[data-workspace-theme][data-theme="dark"] .agent-pet-dock .agent-pet-wardrob
 }
 
 .agent-pet-state-pill.is-selected .agent-pet-custom-dot {
-  background: #fef08a;
+  background: #38bdf8;
 }
 
 /* Custom Video/WebP Replacement & Prompt Studio */
@@ -800,9 +1048,10 @@ html[data-workspace-theme][data-theme="dark"] .agent-pet-dock .agent-pet-wardrob
   background: rgba(248, 250, 252, 0.85);
 }
 
-:root[data-theme="dark"] .agent-pet-media-workbench {
+:root[data-theme="dark"] .agent-pet-media-workbench,
+html[data-theme="dark"] .agent-pet-media-workbench {
   background: rgba(255, 255, 255, 0.04);
-  border-color: rgba(255, 255, 255, 0.09);
+  border-color: rgba(255, 255, 255, 0.10);
 }
 
 .agent-pet-workbench-meta {
@@ -826,7 +1075,8 @@ html[data-workspace-theme][data-theme="dark"] .agent-pet-dock .agent-pet-wardrob
   white-space: nowrap;
 }
 
-:root[data-theme="dark"] .agent-pet-workbench-meta small {
+:root[data-theme="dark"] .agent-pet-workbench-meta small,
+html[data-theme="dark"] .agent-pet-workbench-meta small {
   color: #94a3b8;
 }
 
@@ -843,11 +1093,11 @@ html[data-workspace-theme][data-theme="dark"] .agent-pet-dock .agent-pet-wardrob
   height: 27px;
   padding: 0 9px;
   border: 1px solid rgba(15, 23, 42, 0.12);
-  border-radius: 9px;
+  border-radius: 9999px;
   background: #ffffff;
   color: #1e293b;
   font-size: 11px;
-  font-weight: 550;
+  font-weight: 560;
   text-decoration: none;
   cursor: pointer;
   transition: background-color 130ms ease, border-color 130ms ease;
@@ -859,16 +1109,18 @@ html[data-workspace-theme][data-theme="dark"] .agent-pet-dock .agent-pet-wardrob
 }
 
 .agent-pet-tool-btn.is-primary {
-  background: var(--color-accent, #245345);
-  border-color: transparent;
+  background: var(--bm-cta-gradient, linear-gradient(90deg, #137cef 0%, #3d69e6 52%, #525bdd 100%));
+  border-color: var(--bm-cta-border, rgba(191, 219, 254, 0.45));
   color: #ffffff;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.36);
 }
 
 .agent-pet-tool-btn.is-primary:hover {
   filter: brightness(1.06);
 }
 
-:root[data-theme="dark"] .agent-pet-tool-btn:not(.is-primary) {
+:root[data-theme="dark"] .agent-pet-tool-btn:not(.is-primary),
+html[data-theme="dark"] .agent-pet-tool-btn:not(.is-primary) {
   background: rgba(255, 255, 255, 0.08);
   border-color: rgba(255, 255, 255, 0.14);
   color: #f1f5f9;
@@ -877,12 +1129,13 @@ html[data-workspace-theme][data-theme="dark"] .agent-pet-dock .agent-pet-wardrob
 .agent-pet-workbench-status {
   margin: 0;
   font-size: 10.5px;
-  color: var(--color-accent, #245345);
-  font-weight: 550;
+  color: var(--ui-accent, #0b5cab);
+  font-weight: 560;
 }
 
-:root[data-theme="dark"] .agent-pet-workbench-status {
-  color: #6ee7b7;
+:root[data-theme="dark"] .agent-pet-workbench-status,
+html[data-theme="dark"] .agent-pet-workbench-status {
+  color: #67d4f6;
 }
 
 .agent-pet-accessory-bar {
@@ -893,34 +1146,110 @@ html[data-workspace-theme][data-theme="dark"] .agent-pet-dock .agent-pet-wardrob
   border-top: 1px solid rgba(15, 23, 42, 0.08);
 }
 
-:root[data-theme="dark"] .agent-pet-accessory-bar {
-  border-top-color: rgba(255, 255, 255, 0.1);
+:root[data-theme="dark"] .agent-pet-accessory-bar,
+html[data-theme="dark"] .agent-pet-accessory-bar {
+  border-top-color: rgba(255, 255, 255, 0.10);
 }
 
 .agent-pet-acc-pill {
   min-height: 27px;
   padding: 3px 4px;
-  border: 1px solid rgba(15, 23, 42, 0.1);
-  border-radius: 999px;
+  border: 1px solid rgba(15, 23, 42, 0.10);
+  border-radius: 9999px;
   background: transparent;
   color: inherit;
   font-size: 11px;
-  font-weight: 500;
+  font-weight: 520;
   text-align: center;
   cursor: pointer;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
   transition: background-color 130ms ease, border-color 130ms ease;
 }
 
 .agent-pet-acc-pill.is-selected {
-  background: var(--color-accent, #245345);
-  border-color: transparent;
-  color: #ffffff;
-  font-weight: 600;
+  background: var(--bm-nav-pill-active-bg, rgba(19, 124, 239, 0.14));
+  border-color: rgba(19, 124, 239, 0.36);
+  color: var(--bm-nav-pill-active-text, #0b5cab);
+  font-weight: 650;
 }
 
-:root[data-theme="dark"] .agent-pet-acc-pill {
+:root[data-theme="dark"] .agent-pet-acc-pill,
+html[data-theme="dark"] .agent-pet-acc-pill {
   border-color: rgba(255, 255, 255, 0.14);
+}
+
+:root[data-theme="dark"] .agent-pet-acc-pill.is-selected,
+html[data-theme="dark"] .agent-pet-acc-pill.is-selected {
+  background: var(--bm-nav-pill-active-bg, #1b3f65);
+  border-color: rgba(96, 165, 250, 0.42);
+  color: var(--bm-nav-pill-active-text, #f8fafc);
+}
+
+/* Compact 48x48 mobile corner pet (preserves UI-LAY-04 narrow screen invariant) */
+@media (max-width: 940px) {
+  .agent-pet-dock,
+  .agent-pet-dock.is-media-pet {
+    width: 48px;
+    height: 48px;
+    right: 10px;
+    bottom: max(12px, env(safe-area-inset-bottom));
+  }
+  .agent-sidebar-launcher.is-3d-pet,
+  .agent-sidebar-launcher.is-3d-pet.is-media-pet {
+    width: 48px;
+    height: 48px;
+    min-width: 48px;
+    min-height: 48px;
+    padding: 0;
+  }
+  .agent-pet-media-stage,
+  .agent-pet-media-frame {
+    width: 48px;
+    height: 48px;
+  }
+  .agent-pet-ground-shadow {
+    width: 36px;
+    height: 8px;
+    bottom: 1px;
+  }
+  .agent-pet-3d-rig {
+    width: 42px;
+    height: 42px;
+  }
+  .agent-pet-zzz {
+    display: none;
+  }
+  .agent-pet-wardrobe-trigger {
+    top: -26px;
+    right: 0;
+    height: 22px;
+    padding: 0 7px;
+  }
+  .agent-pet-speech {
+    bottom: calc(100% + 30px);
+    max-width: calc(100vw - 24px);
+  }
+  .agent-pet-particles {
+    bottom: 50px;
+    right: 4px;
+  }
+  .agent-pet-running-badge {
+    min-width: 18px;
+    height: 18px;
+    font-size: 10px;
+  }
+}
+
+@media (max-width: 440px) {
+  .agent-pet-state-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .agent-pet-accessory-bar {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -936,8 +1265,44 @@ html[data-workspace-theme][data-theme="dark"] .agent-pet-dock .agent-pet-wardrob
   .agent-pet-particles span,
   .agent-pet-dock.is-purring .agent-sidebar-launcher.is-3d-pet {
     animation: none !important;
+  }
+  .agent-sidebar-launcher.is-3d-pet,
+  .agent-pet-wardrobe-trigger,
+  .agent-pet-love-btn,
+  .agent-pet-choice {
+    transition-property: opacity, background-color, border-color, box-shadow !important;
+    transition-duration: 150ms !important;
+    transition-timing-function: ease !important;
     transform: none !important;
   }
+}
+
+html:is([data-reduce-motion="true"], [data-reduced-motion="true"]) :is(
+  .agent-pet-3d-rig,
+  .agent-pet-media-stage,
+  .agent-pet-think-aura,
+  .agent-pet-zzz,
+  .agent-pet-tail,
+  .agent-pet-ear--left,
+  .agent-pet-ear--right,
+  .agent-pet-paw--left,
+  .agent-pet-paw--right,
+  .agent-pet-particles span,
+  .agent-pet-dock.is-purring .agent-sidebar-launcher.is-3d-pet
+) {
+  animation: none !important;
+}
+
+html:is([data-reduce-motion="true"], [data-reduced-motion="true"]) :is(
+  .agent-sidebar-launcher.is-3d-pet,
+  .agent-pet-wardrobe-trigger,
+  .agent-pet-love-btn,
+  .agent-pet-choice
+) {
+  transition-property: opacity, background-color, border-color, box-shadow !important;
+  transition-duration: 150ms !important;
+  transition-timing-function: ease !important;
+  transform: none !important;
 }
 
 @media print {

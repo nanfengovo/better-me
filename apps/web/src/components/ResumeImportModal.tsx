@@ -306,7 +306,7 @@ export function ResumeImportModal({
 
   // Parse with offline rules
   function handleHeuristicParse() {
-    if (!extracted || !extracted.rawText.trim()) return;
+    if (!extracted || extracted.isScannedPdf || !extracted.rawText.trim()) return;
     setIsParsing(true);
     setParseError(null);
     setParseStatusMsg(t("正在执行离线启发式规则解析…", "Parsing with offline heuristic rules…"));
@@ -442,7 +442,7 @@ export function ResumeImportModal({
                   disabled={isExtracting}
                   onClick={(event) => { event.stopPropagation(); fileInputRef.current?.click(); }}
                 >
-                  {t("选择简历文件（也可拖放至此）", "Choose a resume file (or drop here)")}
+                  {t("选择简历文件（也可拖放至此）", "Choose a resume file (or drop it here)")}
                 </button>
                 <p className="text-xs text-[var(--ui-text-secondary)] max-w-md mt-3 mb-4 leading-relaxed">
                   {t("提取文本后可选择离线规则或 AI 解析，核对后保存为结构化事实库（FactBase）。", "Extract text, choose offline or AI parsing, then review before saving to your FactBase.")}
@@ -645,11 +645,10 @@ export function ResumeImportModal({
                 <div className="rounded-xl border border-amber-300 bg-amber-50/80 p-3.5 text-xs text-amber-900 space-y-1.5">
                   <div className="flex items-center gap-2 font-bold text-amber-900">
                     <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0" />
-                    <span>{t("OCR 辅助检测：该 PDF 疑似为纯图片扫描件（文字层少于 50 字）", "OCR detection: this PDF may be a scanned image (fewer than 50 text characters)")}</span>
+                    <span>{t(`第 ${extracted.visionPageNumbers?.join("、")} 页需要视觉识别`, `Pages requiring vision recognition: ${extracted.visionPageNumbers?.join(", ")}`)}</span>
                   </div>
                   <p className="text-amber-800 leading-relaxed pl-6">
-                    {t("系统已将页面渲染为视觉图像，可调用当前配置且支持图片输入的模型，通过", "The pages are rendered as images. Your configured image capable model can use")}
-                    <strong>{t("多模态视觉 OCR", "multimodal OCR")}</strong> {t("识别图片中的文字并构建结构化事实库。", "to recognize text and build a structured fact base.")}
+                    {t("点击 AI 解析会按原顺序发送全部页图和可读文字，请选择支持图片输入的模型。", "AI parsing sends all page images in order together with the readable text. Choose a model that accepts images.")}
                   </p>
                 </div>
               )}
@@ -786,12 +785,12 @@ export function ResumeImportModal({
 
                       <button
                         type="button"
-                        disabled={isParsing || !extracted.rawText.trim()}
+                        disabled={isParsing || extracted.isScannedPdf || !extracted.rawText.trim()}
                         onClick={handleHeuristicParse}
                         className="flex items-center justify-center gap-1.5 w-full rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 font-semibold text-xs py-2 shadow-2xs transition disabled:opacity-60"
                       >
                         <FileText className="h-3.5 w-3.5 text-slate-500" />
-                        <span>{extracted.rawText.trim() ? t("使用离线规则解析", "Parse with offline rules") : t("图片 / 扫描件需视觉识别", "Images / scans require vision recognition")}</span>
+                        <span>{extracted.rawText.trim() && !extracted.isScannedPdf ? t("使用离线规则解析", "Parse with offline rules") : t("图片 / 扫描件需视觉识别", "Images / scans require vision recognition")}</span>
                       </button>
                     </div>
                   </div>

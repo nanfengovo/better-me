@@ -254,7 +254,7 @@ export function useWritingGeometry(
     });
     const paper = root.querySelector(".resume-preview-stage");
     if (paper) mutation.observe(paper, { attributes: true, childList: true, subtree: true, characterData: true });
-    const layout = root.ownerDocument.body ?? root.closest(".agent-layout") ?? root;
+    const layout = root.closest(".agent-layout") ?? root.ownerDocument.body ?? root;
     const visibility = new MutationObserver(records => {
       if (records.every(r => r.target instanceof Element && r.target.closest(".writing-paper-overlay, .writing-overlay"))) return;
       schedule();

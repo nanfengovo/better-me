@@ -43,13 +43,14 @@ test("all four workspace palettes have readable light and dark surfaces", () => 
   }
 });
 
-test("dark workspaces use pure black canvases and neutral readable surface layers", () => {
+test("dark workspaces use deep obsidian-slate canvases and readable surface layers", () => {
   for (const theme of WORKSPACE_THEMES) {
-    for (const key of ["canvas", "rail", "previewCanvas"] as const) assert.equal(theme.dark[key], "#000000");
+    for (const key of ["canvas", "rail", "previewCanvas"] as const) {
+      assert.ok(luminance(theme.dark[key]) < 0.035, `${theme.id}: dark ${key} must remain deep obsidian`);
+    }
     for (const key of ["surface", "surfaceRaised", "surfaceSoft", "input", "hover", "border", "borderStrong", "text", "textSecondary", "textMuted"] as const) {
-      const color = theme.dark[key];
-      assert.equal(color.slice(1, 3), color.slice(3, 5));
-      assert.equal(color.slice(3, 5), color.slice(5, 7));
+      const channels = [1, 3, 5].map(start => Number.parseInt(theme.dark[key].slice(start, start + 2), 16));
+      assert.ok(Math.max(...channels) - Math.min(...channels) <= 40, `${theme.id}: dark ${key} must stay calm obsidian-slate`);
     }
     for (const surface of ["surface", "surfaceRaised", "surfaceSoft", "input", "hover"] as const) {
       assert.ok(contrast(theme.dark.textMuted, theme.dark[surface]) >= 4.5);

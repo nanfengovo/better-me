@@ -18,6 +18,20 @@ function escapeHtml(text: string): string {
     .replace(/'/g, "&#39;");
 }
 
+function safePortfolioHref(rawUrl: string): string | null {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === "http:" || parsed.protocol === "https:" || parsed.protocol === "mailto:") {
+      return parsed.href;
+    }
+  } catch {
+    // Reject malformed or dangerous schemes (javascript:, data:, vbscript:)
+  }
+  return null;
+}
+
 function safeJsonForScript(payload: unknown): string {
   return JSON.stringify(payload).replace(/</g, "\\u003c").replace(/>/g, "\\u003e").replace(/&/g, "\\u0026");
 }
@@ -80,7 +94,10 @@ export function exportInteractivePortfolioHtml({
     targetRoles: projected.profile.targetRoles,
     traits: projected.profile.traits,
     contacts: contactBits,
-    links: projected.profile.links,
+    links: projected.profile.links.flatMap((l) => {
+      const href = safePortfolioHref(l.url);
+      return href ? [{ label: l.label, url: href }] : [];
+    }),
     skills: visibleSkills,
     experiences: visibleTimeline,
   };
@@ -173,7 +190,12 @@ export function exportInteractivePortfolioHtml({
         ${payload.headline ? `<p>${escapeHtml(payload.headline)}</p>` : ""}
         <div class="meta-row">
           ${payload.contacts.map((c) => `<span>${escapeHtml(c)}</span>`).join("")}
-          ${payload.links.map((l) => `<a href="${escapeHtml(l.url)}" target="_blank" rel="noreferrer">${escapeHtml(l.label)}</a>`).join("")}
+          ${payload.links.map((l) => {
+            const href = safePortfolioHref(l.url);
+            return href
+              ? `<a href="${escapeHtml(href)}" target="_blank" rel="noreferrer">${escapeHtml(l.label)}</a>`
+              : `<span>${escapeHtml(l.label)}</span>`;
+          }).join("")}
         </div>
       </header>
       <div class="grid">
@@ -234,7 +256,7 @@ export function exportInteractivePortfolioHtml({
     const elOdo = document.getElementById("odometer");
     const elSearch = document.getElementById("skill-search");
 
-    function esc(s) { return String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;"); }
+    function esc(s) { return String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/'/g,"&#39;"); }
 
     function renderDeck() {
       const q = (elSearch.value || "").trim().toLowerCase();

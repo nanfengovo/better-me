@@ -174,6 +174,7 @@ export type JdBrowserSessionInspection = {
   mainDocumentRequests?: number;
   verificationNetwork?: VerificationNetworkSnapshot;
   gate?: "login_required" | "verification_required";
+  navigationGate?: "login_required" | "verification_required";
   resources: Array<{
     host: string;
     type: "document" | "script" | "stylesheet" | "xhr" | "fetch" | "image" | "font";
@@ -335,7 +336,7 @@ export async function inspectJdBrowserSession(session: JdBrowserSession, signal:
   signal.throwIfAborted();
   const failure = readJdFailure(payload.failure);
   if (failure) throw new JdExtractionError(failure);
-  const { snapshotState, snapshotFailure, pageState, pageLoad, scriptErrors, scriptErrorsCollected, mainDocument, mainDocumentRequests, gate, resources, truncated, blockedPopups, blockedSockets } = payload;
+  const { snapshotState, snapshotFailure, pageState, pageLoad, scriptErrors, scriptErrorsCollected, mainDocument, mainDocumentRequests, gate, navigationGate, resources, truncated, blockedPopups, blockedSockets } = payload;
   const invalid = () => browserSessionServiceError("独立浏览器检查结果不完整或格式无效，请确认本地服务已更新。");
   const verificationNetwork = payload.verificationNetwork === undefined ? undefined : readVerificationNetworkSnapshot(payload.verificationNetwork);
   if (payload.verificationNetwork !== undefined && (!verificationNetwork || session.platform !== "51JOB")) throw invalid();
@@ -349,6 +350,8 @@ export async function inspectJdBrowserSession(session: JdBrowserSession, signal:
   if (snapshotState !== "ready" && snapshotState !== "navigation_in_progress" && snapshotState !== "failed" && snapshotState !== "oversized") throw invalid();
   if (snapshotFailure !== undefined && (!isSnapshotFailure(snapshotFailure) || snapshotState === "ready")) throw invalid();
   if (snapshotState !== "ready" && (pageState !== "unknown" || gate !== undefined)) throw invalid();
+  if (navigationGate !== undefined && ((navigationGate !== "login_required" && navigationGate !== "verification_required")
+    || (snapshotState !== "failed" && snapshotState !== "oversized") || scriptErrorsCollected !== false)) throw invalid();
   if (!pageLoad || typeof pageLoad !== "object" || Array.isArray(pageLoad)) throw invalid();
   const { readyState, content, visibleFrames } = pageLoad as Record<string, unknown>;
   if ((readyState !== "loading" && readyState !== "interactive" && readyState !== "complete" && readyState !== "unknown")
@@ -370,7 +373,7 @@ export async function inspectJdBrowserSession(session: JdBrowserSession, signal:
       || (outcome === "http_error" ? detail !== "http" || typeof httpStatus !== "number" || !Number.isInteger(httpStatus) || httpStatus < 400 || httpStatus > 599 : httpStatus !== undefined)) throw invalid();
     return { host: host.toLowerCase(), type, outcome, detail, frame, ...(typeof httpStatus === "number" ? { httpStatus } : {}) };
   });
-  return { snapshotState, ...(snapshotFailure ? { snapshotFailure: { stage: snapshotFailure.stage, reason: snapshotFailure.reason, ...(snapshotFailure.detail ? { detail: snapshotFailure.detail } : {}) } } : {}), pageState, pageLoad: { readyState, content, visibleFrames }, scriptErrors, ...(scriptErrorsCollected !== undefined ? { scriptErrorsCollected } : {}), mainDocument: { state: documentState, ...(typeof documentStatus === "number" ? { status: documentStatus } : {}) }, ...(mainDocumentRequests !== undefined ? { mainDocumentRequests } : {}), ...(verificationNetwork ? { verificationNetwork } : {}), ...(gate ? { gate } : {}), resources: safeResources, truncated, blockedPopups, blockedSockets };
+  return { snapshotState, ...(snapshotFailure ? { snapshotFailure: { stage: snapshotFailure.stage, reason: snapshotFailure.reason, ...(snapshotFailure.detail ? { detail: snapshotFailure.detail } : {}) } } : {}), pageState, pageLoad: { readyState, content, visibleFrames }, scriptErrors, ...(scriptErrorsCollected !== undefined ? { scriptErrorsCollected } : {}), mainDocument: { state: documentState, ...(typeof documentStatus === "number" ? { status: documentStatus } : {}) }, ...(mainDocumentRequests !== undefined ? { mainDocumentRequests } : {}), ...(verificationNetwork ? { verificationNetwork } : {}), ...(gate ? { gate } : {}), ...(navigationGate ? { navigationGate } : {}), resources: safeResources, truncated, blockedPopups, blockedSockets };
 }
 
 export type JdScreenshot = { id: string; name: string; dataUrl: string; size: number };

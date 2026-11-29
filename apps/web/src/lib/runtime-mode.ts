@@ -8,7 +8,7 @@ export function isStaticPublicPreview(): boolean {
   if (window.desktopApi?.isElectron) return false;
   const host = window.location.hostname;
   if (host === "localhost" || host === "127.0.0.1" || host === "::1" || host.endsWith(".invalid")) return false;
-  return import.meta.env.VITE_STATIC_PREVIEW === "true" || host.endsWith(".github.io");
+  return import.meta.env?.VITE_STATIC_PREVIEW === "true" || host.endsWith(".github.io");
 }
 
 // Separate BetterMe data namespaces for the two static builds on the Pages origin.

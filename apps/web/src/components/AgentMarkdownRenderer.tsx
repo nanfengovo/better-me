@@ -26,6 +26,8 @@ export function AgentMarkdownRenderer({ content, isDark = true }: AgentMarkdownR
 }
 
 // ── Types ────────────────────────────────────────────────────────────
+type TableAlignment = "left" | "center" | "right";
+
 type BlockType =
   | { type: "paragraph"; text: string }
   | { type: "header"; level: number; text: string }
@@ -33,7 +35,81 @@ type BlockType =
   | { type: "blockquote"; text: string }
   | { type: "ul"; items: string[] }
   | { type: "ol"; items: string[] }
+  | { type: "table"; headers: string[]; alignments: TableAlignment[]; rows: string[][] }
   | { type: "hr" };
+
+// ── Table Helpers ────────────────────────────────────────────────────
+function splitTableRow(line: string): string[] {
+  let trimmed = line.trim();
+  if (trimmed.startsWith("|")) trimmed = trimmed.slice(1);
+  if (trimmed.endsWith("|") && !trimmed.endsWith("\\|")) trimmed = trimmed.slice(0, -1);
+
+  const cells: string[] = [];
+  let current = "";
+  let inCode = false;
+
+  for (let idx = 0; idx < trimmed.length; idx++) {
+    const ch = trimmed[idx]!;
+    const next = trimmed[idx + 1];
+    if (ch === "\\" && next === "|") {
+      current += "|";
+      idx++;
+      continue;
+    }
+    if (ch === "`") {
+      inCode = !inCode;
+      current += ch;
+      continue;
+    }
+    if (ch === "|" && !inCode) {
+      cells.push(current.trim());
+      current = "";
+      continue;
+    }
+    current += ch;
+  }
+  cells.push(current.trim());
+  return cells;
+}
+
+function parseTableDelimiter(line: string): TableAlignment[] | null {
+  if (!line.includes("|") && !/^\s*:?-{3,}:?\s*$/.test(line)) return null;
+  const cells = splitTableRow(line);
+  if (cells.length === 0) return null;
+  const alignments: TableAlignment[] = [];
+  for (const cell of cells) {
+    if (!/^:?-{3,}:?$/.test(cell)) return null;
+    const startsColon = cell.startsWith(":");
+    const endsColon = cell.endsWith(":");
+    alignments.push(startsColon && endsColon ? "center" : endsColon ? "right" : "left");
+  }
+  return alignments;
+}
+
+function isTableStart(lines: string[], index: number): boolean {
+  const headerLine = lines[index];
+  const delimiterLine = lines[index + 1];
+  if (headerLine === undefined || delimiterLine === undefined) return false;
+  if (!headerLine.includes("|")) return false;
+  const alignments = parseTableDelimiter(delimiterLine);
+  if (!alignments) return false;
+  const headers = splitTableRow(headerLine);
+  return headers.length > 0 && headers.length === alignments.length;
+}
+
+function isTableDataLine(line: string): boolean {
+  const trimmed = line.trim();
+  if (!trimmed || !trimmed.includes("|")) return false;
+  if (
+    trimmed.startsWith("```") ||
+    trimmed.startsWith(">") ||
+    /^(#{1,4})\s+/.test(line) ||
+    /^(---|___|\*\*\*)\s*$/.test(trimmed)
+  ) {
+    return false;
+  }
+  return true;
+}
 
 // ── Block Parser ─────────────────────────────────────────────────────
 function parseBlocks(markdown: string): BlockType[] {
@@ -83,7 +159,25 @@ function parseBlocks(markdown: string): BlockType[] {
       continue;
     }
 
-    // 4. Blockquote
+    // 4. GFM Table
+    if (isTableStart(lines, i)) {
+      const headers = splitTableRow(line);
+      const alignments = parseTableDelimiter(lines[i + 1]!)!;
+      const rows: string[][] = [];
+      i += 2;
+      while (i < lines.length) {
+        const cur = lines[i];
+        if (cur === undefined || !isTableDataLine(cur)) break;
+        const parsedRow = splitTableRow(cur);
+        const normalizedRow = headers.map((_, colIdx) => parsedRow[colIdx] ?? "");
+        rows.push(normalizedRow);
+        i++;
+      }
+      blocks.push({ type: "table", headers, alignments, rows });
+      continue;
+    }
+
+    // 5. Blockquote
     if (line.trim().startsWith(">")) {
       const quoteLines: string[] = [];
       while (i < lines.length) {
@@ -96,7 +190,7 @@ function parseBlocks(markdown: string): BlockType[] {
       continue;
     }
 
-    // 5. Unordered List
+    // 6. Unordered List
     if (/^\s*[-*•]\s+/.test(line)) {
       const items: string[] = [];
       while (i < lines.length) {
@@ -109,7 +203,7 @@ function parseBlocks(markdown: string): BlockType[] {
       continue;
     }
 
-    // 6. Ordered List
+    // 7. Ordered List
     if (/^\s*\d+[.、]\s+/.test(line)) {
       const items: string[] = [];
       while (i < lines.length) {
@@ -122,13 +216,13 @@ function parseBlocks(markdown: string): BlockType[] {
       continue;
     }
 
-    // 7. Empty line
+    // 8. Empty line
     if (!line.trim()) {
       i++;
       continue;
     }
 
-    // 8. Paragraph (gather consecutive text lines until blank line or special block)
+    // 9. Paragraph (gather consecutive text lines until blank line or special block)
     const paraLines: string[] = [];
     while (i < lines.length) {
       const cur = lines[i];
@@ -140,7 +234,8 @@ function parseBlocks(markdown: string): BlockType[] {
         /^(#{1,4})\s+/.test(cur) ||
         /^\s*[-*•]\s+/.test(cur) ||
         /^\s*\d+[.、]\s+/.test(cur) ||
-        /^(---|___|\*\*\*)\s*$/.test(trimmed)
+        /^(---|___|\*\*\*)\s*$/.test(trimmed) ||
+        isTableStart(lines, i)
       ) {
         break;
       }
@@ -243,6 +338,77 @@ function BlockRenderer({ block, isDark }: { block: BlockType; isDark: boolean })
             </li>
           ))}
         </ol>
+      );
+    }
+
+    case "table": {
+      const alignClass = (align: TableAlignment | undefined) =>
+        align === "center" ? "text-center" : align === "right" ? "text-right" : "text-left";
+      return (
+        <div
+          className={`my-2.5 overflow-x-auto rounded-2xl border agent-custom-scrollbar ${
+            isDark
+              ? "border-[var(--ui-border,#484b58)] bg-[var(--ui-input,#22232a)]/65"
+              : "border-slate-200 bg-white shadow-2xs"
+          }`}
+        >
+          <table className="w-full border-collapse text-[11px] leading-relaxed">
+            <thead>
+              <tr
+                className={
+                  isDark
+                    ? "bg-[var(--ui-surface-soft,#363842)]/85 text-[var(--ui-text,#edeef4)] border-b border-[var(--ui-border,#484b58)]"
+                    : "bg-slate-50 text-slate-900 border-b border-slate-200"
+                }
+              >
+                {block.headers.map((header, colIdx) => (
+                  <th
+                    key={colIdx}
+                    scope="col"
+                    className={`px-3 py-2 font-semibold align-top break-words ${alignClass(block.alignments[colIdx])} ${
+                      colIdx === 0 ? "min-w-[84px]" : "min-w-[96px]"
+                    }`}
+                  >
+                    {renderInline(header, isDark)}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody className={isDark ? "divide-y divide-[var(--ui-border,#484b58)]/55" : "divide-y divide-slate-100"}>
+              {block.rows.map((row, rowIdx) => (
+                <tr
+                  key={rowIdx}
+                  className={
+                    isDark
+                      ? rowIdx % 2 === 1
+                        ? "bg-white/[0.02] hover:bg-white/[0.04] transition-colors"
+                        : "hover:bg-white/[0.04] transition-colors"
+                      : rowIdx % 2 === 1
+                        ? "bg-slate-50/55 hover:bg-emerald-50/40 transition-colors"
+                        : "hover:bg-emerald-50/40 transition-colors"
+                  }
+                >
+                  {row.map((cell, colIdx) => (
+                    <td
+                      key={colIdx}
+                      className={`px-3 py-2 align-top break-words ${alignClass(block.alignments[colIdx])} ${
+                        colIdx === 0
+                          ? isDark
+                            ? "font-medium text-[var(--ui-text,#edeef4)]"
+                            : "font-medium text-slate-900"
+                          : isDark
+                            ? "text-[var(--ui-text-secondary,#c7cad4)]"
+                            : "text-slate-700"
+                      }`}
+                    >
+                      {renderInline(cell, isDark)}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       );
     }
 
@@ -378,10 +544,24 @@ function renderInline(text: string, isDark: boolean): ReactNode[] {
     // 4. [Link](url)
     const linkMatch = part.match(/^\[([^\]]+?)\]\(([^)]+?)\)$/);
     if (linkMatch) {
+      const rawHref = linkMatch[2]!.trim();
+      const isSafeRelative = rawHref.startsWith("#") || (rawHref.startsWith("/") && !rawHref.startsWith("//"));
+      let isSafeAbsolute = false;
+      if (!isSafeRelative) {
+        try {
+          const parsed = new URL(rawHref);
+          isSafeAbsolute = parsed.protocol === "http:" || parsed.protocol === "https:" || parsed.protocol === "mailto:";
+        } catch {
+          isSafeAbsolute = false;
+        }
+      }
+      if (!isSafeRelative && !isSafeAbsolute) {
+        return <span key={index}>{linkMatch[1]}</span>;
+      }
       return (
         <a
           key={index}
-          href={linkMatch[2]}
+          href={rawHref}
           target="_blank"
           rel="noopener noreferrer"
           className="text-emerald-400 hover:text-emerald-300 underline font-medium inline-flex items-center gap-0.5 mx-0.5"

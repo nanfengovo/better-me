@@ -34,12 +34,49 @@ export interface AtsDiagnosticReport {
   charCount: number;
   bulletCount: number;
   quantifiedBulletCount: number;
+  weakOpenerCount: number;
+  firstPersonPronounCount: number;
+  hasTableLayout: boolean;
+  hasEmbeddedImage: boolean;
   dimensions: AtsDimension[];
   findings: AtsFinding[];
   matchedKeywords: string[];
   missingKeywords: string[];
   titleAlignment: number | null;
   dateFormatsFound: string[];
+}
+
+export interface AtsChecklistItem {
+  id:
+    | "single-column"
+    | "no-photo"
+    | "no-table"
+    | "english-coverage"
+    | "quantified-bullets"
+    | "action-openers"
+    | "no-first-person"
+    | "jd-keywords";
+  status: "pass" | "warn";
+  label: BilingualText;
+  count: BilingualText;
+}
+
+export interface AtsEnglishChecklistInput {
+  resumeText: string;
+  templateId: string;
+  hasPhoto?: boolean;
+  photoVisibility?: boolean;
+  locale: "zh" | "en";
+  translationStats?: { total: number; missing: number };
+  jdText?: string;
+  targetRole?: string;
+}
+
+export interface AtsEnglishChecklistReport {
+  items: AtsChecklistItem[];
+  passCount: number;
+  totalCount: number;
+  report: AtsDiagnosticReport;
 }
 
 export interface AtsDiagnosticInput {
@@ -246,6 +283,10 @@ export function diagnoseAtsResume(input: AtsDiagnosticInput): AtsDiagnosticRepor
       charCount: 0,
       bulletCount: 0,
       quantifiedBulletCount: 0,
+      weakOpenerCount: 0,
+      firstPersonPronounCount: 0,
+      hasTableLayout: false,
+      hasEmbeddedImage: false,
       dimensions: [],
       findings: [],
       matchedKeywords: [],
@@ -715,12 +756,167 @@ export function diagnoseAtsResume(input: AtsDiagnosticInput): AtsDiagnosticRepor
     charCount,
     bulletCount: bullets.length,
     quantifiedBulletCount: quantifiedBullets.length,
+    weakOpenerCount: weakOpeners.length,
+    firstPersonPronounCount: firstPersonCount,
+    hasTableLayout: hasTablePipes,
+    hasEmbeddedImage,
     dimensions,
     findings,
     matchedKeywords,
     missingKeywords,
     titleAlignment,
     dateFormatsFound,
+  };
+}
+
+const MULTI_COLUMN_TEMPLATE_IDS = new Set([
+  "sidebar",
+  "editorial",
+  "clean-modern",
+  "compact",
+  "rendercv-moderncv",
+  "newfuture",
+  "community-xiao555",
+  "community-itsay",
+  "community-mix",
+  "community-crisp",
+  "community-mcc108",
+  "community-geekplux",
+  "jsonresume-executive-slate",
+  "jsonresume-sidebar",
+  "jsonresume-two-column-modernist",
+  "jsonresume-sidebar-photo-strip",
+  "jsonresume-operations-precision",
+  "jsonresume-berlin-grid",
+  "jsonresume-lucide",
+  "jsonresume-macchiato",
+  "jsonresume-urban-techno",
+]);
+
+export function isMultiColumnTemplate(templateId: string): boolean {
+  return (
+    MULTI_COLUMN_TEMPLATE_IDS.has(templateId) ||
+    templateId.startsWith("deedy-") ||
+    templateId.startsWith("best-") ||
+    templateId.startsWith("newfuture-")
+  );
+}
+
+export function buildEnglishAtsChecklist(input: AtsEnglishChecklistInput): AtsEnglishChecklistReport {
+  const report = diagnoseAtsResume({
+    resumeText: input.resumeText,
+    jdText: input.jdText,
+    targetRole: input.targetRole,
+  });
+
+  const isSingleColumnAts = input.templateId === "en-ats";
+  const multiColumn = isMultiColumnTemplate(input.templateId);
+  const noPhoto =
+    !input.hasPhoto &&
+    !report.hasEmbeddedImage &&
+    (input.photoVisibility !== true || isSingleColumnAts);
+  const noTableOrMultiColumn = !multiColumn && !report.hasTableLayout;
+  const quantPass = report.bulletCount > 0 && report.quantifiedBulletCount / report.bulletCount >= 0.4;
+  const actionOpenersPass = report.bulletCount > 0 && report.weakOpenerCount === 0;
+  const noFirstPersonPass = report.firstPersonPronounCount === 0;
+
+  const items: AtsChecklistItem[] = [
+    {
+      id: "single-column",
+      status: isSingleColumnAts ? "pass" : "warn",
+      label: { zh: "单栏 ATS 模板", en: "ATS single-column" },
+      count: { zh: input.templateId, en: input.templateId },
+    },
+    {
+      id: "no-photo",
+      status: noPhoto ? "pass" : "warn",
+      label: { zh: "无照片", en: "No photo" },
+      count: noPhoto ? { zh: "0 张", en: "0" } : { zh: "含照片/图", en: "1+" },
+    },
+    {
+      id: "no-table",
+      status: noTableOrMultiColumn ? "pass" : "warn",
+      label: { zh: "无多栏/表格", en: "No columns/tables" },
+      count: noTableOrMultiColumn
+        ? { zh: "线性单栏", en: "Linear" }
+        : multiColumn
+          ? { zh: "多栏模板", en: "Multi-col" }
+          : { zh: "含表格", en: "Table" },
+    },
+  ];
+
+  if (input.translationStats) {
+    const { total, missing } = input.translationStats;
+    const translated = Math.max(0, total - missing);
+    const englishReady = input.locale === "en" && missing === 0;
+    items.push({
+      id: "english-coverage",
+      status: englishReady ? "pass" : "warn",
+      label: { zh: "英文覆盖", en: "English coverage" },
+      count: input.locale !== "en"
+        ? { zh: "中文输出", en: "ZH output" }
+        : missing === 0
+          ? { zh: `${translated}/${total}`, en: `${translated}/${total}` }
+          : { zh: `缺 ${missing} 项`, en: `${missing} missing` },
+    });
+  } else {
+    const englishReady = input.locale === "en";
+    items.push({
+      id: "english-coverage",
+      status: englishReady ? "pass" : "warn",
+      label: { zh: "英文输出", en: "English output" },
+      count: englishReady ? { zh: "EN", en: "EN" } : { zh: "ZH", en: "ZH" },
+    });
+  }
+
+  items.push(
+    {
+      id: "quantified-bullets",
+      status: quantPass ? "pass" : "warn",
+      label: { zh: "量化成果", en: "Quantified" },
+      count: {
+        zh: `${report.quantifiedBulletCount}/${report.bulletCount}`,
+        en: `${report.quantifiedBulletCount}/${report.bulletCount}`,
+      },
+    },
+    {
+      id: "action-openers",
+      status: actionOpenersPass ? "pass" : "warn",
+      label: { zh: "动词开头", en: "Action verbs" },
+      count: report.bulletCount === 0
+        ? { zh: "0 要点", en: "0 bullets" }
+        : report.weakOpenerCount === 0
+          ? { zh: "0 弱开头", en: "0 weak" }
+          : { zh: `${report.weakOpenerCount} 弱开头`, en: `${report.weakOpenerCount} weak` },
+    },
+    {
+      id: "no-first-person",
+      status: noFirstPersonPass ? "pass" : "warn",
+      label: { zh: "无第一人称", en: "No pronouns" },
+      count: { zh: `${report.firstPersonPronounCount} 处`, en: `${report.firstPersonPronounCount}` },
+    },
+  );
+
+  const totalKeywords = report.matchedKeywords.length + report.missingKeywords.length;
+  if (input.jdText?.trim() && totalKeywords > 0) {
+    const coveragePct = Math.round((report.matchedKeywords.length / totalKeywords) * 100);
+    items.push({
+      id: "jd-keywords",
+      status: coveragePct >= 65 ? "pass" : "warn",
+      label: { zh: "JD 关键词", en: "JD keywords" },
+      count: {
+        zh: `${report.matchedKeywords.length}/${totalKeywords}`,
+        en: `${report.matchedKeywords.length}/${totalKeywords}`,
+      },
+    });
+  }
+
+  const passCount = items.filter(item => item.status === "pass").length;
+  return {
+    items,
+    passCount,
+    totalCount: items.length,
+    report,
   };
 }
 

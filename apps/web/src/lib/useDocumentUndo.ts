@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 
 export class UndoStack<T> {
   private past: T[] = [];
@@ -11,14 +11,13 @@ export class UndoStack<T> {
   ) {}
 
   record(previous: T, now = Date.now(), forceSeparate = false): void {
-    const snapshot = structuredClone(previous);
     if (!forceSeparate && this.past.length > 0 && now - this.lastRecordedAt < this.coalesceMs) {
       // Coalesce rapid consecutive keystrokes into one undo step by keeping the earlier snapshot
       this.lastRecordedAt = now;
       this.future = [];
       return;
     }
-    this.past.push(snapshot);
+    this.past.push(structuredClone(previous));
     if (this.past.length > this.maxSize) this.past.shift();
     this.future = [];
     this.lastRecordedAt = now;
@@ -87,12 +86,12 @@ export function useDocumentUndo<T>(maxSize = 50) {
     sync();
   }, [sync]);
 
-  return {
+  return useMemo(() => ({
     record,
     undo,
     redo,
     clear,
     canUndo: counts.canUndo,
     canRedo: counts.canRedo,
-  };
+  }), [record, undo, redo, clear, counts.canUndo, counts.canRedo]);
 }

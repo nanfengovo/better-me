@@ -1,18 +1,24 @@
 import {
   AlertTriangle,
+  ArrowRight,
   Building2,
   Check,
+  Compass,
   Copy,
   Crosshair,
   Edit3,
   ExternalLink,
   ImagePlus,
   Lightbulb,
+  PanelRightOpen,
   ShieldCheck,
   Sparkles,
 } from "lucide-react";
 import { triggerAgentGuide } from "../../lib/agent-guide";
+import { safeHref, safeImageSrc } from "../../lib/safe-href";
 import type { ChatMessage } from "../../services/agent-client";
+import { ClarificationBundleCard } from "./ClarificationBundleCard";
+import { formatStrategyBriefingMarkdown, type StrategyBriefingData } from "./StrategyBriefingCanvas";
 
 export type TranslateFn = (zh: string, en: string) => string;
 
@@ -34,6 +40,11 @@ export interface AgentReplyActionsCardProps {
     action: NonNullable<ChatMessage["actions"]>[number],
     approve: boolean,
   ) => void;
+  chatBusy?: boolean;
+  submittedClarifications?: Record<string, string>;
+  onSubmitClarification?: (key: string, formattedAnswer: string) => Promise<boolean> | boolean | void;
+  onSelectNextStep?: (prompt: string) => Promise<void> | void;
+  onOpenStrategyBriefing?: (briefing: StrategyBriefingData) => void;
 }
 
 export function AgentReplyActionsCard({
@@ -45,6 +56,11 @@ export function AgentReplyActionsCard({
   onCopy,
   resumeProposalStates,
   onDecideResumeProposal,
+  chatBusy = false,
+  submittedClarifications,
+  onSubmitClarification,
+  onSelectNextStep,
+  onOpenStrategyBriefing,
 }: AgentReplyActionsCardProps) {
   if (actions.length === 0) return null;
 
@@ -78,19 +94,22 @@ export function AgentReplyActionsCard({
               <p className={`text-xs leading-relaxed ${isDark ? "text-[var(--ui-text-secondary,#c7cad4)]" : "text-slate-600"}`}>
                 {action.summary}
               </p>
-              {action.officialUrl && (
-                <a
-                  href={action.officialUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  className={`inline-flex items-center gap-1 text-[11px] hover:underline ${
-                    isDark ? "text-emerald-400" : "text-emerald-700 font-semibold"
-                  }`}
-                >
-                  <span>{t("访问招聘官网 / 工商链接", "Visit careers website")}</span>
-                  <ExternalLink size={11} />
-                </a>
-              )}
+              {(() => {
+                const safeOfficialUrl = safeHref(action.officialUrl);
+                return safeOfficialUrl ? (
+                  <a
+                    href={safeOfficialUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className={`inline-flex items-center gap-1 text-[11px] hover:underline ${
+                      isDark ? "text-emerald-400" : "text-emerald-700 font-semibold"
+                    }`}
+                  >
+                    <span>{t("访问招聘官网 / 工商链接", "Visit careers website")}</span>
+                    <ExternalLink size={11} />
+                  </a>
+                ) : null;
+              })()}
             </>
           )}
 
@@ -191,7 +210,7 @@ export function AgentReplyActionsCard({
                             actionType: "suggest",
                           })
                         }
-                        className={`agent-btn-press inline-flex items-center gap-1 rounded-xl border px-3 py-1.5 text-xs transition ${
+                        className={`agent-btn-press inline-flex h-8 items-center gap-1 rounded-xl border px-3 text-xs transition-[background-color,border-color,color,transform] duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] ${
                           isDark
                             ? "border-[var(--ui-border,#484b58)] bg-[var(--ui-surface-raised,#2e3038)] text-[var(--ui-text-secondary,#c7cad4)] hover:border-teal-500/40"
                             : "border-slate-200 bg-white text-slate-700 hover:border-teal-300"
@@ -205,7 +224,7 @@ export function AgentReplyActionsCard({
                           <button
                             type="button"
                             onClick={() => void onDecideResumeProposal(proposalKey, action, false)}
-                            className={`agent-btn-press rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
+                            className={`agent-btn-press inline-flex h-8 items-center rounded-xl border px-3 text-xs font-semibold transition-[background-color,border-color,color,transform] duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] ${
                               isDark ? "border-rose-500/30 text-rose-200 hover:bg-rose-500/10" : "border-rose-200 text-rose-700 hover:bg-rose-50"
                             }`}
                           >
@@ -214,7 +233,7 @@ export function AgentReplyActionsCard({
                           <button
                             type="button"
                             onClick={() => void onDecideResumeProposal(proposalKey, action, true)}
-                            className="agent-btn-press inline-flex items-center gap-1.5 rounded-xl bg-teal-600 px-3 py-1.5 text-xs font-bold text-white shadow-xs transition hover:bg-teal-500"
+                            className="agent-btn-press inline-flex h-8 items-center gap-1.5 rounded-xl bg-teal-600 px-3 text-xs font-bold text-white shadow-xs transition-[background-color,transform] duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] hover:bg-teal-500"
                           >
                             <Check size={12} />
                             <span>{t("批准并写回简历", "Approve & write to resume")}</span>
@@ -256,7 +275,7 @@ export function AgentReplyActionsCard({
                 <button
                   type="button"
                   onClick={() => onCopy(action.sampleAnswer || "", `card-${aIdx}`)}
-                  className={`agent-btn-press inline-flex items-center gap-1.5 text-xs border px-3 py-1.5 rounded-xl cursor-pointer ${
+                  className={`agent-btn-press inline-flex h-8 items-center gap-1.5 text-xs border px-3 rounded-xl transition-[background-color,border-color,color,transform] duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] cursor-pointer ${
                     isDark
                       ? "text-[var(--ui-text-secondary,#c7cad4)] hover:text-white border-[var(--ui-border,#484b58)] bg-[var(--ui-surface-soft,#363842)] hover:bg-[var(--ui-hover,#41434e)]"
                       : "text-slate-700 hover:text-slate-900 border-slate-200 bg-slate-50"
@@ -290,59 +309,219 @@ export function AgentReplyActionsCard({
                 {action.highlight}
               </p>
 
-              {action.imageUrl && (
-                <div className="relative overflow-hidden rounded-xl border border-purple-500/30 bg-black/40 shadow-inner group">
-                  <img
-                    src={action.imageUrl}
-                    alt={action.title}
-                    className="w-full h-44 object-cover object-center transition-transform duration-500 group-hover:scale-105"
-                  />
-                  <div className="absolute bottom-2 right-2 flex items-center gap-1.5 bg-black/75 backdrop-blur-md px-2 py-1 rounded-md text-[10px] text-purple-200 border border-purple-500/30">
-                    <span>OpenPBR 物理着色 · Metal 硬件加速</span>
+              {(() => {
+                const safeBadgeImg = safeImageSrc(action.imageUrl);
+                return (
+                  <>
+                    {safeBadgeImg && (
+                      <div className="relative overflow-hidden rounded-xl border border-purple-500/30 bg-black/40 shadow-inner group">
+                        <img
+                          src={safeBadgeImg}
+                          alt={action.title}
+                          className="w-full h-44 object-cover object-center transition-transform duration-[220ms] ease-[cubic-bezier(0.23,1,0.32,1)] [@media(hover:hover)_and_(pointer:fine)]:group-hover:scale-[1.03] motion-reduce:transition-none motion-reduce:transform-none"
+                        />
+                        <div className="absolute bottom-2 right-2 flex items-center gap-1.5 bg-black/75 backdrop-blur-md px-2 py-1 rounded-md text-[10px] text-purple-200 border border-purple-500/30">
+                          <span>OpenPBR 物理着色 · Metal 硬件加速</span>
+                        </div>
+                      </div>
+                    )}
+
+                    {action.rationale && (
+                      <p className={`text-[11px] leading-relaxed flex items-center gap-1.5 ${isDark ? "text-[var(--ui-text-muted,#a7adbd)]" : "text-slate-500"}`}>
+                        <Lightbulb size={13} className="text-amber-500 shrink-0" />
+                        <span>{action.rationale}</span>
+                      </p>
+                    )}
+
+                    <div className="pt-1 flex flex-wrap items-center justify-end gap-2">
+                      {safeBadgeImg && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const validated = safeImageSrc(action.imageUrl);
+                            if (!validated) return;
+                            const a = document.createElement("a");
+                            a.href = validated;
+                            a.download = `${action.title || "3d-architecture-badge"}.png`;
+                            a.click();
+                          }}
+                          className={`agent-btn-press inline-flex h-8 items-center gap-1 rounded-xl border px-3 text-xs transition-[background-color,border-color,color,transform] duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] ${
+                            isDark
+                              ? "border-[var(--ui-border,#484b58)] bg-[var(--ui-surface-raised,#2e3038)] text-[var(--ui-text-secondary,#c7cad4)] hover:border-purple-500/40"
+                              : "border-slate-200 bg-white text-slate-700 hover:border-purple-300"
+                          }`}
+                        >
+                          <ImagePlus size={12} />
+                          <span>{t("下载 3D 徽章高清图", "Download 3D Badge")}</span>
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => onCopy(`![${action.title}](${safeBadgeImg || ""})\n> **${action.title}**\n> ${action.highlight}`, `badge-${aIdx}`)}
+                        className={`agent-btn-press inline-flex h-8 items-center gap-1.5 text-xs border px-3 rounded-xl transition-[background-color,border-color,color,transform] duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] cursor-pointer ${
+                          isDark
+                            ? "text-[var(--ui-text-secondary,#c7cad4)] hover:text-white border-[var(--ui-border,#484b58)] bg-[var(--ui-surface-soft,#363842)] hover:bg-[var(--ui-hover,#41434e)]"
+                            : "text-slate-700 hover:text-slate-900 border-slate-200 bg-slate-50"
+                        }`}
+                      >
+                        {copiedId === `badge-${aIdx}` ? <Check size={12} className="text-emerald-500" /> : <Copy size={12} />}
+                        <span>{copiedId === `badge-${aIdx}` ? t("已复制引用代码", "Copied markdown") : t("复制作品集引用", "Copy markdown")}</span>
+                      </button>
+                    </div>
+                  </>
+                );
+              })()}
+            </div>
+          )}
+
+          {/* Clarification Bundle Card */}
+          {action.type === "clarification_bundle" && action.questions && action.questions.length > 0 && (
+            <ClarificationBundleCard
+              cardKey={`${msgId}:clarify:${aIdx}`}
+              title={action.title || t("先确认几个关键问题", "A few quick clarifications")}
+              summary={action.summary}
+              questions={action.questions}
+              submitLabel={action.submitLabel}
+              isDark={isDark}
+              t={t}
+              disabled={chatBusy}
+              submittedSummary={submittedClarifications?.[`${msgId}:clarify:${aIdx}`]}
+              onSubmit={onSubmitClarification}
+            />
+          )}
+
+          {/* Strategy Briefing Summary Card (Dual-Surface Canvas Trigger) */}
+          {action.type === "strategy_briefing" && action.title && action.executiveSummary && action.anchors && action.anchors.length > 0 && (
+            <div className="space-y-3" data-testid="strategy-briefing-card">
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0 space-y-0.5">
+                  <div className={`flex items-center gap-1.5 font-bold text-xs ${isDark ? "text-emerald-300" : "text-emerald-800"}`}>
+                    <Sparkles size={14} className="shrink-0" />
+                    <span className="truncate">{action.title}</span>
                   </div>
+                  {action.subtitle && (
+                    <p className={`text-[11px] ${isDark ? "text-[var(--ui-text-muted,#a7adbd)]" : "text-slate-500"}`}>
+                      {action.subtitle}
+                    </p>
+                  )}
                 </div>
-              )}
-
-              {action.rationale && (
-                <p className={`text-[11px] leading-relaxed flex items-center gap-1.5 ${isDark ? "text-[var(--ui-text-muted,#a7adbd)]" : "text-slate-500"}`}>
-                  <Lightbulb size={13} className="text-amber-500 shrink-0" />
-                  <span>{action.rationale}</span>
-                </p>
-              )}
-
-              <div className="pt-1 flex flex-wrap items-center justify-end gap-2">
-                {action.imageUrl && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const a = document.createElement("a");
-                      a.href = action.imageUrl!;
-                      a.download = `${action.title || "3d-architecture-badge"}.png`;
-                      a.click();
-                    }}
-                    className={`agent-btn-press inline-flex items-center gap-1 rounded-xl border px-3 py-1.5 text-xs transition ${
-                      isDark
-                        ? "border-[var(--ui-border,#484b58)] bg-[var(--ui-surface-raised,#2e3038)] text-[var(--ui-text-secondary,#c7cad4)] hover:border-purple-500/40"
-                        : "border-slate-200 bg-white text-slate-700 hover:border-purple-300"
-                    }`}
-                  >
-                    <ImagePlus size={12} />
-                    <span>{t("下载 3D 徽章高清图", "Download 3D Badge")}</span>
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  onClick={() => onCopy(`![${action.title}](${action.imageUrl || ""})\n> **${action.title}**\n> ${action.highlight}`, `badge-${aIdx}`)}
-                  className={`agent-btn-press inline-flex items-center gap-1.5 text-xs border px-3 py-1.5 rounded-xl cursor-pointer ${
-                    isDark
-                      ? "text-[var(--ui-text-secondary,#c7cad4)] hover:text-white border-[var(--ui-border,#484b58)] bg-[var(--ui-surface-soft,#363842)] hover:bg-[var(--ui-hover,#41434e)]"
-                      : "text-slate-700 hover:text-slate-900 border-slate-200 bg-slate-50"
+                <span
+                  className={`shrink-0 rounded-full border px-2 py-0.5 text-[9px] font-semibold ${
+                    isDark ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-200" : "border-emerald-200 bg-emerald-50 text-emerald-800"
                   }`}
                 >
-                  {copiedId === `badge-${aIdx}` ? <Check size={12} className="text-emerald-500" /> : <Copy size={12} />}
-                  <span>{copiedId === `badge-${aIdx}` ? t("已复制引用代码", "Copied markdown") : t("复制作品集引用", "Copy markdown")}</span>
+                  {t("Task 策略画布", "Task Canvas")}
+                </span>
+              </div>
+
+              <div className="grid gap-2 sm:grid-cols-3">
+                {action.anchors.slice(0, 3).map((anchor, idx) => (
+                  <div
+                    key={`${anchor.label}-${idx}`}
+                    className={`rounded-xl border px-2.5 py-2 ${
+                      isDark ? "border-[var(--ui-border,#484b58)] bg-[var(--ui-surface-raised,#2e3038)]" : "border-slate-200/90 bg-slate-50"
+                    }`}
+                  >
+                    <div className={`text-[10px] ${isDark ? "text-[var(--ui-text-muted,#a7adbd)]" : "text-slate-500"}`}>{anchor.label}</div>
+                    <div className={`text-sm font-extrabold ${isDark ? "text-white" : "text-slate-900"}`}>{anchor.value}</div>
+                  </div>
+                ))}
+              </div>
+
+              <div className="flex flex-wrap items-center justify-end gap-2 pt-0.5">
+                <button
+                  type="button"
+                  onClick={() =>
+                    onCopy(
+                      formatStrategyBriefingMarkdown({
+                        title: action.title!,
+                        subtitle: action.subtitle,
+                        executiveSummary: action.executiveSummary!,
+                        anchors: action.anchors!,
+                        riskChecklist: action.riskChecklist,
+                        bilingualScripts: action.bilingualScripts,
+                        pathMatrix: action.pathMatrix,
+                        resumeRefactor: action.resumeRefactor,
+                        phases: action.phases,
+                      }),
+                      `briefing-md-${aIdx}`,
+                    )
+                  }
+                  className={`agent-btn-press inline-flex h-8 items-center gap-1.5 rounded-xl border px-3 text-xs transition cursor-pointer ${
+                    isDark
+                      ? "border-[var(--ui-border,#484b58)] bg-[var(--ui-surface-raised,#2e3038)] text-[var(--ui-text-secondary,#c7cad4)] hover:text-white"
+                      : "border-slate-200 bg-white text-slate-700 hover:text-slate-900"
+                  }`}
+                >
+                  {copiedId === `briefing-md-${aIdx}` ? <Check size={12} className="text-emerald-500" /> : <Copy size={12} />}
+                  <span>{copiedId === `briefing-md-${aIdx}` ? t("已复制方案", "Copied") : t("复制 Markdown", "Copy Markdown")}</span>
                 </button>
+                {onOpenStrategyBriefing && (
+                  <button
+                    type="button"
+                    data-testid="open-strategy-canvas-btn"
+                    onClick={() =>
+                      onOpenStrategyBriefing({
+                        title: action.title!,
+                        subtitle: action.subtitle,
+                        executiveSummary: action.executiveSummary!,
+                        anchors: action.anchors!,
+                        riskChecklist: action.riskChecklist,
+                        bilingualScripts: action.bilingualScripts,
+                        pathMatrix: action.pathMatrix,
+                        resumeRefactor: action.resumeRefactor,
+                        phases: action.phases,
+                      })
+                    }
+                    className="agent-btn-press inline-flex h-8 items-center gap-1.5 rounded-xl bg-emerald-600 px-3 text-xs font-bold text-white shadow-xs transition hover:bg-emerald-500 cursor-pointer"
+                  >
+                    <PanelRightOpen size={13} />
+                    <span>{t("在右侧展开策略画布", "Open Strategy Canvas")}</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Next Steps Quick Chips Card */}
+          {action.type === "next_steps" && action.items && action.items.length > 0 && (
+            <div className="space-y-2.5" data-testid="next-steps-card">
+              <div className={`flex items-center gap-1.5 font-bold text-xs ${isDark ? "text-[var(--ui-text,#edeef4)]" : "text-slate-900"}`}>
+                <Compass size={14} className={isDark ? "text-emerald-400 shrink-0" : "text-emerald-600 shrink-0"} />
+                <span>{action.title || t("建议下一步", "Suggested next steps")}</span>
+              </div>
+              <div className="grid gap-2 sm:grid-cols-2">
+                {action.items.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    disabled={chatBusy || !onSelectNextStep}
+                    onClick={() => void onSelectNextStep?.(item.prompt)}
+                    className={`agent-btn-press group flex items-start justify-between gap-2 rounded-xl border p-2.5 text-left transition-[background-color,border-color,color,transform] duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                      isDark
+                        ? "border-[var(--ui-border,#484b58)] bg-[var(--ui-surface-raised,#2e3038)] hover:border-emerald-400/50 hover:bg-[var(--ui-hover,#41434e)]"
+                        : "border-slate-200 bg-slate-50/70 hover:border-emerald-400 hover:bg-emerald-50/50"
+                    }`}
+                  >
+                    <span className="min-w-0 space-y-0.5">
+                      <span className={`block text-xs font-semibold leading-snug ${isDark ? "text-[var(--ui-text,#edeef4)]" : "text-slate-900"}`}>
+                        {item.label}
+                      </span>
+                      {item.description && (
+                        <span className={`block text-[11px] leading-relaxed ${isDark ? "text-[var(--ui-text-muted,#a7adbd)]" : "text-slate-500"}`}>
+                          {item.description}
+                        </span>
+                      )}
+                    </span>
+                    <ArrowRight
+                      size={13}
+                      className={`mt-0.5 shrink-0 transition-transform [@media(hover:hover)_and_(pointer:fine)]:group-hover:translate-x-0.5 motion-reduce:transition-none motion-reduce:transform-none ${
+                        isDark ? "text-emerald-400" : "text-emerald-600"
+                      }`}
+                    />
+                  </button>
+                ))}
               </div>
             </div>
           )}

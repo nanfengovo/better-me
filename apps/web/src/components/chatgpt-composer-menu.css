@@ -13,26 +13,27 @@
   gap: 5px;
   height: 30px;
   max-width: 172px;
-  padding: 0 10px;
-  border: 1px solid rgba(15, 23, 42, 0.08);
-  border-radius: 10px;
-  background: #f3f4f6;
-  color: #111827;
-  font-family: var(--siwc-font-system, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
+  padding: 0 11px;
+  border: 1px solid var(--ui-border, rgba(15, 23, 42, 0.1));
+  border-radius: var(--bm-radius-pill, 9999px);
+  background: var(--ui-surface-soft, #e5ecf6);
+  color: var(--ui-text, #0f172a);
+  font-family: var(--siwc-font-system, var(--font-sans));
   font-size: 12px;
-  font-weight: 500;
+  font-weight: 550;
   line-height: 1;
   cursor: pointer;
   white-space: nowrap;
+  box-shadow: var(--bm-highlight-top, none);
   transition: background-color 140ms ease, border-color 140ms ease, transform 140ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 .chatgpt-composer-menu.is-compact .chatgpt-composer-trigger {
   height: 27px;
   max-width: 146px;
-  padding: 0 8px;
+  padding: 0 9px;
   font-size: 11px;
-  border-radius: 9px;
+  border-radius: var(--bm-radius-pill, 9999px);
 }
 
 .chatgpt-composer-trigger:hover:not(:disabled) {
@@ -89,39 +90,40 @@
   transform: rotate(180deg);
 }
 
-/* Floating popover card matching the crisp white rounded surface in OpenAI's reference screenshot */
+/* Floating Refractive Ice-Crystal / Obsidian Glass Popover */
 .chatgpt-composer-popover {
-  position: absolute;
-  bottom: calc(100% + 10px);
-  z-index: 160;
-  width: min(344px, calc(100vw - 24px));
+  position: fixed;
+  z-index: 240;
+  box-sizing: border-box;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
   padding: 12px;
-  border: 1px solid rgba(15, 23, 42, 0.08);
-  border-radius: 20px;
-  background: #ffffff;
-  color: #0d0d0d;
-  box-shadow:
-    0 16px 40px rgba(15, 23, 42, 0.14),
-    0 2px 8px rgba(15, 23, 42, 0.06);
+  border: 1px solid var(--bm-bento-border, rgba(148, 163, 184, 0.3));
+  border-radius: var(--bm-radius-island, 20px);
+  background: var(--bm-bento-bg, #ffffff);
+  backdrop-filter: var(--bm-glass-blur-std, blur(26px) saturate(180%));
+  -webkit-backdrop-filter: var(--bm-glass-blur-std, blur(26px) saturate(180%));
+  color: var(--ui-text, #0f172a);
+  box-shadow: var(--bm-specular-rim), var(--bm-shadow-float);
   display: flex;
   flex-direction: column;
   gap: 8px;
   animation: siwcPopoverIn 150ms cubic-bezier(0.23, 1, 0.32, 1) both;
 }
 
-.chatgpt-composer-menu.is-compact .chatgpt-composer-popover {
-  width: min(332px, calc(100vw - 28px));
-}
+.chatgpt-composer-popover > * { flex-shrink: 0; }
 
 .chatgpt-composer-popover.align-right {
-  right: 0;
   transform-origin: bottom right;
 }
 
 .chatgpt-composer-popover.align-left {
-  left: 0;
   transform-origin: bottom left;
 }
+
+.chatgpt-composer-popover.opens-below { transform-origin: top center; }
 
 @keyframes siwcPopoverIn {
   from {
@@ -485,7 +487,7 @@
   color: #f3f4f6;
 }
 
-html[data-theme="dark"] .chatgpt-composer-menu .chatgpt-composer-popover[role="dialog"] {
+html[data-theme="dark"] .chatgpt-composer-popover[role="dialog"] {
   background: #1e2028;
   border-color: rgba(255, 255, 255, 0.12);
   color: #f3f4f6;
@@ -562,7 +564,7 @@ html[data-theme="dark"] .chatgpt-composer-menu .chatgpt-composer-popover[role="d
 }
 
 @media print {
-  .chatgpt-composer-menu {
+  .chatgpt-composer-menu, .chatgpt-composer-popover {
     display: none !important;
   }
 }

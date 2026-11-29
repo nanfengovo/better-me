@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useId, useRef, useState } from "react";
-import { Plus, RefreshCw } from "lucide-react";
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { AlertCircle, AlertTriangle, Check, ChevronDown, Copy, Cpu, Info, Plus, RefreshCw, ShieldCheck, Trash2, UserRound, WifiOff } from "lucide-react";
 import type { ChatGptModel, ChatGptProfile, ChatGptState } from "@better-me/agent-contracts";
 import {
   ChatGPTConnectionCard,
@@ -11,13 +11,17 @@ import {
 } from "@siwc/react";
 import {
   defaultChatGptClient,
+  ChatGptClientError,
+  isChatGptSignInUrl,
   notifyChatGptStateChanged,
+  onChatGptStateChanged,
   openChatGptExternalUrl,
   type ChatGptChoice,
   type ChatGptClient,
   type ChatGptSignInOptions,
 } from "../services/chatgpt-client";
 import { useUiPreferences } from "../lib/ui-preferences";
+import { useConfirmOrFallback } from "./ConfirmationDialog";
 import "./siwc-theme.css";
 import "./chatgpt-agent-controls.css";
 
@@ -37,11 +41,71 @@ function toRecoveryKind(profile: ChatGptProfile | undefined, networkError: strin
   return undefined;
 }
 
+const isConnectionIssue = (message: string) => /无法连接|网络|代理|offline|connect|network|fetch|超时|timeout/i.test(message);
+
+function AgentNoticeBanner({ tone, title, message, requestId, children }: {
+  tone: "error" | "warning" | "info";
+  title: string;
+  message: string;
+  requestId?: string;
+  children?: ReactNode;
+}) {
+  const { t } = useUiPreferences();
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = setTimeout(() => setCopied(false), 1600);
+    return () => clearTimeout(timer);
+  }, [copied]);
+
+  const Icon = tone === "warning" ? AlertTriangle : tone === "info" ? Info
+    : isConnectionIssue(message) ? WifiOff : AlertCircle;
+  const inputPreserved = /输入已保留|input (?:has been |was |is )?preserved/i.test(message);
+  const noPaidFallback = /未切换付费 API|never falls back|no paid API fallback|did not switch to (?:a )?paid API/i.test(message);
+  const copyLabel = copied ? t("已复制", "Copied") : t("复制请求编号", "Copy request ID");
+
+  async function copyRequestId() {
+    if (!requestId) return;
+    try {
+      await navigator.clipboard.writeText(requestId);
+      setCopied(true);
+    } catch {
+      setCopied(false);
+    }
+  }
+
+  return (
+    <div role={tone === "info" ? "status" : "alert"} className={`chatgpt-agent-notice is-${tone}`}>
+      <span className="chatgpt-agent-notice__icon"><Icon size={16} aria-hidden="true" /></span>
+      <div className="chatgpt-agent-notice__content">
+        <strong className="chatgpt-agent-notice__title">{title}</strong>
+        <p className="chatgpt-agent-notice__body">{message}</p>
+        {(inputPreserved || noPaidFallback || requestId) && (
+          <div className="chatgpt-agent-notice__meta">
+            {inputPreserved && <span><ShieldCheck size={13} aria-hidden="true" />{t("输入已保留", "Input preserved")}</span>}
+            {noPaidFallback && <span><ShieldCheck size={13} aria-hidden="true" />{t("未切换付费 API", "No paid API fallback")}</span>}
+            {requestId && (
+              <span>
+                <code>{t("请求编号：", "Request ID: ")}{requestId}</code>
+                <button type="button" className="chatgpt-agent-notice__btn" aria-label={copyLabel} title={copyLabel} onClick={() => void copyRequestId()}>
+                  {copied ? <><Check size={13} aria-hidden="true" />{copyLabel}</> : <Copy size={13} aria-hidden="true" />}
+                </button>
+              </span>
+            )}
+          </div>
+        )}
+        {children && <div className="chatgpt-agent-notice__actions">{children}</div>}
+      </div>
+    </div>
+  );
+}
+
 export function ChatGptAgentControls({
   value,
   onChange,
   onReady,
   disabled = false,
+  active = true,
   client = defaultChatGptClient,
   context = "default",
 }: {
@@ -49,16 +113,23 @@ export function ChatGptAgentControls({
   onChange: (value: ChatGptChoice) => void;
   onReady: (ready: boolean) => void;
   disabled?: boolean;
+  active?: boolean;
   client?: ChatGptClient;
   context?: "default" | "setup";
 }) {
   const { t, locale } = useUiPreferences();
   const uid = useId();
+  const confirm = useConfirmOrFallback();
+  const sectionRef = useRef<HTMLElement>(null);
+  const [ancestorHidden, setAncestorHidden] = useState(false);
   const [state, setState] = useState<ChatGptState>();
   const [models, setModels] = useState<ChatGptModel[]>([]);
   const [operation, setOperation] = useState("");
   const [error, setError] = useState("");
-  const [modelError, setModelError] = useState("");
+  const [modelFailure, setModelFailure] = useState<Error>();
+  const modelError = modelFailure?.message ?? "";
+  const catalogIssue = modelFailure instanceof ChatGptClientError ? modelFailure.issue : undefined;
+  const [removalResult, setRemovalResult] = useState<"revoked" | "unconfirmed" | "no-local-session">();
   const [loadingModels, setLoadingModels] = useState(false);
   const [refreshModels, setRefreshModels] = useState(0);
   const [authorizationUrl, setAuthorizationUrl] = useState("");
@@ -101,54 +172,131 @@ export function ChatGptAgentControls({
       const key = "betterme.chatgpt-plan-welcome.v1";
       try { if (!localStorage.getItem(key)) setWelcome(true); } catch { setWelcome(true); }
       notifyChatGptStateChanged();
+    } else if (callbacks.current.value.profileId && !next.attempt?.issue
+      && !next.profiles.some(item => item.id === callbacks.current.value.profileId)) {
+      callbacks.current.onChange({ profileId: "", model: "" });
     }
   }, [client]);
 
   useEffect(() => {
     alive.current = true;
+    return () => { alive.current = false; };
+  }, []);
+
+  // Detect hidden ancestor containers (e.g. portaled settings slots inside inactive DesktopSettings tabs)
+  // so hidden instances stay completely quiescent and abort in-flight probes immediately.
+  useEffect(() => {
+    const node = sectionRef.current;
+    if (!node) return;
+    const checkHidden = () => {
+      setAncestorHidden(Boolean(node.closest("[hidden]")));
+    };
+    checkHidden();
+    if (typeof MutationObserver !== "function") return;
+    const observers: MutationObserver[] = [];
+    let cursor: HTMLElement | null = node.parentElement;
+    while (cursor && cursor !== document.body) {
+      const obs = new MutationObserver(checkHidden);
+      obs.observe(cursor, { attributes: true, attributeFilter: ["hidden"] });
+      observers.push(obs);
+      cursor = cursor.parentElement;
+    }
+    return () => {
+      observers.forEach((obs) => obs.disconnect());
+    };
+  }, []);
+
+  const effectiveActive = active && !ancestorHidden;
+
+  useEffect(() => {
+    if (!effectiveActive) return;
     const controller = new AbortController();
     void refresh(controller.signal).catch(err => {
-      if (!controller.signal.aborted) setError(err instanceof Error ? err.message : t("无法读取授权状态。", "Could not load authorization status."));
+      if (!controller.signal.aborted && alive.current) {
+        setError(err instanceof Error ? err.message : t("无法读取授权状态。", "Could not load authorization status."));
+      }
     });
     const update = () => {
       void refresh(controller.signal).catch(() => {
-        if (!controller.signal.aborted) setError(t("ChatGPT 状态暂未确认，请刷新；不会更换提供方。", "ChatGPT status could not be confirmed; refresh to retry."));
+        if (!controller.signal.aborted && alive.current) {
+          setError(t("ChatGPT 状态暂未确认，请刷新；不会更换提供方。", "ChatGPT status could not be confirmed; refresh to retry."));
+        }
       });
     };
-    window.addEventListener("betterme:chatgpt-state", update);
-    return () => { alive.current = false; controller.abort(); window.removeEventListener("betterme:chatgpt-state", update); };
-  }, [refresh, t]);
+    const unsubscribe = onChatGptStateChanged(update);
+    return () => { controller.abort(); unsubscribe(); };
+  }, [effectiveActive, refresh, t]);
 
   useEffect(() => { callbacks.current.onReady(ready); }, [ready]);
 
   const profileId = profile?.id;
   const profileState = profile?.state;
+  const profilePending = Boolean(profile?.pending);
+  const profileSharingAllowed = profile?.sharing !== false;
+  const profileNeedsReRegistration = Boolean(profile?.requiresNewRegistration);
+  const profileAuthBlocked = profile?.issue?.kind === "auth";
+  const connectionTransitioning =
+    waiting ||
+    ["sign-in", "sign-out", "remove", "select-profile", "cancel"].includes(operation);
+  const canLoadModels = Boolean(
+    effectiveActive &&
+      state !== undefined &&
+      profileId &&
+      profileState === "connected" &&
+      !profilePending &&
+      profileSharingAllowed &&
+      !profileNeedsReRegistration &&
+      !profileAuthBlocked &&
+      !connectionTransitioning,
+  );
+
   useEffect(() => {
     const controller = new AbortController();
     setModels([]);
-    setModelError("");
-    if (!profileId || profileState !== "connected") {
+    setModelFailure(undefined);
+    if (!canLoadModels || !profileId) {
       setLoadingModels(false);
       return () => controller.abort();
     }
     setLoadingModels(true);
     void client.models(profileId, controller.signal)
-      .then(next => { if (!controller.signal.aborted) setModels(next); })
-      .catch(err => { if (!controller.signal.aborted) setModelError(err instanceof Error ? err.message : t("模型目录暂不可读。", "Model catalog unavailable.")); })
-      .finally(() => { if (!controller.signal.aborted) setLoadingModels(false); });
+      .then(next => {
+        if (!controller.signal.aborted && alive.current) setModels(next);
+      })
+      .catch(err => {
+        if (controller.signal.aborted || !alive.current) return;
+        if (
+          err instanceof ChatGptClientError &&
+          (err.issue?.status === 409 ||
+            ["connection_busy", "authorization_changed", "connection_changed", "registration_upgrade_required"].includes(
+              err.issue?.code ?? "",
+            ))
+        ) {
+          setModels([]);
+          setModelFailure(undefined);
+          void refresh(controller.signal).catch(() => undefined);
+          return;
+        }
+        setModelFailure(err instanceof Error ? err : new Error(t("模型目录暂不可读。", "Model catalog unavailable.")));
+      })
+      .finally(() => {
+        if (!controller.signal.aborted && alive.current) setLoadingModels(false);
+      });
     return () => controller.abort();
-  }, [client, profileId, profileState, refreshModels, t]);
+  }, [canLoadModels, client, profileId, refresh, refreshModels, t]);
 
   useEffect(() => {
-    if (!waiting) return;
+    if (!waiting || !effectiveActive) return;
     const controller = new AbortController();
     const timer = setInterval(() => {
       void refresh(controller.signal).catch(() => {
-        if (!controller.signal.aborted) setError(t("授权结果暂未确认，请保留此页并刷新状态。", "Authorization result pending; keep this tab open and refresh."));
+        if (!controller.signal.aborted && alive.current) {
+          setError(t("授权结果暂未确认，请保留此页并刷新状态。", "Authorization result pending; keep this tab open and refresh."));
+        }
       });
     }, 1500);
     return () => { clearInterval(timer); controller.abort(); };
-  }, [waiting, refresh, t]);
+  }, [waiting, effectiveActive, refresh, t]);
 
   async function perform(name: string, action: () => Promise<void>) {
     if (lock.current) return;
@@ -162,6 +310,7 @@ export function ChatGptAgentControls({
 
   function signIn(options?: ChatGptSignInOptions) {
     if (disabled || lock.current || state?.authorizationUnavailableReason) return;
+    setRemovalResult(undefined);
     const isElectron = Boolean(typeof window !== "undefined" && window.desktopApi?.openExternal);
     const popup = !isElectron ? window.open("about:blank", "_blank") : null;
     setPopupBlocked(!isElectron && !popup);
@@ -170,7 +319,7 @@ export function ChatGptAgentControls({
       try {
         const result = await client.signIn(options);
         const url = new URL(result.authorizationUrl);
-        if (url.origin !== "https://auth.openai.com") {
+        if (!isChatGptSignInUrl(url)) {
           throw new Error(t("授权地址未通过官方来源校验，未打开。", "Authorization URL failed official origin verification."));
         }
         ownedAttempt.current = result.attemptId;
@@ -237,6 +386,33 @@ export function ChatGptAgentControls({
     void openChatGptExternalUrl(usageUrl);
   };
 
+  function removeAccount(entry: ChatGptProfile) {
+    void perform("remove", async () => {
+      const accepted = await confirm(
+        t(`从 BetterMe 删除「${entry.label}」的本机连接和授权记录？下次使用时需要重新添加。`, `Remove the saved BetterMe connection for “${entry.label}” from this device? To use it again, add the account again.`),
+        { title: t("删除 ChatGPT 账号连接", "Remove ChatGPT connection"), confirmLabel: t("删除账号", "Remove account"), danger: true },
+      );
+      if (!accepted || !alive.current) return;
+      const result = await client.removeProfile(entry.id);
+      if (!alive.current) return;
+      setState(result.state);
+      if (entry.id === profile?.id || entry.id === callbacks.current.value.profileId) {
+        setModels([]);
+        setModelFailure(undefined);
+        callbacks.current.onChange({ profileId: "", model: "" });
+      }
+      setRemovalResult(result.revocation);
+      notifyChatGptStateChanged();
+    });
+  }
+
+  const removeButton = (entry: ChatGptProfile) => (
+    <button type="button" className="chatgpt-agent-inline-btn" disabled={busy || waiting}
+      title={t(`从 BetterMe 删除 ${entry.label}`, `Remove ${entry.label} from BetterMe`)} onClick={() => removeAccount(entry)}>
+      <Trash2 size={14} aria-hidden="true" />{t("删除账号", "Remove account")}
+    </button>
+  );
+
   const handleRetryLimit = () => {
     if (!profile) return;
     void perform("retry", async () => {
@@ -247,8 +423,23 @@ export function ChatGptAgentControls({
     });
   };
 
+  const refreshNotice = () => void perform("refresh", async () => {
+    await refresh();
+    setRefreshModels(count => count + 1);
+  });
+  const retryNotice = (
+    <button type="button" className="chatgpt-agent-notice__btn" disabled={busy} onClick={refreshNotice}>
+      <RefreshCw size={14} aria-hidden="true" className={busy || loadingModels ? "is-spinning" : undefined} />
+      {t("重试", "Retry")}
+    </button>
+  );
+  const issueTitle = (message: string, catalog = false) => isConnectionIssue(message)
+    ? t("暂时无法连接 ChatGPT 服务", "Unable to reach ChatGPT")
+    : catalog ? t("模型目录加载失败", "Failed to load models")
+      : t("ChatGPT 账号状态异常", "ChatGPT account issue");
+
   return (
-    <section className={`chatgpt-agent-controls ${context === "setup" ? "is-setup" : ""}`} aria-label={t("ChatGPT 账号 Agent", "ChatGPT Account Agent")}>
+    <section ref={sectionRef} className={`chatgpt-agent-controls ${context === "setup" ? "is-setup" : ""}`} aria-label={t("ChatGPT 账号 Agent", "ChatGPT Account Agent")}>
       {/* Official @siwc/react Connection Card */}
       <div className="chatgpt-agent-card-wrap" data-oai-siwc-container="">
         <ChatGPTConnectionCard
@@ -316,98 +507,122 @@ export function ChatGptAgentControls({
         </div>
       )}
 
-      {/* Pending incomplete registrations */}
+      {/* Profile selector + Model selector (shown once at least one account exists) */}
+      {savedProfiles.length > 0 && (
+        <div className="chatgpt-agent-fields">
+          <div className="chatgpt-agent-field-item">
+            <label className="chatgpt-agent-field-label" htmlFor={`${uid}-profile`}>
+              <UserRound size={14} aria-hidden="true" />
+              {t("ChatGPT 账号", "ChatGPT account")}
+            </label>
+            <div className="chatgpt-agent-field-row">
+              <div className="chatgpt-agent-select-wrap">
+                <select
+                  id={`${uid}-profile`}
+                  disabled={busy || waiting}
+                  value={profile?.id ?? ""}
+                  onChange={event => {
+                    const nextId = event.target.value;
+                    if (!nextId) return;
+                    void perform("select-profile", async () => {
+                      const nextState = await client.selectProfile(nextId);
+                      if (!alive.current) return;
+                      setState(nextState);
+                      onChange({ profileId: nextId, model: "" });
+                      notifyChatGptStateChanged();
+                    });
+                  }}
+                >
+                  <option value="" disabled>{t("请选择账号", "Select an account")}</option>
+                  {savedProfiles.map(item => (
+                    <option key={item.id} value={item.id}>
+                      {item.label}{item.state !== "connected" ? t(" · 需授权", " · needs sign-in") : ""}
+                    </option>
+                  ))}
+                </select>
+                <ChevronDown size={15} className="chatgpt-agent-select-chevron" aria-hidden="true" />
+              </div>
+              <button
+                type="button"
+                className="chatgpt-agent-inline-btn"
+                disabled={busy || waiting || !state || Boolean(state.authorizationUnavailableReason)}
+                onClick={() => signIn({ newProfile: true })}
+                title={t("添加新的 ChatGPT 账号", "Add another ChatGPT account")}
+              >
+                <Plus size={14} aria-hidden="true" />
+                <span>{t("添加账号", "Add account")}</span>
+              </button>
+              {profile && removeButton(profile)}
+            </div>
+          </div>
+          <div className="chatgpt-agent-field-item">
+            <label className="chatgpt-agent-field-label" htmlFor={`${uid}-model`}>
+              <Cpu size={14} aria-hidden="true" />
+              {t("GPT 推理模型", "GPT model")}
+            </label>
+            <div className="chatgpt-agent-field-row">
+              <div className="chatgpt-agent-select-wrap">
+                <select
+                  id={`${uid}-model`}
+                  value={value.model}
+                  disabled={busy || loadingModels || profile?.state !== "connected"}
+                  onChange={event => onChange({ profileId: profile?.id ?? value.profileId, model: event.target.value })}
+                >
+                  <option value="">
+                    {loadingModels
+                      ? t("正在读取账号可用模型…", "Loading available models…")
+                      : models.length ? t(`已加载 ${models.length} 个模型，请选择`, `${models.length} models available. Choose a model`) : t("请选择模型（不自动代选）", "Choose a model")}
+                  </option>
+                  {models.map(model => (
+                    <option key={model.slug} value={model.slug}>{model.displayName}</option>
+                  ))}
+                </select>
+                <ChevronDown size={15} className="chatgpt-agent-select-chevron" aria-hidden="true" />
+              </div>
+              <button
+                type="button"
+                className="chatgpt-agent-inline-btn"
+                disabled={busy}
+                onClick={() => void perform("refresh", async () => { await refresh(); setRefreshModels(count => count + 1); })}
+                title={t("刷新账号状态与模型目录", "Refresh connection and model catalog")}
+              >
+                <RefreshCw size={13} aria-hidden="true" className={loadingModels || operation === "refresh" ? "is-spinning" : undefined} />
+                <span>{t("刷新", "Refresh")}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {pendingProfiles.map(entry => (
         <div className="chatgpt-agent-pending" key={entry.id}>
           <span>{entry.label} · {t("授权尚未完成", "sign-in incomplete")}</span>
           <button type="button" disabled={busy || waiting} onClick={() => signIn({ profileId: entry.id })}>
             {t("继续完成连接", "Finish connection")}
           </button>
+          {removeButton(entry)}
         </div>
       ))}
 
-      {/* Profile selector + Model selector (shown once at least one account exists) */}
-      {savedProfiles.length > 0 && (
-        <div className="chatgpt-agent-fields">
-          <label htmlFor={`${uid}-profile`}>{t("ChatGPT 账号", "ChatGPT account")}</label>
-          <div className="chatgpt-agent-field-row">
-            <select
-              id={`${uid}-profile`}
-              disabled={busy || waiting}
-              value={value.profileId}
-              onChange={event => {
-                const nextId = event.target.value;
-                setModels([]);
-                onChange({ profileId: nextId, model: "" });
-                if (nextId) {
-                  void client.selectProfile(nextId).then(nextState => {
-                    if (alive.current) setState(nextState);
-                    notifyChatGptStateChanged();
-                  }).catch(() => undefined);
-                }
-              }}
-            >
-              <option value="">{t("请选择账号", "Select an account")}</option>
-              {savedProfiles.map(item => (
-                <option key={item.id} value={item.id}>
-                  {item.label}{item.state !== "connected" ? t(" · 需授权", " · needs sign-in") : ""}
-                </option>
-              ))}
-            </select>
-            <button
-              type="button"
-              className="chatgpt-agent-inline-btn"
-              disabled={busy || waiting || !state || Boolean(state.authorizationUnavailableReason)}
-              onClick={() => signIn({ newProfile: true })}
-              title={t("添加新的 ChatGPT 账号", "Add another ChatGPT account")}
-            >
-              <Plus size={14} />
-              <span>{t("添加账号", "Add account")}</span>
-            </button>
-          </div>
-
-          <label htmlFor={`${uid}-model`}>{t("本次使用的 GPT 模型", "GPT model")}</label>
-          <div className="chatgpt-agent-field-row">
-            <select
-              id={`${uid}-model`}
-              value={value.model}
-              disabled={busy || loadingModels || profile?.state !== "connected"}
-              onChange={event => onChange({ profileId: profile?.id ?? value.profileId, model: event.target.value })}
-            >
-              <option value="">
-                {loadingModels
-                  ? t("正在读取账号可用模型…", "Loading available models…")
-                  : t("请选择模型（不自动代选）", "Choose a model")}
-              </option>
-              {models.map(model => (
-                <option key={model.slug} value={model.slug}>{model.displayName}</option>
-              ))}
-            </select>
-            <button
-              type="button"
-              className="chatgpt-agent-inline-btn"
-              disabled={busy}
-              onClick={() => void perform("refresh", async () => { await refresh(); setRefreshModels(count => count + 1); })}
-              title={t("刷新账号状态与模型目录", "Refresh connection and model catalog")}
-            >
-              <RefreshCw size={13} className={loadingModels ? "is-spinning" : ""} />
-              <span>{t("刷新", "Refresh")}</span>
-            </button>
-          </div>
-        </div>
-      )}
-
       {profile?.state === "connected" && !loadingModels && !modelError && !models.length && (
-        <p role="status">{t("该账号当前没有可展示的模型，请核对资格或刷新目录。", "This account returned no models available for display.")}</p>
+        <AgentNoticeBanner tone="info" title={t("暂无可用模型", "No models available")} message={t("该账号当前没有可展示的模型，请核对资格或刷新目录。", "This account returned no models available for display.")}>
+          {retryNotice}
+        </AgentNoticeBanner>
       )}
-      {value.model && !loadingModels && profile?.state === "connected" && !models.some(item => item.slug === value.model) && (
-        <p role="alert">{t("原先选择的模型尚未在本次目录中确认，不能发送；请刷新并重新选择。", "The previously selected model is not in the current catalog. Refresh and choose another model.")}</p>
+      {value.model && !loadingModels && !modelError && profile?.state === "connected" && !models.some(item => item.slug === value.model) && (
+        <AgentNoticeBanner tone="warning" title={t("所选模型暂不可用", "Selected model unavailable")} message={t("原先选择的模型尚未在本次目录中确认，不能发送；请刷新并重新选择。", "The previously selected model is not in the current catalog. Refresh and choose another model.")}>
+          {retryNotice}
+        </AgentNoticeBanner>
       )}
-      {state?.authorizationUnavailableReason && <p role="alert">{state.authorizationUnavailableReason}</p>}
+      {state?.authorizationUnavailableReason && <AgentNoticeBanner tone="error" title={t("当前暂不可发起授权", "Sign-in unavailable")} message={state.authorizationUnavailableReason} />}
       {legacyRegistration && (
-        <div role="alert" className="chatgpt-agent-legacy-alert">
-          <span>{t("此连接使用旧版回调地址，请点击「添加账号」创建新版连接；原记录已保留。", "This connection uses an older callback URL. Add an account to create an updated connection.")}</span>
-        </div>
+        <AgentNoticeBanner tone="warning" title={t("需要更新账号连接", "Connection update needed")} message={t("此连接使用旧版回调地址，请点击「添加账号」创建新版连接；原记录已保留。", "This connection uses an older callback URL. Add an account to create an updated connection.")}>
+          <button type="button" className="chatgpt-agent-notice__btn"
+            disabled={busy || waiting || !state || Boolean(state.authorizationUnavailableReason)}
+            onClick={() => signIn({ newProfile: true })}>
+            <Plus size={14} aria-hidden="true" />{t("添加新版账号", "Add updated account")}
+          </button>
+        </AgentNoticeBanner>
       )}
 
       {/* Official @siwc/react Recovery Notice */}
@@ -430,15 +645,35 @@ export function ChatGptAgentControls({
         />
       )}
 
-      {/* Non-recovery structured errors */}
-      {state?.attempt?.issue && !recovery && <p role="alert">{state.attempt.issue.message}</p>}
-      {profile?.issue && profile.issue.kind !== "limit" && !recovery && (
-        <div role="alert">
-          <p>{profile.issue.message}</p>
-          {profile.issue.requestId && <small>{t("请求编号：", "Request ID: ")}{profile.issue.requestId}</small>}
-        </div>
+      {removalResult === "unconfirmed" && (
+        <AgentNoticeBanner tone="warning" title={t("请核对远端授权", "Review remote access")}
+          message={t("本机连接已删除。OpenAI 尚未确认撤销，可前往 ChatGPT 设置查看 BetterMe 的访问权限。", "Connection removed from this device. OpenAI did not confirm revocation. Review BetterMe’s access in ChatGPT Settings.")}>
+          <button type="button" className="chatgpt-agent-notice__btn" onClick={handleManageUsage}>{t("管理用量", "Manage usage")}</button>
+        </AgentNoticeBanner>
       )}
-      {(error || modelError) && recovery !== "connection_error" && <p role="alert">{error || modelError}</p>}
+      {removalResult && removalResult !== "unconfirmed" && <p role="status" className="chatgpt-agent-usage-note">
+        {removalResult === "revoked"
+          ? t("连接已删除，OpenAI 已确认撤销该会话。", "Connection removed. OpenAI confirmed session revocation.")
+          : t("本机账号记录已删除。", "Saved account removed from this device.")}
+      </p>}
+      {state?.attempt?.issue && !recovery && (
+        <AgentNoticeBanner tone="error" title={issueTitle(state.attempt.issue.message)} message={state.attempt.issue.message} requestId={state.attempt.issue.requestId}>
+          <code>{state.attempt.issue.code}</code>
+          {retryNotice}
+        </AgentNoticeBanner>
+      )}
+      {profile?.issue && profile.issue.kind !== "limit" && !recovery && !modelError && (
+        <AgentNoticeBanner key={profile.issue.requestId} tone="error" title={issueTitle(profile.issue.message)}
+          message={profile.issue.message} requestId={profile.issue.requestId}>
+          {retryNotice}
+        </AgentNoticeBanner>
+      )}
+      {(error || modelError) && recovery !== "connection_error" && (
+        <AgentNoticeBanner tone="error" title={issueTitle(error || modelError, !error)} message={error || modelError} requestId={!error ? catalogIssue?.requestId : undefined}>
+          {!error && catalogIssue && <code>{[catalogIssue.status && `HTTP ${catalogIssue.status}`, catalogIssue.code].filter(Boolean).join(" · ")}</code>}
+          {retryNotice}
+        </AgentNoticeBanner>
+      )}
 
       {/* Official @siwc/react Usage Indicator */}
       {sharing && (

@@ -7,11 +7,11 @@
   width: 100%;
   max-width: none;
   margin: 0;
-  padding: var(--agent-padding-top, 16px) var(--agent-gutter-x, 24px) 12px;
+  padding: var(--agent-padding-top, 24px) var(--agent-gutter-x, 30px) 16px;
   box-sizing: border-box;
 }
 .career-coach .coach-header {
-  max-width: none; margin: 0; padding: 0; gap: 14px;
+  max-width: none; margin: 0; padding: 0; gap: 16px;
   align-items: center; justify-content: space-between; flex-direction: row; flex-wrap: wrap;
   border-bottom: 0;
   background: transparent;
@@ -22,136 +22,508 @@
   gap: 10px;
   flex-wrap: wrap;
 }
-.coach-title { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.coach-title { display: flex; align-items: center; gap: 12px; min-width: 0; }
 .coach-title > svg {
   flex-shrink: 0;
-  width: 34px;
-  height: 34px;
-  padding: 7px;
+  width: 40px;
+  height: 40px;
+  padding: 9px;
   border-radius: 10px;
-  background: var(--ui-accent-soft);
-  color: var(--coach-accent);
-  border: 1px solid color-mix(in srgb, var(--coach-accent) 18%, transparent);
+  background: color-mix(in srgb, var(--coach-accent, #0B5CAB) 12%, var(--ui-surface, #ffffff));
+  color: var(--bm-nav-pill-active-text, var(--coach-accent));
+  border: 1px solid color-mix(in srgb, var(--coach-accent, #0B5CAB) 22%, transparent);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.55);
 }
-.career-coach .coach-header h1 { font-size: 19px; font-weight: 650; line-height: 1.25; margin: 0; letter-spacing: -.02em; }
-.career-coach .coach-header p { font-size: 12px; margin: 2px 0 0; color: var(--ui-text-muted, #637082); }
-.career-coach .coach-header-actions { padding: 0; max-width: none; gap: 6px; }
-.career-coach .coach-header-actions button { padding: 6px 10px; font-size: 12px; border-radius: 8px; min-height: 32px; }
+.career-coach .coach-header h1 { font-size: 22px; font-weight: 680; line-height: 1.24; margin: 0; letter-spacing: -0.022em; }
+.career-coach .coach-header p { font-size: 12.5px; margin: 3px 0 0; color: var(--ui-text-muted); }
+.career-coach .coach-header-actions { padding: 0; max-width: none; gap: 8px; }
+.career-coach .coach-header-actions button { padding: 0 14px; font-size: 12.5px; border-radius: var(--bm-radius-pill, 9999px); height: 32px; min-height: 32px; }
 .career-coach .coach-tabs {
   display: inline-flex; flex-wrap: wrap; max-width: none; margin: 0;
-  padding: 3px; gap: 2px;
-  border-radius: 10px;
-  background: var(--ui-surface-soft, rgba(15, 23, 42, 0.04));
-  border: 1px solid var(--ui-border, #e1e5eb);
+  padding: 4px; gap: 3px;
+  border-radius: var(--bm-radius-pill, 9999px);
+  background: var(--ui-surface-soft);
+  border: 1px solid var(--bm-bento-border, var(--ui-border));
+  box-shadow: var(--bm-specular-rim, none);
 }
 .career-coach .coach-tabs button {
-  flex-direction: row; padding: 5px 11px; gap: 6px; border-radius: 7px;
-  background: transparent; border: 1px solid transparent; min-height: 28px;
-  color: var(--ui-text-muted, #637082);
+  flex-direction: row; padding: 0 13px; gap: 6px; border-radius: var(--bm-radius-pill, 9999px);
+  background: transparent; border: 1px solid transparent; height: 32px; min-height: 32px;
+  color: var(--ui-text-secondary);
+  transition:
+    background-color 180ms cubic-bezier(0.23, 1, 0.32, 1),
+    color 180ms ease,
+    border-color 180ms ease,
+    box-shadow 180ms ease,
+    transform 90ms ease-out;
 }
-.career-coach .coach-tabs button:hover:not([aria-pressed=true]) { color: var(--ui-text); }
-.career-coach .coach-tabs button > svg { display: block; margin: 0; opacity: 1; flex-shrink: 0; }
-.career-coach .coach-tabs button > span { font-size: 12px; white-space: nowrap; font-weight: 520; }
+.career-coach .coach-tabs button:active:not(:disabled) { transform: scale(0.97); }
+.career-coach .coach-tabs button > svg { display: block; margin: 0; opacity: 0.88; flex-shrink: 0; }
+.career-coach .coach-tabs button > span { font-size: 12.5px; white-space: nowrap; font-weight: 540; }
 .career-coach .coach-tabs button[aria-pressed=true] {
-  background: var(--ui-surface, #fff); border-color: color-mix(in srgb, var(--ui-border, #dce1e6) 80%, transparent);
-  color: var(--coach-accent); box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
+  background: var(--bm-nav-pill-active-bg, rgba(19, 124, 239, 0.12));
+  border-color: color-mix(in srgb, var(--bm-nav-pill-active-text, var(--coach-accent, #0b5cab)) 24%, transparent);
+  color: var(--bm-nav-pill-active-text, var(--coach-accent, #0b5cab));
+  font-weight: 620;
+  box-shadow: var(--bm-shadow-segmented, 0 1px 3px rgba(15, 23, 42, 0.08));
+}
+.career-coach .coach-tabs button[data-tone="warm"][aria-pressed=true] {
+  background: var(--bm-nav-pill-warm-bg, rgba(217, 119, 6, 0.13));
+  border-color: color-mix(in srgb, var(--bm-nav-pill-warm-text, #92400e) 26%, transparent);
+  color: var(--bm-nav-pill-warm-text, #92400e);
 }
 .career-coach .coach-recovery-alert {
   width: 100%;
   max-width: none;
   margin: 0 0 8px;
-  padding: 0 var(--agent-gutter-x, 24px);
+  padding: 0 var(--agent-gutter-x, 30px);
   box-sizing: border-box;
 }
 .career-coach .coach-layout {
   display: flex; flex-direction: column;
   width: 100%; max-width: none; margin: 0;
-  padding: 4px var(--agent-gutter-x, 24px) var(--agent-padding-bottom, 48px); gap: 18px;
+  padding: 6px var(--agent-gutter-x, 30px) var(--agent-padding-bottom, 56px); gap: 22px;
   box-sizing: border-box;
 }
 .career-coach .coach-rail {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
   min-width: 0;
 }
-.career-coach .coach-rail-status .coach-note {
-  margin: 2px 4px 0;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  font-size: 11px;
-  color: var(--ui-text-muted, #637082);
+.coach-layout {
+  --coach-card-shadow: var(--bm-shadow-bento, 0 14px 34px -12px rgba(15, 23, 42, 0.09), 0 2px 6px rgba(15, 23, 42, 0.04));
+  --coach-ready-color: var(--bm-emerald-vivid, #10b981);
+  --coach-pending-color: var(--ui-warning, #8a5300);
+  --coach-ready-tint: color-mix(in srgb, var(--bm-emerald, #10b981) 12%, var(--ui-surface));
+  --coach-pending-tint: var(--ui-warning-soft, color-mix(in srgb, var(--ui-warning) 10%, var(--ui-surface)));
 }
-.career-coach .coach-setup,
-.career-coach .coach-agent-bar {
-  position: static; padding: 0; width: 100%; min-width: 0; margin: 0;
+:root[data-theme="dark"] .coach-layout {
+  color-scheme: dark;
+  --coach-card-shadow: var(--bm-shadow-bento, 0 22px 48px -18px rgba(0, 0, 0, 0.65));
+  --coach-ready-color: #6ee7b7;
+  --coach-pending-color: #ffd27d;
+}
+:root[data-theme="light"] .coach-layout { color-scheme: light; }
+
+.career-coach .coach-rail-status > .coach-note {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin: 0;
+  padding: 10px 14px;
+  border: 1px solid var(--bm-bento-border, var(--ui-border));
   border-radius: 14px;
-  border: 1px solid var(--ui-border, #e1e5eb);
-  background: var(--ui-surface, #fff);
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+  background: var(--bm-bento-bg, var(--ui-surface));
+  box-shadow: var(--bm-specular-rim, inset 0 1px 0 rgba(255, 255, 255, 0.72)), var(--bm-shadow-card, 0 4px 14px rgba(15, 23, 42, 0.05));
+}
+.coach-rail-status > .coach-note::before {
+  content: "";
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #38bb93;
+  box-shadow: 0 0 8px rgba(56, 187, 147, 0.55);
+}
+.coach-setup,
+.coach-agent-bar,
+html[data-theme] .career-coach .coach-setup,
+html[data-theme] .career-coach .coach-agent-bar {
+  position: relative;
   overflow: hidden;
+  width: 100%;
+  min-width: 0;
+  border: 1px solid var(--bm-bento-border, var(--ui-border));
+  border-radius: 24px;
+  background: var(--bm-bento-bg, var(--ui-surface));
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.90),
+    0 1px 2px rgba(15, 23, 42, 0.05),
+    0 14px 32px -12px rgba(15, 23, 42, 0.09);
+  transition: border-color 180ms ease, box-shadow 180ms ease;
 }
-.career-coach .coach-setup > summary,
-.career-coach .coach-agent-bar > summary {
-  display: flex; align-items: center; gap: 8px; padding: 11px 14px;
-  font-size: 12px; list-style: none; cursor: pointer;
-  color: var(--ui-text, #17261f);
+
+/* Primary Composer Card — Keyword 05 Gradient Border (光效只给一张!) + Keyword 21 + Keyword 22 + Keyword 23 */
+.career-coach .coach-compose,
+html[data-theme] .career-coach .coach-compose {
+  position: relative;
+  overflow: hidden;
+  border-radius: 24px;
+  padding: 24px;
+  border: 1px solid color-mix(in srgb, var(--coach-accent, #0B5CAB) 40%, var(--bm-bento-border, var(--ui-border)));
+  background: var(--bm-bento-bg, var(--ui-surface));
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.92),
+    0 0 0 1px color-mix(in srgb, var(--coach-accent, #38BDF8) 22%, transparent),
+    0 2px 6px rgba(15, 23, 42, 0.05),
+    0 18px 40px -14px color-mix(in srgb, var(--coach-accent, #0EA5E9) 22%, rgba(15, 23, 42, 0.12));
 }
-.coach-setup > summary::-webkit-details-marker,
-.coach-agent-bar > summary::-webkit-details-marker { display: none; }
-.coach-setup > summary > svg { flex-shrink: 0; color: var(--coach-accent); }
-.coach-setup > summary > strong,
-.coach-agent-bar > summary > strong { white-space: nowrap; font-weight: 600; font-size: 12.5px; }
-.coach-setup > summary > span,
-.coach-agent-bar > summary > span {
-  margin-left: 0;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  color: var(--ui-text-muted, #637082); font-size: 11.5px;
+
+.career-coach .coach-result,
+html[data-theme] .career-coach .coach-result {
+  position: relative;
+  overflow: hidden;
+  border-radius: 24px;
+  padding: 24px;
+  border: 1px solid var(--bm-bento-border, var(--ui-border));
+  background: var(--bm-bento-bg, var(--ui-surface));
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.90),
+    0 1px 2px rgba(15, 23, 42, 0.05),
+    0 14px 34px -12px rgba(15, 23, 42, 0.09);
 }
-.coach-setup > summary::after,
-.coach-agent-bar > summary::after { content: "+"; margin-left: auto; font-size: 16px; line-height: 1; color: var(--ui-text-muted); }
-.coach-setup[open] > summary::after,
-.coach-agent-bar[open] > summary::after { content: "−"; }
-.coach-setup[open] > summary,
-.coach-agent-bar[open] > summary { border-bottom: 1px solid var(--ui-border, #e1e5eb); }
-.coach-setup-body { padding: 14px; }
-.career-coach .coach-agent-bar > div { padding: 12px 14px 14px; }
-.career-coach .coach-agent-controls { align-items: center; gap: 8px; padding-bottom: 10px; }
-.career-coach .coach-main { width: 100%; min-width: 0; }
-.career-coach .coach-journey { gap: 6px 14px; font-size: 11px; margin: 0 0 12px; padding: 0 2px; }
-.career-coach .coach-compose, .career-coach .coach-result {
-  border-radius: 14px; padding: 20px; margin-bottom: 14px;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+
+/* Unified calm brand-tint 40×40px 10px Lucide icon wells (Keywords 16, 17, 23) */
+.career-coach .bm-icon-well {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--coach-accent, #0B5CAB) 12%, var(--ui-surface, #ffffff));
+  border: 1px solid color-mix(in srgb, var(--coach-accent, #0B5CAB) 22%, transparent);
+  color: var(--coach-accent, #0B5CAB);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.55);
+  flex-shrink: 0;
 }
-.career-coach .coach-compose > p { font-size: 13px; margin-bottom: 12px; color: var(--ui-text-secondary); }
-.career-coach .coach-compose label { font-size: 13px; }
-.career-coach .coach-compose textarea { min-height: 108px; border-radius: 10px; }
-.career-coach .coach-primary { border-radius: 9px; font-size: 13px; padding: 9px 15px; }
+
+.career-coach .coach-glow-divider {
+  width: 100%;
+  height: 1px;
+  margin: 14px 0;
+  border: 0;
+  background: linear-gradient(90deg, transparent 0%, color-mix(in srgb, var(--coach-accent, #0EA5E9) 46%, transparent) 50%, transparent 100%);
+  flex-shrink: 0;
+}
+
+.career-coach .bm-card-pattern-dots::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  border-radius: inherit;
+  background-image: radial-gradient(color-mix(in srgb, var(--coach-accent, #0EA5E9) 24%, var(--ui-text-muted, #64748b)) 1px, transparent 1px);
+  background-size: 16px 16px;
+  opacity: 0.24;
+  -webkit-mask-image: linear-gradient(135deg, rgba(0, 0, 0, 0.85) 0%, rgba(0, 0, 0, 0.20) 48%, transparent 82%);
+  mask-image: linear-gradient(135deg, rgba(0, 0, 0, 0.85) 0%, rgba(0, 0, 0, 0.20) 48%, transparent 82%);
+}
+
+.career-coach .bm-spotlight-card {
+  --spot-x: 50%;
+  --spot-y: 50%;
+  --spot-opacity: 0;
+  --spot-surface-active: transparent;
+  background-image:
+    radial-gradient(280px circle at var(--spot-x) var(--spot-y), var(--spot-surface-active), transparent 70%),
+    var(--bm-bento-bg, linear-gradient(180deg, rgba(255, 255, 255, 0.96) 0%, rgba(242, 247, 253, 0.92) 100%));
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .career-coach .bm-spotlight-card:hover {
+    --spot-opacity: 1;
+    --spot-surface-active: var(--bm-spotlight-surface, rgba(56, 189, 248, 0.12));
+  }
+}
+
+.career-coach .bm-spotlight-card::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  padding: 1px;
+  pointer-events: none;
+  z-index: 2;
+  border-radius: inherit;
+  opacity: var(--spot-opacity, 0);
+  transition: opacity 200ms ease;
+  background: radial-gradient(220px circle at var(--spot-x, 50%) var(--spot-y, 50%), var(--bm-spotlight-border, rgba(56, 189, 248, 0.65)), transparent 70%);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
+}
+
+.career-coach .bm-gradient-border::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  padding: 1.25px;
+  border-radius: inherit;
+  pointer-events: none;
+  z-index: 2;
+  opacity: 1;
+  background: var(--bm-gradient-stroke, linear-gradient(135deg, rgba(14, 165, 233, 0.62) 0%, rgba(99, 102, 241, 0.36) 45%, rgba(148, 163, 184, 0.08) 100%));
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
+}
+
+.career-coach .coach-compose > *,
+.career-coach .coach-setup > *,
+.career-coach .coach-agent-bar > *,
+.career-coach .coach-empty > *,
+.career-coach .coach-direction-grid article > *,
+.career-coach .coach-metrics > div > * {
+  position: relative;
+  z-index: 2;
+}
+
+.coach-rail > details > summary {
+  display: grid;
+  grid-template-columns: 40px minmax(0, 1fr) 15px;
+  align-items: center;
+  gap: 4px 12px;
+  padding: 16px 18px;
+  border-radius: 22px;
+  list-style: none;
+}
+.coach-rail > details > summary::-webkit-details-marker { display: none; }
+.coach-rail > details > summary:focus-visible { outline-offset: -3px; }
+.coach-rail-icon-well { grid-row: 1 / span 2; }
+.coach-rail-icon { color: inherit; }
+.coach-rail-heading {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  min-width: 0;
+}
+.coach-rail-heading strong { font-size: var(--workspace-body-size, 14px); font-weight: 650; }
+.coach-rail-pill {
+  padding: 2px 7px;
+  border-radius: 99px;
+  background: var(--ui-canvas);
+  color: var(--ui-text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+}
+.coach-rail-pill[data-status="complete"] { color: var(--coach-ready-color); background: var(--coach-ready-tint); }
+.coach-rail-pill[data-status="pending"] { color: var(--coach-pending-color); background: var(--coach-pending-tint); }
+.coach-rail-chevron {
+  color: var(--ui-text-muted);
+  transition: transform 180ms cubic-bezier(.23, 1, .32, 1);
+}
+.coach-rail > details[open] > summary { border-bottom: 1px solid color-mix(in srgb, var(--ui-border) 75%, transparent); border-radius: 22px 22px 0 0; }
+.coach-rail > details[open] > summary > .coach-rail-chevron { transform: rotate(180deg); }
+.coach-rail-preview {
+  grid-column: 2 / -1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ui-text-muted);
+  font-size: var(--workspace-caption-size, 12px);
+}
+.coach-rail > details[open] > summary > .coach-rail-preview { display: none; }
+.coach-setup-body,
+.coach-agent-bar > div { padding: 14px; }
+.coach-main { width: 100%; min-width: 0; }
+.coach-journey {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 14px;
+}
+.coach-journey > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 9px;
+  border: 1px solid var(--ui-border);
+  border-radius: 99px;
+  color: var(--ui-text-secondary);
+  background: var(--ui-surface);
+}
+.coach-journey > span::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+}
+.coach-journey > [data-complete="true"] { color: var(--coach-ready-color); background: var(--coach-ready-tint); }
+.coach-journey > [data-complete="true"]::before { background: currentColor; }
+
+.coach-compose-head {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+.coach-compose-copy {
+  display: grid;
+  gap: 4px;
+}
+.coach-compose-head h2 {
+  margin: 0;
+  font-size: var(--workspace-section-title-size, 18px);
+  font-weight: 650;
+  line-height: 1.4;
+}
+.coach-compose-head p { color: var(--ui-text-secondary); }
+.career-coach .coach-compose textarea {
+  min-height: 118px;
+  border-radius: 12px;
+  padding: 13px 15px;
+  line-height: 1.78;
+  background: var(--ui-input);
+  border: 1px solid var(--ui-border);
+  transition: background-color 150ms ease, border-color 150ms ease, box-shadow 150ms ease;
+}
+.career-coach .coach-training .coach-compose textarea { min-height: 68px; }
+.career-coach .coach-compose textarea:focus {
+  background: var(--ui-surface);
+  border-color: var(--ui-focus, var(--coach-accent));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ui-focus, var(--coach-accent)) 18%, transparent);
+}
+.career-coach .coach-compose textarea:focus-visible { outline-offset: -2px; outline-width: 1px; }
+.coach-compose-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+  padding-top: 2px;
+}
+.coach-nudge-strip,
 .coach-prerequisite {
-  display: inline-flex; flex-wrap: wrap; gap: 8px; align-items: center;
-  margin-top: 12px; padding: 7px 11px; border-radius: 9px;
-  background: var(--ui-surface-soft, rgba(15, 23, 42, 0.035));
-  border: 1px solid var(--ui-border, #e1e5eb);
-  color: var(--ui-text-secondary, #4f6157); font-size: 12px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--bm-bento-border, var(--ui-border));
+  border-radius: 14px;
+  background: var(--ui-surface-soft);
+  color: var(--ui-text-secondary);
 }
-.coach-prerequisite > svg { flex-shrink: 0; color: var(--coach-accent); }
-.career-coach .coach-prerequisite button { font-size: 11.5px; padding: 3px 9px; border-radius: 6px; min-height: 26px; }
-.career-coach .coach-empty {
-  display: flex; flex-direction: row; align-items: center; text-align: left;
-  padding: 14px 16px; border-radius: 12px; gap: 12px;
-  border: 1px solid var(--ui-border, #e1e5eb);
-  background: var(--ui-surface-soft, rgba(15, 23, 42, 0.025));
+.coach-nudge-strip {
+  margin-bottom: 16px;
+  background: var(--coach-pending-tint);
+  border-color: color-mix(in srgb, var(--coach-pending-color) 24%, var(--ui-border));
+  color: var(--coach-pending-color);
+  font-size: var(--workspace-caption-size, 12px);
 }
-.career-coach .coach-empty-mark {
-  flex-shrink: 0; width: 32px; height: 32px; border-radius: 9px; margin: 0;
-  background: var(--ui-surface, #fff); border: 1px solid var(--ui-border);
+.coach-nudge-strip > span { flex: 1 1 180px; }
+.coach-nudge-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-left: auto; }
+.coach-nudge-strip > svg,
+.coach-prerequisite > svg { flex: none; }
+.coach-prerequisite > svg { color: var(--coach-accent); }
+.coach-prerequisite > span { flex: 1 1 160px; }
+.coach-prerequisite { margin-top: 12px; width: fit-content; }
+.coach-compose-footer > .coach-prerequisite { flex: 1 1 230px; margin: 0 auto 0 0; }
+.career-coach :is(.coach-nudge-actions, .coach-prerequisite) button {
+  padding: 4px 11px;
+  border-radius: var(--bm-radius-pill, 9999px);
+  min-height: 30px;
+  font-size: var(--workspace-caption-size, 12px);
 }
-.career-coach .coach-empty-mark svg { width: 16px; height: 16px; }
-.career-coach .coach-empty-copy { min-width: 0; flex: 1; display: grid; gap: 2px; }
-.career-coach .coach-empty h3 { font-size: 13px; font-weight: 600; margin: 0; color: var(--ui-text); }
-.career-coach .coach-empty p { font-size: 12px; max-width: 640px; margin: 0; color: var(--ui-text-muted); line-height: 1.5; }
-.career-coach .coach-footer { padding: 8px 2px 0; justify-content: flex-start; opacity: 0.78; }
+.coach-empty {
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  text-align: left;
+  gap: 12px;
+  padding: 24px;
+  border: 1px solid var(--bm-bento-border, var(--ui-border));
+  border-radius: 24px;
+  background: var(--bm-bento-bg, var(--ui-surface));
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.90),
+    0 1px 2px rgba(15, 23, 42, 0.05),
+    0 14px 34px -12px rgba(15, 23, 42, 0.09);
+  transition: transform 180ms cubic-bezier(0.23, 1, 0.32, 1), border-color 180ms ease, box-shadow 180ms ease;
+}
+.coach-empty:hover {
+  border-color: color-mix(in srgb, var(--coach-accent, #0B5CAB) 34%, var(--bm-bento-border, var(--ui-border)));
+}
+.coach-empty-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--coach-accent, #0B5CAB) 12%, var(--ui-surface, #ffffff));
+  color: var(--coach-accent, #0B5CAB);
+  border: 1px solid color-mix(in srgb, var(--coach-accent, #0B5CAB) 22%, transparent);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.55);
+}
+.coach-empty-copy { min-width: 0; width: 100%; display: grid; gap: 6px; }
+.coach-empty h3 { font-weight: 650; color: var(--ui-text); }
+.coach-empty p { max-width: 64ch; color: var(--ui-text-secondary); line-height: 1.72; }
+.coach-empty-action { margin-top: auto; }
+
+.career-coach .coach-direction-grid {
+  align-items: stretch;
+}
+.career-coach .coach-direction-grid article,
+.career-coach .coach-metrics > div {
+  position: relative;
+  overflow: hidden;
+  height: 100%;
+  border-radius: 20px;
+  border: 1px solid var(--bm-bento-border, var(--ui-border));
+  background: var(--bm-bento-bg, var(--ui-surface));
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.88),
+    0 1px 2px rgba(15, 23, 42, 0.04),
+    0 12px 28px -12px rgba(15, 23, 42, 0.08);
+  transition: transform 180ms cubic-bezier(0.23, 1, 0.32, 1), border-color 180ms ease, box-shadow 180ms ease;
+}
+
+html[data-theme="dark"] .career-coach .coach-setup,
+html[data-theme="dark"] .career-coach .coach-agent-bar,
+html[data-theme="dark"] .career-coach .coach-compose,
+html[data-theme="dark"] .career-coach .coach-result,
+html[data-theme="dark"] .career-coach .coach-empty,
+html[data-theme="dark"] .career-coach .coach-direction-grid article,
+html[data-theme="dark"] .career-coach .coach-metrics > div {
+  background-image:
+    radial-gradient(280px circle at var(--spot-x, 50%) var(--spot-y, 50%), var(--spot-surface-active, transparent), transparent 70%),
+    var(--bm-bento-bg, linear-gradient(180deg, rgba(255, 255, 255, 0.10) 0%, rgba(36, 45, 64, 0.62) 20%, rgba(18, 25, 38, 0.86) 100%));
+  border-color: var(--bm-bento-border, rgba(255, 255, 255, 0.14));
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    0 2px 6px rgba(4, 8, 18, 0.34),
+    0 20px 44px -12px rgba(4, 8, 18, 0.56);
+}
+html[data-theme="dark"] .career-coach .coach-compose {
+  border-color: color-mix(in srgb, var(--coach-accent, #38BDF8) 46%, rgba(255, 255, 255, 0.16));
+}
+html[data-theme="dark"] .career-coach .bm-icon-well,
+html[data-theme="dark"] .career-coach .coach-empty-mark {
+  background: color-mix(in srgb, var(--coach-accent, #38BDF8) 16%, rgba(15, 23, 42, 0.65));
+  border-color: color-mix(in srgb, var(--coach-accent, #38BDF8) 30%, transparent);
+  color: #93C5FD;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .career-coach .coach-tabs button:hover:not([aria-pressed=true]) { color: var(--ui-text); }
+  .coach-rail > details > summary:hover { background: color-mix(in srgb, var(--ui-hover) 72%, transparent); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .career-coach .coach-compose textarea,
+  .coach-rail-chevron,
+  .coach-empty,
+  .career-coach .coach-setup,
+  .career-coach .coach-agent-bar,
+  .career-coach .bm-spotlight-card::after,
+  .career-coach .coach-direction-grid article,
+  .career-coach .coach-metrics > div { transition: none; }
+}
+:is(html[data-reduce-motion="true"], html[data-reduced-motion="true"], .os-desktop[data-reduced-motion="true"]) :is(.career-coach .coach-compose textarea, .coach-rail-chevron, .coach-empty, .career-coach .coach-setup, .career-coach .coach-agent-bar, .career-coach .coach-direction-grid article, .career-coach .coach-metrics > div),
+:is(html[data-reduce-motion="true"], html[data-reduced-motion="true"], .os-desktop[data-reduced-motion="true"]) .career-coach .bm-spotlight-card::after {
+  transition: none !important;
+}
 @container coach-workspace (min-width: 880px) {
   .career-coach .coach-layout {
     display: grid;
@@ -161,8 +533,6 @@
   }
   .career-coach .coach-main { order: 1; }
   .career-coach .coach-rail { order: 2; position: sticky; top: 12px; }
-  .coach-setup[open] > summary > span,
-  .coach-agent-bar[open] > summary > span { display: none; }
 }
 @container coach-workspace (max-width: 600px) {
   .career-coach .coach-top-bar { padding: 12px 14px 8px; }
@@ -171,21 +541,19 @@
   .career-coach .coach-tabs button { min-height: 36px; padding: 6px 10px; }
   .career-coach .coach-layout { padding: 6px 14px 20px; gap: 12px; }
   .career-coach .coach-compose, .career-coach .coach-result { padding: 16px; }
-  .career-coach .coach-empty { flex-direction: column; align-items: flex-start; }
   .career-coach .coach-diff { grid-template-columns: 1fr; }
   .career-coach .coach-metrics { grid-template-columns: repeat(2, 1fr); }
   .career-coach textarea, .career-coach input:not([type=checkbox]), .career-coach select { font-size: 16px; }
-  .career-coach .coach-agent-controls .betterme-agent-entry { margin-left: 0; }
 }
 
 /* Keep every advisor task on the shared workspace type scale. */
 .career-coach { font-size: var(--workspace-body-size, 14px); line-height: var(--workspace-line-height, 1.5); }
 .career-coach .coach-header h1,
-.career-coach .coach-panel-heading h2 { font-size: var(--workspace-page-title-size, 24px); line-height: 1.35; }
+.career-coach .coach-panel-heading h2 { font-size: var(--bm-type-page, 22px); line-height: 1.24; letter-spacing: -0.022em; }
 .career-coach .coach-section-heading h2,
 .career-coach .coach-result > h3,
 .career-coach .coach-empty h3,
 .career-coach .coach-final-summary h3 { font-size: var(--workspace-section-title-size, 18px); line-height: 1.4; }
 .career-coach :is(.coach-section-heading h3, .coach-direction-grid h3, .coach-gap-list > h3, .coach-question h3, .coach-phase h3, .coach-proposal h3, .coach-interview-turn h3) { font-size: var(--workspace-subtitle-size, 16px); line-height: 1.45; }
-.career-coach :is(.coach-header p, .coach-header-actions button, .coach-tabs button > span, .coach-setup > summary, .coach-compose > p, .coach-compose label, .coach-primary, .coach-empty p, .coach-direction-grid p, .coach-points ul, .coach-gap-list strong, .coach-task, .coach-diff p, .coach-prewrap, .coach-feedback, .coach-summary) { font-size: var(--workspace-body-size, 14px); }
-.career-coach :is(.coach-agent-bar > summary, .coach-journey, .coach-prerequisite, .coach-prerequisite button, .coach-result-meta, .coach-note, .coach-badge, .coach-adopted p, .coach-pill-row span, .coach-step, .coach-metrics span, .coach-footer, small) { font-size: var(--workspace-caption-size, 12px); }
+.career-coach :is(.coach-header p, .coach-header-actions button, .coach-tabs button > span, .coach-compose > p, .coach-compose label, .coach-primary, .coach-empty p, .coach-direction-grid p, .coach-points ul, .coach-gap-list strong, .coach-task, .coach-diff p, .coach-prewrap, .coach-feedback, .coach-summary) { font-size: var(--workspace-body-size, 14px); }
+.career-coach :is(.coach-journey, .coach-prerequisite, .coach-prerequisite button, .coach-result-meta, .coach-note, .coach-badge, .coach-adopted p, .coach-pill-row span, .coach-step, .coach-metrics span, .coach-footer, small) { font-size: var(--workspace-caption-size, 12px); }

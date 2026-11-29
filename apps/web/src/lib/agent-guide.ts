@@ -91,6 +91,21 @@ export function executeAgentGuide(target: AgentGuideTarget): boolean {
   return findAndHighlightTarget(target);
 }
 
+function escapeCssSelectorValue(value: string): string {
+  if (typeof CSS !== "undefined" && typeof CSS.escape === "function") {
+    return CSS.escape(value);
+  }
+  return value.replace(/["\\]/g, "\\$&").replace(/[\r\n\f]/g, " ");
+}
+
+function queryEditorAnchor(anchorValue: string): HTMLElement | null {
+  try {
+    return document.querySelector<HTMLElement>(`[data-editor-anchor="${escapeCssSelectorValue(anchorValue)}"]`);
+  } catch {
+    return null;
+  }
+}
+
 function findAndHighlightTarget(target: AgentGuideTarget): boolean {
   if (typeof document === "undefined") return false;
 
@@ -98,18 +113,18 @@ function findAndHighlightTarget(target: AgentGuideTarget): boolean {
   let targetEl: HTMLElement | null = null;
 
   if (target.anchor) {
-    targetEl = document.querySelector(`[data-editor-anchor="${target.anchor}"]`);
+    targetEl = queryEditorAnchor(target.anchor);
   }
 
   if (!targetEl && target.claimId) {
     targetEl =
-      document.querySelector(`[data-editor-anchor="claim:${target.claimId}"]`) ||
-      document.querySelector(`[data-editor-anchor="${target.claimId}"]`) ||
-      document.querySelector(`[data-editor-anchor="experience:${target.claimId}"]`);
+      queryEditorAnchor(`claim:${target.claimId}`) ||
+      queryEditorAnchor(target.claimId) ||
+      queryEditorAnchor(`experience:${target.claimId}`);
   }
 
   if (!targetEl && target.experienceId) {
-    targetEl = document.querySelector(`[data-editor-anchor="experience:${target.experienceId}"]`);
+    targetEl = queryEditorAnchor(`experience:${target.experienceId}`);
   }
 
   if (!targetEl && target.section) {

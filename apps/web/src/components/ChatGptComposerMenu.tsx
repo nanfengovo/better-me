@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { Check, ChevronUp, Cpu, Info, Loader2, Plus, RefreshCw, Settings2, Zap } from "lucide-react";
 import type { LlmConfig } from "@better-me/core";
 import type { ChatGptModel, ChatGptProfile, ChatGptState } from "@better-me/agent-contracts";
@@ -9,7 +10,9 @@ import {
 } from "@siwc/react";
 import {
   defaultChatGptClient,
+  isChatGptSignInUrl,
   notifyChatGptStateChanged,
+  onChatGptStateChanged,
   openChatGptExternalUrl,
   type ChatGptClient,
   type ChatGptSignInOptions,
@@ -72,6 +75,25 @@ function compactModelLabel(model: string): string {
   return trimmed.length > 20 ? `${trimmed.slice(0, 19)}…` : trimmed;
 }
 
+type ComposerPlacement = { left: number; width: number; maxHeight: number; top?: number; bottom?: number; side: "above" | "below" };
+
+/** Use viewport coordinates instead of an overflow-clipped sidebar ancestor. */
+export function composerPopoverPlacement(anchor: Pick<DOMRect, "left" | "right" | "top" | "bottom">, viewport: { width: number; height: number }, preferredWidth: number, align: "left" | "right", sidebar?: Pick<DOMRect, "left" | "right">): ComposerPlacement {
+  const margin = 12, gap = 8;
+  let leftBound = margin, rightBound = viewport.width - margin;
+  if (sidebar) {
+    const left = Math.max(leftBound, sidebar.left + margin), right = Math.min(rightBound, sidebar.right - margin);
+    if (right - left >= Math.min(280, preferredWidth)) { leftBound = left; rightBound = right; }
+  }
+  const width = Math.max(0, Math.min(preferredWidth, rightBound - leftBound));
+  const proposedLeft = align === "right" ? anchor.right - width : anchor.left;
+  const left = Math.max(leftBound, Math.min(proposedLeft, rightBound - width));
+  const above = Math.max(0, anchor.top - margin - gap), below = Math.max(0, viewport.height - anchor.bottom - margin - gap);
+  return above >= below
+    ? { left, width, maxHeight: above, bottom: Math.max(margin, viewport.height - anchor.top + gap), side: "above" }
+    : { left, width, maxHeight: below, top: Math.max(margin, anchor.bottom + gap), side: "below" };
+}
+
 export interface ChatGptComposerMenuProps {
   llmConfig: LlmConfig;
   disabled?: boolean;
@@ -96,8 +118,10 @@ export function ChatGptComposerMenu({
   const menuId = useId();
   const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const popoverRef = useRef<HTMLDivElement>(null);
 
   const [open, setOpen] = useState(false);
+  const [placement, setPlacement] = useState<ComposerPlacement>();
   const [showInfo, setShowInfo] = useState(false);
   const [state, setState] = useState<ChatGptState>();
   const [models, setModels] = useState<ChatGptModel[]>([]);
@@ -121,10 +145,7 @@ export function ChatGptComposerMenu({
   const shouldHydrate = open || isChatGptSelected;
 
   const activeProfile: ChatGptProfile | undefined =
-    state?.profiles.find(item => item.id === selection.profileId)
-    ?? state?.profiles.find(item => item.id === state.activeProfileId)
-    ?? state?.profiles.find(item => item.state === "connected")
-    ?? state?.profiles[0];
+    state?.profiles.find(item => !item.pending && item.id === (selection.profileId || state.activeProfileId));
 
   const waiting = Boolean(state?.attempt && ["waiting", "exchanging"].includes(state.attempt.phase));
   const connectedWithSharing = activeProfile?.state === "connected";
@@ -165,7 +186,7 @@ export function ChatGptComposerMenu({
     if (next.attempt && next.attempt.id === ownedAttempt.current && next.attempt.phase === "completed") {
       ownedAttempt.current = undefined;
       setAuthorizationUrl("");
-      const completedId = next.attempt.profileId || next.activeProfileId || next.profiles.find(p => p.state === "connected")?.id || "";
+      const completedId = next.attempt.profileId;
       if (completedId && agent) {
         if (routing?.enabled && routing.policy) {
           void routing.update({ ...routing.policy, mode: "legacy" }).catch(() => undefined);
@@ -193,10 +214,10 @@ export function ChatGptComposerMenu({
     const onExternalUpdate = () => {
       void refreshState(controller.signal).catch(() => undefined);
     };
-    window.addEventListener("betterme:chatgpt-state", onExternalUpdate);
+    const unsubscribe = onChatGptStateChanged(onExternalUpdate);
     return () => {
       controller.abort();
-      window.removeEventListener("betterme:chatgpt-state", onExternalUpdate);
+      unsubscribe();
     };
   }, [shouldHydrate, refreshState, t]);
 
@@ -244,10 +265,28 @@ export function ChatGptComposerMenu({
     };
   }, [waiting, refreshState]);
 
+  useLayoutEffect(() => {
+    if (!open) return;
+    const trigger = triggerRef.current;
+    if (!trigger) return;
+    const sidebar = trigger.closest<HTMLElement>(".agent-sidebar");
+    const place = () => {
+      const next = composerPopoverPlacement(trigger.getBoundingClientRect(), { width: window.innerWidth, height: window.innerHeight }, compact ? 332 : 344, align, sidebar?.getBoundingClientRect());
+      setPlacement(previous => previous && Object.keys(next).every(key => next[key as keyof ComposerPlacement] === previous[key as keyof ComposerPlacement]) && previous.side === next.side ? previous : next);
+    };
+    place();
+    const observer = typeof window.ResizeObserver === "function" ? new window.ResizeObserver(place) : undefined;
+    observer?.observe(trigger);
+    if (sidebar) observer?.observe(sidebar);
+    window.addEventListener("resize", place);
+    window.addEventListener("scroll", place, true);
+    return () => { observer?.disconnect(); window.removeEventListener("resize", place); window.removeEventListener("scroll", place, true); };
+  }, [open, align, compact]);
+
   useEffect(() => {
     if (!open) return;
-    const onPointerDown = (event: MouseEvent) => {
-      if (rootRef.current && !rootRef.current.contains(event.target as Node)) {
+    const onPointerDown = (event: PointerEvent) => {
+      if (rootRef.current && !rootRef.current.contains(event.target as Node) && !popoverRef.current?.contains(event.target as Node)) {
         setOpen(false);
         setShowInfo(false);
       }
@@ -260,10 +299,10 @@ export function ChatGptComposerMenu({
         triggerRef.current?.focus();
       }
     };
-    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("pointerdown", onPointerDown);
     document.addEventListener("keydown", onKeyDown);
     return () => {
-      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("pointerdown", onPointerDown);
       document.removeEventListener("keydown", onKeyDown);
     };
   }, [open]);
@@ -292,7 +331,7 @@ export function ChatGptComposerMenu({
       try {
         const result = await client.signIn(options);
         const url = new URL(result.authorizationUrl);
-        if (url.origin !== "https://auth.openai.com") {
+        if (!isChatGptSignInUrl(url)) {
           throw new Error(t("授权地址未通过官方来源校验，未打开。", "Authorization URL failed official origin check."));
         }
         ownedAttempt.current = result.attemptId;
@@ -341,7 +380,7 @@ export function ChatGptComposerMenu({
     if (!activeProfile || activeProfile.state !== "connected") {
       if (activeProfile && activeProfile.state === "plan-disabled") {
         startSignIn({ profileId: activeProfile.id, reconsent: true });
-      } else if (activeProfile && activeProfile.state === "reauth-required") {
+      } else if (activeProfile && (activeProfile.state === "reauth-required" || activeProfile.state === "signed-out")) {
         startSignIn({ profileId: activeProfile.id });
       } else {
         startSignIn();
@@ -402,12 +441,14 @@ export function ChatGptComposerMenu({
         <ChevronUp size={13} className={`chatgpt-composer-chevron ${open ? "is-open" : ""}`} aria-hidden="true" />
       </button>
 
-      {open && (
+      {open && placement && createPortal(
         <div
+          ref={popoverRef}
           id={menuId}
           role="dialog"
           aria-label={t("模型与 ChatGPT 套餐选择", "Model & ChatGPT plan selector")}
-          className={`chatgpt-composer-popover align-${align}`}
+          className={`chatgpt-composer-popover align-${align} ${placement.side === "below" ? "opens-below" : "opens-above"}`}
+          style={{ left: placement.left, width: placement.width, maxHeight: placement.maxHeight, top: placement.top, bottom: placement.bottom }}
         >
           {/* Section 1: Header (mirrors official "Model speed (i)" header) */}
           <div className="chatgpt-composer-popover-header">
@@ -461,8 +502,7 @@ export function ChatGptComposerMenu({
             </p>
           )}
 
-          {/* Optional compact account selector when multiple profiles are saved */}
-          {savedProfiles.length > 1 && (
+          {savedProfiles.length > 0 && (
             <div className="chatgpt-composer-account-row">
               <select
                 aria-label={t("切换已连接的 ChatGPT 账号", "Switch connected ChatGPT account")}
@@ -470,9 +510,10 @@ export function ChatGptComposerMenu({
                 disabled={busy || waiting}
                 onChange={event => handleSelectProfile(event.target.value)}
               >
+                <option value="" disabled>{t("请选择账号", "Choose an account")}</option>
                 {savedProfiles.map(item => (
                   <option key={item.id} value={item.id}>
-                    {item.email || item.label}{item.state !== "connected" ? t(" · 需授权", " · reconnect") : ""}
+                    {item.label}{item.state !== "connected" ? t(" · 需授权", " · reconnect") : ""}
                   </option>
                 ))}
               </select>
@@ -554,8 +595,8 @@ export function ChatGptComposerMenu({
                     disabled={busy || waiting || Boolean(state?.authorizationUnavailableReason)}
                     onClick={() => {
                       if (activeProfile?.state === "plan-disabled") startSignIn({ profileId: activeProfile.id, reconsent: true });
-                      else if (activeProfile?.state === "reauth-required") startSignIn({ profileId: activeProfile.id });
-                      else startSignIn();
+                      else if (activeProfile?.state === "reauth-required" || activeProfile?.state === "signed-out") startSignIn({ profileId: activeProfile.id });
+                      else startSignIn({ newProfile: true });
                     }}
                   />
                   {activeProfile?.state === "plan-disabled" && (
@@ -661,7 +702,7 @@ export function ChatGptComposerMenu({
               )}
             </div>
           )}
-        </div>
+        </div>, document.body
       )}
 
       {isLimitIssue && activeProfile && (

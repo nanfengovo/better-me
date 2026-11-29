@@ -3,6 +3,8 @@ import pdfWorkerUrl from "pdfjs-dist/legacy/build/pdf.worker.min.mjs?url";
 import mammoth from "mammoth";
 import { readResumeImage, resolveImageCrop } from "./resume-image";
 import { reflowPdfText } from "./pdf-text";
+import { PdfLocalBinaryDataFactory } from "./pdf-local-assets";
+import type { PDFDocumentProxy, PDFPageProxy } from "pdfjs-dist/types/src/display/api";
 
 // Register the worker as a Vite asset so linked dependencies are served safely
 // in development and the matching, local worker is emitted for production.
@@ -21,6 +23,8 @@ export interface ExtractedFileResult {
   detectedAvatars: string[];
   charCount: number;
   numPages?: number;
+  /** Original one-based PDF page numbers whose visual content needs recognition. */
+  visionPageNumbers?: number[];
 }
 
 /**
@@ -291,23 +295,52 @@ async function extractFromPdf(file: File): Promise<ExtractedFileResult> {
   const loadingTask = pdfjsLib.getDocument({
     data: new Uint8Array(arrayBuffer),
     useSystemFonts: true,
+    useWorkerFetch: false,
+    BinaryDataFactory: PdfLocalBinaryDataFactory,
   });
 
-  const pdf = await loadingTask.promise;
+  try {
+    return await extractPdfPages(await loadingTask.promise, file.name);
+  } finally {
+    await loadingTask.destroy();
+  }
+}
+
+const imageOperators = new Set<number>([
+  pdfjsLib.OPS.paintImageXObject, pdfjsLib.OPS.paintImageXObjectRepeat,
+  pdfjsLib.OPS.paintInlineImageXObject, pdfjsLib.OPS.paintInlineImageXObjectGroup,
+  pdfjsLib.OPS.paintImageMaskXObject, pdfjsLib.OPS.paintImageMaskXObjectGroup,
+  pdfjsLib.OPS.paintImageMaskXObjectRepeat,
+]);
+
+async function readPdfPageText(page: PDFPageProxy) {
+  try {
+    const content = await page.getTextContent();
+    const text = reflowPdfText(content.items.filter(item => "str" in item)).trim();
+    if (text.replace(/\s/g, "").length >= 50) return { text, needsVision: false };
+    const operators = await page.getOperatorList();
+    // Short text-only pages remain eligible for offline import. A page with
+    // outlines but no extractable text also needs a visual read.
+    const needsVision = text ? operators.fnArray.some(op => imageOperators.has(op)) : operators.fnArray.length > 0;
+    return { text, needsVision };
+  } catch {
+    return { text: "", needsVision: true };
+  }
+}
+
+async function extractPdfPages(pdf: PDFDocumentProxy, fileName: string): Promise<ExtractedFileResult> {
   const numPages = pdf.numPages;
   const textChunks: string[] = [];
   const pageImages: string[] = [];
   const detectedAvatars: string[] = [];
+  const visionPageNumbers: number[] = [];
+  const missingPreviews: number[] = [];
 
   for (let pageNum = 1; pageNum <= numPages; pageNum++) {
     const page = await pdf.getPage(pageNum);
-    const textContent = await page.getTextContent();
-
-    const pageText = reflowPdfText(textContent.items.filter((item) => "str" in item));
-
-    if (pageText.trim()) {
-      textChunks.push(pageText.trim());
-    }
+    const { text, needsVision } = await readPdfPageText(page);
+    if (text) textChunks.push(text);
+    if (needsVision) visionPageNumbers.push(pageNum);
 
     // Render page as image thumbnail for preview, avatar extraction, or vision OCR
     try {
@@ -316,50 +349,39 @@ async function extractFromPdf(file: File): Promise<ExtractedFileResult> {
       const canvas = document.createElement("canvas");
       canvas.width = viewport.width;
       canvas.height = viewport.height;
-      const context = canvas.getContext("2d");
-      if (context) {
-        const renderablePage = page as unknown as {
-          render(params: { canvasContext: CanvasRenderingContext2D; viewport: unknown }): { promise: Promise<void> };
-        };
-        await renderablePage.render({ canvasContext: context, viewport }).promise;
-        pageImages.push(canvas.toDataURL("image/jpeg", 0.85));
+      await page.render({ canvas, viewport }).promise;
+      const image = canvas.toDataURL("image/jpeg", 0.85);
+      if (!image.startsWith("data:image/")) throw new Error("无法生成页面图像");
+      pageImages.push(image);
 
-        // On Page 1: extract embedded image objects and detect photo crops
-        if (pageNum === 1) {
-          try {
-            const embeddedImages = await extractEmbeddedImagesFromPdfPage(page);
-            for (const img of embeddedImages) {
-              if (!detectedAvatars.includes(img)) {
-                detectedAvatars.push(img);
-              }
-            }
-
-            const canvasPhotos = detectAndCropPhotosFromPageCanvas(canvas);
-            for (const photo of canvasPhotos) {
-              if (!detectedAvatars.includes(photo)) {
-                detectedAvatars.push(photo);
-              }
-            }
-          } catch (e) {
-            console.warn("Page 1 avatar extraction error:", e);
-          }
-        }
+      if (pageNum === 1) {
+        const embedded = await extractEmbeddedImagesFromPdfPage(page);
+        detectedAvatars.push(...new Set([...embedded, ...detectAndCropPhotosFromPageCanvas(canvas)]));
       }
     } catch (e) {
+      missingPreviews.push(pageNum);
       console.warn("PDF page thumbnail rendering skipped:", e);
+    } finally {
+      page.cleanup();
     }
   }
 
   const combinedText = textChunks.join("\n\n");
   const charCount = combinedText.replace(/\s/g, "").length;
-  const isScannedPdf = charCount < 50 && numPages > 0;
+  const isScannedPdf = visionPageNumbers.length > 0;
+  if (isScannedPdf && missingPreviews.length) {
+    throw new Error(`第 ${missingPreviews.join("、")} 页无法生成图像，无法完整识别这份 PDF。请重新导出 PDF 后导入。`);
+  }
+  if (!charCount && !isScannedPdf) throw new Error("PDF 中没有可读取的正文或页面内容。");
 
   return {
-    fileName: file.name,
+    fileName,
     fileType: "pdf",
     rawText: combinedText,
     isScannedPdf,
-    pageImages,
+    // A partial preview would mislabel original pages and misalign avatar crops.
+    pageImages: missingPreviews.length ? [] : pageImages,
+    visionPageNumbers,
     detectedAvatars,
     charCount,
     numPages,

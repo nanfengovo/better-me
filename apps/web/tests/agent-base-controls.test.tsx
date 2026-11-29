@@ -135,3 +135,15 @@ test("English UI renders consistent localized controls and guidance without mixi
   assert.match(text, /Refresh source status/);
   assert.doesNotMatch(text, /统一 Agent 来源|刷新底座状态|调整首选与备用顺序/);
 });
+
+test("ChatGPT plan sharing separates the BetterMe execution kernel from the selected GPT model", async () => {
+  const f = fixture();
+  const main = dom.document.createElement("main"); dom.document.body.append(main); root = createRoot(main as unknown as Element);
+  await flush(() => root!.render(h(AgentRoutingProvider, { client: f.client }, h(AgentBaseControls, { legacy: "chatgpt", onLegacy: () => {}, model: "unrelated-api", chatGptModel: "gpt-5.6-sol", client: f.tools }))));
+  const route = main.querySelector('.agent-base-route[data-kind="chatgpt"]');
+  assert.ok(route);
+  assert.match(route.textContent!, /任务执行.*BetterMe Agent.*GPT 推理 · 套餐额度.*gpt-5\.6-sol/);
+  assert.match(route.textContent!, /不是 Codex CLI/);
+  assert.doesNotMatch(route.textContent!, /unrelated-api/);
+  assert.equal(f.requests.length, 0);
+});

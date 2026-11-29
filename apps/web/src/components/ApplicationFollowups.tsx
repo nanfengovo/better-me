@@ -1,6 +1,6 @@
 import { useUiPreferences } from "../lib/ui-preferences";
 import { useEffect, useState } from "react";
-import { CalendarClock, Check, ChevronRight, MessageSquare, Plus } from "lucide-react";
+import { CalendarClock, Check, ChevronDown, ChevronRight, MessageSquare, Plus } from "lucide-react";
 import {
   applicationFollowupQueues, opportunityDateTimeInput, parseOpportunityDateTimeInput,
   type ApplicationCommunication, type Opportunity,
@@ -34,7 +34,7 @@ export function ApplicationFollowups({ jobs, onOpen }: { jobs: Opportunity[]; on
         {!group.length && <div className="application-queue-empty">{meta.empty}</div>}
       </section>;
     })}</div>}
-    {(expanded || Object.values(queues).some((group) => group.length > 4)) && <button className="studio-button subtle" onClick={() => setExpanded(!expanded)}>{expanded ? t("收起安排", "Collapse schedule") : t("展开全部安排", "Show all scheduled items")}</button>}
+    {(expanded || Object.values(queues).some((group) => group.length > 4)) && <button type="button" className="studio-button subtle application-queues-toggle" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}><ChevronDown size={14} className="application-queue-chevron" data-expanded={expanded || undefined} aria-hidden="true" /><span>{expanded ? t("收起安排", "Collapse schedule") : t("展开全部安排", "Show all scheduled items")}</span></button>}
   </section>;
 }
 

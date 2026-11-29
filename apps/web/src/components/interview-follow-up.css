@@ -1,11 +1,47 @@
 .ifu { display: grid; gap: 12px; }
 .ifu .crfp-subhead h3 { margin: 0; }
-.ifu-card { display: grid; gap: 12px; padding-block: 12px; border-top: 1px solid var(--crfp-line); }
-.ifu-card blockquote { margin: 6px 0 0; border-inline-start: 3px solid #729bd2; padding-inline-start: 12px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 15px; font-weight: 600; }
+.ifu-card { display: grid; gap: 12px; padding-block: 12px; border-top: 1px solid var(--ui-border, var(--crfp-line)); }
+.ifu-card blockquote {
+  margin: 6px 0 0;
+  border-inline-start: 3px solid var(--ui-accent, #137cef);
+  padding-inline-start: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--ui-text);
+}
 .ifu-card form, .ifu-card dl { display: grid; gap: 10px; margin: 0; }
-.ifu-card dl > div { display: grid; grid-template-columns: 5.5em minmax(0,1fr); gap: 8px; }
-.ifu-card dt, .ifu-plan span { color: var(--crfp-muted); }
-.ifu-card dd { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.ifu-card dl > div { display: grid; grid-template-columns: 5.5em minmax(0, 1fr); gap: 8px; }
+.ifu-card dt, .ifu-plan span { color: var(--ui-text-secondary, var(--crfp-muted)); }
+.ifu-card dd { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; color: var(--ui-text); }
 .ifu .ifu-choices, .ifu-plan { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
-.ifu .ifu-choices label { display: inline-flex; align-items: center; gap: 6px; }
-.ifu-card summary { cursor: pointer; }
+.ifu .ifu-choices label { display: inline-flex; align-items: center; gap: 6px; color: var(--ui-text-secondary); }
+.ifu-card summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  list-style: none;
+  cursor: pointer;
+  font-weight: 560;
+  color: var(--ui-text);
+  border-radius: var(--bm-radius-xs, 6px);
+}
+.ifu-card summary::-webkit-details-marker { display: none; }
+.ifu-card summary::before {
+  content: "";
+  display: inline-block;
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
+  background-color: var(--ui-text-secondary, var(--crfp-muted));
+  -webkit-mask: no-repeat center / 13px 13px url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='13' height='13' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m9 18 6-6-6-6'/%3E%3C/svg%3E");
+  mask: no-repeat center / 13px 13px url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='13' height='13' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m9 18 6-6-6-6'/%3E%3C/svg%3E");
+  transform: rotate(0deg);
+  transition: transform 160ms var(--bm-ease-out, cubic-bezier(0.23, 1, 0.32, 1)), background-color 150ms ease;
+}
+.ifu-card details[open] > summary::before {
+  transform: rotate(90deg);
+  background-color: var(--ui-accent, #137cef);
+}
+.ifu-card summary:focus-visible { outline: 2px solid var(--ui-focus, #137cef); outline-offset: 2px; }

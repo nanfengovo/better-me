@@ -2,10 +2,21 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { AlertTriangle, Loader2, PanelRightClose, RefreshCw, Sparkles } from "lucide-react";
 import type { TranslateFn } from "./AgentReplyActionsCard";
 
-function useAnimatedCounter(target: number, duration = 800) {
+function useAnimatedCounter(target: number, duration = 420) {
   const [current, setCurrent] = useState(0);
   const lastFrameValue = useRef(0);
   useEffect(() => {
+    const reduced =
+      typeof document !== "undefined" &&
+      (document.documentElement.dataset.reduceMotion === "true" ||
+        document.documentElement.dataset.reducedMotion === "true" ||
+        document.querySelector('.os-desktop[data-reduced-motion="true"]') !== null ||
+        window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true);
+    if (reduced || duration <= 0) {
+      lastFrameValue.current = target;
+      setCurrent(target);
+      return;
+    }
     const start = lastFrameValue.current;
     const startTime = performance.now();
     let frameId: number;
@@ -52,6 +63,7 @@ export interface AgentFitAnalyticsHeaderProps {
   proposalFilter: "all" | "accepted" | "pending" | "rejected";
   onChangeFilter: (filter: "all" | "accepted" | "pending" | "rejected") => void;
   onHideRightPane: () => void;
+  sharesPersonalStatements?: boolean;
   onRunMatching: () => void;
   onApply: () => void;
   children?: ReactNode;
@@ -69,11 +81,12 @@ export function AgentFitAnalyticsHeader({
   proposalFilter,
   onChangeFilter,
   onHideRightPane,
+  sharesPersonalStatements,
   onRunMatching,
   onApply,
   children,
 }: AgentFitAnalyticsHeaderProps) {
-  const animatedScore = useAnimatedCounter(stats.score, 900);
+  const animatedScore = useAnimatedCounter(stats.score, 420);
   const ringR = 20;
   const ringC = 2 * Math.PI * ringR;
   const ringOffset = ringC - (Math.max(0, Math.min(100, animatedScore)) / 100) * ringC;
@@ -203,7 +216,7 @@ export function AgentFitAnalyticsHeader({
             <button
               type="button"
               onClick={onHideRightPane}
-              className={`agent-btn-press hidden lg:inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border text-[11px] font-medium cursor-pointer ${
+              className={`agent-btn-press hidden lg:inline-flex h-8 items-center gap-1 px-2.5 rounded-lg border text-[11px] font-medium transition-[background-color,border-color,color,transform] duration-150 cursor-pointer ${
                 isDark
                   ? "border-[var(--ui-border,#484b58)] text-[var(--ui-text-muted,#a7adbd)] hover:text-white"
                   : "border-slate-200 bg-white text-slate-600 hover:text-slate-900"
@@ -217,21 +230,23 @@ export function AgentFitAnalyticsHeader({
               type="button"
               onClick={onRunMatching}
               disabled={loading}
-              className={`agent-btn-press inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-medium transition disabled:opacity-50 cursor-pointer ${
+              className={`agent-btn-press inline-flex h-8 items-center gap-1.5 px-3 rounded-lg border text-[11px] font-medium transition-[background-color,border-color,color,transform,opacity] duration-150 disabled:opacity-50 cursor-pointer ${
                 isDark
                   ? "border-[var(--ui-border,#484b58)] bg-[var(--ui-surface-soft,#363842)] text-[var(--ui-text-secondary,#c7cad4)] hover:text-white hover:bg-[var(--ui-hover,#41434e)]"
                   : "border-slate-200 bg-white text-slate-700 hover:text-slate-900 hover:bg-slate-50"
               }`}
             >
               <RefreshCw size={12} className={loading ? "animate-spin text-emerald-500" : ""} />
-              <span>{loading ? t("分析中…", "Analyzing…") : t("授权当前简历并分析", "Share resume & analyze")}</span>
+              <span>{loading ? t("分析中…", "Analyzing…") : sharesPersonalStatements
+                ? t("授权简历和已确认陈述并分析", "Share resume and reviewed statements for analysis")
+                : t("授权当前简历并分析", "Share resume & analyze")}</span>
             </button>
 
             <button
               type="button"
               onClick={onApply}
               disabled={stats.acceptedCount === 0 || isApplying}
-              className="agent-btn-press inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold shadow-sm transition disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+              className="agent-btn-press inline-flex h-8 items-center gap-1.5 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold shadow-sm transition-[background-color,transform,opacity] duration-150 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
             >
               {isApplying ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />}
               <span>

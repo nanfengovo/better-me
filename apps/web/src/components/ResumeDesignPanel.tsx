@@ -6,6 +6,7 @@ import { getResumeLayout, resolveResumeTheme, getResumeSectionOrder, isResumePro
 import { RESUME_TEMPLATES, TEMPLATE_SOURCES, getResumeTemplate, getTemplateUiMetadata, resolveResumeTemplate, type TemplateSourceId } from "./template-catalog";
 import { TemplateThumbnail } from "./TemplateThumbnail";
 import { ResumeThemePanel } from "./ResumeThemePanel";
+import { isAtsEnglishPreset, toggleAtsEnglishPreset } from "../lib/ats-english-preset";
 
 type Props = { view: ResumeView; factBase: FactBase; onChange: (view: ResumeView) => void };
 
@@ -109,7 +110,7 @@ export function ResumeDesignPanel({ view, factBase, onChange }: Props) {
     </section>
 
     <section className="design-card"><div className="design-card-title"><Eye size={17} /><h3>{t("个人信息开关", "Personal information visibility")}</h3></div>
-      <div className="design-presets"><button type="button" onClick={() => change({ profileVisibility: { ...view.profileVisibility, photo: true, education: false } })}>{t("国内投递 · 可带照片", "Domestic applications · photo optional")}</button><button type="button" onClick={() => change({ profileVisibility: { ...view.profileVisibility, photo: false, education: false } })}>{t("海外投递 · 不带照片", "International applications · no photo")}</button></div>
+      <div className="design-presets"><button type="button" onClick={() => change({ profileVisibility: { ...view.profileVisibility, photo: true, education: false } })}>{t("国内投递 · 可带照片", "Domestic applications · photo optional")}</button><button type="button" onClick={() => change({ profileVisibility: { ...view.profileVisibility, photo: false, education: false } })}>{t("海外投递 · 不带照片", "International applications · no photo")}</button><button type="button" data-preset-toggle="ats-en" aria-pressed={isAtsEnglishPreset(view)} onClick={() => onChange(toggleAtsEnglishPreset(view))}>{t("外企 ATS 英文版", "English ATS mode")}</button></div>
       <div className="design-toggle-grid">{PROFILE_FIELDS.map(({ field, label }) => <Toggle key={field} label={label} checked={field === "photo" && selectedTemplateId === "en-ats" ? false : isResumeProfileVisible(view, field)} disabled={field === "photo" && selectedTemplateId === "en-ats"} onChange={() => change({ profileVisibility: { ...view.profileVisibility, [field]: !isResumeProfileVisible(view, field) } })} />)}</div>
       <p className="design-help">{t("抬头学历与「教育背景」分节独立控制。ATS 模板固定不显示照片；开关控制已有内容，不会补造信息。", "Header education and the Education section are independent. ATS always hides photos. Toggles only control existing information.")}</p>
     </section>

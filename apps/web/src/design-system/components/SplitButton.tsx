@@ -1,6 +1,7 @@
 /** @jsxRuntime automatic */
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { ChevronDown } from "lucide-react";
+import { useAnimatedPresence } from "../../lib/useAnimatedPresence";
 import type { ButtonSize, ButtonVariant } from "./Button";
 
 export type SplitButtonMenuEntry =
@@ -49,6 +50,7 @@ export function SplitButton({
   className?: string;
 }) {
   const [open, setOpen] = useState(false);
+  const menuPresence = useAnimatedPresence(open, 140);
   const rootRef = useRef<HTMLDivElement>(null);
   const toggleRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -127,15 +129,18 @@ export function SplitButton({
             }
           }}
         >
-          <ChevronDown size={14} aria-hidden="true" />
+          <ChevronDown size={14} className="bm-split-chevron" aria-hidden="true" />
         </button>
       </div>
-      {open && (
+      {menuPresence.mounted && (
         <div
           ref={menuRef}
           id={menuId}
           className="bm-split-menu"
           data-align={align}
+          data-state={menuPresence.phase}
+          aria-hidden={menuPresence.phase === "closing" ? "true" : undefined}
+          onAnimationEnd={menuPresence.onAnimationEnd}
           role="menu"
           aria-label={menuLabel}
           onKeyDown={(event) => {

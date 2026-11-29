@@ -12,10 +12,18 @@ for (const [key, value] of Object.entries({ window: dom, document: dom.document,
 let issue: StatusItem | undefined;
 let usage: UsageSnapshot | undefined = { day: "2026-11-14", since: "2026-11-14T00:00:00Z", models: [], active: [] };
 let usageState = "ready";
+const pricingRefreshes: Array<{ force?: boolean; reason?: string }> = [];
 Object.defineProperty(globalThis, "__auditStatus", { configurable: true, value: () => ({
   groups: [{ id: "engines", label: "引擎", items: issue ? [issue] : [{ id: "host", label: "Agent 服务", health: "ok", badge: "在线", detail: "在线" }] }],
   issues: issue ? [{ ...issue }] : [], overall: issue?.health ?? "ok", loading: false, usage, usageState,
-  totals: { input: usage?.models.reduce((sum, model) => sum + model.inputTokens, 0) ?? 0, output: 0, calls: 0 }, retry: async () => {}, refreshing: false,
+  pricing: usage?.pricing, refreshingPricing: false,
+  refreshPricing: async (options: { force?: boolean; reason?: string }) => { pricingRefreshes.push(options); },
+  costSummary: summarizeUsageCost(usage?.models ?? [], usage?.telemetry, usage?.pricing),
+  totals: {
+    input: usage?.models.reduce((sum, model) => sum + model.inputTokens, 0) ?? 0,
+    output: usage?.models.reduce((sum, model) => sum + model.outputTokens, 0) ?? 0,
+    calls: usage?.models.reduce((sum, model) => sum + model.calls, 0) ?? 0,
+  }, retry: async () => {}, refreshing: false,
 }) });
 const hooks = registerHooks({ load(url, context, next) {
   if (url.endsWith(".css")) return { format: "module", source: "", shortCircuit: true };
@@ -30,7 +38,7 @@ const { ResourceLibrary } = await import("../src/components/ResourceLibrary");
 const { UiPreferencesProvider } = await import("../src/lib/ui-preferences");
 const { createOpportunity } = await import("../src/lib/opportunities");
 const { worstHealth, modelStatus } = await import("../src/services/system-status-client");
-const { createDemoFactBase, createDefaultResumeView } = await import("@better-me/core");
+const { createDemoFactBase, createDefaultResumeView, summarizeUsageCost } = await import("@better-me/core");
 const { ResumeDesignPanel } = await import("../src/components/ResumeDesignPanel");
 const { FactEditor } = await import("../src/components/FactEditor");
 const { ConfirmationProvider } = await import("../src/components/ConfirmationDialog");
@@ -43,7 +51,7 @@ async function mount(element: React.ReactNode) {
   await flush(() => root!.render(element));
   return host;
 }
-afterEach(async () => { if (root) await flush(() => root!.unmount()); root = undefined; dom.document.body.replaceChildren(); issue = undefined; usageState = "ready"; usage = { day: "2026-11-14", since: "2026-11-14T00:00:00Z", models: [], active: [] }; });
+afterEach(async () => { if (root) await flush(() => root!.unmount()); root = undefined; dom.document.body.replaceChildren(); issue = undefined; pricingRefreshes.length = 0; usageState = "ready"; usage = { day: "2026-11-14", since: "2026-11-14T00:00:00Z", models: [], active: [] }; });
 after(async () => { hooks.deregister(); await dom.happyDOM.abort(); });
 
 test("F07: focus then activation opens once; Escape closes", async () => {
@@ -396,4 +404,168 @@ test("DynamicIsland expands inline service inspector on row click, switches 3 te
   assert.ok(host.querySelector(".os-island-recent-list"), "Recent view renders recent call trace list");
   await flush(() => tabs[2]!.click());
   assert.ok(host.querySelector(".os-island-history-list"), "7-Day view renders rolling history sparkbars");
+});
+
+test("DynamicIsland shows the job service's degraded health separately", async () => {
+  issue = { id: "jobs", label: "岗位服务", detail: "部分读线程未就绪", health: "warn" };
+  const host = await mount(h(UiPreferencesProvider, { initialPreferences: { locale: "zh", theme: "light" } }, h(DynamicIsland)));
+  await flush(() => host.querySelector<HTMLButtonElement>(".os-island-pill")!.click());
+  const row = host.querySelector<HTMLButtonElement>(".os-island-row-btn")!;
+  assert.match(row.textContent ?? "", /岗位服务/);
+  assert.equal(row.querySelector(".os-island-badge")?.getAttribute("data-health"), "warn");
+  await flush(() => row.click());
+  assert.match(host.querySelector(".os-island-inspector")?.textContent ?? "", /部分读线程未就绪/);
+});
+
+test("DynamicIsland shows cached-input-adjusted API estimates in all usage views", async () => {
+  const label = "gpt-4o-mini";
+  const at = "2026-11-22T03:00:00Z";
+  const tokens = { inputTokens: 12_000, outputTokens: 6_000 };
+  usage = {
+    day: "2026-11-22",
+    since: "2026-11-22T00:00:00Z",
+    models: [{ label, kind: "model", calls: 1, failures: 0, metered: true, ...tokens, lastAt: at }],
+    active: [],
+    telemetry: { [label]: { totalDurationMs: 100, lastDurationMs: 100, cachedInputTokens: 8_000 } },
+    recentCalls: [{ at, label, kind: "model", ok: true, durationMs: 100, ...tokens, cachedInputTokens: 8_000 }],
+    history: [{ day: "2026-11-22", calls: 1, failures: 0, ...tokens, estimatedCostUsd: 0.0048 }],
+  };
+  issue = modelStatus(usage)[0];
+  const host = await mount(h(UiPreferencesProvider, { initialPreferences: { locale: "en", theme: "light" } }, h(DynamicIsland)));
+  const pill = host.querySelector<HTMLButtonElement>(".os-island-pill")!;
+  assert.equal(host.querySelector(".os-island")?.getAttribute("data-has-cost"), "true");
+  assert.equal(pill.querySelector(".os-island-cost-val")?.textContent, "·$0.005");
+  assert.match(pill.getAttribute("aria-label") ?? "", /18k tokens today, estimated cost \$0\.005/);
+
+  await flush(() => pill.click());
+  assert.equal(host.querySelector(".os-island-meter-total strong")?.textContent, "18k");
+  assert.equal(host.querySelector(".os-island-meter-cost")?.textContent, "~$0.0048");
+  assert.equal(host.querySelector(".os-island-model-cost")?.textContent, "$0.0048");
+  assert.match(host.querySelector(".os-island-model-cost")?.getAttribute("title") ?? "", /Cached input \$0\.075 \/ per 1M tokens/);
+  await flush(() => host.querySelector<HTMLButtonElement>(".os-island-row-btn")!.click());
+  assert.match(host.querySelector(".os-island-inspector")?.textContent ?? "", /Est\. cost\$0\.0048/);
+
+  const tabs = [...host.querySelectorAll<HTMLButtonElement>(".os-island-view-tab")];
+  await flush(() => tabs[1]!.click());
+  assert.equal(host.querySelector(".os-island-recent-cost")?.textContent, "$0.005");
+  await flush(() => tabs[2]!.click());
+  assert.equal(host.querySelector(".os-island-history-cost")?.textContent, "$0.005");
+});
+
+test("DynamicIsland distinguishes active plan use, local inference and partial API estimates", async () => {
+  const at = "2026-11-22T03:00:00Z";
+  const model = { label: "ChatGPT · gpt-5.4", kind: "chatgpt" as const, inputTokens: 6_000, outputTokens: 1_800, metered: true, calls: 1, failures: 0, lastAt: at };
+  usage = { day: "2026-11-22", since: at, models: [model], active: [{ label: model.label, startedAt: at }] };
+  const island = () => h(UiPreferencesProvider, { initialPreferences: { locale: "en", theme: "dark" } }, h(DynamicIsland));
+  const host = await mount(island());
+  assert.equal(host.querySelector(".os-island")?.getAttribute("data-state"), "active");
+  assert.equal(host.querySelector(".os-island-cost-val")?.textContent, "·≈$0.042");
+  assert.equal(host.querySelector(".os-island-meter-cost")?.textContent, "~$0.042 eq.");
+  assert.match(host.querySelector(".os-island-meter-cost")?.getAttribute("title") ?? "", /covered by the plan/);
+
+  usage = { ...usage, active: [], models: [{ ...model, label: "local:llama3", kind: "model" }] };
+  await flush(() => root!.render(island()));
+  assert.equal(host.querySelector(".os-island-cost-val")?.textContent, "·Local");
+  assert.equal(host.querySelector(".os-island-meter-cost")?.textContent, "Local $0.00");
+
+  const unlisted = { ...model, label: "unlisted", kind: "model" as const };
+  usage = { ...usage, models: [unlisted] };
+  await flush(() => root!.render(island()));
+  assert.equal(host.querySelector(".os-island-cost-val"), null);
+  assert.equal(host.querySelector(".os-island-meter-cost")?.textContent, "Rate N/A");
+
+  usage = { ...usage, models: [unlisted, { ...model, label: "gpt-5.4", kind: "model" }] };
+  await flush(() => root!.render(island()));
+  assert.equal(host.querySelector(".os-island-meter-cost")?.textContent, "~$0.042+");
+  assert.match(host.querySelector(".os-island-meter-cost")?.getAttribute("title") ?? "", /Some metered models/);
+});
+
+test("DynamicIsland refreshes the catalog and labels cached family rates", async () => {
+  const at = "2026-11-22T10:15:00Z";
+  const localTime = new Date(at).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+  const model = {
+    label: "ChatGPT · gpt-5.6-sol", kind: "chatgpt" as const, calls: 1, failures: 0, metered: true,
+    inputTokens: 6_000, outputTokens: 2_000, lastAt: at,
+  };
+  const source = { provider: "openai", status: "failed" as const, sourceUrl: "https://openai.com/", lastSuccessAt: at, modelsParsed: 1 };
+  const pricing: NonNullable<UsageSnapshot["pricing"]> = {
+    rates: [{ id: "gpt-5.4", provider: "openai", inputPerMillionUsd: 4, outputPerMillionUsd: 25, sourceTier: "official", fetchedAt: at }],
+    sources: { openai: source },
+  };
+  usage = { day: "2026-11-22", since: at, active: [], pricing, models: [
+    model, { ...model, label: "gemma4:e2b-it-qat", kind: "model", inputTokens: 6_000, outputTokens: 1_000 },
+  ] };
+  issue = modelStatus(usage)[0];
+  const island = () => h(UiPreferencesProvider, { initialPreferences: { locale: "zh", theme: "light" } }, h(DynamicIsland));
+  const host = await mount(island());
+  const pill = host.querySelector<HTMLButtonElement>(".os-island-pill")!;
+  assert.match(pill.textContent ?? "", /15k.*≈\$0\.074/);
+  assert.match(pill.getAttribute("aria-label") ?? "", /缓存单价/);
+  await flush(() => pill.click());
+  await flush(() => root!.render(island()));
+  assert.deepEqual(pricingRefreshes, [{ reason: "panel_open" }]);
+
+  assert.equal(host.querySelector(".os-island-pricing-badge")?.textContent, "缓存单价");
+  assert.equal(host.querySelector(".os-island-model-cost")?.getAttribute("data-match"), "family_fallback");
+  assert.doesNotMatch(host.querySelector(".os-island-meter-summary")?.textContent ?? "", /未收录单价/);
+  const alert = host.querySelector(".os-island-pricing-alert")!;
+  assert.match(alert.textContent ?? "", /OpenAI/);
+  assert.ok(alert.textContent?.includes(localTime));
+  await flush(() => alert.querySelector<HTMLButtonElement>("button")!.click());
+  await flush(() => host.querySelector<HTMLButtonElement>(".os-island-pricing-refresh")!.click());
+  assert.deepEqual(pricingRefreshes, [
+    { reason: "panel_open" },
+    { force: true, reason: "manual_retry" },
+    { force: true, reason: "manual_refresh" },
+  ]);
+  await flush(() => host.querySelector<HTMLButtonElement>(".os-island-row-btn")!.click());
+  assert.match(host.querySelector(".os-island-inspector")?.textContent ?? "", /按同系 gpt-5\.4 折算.*缓存单价/);
+
+  usage = { ...usage!, pricing: { ...pricing, sources: { openai: { ...source, status: "ok" } } } };
+  await flush(() => root!.render(island()));
+  assert.equal(host.querySelector(".os-island-pricing-alert"), null);
+  assert.ok(host.querySelector(".os-island-pricing-status")?.textContent?.includes(`官网单价已同步 · ${localTime}`));
+
+  usage = { ...usage!, pricing: { ...pricing, rates: pricing.rates.map(rate => ({ ...rate, sourceTier: "seed" })),
+    sources: { openai: { ...source, lastSuccessAt: undefined } } } };
+  await flush(() => root!.render(island()));
+  assert.match(host.querySelector(".os-island-pricing-alert")?.textContent ?? "", /OpenAI.*当前使用内置缓存单价/);
+});
+
+test("DynamicIsland shows local cloud references in the breakdown, recent calls, and inspector", async () => {
+  const label = "gemma4:e2b-it-qat";
+  const at = "2026-11-22T10:15:00Z";
+  const local = { label, kind: "model" as const, metered: true, calls: 1, failures: 0, inputTokens: 60_000, outputTokens: 10_000, lastAt: at };
+  const plan = { ...local, label: "ChatGPT · gpt-5.6-sol", kind: "chatgpt" as const, inputTokens: 5_200, outputTokens: 4_000 };
+  const sourceUrl = "https://openrouter.ai/api/v1/models";
+  usage = {
+    day: "2026-11-22", since: at, active: [], models: [local, plan],
+    recentCalls: [{ ...local, at, ok: true, durationMs: 100 }],
+    pricing: {
+      rates: [{ id: "gemma-4-e2b", provider: "open-weights", sourceTier: "registry", sourceUrl, inputPerMillionUsd: 0.02, outputPerMillionUsd: 0.04 }],
+      sources: { openrouter: { provider: "openrouter", sourceUrl, status: "ok", modelsParsed: 10 } },
+    },
+  };
+  issue = modelStatus(usage).find(item => item.id === `model:${label}`);
+  assert.ok(issue);
+  const island = () => h(UiPreferencesProvider, { initialPreferences: { locale: "zh", theme: "light" } }, h(DynamicIsland));
+  const host = await mount(island());
+  await flush(() => host.querySelector<HTMLButtonElement>(".os-island-pill")!.click());
+  assert.equal(host.querySelector(".os-island-meter-cost")?.textContent, "折合 $0.073");
+  assert.equal(host.querySelector(".os-island-local-savings")?.textContent, "本地省 $0.0016");
+  const row = host.querySelector(".os-island-model-cost")!;
+  assert.equal(row.textContent, "本地 · 参考 $0.0016");
+  assert.match(row.getAttribute("title") ?? "", /实际 \$0\.00.*OpenRouter/);
+  await flush(() => host.querySelector<HTMLButtonElement>(".os-island-row-btn")!.click());
+  assert.match(host.querySelector(".os-island-inspector")?.textContent ?? "", /本地免费 \(\$0\.00\) · 云端参考 \$0\.0016.*OpenRouter/);
+  await flush(() => host.querySelectorAll<HTMLButtonElement>(".os-island-view-tab")[1]!.click());
+  const recent = host.querySelector('.os-island-recent-cost[data-billing="local-free"]');
+  assert.equal(recent?.textContent, "省$0.002");
+  assert.match(recent?.getAttribute("title") ?? "", /实际 \$0\.00.*OpenRouter/);
+
+  usage = { ...usage!, models: [local] };
+  await flush(() => root!.render(island()));
+  assert.equal(host.querySelector(".os-island-meter-cost")?.textContent, "本地 $0.00");
+  assert.equal(host.querySelector(".os-island-local-savings")?.textContent, "省约 $0.0016");
+  assert.equal(host.querySelector(".os-island-cost-val")?.textContent, "·本地·省$0.002");
 });

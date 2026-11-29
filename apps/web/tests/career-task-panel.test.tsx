@@ -315,3 +315,125 @@ test("without the fact-delivery pointer a durable fact is never falsely rejected
   await click(/查找已有陈述并补写事实回执/);
   assert.deepEqual(decisions,["approve"]);assert.equal(writes,0);
 });
+
+test("semantically flagged rewrites require per-item acknowledgement before approval and carry acknowledgements through save and receipt recovery", async () => {
+  const flaggedTask = reviewFixture({
+    draft: {
+      ...reviewFixture().draft!,
+      semanticReview: {
+        version: "semantic-review-v1",
+        draftHash: "draft-one",
+        status: "checked",
+        verifier: { adapter: "instruct-json", model: "gemma4:e2b-it-qat", modelDigest: "a".repeat(64), promptVersion: "semantic-entailment-v1" },
+        findings: [
+          {
+            patchId: "p1",
+            sentenceIndex: 0,
+            claim: "设计服务接口",
+            verdict: "not_supported",
+            issues: [{ claimText: "服务接口", category: "responsibility" }],
+          },
+          {
+            patchId: "p2",
+            sentenceIndex: 0,
+            claim: "第二条改写",
+            verdict: "supported",
+            issues: [],
+          },
+        ],
+        flaggedPatchIds: ["p1"],
+      },
+    },
+  });
+  let server = flaggedTask;
+  let savedArgs: { ids: string[]; acks: string[] } | undefined;
+  let receiptBodies: unknown[] = [];
+  let receiptAttempts = 0;
+  const client: Partial<CareerTaskClient> = {
+    list: async () => [server],
+    get: async () => server,
+    receipt: async (_id, body) => {
+      receiptBodies.push(body);
+      if (++receiptAttempts === 1) throw Error("回执超时");
+      server = { ...server, status: "completed", revision: 5, receipt: { ...body, at: "2026-01-01T03:00:00Z" } };
+      return server;
+    },
+  };
+  const onSave = async (_task: CareerTask, ids: string[], acks: string[]) => {
+    savedArgs = { ids, acks };
+    return { versionId: "v-sem-1", receiptId: "r-sem-1" };
+  };
+
+  await openHistory(client, { onSave });
+  assert.match(win.document.body.textContent!, /本地语义核查：原始事实推不出以下表述/);
+  assert.match(win.document.body.textContent!, /职责 · “服务接口”/);
+
+  // Flagged item 1 cannot be approved until acknowledged; unflagged item 2 can be approved directly.
+  const approve1 = () => [...win.document.querySelectorAll("label")].find(l => /批准第 1 条/.test(l.textContent ?? ""))!.querySelector("input")!;
+  const approve2 = () => [...win.document.querySelectorAll("label")].find(l => /批准第 2 条/.test(l.textContent ?? ""))!.querySelector("input")!;
+  assert.equal(approve1().disabled, true);
+  assert.equal(approve2().disabled, false);
+
+  // Acknowledge item 1, approve it, then unchecking acknowledgement must also clear its approval.
+  await check(/我已核对第 1 条/);
+  assert.equal(approve1().disabled, false);
+  await check(/批准第 1 条/);
+  assert.equal(approve1().checked, true);
+  await check(/我已核对第 1 条/);
+  assert.equal(approve1().checked, false);
+  assert.equal(approve1().disabled, true);
+
+  // Re-acknowledge item 1, approve both items, save -> first receipt fails -> recover receipt preserving acks.
+  await check(/我已核对第 1 条/);
+  await check(/批准第 1 条/);
+  await check(/批准第 2 条/);
+  await click(/保存已批准/);
+  assert.deepEqual(savedArgs, { ids: ["p1", "p2"], acks: ["p1"] });
+  assert.equal(receiptAttempts, 1);
+  assert.deepEqual((receiptBodies[0] as { acknowledgedSemanticPatchIds?: string[] }).acknowledgedSemanticPatchIds, ["p1"]);
+
+  await unmount();
+  await mount(client, {
+    onSave,
+    onReconcile: async () => ({ state: "current", receipt: { versionId: "v-sem-1", receiptId: "r-sem-1", draftHash: "draft-one", approvedPatchIds: ["p1", "p2"] } }),
+  });
+  await click(/仅核对并补写回执/);
+  assert.equal(receiptAttempts, 2);
+  assert.deepEqual((receiptBodies[1] as { acknowledgedSemanticPatchIds?: string[] }).acknowledgedSemanticPatchIds, ["p1"]);
+  assert.match(win.document.body.textContent!, /v-sem-1/);
+});
+
+test("semantic review unavailable and partial states render clear warnings in Chinese and English", async () => {
+  const unavailable = reviewFixture({
+    draft: {
+      ...reviewFixture().draft!,
+      semanticReview: {
+        version: "semantic-review-v1",
+        draftHash: "draft-one",
+        status: "unavailable",
+        reason: "verifier_model_missing",
+        findings: [{ patchId: "p1", sentenceIndex: 0, claim: "设计服务接口", verdict: "unchecked", issues: [], reason: "verifier_model_missing" }],
+        flaggedPatchIds: [],
+      },
+    },
+  });
+  await openHistory({ list: async () => [unavailable], get: async () => unavailable });
+  assert.match(win.document.body.textContent!, /未做本地语义核查（本机未安装指定模型）/);
+
+  await unmount();
+  const partial = reviewFixture({
+    draft: {
+      ...reviewFixture().draft!,
+      semanticReview: {
+        version: "semantic-review-v1",
+        draftHash: "draft-one",
+        status: "partial",
+        findings: [{ patchId: "p1", sentenceIndex: 0, claim: "设计服务接口", verdict: "unchecked", issues: [], reason: "budget_limited" }],
+        flaggedPatchIds: [],
+      },
+    },
+  });
+  await mount({ list: async () => [partial], get: async () => partial }, {}, "en");
+  await click(/演示岗位 ·/);
+  assert.match(win.document.body.textContent!, /did not cover 1 sentence\(s\) \(the task tool quota ran out\)/);
+});

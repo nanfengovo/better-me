@@ -114,15 +114,49 @@ function evalArcPoint(fromVec: Vec3, toVec: Vec3, altitude: number, t: number): 
   ];
 }
 
+export interface GlobeClipBounds {
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+}
+
+/** Computes a clamped canvas callout pill rectangle, flipping left near the visible right edge. */
+export function computeGlobeCalloutRect(
+  projX: number,
+  projY: number,
+  boxW: number,
+  boxH: number,
+  width: number,
+  height: number,
+  margin = 8,
+  clipBounds?: GlobeClipBounds,
+): { labelX: number; labelY: number; flipLeft: boolean } {
+  const leftBound = Math.max(0, clipBounds?.minX ?? 0) + margin;
+  const rightBound = Math.min(width, clipBounds?.maxX ?? width) - margin;
+  const topBound = Math.max(0, clipBounds?.minY ?? 0) + margin;
+  const bottomBound = Math.min(height, clipBounds?.maxY ?? height) - margin;
+  const flipLeft = projX + 10 + boxW > rightBound - 4;
+  const rawX = flipLeft ? projX - 10 - boxW : projX + 10;
+  const maxX = Math.max(leftBound, rightBound - boxW);
+  const labelX = Math.max(leftBound, Math.min(maxX, rawX));
+  const minY = topBound + boxH * 0.55;
+  const maxY = Math.max(minY, bottomBound - boxH * 0.45);
+  const labelY = Math.max(minY, Math.min(maxY, projY - 8));
+  return { labelX, labelY, flipLeft };
+}
+
 export function LoginGlobe({ paused }: { paused: boolean }) {
   const stageRef = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const fxCanvas = useRef<HTMLCanvasElement>(null);
   const pausedRef = useRef(paused);
+  const wakeRef = useRef<(() => void) | null>(null);
   const [fallback, setFallback] = useState(false);
 
   useEffect(() => {
     pausedRef.current = paused;
+    if (!paused) wakeRef.current?.();
   }, [paused]);
 
   useEffect(() => {
@@ -140,6 +174,21 @@ export function LoginGlobe({ paused }: { paused: boolean }) {
     let observer: ResizeObserver | undefined;
     let resizeFrame: number | null = null;
     let animationFrame: number | null = null;
+    let wakeGlobe: (() => void) | null = null;
+    let resizeCleanup: (() => void) | null = null;
+
+    const handleActivityChange = () => {
+      if (pausedRef.current || reduced.matches || document.hidden) {
+        if (animationFrame !== null) {
+          cancelAnimationFrame(animationFrame);
+          animationFrame = null;
+        }
+      } else {
+        wakeGlobe?.();
+      }
+    };
+    document.addEventListener("visibilitychange", handleActivityChange);
+    reduced.addEventListener("change", handleActivityChange);
 
     let targetPhiOffset = 0;
     let currentPhiOffset = 0;
@@ -196,6 +245,26 @@ export function LoginGlobe({ paused }: { paused: boolean }) {
 
     const size = () => Math.max(1, Math.min(element.clientWidth || 640, 760));
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    let visibleClip: GlobeClipBounds | undefined;
+    const measureVisibleClip = (pxSize: number) => {
+      if (!fxElement || !showcase) {
+        visibleClip = undefined;
+        return;
+      }
+      const canvasRect = fxElement.getBoundingClientRect();
+      const showcaseRect = showcase.getBoundingClientRect();
+      if (!canvasRect.width || !canvasRect.height || !showcaseRect.width || !showcaseRect.height) {
+        visibleClip = undefined;
+        return;
+      }
+      const scaleX = pxSize / canvasRect.width;
+      const scaleY = pxSize / canvasRect.height;
+      const minX = Math.max(0, (showcaseRect.left - canvasRect.left) * scaleX);
+      const maxX = Math.min(pxSize, (showcaseRect.right - canvasRect.left) * scaleX);
+      const minY = Math.max(0, (showcaseRect.top - canvasRect.top) * scaleY);
+      const maxY = Math.min(pxSize, (showcaseRect.bottom - canvasRect.top) * scaleY);
+      visibleClip = maxX > minX + 40 && maxY > minY + 40 ? { minX, maxX, minY, maxY } : undefined;
+    };
 
     // Precompute 3D unit vectors for hubs and arcs
     const hubVectors = GLOBAL_HUBS.map((h) => ({ ...h, vec: latLngToVec3(h.location) }));
@@ -205,10 +274,11 @@ export function LoginGlobe({ paused }: { paused: boolean }) {
       toVec: latLngToVec3(a.to),
     }));
 
-    const renderFxLayer = (phi: number, theta: number, elapsedSec: number, pxSize: number) => {
+    const renderFxLayer = (phi: number, theta: number, rawElapsedSec: number, pxSize: number) => {
       if (!fxElement) return;
       const ctx = fxElement.getContext("2d");
       if (!ctx) return;
+      const elapsedSec = Math.max(0, rawElapsedSec);
       const w = pxSize;
       const h = pxSize;
       if (fxElement.width !== w * dpr || fxElement.height !== h * dpr) {
@@ -216,8 +286,9 @@ export function LoginGlobe({ paused }: { paused: boolean }) {
         fxElement.height = h * dpr;
       }
       ctx.save();
-      ctx.scale(dpr, dpr);
-      ctx.clearRect(0, 0, w, h);
+      try {
+        ctx.scale(dpr, dpr);
+        ctx.clearRect(0, 0, w, h);
 
       const cx = w * 0.5;
       const cy = h * 0.5;
@@ -233,61 +304,64 @@ export function LoginGlobe({ paused }: { paused: boolean }) {
       for (const orb of orbits) {
         const tilt = (orb.tiltDeg * Math.PI) / 180 + (theta - 0.24) * 0.25;
         ctx.save();
-        ctx.translate(cx, cy);
-        ctx.rotate(tilt);
+        try {
+          ctx.translate(cx, cy);
+          ctx.rotate(tilt);
 
-        // Front half of orbital track (0..PI in screen space wraps across the front of the globe)
-        ctx.beginPath();
-        ctx.ellipse(0, 0, orb.rx, orb.ry, 0, 0, Math.PI, false);
-        ctx.strokeStyle = orb.glow;
-        ctx.lineWidth = 1.35;
-        ctx.stroke();
-
-        // Orbiting satellites with glowing comet tails
-        for (let s = 0; s < orb.satCount; s++) {
-          const baseAngle = elapsedSec * orb.speed + (s * Math.PI * 2) / orb.satCount;
-          const sinA = Math.sin(baseAngle);
-          // sinA > 0 means front hemisphere; if behind the planet disc, occlude it!
-          const sx = Math.cos(baseAngle) * orb.rx;
-          const sy = sinA * orb.ry;
-          const distFromCenter = Math.hypot(sx, sy);
-          const isBehindGlobe = sinA < 0 && distFromCenter < globeRadiusPx * 0.98;
-          if (isBehindGlobe) continue;
-
-          // Draw tapered orbital plasma trail
-          const tailSteps = 18;
-          for (let k = 0; k < tailSteps; k++) {
-            const t0 = baseAngle - (k / tailSteps) * 0.42 * Math.sign(orb.speed);
-            const t1 = baseAngle - ((k + 1) / tailSteps) * 0.42 * Math.sign(orb.speed);
-            if (Math.sin(t0) < 0 && Math.hypot(Math.cos(t0) * orb.rx, Math.sin(t0) * orb.ry) < globeRadiusPx * 0.98) {
-              continue;
-            }
-            ctx.beginPath();
-            ctx.moveTo(Math.cos(t0) * orb.rx, Math.sin(t0) * orb.ry);
-            ctx.lineTo(Math.cos(t1) * orb.rx, Math.sin(t1) * orb.ry);
-            const alpha = (1 - k / tailSteps) * (sinA >= 0 ? 0.85 : 0.35);
-            ctx.strokeStyle = orb.color;
-            ctx.globalAlpha = alpha;
-            ctx.lineWidth = 2.4 * (1 - k / tailSteps);
-            ctx.stroke();
-          }
-
-          ctx.globalAlpha = sinA >= 0 ? 1 : 0.45;
-          const grad = ctx.createRadialGradient(sx, sy, 0, sx, sy, 9);
-          grad.addColorStop(0, "#ffffff");
-          grad.addColorStop(0.35, orb.color);
-          grad.addColorStop(1, "rgba(0,0,0,0)");
-          ctx.fillStyle = grad;
+          // Front half of orbital track (0..PI in screen space wraps across the front of the globe)
           ctx.beginPath();
-          ctx.arc(sx, sy, 9, 0, Math.PI * 2);
-          ctx.fill();
+          ctx.ellipse(0, 0, orb.rx, orb.ry, 0, 0, Math.PI, false);
+          ctx.strokeStyle = orb.glow;
+          ctx.lineWidth = 1.35;
+          ctx.stroke();
+
+          // Orbiting satellites with glowing comet tails
+          for (let s = 0; s < orb.satCount; s++) {
+            const baseAngle = elapsedSec * orb.speed + (s * Math.PI * 2) / orb.satCount;
+            const sinA = Math.sin(baseAngle);
+            // sinA > 0 means front hemisphere; if behind the planet disc, occlude it!
+            const sx = Math.cos(baseAngle) * orb.rx;
+            const sy = sinA * orb.ry;
+            const distFromCenter = Math.hypot(sx, sy);
+            const isBehindGlobe = sinA < 0 && distFromCenter < globeRadiusPx * 0.98;
+            if (isBehindGlobe) continue;
+
+            // Draw tapered orbital plasma trail
+            const tailSteps = 18;
+            for (let k = 0; k < tailSteps; k++) {
+              const t0 = baseAngle - (k / tailSteps) * 0.42 * Math.sign(orb.speed);
+              const t1 = baseAngle - ((k + 1) / tailSteps) * 0.42 * Math.sign(orb.speed);
+              if (Math.sin(t0) < 0 && Math.hypot(Math.cos(t0) * orb.rx, Math.sin(t0) * orb.ry) < globeRadiusPx * 0.98) {
+                continue;
+              }
+              ctx.beginPath();
+              ctx.moveTo(Math.cos(t0) * orb.rx, Math.sin(t0) * orb.ry);
+              ctx.lineTo(Math.cos(t1) * orb.rx, Math.sin(t1) * orb.ry);
+              const alpha = (1 - k / tailSteps) * (sinA >= 0 ? 0.85 : 0.35);
+              ctx.strokeStyle = orb.color;
+              ctx.globalAlpha = alpha;
+              ctx.lineWidth = 2.4 * (1 - k / tailSteps);
+              ctx.stroke();
+            }
+
+            ctx.globalAlpha = sinA >= 0 ? 1 : 0.45;
+            const grad = ctx.createRadialGradient(sx, sy, 0, sx, sy, 9);
+            grad.addColorStop(0, "#ffffff");
+            grad.addColorStop(0.35, orb.color);
+            grad.addColorStop(1, "rgba(0,0,0,0)");
+            ctx.fillStyle = grad;
+            ctx.beginPath();
+            ctx.arc(sx, sy, 9, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        } finally {
+          ctx.restore();
         }
-        ctx.restore();
       }
 
       // 2. Draw 3D Travelling Great-Circle Flight Comets (synchronized with cobe's 3D rotation!)
       for (const arc of arcVectors) {
-        const headT = (elapsedSec * arc.speed + arc.phase) % 1;
+        const headT = (((elapsedSec * arc.speed + arc.phase) % 1) + 1) % 1;
         const tailLen = 0.24;
         const segments = 20;
 
@@ -307,30 +381,36 @@ export function LoginGlobe({ paused }: { paused: boolean }) {
 
           const alpha = Math.pow(1 - f0, 1.5) * 0.92;
           ctx.save();
-          ctx.beginPath();
-          ctx.moveTo(p0.x, p0.y);
-          ctx.lineTo(p1.x, p1.y);
-          ctx.strokeStyle = arc.hex;
-          ctx.globalAlpha = alpha;
-          ctx.lineWidth = (1 - f0) * 3.1 + 0.6;
-          ctx.lineCap = "round";
-          ctx.stroke();
-          ctx.restore();
+          try {
+            ctx.beginPath();
+            ctx.moveTo(p0.x, p0.y);
+            ctx.lineTo(p1.x, p1.y);
+            ctx.strokeStyle = arc.hex;
+            ctx.globalAlpha = alpha;
+            ctx.lineWidth = (1 - f0) * 3.1 + 0.6;
+            ctx.lineCap = "round";
+            ctx.stroke();
+          } finally {
+            ctx.restore();
+          }
         }
 
         // Glowing 3D Comet Head
         const headPos = project3D(evalArcPoint(arc.fromVec, arc.toVec, arc.height, headT), phi, theta, w, h);
         if (headPos.z >= 0 || headPos.r2 >= 0.64) {
           ctx.save();
-          const headGlow = ctx.createRadialGradient(headPos.x, headPos.y, 0, headPos.x, headPos.y, 10);
-          headGlow.addColorStop(0, "#ffffff");
-          headGlow.addColorStop(0.35, arc.hex);
-          headGlow.addColorStop(1, "rgba(0,0,0,0)");
-          ctx.fillStyle = headGlow;
-          ctx.beginPath();
-          ctx.arc(headPos.x, headPos.y, 10, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.restore();
+          try {
+            const headGlow = ctx.createRadialGradient(headPos.x, headPos.y, 0, headPos.x, headPos.y, 10);
+            headGlow.addColorStop(0, "#ffffff");
+            headGlow.addColorStop(0.35, arc.hex);
+            headGlow.addColorStop(1, "rgba(0,0,0,0)");
+            ctx.fillStyle = headGlow;
+            ctx.beginPath();
+            ctx.arc(headPos.x, headPos.y, 10, 0, Math.PI * 2);
+            ctx.fill();
+          } finally {
+            ctx.restore();
+          }
         }
       }
 
@@ -342,65 +422,75 @@ export function LoginGlobe({ paused }: { paused: boolean }) {
         if (proj.z <= 0.08) continue; // Only visible on front hemisphere
 
         const visibility = Math.min(1, (proj.z - 0.08) / 0.38);
-        const pulsePhase = (elapsedSec * 0.85 + idx * 0.37) % 1;
+        const pulsePhase = (((elapsedSec * 0.85 + idx * 0.37) % 1) + 1) % 1;
         const ringRadius = 4 + pulsePhase * 18 * visibility;
 
         ctx.save();
-        ctx.beginPath();
-        ctx.arc(proj.x, proj.y, ringRadius, 0, Math.PI * 2);
-        ctx.strokeStyle = hub.hex;
-        ctx.globalAlpha = (1 - pulsePhase) * 0.72 * visibility;
-        ctx.lineWidth = 1.4;
-        ctx.stroke();
-
-        // Core city beacon dot
-        ctx.globalAlpha = visibility;
-        ctx.fillStyle = "#ffffff";
-        ctx.beginPath();
-        ctx.arc(proj.x, proj.y, hub.primary ? 2.8 : 2.0, 0, Math.PI * 2);
-        ctx.fill();
-
-        // Floating 3D city telemetry pill on primary hubs facing the viewer
-        if (hub.primary && proj.z > 0.36) {
-          const pillAlpha = Math.min(0.92, (proj.z - 0.36) / 0.25);
-          ctx.globalAlpha = pillAlpha;
-          const labelX = proj.x + 10;
-          const labelY = proj.y - 8;
-
+        try {
           ctx.beginPath();
-          ctx.moveTo(proj.x + 2.5, proj.y - 2);
-          ctx.lineTo(labelX - 2, labelY);
+          ctx.arc(proj.x, proj.y, ringRadius, 0, Math.PI * 2);
           ctx.strokeStyle = hub.hex;
-          ctx.lineWidth = 1;
+          ctx.globalAlpha = (1 - pulsePhase) * 0.72 * visibility;
+          ctx.lineWidth = 1.4;
           ctx.stroke();
 
-          ctx.font = '600 9.5px "SF Pro Display", "Inter", system-ui, sans-serif';
-          const text = `${hub.label} · ${hub.tag}`;
-          const textWidth = ctx.measureText(text).width;
-          const padX = 6;
-          const boxW = textWidth + padX * 2 + 8;
-          const boxH = 17;
-
-          ctx.fillStyle = "rgba(8, 22, 32, 0.78)";
-          ctx.strokeStyle = "rgba(110, 231, 183, 0.32)";
-          ctx.lineWidth = 0.9;
+          // Core city beacon dot
+          ctx.globalAlpha = visibility;
+          ctx.fillStyle = "#ffffff";
           ctx.beginPath();
-          ctx.roundRect(labelX, labelY - boxH * 0.55, boxW, boxH, 5);
-          ctx.fill();
-          ctx.stroke();
-
-          ctx.fillStyle = hub.hex;
-          ctx.beginPath();
-          ctx.arc(labelX + 6, labelY - boxH * 0.55 + boxH * 0.5, 2.2, 0, Math.PI * 2);
+          ctx.arc(proj.x, proj.y, hub.primary ? 2.8 : 2.0, 0, Math.PI * 2);
           ctx.fill();
 
-          ctx.fillStyle = "#e6f8f3";
-          ctx.fillText(text, labelX + 12, labelY + 3);
+          // Floating 3D city telemetry pill on primary hubs facing the viewer
+          const clipMinX = visibleClip?.minX ?? 0;
+          const clipMaxX = visibleClip?.maxX ?? w;
+          const clipMinY = visibleClip?.minY ?? 0;
+          const clipMaxY = visibleClip?.maxY ?? h;
+          const beaconVisible = proj.x >= clipMinX + 6 && proj.x <= clipMaxX - 6
+            && proj.y >= clipMinY + 6 && proj.y <= clipMaxY - 6;
+          if (hub.primary && proj.z > 0.36 && beaconVisible) {
+            const pillAlpha = Math.min(0.92, (proj.z - 0.36) / 0.25);
+            ctx.globalAlpha = pillAlpha;
+
+            ctx.font = '600 9.5px "SF Pro Display", "Inter", system-ui, sans-serif';
+            const text = `${hub.label} · ${hub.tag}`;
+            const textWidth = ctx.measureText(text).width;
+            const padX = 6;
+            const boxW = textWidth + padX * 2 + 8;
+            const boxH = 17;
+            const { labelX, labelY, flipLeft } = computeGlobeCalloutRect(proj.x, proj.y, boxW, boxH, w, h, 14, visibleClip);
+
+            ctx.beginPath();
+            ctx.moveTo(flipLeft ? proj.x - 2.5 : proj.x + 2.5, proj.y - 2);
+            ctx.lineTo(flipLeft ? labelX + boxW + 2 : labelX - 2, labelY);
+            ctx.strokeStyle = hub.hex;
+            ctx.lineWidth = 1;
+            ctx.stroke();
+
+            ctx.fillStyle = "rgba(8, 22, 32, 0.78)";
+            ctx.strokeStyle = "rgba(110, 231, 183, 0.32)";
+            ctx.lineWidth = 0.9;
+            ctx.beginPath();
+            ctx.roundRect(labelX, labelY - boxH * 0.55, boxW, boxH, 5);
+            ctx.fill();
+            ctx.stroke();
+
+            ctx.fillStyle = hub.hex;
+            ctx.beginPath();
+            ctx.arc(labelX + 6, labelY - boxH * 0.55 + boxH * 0.5, 2.2, 0, Math.PI * 2);
+            ctx.fill();
+
+            ctx.fillStyle = "#e6f8f3";
+            ctx.fillText(text, labelX + 12, labelY + 3);
+          }
+        } finally {
+          ctx.restore();
         }
-        ctx.restore();
       }
 
-      ctx.restore();
+      } finally {
+        ctx.restore();
+      }
     };
 
     const start = async () => {
@@ -433,46 +523,73 @@ export function LoginGlobe({ paused }: { paused: boolean }) {
           opacity: 0.96,
         });
 
-        const t0 = performance.now();
-        let lastFrame = t0;
+        let lastFrame = performance.now();
+        let elapsedSec = 0;
         let appliedSize = size();
+        const isFrozen = () => !active || pausedRef.current || reduced.matches || document.hidden;
 
         // Render initial frame immediately
         renderFxLayer(basePhi, baseTheta, 0, appliedSize);
 
         const animate = (now: number) => {
-          const delta = Math.min((now - lastFrame) / 1000, 0.1);
+          animationFrame = null;
+          if (isFrozen()) return;
+          const delta = Math.max(0, Math.min((now - lastFrame) / 1000, 0.1));
           lastFrame = now;
-          const elapsedSec = (now - t0) / 1000;
+          elapsedSec += delta;
 
-          if (!pausedRef.current && !reduced.matches && !document.hidden) {
-            basePhi += delta * 0.22;
-            currentPhiOffset += (targetPhiOffset - currentPhiOffset) * 0.08;
-            currentThetaOffset += (targetThetaOffset - currentThetaOffset) * 0.08;
-            const livePhi = basePhi + currentPhiOffset + dragPhiAccumulator;
-            const liveTheta = baseTheta + Math.sin(elapsedSec * 0.65) * 0.045 + currentThetaOffset;
-            globe?.update({
-              phi: livePhi,
-              theta: liveTheta,
-            });
+          basePhi += delta * 0.22;
+          currentPhiOffset += (targetPhiOffset - currentPhiOffset) * 0.08;
+          currentThetaOffset += (targetThetaOffset - currentThetaOffset) * 0.08;
+          const livePhi = basePhi + currentPhiOffset + dragPhiAccumulator;
+          const liveTheta = baseTheta + Math.sin(elapsedSec * 0.65) * 0.045 + currentThetaOffset;
+          globe?.update({
+            phi: livePhi,
+            theta: liveTheta,
+          });
+          try {
             renderFxLayer(livePhi, liveTheta, elapsedSec, appliedSize);
+          } catch {
+            // Keep the rAF loop alive if a transient 2D canvas draw throws.
           }
           animationFrame = requestAnimationFrame(animate);
         };
-        animationFrame = requestAnimationFrame(animate);
 
-        observer = new ResizeObserver(() => {
+        const scheduleWake = () => {
+          if (animationFrame !== null || isFrozen()) return;
+          lastFrame = performance.now();
+          animationFrame = requestAnimationFrame(animate);
+        };
+        wakeGlobe = scheduleWake;
+        wakeRef.current = scheduleWake;
+        measureVisibleClip(appliedSize);
+        scheduleWake();
+
+        const syncLayout = () => {
           if (resizeFrame !== null) return;
           resizeFrame = requestAnimationFrame(() => {
             resizeFrame = null;
             const next = size();
-            if (next === appliedSize || !globe) return;
-            appliedSize = next;
-            globe.update({ width: next * dpr, height: next * dpr });
-            renderFxLayer(basePhi + currentPhiOffset, baseTheta + currentThetaOffset, (performance.now() - t0) / 1000, next);
+            measureVisibleClip(next);
+            if (!globe) return;
+            const resizePhi = basePhi + currentPhiOffset + dragPhiAccumulator;
+            const resizeTheta = baseTheta + currentThetaOffset;
+            if (next !== appliedSize) {
+              appliedSize = next;
+              globe.update({ width: next * dpr, height: next * dpr, phi: resizePhi, theta: resizeTheta });
+            }
+            try {
+              renderFxLayer(resizePhi, resizeTheta, elapsedSec, appliedSize);
+            } catch {
+              // Keep resize handler non-fatal on transient 2D draw glitches.
+            }
           });
-        });
+        };
+        observer = new ResizeObserver(syncLayout);
         observer.observe(element);
+        if (showcase) observer.observe(showcase);
+        window.addEventListener("resize", syncLayout, { passive: true });
+        resizeCleanup = () => window.removeEventListener("resize", syncLayout);
       } catch {
         if (active) setFallback(true);
       }
@@ -482,12 +599,17 @@ export function LoginGlobe({ paused }: { paused: boolean }) {
 
     return () => {
       active = false;
+      wakeGlobe = null;
+      wakeRef.current = null;
+      document.removeEventListener("visibilitychange", handleActivityChange);
+      reduced.removeEventListener("change", handleActivityChange);
       showcase?.removeEventListener("pointerdown", handlePointerDown);
       window.removeEventListener("pointerup", handlePointerUp);
       showcase?.removeEventListener("pointermove", handlePointerMove);
       showcase?.removeEventListener("pointerleave", handlePointerLeave);
       if (resizeFrame !== null) cancelAnimationFrame(resizeFrame);
       if (animationFrame !== null) cancelAnimationFrame(animationFrame);
+      resizeCleanup?.();
       observer?.disconnect();
       globe?.destroy();
     };

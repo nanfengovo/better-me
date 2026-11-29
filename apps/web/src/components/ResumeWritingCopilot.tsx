@@ -15,7 +15,7 @@ import type { ResumeProposalWrite } from "../lib/resume-agent-context";
 import type { EditorialFinding } from "../lib/resume-editorial-review";
 import { focusWritingSource, observeResumeWriting, readWritingPreviewSelection, revealEditionPreview, revealWritingPreview, useWritingGeometry, type WritingActivity } from "../lib/resume-writing-observer";
 import { quoteWritingText, resolveWritingQuote } from "../lib/writing-anchor";
-import { writingAnnotations } from "../lib/writing-annotations";
+import { deduplicateWritingNotes, writingAnnotations, writingSourceIdentity } from "../lib/writing-annotations";
 import { extractUnderstandingUserSupplement, ProjectUnderstandingPanel } from "./ProjectUnderstandingPanel";
 import { defaultUnderstandingClient, type UnderstandingClient } from "../services/understanding-client";
 import "./resume-writing-copilot.css";
@@ -86,7 +86,10 @@ function WritingCopilotSession({ sessionKey, isolatedResumeId, sources, editoria
   const hostRefinementTask = useRef<string | undefined>(undefined);
   const [refinementActivity, setRefinementActivity] = useState<{ noteId: string; task: ExperienceRefineTask }>();
   const storageKey = `betterme.writing.v1:${sessionKey}`;
-  const [session, setSession] = useState(() => readWritingSession(localStorage, storageKey));
+  const [session, setSession] = useState(() => {
+    const loaded = readWritingSession(localStorage, storageKey);
+    return { ...loaded, notes: deduplicateWritingNotes(loaded.notes, sources) };
+  });
   const [selected, setSelected] = useState<string>();
   const [keyboardNavigation, setKeyboardNavigation] = useState(false);
   const [expanded, setExpanded] = useState(false);
@@ -129,8 +132,8 @@ function WritingCopilotSession({ sessionKey, isolatedResumeId, sources, editoria
   const pendingExpand = useRef<string | undefined>(undefined);
   const revealFrame = useRef(0);
   const noteIndex = useRef<HTMLElement>(null);
-  const notes = session.notes.filter(n => n.state === "open");
-  const annotations = useMemo(() => writingAnnotations(session.notes.filter(note => note.state === "open"), sources), [session.notes, sources]);
+  const notes = useMemo(() => deduplicateWritingNotes(session.notes.filter(n => n.state === "open"), sources), [session.notes, sources]);
+  const annotations = useMemo(() => writingAnnotations(notes, sources), [notes, sources]);
   const firstSourceWithNote = sources.find(source => notes.some(note => writingTargetKey(note.source.targetRef) === writingTargetKey(source.targetRef)));
   const focusedNote = notes.find(n => n.id === selected) ?? notes.find(n => writingTargetKey(n.source.targetRef) === activity?.key)
     ?? notes.find(n => firstSourceWithNote && writingTargetKey(n.source.targetRef) === writingTargetKey(firstSourceWithNote.targetRef)) ?? notes[0];
@@ -248,10 +251,12 @@ function WritingCopilotSession({ sessionKey, isolatedResumeId, sources, editoria
     const current = latest.current;
     if (current.session.mode === "paused") return;
     setSession(state => {
-      const next = reconcileWritingNotes(state.notes, current.sources);
+      const next = deduplicateWritingNotes(reconcileWritingNotes(state.notes, current.sources), current.sources);
       for (const source of current.sources.filter(s => !keys || keys.includes(writingTargetKey(s.targetRef))).reverse()) {
         const issue = inspectWriting(source, current.sources);
-        if (!issue || next.some(n => !n.source.quote && writingTargetKey(n.source.targetRef) === writingTargetKey(source.targetRef) && n.source.text === source.text && n.issue.kind === issue.kind)) continue;
+        if (!issue) continue;
+        const sourceId = writingSourceIdentity(source);
+        if (next.some(n => !n.source.quote && (writingTargetKey(n.source.targetRef) === writingTargetKey(source.targetRef) || writingSourceIdentity(n.source) === sourceId) && n.source.text === source.text && n.issue.kind === issue.kind)) continue;
         next.unshift(newWritingNote(source, issue));
       }
       return { ...state, notes: next };
@@ -295,17 +300,22 @@ function WritingCopilotSession({ sessionKey, isolatedResumeId, sources, editoria
         const remote = readWritingSession(localStorage, storageKey);
         const merged = new Map(current.notes.map(note => [note.id, note]));
         for (const note of remote.notes) if (!merged.has(note.id) || merged.get(note.id)!.updatedAt <= note.updatedAt) merged.set(note.id, note);
-        return { ...remote, notes: [...merged.values()] };
+        return { ...remote, notes: deduplicateWritingNotes([...merged.values()], latest.current.sources) };
       });
     };
     window.addEventListener("storage", sync); return () => window.removeEventListener("storage", sync);
   }, [storageKey, stop]);
   useEffect(() => {
-    const next = reconcileWritingNotes(latest.current.session.notes, sources);
-    if (next.some((n, i) => n !== latest.current.session.notes[i])) {
-      stop(); setSession(current => ({ ...current, notes: reconcileWritingNotes(current.notes, sources) }));
-      setConfirmedProposal(false);
-      setMessage("原文已变化，旧改写已失效。未变化的引用会重新定位，补充内容仍保留。");
+    const deduped = deduplicateWritingNotes(latest.current.session.notes, sources);
+    const next = reconcileWritingNotes(deduped, sources);
+    if (next.length !== latest.current.session.notes.length || next.some((n, i) => n !== latest.current.session.notes[i])) {
+      const hasStale = next.some((n, i) => n.state === "stale" && deduped[i]?.state !== "stale");
+      stop();
+      setSession(current => ({ ...current, notes: reconcileWritingNotes(deduplicateWritingNotes(current.notes, sources), sources) }));
+      if (hasStale) {
+        setConfirmedProposal(false);
+        setMessage("原文已变化，旧改写已失效。未变化的引用会重新定位，补充内容仍保留。");
+      }
     }
   }, [sources, stop]);
   useEffect(() => {

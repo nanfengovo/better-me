@@ -1,6 +1,7 @@
 /** @jsxRuntime automatic */
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Check, ChevronDown } from "lucide-react";
+import { useAnimatedPresence } from "../../lib/useAnimatedPresence";
 
 export interface SelectMenuOption {
   value: string;
@@ -40,10 +41,39 @@ export function SelectMenu({
   triggerClassName?: string;
 }) {
   const [open, setOpen] = useState(false);
+  const popoverPresence = useAnimatedPresence(open, 140);
+  const [placement, setPlacement] = useState<{ side: "bottom" | "top"; maxHeight?: number }>({ side: "bottom" });
   const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const listId = useId();
+
+  useLayoutEffect(() => {
+    if (!open || typeof window === "undefined" || !triggerRef.current) return;
+    const updatePlacement = () => {
+      const trigger = triggerRef.current;
+      if (!trigger) return;
+      const rect = trigger.getBoundingClientRect();
+      const viewportH = window.innerHeight || 0;
+      if (viewportH <= 0) return;
+      const spaceBelow = viewportH - rect.bottom - 16;
+      const spaceAbove = rect.top - 16;
+      if (spaceBelow < 240 && spaceAbove > spaceBelow) {
+        setPlacement({
+          side: "top",
+          maxHeight: Math.max(120, Math.min(320, Math.floor(spaceAbove))),
+        });
+      } else {
+        setPlacement({
+          side: "bottom",
+          maxHeight: Math.max(120, Math.min(320, Math.floor(spaceBelow))),
+        });
+      }
+    };
+    updatePlacement();
+    window.addEventListener("resize", updatePlacement);
+    return () => window.removeEventListener("resize", updatePlacement);
+  }, [open]);
 
   const flatOptions = useMemo(
     () => (groups ? groups.flatMap((group) => group.options) : (options ?? [])),
@@ -151,12 +181,17 @@ export function SelectMenu({
         <span className="bm-select-label">{current?.label ?? ""}</span>
         <ChevronDown size={appearance === "title" ? 15 : 13} className="bm-select-chevron" aria-hidden="true" />
       </button>
-      {open && (
+      {popoverPresence.mounted && (
         <div
           ref={listRef}
           id={listId}
           className="bm-select-popover"
           data-align={align}
+          data-side={placement.side}
+          data-state={popoverPresence.phase}
+          aria-hidden={popoverPresence.phase === "closing" ? "true" : undefined}
+          onAnimationEnd={popoverPresence.onAnimationEnd}
+          style={placement.maxHeight ? { maxHeight: `${placement.maxHeight}px` } : undefined}
           role="listbox"
           aria-label={ariaLabel}
           onKeyDown={handleListKeyDown}

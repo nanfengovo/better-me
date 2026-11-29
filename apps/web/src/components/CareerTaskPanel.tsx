@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import type { LlmConfig } from "@better-me/core";
 import {
-  CAREER_TASK_DEFAULT_BUDGET, CareerTaskBudgetSchema, CareerTaskCreateSchema, careerRuntimeBinding,
-  type CareerTask, type CareerTaskBudget, type CareerTaskInput, type CareerToolArtifact, type ResumeEditContext,
+  CAREER_TASK_DEFAULT_BUDGET, CareerTaskBudgetSchema, CareerTaskCreateSchema, careerRuntimeBinding, unacknowledgedSemanticPatchIds,
+  type CareerTask, type CareerTaskBudget, type CareerTaskInput, type CareerToolArtifact, type RemoteGrantRequest, type ResumeEditContext,
 } from "@better-me/agent-contracts";
 import { BookOpen, ShieldCheck } from "lucide-react";
 import { z } from "zod";
@@ -17,12 +17,13 @@ import { understandingModelRuntime, type UnderstandingRuntime } from "../service
 import { defaultCareerTaskClient, type CareerTaskClient, type CareerReceiptInput } from "../services/career-task-client";
 import { assertTaskScope, taskCreatePayload } from "../services/agent-task-scope";
 import { WritingPlanReview } from "./WritingPlanReview";
+import { RemoteSourceGrantControl } from "./RemoteSourceGrantControl";
 import "./career-task-panel.css";
 
 export interface CareerTaskPanelProps {
   workspaceKey:string; job?:{ id?:string; title:string; company?:string; description:string } | null; resumeFields?:ResumeEditContext;
   sourceResumeId?:string; sourceResumeName?:string; sourceFingerprint?:string; llmConfig?:LlmConfig;
-  onSave?:(task:CareerTask, approvedPatchIds:string[])=>Promise<{versionId:string;receiptId?:string}>;
+  onSave?:(task:CareerTask, approvedPatchIds:string[], acknowledgedSemanticPatchIds:string[])=>Promise<{versionId:string;receiptId?:string}>;
   onCommitFact?:(task:CareerTask, fact:CareerTask["facts"][number])=>Promise<void>;
   onReconcile?:(task:CareerTask, request:WorkspaceReceiptRequest)=>Promise<WorkspaceReceiptInspection>;
   initialObjective?:string; client?:CareerTaskClient; pollIntervalMs?:number;
@@ -35,7 +36,15 @@ const phaseText=(t:UiTranslator):Record<CareerTask["status"],string>=>({ready:t(
 const kindLabels=(t:UiTranslator)=>({job:t("岗位原文","Job source"),resume:t("简历原句","Resume source"),user_statement:t("本人陈述","User statement"),source:t("项目资料","Project source"),design:t("设计材料（非交付证明）","Design material (not delivery evidence)")}) as const;
 const eventLabels=(t:UiTranslator):Record<CareerTask["events"][number]["kind"],string>=>({created:t("建立约定","Agreement created"),started:t("开始执行","Started"),model:t("模型调用","Model call"),tool_call:t("调用工具","Tool call"),tool_result:t("工具结果","Tool result"),
   decision:t("下一步","Next step"),question:t("请求补充","Question asked"),answer:t("收到补充","Answer received"),draft:t("草稿","Draft"),stopped:t("停止","Stopped"),budget:t("预算","Budget"),receipt:t("保存回执","Save receipt"),fact:t("事实确认","Fact confirmation")});
-const pendingReceiptSchema=z.object({draftHash:z.string().min(1),versionId:z.string().min(1),receiptId:z.string().min(1).optional(),approvedPatchIds:z.array(z.string()).min(1)});
+const pendingReceiptSchema=z.object({draftHash:z.string().min(1),versionId:z.string().min(1),receiptId:z.string().min(1).optional(),approvedPatchIds:z.array(z.string()).min(1),acknowledgedSemanticPatchIds:z.array(z.string()).optional()});
+const issueLabels=(t:UiTranslator)=>({skill:t("技能","Skill"),title:t("头衔","Title"),responsibility:t("职责","Responsibility"),scope:t("范围","Scope"),outcome:t("成果","Outcome"),other:t("其他","Other")}) as const;
+const semanticReasonText=(t:UiTranslator,reason?:string)=>reason==="verifier_not_configured"?t("未配置本地核查模型","no local verifier is configured")
+  :reason==="verifier_model_missing"?t("本机未安装指定模型","the configured local model is not installed")
+  :reason==="verifier_misconfigured"?t("核查配置无效","the verifier configuration is invalid")
+  :reason==="budget_limited"?t("任务工具额度不足","the task tool quota ran out")
+  :reason==="time_limited"?t("任务剩余时间不足","the task ran out of active time")
+  :reason==="exceeds_verifier_window"?t("依据超出核查窗口，未截断","the evidence exceeds the verifier window and was not truncated")
+  :t("本地模型暂不可用","the local model was unavailable");
 type PendingReceipt=z.infer<typeof pendingReceiptSchema>;
 function receiptMatches(saved:CareerTask["receipt"],pending:PendingReceipt){
   return !!saved && saved.versionId===pending.versionId && (!pending.receiptId || saved.receiptId===pending.receiptId)
@@ -61,6 +70,7 @@ const errorEnglish:Record<string,string>={
   "请核对原稿、来源与逐条批准状态；未保存。":"Review the source, citations, and item approvals. Nothing was saved.",
   "来源在保存前已变化，未保存。":"Sources changed before saving. Nothing was saved.",
   "所选改写的引用不完整，未保存。":"Selected rewrites have incomplete citations. Nothing was saved.",
+  "有被语义核查标出的改写尚未逐条确认，未保存。":"Some semantically flagged rewrites have not been acknowledged item by item. Nothing was saved.",
   "未收到业务版本编号；不会标记完成。":"No business version ID was received, so the task will not be marked complete.",
   "业务版本已落盘，但宿主回执未对上。请刷新，勿重复保存。":"The business version was saved, but the Host receipt does not match. Refresh and do not save again.",
   "工作区未提供只读核对能力，未补写回执。":"The workspace does not provide read-only reconciliation. No receipt was backfilled.",
@@ -138,7 +148,7 @@ function TaskSession({workspaceKey,job,resumeFields,sourceResumeId,sourceResumeN
   const [objective,setObjective]=useState(initialObjective?.trim()||t("核对岗位要求与我的经历，生成逐条有依据的定制简历草稿，列出仍缺少的事实。","Review the job requirements against my experience, draft an evidence-backed tailored resume item by item, and list the facts still missing."));
   const fields=(resumeFields?writingSources(resumeFields):[]).filter(field=>field.text.trim()).map((field,i)=>({...field,id:`field-${i+1}`}));
   const [selected,setSelected]=useState<string[]>([]),[materials,setMaterials]=useState<Material[]>([]);
-  const [directoryLines,setDirectoryLines]=useState(""),[answer,setAnswer]=useState("");
+  const [directoryLines,setDirectoryLines]=useState(""),[remoteSources,setRemoteSources]=useState<RemoteGrantRequest[]>([]),[answer,setAnswer]=useState("");
   const [ignoredFocus,setIgnoredFocus]=useState("");
   const focus=initialFocus?.id===ignoredFocus?undefined:initialFocus;
   const focusField=focus&&focus.sourceResumeId===sourceResumeId&&focus.sourceFingerprint===sourceFingerprint
@@ -148,8 +158,8 @@ function TaskSession({workspaceKey,job,resumeFields,sourceResumeId,sourceResumeN
   const historicalFocus=task?.status==="completed"&&focusInTask;
   const statementInTask=!!(task&&focus?.userStatement&&(task.materials.some(m=>m.kind==="user_statement"&&m.text===focus.userStatement)||task.evidence.some(e=>e.kind==="user_statement"&&e.excerpt===focus.userStatement)));
   const [allowBuild,setAllowBuild]=useState(false),[installed,setInstalled]=useState<CareerToolArtifact[]>([]),[toolVersions,setToolVersions]=useState<string[]>([]),[installApproval,setInstallApproval]=useState("");
-  const textWorkflow=initialTextWorkflow&&!directoryLines.trim()&&!allowBuild&&!toolVersions.length;
-  const [consent,setConsent]=useState(""),[budgetConsent,setBudgetConsent]=useState(""),[checked,setChecked]=useState<string[]>([]);
+  const textWorkflow=initialTextWorkflow&&!directoryLines.trim()&&!remoteSources.length&&!allowBuild&&!toolVersions.length;
+  const [consent,setConsent]=useState(""),[budgetConsent,setBudgetConsent]=useState(""),[checked,setChecked]=useState<string[]>([]),[acknowledged,setAcknowledged]=useState<string[]>([]);
   const [budget,setBudget]=useState<CareerTaskBudget>(()=>{
     const parsed=scope.lease.ownerId && CareerTaskBudgetSchema.safeParse(readJson(scope.storage,"career-task.v1:budget"));
     return parsed && parsed.success?parsed.data:{...CAREER_TASK_DEFAULT_BUDGET};
@@ -163,7 +173,7 @@ function TaskSession({workspaceKey,job,resumeFields,sourceResumeId,sourceResumeN
   const credentials=useRef({key:llmConfig?.apiKey,generation:0});
   if(credentials.current.key!==llmConfig?.apiKey)credentials.current={key:llmConfig?.apiKey,generation:credentials.current.generation+1};
   const selectedRuntime=JSON.stringify([model.binding,model.endpoint,credentials.current.generation,llmConfig?.temperature,llmConfig?.thinkingMode,llmConfig?.reasoningEffort,llmConfig?.maxTokens]), scopeToken=JSON.stringify([sourceSignature,selectedRuntime,task?.id,task?.revision,
-    task?undefined:[objective,selected,materials,directoryLines,budget,allowBuild,toolVersions,textWorkflow],task?.status==="awaiting_answer"?answer:undefined]);
+    task?undefined:[objective,selected,materials,directoryLines,remoteSources,budget,allowBuild,toolVersions,textWorkflow],task?.status==="awaiting_answer"?answer:undefined]);
   const latestToken=useRef(scopeToken);latestToken.current=scopeToken;
   const candidate=useRef<{token:string;key:string} | undefined>(undefined);
   const observing=useRef(0);
@@ -181,7 +191,7 @@ function TaskSession({workspaceKey,job,resumeFields,sourceResumeId,sourceResumeN
   function adopt(next:CareerTask){
     checkOwned(next);if(!alive.current)return;
     const before=taskRef.current;if(before?.id===next.id && before.revision>next.revision)return;
-    if(before?.id!==next.id || before.revision!==next.revision) {setConsent("");setBudgetConsent("");setChecked([]);setFactEvidence([]);}
+    if(before?.id!==next.id || before.revision!==next.revision) {setConsent("");setBudgetConsent("");setChecked([]);setAcknowledged([]);setFactEvidence([]);}
     if(before?.id!==next.id || before.question!==next.question)setAnswer("");
     if(before?.id!==next.id || before.budget.maxActiveMs!==next.budget.maxActiveMs || before.budget.maxModelCalls!==next.budget.maxModelCalls || before.budget.maxToolCalls!==next.budget.maxToolCalls)setBudget(next.budget);
     if(before?.id!==next.id)setFactText("");
@@ -262,7 +272,7 @@ function TaskSession({workspaceKey,job,resumeFields,sourceResumeId,sourceResumeN
       const same=candidate.current?.token===scopeToken;const key=same?candidate.current!.key:crypto.randomUUID();
       candidate.current={token:scopeToken,key};
       const data=CareerTaskCreateSchema.safeParse({...(textWorkflow?{workflow:"text_v1"}:{}),workspaceKey,rootScopeKey,objective:objective.trim(),job:{id:job.id,title:job.title,company:job.company??"",description:job.description},
-        resume:{id:sourceResumeId,name:sourceResumeName,sourceFingerprint,fields:selectedFields},materials,directories,runtimeBinding:model.binding,budget,toolPolicy:{allowBuild,installedVersionIds:toolVersions},consent:true,idempotencyKey:key});
+        resume:{id:sourceResumeId,name:sourceResumeName,sourceFingerprint,fields:selectedFields},materials,directories,...(remoteSources.length?{remoteSources}:{}),runtimeBinding:model.binding,budget,toolPolicy:{allowBuild,installedVersionIds:toolVersions},consent:true,idempotencyKey:key});
       if(!data.success)throw Error("任务约定格式超限或存在重复资料；请检查字段、材料、目录和预算。");
       current=await client.create(taskCreatePayload(data.data,sharedRoot?undefined:budget));checkOwned(current);
       if(!alive.current)return;
@@ -277,7 +287,7 @@ function TaskSession({workspaceKey,job,resumeFields,sourceResumeId,sourceResumeN
   });
   const choose=(next:CareerTask)=>{if(lock.current)return;observing.current++;setError("");setNotice("");adopt(next);};
   const reset=()=>{if(lock.current)return;observing.current++;persist(scope.key,undefined);taskRef.current=undefined;setTask(undefined);setPending(undefined);setPendingFacts([]);
-    setChecked([]);setConsent("");setSelected([]);setMaterials([]);setDirectoryLines("");setAllowBuild(false);setToolVersions([]);setInstallApproval("");setAnswer("");setFactText("");setFactEvidence([]);setNotice("");setError("");setUncertain(false);candidate.current=undefined;};
+    setChecked([]);setAcknowledged([]);setConsent("");setSelected([]);setMaterials([]);setDirectoryLines("");setRemoteSources([]);setAllowBuild(false);setToolVersions([]);setInstallApproval("");setAnswer("");setFactText("");setFactEvidence([]);setNotice("");setError("");setUncertain(false);candidate.current=undefined;};
   const validBudget=CareerTaskBudgetSchema.safeParse(budget).success;
   const increased=task && validBudget && budget.maxModelCalls>=task.budget.maxModelCalls && budget.maxToolCalls>=task.budget.maxToolCalls && budget.maxActiveMs>=task.budget.maxActiveMs
     && (budget.maxModelCalls>task.budget.maxModelCalls||budget.maxToolCalls>task.budget.maxToolCalls||budget.maxActiveMs>task.budget.maxActiveMs);
@@ -295,9 +305,12 @@ function TaskSession({workspaceKey,job,resumeFields,sourceResumeId,sourceResumeN
     if(!before.draft || !alive.current || latestToken.current!==scopeToken)throw Error("来源在保存前已变化，未保存。");
     const ids=before.draft.patches.filter(p=>checked.includes(p.id)).map(p=>p.id);
     if(ids.length!==checked.length || before.draft.patches.filter(p=>ids.includes(p.id)).some(p=>!p.evidenceIds.length || p.evidenceIds.some(id=>!before.evidence.some(e=>e.id===id))))throw Error("所选改写的引用不完整，未保存。");
-    const saved=await onSave(before,ids);scope.lease.assert();
+    // Flagged by the local semantic check: adoption needs a per-item acknowledgement BEFORE the business write.
+    const acks=ids.filter(id=>acknowledged.includes(id)&&before.draft!.semanticReview?.flaggedPatchIds.includes(id));
+    if(unacknowledgedSemanticPatchIds(before.draft.semanticReview,ids,acks).length)throw Error("有被语义核查标出的改写尚未逐条确认，未保存。");
+    const saved=await onSave(before,ids,acks);scope.lease.assert();
     if(!saved?.versionId?.trim())throw Error("未收到业务版本编号；不会标记完成。");
-    const record={versionId:saved.versionId,...(saved.receiptId?{receiptId:saved.receiptId}:{}),draftHash:before.draft.hash,approvedPatchIds:ids};
+    const record={versionId:saved.versionId,...(saved.receiptId?{receiptId:saved.receiptId}:{}),draftHash:before.draft.hash,approvedPatchIds:ids,...(acks.length?{acknowledgedSemanticPatchIds:acks}:{})};
     pendingMemory.current.set(task.id,record);persist(pendingKey(task.id),JSON.stringify(record));if(alive.current)setPending(record);
     const next=await client.receipt(task.id,{...record,expectedRevision:before.revision});
     if(!receiptMatches(next.receipt,record)||next.status!=="completed")throw Error("业务版本已落盘，但宿主回执未对上。请刷新，勿重复保存。");
@@ -316,7 +329,8 @@ function TaskSession({workspaceKey,job,resumeFields,sourceResumeId,sourceResumeN
       adopt(next);setNotice(t("已核对：工作区仍有该审批版本。未重复保存或发送回执。","Verified: the workspace still contains this approved version. Nothing was saved again and no receipt was resent."));return;
     }
     if(next.status!=="awaiting_review")throw Error("任务状态已变化，不能补写回执。");
-    const body:CareerReceiptInput={...record,expectedRevision:next.revision};
+    const priorAcks=(pending?.draftHash===record.draftHash?pending.acknowledgedSemanticPatchIds??[]:[]).filter(id=>record.approvedPatchIds.includes(id)&&next.draft?.semanticReview?.flaggedPatchIds.includes(id));
+    const body:CareerReceiptInput={...record,...(priorAcks.length?{acknowledgedSemanticPatchIds:priorAcks}:{}),expectedRevision:next.revision};
     const res=await client.receipt(task.id,body);if(!receiptMatches(res.receipt,record)||res.status!=="completed")throw Error("回执仍未核对成功，未重复写入版本。");adopt(res);
   });
   const propose=()=>act(t("准备事实提案","preparing a fact proposal"),async()=>{
@@ -379,6 +393,25 @@ function TaskSession({workspaceKey,job,resumeFields,sourceResumeId,sourceResumeN
         <button type="button" disabled={materials.length>=40} onClick={()=>setMaterials(old=>[...old,{id:`material-${crypto.randomUUID()}`,label:"",text:"",kind:"source"}])}>{t("添加项目材料","Add project material")}</button>
         <label>{t("授权的项目目录（可不填，每行一个完整路径）","Authorized project directories (optional, one full path per line)")}<textarea value={directoryLines} onChange={e=>setDirectoryLines(e.target.value)}/></label>
         <small>{t("只允许读取这些目录中的受支持资料；相关摘录可能会随任务进入所选模型。","Only supported sources in these directories may be read. Relevant excerpts may be sent to the selected model with this task.")}</small>
+        <RemoteSourceGrantControl
+          disabled={busy}
+          currentRuntimeBinding={model.binding}
+          submitLabel={t("加入本次任务来源","Add to this task")}
+          onAddRemoteGrant={async req => {
+            setRemoteSources(old => [...old.filter(x => !(x.url === req.url && x.branch === req.branch)), req]);
+            setConsent("");
+          }}
+        />
+        {remoteSources.length > 0 && (
+          <ul className="remote-grant-library-list">
+            {remoteSources.map((src, idx) => (
+              <li key={`${src.url}:${src.branch ?? ""}:${idx}`}>
+                <div><strong>{src.label ?? src.url}</strong><code>{src.url}{src.branch ? ` (${src.branch})` : ""}</code></div>
+                <button type="button" onClick={() => { setRemoteSources(old => old.filter((_, i) => i !== idx)); setConsent(""); }}>{t("移除","Remove")}</button>
+              </li>
+            ))}
+          </ul>
+        )}
       </details></div>
       <div className="ct-section"><h3>{t("执行与预算","Execution and budget")}</h3><p>{model.binding?<><strong>{model.binding.label}</strong> · {locText[model.binding.location]}{model.endpoint&&<> · <code>{model.endpoint}</code></>}</>:model.error}</p>
         {model.binding?.location==="local"&&<small>{t("按你配置的回环地址识别；如果该端点代理到远程服务，资料仍可能离开本机。","Identified from your configured loopback address. If that endpoint proxies a remote service, sources may still leave this device.")}</small>}
@@ -422,12 +455,21 @@ function TaskSession({workspaceKey,job,resumeFields,sourceResumeId,sourceResumeN
       {task.draft && <div className="ct-section"><h3>{t("定制版本 · 逐条审阅","Tailored version · Item-by-item review")}</h3>
         {task.draft.unknowns.length>0&&<div><strong>{t("仍待核实","Still unverified")}</strong><ul>{task.draft.unknowns.map((v,i)=><li key={i}>{v}</li>)}</ul></div>}
         {!task.draft.patches.length&&<p>{t("没有可批准的改写，未生成简历版本。可以补齐材料后发起新任务。","There are no rewrites to approve, so no resume version was created. Add the missing material and start a new task.")}</p>}
+        {task.draft.semanticReview?.status==="unavailable"&&task.draft.patches.length>0&&<p className="ct-alert">{t(`未做本地语义核查（${semanticReasonText(t,task.draft.semanticReview.reason)}），以下改写只经过确定性守卫，请逐句核对。`,`No local semantic check ran (${semanticReasonText(t,task.draft.semanticReview.reason)}). These rewrites passed only the deterministic guards; check each sentence.`)}</p>}
+        {task.draft.semanticReview?.status==="partial"&&<p className="ct-alert">{t(`本地语义核查未覆盖 ${task.draft.semanticReview.findings.filter(f=>f.verdict==="unchecked").length} 句（${semanticReasonText(t,task.draft.semanticReview.findings.find(f=>f.verdict==="unchecked")?.reason)}），请自行核对。`,`The local semantic check did not cover ${task.draft.semanticReview.findings.filter(f=>f.verdict==="unchecked").length} sentence(s) (${semanticReasonText(t,task.draft.semanticReview.findings.find(f=>f.verdict==="unchecked")?.reason)}). Check them yourself.`)}</p>}
         {task.draft.patches.map((patch,i)=>{
           const supported=patch.evidenceIds.length>0&&patch.evidenceIds.every(id=>task.evidence.some(e=>e.id===id));
+          const review=task.draft!.semanticReview,flagged=!!review?.flaggedPatchIds.includes(patch.id),acked=acknowledged.includes(patch.id);
+          const findings=review?.findings.filter(f=>f.patchId===patch.id&&(f.verdict==="not_supported"||f.verdict==="contradicted"))??[];
           return <div className="ct-diff" key={patch.id}><strong>{t(`第 ${i+1} 条`,`Item ${i+1}`)} · {patch.rationale}</strong><p>{t("原文：","Source: ")}{patch.originalText}</p><p>{t("建议：","Proposal: ")}{patch.proposedText}</p>
             <details><summary>{t(`依据（${patch.evidenceIds.length}）`,`Evidence (${patch.evidenceIds.length})`)}</summary><Sources task={task} ids={patch.evidenceIds}/>
               {patch.sentences?.map((s,n)=><p key={n}>{s.text} · {s.evidenceIds.join("、")}</p>)}</details>
-            {task.status==="awaiting_review"&&<label className="ct-check"><input type="checkbox" disabled={busy||!!pending||!supported} checked={checked.includes(patch.id)}
+            {flagged&&<div className="ct-alert" role="note"><strong>{t("本地语义核查：原始事实推不出以下表述","Local semantic check: your source facts do not support")}</strong>
+              <ul>{findings.flatMap(f=>f.issues.map((issue,n)=><li key={`${f.sentenceIndex}-${n}`}>{issueLabels(t)[issue.category]} · “{issue.claimText}”{f.verdict==="contradicted"&&issue.premiseQuote?t(` 与原文“${issue.premiseQuote}”冲突`,` conflicts with “${issue.premiseQuote}”`):""}</li>))}</ul>
+              <small>{t("本机小模型可能误判；确认前请核对依据。","A small local model can be wrong; review the evidence before confirming.")}</small>
+              {task.status==="awaiting_review"&&<label className="ct-check"><input type="checkbox" disabled={busy||!!pending} checked={acked}
+                onChange={e=>{const on=e.target.checked;setAcknowledged(old=>on?[...old,patch.id]:old.filter(v=>v!==patch.id));if(!on)setChecked(old=>old.filter(v=>v!==patch.id));}}/>{t(`我已核对第 ${i+1} 条，这些表述确有依据`,`I checked item ${i+1}; these phrases are accurate`)}</label>}</div>}
+            {task.status==="awaiting_review"&&<label className="ct-check"><input type="checkbox" disabled={busy||!!pending||!supported||(flagged&&!acked)} checked={checked.includes(patch.id)}
               onChange={e=>setChecked(old=>e.target.checked?[...old,patch.id]:old.filter(v=>v!==patch.id))}/>{t(`批准第 ${i+1} 条`,`Approve item ${i+1}`)}</label>}</div>;})}
         {task.status==="awaiting_review"&&!sourceMatches&&<p className="ct-alert">{t("原稿或岗位已变化；不可用旧草稿保存，请重新比较。","The source resume or job changed. The old draft cannot be saved; compare again.")}</p>}
         {pending?<><p role="status">{t(`工作区曾返回版本 ${pending.versionId}，宿主回执待核对，不代表当前仍存在。不会重复创建。`,`The workspace returned version ${pending.versionId}, but its Host receipt is pending verification and does not prove the version still exists. It will not be created again.`)}</p>

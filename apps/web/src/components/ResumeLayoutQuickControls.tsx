@@ -8,6 +8,7 @@ import {
   type ResumeView,
 } from "@better-me/core";
 import { useUiPreferences } from "../lib/ui-preferences";
+import { useAnimatedPresence } from "../lib/useAnimatedPresence";
 import "./resume-layout-quick-controls.css";
 
 /** Standard A4 page height in CSS pixels at 96dpi (297mm ≈ 1122.5px). */
@@ -141,9 +142,10 @@ export function ResumeLayoutQuickControls({
 }: Props) {
   const { t } = useUiPreferences();
   const [open, setOpen] = useState(false);
+  const popoverPresence = useAnimatedPresence(open, 140);
   const [fitting, setFitting] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
-  const [coords, setCoords] = useState<{ top: number; left: number } | null>(null);
+  const [coords, setCoords] = useState<{ top: number; left: number; maxHeight: number; originX: number } | null>(null);
 
   const triggerRef = useRef<HTMLButtonElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
@@ -235,10 +237,13 @@ export function ResumeLayoutQuickControls({
       const trigger = triggerRef.current;
       if (!trigger) return;
       const rect = trigger.getBoundingClientRect();
-      const width = 324;
+      const width = Math.min(324, Math.max(240, window.innerWidth - 24));
       const left = Math.max(12, Math.min(rect.left, window.innerWidth - width - 12));
-      const top = Math.min(rect.bottom + 8, window.innerHeight - 120);
-      setCoords({ top, left });
+      const top = Math.max(12, Math.min(rect.bottom + 8, Math.max(12, window.innerHeight - 260)));
+      const maxHeight = Math.max(180, window.innerHeight - top - 12);
+      const triggerCenterX = rect.left + rect.width / 2;
+      const originX = Math.max(16, Math.min(width - 16, Math.round(triggerCenterX - left)));
+      setCoords({ top, left, maxHeight, originX });
     };
     place();
     window.addEventListener("resize", place);
@@ -358,16 +363,24 @@ export function ResumeLayoutQuickControls({
         <span className="bm-layout-trigger-badge">{triggerBadge}</span>
       </button>
 
-      {open &&
+      {popoverPresence.mounted &&
         coords &&
         createPortal(
           <div
             ref={popoverRef}
             id={popoverId}
             className="bm-layout-popover no-print"
+            data-state={popoverPresence.phase}
+            aria-hidden={popoverPresence.phase === "closing" ? "true" : undefined}
+            onAnimationEnd={popoverPresence.onAnimationEnd}
             role="dialog"
             aria-label={t("排版与控页调节", "Layout and page fit controls")}
-            style={{ top: coords.top, left: coords.left }}
+            style={{
+              top: coords.top,
+              left: coords.left,
+              maxHeight: coords.maxHeight,
+              transformOrigin: `${coords.originX}px top`,
+            }}
           >
             <div className="bm-layout-head">
               <div className="bm-layout-head-title">

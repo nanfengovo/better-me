@@ -55,7 +55,7 @@ export function AgentApplyModal({
 
         {/* Stepper Checklist */}
         <div className="space-y-3 text-left max-w-xs mx-auto text-xs">
-          <div className={`flex items-center gap-3 p-2.5 rounded-xl border transition ${stepClass(1)}`}>
+          <div className={`flex items-center gap-3 p-2.5 rounded-xl border transition-colors duration-150 ${stepClass(1)}`}>
             <span
               className={`h-5 w-5 rounded-full flex items-center justify-center text-[10px] font-bold ${
                 applyStep >= 1 ? "bg-emerald-500 text-slate-950" : "bg-slate-400 text-white"
@@ -66,7 +66,7 @@ export function AgentApplyModal({
             <span className="font-semibold">{t("创建岗位专属定制简历副本", "Create a tailored resume copy for this role")}</span>
           </div>
 
-          <div className={`flex items-center gap-3 p-2.5 rounded-xl border transition ${stepClass(2)}`}>
+          <div className={`flex items-center gap-3 p-2.5 rounded-xl border transition-colors duration-150 ${stepClass(2)}`}>
             <span
               className={`h-5 w-5 rounded-full flex items-center justify-center text-[10px] font-bold ${
                 applyStep >= 2 ? "bg-emerald-500 text-slate-950" : "bg-slate-400 text-white"
@@ -77,7 +77,7 @@ export function AgentApplyModal({
             <span className="font-semibold">{t(`整理 ${acceptedCount} 项已审阅的表达建议`, `Organize ${acceptedCount} reviewed expression suggestions`)}</span>
           </div>
 
-          <div className={`flex items-center gap-3 p-2.5 rounded-xl border transition ${stepClass(3)}`}>
+          <div className={`flex items-center gap-3 p-2.5 rounded-xl border transition-colors duration-150 ${stepClass(3)}`}>
             <span
               className={`h-5 w-5 rounded-full flex items-center justify-center text-[10px] font-bold ${
                 applyStep >= 3 ? "bg-emerald-500 text-slate-950" : "bg-slate-400 text-white"

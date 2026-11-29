@@ -37,7 +37,9 @@ const codeText: Record<string,string> = { runtime_binding_changed:"底座已变�
   identity_required:"请先登录当前 BetterMe 账号。", explicit_selected_runtime_required:"请选择一个明确的手动底座，本任务不允许自动切换。",
   career_runtime_not_supported:"当前底座不支持此任务，没有改用其他模型。", interaction_lease_invalid:"当前登录或其授权已失效。", task_budget_exhausted:"任务达到额度上限；没有自动加额。",
   source_changed_new_comparison_required:"原稿或项目来源已变化。请重新核对并发起新比较，未套用旧提案。", personal_statement_quote_required:"请选择本人陈述，并从原文摘录；未写入长期记录。",
-  task_revision_conflict:"任务记录已变化。请刷新并重新审阅，没有覆盖新结果。", draft_changed:"当前草稿已变化，未接受旧版批准。" };
+  task_revision_conflict:"任务记录已变化。请刷新并重新审阅，没有覆盖新结果。", draft_changed:"当前草稿已变化，未接受旧版批准。",
+  semantic_acknowledgement_invalid:"语义核查确认清单与当前草稿不匹配，未记录回执。",
+  semantic_claim_contradicted:"草稿改写与本人原始事实矛盾，已退回模型修正。" };
 const taskView=CareerTaskSchema.refine(t=>{
   if(t.status==="awaiting_answer"&&!t.question?.trim() || t.status==="awaiting_review"&&!t.draft)return false;
   if(t.status!=="completed")return !t.receipt;

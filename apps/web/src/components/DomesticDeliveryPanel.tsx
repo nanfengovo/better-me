@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { BellRing, CheckCheck, ExternalLink, Smartphone } from "lucide-react";
+import { BellRing, CheckCheck, ChevronRight, ExternalLink, Smartphone } from "lucide-react";
 import { useUiPreferences } from "../lib/ui-preferences";
 import { deliveryAttention, deliveryIsCurrent, deliveryPlatform, type DeliveryAction, type DeliveryCommand, type DeliveryInput, type DeliveryPlan, type DeliveryReceipt } from "../lib/domestic-delivery";
 import { opportunityDateTimeInput, parseOpportunityDateTimeInput, type Opportunity } from "../lib/opportunities";
@@ -37,7 +37,7 @@ export function DomesticDeliveryPanel({ job, disabled, onDirtyChange, onPrepare,
   }
   const actionLabels = { greeting: t("发起沟通", "Send a greeting"), share_resume: t("共享简历", "Share a resume"), application: t("提交岗位申请", "Submit an application") };
   return <details className="delivery-panel" data-delivery-assistant>
-    <summary><Smartphone size={18} /><span>{t("国内平台 · 投递行动卡", "China platforms · Application action cards")}</span><span className="delivery-count">{job.deliveryPlans?.length ?? 0}</span></summary>
+    <summary><Smartphone size={18} /><span>{t("国内平台 · 投递行动卡", "China platforms · Application action cards")}</span><span className="delivery-count">{job.deliveryPlans?.length ?? 0}</span><ChevronRight size={14} className="delivery-disclosure-chevron" aria-hidden="true" /></summary>
     <div className="delivery-panel-body">
       <div className="delivery-intro"><strong>{t("投递准备", "Application preparation")}</strong><p>{t("整理平台账号、材料快照与沟通话术，确认后手动前往官方平台完成投递。", "Prepare platform details, snapshots and messages before submitting on the platform.")}</p></div>
       <div className="delivery-cards">{(job.deliveryPlans ?? []).slice().reverse().map(plan => <DeliveryCard key={plan.id} job={job} plan={plan} disabled={disabled} actionLabel={actionLabels[plan.action]} onDirtyChange={receiptDirtyChanged} onCommand={onCommand} />)}</div>
@@ -88,7 +88,7 @@ function DeliveryCard({ job, plan, disabled, actionLabel, onCommand, onDirtyChan
   return <article className="delivery-card" data-status={plan.status}>
     <header><strong>{actionLabel}</strong><span>{statuses[plan.status]}</span></header>
     <dl><dt>{t("对象", "Target")}</dt><dd>{PLATFORMS[plan.platform]} · {plan.account} → {plan.recipient}</dd><dt>{t("岗位", "Job")}</dt><dd>{plan.company} · {plan.title}</dd><dt>{t("材料", "Materials")}</dt><dd>{plan.materialSnapshot?.resumeName || t("不带简历", "No resume")}{plan.onlineResume && ` · ${plan.onlineResume}`}{plan.attachments && ` · ${plan.attachments}`}</dd></dl>
-    {plan.materialSnapshot && <details><summary>{t("核对不可变材料快照", "Review immutable material snapshot")}</summary><pre>{plan.materialSnapshot.markdown}</pre></details>}
+    {plan.materialSnapshot && <details className="delivery-card-snapshot"><summary><ChevronRight size={13} className="delivery-disclosure-chevron" aria-hidden="true" /><span>{t("核对不可变材料快照", "Review immutable material snapshot")}</span></summary><pre>{plan.materialSnapshot.markdown}</pre></details>}
     {plan.message && <pre className="delivery-message">{plan.message}</pre>}
     {!current && (plan.status === "draft" || plan.status === "ready") && <p className="delivery-warning">{t("岗位或材料已变更，旧核对失效。取消这张卡，再按当前内容准备。", "The job or material changed. Cancel this card and prepare a new one.")}</p>}
     {plan.status === "draft" && <><label className="delivery-check"><input type="checkbox" checked={checked} onChange={event => setChecked(event.target.checked)} />{t("已核对岗位、账号、对象、文案及平台实际分享的全部简历。仅确认准备，不授权自动发送。", "I checked the job, account, recipient, message and all resumes shared on the platform. This reviews preparation, not automatic sending.")}</label><button className="studio-button" disabled={disabled || !checked || !current} onClick={() => onCommand(plan.id, { kind: "review", confirmed: checked })}><CheckCheck size={14} />{t("确认本次准备", "Confirm preparation")}</button></>}

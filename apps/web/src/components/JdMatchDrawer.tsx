@@ -6,6 +6,7 @@ import { useAgentRouting } from "../lib/agent-routing";
 import { jdMatchResumeMaterial } from "../services/jd-match-task-client";
 import {
   type LlmConfig,
+  type PersonalStatement,
   type ProjectedResume,
   decomposeJdText,
   alignJdWithResume,
@@ -43,6 +44,7 @@ import {
   AlertTriangle,
 } from "lucide-react";
 import { triggerAgentGuide } from "../lib/agent-guide";
+import { safeHref, safeImageSrc } from "../lib/safe-href";
 import {
   startJdMatch,
   resumeJdMatch,
@@ -60,6 +62,8 @@ import { privateKey } from "../lib/private-storage";
 import { contextFingerprint } from "../lib/career-coach/state";
 import { WorkspaceRecoveryNotice } from "./WorkspaceRecoveryNotice";
 import {createInterviewSelection,requestMockInterview} from "../lib/mock-interview-launch";
+import {MOCK_INTERVIEW_DEFAULT_MODE,mockInterviewModeIdentity,type MockInterviewMode} from "@better-me/agent-contracts";
+import {MockInterviewModePicker} from "./MockInterviewModePicker";
 
 export interface DrawerJobContext {
   id?: string;
@@ -79,6 +83,7 @@ export interface JdMatchDrawerProps {
   onClose: () => void;
   job: DrawerJobContext | null;
   resume: ProjectedResume | null;
+  personalStatements?: readonly PersonalStatement[];
   llmConfig: LlmConfig;
   onOpenConfig: () => void;
   onApplyToResume: (payload: {
@@ -102,12 +107,13 @@ function JdMatchDrawerSession({
   onClose,
   job,
   resume,
+  personalStatements,
   llmConfig,
   onOpenConfig,
   onApplyToResume,
   onSaveOpportunity,
 }: JdMatchDrawerProps & { recoveryKey: string }) {
-  const { t } = useUiPreferences();
+  const { t, theme } = useUiPreferences();
   const {agent}=useBetterMeAgent();
   const routing=useAgentRouting();
   const recovery = useWorkspaceRecovery(`jd-drawer:${recoveryKey}`, AdvisorRecoverySchema, () => initialAdvisorRecovery(job));
@@ -149,10 +155,11 @@ function JdMatchDrawerSession({
   const [editedText, setEditedText] = useRecoveryField(recovery, "editedText");
   const [errorNotice, setErrorNotice] = useState<string | null>(null);
   const [agentHostOnline, setAgentHostOnline] = useState<boolean | null>(null);
+  const hasAttemptedAsyncMatchRef = useRef(false);
 
   // Initialize deterministic alignment proposals when no async proposals have loaded
   useEffect(() => {
-    if (alignmentReport && proposals.length === 0 && !loading) {
+    if (alignmentReport && proposals.length === 0 && !loading && !hasAttemptedAsyncMatchRef.current && !errorNotice) {
       const generatedProposals: MatchProposal[] = alignmentReport.alignments.map((a) => ({
         id: a.id,
         jdItem: a.jdItem.originalQuote,
@@ -164,7 +171,7 @@ function JdMatchDrawerSession({
       setProposals(generatedProposals);
       setDecisions({});
     }
-  }, [alignmentReport, proposals.length, loading, setDecisions, setProposals]);
+  }, [alignmentReport, proposals.length, loading, errorNotice, setDecisions, setProposals]);
 
   // Chat state
   const [messages, setMessages] = useRecoveryField(recovery, "messages");
@@ -174,6 +181,7 @@ function JdMatchDrawerSession({
   const chatAbort = useRef<AbortController | undefined>(undefined);
   useEffect(() => () => chatAbort.current?.abort(), []);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [interviewMode, setInterviewMode] = useState<MockInterviewMode>(MOCK_INTERVIEW_DEFAULT_MODE);
   const chatEndRef = useRef<HTMLDivElement>(null);
 
   // View state
@@ -186,6 +194,7 @@ function JdMatchDrawerSession({
   useEffect(() => {
     if (previousJob.current === job) return;
     previousJob.current = job;
+    hasAttemptedAsyncMatchRef.current = false;
     if (job) {
       setCurrentJob(job);
       setInputTitle(job.title || "");
@@ -245,12 +254,13 @@ function JdMatchDrawerSession({
     matchAbortRef.current?.abort();
     const controller = new AbortController();
     matchAbortRef.current = controller;
+    hasAttemptedAsyncMatchRef.current = true;
     setLoading(true);setErrorNotice(null);setProposals([]);setDecisions({});setStructuredJd(null);setThreadId("");
     try {
       if(routing?.blocked)throw new Error("底座状态尚未确认；未使用旧 API 配置补发。");
       routing?.assertSelected();
       const result=await startJdMatch({threadId:"explicit-jd-analysis",workspaceKey:agent?.workspaceKey??workspaceKey,rootScopeKey:agent?.workspaceKey??workspaceKey,
-        rawJd:jdText,...jdMatchResumeMaterial(resume),llmConfig,consent:true,signal:controller.signal,
+        rawJd:jdText,...jdMatchResumeMaterial(resume, personalStatements),llmConfig,consent:true,signal:controller.signal,
         ...(routing?.enabled&&routing.policy?{runtime:{kind:"unified" as const,expectedRevision:routing.policy.revision},preferredRuntimeId:routing.policy.preferred}:{}),
         onTask:task=>{ if (!controller.signal.aborted) setThreadId(task.id); },
       });
@@ -265,7 +275,7 @@ function JdMatchDrawerSession({
         setLoading(false);
       }
     }
-  },[loading,routing,agent?.workspaceKey,workspaceKey,resume,llmConfig,t,setDecisions,setProposals,setStructuredJd,setThreadId]);
+  },[loading,routing,agent?.workspaceKey,workspaceKey,resume,personalStatements,llmConfig,t,setDecisions,setProposals,setStructuredJd,setThreadId]);
 
   const handleDecision = (proposalId: string, status: "accepted" | "rejected") => {
     setDecisions((prev) => ({
@@ -400,7 +410,7 @@ function JdMatchDrawerSession({
         decisions,
         currentProposals: proposals,
         llmConfig,
-        matching:{rawJd:currentJob?.description??"",...jdMatchResumeMaterial(resume)},
+        matching:{rawJd:currentJob?.description??"",...jdMatchResumeMaterial(resume, personalStatements)},
       });}catch(error){setErrorNotice(error instanceof Error?error.message:"任务选择未确认，未应用。");return;}
       finally{setResuming(false);}
     }
@@ -451,13 +461,13 @@ function JdMatchDrawerSession({
         <div
           className={`w-screen ${
             drawerWidth === "wide" ? "max-w-4xl" : "max-w-2xl"
-          } bg-white shadow-[-12px_0_36px_rgba(0,0,0,0.14)] border-l border-slate-200 flex flex-col h-full transform transition-all ease-in-out duration-200 animate-in slide-in-from-right pointer-events-auto`}
+          } bg-[var(--ui-surface,#ffffff)] text-[var(--ui-text,#0f172a)] shadow-[-16px_0_44px_rgba(4,8,18,0.22)] border-l border-[var(--bm-bento-border,rgba(148,163,184,0.3))] flex flex-col h-full transform transition-transform ease-out duration-200 animate-in slide-in-from-right pointer-events-auto`}
         >
           {/* ── Top Header ────────────────────────────────────────────── */}
           <WorkspaceRecoveryNotice {...recovery} />
-          <header className="flex items-center justify-between px-6 py-4 border-b border-slate-200 bg-slate-900 text-white shrink-0">
+          <header className="flex items-center justify-between px-6 py-4 border-b border-white/10 bg-[#0f172a] text-white shrink-0">
             <div className="flex items-center gap-3 min-w-0">
-              <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">
+              <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-sky-500/20 text-sky-300 border border-sky-400/30">
                 <Bot size={20} />
               </span>
               <div className="min-w-0">
@@ -638,7 +648,7 @@ function JdMatchDrawerSession({
                     className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700 transition disabled:opacity-50 shadow-2xs cursor-pointer"
                   >
                     <Sparkles size={14} />
-                    <span>{t("授权当前简历并开始分析", "Share current resume & analyze")}</span>
+                    <span>{personalStatements?.length ? t("授权简历和已确认陈述并分析", "Share resume and reviewed statements for analysis") : t("授权当前简历并开始分析", "Share current resume & analyze")}</span>
                   </button>
                 </div>
               </div>
@@ -678,17 +688,20 @@ function JdMatchDrawerSession({
                       <Edit3 size={12} />
                       <span>{t("更换岗位 / 编辑 JD", "Edit JD")}</span>
                     </button>
-                    {currentJob.sourceUrl && (
-                      <a
-                        href={currentJob.sourceUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex items-center gap-1 text-xs text-slate-500 hover:text-slate-800 px-2 py-1 rounded-md border border-slate-200 hover:bg-slate-50"
-                      >
-                        <span>{currentJob.sourcePlatform || t("原文", "Source")}</span>
-                        <ExternalLink size={12} />
-                      </a>
-                    )}
+                    {(() => {
+                      const safeSourceUrl = safeHref(currentJob.sourceUrl);
+                      return safeSourceUrl ? (
+                        <a
+                          href={safeSourceUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 text-xs text-slate-500 hover:text-slate-800 px-2 py-1 rounded-md border border-slate-200 hover:bg-slate-50"
+                        >
+                          <span>{currentJob.sourcePlatform || t("原文", "Source")}</span>
+                          <ExternalLink size={12} />
+                        </a>
+                      ) : null;
+                    })()}
                     <button
                       type="button"
                       onClick={() => setShowRawJd(!showRawJd)}
@@ -763,7 +776,9 @@ function JdMatchDrawerSession({
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 text-xs font-medium text-slate-700 hover:bg-slate-100 hover:border-slate-300 transition disabled:opacity-50 cursor-pointer"
                 >
                   <RefreshCw size={12} className={loading ? "animate-spin text-emerald-600" : ""} />
-                  <span>{loading ? t("匹配分析中…", "Analyzing…") : t("授权当前简历并分析", "Share resume & analyze")}</span>
+                  <span>{loading ? t("匹配分析中…", "Analyzing…") : personalStatements?.length
+                    ? t("授权简历和已确认陈述并分析", "Share resume and reviewed statements for analysis")
+                    : t("授权当前简历并分析", "Share resume & analyze")}</span>
                 </button>
               </div>
             </div>
@@ -1229,6 +1244,7 @@ function JdMatchDrawerSession({
                           "Questions come from the job and current self-report, not verified abilities or gaps. Confirm personal experience; frame unfamiliar work as hypothetical without inventing tenure, production delivery or metrics."
                         )}
                       </p>
+                      <MockInterviewModePicker value={interviewMode} onChange={setInterviewMode} />
                     </div>
 
                     {/* Defense Cards */}
@@ -1332,7 +1348,7 @@ function JdMatchDrawerSession({
                                 type="button"
                                 onClick={() => void (async()=>{
                                   try{
-                                    const selection=await createInterviewSelection({matching:{rawJd:currentJob?.description||inputDescription,...jdMatchResumeMaterial(resume)},focus:{question:defense.question,gapItem:defense.targetTopic,corePoints:[defense.coreDefenseStrategy,...defense.suggestedAnswerFramework]}});
+                                    const selection=await createInterviewSelection({matching:{rawJd:currentJob?.description||inputDescription,...jdMatchResumeMaterial(resume, personalStatements)},focus:{question:defense.question,gapItem:defense.targetTopic,corePoints:[defense.coreDefenseStrategy,...defense.suggestedAnswerFramework]},...mockInterviewModeIdentity(interviewMode)});
                                     if(!requestMockInterview(agent?.workspaceKey??workspaceKey,selection))throw new Error("AI 职业顾问尚未就绪，请先打开顾问工作区；没有退回普通聊天或发送资料。");
                                     onClose();
                                   }catch(error){setErrorNotice(error instanceof Error?error.message:"对练会话未能打开，未发送资料。");}
@@ -1373,7 +1389,7 @@ function JdMatchDrawerSession({
                       <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
                         <button
                           type="button"
-                          onClick={() => void handleSendMessage(`帮我调研 ${job?.company || "这家公司"} 的企业背景与实控人情况`)}
+                          onClick={() => void handleSendMessage(`帮我调研 ${currentJob?.company || job?.company || "这家公司"} 的企业背景与实控人情况`)}
                           className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-emerald-50 hover:border-emerald-200 hover:text-emerald-700 text-xs text-slate-700 transition"
                         >
                           🏢 {t("查公司工商背景", "Inspect company background")}
@@ -1429,7 +1445,7 @@ function JdMatchDrawerSession({
                             </button>
                           )}
                         </>}
-                        <AgentMarkdownRenderer content={msg.content} isDark={false} />
+                        <AgentMarkdownRenderer content={msg.content} isDark={theme === "dark"} />
                       </div>
 
                       {/* Render Interactive Action Cards attached to Assistant reply */}
@@ -1453,17 +1469,20 @@ function JdMatchDrawerSession({
                                     </span>
                                   </div>
                                   <p className="text-xs text-slate-600 leading-relaxed">{action.summary}</p>
-                                  {action.officialUrl && (
-                                    <a
-                                      href={action.officialUrl}
-                                      target="_blank"
-                                      rel="noreferrer"
-                                      className="inline-flex items-center gap-1 text-[11px] text-emerald-700 hover:underline"
-                                    >
-                                      <span>{t("访问招聘官网 / 工商链接", "Visit careers website")}</span>
-                                      <ExternalLink size={11} />
-                                    </a>
-                                  )}
+                                  {(() => {
+                                    const safeOfficialUrl = safeHref(action.officialUrl);
+                                    return safeOfficialUrl ? (
+                                      <a
+                                        href={safeOfficialUrl}
+                                        target="_blank"
+                                        rel="noreferrer"
+                                        className="inline-flex items-center gap-1 text-[11px] text-emerald-700 hover:underline"
+                                      >
+                                        <span>{t("访问招聘官网 / 工商链接", "Visit careers website")}</span>
+                                        <ExternalLink size={11} />
+                                      </a>
+                                    ) : null;
+                                  })()}
                                 </>
                               )}
 
@@ -1501,28 +1520,34 @@ function JdMatchDrawerSession({
                                     <button
                                       type="button"
                                       onClick={() => {
-                                        // Append to proposals list
+                                        // Never auto-verify or auto-accept model chat suggestions; require verified source binding & explicit user review.
+                                        const linkedClaimId = action.targetRef?.kind === "claim_text" ? action.targetRef.claimId : undefined;
+                                        const isSourceVerified = Boolean(action.sourceVerified && linkedClaimId);
+                                        const baseRationale = action.rationale || t("来自 Agent 实时对话建议", "From live Agent chat suggestion");
                                         const newProp: MatchProposal = {
                                           id: `prop-chat-${Date.now()}`,
                                           jdItem: `${action.targetSection} 优化`,
-                                          evidenceType: "verified",
+                                          evidenceType: isSourceVerified ? "verified" : "claimed",
+                                          ...(linkedClaimId ? { profileEntryId: linkedClaimId } : {}),
                                           suggestion: action.proposedText || "",
-                                          rationale: action.rationale || "来自 Agent 实时对话建议",
+                                          rationale: isSourceVerified
+                                            ? baseRationale
+                                            : `${baseRationale}${t("（未绑定已核实事实，待本人核验后采纳）", " (Unverified AI candidate; review against real facts before accepting)")}`,
                                         };
                                         setProposals((p) => [newProp, ...p]);
-                                        setDecisions((d) => ({ ...d, [newProp.id]: { status: "accepted" } }));
                                         setActiveTab("proposals");
                                         triggerAgentGuide({
+                                          claimId: linkedClaimId,
                                           section: action.targetSection,
                                           text: action.proposedText,
-                                          label: t("✨ 已采纳此项建议至提案列表", "✨ Accepted suggestion to proposals"),
-                                          actionType: "applied",
+                                          label: t("📋 已加入待核验提案清单", "📋 Added to proposals for review"),
+                                          actionType: "suggest",
                                         });
                                       }}
                                       className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold shadow-2xs transition"
                                     >
                                       <Check size={12} />
-                                      <span>{t("采纳并加入定制简历清单", "Accept & add to proposals")}</span>
+                                      <span>{t("加入待核验提案清单", "Add to proposals for review")}</span>
                                     </button>
                                   </div>
                                 </>
@@ -1569,11 +1594,14 @@ function JdMatchDrawerSession({
                                   <p className="text-xs text-slate-700 leading-relaxed font-medium">
                                     {action.highlight}
                                   </p>
-                                  {action.imageUrl && (
-                                    <div className="relative rounded-lg overflow-hidden border border-purple-200 bg-black/30">
-                                      <img src={action.imageUrl} alt={action.title} className="w-full h-36 object-cover" />
-                                    </div>
-                                  )}
+                                  {(() => {
+                                    const safeBadgeImg = safeImageSrc(action.imageUrl);
+                                    return safeBadgeImg ? (
+                                      <div className="relative rounded-lg overflow-hidden border border-purple-200 bg-black/30">
+                                        <img src={safeBadgeImg} alt={action.title} className="w-full h-36 object-cover" />
+                                      </div>
+                                    ) : null;
+                                  })()}
                                   <div className="pt-1 flex justify-end gap-2">
                                     <button
                                       type="button"
@@ -1640,37 +1668,37 @@ function JdMatchDrawerSession({
                   </button>
                 </div>
 
-                {/* Modern AI Chat Composer Deck */}
-                <div className="pt-2 border-t border-slate-200 shrink-0">
-                  <div className="agent-composer-deck rounded-2xl border border-slate-200 bg-white p-2.5 space-y-2 shadow-xs transition-all">
+                {/* Refractive Squircle AI Chat Composer Deck */}
+                <div className="pt-2 border-t border-[var(--ui-border)] shrink-0">
+                  <div className="agent-composer-deck rounded-[18px] border border-[var(--bm-bento-border,var(--ui-border))] bg-[var(--ui-input,var(--ui-surface))] p-2.5 space-y-2 shadow-[var(--bm-specular-rim),var(--bm-shadow-card)] transition-colors">
                     <textarea
                       rows={2}
                       value={inputMessage}
                       onChange={(e) => setInputMessage(e.target.value)}
                       onKeyDown={(e) => {
-                        if (e.key === "Enter" && !e.shiftKey) {
+                        if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                           e.preventDefault();
                           void handleSendMessage();
                         }
                       }}
                       placeholder={t("向 Agent 提问（例如：帮我查公司实控人、优化项目经历…）", "Ask agent (e.g. inspect employer, polish resume bullet...)")}
-                      className="agent-chat-textarea w-full px-2 py-1 text-xs text-slate-900 placeholder:text-slate-400 outline-none resize-none font-sans"
+                      className="agent-chat-textarea w-full px-2 py-1 text-xs text-[var(--ui-text)] placeholder:text-[var(--ui-text-muted)] bg-transparent outline-none resize-none font-sans"
                     />
-                    <div className="flex items-center justify-between pt-1 border-t border-slate-100">
-                      <div className="flex items-center gap-1.5 text-[11px] text-slate-400 select-none">
-                        <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 shadow-[0_0_6px_#10b981] animate-pulse" />
-                        <span className="font-semibold text-emerald-600">{t("AI 助手在线", "Agent Online")}</span>
-                        <span className="text-slate-300 hidden sm:inline">|</span>
+                    <div className="flex items-center justify-between pt-1 border-t border-[var(--ui-border)]">
+                      <div className="flex items-center gap-1.5 text-[11px] text-[var(--ui-text-muted)] select-none">
+                        <span className="h-1.5 w-1.5 rounded-full bg-[#38BB93] shadow-[0_0_6px_#38BB93] animate-pulse" />
+                        <span className="font-semibold text-[var(--ui-accent)]">{t("AI 助手在线", "Agent Online")}</span>
+                        <span className="text-[var(--ui-border-strong)] hidden sm:inline">|</span>
                         <span className="text-[10px] hidden sm:inline">{t("Enter 发送", "Enter to send")}</span>
                       </div>
                       <button
                         type="button"
                         onClick={() => void handleSendMessage()}
                         disabled={!inputMessage.trim() || chatLoading}
-                        className={`agent-btn-press flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                        className={`agent-btn-press flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold transition-colors cursor-pointer ${
                           inputMessage.trim() && !chatLoading
-                            ? "bg-emerald-600 hover:bg-emerald-500 text-white shadow-md shadow-emerald-500/25 active:scale-95"
-                            : "bg-slate-100 text-slate-400 disabled:opacity-40 cursor-not-allowed"
+                            ? "bg-[linear-gradient(90deg,#137CEF_0%,#3D69E6_52%,#525BDD_100%)] hover:brightness-105 text-white border border-blue-200/45 shadow-[0_8px_20px_-4px_rgba(37,99,235,0.45)] active:scale-95"
+                            : "bg-[var(--ui-surface-soft)] text-[var(--ui-text-muted)] disabled:opacity-40 cursor-not-allowed"
                         }`}
                       >
                         <Send size={13} />
@@ -1724,10 +1752,10 @@ function JdMatchDrawerSession({
               </div>
 
               <div className="flex items-center gap-2">
-                {onSaveOpportunity && job && (
+                {onSaveOpportunity && currentJob && (
                   <button
                     type="button"
-                    onClick={() => onSaveOpportunity(job)}
+                    onClick={() => onSaveOpportunity(currentJob)}
                     className="px-3 py-1.5 rounded-xl border border-slate-200 bg-slate-50 text-xs font-semibold text-slate-700 hover:bg-slate-100 transition"
                   >
                     {t("收藏跟进", "Track job")}
@@ -1738,7 +1766,7 @@ function JdMatchDrawerSession({
                   type="button"
                   onClick={handleApply}
                   disabled={stats.acceptedCount === 0 || resuming}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-xs transition disabled:opacity-40 disabled:cursor-not-allowed"
+                  className="bm-pill-cta inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold disabled:opacity-40 disabled:cursor-not-allowed"
                 >
                   {resuming ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} />}
                   <span>{resuming ? t("同步中...", "Syncing...") : t("一键应用到当前定制简历", "Apply to custom resume")}</span>

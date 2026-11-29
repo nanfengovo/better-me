@@ -7,3 +7,125 @@
   .preview-pan-help { font-size:9px; color:var(--ui-text-secondary); }
   @media (max-width:600px) { .preview-bottom { flex-wrap:wrap; } .preview-pan-help { margin-left:auto; } }
 }
+
+@media screen {
+  .resume-preview-paper[data-translation-reveal="active"] {
+    overflow: clip;
+    animation: resume-translation-paper 260ms cubic-bezier(0.23, 1, 0.32, 1) both;
+  }
+
+  .resume-preview-paper[data-translation-reveal="active"]::after {
+    content: "";
+    position: absolute;
+    inset: 0 0 auto;
+    height: 4px;
+    z-index: 1;
+    background: linear-gradient(90deg, transparent, rgb(52 211 153 / 48%), transparent);
+    pointer-events: none;
+    animation: resume-translation-sweep 550ms cubic-bezier(0.23, 1, 0.32, 1) both;
+  }
+
+  [data-translation-written="true"] {
+    position: relative;
+  }
+
+  [data-translation-written="true"]::after {
+    content: "";
+    position: absolute;
+    inset: -2px;
+    border-radius: 5px;
+    background: rgb(16 185 129 / 9%);
+    box-shadow: inset 0 0 0 1px rgb(5 150 105 / 28%);
+    pointer-events: none;
+    animation: resume-translation-highlight 1800ms cubic-bezier(0.23, 1, 0.32, 1) var(--rt-write-delay, 0ms) both;
+  }
+
+  .resume-translation-banner-position {
+    position: relative;
+    z-index: 2;
+    display: grid;
+    justify-items: center;
+    height: 0;
+    padding-inline: 8px;
+    pointer-events: none;
+  }
+
+  .resume-translation-banner {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    align-items: center;
+    gap: 4px 8px;
+    margin-top: 8px;
+    padding: 4px 6px 4px 10px;
+    border: 1px solid var(--ui-border);
+    border-radius: 18px;
+    background: var(--ui-surface);
+    color: var(--ui-text);
+    box-shadow: 0 4px 16px rgb(0 0 0 / 14%);
+    font-size: 12px;
+    pointer-events: auto;
+    transition: opacity 180ms cubic-bezier(0.23, 1, 0.32, 1);
+  }
+
+  @starting-style {
+    .resume-translation-banner { opacity: 0; }
+  }
+
+  .resume-translation-status {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .resume-translation-status > svg {
+    flex: none;
+    color: var(--ui-accent);
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .resume-translation-banner button:hover { background: var(--ui-accent-soft); }
+  }
+}
+
+@keyframes resume-translation-paper {
+  from { opacity: 0.82; transform: translateY(5px) scale(0.992); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes resume-translation-sweep {
+  from { opacity: 0; transform: translateX(-100%); }
+  30% { opacity: 1; }
+  to { opacity: 0; transform: translateX(100%); }
+}
+
+@keyframes resume-translation-highlight {
+  from { opacity: 0; }
+  15% { opacity: 1; }
+  to { opacity: 0; }
+}
+
+@keyframes resume-translation-paper-fade {
+  from { opacity: 0.9; }
+  to { opacity: 1; }
+}
+
+@media screen and (prefers-reduced-motion: reduce) {
+  /* Override Studio's global animation reset for these opacity-only effects. */
+  .resume-preview-paper[data-translation-reveal="active"] {
+    animation: resume-translation-paper-fade 180ms cubic-bezier(0.23, 1, 0.32, 1) both !important;
+  }
+  .resume-preview-paper[data-translation-reveal="active"]::after { content: none; }
+  [data-translation-written="true"]::after {
+    animation: resume-translation-highlight 800ms cubic-bezier(0.23, 1, 0.32, 1) both !important;
+  }
+  .resume-translation-banner-position .resume-translation-banner {
+    transition: opacity 180ms cubic-bezier(0.23, 1, 0.32, 1) !important;
+  }
+}
+
+@media print {
+  .resume-translation-banner-position,
+  .resume-translation-banner,
+  [data-translation-written="true"]::after { display: none !important; }
+}

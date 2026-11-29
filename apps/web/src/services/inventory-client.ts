@@ -1,31 +1,34 @@
 import { z } from "zod";
 import { InventoryProfileSchema, InventoryViewSchema, InventoryTaskSchema, careerRuntimeBinding, inventoryDigest, inventoryKey, inventoryProbeTaskId,
   type InventoryAction,type InventorySource,type InventoryView,type InventoryProbeRequest } from "@better-me/agent-contracts";
-import { agentOrigin,captureIdentityLease,ownedFetch } from "../lib/identity";
+import { agentOrigin, captureIdentityLease, IdentityBoundaryError, ownedFetch } from "../lib/identity";
 import { readRuntimeConnection } from "../lib/runtime-connection";
 import { AgentTaskClientError, createTaskTransport } from "./agent-task-transport";
 import { assertTaskScope } from "./agent-task-scope";
 import type { UnderstandingRuntime } from "./understanding-client";
 
-async function call<T>(path:string, schema:z.ZodType<T,unknown>, body?:unknown) {
+async function call<T>(path:string, schema:z.ZodType<T,unknown>, body?:unknown, signal?:AbortSignal) {
   const lease=captureIdentityLease();lease.assert();if(!lease.ownerId)throw Error("请先登录本人账号。");
+  const timeout=AbortSignal.timeout(15000);
+  const combined=signal?AbortSignal.any([signal,timeout]):timeout;
   const res=await ownedFetch(agentOrigin()+"/api/v1/agent/inventory"+path,{method:body===undefined?"GET":"POST",
     headers:{"Content-Type":"application/json",Authorization:"Bearer "+(readRuntimeConnection()?.agentToken??"better-me-agent-token")},
-    ...(body===undefined?{}:{body:JSON.stringify(body)}),signal:AbortSignal.timeout(15000)});
+    ...(body===undefined?{}:{body:JSON.stringify(body)}),signal:combined});
   if(!res.ok)throw Error(res.status===409?"盘点、底稿或画像已在另一处变化。请重新读取，再核对共识卡。":
     "本机盘点服务未接受请求。请核对登录、服务和材料大小，未自动重发。");
-  const raw=await res.json();lease.assert();if(raw.ownerId!==lease.ownerId)throw Error("账号已变化，请重新打开盘点。");
+  const raw:unknown=await res.json();lease.assert();
+  if(!raw||typeof raw!=="object"||(raw as {ownerId?:unknown}).ownerId!==lease.ownerId)throw new IdentityBoundaryError();
   return schema.parse(raw);
 }
 const view=z.object({view:InventoryViewSchema});
 export const inventoryClient={
-  async get(key:string){return (await call("/sessions/"+key,z.object({view:InventoryViewSchema.nullable()}))).view;},
-  async start(source:InventorySource){return (await call("/start",view,source)).view;},
-  async command(v:InventoryView,action:InventoryAction){return (await call("/sessions/"+inventoryKey(v.session.source)+"/commands",view,{
-    ...action,expectedRevision:v.session.revision,fingerprint:v.session.source.fingerprint,commandId:crypto.randomUUID(),
-  })).view;},
-  async profile(){return (await call("/profile",z.object({profile:InventoryProfileSchema}))).profile;},
-  async forget(id:string,revision:number){return (await call("/profile/forget",z.object({profile:InventoryProfileSchema}),{id,revision})).profile;},
+  async get(key:string, signal?:AbortSignal){return (await call("/sessions/"+encodeURIComponent(key),z.object({view:InventoryViewSchema.nullable()}),undefined,signal)).view;},
+  async start(source:InventorySource, signal?:AbortSignal){return (await call("/start",view,source,signal)).view;},
+  async command(v:InventoryView,action:InventoryAction,options?:{commandId?:string;signal?:AbortSignal}){return (await call("/sessions/"+encodeURIComponent(inventoryKey(v.session.source))+"/commands",view,{
+    ...action,expectedRevision:v.session.revision,fingerprint:v.session.source.fingerprint,commandId:options?.commandId??crypto.randomUUID(),
+  },options?.signal)).view;},
+  async profile(signal?:AbortSignal){return (await call("/profile",z.object({profile:InventoryProfileSchema}),undefined,signal)).profile;},
+  async forget(id:string,revision:number,signal?:AbortSignal){return (await call("/profile/forget",z.object({profile:InventoryProfileSchema}),{id,revision},signal)).profile;},
 };
 
 /** Caller can observe by sending the identical request after an unknown outcome: never POST start again

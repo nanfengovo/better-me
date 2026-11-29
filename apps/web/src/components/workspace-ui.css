@@ -34,6 +34,6 @@
 .advisor-navigation-compact .advisor-target { white-space:normal; overflow-wrap:anywhere; }
 @media(max-width:719px) {
   .advisor-nav-row { align-items:flex-start; }
-  .advisor-navigation-compact .advisor-tasks button { min-width:0; flex:1 1 130px; }
+  .advisor-navigation-compact .advisor-tasks { display:none !important; }
   .advisor-workspace>.advisor-job-panel,.advisor-workspace .career-coach-shell { min-height:60svh; flex-shrink:0; }
 }

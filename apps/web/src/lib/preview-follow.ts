@@ -6,6 +6,29 @@ export type PreviewFollowTarget = {
   source: "focus" | "scroll";
 };
 
+/** Lightweight subscription channel so editor hover/scroll follows the preview without re-rendering App. */
+export type PreviewFollowChannel = {
+  get(): PreviewFollowTarget | null;
+  set(target: PreviewFollowTarget | null): void;
+  subscribe(listener: (target: PreviewFollowTarget | null) => void): () => void;
+};
+
+export function createPreviewFollowChannel(): PreviewFollowChannel {
+  let current: PreviewFollowTarget | null = null;
+  const listeners = new Set<(target: PreviewFollowTarget | null) => void>();
+  return {
+    get: () => current,
+    set(target) {
+      current = target;
+      for (const listener of listeners) listener(target);
+    },
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+  };
+}
+
 /** Compare values instead of interpolating fact IDs into a CSS selector. */
 export function resolvePreviewAnchor<T extends { getAttribute(name: string): string | null }>(
   elements: Iterable<T>,

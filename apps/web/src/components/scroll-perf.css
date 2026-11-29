@@ -1,0 +1,106 @@
+/* App-Wide Scroll Compositor Hardening (Phase 10)
+ * Promotes heavy scrollable workspaces & leaf lists inside rounded .os-desktop
+ * windows and sidebars to dedicated GPU compositor scroll layers so 120Hz
+ * trackpad flings do not evict rounded-clip backing tiles into blank checkerboards.
+ *
+ * Strict invariants:
+ * - Never touches .atlas-results / .atlas-job-list specificity (owned by atlas-spatial-craft.css).
+ * - Never places transform on .studio-workshop (preserves fixed bottom-16 toast viewport positioning).
+ * - Applies contain: layout style paint ONLY to verified leaf scrollports that do not host
+ *   unportaled absolute dropdowns/popovers extending outside their clip bounds.
+ * - No wildcard transitions.
+ * - Full @media print reset so resume printing is never affected.
+ */
+
+/* Tier 1 — GPU compositor scroll layers (no contain: paint because descendants may render
+ * unportaled dropdown menus, SelectMenu popovers, or floating setting panels). */
+.os-desktop .opportunity-workspace,
+.os-desktop .knowledge-hub-workspace,
+.os-desktop .career-coach,
+.os-desktop .cs-studio-slot,
+.os-desktop .cs-growth-slot,
+.os-desktop .studio-workshop > .studio-stage,
+.os-desktop .atlas-workspace-controls .atlas-settings-dialog-body,
+.os-desktop .resume-preview-canvas,
+.advisor-workspace > .career-task-panel,
+.agent-sidebar-slot-task > .career-task-panel,
+.writing-agent-scroll,
+.agent-sidebar-settings {
+  isolation: isolate;
+  transform: translate3d(0, 0, 0);
+  backface-visibility: hidden;
+  will-change: scroll-position;
+  overscroll-behavior-y: contain;
+}
+
+/* Tier 2 — Verified leaf scrollports with strict paint/layout/style containment. */
+.atlas-job-detail-body,
+.atlas-live-harvest-results,
+.atlas-map-location-list,
+.atlas-map-pick-menu-list,
+.atlas-cesium-picker-list,
+.atlas-scene-config,
+.atlas-ch-panel,
+.atlas-enrichment-office,
+.writing-review-body,
+.agent-companion-chat-thread,
+.agent-custom-scrollbar,
+.studio-issues-portal-body,
+.asc-job-list,
+.crfp-timeline,
+.cal-details,
+.cs-selection-list,
+.coach-history-scroll,
+.opportunity-source-jobs,
+.autopilot-stage .ap-log,
+.bm-keycap-grid,
+.bm-field-report-list {
+  isolation: isolate;
+  transform: translate3d(0, 0, 0);
+  backface-visibility: hidden;
+  will-change: scroll-position;
+  overscroll-behavior-y: contain;
+  contain: layout style paint;
+}
+
+@media print {
+  .os-desktop .opportunity-workspace,
+  .os-desktop .knowledge-hub-workspace,
+  .os-desktop .career-coach,
+  .os-desktop .cs-studio-slot,
+  .os-desktop .cs-growth-slot,
+  .os-desktop .studio-workshop > .studio-stage,
+  .os-desktop .atlas-workspace-controls .atlas-settings-dialog-body,
+  .os-desktop .resume-preview-canvas,
+  .advisor-workspace > .career-task-panel,
+  .agent-sidebar-slot-task > .career-task-panel,
+  .writing-agent-scroll,
+  .agent-sidebar-settings,
+  .atlas-job-detail-body,
+  .atlas-live-harvest-results,
+  .atlas-map-location-list,
+  .atlas-map-pick-menu-list,
+  .atlas-cesium-picker-list,
+  .atlas-scene-config,
+  .atlas-ch-panel,
+  .atlas-enrichment-office,
+  .writing-review-body,
+  .agent-companion-chat-thread,
+  .agent-custom-scrollbar,
+  .studio-issues-portal-body,
+  .asc-job-list,
+  .crfp-timeline,
+  .cal-details,
+  .cs-selection-list,
+  .coach-history-scroll,
+  .opportunity-source-jobs,
+  .autopilot-stage .ap-log,
+  .bm-keycap-grid,
+  .bm-field-report-list {
+    isolation: auto;
+    transform: none;
+    backface-visibility: visible;
+    will-change: auto;
+    contain: none;
+  }
+}

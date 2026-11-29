@@ -183,6 +183,14 @@ export function AgentProposalListSection({
         const hasNovelNumbers = Boolean(preservationGuard && !preservationGuard.ok);
         const novelKey = `${proposal.id}:${displayText}`;
         const novelVerified = Boolean(verifiedNovelIds[novelKey]);
+
+        const editPreservationGuard =
+          isEditing && currentOriginalClaim && proposal.evidenceType !== "gap"
+            ? checkRewriteFactPreservation({ sourceText: currentOriginalClaim, candidateText: editedText })
+            : null;
+        const hasEditNovelNumbers = Boolean(editPreservationGuard && !editPreservationGuard.ok);
+        const editNovelKey = `${proposal.id}:edit:${editedText}`;
+        const editNovelVerified = Boolean(verifiedNovelIds[editNovelKey]);
         const evidenceBorder =
           proposal.evidenceType === "verified"
             ? "border-l-emerald-500"
@@ -194,7 +202,7 @@ export function AgentProposalListSection({
           <div
             key={proposal.id}
             style={{ animationDelay: `${Math.min(idx * 50, 400)}ms` }}
-            className={`agent-stagger-item rounded-xl border border-l-[3px] ${evidenceBorder} transition-all duration-200 p-3 space-y-2.5 ${
+            className={`agent-stagger-item rounded-xl border border-l-[3px] ${evidenceBorder} transition-[background-color,border-color,opacity] duration-150 p-3 space-y-2.5 ${
               isAccepted
                 ? isDark
                   ? "border-emerald-500/40 bg-emerald-950/15"
@@ -264,11 +272,40 @@ export function AgentProposalListSection({
                       : "border-teal-400 bg-white text-slate-900 shadow-inner"
                   }`}
                 />
+                {hasEditNovelNumbers && editPreservationGuard && (
+                  <div
+                    role="alert"
+                    className={`rounded-lg border px-2.5 py-2 text-[11px] space-y-1.5 ${
+                      isDark
+                        ? "border-amber-500/40 bg-amber-950/30 text-amber-200"
+                        : "border-amber-300 bg-amber-50 text-amber-950"
+                    }`}
+                  >
+                    <div className="flex items-start gap-1.5">
+                      <ShieldAlert size={13} className="shrink-0 mt-0.5 text-amber-500" aria-hidden="true" />
+                      <span>
+                        <strong>{t("事实保真守卫：", "Fact-Preservation Guard: ")}</strong>
+                        {t(
+                          `编辑稿中检测到原文未出现的新增数字（${editPreservationGuard.novelNumbers.join("、")}），请删改或确认真实依据后再保存。`,
+                          `Edited text introduces novel number(s) not in the original claim (${editPreservationGuard.novelNumbers.join(", ")}). Remove them or confirm real evidence before saving.`,
+                        )}
+                      </span>
+                    </div>
+                    <label className="flex items-center gap-1.5 cursor-pointer select-none font-medium">
+                      <input
+                        type="checkbox"
+                        checked={editNovelVerified}
+                        onChange={(event) => setVerifiedNovelIds((prev) => ({ ...prev, [editNovelKey]: event.target.checked }))}
+                      />
+                      <span>{t("我确认编辑后的新增数字均有真实依据，允许保存", "I verified these edited numbers are factual and allow saving")}</span>
+                    </label>
+                  </div>
+                )}
                 <div className="flex items-center justify-end gap-2">
                   <button
                     type="button"
                     onClick={onCancelEdit}
-                    className={`agent-btn-press px-2.5 py-1 text-xs rounded-lg cursor-pointer ${
+                    className={`agent-btn-press inline-flex h-7 items-center px-2.5 text-xs rounded-lg transition-colors duration-150 cursor-pointer ${
                       isDark ? "text-[var(--ui-text-muted,#a7adbd)] hover:bg-[var(--ui-hover,#41434e)]" : "text-slate-600 hover:bg-slate-100"
                     }`}
                   >
@@ -276,8 +313,16 @@ export function AgentProposalListSection({
                   </button>
                   <button
                     type="button"
-                    onClick={() => onSaveEdit(proposal.id)}
-                    className="agent-btn-press px-3 py-1 text-xs font-bold text-white bg-teal-600 hover:bg-teal-500 rounded-lg cursor-pointer"
+                    disabled={!editedText.trim() || (hasEditNovelNumbers && !editNovelVerified)}
+                    onClick={() => {
+                      if (hasEditNovelNumbers && !editNovelVerified) return;
+                      if (hasEditNovelNumbers && editNovelVerified) {
+                        setVerifiedNovelIds((prev) => ({ ...prev, [`${proposal.id}:${editedText.trim()}`]: true }));
+                      }
+                      onSaveEdit(proposal.id);
+                    }}
+                    title={hasEditNovelNumbers && !editNovelVerified ? t("请先核实新增数字或删改后再保存", "Verify novel numbers or edit before saving") : undefined}
+                    className="agent-btn-press inline-flex h-7 items-center px-3 text-xs font-bold text-white bg-teal-600 hover:bg-teal-500 rounded-lg transition-colors duration-150 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
                   >
                     {t("保存修改", "Save edit")}
                   </button>
@@ -415,7 +460,7 @@ export function AgentProposalListSection({
                     });
                   }}
                   title={t("在简历对应履历进行视觉引导高亮与前后对比", "Locate claim with diff preview")}
-                  className={`agent-btn-press inline-flex items-center gap-1 h-[30px] px-3 rounded-lg text-xs font-medium border transition cursor-pointer ${
+                  className={`agent-btn-press inline-flex items-center gap-1 h-7 px-3 rounded-lg text-xs font-medium border transition-[background-color,border-color,color,transform] duration-150 cursor-pointer ${
                     isDark
                       ? "text-emerald-300 bg-emerald-500/10 hover:bg-emerald-500/20 border-emerald-500/30"
                       : "text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border-emerald-200"
@@ -430,7 +475,7 @@ export function AgentProposalListSection({
                   disabled={hasNovelNumbers && !novelVerified}
                   onClick={() => onDecision(proposal.id, "accepted")}
                   title={hasNovelNumbers && !novelVerified ? t("请先核实新增数字或点击微调删改", "Verify novel numbers or edit before accepting") : undefined}
-                  className={`agent-btn-press inline-flex items-center gap-1 h-[30px] px-3 rounded-lg text-xs font-semibold transition disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer ${
+                  className={`agent-btn-press inline-flex items-center gap-1 h-7 px-3 rounded-lg text-xs font-semibold transition-[background-color,border-color,color,transform,opacity] duration-150 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer ${
                     isAccepted
                       ? "bg-emerald-600 text-white shadow-xs"
                       : isDark
@@ -445,7 +490,7 @@ export function AgentProposalListSection({
                 <button
                   type="button"
                   onClick={() => onStartEdit(proposal)}
-                  className={`agent-btn-press inline-flex items-center gap-1 h-[30px] px-3 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                  className={`agent-btn-press inline-flex items-center gap-1 h-7 px-3 rounded-lg text-xs font-semibold transition-[background-color,border-color,color,transform] duration-150 cursor-pointer ${
                     isEdited
                       ? "bg-teal-600 text-white shadow-xs"
                       : isDark
@@ -460,7 +505,7 @@ export function AgentProposalListSection({
                 <button
                   type="button"
                   onClick={() => onDecision(proposal.id, "rejected")}
-                  className={`agent-btn-press inline-flex items-center gap-1 h-[30px] px-3 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                  className={`agent-btn-press inline-flex items-center gap-1 h-7 px-3 rounded-lg text-xs font-semibold transition-[background-color,border-color,color,transform] duration-150 cursor-pointer ${
                     isRejected
                       ? "bg-slate-600 text-white"
                       : isDark

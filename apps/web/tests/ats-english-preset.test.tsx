@@ -1,0 +1,283 @@
+import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
+import test, { after, afterEach } from "node:test";
+import { setImmediate as nextTurn } from "node:timers/promises";
+import { Window } from "happy-dom";
+
+const cssHooks = registerHooks({
+  load(url, context, next) {
+    return url.endsWith(".css") ? { format: "module", source: "", shortCircuit: true } : next(url, context);
+  },
+});
+import {
+  createDefaultResumeView,
+  createDemoFactBase,
+  projectResume,
+  type ResumeView,
+} from "@better-me/core";
+import { createInitialDocument } from "@better-me/storage";
+
+const dom = new Window({ url: "http://ats-preset-fixture.invalid" });
+const React = await import("react");
+const globals = {
+  window: dom,
+  document: dom.document,
+  navigator: dom.navigator,
+  localStorage: dom.localStorage,
+  HTMLElement: dom.HTMLElement,
+  Element: dom.Element,
+  Node: dom.Node,
+  React,
+  IS_REACT_ACT_ENVIRONMENT: true,
+  getComputedStyle: dom.getComputedStyle.bind(dom),
+  requestAnimationFrame: dom.requestAnimationFrame.bind(dom),
+  cancelAnimationFrame: dom.cancelAnimationFrame.bind(dom),
+};
+const descriptors = new Map(Object.keys(globals).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
+for (const [key, value] of Object.entries(globals)) {
+  Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
+}
+
+const { createElement: h, act } = React;
+const { createRoot } = await import("react-dom/client");
+const {
+  activateAtsEnglishPreset,
+  createMemoryPresetStore,
+  deactivateAtsEnglishPreset,
+  toggleAtsEnglishPreset,
+} = await import("../src/lib/ats-english-preset");
+const { ResumeStudioHeader } = await import("../src/components/resume/ResumeStudioHeader");
+const { ResumeDesignPanel } = await import("../src/components/ResumeDesignPanel");
+const { ResumePreview } = await import("../src/components/ResumePreview");
+const { UiPreferencesProvider } = await import("../src/lib/ui-preferences");
+
+let root: ReturnType<typeof createRoot> | undefined;
+async function flush(action: () => void = () => {}) {
+  await act(async () => {
+    action();
+    await nextTurn();
+  });
+}
+
+afterEach(async () => {
+  if (root) await flush(() => root!.unmount());
+  root = undefined;
+  dom.document.body.replaceChildren();
+  dom.localStorage.clear();
+});
+
+after(async () => {
+  cssHooks.deregister();
+  await dom.happyDOM.close();
+  for (const [key, descriptor] of descriptors) {
+    if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+    else Reflect.deleteProperty(globalThis, key);
+  }
+});
+
+test("toggleAtsEnglishPreset sets en-ats mode and restores previous locale, template, and photo visibility", () => {
+  const store = createMemoryPresetStore();
+  const base = createDemoFactBase("2026-11-28T00:00:00.000Z");
+  const initial: ResumeView = {
+    ...createDefaultResumeView(base, "2026-11-28T00:00:00.000Z"),
+    locale: "zh",
+    templateId: "editorial",
+    profileVisibility: { education: false, photo: true },
+  };
+
+  const active = activateAtsEnglishPreset(initial, store, "2026-11-28T00:01:00.000Z");
+  assert.equal(active.resumePreset, "ats-en");
+  assert.equal(active.locale, "en");
+  assert.equal(active.templateId, "en-ats");
+  assert.equal(active.profileVisibility?.photo, false);
+  assert.equal(active.profileVisibility?.education, false);
+
+  const restored = deactivateAtsEnglishPreset(active, store, "2026-11-28T00:02:00.000Z");
+  assert.equal(restored.resumePreset, "default");
+  assert.equal(restored.locale, "zh");
+  assert.equal(restored.templateId, "editorial");
+  assert.equal(restored.profileVisibility?.photo, true);
+  assert.equal(restored.profileVisibility?.education, false);
+
+  const unkeyed: ResumeView = {
+    ...createDefaultResumeView(base),
+    id: "resume-unkeyed",
+    locale: "zh",
+    templateId: "sidebar",
+    profileVisibility: undefined,
+  };
+  const activeUnkeyed = toggleAtsEnglishPreset(unkeyed, store);
+  assert.equal(activeUnkeyed.profileVisibility?.photo, false);
+  const restoredUnkeyed = toggleAtsEnglishPreset(activeUnkeyed, store);
+  assert.equal(restoredUnkeyed.locale, "zh");
+  assert.equal(restoredUnkeyed.templateId, "sidebar");
+  assert.equal(restoredUnkeyed.profileVisibility, undefined);
+});
+
+test("ResumeStudioHeader and ResumeDesignPanel share one-click EN ATS preset toggle and restore", async () => {
+  const doc = createInitialDocument();
+  doc.resumeViews[0] = {
+    ...doc.resumeViews[0]!,
+    locale: "zh",
+    templateId: "clean-modern",
+    profileVisibility: { education: false, photo: true },
+  };
+  let latestView = doc.resumeViews[0]!;
+
+  function Harness() {
+    const [view, setView] = React.useState(latestView);
+    const update = (next: ResumeView) => {
+      latestView = next;
+      setView(next);
+    };
+    return h(
+      UiPreferencesProvider,
+      { initialPreferences: { locale: "zh", theme: "light" } },
+      h(ResumeStudioHeader, {
+        t: (zh: string) => zh,
+        doc: { ...doc, resumeViews: [view] },
+        activeResume: view,
+        visibleFacts: doc.factBase,
+        issues: [],
+        issueNavigation: null,
+        matchReadinessReason: undefined,
+        autoSaveSettings: { enabled: true, trigger: "idle", delayMs: 1000 },
+        setAutoSaveSettings: () => {},
+        autoSavePreferenceError: undefined,
+        status: { kind: "saved", message: "已保存" },
+        focused: false,
+        setFocused: () => {},
+        llmConfig: { provider: "deepseek", apiKey: "", baseUrl: "", model: "deepseek-chat" },
+        isMenuOpen: false,
+        setIsMenuOpen: () => {},
+        onSelectResumeView: () => {},
+        onUpdateResume: update,
+        onEditDocument: () => {},
+        onFlush: () => {},
+        onNavigateToIssue: () => {},
+        onConfirmMetric: () => {},
+        onConfirmAllMetrics: () => {},
+        onSetResumeLocale: locale => update({ ...view, locale }),
+        onOpenResumeDiscovery: () => {},
+        onOpenJobSearch: () => {},
+        onOpenBackgroundWatch: () => {},
+        onOpenSkillAtlas: () => {},
+        onOpenInventory: () => {},
+        onOpenTranslation: () => {},
+        onOpenAtsDiagnostics: () => {},
+        onOpenHistory: () => {},
+        onOpenImportModal: () => {},
+        onRefreshJobRecommendations: () => {},
+        onExportBackup: () => {},
+        onExportJsonResume: () => {},
+        onExportInteractivePortfolio: () => {},
+        onTriggerRestoreFile: () => {},
+        onDeleteResumeView: () => {},
+        onResetDemo: () => {},
+        onSetPage: () => {},
+      }),
+      h(ResumeDesignPanel, { view, factBase: doc.factBase, onChange: update }),
+    );
+  }
+
+  const host = dom.document.createElement("main");
+  dom.document.body.append(host);
+  root = createRoot(host);
+  await flush(() => root!.render(h(Harness)));
+
+  const headerBtn = host.querySelector<HTMLButtonElement>('.studio-document-bar [data-preset-toggle="ats-en"]');
+  const designBtn = host.querySelector<HTMLButtonElement>('.resume-design-panel [data-preset-toggle="ats-en"]');
+  assert.ok(headerBtn);
+  assert.ok(designBtn);
+  assert.equal(headerBtn.getAttribute("aria-pressed"), "false");
+  assert.equal(designBtn.getAttribute("aria-pressed"), "false");
+
+  // Activate from header
+  await flush(() => headerBtn.click());
+  assert.equal(latestView.resumePreset, "ats-en");
+  assert.equal(latestView.locale, "en");
+  assert.equal(latestView.templateId, "en-ats");
+  assert.equal(latestView.profileVisibility?.photo, false);
+  assert.equal(headerBtn.getAttribute("aria-pressed"), "true");
+  assert.equal(designBtn.getAttribute("aria-pressed"), "true");
+
+  // Deactivate from design panel -> restores original view settings
+  await flush(() => designBtn.click());
+  assert.equal(latestView.resumePreset, "default");
+  assert.equal(latestView.locale, "zh");
+  assert.equal(latestView.templateId, "clean-modern");
+  assert.equal(latestView.profileVisibility?.photo, true);
+});
+
+test("ResumePreview shows ATS checklist and translation trigger when EN translations are missing, and keeps en-ats text selectable", async () => {
+  const base = createDemoFactBase("2026-11-28T00:00:00.000Z");
+  base.profile.displayName = { zh: "测试候选人" }; // Missing English translation
+  const view: ResumeView = {
+    ...createDefaultResumeView(base),
+    resumePreset: "ats-en",
+    locale: "en",
+    templateId: "en-ats",
+    profileVisibility: { education: false, photo: false },
+  };
+  const projected = projectResume(base, view);
+  let translationOpened = 0;
+
+  const host = dom.document.createElement("main");
+  dom.document.body.append(host);
+  root = createRoot(host);
+  await flush(() =>
+    root!.render(
+      h(
+        UiPreferencesProvider,
+        { initialPreferences: { locale: "zh", theme: "light" } },
+        h(ResumePreview, {
+          resume: projected,
+          view,
+          factBase: base,
+          onOpenTranslation: () => {
+            translationOpened += 1;
+          },
+        }),
+      ),
+    ),
+  );
+
+  const checklist = host.querySelector(".bm-ats-checklist");
+  assert.ok(checklist);
+  assert.ok(checklist.classList.contains("no-print"), "checklist must stay non-printable");
+  assert.equal(host.querySelector('[data-checklist-id="jd-keywords"]'), null);
+  assert.equal(
+    host.querySelector('[data-checklist-id="english-coverage"]')?.getAttribute("data-status"),
+    "warn",
+  );
+
+  const translateBtn = host.querySelector<HTMLButtonElement>('[data-ats-translate-trigger="true"]');
+  assert.ok(translateBtn, "should surface translation prompt button when English is missing");
+  await flush(() => translateBtn.click());
+  assert.equal(translationOpened, 1);
+
+  // When JD text is provided, jd-keywords item appears; and en-ats print sheet keeps selectable DOM text without images
+  await flush(() =>
+    root!.render(
+      h(
+        UiPreferencesProvider,
+        { initialPreferences: { locale: "zh", theme: "light" } },
+        h(ResumePreview, {
+          resume: projected,
+          view,
+          factBase: base,
+          targetJdText: "Requires TypeScript, React, Node.js, PostgreSQL",
+          onOpenTranslation: () => {
+            translationOpened += 1;
+          },
+        }),
+      ),
+    ),
+  );
+
+  assert.ok(host.querySelector('[data-checklist-id="jd-keywords"]'));
+  const sheet = host.querySelector(".resume-sheet.resume-template-en-ats");
+  assert.ok(sheet);
+  assert.equal(sheet.querySelector("img"), null);
+  assert.match(sheet.textContent ?? "", /测试候选人/);
+});

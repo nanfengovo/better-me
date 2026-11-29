@@ -2,6 +2,7 @@ import { CoachStateSchema, type CoachState } from "./types";
 import { createCoachState } from "./state";
 import { createOwnedRecords, OwnedRecordConflict } from "../../services/owned-records";
 import { currentPrincipal } from "../identity";
+import { isStaticPublicPreview } from "../runtime-mode";
 
 export class CoachStorageConflict extends Error {
   constructor() { super("另一窗口已修改成长记录。本页内容未覆盖对方记录，请先下载备份，再读取已保存版本。"); this.name = "CoachStorageConflict"; }
@@ -98,7 +99,7 @@ const legacyRepository = new IndexedDbCoachRepository();
 let owned: { owner: string; repository: CoachRepository } | undefined;
 export function captureCoachRepository(): CoachRepository {
   const owner = currentPrincipal()?.id;
-  if (!owner) return legacyRepository; // Standalone/isolated integrations; main.tsx requires login first.
+  if (!owner || isStaticPublicPreview()) return legacyRepository; // Static preview & standalone integrations stay local in IndexedDB.
   if (owned?.owner === owner) return owned.repository;
   const records = createOwnedRecords("growth");
   const save = async (key: string, expected: number, value: CoachState) => {

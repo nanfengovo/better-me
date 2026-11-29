@@ -10,6 +10,7 @@ import {
   type LinkedExperienceEvidence,
 } from "../lib/skill-evidence-graph";
 import { Button, EmptyState, PageHeader, SegmentedControl, StatusPill } from "../design-system";
+import "./skill-evidence-atlas.css";
 
 export interface SkillEvidenceAtlasProps {
   factBase: FactBase;
@@ -89,14 +90,16 @@ export function SkillEvidenceAtlas({
 
   function renderExperienceCard(exp: LinkedExperienceEvidence) {
     return (
-      <article key={exp.experienceId} className="bm-evidence-exp-card">
+      <article key={exp.experienceId} className="bm-evidence-exp-card" data-included={exp.includedInResume}>
         <header className="bm-evidence-exp-head">
-          <div className="min-w-0">
-            <strong>{exp.org} · {exp.title}</strong>
-            <small>{exp.period}</small>
+          <div className="bm-evidence-exp-identity">
+            <strong>{exp.org}</strong>
+            {exp.title && <span className="bm-evidence-exp-role">{exp.title}</span>}
+            {exp.period && <small>{exp.period}</small>}
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
             <Button
+              className="bm-evidence-exp-toggle"
               variant={exp.includedInResume ? "tinted" : "secondary"}
               size="xs"
               aria-pressed={exp.includedInResume}
@@ -106,6 +109,11 @@ export function SkillEvidenceAtlas({
               {exp.includedInResume ? t("已写入简历", "In resume") : t("未选入", "Excluded")}
             </Button>
           </div>
+          {exp.techStack.length > 0 && (
+            <ul className="bm-evidence-exp-tech">
+              {exp.techStack.slice(0, 5).map((tech, index) => <li key={`${tech}-${index}`}>{tech}</li>)}
+            </ul>
+          )}
         </header>
         {exp.claims.length > 0 && (
           <div className="bm-evidence-claims">
@@ -116,7 +124,6 @@ export function SkillEvidenceAtlas({
                   checked={claim.includedInResume}
                   aria-label={t(`在当前简历中包含要点：${claim.text.slice(0, 24)}`, `Include claim in resume: ${claim.text.slice(0, 24)}`)}
                   onChange={() => onViewChange(toggleClaimInResumeView(factBase, view, exp.experienceId, claim.claimId))}
-                  style={{ marginTop: 3 }}
                 />
                 <div className="bm-evidence-claim-copy">
                   <span>{claim.text}</span>
@@ -132,7 +139,7 @@ export function SkillEvidenceAtlas({
                     {onJumpToAnchor && (
                       <button
                         type="button"
-                        className="bm-inline-bubble-btn"
+                        className="bm-evidence-claim-edit"
                         onClick={() => {
                           onClose();
                           onJumpToAnchor(`claim:${claim.claimId}`);

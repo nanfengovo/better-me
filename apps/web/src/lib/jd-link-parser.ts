@@ -1,4 +1,4 @@
-import { extractJdLink, extractJdLinkWithAutoBrowser, isJdLinkOnly, type JdImportResult } from "./jd-import";
+import { extractJdLink, extractJdLinkWithAutoBrowser, isJdLinkOnly, normalizeJobShare, type JdImportResult } from "./jd-import";
 import { JdExtractionError } from "./jd-errors";
 import type { JdProvenance } from "./jd-source";
 import type { PlatformDetailLocations } from "@better-me/source-adapters/platform-detail-locations";
@@ -81,8 +81,8 @@ export function cleanPlatformTitle(rawTitle: string): { title: string; company?:
   // Strip leading action words like 招聘 / 诚聘 / 急聘
   text = text.replace(/^(?:诚聘|招聘|急聘|热招|急招)\s*/g, "").trim();
 
-  // Pattern: 职位名称_公司名称招聘 or 职位名称-公司名称 or 职位名称 某某公司
-  const delimiterMatch = text.match(/^(.*?)\s*[_—|-]\s*(.*?)(?:招聘)?$/);
+  // Pattern: 职位名称_公司名称招聘 or 职位名称-公司名称 or 职位名称 某某公司 (avoid splitting numeric ranges like 40k-60k)
+  const delimiterMatch = text.match(/^(.*?)\s*(?:[_—|]|(?<![\dkK千万元])-(?!\d))\s*(.*?)(?:招聘)?$/);
   if (delimiterMatch) {
     const part1 = delimiterMatch[1]!.trim();
     const part2 = delimiterMatch[2]!.trim();
@@ -103,6 +103,13 @@ export function cleanPlatformTitle(rawTitle: string): { title: string; company?:
   if (spaceMatch) {
     text = spaceMatch[1]!.trim();
     extractedCompany = extractedCompany || spaceMatch[2]!.trim();
+  }
+
+  // Pattern: 某公司(高薪)?诚聘职位名称
+  const hiringMatch = text.match(/^([^\s，。！？【】]{2,20}(?:公司|企业|集团|科技|网络|工作室|实验室|有限[^\s]*))(?:高薪)?(?:诚聘|急聘|招聘)\s*(.+)$/);
+  if (hiringMatch) {
+    extractedCompany = extractedCompany || hiringMatch[1]!.trim();
+    text = hiringMatch[2]!.trim();
   }
 
   // Clean trailing "招聘"
@@ -146,8 +153,8 @@ export function parseJobTextHeuristics(
 
   // 3. Extract from raw share input (e.g. mobile share text)
   if (rawInput && (!title || !company || !location || !salary)) {
-    // Isolate the header segment before salary, location, or responsibilities
-    const headerSegment = rawInput.split(/(?:薪资|地点|工作地点|工作城市|岗位职责|工作职责|任职要求|任职资格|职位描述|福利待遇|职责|要求|https?:\/\/)/i)[0]?.trim() || "";
+    // Isolate the header segment before punctuation, salary tokens, location, or responsibilities
+    const headerSegment = rawInput.split(/(?:[！!，,。；;]|薪资|地点|工作地点|工作城市|岗位职责|工作职责|任职要求|任职资格|职位描述|福利待遇|职责|要求|\d+(?:\.\d+)?\s*[kK千万元]?\s*[-~至到/]\s*\d+|https?:\/\/)/i)[0]?.trim() || "";
     if (headerSegment) {
       const headerCleaned = cleanPlatformTitle(headerSegment);
       if (!title && headerCleaned.title && !isLikelyCityName(headerCleaned.title)) title = headerCleaned.title;
@@ -278,6 +285,14 @@ export async function extractAndParseJobLink(
     throw new Error("请粘贴岗位分享链接或招聘信息。");
   }
 
+  let hasSupportedJobLink: boolean;
+  try {
+    normalizeJobShare(trimmed);
+    hasSupportedJobLink = true;
+  } catch {
+    hasSupportedJobLink = false;
+  }
+
   let importResult: JdImportResult | null = null;
   let importError: Error | null = null;
 
@@ -288,10 +303,16 @@ export async function extractAndParseJobLink(
       importResult = await extractJdLink(trimmed, options.signal, options.mode || "static");
     }
   } catch (err) {
+    if (options.signal.aborted) {
+      options.signal.throwIfAborted();
+    }
     if (options.mode === "browser" && err instanceof JdExtractionError && err.failure.code === "service_unavailable") {
       try {
         importResult = await extractJdLinkWithAutoBrowser(trimmed, options.signal);
       } catch (autoErr) {
+        if (options.signal.aborted) {
+          options.signal.throwIfAborted();
+        }
         importError = autoErr instanceof Error ? autoErr : new Error(String(autoErr));
       }
     } else {
@@ -311,11 +332,16 @@ export async function extractAndParseJobLink(
     return heuristics;
   }
 
-  if (importError instanceof JdExtractionError && ["login_required", "verification_required", "job_mismatch", "unavailable"].includes(importError.failure.code)) {
+  options.signal.throwIfAborted();
+
+  // Never synthesize a full JD from a share-blurb teaser when a job link failed extraction.
+  if (hasSupportedJobLink) {
+    throw importError || new Error("未能成功读取岗位链接，请确认链接有效或直接粘贴完整 JD 正文。");
+  }
+  if (importError instanceof JdExtractionError && importError.failure.code !== "invalid_link") {
     throw importError;
   }
-  // If extraction failed because of unsupported domain or plain text with link:
-  // Check if user pasted job description text or mobile share containing text
+  // Only fall back to local text heuristics when the user pasted plain JD text (no supported job URL).
   if (trimmed.length >= 20 && !isJdLinkOnly(trimmed)) {
     const heuristics = parseJobTextHeuristics(input, input, null);
     return heuristics;
