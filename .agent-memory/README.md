@@ -11,6 +11,8 @@
 | `decisionLog.md` | 已拍板决策 | 有取舍时 | **只追加** |
 | `projectbrief.md` | 产品边界 | 很少 | 改写 |
 | `careerObjectives.md` | 求职目标 / 红线 / 人设 | 少 | 改写，禁止贴聊天 |
+| `targetCompanies.md` | 目标公司清单与流水线状态（私有） | 冲刺期每天 | 改写表格行 |
+| `englishInterviewSprint.md` | 7 天外企面试英语高频特训与打卡（私有） | 冲刺期每天 | 改写模块与打卡表 |
 | `factBase.md` | 工作经历与开源事实（STAR） | 常（加项目/量化） | 改写段落；按经历分节 |
 | `resumeGuidelines.md` | 改简历硬规则 | 少 | 改写 |
 | `careerStrategy.md` | **索引页**（兼容旧引用） | 结构变时 | 只链到上面三份，不堆正文 |

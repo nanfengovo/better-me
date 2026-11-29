@@ -57,6 +57,8 @@ tmp/
 .agent-memory/factBase.md
 .agent-memory/resumeGuidelines.md
 .agent-memory/careerStrategy.md
+.agent-memory/targetCompanies.md
+.agent-memory/englishInterviewSprint.md
 *.private.*
 *.personal.*
 *.backup.json

@@ -1,5 +1,171 @@
 # Progress
 
+## macOS Sequoia 桌面 OS、真机镜像与 `phone-use` 视觉岗位采集（`v1.5.0` 发布准备） · 2026-11-29
+
+- [x] **macOS Sequoia 桌面 OS 视觉与交互重构**：上线 Sequoia 航拍动态壁纸、桌面小组件层、Windowed Launchpad、Genie 最小化动效、灵动岛实时定价同步与自由宽度 Agent 侧栏。
+- [x] **真机镜像（iPhone Continuity + Android scrcpy）**：落地 macOS `iPhone 镜像` ScreenCaptureKit 窗口穿透与零焦点远程控制，以及 Android `adb + scrcpy` 实时视频流与触控键鼠控制。
+- [x] **常驻 Apple Vision + OpenCV `phone-use` 视觉岗位采集**：通过常驻 Swift Apple Vision OCR（`.accurate`）与 OpenCV 守护进程实现约 708ms/屏热态识别，支持 BOSS直聘 / 51JOB / 猎聘 / LinkedIn / 智联招聘自主启动、严格只读列表/详情采集、人工接管门禁与可展开双栏岗位详情检视器。
+- [x] **`v1.5.0` 推送前 CI、桌面单测与仓库卫生收口**：修复 `agent-host` 7 处 ESLint 告警、补齐 `apps/desktop/tests/lifecycle.test.cjs` 镜像桥接 VM 桩、清理残余安全保存临时文件并脱敏记忆库中的个人求职参数。
+
+## 北极星对齐与求职冲刺启动 · 2026-11-28
+
+- [x] 写入北极星与取舍：`docs/planning/north-star-2026-11-28.md`；同步 `projectbrief.md`、`docs/ROADMAP.md`、`CONTEXT.md`（满意标准 / 保底 Offer / 目标公司清单）与 `decisionLog.md`。
+- [x] 切片 A1 初稿（私有）：`careerObjectives.md`（红线、加权满意项、保底定义、冲刺计划）、`targetCompanies.md`（分层目标公司清单与渠道）。
+- [x] 本人确认核心求职条件并启动英语面试特训（个人城市、年限、薪资底线、英语准备与到岗节奏等具体细节仅保存于私有未入库文件 `careerObjectives.md`、`targetCompanies.md` 与 `englishInterviewSprint.md`，不进 Git）。
+- [ ] 本人提供真实简历 / 工作与项目经历 → 沉淀私有 `factBase.md`，再定稿一页 ATS 英文简历与个人版 1 分钟英文自我介绍（坚持零虚构）。
+- [ ] 逐家官网核实目标公司当前在招岗位并更新私有清单状态。
+- [ ] 一周跑通后，把目标公司清单迁入机会库 / 关注公司（复用官方 ATS 适配器）。
+- [ ] 切片 B1：每日成长循环。
+
+## `/swarm` 全站实机侧边浏览器 QA 巡检与 Batch 1–4 修复同步 · 2026-11-28
+
+- [x] **Batch 1（Shell / 登录 / 简历 / 机会 / 成长 / 知识中心 / Agent）**：修复登录页移动端滚动锁死、暗黑模式缺失覆盖、`VersionHistoryPanel` / `MockInterviewPanel` 语义 Token 化、`DesktopWindow` 捕获期 Escape / 浮层边界 / 英文标签 / 固定侧边 Dock 留空、`FactEditor` 删除清理与英文项目名编辑、`ContinuityHomeWorkspace` 未截断待跟进计数、`OpportunityWorkspace` 3D 卡片切换与 Atelier Light 对比度、`KnowledgeHubWorkspace` 移除前确认（`useConfirmOrFallback`）及 `AgentSidebar` / `JdMatchDrawer` / `JobSearchConversation` IME 与安全链接加固。
+- [x] **Batch 2（Atlas Core / 通勤 / 租房 / 生活微环境）**：修复 `countryName("unknown")` 崩溃、外企国家子胶囊、无锚点距离筛选守卫、`清空勾选`、Modal 堆叠与捕获期 Escape 顺序、MapLibre 主题与图层标签同步、Cesium 3D 锚点/等时圈/点选对齐、`/api/network/living-amenities?refresh=1` 强制刷新、`pickingMode` 异步逆地理竞态防护及 `/api/network/amap-key` 状态预热。
+- [x] **Batch 3 & Batch 4（实机侧边浏览器暴露的布局、网关与像素缺陷）**：修复 `.atlas-ch-panel` Flex 挤压至 `25px` 的 P0 缺陷、`.atlas-spatial-lens-bar` 顶部 4px 裁切、地图右下角图层/缩放 HUD 与 MapLibre 导航控件间距、`POST /api/network/commute-routes` 跨城 `ZodError` `HTTP 400` 与回环别名（`MAX_DAILY_COMMUTE_STRAIGHT_KM = 150` + 跨城「跨城免算」徽章 + 房源矩阵本地优先/跨城「跨城/—」与表头防裁切）、全库 `≤30m/45m/60m` 通勤筛选与计数同步、`FactEditor` 亮色计数徽章、`DesktopShell` 顶栏防泄露与 `mainHidden` 复位、灵动岛/Resume 顶栏/`换宠`/系统设置 `⌘K` 与窄屏入口、`SelectMenu` 视口上翻、机会看板全宽与全局冲突 Toast。
+- [x] **双端全量验证与同步**：`pnpm typecheck` 20/20、变更文件 `eslint --max-warnings 0` 0 告警、受影响单测与新增跨城/回环回归测试全绿、双实机侧边浏览器两轮回归（Shell/Resume/Settings/Opportunities **8/8** + Atlas/Commute/Housing **5/5** + 4 项像素复验全过，0 控制台错误）、`pnpm build` 11/11、`pnpm test:desktop` 34/34、`pnpm desktop:dist -- --dir`、严格 `codesign`、`pnpm desktop:smoke`（`rendererMounted: true`, `recruitmentReady: true`）及 `../BetterMe.app` 原子同步全部通过（旧包备份于 `output/.app-backups/browser-qa-fixes-20261128/BetterMe.app`）。
+
+## 外企全链路求职优化（P0–P3） · 2026-11-28
+
+- [x] **P0 在华外企识别与专属视图**：备份本机 `jobs.sqlite` 至 `output/.app-backups/jobs-sqlite-pre-mnc-controllers-20261128.sqlite`，通过官方 `/api/v1/companies/controllers/preview → confirm` 写入 104 家外企可审计控股方记录（72/72 公开证据页 HTTP 200 实测，0 失败，`revision 7256`），已核实外企由 `326 → 430` 家、外企岗位由 `1,179 → 2,373` 岗（在华外企 `293 → 490` 岗）；前端上线「外企视角」（在华外企 / 可远程 APAC / 海外岗位）与美企/欧企/日韩/港新台子筛选，修复点选国家后胶囊消失问题。
+- [x] **P1 在华外企官网直招精选包**：联网实测后在 `config/sources/catalog.json` 汇集 15 家确有中国/Remote-APAC 岗位的官网源（SmartRecruiters CN 6 家 + Greenhouse 9 家）；在 `SourceCatalogPanel.tsx` / `AtlasSourcesPanel.tsx` 新增「在华外企精选」分组、一键「安装整包」（默认上海/北京/深圳/苏州/杭州/成都/Remote-APAC 本地范围）与单源启停开关（20/20 PASS）。
+- [x] **P2 外企决策信号（JD 原文提取与筛选）**：新增 `packages/opportunities/src/foreign-signals.ts` 并接入 `query.ts` / `query-index.ts` / `query-output.ts`（惰性 `WeakMap` 缓存与零编造否定/产品/客户句防护），提取正编/外包、混合办公天数、英文工作环境、研发中心/全球支持/区域销售及原文摘录；全库实测 2,364 岗命中明确原文信号；卡片徽章、详情原文摘录与快捷筛选全部接通（64/64 + 126/126 PASS）。
+- [x] **P3 外企投递闭环（英文 ATS 简历模式 + 英文模拟面试）**：`ResumeViewSchema` 新增可选 `resumePreset: "ats-en"`，顶栏与设计面板支持一键切换并可还原、缺英文时直达防编造翻译弹窗、预览内置 `AtsEnglishChecklist.tsx`（94/94 PASS）；模拟面试新增向后兼容 `interviewLanguage`（`zh`/`en`）与 `interviewTrack`（`technical`/`behavioral`/`mixed`），非默认模式独立指纹与幂等键、英文 STAR 行为面与英文回执保持逐字引用/防编造校验并打通训练营英文复练（后端+评测门禁 21/21、前端 22/22 PASS）。
+- [x] **全仓验证与双端交付**：`pnpm lint` 0 告警、`pnpm typecheck` 20/20、`pnpm test:desktop` 34/34、`pnpm desktop:build`、`pnpm desktop:dist -- --dir`、`app.asar` 逐字节校验、严格 `codesign`、`pnpm desktop:smoke`（`rendererMounted: true`, `recruitmentReady: true`）与相邻 `../BetterMe.app` 原子同步全部通过（旧包备份于 `output/.app-backups/mnc-fullchain-20261128/BetterMe.app`）。
+
+## 岗位地图通勤方式、等时圈、黄金居住圈与租房对比模块 · 2026-11-28
+
+- [x] **通勤与租房纯领域引擎（`@better-me/opportunities`）**：在 `packages/opportunities/src/commute-housing.ts` 实现 `wgs84ToGcj02` / `gcj02ToWgs84Coord`、`quantizeOriginGrid100m`、国内核心城市地铁枢纽拓扑与 L1 离线估算 `evaluateLocationCommuteL1` / `evaluateJobCommute`（严格隔离城市质心与远程岗位）、地铁走廊拉伸等时圈 `buildCommuteIsochroneGeoJson`、多目标黄金居住圈 `computeHousingSweetSpots`、房源剪藏文案解析 `parseHousingClipText` 及 Offer 扣租可支配净值/有效时薪模型 `evaluateWorklifeEconomics`（`commute-housing.test.ts` 6/6 PASS）。
+- [x] **双模通勤路由与生活微环境网关（Web + Desktop 共用）**：新增 `apps/web/server/commute-router.ts`（高德路径规划 + 5 分钟失效 Key 熔断 + OSRM 公开路网限速校准 + L1 离线地铁/曲折系数兜底 + 7 天 `0600` 100m 网格缓存）与 `apps/web/server/living-amenities.ts`（Overpass 周边交通/餐饮/商超/公园健身/医疗计数 + 220m 内高架/铁路/变电站/施工客观距离提示），挂载至 `network-proxy.ts`（`commute-and-amenities-server.test.ts` 5/5 PASS）。
+- [x] **MapLibre & Cesium 空间图层渲染**：新增 `commute-housing-layers.ts` 并在 `MapLibrePrototype.tsx` 与 `cesium-runtime.ts` 接入等时圈色带、实虚分色通勤路线与换乘站点、黄金居住圈高亮环、私有锚点与状态分色候选房源标记及地图点击坐标拾取（`atlas-commute-housing-layers.test.ts` 6/6 PASS、`atlas-map-renderer.test.tsx` 12/12 PASS、`atlas-cesium-runtime.test.ts` 6/6 PASS）。
+- [x] **三透镜交互工作台与岗位详情联动**：新增 `commute-housing-storage.ts`（账号隔离 `privateStorage` 持久化并无损迁移旧 `better-me:atlas-anchor:v1`）、`AtlasCommuteHousingPanel.tsx`、`AtlasLivingEnvCard.tsx` 与 `use-atlas-commute-housing.ts`，接入 `AtlasWorkspace.tsx`、`AtlasJobDetail.tsx`、`AtlasJobCardContent.tsx` 与 `card-badges.ts`（`atlas-commute-housing-ui.test.tsx` 6/6 PASS）。
+- [x] **全量验证与双端交付**：全仓 `pnpm typecheck` 20/20、17 个新增/变更源码文件 ESLint 0 告警、9 组地图与网关回归测试 161/161 PASS、`pnpm test:desktop` 34/34 PASS、`pnpm build` 11/11、`pnpm desktop:build`、`pnpm desktop:dist -- --dir`、严格 `codesign`、`pnpm desktop:smoke`（`rendererMounted: true`, `recruitmentReady: true`）及 `../BetterMe.app` 原子同步全部通过（旧包备份于 `output/.app-backups/commute-housing-20261128/BetterMe.app`）。
+
+## 岗位地图第二轮实景地址扩容与反查防误配加固 · 2026-11-28
+
+- [x] **反查与同企复用防误配加固**：在 `apps/web/server/office-reverse-lookup.ts` 新增 `isAnonymousCompanyPlaceholder`（猎头匿名代称跳过 POI/网页/同企复用，保留 JD 显式街址）、过滤 `map-poi` 中的零售/交通/充电站/银行等非办公类 OSM POI，并在 `buildOsmSearchQueries` 保留括号内园区/基地名；在 `apps/web/src/components/atlas/reverse-office-lookup.ts` 同步拦截匿名公司复用；修复 `apps/job-service/src/background-enrichment.ts` 正则冗余转义；在 `apps/web/tests/atlas-office-reverse-lookup.test.ts` 补齐对应回归测试。
+- [x] **实景多轮地址核验与全量人工复核**：执行同企同城复用、JD 原文街道核验与 OSM Nominatim Top 150 具名企业集群严格实体核验，逐组审核全部 71 组新增记录并撤销唯一 1 处误配（`申美信息` → `申美饮料食品有限公司`，3 岗），地图有效展示办公点由 `56 点 / 371 岗`（最初 `20 点 / 227 岗`）提升至 **65 个真实坐标点 / 789 岗**（`revision 6414`），其余 433 条历史多园区/未证实记录继续隔离。
+- [x] **磁盘空间清理与双端全量验证同步**：按用户确认清理 `output/.app-backups/` 中较早历史打包备份（保留最近 2 份 `BetterMe.app` 与 `jobs-sqlite-pre-repair-20261127.sqlite`）；通过专项单测 34/34、`pnpm test:desktop` 34/34、`pnpm lint` 0 告警、`pnpm typecheck` 20/20、`pnpm desktop:build`、`pnpm desktop:dist -- --dir`、严格 `codesign`、`pnpm desktop:smoke`（`rendererMounted: true`, `recruitmentReady: true`）及 `../BetterMe.app` 原子同步（备份于 `output/.app-backups/address-enrichment-round2-20261128/BetterMe.app`）。
+
+## 岗位地图地址反查分批自动化、猎聘地点补提与历史坐标核验 · 2026-11-28
+
+- [x] **反查引擎与可控分批自动标注（Web + Desktop 共用）**：在 `office-reverse-lookup.ts` 新增 `buildOsmSearchQueries` 中文楼宇/路牌分词、高德无效 Key（`10001`/`10009`）5 分钟熔断缓存、`amapInvalid` 透传、同批去重合并与 50 条批上限；在 `reverse-office-lookup.ts` 增强 `collectKnownCompanyOffices` 品牌名归一复用；在 `AtlasAddressEnrichment.tsx`、`AtlasJobDetailPane.tsx` 与 `AtlasWorkspace.tsx` 落地最多 200 岗连续分批流式反查、实时进度条、暂停保留、高置信自动标注与「仅选高置信」筛选。
+- [x] **猎聘标题地点提取修复**：更新 `packages/source-adapters/src/disclosed-card-fields.ts` 与 `apps/web/server/jd-live-search-cards.ts`，支持在 `locationText` 缺失时安全提取标题 `【城市】`/`【城市-区】` 并过滤非地名标签。
+- [x] **本机岗位库备份与官方 API 审计修复**：先备份 `jobs.sqlite` 至 `output/.app-backups/jobs-sqlite-pre-repair-20261127.sqlite`，经本机 `job-service` 认证接口清零 17 条跨城误标（`17 → 0`）、补回 751 条猎聘 0 地点岗位（`761 → 10`）、通过真实 OSM Photon/Nominatim 交叉核验解除 78 处真实办公楼/园区（146 岗）的历史隔离（397 条多园区猜测继续隔离），地图活跃办公点由 `20 点 / 227 岗` 升至 `56 点 / 371 岗`（`revision 5736`）。
+- [x] **测试、构建与双端同步**：专项测试 79/79、`pnpm test:desktop` 34/34、`pnpm lint` 0 告警、`pnpm typecheck` 20/20、`pnpm desktop:build`、`pnpm desktop:dist -- --dir`、严格 `codesign`、`pnpm desktop:smoke`（`rendererMounted: true`, `recruitmentReady: true`）与相邻 `../BetterMe.app` 原子同步全部通过（旧包备份于 `output/.app-backups/address-pipeline-fix-20261127/BetterMe.app`）。
+
+## 岗位地图沿海滩涂图层序/样式与卫星实景 z12+ 白屏修复 · 2026-11-27
+
+- [x] **根因定位**：对照 Esri 卫星实景、OSM 瓦片与 `openmaptiles` 矢量要素确认南汇东滩右上角为真实潮间带滩涂湿地；定位注入底层 `underlayLayers` 误插在 `basemap:water` 之后导致湿地覆盖海面与公园湖泊，且 `"wetland"` 混入草地亮绿；同时复现卫星模式 `TERRAIN_DEM_TILES` `{z}/{y}/{x}` 坐标颠倒 + 俯视 `pitch=0` 下启用 `setTerrain` 触发 MapLibre `farZ` 视锥裁剪导致 `z12+` 地图全白。
+- [x] **修复与回归测试**：在 `maplibre-styles.ts` 修正 `TERRAIN_DEM_TILES` 为 `{z}/{x}/{y}.png`；在 `MapLibrePrototype.tsx` 调整 `underlayLayers` 插至 `basemap:water` 之前、拆分 `basemap:inject:landcover-wetland` 与程序化 `atlas:wetland-hatch-light/dark` 滩涂纹理、独立 `basemap:hillshade-dem` 源并约束 `setTerrain` 仅在 `pitch > 1` 启用（配合 `pitchend` 同步）；在 `atlas-map-renderer.test.tsx` 补齐图层序、DEM URL 与俯仰地形回归测试（18/18 PASS）。
+- [x] **双端验证与同步**：`pnpm test:desktop` 34/34、`pnpm lint` 0 告警、`pnpm typecheck` 20/20、Chromium 街区/暗色/卫星 `z9.5→13.5` 实机复验、`pnpm desktop:build`、`pnpm desktop:dist -- --dir`、严格 `codesign`、`pnpm desktop:smoke`（`rendererMounted: true`, `recruitmentReady: true`）与相邻 `../BetterMe.app` 原子同步全部通过（旧包备份于 `output/.app-backups/map-wetland-dem-fix-20261127/BetterMe.app`）。
+
+## 全仓架构梳理、100% 逐行审查（Claude 终审）、实机 UI 巡检与第二轮性能优化 · 2026-11-27
+
+- [x] **100% 逐行代码审查与 Claude 终审**：建立 2,217 个源码/配置/脚本/测试文件（408,069 行）零重叠 8 路分片清单并 100.00% 通过校验，经多 Agent 交叉质询与 Claude Opus 终审输出架构蓝图与分级审查裁决（P0=2, P1=376, P2=1,350, P3=785）。
+- [x] **前端实机 UI 巡检**：隔离环境启动三服务并在亮/暗主题 × `1440×900` / `1024×768` / `390×844` 视口实测 8 大界面域，采集 50+ 整窗截图并定位 24 项布局/样式/动画/交互/网络问题根因。
+- [x] **第二轮全栈性能优化与独立复验（44 文件）**：打包成品 `BetterMe.app` 冷启动 `p50` 12,424.5→1,848.5 ms（6.72×，`p95` 13.64×），`SnapshotStore.readTextFile ×20` 127.13→1.92 ms（66.25×），`AgentTaskKernel.listTasks(32)` 63.34→2.81 ms（22.54×），`IdentityService.authenticate ×20` 4.10→0.33 ms（12.34×），`reverseLookupJobOfficesBatch` 23.04→2.45 ms（9.42×），`taskContext(40)` 11.50→1.27 ms（9.09×），Atlas 200 卡片徽章 27.25→3.71 ms（7.36×），`jobs.read-detail` 11.75→2.12 ms（5.54×），前端登录后同步包减少 505.9 KB（`App-*.js` -26.2%），消除 SQLite 全表扫描/临时 B-Tree 与 60fps 空转/同步回流；经 `perf-verifier` 两轮逐行审计、防回滚污染/防哈希绕过复测、`typecheck` 20/20、`lint` 0 告警、桌面 34/34、`job-service` 393/393、双端打包签名冒烟与 `../BetterMe.app` 逐字节同步验证通过。
+- [x] **全仓审查缺陷与前端 21 项 UI 问题并行修复及四轮双端复验（2026-11-27）**：完成 P0-1（内置 IdP 禁接管与防 `subject` 注入）、P0-2（OIDC 网关会话鉴权与服务端 Token/`X-BetterMe-Owner` 注入）、S1–S16/T7–T8（受控出境、浏览器隔离、Broker 集中授权、单次云同意绑定任务与脚本脱敏）、D1–D15/A1–A8/S13–S14/T2–T3/T9（统一 `@better-me/core/grounding`、双语写回隔离、`safeHref()`、岗位库多租户 `owner_id`/中文 Bigram FTS5/Worker 自愈/薪资 `"元"` 换算、桌面与 core `.test.ts` 接入主测试矩阵）及全部 21 项剩余 UI 缺陷修复；实机 Chromium 四轮视觉复验 **24/24 PASS（0 `pageerror`）**，`pnpm build` 11/11、`pnpm typecheck` 20/20、`pnpm lint` 0 警告、`pnpm test:desktop` 34/34、受影响回归 2,600+ 项全绿、性能无回退、`BetterMe.app` 严格签名冒烟与逐字节同步全部通过。
+- [ ] 可选后续：将 `scripts/clean-and-sync-real-atlas.ts` 与 `scripts/test-jd-alignment-zhanghaidong.mjs` 的旧 Git 历史提交执行历史重写并轮换曾暴露的高德 Key；以及按需把 `tests/**` 纳入独立 `tsconfig.test.json` CI 门禁。
+
+## 面向 Personal Career & Growth OS 的深模块与信息架构升级 · 2026-11-26
+
+- [x] **基线保护**：使用 APFS Copy-on-Write 与 SHA-256 清单将工作树（`HEAD` + `tracked.patch` + 96 个未跟踪文件）及两处 `BetterMe.app` 完整备份至 `output/.git-sync-backups/pre-os-upgrade-20261126` 与 `output/.app-backups/pre-os-upgrade-20261126`。
+- [x] **后端内核与 HTTP 路由拆解**：从 `service.ts` 抽离 `inventory-executor.ts`、`conversation-executor.ts`、`project-executor.ts`、`career-tailor-executor.ts`；从 `server.ts` 抽离 `identity/http.ts`、`pricing/http.ts`、`job-search/http.ts`、`runs/legacy-http.ts`；补齐 `evals/graders/semantic-gate.ts` 联合类型收窄，100/100 核心任务单测通过。
+- [x] **前端深模块收敛**：升级 `agent-task-transport.ts` 统一 7 个任务客户端的 SHA-256 幂等摘要、归属校验列表与可取消轮询；新增 `shell-bus.ts` 类型化桌面事件总线；抽离 `ResumeThemeStyles.tsx` 按需加载扩展模板 CSS；拆解 `App.tsx` 为 `use-resume-document-controller.ts`、`use-career-task-bridge.ts`、`command-palette-items.tsx`、`GlobalWorkspaceOverlays.tsx` 与 `ResumeStudioHeader.tsx`。
+- [x] **面试靶向训练闭环与知识中心**：扩展 `@better-me/agent-contracts` `TrainingMockInterviewRefSchema` / `TrainingMockInterviewSourceSchema`，在 `TrainingKits` 与 `server.ts` 实现基于已完成 `mock_interview` 回执的权威核验与版本签名绑定，在 `MockInterviewPanel.tsx` 增加逐题原答诊断卡与「用这条原答练一次」直达 `GrowthWorkspace` → `TrainingKitPanel`；新增 `KnowledgeHubWorkspace.tsx` 统一管理账号取证来源库与精选参考资料。
+- [x] **今日中枢与桌面级导航升级**：新增零自动模型调用的 `ContinuityHomeWorkspace.tsx`（资产就绪度、待续接任务/到期复测/在跟进岗位队列、四大飞轮卡片）；扩展 `workspace-navigation.ts`、`DesktopDock.tsx`、`DesktopAppMenu.tsx`、`DesktopShell.tsx` 支持 `home` 与 `growth` 一级工作台；收敛简历顶栏次级动作至「工具箱」菜单。
+- [x] **全量验证与双端交付**：`pnpm typecheck` 20/20、`pnpm lint` 0 告警、新增 `training-mock-interview-bridge.test.ts` 与 `os-continuity-and-hub.test.tsx` 及桌面/UI 回归测试全部通过，`pnpm desktop:build`、`pnpm desktop:dist -- --dir`、严格签名、`pnpm desktop:smoke`（`rendererMounted: true`, `recruitmentReady: true`）与 `../BetterMe.app` 同步完成。
+
+## 地图优化与办公地址反查模块二次核查与补强 · 2026-11-26
+
+- [x] 对照说明逐项复核源码与构建产物（`building-3d-worker-*.js` 独立打包、桌面端 `server.mjs` 反查路由挂载）、3D 交互 LOD、GPU 城市参考图层、反查四级引擎与前后端闭环。
+- [x] 定位并补强 6 处边界细节：① 轻量 `browseSnapshot` 下通过 `buildReverseLookupInputWithEvidence` 自动按需读取 `/api/v1/atlas/detail` 完整 JD 正文；② `MapLibrePrototype.tsx` 增加 `wheelSettleTimer` 防止极限缩放挡位滚轮后 3D 阴影停留在交互态；③ `AtlasWorkspace.tsx` 对 `handleSearchNearbyCompanyJobs` 补齐 `useCallback`；④ `office-reverse-lookup.ts` 对齐桌面端 `BETTERME_DESKTOP_DATA/jobs` 并以 `0700`/`0600` 权限建目录写缓存；⑤ `resolveAmapApiKey` 在指定 `dataDirectory` 时严格隔离不回退串读主目录旧 Key；⑥ `AtlasAddressEnrichment.tsx` 改为 `${jobId}:${locationId}` 独立行键支持一岗多待查地点，`confirmReversedOfficeCandidate` 对齐跨地区 `countryCode`。
+- [x] 新增真实 loopback `job-service` 端到端集成测试，70/70 相关测试、34/34 桌面测试、变更源码 ESLint、`web`/`job-service` 严格 TypeScript、`vite build`、`BetterMe.app` 隔离冒烟及相邻包签名同步全部通过。
+
+## 全栈性能深度审计与优化 · 2026-11-26
+
+- [x] 通过多路只读研究子代理完成全仓 4 大域性能瓶颈审计，建立 16 项可复现后端/算法基准 + 前端首屏产物基线（首屏急切加载 2,526.6 KB，`App-*.js` 725.8 KB）。
+- [x] 批次 1（`@better-me/opportunities` & `@better-me/job-service`）：`tools.ts` 引入零分配 `validateJsonValue`、`executeSerialized` 与 `stripUndefinedProperties`；`query.ts` 预编译 `CompiledCandidate`、两阶段先精确后模糊评分、charCode 边界判定与复用 `Int32Array` 编辑距离；`browse.ts` 按需缓存 `DetailIndex`；`background-enrichment.ts` 与 `repository.ts` 新增 `createBackgroundEnrichmentIndex` 消除 `importSnapshot` 中 O(N²) 扫描，重写无 `Object.defineProperty` 规范 JSON 序列化，补齐 `nativePrepare` 兼容语句缓存与只读事务快照缓存；`location-catalog.ts` 对国家名按首词与首字符建索引，消除每次 250 条 Unicode 正则扫描。
+- [x] 批次 2（`@better-me/core`、`@better-me/storage`、`@better-me/agent-host`）：`jd-decomposition.ts` 缓存技术词正则并提升内循环常量；`document-diff.ts` / `document-field-restore.ts` / `document-history.ts` 预构建实体查表并用 `structuredClone` 替代 JSON 往返；`career-studio/storage.ts`、`account-dispatch.ts`、`task-journal-store.ts`、`pricing/sqlite-store.ts` 增加索引与 `nativePrepare` 兼容语句缓存并消除 `StudioArtifactStore.list` N+1 查询；`evidence-broker.ts` 预计算行起点并二分查找；`evidence-vectors.ts` / `evidence-retrieval.ts` 增加 BMP 快速切片、IDF 缓存与句柄短路解析；`run-manager.ts` 增量累计输出字节并在落盘后回收终态运行缓冲；`project-context-compiler.ts` 预索引目录摘要。
+- [x] 批次 3（`@better-me/agent-contracts` & `@better-me/web`）：新增 `@better-me/agent-contracts/social-login` 轻量子入口，在 `vite.config.ts` 归拢 `boot-runtime` chunk 并拆分 `skill-evidence-atlas.css` / 动态导入 `lib/recovery`，使 `index.html` 首屏急切加载资源从 **2,526.6 KB** 降至 **1,101.2 KB（-56.4%）**，`App-*.js` 从 **725.8 KB** 降至 **652.4 KB**；引入 `PreviewFollowChannel` 消除预览联动触发的 `App` 整树重渲染；`useDocumentUndo.ts` 合并窗口内跳过 `structuredClone`；`DesktopWindow.tsx` 改为 120ms 首帧节流持久化与释放落盘；`agent-routing.tsx` 加入状态等值门控与页面隐藏期暂停轮询；对 `FactEditor`、`ResumePreview`、`ResumeTemplate`、`TextFormattingField` 实施 `React.memo` 与派生计算缓存。
+- [x] 批次 4（`@better-me/desktop`、`apps/web/server`、`@better-me/source-adapters`）：并行启动 Agent Host 与 Web 服务、释放 IPC 监听器、`recruitment-browser.ts` 采用 `webContentsId` 与主机 Set O(1) 查找；`runtime-gateway.ts` 缓存 `origin` 主机映射与 `realpath`、跳过 `GET/HEAD` 请求体缓冲；`company-intelligence.ts` 改为有界异步合并落盘；`source-adapters` 提升热路径正则/集合并实现单次 HTML AST 解析。
+- [x] 基准与回归验证：`hasConflictingSourceCountry ×500` 313.5→10.6 ms（29.6×）、`UndoStack.record ×200` 23.3→0.3 ms（77.7×）、`jobs.browse-detail ×50` 68.6→10.4 ms（6.6×）、`alignJdWithResume ×50` 42.8→7.6 ms（5.6×）、`jobs.browse-query cold C#` 418.6→123.4 ms（3.4×）、`jobs.browse-query cold unfiltered` 311.8→137.5 ms（2.3×）、`jobs.browse cold` 647.4→396.7 ms（1.6×）、`rankEvidence` 124.4→79.6 ms（1.6×）、`repo.importSnapshot` 2,794.3→2,308.9 ms；全仓 `build` 11/11、`desktop:build` 11/11、`typecheck` 20/20、`lint` 0 告警、`test:desktop` 34/34、`test:resume-quality` 98/98、定向修复回归 62/62、`desktop:dist -- --dir`、`desktop:smoke`（`rendererMounted: true`、`recruitmentReady: true`）、严格签名与相邻 `../BetterMe.app` 原子同步均通过（旧包备份于 `output/.app-backups/perf-optimization-20261126-200125`）。
+
+## 全栈审查四轨闭环修复与优化 · 2026-11-26
+
+- [x] **Track A (`packages/core`, `packages/storage` & 静态质量)**：修复 `packages/opportunities/src/query-index.ts` `prefer-const`，确认 `core`/`storage` 构建与全量测试通过。
+- [x] **Track B (`packages/opportunities`, `packages/source-adapters`, `apps/job-service`)**：修正 `company-controllers-and-compensation-audit.test.ts` HTTP revocation 测试的 `local-http` actorScope 前置确认状态；修复 `application-runtime-worker.ts` 与 `http.ts` 中 `ToolErrorCode`/`SerializedToolResult` 类型错误。540 项相关测试、`eslint --max-warnings 0` 及包构建/类型检查通过。
+- [x] **Track C (`apps/agent-host`)**：加固 `builtin-idp.ts`（64 KiB body 上限与 413、状态 Map TTL+容量上限、`betterme_builtin_idp_browser` HttpOnly/SameSite Cookie 隔离与防劫持 403）、`checkpointer.ts` 跨平台默认数据目录、`pricing/sync-service.ts` 前缀清洗、`credential-encryption.ts` `close` 事件收尾、`pdf2zh-engine.ts` 失败回滚准入、`ephemeral-clone.ts` 禁止 HTTP 重定向、`sources/http.ts` 解析后二次校验与 400/413 映射、`evals` SSRF 防护（400）/脱敏/每 Owner 单飞锁（429）/真实 `modelUsage` 派发（保留 Option A `case.cost` 及既有两项刻意安全引脚），以及 `run-manager.ts`/`server.ts` 退出排空与 JSON Body 错误映射；11 个测试集 81/81 全部通过且 `agent-host` 类型检查/ESLint 0 警告。
+- [x] **Track D (`apps/web`, `apps/desktop`, `.command` 启动器)**：修复 `LoginGlobe.tsx` 首帧负时间戳 `IndexSizeError` 与 Canvas `save/restore` 平衡及拖拽角度保留、`interactive-portfolio-export.ts` 与 `AgentMarkdownRenderer.tsx` 不安全协议过滤、`DesktopShell.tsx`/`DesktopEvalSettings.tsx`/`DesktopSourcesSettings.tsx`/`AtlasWorkspace.tsx` 隐私存储与异常捕获、`VITE_STATIC_PREVIEW` 静态预览模式、App 撤销/重做与 `AutopilotStudioWorkspace.tsx` 非激活态快捷键/定时器隔离、Docker/Desktop 运行时 `/api/network/*` 路由、配置与空坐标检验对齐，以及 `apps/desktop` 内置运行器过滤、`siwc-crypto` IPC 守卫、`media` URL、`pdf-export` 与 Node v24 `.command` 启动器；同步兼容 `previewFollowChannel` 更新。
+- [x] **全仓验证与双端交付**：`pnpm typecheck`（20/20）、`pnpm lint`（0 警告）、`pnpm build`（11/11）、`pnpm desktop:build`、`track-d-workbench-regressions.test.tsx`（8/8）、侧边浏览器实测 `http://localhost:5173/`（0 控制台/网络报错）、`pnpm desktop:dist --dir`（`1.4.2`）、旧包备份（`output/.app-backups/closed-loop-sync-20261126-193456`）、`codesign --verify --deep --strict`、`pnpm desktop:smoke`（`rendererMounted: true`, `recruitmentReady: true`）及 `../BetterMe.app` 双端同步全部通过；记录 `apps/desktop/src/main/hud-window.ts:2` 既有未使用 `path` 导入 lint（超出根 `pnpm lint` 范围，未改动）。
+
+## 地图缩放性能优化与真实四级办公地址反查 · 2026-11-26
+
+- [x] 完成岗位采集 → 存储投影 → 办公地址反查 → 地图渲染全链路梳理。
+- [x] 地图缩放与 3D 渲染深度优化：新增 `building-3d-worker.ts` 将 3D 建筑网格编译迁至后台 Web Worker 并以 Transferable 零拷贝回传；在 `building-3d-scene.ts` 中加入交互期 `setInteracting()` 跳过双 Pass 阴影 FBO 渲染和 `gl.getParameter(FRAMEBUFFER_BINDING)` GPU 同步并切换 Shader `u_motion_lod` 轻量着色，预分配矩阵/相机 TypedArray 消除每帧 GC，延迟首帧运动中编译；在 `MapLibrePrototype.tsx` 将城市参考点由 HTML DOM Marker 改为 GPU 原生 GeoJSON 图层，DPR 上限改为 2，校准滚轮缩放步进与 cubic ease-out，合并 `move/zoom` 投影并量化 `--zoom-progress`；在 `AtlasWorkspace.tsx` 稳定传给地图的 props/回调，移除 `map3d.css` 上层 `backdrop-filter`。
+- [x] 构建真实四级办公地址反查模块：`apps/web/server/office-reverse-lookup.ts` 实现 Tier 1A（JD 原文/已知字段提取）、Tier 1B（BOSS/51JOB/猎聘/智联公开详情页 JSON-LD 与 DOM 提取）、Tier 2（高德 Geocode + `/v3/place/text` POI 含 GCJ-02→WGS-84 与自动降级 Nominatim/Photon，严格拒绝城市/区县质心）、Tier 3（公开网页摘录+真实地理编码，无坐标仅返回线索）、Tier 4（同城同公司已确认办公点复用）及 24h 本地磁盘缓存；挂载 `/api/network/reverse-office-lookup`、`/api/network/reverse-office-lookup-batch` 与 `/api/network/amap-key`（Vite 开发与桌面运行时共用）；移除 `company-intelligence.ts` 的虚假商圈偏移回退；增强 `apps/job-service/src/office-address-provider.ts` 支持高德 `/v3/place/text` POI 自动回退。
+- [x] 前端接通单岗反查（`AtlasReverseOfficePanel.tsx` / `AtlasJobDetail.tsx` / `AtlasJobDetailPane.tsx`）与批量反查（`AtlasAddressEnrichment.tsx`），提供在线高德 Key 本地私有配置及双阶段可审计确认（`unknown` 地点先 `confirmLocation("office")` 再 `previewOfficeConfirmation` + `confirmOfficeAddress` 入图并飞向目标建筑）。
+- [x] 验证通过：18 个相关测试文件 245/245 通过（含新增反查单测、3D 交互 LOD 单测、高德 POI 回退单测），桌面回归 34/34 通过，全仓 `pnpm typecheck` 20/20 通过，13 个新增/改动文件 ESLint 0 告警（仓库既有未提交 `packages/opportunities/src/query-index.ts:124` 有 1 处 `prefer-const` 未改动），`pnpm build` 11/11、`pnpm desktop:dist -- --dir`、`pnpm desktop:smoke`（`rendererMounted: true`、`recruitmentReady: true`）、严格签名及相邻 `../BetterMe.app` 原子同步全部通过。旧包备份于 `output/.app-backups/map-reverse-lookup-20261126-192313`。
+
+## 对话寻岗与临时比较 · 2026-11-26
+
+- [x] 独立意向支持版本和回看。试搜、原文比较、收藏回执及持续寻岗走现有工具。原文筛选与订阅复用规则，自定义临时比较支持本机或当前配置的模型生成纯函数。
+- [x] 84 项相关用例、95 项 Atlas 工作台用例、全仓类型检查及 lint 通过。真实 Chromium 与隔离 SQLite 对合成招聘原文完成试搜、修订、收藏、启动与暂停；本机 Gemma 在三个样本上生成比较函数并返回可逐字核对的证据。
+- [x] Web 资源与 Electron 运行时已同步到仓库 release 目录的 macOS arm64 1.4.2。签名、隔离启动、成品内认证试算与比较均通过，旧版封存于 `output/.app-backups/dialog-job-search.t8pvajb0/BetterMe.app`。
+
+## 四处修复的复审 · 2026-11-26
+
+- [x] 对抗审查的 6 条反例已对照源码走通，并用规则函数复现远程分句误判和查询参数顺序。
+- [x] 行为契约审查新增并已复现：冒号后的「不支持 / 否」、英文缩写产品词「远程办公SaaS产品研发」进入优先组；多行摘录的单行引用在清除后仍随用户消息进入模型。收藏主路径未发现新问题。拼音占位无数据佐证。
+- [x] 数据一致性审查已核对：整单撤销后再清摘录会把任务置回 ready；「目前不支持远程」「团队不接受远程」留在待核实；核心优势改名撞上未译项时会套用旧英文。三路审查收口，代码未改。
+- [x] 修复撤销终态和历史引用。短摘录、多行摘录的单行引用及 CRLF/LF 统一到模型上下文片段遮盖，保留未命中的本人说明，旧对话证据随投影哈希失效。旧版已经清空摘录的任务未补写历史。
+- [x] 远程规则确认字段否定、带主语的拒绝、SaaS 产品、逗号后裸词及明确政策，QuickJS 和后台寻岗结果一致。
+- [x] 翻译保留已填写的中英混写及拼音，识别旧纯中文占位与明确数字首位残片。生成采用绑定编辑代次，核心优势译文绑定原文。
+- [x] 收藏链接参数换序仍可复用回执；缺岗位编号时按唯一官网正文核对；离批次回执可通过本机原始快照核对；未知 ATS 同链接的不同官网编号分开入库。
+- [x] Node 24 合并验收 Host/岗位/共享包 106 项、Web 58 项、桌面 31 项，类型 20/20、Lint、双端构建 11/11。装包保留并逐字节验证原生依赖，708 个 Web 文件与 4 个桌面入口匹配构建。仓库成品通过严格签名与隔离启动，旧包 `output/.app-backups/review-followup.iannjzfk/BetterMe.app`。
+
+## 项目问题与多模型交叉审查 · 2026-11-26
+
+- [x] 以 `68aff38` 为基线，同时查看已追踪差异和新文件。三位 Codex 审查代理分别审查行为、工程规则和简历流，并互换反例复核。Node 24 下 Host 119 项、Web 与桌面 144 项现有专项通过。
+- [x] 「必须远程」区分岗位工作方式和产品描述。真实 QuickJS 试算与后台确认、拒绝和优先结果同步回归。
+- [x] 中文学历和城市编辑不会新建中文英文占位。旧占位进入待生成列表，本人采用前复验当前字段与有效英文。
+- [x] 重复官网搜索通过服务地址、规范原文链接和发布编号恢复同岗收藏回执。旧记录可由其保存批次恢复映射，已换发布编号的岗位仍可单独收藏。
+- [x] 撤销并清除摘录在置空前记录需要排除的历史消息，后续模拟模型上下文验证保留无关本人说明。旧版已完成清除的任务未回写。
+- [x] Node 24 下相关回归 83/83、桌面 31/31、全仓类型 20/20、Lint、双端构建 11/11。仓库内 macOS arm64 BetterMe.app 已同步，708 个 Web 文件与 4 个桌面入口和构建逐字节一致，ASAR、签名与最终路径隔离启动验证通过。
+
+## 项目亮点与设计分析 · 2026-11-26
+
+- [x] 对照当前 `agent-os` 源码分析简历事实与投影、岗位原句与可追溯能力证据、对话寻岗与地图覆盖、Agent 任务账本和桌面本地服务。工作区内的对话寻岗实现按本地能力描述。
+- [x] Node 24 下复跑改写保真、证据关联、岗位查询与比较、换情境复测及任务根账，共 97 项通过。未调用真实模型或访问个人资料。
+
+## 岗位地图设置可见性 · 2026-11-26
+
+- [x] 筛选条件、运行状态、招聘平台与来源在同一弹窗内持续显示，导航支持定向进入和键盘回焦。窄屏主设置按钮可达，关键词与地区可在弹窗内编辑。
+- [x] 119 项相关测试通过，隔离 Electron 验证桌面和窄屏的三条入口。双端构建、macOS arm64 签名和隔离启动通过。已在用户工作区打开新版并只读核对现有索引和四家平台入口。
+
+## 岗位地图筛选与数据设置 · 2026-11-26
+
+- [x] 聚合数据视图、索引工具和地图连接，快捷词按宽度换行并去重。工作区状态采用响应式布局，弹窗正文单独滚动。
+- [x] Atlas 工作区 95 项通过，最终 4 项关键用例复跑通过，Lint 和工作区类型检查通过。隔离 Electron 6 组通过，验证桌面、窄屏、明暗主题和无简历状态。
+- [x] 双端构建、macOS arm64 独立包签名与启动验证通过，704 个网页资源和 4 个桌面入口逐字节吻合。当前智联停点由原进程保留。
+
+## 招聘账号面板与本机会话 · 2026-11-26
+
+- [x] 新面板区分已确认、已保留待确认和原站门禁。内嵌区、原站操作和底部动作分区，隔离 Electron 核对 1512×949 和 680×510。
+- [x] 复用按 BetterMe 账号和平台隔离的持久分区。原生 Electron 离线两进程复验合成登录的 Cookie、DOMStorage 和确认标记，另一账号隔离通过。
+- [x] 修复 BOSS 搜索路径、页面诊断和单页登录后原查询恢复。Atlas 193 项、桌面 31 项、账号面板 7 项通过，类型 20/20、Lint、双端构建和 macOS arm64 隔离启动通过。新包保存在 `output/recruitment-desktop.6AEB5d/mac-arm64/BetterMe.app`。
+- [ ] 当前真实智联 `C#` 搜索仍停在应用内登录。智联卡片、完整 JD、批量恢复和猎聘、51job 依次待实测。智联原站缺样式的资源归因仍待确认。
+
+## Atlas 无窗口采集与界面回归 · 2026-11-26
+
+- [x] 更新三处 Atlas 界面断言，并验证普通采集后台模式、登录或验证暂停和桌面内嵌回归。266 个相关测试通过。
+- [x] 本机 5173 已接受后台模式，真实 Chrome 的回环合成页确认无窗口进程。全仓类型检查 20/20，macOS arm64 客户端已重新构建和隔离启动。
+
+## agent-os 本机同步 · 2026-11-26
+
+- [x] 从 b28a683 快进 29 个提交到 d5bdde9，保留本地修改及 70 个内容未变的非重叠未跟踪文件。17 个同名原件已备份。
+- [x] 全仓类型检查 20/20，定向 Host/UI 测试 44/44，Atlas 受合并影响的 9 项复跑通过。另有 3 项上游旧界面断言失配。
+
 - [x] 工作地图精度阶梯、城市参考圈、视图控件折叠与补全进度；城市参考不参与办公坐标统计。
 
 - [x] 招聘浏览器启动对照：无 DISPLAY 时有窗口 Chrome 报 Missing X server，同机无窗口模式启动成功；未改来源限制与导入逻辑。公开检索“前端工程师”一页：猎聘 18、51JOB 20 张卡片；BOSS未识别到列表且未确认空结果。测试未执行入库。
@@ -13,6 +179,138 @@
 - [x] v0 岗位地图：主页面与 Worker 共用当前执行环境的 origin，不改变预览白名单。浏览器本地预览 Worker 读索引从非 JSON 响应恢复为有效 browse 快照；未写入岗位。
 
 - [x] v0 私有预览：同源握手、岗位浏览、来源列表和采集能力已通过工作区实测；错误来源、缺少票据、非岗位路径均拒绝。实测官网发现 Software Engineer 返回 36 个候选（partial），未导入测试岗位或使用招聘平台个人账号。
+
+## GitHub CI 与 Agent OS 预览
+
+- [x] 修复 Windows 测试夹具和 Intel Mac 打包下载重试，增加正式站与分支预览合并部署。
+- [x] 精确提交 ceb84cf 的双路径静态站、本机浏览器、存储隔离和桌面构建验收通过。
+- [x] 两个分支在 ceb84cf 的完整 CI 通过。
+- [x] 78d6a40 的正式站与预览成品在 45650689660 合并校验通过。
+- [x] GitHub Pages 恢复后重试成功。两个公开页面均挂载工作台，分支身份、提交与 32 个资源已核对。
+- [x] main 78d6a40 的 Windows 2/5 原提交重跑通过，最新两分支 CI 都通过。
+- [x] GitHub Pages 自动发布 45656710622 通过，正式站与预览地址的 build-info 分别指向通过 CI 的 main 与 agent-os 提交。
+
+## v1.4 多平台发布 · 2026-11-25
+
+- [x] 隔离整理岗位采集、Atlas 联动和桌面招聘账号功能，并保留其他未提交修改。准备中英文 README、v1.4.0 版本说明及 Docker 两个归档的发布校验。
+- [x] 最新标签源码构建、类型、Lint、桌面 30 项与本机 macOS arm64 成品验证通过。本机静态 Docker 650 次 HTTP 检查和完整 Compose 持久化/恢复通过。现用相邻应用保持原运行状态。
+- [x] v1.4.0 同标签空载本机全量复跑通过 5682、跳过 20。GitHub Windows 同标签触及 30 分钟上限，v1.4.1 分组发现独立构建前置依赖缺失。
+- [x] v1.4.2 五组执行清单无遗漏无重复，验证清空输出后七个库重新构建及此前 Windows 波动夹具。
+- [x] v1.4.2 精确提交本机全量 5683 通过、20 跳过。GitHub 45639340211 第二轮通过 Windows 全部五组及主质量检查，四平台成品和 Docker 验收均成功。
+- [x] 公开 Release 已上线并成为 Latest，8 个发行包与 5 份清单核验一致。main、agent-os 和标签同为 be86fa3，默认中英文 README 已核对。仓库内 Apple Silicon 应用刷新且通过签名、资源、隔离启动和退出检查。
+- [ ] 四家招聘平台正式账号的扫码、搜索、卡片核对和完整 JD 读取待人工验收。
+
+## 桌面招聘账号与内嵌采集 · 2026-11-25
+
+- [x] 在 Atlas 接入统一账号面板，按平台展示原站授权，确认后可连接下一家，同一工作区可一键采集可用的平台。
+- [x] 内嵌及标准浏览器共用既有路由和卡片、完整 JD、岗位身份校验，后台门禁支持原页与原条件继续。仅当前 BetterMe 窗口可访问桌面招聘端点。
+- [x] 使用隔离 Electron 和合成 HTTPS 页面验证应用内单视图与持久会话。使用真实回环 HTTP 验证门禁保留、其余平台可采、同搜索恢复和匹配 JD 的正文读取。
+- [x] 全仓 typecheck 20/20、Lint、build 与 desktop:build 各 11/11；桌面测试 30 项、Web 采集与界面 221 项、会话路由 31 项、Atlas 工作区 94 项通过。打包前后 macOS 隔离冒烟验证应用窗口可读四家账号，外部请求为 403。仓库成品已同步，旧包备份在 output/.app-backups/embedded-recruitment.ox29fi6n/BetterMe.app。
+- [ ] 真实四家账号扫码以及实际平台会话和完整 JD 验收，依平台门禁由本人操作。
+
+## 岗位采集与地图联动审查 · 2026-11-25
+
+- [x] 修复审查的地点和来源归属、统一查询和地图统计、实时采集批次范围、明确下架、Worker 轻量视图恢复、附近企业证据、地图选中点和地址补全。数据层 904 项通过、最终 Web 专项 880 项通过、采集回归 123 项通过、本机真实浏览器隔离端到端通过。
+- [x] 全仓类型 20/20，Lint 零警告，双端构建各 11/11，桌面 27/27，macOS arm64 成品完成隔离启动和资源、SQLite、签名校验。
+
+- [x] 走通隔离真浏览器 4 张卡片、2 条实际入库、0 个办公点的正常链路。地图专项 47/47。用临时 SQLite、Worker 和 React 地图探针复现剩余联动缺陷。
+- [x] 单次 SQLite 快照修复 jobs.search 城市参考版本竞态，实际 HTTP 与双连接在后台补全提交下复验。Nominatim 使用公开地址通过在线结果到已确认办公点的隔离链路，高德凭据返回 needs-auth。
+- [x] 智联显式当前页批量能力已接入并通过隔离回归。51job 恢复已观察的官网静态资源加载，猎聘明确安全中心路由归为待人工验证。
+- [x] 最终 Atlas 工作区 94 项、浏览器与采集 API 263 项、平台入口 UI 41 项、桌面 27 项通过。全仓 build、desktop:build 各 11/11，typecheck 20/20，lint 与隔离成品冒烟通过，仓库 macOS arm64 可回退更新。
+- [ ] 本轮 Windows 原生包验证。实际 Windows 11 的冻结依赖安装因宿主空间降至约 1.1 GiB 停止，VM 已恢复原停止状态。
+- [ ] 真实四家招聘平台卡片和完整 JD 的授权验收。智联本人验证待处理，猎聘 IP 受限，BOSS 主文档未加载，51job 尚无可核对卡片。
+
+## 岗位采集审计第二轮 · 2026-11-25
+
+- [x] 岗位采集独立发布树按 8 个提交推送至 origin/agent-os（8b147c9..b28a683）；188 个文件。类型检查 20/20，双端构建各 11/11，桌面回归 27/27，数据层、浏览器和 Atlas 分别通过 895、380 和 847 项。
+
+- [x] 修复旧卡片阻塞批次、并发重放、浏览器标签身份、官网源身份与下架同步、代理与运行时配置、薪资撤销和 V8 存储升级。同步 Web 与仓库内 macOS arm64 成品。
+- [x] 完整适配器与岗位服务 744 项通过，164 文件专项 2,038 项通过。临时库校验 V7→V8，macOS 成品校验 704 项 Web 资源、4 项桌面构建文件及隔离启动。整仓首轮 31 项失败的调查和剩余 26 项复现见 `docs/reports/job-collection-audit-hardening-2026-11-25.md`。
+- [ ] 智联真实完整正文需要本人在原窗口登录。四个平台授权后搜索、列表卡片及详情的验收和智联批量仍待进行。
+
+## Agent Kernel P0/P1 审计子任务 3 · 2026-11-25
+
+- [x] Coach 和项目理解评测复用生产提示词、Host 账本块与项目上下文编译。Rubric Judge 获得最多 6000 字符的原始与轨迹证据。
+- [x] 三条 `kernel_e2e` 正反例均通过真实内核调度，验证磁盘取证、UTF-16 分页、本人陈述、职业转型三任务共享根账，以及关闭后重开 SQLite 复核。API、ChatGPT、本机 CLI 由合成适配器覆盖多轮派送、修复和累计用量。
+- [x] 评测目录 7 套件、33 题、16 条冒烟，设置显示由目录驱动。完整 Meta-Eval 33/33、硬门禁 100%、反例 68/68；原六套件单跑 30/30、反例 61/61。
+- [x] Node 24 下合约构建、Host/Web 类型、零警告 Lint、指定测试 10/10、相关内核回归 74/74，临时内核目录清理至零。按本片范围跳过 Electron 打包，推理验收使用合成响应。
+
+## Agent Kernel P0/P1 审计子任务 2 · 2026-11-25
+
+- [x] JD 匹配、提案复核、报告创建与只读恢复，以及对练启动和复开共享当前文档的有效本人陈述。`statement:<id>` 提供原文引用，可编辑条目 ID 继续取自简历投影。
+- [x] 本机 MCP 摘要与查询使用同一替代关系过滤，查询支持关闭本人陈述和仅查已确认指标。普通决策与分页 JD/面试的实际拒绝回执向下一轮提供纠正提示。
+- [x] Host 30/30、Web 60/60（含使用进程内 HTTP 的原集成断言）、桌面专项 6/6，Host/Web 类型、零警告 Lint、双端构建 11/11。仓库内 `release/darwin-arm64/mac-arm64/BetterMe.app` 已刷新，704 个 Web 文件和 4 个桌面构建文件逐字节一致，ASAR、严格签名及 arm64 SQLite 校验通过。原包位于 `output/.app-backups/agent-kernel-subtask2-VJdMbF/BetterMe.app`。
+- [ ] 原生 TCP 的 Web 测试 16 通过、15 项监听遭 `EPERM`。新旧桌面包在隔离启动阶段记录前均 `SIGABRT`，相邻安装包超出本次写入范围。以上三项待正常本机环境复核。
+
+## ChatGPT 账号管理与官方授权接入 · 2026-11-24
+
+- [x] 新增注册使用 `dynamic_agent_client`、稳定的主机标识和应用名。返回用户复用已签发的客户端标识，经一次性回环链接向官方授权页传递身份提示。
+- [x] 网页和安装版可按连接删除已保存或未完成的注册，清理账号选择和模型。删除可显示远端撤销结果，下一次添加会清掉旧回执。模型目录错误可显示服务端请求编号。本地 Agent Host 已重启，三个允许的开发来源健康检查均返回 HTTP 200。
+- [x] 真实 BetterMe 网页已清除本人确认的 4 条旧记录。官方授权入口实测返回登录跳转。54 项授权与任务专项和 2 项伴写入口测试通过，双端构建 11/11。仓库内和相邻的两个 macOS 成品均通过签名、隔离启动、界面挂载和退出校验。
+- [ ] 个人 Pro 工作区在新版上的实际推理需重新授权后验证。服务端的具体工作区准入规则仍需 OpenAI 核实。
+
+## 本地开源模型参考定价 · 2026-11-24
+
+- [x] 归一 Ollama 与托管商模型名，补入 23 条内置基线、参数档位估算与公开目录来源。
+- [x] OpenRouter 和扩展 models.dev 写入定价 SQLite，覆盖官方价保护、手动覆盖、ETag、冷却及重开持久化。
+- [x] 灵动岛模型行、详情、最近调用及今日合计显示本地云端参考，实际本地费用维持 $0.00 且不影响 API 或套餐折合金额。
+- [x] Node 24 验证 Core 9/9、Host 定价与用量 22/22、Web 29/29、Host/Web 类型与 Web 零警告 ESLint、双端构建 11/11。仓库内 BetterMe.app 通过资源一致性及签名检查。
+- [ ] 本机代理拒绝连接，相邻安装包在可写范围外，新旧成品隔离启动均 SIGABRT。实时公开目录同步及桌面窗口验收待正常环境。
+
+## 动态模型定价 Phase 3 · 2026-11-24
+
+- [x] 用量目录解析与 SWR 定价刷新，面板打开单次触发，手动重试和刷新走同一认证接口。
+- [x] 今日摘要、胶囊、模型详情与最近调用使用当前目录，标注同系、官网失败缓存和内置基线。
+- [x] Gemini 优先轻量 Markdown，HTTPS 支持 gzip/deflate/br，按解压字节限制并覆盖压缩样本与大目录。
+- [x] Node 24 核对 Core 定价 7/7、Host 定价和用量 18/18、Web 回归 28/28、Host/Web 类型检查、Web Lint 和双端构建 11/11。
+- [ ] 相邻 BetterMe.app 无写权限，安装版同步和实时代理官网探测待正常本机环境验收。
+
+## 动态模型定价 Phase 1/2 · 2026-11-24
+
+- [x] Core 叠加目录、精确和同系匹配、来源新鲜度及合并失败状态。静态 lookup 保留旧调用语义。
+- [x] 私有 SQLite 原子同步、种子、ETag、失败保留缓存、手动价、七天官网保护和跨连接快照失效。52 行样本首次快照 0.574 ms，热读 p95 0.004 ms。
+- [x] Host 用量及日费用读取相同目录，三个价格接口复用 bearer、会话与 owner 校验。桌面运行时使用自身 checkpoint 旁定价库与代理设置。
+- [x] Node 24 验证 Core 7/7、Host 定价和用量 17/17、Host 类型、桌面/Web 构建 11/11；认证接口通过进程内请求验证。
+- [ ] 当前环境的实时探测遇代理连接失败、回环监听 EPERM。安装版位于可写范围外，官网实际更新和安装版启动待正常环境验证。
+
+## Dynamic Island 用量费用 · 2026-11-24
+
+- [x] Core 共享参考价、归一化、缓存计算和金额格式；Host 私有 JSON 兼容旧档案，保存调用缓存与每日估算；双语界面显示估算、套餐折合、本地免费与缺价。
+- [x] Core 258/258、Host 用量 6/6、Web 27/27；Host/Web 类型、Web 零 warning Lint、双端构建 11/11，产物均含费用逻辑。
+- [ ] 标准 Host 命令遇 tsx IPC EPERM；Node 直跑 948 项，754 通过、10 跳过、184 失败（其中 143 项明确回环监听 EPERM，另有提供商夹具和 Vork 断言等失败）。桌面 26/27，回环验收遇 EPERM；相邻 BetterMe.app 无写权限，待正常权限环境复验并同步。
+
+## 本机开发服务 · 2026-11-24
+
+- [ ] 标准启动遇 EMFILE、Vite 重试遇 EPERM；侧边简历页面连接被拒绝，三个开发端口未监听。待本人正常权限终端启动后复核。
+
+## 简历一键英文版 · 2026-11-24
+
+- [x] 工具栏新增生成入口；当前可见中文双语字段按缺失英文计数，经现有 Agent Host 和原工作区预算生成待审候选；不外发隐含上下文或未显示经历。
+- [x] 中英对照、候选编辑/选择、停止和任务核对；批量采用仅写英文，冲突/数字差异拒绝，保留手工英文和原稿，同一次编辑切换预览。
+- [x] 专项 4/4、Web 类型/Lint、双端构建 11/11；关联 Host 96/97，1 项并行超时独立复跑通过。
+- [x] 重试桌面分发：克隆实际全局 store，隔离 workspace 离线 deploy 后复用本机 Electron；704 Web/4 桌面构建逐字节、ASAR 完整性、签名、包内 SQLite/PDF/QuickJS 校验通过；相邻 App 与 release 中 arm64 App 同步。旧 App/发行目录可回退 output/.app-backups/english-sync-9jJ2h5，旧 dmg/zip 未重制。
+- [ ] 真实模型翻译质量与浏览器/桌面交互验收（新旧 App 隔离启动均在阶段记录前 SIGABRT）；非结构化标签及技能的独立本地化可后续完善。
+
+## Agent 来源设置 UI · 2026-11-23
+
+- [x] 项目理解只读授权立即显示等待、确认成功、可理解错误、结果不明核对；成功展示有效授权列表与撤销，失败保留路径，未知不重复授权。全局 GPT 模型选择器使用独立视口浮层，自动适应侧栏边界、窗口及上下空间；真实页面确认 10 模型和套餐入口完整可见。专项 23/23、Lint、双端构建 11/11、BetterMe.app 同步与严格签名通过；未替用户授权实际源码或发模型请求。
+- [x] 系统设置显示时隐藏全屏批注连线（保留原批注定位与关闭后的连线）；来源卡分列任务执行内核和准确推理模型，明确 ChatGPT 套餐与 Codex CLI 的区别。真实简历页面核对当前 GPT-5.6-Sol、连线 opacity=0，未发模型请求。变更源码 Lint、双端构建 11/11，项目旁 BetterMe.app 文件一致性及严格签名通过；新增专项测试启动受 tsx IPC listen EPERM 阻塞。
+- [x] 工具与授权卡片去除层叠边框，将来源、执行器、账号与 GPT 模型集中展示；高级备援与刷新横向排列，待授权账号移至当前模型下方。项目理解提交区独立呈现资料授权、实际去向、模型切换和提交操作。
+- [x] 浏览器双窗并排实看 GPT-5.6-Sol 及 BetterMe Agent + ChatGPT 路由，无真实推理调用。关联 75/78（3 项原基线失败复现）、Lint、双端构建 11/11；安装版文件校验与签名通过，已同步并保留旧应用。
+- [ ] 后续在正常桌面环境完成窗口启动验收；三项基线失败另行检查。
+
+## 简历导入 · 2026-11-23
+
+- [x] 中文 PDF 样本离线提取“中文简历测试”；三页混合样本标出第 2、3 页，保留三张页图，缺图时阻止不完整导入。更新并验证官方 Gemini 默认配置迁移。
+- [x] Web 相关用例 34 项通过，核心解析 38 项通过，开发 worker 监听测试受 EPERM 限制。双端构建 11/11，已离线打包并同步 BetterMe.app，包内 704 个 Web 文件与 4 个桌面构建文件一致，签名与原生 SQLite 校验通过。
+- [ ] 真实视觉模型推理与桌面窗口启动验收。隔离配置下新旧应用均在启动日志前 SIGABRT，单独启动新桌面运行时可重现回环监听 EPERM。
+
+## 本机服务启动 · 2026-11-23
+
+- [x] 复核 127.0.0.1 页面打不开的原因：当前 Vite 仅监听 `[::1]:5173`，侧边改用 `http://localhost:5173/?workspace=agent` 并实际确认登录页可见，后端监听保持。
+- [x] 本轮再次实看侧边登录页并保留 localhost:5173；确认当前前端 cwd，直接启动 Agent Host 实际仍因已有 builtin-idp 目录 chmod EPERM 退出 1，未将前端可见记为后端就绪。完整启动继续受当前权限阻塞。
+- [x] 原工作区依赖构建缓存就绪；Node 24.19.0 配合轮询模式直接运行 Vite，5173 首页 HTTP 200，侧边浏览器已打开并保留登录页。
+- [x] 本人执行终端命令后，Web 5173、Agent Host 5179、岗位服务 5178 均监听；侧边 localhost:5173 登录方式已正常加载，本机账号连接错误消失。此前会话内的 EPERM 阻塞已由本人正常权限启动解决，PID 7447 已不代表当前前端。未代登录，后续由本人使用原账号进入；端口监听不等同于全部业务验收。
 
 ## 本轮本地提交 · 2026-11-23
 
@@ -653,3 +951,48 @@
 ## 历史归档索引
 
 - 2026-11-11 及更早阶段进度与待办详情已无损归档至 `archive/progress-history-20261111.md`（更早期记录在 `archive/progress-history-20261107.md`）。
+
+## 岗位采集、持续探索与桌面同步 · 2026-11-25
+
+- [x] Workday 关闭证据贯穿详情、探索与后台收件箱。来源作用域去重，保留旧收件箱身份与观察历史。
+- [x] 受控重试、Retry-After、后台检查点、JSON-LD 跨次续采，支持暂停、继续和变动边界。
+- [x] 公司、搜索词、城市、区县与来源共享搜索计划，收件箱保存后带已保存 JD 快照进入匹配，时间提示使用实际时钟。
+- [x] 全国／城市／区县以及中英出差证据按原文约束，平台批量模式保留精确同义词，用户能从运行时状态区分当前能力。
+- [x] 合成贯穿、历史 SQLite、Chrome 回放、类型、Lint、双端构建和 arm64 成品检查。保留旧本机应用备份。
+- [ ] 现场核对四家国内平台账号授权后的可见正文与覆盖，补智联批量搜索的可复测来源证据。详见 docs/reports/betterme-job-collection-2026-11-25.md。
+
+## 本轮采集回执与办公地址落图 · 2026-11-26
+
+- [x] 本轮已入库岗位作为主列表。原站卡片保留独立展开入口，实时流缺失回执纳入部分完成，登录恢复按桌面和网页能力提示。
+- [x] 地址入口复用本轮索引快照和地图筛选，查询全范围中未上图岗位并选取一批 50 个以内。地址或候选需经本人确认后更新办公点。
+- [x] HTTP 与临时 SQLite 验证同发布相同摘要保留来源街址和已确认办公点，明确地点冲突撤销旧点，历史版本通过同发布证据兼容。
+- [x] 隔离浏览器验收 4 张卡中 2 岗入库、确认前 0 点、确认后 1 点。Atlas 工作区分组 95/95、回执与恢复专项 49/49、岗位服务专项 79/79、桌面测试 31/31。
+- [x] 全仓类型、Lint、全仓构建、桌面构建、macOS arm64 成品隔离启动与资源比对通过。旧成品备份 `output/.app-backups/atlas-collection-map.fx399pzj/BetterMe.app`。
+- [x] 分别推送办公地址保留、未完整实时回执、Atlas 地址核对三个提交。隔离检出复验 61 项、浏览器贯穿、Lint 和桌面构建通过，远端分支指向 `0e8e3df`。
+- [x] 修复 Windows 的 Atlas 旧断言、简历质量等待和 Studio 合成测试预算争用，保留生产预算。提交 `b45d195`、`8c12017`、`68aff38`。CI 45737247858 的 12 项作业及 Pages 45739294857 均通过。线上版本确认包含上述三批，真实脚本和样式响应成功。
+- [ ] 真实招聘账号、真实完整 JD 覆盖率和在线地图服务仍需在应用内分别验收。
+
+## 零编造守卫中文数词与评审输入完整性 · 2026-11-26
+
+- [x] `hasUncitedWritingNumber` 识别中文数词（三成、五人、两倍、十余万、百分之三十、翻番、一半、百万级、第一名、一万五千），与阿拉伯写法共用同一键（三成 ≡ 30%、五人 ≡ 5人、名/位 ≡ 人）；约数（余/多/+）单独成键。冠词式“一个/一名/一次”和“二次开发”不计数。新增 `packages/core/tests/writing-grounding.test.mjs` 6 项。
+- [x] Rubric judge 不再截断到 6000 字：单字段超过 48,000 字时标记 `judgeSkipped`（`judge_input_exceeds_window`），不评分。每次评分记录 `selfPreferenceRisk`（同模型家族 / 不同家族 / 未知）。新增 `apps/agent-host/tests/eval-rubric-judge.test.ts` 3 项。
+- [x] 类型检查（contracts/core/agent-host/web）、相关 ESLint、domain-evals 13/13、resume-quality 98/98 均通过。全量单测 18 项失败，撤回本次改动后完全相同，属于工作区内其他未提交改动。
+- [ ] 后续：评审改为按任务定制的带权重检查清单；守卫之后增加语义蕴含检查（MiniCheck 类本地模型）。依据见对标报告。
+
+## 本地语义核查（零编造第二道闸）· 2026-11-26
+
+- [x] 新增 `apps/agent-host/src/verification/semantic-verifier.ts`：本地 Ollama 判断改写句能否从本人原文推出，返回结构化 JSON 或 MiniCheck 的 Yes/No。模型名与摘要都锁定，摘要可显式配置，否则首次使用时固定；验证器自身的输出也要校验，不直接采信：问题片段必须是改写句的原文子串，“矛盾”必须逐字引用原文，否则降级为“推不出”。
+- [x] 新增 `kernel/semantic-review.ts` 并接入 `kernel/service.ts` 的两条草稿路径。逐句核查每次计一次任务工具额度。有原文引证的矛盾会退回模型修复；推不出的保留但标记 `flaggedPatchIds`。验证器未配置、模型缺失、额度或时间不足时，相应句子标为 unchecked，不静默放行。回执记录 `acknowledgedSemanticPatchIds`。
+- [x] Web `CareerTaskPanel`/`App`：被标记的条目必须逐条勾选“我已核对”才能批准，保存前再校验一次。评测新增可选门禁（`eval:run --semantic`）：矛盾为硬门禁，推不出扣领域分，未运行的写进失败摘要。
+- [x] 默认只在生产入口 `cli.ts`（`careerSemanticVerifier: "environment"`）启用；`BETTERME_SEMANTIC_VERIFIER=off|instruct|minicheck`，另有 `_MODEL/_DIGEST/_ENDPOINT`（仅限回环地址）。测试与嵌入式 Host 不会隐式连接本地守护进程。
+- [ ] **冲突待处理**：另一位 Agent 在 20:08 前后把 `kernel/service.ts` 拆成 `career-tailor-executor.ts` 等文件（尚未完成，`server.ts` 暂时无法通过类型检查）。语义核查目前只接在 `service.ts` 里，拆分完成后需要迁移到 `career-tailor-executor.ts` 的草稿路径。
+- [ ] 尚未执行 `pnpm desktop:build`，也没有用真实 gemma4 做效果评测。
+
+## 本地语义核查收尾与实测校准 · 2026-11-26
+
+- [x] 修复 `apps/agent-host/src/evals/graders/semantic-gate.ts` 对 `EvalBenchmarkCase` 联合类型的收窄，`agent-contracts / core / agent-host / desktop` 及 `web` 相关文件零类型错误、ESLint 零警告。
+- [x] 确认 `kernel/service.ts` 拆分到 `kernel/career-tailor-executor.ts` 后，两条草稿路径与 `semanticVerifier` 已完整接入；同步补齐桌面运行入口 `apps/desktop/src/runtime/server.ts`（非 smoke 模式）与容器入口 `apps/web/server/runtime-server.ts` 的 `careerSemanticVerifier: "environment"`，以及客户端错误文案与英文提示。
+- [x] 补全测试：新增 `apps/web/tests/career-task-panel.test.tsx` 2 项语义审阅与回执恢复 UI 测试、`apps/agent-host/tests/semantic-review.test.ts` 的 `draft_from_anchor` 与 `text_v1` 跳过冗余调用测试；目标 13 个测试文件 89/89、桌面测试 34/34、简历质量测试 98/98 全通过。
+- [x] 实测本机 `gemma4:e2b-it-qat`（摘要锁定 `07ea59a4...`）：初版对中文无数字架构词（如“基于云原生微服务架构”“分布式链路追踪”）漏检 1 项；调整 `instructPrompt`（显式声明通用维护/排查不隐含未提及的架构与技术词，并保持 `verdict` 在 `issues` 之前的输出顺序以避免小模型输出空 `issues` 或把支持句误写成 issue）后，16/16 实测全通过（6 正例零误报、6 技能/职责/成果/头衔编造全拦截、3 显式矛盾全带原文引证、1 提示词注入抵御；中位 1.12s，p95 1.87s）；`pnpm eval:run --target replay:pass --suite experience_refine --semantic --no-save` 6/6 通过（100.0 分）。
+- [x] `pnpm desktop:build` 11/11 构建通过、`pnpm eval:meta --no-save` 33/33（68/68 反例全拦截）通过。
+- [ ] 待并行工作区改造稳定后，再执行 `pnpm desktop:dist -- --dir` 并同步打包版 `../BetterMe.app`。
