@@ -1,5 +1,70 @@
 import { contextBridge, ipcRenderer } from "electron";
 
+export interface UsbIosDevice {
+  name: string;
+  serialSuffix?: string;
+  productId?: string;
+}
+
+export interface HostDeviceMirrorStatus {
+  platform: string;
+  iphoneMirroringAppInstalled: boolean;
+  iphoneMirroringRunning: boolean;
+  iphoneMirroringWindowFound: boolean;
+  iphoneMirroringBundleId: "com.apple.ScreenContinuity";
+  quickTimeInstalled: boolean;
+  usbIosDevices: UsbIosDevice[];
+  permissions: {
+    screenRecording: "granted" | "denied" | "unknown";
+    accessibility: "granted" | "denied" | "unknown";
+  };
+  checkedAt: number;
+}
+
+export interface DesktopCaptureWindowSource {
+  id: string;
+  name: string;
+  isIphoneMirroring: boolean;
+  isQuickTime: boolean;
+}
+
+export interface MirrorCropInsets {
+  top: number;
+  bottom: number;
+  left: number;
+  right: number;
+}
+
+export type MirrorControlEvent =
+  | { type: "pointerDown"; nx: number; ny: number; button?: "left" | "right"; crop?: MirrorCropInsets }
+  | { type: "pointerMove"; nx: number; ny: number; buttons?: number; crop?: MirrorCropInsets }
+  | { type: "pointerUp"; nx: number; ny: number; button?: "left" | "right"; crop?: MirrorCropInsets }
+  | { type: "wheel"; nx: number; ny: number; deltaX: number; deltaY: number; crop?: MirrorCropInsets }
+  | { type: "key"; key: string; code?: string; text?: string; meta?: boolean; ctrl?: boolean; alt?: boolean; shift?: boolean }
+  | { type: "action"; action: "home" | "switcher" | "spotlight" };
+
+export interface DesktopIphoneMirrorApi {
+  getStatus: () => Promise<HostDeviceMirrorStatus & {
+    helperReady: boolean;
+    helperError?: string;
+    remoteControlActive: boolean;
+    matchedSourceId: string | null;
+    sources: DesktopCaptureWindowSource[];
+  }>;
+  launchMirroringApp: (target?: "iphone-mirroring" | "quicktime") => Promise<{
+    ok: boolean;
+    matchedSourceId: string | null;
+    error?: string;
+  }>;
+  listCaptureWindows: () => Promise<DesktopCaptureWindowSource[]>;
+  armDisplayCapture: (sourceId: string) => Promise<boolean>;
+  armUsbVideoCapture: () => Promise<boolean>;
+  disarmCapture: () => void;
+  openPrivacySettings: (pane: "screen-recording" | "accessibility") => Promise<{ ok: boolean; error?: string }>;
+  setRemoteControl: (enabled: boolean) => Promise<{ ok: boolean; active: boolean; error?: string }>;
+  sendControlEvent: (event: MirrorControlEvent) => Promise<{ ok: boolean; error?: string }>;
+}
+
 export interface DesktopApi {
   isElectron: true;
   platform: string;
@@ -17,6 +82,7 @@ export interface DesktopApi {
   armInventoryMicrophone:()=>Promise<boolean>;
   disarmInventoryMicrophone:()=>void;
   onThemeChange: (callback: (theme: "dark" | "light") => void) => () => void;
+  iphoneMirror: DesktopIphoneMirrorApi;
 }
 
 const desktopApi: DesktopApi = {
@@ -39,6 +105,17 @@ const desktopApi: DesktopApi = {
     const listener = (_: any, theme: "dark" | "light") => callback(theme);
     ipcRenderer.on("desktop:theme-changed", listener);
     return () => ipcRenderer.removeListener("desktop:theme-changed", listener);
+  },
+  iphoneMirror: {
+    getStatus: () => ipcRenderer.invoke("iphone-mirror:get-status"),
+    launchMirroringApp: (target) => ipcRenderer.invoke("iphone-mirror:launch", target),
+    listCaptureWindows: () => ipcRenderer.invoke("iphone-mirror:list-windows"),
+    armDisplayCapture: (sourceId) => ipcRenderer.invoke("iphone-mirror:arm-display-capture", sourceId),
+    armUsbVideoCapture: () => ipcRenderer.invoke("iphone-mirror:arm-usb-video-capture"),
+    disarmCapture: () => ipcRenderer.send("iphone-mirror:disarm-capture"),
+    openPrivacySettings: (pane) => ipcRenderer.invoke("iphone-mirror:open-privacy", pane),
+    setRemoteControl: (enabled) => ipcRenderer.invoke("iphone-mirror:set-remote-control", enabled),
+    sendControlEvent: (event) => ipcRenderer.invoke("iphone-mirror:send-control-event", event),
   },
 };
 

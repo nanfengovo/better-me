@@ -1,10 +1,11 @@
-import { Notification, app, BrowserWindow, dialog, ipcMain, shell, nativeTheme } from "electron";
+import { Notification, app, BrowserWindow, desktopCapturer, dialog, ipcMain, shell, nativeTheme } from "electron";
 import path from "node:path";
 import { AgentHostManager } from "./agent-host-manager.js";
 import { WebServerManager } from "./web-server-manager.js";
 import { createMainWindow, setupNativeMenu } from "./window.js";
 import { exportWindowToPdf } from "./pdf-export.js";
 import { prepareDesktopQaProfile, resolveDesktopQaConfig } from "./isolated-qa-config.js";
+import { registerIphoneMirrorIpc } from "./iphone-mirror-bridge.js";
 import { startPackagedApp } from "./packaged.js";
 
 // The adjacent, source-linked legacy app remains a deliberate development shell.
@@ -76,6 +77,12 @@ ipcMain.handle("desktop:export-pdf", async (event, suggestedFilename?: unknown) 
   if (!trusted(event)) throw new Error("Untrusted PDF export request.");
   return exportWindowToPdf(mainWindow, suggestedFilename);
 });
+const iphoneMirror = registerIphoneMirrorIpc({
+  app,
+  ipcMain,
+  desktopCapturer,
+  getWindow: () => mainWindow,
+});
 nativeTheme.on("updated", () => {
   mainWindow?.webContents.send("desktop:theme-changed", nativeTheme.shouldUseDarkColors ? "dark" : "light");
 });
@@ -90,9 +97,11 @@ async function openWorkspace() {
   if (mainWindow) return;
   console.log("[desktop:main] Starting BetterMe Desktop application...");
 
-  // 1. Ensure backend agent-host and web server are healthy/started
-  await agentHostManager.ensureStarted();
-  await webServerManager.ensureStarted();
+  // 1. Ensure backend agent-host and web server are healthy/started in parallel
+  await Promise.all([
+    agentHostManager.ensureStarted(),
+    webServerManager.ensureStarted(),
+  ]);
 
   // 2. Setup Native Menu
   setupNativeMenu(explainHud);
@@ -100,13 +109,17 @@ async function openWorkspace() {
   // 3. Create Main Window
   // Vite root assets and the Agent API proxy require the same HTTP origin.
   // A packaged window never uses arbitrary dev URLs or falls back to file://.
-  const workspaceUrl = qaConfig?.workspaceUrl ?? (isDev ? process.env.VITE_DEV_SERVER_URL || "http://localhost:5173/?workspace=resume"
+  const workspaceUrl = qaConfig?.workspaceUrl ?? (isDev ? process.env.VITE_DEV_SERVER_URL || "http://127.0.0.1:5173/?workspace=resume"
     : new URL("/?workspace=resume", webServerManager.getEndpoint()).href);
   mainWindow = createMainWindow({
-    preloadPath, workspaceUrl, restrictOrigin: !!qaConfig || !isDev,
+    preloadPath,
+    workspaceUrl,
+    restrictOrigin: !!qaConfig || !isDev,
+    onMirrorWindowDisarmOrClose: () => iphoneMirror.stopRemoteControl(),
   });
 
   mainWindow.on("closed", () => {
+    iphoneMirror.stopRemoteControl();
     mainWindow = null;
   });
 }
@@ -115,6 +128,7 @@ async function openWorkspace() {
 app.whenReady().then(bootstrap);
 
 app.on("window-all-closed", () => {
+  iphoneMirror.stopRemoteControl();
   if (process.platform !== "darwin") {
     agentHostManager.stop();
     webServerManager.stop();
@@ -123,6 +137,7 @@ app.on("window-all-closed", () => {
 });
 
 app.on("before-quit", () => {
+  iphoneMirror.stopRemoteControl();
   agentHostManager.stop();
   webServerManager.stop();
 });

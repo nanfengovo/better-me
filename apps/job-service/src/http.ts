@@ -2,10 +2,11 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { timingSafeEqual, randomUUID } from "node:crypto";
 import { createToolRegistry, type TrustedToolContext } from "@better-me/opportunities";
 import type { JobRuntimeHealth, SerializedToolResult } from "./application-runtime-protocol.js";
+import { OwnerIdSchema, actorScopeForOwner } from "./repository-schema.js";
 
 type Registry = Pick<ReturnType<typeof createToolRegistry>, "execute"> & {
   /** The isolated runtime has already validated and serialized this response. */
-  executeSerialized?: (tool: string, input: unknown, context: TrustedToolContext) => Promise<SerializedToolResult>;
+  executeSerialized?: (tool: string, input: unknown, context: TrustedToolContext) => Promise<Omit<SerializedToolResult, "json"> & { json: string | Uint8Array }>;
 };
 export interface JobHttpOptions {
   registry: Registry;
@@ -42,6 +43,9 @@ const ROUTES: Array<{ method: string; path: RegExp; tool: string; key?: string }
   { method: "POST", path: /^\/api\/v1\/jobs\/reviewed-cards\/preview$/, tool: "jobs.preview-reviewed-cards" },
   { method: "POST", path: /^\/api\/v1\/jobs\/reviewed-cards\/import$/, tool: "jobs.import-reviewed-cards" },
   { method: "POST", path: /^\/api\/v1\/jobs\/reviewed-cards\/receipt$/, tool: "jobs.lookup-reviewed-cards-receipt" },
+  { method: "POST", path: /^\/api\/v1\/jobs\/phone-cards\/preview$/, tool: "jobs.preview-phone-cards" },
+  { method: "POST", path: /^\/api\/v1\/jobs\/phone-cards\/import$/, tool: "jobs.import-phone-cards" },
+  { method: "POST", path: /^\/api\/v1\/jobs\/phone-cards\/receipt$/, tool: "jobs.lookup-phone-cards-receipt" },
   { method: "POST", path: /^\/api\/v1\/jobs\/detail-locations\/preview$/, tool: "jobs.preview-detail-locations" },
   { method: "POST", path: /^\/api\/v1\/jobs\/detail-locations\/import$/, tool: "jobs.import-detail-locations" },
   { method: "POST", path: /^\/api\/v1\/locations\/geocode-candidates$/, tool: "locations.geocode-candidates" },
@@ -62,6 +66,9 @@ const ROUTES: Array<{ method: string; path: RegExp; tool: string; key?: string }
   { method: "POST", path: /^\/api\/v1\/companies\/controllers\/preview$/, tool: "companies.preview-controller-override" },
   { method: "POST", path: /^\/api\/v1\/companies\/controllers\/confirm$/, tool: "companies.confirm-controller-override" },
   { method: "POST", path: /^\/api\/v1\/companies\/controllers\/revoke$/, tool: "companies.revoke-controller-override" },
+  { method: "POST", path: /^\/api\/v1\/compensations\/audit\/preview$/, tool: "compensations.preview-audit" },
+  { method: "POST", path: /^\/api\/v1\/compensations\/audit\/confirm$/, tool: "compensations.confirm-audit" },
+  { method: "POST", path: /^\/api\/v1\/compensations\/audit\/revoke$/, tool: "compensations.revoke-audit" },
   { method: "POST", path: /^\/api\/v1\/sources\/inspect$/, tool: "sources.inspect" },
   { method: "POST", path: /^\/api\/v1\/sources\/propose$/, tool: "sources.propose" },
   { method: "POST", path: /^\/api\/v1\/sources\/([^/]+)\/preview$/, tool: "sources.preview", key: "sourceId" },
@@ -136,9 +143,9 @@ export function createJobHttpServer(options: JobHttpOptions) {
     if (request.method === "OPTIONS") {
       if (!origin || !["GET", "POST"].includes(request.headers["access-control-request-method"] ?? "")) return send(response, 403, { error: "invalid-preflight" });
       const names = (request.headers["access-control-request-headers"] ?? "").toLowerCase().split(",").map((name) => name.trim()).filter(Boolean);
-      if (names.some((name) => !["authorization", "content-type", "idempotency-key", "x-request-id"].includes(name))) return send(response, 403, { error: "invalid-preflight" });
+      if (names.some((name) => !["authorization", "content-type", "idempotency-key", "x-request-id", "x-betterme-owner"].includes(name))) return send(response, 403, { error: "invalid-preflight" });
       response.setHeader("access-control-allow-methods", "GET, POST");
-      response.setHeader("access-control-allow-headers", "Authorization, Content-Type, Idempotency-Key, X-Request-Id");
+      response.setHeader("access-control-allow-headers", "Authorization, Content-Type, Idempotency-Key, X-Request-Id, X-BetterMe-Owner");
       return send(response, 200, { ok: true });
     }
     if (!sameToken(request.headers.authorization, token)) return send(response, 401, { error: "unauthorized" });
@@ -169,9 +176,17 @@ export function createJobHttpServer(options: JobHttpOptions) {
       }
       const rawRequestId = request.headers["x-request-id"];
       const requestId = typeof rawRequestId === "string" && /^[A-Za-z0-9._:-]{1,150}$/.test(rawRequestId) ? rawRequestId : randomUUID();
+      const rawOwner = request.headers["x-betterme-owner"];
+      let actorScope = "local-owner";
+      if (rawOwner !== undefined) {
+        if (typeof rawOwner !== "string") return send(response, 400, { error: "invalid-owner-header" });
+        const parsedOwner = OwnerIdSchema.safeParse(rawOwner);
+        if (!parsedOwner.success) return send(response, 400, { error: "invalid-owner-header" });
+        actorScope = actorScopeForOwner(parsedOwner.data);
+      }
       const key = request.headers["idempotency-key"];
       const context: TrustedToolContext = {
-        requestId, signal: cancellation.signal, actorScope: "local-owner",
+        requestId, signal: cancellation.signal, actorScope,
         allowedEffects: ["read-index", "external-read", "local-write"],
         budget: { requests: route.tool === "jobs.discover-official" ? 144 : 80, bytes: toolResponseBudgetBytes(route.tool), timeoutMs: 120_000 },
         ...(typeof key === "string" ? { idempotencyKey: key } : {}),

@@ -23,11 +23,13 @@ import path from "node:path";
 import { z } from "zod";
 import { DeepSeekApiError } from "./model.js";
 import type { SqliteSaver } from "@langchain/langgraph-checkpoint-sqlite";
-import { encodeSseEvent } from "./events/event-bus.js";
 import { AgentRunManager } from "./runs/run-manager.js";
 import type { SandboxMode } from "./runs/sandbox.js";
 import { RuntimeRegistry } from "./runtime/registry.js";
 import type { RuntimeAgentDef } from "@better-me/agent-contracts";
+import { PricingSyncService } from "./pricing/sync-service.js";
+import { SqlitePricingStore } from "./pricing/sqlite-store.js";
+import { handleUsageAndPricingHttp } from "./pricing/http.js";
 import { resolveCheckpointPath } from "./checkpointer.js";
 import { ProjectUnderstandingService } from "./understanding/service.js";
 import { createUnderstandingHandler, type UnderstandingRuntime } from "./understanding/http.js";
@@ -37,6 +39,7 @@ import { NativeAccountTools } from "./native-tools/service.js";
 import type { NativeProcessRunner } from "./native-tools/process.js";
 import type { UnderstandingReasoner } from "@better-me/agent-contracts";
 import { studioAnalysisRuntime } from "@better-me/agent-contracts";
+import { mockInterviewModeIdentity } from "@better-me/agent-contracts";
 import type { LocalOllamaClient } from "./privacy/local-ollama.js";
 import type { StudioLocalRuntime } from "@better-me/agent-contracts/career-studio";
 import { StudioError } from "./career-studio/storage.js";
@@ -44,16 +47,31 @@ import { CareerTaskError } from "./tasks/evidence.js";
 import { ChatGptPlanService } from "./chatgpt/service.js";
 import { createChatGptHandler } from "./chatgpt/http.js";
 import type { CredentialEncryption } from "@siwc/local";
-import { createHash } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import { IdentityService, IdentityError, type Principal } from "./identity/service.js";
+import { handleAuthenticatedIdentityRoutes, handlePublicIdentityRoutes, handlePublicOidcCallback } from "./identity/http.js";
 import { OwnedStore } from "./identity/owned-store.js";
 import { CoachStateSchema, resolveCareerTrainingTarget } from "@better-me/agent-contracts/career-coach";
 import { handleInventory } from "./inventory/http.js";
+import { handleJobSearchHttp } from "./job-search/http.js";
+import { handleLegacyAndRuntimeHttp } from "./runs/legacy-http.js";
 import { RecoveryCatalog } from "./identity/recovery.js";
-import { OidcService, OIDC_CALLBACK_PATH, type OidcOptions } from "./identity/oidc.js";
-import { unconfiguredSocialLogin } from "./identity/social-login.js";
+import { OidcService, type OidcOptions } from "./identity/oidc.js";
 import { EvidenceBroker } from "./understanding/evidence-broker.js";
 import { vorkService, VorkRenderError } from "./vork/service.js";
+import {
+  attachDeviceMirrorWsServer,
+  deviceMirrorService as defaultDeviceMirrorService,
+  isValidAdbWifiAddress,
+  StreamTicketStore,
+  STRICT_ADB_WIFI_ADDRESS_RE,
+  type DeviceMirrorService,
+} from "./device-mirror/index.js";
+import {
+  createPhoneUseService,
+  PhoneUseError,
+  type PhoneUseService,
+} from "./phone-use/index.js";
 import { CareerCapabilities } from "./capabilities/service.js";
 import { handleCapabilities } from "./capabilities/http.js";
 import type { ToolBuilder } from "./capabilities/ollama.js";
@@ -67,7 +85,7 @@ import type { ProjectContextBudget } from "./kernel/project-context-compiler.js"
 import { createCareerTaskHandler } from "./tasks/http.js";
 import { createCareerTaskRuntimeResolver } from "./tasks/runtime.js";
 import { ModelUsageMeter } from "./tasks/usage-meter.js";
-import { AccountModelBudget, AccountModelBudgetCommand, AccountModelBudgetError } from "./tasks/account-dispatch.js";
+import { AccountModelBudget, AccountModelBudgetError } from "./tasks/account-dispatch.js";
 import {
   meteredCloudPrivacyAdapter,
   meteredCodingGenerator,
@@ -78,6 +96,7 @@ import {
   meteredTranslationEngine,
 } from "./tasks/metered-adapters.js";
 import { createLocalOllamaClient } from "./privacy/local-ollama.js";
+import { semanticVerifierFromEnvironment, type SemanticVerifier } from "./verification/semantic-verifier.js";
 import { localTrainingAuthor } from "./growth/training-model.js";
 import { generateLocalCodingCandidate } from "./sandbox/coding-engine.js";
 import type { CareerTaskReasoner } from "./kernel/model-protocol.js";
@@ -94,6 +113,18 @@ import { LearningPaths } from "./growth/learning-service.js";
 import { handleLearning } from "./growth/learning-http.js";
 import type { LearningTranslationEngine } from "./growth/learning-translations.js";
 import { createPdf2zhEngine } from "./growth/pdf2zh-engine.js";
+import { handleEvalsHttp } from "./evals/http.js";
+import { SqliteEvalStore } from "./evals/store.js";
+import type { EvalRunDependencies } from "./evals/types.js";
+import { SourceCredentialVault } from "./sources/credential-vault.js";
+import { TrustedIntranetRegistry } from "./sources/intranet-registry.js";
+import { AccountSourceLibraryStore } from "./sources/library-store.js";
+import { ControlledRemoteTransport, type RawRemoteSender, type RemoteDnsResolver } from "./sources/remote-transport.js";
+import { SnapshotStore } from "./sources/snapshot-store.js";
+import { EphemeralCloneManager } from "./sources/ephemeral-clone.js";
+import { CompositeEvidenceBroker } from "./sources/composite-broker.js";
+import { createSourcesHandler } from "./sources/http.js";
+import type { LocalOllamaVerifier } from "./sources/egress-policy.js";
 
 // ── Server factory ────────────────────────────────────────────────────────────
 
@@ -107,6 +138,13 @@ export interface ServerOptions {
   checkpointer: SqliteSaver;
   /** Optional override used by tests and local development. */
   runsDirectory?: string;
+  pricingDbPath?: string;
+  pricingSyncEnabled?: boolean;
+  pricingNetworkSettingsPath?: string;
+  pricingFetchFn?: typeof fetch;
+  /** Optional isolated eval runs SQLite path and synthetic API seam for tests. */
+  evalDbPath?: string;
+  evalApiInvoke?: EvalRunDependencies["apiInvoke"];
   /** Optional registry definitions override for embedded hosts and tests. */
   runtimeDefinitions?: RuntimeAgentDef[];
   /** Global process isolation policy; individual runs may tighten it. */
@@ -122,11 +160,21 @@ export interface ServerOptions {
   projectContextBudget?: ProjectContextBudget;
   /** Trusted metadata fixture; never accepted from HTTP. */
   careerStudioLocalClient?: (runtime: StudioLocalRuntime) => LocalOllamaClient;
+  /** Local semantic draft check. "environment" reads BETTERME_SEMANTIC_VERIFIER*
+   * (default: pinned local gemma4:e2b-it-qat; "off" disables). Omitted means none,
+   * so embedded/test hosts never reach a local daemon implicitly. */
+  careerSemanticVerifier?: SemanticVerifier | "environment";
   /** Separate OAuth store; never a resume/jobs database or a CLI auth directory. */
   chatGptDirectory?: string;
   chatGptAuthorizationUnavailableReason?: string;
   /** OS-backed credential encryption provider for @siwc/local (e.g., Electron safeStorage IPC). */
   chatGptCredentialEncryption?: CredentialEncryption;
+  /** Optional isolated transport, encryption, local-Ollama verifier, and git test seams for remote sources. */
+  sourceCredentialEncryption?: CredentialEncryption;
+  sourceTransportSend?: RawRemoteSender;
+  sourceTransportResolveDns?: RemoteDnsResolver;
+  verifyLocalOllama?: LocalOllamaVerifier;
+  allowLocalTestGitRepos?: boolean;
   /** Trusted embedding/testing seam, never supplied through HTTP. */
   chatGptService?: ChatGptPlanService;
   /** New owner-only root. Legacy runs, sessions, credentials and checkpoints are never claimed. */
@@ -153,6 +201,10 @@ export interface ServerOptions {
   careerOperator?: Awaited<ReturnType<typeof loadCareerOperatorConfig>>;
   /** Trusted Vork installation path only. Source scenes are never accepted. */
   careerVorkBinary?: string;
+  /** Trusted device-mirror service seam for unit/HTTP tests; never supplied from HTTP. */
+  deviceMirrorService?: DeviceMirrorService;
+  /** Trusted phone-use service seam for unit/HTTP tests; never supplied from HTTP. */
+  phoneUseService?: PhoneUseService;
   /** Installation-owned renderer; browser requests cannot select executables. */
   careerFinalExportRenderer?: CareerFinalExportRenderer;
   /** Read-only JobService authority; HTTP coordinate flags are never trusted. */
@@ -168,7 +220,7 @@ function jsonResponse(res: http.ServerResponse, status: number, body: unknown): 
   res.end(payload);
 }
 
-async function readBody(req: http.IncomingMessage, maxBytes = 16 * 1024 * 1024): Promise<unknown> {
+async function readBody(req: http.IncomingMessage, maxBytes = 16 * 1024 * 1024, allowEmpty = false): Promise<unknown> {
   const chunks: Buffer[] = [];
   let byteLength = 0;
   let oversized = false;
@@ -187,7 +239,15 @@ async function readBody(req: http.IncomingMessage, maxBytes = 16 * 1024 * 1024):
     throw error;
   }
   const text = Buffer.concat(chunks).toString("utf8");
-  return JSON.parse(text);
+  if (allowEmpty && !text.trim()) return undefined;
+  try {
+    return JSON.parse(text);
+  } catch (error) {
+    if (error instanceof SyntaxError) {
+      throw Object.assign(new Error("invalid_json_body"), { name: "BadJsonBodyError", status: 400 });
+    }
+    throw error;
+  }
 }
 
 export function createAgentServer(opts: ServerOptions): http.Server {
@@ -196,6 +256,19 @@ export function createAgentServer(opts: ServerOptions): http.Server {
   let runtimeScan: Promise<unknown> | undefined;
   const identityRoot = opts.identityDirectory ?? path.join(opts.runsDirectory ?? path.dirname(resolveCheckpointPath()), "accounts-v1");
   const identities = new IdentityService(identityRoot);
+  const pricingFixture = process.env.NODE_ENV === "test" || Boolean(process.env.NODE_TEST_CONTEXT || opts.careerTaskReasoner);
+  const pricingDirectory = (opts.runsDirectory || opts.identityDirectory)
+    ? path.resolve(opts.runsDirectory ?? identityRoot)
+    : path.dirname(resolveCheckpointPath());
+  const pricingPath = opts.pricingDbPath ?? path.join(pricingDirectory, "model-pricing.sqlite");
+  const allowPricingNetwork = opts.pricingSyncEnabled ?? !pricingFixture;
+  let pricingSync: PricingSyncService | undefined;
+  const getPricing = () => pricingSync ??= new PricingSyncService(new SqlitePricingStore(pricingPath), {
+    allowNetwork: allowPricingNetwork,
+    networkSettingsPath: opts.pricingNetworkSettingsPath,
+    fetchFn: opts.pricingFetchFn,
+  });
+  const jobSearchPreviewOwners = new Set<string>();
   const codingLeases = new CodingLeases(identityRoot);
   const codingOwners = new Map<string,{tasks:CodingTaskService;auto:CodingAutoRuns}>();
   const oidc = opts.oidc ? new OidcService(opts.oidc, identities) : undefined;
@@ -205,10 +278,52 @@ export function createAgentServer(opts: ServerOptions): http.Server {
     const recovery = new RecoveryCatalog(root, principal.id);
     const store = new OwnedStore(path.join(root, "records"), principal.id,
       (namespace, key) => namespace === "continuity" ? recovery.continuity(key) : Promise.resolve(undefined));
+    const forbiddenRoots = [identityRoot, path.dirname(resolveCheckpointPath()),
+      ...[opts.runsDirectory, opts.understandingDirectory, opts.chatGptDirectory].filter((value): value is string => Boolean(value))];
+    const sourcesDir = path.join(root, "sources-v1");
+    const intranetRegistry = new TrustedIntranetRegistry({ ownerId: principal.id, directory: sourcesDir });
+    const sourceCredentials = new SourceCredentialVault({
+      ownerId: principal.id,
+      directory: sourcesDir,
+      ...(opts.sourceCredentialEncryption ?? opts.chatGptCredentialEncryption
+        ? { encryption: opts.sourceCredentialEncryption ?? opts.chatGptCredentialEncryption }
+        : {}),
+    });
+    const sourceLibrary = new AccountSourceLibraryStore({ ownerId: principal.id, directory: sourcesDir });
+    const sourceTransport = new ControlledRemoteTransport({
+      intranetRegistry,
+      ...(opts.sourceTransportSend ? { send: opts.sourceTransportSend } : {}),
+      ...(opts.sourceTransportResolveDns ? { resolveDns: opts.sourceTransportResolveDns } : {}),
+    });
+    const snapshotStore = new SnapshotStore({ directory: path.join(root, "remote-snapshots") });
+    const ephemeralClones = new EphemeralCloneManager({
+      directory: path.join(root, "ephemeral-sources"),
+      transport: sourceTransport,
+      allowLocalTestRepos: opts.allowLocalTestGitRepos === true,
+    });
+    // Startup orphan sweep: ensure zero stale temporary clones survive restarts.
+    void ephemeralClones.sweepOrphans().catch(() => {});
+    const compositeBroker = new CompositeEvidenceBroker({
+      ownerId: principal.id,
+      transport: sourceTransport,
+      credentialVault: sourceCredentials,
+      intranetRegistry,
+      snapshotStore,
+      ephemeralClones,
+      forbiddenRoots,
+    });
+    const handleSources = createSourcesHandler({
+      ownerId: principal.id,
+      broker: compositeBroker,
+      library: sourceLibrary,
+      credentials: sourceCredentials,
+      instances: intranetRegistry,
+      readBody,
+      sendJson: jsonResponse,
+    });
     const understanding = new ProjectUnderstandingService({ storageDir: path.join(root, "understanding"), turnTimeoutMs: opts.understandingTurnTimeoutMs,
       recovered: id => recovery.session(id),
-      broker: new EvidenceBroker({ forbiddenRoots: [identityRoot, path.dirname(resolveCheckpointPath()),
-        ...[opts.runsDirectory, opts.understandingDirectory, opts.chatGptDirectory].filter((value): value is string => Boolean(value))] }),
+      broker: compositeBroker,
     });
     const chatGpt = new ChatGptPlanService({
       directory: path.join(root, "chatgpt"),
@@ -220,7 +335,12 @@ export function createAgentServer(opts: ServerOptions): http.Server {
     const nativeTools = new NativeAccountTools({ directory: path.join(root, "native-tools-v1"), registry: understandingRegistry, runner: opts.nativeProcessRunner });
     const routing = new AgentRouting({ directory: path.join(root, "routing-v1"), native: nativeTools, scan: async () => { await understandingRegistry.discoverExecutables(); } });
     const accountBudget = new AccountModelBudget({ ownerId: principal.id, directory: path.join(root, "model-dispatch-v1") });
+    // Metering wraps the pinned client lazily, after modelUsage exists.
+    const semanticVerifier = opts.careerSemanticVerifier === "environment"
+      ? semanticVerifierFromEnvironment(process.env, (client, model) => meteredLocalOllamaClient(modelUsage, client, model))
+      : opts.careerSemanticVerifier;
     const careerTasks = new AgentTaskKernel({ ownerId: principal.id, directory: path.join(root, "career-tasks-v1"), accountBudget,
+      ...(semanticVerifier ? { semanticVerifier } : {}),
       validateStudioAnalysis: async (task, access) => {
         try { await getStudioHttp().studio.validateAnalysis(task, access); }
         catch (error) { if (error instanceof StudioError) throw new CareerTaskError(error.code, error.status); throw error; }
@@ -229,11 +349,20 @@ export function createAgentServer(opts: ServerOptions): http.Server {
         try { return await getStudioHttp().studio.validateAnalysis(task, access); }
         catch (error) { if (error instanceof StudioError) throw new CareerTaskError(error.code, error.status); throw error; }
       },
-      broker: new EvidenceBroker({ forbiddenRoots: [identityRoot, path.dirname(resolveCheckpointPath()),
-        ...[opts.runsDirectory, opts.understandingDirectory, opts.chatGptDirectory].filter((value): value is string => Boolean(value))] }),
+      broker: compositeBroker,
     });
-    const modelUsage = new ModelUsageMeter({ filePath: path.join(root, "usage-metrics.json"), accountBudget });
+    const modelUsage = new ModelUsageMeter({
+      filePath: path.join(root, "usage-metrics.json"), accountBudget,
+      getPricingCatalog: () => {
+        try { return getPricing().snapshot(); }
+        catch { return undefined; } // A cache I/O failure must never turn a successful inference into a failed task.
+      },
+      onUnknownModel: allowPricingNetwork ? (label, catalog) => {
+        if (catalog) pricingSync?.ensureFreshForModels([label], catalog);
+      } : undefined,
+    });
     const taskRuntime = createCareerTaskRuntimeResolver({ nativeTools, routing, chatGpt: provider, usage: modelUsage, reasoner: opts.careerTaskReasoner, projectContextBudget:opts.projectContextBudget,
+      ...(opts.verifyLocalOllama ? { verifyLocalOllama: opts.verifyLocalOllama } : {}),
       scan: async () => { await understandingRegistry.discoverExecutables(); } });
     // Studio's private ledger is opt-in. Ordinary resume/routing requests must
     // not create its stores or depend on its optional renderer/adapters.
@@ -285,6 +414,37 @@ export function createAgentServer(opts: ServerOptions): http.Server {
           const state = CoachStateSchema.safeParse(saved?.value);
           return state.success && await access.valid() ? resolveCareerTrainingTarget(state.data, ref) : undefined;
         },
+        trainingMockInterviewSource: async (ref, access) => {
+          if (!await access.valid()) return undefined;
+          let task;
+          try {
+            task = await careerTasks.readTask(ref.taskId);
+          } catch {
+            return undefined;
+          }
+          if (
+            !(await access.valid()) ||
+            task.ownerId !== principal.id ||
+            task.kind !== "mock_interview" ||
+            task.status !== "completed" ||
+            !task.interview.receipt
+          ) {
+            return undefined;
+          }
+          const item = task.interview.receipt.answers.find(entry => entry.answerId === ref.answerId);
+          if (!item || (item.assessment !== "partial" && item.assessment !== "unsupported")) return undefined;
+          return {
+            taskId: task.id,
+            answerId: item.answerId,
+            quote: item.quote.trim().slice(0, 1600),
+            assessment: item.assessment,
+            gap: item.gap.trim().slice(0, 600),
+            focusQuestion: task.interview.focus.question.trim().slice(0, 600),
+            gapItem: task.interview.focus.gapItem.trim().slice(0, 400),
+            // Only non-default modes, so legacy kit provenance stays byte-identical.
+            ...mockInterviewModeIdentity(task.interview),
+          };
+        },
         translationEngine: meteredTranslationEngine(modelUsage, opts.learningTranslationEngine ?? createPdf2zhEngine({ python: process.env["BETTERME_PDF2ZH_PYTHON"], assets: process.env["BETTERME_PDF2ZH_ASSETS"] })) });
     };
     const getGrowthJourneys = () => {
@@ -297,8 +457,12 @@ export function createAgentServer(opts: ServerOptions): http.Server {
     const invalidateGrowthSession = async (session: string) => { growthJourneys?.invalidateSession(session); learning?.invalidateSession(session); await growthKernel?.invalidateSession(session); await learningKernel?.invalidateSession(session); };
     let runManager: AgentRunManager | undefined;
     const getRunManager = () => runManager ??= new AgentRunManager({ registry: runtimeRegistry, rootDirectory: path.join(root, "runs"), sandboxMode: opts.sandboxMode });
+    let evalStore: SqliteEvalStore | undefined;
+    const evalStorePath = opts.evalDbPath && owners.size === 0 ? opts.evalDbPath : path.join(root, "eval-runs.sqlite");
+    const getEvalStore = () => evalStore ??= new SqliteEvalStore(evalStorePath);
+    const closeEvalStore = () => { evalStore?.close(); };
     return { understanding, nativeTools, routing, careerTasks, taskRuntime, getGrowthJourneys, getLearning, closeGrowthJourneys, invalidateGrowthSession, getStudioHttp, peekStudioHttp: () => studioHttp, chatGpt: provider, recovery, store,
-      getRunManager,
+      getRunManager, peekRunManager: () => runManager, getEvalStore, closeEvalStore, compositeBroker, handleSources,
       handleChatGpt: createChatGptHandler({ service: provider, allowedOrigins: opts.allowedOrigins, readBody, sendJson: jsonResponse }),
       handleRouting: createRoutingHandler({ service: routing, readBody, sendJson: jsonResponse }),
       modelUsage, accountBudget,
@@ -320,6 +484,7 @@ export function createAgentServer(opts: ServerOptions): http.Server {
   const owners = new Map<string, ReturnType<typeof makeOwner>>();
   const ownerStreams = new Map<string, Set<http.ServerResponse>>();
   const capabilityOwners = new Map<string, CareerCapabilities>();
+  const activeEvalRuns = new Map<string, { controller: AbortController; promise: Promise<void> }>();
   const capabilitySession = (cookie: string | undefined) => createHash("sha256")
     .update((cookie ?? "").split(";").map(item => item.trim()).find(item => item.startsWith("betterme_session=")) ?? "").digest("hex");
   const invalidateCapabilitySession = async (cookie: string | undefined) => {
@@ -344,6 +509,10 @@ export function createAgentServer(opts: ServerOptions): http.Server {
   }
 
   const sandboxBuildService = new SandboxBuildService();
+  const activeDeviceMirror = opts.deviceMirrorService ?? defaultDeviceMirrorService;
+  const activePhoneUse =
+    opts.phoneUseService ?? createPhoneUseService({ deviceMirrorService: activeDeviceMirror });
+  const mirrorTicketStore = new StreamTicketStore({ ttlMs: 30_000 });
 
   function serverOrigin() {
     const address = server.address(), port = address && typeof address === "object" ? address.port : opts.port;
@@ -376,23 +545,12 @@ export function createAgentServer(opts: ServerOptions): http.Server {
     }
     // Only the registered OIDC callback is a browser navigation without the transport token.
     // Its own one-use state + browser cookie + nonce + PKCE + signed JWT checks are mandatory.
-    if (req.method === "GET" && pathname === OIDC_CALLBACK_PATH && oidc) {
-      try {
-        const result = await oidc.complete(url.search, req.headers.cookie);
-        if ("token" in result) {
-          await invalidateCapabilitySession(req.headers.cookie);
-          res.setHeader("Set-Cookie", identities.cookie(result.token, new URL(oidc.options.callbackUrl).protocol === "https:"));
-        }
-        res.writeHead(303, { Location: result.redirect, "Referrer-Policy": "no-referrer" }); res.end();
-      } catch {
-        res.writeHead(400, { "Content-Type": "text/html; charset=utf-8", "Referrer-Policy": "no-referrer" });
-        res.end('<h1>统一登录未完成</h1><p>登录已过期、被取消或未通过验证。没有切换账号，也没有移动资料。</p><a href="/">返回 BetterMe，重新发起登录或关联</a>');
-      }
-      return;
-    }
+    if (await handlePublicOidcCallback(req, res, pathname, url, oidc, identities, invalidateCapabilitySession)) return;
     // ── Auth ──────────────────────────────────────────────────────────────────
     const auth = req.headers["authorization"] ?? "";
-    if (auth !== `Bearer ${opts.authToken}`) {
+    const expectedBearer = Buffer.from(`Bearer ${opts.authToken}`, "utf8");
+    const actualBearer = Buffer.from(auth, "utf8");
+    if (actualBearer.length !== expectedBearer.length || !timingSafeEqual(actualBearer, expectedBearer)) {
       return jsonResponse(res, 401, { error: "unauthorized" });
     }
 
@@ -402,35 +560,302 @@ export function createAgentServer(opts: ServerOptions): http.Server {
       if (req.method === "GET" && pathname === "/api/v1/agent/health") {
         return jsonResponse(res, 200, { status: "ok", service: "agent-host" });
       }
-      if (req.method === "POST" && ["/api/v1/agent/identity/register", "/api/v1/agent/identity/sign-in"].includes(pathname)) {
-        oidc?.cancel(req.headers.cookie);
-        const result = await identities.signIn(await readBody(req), pathname.endsWith("/register"), req.socket.remoteAddress ?? "local");
-        await invalidateCapabilitySession(req.headers.cookie);
-        res.setHeader("Set-Cookie", identities.cookie(result.token, Boolean(origin && new URL(origin).protocol === "https:")));
-        return jsonResponse(res, 200, { principal: result.principal, expiresAt: result.expiresAt });
-      }
-      if (req.method === "GET" && pathname === "/api/v1/agent/identity/providers") return jsonResponse(res, 200,
-        oidc ? await oidc.social.list(req.headers["user-agent"], url.searchParams.get("refresh") === "1") : unconfiguredSocialLogin());
-      const principal = await identities.authenticate(req.headers.cookie);
-      if (req.method === "GET" && pathname === "/api/v1/agent/identity/session") return jsonResponse(res, 200, { principal: principal ?? null });
-      if (req.method === "POST" && pathname === "/api/v1/agent/identity/oidc/start") {
-        if (!oidc) return jsonResponse(res, 503, { error: "oidc_not_configured" });
-        const callbackOrigin = new URL(oidc.options.callbackUrl).origin;
-        const isAllowedOrigin = origin === callbackOrigin || (origin && opts.allowedOrigins.includes(origin)) || (origin && ["http://127.0.0.1:5173", "http://localhost:5173"].includes(origin));
-        if (!isAllowedOrigin) return jsonResponse(res, 403, { error: "origin_rejected" });
-        const result = await oidc.start(await readBody(req), req.headers.cookie, req.headers["x-betterme-owner"] as string | undefined, req.socket.remoteAddress ?? "local", req.headers["user-agent"]);
-        res.setHeader("Set-Cookie", result.cookie); return jsonResponse(res, 200, { url: result.url });
+      const principal = (req.method === "GET" && pathname === "/api/v1/agent/identity/providers") ||
+        (req.method === "POST" && ["/api/v1/agent/identity/register", "/api/v1/agent/identity/sign-in"].includes(pathname))
+        ? null
+        : await identities.authenticate(req.headers.cookie);
+      if (await handlePublicIdentityRoutes(req, res, pathname, url, origin, opts.allowedOrigins, identities, oidc, principal ?? null, invalidateCapabilitySession, readBody, jsonResponse)) {
+        return;
       }
       if (!principal) return jsonResponse(res, 401, { error: "identity_required" });
       if (req.headers["x-betterme-owner"] !== principal.id) return jsonResponse(res, 409, { error: "identity_changed" });
-      if (req.method === "GET" && pathname === "/api/v1/agent/identity/account") return jsonResponse(res, 200,
-        await identities.loginMethods(req.headers.cookie, principal.id, oidc?.options.issuer));
-      if (req.method === "POST" && pathname === "/api/v1/agent/identity/sign-out") {
-        oidc?.cancel(req.headers.cookie);
-        await invalidateCapabilitySession(req.headers.cookie);
-        await identities.signOut(req.headers.cookie); res.setHeader("Set-Cookie", identities.clearCookie());
-        for (const stream of ownerStreams.get(principal.id) ?? []) stream.end();
-        return jsonResponse(res, 200, { signedOut: true });
+      if (await handleAuthenticatedIdentityRoutes(req, res, pathname, principal, identities, oidc, ownerStreams, invalidateCapabilitySession, jsonResponse)) {
+        return;
+      }
+      const isCurrentOwner = async () => (await identities.authenticate(req.headers.cookie))?.id === principal.id;
+      if (await handleJobSearchHttp(req, res, pathname, { ownerId: principal.id, activeOwners: jobSearchPreviewOwners, isCurrentOwner, readBody, sendJson: jsonResponse })) {
+        return;
+      }
+      // ── Device Mirror (macOS ScreenCaptureKit iOS + Android scrcpy + WS ticket) ─
+      if (req.method === "GET" && pathname === "/api/v1/agent/device-mirror/status") {
+        return jsonResponse(res, 200, await activeDeviceMirror.getStatus());
+      }
+      if (req.method === "POST" && pathname === "/api/v1/agent/device-mirror/launch") {
+        const body = z.object({
+          target: z.enum(["iphone-mirroring", "quicktime"]),
+        }).strict().parse(await readBody(req, 16 * 1024));
+        return jsonResponse(res, 200, await activeDeviceMirror.launch(body.target));
+      }
+      if (req.method === "POST" && pathname === "/api/v1/agent/device-mirror/open-privacy") {
+        const body = z.object({
+          pane: z.enum(["screen-recording", "accessibility"]),
+        }).strict().parse(await readBody(req, 16 * 1024));
+        return jsonResponse(res, 200, await activeDeviceMirror.openPrivacy(body.pane));
+      }
+      if (req.method === "POST" && pathname === "/api/v1/agent/device-mirror/hide-native") {
+        const rawBody = await readBody(req, 16 * 1024, true);
+        const parsed =
+          rawBody === undefined
+            ? undefined
+            : z
+                .object({
+                  parkX: z.number().finite().min(-16000).max(16000).optional(),
+                  parkY: z.number().finite().min(-16000).max(16000).optional(),
+                })
+                .strict()
+                .parse(rawBody);
+        return jsonResponse(
+          res,
+          200,
+          await activeDeviceMirror.hideNativeWindow(
+            parsed && parsed.parkX !== undefined && parsed.parkY !== undefined
+              ? { parkX: parsed.parkX, parkY: parsed.parkY }
+              : undefined,
+          ),
+        );
+      }
+      if (req.method === "POST" && pathname === "/api/v1/agent/device-mirror/show-native") {
+        const rawBody = await readBody(req, 16 * 1024, true);
+        if (rawBody !== undefined) {
+          z.object({}).strict().parse(rawBody);
+        }
+        return jsonResponse(res, 200, await activeDeviceMirror.showNativeWindow());
+      }
+      if (req.method === "POST" && pathname === "/api/v1/agent/device-mirror/android/connect") {
+        const body = z.object({
+          address: z.string().trim().min(3).max(128).regex(STRICT_ADB_WIFI_ADDRESS_RE),
+        }).strict().parse(await readBody(req, 16 * 1024));
+        if (!isValidAdbWifiAddress(body.address)) {
+          return jsonResponse(res, 400, { error: "invalid_request" });
+        }
+        return jsonResponse(res, 200, await activeDeviceMirror.connectAndroid(body.address));
+      }
+      if (req.method === "POST" && pathname === "/api/v1/agent/device-mirror/stream-ticket") {
+        const body = z.object({
+          deviceType: z.enum(["ios-continuity", "android-scrcpy"]),
+          serial: z.string().trim().min(1).max(128).optional(),
+          maxDim: z.number().int().min(360).max(2560).optional(),
+          fps: z.number().int().min(15).max(60).optional(),
+        }).strict().parse(await readBody(req, 16 * 1024));
+        const minted = mirrorTicketStore.mint({
+          ownerId: principal.id,
+          deviceType: body.deviceType,
+          ...(body.serial ? { serial: body.serial } : {}),
+          ...(body.maxDim !== undefined ? { maxDim: body.maxDim } : {}),
+          ...(body.fps !== undefined ? { fps: body.fps } : {}),
+        });
+        const address = server.address();
+        const actualPort = address && typeof address === "object" ? address.port : opts.port;
+        const wsPath = `/api/v1/agent/device-mirror/stream?ticket=${minted.ticket}`;
+        const wsUrl = `ws://127.0.0.1:${actualPort}${wsPath}`;
+        return jsonResponse(res, 200, {
+          ok: true,
+          ticket: minted.ticket,
+          wsPath,
+          wsUrl,
+          deviceType: body.deviceType,
+          expiresAt: minted.expiresAt,
+        });
+      }
+      // ── Phone-Use Visual Perception & 5-Platform Collector (authenticated owner) ─
+      if (req.method === "GET" && pathname === "/api/v1/agent/phone-use/status") {
+        return jsonResponse(res, 200, await activePhoneUse.driver.getStatus());
+      }
+      if (req.method === "POST" && pathname === "/api/v1/agent/phone-use/observe") {
+        const rawBody = await readBody(req, 32 * 1024, true);
+        const body =
+          rawBody === undefined
+            ? {}
+            : z
+                .object({
+                  platform: z.enum(["boss", "51job", "liepin", "linkedin", "zhaopin"]).optional(),
+                  deviceType: z.enum(["ios-continuity", "android-scrcpy"]).optional(),
+                  serial: z.string().trim().min(1).max(128).optional(),
+                  renderSom: z.boolean().optional(),
+                  fast: z.boolean().optional(),
+                })
+                .strict()
+                .parse(rawBody);
+        return jsonResponse(res, 200, await activePhoneUse.driver.observe(body));
+      }
+      if (req.method === "POST" && pathname === "/api/v1/agent/phone-use/tap") {
+        const body = z
+          .object({
+            x: z.number().finite().min(0).max(1).optional(),
+            y: z.number().finite().min(0).max(1).optional(),
+            targetText: z.string().trim().min(1).max(200).optional(),
+            index: z.number().int().min(0).max(50).optional(),
+            deviceType: z.enum(["ios-continuity", "android-scrcpy"]).optional(),
+            serial: z.string().trim().min(1).max(128).optional(),
+          })
+          .strict()
+          .refine(
+            (val) =>
+              Boolean(val.targetText) ||
+              (typeof val.x === "number" && typeof val.y === "number"),
+            "Either targetText or both x and y coordinates are required.",
+          )
+          .parse(await readBody(req, 16 * 1024));
+        return jsonResponse(res, 200, await activePhoneUse.driver.tap(body));
+      }
+      if (req.method === "POST" && pathname === "/api/v1/agent/phone-use/swipe") {
+        const body = z
+          .object({
+            from: z.tuple([z.number().finite().min(0).max(1), z.number().finite().min(0).max(1)]),
+            to: z.tuple([z.number().finite().min(0).max(1), z.number().finite().min(0).max(1)]),
+            durationMs: z.number().int().min(80).max(2000).optional(),
+            deviceType: z.enum(["ios-continuity", "android-scrcpy"]).optional(),
+            serial: z.string().trim().min(1).max(128).optional(),
+          })
+          .strict()
+          .parse(await readBody(req, 16 * 1024));
+        return jsonResponse(res, 200, await activePhoneUse.driver.swipe(body));
+      }
+      if (req.method === "POST" && pathname === "/api/v1/agent/phone-use/type") {
+        const body = z
+          .object({
+            text: z.string().min(1).max(1000),
+            submit: z.boolean().optional(),
+            deviceType: z.enum(["ios-continuity", "android-scrcpy"]).optional(),
+            serial: z.string().trim().min(1).max(128).optional(),
+          })
+          .strict()
+          .parse(await readBody(req, 16 * 1024));
+        return jsonResponse(res, 200, await activePhoneUse.driver.type(body));
+      }
+      if (req.method === "POST" && pathname === "/api/v1/agent/phone-use/key") {
+        const body = z
+          .object({
+            key: z.enum(["home", "back", "switcher", "enter", "spotlight", "escape", "clear"]),
+            deviceType: z.enum(["ios-continuity", "android-scrcpy"]).optional(),
+            serial: z.string().trim().min(1).max(128).optional(),
+          })
+          .strict()
+          .parse(await readBody(req, 16 * 1024));
+        return jsonResponse(res, 200, await activePhoneUse.driver.key(body));
+      }
+      if (req.method === "POST" && pathname === "/api/v1/agent/phone-use/apps/discover") {
+        const rawBody = await readBody(req, 16 * 1024, true);
+        const body =
+          rawBody === undefined
+            ? {}
+            : z
+                .object({
+                  strategy: z.enum(["auto", "fast", "spotlight", "homescreen"]).optional(),
+                  platforms: z
+                    .array(z.enum(["boss", "51job", "liepin", "linkedin", "zhaopin"]))
+                    .min(1)
+                    .max(5)
+                    .optional(),
+                  deviceType: z.enum(["ios-continuity", "android-scrcpy"]).optional(),
+                  serial: z.string().trim().min(1).max(128).optional(),
+                })
+                .strict()
+                .parse(rawBody);
+        return jsonResponse(res, 200, await activePhoneUse.navigator.discoverApps(body));
+      }
+      if (req.method === "POST" && pathname === "/api/v1/agent/phone-use/apps/launch") {
+        const body = z
+          .object({
+            platform: z.enum(["boss", "51job", "liepin", "linkedin", "zhaopin"]),
+            deviceType: z.enum(["ios-continuity", "android-scrcpy"]).optional(),
+            serial: z.string().trim().min(1).max(128).optional(),
+          })
+          .strict()
+          .parse(await readBody(req, 16 * 1024));
+        return jsonResponse(res, 200, await activePhoneUse.navigator.launchApp(body));
+      }
+      if (req.method === "POST" && pathname === "/api/v1/agent/phone-use/apps/search") {
+        const body = z
+          .object({
+            platform: z.enum(["boss", "51job", "liepin", "linkedin", "zhaopin"]),
+            keyword: z.string().trim().min(1).max(120),
+            city: z.string().trim().min(1).max(40).optional(),
+            deviceType: z.enum(["ios-continuity", "android-scrcpy"]).optional(),
+            serial: z.string().trim().min(1).max(128).optional(),
+          })
+          .strict()
+          .parse(await readBody(req, 16 * 1024));
+        return jsonResponse(res, 200, await activePhoneUse.navigator.searchJobs(body));
+      }
+      if (req.method === "POST" && pathname === "/api/v1/agent/phone-use/collect/start") {
+        const body = z
+          .object({
+            platform: z.enum(["boss", "51job", "liepin", "linkedin", "zhaopin"]),
+            maxJobs: z.number().int().min(1).max(50).optional(),
+            openDetail: z.boolean().optional(),
+            maxScrolls: z.number().int().min(1).max(30).optional(),
+            autoRun: z.boolean().optional(),
+            keyword: z.string().trim().min(1).max(120).optional(),
+            city: z.string().trim().min(1).max(40).optional(),
+            autoNavigate: z.boolean().optional(),
+            deviceType: z.enum(["ios-continuity", "android-scrcpy"]).optional(),
+            serial: z.string().trim().min(1).max(128).optional(),
+          })
+          .strict()
+          .parse(await readBody(req, 16 * 1024));
+        return jsonResponse(
+          res,
+          200,
+          await activePhoneUse.collector.startCollection(principal.id, body),
+        );
+      }
+      if (req.method === "GET" && pathname === "/api/v1/agent/phone-use/collect/status") {
+        const rawSessionId = url.searchParams.get("sessionId") ?? undefined;
+        const sessionId =
+          rawSessionId !== undefined
+            ? z.string().trim().min(1).max(128).parse(rawSessionId)
+            : undefined;
+        return jsonResponse(
+          res,
+          200,
+          activePhoneUse.collector.getCollectionStatus(principal.id, sessionId),
+        );
+      }
+      if (req.method === "POST" && pathname === "/api/v1/agent/phone-use/collect/step") {
+        const rawBody = await readBody(req, 16 * 1024, true);
+        const body =
+          rawBody === undefined
+            ? {}
+            : z
+                .object({ sessionId: z.string().trim().min(1).max(128).optional() })
+                .strict()
+                .parse(rawBody);
+        return jsonResponse(
+          res,
+          200,
+          await activePhoneUse.collector.stepCollection(principal.id, body.sessionId),
+        );
+      }
+      if (req.method === "POST" && pathname === "/api/v1/agent/phone-use/collect/resume") {
+        const rawBody = await readBody(req, 16 * 1024, true);
+        const body =
+          rawBody === undefined
+            ? {}
+            : z
+                .object({ sessionId: z.string().trim().min(1).max(128).optional() })
+                .strict()
+                .parse(rawBody);
+        return jsonResponse(
+          res,
+          200,
+          await activePhoneUse.collector.resumeCollection(principal.id, body.sessionId),
+        );
+      }
+      if (req.method === "POST" && pathname === "/api/v1/agent/phone-use/collect/stop") {
+        const rawBody = await readBody(req, 16 * 1024, true);
+        const body =
+          rawBody === undefined
+            ? {}
+            : z
+                .object({ sessionId: z.string().trim().min(1).max(128).optional() })
+                .strict()
+                .parse(rawBody);
+        return jsonResponse(
+          res,
+          200,
+          await activePhoneUse.collector.stopCollection(principal.id, body.sessionId),
+        );
       }
       // ── vork 3D Raytracing Engine (authenticated owner + validated preset only) ─
       if (req.method === "GET" && pathname === "/api/v1/agent/vork/status") {
@@ -476,15 +901,15 @@ export function createAgentServer(opts: ServerOptions): http.Server {
       }
       const { handleChatGpt, handleUnderstanding, getRunManager } = owner;
       if (pathname.startsWith("/api/v1/agent/inventory/")) return await handleInventory(req,res,pathname,owner.store,principal.id,
-        async () => (await identities.authenticate(req.headers.cookie))?.id === principal.id,readBody,jsonResponse);
+        isCurrentOwner,readBody,jsonResponse);
       if (pathname.startsWith("/api/v1/agent/growth/learning/")) return await handleLearning(req, res, pathname, owner.getLearning(), {
-        session: capabilitySession(req.headers.cookie), valid: async () => (await identities.authenticate(req.headers.cookie))?.id === principal.id,
+        session: capabilitySession(req.headers.cookie), valid: isCurrentOwner,
       }, readBody, jsonResponse);
       if (pathname.startsWith("/api/v1/agent/growth/")) return await handleGrowthJourneys(req, res, pathname, owner.getGrowthJourneys(), {
-        session: capabilitySession(req.headers.cookie), valid: async () => (await identities.authenticate(req.headers.cookie))?.id === principal.id,
+        session: capabilitySession(req.headers.cookie), valid: isCurrentOwner,
       }, readBody, jsonResponse);
       if (pathname.startsWith("/api/v1/agent/career-studio/") && await owner.getStudioHttp().handleOwner(req, res, pathname, { session: capabilitySession(req.headers.cookie),
-        valid: async () => (await identities.authenticate(req.headers.cookie))?.id === principal.id })) return;
+        valid: isCurrentOwner })) return;
       if (pathname.startsWith("/api/v1/agent/capabilities")) {
         let capabilities = capabilityOwners.get(principal.id);
         if (!capabilities) {
@@ -496,34 +921,48 @@ export function createAgentServer(opts: ServerOptions): http.Server {
           capabilityOwners.set(principal.id, capabilities);
         }
         if (await handleCapabilities(req, res, pathname, capabilities, { session: capabilitySession(req.headers.cookie),
-          valid: async () => (await identities.authenticate(req.headers.cookie))?.id === principal.id }, readBody, jsonResponse)) return;
+          valid: isCurrentOwner }, readBody, jsonResponse)) return;
       }
-      if (pathname === "/api/v1/agent/usage" && req.method === "GET") {
-        const budget = await owner.accountBudget.snapshot();
-        if ((await identities.authenticate(req.headers.cookie))?.id !== principal.id) return jsonResponse(res, 403, { error: "account_budget_access_invalid" });
-        return jsonResponse(res, 200, { ownerId: principal.id, ...owner.modelUsage.snapshot(), budget });
-      }
-      if (pathname === "/api/v1/agent/usage/budget" && req.method === "PUT") {
-        const command = AccountModelBudgetCommand.parse(await readBody(req));
-        const valid = async () => (await identities.authenticate(req.headers.cookie))?.id === principal.id;
-        const budget = await owner.accountBudget.setLimit(command, valid);
-        if (!await valid()) return jsonResponse(res, 403, { error: "account_budget_access_invalid" });
-        return jsonResponse(res, 200, { ownerId: principal.id, budget });
-      }
+      if (await handleUsageAndPricingHttp(req, res, pathname, {
+        ownerId: principal.id,
+        accountBudget: owner.accountBudget,
+        modelUsage: owner.modelUsage,
+        getPricing,
+        isCurrentOwner,
+        canModifyGlobalPricing: async () => (await isCurrentOwner()) && identities.isPricingAdmin(principal.id, process.env["BETTERME_ADMIN_OWNERS"]),
+        readBody,
+        sendJson: jsonResponse,
+      })) return;
+      if (await handleEvalsHttp(req, res, pathname, url, {
+        ownerId: principal.id,
+        getStore: owner.getEvalStore,
+        getPricingSnapshot: () => {
+          try { return getPricing().snapshot(); }
+          catch { return undefined; }
+        },
+        chatGpt: owner.chatGpt,
+        nativeTools: owner.nativeTools,
+        ensureNativeScan: async () => { await understandingRegistry.discoverExecutables(); },
+        modelUsage: owner.modelUsage,
+        lease: {
+          session: capabilitySession(req.headers.cookie),
+          valid: isCurrentOwner,
+        },
+        readBody,
+        sendJson: jsonResponse,
+        evalApiInvoke: opts.evalApiInvoke,
+        activeEvalRuns,
+      })) return;
       if (req.method === "GET" && pathname === "/api/v1/agent/recovery") return jsonResponse(res, 200, { ownerId: principal.id, archives: await owner.recovery.list() });
       const recoveryDocument = pathname.match(/^\/api\/v1\/agent\/recovery\/([a-f0-9]{32})\/documents\/([a-zA-Z0-9_-]{1,100})$/);
       if (req.method === "GET" && recoveryDocument) return jsonResponse(res, 200, { ownerId: principal.id, document: await owner.recovery.document(recoveryDocument[1]!, recoveryDocument[2]!) });
       const recoverySession = pathname.match(/^\/api\/v1\/agent\/recovery\/([a-f0-9]{32})\/sessions\/([a-zA-Z0-9_-]{1,100})$/);
       if (req.method === "GET" && recoverySession) return jsonResponse(res, 200, { ownerId: principal.id, session: await owner.recovery.archivedSession(recoverySession[1]!, recoverySession[2]!) });
-      // Namespacing also includes workflow kind; equal client IDs never alias across people or graphs.
-      const thread = (kind: string, id: string) => createHash("sha256").update(JSON.stringify([principal.id, kind, id])).digest("hex");
       if (await handleChatGpt(req, res, pathname)) return;
-      if (await owner.handleRouting(req, res, pathname, { session: capabilitySession(req.headers.cookie),
-        valid: async () => (await identities.authenticate(req.headers.cookie))?.id === principal.id })) return;
-      if (await handleUnderstanding(req, res, pathname, { session: capabilitySession(req.headers.cookie),
-        valid: async () => (await identities.authenticate(req.headers.cookie))?.id === principal.id })) return;
-      if (await owner.handleCareerTasks(req, res, pathname, { session: capabilitySession(req.headers.cookie),
-        valid: async () => (await identities.authenticate(req.headers.cookie))?.id === principal.id })) return;
+      if (await owner.handleSources(req, res, pathname, { session: capabilitySession(req.headers.cookie), valid: isCurrentOwner })) return;
+      if (await owner.handleRouting(req, res, pathname, { session: capabilitySession(req.headers.cookie), valid: isCurrentOwner })) return;
+      if (await handleUnderstanding(req, res, pathname, { session: capabilitySession(req.headers.cookie), valid: isCurrentOwner })) return;
+      if (await owner.handleCareerTasks(req, res, pathname, { session: capabilitySession(req.headers.cookie), valid: isCurrentOwner })) return;
       const recordMatch = pathname.match(/^\/api\/v1\/agent\/records\/(continuity|growth)$/);
       if (recordMatch) {
         const namespace = recordMatch[1] as "continuity" | "growth";
@@ -538,143 +977,22 @@ export function createAgentServer(opts: ServerOptions): http.Server {
           return jsonResponse(res, 200, { ownerId: principal.id, revision: body.expectedRevision + 1 });
         }
       }
-
-      // Legacy graphs are history only, not a second executor / approval authority.
-      if (req.method === "POST" && ["/api/v1/agent/workflows/career/start", "/api/v1/agent/workflows/career/resume"].includes(pathname)) {
-        return jsonResponse(res, 410, { error: "career_workflow_moved_to_tasks", next: "/api/v1/agent/tasks" });
-      }
-      const careerState = pathname.match(/^\/api\/v1\/agent\/workflows\/career\/state\/([A-Za-z0-9._:-]{1,200})$/);
-      if (req.method === "GET" && careerState) {
-        const threadId = careerState[1]!;
-        const tuple = await opts.checkpointer.getTuple({ configurable: { thread_id: thread("career", threadId) } });
-        if (!tuple) return jsonResponse(res, 404, { error: "thread_not_found" });
-        return jsonResponse(res, 200, { legacy: true, readOnly: true, threadId, checkpointId: tuple.checkpoint.id,
-          state: tuple.checkpoint.channel_values, pendingWrites: tuple.pendingWrites ?? [] });
-      }
-
-      // ── GET /api/v1/agent/runtimes ──────────────────────────────────────
-      if (req.method === "GET" && pathname === "/api/v1/agent/runtimes") {
-        await ensureRuntimeScan();
-        return jsonResponse(res, 200, { runtimes: runtimeRegistry.list().map(runtime => opts.trustedSingleUserRuntimeExecution ? runtime : {
-          ...runtime, canRun: false, readiness: "unsupported", detail: "普通 CLI 任务未开放：请在项目理解的「本账号工具授权与状态」中独立授权，使用带强制隔离的受控阅读；不会继承电脑共享登录。",
-        }) });
-      }
-
-      // ── POST /api/v1/agent/runtimes/scan ─────────────────────────────────
-      if (req.method === "POST" && pathname === "/api/v1/agent/runtimes/scan") {
-        const runtimes = await (opts.trustedSingleUserRuntimeExecution ? runtimeRegistry.scan() : runtimeRegistry.discoverExecutables());
-        return jsonResponse(res, 200, { runtimes: runtimes.map(runtime => opts.trustedSingleUserRuntimeExecution ? runtime : {
-          ...runtime, canRun: false, readiness: "unsupported", detail: "普通 CLI 任务未开放：请在项目理解的「本账号工具授权与状态」中独立授权，使用带强制隔离的受控阅读；不会继承电脑共享登录。",
-        }) });
-      }
-
-      // Legacy runs remain readable/cancellable; all new text execution is a task.
-      if (req.method === "POST" && pathname === "/api/v1/agent/runs") {
-        return jsonResponse(res, 410, { error: "runtime_run_moved_to_tasks", next: "/api/v1/agent/tasks" });
-      }
-
-      // ── GET /api/v1/agent/runs ──────────────────────────────────────────
-      if (req.method === "GET" && pathname === "/api/v1/agent/runs") {
-        const runManager = getRunManager();
-        await runManager.ready();
-        const rawLimit = Number(url.searchParams.get("limit") ?? "50");
-        return jsonResponse(res, 200, { runs: runManager.list(Number.isFinite(rawLimit) ? rawLimit : 50) });
-      }
-
-      // ── GET /api/v1/agent/runs/:runId ───────────────────────────────────
-      const runMatch = pathname.match(/^\/api\/v1\/agent\/runs\/([A-Za-z0-9._:-]+)$/);
-      if (req.method === "GET" && runMatch) {
-        const runManager = getRunManager();
-        await runManager.ready();
-        const runId = runMatch[1]!;
-        const run = runManager.get(runId);
-        if (!run) return jsonResponse(res, 404, { error: "run_not_found" });
-        const output = await runManager.getOutput(runId);
-        return jsonResponse(res, 200, { run, latestSequence: runManager.events.latestSequence(runId), ...output });
-      }
-
-      // ── GET /api/v1/agent/runs/:runId/events ─────────────────────────────
-      const eventMatch = pathname.match(/^\/api\/v1\/agent\/runs\/([A-Za-z0-9._:-]+)\/events$/);
-      if (req.method === "GET" && eventMatch) {
-        const runManager = getRunManager();
-        await runManager.ready();
-        const runId = eventMatch[1]!;
-        if (!runManager.get(runId)) return jsonResponse(res, 404, { error: "run_not_found" });
-        const headerValue = req.headers["last-event-id"];
-        const parsedHeader = typeof headerValue === "string" ? Number(headerValue.split(":")[1]) : NaN;
-        const queryAfter = Number(url.searchParams.get("after") ?? "");
-        const afterSequence = Number.isFinite(queryAfter) && queryAfter >= 0
-          ? queryAfter
-          : Number.isFinite(parsedHeader) && parsedHeader >= 0 ? parsedHeader : 0;
-        res.writeHead(200, {
-          "Content-Type": "text/event-stream; charset=utf-8",
-          "Cache-Control": "no-cache, no-transform",
-          Connection: "keep-alive",
-          "X-Accel-Buffering": "no",
-        });
-        res.write("retry: 2000\n\n");
-        const streams = ownerStreams.get(principal.id) ?? new Set<http.ServerResponse>();
-        streams.add(res); ownerStreams.set(principal.id, streams);
-        for (const event of runManager.events.get(runId, afterSequence)) res.write(encodeSseEvent(event));
-        const unsubscribe = runManager.events.subscribe(runId, (event) => {
-          if (!res.destroyed) res.write(encodeSseEvent(event));
-        });
-        const heartbeat = setInterval(() => {
-          void identities.authenticate(req.headers.cookie).then(current => {
-            if (current?.id !== principal.id) { res.end(); return; }
-            if (!res.destroyed && !res.writableEnded) res.write(": keepalive\n\n");
-          }).catch(() => res.end());
-        }, 15_000);
-        res.on("close", () => {
-          clearInterval(heartbeat);
-          unsubscribe();
-          streams.delete(res);
-          if (!streams.size) ownerStreams.delete(principal.id);
-        });
-        return;
-      }
-
-      // ── POST /api/v1/agent/runs/:runId/cancel ────────────────────────────
-      const cancelMatch = pathname.match(/^\/api\/v1\/agent\/runs\/([A-Za-z0-9._:-]+)\/cancel$/);
-      if (req.method === "POST" && cancelMatch) {
-        const runManager = getRunManager();
-        await runManager.ready();
-        const runId = cancelMatch[1]!;
-        const run = runManager.cancel(runId);
-        if (!run) return jsonResponse(res, 404, { error: "run_not_found" });
-        return jsonResponse(res, 202, { run });
-      }
-
-      // Legacy records remain readable below, but this route is no longer an
-      // independent executor or a fallback around the owner task ledger.
-      if (req.method === "POST" && ["/api/v1/agent/jd-match/start","/api/v1/agent/jd-match/resume"].includes(pathname)) {
-        return jsonResponse(res, 410, { error: "jd_match_moved_to_tasks", next: "/api/v1/agent/tasks" });
-      }
-
-      // ── GET /api/v1/agent/jd-match/state/:threadId ───────────────────────
-      const stateMatch = pathname.match(/^\/api\/v1\/agent\/jd-match\/state\/([A-Za-z0-9._:-]+)$/);
-      if (req.method === "GET" && stateMatch) {
-        const threadId = stateMatch[1]!;
-        const tuple = await opts.checkpointer.getTuple({ configurable: { thread_id: thread("jd", threadId) } });
-        if (!tuple) {
-          return jsonResponse(res, 404, { error: "thread_not_found" });
-        }
-        return jsonResponse(res, 200, {
-          threadId,
-          checkpointId: tuple.checkpoint.id,
-          next: (tuple as { next?: unknown }).next ?? [],
-          state: tuple.checkpoint.channel_values,
-        });
-      }
-
-      // ── POST /api/v1/agent/chat ──────────────────────────────────────────
-      if (req.method === "POST" && pathname === "/api/v1/agent/chat") {
-        return jsonResponse(res, 410, { error: "free_chat_moved_to_tasks", next: "/api/v1/agent/tasks" });
-      }
+      if (await handleLegacyAndRuntimeHttp(req, res, pathname, url, {
+        ownerId: principal.id,
+        checkpointer: opts.checkpointer,
+        runtimeRegistry,
+        trustedSingleUserRuntimeExecution: opts.trustedSingleUserRuntimeExecution === true,
+        ensureRuntimeScan,
+        getRunManager,
+        ownerStreams,
+        isCurrentOwner,
+        sendJson: jsonResponse,
+      })) return;
 
       return jsonResponse(res, 404, { error: "not_found" });
     } catch (err: any) {
       if (err instanceof AccountModelBudgetError) return jsonResponse(res, err.status, { error: err.code });
+      if (err instanceof PhoneUseError) return jsonResponse(res, err.status, { ok: false, error: err.code });
       if (err instanceof CodingTaskError || err instanceof SandboxBuildError) return jsonResponse(res, err.status, { error:err.code });
       if (err instanceof VorkRenderError) return jsonResponse(res, err.status, { success: false, error: err.code, message: err.message });
       if (err instanceof GrowthJourneyError) return jsonResponse(res, err.status, { error: err.code });
@@ -684,6 +1002,9 @@ export function createAgentServer(opts: ServerOptions): http.Server {
       }
       if (err?.name === "PayloadTooLargeError") {
         return jsonResponse(res, 413, { error: "request_body_too_large" });
+      }
+      if (err?.name === "BadJsonBodyError" || err instanceof SyntaxError) {
+        return jsonResponse(res, 400, { error: "invalid_request" });
       }
       if (err?.name === "ZodError") {
         return jsonResponse(res, 400, { error: "invalid_request", details: err.issues });
@@ -695,25 +1016,52 @@ export function createAgentServer(opts: ServerOptions): http.Server {
     }
   });
 
+  const mirrorWsServer = attachDeviceMirrorWsServer({
+    server,
+    allowedOrigins: opts.allowedOrigins,
+    getServerOrigin: serverOrigin,
+    ticketStore: mirrorTicketStore,
+    onSession: async (conn, ticket) => {
+      await activeDeviceMirror.startStreamSession(conn, ticket);
+    },
+  });
+
   let draining:Promise<void>|undefined;
   const drain=()=>draining??=(async()=>{
+    mirrorWsServer.closeAll();
+    await activePhoneUse.close().catch(() => {});
     codingLeases.close();
+    for (const streams of ownerStreams.values()) {
+      for (const stream of streams) {
+        if (!stream.writableEnded) stream.end();
+      }
+    }
+    ownerStreams.clear();
+    const pendingEvals: Promise<void>[] = [];
+    for (const active of activeEvalRuns.values()) {
+      active.controller.abort();
+      pendingEvals.push(active.promise);
+    }
     const work:Promise<unknown>[]=[];
     for(const owner of owners.values()){
       owner.taskRuntime.close();
       work.push(
         (async () => { try { await owner.closeGrowthJourneys(); } finally { await owner.careerTasks.close(); } })(),
         Promise.resolve(owner.peekStudioHttp()?.close()),
+        Promise.resolve(owner.peekRunManager()?.close()),
         owner.routing.close(),
         owner.nativeTools.close(),
         owner.understanding.dispose(),
+        owner.compositeBroker.dispose(),
         owner.chatGpt.dispose(),
       );
     }
     for(const service of capabilityOwners.values())work.push(service.close());
     for(const coding of codingOwners.values())work.push(coding.auto.close().finally(()=>coding.tasks.close()));
-    const results=await Promise.allSettled(work);
+    const results=await Promise.allSettled([...work, ...pendingEvals]);
+    for(const owner of owners.values()) owner.closeEvalStore();
     const flushed=await Promise.allSettled([...owners.values()].map(async owner=>{try {await owner.modelUsage.flush();} finally {await owner.accountBudget.close();}}));
+    pricingSync?.close();
     opts.careerOperator?.close();opts.careerFinalExportRenderer?.close();
     if([...results,...flushed].some(result=>result.status==="rejected"))throw Error("agent_shutdown_failed");
   })();
