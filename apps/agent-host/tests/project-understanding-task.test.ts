@@ -18,6 +18,26 @@ function context(prompt:string){const json=prompt.split("\n\n").find(part=>part.
 function reply(prompt:string,ready=true,sourceId?:string){const ctx=context(prompt),user=ctx.context.messages.filter((message:{role:string})=>message.role==="user").at(-1);return JSON.stringify({kind:"reply",message:"合成项目共识，待本人核对。",understanding:{summary:"该项目处理任务回执；不证明个人完成或生产采用。",terms:[],boundaries:["源码不证明本人贡献"],claims:[{id:"scope",text:sourceId?"代码中有回执处理入口。":"本人说明参与任务回执接口。",kind:sourceId?"source":"user",evidenceIds:[sourceId??user.id]}],unknowns:["上线情况未确认"]},readyForConfirmation:ready,...(!ready?{question:{id:"meaning",text:"回执代表哪一步完成？",why:"确定业务完成语义",options:[{id:"accepted",label:"设备接受任务"},{id:"done",label:"设备完成动作"}],allowMultiple:false}}:{})});}
 async function fixture(){const directory=await mkdtemp(path.join(os.tmpdir(),"betterme-project-kernel-"));return {directory,kernel:new AgentTaskKernel({ownerId:"synthetic-owner",directory:path.join(directory,"tasks")})};}
 
+test("a project can prepare read-only access before model selection and bind a different model on first inference without resetting shared usage",async t=>{
+  const {directory,kernel}=await fixture();t.after(async()=>{await kernel.close();await rm(directory,{recursive:true,force:true});});
+  const root=await kernel.createTask({kind:"free_chat",workspaceKey:"old-chat",rootScopeKey:"shared-workspace",objective:"旧模型任务",conversation:{messages:[{id:"u1",role:"user",content:"合成输入"}]},runtimeBinding:binding,budget:{maxModelCalls:2,maxToolCalls:10,maxActiveMs:60000},consent:true,idempotencyKey:"old-workspace-model"},access);
+  const entered=Promise.withResolvers<void>(),finish=Promise.withResolvers<string>();t.after(()=>finish.resolve(JSON.stringify({kind:"reply",content:"old"})));
+  await kernel.run(root.id,"start",{expectedRevision:root.revision,sourceFingerprint:root.sourceFingerprint,runtimeBinding:binding,consent:true},{runtimeFingerprint:"old-model-grant",reasoner:async()=>{entered.resolve();return finish.promise;}},access);await entered.promise;
+  let draft=await kernel.createTask({...input("prepare-without-model"),workspaceKey:"new-project",rootScopeKey:"shared-workspace",runtimeBinding:undefined,budget:undefined},access);
+  assert.equal(draft.rootTaskId,root.id);assert.equal(draft.runtimeBinding.id,"project:unbound");
+  const file=path.join(directory,"Fixture.cs");await writeFile(file,"class Fixture {}\n");draft=await kernel.grantProject(draft.id,draft.revision,file,access) as ProjectUnderstandingTask;
+  assert.equal(draft.project.grants.length,1);assert.equal(draft.usage.modelCalls,0);assert.equal(draft.rootLedger!.usage.modelCalls,1);
+  const replacement=careerRuntimeBinding({kind:"native",runtimeId:"claude-code"});
+  await kernel.run(draft.id,"start",{...command(draft,"first-selected-model"),runtimeBinding:replacement},{runtimeFingerprint:"new-model-grant",reasoner:async prompt=>reply(prompt)},access);
+  draft=await settled(kernel,draft.id);assert.deepEqual(draft.runtimeBinding,replacement);assert.equal(draft.rootLedger!.usage.modelCalls,2);assert.equal(draft.project.grants.length,1);
+  assert.equal((await kernel.readTask(root.id)).status,"running");assert.deepEqual((await kernel.readTask(root.id)).runtimeBinding,binding);
+  finish.resolve(JSON.stringify({kind:"reply",content:"old"}));
+  const second=await kernel.createTask({...input("prepare-after-budget"),workspaceKey:"another-project",rootScopeKey:"shared-workspace",runtimeBinding:undefined,budget:undefined},access);
+  const granted=await kernel.grantProject(second.id,second.revision,file,access) as ProjectUnderstandingTask;assert.equal(granted.project.grants.length,1);
+  await assert.rejects(kernel.run(granted.id,"start",{...command(granted,"cannot-reset-budget"),runtimeBinding:replacement},{runtimeFingerprint:"new-grant",reasoner:async()=>{throw Error("must not dispatch");}},access),/model_call_budget/);
+  assert.equal((await kernel.readTask(root.id)).rootLedger!.usage.modelCalls,2);
+});
+
 test("project synthesis respects the last observed decision duration before spending another model call",async t=>{
   const {directory,kernel}=await fixture();t.after(async()=>{await kernel.close();await rm(directory,{recursive:true,force:true});});
   const file=path.join(directory,"Entry.cs");await writeFile(file,"class Entry {}\n");
@@ -180,6 +200,32 @@ test("project-understanding is a real root-linked kind; reads, two turns, exact 
   task=ProjectUnderstandingTaskSchema.parse(await kernel.confirmProject(task.id,task.revision,task.project.summaryHash!,access));assert.equal(task.status,"completed");assert.equal(task.project.phase,"confirmed");assert.equal(task.project.confirmation!.revision,task.revision);assert.equal(task.usage.toolCalls,4,"confirmation revalidation is charged even when model ceiling is reached");assert.equal(calls,3);
 });
 
+test("a new project turn advertises the remaining root tools alongside its fresh checkpoint", async t => {
+  const { directory, kernel } = await fixture();
+  t.after(async () => { await kernel.close(); await rm(directory, { recursive: true, force: true }); });
+  const data = input("project-prompt-remaining-tools");
+  data.budget = { maxModelCalls: 5, maxToolCalls: 7, maxActiveMs: 60000 };
+  let task = await kernel.createTask(data, access), calls = 0;
+  const runtime: CareerTaskRuntime = { runtimeFingerprint: "one-project-runtime", reasoner: async prompt => {
+    if (++calls === 1) return JSON.stringify({ kind: "read", requests: [{ grantId: "conversation", operation: "list", path: "" }] });
+    if (calls === 2) return reply(prompt, false);
+    assert.equal(context(prompt).checkpoint.used, 0);
+    assert.match(prompt, /Reading budget: 6 operations left\./);
+    const { rootLedger } = JSON.parse(prompt.split("\n\n").find(part => part.startsWith('{"taskId":'))!);
+    assert.equal(rootLedger.budget.maxToolCalls, 7);
+    assert.equal(rootLedger.usage.toolCalls, 1);
+    return reply(prompt);
+  } };
+  await kernel.run(task.id, "start", command(task, "project-budget-first-turn"), runtime, access);
+  task = await settled(kernel, task.id);
+  assert.equal(task.status, "awaiting_answer", task.error);
+  assert.equal(task.usage.toolCalls, 1);
+  await kernel.run(task.id, "answer", command(task, "project-budget-second-turn", "记录设备回执。"), runtime, access);
+  task = await settled(kernel, task.id);
+  assert.equal(task.status, "awaiting_review", task.error);
+  assert.equal(calls, 3);
+});
+
 test("changing a confirmed project root ceiling retains its full understanding and charges but requires exact human reconfirmation",async t=>{
   const {directory,kernel}=await fixture();t.after(async()=>{await kernel.close();await rm(directory,{recursive:true,force:true});});let calls=0;
   let task=await kernel.createTask({...input("project-budget-reconfirm"),rootScopeKey:"synthetic-project-root-scope"},access);
@@ -213,6 +259,75 @@ test("revocation retains the private full audit but excludes revoked excerpts an
   const runtime:CareerTaskRuntime={runtimeFingerprint:"one-project-runtime",reasoner:async(prompt)=>{calls++;if(calls===1)return JSON.stringify({kind:"read",requests:[{grantId:grant,operation:"read",path:"Scope.cs"}]});if(calls===2){const result=JSON.parse(reply(prompt));result.message=marker;return JSON.stringify(result);}assert.ok(!prompt.includes(marker));assert.ok(prompt.includes("本人纠正：仅接口排查"));return reply(prompt);}};
   await kernel.run(task.id,"start",command(task,"revoke-first-turn"),runtime,access);task=await settled(kernel,task.id);assert.equal(task.status,"awaiting_review",task.error);task=ProjectUnderstandingTaskSchema.parse(await kernel.revokeProjectGrant(task.id,task.revision,grant,access));assert.equal(task.project.understanding,undefined);assert.ok(task.project.evidence.some(item=>item.excerpt.includes(marker)));assert.ok(task.project.messages.some(message=>message.text===marker));
   await kernel.run(task.id,"start",command(task,"revoke-second-turn","本人纠正：仅接口排查"),runtime,access);task=await settled(kernel,task.id);assert.equal(task.status,"awaiting_review",task.error);assert.equal(task.usage.modelCalls,3);
+});
+
+test("clearing revoked excerpts excludes linked historical quotes and preserves unrelated context", async t => {
+  const { directory, kernel } = await fixture();
+  t.after(async () => { await kernel.close(); await rm(directory, { recursive: true, force: true }); });
+  const file = path.join(directory, "Example.cs");
+  const shortLine = "颜色7";
+  const longestLine = "class ExampleReceiptFixture {}";
+  const excerpt = [longestLine, shortLine, "class ExampleWindow {}"].join("\r\n");
+  await writeFile(file, excerpt);
+  let task = await kernel.createTask(input("project-clear-excerpts"), access);
+  task = ProjectUnderstandingTaskSchema.parse(await kernel.grantProject(task.id, task.revision, file, access));
+  const grantId = task.project.grants[0]!.id;
+  let calls = 0;
+  let quotedMessageId = "";
+  const runtime: CareerTaskRuntime = {
+    runtimeFingerprint: "clear-excerpts-fixture",
+    reasoner: async prompt => {
+      calls++;
+      if (calls === 1) return JSON.stringify({ kind: "read", requests: [{ grantId, operation: "read", path: "Example.cs" }] });
+      if (calls === 2) return reply(prompt, false);
+      if (calls === 3) {
+        quotedMessageId = context(prompt).context.messages.at(-1).id;
+      }
+      if (calls >= 5) {
+        const current = context(prompt);
+        const messages = current.context.messages as { id: string; text: string }[];
+        assert.ok(messages.some(message => message.text === "只核对回执。"));
+        assert.ok(messages.some(message => message.text === "继续整理本人说明。"));
+        assert.match(messages.find(message => message.id === quotedMessageId)?.text ?? "", /本人负责核对回执/);
+        assert.ok(!prompt.includes(longestLine));
+        assert.ok(!prompt.includes(shortLine));
+      }
+      if (calls === 3 || calls === 5) return JSON.stringify({ kind: "read", requests: [{ grantId: "conversation", operation: "read", path: quotedMessageId }] });
+      if (calls === 6) assert.ok(context(prompt).context.evidence.some((item: { path: string; excerpt: string }) => item.path === quotedMessageId && item.excerpt.includes("本人负责核对回执")));
+      return reply(prompt);
+    },
+  };
+  await kernel.run(task.id, "start", command(task, "clear-excerpts-first", "只核对回执。"), runtime, access);
+  task = await settled(kernel, task.id);
+  assert.equal(task.status, "awaiting_answer", task.error);
+  const answer = `本人负责核对回执。样例一：${shortLine}。样例二：${excerpt.replaceAll("\r\n", "\n")}`;
+  await kernel.run(task.id, "answer", command(task, "clear-excerpts-answer", answer), runtime, access);
+  task = await settled(kernel, task.id);
+  assert.equal(task.status, "awaiting_review", task.error);
+  task = ProjectUnderstandingTaskSchema.parse(await kernel.revokeProjectGrant(task.id, task.revision, grantId, access, { purgeExcerpts: true }));
+  assert.equal(task.project.evidence.find(item => item.grantId === grantId)?.excerpt, "");
+  assert.equal(task.project.messages.find(item => item.id === quotedMessageId)?.text, answer, "the complete audit stays local");
+  await kernel.run(task.id, "start", command(task, "clear-excerpts-continue", "继续整理本人说明。"), runtime, access);
+  task = await settled(kernel, task.id);
+  assert.equal(task.status, "awaiting_review", task.error);
+  assert.equal(calls, 6);
+});
+
+test("cleaning a grant of a revoked project preserves the terminal status", async t => {
+  const { directory, kernel } = await fixture();
+  t.after(async () => { await kernel.close(); await rm(directory, { recursive: true, force: true }); });
+  const file = path.join(directory, "Cleanup.cs");
+  await writeFile(file, "class CleanupFixture {}");
+  let task = await kernel.createTask(input("revoked-project-cleanup"), access);
+  task = ProjectUnderstandingTaskSchema.parse(await kernel.grantProject(task.id, task.revision, file, access));
+  const grant = task.project.grants[0]!.id;
+  task = ProjectUnderstandingTaskSchema.parse(await kernel.stop(task.id, task.revision, true, access));
+  assert.equal(task.status, "revoked");
+  task = ProjectUnderstandingTaskSchema.parse(await kernel.revokeProjectGrant(task.id, task.revision, grant, access, { purgeExcerpts: true }));
+  assert.equal(task.status, "revoked");
+  assert.ok(task.project.grants[0]?.purgedAt);
+  assert.equal((await read(kernel, task.id)).status, "revoked");
+  assert.equal(task.usage.modelCalls, 0);
 });
 
 test("source changes before a send or confirmation pause instead of confirming stale implementation",async t=>{

@@ -85,6 +85,46 @@ test("ChatGPT account drives dynamic understanding, exact consensus confirmation
   } finally { await f.close(); }
 });
 
+test("removing a ChatGPT registration persists, revokes only its session and lets Add account start fresh", async () => {
+  const f = await fixture();
+  try {
+    f.provider.settings.clientId = "oaiapp_second";
+    const second = await f.provider.login(f.service);
+    assert.equal(second.state.attempt?.phase, "completed", JSON.stringify(second.state.attempt?.issue));
+    const secondId = second.state.attempt!.profileId;
+    assert.equal(second.state.activeProfileId, secondId);
+    assert.notEqual(f.profileId, secondId);
+    const remove = (profileId: string) => f.request("/chatgpt/remove-profile", { profileId });
+    const firstRemoval = await remove(f.profileId);
+    assert.equal(firstRemoval.status, 200);
+    const first = await firstRemoval.json();
+    assert.equal(first.revocation, "revoked");
+    assert.deepEqual(first.state.profiles.map((p: { id: string }) => p.id), [secondId]);
+    assert.equal(first.state.activeProfileId, secondId);
+    assert.equal((await f.request("/chatgpt/models", { profileId: f.profileId })).ok, false);
+    assert.equal((await f.request("/chatgpt/models", { profileId: secondId })).ok, true);
+    const revoked = f.provider.calls.filter(call => call.url.endsWith("/revoke"));
+    assert.deepEqual(revoked.map(call => new URLSearchParams(String(call.init?.body)).get("client_id")), ["oaiapp_fixture"]);
+    f.provider.settings.revokeFails = true;
+    const last = await (await remove(secondId)).json();
+    assert.equal(last.revocation, "unconfirmed");
+    assert.deepEqual(last.state.profiles, []);
+    assert.equal(last.state.activeProfileId, undefined);
+    assert.equal((await (await remove(secondId)).json()).revocation, "no-local-session");
+    const reopened = new ChatGptPlanService({ directory: path.join(f.directory, "oauth"), fetch: f.provider.fetch });
+    try {
+      assert.deepEqual((await reopened.state()).profiles, []);
+      const { url, state } = await f.provider.login(reopened);
+      assert.equal(url.searchParams.get("client_id"), "dynamic_agent_client");
+      assert.ok(url.searchParams.get("ext_agent_host_id"));
+      assert.equal(url.searchParams.get("ext_agent_host_id"), second.url.searchParams.get("ext_agent_host_id"));
+      assert.equal(state.profiles.length, 1);
+      assert.notEqual(state.activeProfileId, secondId);
+      assert.equal((await reopened.models(state.activeProfileId!))[0]?.slug, "fixture-gpt");
+    } finally { reopened.dispose(); }
+  } finally { await f.close(); }
+});
+
 test("container/remote hosts fail before opening an unreachable loopback authorization", async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "betterme-chatgpt-unavailable-"));
   let calls = 0;

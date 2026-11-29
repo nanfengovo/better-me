@@ -15,6 +15,9 @@ import type { ChatGptPlanService } from "../chatgpt/service.js";
 import { ChatGptError } from "../chatgpt/errors.js";
 import { providerTokenCounts, type ModelUsageEntry, type ModelUsageMeter, type ProviderTokenUsage } from "./usage-meter.js";
 import { providerObservation, recordProviderObservation, type NativeDispatchReceipt } from "./provider-observation.js";
+import { isLoopbackHost } from "../privacy/http-cloud.js";
+import { assertRuntimeAllowedForGrants, verifyRuntimeLocalExecution, type LocalOllamaVerifier } from "../sources/egress-policy.js";
+import type { UnderstandingGrant } from "@better-me/agent-contracts";
 
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
@@ -25,6 +28,8 @@ export function createCareerTaskRuntimeResolver(deps: {
   chatGpt?: ChatGptPlanService;
   usage?: ModelUsageMeter;
   projectContextBudget?: ProjectContextBudget;
+  /** Live local Ollama daemon verifier for private source `local_only` egress enforcement. */
+  verifyLocalOllama?: LocalOllamaVerifier;
   /** Trusted offline test seam. HTTP cannot inject a reasoner. */
   reasoner?: (runtime: UnderstandingRuntime) => Promise<CareerTaskReasoner>;
 }) {
@@ -156,7 +161,9 @@ export function createCareerTaskRuntimeResolver(deps: {
               ...providerTokenCounts(wire.usage && {input_tokens:wire.usage.prompt_tokens,output_tokens:wire.usage.completion_tokens,input_token_details:{cache_read:wire.usage.prompt_tokens_details?.cached_tokens}}) });
             return output;
           }
-          const response = await model.invoke([{ role: "system", content: protocol.instructions }, { role: "user", content }], {
+          const instructions = localFormat ? protocol.instructions
+            : `${protocol.instructions}\n\nHost output schema: ${JSON.stringify(protocol.jsonSchema??toJsonSchema(protocol.schema))}`;
+          const response = await model.invoke([{ role: "system", content: instructions }, { role: "user", content }], {
             signal,
             ...(textJson?{response_format:{type:"json_object" as const}}:{}),
             ...(localFormat ? { response_format: localFormat } : {}),
@@ -197,9 +204,9 @@ export function createCareerTaskRuntimeResolver(deps: {
       nativeTurn=acquired.dispatch;
       nativeBindingCurrent=acquired.current;
       try {
-        const unwatch = runtime.kind === "unified"
-          ? await deps.routing.watchTurn(`career-task:${task.id}`, lease, cancel)
-          : deps.nativeTools.watchTurn(`career-task:${task.id}`, selected, lease, cancel);
+        // This task has already resolved a specific native destination;
+        // changes to the default routing policy affect only future runs.
+        const unwatch = deps.nativeTools.watchTurn(`career-task:${task.id}`, selected, lease, cancel);
         release=()=>{if(nativeReleased)return;nativeReleased=true;try{unwatch();}finally{acquired.release();}};
       } catch(error) { acquired.release(); throw error; }
     }
@@ -210,19 +217,63 @@ export function createCareerTaskRuntimeResolver(deps: {
       if (nativeBindingCurrent && !nativeBindingCurrent()) throw new NativeToolError("native_task_binding_changed", 409);
       if (configuredBindingCurrent && !configuredBindingCurrent()) throw new NativeToolError("runtime_binding_changed", 409);
       await checkLease();
-      if (runtime.kind === "unified") {
-        const policy = await deps.routing.policy();
-        if (policy.mode !== "manual" || policy.revision !== runtime.expectedRevision || policy.preferred !== preferred) throw new NativeToolError("runtime_binding_changed", 409);
-      }
       if (authorization && await deps.nativeTools.authorizationFingerprint(authorization.id, lease) !== authorization.fingerprint) throw new NativeToolError("authorization_changed", 409);
       if (runtime.kind === "chatgpt" && await accountCall(() => deps.chatGpt!.authorizationFingerprint(runtime.profileId)) !== chatGptAuthorization) throw new NativeToolError("authorization_changed", 409);
     };
-    return { runtimeFingerprint, release, accountClosingId, supportsImages:runtime.kind==="model", projectContextBudget:deps.projectContextBudget, reasoner: async (prompt: string, signal: AbortSignal, phase: CareerTaskModelPhase, images?:import("../kernel/model-protocol.js").TaskImage[], candidateSource?:ResumeCandidateSource, analysisContract?:Record<string,unknown>) => {
+    let activeEgressGrants: readonly UnderstandingGrant[] | undefined;
+    const checkEgress = async (grants: readonly UnderstandingGrant[], signal?: AbortSignal) => {
+      activeEgressGrants = [...grants];
+      await assertRuntimeAllowedForGrants({
+        grants: activeEgressGrants,
+        runtime,
+        runtimeBinding: binding,
+        verifyLocalOllama: deps.verifyLocalOllama,
+        signal,
+      });
+    };
+    return { runtimeFingerprint, release, accountClosingId, supportsImages:runtime.kind==="model", projectContextBudget:deps.projectContextBudget, checkEgress, reasoner: async (prompt: string, signal: AbortSignal, phase: CareerTaskModelPhase, images?:import("../kernel/model-protocol.js").TaskImage[], candidateSource?:ResumeCandidateSource, analysisContract?:Record<string,unknown>) => {
       try{
         careerTaskProtocol(phase, candidateSource, analysisContract);
         signal.throwIfAborted(); await checkBinding();
         const invoke = async (bound: CareerTaskReasoner, dispatchSignal: AbortSignal) => {
-          const send = () => bound(prompt, dispatchSignal, phase, images, candidateSource, analysisContract);
+          const send = async () => {
+            let preWireLocalFingerprint: string | undefined;
+            let requirePostWireLocalRecheck = false;
+            if (activeEgressGrants?.length) {
+              const preWire = await assertRuntimeAllowedForGrants({
+                grants: activeEgressGrants,
+                runtime,
+                runtimeBinding: binding,
+                verifyLocalOllama: deps.verifyLocalOllama,
+                signal: dispatchSignal,
+              });
+              if (preWire.policy.constrained && preWire.verifiedLocal) {
+                if (runtime.kind !== "model" || runtime.modelSettings.provider !== "ollama" || !runtime.modelSettings.baseUrl) {
+                  throw new CareerTaskError("private_source_egress_denied", 403);
+                }
+                const targetUrl = new URL(runtime.modelSettings.baseUrl);
+                if (targetUrl.protocol !== "http:" || !isLoopbackHost(targetUrl.hostname)) {
+                  throw new CareerTaskError("private_source_egress_denied", 403);
+                }
+                requirePostWireLocalRecheck = true;
+                preWireLocalFingerprint = preWire.localProof?.fingerprint;
+              }
+            }
+            const result = await bound(prompt, dispatchSignal, phase, images, candidateSource, analysisContract);
+            if (requirePostWireLocalRecheck) {
+              const postWire = await verifyRuntimeLocalExecution(runtime, {
+                verifyLocalOllama: deps.verifyLocalOllama,
+                signal: dispatchSignal,
+              });
+              if (
+                !postWire.verifiedLocal
+                || (preWireLocalFingerprint !== undefined && postWire.fingerprint !== preWireLocalFingerprint)
+              ) {
+                throw new RejectedTaskModelOutput(result, new CareerTaskError("local_runtime_changed", 409));
+              }
+            }
+            return result;
+          };
           return deps.usage ? await deps.usage.dispatch(usageLabel, usageKind, dispatchSignal, async () => {
             // Account admission can wait for durable storage; recheck the lease
             // and pinned runtime after that wait, before dispatching the wire.
@@ -246,6 +297,7 @@ export function createCareerTaskRuntimeResolver(deps: {
         }
         return output;
       }catch(error){
+        if(error instanceof RejectedTaskModelOutput)throw error;
         // Only trusted, sanitized adapter errors enter durable task/UI codes.
         // Arbitrary provider messages/keys still collapse to operation_failed.
         if(error instanceof NativeToolError)throw new CareerTaskError(error.code,error.status);

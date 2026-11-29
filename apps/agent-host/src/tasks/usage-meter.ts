@@ -2,6 +2,7 @@
  * Tokens come only from provider usage reports; runtimes without one stay
  * `metered: false` instead of being estimated. Resets daily counters at local
  * midnight while preserving a 7-day rolling daily summary in private JSON. */
+import { estimateModelCost, summarizeUsageCost, type PricingCatalogSnapshot } from "@better-me/core";
 import fsSync from "node:fs";
 import { z } from "zod";
 import { writePrivateJson } from "../identity/private-json.js";
@@ -25,9 +26,11 @@ export type RecentModelCallEntry = {
   durationMs: number;
   inputTokens?: number;
   outputTokens?: number;
+  cachedInputTokens?: number;
 };
 export type DailyUsageHistoryEntry = {
   day: string;
+  estimatedCostUsd?: number;
   calls: number;
   failures: number;
   inputTokens: number;
@@ -75,9 +78,11 @@ const persistedRecentCallSchema = z.object({
   durationMs: z.number().int().nonnegative(),
   inputTokens: z.number().int().nonnegative().optional(),
   outputTokens: z.number().int().nonnegative().optional(),
+  cachedInputTokens: z.number().int().nonnegative().optional(),
 }).strict();
 
 const persistedHistorySchema = z.object({
+  estimatedCostUsd: z.number().nonnegative().optional(),
   day: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   calls: z.number().int().nonnegative(),
   failures: z.number().int().nonnegative(),
@@ -124,12 +129,16 @@ export type ModelUsageMeterOptions = (() => Date) | {
   now?: () => Date;
   filePath?: string;
   accountBudget?: AccountModelBudget;
+  getPricingCatalog?: () => PricingCatalogSnapshot | undefined;
+  onUnknownModel?: (label: string, catalog?: PricingCatalogSnapshot) => void;
 };
 
 export class ModelUsageMeter {
   private readonly now: () => Date;
   private readonly filePath?: string;
   private readonly accountBudget?: AccountModelBudget;
+  private readonly getPricingCatalog?: () => PricingCatalogSnapshot | undefined;
+  private readonly onUnknownModel?: (label: string, catalog?: PricingCatalogSnapshot) => void;
   private day: string;
   private since: string;
   private models = new Map<string, ModelUsageEntry>();
@@ -149,6 +158,8 @@ export class ModelUsageMeter {
       this.now = nowOrOptions.now ?? (() => new Date());
       this.filePath = nowOrOptions.filePath;
       this.accountBudget = nowOrOptions.accountBudget;
+      this.getPricingCatalog = nowOrOptions.getPricingCatalog;
+      this.onUnknownModel = nowOrOptions.onUnknownModel;
     }
     const time = this.now();
     this.day = localDay(time);
@@ -156,16 +167,21 @@ export class ModelUsageMeter {
     this.hydrateFromDisk();
   }
 
-  private syncTodayHistory() {
+  private syncTodayHistory(catalog?: PricingCatalogSnapshot) {
+    const models = [...this.models.values()];
     let calls = 0, failures = 0, inputTokens = 0, outputTokens = 0;
-    for (const model of this.models.values()) {
+    for (const model of models) {
       calls += model.calls;
       failures += model.failures;
       inputTokens += model.inputTokens;
       outputTokens += model.outputTokens;
     }
     if (calls > 0 || this.history.has(this.day)) {
-      this.history.set(this.day, { day: this.day, calls, failures, inputTokens, outputTokens });
+      const { totalEstimatedUsd } = summarizeUsageCost(models, Object.fromEntries(this.telemetry), catalog ?? this.getPricingCatalog?.());
+      this.history.set(this.day, {
+        day: this.day, calls, failures, inputTokens, outputTokens,
+        ...(totalEstimatedUsd !== null && { estimatedCostUsd: Number(totalEstimatedUsd.toFixed(6)) }),
+      });
     }
     if (this.history.size > MAX_HISTORY_DAYS) {
       const sortedDays = [...this.history.keys()].sort();
@@ -193,13 +209,17 @@ export class ModelUsageMeter {
       if (parsed.data.day !== this.day) {
         // Archive previous day summary into rolling 7-day history if it had activity
         const prevCalls = parsed.data.models.reduce((s, m) => s + m.calls, 0);
-        if (prevCalls > 0 && !this.history.has(parsed.data.day)) {
+        const archived = this.history.get(parsed.data.day);
+        if (prevCalls > 0 && archived?.estimatedCostUsd === undefined) {
+          const { totalEstimatedUsd } = summarizeUsageCost(parsed.data.models, parsed.data.telemetry, this.getPricingCatalog?.());
           this.history.set(parsed.data.day, {
             day: parsed.data.day,
             calls: prevCalls,
             failures: parsed.data.models.reduce((s, m) => s + m.failures, 0),
             inputTokens: parsed.data.models.reduce((s, m) => s + m.inputTokens, 0),
             outputTokens: parsed.data.models.reduce((s, m) => s + m.outputTokens, 0),
+            ...archived,
+            ...(totalEstimatedUsd !== null && { estimatedCostUsd: Number(totalEstimatedUsd.toFixed(6)) }),
           });
         }
         this.syncTodayHistory();
@@ -320,6 +340,7 @@ export class ModelUsageMeter {
         kind,
         ok: outcome.ok,
         durationMs,
+        ...(outcome.usage?.cachedInputTokens !== undefined && { cachedInputTokens: outcome.usage.cachedInputTokens }),
         ...(outcome.usage
           ? { inputTokens: outcome.usage.inputTokens, outputTokens: outcome.usage.outputTokens }
           : {}),
@@ -327,8 +348,13 @@ export class ModelUsageMeter {
       if (this.recentCalls.length > MAX_RECENT_CALLS) {
         this.recentCalls.length = MAX_RECENT_CALLS;
       }
-      this.syncTodayHistory();
+      const catalog = this.getPricingCatalog?.();
+      this.syncTodayHistory(catalog);
       this.schedulePersist();
+      if (outcome.usage && this.onUnknownModel) {
+        const quality = estimateModelCost(entry, catalog).matchQuality;
+        if (quality === "none" || quality === "family_fallback") this.onUnknownModel(safeLabel, catalog);
+      }
     };
   }
 

@@ -16,6 +16,7 @@ for(const mode of ["returned","fenced"] as const)test(`text ${mode} late respons
     let task=await service.create({workflow:"text_v1",workspaceKey:"synthetic",idempotencyKey:`synthetic-late-${mode}`,objective:"合成暂停边界",consent:true,runtimeBinding:binding,budget:{maxModelCalls:2,maxToolCalls:1,maxActiveMs:300000},job:{title:"合成岗位",company:"",description:"缓存测试。"},resume:{id:"r",name:"合成",sourceFingerprint:"s1",fields:[{id:"f",targetRef:{kind:"profile_headline",locale:"zh"},originalText:"维护缓存测试。"}]}},access);
     task=await service.run(task.id,"start",{expectedRevision:task.revision,sourceFingerprint:task.resume.sourceFingerprint,runtimeBinding:binding,consent:true},{runtimeFingerprint:"fixture",reasoner:async()=>{calls++;entered.resolve();await done.promise;if(mode==="fenced")throw new RejectedTaskModelOutput({text:output,finishReason:"stop"},new CareerTaskError("stale_task_turn"));return {text:output,finishReason:"stop"};}},access);
     await entered.promise;task=await service.stop(task.id,task.revision);
+    const pausedRevision=task.revision;
     const journal=path.join(directory,`${task.id}.json`),rename=fs.rename;
     t.mock.method(fs,"rename",async(...args:Parameters<typeof fs.rename>)=>{
       if(String(args[1])!==journal)return rename(...args);
@@ -32,7 +33,11 @@ for(const mode of ["returned","fenced"] as const)test(`text ${mode} late respons
     assert.equal(containsWire(JSON.parse(await readFile(journal,"utf8"))),true,"complete already-returned wire must remain in the original owner's private journal");
     for(let i=0;i<3;i++)task=await service.get(task.id);
     assert.equal(task.status,"paused");assert.equal(task.writingPlan,undefined);assert.equal(task.draft,undefined);assert.equal(task.usage.modelCalls,1);assert.equal(calls,1);assert.ok(!JSON.stringify(task).includes("TAIL"));
-  }finally{done.resolve();flush.resolve();await service.close();}
+    assert.equal(task.revision,pausedRevision);
+    await service.run(task.id,"resume",{expectedRevision:pausedRevision,sourceFingerprint:task.resume.sourceFingerprint,runtimeBinding:binding,consent:true},{runtimeFingerprint:"fixture",reasoner:async()=>'{"kind":"field_plan","selections":[],"questions":[]}'},access);
+    for(let i=0;i<300;i++){task=await service.get(task.id);if(task.status!=="running")break;await delay(5);}
+    assert.equal(task.status,"awaiting_answer",task.error);assert.ok(task.writingPlan);assert.equal(task.usage.modelCalls,2);
+  }finally{done.resolve();flush.resolve();await service.close();await fs.rm(directory,{recursive:true,force:true});}
 });
 
 test("an exhausted model context leaves an auditable manual plan and an exact confirmed field draft", async t=>{

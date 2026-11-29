@@ -21,6 +21,8 @@ import {
   type TrainingCareerContext,
   type TrainingCareerRef,
   type TrainingFollowRef,
+  type TrainingMockInterviewRef,
+  type TrainingMockInterviewSource,
   type TrainingScreen,
 } from "@better-me/agent-contracts";
 import type { CareerTaskAccess } from "../kernel/service.js";
@@ -67,6 +69,7 @@ type Kit = {
   questions?: [TrainingScreen, TrainingScreen];
 };
 export type TrainingTargetResolver = (ref: TrainingCareerRef, access: CareerTaskAccess) => Promise<TrainingCareerContext | undefined>;
+export type TrainingMockInterviewResolver = (ref: TrainingMockInterviewRef, access: CareerTaskAccess) => Promise<TrainingMockInterviewSource | undefined>;
 type Preview = { kit: Kit; session: string; expires: number };
 type WritingCommand = Extract<TrainingCommand, { action: "review-writing" | "save-rewrite" }>;
 const hash = (value: unknown) =>
@@ -85,6 +88,7 @@ const signature = (
     ...(k.plan.followFrom ? [k.plan.followFrom] : []),
     ...(k.plan.transferFrom ? [k.plan.transferFrom] : []),
     ...(k.plan.interviewRef ? [{ interviewRef: k.plan.interviewRef, goal: k.plan.goal }] : []),
+    ...(k.plan.mockInterviewSource ? [k.plan.mockInterviewSource] : []),
   ]);
 const screenFor = (k: Kit, index: number) => k.questions?.[index] ?? makeScreen(k.design, index);
 const questionVersion = (k: Kit, index: number, screen: TrainingScreen) => hash([k.version, index, screen]);
@@ -111,11 +115,13 @@ export class TrainingKits {
     string,
     { session: string; stop: AbortController }
   >();
+  private kitCache = new Map<string, { rawBody: string; kit: Kit }>();
   constructor(
     private store: LearningStore,
     private author: TrainingAuthor = localTrainingAuthor,
     private clock: () => number = Date.now,
     private resolveCareerTarget?: TrainingTargetResolver,
+    private resolveMockInterviewSource?: TrainingMockInterviewResolver,
   ) {}
   /** Upgrade only rounds that could never have opened under the previous client.
    * The owner store serializes this update with commands; completed evidence is immutable. */
@@ -129,6 +135,7 @@ export class TrainingKits {
           AND (json_array_length(body, '$.attempts')=0 OR (json_array_length(body, '$.attempts')=1
             AND julianday(json_extract(body, '$.attempts[0].at')) > julianday(?)))`)
         .run(this.store.ownerId, new Date(this.clock() - DAY).toISOString());
+      this.kitCache.clear();
       this.trackingReady = true;
     });
   }
@@ -141,6 +148,16 @@ export class TrainingKits {
     if (!career) return;
     const current = await this.career({ workspaceKey: career.workspaceKey, targetId: career.targetId }, access);
     if (JSON.stringify(current) !== JSON.stringify(career)) learningFail("training_career_target_changed", 409);
+  }
+  private async mockInterview(ref: TrainingMockInterviewRef, access: CareerTaskAccess) {
+    const value = await this.resolveMockInterviewSource?.(ref, access);
+    if (!value) learningFail("training_interview_source_changed", 409);
+    return value;
+  }
+  private async assertMockInterview(source: TrainingMockInterviewSource | undefined, access: CareerTaskAccess) {
+    if (!source) return;
+    const current = await this.mockInterview({ taskId: source.taskId, answerId: source.answerId }, access);
+    if (JSON.stringify(current) !== JSON.stringify(source)) learningFail("training_interview_source_changed", 409);
   }
   private async followSource(ref: TrainingFollowRef, goal: string, career: TrainingCareerContext | undefined, interviewRef: string | undefined, access: CareerTaskAccess) {
     const parent = await this.read(ref.kitId, access);
@@ -191,8 +208,9 @@ export class TrainingKits {
       retestIndependence: input.retest.independence, retestAids: input.retest.aids,
       ...(input.retest.change ? { retestChange: input.retest.change } : {}) };
   }
-  private async assertInputs(plan: Pick<TrainingPlan, "goal" | "career" | "interviewRef" | "followFrom" | "transferFrom">, access: CareerTaskAccess) {
+  private async assertInputs(plan: Pick<TrainingPlan, "goal" | "career" | "interviewRef" | "mockInterviewSource" | "followFrom" | "transferFrom">, access: CareerTaskAccess) {
     await this.assertCareer(plan.career, access);
+    await this.assertMockInterview(plan.mockInterviewSource, access);
     if (plan.transferFrom) {
       const current = await this.transferSource(plan.transferFrom, plan.goal, plan.career, plan.interviewRef, access);
       if (JSON.stringify(current) !== JSON.stringify(plan.transferFrom)) learningFail("training_transfer_source_changed", 409);
@@ -252,6 +270,8 @@ export class TrainingKits {
       const career = input.careerTarget ? await this.career(input.careerTarget, access) : undefined;
       if (career && input.goal !== career.competency) learningFail("training_career_target_changed", 409);
       if (input.interviewRef && (career || input.engine.type !== "local")) learningFail("training_interview_source_changed", 409);
+      if (input.mockInterviewRef && input.engine.type !== "local") learningFail("training_interview_source_changed", 409);
+      const mockInterviewSource = input.mockInterviewRef ? await this.mockInterview(input.mockInterviewRef, access) : undefined;
       if (input.followFrom && input.engine.type !== "local") learningFail("training_follow_source_changed", 409);
       if (input.transferFrom && (input.followFrom || input.engine.type !== "local" || input.evidence))
         learningFail("training_transfer_source_changed", 409);
@@ -264,7 +284,7 @@ export class TrainingKits {
         try {
           pin = await this.author.pin(model, signal);
           await this.store.assert(access);
-          await this.assertInputs({ goal: input.goal, career, interviewRef: input.interviewRef, followFrom, transferFrom }, access);
+          await this.assertInputs({ goal: input.goal, career, interviewRef: input.interviewRef, mockInterviewSource, followFrom, transferFrom }, access);
           advice = transferFrom ? { route: "studio", practiceActions: transferFrom.actions,
             observation: transferFrom.reasons[0]!.reason, nextStep: transferFrom.nextGoal } : TrainingAdvice.parse(
             await this.author.diagnose(
@@ -279,7 +299,7 @@ export class TrainingKits {
           );
         } catch (error) {
           if (error instanceof AccountModelBudgetError) return learningFail(error.code, error.status);
-          if (error instanceof Error && ["training_career_target_changed", "training_follow_source_changed", "training_transfer_source_changed", "training_kit_not_found"].includes(error.message)) throw error;
+          if (error instanceof Error && ["training_career_target_changed", "training_interview_source_changed", "training_follow_source_changed", "training_transfer_source_changed", "training_kit_not_found"].includes(error.message)) throw error;
           return learningFail("training_local_diagnosis_failed", 422);
         }
       } else {
@@ -305,7 +325,7 @@ export class TrainingKits {
         };
       }
       await this.store.assert(access);
-      await this.assertInputs({ goal: input.goal, career, interviewRef: input.interviewRef, followFrom, transferFrom }, access);
+      await this.assertInputs({ goal: input.goal, career, interviewRef: input.interviewRef, mockInterviewSource, followFrom, transferFrom }, access);
       signal.throwIfAborted();
       const plan: TrainingPlan = {
         id: randomUUID(),
@@ -313,6 +333,7 @@ export class TrainingKits {
         evidence: input.evidence,
         ...(career ? { career } : {}),
         ...(input.interviewRef ? { interviewRef: input.interviewRef } : {}),
+        ...(mockInterviewSource ? { mockInterviewSource } : {}),
         ...(followFrom ? { followFrom } : {}),
         ...(transferFrom ? { transferFrom } : {}),
         advice,
@@ -465,6 +486,7 @@ export class TrainingKits {
       goal: k.plan.goal,
       career: k.plan.career,
       interviewRef: k.plan.interviewRef,
+      mockInterviewSource: k.plan.mockInterviewSource,
       followFrom: hideHistory ? undefined : k.plan.followFrom,
       transferFrom: hideHistory ? undefined : k.plan.transferFrom,
       transferDecision: k.transferDecision,
@@ -499,13 +521,17 @@ export class TrainingKits {
         .prepare("SELECT body FROM training_kits WHERE id=? AND active=1")
         .get(id);
       if (!row) learningFail("training_kit_not_found", 404);
-      const k = JSON.parse(String(row.body)) as Kit;
+      const rawBody = String(row.body);
+      const cached = this.kitCache.get(id);
+      if (cached && cached.rawBody === rawBody) return structuredClone(cached.kit);
+      const k = JSON.parse(rawBody) as Kit;
       if (
         k.ownerId !== this.store.ownerId ||
         k.id !== id ||
         k.version !== signature(k)
       )
         learningFail("training_version_invalid", 409);
+      this.kitCache.set(id, { rawBody, kit: structuredClone(k) });
       return k;
     });
   }
@@ -517,13 +543,22 @@ export class TrainingKits {
     return this.store.run(access, (db) =>
       db
         .prepare(
-          "SELECT body FROM training_kits WHERE active=1 ORDER BY rowid DESC LIMIT 25",
+          "SELECT id, body FROM training_kits WHERE active=1 ORDER BY rowid DESC LIMIT 25",
         )
         .all()
         .map((row) => {
-          const k = JSON.parse(String(row.body)) as Kit;
-          if (k.ownerId !== this.store.ownerId || signature(k) !== k.version)
-            learningFail("training_version_invalid", 409);
+          const id = String(row.id);
+          const rawBody = String(row.body);
+          let k: Kit;
+          const cached = this.kitCache.get(id);
+          if (cached && cached.rawBody === rawBody) {
+            k = cached.kit;
+          } else {
+            k = JSON.parse(rawBody) as Kit;
+            if (k.ownerId !== this.store.ownerId || k.id !== id || signature(k) !== k.version)
+              learningFail("training_version_invalid", 409);
+            this.kitCache.set(id, { rawBody, kit: structuredClone(k) });
+          }
           return {
             id: k.id,
             ownerId: k.ownerId,
@@ -533,16 +568,19 @@ export class TrainingKits {
             stage: stage(k, this.clock()),
             career: k.plan.career,
             interviewRef: k.plan.interviewRef,
+            mockInterviewSource: k.plan.mockInterviewSource,
           };
         }),
     );
   }
   private async persistRevision(k: Kit, revision: number, access: CareerTaskAccess, signal: AbortSignal) {
+    const body = JSON.stringify(k);
     await this.store.run(access, db => {
       signal.throwIfAborted();
       const updated = db.prepare("UPDATE training_kits SET body=? WHERE id=? AND active=1 AND json_extract(body,'$.revision')=?")
-        .run(JSON.stringify(k), k.id, revision);
+        .run(body, k.id, revision);
       if (!updated.changes) learningFail("training_revision_conflict", 409);
+      this.kitCache.set(k.id, { rawBody: body, kit: structuredClone(k) });
     });
   }
   private async writingCommand(k: Kit, c: WritingCommand, access: CareerTaskAccess, signal: AbortSignal) {
@@ -686,6 +724,7 @@ export class TrainingKits {
             if (!db.prepare("DELETE FROM training_kits WHERE id=? AND json_extract(body,'$.revision')=?").run(id, c.revision).changes)
               learningFail("training_revision_conflict", 409);
           });
+        this.kitCache.delete(id);
         this.previews.delete(id);
         return {};
       }
@@ -695,6 +734,7 @@ export class TrainingKits {
         if (k.plan.transferFrom) await this.assertInputs(k.plan, access);
         k.saved = true;
         k.revision++;
+        const body = JSON.stringify(k);
         await this.store.run(access, (db) => {
           if (
             Number(
@@ -708,7 +748,8 @@ export class TrainingKits {
             learningFail("training_shelf_limit", 429);
           db.prepare(
             "INSERT INTO training_kits(id,body,active) VALUES(?,?,1)",
-          ).run(id, JSON.stringify(k));
+          ).run(id, body);
+          this.kitCache.set(id, { rawBody: body, kit: structuredClone(k) });
         });
         this.previews.delete(id);
       } else if ("answer" in c) {
@@ -765,5 +806,6 @@ export class TrainingKits {
     for (const a of this.active.values()) a.stop.abort();
     this.plans.clear();
     this.previews.clear();
+    this.kitCache.clear();
   }
 }

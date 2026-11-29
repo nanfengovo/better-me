@@ -1,13 +1,12 @@
 import fs from "node:fs/promises";
-import { ResumeReplacementSelectionSchema } from "@better-me/core";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { AGENT_TASK_SUMMARY_LIMIT, AGENT_TASK_STAGE_SUMMARY_LIMIT, type AgentTaskSummary, inventoryProbeTaskId, InventoryTaskCreateSchema, InventoryProbeResultSchema, type AgentTaskListSummary, type InventoryTask, type InventoryTaskCreate } from "@better-me/agent-contracts";
+import { AGENT_TASK_SUMMARY_LIMIT, AGENT_TASK_STAGE_SUMMARY_LIMIT, type AgentTaskSummary, inventoryProbeTaskId, InventoryTaskCreateSchema, type AgentTaskListSummary, type InventoryTask, type InventoryTaskCreate } from "@better-me/agent-contracts";
 import { DatabaseSync } from "node:sqlite";
-import { CareerTaskBudgetSchema, CareerTaskCreateSchema, CareerTaskReceiptSchema, AgentTaskRunSchema, AgentTaskSchema, FreeChatTaskCreateSchema, ExperienceRefineTaskCreateSchema, FreeChatReplyDecisionSchema, ResumeCandidateSchema, resumeCandidateSource, resumeCandidateBoundSchema, reviewResumeCandidateAttribution, reviewResumeCandidateWorkCoverage, isCareerTask, agentTaskSourceFingerprint,
+import { CareerTaskBudgetSchema, CareerTaskCreateSchema, CareerTaskReceiptSchema, unacknowledgedSemanticPatchIds, AgentTaskRunSchema, AgentTaskSchema, FreeChatTaskCreateSchema, ExperienceRefineTaskCreateSchema, isCareerTask, agentTaskSourceFingerprint,
   ProjectUnderstandingTaskCreateSchema, ProjectUnderstandingTaskDecisionSchema, UnderstandingTurnSchema, isConversationTask,
   JdMatchTaskCreateSchema,JdMatchReviewSchema,type JdMatchTask,type JdMatchTaskCreate,
-  MockInterviewTaskCreateSchema,type MockInterviewTask,type MockInterviewTaskCreate,
+  MockInterviewTaskCreateSchema,type MockInterviewTask,type MockInterviewTaskCreate,mockInterviewModeIdentity,
   CoachGuidanceTaskCreateSchema,type CoachGuidanceTask,type CoachGuidanceTaskCreate,
   JdIntakeTaskCreateSchema,type JdIntakeTask,type JdIntakeTaskCreate,
   JdOcrTaskCreateSchema,JdOcrUploadSchema,type JdOcrTask,type JdOcrTaskCreate,type JdOcrUpload,
@@ -16,28 +15,25 @@ import { CareerTaskBudgetSchema, CareerTaskCreateSchema, CareerTaskReceiptSchema
   GrowthPracticeTaskCreateSchema,GrowthPracticeStepSchema,growthPracticeVerificationHash,type GrowthPracticeTask,type GrowthPracticeTaskCreate,type GrowthPracticeStep,
   type ProjectUnderstandingTask, type ProjectUnderstandingTaskCreate, type UnderstandingTurnInput,
   type AgentTask, type AgentTaskCreate, type ConversationTask, type ExperienceRefineTask, type ExperienceRefineTaskCreate, type FreeChatTask, type FreeChatTaskCreate, type CareerTask, type CareerTaskBudget, type CareerTaskCreate, type CareerToolArtifact, type UnderstandingGrant } from "@better-me/agent-contracts";
-import type { WritingReply } from "@better-me/core/experience-writing";
 import type { StudioContext } from "@better-me/agent-contracts/career-studio";
-import { careerTaskProtocol, modelOutputText, modelOutputIncomplete, modelFinishReason, RejectedTaskModelOutput, type CareerTaskModelOutput } from "./model-protocol.js";
-import { toJsonSchema } from "@langchain/core/utils/json_schema";
 import { providerJournalFields } from "../tasks/provider-observation.js";
 import type { z } from "zod";
 import { privateDirectory, readPrivateJson, writePrivateJson } from "../identity/private-json.js";
 import { EvidenceBroker } from "../understanding/evidence-broker.js";
-import { CareerTaskError, digest, evidence, requireEvidence, safeCode, validateDraft } from "../tasks/evidence.js";
-import { executeTaskTool, taskTools } from "./tools.js";
-import { taskContext } from "./context.js";
-import { buildTaskTool, invokeTaskTool, parseArtifact, TASK_TOOL_BUILD_LIMIT, TASK_TOOL_EXECUTION_LIMIT, TOOL_QUALIFICATION_CASES, TOOL_RECIPE, type Reserve, type InternalVerification, type RecordVerification } from "./tool-builder.js";
-import { bindCareerAnchoredDraft, CareerOrdinaryDecisionInputSchema, reusableCareerObservation } from "./career-decision.js";
-import { assessScopedCapability, resolveScopedCapabilityVersions, type ScopedCapabilityDiscovery, type ScopedCapabilityVersion } from "./capability-discovery.js";
-import { reviewCareerEvidence } from "./evidence-composition.js";
-import { freeChatActions, freeChatPrompt, freeChatImages } from "./free-chat.js";
-import { experienceRefinePrompt, experienceRefineReply } from "./experience-refine.js";
-import { checkQuoteProvenance, verifyProjectQuoteReview, type ProjectQuoteReview } from "./project-quote-review.js";
-import { activeProjectEvidence, beginProjectTurn, collectProjectEvidence, invalidateProject, mountProjectContext, projectDecision, projectExecution, projectHandle, projectPrivate, projectPrompt, projectProtocol, projectQuoteTurn, preserveConfirmedUnderstanding, projectReplay, projectReadContract, projectReplyContract, protocolState, resumeProjectTurn, syncProjectCheckpoint, understandingHash, type ProjectStore } from "./project-understanding.js";
-import { availableBudget, careerDecisionReservation, decisionBudgetShortfall, decisionTimeEstimate, careerSourceVersions, careerToolAllowance, pagedDecisionPlan, projectClosingPlan, projectReadAllowance, protectedBudget, usesDecisionReservation, type ClosingReservation, type BudgetShortfall, type DecisionLoopKind } from "./budget-controller.js";
-import { reusableProjectObservation } from "./project-investigation.js";
-import { compileProjectContext } from "./project-context-compiler.js";
+import { CompositeEvidenceBroker, isRemoteGrant } from "../sources/composite-broker.js";
+import {
+  bindGrantsForTaskEgress,
+  createTaskCloudEgressConsent,
+  type TaskCloudEgressConsent,
+} from "../sources/egress-policy.js";
+import { projectSourceHistory, RemoteGrantRequestSchema, type RemoteGrantRequest } from "@better-me/agent-contracts";
+import { CareerTaskError, digest, evidence, requireEvidence, safeCode } from "../tasks/evidence.js";
+import { parseArtifact } from "./tool-builder.js";
+import { assessScopedCapability, resolveScopedCapabilityVersions, type ScopedCapabilityDiscovery } from "./capability-discovery.js";
+import { freeChatImages } from "./free-chat.js";
+import { beginProjectTurn, invalidateProject, projectExecution, projectPrivate, projectProtocol, projectReplay, protocolState, resumeProjectTurn, syncProjectCheckpoint, understandingHash } from "./project-understanding.js";
+import { revokeQuotedExcerpts } from "../understanding/protocol.js";
+import { availableBudget, decisionBudgetShortfall, decisionTimeEstimate, pagedDecisionPlan, protectedBudget, usesDecisionReservation, type ClosingReservation, type BudgetShortfall, type DecisionLoopKind } from "./budget-controller.js";
 import { defineTask, taskDefinition, type TaskDefinitions } from "./task-definitions.js";
 import type { AccountModelBudget } from "../tasks/account-dispatch.js";
 import type { EvidenceResult } from "../understanding/evidence-broker.js";
@@ -46,7 +42,11 @@ import { interviewSources } from "./mock-interview.js";
 import { bindTaskExecution, type TaskExecutionContext } from "./task-execution-context.js";
 import { executeJdOcr as runJdOcr, executeJdIntake as runJdIntake, executeCoachGuidance as runCoachGuidance, executeStudioAnalysis as runStudioAnalysis, type BoundedModelHost, type BoundedModelTask } from "./bounded-model-executor.js";
 import { executeJdMatch as runJdMatch, executeMockInterview as runMockInterview, type PagedDecisionHost, type PageAdmission } from "./paged-decision-executor.js";
-import { validChatMaterial } from "@better-me/agent-contracts";
+import { executeInventoryTask } from "./inventory-executor.js";
+import { executeConversationTask, resolveRefinementProject } from "./conversation-executor.js";
+import { executeProjectTask, projectFiles, recordProjectVerification } from "./project-executor.js";
+import { executeCareerTailorTask } from "./career-tailor-executor.js";
+import { validChatMaterial,canBindPreparedProject,PROJECT_PREPARATION_RUNTIME } from "@better-me/agent-contracts";
 import { validateCoachRequest } from "@better-me/agent-contracts/career-coach-protocol";
 import { JdOcrImageStore } from "./jd-ocr-images.js";
 import { TaskScopeAssociationRequestSchema, TaskRootScopeKeySchema, type LegacyTaskScopeCandidate, type TaskScopeAssociationRequest, type TaskScopeAssociation } from "@better-me/agent-contracts";
@@ -59,7 +59,8 @@ import { validateCommitteeSnapshot } from "@better-me/core/career-intelligence";
 import { revalidateCommitteeSources } from "./studio-committee.js";
 import { executeStudioCommittee as runStudioCommittee } from "./studio-committee-executor.js";
 import { growthPracticeInput, isVerifiedGrowthPractice, lookupGrowthPracticeSource, runGrowthPracticeDecision, verifyGrowthPractice } from "./growth-practice.js";
-import { writingEvidence, writingPrompt, writingPlan, writingConfirmation, writingAnswerEvidence, writingDraft, writingModelContract } from "./resume-text.js";
+import { writingEvidence, writingConfirmation, writingAnswerEvidence } from "./resume-text.js";
+import type { SemanticVerifier } from "../verification/semantic-verifier.js";
 import {
   careerStore,
   charge,
@@ -75,7 +76,6 @@ import {
   jdStore,
   nextAction,
   projectStore,
-  prompt,
   stage,
   stoppable,
   type AgentTaskCommand,
@@ -104,6 +104,8 @@ export class AgentTaskKernel{
   private broker:EvidenceBroker;
   private images:JdOcrImageStore;
   private scopes:TaskScopeAssociations;
+  private rootLineageMemo?: Map<string, { root: AnyStore; members: Map<string, AnyStore>; scope: string | undefined }>;
+  private memberMemo?: Map<string, AnyStore>;
   private readonly definitions:TaskDefinitions={
     resume_tailor:defineTask("resume_tailor",(input,access)=>this.create(input,access),{execution:"agent",execute:(id,a,continuing)=>this.execute(id,a,continuing)}),
     project_understanding:defineTask("project_understanding",(input,access)=>this.createProject(input,access),{execution:"agent",execute:(id,a)=>this.executeProject(id,a)}),
@@ -121,7 +123,9 @@ export class AgentTaskKernel{
   };
   constructor(private opts:{ownerId:string;directory:string;storageMode?:TaskStorageMode;broker?:EvidenceBroker;accountBudget?:AccountModelBudget;validateStudioAnalysis?:(task:StudioAnalysisTask,access:CareerTaskAccess)=>Promise<void>;
     validateStudioCommittee?:(task:StudioCommitteeTask,access:CareerTaskAccess)=>Promise<StudioContext>;
-    growthPracticeLookup?:(input:{taskId:string;sourceId:string;sourceText:string;sourceHash:string})=>Promise<string>}){
+    growthPracticeLookup?:(input:{taskId:string;sourceId:string;sourceText:string;sourceHash:string})=>Promise<string>;
+    /** Optional local second opinion after the deterministic draft guards; each check is a charged task tool call. */
+    semanticVerifier?:SemanticVerifier}){
     this.broker=opts.broker??new EvidenceBroker({forbiddenRoots:[opts.directory]});
     this.images=new JdOcrImageStore(opts.directory,opts.ownerId);
     this.scopes=new TaskScopeAssociations(opts.directory,opts.ownerId);
@@ -149,11 +153,21 @@ export class AgentTaskKernel{
   }
   private atomic<T>(fn:()=>Promise<T>,draining=false):Promise<T>{
     if(this.lifecycle.closed&&!draining)return Promise.reject(new CareerTaskError("host_stopped",503));
-    const run=async()=>{if(this.lifecycle.closed&&!draining)fail("host_stopped",503);await this.lockWriter();return fn();};const q=this.writes.then(run,run);this.writes=q.catch(()=>{});return q;}
+    const run=async()=>{
+      if(this.lifecycle.closed&&!draining)fail("host_stopped",503);
+      await this.lockWriter();
+      this.rootLineageMemo=new Map();
+      this.memberMemo=new Map();
+      try{return await fn();}
+      finally{this.rootLineageMemo=undefined;this.memberMemo=undefined;}
+    };
+    const q=this.writes.then(run,run);this.writes=q.catch(()=>{});return q;}
   private assertAccess(access?:CareerTaskAccess){return this.lifecycle.assertAccess(access);}
   private file(id:string){if(!/^ct_[a-f0-9]{32}$/.test(id))fail("task_not_found",404);return path.join(this.opts.directory,`${id}.json`);}
   private statPrivateStore(filePath:string){return statTaskFile(filePath);}
   private async save(s:AnyStore,privateJournalOnly=false){delete s.task.rootLedger;
+    this.rootLineageMemo?.clear();
+    this.memberMemo?.clear();
     const released=s.task.status!=="running"?s.accountClosingId:undefined;
     if(s.task.status!=="running"){delete s.careerClosingReserve;delete s.accountClosingId;}
     if(!privateJournalOnly){s.task.updatedAt=date();s.task.revision++;}
@@ -182,8 +196,15 @@ export class AgentTaskKernel{
     return s;
   }
   private async loadAny(id:string, mode:"recover"|"inspect"="recover"):Promise<AnyStore>{
+    if(mode==="recover"){
+      const memoized=this.memberMemo?.get(id);
+      if(memoized)return structuredClone(memoized);
+    }
     const s=await this.taskJournal.read(id);if(!s)fail("task_not_found",404);
-    if(mode==="recover"&&this.lifecycle.recover(s))await this.save(s);
+    if(mode==="recover"){
+      if(this.lifecycle.recover(s))await this.save(s);
+      this.memberMemo?.set(id,structuredClone(s));
+    }
     return s;
   }
   private async load(id:string):Promise<Store>{return careerStore(await this.loadAny(id));}
@@ -191,33 +212,50 @@ export class AgentTaskKernel{
    * journal; derive totals instead of maintaining a second crash-inconsistent counter. */
   private async rootState(current:AnyStore){
     const rootId=current.task.rootTaskId??current.task.id;
-    const root=rootId===current.task.id?current:await this.loadAny(rootId);
-    const associations=await this.scopes.read(),scope=this.scopes.scope(root.task,associations);
-    if(root.task.parentTaskId||(root.task.rootTaskId??root.task.id)!==rootId)fail("invalid_task_lineage",503);
-    const members=new Map<string,AnyStore>([[rootId,root],[current.task.id,current]]);
-    for(const memberId of await this.taskJournal.members(rootId)){
-      if(members.has(memberId))continue;
-      const member=await this.loadAny(memberId);
-      if((member.task.rootTaskId??member.task.id)!==rootId)fail("invalid_task_lineage",503);
-      members.set(memberId,member);
+    let cached=this.rootLineageMemo?.get(rootId);
+    let root:AnyStore;
+    let members:Map<string,AnyStore>;
+    let scope:string|undefined;
+    if(cached){
+      members=cached.members;
+      members.set(current.task.id,current);
+      if(current.task.id===rootId)cached.root=current;
+      root=cached.root;
+      scope=cached.scope;
+    }else{
+      root=rootId===current.task.id?current:await this.loadAny(rootId);
+      const associations=await this.scopes.read();
+      scope=this.scopes.scope(root.task,associations);
+      if(root.task.parentTaskId||(root.task.rootTaskId??root.task.id)!==rootId)fail("invalid_task_lineage",503);
+      members=new Map<string,AnyStore>([[rootId,root],[current.task.id,current]]);
+      for(const memberId of await this.taskJournal.members(rootId)){
+        if(members.has(memberId))continue;
+        const member=await this.loadAny(memberId);
+        if((member.task.rootTaskId??member.task.id)!==rootId)fail("invalid_task_lineage",503);
+        members.set(memberId,member);
+      }
+      for(const member of members.values()){
+        if(this.scopes.scope(member.task,associations)!==scope)fail("invalid_task_lineage",503);
+        const seen=new Set<string>();let ancestor=member;
+        while(ancestor.task.id!==rootId){
+          if(seen.has(ancestor.task.id)||!ancestor.task.parentTaskId)fail("invalid_task_lineage",503);
+          seen.add(ancestor.task.id);const parent=members.get(ancestor.task.parentTaskId!);if(!parent)fail("invalid_task_lineage",503);ancestor=parent!;
+        }
+      }
+      cached={root,members,scope};
+      this.rootLineageMemo?.set(rootId,cached);
     }
     const usage={modelCalls:0,toolCalls:0,activeMs:0},time=Date.now();
     for(const member of members.values()){
-      if(this.scopes.scope(member.task,associations)!==scope)fail("invalid_task_lineage",503);
-      const seen=new Set<string>();let ancestor=member;
-      while(ancestor.task.id!==rootId){
-        if(seen.has(ancestor.task.id)||!ancestor.task.parentTaskId)fail("invalid_task_lineage",503);
-        seen.add(ancestor.task.id);const parent=members.get(ancestor.task.parentTaskId!);if(!parent)fail("invalid_task_lineage",503);ancestor=parent!;
-      }
       usage.modelCalls+=member.task.usage.modelCalls;usage.toolCalls+=member.task.usage.toolCalls;
       usage.activeMs+=member.task.usage.activeMs+(member.lastActiveAt===undefined?0:Math.max(0,time-member.lastActiveAt));
     }
     return {root,members,scope,ledger:{rootTaskId:rootId,budget:structuredClone(root.task.budget),usage,memberCount:members.size}};
   }
-  private async view<T extends AgentTask>(s:Store<T>):Promise<T>{
-    const {ledger,scope}=await this.rootState(s);return structuredClone({...s.task,rootTaskId:ledger.rootTaskId,...(scope?{rootScopeKey:scope}:{}),budget:ledger.budget,rootLedger:ledger});
+  private async view<T extends AgentTask>(s:Store<T>,root?:Awaited<ReturnType<AgentTaskKernel["rootState"]>>):Promise<T>{
+    const {ledger,scope}=root??await this.rootState(s);return structuredClone({...s.task,rootTaskId:ledger.rootTaskId,...(scope?{rootScopeKey:scope}:{}),budget:ledger.budget,rootLedger:ledger});
   }
-  private async lineage(id:string,parentId:string|undefined,binding:AgentTask["runtimeBinding"],requestedBudget?:CareerTaskBudget,rootScopeKey?:string){
+  private async lineage(id:string,parentId:string|undefined,requestedBudget?:CareerTaskBudget,rootScopeKey?:string,preparationOnly=false){
     // Scope selection and creation share the owner writer. Concurrent views cannot
     // both observe an empty scope and create separate fresh-budget roots.
     if(rootScopeKey){
@@ -228,12 +266,12 @@ export class AgentTaskKernel{
     }
     if(!parentId)return {rootTaskId:id,...(rootScopeKey?{rootScopeKey}:{})};
     const parent=await this.loadAny(parentId),{root,members,ledger,scope}=await this.rootState(parent);
-    await this.checkRoot(parent);
+    if(preparationOnly){let ancestor=parent;while(ancestor.task.parentTaskId){ancestor=members.get(ancestor.task.parentTaskId)!;if(ancestor.task.status==="revoked")fail("root_task_revoked",403);}}
+    else await this.checkRoot(parent);
     if(members.size>=100)fail("root_task_capacity",422);
     if(root.task.status==="revoked"||parent.task.status==="revoked")fail("root_task_revoked",403);
-    if(JSON.stringify(binding)!==JSON.stringify(root.task.runtimeBinding))fail("root_runtime_binding_changed");
     if(requestedBudget&&digest(requestedBudget)!==digest(root.task.budget))fail("child_budget_must_inherit_root");
-    nextAction({budget:ledger.budget,usage:ledger.usage});
+    if(!preparationOnly)nextAction({budget:ledger.budget,usage:ledger.usage});
     return {rootTaskId:root.task.id,parentTaskId:parentId,...(scope?{rootScopeKey:scope}:{}),budget:structuredClone(root.task.budget)};
   }
   private async scopedRoots(rootScopeKey:string, mode:"recover"|"inspect"="recover"){
@@ -292,12 +330,13 @@ export class AgentTaskKernel{
     if(members.size>100)fail("root_task_capacity",422);
     const association:TaskScopeAssociation={ownerId:this.opts.ownerId,rootTaskId:id,rootScopeKey:data.rootScopeKey,previewToken:data.previewToken,associatedAt:date(),memberIds:[...members.keys()].sort(),effect:"records_and_usage_only"};
     await this.assertAccess(access);await this.scopes.append(registry,association);
+    this.rootLineageMemo?.clear();
     return {association,task:await this.view(current)};
   });}
   private async checkRoot(s:AnyStore,runtimeHash?:string,admission=false){
     const state=await this.rootState(s);let ancestor=s;
     while(ancestor.task.parentTaskId){ancestor=state.members.get(ancestor.task.parentTaskId)!;if(ancestor.task.status==="revoked")fail("root_task_revoked",403);}
-    if(runtimeHash&&[...state.members.values()].some(member=>member.runtimeHash&&member.runtimeHash!==runtimeHash))fail("root_runtime_authorization_changed");
+    if(runtimeHash&&s.runtimeHash&&s.runtimeHash!==runtimeHash)fail("runtime_authorization_changed_new_task_required");
     s.task.budget=state.ledger.budget;
     if(admission){nextAction({budget:state.ledger.budget,usage:state.ledger.usage});
       if(availableBudget(state.ledger.budget,state.ledger.usage,protectedBudget(state.members.values(),s.task.id)).modelCalls<1)fail("model_call_budget");}
@@ -318,7 +357,7 @@ export class AgentTaskKernel{
   }
   private async available(s:AnyStore){
     const {ledger,members}=await this.checkRoot(s);
-    return availableBudget(ledger.budget,ledger.usage,protectedBudget(members.values(),s.task.id));
+    return {...availableBudget(ledger.budget,ledger.usage,protectedBudget(members.values(),s.task.id)),rootLedger:ledger};
   }
   /** Planning sees the tighter of root and account ceilings. Actual dispatch
    * still rechecks them atomically; this snapshot is not an account reservation. */
@@ -361,7 +400,17 @@ export class AgentTaskKernel{
     }
     hold(s,"budget_exhausted",code);event(s.task,"stopped",code);return "stop";
   }
-  private async changeAny(id:string,fn:AnyChange,access?:CareerTaskAccess){return this.atomic(async()=>{await this.assertAccess(access);const s=await this.loadAny(id);const change=await fn(s);await this.assertAccess(access);if(change!==false)await this.save(s);return this.view(s);});}
+  private async changeAny(id:string,fn:AnyChange,access?:CareerTaskAccess){
+    return this.atomic(async()=>{
+      await this.assertAccess(access);
+      const s=await this.loadAny(id),generation=s.runGeneration;
+      const change=await fn(s);await this.assertAccess(access);
+      if(change!==false)await this.save(s);
+      const root=await this.rootState(s);
+      if(change!==false&&s.runGeneration!==generation)this.lifecycle.arm(root);
+      return this.view(s,root);
+    });
+  }
   private async change(id:string,fn:Change,access?:CareerTaskAccess){return this.atomic(async()=>{await this.assertAccess(access);const s=await this.load(id);const change=await fn(s);await this.assertAccess(access);if(change!==false)await this.save(s);return this.view(s);});}
   async get(id:string){return this.atomic(async()=>this.view(await this.load(id)));}
   createTask(input:CareerTaskCreate,access?:CareerTaskAccess):Promise<CareerTask>;
@@ -384,7 +433,7 @@ export class AgentTaskKernel{
     return this.atomic(async()=>{
       await this.assertAccess(access);const prior=await this.taskJournal.read(id);
       if(prior){const s=await this.loadAny(id);if(s.inputHash!==inputHash || s.task.kind!=="career_inventory")fail("idempotency_conflict");return this.view(s as Store<InventoryTask>);}
-      const lineage=await this.lineage(id,data.parentTaskId,data.runtimeBinding,input.budget,data.rootScopeKey),at=date();
+      const lineage=await this.lineage(id,data.parentTaskId,input.budget,data.rootScopeKey),at=date();
       const task:InventoryTask={kind:"career_inventory",id,ownerId:this.opts.ownerId,workspaceKey:data.workspaceKey,objective:data.objective,
         revision:0,status:"ready",createdAt:at,updatedAt:at,request:data.request,sourceFingerprint:digest(data.request),runtimeBinding:data.runtimeBinding,
         budget:data.budget,...lineage,turn:1,events:[],usage:{modelCalls:0,toolCalls:0,activeMs:0}};
@@ -404,7 +453,7 @@ export class AgentTaskKernel{
       if(previous){if(previous.inputHash!==inputHash)fail("idempotency_conflict");const stored=await this.loadAny(id);if(stored.task.kind!=="studio_committee")fail("task_kind_not_supported_by_operation",422);return this.view(stored as Store<StudioCommitteeTask>);}
       const at=date(),task:StudioCommitteeTask={id,ownerId:this.opts.ownerId,kind:"studio_committee",workspaceKey:data.workspaceKey,rootScopeKey:data.rootScopeKey,objective:data.objective,status:"ready",revision:0,createdAt:at,updatedAt:at,
         request:data.request,turn:1,sourceFingerprint:digest(data.request),runtimeBinding:data.runtimeBinding,budget:data.budget,usage:{modelCalls:0,toolCalls:0,activeMs:0},events:[]};
-      await this.validateCommittee(task,access);Object.assign(task,await this.lineage(id,data.parentTaskId,data.runtimeBinding,input.budget,data.rootScopeKey));
+      await this.validateCommittee(task,access);Object.assign(task,await this.lineage(id,data.parentTaskId,input.budget,data.rootScopeKey));
       event(task,"created","Frozen committee selection; every role, repair, grant and evidence read belongs to the existing root ledger. No review or adoption yet.");
       const stored:Store<StudioCommitteeTask>={schema:1,task,grants:[],inputHash,recent:[],runGeneration:0};await this.save(stored);return this.view(stored);
     });
@@ -450,7 +499,7 @@ export class AgentTaskKernel{
       const at=date(),task:StudioAnalysisTask={id,ownerId:this.opts.ownerId,kind:"studio_analysis",workspaceKey:data.workspaceKey,rootScopeKey:data.rootScopeKey,objective:data.objective,status:"ready",revision:0,createdAt:at,updatedAt:at,
         request:data.request,turn:1,sourceFingerprint:digest(data.request),runtimeBinding:data.runtimeBinding,budget:data.budget,usage:{modelCalls:0,toolCalls:0,activeMs:0},events:[]};
       await this.validateStudio(task,access);
-      Object.assign(task,await this.lineage(id,data.parentTaskId,data.runtimeBinding,input.budget,data.rootScopeKey));
+      Object.assign(task,await this.lineage(id,data.parentTaskId,input.budget,data.rootScopeKey));
       event(task,"created","Frozen Studio purpose, complete data and output contract; original workspace root owns all execution charges. No analysis or business adoption.");
       const stored:Store<StudioAnalysisTask>={schema:1,task,grants:[],inputHash,recent:[],runGeneration:0};await this.save(stored);return this.view(stored);
     });
@@ -467,7 +516,7 @@ export class AgentTaskKernel{
     const task=await this.readTask(id);return {task,taskId:id,cursor:task.events.at(-1)?.sequence??0,events:task.events.filter(e=>e.sequence>afterSequence)};
   }
   async list(){return this.atomic(async()=>{
-    const tasks:CareerTask[]=[];for(const id of await this.taskJournal.ids()){const s=await this.loadAny(id);if(isCareerTask(s.task))tasks.push(await this.view(s as Store));}
+    const tasks:CareerTask[]=[];for(const id of await this.taskJournal.careerIds()){const s=await this.loadAny(id);if(isCareerTask(s.task))tasks.push(await this.view(s as Store));}
     return tasks.sort((a,b)=>b.updatedAt.localeCompare(a.updatedAt));});}
   async listTasks(filter?: { kind: string; workspaceKey: string }) {
     return this.atomic(async () => {
@@ -562,7 +611,7 @@ export class AgentTaskKernel{
     return this.atomic(async()=>{
       await this.assertAccess(access);const previous=await this.taskJournal.read(id);
       if(previous){if(previous.inputHash!==inputHash)fail("idempotency_conflict");const stored=await this.loadAny(id);if(stored.task.kind!=="jd_ocr")fail("task_kind_not_supported_by_operation",422);return this.view(stored as Store<JdOcrTask>);}
-      const lineage=await this.lineage(id,data.parentTaskId,data.runtimeBinding,input.budget,data.rootScopeKey),at=date();
+      const lineage=await this.lineage(id,data.parentTaskId,input.budget,data.rootScopeKey),at=date();
       const task:JdOcrTask={id,ownerId:this.opts.ownerId,kind:"jd_ocr",workspaceKey:data.workspaceKey,objective:data.objective,status:"ready",revision:0,createdAt:at,updatedAt:at,
         request:data.request,uploadedImageIds:[],turn:1,sourceFingerprint:digest(data.request),runtimeBinding:data.runtimeBinding,budget:data.budget,...lineage,usage:{modelCalls:0,toolCalls:0,activeMs:0},events:[]};
       event(task,"created","Frozen complete screenshot manifest; private task-owned uploads required before inference. No source or business record is adopted.");
@@ -595,7 +644,7 @@ export class AgentTaskKernel{
     return this.atomic(async()=>{
       await this.assertAccess(access);const previous=await this.taskJournal.read(id);
       if(previous){if(previous.inputHash!==inputHash)fail("idempotency_conflict");return this.view(growthPracticeStore(await this.loadAny(id)));}
-      const lineage=await this.lineage(id,data.parentTaskId,data.runtimeBinding,input.budget,data.rootScopeKey),at=date();
+      const lineage=await this.lineage(id,data.parentTaskId,input.budget,data.rootScopeKey),at=date();
       const task:GrowthPracticeTask={id,ownerId:this.opts.ownerId,kind:"growth_practice",workspaceKey:data.workspaceKey,objective:data.objective,status:"ready",revision:0,createdAt:at,updatedAt:at,
         request:data.request,sourceFingerprint:digest(data.request),runtimeBinding:data.runtimeBinding,budget:data.budget,...lineage,
         usage:{modelCalls:0,toolCalls:0,activeMs:0},events:[],practice:{phase:"ready"}};
@@ -659,7 +708,7 @@ export class AgentTaskKernel{
     return this.atomic(async()=>{
       await this.assertAccess(access);const previous=await this.taskJournal.read(id);
       if(previous){if(previous.inputHash!==inputHash)fail("idempotency_conflict");const stored=await this.loadAny(id);if(stored.task.kind!=="jd_intake")fail("task_kind_not_supported_by_operation",422);return this.view(stored as Store<JdIntakeTask>);}
-      const lineage=await this.lineage(id,data.parentTaskId,data.runtimeBinding,input.budget,data.rootScopeKey),at=date();
+      const lineage=await this.lineage(id,data.parentTaskId,input.budget,data.rootScopeKey),at=date();
       const task:JdIntakeTask={id,ownerId:this.opts.ownerId,kind:"jd_intake",workspaceKey:data.workspaceKey,objective:data.objective,status:"ready",revision:0,createdAt:at,updatedAt:at,
         request:data.request,turn:1,sourceFingerprint:digest(data.request),runtimeBinding:data.runtimeBinding,budget:data.budget,...lineage,usage:{modelCalls:0,toolCalls:0,activeMs:0},events:[]};
       event(task,"created","Frozen complete job source; no inference, browser access or business adoption.");
@@ -674,7 +723,7 @@ export class AgentTaskKernel{
     return this.atomic(async()=>{
       await this.assertAccess(access);const previous=await this.taskJournal.read(id);
       if(previous){if(previous.inputHash!==inputHash)fail("idempotency_conflict");const stored=await this.loadAny(id);if(stored.task.kind!=="career_coach")fail("task_kind_not_supported_by_operation",422);return this.view(stored as Store<CoachGuidanceTask>);}
-      const lineage=await this.lineage(id,data.parentTaskId,data.runtimeBinding,input.budget,data.rootScopeKey),at=date();
+      const lineage=await this.lineage(id,data.parentTaskId,input.budget,data.rootScopeKey),at=date();
       const task:CoachGuidanceTask={id,ownerId:this.opts.ownerId,kind:"career_coach",workspaceKey:data.workspaceKey,objective:data.objective,status:"ready",revision:0,createdAt:at,updatedAt:at,
         request:data.request,turn:1,sourceFingerprint:digest(data.request),runtimeBinding:data.runtimeBinding,budget:data.budget,...lineage,usage:{modelCalls:0,toolCalls:0,activeMs:0},events:[]};
       event(task,"created","Frozen coaching operation and explicitly shared material; no inference, tools, certification or business adoption.");
@@ -686,7 +735,7 @@ export class AgentTaskKernel{
     return this.atomic(async()=>{
       await this.assertAccess(access);const previous=await this.taskJournal.read(id);
       if(previous){if(previous.inputHash!==inputHash)fail("idempotency_conflict");return this.view(projectStore(await this.loadAny(id)));}
-      const lineage=await this.lineage(id,data.parentTaskId,data.runtimeBinding,input.budget,data.rootScopeKey),at=date();
+      const lineage=await this.lineage(id,data.parentTaskId,input.budget,data.rootScopeKey,true),at=date();
       const task:ProjectUnderstandingTask={id,ownerId:this.opts.ownerId,kind:"project_understanding",workspaceKey:data.workspaceKey,objective:data.objective,status:"ready",revision:0,createdAt:at,updatedAt:at,
         sourceFingerprint:digest(data.project),runtimeBinding:data.runtimeBinding,budget:data.budget,...lineage,usage:{modelCalls:0,toolCalls:0,activeMs:0},events:[],
         project:{version:1,id,workspaceKey:data.workspaceKey,...data.project,revision:0,phase:"idle",turnCount:0,createdAt:at,updatedAt:at,grants:[],evidence:[],events:[],messages:[{id:`msg_${randomUUID()}`,role:"user",text:data.project.sourceText,at}]}};
@@ -699,7 +748,7 @@ export class AgentTaskKernel{
     return this.atomic(async()=>{
       await this.assertAccess(access);const previous=await this.taskJournal.read(id);
       if(previous){if(previous.inputHash!==inputHash)fail("idempotency_conflict");return this.view(jdStore(await this.loadAny(id)));}
-      const lineage=await this.lineage(id,data.parentTaskId,data.runtimeBinding,input.budget,data.rootScopeKey),at=date();
+      const lineage=await this.lineage(id,data.parentTaskId,input.budget,data.rootScopeKey),at=date();
       const task:JdMatchTask={id,ownerId:this.opts.ownerId,kind:"jd_match",workspaceKey:data.workspaceKey,objective:data.objective,status:"ready",revision:0,createdAt:at,updatedAt:at,
         matching:data.matching,structuredJd:structureMatchJd(data.matching.rawJd),evidence:jdMatchEvidence(data.matching),sourceFingerprint:digest(data.matching),
         runtimeBinding:data.runtimeBinding,budget:data.budget,...lineage,usage:{modelCalls:0,toolCalls:0,activeMs:0},events:[]};
@@ -709,18 +758,20 @@ export class AgentTaskKernel{
     });
   }
   private async createInterview(input:MockInterviewTaskCreate,access?:CareerTaskAccess){
-    const data=MockInterviewTaskCreateSchema.parse(input),id=`ct_${digest([this.opts.ownerId,data.idempotencyKey]).slice(0,32)}`,inputHash=digest(data);
+    // Explicit defaults canonicalize to absent fields so legacy zh/technical input hashes and fingerprints never change.
+    const {interviewLanguage,interviewTrack,...parsed}=MockInterviewTaskCreateSchema.parse(input),mode=mockInterviewModeIdentity({interviewLanguage,interviewTrack});
+    const data={...parsed,...mode},id=`ct_${digest([this.opts.ownerId,data.idempotencyKey]).slice(0,32)}`,inputHash=digest(data);
     return this.atomic(async()=>{
       await this.assertAccess(access);const previous=await this.taskJournal.read(id);
       if(previous){if(previous.inputHash!==inputHash)fail("idempotency_conflict");return this.view(interviewStore(await this.loadAny(id)));}
       const parent=jdStore(await this.loadAny(data.parentTaskId));
       if(parent.task.sourceFingerprint!==data.parentSourceFingerprint)fail("interview_parent_source_changed");
-      const lineage=await this.lineage(id,parent.task.id,data.runtimeBinding,input.budget,data.rootScopeKey),at=date();
+      const lineage=await this.lineage(id,parent.task.id,input.budget,data.rootScopeKey),at=date();
       const matching=structuredClone(parent.task.matching),focus=structuredClone(data.focus);
       const task:MockInterviewTask={id,ownerId:this.opts.ownerId,kind:"mock_interview",workspaceKey:data.workspaceKey,objective:data.objective,status:"ready",revision:0,createdAt:at,updatedAt:at,
         runtimeBinding:data.runtimeBinding,budget:data.budget,...lineage,usage:{modelCalls:0,toolCalls:0,activeMs:0},events:[],
-        matching,sourceFingerprint:digest([parent.task.id,parent.task.sourceFingerprint,focus]),conversation:{messages:[]},turn:1,evidence:jdMatchEvidence(matching),
-        interview:{focus,parentSourceFingerprint:parent.task.sourceFingerprint,phase:"interview"}};
+        matching,sourceFingerprint:digest(Object.keys(mode).length?[parent.task.id,parent.task.sourceFingerprint,focus,mode]:[parent.task.id,parent.task.sourceFingerprint,focus]),conversation:{messages:[]},turn:1,evidence:jdMatchEvidence(matching),
+        interview:{focus,parentSourceFingerprint:parent.task.sourceFingerprint,phase:"interview",...mode}};
       event(task,"created","Explicit interview grant copied the exact parent JD/self-report material; no model call, new root, fact or resume write.");
       const s:Store<MockInterviewTask>={schema:1,task,grants:[],inputHash,recent:[],runGeneration:0};await this.save(s);return this.view(s);
     });
@@ -755,11 +806,136 @@ export class AgentTaskKernel{
       this.fenceProject(s);s.grants.push(grant);s.task.project.grants=structuredClone(s.grants);invalidateProject(s);stage(s.task,"ready");event(s.task,"decision","User granted an exact source scope; no source content read or model dispatched.");
     },access);
   }
-  async revokeProjectGrant(id:string,revision:number,grantId:string,access?:CareerTaskAccess){
-    return this.changeAny(id,raw=>{const s=projectStore(raw);checkRevision(s,revision);const grant=s.grants.find(item=>item.id===grantId);if(!grant)fail("grant_unavailable",404);if(grant!.revokedAt)return false;
-      this.fenceProject(s);grant!.revokedAt=date();s.task.project.grants=structuredClone(s.grants);invalidateProject(s);stage(s.task,"ready");
-      event(s.task,"stopped","Source revoked. Complete private audit retained, but revoked evidence and derived agent/tool/model context excluded from future reasoning.");
+  private cloudConsentFile(){return path.join(this.opts.directory,"cloud-egress-consents.json");}
+  private async readCloudConsents():Promise<Record<string,TaskCloudEgressConsent>>{
+    const raw=await readPrivateJson(this.cloudConsentFile()).catch(()=>undefined);
+    if(!raw||typeof raw!=="object"||Array.isArray(raw))return {};
+    return raw as Record<string,TaskCloudEgressConsent>;
+  }
+  private async saveCloudConsents(map:Record<string,TaskCloudEgressConsent>):Promise<void>{
+    await privateDirectory(this.opts.directory);
+    await writePrivateJson(this.cloudConsentFile(),map);
+  }
+  private async consentsForTask(taskId:string):Promise<Record<string,TaskCloudEgressConsent>>{
+    const all=await this.readCloudConsents();
+    const out:Record<string,TaskCloudEgressConsent>={};
+    for(const entry of Object.values(all)){
+      if(entry&&entry.taskId===taskId)out[entry.grantId]=entry;
+    }
+    return out;
+  }
+  private async recordTaskCloudConsent(taskId:string,grant:UnderstandingGrant):Promise<void>{
+    if((grant.visibility!=="private"&&grant.visibility!=="intranet")||grant.contentEgressPolicy?.mode!=="allow_specific_cloud")return;
+    const consent=createTaskCloudEgressConsent({taskId,grantId:grant.id,allowedRuntimeIds:grant.contentEgressPolicy.allowedRuntimeIds});
+    grant.contentEgressPolicy={mode:"allow_specific_cloud",allowedRuntimeIds:consent.allowedRuntimeIds,authorizedAt:consent.authorizedAt};
+    const all=await this.readCloudConsents();
+    const now=Date.now();
+    for(const [k,v] of Object.entries(all)){
+      if(!v||Date.parse(v.expiresAt)<=now)delete all[k];
+    }
+    all[`${taskId}:${grant.id}`]=consent;
+    await this.saveCloudConsents(all);
+  }
+  private async revokeTaskCloudConsent(taskId:string,grantId:string):Promise<void>{
+    const all=await this.readCloudConsents();
+    const key=`${taskId}:${grantId}`;
+    if(Object.hasOwn(all,key)){delete all[key];await this.saveCloudConsents(all);}
+  }
+  async grantProjectRemote(id:string,revision:number,remoteInput:RemoteGrantRequest,access?:CareerTaskAccess){
+    await this.assertAccess(access);
+    if(!(this.broker instanceof CompositeEvidenceBroker))fail("remote_sources_unavailable",501);
+    const parsed=RemoteGrantRequestSchema.parse(remoteInput);
+    const grant=await (this.broker as CompositeEvidenceBroker).grantRemote(parsed);
+    return this.changeAny(id,async raw=>{const s=projectStore(raw);checkRevision(s,revision);if(s.task.status==="revoked")fail("task_revoked",403);
+      if(s.grants.some(item=>!item.revokedAt&&item.path===grant.path&&item.scope?.branch===grant.scope?.branch))return false;
+      await this.recordTaskCloudConsent(s.task.id,grant);
+      this.fenceProject(s);s.grants.push(grant);s.task.project.grants=structuredClone(s.grants);invalidateProject(s);stage(s.task,"ready");
+      event(s.task,"decision",`User granted remote source ${grant.label}${grant.scope?.pinnedCommitSha?` @ ${grant.scope.pinnedCommitSha.slice(0,10)}`:""}; no source content read or model dispatched.`);
     },access);
+  }
+  async revokeProjectGrant(id:string,revision:number,grantId:string,access?:CareerTaskAccess,options:{purgeExcerpts?:boolean}={}):Promise<AgentTask>{
+    const purgeExcerpts=options.purgeExcerpts===true;
+    const updated=await this.changeAny(id,async raw=>{const s=projectStore(raw);checkRevision(s,revision);const grant=s.grants.find(item=>item.id===grantId);if(!grant)fail("grant_unavailable",404);
+      if(grant!.revokedAt&&(!purgeExcerpts||grant!.purgedAt))return false;
+      await this.revokeTaskCloudConsent(s.task.id,grantId);
+      this.fenceProject(s);
+      const revokedNow=date();
+      if(!grant!.revokedAt)grant!.revokedAt=revokedNow;
+      if(purgeExcerpts)grant!.purgedAt=revokedNow;
+      const revokedExcerpts = s.task.project.evidence.filter(ev => ev.grantId === grantId).map(ev => ev.excerpt);
+      projectPrivate(s).revokedQuoteRanges = revokeQuotedExcerpts(protocolState(s), revokedExcerpts);
+      for(const ev of s.task.project.evidence){
+        if(ev.grantId===grantId){
+          ev.revokedSource=true;
+          if(purgeExcerpts)ev.excerpt="";
+        }
+      }
+      s.task.project.grants=structuredClone(s.grants);
+      invalidateProject(s);
+      if (s.task.status !== "revoked") stage(s.task, "ready");
+      event(s.task,"stopped",purgeExcerpts
+        ?"Source revoked and saved excerpts/snapshots purged. Future reasoning cannot access this source."
+        :"Source revoked. Complete private audit retained for local read-only viewing, but revoked evidence and derived agent/tool/model context excluded from future reasoning.");
+    },access);
+    if(this.broker instanceof CompositeEvidenceBroker){
+      await this.broker.revokeGrantResources(grantId,{purgeExcerpts});
+    }
+    return updated;
+  }
+  /**
+   * Rebuilds a clean public-only context when a session mounted both private and public
+   * sources (AC-3): strips all private/intranet grants, excludes historical messages,
+   * tool outputs, and derived summaries tainted by private sources, and unbinds the
+   * runtime so the user can immediately switch to a cloud model to analyze remaining
+   * public sources with 0 bytes of private content.
+   */
+  async rebuildProjectPublicContext(id:string,revision:number,access?:CareerTaskAccess):Promise<AgentTask>{
+    const removedGrantIds:string[]=[];
+    const updated=await this.changeAny(id,raw=>{
+      const s=projectStore(raw);checkRevision(s,revision);if(s.task.status==="revoked")fail("task_revoked",403);
+      const privateGrants=s.grants.filter(g=>!g.revokedAt&&(g.visibility==="private"||g.visibility==="intranet"));
+      if(!privateGrants.length)fail("no_private_sources_to_strip",409);
+      this.fenceProject(s);
+      const now=date();
+      for(const g of privateGrants){g.revokedAt=now;removedGrantIds.push(g.id);}
+      for(const ev of s.task.project.evidence){
+        if(removedGrantIds.includes(ev.grantId))ev.revokedSource=true;
+      }
+      const { currentId } = projectSourceHistory(s.task.project.messages);
+      const meta=projectPrivate(s);
+      const excluded=new Set(meta.excludedMessageIds??[]);
+      for(const msg of s.task.project.messages){
+        if(msg.id!==currentId)excluded.add(msg.id);
+      }
+      meta.excludedMessageIds=[...excluded];
+      s.task.project.grants=structuredClone(s.grants);
+      invalidateProject(s,true);
+      delete s.runtimeHash;
+      s.task.runtimeBinding=structuredClone(PROJECT_PREPARATION_RUNTIME);
+      s.allowRuntimeRebind=true;
+      stage(s.task,"ready");
+      event(s.task,"decision","Rebuilt public-only context: private sources, tainted history, tool results and derived summaries excluded; runtime unbound so you may continue public analysis with a cloud model.");
+    },access);
+    if(this.broker instanceof CompositeEvidenceBroker){
+      for(const grantId of removedGrantIds){
+        await this.broker.revokeGrantResources(grantId,{purgeExcerpts:false});
+      }
+    }
+    return updated;
+  }
+  async checkProjectRemoteGrantLatest(id:string,revision:number,grantId:string,access?:CareerTaskAccess){
+    await this.assertAccess(access);
+    if(!(this.broker instanceof CompositeEvidenceBroker))fail("remote_sources_unavailable",501);
+    const snapshot=await this.atomic(async()=>{await this.assertAccess(access);const s=projectStore(await this.loadAny(id));checkRevision(s,revision);const grant=s.grants.find(g=>g.id===grantId&&!g.revokedAt);if(!grant)fail("grant_unavailable",404);return structuredClone(grant!);});
+    const check=await (this.broker as CompositeEvidenceBroker).checkRemoteLatest(snapshot);
+    const task=await this.changeAny(id,raw=>{
+      const s=projectStore(raw);checkRevision(s,revision);
+      const grant=s.grants.find(g=>g.id===grantId&&!g.revokedAt);if(!grant)fail("grant_unavailable",404);
+      grant!.lastOnlineCheckedAt=check.checkedAt;
+      s.task.project.grants=structuredClone(s.grants);
+      event(s.task,"receipt",check.note);
+    },access);
+    return {task,check};
   }
   async cancelProject(id:string,expectedTurnCount:number,access?:CareerTaskAccess){
     return this.changeAny(id,raw=>{const s=projectStore(raw);if(s.task.project.turnCount!==expectedTurnCount)fail("stale_project_turn");
@@ -772,7 +948,7 @@ export class AgentTaskKernel{
       if(s.task.status!=="awaiting_review"||session.phase!=="awaiting-confirmation"||session.question||!session.understanding||session.summaryHash!==summaryHash||understandingHash(session.understanding)!==summaryHash)fail("project_confirmation_changed");
       // Confirmation is also a source-sensitive boundary. Each verification is
       // durably charged before I/O, even if it fails or the owner signs out.
-      const files=this.projectFiles(s),available=await this.effectiveAvailable(s);if(available.toolCalls<files.length)fail((available.account?.remainingToolCalls??Infinity)<files.length?"account_tool_budget_exhausted":"tool_call_budget");
+      const files=projectFiles(s),available=await this.effectiveAvailable(s);if(available.toolCalls<files.length)fail((available.account?.remainingToolCalls??Infinity)<files.length?"account_tool_budget_exhausted":"tool_call_budget");
       for(const item of files){
         const grant=s.grants.find(grant=>grant.id===item.grantId&&!grant.revokedAt);if(!grant)fail("source_changed_new_comparison_required");
         await this.reserve(s,"tool");event(s.task,"tool_call","Revalidate project source before human confirmation.");await this.save(s);
@@ -780,9 +956,22 @@ export class AgentTaskKernel{
         try{result=await this.broker.execute(grant!,{operation:"read",path:item.path,startLine:item.startLine,endLine:item.startLine});}catch{/* A missing or inaccessible source cannot be confirmed. */}
         await this.assertAccess(access);
         const verified=Boolean(result?.evidence.some(value=>value.hash===item.hash));
-        this.recordProjectVerification(s,item,s.task.usage.toolCalls,"human_confirmation",verified);
+        recordProjectVerification(s,item,s.task.usage.toolCalls,"human_confirmation",verified);
         if(!verified){
           invalidateProject(s);hold(s,"paused","source_changed_new_comparison_required");await this.save(s);fail("source_changed_new_comparison_required");
+        }
+      }
+      // Protect confirmed remote snapshots from 4 MiB LRU eviction so Day 2 offline recheck stays reliable.
+      if(this.broker instanceof CompositeEvidenceBroker){
+        const byGrant=new Map<string,string[]>();
+        for(const item of files){
+          const grant=s.grants.find(g=>g.id===item.grantId);
+          if(grant&&isRemoteGrant(grant)){
+            const list=byGrant.get(grant.id)??[];list.push(item.path);byGrant.set(grant.id,list);
+          }
+        }
+        for(const [grantId,paths] of byGrant){
+          await (this.broker as CompositeEvidenceBroker).markConfirmedCitations(grantId,paths);
         }
       }
       // Internal verification revisions never bypass the submitted human token;
@@ -790,15 +979,12 @@ export class AgentTaskKernel{
       session.confirmation={revision:s.task.revision+1,summaryHash,confirmedAt:date()};hold(s,"completed");event(s.task,"receipt","User confirmed this exact complete project understanding, not personal contribution or production adoption.");
     },access);
   }
-  private projectFiles(s:ProjectStore){
-    return [...new Map(activeProjectEvidence(s).filter(item=>item.grantId!=="conversation").map(item=>[JSON.stringify([item.grantId,item.path,item.hash]),item])).values()];
-  }
   private async createConversation(input:FreeChatTaskCreate|ExperienceRefineTaskCreate,access?:CareerTaskAccess){
     const data=input.kind==="experience_refine"?ExperienceRefineTaskCreateSchema.parse(input):FreeChatTaskCreateSchema.parse(input),id=`ct_${digest([this.opts.ownerId,data.idempotencyKey]).slice(0,32)}`,inputHash=digest(data);
     return this.atomic(async()=>{
       await this.assertAccess(access);const previous=await this.taskJournal.read(id);
       if(previous){if(previous.inputHash!==inputHash)fail("idempotency_conflict");const stored=await this.loadAny(id);if(!isConversationTask(stored.task))return fail("idempotency_conflict");return this.view(stored as Store<ConversationTask>);}
-      const lineage=await this.lineage(id,data.parentTaskId,data.runtimeBinding,input.budget,data.rootScopeKey);
+      const lineage=await this.lineage(id,data.parentTaskId,input.budget,data.rootScopeKey);
       const contract=data.kind==="free_chat"?data.responseContract:undefined;
       const candidateSource=data.kind==="free_chat"?data.candidateSource:undefined;
       const contractData={...(contract?{responseContract:contract}:{}),...(candidateSource?{candidateSource}:{})};
@@ -810,18 +996,25 @@ export class AgentTaskKernel{
   }
   async create(input:CareerTaskCreate,access?:CareerTaskAccess){
     const data=CareerTaskCreateSchema.parse(input),id=`ct_${digest([this.opts.ownerId,data.idempotencyKey]).slice(0,32)}`,inputHash=digest(data);
-    if(data.workflow&&data.directories.length)fail("writing_text_only_no_directory",422);
+    if(data.workflow&&(data.directories.length||(data.remoteSources?.length??0)>0))fail("writing_text_only_no_directory",422);
     return this.atomic(async()=>{
       await this.assertAccess(access);
       const previous=await this.taskJournal.read(id) as Store|undefined;
       if(previous){if(previous.inputHash!==inputHash)fail("idempotency_conflict");return this.view(await this.load(id));}
-      const lineage=await this.lineage(id,data.parentTaskId,data.runtimeBinding,input.budget,data.rootScopeKey);
+      const lineage=await this.lineage(id,data.parentTaskId,input.budget,data.rootScopeKey);
       const grants:UnderstandingGrant[]=[];
       for(const versionId of data.toolPolicy.installedVersionIds)if((await this.toolRecord(versionId))?.status!=="installed")fail("tool_not_installed",403);
       for(const folder of data.directories){const grant=await this.broker.grant(folder.path);grants.push({...grant,label:folder.label});}
+      if(data.remoteSources?.length){
+        if(!(this.broker instanceof CompositeEvidenceBroker))fail("remote_sources_unavailable",501);
+        for(const remote of data.remoteSources){
+          const grant=await (this.broker as CompositeEvidenceBroker).grantRemote(remote);
+          grants.push(grant);
+        }
+      }
       await this.assertAccess(access);
       const now=date(), task:CareerTask={id,ownerId:this.opts.ownerId,kind:"resume_tailor",workspaceKey:data.workspaceKey,objective:data.objective,status:"ready",revision:0,createdAt:now,updatedAt:now,
-        job:data.job,resume:data.resume,materials:data.materials,directories:grants.map(({id,label})=>({id,label})),runtimeBinding:data.runtimeBinding,budget:data.budget,...lineage,
+        job:data.job,resume:data.resume,materials:data.materials,directories:grants.map(g=>({id:g.id,label:g.label,...(g.sourceKind?{sourceKind:g.sourceKind}:{}),...(g.provider?{provider:g.provider}:{}),...(g.visibility?{visibility:g.visibility}:{}),...(g.scope?.pinnedCommitSha?{pinnedCommitSha:g.scope.pinnedCommitSha}:{}),...(g.scope?.branch?{branch:g.scope.branch}:{})})),runtimeBinding:data.runtimeBinding,budget:data.budget,...lineage,
         usage:{modelCalls:0,toolCalls:0,activeMs:0},evidence:[],events:[],facts:[],toolPolicy:data.toolPolicy,tools:[],toolUsage:{builds:0,executions:0},...(data.workflow?{workflow:data.workflow}:{})};
       if(task.workflow)task.evidence=writingEvidence(task);
       event(task,"created","Task and exact material scope granted. No model call yet.");const stored={schema:1 as const,task,grants,inputHash,recent:[],runGeneration:0};await this.save(stored);return this.view(stored);
@@ -843,14 +1036,25 @@ export class AgentTaskKernel{
         if(taskDefinition(this.definitions,t.kind).execution==="explicit-step")fail("growth_practice_use_step",422);
         if(t.kind==="project_understanding"&&data.projectTurn&&projectReplay(projectStore(s),data.projectTurn))return this.view(s);
         checkRevision(s,data.expectedRevision);
-        if(JSON.stringify(data.runtimeBinding)!==JSON.stringify(t.runtimeBinding))fail("runtime_binding_changed");
+        const bindPrepared=(op==="start"&&canBindPreparedProject(t)&&!s.runtimeHash)||Boolean(s.allowRuntimeRebind&&t.kind==="project_understanding"&&op==="start");
+        if(data.runtimeBinding.id===PROJECT_PREPARATION_RUNTIME.id||!bindPrepared&&JSON.stringify(data.runtimeBinding)!==JSON.stringify(t.runtimeBinding))fail("runtime_binding_changed");
         if(!runtime.runtimeFingerprint || (s.runtimeHash&&s.runtimeHash!==digest(runtime.runtimeFingerprint)))fail("runtime_authorization_changed_new_task_required");
+        // Enforce private source content egress policy BEFORE claiming/dispatching any model turn!
+        if(runtime.checkEgress){
+          let egressGrants:readonly UnderstandingGrant[]=s.grants;
+          if(t.kind==="experience_refine"&&t.refinement.projectContext&&/^ct_[a-f0-9]{32}$/.test(t.refinement.projectContext.sessionId)){
+            const linked=await resolveRefinementProject(s,{loadAny:pid=>this.loadAny(pid),checkRoot:ps=>this.checkRoot(ps)});
+            if(linked)egressGrants=linked.grants;
+          }
+          const taskConsents=await this.consentsForTask(t.id);
+          await runtime.checkEgress(bindGrantsForTaskEgress(t.id,egressGrants,taskConsents));
+        }
         if(data.sourceFingerprint!==agentTaskSourceFingerprint(t))fail("source_changed_new_comparison_required");
         if(this.lifecycle.has(id)||op==="start"&&t.status!=="ready"||op==="answer"&&t.status!=="awaiting_answer"||
           op==="resume"&&!(["paused","interrupted","budget_exhausted","failed",...(t.kind==="project_understanding"?["awaiting_review","completed"]:[])] as string[]).includes(t.status))fail("task_not_runnable");
         if(t.kind!=="project_understanding"&&data.projectTurn)fail("task_kind_not_supported_by_operation",422);
         if(t.kind!=="mock_interview"&&data.interviewAction)fail("task_kind_not_supported_by_operation",422);
-        if(t.kind==="free_chat" && t.responseContract==="resume_replacement_v1" && (op==="answer" || data.message || data.answer))
+        if(t.kind==="free_chat" && (t.responseContract==="resume_replacement_v1" || t.responseContract==="job_search_comparison_v1") && (op==="answer" || data.message || data.answer))
           fail("task_kind_not_supported_by_operation",422);
         if(t.kind==="career_inventory" && (op!=="start" || data.answer || data.message || t.usage.modelCalls>0))fail("inventory_single_dispatch_only",422);
         if(t.kind==="jd_match"&&(data.message||data.answer||op==="answer"))fail("task_kind_not_supported_by_operation",422);
@@ -909,6 +1113,7 @@ export class AgentTaskKernel{
         await this.assertAccess(access);
         if(isCareerTask(t))s.careerResumeHistory=op==="resume";
         if((isCareerTask(t)&&!t.workflow||t.kind==="project_understanding"||t.kind==="jd_match"||t.kind==="mock_interview"||t.kind==="studio_committee")&&runtime.accountClosingId)s.accountClosingId=runtime.accountClosingId;
+        if(bindPrepared){t.runtimeBinding=structuredClone(data.runtimeBinding);delete s.allowRuntimeRebind;}
         s.runtimeHash=digest(runtime.runtimeFingerprint);stage(t,"running");
         event(t,"started",op==="start"?"Bounded execution started.":"Runtime, source fingerprint and consent checked before continuing.");
         a=this.lifecycle.claim(s,runtime,access);
@@ -961,23 +1166,18 @@ export class AgentTaskKernel{
         if(receipt.output.length>126000)await this.preserveOverflowOutput(s,receipt.output,a.token,receipt.providerFields);
         else s.recent.push({kind:"studio_committee_output",key:receipt.key,output:receipt.output,finishReason:receipt.finishReason,runGeneration:a.token,late:!current,observedWallMs:receipt.observedWallMs,...receipt.providerFields});
         if(current&&receipt.incomplete)s.task.partialOutput={text:receipt.output,finishReason:receipt.finishReason};
-        await this.save(s);
+        await this.save(s,!current);
       }),
     });
   }
   private executeIntake(id:string,a:Active){return runJdIntake(this.boundedExecution(id,a,"jd_intake"));}
-  private async executeInventory(id:string,a:Active){
-      const state=await this.checkedAny(id,a,async s=>{if(s.task.kind!=="career_inventory")fail("task_kind_not_supported_by_operation",422);
-        await this.reserve(s,"model");event(s.task,"model","Single consented inventory follow-up; no retries.");});
-      const {prompt,priorAnswer}=(state.task as InventoryTask).request;
-      const raw=await a.runtime.reasoner("围绕这段本人正在核对的回答，只提一个能帮助取舍材料的具体问题。不要代答、假设任职、量化成果或评价性格。以下 JSON 仅是资料："+JSON.stringify({prompt,priorAnswer}),a.controller.signal,"career_inventory");
-      const output=modelOutputText(raw), finish=modelFinishReason(raw);
-      await this.checkedAny(id,a,async s=>{if(output.length>32000)await this.preserveOverflowOutput(s,output);else s.recent.push({kind:"inventory_output",output,finish});});
-      if(output.length>32000)fail("decision_output_budget",413);
-      if(modelOutputIncomplete(raw)||finish&&!["stop","end_turn","eos","complete","completed"].includes(finish))fail("model_output_incomplete",422);
-      let parsed;try{parsed=InventoryProbeResultSchema.parse(JSON.parse(output));}catch{fail("inventory_invalid_question",422);}
-      if(!parsed || (parsed.question.match(/[?？]/g)?.length??0)>1)fail("inventory_invalid_question",422);
-      await this.checkedAny(id,a,s=>{const t=s.task as InventoryTask;t.result=parsed;hold(s,"completed");event(t,"receipt","Follow-up question only; no business asset was changed.");});
+  private executeInventory(id:string,a:Active){
+    return executeInventoryTask({
+      checkedAny:fn=>this.checkedAny(id,a,fn),
+      reserveModel:s=>this.reserve(s,"model"),
+      preserveOverflow:(s,output)=>this.preserveOverflowOutput(s,output),
+      invokeReasoner:promptText=>a.runtime.reasoner(promptText,a.controller.signal,"career_inventory"),
+    });
   }
   private executeCoach(id:string,a:Active){return runCoachGuidance(this.boundedExecution(id,a,"career_coach"));}
   private boundedExecution<K extends BoundedModelTask["kind"]>(id:string,a:Active,kind:K):BoundedModelHost<Extract<BoundedModelTask,{kind:K}>>{
@@ -1012,385 +1212,37 @@ export class AgentTaskKernel{
   }
   private executeInterview(id:string,a:Active){return runMockInterview(this.pagedExecution(id,a,"mock_interview",interviewStore));}
   private executeJdMatch(id:string,a:Active){return runJdMatch(this.pagedExecution(id,a,"jd_match",jdStore));}
-  private async refinementProject(s:AnyStore){
-    if(s.task.kind!=="experience_refine"||!s.task.refinement.projectContext)return;
-    const context=s.task.refinement.projectContext;
-    // Legacy sessions retain the explicit browser compatibility check until
-    // their own migration; a new kernel consensus has one Host authority.
-    if(!/^ct_[a-f0-9]{32}$/.test(context.sessionId))return;
-    const project=projectStore(await this.loadAny(context.sessionId)),session=project.task.project;
-    await this.checkRoot(project);
-    if(project.task.status!=="completed"||session.phase!=="confirmed"||session.revision!==context.revision||session.summaryHash!==context.summaryHash||session.confirmation?.revision!==context.revision||session.confirmation.summaryHash!==context.summaryHash||!session.understanding||understandingHash(session.understanding)!==context.summaryHash||understandingHash(context.understanding)!==context.summaryHash)fail("project_context_changed");
-    return project;
-  }
-  private async recheckRefinementProject(id:string,a:Active){
-    let project:Store<ProjectUnderstandingTask>|undefined;
-    await this.checkedAny(id,a,async s=>{project=await this.refinementProject(s);});
-    if(!project)return;
-    for(const item of this.projectFiles(project)){
-      const grant=project.grants.find(grant=>grant.id===item.grantId&&!grant.revokedAt);if(!grant)fail("project_context_changed");
-      await this.checkedAny(id,a,async s=>{await this.refinementProject(s);await this.reserve(s,"tool");event(s.task,"tool_call","Revalidate confirmed kernel project background; not personal evidence.");});
-      let result:EvidenceResult;
-      try{result=await this.broker.execute(grant!,{operation:"read",path:item.path,startLine:item.startLine,endLine:item.startLine},a.controller.signal);}
-      catch{a.controller.signal.throwIfAborted();fail("project_context_changed");}
-      if(!result!.evidence.some(value=>value.hash===item.hash))fail("project_context_changed");
-    }
-    await this.checkedAny(id,a,async s=>{await this.refinementProject(s);});
-  }
-  private async executeConversation(id:string,a:Active){
-      for(;;){
-        await this.recheckRefinementProject(id,a);
-        const state=await this.checkedAny(id,a,async s=>{
-          if(Buffer.byteLength(JSON.stringify(s))>8*1024*1024)fail("task_storage_budget");
-          await this.reserve(s,"model");event(s.task,"model",`${s.task.kind} send ${s.task.usage.modelCalls}/${s.task.budget.maxModelCalls}; same root/runtime/ledger.`);
-        });
-        if(!isConversationTask(state.task))fail("task_kind_not_supported_by_operation",422);
-        const task=state.task as ConversationTask;
-        const prompt=task.kind==="experience_refine"?experienceRefinePrompt(task,state.recent):freeChatPrompt(task,state.recent);
-        const boundSource=task.kind==="free_chat"?resumeCandidateSource(task):undefined;
-        const contract=task.kind==="free_chat"?task.responseContract:undefined;
-        const phase=contract==="resume_replacement_v1"?"resume_replacement":contract==="resume_candidate_v1"?"resume_candidate":contract?"resume_candidate_bound":task.kind;
-        const response=await a.runtime.reasoner(prompt,a.controller.signal,phase,freeChatImages(task),boundSource),output=modelOutputText(response),finishReason=modelFinishReason(response);
-        const providerFields=providerJournalFields(response,task.usage.modelCalls);
-        // Preserve the complete transport output before parsing or rejecting it.
-        await this.checkedAny(id,a,async s=>{
-          if(task.kind==="experience_refine"){
-            const observation=providerFields.providerObservation;
-            event(s.task,"receipt",`模型已返回 · ${observation?.inputTokens!==undefined&&observation.outputTokens!==undefined?`输入 ${observation.inputTokens} / 输出 ${observation.outputTokens} tokens`:"未上报 token"} · 开始校验候选与引用`);
-          }
-          if(output.length>126000){await this.preserveOverflowOutput(s,output,s.runGeneration,providerFields);return;}
-          s.recent.push({kind:`${task.kind}_output`,turn:task.turn,output,finishReason,...providerFields});
-          if(!isCareerTask(s.task)&&s.task.kind!=="growth_practice"&&modelOutputIncomplete(response))s.task.partialOutput={text:output,finishReason};});
-        if(output.length>126000)fail("decision_output_budget",413);
-        if(modelOutputIncomplete(response))fail("model_output_incomplete",422);
-        await this.recheckRefinementProject(id,a);
-        let decision:z.infer<typeof FreeChatReplyDecisionSchema>;
-        let refinementReply:WritingReply|undefined;
-        let attribution:ReturnType<typeof reviewResumeCandidateAttribution>|undefined;
-        let workCoverage:ReturnType<typeof reviewResumeCandidateWorkCoverage>|undefined;
-        try{
-          if(task.kind==="experience_refine"){
-            refinementReply=experienceRefineReply(task,output);decision={kind:"reply",content:JSON.stringify(refinementReply)};
-          }else if(task.responseContract==="resume_replacement_v1"){
-            if(!ResumeReplacementSelectionSchema.safeParse(JSON.parse(output)).success)fail("invalid_resume_replacement",422);
-            decision={kind:"reply",content:output};
-          }else if(task.responseContract){
-            const schema=task.responseContract==="resume_candidate_v1"?ResumeCandidateSchema:resumeCandidateBoundSchema(boundSource);
-            const candidate=JSON.parse(output);
-            if(!schema.safeParse(candidate).success)fail("invalid_resume_candidate",422);
-            if(task.responseContract==="resume_candidate_v4"||task.responseContract==="resume_candidate_v5"){
-              attribution=reviewResumeCandidateAttribution(boundSource,candidate);
-              if(task.responseContract==="resume_candidate_v5")workCoverage=reviewResumeCandidateWorkCoverage(boundSource,candidate);
-              if(attribution.length)fail("candidate_source_attribution_conflict",422);
-              if(workCoverage?.missingCurrentGroups.length)fail("candidate_current_work_omitted",422);
-            }
-            // Preserve the exact full wire, including whitespace. No exporter repairs.
-            decision={kind:"reply",content:output};
-          }else{
-          const clean=output.trim().replace(/^\x60\x60\x60(?:json)?\s*/i,"").replace(/\s*\x60\x60\x60$/,"");
-          const parsed=FreeChatReplyDecisionSchema.safeParse(JSON.parse(clean)),reply=parsed.success?parsed.data:fail("invalid_free_chat_reply",422);
-          decision={...reply,actions:freeChatActions(task,reply)};
-          }
-        }catch(error){
-          if(error instanceof CareerTaskError&&error.status!==422)throw error;
-          const rejected=state.recent.filter(item=>typeof item==="object"&&item!==null&&"kind" in item&&item.kind===`${task.kind}_rejected`&&"turn" in item&&item.turn===task.turn).length;
-          const code=error instanceof SyntaxError?"invalid_json":task.kind==="experience_refine"?"invalid_experience_reply":safeCode(error);
-          await this.checkedAny(id,a,s=>{s.recent.push({kind:`${task.kind}_rejected`,turn:task.turn,code,...(attribution?.length?{attribution}:{}),...(workCoverage?.missingCurrentGroups.length?{workCoverage}:{}),...(task.kind==="experience_refine"&&error instanceof Error?{validation:error.message}:{})});event(s.task,"decision",`Rejected conversational output: ${code}; complete output retained.`);});
-          if(contract==="resume_replacement_v1")fail("invalid_resume_replacement",422);
-          if(rejected>=2)fail("decision_repair_exhausted",422);
-          continue;
-        }
-        await this.checkedAny(id,a,s=>{
-          if(!isConversationTask(s.task))fail("task_kind_not_supported_by_operation",422);
-          const current=s.task as ConversationTask;
-          const reply:NonNullable<FreeChatTask["reply"]>={id:`msg_${digest([id,current.turn]).slice(0,28)}`,role:"assistant",content:decision.content,
-            ...(decision.actions?.length?{actions:decision.actions}:{}),createdAt:date(),
-            meta:{provider:"custom",providerLabel:current.runtimeBinding.label,model:current.runtimeBinding.label,source:"agent-host",status:"ready",observedAt:date(),taskId:current.id,
-              ...(finishReason?{finishReason,...(["stop","end_turn"].includes(finishReason)?{completeness:"complete" as const}:{})}:{})}};
-          if(current.conversation.messages.some(message=>message.id===reply.id))fail("duplicate_message_identity",422);
-          current.conversation.messages.push(reply);current.reply=reply;if(current.kind==="experience_refine")current.refinementReply=refinementReply;delete current.partialOutput;hold(s,"awaiting_answer");event(current,"decision","Conversation reply ready; no tool, resume write or fact adoption executed. Next turn requires explicit user input.");
-        });return;
-      }
-  }
-  private async checkedProject(id:string,a:Active,fn:(s:Store<ProjectUnderstandingTask>)=>void|Promise<void>){return projectStore(await this.checkedAny(id,a,s=>fn(projectStore(s))));}
-  private recordProjectVerification(s:ProjectStore,item:{grantId:string;path:string;hash:string},call:number,
-    check:"model_source_version"|"selected_quote"|"human_confirmation",verified:boolean){
-    s.recent.push({kind:"project_verification_result",call,check,grantId:item.grantId,path:item.path,hash:item.hash,
-      result:verified?{verified:true}:{error:{code:"source_changed_new_comparison_required"}}});
-    event(s.task,"tool_result",`Project ${check} verification: ${verified?"verified":"source_changed_new_comparison_required"}.`);
-  }
-  private async recheckProjectFiles(id:string,a:Active){
-    const current=await this.checkedProject(id,a,()=>{});
-    for(const item of this.projectFiles(current)){
-      const grant=current.grants.find(grant=>grant.id===item.grantId&&!grant.revokedAt);if(!grant)fail("source_changed_new_comparison_required");
-      const reserved=await this.checkedProject(id,a,async s=>{await this.reserve(s,"tool");event(s.task,"tool_call","Revalidate project source before model send.");});
-      let result:EvidenceResult|undefined;
-      try{result=await this.broker.execute(grant!,{operation:"read",path:item.path,startLine:item.startLine,endLine:item.startLine},a.controller.signal);}
-      catch{a.controller.signal.throwIfAborted();}
-      const verified=Boolean(result?.evidence.some(value=>value.hash===item.hash));
-      await this.checkedProject(id,a,s=>this.recordProjectVerification(s,item,reserved.task.usage.toolCalls,"model_source_version",verified));
-      if(!verified)fail("source_changed_new_comparison_required");
-    }
-  }
-  private async verifyProjectQuoteFiles(id:string,a:Active,rows:ProjectQuoteReview["evidence"]){
-    for(const row of rows){
-      const state=await this.checkedProject(id,a,async s=>{await this.reserve(s,"tool");event(s.task,"tool_call","Verify selected quote at its original file coordinates.");});
-      const grant=state.grants.find(item=>item.id===row.grantId&&!item.revokedAt);
-      if(!grant||row.startOffset===undefined||row.endOffset===undefined)fail("source_changed_new_comparison_required");
-      let reread:EvidenceResult|undefined;
-      try { reread=await this.broker.execute(grant!,{operation:"read",path:row.path,offset:row.startOffset,length:row.endOffset!-row.startOffset!},a.controller.signal); }
-      catch { a.controller.signal.throwIfAborted(); }
-      const verified=Boolean(reread?.evidence.some(item=>item.hash===row.hash&&item.startOffset===row.startOffset&&item.endOffset===row.endOffset&&item.startLine===row.startLine&&item.endLine===row.endLine&&item.excerpt===row.excerpt));
-      await this.checkedProject(id,a,s=>this.recordProjectVerification(s,row,state.task.usage.toolCalls,"selected_quote",verified));
-      if(!verified)fail("source_changed_new_comparison_required");
-    }
-  }
-  private async executeProject(id:string,a:Active){
-      for(;;){
-        const initial=await this.checkedProject(id,a,()=>{});
-        if(!projectExecution(initial).batch||projectExecution(initial).forceSynthesis){
-        const planned=await this.checkedProject(id,a,async s=>{
-          const execution=projectExecution(s),checkpoint=s.task.project.checkpoint!,available=await this.effectiveAvailable(s);
-          const estimate=decisionTimeEstimate(s.recent,"project");
-          const plan=projectClosingPlan(available,this.projectFiles(s).length,execution.forceSynthesis,estimate);
-          checkpoint.closingReserve=plan.reserve;checkpoint.confirmationTools=plan.confirmationTools;syncProjectCheckpoint(s);
-          if(!plan.canSummarize){checkpoint.stopReason="insufficient_budget";const code=!plan.timeFits?"active_time_budget_estimate":available.modelCalls<1?(available.account?.remainingCalls===0?"account_model_budget_exhausted":"model_call_budget"):((available.account?.remainingToolCalls??Infinity)<plan.requiredTools?"account_tool_budget_exhausted":"tool_call_budget");hold(s,"budget_exhausted",code);event(s.task,"budget",`已保存 ${checkpoint.evidenceIds.length} 段本轮证据；总结前还需要 ${plan.requiredTools} 次来源复核及 1 次模型调用。${!plan.timeFits?`预计模型需 ${estimate??0}ms，剩余活动时间 ${available.activeMs}ms。`:""}`);event(s.task,"stopped",s.task.error!);return;}
-          await this.holdAccountResources(s,plan.reserve);
-          if(plan.synthesize&&!execution.forceSynthesis){checkpoint.stopReason="closing_reserve";event(s.task,"budget","主动结束探索，预留来源复核与总结资源；不会再发起新的探索读取。");}
-          execution.forceSynthesis=plan.synthesize;checkpoint.status=plan.synthesize?"synthesizing":"reading";
-        });
-        if(planned.task.status!=="running")return;
-        await this.recheckProjectFiles(id,a);
-        let prepared:{prompt:string;quotation:ReturnType<typeof projectQuoteTurn>;contract:Record<string,unknown>|undefined}|undefined;
-        const state=await this.checkedProject(id,a,async s=>{
-          if(Buffer.byteLength(JSON.stringify(s))>8*1024*1024)fail("task_storage_budget");
-          const previousExposure=s.exposedEvidenceIds,projection=mountProjectContext(s),execution=projectExecution(s),checkpoint=s.task.project.checkpoint!;
-          const quotation=projectQuoteTurn(s,execution.forceSynthesis),contract=quotation?.contract??(execution.forceSynthesis?projectReplyContract(s):projectReadContract(s));
-          const protocol=careerTaskProtocol("project_understanding",undefined,contract);
-          const overhead=[protocol.instructions,JSON.stringify(protocol.jsonSchema??toJsonSchema(protocol.schema))].join("\n\n");
-          const compiled=compileProjectContext(s,(rows,metadata)=>projectPrompt(s,execution.forceSynthesis,{rows,metadata},projection),overhead,a.runtime.projectContextBudget,quotation?.prompt);
-          if(compiled.prompt===undefined){
-            // The derived passages may remain in the evidence journal, but no
-            // record becomes citable merely because an oversized prompt was prepared.
-            s.exposedEvidenceIds=previousExposure;execution.modelPending=false;syncProjectCheckpoint(s);
-            s.recent.push({kind:"project_context_receipt",turn:s.task.project.turnCount,planned:false,...compiled.receipt});
-            hold(s,"budget_exhausted","project_context_budget_exhausted");event(s.task,"budget",`必需上下文 ${compiled.receipt.textBytes} 字节 / 预估 ${compiled.receipt.estimatedInputTokens} tokens 超出本机规划上限；未发送模型，已保留用户原文和证据。`);event(s.task,"stopped","project_context_budget_exhausted");return;
-          }
-          await this.reserve(s,"model");const available=await this.effectiveAvailable(s);
-          prepared={prompt:compiled.prompt,quotation,contract};
-          s.recent.push({kind:"project_context_receipt",turn:s.task.project.turnCount,modelCall:s.task.usage.modelCalls,planned:true,...compiled.receipt});
-          execution.modelPending=true;checkpoint.closingReserve={modelCalls:execution.forceSynthesis?0:Math.min(1,available.modelCalls),toolCalls:Math.min(available.toolCalls,(execution.forceSynthesis?1:2)*this.projectFiles(s).length)};syncProjectCheckpoint(s);
-          event(s.task,"model",`调用 ${s.task.runtimeBinding.label} · 第 ${s.task.usage.modelCalls} 次模型请求 · 已准备 ${projectProtocol(s).contextMessages(protocolState(s)).length} 条有效消息、${projection.evidence.length} 段证据与 ${projection.evidenceManifest.length} 个索引 · 预估输入 ${compiled.receipt.estimatedInputTokens} tokens（非供应商实报）`);
-        });
-        if(state.task.status!=="running")return;
-        // The current model call has been reserved. A read on the last call
-        // would leave the newly acquired evidence without a synthesis turn.
-        const synthesisOnly=projectExecution(state).forceSynthesis;
-        const {quotation,contract,prompt:compiledPrompt}=prepared!;
-        if(quotation?.kind==="review") await this.checkedProject(id,a,s=>{
-          s.recent.push({kind:"project_quote_catalog",turn:s.task.project.turnCount,modelCall:s.task.usage.modelCalls,rows:quotation.rows.map(({id,evidence})=>{
-            return {selectionId:id,evidenceId:evidence.id,grantId:evidence.grantId,path:evidence.path,hash:evidence.hash,startLine:evidence.startLine,endLine:evidence.endLine,startOffset:evidence.startOffset,endOffset:evidence.endOffset};
-          })});
-        });
-        const modelStarted=performance.now();
-        const response=await a.runtime.reasoner(compiledPrompt,a.controller.signal,"project_understanding",undefined,undefined,contract),output=modelOutputText(response),finishReason=modelFinishReason(response),observedWallMs=Math.max(1,Math.ceil(performance.now()-modelStarted));
-        const providerFields=providerJournalFields(response,state.task.usage.modelCalls);
-        await this.checkedProject(id,a,async s=>{
-          const observation=providerFields.providerObservation;
-          event(s.task,"receipt",`模型已返回 · ${observation?.inputTokens!==undefined&&observation.outputTokens!==undefined?`输入 ${observation.inputTokens} / 输出 ${observation.outputTokens} tokens`:"未上报 token"} · 校验下一步决策`);
-          if(output.length>126000){await this.preserveOverflowOutput(s,output,a.token,providerFields);return;}
-          s.recent.push({kind:"project_understanding_output",turn:s.task.project.turnCount,output,finishReason,observedWallMs,...providerFields});
-          if(modelOutputIncomplete(response))s.task.partialOutput={text:output,finishReason};
-        });
-        if(output.length>126000)fail("decision_output_budget",413);
-        if(modelOutputIncomplete(response))fail("model_output_incomplete",422);
-        let decision:ReturnType<typeof projectDecision>, verified:ProjectQuoteReview|undefined;
-        try{
-          if(quotation?.kind==="review") {
-            verified=verifyProjectQuoteReview(quotation.rows,JSON.parse(output),quotation.missingFiles);
-            decision=verified.reply;
-          } else {
-            decision=projectDecision(state,output);
-            if(quotation?.contract?.mode==="project_quote_sources" && (decision.kind!=="read" ||
-              decision.requests.some(request=>request.operation!=="read" || !quotation.contract?.files?.includes(request.path) || !quotation.contract?.grantIds?.includes(request.grantId)))) fail("project_quote_read_expected_files",422);
-          }
-          if(synthesisOnly&&decision.kind!=="reply")fail("project_synthesis_required",422);
-          if(contract?.mode==="project_scoped_read"&&decision.kind==="read"){
-            const scope=contract as ReturnType<typeof projectReadContract>;
-            for(const request of decision.requests){
-              if(request.operation==="read_evidence"){
-                if(!scope.allowEvidencePage)fail("project_read_manifest_required",422);
-                if(request.grantId!=="evidence")fail("grant_unavailable",403);
-              }else if(!scope.grantIds.includes(request.grantId))fail("grant_unavailable",403);
-            }
-          }
-        }
-        catch(error){
-          const code=error instanceof SyntaxError?"invalid_json":safeCode(error);
-          const rejected=await this.checkedProject(id,a,s=>{const execution=projectExecution(s);execution.modelPending=false;execution.repairs++;syncProjectCheckpoint(s);s.recent.push({kind:"project_understanding_rejected",turn:s.task.project.turnCount,code,validation:error instanceof Error?error.message:"Invalid project decision"});event(s.task,"decision",`Rejected project output: ${code}; complete output retained.`);});
-          if(projectExecution(rejected).repairs>2)fail("decision_repair_exhausted",422);continue;
-        }
-        if(decision.kind==="reply"){
-          const reply=decision;
-          if(verified){
-            const count=verified.evidence.length;
-            const approved=await this.checkedProject(id,a,async s=>{const available=await this.effectiveAvailable(s),checkpoint=s.task.project.checkpoint!;
-              if(available.toolCalls<count){checkpoint.stopReason="insufficient_budget";const code=(available.account?.remainingToolCalls??Infinity)<count?"account_tool_budget_exhausted":"tool_call_budget";hold(s,"budget_exhausted",code);event(s.task,"budget",`原句候选已返回，但还需 ${count} 次原位核验；未采用未核验的内容。`);event(s.task,"stopped",code);return;}
-              checkpoint.closingReserve={modelCalls:0,toolCalls:Math.min(available.toolCalls,count+this.projectFiles(s).length)};await this.holdAccountResources(s,checkpoint.closingReserve);
-            });if(approved.task.status!=="running")return;
-            await this.verifyProjectQuoteFiles(id,a,verified.evidence);
-          }
-          await this.checkedProject(id,a,async s=>{
-            if(verified) {
-              const exposed=new Set(s.exposedEvidenceIds);
-              // The quote catalog itself exposed these exact spans. The full
-              // parent records must still be active and the broker reread above
-              // must have succeeded, including those outside general Top-K.
-              checkQuoteProvenance(verified.evidence,activeProjectEvidence(s));
-              for(const item of verified.evidence){collectProjectEvidence(s,item);exposed.add(item.id);}
-              s.exposedEvidenceIds=[...exposed];
-              reply.understanding=preserveConfirmedUnderstanding(s,reply.understanding);
-              s.recent.push({kind:"project_quote_result",turn:s.task.project.turnCount,modelCall:s.task.usage.modelCalls,evidenceIds:verified.evidence.map(item=>item.id)});
-            }
-            projectProtocol(s).validateReply(protocolState(s),reply);const session=s.task.project;
-            session.understanding=reply.understanding;session.summaryHash=understandingHash(reply.understanding);session.question=reply.question;
-            session.messages.push({id:`msg_${randomUUID()}`,role:"agent",text:reply.message,at:date(),question:reply.question});
-            const execution=projectExecution(s);execution.modelPending=false;delete execution.batch;
-            if(session.checkpoint){const files=this.projectFiles(s).length,remaining=await this.effectiveAvailable(s);session.checkpoint.status="complete";session.checkpoint.closingReserve={modelCalls:0,toolCalls:reply.readyForConfirmation?Math.min(remaining.toolCalls,files):0};session.checkpoint.confirmationTools=files;}
-            syncProjectCheckpoint(s);
-            hold(s,reply.readyForConfirmation?"awaiting_review":"awaiting_answer");event(s.task,"question",reply.readyForConfirmation?"Complete project understanding is ready for explicit human confirmation, not personal adoption.":reply.question!.text);
-          });return;
-        }
-        await this.checkedProject(id,a,s=>{const execution=projectExecution(s);execution.modelPending=false;execution.batch={requests:decision.requests,cursor:0,unchangedReads:0};
-          if(decision.focus){s.recent.push({kind:"project_investigation_focus",turn:s.task.project.turnCount,modelCall:s.task.usage.modelCalls,focus:decision.focus});event(s.task,"decision",`Agent 调查重点（计划，非事实）：${decision.focus.question} · 希望核对：${decision.focus.expectedEvidence}`);}
-          syncProjectCheckpoint(s);});
-        }
-        const pending=await this.checkedProject(id,a,()=>{}),batch=projectExecution(pending).batch;
-        if(!batch)continue;
-        for(let index=batch.cursor;index<batch.requests.length;index++){
-          const request=batch.requests[index]!;let maxEvidenceFiles:number|undefined,reused=false;
-          const snapshot=await this.checkedProject(id,a,async s=>{const execution=projectExecution(s),checkpoint=s.task.project.checkpoint!,files=this.projectFiles(s).length;
-            if(!execution.batch||execution.batch.cursor!==index)fail("project_checkpoint_changed");
-            const observation=reusableProjectObservation(s,request,activeProjectEvidence(s));
-            if(observation){
-              execution.batch!.cursor++;execution.batch!.unchangedReads++;delete execution.batch!.inFlight;reused=true;
-              s.recent.push({kind:"project_observation_reuse",turn:s.task.project.turnCount,operation:request.operation,request,evidenceIds:observation.evidenceIds,originalCall:observation.call});
-              event(s.task,"decision",`复用本轮已提交的 ${request.operation} 观察（原工具 #${observation.call}，无新调用）；仍执行来源版本核验。`);syncProjectCheckpoint(s);return;
-            }
-            const available=await this.effectiveAvailable(s),allowance=projectReadAllowance(available,files,request.operation,request.grantId==="conversation");
-            if(!allowance.allowed){execution.forceSynthesis=true;checkpoint.status="synthesizing";checkpoint.stopReason="closing_reserve";checkpoint.deferredSteps=execution.batch.requests.length-index;checkpoint.closingReserve={modelCalls:Math.min(1,available.modelCalls),toolCalls:Math.min(available.toolCalls,2*files)};await this.holdAccountResources(s,checkpoint.closingReserve);syncProjectCheckpoint(s);event(s.task,"budget",`停止剩余 ${execution.batch.requests.length-index} 项探索操作，保留 ${files} 个文件版本的总结与确认核验额度。`);return;}
-            maxEvidenceFiles=allowance.maxEvidenceFiles;await this.holdAccountResources(s,{modelCalls:allowance.reserve.modelCalls,toolCalls:allowance.reserve.toolCalls+1});await this.reserve(s,"tool");execution.batch.inFlight=index;checkpoint.closingReserve=allowance.reserve;syncProjectCheckpoint(s);
-            event(s.task,"tool_call",`project ${request.operation}: ${request.grantId==="conversation"?"conversation / ":""}${request.path.slice(0,240)||"."}`);
-          });
-          if(reused)continue;
-          if(projectExecution(snapshot).forceSynthesis)break;
-          let result:EvidenceResult|{error:{code:string}};
-          try{
-            if(request.operation==="read_evidence"){
-              if(request.grantId!=="evidence"||request.offset===undefined||request.length===undefined)fail("evidence_page_required",422);
-              const item=projectHandle(snapshot,request.path);if(!item)fail("evidence_handle_unavailable",422);
-              const offset=request.offset!,pageLength=request.length!;
-              if(item!.startOffset===undefined||item!.endOffset===undefined||offset<item!.startOffset||offset>=item!.endOffset)fail("evidence_page_out_of_range",422);
-              const length=Math.min(pageLength,item!.endOffset!-offset);
-              if(item!.grantId==="conversation")result=projectProtocol(snapshot).history(protocolState(snapshot),{operation:"read",path:item!.path,offset,length});
-              else{
-                const grant=snapshot.grants.find(grant=>grant.id===item!.grantId&&!grant.revokedAt);if(!grant)fail("grant_unavailable",403);
-                result=await this.broker.execute(grant!,{operation:"read",path:item!.path,offset,length},a.controller.signal);
-              }
-              if(!result.evidence.every(value=>value.hash===item!.hash))fail("source_changed_new_comparison_required");
-            }else if(request.grantId==="conversation")result=projectProtocol(snapshot).history(protocolState(snapshot),{...request,operation:request.operation});
-            else{
-              const grant=snapshot.grants.find(grant=>grant.id===request.grantId&&!grant.revokedAt);if(!grant)fail("grant_unavailable",403);
-              result=await this.broker.execute(grant!,{...request,operation:request.operation,maxEvidenceFiles},a.controller.signal);
-            }
-          }catch(error){a.controller.signal.throwIfAborted();result={error:{code:safeCode(error)}};}
-          const observed=result;
-          const unchanged=request.operation==="read" && "evidence" in observed && observed.evidence.length>0 &&
-            observed.evidence.every(item=>snapshot.task.project.evidence.some(previous=>previous.id===item.id&&previous.hash===item.hash&&
-              (projectPrivate(snapshot).investigationStart===undefined||snapshot.task.project.checkpoint?.evidenceIds.includes(item.id))));
-          await this.checkedProject(id,a,async s=>{
-            const ids:string[]=[];if("evidence" in observed)for(const item of observed.evidence){collectProjectEvidence(s,item);ids.push(item.id);}
-            if("entries" in observed&&observed.entries&&request.grantId!=="conversation"){
-              const meta=projectPrivate(s);meta.directories=[...(meta.directories??[]).filter(item=>item.grantId!==request.grantId||item.path!==request.path),{grantId:request.grantId,path:request.path,version:digest(observed.entries),at:Date.now(),entries:observed.entries,truncated:observed.truncated}];
-            }
-            const session=s.task.project;if(session.checkpoint){session.checkpoint.used=s.task.usage.toolCalls-projectPrivate(s).turnToolStart;session.checkpoint.evidenceIds=[...new Set([...session.checkpoint.evidenceIds,...ids])];}
-            // Original excerpts live once in the durable evidence journal. The
-            // observation names every record; the manifest can reread each one.
-            const receiptResult="error" in observed?observed:{entries:observed.entries,truncated:observed.truncated,skipped:observed.skipped};
-            const meta=projectPrivate(s),turnStart=Math.max(meta.recentContextFloor,meta.investigationStart??meta.recentContextFloor);
-            const same=s.recent.slice(turnStart).some(value=>{const row=value as {request?:unknown;evidenceIds?:unknown;result?:unknown};return row.request!==undefined&&digest(row.request)===digest(request)&&digest(row.evidenceIds??[])===digest(ids)&&digest(row.result??null)===digest(receiptResult);});
-            s.recent.push({call:snapshot.task.usage.toolCalls,operation:request.operation,request,evidenceIds:ids,result:receiptResult});
-            const references="evidence" in observed?observed.evidence.slice(0,4).map(item=>`${item.path.slice(0,180)}:${item.startLine}–${item.endLine}`).join("; "):"";
-            event(s.task,"tool_result",`project ${request.operation}: ${ids.length} evidence records; ${"error" in observed?observed.error.code:"returned"}${references?` · ${references}`:""}`);
-            const execution=projectExecution(s),completed=execution.batch;if(!completed||completed.cursor!==index||completed.inFlight!==index)fail("project_checkpoint_changed");
-            completed!.cursor++;delete completed!.inFlight;if(unchanged||same)completed!.unchangedReads++;
-            if(session.checkpoint){const available=await this.effectiveAvailable(s),files=this.projectFiles(s).length;session.checkpoint.closingReserve={modelCalls:Math.min(1,available.modelCalls),toolCalls:Math.min(available.toolCalls,2*files)};await this.holdAccountResources(s,session.checkpoint.closingReserve);session.checkpoint.confirmationTools=files;}
-            syncProjectCheckpoint(s);
-          });
-          if("error" in observed&&observed.error.code==="source_changed_new_comparison_required")fail(observed.error.code);
-        }
-        await this.checkedProject(id,a,s=>{const execution=projectExecution(s),saved=execution.batch;if(saved&&saved.cursor===saved.requests.length){if(saved.unchangedReads===saved.requests.length){execution.forceSynthesis=true;event(s.task,"decision","本批操作未产生新观察，停止重复探索，整理现有证据。");}delete execution.batch;}syncProjectCheckpoint(s);});
-      }
-  }
-  private async careerModelResponse(id:string,a:Active,call:number,phase:"decision"|"tool_source",invoke:()=>Promise<CareerTaskModelOutput>){
-    const started=performance.now();
-    let response:CareerTaskModelOutput,rejected:RejectedTaskModelOutput|undefined;
-    try{response=await invoke();}catch(error){if(!(error instanceof RejectedTaskModelOutput))throw error;response=error.output;rejected=error;}
-    const out=modelOutputText(response),observedWallMs=Math.max(1,Math.ceil(performance.now()-started));
-    await this.atomic(async()=>{
-      const stored=await this.load(id),current=!rejected&&this.lifecycle.owns(stored,a);
-      stored.recent.push({kind:"career_model_receipt",modelCall:call,phase,runGeneration:a.token,late:!current,outputHash:digest(out),outputBytes:Buffer.byteLength(out),finishReason:modelFinishReason(response),disposition:"returned",observedWallMs,...providerJournalFields(response,call)});
-      // A returned-byte receipt does not mutate public task state. In
-      // particular a stopped turn cannot invalidate the user's pause revision.
-      await this.save(stored,true);
-    });
-    if(rejected)throw rejected;
-    return response;
-  }
-  private markCareerDecision(s:Store,call:number,disposition:string){
-    const row=s.recent.find(value=>{const r=value as Record<string,unknown>|null;return r?.kind==="career_model_receipt"&&r.modelCall===call&&r.runGeneration===s.runGeneration&&r.late===false&&r.phase==="decision";}) as Record<string,unknown>|undefined;
-    if(!row||row.disposition!=="returned")fail("invalid_model_receipt",503);
-    row!.disposition=disposition;
-  }
-  private async reserveCareerVerification(id:string,a:Active,detail:string,verification:InternalVerification){
-    const state=await this.checked(id,a,async s=>{
-      await this.reserve(s,"tool");
-      s.recent.push({kind:"career_internal_tool_result",call:s.task.usage.toolCalls,status:"reserved",runGeneration:a.token,...verification});
-      event(s.task,"tool_call",detail);
-    });
-    return state.task.usage.toolCalls;
-  }
-  private async recordCareerVerification(id:string,a:Active,call:number,result:Parameters<RecordVerification>[1]){
-    await this.checked(id,a,s=>{
-      const row=s.recent.find(value=>{const r=value as Record<string,unknown>|null;return r?.kind==="career_internal_tool_result"&&r.call===call&&r.runGeneration===a.token&&r.status==="reserved";}) as Record<string,unknown>|undefined;
-      if(!row)fail("invalid_verification_receipt",503);
-      Object.assign(row!,{status:"observed",result});
+  private executeConversation(id:string,a:Active){
+    return executeConversationTask(id,{
+      signal:a.controller.signal,
+      broker:this.broker,
+      loadAny:pid=>this.loadAny(pid),
+      checkRoot:ps=>this.checkRoot(ps),
+      checkedAny:fn=>this.checkedAny(id,a,fn),
+      reserve:(s,kind)=>this.reserve(s,kind),
+      requireTools:async(s,toolCalls)=>{
+        const available=await this.effectiveAvailable(s);
+        if(available.toolCalls<toolCalls)fail(this.decisionBudgetCode(available,"tool",{modelCalls:0,toolCalls}));
+      },
+      checkEgress:a.runtime.checkEgress?async(grants,sig)=>{const consents=await this.consentsForTask(id);return a.runtime.checkEgress!(bindGrantsForTaskEgress(id,grants,consents),sig);}:undefined,
+      preserveOverflow:(s,output,runGeneration,providerFields)=>this.preserveOverflowOutput(s,output,runGeneration,providerFields),
+      reasoner:(...args)=>a.runtime.reasoner(...args),
     });
   }
-  private async recheckFiles(id:string,a:Active){
-    // Do not spend source-verification calls when no subsequent model decision
-    // can be admitted. All existing file versions are still verified on send.
-    let timeLimited=false;
-    const s=await this.checked(id,a,async current=>{
-      const available=await this.effectiveAvailable(current),required=careerSourceVersions(current.task.evidence),estimate=decisionTimeEstimate(current.recent);
-      if(available.modelCalls<1)fail(available.account?.remainingCalls===0?"account_model_budget_exhausted":"model_call_budget");
-      if(available.toolCalls<required)fail((available.account?.remainingToolCalls??Infinity)<required?"account_tool_budget_exhausted":"tool_call_budget");
-      if(estimate!==undefined&&available.activeMs<estimate){timeLimited=true;event(current.task,"budget",`Estimated next decision ${estimate}ms exceeds remaining active time ${available.activeMs}ms; preserved evidence without another model dispatch.`);return;}
-      await this.holdDecisionResources(current,careerDecisionReservation(available,required,estimate));
-    }),checked=new Set<string>();
-    if(timeLimited)fail("career_closing_budget");
-    for(const e of s.task.evidence.filter(x=>x.sourceId.startsWith("dir:"))){
-      const key=digest([e.sourceId,e.path,e.hash]);if(checked.has(key))continue;checked.add(key);
-      const grant=s.grants.find(g=>`dir:${g.id}`===e.sourceId&&!g.revokedAt);
-      if(!grant||!e.path)fail("source_changed_new_comparison_required");
-      const call=await this.reserveCareerVerification(id,a,"Revalidate previously cited file",{check:"source_version",sourceHash:e.hash,referenceHash:key});
-      let result:EvidenceResult;
-      try{result=await this.broker.execute(grant!,{operation:"read",path:e.path,startLine:e.startLine,endLine:e.startLine},a.controller.signal);}
-      catch(error){a.controller.signal.throwIfAborted();await this.recordCareerVerification(id,a,call,{verified:false,error:safeCode(error)});throw error;}
-      const verified=result.evidence.some(x=>x.hash===e.hash);
-      await this.recordCareerVerification(id,a,call,verified?{verified:true}:{verified:false,error:"source_changed_new_comparison_required"});
-      if(!verified)fail("source_changed_new_comparison_required");
-    }
+  private executeProject(id:string,a:Active){
+    return executeProjectTask({
+      token:a.token,
+      signal:a.controller.signal,
+      broker:this.broker,
+      projectContextBudget:a.runtime.projectContextBudget,
+      checkedProject:async fn=>projectStore(await this.checkedAny(id,a,s=>fn(projectStore(s)))),
+      effectiveAvailable:s=>this.effectiveAvailable(s),
+      holdAccountResources:(s,slots)=>this.holdAccountResources(s,slots),
+      reserve:(s,kind)=>this.reserve(s,kind),
+      checkEgress:a.runtime.checkEgress?async(grants,sig)=>{const consents=await this.consentsForTask(id);return a.runtime.checkEgress!(bindGrantsForTaskEgress(id,grants,consents),sig);}:undefined,
+      preserveOverflow:(s,output,runGeneration,providerFields)=>this.preserveOverflowOutput(s,output,runGeneration,providerFields),
+      reasoner:(...args)=>a.runtime.reasoner(...args),
+    });
   }
   private toolFile(versionId:string){if(!/^tool_[a-f0-9]{32}$/.test(versionId))fail("invalid_tool_version",422);return path.join(this.opts.directory,"tool-library",`${versionId}.json`);}
   private async toolRecord(versionId:string){
@@ -1436,197 +1288,28 @@ export class AgentTaskKernel{
       await this.assertAccess(access);await writePrivateJson(this.toolFile(versionId),{...record,status:"revoked"});});
     for(const [id,a] of this.lifecycle.entries()){const task=await this.readTask(id);if(isCareerTask(task)&&(task.toolPolicy?.installedVersionIds.includes(versionId)||task.tools?.some(t=>t.versionId===versionId)))await this.lifecycle.stop(id,a,"paused","tool_version_revoked");}
   }
-  private async executeGeneratedTool(id:string,a:Active,s:Store,request:Extract<import("@better-me/agent-contracts").CareerTaskDecision,{kind:"tool"}>){
-    if(!taskTools(s.task).some(t=>t.tool===request.tool))fail("tool_not_granted",403);
-    let sourceModelCall=0;
-    const reserve:Reserve=async(kind,detail,verification)=>{
-      if(kind==="tool"){if(!verification)fail("invalid_verification_receipt",503);return this.reserveCareerVerification(id,a,detail,verification!);}
-      const current=await this.checked(id,a,async state=>{
-        const remaining=await this.effectiveAvailable(state);
-        // A failed qualification may be retried only when there is room for
-        // its next entire qualification AND a later career decision.
-        if(!careerToolAllowance(remaining,careerSourceVersions(state.task.evidence),{modelCalls:1,toolCalls:TOOL_QUALIFICATION_CASES},0,decisionTimeEstimate(state.recent)))fail("career_closing_budget",422);
-        await this.holdDecisionResources(state,{modelCalls:2,toolCalls:TOOL_QUALIFICATION_CASES+careerSourceVersions(state.task.evidence)});
-        await this.reserve(state,"model");event(state.task,"model",detail);
-      });
-      return sourceModelCall=current.task.usage.modelCalls;
-    };
-    const record:RecordVerification=(call,result)=>this.recordCareerVerification(id,a,call,result);
-    if(request.tool==="build_tool"){
-      if(request.id!==TOOL_RECIPE)fail("tool_recipe_not_supported",422);
-      let reusable:ScopedCapabilityVersion|undefined;
-      await this.checked(id,a,async current=>{
-        // Re-resolve at dispatch time: a previously qualified version must not
-        // cause another generation, qualification or build allowance charge.
-        const catalog=await this.capabilityDiscovery(current);reusable=catalog.versions[0];
-        if(reusable){event(current.task,"decision",`Existing qualified version ${reusable.versionId} matches ${TOOL_RECIPE}; no generation or qualification dispatched.`);return;}
-        if(catalog.assessment==="unavailable")fail("tool_version_unavailable",409);
-        const used=current.task.toolUsage??={builds:0,executions:0};if(used.builds>=TASK_TOOL_BUILD_LIMIT)fail("tool_build_limit",422);used.builds++;
-      });
-      if(reusable)return {evidence:[],detail:{...reusable,status:"qualified",reuseExisting:true,actualInputVerified:false}};
-      const artifact=await buildTaskTool(request.id??"",(text,signal,phase)=>this.careerModelResponse(id,a,sourceModelCall,"tool_source",()=>a.runtime.reasoner(text,signal,phase)),reserve,a.controller.signal,record);
-      await this.checked(id,a,async current=>{if((await this.toolRecord(artifact.versionId))?.status==="revoked")fail("tool_version_revoked",403);
-        const artifacts=current.task.tools??=[];if(!artifacts.some(t=>t.versionId===artifact.versionId))artifacts.push(artifact);event(current.task,"decision",`Qualified task-local ${artifact.versionId}; ${artifact.testsPassed}/${artifact.testsTotal} frozen cases. Not installed.`);});
-      const {source:_,...view}=artifact;return {evidence:[],detail:view};
-    }
-    const versionId=request.id??"";
-    const material=s.task.materials.find(m=>m.id===request.materialId);if(!material)fail("material_not_granted",403);
-    const artifact=await this.authorizedToolArtifact(s,versionId);
-    await this.checked(id,a,current=>{const used=current.task.toolUsage??={builds:0,executions:0};if(used.executions>=TASK_TOOL_EXECUTION_LIMIT)fail("tool_execution_limit",422);used.executions++;});
-    const records=await invokeTaskTool(artifact!,material!.text,reserve,a.controller.signal,record),offset=request.offset??0,length=Math.min(40,request.length??40),page=records.slice(offset,offset+length);
-    // Recheck revocation after the worker resolves, before publishing any observation.
-    if((await this.toolRecord(artifact!.versionId))?.status==="revoked")fail("tool_version_revoked",403);
-    return {evidence:page.map(row=>evidence(material!.kind,`material:${material!.id}`,material!.label,material!.text,row.line,row.line)),detail:{versionId:artifact!.versionId,sourceHash:artifact!.sourceHash,records:page,total:records.length,nextOffset:offset+length<records.length?offset+length:null,derived:true,actualInputVerified:true}};
-  }
-  private async execute(id:string,a:Active,recheck:boolean){
-      const initial=await this.atomic(()=>this.load(id));
-      if(initial.task.workflow){
-        const s=await this.checked(id,a,async s=>{await this.reserve(s,"model");event(s.task,"model",`Text ${s.task.writingConfirmation?"draft":"selection"}; one explicit phase, no automatic retry.`);});
-        const phase=s.task.writingConfirmation?"resume_text_draft":"resume_text_plan";
-        let response:CareerTaskModelOutput,rejected:RejectedTaskModelOutput|undefined;
-        try{response=await a.runtime.reasoner(writingPrompt(s.task),a.controller.signal,phase,undefined,undefined,writingModelContract(s.task));}
-        catch(error){if(!(error instanceof RejectedTaskModelOutput))throw error;response=error.output;rejected=error;}
-        const out=modelOutputText(response);
-        const providerFields=providerJournalFields(response,s.task.usage.modelCalls);
-        // Returned bytes belong to the original owner even after a stop. Archival
-        // is not permission to publish a plan, adopt a draft, or resume the turn.
-        await this.atomic(async()=>{const stored=await this.load(id),current=!rejected&&this.lifecycle.owns(stored,a);
-          stored.recent.push({writingPhase:phase,output:out,finishReason:modelFinishReason(response),runGeneration:a.token,late:!current,...providerFields});await this.save(stored);});
-        if(rejected)throw rejected;
-        await this.checked(id,a,()=>{});
-        if(out.length>126000)fail("decision_too_large",422);
-        const incomplete=modelOutputIncomplete(response);
-        let raw;
-        if(incomplete){
-          // Never parse partial model JSON. An unambiguous, explicitly
-          // confirmed field edit can still be assembled mechanically. At
-          // planning time offer the complete inventory without model advice.
-          raw=s.task.writingConfirmation?{kind:"grounded_edits",selectedIds:[]}:{kind:"field_plan",selections:[],questions:[]};
-        }else{try{raw=JSON.parse(out.trim().replace(/^\x60\x60\x60(?:json)?\s*/i,"").replace(/\s*\x60\x60\x60$/,""));}catch{fail("invalid_json",422);}}
-        await this.checked(id,a,s=>{
-          if(incomplete){
-            s.recent.push({kind:"writing_fallback",phase,reason:modelFinishReason(response),runGeneration:a.token});
-            event(s.task,"decision",s.task.writingConfirmation?"Incomplete model output retained. Prepared only unambiguous confirmed edits for review.":"Incomplete model output retained. Full field inventory requires manual selection.");
-          }
-          if(s.task.writingConfirmation){s.task.draft=writingDraft(s.task,raw);hold(s,"awaiting_review");event(s.task,"draft","Confirmed text draft ready; original resume, jobs and long-term facts unchanged.");}
-          else{s.task.writingPlan=writingPlan(s.task,raw);s.task.question="请核对选材与实际补充；未知可以明确写未知。";s.task.questionEvidenceIds=[];hold(s,"awaiting_answer");event(s.task,"question","Selection and omissions ready. Explicit answer confirmation is required before drafting.");}
-        });return;
-      }
-      if(recheck)await this.recheckFiles(id,a);
-      let repairs=0;
-      for(;;){
-        // Revalidate Broker-backed sources before EVERY new model send, not
-        // only after restart/resume. These reads use the same task tool ledger.
-        if(!recheck)await this.recheckFiles(id,a);
-        recheck=false;
-        let discovery:ScopedCapabilityDiscovery|undefined;
-        const s=await this.checked(id,a,async s=>{
-          // Persist exact mounted passage identities before the model can cite them.
-          // Source records are retained whole; retrieval never mutates an earlier observation.
-          const mounted=taskContext(s.task,s.recent).evidence;
-          for(const item of mounted)collectEvidence(s.task,item);
-          s.exposedEvidenceIds=[...new Set([...(s.exposedEvidenceIds??[]),...mounted.map(item=>item.id)])];
-          await this.reserve(s,"model");discovery=await this.capabilityDiscovery(s,true);event(s.task,"model",`Model decision ${s.task.usage.modelCalls}/${s.task.budget.maxModelCalls}; shared root ledger`);});
-        const modelCall=s.task.usage.modelCalls,response=await this.careerModelResponse(id,a,modelCall,"decision",()=>a.runtime.reasoner(prompt(s,discovery!),a.controller.signal,"decision")),out=modelOutputText(response);
-        if(modelOutputIncomplete(response)){
-          await this.checked(id,a,s=>{this.markCareerDecision(s,modelCall,"incomplete");s.recent.push({incompleteModelOutput:out,finishReason:modelFinishReason(response)});});fail("model_output_incomplete",422);
-        }
-        let decision;
-        try{
-          if(out.length>126000)fail("decision_too_large",422);
-          const clean=out.trim().replace(/^\x60\x60\x60(?:json)?\s*/i,"").replace(/\s*\x60\x60\x60$/,"");
-          const raw=JSON.parse(clean);const parsed=CareerOrdinaryDecisionInputSchema.safeParse(raw);if(!parsed.success)fail("invalid_decision",422);decision=parsed.data!;
-          if(decision.kind==="tool"&&decision.tool!=="review_evidence"&&(decision.requirementId!==undefined||decision.evidenceIds!==undefined))fail("invalid_decision",422);
-          if(decision.kind==="ask_user"){
-            const q=decision;
-            if(!s.task.evidence.some(e=>e.kind==="job")||!s.task.evidence.some(e=>e.kind==="resume"))fail("read_job_and_resume_first",422);
-            if(s.task.evidence.filter(e=>e.sourceId.startsWith("answer:")).length && s.task.events.some(e=>e.kind==="question"&&e.detail===q.question))fail("question_already_answered",422);
-            await this.checked(id,a,s=>{requireEvidence(s.task,q.evidenceIds,s.exposedEvidenceIds);this.markCareerDecision(s,modelCall,"ask_user");s.task.question=q.question;s.task.questionEvidenceIds=q.evidenceIds;hold(s,"awaiting_answer");event(s.task,"question",q.question);});return;
-          }
-          if(decision.kind==="draft"){
-            const proposal=decision;await this.checked(id,a,s=>{s.task.draft=validateDraft(s.task,proposal,s.exposedEvidenceIds);this.markCareerDecision(s,modelCall,"draft");hold(s,"awaiting_review");event(s.task,"draft","Draft is ready for line-by-line human review; nothing saved to a resume.");});return;
-          }
-          if(decision.kind==="draft_from_anchor"){
-            const proposal=decision;await this.checked(id,a,s=>{s.task.draft=validateDraft(s.task,bindCareerAnchoredDraft(s,proposal),s.exposedEvidenceIds);this.markCareerDecision(s,modelCall,"draft");hold(s,"awaiting_review");event(s.task,"draft","Draft is ready for line-by-line human review; nothing saved to a resume.");});return;
-          }
-        }catch(e){
-          if(e instanceof CareerTaskError&&e.status!==422)throw e;
-          const code=e instanceof SyntaxError?"invalid_json":safeCode(e);
-          await this.checked(id,a,s=>{this.markCareerDecision(s,modelCall,"rejected");s.recent.push({decisionRejected:code,runGeneration:s.runGeneration,modelCall});event(s.task,"decision",`Rejected decision: ${code}.`);});
-          if(++repairs>2)fail("decision_repair_exhausted",422);continue;
-        }
-        const request=decision!;
-        let refreshed:ScopedCapabilityDiscovery|undefined;
-        let reused:ReturnType<typeof reusableCareerObservation>;
-        let deferred=false,maxEvidenceFiles:number|undefined;
-        const reserved = await this.checked(id, a, async current => {
-          reused=reusableCareerObservation(current,request);
-          const remaining=await this.effectiveAvailable(current),sourceVersions=careerSourceVersions(current.task.evidence),estimate=decisionTimeEstimate(current.recent);
-          const grounded=current.task.evidence.some(e=>e.kind==="job")&&current.task.evidence.some(e=>e.kind==="resume");
-          const catalog= request.tool==="build_tool"&&request.id===TOOL_RECIPE?await this.capabilityDiscovery(current):undefined;
-          const cost={modelCalls:catalog&&!catalog.versions.length?1:0,toolCalls:reused?0:catalog&&!catalog.versions.length?1+TOOL_QUALIFICATION_CASES:request.tool==="use_tool"?2:1};
-          // A search may introduce up to twenty new versions; bound it by
-          // the remaining verification budget, before reading any files.
-          if(request.tool==="search_directory")maxEvidenceFiles=Math.min(20,Math.max(0,remaining.toolCalls-cost.toolCalls-sourceVersions));
-          const newVersions=request.tool==="read_file"?1:request.tool==="search_directory"?maxEvidenceFiles!:0;
-          const closingProtected=grounded||Boolean(catalog)||request.tool==="use_tool"||request.tool==="read_file"||request.tool==="search_directory";
-          if(closingProtected&&(!careerToolAllowance(remaining,sourceVersions,cost,newVersions,estimate)||(request.tool==="search_directory"&&maxEvidenceFiles===0))){
-            deferred=true;this.markCareerDecision(current,modelCall,"rejected");
-            current.recent.push({decisionRejected:"career_closing_budget",runGeneration:current.runGeneration,modelCall,deferredRequest:request,remaining,requiredSourceVersions:sourceVersions,estimatedDecisionMs:estimate});
-            event(current.task,"budget","Deferred investigation to protect the next verified decision; existing evidence and cumulative usage retained.");
-            if(remaining.modelCalls<1||remaining.toolCalls<sourceVersions){hold(current,"budget_exhausted","career_closing_budget");event(current.task,"stopped","No affordable verified decision remains; resume explicitly after adjusting the budget.");}
-            return;
-          }
-          await this.holdDecisionResources(current,{modelCalls:Math.min(remaining.modelCalls,cost.modelCalls+1),toolCalls:Math.min(remaining.toolCalls,cost.toolCalls+sourceVersions+newVersions)});
-          if(reused){
-            this.markCareerDecision(current,modelCall,"reused");
-            current.recent.push({kind:"career_observation_reuse",runGeneration:current.runGeneration,request,...reused});
-            event(current.task,"decision",`Reused exact pinned observation from tool call ${reused.originalCall}; no new tool dispatch.`);
-            // Reusing an observation cannot fill a missing minimum input. If
-            // neither root nor account permits another read, repeatedly asking
-            // the model for the same input just burns the remaining decisions.
-            if(!grounded&&remaining.toolCalls===0){
-              const code=remaining.account?.remainingToolCalls===0?"account_tool_budget_exhausted":"tool_call_budget";
-              deferred=true;hold(current,"budget_exhausted",code);event(current.task,"stopped","Required JD/resume evidence is still missing and no new tool call is available; retained the existing observation for explicit resumption.");
-            }
-            return;
-          }
-          if(request.tool==="discover_tools")refreshed=await this.capabilityDiscovery(current,false,true);
-          await this.reserve(current, "tool");
-          this.markCareerDecision(current,modelCall,"tool_dispatched");
-          // The reservation and exact decision reach disk before dispatch. A
-          // terminated turn leaves an unobserved call, never a successful read.
-          current.recent.push({ request, call: current.task.usage.toolCalls, status: "reserved", runGeneration: current.runGeneration });
-          event(current.task, "tool_call", request.tool);
-        });
-        if(deferred){if(reserved.task.status!=="running")return;continue;}
-        if(reused)continue;
-        const observationIndex = reserved.recent.length - 1;
-        let result:Awaited<ReturnType<typeof executeTaskTool>>;try{result=request.tool==="review_evidence"?{evidence:[],detail:{error:"review_not_executed"}}:refreshed?{evidence:[],detail:{availableTools:taskTools(reserved.task,refreshed),capabilityDiscovery:refreshed,...(request.id&&request.id!==TOOL_RECIPE?{requestedRecipe:"unsupported_recipe"}:{})}}
-          :request.tool==="build_tool"||request.tool==="use_tool"?await this.executeGeneratedTool(id,a,s,request):await executeTaskTool(s.task,s.grants,this.broker,request,a.controller.signal,s.statements,maxEvidenceFiles);}
-        catch(e){a.controller.signal.throwIfAborted();if(["source_changed_new_comparison_required","tool_version_revoked","interaction_lease_invalid"].includes(safeCode(e)))throw e;result={evidence:[],detail:{error:safeCode(e)}};}
-        await this.checked(id,a,async s=>{
-          if(request.tool==="review_evidence"){
-            // Compose against the current durable task and exact granted
-            // versions under the same owner writer as observation acceptance.
-            try{const {versions}=await resolveScopedCapabilityVersions(s.task,versionId=>this.toolRecord(versionId));
-              result=reviewCareerEvidence(s.task,s.recent,s.exposedEvidenceIds??[],s.statements??{},versions,request);}
-            catch(error){result={evidence:[],detail:{error:safeCode(error)}};}
-          }
-          // Acceptance and revokeTool serialize in the same owner writer.
-          // The worker's earlier check alone cannot authorize a late result.
-          if((request.tool==="build_tool"||request.tool==="use_tool")&&typeof result.detail==="object"&&result.detail&&"versionId" in result.detail&&typeof result.detail.versionId==="string"){
-            const current=await this.authorizedToolArtifact(s,result.detail.versionId);
-            if(!("sourceHash" in result.detail)||current.sourceHash!==result.detail.sourceHash)fail("tool_artifact_changed",409);
-          }
-          for(const item of result.evidence)collectEvidence(s.task,item);
-          s.recent[observationIndex] = {
-            request, call: reserved.task.usage.toolCalls, status: "observed", tool: request.tool, runGeneration:s.runGeneration,
-            evidenceIds: result.evidence.map(item => item.id), result: result.detail,
-          };
-          event(s.task,"tool_result",`${request.tool}: ${result.evidence.length} evidence item(s); ${typeof result.detail==="object"&&result.detail&&"error" in result.detail?String(result.detail.error):"returned"}`);
-        });
-      }
+  private execute(id:string,a:Active,recheck:boolean){
+    return executeCareerTailorTask({
+      token:a.token,
+      signal:a.controller.signal,
+      broker:this.broker,
+      semanticVerifier:this.opts.semanticVerifier,
+      loadTask:()=>this.atomic(()=>this.load(id)),
+      checked:fn=>this.checked(id,a,fn),
+      archivePrivate:(fn,rejected,mode)=>this.atomic(async()=>{
+        const stored=await this.load(id),current=!rejected&&this.lifecycle.owns(stored,a);
+        await fn(stored,current);
+        await this.save(stored,mode==="always_private"?true:!current);
+      }),
+      effectiveAvailable:s=>this.effectiveAvailable(s),
+      holdDecisionResources:(s,slots)=>this.holdDecisionResources(s,slots),
+      reserve:(s,kind)=>this.reserve(s,kind),
+      checkEgress:a.runtime.checkEgress?async(grants,sig)=>{const consents=await this.consentsForTask(id);return a.runtime.checkEgress!(bindGrantsForTaskEgress(id,grants,consents),sig);}:undefined,
+      capabilityDiscovery:(s,pendingModel,pendingTool)=>this.capabilityDiscovery(s,pendingModel,pendingTool),
+      toolRecord:versionId=>this.toolRecord(versionId),
+      authorizedToolArtifact:(s,versionId)=>this.authorizedToolArtifact(s,versionId),
+      reasoner:(...args)=>a.runtime.reasoner(...args),
+    },recheck);
   }
   async stop(id:string,revision:number,revoke=false,access?:CareerTaskAccess){
     return this.atomic(async()=>{
@@ -1644,6 +1327,9 @@ export class AgentTaskKernel{
         if(revoke)s.grants.forEach(g=>{g.revokedAt=date();});hold(s,status);
         event(t,"stopped",revoke?"Material scope and pending decisions revoked.":"Paused by user; no result from the previous decision will be adopted.");
       }},...descendants.map(member=>({store:member,reason,change:()=>{hold(member,status,reason);event(member.task,"stopped",reason);}}))]);
+      if(revoke&&this.broker instanceof CompositeEvidenceBroker){
+        for(const g of s.grants)if(isRemoteGrant(g))await (this.broker as CompositeEvidenceBroker).revokeGrantResources(g.id,{purgeExcerpts:false});
+      }
       this.lifecycle.arm(await this.rootState(s));return this.view(s);
     });
   }
@@ -1672,7 +1358,14 @@ export class AgentTaskKernel{
       if(t.receipt&&t.receipt.draftHash===data.draftHash&&t.receipt.versionId===data.versionId&&t.receipt.receiptId===data.receiptId&&JSON.stringify(t.receipt.approvedPatchIds)===JSON.stringify(data.approvedPatchIds))return false;
       checkRevision(s,data.expectedRevision);if(t.status!=="awaiting_review"||t.draft?.hash!==data.draftHash)fail("draft_changed");
       if(new Set(data.approvedPatchIds).size!==data.approvedPatchIds.length||!data.approvedPatchIds.every(id=>t.draft!.patches.some(p=>p.id===id)))fail("approved_patch_invalid");
-      t.receipt={versionId:data.versionId,...(data.receiptId?{receiptId:data.receiptId}:{}),draftHash:data.draftHash,approvedPatchIds:data.approvedPatchIds,at:date()};stage(t,"completed");event(t,"receipt","Browser reports approved version saved; not independent platform verification.");},access);}
+      // The browser gates adoption before its business write; the Host records
+      // which flagged items were acknowledged, and refuses acknowledgements
+      // that do not belong to this draft's flagged and approved items.
+      const acknowledged=data.acknowledgedSemanticPatchIds??[],flaggedIds=t.draft!.semanticReview?.flaggedPatchIds??[];
+      if(new Set(acknowledged).size!==acknowledged.length||!acknowledged.every(id=>data.approvedPatchIds.includes(id)&&flaggedIds.includes(id)))fail("semantic_acknowledgement_invalid",422);
+      const missing=unacknowledgedSemanticPatchIds(t.draft!.semanticReview,data.approvedPatchIds,acknowledged);
+      t.receipt={versionId:data.versionId,...(data.receiptId?{receiptId:data.receiptId}:{}),draftHash:data.draftHash,approvedPatchIds:data.approvedPatchIds,...(acknowledged.length?{acknowledgedSemanticPatchIds:acknowledged}:{}),at:date()};stage(t,"completed");
+      event(t,"receipt",`Browser reports approved version saved; not independent platform verification.${acknowledged.length?` ${acknowledged.length} semantically flagged item(s) acknowledged by the person.`:""}${missing.length?` ${missing.length} flagged item(s) reported without acknowledgement.`:""}`);},access);}
   async fact(id:string,revision:number,text:string,refs:string[],access?:CareerTaskAccess){
     return this.change(id,s=>{checkRevision(s,revision);if(["revoked","running"].includes(s.task.status))fail("task_fact_unavailable");
       const cited=requireEvidence(s.task,refs);if(!text.trim()||text.length>4000||!cited.length||!cited.some(e=>e.kind==="user_statement"&&e.excerpt.includes(text.trim())))fail("personal_statement_quote_required",422);

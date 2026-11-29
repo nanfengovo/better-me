@@ -9,7 +9,7 @@ import {spawn} from "node:child_process";
 import {once} from "node:events";
 import {DatabaseSync} from "node:sqlite";
 import {fileURLToPath} from "node:url";
-import {careerRuntimeBinding,isCareerTask,type AgentTask,type FreeChatTaskCreate,type ExperienceRefineTaskCreate,type CareerTaskCreate} from "@better-me/agent-contracts";
+import {careerRuntimeBinding,isCareerTask,ProjectUnderstandingTaskSchema,type AgentTask,type FreeChatTaskCreate,type ExperienceRefineTaskCreate,type CareerTaskCreate} from "@better-me/agent-contracts";
 import {AgentTaskKernel,type CareerTaskRuntime} from "../src/kernel/service.js";
 import {readPrivateJson} from "../src/identity/private-json.js";
 
@@ -322,7 +322,7 @@ test("restart retains descendant charges and pinned runtime; only explicit root 
     await kernel.run(child.id,"start",command(child),{runtimeFingerprint:"one-owner-runtime",reasoner:async()=>{calls++;entered.resolve();return finish.promise;}},access);await entered.promise;
     await kernel.close();kernel=new AgentTaskKernel({ownerId:"synthetic-owner",directory});child=await kernel.readTask(child.id) as typeof child;root=await kernel.readTask(root.id) as typeof root;
     assert.equal(child.status,"interrupted");assert.equal(root.rootLedger!.usage.modelCalls,1);assert.equal(calls,1);finish.resolve(reply());
-    await assert.rejects(kernel.run(root.id,"start",command(root),{runtimeFingerprint:"different-owner-runtime",reasoner:async()=>reply()},access),/root_runtime_authorization_changed/);
+    await assert.rejects(kernel.run(child.id,"resume",command(child),{runtimeFingerprint:"different-owner-runtime",reasoner:async()=>reply()},access),/runtime_authorization_changed_new_task_required/);
     const runtime:CareerTaskRuntime={runtimeFingerprint:"one-owner-runtime",reasoner:async()=>{calls++;return reply();}};
     await kernel.run(child.id,"resume",command(child),runtime,access);child=await settled(kernel,child.id) as typeof child;
     await assert.rejects(kernel.budget(child.id,child.revision,budget,access),/adjust_root_budget_only/);
@@ -341,7 +341,7 @@ test("root pause fences pending siblings, revocation blocks descendants, and ano
   try{
     let root=await kernel.createTask(input("revoke"),access),child=await kernel.createTask(input("revoke-child",root.id),access);
     await assert.rejects(other.createTask(input("cross-owner",root.id),access),/task_not_found/);
-    await assert.rejects(kernel.createTask({...input("other-binding",root.id),runtimeBinding:careerRuntimeBinding({kind:"native",runtimeId:"claude"})},access),/root_runtime_binding_changed/);
+    const otherBinding=await kernel.createTask({...input("other-binding",root.id),runtimeBinding:careerRuntimeBinding({kind:"native",runtimeId:"claude"})},access);assert.equal(otherBinding.rootTaskId,root.id);assert.equal(otherBinding.runtimeBinding.id,"native:claude");
     await kernel.run(child.id,"start",command(child),{runtimeFingerprint:"one-owner-runtime",reasoner:async()=>{entered.resolve();return finish.promise;}},access);await entered.promise;
     root=await kernel.readTask(root.id) as typeof root;await assert.rejects(kernel.budget(root.id,root.revision,budget,access),/pause_before_adjusting_budget/);
     await kernel.stop(root.id,root.revision,false,access);finish.resolve(reply());await delay(15);child=await kernel.readTask(child.id) as typeof child;
@@ -382,3 +382,54 @@ test("concurrent children share aggregate active time instead of each receiving 
     const current=await kernel.readTask(root.id);assert.ok(current.rootLedger!.usage.activeMs>=380);await assert.rejects(kernel.createTask(input("time-c",root.id),access),/active_time_budget/);
   }finally{finish.resolve(reply());await kernel.close();await rm(directory,{recursive:true,force:true});t.mock.timers.reset();}
 });
+
+for (const operation of ["source update", "grant", "revoke", "cancel"] as const) {
+  test(`project ${operation} immediately gives the running sibling the remaining root time`, async t => {
+    t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now: 1000 });
+    const directory = await mkdtemp(path.join(os.tmpdir(), "betterme-project-root-timer-"));
+    const kernel = new AgentTaskKernel({ ownerId: "synthetic-owner", directory: path.join(directory, "tasks") });
+    const projectEntered = Promise.withResolvers<void>(), siblingEntered = Promise.withResolvers<void>();
+    const finishProject = Promise.withResolvers<string>(), finishSibling = Promise.withResolvers<string>();
+    t.after(async () => {
+      finishProject.resolve("{}"); finishSibling.resolve(reply());
+      await kernel.close(); await rm(directory, { recursive: true, force: true });
+    });
+
+    const file = path.join(directory, "Entry.cs"); await fs.writeFile(file, "class Entry {}\n");
+    const root = await kernel.createTask({ ...input("project-fence-root"), budget: { ...budget, maxActiveMs: 400 } }, access);
+    const sibling = await kernel.createTask(input("running-sibling", root.id), access);
+    let project = await kernel.createTask({ kind: "project_understanding", workspaceKey: "project-fence", parentTaskId: root.id,
+      objective: "核对合成项目", project: { projectKey: "fence", label: "合成项目", sourceText: "参与回执测试。" },
+      consent: true, runtimeBinding: binding, idempotencyKey: "project-fence" }, access);
+    if (operation === "revoke") project = ProjectUnderstandingTaskSchema.parse(await kernel.grantProject(project.id, project.revision, file, access));
+    await kernel.run(project.id, "start", { ...command(project), projectTurn: { answer: "", selectedOptionIds: [],
+      expectedRevision: project.revision, idempotencyKey: "project-fence-turn", consentToSend: true } }, {
+      runtimeFingerprint: "one-owner-runtime", reasoner: async () => { projectEntered.resolve(); return finishProject.promise; },
+    }, access);
+    await kernel.run(sibling.id, "start", command(sibling), {
+      runtimeFingerprint: "one-owner-runtime", reasoner: async () => { siblingEntered.resolve(); return finishSibling.promise; },
+    }, access);
+    await Promise.all([projectEntered.promise, siblingEntered.promise]);
+
+    t.mock.timers.tick(50);
+    project = ProjectUnderstandingTaskSchema.parse(await kernel.readTask(project.id));
+    switch (operation) {
+      case "source update": await kernel.updateProjectSource(project.id, project.revision, "本人更新了项目原文。", access); break;
+      case "grant": await kernel.grantProject(project.id, project.revision, file, access); break;
+      case "revoke": await kernel.revokeProjectGrant(project.id, project.revision, project.project.grants[0]!.id, access); break;
+      case "cancel": await kernel.cancelProject(project.id, project.project.turnCount, access); break;
+    }
+    assert.equal((await kernel.readTask(project.id)).status, operation === "cancel" ? "paused" : "ready");
+
+    t.mock.timers.tick(151);
+    await nextTurn();
+    assert.equal((await kernel.readTask(sibling.id)).status, "running", "the original two-run deadline has passed");
+    t.mock.timers.tick(149);
+    await nextTurn();
+    const expired = await kernel.readTask(sibling.id);
+    assert.equal(expired.status, "budget_exhausted");
+    assert.equal(expired.error, "active_time_budget");
+    assert.equal(expired.usage.activeMs, 350);
+    assert.equal(expired.rootLedger?.usage.activeMs, 400);
+  });
+}

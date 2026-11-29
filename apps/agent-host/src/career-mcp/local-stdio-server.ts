@@ -3,12 +3,14 @@ import path from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import {
+  activePersonalStatements,
   alignJdWithResume,
   checkRewriteFactPreservation,
   createDefaultResumeView,
   decomposeJdText,
   projectResume,
   safeParseFactBase,
+  verifyGroundedRewrite,
   type FactBase,
   type LocalizedString,
 } from "@better-me/core";
@@ -127,12 +129,18 @@ function sanitizeOpportunity(job: LocalOpportunityRecord, includeDescription: bo
 
 function buildFactBaseSummary(factBase: FactBase, locale: "zh" | "en", includeContact: boolean) {
   const skills = [...new Set(factBase.experiences.flatMap((exp) => exp.techStack))];
+  const personalStatements = activePersonalStatements(factBase.personalStatements).map(statement => ({
+    id: statement.id,
+    text: statement.text,
+    approvedAt: statement.approvedAt,
+    evidenceCount: statement.evidence.length,
+  }));
   return {
     updatedAt: factBase.updatedAt,
     locale,
     privacy: {
       contactRedacted: !includeContact,
-      zeroFabricationRule: "Only cite verified claims from this FactBase; unverified metrics are excluded and missing requirements must be reported as gaps.",
+      zeroFabricationRule: "Cite personal statements as reviewed self-report. Only use confirmed metrics and report unsupported requirements as gaps.",
     },
     profile: {
       displayName: includeContact ? localizedText(factBase.profile.displayName, locale) : "[redacted]",
@@ -151,6 +159,8 @@ function buildFactBaseSummary(factBase: FactBase, locale: "zh" | "en", includeCo
         : {}),
     },
     skills,
+    personalStatementCount: personalStatements.length,
+    personalStatements,
     experiences: factBase.experiences.map((exp) => ({
       id: exp.id,
       type: exp.type,
@@ -199,7 +209,7 @@ export function createLocalCareerMcpServer(options: LocalCareerMcpOptions = {}):
     "get_fact_base_summary",
     {
       description:
-        "Read an anonymized summary of the user's BetterMe FactBase (headline, target roles, skills, and experience overview). Contact PII is redacted by default.",
+        "Read the user's BetterMe FactBase summary, including skills, experience, and active user-reviewed statements. Profile contact details are redacted by default.",
       inputSchema: z.object({
         locale: z.enum(["zh", "en"]).default("zh"),
       }).strict(),
@@ -223,23 +233,24 @@ export function createLocalCareerMcpServer(options: LocalCareerMcpOptions = {}):
     "list_verified_claims",
     {
       description:
-        "List structured experience claims from the user's FactBase. Unconfirmed metrics are never surfaced as verified metrics.",
+        "List structured experience claims and optionally user-reviewed statements from the user's FactBase. Only confirmed metrics are surfaced as verified metrics.",
       inputSchema: z.object({
         locale: z.enum(["zh", "en"]).default("zh"),
         experienceId: z.string().max(160).optional(),
         query: z.string().max(200).optional(),
         verifiedMetricsOnly: z.boolean().default(false),
+        includePersonalStatements: z.boolean().default(true),
         limit: z.number().int().min(1).max(100).default(40),
       }).strict(),
       annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
     },
-    async ({ locale, experienceId, query, verifiedMetricsOnly, limit }) => {
+    async ({ locale, experienceId, query, verifiedMetricsOnly, includePersonalStatements, limit }) => {
       try {
         const factBase = await loadFactBase();
         if (!factBase) return errorResult("No BetterMe resume JSON configured.");
 
         const q = query?.trim().toLowerCase();
-        const items = factBase.experiences
+        const experienceClaims = factBase.experiences
           .filter((exp) => !experienceId || exp.id === experienceId)
           .flatMap((exp) =>
             exp.claims
@@ -274,6 +285,20 @@ export function createLocalCareerMcpServer(options: LocalCareerMcpOptions = {}):
             const hay = `${row.org} ${row.title} ${row.text} ${row.tags.join(" ")}`.toLowerCase();
             return hay.includes(q);
           });
+        const statementClaims = includePersonalStatements && !verifiedMetricsOnly
+          ? activePersonalStatements(factBase.personalStatements)
+              .filter(statement => (!experienceId || statement.inventoryBinding?.experienceId === experienceId)
+                && (!q || statement.text.toLowerCase().includes(q)))
+              .map(statement => ({
+                claimId: statement.id,
+                experienceId: statement.inventoryBinding?.experienceId,
+                kind: "user_statement" as const,
+                text: statement.text,
+                reviewedByUser: true,
+                evidenceCount: statement.evidence.length,
+              }))
+          : [];
+        const items = [...experienceClaims, ...statementClaims];
 
         return textResult({
           total: items.length,
@@ -403,14 +428,99 @@ export function createLocalCareerMcpServer(options: LocalCareerMcpOptions = {}):
         return errorResult("Draft saving is disabled because no drafts directory was configured. Pass --drafts-dir <dir> or BETTERME_DRAFTS_DIR to enable isolated draft output.");
       }
       try {
-        const auditedBullets = bullets.map((item) => ({
-          ...item,
-          grounding: checkRewriteFactPreservation({
-            sourceText: item.sourceText,
+        const factBase = await loadFactBase();
+        if (!factBase) {
+          return errorResult("No BetterMe FactBase configured; cannot ground tailored draft bullets against verified facts.");
+        }
+
+        const normalizeText = (value: string) => value.replace(/\s+/gu, " ").trim();
+        // Build authoritative FactBase lookup from exportable claims, confirmed metrics, active statements, and headline.
+        const entriesById = new Map<string, string[] | null>();
+        const registerId = (id: string, texts: string[]) => {
+          const filtered = texts.map((t) => t.trim()).filter(Boolean);
+          if (!filtered.length) return;
+          entriesById.set(id, entriesById.has(id) ? null : filtered);
+        };
+
+        if (factBase.profile.headline) {
+          registerId("profile:headline", [factBase.profile.headline.zh, factBase.profile.headline.en ?? ""]);
+        }
+        for (const exp of factBase.experiences) {
+          for (const claim of exp.claims) {
+            if (claim.kind === "pitfall" || claim.kind === "interview") continue;
+            if (claim.metric && !claim.metric.confirmed) continue;
+            registerId(claim.id, [claim.text.zh, claim.text.en ?? ""]);
+          }
+        }
+        for (const statement of activePersonalStatements(factBase.personalStatements)) {
+          registerId(statement.id, [statement.text]);
+        }
+
+        const allAuthoritativeEntries = [...entriesById.entries()]
+          .filter((entry): entry is [string, string[]] => Array.isArray(entry[1]));
+
+        const auditedBullets = bullets.map((item) => {
+          const requestedId = item.sourceClaimId?.trim();
+          let resolvedId: string | undefined;
+          let authoritativeTexts: string[] | undefined;
+          let sourceIssue: "unknown_source_claim" | "ambiguous_source_claim" | "unverified_source_text" | undefined;
+
+          if (requestedId) {
+            if (!entriesById.has(requestedId)) {
+              sourceIssue = "unknown_source_claim";
+            } else {
+              const matched = entriesById.get(requestedId);
+              if (matched === null) {
+                sourceIssue = "ambiguous_source_claim";
+              } else {
+                resolvedId = requestedId;
+                authoritativeTexts = matched;
+              }
+            }
+          } else {
+            const normalizedCallerSource = normalizeText(item.sourceText);
+            const found = allAuthoritativeEntries.find(([, texts]) =>
+              texts.some((t) => normalizeText(t) === normalizedCallerSource),
+            );
+            if (found) {
+              resolvedId = found[0];
+              authoritativeTexts = found[1];
+            } else {
+              sourceIssue = "unverified_source_text";
+            }
+          }
+
+          const sourceVerified = Boolean(authoritativeTexts && authoritativeTexts.length > 0);
+          const primarySource = authoritativeTexts?.[0] ?? "";
+          const extraSources = authoritativeTexts?.slice(1) ?? [];
+          const rawGrounding = checkRewriteFactPreservation({
+            sourceText: primarySource,
+            additionalFactTexts: extraSources,
             candidateText: item.proposedText,
-          }),
-        }));
-        const flaggedCount = auditedBullets.filter((b) => !b.grounding.ok).length;
+          });
+          const scopeCheck = verifyGroundedRewrite(
+            item.proposedText,
+            authoritativeTexts ?? [],
+            authoritativeTexts ?? [],
+          );
+          const grounded = sourceVerified && rawGrounding.ok && scopeCheck.ok;
+
+          return {
+            ...item,
+            ...(resolvedId ? { resolvedSourceClaimId: resolvedId } : {}),
+            sourceVerified,
+            ...(sourceIssue ? { sourceIssue } : {}),
+            ...(primarySource ? { authoritativeSourceText: primarySource } : {}),
+            grounding: {
+              ...rawGrounding,
+              ok: grounded,
+              unbackedScope: scopeCheck.unbackedScope,
+              unbackedImplementation: scopeCheck.unbackedImplementation,
+              unbackedStrongerClaims: scopeCheck.unbackedStrongerClaims,
+            },
+          };
+        });
+        const flaggedCount = auditedBullets.filter((b) => !b.sourceVerified || !b.grounding.ok).length;
 
         const safeSlug = `${targetCompany}-${targetRole}`
           .toLowerCase()

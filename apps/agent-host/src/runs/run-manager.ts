@@ -35,6 +35,7 @@ interface ManagedRun {
   process?: ChildProcess;
   cancelRequested: boolean;
   output: string;
+  outputBytes: number;
   /** User-facing answer assembled from structured text.delta events. */
   answer: string;
   streamBuffers: { stdout: string; stderr: string };
@@ -144,7 +145,7 @@ export class AgentRunManager {
       isolation: sandbox.isolation,
       allowedReadPaths,
     });
-    const managed: ManagedRun = { record, adapter, sandbox, cancelRequested: false, output: "", answer: "", streamBuffers: { stdout: "", stderr: "" } };
+    const managed: ManagedRun = { record, adapter, sandbox, cancelRequested: false, output: "", outputBytes: 0, answer: "", streamBuffers: { stdout: "", stderr: "" } };
     this.runs.set(runId, managed);
     this.records.set(runId, record);
     void this.persistRecord(record);
@@ -232,6 +233,16 @@ export class AgentRunManager {
     return { ...run.record };
   }
 
+  async close(): Promise<void> {
+    await this.ready().catch(() => undefined);
+    for (const [runId, run] of this.runs) {
+      if (run.record.status === "running" || run.record.status === "queued" || run.record.status === "paused") {
+        this.cancel(runId);
+      }
+    }
+    await Promise.allSettled([...this.eventWriteChains.values()]);
+  }
+
   private async validateReadPaths(paths: string[]): Promise<string[]> {
     const normalized: string[] = [];
     for (const candidate of paths.slice(0, 20)) {
@@ -247,13 +258,15 @@ export class AgentRunManager {
   private handleOutput(run: ManagedRun, chunk: string, stream: "stdout" | "stderr"): void {
     const runId = run.record.id;
     if (["completed", "failed", "cancelled"].includes(run.record.status)) return;
-    if (Buffer.byteLength(run.output) + Buffer.byteLength(chunk) > MAX_RUN_OUTPUT_BYTES) {
+    const chunkBytes = Buffer.byteLength(chunk);
+    if (run.outputBytes + chunkBytes > MAX_RUN_OUTPUT_BYTES) {
       run.protocolFailure = "output_limit_exceeded:complete_answer_unavailable";
       run.streamBuffers = { stdout: "", stderr: "" };
       run.process?.kill("SIGTERM");
       this.finish(runId, "failed", run.protocolFailure);
       return;
     }
+    run.outputBytes += chunkBytes;
     run.output += chunk;
     const pending = `${run.streamBuffers[stream]}${chunk}`;
     const lines = pending.split(/\r?\n/);
@@ -297,7 +310,10 @@ export class AgentRunManager {
     this.records.set(runId, run.record);
     void this.persistRecord(run.record);
     const resultText = JSON.stringify({ status, error: diagnostic, answer: run.answer, output: run.output }, null, 2);
-    void this.queueWrite(runId, () => fs.writeFile(path.join(run.record.outputDirectory, "result.json"), resultText, { mode: 0o600 }));
+    void this.queueWrite(runId, async () => {
+      await fs.writeFile(path.join(run.record.outputDirectory, "result.json"), resultText, { mode: 0o600 });
+      if (this.runs.get(runId) === run) this.runs.delete(runId);
+    });
     this.publish(runId, status === "completed" ? "run.completed" : status === "cancelled" ? "run.cancelled" : "run.failed", {
       status,
       ...(diagnostic ? { error: diagnostic.slice(0, 4000) } : {}),

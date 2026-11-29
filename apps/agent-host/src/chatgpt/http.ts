@@ -36,9 +36,10 @@ export function createChatGptHandler(deps: {
       } else if (req.method === "POST" && route === "/select-profile") {
         const { profileId } = z.object({ profileId: z.string().min(1).max(100) }).strict().parse(await deps.readBody(req));
         deps.sendJson(res, 200, await deps.service.selectProfile(profileId));
-      } else if (req.method === "POST" && ["/models", "/sign-out", "/retry"].includes(route)) {
+      } else if (req.method === "POST" && ["/models", "/sign-out", "/remove-profile", "/retry"].includes(route)) {
         const { profileId } = z.object({ profileId: z.string().min(1).max(100) }).strict().parse(await deps.readBody(req));
         if (route === "/models") deps.sendJson(res, 200, { models: await deps.service.models(profileId) });
+        else if (route === "/remove-profile") deps.sendJson(res, 200, { ...await deps.service.removeProfile(profileId), state: await deps.service.state() });
         else if (route === "/retry") { deps.service.retry(profileId); deps.sendJson(res, 200, await deps.service.state()); }
         else deps.sendJson(res, 200, { ...await deps.service.signOut(profileId), state: await deps.service.state() });
       } else if (req.method === "POST" && route === "/response") {

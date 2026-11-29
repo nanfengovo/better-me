@@ -15,10 +15,17 @@ export type EvidenceResult = {
   entries?: { path: string; kind: "file" | "directory" }[];
   truncated: boolean;
   skipped?: number;
+  searchCaveat?: {
+    defaultBranchOnly?: boolean;
+    absenceNotProven?: boolean;
+    note?: string;
+  };
 };
 
 const excludedDirectories = new Set(["node_modules", "vendor", "dist", "build", "target", "bin", "obj", "coverage", "out", "output", "logs", "log", "backups", "cache"]);
-const textExtensions = new Set([".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".cs", ".csproj", ".sln", ".fs", ".vb", ".py", ".go", ".rs", ".java", ".kt", ".swift", ".c", ".h", ".cpp", ".hpp", ".vue", ".svelte", ".html", ".css", ".scss", ".md", ".mdx", ".txt", ".json", ".xml", ".yaml", ".yml", ".toml"]);
+const textExtensions = new Set([".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".cs", ".csproj", ".sln", ".fs", ".vb", ".py", ".go", ".rs", ".java", ".kt", ".swift", ".c", ".h", ".cpp", ".hpp", ".vue", ".svelte", ".html", ".css", ".scss", ".md", ".mdx", ".txt", ".json", ".xml", ".yaml", ".yml", ".toml",
+  ".razor", ".sql", ".proto", ".ipynb", ".sh", ".props", ".targets"]);
+const textBasenames = new Set(["dockerfile", "makefile"]);
 // Conservative screening, not a complete DLP guarantee. User consent still controls disclosure.
 const secretContent = /-----BEGIN (?:[A-Z ]*PRIVATE KEY)|\bsk-(?:proj-)?[A-Za-z0-9_-]{20,}|\b(?:password|passwd|pwd|api[_-]?key|access[_-]?token|client[_-]?secret|connection[_-]?strings?)["']?\s*[=:]\s*(?:["'][^"'\n]+["']|[^\s;,}"']+)|(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?):\/\/[^\s/:]+:[^\s/@]+@/i;
 
@@ -41,6 +48,24 @@ function inside(root: string, candidate: string): boolean {
   const relative = path.relative(root, candidate);
   return relative === "" || (!relative.startsWith(`..${path.sep}`) && relative !== ".." && !path.isAbsolute(relative));
 }
+function computeLineStarts(text: string): number[] {
+  const starts = [0];
+  let index = text.indexOf("\n");
+  while (index !== -1) {
+    starts.push(index + 1);
+    index = text.indexOf("\n", index + 1);
+  }
+  return starts;
+}
+function lineNumberForOffset(lineStarts: readonly number[], offset: number): number {
+  let low = 0, high = lineStarts.length - 1;
+  while (low < high) {
+    const mid = (low + high + 1) >> 1;
+    if (lineStarts[mid]! <= offset) low = mid;
+    else high = mid - 1;
+  }
+  return low + 1;
+}
 
 /** No shell, native runtime, network or arbitrary absolute-path tool is exposed. */
 export class EvidenceBroker {
@@ -52,9 +77,13 @@ export class EvidenceBroker {
     this.maxEntries = Math.max(1, Math.min(options.maxEntries ?? 100, 200));
     this.forbiddenRoots = (options.forbiddenRoots ?? []).map(root => path.resolve(root));
   }
-  private async assertNotPrivate(candidate: string) {
-    for (const root of this.forbiddenRoots) {
-      const canonical = await fs.realpath(root).catch(() => root);
+  private async resolveForbiddenRoots(): Promise<readonly string[]> {
+    if (!this.forbiddenRoots.length) return this.forbiddenRoots;
+    return Promise.all(this.forbiddenRoots.map(root => fs.realpath(root).catch(() => root)));
+  }
+  private async assertNotPrivate(candidate: string, resolvedForbidden?: readonly string[]) {
+    const roots = resolvedForbidden ?? await this.resolveForbiddenRoots();
+    for (const canonical of roots) {
       if (inside(canonical, candidate)) throw new EvidenceAccessError("private_store_denied", "BetterMe 账号、记忆、任务及凭据目录不能作为项目源码授权。");
     }
   }
@@ -93,7 +122,8 @@ export class EvidenceBroker {
   async execute(grant: UnderstandingGrant, request: EvidenceRequest, signal?: AbortSignal): Promise<EvidenceResult> {
     signal?.throwIfAborted();
     if (grant.revokedAt) throw new EvidenceAccessError("grant_revoked", "This source grant was revoked.");
-    await this.assertNotPrivate(await fs.realpath(grant.path));
+    const resolvedForbidden = await this.resolveForbiddenRoots();
+    await this.assertNotPrivate(await fs.realpath(grant.path), resolvedForbidden);
     let relative = relativeInput(request.path);
     const rootStat = await fs.lstat(grant.path).catch(() => undefined);
     const exactFile = grant.id.startsWith("file_grant_");
@@ -104,32 +134,46 @@ export class EvidenceBroker {
       if (request.operation === "list") return { evidence: [], entries: [{ path: relative, kind: "file" }], truncated: false };
       if (request.operation === "search") {
         if (!request.query?.trim() || request.query.length > 200) throw new EvidenceAccessError("query_invalid", "Provide a literal search query of 1–200 characters.");
-        const source = await this.textFile(grant, relative, signal);
-        const matches = source.lines.flatMap((line, index) => line.toLowerCase().includes(request.query!.toLowerCase()) && line.length <= 2000 ? [this.record(grant, relative, source.hash, index + 1, index + 1, line, source.text)] : []);
-        return { evidence: matches.slice(0, 20), truncated: matches.length > 20 };
+        const source = await this.textFile(grant, relative, signal, resolvedForbidden);
+        const queryLower = request.query.toLowerCase();
+        const matches: UnderstandingEvidence[] = [];
+        let truncated = false;
+        for (let index = 0; index < source.lines.length; index++) {
+          const line = source.lines[index]!;
+          if (line.toLowerCase().includes(queryLower) && line.length <= 2000) {
+            if (matches.length >= 20) { truncated = true; break; }
+            matches.push(this.record(grant, relative, source.hash, index + 1, index + 1, line, source.text, undefined, source.lineStarts));
+          }
+        }
+        return { evidence: matches, truncated };
       }
     }
-    const resolved = await this.resolve(grant, relative);
+    const resolved = await this.resolve(grant, relative, resolvedForbidden);
     if (request.operation === "read") {
-      const source = await this.textFile(grant, relative, signal);
+      const source = await this.textFile(grant, relative, signal, resolvedForbidden);
       const start = request.startLine ?? 1;
       const end = request.endLine ?? source.lines.length;
       if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 1 || end < start) throw new EvidenceAccessError("range_invalid", "Use a positive ordered line range.");
       const boundedEnd = Math.min(end, source.lines.length);
       if (start > source.lines.length) throw new EvidenceAccessError("range_invalid", "The requested line is beyond this file.");
-      const breaks = [...source.text.matchAll(/\r?\n/g)];
-      const startOffset = request.offset ?? (start === 1 ? 0 : breaks[start - 2]!.index! + breaks[start - 2]![0].length);
+      const startOffset = request.offset ?? source.lineStarts[start - 1]!;
       if (!Number.isSafeInteger(startOffset) || startOffset < 0 || startOffset >= source.text.length && source.text.length > 0
         || request.length !== undefined && (!Number.isSafeInteger(request.length) || request.length < 1 || request.length > 4000)) {
         throw new EvidenceAccessError("range_invalid", "Use an in-source UTF-16 offset and a page length of 1–4000.");
       }
-      const lineEnd = boundedEnd < source.lines.length ? breaks[boundedEnd - 1]!.index! : source.text.length;
+      let lineEnd: number;
+      if (boundedEnd < source.lines.length) {
+        const nextLineStart = source.lineStarts[boundedEnd]!;
+        lineEnd = nextLineStart >= 2 && source.text.charCodeAt(nextLineStart - 2) === 13 ? nextLineStart - 2 : nextLineStart - 1;
+      } else {
+        lineEnd = source.text.length;
+      }
       const endOffset = Math.min(source.text.length, startOffset + (request.length ?? source.text.length), request.offset === undefined ? lineEnd : source.text.length);
       const excerpt = source.text.slice(startOffset, endOffset);
       const coordinates = { startOffset, endOffset, sourceLength: source.text.length };
-      const pageStartLine = source.text.slice(0, startOffset).split("\n").length;
-      const pageEndLine = source.text.slice(0, endOffset).split("\n").length;
-      return { evidence: [this.record(grant, relative, source.hash, pageStartLine, pageEndLine, excerpt, source.text, coordinates)], truncated: boundedEnd < end };
+      const pageStartLine = lineNumberForOffset(source.lineStarts, startOffset);
+      const pageEndLine = lineNumberForOffset(source.lineStarts, endOffset);
+      return { evidence: [this.record(grant, relative, source.hash, pageStartLine, pageEndLine, excerpt, source.text, coordinates, source.lineStarts)], truncated: boundedEnd < end };
     }
     if (!(await fs.lstat(resolved)).isDirectory()) throw new EvidenceAccessError("directory_required", "List and search require a directory.");
     if (request.operation === "list") {
@@ -140,7 +184,7 @@ export class EvidenceBroker {
         signal?.throwIfAborted();
         if (++scanned > 2000 || entries.length >= this.maxEntries) return { entries, evidence: [], truncated: true };
         if (deniedPart(entry.name) || entry.isSymbolicLink() || (!entry.isDirectory() && !this.isSource(entry.name))) continue;
-        try { await this.assertNotPrivate(path.join(resolved, entry.name)); }
+        try { await this.assertNotPrivate(path.join(resolved, entry.name), resolvedForbidden); }
         catch (error) { if (error instanceof EvidenceAccessError) continue; throw error; }
         entries.push({ path: path.join(relative, entry.name).split(path.sep).join("/"), kind: entry.isDirectory() ? "directory" : "file" });
       }
@@ -155,22 +199,22 @@ export class EvidenceBroker {
     const maxEvidenceFiles = Math.max(1, Math.min(20, request.maxEvidenceFiles ?? 20));
     while (queue.length && scanned < 2000 && files < 100 && evidence.length < 20 && matchedFiles < maxEvidenceFiles) {
       const current = queue.shift()!;
-      const directory = await fs.opendir(await this.resolve(grant, current));
+      const directory = await fs.opendir(await this.resolve(grant, current, resolvedForbidden));
       for await (const entry of directory) {
         signal?.throwIfAborted();
         if (++scanned >= 2000 || files >= 100 || evidence.length >= 20 || matchedFiles >= maxEvidenceFiles) break;
         if (deniedPart(entry.name) || entry.isSymbolicLink()) continue;
         const child = path.join(current, entry.name);
-        try { await this.assertNotPrivate(path.join(grant.path, child)); }
+        try { await this.assertNotPrivate(path.join(grant.path, child), resolvedForbidden); }
         catch (error) { if (error instanceof EvidenceAccessError) { skipped++; continue; } throw error; }
         if (entry.isDirectory()) { if (child.split(path.sep).length <= 12) queue.push(child); continue; }
         if (!entry.isFile() || !this.isSource(entry.name)) continue;
         files++;
         try {
-          const source = await this.textFile(grant, child, signal), before = evidence.length;
+          const source = await this.textFile(grant, child, signal, resolvedForbidden), before = evidence.length;
           for (let index = 0; index < source.lines.length && evidence.length < 20; index++) {
             const line = source.lines[index]!;
-            if (line.toLowerCase().includes(query) && line.length <= 2000) evidence.push(this.record(grant, child, source.hash, index + 1, index + 1, line, source.text));
+            if (line.toLowerCase().includes(query) && line.length <= 2000) evidence.push(this.record(grant, child, source.hash, index + 1, index + 1, line, source.text, undefined, source.lineStarts));
           }
           if (evidence.length > before) matchedFiles++;
         } catch (error) { signal?.throwIfAborted(); if (!(error instanceof EvidenceAccessError)) throw error; skipped++; }
@@ -189,12 +233,15 @@ export class EvidenceBroker {
     return `${stat.dev}:${stat.ino}:${stat.mtimeMs}:${stat.ctimeMs}`;
   }
 
-  private isSource(file: string): boolean { return textExtensions.has(path.extname(file).toLowerCase()); }
-  private async resolve(grant: UnderstandingGrant, relative: string): Promise<string> {
+  private isSource(file: string): boolean {
+    return textExtensions.has(path.extname(file).toLowerCase()) || textBasenames.has(path.basename(file).toLowerCase());
+  }
+  private async resolve(grant: UnderstandingGrant, relative: string, resolvedForbidden?: readonly string[]): Promise<string> {
     const rootStat = await fs.lstat(grant.path).catch(() => undefined);
     if ((!rootStat?.isDirectory() && !rootStat?.isFile()) || rootStat.isSymbolicLink() || await fs.realpath(grant.path) !== grant.path) throw new EvidenceAccessError("grant_changed", "The granted source path has changed.");
     if (rootStat.isFile() !== grant.id.startsWith("file_grant_")) throw new EvidenceAccessError("grant_changed", "授权对象类型发生变化，请重新授权。");
-    await this.assertNotPrivate(grant.path);
+    const forbidden = resolvedForbidden ?? await this.resolveForbiddenRoots();
+    await this.assertNotPrivate(grant.path, forbidden);
     if (rootStat.isFile()) {
       if (relative !== path.basename(grant.path)) throw new EvidenceAccessError("path_denied", "Only the exact granted file is available.");
       return grant.path;
@@ -206,18 +253,18 @@ export class EvidenceBroker {
       if (!stat || stat.isSymbolicLink()) throw new EvidenceAccessError("path_denied", "Missing paths and symlinks cannot be read.");
     }
     const canonical = await fs.realpath(cursor);
-    await this.assertNotPrivate(canonical);
+    await this.assertNotPrivate(canonical, forbidden);
     if (!inside(grant.path, canonical)) throw new EvidenceAccessError("path_escape", "The path escapes its grant.");
     return canonical;
   }
-  private async textFile(grant: UnderstandingGrant, relative: string, signal?: AbortSignal): Promise<{ text: string; lines: string[]; hash: string }> {
+  private async textFile(grant: UnderstandingGrant, relative: string, signal?: AbortSignal, resolvedForbidden?: readonly string[]): Promise<{ text: string; lines: string[]; lineStarts: number[]; hash: string }> {
     if (!relative || !this.isSource(relative)) throw new EvidenceAccessError("file_type_denied", "Only allowlisted source and text files may be read.");
-    const filename = await this.resolve(grant, relative);
+    const filename = await this.resolve(grant, relative, resolvedForbidden);
     const handle = await fs.open(filename, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
     try {
       const stat = await handle.stat();
       if (!stat.isFile() || stat.nlink > 1 || stat.size > this.maxFileBytes) throw new EvidenceAccessError("file_too_large", "Binary, special, hard-linked and oversized files are excluded.");
-      const current = await fs.stat(await this.resolve(grant, relative));
+      const current = await fs.stat(await this.resolve(grant, relative, resolvedForbidden));
       if (current.ino !== stat.ino || current.dev !== stat.dev) throw new EvidenceAccessError("file_changed", "The source changed while opening it.");
       signal?.throwIfAborted();
       const bytes = Buffer.alloc(this.maxFileBytes + 1);
@@ -234,14 +281,21 @@ export class EvidenceBroker {
       try { text = new TextDecoder("utf-8", { fatal: true }).decode(data); } catch { throw new EvidenceAccessError("binary_denied", "Only UTF-8 text is supported."); }
       if (data.some(byte => byte <= 8 || (byte >= 14 && byte <= 31))) throw new EvidenceAccessError("binary_denied", "二进制内容不能作为源码材料读取。");
       if (secretContent.test(text)) throw new EvidenceAccessError("sensitive_content", "Potential credential content is excluded.");
-      return { text, lines: text.split(/\r?\n/), hash: createHash("sha256").update(data).digest("hex") };
+      return { text, lines: text.split(/\r?\n/), lineStarts: computeLineStarts(text), hash: createHash("sha256").update(data).digest("hex") };
     } finally { await handle.close(); }
   }
   private record(grant: UnderstandingGrant, relative: string, hash: string, startLine: number, endLine: number, excerpt: string, full: string,
-    coordinates?: { startOffset: number; endOffset: number; sourceLength: number }): UnderstandingEvidence {
+    coordinates?: { startOffset: number; endOffset: number; sourceLength: number }, lineStarts?: readonly number[]): UnderstandingEvidence {
     const sourcePath = relative.split(path.sep).join("/");
-    const breaks = [...full.matchAll(/\r?\n/g)];
-    const startOffset = coordinates?.startOffset ?? (startLine === 1 ? 0 : breaks[startLine - 2]!.index! + breaks[startLine - 2]![0].length);
+    let startOffset: number;
+    if (coordinates !== undefined) {
+      startOffset = coordinates.startOffset;
+    } else if (lineStarts) {
+      startOffset = lineStarts[startLine - 1]!;
+    } else {
+      const starts = computeLineStarts(full);
+      startOffset = starts[startLine - 1]!;
+    }
     const span = coordinates ?? { startOffset, endOffset: startOffset + excerpt.length, sourceLength: full.length };
     return { id: `ev_${createHash("sha256").update(`${grant.id}:${sourcePath}:${hash}:${span.startOffset}:${span.endOffset}`).digest("hex").slice(0, 24)}`, grantId: grant.id, path: sourcePath, hash, startLine, endLine, excerpt, ...span, collectedAt: new Date().toISOString() };
   }

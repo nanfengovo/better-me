@@ -45,11 +45,22 @@ export type Store<T extends AgentTask = CareerTask> = {
   careerClosingReserve?: ClosingReservation;
   /** Internal run-scoped lease, never exposed in task or user input. */
   accountClosingId?: string;
+  /** Set explicitly when public-only context rebuild clears private grants so the next run can bind a cloud runtime cleanly. */
+  allowRuntimeRebind?: boolean;
 };
 
 export type AnyStore = Store<AgentTask>;
 export type CareerTaskAccess = { session: string; valid: () => Promise<boolean> };
-export type CareerTaskRuntime = { reasoner: CareerTaskReasoner; runtimeFingerprint: string; supportsImages?: boolean; release?: () => void; projectContextBudget?: ProjectContextBudget; accountClosingId?:string };
+export type CareerTaskRuntime = {
+  reasoner: CareerTaskReasoner;
+  runtimeFingerprint: string;
+  supportsImages?: boolean;
+  release?: () => void;
+  projectContextBudget?: ProjectContextBudget;
+  accountClosingId?: string;
+  /** Pre-dispatch private source egress policy check; throws 403 private_source_egress_denied before any cloud request. */
+  checkEgress?: (grants: readonly UnderstandingGrant[], signal?: AbortSignal) => Promise<void>;
+};
 export type CareerTaskRun = z.infer<typeof AgentTaskRunSchema>;
 export type AgentTaskCommand =
   | { kind: "start" | "resume" | "answer"; input: Omit<CareerTaskRun, "expectedRevision">; runtime: CareerTaskRuntime }
@@ -110,6 +121,14 @@ export function collectEvidence(task: CareerTask, item: CareerTaskEvidence) {
     for (const key of ["startOffset", "endOffset", "sourceLength"] as const) {
       if (previous[key] === undefined && item[key] !== undefined) previous[key] = item[key];
     }
+    if (previous.offlineVerifiable === undefined && item.offlineVerifiable !== undefined) previous.offlineVerifiable = item.offlineVerifiable;
+    if (previous.snapshotStatus === undefined && item.snapshotStatus !== undefined) previous.snapshotStatus = item.snapshotStatus;
+    if (previous.verificationBasis === undefined && item.verificationBasis !== undefined) previous.verificationBasis = item.verificationBasis;
+    if (previous.pinnedCommitSha === undefined && item.pinnedCommitSha !== undefined) previous.pinnedCommitSha = item.pinnedCommitSha;
+    if (previous.branch === undefined && item.branch !== undefined) previous.branch = item.branch;
+    if (previous.pageNumber === undefined && item.pageNumber !== undefined) previous.pageNumber = item.pageNumber;
+    if (previous.sectionTitle === undefined && item.sectionTitle !== undefined) previous.sectionTitle = item.sectionTitle;
+    if (previous.readCoverage === undefined && item.readCoverage !== undefined) previous.readCoverage = item.readCoverage;
     return;
   }
   if (task.evidence.length >= 1000 || task.evidence.reduce((sum, e) => sum + e.excerpt.length, 0) + item.excerpt.length > 1_000_000) {

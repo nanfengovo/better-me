@@ -216,7 +216,6 @@ export function createPdf2zhEngine(
         engine: ENGINE_VERSION,
         ...(location==="cloud" ? {location,id:PDF_CLOUD_BACKEND,recipientOrigin:PDF_CLOUD_ORIGIN} : {}),
       };
-      admitted.delete(location);
       try {
         if (process.platform === "win32")
           throw new Error("translation_windows_isolation_unreviewed");
@@ -286,6 +285,7 @@ export function createPdf2zhEngine(
         admitted.add(location);
         return { ...result, ready: true, reason: undefined };
       } catch (error) {
+        admitted.delete(location);
         const code = error instanceof Error ? error.message : "";
         return {
           ...result,

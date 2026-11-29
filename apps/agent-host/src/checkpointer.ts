@@ -24,11 +24,12 @@ export function resolveCheckpointPath(override?: string): string {
   const fromEnv = process.env["AGENT_CHECKPOINT_DIR"];
   if (fromEnv) return path.join(fromEnv, "checkpoints.sqlite");
 
-  // macOS default (matches jobs.sqlite location convention)
   const dataHome =
-    process.env["HOME"]
-      ? path.join(process.env["HOME"], "Library", "Application Support", "BetterMe", "agent")
-      : path.join(os.homedir(), ".local", "share", "better-me", "agent");
+    process.platform === "darwin"
+      ? path.join(process.env["HOME"] ?? os.homedir(), "Library", "Application Support", "BetterMe", "agent")
+      : process.platform === "win32"
+        ? path.join(process.env["LOCALAPPDATA"] || path.join(os.homedir(), "AppData", "Local"), "BetterMe", "agent")
+        : path.join(process.env["XDG_DATA_HOME"] || path.join(os.homedir(), ".local", "share"), "better-me", "agent");
 
   return path.join(dataHome, "checkpoints.sqlite");
 }

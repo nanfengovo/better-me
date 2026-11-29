@@ -1,5 +1,5 @@
 import http from "node:http";
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import path from "node:path";
 import { exportJWK, generateKeyPair, importJWK, SignJWT, type JWK } from "jose";
 import { SOCIAL_PROVIDERS } from "@better-me/agent-contracts";
@@ -7,10 +7,12 @@ import { OIDC_CALLBACK_PATH, type OidcOptions } from "./oidc.js";
 import { privateDirectory, readPrivateJson, writePrivateJson } from "./private-json.js";
 
 export interface BuiltinIdentityProfile {
+  id: string;
   subject: string;
   provider: string;
   handle: string;
   displayName: string;
+  browserTokenHash?: string;
   updatedAt: string;
 }
 
@@ -18,6 +20,7 @@ interface PersistedBuiltinIdpState {
   version: 1;
   clientId: string;
   clientSecret: string;
+  port?: number;
   publicJwk: JWK;
   privateJwk: JWK;
   profiles: BuiltinIdentityProfile[];
@@ -32,6 +35,8 @@ interface PendingAuthFlow {
   codeChallenge: string;
   codeChallengeMethod: string;
   providerHint: string;
+  csrfToken: string;
+  browserTokenHash: string;
   createdAt: number;
 }
 
@@ -42,53 +47,61 @@ interface IssuedAuthCode {
   createdAt: number;
 }
 
+export class ConfiguredOidcUnavailableError extends Error {
+  readonly code = "configured_oidc_unavailable";
+  constructor(readonly issuer: string, message: string) {
+    super(message);
+    this.name = "ConfiguredOidcUnavailableError";
+  }
+}
+
 const PRIMARY_PROVIDERS = SOCIAL_PROVIDERS.filter((provider) => provider.primary);
 
 const CHANNEL_META: Record<string, { id: string; label: string; badge: string; accent: string; placeholderHandle: string; placeholderName: string; desc: string }> = {
   "betterme-wechat": {
     id: "wechat",
-    label: "微信",
-    badge: "微信安全登录 · 网页快捷授权",
-    accent: "#07c160",
-    placeholderHandle: "wxid_betterme_user",
-    placeholderName: "微信用户",
-    desc: "内置免安装微信授权网关：支持一键快捷登录或输入微信号标识绑定当前工作空间。",
+    label: "本机身份（微信标签）",
+    badge: "BetterMe 本机模拟身份 · 非外部 OAuth",
+    accent: "#1f5f4a",
+    placeholderHandle: "local_wechat_profile",
+    placeholderName: "本机成员",
+    desc: "本机零配置身份会话（不会连接外部微信 OAuth）。服务端将为当前浏览器生成随机本地主体标识。",
   },
   "betterme-qq": {
     id: "qq",
-    label: "QQ",
-    badge: "QQ 安全中心 · 快捷授权",
-    accent: "#12b7f5",
-    placeholderHandle: "qq_betterme_user",
-    placeholderName: "QQ 用户",
-    desc: "内置免安装 QQ 授权网关：支持一键快捷登录或输入 QQ 标识绑定当前工作空间。",
+    label: "本机身份（QQ 标签）",
+    badge: "BetterMe 本机模拟身份 · 非外部 OAuth",
+    accent: "#1f5f4a",
+    placeholderHandle: "local_qq_profile",
+    placeholderName: "本机成员",
+    desc: "本机零配置身份会话（不会连接外部 QQ OAuth）。服务端将为当前浏览器生成随机本地主体标识。",
   },
   "betterme-github": {
     id: "github",
-    label: "GitHub",
-    badge: "GitHub OAuth · 开发者身份",
-    accent: "#24292f",
-    placeholderHandle: "github-developer",
-    placeholderName: "GitHub Developer",
-    desc: "内置免安装 GitHub 身份网关：支持开发者账号一键授权并同步关联工作空间。",
+    label: "本机身份（GitHub 标签）",
+    badge: "BetterMe 本机模拟身份 · 非外部 OAuth",
+    accent: "#1f5f4a",
+    placeholderHandle: "local_github_profile",
+    placeholderName: "本机成员",
+    desc: "本机零配置身份会话（不会连接外部 GitHub OAuth）。服务端将为当前浏览器生成随机本地主体标识。",
   },
   "betterme-google": {
     id: "google",
-    label: "Google",
-    badge: "Google Identity · 账号授权",
-    accent: "#4285f4",
-    placeholderHandle: "user@gmail.com",
-    placeholderName: "Google User",
-    desc: "内置免安装 Google 身份网关：支持邮箱标识一键授权并安全绑定工作空间。",
+    label: "本机身份（Google 标签）",
+    badge: "BetterMe 本机模拟身份 · 非外部 OAuth",
+    accent: "#1f5f4a",
+    placeholderHandle: "local_google_profile",
+    placeholderName: "本机成员",
+    desc: "本机零配置身份会话（不会连接外部 Google OAuth）。服务端将为当前浏览器生成随机本地主体标识。",
   },
   unified: {
     id: "unified",
-    label: "BetterMe 统一账号",
-    badge: "BetterMe Unified OIDC · 统一身份中心",
+    label: "BetterMe 本机统一身份",
+    badge: "BetterMe 本机身份服务 · 仅限本机单用户",
     accent: "#1f5f4a",
     placeholderHandle: "betterme_member",
     placeholderName: "BetterMe 成员",
-    desc: "内置零配置 OIDC 统一身份服务（RS256 + PKCE），无需额外安装外部 Casdoor 服务即可登录与注册。",
+    desc: "本机零配置 OIDC 会话服务（RS256 + PKCE），仅用于当前设备本机开发/单用户使用；不替代外部 OIDC 身份提供商。",
   },
 };
 
@@ -99,6 +112,51 @@ function escapeHtml(input: string): string {
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#39;");
+}
+
+const BROWSER_COOKIE_NAME = "betterme_builtin_idp_browser";
+const BROWSER_COOKIE_MAX_AGE_SECONDS = 365 * 24 * 60 * 60;
+const MAX_EPHEMERAL_ENTRIES = 256;
+const EPHEMERAL_TTL_MS = 5 * 60_000;
+
+function safeStringEqual(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, "utf8");
+  const bufB = Buffer.from(b, "utf8");
+  return bufA.length === bufB.length && timingSafeEqual(bufA, bufB);
+}
+
+function parseBrowserTokenCookie(cookieHeader: string | undefined): string | undefined {
+  if (!cookieHeader) return undefined;
+  for (const part of cookieHeader.split(";")) {
+    const trimmed = part.trim();
+    if (!trimmed.startsWith(`${BROWSER_COOKIE_NAME}=`)) continue;
+    const value = trimmed.slice(BROWSER_COOKIE_NAME.length + 1).trim();
+    if (/^[a-f0-9]{64}$/.test(value)) return value;
+  }
+  return undefined;
+}
+
+function hashBrowserToken(token: string): string {
+  return createHash("sha256").update(token).digest("hex");
+}
+
+async function readBoundedBody(req: http.IncomingMessage, maxBytes = 64 * 1024): Promise<string> {
+  const chunks: Buffer[] = [];
+  let totalBytes = 0;
+  let oversized = false;
+  for await (const chunk of req) {
+    const buffer = Buffer.from(chunk);
+    totalBytes += buffer.length;
+    if (totalBytes > maxBytes) {
+      oversized = true;
+      continue;
+    }
+    chunks.push(buffer);
+  }
+  if (oversized) {
+    throw Object.assign(new Error("request_body_too_large"), { status: 413 });
+  }
+  return Buffer.concat(chunks).toString("utf8");
 }
 
 async function loadOrCreateIdpState(storageDir: string, preset?: { clientId?: string; clientSecret?: string }): Promise<{
@@ -118,6 +176,13 @@ async function loadOrCreateIdpState(storageDir: string, preset?: { clientId?: st
     if (raw && raw.version === 1 && raw.publicJwk && raw.privateJwk) {
       if (preset?.clientId) raw.clientId = preset.clientId;
       if (preset?.clientSecret) raw.clientSecret = preset.clientSecret;
+      if (Array.isArray(raw.profiles)) {
+        for (const profile of raw.profiles) {
+          if (!profile.id) profile.id = randomUUID();
+        }
+      } else {
+        raw.profiles = [];
+      }
       return { state: raw, save: makeSave(raw) };
     }
   } catch {
@@ -152,14 +217,15 @@ function renderAuthorizePage(params: {
 
   const existingCards = channelProfiles.length > 0
     ? `<div class="saved-section">
-        <div class="section-label">已保存在本机的授权身份（点击一键登录）</div>
+        <div class="section-label">当前浏览器已保存的本地账号（点击继续）</div>
         <div class="saved-list">
           ${channelProfiles
             .map(
               (profile) => `
             <form method="POST" action="/authorize/complete" class="saved-card-form">
               <input type="hidden" name="flow" value="${escapeHtml(params.flow.id)}" />
-              <input type="hidden" name="subject" value="${escapeHtml(profile.subject)}" />
+              <input type="hidden" name="csrf" value="${escapeHtml(params.flow.csrfToken)}" />
+              <input type="hidden" name="profileId" value="${escapeHtml(profile.id)}" />
               <input type="hidden" name="displayName" value="${escapeHtml(profile.displayName)}" />
               <input type="hidden" name="handle" value="${escapeHtml(profile.handle)}" />
               <input type="hidden" name="provider" value="${escapeHtml(profile.provider)}" />
@@ -169,7 +235,7 @@ function renderAuthorizePage(params: {
                   <strong>${escapeHtml(profile.displayName)}</strong>
                   <small>${escapeHtml(profile.handle)} · ${escapeHtml(profile.provider.toUpperCase())}</small>
                 </span>
-                <span class="saved-arrow">一键继续 →</span>
+                <span class="saved-arrow">继续 →</span>
               </button>
             </form>`
             )
@@ -362,9 +428,10 @@ function renderAuthorizePage(params: {
     ${existingCards}
     <form method="POST" action="/authorize/complete">
       <input type="hidden" name="flow" value="${escapeHtml(params.flow.id)}" />
+      <input type="hidden" name="csrf" value="${escapeHtml(params.flow.csrfToken)}" />
       <input type="hidden" name="provider" value="${escapeHtml(meta.id)}" />
       <label>
-        <span>${escapeHtml(meta.label)} 账号标识 (OpenID / 用户名 / 邮箱)</span>
+        <span>${escapeHtml(meta.label)} 本地标识</span>
         <input type="text" name="handle" required maxlength="80" value="${escapeHtml(defaultHandle)}" />
       </label>
       <label>
@@ -372,9 +439,14 @@ function renderAuthorizePage(params: {
         <input type="text" name="displayName" required maxlength="64" value="${escapeHtml(defaultName)}" />
       </label>
       <div class="actions">
-        <button type="submit" class="btn-primary">授权并登录 BetterMe →</button>
-        <a class="btn-cancel" href="/authorize/complete?flow=${encodeURIComponent(params.flow.id)}&cancel=1">取消并返回 (${escapeHtml(params.callbackOrigin)})</a>
+        <button type="submit" class="btn-primary">确认本机登录 BetterMe →</button>
       </div>
+    </form>
+    <form method="POST" action="/authorize/complete" class="actions" style="margin-top:8px;">
+      <input type="hidden" name="flow" value="${escapeHtml(params.flow.id)}" />
+      <input type="hidden" name="csrf" value="${escapeHtml(params.flow.csrfToken)}" />
+      <input type="hidden" name="cancel" value="1" />
+      <button type="submit" class="btn-cancel" style="width:100%;border:0;background:transparent;cursor:pointer;font:inherit;">取消并返回 (${escapeHtml(params.callbackOrigin)})</button>
     </form>
   </main>
 </body>
@@ -388,9 +460,10 @@ export interface BuiltinIdentityProviderHandle {
 }
 
 /**
- * Starts the built-in zero-install OIDC & Social Login Broker in-process.
- * Supports RS256 signed JWTs, PKCE S256, state/nonce verification, and all 4 primary social channels
- * (`wechat`, `qq`, `github`, `google`) plus unified account login without requiring external Casdoor.
+ * Starts the built-in local-only zero-install OIDC broker in-process.
+ * Supports RS256 signed JWTs, PKCE S256, state/nonce verification, server-generated random
+ * subjects bound to a persistent browser cookie, and POST-only CSRF-protected completion.
+ * Does NOT authenticate against external WeChat/QQ/GitHub/Google OAuth servers.
  */
 export async function startBuiltinIdentityProvider(config: {
   storageDir: string;
@@ -401,34 +474,76 @@ export async function startBuiltinIdentityProvider(config: {
   clientSecret?: string;
 }): Promise<BuiltinIdentityProviderHandle> {
   const host = config.host ?? "127.0.0.1";
-  const preferredPort = config.port ?? 18000;
   const { state, save } = await loadOrCreateIdpState(config.storageDir, {
     clientId: config.clientId,
     clientSecret: config.clientSecret,
   });
+  const preferredPort = config.port !== undefined ? config.port : (state.port ?? 18000);
   const privateKey = await importJWK(state.privateJwk, "RS256");
   const flows = new Map<string, PendingAuthFlow>();
   const codes = new Map<string, IssuedAuthCode>();
   let issuer = "";
 
+  const pruneExpiredMaps = (now: number) => {
+    for (const [id, flow] of flows) {
+      if (now - flow.createdAt > EPHEMERAL_TTL_MS) flows.delete(id);
+    }
+    while (flows.size >= MAX_EPHEMERAL_ENTRIES) {
+      const oldest = flows.keys().next().value;
+      if (!oldest) break;
+      flows.delete(oldest);
+    }
+    for (const [code, entry] of codes) {
+      if (now - entry.createdAt > EPHEMERAL_TTL_MS) codes.delete(code);
+    }
+    while (codes.size >= MAX_EPHEMERAL_ENTRIES) {
+      const oldest = codes.keys().next().value;
+      if (!oldest) break;
+      codes.delete(oldest);
+    }
+  };
+
   const issueCodeForFlow = async (
     flow: PendingAuthFlow,
-    input: { subject?: string; provider?: string; handle?: string; displayName?: string }
-  ): Promise<string> => {
-    const provider = (input.provider || CHANNEL_META[flow.providerHint]?.id || "unified").trim().toLowerCase();
-    const handle = (input.handle || CHANNEL_META[flow.providerHint]?.placeholderHandle || "betterme_user").trim();
-    const displayName = (input.displayName || handle || "BetterMe User").trim();
-    const subject =
-      input.subject && input.subject.trim().length > 0
-        ? input.subject.trim()
-        : `${provider}:${createHash("sha256").update(`${provider}:${handle.toLowerCase()}`).digest("hex").slice(0, 24)}`;
+    input: { profileId?: string; provider?: string; handle?: string; displayName?: string; browserTokenHash: string }
+  ): Promise<{ query?: string; forbidden?: boolean }> => {
+    const callerHash = input.browserTokenHash;
+    let existingIdx = -1;
+    let existing: BuiltinIdentityProfile | undefined;
 
-    const existingIdx = state.profiles.findIndex((item) => item.subject === subject);
+    if (input.profileId) {
+      existingIdx = state.profiles.findIndex((item) => item.id === input.profileId);
+      existing = existingIdx >= 0 ? state.profiles[existingIdx] : undefined;
+      if (!existing || !existing.browserTokenHash || existing.browserTokenHash !== callerHash) {
+        return { forbidden: true };
+      }
+    }
+
+    const provider = (existing?.provider || input.provider || CHANNEL_META[flow.providerHint]?.id || "unified").trim().toLowerCase();
+    const handle = (existing?.handle || input.handle || CHANNEL_META[flow.providerHint]?.placeholderHandle || "betterme_user").trim();
+    const displayName = (input.displayName || existing?.displayName || handle || "BetterMe User").trim();
+
+    if (!existing) {
+      existingIdx = state.profiles.findIndex(
+        (item) => item.provider === provider && item.handle.toLowerCase() === handle.toLowerCase()
+      );
+      existing = existingIdx >= 0 ? state.profiles[existingIdx] : undefined;
+      if (existing) {
+        if (!existing.browserTokenHash || existing.browserTokenHash !== callerHash) {
+          return { forbidden: true };
+        }
+      }
+    }
+
+    // Never accept client-supplied subject. Always reuse existing server-generated subject or mint a fresh random one.
+    const subject = existing?.subject ?? `local:${randomBytes(18).toString("base64url")}`;
     const record: BuiltinIdentityProfile = {
+      id: existing?.id ?? randomUUID(),
       subject,
       provider,
       handle,
       displayName,
+      browserTokenHash: callerHash,
       updatedAt: new Date().toISOString(),
     };
     if (existingIdx >= 0) {
@@ -438,9 +553,11 @@ export async function startBuiltinIdentityProvider(config: {
     }
     await save();
 
+    const now = Date.now();
+    pruneExpiredMaps(now);
     const code = randomUUID();
-    codes.set(code, { flow, subject, displayName, createdAt: Date.now() });
-    return new URLSearchParams({ code, state: flow.state }).toString();
+    codes.set(code, { flow, subject, displayName, createdAt: now });
+    return { query: new URLSearchParams({ code, state: flow.state }).toString() };
   };
 
   const server = http.createServer(async (req, res) => {
@@ -523,6 +640,18 @@ export async function startBuiltinIdentityProvider(config: {
         return res.end(JSON.stringify({ error: "invalid_authorize_request" }));
       }
 
+      let browserToken = parseBrowserTokenCookie(req.headers.cookie);
+      if (!browserToken) {
+        browserToken = randomBytes(32).toString("hex");
+        res.setHeader(
+          "Set-Cookie",
+          `${BROWSER_COOKIE_NAME}=${browserToken}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${BROWSER_COOKIE_MAX_AGE_SECONDS}`
+        );
+      }
+      const callerHash = hashBrowserToken(browserToken);
+
+      const now = Date.now();
+      pruneExpiredMaps(now);
       const flow: PendingAuthFlow = {
         id: randomUUID(),
         clientId,
@@ -532,59 +661,83 @@ export async function startBuiltinIdentityProvider(config: {
         codeChallenge,
         codeChallengeMethod,
         providerHint,
-        createdAt: Date.now(),
+        csrfToken: randomBytes(32).toString("base64url"),
+        browserTokenHash: callerHash,
+        createdAt: now,
       };
       flows.set(flow.id, flow);
 
-      const autoSubject = process.env["BETTERME_DEV_AUTO_OIDC"] === "1" ? url.searchParams.get("auto_subject") : null;
-      if (autoSubject) {
-        flows.delete(flow.id);
-        const query = await issueCodeForFlow(flow, {
-          subject: autoSubject,
-          displayName: url.searchParams.get("auto_name") ?? "BetterMe User",
-          provider: CHANNEL_META[providerHint]?.id ?? "unified",
-        });
-        res.writeHead(303, { Location: `${redirectUri}?${query}` });
-        return res.end();
-      }
+      const visibleProfiles = state.profiles.filter((item) => item.browserTokenHash === callerHash);
 
       res.setHeader("Content-Type", "text/html; charset=utf-8");
       return res.end(
         renderAuthorizePage({
           flow,
-          profiles: state.profiles,
+          profiles: visibleProfiles,
           callbackOrigin: new URL(config.callbackUrl).origin,
         })
       );
     }
 
-    if (url.pathname === "/authorize/complete" && (req.method === "POST" || req.method === "GET")) {
-      let params = url.searchParams;
-      if (req.method === "POST") {
-        const chunks: Buffer[] = [];
-        for await (const chunk of req) chunks.push(Buffer.from(chunk));
-        params = new URLSearchParams(Buffer.concat(chunks).toString("utf8"));
+    if (url.pathname === "/authorize/complete") {
+      if (req.method !== "POST") {
+        res.statusCode = 405;
+        res.setHeader("Allow", "POST");
+        res.setHeader("Content-Type", "application/json; charset=utf-8");
+        return res.end(JSON.stringify({ error: "method_not_allowed" }));
+      }
+      let params: URLSearchParams;
+      try {
+        params = new URLSearchParams(await readBoundedBody(req, 64 * 1024));
+      } catch (err) {
+        if ((err as { status?: number })?.status === 413) {
+          res.statusCode = 413;
+          res.setHeader("Content-Type", "application/json; charset=utf-8");
+          return res.end(JSON.stringify({ error: "request_body_too_large" }));
+        }
+        throw err;
       }
       const flowId = params.get("flow") ?? "";
+      const csrf = params.get("csrf") ?? "";
       const flow = flows.get(flowId);
-      flows.delete(flowId);
-      if (!flow || Date.now() - flow.createdAt > 5 * 60_000) {
+      if (!flow || Date.now() - flow.createdAt > EPHEMERAL_TTL_MS) {
+        flows.delete(flowId);
         res.statusCode = 400;
         res.setHeader("Content-Type", "text/html; charset=utf-8");
         return res.end('<h1>授权会话已过期</h1><a href="/">返回重新发起</a>');
       }
+      if (!csrf || !safeStringEqual(csrf, flow.csrfToken)) {
+        res.statusCode = 403;
+        res.setHeader("Content-Type", "application/json; charset=utf-8");
+        return res.end(JSON.stringify({ error: "invalid_csrf_token" }));
+      }
+      const browserToken = parseBrowserTokenCookie(req.headers.cookie);
+      const callerHash = browserToken ? hashBrowserToken(browserToken) : undefined;
+      if (!callerHash || !safeStringEqual(callerHash, flow.browserTokenHash)) {
+        res.statusCode = 403;
+        res.setHeader("Content-Type", "application/json; charset=utf-8");
+        return res.end(JSON.stringify({ error: "builtin_idp_browser_mismatch" }));
+      }
+      flows.delete(flowId);
       if (params.get("cancel") === "1") {
         const query = new URLSearchParams({ error: "access_denied", state: flow.state }).toString();
         res.writeHead(303, { Location: `${flow.redirectUri}?${query}` });
         return res.end();
       }
-      const query = await issueCodeForFlow(flow, {
-        subject: params.get("subject") ?? undefined,
+      // Explicitly ignore any client-supplied `subject` parameter.
+      const issued = await issueCodeForFlow(flow, {
+        profileId: params.get("profileId") ?? undefined,
         provider: params.get("provider") ?? undefined,
         handle: params.get("handle") ?? undefined,
         displayName: params.get("displayName") ?? undefined,
+        browserTokenHash: callerHash,
       });
-      res.writeHead(303, { Location: `${flow.redirectUri}?${query}` });
+      if (issued.forbidden || !issued.query) {
+        res.statusCode = 403;
+        res.setHeader("Content-Type", "application/json; charset=utf-8");
+        return res.end(JSON.stringify({ error: "builtin_idp_profile_forbidden" }));
+      }
+      res.writeHead(303, { Location: `${flow.redirectUri}?${issued.query}` });
       return res.end();
     }
 
@@ -596,28 +749,21 @@ export async function startBuiltinIdentityProvider(config: {
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>BetterMe 统一账号与绑定管理</title>
+  <title>BetterMe 本机身份管理</title>
   <style>
     body { margin: 0; min-height: 100dvh; display: grid; place-items: center; font-family: system-ui, sans-serif; background: #f4f5f0; color: #161816; padding: 20px; }
     .card { width: min(460px, 100%); background: #fff; border: 1px solid rgba(22,24,22,0.1); border-radius: 20px; padding: 28px; box-shadow: 0 20px 50px rgba(0,0,0,0.06); }
     h1 { margin: 0 0 8px; font-size: 20px; }
     p { margin: 0 0 16px; color: #5a605d; font-size: 13.5px; line-height: 1.5; }
-    .channels { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 18px; }
-    .chip { padding: 10px 12px; border-radius: 10px; background: #f6f8f4; border: 1px solid #e1e5dd; font-size: 13px; font-weight: 600; display: flex; justify-content: space-between; }
-    .chip span.ok { color: #1f5f4a; font-size: 12px; }
+    .notice { padding: 12px 14px; border-radius: 10px; background: #f6f8f4; border: 1px solid #e1e5dd; font-size: 12.5px; color: #36403c; margin-bottom: 18px; line-height: 1.5; }
     a.btn { display: flex; justify-content: center; align-items: center; min-height: 40px; border-radius: 10px; background: #1f5f4a; color: #fff; text-decoration: none; font-weight: 600; font-size: 13.5px; }
   </style>
 </head>
 <body>
   <main class="card">
-    <h1>BetterMe 统一账号管理中心</h1>
-    <p>内置免安装统一身份网关已就绪。当前已开通微信、QQ、GitHub、Google 四大快捷登录与账号关联通道。</p>
-    <div class="channels">
-      <div class="chip"><span>微信</span><span class="ok">已开通</span></div>
-      <div class="chip"><span>QQ</span><span class="ok">已开通</span></div>
-      <div class="chip"><span>GitHub</span><span class="ok">已开通</span></div>
-      <div class="chip"><span>Google</span><span class="ok">已开通</span></div>
-    </div>
+    <h1>BetterMe 本机身份服务</h1>
+    <p>当前运行的是本机零配置身份会话服务，仅适用于单机开发或本地个人工作空间。</p>
+    <div class="notice">本服务不连接外部第三方 OAuth 认证提供商。如需真实外部单点登录（OIDC），请显式配置外部 OIDC 提供商。</div>
     <a class="btn" href="${escapeHtml(origin)}">返回 BetterMe 工作空间 →</a>
   </main>
 </body>
@@ -626,9 +772,17 @@ export async function startBuiltinIdentityProvider(config: {
 
     if (url.pathname === "/token" && req.method === "POST") {
       res.setHeader("Content-Type", "application/json; charset=utf-8");
-      const chunks: Buffer[] = [];
-      for await (const chunk of req) chunks.push(Buffer.from(chunk));
-      const body = new URLSearchParams(Buffer.concat(chunks).toString("utf8"));
+      let rawBody: string;
+      try {
+        rawBody = await readBoundedBody(req, 64 * 1024);
+      } catch (err) {
+        if ((err as { status?: number })?.status === 413) {
+          res.statusCode = 413;
+          return res.end(JSON.stringify({ error: "request_body_too_large" }));
+        }
+        throw err;
+      }
+      const body = new URLSearchParams(rawBody);
       const code = body.get("code") ?? "";
       const entry = codes.get(code);
       codes.delete(code);
@@ -696,6 +850,10 @@ export async function startBuiltinIdentityProvider(config: {
   } catch {
     boundPort = await listenOn(0);
   }
+  if (config.port === undefined && state.port !== boundPort) {
+    state.port = boundPort;
+    await save();
+  }
   issuer = `http://${host}:${boundPort}`;
 
   const options: OidcOptions = {
@@ -716,38 +874,29 @@ export async function startBuiltinIdentityProvider(config: {
   };
 }
 
-async function isExternalOidcHealthyAndComplete(oidc: OidcOptions): Promise<boolean> {
+async function isExternalOidcReachable(oidc: OidcOptions): Promise<boolean> {
   try {
     const discoveryRes = await fetch(new URL("/.well-known/openid-configuration", oidc.issuer), {
       signal: AbortSignal.timeout(1200),
       redirect: "error",
     });
-    if (!discoveryRes.ok) return false;
-    const catalogUrl = new URL("/api/get-app-login", oidc.issuer);
-    catalogUrl.searchParams.set("clientId", oidc.clientId);
-    catalogUrl.searchParams.set("redirectUri", oidc.callbackUrl);
-    const catalogRes = await fetch(catalogUrl, {
-      signal: AbortSignal.timeout(1200),
-      redirect: "error",
-    });
-    if (!catalogRes.ok) return false;
-    const payload = (await catalogRes.json()) as {
-      status?: string;
-      data?: { providers?: Array<{ canSignIn?: boolean; provider?: { type?: string; clientSecret?: string } }> };
-    };
-    if (payload.status !== "ok" || !Array.isArray(payload.data?.providers)) return false;
-    const requiredTypes = ["WeChat", "QQ", "GitHub", "Google"];
-    return requiredTypes.every((type) =>
-      payload.data!.providers!.some((item) => item.canSignIn && item.provider?.type === type && Boolean(item.provider?.clientSecret))
-    );
+    if (!discoveryRes.ok) {
+      await discoveryRes.body?.cancel().catch(() => {});
+      return false;
+    }
+    const doc = (await discoveryRes.json()) as { issuer?: unknown };
+    return typeof doc?.issuer === "string" && doc.issuer.length > 0;
   } catch {
     return false;
   }
 }
 
 /**
- * Ensures unified login and all 4 social channels (`微信`, `QQ`, `GitHub`, `Google`) are ready out-of-the-box
- * without requiring users to install or launch an external Casdoor binary.
+ * Resolves OIDC configuration safely:
+ * - When an external OIDC IdP is explicitly configured, NEVER auto-failover to the builtin
+ *   passwordless IdP (fails closed with ConfiguredOidcUnavailableError if unreachable).
+ * - Only starts the local-only builtin IdP when no external OIDC provider is configured
+ *   and authMode is not "local".
  */
 export async function ensureBuiltinOrConfiguredOidc(params: {
   storageDir: string;
@@ -761,23 +910,13 @@ export async function ensureBuiltinOrConfiguredOidc(params: {
   }
 
   if (params.configuredOidc) {
-    if (await isExternalOidcHealthyAndComplete(params.configuredOidc)) {
+    if (await isExternalOidcReachable(params.configuredOidc)) {
       return { oidc: params.configuredOidc };
     }
-    const configuredUrl = new URL(params.configuredOidc.issuer);
-    const isLoopback = ["127.0.0.1", "localhost", "[::1]"].includes(configuredUrl.hostname);
-    if (isLoopback) {
-      const handle = await startBuiltinIdentityProvider({
-        storageDir: params.storageDir,
-        callbackUrl: params.configuredOidc.callbackUrl,
-        host: configuredUrl.hostname === "localhost" ? "127.0.0.1" : configuredUrl.hostname,
-        port: Number(configuredUrl.port || "18000"),
-        clientId: params.configuredOidc.clientId,
-        clientSecret: params.configuredOidc.clientSecret,
-      });
-      return { oidc: handle.options, builtinHandle: handle };
-    }
-    return { oidc: params.configuredOidc };
+    throw new ConfiguredOidcUnavailableError(
+      params.configuredOidc.issuer,
+      `Configured external OIDC provider at ${params.configuredOidc.issuer} is unreachable; refusing to auto-failover to the builtin passwordless IdP.`
+    );
   }
 
   const callbackUrl = `${params.primaryOrigin.replace(/\/$/, "")}${OIDC_CALLBACK_PATH}`;
@@ -785,7 +924,6 @@ export async function ensureBuiltinOrConfiguredOidc(params: {
     storageDir: params.storageDir,
     callbackUrl,
     host: "127.0.0.1",
-    port: 18000,
   });
   return { oidc: handle.options, builtinHandle: handle };
 }

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createHash } from "node:crypto";
+import { toJsonSchema } from "@langchain/core/utils/json_schema";
 import { mkdtemp, rm } from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
@@ -50,6 +51,32 @@ test("text writing uses JSON-object mode only for the explicitly selected offici
     assert.ok(sent.every(s=>s.model==="fixture-model"));
   }finally{resolve.close();}
 });
+test("cloud task messages carry the Host schema and preserve each provider's response format", async t => {
+  const requests: Array<{ messages: Array<{ role: string; content: string }>; response_format?: unknown }> = [];
+  t.mock.method(globalThis, "fetch", async (_url, init) => {
+    requests.push(JSON.parse(String(init?.body)));
+    return Response.json({ id: "synthetic", object: "chat.completion", model: "fixture-model", choices: [
+      { index: 0, message: { role: "assistant", content: '{"kind":"reply","content":"fixture"}' }, finish_reason: "stop" },
+    ] });
+  });
+  const resolve = createCareerTaskRuntimeResolver({ nativeTools: {} as NativeAccountTools, routing: {} as AgentRouting, scan: none });
+  t.after(() => resolve.close());
+
+  const deepseek = model("https://api.deepseek.com"), custom = model("https://cloud.fixture.invalid/v1");
+  const explicitSchema = { type: "object", additionalProperties: false, properties: { id: { type: "string", enum: ["fixture"] } }, required: ["id"] };
+  await (await resolve(deepseek, lease, sample(deepseek), none)).reasoner("Synthetic writing request", new AbortController().signal, "resume_text_plan");
+  await (await resolve(custom, lease, sample(custom), none)).reasoner("Synthetic analysis request", new AbortController().signal, "studio_analysis", undefined, undefined, explicitSchema);
+
+  const writing = careerTaskProtocol("resume_text_plan");
+  for (const [index, schema] of [writing.jsonSchema ?? toJsonSchema(writing.schema), explicitSchema].entries()) {
+    const system = requests[index]!.messages.find(message => message.role === "system")!;
+    const prefix = "Host output schema: ", start = system.content.indexOf(prefix);
+    assert.ok(start > 0, "the system prompt includes the Host schema after its instructions");
+    assert.deepEqual(JSON.parse(system.content.slice(start + prefix.length)), schema);
+  }
+  assert.deepEqual(requests.map(request => request.response_format), [{ type: "json_object" }, undefined]);
+});
+
 test("configured SDK receipts preserve the provider's cached-input subset without adding it to input tokens",async t=>{
   const rt=model("https://fixture-model.invalid/v1"),meter=new ModelUsageMeter();let calls=0;
   t.mock.method(globalThis,"fetch",async()=>{calls++;return Response.json({id:"synthetic",object:"chat.completion",created:1,model:rt.modelSettings.model,
@@ -373,7 +400,7 @@ test("native credential generation changes reject an existing paused task before
   const dir=await mkdtemp(path.join(os.tmpdir(),"betterme-career-native-pin-"));const service=new CareerTaskService({ownerId:"fixture-owner",directory:dir});
   const rt={kind:"unified" as const,expectedRevision:7};let generation="one",dispatches=0,releases=0;
   const sent=Promise.withResolvers<void>(),late=Promise.withResolvers<void>(),uses:string[]=[];
-  const native={authorizationFingerprint:async(id:string)=>{assert.equal(id,"codex");return generation;},reasoner:async(id:string)=>{uses.push(id);return async()=>{
+  const native={authorizationFingerprint:async(id:string)=>{assert.equal(id,"codex");return generation;},watchTurn:()=>()=>{releases++;},reasoner:async(id:string)=>{uses.push(id);return async()=>{
     dispatches++;sent.resolve();await late.promise;return JSON.stringify({kind:"tool",tool:"read_job"});};}} as unknown as NativeAccountTools;
   const routing={policy:async()=>({mode:"manual",revision:7,preferred:"codex",backups:["never-used"]}),watchTurn:async()=>()=>{releases++;}} as unknown as AgentRouting;
   const resolve=createCareerTaskRuntimeResolver({nativeTools:native,routing,scan:none});
@@ -394,16 +421,15 @@ test("configured SDK transient failure issues exactly one wire request when usin
   await assert.rejects(m.invoke([{role:"user",content:"synthetic input"}]));assert.equal(calls,1);
 });
 
-test("authorization/policy replacements before dispatch and while a native result is in flight are fenced",async()=>{
+test("a default policy change preserves the pinned native turn while credential changes still fence it",async()=>{
   const rt={kind:"unified" as const,expectedRevision:3},t=sample(rt,"codex");
   let generation="one",mode="manual",calls=0;const entered=Promise.withResolvers<void>(),late=Promise.withResolvers<void>();
-  const native={authorizationFingerprint:async()=>generation,reasoner:async()=>async()=>{calls++;entered.resolve();await late.promise;return "stale output";}} as unknown as NativeAccountTools;
+  const native={authorizationFingerprint:async()=>generation,watchTurn:()=>()=>{},reasoner:async()=>async()=>{calls++;entered.resolve();await late.promise;return "stale output";}} as unknown as NativeAccountTools;
   const routing={policy:async()=>({mode,preferred:"codex",revision:3}),watchTurn:async()=>()=>{}} as unknown as AgentRouting;
   const resolve=createCareerTaskRuntimeResolver({nativeTools:native,routing,scan:none}), selected=await resolve(rt,lease,t,none);
   try{
     generation="two";await assert.rejects(selected.reasoner("fixture",new AbortController().signal,"tool_source"),/authorization_changed/);assert.equal(calls,0);
-    generation="one";mode="auto";await assert.rejects(selected.reasoner("fixture",new AbortController().signal,"decision"),/runtime_binding_changed/);assert.equal(calls,0);
-    mode="manual";const pending=selected.reasoner("fixture",new AbortController().signal,"tool_source");await entered.promise;generation="three";late.resolve();
+    generation="one";mode="auto";const pending=selected.reasoner("fixture",new AbortController().signal,"tool_source");await entered.promise;generation="three";late.resolve();
     await assert.rejects(pending,/authorization_changed/);assert.equal(calls,1);
   }finally{late.resolve();selected.release?.();}
 });

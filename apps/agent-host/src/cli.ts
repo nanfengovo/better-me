@@ -20,7 +20,7 @@ import { createAgentServer } from "./server.js";
 import { projectContextBudgetFromEnvironment } from "./kernel/project-context-compiler.js";
 import path from "node:path";
 import { loadIdentityDeployment, publicOrigins } from "./identity/deployment.js";
-import { ensureBuiltinOrConfiguredOidc } from "./identity/builtin-idp.js";
+import { ConfiguredOidcUnavailableError, ensureBuiltinOrConfiguredOidc } from "./identity/builtin-idp.js";
 import { loadCareerOperatorConfig } from "./career-studio/operator-config.js";
 import { createConfiguredPrivacyProviderFromEnvironment } from "./career-studio/operator-provider.js";
 import { careerExportRendererFromEnvironment } from "./career-studio/export-config.js";
@@ -96,15 +96,27 @@ const allowedOrigins = publicOrigins(process.env, origins.length > 0 ? origins :
 const primaryOrigin = allowedOrigins.find((item) => item.includes("localhost")) ?? allowedOrigins[0] ?? "http://localhost:5173";
 const identity = await loadIdentityDeployment({ defaultConfigPath: path.join(path.dirname(cpPath), "oidc.json") });
 if (identity.issue) console.error(`[identity] ${identity.issue}; local accounts remain available. Run pnpm auth:check.`);
-const { oidc, builtinHandle } = await ensureBuiltinOrConfiguredOidc({
-  storageDir: path.join(path.dirname(cpPath), "builtin-idp"),
-  primaryOrigin,
-  configuredOidc: identity.oidc,
-  authMode: process.env["BETTERME_AUTH_MODE"],
-  hasExplicitIssue: Boolean(identity.issue),
-});
+let oidc = identity.oidc;
+let builtinHandle: Awaited<ReturnType<typeof ensureBuiltinOrConfiguredOidc>>["builtinHandle"];
+try {
+  const resolved = await ensureBuiltinOrConfiguredOidc({
+    storageDir: path.join(path.dirname(cpPath), "builtin-idp"),
+    primaryOrigin,
+    configuredOidc: identity.oidc,
+    authMode: process.env["BETTERME_AUTH_MODE"],
+    hasExplicitIssue: Boolean(identity.issue),
+  });
+  oidc = resolved.oidc;
+  builtinHandle = resolved.builtinHandle;
+} catch (error) {
+  if (error instanceof ConfiguredOidcUnavailableError) {
+    console.error(`[identity] ${error.message} External OIDC remains fail-closed; local accounts remain available.`);
+  } else {
+    throw error;
+  }
+}
 if (builtinHandle) {
-  console.log(`[identity] built-in zero-install OIDC & social auth broker active at ${builtinHandle.issuer}`);
+  console.log(`[identity] built-in local-only OIDC broker active at ${builtinHandle.issuer} (no external OAuth)`);
 }
 
 const server = createAgentServer({
@@ -113,6 +125,7 @@ const server = createAgentServer({
   allowedOrigins,
   authToken: token,
   checkpointer,
+  pricingDbPath: path.join(path.dirname(cpPath), "model-pricing.sqlite"),
   runsDirectory,
   sandboxMode,
   oidc,
@@ -120,6 +133,7 @@ const server = createAgentServer({
   careerFinalExportRenderer,
   careerVerifiedJobResolver,
   projectContextBudget,
+  careerSemanticVerifier: "environment",
 });
 server.once("close", () => {
   void builtinHandle?.close();

@@ -27,6 +27,20 @@ export type CommitteeRunHost = TaskExecutionContext<StudioCommitteeTask>&{
   archiveReturned(receipt:CommitteeReturnedOutput):Promise<void>;
 };
 
+const frozenReadDetail = "Read frozen committee evidence ";
+
+function legacyAdmittedPages(task:StudioCommitteeTask,modelDetail:string){
+  // Old checkpoints can recover admissions between the original dispatch and the next run or model call.
+  let pages=0;
+  for(let index=task.events.length-1;index>=0;index--){
+    const row=task.events[index]!;
+    if(row.kind==="model"&&row.detail.startsWith(modelDetail))return pages;
+    if(row.kind==="started"||row.kind==="model")pages=0;
+    else if(row.kind==="tool_call"&&row.detail.startsWith(frozenReadDetail))pages++;
+  }
+  return 0;
+}
+
 /** Domain orchestration and deterministic wire replay, without access to the
  * writer, root ledger or unmetered provider runtime. */
 export async function executeStudioCommittee(host:CommitteeRunHost){
@@ -36,8 +50,9 @@ export async function executeStudioCommittee(host:CommitteeRunHost){
     const state=await host.checkpoint(async s=>{await host.validate(s.task);});
     return state;
   });
-  const tool=(detail:string,minimum?:ClosingReservation)=>guarded(async()=>{await host.admitTool(async s=>{
+  const tool=(detail:string,minimum?:ClosingReservation,record?: (s:Store<StudioCommitteeTask>)=>void)=>guarded(async()=>{await host.admitTool(async s=>{
     await host.validate(s.task);if(minimum)await host.planRequired(s,minimum);
+    record?.(s);
   },detail);});
   let state=await validate();const task=state.task;
   if(!state.committeeState){
@@ -51,7 +66,8 @@ export async function executeStudioCommittee(host:CommitteeRunHost){
   const prepared=state.committeeState!;
   await validateCommitteeSnapshot(prepared.snapshot);
   if(prepared.snapshot.binding.ownerId!==task.ownerId||prepared.snapshot.binding.workspaceId!==task.rootScopeKey||prepared.snapshot.authorization.grantId!==task.id)fail("invalid_committee_checkpoint",503);
-  const cached=prepared.completed.slice(),files=prepared.sources.length,pages=Math.min(8,prepared.snapshot.evidence.filter(item=>prepared.snapshot.authorization.evidenceIds.includes(item.id)).length);let cursor=0,remainingPages=0,finalRole=false;
+  const cached=prepared.completed.slice(),files=prepared.sources.length,pages=Math.min(8,prepared.snapshot.evidence.filter(item=>prepared.snapshot.authorization.evidenceIds.includes(item.id)).length);
+  let cursor=0,remainingPages=0,pagesToReplay=0,finalRole=false,replayingCached=false;
   const pageCount=(output:string)=>{if(output.length>126000)return 0;try{const raw=JSON.parse(output);return raw?.kind==="request_evidence"&&Array.isArray(raw.requests)&&raw.requests.length<=8?raw.requests.length:0;}catch{return 0;}};
   const sources=()=>guarded(()=>revalidateCommitteeSources(prepared.sources,host.broker,host.signal,tool));
   await sources();
@@ -62,16 +78,30 @@ export async function executeStudioCommittee(host:CommitteeRunHost){
     budget:{maxModelCalls:100,maxToolCalls:500,maxTurnsPerRole:4,maxCrossRounds:1,maxDurationMs:3_600_000,maxOutputCharacters:2_000_000},
     isCurrent:async()=>{await validate();return true;},
     beforeEvidenceRead:async request=>{
-      // Cached complete wires are replayed by the core, not model-dispatched.
-      // A new page batch must leave an actual assessment call plus checks.
-      const minimum=cursor<cached.length?undefined:{modelCalls:1,toolCalls:Math.max(1,remainingPages)+2*files+(finalRole?files:0)};
-      await tool(`Read frozen committee evidence ${request.evidenceId}:${request.startLine}-${request.endLine}; admitted invalid requests are charged too.`,minimum);
+      if(replayingCached&&pagesToReplay>0)pagesToReplay--;
+      else {
+        // A paused wire can still have unadmitted pages. Charge them atomically
+        // with the replay checkpoint, leaving room for the assessment and checks.
+        const minimum={modelCalls:1,toolCalls:Math.max(1,remainingPages)+2*files+(finalRole?files:0)};
+        await tool(`${frozenReadDetail}${request.evidenceId}:${request.startLine}-${request.endLine}; admitted invalid requests are charged too.`,minimum,s=>{
+          const turn=s.committeeState!.completed.at(-1)!;
+          turn.admittedPages=pageCount(turn.output)-remainingPages+1;
+        });
+      }
       remainingPages=Math.max(0,remainingPages-1);
     },
     reasoner:async(request,signal)=>guarded(async()=>{
       const wire=committeeModelRequest(request,prepared.snapshot,{allowEvidencePaging:true}),key=digest([request.role,request.stage,request.round,request.turn,wire]);
       finalRole=request.stage==="final";
-      if(cursor<cached.length){const previous=cached[cursor++]!;if(previous.key!==key)fail("committee_resume_checkpoint_mismatch");remainingPages=pageCount(previous.output);return previous.output;}
+      const modelDetail=`Committee ${request.role}/${request.stage}/${request.turn};`;
+      if(cursor<cached.length){
+        const previous=cached[cursor++]!;if(previous.key!==key)fail("committee_resume_checkpoint_mismatch");
+        replayingCached=true;remainingPages=pageCount(previous.output);
+        // A following cached decision proves this wire's entire page batch ran.
+        pagesToReplay=previous.admittedPages??(cursor<cached.length?remainingPages:Math.min(remainingPages,legacyAdmittedPages(state.task,modelDetail)));
+        return previous.output;
+      }
+      replayingCached=false;
       const mandatoryPages=request.turn===1?pages:0,minimum=committeeDecisionCost(files,mandatoryPages,finalRole);
       let actualPrompt=wire.prompt;
       await host.checkpoint(async s=>{
@@ -86,7 +116,7 @@ export async function executeStudioCommittee(host:CommitteeRunHost){
         await host.validate(task);if(Buffer.byteLength(JSON.stringify(s))>8*1024*1024)fail("task_storage_budget");
       },s=>{
         s.recent.push({kind:"studio_committee_request",key,role:request.role,stage:request.stage,round:request.round,turn:request.turn,...wire,prompt:actualPrompt});
-        event(s.task,"model",`Committee ${request.role}/${request.stage}/${request.turn}; actual send ${s.task.usage.modelCalls}, original root/runtime.`);
+        event(s.task,"model",`${modelDetail} actual send ${s.task.usage.modelCalls}, original root/runtime.`);
       });
       const started=performance.now();let response:CareerTaskModelOutput,rejected:RejectedTaskModelOutput|undefined;
       try{response=await admitted.send(actualPrompt,{signal,schema:wire.jsonSchema});}
@@ -105,7 +135,7 @@ export async function executeStudioCommittee(host:CommitteeRunHost){
       await sources();
       // Replay only complete, version-checked wire responses on explicit
       // resume. Pending/partial/failed sends are retried and charged anew.
-      await host.checkpoint(s=>{if(signal.aborted)fail("stale_task_turn");s.committeeState!.completed.push({key,output});});
+      await host.checkpoint(s=>{if(signal.aborted)fail("stale_task_turn");s.committeeState!.completed.push({key,output,admittedPages:0});});
       return output;
     }),
   });

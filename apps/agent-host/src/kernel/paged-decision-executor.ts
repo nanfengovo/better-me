@@ -36,6 +36,47 @@ type Definition<T extends PagedTask,D extends Delivery>={
   accept(store:Store<T>,result:D):void;
 };
 
+function pagedRecoveryHint(code: string): string {
+  switch (code) {
+    case "invalid_json":
+    case "invalid_jd_match_output":
+    case "invalid_interview_output":
+      return "Return one complete JSON object that matches an allowed decision schema. Check required fields, quoting, and commas.";
+    case "jd_original_requirement_changed":
+      return "Copy each jdItem verbatim from requiredItems and use each item exactly once.";
+    case "jd_requirement_coverage_incomplete":
+      return "Include one proposal for every requiredItem. Use a gap proposal for each item with insufficient evidence.";
+    case "jd_gap_must_not_claim_evidence":
+      return "For a gap, omit profileEntryId, set evidenceIds to [], and ask for the missing fact.";
+    case "jd_evidence_not_mounted":
+    case "jd_evidence_not_granted":
+      return "Cite matching IDs from citableEvidenceIds, or use read_evidence on a granted manifest handle before citing its returned ID. Use a gap when evidence is unavailable.";
+    case "jd_profile_reference_not_grounded":
+      return "Use profileEntryId only for an allowed claim backed by its own mounted citation. Otherwise omit profileEntryId.";
+    case "jd_unsupported_personal_claim":
+    case "jd_unsupported_report_claim":
+      return "Remove unsupported numbers, ownership, and production scope. Preserve the facts and qualifications in the cited passages.";
+    case "jd_full_report_required":
+      return "Include the complete report object alongside all proposals in the same match decision.";
+    case "interview_answer_quote_changed":
+      return "Use the recorded answerId and copy a nonempty, exact substring of that answer. Include each answerId once.";
+    case "interview_answer_coverage_incomplete":
+      return "Include one receipt.answers entry for every recorded user answer, even if the answer is incomplete.";
+    case "interview_answer_evidence_required":
+      return "Cite a mounted evidence ID from the same answer. If needed, page its granted answer handle before citing it.";
+    case "interview_evidence_not_mounted":
+      return "Use IDs from citableEvidenceIds. Page a granted source if more evidence is needed, or ask a gap question without citations.";
+    case "interview_unsupported_rewrite":
+      return "Rewrite only what the answer and citations support. Remove new metrics, ownership, or production scope and retain the answer's uncertainty.";
+    case "interview_receipt_required":
+      return "The human has ended the interview. Return a receipt covering every recorded answer.";
+    case "interview_finish_not_authorized":
+      return "Return one focused question. Wait for the human to end the interview before issuing a receipt.";
+    default:
+      return "Correct the rejected decision using the current phase, mounted evidence, and the required output schema.";
+  }
+}
+
 /** One shared autonomous decision loop. The domain defines what a valid
  * result or immutable page means; the Host owns all budgets and writes. */
 async function executePagedDecision<T extends PagedTask,D extends Delivery>(host:PagedDecisionHost<T>,definition:Definition<T,D>){
@@ -66,7 +107,7 @@ async function executePagedDecision<T extends PagedTask,D extends Delivery>(host
       const code=error instanceof SyntaxError?"invalid_json":error instanceof CareerTaskError?error.code:definition.invalidCode;
       const tag=`${kind}_rejected`,scope=definition.scope(state.task);
       const rejected=state.recent.filter(item=>item!==null&&typeof item==="object"&&"kind" in item&&item.kind===tag&&Object.entries(scope).every(([key,value])=>(item as Record<string,unknown>)[key]===value)).length;
-      await host.checkpoint(s=>{s.recent.push({kind:tag,...scope,code});event(s.task,"decision",definition.rejectionDetail(code));});
+      await host.checkpoint(s=>{s.recent.push({kind:tag,...scope,code,recoveryHint:pagedRecoveryHint(code)});event(s.task,"decision",definition.rejectionDetail(code));});
       if(rejected>=2)fail("decision_repair_exhausted",422);
       continue;
     }
@@ -102,7 +143,7 @@ const mockInterview:Definition<MockInterviewTask,Exclude<ReturnType<typeof inter
   invalidCode:"invalid_interview_output",rejectionDetail:code=>`Rejected interview output: ${code}; full output retained.`,
   modelDetail:task=>`mock_interview ${task.interview.phase} send ${task.usage.modelCalls}; same parent root/runtime/ledger.`,
   readDetail:"Read one exact frozen parent/answer evidence page for this interview.",pageDetail:item=>`Exact interview evidence page retained: ${item.id}`,
-  accept(s,result){const task=s.task,reply={id:`msg_${randomUUID()}`,role:"assistant" as const,content:result.kind==="question"?result.content:interviewReceiptText(result.receipt),createdAt:date()};
+  accept(s,result){const task=s.task,reply={id:`msg_${randomUUID()}`,role:"assistant" as const,content:result.kind==="question"?result.content:interviewReceiptText(result.receipt,task.interview),createdAt:date()};
     task.conversation.messages.push(reply);task.reply=reply;delete task.partialOutput;
     if(result.kind==="question"){hold(s,"awaiting_answer");event(task,"question","One interview question is ready; next answer or finish requires a new explicit human action.");}
     else{task.interview.receipt=result.receipt;hold(s,"completed");event(task,"receipt","Human-ended interview receipt covers all recorded answers; no ability certification, automatic resume edit or FactBase write.");}},

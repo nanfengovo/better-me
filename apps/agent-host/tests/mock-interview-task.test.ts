@@ -4,7 +4,9 @@ import os from "node:os";
 import path from "node:path";
 import { mkdtemp,rm } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
-import { careerRuntimeBinding,type MockInterviewTask,type MockInterviewTaskCreate,type JdMatchTask } from "@better-me/agent-contracts";
+import { careerRuntimeBinding,MockInterviewTaskSchema,mockInterviewMode,type MockInterviewTask,type MockInterviewTaskCreate,type JdMatchTask } from "@better-me/agent-contracts";
+import { digest } from "../src/tasks/evidence.js";
+import { interviewPrompt,interviewReceiptText } from "../src/kernel/mock-interview.js";
 import { AgentTaskKernel,type CareerTaskRuntime } from "../src/kernel/service.js";
 import { readPrivateJson } from "../src/identity/private-json.js";
 import { recordProviderObservation } from "../src/tasks/provider-observation.js";
@@ -14,7 +16,7 @@ const focus={question:"请说明接口异常重试的测试边界？",gapItem:"�
 const command=(task:MockInterviewTask)=>({expectedRevision:task.revision,sourceFingerprint:task.sourceFingerprint,runtimeBinding:task.runtimeBinding,consent:true as const});
 async function read(kernel:AgentTaskKernel,id:string){const task=await kernel.readTask(id);assert.equal(task.kind,"mock_interview");return task as MockInterviewTask;}
 async function settled(kernel:AgentTaskKernel,id:string){for(let i=0;i<300;i++){const task=await read(kernel,id);if(task.status!=="running")return task;await delay(5);}throw Error("Interview did not settle");}
-type Context={phase:string;conversation:{messages:{id:string;role:string;content:string}[]};evidence:{id:string;sourceId:string;excerpt:string;startOffset:number;endOffset:number}[];evidenceManifest:{handle:string;sourceId:string}[]};
+type Context={phase:string;conversation:{messages:{id:string;role:string;content:string}[]};evidence:{id:string;sourceId:string;excerpt:string;startOffset:number;endOffset:number}[];evidenceManifest:{handle:string;sourceId:string}[];observations:{kind:string;phase?:string;turn?:number;code?:string;recoveryHint?:string}[]};
 const context=(prompt:string)=>JSON.parse(prompt.split("\n\n").at(-1)!) as Context;
 const question=(state:Context,content="你如何区分重试成功和重复提交？")=>JSON.stringify({kind:"question",content,evidenceIds:state.evidence.filter(item=>item.sourceId.startsWith("claim:")).map(item=>item.id)});
 const receipt=(state:Context)=>({kind:"receipt",receipt:{summary:"仅评估本次合成作答，事实仍待核实。",answers:state.conversation.messages.filter(message=>message.role==="user").map(message=>({answerId:message.id,quote:message.content,assessment:"partial",gap:"需要说明测试观察与未覆盖边界。",improvedExpression:message.content,evidenceIds:state.evidence.filter(item=>item.sourceId===`answer:${message.id}`).map(item=>item.id)})),nextSteps:["补充测试环境中的可核对证据。"]}});
@@ -46,10 +48,10 @@ test("a real interview child freezes parent sources, asks multiple turns and onl
   const saved=await readPrivateJson(path.join(directory,`${task.id}.json`)) as {recent:{output?:string}[]};assert.equal(saved.recent.filter(item=>item.output).length,4);
 });
 
-test("wrong parent kind, changed parent snapshot, runtime, scope and child budget cannot create fresh interview authority",async t=>{
+test("wrong parent kind, changed parent snapshot, scope and child budget cannot create fresh interview authority",async t=>{
   const {kernel}=await fixture(t),p=await parent(kernel);
   await assert.rejects(kernel.createTask({...input(p,"changed"),parentSourceFingerprint:"changed"},access),/interview_parent_source_changed/);
-  await assert.rejects(kernel.createTask({...input(p,"runtime"),runtimeBinding:{...binding,id:"other"}},access),/root_runtime_binding_changed/);
+  const mixed=await kernel.createTask({...input(p,"runtime"),runtimeBinding:{...binding,id:"other"}},access);assert.equal(mixed.rootTaskId,p.rootTaskId);assert.equal(mixed.runtimeBinding.id,"other");
   await assert.rejects(kernel.createTask({...input(p,"scope"),rootScopeKey:"other-scope"},access),/root_scope_changed/);
   await assert.rejects(kernel.createTask({...input(p,"budget"),budget:{maxModelCalls:500,maxToolCalls:2000,maxActiveMs:600000}},access),/child_budget_must_inherit_root/);
   let task=await kernel.createTask(input(p),access);
@@ -78,9 +80,20 @@ test("premature receipts, changed answer quotes and unsupported rewrite metrics 
   const runtime:CareerTaskRuntime={runtimeFingerprint:"synthetic-generation",reasoner:async prompt=>{
     calls++;const state=context(prompt);
     if(calls===1)return JSON.stringify(receipt(state));
+    if(calls===2){
+      const rejected=state.observations.find(row=>row.code==="interview_finish_not_authorized");
+      assert.equal(rejected?.phase,"interview");assert.equal(rejected?.turn,1);
+      assert.match(rejected?.recoveryHint??"",/one focused question.*human to end/i);
+    }
     if(state.phase==="interview")return question(state);
     const result=receipt(state);if(calls===4)result.receipt.answers[0]!.quote="原答中不存在";
-    if(calls===5)result.receipt.answers[0]!.improvedExpression="主导生产上线，提高性能 80%。";
+    if(calls===5){
+      const rejected=state.observations.find(row=>row.code==="interview_answer_quote_changed");
+      assert.equal(rejected?.phase,"evaluation");
+      assert.match(rejected?.recoveryHint??"",/answerId.*exact substring/i);
+      result.receipt.answers[0]!.improvedExpression="主导生产上线，提高性能 80%。";
+    }
+    if(calls===6)assert.match(state.observations.find(row=>row.code==="interview_unsupported_rewrite")?.recoveryHint??"",/remove new metrics.*retain the answer's uncertainty/i);
     return JSON.stringify(result);
   }};
   await kernel.run(task.id,"start",command(task),runtime,access);task=await settled(kernel,task.id);assert.equal(calls,2);assert.equal(task.status,"awaiting_answer");
@@ -91,17 +104,29 @@ test("premature receipts, changed answer quotes and unsupported rewrite metrics 
   assert.equal(task.status,"completed",task.error);assert.equal(calls,6);assert.equal(task.rootLedger!.usage.modelCalls,6);assert.doesNotMatch(task.reply!.content,/80%/);
 });
 
-test("interview reads exact UTF-16 manifest pages with every model/read charged and no source truncation",async t=>{
+test("interview keeps an exact UTF-16 page through repair and releases the pin on the next answer",async t=>{
   const {kernel}=await fixture(t),long="边界😀\r\n"+"完整背景。".repeat(2000)+"稀有异常处理尾部-END";
   const claims=Object.fromEntries(Array.from({length:10},(_,i)=>[`claim-${i}`,i===9?long:"C# 接口异常重试测试。"]));
   const p=await parent(kernel,"paging",claims);let task=await kernel.createTask(input(p),access),calls=0;
   const offset=long.indexOf("稀有异常");
-  await kernel.run(task.id,"start",command(task),{runtimeFingerprint:"synthetic-generation",reasoner:async prompt=>{
-    calls++;const state=context(prompt);assert.equal(state.evidenceManifest.length,10);
+  const runtime:CareerTaskRuntime={runtimeFingerprint:"synthetic-generation",reasoner:async prompt=>{
+    calls++;const state=context(prompt);
+    if(calls===4){
+      assert.equal(state.evidenceManifest.length,11);
+      assert.ok(!state.evidence.some(item=>item.sourceId==="claim:claim-9"&&item.startOffset===offset));
+      return question(state);
+    }
+    assert.equal(state.evidenceManifest.length,10);
     if(calls===1){assert.ok(state.evidence.length<=6);assert.ok(!state.evidence.some(item=>item.excerpt.endsWith("尾部-END")));return JSON.stringify({kind:"read_evidence",handle:state.evidenceManifest.find(item=>item.sourceId==="claim:claim-9")!.handle,offset,length:4000});}
-    const page=state.evidence.find(item=>item.sourceId==="claim:claim-9"&&item.startOffset===offset)!;assert.equal(page.excerpt,long.slice(offset));assert.equal(page.endOffset,long.length);
+    const page=state.evidence.find(item=>item.sourceId==="claim:claim-9"&&item.startOffset===offset);assert.ok(page, "the exact requested passage is still mounted");
+    assert.equal(page.excerpt,long.slice(offset));assert.equal(page.endOffset,long.length);
+    if(calls===2)return "Malformed reply that needs repair";
+    assert.match(state.observations.find(row=>row.code==="invalid_json")?.recoveryHint??"",/one complete JSON object.*required fields/i);
     return JSON.stringify({kind:"question",content:"这段材料中的异常场景，你实际验证了哪些？",evidenceIds:[page.id]});
-  }},access);task=await settled(kernel,task.id);assert.equal(task.status,"awaiting_answer",task.error);assert.equal(calls,2);assert.equal(task.usage.toolCalls,1);assert.equal(task.rootLedger!.usage.modelCalls,2);assert.equal(task.matching.sessionClaims["claim-9"],long);
+  }};
+  await kernel.run(task.id,"start",command(task),runtime,access);task=await settled(kernel,task.id);assert.equal(task.status,"awaiting_answer",task.error);assert.equal(calls,3);
+  await kernel.run(task.id,"answer",{...command(task),interviewAction:"answer",message:{id:"paging-answer",role:"user",content:"只验证了 C# 接口的异常重试。"}},runtime,access);
+  task=await settled(kernel,task.id);assert.equal(task.status,"awaiting_answer",task.error);assert.equal(calls,4);assert.equal(task.usage.toolCalls,1);assert.equal(task.rootLedger!.usage.modelCalls,4);assert.equal(task.matching.sessionClaims["claim-9"],long);
 });
 
 test("parent group stop fences late interview output without refund and exhausted root prevents another child",async t=>{
@@ -127,4 +152,52 @@ test("Host restart, incomplete and oversized interview outputs preserve complete
     const output="完整面试输出。".repeat(22000)+"INTERVIEW-END";
     await kernel.run(task.id,"resume",command(task),{runtimeFingerprint:"same",reasoner:async()=>{calls++;return output;}},access);task=await settled(kernel,task.id);assert.equal(task.error,"decision_output_budget");assert.equal((await kernel.readOutput(task.id,task.outputArtifacts![0]!.id)).text,output);assert.equal(calls,3);assert.equal(task.rootLedger!.usage.modelCalls,3);
   }finally{finish.resolve("late");await kernel.close();await rm(directory,{recursive:true,force:true});}
+});
+
+test("English behavioral sessions get their own identity, English prompt and receipt, while legacy zh/technical stays byte-identical and grounded",async t=>{
+  const {kernel}=await fixture(t),p=await parent(kernel);
+  const zh=await kernel.createTask(input(p,"mode-zh"),access);
+  assert.equal(zh.sourceFingerprint,digest([p.id,p.sourceFingerprint,focus]),"legacy fingerprint formula is unchanged");
+  assert.ok(!("interviewLanguage" in zh.interview)&&!("interviewTrack" in zh.interview),"default mode is not persisted");
+  const explicitDefault=await kernel.createTask({...input(p,"mode-zh"),interviewLanguage:"zh",interviewTrack:"technical"},access);
+  assert.equal(explicitDefault.id,zh.id,"explicit defaults canonicalize to the legacy idempotent input");assert.equal(explicitDefault.sourceFingerprint,zh.sourceFingerprint);
+  const legacy=MockInterviewTaskSchema.parse(JSON.parse(JSON.stringify(zh)));assert.deepEqual(mockInterviewMode(legacy.interview),{interviewLanguage:"zh",interviewTrack:"technical"});
+  const legacyPrompt=interviewPrompt(legacy,[],[]);
+  assert.ok(legacyPrompt.startsWith("You are BetterMe's strict but fair technical mock interviewer. The Host fixes the task phase."));assert.doesNotMatch(legacyPrompt,/LANGUAGE:|STAR|interviewLanguage/);
+  assert.match(interviewReceiptText({summary:"s",answers:[],nextSteps:["n"]},legacy.interview),/^# 面试攻防评估回执/);
+
+  let task=await kernel.createTask({...input(p,"mode-en"),interviewLanguage:"en",interviewTrack:"behavioral"},access);
+  assert.notEqual(task.sourceFingerprint,zh.sourceFingerprint);assert.notEqual(task.id,zh.id);
+  assert.equal(task.sourceFingerprint,digest([p.id,p.sourceFingerprint,focus,{interviewLanguage:"en",interviewTrack:"behavioral"}]));
+  assert.equal(task.interview.interviewLanguage,"en");assert.equal(task.interview.interviewTrack,"behavioral");
+  const technicalEn=await kernel.createTask({...input(p,"mode-en-tech"),interviewLanguage:"en"},access);
+  assert.ok(![zh.sourceFingerprint,task.sourceFingerprint].includes(technicalEn.sourceFingerprint));assert.ok(!("interviewTrack" in technicalEn.interview));
+  await assert.rejects(kernel.createTask({...input(p,"mode-en"),interviewLanguage:"en",interviewTrack:"mixed"},access),/idempotency_conflict/);
+
+  let calls=0;const answer="I verified retry behavior only in the test environment; I did not own the production rollout.";
+  const runtime:CareerTaskRuntime={runtimeFingerprint:"synthetic-generation",reasoner:async prompt=>{
+    calls++;const state=context(prompt) as Context&{interviewLanguage?:string;interviewTrack?:string};
+    assert.match(prompt,/strict but fair behavioral \(STAR\) mock interviewer/);assert.match(prompt,/entire interview in natural professional English/);
+    assert.match(prompt,/cross-cultural or global team collaboration, conflict resolution, stakeholder management, and failure and learning/);
+    assert.match(prompt,/never translate or paraphrase a quote/);assert.match(prompt,/EVERY user answer/);
+    assert.equal(state.interviewLanguage,"en");assert.equal(state.interviewTrack,"behavioral");
+    if(state.phase==="interview")return question(state,"Tell me about a time you had to align a stakeholder on test scope. What was the situation and what did you personally do?");
+    const result=receipt(state);
+    result.receipt.summary="Coaching on this synthetic answer only; facts remain unverified.";
+    result.receipt.answers[0]!.gap="The Result is missing: what did you observe after the retry check?";
+    result.receipt.nextSteps=["Add one observed outcome from the test environment."];
+    if(calls===3)result.receipt.answers[0]!.improvedExpression="I led the production rollout and cut retry failures by 80%.";
+    if(calls===4){assert.match(state.observations.find(row=>row.code==="interview_unsupported_rewrite")?.recoveryHint??"",/remove new metrics/i);result.receipt.answers[0]!.improvedExpression=answer;}
+    return JSON.stringify(result);
+  }};
+  await kernel.run(task.id,"start",command(task),runtime,access);task=await settled(kernel,task.id);
+  assert.equal(task.status,"awaiting_answer",task.error);assert.match(task.reply!.content,/^Tell me about a time/);
+  await kernel.run(task.id,"answer",{...command(task),interviewAction:"answer",message:{id:"en-answer-1",role:"user",content:answer}},runtime,access);task=await settled(kernel,task.id);
+  await kernel.run(task.id,"answer",{...command(task),interviewAction:"finish"},runtime,access);task=await settled(kernel,task.id);
+  assert.equal(task.status,"completed",task.error);assert.equal(calls,4,"unsupported English rewrite was rejected and repaired on the same ledger");
+  assert.match(task.reply!.content,/^# Mock Interview Assessment Receipt/);assert.match(task.reply!.content,/## Answer en-answer-1 · partial/);assert.match(task.reply!.content,/Quoted answer: I verified retry behavior/);
+  assert.match(task.reply!.content,/## Next practice/);assert.doesNotMatch(task.reply!.content,/面试攻防评估回执|80%/);
+  assert.equal(task.interview.receipt!.answers[0]!.quote,answer);
+  const mixed=MockInterviewTaskSchema.parse({...JSON.parse(JSON.stringify(zh)),interview:{...zh.interview,interviewLanguage:"en",interviewTrack:"mixed"}});
+  assert.match(interviewPrompt(mixed,[],[]),/fixed this turn \(1\) as technical/);assert.match(interviewPrompt({...mixed,turn:2},[],[]),/fixed this turn \(2\) as behavioral/);
 });

@@ -232,3 +232,26 @@ test(
     }
   },
 );
+
+test("concurrent backend() probe preserves admission until failure", async (context) => {
+  const data = await fixture(context, "success");
+  try {
+    assert.equal((await data.engine.backend("local")).ready, true);
+    const secondPoll = data.engine.backend("local");
+    const runResult = await data.engine.run({
+      request: data.request,
+      source: data.source,
+      signal: AbortSignal.timeout(4000),
+      progress: async () => {},
+      modelCall: async (_prompt, complete) => {
+        await delay(200);
+        return complete(new AbortController().signal);
+      },
+    });
+    assert.equal((await secondPoll).ready, true);
+    assert.deepEqual(runResult.mono, data.source);
+  } finally {
+    context.mock.restoreAll();
+    await fs.rm(data.directory, { recursive: true, force: true });
+  }
+});

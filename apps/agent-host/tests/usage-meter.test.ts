@@ -56,7 +56,7 @@ test("ModelUsageMeter persists same-day usage to private JSON across restarts an
   try {
     let now = new Date(2026, 10, 18, 10, 0);
     const first = new ModelUsageMeter({ now: () => now, filePath });
-    first.begin("deepseek-chat", "model")({ ok: true, usage: { inputTokens: 100, outputTokens: 25 } });
+    first.begin("deepseek-chat", "model")({ ok: true, usage: { inputTokens: 100, outputTokens: 25, cachedInputTokens: 40 } });
     await first.flush();
 
     const reopenedSameDay = new ModelUsageMeter({ now: () => new Date(2026, 10, 18, 18, 0), filePath });
@@ -65,12 +65,30 @@ test("ModelUsageMeter persists same-day usage to private JSON across restarts an
     assert.equal(sameDaySnap.models[0]?.inputTokens, 100);
     assert.equal(sameDaySnap.models[0]?.outputTokens, 25);
 
+    assert.equal(sameDaySnap.recentCalls?.[0]?.cachedInputTokens, 40);
+    assert.equal(sameDaySnap.history?.[0]?.estimatedCostUsd, 0.000047);
+    const persisted = JSON.parse(await fs.readFile(filePath, "utf8"));
+    assert.equal(persisted.recentCalls[0].cachedInputTokens, 40);
+    assert.equal(persisted.history[0].estimatedCostUsd, 0.000047);
+
     now = new Date(2026, 10, 19, 8, 0);
     const nextDay = new ModelUsageMeter({ now: () => now, filePath });
     assert.deepEqual(nextDay.snapshot().models, []);
     assert.equal(nextDay.snapshot().history?.length, 1);
     assert.equal(nextDay.snapshot().history?.[0]?.day, "2026-11-18");
     assert.equal(nextDay.snapshot().history?.[0]?.inputTokens, 100);
+    assert.equal(nextDay.snapshot().history?.[0]?.estimatedCostUsd, 0.000047);
+
+    // A legacy snapshot can archive costs using its existing model telemetry.
+    delete persisted.recentCalls[0].cachedInputTokens;
+    delete persisted.history[0].estimatedCostUsd;
+    await fs.writeFile(filePath, JSON.stringify(persisted));
+    assert.equal(new ModelUsageMeter({ now: () => now, filePath }).snapshot().history?.[0]?.estimatedCostUsd, 0.000047);
+
+    // A stored estimate is retained even if the reference catalog changes.
+    persisted.history[0].estimatedCostUsd = 0.000042;
+    await fs.writeFile(filePath, JSON.stringify(persisted));
+    assert.equal(new ModelUsageMeter({ now: () => now, filePath }).snapshot().history?.[0]?.estimatedCostUsd, 0.000042);
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
   }

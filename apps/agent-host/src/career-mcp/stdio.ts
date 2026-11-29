@@ -33,11 +33,24 @@ export async function createReviewedStdioTransport(input: { spec: ReviewedStdioS
     if (/^(?:ba|z|fi|k|c)?sh(?:\.exe)?$|^(?:cmd|powershell|pwsh)(?:\.exe)?$/i.test(path.basename(command))) throw new Error();
     if (await digestFile(command) !== spec.executableHash) throw new Error();
     for (const artifact of spec.artifacts) if (!path.isAbsolute(artifact.path) || !/^[a-f0-9]{64}$/.test(artifact.hash) || await digestFile(await fs.realpath(artifact.path)) !== artifact.hash) throw new Error();
+    const forbiddenExact = new Set<string>([
+      "/Users",
+      "/home",
+      "/tmp",
+      "/private/tmp",
+      "/var/tmp",
+      "/private/var/tmp",
+    ]);
+    for (const candidate of [os.homedir(), os.tmpdir(), "/tmp", "/var/tmp"]) {
+      forbiddenExact.add(path.resolve(candidate));
+      const resolved = await fs.realpath(candidate).catch(() => undefined);
+      if (resolved) forbiddenExact.add(resolved);
+    }
     reads = [...new Set((await Promise.all([...spec.allowedReadPaths, ...spec.artifacts.map(artifact => artifact.path), command].map(async selected => {
       if (!path.isAbsolute(selected)) throw new Error();
       const real = await fs.realpath(selected);
-      // Explicit files/subtrees, never a root/home/workspace-wide implicit grant.
-      if (real === path.parse(real).root || real === os.homedir() || real === "/Users" || real === "/home" || real === os.tmpdir() || real === "/private/tmp") throw new Error();
+      // Explicit files/subtrees, never a root/home/workspace-wide/tmpdir implicit grant.
+      if (real === path.parse(real).root || forbiddenExact.has(real) || forbiddenExact.has(path.resolve(selected))) throw new Error();
       // Dynamic loaders may open a reviewed symlink spelling before the real
       // path. Both remain scoped to this explicitly selected subtree/file.
       return [path.resolve(selected), real];

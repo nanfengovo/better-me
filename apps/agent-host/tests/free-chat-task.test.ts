@@ -232,3 +232,102 @@ test("configured provider observations bind to each returned wire and stay out o
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+test("free_chat accepts clarification_bundle and next_steps cards with zero tool execution and rejects empty bundles", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "betterme-free-chat-clarify-"));
+  const kernel = new AgentTaskKernel({ ownerId: "synthetic-owner", directory });
+  try {
+    let task = await kernel.createTask(input("synthetic-chat-clarify-1"), access);
+    let calls = 0;
+    await kernel.run(
+      task.id,
+      "start",
+      command(task),
+      {
+        runtimeFingerprint: "same-native-generation",
+        reasoner: async () => {
+          if (++calls === 1) {
+            return JSON.stringify({
+              kind: "reply",
+              content: "空问题应被契约拒绝",
+              actions: [{ type: "clarification_bundle", title: "无效卡片", questions: [] }],
+            });
+          }
+          return JSON.stringify({
+            kind: "reply",
+            content: "先给初步判断，请确认以下关键约束。",
+            actions: [
+              {
+                type: "clarification_bundle",
+                title: "确认求职底线",
+                questions: [
+                  {
+                    id: "q1",
+                    prompt: "能否接受出差？",
+                    selection: "single",
+                    options: [{ id: "no", label: "不出差" }],
+                  },
+                ],
+              },
+              {
+                type: "next_steps",
+                title: "下一步建议",
+                items: [{ id: "s1", label: "简历重构对照", prompt: "用表格输出简历重构建议" }],
+              },
+            ],
+          });
+        },
+      },
+      access,
+    );
+    task = await settled(kernel, task.id);
+    assert.equal(task.status, "awaiting_answer", task.error);
+    assert.equal(task.usage.modelCalls, 2);
+    assert.equal(task.usage.toolCalls, 0);
+    const clarify = task.reply!.actions!.find((card) => card.type === "clarification_bundle");
+    const nextSteps = task.reply!.actions!.find((card) => card.type === "next_steps");
+    assert.ok(clarify && clarify.type === "clarification_bundle");
+    assert.equal(clarify.questions[0]!.allowFreeText, true);
+    assert.equal(clarify.questions[0]!.canSkip, true);
+    assert.ok(nextSteps && nextSteps.type === "next_steps");
+    assert.equal(nextSteps.items[0]!.label, "简历重构对照");
+  } finally {
+    await kernel.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("free_chat repairs Markdown pipe escapes in JSON strings and accepts strategy_briefing cards with zero side effects", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "betterme-free-chat-strategy-"));
+  const kernel = new AgentTaskKernel({ ownerId: "synthetic-owner", directory });
+  try {
+    let task = await kernel.createTask(input("synthetic-chat-strategy-1"), access);
+    let calls = 0;
+    await kernel.run(
+      task.id,
+      "start",
+      command(task),
+      {
+        runtimeFingerprint: "same-native-generation",
+        reasoner: async () => {
+          calls++;
+          // Intentionally emit single-backslash `\|` inside a JSON string (common LLM Markdown table bug)
+          return `{"kind":"reply","content":"| 模块 | 原文问题 |\\n| --- | --- |\\n| 页眉 | 包含 Male \\| Age: 24 |","actions":[{"type":"strategy_briefing","title":"90 天无差旅外企方案","executiveSummary":"先封死背调口径，再分三层投递。","anchors":[{"label":"现实底线","value":"18K+","detail":"去高标价跑起面试量"}],"riskChecklist":["离职证明只写协商一致解除"],"bilingualScripts":[{"scenario":"协商解除","en":"Due to business restructuring, we reached a mutual separation.","zh":"因业务线调整，双方友好协商一致解除。"}],"pathMatrix":[{"tier":"中小欧美外企","targetProfile":"20-200 人研发","salaryRange":"18-24K","workMode":"每周 1-2 天居家","tactic":"技术官直筛"}],"resumeRefactor":[{"section":"页眉","issue":"含照片与薪资","action":"删除照片与薪资"}],"phases":[{"window":"第 1-2 周","title":"止损与重构","actions":"锁离职证明并压至 2 页","gate":"证明合规后再投递"}]}]}`;
+        },
+      },
+      access,
+    );
+    task = await settled(kernel, task.id);
+    assert.equal(task.status, "awaiting_answer", task.error);
+    assert.equal(calls, 1, "JSON envelope escape repair must prevent unnecessary model retries");
+    assert.equal(task.usage.modelCalls, 1);
+    assert.equal(task.usage.toolCalls, 0);
+    assert.ok(task.reply!.content.includes("Male \\| Age: 24"));
+    const briefing = task.reply!.actions!.find((card) => card.type === "strategy_briefing");
+    assert.ok(briefing && briefing.type === "strategy_briefing");
+    assert.equal(briefing.anchors[0]!.value, "18K+");
+  } finally {
+    await kernel.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});

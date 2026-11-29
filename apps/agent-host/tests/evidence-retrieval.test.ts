@@ -59,6 +59,31 @@ test("lossless passage partition preserves CRLF, long-line tails, emoji and exac
   assert.equal(chunks.at(-1)!.endOffset,full.length);
 });
 
+test("multi-paragraph passages fill the character budget while preserving absolute UTF-16 coordinates", () => {
+  const maxChars = EVIDENCE_RETRIEVAL_POLICY.passageChars;
+  const paragraphs = Array.from({ length: 16 }, (_, index) => `段落 ${index} 😀 ${"保留来源细节".repeat(54)}\r\n \t\r\n`);
+  const prefix = "前置证据😀\r\n", excerpt = paragraphs.join(""), full = prefix + excerpt;
+  const item = evidence("source", "paragraphs", "合成段落", full, 1, undefined, prefix.length);
+  assert.ok(excerpt.length > maxChars * 2);
+
+  const pages = evidencePassages(item, maxChars);
+  assert.equal(pages.length, 3);
+  assert.equal(pages.map(page => page.excerpt).join(""), excerpt);
+  let offset = prefix.length;
+  for (const [index, page] of pages.entries()) {
+    assert.equal(page.startOffset, offset);
+    assert.equal(page.endOffset, offset + page.excerpt.length);
+    assert.equal(page.excerpt, full.slice(page.startOffset, page.endOffset));
+    assert.equal(page.startLine, full.slice(0, page.startOffset).split("\n").length);
+    assert.equal(page.endLine, full.slice(0, page.endOffset).split("\n").length);
+    assert.ok(page.excerpt.endsWith("\r\n \t\r\n"));
+    assert.ok(page.excerpt.length <= maxChars);
+    if (index < pages.length - 1) assert.ok(page.excerpt.length + Math.max(...paragraphs.map(text => text.length)) > maxChars);
+    offset = page.endOffset!;
+  }
+  assert.equal(offset, full.length);
+});
+
 test("Top-K projection pins complete personal corrections/explicit pages and manifests every collected source without mutating it",()=>{
   const current=task();
   current.evidence=Array.from({length:12},(_,i)=>evidence("source",`material:m${i}`,`合成材料${i}`,i===0?"Redis 缓存击穿。":"仅设计材料，不是个人贡献。"));

@@ -9,7 +9,7 @@ import { investigationSnapshot } from "./project-investigation.js";
 import type { JournalProjection } from "./project-context-compiler.js";
 export type ProjectReadBatch = { requests: Extract<ProjectUnderstandingTaskDecision,{kind:"read"}>["requests"]; cursor: number; unchangedReads: number; inFlight?: number };
 export type ProjectExecution = { forceSynthesis: boolean; modelPending?: boolean; repairs: number; batch?: ProjectReadBatch };
-export type ProjectTaskState={agentContextFloor:number;recentContextFloor:number;turnToolStart:number;investigationStart?:number;quoteRequest?:string;quoteObservationStart?:number;quoteKeepUnderstanding?:boolean;receipts:Record<string,{fingerprint:string}>;directories?:UnderstandingProtocolState["directories"];execution?:ProjectExecution};
+export type ProjectTaskState={agentContextFloor:number;recentContextFloor:number;turnToolStart:number;excludedMessageIds?:string[];revokedQuoteRanges?:UnderstandingProtocolState["revokedQuoteRanges"];investigationStart?:number;quoteRequest?:string;quoteObservationStart?:number;quoteKeepUnderstanding?:boolean;receipts:Record<string,{fingerprint:string}>;directories?:UnderstandingProtocolState["directories"];execution?:ProjectExecution};
 export type ProjectStore={task:ProjectUnderstandingTask;recent:unknown[];exposedEvidenceIds?:string[];projectState?:ProjectTaskState};
 const now=()=>new Date().toISOString();
 const fail=(code:string):never=>{throw new CareerTaskError(code,422);};
@@ -37,7 +37,7 @@ export function resumeProjectTurn(s:ProjectStore,turn:UnderstandingTurnInput){
   meta.receipts[digest(turn.idempotencyKey)]={fingerprint:digest(turn)};
 }
 export function protocolState(s:ProjectStore):UnderstandingProtocolState{
-  const p=projectPrivate(s);return {session:s.task.project,agentContextFloor:p.agentContextFloor,directories:p.directories,citableEvidenceIds:s.exposedEvidenceIds??[]};
+  const p=projectPrivate(s);return {session:s.task.project,agentContextFloor:p.agentContextFloor,excludedMessageIds:p.excludedMessageIds,revokedQuoteRanges:p.revokedQuoteRanges,directories:p.directories,citableEvidenceIds:s.exposedEvidenceIds??[]};
 }
 export function projectReplay(s:ProjectStore,turn:UnderstandingTurnInput){
   const receipts=projectPrivate(s).receipts,key=digest(turn.idempotencyKey),receipt=Object.hasOwn(receipts,key)?receipts[key]:undefined;if(!receipt)return false;
@@ -69,17 +69,23 @@ export function invalidateProject(s:ProjectStore,clearUnderstanding=true){
   meta.agentContextFloor=session.messages.length;meta.recentContextFloor=s.recent.length;meta.directories=[];delete meta.execution;delete meta.investigationStart;s.exposedEvidenceIds=[];
 }
 export function activeProjectEvidence(s:ProjectStore){
-  const active=new Set(s.task.project.grants.filter(grant=>!grant.revokedAt).map(grant=>grant.id));
-  const messages=new Set(projectProtocol(s).contextMessages(protocolState(s)).map(message=>message.id));
-  return s.task.project.evidence.filter(item=>item.grantId==="conversation"?messages.has(item.path):active.has(item.grantId));
+  return projectProtocol(s).contextEvidence(protocolState(s));
 }
 function careerEvidence(item:UnderstandingEvidence):CareerTaskEvidence{return {...item,kind:item.grantId==="conversation"?"user_statement":"source",sourceId:item.grantId,label:item.path};}
-function understandingEvidence(item:CareerTaskEvidence):UnderstandingEvidence{return {id:item.id,grantId:item.sourceId,path:item.path!,hash:item.hash,startLine:item.startLine!,endLine:item.endLine!,excerpt:item.excerpt,collectedAt:now(),startOffset:item.startOffset,endOffset:item.endOffset,sourceLength:item.sourceLength};}
+function understandingEvidence(item:CareerTaskEvidence):UnderstandingEvidence{return {id:item.id,grantId:item.sourceId,path:item.path!,hash:item.hash,startLine:item.startLine!,endLine:item.endLine!,excerpt:item.excerpt,collectedAt:now(),startOffset:item.startOffset,endOffset:item.endOffset,sourceLength:item.sourceLength,...(item.offlineVerifiable!==undefined?{offlineVerifiable:item.offlineVerifiable}:{}),...(item.snapshotStatus?{snapshotStatus:item.snapshotStatus}:{}),...(item.verificationBasis?{verificationBasis:item.verificationBasis}:{}),...(item.pinnedCommitSha?{pinnedCommitSha:item.pinnedCommitSha}:{}),...(item.branch?{branch:item.branch}:{}),...(item.pageNumber!==undefined?{pageNumber:item.pageNumber}:{}),...(item.sectionTitle?{sectionTitle:item.sectionTitle}:{}),...(item.readCoverage?{readCoverage:item.readCoverage}:{}),...(item.revokedSource!==undefined?{revokedSource:item.revokedSource}:{})};}
 export function collectProjectEvidence(s:ProjectStore,item:UnderstandingEvidence){
   const previous=s.task.project.evidence.find(value=>value.id===item.id);
   if(previous){
     if(previous.hash!==item.hash||previous.excerpt!==item.excerpt||previous.grantId!==item.grantId||previous.path!==item.path)fail("evidence_identity_conflict");
     for(const key of ["startOffset","endOffset","sourceLength"] as const)if(previous[key]===undefined&&item[key]!==undefined)previous[key]=item[key];
+    if(previous.offlineVerifiable===undefined&&item.offlineVerifiable!==undefined)previous.offlineVerifiable=item.offlineVerifiable;
+    if(previous.snapshotStatus===undefined&&item.snapshotStatus!==undefined)previous.snapshotStatus=item.snapshotStatus;
+    if(previous.verificationBasis===undefined&&item.verificationBasis!==undefined)previous.verificationBasis=item.verificationBasis;
+    if(previous.pinnedCommitSha===undefined&&item.pinnedCommitSha!==undefined)previous.pinnedCommitSha=item.pinnedCommitSha;
+    if(previous.branch===undefined&&item.branch!==undefined)previous.branch=item.branch;
+    if(previous.pageNumber===undefined&&item.pageNumber!==undefined)previous.pageNumber=item.pageNumber;
+    if(previous.sectionTitle===undefined&&item.sectionTitle!==undefined)previous.sectionTitle=item.sectionTitle;
+    if(previous.readCoverage===undefined&&item.readCoverage!==undefined)previous.readCoverage=item.readCoverage;
     return;
   }
   if(s.task.project.evidence.length>=1000||s.task.project.evidence.reduce((sum,value)=>sum+value.excerpt.length,0)+item.excerpt.length>1_000_000)fail("task_evidence_budget");
@@ -87,7 +93,7 @@ export function collectProjectEvidence(s:ProjectStore,item:UnderstandingEvidence
 }
 export function projectContext(s:ProjectStore){
   const eligible=activeProjectEvidence(s),files=eligible.filter(item=>item.grantId!=="conversation").map(careerEvidence);
-  const session=s.task.project,lastUser=session.messages.filter(message=>message.role==="user").at(-1)?.text??"";
+  const session=s.task.project,lastUser=projectProtocol(s).contextMessages(protocolState(s)).filter(message=>message.role==="user").at(-1)?.text??"";
   const ranked=rankEvidence(files,[session.label,session.sourceText,lastUser].join("\n"));
   // Verification receipts are Host diagnostics, not a new requested page or
   // material observation. Leave the last explicit read_evidence page pinned.
@@ -114,11 +120,11 @@ export function projectReplyContract(s:ProjectStore) {
 export function projectReadContract(s:ProjectStore) {
   return {mode:"project_scoped_read",grantIds:["conversation",...s.task.project.grants.filter(grant=>!grant.revokedAt).map(grant=>grant.id)],allowEvidencePage:activeProjectEvidence(s).length>0};
 }
-export function projectPrompt(s:ProjectStore,synthesisOnly=false,journal?:{rows:unknown[];metadata:JournalProjection},projection=projectContext(s)){
+export function projectPrompt(s:ProjectStore,availableTools:number,synthesisOnly=false,journal?:{rows:unknown[];metadata:JournalProjection},projection=projectContext(s)){
   const meta=projectPrivate(s), protocol=projectProtocol(s), state=protocolState(s);
   const observations=journal?.rows??s.recent.slice(meta.recentContextFloor).filter(item=>(item as {kind?:string}).kind!=="project_verification_result");
   const latestRequest=protocol.contextMessages(state).filter(message=>message.role==="user").at(-1)?.text??s.task.project.sourceText;
-  const parts=[protocol.prompt(state,observations,synthesisOnly,{...projection,...(journal?{journalProjection:journal.metadata}:{})}),
+  const parts=[protocol.prompt(state,observations,synthesisOnly,{...projection,...(journal?{journalProjection:journal.metadata}:{})},availableTools),
     JSON.stringify({taskId:s.task.id,investigation:investigationSnapshot(s,activeProjectEvidence(s),latestRequest),budget:s.task.budget,usage:s.task.usage,rootLedger:s.task.rootLedger,closingReserve:s.task.project.checkpoint?.closingReserve}),
     "Investigate the current objective and latest request, not a predefined checklist. Choose the next evidence gap yourself; after each observation reconsider the focus, follow a relevant dependency, change direction, or reply if enough is known. A read decision may include focus:{question,expectedEvidence} as a concise, revisable investigation intent, not a fact or an authorization. Use actual observations rather than a claimed completion percentage. Reused observations are historical results, not fresh reads. Prefer high-value evidence for remaining factual gaps; do not restart traversal or repeat a completed read. Closing reserve is protected for synthesis and source validation; the Host may shorten a batch. If steps were deferred, describe the unresolved scope rather than claiming exhaustive investigation."];
   if(synthesisOnly){

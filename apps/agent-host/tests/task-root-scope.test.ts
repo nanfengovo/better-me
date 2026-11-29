@@ -43,7 +43,9 @@ test("concurrent distinct facades atomically select one workspace root and inher
   const project=children.find(task=>task.kind==="project_understanding")!;assert.equal(project.kind,"project_understanding");
   assert.deepEqual(project.project.grants,[]);assert.deepEqual(project.project.evidence,[]);assert.equal(project.project.messages.length,1);
   await assert.rejects(kernel.createTask({...chat("oversize"),budget:{...budget,maxModelCalls:12}},access),/child_budget_must_inherit_root/);
-  await assert.rejects(kernel.createTask({...chat("other-model"),runtimeBinding:careerRuntimeBinding({kind:"native",runtimeId:"claude-code"})},access),/root_runtime_binding_changed/);
+  const otherBinding=careerRuntimeBinding({kind:"native",runtimeId:"claude-code"});
+  const other=await kernel.createTask({...chat("other-model"),runtimeBinding:otherBinding},access);
+  assert.equal(other.rootTaskId,root.id);assert.deepEqual(other.runtimeBinding,otherBinding);assert.deepEqual(other.budget,budget);assert.equal(other.rootLedger!.memberCount,5);
 });
 
 test("simultaneous first creates cannot fork a scope, and reopening keeps the same parent without replay",async t=>{

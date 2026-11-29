@@ -47,7 +47,21 @@ export async function observe(task:CareerTask, grants:UnderstandingGrant[], brok
       const grant=grants.find(g=>g.id===req.id&&!g.revokedAt);if(!grant)throw new CareerTaskError("directory_not_granted",403);
       const operation=req.tool==="list_directory"?"list":req.tool==="search_directory"?"search":"read";
       const res=await broker.execute(grant,{operation,path:req.path,query:req.query,startLine:req.startLine,endLine:req.endLine,offset:req.offset,length:req.length,...(operation==="search"&&maxEvidenceFiles!==undefined?{maxEvidenceFiles}:{})},signal);
-      return {evidence:res.evidence.map(e=>({id:e.id,kind:isImplementationEvidencePath(e.path)?"source":"design",sourceId:`dir:${grant.id}`,label:`${grant.label}/${e.path}`,excerpt:e.excerpt,hash:e.hash,path:e.path,startLine:e.startLine,endLine:e.endLine,startOffset:e.startOffset,endOffset:e.endOffset,sourceLength:e.sourceLength})),detail:{entries:res.entries,truncated:res.truncated,skipped:res.skipped}};
+      return {
+        evidence:res.evidence.map(e=>({
+          id:e.id,kind:isImplementationEvidencePath(e.path)?"source":"design",sourceId:`dir:${grant.id}`,label:`${grant.label}/${e.path}`,
+          excerpt:e.excerpt,hash:e.hash,path:e.path,startLine:e.startLine,endLine:e.endLine,startOffset:e.startOffset,endOffset:e.endOffset,sourceLength:e.sourceLength,
+          ...(e.offlineVerifiable!==undefined?{offlineVerifiable:e.offlineVerifiable}:{}),
+          ...(e.snapshotStatus?{snapshotStatus:e.snapshotStatus}:{}),
+          ...(e.verificationBasis?{verificationBasis:e.verificationBasis}:{}),
+          ...(e.pinnedCommitSha?{pinnedCommitSha:e.pinnedCommitSha}:{}),
+          ...(e.branch?{branch:e.branch}:{}),
+          ...(e.pageNumber!==undefined?{pageNumber:e.pageNumber}:{}),
+          ...(e.sectionTitle?{sectionTitle:e.sectionTitle}:{}),
+          ...(e.readCoverage?{readCoverage:e.readCoverage}:{}),
+        })),
+        detail:{entries:res.entries,truncated:res.truncated,skipped:res.skipped,...(res.searchCaveat?{searchCaveat:res.searchCaveat}:{})},
+      };
     }
   }
 }

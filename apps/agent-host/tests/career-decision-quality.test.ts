@@ -6,7 +6,8 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { CareerTaskSchema, careerRuntimeBinding, type CareerTaskCreate, type CareerTaskDecision } from "@better-me/agent-contracts";
 import { AgentTaskKernel } from "../src/kernel/service.js";
-import { reusableCareerObservation } from "../src/kernel/career-decision.js";
+import { assessScopedCapability } from "../src/kernel/capability-discovery.js";
+import { careerDecisionState, reusableCareerObservation } from "../src/kernel/career-decision.js";
 import type { Store } from "../src/kernel/kernel-helpers.js";
 import { recordProviderObservation } from "../src/tasks/provider-observation.js";
 
@@ -20,6 +21,38 @@ async function settled(kernel:AgentTaskKernel,id:string){
   for(let n=0;n<500;n++){const task=CareerTaskSchema.parse(await kernel.readTask(id));if(task.status!=="running")return task;await delay(8);}
   throw Error("task_not_settled");
 }
+
+test("career decision state gives rejection-specific corrections for draft and authorized file errors", async t => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "betterme-recovery-hints-"));
+  const kernel = new AgentTaskKernel({ ownerId: "synthetic-owner", directory });
+  t.after(async () => { await kernel.close(); await rm(directory, { recursive: true, force: true }); });
+  const task = await kernel.createTask(input, access);
+  const store: Store = { schema: 1, task, grants: [], inputHash: "synthetic", recent: [], runGeneration: 1 };
+  const discovery = assessScopedCapability(task, { versions: [], blocked: [] }, { modelCalls: 2, toolCalls: 1, activeMs: 60_000 });
+  assert.equal(careerDecisionState(store, discovery).recoveryHint, null);
+
+  const cases = [
+    ["one_sentence_change_per_patch", /one sentence.*verbatim/i],
+    ["unsupported_technology_or_entity", /remove the unsupported technology.*cite the exact/i],
+    ["unsupported_number", /original number, unit, and attribution/i],
+    ["unsupported_scope", /responsibility, environment, and outcomes/i],
+    ["unsupported_scope_upgrade", /responsibility, environment, and outcomes/i],
+    ["review_requires_observed_jd_decomposition", /decompose_job.*requirementId.*review_evidence/i, "review_evidence"],
+    ["path_denied", /grant-relative path returned by list_directory/i, "read_file"],
+    ["range_invalid", /1-based line range.*UTF-16 offset/i, "read_file"],
+    ["file_type_denied", /different allowlisted source or text file/i, "read_file"],
+    ["sensitive_content", /different authorized, non-sensitive source/i, "read_file"],
+    ["file_too_large", /smaller authorized source file.*before paging/i, "read_file"],
+  ] as const;
+  for (const [code, expected, tool] of cases) {
+    const observation = tool
+      ? { runGeneration: 1, status: "observed", tool, call: 1, result: { error: code } }
+      : { runGeneration: 1, decisionRejected: code, modelCall: 1 };
+    const state = careerDecisionState({ ...store, recent: [observation] }, discovery);
+    assert.equal(state.lastFailure?.code, code);
+    assert.match(state.recoveryHint ?? "", expected, code);
+  }
+});
 test("ordinary career investigation preserves its final decision against a sibling on the shared root",async t=>{
   const directory=await mkdtemp(path.join(os.tmpdir(),"betterme-career-shared-closing-")),kernel=new AgentTaskKernel({ownerId:"synthetic-owner",directory});
   const entered=Promise.withResolvers<void>(), release=Promise.withResolvers<void>();

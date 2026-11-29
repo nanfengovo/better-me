@@ -16,6 +16,11 @@ export function failure(kind: ChatGptIssue["kind"], code: string, message: strin
 }
 
 const SDK_CODE_MAP: Record<string, { kind: ChatGptIssue["kind"]; message: string; defaultStatus?: number }> = {
+  "3p_login_workspace_scope_denied": {
+    kind: "permission",
+    message: "OpenAI 拒绝了此连接访问所选工作区。可使用请求编号向 OpenAI 支持核对具体规则。",
+    defaultStatus: 403,
+  },
   subscription_sharing_usage_limit_exceeded: {
     kind: "limit",
     message: "ChatGPT 套餐或本应用额度达到限制。请查看用量设置，确认恢复后再重试；未切换付费 API。",

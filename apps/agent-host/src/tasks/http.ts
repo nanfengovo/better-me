@@ -1,6 +1,7 @@
 import type http from "node:http";
 import { z } from "zod";
-import { CareerTaskBudgetSchema, AgentTaskCreateSchema, AgentTaskRunSchema, CareerTaskMutationSchema, CareerTaskReceiptSchema, ChatGptRuntimeSchema, JdMatchReviewSchema, JdOcrUploadSchema, isCareerTask, agentTaskSourceFingerprint, type AgentTask, type AgentTaskCreate } from "@better-me/agent-contracts";
+import { CareerTaskBudgetSchema, AgentTaskCreateSchema, AgentTaskRunSchema, CareerTaskMutationSchema, CareerTaskReceiptSchema, ChatGptRuntimeSchema, JdMatchReviewSchema, JdOcrUploadSchema, RemoteGrantRequestSchema, isCareerTask, agentTaskSourceFingerprint, canBindPreparedProject, PROJECT_PREPARATION_RUNTIME, type AgentTask, type AgentTaskCreate } from "@better-me/agent-contracts";
+import { RemoteSourceError } from "../sources/errors.js";
 import { ModelSettingsSchema } from "../model.js";
 import type { NativeLease } from "../native-tools/service.js";
 import type { UnderstandingRuntime } from "../understanding/http.js";
@@ -59,7 +60,23 @@ export function createCareerTaskHandler(deps:Dependencies){
       if (pathname === root && req.method === "GET") {
         const query = new URL(req.url ?? "", "http://localhost").searchParams;
         const filter = query.has("kind") || query.has("workspaceKey") ? {
-          kind: z.enum(["jd_intake", "jd_match", "jd_ocr"]).parse(query.get("kind")),
+          kind: z.enum([
+            "resume_tailor",
+            "interview_prep",
+            "application_strategy",
+            "free_chat",
+            "experience_refine",
+            "project_understanding",
+            "jd_match",
+            "mock_interview",
+            "career_coach",
+            "career_inventory",
+            "jd_intake",
+            "jd_ocr",
+            "studio_analysis",
+            "studio_committee",
+            "growth_practice",
+          ]).parse(query.get("kind")),
           workspaceKey: z.string().min(1).max(400).parse(query.get("workspaceKey")),
         } : undefined;
         const tasks = root.endsWith("career-tasks") ? await service.list() : await service.listTasks(filter);
@@ -98,13 +115,42 @@ export function createCareerTaskHandler(deps:Dependencies){
         const result=await service.readOutput(output[1]!,output[2]!);await valid();
         res.setHeader("Content-Type","text/plain; charset=utf-8");res.setHeader("Content-Disposition",`attachment; filename="${output[2]}.txt"`);res.setHeader("X-Content-Type-Options","nosniff");res.end(result.text);return true;
       }
-      const project=/^\/(ct_[a-f0-9]{32})\/project\/(source|grants|revoke-grant|confirm|cancel)$/.exec(pathname.slice(root.length));
+      const project=/^\/(ct_[a-f0-9]{32})\/project\/(source|grants|revoke-grant|rebuild-public-context|check-grant-latest|confirm|cancel)$/.exec(pathname.slice(root.length));
       if(project){
         if(req.method!=="POST")throw new CareerTaskError("method_not_allowed",405);
         const raw=await deps.readBody(req);await valid();let task:AgentTask;
         if(project[2]==="source"){const c=CareerTaskMutationSchema.extend({sourceText:z.string().min(1).max(16000)}).strict().parse(raw);task=await service.updateProjectSource(project[1]!,c.expectedRevision,c.sourceText,lease);}
-        else if(project[2]==="grants"){const c=CareerTaskMutationSchema.extend({path:z.string().min(1).max(3000)}).strict().parse(raw);task=await service.grantProject(project[1]!,c.expectedRevision,c.path,lease);}
-        else if(project[2]==="revoke-grant"){const c=CareerTaskMutationSchema.extend({grantId:z.string().min(1).max(300)}).strict().parse(raw);task=await service.revokeProjectGrant(project[1]!,c.expectedRevision,c.grantId,lease);}
+        else if(project[2]==="grants"){
+          const grantPayload=z.union([
+            CareerTaskMutationSchema.extend({path:z.string().min(1).max(3000)}).strict(),
+            CareerTaskMutationSchema.extend({remote:RemoteGrantRequestSchema}).strict(),
+          ]).parse(raw);
+          if("remote" in grantPayload && grantPayload.remote.contentEgressPolicy?.mode==="allow_specific_cloud"){
+            const authAt=grantPayload.remote.contentEgressPolicy.authorizedAt;
+            if(authAt){
+              const ts=Date.parse(authAt);
+              if(!Number.isFinite(ts)||Math.abs(Date.now()-ts)>5*60_000){
+                throw new CareerTaskError("cloud_egress_consent_expired",422);
+              }
+            }
+          }
+          task="remote" in grantPayload
+            ? await service.grantProjectRemote(project[1]!,grantPayload.expectedRevision,grantPayload.remote,lease)
+            : await service.grantProject(project[1]!,grantPayload.expectedRevision,grantPayload.path,lease);
+        }
+        else if(project[2]==="revoke-grant"){
+          const c=CareerTaskMutationSchema.extend({grantId:z.string().min(1).max(300),purgeExcerpts:z.boolean().optional()}).strict().parse(raw);
+          task=await service.revokeProjectGrant(project[1]!,c.expectedRevision,c.grantId,lease,{purgeExcerpts:c.purgeExcerpts});
+        }
+        else if(project[2]==="rebuild-public-context"){
+          const c=CareerTaskMutationSchema.parse(raw);
+          task=await service.rebuildProjectPublicContext(project[1]!,c.expectedRevision,lease);
+        }
+        else if(project[2]==="check-grant-latest"){
+          const c=CareerTaskMutationSchema.extend({grantId:z.string().min(1).max(300)}).strict().parse(raw);
+          const result=await service.checkProjectRemoteGrantLatest(project[1]!,c.expectedRevision,c.grantId,lease);
+          await valid();deps.sendJson(res,200,result);return true;
+        }
         else if(project[2]==="confirm"){const c=CareerTaskMutationSchema.extend({summaryHash:z.string().min(1).max(128)}).strict().parse(raw);task=await service.confirmProject(project[1]!,c.expectedRevision,c.summaryHash,lease);}
         else{const c=z.object({expectedTurnCount:z.number().int().nonnegative()}).strict().parse(raw);task=await service.cancelProject(project[1]!,c.expectedTurnCount,lease);}
         await valid();deps.sendJson(res,200,{task});return true;
@@ -133,8 +179,11 @@ export function createCareerTaskHandler(deps:Dependencies){
         if(current.kind==="project_understanding"&&input.projectTurn){const replay=await service.replayProjectTurn(id,input.projectTurn,lease);if(replay){await valid();deps.sendJson(res,200,{task:replay});return true;}}
         if(current.revision!==input.expectedRevision)throw new CareerTaskError("task_revision_conflict");
         if(agentTaskSourceFingerprint(current)!==input.sourceFingerprint)throw new CareerTaskError("source_changed_new_comparison_required");
-        if(JSON.stringify(current.runtimeBinding)!==JSON.stringify(input.runtimeBinding))throw new CareerTaskError("runtime_binding_changed");
-        const selected=await deps.resolveReasoner(runtime,lease,current,()=>service.cancelActive(id,input.expectedRevision+1));
+        const bindPrepared=op==="start"&&current.kind==="project_understanding"&&canBindPreparedProject(current);
+        if(input.runtimeBinding.id===PROJECT_PREPARATION_RUNTIME.id||!bindPrepared&&JSON.stringify(current.runtimeBinding)!==JSON.stringify(input.runtimeBinding))throw new CareerTaskError("runtime_binding_changed");
+        // Resolve the explicitly consented destination. The kernel atomically
+        // rechecks revision and persists the first execution binding on acceptance.
+        const selected=await deps.resolveReasoner(runtime,lease,bindPrepared&&current.kind==="project_understanding"?{...current,runtimeBinding:input.runtimeBinding}:current,()=>service.cancelActive(id,input.expectedRevision+1));
         task=await service.dispatch(id,{kind:op,input,runtime:selected},input.expectedRevision,lease);
       }else if(op==="pause"||op==="revoke"){const c=CareerTaskMutationSchema.parse(raw);task=await service.dispatch(id,{kind:op},c.expectedRevision,lease);}
       else if(op==="budget"||op==="update-budget"){const c=CareerTaskMutationSchema.extend({budget:CareerTaskBudgetSchema,consent:z.literal(true)}).parse(raw);task=await service.dispatch(id,{kind:"budget",budget:c.budget},c.expectedRevision,lease);}
@@ -147,7 +196,7 @@ export function createCareerTaskHandler(deps:Dependencies){
       const candidate=error as {code?:unknown;status?:unknown};
       const code=typeof candidate.code==="string"&&/^[a-z][a-z0-9_]{1,100}$/.test(candidate.code)?candidate.code:error instanceof z.ZodError?"invalid_task_request":"task_request_failed";
       const status=error instanceof z.ZodError?400:typeof candidate.status==="number"&&candidate.status>=400&&candidate.status<=599?candidate.status:500;
-      deps.sendJson(res,status,{error:code});
+      deps.sendJson(res,status,{error:code,...(error instanceof RemoteSourceError?{message:error.message}:{})});
     }
     return true;
   };

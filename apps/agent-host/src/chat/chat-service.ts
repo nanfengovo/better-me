@@ -48,6 +48,85 @@ const SYSTEM_PROMPT = `${AGENT_CHAT_INSTRUCTIONS}
     "highlight": "核心架构难点与指标，如：千万级 TPS 削峰 · 毫秒级事务一致性",
     "style": "quantum_prism（量子色散棱镜）/ cyber_neon（赛博黑曜石）/ sunset_solitude（深渊浮岛）",
     "rationale": "选用该物理光追特质代表该项目的工程特质理由"
+  },
+  {
+    "type": "clarification_bundle",
+    "title": "先确认 3 个关键约束，再出完整求职策略",
+    "summary": "回答后我会直接据此收敛目标公司分层与简历改造重点。",
+    "submitLabel": "提交回答并生成方案",
+    "questions": [
+      {
+        "id": "q_work_mode",
+        "prompt": "你对出差、on-call 与办公方式的硬性底线是什么？",
+        "whyItMatters": "直接决定是否跳过现场实施岗和 7×24 支持团队",
+        "selection": "multiple",
+        "options": [
+          { "id": "no_travel", "label": "坚决不出差" },
+          { "id": "no_oncall", "label": "不接受轮班 on-call" },
+          { "id": "hybrid_ok", "label": "优先混合办公 / 居家办公" }
+        ],
+        "allowFreeText": true,
+        "canSkip": true
+      }
+    ]
+  },
+  {
+    "type": "strategy_briefing",
+    "title": "上海无差旅外企 90 天求职与简历重构方案",
+    "subtitle": "绕开大厂学历与口语双门槛，主攻三类高匹配通道",
+    "executiveSummary": "先锁死协商解除证明与背调口径，将简历彻底去现场化并压缩至 2 页内，按三类外企分层推进。",
+    "anchors": [
+      { "label": "现实底线", "value": "18K+", "detail": "去除页眉高标价，先跑起纯研发面试量" },
+      { "label": "冲刺窗口", "value": "90 天", "detail": "卡准 12 月上中旬与春节后黄金释岗期" }
+    ],
+    "riskChecklist": [
+      "离职证明仅写协商一致解除劳动合同或个人原因，切勿出现辞退字样",
+      "简历截止月份与最后一笔社保缴纳月严丝合缝对齐"
+    ],
+    "bilingualScripts": [
+      {
+        "scenario": "近期协商解除标准口径",
+        "en": "Due to a recent business unit restructuring and headcount adjustment, my role was impacted and we reached a mutual separation agreement after a clean handover.",
+        "zh": "近期公司业务线做组织架构与预算调整，涉及部分岗位优化，双方友好协商一致解除并完成了完整交接。",
+        "note": "客观归因组织调整，绝不抱怨前东家"
+      }
+    ],
+    "pathMatrix": [
+      {
+        "tier": "① 中小型欧美/澳新/新加坡外企",
+        "targetProfile": "在沪 20-200 人 B2B SaaS 与企业软件研发团队",
+        "salaryRange": "18-24K",
+        "workMode": "纯研发不出差，常见每周 1-3 天 Hybrid",
+        "tactic": "技术经理直筛简历，突出 .NET 8 + React/Vue + AI Agent 即战力"
+      }
+    ],
+    "resumeRefactor": [
+      {
+        "section": "页眉个人信息",
+        "issue": "包含证件照、年龄性别与期望薪资标价",
+        "action": "删除照片、性别、年龄与薪资，标题改为 Full-Stack Software Engineer (.NET / React / Vue)"
+      }
+    ],
+    "phases": [
+      {
+        "window": "第 1-2 周",
+        "title": "背调封口与 A/B 简历重构",
+        "actions": "拿妥离职证明、压至 2 页英文简历、补齐 GitHub 英文 README",
+        "gate": "证明字眼合规后再启动强背调外企投递"
+      }
+    ]
+  },
+  {
+    "type": "next_steps",
+    "title": "接下来你想先从哪一步落地？",
+    "items": [
+      {
+        "id": "step_resume_refactor",
+        "label": "梳理简历模块重构对照表",
+        "description": "按新定位逐块指出原简历误判信号与修改方向",
+        "prompt": "请结合刚才确定的目标方向，用表格逐块梳理我当前简历的重构对照表（模块 / 当前问题 / 建议写法）。"
+      }
+    ]
   }
 ]
 \`\`\`

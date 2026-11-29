@@ -90,7 +90,7 @@ function runWithStdin(command: string, args: string[], input: string, timeoutMs 
     }, timeoutMs);
     child.stdout.on("data", chunk => { stdout += String(chunk); });
     child.once("error", error => { clearTimeout(timer); reject(error); });
-    child.once("exit", code => {
+    child.once("close", code => {
       clearTimeout(timer);
       if (code === 0) resolve(stdout);
       else reject(new Error(`OS credential store exited with status ${code ?? "unknown"}.`));

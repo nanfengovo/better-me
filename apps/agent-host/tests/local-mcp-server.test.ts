@@ -5,7 +5,7 @@ import path from "node:path";
 import test from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { createDemoFactBase } from "@better-me/core";
+import { createDemoFactBase, type PersonalStatement } from "@better-me/core";
 import { createLocalCareerMcpServer } from "../src/career-mcp/local-stdio-server.js";
 
 function parseToolJson(result: Awaited<ReturnType<Client["callTool"]>>): Record<string, unknown> {
@@ -61,6 +61,8 @@ test("BetterMe local MCP server redacts PII by default, withholds unconfirmed me
     assert.equal(summaryText.includes("13900001234"), false);
     const summary = parseToolJson(summaryRes);
     assert.equal((summary.profile as Record<string, unknown>).displayName, "[redacted]");
+    assert.equal(summary.personalStatementCount, 0);
+    assert.deepEqual(summary.personalStatements, []);
 
     // 2. list_verified_claims withholds unconfirmed metric numbers
     const claimsRes = await client.callTool({ name: "list_verified_claims", arguments: { locale: "zh" } });
@@ -89,7 +91,7 @@ test("BetterMe local MCP server redacts PII by default, withholds unconfirmed me
     const guard = parseToolJson(guardRes);
     assert.equal(guard.ok, false);
     assert.ok((guard.novelNumbers as string[]).includes("75%"));
-    assert.ok((guard.novelNumbers as string[]).includes("10万"));
+    assert.ok((guard.novelNumbers as string[]).some((item) => item.includes("10万")));
 
     // 5. score_resume_against_jd runs deterministic alignment
     const jdRes = await client.callTool({
@@ -104,7 +106,7 @@ test("BetterMe local MCP server redacts PII by default, withholds unconfirmed me
     const jdPayload = parseToolJson(jdRes);
     assert.ok(jdPayload.alignment);
 
-    // 6. save_tailored_draft writes isolated draft JSON with grounding audit
+    // 6. save_tailored_draft grounds bullets against actual FactBase entries (never caller-supplied arbitrary sourceText)
     const draftRes = await client.callTool({
       name: "save_tailored_draft",
       arguments: {
@@ -112,12 +114,14 @@ test("BetterMe local MCP server redacts PII by default, withholds unconfirmed me
         targetRole: "Senior Full-Stack Engineer",
         bullets: [
           {
-            sourceText: "重构核心调度接口，耗时从 400ms 降至 120ms。",
-            proposedText: "重构调度核心链路，将接口平均响应耗时由 400ms 优化至 120ms。",
+            sourceClaimId: "claim-sample-2",
+            sourceText: demo.experiences[0]!.claims[1]!.text.zh,
+            proposedText: "通过二级缓存与慢查询治理，将高峰期 P99 响应延迟降低 60%。",
           },
           {
-            sourceText: "负责前端组件库维护。",
-            proposedText: "主导前端组件库重构，开发效率提升 300%。",
+            sourceClaimId: "claim-sample-1",
+            sourceText: demo.experiences[0]!.claims[0]!.text.zh,
+            proposedText: "主导中台核心通信重构，开发效率提升 300%。",
           },
         ],
         gaps: ["Kubernetes production ops"],
@@ -128,8 +132,26 @@ test("BetterMe local MCP server redacts PII by default, withholds unconfirmed me
     assert.equal(draftPayload.allGrounded, false);
     assert.equal(draftPayload.flaggedBulletCount, 1);
 
+    // D-8 bypass attempt: caller fabricates identical sourceText & proposedText absent from FactBase -> must be flagged
+    const forgedRes = await client.callTool({
+      name: "save_tailored_draft",
+      arguments: {
+        targetCompany: "Northstar Systems",
+        targetRole: "Staff Engineer",
+        bullets: [
+          {
+            sourceText: "独立完成百万 QPS 集群架构，延迟降低 99%。",
+            proposedText: "独立完成百万 QPS 集群架构，延迟降低 99%。",
+          },
+        ],
+      },
+    });
+    const forgedPayload = parseToolJson(forgedRes);
+    assert.equal(forgedPayload.allGrounded, false);
+    assert.equal(forgedPayload.flaggedBulletCount, 1);
+
     const files = await readdir(draftsDir);
-    assert.equal(files.length, 1);
+    assert.equal(files.length, 2);
     const savedRaw = JSON.parse(await readFile(path.join(draftsDir, files[0]!), "utf8")) as {
       status: string;
       factPreservation: { flaggedBulletCount: number };
@@ -147,4 +169,35 @@ test("BetterMe local MCP server redacts PII by default, withholds unconfirmed me
     await server.close();
     await rm(draftsDir, { recursive: true, force: true });
   }
+});
+
+test("local MCP returns only active reviewed statements and preserves claim filters", async t => {
+  const demo = createDemoFactBase();
+  const earlier: PersonalStatement = {
+    id: "old-statement", text: "Test replay with obsolete scope", kind: "user_statement", taskId: "synthetic-task", approvedAt: "2026-11-24T00:00:00.000Z",
+    evidence: [{ id: "original-answer", hash: "synthetic-hash", label: "Synthetic answer", kind: "user_statement", excerpt: "Test replay with obsolete scope" }],
+  };
+  const updated = { ...earlier, id: "new-statement", text: "Test replayed the staging import 17 times", supersedes: earlier.id, approvedAt: "2026-11-25T00:00:00.000Z" };
+  const independent = { ...earlier, id: "independent", text: "Test replay documented the retry trigger" };
+  demo.personalStatements = [earlier, updated, independent];
+  const server = createLocalCareerMcpServer({ loadFactBase: async () => demo });
+  const client = new Client({ name: "betterme-mcp-statement-test", version: "1.0.0" });
+  t.after(async () => { await client.close(); await server.close(); });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+
+  const summary = parseToolJson(await client.callTool({ name: "get_fact_base_summary", arguments: {} }));
+  assert.equal(summary.personalStatementCount, 2);
+  assert.deepEqual(summary.personalStatements, [updated, independent].map(({ id, text, approvedAt }) => ({ id, text, approvedAt, evidenceCount: 1 })));
+
+  const list = async (args: Record<string, unknown>) => parseToolJson(await client.callTool({ name: "list_verified_claims", arguments: args }));
+  const statementRow = ({ id, text }: PersonalStatement) => ({ claimId: id, text, kind: "user_statement", reviewedByUser: true, evidenceCount: 1 });
+  assert.deepEqual(await list({ query: "  TEST REPLAY  " }), { total: 2, returned: 2, claims: [statementRow(updated), statementRow(independent)] });
+  assert.deepEqual(await list({ query: "test replay", limit: 1 }), { total: 2, returned: 1, claims: [statementRow(updated)] });
+  for (const args of [
+    { query: "obsolete scope" },
+    { query: "test replay", includePersonalStatements: false },
+    { query: "test replay", verifiedMetricsOnly: true },
+    { query: "test replay", experienceId: demo.experiences[0]!.id },
+  ]) assert.deepEqual(await list(args), { total: 0, returned: 0, claims: [] });
 });

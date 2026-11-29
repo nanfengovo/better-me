@@ -42,18 +42,28 @@ export function contextJournal(store: ProjectStore) {
 export function compactDirectoryReceipts(store: ProjectStore, rows: JournalRow[]) {
   const grants = new Set(store.task?.project.grants.filter(grant => !grant.revokedAt).map(grant => grant.id));
   const directories = store.projectState?.directories ?? [];
+  const dirIndex = new Map<string, (typeof directories)[number] | null>();
+  for (const item of directories) {
+    const key = `${item.grantId}\0${item.path}`;
+    dirIndex.set(key, dirIndex.has(key) ? null : item);
+  }
+  const dirSerialized = new Map<object, { digest: string; json: string }>();
   let count = 0;
   const projected = rows.map(row => {
     const request = record(row.request), result = record(row.result);
     if (row.operation !== "list" || request?.operation !== "list" || typeof request.grantId !== "string" || !grants.has(request.grantId)
       || request.grantId === "conversation" || typeof request.path !== "string" || !result || result.error !== undefined
       || !Array.isArray(result.entries) || typeof result.truncated !== "boolean" || result.directoryObservation !== undefined) return row;
+    const directory = dirIndex.get(`${request.grantId}\0${request.path}`);
+    if (!directory) return row;
     const expected = digest(result.entries);
-    const matches = directories.filter(item => item.grantId === request.grantId && item.path === request.path);
-    if (matches.length !== 1) return row;
-    const directory = matches[0]!;
-    if (directory.version !== expected || directory.truncated !== result.truncated || digest(directory.entries) !== expected
-      || JSON.stringify(directory.entries) !== JSON.stringify(result.entries)) return row;
+    if (directory.version !== expected || directory.truncated !== result.truncated) return row;
+    let cached = dirSerialized.get(directory);
+    if (!cached) {
+      cached = { digest: digest(directory.entries), json: JSON.stringify(directory.entries) };
+      dirSerialized.set(directory, cached);
+    }
+    if (cached.digest !== expected || cached.json !== JSON.stringify(result.entries)) return row;
     const { entries: _entries, ...other } = result;
     const projected = { ...row, result: { ...other, directoryObservation: { grantId: directory.grantId, path: directory.path, version: directory.version } } };
     if (Buffer.byteLength(JSON.stringify(projected)) >= Buffer.byteLength(JSON.stringify(row))) return row;
@@ -83,15 +93,16 @@ export function compileProjectContext(store: ProjectStore, render: (rows: Journa
   const history=contextJournal(store),density=tokenDensity(store);
   const rows=standalone===undefined?history.rows.slice(Math.max(0,history.rows.length-policy.maxJournalReceipts)):[];
   const metadata=():JournalProjection=>({includedReceipts:rows.length,omittedReceipts:history.rows.length-rows.length,priorTurnReceipts:history.priorTurnReceipts,archivedModelOutputs:history.archivedModelOutputs});
+  const overheadBytes=Buffer.byteLength(overhead);
   for(;;){
     let journal=metadata();
-    const expanded=standalone??render(rows,journal), expandedTextBytes=Buffer.byteLength(expanded)+Buffer.byteLength(overhead);
+    const expanded=standalone??render(rows,journal), expandedTextBytes=Buffer.byteLength(expanded)+overheadBytes;
     let prompt=expanded, textBytes=expandedTextBytes;
     if(standalone===undefined&&policy.directoryReceipts!=="expanded"){
       const compacted=compactDirectoryReceipts(store,rows);
       if(compacted.count){
         const compactJournal={...journal,directoryReceiptsCompacted:compacted.count};
-        const candidate=render(compacted.rows,compactJournal),candidateBytes=Buffer.byteLength(candidate)+Buffer.byteLength(overhead);
+        const candidate=render(compacted.rows,compactJournal),candidateBytes=Buffer.byteLength(candidate)+overheadBytes;
         // Count the entire render, including explanatory metadata. Never grow
         // the prompt just to claim that a receipt was compressed.
         if(candidateBytes<textBytes){prompt=candidate;textBytes=candidateBytes;journal=compactJournal;}

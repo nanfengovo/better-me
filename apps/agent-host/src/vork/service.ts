@@ -42,6 +42,35 @@ export class VorkRenderError extends Error {
 }
 
 const VALID_PROFILES = new Set(["std/draft", "std/final", "std/path"]);
+const SHELL_INTERPRETER_RE = /^(?:ba|z|fi|k|c)?sh(?:\.exe)?$|^(?:cmd|powershell|pwsh)(?:\.exe)?$/i;
+
+/**
+ * Minimal sanitized environment for the vork rendering subprocess.
+ * Never inherits API keys, AGENT_HOST_TOKEN, OIDC secrets, cloud tokens, or user credentials.
+ */
+export function buildSanitizedVorkEnv(workDir: string, platform: NodeJS.Platform = process.platform): NodeJS.ProcessEnv {
+  if (platform === "win32") {
+    return {
+      PATH: process.env.SystemRoot ? `${process.env.SystemRoot}\\System32;${process.env.SystemRoot}` : "C:\\Windows\\System32",
+      SystemRoot: process.env.SystemRoot ?? "C:\\Windows",
+      USERPROFILE: workDir,
+      HOME: workDir,
+      TEMP: workDir,
+      TMP: workDir,
+      LANG: "C.UTF-8",
+    };
+  }
+  return {
+    PATH: "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin",
+    HOME: workDir,
+    TMPDIR: workDir,
+    XDG_CACHE_HOME: workDir,
+    XDG_CONFIG_HOME: workDir,
+    LANG: "C.UTF-8",
+    TERM: "dumb",
+    OPENSSL_CONF: "/dev/null",
+  };
+}
 
 export class VorkEngineService {
   private binaryPath: string | null = null;
@@ -61,6 +90,8 @@ export class VorkEngineService {
     ].filter(Boolean) as string[];
 
     for (const c of candidates) {
+      if (!path.isAbsolute(c)) continue;
+      if (SHELL_INTERPRETER_RE.test(path.basename(c))) continue;
       if (existsSync(c)) {
         return c;
       }
@@ -166,7 +197,12 @@ export class VorkEngineService {
         execFile(
           this.binaryPath!,
           args,
-          { timeout: 240_000 },
+          {
+            cwd: tmpDir,
+            env: buildSanitizedVorkEnv(tmpDir),
+            timeout: 240_000,
+            maxBuffer: 4 * 1024 * 1024,
+          },
           (error, stdout, stderr) => {
             if (error) {
               reject(new Error(`vork 渲染失败: ${error.message} - ${stderr || stdout}`));

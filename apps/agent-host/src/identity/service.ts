@@ -22,16 +22,43 @@ const publicUser = (user: Principal): Principal => ({ id: user.id, username: use
 const SESSION_TTL = 8 * 60 * 60_000;
 const IDLE_TTL = 60 * 60_000;
 const LAST_USED_FLUSH_MS = 10_000;
+const MAX_SESSIONS = 10000;
 const COOKIE = "betterme_session";
 
+function pruneAndCapSessions(
+  sessions: z.infer<typeof Session>[],
+  now: number,
+  maxAllowed = MAX_SESSIONS - 1,
+): z.infer<typeof Session>[] {
+  const live = sessions.filter(session => session.expiresAt > now && session.lastUsedAt + IDLE_TTL > now);
+  if (live.length <= maxAllowed) return live;
+  live.sort((a, b) => a.lastUsedAt - b.lastUsedAt);
+  return live.slice(live.length - maxAllowed);
+}
+
 type StoreMeta = { ino: bigint; size: bigint; mtimeNs: bigint; ctimeNs: bigint };
+
+type CachedIdentityState = StoreMeta & {
+  state: z.infer<typeof State>;
+  usersById: Map<string, z.infer<typeof User>>;
+  sessionsByDigest: Map<string, z.infer<typeof Session>>;
+};
+
+function buildIdentityCache(meta: StoreMeta, source: z.infer<typeof State>): CachedIdentityState {
+  const state = structuredClone(source);
+  const usersById = new Map<string, z.infer<typeof User>>();
+  for (const u of state.users) usersById.set(u.id, u);
+  const sessionsByDigest = new Map<string, z.infer<typeof Session>>();
+  for (const s of state.sessions) sessionsByDigest.set(s.digest, s);
+  return { ...meta, state, usersById, sessionsByDigest };
+}
 
 /** Installation-local identity, not an LLM account. No client-supplied owner is accepted. */
 export class IdentityService {
   private queue: Promise<unknown> = Promise.resolve();
   private attempts = new Map<string, { count: number; until: number }>();
   private hashing = 0;
-  private cache?: StoreMeta & { state: z.infer<typeof State> };
+  private cache?: CachedIdentityState;
   private lastFlushed = new Map<string, number>();
   constructor(readonly directory: string, private clock: () => number = Date.now) {}
   private filePath() { return path.join(this.directory, "identities.json"); }
@@ -43,18 +70,20 @@ export class IdentityService {
       return safe ? { ino: st.ino, size: st.size, mtimeNs: st.mtimeNs, ctimeNs: st.ctimeNs } : null;
     } catch { return null; }
   }
+  private sameMeta(a: StoreMeta | undefined, b: StoreMeta | null): b is StoreMeta {
+    return Boolean(a && b && a.ino === b.ino && a.size === b.size && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs);
+  }
   private async loadState(): Promise<z.infer<typeof State>> {
     const file = this.filePath();
     const meta = await this.statMeta(file);
-    if (this.cache && meta && this.cache.ino === meta.ino && this.cache.size === meta.size
-      && this.cache.mtimeNs === meta.mtimeNs && this.cache.ctimeNs === meta.ctimeNs) {
+    if (this.cache && this.sameMeta(this.cache, meta)) {
       return structuredClone(this.cache.state);
     }
     this.cache = undefined;
     const raw = await readPrivateJson(file);
     const state = raw === undefined ? State.parse({ version: 1, users: [], sessions: [] }) : State.parse(raw);
     if (meta) {
-      this.cache = { ...meta, state: structuredClone(state) };
+      this.cache = buildIdentityCache(meta, state);
       for (const s of state.sessions) {
         if (!this.lastFlushed.has(s.digest)) this.lastFlushed.set(s.digest, s.lastUsedAt);
       }
@@ -67,7 +96,7 @@ export class IdentityService {
     this.cache = undefined;
     await writePrivateJson(file, parsed);
     const meta = await this.statMeta(file);
-    if (meta) this.cache = { ...meta, state: structuredClone(parsed) };
+    if (meta) this.cache = buildIdentityCache(meta, parsed);
     const activeDigests = new Set<string>();
     for (const s of parsed.sessions) {
       activeDigests.add(s.digest);
@@ -115,7 +144,7 @@ export class IdentityService {
         salt, passwordHash: key.toString("hex") } : state.users.find(user => user.id === existing?.id);
       if (!user) throw new IdentityError(401, "identity_credentials_rejected");
       if (register) state.users.push(user);
-      state.sessions = state.sessions.filter(session => session.expiresAt > now && session.lastUsedAt + IDLE_TTL > now);
+      state.sessions = pruneAndCapSessions(state.sessions, now);
       const token = randomBytes(32).toString("base64url");
       const expiresAt = now + SESSION_TTL;
       state.sessions.push({ digest: digest(token), ownerId: user.id, expiresAt, lastUsedAt: now });
@@ -132,6 +161,21 @@ export class IdentityService {
     const token = this.token(cookie); if (!token) return undefined;
     const tokenDigest = digest(token);
     const run = this.queue.then(async () => {
+      const file = this.filePath();
+      const meta = await this.statMeta(file);
+      if (this.cache && this.sameMeta(this.cache, meta)) {
+        const now = this.clock();
+        const cachedSession = this.cache.sessionsByDigest.get(tokenDigest);
+        if (!cachedSession || cachedSession.expiresAt <= now || cachedSession.lastUsedAt + IDLE_TTL <= now) return undefined;
+        const cachedUser = this.cache.usersById.get(cachedSession.ownerId);
+        if (!cachedUser) return undefined;
+        cachedSession.lastUsedAt = now;
+        const flushedAt = this.lastFlushed.get(tokenDigest) ?? -Infinity;
+        if (now - flushedAt >= LAST_USED_FLUSH_MS) {
+          await this.commitState(this.cache.state);
+        }
+        return publicUser(cachedUser);
+      }
       const state = await this.loadState();
       const now = this.clock(), session = state.sessions.find(item => item.digest === tokenDigest);
       if (!session || session.expiresAt <= now || session.lastUsedAt + IDLE_TTL <= now) return undefined;
@@ -139,7 +183,7 @@ export class IdentityService {
       if (!user) return undefined;
       session.lastUsedAt = now;
       if (this.cache) {
-        const cachedSession = this.cache.state.sessions.find(item => item.digest === tokenDigest);
+        const cachedSession = this.cache.sessionsByDigest.get(tokenDigest);
         if (cachedSession) cachedSession.lastUsedAt = now;
       }
       const flushedAt = this.lastFlushed.get(tokenDigest) ?? -Infinity;
@@ -196,10 +240,23 @@ export class IdentityService {
         state.bindings.push({ issuer: proof.issuer, subject: proof.subject, ownerId: id, createdAt: this.clock() });
       }
       const now = this.clock(), token = randomBytes(32).toString("base64url"), expiresAt = now + SESSION_TTL;
-      state.sessions = state.sessions.filter(session => session.expiresAt > now && session.lastUsedAt + IDLE_TTL > now);
+      state.sessions = pruneAndCapSessions(state.sessions, now);
       state.sessions.push({ digest: digest(token), ownerId: user.id, expiresAt, lastUsedAt: now });
       return { principal: publicUser(user), token, expiresAt };
     });
+  }
+  /** Checks whether the owner is authorized to mutate installation-wide pricing overrides. */
+  async isPricingAdmin(ownerId: string, configuredAdminsEnv?: string): Promise<boolean> {
+    return this.transaction(state => {
+      const user = state.users.find(item => item.id === ownerId);
+      if (!user) return false;
+      const allowlist = configuredAdminsEnv?.split(",").map(s => s.trim()).filter(Boolean);
+      if (allowlist && allowlist.length > 0) {
+        return allowlist.includes(user.id) || allowlist.includes(user.username);
+      }
+      // Default: single-user local/desktop or first registered installation owner is admin.
+      return state.users.length <= 1 || state.users[0]?.id === ownerId;
+    }, { write: false });
   }
   /** Binding needs both the original live session and a fresh local password check at flow start. */
   async verifyLocal(cookie: string | undefined, password: string): Promise<Principal> {

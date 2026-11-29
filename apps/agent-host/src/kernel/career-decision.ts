@@ -87,6 +87,29 @@ export function careerSourceManifests(s:Store){
   return {fieldManifest,materialManifest};
 }
 
+const anchorRecoveryHint = "Select the exact fieldManifest.draftAnchorId from a complete observed resume field in draft_from_anchor. Proposed text must differ from originalText.";
+const scopeRecoveryHint = "Preserve the responsibility, environment, and outcomes in the cited personal sources. Remove unsupported upgrades to scope or ownership.";
+const careerRecoveryHints: Readonly<Record<string, string>> = {
+  field_not_granted: "The attempted field ID did not match a granted field. Copy fieldManifest.readAction (not targetRef.kind), or read_resume without id.",
+  material_not_granted: "Copy an actual materialManifest.readAction. Do not invent a material ID.",
+  read_job_and_resume_first: "The draft or question was rejected. Read missing required inputs before trying it again.",
+  source_field_mismatch: anchorRecoveryHint,
+  draft_anchor_unavailable: anchorRecoveryHint,
+  original_resume_evidence_required: "Use draft_from_anchor with the exact fieldManifest.draftAnchorId; select real supporting evidence IDs separately.",
+  career_closing_budget: "The action would consume capacity needed for the next verified decision. Choose a cheaper authorized action or finish with a supported draft/question.",
+  one_sentence_change_per_patch: "Change only one sentence in the target field. Copy every other sentence verbatim in its original order.",
+  unsupported_technology_or_entity: "Remove the unsupported technology or entity, or cite the exact target-field or user-statement evidence that names it.",
+  unsupported_number: "Use the original number, unit, and attribution from cited personal evidence. Remove numbers you cannot support.",
+  unsupported_scope: scopeRecoveryHint,
+  unsupported_scope_upgrade: scopeRecoveryHint,
+  review_requires_observed_jd_decomposition: "Call decompose_job on the pinned JD, then use its requirementId and mounted decomposition evidence ID in review_evidence.",
+  path_denied: "Use a grant-relative path returned by list_directory, or the exact granted filename. Choose another authorized source if the path is unavailable.",
+  range_invalid: "Use an ordered, 1-based line range within the source, or an in-source UTF-16 offset with a length of 1–4000.",
+  file_type_denied: "Choose a different allowlisted source or text file from the authorized directory.",
+  sensitive_content: "Choose a different authorized, non-sensitive source. Record the fact as unknown if no permissible source supports it.",
+  file_too_large: "Choose a smaller authorized source file or use already mounted evidence. The file size limit applies before paging.",
+};
+
 export function careerDecisionState(s:Store,discovery:ScopedCapabilityDiscovery,manifests=careerSourceManifests(s)){
   const rows=s.recent.filter(row=>row&&typeof row==="object") as {kind?:string;runGeneration?:number;status?:string;call?:number;tool?:string;decisionRejected?:string;modelCall?:number;originalCall?:number;result?:{error?:unknown}}[];
   const current=rows.filter(row=>row.runGeneration===s.runGeneration);
@@ -99,13 +122,11 @@ export function careerDecisionState(s:Store,discovery:ScopedCapabilityDiscovery,
   const lastAction=current.slice().reverse().find(row=>typeof row.decisionRejected==="string"||row.kind==="career_observation_reuse"||row.status==="observed"&&row.kind!=="career_internal_tool_result");
   const lastFailure=typeof lastAction?.decisionRejected==="string"?{code:lastAction.decisionRejected,modelCall:lastAction.modelCall}:
     typeof lastAction?.result?.error==="string"?{code:lastAction.result.error,tool:lastAction.tool,call:lastAction.call}:null;
-  const recoveryHint=lastFailure?.code==="field_not_granted"?"The attempted field ID did not match a granted field. Copy fieldManifest.readAction (not targetRef.kind), or read_resume without id.":
-    lastFailure?.code==="material_not_granted"?"Copy an actual materialManifest.readAction. Do not invent a material ID.":
-    lastFailure?.code==="read_job_and_resume_first"?"The draft or question was rejected. Read missing required inputs before trying it again.":
-    lastFailure?.code==="source_field_mismatch"||lastFailure?.code==="draft_anchor_unavailable"?"Select the exact fieldManifest.draftAnchorId from a complete observed resume field in draft_from_anchor. Proposed text must differ from originalText.":
-    lastFailure?.code==="original_resume_evidence_required"?"Use draft_from_anchor with the exact fieldManifest.draftAnchorId; select real supporting evidence IDs separately.":
-    lastFailure?.code==="career_closing_budget"?"The action would consume capacity needed for the next verified decision. Choose a cheaper authorized action or finish with a supported draft/question.":
-    lastFailure?"Do not repeat the same failed action unchanged. Examine the actual result, choose an authorized alternative, or preserve unknowns.":null;
+  const recoveryHint = lastFailure
+    ? Object.hasOwn(careerRecoveryHints, lastFailure.code)
+      ? careerRecoveryHints[lastFailure.code]!
+      : "Do not repeat the same failed action unchanged. Examine the actual result, choose an authorized alternative, or preserve unknowns."
+    : null;
   const unreadMaterials=manifests.materialManifest.filter(item=>item.sourceStatus==="unread").map(({id,kind})=>({id,kind}));
   const noProgress=lastAction?.kind==="career_observation_reuse"?{originalCall:lastAction.originalCall,hint:"The exact earlier result was reused; no new evidence. Choose a different useful action or finish if grounded. Do not repeat the same read again."}:null;
   const sourceVersions=careerSourceVersions(s.task.evidence);

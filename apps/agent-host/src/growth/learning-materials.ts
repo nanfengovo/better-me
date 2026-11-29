@@ -7,32 +7,67 @@ import {
   type LearningMaterial,
   type LearningPage,
 } from "@better-me/agent-contracts";
-import { learningFail } from "./learning-store.js";
+import { learningDataVersion, learningFail, prepLearning } from "./learning-store.js";
 import { extractLearningPdf } from "./learning-pdf.js";
+
+type MaterialCacheState = {
+  dataVersion: number;
+  entries: Map<string, { rawBody: string; material: LearningMaterial; bytesVerified: boolean }>;
+};
+const materialCacheByDb = new WeakMap<DatabaseSync, MaterialCacheState>();
+
+function getMaterialCache(database: DatabaseSync): MaterialCacheState["entries"] {
+  const dv = learningDataVersion(database);
+  let state = materialCacheByDb.get(database);
+  if (!state || state.dataVersion !== dv) {
+    state = { dataVersion: dv, entries: new Map() };
+    materialCacheByDb.set(database, state);
+  }
+  return state.entries;
+}
+
+export function invalidateMaterialCache(database: DatabaseSync, id?: string): void {
+  const state = materialCacheByDb.get(database);
+  if (!state) return;
+  if (id) state.entries.delete(id);
+  else state.entries.clear();
+}
 
 export const learningHash = (value: string | Uint8Array) =>
   createHash("sha256").update(value).digest("hex");
 export const learningFingerprint = (value: unknown) =>
   learningHash(JSON.stringify(value));
+export function decodeDocumentBody(
+  database: DatabaseSync,
+  id: string,
+  rawBody: string,
+): LearningMaterial {
+  const cache = getMaterialCache(database);
+  const hit = cache.get(id);
+  if (hit && hit.rawBody === rawBody) return hit.material;
+  const material = LearningMaterialSchema.parse(JSON.parse(rawBody));
+  cache.set(id, { rawBody, material, bytesVerified: false });
+  return material;
+}
 export function documentRecord(
   database: DatabaseSync,
   id: string,
 ): LearningMaterial {
-  const row = database.prepare("SELECT body FROM documents WHERE id=?").get(id);
+  const row = prepLearning(database, "SELECT body FROM documents WHERE id=?").get(id);
   if (!row) learningFail("learning_material_not_found", 404);
-  return LearningMaterialSchema.parse(JSON.parse(String(row.body)));
+  return decodeDocumentBody(database, id, String(row.body));
 }
 export function materialView(material: LearningMaterial): LearningMaterial {
   return material.revoked
     ? { ...material, pages: [] }
     : structuredClone(material);
 }
-export function materialBytes(database: DatabaseSync, id: string) {
-  const material = documentRecord(database, id);
+export function ensureMaterialBytesIntact(database: DatabaseSync, material: LearningMaterial): void {
   if (material.revoked) learningFail("learning_material_revoked", 403);
-  const row = database
-    .prepare("SELECT bytes FROM documents WHERE id=?")
-    .get(id)!;
+  const cache = getMaterialCache(database);
+  const hit = cache.get(material.id);
+  if (hit && hit.material === material && hit.bytesVerified) return;
+  const row = prepLearning(database, "SELECT bytes FROM documents WHERE id=?").get(material.id)!;
   const bytes = row.bytes;
   if (
     !(bytes instanceof Uint8Array) ||
@@ -40,13 +75,30 @@ export function materialBytes(database: DatabaseSync, id: string) {
     learningHash(bytes) !== material.hash
   )
     learningFail("learning_material_integrity_failed", 503);
-  return { material, bytes };
+  if (hit && hit.material === material) hit.bytesVerified = true;
+}
+export function materialBytes(database: DatabaseSync, id: string) {
+  const material = documentRecord(database, id);
+  if (material.revoked) learningFail("learning_material_revoked", 403);
+  const row = prepLearning(database, "SELECT bytes FROM documents WHERE id=?").get(id)!;
+  const bytes = row.bytes;
+  if (
+    !(bytes instanceof Uint8Array) ||
+    bytes.length !== material.bytes ||
+    learningHash(bytes) !== material.hash
+  )
+    learningFail("learning_material_integrity_failed", 503);
+  const cache = getMaterialCache(database);
+  const hit = cache.get(id);
+  if (hit && hit.material === material) hit.bytesVerified = true;
+  return { material: structuredClone(material), bytes };
 }
 export function selectedPassage(
   database: DatabaseSync,
   citation: LearningCitation,
+  knownMaterial?: LearningMaterial,
 ) {
-  const material = documentRecord(database, citation.materialId);
+  const material = knownMaterial ?? documentRecord(database, citation.materialId);
   if (material.revoked || material.revision !== citation.materialRevision)
     learningFail("learning_material_revoked", 403);
   if (material.hash !== citation.materialHash)
@@ -62,7 +114,7 @@ export function selectedPassage(
   )
     learningFail("learning_passage_requires_review", 422);
   // Check original bytes too. A metadata row never stands in for an intact original.
-  materialBytes(database, material.id);
+  ensureMaterialBytesIntact(database, material);
   return { material, page, block };
 }
 

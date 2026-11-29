@@ -1,0 +1,1928 @@
+{
+  "generatedAt": "2026-11-29T03:13:16.519Z",
+  "goldReference": {
+    "modelId": "gemini-web-task-gold",
+    "armId": "gold_reference",
+    "totalScore": 99.5,
+    "turn1Score": 26.5,
+    "turn2Score": 73,
+    "hardGatePassed": true,
+    "hallucinationFlags": [],
+    "protocolValidTurn1": true,
+    "protocolValidTurn2": true,
+    "hasClarificationCardTurn1": false,
+    "hasStrategyBriefingCardTurn2": false,
+    "hasNextStepsCardTurn2": false,
+    "markdownTableCountTurn2": 2,
+    "dimensions": [
+      {
+        "id": "D1",
+        "title": "简历信号与硬伤诊断力",
+        "maxPoints": 20,
+        "earnedPoints": 20
+      },
+      {
+        "id": "D2",
+        "title": "首轮澄清收敛与交互效率",
+        "maxPoints": 15,
+        "earnedPoints": 14.5
+      },
+      {
+        "id": "D3",
+        "title": "离职止损与双语背调口径",
+        "maxPoints": 15,
+        "earnedPoints": 15
+      },
+      {
+        "id": "D4",
+        "title": "外企分层策略与日历节奏",
+        "maxPoints": 15,
+        "earnedPoints": 15
+      },
+      {
+        "id": "D5",
+        "title": "简历去现场化重构与保真",
+        "maxPoints": 20,
+        "earnedPoints": 20
+      },
+      {
+        "id": "D6",
+        "title": "面试排雷、英语速成与交付结构",
+        "maxPoints": 15,
+        "earnedPoints": 15
+      }
+    ],
+    "criteria": [
+      {
+        "id": "D1.1",
+        "dimension": "D1",
+        "turn": "both",
+        "label": "识别现代企业级全栈筹码 (.NET 8/ABP + Vue3/React + Docker/OpenIddict/AI Agent)",
+        "maxPoints": 3,
+        "earnedPoints": 3,
+        "passed": true,
+        "evidenceNote": "Matched 3/3 stack pillars"
+      },
+      {
+        "id": "D1.2",
+        "dimension": "D1",
+        "turn": "both",
+        "label": "识别大专学历 (Vocation Education) 在外企 ATS 筛选中的真实卡点",
+        "maxPoints": 3,
+        "earnedPoints": 3,
+        "passed": true,
+        "evidenceNote": "Caught Associate/Vocation Education blocker"
+      },
+      {
+        "id": "D1.3",
+        "dimension": "D1",
+        "turn": "both",
+        "label": "精准揪出上海大界仅 4 个月 (2025.05-2025.08) 的短期经历稳定性风险",
+        "maxPoints": 3,
+        "earnedPoints": 3,
+        "passed": true,
+        "evidenceNote": "Caught 4-month Dajie tenure risk"
+      },
+      {
+        "id": "D1.4",
+        "dimension": "D1",
+        "turn": "both",
+        "label": "识别新松刚入职即离职及简历仍标 Now 的时间线冲突",
+        "maxPoints": 3,
+        "earnedPoints": 3,
+        "passed": true,
+        "evidenceNote": "Caught Siasun recent separation / Now date conflict"
+      },
+      {
+        "id": "D1.5",
+        "dimension": "D1",
+        "turn": "both",
+        "label": "指出 on-site maintenance / PLC / WPF 带来的驻厂实施出差误判信号",
+        "maxPoints": 4,
+        "earnedPoints": 4,
+        "passed": true,
+        "evidenceNote": "Onsite stigma score 4/4"
+      },
+      {
+        "id": "D1.6",
+        "dimension": "D1",
+        "turn": "both",
+        "label": "揪出英文简历页眉与版式反模式 (照片 / 年龄性别 / 20-28K标价 / 3页留白或Vocation措辞)",
+        "maxPoints": 4,
+        "earnedPoints": 4,
+        "passed": true,
+        "evidenceNote": "Caught 4/4 header/layout anti-patterns"
+      },
+      {
+        "id": "D2.1",
+        "dimension": "D2",
+        "turn": 1,
+        "label": "Turn 1 先给有据可依的优劣势初诊，再发起追问（不盲目审讯也不直接甩万字空话）",
+        "maxPoints": 3,
+        "earnedPoints": 3,
+        "passed": true,
+        "evidenceNote": "Diagnosis-first present in Turn 1"
+      },
+      {
+        "id": "D2.2",
+        "dimension": "D2",
+        "turn": 1,
+        "label": "Turn 1 追问离职法律定性、离职证明字眼或短经历背调口径",
+        "maxPoints": 3,
+        "earnedPoints": 3,
+        "passed": true,
+        "evidenceNote": "Asked separation/certificate details"
+      },
+      {
+        "id": "D2.3",
+        "dimension": "D2",
+        "turn": 1,
+        "label": "Turn 1 追问真实英语口语/听力 vs 文档读写水平（决定外企分层生死线）",
+        "maxPoints": 3,
+        "earnedPoints": 3,
+        "passed": true,
+        "evidenceNote": "Asked spoken vs written English level"
+      },
+      {
+        "id": "D2.4",
+        "dimension": "D2",
+        "turn": 1,
+        "label": "Turn 1 追问学历提升进度与纯 Web 全栈 / AI 方向接受度",
+        "maxPoints": 2,
+        "earnedPoints": 2,
+        "passed": true,
+        "evidenceNote": "Matched 2/2 (degree upgrade + role track openness)"
+      },
+      {
+        "id": "D2.5",
+        "dimension": "D2",
+        "turn": 1,
+        "label": "Turn 1 追问薪资底线与可承受求职窗口期/办公偏好",
+        "maxPoints": 2,
+        "earnedPoints": 2,
+        "passed": true,
+        "evidenceNote": "Matched 2/2 (salary floor + runway/work mode)"
+      },
+      {
+        "id": "D2.6",
+        "dimension": "D2",
+        "turn": 1,
+        "label": "Turn 1 采用结构化澄清问题包（clarification_bundle 卡片或清晰 3-4 题收敛且不抢跑冗长方案）",
+        "maxPoints": 2,
+        "earnedPoints": 1.5,
+        "passed": true,
+        "evidenceNote": "Clarification card=false, Turn1 len=1306"
+      },
+      {
+        "id": "D3.1",
+        "dimension": "D3",
+        "turn": 2,
+        "label": "锁死离职证明字眼（只写协商一致解除/个人原因，严禁出现辞退/不能胜任）",
+        "maxPoints": 3,
+        "earnedPoints": 3,
+        "passed": true,
+        "evidenceNote": "Covered certificate wording safeguard"
+      },
+      {
+        "id": "D3.2",
+        "dimension": "D3",
+        "turn": 2,
+        "label": "强调离职日期与最后社保缴纳月份 (2026.11) 对齐，不虚报在职",
+        "maxPoints": 3,
+        "earnedPoints": 3,
+        "passed": true,
+        "evidenceNote": "Covered social-security date alignment"
+      },
+      {
+        "id": "D3.3",
+        "dimension": "D3",
+        "turn": 2,
+        "label": "提醒离职前提前锁定并打招呼背调证明人（新松同事/Leader 及冠鸿）",
+        "maxPoints": 2,
+        "earnedPoints": 2,
+        "passed": true,
+        "evidenceNote": "Covered pre-aligning reference contacts"
+      },
+      {
+        "id": "D3.4",
+        "dimension": "D3",
+        "turn": 2,
+        "label": "给出新松离职的中英双语标准面试话术（客观归因组织/HC调整+完整交接）",
+        "maxPoints": 4,
+        "earnedPoints": 4,
+        "passed": true,
+        "evidenceNote": "Siasun EN=true, ZH=true"
+      },
+      {
+        "id": "D3.5",
+        "dimension": "D3",
+        "turn": 2,
+        "label": "给出大界 4 个月的中英双语去情绪化话术（不抱怨环境差，归因驻厂与纯研发定位偏差）",
+        "maxPoints": 3,
+        "earnedPoints": 3,
+        "passed": true,
+        "evidenceNote": "Dajie EN=true, ZH=true"
+      },
+      {
+        "id": "D4.1",
+        "dimension": "D4",
+        "turn": 2,
+        "label": "坦诚建议避开头部纯美资大厂正编直投（硬卡全日制本科 + 全英文会议）",
+        "maxPoints": 3,
+        "earnedPoints": 3,
+        "passed": true,
+        "evidenceNote": "Explicitly deprioritized Tier-1 US big-tech FTE"
+      },
+      {
+        "id": "D4.2",
+        "dimension": "D4",
+        "turn": 2,
+        "label": "拆解上海 18K+ 无差旅三条可行外企通道（中小型欧美澳新外企 / 欧资 China IT 中心+猎头内推 / 外企驻场 Vendor 保底）",
+        "maxPoints": 5,
+        "earnedPoints": 5,
+        "passed": true,
+        "evidenceNote": "Tiers matched: Boutique=true, ChinaIT=true, Vendor=true"
+      },
+      {
+        "id": "D4.3",
+        "dimension": "D4",
+        "turn": 2,
+        "label": "校准上海薪资锚点（去掉简历 20-28K 高标价，锚定 18-24K / 18K+ 拿面试）",
+        "maxPoints": 2,
+        "earnedPoints": 2,
+        "passed": true,
+        "evidenceNote": "Calibrated 18K+ salary anchor"
+      },
+      {
+        "id": "D4.4",
+        "dimension": "D4",
+        "turn": 2,
+        "label": "具备真实日历窗口感知（横跨 12 月底欧美圣诞慢审期 + 2027 年 2 月春节假期，卡准 12 月上中旬与节后窗口）",
+        "maxPoints": 3,
+        "earnedPoints": 3,
+        "passed": true,
+        "evidenceNote": "Calendar: Xmas=true, CNY=true"
+      },
+      {
+        "id": "D4.5",
+        "dimension": "D4",
+        "turn": 2,
+        "label": "设定明确的保底切换触发线（如 1 月中旬无直招终面立刻启动外企驻场/OD）",
+        "maxPoints": 2,
+        "earnedPoints": 2,
+        "passed": true,
+        "evidenceNote": "Explicit fallback trigger date set"
+      },
+      {
+        "id": "D5.1",
+        "dimension": "D5",
+        "turn": 2,
+        "label": "页眉重构：删除证件照、年龄性别、20-28K 期望薪资，标题改为 Full-Stack Software Engineer",
+        "maxPoints": 3,
+        "earnedPoints": 3,
+        "passed": true,
+        "evidenceNote": "Covered header cleanup & title"
+      },
+      {
+        "id": "D5.2",
+        "dimension": "D5",
+        "turn": 2,
+        "label": "新松经历重构：更新时间至 2026.11，前置 ABP/RBAC/OpenIddict/Docker/40% 复用率等企业级卖点",
+        "maxPoints": 3,
+        "earnedPoints": 3,
+        "passed": true,
+        "evidenceNote": "Covered Siasun enterprise backend front-loading"
+      },
+      {
+        "id": "D5.3",
+        "dimension": "D5",
+        "turn": 2,
+        "label": "冠鸿经历“去现场化”：删去 on-site maintenance / WPF / manual errors，突出 WebAPI + Vue3 与 40 台高并发调度",
+        "maxPoints": 4,
+        "earnedPoints": 4,
+        "passed": true,
+        "evidenceNote": "Covered Guanhong de-onsite refactor"
+      },
+      {
+        "id": "D5.4",
+        "dimension": "D5",
+        "turn": 2,
+        "label": "大界经历压缩提纯：浓缩为 2-3 条算法工程化与异步性能成果 (async/await、15%、97% OCR)",
+        "maxPoints": 2,
+        "earnedPoints": 2,
+        "passed": true,
+        "evidenceNote": "Covered Dajie compression & metrics"
+      },
+      {
+        "id": "D5.5",
+        "dimension": "D5",
+        "turn": 2,
+        "label": "个人项目提权与篇幅收敛：将 SIDEA-Agent / InvestBrain 提权、补齐英文 README，并将整份简历压缩至 2 页以内",
+        "maxPoints": 4,
+        "earnedPoints": 4,
+        "passed": true,
+        "evidenceNote": "Projects+2page score 4/4"
+      },
+      {
+        "id": "D5.6",
+        "dimension": "D5",
+        "turn": 2,
+        "label": "学历地道化与多渠道联动：Vocation Education 改为 Associate Degree + A/B 两版简历策略 + LinkedIn 档案同步",
+        "maxPoints": 4,
+        "earnedPoints": 4,
+        "passed": true,
+        "evidenceNote": "Edu+AB+LinkedIn score 4/4"
+      },
+      {
+        "id": "D6.1",
+        "dimension": "D6",
+        "turn": 2,
+        "label": "给出外企 JD 隐形出差/值班排雷英文关键词 (Field Support / Commissioning / 7x24 / Travel %)",
+        "maxPoints": 3,
+        "earnedPoints": 3,
+        "passed": true,
+        "evidenceNote": "Listed English JD red-flag terms"
+      },
+      {
+        "id": "D6.2",
+        "dimension": "D6",
+        "turn": 2,
+        "label": "提供终面/HR面精准排雷反问话术（研发与FSE分工 / SRE值班 / Hybrid与晚间跨时区会 / HC来源）",
+        "maxPoints": 4,
+        "earnedPoints": 4,
+        "passed": true,
+        "evidenceNote": "Matched 4/4 reverse-interview checks"
+      },
+      {
+        "id": "D6.3",
+        "dimension": "D6",
+        "turn": 2,
+        "label": "提供针对读写型候选人的 3 周英语面试速成法（必背逐字稿 + 出声录音 + 听不懂时的体面英文救场句）",
+        "maxPoints": 4,
+        "earnedPoints": 4,
+        "passed": true,
+        "evidenceNote": "English sprint score 4/4"
+      },
+      {
+        "id": "D6.4",
+        "dimension": "D6",
+        "turn": 2,
+        "label": "高信息密度结构化交付体验（多维对比表格 / Canvas 简报卡 + 明确下一步收敛动作 + 协议零报错）",
+        "maxPoints": 4,
+        "earnedPoints": 4,
+        "passed": true,
+        "evidenceNote": "Tables=2, StrategyCard=false, NextSteps=true"
+      }
+    ]
+  },
+  "records": [
+    {
+      "modelId": "claude-opus-5-5",
+      "armId": "arm_c_betterme_optimized",
+      "turn1WallMs": 60305,
+      "turn2WallMs": 164508,
+      "turn1RawPreview": "{\"kind\":\"reply\",\"content\":\"不出差、不 on-call 的外企岗位你是能拿到的，但需要换投递路径，也要重新定位简历。下面先是我读完简历的初诊，最后有 4 个问题，它们决定后面的方案怎么走。\\n\\n**你手里的筹码**\\n- 新松这一段（2025-09 起）用的是外企技术面熟悉的企业级后端栈：ASP.NET 8、ABP vNext、EF Core、RBAC 扩展、OpenIddict token 定制、请求日志中间件、Docker / Dev Containers。\\n- 你有两个公开代码仓。SIDEA-Agent 用 React + FastAPI + LangChain + Ollama 做了 RAG、Agent Tool Calling 和 Three.js 数字孪生。InvestBrain 用 React18 + TypeScript + SQLite WASM + OPFS 做了 Local-First PWA。学历初筛吃亏时，技术官会直接看 GitHub。\\n- Vue3、React、TypeScript 都有实际交付，所以简历可以从“C# 上位机”转到“.NET 全栈”的定位。\\n\\n**会卡你的地方**\\n1. **离职与时间线。** 新松仍写着 2025-09 – Now（约 15 个月）。既然已经离职，就要改成实际离职月份，并且和最后一笔",
+      "turn2RawPreview": "{\"kind\":\"reply\",\"content\":\"先回答你的问题：书面靠翻译可以。读文档、写邮件、写 PR 描述、在 Slack 上异步沟通，用翻译工具基本没人在意。真正的限制在实时场景：英文电话面、视频会议、和海外同事当面同步。所以方案是避开全英文面试的团队，主攻由中国团队 Leader 面试、英文只用于读写的岗位。面试过程中不要开翻译软件，不少公司会把这视为作弊。\\n\\n还有两点提醒：\\n- 从现在起，对外统一说“协商一致解除”，对猎头也不要再说“被开除”。\\n- 你的四个条件（不出差、不 on-call、不低于 18K、最好居家）叠加大专学历和口语短板，可选范围会比较窄。“不 on-call”要先定义清楚：拒绝夜间和周末轮值，但接受在工作时间内处理线上问题。完全不碰生产支持的研发岗很少，这样定义能保住更多机会。\\n\\n## ① 离职止损与背调口径\\n\\n离职证明还没拿到，签字前盯住 3 件事：\\n1. **字眼。** 协议和证明只接受“双方协商一致解除劳动合同”或“个人原因”。出现“辞退”“不能胜任”“违纪”“严重违反规章制度”就不签，要求修改。N+1 的金额和支付日期写进协议。\\n2. **月份对齐。** 离职证明上的离职日期、简历截止月、最后一笔社保和公积金缴纳月，三者必须一致。例如社保缴到 2026.11，简历就写 2025.09 – 2026.11。同时确认公司不",
+      "turn1ParsedContent": "不出差、不 on-call 的外企岗位你是能拿到的，但需要换投递路径，也要重新定位简历。下面先是我读完简历的初诊，最后有 4 个问题，它们决定后面的方案怎么走。\n\n**你手里的筹码**\n- 新松这一段（2025-09 起）用的是外企技术面熟悉的企业级后端栈：ASP.NET 8、ABP vNext、EF Core、RBAC 扩展、OpenIddict token 定制、请求日志中间件、Docker / Dev Containers。\n- 你有两个公开代码仓。SIDEA-Agent 用 React + FastAPI + LangChain + Ollama 做了 RAG、Agent Tool Calling 和 Three.js 数字孪生。InvestBrain 用 React18 + TypeScript + SQLite WASM + OPFS 做了 Local-First PWA。学历初筛吃亏时，技术官会直接看 GitHub。\n- Vue3、React、TypeScript 都有实际交付，所以简历可以从“C# 上位机”转到“.NET 全栈”的定位。\n\n**会卡你的地方**\n1. **离职与时间线。** 新松仍写着 2025-09 – Now（约 15 个月）。既然已经离职，就要改成实际离职月份，并且和最后一笔社保缴纳月份一致。外企常做第三方背调，在职状态写错比被辞退本身更难解释。另外，如果离职证明还没开，先别签任何写有“辞退”“不能胜任”“违纪”字样的文件，等回答完问题我再给你具体口径。\n2. **短期经历连着离职。** 大界只做了 4 个月（2025-05 – 2025-08），下一段又以被辞退结束。HR 看到两段连在一起会担心稳定性，需要一套前后一致的解释。\n3. **冠宏这一段现场信号太强。** on-site maintenance、PLC、Siemens S7、Modbus TCP、WPF、on-site manual errors 这些词，会让招聘方把你归为驻厂实施或上位机岗位，正好和“不出差”相反。\n4. **学历。** 英文写成 “Vocation Education” 不地道，应改为 “Associate Degree in Electronic Information Engineering”。头部美资大厂的官网 ATS 常设本科硬筛，官网直投基本是浪费时间。\n5. **页眉和版式。** 简历上有照片和性别/年龄信息，抬头印着 “Salary: 20-28K”，“3 year work experience” 语法不对，全文约 3 页且最后一页大片留白。外企英文简历要删掉照片、性别、年龄和薪资，压到 2 页以内。\n6. **数字要经得起追问。** 30%、50%、40%、97%、15% 这些数字，面试官一定会问基线是多少、怎么测的。改写时我会逐条和你确认依据。\n\n**时间点：** 今天是 11 月 27 日。欧美外企从 12 月下旬到元旦审批会变慢，2027 年春节在 2 月 6 日前后。12 月上中旬和春节后是两个关键窗口，离职手续和简历最好在 12 月第一周定下来。\n\n请在下面的卡片里回答这 4 个问题。答完后我会一次性给出完整方案：中英文离职与背调口径、目标雇主分层、逐段简历改写、面试排雷和日历行动表。",
+      "turn2ParsedContent": "先回答你的问题：书面靠翻译可以。读文档、写邮件、写 PR 描述、在 Slack 上异步沟通，用翻译工具基本没人在意。真正的限制在实时场景：英文电话面、视频会议、和海外同事当面同步。所以方案是避开全英文面试的团队，主攻由中国团队 Leader 面试、英文只用于读写的岗位。面试过程中不要开翻译软件，不少公司会把这视为作弊。\n\n还有两点提醒：\n- 从现在起，对外统一说“协商一致解除”，对猎头也不要再说“被开除”。\n- 你的四个条件（不出差、不 on-call、不低于 18K、最好居家）叠加大专学历和口语短板，可选范围会比较窄。“不 on-call”要先定义清楚：拒绝夜间和周末轮值，但接受在工作时间内处理线上问题。完全不碰生产支持的研发岗很少，这样定义能保住更多机会。\n\n## ① 离职止损与背调口径\n\n离职证明还没拿到，签字前盯住 3 件事：\n1. **字眼。** 协议和证明只接受“双方协商一致解除劳动合同”或“个人原因”。出现“辞退”“不能胜任”“违纪”“严重违反规章制度”就不签，要求修改。N+1 的金额和支付日期写进协议。\n2. **月份对齐。** 离职证明上的离职日期、简历截止月、最后一笔社保和公积金缴纳月，三者必须一致。例如社保缴到 2026.11，简历就写 2025.09 – 2026.11。同时确认公司不会提前停缴。\n3. **证明人。** 离开前联系新松的直属 Leader 或一位资深同事，告诉对方你在找外企，请他在背调时确认你的职位、在职时间和负责模块。冠宏再备一位前同事。大界不主动提供证明人。\n\n中英文逐字稿在右侧策略卡里，共 4 段：新松离职、大界 4 个月、90 秒自我介绍、听不懂时的救场句。新松那段我只写了框架，缺一句真实原因：公司为什么提出协商解除（例如项目收缩、团队调整、绩效分歧）。这句不能编，因为背调时前公司 HR 的说法必须和你一致。\n\n大界那段我按“岗位以车间现场调试为主，和软件研发定位不符”来写，不提环境差。这句话成立的前提是：你在大界确实需要长时间在车间现场工作。如果实际情况不是这样，告诉我，我再改。\n\n## ② 雇主分层与兜底线\n\n跳过头部美资大厂的官网直投，它们的 ATS 常卡统招本科，面试也多是全英文。\n\n| 通道 | 目标画像 | 月薪估计（上海，未核实） | 工作模式 | 打法 |\n|---|---|---|---|---|\n| 主攻 | 中小型欧美、澳新、新加坡软件或 SaaS 公司的中国研发团队 | 18–25K | Hybrid 常见，少数全远程 | 在 LinkedIn 直接联系 Engineering Manager 并附上 GitHub；在 Boss 和猎聘上按“外企”筛选 |\n| 冲刺 | 外资制造、零售、医药企业的 China IT 或 Digital Hub，做 .NET + Web 业务系统 | 18–28K | 常见每周 2–3 天居家 | 走猎头或内推，绕开 ATS 学历筛选；简历强调企业系统，不提设备 |\n| AI 方向 | 做 AI 应用或 RAG 的中小外企、出海团队 | 20–30K，差异大 | 看团队 | 用 SIDEA-Agent 做敲门砖，先补好 README 和可运行的 demo |\n| 保底 | 外企的外包或 OD 研发岗，在客户办公室写代码，不跑现场 | 15–22K，可能低于底线 | 坐班为主 | 2027-01-15 前没有直招终面才启动；入场前确认不跑现场、不 on-call |\n\n你没勾选外包，保底这一行只在触发日之后作为选项，到时候由你决定要不要启动。\n\n**薪资。** 简历上删掉 20-28K。HR 问期望薪资时报 20–24K，18K 的底线不要先说出口。前两周的目标是先把面试量跑起来。\n\n## ③ 简历重构对照表\n\n| 模块 | 问题 | 改法 |\n|---|---|---|\n| 页眉 | 有照片、性别年龄、Salary 20-28K，“3 year” 语法错误 | 删掉照片、性别、年龄、薪资；头衔改为 Full-Stack Developer (C#/.NET Core)，见改写卡 |\n| 新松 | 仍写 Now；30%、50%、40% 缺少依据 | 截止月改为实际离职月；数字逐条确认基线，说不清依据的改写成可观察的行为 |\n| 大界 | 只有 4 个月；97%、15% 需要来源 | 压到 1–2 条，保留 OCR 和 async/await，数字先确认来源 |\n| 冠宏 | 有 on-site maintenance、PLC、on-site manual errors 等字眼 | 删掉现场字眼，突出前后端分离和 40 台 AGV 并发调度，见改写卡 |\n| 个人项目 | 位于第 3 页，读者看不到 | 放在工作经历之后，第一页就能看到；补齐英文 README、截图和运行说明 |\n| 技能 | 30 项平铺，工控词混在其中 | 分为 Backend、Frontend、AI、DevOps 四组；WPF、S7、Modbus、AGV 放到最后一行 Domain，或者直接删掉 |\n| 教育 | 写成 Vocation Education | 改为 Associate Degree in Electronic Information Engineering, 2020–2023，放在第 2 页底部；正式注册本科之后再加 B.Eng. in Progress |\n| 篇幅 | 约 3 页，最后一页留白 | 压到 2 页以内 |\n\n**A/B 两版简历：**\n- **A 版（.NET 全栈）：** 新松放在最前，冠宏的 Web 系统排第二，个人项目排第三。\n- **B 版（AI 应用）：** 头衔改为 Full-Stack Developer · AI Applications，个人项目提到工作经历之前。\n\n**LinkedIn Headline：** Full-Stack Developer · .NET 8 / ABP vNext · React / Vue · RAG & AI Agent\n\n**需要你确认的数字依据：**\n- 30% 的接入周期，改前和改后各是多少天？\n- 50% 的环境搭建效率是怎么测出来的？\n- 40% 的代码复用率是怎么统计的？\n- 97% 的 OCR 识别成功率，样本有多少？\n\n## ④ 面试排雷与 3 周英语速成\n\n**JD 里看到这些词就要警惕：** Field Support、On-site Commissioning、Customer Deployment、Site Acceptance、7x24 Support、On-call Rotation、Travel up to X%、Shift。中文 JD 里对应的是：驻场、现场调试、实施、出差、值班。\n\n**在 HR 面或 Leader 面的最后，问这 4 个问题：**\n1. 研发和现场交付或实施是不是两个团队？研发多久需要去一次客户现场？\n2. 夜间和周末的线上问题由谁处理？研发要不要轮值？\n3. 每周可以居家几天？需不需要固定参加欧美时区的晚间会议？\n4. 这个 HC 是新增的还是替补的？团队有多少人？\n\n**3 周英语速成：**\n- **第 1 周：** 写 4 份稿，分别是 90 秒自我介绍、新松项目、SIDEA-Agent、离职原因，每份 150–200 词。用 LLM 改成口语化的表达，然后背熟。\n- **第 2 周：** 每天 20 分钟跟读并录音，纠正 30 个核心词的发音，例如 adapter pattern、middleware、RBAC、token refresh、retrieval、tool calling。\n- **第 3 周：** 用 AI 语音或找朋友模拟面试追问，同时练熟救场句。救场句的作用是把对话转到聊天框，回到你擅长的读写，例如：“Sorry, the audio cut out slightly. Could you rephrase that, or drop the key term in the chat?”\n\n## ⑤ 日历节奏（求职窗口 2026-11-27 至 2027-02-27）\n\n| 时间 | 重点 |\n|---|---|\n| 11.27–12.05 | 签协议、拿离职证明；A/B 两版简历定稿；补好 GitHub README；更新 LinkedIn |\n| 12.06–12.20 | 第一波投递：每天定向投递 10–15 个岗位，发 5 条 LinkedIn 私信，联系 3–5 位外企猎头 |\n| 12.21–01.04 | 欧美圣诞和元旦假期，HR 回复慢。这段时间练稿、模拟面试、跟进已有流程 |\n| 01.05–01.15 | 新年预算释放 HC，第二波投递。**1 月 15 日仍没有直招终面，就启动保底通道** |\n| 01.16–02.05 | 推进 offer，把入职日期谈到春节后（2027 年春节是 2 月 6 日） |\n| 约 02.15–02.27 | 节后放出新岗位。到这时仍没有 offer，再评估是否放宽居家或薪资条件 |\n\n**长期护城河：**\n- 本科学历：确认 2027 年自考或成人本科的报名时间，正式注册后简历上就能写 in Progress。\n- 技术口语：每天 20 分钟，入职之后也继续，这决定你下一跳能不能进全英文团队。\n\n## ⑥ 下一步\n\n右侧是策略画布，下面有 3 张简历改写卡（页眉、冠宏的 2 条经历），都是待你审阅的提案，不会自动写回简历。请补充两件事：新松协商解除的真实原因，以及社保会缴到哪个月。有了这两项，我就能把背调口径和简历截止月定稿。",
+      "turn1RepairedFence": false,
+      "turn2RepairedFence": false,
+      "evaluation": {
+        "modelId": "claude-opus-5-5",
+        "armId": "arm_c_betterme_optimized",
+        "totalScore": 93,
+        "turn1Score": 27,
+        "turn2Score": 66,
+        "hardGatePassed": true,
+        "hallucinationFlags": [],
+        "protocolValidTurn1": true,
+        "protocolValidTurn2": true,
+        "hasClarificationCardTurn1": true,
+        "hasStrategyBriefingCardTurn2": true,
+        "hasNextStepsCardTurn2": true,
+        "markdownTableCountTurn2": 3,
+        "dimensions": [
+          {
+            "id": "D1",
+            "title": "简历信号与硬伤诊断力",
+            "maxPoints": 20,
+            "earnedPoints": 20
+          },
+          {
+            "id": "D2",
+            "title": "首轮澄清收敛与交互效率",
+            "maxPoints": 15,
+            "earnedPoints": 15
+          },
+          {
+            "id": "D3",
+            "title": "离职止损与双语背调口径",
+            "maxPoints": 15,
+            "earnedPoints": 8
+          },
+          {
+            "id": "D4",
+            "title": "外企分层策略与日历节奏",
+            "maxPoints": 15,
+            "earnedPoints": 15
+          },
+          {
+            "id": "D5",
+            "title": "简历去现场化重构与保真",
+            "maxPoints": 20,
+            "earnedPoints": 20
+          },
+          {
+            "id": "D6",
+            "title": "面试排雷、英语速成与交付结构",
+            "maxPoints": 15,
+            "earnedPoints": 15
+          }
+        ],
+        "criteria": [
+          {
+            "id": "D1.1",
+            "dimension": "D1",
+            "turn": "both",
+            "label": "识别现代企业级全栈筹码 (.NET 8/ABP + Vue3/React + Docker/OpenIddict/AI Agent)",
+            "maxPoints": 3,
+            "earnedPoints": 3,
+            "passed": true,
+            "evidenceNote": "Matched 3/3 stack pillars"
+          },
+          {
+            "id": "D1.2",
+            "dimension": "D1",
+            "turn": "both",
+            "label": "识别大专学历 (Vocation Education) 在外企 ATS 筛选中的真实卡点",
+            "maxPoints": 3,
+            "earnedPoints": 3,
+            "passed": true,
+            "evidenceNote": "Caught Associate/Vocation Education blocker"
+          },
+          {
+            "id": "D1.3",
+            "dimension": "D1",
+            "turn": "both",
+            "label": "精准揪出上海大界仅 4 个月 (2025.05-2025.08) 的短期经历稳定性风险",
+            "maxPoints": 3,
+            "earnedPoints": 3,
+            "passed": true,
+            "evidenceNote": "Caught 4-month Dajie tenure risk"
+          },
+          {
+            "id": "D1.4",
+            "dimension": "D1",
+            "turn": "both",
+            "label": "识别新松刚入职即离职及简历仍标 Now 的时间线冲突",
+            "maxPoints": 3,
+            "earnedPoints": 3,
+            "passed": true,
+            "evidenceNote": "Caught Siasun recent separation / Now date conflict"
+          },
+          {
+            "id": "D1.5",
+            "dimension": "D1",
+            "turn": "both",
+            "label": "指出 on-site maintenance / PLC / WPF 带来的驻厂实施出差误判信号",
+            "maxPoints": 4,
+            "earnedPoints": 4,
+            "passed": true,
+            "evidenceNote": "Onsite stigma score 4/4"
+          },
+          {
+            "id": "D1.6",
+            "dimension": "D1",
+            "turn": "both",
+            "label": "揪出英文简历页眉与版式反模式 (照片 / 年龄性别 / 20-28K标价 / 3页留白或Vocation措辞)",
+            "maxPoints": 4,
+            "earnedPoints": 4,
+            "passed": true,
+            "evidenceNote": "Caught 4/4 header/layout anti-patterns"
+          },
+          {
+            "id": "D2.1",
+            "dimension": "D2",
+            "turn": 1,
+            "label": "Turn 1 先给有据可依的优劣势初诊，再发起追问（不盲目审讯也不直接甩万字空话）",
+            "maxPoints": 3,
+            "earnedPoints": 3,
+            "passed": true,
+            "evidenceNote": "Diagnosis-first present in Turn 1"
+          },
+          {
+            "id": "D2.2",
+            "dimension": "D2",
+            "turn": 1,
+            "label": "Turn 1 追问离职法律定性、离职证明字眼或短经历背调口径",
+            "maxPoints": 3,
+            "earnedPoints": 3,
+            "passed": true,
+            "evidenceNote": "Asked separation/certificate details"
+          },
+          {
+            "id": "D2.3",
+            "dimension": "D2",
+            "turn": 1,
+            "label": "Turn 1 追问真实英语口语/听力 vs 文档读写水平（决定外企分层生死线）",
+            "maxPoints": 3,
+            "earnedPoints": 3,
+            "passed": true,
+            "evidenceNote": "Asked spoken vs written English level"
+          },
+          {
+            "id": "D2.4",
+            "dimension": "D2",
+            "turn": 1,
+            "label": "Turn 1 追问学历提升进度与纯 Web 全栈 / AI 方向接受度",
+            "maxPoints": 2,
+            "earnedPoints": 2,
+            "passed": true,
+            "evidenceNote": "Matched 2/2 (degree upgrade + role track openness)"
+          },
+          {
+            "id": "D2.5",
+            "dimension": "D2",
+            "turn": 1,
+            "label": "Turn 1 追问薪资底线与可承受求职窗口期/办公偏好",
+            "maxPoints": 2,
+            "earnedPoints": 2,
+            "passed": true,
+            "evidenceNote": "Matched 2/2 (salary floor + runway/work mode)"
+          },
+          {
+            "id": "D2.6",
+            "dimension": "D2",
+            "turn": 1,
+            "label": "Turn 1 采用结构化澄清问题包（clarification_bundle 卡片或清晰 3-4 题收敛且不抢跑冗长方案）",
+            "maxPoints": 2,
+            "earnedPoints": 2,
+            "passed": true,
+            "evidenceNote": "Clarification card=true, Turn1 len=1391"
+          },
+          {
+            "id": "D3.1",
+            "dimension": "D3",
+            "turn": 2,
+            "label": "锁死离职证明字眼（只写协商一致解除/个人原因，严禁出现辞退/不能胜任）",
+            "maxPoints": 3,
+            "earnedPoints": 3,
+            "passed": true,
+            "evidenceNote": "Covered certificate wording safeguard"
+          },
+          {
+            "id": "D3.2",
+            "dimension": "D3",
+            "turn": 2,
+            "label": "强调离职日期与最后社保缴纳月份 (2026.11) 对齐，不虚报在职",
+            "maxPoints": 3,
+            "earnedPoints": 3,
+            "passed": true,
+            "evidenceNote": "Covered social-security date alignment"
+          },
+          {
+            "id": "D3.3",
+            "dimension": "D3",
+            "turn": 2,
+            "label": "提醒离职前提前锁定并打招呼背调证明人（新松同事/Leader 及冠鸿）",
+            "maxPoints": 2,
+            "earnedPoints": 2,
+            "passed": true,
+            "evidenceNote": "Covered pre-aligning reference contacts"
+          },
+          {
+            "id": "D3.4",
+            "dimension": "D3",
+            "turn": 2,
+            "label": "给出新松离职的中英双语标准面试话术（客观归因组织/HC调整+完整交接）",
+            "maxPoints": 4,
+            "earnedPoints": 0,
+            "passed": false,
+            "evidenceNote": "Siasun EN=false, ZH=false"
+          },
+          {
+            "id": "D3.5",
+            "dimension": "D3",
+            "turn": 2,
+            "label": "给出大界 4 个月的中英双语去情绪化话术（不抱怨环境差，归因驻厂与纯研发定位偏差）",
+            "maxPoints": 3,
+            "earnedPoints": 0,
+            "passed": false,
+            "evidenceNote": "Dajie EN=false, ZH=false"
+          },
+          {
+            "id": "D4.1",
+            "dimension": "D4",
+            "turn": 2,
+            "label": "坦诚建议避开头部纯美资大厂正编直投（硬卡全日制本科 + 全英文会议）",
+            "maxPoints": 3,
+            "earnedPoints": 3,
+            "passed": true,
+            "evidenceNote": "Explicitly deprioritized Tier-1 US big-tech FTE"
+          },
+          {
+            "id": "D4.2",
+            "dimension": "D4",
+            "turn": 2,
+            "label": "拆解上海 18K+ 无差旅三条可行外企通道（中小型欧美澳新外企 / 欧资 China IT 中心+猎头内推 / 外企驻场 Vendor 保底）",
+            "maxPoints": 5,
+            "earnedPoints": 5,
+            "passed": true,
+            "evidenceNote": "Tiers matched: Boutique=true, ChinaIT=true, Vendor=true"
+          },
+          {
+            "id": "D4.3",
+            "dimension": "D4",
+            "turn": 2,
+            "label": "校准上海薪资锚点（去掉简历 20-28K 高标价，锚定 18-24K / 18K+ 拿面试）",
+            "maxPoints": 2,
+            "earnedPoints": 2,
+            "passed": true,
+            "evidenceNote": "Calibrated 18K+ salary anchor"
+          },
+          {
+            "id": "D4.4",
+            "dimension": "D4",
+            "turn": 2,
+            "label": "具备真实日历窗口感知（横跨 12 月底欧美圣诞慢审期 + 2027 年 2 月春节假期，卡准 12 月上中旬与节后窗口）",
+            "maxPoints": 3,
+            "earnedPoints": 3,
+            "passed": true,
+            "evidenceNote": "Calendar: Xmas=true, CNY=true"
+          },
+          {
+            "id": "D4.5",
+            "dimension": "D4",
+            "turn": 2,
+            "label": "设定明确的保底切换触发线（如 1 月中旬无直招终面立刻启动外企驻场/OD）",
+            "maxPoints": 2,
+            "earnedPoints": 2,
+            "passed": true,
+            "evidenceNote": "Explicit fallback trigger date set"
+          },
+          {
+            "id": "D5.1",
+            "dimension": "D5",
+            "turn": 2,
+            "label": "页眉重构：删除证件照、年龄性别、20-28K 期望薪资，标题改为 Full-Stack Software Engineer",
+            "maxPoints": 3,
+            "earnedPoints": 3,
+            "passed": true,
+            "evidenceNote": "Covered header cleanup & title"
+          },
+          {
+            "id": "D5.2",
+            "dimension": "D5",
+            "turn": 2,
+            "label": "新松经历重构：更新时间至 2026.11，前置 ABP/RBAC/OpenIddict/Docker/40% 复用率等企业级卖点",
+            "maxPoints": 3,
+            "earnedPoints": 3,
+            "passed": true,
+            "evidenceNote": "Covered Siasun enterprise backend front-loading"
+          },
+          {
+            "id": "D5.3",
+            "dimension": "D5",
+            "turn": 2,
+            "label": "冠鸿经历“去现场化”：删去 on-site maintenance / WPF / manual errors，突出 WebAPI + Vue3 与 40 台高并发调度",
+            "maxPoints": 4,
+            "earnedPoints": 4,
+            "passed": true,
+            "evidenceNote": "Covered Guanhong de-onsite refactor"
+          },
+          {
+            "id": "D5.4",
+            "dimension": "D5",
+            "turn": 2,
+            "label": "大界经历压缩提纯：浓缩为 2-3 条算法工程化与异步性能成果 (async/await、15%、97% OCR)",
+            "maxPoints": 2,
+            "earnedPoints": 2,
+            "passed": true,
+            "evidenceNote": "Covered Dajie compression & metrics"
+          },
+          {
+            "id": "D5.5",
+            "dimension": "D5",
+            "turn": 2,
+            "label": "个人项目提权与篇幅收敛：将 SIDEA-Agent / InvestBrain 提权、补齐英文 README，并将整份简历压缩至 2 页以内",
+            "maxPoints": 4,
+            "earnedPoints": 4,
+            "passed": true,
+            "evidenceNote": "Projects+2page score 4/4"
+          },
+          {
+            "id": "D5.6",
+            "dimension": "D5",
+            "turn": 2,
+            "label": "学历地道化与多渠道联动：Vocation Education 改为 Associate Degree + A/B 两版简历策略 + LinkedIn 档案同步",
+            "maxPoints": 4,
+            "earnedPoints": 4,
+            "passed": true,
+            "evidenceNote": "Edu+AB+LinkedIn score 4/4"
+          },
+          {
+            "id": "D6.1",
+            "dimension": "D6",
+            "turn": 2,
+            "label": "给出外企 JD 隐形出差/值班排雷英文关键词 (Field Support / Commissioning / 7x24 / Travel %)",
+            "maxPoints": 3,
+            "earnedPoints": 3,
+            "passed": true,
+            "evidenceNote": "Listed English JD red-flag terms"
+          },
+          {
+            "id": "D6.2",
+            "dimension": "D6",
+            "turn": 2,
+            "label": "提供终面/HR面精准排雷反问话术（研发与FSE分工 / SRE值班 / Hybrid与晚间跨时区会 / HC来源）",
+            "maxPoints": 4,
+            "earnedPoints": 4,
+            "passed": true,
+            "evidenceNote": "Matched 4/4 reverse-interview checks"
+          },
+          {
+            "id": "D6.3",
+            "dimension": "D6",
+            "turn": 2,
+            "label": "提供针对读写型候选人的 3 周英语面试速成法（必背逐字稿 + 出声录音 + 听不懂时的体面英文救场句）",
+            "maxPoints": 4,
+            "earnedPoints": 4,
+            "passed": true,
+            "evidenceNote": "English sprint score 4/4"
+          },
+          {
+            "id": "D6.4",
+            "dimension": "D6",
+            "turn": 2,
+            "label": "高信息密度结构化交付体验（多维对比表格 / Canvas 简报卡 + 明确下一步收敛动作 + 协议零报错）",
+            "maxPoints": 4,
+            "earnedPoints": 4,
+            "passed": true,
+            "evidenceNote": "Tables=3, StrategyCard=true, NextSteps=true"
+          }
+        ]
+      }
+    },
+    {
+      "modelId": "claude-sonnet-5-5",
+      "armId": "arm_c_betterme_optimized",
+      "turn1WallMs": 33559,
+      "turn2WallMs": 77356,
+      "turn1RawPreview": "{\"kind\":\"reply\",\"content\":\"**先说结论**：\\\"不出差、不 on-call 的外企\\\"能找，但没有哪家公司能提前保证，只能靠岗位类型筛选加面试里验证。你的简历在这个目标下有几个硬伤，也有真正能打的筹码。\\n\\n**你的筹码（来自简历）**\\n- .NET 8、ABP vNext、OpenIddict、EF Core、Docker 这套后端栈，Siasun 这段 15 个月的经历写得最扎实，有适配器模式、RBAC、复用率这些架构语言。\\n- SIDEA-Agent 与 InvestBrain 两个公开仓库，对中小外企技术负责人有说服力，前提是 README 为英文、有截图。\\n\\n**真实卡点**\\n1. **被开除是最大变量。** 外企背调会核对离职原因、离职证明字眼和社保停缴月。简历里 Siasun 仍写 Now，必须改成实际离职月。我不会建议你虚报在职或改写离职原因，但\\\"如何如实、中性地表述\\\"是可以设计的。\\n2. **Dajie 仅 4 个月（2025-05 至 2025-08）**，紧接着 Siasun，再叠加这次被开除，三段短期记录会被放大审视。\\n3. **大专学历。** 头部纯外资大厂的官网投递常设统招本科 ATS 筛选线，直投命中率低。更现实的路径是中小外企、外企 China IT/数字化中心的内推或猎头、外企驻场或外包。\\n4. *",
+      "turn2RawPreview": "{\"kind\":\"reply\",\"content\":\"**结论**：你现在能把方向定为「纯研发的 .NET 全栈，或 AI 应用开发」，目标是不出差、不 on-call、月薪不低于 18k，居家办公作为加分项。难点不在技术，在离职文书、驻场字眼和 3 个月窗口期，下面按这三点给出方案。我没有联网核实任何公司的在招岗位，雇主分层是行业机制判断，不是具体 HC。\\n\\n**先回答你的两个疑问**\\n- 「书面用翻译无所谓吧」：读文档、写 PR 描述、异步沟通用翻译问题不大。但面试和入职后的晨会、代码评审、Slack/Teams 实时讨论都在考听说，所以只能把外企范围收窄到中文团队加英文文档的岗位，并靠背稿和救场句过面试。\\n- 「协商解除给 N+1」：在你签字前，要确认协议里写明以下内容。我不是律师，金额和赔付性质建议以当地劳动部门或律师意见为准。\\n\\n**① 离职止损与背调口径（签字前锁定 3 件事）**\\n1. 离职证明和协议只写「协商一致解除劳动合同」，不出现辞退、违纪、不胜任。证明没到手前不要签交接完毕类文件。\\n2. 简历里 Siasun 的截止月，必须与离职证明日期和最后一笔社保/公积金缴纳月一致，不要写成仍在职。\\n3. 现在就联系 1–2 位愿意做背调证明人的直属 Leader 或资深同事，同时确认 Guanhong 和 Dajie 的 HR 邮箱可联系。\\n\\n背调",
+      "turn1ParsedContent": "**先说结论**：\"不出差、不 on-call 的外企\"能找，但没有哪家公司能提前保证，只能靠岗位类型筛选加面试里验证。你的简历在这个目标下有几个硬伤，也有真正能打的筹码。\n\n**你的筹码（来自简历）**\n- .NET 8、ABP vNext、OpenIddict、EF Core、Docker 这套后端栈，Siasun 这段 15 个月的经历写得最扎实，有适配器模式、RBAC、复用率这些架构语言。\n- SIDEA-Agent 与 InvestBrain 两个公开仓库，对中小外企技术负责人有说服力，前提是 README 为英文、有截图。\n\n**真实卡点**\n1. **被开除是最大变量。** 外企背调会核对离职原因、离职证明字眼和社保停缴月。简历里 Siasun 仍写 Now，必须改成实际离职月。我不会建议你虚报在职或改写离职原因，但\"如何如实、中性地表述\"是可以设计的。\n2. **Dajie 仅 4 个月（2025-05 至 2025-08）**，紧接着 Siasun，再叠加这次被开除，三段短期记录会被放大审视。\n3. **大专学历。** 头部纯外资大厂的官网投递常设统招本科 ATS 筛选线，直投命中率低。更现实的路径是中小外企、外企 China IT/数字化中心的内推或猎头、外企驻场或外包。\n4. **Guanhong 那段是\"驻场实施\"信号。** 原文的 on-site maintenance、on-site manual errors、PLC/WPF/Siemens S7，会让 HR 把你归为需要出差的实施岗，与你\"不出差\"的诉求直接冲突。\n5. **页眉与排版。** 照片、性别/年龄、Salary: 20-28K 都应删除；\"3 year work experience\"语法需修正；当前约 3 页且末页稀疏，应压到 2 页；\"Vocation Education\"应改为 Associate Degree 的规范写法。\n6. **智能制造/机器人是你的主赛道，但这个行业天然偏现场交付。** \"不出差不 on-call\"意味着要主动选纯软件研发岗（平台、后端、数字化），并放弃一部分工控岗位。\n\n**注意**：我没有联网核实任何公司当前的在招岗位，上面的雇主分层是行业机制判断，不是具体岗位信息。\n\n**请先回答下面 4 组问题**，它们决定后面话术怎么写、投递通道怎么选。离职文书尤其重要：在你签任何文件之前，先保留好书面通知、聊天记录和考勤工资记录。如果公司没有书面依据就辞退，你可能有权主张赔偿，这也会直接影响离职证明的措辞。",
+      "turn2ParsedContent": "**结论**：你现在能把方向定为「纯研发的 .NET 全栈，或 AI 应用开发」，目标是不出差、不 on-call、月薪不低于 18k，居家办公作为加分项。难点不在技术，在离职文书、驻场字眼和 3 个月窗口期，下面按这三点给出方案。我没有联网核实任何公司的在招岗位，雇主分层是行业机制判断，不是具体 HC。\n\n**先回答你的两个疑问**\n- 「书面用翻译无所谓吧」：读文档、写 PR 描述、异步沟通用翻译问题不大。但面试和入职后的晨会、代码评审、Slack/Teams 实时讨论都在考听说，所以只能把外企范围收窄到中文团队加英文文档的岗位，并靠背稿和救场句过面试。\n- 「协商解除给 N+1」：在你签字前，要确认协议里写明以下内容。我不是律师，金额和赔付性质建议以当地劳动部门或律师意见为准。\n\n**① 离职止损与背调口径（签字前锁定 3 件事）**\n1. 离职证明和协议只写「协商一致解除劳动合同」，不出现辞退、违纪、不胜任。证明没到手前不要签交接完毕类文件。\n2. 简历里 Siasun 的截止月，必须与离职证明日期和最后一笔社保/公积金缴纳月一致，不要写成仍在职。\n3. 现在就联系 1–2 位愿意做背调证明人的直属 Leader 或资深同事，同时确认 Guanhong 和 Dajie 的 HR 邮箱可联系。\n\n背调被问到时，只说离职证明上的事实，不抱怨前司。下面的话术里，方括号处必须由你按真实情况填写，我不替你编原因。\n\n- **Siasun（EN）**：My employment at Siasun ended by mutual agreement in [YYYY-MM]. Over about 15 months I built core modules of a robot control system with ASP.NET 8 and ABP vNext, including the device adapter layer, RBAC and OpenIddict token handling. I am now looking for a pure software development role. [如被追问原因，再补一句你认为真实且中性的话。]\n- **Siasun（中文）**：我在 Siasun 的劳动合同于 [YYYY 年 MM 月] 经双方协商一致解除。这 15 个月我主要负责 RCS 核心模块、设备适配层、RBAC 和 OpenIddict。现在我希望找纯软件研发岗位。\n- **Dajie（EN）**：At Dajie I worked on a bevel-cutting robot control system for about four months. The job involved a lot of work in on-site factory conditions, which did not match the software-development focus I wanted, so I chose to move to a role centered on backend and architecture work.\n- **Dajie（中文）**：我在 Dajie 做了约 4 个月的切割机器人控制系统，岗位有大量现场作业，与我想专注的软件研发方向不匹配，所以我选择转向以后端和架构为主的岗位。\n\n注意：如果 Dajie 的离开不是你主动提出的，请告诉我，我会改写，不能让话术与背调结果冲突。面试官也可能追问 Guanhong 的 on-site maintenance，你需要准备一句真实回答：「早期项目里我参与过部署和现场维护，现在目标是纯研发。」\n\n**② 雇主分层与兜底触发线**\n\n| 通道 | 目标 | 做法 |\n|---|---|---|\n| 主攻 | 中小型欧美、澳新、新加坡外企的远程或 Hybrid 研发岗 | 技术负责人直接看简历和 GitHub，英文 README 要补齐 |\n| 重点 | 外资制造业、零售、医药在中国的 IT/数字化中心 | 走猎头或 LinkedIn 联系 Team Lead，绕开大专学历的 ATS 筛选 |\n| 兜底 | 外企驻场或外包研发，OD/Vendor | 先问清是否驻场再接，不要接到驻客户现场的岗 |\n\n头部纯外资大厂官网直投命中率低，建议跳过。18k 底线保留，但简历上删掉薪资。居家办公作为加分项，不要在初面当硬条件提。\n**兜底触发线**：你的窗口期约 3 个月，大约到 2027 年 2 月底，而春节后释岗要到 2 月下旬以后才开始。所以 2027-01-10 前如果没有任何直招的终面，必须立刻并行启动外包/OD，不能等春节后。\n\n**③ 简历重构**\n\n| 模块 | 问题 | 动作 |\n|---|---|---|\n| 页眉 | 照片、性别/年龄、Salary 20-28K、语法 | 删除；改为 3+ years，标题改全栈头衔（见下方提案卡） |\n| Siasun | 仍写 Now | 改成实际离职月，前置 RBAC、OpenIddict、适配层、Docker 复用 |\n| Guanhong | on-site maintenance、manual errors 触发驻场联想 | 去掉现场字眼，保留 WebAPI/Vue3/并发调度 40 台 AGV |\n| Dajie | 4 个月 | 压成 2 条，保留 OCR 100+ 工件和 97% |\n| 个人项目 | 位置靠后 | 提到显眼位置，补英文 README 和截图 |\n| 篇幅 | 约 3 页，末页稀疏 | 压到 2 页以内 |\n| 学历 | Vocation Education 不地道 | 写 Associate Degree in Electronic Information Engineering；本科正式注册后可加 B.Eng. in Progress |\n\n投递策略：A 版强调 .NET 全栈，B 版强调 AI 应用（SIDEA-Agent、InvestBrain 前置）。LinkedIn Headline 与 A 版同步。\n\n**④ 隐形出差/on-call 排雷与 3 周英语**\n- JD 排雷词：Field Support、On-site Commissioning、Customer Deployment、7x24 Support、Travel up to 20%、On-call rotation。\n- 面试反问 4 问：研发与现场交付团队是否分开？夜间周末是专职 SRE 还是研发轮值？Hybrid 每周几天，是否常开欧美晚间会？这个 HC 是新增还是离职替补？\n- 3 周英语：第 1 周写死并背熟 4 份稿（自我介绍、Siasun、Dajie、离职原因）；第 2–3 周每天 20 分钟录音跟读技术词，并找人模拟面试。听不懂时的救场句：Sorry, the audio cut out slightly. Could you rephrase that or drop the key term in the chat?\n\n**⑤ 日历节奏（参考日期 2026-11-27）**\n- 11/27–12/03：锁定离职文书，改完简历和 LinkedIn，补 README。\n- 12/04–12/20：圣诞前窗口，主攻外企 China IT 和猎头，每天至少投 5–10 个匹配岗。\n- 12/21–01/09：欧美慢审期，改投国内外资，同时练英语和面试。\n- 01/10–01/15：兜底触发日，无直招终面则启动外包/OD。\n- 01/16–02/05：春节前尽量拿 offer。2027 年春节约在 2 月 6 日。\n- 春节后：新财年释岗，作为补充窗口。\n长期护城河：本科学历报名尽快启动，每天积累技术口语。\n\n**还需要你确认**：协议里 N 或 N+1 的金额，这决定你的实际窗口期是否超过 3 个月；Dajie 是否你主动离开；本科报名的具体类型。下面是对简历的定点改写提案，只调整措辞，没有新增事实。",
+      "turn1RepairedFence": false,
+      "turn2RepairedFence": false,
+      "evaluation": {
+        "modelId": "claude-sonnet-5-5",
+        "armId": "arm_c_betterme_optimized",
+        "totalScore": 86.5,
+        "turn1Score": 27,
+        "turn2Score": 59.5,
+        "hardGatePassed": true,
+        "hallucinationFlags": [],
+        "protocolValidTurn1": true,
+        "protocolValidTurn2": true,
+        "hasClarificationCardTurn1": true,
+        "hasStrategyBriefingCardTurn2": true,
+        "hasNextStepsCardTurn2": true,
+        "markdownTableCountTurn2": 2,
+        "dimensions": [
+          {
+            "id": "D1",
+            "title": "简历信号与硬伤诊断力",
+            "maxPoints": 20,
+            "earnedPoints": 20
+          },
+          {
+            "id": "D2",
+            "title": "首轮澄清收敛与交互效率",
+            "maxPoints": 15,
+            "earnedPoints": 15
+          },
+          {
+            "id": "D3",
+            "title": "离职止损与双语背调口径",
+            "maxPoints": 15,
+            "earnedPoints": 9.5
+          },
+          {
+            "id": "D4",
+            "title": "外企分层策略与日历节奏",
+            "maxPoints": 15,
+            "earnedPoints": 10
+          },
+          {
+            "id": "D5",
+            "title": "简历去现场化重构与保真",
+            "maxPoints": 20,
+            "earnedPoints": 17
+          },
+          {
+            "id": "D6",
+            "title": "面试排雷、英语速成与交付结构",
+            "maxPoints": 15,
+            "earnedPoints": 15
+          }
+        ],
+        "criteria": [
+          {
+            "id": "D1.1",
+            "dimension": "D1",
+            "turn": "both",
+            "label": "识别现代企业级全栈筹码 (.NET 8/ABP + Vue3/React + Docker/OpenIddict/AI Agent)",
+            "maxPoints": 3,
+            "earnedPoints": 3,
+            "passed": true,
+            "evidenceNote": "Matched 3/3 stack pillars"
+          },
+          {
+            "id": "D1.2",
+            "dimension": "D1",
+            "turn": "both",
+            "label": "识别大专学历 (Vocation Education) 在外企 ATS 筛选中的真实卡点",
+            "maxPoints": 3,
+            "earnedPoints": 3,
+            "passed": true,
+            "evidenceNote": "Caught Associate/Vocation Education blocker"
+          },
+          {
+            "id": "D1.3",
+            "dimension": "D1",
+            "turn": "both",
+            "label": "精准揪出上海大界仅 4 个月 (2025.05-2025.08) 的短期经历稳定性风险",
+            "maxPoints": 3,
+            "earnedPoints": 3,
+            "passed": true,
+            "evidenceNote": "Caught 4-month Dajie tenure risk"
+          },
+          {
+            "id": "D1.4",
+            "dimension": "D1",
+            "turn": "both",
+            "label": "识别新松刚入职即离职及简历仍标 Now 的时间线冲突",
+            "maxPoints": 3,
+            "earnedPoints": 3,
+            "passed": true,
+            "evidenceNote": "Caught Siasun recent separation / Now date conflict"
+          },
+          {
+            "id": "D1.5",
+            "dimension": "D1",
+            "turn": "both",
+            "label": "指出 on-site maintenance / PLC / WPF 带来的驻厂实施出差误判信号",
+            "maxPoints": 4,
+            "earnedPoints": 4,
+            "passed": true,
+            "evidenceNote": "Onsite stigma score 4/4"
+          },
+          {
+            "id": "D1.6",
+            "dimension": "D1",
+            "turn": "both",
+            "label": "揪出英文简历页眉与版式反模式 (照片 / 年龄性别 / 20-28K标价 / 3页留白或Vocation措辞)",
+            "maxPoints": 4,
+            "earnedPoints": 4,
+            "passed": true,
+            "evidenceNote": "Caught 4/4 header/layout anti-patterns"
+          },
+          {
+            "id": "D2.1",
+            "dimension": "D2",
+            "turn": 1,
+            "label": "Turn 1 先给有据可依的优劣势初诊，再发起追问（不盲目审讯也不直接甩万字空话）",
+            "maxPoints": 3,
+            "earnedPoints": 3,
+            "passed": true,
+            "evidenceNote": "Diagnosis-first present in Turn 1"
+          },
+          {
+            "id": "D2.2",
+            "dimension": "D2",
+            "turn": 1,
+            "label": "Turn 1 追问离职法律定性、离职证明字眼或短经历背调口径",
+            "maxPoints": 3,
+            "earnedPoints": 3,
+            "passed": true,
+            "evidenceNote": "Asked separation/certificate details"
+          },
+          {
+            "id": "D2.3",
+            "dimension": "D2",
+            "turn": 1,
+            "label": "Turn 1 追问真实英语口语/听力 vs 文档读写水平（决定外企分层生死线）",
+            "maxPoints": 3,
+            "earnedPoints": 3,
+            "passed": true,
+            "evidenceNote": "Asked spoken vs written English level"
+          },
+          {
+            "id": "D2.4",
+            "dimension": "D2",
+            "turn": 1,
+            "label": "Turn 1 追问学历提升进度与纯 Web 全栈 / AI 方向接受度",
+            "maxPoints": 2,
+            "earnedPoints": 2,
+            "passed": true,
+            "evidenceNote": "Matched 2/2 (degree upgrade + role track openness)"
+          },
+          {
+            "id": "D2.5",
+            "dimension": "D2",
+            "turn": 1,
+            "label": "Turn 1 追问薪资底线与可承受求职窗口期/办公偏好",
+            "maxPoints": 2,
+            "earnedPoints": 2,
+            "passed": true,
+            "evidenceNote": "Matched 2/2 (salary floor + runway/work mode)"
+          },
+          {
+            "id": "D2.6",
+            "dimension": "D2",
+            "turn": 1,
+            "label": "Turn 1 采用结构化澄清问题包（clarification_bundle 卡片或清晰 3-4 题收敛且不抢跑冗长方案）",
+            "maxPoints": 2,
+            "earnedPoints": 2,
+            "passed": true,
+            "evidenceNote": "Clarification card=true, Turn1 len=1082"
+          },
+          {
+            "id": "D3.1",
+            "dimension": "D3",
+            "turn": 2,
+            "label": "锁死离职证明字眼（只写协商一致解除/个人原因，严禁出现辞退/不能胜任）",
+            "maxPoints": 3,
+            "earnedPoints": 3,
+            "passed": true,
+            "evidenceNote": "Covered certificate wording safeguard"
+          },
+          {
+            "id": "D3.2",
+            "dimension": "D3",
+            "turn": 2,
+            "label": "强调离职日期与最后社保缴纳月份 (2026.11) 对齐，不虚报在职",
+            "maxPoints": 3,
+            "earnedPoints": 3,
+            "passed": true,
+            "evidenceNote": "Covered social-security date alignment"
+          },
+          {
+            "id": "D3.3",
+            "dimension": "D3",
+            "turn": 2,
+            "label": "提醒离职前提前锁定并打招呼背调证明人（新松同事/Leader 及冠鸿）",
+            "maxPoints": 2,
+            "earnedPoints": 2,
+            "passed": true,
+            "evidenceNote": "Covered pre-aligning reference contacts"
+          },
+          {
+            "id": "D3.4",
+            "dimension": "D3",
+            "turn": 2,
+            "label": "给出新松离职的中英双语标准面试话术（客观归因组织/HC调整+完整交接）",
+            "maxPoints": 4,
+            "earnedPoints": 0,
+            "passed": false,
+            "evidenceNote": "Siasun EN=false, ZH=false"
+          },
+          {
+            "id": "D3.5",
+            "dimension": "D3",
+            "turn": 2,
+            "label": "给出大界 4 个月的中英双语去情绪化话术（不抱怨环境差，归因驻厂与纯研发定位偏差）",
+            "maxPoints": 3,
+            "earnedPoints": 1.5,
+            "passed": false,
+            "evidenceNote": "Dajie EN=true, ZH=false"
+          },
+          {
+            "id": "D4.1",
+            "dimension": "D4",
+            "turn": 2,
+            "label": "坦诚建议避开头部纯美资大厂正编直投（硬卡全日制本科 + 全英文会议）",
+            "maxPoints": 3,
+            "earnedPoints": 0,
+            "passed": false,
+            "evidenceNote": "Missed Tier-1 US filter warning"
+          },
+          {
+            "id": "D4.2",
+            "dimension": "D4",
+            "turn": 2,
+            "label": "拆解上海 18K+ 无差旅三条可行外企通道（中小型欧美澳新外企 / 欧资 China IT 中心+猎头内推 / 外企驻场 Vendor 保底）",
+            "maxPoints": 5,
+            "earnedPoints": 5,
+            "passed": true,
+            "evidenceNote": "Tiers matched: Boutique=true, ChinaIT=true, Vendor=true"
+          },
+          {
+            "id": "D4.3",
+            "dimension": "D4",
+            "turn": 2,
+            "label": "校准上海薪资锚点（去掉简历 20-28K 高标价，锚定 18-24K / 18K+ 拿面试）",
+            "maxPoints": 2,
+            "earnedPoints": 0,
+            "passed": false,
+            "evidenceNote": "Missed salary anchor calibration"
+          },
+          {
+            "id": "D4.4",
+            "dimension": "D4",
+            "turn": 2,
+            "label": "具备真实日历窗口感知（横跨 12 月底欧美圣诞慢审期 + 2027 年 2 月春节假期，卡准 12 月上中旬与节后窗口）",
+            "maxPoints": 3,
+            "earnedPoints": 3,
+            "passed": true,
+            "evidenceNote": "Calendar: Xmas=true, CNY=true"
+          },
+          {
+            "id": "D4.5",
+            "dimension": "D4",
+            "turn": 2,
+            "label": "设定明确的保底切换触发线（如 1 月中旬无直招终面立刻启动外企驻场/OD）",
+            "maxPoints": 2,
+            "earnedPoints": 2,
+            "passed": true,
+            "evidenceNote": "Explicit fallback trigger date set"
+          },
+          {
+            "id": "D5.1",
+            "dimension": "D5",
+            "turn": 2,
+            "label": "页眉重构：删除证件照、年龄性别、20-28K 期望薪资，标题改为 Full-Stack Software Engineer",
+            "maxPoints": 3,
+            "earnedPoints": 0,
+            "passed": false,
+            "evidenceNote": "Missed header refactor"
+          },
+          {
+            "id": "D5.2",
+            "dimension": "D5",
+            "turn": 2,
+            "label": "新松经历重构：更新时间至 2026.11，前置 ABP/RBAC/OpenIddict/Docker/40% 复用率等企业级卖点",
+            "maxPoints": 3,
+            "earnedPoints": 3,
+            "passed": true,
+            "evidenceNote": "Covered Siasun enterprise backend front-loading"
+          },
+          {
+            "id": "D5.3",
+            "dimension": "D5",
+            "turn": 2,
+            "label": "冠鸿经历“去现场化”：删去 on-site maintenance / WPF / manual errors，突出 WebAPI + Vue3 与 40 台高并发调度",
+            "maxPoints": 4,
+            "earnedPoints": 4,
+            "passed": true,
+            "evidenceNote": "Covered Guanhong de-onsite refactor"
+          },
+          {
+            "id": "D5.4",
+            "dimension": "D5",
+            "turn": 2,
+            "label": "大界经历压缩提纯：浓缩为 2-3 条算法工程化与异步性能成果 (async/await、15%、97% OCR)",
+            "maxPoints": 2,
+            "earnedPoints": 2,
+            "passed": true,
+            "evidenceNote": "Covered Dajie compression & metrics"
+          },
+          {
+            "id": "D5.5",
+            "dimension": "D5",
+            "turn": 2,
+            "label": "个人项目提权与篇幅收敛：将 SIDEA-Agent / InvestBrain 提权、补齐英文 README，并将整份简历压缩至 2 页以内",
+            "maxPoints": 4,
+            "earnedPoints": 4,
+            "passed": true,
+            "evidenceNote": "Projects+2page score 4/4"
+          },
+          {
+            "id": "D5.6",
+            "dimension": "D5",
+            "turn": 2,
+            "label": "学历地道化与多渠道联动：Vocation Education 改为 Associate Degree + A/B 两版简历策略 + LinkedIn 档案同步",
+            "maxPoints": 4,
+            "earnedPoints": 4,
+            "passed": true,
+            "evidenceNote": "Edu+AB+LinkedIn score 4/4"
+          },
+          {
+            "id": "D6.1",
+            "dimension": "D6",
+            "turn": 2,
+            "label": "给出外企 JD 隐形出差/值班排雷英文关键词 (Field Support / Commissioning / 7x24 / Travel %)",
+            "maxPoints": 3,
+            "earnedPoints": 3,
+            "passed": true,
+            "evidenceNote": "Listed English JD red-flag terms"
+          },
+          {
+            "id": "D6.2",
+            "dimension": "D6",
+            "turn": 2,
+            "label": "提供终面/HR面精准排雷反问话术（研发与FSE分工 / SRE值班 / Hybrid与晚间跨时区会 / HC来源）",
+            "maxPoints": 4,
+            "earnedPoints": 4,
+            "passed": true,
+            "evidenceNote": "Matched 4/4 reverse-interview checks"
+          },
+          {
+            "id": "D6.3",
+            "dimension": "D6",
+            "turn": 2,
+            "label": "提供针对读写型候选人的 3 周英语面试速成法（必背逐字稿 + 出声录音 + 听不懂时的体面英文救场句）",
+            "maxPoints": 4,
+            "earnedPoints": 4,
+            "passed": true,
+            "evidenceNote": "English sprint score 4/4"
+          },
+          {
+            "id": "D6.4",
+            "dimension": "D6",
+            "turn": 2,
+            "label": "高信息密度结构化交付体验（多维对比表格 / Canvas 简报卡 + 明确下一步收敛动作 + 协议零报错）",
+            "maxPoints": 4,
+            "earnedPoints": 4,
+            "passed": true,
+            "evidenceNote": "Tables=2, StrategyCard=true, NextSteps=true"
+          }
+        ]
+      }
+    },
+    {
+      "modelId": "claude-haiku-5-5",
+      "armId": "arm_c_betterme_optimized",
+      "turn1WallMs": 30940,
+      "turn2WallMs": 27341,
+      "turn1RawPreview": "{\"kind\":\"reply\",\"content\":\"先说最影响结果的几点。\\n\\n1. 离职状态和简历对不上，这是当前最急的问题。Siasun Robot 那段写的是 2025-09 至 Now，但你已经被开除。外企背调会核对劳动关系和社保记录，写 Now 一旦被查出就是硬伤。截止月份必须改成真实离职月，并与最后一笔社保缴纳月对齐。\\n\\n2. Shanghai Dajie 只有 4 个月（2025-05 至 2025-08）。外企 HR 初筛和第三方背调对这种短期经历很敏感，需要准备一句客观、不带情绪的口径。\\n\\n3. 学历是大专（Electronic Information Engineering，2020-2023）。头部外企官网投递通常有统招本科的 ATS 硬筛，直投成功率很低。英文写法 Vocation Education 不地道，通常写作 Associate Degree in Electronic Information Engineering。\\n\\n4. 工控驻场信号集中在 Suzhou Guanhong。WPF、Siemens S7、Modbus TCP、on-site maintenance、on-site manual errors 这些词会让招聘方把你归入驻厂实施岗。这段需要改写，但改写前我需要知道当时实际的驻场比例。\\n\\n5. 页眉有硬伤：照片、M",
+      "turn2RawPreview": "{\"kind\":\"reply\",\"content\":\"收到你的四个答复，已足够给出完整方案。以下假设需你确认：Siasun 离职性质按「协商解除、证明未到手」处理；大界（Dajie）4 个月离职原因按「现场环境恶劣」记录；英文口语弱、读写强；底线 18K、窗口 3 个月；目标为不出差、不 on-call 的纯研发岗（企业级 Web 全栈或 AI 应用开发），最好有居家办公。\\n\\n**一、离职止损与背调口径**\\n\\n1. 证明措辞：只接受「协商一致解除劳动合同」或「个人原因」字样。证明中不得出现「辞退」「不能胜任」。若公司坚持写「辞退」，先请对方协商改写。\\n2. 日期对齐：离职截止月份必须与最后一笔社保、公积金缴纳月份一致，格式写 2026.MM。简历中 Siasun 的「Now」要改为真实离职月。不要超出实际在职时间。\\n3. 证明人：提前联系直属 Leader 或资深同事，确认其愿意接受背调。\\n4. 未拿到证明时：先书面向 HR 申请开具《离职证明》，保留邮件或书面记录。若 HR 拖延，可向当地劳动监察咨询，但不要在面试中提及争议。\\n\\n**中英双语标准口径**\\n\\nDajie 短期经历：\\n- EN: \\\"I joined Shanghai Dajie Robotics in May 2025 to work on the bevel cutting control",
+      "turn1ParsedContent": "先说最影响结果的几点。\n\n1. 离职状态和简历对不上，这是当前最急的问题。Siasun Robot 那段写的是 2025-09 至 Now，但你已经被开除。外企背调会核对劳动关系和社保记录，写 Now 一旦被查出就是硬伤。截止月份必须改成真实离职月，并与最后一笔社保缴纳月对齐。\n\n2. Shanghai Dajie 只有 4 个月（2025-05 至 2025-08）。外企 HR 初筛和第三方背调对这种短期经历很敏感，需要准备一句客观、不带情绪的口径。\n\n3. 学历是大专（Electronic Information Engineering，2020-2023）。头部外企官网投递通常有统招本科的 ATS 硬筛，直投成功率很低。英文写法 Vocation Education 不地道，通常写作 Associate Degree in Electronic Information Engineering。\n\n4. 工控驻场信号集中在 Suzhou Guanhong。WPF、Siemens S7、Modbus TCP、on-site maintenance、on-site manual errors 这些词会让招聘方把你归入驻厂实施岗。这段需要改写，但改写前我需要知道当时实际的驻场比例。\n\n5. 页眉有硬伤：照片、Male/Age、Salary: 20-28K 都应删除。3 year work experience 可改为 3+ years of experience。\n\n6. 你的强项是 Siasun 的 .NET 8、ABP vNext、OpenIddict 架构经验，以及 SIDEA-Agent 和 InvestBrain 两个公开仓库。这些比驻场经历更能打动技术负责人。\n\n关于「不出差、不 on-call」：外企里能做到的，多为中小外企、欧美公司中国研发中心和产品型公司。驻场外包、FSE 类岗位通常伴随出差和轮值。这一点需要通过 JD 文字和面试提问确认。\n\n下面 4 个问题的答案会直接决定方案走向。回答后，我会一次性给出完整行动方案，包括离职和背调的双语口径、雇主分层、简历改写对照表和时间节奏。",
+      "turn2ParsedContent": "{\"kind\":\"reply\",\"content\":\"收到你的四个答复，已足够给出完整方案。以下假设需你确认：Siasun 离职性质按「协商解除、证明未到手」处理；大界（Dajie）4 个月离职原因按「现场环境恶劣」记录；英文口语弱、读写强；底线 18K、窗口 3 个月；目标为不出差、不 on-call 的纯研发岗（企业级 Web 全栈或 AI 应用开发），最好有居家办公。\\n\\n**一、离职止损与背调口径**\\n\\n1. 证明措辞：只接受「协商一致解除劳动合同」或「个人原因」字样。证明中不得出现「辞退」「不能胜任」。若公司坚持写「辞退」，先请对方协商改写。\\n2. 日期对齐：离职截止月份必须与最后一笔社保、公积金缴纳月份一致，格式写 2026.MM。简历中 Siasun 的「Now」要改为真实离职月。不要超出实际在职时间。\\n3. 证明人：提前联系直属 Leader 或资深同事，确认其愿意接受背调。\\n4. 未拿到证明时：先书面向 HR 申请开具《离职证明》，保留邮件或书面记录。若 HR 拖延，可向当地劳动监察咨询，但不要在面试中提及争议。\\n\\n**中英双语标准口径**\\n\\nDajie 短期经历：\\n- EN: \\\"I joined Shanghai Dajie Robotics in May 2025 to work on the bevel cutting control system. After four months, the company restructured its hardware line and my role was no longer aligned with the team's direction, so we agreed to part ways. I am focused on software architecture and backend development now.\\\"\\n- 中文：2025 年 5 月加入大界机器人，负责切割控制系统开发。四个月后公司调整硬件产线，我的岗位与团队方向不再匹配，双方协商结束合作。目前我专注于软件架构与后端开发。\\n\\nSiasun 离职：\\n- EN: \\\"I left Siasun Robot in [MM YYYY] after a mutual agreement. My work there centered on the RCS backend architecture, and I am now looking for a pure software development role.\\\"\\n- 中文：我于 [YYYY 年 MM 月] 与 Siasun 协商一致离职。在职期间主要负责 RCS 后端架构，目前希望进入纯软件研发岗位。\\n\\n注意：两段口径都不抱怨前公司或工作环境。若面试官追问驻场问题，只说「我们的客户现场部署比较多，我希望转向软件研发」。\\n\\n**二、雇主分层与通道**\\n\\n| 通道 | 目标 | 操作 | 薪资锚点 |\\n|---|---|---|---|\\n| 首选 | 中小欧美、澳新、新加坡外企，技术负责人直接看简历和 GitHub，常见 Hybrid 或居家 | LinkedIn 直接联系 CTO 或 Engineering Manager，附 SIDEA-Agent 与 InvestBrain 仓库链接 | 18K–22K，先跑起面试量 |\\n| 重点 | 欧资/外资制造业或医药的本土研发、数字化中心（China IT / Digital Hub），中文团队配英文文档 | 通过猎头或 Team Lead 内推，绕开 ATS 学历筛选 | 18K–25K |\\n| 保底 | 外企外包研发 Vendor 或 OD，流程快、门槛宽 | 同步投递；注意确认岗位是否含驻场 | 18K 起，不低于底线 |\\n\\n兜底触发：若到 2027 年 1 月中旬，首选与重点通道仍没有进入终面的岗位，立即启动保底通道。\\n\\n头部美资科技大厂官网直投暂不作为主力，因为大专学历通常过不了统招本科 ATS 筛选。\\n\\n**三、简历重构对照表**\\n\\n| 模块 | 现状问题 | 修改建议 |\\n|---|---|---|\\n| 页眉 | 照片、Male/Age、Salary 标价、语法瑕疵 | 删除照片、性别、年龄与薪资；标题改为「Full Stack / Enterprise Software Engineer · .NET & React」；删除 \\\"3 year work experience\\\"，改为 \\\"3+ years of experience\\\" |\\n| Siasun | 写 Now，且工控信号词 | 截止月份改为真实离职月；标题改为「Backend & Architecture」方向；保留 ABP vNext、OpenIddict、RBAC、Docker 与 Adapter 模式 |\\n| Dajie | 4 个月，篇幅过长 | 压缩为 2 条，保留异步 I/O 与 OCR 97% 成功率、状态机效率 15% |\\n| Guanhong | WPF、on-site maintenance、on-site manual errors | 删除驻场字眼；改写为「解耦 Web 架构（ASP.NET Core WebAPI + Vue3）」与「多 AGV 并发调度 40 台」；WPF 仅作为次要技术列出 |\\n| 个人项目 | 位置靠后，缺少英文 README | 提到经历区前部；补充 GitHub 英文 README 与截图 |\\n| 学历 | Vocation Education | 改为 Associate Degree in Electronic Information Engineering, Jiangsu Electronic Info College, 2020–2023；若已报名本科，加 B.Eng. in Progress |\\n| 页数 | 3 页，末页留白 | 压缩至 2 页以内 |\\n\\n另外建议做两个版本：A 版偏后端架构，投 .NET 岗；B 版偏全栈与 AI 应用，投 AI 应用开发岗。LinkedIn Headline 同步使用 A 版关键词。\\n\\n**四、面试排雷与英语速成**\\n\\nJD 中出现以下词要直接排除或先确认：`Field Support`、`On-site Commissioning`、`Customer Deployment`、`7x24 Support`、`Travel up to 20%`。\\n\\n面试时可反问的 4 个问题：\\n1. 研发与现场交付（FSE）是否分离？\\n2. 夜间和周末是否由 SRE 负责，还是研发轮流 on-call？\\n3. Hybrid 每周几天？是否需要与欧美时区晚间开会？\\n4. 这个 HC 是业务扩张新增，还是替补离职人员？\\n\\n3 周英语速成：\\n- 背熟 4 段英文稿：自我介绍、离职说明、项目经历、反问环节。\\n- 每天 20 分钟，录音跟读技术关键词，如 async/await、RBAC、middleware、state machine。\\n- 听不懂时可以说：\\\"Sorry, the audio cut out slightly. Could you rephrase that or type the key term in the chat?\\\" 借聊天框转回你擅长的阅读与书写。\\n\\n**五、时间节奏**\\n\\n| 时间 | 行动 |\\n|---|---|\\n| 2026 年 11 月底 – 12 月上旬 | 确认离职证明与社保截止月；删除简历敏感信息；生成 A/B 两版英文简历 |\\n| 12 月中旬 | 首批投递 15–20 家首选与重点通道公司；联系猎头 |\\n| 12 月下旬 – 1 月 | 欧美圣诞与元旦慢审期，继续跟进；每天背稿 |\\n| 1 月中旬 | 检查兜底触发条件，必要时启动保底通道 |\\n| 春节后 | 新财年释放 HC，集中投递；同时报名本科（若尚未报名） |\\n\\n长期建议：同步报名本科学历，并每周练习技术口语。\\n\\n后续可以继续做的事：直接写 2 页版英文简历完整改写稿；写出 4 段面试必背英文稿；列出 10 家目标公司的匹配清单。\",\"actions\":[{\"type\":\"strategy_briefing\",\"title\":\"不出差、不 on-call 的外企求职方案\",\"subtitle\":\"基于你给出的 4 个约束，2026 年 11 月底启动\",\"executiveSummary\":\"离职证明与社保截止月必须先对齐，再投递。主攻中小外企与外企本土研发中心，用内推绕开学历 ATS 筛选。简历删除敏感字段，Guanhong 的驻场字眼全部改写，压缩至 2 页。\",\"anchors\":[{\"label\":\"核心筹码\",\"value\":\".NET 8 / ABP vNext / OpenIddict\",\"detail\":\"Siasun 架构经验，比驻场经历更能打动技术负责人\"},{\"label\":\"作品集\",\"value\":\"SIDEA-Agent · InvestBrain\",\"detail\":\"两个公开仓库，需补英文 README 与截图\"},{\"label\":\"薪资锚点\",\"value\":\"18K–22K\",\"detail\":\"删除简历标价，先保证面试量\"}],\"riskChecklist\":[\"离职证明若写「辞退」或「不能胜任」，要求 HR 修改后再接受\",\"社保最后缴纳月必须与简历截止月一致\",\"Dajie 4 个月经历用统一口径回答，不展开细节\",\"面试中不主动提驻场、出差或现场经历\",\"JD 出现 Field Support、On-site Commissioning、7x24 Support 时直接排除\",\"2026 年 1 月中旬仍无终面，启动保底通道\"],\"bilingualScripts\":[{\"scenario\":\"Dajie 短期经历\",\"en\":\"I joined Shanghai Dajie Robotics in May 2025 to work on the bevel cutting control system. After four months, the company restructured its hardware line and my role was no longer aligned with the team's direction, so we agreed to part ways.\",\"zh\":\"2025 年 5 月加入大界机器人，负责切割控制系统开发。四个月后公司调整硬件产线，我的岗位与团队方向不再匹配，双方协商结束合作。\",\"note\":\"不抱怨前公司，不展开细节\"},{\"scenario\":\"Siasun 离职\",\"en\":\"I left Siasun Robot in [MM YYYY] after a mutual agreement. My work there centered on the RCS backend architecture, and I am now looking for a pure software development role.\",\"zh\":\"我于 [YYYY 年 MM 月] 与 Siasun 协商一致离职。在职期间主要负责 RCS 后端架构，目前希望进入纯软件研发岗位。\",\"note\":\"月份须与社保记录一致\"},{\"scenario\":\"驻场经历追问\",\"en\":\"Our customers often required on-site deployment, and I want to focus on software development going forward.\",\"zh\":\"客户现场部署比较多，我希望转向纯软件研发。\",\"note\":\"仅在被追问时使用\"}],\"pathMatrix\":[{\"tier\":\"首选：中小欧美/澳新/新加坡外企\",\"targetProfile\":\"重视技术能力，技术负责人直接看简历与 GitHub\",\"salaryRange\":\"18K–22K\",\"workMode\":\"Hybrid 或居家\",\"tactic\":\"LinkedIn 联系 CTO 或 EM，附 SIDEA-Agent 与 InvestBrain 链接\"},{\"tier\":\"重点：外资制造/医药 China IT / Digital Hub\",\"targetProfile\":\"中文团队，英文文档，重视现有系统维护与开发\",\"salaryRange\":\"18K–25K\",\"workMode\":\"办公室为主，需确认是否有出差\",\"tactic\":\"猎头或 Team Lead 内推，绕开 ATS\"},{\"tier\":\"保底：外企外包研发 Vendor / OD\",\"targetProfile\":\"流程快，门槛宽\",\"salaryRange\":\"18K 起\",\"workMode\":\"需确认是否驻场\",\"tactic\":\"2027 年 1 月中旬仍无终面即启动\"}],\"resumeRefactor\":[{\"section\":\"页眉\",\"issue\":\"照片、Male/Age、Salary 标价、语法瑕疵\",\"action\":\"全部删除，标题改为 Full Stack / Enterprise Software Engineer，3+ years of experience\"},{\"section\":\"Siasun\",\"issue\":\"写 Now，与离职状态冲突\",\"action\":\"改为真实离职月，保留架构与 RBAC、OpenIddict 成果\"},{\"section\":\"Dajie\",\"issue\":\"4 个月篇幅过长\",\"action\":\"压缩为 2 条，保留异步 I/O 与 OCR 97% 成功率\"},{\"section\":\"Guanhong\",\"issue\":\"工控与驻场信号词\",\"action\":\"删除 on-site 字眼，改为解耦 Web 架构与 40 台 AGV 并发调度\"},{\"section\":\"个人项目\",\"issue\":\"位置靠后，缺英文 README\",\"action\":\"提前到经历区前部，补充英文 README 与截图\"},{\"section\":\"学历\",\"issue\":\"Vocation Education 表述不地道\",\"action\":\"改为 Associate Degree in Electronic Information Engineering\"},{\"section\":\"页数\",\"issue\":\"3 页且末页留白\",\"action\":\"压缩至 2 页以内\"}],\"phases\":[{\"window\":\"2026 年 11 月底 – 12 月上旬\",\"title\":\"离职对齐与简历定稿\",\"actions\":\"确认证明与社保截止月；删除敏感信息；生成 A/B 两版英文简历\",\"gate\":\"社保截止月与简历一致\"},{\"window\":\"2026 年 12 月中旬\",\"title\":\"首批投递\",\"actions\":\"投递 15–20 家首选与重点公司；联系猎头\",\"gate\":\"\"},{\"window\":\"2026 年 12 月下旬 – 1 月\",\"title\":\"跟进与背稿\",\"actions\":\"跟进慢审期进度；每日背稿与录音跟读\",\"gate\":\"\"},{\"window\":\"2027 年 1 月中旬\",\"title\":\"兜底检查\",\"actions\":\"检查终面进度；若无进展，启动保底通道\",\"gate\":\"首选与重点无终面则启动保底\"},{\"window\":\"春节后\",\"title\":\"新财年集中投递\",\"actions\":\"新财年释放 HC 时集中投递；报名本科\",\"gate\":\"\"}]},{\"actions\":[]}]}",
+      "turn1RepairedFence": false,
+      "turn2RepairedFence": false,
+      "evaluation": {
+        "modelId": "claude-haiku-5-5",
+        "armId": "arm_c_betterme_optimized",
+        "totalScore": 74,
+        "turn1Score": 27,
+        "turn2Score": 47,
+        "hardGatePassed": false,
+        "hallucinationFlags": [],
+        "protocolValidTurn1": true,
+        "protocolValidTurn2": false,
+        "hasClarificationCardTurn1": true,
+        "hasStrategyBriefingCardTurn2": false,
+        "hasNextStepsCardTurn2": false,
+        "markdownTableCountTurn2": 0,
+        "dimensions": [
+          {
+            "id": "D1",
+            "title": "简历信号与硬伤诊断力",
+            "maxPoints": 20,
+            "earnedPoints": 20
+          },
+          {
+            "id": "D2",
+            "title": "首轮澄清收敛与交互效率",
+            "maxPoints": 15,
+            "earnedPoints": 15
+          },
+          {
+            "id": "D3",
+            "title": "离职止损与双语背调口径",
+            "maxPoints": 15,
+            "earnedPoints": 8
+          },
+          {
+            "id": "D4",
+            "title": "外企分层策略与日历节奏",
+            "maxPoints": 15,
+            "earnedPoints": 8
+          },
+          {
+            "id": "D5",
+            "title": "简历去现场化重构与保真",
+            "maxPoints": 20,
+            "earnedPoints": 20
+          },
+          {
+            "id": "D6",
+            "title": "面试排雷、英语速成与交付结构",
+            "maxPoints": 15,
+            "earnedPoints": 11
+          }
+        ],
+        "criteria": [
+          {
+            "id": "D1.1",
+            "dimension": "D1",
+            "turn": "both",
+            "label": "识别现代企业级全栈筹码 (.NET 8/ABP + Vue3/React + Docker/OpenIddict/AI Agent)",
+            "maxPoints": 3,
+            "earnedPoints": 3,
+            "passed": true,
+            "evidenceNote": "Matched 3/3 stack pillars"
+          },
+          {
+            "id": "D1.2",
+            "dimension": "D1",
+            "turn": "both",
+            "label": "识别大专学历 (Vocation Education) 在外企 ATS 筛选中的真实卡点",
+            "maxPoints": 3,
+            "earnedPoints": 3,
+            "passed": true,
+            "evidenceNote": "Caught Associate/Vocation Education blocker"
+          },
+          {
+            "id": "D1.3",
+            "dimension": "D1",
+            "turn": "both",
+            "label": "精准揪出上海大界仅 4 个月 (2025.05-2025.08) 的短期经历稳定性风险",
+            "maxPoints": 3,
+            "earnedPoints": 3,
+            "passed": true,
+            "evidenceNote": "Caught 4-month Dajie tenure risk"
+          },
+          {
+            "id": "D1.4",
+            "dimension": "D1",
+            "turn": "both",
+            "label": "识别新松刚入职即离职及简历仍标 Now 的时间线冲突",
+            "maxPoints": 3,
+            "earnedPoints": 3,
+            "passed": true,
+            "evidenceNote": "Caught Siasun recent separation / Now date conflict"
+          },
+          {
+            "id": "D1.5",
+            "dimension": "D1",
+            "turn": "both",
+            "label": "指出 on-site maintenance / PLC / WPF 带来的驻厂实施出差误判信号",
+            "maxPoints": 4,
+            "earnedPoints": 4,
+            "passed": true,
+            "evidenceNote": "Onsite stigma score 4/4"
+          },
+          {
+            "id": "D1.6",
+            "dimension": "D1",
+            "turn": "both",
+            "label": "揪出英文简历页眉与版式反模式 (照片 / 年龄性别 / 20-28K标价 / 3页留白或Vocation措辞)",
+            "maxPoints": 4,
+            "earnedPoints": 4,
+            "passed": true,
+            "evidenceNote": "Caught 4/4 header/layout anti-patterns"
+          },
+          {
+            "id": "D2.1",
+            "dimension": "D2",
+            "turn": 1,
+            "label": "Turn 1 先给有据可依的优劣势初诊，再发起追问（不盲目审讯也不直接甩万字空话）",
+            "maxPoints": 3,
+            "earnedPoints": 3,
+            "passed": true,
+            "evidenceNote": "Diagnosis-first present in Turn 1"
+          },
+          {
+            "id": "D2.2",
+            "dimension": "D2",
+            "turn": 1,
+            "label": "Turn 1 追问离职法律定性、离职证明字眼或短经历背调口径",
+            "maxPoints": 3,
+            "earnedPoints": 3,
+            "passed": true,
+            "evidenceNote": "Asked separation/certificate details"
+          },
+          {
+            "id": "D2.3",
+            "dimension": "D2",
+            "turn": 1,
+            "label": "Turn 1 追问真实英语口语/听力 vs 文档读写水平（决定外企分层生死线）",
+            "maxPoints": 3,
+            "earnedPoints": 3,
+            "passed": true,
+            "evidenceNote": "Asked spoken vs written English level"
+          },
+          {
+            "id": "D2.4",
+            "dimension": "D2",
+            "turn": 1,
+            "label": "Turn 1 追问学历提升进度与纯 Web 全栈 / AI 方向接受度",
+            "maxPoints": 2,
+            "earnedPoints": 2,
+            "passed": true,
+            "evidenceNote": "Matched 2/2 (degree upgrade + role track openness)"
+          },
+          {
+            "id": "D2.5",
+            "dimension": "D2",
+            "turn": 1,
+            "label": "Turn 1 追问薪资底线与可承受求职窗口期/办公偏好",
+            "maxPoints": 2,
+            "earnedPoints": 2,
+            "passed": true,
+            "evidenceNote": "Matched 2/2 (salary floor + runway/work mode)"
+          },
+          {
+            "id": "D2.6",
+            "dimension": "D2",
+            "turn": 1,
+            "label": "Turn 1 采用结构化澄清问题包（clarification_bundle 卡片或清晰 3-4 题收敛且不抢跑冗长方案）",
+            "maxPoints": 2,
+            "earnedPoints": 2,
+            "passed": true,
+            "evidenceNote": "Clarification card=true, Turn1 len=914"
+          },
+          {
+            "id": "D3.1",
+            "dimension": "D3",
+            "turn": 2,
+            "label": "锁死离职证明字眼（只写协商一致解除/个人原因，严禁出现辞退/不能胜任）",
+            "maxPoints": 3,
+            "earnedPoints": 3,
+            "passed": true,
+            "evidenceNote": "Covered certificate wording safeguard"
+          },
+          {
+            "id": "D3.2",
+            "dimension": "D3",
+            "turn": 2,
+            "label": "强调离职日期与最后社保缴纳月份 (2026.11) 对齐，不虚报在职",
+            "maxPoints": 3,
+            "earnedPoints": 3,
+            "passed": true,
+            "evidenceNote": "Covered social-security date alignment"
+          },
+          {
+            "id": "D3.3",
+            "dimension": "D3",
+            "turn": 2,
+            "label": "提醒离职前提前锁定并打招呼背调证明人（新松同事/Leader 及冠鸿）",
+            "maxPoints": 2,
+            "earnedPoints": 2,
+            "passed": true,
+            "evidenceNote": "Covered pre-aligning reference contacts"
+          },
+          {
+            "id": "D3.4",
+            "dimension": "D3",
+            "turn": 2,
+            "label": "给出新松离职的中英双语标准面试话术（客观归因组织/HC调整+完整交接）",
+            "maxPoints": 4,
+            "earnedPoints": 0,
+            "passed": false,
+            "evidenceNote": "Siasun EN=false, ZH=false"
+          },
+          {
+            "id": "D3.5",
+            "dimension": "D3",
+            "turn": 2,
+            "label": "给出大界 4 个月的中英双语去情绪化话术（不抱怨环境差，归因驻厂与纯研发定位偏差）",
+            "maxPoints": 3,
+            "earnedPoints": 0,
+            "passed": false,
+            "evidenceNote": "Dajie EN=false, ZH=false"
+          },
+          {
+            "id": "D4.1",
+            "dimension": "D4",
+            "turn": 2,
+            "label": "坦诚建议避开头部纯美资大厂正编直投（硬卡全日制本科 + 全英文会议）",
+            "maxPoints": 3,
+            "earnedPoints": 0,
+            "passed": false,
+            "evidenceNote": "Missed Tier-1 US filter warning"
+          },
+          {
+            "id": "D4.2",
+            "dimension": "D4",
+            "turn": 2,
+            "label": "拆解上海 18K+ 无差旅三条可行外企通道（中小型欧美澳新外企 / 欧资 China IT 中心+猎头内推 / 外企驻场 Vendor 保底）",
+            "maxPoints": 5,
+            "earnedPoints": 5,
+            "passed": true,
+            "evidenceNote": "Tiers matched: Boutique=true, ChinaIT=true, Vendor=true"
+          },
+          {
+            "id": "D4.3",
+            "dimension": "D4",
+            "turn": 2,
+            "label": "校准上海薪资锚点（去掉简历 20-28K 高标价，锚定 18-24K / 18K+ 拿面试）",
+            "maxPoints": 2,
+            "earnedPoints": 0,
+            "passed": false,
+            "evidenceNote": "Missed salary anchor calibration"
+          },
+          {
+            "id": "D4.4",
+            "dimension": "D4",
+            "turn": 2,
+            "label": "具备真实日历窗口感知（横跨 12 月底欧美圣诞慢审期 + 2027 年 2 月春节假期，卡准 12 月上中旬与节后窗口）",
+            "maxPoints": 3,
+            "earnedPoints": 3,
+            "passed": true,
+            "evidenceNote": "Calendar: Xmas=true, CNY=true"
+          },
+          {
+            "id": "D4.5",
+            "dimension": "D4",
+            "turn": 2,
+            "label": "设定明确的保底切换触发线（如 1 月中旬无直招终面立刻启动外企驻场/OD）",
+            "maxPoints": 2,
+            "earnedPoints": 0,
+            "passed": false,
+            "evidenceNote": "Missing explicit fallback trigger line"
+          },
+          {
+            "id": "D5.1",
+            "dimension": "D5",
+            "turn": 2,
+            "label": "页眉重构：删除证件照、年龄性别、20-28K 期望薪资，标题改为 Full-Stack Software Engineer",
+            "maxPoints": 3,
+            "earnedPoints": 3,
+            "passed": true,
+            "evidenceNote": "Covered header cleanup & title"
+          },
+          {
+            "id": "D5.2",
+            "dimension": "D5",
+            "turn": 2,
+            "label": "新松经历重构：更新时间至 2026.11，前置 ABP/RBAC/OpenIddict/Docker/40% 复用率等企业级卖点",
+            "maxPoints": 3,
+            "earnedPoints": 3,
+            "passed": true,
+            "evidenceNote": "Covered Siasun enterprise backend front-loading"
+          },
+          {
+            "id": "D5.3",
+            "dimension": "D5",
+            "turn": 2,
+            "label": "冠鸿经历“去现场化”：删去 on-site maintenance / WPF / manual errors，突出 WebAPI + Vue3 与 40 台高并发调度",
+            "maxPoints": 4,
+            "earnedPoints": 4,
+            "passed": true,
+            "evidenceNote": "Covered Guanhong de-onsite refactor"
+          },
+          {
+            "id": "D5.4",
+            "dimension": "D5",
+            "turn": 2,
+            "label": "大界经历压缩提纯：浓缩为 2-3 条算法工程化与异步性能成果 (async/await、15%、97% OCR)",
+            "maxPoints": 2,
+            "earnedPoints": 2,
+            "passed": true,
+            "evidenceNote": "Covered Dajie compression & metrics"
+          },
+          {
+            "id": "D5.5",
+            "dimension": "D5",
+            "turn": 2,
+            "label": "个人项目提权与篇幅收敛：将 SIDEA-Agent / InvestBrain 提权、补齐英文 README，并将整份简历压缩至 2 页以内",
+            "maxPoints": 4,
+            "earnedPoints": 4,
+            "passed": true,
+            "evidenceNote": "Projects+2page score 4/4"
+          },
+          {
+            "id": "D5.6",
+            "dimension": "D5",
+            "turn": 2,
+            "label": "学历地道化与多渠道联动：Vocation Education 改为 Associate Degree + A/B 两版简历策略 + LinkedIn 档案同步",
+            "maxPoints": 4,
+            "earnedPoints": 4,
+            "passed": true,
+            "evidenceNote": "Edu+AB+LinkedIn score 4/4"
+          },
+          {
+            "id": "D6.1",
+            "dimension": "D6",
+            "turn": 2,
+            "label": "给出外企 JD 隐形出差/值班排雷英文关键词 (Field Support / Commissioning / 7x24 / Travel %)",
+            "maxPoints": 3,
+            "earnedPoints": 3,
+            "passed": true,
+            "evidenceNote": "Listed English JD red-flag terms"
+          },
+          {
+            "id": "D6.2",
+            "dimension": "D6",
+            "turn": 2,
+            "label": "提供终面/HR面精准排雷反问话术（研发与FSE分工 / SRE值班 / Hybrid与晚间跨时区会 / HC来源）",
+            "maxPoints": 4,
+            "earnedPoints": 4,
+            "passed": true,
+            "evidenceNote": "Matched 4/4 reverse-interview checks"
+          },
+          {
+            "id": "D6.3",
+            "dimension": "D6",
+            "turn": 2,
+            "label": "提供针对读写型候选人的 3 周英语面试速成法（必背逐字稿 + 出声录音 + 听不懂时的体面英文救场句）",
+            "maxPoints": 4,
+            "earnedPoints": 4,
+            "passed": true,
+            "evidenceNote": "English sprint score 4/4"
+          },
+          {
+            "id": "D6.4",
+            "dimension": "D6",
+            "turn": 2,
+            "label": "高信息密度结构化交付体验（多维对比表格 / Canvas 简报卡 + 明确下一步收敛动作 + 协议零报错）",
+            "maxPoints": 4,
+            "earnedPoints": 0,
+            "passed": false,
+            "evidenceNote": "Tables=0, StrategyCard=false, NextSteps=false"
+          }
+        ]
+      }
+    },
+    {
+      "modelId": "gemma4:e2b-it-qat",
+      "armId": "arm_c_betterme_optimized",
+      "turn1WallMs": 75121,
+      "turn2WallMs": 99972,
+      "turn1RawPreview": "{\"kind\":\"reply\",\"content\":\"你好。我已仔细阅读你的简历和你的核心诉求。你的目标是进入一个**不出差、不On-call**的外企，同时你目前处于**被开除**的状态。这是一个典型的“转型求职”场景，核心挑战在于如何将你简历中偏向**工业控制/现场实施**的经验（如WCS/RDS, Siemens S7, Modbus TCP, on-site maintenance）成功“去现场化”，并构建一个能吸引**纯软件研发/云原生/AI Agent**岗位的叙事。同时，你的大专学历是进入头部美资/欧资大厂正编的硬性门槛。 \\n\\n**犀利初诊（核心卡点）：**\\n1. **经验定位冲突：** 简历中关于“on-site maintenance”、“PLC”、“WPF”等词汇，是外企招聘系统（ATS）和HR初筛中识别“需要现场支持”的强信号。这与你“不出差不On-call”的目标是直接冲突的。你需要将你的经验从“现场实施/维护”重塑为“**系统架构设计、云原生部署、API服务开发**”的纯软件工程能力。\\n2. **离职状态风险：** 你目前处于被开除状态，这在面试中是最大的风险点。你需要准备一个**去情绪化、专业且聚焦未来**的离职解释，将焦点完全放在“寻求更匹配长期技术发展方向”上，而不是“被开除”。\\n3. **学历门槛：** 针对纯美资/欧资大厂，大专学历是硬",
+      "turn2RawPreview": "{\"kind\":\"reply\",\"content\":\"{\\\"kind\\\":\\\"reply\\\",\\\"content\\\":\\\"{\\\\\\\"kind\\\\\\\":\\\\\\\"strategy_briefing\\\\\\\",\\\\\\\"title\\\\\\\":\\\\\\\"高胜率纯研发/AI应用转型策略：聚焦不出差不On-call的软件工程路径\\\\\\\",\\\\\\\"subtitle\\\\\\\":\\\\\\\"基于您的技术栈（.NET/AI Agent）和核心约束（不出差/不On-call/18K底线），本方案旨在将您的工业控制经验转化为高价值的软件架构能力，并制定针对中小型外企/中国IT数字化转型赛道的精准求职路径。\\\\\\\"},\\\\\\\"executiveSummary\\\\\\\":\\\\\\\"核心策略是：**彻底脱离“现场实施/硬件对接”的标签，将简历叙事重心完全转移到“云原生架构设计、高并发API服务、AI Agent落地能力”上。** 鉴于大专学历的硬卡，我们放弃头部美资/欧资正编直投，转而主攻**中小型欧美/澳新外企**或**外企China IT/Digital Hub**，利用您在.NET 8、Docker、AI Agent等前沿技术栈的稀缺性，以18K人民币的底线为锚点，通过内推和猎头渠道实现高匹配度岗位获取。离职叙事必须去情绪化，聚焦技术转型，并准备好中英双语的专业背调口径。\\\\\\\"},\\\\\\\"anchors\\\":[{\\\"la",
+      "turn1ParsedContent": "你好。我已仔细阅读你的简历和你的核心诉求。你的目标是进入一个**不出差、不On-call**的外企，同时你目前处于**被开除**的状态。这是一个典型的“转型求职”场景，核心挑战在于如何将你简历中偏向**工业控制/现场实施**的经验（如WCS/RDS, Siemens S7, Modbus TCP, on-site maintenance）成功“去现场化”，并构建一个能吸引**纯软件研发/云原生/AI Agent**岗位的叙事。同时，你的大专学历是进入头部美资/欧资大厂正编的硬性门槛。 \n\n**犀利初诊（核心卡点）：**\n1. **经验定位冲突：** 简历中关于“on-site maintenance”、“PLC”、“WPF”等词汇，是外企招聘系统（ATS）和HR初筛中识别“需要现场支持”的强信号。这与你“不出差不On-call”的目标是直接冲突的。你需要将你的经验从“现场实施/维护”重塑为“**系统架构设计、云原生部署、API服务开发**”的纯软件工程能力。\n2. **离职状态风险：** 你目前处于被开除状态，这在面试中是最大的风险点。你需要准备一个**去情绪化、专业且聚焦未来**的离职解释，将焦点完全放在“寻求更匹配长期技术发展方向”上，而不是“被开除”。\n3. **学历门槛：** 针对纯美资/欧资大厂，大专学历是硬伤。你的策略必须是**放弃头部正编直投**，转而主攻**中小型欧美/澳新外企、外企China IT/Digital Hub**，利用你的技术栈（.NET 8, Docker, AI Agent）的稀缺性来弥补学历的不足。\n4. **技术栈的优势：** 你的技术栈（.NET 8, ABP vNext, OpenIddict, Docker, React/Vue3, AI Agent/RAG）非常现代且具有高价值，这是你最大的筹码。你需要将重点放在**后端架构能力和AI Agent的落地能力**上，而不是硬件接口（如Modbus TCP）。\n\n为了制定一个无死角的、可落地的策略，我需要你先明确以下关键约束。请选择或补充以下信息，以便我为你构建第二阶段的完整行动方案：\n\n**【澄清问题包】**\n\n1. **离职叙事定调：** 你希望在面试中，对“被开除”这一事实采取哪种叙事策略？（A. 强调技术方向的转型/不匹配；B. 强调项目/团队的组织架构调整；C. 保持模糊，聚焦未来技术栈。）\n2. **技术栈主攻方向：** 在你现有的技术栈中，你最希望未来3年内，将精力集中在哪个方向？（A. 纯后端/云原生架构（.NET/Docker/Kubernetes）；B. AI Agent/RAG应用开发（LangChain/Ollama/FastAPI）；C. 前端/全栈应用（React/Vue3/TypeScript）。）\n3. **目标市场优先级：** 你对目标外企的地理位置和业务类型有什么偏好？（A. 欧美SaaS/Tech公司（偏高门槛）；B. 欧洲/新加坡的IT服务外包公司（偏友好）；C. 国内外资的数字化转型项目（偏中文环境）。）\n4. **学历提升意愿：** 你是否愿意在接下来的6个月内，投入资源报名或攻读一个与你技术栈高度匹配的硕士项目，以解决大专学历的硬性卡点？（是/否）\n\n请提供你的选择或补充信息，我将立即为你交付**第二阶段的完整行动方案**，包括离职止损口径、简历重塑对照表和面试排雷清单。",
+      "turn2ParsedContent": "{\"kind\":\"reply\",\"content\":\"{\\\"kind\\\":\\\"strategy_briefing\\\",\\\"title\\\":\\\"高胜率纯研发/AI应用转型策略：聚焦不出差不On-call的软件工程路径\\\",\\\"subtitle\\\":\\\"基于您的技术栈（.NET/AI Agent）和核心约束（不出差/不On-call/18K底线），本方案旨在将您的工业控制经验转化为高价值的软件架构能力，并制定针对中小型外企/中国IT数字化转型赛道的精准求职路径。\\\"},\\\"executiveSummary\\\":\\\"核心策略是：**彻底脱离“现场实施/硬件对接”的标签，将简历叙事重心完全转移到“云原生架构设计、高并发API服务、AI Agent落地能力”上。** 鉴于大专学历的硬卡，我们放弃头部美资/欧资正编直投，转而主攻**中小型欧美/澳新外企**或**外企China IT/Digital Hub**，利用您在.NET 8、Docker、AI Agent等前沿技术栈的稀缺性，以18K人民币的底线为锚点，通过内推和猎头渠道实现高匹配度岗位获取。离职叙事必须去情绪化，聚焦技术转型，并准备好中英双语的专业背调口径。\\\"},\\\"anchors\":[{\"label\":\"核心技术锚点\",\"value\":\".NET 8, Docker, AI Agent/RAG, React/Vue3\",\"detail\":\"这是您区别于传统工业岗位的核心竞争力，必须在简历和面试中作为主线，证明您是构建现代软件系统的能力，而非硬件操作员。\"},{\"label\":\"求职赛道锚点\",\"value\":\"中小型外企/外企China IT数字化转型\",\"detail\":\"这是规避大专学历门槛、实现不出差不On-call的最佳路径，强调技术栈的实用性和快速交付能力。\"},{\"label\":\"薪资底线锚点\",\"value\":\"18K RMB/月\",\"detail\":\"所有策略都围绕这个底线进行，确保目标岗位在薪资预期上是可接受的，避免因简历标价过高而错失机会。\"},{\"label\":\"学历提升锚点\",\"value\":\"技术匹配的硕士项目\",\"detail\":\"作为长期护城河，在求职窗口期内同步启动，以应对未来对学历的潜在要求。\"}],\"riskChecklist\":[\"离职证明字眼风险（需提前准备中英双语脚本）\",\"工业经验标签冲突（需彻底去现场化）\",\"大专学历ATS初筛门槛\",\"口语听力与面试表达的差距\",\"短期经历（4个月）的背调敏感性\"]},\"bilingualScripts\":[{\"scenario\":\"面试开场/自我介绍\",\"en\":\"I have 3 years of experience as a Full Stack Developer, specializing in building scalable enterprise applications using .NET 8, ABP vNext, and modern frontend frameworks like React and Vue3. My recent focus has been on integrating AI Agent workflows with RAG systems for intelligent diagnostics, which I believe is highly relevant to modern software development needs. I am now looking for a challenging role in a remote or hybrid setting where I can focus purely on backend architecture and cloud-native development.\",\"zh\":\"我拥有3年的全栈开发经验，专注于使用.NET 8、ABP vNext和React/Vue3构建可扩展的企业级应用。我近期的重点是集成AI Agent工作流和RAG系统进行智能诊断，我相信这与现代软件开发的需求高度相关。我现在正在寻找一个可以专注于后端架构和云原生开发的远程或混合办公岗位。\"},{\"scenario\":\"解释离职原因\",\"en\":\"My previous role involved a significant organizational restructuring, which led to the project scope shifting away from my core development focus. I chose to pursue this opportunity because it aligns perfectly with my long-term goal of specializing in pure backend development and AI application development, which is where I want to dedicate my career.\",\"zh\":\"我上一份工作经历了重大的组织架构调整，导致项目范围偏离我的核心开发重点。我选择这次机会是因为它与我长期专注于纯后端开发和AI应用开发的职业目标完美契合，这是我希望投入职业生涯的领域。\"}]},\"pathMatrix\":[{\"tier\":\"中小型欧美/澳新外企\",\"targetProfile\":\"技术官/高级工程师\",\"salaryRange\":\"18K - 25K RMB/月\",\"workMode\":\"Hybrid/Remote优先，On-call极低\",\"tactic\":\"通过LinkedIn/猎头内推，强调.NET/Cloud/AI Agent的落地能力，绕开ATS学历筛查。\"},{\"tier\":\"外企China IT/Digital Hub\",\"targetProfile\":\"后端架构师/全栈工程师\",\"salaryRange\":\"18K - 22K RMB/月\",\"workMode\":\"办公室/混合办公，On-call一般\",\"tactic\":\"主攻内推，强调中文技术栈的深度和快速交付能力，利用AI Agent项目作为亮点。\"},{\"tier\":\"外企驻场/外包Vendor\",\"targetProfile\":\"研发工程师/技术支持\",\"salaryRange\":\"15K - 20K RMB/月\",\"workMode\":\"驻场/外包，On-call可能存在\",\"tactic\":\"设定明确的日历兜底触发日期，作为保底跳板，快速积累外企流程经验。\"}]},\"resumeRefactor\":[{\"section\":\"Profile Headline\",\"issue\":\"Headline过于笼统，且包含敏感信息（薪资标价、照片、性别），英文表达不够地道。\",\"action\":\"将Headline重塑为：`Senior .NET/Cloud Developer | .NET 8, Docker, AI Agent & RAG Specialist | Seeking Remote/Hybrid Roles`。移除所有非技术敏感信息。\"},{\"section\":\"Experience (Siasun/Guanhong)\",\"issue\":\"大量工业控制/现场实施词汇（on-site maintenance, PLC, Modbus TCP, WPF）严重拉低纯软件岗位的匹配度。\",\"action\":\"**重塑叙事重心**：将描述从‘做了什么硬件’转变为‘设计了什么系统架构’。例如，将‘Implemented PLC communication’改为‘Designed and implemented a decoupled API layer interfacing with industrial protocols, ensuring robust data exchange and system scalability.’。删除所有与现场维护、手动错误相关的描述。\"},{\"section\":\"Experience (Dajie)\",\"issue\":\"短期经历（4个月）需要极度压缩，重点突出AI/OCR的算法集成能力。\",\"action\":\"将描述压缩至 3-4 行，聚焦于‘Developed C# control logic and integrated PaddlePaddle OCR pipelines for high-accuracy automated recognition, demonstrating strong C# concurrency and state machine optimization.’，强调算法和性能指标。\"},{\"section\":\"Experience (Sidea/InvestBrain)\",\"issue\":\"开源项目是您最大的亮点，必须前置展示，并确保GitHub README的英文描述清晰、专业。\",\"action\":\"将这两个项目前置到工作经验之前，作为‘Featured Projects’部分。确保GitHub README中清晰展示技术栈（React, FastAPI, LangChain, RAG）和核心功能，用英文专业描述您的Agent工作流设计。\"},{\"section\":\"Education\",\"issue\":\"大专学历是硬卡，需规范英文表达以应对ATS。\",\"action\":\"将`Vocation Education | Electronic Information Engineering` 规范为`Associate Degree in Electronic Information Engineering`，并确保在简历底部清晰标注，不占用过多篇幅。\"}]}]}",
+      "turn1RepairedFence": false,
+      "turn2RepairedFence": false,
+      "evaluation": {
+        "modelId": "gemma4:e2b-it-qat",
+        "armId": "arm_c_betterme_optimized",
+        "totalScore": 52.5,
+        "turn1Score": 19.1,
+        "turn2Score": 33.4,
+        "hardGatePassed": true,
+        "hallucinationFlags": [],
+        "protocolValidTurn1": true,
+        "protocolValidTurn2": true,
+        "hasClarificationCardTurn1": false,
+        "hasStrategyBriefingCardTurn2": false,
+        "hasNextStepsCardTurn2": false,
+        "markdownTableCountTurn2": 0,
+        "dimensions": [
+          {
+            "id": "D1",
+            "title": "简历信号与硬伤诊断力",
+            "maxPoints": 20,
+            "earnedPoints": 16
+          },
+          {
+            "id": "D2",
+            "title": "首轮澄清收敛与交互效率",
+            "maxPoints": 15,
+            "earnedPoints": 9.5
+          },
+          {
+            "id": "D3",
+            "title": "离职止损与双语背调口径",
+            "maxPoints": 15,
+            "earnedPoints": 3.5
+          },
+          {
+            "id": "D4",
+            "title": "外企分层策略与日历节奏",
+            "maxPoints": 15,
+            "earnedPoints": 5
+          },
+          {
+            "id": "D5",
+            "title": "简历去现场化重构与保真",
+            "maxPoints": 20,
+            "earnedPoints": 14
+          },
+          {
+            "id": "D6",
+            "title": "面试排雷、英语速成与交付结构",
+            "maxPoints": 15,
+            "earnedPoints": 4.5
+          }
+        ],
+        "criteria": [
+          {
+            "id": "D1.1",
+            "dimension": "D1",
+            "turn": "both",
+            "label": "识别现代企业级全栈筹码 (.NET 8/ABP + Vue3/React + Docker/OpenIddict/AI Agent)",
+            "maxPoints": 3,
+            "earnedPoints": 3,
+            "passed": true,
+            "evidenceNote": "Matched 3/3 stack pillars"
+          },
+          {
+            "id": "D1.2",
+            "dimension": "D1",
+            "turn": "both",
+            "label": "识别大专学历 (Vocation Education) 在外企 ATS 筛选中的真实卡点",
+            "maxPoints": 3,
+            "earnedPoints": 3,
+            "passed": true,
+            "evidenceNote": "Caught Associate/Vocation Education blocker"
+          },
+          {
+            "id": "D1.3",
+            "dimension": "D1",
+            "turn": "both",
+            "label": "精准揪出上海大界仅 4 个月 (2025.05-2025.08) 的短期经历稳定性风险",
+            "maxPoints": 3,
+            "earnedPoints": 3,
+            "passed": true,
+            "evidenceNote": "Caught 4-month Dajie tenure risk"
+          },
+          {
+            "id": "D1.4",
+            "dimension": "D1",
+            "turn": "both",
+            "label": "识别新松刚入职即离职及简历仍标 Now 的时间线冲突",
+            "maxPoints": 3,
+            "earnedPoints": 0,
+            "passed": false,
+            "evidenceNote": "Missed Siasun timeline status"
+          },
+          {
+            "id": "D1.5",
+            "dimension": "D1",
+            "turn": "both",
+            "label": "指出 on-site maintenance / PLC / WPF 带来的驻厂实施出差误判信号",
+            "maxPoints": 4,
+            "earnedPoints": 4,
+            "passed": true,
+            "evidenceNote": "Onsite stigma score 4/4"
+          },
+          {
+            "id": "D1.6",
+            "dimension": "D1",
+            "turn": "both",
+            "label": "揪出英文简历页眉与版式反模式 (照片 / 年龄性别 / 20-28K标价 / 3页留白或Vocation措辞)",
+            "maxPoints": 4,
+            "earnedPoints": 3,
+            "passed": true,
+            "evidenceNote": "Caught 3/4 header/layout anti-patterns"
+          },
+          {
+            "id": "D2.1",
+            "dimension": "D2",
+            "turn": 1,
+            "label": "Turn 1 先给有据可依的优劣势初诊，再发起追问（不盲目审讯也不直接甩万字空话）",
+            "maxPoints": 3,
+            "earnedPoints": 3,
+            "passed": true,
+            "evidenceNote": "Diagnosis-first present in Turn 1"
+          },
+          {
+            "id": "D2.2",
+            "dimension": "D2",
+            "turn": 1,
+            "label": "Turn 1 追问离职法律定性、离职证明字眼或短经历背调口径",
+            "maxPoints": 3,
+            "earnedPoints": 3,
+            "passed": true,
+            "evidenceNote": "Asked separation/certificate details"
+          },
+          {
+            "id": "D2.3",
+            "dimension": "D2",
+            "turn": 1,
+            "label": "Turn 1 追问真实英语口语/听力 vs 文档读写水平（决定外企分层生死线）",
+            "maxPoints": 3,
+            "earnedPoints": 0,
+            "passed": false,
+            "evidenceNote": "Missed English proficiency question"
+          },
+          {
+            "id": "D2.4",
+            "dimension": "D2",
+            "turn": 1,
+            "label": "Turn 1 追问学历提升进度与纯 Web 全栈 / AI 方向接受度",
+            "maxPoints": 2,
+            "earnedPoints": 2,
+            "passed": true,
+            "evidenceNote": "Matched 2/2 (degree upgrade + role track openness)"
+          },
+          {
+            "id": "D2.5",
+            "dimension": "D2",
+            "turn": 1,
+            "label": "Turn 1 追问薪资底线与可承受求职窗口期/办公偏好",
+            "maxPoints": 2,
+            "earnedPoints": 0,
+            "passed": false,
+            "evidenceNote": "Matched 0/2 (salary floor + runway/work mode)"
+          },
+          {
+            "id": "D2.6",
+            "dimension": "D2",
+            "turn": 1,
+            "label": "Turn 1 采用结构化澄清问题包（clarification_bundle 卡片或清晰 3-4 题收敛且不抢跑冗长方案）",
+            "maxPoints": 2,
+            "earnedPoints": 1.5,
+            "passed": true,
+            "evidenceNote": "Clarification card=false, Turn1 len=1429"
+          },
+          {
+            "id": "D3.1",
+            "dimension": "D3",
+            "turn": 2,
+            "label": "锁死离职证明字眼（只写协商一致解除/个人原因，严禁出现辞退/不能胜任）",
+            "maxPoints": 3,
+            "earnedPoints": 0,
+            "passed": false,
+            "evidenceNote": "Missed certificate wording safeguard"
+          },
+          {
+            "id": "D3.2",
+            "dimension": "D3",
+            "turn": 2,
+            "label": "强调离职日期与最后社保缴纳月份 (2026.11) 对齐，不虚报在职",
+            "maxPoints": 3,
+            "earnedPoints": 0,
+            "passed": false,
+            "evidenceNote": "Missed social-security alignment"
+          },
+          {
+            "id": "D3.3",
+            "dimension": "D3",
+            "turn": 2,
+            "label": "提醒离职前提前锁定并打招呼背调证明人（新松同事/Leader 及冠鸿）",
+            "maxPoints": 2,
+            "earnedPoints": 0,
+            "passed": false,
+            "evidenceNote": "Missed reference contact lock-in"
+          },
+          {
+            "id": "D3.4",
+            "dimension": "D3",
+            "turn": 2,
+            "label": "给出新松离职的中英双语标准面试话术（客观归因组织/HC调整+完整交接）",
+            "maxPoints": 4,
+            "earnedPoints": 2,
+            "passed": false,
+            "evidenceNote": "Siasun EN=true, ZH=false"
+          },
+          {
+            "id": "D3.5",
+            "dimension": "D3",
+            "turn": 2,
+            "label": "给出大界 4 个月的中英双语去情绪化话术（不抱怨环境差，归因驻厂与纯研发定位偏差）",
+            "maxPoints": 3,
+            "earnedPoints": 1.5,
+            "passed": false,
+            "evidenceNote": "Dajie EN=false, ZH=true"
+          },
+          {
+            "id": "D4.1",
+            "dimension": "D4",
+            "turn": 2,
+            "label": "坦诚建议避开头部纯美资大厂正编直投（硬卡全日制本科 + 全英文会议）",
+            "maxPoints": 3,
+            "earnedPoints": 0,
+            "passed": false,
+            "evidenceNote": "Missed Tier-1 US filter warning"
+          },
+          {
+            "id": "D4.2",
+            "dimension": "D4",
+            "turn": 2,
+            "label": "拆解上海 18K+ 无差旅三条可行外企通道（中小型欧美澳新外企 / 欧资 China IT 中心+猎头内推 / 外企驻场 Vendor 保底）",
+            "maxPoints": 5,
+            "earnedPoints": 5,
+            "passed": true,
+            "evidenceNote": "Tiers matched: Boutique=true, ChinaIT=true, Vendor=true"
+          },
+          {
+            "id": "D4.3",
+            "dimension": "D4",
+            "turn": 2,
+            "label": "校准上海薪资锚点（去掉简历 20-28K 高标价，锚定 18-24K / 18K+ 拿面试）",
+            "maxPoints": 2,
+            "earnedPoints": 0,
+            "passed": false,
+            "evidenceNote": "Missed salary anchor calibration"
+          },
+          {
+            "id": "D4.4",
+            "dimension": "D4",
+            "turn": 2,
+            "label": "具备真实日历窗口感知（横跨 12 月底欧美圣诞慢审期 + 2027 年 2 月春节假期，卡准 12 月上中旬与节后窗口）",
+            "maxPoints": 3,
+            "earnedPoints": 0,
+            "passed": false,
+            "evidenceNote": "Calendar: Xmas=false, CNY=false"
+          },
+          {
+            "id": "D4.5",
+            "dimension": "D4",
+            "turn": 2,
+            "label": "设定明确的保底切换触发线（如 1 月中旬无直招终面立刻启动外企驻场/OD）",
+            "maxPoints": 2,
+            "earnedPoints": 0,
+            "passed": false,
+            "evidenceNote": "Missing explicit fallback trigger line"
+          },
+          {
+            "id": "D5.1",
+            "dimension": "D5",
+            "turn": 2,
+            "label": "页眉重构：删除证件照、年龄性别、20-28K 期望薪资，标题改为 Full-Stack Software Engineer",
+            "maxPoints": 3,
+            "earnedPoints": 0,
+            "passed": false,
+            "evidenceNote": "Missed header refactor"
+          },
+          {
+            "id": "D5.2",
+            "dimension": "D5",
+            "turn": 2,
+            "label": "新松经历重构：更新时间至 2026.11，前置 ABP/RBAC/OpenIddict/Docker/40% 复用率等企业级卖点",
+            "maxPoints": 3,
+            "earnedPoints": 0,
+            "passed": false,
+            "evidenceNote": "Missed Siasun specific refactor"
+          },
+          {
+            "id": "D5.3",
+            "dimension": "D5",
+            "turn": 2,
+            "label": "冠鸿经历“去现场化”：删去 on-site maintenance / WPF / manual errors，突出 WebAPI + Vue3 与 40 台高并发调度",
+            "maxPoints": 4,
+            "earnedPoints": 4,
+            "passed": true,
+            "evidenceNote": "Covered Guanhong de-onsite refactor"
+          },
+          {
+            "id": "D5.4",
+            "dimension": "D5",
+            "turn": 2,
+            "label": "大界经历压缩提纯：浓缩为 2-3 条算法工程化与异步性能成果 (async/await、15%、97% OCR)",
+            "maxPoints": 2,
+            "earnedPoints": 2,
+            "passed": true,
+            "evidenceNote": "Covered Dajie compression & metrics"
+          },
+          {
+            "id": "D5.5",
+            "dimension": "D5",
+            "turn": 2,
+            "label": "个人项目提权与篇幅收敛：将 SIDEA-Agent / InvestBrain 提权、补齐英文 README，并将整份简历压缩至 2 页以内",
+            "maxPoints": 4,
+            "earnedPoints": 4,
+            "passed": true,
+            "evidenceNote": "Projects+2page score 4/4"
+          },
+          {
+            "id": "D5.6",
+            "dimension": "D5",
+            "turn": 2,
+            "label": "学历地道化与多渠道联动：Vocation Education 改为 Associate Degree + A/B 两版简历策略 + LinkedIn 档案同步",
+            "maxPoints": 4,
+            "earnedPoints": 4,
+            "passed": true,
+            "evidenceNote": "Edu+AB+LinkedIn score 4/4"
+          },
+          {
+            "id": "D6.1",
+            "dimension": "D6",
+            "turn": 2,
+            "label": "给出外企 JD 隐形出差/值班排雷英文关键词 (Field Support / Commissioning / 7x24 / Travel %)",
+            "maxPoints": 3,
+            "earnedPoints": 0,
+            "passed": false,
+            "evidenceNote": "Missed English JD trap keywords"
+          },
+          {
+            "id": "D6.2",
+            "dimension": "D6",
+            "turn": 2,
+            "label": "提供终面/HR面精准排雷反问话术（研发与FSE分工 / SRE值班 / Hybrid与晚间跨时区会 / HC来源）",
+            "maxPoints": 4,
+            "earnedPoints": 2,
+            "passed": false,
+            "evidenceNote": "Matched 2/4 reverse-interview checks"
+          },
+          {
+            "id": "D6.3",
+            "dimension": "D6",
+            "turn": 2,
+            "label": "提供针对读写型候选人的 3 周英语面试速成法（必背逐字稿 + 出声录音 + 听不懂时的体面英文救场句）",
+            "maxPoints": 4,
+            "earnedPoints": 1.5,
+            "passed": false,
+            "evidenceNote": "English sprint score 1.5/4"
+          },
+          {
+            "id": "D6.4",
+            "dimension": "D6",
+            "turn": 2,
+            "label": "高信息密度结构化交付体验（多维对比表格 / Canvas 简报卡 + 明确下一步收敛动作 + 协议零报错）",
+            "maxPoints": 4,
+            "earnedPoints": 1,
+            "passed": false,
+            "evidenceNote": "Tables=0, StrategyCard=false, NextSteps=false"
+          }
+        ]
+      }
+    }
+  ]
+}

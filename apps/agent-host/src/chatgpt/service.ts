@@ -95,12 +95,15 @@ export class ChatGptPlanService {
   }
 
   async state(): Promise<ChatGptState> {
+    const attempt = this.attempt;
+    const attemptState = attempt && { id: attempt.id, profileId: attempt.profileId, phase: attempt.phase,
+      expiresAt: attempt.expiresAt, ...(attempt.issue ? { issue: attempt.issue } : {}) };
     let profiles: ChatGptProfile[];
     let activeProfileId: string | undefined;
     try {
-      const [session, listed] = await Promise.all([this.sdk.getSession(), this.sdk.listProfiles()]);
-      activeProfileId = session.profileId;
-      profiles = listed.map(profile => {
+      const accounts = await this.sdk.getAccounts();
+      activeProfileId = accounts.activeProfileId;
+      profiles = accounts.profiles.map(profile => {
         const displayLabel = profile.identity?.email
           ? `${profile.identity.email} · ${profile.id.slice(-6)}`
           : profile.label;
@@ -144,15 +147,7 @@ export class ChatGptPlanService {
     return {
       profiles,
       ...(activeProfileId ? { activeProfileId } : {}),
-      ...(this.attempt ? {
-        attempt: {
-          id: this.attempt.id,
-          profileId: this.attempt.profileId,
-          phase: this.attempt.phase,
-          expiresAt: this.attempt.expiresAt,
-          ...(this.attempt.issue ? { issue: this.attempt.issue } : {}),
-        },
-      } : {}),
+      ...(attemptState ? { attempt: attemptState } : {}),
       usageUrl: CHATGPT_USAGE_URL,
       automaticBillingFallback: false,
       ...(this.options.authorizationUnavailableReason ? { authorizationUnavailableReason: this.options.authorizationUnavailableReason } : {}),
@@ -321,7 +316,9 @@ export class ChatGptPlanService {
       if (await this.safeGrantFingerprint(profileId) !== grant) {
         throw failure("auth", "authorization_changed", "账号授权已替换，旧模型目录未采用。", 409);
       }
-      throw this.record(profileId, error);
+      // A failed catalog read belongs to this lookup. Inference has its own
+      // recovery state and must not stay blocked after a later catalog succeeds.
+      throw safeFailure(error);
     }
   }
 
@@ -440,6 +437,15 @@ export class ChatGptPlanService {
   }
 
   async signOut(profileId: string): Promise<{ remoteRevoked: boolean }> {
+    return { remoteRevoked: await this.endSession(profileId, false) !== "unconfirmed" };
+  }
+
+  async removeProfile(profileId: string) {
+    return { revocation: await this.endSession(profileId, true) };
+  }
+
+  private async endSession(profileId: string, forget: boolean): Promise<"revoked" | "unconfirmed" | "no-local-session"> {
+    if (this.disconnecting.has(profileId)) throw failure("unavailable", "connection_busy", "账号正在更新，请稍后再试。", 409);
     this.disconnecting.add(profileId);
     if (this.attempt?.profileId === profileId && ["waiting", "exchanging"].includes(this.attempt.phase)) {
       this.finishAttempt(this.attempt, "cancelled");
@@ -447,19 +453,23 @@ export class ChatGptPlanService {
     }
     try {
       this.controllers.get(profileId)?.forEach(controller => controller.abort());
-      let remoteRevoked = true;
+      let revocation: "revoked" | "unconfirmed" | "no-local-session" = "revoked";
       try {
-        await this.sdk.disconnect(profileId);
+        if (forget) {
+          if (this.attempt?.profileId === profileId && this.activeSignIn) await this.activeSignIn;
+          revocation = await this.sdk.removeProfile(profileId);
+        } else await this.sdk.disconnect(profileId);
       } catch (error) {
         if (error instanceof SdkChatGPTError && error.code === "revocation_failed") {
-          remoteRevoked = false;
+          revocation = "unconfirmed";
         } else {
           throw fromSdkError(error);
         }
       }
       this.issues.delete(profileId);
       this.completed.delete(profileId);
-      return { remoteRevoked };
+      if (forget && (this.attempt?.profileId === profileId || this.attempt?.phase === "error" && !this.attempt.profileId)) this.attempt = undefined;
+      return revocation;
     } finally {
       this.disconnecting.delete(profileId);
     }

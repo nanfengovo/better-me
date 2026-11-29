@@ -95,14 +95,35 @@ test("committee inherits the prior chat root's ceiling, cannot spend a fresh all
   const stopped=await settled(f.kernel,another.id);assert.equal(stopped.status,"budget_exhausted");assert.equal(stopped.usage.modelCalls,0);assert.equal(calls,2);assert.equal(stopped.rootLedger?.usage.modelCalls,3);
 });
 
-test("explicit resume replays only complete matching wire locally and charges the incomplete pending call again; reads never infer", async t => {
-  const f = await fixture(t); let task = await f.kernel.createTask(input(), access), calls = 0;
+test("explicit resume replays complete wire and paid pages, charging the incomplete model call again", async t => {
+  const f = await fixture(t), data = input("committee-replay-paid-pages"); data.budget!.maxToolCalls = 7;
+  let task = await f.kernel.createTask(data, access), calls = 0;
   const run = execution(async (...args) => { calls++; if (calls === 4) return { text: "  未完成原文😀\r\nTAIL  ", finishReason: "length" }; return scripted(...args); });
   await f.kernel.run(task.id, "start", command(task), run, access); task = await settled(f.kernel, task.id);
   assert.equal(task.status, "paused", task.error); assert.equal(task.partialOutput?.text, "  未完成原文😀\r\nTAIL  "); assert.equal(calls, 4);
+  assert.equal(task.rootLedger?.usage.toolCalls, 2);
   await f.kernel.readTask(task.id); assert.equal(calls, 4);
   await f.kernel.run(task.id, "resume", command(task), run, access); task = await settled(f.kernel, task.id);
   assert.equal(task.status, "completed", task.error); assert.equal(calls, 15); assert.equal(task.rootLedger?.usage.modelCalls, 15); assert.equal(task.partialOutput, undefined);
+  assert.equal(task.rootLedger?.usage.toolCalls, 7);
+});
+
+test("resuming a cached committee page request still charges pages deferred before admission", async t => {
+  const f = await fixture(t), data = input("committee-replay-unpaid-pages"); data.budget!.maxToolCalls = 1;
+  let task = await f.kernel.createTask(data, access), calls = 0;
+  const run = execution(async (...args) => {
+    if (++calls === 1) return JSON.stringify({ kind: "request_evidence", requests: [
+      { evidenceId: "statement-1", startLine: 1, endLine: 1 }, { evidenceId: "statement-1", startLine: 2, endLine: 2 },
+    ] });
+    return scripted(...args);
+  });
+  await f.kernel.run(task.id, "start", command(task), run, access); task = await settled(f.kernel, task.id);
+  assert.equal(task.status, "budget_exhausted"); assert.equal(task.error, "tool_call_budget");
+  assert.equal(calls, 1); assert.equal(task.usage.toolCalls, 0);
+
+  task = StudioCommitteeTaskSchema.parse(await f.kernel.budget(task.id, task.revision, { ...task.budget, maxToolCalls: 8 }, access));
+  await f.kernel.run(task.id, "resume", command(task), run, access); task = await settled(f.kernel, task.id);
+  assert.equal(task.status, "completed", task.error); assert.equal(calls, 14); assert.equal(task.rootLedger?.usage.toolCalls, 8);
 });
 
 test("denied frozen reads still spend the root tool budget and cannot expand evidence scope", async t => {
@@ -143,14 +164,24 @@ test("malformed output stays complete and its repair cannot escape the exhausted
   assert.equal(task.status, "completed", task.error); assert.equal(calls, 15); assert.equal(task.usage.modelCalls, 15);
 });
 
-test("explicit pause fences a late committee result and reopening the task does not start another role", async t => {
+test("a late committee result is archived without invalidating the pause revision used to resume", async t => {
   const f = await fixture(t), entered = Promise.withResolvers<void>(), late = Promise.withResolvers<string>(); let task = await f.kernel.createTask(input(), access), calls = 0;
+  t.after(() => late.resolve(""));
   await f.kernel.run(task.id, "start", command(task), execution(async () => { calls++; entered.resolve(); return late.promise; }), access);
   await entered.promise; task = StudioCommitteeTaskSchema.parse(await f.kernel.readTask(task.id));
   const output = JSON.stringify({ kind: "request_evidence", requests: [{ evidenceId: "statement-1", startLine: 1, endLine: 3 }] });
-  await f.kernel.stop(task.id, task.revision, false, access); late.resolve(output); await delay(30);
+  const paused = StudioCommitteeTaskSchema.parse(await f.kernel.stop(task.id, task.revision, false, access)); late.resolve(output);
+  let archived = false;
+  for (let i = 0; i < 300 && !archived; i++) {
+    const stored = await readPrivateJson(path.join(f.directory, `${task.id}.json`)) as { recent: Array<{ output?: string; late?: boolean }> };
+    archived = stored.recent.some(row => row.output === output && row.late === true);
+    if (!archived) await delay(5);
+  }
+  assert.ok(archived, "the full late result was durably archived");
   task = StudioCommitteeTaskSchema.parse(await f.kernel.readTask(task.id)); assert.equal(task.status, "paused"); assert.equal(task.result, undefined); assert.equal(task.usage.modelCalls, 1); assert.equal(calls, 1);
-  const stored = await readPrivateJson(path.join(f.directory, `${task.id}.json`)) as { recent: Array<{ output?: string; late?: boolean }> }; assert.ok(stored.recent.some(row => row.output === output && row.late === true));
+  assert.equal(task.revision, paused.revision);
+  await f.kernel.run(task.id, "resume", command(paused), execution(), access); task = await settled(f.kernel, task.id);
+  assert.equal(task.status, "completed", task.error); assert.equal(task.usage.modelCalls, 15);
 });
 
 test("context revoked during a send keeps full raw output but rejects adoption and any following role", async t => {

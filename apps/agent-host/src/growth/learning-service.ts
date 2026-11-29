@@ -9,10 +9,12 @@ import {
   type LearningPath,
 } from "@better-me/agent-contracts";
 import type { DatabaseSync } from "node:sqlite";
-import { LearningStore, learningFail } from "./learning-store.js";
+import { LearningStore, learningDataVersion, learningFail, prepLearning } from "./learning-store.js";
 import {
+  decodeDocumentBody,
   documentRecord,
   importLearningMaterial,
+  invalidateMaterialCache,
   learningFingerprint,
   materialBytes,
   materialView,
@@ -24,13 +26,14 @@ import {
   pathPresentation,
 } from "./learning-path-state.js";
 import { LearningTranslations, type LearningTranslationEngine } from "./learning-translations.js";
-import { TrainingKits, type TrainingTargetResolver } from "./training-kits.js";
+import { TrainingKits, type TrainingMockInterviewResolver, type TrainingTargetResolver } from "./training-kits.js";
 import type { TrainingAuthor } from "./training-model.js";
 
 export class LearningPaths {
   private readonly store: LearningStore;
   readonly translations: LearningTranslations;
   readonly training: TrainingKits;
+  private pathCache = new Map<string, { dataVersion: number; rawBody: string; record: LearningPath }>();
   private time() {
     return this.options.clock?.() ?? Date.now();
   }
@@ -46,10 +49,17 @@ export class LearningPaths {
       translationEngine?: LearningTranslationEngine;
       trainingAuthor?: TrainingAuthor;
       trainingCareerTarget?: TrainingTargetResolver;
+      trainingMockInterviewSource?: TrainingMockInterviewResolver;
     },
   ) {
     this.store = new LearningStore(options.ownerId, options.directory);
-    this.training = new TrainingKits(this.store, options.trainingAuthor, options.clock, options.trainingCareerTarget);
+    this.training = new TrainingKits(
+      this.store,
+      options.trainingAuthor,
+      options.clock,
+      options.trainingCareerTarget,
+      options.trainingMockInterviewSource,
+    );
     this.translations = new LearningTranslations(this.store, options.translationEngine);
   }
   importMaterial(input: unknown, access: CareerTaskAccess) {
@@ -59,10 +69,9 @@ export class LearningPaths {
   }
   materials(access: CareerTaskAccess) {
     return this.store.run(access, (database) =>
-      database
-        .prepare("SELECT id FROM documents ORDER BY rowid DESC")
+      prepLearning(database, "SELECT id, body FROM documents ORDER BY rowid DESC")
         .all()
-        .map((row) => materialView(documentRecord(database, String(row.id)))),
+        .map((row) => materialView(decodeDocumentBody(database, String(row.id), String(row.body)))),
     );
   }
   material(id: string, access: CareerTaskAccess) {
@@ -89,27 +98,37 @@ export class LearningPaths {
         textHash: block.hash,
       };
       selectedPassage(database, citation);
-      return { ownerId: this.options.ownerId, citation, block };
+      return { ownerId: this.options.ownerId, citation, block: structuredClone(block) };
     });
   }
-  private load(database: DatabaseSync, id: string) {
-    const row = database.prepare("SELECT body FROM paths WHERE id=?").get(id);
-    if (!row) learningFail("learning_path_not_found", 404);
-    const record = LearningPathSchema.parse(JSON.parse(String(row.body)));
+  private decodePathRow(database: DatabaseSync, id: string, rawBody: string): LearningPath {
+    const dv = learningDataVersion(database);
+    const cached = this.pathCache.get(id);
+    if (cached && cached.dataVersion === dv && cached.rawBody === rawBody) {
+      return cached.record;
+    }
+    const record = LearningPathSchema.parse(JSON.parse(rawBody));
     if (record.ownerId !== this.options.ownerId || record.id !== id)
       learningFail("learning_owner_mismatch", 403);
+    this.pathCache.set(id, { dataVersion: dv, rawBody, record });
     return record;
+  }
+  private load(database: DatabaseSync, id: string): LearningPath {
+    const row = prepLearning(database, "SELECT body FROM paths WHERE id=?").get(id);
+    if (!row) learningFail("learning_path_not_found", 404);
+    return structuredClone(this.decodePathRow(database, id, String(row.body)));
   }
   private save(database: DatabaseSync, record: LearningPath) {
     const stored = {
       ...record,
       attempts: record.attempts.map(({ task: _task, ...attempt }) => attempt),
     };
-    database
-      .prepare(
-        "INSERT INTO paths VALUES(?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body",
-      )
-      .run(record.id, JSON.stringify(LearningPathSchema.parse(stored)));
+    const serialized = JSON.stringify(LearningPathSchema.parse(stored));
+    prepLearning(
+      database,
+      "INSERT INTO paths VALUES(?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body",
+    ).run(record.id, serialized);
+    this.pathCache.delete(record.id);
   }
   private async view(
     database: DatabaseSync,
@@ -117,14 +136,15 @@ export class LearningPaths {
     access: CareerTaskAccess,
   ) {
     const record = structuredClone(value);
-    record.sourceRevoked =
-      !!record.citation &&
-      documentRecord(database, record.citation.materialId).revoked;
+    const citedMaterial = record.citation
+      ? documentRecord(database, record.citation.materialId)
+      : undefined;
+    record.sourceRevoked = Boolean(citedMaterial?.revoked);
     record.usage = { lookupCalls: 0, toolCalls: 0, modelCalls: 0 };
     {
       const passage =
-        record.citation && !record.sourceRevoked
-          ? selectedPassage(database, record.citation)
+        record.citation && citedMaterial && !record.sourceRevoked
+          ? selectedPassage(database, record.citation, citedMaterial)
           : undefined;
       for (const attempt of record.attempts)
         if (attempt.taskId) {
@@ -253,13 +273,14 @@ export class LearningPaths {
   list(access: CareerTaskAccess) {
     return this.store.run(access, async (database) => {
       const records: LearningPath[] = [];
-      for (const row of database
-        .prepare("SELECT id FROM paths ORDER BY rowid DESC")
-        .all())
+      for (const row of prepLearning(
+        database,
+        "SELECT id, body FROM paths ORDER BY rowid DESC",
+      ).all())
         records.push(
           await this.view(
             database,
-            this.load(database, String(row.id)),
+            this.decodePathRow(database, String(row.id), String(row.body)),
             access,
           ),
         );
@@ -283,12 +304,25 @@ export class LearningPaths {
         learningFail("learning_pending_command");
       if (!previous && record.revision !== input.expectedRevision)
         learningFail("learning_revision_conflict");
-      if (
-        Number(
+      if (!previous) {
+        const opCount = Number(
           database.prepare("SELECT count(*) AS n FROM operations").get()!.n,
-        ) >= 2048
-      )
-        learningFail("learning_command_capacity", 413);
+        );
+        if (opCount >= 2048) {
+          const excess = opCount - 1535;
+          database
+            .prepare(
+              "DELETE FROM operations WHERE rowid IN (SELECT rowid FROM operations WHERE id LIKE 'command:%' AND result = 'done' ORDER BY rowid ASC LIMIT ?)",
+            )
+            .run(excess);
+          if (
+            Number(
+              database.prepare("SELECT count(*) AS n FROM operations").get()!.n,
+            ) >= 2048
+          )
+            learningFail("learning_command_capacity", 413);
+        }
+      }
       const current = await this.view(database, record, access);
       if (current.sourceRevoked) learningFail("learning_material_revoked", 403);
       const attemptFor = (attemptId: string) => {
@@ -381,6 +415,18 @@ export class LearningPaths {
         if (!record.citation) learningFail("learning_source_required", 422);
         const passage = selectedPassage(database, record.citation);
         const taskKey = `learning-${learningFingerprint([id, attempt.id])}`;
+        const priorAttempts = record.attempts.slice(0, -1);
+        const repeatedQuestion = priorAttempts.some(
+          (item) => item.questionId === attempt.questionId,
+        );
+        const freshSupplementRound =
+          attempt.questionId === "receipt-transfer-v1" &&
+          priorAttempts.length >= 2 &&
+          record.plans.at(-1)?.nextStep === "supplement" &&
+          record.reviews.at(-1)?.status === "accepted" &&
+          record.reviews.at(-1)?.id === record.plans.at(-1)?.reviewId &&
+          record.reviews.at(-1)?.evidenceAttemptIds.at(-1) ===
+            priorAttempts.at(-1)?.id;
         Object.assign(attempt, {
           answer: input.answer,
           explanation: input.explanation,
@@ -389,9 +435,7 @@ export class LearningPaths {
           independent:
             attempt.hints.length === 0 &&
             input.attribution === "self_reported" &&
-            !record.attempts
-              .slice(0, -1)
-              .some((item) => item.questionId === attempt.questionId),
+            (!repeatedQuestion || freshSupplementRound),
           decisionPassed:
             input.decision ===
             (attempt.questionId === "receipt-present-v1"
@@ -580,7 +624,7 @@ export class LearningPaths {
   async revoke(id: string, requestId: string, access: CareerTaskAccess) {
     LearningId.parse(requestId);
     const material = await this.store.run(access, (database) => {
-      const material = documentRecord(database, id),
+      const current = documentRecord(database, id),
         key = `revoke:${requestId}`,
         fingerprint = learningFingerprint({ id });
       const previous = database
@@ -588,24 +632,30 @@ export class LearningPaths {
         .get(key);
       if (previous && previous.fingerprint !== fingerprint)
         learningFail("learning_idempotency_conflict");
-      if (!material.revoked) {
-        material.revoked = true;
-        material.revision++;
+      let resultMaterial = current;
+      if (!current.revoked) {
+        const updated = {
+          ...current,
+          revoked: true,
+          revision: current.revision + 1,
+        };
         database.exec("BEGIN IMMEDIATE");
         try {
           database
             .prepare("UPDATE documents SET body=? WHERE id=?")
-            .run(JSON.stringify(material), id);
+            .run(JSON.stringify(updated), id);
           database
             .prepare("INSERT INTO operations VALUES(?,?,?)")
             .run(key, fingerprint, id);
           database.exec("COMMIT");
+          invalidateMaterialCache(database, id);
+          resultMaterial = updated;
         } catch (error) {
           database.exec("ROLLBACK");
           throw error;
         }
       }
-      return materialView(material);
+      return materialView(resultMaterial);
     });
     this.translations.stopMaterial(id);
     return material;

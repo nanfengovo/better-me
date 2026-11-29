@@ -7,7 +7,7 @@ import { containsGitEvidenceSecret } from "../evidence-harvester/git-source.js";
 
 export type CommitteeSourceRead = { grant: UnderstandingGrant; request: { operation: "read"; path: string; startLine: number; endLine: number }; hash: string };
 export type CommitteeTaskState = { snapshot: CommitteeSnapshot; sources: CommitteeSourceRead[];
-  completed: Array<{ key: string; output: string }> };
+  completed: Array<{ key: string; output: string; admittedPages?: number }> };
 export type CommitteeReview = { task: StudioCommitteeTask; snapshot: CommitteeSnapshot;
   reads: Array<{ source: CommitteeSourceRead; evidence: UnderstandingEvidence }> };
 type ReserveTool = (detail: string) => Promise<void>;

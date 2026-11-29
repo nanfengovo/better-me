@@ -14,7 +14,7 @@ const input=(key="synthetic-jd-match-1"):JdMatchTaskCreate=>({kind:"jd_match",wo
 const command=(task:JdMatchTask)=>({expectedRevision:task.revision,sourceFingerprint:task.sourceFingerprint,runtimeBinding:task.runtimeBinding,consent:true as const});
 async function read(kernel:AgentTaskKernel,id:string){const task=await kernel.readTask(id);assert.equal(task.kind,"jd_match");return task as JdMatchTask;}
 async function settled(kernel:AgentTaskKernel,id:string){for(let i=0;i<300;i++){const task=await read(kernel,id);if(task.status!=="running")return task;await delay(5);}throw Error("JD task did not settle");}
-type Context={requiredItems:string[];evidence:Array<{id:string;sourceId:string;excerpt:string;startOffset:number;endOffset:number;sourceLength:number}>;evidenceManifest:Array<{handle:string;sourceId:string}>;observations:unknown[]};
+type Context={requiredItems:string[];evidence:Array<{id:string;kind:string;label:string;sourceId:string;excerpt:string;startOffset:number;endOffset:number;sourceLength:number}>;evidenceManifest:Array<{handle:string;sourceId:string}>;observations:{kind:string;code?:string;recoveryHint?:string}[]};
 const context=(prompt:string)=>JSON.parse(prompt.split("\n\n").at(-1)!) as Context;
 const match=(state:Context)=>JSON.stringify({kind:"match",proposals:state.requiredItems.map(jdItem=>({jdItem,evidenceType:"claimed",suggestion:"维护 C# 导入工具，验证异常重试。",rationale:"仅使用已共享的自述，仍需本人核对。",evidenceIds:[state.evidence.find(item=>item.excerpt.includes("验证异常重试"))!.id]}))});
 async function fixture(t:test.TestContext){
@@ -40,7 +40,40 @@ test("jd_match freezes all material, decomposes locally, never treats an allowed
   const stored=await readPrivateJson(path.join(directory,`${task.id}.json`)) as {recent:{output?:string}[]};assert.ok(stored.recent[0]!.output!.includes("验证异常重试"));
 });
 
-test("Top-K retains every source and manifest, exact UTF-16 pages are charged and become citable",async t=>{
+test("reviewed statements can be paged and cited without becoming editable claims", async t => {
+  const { kernel } = await fixture(t);
+  const data = input("synthetic-jd-statement");
+  const statementKey = `statement:${"s".repeat(500)}`;
+  const statementText = "在测试环境验证异常重试。";
+  data.matching.sessionClaims[statementKey] = statementText;
+  let task = await kernel.createTask(data, access);
+  const source = task.evidence.find(item => item.label === statementKey);
+  assert.equal(source?.kind, "user_statement");
+  assert.deepEqual(task.matching.allowedProfileEntryIds, ["claim-1"]);
+
+  let calls = 0;
+  await kernel.run(task.id, "start", command(task), { runtimeFingerprint: "synthetic-generation", reasoner: async prompt => {
+    const state = context(prompt);
+    if (++calls === 1) {
+      const page = state.evidenceManifest.find(item => item.sourceId === source!.sourceId);
+      assert.ok(page);
+      return JSON.stringify({ kind: "read_evidence", handle: page.handle, offset: 5, length: 100 });
+    }
+    const page = state.evidence.find(item => item.sourceId === source!.sourceId && item.startOffset === 5);
+    assert.equal(page?.kind, "user_statement");
+    assert.equal(page?.excerpt, statementText.slice(5));
+    return JSON.stringify({ kind: "match", proposals: state.requiredItems.map(jdItem => ({
+      jdItem, evidenceType: "claimed", suggestion: page!.excerpt, rationale: "引用本人陈述。", evidenceIds: [page!.id],
+    })) });
+  } }, access);
+  task = await settled(kernel, task.id);
+  assert.equal(task.status, "awaiting_review", task.error);
+  assert.equal(calls, 2);
+  assert.equal(task.usage.toolCalls, 1);
+  assert.ok(task.result!.proposals.every(proposal => proposal.profileEntryId === undefined));
+});
+
+test("Top-K retains every source and manifest, and exact UTF-16 pages stay mounted through a repair",async t=>{
   const {kernel}=await fixture(t),data=input("synthetic-jd-paging"),long="边界😀\r\n"+"背景材料完整保留。".repeat(900)+"维护 C# 导入工具，验证异常重试。TAIL-END";
   data.matching.sessionClaims=Object.fromEntries(Array.from({length:10},(_,i)=>[`claim-${i}`,i===9?long:`维护 C# 导入工具，验证异常重试。背景 ${i}`]));
   data.matching.allowedProfileEntryIds=Object.keys(data.matching.sessionClaims);let calls=0,offset=0;
@@ -51,11 +84,14 @@ test("Top-K retains every source and manifest, exact UTF-16 pages are charged an
       assert.ok(state.evidence.length<=6);assert.ok(!state.evidence.some(item=>item.excerpt.includes("TAIL-END")));
       offset=long.indexOf("维护 C#");return JSON.stringify({kind:"read_evidence",handle:state.evidenceManifest.find(item=>item.sourceId==="claim:claim-9")!.handle,offset,length:4000});
     }
-    const page=state.evidence.find(item=>item.sourceId==="claim:claim-9"&&item.startOffset===offset)!;
+    const page=state.evidence.find(item=>item.sourceId==="claim:claim-9"&&item.startOffset===offset);
+    assert.ok(page, "the exact requested passage is still mounted");
     assert.equal(page.excerpt,long.slice(offset));assert.equal(page.endOffset,long.length);assert.equal(page.sourceLength,long.length);
+    if(calls===2)return "Malformed reply that needs repair";
+    assert.match(prompt,/invalid_json/);
     return JSON.stringify({kind:"match",proposals:state.requiredItems.map(jdItem=>({jdItem,evidenceType:"claimed",profileEntryId:"claim-9",suggestion:"维护 C# 导入工具，验证异常重试。",rationale:"本次精确回读的本人自述。",evidenceIds:[page.id]}))});
   }},access);task=await settled(kernel,task.id);
-  assert.equal(task.status,"awaiting_review",task.error);assert.equal(calls,2);assert.equal(task.usage.toolCalls,1);assert.equal(task.matching.sessionClaims["claim-9"],long);
+  assert.equal(task.status,"awaiting_review",task.error);assert.equal(calls,3);assert.equal(task.usage.toolCalls,1);assert.equal(task.matching.sessionClaims["claim-9"],long);
   assert.equal(task.evidence.find(item=>item.startOffset===offset)!.startLine,2);
 });
 
@@ -90,7 +126,8 @@ test("explicit full reports share the JD ledger, charge missing-report repair an
       {claimId:"claim-1",currentText:"被改动的原文",suggestedText:"错引原文不能展示",reason:"合成反例"}],
     unverifiedSuggestionCount:999,interviewDefenseTips:["请说明测试过的异常重试场景及尚未验证的边界？"]};
   await kernel.run(task.id,"start",command(task),{runtimeFingerprint:"synthetic-generation",reasoner:async prompt=>{
-    calls++;assert.ok(prompt.includes("full report in the SAME match decision"));const result=JSON.parse(match(context(prompt)));
+    calls++;assert.ok(prompt.includes("full report in the SAME match decision"));const state=context(prompt),result=JSON.parse(match(state));
+    if(calls===2)assert.match(state.observations.find(row=>row.code==="jd_full_report_required")?.recoveryHint??"",/complete report object alongside all proposals/i);
     return JSON.stringify(calls===1?result:{...result,report});
   }},access);task=await settled(kernel,task.id);
   assert.equal(task.status,"awaiting_review",task.error);assert.equal(calls,2);assert.equal(task.rootLedger!.usage.modelCalls,2);
@@ -114,10 +151,12 @@ test("coverage, citations and unbacked metrics reject complete raw outputs and c
   await kernel.run(task.id,"start",command(task),{runtimeFingerprint:"synthetic-generation",reasoner:async(prompt)=>{
     const state=context(prompt),valid=JSON.parse(match(state));calls++;
     if(calls===1)valid.proposals.pop();if(calls===2)valid.proposals[0].suggestion="主导上线，性能提高 80%。";
-    if(calls===3){assert.ok(prompt.includes("jd_requirement_coverage_incomplete"));assert.ok(prompt.includes("jd_unsupported_personal_claim"));}
+    if(calls===2)assert.match(state.observations.find(row=>row.code==="jd_requirement_coverage_incomplete")?.recoveryHint??"",/one proposal for every requiredItem.*gap proposal/i);
+    if(calls===3)assert.match(state.observations.find(row=>row.code==="jd_unsupported_personal_claim")?.recoveryHint??"",/remove unsupported numbers.*production scope/i);
     const output=JSON.stringify(valid);outputs.push(output);return output;
   }},access);task=await settled(kernel,task.id);assert.equal(task.status,"awaiting_review",task.error);assert.equal(task.usage.modelCalls,3);assert.equal(task.rootLedger!.usage.modelCalls,3);
-  const saved=await readPrivateJson(path.join(directory,`${task.id}.json`)) as {recent:{output?:string}[]};assert.deepEqual(saved.recent.filter(item=>item.output).map(item=>item.output),outputs);
+  const saved=await readPrivateJson(path.join(directory,`${task.id}.json`)) as {recent:{kind:string;output?:string;recoveryHint?:string}[]};assert.deepEqual(saved.recent.filter(item=>item.output).map(item=>item.output),outputs);
+  assert.equal(saved.recent.filter(item=>item.kind==="jd_match_rejected"&&item.recoveryHint).length,2);
   await assert.rejects(kernel.createTask({...input("synthetic-jd-budget-child"),workspaceKey:"another"},access),/model_call_budget/);
 });
 

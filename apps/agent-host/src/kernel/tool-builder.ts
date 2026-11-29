@@ -16,7 +16,8 @@ const expected=(input:{text:string})=>({records:input.text.split(/\r?\n/).map((t
 export type InternalVerification=
   |{check:"qualification";sourceHash:string;attempt:number;caseIndex:number}
   |{check:"actual_input";sourceHash:string;versionId:string;inputHash:string}
-  |{check:"source_version";sourceHash:string;referenceHash:string};
+  |{check:"source_version";sourceHash:string;referenceHash:string}
+  |{check:"semantic_entailment";patchId:string;sentenceIndex:number;premiseHash:string;claimHash:string};
 export type Reserve=(kind:"model"|"tool",detail:string,verification?:InternalVerification)=>Promise<number>;
 export type RecordVerification=(call:number,result:{verified:true}|{verified:false;error:string})=>Promise<void>;
 function validArtifact(artifact:CareerToolArtifact){

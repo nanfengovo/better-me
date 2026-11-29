@@ -28,6 +28,46 @@ test("explicit grants expose bounded source evidence but reject secrets, travers
   }
 });
 
+test("granted engineering text files can be listed and read with path and content screening", async t => {
+  const fixture = await fs.mkdtemp(path.join(os.tmpdir(), "understanding-engineering-"));
+  t.after(() => fs.rm(fixture, { recursive: true, force: true }));
+  const texts = {
+    "Page.RAZOR": "<h1>Fixture view</h1>\n",
+    "query.sql": "SELECT 'fixture';\n",
+    "library.proto": 'syntax = "proto3";\n',
+    "sample.ipynb": '{"cells":[]}\n',
+    "build.sh": "#!/bin/sh\ntrue\n",
+    "Directory.Build.props": "<Project />\n",
+    "Library.targets": "<Project />\n",
+    Dockerfile: "FROM scratch\n",
+    mAkEfIlE: "all:\n\t@true\n",
+  };
+  await Promise.all(Object.entries(texts).map(([name, content]) => fs.writeFile(path.join(fixture, name), content)));
+  await fs.mkdir(path.join(fixture, "node_modules"));
+  await fs.writeFile(path.join(fixture, "node_modules", "Makefile"), "all:\n\t@true\n");
+  await fs.writeFile(path.join(fixture, "credentials.sql"), "SELECT 1;\n");
+  await fs.writeFile(path.join(fixture, "blocked.sql"), "password = 'synthetic-fixture-value'\n");
+  await fs.writeFile(path.join(fixture, "Dockerfile.local"), "FROM scratch\n");
+  await fs.symlink("Dockerfile", path.join(fixture, "alias.sql"));
+  await fs.writeFile(path.join(fixture, "linked.props"), "<Project />\n");
+  await fs.link(path.join(fixture, "linked.props"), path.join(fixture, "alias.props"));
+
+  const broker = new EvidenceBroker(), grant = await broker.grant(fixture);
+  const entries = (await broker.execute(grant, { operation: "list" })).entries!.map(entry => entry.path);
+  for (const [name, content] of Object.entries(texts)) {
+    assert.ok(entries.includes(name), name);
+    assert.equal((await broker.execute(grant, { operation: "read", path: name })).evidence[0]?.excerpt, content);
+    const exact = await broker.grant(path.join(fixture, name));
+    assert.equal((await broker.execute(exact, { operation: "read" })).evidence[0]?.excerpt, content);
+  }
+  for (const [name, code] of Object.entries({ "node_modules/Makefile": "path_denied", "credentials.sql": "path_denied",
+    "blocked.sql": "sensitive_content", "Dockerfile.local": "file_type_denied", "alias.sql": "path_denied", "alias.props": "file_too_large" })) {
+    await assert.rejects(broker.execute(grant, { operation: "read", path: name }), { code });
+  }
+  assert.equal((await broker.execute(grant, { operation: "search", query: "synthetic-fixture-value" })).evidence.length, 0);
+  assert.deepEqual((await broker.execute(grant, { operation: "search", query: "FROM scratch" })).evidence.map(item => item.path), ["Dockerfile"]);
+});
+
 test("default source reading retains long files and long lines; explicit ranges remain exact", async () => {
   const fixture = await fs.mkdtemp(path.join(os.tmpdir(), "understanding-full-evidence-"));
   try {

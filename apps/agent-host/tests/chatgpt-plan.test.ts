@@ -4,6 +4,7 @@ import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
 import { ChatGptPlanService } from "../src/chatgpt/service.js";
+import { ChatGptError } from "../src/chatgpt/errors.js";
 import { createTestCredentialEncryption } from "../src/chatgpt/credential-encryption.js";
 import { chatGptProviderFixture } from "./fixtures/chatgpt-provider.js";
 
@@ -23,6 +24,7 @@ test("OAuth validates PKCE, signed identity, encrypted v3 storage and scoped tok
   const login = await provider.login(service); assert.equal(login.response.status, 200); assert.equal(login.state.attempt?.phase, "completed");
   const profile = login.state.profiles[0]!; assert.equal(profile.state, "connected");
   assert.equal(login.url.searchParams.get("client_id"), "dynamic_agent_client"); assert.equal(login.url.searchParams.get("agent_name_hint"), "BetterMe");
+  assert.match(login.url.searchParams.get("ext_agent_host_id") ?? "", /^urn:uuid:/);
   assert.equal(login.url.searchParams.get("code_challenge_method"), "S256"); assert.ok(login.url.searchParams.get("code_challenge"));
   assert.ok(login.url.searchParams.get("scope")?.includes("chatgpt.tokens.use.direct"));
   const tokenCall = provider.calls.find(call => call.url.endsWith("/oauth/token"))!;
@@ -41,6 +43,8 @@ test("OAuth validates PKCE, signed identity, encrypted v3 storage and scoped tok
   assert.ok((await service.state()).profiles[0]?.lastCompletedAt);
   await service.signOut(profile.id);
   const returning = await provider.login(service, profile.id); assert.equal(returning.url.searchParams.get("client_id"), "oaiapp_fixture"); assert.equal(returning.url.searchParams.has("agent_name_hint"), false);
+  assert.equal(returning.url.searchParams.get("ext_agent_host_id"), login.url.searchParams.get("ext_agent_host_id"));
+  assert.equal(returning.url.searchParams.has("id_token_hint"), false);
   const storedEnvelope = JSON.parse(await readFile(authPath, "utf8")) as { ciphertext: string };
   const decrypted = JSON.parse(await encryption.decrypt(Buffer.from(storedEnvelope.ciphertext, "base64"))) as { profiles: unknown[] };
   assert.equal(decrypted.profiles.length, 1);
@@ -48,7 +52,12 @@ test("OAuth validates PKCE, signed identity, encrypted v3 storage and scoped tok
 
 for (const invalid of ["state", "nonce", "signature", "audience", "subject", "client"] as const) test(`OAuth rejects ${invalid} mismatch without replacing an existing account`, async t => {
   const { provider, service } = await fixture(t); const initial = await provider.login(service); const id = initial.state.profiles[0]!.id;
-  const launch = await service.startSignIn(id); const { callback } = provider.prepare(launch.authorizationUrl);
+  const launch = await service.startSignIn(id); const { callback, url } = await provider.prepare(launch.authorizationUrl);
+  assert.equal(new URL(launch.authorizationUrl).hostname, "127.0.0.1");
+  assert.equal(new URL(launch.authorizationUrl).search, "");
+  assert.equal(url.origin, "https://auth.openai.com");
+  assert.ok(url.searchParams.has("id_token_hint"));
+  assert.equal((await fetch(launch.authorizationUrl, { redirect: "manual" })).status, 404);
   if (invalid === "state") callback.searchParams.set("state", "different");
   if (invalid === "nonce") provider.settings.nonce = "different";
   if (invalid === "signature") provider.settings.badSignature = true;
@@ -68,7 +77,7 @@ for (const invalid of ["state", "nonce", "signature", "audience", "subject", "cl
 
 test("declined consent and explicit cancellation do not exchange a token or send inference", async t => {
   const { provider, service } = await fixture(t);
-  const launch = await service.startSignIn(); const { callback } = provider.prepare(launch.authorizationUrl); callback.searchParams.delete("code"); callback.searchParams.set("error", "access_denied");
+  const launch = await service.startSignIn(); const { callback } = await provider.prepare(launch.authorizationUrl); callback.searchParams.delete("code"); callback.searchParams.set("error", "access_denied");
   await (await fetch(callback)).text(); assert.equal((await provider.settle(service)).attempt?.phase, "cancelled"); assert.equal(provider.authCount, 0);
   const next = await service.startSignIn(); service.cancelSignIn(next.attemptId); assert.equal((await provider.settle(service)).attempt?.phase, "cancelled");
   assert.equal(provider.calls.filter(call => call.url.endsWith("/responses")).length, 0);
@@ -161,4 +170,57 @@ test("sign out revokes refresh session, preserves registration, and reports remo
   provider.settings.revokeFails = true; const result = await service.signOut(id); assert.equal(result.remoteRevoked, false);
   assert.equal((await service.state()).profiles[0]?.state, "signed-out");
   await assert.rejects(service.respond(request(id), new AbortController().signal), /登录授权/);
+});
+
+test("deleting an unfinished registration during exchange prevents a late callback from restoring it", async t => {
+  const { directory, service, provider, encryption } = await fixture(t);
+  const exchange = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const signInHost = new ChatGptPlanService({ directory, credentialEncryption: encryption, fetch: async (url, options) => {
+    if (String(url).endsWith("/oauth/token")) { exchange.resolve(); await release.promise; }
+    return provider.fetch(url, options);
+  } });
+  try {
+    const signedIn = await provider.login(service);
+    const active = signedIn.state.activeProfileId!;
+    const adding = provider.login(signInHost);
+    await exchange.promise;
+    const pending = (await service.state()).profiles.find(item => item.pending)!;
+    assert.ok(pending);
+    assert.equal((await service.removeProfile(pending.id)).revocation, "no-local-session");
+    release.resolve();
+    const late = await adding;
+    assert.equal(late.state.attempt?.issue?.code, "connection_changed");
+    assert.deepEqual(late.state.profiles.map(item => item.id), [active]);
+    assert.equal(late.state.activeProfileId, active);
+    await service.signOut(active);
+    assert.equal((await service.removeProfile(active)).revocation, "no-local-session");
+    assert.deepEqual((await service.state()).profiles, []);
+  } finally { release.resolve(); signInHost.dispose(); }
+});
+
+test("catalog admission errors retain their request ID and a subsequent successful lookup permits inference", async t => {
+  const { provider, service } = await fixture(t);
+  const id = (await provider.login(service)).state.activeProfileId!;
+  provider.settings.catalogStatus = 403;
+  await assert.rejects(service.models(id), error => error instanceof ChatGptError
+    && error.issue.code === "catalog_denied" && error.issue.status === 403 && error.issue.requestId === "req_fixture");
+  provider.settings.catalogStatus = 200;
+  assert.equal((await service.models(id))[0]?.slug, "fixture-gpt");
+  assert.equal((await service.respond(request(id), new AbortController().signal)).text, "Synthetic answer only");
+});
+
+test("a workspace denial returned to the callback preserves its actual code and request ID", async t => {
+  const { provider, service } = await fixture(t);
+  const launch = await service.startSignIn({ newProfile: true });
+  const { callback } = await provider.prepare(launch.authorizationUrl);
+  callback.searchParams.delete("code");
+  callback.searchParams.set("error", "3p_login_workspace_scope_denied");
+  callback.searchParams.set("request_id", "req_fixture_denied");
+  await (await fetch(callback)).text();
+  const state = await provider.settle(service);
+  assert.equal(state.attempt?.issue?.code, "3p_login_workspace_scope_denied");
+  assert.equal(state.attempt?.issue?.requestId, "req_fixture_denied");
+  assert.equal(state.profiles.length, 0);
+  assert.equal(provider.authCount, 0);
 });
