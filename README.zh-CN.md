@@ -47,47 +47,55 @@
 
 | 维度 | 常见 AI 简历工具 | **BetterMe** |
 | :--- | :--- | :--- |
-| **数据主权** | 云端锁定，迁移困难 | **100% 本地优先** — SQLite + IndexedDB、标准 JSON Resume、版本检查点与本地 **MCP Server** |
-| **真实性边界** | 随手编造数字、静默篡改经历 | **零虚构门禁 + 改写数字守卫** — 未核实指标自动隔离；AI 改写引入未知数字自动拦截 |
-| **排版与导出** | 少数固定样式 | **119 套版式** → PDF、DOCX、Markdown、RenderCV YAML、**JSON Resume** 与 **双模式交互主页 HTML** |
-| **岗位探索** | 静态列表、失效链接 | **3D 岗位地图** + 官方 ATS 直连发现（Workday / Eightfold / Workable / SmartRecruiters）+ **免登录 ATS 诊断** |
-| **桌面交互质感** | 普通后台表单 | **Calm Craft OS** — `⌘ K` 全局命令面板、技能-证据图谱、实时 A4 分页线、可配置快捷键与撤销/重做 |
+| **数据主权** | 云端锁定，迁移困难 | **100% 本地优先** — SQLite + IndexedDB、多租户隔离、标准 JSON Resume、版本检查点与本地 **MCP Server** |
+| **真实性边界** | 随手编造数字、静默篡改经历 | **统一 `@better-me/core/grounding` 防编造引擎** — 未核实指标自动隔离；改写引入未知数字自动拦截；远程取证来源库与 Domain Evals |
+| **排版与导出** | 少数固定样式 | **119 套版式** + 一键 **英文 ATS（`ats-en`）** → PDF、DOCX、Markdown、RenderCV YAML、**JSON Resume** 与 **双模式交互主页 HTML** |
+| **岗位探索与采集** | 静态列表、失效链接 | **3D 岗位地图**（多模态通勤等时圈、黄金居住圈、四级真实办公地址反查、在华外企视角与 15 家精选包）+ **真机镜像与 `phone-use` 只读视觉采集** + **免登录 ATS 诊断** |
+| **桌面交互质感** | 普通后台表单 | **macOS Sequoia 风格桌面 OS** — 今日与目标中枢、知识中心、灵动岛定价同步、Windowed Launchpad、`⌘ K` 全局命令面板与可配置快捷键 |
 
 ---
 
 ## ✨ 核心亮点
 
-### 1. 有依据的简历工作室（Calm Craft OS）
+### 1. 有依据的简历工作室（Calm Craft OS）与外企全链路闭环
 - **唯一事实源（`FactBase`）**：一份结构化履历库同时驱动多版本岗位定制简历与中英双语切换，改一处全局同步。
+- **一键英文 ATS（`ats-en`）与英文模拟面试闭环**：支持一键切换英文 ATS 简历模式并内置 checklist 校验；支持英文技术/行为模拟面试与逐字原答诊断，可将薄弱题目直接送入成长工坊进行英文靶向复练。
 - **桌面级写作手感 & ATS 视图**：60fps Pointer 丝滑拖拽排序、选中即现的局部写作气泡（含不编造数字的 `[X]` 量化占位支架）、实时 A4 页数统计与虚拟分页提示线、点击纸张段落直达编辑区，以及 **视觉 | ATS 解析** 一键切换。
-- **技能-证据图谱 & 双模式交互主页导出**：零 WebGL 负担的触感 CSS-3D 技能键帽映射真实经历证据，支持按简历视角勾选/隐藏条目；一键导出 100% 离线单文件 `.html` 个人职业主页（支持「探索图谱 / 经典打印简历」双模式、深浅色与减弱动效切换，默认脱敏个人联系方式）。
-- **119 套模板与多格式导出**：一键导出高保真 **PDF**、可编辑 **DOCX**（支持可选照片）、**Markdown**、**RenderCV YAML**，并支持标准 **JSON Resume (`jsonresume.org`)** 双向导入导出。
+- **技能-证据图谱 & 119 套模板导出**：CSS-3D 技能键帽映射真实经历证据，支持一键导出 100% 离线单文件 `.html` 交互主页（默认脱敏联系方式），以及 **PDF**、**DOCX**、**Markdown**、**RenderCV YAML** 与标准 **JSON Resume (`jsonresume.org`)** 双向导入导出。
 
 <p align="center">
   <img src="docs/media/showcase-20261116/showcase-resume-copilot.gif" alt="BetterMe 简历编辑、119 套模板库切换与 Writing Copilot 批注联动演示" width="900" />
 </p>
 
-### 2. 全局命令面板、可配置快捷键 & 文档级撤销/重做
-- **全局命令面板（`⌘/Ctrl + K`）**：无需鼠标即可快速切换工作台、明暗主题、专注模式、导出 JSON Resume / 双模式交互主页或直达 MCP 本地连接向导。
-- **内置主流桌面快捷键**：`⌘/Ctrl + K` 命令面板、`⌘/Ctrl + J` 按简历找岗位、`⌘/Ctrl + Z` 撤销、`⇧ ⌘ Z / Ctrl + Y` 重做、`⌘/Ctrl + S` 立即保存、`⇧ ⌘ S` 历史版本、`⇧ ⌘ F` 专注模式、`⇧ ⌘ D` 内容/设计切换、`⌘/Ctrl + ,` 打开设置、`⌥/Alt + 1~4` 切换工作台。
-- **系统设置可视化录键**：打开 **系统设置 → 快捷键**，点击任意实体键帽按下新组合键即可实时录制、自动冲突检测并全局生效。
+### 2. macOS Sequoia 风格桌面 OS、今日中枢与键盘优先体验
+- **今日与目标中枢 & 知识中心**：零自动模型消耗的「今日与目标中枢」汇总资产就绪度、待续接任务、到期复测与在跟进岗位；「知识中心」集中管理远程取证来源库与精选参考资料。
+- **桌面级系统质感与全栈性能**：Sequoia 动态航拍壁纸、桌面小组件层、Windowed Launchpad、Genie 最小化动效、灵动岛实时模型定价同步与可任意拖拽宽度的 Agent 侧栏；桌面冷启动 `p50` 提速 **6.72×**，首屏急切加载体积降低 **56.4%**。
+- **全局命令面板（`⌘/Ctrl + K`）与可视化录键**：无需鼠标即可切换工作台、明暗主题、专注模式或导出产物；在 **系统设置 → 快捷键** 中支持任意键帽实时录制与冲突检测（`⌘/Ctrl + Z` 撤销、`⇧ ⌘ Z / Ctrl + Y` 重做、`⌘/Ctrl + J` 按简历找岗位、`⌥/Alt + 1~4` 工作台切换）。
 
 <p align="center">
   <img src="docs/media/showcase-20261121/03-shortcuts-settings-hd.png" alt="BetterMe 系统设置 — 快捷键可视化配置面板" width="900" />
 </p>
 
-### 3. 3D 岗位地图（Job Atlas）与官方招聘源发现
-- **连续多尺度三维渲染**：融合 **MapLibre GL WebGL2**（自定义 3D 建筑挤出与阴影）与 **Cesium 三维地球**，无外网时毫秒级回退本地 Natural Earth 边界。
-- **周边企业雷达 & 官方 ATS 后台寻岗**：按当前简历的方向、技能与城市直接检索 **Workday、Eightfold PCS、Workable、SmartRecruiters** 等企业官网岗位，并支持后台监控提醒，登录与投递全程由本人确认。
+### 3. 3D 岗位地图：多模态通勤、黄金居住圈、办公地址反查与外企视角
+- **连续多尺度三维渲染**：融合 **MapLibre GL WebGL2**（Worker 后台编译 3D 建筑 + 交互期 LOD 降载）与 **Cesium 三维地球**，修复沿海滩涂与卫星地形，无外网时毫秒级回退本地 Natural Earth 边界。
+- **四级实证办公地址反查**：依次通过 **JD 原文街道 → 高德/OSM → 公开网页 → 同企同城复用** 反查真实办公坐标，拦截猎头匿名代称与非办公类 POI，支持可控分批流式反查与高置信人工确认标注。
+- **通勤等时圈、黄金居住圈与生活微环境**：提供 **15 / 30 / 45 / 60 分钟** 地铁等时圈、多目标黄金居住圈、房源文案剪藏与扣租可支配净值 / 有效时薪对比，以及周边交通、餐饮、商超、医疗与高架/铁路距离雷达。
+- **在华外企视角与官方 ATS 精选包**：支持 **Workday、Eightfold PCS、Workable、SmartRecruiters、Greenhouse** 官方源发现，内置 **15 家在华外企官网精选包**，提供控股方视角筛选与零编造 JD 外企决策信号（正编/外包、混合办公天数、英文环境、团队定位）。
 
 <p align="center">
   <img src="docs/media/showcase-20261116/showcase-atlas-3d-radar.gif" alt="Job Atlas 3D 地图缩放、精准定位与周边全行业企业雷达探测演示" width="900" />
 </p>
 
-### 4. 受控职业 Agent、改写事实守卫与本地 MCP Server
-- **统一 `AgentTaskKernel` 与改写事实保真守卫**：JD 拆解、证据伴写、模拟面试与多角色审阅委员会共享同一任务协议与 SHA-256 产物校验。所有 AI 改写提议均须通过确定性新增数字守卫校验，若出现原 `FactBase` 中不存在的数字指标将被自动拦截并要求核验。
-- **BetterMe 本地 MCP Server**：通过标准 stdio 协议（`pnpm mcp:start`）将本地 `FactBase`、已核实经历证据、ATS 评分与改写事实守卫安全暴露给 **Claude Desktop**、**Cursor** 或 **Antigravity** 调用（默认脱敏 PII），可在 **系统设置 → MCP 本地连接** 一键复制客户端 JSON 配置（详见 [docs/guides/mcp-server.md](docs/guides/mcp-server.md)）。
-- **按需训练工坊 & 20 节点 Autopilot**：围绕具体岗位短板生成针对性练习（表达改写、架构取舍、排期判断或受限 QuickJS 编程题，支持本机 Ollama 模型），并可视化编排投递与求职任务，登录、验证码与最终提交全程保持人工授权。
+### 4. 真机镜像与视觉岗位采集（Device Mirror & `phone-use`）
+- **双平台真机镜像**：支持 macOS **iPhone 镜像**（ScreenCaptureKit 窗口穿透采集与零焦点输入控制）及 Android **`adb + scrcpy`**。
+- **低延迟本机视觉识别**：常驻 **Apple Vision OCR（`.accurate`）+ OpenCV 5.0** 守护进程实现约 708ms/屏热态识别。
+- **严格只读采集与人工审核入库**：支持 **BOSS直聘 / 51JOB / 猎聘 / LinkedIn / 智联招聘** 自动发现、验证启动与只读采集；强制拦截投递与沟通写入，遇验证码、登录或锁屏立即暂停交由人工接管，并通过可展开双栏详情检视器一键审核导入本地岗位库。
+
+### 5. 受控职业 Agent、对话寻岗、远程取证与本地 MCP Server
+- **解耦 `AgentTaskKernel` 与统一 `@better-me/core/grounding`**：JD 拆解、证据伴写、模拟面试与多角色审阅委员会共用统一任务协议与防编造事实守卫，结合远程取证来源库与 Domain Evals 评测体系保障可核验性。
+- **独立意向对话寻岗与 QuickJS 沙箱对比**：在专属对话中澄清岗位意向，并在受限 QuickJS 沙箱中完成临时岗位与 Offer 对比。
+- **BetterMe 本地 MCP Server**：通过标准 stdio 协议（`pnpm mcp:start`）将本地 `FactBase`、已核实经历证据、ATS 评分与改写事实守卫安全暴露给 **Claude Desktop**、**Cursor** 或 **Antigravity** 调用（默认脱敏 PII），可在 **系统设置 → MCP 本地连接** 一键复制配置（详见 [docs/guides/mcp-server.md](docs/guides/mcp-server.md)）。
+- **按需训练工坊 & 20 节点 Autopilot**：围绕 JD 与面试短板生成针对性练习（支持本机 Ollama 模型），并可视化编排求职任务，登录、验证码与最终提交全程保持人工授权。
 
 <p align="center">
   <img src="docs/media/showcase-20261116/showcase-agent-autopilot.gif" alt="AI 顾问、Career Studio 演练与证据、机会空间及 20 节点 Autopilot 工坊演示" width="900" />
@@ -135,11 +143,12 @@
 > **说明**：macOS 使用 ad-hoc 签名，Windows 暂未签发商业代码证书，安装前请核对对应 `SHA256SUMS-*` 并遵循系统人工确认流程。
 
 
-### BetterMe v1.4.2 招聘账号
+### BetterMe v1.5.0 更新亮点
 
-在桌面端打开「岗位地图 → 招聘账号」，即可在同一个窗口连接 BOSS 直聘、智联招聘、猎聘和 51job。按各站的官方提示完成登录或验证后，BetterMe 会在本机按平台保存会话，供搜索和单岗详情读取复用。某个平台遇到验证时会保留原页面，其他平台可继续采集。
-
-内嵌采集覆盖当前结果页，每家最多读取 50 张可见岗位卡片。完整 JD 从对应单岗详情读取。地图和列表使用同一套地点证据和筛选条件。内嵌账号面板需要桌面端。 [v1.4.2 发布说明](docs/releases/v1.4.2.md)
+- **macOS Sequoia 风格桌面 OS & 今日中枢**：新增零自动模型消耗的「今日与目标中枢」与「知识中心」一级工作台、Sequoia 动态航拍壁纸、桌面小组件层、Windowed Launchpad、Genie 最小化动效、灵动岛实时定价同步与可拖拽调节的 Agent 侧栏。
+- **真机镜像与视觉岗位采集（Device Mirror & `phone-use`）**：支持 macOS `iPhone 镜像`（ScreenCaptureKit 穿透与零焦点控制）与 Android `adb + scrcpy`，常驻 Apple Vision OCR（`.accurate`）+ OpenCV 5.0 守护进程实现约 708ms/屏热态识别，覆盖 BOSS直聘 / 51JOB / 猎聘 / LinkedIn / 智联招聘只读采集，遇验证码/登录/锁屏立即人工接管，并支持双栏详情检视与一键审核入库。
+- **3D 岗位地图与外企全链路求职**：新增四级实证办公地址反查、15/30/45/60 分钟地铁等时圈、多目标黄金居住圈、房源剪藏与扣租净值/有效时薪对比、生活微环境雷达；上线在华外企控股方视角、15 家在华外企官网精选包、零编造 JD 外企决策信号、一键英文 ATS（`ats-en`）与英文模拟面试/靶向训练闭环。
+- **深模块化、安全加固与性能优化**：解耦 `AgentTaskKernel` 领域执行器、统一 `@better-me/core/grounding`、新增独立意向对话寻岗（含 QuickJS 沙箱对比）、远程取证来源库与 Domain Evals；强化内置 IdP / OIDC / SQLite 多租户隔离；桌面冷启动 `p50` 提速 **6.72×**、首屏急切加载资源减少 **56.4%**。[v1.5.0 发布说明](docs/releases/v1.5.0.md)
 
 ---
 
@@ -173,8 +182,8 @@ docker compose up -d --build --wait
 GitHub Releases 同时提供 **Linux amd64** 的完整运行镜像和静态预览镜像归档。核对 `SHA256SUMS-docker-linux-amd64.txt` 后，可在同版本源码目录直接加载完整镜像并启动。
 
 ```bash
-docker load -i BetterMe-1.4.2-docker-runtime-linux-amd64.tar.gz
-BETTER_ME_IMAGE=better-me:1.4.2 docker compose up -d --no-build --wait
+docker load -i BetterMe-1.5.0-docker-runtime-linux-amd64.tar.gz
+BETTER_ME_IMAGE=better-me:1.5.0 docker compose up -d --no-build --wait
 ```
 
 ---
@@ -233,5 +242,6 @@ pnpm desktop:build      # 构建并同步本地 Electron 桌面运行包
 - [产品边界 (`CONTEXT.md`)](CONTEXT.md)
 - [路线图 (`docs/ROADMAP.md`)](docs/ROADMAP.md)
 - [Docker 部署文档 (`docs/deployment.md`)](docs/deployment.md)
+- [v1.5.0 发布说明](docs/releases/v1.5.0.md)
 - [v1.4.2 发布说明](docs/releases/v1.4.2.md)
 - [v1.3.0 发布说明](docs/releases/v1.3.0.md)

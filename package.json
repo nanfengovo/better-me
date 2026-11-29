@@ -1,7 +1,7 @@
 {
   "name": "better-me",
   "private": true,
-  "version": "1.4.2",
+  "version": "1.5.0",
   "description": "迈向更好 / BetterMe — local-first growth & career workstation",
   "type": "module",
   "scripts": {
@@ -23,6 +23,10 @@
     "test": "pnpm run test:unit && pnpm run test:resume-quality",
     "test:unit": "turbo run build --filter=./packages/* && node scripts/run-unit-tests.mjs",
     "test:opportunities": "tsx --test packages/opportunities/tests/*.test.ts",
+    "eval:meta": "node --import tsx apps/agent-host/src/evals/cli.ts meta",
+    "eval:run": "node --import tsx apps/agent-host/src/evals/cli.ts run",
+    "eval:list": "node --import tsx apps/agent-host/src/evals/cli.ts list",
+    "eval:diff": "node --import tsx apps/agent-host/src/evals/cli.ts diff",
     "evals:career": "tsx evals/career-intelligence/run.ts",
     "evals:resume-quality": "node --import tsx evals/resume-quality/run.mjs",
     "evals:judge": "node --import tsx evals/resume-quality/judge-calibration.mjs",

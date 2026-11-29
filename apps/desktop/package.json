@@ -1,6 +1,6 @@
 {
   "name": "@better-me/desktop",
-  "version": "1.4.2",
+  "version": "1.5.0",
   "private": true,
   "description": "迈向更好 / BetterMe OS 桌面端应用",
   "main": "dist/main/index.cjs",
@@ -8,7 +8,7 @@
   "productName": "BetterMe",
   "author": "BetterMe contributors",
   "license": "UNLICENSED",
-  "files": ["dist", "resources/icon.png"],
+  "files": ["dist", "resources/icon.png", "src/native/iphone-mirror-helper.swift"],
   "scripts": {
     "dev": "node --import tsx src/main/dev-runner.ts",
     "build:main": "esbuild src/main/index.ts --bundle --platform=node --target=node22 --outfile=dist/main/index.cjs --format=cjs --external:electron",

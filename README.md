@@ -47,47 +47,55 @@ Most "AI resume builders" are single-shot prompt wrappers: models invent metrics
 
 | Capability | Typical AI Resume Tools | **BetterMe** |
 | :--- | :--- | :--- |
-| **Data Ownership** | Cloud lock-in, opaque retention | **100% Local-First** — SQLite + IndexedDB, standard JSON Resume, checkpoints & local **MCP Server** |
-| **Factual Integrity** | Hallucinated numbers & silent rewrites | **Evidence-Grounded + Rewrite Guard** — unverified metrics stay isolated; novel numbers in AI rewrites are blocked |
-| **Templates & Export** | A handful of rigid layouts | **119 layouts** → PDF, DOCX, Markdown, RenderCV YAML, **JSON Resume**, & **Dual-Mode Interactive HTML Portfolio** |
-| **Job Exploration** | Flat lists with stale links | **3D Job Atlas** + Official ATS discovery (Workday, Eightfold, Workable, SmartRecruiters) + **Zero-Auth ATS Diagnostics** |
-| **Desktop Craft** | Generic web forms | **Calm Craft OS** — `⌘ K` Command Palette, Skill-to-Evidence Atlas, A4 page-break guides, customizable shortcuts & Undo/Redo |
+| **Data Ownership** | Cloud lock-in, opaque retention | **100% Local-First** — SQLite + IndexedDB, multi-tenant isolation, standard JSON Resume, checkpoints & local **MCP Server** |
+| **Factual Integrity** | Hallucinated numbers & silent rewrites | **Unified `@better-me/core/grounding`** — unverified metrics stay isolated; novel numbers in AI rewrites are blocked; remote evidence sources & Domain Evals |
+| **Templates & Export** | A handful of rigid layouts | **119 layouts** + one-click **English ATS (`ats-en`)** → PDF, DOCX, Markdown, RenderCV YAML, **JSON Resume**, & **Dual-Mode Interactive HTML Portfolio** |
+| **Job Exploration & Collection** | Flat lists with stale links | **3D Job Atlas** (commute isochrones, housing sweet spots, 4-tier office reverse lookup, **MNC** perspective & curated 15-source pack) + **Real-Device Mirror & `phone-use`** read-only collector + **Zero-Auth ATS Diagnostics** |
+| **Desktop Craft** | Generic web forms | **macOS Sequoia-Style Desktop OS** — Today & Goals Hub, Knowledge Hub, Dynamic Island pricing sync, Windowed Launchpad, `⌘ K` Command Palette & customizable shortcuts |
 
 ---
 
 ## ✨ Key Features
 
-### 1. Evidence-Grounded Resume Studio (`Calm Craft OS`)
+### 1. Evidence-Grounded Resume Studio (`Calm Craft OS`) & Foreign-Employer (`MNC`) Loop
 - **Single Source of Truth (`FactBase`)**: Maintain experiences, verified metrics, causal context, and bilingual fields once; project into multiple role-targeted resume views without duplicating edits.
+- **One-Click English ATS (`ats-en`) & Bilingual Interview Loop**: Switch directly into a clean English ATS preset with built-in checklist verification, run English technical or behavioral mock interviews grounded in verbatim citations, and send weak answers straight into targeted training drills.
 - **Tactile Desktop Editing & Live ATS View**: 60fps pointer drag-and-drop sorting, inline selection writing bubble (with non-fabricating `[X]` metric scaffolds), real-time A4 page counter & dashed page-break guides, click-to-edit directly from the A4 paper, and a **Visual | ATS Parser** preview switcher.
-- **Skill-to-Evidence Atlas & Dual-Mode Interactive HTML Export**: Explore skills as tactile CSS-3D keycaps linked to verified experience claims, toggle inclusion per resume view, and export a 100% self-contained single-file `.html` portfolio (interactive atlas + classic print-ready CV, contact PII redacted by default, zero external CDNs).
-- **119 Templates & Multi-Format Export**: Switch seamlessly across curated, RenderCV, and JSON Resume themes; export print-ready **PDF**, editable **DOCX** (with optional photo), **Markdown**, **RenderCV YAML**, and bidirectional standard **JSON Resume (`jsonresume.org`)**.
+- **Skill-to-Evidence Atlas & 119 Templates**: Explore skills as tactile CSS-3D keycaps linked to verified claims, export a self-contained single-file `.html` portfolio (PII redacted by default), and export **PDF**, **DOCX**, **Markdown**, **RenderCV YAML**, or bidirectional **JSON Resume (`jsonresume.org`)**.
 
 <p align="center">
   <img src="docs/media/showcase-20261116/showcase-resume-copilot.gif" alt="BetterMe Resume Studio, 119 templates, and evidence-anchored AI copilot" width="900" />
 </p>
 
-### 2. Command Palette, Customizable Shortcuts & Document Undo/Redo
-- **Global Command Palette (`⌘/Ctrl + K`)**: Jump across workspaces, toggle themes/focus mode, switch templates, export JSON Resume or Interactive HTML Portfolio, and open MCP setup without lifting your hands off the keyboard.
-- **Built-in Desktop Shortcuts**: `⌘/Ctrl + K` Command Palette, `⌘/Ctrl + J` Find Jobs, `⌘/Ctrl + Z` Undo, `⇧ ⌘ Z / Ctrl + Y` Redo, `⌘/Ctrl + S` Save, `⇧ ⌘ S` Version History, `⇧ ⌘ F` Focus Mode, `⇧ ⌘ D` Content/Design toggle, `⌘/Ctrl + ,` Settings, and `⌥/Alt + 1–4` Workspace switching.
-- **Live Keycap Recorder**: Rebind any shortcut inside **Settings → Keyboard Shortcuts** with instant conflict detection and global effect.
+### 2. macOS Sequoia-Style Desktop OS, Today Hub & Keyboard-First Craft
+- **Today & Goals Hub + Knowledge Hub**: Start from a zero-auto-LLM **Today & Goals Hub** (asset readiness, pending tasks, due retests, active opportunities) and organize remote evidence sources & reference materials in the **Knowledge Hub**.
+- **Desktop OS Polish**: Sequoia dynamic aerial wallpapers, desktop widgets, Windowed Launchpad, Genie minimize motion, Dynamic Island live model pricing sync, and a freely resizable Agent sidebar—backed by a **6.72× faster** desktop cold-start `p50` and **56.4% smaller** initial eager web bundle.
+- **Global Command Palette (`⌘/Ctrl + K`) & Live Keycap Recorder**: Jump across workspaces, toggle themes/focus mode, switch templates, or rebind any shortcut in **Settings → Keyboard Shortcuts** with conflict detection (`⌘/Ctrl + Z` Undo, `⇧ ⌘ Z / Ctrl + Y` Redo, `⌘/Ctrl + J` Find Jobs, `⌥/Alt + 1–4` Workspace switching).
 
 <p align="center">
   <img src="docs/media/showcase-20261121/03-shortcuts-settings-hd.png" alt="BetterMe System Settings — Customizable Keyboard Shortcuts" width="900" />
 </p>
 
-### 3. 3D Job Atlas & Official Employer Discovery
-- **Multi-Scale 3D Rendering**: Seamless zoom from global/national clusters to street-level 3D buildings powered by **MapLibre GL WebGL2** and **Cesium**, with offline Natural Earth fallback.
-- **Official Career Discovery & Background Watch**: Discover real openings directly from employer ATS platforms (**Workday, Eightfold PCS, Workable, SmartRecruiters**) using your resume's skills, role, and location—with background watch notifications and zero silent auto-apply.
+### 3. 3D Job Atlas: Commute, Housing, 4-Tier Office Lookup & MNC Intelligence
+- **Multi-Scale 3D Rendering**: Seamless zoom from global/national clusters to street-level 3D buildings powered by **MapLibre GL WebGL2** (worker-compiled 3D buildings + interactive LOD throttling) and **Cesium**, with coastal wetland/terrain fixes and offline Natural Earth fallback.
+- **4-Tier Evidence-Backed Office Reverse Lookup**: Resolve real office locations across **JD text → Amap/OSM → public web → verified same-company reuse**, filtering anonymous recruiter placeholders and non-office POIs with controllable batch enrichment.
+- **Multimodal Commute, Isochrones & Housing Decisions**: Compare **15/30/45/60-minute** transit isochrones, multi-target housing sweet spots, clipped rental listings (post-rent net disposable income & effective hourly wage), and a nearby living-environment radar.
+- **Official ATS & China-MNC Discovery**: Explore openings from **Workday, Eightfold PCS, Workable, SmartRecruiters, and Greenhouse**, filter by verified China-MNC controller perspective with a one-click **15-employer China-MNC pack**, and inspect zero-fabrication JD decision signals (direct hire vs. vendor, hybrid days, English environment, team role).
 
 <p align="center">
   <img src="docs/media/showcase-20261116/showcase-atlas-3d-radar.gif" alt="BetterMe 3D Job Atlas and Nearby Company Radar" width="900" />
 </p>
 
-### 4. Controlled Career Agent, Rewrite Guard & Local MCP Server
-- **Unified `AgentTaskKernel` & Rewrite Fact-Preservation Guard**: JD breakdown, resume alignment, mock interviews, and multi-role review committees share one auditable task protocol. Every AI rewrite proposal passes through a deterministic numeric fact-preservation guard that blocks ungrounded numbers before they can enter your `FactBase`.
+### 4. Real-Device Mirror & `phone-use` Visual Job Collector
+- **macOS iPhone Mirroring & Android `adb + scrcpy`**: Connect real devices via ScreenCaptureKit pass-through (zero-focus input on macOS) or local Android `adb + scrcpy`.
+- **Fast On-Device Visual Recognition**: A persistent **Apple Vision OCR (`.accurate`) + OpenCV 5.0** daemon achieves ~708ms/screen warm recognition.
+- **Strictly Read-Only Multi-Platform Collection**: Supports auto-discovery, verified launch, and read-only collection for **BOSS Zhipin, 51JOB, Liepin, LinkedIn, and Zhaopin**—blocking apply/message write actions, immediately handing over to the human on CAPTCHAs, sign-ins, or lock screens, and providing an expandable dual-pane detail inspector with one-click audited import into the local job library.
+
+### 5. Controlled Career Agent, Conversational Search, Remote Evidence & Local MCP Server
+- **Decoupled `AgentTaskKernel` & Unified `@better-me/core/grounding`**: JD breakdown, resume alignment, mock interviews, and multi-role review committees run on one auditable task protocol backed by a shared factual grounding guard, remote evidence source registry, and Domain Evals suite.
+- **Conversational Job Search & Sandboxed Comparison**: Refine intent in a dedicated job-search conversation and run ad-hoc role/offer comparisons inside a restricted **QuickJS** sandbox.
 - **BetterMe Local MCP Server**: Expose your local `FactBase`, verified claims, ATS scorer, and rewrite grounding guard to **Claude Desktop**, **Cursor**, or **Antigravity** over stdio (`pnpm mcp:start`), with PII redacted by default and copy-ready setup inside **Settings → MCP Connector** ([docs/guides/mcp-server.md](docs/guides/mcp-server.md)).
-- **On-Demand Practice Workshop & 20-Node Autopilot**: Turn real JD gaps into targeted exercises (writing, tradeoffs, scheduling, or sandboxed QuickJS coding tasks) with 24-hour transfer retests (works with local Ollama models), and orchestrate reviewable opportunity workflows while keeping login, CAPTCHAs, and final submissions strictly under human control.
+- **On-Demand Practice Workshop & 20-Node Autopilot**: Turn real JD and mock-interview gaps into targeted exercises (works with local Ollama models) and orchestrate reviewable workflows while keeping login, CAPTCHAs, and final submissions strictly under human control.
 
 <p align="center">
   <img src="docs/media/showcase-20261116/showcase-agent-autopilot.gif" alt="AI Career Advisor, Career Studio, 3D Opportunities, and Autopilot Studio" width="900" />
@@ -135,11 +143,12 @@ Pre-built native Electron installers with bundled local services (`agent-host` +
 > **Note**: macOS builds use ad-hoc signing and Windows builds are currently unsigned. Verify the published SHA-256 checksums before installation.
 
 
-### Recruitment accounts in BetterMe v1.4.2
+### What's New in BetterMe v1.5.0
 
-Open **Job Atlas → Recruitment accounts** in the desktop app to connect BOSS Zhipin, Zhaopin, Liepin, and 51job from the same window. Complete each provider's sign-in or verification on its official page. BetterMe keeps a separate local session for each platform and reuses it for search and individual job descriptions. A provider that requires verification can be resumed from the original page while the other providers continue.
-
-Embedded collection reads the current results page, up to 50 visible cards per platform. Opening the corresponding job is required to read its full description. Atlas applies the same location evidence and filters to the list and the map. The embedded account panel requires the desktop app. [v1.4.2 release notes](docs/releases/v1.4.2.md)
+- **macOS Sequoia-Style Desktop OS & Today Hub**: Zero-auto-LLM Today & Goals Hub, Knowledge Hub, Sequoia dynamic aerial wallpapers, desktop widgets, Windowed Launchpad, Genie minimize motion, Dynamic Island live model pricing sync, and a resizable Agent sidebar.
+- **Real-Device Mirror & `phone-use` Visual Job Collector**: macOS iPhone Mirroring (ScreenCaptureKit pass-through, zero-focus control) and Android `adb + scrcpy`, backed by a persistent Apple Vision OCR (`.accurate`) + OpenCV 5.0 daemon (~708ms/screen warm recognition) for strictly read-only collection across BOSS Zhipin, 51JOB, Liepin, LinkedIn, and Zhaopin with human takeover on CAPTCHAs/sign-ins/lock screens and a dual-pane detail inspector for audited one-click import.
+- **3D Job Atlas Upgrades & Foreign-Employer (`MNC`) Full-Chain**: 4-tier evidence-backed office reverse lookup, 15/30/45/60-minute transit isochrones, multi-target housing sweet spots, rental clipping with post-rent net disposable income/effective hourly wage comparison, living-environment radar, China-MNC controller perspective with a curated 15-employer ATS pack, zero-fabrication JD decision signals, one-click English ATS (`ats-en`) resumes, and English mock interviews linked to targeted training drills.
+- **Architecture, Security & Performance**: Decoupled `AgentTaskKernel` executors, unified `@better-me/core/grounding`, conversational job search with QuickJS sandbox comparison, remote evidence sources & Domain Evals, built-in IdP / OIDC / SQLite multi-tenant hardening, **6.72× faster** desktop cold-start `p50`, and **56.4% smaller** initial eager web bundle. [v1.5.0 release notes](docs/releases/v1.5.0.md)
 
 ---
 
@@ -171,8 +180,8 @@ Open `http://127.0.0.1:8080/`. See [docs/deployment.md](docs/deployment.md) for 
 GitHub Releases also provides versioned **Linux amd64** Docker image archives for the full runtime and the static preview. Verify `SHA256SUMS-docker-linux-amd64.txt`, then load the runtime archive in a checkout of the same release.
 
 ```bash
-docker load -i BetterMe-1.4.2-docker-runtime-linux-amd64.tar.gz
-BETTER_ME_IMAGE=better-me:1.4.2 docker compose up -d --no-build --wait
+docker load -i BetterMe-1.5.0-docker-runtime-linux-amd64.tar.gz
+BETTER_ME_IMAGE=better-me:1.5.0 docker compose up -d --no-build --wait
 ```
 
 ---
@@ -231,5 +240,6 @@ pnpm desktop:build      # Build & sync native Electron desktop runtime
 - [Product Boundaries (`CONTEXT.md`)](CONTEXT.md)
 - [Roadmap (`docs/ROADMAP.md`)](docs/ROADMAP.md)
 - [Docker Deployment (`docs/deployment.md`)](docs/deployment.md)
+- [v1.5.0 release notes](docs/releases/v1.5.0.md)
 - [v1.4.2 release notes](docs/releases/v1.4.2.md)
 - [v1.3.0 release notes](docs/releases/v1.3.0.md)
