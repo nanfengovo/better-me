@@ -31,10 +31,14 @@ test("classifyEnterpriseOwnershipAndOrigin correctly classifies enterprises usin
   assert.equal(soe2.controllers[0]?.kind, "state");
   assert.ok(soe2.categoryLabel.includes("国企"));
 
-  // Joint Venture rule
+  // Joint Venture rule: map known foreign partner accurately (not hardcoded US)
   const jv = classifyEnterpriseOwnershipAndOrigin({ companyName: "上汽大众汽车有限公司" });
   assert.equal(jv.controllers.some((c) => c.kind === "joint"), true);
+  assert.equal(jv.controllers.find((c) => c.jurisdictionCode !== "CN")?.jurisdictionCode, "DE");
   assert.ok(jv.categoryLabel.includes("合资"));
+
+  const unknownJv = classifyEnterpriseOwnershipAndOrigin({ companyName: "星河智能装备中外合资有限公司" });
+  assert.equal(unknownJv.controllers.find((c) => c.jurisdictionCode !== "CN")?.jurisdictionCode, "UNKNOWN");
 
   // Foreign corporate subsidiary rules
   const de = classifyEnterpriseOwnershipAndOrigin({
@@ -53,9 +57,23 @@ test("classifyEnterpriseOwnershipAndOrigin correctly classifies enterprises usin
 
   const us = classifyEnterpriseOwnershipAndOrigin({
     companyName: "英特尔亚太研发（上海）有限公司",
+    jobTexts: ["美资外企"],
   });
   assert.equal(us.controllers[0]?.jurisdictionCode, "US");
   assert.ok(us.categoryLabel.includes("外企"));
+
+  // Domestic Shanghai subsidiary and sole proprietorship must NOT be misclassified as foreign/US
+  const domesticSh = classifyEnterpriseOwnershipAndOrigin({
+    companyName: "星尘科技（上海）有限公司",
+  });
+  assert.equal(domesticSh.controllers[0]?.jurisdictionCode, "CN");
+  assert.equal(domesticSh.categoryLabel.includes("外企"), false);
+
+  const soleProp = classifyEnterpriseOwnershipAndOrigin({
+    companyName: "上海某软件设计个人独资企业",
+  });
+  assert.equal(soleProp.controllers[0]?.jurisdictionCode, "CN");
+  assert.equal(soleProp.categoryLabel.includes("外企"), false);
 
   // Listed company rule
   const listed = classifyEnterpriseOwnershipAndOrigin({
@@ -66,15 +84,26 @@ test("classifyEnterpriseOwnershipAndOrigin correctly classifies enterprises usin
   assert.ok(listed.categoryLabel.includes("上市"));
 });
 
-test("SpatialGeocodingTool resolves office coordinates via district innovation hub projection", () => {
+test("SpatialGeocodingTool returns honest coarse reference coordinates without fabricated streets or synthetic jitter", () => {
   // Shanghai Pudong Zhangjiang
   const office1 = SpatialGeocodingTool.resolveOfficeCoordinates(
     "comp-1",
     "某某软件有限公司",
     "浦东新区张江高科技园区",
   );
+  const office1Peer = SpatialGeocodingTool.resolveOfficeCoordinates(
+    "comp-2",
+    "另一家软件有限公司",
+    "浦东新区",
+  );
   assert.ok(office1);
+  assert.ok(office1Peer);
   assert.equal(office1.district, "浦东新区");
+  assert.equal(office1.streetAddress, "");
+  assert.equal(office1.precision, "district");
+  assert.equal(office1.verification, "unverified");
+  assert.equal(office1.latitude, office1Peer.latitude, "no synthetic coordinate jitter across companies");
+  assert.equal(office1.longitude, office1Peer.longitude, "no synthetic coordinate jitter across companies");
   assert.ok(office1.latitude > 31.0 && office1.latitude < 31.5);
   assert.ok(office1.longitude > 121.3 && office1.longitude < 121.8);
 
@@ -86,6 +115,8 @@ test("SpatialGeocodingTool resolves office coordinates via district innovation h
   );
   assert.ok(office2);
   assert.equal(office2.district, "海淀区");
+  assert.equal(office2.streetAddress, "");
+  assert.equal(office2.precision, "district");
   assert.ok(office2.latitude > 39.8 && office2.latitude < 40.3);
   assert.ok(office2.longitude > 116.1 && office2.longitude < 116.5);
 
@@ -97,6 +128,8 @@ test("SpatialGeocodingTool resolves office coordinates via district innovation h
   );
   assert.ok(office3);
   assert.equal(office3.district, "南山区");
+  assert.equal(office3.streetAddress, "");
+  assert.equal(office3.precision, "district");
   assert.ok(office3.latitude > 22.3 && office3.latitude < 22.7);
   assert.ok(office3.longitude > 113.7 && office3.longitude < 114.2);
 
@@ -108,8 +141,19 @@ test("SpatialGeocodingTool resolves office coordinates via district innovation h
   );
   assert.ok(office4);
   assert.equal(office4.district, "鄞州区");
+  assert.equal(office4.streetAddress, "");
+  assert.equal(office4.precision, "city");
   assert.ok(office4.latitude > 29.5 && office4.latitude < 30.2);
   assert.ok(office4.longitude > 121.3 && office4.longitude < 121.8);
+
+  // Free-form JD jobTexts must not fabricate office locations when rawLocation has no Chinese city
+  const remoteWithJdCity = SpatialGeocodingTool.resolveOfficeCoordinates(
+    "comp-remote",
+    "某远程公司",
+    "Remote",
+    ["偶尔赴上海浦东新区或北京海淀区客户现场交流"],
+  );
+  assert.equal(remoteWithJdCity, undefined);
 });
 
 test("OpportunityHarvestPipeline executes chained stages and emits progress events", () => {

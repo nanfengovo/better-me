@@ -526,9 +526,11 @@ export async function handleLocalLocationRoute(
     if (method !== "GET") {
       return { status: 405, body: { error: "不支持的逆地理编码请求方法。" } };
     }
-    const lon = Number(searchParams.get("lon"));
-    const lat = Number(searchParams.get("lat"));
-    if (!Number.isFinite(lon) || !Number.isFinite(lat) || lon < -180 || lon > 180 || lat < -90 || lat > 90) {
+    const lonRaw = searchParams.get("lon");
+    const latRaw = searchParams.get("lat");
+    const lon = Number(lonRaw);
+    const lat = Number(latRaw);
+    if (!lonRaw?.trim() || !latRaw?.trim() || !Number.isFinite(lon) || !Number.isFinite(lat) || lon < -180 || lon > 180 || lat < -90 || lat > 90) {
       return { status: 400, body: { ok: false, error: "经纬度参数无效。" } };
     }
     const rev = deps.reverseGeocode ?? reverseGeocodeStreet;
@@ -557,10 +559,14 @@ export async function handleLocalLocationRoute(
     if (method !== "GET") {
       return { status: 405, body: { error: "不支持的周边企业查询请求方法。" } };
     }
-    const lon = Number(searchParams.get("lon"));
-    const lat = Number(searchParams.get("lat"));
+    const lonRaw = searchParams.get("lon");
+    const latRaw = searchParams.get("lat");
+    const lon = Number(lonRaw);
+    const lat = Number(latRaw);
     if (
-      !Number.isFinite(lon)
+      !lonRaw?.trim()
+      || !latRaw?.trim()
+      || !Number.isFinite(lon)
       || !Number.isFinite(lat)
       || lon < -180
       || lon > 180

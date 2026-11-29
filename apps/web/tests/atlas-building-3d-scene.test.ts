@@ -486,3 +486,61 @@ test("buildArchitecturalChunk prioritizes landmark towers under maxBuildings cap
   assert.ok(queryCalls > initialQueries, "scheduleSync(false) completes pending sync after motion settles");
   deferredCtrl.dispose();
 });
+
+test("createBuilding3DController skips offscreen shadow FBO passes during active interaction and restores them on settle", () => {
+  const { fakeGl, draws } = createMockWebGL2();
+  type MockCustomLayer = {
+    id: string;
+    onAdd?: (map: unknown, gl: unknown) => void;
+    prerender?: (gl: unknown, opts: unknown) => void;
+    render?: (gl: unknown, opts: unknown) => void;
+  };
+  const added: MockCustomLayer[] = [];
+  let repaints = 0;
+  const glMap = {
+    getCanvas: () => ({ getContext: (kind: string) => (kind === "webgl2" ? fakeGl : null), clientWidth: 600, clientHeight: 400 }),
+    getStyle: () => ({ layers: [{ id: "basemap:building:3d" }] }),
+    getLayer: (id: string) => id === "basemap:building:3d" || added.some((layer) => layer.id === id),
+    addLayer: (layer: MockCustomLayer) => { added.push(layer); layer.onAdd?.(glMap, fakeGl); },
+    removeLayer: () => {},
+    getZoom: () => 16.2,
+    getCenter: () => ({ lng: 116.458, lat: 39.910 }),
+    querySourceFeatures: () => [{
+      properties: { render_height: 50 },
+      geometry: {
+        type: "Polygon",
+        coordinates: [[[116.4578, 39.9098], [116.4582, 39.9098], [116.4582, 39.9102], [116.4578, 39.9102], [116.4578, 39.9098]]],
+      },
+    }],
+    triggerRepaint: () => { repaints++; },
+  };
+
+  const controller = createBuilding3DController(glMap as never, {
+    sourceId: "basemap:openmaptiles",
+    initialMode: "dark",
+    initialFlat: false,
+    disableWorker: true,
+  });
+  controller.attach();
+  const identity = new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+  const renderArgs = { defaultProjectionData: { mainMatrix: identity, fallbackMatrix: identity, projectionTransition: 0 } };
+
+  // During active pan/zoom interaction, shadow FBO prerender & blur composite are skipped (only architectural solid pass runs).
+  controller.setInteracting?.(true);
+  draws.length = 0;
+  added[0]!.prerender?.(fakeGl, renderArgs);
+  added[0]!.render?.(fakeGl, renderArgs);
+  added[1]!.render?.(fakeGl, renderArgs);
+  assert.equal(draws.length, 1, "active zoom/pan skips 2-pass offscreen shadow FBO + blur composite");
+
+  // Settling interaction triggers repaint and restores full 4-pass shadow + architectural rendering.
+  const repaintsBeforeSettle = repaints;
+  controller.setInteracting?.(false);
+  assert.ok(repaints > repaintsBeforeSettle, "settling interaction schedules a crisp repaint with full shadows");
+  draws.length = 0;
+  added[0]!.prerender?.(fakeGl, renderArgs);
+  added[0]!.render?.(fakeGl, renderArgs);
+  added[1]!.render?.(fakeGl, renderArgs);
+  assert.equal(draws.length, 4, "settled frame renders shadow, AO, shadow composite, and architectural pass");
+  controller.dispose();
+});

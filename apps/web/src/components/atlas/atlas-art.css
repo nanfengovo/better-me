@@ -42,8 +42,8 @@
   .atlas-experience .atlas-illustration { width: 180px; }
   .atlas-experience .atlas-empty { padding: 20px 12px; }
   .atlas-experience .atlas-empty > strong { font-size: 16px; }
-  .atlas-workspace.atlas-experience .atlas-map-empty-overlay { top: 80px; bottom: 30px; left: 14px; right: 52px; width: auto; max-width: none; max-height: none; transform: none; padding: 10px 12px; gap: 7px; overflow: auto; }
-  .atlas-workspace.atlas-experience .atlas-map-empty-overlay > .atlas-illustration { width: 78px; margin: -5px auto; }
+  .atlas-workspace.atlas-experience .atlas-map-empty-overlay { top: calc(50% - 18px); bottom: auto; left: 50%; right: auto; width: min(276px, calc(100% - 28px)); height: fit-content; max-height: calc(100% - 140px); transform: translate(-50%, -50%); padding: 10px 12px; gap: 5px; overflow: auto; }
+  .atlas-workspace.atlas-experience .atlas-map-empty-overlay > .atlas-illustration { width: 56px; margin: -2px auto; }
   .atlas-workspace.atlas-experience .atlas-map-empty-overlay > small { display: none; }
   .atlas-workspace.atlas-experience .atlas-map-empty-overlay > span { font-size: 11px; line-height: 1.6; }
   .atlas-workspace.atlas-experience .atlas-map-empty-overlay button { min-height: 32px; padding-block: 6px; }

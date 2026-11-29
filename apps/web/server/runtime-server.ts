@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { once } from "node:events";
 import { startLocalJobService } from "../../job-service/src/lifecycle.js";
 import { createAgentServer } from "../../agent-host/src/server.js";
+import { BUILTIN_RUNTIME_DEFINITIONS } from "../../agent-host/src/runtime/definitions.js";
 import { createCheckpointer } from "../../agent-host/src/checkpointer.js";
 import { createRuntimeGateway } from "./runtime-gateway.js";
 import { acquireRuntimeVolume } from "./runtime-volume.js";
@@ -33,8 +34,11 @@ const job = await startLocalJobService({ ...jobServiceRuntimeDefaults(jobDirecto
 const jobToken = (await readFile(job.tokenPath, "utf8")).trim();
 const checkpointer = createCheckpointer(resolve(data, "agent", "checkpoints.sqlite"));
 const agentEndpoint = "http://127.0.0.1:" + agentPort;
-const agent = createAgentServer({ careerVerifiedJobResolver: createLoopbackVerifiedJobResolver({ endpoint: job.url, token: jobToken }), host: "127.0.0.1", port: agentPort, allowedOrigins: origins, authToken: agentToken, checkpointer, runsDirectory: resolve(data, "agent", "runs"), runtimeDefinitions: [], sandboxMode: "disabled",
+const agent = createAgentServer({ careerVerifiedJobResolver: createLoopbackVerifiedJobResolver({ endpoint: job.url, token: jobToken }), host: "127.0.0.1", port: agentPort, allowedOrigins: origins, authToken: agentToken, checkpointer, runsDirectory: resolve(data, "agent", "runs"), runtimeDefinitions: BUILTIN_RUNTIME_DEFINITIONS.filter((def) => def.id !== "echo"), sandboxMode: "disabled",
   oidc: identity.oidc,
+  pricingDbPath: resolve(data, "agent", "model-pricing.sqlite"),
+  pricingNetworkSettingsPath: resolve(data, "network-settings.json"),
+  careerSemanticVerifier: "environment",
   chatGptAuthorizationUnavailableReason: "此容器运行方式尚未支持宿主机 OAuth 回调。请使用本机启动的 BetterMe / Agent Host 授权；未尝试登录，也不会回退付费 API。",
 });
 if (!agent.listening) await once(agent, "listening");
@@ -49,7 +53,7 @@ async function healthy() {
     return !stopping && responses.every(response => response.ok);
   } catch { return false; }
 }
-const gateway = createRuntimeGateway({ root: resolve("apps/web/dist"), origins, jobEndpoint: job.url, agentEndpoint, jobToken, agentToken, health: healthy, ollamaEndpoint: process.env.BETTER_ME_OLLAMA_ENDPOINT ?? "http://host.docker.internal:11434" });
+const gateway = createRuntimeGateway({ mode: "docker", oidcEnabled: Boolean(identity.oidc), root: resolve("apps/web/dist"), origins, jobEndpoint: job.url, agentEndpoint, jobToken, agentToken, networkSettingsFile: resolve(data, "network-settings.json"), health: healthy, ollamaEndpoint: process.env.BETTER_ME_OLLAMA_ENDPOINT ?? "http://host.docker.internal:11434" });
 await new Promise<void>((accept, reject) => { gateway.once("error", reject); gateway.listen(port, "0.0.0.0", accept); });
 let failures = 0, checking = false;
 const watch = setInterval(() => {

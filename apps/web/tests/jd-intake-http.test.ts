@@ -53,9 +53,10 @@ test("production metadata client uses authenticated tasks, full tail source, the
     };
     // Validate the host response before the production client can filter it.
     assert.deepEqual(await readTaskIds(filter),[first.id,resumed.id].sort());
+    assert.deepEqual(await readTaskIds(`?${new URLSearchParams({kind:"free_chat",workspaceKey})}`),[rootId]);
     assert.deepEqual(await readTaskIds(`?${new URLSearchParams({kind:"jd_match",workspaceKey})}`),[]);
     assert.deepEqual(await readTaskIds(""),[rootId,first.id,resumed.id,unrelatedTask.id].sort());
-    for(const search of [`?${new URLSearchParams({workspaceKey})}`,"?kind=jd_intake",`?${new URLSearchParams({kind:"free_chat",workspaceKey})}`]){
+    for(const search of [`?${new URLSearchParams({workspaceKey})}`,"?kind=jd_intake",`?${new URLSearchParams({kind:"unknown_kind",workspaceKey})}`]){
       const response=await fetch(tasksUrl+search,{headers:auth});
       assert.equal(response.status,400);
       assert.equal((await response.json()).error,"invalid_task_request");

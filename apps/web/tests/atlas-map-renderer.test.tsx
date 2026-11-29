@@ -14,11 +14,11 @@ const frames = new Map<number, FrameRequestCallback>(); let frameId = 0, reduced
 const instances: SyntheticMap[] = [], markerEvents: string[] = [], markers: SyntheticMarker[] = [], workerCounts: number[] = [];
 class SyntheticMap {
   handlers = new Map<string, Array<(...args: unknown[]) => void>>();
-  canvas = dom.document.createElement("canvas"); moving = false; removed = false; zoom = 1.65;
+  canvas = dom.document.createElement("canvas"); moving = false; removed = false; zoom = 1.65; pitch = 0;
   scrollRates: number[] = []; wheelRates: number[] = [];
   scrollZoom = { setZoomRate: (r: number) => this.scrollRates.push(r), setWheelZoomRate: (r: number) => this.wheelRates.push(r) };
   uploads = 0; boundaryUploads = 0; userLocationData: unknown[] = []; nearbyCompaniesData: unknown[] = []; fits = 0; queries = 0; paints = 0; filters: Array<{ id: string; filter: unknown }> = []; flights: unknown[] = []; jumps: unknown[] = []; eases: Array<{ pitch: number; bearing: number; duration: number }> = []; visibility: Array<[string, string, unknown]> = []; projection: unknown;
-  addedSources: string[] = []; addedLayers: Array<{ id: string }> = []; terrain: unknown = null; terrainSets: unknown[] = [];
+  addedSources: string[] = []; addedSourceSpecs: Record<string, unknown> = {}; addedLayers: Array<{ id: string; beforeId?: string; layer: Record<string, unknown> }> = []; images = new Set<string>(); terrain: unknown = null; terrainSets: unknown[] = [];
   lights: unknown[] = []; skies: unknown[] = [];
   paintProps: Array<{ id: string; name: string; value: unknown }> = [];
   featureStates: Array<{ target: { source: string; id: string | number }; state: Record<string, unknown> }> = [];
@@ -28,7 +28,7 @@ class SyntheticMap {
   on(name: string, callback: (...args: unknown[]) => void) { this.handlers.set(name, [...(this.handlers.get(name) ?? []), callback]); return this; }
   once(name: string, callback: (...args: unknown[]) => void) { const once = (...args: unknown[]) => { this.handlers.set(name, this.handlers.get(name)!.filter(entry => entry !== once)); callback(...args); }; return this.on(name, once); }
   emit(name: string, event: unknown = {}) { for (const handler of [...(this.handlers.get(name) ?? [])]) handler(event); }
-  addControl() {} getCanvas() { return this.canvas; } getZoom() { return this.zoom; } getPitch() { return 0; } getBearing() { return 0; }
+  addControl() {} getCanvas() { return this.canvas; } getZoom() { return this.zoom; } getPitch() { return this.pitch; } getBearing() { return 0; }
   center = { lng: 104, lat: 26 };
   getCenter() { return this.center; } getBounds() { return { getWest: () => 100, getEast: () => 110, getSouth: () => 20, getNorth: () => 30 }; }
   resizes = 0;
@@ -40,8 +40,18 @@ class SyntheticMap {
     if (id && !Object.prototype.hasOwnProperty.call(sources, id) && !this.addedSources.includes(id)) return undefined;
     return { setData: (data: unknown) => { if (id === "buckets") this.uploads++; if (id === "admin-highlight") this.boundaryUploads++; if (id === "user-location") this.userLocationData.push(data); if (id === "nearby-companies") this.nearbyCompaniesData.push(data); } };
   }
-  addSource(id: string) { this.addedSources.push(id); }
-  addLayer(layer: { id: string }) { this.addedLayers.push(layer); }
+  addSource(id: string, spec?: unknown) { this.addedSources.push(id); this.addedSourceSpecs[id] = spec; }
+  addLayer(layer: { id: string } & Record<string, unknown>, beforeId?: string) {
+    this.addedLayers.push({ id: layer.id, beforeId, layer });
+    const layers = this.getStyle().layers;
+    if (beforeId) {
+      const idx = layers.findIndex(item => item.id === beforeId);
+      if (idx >= 0) { layers.splice(idx, 0, layer); return; }
+    }
+    layers.push(layer);
+  }
+  hasImage(id: string) { return this.images.has(id); }
+  addImage(id: string) { this.images.add(id); }
   setTerrain(value: unknown) { this.terrain = value; this.terrainSets.push(value); }
   getTerrain() { return this.terrain; }
   setProjection(value: unknown) { this.projection = value; }
@@ -1253,5 +1263,112 @@ test("renders surrounding job-seeking companies on the map, supports click selec
   } finally {
     await act(async () => { root.unmount(); });
     host.remove();
+  }
+});
+
+test("wetland and landuse underlays render beneath basemap:water, and satellite DEM uses {z}/{x}/{y} with tilted-only terrain", async () => {
+  const { TERRAIN_DEM_TILES } = await import("../src/components/atlas/prototypes/maplibre-styles.ts");
+  assert.ok(TERRAIN_DEM_TILES.every((url) => url.includes("{z}/{x}/{y}.png")), "Mapzen Terrarium DEM URLs must use standard XYZ {z}/{x}/{y} order");
+
+  const prevFetch = globalThis.fetch;
+  const host = dom.document.createElement("div"); dom.document.body.append(host);
+  const root = createRoot(host as unknown as HTMLElement);
+  const beforeInstances = instances.length;
+
+  globalThis.fetch = async (input) => new Response(JSON.stringify(String(input).endsWith("style.json") ? {
+    version: 8,
+    sources: { openmaptiles: { type: "vector", url: "https://synthetic.invalid/planet" } },
+    glyphs: "https://synthetic.invalid/{fontstack}/{range}.pbf",
+    layers: [
+      { id: "background", type: "background", paint: { "background-color": "#f3f1ec" } },
+      { id: "park", type: "fill", source: "openmaptiles", "source-layer": "park", paint: { "fill-color": "#c6e5b5" } },
+      { id: "water", type: "fill", source: "openmaptiles", "source-layer": "water", paint: { "fill-color": "#7fc1ec" } },
+      { id: "landuse_residential", type: "fill", source: "openmaptiles", "source-layer": "landuse", maxzoom: 12, paint: { "fill-color": "#eae6dc" } },
+      { id: "waterway", type: "line", source: "openmaptiles", "source-layer": "waterway", paint: { "line-color": "#6cb6e8" } },
+      { id: "building", type: "fill", source: "openmaptiles", "source-layer": "building", minzoom: 12, paint: { "fill-color": "#e7e3da" } },
+    ],
+  } : { type: "FeatureCollection", features: [] }), { headers: { "content-type": "application/json" } });
+
+  const basemap = {
+    id: "openfreemap-positron",
+    name: "Synthetic Positron",
+    maxZoom: 22,
+    type: "vector-style" as const,
+    styleUrl: "http://127.0.0.1/style.json",
+    attributions: [{ label: "Synthetic", url: "https://synthetic.invalid" }],
+  };
+
+  try {
+    await act(async () => {
+      root.render(h(MapLibrePrototype, {
+        mode: "domestic",
+        basemap,
+        buckets: [] as AtlasPrototypeProps["buckets"],
+        visual: { theme: "light", autoRotate: false },
+      }));
+    });
+    for (let i = 0; i < 6 && instances.length === beforeInstances; i++) await nextTurn();
+    const map = instances.at(-1)!;
+    await act(async () => { map.emit("load"); await nextTurn(); });
+    map.zoom = 12.3;
+    map.pitch = 0;
+
+    const layers = (map.getStyle() as { layers: Array<Record<string, any>> }).layers;
+    const idx = (id: string) => layers.findIndex((item) => item.id === id);
+    const waterIdx = idx("basemap:water");
+    assert.ok(waterIdx >= 0, "basemap:water exists");
+    for (const underlayId of [
+      "basemap:inject:landuse-residential",
+      "basemap:inject:landcover-grass",
+      "basemap:inject:landcover-wetland",
+      "basemap:inject:landcover-wetland-pattern",
+      "basemap:inject:landuse-civic",
+    ]) {
+      const layerIdx = idx(underlayId);
+      assert.ok(layerIdx >= 0 && layerIdx < waterIdx, `${underlayId} must render beneath basemap:water so oceans and lakes stay unobstructed`);
+    }
+    assert.ok(idx("basemap:inject:pedestrian-plaza") > waterIdx, "pedestrian plazas remain above water underlays");
+
+    const grassLayer = layers.find((item) => item.id === "basemap:inject:landcover-grass")!;
+    assert.equal(JSON.stringify(grassLayer.filter).includes("wetland"), false, "grass fill does not lump coastal wetlands into lawn green");
+    const wetlandLayer = layers.find((item) => item.id === "basemap:inject:landcover-wetland")!;
+    assert.equal(JSON.stringify(wetlandLayer.filter).includes("wetland"), true, "wetland gets its own dedicated coastal marsh fill");
+    assert.equal(map.images.has("atlas:wetland-hatch-light"), true);
+    assert.equal(map.images.has("atlas:wetland-hatch-dark"), true);
+
+    // Switch to satellite while pitch === 0 (flat overhead view): terrain stays disabled to prevent farZ culling.
+    const satBtn = [...host.querySelectorAll<HTMLButtonElement>(".atlas-map-layer-switcher button")].find((b) => b.textContent?.includes("卫星实景"))!;
+    await act(async () => { satBtn.click(); await nextTurn(); });
+    assert.equal(map.addedSources.includes("basemap:terrain"), true);
+    assert.equal(map.addedSources.includes("basemap:hillshade-dem"), true, "hillshade uses a dedicated DEM source instead of sharing basemap:terrain");
+    assert.equal(map.getTerrain(), null, "top-down pitch=0 satellite view does not activate 3D terrain mesh");
+
+    // Tilting to 2.5D activates terrain after pitchend debounce; returning to pitch=0 disables it.
+    map.pitch = 32;
+    await act(async () => {
+      map.emit("pitchend");
+      await new Promise((r) => setTimeout(r, 220));
+    });
+    assert.deepEqual(map.getTerrain(), { source: "basemap:terrain", exaggeration: 1.25 });
+
+    map.pitch = 0;
+    await act(async () => {
+      map.emit("pitchend");
+      await new Promise((r) => setTimeout(r, 220));
+    });
+    assert.equal(map.getTerrain(), null);
+
+    // Hillshade DEM failure disables hillshade and terrain cleanly without showing basemap offline warning.
+    map.pitch = 32;
+    await act(async () => {
+      map.emit("error", { sourceId: "basemap:hillshade-dem", error: new Error("DEM blocked") });
+      await nextTurn();
+    });
+    assert.equal(host.querySelector(".atlas-map-basemap-warning"), null);
+    assert.equal(map.getTerrain(), null);
+  } finally {
+    await act(async () => { root.unmount(); });
+    host.remove();
+    globalThis.fetch = prevFetch;
   }
 });

@@ -2,9 +2,9 @@ import type { ExpressionSpecification, Map } from "maplibre-gl";
 
 export const ZOOM_PRESET_SPECS = [
   { key: "overview", label: "全景", domesticZoom: 3.2, globalZoom: 1.75, pitch: 0 },
-  { key: "city", label: "城市", domesticZoom: 11.8, globalZoom: 11.8, pitch: 30 },
-  { key: "street", label: "街道", domesticZoom: 15.2, globalZoom: 15.2, pitch: 48 },
-  { key: "building", label: "楼宇", domesticZoom: 17.2, globalZoom: 17.2, pitch: 54 },
+  { key: "city", label: "城市", domesticZoom: 11.8, globalZoom: 11.8, pitch: 24 },
+  { key: "street", label: "街道", domesticZoom: 15.2, globalZoom: 15.2, pitch: 38 },
+  { key: "building", label: "楼宇", domesticZoom: 17.2, globalZoom: 17.2, pitch: 44 },
 ] as const;
 
 export function resolveZoomTelemetry(zoom: number, minZoom: number, maxZoom: number) {
@@ -29,7 +29,8 @@ export function resolveZoomTelemetry(zoom: number, minZoom: number, maxZoom: num
 export type MapLayerMode = "satellite" | "street" | "dark";
 
 export const SATELLITE_IMAGERY_TILES = ["https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"];
-export const TERRAIN_DEM_TILES = ["https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{y}/{x}.png"];
+// Mapzen/AWS Terrarium uses standard XYZ ({z}/{x}/{y}), unlike Esri ArcGIS ({z}/{y}/{x}).
+export const TERRAIN_DEM_TILES = ["https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png"];
 
 export function buildPoiColorExpr(daylight: boolean): ExpressionSpecification {
   return [

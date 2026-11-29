@@ -1,6 +1,7 @@
-import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import { ArrowDown, ArrowUp, Columns3, Ellipsis, Expand, FileText, GripHorizontal, GripVertical, LayoutGrid, List, Map as MapIcon, RotateCcw, Shrink } from "lucide-react";
-import { useUiPreferences } from "../../lib/ui-preferences";
+import { useReducedMotion, useUiPreferences } from "../../lib/ui-preferences";
+import { shouldSkipExitAnimation, useAnimatedPresence } from "../../lib/useAnimatedPresence";
 import {
   allocatePaneSizes, clampPaneHeight, clampWorkbenchHeight, defaultWorkbenchLayout, moveWorkbenchPane,
   paneGridTemplate, parseWorkbenchLayout, PANE_MIN_HEIGHT, PANE_MIN_WIDTH, resizePanePair, SPLITTER_SIZE,
@@ -10,6 +11,131 @@ import {
 import type { AtlasPaneLayout } from "./use-atlas-pane-layout";
 import { AtlasSettingsDialog } from "./AtlasSettingsDialog";
 import "./atlas-workbench.css";
+
+const PANE_MENU_EXIT_MS = 135;
+
+function WorkbenchPaneMenu({
+  label,
+  canMoveEarlier,
+  canMoveLater,
+  moveEarlierLabel,
+  moveLaterLabel,
+  onMove,
+}: {
+  label: string;
+  canMoveEarlier: boolean;
+  canMoveLater: boolean;
+  moveEarlierLabel: string;
+  moveLaterLabel: string;
+  onMove: (delta: -1 | 1) => void;
+}) {
+  const detailsRef = useRef<HTMLDetailsElement>(null);
+  const [open, setOpen] = useState(false);
+  const reduceMotion = useReducedMotion();
+  const skipExit = shouldSkipExitAnimation(reduceMotion);
+  const { mounted, phase, onAnimationEnd } = useAnimatedPresence(open, PANE_MENU_EXIT_MS);
+
+  useEffect(() => {
+    if (!open && !mounted && detailsRef.current?.open) {
+      detailsRef.current.open = false;
+    }
+  }, [open, mounted]);
+
+  useEffect(() => {
+    if (!open) return;
+    const closeOutside = (event: globalThis.PointerEvent) => {
+      if (event.target instanceof Node && !detailsRef.current?.contains(event.target)) {
+        if (skipExit && detailsRef.current) detailsRef.current.open = false;
+        setOpen(false);
+      }
+    };
+    document.addEventListener("pointerdown", closeOutside);
+    return () => document.removeEventListener("pointerdown", closeOutside);
+  }, [open, skipExit]);
+
+  const closeMenu = useCallback((restoreFocus: boolean) => {
+    if (!detailsRef.current) return;
+    if (restoreFocus) detailsRef.current.querySelector("summary")?.focus();
+    if (skipExit) detailsRef.current.open = false;
+    setOpen(false);
+  }, [skipExit]);
+
+  const visualState = mounted ? phase : open ? "open" : "closed";
+
+  return (
+    <details
+      ref={detailsRef}
+      className="atlas-pane-menu"
+      data-state={visualState}
+      onToggle={(event) => {
+        if (event.currentTarget.open) setOpen(true);
+        else if (open) setOpen(false);
+      }}
+      onKeyDown={(event) => {
+        if (event.key === "Escape" && !event.nativeEvent.isComposing && detailsRef.current?.open && open) {
+          event.preventDefault();
+          event.stopPropagation();
+          closeMenu(true);
+        }
+      }}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+          closeMenu(false);
+        }
+      }}
+    >
+      <summary
+        aria-label={label}
+        onClick={(event) => {
+          const el = detailsRef.current;
+          if (!el || !el.open) return;
+          if (!open && mounted) {
+            event.preventDefault();
+            setOpen(true);
+            return;
+          }
+          if (!skipExit) {
+            event.preventDefault();
+            closeMenu(false);
+          }
+        }}
+      >
+        <Ellipsis size={15} />
+      </summary>
+      <div
+        className="atlas-pane-menu-popover"
+        data-state={visualState}
+        aria-hidden={phase === "closing" && mounted ? "true" : undefined}
+        onAnimationEnd={onAnimationEnd}
+      >
+        <button
+          type="button"
+          disabled={!canMoveEarlier}
+          onClick={() => {
+            onMove(-1);
+            if (detailsRef.current) detailsRef.current.open = false;
+            setOpen(false);
+          }}
+        >
+          <ArrowUp size={13} />
+          {moveEarlierLabel}
+        </button>
+        <button
+          type="button"
+          disabled={!canMoveLater}
+          onClick={() => {
+            onMove(1);
+            if (detailsRef.current) detailsRef.current.open = false;
+            setOpen(false);
+          }}
+        >
+          <ArrowDown size={13} />
+          {moveLaterLabel}
+        </button>
+      </div>
+    </details>
+  );
+}
 
 type Gesture = {
   pointerId: number; element: HTMLElement; x: number; y: number; startX: number; startY: number;
@@ -28,10 +154,10 @@ function unscrolledTop(element: HTMLElement, top = element.getBoundingClientRect
 }
 
 /** Owns only presentation. Child nodes keep their keys/instances; no job/query dependencies. */
-export function AtlasWorkbench({ map, jobs, detail, hasDetail, layout, active = true, empty = false, onCloseDetail, detailKey, mapFocusKey }: {
+export function AtlasWorkbench({ map, jobs, detail, hasDetail, layout, active = true, empty = false, modalSuspended = false, onCloseDetail, detailKey, mapFocusKey, pickingOnMap = false }: {
   map: ReactNode; jobs: ReactNode; detail: ReactNode; hasDetail: boolean;
-  layout: AtlasPaneLayout; active?: boolean; empty?: boolean;
-  onCloseDetail?: () => void; detailKey?: string | number; mapFocusKey?: string;
+  layout: AtlasPaneLayout; active?: boolean; empty?: boolean; modalSuspended?: boolean;
+  onCloseDetail?: () => void; detailKey?: string | number; mapFocusKey?: string; pickingOnMap?: boolean;
 }) {
   const { t } = useUiPreferences();
   const prefix = useId();
@@ -53,11 +179,34 @@ export function AtlasWorkbench({ map, jobs, detail, hasDetail, layout, active = 
   const [saveFailed, setSaveFailed] = useState(false);
   const [mobileView, setMobileView] = useState<"map" | "jobs">("map");
   const [detailHidden, setDetailHidden] = useState(false);
+  const [otherDialogOpen, setOtherDialogOpen] = useState(false);
   const narrow = layout === "narrow";
   useEffect(() => { setDetailHidden(false); }, [hasDetail, detailKey]);
+  const prevPickingOnMapRef = useRef(pickingOnMap);
   useEffect(() => {
     if (mapFocusKey && narrow) { setMobileView("map"); setDetailHidden(true); }
   }, [mapFocusKey, narrow]);
+  useEffect(() => {
+    const wasPicking = prevPickingOnMapRef.current;
+    prevPickingOnMapRef.current = pickingOnMap;
+    if (!narrow) return;
+    if (!wasPicking && pickingOnMap) {
+      setMobileView("map");
+      setDetailHidden(true);
+    } else if (wasPicking && !pickingOnMap) {
+      setMobileView("jobs");
+    }
+  }, [pickingOnMap, narrow]);
+  useEffect(() => {
+    if (!narrow || !active) { setOtherDialogOpen(false); return; }
+    const check = () => {
+      setOtherDialogOpen(Boolean(document.querySelector("dialog[open]:not(.atlas-mobile-detail)")));
+    };
+    check();
+    const observer = typeof MutationObserver === "function" ? new MutationObserver(check) : undefined;
+    observer?.observe(document.body, { subtree: true, attributes: true, attributeFilter: ["open"], childList: true });
+    return () => observer?.disconnect();
+  }, [narrow, active]);
   const labels = { map: t("地图", "Map"), jobs: t("岗位列表", "Jobs"), detail: t("JD / 详情", "JD / details") };
   const visible = preferences.order.filter(id => narrow ? id === mobileView : (id !== "detail" || hasDetail) && (!focused || focused === id));
   const columns = !focused && preferences.arrangement !== "rows" && layout !== "narrow"
@@ -159,15 +308,22 @@ export function AtlasWorkbench({ map, jobs, detail, hasDetail, layout, active = 
     if (scrollport) observer?.observe(scrollport);
     // Header/filter disclosures can move the grid without resizing it. Observe
     // those layout owners, not job rows, map content or scroll events.
-    for (let node: HTMLElement | null = element; node && node !== scrollport; node = node.parentElement) {
-      for (let sibling = node.previousElementSibling; sibling; sibling = sibling.previousElementSibling) observer?.observe(sibling);
-      if (!scrollport && node === element.parentElement) break;
-    }
+    const observePrecedingSiblings = () => {
+      for (let node: HTMLElement | null = element; node && node !== scrollport; node = node.parentElement) {
+        for (let sibling = node.previousElementSibling; sibling; sibling = sibling.previousElementSibling) observer?.observe(sibling);
+        if (!scrollport && node === element.parentElement) break;
+      }
+    };
+    observePrecedingSiblings();
+    const childObserver = scrollport && typeof MutationObserver === "function"
+      ? new MutationObserver(() => { observePrecedingSiblings(); measure(); })
+      : undefined;
+    if (scrollport) childObserver?.observe(scrollport, { childList: true });
     const handle = element.parentElement?.querySelector<HTMLElement>(":scope > .atlas-workbench-height");
     if (handle) observer?.observe(handle);
     measureRef.current = measure;
     window.addEventListener("resize", measure); measure();
-    return () => { measureRef.current = () => {}; observer?.disconnect(); window.removeEventListener("resize", measure); };
+    return () => { measureRef.current = () => {}; childObserver?.disconnect(); observer?.disconnect(); window.removeEventListener("resize", measure); };
   }, [active, columns, focused]);
   useEffect(() => { if (focused === "detail" && !hasDetail) setFocused(null); }, [hasDetail, focused]);
   useEffect(() => { cancelRef.current(); }, [layout, width, hasDetail, active, focused, preferences.arrangement]);
@@ -280,17 +436,17 @@ export function AtlasWorkbench({ map, jobs, detail, hasDetail, layout, active = 
       aria-valuemin={pane ? PANE_MIN_HEIGHT[pane] : Math.min(520, height)} aria-valuemax={1400} aria-valuenow={pane ? preferences.rowHeights[pane] : height}
       aria-controls={pane ? prefix+"-"+pane : prefix+"-grid"} title={t("上下拖动；方向键微调，Enter 还原高度", "Drag vertically; arrow keys adjust, Enter resets")}
       onPointerDown={event=>begin(event,"height",0,pane)} {...pointerHandlers} onKeyDown={event=>heightKey(event,pane)}>
-      <GripHorizontal size={18} aria-hidden="true" />
+      <GripHorizontal size={15} aria-hidden="true" />
     </div>;
   }
 
   return <div className="atlas-workbench" data-mobile={narrow || undefined} data-arrangement={columns ? "columns" : "rows"} data-focused={narrow ? "" : focused ?? ""}>
     {narrow && <div className="atlas-mobile-views" role="group" aria-label="地图与列表切换">
-      <button type="button" aria-pressed={mobileView === "jobs"} aria-controls={prefix+"-jobs"} onClick={() => setMobileView("jobs")}><List size={16} aria-hidden="true" />岗位列表</button>
-      <button type="button" aria-pressed={mobileView === "map"} aria-controls={prefix+"-map"} onClick={() => setMobileView("map")}><MapIcon size={16} aria-hidden="true" />查看地图</button>
+      <button type="button" aria-pressed={mobileView === "jobs"} aria-controls={prefix+"-jobs"} onClick={() => setMobileView("jobs")}><List size={15} aria-hidden="true" />岗位列表</button>
+      <button type="button" aria-pressed={mobileView === "map"} aria-controls={prefix+"-map"} onClick={() => setMobileView("map")}><MapIcon size={15} aria-hidden="true" />查看地图</button>
     </div>}
     <div className="atlas-workbench-toolbar" hidden={narrow} role="group" aria-label={t("工作区布局", "Workbench layout")}>
-      <span><LayoutGrid size={16} aria-hidden="true" />{t("工作区", "Workbench")}</span>
+      <span><LayoutGrid size={14} aria-hidden="true" />{t("工作区", "Workbench")}</span>
       <div className="atlas-workbench-presets">
         {(["balanced","map","reading"] as const).map(preset=><button key={preset} type="button" disabled={preset==="reading"&&!hasDetail}
           aria-pressed={preferences.arrangement==="auto" && !focused && Object.keys(WORKBENCH_PRESETS[preset]).every(key=>Math.abs(preferences.weights[key as WorkbenchPaneId]-WORKBENCH_PRESETS[preset][key as WorkbenchPaneId])<.01)}
@@ -300,10 +456,10 @@ export function AtlasWorkbench({ map, jobs, detail, hasDetail, layout, active = 
       </div>
       <button type="button" className="atlas-workbench-arrange" aria-pressed={preferences.arrangement==="rows"}
         onClick={()=>{setFocused(null);commit({...preferences,arrangement:preferences.arrangement==="rows" ? "auto" : "rows"});}}>
-        <Columns3 size={15} aria-hidden="true" />{preferences.arrangement==="rows" ? t("恢复并排", "Side by side") : t("上下排列", "Stack panes")}
+        <Columns3 size={13.5} aria-hidden="true" />{preferences.arrangement==="rows" ? t("恢复并排", "Side by side") : t("上下排列", "Stack panes")}
       </button>
       <button type="button" aria-label={t("还原默认工作区布局", "Reset workbench layout")} title={t("还原默认布局", "Reset layout")}
-        onClick={()=>{setFocused(null);commit(defaultWorkbenchLayout(),t("已还原默认布局", "Default layout restored"));}}><RotateCcw size={15} aria-hidden="true" /></button>
+        onClick={()=>{setFocused(null);commit(defaultWorkbenchLayout(),t("已还原默认布局", "Default layout restored"));}}><RotateCcw size={13.5} aria-hidden="true" /></button>
       {saveFailed && <small role="status">{t("布局暂未保存，当前仍可调整", "Layout could not be saved; changes still work")}</small>}
     </div>
     <p id={prefix+"-help"} className="atlas-workbench-sr">{t("拖动模块标题旁的手柄换位，或用 Alt 加方向键移动。拖动分隔条调整大小，Escape 取消。", "Drag a pane handle to reorder, or use Alt plus arrow keys. Drag separators to resize. Escape cancels.")}</p>
@@ -320,16 +476,18 @@ export function AtlasWorkbench({ map, jobs, detail, hasDetail, layout, active = 
                 aria-describedby={prefix+"-help"} title={t("拖动换位；Alt + 方向键移动", "Drag to reorder; Alt + arrow keys")}
                 onPointerDown={event=>begin(event,"reorder",0,id)} {...pointerHandlers} onKeyDown={event=>{
                   if(event.altKey&&["ArrowLeft","ArrowUp","ArrowRight","ArrowDown"].includes(event.key)){event.preventDefault();reorder(id,["ArrowLeft","ArrowUp"].includes(event.key)?-1:1);}
-                }}><GripVertical size={17} aria-hidden="true" /></button>
-              <strong><Icon size={15} aria-hidden="true" />{labels[id]}</strong>
+                }}><GripVertical size={14} aria-hidden="true" /></button>
+              <strong><Icon size={13.5} aria-hidden="true" />{labels[id]}</strong>
               <button type="button" aria-label={(focused===id ? t("还原", "Restore ") : t("放大", "Focus ")) + labels[id] + t("模块", " pane")}
-                onClick={()=>setFocused(focused===id?null:id)}>{focused===id ? <Shrink size={16} /> : <Expand size={16} />}</button>
-              <details className="atlas-pane-menu" onKeyDown={event=>{
-                if(event.key==="Escape"&&event.currentTarget.open){event.preventDefault();event.stopPropagation();event.currentTarget.open=false;event.currentTarget.querySelector("summary")?.focus();}
-              }} onBlur={event=>{if(!event.currentTarget.contains(event.relatedTarget as Node|null))event.currentTarget.open=false;}}><summary aria-label={labels[id]+t("模块选项", " pane options")}><Ellipsis size={18} /></summary>
-                <div><button type="button" disabled={index<=0} onClick={event=>{reorder(id,-1);event.currentTarget.closest("details")?.removeAttribute("open");}}><ArrowUp size={14} />{t("移到前一个位置", "Move earlier")}</button>
-                  <button type="button" disabled={index<0||index===visible.length-1} onClick={event=>{reorder(id,1);event.currentTarget.closest("details")?.removeAttribute("open");}}><ArrowDown size={14} />{t("移到后一个位置", "Move later")}</button></div>
-              </details>
+                onClick={()=>setFocused(focused===id?null:id)}>{focused===id ? <Shrink size={13.5} /> : <Expand size={13.5} />}</button>
+              <WorkbenchPaneMenu
+                label={labels[id]+t("模块选项", " pane options")}
+                canMoveEarlier={index > 0}
+                canMoveLater={index >= 0 && index < visible.length - 1}
+                moveEarlierLabel={t("移到前一个位置", "Move earlier")}
+                moveLaterLabel={t("移到后一个位置", "Move later")}
+                onMove={(delta) => reorder(id, delta)}
+              />
             </header>
             <div className="atlas-workbench-pane-body">{content[id]}</div>
             {!narrow&&!columns&&!focused&&heightHandle(id)}
@@ -345,7 +503,7 @@ export function AtlasWorkbench({ map, jobs, detail, hasDetail, layout, active = 
       })}
     </div>
     {!narrow&&(columns||focused)&&heightHandle()}
-    {narrow && active && hasDetail && !detailHidden && <AtlasSettingsDialog title="岗位详情" className="atlas-mobile-detail" closeLabel="返回岗位列表" onClose={() => { setDetailHidden(true); onCloseDetail?.(); }}>{detail}</AtlasSettingsDialog>}
+    {narrow && active && hasDetail && !detailHidden && !modalSuspended && !otherDialogOpen && <AtlasSettingsDialog title="岗位详情" className="atlas-mobile-detail" closeLabel="返回岗位列表" onClose={() => { setDetailHidden(true); onCloseDetail?.(); }}>{detail}</AtlasSettingsDialog>}
     <div ref={ghost} className="atlas-workbench-drag-ghost" hidden aria-hidden="true" />
     <p className="atlas-workbench-sr" role="status" aria-live="polite">{status}</p>
   </div>;

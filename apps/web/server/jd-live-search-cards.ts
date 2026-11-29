@@ -27,7 +27,7 @@ export const LiveBatchSearchInputSchema = z.object({
   maxPages: z.number().int().min(1).max(50).optional(),
   collectionSessionId: z.string().uuid().optional(),
   visualFallback: z.boolean().optional(),
-  browserMode: z.enum(["managed", "chrome-cdp"]).optional(),
+  browserMode: z.enum(["managed", "managed-background", "chrome-cdp"]).optional(),
 }).refine(input => !input.visualFallback || Boolean(input.collectionSessionId), {
   path: ["collectionSessionId"], message: "视觉兜底需要本轮后台采集会话，不能独立操作其他页面。",
 });
@@ -421,7 +421,19 @@ export async function extractCardsViaEvaluate(
               const title = el.querySelector("[class*='jobTitleBox'], [class*='title-box'], [class*='job-title']")?.textContent?.replace(/^招聘\\s*/, "")?.trim() || a?.textContent?.trim() || "";
               const company = el.querySelector("[class*='companyName'], [class*='company-name']")?.textContent?.trim() || "";
               const salary = el.querySelector("[class*='salary']")?.textContent?.trim() || "";
-              const location = el.querySelector("[class*='labels-box'], [class*='job-labels-box'], [class*='area'], [class*='city']")?.textContent?.trim() || "";
+              const rawLocEl = el.querySelector("[class*='job-dq-box'], [class*='dq-box'], [class*='job-dq'], [class*='area'], [class*='city'], [class*='labels-box'], [class*='job-labels-box']");
+              let location = rawLocEl?.textContent?.replace(/\\s+/g, " ")?.trim() || "";
+              let locationSelector = rawLocEl ? ".dq-box" : ".labels-box";
+              if (location && (/\\d+[-~]\\d+[kK万]|经验不限|本科|硕士|大专|学历不限/.test(location) || location.length > 36)) {
+                location = "";
+              }
+              if (!location) {
+                const bracketMatch = title.match(/[【\\[]([\u4e00-\u9fa5]{2,8}(?:[-·][\u4e00-\u9fa5]{2,10})?)[】\\]]/);
+                if (bracketMatch && !/急招|急聘|校招|社招|实习|全职|兼职|内推|远程|混合|高薪|直招/.test(bracketMatch[1])) {
+                  location = bracketMatch[1];
+                  locationSelector = ".title-box";
+                }
+              }
               let href = a?.getAttribute("href") || a?.href || "";
               if (href && !href.startsWith("http")) href = "https://www.liepin.com" + href.split("?")[0];
               if (title && company && (salary || href)) {
@@ -440,7 +452,7 @@ export async function extractCardsViaEvaluate(
                       { field: "url", selector: "a", text: href },
                       { field: "title", selector: ".title-box", text: title },
                       { field: "company", selector: ".companyName", text: company },
-                      ...(location ? [{ field: "locationText", selector: ".labels-box", text: location }] : []),
+                      ...(location ? [{ field: "locationText", selector: locationSelector, text: location }] : []),
                       ...(salary ? [{ field: "salaryText", selector: ".salary", text: salary }] : [])
                     ]
                   }

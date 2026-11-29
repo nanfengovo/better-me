@@ -151,6 +151,35 @@ test("岗位读取只关闭自己的新页，常驻Edge、保活页和专用prof
   assert.deepEqual(runtime.status(), []);
 });
 
+test("后台采集强制无窗口并禁止同时使用同一平台的可见窗口", async (t) => {
+  const { runtime, calls } = await fixture(t);
+  const background = { targetUrl: source, background: true };
+  const attended = { targetUrl: source };
+  const lease = await runtime.acquirePage("BOSS直聘", operation(), background);
+  const first = calls[0]!;
+  assert.equal(first.options.headless, true);
+
+  const hasDisplay = process.platform !== "linux" || Boolean(process.env.DISPLAY || process.env.WAYLAND_DISPLAY);
+  if (hasDisplay) {
+    await assert.rejects(runtime.acquirePage("BOSS直聘", operation(), attended), isUnavailable);
+    assert.equal(calls.length, 1);
+    assert.equal(first.context.closed, false);
+  }
+  await lease.release();
+  const manual = await runtime.acquirePage("BOSS直聘", operation(), attended);
+  if (hasDisplay) {
+    assert.equal(first.context.closed, true, "the old context releases its profile before switching");
+    assert.equal(calls[1]?.options.headless, false);
+    assert.equal(calls[1]?.profile, first.profile, "the manual session keeps the original isolated profile");
+    await assert.rejects(runtime.acquirePage("BOSS直聘", operation(), background), isUnavailable);
+    assert.equal(calls.length, 2);
+    assert.equal(manual.page.isClosed(), false);
+  } else {
+    assert.equal(manual.context, lease.context, "both paths already use a background context without a display");
+  }
+  await manual.release();
+});
+
 test("各平台用固定子目录隔离，精确原URL决定网络快照，不接受平台路径注入", async (t) => {
   const { runtime, calls, rootDirectory } = await fixture(t);
   const targets: string[] = [];
@@ -742,6 +771,51 @@ test("managed batch and single-job pages share one platform context with indepen
   assert.equal(runtime.status()[0]?.activePages, 1);
   assert.equal(session.page.isClosed(), false);
   await session.release();
+});
+
+test("后台采集遇到登录和验证即关闭采集页，交互等待和置顶均不触发", async (t) => {
+  const { captureManagedLiveSearch, focusManagedLiveSearchGate } = await import("../server/jd-managed-live-search.ts");
+  const context = new TestContext();
+  let launchedHeadless: boolean | undefined, focused = 0;
+  let gate: "login" | "verification" = "login";
+  Object.assign(context, {
+    async newCDPSession(page: TestPage) {
+      Object.assign(page, { async bringToFront() { focused++; } });
+      return Object.assign(new EventEmitter(), {
+        async detach() {},
+        async send(method: string, params: Record<string, unknown>) {
+          if (method === "Page.navigate") { await page.goto(String(params.url)); return {}; }
+          if (method === "Runtime.evaluate") {
+            const expression = String(params.expression);
+            return { result: { value: expression.includes("marker:") ? { url: page.url(), marker: "", documentAt: 1 }
+              : expression.includes("candidateLinks:") ? { readyState: "complete", failure: gate, route: "search" } : [] } };
+          }
+          if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "frame-1", url: page.url() } } };
+          return {};
+        },
+      });
+    },
+  });
+  const { runtime } = await fixture(t, async (_profile, options) => {
+    launchedHeadless = options.headless;
+    return context.asContext();
+  });
+  const plan = { provider: "boss" as const, platform: "BOSS直聘" as const, url: "https://www.zhipin.com/web/geek/jobs?query=Rust" };
+  const input = { keyword: "Rust", browserMode: "managed-background" as const, interactiveWaitMs: 100 };
+  const dependencies = { acquire: runtime.acquirePage, retainDiagnostic: async () => undefined };
+
+  for (const status of ["login_required", "verification_required"] as const) {
+    gate = status === "login_required" ? "login" : "verification";
+    const result = await captureManagedLiveSearch(plan, input, operation(), "background-owner", undefined, undefined, undefined, dependencies);
+    assert.equal(result.status, status);
+    assert.deepEqual(result.cards, []);
+    assert.equal(result.coverage?.stopReason, "gate");
+    assert.equal(runtime.status()[0]?.activePages, 0);
+    assert.equal(await focusManagedLiveSearchGate("background-owner"), false);
+  }
+  assert.equal(launchedHeadless, true);
+  assert.equal(focused, 0);
+  assert.equal(context.closed, false, "the isolated profile context remains available for a retry");
 });
 
 test("managed release waits for a cancelled acquisition's late page to close", async t => {

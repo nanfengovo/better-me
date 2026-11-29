@@ -16,12 +16,44 @@ type Callbacks = { status: (status: SceneStatus) => void; pick: (ids: string[]) 
 const markerImage = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><circle cx="16" cy="16" r="13" fill="white" fill-opacity=".95"/><circle cx="16" cy="16" r="9" fill="white"/><circle cx="16" cy="16" r="3" fill="#123c32"/></svg>')}`;
 const nearbyImage = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36"><path d="M18 2 34 18 18 34 2 18Z" fill="white" stroke="#f4e7be" stroke-width="2"/><path d="M12 24V12h12v12ZM16 15v3m4-3v3m-4 3v2m4-2v2" stroke="#4a391b" stroke-width="1.5" fill="none"/></svg>')}`;
 const radarImage = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36"><circle cx="18" cy="18" r="15" stroke="#c3e8ff" stroke-width="2" fill="#307aa340"/><circle cx="18" cy="18" r="8" stroke="#c3e8ff" stroke-width="2" fill="#307aa3"/><circle cx="18" cy="18" r="2" fill="white"/></svg>')}`;
+const housingImage = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36"><circle cx="18" cy="18" r="15" fill="white" stroke="#fb7185" stroke-width="2.5"/><path d="M10 18.5 18 11l8 7.5v8a1 1 0 0 1-1 1h-4.5v-5h-5v5H11a1 1 0 0 1-1-1z" fill="#f97316"/></svg>')}`;
+const sweetSpotImage = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="38" height="38"><circle cx="19" cy="19" r="16" fill="#fef3c7" fill-opacity=".28" stroke="#fbbf24" stroke-width="2.2"/><path d="M19 8.5 21.9 14.8l6.9.8-5.1 4.7 1.4 6.8L19 23.8l-6.1 3.3 1.4-6.8-5.1-4.7 6.9-.8z" fill="#fbbf24" stroke="#ffffff" stroke-width="1.2"/></svg>')}`;
+const anchorImage = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36"><circle cx="18" cy="18" r="15" fill="#e0f2fe" stroke="#0284c7" stroke-width="2.6"/><circle cx="18" cy="18" r="7" fill="#0284c7"/><circle cx="18" cy="18" r="2.8" fill="white"/></svg>')}`;
+function anchorKindColor(kind: string) {
+  if (kind === "rental-candidate") return "#F59E0B";
+  if (kind === "partner-work") return "#A855F7";
+  if (kind === "custom") return "#14B8A6";
+  return "#38BDF8";
+}
+function routeModeColor(mode: NonNullable<NonNullable<AtlasPrototypeProps["commuteOverlay"]>["activeRoute"]>["mode"]) {
+  if (mode === "cycling") return "#10B981";
+  if (mode === "driving") return "#6366F1";
+  if (mode === "walking") return "#64748B";
+  return "#0EA5E9";
+}
+function housingStatusColor(status: string) {
+  if (status === "signed") return "#10B981";
+  if (status === "visited") return "#F59E0B";
+  if (status === "eliminated") return "#94A3B8";
+  return "#EC4899";
+}
 function validPosition(latitude: number, longitude: number) {
   return Number.isFinite(latitude) && Number.isFinite(longitude) && Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180;
 }
+const countMarkerImageCache = new Map<string, string>();
+const MAX_COUNT_MARKER_CACHE = 512;
+
 function countMarkerImage(count: number) {
   const label = count > 999 ? "999+" : String(count);
-  return `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><circle cx="32" cy="32" r="29" fill="#163f38" fill-opacity=".94" stroke="#d2f4e9" stroke-width="3"/><circle cx="32" cy="32" r="24" fill="none" stroke="#77c3ae" stroke-opacity=".65" stroke-width="1.5"/><text x="32" y="34" dominant-baseline="middle" text-anchor="middle" font-family="Arial,sans-serif" font-weight="700" font-size="${label.length > 3 ? 19 : 24}" fill="white">${label}</text></svg>`)}`;
+  const cached = countMarkerImageCache.get(label);
+  if (cached) return cached;
+  const uri = `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><circle cx="32" cy="32" r="29" fill="#163f38" fill-opacity=".94" stroke="#d2f4e9" stroke-width="3"/><circle cx="32" cy="32" r="24" fill="none" stroke="#77c3ae" stroke-opacity=".65" stroke-width="1.5"/><text x="32" y="34" dominant-baseline="middle" text-anchor="middle" font-family="Arial,sans-serif" font-weight="700" font-size="${label.length > 3 ? 19 : 24}" fill="white">${label}</text></svg>`)}`;
+  if (countMarkerImageCache.size >= MAX_COUNT_MARKER_CACHE) {
+    const oldestKey = countMarkerImageCache.keys().next().value;
+    if (oldestKey !== undefined) countMarkerImageCache.delete(oldestKey);
+  }
+  countMarkerImageCache.set(label, uri);
+  return uri;
 }
 
 /** One Viewer owns the scene. Source, quality, data and theme updates never reconstruct it. */
@@ -31,6 +63,7 @@ export function createCesiumAtlas(element: HTMLElement, initial: AtlasPrototypeP
     geocoder: false, homeButton: false, sceneModePicker: false, navigationHelpButton: false,
     fullscreenButton: false, animation: false, timeline: false, infoBox: false, selectionIndicator: false,
     scene3DOnly: true, requestRenderMode: true, maximumRenderTimeChange: Infinity,
+    useBrowserRecommendedResolution: true,
     shouldAnimate: false, shadows: false, skyBox: false, showRenderLoopErrors: false,
   });
   const { scene, camera } = viewer;
@@ -47,6 +80,30 @@ export function createCesiumAtlas(element: HTMLElement, initial: AtlasPrototypeP
   const billboards = scene.primitives.add(new C.BillboardCollection({ scene })) as C.BillboardCollection;
   const points = new Map<string, C.Billboard>();
   const nearbyPoints = new Map<string, C.Billboard>();
+  const housingPoints = new Map<string, C.Billboard>();
+  const sweetSpotPoints = new Map<string, C.Billboard>();
+  const anchorPoints = new Map<string, C.Billboard>();
+  let commutePolylines: C.PolylineCollection | undefined;
+  let isochronePolylines: C.PolylineCollection | undefined;
+  let lastCommuteOverlay: AtlasPrototypeProps["commuteOverlay"] | undefined;
+  cleanup.push(() => {
+    for (const point of housingPoints.values()) billboards.remove(point);
+    housingPoints.clear();
+    for (const point of sweetSpotPoints.values()) billboards.remove(point);
+    sweetSpotPoints.clear();
+    for (const point of anchorPoints.values()) billboards.remove(point);
+    anchorPoints.clear();
+    if (commutePolylines) {
+      commutePolylines.removeAll();
+      scene.primitives.remove(commutePolylines);
+      commutePolylines = undefined;
+    }
+    if (isochronePolylines) {
+      isochronePolylines.removeAll();
+      scene.primitives.remove(isochronePolylines);
+      isochronePolylines = undefined;
+    }
+  });
   let props = initial, disposed = false, renderFailed = false, quality: SceneQuality = "balanced", moving = false;
   let currentSource: SceneSource = { kind: "globe" };
   let tileset: C.Cesium3DTileset | undefined;
@@ -79,20 +136,25 @@ export function createCesiumAtlas(element: HTMLElement, initial: AtlasPrototypeP
       const counted = marker.coordinateCount > 1 || marker.jobCount > 1;
       const image = counted ? countMarkerImage(marker.jobCount) : markerImage;
       const size = counted ? 37 : 23;
+      const position = C.Cartesian3.fromDegrees(marker.longitude, marker.latitude);
+      const nextColor = counted ? C.Color.WHITE : C.Color.fromCssColorString(marker.color);
       let point = points.get(marker.id);
       if (!point) {
         point = billboards.add({ id: { atlasMarker: marker.id }, image,
-          position: C.Cartesian3.fromDegrees(marker.longitude, marker.latitude),
+          position,
           heightReference: C.HeightReference.CLAMP_TO_GROUND, width: size, height: size,
+          color: nextColor,
           scaleByDistance: new C.NearFarScalar(150, 1.12, 24_000_000, .82),
           pixelOffset: new C.Cartesian2(0, -4), verticalOrigin: C.VerticalOrigin.BOTTOM,
         });
         points.set(marker.id, point);
-      } else {
-        point.position = C.Cartesian3.fromDegrees(marker.longitude, marker.latitude);
-        point.image = image; point.width = size; point.height = size;
+        return;
       }
-      point.color = counted ? C.Color.WHITE : C.Color.fromCssColorString(marker.color);
+      if (!C.Cartesian3.equals(point.position, position)) point.position = position;
+      if (point.image !== image) point.image = image;
+      if (point.width !== size) point.width = size;
+      if (point.height !== size) point.height = size;
+      if (!point.color || !C.Color.equals(point.color, nextColor)) point.color = nextColor;
     },
     remove(id) { const point = points.get(id); if (point) billboards.remove(point); points.delete(id); },
     select: setSelected, render: requestRender,
@@ -117,20 +179,175 @@ export function createCesiumAtlas(element: HTMLElement, initial: AtlasPrototypeP
     for (const company of companies) {
       let point = nearbyPoints.get(company.id);
       const position = C.Cartesian3.fromDegrees(company.longitude, company.latitude);
+      const nextColor = C.Color.fromCssColorString(/^#[a-f\d]{6}$/i.test(company.ownershipColor) ? company.ownershipColor : "#d5ad65");
+      const nextScale = company.id === nearbySelection ? 1.45 : 1;
       if (!point) {
         point = billboards.add({ id: { atlasNearbyCompany: company.id }, image: nearbyImage, position,
           heightReference: C.HeightReference.CLAMP_TO_GROUND, width: 25, height: 25,
+          color: nextColor, scale: nextScale,
           verticalOrigin: C.VerticalOrigin.BOTTOM, pixelOffset: new C.Cartesian2(0, -3) });
         nearbyPoints.set(company.id, point);
-      } else if (!C.Cartesian3.equals(point.position, position)) point.position = position;
-      point.color = C.Color.fromCssColorString(/^#[a-f\d]{6}$/i.test(company.ownershipColor) ? company.ownershipColor : "#d5ad65");
-      point.scale = company.id === nearbySelection ? 1.45 : 1;
+      } else {
+        if (!C.Cartesian3.equals(point.position, position)) point.position = position;
+        if (!point.color || !C.Color.equals(point.color, nextColor)) point.color = nextColor;
+        if (point.scale !== nextScale) point.scale = nextScale;
+      }
     }
     if (visible && radarInput && validPosition(radarInput.latitude, radarInput.longitude)) {
       const position = C.Cartesian3.fromDegrees(radarInput.longitude, radarInput.latitude);
       if (!radarPoint) radarPoint = billboards.add({ image: radarImage, position, width: 29, height: 29, heightReference: C.HeightReference.CLAMP_TO_GROUND });
-      else radarPoint.position = position;
+      else if (!C.Cartesian3.equals(radarPoint.position, position)) radarPoint.position = position;
     } else if (radarPoint) { billboards.remove(radarPoint); radarPoint = undefined; }
+    requestRender();
+  }
+  function syncCommuteOverlay() {
+    const overlay = props.commuteOverlay;
+    if (overlay === lastCommuteOverlay) return;
+    lastCommuteOverlay = overlay;
+
+    const route = overlay?.activeRoute;
+    const validPolyline = route?.polyline.filter(
+      (pt): pt is [number, number] => Array.isArray(pt) && pt.length >= 2 && validPosition(pt[1], pt[0]),
+    ) ?? [];
+    if (route && validPolyline.length >= 2) {
+      if (!commutePolylines) {
+        commutePolylines = scene.primitives.add(new C.PolylineCollection()) as C.PolylineCollection;
+      }
+      commutePolylines.removeAll();
+      const flatDegrees = validPolyline.flatMap(([lng, lat]) => [lng, lat, 12]);
+      commutePolylines.add({
+        positions: C.Cartesian3.fromDegreesArrayHeights(flatDegrees),
+        width: 4,
+        material: C.Material.fromType("Color", {
+          color: C.Color.fromCssColorString(routeModeColor(route.mode)),
+        }),
+      });
+    } else if (commutePolylines) {
+      commutePolylines.removeAll();
+    }
+
+    const housings = (overlay?.housingCandidates ?? []).filter(
+      item => item.coordinates && validPosition(item.coordinates.latitude, item.coordinates.longitude),
+    );
+    const nextHousingIds = new Set(housings.map(item => item.id));
+    for (const [id, point] of housingPoints) {
+      if (!nextHousingIds.has(id)) {
+        billboards.remove(point);
+        housingPoints.delete(id);
+      }
+    }
+    for (const item of housings) {
+      const coords = item.coordinates!;
+      const position = C.Cartesian3.fromDegrees(coords.longitude, coords.latitude);
+      let point = housingPoints.get(item.id);
+      if (!point) {
+        point = billboards.add({
+          id: { atlasHousingCandidate: item.id },
+          image: housingImage,
+          position,
+          heightReference: C.HeightReference.CLAMP_TO_GROUND,
+          width: 26,
+          height: 26,
+          verticalOrigin: C.VerticalOrigin.BOTTOM,
+          pixelOffset: new C.Cartesian2(0, -3),
+        });
+        housingPoints.set(item.id, point);
+      } else if (!C.Cartesian3.equals(point.position, position)) {
+        point.position = position;
+      }
+      point.color = C.Color.fromCssColorString(housingStatusColor(item.status));
+      point.scale = item.id === overlay?.selectedHousingId ? 1.4 : 1;
+    }
+
+    const sweetSpots = (overlay?.sweetSpots ?? []).filter(
+      zone => validPosition(zone.coordinates.latitude, zone.coordinates.longitude),
+    );
+    const nextSweetIds = new Set(sweetSpots.map(zone => zone.id));
+    for (const [id, point] of sweetSpotPoints) {
+      if (!nextSweetIds.has(id)) {
+        billboards.remove(point);
+        sweetSpotPoints.delete(id);
+      }
+    }
+    for (const zone of sweetSpots) {
+      const position = C.Cartesian3.fromDegrees(zone.coordinates.longitude, zone.coordinates.latitude);
+      let point = sweetSpotPoints.get(zone.id);
+      if (!point) {
+        point = billboards.add({
+          id: { atlasSweetSpot: zone.id },
+          image: sweetSpotImage,
+          position,
+          heightReference: C.HeightReference.CLAMP_TO_GROUND,
+          width: 28,
+          height: 28,
+          verticalOrigin: C.VerticalOrigin.CENTER,
+        });
+        sweetSpotPoints.set(zone.id, point);
+      } else if (!C.Cartesian3.equals(point.position, position)) {
+        point.position = position;
+      }
+      point.color = C.Color.fromCssColorString(zone.withinTargetLimit ? "#FBBF24" : "#F59E0B");
+      point.scale = zone.id === overlay?.selectedSweetSpotId ? 1.4 : 1;
+    }
+
+    const anchors = (overlay?.anchors ?? []).filter(
+      item => validPosition(item.coordinates.latitude, item.coordinates.longitude),
+    );
+    const nextAnchorIds = new Set(anchors.map(item => item.id));
+    for (const [id, point] of anchorPoints) {
+      if (!nextAnchorIds.has(id)) {
+        billboards.remove(point);
+        anchorPoints.delete(id);
+      }
+    }
+    for (const item of anchors) {
+      const position = C.Cartesian3.fromDegrees(item.coordinates.longitude, item.coordinates.latitude);
+      let point = anchorPoints.get(item.id);
+      if (!point) {
+        point = billboards.add({
+          id: { atlasPersonalAnchor: item.id },
+          image: anchorImage,
+          position,
+          heightReference: C.HeightReference.CLAMP_TO_GROUND,
+          width: 26,
+          height: 26,
+          verticalOrigin: C.VerticalOrigin.CENTER,
+        });
+        anchorPoints.set(item.id, point);
+      } else if (!C.Cartesian3.equals(point.position, position)) {
+        point.position = position;
+      }
+      point.color = C.Color.fromCssColorString(anchorKindColor(item.kind));
+      point.scale = item.id === overlay?.activeAnchorId ? 1.35 : 1;
+    }
+
+    const isoFeatures = overlay?.isochrones?.features ?? [];
+    if (isoFeatures.length > 0) {
+      if (!isochronePolylines) {
+        isochronePolylines = scene.primitives.add(new C.PolylineCollection()) as C.PolylineCollection;
+      }
+      isochronePolylines.removeAll();
+      for (const feature of isoFeatures) {
+        const ring = feature.geometry?.coordinates?.[0];
+        if (!Array.isArray(ring) || ring.length < 3) continue;
+        const validRing = ring.filter(
+          (pt): pt is [number, number] => Array.isArray(pt) && pt.length >= 2 && validPosition(pt[1], pt[0]),
+        );
+        if (validRing.length < 3) continue;
+        const flatDegrees = validRing.flatMap(([lng, lat]) => [lng, lat, 8]);
+        const strokeHex = feature.properties?.strokeColor || "#0EA5E9";
+        isochronePolylines.add({
+          positions: C.Cartesian3.fromDegreesArrayHeights(flatDegrees),
+          width: 2,
+          material: C.Material.fromType("Color", {
+            color: C.Color.fromCssColorString(strokeHex).withAlpha(0.85),
+          }),
+        });
+      }
+    } else if (isochronePolylines) {
+      isochronePolylines.removeAll();
+    }
+
     requestRender();
   }
   function syncMarkers(zoom?: number) {
@@ -224,8 +441,36 @@ export function createCesiumAtlas(element: HTMLElement, initial: AtlasPrototypeP
   const input = new C.ScreenSpaceEventHandler(scene.canvas);
   cleanup.push(() => input.destroy());
   input.setInputAction((event: { position: C.Cartesian2 }) => {
-    const hits = scene.drillPick(event.position, 20, 44, 44) as Array<{ id?: { atlasMarker?: string; atlasNearbyCompany?: string; properties?: C.PropertyBag; id?: string } }>;
-    const closest = hits.find(hit => hit.id?.atlasMarker || hit.id?.atlasNearbyCompany);
+    const activePick = props.commuteOverlay?.pickingMode;
+    if (activePick) {
+      const ray = camera.getPickRay(event.position);
+      const pickedCartesian = (ray && scene.globe.pick(ray, scene)) || camera.pickEllipsoid(event.position);
+      if (pickedCartesian) {
+        const carto = C.Cartographic.fromCartesian(pickedCartesian);
+        const longitude = Number(C.Math.toDegrees(carto.longitude).toFixed(6));
+        const latitude = Number(C.Math.toDegrees(carto.latitude).toFixed(6));
+        if (validPosition(latitude, longitude)) {
+          props.onPickMapCoordinate?.({
+            longitude,
+            latitude,
+            pickId: `cesium-pick-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            kind: activePick.kind,
+            isEnrichment: false,
+          });
+        }
+      }
+      return;
+    }
+    const hits = scene.drillPick(event.position, 20, 44, 44) as Array<{ id?: { atlasMarker?: string; atlasNearbyCompany?: string; atlasHousingCandidate?: string; atlasSweetSpot?: string; properties?: C.PropertyBag; id?: string } }>;
+    const closest = hits.find(hit => hit.id?.atlasHousingCandidate || hit.id?.atlasSweetSpot || hit.id?.atlasMarker || hit.id?.atlasNearbyCompany);
+    if (closest?.id?.atlasHousingCandidate) {
+      if (housingPoints.has(closest.id.atlasHousingCandidate)) props.onSelectHousingCandidate?.(closest.id.atlasHousingCandidate);
+      return;
+    }
+    if (closest?.id?.atlasSweetSpot) {
+      if (sweetSpotPoints.has(closest.id.atlasSweetSpot)) props.onSelectSweetSpot?.(closest.id.atlasSweetSpot);
+      return;
+    }
     if (closest?.id?.atlasNearbyCompany) {
       const company = props.nearbyCompanies?.find(item => item.id === closest.id?.atlasNearbyCompany);
       if (company && nearbyPoints.has(company.id)) props.onSelectNearbyCompany?.(company);
@@ -372,13 +617,17 @@ export function createCesiumAtlas(element: HTMLElement, initial: AtlasPrototypeP
       look(nearbyFocus.longitude, nearbyFocus.latitude, 16, next.visual?.animateViewChange); cameraChanged = true;
     } else if (!nearbyFocus) nearbyFocusId = undefined;
     syncMarkers(cameraChanged ? projectedCamera().zoom : undefined);
+    syncCommuteOverlay();
   }
   function applyQuality() {
     const profile = SCENE_QUALITY[quality];
     const nativeDpr = window.devicePixelRatio || 1;
-    const dpr = Math.min(nativeDpr, moving ? Math.min(1.25, profile.maxDpr) : profile.maxDpr);
-    viewer.useBrowserRecommendedResolution = false;
-    if (viewer.resolutionScale !== dpr / nativeDpr) viewer.resolutionScale = dpr / nativeDpr;
+    const baseScale = Math.min(nativeDpr, profile.maxDpr);
+    const targetScale = moving
+      ? Math.min(1.25, Math.max(0.78, Number((baseScale * 0.72).toFixed(2))))
+      : baseScale;
+    viewer.useBrowserRecommendedResolution = true;
+    if (viewer.resolutionScale !== targetScale) viewer.resolutionScale = targetScale;
     if (tileset) {
       tileset.maximumScreenSpaceError = profile.maximumScreenSpaceError * (moving ? 1.5 : 1);
       tileset.cacheBytes = profile.cacheBytes;

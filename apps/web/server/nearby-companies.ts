@@ -37,7 +37,7 @@ export type NearbyCompanyResult = {
   ownershipColor: string;
   ownershipReason: string;
   controllers: EnterpriseControllerEntry[];
-  sourceTag?: "osm-map" | "street-web";
+  sourceTag?: "osm-map" | "street-web" | "amap-poi" | "atlas-index";
 };
 
 export type NearbyCompaniesResponse = {
@@ -459,6 +459,256 @@ async function queryNominatimBounded(
   }
 }
 
+const A_ELLIPSOID = 6378245.0;
+const EE_ELLIPSOID = 0.006693421622965943;
+
+function gcjOutOfChina(lon: number, lat: number): boolean {
+  return lon < 72.004 || lon > 137.8347 || lat < 0.8293 || lat > 55.8271;
+}
+
+function transformLat(x: number, y: number): number {
+  let ret = -100.0 + 2.0 * x + 3.0 * y + 0.2 * y * y + 0.1 * x * y + 0.2 * Math.sqrt(Math.abs(x));
+  ret += (20.0 * Math.sin(6.0 * x * Math.PI) + 20.0 * Math.sin(2.0 * x * Math.PI)) * (2.0 / 3.0);
+  ret += (20.0 * Math.sin(y * Math.PI) + 40.0 * Math.sin((y / 3.0) * Math.PI)) * (2.0 / 3.0);
+  ret += (160.0 * Math.sin((y / 12.0) * Math.PI) + 320.0 * Math.sin((y * Math.PI) / 30.0)) * (2.0 / 3.0);
+  return ret;
+}
+
+function transformLon(x: number, y: number): number {
+  let ret = 300.0 + x + 2.0 * y + 0.1 * x * x + 0.1 * x * y + 0.1 * Math.sqrt(Math.abs(x));
+  ret += (20.0 * Math.sin(6.0 * x * Math.PI) + 20.0 * Math.sin(2.0 * x * Math.PI)) * (2.0 / 3.0);
+  ret += (20.0 * Math.sin(x * Math.PI) + 40.0 * Math.sin((x / 3.0) * Math.PI)) * (2.0 / 3.0);
+  ret += (150.0 * Math.sin((x / 12.0) * Math.PI) + 300.0 * Math.sin((x / 30.0) * Math.PI)) * (2.0 / 3.0);
+  return ret;
+}
+
+export function wgs84ToGcj02(wgsLon: number, wgsLat: number): { longitude: number; latitude: number } {
+  if (gcjOutOfChina(wgsLon, wgsLat)) return { longitude: wgsLon, latitude: wgsLat };
+  const dLat = transformLat(wgsLon - 105.0, wgsLat - 35.0);
+  const dLon = transformLon(wgsLon - 105.0, wgsLat - 35.0);
+  const radLat = (wgsLat / 180.0) * Math.PI;
+  let magic = Math.sin(radLat);
+  magic = 1 - EE_ELLIPSOID * magic * magic;
+  const sqrtMagic = Math.sqrt(magic);
+  const deltaLat = (dLat * 180.0) / (((A_ELLIPSOID * (1 - EE_ELLIPSOID)) / (magic * sqrtMagic)) * Math.PI);
+  const deltaLon = (dLon * 180.0) / ((A_ELLIPSOID / sqrtMagic) * Math.cos(radLat) * Math.PI);
+  return {
+    longitude: Number((wgsLon + deltaLon).toFixed(6)),
+    latitude: Number((wgsLat + deltaLat).toFixed(6)),
+  };
+}
+
+export function gcj02ToWgs84(gcjLon: number, gcjLat: number): { longitude: number; latitude: number } {
+  if (gcjOutOfChina(gcjLon, gcjLat)) return { longitude: gcjLon, latitude: gcjLat };
+  let wgsLon = gcjLon;
+  let wgsLat = gcjLat;
+  for (let i = 0; i < 3; i++) {
+    const dLat = transformLat(wgsLon - 105.0, wgsLat - 35.0);
+    const dLon = transformLon(wgsLon - 105.0, wgsLat - 35.0);
+    const radLat = (wgsLat / 180.0) * Math.PI;
+    let magic = Math.sin(radLat);
+    magic = 1 - EE_ELLIPSOID * magic * magic;
+    const sqrtMagic = Math.sqrt(magic);
+    const deltaLat = (dLat * 180.0) / (((A_ELLIPSOID * (1 - EE_ELLIPSOID)) / (magic * sqrtMagic)) * Math.PI);
+    const deltaLon = (dLon * 180.0) / ((A_ELLIPSOID / sqrtMagic) * Math.cos(radLat) * Math.PI);
+    wgsLat = gcjLat - deltaLat;
+    wgsLon = gcjLon - deltaLon;
+  }
+  return {
+    longitude: Number(wgsLon.toFixed(6)),
+    latitude: Number(wgsLat.toFixed(6)),
+  };
+}
+
+function resolveLocalAmapWebKey(): string | undefined {
+  const envKey = process.env.AMAP_WEB_KEY?.trim() || process.env.BETTERME_AMAP_KEY?.trim();
+  if (envKey) return envKey;
+  try {
+    const file = resolveJobAtlasCacheFile("amap.key");
+    if (existsSync(file)) {
+      const value = readFileSync(file, "utf8").trim();
+      if (value.length >= 16) return value;
+    }
+  } catch { /* Non-fatal */ }
+  return undefined;
+}
+
+type AmapAroundPoi = {
+  id?: unknown;
+  name?: unknown;
+  type?: unknown;
+  typecode?: unknown;
+  address?: unknown;
+  adname?: unknown;
+  cityname?: unknown;
+  pname?: unknown;
+  location?: unknown;
+};
+
+async function fetchAmapNearbyEmployers(
+  centerLon: number,
+  centerLat: number,
+  radiusMeters: number,
+  amapKey: string,
+  fetchImpl: GeocoderFetch,
+  timeoutMs: number,
+): Promise<NearbyCompanyResult[]> {
+  if (gcjOutOfChina(centerLon, centerLat)) return [];
+  const gcjCenter = wgs84ToGcj02(centerLon, centerLat);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const url =
+    `https://restapi.amap.com/v3/place/around?key=${encodeURIComponent(amapKey)}`
+    + `&location=${gcjCenter.longitude},${gcjCenter.latitude}`
+    + `&types=${encodeURIComponent("170100|170200|170201|120100|120201")}`
+    + `&radius=${Math.min(50_000, Math.max(500, radiusMeters))}`
+    + `&sortrule=distance&offset=25&page=1&extensions=base`;
+
+  try {
+    const response = await fetchImpl(url, {
+      method: "GET",
+      headers: REQUEST_HEADERS,
+      signal: controller.signal,
+    });
+    if (!response.ok) return [];
+    const payload = (await response.json()) as { status?: string; pois?: unknown[] } | null;
+    if (!payload || payload.status !== "1" || !Array.isArray(payload.pois)) return [];
+
+    const results: NearbyCompanyResult[] = [];
+    for (let i = 0; i < payload.pois.length; i++) {
+      const poi = payload.pois[i] as AmapAroundPoi | null;
+      if (!poi || typeof poi !== "object") continue;
+      const rawName = cleanText(poi.name);
+      if (!rawName || rawName.length < 2) continue;
+      if (LOW_SIGNAL_PROPERTY_PATTERN.test(rawName) || INFRASTRUCTURE_NOISE_PATTERN.test(rawName)) continue;
+      const isExplicitCompany = EXPLICIT_COMPANY_NAME_PATTERN.test(rawName);
+      if (!isExplicitCompany && NON_EMPLOYER_NAME_PATTERN.test(rawName)) continue;
+
+      const locStr = cleanText(poi.location);
+      const [gcjLonStr, gcjLatStr] = locStr.split(",");
+      const gcjLon = Number(gcjLonStr);
+      const gcjLat = Number(gcjLatStr);
+      if (!Number.isFinite(gcjLon) || !Number.isFinite(gcjLat)) continue;
+
+      const wgs = gcj02ToWgs84(gcjLon, gcjLat);
+      const distanceMeters = haversineMeters(centerLon, centerLat, wgs.longitude, wgs.latitude);
+      if (distanceMeters > radiusMeters * 1.15) continue;
+
+      const typeCode = cleanText(poi.typecode);
+      const isParkType = typeCode.startsWith("1201") || typeCode.startsWith("1202");
+      const isResearch = RESEARCH_NAME_PATTERN.test(rawName);
+      const isPark = (PARK_OR_BUILDING_PATTERN.test(rawName) || isParkType) && !/(?:有限公司|有限责任公司|股份有限公司|分公司|集团)/.test(rawName);
+      const kind: NearbyCompanyKind = isPark ? "park" : isResearch ? "research" : "company";
+
+      const adname = cleanText(poi.adname);
+      const addr = typeof poi.address === "string" ? poi.address.trim() : "";
+      const streetAddress = [adname, addr].filter(Boolean).join(" · ") || undefined;
+      const displayContext = [cleanText(poi.pname), cleanText(poi.cityname), adname, addr].filter(Boolean).join(" ");
+      const ownership = resolveOwnershipDisplay(rawName, kind, displayContext, streetAddress);
+      const labels = deriveEmployerSearchLabels(rawName);
+
+      results.push({
+        id: `amap-${cleanText(poi.id) || i}`,
+        name: rawName,
+        shortName: labels.shortName,
+        searchKeyword: labels.searchKeyword,
+        kind,
+        longitude: wgs.longitude,
+        latitude: wgs.latitude,
+        distanceMeters,
+        ...(streetAddress ? { streetAddress } : {}),
+        ...ownership,
+        ownershipReason: ownership.ownershipReason.includes("OSM")
+          ? "来自高德地图真实企业/园区 POI（已转换 WGS-84），控股性质尚未联网核对。"
+          : ownership.ownershipReason,
+        sourceTag: "amap-poi",
+      });
+    }
+    return results;
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function fetchLocalIndexedNearbyEmployers(
+  centerLon: number,
+  centerLat: number,
+  radiusMeters: number,
+): Promise<NearbyCompanyResult[]> {
+  try {
+    const dbFile = resolveJobAtlasCacheFile("jobs.sqlite");
+    if (!existsSync(dbFile)) return [];
+    const { DatabaseSync } = await import("node:sqlite");
+    const cosLat = Math.max(0.15, Math.cos((centerLat * Math.PI) / 180));
+    const dLat = (radiusMeters * 1.15) / 111_320;
+    const dLon = (radiusMeters * 1.15) / (111_320 * cosLat);
+    const db = new DatabaseSync(dbFile, { readOnly: true });
+    try {
+      const rows = db.prepare(`
+        SELECT loc.id AS locId, loc.latitude AS lat, loc.longitude AS lon, loc.document AS locDoc, comp.document AS compDoc
+        FROM locations loc
+        JOIN job_locations jl ON jl.location_id = loc.id
+        JOIN jobs j ON j.id = jl.job_id
+        JOIN companies comp ON comp.id = j.company_id
+        WHERE loc.latitude BETWEEN ? AND ?
+          AND loc.longitude BETWEEN ? AND ?
+        GROUP BY loc.id, comp.id
+        LIMIT 80
+      `).all(centerLat - dLat, centerLat + dLat, centerLon - dLon, centerLon + dLon) as Array<{
+        locId: string;
+        lat: number;
+        lon: number;
+        locDoc: string;
+        compDoc: string;
+      }>;
+
+      const results: NearbyCompanyResult[] = [];
+      for (const row of rows) {
+        if (!Number.isFinite(row.lat) || !Number.isFinite(row.lon)) continue;
+        const loc = JSON.parse(row.locDoc) as {
+          precision?: string;
+          streetAddress?: string;
+          raw?: string;
+          officeResolution?: { formattedAddress?: string; streetAddress?: string };
+        };
+        if (loc.precision === "city" || loc.precision === "region" || loc.precision === "country" || loc.precision === "unknown") {
+          continue;
+        }
+        const comp = JSON.parse(row.compDoc) as { names?: string[] };
+        const rawName = cleanText(comp.names?.[0]);
+        if (!rawName || rawName.length < 2) continue;
+        const distanceMeters = haversineMeters(centerLon, centerLat, row.lon, row.lat);
+        if (distanceMeters > radiusMeters * 1.15) continue;
+
+        const streetAddress = cleanText(loc.officeResolution?.streetAddress || loc.officeResolution?.formattedAddress || loc.streetAddress || loc.raw) || undefined;
+        const kind: NearbyCompanyKind = RESEARCH_NAME_PATTERN.test(rawName) ? "research" : "company";
+        const ownership = resolveOwnershipDisplay(rawName, kind, streetAddress ?? "", streetAddress);
+        const labels = deriveEmployerSearchLabels(rawName);
+        results.push({
+          id: `atlas-${row.locId}`,
+          name: rawName,
+          shortName: labels.shortName,
+          searchKeyword: labels.searchKeyword,
+          kind,
+          longitude: Number(row.lon.toFixed(6)),
+          latitude: Number(row.lat.toFixed(6)),
+          distanceMeters,
+          ...(streetAddress ? { streetAddress } : {}),
+          ...ownership,
+          sourceTag: "atlas-index",
+        });
+      }
+      return results;
+    } finally {
+      db.close();
+    }
+  } catch {
+    return [];
+  }
+}
+
 export function clearNearbyCompaniesCache(): void {
   nearbyCache.clear();
 }
@@ -497,6 +747,7 @@ export async function discoverNearbyCompanies(
     timeoutMs?: number;
     bypassCache?: boolean;
     streetHints?: NearbyStreetHints;
+    amapKey?: string;
   } = {},
 ): Promise<NearbyCompaniesResponse> {
   const radiusMeters = Math.max(500, Math.min(5_000, Math.round(options.radiusMeters ?? 2_500)));
@@ -642,7 +893,30 @@ export async function discoverNearbyCompanies(
 
   const osmCompanies = parseNearbyCompaniesFromNominatim([...merged.values()], longitude, latitude, radiusMeters);
   const webCompanies = convertStreetWebCandidates(webHits, longitude, latitude, radiusMeters);
-  const companies = sortAndCompactNearbyCompanies([...osmCompanies, ...webCompanies]);
+  const localIndexedCompanies = !options.fetchImpl
+    ? await fetchLocalIndexedNearbyEmployers(longitude, latitude, radiusMeters)
+    : [];
+  let amapCompanies: NearbyCompanyResult[] = [];
+  const nonParkCount =
+    osmCompanies.filter((entry) => entry.kind !== "park").length
+    + webCompanies.filter((entry) => entry.kind !== "park").length
+    + localIndexedCompanies.length;
+  const resolvedAmapKey = options.amapKey !== undefined
+    ? options.amapKey.trim() || undefined
+    : !options.fetchImpl
+      ? resolveLocalAmapWebKey()
+      : undefined;
+  if (resolvedAmapKey && nonParkCount < 8 && !gcjOutOfChina(longitude, latitude)) {
+    amapCompanies = await fetchAmapNearbyEmployers(
+      longitude,
+      latitude,
+      radiusMeters,
+      resolvedAmapKey,
+      fetchImpl,
+      Math.min(timeoutMs, 3_600),
+    );
+  }
+  const companies = sortAndCompactNearbyCompanies([...osmCompanies, ...localIndexedCompanies, ...amapCompanies, ...webCompanies]);
 
   if (companies.length > 0) {
     if (nearbyCache.size >= MAX_CACHE_ENTRIES) {

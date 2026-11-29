@@ -146,3 +146,26 @@ test("immutable item, data, anchor and publication changes remain visible while 
   assert.equal(card.querySelector(".atlas-job-classification"), null, "classification belongs in the detail view");
   assert.match(card.querySelector(".atlas-card-hint")!.textContent, /来源、精度及风险见详情/);
 });
+
+test("foreign decision signal badges render with verbatim quote tooltips without recomputing on keyword changes", async () => {
+  const { formatCardForeignSignals } = await import("../src/components/atlas/card-badges");
+  const data = createAtlasDemo();
+  const job = data.jobs[0]!;
+  job.title = { ...job.title, value: "Senior Platform Engineer" };
+  job.description = "Full-time, permanent role. Hybrid 3 days in office. Report directly to a global director at our Shanghai R&D center.";
+  const item = (await queryJobs(data, { jobIds: [job.id] }, { now: "2026-10-28T00:00:00Z" })).items[0]!;
+  const zhBadges = formatCardForeignSignals(item, "zh");
+  assert.deepEqual(zhBadges.map((b) => b.label), ["正编", "混合·3天到岗", "英文环境", "研发中心"]);
+  assert.equal(formatCardForeignSignals(item, "zh"), zhBadges, "signal badges are WeakMap-memoized per signals object");
+  const enBadges = formatCardForeignSignals(item, "en");
+  assert.deepEqual(enBadges.map((b) => b.label), ["FTE", "Hybrid · 3d office", "English env", "R&D center"]);
+
+  const props: AtlasJobCardContentProps = { item, data, hasAnchor: false, keyword: "", countryName: (code) => code };
+  const card = await render(props);
+  const renderedSignals = [...card.querySelectorAll(".atlas-badge-signal")];
+  assert.deepEqual(renderedSignals.map((node) => node.textContent), ["正编", "混合·3天到岗", "英文环境", "研发中心"]);
+  assert.match(renderedSignals[1]!.getAttribute("title") ?? "", /Hybrid 3 days in office/);
+  const firstBadge = renderedSignals[0];
+  await render({ ...props, keyword: "Platform" });
+  assert.equal(card.querySelector(".atlas-badge-signal"), firstBadge, "keyword updates must not rebuild static signal badges");
+});

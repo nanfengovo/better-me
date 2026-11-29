@@ -5,14 +5,14 @@ import type { NativeBrowserStopMode } from "./jd-native-liepin-browser";
 import { jdStartRequestCreatedAt, JD_START_REQUEST_WINDOW_MS, JD_START_REQUEST_FUTURE_SKEW_MS } from "../src/lib/jd-start-request";
 import { buildPlatformSearchRequest, type PlatformSearchInput } from "@better-me/source-adapters/platform-search";
 import type { JobSearchCaptureResult } from "./jd-search-capture";
-import { zhaopinSearchPage } from "@better-me/source-adapters/platform-job-identity";
+export { matchesPlannedJobSearchUrl } from "@better-me/source-adapters/platform-search";
 
 export type JobSessionBackend = {
   start(owner: string, input: string, signal?: AbortSignal): Promise<BrowserSessionInfo>;
   startSearch?(owner: string, input: PlatformSearchInput, signal?: AbortSignal): Promise<BrowserSessionInfo>;
   startSearchRequest?(owner: string, input: PlatformSearchInput, requestId: string, signal?: AbortSignal): Promise<BrowserSessionInfo>;
   cancelSearchStart?(owner: string, input: PlatformSearchInput, requestId: string): Promise<{ cancelled: true; closed: boolean }>;
-  readSearch?(owner: string, id: string, signal?: AbortSignal): Promise<JobSearchCaptureResult>;
+  readSearch?(owner: string, id: string, signal?: AbortSignal, resumeAfterLogin?: true): Promise<JobSearchCaptureResult>;
   startRequest?(owner: string, input: string, requestId: string, signal?: AbortSignal): Promise<BrowserSessionInfo>;
   cancelStart?(owner: string, input: string, requestId: string): Promise<{ cancelled: true; closed: boolean }>;
   read(owner: string, id: string, signal?: AbortSignal): Promise<JdImportResult>;
@@ -29,23 +29,6 @@ export type JobSessionBackend = {
   isActive?(owner: string, id: string): boolean;
   hasSession(): boolean;
 };
-
-/** Keep the planned origin, route and conditions while allowing platform paging/tracking additions. */
-export function matchesPlannedJobSearchUrl(current: string, planned: string): boolean {
-  try {
-    const actual = new URL(current), expected = new URL(planned);
-    if (actual.username || actual.password || actual.origin !== expected.origin
-      || actual.pathname.replace(/\/$/, "") !== expected.pathname.replace(/\/$/, "")) return false;
-    if (expected.hostname === "www.zhaopin.com" && expected.pathname.replace(/\/$/, "") === "/jobs"
-      && (!zhaopinSearchPage(current) || !zhaopinSearchPage(planned))) return false;
-    for (const key of new Set(expected.searchParams.keys())) {
-      const wanted = expected.searchParams.getAll(key), found = actual.searchParams.getAll(key);
-      if (wanted.length === 1 && wanted[0] === "" && found.length === 0) continue;
-      if (wanted.length !== found.length || wanted.some((value, index) => value !== found[index])) return false;
-    }
-    return true;
-  } catch { return false; }
-}
 
 /** The native desktop view is limited to explicitly supported recruiting sites. */
 export function isEmbeddedRecruitmentPlatform(platform: string): boolean {
@@ -85,9 +68,12 @@ export function createJobSessionRouter(standard: JobSessionBackend, liepin: JobS
     catch { throw new JdExtractionError({ code: "invalid_link", stage: "service", message: "平台搜索条件无效，请使用已配置的平台和地区。" }); }
   };
   const selectSearch = (source: ReturnType<typeof searchSourceFor>) => {
-    // Search routing uses the standard visible browser when the host has no native engine.
+    // T8: Honor platform-gated useNative* flags in selectSearch rather than unconditionally routing to Windows native engines.
     const selected = embedded && isEmbeddedRecruitmentPlatform(source.platform) ? embedded
-      : source.platform === "51JOB" ? job51 ?? standard : source.platform === "BOSS直聘" ? boss ?? standard : source.platform === "猎聘" ? liepin : standard;
+      : source.platform === "51JOB" ? (useNative51Job && job51 ? job51 : standard)
+      : source.platform === "BOSS直聘" ? (useNativeBoss && boss ? boss : standard)
+      : source.platform === "猎聘" ? (useNativeLiepin ? liepin : standard)
+      : standard;
     if (!selected.startSearch) throw new JdExtractionError({ code: "service_unavailable", stage: "service", message: "当前平台尚未提供搜索页读取，请更新本地服务。" });
     return selected;
   };
@@ -256,10 +242,10 @@ export function createJobSessionRouter(standard: JobSessionBackend, liepin: JobS
       return cancelBoundRequest(owner, { url: source.url, searchScope: JSON.stringify(source.input), kind: "search", select: () => selectSearch(source), open: operationSignal => router.startSearch(owner, source.input, operationSignal) }, requestId);
     },
     read: (owner: string, id: string, signal?: AbortSignal) => backend(id).read(owner, id, signal),
-    readSearch: (owner: string, id: string, signal?: AbortSignal): Promise<JobSearchCaptureResult> => {
+    readSearch: (owner: string, id: string, signal?: AbortSignal, resumeAfterLogin?: true): Promise<JobSearchCaptureResult> => {
       const selected = backend(id);
       if (!selected.readSearch) return Promise.reject(new JdExtractionError({ code: "service_unavailable", stage: "service", message: "本地服务尚不支持读取平台搜索结果。" }));
-      return selected.readSearch(owner, id, signal);
+      return selected.readSearch(owner, id, signal, resumeAfterLogin);
     },
     inspect: (owner: string, id: string, signal?: AbortSignal) => backend(id).inspect(owner, id, signal),
     focus: (owner: string, id: string, signal?: AbortSignal) => backend(id).focus(owner, id, signal),

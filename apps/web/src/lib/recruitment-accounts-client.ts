@@ -16,6 +16,7 @@ const account = z.object({
   provider: z.enum(recruitmentProviders),
   state: z.enum(["not_connected", "unchecked", "connected", "login_required", "verification_required", "unavailable"]),
   pending: z.literal(true).optional(),
+  sessionSaved: z.literal(true).optional(),
 }).strict();
 const overview = z.object({ available: z.boolean(), accounts: z.array(account).max(recruitmentProviders.length) }).strict()
   .refine(value => new Set(value.accounts.map(entry => entry.provider)).size === value.accounts.length);
@@ -24,7 +25,7 @@ export type RecruitmentAccount = z.infer<typeof account>;
 export type RecruitmentOverview = z.infer<typeof overview>;
 export type RecruitmentBounds = { x: number; y: number; width: number; height: number };
 type AccountAction = { action: "list" }
-  | { action: "open" | "resize"; provider: RecruitmentProvider; bounds: RecruitmentBounds }
+  | { action: "open" | "open-login" | "resize"; provider: RecruitmentProvider; bounds: RecruitmentBounds }
   | { action: "check" | "hide" | "disconnect"; provider: RecruitmentProvider };
 
 export async function requestRecruitmentAccounts(input: AccountAction, signal?: AbortSignal): Promise<RecruitmentOverview> {

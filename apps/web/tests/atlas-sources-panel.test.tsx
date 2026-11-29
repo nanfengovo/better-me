@@ -17,7 +17,7 @@ for (const [key, value] of Object.entries(globals)) Object.defineProperty(global
 const hooks = registerHooks({ load(url, context, nextLoad) { return url.endsWith(".css") ? { source: "export {};", format: "module", shortCircuit: true } : nextLoad(url, context); } });
 const { createRoot } = await import("react-dom/client");
 const { AtlasSourcesPanel } = await import("../src/components/atlas/AtlasSourcesPanel.tsx");
-const { sourceCatalog } = await import("../src/components/atlas/source-catalog.ts");
+const { CHINA_MNC_DEFAULT_REGIONS, CHINA_MNC_PACK_TAG, isChinaMncPackEntry, sourceCatalog } = await import("../src/components/atlas/source-catalog.ts");
 let root: ReturnType<typeof createRoot> | undefined;
 const at = "2026-10-18T12:00:00.000Z";
 const source = { ...SourceDefinitionSchema.parse(JSON.parse(readFileSync(new URL("../../../config/sources/examples.json", import.meta.url), "utf8"))[0]), enabled: true, status: "active" as const };
@@ -184,4 +184,81 @@ test("unmount cancels an in-flight tool and prevents late snapshot delivery", as
   await act(async () => button("更新地图快照").click()); assert.ok(pendingSignal); assert.equal(pendingSignal.aborted, false);
   await act(async () => root!.unmount()); root = undefined;
   assert.equal(pendingSignal.aborted, true); assert.equal(callbackCount, 0);
+});
+
+test("pack install registers only missing pack sources and sets default China + Remote-APAC regions", async () => {
+  const pack = sourceCatalog.filter(isChinaMncPackEntry);
+  const preinstalled = { ...pack[0]!.source, enabled: true, status: "active" as const };
+  const installed = [preinstalled];
+  const writes: Array<{ sourceId: string; expectedRevision: number }> = [];
+  let revision = 5;
+  mockLegacyAtlasFetch(async (url: RequestInfo | URL, init?: RequestInit) => {
+    const path = new URL(String(url)).pathname;
+    if (path === "/api/v1/sources" && !init?.body) return response({ sources: installed, adapters });
+    if (path === "/api/v1/dataset/export") return response({ ...snapshot, revision, sources: [...snapshot.sources, ...installed] });
+    assert.equal(path, "/api/v1/sources");
+    const body = JSON.parse(String(init!.body));
+    writes.push({ sourceId: body.source.sourceId, expectedRevision: body.expectedRevision });
+    installed.push(body.source);
+    revision++;
+    return response({ ...receipt, revision });
+  });
+  await render("synthetic-panel-token");
+  await click(`在华外企精选 (${pack.length - 1}/${pack.length})`);
+  assert.equal(dom.document.querySelectorAll(".atlas-catalog-list article").length, pack.length - 1);
+  await click("安装整包");
+  assert.equal(writes.length, pack.length - 1);
+  assert.ok(!writes.some((item) => item.sourceId === preinstalled.sourceId));
+  assert.equal(writes[0]!.expectedRevision, 5);
+  assert.equal((field("地区 · 逗号分隔") as unknown as HTMLInputElement).value, CHINA_MNC_DEFAULT_REGIONS.join(", "));
+  assert.match(dom.document.body.textContent!, new RegExp(`已添加 ${pack.length - 1} 个来源`));
+  assert.ok(CHINA_MNC_PACK_TAG);
+});
+
+test("installed source toggle sends register payload with expectedRevision and handles stale-version retry", async () => {
+  const current = structuredClone(source);
+  const writes: Array<{ body: any; key: string | null }> = [];
+  let revision = 4;
+  mockLegacyAtlasFetch(async (url: RequestInfo | URL, init?: RequestInit) => {
+    const path = new URL(String(url)).pathname;
+    if (path === "/api/v1/sources" && !init?.body) return response({ sources: [current], adapters });
+    if (path === "/api/v1/dataset/export") return response({ ...snapshot, revision, sources: [...snapshot.sources, current] });
+    assert.equal(path, "/api/v1/sources");
+    const body = JSON.parse(String(init!.body));
+    writes.push({ body, key: new Headers(init!.headers).get("Idempotency-Key") });
+    if (writes.length === 1) {
+      revision = 9;
+      return new Response(JSON.stringify({ ok: false, requestId: "stale-req", error: { code: "stale-version", message: "stale" } }), { status: 409 });
+    }
+    Object.assign(current, body.source);
+    revision++;
+    return response({ ...receipt, revision });
+  });
+  await render("synthetic-panel-token");
+  const toggleBtn = () => dom.document.querySelector('.atlas-sources-toggle-list button[role="switch"]') as HTMLButtonElement;
+  assert.equal(toggleBtn().getAttribute("aria-checked"), "true");
+
+  await act(async () => toggleBtn().click());
+  await waitFor(() => dom.document.querySelector("section")?.getAttribute("aria-busy") === "false", "stale toggle");
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0]!.body.source.enabled, false);
+  assert.equal(writes[0]!.body.source.status, "disabled");
+  assert.equal(writes[0]!.body.expectedRevision, 4);
+  assert.match(dom.document.body.textContent!, /stale-version/);
+
+  await act(async () => toggleBtn().click());
+  await waitFor(() => dom.document.querySelector("section")?.getAttribute("aria-busy") === "false", "retry disable");
+  assert.equal(writes.length, 2);
+  assert.notEqual(writes[1]!.key, writes[0]!.key);
+  assert.equal(writes[1]!.body.expectedRevision, 9);
+  assert.equal(writes[1]!.body.source.enabled, false);
+  assert.equal(writes[1]!.body.source.status, "disabled");
+  assert.equal(toggleBtn().getAttribute("aria-checked"), "false");
+
+  await act(async () => toggleBtn().click());
+  await waitFor(() => dom.document.querySelector("section")?.getAttribute("aria-busy") === "false", "re-enable");
+  assert.equal(writes.length, 3);
+  assert.equal(writes[2]!.body.source.enabled, true);
+  assert.equal(writes[2]!.body.source.status, "active");
+  assert.equal(toggleBtn().getAttribute("aria-checked"), "true");
 });

@@ -1,4 +1,4 @@
-import { atlasPreviewOrigin, atlasAuthHeaders } from './preview-origin';
+import { atlasPreviewOrigin, atlasAuthHeaders, currentAtlasPageOrigin, isAllowedAtlasOrigin, isAtlasSessionAuth } from './preview-origin';
 import { AtlasDatasetSchema, type AtlasDataset } from "@better-me/opportunities";
 import { AtlasClientError } from "./client-error";
 import type { BaselineProgress } from "../../../../job-service/src/dataset-baseline-contract";
@@ -30,10 +30,9 @@ async function readSmallToolError(response: Response): Promise<string | undefine
 export function atlasConnection(endpoint: string, token: string, maxBytes = DEFAULT_MAX_BYTES) {
   let url: URL;
   try { url = new URL(endpoint); } catch { throw new AtlasClientError("invalid-endpoint", "请输入有效的本机服务地址。"); }
-  if ((!["127.0.0.1", "localhost", "[::1]"].includes(url.hostname) && url.origin !== atlasPreviewOrigin())
-      || !["http:", "https:"].includes(url.protocol) || url.username || url.password
+  if (!isAllowedAtlasOrigin(url) || url.username || url.password
       || url.search || url.hash || url.pathname !== "/") {
-    throw new AtlasClientError("invalid-endpoint", "请输入本机 loopback 服务地址，例如 http://127.0.0.1:5178。");
+    throw new AtlasClientError("invalid-endpoint", "请输入本机 loopback 或已配置的同源 HTTPS 服务根地址，例如 http://127.0.0.1:5178。");
   }
   if (!token.trim()) throw new AtlasClientError("missing-token", "请填写本机服务的访问令牌。");
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) throw new RangeError("maxBytes must be a positive safe integer.");
@@ -45,11 +44,12 @@ export async function readAtlasEnvelope(endpoint: string, token: string, { signa
   request: { path: string; body?: unknown; allowUnsupported?: boolean }): Promise<{ supported: false } | { supported: true; value: unknown; bytes: number }> {
   signal?.throwIfAborted();
   const connection = atlasConnection(endpoint, token, maxBytes);
+  const sameOriginHttps = connection.url.protocol === "https:" && connection.url.origin === currentAtlasPageOrigin();
   const response = await fetch(new URL(request.path, connection.url), {
     signal, ...(request.body === undefined ? {} : { method: "POST" }),
     headers: { ...atlasAuthHeaders(connection.url, connection.token), ...(request.body === undefined ? {} : { "Content-Type": "application/json" }) },
     ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }),
-    credentials: connection.url.origin === atlasPreviewOrigin() ? 'same-origin' : 'omit', redirect: "error", cache: "no-store",
+    credentials: connection.url.origin === atlasPreviewOrigin() || sameOriginHttps || isAtlasSessionAuth(connection.url, connection.token) ? "same-origin" : "omit", redirect: "error", cache: "no-store",
   });
   if (signal?.aborted) void response.body?.cancel(signal.reason).catch(() => {});
   signal?.throwIfAborted();

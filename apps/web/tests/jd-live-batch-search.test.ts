@@ -1096,9 +1096,11 @@ test("retains visible tail fields and omits private-use encoded salary", () => {
 test("ordinary multi-platform batches use the managed pool, and only explicit mode probes Chrome CDP", async () => {
   const { runLiveBatchSearch } = await import("../server/jd-live-batch-search");
   const events: string[] = [];
+  const modes: unknown[] = [];
   const runtime: Parameters<typeof runLiveBatchSearch>[4] = {
     async getNetworkOperation() { return { fetch: async () => assert.fail("unexpected HTTP"), routeFor: () => ({ mode: "direct", source: "fixture" }) }; },
-    async captureManagedLiveSearch(plan) {
+    async captureManagedLiveSearch(plan, input) {
+      modes.push(input.browserMode);
       events.push("managed:" + plan.provider);
       return { ...plan, pageUrl: plan.url, status: "empty", cards: [], rawCardCount: 0, warnings: [],
         coverage: createLiveBatchCoverage({ pageLimit: 1, cardLimit: 500, stopReason: "exhausted" }) };
@@ -1111,6 +1113,11 @@ test("ordinary multi-platform batches use the managed pool, and only explicit mo
   const normal = await runLiveBatchSearch(input, undefined, undefined, "owner", runtime);
   assert.deepEqual(events.sort(), ["managed:boss", "managed:liepin"]);
   assert.deepEqual(normal.results.map(item => item.status), ["empty", "empty"]);
+  events.length = 0;
+  const background = await runLiveBatchSearch({ ...input, browserMode: "managed-background" }, undefined, undefined, "owner", runtime);
+  assert.deepEqual(events.sort(), ["managed:boss", "managed:liepin"]);
+  assert.deepEqual(modes, [undefined, undefined, "managed-background", "managed-background"]);
+  assert.deepEqual(background.results.map(item => item.status), ["empty", "empty"]);
   events.length = 0;
   const explicit = await runLiveBatchSearch({ ...input, browserMode: "chrome-cdp" }, undefined, undefined, "owner", runtime);
   assert.deepEqual(events, ["chrome-probe", "chrome-connect", "chrome-connect"]);

@@ -1,0 +1,417 @@
+@keyframes atlas-reverse-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.atlas-reverse-office {
+  margin-top: 12px;
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(56, 189, 248, 0.28);
+  background: rgba(15, 23, 42, 0.04);
+  display: grid;
+  gap: 10px;
+  animation: atlas-reverse-in 200ms cubic-bezier(0.23, 1, 0.32, 1) both;
+}
+
+.atlas-reverse-office button:focus-visible,
+.atlas-reverse-office input:focus-visible,
+.atlas-reverse-office select:focus-visible,
+.atlas-reverse-office summary:focus-visible {
+  outline: none;
+  box-shadow: var(--bm-focus-ring, 0 0 0 2px var(--ui-surface, var(--color-panel)), 0 0 0 4px var(--ui-focus, var(--color-accent)));
+}
+
+.atlas-reverse-office-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.atlas-reverse-office-head h3 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.atlas-reverse-office-head small {
+  display: block;
+  margin-top: 2px;
+  font-size: 11px;
+  opacity: 0.72;
+}
+
+.atlas-reverse-office-head-actions {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.atlas-reverse-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, transform 90ms ease-out;
+}
+
+.atlas-reverse-icon-btn:active:not(:disabled) {
+  transform: scale(0.95);
+}
+
+.atlas-reverse-status,
+.atlas-reverse-saved,
+.atlas-reverse-error,
+.atlas-reverse-warning {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.atlas-reverse-saved {
+  color: #0f766e;
+  font-weight: 600;
+}
+
+.atlas-reverse-error {
+  color: #dc2626;
+}
+
+.atlas-reverse-warning {
+  color: #b45309;
+}
+
+.atlas-reverse-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  opacity: 0.82;
+}
+
+.atlas-reverse-key-toggle {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  background: transparent;
+  color: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.atlas-reverse-key-box {
+  display: flex;
+  gap: 6px;
+}
+
+.atlas-reverse-key-box input {
+  flex: 1;
+  min-width: 0;
+  padding: 5px 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(148, 163, 184, 0.45);
+  background: transparent;
+  color: inherit;
+  font-size: 12px;
+}
+
+.atlas-reverse-key-box button {
+  padding: 5px 10px;
+  border-radius: 6px;
+  border: 1px solid #0f766e;
+  background: #0f766e;
+  color: #ffffff;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.atlas-reverse-candidates {
+  display: grid;
+  gap: 8px;
+}
+
+.atlas-reverse-candidate {
+  padding: 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.32);
+  background: rgba(255, 255, 255, 0.55);
+  display: grid;
+  gap: 6px;
+}
+
+.atlas-reverse-candidate strong {
+  font-size: 12.5px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.atlas-reverse-candidate-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.atlas-reverse-badge {
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-weight: 600;
+}
+
+.atlas-reverse-badge.is-high {
+  background: rgba(16, 185, 129, 0.16);
+  color: #047857;
+}
+
+.atlas-reverse-badge.is-medium {
+  background: rgba(14, 165, 233, 0.16);
+  color: #0369a1;
+}
+
+.atlas-reverse-badge.is-low {
+  background: rgba(245, 158, 11, 0.16);
+  color: #b45309;
+}
+
+.atlas-reverse-badge.is-tier,
+.atlas-reverse-badge.is-meaning {
+  background: rgba(100, 116, 139, 0.14);
+  color: inherit;
+}
+
+.atlas-reverse-candidate-sub {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  font-size: 11px;
+  opacity: 0.78;
+}
+
+.atlas-reverse-quote {
+  margin: 0;
+  padding: 4px 8px;
+  border-left: 2px solid rgba(14, 165, 233, 0.5);
+  font-size: 11px;
+  opacity: 0.85;
+}
+
+.atlas-reverse-candidate-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 2px;
+}
+
+.atlas-reverse-confirm-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: 7px;
+  border: 1px solid #0f766e;
+  background: #0f766e;
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 140ms ease, opacity 140ms ease, transform 90ms ease-out;
+}
+
+.atlas-reverse-confirm-btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.atlas-reverse-confirm-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.atlas-reverse-candidate-actions a {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font-size: 11.5px;
+  color: inherit;
+  opacity: 0.85;
+}
+
+.atlas-reverse-empty {
+  font-size: 12px;
+  display: grid;
+  gap: 6px;
+}
+
+.atlas-reverse-empty p {
+  margin: 0;
+}
+
+.atlas-reverse-leads {
+  display: grid;
+  gap: 4px;
+  padding: 8px;
+  border-radius: 7px;
+  background: rgba(148, 163, 184, 0.12);
+}
+
+.atlas-reverse-lead-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.atlas-reverse-steps {
+  font-size: 11px;
+  opacity: 0.8;
+}
+
+.atlas-reverse-steps summary {
+  cursor: pointer;
+}
+
+.atlas-reverse-steps ul {
+  margin: 6px 0 0;
+  padding-left: 16px;
+  display: grid;
+  gap: 3px;
+}
+
+.atlas-reverse-batch-section {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid rgba(148, 163, 184, 0.28);
+  display: grid;
+  gap: 10px;
+}
+
+.atlas-reverse-batch-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.atlas-reverse-batch-card {
+  padding: 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  display: grid;
+  gap: 6px;
+}
+
+.atlas-reverse-batch-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.atlas-reverse-batch-select {
+  width: 100%;
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(148, 163, 184, 0.4);
+  background: var(--ui-input, var(--color-panel, #ffffff));
+  color: var(--ui-text, inherit);
+  font-size: 12px;
+}
+
+[data-theme="dark"] .atlas-reverse-office {
+  background: rgba(15, 23, 42, 0.36);
+  border-color: rgba(56, 189, 248, 0.34);
+}
+
+[data-theme="dark"] .atlas-reverse-candidate,
+[data-theme="dark"] .atlas-reverse-batch-card {
+  background: var(--ui-surface-raised, #202d25);
+  border-color: var(--ui-border, rgba(148, 163, 184, 0.32));
+  color: var(--ui-text, #e5ede5);
+}
+
+[data-theme="dark"] .atlas-reverse-saved {
+  color: var(--ui-accent, #6ee7b7);
+}
+
+[data-theme="dark"] .atlas-reverse-error {
+  color: var(--ui-danger, #ffb8b5);
+}
+
+[data-theme="dark"] .atlas-reverse-warning {
+  color: var(--ui-warning, #efd095);
+}
+
+[data-theme="dark"] .atlas-reverse-badge.is-high {
+  background: var(--ui-accent-soft, rgba(16, 185, 129, 0.22));
+  color: var(--ui-accent, #6ee7b7);
+}
+
+[data-theme="dark"] .atlas-reverse-badge.is-medium {
+  background: var(--ui-info-soft, rgba(14, 165, 233, 0.22));
+  color: var(--ui-info, #7dd3fc);
+}
+
+[data-theme="dark"] .atlas-reverse-badge.is-low {
+  background: var(--ui-warning-soft, rgba(245, 158, 11, 0.22));
+  color: var(--ui-warning, #fcd34d);
+}
+
+[data-theme="dark"] .atlas-reverse-key-box input,
+[data-theme="dark"] .atlas-reverse-batch-select {
+  background: var(--ui-input, #141e18);
+  border-color: var(--ui-border, #3b4d40);
+  color: var(--ui-text, #e5ede5);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .atlas-reverse-office {
+    animation: none !important;
+  }
+  .atlas-reverse-icon-btn,
+  .atlas-reverse-confirm-btn {
+    transition: none !important;
+  }
+  .atlas-reverse-icon-btn:active,
+  .atlas-reverse-confirm-btn:active {
+    transform: none !important;
+  }
+}
+
+html[data-reduce-motion="true"] .atlas-reverse-office,
+.os-desktop[data-reduced-motion="true"] .atlas-reverse-office {
+  animation: none !important;
+}
+
+html[data-reduce-motion="true"] :is(.atlas-reverse-icon-btn, .atlas-reverse-confirm-btn),
+.os-desktop[data-reduced-motion="true"] :is(.atlas-reverse-icon-btn, .atlas-reverse-confirm-btn) {
+  transition: none !important;
+}
+
+html[data-reduce-motion="true"] :is(.atlas-reverse-icon-btn:active, .atlas-reverse-confirm-btn:active),
+.os-desktop[data-reduced-motion="true"] :is(.atlas-reverse-icon-btn:active, .atlas-reverse-confirm-btn:active) {
+  transform: none !important;
+}

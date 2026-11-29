@@ -50,7 +50,12 @@ function ReconciliationSession({ endpoint, token, data, onClose, onSnapshot }: A
   const pairStale = !!preview && preview.expectedRevision !== data.revision;
   const revokeStale = !!revokePreview && revokePreview.expectedRevision !== data.revision;
   const jobs = useMemo(() => [...snapshot.jobs].sort((a, b) => a.title.value.localeCompare(b.title.value, "zh")), [snapshot]);
-  const jobLabel = (id: string) => { const job = snapshot.jobs.find(entry => entry.id === id); return job ? `${job.title.value} · ${snapshot.companies.find(company => company.id === job.companyId)?.names[0] ?? "雇主待核实"}` : id; };
+  const jobLabelMap = useMemo(() => {
+    const companyNames = new Map(snapshot.companies.map(company => [company.id, company.names[0] ?? "雇主待核实"]));
+    return new Map(snapshot.jobs.map(job => [job.id, `${job.title.value} · ${companyNames.get(job.companyId) ?? "雇主待核实"}`]));
+  }, [snapshot]);
+  const jobLabel = (id: string) => jobLabelMap.get(id) ?? id;
+  const jobOptions = useMemo(() => jobs.map(job => <option key={job.id} value={job.id}>{jobLabelMap.get(job.id) ?? job.id}</option>), [jobs, jobLabelMap]);
   useEffect(() => {
     section.current?.scrollIntoView?.({ block: "nearest", behavior: window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
     return () => { current.current?.abort(); current.current = null; };
@@ -118,9 +123,9 @@ function ReconciliationSession({ endpoint, token, data, onClose, onSnapshot }: A
         <strong>{jobLabel(candidate.leftJobId)}</strong><span>与 {jobLabel(candidate.rightJobId)}</span><small>{candidate.strong ? "有强线索，仍需本人核对" : "仅有弱线索"} · {candidate.conflicts.length} 类字段差异</small>
       </button>)}</div>
       <fieldset disabled={locked || stale}><legend>选择两条待核对岗位</legend>
-        <label>保留摘要的目标岗位<select aria-label="保留摘要的目标岗位" value={target} onChange={event => choosePair(event.target.value, source)}><option value="">请选择</option>{jobs.map(job => <option key={job.id} value={job.id}>{jobLabel(job.id)}</option>)}</select></label>
+        <label>保留摘要的目标岗位<select aria-label="保留摘要的目标岗位" value={target} onChange={event => choosePair(event.target.value, source)}><option value="">请选择</option>{jobOptions}</select></label>
         <button type="button" disabled={!target || !source} onClick={() => choosePair(source, target)}><ArrowRightLeft size={14} />交换摘要方向</button>
-        <label>并入的来源岗位<select aria-label="并入的来源岗位" value={source} onChange={event => choosePair(target, event.target.value)}><option value="">请选择</option>{jobs.map(job => <option key={job.id} value={job.id}>{jobLabel(job.id)}</option>)}</select></label>
+        <label>并入的来源岗位<select aria-label="并入的来源岗位" value={source} onChange={event => choosePair(target, event.target.value)}><option value="">请选择</option>{jobOptions}</select></label>
         <p className="atlas-small">目标岗位提供标题、正文、雇主和状态摘要；地点、薪资与来源保留各项，不将不同数值混成一个值。</p>
         <label>核对依据或说明<textarea aria-label="岗位归并说明" value={reason} maxLength={2000} onChange={event => { setReason(event.target.value); invalidatePair(); }} /></label>
         <label className="atlas-merge-check"><input type="checkbox" aria-label="已核对为同一雇主" checked={companyConfirmed} onChange={event => { setCompanyConfirmed(event.target.checked); invalidatePair(); }} />我已核对原文与雇主身份，确认两条记录属于同一雇主</label>

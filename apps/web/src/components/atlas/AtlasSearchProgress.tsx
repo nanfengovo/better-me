@@ -1,5 +1,5 @@
 /** @jsxRuntime automatic */
-import { useEffect, useState } from "react";
+import { type CSSProperties, useEffect, useState } from "react";
 import { Check, CheckCheck, CircleAlert, Clock3, LoaderCircle, Pause, X } from "lucide-react";
 import type { AtlasAggregateProgress, AtlasAggregateSource } from "./aggregate-search";
 import "./atlas-search-progress.css";
@@ -110,7 +110,7 @@ export function AtlasSearchProgress({ progress, busy, onCancel, onReviewSource }
     <div className="atlas-acquisition-track" role="progressbar" aria-label="本轮来源处理进度"
       aria-valuemin={0} aria-valuemax={total || undefined} aria-valuenow={total ? settled : undefined}
       aria-valuetext={total ? `已结束等待 ${settled} / ${total} 个来源，包含完成、失败或取消；已返回 ${returned} 个真实回执。` : "正在准备来源，尚无进度回执。"}>
-      <span style={{ width: `${completion}%` }} />
+      <span style={{ "--acq-scale": String(completion / 100) } as CSSProperties} />
     </div>
     <p className="atlas-acquisition-explanation">{busy ? "各来源独立读取，已确认匹配的岗位先更新到索引与列表。" : incomplete ? `${incomplete} 个来源未完整读完或尚待核对；原始返回条数不是关键词命中数。` : "仅统计本轮配置来源，不代表全市场覆盖；原始返回条数不是关键词命中数。"}{total > 0 && <span>已结束等待 {settled} / {total} · 读取中 {progress?.running ?? 0} · 排队 {progress?.queued ?? 0}</span>}</p>
     {!busy && !expanded && incomplete > 0 && <p className="atlas-acquisition-summary">{progress?.sources.filter((source) => source.outcomeUnknown || source.status !== "completed").map((source) => `${source.label}：${source.receipt?.sourceError ? errorLabel(source.receipt.sourceError.code) : sourceLabel(source)}${source.receipt?.run.summary?.needsHuman ? `，${source.receipt.run.summary.needsHuman} 条要求待核对` : ""}`).join("；")}</p>}

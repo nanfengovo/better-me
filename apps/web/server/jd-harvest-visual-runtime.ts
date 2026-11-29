@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { parseEnv } from "node:util";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
@@ -10,6 +10,42 @@ import type { VisualImage } from "./jd-harvest-visual";
 export type OcrLine = { text: string; confidence: number; x: number; y: number; width: number; height: number };
 const Settings = z.object({ envFile: z.string().min(1).optional(), model: z.enum(["gpt-6.1-sol"]).default("gpt-6.1-sol") });
 const configFile = () => process.env.BETTERME_HARVEST_VISUAL_CONFIG ?? fileURLToPath(new URL("../../../data/harvest-visual-settings.json", import.meta.url));
+
+let cachedMacSwiftPath: string | null | undefined;
+/**
+ * T8: Resolves an installed macOS Swift toolchain WITHOUT triggering the `/usr/bin/swift`
+ * xcrun Command Line Tools installation popup on machines without CLT installed.
+ * `xcode-select -p` exits non-zero silently without showing a GUI prompt.
+ */
+export function resolveMacSwiftBinary(platform: NodeJS.Platform = process.platform): string | null {
+  if (platform !== "darwin") return null;
+  if (cachedMacSwiftPath !== undefined) return cachedMacSwiftPath;
+  try {
+    const devDir = execFileSync("/usr/bin/xcode-select", ["-p"], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      timeout: 1_500,
+    }).trim();
+    if (!devDir || !existsSync(devDir)) {
+      cachedMacSwiftPath = null;
+      return null;
+    }
+    const resolved = execFileSync("/usr/bin/xcrun", ["--find", "swift"], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      timeout: 1_500,
+    }).trim();
+    if (resolved && resolved !== "/usr/bin/swift" && existsSync(resolved)) {
+      cachedMacSwiftPath = resolved;
+      return resolved;
+    }
+  } catch {
+    // CLT not installed or xcrun unavailable; fail silently without triggering GUI install prompt.
+  }
+  cachedMacSwiftPath = null;
+  return null;
+}
+
 async function configuration() {
   const settings = Settings.parse(await readFile(configFile(), "utf8").then(text => JSON.parse(text), () => ({})));
   // Explicit server-side pointer only: never scan profiles, copy keys, or expose them to Vite/browser code.
@@ -17,7 +53,7 @@ async function configuration() {
   return { key, model: settings.model };
 }
 export async function harvestVisualStatus() {
-  try { const { key, model } = await configuration(); return { configured: Boolean(key), model, ocr: process.platform === "darwin" && existsSync("/usr/bin/swift"), maxCalls: 4, maxOutputTokensPerCall: 1200 }; }
+  try { const { key, model } = await configuration(); return { configured: Boolean(key), model, ocr: Boolean(resolveMacSwiftBinary()), maxCalls: 4, maxOutputTokensPerCall: 1200 }; }
   catch { return { configured: false, model: "gpt-6.1-sol", ocr: false, maxCalls: 4, maxOutputTokensPerCall: 1200 }; }
 }
 // macOS Vision, local-only. PNG bytes use stdin; no image, OCR text or temporary image file is persisted.
@@ -40,10 +76,11 @@ FileHandle.standardOutput.write(output)
 const OcrResult = z.array(z.object({ text: z.string().max(500), confidence: z.number().min(0).max(1),
   x: z.number().min(0).max(1), y: z.number().min(0).max(1), width: z.number().min(0).max(1), height: z.number().min(0).max(1) })).max(500);
 export async function localHarvestOcr(image: VisualImage, signal: AbortSignal): Promise<OcrLine[]> {
-  if (process.platform !== "darwin" || !existsSync("/usr/bin/swift")) throw new Error("local-ocr-unavailable");
+  const swiftBinary = resolveMacSwiftBinary();
+  if (!swiftBinary) throw new Error("local-ocr-unavailable");
   signal.throwIfAborted();
   const result = await new Promise<string>((resolve, reject) => {
-    const child = spawn("/usr/bin/swift", ["-e", SWIFT_OCR], { stdio: ["pipe", "pipe", "ignore"], signal, timeout: 12_000 });
+    const child = spawn(swiftBinary, ["-e", SWIFT_OCR], { stdio: ["pipe", "pipe", "ignore"], signal, timeout: 12_000 });
     const chunks: Buffer[] = []; let bytes = 0;
     child.stdout.on("data", (chunk: Buffer) => { bytes += chunk.length; if (bytes > 512_000) child.kill(); else chunks.push(chunk); });
     child.stdin.on("error", () => {});

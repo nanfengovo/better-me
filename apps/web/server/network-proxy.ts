@@ -17,6 +17,14 @@ import {
   type LocalLocationRouteDeps,
   type NetworkGeolocateResult,
 } from "./network-geolocate";
+import {
+  readAmapKeyStatus,
+  reverseLookupJobOffice,
+  reverseLookupJobOfficesBatch,
+  saveLocalAmapKey,
+} from "./office-reverse-lookup";
+import { resolveCommuteRoutesBatch, type CommuteRouterDeps } from "./commute-router";
+import { queryLivingAmenities, type LivingAmenitiesDeps } from "./living-amenities";
 
 export type SystemProxy = { enabled: boolean; server?: string; override?: string; pac?: boolean };
 export type NetworkOperation = { fetch: typeof fetch; routeFor: (url: URL) => NetworkRoute };
@@ -377,6 +385,30 @@ export function getNetworkOperation(settingsOverride?: NetworkSettings): Promise
 function loopback(value: string | undefined): boolean {
   return !!value && (value === "::1" || value === "localhost" || /^127\.\d+\.\d+\.\d+$/.test(value) || /^::ffff:127\.\d+\.\d+\.\d+$/.test(value));
 }
+function originsMatchLocal(originHeader: string | undefined, targetOrigin: string): boolean {
+  if (!originHeader) return false;
+  if (originHeader === targetOrigin) return true;
+  try {
+    const a = new URL(originHeader);
+    const b = new URL(targetOrigin);
+    if (a.protocol !== b.protocol || a.port !== b.port) return false;
+    return loopback(a.hostname.replace(/^\[|\]$/g, "")) && loopback(b.hostname.replace(/^\[|\]$/g, ""));
+  } catch {
+    return false;
+  }
+}
+function hostsMatchLocal(requestHost: string | undefined, allowedOriginUrl: string): boolean {
+  if (!requestHost) return false;
+  try {
+    const allowed = new URL(allowedOriginUrl);
+    if (allowed.host === requestHost) return true;
+    const reqUrl = new URL(`http://${requestHost}`);
+    if (allowed.port !== reqUrl.port) return false;
+    return loopback(allowed.hostname.replace(/^\[|\]$/g, "")) && loopback(reqUrl.hostname.replace(/^\[|\]$/g, ""));
+  } catch {
+    return false;
+  }
+}
 export function isTrustedLocalRequest(request: IncomingMessage): boolean {
   if (!loopback(request.socket.remoteAddress)) return false;
   let host: URL;
@@ -384,29 +416,34 @@ export function isTrustedLocalRequest(request: IncomingMessage): boolean {
   if (!loopback(host.hostname.replace(/^\[|\]$/g, ""))) return false;
   if (request.headers["sec-fetch-site"] === "cross-site") return false;
   const origin = request.headers.origin;
-  if (origin && origin !== host.origin) return false;
+  if (origin && !originsMatchLocal(origin, host.origin)) return false;
   if (request.method === "PUT" || request.method === "POST") {
-    if (origin !== host.origin || !request.headers["content-type"]?.toLowerCase().startsWith("application/json")) return false;
+    if (!originsMatchLocal(origin, host.origin) || !request.headers["content-type"]?.toLowerCase().startsWith("application/json")) return false;
   }
   return true;
 }
-function readJson(request: IncomingMessage): Promise<unknown> {
+function readJson(request: IncomingMessage, maxBytes = 8192): Promise<unknown> {
   return new Promise((resolve, reject) => {
     let total = 0;
     const chunks: Buffer[] = [];
     const cleanup = () => { clearTimeout(timer); request.off("data", onData); request.off("end", onEnd); request.off("error", onError); request.off("aborted", onAborted); };
     const fail = (error: Error) => { cleanup(); request.resume(); reject(error); };
-    const onData = (chunk: Buffer) => { total += chunk.length; if (total > 8192) fail(new Error("请求内容超过 8 KB。")); else chunks.push(chunk); };
+    const onData = (chunk: Buffer) => { total += chunk.length; if (total > maxBytes) fail(new Error(`请求内容超过 ${Math.round(maxBytes / 1024)} KB。`)); else chunks.push(chunk); };
     const onEnd = () => { cleanup(); try { resolve(JSON.parse(Buffer.concat(chunks).toString("utf8"))); } catch { reject(new Error("请求必须是有效 JSON。")); } };
     const onError = () => fail(new Error("网络设置请求中断。"));
     const onAborted = () => fail(new Error("网络设置请求中断。"));
-    const timer = setTimeout(() => fail(new Error("网络设置请求读取超时。")), 5_000);
+    const timer = setTimeout(() => fail(new Error("网络设置请求读取超时。")), 10_000);
     request.on("data", onData); request.on("end", onEnd); request.on("error", onError); request.on("aborted", onAborted);
   });
 }
 export function createNetworkMiddleware(
   runtime: NetworkRuntime,
-  options?: { geolocate?: (opts?: { allowPrompt?: boolean }) => Promise<NetworkGeolocateResult> } & Omit<LocalLocationRouteDeps, "geolocate">,
+  options?: {
+    geolocate?: (opts?: { allowPrompt?: boolean }) => Promise<NetworkGeolocateResult>;
+    allowedOrigins?: readonly string[];
+    commuteRoutes?: (rawInput: unknown, deps?: CommuteRouterDeps) => Promise<unknown>;
+    livingAmenities?: (lon: number, lat: number, radiusMeters?: number, deps?: LivingAmenitiesDeps) => Promise<unknown>;
+  } & Omit<LocalLocationRouteDeps, "geolocate">,
 ) {
   const inflightByPrompt = new Map<boolean, Promise<NetworkGeolocateResult>>();
   const runGeolocate = (opts?: { allowPrompt?: boolean }): Promise<NetworkGeolocateResult> => {
@@ -431,7 +468,25 @@ export function createNetworkMiddleware(
     if (!pathname.startsWith("/api/network/")) { next(); return; }
     response.setHeader("Content-Type", "application/json; charset=utf-8"); response.setHeader("Cache-Control", "no-store"); response.setHeader("X-Content-Type-Options", "nosniff");
     const send = (status: number, value: unknown) => { response.statusCode = status; response.end(JSON.stringify(value)); };
-    if (!isTrustedLocalRequest(request)) { send(403, { error: "网络设置仅允许本机页面同源访问。" }); return; }
+    const trusted = options?.allowedOrigins?.length
+      ? (() => {
+          const configured = options.allowedOrigins.find(originUrl => hostsMatchLocal(request.headers.host, originUrl));
+          if (!configured || request.headers["sec-fetch-site"] === "cross-site") return false;
+          try {
+            const parsedConfigured = new URL(configured);
+            if (loopback(parsedConfigured.hostname.replace(/^\[|\]$/g, "")) && !loopback(request.socket.remoteAddress)) {
+              return false;
+            }
+          } catch { return false; }
+          const origin = request.headers.origin;
+          if (origin && !originsMatchLocal(origin, configured)) return false;
+          if ((request.method === "PUT" || request.method === "POST") && (!originsMatchLocal(origin, configured) || !request.headers["content-type"]?.toLowerCase().startsWith("application/json"))) {
+            return false;
+          }
+          return true;
+        })()
+      : isTrustedLocalRequest(request);
+    if (!trusted) { send(403, { error: "网络设置仅允许本机页面同源访问。" }); return; }
     try {
       if (pathname === "/api/network/settings" && request.method === "GET") { send(200, { settings: await runtime.readSettings() }); return; }
       if (pathname === "/api/network/detect" && request.method === "GET") { send(200, await runtime.detect()); return; }
@@ -452,6 +507,73 @@ export function createNetworkMiddleware(
         send(200, { settings }); return;
       }
       if (pathname === "/api/network/test" && request.method === "POST") { const body = await readJson(request) as { settings?: unknown; target?: unknown }; send(200, await runtime.testConnection(body?.settings, body?.target)); return; }
+      if (pathname === "/api/network/amap-key" && request.method === "GET") {
+        send(200, readAmapKeyStatus());
+        return;
+      }
+      if (pathname === "/api/network/amap-key" && request.method === "PUT") {
+        const body = await readJson(request) as { key?: unknown };
+        const key = typeof body?.key === "string" ? body.key : "";
+        send(200, saveLocalAmapKey(key));
+        return;
+      }
+      if (pathname === "/api/network/reverse-office-lookup" && request.method === "POST") {
+        const body = await readJson(request, 256 * 1024);
+        const fetcher = await runtime.getFetch();
+        const result = await reverseLookupJobOffice(body, { fetch: fetcher });
+        send(200, { ok: true, result });
+        return;
+      }
+      if (pathname === "/api/network/reverse-office-lookup-batch" && request.method === "POST") {
+        const body = await readJson(request, 512 * 1024);
+        const fetcher = await runtime.getFetch();
+        const result = await reverseLookupJobOfficesBatch(body, { fetch: fetcher });
+        send(200, { ok: true, ...result });
+        return;
+      }
+      if (pathname === "/api/network/commute-routes" && request.method === "POST") {
+        const body = await readJson(request, 256 * 1024);
+        const fetcher = typeof runtime?.getFetch === "function" ? await runtime.getFetch() : undefined;
+        const resolveRoutes = options?.commuteRoutes ?? resolveCommuteRoutesBatch;
+        const result = await resolveRoutes(body, fetcher ? { fetch: fetcher } : {});
+        send(200, result);
+        return;
+      }
+      if (pathname === "/api/network/living-amenities" && request.method === "GET") {
+        const lonRaw = parsedUrl.searchParams.get("lon");
+        const latRaw = parsedUrl.searchParams.get("lat");
+        const lon = Number(lonRaw);
+        const lat = Number(latRaw);
+        if (
+          !lonRaw?.trim()
+          || !latRaw?.trim()
+          || !Number.isFinite(lon)
+          || !Number.isFinite(lat)
+          || lon < -180
+          || lon > 180
+          || lat < -90
+          || lat > 90
+          || (Math.abs(lon) < 1e-6 && Math.abs(lat) < 1e-6)
+        ) {
+          send(400, { ok: false, error: "经纬度参数无效。" });
+          return;
+        }
+        const radiusParam = parsedUrl.searchParams.get("radius");
+        const parsedRadius = radiusParam?.trim() ? Number(radiusParam) : undefined;
+        if (radiusParam?.trim() && !Number.isFinite(parsedRadius)) {
+          send(400, { ok: false, error: "检索半径参数无效。" });
+          return;
+        }
+        const forceRefresh = parsedUrl.searchParams.get("refresh") === "1";
+        const fetcher = typeof runtime?.getFetch === "function" ? await runtime.getFetch() : undefined;
+        const queryAmenities = options?.livingAmenities ?? queryLivingAmenities;
+        const result = await queryAmenities(lon, lat, parsedRadius, {
+          ...(fetcher ? { fetch: fetcher } : {}),
+          ...(forceRefresh ? { forceRefresh: true } : {}),
+        });
+        send(200, result);
+        return;
+      }
       send(405, { error: "不支持的网络设置请求。" });
     } catch (error) { send(400, { error: error instanceof Error ? error.message : "网络设置操作失败。" }); }
   };

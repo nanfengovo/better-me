@@ -37,7 +37,7 @@ function fixture(name: string) {
 }
 const unavailable = (error: unknown) => error instanceof JdExtractionError && error.failure.code === "browser_unavailable";
 
-function searchRouterFixture() {
+function searchRouterFixture(flags: { useNativeLiepin?: boolean; useNativeBoss?: boolean; useNative51Job?: boolean } = { useNativeLiepin: true, useNativeBoss: true, useNative51Job: true }) {
   const standard = fixture("standard"), native = fixture("native"), boss = fixture("boss"), job51 = fixture("job51");
   for (const f of [standard, native, boss, job51]) {
     f.backend.startSearch = async (owner, input, signal) => {
@@ -51,11 +51,23 @@ function searchRouterFixture() {
       return { status: "empty", platform: "LinkedIn", url: "https://www.linkedin.com/jobs/search", cards: [], partial: false, warnings: [] };
     };
   }
-  const router = createJobSessionRouter(standard.backend, native.backend, { nativeBoss: boss.backend, native51Job: job51.backend });
+  const router = createJobSessionRouter(standard.backend, native.backend, { nativeBoss: boss.backend, native51Job: job51.backend, ...flags });
   return { standard, native, boss, job51, router };
 }
 
-test("platform searches route domestic pages to native engines independently of detail flags and keep one shared lease", async () => {
+test("platform searches honor native flags and keep one shared lease", async () => {
+  // Default (flags omitted / false) routes domestic searches to the standard engine (T8 macOS/Linux safety).
+  const standardDefault = searchRouterFixture({});
+  for (const provider of ["liepin", "boss", "51job", "linkedin"] as const) {
+    const info = await standardDefault.router.startSearch("owner", { provider, keyword: "software" });
+    assert.equal(standardDefault.standard.sessions.get(info.sessionId), "owner");
+    await standardDefault.router.close("owner", info.sessionId);
+  }
+  for (const nativeEngine of [standardDefault.native, standardDefault.boss, standardDefault.job51]) {
+    assert.deepEqual(nativeEngine.calls, []);
+  }
+
+  // When native flags are enabled (e.g. Windows attested native routes), domestic searches route to native engines.
   const f = searchRouterFixture();
   for (const [provider, engine] of [["liepin", f.native], ["boss", f.boss], ["51job", f.job51], ["linkedin", f.standard]] as const) {
     const input: PlatformSearchInput = { provider, keyword: "software" };
@@ -63,7 +75,7 @@ test("platform searches route domestic pages to native engines independently of 
     assert.equal(engine.sessions.get(info.sessionId), "owner"); assert.equal(f.router.hasSession(), true);
     await assert.rejects(f.router.startSearch("other", { provider: "linkedin", keyword: "other" }), unavailable);
     await assert.rejects(f.router.start("owner", original), unavailable);
-    assert.throws(() => f.router.configure({ useNativeLiepin: true }), unavailable);
+    assert.throws(() => f.router.configure({ useNativeLiepin: false }), unavailable);
     await assert.rejects(f.router.readSearch("other", info.sessionId));
     await f.router.readSearch("owner", info.sessionId); await f.router.focus("owner", info.sessionId);
     await f.router.close("other", info.sessionId); assert.equal(f.router.hasSession(), true);
@@ -155,6 +167,30 @@ test("search identity keeps every planned condition, rejects duplicate overrides
     assert.equal(matchesPlannedJobSearchUrl(planned.replace("https:", "http:"), planned), false);
     assert.equal(matchesPlannedJobSearchUrl("https://evil.test/", planned), false);
   }
+});
+
+test("BOSS search accepts the observed official route and enforces frozen search conditions", () => {
+  const official = "https://www.zhipin.com/web/geek/jobs?query=C%23&city=101020100&industry=&position=";
+  const input = { provider: "boss", keyword: "C#" } as const;
+  const defaultPlan = buildPlatformSearchRequest(input).url;
+  const shanghai = buildPlatformSearchRequest({ ...input, regionId: "cn-shanghai" }).url;
+  const district = buildPlatformSearchRequest({ ...input, regionId: "cn-shanghai", districtCode: "310115" }).url;
+  assert.equal(matchesPlannedJobSearchUrl(official, defaultPlan), true);
+  assert.equal(matchesPlannedJobSearchUrl(official, shanghai), true);
+  assert.equal(matchesPlannedJobSearchUrl(official, shanghai.replace("/geek/jobs", "/geek/job")), true);
+  assert.equal(matchesPlannedJobSearchUrl(`${official}&multiBusinessDistrict=310115&page=2`, district), true);
+  for (const changed of [
+    official.replace("query=C%23", "query=C"),
+    official.replace("101020100", "101010100"),
+    official.replace("&city=101020100", ""),
+    official.replace("/web/geek/jobs?", "/job_detail/synthetic.html?"),
+    official.replace("www.zhipin.com", "www.zhipin.com.example.test"),
+    `${official}&query=C%23`,
+    `${official}&city=101020100`,
+  ]) assert.equal(matchesPlannedJobSearchUrl(changed, shanghai), false, changed);
+  assert.equal(matchesPlannedJobSearchUrl(`${official}&city=101020100`, defaultPlan), false);
+  assert.equal(matchesPlannedJobSearchUrl(`${official}&multiBusinessDistrict=310115`, shanghai), false);
+  assert.equal(matchesPlannedJobSearchUrl(official, district), false);
 });
 
 function endedRecoveryFixture() {

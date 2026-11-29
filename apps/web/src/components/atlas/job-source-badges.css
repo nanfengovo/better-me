@@ -7,3 +7,30 @@
 .job-source-badges a.job-source-badge:focus-visible { outline:2px solid currentColor; outline-offset:3px; }
 .opportunity-detail>.job-source-badges { margin:0 0 14px; }
 .opportunity-provenance dd>.job-source-badges { margin-top:0; }
+
+/* Dark-theme translucent provenance pills replace stark pastel fills on dark detail surfaces. */
+:root[data-theme="dark"] .job-source-badges .job-source-badge {
+  background-color: color-mix(in srgb, var(--ui-accent, #6ee7b7) 14%, #111c26) !important;
+  border-color: color-mix(in srgb, var(--ui-accent, #6ee7b7) 32%, rgba(148, 163, 184, 0.25)) !important;
+  color: #dbeafe !important;
+}
+:root[data-theme="dark"] .job-source-badges .job-publication-badge {
+  background-color: rgba(148, 163, 184, 0.14) !important;
+  border-color: rgba(148, 163, 184, 0.30) !important;
+  color: #cbd5e1 !important;
+}
+:root[data-theme="dark"] .job-source-badges .job-publication-badge[data-publication-status="fresh"] {
+  background-color: rgba(16, 185, 129, 0.16) !important;
+  border-color: rgba(52, 211, 153, 0.34) !important;
+  color: #a7f3d0 !important;
+}
+:root[data-theme="dark"] .job-source-badges .job-publication-badge[data-publication-status="recent"] {
+  background-color: rgba(59, 130, 246, 0.16) !important;
+  border-color: rgba(96, 165, 250, 0.34) !important;
+  color: #bfdbfe !important;
+}
+:root[data-theme="dark"] .job-source-badges .job-publication-badge[data-publication-status="review"] {
+  background-color: rgba(245, 158, 11, 0.16) !important;
+  border-color: rgba(251, 191, 36, 0.34) !important;
+  color: #fde68a !important;
+}

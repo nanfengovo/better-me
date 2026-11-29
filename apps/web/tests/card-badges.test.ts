@@ -287,3 +287,46 @@ test("salary uncertainty preserves evidence without inventing currency or negoti
   assert.equal(formatCardSalaryRMB(ambiguous).label, "多种薪资待核实");
   assert.equal(matchCardSalary(ambiguous, "<10k"), false);
 });
+
+test("domestic Chinese salary disclosures (万/千/N薪 and CN-scoped k) and fetchedAt-anchored relative publication filter accurately", () => {
+  const cnItem = (raw: string) =>
+    createMockItem({
+      locations: [{ id: "loc-cn", raw: "上海市", countryCode: "CN", kind: "office", precision: "city", verification: "unverified", evidence: [] } as any],
+      salary: { raw } as any,
+    });
+
+  // 1.5-2.5万 -> 15k-25k/month
+  assert.deepEqual(parseSalaryToMonthlyK(cnItem("1.5-2.5万")), { minK: 15, maxK: 25, isNegotiable: false });
+  assert.equal(matchCardSalary(cnItem("1.5-2.5万"), "10-20k"), true);
+  assert.equal(matchCardSalary(cnItem("1.5-2.5万"), "20-30k"), true);
+  assert.equal(matchCardSalary(cnItem("1.5-2.5万"), ">50k"), false);
+
+  // 8千-1.2万 -> 8k-12k/month
+  assert.deepEqual(parseSalaryToMonthlyK(cnItem("8千-1.2万")), { minK: 8, maxK: 12, isNegotiable: false });
+  assert.equal(matchCardSalary(cnItem("8千-1.2万"), "<10k"), true);
+  assert.equal(matchCardSalary(cnItem("8千-1.2万"), "10-20k"), true);
+
+  // 12-20k·14薪 -> 12k-20k/month
+  assert.deepEqual(parseSalaryToMonthlyK(cnItem("12-20k·14薪")), { minK: 12, maxK: 20, isNegotiable: false });
+  assert.equal(matchCardSalary(cnItem("12-20k·14薪"), "10-20k"), true);
+
+  // CN-scoped domestic platform bare k: 25-40k -> 25k-40k/month
+  assert.deepEqual(parseSalaryToMonthlyK(cnItem("25-40k")), { minK: 25, maxK: 40, isNegotiable: false });
+  assert.equal(matchCardSalary(cnItem("25-40k"), "30-50k"), true);
+
+  // Sub-monthly intern pay must NOT match monthly k bands
+  assert.equal(matchCardSalary(cnItem("200-300元/天"), "<10k"), false);
+
+  // Relative publication text anchored to observation.fetchedAt
+  const fetchedTwoDaysAgo = new Date(Date.now() - 2 * 86_400_000).toISOString();
+  const item = createMockItem();
+  const dataset = {
+    revision: 1,
+    sources: [{ sourceId: item.sources[0]!.sourceId, name: "LinkedIn", adapterId: "reviewed-browser-cards", attribution: { label: "LinkedIn" } }],
+    listings: [{ id: "listing-1", sourceId: item.sources[0]!.sourceId, canonicalJobId: item.job.id, firstDiscoveredAt: fetchedTwoDaysAgo, observationIds: ["obs-rel"] }],
+    observations: [{ id: "obs-rel", listingId: "listing-1", result: "read", fetchedAt: fetchedTwoDaysAgo, sourcePublishedRaw: "3 天前" }],
+  } as any;
+  // 2 days since capture + "3 天前" at capture = ~5 days old -> matches 7d, does not match 3d
+  assert.equal(matchCardPublication(item, "7d", undefined, dataset), true);
+  assert.equal(matchCardPublication(item, "3d", undefined, dataset), false);
+});

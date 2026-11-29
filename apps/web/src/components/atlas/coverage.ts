@@ -24,7 +24,7 @@ export type AtlasDataCoverage = {
   map: AtlasCoverageMetric;
   distance: AtlasCoverageMetric & { ready: boolean; anchorRequired: boolean; preciseJobs: number; estimatedJobs: number };
   ownership: AtlasCoverageMetric & { values: string[] };
-  controller: AtlasCoverageMetric & { values: string[]; completeJobs: number };
+  controller: AtlasCoverageMetric & { values: string[]; completeJobs: number; foreignJobs: number };
   country: AtlasCoverageMetric & { values: string[] };
   region: AtlasCoverageMetric & { options: Array<{ id: string; label: string; countryCodes: string[]; jobs: number }> };
   source: AtlasCoverageMetric & { options: Array<{ id: string; label: string; jobs: number }> };
@@ -49,7 +49,7 @@ export function getAtlasDataCoverage(data: AtlasDataset | null | undefined, opti
   const reasons: AtlasDataCoverage["salary"]["reasons"] = {};
   let salaryJobs = 0, sortJobs = 0, rawJobs = 0, originalAnnualJobs = 0, ambiguousJobs = 0, estimatedJobs = 0, fxBlockedJobs = 0;
   let mapJobs = 0, distanceJobs = 0, preciseJobs = 0, estimatedDistanceJobs = 0;
-  let countryJobs = 0, regionJobs = 0, sourceJobs = 0, ownershipJobs = 0, controllerJobs = 0, completeControllerJobs = 0;
+  let countryJobs = 0, regionJobs = 0, sourceJobs = 0, ownershipJobs = 0, controllerJobs = 0, completeControllerJobs = 0, foreignControllerJobs = 0;
   const now = options.now ?? new Date().toISOString();
   for (const job of jobs) {
     const jobLocations = job.locationIds.flatMap((id) => locations.get(id) ? [locations.get(id)!] : []);
@@ -116,6 +116,8 @@ export function getAtlasDataCoverage(data: AtlasDataset | null | undefined, opti
     if (facts?.status === "verified" && facts.jurisdictions.length) {
       controllerJobs++;
       for (const country of facts.jurisdictions) controllerValues.add(country);
+      // HK/MO/TW are consistently treated as non-mainland controller jurisdictions for 外企 filtering.
+      if (facts.jurisdictions.some((country) => country !== "CN")) foreignControllerJobs++;
       if (facts.jurisdictionComplete) completeControllerJobs++;
     }
     const jobSourceIds = new Set(job.listingIds.flatMap((id) => {
@@ -136,7 +138,7 @@ export function getAtlasDataCoverage(data: AtlasDataset | null | undefined, opti
     map: metric(mapJobs),
     distance: { ...metric(distanceJobs), ready: distanceJobs > 0 && !anchorRequired, anchorRequired, preciseJobs, estimatedJobs: estimatedDistanceJobs },
     ownership: { ...metric(ownershipJobs), values: [...ownershipValues].sort() },
-    controller: { ...metric(controllerJobs), values: [...controllerValues].sort(), completeJobs: completeControllerJobs },
+    controller: { ...metric(controllerJobs), values: [...controllerValues].sort(), completeJobs: completeControllerJobs, foreignJobs: foreignControllerJobs },
     country: { ...metric(countryJobs), values: [...countryValues].sort() },
     region: { ...metric(regionJobs), options: [...regionOptions].map(([id, value]) => ({ id, label: value.label, jobs: value.jobs, countryCodes: [...value.countries].sort() })).sort((a, b) => a.id.localeCompare(b.id)) },
     source: { ...metric(sourceJobs), options: [...sourceOptions].map(([id, value]) => ({ id, ...value })).sort((a, b) => a.id.localeCompare(b.id)) },

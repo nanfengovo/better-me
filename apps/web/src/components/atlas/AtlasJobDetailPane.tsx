@@ -1,4 +1,4 @@
-import { lazy, Suspense, type Dispatch, type SetStateAction } from "react";
+import { lazy, Suspense, useEffect, useState, type Dispatch, type SetStateAction } from "react";
 import { Loader2, MapPin } from "lucide-react";
 import type { AtlasDataset, GeocodingCandidate, GeocodingResult, JobLocation, JobSearchItem } from "@better-me/opportunities";
 import type { AtlasDataMode } from "./connection-session";
@@ -10,6 +10,9 @@ const AtlasLocationConfirmation = lazy(() =>
 );
 const AtlasOfficeAddressConfirmation = lazy(() =>
   import("./AtlasOfficeAddressConfirmation").then((m) => ({ default: m.AtlasOfficeAddressConfirmation })),
+);
+const AtlasReverseOfficePanel = lazy(() =>
+  import("./AtlasReverseOfficePanel").then((m) => ({ default: m.AtlasReverseOfficePanel })),
 );
 const AtlasAddressEnrichment = lazy(() =>
   import("./AtlasAddressEnrichment").then((m) => ({ default: m.AtlasAddressEnrichment })),
@@ -31,6 +34,7 @@ export type AtlasOfficeFocusRequest = {
 interface AtlasJobDetailPaneProps {
   active: boolean;
   enrichmentScope: string[] | null;
+  enrichmentBatchJobIds?: string[];
   detailReviewJobId: string;
   connected: boolean;
   dataMode: AtlasDataMode;
@@ -73,6 +77,7 @@ interface AtlasJobDetailPaneProps {
 export function AtlasJobDetailPane({
   active,
   enrichmentScope,
+  enrichmentBatchJobIds,
   detailReviewJobId,
   connected,
   dataMode,
@@ -111,6 +116,29 @@ export function AtlasJobDetailPane({
   routeJob,
   chooseLocationCandidate,
 }: AtlasJobDetailPaneProps) {
+  const [reverseLookupReview, setReverseLookupReview] = useState<{ jobId: string; location: JobLocation }>();
+  useEffect(() => {
+    setReverseLookupReview((current) => (current && current.jobId === selected?.job.id ? current : undefined));
+  }, [selected?.job.id]);
+  useEffect(() => {
+    const hasSubPanel = Boolean(
+      (reverseLookupReview && reverseLookupReview.jobId === selected?.job.id)
+      || (locationReview && locationReview.jobId === selected?.job.id)
+      || (officeReview && officeReview.jobId === selected?.job.id),
+    );
+    if (!active || !hasSubPanel) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (reverseLookupReview && reverseLookupReview.jobId === selected?.job.id) setReverseLookupReview(undefined);
+      else if (officeReview && officeReview.jobId === selected?.job.id) setOfficeReview(undefined);
+      else if (locationReview && locationReview.jobId === selected?.job.id) setLocationReview(undefined);
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [active, selected?.job.id, reverseLookupReview, locationReview, officeReview, setLocationReview, setOfficeReview]);
+
   return (
     <>
       {active && enrichmentScope && connected && dataMode === "live" && liveData && (
@@ -122,6 +150,7 @@ export function AtlasJobDetailPane({
                 token={token}
                 data={liveData}
                 jobIds={enrichmentScope}
+                batchJobIds={enrichmentBatchJobIds}
                 onClose={() => {
                   cancelOfficeFocus();
                   setEnrichmentScope(null);
@@ -214,6 +243,7 @@ export function AtlasJobDetailPane({
             connected && resultData === data
               ? (location) => {
                   setOfficeReview(undefined);
+                  setReverseLookupReview(undefined);
                   setLocationReview({ jobId: selected.job.id, location });
                 }
               : undefined
@@ -222,7 +252,17 @@ export function AtlasJobDetailPane({
             connected && resultData === data
               ? (location) => {
                   setLocationReview(undefined);
+                  setReverseLookupReview(undefined);
                   setOfficeReview({ jobId: selected.job.id, location });
+                }
+              : undefined
+          }
+          onReverseLookupOffice={
+            connected && resultData === data && liveData
+              ? (location) => {
+                  setLocationReview(undefined);
+                  setOfficeReview(undefined);
+                  setReverseLookupReview({ jobId: selected.job.id, location });
                 }
               : undefined
           }
@@ -232,6 +272,27 @@ export function AtlasJobDetailPane({
               : undefined
           }
         >
+          {reverseLookupReview?.jobId === selected.job.id && active && connected && liveData && (
+            <Suspense fallback={<p role="status">正在打开办公地址反查…</p>}>
+              <AtlasReverseOfficePanel
+                key={`${reverseLookupReview.jobId}:${reverseLookupReview.location.id}:${endpoint}:${token}`}
+                endpoint={endpoint}
+                token={token}
+                data={selectedEvidence.data ?? liveData}
+                job={selectedEvidence.data?.jobs.find((entry) => entry.id === selected.job.id) ?? selected.job}
+                location={reverseLookupReview.location}
+                onClose={() => setReverseLookupReview(undefined)}
+                onConfirmed={(snapshot, location) => {
+                  if (liveData.revision > snapshot.revision) return;
+                  setOfficeFocusRequest({ id: crypto.randomUUID(), jobId: reverseLookupReview.jobId, locationId: location.id, snapshot, selectionKey, endpoint, token });
+                  abortSearch();
+                  setLiveData((current) => (current && current.revision > snapshot.revision ? current : snapshot));
+                  setDataMode("live");
+                  setSourceSearchMessage(`已核对并标注办公地址，索引版本 ${snapshot.revision}。地图已更新该岗位办公楼点位。`);
+                }}
+              />
+            </Suspense>
+          )}
           {locationReview?.jobId === selected.job.id && connected && liveData && (
             <Suspense fallback={<p role="status">正在打开地区核对…</p>}>
               <AtlasLocationConfirmation

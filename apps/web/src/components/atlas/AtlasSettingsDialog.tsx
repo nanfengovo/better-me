@@ -11,8 +11,10 @@ function canRestoreFocus(element: HTMLElement): boolean {
 }
 
 /** The browser owns modality and tab containment; settings stay outside page flow. */
-export function AtlasSettingsDialog({ title, children, onClose, closeLabel = "关闭地图设置", className = "", open = true }: {
+export function AtlasSettingsDialog({ id, title, navigation, children, onClose, closeLabel = "关闭地图设置", className = "", open = true }: {
+  id?: string;
   title: string;
+  navigation?: ReactNode;
   children: ReactNode;
   onClose: () => void;
   closeLabel?: string;
@@ -56,12 +58,13 @@ export function AtlasSettingsDialog({ title, children, onClose, closeLabel = "�
         <X size={18} aria-hidden="true" />
       </button>
     </header>
+    {navigation}
     <div className="atlas-settings-dialog-body">{children}</div>
   </>;
 
-  if (!open) return <div hidden aria-hidden="true" className={`atlas-settings atlas-settings-dialog ${className}`}>{content}</div>;
+  if (!open) return <div id={id} hidden aria-hidden="true" className={`atlas-settings atlas-settings-dialog ${className}`}>{content}</div>;
 
-  return <dialog ref={dialogRef} className={`atlas-settings atlas-settings-dialog ${className}`} aria-modal="true" aria-labelledby={titleId}
+  return <dialog id={id} ref={dialogRef} className={`atlas-settings atlas-settings-dialog ${className}`} aria-modal="true" aria-labelledby={titleId}
     onCancel={event => { event.preventDefault(); event.stopPropagation(); onClose(); }}
     onKeyDown={event => {
       // A modal keyboard interaction must never clear the job/map selection.

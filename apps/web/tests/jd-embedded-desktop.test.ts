@@ -54,7 +54,7 @@ test("desktop account gate retains the exact embedded search while other sources
     },
   });
   const account = "/api/jd/embedded-accounts", search = "/api/jd/search-session";
-  const query = { action: "live-batch-search", input: { keyword: "C#", regionId: "cn-shanghai", providers: ["boss", "zhaopin", "51job"], browserMode: "chrome-cdp" } };
+  const query = { action: "live-batch-search", input: { keyword: "C#", regionId: "cn-shanghai", providers: ["boss", "zhaopin", "51job"], browserMode: "managed-background" } };
   try {
     const denied = await call(account, { action: "list" }, false);
     assert.equal(denied.status, 403);
@@ -73,7 +73,7 @@ test("desktop account gate retains the exact embedded search while other sources
     assert.equal(shown.length, 1);
     assert.equal(opens.length, 2);
     verifyBoss = false;
-    const resumed = await (await call(search, query)).json();
+    const resumed = await (await call(search, { ...query, input: { ...query.input, browserMode: "chrome-cdp" } })).json();
     assert.deepEqual(resumed.results.map(({ status }: { status: string }) => status), ["ready", "error", "ready"]);
     assert.equal(opens.filter(url => /zhipin/.test(url)).length, 1);
     const url = resumed.results[0].cards[0].url;

@@ -7,6 +7,7 @@ import { checkCdpRunning, connectRealChromeCdp, launchRealChromeCdp, focusRealCh
 import type { NativeCdp } from "./jd-native-cdp";
 import { extractJobSearchCards, type JobSearchCard } from "./jd-search-capture";
 import { getNetworkFetch, getNetworkOperation } from "./network-proxy";
+import { guardedFetchText, readResponseTextBounded } from "./controlled-egress";
 import type { JobPlatform } from "../src/lib/jd-source";
 import { JdExtractionError } from "../src/lib/jd-errors";
 import { classifyHarvestFailure, harvestDiagnosticRetentionLabel, retainHarvestDiagnostic, type HarvestDiagnostic } from "./jd-harvest-diagnostics";
@@ -82,9 +83,12 @@ export async function fetchLinkedInDirect(
       await safelyReport(() => onProgress?.({ ...progressBase, cards }));
     }
   };
+  const MAX_LINKEDIN_HTML_BYTES = 2 * 1024 * 1024;
+  const LINKEDIN_ALLOWED_DOMAINS = ["linkedin.com"] as const;
   const output: Array<PromiseSettledResult<ReturnType<typeof extractJobSearchCards>>> = Array(pageUrls.length);
   const failures = new Map<number, { failure: HarvestDiagnostic["observations"][number]["failure"]; httpStatus?: number }>();
-  const fetchPages = async (fetcher: (url: string) => Promise<Response>) => {
+  type PageFetchOutcome = { ok: boolean; status: number; url: string; html: string };
+  const fetchPages = async (fetcher: (url: string) => Promise<PageFetchOutcome>) => {
     const indices = pageUrls.map((_, i) => i).filter(i => !output[i] || (output[i]?.status === "rejected" && ["network", "timeout"].includes(failures.get(i)?.failure ?? "")));
     let cursor = 0;
     const workers = Array.from({ length: Math.min(4, indices.length) }, async () => {
@@ -95,11 +99,12 @@ export async function fetchLinkedInDirect(
           if (!response.ok) {
             failures.set(index, { failure: classifyHarvestFailure(undefined, response.status), httpStatus: response.status });
             if ([401, 403, 429, 999].includes(response.status)) platformLimited = true;
-            await response.body?.cancel().catch(() => {});
             throw new Error("HTTP failure");
           }
+          // S2: Always pass final post-redirect response URL so /authwall & /login redirects are caught accurately.
+          const finalUrl = response.url || pageUrls[index]!;
           const value = extractJobSearchCards(
-            { url: pageUrls[index]!, title: "LinkedIn Search", html: await response.text() },
+            { url: finalUrl, title: "LinkedIn Search", html: response.html },
             "LinkedIn",
           );
           if (value.status === "login_required" || value.status === "verification_required") platformLimited = true;
@@ -124,10 +129,32 @@ export async function fetchLinkedInDirect(
   let finalPagesVisited = 0;
   let finalFailedPages = 0;
   const warnings: string[] = [];
-  const transports = fetchers ?? [
-    async (u: string) => (await getNetworkFetch())(u, { headers, signal: makeSignal() }),
-    (u: string) => fetch(u, { headers, signal: makeSignal() }),
-  ];
+  // S2: Never fall back to raw global fetch() bypassing proxy settings; enforce manual redirects, DNS/SSRF validation, and streaming byte cap.
+  const transports: ReadonlyArray<(url: string) => Promise<PageFetchOutcome>> = fetchers
+    ? fetchers.map(customFetcher => async (u: string): Promise<PageFetchOutcome> => {
+        const response = await customFetcher(u);
+        const finalUrl = response.url && /^https?:\/\//i.test(response.url) ? response.url : u;
+        if (!response.ok) {
+          await response.body?.cancel().catch(() => {});
+          return { ok: false, status: response.status, url: finalUrl, html: "" };
+        }
+        const html = await readResponseTextBounded(response, MAX_LINKEDIN_HTML_BYTES, signal);
+        return { ok: true, status: response.status, url: finalUrl, html };
+      })
+    : [
+        async (u: string): Promise<PageFetchOutcome> => {
+          const networkFetch = await getNetworkFetch();
+          const res = await guardedFetchText(u, {
+            headers,
+            signal: makeSignal(),
+            allowedDomains: LINKEDIN_ALLOWED_DOMAINS,
+            maxRedirects: 3,
+            maxBytes: MAX_LINKEDIN_HTML_BYTES,
+            fetcher: (input, init) => networkFetch(input, init),
+          });
+          return { ok: res.ok, status: res.status, url: res.url, html: res.text };
+        },
+      ];
   for (const [transportIndex, fetcherFactory] of transports.entries()) {
     let failedPages = 0;
     try {
@@ -211,12 +238,18 @@ export async function fetchLinkedInDirect(
     }
     if (signal?.aborted || platformLimited) break;
   }
+  const sawLoginGate = output.some((entry) => entry?.status === "fulfilled" && entry.value.status === "login_required");
+  const sawVerificationGate = output.some((entry) => entry?.status === "fulfilled" && entry.value.status === "verification_required");
   const stopReason: LiveBatchStopReason = signal?.aborted ? "cancelled" : platformLimited ? "gate" : finalPagesVisited === 0 || finalFailedPages > 0 ? "error" : "no_progress";
+  const resolvedFailureKind = platformLimited
+    ? (sawLoginGate ? "login" : sawVerificationGate ? "verification" : [...failures.values()].find(f => ["platform_limit", "login", "verification"].includes(f.failure))?.failure ?? "verification")
+    : ([...failures.values()][0]?.failure ?? "layout");
   return {
     provider: "linkedin", platform: "LinkedIn", pageUrl: plan.url,
-    status: "error", cards: [], rawCardCount: 0,
+    status: sawLoginGate ? "login_required" : sawVerificationGate ? "verification_required" : "error",
+    cards: [], rawCardCount: 0,
     warnings: [...warnings, "未能从 LinkedIn 实时读取到可验证的搜索列表响应；不将连接失败或平台限制当作零岗位。"],
-    coverage: createLiveBatchCoverage({ pagesVisited: finalPagesVisited, pageLimit, cardLimit, stopReason, failureKind: platformLimited ? [...failures.values()].find(f => ["platform_limit", "login", "verification"].includes(f.failure))?.failure ?? "verification" : [...failures.values()][0]?.failure ?? "layout" }),
+    coverage: createLiveBatchCoverage({ pagesVisited: finalPagesVisited, pageLimit, cardLimit, stopReason, failureKind: resolvedFailureKind }),
     error: "LinkedIn 搜索列表当前不可读取。",
   };
 }

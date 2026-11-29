@@ -1,6 +1,6 @@
 import { atlasPreviewOrigin } from './preview-origin';
 import { DEFAULT_ATLAS_ENDPOINT, parseAtlasConnectionSession } from "./connection-session";
-import { readRuntimeConnection } from "../../lib/runtime-connection";
+import { readRuntimeConnection, SESSION_AUTH_TOKEN } from "../../lib/runtime-connection";
 
 /** Same path as the Vite development middleware. Public builds never call it. */
 export const ATLAS_DEV_JOB_INDEX_PATH = "/__better-me/dev/local-job-index";
@@ -25,7 +25,17 @@ export function clearAtlasDevAutoConnectSuppressed(storage = sessionStore()): vo
   try { storage?.removeItem(ATLAS_DEV_AUTOCONNECT_SUPPRESSED_KEY); } catch { /* An explicit connection can still proceed. */ }
 }
 
-/** Accept only the fixed loopback index. Anything else is not a development bootstrap. */
+function isLoopbackHttpOrigin(endpoint: string): boolean {
+  try {
+    const parsed = new URL(endpoint);
+    if (parsed.protocol !== "http:") return false;
+    return parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost" || parsed.hostname === "[::1]";
+  } catch {
+    return false;
+  }
+}
+
+/** Accept valid loopback development origins and configured runtime/preview origins. */
 export function parseDevJobIndexBootstrap(value: unknown): DevJobIndexBootstrap | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
   const record = value as Record<string, unknown>;
@@ -33,10 +43,36 @@ export function parseDevJobIndexBootstrap(value: unknown): DevJobIndexBootstrap 
   if (keys.length === 1 && keys[0] === "error" && typeof record.error === "string" && record.error.trim() && record.error.length <= 500 && !record.error.includes("\n")) {
     return { ok: false, error: record.error };
   }
+  if (keys.length === 2 && typeof record.endpoint === "string" && record.sessionAuth === true) {
+    const runtime = readRuntimeConnection();
+    if (!runtime || runtime.sessionAuth !== true) return undefined;
+    const rawEndpoint = record.endpoint.trim();
+    if (!rawEndpoint || rawEndpoint.includes("?") || rawEndpoint.includes("#")) return undefined;
+    try {
+      const parsed = new URL(rawEndpoint);
+      if (
+        parsed.username
+        || parsed.password
+        || parsed.search
+        || parsed.hash
+        || parsed.pathname !== "/"
+        || parsed.origin !== runtime.origin
+      ) {
+        return undefined;
+      }
+      return { ok: true, endpoint: parsed.origin, token: SESSION_AUTH_TOKEN };
+    } catch {
+      return undefined;
+    }
+  }
   if (keys.length !== 2 || typeof record.endpoint !== "string" || typeof record.token !== "string") return undefined;
   const session = parseAtlasConnectionSession({ schemaVersion: 1, dataMode: "live", endpoint: record.endpoint, token: record.token });
-  if (!session || session.dataMode !== "live" || ![DEFAULT_ATLAS_ENDPOINT, readRuntimeConnection()?.origin, atlasPreviewOrigin()].includes(new URL(session.endpoint).origin)) return undefined;
-  return { ok: true, endpoint: new URL(session.endpoint).origin, token: session.token };
+  if (!session || session.dataMode !== "live") return undefined;
+  const origin = new URL(session.endpoint).origin;
+  const allowedOrigin = isLoopbackHttpOrigin(origin)
+    || [DEFAULT_ATLAS_ENDPOINT, readRuntimeConnection()?.origin, atlasPreviewOrigin()].includes(origin);
+  if (!allowedOrigin) return undefined;
+  return { ok: true, endpoint: origin, token: session.token };
 }
 
 export async function requestDevJobIndex(signal: AbortSignal): Promise<DevJobIndexBootstrap | undefined> {

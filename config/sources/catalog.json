@@ -30,6 +30,8 @@
           "locationsPath": "location",
           "publishedPath": "created_at",
           "publishedFormat": "unix-seconds",
+          "nextPageUrlPath": "links.next",
+          "remoteFlagPath": "remote",
           "discoveryOnly": false
         },
         "remoteFilters": [],
@@ -49,14 +51,14 @@
           "homepageUrl": "https://www.arbeitnow.com/blog/job-board-api",
           "usage": "unknown",
           "requiresAttribution": true,
-          "notes": "官方免费免 Key 多公司 API；遵守其 TOS 并回链 Arbeitnow 原职位。官方说明每小时更新，created_at 明确为 Unix 秒。此配置只读当前第一页，响应 links.next 仍有后页，不代表全站完整列举。来源正文保守标摘录；不推断国家、办公坐标、控股、薪资或独立在招。"
+          "notes": "官方免费免 Key 多公司 API；遵守其 TOS 并回链 Arbeitnow 原职位。官方说明每小时更新，created_at 明确为 Unix 秒。通过受控同源 links.next 分页续抓，不代表全站完整列举。来源正文保守标摘录；不推断办公坐标、控股、薪资或独立在招。"
         },
         "refreshPolicy": {
           "mode": "manual",
           "minIntervalSeconds": 0,
-          "maxRecords": 300,
-          "maxPages": 1,
-          "requestsPerMinute": 5
+          "maxRecords": 400,
+          "maxPages": 4,
+          "requestsPerMinute": 10
         }
       },
       "tags": [
@@ -126,7 +128,7 @@
         "refreshPolicy": {
           "mode": "manual",
           "minIntervalSeconds": 0,
-          "maxRecords": 100,
+          "maxRecords": 250,
           "maxPages": 1,
           "requestsPerMinute": 5
         }
@@ -405,9 +407,9 @@
           "companyIdentifier": "BoschGroup",
           "companyName": "Bosch Group",
           "countryCode": "CN",
-          "pageSize": 20,
+          "pageSize": 10,
           "fetchDetails": true,
-          "maxDetailRequestsPerPage": 2
+          "maxDetailRequestsPerPage": 10
         },
         "remoteFilters": [
           "roles"
@@ -433,21 +435,24 @@
         "refreshPolicy": {
           "mode": "manual",
           "minIntervalSeconds": 0,
-          "maxRecords": 100,
-          "maxPages": 5,
+          "maxRecords": 40,
+          "maxPages": 4,
           "requestsPerMinute": 30
         }
       },
       "tags": [
+        "在华外企精选",
         "中国",
         "官网",
         "SmartRecruiters",
         "C#",
         ".NET",
-        "软件开发"
+        "软件开发",
+        "嵌入式",
+        "AI"
       ],
-      "coverage": "博世公开招聘的中国岗位范围；关键词上游宽检索后本地核对，每页最多读取 2 个完整职责/要求。来源原始数量不等于匹配数，不代表所有企业或整个市场。",
-      "checkedAt": "2026-10-18T19:55:02Z",
+      "coverage": "博世公开招聘的中国岗位（SmartRecruiters 服务端 country=cn 过滤，含上海、苏州、杭州、深圳等城市；本地可继续按目标城市与 Remote-APAC 筛选）。每页最多读取 10 个完整职责/要求。",
+      "checkedAt": "2026-11-28T00:45:00Z",
       "evidenceUrls": [
         "https://www.bosch.com/careers/job-offers/",
         "https://jobs.bosch.com/en/",
@@ -486,7 +491,7 @@
           "postingPathPrefixes": [
             "/global/en/job/"
           ],
-          "pageSize": 3,
+          "pageSize": 8,
           "priorityPostingUrls": [
             "https://careers.abb/global/en/job/JR00044541/C-NET-Software-Developer",
             "https://careers.abb/global/en/job/JR00042905/Senior-Software-Engineer-m-f-d-MES"
@@ -519,8 +524,8 @@
         "refreshPolicy": {
           "mode": "manual",
           "minIntervalSeconds": 0,
-          "maxRecords": 6,
-          "maxPages": 2,
+          "maxRecords": 24,
+          "maxPages": 3,
           "requestsPerMinute": 30
         }
       },
@@ -532,7 +537,7 @@
         "工程",
         "全球"
       ],
-      "coverage": "已审ABB官网五个叶子sitemap；每页最多3个详情、默认两页共6个候选，按已读字段本地筛选。清单含多国及非岗位页面，不按语言猜工作国家；候选URL数量不等于岗位数量。协议通用，新增公司需另行配置与审核。",
+      "coverage": "已审ABB官网五个叶子sitemap；每页最多8个详情、默认三页共24个候选，按已读字段本地筛选。清单含多国及非岗位页面，不按语言猜工作国家；候选URL数量不等于岗位数量。协议通用，新增公司需另行配置与审核。",
       "checkedAt": "2026-10-19T01:29:47.078Z",
       "evidenceUrls": [
         "https://global.abb/group/en/careers",
@@ -540,6 +545,1263 @@
         "https://careers.abb/global/en/sitemap_index.xml",
         "https://careers.abb/global/en/job/JR00044541/C-NET-Software-Developer",
         "https://schema.org/JobPosting"
+      ]
+    },
+    {
+      "source": {
+        "sourceId": "reviewed-westerndigital-china-official",
+        "name": "西部数据 · 中国官网岗位",
+        "adapterId": "smartrecruiters",
+        "adapterVersion": "1",
+        "capabilities": [
+          "list-jobs"
+        ],
+        "runtime": [
+          "local-service",
+          "server"
+        ],
+        "entityType": "job-posting",
+        "enabled": false,
+        "status": "needs-review",
+        "entryUrl": "https://api.smartrecruiters.com/v1/companies/WesternDigital/postings",
+        "options": {
+          "companyIdentifier": "WesternDigital",
+          "companyName": "Western Digital",
+          "countryCode": "CN",
+          "pageSize": 10,
+          "fetchDetails": true,
+          "maxDetailRequestsPerPage": 10
+        },
+        "remoteFilters": [
+          "roles"
+        ],
+        "endpointPolicy": {
+          "allowedHosts": [
+            "api.smartrecruiters.com"
+          ],
+          "allowedPathPrefixes": [
+            "/v1/companies/WesternDigital/postings"
+          ],
+          "requireHttps": true,
+          "allowRedirects": false,
+          "maxRedirects": 0
+        },
+        "attribution": {
+          "label": "Western Digital 官网 · SmartRecruiters",
+          "homepageUrl": "https://jobs.westerndigital.com/",
+          "usage": "unknown",
+          "requiresAttribution": true,
+          "notes": "Western Digital 公开招聘 SmartRecruiters 租户（country=cn 范围），涵盖上海、深圳固件/嵌入式/软件/测试工程岗位。启用前请复核来源条款；坐标、薪资与控股以逐条证据为准。"
+        },
+        "refreshPolicy": {
+          "mode": "manual",
+          "minIntervalSeconds": 0,
+          "maxRecords": 40,
+          "maxPages": 4,
+          "requestsPerMinute": 30
+        }
+      },
+      "tags": [
+        "在华外企精选",
+        "中国",
+        "官网",
+        "SmartRecruiters",
+        "C++",
+        "嵌入式",
+        "Python",
+        "测试",
+        "半导体"
+      ],
+      "coverage": "西部数据公开招聘中国岗位（SmartRecruiters 服务端 country=cn 过滤，含深圳、上海研发与测试中心）；每页最多读取 10 个完整详情并按本地目标城市与 Remote-APAC 规则筛选。",
+      "checkedAt": "2026-11-28T00:45:00Z",
+      "evidenceUrls": [
+        "https://jobs.westerndigital.com/",
+        "https://api.smartrecruiters.com/v1/companies/WesternDigital/postings"
+      ]
+    },
+    {
+      "source": {
+        "sourceId": "reviewed-airbnb-official",
+        "name": "Airbnb · 官网岗位",
+        "adapterId": "greenhouse",
+        "adapterVersion": "1",
+        "capabilities": [
+          "list-jobs"
+        ],
+        "runtime": [
+          "local-service",
+          "server"
+        ],
+        "entityType": "job-posting",
+        "enabled": false,
+        "status": "needs-review",
+        "entryUrl": "https://boards-api.greenhouse.io/v1/boards/airbnb/jobs?content=true",
+        "options": {
+          "boardToken": "airbnb",
+          "companyName": "Airbnb"
+        },
+        "remoteFilters": [],
+        "endpointPolicy": {
+          "allowedHosts": [
+            "boards-api.greenhouse.io"
+          ],
+          "allowedPathPrefixes": [
+            "/v1/boards/airbnb/jobs"
+          ],
+          "requireHttps": true,
+          "allowRedirects": false,
+          "maxRedirects": 0
+        },
+        "attribution": {
+          "label": "Airbnb careers · greenhouse",
+          "homepageUrl": "https://careers.airbnb.com/",
+          "usage": "unknown",
+          "requiresAttribution": true,
+          "notes": "Airbnb 官方 Greenhouse 公开职位列表，含中国及全球后端、前端、AI/ML、数据工程与产品岗位。启用前请复核条款。"
+        },
+        "refreshPolicy": {
+          "mode": "manual",
+          "minIntervalSeconds": 0,
+          "maxRecords": 250,
+          "maxPages": 1,
+          "requestsPerMinute": 10
+        }
+      },
+      "tags": [
+        "在华外企精选",
+        "企业官网",
+        "greenhouse",
+        "中国",
+        "全球",
+        "Java",
+        "React",
+        "Python",
+        "AI"
+      ],
+      "coverage": "Airbnb 官网公开职位（无服务端地区过滤，下载后本地按上海、北京、深圳、苏州、杭州、成都及 Remote-APAC 筛选；实测含北京/中国 AI 与职能岗位）。",
+      "checkedAt": "2026-11-28T00:45:00Z",
+      "evidenceUrls": [
+        "https://careers.airbnb.com/",
+        "https://boards-api.greenhouse.io/v1/boards/airbnb/jobs?content=true"
+      ]
+    },
+    {
+      "source": {
+        "sourceId": "reviewed-mongodb-official",
+        "name": "MongoDB · 官网岗位",
+        "adapterId": "greenhouse",
+        "adapterVersion": "1",
+        "capabilities": [
+          "list-jobs"
+        ],
+        "runtime": [
+          "local-service",
+          "server"
+        ],
+        "entityType": "job-posting",
+        "enabled": false,
+        "status": "needs-review",
+        "entryUrl": "https://boards-api.greenhouse.io/v1/boards/mongodb/jobs?content=true",
+        "options": {
+          "boardToken": "mongodb",
+          "companyName": "MongoDB"
+        },
+        "remoteFilters": [],
+        "endpointPolicy": {
+          "allowedHosts": [
+            "boards-api.greenhouse.io"
+          ],
+          "allowedPathPrefixes": [
+            "/v1/boards/mongodb/jobs"
+          ],
+          "requireHttps": true,
+          "allowRedirects": false,
+          "maxRedirects": 0
+        },
+        "attribution": {
+          "label": "MongoDB careers · greenhouse",
+          "homepageUrl": "https://www.mongodb.com/careers",
+          "usage": "unknown",
+          "requiresAttribution": true,
+          "notes": "MongoDB 官方 Greenhouse 公开职位列表，覆盖 C++、Go、Java、Python、TypeScript、分布式系统与云原生岗位。"
+        },
+        "refreshPolicy": {
+          "mode": "manual",
+          "minIntervalSeconds": 0,
+          "maxRecords": 300,
+          "maxPages": 1,
+          "requestsPerMinute": 10
+        }
+      },
+      "tags": [
+        "在华外企精选",
+        "企业官网",
+        "greenhouse",
+        "中国",
+        "C++",
+        "Golang",
+        "Java",
+        "Python",
+        "TypeScript",
+        "分布式"
+      ],
+      "coverage": "MongoDB 官网公开职位（无服务端地区过滤，下载后本地按上海、北京、深圳、苏州、杭州、成都及 Remote-APAC 筛选；实测含北京、上海、深圳岗位）。",
+      "checkedAt": "2026-11-28T00:45:00Z",
+      "evidenceUrls": [
+        "https://www.mongodb.com/careers",
+        "https://boards-api.greenhouse.io/v1/boards/mongodb/jobs?content=true"
+      ]
+    },
+    {
+      "source": {
+        "sourceId": "reviewed-databricks-official",
+        "name": "Databricks · 官网岗位",
+        "adapterId": "greenhouse",
+        "adapterVersion": "1",
+        "capabilities": [
+          "list-jobs"
+        ],
+        "runtime": [
+          "local-service",
+          "server"
+        ],
+        "entityType": "job-posting",
+        "enabled": false,
+        "status": "needs-review",
+        "entryUrl": "https://boards-api.greenhouse.io/v1/boards/databricks/jobs?content=true",
+        "options": {
+          "boardToken": "databricks",
+          "companyName": "Databricks"
+        },
+        "remoteFilters": [],
+        "endpointPolicy": {
+          "allowedHosts": [
+            "boards-api.greenhouse.io"
+          ],
+          "allowedPathPrefixes": [
+            "/v1/boards/databricks/jobs"
+          ],
+          "requireHttps": true,
+          "allowRedirects": false,
+          "maxRedirects": 0
+        },
+        "attribution": {
+          "label": "Databricks careers · greenhouse",
+          "homepageUrl": "https://www.databricks.com/company/careers",
+          "usage": "unknown",
+          "requiresAttribution": true,
+          "notes": "Databricks 官方 Greenhouse 公开职位列表，覆盖大模型/AI、数据基础设施、分布式后端、前端与解决方案架构岗位。"
+        },
+        "refreshPolicy": {
+          "mode": "manual",
+          "minIntervalSeconds": 0,
+          "maxRecords": 300,
+          "maxPages": 1,
+          "requestsPerMinute": 10
+        }
+      },
+      "tags": [
+        "在华外企精选",
+        "企业官网",
+        "greenhouse",
+        "中国",
+        "Remote-APAC",
+        "AI",
+        "大模型",
+        "Python",
+        "Java",
+        "C++",
+        "后端开发"
+      ],
+      "coverage": "Databricks 官网公开职位（无服务端地区过滤，下载后本地按上海、北京、深圳、苏州、杭州、成都及 Remote-APAC 筛选；实测含 Remote - China 与中国岗位）。",
+      "checkedAt": "2026-11-28T00:45:00Z",
+      "evidenceUrls": [
+        "https://www.databricks.com/company/careers",
+        "https://boards-api.greenhouse.io/v1/boards/databricks/jobs?content=true"
+      ]
+    },
+    {
+      "source": {
+        "sourceId": "reviewed-gitlab-official",
+        "name": "GitLab · 官网岗位",
+        "adapterId": "greenhouse",
+        "adapterVersion": "1",
+        "capabilities": [
+          "list-jobs"
+        ],
+        "runtime": [
+          "local-service",
+          "server"
+        ],
+        "entityType": "job-posting",
+        "enabled": false,
+        "status": "needs-review",
+        "entryUrl": "https://boards-api.greenhouse.io/v1/boards/gitlab/jobs?content=true",
+        "options": {
+          "boardToken": "gitlab",
+          "companyName": "GitLab"
+        },
+        "remoteFilters": [],
+        "endpointPolicy": {
+          "allowedHosts": [
+            "boards-api.greenhouse.io"
+          ],
+          "allowedPathPrefixes": [
+            "/v1/boards/gitlab/jobs"
+          ],
+          "requireHttps": true,
+          "allowRedirects": false,
+          "maxRedirects": 0
+        },
+        "attribution": {
+          "label": "GitLab careers · greenhouse",
+          "homepageUrl": "https://about.gitlab.com/jobs/",
+          "usage": "unknown",
+          "requiresAttribution": true,
+          "notes": "GitLab 官方 Greenhouse 远程与全球公开职位列表，涵盖 Golang、Vue/前端、DevOps/SRE、AI Agent 与产品岗位。"
+        },
+        "refreshPolicy": {
+          "mode": "manual",
+          "minIntervalSeconds": 0,
+          "maxRecords": 250,
+          "maxPages": 1,
+          "requestsPerMinute": 10
+        }
+      },
+      "tags": [
+        "企业官网",
+        "greenhouse",
+        "远程",
+        "Golang",
+        "Vue",
+        "前端",
+        "DevOps",
+        "AI"
+      ],
+      "coverage": "GitLab 企业官网公开职位，含大量远程工程、Golang、前端 Vue、SRE 与 AI 平台研发岗位。",
+      "checkedAt": "2026-11-28T01:18:00Z",
+      "evidenceUrls": [
+        "https://about.gitlab.com/jobs/",
+        "https://boards-api.greenhouse.io/v1/boards/gitlab/jobs?content=true"
+      ]
+    },
+    {
+      "source": {
+        "sourceId": "reviewed-figma-official",
+        "name": "Figma · 官网岗位",
+        "adapterId": "greenhouse",
+        "adapterVersion": "1",
+        "capabilities": [
+          "list-jobs"
+        ],
+        "runtime": [
+          "local-service",
+          "server"
+        ],
+        "entityType": "job-posting",
+        "enabled": false,
+        "status": "needs-review",
+        "entryUrl": "https://boards-api.greenhouse.io/v1/boards/figma/jobs?content=true",
+        "options": {
+          "boardToken": "figma",
+          "companyName": "Figma"
+        },
+        "remoteFilters": [],
+        "endpointPolicy": {
+          "allowedHosts": [
+            "boards-api.greenhouse.io"
+          ],
+          "allowedPathPrefixes": [
+            "/v1/boards/figma/jobs"
+          ],
+          "requireHttps": true,
+          "allowRedirects": false,
+          "maxRedirects": 0
+        },
+        "attribution": {
+          "label": "Figma careers · greenhouse",
+          "homepageUrl": "https://www.figma.com/careers/",
+          "usage": "unknown",
+          "requiresAttribution": true,
+          "notes": "Figma 官方 Greenhouse 公开职位列表，涵盖 C++/WebAssembly 图形引擎、TypeScript/React 前端、后端、AI 与产品经理岗位。"
+        },
+        "refreshPolicy": {
+          "mode": "manual",
+          "minIntervalSeconds": 0,
+          "maxRecords": 200,
+          "maxPages": 1,
+          "requestsPerMinute": 10
+        }
+      },
+      "tags": [
+        "企业官网",
+        "greenhouse",
+        "TypeScript",
+        "React",
+        "C++",
+        "前端",
+        "产品经理",
+        "AI"
+      ],
+      "coverage": "Figma 企业官网公开职位，涵盖前端、图形 C++、全栈、AI 与产品设计相关岗位。",
+      "checkedAt": "2026-11-28T01:18:00Z",
+      "evidenceUrls": [
+        "https://www.figma.com/careers/",
+        "https://boards-api.greenhouse.io/v1/boards/figma/jobs?content=true"
+      ]
+    },
+    {
+      "source": {
+        "sourceId": "reviewed-vercel-official",
+        "name": "Vercel · 官网岗位",
+        "adapterId": "greenhouse",
+        "adapterVersion": "1",
+        "capabilities": [
+          "list-jobs"
+        ],
+        "runtime": [
+          "local-service",
+          "server"
+        ],
+        "entityType": "job-posting",
+        "enabled": false,
+        "status": "needs-review",
+        "entryUrl": "https://boards-api.greenhouse.io/v1/boards/vercel/jobs?content=true",
+        "options": {
+          "boardToken": "vercel",
+          "companyName": "Vercel"
+        },
+        "remoteFilters": [],
+        "endpointPolicy": {
+          "allowedHosts": [
+            "boards-api.greenhouse.io"
+          ],
+          "allowedPathPrefixes": [
+            "/v1/boards/vercel/jobs"
+          ],
+          "requireHttps": true,
+          "allowRedirects": false,
+          "maxRedirects": 0
+        },
+        "attribution": {
+          "label": "Vercel careers · greenhouse",
+          "homepageUrl": "https://vercel.com/careers",
+          "usage": "unknown",
+          "requiresAttribution": true,
+          "notes": "Vercel 官方 Greenhouse 公开职位列表，涵盖 Next.js、React、TypeScript、Rust、AI SDK 与云基础设施岗位。"
+        },
+        "refreshPolicy": {
+          "mode": "manual",
+          "minIntervalSeconds": 0,
+          "maxRecords": 150,
+          "maxPages": 1,
+          "requestsPerMinute": 10
+        }
+      },
+      "tags": [
+        "企业官网",
+        "greenhouse",
+        "远程",
+        "React",
+        "TypeScript",
+        "Rust",
+        "前端",
+        "AI"
+      ],
+      "coverage": "Vercel 企业官网公开职位，涵盖前端基础设施、AI SDK、云平台与产品研发。",
+      "checkedAt": "2026-11-28T01:18:00Z",
+      "evidenceUrls": [
+        "https://vercel.com/careers",
+        "https://boards-api.greenhouse.io/v1/boards/vercel/jobs?content=true"
+      ]
+    },
+    {
+      "source": {
+        "sourceId": "reviewed-linear-official",
+        "name": "Linear · 官网岗位",
+        "adapterId": "ashby",
+        "adapterVersion": "1",
+        "capabilities": [
+          "list-jobs"
+        ],
+        "runtime": [
+          "local-service",
+          "server"
+        ],
+        "entityType": "job-posting",
+        "enabled": false,
+        "status": "needs-review",
+        "entryUrl": "https://api.ashbyhq.com/posting-api/job-board/linear?includeCompensation=true",
+        "options": {
+          "boardToken": "linear",
+          "companyName": "Linear"
+        },
+        "remoteFilters": [],
+        "endpointPolicy": {
+          "allowedHosts": [
+            "api.ashbyhq.com"
+          ],
+          "allowedPathPrefixes": [
+            "/posting-api/job-board/linear"
+          ],
+          "requireHttps": true,
+          "allowRedirects": false,
+          "maxRedirects": 0
+        },
+        "attribution": {
+          "label": "Linear careers · ashby",
+          "homepageUrl": "https://linear.app/careers",
+          "usage": "unknown",
+          "requiresAttribution": true,
+          "notes": "Linear 官方 Ashby 公开职位列表，涵盖全栈、前端、AI Agent 与产品工程岗位。"
+        },
+        "refreshPolicy": {
+          "mode": "manual",
+          "minIntervalSeconds": 0,
+          "maxRecords": 100,
+          "maxPages": 1,
+          "requestsPerMinute": 10
+        }
+      },
+      "tags": [
+        "企业官网",
+        "ashby",
+        "远程",
+        "TypeScript",
+        "React",
+        "全栈",
+        "AI"
+      ],
+      "coverage": "Linear 企业官网公开职位，涵盖产品工程、前端架构与 AI 协作工具研发。",
+      "checkedAt": "2026-11-28T01:18:00Z",
+      "evidenceUrls": [
+        "https://linear.app/careers",
+        "https://api.ashbyhq.com/posting-api/job-board/linear?includeCompensation=true"
+      ]
+    },
+    {
+      "source": {
+        "sourceId": "reviewed-cloudflare-official",
+        "name": "Cloudflare · 官网岗位",
+        "adapterId": "greenhouse",
+        "adapterVersion": "1",
+        "capabilities": [
+          "list-jobs"
+        ],
+        "runtime": [
+          "local-service",
+          "server"
+        ],
+        "entityType": "job-posting",
+        "enabled": false,
+        "status": "needs-review",
+        "entryUrl": "https://boards-api.greenhouse.io/v1/boards/cloudflare/jobs?content=true",
+        "options": {
+          "boardToken": "cloudflare",
+          "companyName": "Cloudflare"
+        },
+        "remoteFilters": [],
+        "endpointPolicy": {
+          "allowedHosts": [
+            "boards-api.greenhouse.io"
+          ],
+          "allowedPathPrefixes": [
+            "/v1/boards/cloudflare/jobs"
+          ],
+          "requireHttps": true,
+          "allowRedirects": false,
+          "maxRedirects": 0
+        },
+        "attribution": {
+          "label": "Cloudflare careers · greenhouse",
+          "homepageUrl": "https://www.cloudflare.com/careers/jobs/",
+          "usage": "unknown",
+          "requiresAttribution": true,
+          "notes": "Cloudflare 官方 Greenhouse 公开职位列表，涵盖中国及全球分布式系统、Rust、Go、TypeScript、网络安全、SRE 与 AI 推理基础设施岗位。"
+        },
+        "refreshPolicy": {
+          "mode": "manual",
+          "minIntervalSeconds": 0,
+          "maxRecords": 350,
+          "maxPages": 1,
+          "requestsPerMinute": 10
+        }
+      },
+      "tags": [
+        "企业官网",
+        "greenhouse",
+        "中国",
+        "全球",
+        "Rust",
+        "Golang",
+        "TypeScript",
+        "网络安全",
+        "AI"
+      ],
+      "coverage": "Cloudflare 企业官网公开职位（含北京及全球岗位），覆盖边缘网络 Rust/Go、前端、安全与 AI 平台方向。",
+      "checkedAt": "2026-11-28T08:20:00Z",
+      "evidenceUrls": [
+        "https://www.cloudflare.com/careers/jobs/",
+        "https://boards-api.greenhouse.io/v1/boards/cloudflare/jobs?content=true"
+      ]
+    },
+    {
+      "source": {
+        "sourceId": "reviewed-abbvie-china-official",
+        "name": "AbbVie 艾伯维 · 中国官网岗位",
+        "adapterId": "smartrecruiters",
+        "adapterVersion": "1",
+        "capabilities": [
+          "list-jobs"
+        ],
+        "runtime": [
+          "local-service",
+          "server"
+        ],
+        "entityType": "job-posting",
+        "enabled": false,
+        "status": "needs-review",
+        "entryUrl": "https://api.smartrecruiters.com/v1/companies/AbbVie/postings",
+        "options": {
+          "companyIdentifier": "AbbVie",
+          "companyName": "AbbVie",
+          "countryCode": "CN",
+          "pageSize": 10,
+          "fetchDetails": true,
+          "maxDetailRequestsPerPage": 10
+        },
+        "remoteFilters": [
+          "roles"
+        ],
+        "endpointPolicy": {
+          "allowedHosts": [
+            "api.smartrecruiters.com"
+          ],
+          "allowedPathPrefixes": [
+            "/v1/companies/AbbVie/postings"
+          ],
+          "requireHttps": true,
+          "allowRedirects": false,
+          "maxRedirects": 0
+        },
+        "attribution": {
+          "label": "AbbVie 官网 · SmartRecruiters",
+          "homepageUrl": "https://careers.abbvie.com/",
+          "usage": "unknown",
+          "requiresAttribution": true,
+          "notes": "AbbVie 官方 SmartRecruiters 租户（country=cn 范围），涵盖上海、北京、成都等地医药研发、数字化、运营与商业岗位。启用前请复核来源条款。"
+        },
+        "refreshPolicy": {
+          "mode": "manual",
+          "minIntervalSeconds": 0,
+          "maxRecords": 40,
+          "maxPages": 4,
+          "requestsPerMinute": 30
+        }
+      },
+      "tags": [
+        "在华外企精选",
+        "中国",
+        "官网",
+        "SmartRecruiters",
+        "医药",
+        "生物科技"
+      ],
+      "coverage": "AbbVie 公开招聘中国岗位（SmartRecruiters 服务端 country=cn 过滤，含上海、北京、成都等城市；本地可继续按目标城市与 Remote-APAC 筛选）。每页最多读取 10 个完整职责/要求。",
+      "checkedAt": "2026-11-28T00:45:00Z",
+      "evidenceUrls": [
+        "https://careers.abbvie.com/",
+        "https://careers.smartrecruiters.com/AbbVie",
+        "https://api.smartrecruiters.com/v1/companies/AbbVie/postings?country=cn&limit=5"
+      ]
+    },
+    {
+      "source": {
+        "sourceId": "reviewed-averydennison-china-official",
+        "name": "Avery Dennison 艾利丹尼森 · 中国官网岗位",
+        "adapterId": "smartrecruiters",
+        "adapterVersion": "1",
+        "capabilities": [
+          "list-jobs"
+        ],
+        "runtime": [
+          "local-service",
+          "server"
+        ],
+        "entityType": "job-posting",
+        "enabled": false,
+        "status": "needs-review",
+        "entryUrl": "https://api.smartrecruiters.com/v1/companies/AveryDennison/postings",
+        "options": {
+          "companyIdentifier": "AveryDennison",
+          "companyName": "Avery Dennison",
+          "countryCode": "CN",
+          "pageSize": 10,
+          "fetchDetails": true,
+          "maxDetailRequestsPerPage": 10
+        },
+        "remoteFilters": [
+          "roles"
+        ],
+        "endpointPolicy": {
+          "allowedHosts": [
+            "api.smartrecruiters.com"
+          ],
+          "allowedPathPrefixes": [
+            "/v1/companies/AveryDennison/postings"
+          ],
+          "requireHttps": true,
+          "allowRedirects": false,
+          "maxRedirects": 0
+        },
+        "attribution": {
+          "label": "Avery Dennison 官网 · SmartRecruiters",
+          "homepageUrl": "https://www.averydennison.com/en/home/about-us/careers.html",
+          "usage": "unknown",
+          "requiresAttribution": true,
+          "notes": "Avery Dennison 官方 SmartRecruiters 租户（country=cn 范围），涵盖苏州、上海、北京等地工程制造、质量、IT 与供应链岗位。启用前请复核来源条款。"
+        },
+        "refreshPolicy": {
+          "mode": "manual",
+          "minIntervalSeconds": 0,
+          "maxRecords": 40,
+          "maxPages": 4,
+          "requestsPerMinute": 30
+        }
+      },
+      "tags": [
+        "在华外企精选",
+        "中国",
+        "官网",
+        "SmartRecruiters",
+        "工程",
+        "制造业"
+      ],
+      "coverage": "Avery Dennison 公开招聘中国岗位（SmartRecruiters 服务端 country=cn 过滤，含苏州、上海、北京等城市；本地可继续按目标城市与 Remote-APAC 筛选）。每页最多读取 10 个完整职责/要求。",
+      "checkedAt": "2026-11-28T00:45:00Z",
+      "evidenceUrls": [
+        "https://www.averydennison.com/en/home/about-us/careers.html",
+        "https://careers.smartrecruiters.com/AveryDennison",
+        "https://api.smartrecruiters.com/v1/companies/AveryDennison/postings?country=cn&limit=5"
+      ]
+    },
+    {
+      "source": {
+        "sourceId": "reviewed-nielseniq-china-official",
+        "name": "NielsenIQ · 中国官网岗位",
+        "adapterId": "smartrecruiters",
+        "adapterVersion": "1",
+        "capabilities": [
+          "list-jobs"
+        ],
+        "runtime": [
+          "local-service",
+          "server"
+        ],
+        "entityType": "job-posting",
+        "enabled": false,
+        "status": "needs-review",
+        "entryUrl": "https://api.smartrecruiters.com/v1/companies/NielsenIQ/postings",
+        "options": {
+          "companyIdentifier": "NielsenIQ",
+          "companyName": "NielsenIQ",
+          "countryCode": "CN",
+          "pageSize": 10,
+          "fetchDetails": true,
+          "maxDetailRequestsPerPage": 10
+        },
+        "remoteFilters": [
+          "roles"
+        ],
+        "endpointPolicy": {
+          "allowedHosts": [
+            "api.smartrecruiters.com"
+          ],
+          "allowedPathPrefixes": [
+            "/v1/companies/NielsenIQ/postings"
+          ],
+          "requireHttps": true,
+          "allowRedirects": false,
+          "maxRedirects": 0
+        },
+        "attribution": {
+          "label": "NielsenIQ 官网 · SmartRecruiters",
+          "homepageUrl": "https://www.nielseniq.com/global/en/careers/",
+          "usage": "unknown",
+          "requiresAttribution": true,
+          "notes": "NielsenIQ 官方 SmartRecruiters 租户（country=cn 范围），涵盖上海、北京、深圳等地数据分析、数据科学、工程与商业分析岗位。启用前请复核来源条款。"
+        },
+        "refreshPolicy": {
+          "mode": "manual",
+          "minIntervalSeconds": 0,
+          "maxRecords": 40,
+          "maxPages": 4,
+          "requestsPerMinute": 30
+        }
+      },
+      "tags": [
+        "在华外企精选",
+        "中国",
+        "官网",
+        "SmartRecruiters",
+        "数据分析",
+        "商业智能"
+      ],
+      "coverage": "NielsenIQ 公开招聘中国岗位（SmartRecruiters 服务端 country=cn 过滤，含上海、北京、深圳等城市；本地可继续按目标城市与 Remote-APAC 筛选）。每页最多读取 10 个完整职责/要求。",
+      "checkedAt": "2026-11-28T00:45:00Z",
+      "evidenceUrls": [
+        "https://www.nielseniq.com/global/en/careers/",
+        "https://careers.smartrecruiters.com/NielsenIQ",
+        "https://api.smartrecruiters.com/v1/companies/NielsenIQ/postings?country=cn&limit=5"
+      ]
+    },
+    {
+      "source": {
+        "sourceId": "reviewed-continental-china-official",
+        "name": "Continental 大陆集团 · 中国官网岗位",
+        "adapterId": "smartrecruiters",
+        "adapterVersion": "1",
+        "capabilities": [
+          "list-jobs"
+        ],
+        "runtime": [
+          "local-service",
+          "server"
+        ],
+        "entityType": "job-posting",
+        "enabled": false,
+        "status": "needs-review",
+        "entryUrl": "https://api.smartrecruiters.com/v1/companies/Continental/postings",
+        "options": {
+          "companyIdentifier": "Continental",
+          "companyName": "Continental",
+          "countryCode": "CN",
+          "pageSize": 10,
+          "fetchDetails": true,
+          "maxDetailRequestsPerPage": 10
+        },
+        "remoteFilters": [
+          "roles"
+        ],
+        "endpointPolicy": {
+          "allowedHosts": [
+            "api.smartrecruiters.com"
+          ],
+          "allowedPathPrefixes": [
+            "/v1/companies/Continental/postings"
+          ],
+          "requireHttps": true,
+          "allowRedirects": false,
+          "maxRedirects": 0
+        },
+        "attribution": {
+          "label": "Continental 官网 · SmartRecruiters",
+          "homepageUrl": "https://www.continental.com/en/career/",
+          "usage": "unknown",
+          "requiresAttribution": true,
+          "notes": "Continental 官方 SmartRecruiters 租户（country=cn 范围），涵盖上海、北京等地汽车电子、研发工程与运营岗位。启用前请复核来源条款。"
+        },
+        "refreshPolicy": {
+          "mode": "manual",
+          "minIntervalSeconds": 0,
+          "maxRecords": 40,
+          "maxPages": 4,
+          "requestsPerMinute": 30
+        }
+      },
+      "tags": [
+        "在华外企精选",
+        "中国",
+        "官网",
+        "SmartRecruiters",
+        "汽车电子",
+        "嵌入式"
+      ],
+      "coverage": "Continental 公开招聘中国岗位（SmartRecruiters 服务端 country=cn 过滤，含上海、北京等城市；本地可继续按目标城市与 Remote-APAC 筛选）。每页最多读取 10 个完整职责/要求。",
+      "checkedAt": "2026-11-28T00:45:00Z",
+      "evidenceUrls": [
+        "https://www.continental.com/en/career/",
+        "https://careers.smartrecruiters.com/Continental",
+        "https://api.smartrecruiters.com/v1/companies/Continental/postings?country=cn&limit=5"
+      ]
+    },
+    {
+      "source": {
+        "sourceId": "reviewed-riotgames-official",
+        "name": "Riot Games 拳头游戏 · 官网岗位",
+        "adapterId": "greenhouse",
+        "adapterVersion": "1",
+        "capabilities": [
+          "list-jobs"
+        ],
+        "runtime": [
+          "local-service",
+          "server"
+        ],
+        "entityType": "job-posting",
+        "enabled": false,
+        "status": "needs-review",
+        "entryUrl": "https://boards-api.greenhouse.io/v1/boards/riotgames/jobs?content=true",
+        "options": {
+          "boardToken": "riotgames",
+          "companyName": "Riot Games"
+        },
+        "remoteFilters": [],
+        "endpointPolicy": {
+          "allowedHosts": [
+            "boards-api.greenhouse.io"
+          ],
+          "allowedPathPrefixes": [
+            "/v1/boards/riotgames/jobs"
+          ],
+          "requireHttps": true,
+          "allowRedirects": false,
+          "maxRedirects": 0
+        },
+        "attribution": {
+          "label": "Riot Games careers · greenhouse",
+          "homepageUrl": "https://www.riotgames.com/en/work-with-us",
+          "usage": "unknown",
+          "requiresAttribution": true,
+          "notes": "Riot Games 官方 Greenhouse 公开职位列表，含上海研发中心游戏工程、美术、策划与发行岗位。启用前请复核来源条款。"
+        },
+        "refreshPolicy": {
+          "mode": "manual",
+          "minIntervalSeconds": 0,
+          "maxRecords": 250,
+          "maxPages": 1,
+          "requestsPerMinute": 10
+        }
+      },
+      "tags": [
+        "在华外企精选",
+        "企业官网",
+        "greenhouse",
+        "中国",
+        "游戏研发",
+        "C++"
+      ],
+      "coverage": "Riot Games 官网公开职位（无服务端地区过滤，下载后本地按上海、北京、深圳、苏州、杭州、成都及 Remote-APAC 筛选；实测含大量上海岗位）。",
+      "checkedAt": "2026-11-28T00:45:00Z",
+      "evidenceUrls": [
+        "https://www.riotgames.com/en/work-with-us",
+        "https://boards-api.greenhouse.io/v1/boards/riotgames/jobs?content=true"
+      ]
+    },
+    {
+      "source": {
+        "sourceId": "reviewed-flexport-official",
+        "name": "Flexport 飞协博 · 官网岗位",
+        "adapterId": "greenhouse",
+        "adapterVersion": "1",
+        "capabilities": [
+          "list-jobs"
+        ],
+        "runtime": [
+          "local-service",
+          "server"
+        ],
+        "entityType": "job-posting",
+        "enabled": false,
+        "status": "needs-review",
+        "entryUrl": "https://boards-api.greenhouse.io/v1/boards/flexport/jobs?content=true",
+        "options": {
+          "boardToken": "flexport",
+          "companyName": "Flexport"
+        },
+        "remoteFilters": [],
+        "endpointPolicy": {
+          "allowedHosts": [
+            "boards-api.greenhouse.io"
+          ],
+          "allowedPathPrefixes": [
+            "/v1/boards/flexport/jobs"
+          ],
+          "requireHttps": true,
+          "allowRedirects": false,
+          "maxRedirects": 0
+        },
+        "attribution": {
+          "label": "Flexport careers · greenhouse",
+          "homepageUrl": "https://www.flexport.com/careers/",
+          "usage": "unknown",
+          "requiresAttribution": true,
+          "notes": "Flexport 官方 Greenhouse 公开职位列表，含上海、深圳、北京等地全球物流科技、软件工程与运营岗位。启用前请复核来源条款。"
+        },
+        "refreshPolicy": {
+          "mode": "manual",
+          "minIntervalSeconds": 0,
+          "maxRecords": 250,
+          "maxPages": 1,
+          "requestsPerMinute": 10
+        }
+      },
+      "tags": [
+        "在华外企精选",
+        "企业官网",
+        "greenhouse",
+        "中国",
+        "供应链科技"
+      ],
+      "coverage": "Flexport 官网公开职位（无服务端地区过滤，下载后本地按上海、北京、深圳、苏州、杭州、成都及 Remote-APAC 筛选；实测含上海、深圳、北京岗位）。",
+      "checkedAt": "2026-11-28T00:45:00Z",
+      "evidenceUrls": [
+        "https://www.flexport.com/careers/",
+        "https://boards-api.greenhouse.io/v1/boards/flexport/jobs?content=true"
+      ]
+    },
+    {
+      "source": {
+        "sourceId": "reviewed-canonical-official",
+        "name": "Canonical (Ubuntu) · 官网岗位",
+        "adapterId": "greenhouse",
+        "adapterVersion": "1",
+        "capabilities": [
+          "list-jobs"
+        ],
+        "runtime": [
+          "local-service",
+          "server"
+        ],
+        "entityType": "job-posting",
+        "enabled": false,
+        "status": "needs-review",
+        "entryUrl": "https://boards-api.greenhouse.io/v1/boards/canonical/jobs?content=true",
+        "options": {
+          "boardToken": "canonical",
+          "companyName": "Canonical"
+        },
+        "remoteFilters": [],
+        "endpointPolicy": {
+          "allowedHosts": [
+            "boards-api.greenhouse.io"
+          ],
+          "allowedPathPrefixes": [
+            "/v1/boards/canonical/jobs"
+          ],
+          "requireHttps": true,
+          "allowRedirects": false,
+          "maxRedirects": 0
+        },
+        "attribution": {
+          "label": "Canonical careers · greenhouse",
+          "homepageUrl": "https://canonical.com/careers",
+          "usage": "unknown",
+          "requiresAttribution": true,
+          "notes": "Canonical 官方 Greenhouse 公开职位列表，含北京、上海、深圳及 Home Based - APAC 远程 Linux 内核、网络、云计算与开源软件工程岗位。启用前请复核来源条款。"
+        },
+        "refreshPolicy": {
+          "mode": "manual",
+          "minIntervalSeconds": 0,
+          "maxRecords": 350,
+          "maxPages": 1,
+          "requestsPerMinute": 10
+        }
+      },
+      "tags": [
+        "在华外企精选",
+        "企业官网",
+        "greenhouse",
+        "中国",
+        "Remote-APAC",
+        "Linux",
+        "Golang",
+        "Python"
+      ],
+      "coverage": "Canonical 官网公开职位（无服务端地区过滤，下载后本地按上海、北京、深圳、苏州、杭州、成都及 Remote-APAC 筛选；实测含北京/上海/深圳及 Home Based - APAC 岗位）。",
+      "checkedAt": "2026-11-28T00:45:00Z",
+      "evidenceUrls": [
+        "https://canonical.com/careers",
+        "https://boards-api.greenhouse.io/v1/boards/canonical/jobs?content=true"
+      ]
+    },
+    {
+      "source": {
+        "sourceId": "reviewed-coupang-official",
+        "name": "Coupang · 官网岗位",
+        "adapterId": "greenhouse",
+        "adapterVersion": "1",
+        "capabilities": [
+          "list-jobs"
+        ],
+        "runtime": [
+          "local-service",
+          "server"
+        ],
+        "entityType": "job-posting",
+        "enabled": false,
+        "status": "needs-review",
+        "entryUrl": "https://boards-api.greenhouse.io/v1/boards/coupang/jobs?content=true",
+        "options": {
+          "boardToken": "coupang",
+          "companyName": "Coupang"
+        },
+        "remoteFilters": [],
+        "endpointPolicy": {
+          "allowedHosts": [
+            "boards-api.greenhouse.io"
+          ],
+          "allowedPathPrefixes": [
+            "/v1/boards/coupang/jobs"
+          ],
+          "requireHttps": true,
+          "allowRedirects": false,
+          "maxRedirects": 0
+        },
+        "attribution": {
+          "label": "Coupang careers · greenhouse",
+          "homepageUrl": "https://www.coupang.jobs/en/",
+          "usage": "unknown",
+          "requiresAttribution": true,
+          "notes": "Coupang 官方 Greenhouse 公开职位列表，含上海、北京、杭州研发中心后端工程、数据科学与算法岗位。启用前请复核来源条款。"
+        },
+        "refreshPolicy": {
+          "mode": "manual",
+          "minIntervalSeconds": 0,
+          "maxRecords": 350,
+          "maxPages": 1,
+          "requestsPerMinute": 10
+        }
+      },
+      "tags": [
+        "在华外企精选",
+        "企业官网",
+        "greenhouse",
+        "中国",
+        "后端开发",
+        "Java",
+        "数据科学"
+      ],
+      "coverage": "Coupang 官网公开职位（无服务端地区过滤，下载后本地按上海、北京、深圳、苏州、杭州、成都及 Remote-APAC 筛选；实测含上海、北京、杭州研发岗位）。",
+      "checkedAt": "2026-11-28T00:45:00Z",
+      "evidenceUrls": [
+        "https://boards-api.greenhouse.io/v1/boards/coupang/jobs?content=true"
+      ]
+    },
+    {
+      "source": {
+        "sourceId": "reviewed-duolingo-official",
+        "name": "Duolingo 多邻国 · 官网岗位",
+        "adapterId": "greenhouse",
+        "adapterVersion": "1",
+        "capabilities": [
+          "list-jobs"
+        ],
+        "runtime": [
+          "local-service",
+          "server"
+        ],
+        "entityType": "job-posting",
+        "enabled": false,
+        "status": "needs-review",
+        "entryUrl": "https://boards-api.greenhouse.io/v1/boards/duolingo/jobs?content=true",
+        "options": {
+          "boardToken": "duolingo",
+          "companyName": "Duolingo"
+        },
+        "remoteFilters": [],
+        "endpointPolicy": {
+          "allowedHosts": [
+            "boards-api.greenhouse.io"
+          ],
+          "allowedPathPrefixes": [
+            "/v1/boards/duolingo/jobs"
+          ],
+          "requireHttps": true,
+          "allowRedirects": false,
+          "maxRedirects": 0
+        },
+        "attribution": {
+          "label": "Duolingo careers · greenhouse",
+          "homepageUrl": "https://careers.duolingo.com/",
+          "usage": "unknown",
+          "requiresAttribution": true,
+          "notes": "Duolingo 官方 Greenhouse 公开职位列表，含北京办公室软件工程、Android、产品设计与产品经理岗位。启用前请复核来源条款。"
+        },
+        "refreshPolicy": {
+          "mode": "manual",
+          "minIntervalSeconds": 0,
+          "maxRecords": 150,
+          "maxPages": 1,
+          "requestsPerMinute": 10
+        }
+      },
+      "tags": [
+        "在华外企精选",
+        "企业官网",
+        "greenhouse",
+        "中国",
+        "Android",
+        "软件开发",
+        "产品经理"
+      ],
+      "coverage": "Duolingo 官网公开职位（无服务端地区过滤，下载后本地按上海、北京、深圳、苏州、杭州、成都及 Remote-APAC 筛选；实测含北京办公室研发与产品岗位）。",
+      "checkedAt": "2026-11-28T00:45:00Z",
+      "evidenceUrls": [
+        "https://careers.duolingo.com/",
+        "https://boards-api.greenhouse.io/v1/boards/duolingo/jobs?content=true"
+      ]
+    },
+    {
+      "source": {
+        "sourceId": "reviewed-adyen-official",
+        "name": "Adyen · 官网岗位",
+        "adapterId": "greenhouse",
+        "adapterVersion": "1",
+        "capabilities": [
+          "list-jobs"
+        ],
+        "runtime": [
+          "local-service",
+          "server"
+        ],
+        "entityType": "job-posting",
+        "enabled": false,
+        "status": "needs-review",
+        "entryUrl": "https://boards-api.greenhouse.io/v1/boards/adyen/jobs?content=true",
+        "options": {
+          "boardToken": "adyen",
+          "companyName": "Adyen"
+        },
+        "remoteFilters": [],
+        "endpointPolicy": {
+          "allowedHosts": [
+            "boards-api.greenhouse.io"
+          ],
+          "allowedPathPrefixes": [
+            "/v1/boards/adyen/jobs"
+          ],
+          "requireHttps": true,
+          "allowRedirects": false,
+          "maxRedirects": 0
+        },
+        "attribution": {
+          "label": "Adyen careers · greenhouse",
+          "homepageUrl": "https://careers.adyen.com/",
+          "usage": "unknown",
+          "requiresAttribution": true,
+          "notes": "Adyen 官方 Greenhouse 公开职位列表，含上海办公室商业与客户管理岗位。启用前请复核来源条款。"
+        },
+        "refreshPolicy": {
+          "mode": "manual",
+          "minIntervalSeconds": 0,
+          "maxRecords": 250,
+          "maxPages": 1,
+          "requestsPerMinute": 10
+        }
+      },
+      "tags": [
+        "在华外企精选",
+        "企业官网",
+        "greenhouse",
+        "中国",
+        "金融科技"
+      ],
+      "coverage": "Adyen 官网公开职位（无服务端地区过滤，下载后本地按上海、北京、深圳、苏州、杭州、成都及 Remote-APAC 筛选；实测含上海办公室岗位）。",
+      "checkedAt": "2026-11-28T00:45:00Z",
+      "evidenceUrls": [
+        "https://careers.adyen.com/",
+        "https://boards-api.greenhouse.io/v1/boards/adyen/jobs?content=true"
       ]
     }
   ]

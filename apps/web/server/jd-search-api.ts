@@ -184,8 +184,9 @@ export async function jobSearchMiddleware(
       if (!sessions.cancelSearchStart) throw new JdExtractionError({ code: "service_unavailable", stage: "service", message: "本机服务尚不支持按启动标识结束搜索。" });
       send(response, 200, await sessions.cancelSearchStart(owner, input.data, body.requestId));
     } else if (body.action === "read" && typeof body.sessionId === "string" && /^[a-z\d_-]{16,200}$/i.test(body.sessionId)) {
+      if (body.resumeAfterLogin !== undefined && body.resumeAfterLogin !== true) { send(response, 400, { error: "登录恢复请求无效。" }); return; }
       if (!sessions.readSearch) throw new JdExtractionError({ code: "service_unavailable", stage: "service", message: "本机服务尚未加载搜索列表读取工具。" });
-      const result = await sessions.readSearch(owner, body.sessionId, operation.signal);
+      const result = await sessions.readSearch(owner, body.sessionId, operation.signal, runtime.embedded ? body.resumeAfterLogin : undefined);
       send(response, 200, { ...result, capturedAt: new Date().toISOString() });
     } else if (body.action === "live-batch-search") {
       const input = LiveBatchSearchInputSchema.safeParse(body.input);

@@ -22,6 +22,7 @@ import {
   projectResume,
   type JdMatchReport,
   type LlmConfig,
+  type PersonalStatement,
   type ProjectedResume,
 } from "@better-me/core";
 
@@ -127,6 +128,7 @@ async function mount(
   initialResume: ProjectedResume = demoResume,
   policy: (request: Request, index: number) => Response | Promise<Response> = () => response(report()),
   ocrPolicy?:(prompt:string,images:TaskImage[])=>CareerTaskModelOutput|Promise<CareerTaskModelOutput>,
+  personalStatements?: readonly PersonalStatement[],
 ) {
   const calls: Request[] = [];
   activeModelCalls=calls;
@@ -166,7 +168,7 @@ async function mount(
   const render = async (nextResume = currentResume, isOpen = true) => {
     currentResume = nextResume;
     await flush(() => root!.render(createElement(JdMatchModal, {
-      isOpen, workspaceKey:"synthetic-modal",resume: currentResume, llmConfig: config, initialText: jdText,
+      isOpen, workspaceKey:"synthetic-modal",resume: currentResume, personalStatements, llmConfig: config, initialText: jdText,
       onClose() { callbacks.closed += 1; }, onOpenConfig() {}, onOpenNetworkSettings() {},
       onImportResume() { callbacks.imported += 1; }, onEditResume() { callbacks.edited += 1; },
       onSaveOpportunity(draft) { saved.push(draft); },
@@ -335,8 +337,13 @@ test("返回示例简历立即清除旧报告与复制入口，不再显示个�
 });
 
 test("关闭重开按完整资料只读恢复既有报告，不恢复发送授权或新增调用",async()=>{
-  const {calls,wire,render}=await mount(personalResume);
-  await click("授权当前简历并生成报告");await waitUntil(()=>text().includes("合成材料参考结果"));
+  const statement: PersonalStatement = {
+    id: "confirmed-tests", kind: "user_statement", text: "我复查了测试环境中的告警输入校验。", taskId: "synthetic-fact-task", approvedAt: "2026-11-25T00:00:00.000Z",
+    evidence: [{ id: "synthetic-answer", hash: "synthetic-hash", label: "本人确认", kind: "user_statement", excerpt: "我复查了测试环境中的告警输入校验。" }],
+  };
+  const {calls,wire,render}=await mount(personalResume,undefined,undefined,[statement]);
+  await click("授权简历和已确认陈述并生成报告");await waitUntil(()=>text().includes("合成材料参考结果"));
+  assert.ok(calls[0]!.prompt.includes(statement.text));
   const writes=wire.filter(row=>row.method==="POST").length;assert.equal(calls.length,1);
   await render(personalResume,false);await render(personalResume,true);
   await waitUntil(()=>text().includes("已读取本机已有报告"));

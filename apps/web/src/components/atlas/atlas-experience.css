@@ -85,9 +85,8 @@
 .atlas-experience [hidden] { display: none !important; }
 .atlas-experience .atlas-filter-pills button { height: 26px; font-size: 11px; padding-inline: 9px; }
 .atlas-experience .atlas-collapsed-filter-summary { animation: none; }
-.atlas-experience[data-pane-layout="wide"] .atlas-job-list { padding: 5px 9px; gap: 3px; scrollbar-width: thin; scrollbar-color: var(--color-line) transparent; contain: layout style paint; transform: translateZ(0); overscroll-behavior: contain; }
-.atlas-experience[data-pane-layout="wide"] .atlas-job-card-row { contain: layout style; content-visibility: auto; contain-intrinsic-block-size: auto 108px; }
-.atlas-experience .atlas-job-list.is-scrolling .atlas-job-card-row { pointer-events: none; }
+.atlas-experience[data-pane-layout="wide"] .atlas-job-list { padding: 5px 9px; gap: 3px; scrollbar-width: thin; scrollbar-color: var(--color-line) transparent; overscroll-behavior: contain; }
+.atlas-experience[data-pane-layout="wide"] .atlas-job-card-row { contain: layout style; }
 .atlas-experience .atlas-job-card { animation: none; }
 .atlas-experience[data-pane-layout="wide"] .atlas-job-card { padding: 13px 12px !important; row-gap: 5px !important; border-radius: 11px !important; animation: none; transition: background-color 140ms var(--atelier-ease, cubic-bezier(.23, 1, .32, 1)), border-color 140ms var(--atelier-ease, cubic-bezier(.23, 1, .32, 1)); }
 .atlas-experience[data-pane-layout="wide"] .atlas-company-line { font-size: 11px; line-height: 1.4; }
@@ -197,4 +196,58 @@
   .atlas-experience .atlas-view-controls button { min-height: 36px; padding-inline: 11px; }
   .atlas-experience .atlas-filter-pills button { min-height: 36px; }
   .atlas-experience .atlas-pager button { min-height: 40px; }
+}
+
+/* Keep empty-address overlay centered between top scene toolbar and bottom zoom HUD, never stretching over either. */
+.atlas-workspace.atlas-experience[data-pane-layout] .atlas-scene > .atlas-map-empty-overlay {
+  flex: none;
+  top: calc(50% - 16px);
+  left: 50%;
+  right: auto;
+  bottom: auto;
+  transform: translate(-50%, -50%);
+  width: min(300px, calc(100% - 36px));
+  height: fit-content;
+  max-height: calc(100% - 140px);
+  overflow: auto;
+  align-content: center;
+  padding: 12px 16px;
+  gap: 6px;
+}
+.atlas-workspace.atlas-experience[data-pane-layout] .atlas-scene > .atlas-map-empty-overlay > .atlas-illustration {
+  width: 84px;
+  margin: -4px auto -2px;
+}
+
+/* Prevent narrow mobile Atlas search tool buttons ("采集工具") from clipping off the right edge. */
+.atlas-workspace.atlas-experience.atlas-command-center[data-pane-layout="narrow"] .atlas-search-utilities,
+.atlas-workspace.atlas-experience.atlas-command-center[data-pane-layout="narrow"] .atlas-search-tools {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  gap: 6px;
+}
+.atlas-workspace.atlas-experience.atlas-command-center[data-pane-layout="narrow"] .atlas-search-tools > button,
+.atlas-workspace.atlas-experience.atlas-command-center[data-pane-layout="narrow"] .atlas-search-tools > .atlas-toolbar-menu > summary {
+  max-width: 100%;
+  padding: 6px 9px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.atlas-workspace.atlas-experience.atlas-command-center[data-pane-layout="narrow"] .atlas-operations-menu > .atlas-toolbar-popover {
+  left: auto;
+  right: 0;
+  max-width: calc(100vw - 24px);
+}
+
+/* Keep bottom Atlas job cards scrollable past the bottom-right Agent pet launcher. */
+.atlas-workspace.atlas-experience[data-pane-layout="wide"] .atlas-job-list,
+.atlas-workspace.atlas-experience[data-pane-layout="medium"] .atlas-job-list,
+.atlas-workspace.atlas-experience .atlas-live-harvest-results {
+  padding-bottom: 112px;
+}
+.atlas-workspace.atlas-experience[data-pane-layout="narrow"] .atlas-job-list {
+  padding-bottom: 72px;
 }

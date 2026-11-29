@@ -1,5 +1,7 @@
 import { HarvestJournalError, type JournalStorage, type JournalTable, type JournalTransaction } from "./harvest-journal-store";
 import { JournalRunRowSchema } from "./harvest-journal-schema";
+import { isAllowedAtlasOrigin, isAtlasSessionAuth } from "./preview-origin";
+import { currentPrincipal } from "../../lib/identity";
 
 const DATABASE = "better-me-atlas-harvest-v1";
 const VERSION = 2;
@@ -44,18 +46,22 @@ function upgradeJournal(database: IDBDatabase, transaction: IDBTransaction, oldV
   };
 }
 
-import { atlasPreviewOrigin } from './preview-origin';
 export async function harvestConnectionScope(endpoint: string, token: string): Promise<string> {
   let url: URL;
   try { url = new URL(endpoint); } catch { throw new HarvestJournalError("unsupported", "采集恢复只支持有效的本机岗位服务地址。"); }
-  if (!["http:", "https:"].includes(url.protocol) || (!["localhost", "127.0.0.1", "[::1]"].includes(url.hostname) && url.origin !== atlasPreviewOrigin())
+  if (!isAllowedAtlasOrigin(url)
     || url.username || url.password || url.pathname !== "/" || url.search || url.hash
     || !token.trim() || token.length > 4096 || /[\r\n\0]/.test(token)) {
-    throw new HarvestJournalError("unsupported", "采集恢复需要已授权的本机根地址与有效令牌。");
+    throw new HarvestJournalError("unsupported", "采集恢复需要已授权的本机或同源 HTTPS 服务根地址与有效令牌。");
   }
   if (!globalThis.crypto?.subtle) throw new HarvestJournalError("unsupported", "当前浏览器无法安全隔离采集记录，请使用支持 Web Crypto 的安全页面。");
   // Match service-client's actual Authorization identity, not the raw text field.
-  const material = JSON.stringify(["better-me-atlas-harvest-v1", url.origin, `Bearer ${token.trim()}`]);
+  // Under Docker/OIDC sessionAuth mode, isolate IndexedDB records by authenticated principal ID.
+  const trimmedToken = token.trim();
+  const authIdentity = isAtlasSessionAuth(url, trimmedToken)
+    ? `session:${currentPrincipal()?.id ?? "anonymous"}`
+    : `Bearer ${trimmedToken}`;
+  const material = JSON.stringify(["better-me-atlas-harvest-v1", url.origin, authIdentity]);
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(material));
   return [...new Uint8Array(digest)].map(value => value.toString(16).padStart(2, "0")).join("");
 }

@@ -362,26 +362,31 @@ test("experience controls hide inactive filters, clear search immediately and sw
   assert.equal(dom.document.querySelectorAll('[aria-label="岗位工作区并行状态"] [data-lane]').length, 4);
 });
 
-test("top filters open independently without expanding unrelated source documentation", async () => {
+test("settings open the filters and keep the other sections directly reachable", async () => {
   await render();
-  const more = dom.document.querySelector("details.atlas-more")!;
   const mounts = mapMounts;
-  assert.equal(more.hasAttribute("open"), false);
-  await act(async () => { button("筛选与设置").click(); });
-  assert.equal(more.hasAttribute("open"), false, "filtering does not expand collection documentation");
-  const filters = dom.document.querySelector(".atlas-filters")!;
-  assert.ok(filters);
-  assert.equal(filters.closest("details.atlas-more"), null);
-  assert.equal(filters.getAttribute("id"), button("筛选与设置").getAttribute("aria-controls"));
-  // Native browsers dispatch toggle after React changes the open attribute.
-  // Deliver that platform event explicitly rather than rely on happy-dom timing.
-  await act(async () => { more.dispatchEvent(new dom.Event("toggle")); });
-  await act(async () => { button("筛选与设置").click(); });
+  await act(async () => { button("筛选与设置").focus(); button("筛选与设置").click(); });
+  const dialog = dom.document.querySelector<HTMLDialogElement>("dialog#atlas-settings-dialog[open]")!;
+  const filters = dialog.querySelector("#atlas-settings-filters")!;
+  assert.equal(dialog.id, button("筛选与设置").getAttribute("aria-controls"));
+  assert.equal(dom.document.activeElement, filters);
+  assert.equal(filters.querySelector('[aria-label="筛选关键词"]')?.closest("dialog"), dialog);
+  assert.ok(filters.querySelector('[aria-label="设置中的工作国家或地区"]'));
+  assert.ok(filters.querySelector(".atlas-filters"));
+  assert.ok(dialog.querySelector("#atlas-settings-status .atlas-activity-rail"));
+  assert.ok(dialog.querySelector("#atlas-settings-platforms .atlas-platform-search-inline"));
+  assert.equal(dialog.querySelectorAll('.atlas-settings-navigation button').length, 4);
+  await flush(() => changeInput(filters.querySelector<HTMLInputElement>('[aria-label="筛选关键词"]')!, "C#"));
+  assert.equal(dom.document.querySelector<HTMLInputElement>('[aria-label="搜索地图岗位"]')?.value, "C#");
+  await act(async () => dialog.querySelector<HTMLButtonElement>('[aria-controls="atlas-settings-platforms"]')!.click());
+  assert.equal(dom.document.activeElement?.id, "atlas-settings-platforms");
+  assert.equal(dialog.querySelector("#atlas-settings-filters"), filters, "section navigation keeps controls mounted");
+  await act(async () => dialog.querySelector<HTMLButtonElement>('[aria-label="关闭筛选与设置"]')!.click());
   assert.equal(button("筛选与设置").getAttribute("aria-expanded"), "false");
-  assert.equal(dom.document.querySelector(".atlas-filters"), null);
-  assert.equal(more.hasAttribute("open"), false, "the source disclosure remains independently closed");
-  assert.equal(mapMounts, mounts, "collapsing advanced controls keeps the existing map");
+  assert.equal(dom.document.activeElement, button("筛选与设置"));
+  assert.equal(mapMounts, mounts);
 });
+
 
 test("settings use a modal surface without remounting the map or clearing the current search", async () => {
   await render();
@@ -453,36 +458,21 @@ test("a failed refresh retains confirmed indexed jobs instead of presenting an e
   assert.equal(dom.document.querySelector('.atlas-activity-rail [data-lane="index"]')?.getAttribute("data-state"), "attention");
 });
 
-test("manual source disclosure closes its own panels without collapsing independent filters", async () => {
+test("the toolbar and zero-match shortcuts open the same platform section", async () => {
   await render();
-  const more = () => dom.document.querySelector("details.atlas-more")!;
-  const activate = async (detail: number) => {
-    const summary = more().querySelector("summary")!;
-    const click = new dom.MouseEvent("click", { bubbles: true, cancelable: true, detail });
-    await act(async () => { summary.dispatchEvent(click); });
-    assert.equal(click.defaultPrevented, true, "one controlled state change replaces the native toggle");
-  };
-  await activate(0);
-  assert.equal(more().hasAttribute("open"), true, "the native keyboard-style click opens the disclosure");
-  await act(async () => { button("筛选与设置").click(); });
-  await act(async () => { more().dispatchEvent(new dom.Event("toggle")); button("筛选与设置").click(); });
-  assert.equal(more().hasAttribute("open"), true, "an intentional manual open survives a child panel's close");
-  await act(async () => { button("筛选与设置").click(); button("全网平台").click(); });
-  assert.equal(button("筛选与设置").getAttribute("aria-expanded"), "true");
-  assert.equal(button("全网平台").getAttribute("aria-expanded"), "true");
-  await activate(0);
-  assert.equal(more().hasAttribute("open"), false);
-  assert.equal(button("筛选与设置").getAttribute("aria-expanded"), "true");
-  assert.ok(dom.document.querySelector(".atlas-filters"));
-  assert.equal(button("全网平台").getAttribute("aria-expanded"), "false");
-  await activate(1);
-  assert.equal(more().hasAttribute("open"), true, "pointer activation uses the same single toggle");
-  await activate(1);
-  assert.equal(more().hasAttribute("open"), false);
-  await act(async () => { button("全网平台").click(); more().dispatchEvent(new dom.Event("toggle")); });
-  await act(async () => { button("全网平台").click(); });
-  assert.equal(more().hasAttribute("open"), false, "platform-only programmatic opening also does not latch");
+  await act(async () => button("全网平台").click());
+  const dialog = () => dom.document.querySelector<HTMLDialogElement>("dialog#atlas-settings-dialog[open]")!;
+  const close = () => dialog().querySelector<HTMLButtonElement>('[aria-label="关闭筛选与设置"]')!.click();
+  assert.equal(dom.document.activeElement?.id, "atlas-settings-platforms");
+  assert.ok(dialog().querySelector("#atlas-settings-filters .atlas-filters"));
+  await act(async () => close());
+  await flush(() => changeInput(dom.document.querySelector<HTMLInputElement>('[aria-label="搜索地图岗位"]')!, "no-test-match-489-058"));
+  await waitFor(() => Boolean(dom.document.querySelector(".atlas-live-quick-search button")), "zero-match platform actions");
+  await act(async () => button("打开采集面板，按平台读取").click());
+  assert.equal(dom.document.activeElement?.id, "atlas-settings-platforms");
+  assert.match(dialog().querySelector(".atlas-platform-search-scope")?.textContent ?? "", /no-test-match-489-058/);
 });
+
 
 test("selecting an exact map location filters its jobs while the map keeps the complete search", async () => {
   const location = await renderOfficeMap();
@@ -2043,6 +2033,7 @@ test("resume prefill bar displays smart keywords from active resume and pre-fill
     },
     summary: "精通 React 与 Node.js 构建高可用分布式架构",
     skills: [
+      { name: "全栈技术专家", level: "expert", keywords: [] },
       { name: "React", level: "master", keywords: ["Next.js"] },
       { name: "TypeScript", level: "expert", keywords: [] },
     ],
@@ -2052,27 +2043,34 @@ test("resume prefill bar displays smart keywords from active resume and pre-fill
   };
 
   await render(true, true, mockResume);
-  const prefillBar = dom.document.querySelector(".atlas-resume-prefill-bar");
-  assert.ok(prefillBar, "Resume prefill bar should be rendered");
+  await act(async () => { button("筛选与设置").click(); });
+  const dialog = dom.document.querySelector("dialog.atlas-workspace-controls[open]")!;
+  const requestsBeforePrefill = fetcher.mock.callCount();
+  const prefillBar = dialog.querySelector(".atlas-resume-prefill-bar")!;
+  assert.ok(prefillBar, "Resume prefill is reachable in the settings dialog");
 
-  const prefillBtn = dom.document.querySelector<HTMLButtonElement>(".atlas-prefill-btn");
+  const prefillBtn = prefillBar.querySelector<HTMLButtonElement>(".atlas-prefill-btn");
   assert.ok(prefillBtn, "Prefill button exists");
   await flush(() => prefillBtn!.click());
 
   const searchInput = dom.document.querySelector<HTMLInputElement>('input[aria-label="搜索地图岗位"]')!;
   assert.equal(searchInput.value, "全栈技术专家");
+  assert.match(prefillBar.querySelector('[role="status"]')?.textContent ?? "", /全栈技术专家/);
 
   const provinceSelect = dom.document.querySelector<HTMLSelectElement>('[aria-label="工作省份"]')!;
   assert.equal(provinceSelect.value, "11");
 
   const chipButtons = [...dom.document.querySelectorAll<HTMLButtonElement>(".atlas-chip-btn")];
   assert.ok(chipButtons.length >= 2, "Expected at least 2 recommendation chips");
+  assert.equal(chipButtons.filter(chip => chip.textContent?.trim() === "全栈技术专家").length, 1);
 
   const reactChip = chipButtons.find(btn => btn.textContent?.includes("React"));
   assert.ok(reactChip, "React chip found");
+  assert.equal(reactChip.getAttribute("aria-pressed"), "false");
   await flush(() => reactChip!.click());
   assert.equal(searchInput.value, "React");
-  assert.equal(fetcher.mock.callCount(), 0, "prefill and skill chips are local filters only");
+  assert.equal(reactChip.getAttribute("aria-pressed"), "true");
+  assert.equal(fetcher.mock.callCount(), requestsBeforePrefill, "prefill and skill chips are local filters only");
 });
 
 test("the command area can fold while keeping map mounted and restoring the same search criteria", async () => {
@@ -2085,6 +2083,8 @@ test("the command area can fold while keeping map mounted and restoring the same
   await act(async () => { button("筛选与设置").click(); });
   const controls = dom.document.querySelector<HTMLDialogElement>('dialog.atlas-workspace-controls')!;
   assert.equal(controls.open, true);
+  assert.equal(controls.querySelector(".atlas-resume-prefill-bar"), null, "there is no prefill section without résumé data");
+  assert.deepEqual([...controls.querySelectorAll(".atlas-data-controls summary")].map(summary => summary.textContent?.trim()), ["索引工具", "地图与连接"]);
   assert.equal(mapMounts, mounted);
   await act(async () => { controls.querySelector<HTMLButtonElement>('[aria-label="关闭筛选与设置"]')!.click(); });
   assert.equal(dom.document.querySelector('dialog.atlas-workspace-controls'), null);
@@ -2207,7 +2207,7 @@ test("a mixed collection preserves confirmed official jobs in the default map an
   after.sources = [before.sources[0]!];
   after.listings[0]!.sourceId = after.sources[0]!.sourceId;
   const jobId = after.jobs[0]!.id;
-  let syncs = 0, captures = 0;
+  let syncs = 0, captures = 0, accountChecks = 0;
   installWorkspaceFetch(async (url, init) => {
     const path = new URL(String(url), dom.location.href).pathname;
     if (path === "/api/v1/dataset/export") return sourceResponse(syncs ? after : before);
@@ -2216,6 +2216,11 @@ test("a mixed collection preserves confirmed official jobs in the default map an
       const receipt = sourceReceipt(JSON.parse(String(init?.body)).scope);
       return sourceResponse({ ...receipt, run: { ...receipt.run, status: "completed",
         summary: { records: 1, added: 1, changed: 0, unchanged: 0, pages: 1, partial: false, confirmedJobIds: [jobId] } } });
+    }
+    if (path === "/api/jd/embedded-accounts") {
+      assert.deepEqual(JSON.parse(String(init?.body)), { action: "list" });
+      accountChecks++;
+      return new Response(null, { status: 501 });
     }
     assert.equal(path, "/api/jd/search-session");
     assert.equal(JSON.parse(String(init?.body)).action, "live-batch-search-stream");
@@ -2237,6 +2242,12 @@ test("a mixed collection preserves confirmed official jobs in the default map an
   assert.match(dom.document.querySelector(".atlas-results-heading h2")!.textContent!, /本轮已入库岗位.*1/);
   assert.deepEqual(mapProps?.buckets.flatMap(bucket => bucket.jobIds), [jobId]);
   assert.match(dom.document.querySelector(".atlas-harvest-progress")!.textContent!, /登录/);
+  const gate = dom.document.querySelector(".atlas-intervene-banner")!;
+  assert.match(gate.textContent!, /后台采集已暂停.*BetterMe 桌面版/);
+  assert.doesNotMatch(gate.textContent!, /置顶本轮招聘窗口|已完成，继续上次采集/);
+  await flush(() => button("手动导入岗位").click());
+  await waitFor(() => Boolean(dom.document.querySelector(".recruitment-accounts-dialog")), "manual import stays in the workspace");
+  assert.equal(accountChecks, 1);
 });
 
 test("an office selection disappears with its pin after a newer index removes its coordinates", async () => {
@@ -2309,4 +2320,98 @@ test("a nearby company's open-office action scopes the query to confirmed job an
   assert.deepEqual(mapProps!.buckets[0]!.locationIds, [office.id]);
   assert.ok(jobCard(job.title.value));
   assert.equal(dom.document.querySelector<HTMLInputElement>('[aria-label="搜索地图岗位"]')?.value, "");
+});
+
+test("MNC views, persistent region/country sub-filters, signal filters and honest empty controller state work end to end", async () => {
+  const data = createAtlasDemo();
+  // Enrich a subset of jobs with explicit foreign decision signals and APAC remote eligibility.
+  const shanghaiSe = data.jobs[0]!; // SE controller, CN-SH
+  shanghaiSe.description += "\nFull-time, permanent role. Hybrid 3 days in office. Report directly to a global manager at our Shanghai R&D center.";
+  const shenzhenUs = data.jobs[2]!; // US controller, CN-GD
+  shenzhenUs.title.value = "AI 平台工程师（外包）";
+  shenzhenUs.description += "\n本岗位性质为人力外包，驻场办公。";
+  const singaporeSg = data.jobs[11]!; // SG controller, SG
+  singaporeSg.workMode = "remote";
+  singaporeSg.remoteEligibleRegions = ["China", "APAC"];
+  singaporeSg.description += "\nPermanent remote role collaborating daily with global teams.";
+  const seattleUs = data.jobs[16]!; // US controller, US
+  seattleUs.workMode = "remote";
+  seattleUs.remoteEligibleRegions = ["US Only"];
+
+  installWorkspaceFetch(async () => sourceResponse(AtlasDatasetSchema.parse(data)));
+  await render(true, false);
+  await connectFixture();
+
+  // 1. 在华外企 view: domestic locations AND verified non-mainland controllers (SE, US, DE, FR, HK in China + HK).
+  await flush(() => button("在华外企").click());
+  const chinaMncCount = dom.document.querySelectorAll(".atlas-job-card").length;
+  assert.equal(chinaMncCount, 6, "5 mainland foreign-controller jobs + 1 HK foreign-controller job in domestic market");
+  assert.ok(dom.document.querySelector('[aria-label="外企控股地区"]'), "region group sub-filters appear under 在华外企");
+
+  // 2. Clicking a region group (欧企) narrows results AND keeps region + country pills visible!
+  await flush(() => button("欧企").click());
+  assert.equal(dom.document.querySelectorAll(".atlas-job-card").length, 3, "SE, DE, FR in China");
+  assert.ok(button("美企"), "region pills must stay visible after selecting a region group");
+  assert.ok(button("欧企").classList.contains("active"));
+  assert.ok(button("德国"), "country pills must stay visible after selecting a region group");
+
+  // 3. Clicking a specific country (德国) keeps BOTH region group and country pills visible (fixes disappearing quirk).
+  await flush(() => button("德国").click());
+  assert.equal(dom.document.querySelectorAll(".atlas-job-card").length, 1);
+  assert.ok(button("德国").classList.contains("active"));
+  assert.ok(button("欧企"), "region pills stay visible after selecting a specific country");
+  assert.ok(button("美国"), "other country pills stay visible after selecting a specific country");
+
+  // Toggle 德国 off returns to all 在华外企 without closing sub-filter bar.
+  await flush(() => button("德国").click());
+  assert.equal(dom.document.querySelectorAll(".atlas-job-card").length, 6);
+
+  // 4. Signal quick-filters inside #atlas-quick-filters.
+  const toggleFilters = () => dom.document.querySelector<HTMLButtonElement>('[aria-controls="atlas-quick-filters"]')!;
+  await act(async () => { toggleFilters().click(); });
+  await flush(() => button("排除外包").click());
+  assert.equal(dom.document.querySelectorAll(".atlas-job-card").length, 5, "excludes contractor role");
+  await flush(() => button("仅正编").click());
+  assert.equal(dom.document.querySelectorAll(".atlas-job-card").length, 1, "matches only explicit FTE in 在华外企");
+  await flush(() => button("混合办公").click());
+  await flush(() => button("英文环境").click());
+  await flush(() => button("研发中心").click());
+  assert.equal(dom.document.querySelectorAll(".atlas-job-card").length, 1);
+  assert.match(dom.document.querySelector(".atlas-job-card")!.textContent!, /混合·3天到岗/);
+
+  // Collapsed summary shows active filter pills and resets cleanly.
+  await act(async () => { toggleFilters().click(); });
+  assert.match(dom.document.querySelector(".atlas-collapsed-filter-summary")!.textContent!, /仅正编/);
+  assert.match(dom.document.querySelector(".atlas-collapsed-filter-summary")!.textContent!, /混合办公/);
+  await flush(() => button("重置").click());
+  assert.equal(dom.document.querySelectorAll(".atlas-job-card").length, 22);
+
+  // 5. 可远程 APAC view: foreign controller + remote + China/APAC eligibility (excludes US-only remote).
+  await flush(() => button("可远程 APAC").click());
+  assert.equal(dom.document.querySelectorAll(".atlas-job-card").length, 1);
+  assert.match(dom.document.querySelector(".atlas-job-card")!.textContent!, /Platform Engineer/);
+
+  // 6. 海外岗位 view: overseas work locations only.
+  await flush(() => button("海外岗位").click());
+  const overseasCount = dom.document.querySelectorAll(".atlas-job-card").length;
+  assert.equal(overseasCount, 11, "11 overseas jobs outside CN/HK/MO/TW");
+  await flush(() => button("海外岗位").click());
+  assert.equal(dom.document.querySelectorAll(".atlas-job-card").length, 22);
+});
+
+test("MNC view shows honest missing-evidence copy when snapshot has zero verified controllers", async () => {
+  const data = searchFixture(false); // all companies have verification: "unknown"
+  installWorkspaceFetch(async () => sourceResponse(data));
+  await render(true, false);
+  await connectFixture();
+  await flush(() => button("在华外企").click());
+  assert.equal(dom.document.querySelectorAll(".atlas-job-card").length, 0);
+  assert.match(
+    dom.document.querySelector(".atlas-mnc-empty-note")?.textContent ?? "",
+    /缺控股来源证据，不能按品牌或工作地点猜测/,
+  );
+  assert.match(
+    dom.document.querySelector(".atlas-empty-controller-evidence")?.textContent ?? "",
+    /缺控股来源证据，不能按品牌或工作地点猜测/,
+  );
 });

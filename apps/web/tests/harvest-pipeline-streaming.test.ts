@@ -110,6 +110,7 @@ test("commits the first SSE card batch while a later keyword is still harvesting
   const data = createAtlasDemo();
   let imports = 0;
   let requests = 0;
+  const browserModes: unknown[] = [];
   const client = {
     snapshot: async () => ({ ...data, revision: data.revision + imports }),
     previewReviewedCards: async (input: { expectedRevision: number }) => ({ expectedRevision: input.expectedRevision, previewFingerprint: "synthetic" }),
@@ -122,6 +123,7 @@ test("commits the first SSE card batch while a later keyword is still harvesting
   globalThis.fetch = async (_input, init) => {
     const request = JSON.parse(String(init?.body));
     assert.equal(request.action, "live-batch-search-stream");
+    browserModes.push(request.input?.browserMode);
     if (++requests === 2) {
       secondKeywordStarted.resolve();
       await heldKeyword.promise;
@@ -142,6 +144,7 @@ test("commits the first SSE card batch while a later keyword is still harvesting
     globalThis.fetch = originalFetch;
   }
   assert.equal(imports, 1, "progress, provider-result and final receipt must not import the same card again");
+  assert.deepEqual(browserModes, Array.from({ length: requests }, () => "managed-background"));
 });
 
 function capture(index: number) {

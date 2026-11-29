@@ -1,9 +1,38 @@
+import { readRuntimeConnection, SESSION_AUTH_TOKEN } from "../../lib/runtime-connection";
+
 export function atlasPreviewOrigin(): string | undefined {
   const configured = import.meta.env?.DEV && import.meta.env?.VITE_ATLAS_PREVIEW_ORIGIN;
   const origin = globalThis.location?.origin;
   if (configured && origin && [configured, 'http://localhost:5173'].includes(origin)) return origin;
 }
 
+export function currentAtlasPageOrigin(): string | undefined {
+  try {
+    const origin = (typeof window !== "undefined" ? window.location?.origin : undefined) ?? globalThis.location?.origin;
+    return origin && origin !== "null" ? origin : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function isAllowedAtlasOrigin(url: URL): boolean {
+  if (!["http:", "https:"].includes(url.protocol)) return false;
+  if (["127.0.0.1", "localhost", "[::1]"].includes(url.hostname)) return true;
+  const previewOrigin = atlasPreviewOrigin();
+  if (previewOrigin && url.origin === previewOrigin) return true;
+  const runtimeOrigin = readRuntimeConnection()?.origin;
+  if (runtimeOrigin && url.origin === runtimeOrigin) return true;
+  const pageOrigin = currentAtlasPageOrigin();
+  if (url.protocol === "https:" && pageOrigin && url.origin === pageOrigin) return true;
+  return false;
+}
+
+export function isAtlasSessionAuth(url: URL, token: string): boolean {
+  const runtime = readRuntimeConnection();
+  return token === SESSION_AUTH_TOKEN && Boolean(runtime?.sessionAuth && url.origin === runtime.origin);
+}
+
 export function atlasAuthHeaders(url: URL, token: string): Record<string, string> {
+  if (isAtlasSessionAuth(url, token)) return {};
   return url.origin === atlasPreviewOrigin() ? { 'X-Atlas-Preview': url.origin, 'X-Atlas-Ticket': token } : { Authorization: `Bearer ${token}` };
 }

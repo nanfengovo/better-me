@@ -302,7 +302,7 @@ export function extractJobSearchCards(
   const stopped = (status: JobSearchCaptureStatus, warning: string): JobSearchCaptureResult => ({ ...base, status, partial: status !== "empty", warnings: [warning,
     ...(status === "unknown_layout" && diagnostic.parserCounts ? [searchDiagnosticWarning(snapshot, platform, diagnostic.parserCounts)] : [])] });
   if (!snapshot || typeof snapshot.html !== "string" || typeof snapshot.title !== "string") return stopped("unknown_layout", "搜索快照格式无效，未确认结果数量。");
-  if (snapshot.oversized || new TextEncoder().encode(snapshot.html).byteLength > MAX_HTML_BYTES) return stopped("oversized", "搜索快照超出单页读取上限，未确认结果数量。");
+  if (snapshot.oversized || Buffer.byteLength(snapshot.html, "utf8") > MAX_HTML_BYTES) return stopped("oversized", "搜索快照超出单页读取上限，未确认结果数量。");
   if (platform === "智联招聘") return extractZhaopinSearchCards(snapshot, options.limit ?? MAX_CARDS);
   let page: URL;
   try {

@@ -37,6 +37,8 @@ export type BrowserSessionInspection = {
   snapshotState: "ready" | "navigation_in_progress" | "failed" | "oversized";
   pageLoad: BrowserPageLoad;
   gate?: "login_required" | "verification_required";
+  /** An official embedded navigation established the gate without a readable DOM snapshot. */
+  navigationGate?: "login_required" | "verification_required";
   resources: Array<{
     host: string; type: string; outcome: "blocked_by_tool" | "load_failed" | "http_error";
     detail: "unknown" | "blocked_by_tool" | "cancelled" | "dns" | "proxy" | "connection" | "tls" | "timeout" | "http" | "other";
@@ -910,7 +912,7 @@ function nativeBackend(platform: "猎聘" | "BOSS直聘" | "51JOB"): JobSessionB
     start: async (...args) => (await load()).start(...args),
     startSearch: async (...args) => (await load()).startSearch(...args),
     read: async (...args) => (await load()).read(...args),
-    readSearch: async (...args) => (await load()).readSearch(...args),
+    readSearch: async (owner, id, signal) => (await load()).readSearch(owner, id, signal),
     inspect: async (...args) => (await load()).inspect(...args),
     focus: async (...args) => (await load()).focus(...args),
     extend: async (...args) => (await load()).extend(...args),

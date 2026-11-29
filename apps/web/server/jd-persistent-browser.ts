@@ -17,7 +17,7 @@ export type PersistentJobBrowserOptions = {
   inspectProfileOccupancies?: (profileDirectories: readonly string[]) => Promise<Array<"clear" | "occupied" | "unknown">>;
   allowedResource: (input: string, platform: JobPlatform, resourceType?: string) => boolean;
 };
-export type PersistentJobPageOptions = { signal?: AbortSignal; targetUrl?: string; acquisition?: PersistentJobPageAcquisitionObserver };
+export type PersistentJobPageOptions = { signal?: AbortSignal; targetUrl?: string; acquisition?: PersistentJobPageAcquisitionObserver; background?: boolean };
 export type PersistentJobPage = {
   page: Page;
   context: BrowserContext;
@@ -77,6 +77,7 @@ type Slot = {
   platform: JobPlatform;
   profileDirectory: string;
   proxyUrl?: string;
+  headless: boolean;
   ready: Promise<ContextState>;
   initialized: boolean;
   state?: ContextState;
@@ -237,9 +238,10 @@ export function createPersistentJobBrowser(options: PersistentJobBrowserOptions)
       ];
       const context = await (options.launch ?? chromium.launchPersistentContext.bind(chromium))(slot.profileDirectory, {
         channel: isTestLaunch ? "msedge" : (process.platform === "win32" ? "msedge" : "chrome"),
-        headless: process.platform === "linux" && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY,
+        headless: slot.headless,
         timeout: 12_000,
-        serviceWorkers: isTestLaunch ? "block" : "allow",
+        // S3: Enforce serviceWorkers:"block" and WebSocket blocking unconditionally in production too.
+        serviceWorkers: "block",
         acceptDownloads: false,
         locale: "zh-CN",
         ...(slot.proxyUrl ? { proxy: { server: slot.proxyUrl, bypass: "<-loopback>" } } : { args: defaultArgs }),
@@ -258,9 +260,7 @@ export function createPersistentJobBrowser(options: PersistentJobBrowserOptions)
         retire(slot, unavailable("专用浏览器窗口已经关闭，请重新打开岗位。"));
       });
       if (slot.retired) throw slot.reason;
-      if (isTestLaunch) {
-        await context.routeWebSocket("**/*", (socket) => socket.close());
-      }
+      await context.routeWebSocket("**/*", (socket) => socket.close());
       await context.route("**/*", async (route) => {
         try {
           const request = route.request();
@@ -291,11 +291,11 @@ export function createPersistentJobBrowser(options: PersistentJobBrowserOptions)
     }
   }
 
-  function newSlot(platform: JobPlatform, proxyUrl?: string): Slot {
+  function newSlot(platform: JobPlatform, headless: boolean, proxyUrl?: string): Slot {
     const details = platformDetails(platform);
     // The platform is selected from fixed names, never used as a filesystem path.
     const profileDirectory = path.join(rootDirectory, details.directory, "profile");
-    const slot: Slot = { platform, profileDirectory, proxyUrl, ready: undefined!, initialized: false, waiters: 0, retired: false, retirementListeners: new Set() };
+    const slot: Slot = { platform, profileDirectory, proxyUrl, headless, ready: undefined!, initialized: false, waiters: 0, retired: false, retirementListeners: new Set() };
     slots.set(platform, slot);
     initializing.add(slot);
     slot.ready = initialize(slot).finally(() => { initializing.delete(slot); });
@@ -323,14 +323,31 @@ export function createPersistentJobBrowser(options: PersistentJobBrowserOptions)
   async function acquirePage(platform: JobPlatform, operation: NetworkOperation, settings: PersistentJobPageOptions = {}): Promise<PersistentJobPage> {
     platformDetails(platform);
     settings.signal?.throwIfAborted();
-    if (stopping || unconfirmedProfiles.has(platform) || closingAll || closing.has(platform) || [...unclosed].some((item) => item.platform === platform && item.retired) || [...draining].some((item) => item.platform === platform)
-      || [...initializing].some((item) => item.platform === platform && item.retired)) throw unavailable("专用浏览器正在关闭，请等待关闭完成后再打开岗位。");
     const target = new URL(settings.targetUrl ?? PLATFORMS[platform].origin);
     if (!options.allowedResource(target.href, platform)) throw unavailable("岗位来源不属于该专用浏览器的平台。");
     const route = operation.routeFor(target);
-    let slot = slots.get(platform);
-    if (slot && slot.proxyUrl !== route.proxyUrl) throw unavailable("该平台的专用浏览器仍使用打开时的网络设置；请先明确关闭该平台浏览器，再使用新网络设置重新打开。");
-    slot ??= newSlot(platform, route.proxyUrl);
+    const headless = settings.background === true || (process.platform === "linux" && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY);
+    const currentSlot = () => {
+      settings.signal?.throwIfAborted();
+      if (stopping || unconfirmedProfiles.has(platform) || closingAll || closing.has(platform) || [...unclosed].some((item) => item.platform === platform && item.retired) || [...draining].some((item) => item.platform === platform)
+        || [...initializing].some((item) => item.platform === platform && item.retired)) throw unavailable("专用浏览器正在关闭，请等待关闭完成后再打开岗位。");
+      const existing = slots.get(platform);
+      if (existing && existing.proxyUrl !== route.proxyUrl) throw unavailable("该平台的专用浏览器仍使用打开时的网络设置；请先明确关闭该平台浏览器，再使用新网络设置重新打开。");
+      return existing;
+    };
+    let slot = currentSlot();
+    if (slot && slot.headless !== headless) {
+      if (headless) throw unavailable("该平台已有可见的招聘专用窗口。请关闭该窗口后再后台采集。");
+      if (!slot.initialized || slot.waiters || slot.state?.pages.size !== 0) {
+        throw unavailable("该平台正在后台采集，请等待结束后再打开招聘专用窗口。");
+      }
+      // Only a requested visible read may switch the idle background context.
+      // Wait for confirmed close before opening this same isolated profile again.
+      await closePlatform(platform);
+      slot = currentSlot();
+      if (slot && slot.headless !== headless) throw unavailable("该平台已再次开始后台采集，请等待结束后再打开招聘专用窗口。");
+    }
+    slot ??= newSlot(platform, headless, route.proxyUrl);
     slot.waiters += 1;
     let delivered = false;
     let abandoned = false;

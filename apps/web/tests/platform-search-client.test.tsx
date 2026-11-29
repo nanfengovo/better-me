@@ -65,6 +65,16 @@ test("list receipt keeps excerpt and publication unknown without substituting ca
   assert.equal(found.partial, true);
 });
 
+test("BOSS client accepts a legacy session receipt from the same official search and rejects scope changes", async () => {
+  const bossPlan = buildPlatformSearchRequest({ provider: "boss", keyword: "C#", regionId: "cn-shanghai" });
+  const original = { ...session, platform: bossPlan.platform, url: bossPlan.url.replace("/web/geek/jobs?", "/web/geek/job?") };
+  let url = "https://www.zhipin.com/web/geek/jobs?query=C%23&city=101020100&industry=&position=";
+  mock.method(globalThis, "fetch", async () => Response.json({ ...receipt(), status: "verification_required", platform: "BOSS直聘", url, cards: [] }));
+  assert.equal((await readPlatformSearch(original)).url, url);
+  url = url.replace("city=101020100", "city=101010100");
+  await assert.rejects(readPlatformSearch(original), /关键词或地区已改变/);
+});
+
 test("client rejects changed region, cross-platform cards, duplicates and false empty status", async () => {
   for (const value of [
     { ...receipt(), url: plan.url.replace("dq=020", "dq=010").replace("city=020", "city=010") },

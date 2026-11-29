@@ -1,13 +1,17 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { createEmbeddedJobSessionBackend, type EmbeddedRecruitmentRequest } from "../server/jd-embedded-session.ts";
+import { createHash } from "node:crypto";
+import { runInNewContext } from "node:vm";
+import { Window } from "happy-dom";
+import { ACCOUNT_SNAPSHOT, createEmbeddedJobSessionBackend, type EmbeddedRecruitmentRequest } from "../server/jd-embedded-session.ts";
 import { createJobSessionRouter, type JobSessionBackend } from "../server/jd-session-router.ts";
 import { JdExtractionError, type JdFailureCode } from "../src/lib/jd-errors.ts";
 import { createJdStartRequestId } from "../src/lib/jd-start-request.ts";
+import { inspectJdBrowserSession } from "../src/lib/jd-import.ts";
 
 const owner = "isolated-owner";
 const search = { provider: "zhaopin", keyword: "C#", regionId: "cn" } as const;
@@ -23,6 +27,7 @@ type Command = { op: string; id?: string; platform?: string; owner?: string; url
 const visible = (url: string, html: string, title = "合成软件工程师"): Reply => ({ url, title, state: "ready", loading: false, snapshot: { url, title, html } });
 function transport() {
   const pages = new Map<string, Reply>();
+  const restored = new Map<string, Reply>();
   const calls: Command[] = [];
   const request: EmbeddedRecruitmentRequest = async (message, signal) => {
     signal?.throwIfAborted();
@@ -38,12 +43,16 @@ function transport() {
       assert.ok(command.id);
       return pages.get(command.id) ?? assert.fail("unowned host page");
     }
+    if (command.op === "restore-search") {
+      assert.ok(command.id);
+      pages.set(command.id, restored.get(command.id) ?? assert.fail("Unexpected search restore"));
+    }
     if (command.op === "close") pages.delete(command.id!);
     if (command.op === "close-all") pages.clear();
     return { ok: true };
   };
   const options = { routeProxy: async () => "http://127.0.0.1:7890", sleep: async () => undefined, pollLimit: 3 };
-  return { request, pages, calls, options, backend: createEmbeddedJobSessionBackend(request, options) };
+  return { request, pages, restored, calls, options, backend: createEmbeddedJobSessionBackend(request, options) };
 }
 
 test("embedded gate retains owner and query while another provider starts, then reads the original search without reopening", async () => {
@@ -74,6 +83,65 @@ test("embedded gate retains owner and query while another provider starts, then 
   } finally { await f.backend.closeAll(); }
 });
 
+test("embedded BOSS reads cards from the observed official search with its planned keyword and city", async () => {
+  const f = transport();
+  try {
+    const pending = await f.backend.startSearch(owner, { provider: "boss", keyword: "C#", regionId: "cn-shanghai" });
+    const official = "https://www.zhipin.com/web/geek/jobs?query=C%23&city=101020100&industry=&position=";
+    assert.equal(pending.url, "https://www.zhipin.com/web/geek/jobs?query=C%23&city=101020100");
+    const html = '<article class="job-card-wrapper"><a href="/job_detail/synthetic_123.html"><span class="job-name">C# 工程师</span></a><span class="company-name">示例公司</span></article>';
+    f.pages.set(pending.sessionId, visible(official, html));
+    const captured = await f.backend.readSearch(owner, pending.sessionId);
+    assert.equal(captured.status, "ready");
+    assert.equal(captured.url, official);
+    assert.deepEqual(captured.cards.map(({ url, title, company }) => ({ url, title, company })), [{
+      url: "https://www.zhipin.com/job_detail/synthetic_123.html", title: "C# 工程师", company: "示例公司",
+    }]);
+    f.pages.set(pending.sessionId, visible(official.replace("101020100", "101010100"), html));
+    await assert.rejects(f.backend.readSearch(owner, pending.sessionId), isCode("job_mismatch"));
+    assert.equal(f.calls.filter(command => command.op === "open").length, 1);
+  } finally { await f.backend.closeAll(); }
+});
+
+test("embedded inspection distinguishes pending navigation, official gates and unavailable snapshots through the read client", async t => {
+  const f = transport();
+  try {
+    const pending = await f.backend.startSearch(owner, search);
+    let current = pending;
+    t.mock.method(globalThis, "fetch", async (_url, init) => {
+      assert.deepEqual(JSON.parse(String(init?.body)), { action: "inspect", sessionId: current.sessionId });
+      return Response.json(await f.backend.inspect(owner, current.sessionId));
+    });
+    const inspect = () => inspectJdBrowserSession(current, new AbortController().signal);
+    f.pages.set(pending.sessionId, { url: "about:blank", title: "", state: "loading", loading: true });
+    const loading = await inspect();
+    assert.equal(loading.snapshotState, "navigation_in_progress");
+    assert.equal(loading.pageState, "unknown");
+    assert.equal(loading.navigationGate, undefined);
+    assert.deepEqual(loading.mainDocument, { state: "pending" });
+    assert.equal(loading.scriptErrorsCollected, false);
+
+    f.pages.set(pending.sessionId, { url: "https://passport.zhaopin.com/login", title: "", state: "ready", loading: false, gate: "login_required" });
+    const login = await inspect();
+    assert.equal(login.snapshotState, "failed");
+    assert.equal(login.pageState, "unknown");
+    assert.equal(login.gate, undefined);
+    assert.equal(login.navigationGate, "login_required");
+
+    f.pages.set(pending.sessionId, { url: "https://outside.example.test/login", title: "登录", state: "failed", loading: false });
+    const failed = await inspect();
+    assert.equal(failed.snapshotState, "failed");
+    assert.equal(failed.navigationGate, undefined);
+    assert.deepEqual(failed.mainDocument, { state: "failed" });
+
+    current = await f.backend.startSearch(owner, { provider: "boss", keyword: "C#" });
+    f.pages.set(current.sessionId, { url: "https://www.zhipin.com/web/common/security-check.html", title: "", state: "ready", loading: false, gate: "verification_required", httpStatus: 403 });
+    const verification = await inspect();
+    assert.equal(verification.navigationGate, "verification_required");
+    assert.deepEqual(verification.mainDocument, { state: "response", status: 403 });
+  } finally { await f.backend.closeAll(); }
+});
+
 test("embedded detail rejects the live Zhaopin guest clamp and conflicting job identity before accepting complete visible JD", async () => {
   const f = transport();
   try {
@@ -95,7 +163,7 @@ test("embedded detail rejects the live Zhaopin guest clamp and conflicting job i
   } finally { await f.backend.closeAll(); }
 });
 
-test("embedded account stays unchecked on restart and explicit disconnect touches only its isolated platform", async () => {
+test("a confirmed profile stays saved across close and restart without claiming a current login", async () => {
   const dir = await mkdtemp(join(tmpdir(), "betterme-embedded-account-test-"));
   const f = transport();
   const initial = createEmbeddedJobSessionBackend(f.request, { ...f.options, stateDirectory: dir });
@@ -107,19 +175,89 @@ test("embedded account stays unchecked on restart and explicit disconnect touche
     const account = f.calls.find(command => command.op === "open")!;
     assert.equal(account.url, "https://login.51job.com/");
     f.pages.set(account.id!, { url: "https://we.51job.com/pc/", state: "ready", loading: false, title: "官网", snapshot: { signedIn: true } });
-    assert.deepEqual(await initial.account(owner, "51job", "check"), { provider: "51job", state: "connected" });
+    assert.deepEqual(await initial.account(owner, "51job", "check"), { provider: "51job", state: "connected", sessionSaved: true });
     await initial.account(owner, "51job", "resize", { x: 10, y: 20, width: 640, height: 440 });
     await initial.account(owner, "51job", "hide");
     assert.equal(f.calls.filter(command => command.op === "open").length, 1);
     await initial.closeAll();
     const before = f.calls.length;
-    assert.deepEqual(await restarted.account(owner, "51job", "check"), { provider: "51job", state: "unchecked" });
+    assert.deepEqual(await restarted.account(owner, "51job", "check"), { provider: "51job", state: "unchecked", sessionSaved: true });
     assert.equal(f.calls.length, before);
+    assert.deepEqual(await restarted.account(owner, "51job", "open"), { provider: "51job", state: "unchecked", sessionSaved: true });
     assert.deepEqual(await restarted.account("other", "51job", "check"), { provider: "51job", state: "not_connected" });
     assert.deepEqual(await restarted.account(owner, "51job", "disconnect"), { provider: "51job", state: "not_connected" });
     assert.deepEqual(f.calls.at(-1), { op: "disconnect", owner, platform: "51JOB" });
     assert.deepEqual(await restarted.account(owner, "51job", "check"), { provider: "51job", state: "not_connected" });
   } finally { await restarted.closeAll(); await rm(dir, { recursive: true, force: true }); }
+});
+
+test("explicit official sign-in keeps the paused search and checks the account page currently shown", async () => {
+  const f = transport();
+  try {
+    const pending = await f.backend.startSearch(owner, search);
+    f.pages.set(pending.sessionId, { ...visible(pending.url, listing), gate: "login_required" });
+    await assert.rejects(f.backend.readSearch(owner, pending.sessionId), isCode("login_required"));
+    assert.deepEqual(await f.backend.account(owner, "zhaopin", "open-login"), { provider: "zhaopin", state: "unchecked", pending: true });
+    const login = f.calls.filter(command => command.op === "open").at(-1)!;
+    assert.equal(login.url, "https://passport.zhaopin.com/login");
+    assert.notEqual(login.id, pending.sessionId);
+    assert.equal(login.owner, owner);
+    assert.equal(login.platform, pending.platform);
+    assert.equal(f.calls.at(-2)?.id, login.id);
+    f.pages.set(login.id!, { url: "https://www.zhaopin.com/", state: "ready", loading: false, title: "官网", snapshot: { signedIn: true } });
+    assert.deepEqual(await f.backend.account(owner, "zhaopin", "check"), { provider: "zhaopin", state: "connected", pending: true, sessionSaved: true });
+    assert.ok(f.pages.has(pending.sessionId));
+    await assert.rejects(f.backend.readSearch(owner, pending.sessionId), isCode("login_required"));
+    assert.equal(f.calls.some(command => command.op === "restore-search"), false);
+    f.pages.set(login.id!, { url: "https://passport.zhaopin.com/login", state: "ready", loading: false, title: "登录", gate: "login_required", snapshot: { signedIn: true } });
+    assert.deepEqual(await f.backend.account(owner, "zhaopin", "check"), { provider: "zhaopin", state: "login_required", pending: true, sessionSaved: true });
+    await assert.rejects(f.backend.readSearch(owner, pending.sessionId, undefined, true), isCode("login_required"));
+    assert.equal(f.calls.some(command => command.op === "restore-search"), false);
+    f.pages.set(login.id!, { url: "https://www.zhaopin.com/", state: "ready", loading: false, title: "官网", snapshot: { signedIn: true } });
+    f.restored.set(pending.sessionId, visible(pending.url, listing));
+    const receipt = await f.backend.readSearch(owner, pending.sessionId, undefined, true);
+    assert.equal(receipt.status, "ready");
+    assert.equal(receipt.cards.length, 2);
+    f.pages.set(pending.sessionId, { ...visible(pending.url, listing), gate: "login_required" });
+    await assert.rejects(f.backend.readSearch(owner, pending.sessionId), isCode("login_required"));
+    await assert.rejects(f.backend.readSearch(owner, pending.sessionId, undefined, true), isCode("login_required"));
+    assert.deepEqual(f.calls.filter(command => command.op === "restore-search"), [{ op: "restore-search", id: pending.sessionId }]);
+  } finally { await f.backend.closeAll(); }
+});
+
+test("prior opened marker remains unchecked until sign-in is observed when the panel closes", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "betterme-embedded-legacy-"));
+  const f = transport();
+  const artifacts = join(dir, "recruitment-accounts");
+  const marker = join(artifacts, createHash("sha256").update(JSON.stringify([owner, "boss"])).digest("hex"));
+  const backend = createEmbeddedJobSessionBackend(f.request, { ...f.options, stateDirectory: dir });
+  try {
+    await mkdir(artifacts);
+    await writeFile(marker, "opened\n");
+    assert.deepEqual(await backend.account(owner, "boss", "check"), { provider: "boss", state: "unchecked" });
+    await backend.account(owner, "boss", "open-login");
+    const account = f.calls.find(command => command.op === "open")!;
+    f.pages.set(account.id!, { url: "https://www.zhipin.com/web/geek/job", state: "ready", loading: false, title: "职位", snapshot: { signedIn: true } });
+    assert.deepEqual(await backend.account(owner, "boss", "hide"), { provider: "boss", state: "connected", sessionSaved: true });
+    assert.equal(readFileSync(marker, "utf8"), "confirmed\n");
+    assert.deepEqual(await backend.account(owner, "liepin", "check"), { provider: "liepin", state: "not_connected" });
+  } finally { await backend.closeAll(); await rm(dir, { recursive: true, force: true }); }
+});
+
+test("grounded BOSS account toolbar can prove sign-in without exposing the account name", async () => {
+  const window = new Window({ url: "https://www.zhipin.com/web/geek/job" });
+  const accountTools = '<a href="/web/geek/chat">消息</a><a href="/web/geek/resume">在线简历</a>';
+  const avatar = '<div class="nav-figure"><img alt="synthetic-account" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"></div>';
+  const snapshot = (html: string) => {
+    window.document.body.innerHTML = html;
+    for (const element of window.document.querySelectorAll("*")) element.getClientRects = () => ({ length: 1 }) as ReturnType<typeof element.getClientRects>;
+    return JSON.stringify(runInNewContext(ACCOUNT_SNAPSHOT, { document: window.document, getComputedStyle: window.getComputedStyle.bind(window), location: window.location, URL }));
+  };
+  try {
+    assert.equal(snapshot(`<div class="user-nav">${accountTools}<a href="/web/user/">登录/注册</a></div>`), '{"signedIn":false}');
+    assert.equal(snapshot(`<div class="user-nav">${accountTools}${avatar}</div>`), '{"signedIn":true}');
+    assert.equal(snapshot(`<div class="user-nav">${accountTools}<div hidden>${avatar}</div></div>`), '{"signedIn":false}');
+  } finally { await window.happyDOM.close(); }
 });
 
 test("desktop router binds search and detail to embedded provider while a gate in another provider remains active", async () => {

@@ -1,7 +1,15 @@
 /** @jsxRuntime automatic */
-import { useEffect, useId, useRef, type ReactNode } from "react";
-import { ArrowUpRight, BookmarkPlus, Building2, FileSearch, MapPin, Navigation, Sparkles, X } from "lucide-react";
-import { HttpUrlSchema, type AtlasDataset, type JobLocation, type JobSearchItem } from "@better-me/opportunities";
+import { lazy, Suspense, useEffect, useId, useMemo, useRef, type ReactNode } from "react";
+import { ArrowUpRight, BookmarkPlus, Building2, FileSearch, MapPin, Navigation, Search, Sparkles, X } from "lucide-react";
+import {
+  extractForeignDecisionSignals,
+  hasForeignDecisionSignals,
+  HttpUrlSchema,
+  type AtlasDataset,
+  type ForeignDecisionSignals,
+  type JobLocation,
+  type JobSearchItem,
+} from "@better-me/opportunities";
 import { useUiPreferences, type UiTranslator } from "../../lib/ui-preferences";
 import { AtlasListingBadges } from "./JobSourceBadges";
 import type { AtlasListingPresentation } from "./presentation";
@@ -9,6 +17,10 @@ import { validMapFocus } from "./map-focus";
 import { analyzeAiJobRelevance } from "./ai-job-relevance";
 import { AtlasWorkingConditions } from "./AtlasWorkingConditions";
 import "./AtlasJobDetail.css";
+
+const AtlasLivingEnvCard = lazy(() =>
+  import("./AtlasLivingEnvCard").then((m) => ({ default: m.AtlasLivingEnvCard })),
+);
 
 export type AtlasJobDetailProps = {
   item: JobSearchItem;
@@ -25,6 +37,7 @@ export type AtlasJobDetailProps = {
   onAnalyze: () => void;
   onConfirmLocation?: (location: JobLocation) => void;
   onConfirmOffice?: (location: JobLocation) => void;
+  onReverseLookupOffice?: (location: JobLocation) => void;
   onReadLocations?: () => void;
   /** Root owns city-candidate requests, their selection and their status. */
   children?: ReactNode;
@@ -73,7 +86,7 @@ function sourcesForDetail(item: JobSearchItem, data: AtlasDataset, presentations
 }
 
 /** A non-modal reading pane. It never moves focus, locks the page or intercepts card clicks. */
-export function AtlasJobDetail({ item, data, demo, originalCurrency, presentations, searchQuery, evidenceLoading, evidenceError, onClose, onLocate, onSave, onAnalyze, onConfirmLocation, onConfirmOffice, onReadLocations, children }: AtlasJobDetailProps) {
+export function AtlasJobDetail({ item, data, demo, originalCurrency, presentations, searchQuery, evidenceLoading, evidenceError, onClose, onLocate, onSave, onAnalyze, onConfirmLocation, onConfirmOffice, onReverseLookupOffice, onReadLocations, children }: AtlasJobDetailProps) {
   const { t, locale } = useUiPreferences();
   const titleId = useId();
   const body = useRef<HTMLDivElement>(null);
@@ -98,11 +111,84 @@ export function AtlasJobDetail({ item, data, demo, originalCurrency, presentatio
   const rawPay = data.compensations.filter((entry) => item.job.compensationIds.includes(entry.id)).map((entry) => entry.raw).filter(Boolean);
   if (item.salary?.raw && !rawPay.includes(item.salary.raw)) rawPay.unshift(item.salary.raw);
   const regionNames = typeof Intl.DisplayNames === "function" ? new Intl.DisplayNames([locale], { type: "region" }) : undefined;
-  const origins = item.color.classification.jurisdictions.map((code) => regionNames?.of(code) ?? code).join(" / ");
+  const origins = item.color.classification.jurisdictions.map((code: string) => {
+    if (code === "unknown") return t("待核实", "Unverified");
+    try { return regionNames?.of(code) ?? code; } catch { return code; }
+  }).join(" / ");
   const updated = Date.parse(item.job.updatedAt);
   const updatedLabel = Number.isFinite(updated) ? new Intl.DateTimeFormat(locale, { dateStyle: "medium" }).format(updated) : t("未披露", "Unknown");
   const status = item.job.status === "open" ? t("在招", "Open") : item.job.status === "closed" ? t("已关闭", "Closed") : t("待核验", "Unverified");
   const aiRelevance = analyzeAiJobRelevance(item.job, searchQuery, item.company.names[0]);
+  const detailJob = data.jobs.find((entry) => entry.id === item.job.id) ?? item.job;
+  const foreignSignals = useMemo<ForeignDecisionSignals | undefined>(() => {
+    if (hasForeignDecisionSignals(item.foreignSignals)) return item.foreignSignals;
+    const extracted = extractForeignDecisionSignals({
+      title: detailJob.title.value,
+      description: detailJob.description || item.job.description,
+    });
+    return hasForeignDecisionSignals(extracted) ? extracted : undefined;
+  }, [item.foreignSignals, detailJob.title.value, detailJob.description, item.job.description]);
+  const foreignSignalRows = useMemo(() => {
+    if (!foreignSignals) return [];
+    const rows: Array<{ key: string; category: string; value: string; quote: string; kind: string; code: string }> = [];
+    if (foreignSignals.employment) {
+      rows.push({
+        key: "employment",
+        kind: "employment",
+        code: foreignSignals.employment.value,
+        category: t("用工性质", "Employment"),
+        value: foreignSignals.employment.value === "fte" ? t("正编 FTE", "Permanent FTE") : t("外包 / 驻场", "Contractor / Outsourced"),
+        quote: foreignSignals.employment.quote,
+      });
+    }
+    if (foreignSignals.workArrangement) {
+      const { value, daysInOffice, daysRemote, quote } = foreignSignals.workArrangement;
+      let label: string;
+      if (value === "hybrid") {
+        const parts: string[] = [];
+        if (daysInOffice !== undefined) parts.push(t(`每周 ${daysInOffice} 天到岗`, `${daysInOffice}d in office/wk`));
+        if (daysRemote !== undefined) parts.push(t(`每周 ${daysRemote} 天远程`, `${daysRemote}d remote/wk`));
+        label = parts.length ? `${t("混合办公", "Hybrid")}（${parts.join("，")}）` : t("混合办公", "Hybrid");
+      } else if (value === "remote") {
+        label = t("远程办公", "Remote");
+      } else {
+        label = t("坐班 / 现场办公", "On-site");
+      }
+      rows.push({
+        key: "workArrangement",
+        kind: "workArrangement",
+        code: value,
+        category: t("办公方式", "Work arrangement"),
+        value: label,
+        quote,
+      });
+    }
+    if (foreignSignals.english) {
+      rows.push({
+        key: "english",
+        kind: "english",
+        code: foreignSignals.english.value,
+        category: t("英语要求", "English"),
+        value: foreignSignals.english.value === "working-env" ? t("英文工作环境", "English working environment") : t("英语读写", "English reading & writing"),
+        quote: foreignSignals.english.quote,
+      });
+    }
+    if (foreignSignals.teamRole) {
+      rows.push({
+        key: "teamRole",
+        kind: "teamRole",
+        code: foreignSignals.teamRole.value,
+        category: t("团队定位", "Team role"),
+        value: foreignSignals.teamRole.value === "rnd-center"
+          ? t("研发中心", "R&D center")
+          : foreignSignals.teamRole.value === "global-support"
+            ? t("全球支持 / 售前", "Global support / Pre-sales")
+            : t("区域销售 / 业务", "Regional sales"),
+        quote: foreignSignals.teamRole.quote,
+      });
+    }
+    return rows;
+  }, [foreignSignals, t]);
 
   return <aside id="atlas-job-detail" className="atlas-job-detail" aria-label={t("地图岗位详情", "Map job details")} aria-describedby={titleId} data-job-id={item.job.id}>
     <header className="atlas-job-detail-header">
@@ -166,6 +252,24 @@ export function AtlasJobDetail({ item, data, demo, originalCurrency, presentatio
         </dl>
       </section>
 
+      {foreignSignalRows.length > 0 && (
+        <section className="atlas-job-detail-section atlas-job-detail-foreign-signals" aria-label={t("外企信号", "Foreign-employer signals")}>
+          <h3>{t("外企信号", "Foreign-employer signals")}</h3>
+          <dl className="atlas-foreign-signal-list">
+            {foreignSignalRows.map((row) => (
+              <div key={row.key} className="atlas-foreign-signal-row" data-signal-kind={row.kind} data-signal-value={row.code}>
+                <div className="atlas-foreign-signal-head">
+                  <dt>{row.category}</dt>
+                  <dd><span className={`atlas-badge-signal is-${row.kind} is-val-${row.code}`}>{row.value}</span></dd>
+                </div>
+                <blockquote className="atlas-foreign-signal-quote">{row.quote}</blockquote>
+              </div>
+            ))}
+          </dl>
+          <p className="atlas-job-detail-caption">{t("仅提取自岗位标题与正文原文，未提及项不猜测。", "Extracted verbatim from job title and description; unmentioned items are omitted.")}</p>
+        </section>
+      )}
+
       <section className="atlas-job-detail-section atlas-job-detail-locations" aria-label={t("工作地点", "Work locations")}>
         <h3><MapPin size={15} />{t("工作地点", "Work locations")}</h3>
         {item.locations.map((location) => {
@@ -187,10 +291,20 @@ export function AtlasJobDetail({ item, data, demo, originalCurrency, presentatio
             {reference && <small>{t("城市分布参考", "City distribution reference")}：{reference.label} · {t("城市估算，非办公地址；不用于离家距离", "City estimate, not an office address; excluded from home distance")}{HttpUrlSchema.safeParse(reference.sourceRecordUrl).success && <> · <a href={reference.sourceRecordUrl} target="_blank" rel="noopener noreferrer">{t("地名数据出处", "Place data source")}<ArrowUpRight size={12} /></a></>}</small>}
             {location.userResolution && <small>{t("本人确认的行政范围", "Locally confirmed administrative area")}：{[location.countryCode, location.region, location.city, location.district].filter(Boolean).join(" / ")} · {t("原文保留，非办公坐标核验", "Source retained; office coordinates unverified")}</small>}
             <div className="atlas-job-detail-location-actions">{location.kind !== "remote-region" && <button type="button" onClick={() => onLocate(location.id)}><Navigation size={12} />{reviewBeforeLocate ? t("核对地址后定位", "Review address to locate") : coordinates ? t("地图定位", "Locate on map") : reference ? t("定位城市参考", "Locate city reference") : t("查找城市位置", "Find city location")}</button>}
+              {!demo && onReverseLookupOffice && location.kind !== "remote-region" && item.job.workMode !== "remote" && location.evidence.length > 0 && <button type="button" onClick={() => onReverseLookupOffice(location)}><Search size={12} />{t("反查办公地址", "Lookup office address")}</button>}
               {!demo && onConfirmLocation && <button type="button" onClick={() => onConfirmLocation(location)}>{t("核对并保存地区", "Review and save area")}</button>}
               {!demo && onConfirmOffice && location.kind === "office" && location.evidence.length > 0 && <button type="button" onClick={() => onConfirmOffice(location)}>{t("核对办公地址", "Review office address")}</button>}
               {query && <a href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(query)}`} target="_blank" rel="noopener noreferrer">Google {t("地图", "Maps")}<ArrowUpRight size={12} /></a>}
             </div>
+            {coordinates && (Boolean(location.officeResolution) || ["address", "manual", "street"].includes(location.precision)) && (
+              <Suspense fallback={null}>
+                <AtlasLivingEnvCard
+                  title={t("周边生活与环境配套", "Surrounding amenities & environment")}
+                  longitude={coordinates.longitude}
+                  latitude={coordinates.latitude}
+                />
+              </Suspense>
+            )}
           </article>;
         })}
         {!item.locations.length && <div className="atlas-job-detail-location"><p>{t("来源尚未提供结构化工作地点。", "The source has not provided a structured work location.")}</p><button type="button" onClick={() => onLocate()}><Navigation size={12} />{t("查找岗位位置", "Find job location")}</button></div>}

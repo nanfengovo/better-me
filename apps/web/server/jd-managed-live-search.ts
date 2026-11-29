@@ -26,7 +26,7 @@ const approvedMethods = new Set([
 const observedEvents = ["Network.requestWillBeSent", "Network.loadingFinished", "Network.loadingFailed", "Network.responseReceived"] as const;
 
 /** Bind a Playwright-created session to its one leased page. No browser-level CDP address is used. */
-async function pageConnection(leased: PersistentJobPageLease, plan: ManagedPlan, signal?: AbortSignal) {
+async function pageConnection(leased: PersistentJobPageLease, plan: ManagedPlan, background: boolean, signal?: AbortSignal) {
   const session = await leased.context.newCDPSession(leased.page);
   const targetId = randomUUID(), sessionId = randomUUID();
   let closed = false, attached = false;
@@ -69,7 +69,7 @@ async function pageConnection(leased: PersistentJobPageLease, plan: ManagedPlan,
         attached = true;
         return { sessionId } as T;
       }
-      if (method === "Target.activateTarget" && params.targetId === targetId && attached) {
+      if (method === "Target.activateTarget" && params.targetId === targetId && attached && !background) {
         signal?.throwIfAborted();
         await leased.page.bringToFront();
         return {} as T;
@@ -115,9 +115,11 @@ async function captureOwnedSearch(
   onProgress: ((progress: LiveBatchProviderProgress) => void | Promise<void>) | undefined,
   visualRecovery: HarvestVisualRecovery | undefined, dependencies: ManagedLiveSearchDependencies,
 ): Promise<LiveBatchProviderResult> {
+  const background = input.browserMode === "managed-background";
   let prior = heldGates.get(plan.platform);
   if (prior?.page.page.isClosed()) { heldGates.delete(plan.platform); prior = undefined; }
   if (prior && prior.owner !== owner) throw nativeUnavailable("该平台已有其他工作台正在处理登录或验证。");
+  if (background && prior) throw nativeUnavailable("该平台已有招聘窗口等待登录或验证。请完成或关闭原窗口后再后台采集。");
   const proxyUrl = operation.routeFor(new URL(plan.url)).proxyUrl;
   const usablePrior = prior?.owner === owner && !prior.busy && prior.url === plan.url ? prior : undefined;
   if (usablePrior && usablePrior.proxyUrl !== proxyUrl) throw nativeUnavailable("该招聘窗口的网络设置已变化，请先关闭原平台窗口。");
@@ -135,7 +137,7 @@ async function captureOwnedSearch(
     let lateLease: PersistentJobPageLease | undefined;
     try {
       page = await (dependencies.acquire ?? persistentJobBrowser.acquirePage)(plan.platform, operation, {
-        signal, targetUrl: plan.url,
+        signal, targetUrl: plan.url, ...(background ? { background: true } : {}),
         acquisition: {
           pending: task => { tasks.push(task); },
           acquired: lease => { lateLease = lease; },
@@ -152,16 +154,19 @@ async function captureOwnedSearch(
   let connection: Awaited<ReturnType<typeof pageConnection>> | undefined;
   try {
     signal?.throwIfAborted();
-    connection = await pageConnection(page, plan, signal);
+    connection = await pageConnection(page, plan, background, signal);
     const result = await captureProviderViaNativeCdp(connection.cdp, plan, [], input.keyword, signal,
-      plan.provider === "zhaopin" ? 0 : input.interactiveWaitMs, input.depth, input.maxPages, async () => false, onProgress, dependencies.retainDiagnostic, {
+      background || plan.provider === "zhaopin" ? 0 : input.interactiveWaitMs, input.depth, input.maxPages, async () => false, onProgress, dependencies.retainDiagnostic, {
         async acquire(active, provider, url) {
           if (active !== connection?.cdp || provider !== plan.provider || url !== plan.url) throw nativeUnavailable();
-          return { targetId: connection.targetId, resumeCurrent: Boolean(usablePrior), observeOwnedUrl() {}, async release(_reusable, preserve) { hold = Boolean(preserve); } };
+          return { targetId: connection.targetId, resumeCurrent: Boolean(usablePrior), observeOwnedUrl() {}, async release(_reusable, preserve) { hold = !background && Boolean(preserve); } };
         },
       }, plan.provider === "zhaopin" ? undefined : visualRecovery);
-    if (hold && (result.status === "login_required" || result.status === "verification_required") && (!prior || usablePrior)) {
-      heldGates.set(plan.platform, { page, owner, url: plan.url, proxyUrl, status: result.status, busy: false });
+    const gate = result.status === "login_required" || result.status === "verification_required" ? result.status : undefined;
+    if (background && gate) {
+      result.warnings.push("后台采集已暂停。请由本人处理平台登录或访问验证后重试。");
+    } else if (hold && gate && (!prior || usablePrior)) {
+      heldGates.set(plan.platform, { page, owner, url: plan.url, proxyUrl, status: gate, busy: false });
       result.warnings.push("请在招聘专用浏览器完成登录或验证，返回原搜索页后继续。");
     } else if (!usablePrior || !hold) {
       hold = false;

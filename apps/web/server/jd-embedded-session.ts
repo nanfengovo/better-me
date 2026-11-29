@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { buildPlatformSearchRequest, type PlatformSearchInput } from "@better-me/source-adapters/platform-search";
@@ -23,25 +23,26 @@ const Accounts = {
 } as const;
 export const embeddedRecruitmentProviders = Object.keys(Accounts) as EmbeddedRecruitmentProvider[];
 export type EmbeddedRecruitmentProvider = keyof typeof Accounts;
-export type EmbeddedAccountAction = "open" | "check" | "hide" | "resize" | "disconnect";
+export type EmbeddedAccountAction = "open" | "open-login" | "check" | "hide" | "resize" | "disconnect";
 export type EmbeddedAccountState = "not_connected" | "unchecked" | "connected" | "login_required" | "verification_required" | "unavailable";
-export type EmbeddedAccountReceipt = { provider: EmbeddedRecruitmentProvider; state: EmbeddedAccountState; pending?: true };
+export type EmbeddedAccountReceipt = { provider: EmbeddedRecruitmentProvider; state: EmbeddedAccountState; pending?: true; sessionSaved?: true };
 export type EmbeddedViewBounds = { x: number; y: number; width: number; height: number };
 export type EmbeddedRecruitmentRequest = (message: unknown, signal?: AbortSignal) => Promise<unknown>;
 
 type Gate = "login_required" | "verification_required";
 type ViewState = "loading" | "ready" | "blocked" | "failed";
-type View = { id: string; owner: string; provider: EmbeddedRecruitmentProvider; url: string; purpose: "detail" | "search" | "account"; expires: number; lifetime: AbortController; busy: boolean; gate?: Gate; closing?: Promise<void>; timer?: ReturnType<typeof setTimeout> };
+type View = { id: string; owner: string; provider: EmbeddedRecruitmentProvider; url: string; purpose: "detail" | "search" | "account"; expires: number; lifetime: AbortController; busy: boolean; gate?: Gate; restoredAfterLogin?: true; closing?: Promise<void>; timer?: ReturnType<typeof setTimeout> };
 type ViewSnapshot = { url: string; title: string; state: ViewState; loading: boolean; gate?: Gate; httpStatus?: number; snapshot?: unknown };
 type ReadSample = { view: ViewSnapshot; checked?: BrowserSnapshot; oversized?: boolean; truncated?: boolean };
+type AccountPresence = "opened" | "confirmed";
 const SESSION_MS = 10 * 60_000;
 const GATE_MS = 30 * 60_000;
 const unknownLoad: BrowserPageLoad = { readyState: "unknown", content: "unknown", visibleFrames: 0 };
 
 // A positive account observation contains only a boolean. Never read the
 // login form, user name, cookies, storage, QR code, or navigation parameters.
-const ACCOUNT_SNAPSHOT = `(() => {
-  const scopes='header,nav,[role="menu"],.user-menu,.account-menu,.user-info,.user-center';
+export const ACCOUNT_SNAPSHOT = `(() => {
+  const scopes='header,nav,[role="menu"],.user-nav,.user-menu,.account-menu,.user-info,.user-center';
   const visible=(el)=> {
     if(!el.getClientRects().length) return false;
     for(let node=el;node;node=node.parentElement) {
@@ -50,9 +51,17 @@ const ACCOUNT_SNAPSHOT = `(() => {
     }
     return true;
   };
-  const candidates=document.querySelectorAll('a,button,[role="menuitem"]');
-  const signedIn=candidates.length<=2000&&Array.from(candidates).some(el=>el.closest(scopes)&&visible(el)
-    && /^(?:退出(?:当前)?(?:账号|帐号|登录)|注销登录)$/.test(String(el.innerText||'').trim()));
+  const controls=document.querySelectorAll('a,button,[role="menuitem"]');
+  const isLogout=el=>/^(?:退出(?:当前)?(?:账号|帐号|登录)|注销登录)$/.test(String(el.innerText||el.getAttribute('aria-label')||'').trim());
+  const logout=controls.length<=2000&&Array.from(controls).some(el=>el.closest(scopes)&&visible(el)&&isLogout(el));
+  const bossToolbar=location.hostname==='www.zhipin.com'&&document.querySelector('.user-nav');
+  const hasBossLink=path=>Array.from(bossToolbar.querySelectorAll('a[href]')).some(link=>{
+    try { const url=new URL(link.href); return url.origin===location.origin&&url.pathname===path&&visible(link); }
+    catch { return false; }
+  });
+  const bossAccount=Boolean(bossToolbar&&Array.from(bossToolbar.querySelectorAll('.nav-figure img')).some(visible)
+    &&hasBossLink('/web/geek/chat')&&hasBossLink('/web/geek/resume'));
+  const signedIn=logout||bossAccount;
   return {signedIn};
 })()`;
 
@@ -73,6 +82,7 @@ function trustedPage(url: string, provider: EmbeddedRecruitmentProvider): URL | 
 }
 
 function observedGate(view: ViewSnapshot, provider: EmbeddedRecruitmentProvider, snapshot?: BrowserSnapshot): Gate | undefined {
+  if (view.state !== "ready" || view.loading) return;
   if (view.gate) return view.gate;
   const source = trustedPage(view.url, provider), { platform, login } = Accounts[provider];
   if (!source) return;
@@ -115,6 +125,11 @@ function httpFailure(view: ViewSnapshot): JdExtractionError | undefined {
   });
 }
 
+function signedIn(view: ViewSnapshot, provider: EmbeddedRecruitmentProvider) {
+  return view.state === "ready" && !view.loading && trustedPage(view.url, provider)
+    && (view.snapshot as { signedIn?: unknown } | undefined)?.signedIn === true;
+}
+
 function gateError(gate: Gate) {
   return failure(gate, gate === "login_required"
     ? "招聘平台要求登录。请在 BetterMe 的招聘账号面板完成登录，再继续同一查询。"
@@ -143,26 +158,33 @@ export function createEmbeddedJobSessionBackend(request: EmbeddedRecruitmentRequ
   const accountActions = new Set<string>();
   const accountVisibility = new Map<string, string>();
   const accountOpenIntent = new Map<string, object>();
-  const localAccounts = new Map<string, Exclude<EmbeddedAccountState, "not_connected" | "unavailable">>();
+  const localAccounts = new Map<string, AccountPresence>();
   let ending: Promise<void> | undefined;
   const keyFor = (owner: string, provider: EmbeddedRecruitmentProvider) => JSON.stringify([owner, provider]);
   const markerFor = (key: string) => options.stateDirectory ? join(options.stateDirectory, "recruitment-accounts", createHash("sha256").update(key).digest("hex")) : undefined;
-  function stateFromDisk(key: string) {
-    const marker = markerFor(key);
-    return marker ? readFile(marker, "utf8").then(value => value === "opened\n", () => false) : Promise.resolve(false);
-  }
-  async function remember(key: string, state: Exclude<EmbeddedAccountState, "not_connected" | "unavailable">) {
-    // Only a non-secret presence marker persists. A restart always rechecks
-    // the browser evidence before calling the connection authenticated.
-    localAccounts.set(key, state);
+  async function accountPresence(key: string): Promise<AccountPresence | undefined> {
+    const local = localAccounts.get(key);
+    if (local) return local;
     const marker = markerFor(key);
     if (!marker) return;
-    const directory = join(options.stateDirectory!, "recruitment-accounts");
-    await mkdir(directory, { recursive: true, mode: 0o700 });
-    await writeFile(marker, "opened\n", { mode: 0o600 });
+    const value = await readFile(marker, "utf8").catch(() => undefined);
+    if (value === "opened\n" || value === "confirmed\n") return value === "confirmed\n" ? "confirmed" : "opened";
   }
-  const baseState = async (key: string): Promise<EmbeddedAccountState> => localAccounts.get(key) ?? (await stateFromDisk(key) ? "unchecked" : "not_connected");
-  const unobservedState = async (key: string): Promise<EmbeddedAccountState> => (await baseState(key)) === "not_connected" ? "not_connected" : "unchecked";
+  async function remember(key: string, presence: AccountPresence) {
+    const previous = await accountPresence(key);
+    if (previous === "confirmed" || previous === presence) return;
+    // The marker records a past observation, never the current login or the credentials.
+    const marker = markerFor(key);
+    if (marker) {
+      const temporary = `${marker}.${randomUUID()}.tmp`;
+      await mkdir(join(options.stateDirectory!, "recruitment-accounts"), { recursive: true, mode: 0o700 });
+      try {
+        await writeFile(temporary, `${presence}\n`, { flag: "wx", mode: 0o600 });
+        await rename(temporary, marker);
+      } finally { await rm(temporary, { force: true }); }
+    }
+    localAccounts.set(key, presence);
+  }
   const collect = (owner: string, provider: EmbeddedRecruitmentProvider, account = false) =>
     [...views.values()].find(view => view.owner === owner && view.provider === provider && (view.purpose === "account") === account && !view.lifetime.signal.aborted);
   const info = (view: View): BrowserSessionInfo => ({ sessionId: view.id, platform: Accounts[view.provider].platform, url: view.url, expiresAt: new Date(view.expires).toISOString() });
@@ -210,7 +232,8 @@ export function createEmbeddedJobSessionBackend(request: EmbeddedRecruitmentRequ
       const proxyUrl = await routeProxy(new URL(url));
       operation.throwIfAborted();
       snapshotEnvelope(await call({
-        op: "open", id: view.id, owner, platform: Accounts[provider].platform, url, proxyUrl, ...(purpose === "account" ? { interactive: true } : {}),
+        op: "open", id: view.id, owner, platform: Accounts[provider].platform, url, proxyUrl,
+        ...(purpose === "account" ? { interactive: true } : purpose === "search" ? { searchPage: true } : {}),
       }, operation));
       operation.throwIfAborted();
       return view;
@@ -254,16 +277,29 @@ export function createEmbeddedJobSessionBackend(request: EmbeddedRecruitmentRequ
   function setGate(view: View, gate: Gate) {
     if (view.gate !== gate) arm(view, GATE_MS);
     view.gate = gate;
-    localAccounts.set(keyFor(view.owner, view.provider), gate);
   }
 
   function clearGate(view: View) {
     if (!view.gate) return;
     view.gate = undefined;
-    const key = keyFor(view.owner, view.provider);
-    const last = localAccounts.get(key);
-    if (last === "login_required" || last === "verification_required") localAccounts.set(key, "unchecked");
     arm(view, view.purpose === "account" ? GATE_MS : SESSION_MS);
+  }
+
+  async function restoreSearchAfterLogin(view: View, signal: AbortSignal) {
+    if (view.gate !== "login_required" || view.restoredAfterLogin) return;
+    const account = collect(view.owner, view.provider, true);
+    if (!account || account.busy || accountActions.has(keyFor(view.owner, view.provider))) return;
+    const accountSignal = AbortSignal.any([signal, account.lifetime.signal]);
+    const accountPage = snapshotEnvelope(await call({ op: "snapshot", id: account.id, script: ACCOUNT_SNAPSHOT }, accountSignal));
+    if (!signedIn(accountPage, view.provider) || observedGate(accountPage, view.provider) || httpFailure(accountPage)) return;
+    const original = await sample(view, VISIBLE_JOB_SEARCH_SNAPSHOT, signal);
+    if (original.view.state !== "ready" || original.view.loading || httpFailure(original.view)) return;
+    const gate = observedGate(original.view, view.provider, original.checked);
+    const listRequiresLogin = gate === undefined && original.checked && matchesPlannedJobSearchUrl(original.checked.url, view.url)
+      && extractJobSearchCards(original.checked, Accounts[view.provider].platform).status === "login_required";
+    if (gate !== "login_required" && !listRequiresLogin) return;
+    view.restoredAfterLogin = true;
+    await call({ op: "restore-search", id: view.id }, signal);
   }
 
   async function readStable<T>(view: View, script: string, signal: AbortSignal, parse: (snapshot: BrowserSnapshot, truncated: boolean) => T): Promise<T> {
@@ -377,40 +413,45 @@ export function createEmbeddedJobSessionBackend(request: EmbeddedRecruitmentRequ
         };
       }));
     },
-    async readSearch(owner: string, id: string, signal?: AbortSignal): Promise<JobSearchCaptureResult> {
+    async readSearch(owner: string, id: string, signal?: AbortSignal, resumeAfterLogin?: true): Promise<JobSearchCaptureResult> {
       const view = owned(owner, id), { platform } = Accounts[view.provider];
       if (view.purpose !== "search") throw failure("unsupported_page", "单个岗位详情不能作为搜索列表读取。");
-      return use(view, signal, operation => readStable(view, VISIBLE_JOB_SEARCH_SNAPSHOT, operation, (snapshot, captureTruncated) => {
-        if (!matchesPlannedJobSearchUrl(snapshot.url, view.url)) throw failure("job_mismatch", "当前页面与原搜索的关键词或地区不一致。", "page");
-        const result = extractJobSearchCards({ ...snapshot, captureTruncated }, platform);
-        if (result.status === "login_required" || result.status === "verification_required") {
-          setGate(view, result.status);
-          throw gateError(result.status);
-        }
-        return result;
-      }));
+      return use(view, signal, async operation => {
+        if (resumeAfterLogin) await restoreSearchAfterLogin(view, operation);
+        return readStable(view, VISIBLE_JOB_SEARCH_SNAPSHOT, operation, (snapshot, captureTruncated) => {
+          if (!matchesPlannedJobSearchUrl(snapshot.url, view.url)) throw failure("job_mismatch", "当前页面与原搜索的关键词或地区不一致。", "page");
+          const result = extractJobSearchCards({ ...snapshot, captureTruncated }, platform);
+          if (result.status === "login_required" || result.status === "verification_required") {
+            setGate(view, result.status);
+            throw gateError(result.status);
+          }
+          return result;
+        });
+      });
     },
     async inspect(owner: string, id: string, signal?: AbortSignal): Promise<BrowserSessionInspection> {
       const view = owned(owner, id), { platform } = Accounts[view.provider];
       return use(view, signal, async operation => {
         const result = await sample(view, VISIBLE_JOB_SNAPSHOT, operation);
+        const snapshotState = result.oversized ? "oversized" : result.checked ? "ready" : result.view.loading ? "navigation_in_progress" : "failed";
         const gate = observedGate(result.view, view.provider, result.checked);
         if (gate) setGate(view, gate);
-        let pageState: BrowserSessionInspection["pageState"] = result.view.url === "about:blank" ? "blank" : "unknown";
-        if (gate) pageState = "platform_intermediate";
-        if (!gate && !httpFailure(result.view) && view.purpose === "detail" && result.checked && matchesJobUrl(result.checked.url, new URL(view.url), platform)) {
+        let pageState: BrowserSessionInspection["pageState"] = "unknown";
+        if (result.checked?.url === "about:blank") pageState = "blank";
+        else if (snapshotState === "ready" && gate) pageState = "platform_intermediate";
+        else if (!httpFailure(result.view) && view.purpose === "detail" && result.checked && matchesJobUrl(result.checked.url, new URL(view.url), platform)) {
           try {
             extractPublicJobHtml(result.checked.html, platform, result.checked.url, { requireVisibleDescription: true });
             pageState = "original_job";
           } catch { /* A matching URL alone is not proof of a complete JD. */ }
         }
         return {
-          pageState, snapshotState: result.oversized ? "oversized" : result.checked ? "ready" : result.view.loading ? "navigation_in_progress" : "failed",
-          pageLoad: result.checked?.pageLoad ?? unknownLoad, ...(gate ? { gate } : {}),
+          pageState, snapshotState, pageLoad: result.checked?.pageLoad ?? unknownLoad,
+          ...(gate ? snapshotState === "ready" ? { gate } : { navigationGate: gate } : {}),
           resources: [], mainDocument: result.view.httpStatus === undefined
             ? { state: result.view.state === "failed" ? "failed" : result.view.loading ? "pending" : "unknown" }
             : { state: "response", status: result.view.httpStatus },
-          truncated: false, blockedPopups: 0, blockedSockets: 0, scriptErrors: 0,
+          truncated: false, blockedPopups: 0, blockedSockets: 0, scriptErrors: 0, scriptErrorsCollected: false,
         };
       });
     },
@@ -462,24 +503,32 @@ export function createEmbeddedJobSessionBackend(request: EmbeddedRecruitmentRequ
       const pending = collect(owner, provider);
       const paused = pending?.gate ? pending : undefined;
       let account = collect(owner, provider, true);
-      let target = paused ?? account;
+      const shown = accountVisibility.get(key);
+      const currentView = shown ? [account, paused].find(view => view?.id === shown) : undefined;
+      const open = action === "open" || action === "open-login";
+      let target = action === "open-login" ? account : action === "open" ? paused ?? account : currentView ?? paused ?? account;
+      const receipt = async (state?: EmbeddedAccountState): Promise<EmbeddedAccountReceipt> => {
+        const presence = await accountPresence(key);
+        return {
+          provider, state: state ?? (presence ? "unchecked" : "not_connected"),
+          ...(paused ? { pending: true } : {}), ...(presence === "confirmed" ? { sessionSaved: true } : {}),
+        };
+      };
       if (action === "hide" || action === "resize") {
         if (action === "hide") accountOpenIntent.delete(key);
-        const shown = accountVisibility.get(key);
         if (shown) {
           if (action === "hide") accountVisibility.delete(key);
           await call({ op: action, id: shown, ...(bounds ? { bounds } : {}) }, signal);
         }
-        return { provider, state: target?.gate ?? await (target ? baseState(key) : unobservedState(key)), ...(paused ? { pending: true } : {}) };
+        if (action === "resize" || !shown) return receipt(target?.gate);
       }
-      if (action === "check" && !target) return { provider, state: await unobservedState(key) };
-      if (action === "check" && (target?.busy || accountActions.has(key))) {
-        return { provider, state: target?.gate ?? await baseState(key), ...(paused ? { pending: true } : {}) };
+      if (action === "check" || action === "hide") {
+        if (!target || target.busy || accountActions.has(key)) return receipt(target?.gate);
       }
       if (accountActions.has(key)) throw busy();
       accountActions.add(key);
       const intent = {};
-      if (action === "open") accountOpenIntent.set(key, intent);
+      if (open) accountOpenIntent.set(key, intent);
       try {
         if (action === "disconnect") {
           if (pending?.busy || opening.has(key)) throw busy();
@@ -490,18 +539,18 @@ export function createEmbeddedJobSessionBackend(request: EmbeddedRecruitmentRequ
           localAccounts.delete(key);
           return { provider, state: "not_connected" };
         }
-        if (action === "open") {
+        if (open) {
           if (!target) {
             account = await createView(owner, provider, Accounts[provider].login, "account", signal);
             target = account;
           }
-          await remember(key, target.gate ?? "unchecked");
+          await remember(key, "opened");
           if (accountOpenIntent.get(key) === intent) {
             accountVisibility.set(key, target.id);
             await call({ op: "show", id: target.id, ...(bounds ? { bounds } : {}) }, signal);
           }
         }
-        if (!target) return { provider, state: await baseState(key) };
+        if (!target) return receipt();
         const operation = signal ? AbortSignal.any([signal, target.lifetime.signal]) : target.lifetime.signal;
         const current = snapshotEnvelope(await call({ op: "snapshot", id: target.id, script: ACCOUNT_SNAPSHOT }, operation));
         let gate = observedGate(current, provider);
@@ -514,11 +563,11 @@ export function createEmbeddedJobSessionBackend(request: EmbeddedRecruitmentRequ
           setGate(target, gate);
           state = gate;
         } else if (httpFailure(current) || current.state === "failed" || current.state === "blocked") state = "unavailable";
-        else if (current.state === "ready" && trustedPage(current.url, provider) && (current.snapshot as { signedIn?: unknown } | undefined)?.signedIn === true) {
+        else if (signedIn(current, provider)) {
           state = "connected";
-          await remember(key, state);
+          await remember(key, "confirmed");
         } else state = current.state === "ready" && trustedPage(current.url, provider) ? "unchecked" : target.gate ?? "unchecked";
-        return { provider, state, ...(paused ? { pending: true } : {}) };
+        return receipt(state);
       } finally {
         if (accountOpenIntent.get(key) === intent) accountOpenIntent.delete(key);
         accountActions.delete(key);

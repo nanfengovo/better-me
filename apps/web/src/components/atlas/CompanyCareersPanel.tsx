@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { SourceDefinition } from "@better-me/opportunities";
 import type { CompanyCareerDiscoveryCapabilities, CompanyCareerDiscoveryResult } from "@better-me/source-adapters/browser-contracts";
 import { createAtlasSourceClient } from "./service-client";
+import { safeHref } from "../../lib/safe-href";
 
 type Props = { initialCompany?: string; endpoint: string; token: string; sources: SourceDefinition[]; onProposal: (text: string) => void; onSelectSource: (id: string, companyName: string) => void };
 /** A changed local identity gets a fresh session; its pending reads cannot update the new one. */
@@ -103,9 +104,18 @@ function CompanyCareersSession({ initialCompany, endpoint, token, sources, onPro
     {result && <div aria-label="企业官网发现结果">
       <p role="status">{result.companyName} · {({ "matched-existing": "找到已登记的企业招聘来源", "requires-company-website": "需要补充企业官网或配置网页搜索提供方", "needs-review": "发现招聘入口，等待核对", "no-candidates": "本次有限范围内未找到招聘入口" })[result.status]} · 官网实际读取 {result.visitedUrls.length} 页{result.partial ? " · 覆盖不完整" : ""}。尚未执行岗位搜索或注册新来源。</p>
       {result.search && <p>本次搜索线索 {result.search.resultCount} 条 · 搜索提供方：{result.search.label} · 查询：{result.search.query}。线索数量不代表岗位数量或已核实官网数量。</p>}
-      {result.matchedSources.map(entry => <div key={entry.sourceId}><p>{entry.name} · {entry.enabled && entry.status === "active" ? "已启用，可在来源列表获取岗位" : "尚未启用"}{entry.entryUrl && <> · <a href={entry.entryUrl} target="_blank" rel="noreferrer">查看原始招聘来源</a></>}</p>{entry.enabled && entry.status === "active" && sources.find(source => source.sourceId === entry.sourceId)?.capabilities.includes("list-jobs") && <button type="button" onClick={() => onSelectSource(entry.sourceId, result.companyName)}>使用此企业来源</button>}</div>)}
+      {result.matchedSources.map(entry => {
+        const safeEntryUrl = safeHref(entry.entryUrl);
+        return <div key={entry.sourceId}><p>{entry.name} · {entry.enabled && entry.status === "active" ? "已启用，可在来源列表获取岗位" : "尚未启用"}{safeEntryUrl && <> · <a href={safeEntryUrl} target="_blank" rel="noreferrer">查看原始招聘来源</a></>}</p>{entry.enabled && entry.status === "active" && sources.find(source => source.sourceId === entry.sourceId)?.capabilities.includes("list-jobs") && <button type="button" onClick={() => onSelectSource(entry.sourceId, result.companyName)}>使用此企业来源</button>}</div>;
+      })}
       {Boolean(result.candidates.length || result.proposals.length) && <p>候选的企业归属仍待核实。提案保持禁用；检查配置不会注册、启用来源或采集岗位。</p>}
-      {result.candidates.map(entry => <div key={entry.candidate.candidateId}><a href={entry.candidate.homeUrl} target="_blank" rel="noreferrer">{entry.candidate.homeUrl}</a><p>{entry.entryKind === "html" ? "网页入口，仍需确认岗位读取方式" : entry.entryKind} · 企业归属待核实</p>{entry.evidence.map((evidence, index) => <p key={index}>证据：<a href={evidence.sourceUrl} target="_blank" rel="noreferrer">{evidence.sourceUrl}</a>{evidence.quote && <> · {evidence.quote}</>}</p>)}</div>)}
+      {result.candidates.map(entry => {
+        const safeHomeUrl = safeHref(entry.candidate.homeUrl);
+        return <div key={entry.candidate.candidateId}>{safeHomeUrl ? <a href={safeHomeUrl} target="_blank" rel="noreferrer">{entry.candidate.homeUrl}</a> : <span>{entry.candidate.homeUrl}</span>}<p>{entry.entryKind === "html" ? "网页入口，仍需确认岗位读取方式" : entry.entryKind} · 企业归属待核实</p>{entry.evidence.map((evidence, index) => {
+          const safeEvidenceUrl = safeHref(evidence.sourceUrl);
+          return <p key={index}>证据：{safeEvidenceUrl ? <a href={safeEvidenceUrl} target="_blank" rel="noreferrer">{evidence.sourceUrl}</a> : <span>{evidence.sourceUrl}</span>}{evidence.quote && <> · {evidence.quote}</>}</p>;
+        })}</div>;
+      })}
       {result.proposals.map(proposal => <button key={proposal.candidateId} type="button" onClick={() => onProposal(JSON.stringify(proposal.source, null, 2))}>检查 {proposal.source.name} 禁用配置</button>)}
       {result.warnings.map((warning, index) => <p key={index} className="atlas-sources-muted">{warning}</p>)}
     </div>}

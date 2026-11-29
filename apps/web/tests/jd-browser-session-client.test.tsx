@@ -519,6 +519,15 @@ test("inspect加载诊断仅保留状态与有界计数，拒绝损坏值和不�
       payload = { ...inspection(), pageState: "blank", gate };
       await assert.rejects(inspectJdBrowserSession(session(), new AbortController().signal), isFailure("service_unavailable"));
     }
+    const guarded = { ...inspection(), snapshotState: "failed", pageState: "unknown", gate: undefined,
+      scriptErrorsCollected: false, navigationGate: "verification_required" };
+    payload = guarded;
+    assert.equal((await inspectJdBrowserSession(session(), new AbortController().signal)).navigationGate, "verification_required");
+    for (const change of [{ navigationGate: "anything" }, { snapshotState: "ready" }, { snapshotState: "navigation_in_progress" },
+      { pageState: "original_job" }, { scriptErrorsCollected: undefined }, { gate: "login_required" }]) {
+      payload = { ...guarded, ...change };
+      await assert.rejects(inspectJdBrowserSession(session(), new AbortController().signal), isFailure("service_unavailable"));
+    }
     for (const readyState of ["loading", "interactive", "complete", "unknown"]) {
       for (const content of ["empty", "visible_text", "embedded_content", "unknown"]) {
         const pageLoad = { readyState, content, visibleFrames: content === "embedded_content" ? 1000 : 0 };

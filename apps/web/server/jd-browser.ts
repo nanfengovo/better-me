@@ -51,12 +51,18 @@ export function allowedBrowserResource(input: string, platform: JobPlatform, res
     GradConnection: ["gradconnection.com", "gradconnection.co.nz", "gradconnection.co.uk"],
     智联招聘: [],
   };
-  return url.hostname === domain || url.hostname.endsWith(`.${domain}`)
-    || observedCdnHosts[platform].includes(url.hostname)
-    || (platform === "LinkedIn" && (url.hostname === "licdn.com" || url.hostname.endsWith(".licdn.com")))
-    || (platform === "Seek" && (url.hostname.includes("seek") || url.hostname.includes("jora")))
-    || (platform === "Indeed" && (url.hostname.includes("indeed") || url.hostname.includes("indeedstatic")))
-    || (platform === "GradConnection" && url.hostname.includes("gradconnection"));
+  const matchesDomainSuffix = (host: string, allowedDomain: string) =>
+    host === allowedDomain || host.endsWith(`.${allowedDomain}`);
+  const allowedDomainSuffixes: Partial<Record<JobPlatform, readonly string[]>> = {
+    LinkedIn: ["licdn.com"],
+    Seek: ["seek.com.au", "seek.com", "seek.co.nz", "seeklearning.com.au", "seekbusiness.com.au", "seekcdn.com", "jora.com"],
+    Indeed: ["indeed.com", "indeed.net", "indeedstatic.com", "indeed.ca", "indeed.co.uk", "indeed.com.au"],
+    GradConnection: ["gradconnection.com", "gradconnection.co.nz", "gradconnection.co.uk"],
+  };
+  const hostname = url.hostname.toLowerCase();
+  return matchesDomainSuffix(hostname, domain)
+    || observedCdnHosts[platform].includes(hostname)
+    || (allowedDomainSuffixes[platform]?.some((suffix) => matchesDomainSuffix(hostname, suffix)) ?? false);
 }
 
 /** Known BOSS security destinations, restricted to its official browser hosts. */

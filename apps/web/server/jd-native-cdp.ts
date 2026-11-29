@@ -100,6 +100,7 @@ export function createNativeCdp(socket: NativeSocket, browserGeneration?: string
       if (method === "Runtime.runIfWaitingForDebugger" && (!sessionId || Object.keys(params).length)) return Promise.reject(nativeUnavailable("仅可恢复本工具已暂停的目标会话。"));
       if (method === "DOM.getDocument" && (!sessionId || !attached.has(sessionId) || Object.keys(params).length !== 2 || Object.keys(params).some(key => key !== "depth" && key !== "pierce") || params.depth !== 0 || params.pierce !== false)) return Promise.reject(nativeUnavailable("仅可读取已附岗位会话的顶层文档身份。"));
       if (method === "Runtime.evaluate" && (!sessionId || !attached.has(sessionId) || typeof params.expression !== "string")) return Promise.reject(nativeUnavailable("仅可在已附会话中执行求值。"));
+      if ((method === "Network.getCookies" || method === "Network.setCookies") && (!sessionId || !attached.has(sessionId))) return Promise.reject(nativeUnavailable("仅可在已附会话中读写 Cookie。"));
       if (EXPANSION_METHODS.has(method) && (!sessionId || !attached.has(sessionId) || !expansionParamsAllowed(method, params))) return Promise.reject(nativeUnavailable("仅可在已附岗位会话中执行受限的普通正文展开操作。"));
       if (closed || socket.readyState !== 1) return Promise.reject(nativeUnavailable());
       return new Promise<T>((resolve, reject) => {

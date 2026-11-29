@@ -1,11 +1,13 @@
-.atlas-search-inspection{margin-top:12px;padding:12px 14px;border:1px solid var(--color-line);border-radius:8px;background:var(--color-paper);overflow-wrap:anywhere}.atlas-search-inspection>strong{color:var(--color-ink)}.atlas-search-resource-diagnostics{margin-top:8px;padding-top:8px;border-top:1px solid var(--color-line)}.atlas-search-resource-diagnostics summary{cursor:pointer;color:var(--color-accent);font-weight:600}.atlas-search-resource-diagnostics summary:focus-visible{outline:2px solid var(--color-accent);outline-offset:3px}.atlas-search-resource-diagnostics ul{margin:8px 0;padding-left:18px}.atlas-search-resource-diagnostics li+li{margin-top:6px}
+.atlas-search-inspection{margin-top:12px;padding:12px 14px;border:1px solid var(--color-line);border-radius:8px;background:var(--color-paper);overflow-wrap:anywhere}.atlas-search-inspection>strong{color:var(--color-ink)}.atlas-search-resource-diagnostics{margin-top:8px;padding-top:8px;border-top:1px solid var(--color-line)}.atlas-search-resource-diagnostics summary{cursor:pointer;color:var(--color-accent);font-weight:600}.atlas-search-resource-diagnostics summary:focus-visible{outline:none;box-shadow:var(--bm-focus-ring,0 0 0 2px var(--ui-surface,#ffffff),0 0 0 4px var(--ui-focus,var(--color-accent)))}.atlas-search-resource-diagnostics ul{margin:8px 0;padding-left:18px}.atlas-search-resource-diagnostics li+li{margin-top:6px}
 .atlas-platform-tab-group{display:flex;align-items:center;gap:6px;flex-wrap:wrap;width:100%;margin-bottom:6px}
-.atlas-platform-tab-btn{font:inherit;font-size:12px;font-weight:500;padding:5px 12px;border:1px solid var(--color-line);border-radius:6px;background:var(--color-paper);color:var(--color-ink);cursor:pointer;transition:all .15s ease}
+.atlas-platform-tab-btn{font:inherit;font-size:12px;font-weight:500;padding:5px 12px;border:1px solid var(--color-line);border-radius:6px;background:var(--color-paper);color:var(--color-ink);cursor:pointer;transition:background-color 150ms ease,border-color 150ms ease,color 150ms ease,transform 90ms ease-out}
+.atlas-platform-tab-btn:active:not(:disabled){transform:scale(0.97)}
 .atlas-platform-tab-btn:hover:not(:disabled){border-color:var(--color-accent);color:var(--color-accent)}
 .atlas-platform-tab-btn.active{background:var(--color-accent);color:#fff;border-color:var(--color-accent);font-weight:600}
 .atlas-platform-batch-actions{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin:12px 0;padding:10px 14px;background:var(--color-paper);border:1px solid var(--color-accent-soft);border-radius:8px}
 .atlas-platform-batch-actions span{font-size:12px;font-weight:550;color:var(--color-ink)}
-.atlas-platform-batch-btn{font:inherit;font-size:12px;font-weight:600;padding:6px 14px;background:var(--color-accent);color:#fff;border:none;border-radius:6px;cursor:pointer;transition:background .15s ease}
+.atlas-platform-batch-btn{font:inherit;font-size:12px;font-weight:600;padding:6px 14px;background:var(--color-accent);color:#fff;border:none;border-radius:6px;cursor:pointer;transition:background-color 150ms ease,opacity 150ms ease,transform 90ms ease-out}
+.atlas-platform-batch-btn:active:not(:disabled){transform:scale(0.97)}
 .atlas-platform-batch-btn:hover:not(:disabled){opacity:.9}
 .atlas-platform-batch-btn:disabled{opacity:.5;cursor:not-allowed}
 .atlas-platform-verification-box{margin:12px 0;padding:12px 14px;border-radius:8px;background:rgba(245,158,11,0.08);border:1px solid #f59e0b;display:flex;flex-direction:column;gap:8px}
@@ -19,3 +21,6 @@
 .atlas-platform-verification-btn{font:inherit;font-size:12px;font-weight:600;padding:6px 14px;background:#f59e0b;color:#fff;border:none;border-radius:6px;cursor:pointer;transition:opacity .15s ease}
 .atlas-platform-verification-box.login .atlas-platform-verification-btn{background:#2563eb}
 .atlas-platform-verification-btn:hover:not(:disabled){opacity:.9}
+@media (prefers-reduced-motion: reduce){.atlas-platform-tab-btn,.atlas-platform-batch-btn,.atlas-platform-verification-btn{transition:none!important}.atlas-platform-tab-btn:active,.atlas-platform-batch-btn:active{transform:none!important}}
+html[data-reduce-motion="true"] :is(.atlas-platform-tab-btn,.atlas-platform-batch-btn,.atlas-platform-verification-btn),.os-desktop[data-reduced-motion="true"] :is(.atlas-platform-tab-btn,.atlas-platform-batch-btn,.atlas-platform-verification-btn){transition:none!important}
+html[data-reduce-motion="true"] :is(.atlas-platform-tab-btn:active,.atlas-platform-batch-btn:active),.os-desktop[data-reduced-motion="true"] :is(.atlas-platform-tab-btn:active,.atlas-platform-batch-btn:active){transform:none!important}

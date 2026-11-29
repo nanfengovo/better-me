@@ -25,11 +25,32 @@ test("Docker gateway serves real static assets, scoped connections and truthful 
   await mkdir(join(root, "assets")); await writeFile(join(root, "index.html"), "<html><head></head><body>synthetic app</body></html>");
   await writeFile(join(root, "assets/main-12345678.js"), "export default 1");
   const seen: string[] = [];
-  const backend = createServer((req, res) => { seen.push(req.url!); res.setHeader("Content-Type", "application/json"); res.end(JSON.stringify({ ok: true, authorization: req.headers.authorization, userAgent: req.headers["user-agent"] })); });
+  const backend = createServer((req, res) => {
+    if (req.url === "/api/v1/agent/identity/session") {
+      res.setHeader("Content-Type", "application/json");
+      const cookie = req.headers.cookie ?? "";
+      if (cookie.includes("betterme_session=valid-admin")) {
+        res.setHeader("X-BetterMe-Admin", "1");
+        res.end(JSON.stringify({ principal: { id: "u-admin", username: "admin", displayName: "Admin" } }));
+        return;
+      }
+      if (cookie.includes("betterme_session=valid-member")) {
+        res.setHeader("X-BetterMe-Admin", "0");
+        res.end(JSON.stringify({ principal: { id: "u-member", username: "member", displayName: "Member" } }));
+        return;
+      }
+      res.end(JSON.stringify({ principal: null }));
+      return;
+    }
+    seen.push(req.url!);
+    res.setHeader("Content-Type", "application/json");
+    res.end(JSON.stringify({ ok: true, authorization: req.headers.authorization, userAgent: req.headers["user-agent"] }));
+  });
   const endpoint = await listen(backend), origins: string[] = [], token = "a".repeat(43);
   let health = true;
   const gateway = createRuntimeGateway({ root, origins, agentEndpoint: endpoint, jobEndpoint: endpoint, agentToken: token, jobToken: "j".repeat(43), health: async () => health });
   const url = await listen(gateway); origins.push(url);
+  const memberCookie = { Cookie: "betterme_session=valid-member" };
   try {
     const home = await fetch(url); assert.match(await home.text(), /runtime\.js/); assert.match(home.headers.get("cache-control")!, /no-store/);
     assert.match(await (await fetch(url + "/resume/nested")).text(), /synthetic app/);
@@ -43,6 +64,10 @@ test("Docker gateway serves real static assets, scoped connections and truthful 
     assert.equal(reply.status, 200); assert.equal(value.authorization, "Bearer " + token);
     assert.equal(value.userAgent, "Synthetic MicroMessenger", "provider context survives the same-origin gateway");
     assert.deepEqual(seen, ["/api/v1/agent/health"]);
+    // Session-authenticated requests receive server-injected Bearer tokens without exposing tokens to the browser.
+    const sessionReply = await fetch(url + "/api/v1/agent/health", { headers: { ...memberCookie } });
+    assert.equal(sessionReply.status, 200);
+    assert.equal((await sessionReply.json()).authorization, "Bearer " + token);
     const callback = await fetch(url + "/api/v1/agent/identity/oidc/callback?code=synthetic&state=synthetic", { headers: { "Sec-Fetch-Site": "cross-site", Cookie: "betterme_oidc_browser=synthetic" } });
     assert.equal(callback.status, 200, "only the exact GET OIDC callback reaches its server-side state validator without a transport header");
     for (const path of ["/api/v1/agent/identity/oidc/callback/", "/api/v1/agent/identity/session", "/api/v1/agent/records/continuity"]) {
@@ -50,13 +75,30 @@ test("Docker gateway serves real static assets, scoped connections and truthful 
     }
     assert.equal((await fetch(url + "/api/v1/jobs/search", { method: "POST", headers: { Authorization: "Bearer " + "j".repeat(43), "Content-Type": "application/json" }, body: "{}" })).status, 403, "writes require an exact browser Origin");
     assert.equal((await fetch(url + "/api/v1/jobs/search", { method: "POST", headers: { Origin: url, Authorization: "Bearer " + "j".repeat(43), "Content-Type": "application/json" }, body: "{}" })).status, 200);
-    const bootstrap = await (await fetch(url + "/__better-me/dev/local-job-index")).json(); assert.equal(bootstrap.endpoint, url);
+    // P0-2: Unauthenticated runtime.js and local-job-index never leak internal tokens in docker mode.
     const runtime = await fetch(url + "/__better-me/runtime.js"); assert.match(runtime.headers.get("cross-origin-resource-policy")!, /same-origin/);
-    assert.match(await runtime.text(), /agentToken/);
+    const runtimeBody = await runtime.text();
+    assert.match(runtimeBody, /"sessionAuth":true/);
+    assert.equal(runtimeBody.includes("agentToken"), false, "docker runtime.js must not leak agentToken");
+    assert.equal(runtimeBody.includes("jobToken"), false, "docker runtime.js must not leak jobToken");
+    assert.equal((await fetch(url + "/__better-me/dev/local-job-index")).status, 401, "unauthenticated local-job-index is blocked in docker mode");
+    const bootstrap = await (await fetch(url + "/__better-me/dev/local-job-index", { headers: memberCookie })).json();
+    assert.equal(bootstrap.endpoint, url);
+    assert.equal(bootstrap.sessionAuth, true);
+    assert.equal(bootstrap.token, undefined, "docker local-job-index must not leak raw jobToken");
     assert.equal((await fetch(url + "/api/jd/browser-session")).status, 501);
-    assert.equal((await fetch(url + "/api/opportunities/source")).status, 405);
-    assert.equal((await fetch(url + "/api/network/search-location")).status, 400);
-    const extract = (mode: string) => fetch(url + "/api/jd/extract", { method: "POST", headers: { Origin: url, "Content-Type": "application/json" }, body: JSON.stringify({ mode, input: "invalid" }) });
+    // Unauthenticated sidecar endpoints require a validated session in docker mode.
+    assert.equal((await fetch(url + "/api/opportunities/source")).status, 401);
+    assert.equal((await fetch(url + "/api/network/settings")).status, 401);
+    assert.equal((await fetch(url + "/api/opportunities/source", { headers: memberCookie })).status, 405);
+    assert.equal((await fetch(url + "/api/network/search-location", { headers: memberCookie })).status, 400);
+    assert.equal((await fetch(url + "/api/network/reverse-geocode", { headers: memberCookie })).status, 400);
+    assert.equal((await fetch(url + "/api/network/nearby-companies", { headers: memberCookie })).status, 400);
+    assert.equal((await fetch(url + "/api/network/geolocate", { method: "POST", headers: { Origin: url, ...memberCookie, "Content-Type": "application/json" }, body: "{}" })).status, 405);
+    assert.equal((await fetch(url + "/api/network/settings", { headers: memberCookie })).status, 200);
+    assert.equal((await fetch(url + "/api/network/settings", { method: "PUT", headers: { Origin: url, ...memberCookie, "Content-Type": "application/json" }, body: JSON.stringify({ settings: { mode: "direct", proxyUrl: "", bypass: "" } }) })).status, 403, "non-admin cannot mutate global network settings");
+    const extract = (mode: string, authed = true) => fetch(url + "/api/jd/extract", { method: "POST", headers: { Origin: url, ...(authed ? memberCookie : {}), "Content-Type": "application/json" }, body: JSON.stringify({ mode, input: "invalid" }) });
+    assert.equal((await extract("static", false)).status, 401);
     assert.equal((await extract("static")).status, 422);
     assert.equal((await extract("browser")).status, 501);
     assert.equal((await fetch(url + "/healthz")).status, 200);
@@ -74,7 +116,17 @@ test("only explicitly local Ollama is translated to the configured container hos
 test("HTTPS deployment uses its configured public origin, never forwarded request headers", async () => {
   const root = await mkdtemp(join(tmpdir(), "betterme-https-gateway-"));
   const publicOrigin = "https://workspace.example.invalid";
-  const gateway = createRuntimeGateway({ root, origins: [publicOrigin], agentEndpoint: "http://127.0.0.1:1", jobEndpoint: "http://127.0.0.1:1", agentToken: "a".repeat(43), jobToken: "j".repeat(43), health: async () => true });
+  const sessionBackend = createServer((req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    if (req.url === "/api/v1/agent/identity/session" && req.headers.cookie?.includes("betterme_session=valid-https")) {
+      res.setHeader("X-BetterMe-Admin", "1");
+      res.end(JSON.stringify({ principal: { id: "u-https", username: "https-user", displayName: "HTTPS User" } }));
+      return;
+    }
+    res.end(JSON.stringify({ principal: null }));
+  });
+  const agentEndpoint = await listen(sessionBackend);
+  const gateway = createRuntimeGateway({ root, origins: [publicOrigin], agentEndpoint, jobEndpoint: "http://127.0.0.1:1", agentToken: "a".repeat(43), jobToken: "j".repeat(43), health: async () => true });
   const url = await listen(gateway);
   try {
     const get = (path: string, headers: Record<string, string>) => new Promise<{ status: number; body: string }>((resolve, reject) => {
@@ -84,12 +136,32 @@ test("HTTPS deployment uses its configured public origin, never forwarded reques
       }); req.on("error", reject); req.end();
     });
     const headers = { Host: "workspace.example.invalid", "X-Forwarded-Host": "attacker.invalid", "X-Forwarded-Proto": "http" };
+    const authHeaders = { ...headers, Cookie: "betterme_session=valid-https" };
     const script = await get("/__better-me/runtime.js", headers);
-    assert.equal(script.status, 200); assert.ok(script.body.includes('"origin":"' + publicOrigin + '"'));
-    const bootstrap = JSON.parse((await get("/__better-me/dev/local-job-index", headers)).body);
+    assert.equal(script.status, 200);
+    assert.ok(script.body.includes('"origin":"' + publicOrigin + '"'));
+    assert.ok(script.body.includes('"sessionAuth":true'));
+    assert.equal(script.body.includes("agentToken"), false, "HTTPS runtime.js must never leak internal tokens");
+    assert.equal((await get("/__better-me/dev/local-job-index", headers)).status, 401);
+    const bootstrap = JSON.parse((await get("/__better-me/dev/local-job-index", authHeaders)).body);
     assert.equal(bootstrap.endpoint, publicOrigin);
+    assert.equal(bootstrap.token, undefined);
     assert.equal((await get("/__better-me/runtime.js", { ...headers, Host: "attacker.invalid", "X-Forwarded-Host": "workspace.example.invalid" })).status, 403);
-  } finally { await close(gateway); await rm(root, { recursive: true, force: true }); }
+    const postSource = (reqHeaders: Record<string, string>, payload: string) => new Promise<{ status: number; body: string }>((resolve, reject) => {
+      const req = httpRequest(url + "/api/opportunities/source", { method: "POST", headers: reqHeaders }, res => {
+        const chunks: Buffer[] = []; res.on("data", chunk => chunks.push(Buffer.from(chunk)));
+        res.on("end", () => resolve({ status: res.statusCode!, body: Buffer.concat(chunks).toString() }));
+      });
+      req.on("error", reject); req.end(payload);
+    });
+    assert.equal((await postSource({ Host: "workspace.example.invalid", Origin: publicOrigin, "Content-Type": "application/json" }, JSON.stringify({ provider: "invalid" }))).status, 401);
+    const httpsSourceReply = await postSource({ Host: "workspace.example.invalid", Origin: publicOrigin, Cookie: "betterme_session=valid-https", "Content-Type": "application/json" }, JSON.stringify({ provider: "invalid" }));
+    assert.equal(httpsSourceReply.status, 422, "configured HTTPS reverse-proxy origin reaches opportunity-sources handler instead of 403");
+    const spoofedHttpOrigin = await postSource({ Host: "workspace.example.invalid", Origin: "http://workspace.example.invalid", Cookie: "betterme_session=valid-https", "Content-Type": "application/json" }, JSON.stringify({ provider: "invalid" }));
+    assert.equal(spoofedHttpOrigin.status, 403, "mismatched scheme is still rejected");
+    assert.equal((await get("/api/network/settings", { Host: "workspace.example.invalid" })).status, 401, "unauthenticated network settings request is blocked in HTTPS deployment");
+    assert.equal((await get("/api/network/settings", { Host: "workspace.example.invalid", Cookie: "betterme_session=valid-https" })).status, 200, "authenticated HTTPS session can read network settings in Docker gateway");
+  } finally { await close(gateway); await close(sessionBackend); await rm(root, { recursive: true, force: true }); }
 });
 
 test("browser accepts an explicitly injected same-origin HTTPS runtime but never remote HTTP or another origin", () => {
@@ -115,7 +187,8 @@ test("browser runtime and index autoconnection only accept the exact local gatew
     assert.equal(parseDevJobIndexBootstrap({ endpoint: config.origin, token: config.jobToken })?.ok, true);
     win.__BETTER_ME_RUNTIME__ = { ...config, origin: "https://evil.invalid" };
     assert.equal(readRuntimeConnection(), undefined);
-    assert.equal(parseDevJobIndexBootstrap({ endpoint: config.origin, token: config.jobToken }), undefined);
+    assert.equal(parseDevJobIndexBootstrap({ endpoint: "https://evil.invalid", token: config.jobToken }), undefined);
+    assert.equal(parseDevJobIndexBootstrap({ endpoint: "http://evil.invalid:8080", token: config.jobToken }), undefined);
   } finally { if (previous) Object.defineProperty(globalThis, "window", previous); else Reflect.deleteProperty(globalThis, "window"); }
 });
 

@@ -16,9 +16,40 @@ function colors(value: unknown): value is AtlasBadgeColors {
   return object(value) && Object.keys(value).length === 3 && keys(value, ["foreground", "background", "border"])
     && Object.values(value).every((color) => typeof color === "string" && /^#[0-9a-fA-F]{6}$/.test(color));
 }
+const zoneFormatters = new Map<string, Intl.DateTimeFormat>();
+const validZonesCache = new Map<string, boolean>();
+function getZoneFormatter(timeZone: string): Intl.DateTimeFormat {
+  let fmt = zoneFormatters.get(timeZone);
+  if (!fmt) {
+    fmt = new Intl.DateTimeFormat("en-CA", {
+      timeZone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hourCycle: "h23",
+    });
+    if (zoneFormatters.size >= 64) zoneFormatters.clear();
+    zoneFormatters.set(timeZone, fmt);
+  }
+  return fmt;
+}
 function validZone(value: unknown): value is string {
   if (typeof value !== "string" || !value || value.length > 100) return false;
-  try { new Intl.DateTimeFormat("en", { timeZone: value }).format(0); return true; } catch { return false; }
+  const cached = validZonesCache.get(value);
+  if (cached !== undefined) return cached;
+  try {
+    getZoneFormatter(value).format(0);
+    if (validZonesCache.size >= 128) validZonesCache.clear();
+    validZonesCache.set(value, true);
+    return true;
+  } catch {
+    if (validZonesCache.size >= 128) validZonesCache.clear();
+    validZonesCache.set(value, false);
+    return false;
+  }
 }
 const normalized = (value: string) => value.normalize("NFKC").trim().toLowerCase();
 /** Configuration accepts finite identifiers and hex colors, never declarations or job-supplied CSS. */
@@ -60,15 +91,25 @@ export function getAtlasSourceBadge(input: { sourceId: string; adapterId?: strin
 export type AtlasPublicationBadge = {
   label: string; status: AtlasPublicationStatus; precision: "instant" | "date" | "raw" | "unknown";
   colors: AtlasBadgeColors; timeZone: string; raw?: string; publishedAt?: string; calendarDate?: string;
+  estimatedPublishedAt?: string;
   reason?: "future" | "invalid-date" | "unresolved-raw" | "not-disclosed" | "conflicting-publication";
   observationId?: string;
 };
 export type AtlasPublicationOptions = { now?: string | number | Date; timeZone?: string; config?: AtlasPresentationConfig };
 type Calendar = { year: number; month: number; day: number; hour: number; minute: number; second: number; millisecond: number };
 function calendar(at: number, timeZone: string): Calendar {
-  const parts = new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" }).formatToParts(at);
-  const number = (key: string) => Number(parts.find((part) => part.type === key)!.value);
-  return { year: number("year"), month: number("month"), day: number("day"), hour: number("hour"), minute: number("minute"), second: number("second"), millisecond: ((at % 1000) + 1000) % 1000 };
+  const parts = getZoneFormatter(timeZone).formatToParts(at);
+  let year = 0, month = 0, day = 0, hour = 0, minute = 0, second = 0;
+  for (let i = 0; i < parts.length; i++) {
+    const p = parts[i]!;
+    if (p.type === "year") year = Number(p.value);
+    else if (p.type === "month") month = Number(p.value);
+    else if (p.type === "day") day = Number(p.value);
+    else if (p.type === "hour") hour = Number(p.value);
+    else if (p.type === "minute") minute = Number(p.value);
+    else if (p.type === "second") second = Number(p.value);
+  }
+  return { year, month, day, hour, minute, second, millisecond: ((at % 1000) + 1000) % 1000 };
 }
 function monthDays(year: number, month: number): number {
   return month === 2 ? (year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0) ? 29 : 28) : [4, 6, 9, 11].includes(month) ? 30 : 31;
@@ -132,13 +173,41 @@ export type AtlasListingPresentation = { listingId: string; sourceId: string; la
 export function buildAtlasListingPresentations(data: AtlasDataset, item: JobSearchItem, options: AtlasPublicationOptions = {}): AtlasListingPresentation[] {
   return createAtlasListingPresenter(data, options)(item);
 }
+const defaultPresenterCache = new WeakMap<
+  AtlasDataset,
+  {
+    revision: number;
+    sourceCount: number;
+    listingCount: number;
+    observationCount: number;
+    timeBucket: number;
+    presenter: (item: JobSearchItem) => AtlasListingPresentation[];
+  }
+>();
+
 /** Build indexes once for one immutable dataset snapshot; suitable for a memoized results-list presenter. */
 export function createAtlasListingPresenter(data: AtlasDataset, options: AtlasPublicationOptions = {}): (item: JobSearchItem) => AtlasListingPresentation[] {
+  const isDefaultCall = options.now === undefined && options.timeZone === undefined && options.config === undefined;
+  const nowValue = options.now ?? Date.now();
+  const timeBucket = isDefaultCall ? Math.floor((nowValue as number) / 10_000) : -1;
+  if (isDefaultCall) {
+    const cached = defaultPresenterCache.get(data);
+    if (
+      cached &&
+      cached.revision === data.revision &&
+      cached.sourceCount === data.sources.length &&
+      cached.listingCount === data.listings.length &&
+      cached.observationCount === data.observations.length &&
+      cached.timeBucket === timeBucket
+    ) {
+      return cached.presenter;
+    }
+  }
   const sources = new Map(data.sources.map((source) => [source.sourceId, source]));
   const listings = new Map(data.listings.map((listing) => [listing.id, listing]));
   const observations = new Map(data.observations.map((observation) => [observation.id, observation]));
-  const stableOptions = { ...options, now: options.now ?? Date.now(), ...(options.config ? { config: parseAtlasPresentationConfig(options.config) } : {}) };
-  return (item) => item.sources.map((reference) => {
+  const stableOptions = { ...options, now: nowValue, ...(options.config ? { config: parseAtlasPresentationConfig(options.config) } : {}) };
+  const presenter = (item: JobSearchItem) => item.sources.map((reference) => {
     const source = sources.get(reference.sourceId);
     const entry = listings.get(reference.listingId);
     const listing = entry && entry.sourceId === reference.sourceId && item.job.listingIds.includes(entry.id)
@@ -147,6 +216,9 @@ export function createAtlasListingPresenter(data: AtlasDataset, options: AtlasPu
     const latest = disclosed?.observation;
     const publication = formatAtlasPublication({ publishedAt: latest?.sourcePublishedAt, publishedRaw: latest?.sourcePublishedRaw }, stableOptions);
     if (latest) publication.observationId = latest.id;
+    if (disclosed?.estimatedAt && !disclosed.conflicting && publication.status === "unknown") {
+      publication.estimatedPublishedAt = disclosed.estimatedAt;
+    }
     if (disclosed?.conflicting) {
       publication.status = "review"; publication.reason = "conflicting-publication"; publication.label = "发布时间待核对 · 同次来源记录冲突";
       publication.colors = { ...(stableOptions.config ?? defaults).publicationColors.review };
@@ -154,4 +226,15 @@ export function createAtlasListingPresenter(data: AtlasDataset, options: AtlasPu
     return { listingId: reference.listingId, sourceId: reference.sourceId, label: source?.attribution.label ?? reference.label,
       ...(listing?.canonicalUrl ? { url: listing.canonicalUrl } : {}), badge: getAtlasSourceBadge({ sourceId: reference.sourceId, adapterId: source?.adapterId, platform: reference.label }, stableOptions.config), publication };
   });
+  if (isDefaultCall) {
+    defaultPresenterCache.set(data, {
+      revision: data.revision,
+      sourceCount: data.sources.length,
+      listingCount: data.listings.length,
+      observationCount: data.observations.length,
+      timeBucket,
+      presenter,
+    });
+  }
+  return presenter;
 }

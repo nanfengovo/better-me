@@ -1,10 +1,19 @@
 .atlas-workspace.atlas-experience[data-pane-layout] .atlas-workbench-pane-body > .atlas-results {
+  overflow-x: hidden;
   overflow-y: auto;
+  overscroll-behavior-y: contain;
+  touch-action: pan-y;
+  -webkit-overflow-scrolling: touch;
 }
 
 .atlas-workspace.atlas-experience[data-pane-layout] .atlas-workbench-pane-body .atlas-job-list {
   flex: 1 0 auto;
-  min-height: 210px;
+  min-height: 0;
+  max-height: none;
+  overflow: visible;
+  overscroll-behavior: auto;
+  contain: none;
+  transform: none;
 }
 
 .atlas-nearby-radar {

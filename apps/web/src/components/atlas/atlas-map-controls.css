@@ -17,9 +17,9 @@
   justify-content: space-between;
   gap: 4px 8px;
   box-sizing: border-box;
-  padding: 6px 10px;
-  border-bottom: 1px solid var(--color-line);
-  background: var(--color-panel);
+  padding: 5px 10px;
+  border-bottom: 1px solid var(--ui-border, var(--color-line));
+  background: var(--ui-surface, var(--color-panel));
   pointer-events: auto;
 }
 
@@ -30,18 +30,21 @@
 .atlas-workspace.atlas-experience[data-pane-layout] .atlas-mode-switch {
   height: auto;
   padding: 2px;
-  border-radius: 12px;
+  border-radius: 10px;
+  border: 1px solid var(--ui-border, var(--color-line));
+  background: color-mix(in srgb, var(--ui-surface-soft, #eef1e7) 75%, var(--ui-surface, var(--color-panel)));
 }
 
 .atlas-workspace.atlas-experience[data-pane-layout] .atlas-mode-switch button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: 5px;
   min-width: 54px;
   min-height: 32px;
   height: 32px;
   padding: 0 9px !important;
+  border-radius: 7px !important;
   font-size: 13px !important;
   white-space: nowrap;
 }
@@ -67,10 +70,10 @@
   min-width: 32px;
   min-height: 32px;
   padding: 0 9px;
-  border: 1px solid var(--color-line);
-  border-radius: 10px;
-  color: var(--color-ink);
-  background: var(--color-panel);
+  border: 1px solid var(--ui-border, var(--color-line));
+  border-radius: 9px;
+  color: var(--ui-text, var(--color-ink));
+  background: var(--ui-surface, var(--color-panel));
   font: inherit;
   font-size: 13px;
   white-space: nowrap;
@@ -90,8 +93,8 @@
 .atlas-workspace.atlas-experience[data-pane-layout] .atlas-admin-boundary-badge {
   --atlas-boundary-top: 12px;
   --atlas-boundary-left: 12px;
-  --atlas-boundary-padding: 8px 10px;
-  --atlas-boundary-radius: 12px;
+  --atlas-boundary-padding: 7px 10px;
+  --atlas-boundary-radius: 10px;
   --atlas-boundary-font-size: 13px;
   box-sizing: border-box;
   max-width: calc(100% - 180px);
@@ -110,10 +113,11 @@
   width: 144px;
   min-height: 44px;
   padding: 0 10px;
+  border-radius: 10px;
   font-size: 13px;
 }
 
-.atlas-workspace.atlas-experience[data-pane-layout] .atlas-map-location-trigger strong { font-size: 11px; }
+.atlas-workspace.atlas-experience[data-pane-layout] .atlas-map-location-trigger strong { font-size: 11px; font-variant-numeric: tabular-nums; }
 .atlas-workspace.atlas-experience[data-pane-layout] .atlas-scene .maplibregl-ctrl-top-right { top: 68px; right: 12px; }
 .atlas-workspace.atlas-experience[data-pane-layout] .atlas-scene .maplibregl-ctrl-top-right .maplibregl-ctrl { margin: 0; }
 .atlas-workspace.atlas-experience[data-pane-layout] .atlas-scene .maplibregl-ctrl-group button { width: 44px; height: 44px; }
@@ -152,36 +156,70 @@
   }
 }
 
-/* Harmonize MapLibre overlay controls with the dark globe/map surface. */
+/* Unified opaque-optical MapLibre floating HUD surfaces (light & dark). */
+.atlas-workspace.atlas-experience .atlas-map-card.light .maplibregl-ctrl-group {
+  background: rgba(255, 255, 255, 0.95);
+  border: 1px solid rgba(15, 23, 42, 0.12);
+  border-radius: 10px;
+  box-shadow: 0 6px 20px -6px rgba(15, 23, 42, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.92);
+  overflow: hidden;
+}
+.atlas-workspace.atlas-experience .atlas-map-card.light .maplibregl-ctrl-group button {
+  background: transparent;
+  border-color: rgba(15, 23, 42, 0.08);
+}
+.atlas-workspace.atlas-experience .atlas-map-card.light .maplibregl-ctrl-group button:hover {
+  background: rgba(15, 118, 110, 0.09);
+}
+.atlas-workspace.atlas-experience .atlas-map-card.light .maplibregl-ctrl-scale {
+  background: rgba(255, 255, 255, 0.95);
+  border-color: rgba(15, 23, 42, 0.48);
+  color: #0f172a;
+  border-radius: 0 4px 4px 0;
+  padding: 2px 7px;
+  font-size: 10.5px;
+  font-weight: 560;
+  font-variant-numeric: tabular-nums;
+}
+.atlas-workspace.atlas-experience .atlas-map-card.light .maplibregl-ctrl-attrib {
+  background: rgba(255, 255, 255, 0.94);
+  color: #475569;
+  border: 1px solid rgba(15, 23, 42, 0.1);
+  border-radius: 7px;
+}
+
 .atlas-workspace.atlas-experience .atlas-map-card:not(.light) .maplibregl-ctrl-group {
-  background: #0c1721;
-  border: 1px solid rgba(148, 163, 184, 0.34);
-  border-radius: 12px;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  background: rgba(12, 20, 30, 0.93);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 10px;
+  box-shadow: 0 6px 20px -6px rgba(0, 0, 0, 0.52), inset 0 1px 0 rgba(255, 255, 255, 0.09);
+  overflow: hidden;
 }
 .atlas-workspace.atlas-experience .atlas-map-card:not(.light) .maplibregl-ctrl-group button {
   background: transparent;
-  border-color: rgba(148, 163, 184, 0.14);
+  border-color: rgba(255, 255, 255, 0.1);
 }
 .atlas-workspace.atlas-experience .atlas-map-card:not(.light) .maplibregl-ctrl-group button:hover {
-  background: rgba(56, 189, 248, 0.14);
+  background: rgba(94, 234, 212, 0.14);
 }
 .atlas-workspace.atlas-experience .atlas-map-card:not(.light) .maplibregl-ctrl-group button .maplibregl-ctrl-icon {
   filter: invert(1) brightness(1.15);
 }
 .atlas-workspace.atlas-experience .atlas-map-card:not(.light) .maplibregl-ctrl-scale {
-  background: #0c1721;
-  border-color: rgba(203, 213, 225, 0.72);
+  background: rgba(12, 20, 30, 0.93);
+  border-color: rgba(203, 213, 225, 0.65);
   color: #f1f5f9;
   border-radius: 0 4px 4px 0;
-  padding: 2px 8px;
-  font-size: 11px;
-  font-weight: 500;
+  padding: 2px 7px;
+  font-size: 10.5px;
+  font-weight: 560;
+  font-variant-numeric: tabular-nums;
 }
 .atlas-workspace.atlas-experience .atlas-map-card:not(.light) .maplibregl-ctrl-attrib {
-  background: #0c1721;
+  background: rgba(12, 20, 30, 0.92);
   color: #cbd5e1;
-  border: 1px solid rgba(148, 163, 184, 0.28);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 7px;
 }
 .atlas-workspace.atlas-experience .atlas-map-card:not(.light) .maplibregl-ctrl-attrib a {
   color: #e2e8f0;

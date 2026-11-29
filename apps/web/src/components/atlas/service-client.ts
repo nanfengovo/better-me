@@ -126,13 +126,13 @@ function input<T>(schema: z.ZodType<T, unknown>, value: unknown): T {
   if (!parsed.success) throw new AtlasSourceServiceError("invalid-input", "输入不符合来源工具契约，请检查 JSON、范围或限制。");
   return parsed.data;
 }
-import { atlasPreviewOrigin, atlasAuthHeaders } from './preview-origin';
+import { atlasPreviewOrigin, atlasAuthHeaders, currentAtlasPageOrigin, isAllowedAtlasOrigin, isAtlasSessionAuth } from './preview-origin';
 function baseUrl(endpoint: string, token: string): URL {
   let url: URL;
   try { url = new URL(endpoint); } catch { throw new AtlasClientError("invalid-endpoint", "请输入有效的本机服务地址。"); }
-  if ((!["127.0.0.1", "localhost", "[::1]"].includes(url.hostname) && url.origin !== atlasPreviewOrigin()) || !["http:", "https:"].includes(url.protocol)
+  if (!isAllowedAtlasOrigin(url)
     || url.username || url.password || url.search || url.hash || url.pathname !== "/") {
-    throw new AtlasClientError("invalid-endpoint", "来源工具仅连接本机 loopback 服务根地址。");
+    throw new AtlasClientError("invalid-endpoint", "来源工具仅连接本机 loopback 或已配置的同源 HTTPS 服务根地址。");
   }
   if (!token.trim()) throw new AtlasClientError("missing-token", "请先填写本机服务访问令牌。");
   return url;
@@ -169,11 +169,13 @@ export function createAtlasToolRequest(endpoint: string, token: string) {
   return async function request<T>(path: string, schema: z.ZodType<T, unknown>, options: Options = {}, payload?: unknown, key?: string): Promise<T> {
     options.signal?.throwIfAborted(); const base = baseUrl(endpoint, token);
     if (key !== undefined) input(KeySchema, key);
+    const trimmedToken = token.trim();
+    const sameOriginHttps = base.protocol === "https:" && base.origin === currentAtlasPageOrigin();
     let response: Response;
     try {
       response = await fetch(new URL(`/api/v1/${path}`, base), { method: payload === undefined ? "GET" : "POST", signal: options.signal,
-        credentials: base.origin === atlasPreviewOrigin() ? 'same-origin' : 'omit', redirect: "error", cache: "no-store",
-        headers: { ...atlasAuthHeaders(base, token.trim()), ...(payload === undefined ? {} : { "Content-Type": "application/json" }), ...(key === undefined ? {} : { "Idempotency-Key": key }) },
+        credentials: base.origin === atlasPreviewOrigin() || sameOriginHttps || isAtlasSessionAuth(base, trimmedToken) ? "same-origin" : "omit", redirect: "error", cache: "no-store",
+        headers: { ...atlasAuthHeaders(base, trimmedToken), ...(payload === undefined ? {} : { "Content-Type": "application/json" }), ...(key === undefined ? {} : { "Idempotency-Key": key }) },
         ...(payload === undefined ? {} : { body: JSON.stringify(payload) }),
       });
     } catch (error) {

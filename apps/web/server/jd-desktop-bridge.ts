@@ -11,6 +11,7 @@ import { createEmbeddedJobSessionBackend, embeddedRecruitmentProviders, type Emb
 import { embeddedAccountMiddleware } from "./jd-embedded-accounts-api";
 import { createEmbeddedBatchSearch } from "./jd-embedded-batch";
 import { jobSearchMiddleware } from "./jd-search-api";
+import { isLocalBridgeTransfer } from "./local-bridge";
 
 type EmbeddedDesktopConfig = { request: EmbeddedRecruitmentRequest; windowToken: string };
 let embedded: {
@@ -18,9 +19,6 @@ let embedded: {
   reader: ReturnType<typeof createEmbeddedJobSessionBackend>;
   batch: ReturnType<typeof createEmbeddedBatchSearch>;
 } | undefined;
-const protectedPaths = new Set([
-  "/api/jd/embedded-accounts", "/api/jd/search-session", "/api/jd/browser-session", "/api/jd/auto-browser-extract", "/api/jd/extract",
-]);
 
 export async function desktopNativeBrowserSelection(
   platform = process.platform, loadNetwork = getNetworkOperation, verifyProxy = verifyManagedDomesticBrowserProxy,
@@ -66,11 +64,16 @@ export async function handleDesktopJdRequest(
   if (!embedded) return jdExtractionMiddleware(req, res, next);
   const runtime = embedded;
   const pathname = req.url?.split("?")[0] ?? "";
-  if (protectedPaths.has(pathname)) {
+  // S5: Default-deny ALL /api/jd/* routes unless carrying the verified desktop window token
+  // (or an explicitly paired cross-origin transfer authenticated by local-bridge's one-use grant token).
+  if (pathname === "/api/jd" || pathname.startsWith("/api/jd/")) {
     const supplied = req.headers["x-betterme-recruitment-window"];
     const suppliedBytes = typeof supplied === "string" && supplied.length === runtime.windowToken.length
       ? Buffer.from(supplied) : undefined;
-    if (!suppliedBytes || suppliedBytes.length !== runtime.windowToken.length || !timingSafeEqual(suppliedBytes, runtime.windowToken)) {
+    const hasWindowToken = Boolean(
+      suppliedBytes && suppliedBytes.length === runtime.windowToken.length && timingSafeEqual(suppliedBytes, runtime.windowToken),
+    );
+    if (!hasWindowToken && !isLocalBridgeTransfer(req)) {
       res.writeHead(403, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
       res.end(JSON.stringify({ error: "请在 BetterMe 桌面窗口打开招聘账号与采集。" }));
       return;

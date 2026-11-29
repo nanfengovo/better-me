@@ -15,7 +15,7 @@ const Bounds = z.object({
 const Input = z.union([
   z.object({ action: z.literal("list") }).strict(),
   z.object({
-    action: z.enum(["open", "check", "hide", "disconnect", "resize"]),
+    action: z.enum(["open", "open-login", "check", "hide", "disconnect", "resize"]),
     provider: Provider,
     bounds: Bounds.optional(),
   }).strict(),

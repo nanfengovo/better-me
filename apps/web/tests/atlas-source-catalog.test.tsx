@@ -4,7 +4,7 @@ import test from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { SourceDefinitionSchema } from "@better-me/opportunities";
-import { SourceCatalogSchema, availableCatalogEntries, sourceCatalogIdentity, sourceCatalog } from "../src/components/atlas/source-catalog.ts";
+import { CHINA_MNC_DEFAULT_SCOPE, CHINA_MNC_PACK_TAG, SourceCatalogSchema, availableCatalogEntries, availablePackEntries, isChinaMncPackEntry, sourceCatalogIdentity, sourceCatalog } from "../src/components/atlas/source-catalog.ts";
 
 const source = SourceDefinitionSchema.parse({ sourceId: "synthetic-catalog", name: "Synthetic company", adapterId: "mapped-json", adapterVersion: "1", capabilities: ["list-jobs"], remoteFilters: [], runtime: ["local-service"], entityType: "job-posting", enabled: false, status: "needs-review", entryUrl: "https://example.invalid/jobs?b=2&a=1", options: { titlePath: "title", urlPath: "url", discoveryOnly: false }, endpointPolicy: { allowedHosts: ["example.invalid"], allowedPathPrefixes: ["/jobs"], requireHttps: true, allowRedirects: false, maxRedirects: 0 }, attribution: { label: "Synthetic source", usage: "unknown", requiresAttribution: true }, refreshPolicy: { mode: "manual", minIntervalSeconds: 60, maxRecords: 100, maxPages: 1, requestsPerMinute: 5 } });
 const entry = { source, tags: ["C#", ".NET"], coverage: "Synthetic bounded job feed", checkedAt: "2026-10-19T00:00:00Z", evidenceUrls: ["https://example.invalid/docs"] };
@@ -88,4 +88,45 @@ test("catalog filtering searches source evidence metadata while preserving expli
   assert.deepEqual(availableCatalogEntries([entry], [], "C#"), [entry]);
   assert.deepEqual(availableCatalogEntries([entry], [], "bounded"), [entry]);
   assert.deepEqual(availableCatalogEntries([entry], [], "Java"), []);
+});
+
+test("China MNC pack entries are well-formed, tagged, and exclude already-installed sources", () => {
+  const pack = sourceCatalog.filter(isChinaMncPackEntry);
+  assert.equal(pack.length, 15);
+  assert.ok(CHINA_MNC_DEFAULT_SCOPE.regions.includes("上海"));
+  assert.ok(CHINA_MNC_DEFAULT_SCOPE.regions.includes("Remote-APAC"));
+  for (const item of pack) {
+    assert.ok(item.tags.includes(CHINA_MNC_PACK_TAG));
+    assert.ok(item.tags.includes("中国"));
+    assert.ok(item.tags.includes(item.source.adapterId === "smartrecruiters" ? "SmartRecruiters" : "greenhouse"));
+    assert.match(item.coverage, /Remote-APAC/);
+    if (item.source.adapterId === "smartrecruiters") {
+      assert.equal(item.source.options?.countryCode, "CN");
+      assert.match(item.coverage, /country=cn/);
+    } else {
+      assert.match(item.coverage, /上海.*北京.*深圳.*苏州.*杭州.*成都/);
+    }
+  }
+  const alreadyInstalled = { ...pack[0]!.source, enabled: true, status: "active" as const };
+  const remaining = availablePackEntries(sourceCatalog, [alreadyInstalled]);
+  assert.equal(remaining.length, pack.length - 1);
+  assert.ok(!remaining.some((item) => item.source.sourceId === alreadyInstalled.sourceId));
+});
+
+test("catalog UI renders the China MNC pack bar and install action", async () => {
+  const hooks = registerHooks({ load(url, context, nextLoad) { return url.endsWith(".css") ? { source: "export {};", format: "module", shortCircuit: true } : nextLoad(url, context); } });
+  try {
+    const { SourceCatalogPanel } = await import("../src/components/atlas/SourceCatalogPanel.tsx");
+    const pack = sourceCatalog.filter(isChinaMncPackEntry);
+    const html = renderToStaticMarkup(createElement(SourceCatalogPanel, {
+      installed: [pack[0]!.source],
+      busy: false,
+      connected: true,
+      entries: sourceCatalog,
+      onInstall: () => assert.fail("rendering must not install sources"),
+    }));
+    assert.match(html, /在华外企精选 \(14\/15\)/);
+    assert.match(html, /安装整包/);
+    assert.match(html, /Remote-APAC/);
+  } finally { hooks.deregister(); }
 });

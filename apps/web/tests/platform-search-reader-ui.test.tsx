@@ -178,6 +178,38 @@ test("HTTP verification failure retains the live session instead of converting i
   assert.equal(calls.filter((entry) => entry.body.action === "start").length, 1);
 });
 
+test("embedded search requests login recovery only from the explicit login action on the same session", async () => {
+  let reads = 0;
+  const calls = installFetch(call => {
+    if (call.body.action === "start") return response(session());
+    if (call.body.action === "read") {
+      if (++reads <= 2) return response({ failure: { code: "login_required", stage: "page", message: "请按原站提示登录或验证" } }, 422);
+      if (reads === 3) return response({ failure: { code: "verification_required", stage: "page", message: "请按原站提示登录或验证" } }, 422);
+      return response(ready());
+    }
+    return response({ cancelled: true, closed: true });
+  });
+  await render();
+  await act(async () => root!.render(h(PlatformSearchSessionPanel, { ...lastProps, embedded: true })));
+  await click("搜索并读取当前页");
+  await waitFor(() => Boolean(dom.document.querySelector(".atlas-platform-verification-box.login")), "embedded login gate");
+  assert.equal(dom.document.querySelectorAll(".atlas-platform-verification-box").length, 1);
+  await click("再次读取当前页");
+  await waitFor(() => reads === 2 && !button("已完成登录，立即继续读取").disabled, "ordinary read without reload");
+  await click("已完成登录，立即继续读取");
+  await waitFor(() => Boolean(dom.document.querySelector(".atlas-platform-verification-box:not(.login)")), "embedded verification gate");
+  assert.equal(dom.document.querySelectorAll(".atlas-platform-verification-box").length, 1);
+  await click("已完成验证，立即恢复读取");
+  await waitFor(() => dom.document.querySelectorAll(".atlas-platform-card-list li").length === 2, "safely resumed search");
+  assert.deepEqual(calls.filter(call => call.body.action === "read").map(call => call.body), [
+    { action: "read", sessionId },
+    { action: "read", sessionId },
+    { action: "read", sessionId, resumeAfterLogin: true },
+    { action: "read", sessionId },
+  ]);
+  assert.equal(calls.filter(call => call.body.action === "start").length, 1);
+});
+
 test("page inspection resumes the same failed-read session and original scope, reports its login gate and permits rereading", async () => {
   let reads = 0;
   const calls = installFetch(call => {

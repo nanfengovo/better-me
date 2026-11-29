@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Map, ChevronRight, Compass, Layers, List, MapPin, Minus, Plus, Radar, X } from "lucide-react";
 import type { AtlasPrototypeProps } from "../prototypes/types";
 import type { CesiumAtlasHandle, NativeSceneCamera, SceneStats, SceneStatus } from "./cesium-runtime";
@@ -7,6 +7,7 @@ import { describeSceneFailure } from "./config";
 import { mapBucketPrecisionLabel } from "../prototypes/map-performance";
 import { isSceneOffice } from "./scene-model";
 import { activeMapFocus } from "../map-focus";
+import { useAnimatedPresence } from "../../../lib/useAnimatedPresence";
 import "cesium/Build/Cesium/Widgets/widgets.css";
 
 export type CesiumAtlasProps = AtlasPrototypeProps & {
@@ -14,7 +15,8 @@ export type CesiumAtlasProps = AtlasPrototypeProps & {
   onSurfaceStatus: (status: SceneSurfaceStatus) => void;
   nativeCamera?: NativeSceneCamera; onNativeCamera: (view: NativeSceneCamera) => void;
 };
-export default function CesiumAtlas(props: CesiumAtlasProps) {
+
+function CesiumAtlas(props: CesiumAtlasProps) {
   const host = useRef<HTMLDivElement>(null), latest = useRef(props), runtime = useRef<CesiumAtlasHandle | undefined>(undefined);
   latest.current = props;
   const [candidates, setCandidates] = useState<string[]>([]);
@@ -62,6 +64,7 @@ export default function CesiumAtlas(props: CesiumAtlasProps) {
   const coordinateCount = useMemo(() => new Set(selectedCandidates.map(bucket => `${bucket.longitude},${bucket.latitude}`)).size, [selectedCandidates]);
   const candidateMode = candidates.length > 0;
   const pickerOpen = addressesOpen || candidateMode;
+  const pickerPresence = useAnimatedPresence(pickerOpen, 150);
   const source = candidateMode ? selectedCandidates : office;
   const matches = useMemo(() => {
     const query = addressQuery.trim().toLocaleLowerCase();
@@ -89,7 +92,7 @@ export default function CesiumAtlas(props: CesiumAtlasProps) {
       <button type="button" title="俯视" aria-label="俯视三维地图" onClick={() => runtime.current?.navigate("overhead")}><Map size={19}/></button>
       <button type="button" title="倾斜视角" aria-label="倾斜三维地图" onClick={() => runtime.current?.navigate("tilt")}><Layers size={19}/></button>
     </div>
-    {pickerOpen && <section ref={picker} tabIndex={-1} className="atlas-cesium-picker" role="dialog" aria-label={candidateMode ? "选择地图标记中的地址" : "选择办公地址"} onKeyDown={event => { if (event.key === "Escape") closePicker(); }}>
+    {pickerPresence.mounted && <section ref={picker} tabIndex={-1} className="atlas-cesium-picker" data-presence={pickerPresence.phase} onAnimationEnd={pickerPresence.onAnimationEnd} role="dialog" aria-label={candidateMode ? "选择地图标记中的地址" : "选择办公地址"} onKeyDown={event => { if (event.key === "Escape") closePicker(); }}>
       <header><div><strong>{candidateMode ? coordinateCount > 1 ? "区域聚合地址" : "同坐标地址" : "来源办公地址"}</strong><span>{source.length.toLocaleString()} 个地址{candidateMode && coordinateCount > 1 ? ` · ${coordinateCount} 个坐标` : ""}</span></div><button type="button" aria-label="关闭地址列表" onClick={closePicker}><X size={18}/></button></header>
       {candidateMode && coordinateCount > 1 && <button className="atlas-cesium-fit" type="button" onClick={() => { runtime.current?.fitBuckets(selectedCandidates.map(bucket => bucket.id)); closePicker(); }}>放大到这组地址 <ChevronRight size={16}/></button>}
       <input aria-label="筛选办公地址" value={addressQuery} onChange={event => { setAddressQuery(event.target.value); setVisibleLimit(100); }} placeholder="搜索地址" />
@@ -100,3 +103,5 @@ export default function CesiumAtlas(props: CesiumAtlasProps) {
     </section>}
   </div>;
 }
+
+export default memo(CesiumAtlas);

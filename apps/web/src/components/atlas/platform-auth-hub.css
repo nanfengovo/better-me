@@ -9,7 +9,7 @@
   align-items: center;
   justify-content: center;
   padding: 20px;
-  animation: fadeIn 0.2s ease-out;
+  animation: platform-auth-fade-in 180ms ease-out both;
 }
 
 .platform-auth-hub-container {
@@ -24,6 +24,7 @@
   flex-direction: column;
   overflow: hidden;
   border: 1px solid var(--border-color, #e2e8f0);
+  animation: platform-auth-modal-in 220ms cubic-bezier(0.23, 1, 0.32, 1) both;
 }
 
 :root[data-theme="dark"] .platform-auth-hub-container,
@@ -87,7 +88,11 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  transition: all 0.15s ease;
+  transition: background-color 150ms ease, color 150ms ease, transform 90ms ease-out;
+}
+
+.platform-auth-close-btn:active {
+  transform: scale(0.95);
 }
 
 .platform-auth-close-btn:hover {
@@ -139,12 +144,21 @@
   font-weight: 600;
   cursor: pointer;
   box-shadow: 0 2px 8px rgba(37, 99, 235, 0.25);
-  transition: all 0.15s ease;
+  transition: opacity 150ms ease, transform 150ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 .btn-quick-open-all:hover:not(:disabled) {
   opacity: 0.94;
-  transform: translateY(-1px);
+}
+@media (hover: hover) and (pointer: fine) {
+  .btn-quick-open-all:hover:not(:disabled) {
+    transform: translate3d(0, -1px, 0);
+  }
+}
+
+.btn-quick-open-all:active:not(:disabled) {
+  transform: scale(0.97);
+  transition-duration: 90ms;
 }
 
 .btn-quick-focus,
@@ -160,7 +174,12 @@
   font-size: 0.82rem;
   font-weight: 500;
   cursor: pointer;
-  transition: all 0.15s ease;
+  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease, transform 90ms ease-out;
+}
+
+.btn-quick-focus:active:not(:disabled),
+.btn-quick-refresh:active:not(:disabled) {
+  transform: scale(0.97);
 }
 
 :root[data-theme="dark"] .btn-quick-focus,
@@ -225,7 +244,7 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
-  transition: all 0.2s ease;
+  transition: border-color 180ms ease, background-color 180ms ease;
 }
 
 :root[data-theme="dark"] .platform-card,
@@ -353,7 +372,11 @@
   font-size: 0.8rem;
   font-weight: 600;
   cursor: pointer;
-  transition: all 0.15s ease;
+  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease, opacity 150ms ease, transform 90ms ease-out;
+}
+
+.btn-platform-login:active:not(:disabled) {
+  transform: scale(0.97);
 }
 
 .btn-platform-login.primary {
@@ -479,7 +502,7 @@
   font-size: 0.84rem;
   font-weight: 500;
   cursor: pointer;
-  transition: all 0.15s ease;
+  transition: color 150ms ease, border-color 150ms ease;
 }
 
 .platform-tab-btn:hover {
@@ -632,12 +655,16 @@
   font-weight: 600;
   cursor: grab;
   box-shadow: 0 2px 6px rgba(2, 132, 199, 0.25);
-  transition: all 0.15s ease;
+  transition: transform 150ms cubic-bezier(0.23, 1, 0.32, 1), box-shadow 150ms ease;
 }
 
 .bookmarklet-pill-link:hover {
-  transform: translateY(-1px);
   box-shadow: 0 4px 10px rgba(2, 132, 199, 0.35);
+}
+@media (hover: hover) and (pointer: fine) {
+  .bookmarklet-pill-link:hover {
+    transform: translate3d(0, -1px, 0);
+  }
 }
 
 .btn-copy-bookmarklet {
@@ -652,7 +679,11 @@
   font-size: 0.8rem;
   font-weight: 500;
   cursor: pointer;
-  transition: all 0.15s ease;
+  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease, transform 90ms ease-out;
+}
+
+.btn-copy-bookmarklet:active:not(:disabled) {
+  transform: scale(0.97);
 }
 
 :root[data-theme="dark"] .btn-copy-bookmarklet,
@@ -784,16 +815,87 @@
   font-size: 0.8rem;
   font-weight: 600;
   cursor: pointer;
-  transition: all 0.15s ease;
+  transition: opacity 150ms ease, transform 150ms cubic-bezier(0.23, 1, 0.32, 1);
   box-shadow: 0 2px 6px rgba(124, 58, 237, 0.25);
 }
 
 .btn-import-cookies:hover:not(:disabled) {
   opacity: 0.94;
-  transform: translateY(-1px);
+}
+@media (hover: hover) and (pointer: fine) {
+  .btn-import-cookies:hover:not(:disabled) {
+    transform: translate3d(0, -1px, 0);
+  }
+}
+
+.btn-import-cookies:active:not(:disabled) {
+  transform: scale(0.97);
+  transition-duration: 90ms;
 }
 
 .btn-import-cookies:disabled {
   opacity: 0.5;
   cursor: not-allowed;
+}
+
+@keyframes platform-auth-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes platform-auth-modal-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .platform-auth-hub-overlay,
+  .platform-auth-hub-container {
+    animation: none !important;
+  }
+  .platform-auth-close-btn,
+  .btn-quick-open-all,
+  .btn-quick-focus,
+  .btn-quick-refresh,
+  .platform-card,
+  .btn-platform-login,
+  .platform-tab-btn,
+  .bookmarklet-pill-link,
+  .btn-copy-bookmarklet,
+  .btn-import-cookies {
+    transition: none !important;
+  }
+  .platform-auth-close-btn:active,
+  .btn-quick-open-all:hover,
+  .btn-quick-open-all:active,
+  .btn-quick-focus:active,
+  .btn-quick-refresh:active,
+  .btn-platform-login:active,
+  .bookmarklet-pill-link:hover,
+  .btn-copy-bookmarklet:active,
+  .btn-import-cookies:hover,
+  .btn-import-cookies:active {
+    transform: none !important;
+  }
+}
+
+html[data-reduce-motion="true"] :is(.platform-auth-hub-overlay, .platform-auth-hub-container),
+.os-desktop[data-reduced-motion="true"] :is(.platform-auth-hub-overlay, .platform-auth-hub-container) {
+  animation: none !important;
+}
+
+html[data-reduce-motion="true"] :is(.platform-auth-close-btn, .btn-quick-open-all, .btn-quick-focus, .btn-quick-refresh, .platform-card, .btn-platform-login, .platform-tab-btn, .bookmarklet-pill-link, .btn-copy-bookmarklet, .btn-import-cookies),
+.os-desktop[data-reduced-motion="true"] :is(.platform-auth-close-btn, .btn-quick-open-all, .btn-quick-focus, .btn-quick-refresh, .platform-card, .btn-platform-login, .platform-tab-btn, .bookmarklet-pill-link, .btn-copy-bookmarklet, .btn-import-cookies) {
+  transition: none !important;
+}
+
+html[data-reduce-motion="true"] :is(.platform-auth-close-btn:active, .btn-quick-open-all:hover, .btn-quick-open-all:active, .btn-quick-focus:active, .btn-quick-refresh:active, .btn-platform-login:active, .bookmarklet-pill-link:hover, .btn-copy-bookmarklet:active, .btn-import-cookies:hover, .btn-import-cookies:active),
+.os-desktop[data-reduced-motion="true"] :is(.platform-auth-close-btn:active, .btn-quick-open-all:hover, .btn-quick-open-all:active, .btn-quick-focus:active, .btn-quick-refresh:active, .btn-platform-login:active, .bookmarklet-pill-link:hover, .btn-copy-bookmarklet:active, .btn-import-cookies:hover, .btn-import-cookies:active) {
+  transform: none !important;
 }

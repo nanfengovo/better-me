@@ -61,6 +61,36 @@ test("real loopback search HTTP checks same-origin, bounded JSON and input befor
   } finally { server.closeAllConnections(); await new Promise<void>((resolve) => server.close(() => resolve())); }
 });
 
+test("only an explicit true login-resume intent reaches the embedded search reader", async () => {
+  let embedded = true;
+  const reads: Array<[string, string, true | undefined]> = [];
+  const sessions = {
+    readSearch: async (owner: string, id: string, _signal: AbortSignal, resumeAfterLogin?: true) => {
+      reads.push([owner, id, resumeAfterLogin]);
+      return { status: "login_required", platform: "猎聘", url: "https://www.liepin.com/zhaopin/", cards: [], partial: true, warnings: [] };
+    },
+  } as unknown as JobSessionBackend;
+  const server = createServer((request, response) => {
+    void jobSearchMiddleware(request, response, sessions, { embedded, run: async () => { throw new Error("Unexpected batch search"); } });
+  });
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const sessionId = "synthetic-search-12345", owner = `${url}\n${new URL(url).host}`;
+  const send = (resumeAfterLogin?: unknown) => fetch(url, {
+    method: "POST", headers: { origin: url, "content-type": "application/json" },
+    body: JSON.stringify({ action: "read", sessionId, resumeAfterLogin }),
+  });
+  try {
+    for (const malformed of [false, null, 1, "true", {}]) assert.equal((await send(malformed)).status, 400);
+    assert.equal(reads.length, 0);
+    assert.equal((await send()).status, 200);
+    assert.equal((await send(true)).status, 200);
+    embedded = false;
+    assert.equal((await send(true)).status, 200);
+    assert.deepEqual(reads, [[owner, sessionId, undefined], [owner, sessionId, true], [owner, sessionId, undefined]]);
+  } finally { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); }
+});
+
 test("live batch SSE streams provider state/results before a compact final receipt", async () => {
   const coverage = { pagesVisited: 1, scrollSteps: 0, scrollLimit: 0, pageLimit: 5, cardLimit: 500, stopReason: "exhausted" as const, partial: false };
   const result = {

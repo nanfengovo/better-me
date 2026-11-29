@@ -14,44 +14,57 @@ export type ResumePrefillSuggestion = {
   summaryLabel: string;
 };
 
+const PURE_REMOTE_LOCATION_RE =
+  /^(?:(?:fully|100%|global|worldwide|anywhere|all|全|完全|纯|可)?\s*(?:remote|wfh|work\s+from\s+home|远程(?:办公)?|居家(?:办公)?|在线办公|不限(?:地区|城市|地点)?)(?:\s*[-/|·•:：]?\s*(?:global|worldwide|anywhere|全球|不限|海外|国内))?(?:\s*[(（][^()（）]{1,40}[)）])?)$/iu;
+
+const HK_REGION_RE = /香港|Hong\s+Kong|(?:^|[^A-Za-z])HK(?:$|[^A-Za-z])/i;
+const MO_REGION_RE = /澳门|Macau|Macao|(?:^|[^A-Za-z])MO(?:$|[^A-Za-z])/i;
+const TW_REGION_RE = /台湾|Taiwan|(?:^|[^A-Za-z])TW(?:$|[^A-Za-z])/i;
+const PRIVATE_OR_CONTACT_RE = /[\r\n@]|https?:\/\/|www\.|(?:\d[\s()-]*){7}/i;
+
 /**
  * Extracts sensible search defaults and keyword chips from active resume and FactBase.
+ * When a ProjectedResume is provided, role, location, and skills strictly respect its active
+ * edition projection so hidden/unselected FactBase experiences or fields never leak.
  * Everything is local-first and strictly non-destructive.
  */
 export function extractResumePrefill(
   resume?: ProjectedResume | null,
   factBase?: FactBase | null,
 ): ResumePrefillSuggestion {
-  // 1. Target Role
+  // 1. Target Role (respect projected resume edition when present)
   const legacyHeader = (resume as { header?: { targetRole?: string; location?: string } } | null | undefined)?.header;
   const roleFromResume = resume?.profile?.targetRoles?.[0]?.trim() || legacyHeader?.targetRole?.trim();
-  const roleFromFactBase = factBase?.profile?.targetRoles?.[0];
+  const resumeExpTitle = resume?.experiences?.[0]?.title?.trim();
+
+  const roleFromFactBase = !resume ? factBase?.profile?.targetRoles?.[0] : undefined;
   const roleFromFactZh = typeof roleFromFactBase === "object"
     ? (roleFromFactBase.zh || roleFromFactBase.en)?.trim()
     : typeof roleFromFactBase === "string"
       ? (roleFromFactBase as string).trim()
       : undefined;
 
-  // Fallback to latest experience title if no explicit target role
-  const expTitle = factBase?.experiences?.[0]?.title;
-  const expTitleStr = typeof expTitle === "object"
-    ? (expTitle.zh || expTitle.en)?.trim()
-    : typeof expTitle === "string"
-      ? (expTitle as string).trim()
-      : resume?.experiences?.[0]?.title?.trim();
+  const factExpTitle = !resume ? factBase?.experiences?.[0]?.title : undefined;
+  const factExpTitleStr = typeof factExpTitle === "object"
+    ? (factExpTitle.zh || factExpTitle.en)?.trim()
+    : typeof factExpTitle === "string"
+      ? (factExpTitle as string).trim()
+      : undefined;
 
-  const targetRole = roleFromResume || roleFromFactZh || expTitleStr || "";
+  const targetRole = resume
+    ? (roleFromResume || resumeExpTitle || "")
+    : (roleFromFactZh || factExpTitleStr || "");
 
-  // 2. Location
+  // 2. Location (respect projected resume edition when present)
   const locFromResume = resume?.profile?.location?.trim() || legacyHeader?.location?.trim();
-  const locFromFact = factBase?.profile?.location;
+  const locFromFact = !resume ? factBase?.profile?.location : undefined;
   const locFromFactStr = typeof locFromFact === "object"
     ? (locFromFact.zh || locFromFact.en)?.trim()
     : typeof locFromFact === "string"
       ? (locFromFact as string).trim()
       : undefined;
 
-  const rawLocation = locFromResume || locFromFactStr || "";
+  const rawLocation = resume ? (locFromResume || "") : (locFromFactStr || "");
 
   let mode: "domestic" | "global" = "domestic";
   let chinaSelection: ChinaRegionSelection = {};
@@ -59,16 +72,21 @@ export function extractResumePrefill(
   let locationName = rawLocation;
 
   if (rawLocation) {
-    // Check Hong Kong, Macau, Taiwan
-    if (/香港|Hong Kong|HK/i.test(rawLocation)) {
+    // Handle explicit pure Remote / 远程 disclosures before region matching
+    if (PURE_REMOTE_LOCATION_RE.test(rawLocation)) {
+      mode = "global";
+      chinaSelection = {};
+      locationName = rawLocation;
+    } else if (HK_REGION_RE.test(rawLocation)) {
+      // Check Hong Kong, Macau, Taiwan with non-letter boundaries on 2-letter codes
       mode = "domestic";
       chinaSelection = { provinceCode: "HK" };
       locationName = "中国香港";
-    } else if (/澳门|Macau|MO/i.test(rawLocation)) {
+    } else if (MO_REGION_RE.test(rawLocation)) {
       mode = "domestic";
       chinaSelection = { provinceCode: "MO" };
       locationName = "中国澳门";
-    } else if (/台湾|Taiwan|TW/i.test(rawLocation)) {
+    } else if (TW_REGION_RE.test(rawLocation)) {
       mode = "domestic";
       chinaSelection = { provinceCode: "TW" };
       locationName = "中国台湾";
@@ -87,11 +105,14 @@ export function extractResumePrefill(
           ? rawCityName
           : `${rawCityName}市`;
       } else {
-        // Check if rawLocation is a province name (e.g. 浙江, 广东)
+        // Check if rawLocation is a province name (e.g. 浙江, 广东), requiring >= 2 chars to avoid empty/single-char false positives
         const provinces = getChinaProvinces();
-        const foundProvince = provinces.find(
-          (p) => rawLocation.includes(p.name) || p.name.includes(rawLocation.replace(/(?:省|市)$/, "")),
-        );
+        const trimmedProvince = rawLocation.replace(/(?:省|市|自治区|特别行政区)$/u, "").trim();
+        const foundProvince = trimmedProvince.length >= 2
+          ? provinces.find(
+              (p) => rawLocation.includes(p.name) || p.name.startsWith(trimmedProvince),
+            )
+          : undefined;
         if (foundProvince) {
           mode = "domestic";
           chinaSelection = { provinceCode: foundProvince.code };
@@ -105,7 +126,7 @@ export function extractResumePrefill(
     }
   }
 
-  // 3. Skills / Tech Stack
+  // 3. Skills / Tech Stack (derive from active projected resume when present; never leak hidden FactBase experiences)
   const rawSkills: string[] = [];
   if (Array.isArray(resume?.skills)) {
     for (const skillItem of resume.skills as unknown[]) {
@@ -124,7 +145,22 @@ export function extractResumePrefill(
       }
     }
   }
-  if (factBase?.experiences) {
+  if (resume) {
+    if (Array.isArray(resume.experiences)) {
+      for (const exp of resume.experiences) {
+        if (Array.isArray(exp.techStack)) {
+          rawSkills.push(...exp.techStack);
+        }
+        if (Array.isArray(exp.claims)) {
+          for (const claim of exp.claims) {
+            if (Array.isArray(claim.tags)) {
+              rawSkills.push(...claim.tags);
+            }
+          }
+        }
+      }
+    }
+  } else if (factBase?.experiences) {
     for (const exp of factBase.experiences) {
       if (Array.isArray(exp.techStack)) {
         rawSkills.push(...exp.techStack);
@@ -144,7 +180,12 @@ export function extractResumePrefill(
   for (const s of rawSkills) {
     const str = typeof s === "string" ? s : String(s || "");
     const trimmed = str.trim();
-    if (!trimmed || trimmed.length > 28 || /^(项目|工作|经验|负责|优化|参与)$/.test(trimmed)) continue;
+    if (
+      !trimmed ||
+      trimmed.length > 28 ||
+      /^(项目|工作|经验|负责|优化|参与)$/.test(trimmed) ||
+      PRIVATE_OR_CONTACT_RE.test(trimmed)
+    ) continue;
     const lower = trimmed.toLowerCase();
     const existing = freqMap.get(lower);
     if (existing) {

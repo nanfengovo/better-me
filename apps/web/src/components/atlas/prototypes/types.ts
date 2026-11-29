@@ -1,5 +1,12 @@
 import type { CSSProperties } from "react";
-import type { MapBucket } from "@better-me/opportunities";
+import type {
+  CommuteRouteQuote,
+  HousingCandidate,
+  IsochroneFeatureCollection,
+  MapBucket,
+  PersonalAnchor,
+  SweetSpotZone,
+} from "@better-me/opportunities";
 import type { AtlasBasemapConfig } from "./basemaps";
 import type { AtlasMapFocus } from "../map-focus";
 import type { AdminBoundaryHighlight } from "../admin-boundary-service";
@@ -9,6 +16,21 @@ import type { NearbyCompanyHit, UserGeolocationFix } from "./user-location";
 export type AtlasMode = "global" | "domestic";
 export type AtlasRegionSelection = { id: string; name: string; countryCode?: string };
 export type AtlasCamera = { zoom: number; center: [longitude: number, latitude: number]; pitch: number; bearing: number };
+export type AtlasMapLens = "jobs" | "commute" | "housing";
+
+export type AtlasCommuteHousingOverlay = {
+  lens: AtlasMapLens;
+  isochrones?: IsochroneFeatureCollection | null;
+  activeRoute?: CommuteRouteQuote | null;
+  anchors?: readonly PersonalAnchor[];
+  activeAnchorId?: string;
+  sweetSpots?: readonly SweetSpotZone[];
+  selectedSweetSpotId?: string;
+  housingCandidates?: readonly HousingCandidate[];
+  selectedHousingId?: string;
+  pickingMode?: { kind: "anchor" | "housing"; label: string } | null;
+};
+
 export type AtlasPrototypeProps = {
   mode: AtlasMode;
   buckets: readonly MapBucket[];
@@ -64,6 +86,19 @@ export type AtlasPrototypeProps = {
   /** Called after a real map interaction selects an address, so the host can open its first matching job. */
   onActivateBucket?: (bucket: MapBucket) => void;
   onCountry?: (region: AtlasRegionSelection) => void;
+  commuteOverlay?: AtlasCommuteHousingOverlay;
+  onPickMapCoordinate?: (picked: {
+    longitude: number;
+    latitude: number;
+    streetLabel?: string;
+    cityLabel?: string;
+    district?: string;
+    pickId?: string;
+    kind?: "anchor" | "housing";
+    isEnrichment?: boolean;
+  }) => void;
+  onSelectHousingCandidate?: (id: string) => void;
+  onSelectSweetSpot?: (id: string) => void;
   onError?: (error: Error) => void;
   onReady?: () => void;
   className?: string;
@@ -110,13 +145,33 @@ export function regionSelection(feature: BoundaryFeature): AtlasRegionSelection 
   return { id: feature.id, name: feature.properties.nameZh || feature.properties.name,
     ...(feature.properties.countryCode ? { countryCode: feature.properties.countryCode } : {}) };
 }
+const boundaryCache = new Map<string, BoundaryCollection>();
+
+function createBoundaryAbortError(signal: AbortSignal): unknown {
+  if (signal.reason !== undefined) return signal.reason;
+  return typeof DOMException === "function"
+    ? new DOMException("The operation was aborted.", "AbortError")
+    : Object.assign(new Error("The operation was aborted."), { name: "AbortError" });
+}
+
 export async function loadBoundary(mode: AtlasMode, signal: AbortSignal): Promise<BoundaryCollection> {
+  if (signal.aborted) throw createBoundaryAbortError(signal);
   const asset = mode === "global" ? await import("../geo/world-countries-110m.geojson?url") : await import("../geo/china-provinces-10m.geojson?url");
-  const response = await fetch(asset.default, { signal });
+  if (signal.aborted) throw createBoundaryAbortError(signal);
+  const assetUrl = asset.default;
+  const cacheable = !assetUrl.startsWith("/synthetic");
+  const cacheKey = `${mode}:${assetUrl}`;
+  if (cacheable) {
+    const cached = boundaryCache.get(cacheKey);
+    if (cached) return cached;
+  }
+  const response = await fetch(assetUrl, { signal });
   if (!response.ok) throw new Error("Local atlas boundary asset could not be loaded.");
   const value: unknown = await response.json();
   if (!value || typeof value !== "object" || !("type" in value) || value.type !== "FeatureCollection" || !("features" in value) || !Array.isArray(value.features)) throw new Error("Invalid local atlas boundary asset.");
-  return value as BoundaryCollection;
+  const collection = value as BoundaryCollection;
+  if (cacheable && !signal.aborted) boundaryCache.set(cacheKey, collection);
+  return collection;
 }
 export const prototypeFrameStyle: CSSProperties = { position: "relative", width: "100%", height: "100%", minHeight: 0, overflow: "hidden", isolation: "isolate", borderRadius: 20, background: PROTOTYPE_BACKGROUND };
 export const canvasHostStyle: CSSProperties = { position: "absolute", inset: 0 };

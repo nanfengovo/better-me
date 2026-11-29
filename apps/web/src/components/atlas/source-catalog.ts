@@ -38,6 +38,27 @@ export const SourceCatalogSchema = z.object({
 });
 export type SourceCatalogEntry = z.infer<typeof SourceCatalogSchema>["entries"][number];
 export const sourceCatalog = SourceCatalogSchema.parse(catalogJson).entries;
+export const CHINA_MNC_PACK_TAG = "在华外企精选";
+export const CHINA_MNC_DEFAULT_REGIONS = ["上海", "北京", "深圳", "苏州", "杭州", "成都", "Remote-APAC"] as const;
+
+/**
+ * Default local scope for the "在华外企精选" pack.
+ *
+ * `SourceDefinitionSchema` is `.strict()` and stores no `scope` field; local geographic scope
+ * (`countryCodes`, `regionGroups`, `regions` from `SourceScopeSchema`) is supplied per preview/sync
+ * request (e.g. `AtlasSourcesPanel` scope inputs or `AtlasWorkspace` search plan).
+ * Note: `regions` includes both target Chinese cities and `Remote-APAC` so `assessSourceScopeMatch`
+ * matches both mainland offices and `remoteEligibleRegions` without excluding APAC-remote listings.
+ */
+export const CHINA_MNC_DEFAULT_SCOPE = {
+  roles: [] as string[],
+  regions: [...CHINA_MNC_DEFAULT_REGIONS],
+  companyNames: [] as string[],
+} as const;
+
+export function isChinaMncPackEntry(entry: SourceCatalogEntry): boolean {
+  return entry.tags.includes(CHINA_MNC_PACK_TAG);
+}
 
 /** Compare source endpoints, not labels; an existing configuration is never overwritten by a preset. */
 export function sourceCatalogIdentity(source: SourceDefinition): string {
@@ -52,4 +73,8 @@ export function availableCatalogEntries(entries: readonly SourceCatalogEntry[], 
   return entries.filter((entry) => !installed.some((source) => source.sourceId === entry.source.sourceId)
     && !identities.has(sourceCatalogIdentity(entry.source))
     && (!query || [entry.source.name, entry.source.attribution.label, entry.coverage, ...entry.tags].join(" ").toLocaleLowerCase().includes(query)));
+}
+
+export function availablePackEntries(entries: readonly SourceCatalogEntry[], installed: readonly SourceDefinition[], packTag = CHINA_MNC_PACK_TAG): SourceCatalogEntry[] {
+  return availableCatalogEntries(entries, installed).filter((entry) => entry.tags.includes(packTag));
 }

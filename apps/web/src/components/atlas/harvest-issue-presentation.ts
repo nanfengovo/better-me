@@ -216,3 +216,229 @@ export function summarizeHarvestIssues({ providers = [], progress, failed = fals
     rawDetails: [...new Set(issue.rawDetails.map(sanitizeHarvestDiagnostic))],
   }));
 }
+
+export type AtlasSourceErrorItem = {
+  key: string;
+  sourceName: string;
+  adapterLabel?: string;
+  reason: string;
+  code?: string;
+};
+
+export type AtlasSourceSearchBannerModel = {
+  summary: string;
+  subtitle?: string;
+  items: AtlasSourceErrorItem[];
+  notes: string[];
+};
+
+const ATLAS_SOURCE_ERROR_LABELS: Record<string, { zh: string; en: string }> = {
+  timeout: {
+    zh: "请求超时（海外官网响应较慢）",
+    en: "Request timed out (slow cross-border response)",
+  },
+  "source-changed": {
+    zh: "官网数据结构已变更",
+    en: "Official career page structure changed",
+  },
+  "rate-limited": {
+    zh: "访问频率受限，请稍后重试",
+    en: "Rate limited by source, please retry later",
+  },
+  "needs-auth": {
+    zh: "需要登录或访问授权",
+    en: "Sign-in or authorization required",
+  },
+  "needs-human-verification": {
+    zh: "需要完成人机安全验证",
+    en: "Human security verification required",
+  },
+  "network-error": {
+    zh: "网络连接异常，未能读取官网响应",
+    en: "Network connection failed while reaching source",
+  },
+  "transport-error": {
+    zh: "未收到本机服务回执，请检查服务连接",
+    en: "No receipt from local service; check connection",
+  },
+  forbidden: {
+    zh: "目标站点拒绝访问（权限或区域限制）",
+    en: "Access forbidden by target site",
+  },
+  "not-authorized": {
+    zh: "目标站点拒绝访问（未获授权）",
+    en: "Access not authorized by source",
+  },
+  "http-error": {
+    zh: "官网服务暂时异常（HTTP 错误）",
+    en: "Upstream career server returned an HTTP error",
+  },
+  "response-too-large": {
+    zh: "官网返回数据量过大，超出单次读取上限",
+    en: "Source response exceeded single-read size limit",
+  },
+  "too-large": {
+    zh: "服务返回内容超出读取上限，请缩小范围",
+    en: "Response exceeded size limit; narrow search scope",
+  },
+  "invalid-response": {
+    zh: "官网返回格式异常，暂无法解析",
+    en: "Source returned an unreadable response",
+  },
+  "invalid-output": {
+    zh: "官网返回数据格式不符，暂无法解析",
+    en: "Source payload did not match expected format",
+  },
+  "invalid-input": {
+    zh: "来源配置参数无效，请检查来源设置",
+    en: "Invalid source configuration parameters",
+  },
+  "budget-exceeded": {
+    zh: "已达单次采集预算上限",
+    en: "Reached single-run collection budget",
+  },
+  "stale-version": {
+    zh: "来源配置已更新，请重新同步",
+    en: "Source configuration updated, please resync",
+  },
+  "idempotency-conflict": {
+    zh: "请求标识冲突，请重新发起采集",
+    en: "Request key conflict, please retry search",
+  },
+  "unsupported-capability": {
+    zh: "当前来源暂不支持自动列表采集",
+    en: "Source does not support automated listing sync",
+  },
+  "internal-error": {
+    zh: "本机采集服务处理异常，请稍后重试",
+    en: "Local job service encountered an internal error",
+  },
+  "partial-result": {
+    zh: "仅返回部分岗位结果",
+    en: "Returned partial job listings",
+  },
+  cancelled: {
+    zh: "已取消本次读取",
+    en: "Collection cancelled",
+  },
+};
+
+const ADAPTER_DISPLAY_NAMES: Record<string, string> = {
+  greenhouse: "Greenhouse",
+  ashby: "Ashby",
+  lever: "Lever",
+  smartrecruiters: "SmartRecruiters",
+  workable: "Workable",
+  workday: "Workday",
+  tencent: "腾讯招聘",
+  "eightfold-pcs": "Eightfold",
+  "mapped-json": "JSON",
+  "jobposting-jsonld": "官网结构化",
+};
+
+const MACHINE_CODE_RE = /^[a-z][a-z0-9._:-]{1,80}$/i;
+const SERVICE_TOOL_ERROR_RE = /^来源工具返回\s+([A-Za-z0-9._:-]+)。/;
+const NON_SOURCE_PREFIX_RE = /^(?:刷新间隔限制|返回原因|平台返回|注意|提示|原因)$/;
+
+export function localizeAtlasSourceErrorCode(rawReason: string, locale: "zh" | "en" = "zh"): { text: string; code?: string } {
+  const sanitized = sanitizeHarvestDiagnostic(rawReason).trim();
+  if (!sanitized) {
+    return { text: locale === "en" ? "Source read did not finish" : "来源读取未完成" };
+  }
+  const toolMatch = SERVICE_TOOL_ERROR_RE.exec(sanitized);
+  const candidateCode = (toolMatch ? toolMatch[1]! : sanitized).trim();
+  const normalized = candidateCode.toLowerCase();
+  const mapped = ATLAS_SOURCE_ERROR_LABELS[normalized];
+  if (mapped) {
+    return { text: mapped[locale], code: normalized };
+  }
+  if (MACHINE_CODE_RE.test(candidateCode)) {
+    return {
+      text: locale === "en"
+        ? `Source unavailable (${candidateCode})`
+        : `来源暂不可用（${candidateCode}）`,
+      code: normalized,
+    };
+  }
+  if (sanitized === "来源读取失败" && locale === "en") {
+    return { text: "Source read failed" };
+  }
+  return { text: sanitized };
+}
+
+function splitSourceDisplayLabel(rawLabel: string): { sourceName: string; adapterLabel?: string } {
+  const clean = sanitizeHarvestDiagnostic(rawLabel).trim();
+  const separatorIndex = clean.lastIndexOf(" · ");
+  if (separatorIndex <= 0) return { sourceName: clean };
+  const sourceName = clean.slice(0, separatorIndex).trim();
+  const rawAdapter = clean.slice(separatorIndex + 3).trim();
+  if (!sourceName || !rawAdapter) return { sourceName: clean };
+  const adapterLabel = ADAPTER_DISPLAY_NAMES[rawAdapter.toLowerCase()] ?? rawAdapter;
+  return { sourceName, adapterLabel };
+}
+
+export function parseAtlasSourceSearchBanner(
+  rawError: string | null | undefined,
+  locale: "zh" | "en" = "zh",
+): AtlasSourceSearchBannerModel | null {
+  const trimmed = rawError?.trim() ?? "";
+  if (!trimmed) return null;
+
+  const segments = trimmed
+    .split("；")
+    .map((part) => part.trim())
+    .filter(Boolean);
+  if (segments.length === 0) return null;
+
+  const items: AtlasSourceErrorItem[] = [];
+  const notes: string[] = [];
+
+  for (const [index, segment] of segments.entries()) {
+    const colonIdx = segment.indexOf("：");
+    if (colonIdx > 0) {
+      const left = segment.slice(0, colonIdx).trim();
+      const right = segment.slice(colonIdx + 1).trim();
+      const looksLikeSource =
+        left.length <= 120
+        && !NON_SOURCE_PREFIX_RE.test(left)
+        && !left.includes("，")
+        && !left.includes("。")
+        && Boolean(right);
+      if (looksLikeSource) {
+        const { sourceName, adapterLabel } = splitSourceDisplayLabel(left);
+        const localized = localizeAtlasSourceErrorCode(right, locale);
+        items.push({
+          key: `${index}:${sourceName}:${adapterLabel ?? ""}`,
+          sourceName,
+          ...(adapterLabel ? { adapterLabel } : {}),
+          reason: localized.text,
+          ...(localized.code ? { code: localized.code } : {}),
+        });
+        continue;
+      }
+    }
+    notes.push(localizeAtlasSourceErrorCode(segment, locale).text);
+  }
+
+  if (items.length > 0) {
+    const allTimeout = items.every((item) => item.code === "timeout");
+    const summary = locale === "en"
+      ? `${items.length} official career ${items.length === 1 ? "source" : "sources"} did not finish; remaining results are preserved`
+      : `${items.length} 个官网来源本次未完成，已保留其余结果`;
+    const subtitle = allTimeout
+      ? locale === "en"
+        ? "Cross-border career boards responded slowly; local indexed jobs and other sources remain available."
+        : "海外招聘官网响应较慢，当前已展示本地索引与其余正常来源岗位。"
+      : locale === "en"
+        ? "Current view retains local indexed jobs and healthy sources; retry anytime or adjust source settings."
+        : "当前已展示本地索引与其余正常来源岗位，可按需重试或调整启用来源。";
+    return { summary, subtitle, items, notes };
+  }
+
+  const [primary, ...restNotes] = notes;
+  return {
+    summary: primary ?? sanitizeHarvestDiagnostic(trimmed),
+    items: [],
+    notes: restNotes,
+  };
+}

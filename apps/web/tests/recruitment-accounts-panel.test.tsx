@@ -22,7 +22,8 @@ type Provider = typeof providers[number];
 type State = "not_connected" | "unchecked" | "connected" | "login_required" | "verification_required" | "unavailable";
 type Action = { action: string; provider?: Provider; bounds?: { x: number; y: number; width: number; height: number } };
 
-async function fixture(initial: Partial<Record<Provider, State>>, pending: readonly Provider[] = [], available = true, requested?: Provider) {
+async function fixture(initial: Partial<Record<Provider, State>>, pending: readonly Provider[] = [], available = true, requested?: Provider,
+  options: { saved?: readonly Provider[]; visibleHeight?: number } = {}) {
   const savedFetch = globalThis.fetch;
   const calls: Action[] = [];
   const states = new Map<Provider, State>(providers.map(provider => [provider, initial[provider] ?? "not_connected"]));
@@ -32,14 +33,18 @@ async function fixture(initial: Partial<Record<Provider, State>>, pending: reado
   const opened: string[] = [];
   const oldOpen = dom.open;
   dom.open = ((url: string) => { opened.push(url); return null; }) as unknown as typeof dom.open;
-  GlobalBounds.install();
+  GlobalBounds.install(options.visibleHeight);
   globalThis.fetch = async (input, init) => {
     assert.equal(input, "/api/jd/embedded-accounts");
     const body = JSON.parse(String(init?.body)) as Action;
     calls.push(body);
     if (!available) return new Response(null, { status: 404 });
     if (body.action === "check" && body.provider) states.set(body.provider, "connected");
-    return Response.json({ available: true, accounts: [...states].map(([provider, state]) => ({ provider, state, ...(pending.includes(provider) ? { pending: true } : {}) })) });
+    return Response.json({ available: true, accounts: [...states].map(([provider, state]) => ({
+      provider, state,
+      ...(pending.includes(provider) ? { pending: true } : {}),
+      ...(options.saved?.includes(provider) ? { sessionSaved: true } : {}),
+    })) });
   };
   const element = dom.document.createElement("main");
   dom.document.body.append(element);
@@ -73,11 +78,11 @@ async function fixture(initial: Partial<Record<Provider, State>>, pending: reado
 
 const originalBounds = dom.HTMLElement.prototype.getBoundingClientRect;
 const GlobalBounds = {
-  install() {
+  install(visibleHeight = 620) {
     dom.HTMLElement.prototype.getBoundingClientRect = function () {
-      return this.classList.contains("recruitment-accounts-page")
-        ? new dom.DOMRect(200, 180, 800, 460)
-        : originalBounds.call(this);
+      if (this.classList.contains("recruitment-accounts-page")) return new dom.DOMRect(200, 180, 800, 460);
+      if (this.classList.contains("atlas-settings-dialog-body")) return new dom.DOMRect(160, 80, 880, visibleHeight);
+      return originalBounds.call(this);
     };
   },
   restore() { dom.HTMLElement.prototype.getBoundingClientRect = originalBounds; },
@@ -145,6 +150,29 @@ test("the connection wizard advances on a passive positive check of its only act
     assert.deepEqual(routine.calls.map(({ action, provider }) => [action, provider]), [
       ["list", undefined], ["open", "boss"], ["check", "boss"], ["hide", "boss"], ["open", "zhaopin"],
     ]);
+    assert.deepEqual(routine.opened, []);
+  } finally { await routine.close(); }
+});
+
+test("saved platform sessions stay out of the connection queue without hiding an active gate", async () => {
+  const routine = await fixture({ boss: "unchecked", zhaopin: "login_required", liepin: "unchecked" }, ["zhaopin"], true, undefined,
+    { saved: ["boss", "liepin"] });
+  try {
+    assert.match(routine.element.textContent ?? "", /本机已保留 2 个平台的登录/);
+    assert.equal(routine.element.querySelectorAll('[data-state="unchecked"]').item(0).textContent, "本机已保留 · 待确认");
+    await routine.click("依次连接平台");
+    assert.deepEqual(routine.calls.filter(item => item.action === "open").map(item => item.provider), ["zhaopin"]);
+  } finally { await routine.close(); }
+});
+
+test("a pending login can open the official login separately and return to the same search slot", async () => {
+  const routine = await fixture({ zhaopin: "login_required" }, ["zhaopin"], true, "zhaopin", { visibleHeight: 420 });
+  try {
+    assert.deepEqual(routine.calls.at(-1), { action: "open", provider: "zhaopin", bounds: { x: 200, y: 180, width: 800, height: 320 } });
+    await routine.click("打开官方登录页");
+    assert.deepEqual(routine.calls.at(-1), { action: "open-login", provider: "zhaopin", bounds: { x: 200, y: 180, width: 800, height: 320 } });
+    await routine.click("返回原搜索页");
+    assert.deepEqual(routine.calls.map(({ action }) => action), ["list", "open", "open-login", "open"]);
     assert.deepEqual(routine.opened, []);
   } finally { await routine.close(); }
 });

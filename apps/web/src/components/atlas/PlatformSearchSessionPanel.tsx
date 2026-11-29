@@ -57,6 +57,7 @@ export function PlatformSearchSessionPanel({ requests, available = true, embedde
   const [scope, setScope] = useState<PlatformSearchRequest>();
   const [receipt, setReceipt] = useState<PlatformSearchReceipt>();
   const [inspection, setInspection] = useState<JdBrowserSessionInspection>();
+  const [readGate, setReadGate] = useState<JdBrowserSessionInspection["gate"]>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [pending, setPending] = useState<{ input: PlatformSearchInput; requestId: string }>();
@@ -72,6 +73,8 @@ export function PlatformSearchSessionPanel({ requests, available = true, embedde
     };
   }, []);
   const plan = requests.find((entry) => entry.provider === provider) ?? requests[0];
+  const inspectionGate = inspection?.navigationGate ?? inspection?.gate;
+  const searchGate = inspectionGate ?? (receipt?.status === "login_required" || receipt?.status === "verification_required" ? receipt.status : readGate);
   async function run(operation: (signal: AbortSignal) => Promise<void>, preserveSessionOnFailure = false) {
     if (inFlight.current) return;
     inFlight.current = true; setBusy(true); setError("");
@@ -84,7 +87,20 @@ export function PlatformSearchSessionPanel({ requests, available = true, embedde
       }
     } finally { clearTimeout(timer); inFlight.current = false; if (mounted.current) setBusy(false); }
   }
-  const read = (current: JdBrowserSession) => run(async (signal) => { setReceipt(undefined); const next = await readPlatformSearch(current, signal); if (mounted.current) setReceipt(next); });
+  async function capture(current: JdBrowserSession, signal: AbortSignal, resumeAfterLogin?: true) {
+    try {
+      const next = await readPlatformSearch(current, signal, resumeAfterLogin);
+      if (mounted.current) { setReceipt(next); setReadGate(undefined); }
+    } catch (cause) {
+      const code = cause instanceof JdExtractionError ? cause.failure.code : undefined;
+      if (mounted.current) setReadGate(code === "login_required" || code === "verification_required" ? code : undefined);
+      throw cause;
+    }
+  }
+  const read = (current: JdBrowserSession, resumeAfterLogin?: true) => run(async (signal) => {
+    setReceipt(undefined); setInspection(undefined);
+    await capture(current, signal, resumeAfterLogin);
+  });
   const inspect = (current: JdBrowserSession) => run(async signal => {
     setInspection(undefined);
     const next = await inspectJdBrowserSession(current, signal);
@@ -99,14 +115,14 @@ export function PlatformSearchSessionPanel({ requests, available = true, embedde
       const current = await startPlatformSearch(launch.input, signal, launch.requestId);
       if (!mounted.current) return;
       setSession(current);
-      const next = await readPlatformSearch(current, signal); if (mounted.current) setReceipt(next);
+      await capture(current, signal);
     });
   }
   const end = () => run(async () => {
     if (binding.current) await cancelPlatformSearch(binding.current.input, binding.current.requestId);
     else if (session) await closeJdBrowserSession(session.sessionId);
     binding.current = undefined;
-    if (mounted.current) { setSession(undefined); setPending(undefined); setReceipt(undefined); setInspection(undefined); setScope(undefined); }
+    if (mounted.current) { setSession(undefined); setPending(undefined); setReceipt(undefined); setInspection(undefined); setReadGate(undefined); setScope(undefined); }
   });
   if (!available && !pending) return null;
   return <section className="atlas-platform-reader" aria-label="平台真实搜索列表工具">
@@ -145,7 +161,7 @@ export function PlatformSearchSessionPanel({ requests, available = true, embedde
     {busy && <p className="atlas-platform-reader-loading" role="status"><Loader2 size={16} className="animate-spin" aria-hidden="true" />正在等待原站页面并核对可见卡片… 页面加载、身份与字段检查完成后会显示结果。</p>}
     {scope && <p className="atlas-small">本次搜索：{scope.platform} · {scope.keyword || "不限关键词"} · {scope.region?.name ?? "原站默认地区"}{scope.input.districtCode && (scope.provider === "boss" ? ` · 区县 ${scope.input.districtCode}` : " · 原站仅支持城市范围")}。上方筛选改变后，结束本次会话再发起新的搜索。</p>}
     {error && <p role="alert" className="atlas-platform-search-error">{error}</p>}
-    {(receipt?.status === "verification_required" || error.includes("验证") || error.includes("verification")) && session && (
+    {searchGate === "verification_required" && session && (
       <div className="atlas-platform-verification-box" role="alert">
         <div className="atlas-platform-verification-header">
           <strong>⚠️ 触发平台安全人机验证 / 滑块验证码</strong>
@@ -171,7 +187,7 @@ export function PlatformSearchSessionPanel({ requests, available = true, embedde
         </div>
       </div>
     )}
-    {(receipt?.status === "login_required" || error.includes("登录")) && session && (
+    {searchGate === "login_required" && session && (
       <div className="atlas-platform-verification-box login" role="alert">
         <div className="atlas-platform-verification-header">
           <strong>🔒 原站需要账号登录</strong>
@@ -183,7 +199,7 @@ export function PlatformSearchSessionPanel({ requests, available = true, embedde
             type="button"
             className="atlas-platform-verification-btn"
             disabled={busy}
-            onClick={() => void read(session)}
+            onClick={() => void read(session, embedded ? true : undefined)}
           >
             {busy ? "正在读取…" : "已完成登录，立即继续读取"}
           </button>
@@ -199,13 +215,11 @@ export function PlatformSearchSessionPanel({ requests, available = true, embedde
     )}
     {inspection && <div className="atlas-small atlas-search-inspection" role="status" aria-label="搜索页面状态检查结果">
       <strong>上次页面状态检查</strong>
-      <p>{snapshotLabels[inspection.snapshotState]}</p>
-      <p>{pageLabels[inspection.pageState]}</p>
-      {inspection.snapshotState === "ready" && <p>{inspection.gate === "login_required"
-        ? "当前页面要求登录，请在专用窗口自行完成后再次读取当前页。"
-        : inspection.gate === "verification_required"
-          ? "当前页面要求访问验证，请在专用窗口自行完成后再次读取当前页。"
-          : "本次未检测到登录或访问验证提示，搜索结果是否可读仍需再次读取确认。"}</p>}
+      <p>{inspection.navigationGate ? "原站已跳转到登录或验证页面，当前搜索内容尚未读取。" : snapshotLabels[inspection.snapshotState]}</p>
+      {!inspection.navigationGate && <p>{pageLabels[inspection.pageState]}</p>}
+      {(inspectionGate || inspection.snapshotState === "ready") && <p>{inspectionGate
+        ? `当前页面要求${inspectionGate === "login_required" ? "登录" : "访问验证"}，请在${embedded ? "招聘账号面板" : "专用窗口"}自行完成后再次读取当前页。`
+        : "本次未检测到登录或访问验证提示，搜索结果是否可读仍需再次读取确认。"}</p>}
       {inspection.snapshotFailure && <p>{snapshotFailureMessage(inspection.snapshotFailure)}</p>}
       <p>{inspection.mainDocument.state === "response"
         ? `最近一次主文档请求收到 HTTP ${inspection.mainDocument.status} 响应；这不代表已取得岗位结果。`

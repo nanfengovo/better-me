@@ -150,6 +150,7 @@ export function composeLocalMvpFloat32(
   originY: number,
   zMercPerMeter: number,
   out64?: Float64Array,
+  out32?: Float32Array,
 ): Float32Array {
   const col0_0 = mainMatrix[0]!;
   const col0_1 = mainMatrix[1]!;
@@ -175,16 +176,16 @@ export function composeLocalMvpFloat32(
     out64[12] = col3_0; out64[13] = col3_1; out64[14] = col3_2; out64[15] = col3_3;
   }
 
-  return new Float32Array([
-    col0_0, col0_1, col0_2, col0_3,
-    col1_0, col1_1, col1_2, col1_3,
-    col2_0, col2_1, col2_2, col2_3,
-    col3_0, col3_1, col3_2, col3_3,
-  ]);
+  const target = out32 ?? new Float32Array(16);
+  target[0] = col0_0; target[1] = col0_1; target[2] = col0_2; target[3] = col0_3;
+  target[4] = col1_0; target[5] = col1_1; target[6] = col1_2; target[7] = col1_3;
+  target[8] = col2_0; target[9] = col2_1; target[10] = col2_2; target[11] = col2_3;
+  target[12] = col3_0; target[13] = col3_1; target[14] = col3_2; target[15] = col3_3;
+  return target;
 }
 
 /** 64-bit matrix inversion using cofactor expansion for recovering exact camera position from `MVP`. */
-export function invertMat4Float64(m: ArrayLike<number>): Float64Array | null {
+export function invertMat4Float64(m: ArrayLike<number>, out64?: Float64Array): Float64Array | null {
   const m00 = m[0]!, m01 = m[1]!, m02 = m[2]!, m03 = m[3]!;
   const m10 = m[4]!, m11 = m[5]!, m12 = m[6]!, m13 = m[7]!;
   const m20 = m[8]!, m21 = m[9]!, m22 = m[10]!, m23 = m[11]!;
@@ -207,33 +208,39 @@ export function invertMat4Float64(m: ArrayLike<number>): Float64Array | null {
   if (!Number.isFinite(det) || Math.abs(det) < 1e-24) return null;
   const invDet = 1 / det;
 
-  return new Float64Array([
-    (m11 * b11 - m12 * b10 + m13 * b09) * invDet,
-    (m02 * b10 - m01 * b11 - m03 * b09) * invDet,
-    (m31 * b05 - m32 * b04 + m33 * b03) * invDet,
-    (m22 * b04 - m21 * b05 - m23 * b03) * invDet,
-    (m12 * b08 - m10 * b11 - m13 * b07) * invDet,
-    (m00 * b11 - m02 * b08 + m03 * b07) * invDet,
-    (m32 * b02 - m30 * b05 - m33 * b01) * invDet,
-    (m20 * b05 - m22 * b02 + m23 * b01) * invDet,
-    (m10 * b10 - m11 * b08 + m13 * b06) * invDet,
-    (m01 * b08 - m00 * b10 - m03 * b06) * invDet,
-    (m30 * b04 - m31 * b02 + m33 * b00) * invDet,
-    (m21 * b02 - m20 * b04 - m23 * b00) * invDet,
-    (m11 * b07 - m10 * b09 - m12 * b06) * invDet,
-    (m00 * b09 - m01 * b07 + m02 * b06) * invDet,
-    (m31 * b01 - m30 * b03 - m32 * b00) * invDet,
-    (m20 * b03 - m21 * b01 + m22 * b00) * invDet,
-  ]);
+  const out = out64 ?? new Float64Array(16);
+  out[0] = (m11 * b11 - m12 * b10 + m13 * b09) * invDet;
+  out[1] = (m02 * b10 - m01 * b11 - m03 * b09) * invDet;
+  out[2] = (m31 * b05 - m32 * b04 + m33 * b03) * invDet;
+  out[3] = (m22 * b04 - m21 * b05 - m23 * b03) * invDet;
+  out[4] = (m12 * b08 - m10 * b11 - m13 * b07) * invDet;
+  out[5] = (m00 * b11 - m02 * b08 + m03 * b07) * invDet;
+  out[6] = (m32 * b02 - m30 * b05 - m33 * b01) * invDet;
+  out[7] = (m20 * b05 - m22 * b02 + m23 * b01) * invDet;
+  out[8] = (m10 * b10 - m11 * b08 + m13 * b06) * invDet;
+  out[9] = (m01 * b08 - m00 * b10 - m03 * b06) * invDet;
+  out[10] = (m30 * b04 - m31 * b02 + m33 * b00) * invDet;
+  out[11] = (m21 * b02 - m20 * b04 - m23 * b00) * invDet;
+  out[12] = (m11 * b07 - m10 * b09 - m12 * b06) * invDet;
+  out[13] = (m00 * b09 - m01 * b07 + m02 * b06) * invDet;
+  out[14] = (m31 * b01 - m30 * b03 - m32 * b00) * invDet;
+  out[15] = (m20 * b03 - m21 * b01 + m22 * b00) * invDet;
+  return out;
 }
 
 /** Extract camera eye position in local `(eastMeters, northMeters, zMeters)` directly from local MVP. */
 export function extractCameraLocalPositionMeters(
   localMvp: ArrayLike<number>,
   mercPerMeter: number,
+  invScratch64?: Float64Array,
+  outVec3?: [number, number, number],
 ): [number, number, number] {
-  const inv = invertMat4Float64(localMvp);
-  if (!inv) return [0, -280, 420];
+  const out = outVec3 ?? [0, -280, 420];
+  const inv = invertMat4Float64(localMvp, invScratch64);
+  if (!inv) {
+    out[0] = 0; out[1] = -280; out[2] = 420;
+    return out;
+  }
   // Clip point (0, 0, -1, 0) satisfies P*eye with eye at view origin.
   const cx = -inv[8]!;
   const cy = -inv[9]!;
@@ -242,13 +249,22 @@ export function extractCameraLocalPositionMeters(
   if (!Number.isFinite(cw) || Math.abs(cw) < 1e-18) {
     // Orthographic or degenerate fallback: unproject near-plane center (0, 0, -1, 1).
     const nw = inv[15]! - inv[11]!;
-    if (!Number.isFinite(nw) || Math.abs(nw) < 1e-18) return [0, -280, 420];
+    if (!Number.isFinite(nw) || Math.abs(nw) < 1e-18) {
+      out[0] = 0; out[1] = -280; out[2] = 420;
+      return out;
+    }
     const nx = (inv[12]! - inv[8]!) / nw;
     const ny = (inv[13]! - inv[9]!) / nw;
     const nz = (inv[14]! - inv[10]!) / nw;
-    return [nx / mercPerMeter, -ny / mercPerMeter, nz];
+    out[0] = nx / mercPerMeter;
+    out[1] = -ny / mercPerMeter;
+    out[2] = nz;
+    return out;
   }
-  return [cx / cw / mercPerMeter, -(cy / cw) / mercPerMeter, cz / cw];
+  out[0] = cx / cw / mercPerMeter;
+  out[1] = -(cy / cw) / mercPerMeter;
+  out[2] = cz / cw;
+  return out;
 }
 
 function parseOptionalHexColor(raw: unknown): [number, number, number] | null {
@@ -1221,6 +1237,7 @@ uniform float u_night_emissive;
 uniform float u_glass_boost;
 uniform float u_opacity;
 uniform float u_is_street_mode;
+uniform float u_motion_lod;
 
 in vec3 v_world_pos_m;
 in vec3 v_normal_enu;
@@ -1282,92 +1299,117 @@ void main() {
 
   vec3 glassAlbedo = mix(vec3(0.05, 0.14, 0.25), vec3(0.06, 0.18, 0.31), u_is_street_mode);
   vec3 litColor;
+  bool fastPath = u_motion_lod > 0.5 || camDist > 1100.0;
 
   if (v_surface_role < 0.25) {
-    // 1. Building wall facade: podium colonnade + decoupled fwidth-filtered horizontal floor bands & vertical mullions.
-    float floorH = mix(3.45, 4.10, hash1(v_seed * 19.7));
-    float bayW = mix(2.45, 3.30, hash1(v_seed * 23.1));
-    float podiumH = clamp(floorH * 1.42, 4.0, 5.8);
-    float inPodium = (1.0 - smoothstep(podiumH - 0.25, podiumH + 0.25, v_z_above_base)) * step(5.2, v_building_height);
+    if (fastPath) {
+      // Fast motion / far-skyline LOD: preserve architectural mass, sun shading, glass sheen & fog without per-pane fwidth/hash overhead.
+      float windowMix = clamp(glassStyle * 0.68, 0.22, 0.72);
+      vec3 R = reflect(-V, N);
+      vec3 envRefl = sampleEnvironment(R);
+      float fresnel = mix(0.14, 0.86, pow(1.0 - ndv, 3.0));
+      float sunSpec = pow(max(dot(N, H), 0.0), 42.0) * 0.65 * u_glass_boost * windowMix * smoothstep(0.0, 0.14, u_sun_dir.z);
+      vec3 surfaceBase = mix(stoneBase, glassAlbedo, windowMix);
+      vec3 diffuseLight = u_sun_color * (ndl * u_sun_intensity * 0.80 + halfLambert * 0.16)
+                        + u_sky_horizon * (skyFill * 0.46)
+                        + u_ground_bounce * (groundBounce * 0.26);
+      float reflWeight = fresnel * windowMix;
+      litColor = surfaceBase * diffuseLight * (1.0 - 0.42 * reflWeight)
+               + envRefl * reflWeight * (0.82 + 0.24 * u_glass_boost)
+               + u_sun_color * sunSpec;
+      if (u_night_emissive > 0.01) {
+        float warmGlow = smoothstep(0.55, 0.92, archetype) * step(5.8, v_building_height) * 0.22;
+        litColor += vec3(1.0, 0.78, 0.44) * warmGlow * u_night_emissive;
+      }
+      litColor *= baseAo * eavesAo;
+    } else {
+      // 1. Building wall facade: podium colonnade + decoupled fwidth-filtered horizontal floor bands & vertical mullions.
+      float floorH = mix(3.45, 4.10, hash1(v_seed * 19.7));
+      float bayW = mix(2.45, 3.30, hash1(v_seed * 23.1));
+      float podiumH = clamp(floorH * 1.42, 4.0, 5.8);
+      float inPodium = (1.0 - smoothstep(podiumH - 0.25, podiumH + 0.25, v_z_above_base)) * step(5.2, v_building_height);
 
-    vec2 uv = vec2(v_wall_u / bayW, max(0.0, v_z_above_base) / floorH);
-    vec2 fw = max(fwidth(uv), vec2(0.0015));
+      vec2 uv = vec2(v_wall_u / bayW, max(0.0, v_z_above_base) / floorH);
+      vec2 fw = max(fwidth(uv), vec2(0.0015));
 
-    float mullionHalf = mix(0.16, 0.085, glassStyle);
-    float spandrelHalf = mix(0.24, 0.16, glassStyle);
-    spandrelHalf = mix(spandrelHalf, 0.095, inPodium);
+      float mullionHalf = mix(0.16, 0.085, glassStyle);
+      float spandrelHalf = mix(0.24, 0.16, glassStyle);
+      spandrelHalf = mix(spandrelHalf, 0.095, inPodium);
 
-    vec2 cellFrac = fract(uv);
-    vec2 cellId = floor(uv);
+      vec2 cellFrac = fract(uv);
+      vec2 cellId = floor(uv);
 
-    float winU = smoothstep(mullionHalf - fw.x, mullionHalf + fw.x, cellFrac.x)
-               * (1.0 - smoothstep(1.0 - mullionHalf - fw.x, 1.0 - mullionHalf + fw.x, cellFrac.x));
-    float winV = smoothstep(spandrelHalf - fw.y, spandrelHalf + fw.y, cellFrac.y)
-               * (1.0 - smoothstep(1.0 - spandrelHalf - fw.y, 1.0 - spandrelHalf + fw.y, cellFrac.y));
+      float winU = smoothstep(mullionHalf - fw.x, mullionHalf + fw.x, cellFrac.x)
+                 * (1.0 - smoothstep(1.0 - mullionHalf - fw.x, 1.0 - mullionHalf + fw.x, cellFrac.x));
+      float winV = smoothstep(spandrelHalf - fw.y, spandrelHalf + fw.y, cellFrac.y)
+                 * (1.0 - smoothstep(1.0 - spandrelHalf - fw.y, 1.0 - spandrelHalf + fw.y, cellFrac.y));
 
-    float detailFadeX = 1.0 - smoothstep(0.32, 0.78, fw.x);
-    float detailFadeY = 1.0 - smoothstep(0.40, 0.90, fw.y);
-    float detailFade = detailFadeX * detailFadeY;
+      float detailFadeX = 1.0 - smoothstep(0.32, 0.78, fw.x);
+      float detailFadeY = 1.0 - smoothstep(0.40, 0.90, fw.y);
+      float detailFade = detailFadeX * detailFadeY;
 
-    float filteredU = mix(max(0.28, 1.0 - 2.0 * mullionHalf), winU, detailFadeX);
-    float filteredV = mix(max(0.28, 1.0 - 2.0 * spandrelHalf), winV, detailFadeY);
-    float windowMask = clamp(filteredU * filteredV, 0.0, 1.0);
+      float filteredU = mix(max(0.28, 1.0 - 2.0 * mullionHalf), winU, detailFadeX);
+      float filteredV = mix(max(0.28, 1.0 - 2.0 * spandrelHalf), winV, detailFadeY);
+      float windowMask = clamp(filteredU * filteredV, 0.0, 1.0);
 
-    // Subtle recessed spandrel head shadow & interior blind tone gradient for layered facade relief.
-    float headShadow = mix(1.0, mix(0.70, 1.0, smoothstep(0.10, 0.42, 1.0 - spandrelHalf - cellFrac.y)), winV * detailFadeY);
+      // Subtle recessed spandrel head shadow & interior blind tone gradient for layered facade relief.
+      float headShadow = mix(1.0, mix(0.70, 1.0, smoothstep(0.10, 0.42, 1.0 - spandrelHalf - cellFrac.y)), winV * detailFadeY);
 
-    // Subtle per-pane glass waviness so reflected skyline plates read independently.
-    float paneHash = hash2(cellId, v_seed);
-    vec3 tangentENU = normalize(cross(vec3(0.0, 0.0, 1.0), N) + vec3(1e-4, 0.0, 0.0));
-    vec3 paneTilt = (tangentENU * ((paneHash - 0.5) * 0.068) + vec3(0.0, 0.0, (fract(paneHash * 7.3) - 0.5) * 0.048)) * detailFadeY * windowMask;
-    vec3 surfN = normalize(N + paneTilt);
+      // Subtle per-pane glass waviness so reflected skyline plates read independently.
+      float paneHash = hash2(cellId, v_seed);
+      vec3 tangentENU = normalize(cross(vec3(0.0, 0.0, 1.0), N) + vec3(1e-4, 0.0, 0.0));
+      vec3 paneTilt = (tangentENU * ((paneHash - 0.5) * 0.068) + vec3(0.0, 0.0, (fract(paneHash * 7.3) - 0.5) * 0.048)) * detailFadeY * windowMask;
+      vec3 surfN = normalize(N + paneTilt);
 
-    vec3 R = reflect(-V, surfN);
-    vec3 envRefl = sampleEnvironment(R);
-    float fresnel = mix(0.12, 0.96, pow(1.0 - max(dot(surfN, V), 0.0), 3.2));
-    float specPow = mix(18.0, 92.0, windowMask * mix(0.45, 1.0, glassStyle));
-    float sunSpec = pow(max(dot(surfN, H), 0.0), specPow) * mix(0.10, 1.38 * u_glass_boost, windowMask) * smoothstep(0.0, 0.14, u_sun_dir.z);
+      vec3 R = reflect(-V, surfN);
+      vec3 envRefl = sampleEnvironment(R);
+      float fresnel = mix(0.12, 0.96, pow(1.0 - max(dot(surfN, V), 0.0), 3.2));
+      float specPow = mix(18.0, 92.0, windowMask * mix(0.45, 1.0, glassStyle));
+      float sunSpec = pow(max(dot(surfN, H), 0.0), specPow) * mix(0.10, 1.38 * u_glass_boost, windowMask) * smoothstep(0.0, 0.14, u_sun_dir.z);
 
-    vec3 frameColor = mix(stoneBase, stoneBase * 0.74, inPodium);
-    float interiorDepth = mix(0.76, 1.26, fract(paneHash * 5.3) * 0.52 + (1.0 - cellFrac.y) * 0.48);
-    vec3 surfaceBase = mix(frameColor, glassAlbedo * mix(1.0, interiorDepth, detailFade) * headShadow, windowMask);
+      vec3 frameColor = mix(stoneBase, stoneBase * 0.74, inPodium);
+      float interiorDepth = mix(0.76, 1.26, fract(paneHash * 5.3) * 0.52 + (1.0 - cellFrac.y) * 0.48);
+      vec3 surfaceBase = mix(frameColor, glassAlbedo * mix(1.0, interiorDepth, detailFade) * headShadow, windowMask);
 
-    vec3 diffuseLight = u_sun_color * (ndl * u_sun_intensity * 0.80 + halfLambert * 0.16)
-                      + u_sky_horizon * (skyFill * 0.46)
-                      + u_ground_bounce * (groundBounce * 0.26);
+      vec3 diffuseLight = u_sun_color * (ndl * u_sun_intensity * 0.80 + halfLambert * 0.16)
+                        + u_sky_horizon * (skyFill * 0.46)
+                        + u_ground_bounce * (groundBounce * 0.26);
 
-    // Reflective glazing carries environment reflection balanced with surface diffuse.
-    float reflWeight = fresnel * mix(0.07, 0.94, windowMask * mix(0.58, 1.0, glassStyle));
-    litColor = surfaceBase * diffuseLight * (1.0 - 0.48 * reflWeight)
-             + envRefl * reflWeight * (0.88 + 0.30 * u_glass_boost)
-             + u_sun_color * sunSpec;
+      // Reflective glazing carries environment reflection balanced with surface diffuse.
+      float reflWeight = fresnel * mix(0.07, 0.94, windowMask * mix(0.58, 1.0, glassStyle));
+      litColor = surfaceBase * diffuseLight * (1.0 - 0.48 * reflWeight)
+               + envRefl * reflWeight * (0.88 + 0.30 * u_glass_boost)
+               + u_sun_color * sunSpec;
 
-    // Coherent multi-pane occupied office suites & illuminated lobbies in dark radar mode.
-    if (u_night_emissive > 0.01 && detailFade > 0.02) {
-      vec2 suiteId = vec2(floor(cellId.x / 2.2), cellId.y);
-      float suiteRand = hash2(suiteId, v_seed * 17.9);
-      float paneDim = 0.72 + 0.28 * paneHash;
-      float multiStoryGate = step(5.8, v_building_height);
-      float officeLit = smoothstep(0.68, 0.80, suiteRand) * multiStoryGate;
-      float lobbyLit = smoothstep(0.42, 0.58, suiteRand) * inPodium * multiStoryGate;
-      float roomGlow = max(officeLit, lobbyLit) * windowMask * mix(0.45, 1.0, detailFadeY) * mix(0.65, paneDim, detailFadeX);
-      float ceilingShade = mix(0.62, 1.15, smoothstep(0.14, 0.86, cellFrac.y));
-      vec3 warmDesk = mix(vec3(1.0, 0.74, 0.36), vec3(0.54, 0.86, 1.0), step(0.76, fract(suiteRand * 19.3)));
-      litColor += warmDesk * roomGlow * ceilingShade * 0.90 * u_night_emissive;
+      // Coherent multi-pane occupied office suites & illuminated lobbies in dark radar mode.
+      if (u_night_emissive > 0.01 && detailFade > 0.02) {
+        vec2 suiteId = vec2(floor(cellId.x / 2.2), cellId.y);
+        float suiteRand = hash2(suiteId, v_seed * 17.9);
+        float paneDim = 0.72 + 0.28 * paneHash;
+        float multiStoryGate = step(5.8, v_building_height);
+        float officeLit = smoothstep(0.68, 0.80, suiteRand) * multiStoryGate;
+        float lobbyLit = smoothstep(0.42, 0.58, suiteRand) * inPodium * multiStoryGate;
+        float roomGlow = max(officeLit, lobbyLit) * windowMask * mix(0.45, 1.0, detailFadeY) * mix(0.65, paneDim, detailFadeX);
+        float ceilingShade = mix(0.62, 1.15, smoothstep(0.14, 0.86, cellFrac.y));
+        vec3 warmDesk = mix(vec3(1.0, 0.74, 0.36), vec3(0.54, 0.86, 1.0), step(0.76, fract(suiteRand * 19.3)));
+        litColor += warmDesk * roomGlow * ceilingShade * 0.90 * u_night_emissive;
+      }
+
+      // Subtle crisp upper crown cornice highlight band on tall towers.
+      float crownHighlight = smoothstep(max(0.0, v_building_height - 1.25), v_building_height, v_z_above_base);
+      litColor += u_sky_horizon * crownHighlight * (u_is_street_mode > 0.5 ? 0.10 : 0.20);
+      litColor *= baseAo * eavesAo;
     }
-
-    // Subtle crisp upper crown cornice highlight band on tall towers.
-    float crownHighlight = smoothstep(max(0.0, v_building_height - 1.25), v_building_height, v_z_above_base);
-    litColor += u_sky_horizon * crownHighlight * (u_is_street_mode > 0.5 ? 0.10 : 0.20);
-    litColor *= baseAo * eavesAo;
   } else if (v_surface_role < 0.45) {
     // 2. Stepped rooftop mechanical penthouses & louvered HVAC equipment housings.
-    float louv = v_z_above_base * 3.8;
-    float lfw = max(fwidth(louv), 0.02);
-    float louverBand = mix(0.78, 1.06, smoothstep(0.35 - lfw, 0.65 + lfw, fract(louv)));
-    float louverFade = 1.0 - smoothstep(0.35, 0.78, lfw);
     vec3 metalAlbedo = mix(vec3(0.14, 0.21, 0.32), vec3(0.32, 0.37, 0.44), u_is_street_mode);
-    metalAlbedo *= mix(1.0, louverBand, louverFade);
+    if (!fastPath) {
+      float louv = v_z_above_base * 3.8;
+      float lfw = max(fwidth(louv), 0.02);
+      float louverBand = mix(0.78, 1.06, smoothstep(0.35 - lfw, 0.65 + lfw, fract(louv)));
+      float louverFade = 1.0 - smoothstep(0.35, 0.78, lfw);
+      metalAlbedo *= mix(1.0, louverBand, louverFade);
+    }
     vec3 metalLight = u_sun_color * (ndl * u_sun_intensity * 0.86 + halfLambert * 0.16)
                     + u_sky_horizon * (skyFill * 0.54);
     float specMetal = pow(max(dot(N, H), 0.0), 26.0) * 0.32;
@@ -1383,20 +1425,23 @@ void main() {
   } else {
     // 4. Recessed interior roof membrane with analytical rooftop seam panels & skylight grids.
     vec3 roofBase = mix(stoneBase * 0.70, mix(vec3(0.68, 0.67, 0.63), vec3(0.51, 0.55, 0.60), archetype), u_is_street_mode);
-    vec2 roofUv = v_world_pos_m.xy / 6.0;
-    vec2 rfw = max(fwidth(roofUv), vec2(0.002));
-    float gridX = abs(fract(roofUv.x) - 0.5);
-    float gridY = abs(fract(roofUv.y) - 0.5);
-    float seam = (1.0 - smoothstep(0.44 - rfw.x, 0.48 + rfw.x, gridX)) * (1.0 - smoothstep(0.44 - rfw.y, 0.48 + rfw.y, gridY));
-    float seamFade = 1.0 - smoothstep(0.3, 0.75, max(rfw.x, rfw.y));
-    roofBase *= mix(1.0, 0.90 + 0.10 * seam, seamFade);
+    vec3 capTint = roofBase;
+    if (!fastPath) {
+      vec2 roofUv = v_world_pos_m.xy / 6.0;
+      vec2 rfw = max(fwidth(roofUv), vec2(0.002));
+      float gridX = abs(fract(roofUv.x) - 0.5);
+      float gridY = abs(fract(roofUv.y) - 0.5);
+      float seam = (1.0 - smoothstep(0.44 - rfw.x, 0.48 + rfw.x, gridX)) * (1.0 - smoothstep(0.44 - rfw.y, 0.48 + rfw.y, gridY));
+      float seamFade = 1.0 - smoothstep(0.3, 0.75, max(rfw.x, rfw.y));
+      roofBase *= mix(1.0, 0.90 + 0.10 * seam, seamFade);
 
-    // Brushed aluminum top caps on stepped penthouses + tinted glass skylight bays on roof slabs.
-    float skylightHash = hash2(floor(roofUv * 0.5), v_seed * 3.1);
-    float isPenthouseCap = step(v_wall_u, 0.28) * step(0.22, v_wall_u);
-    vec3 capTint = mix(roofBase, mix(vec3(0.36, 0.47, 0.60), vec3(0.84, 0.86, 0.89), u_is_street_mode), isPenthouseCap * 0.85);
-    if (isPenthouseCap < 0.5 && skylightHash > 0.84) {
-      capTint = mix(capTint, u_sky_zenith * 0.56, 0.42 * seamFade);
+      // Brushed aluminum top caps on stepped penthouses + tinted glass skylight bays on roof slabs.
+      float skylightHash = hash2(floor(roofUv * 0.5), v_seed * 3.1);
+      float isPenthouseCap = step(v_wall_u, 0.28) * step(0.22, v_wall_u);
+      capTint = mix(roofBase, mix(vec3(0.36, 0.47, 0.60), vec3(0.84, 0.86, 0.89), u_is_street_mode), isPenthouseCap * 0.85);
+      if (isPenthouseCap < 0.5 && skylightHash > 0.84) {
+        capTint = mix(capTint, u_sky_zenith * 0.56, 0.42 * seamFade);
+      }
     }
 
     // Soft ambient shadow inside parapet perimeter + sunlit open center.
@@ -1458,6 +1503,7 @@ export interface Building3DController {
   buildingLayerId: string;
   attach: () => void;
   setVisualState: (mode: BuildingLayerVisualMode, flat: boolean) => void;
+  setInteracting?: (active: boolean) => void;
   scheduleSync: (immediate?: boolean) => void;
   isRenderingCustom: () => boolean;
   dispose: () => void;
@@ -1465,6 +1511,102 @@ export interface Building3DController {
 
 export const CUSTOM_BUILDING_SHADOW_LAYER_ID = "basemap:building:ground-shadows";
 export const CUSTOM_BUILDING_SCENE_LAYER_ID = "basemap:building:architectural";
+
+function isRingOutsideBounds(
+  ring: readonly number[][] | undefined,
+  minLng: number,
+  minLat: number,
+  maxLng: number,
+  maxLat: number,
+): boolean {
+  if (!ring || ring.length === 0) return true;
+  let rMinLng = Infinity;
+  let rMaxLng = -Infinity;
+  let rMinLat = Infinity;
+  let rMaxLat = -Infinity;
+  for (let i = 0; i < ring.length; i++) {
+    const pt = ring[i];
+    if (!pt || pt.length < 2) continue;
+    const lng = pt[0]!;
+    const lat = pt[1]!;
+    if (lng < rMinLng) rMinLng = lng;
+    if (lng > rMaxLng) rMaxLng = lng;
+    if (lat < rMinLat) rMinLat = lat;
+    if (lat > rMaxLat) rMaxLat = lat;
+  }
+  return rMaxLng < minLng || rMinLng > maxLng || rMaxLat < minLat || rMinLat > maxLat;
+}
+
+function isGeometryOutsideBounds(
+  geom: BuildingFeatureInput["geometry"],
+  bounds: readonly [minLng: number, minLat: number, maxLng: number, maxLat: number],
+): boolean {
+  const [minLng, minLat, maxLng, maxLat] = bounds;
+  if (geom.type === "Polygon") {
+    return isRingOutsideBounds(geom.coordinates[0], minLng, minLat, maxLng, maxLat);
+  }
+  for (let i = 0; i < geom.coordinates.length; i++) {
+    if (!isRingOutsideBounds(geom.coordinates[i]?.[0], minLng, minLat, maxLng, maxLat)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** Extract compact structuredClone-safe building payloads + O(N) fingerprint to skip redundant rebuilds. */
+function extractSerializableBuildings(
+  rawFeatures: readonly BuildingFeatureInput[],
+  originLng: number,
+  originLat: number,
+  maxBuildings: number,
+  cullBounds?: readonly [minLng: number, minLat: number, maxLng: number, maxLat: number],
+): { features: BuildingFeatureInput[]; fingerprint: string } {
+  const features: BuildingFeatureInput[] = [];
+  let hash = 2166136261;
+  const mix = (n: number) => {
+    hash ^= n | 0;
+    hash = Math.imul(hash, 16777619);
+  };
+  for (let i = 0; i < rawFeatures.length; i++) {
+    const raw = rawFeatures[i];
+    if (!raw?.geometry) continue;
+    const geom = raw.geometry;
+    if (geom.type !== "Polygon" && geom.type !== "MultiPolygon") continue;
+    const props = raw.properties;
+    if (props && (props.hide_3d === true || props.hide_3d === "true" || props.hide_3d === 1)) continue;
+    const hRaw = props?.render_height ?? props?.height;
+    const h = typeof hRaw === "number" ? hRaw : typeof hRaw === "string" ? Number(hRaw) : 0;
+    if (!Number.isFinite(h) || h < MIN_EXPOSED_HEIGHT_M) continue;
+    if (cullBounds && isGeometryOutsideBounds(geom, cullBounds)) continue;
+    const minHRaw = props?.render_min_height ?? props?.min_height;
+    const minH = typeof minHRaw === "number" ? minHRaw : typeof minHRaw === "string" ? Number(minHRaw) : 0;
+    const colour = typeof props?.colour === "string" ? props.colour : typeof props?.color === "string" ? props.color : undefined;
+    const firstRing = geom.type === "Polygon" ? geom.coordinates[0] : geom.coordinates[0]?.[0];
+    const p0 = firstRing?.[0];
+    if (p0 && p0.length >= 2) {
+      mix(Math.round(p0[0]! * 1e4));
+      mix(Math.round(p0[1]! * 1e4));
+    }
+    mix(Math.round(h * 10));
+    features.push({
+      ...(raw.id !== undefined ? { id: raw.id } : {}),
+      geometry: geom.type === "Polygon"
+        ? { type: "Polygon", coordinates: geom.coordinates }
+        : { type: "MultiPolygon", coordinates: geom.coordinates },
+      properties: {
+        render_height: h,
+        ...(Number.isFinite(minH) && minH > 0 ? { render_min_height: minH } : {}),
+        ...(colour ? { colour } : {}),
+      },
+    });
+  }
+  const bucketLng = Math.round(originLng * 40);
+  const bucketLat = Math.round(originLat * 40);
+  return {
+    features,
+    fingerprint: `${features.length}:${maxBuildings}:${bucketLng}:${bucketLat}:${hash >>> 0}`,
+  };
+}
 
 /**
  * Attach WebGL2 directional shadow / contact AO and procedural architectural facade layers
@@ -1476,12 +1618,14 @@ export function createBuilding3DController(
     sourceId: string;
     initialMode: BuildingLayerVisualMode;
     initialFlat: boolean;
+    disableWorker?: boolean;
     onCustomStateChange?: (active: boolean) => void;
   },
 ): Building3DController {
   let disposed = false;
   let visualMode: BuildingLayerVisualMode = options.initialMode;
   let isFlat = options.initialFlat;
+  let explicitInteracting = false;
   let glRef: WebGL2RenderingContext | null = null;
   let programsReady = false;
   let programsFailed = false;
@@ -1491,6 +1635,10 @@ export function createBuilding3DController(
   let syncTimer: ReturnType<typeof setTimeout> | undefined;
   let chunk: ArchitecturalChunkData | null = null;
   let chunkUploaded = false;
+  let lastBuiltFingerprint = "";
+  let workerInstance: Worker | null = null;
+  let workerUnavailable = Boolean(options.disableWorker);
+  let workerRequestSeq = 0;
 
   // GL resources
   let shadowCasterProgram: WebGLProgram | null = null;
@@ -1523,6 +1671,7 @@ export function createBuilding3DController(
     bldgGlassBoost: WebGLUniformLocation | null;
     bldgOpacity: WebGLUniformLocation | null;
     bldgIsStreetMode: WebGLUniformLocation | null;
+    bldgMotionLod: WebGLUniformLocation | null;
   } | null = null;
 
   let shadowBuffer: WebGLBuffer | null = null;
@@ -1538,7 +1687,52 @@ export function createBuilding3DController(
   let shadowDepthStencil: WebGLRenderbuffer | null = null;
   let fboWidth = 0;
   let fboHeight = 0;
+  let shadowBufferFresh = false;
+  let lastShadowRenderKey = "";
+  let cachedClientWidth = 0;
+  // Pre-allocated per-frame scratch buffers eliminate GC churn during 60/120fps pan & zoom.
   const localMvp64 = new Float64Array(16);
+  const localMvp32 = new Float32Array(16);
+  const invScratch64 = new Float64Array(16);
+  const camPosScratch: [number, number, number] = [0, -280, 420];
+  let cachedSunMode: BuildingLayerVisualMode | null = null;
+  let cachedSunDir: [number, number, number] = [0, 0, 1];
+  let cachedShadowKey = "";
+  let cachedShadowProj: [number, number] = [0, 0];
+
+  const refreshCanvasClientWidth = () => {
+    try {
+      const w = map.getCanvas?.()?.clientWidth ?? 0;
+      if (w > 0) cachedClientWidth = w;
+    } catch {
+      /* Ignore synthetic canvas stubs */
+    }
+  };
+
+  const isMapInteracting = () => {
+    if (explicitInteracting) return true;
+    const motionMap = map as unknown as { isMoving?: () => boolean; isZooming?: () => boolean; isRotating?: () => boolean };
+    return Boolean(motionMap.isMoving?.() || motionMap.isZooming?.() || motionMap.isRotating?.());
+  };
+
+  const getCachedSunDir = (mode: BuildingLayerVisualMode): [number, number, number] => {
+    if (cachedSunMode !== mode) {
+      cachedSunMode = mode;
+      const preset = ARCHITECTURAL_LIGHT_PRESETS[mode];
+      cachedSunDir = sunDirectionENU(preset.sunAzimuthDeg, preset.sunElevationDeg);
+    }
+    return cachedSunDir;
+  };
+
+  const getCachedShadowProj = (mode: BuildingLayerVisualMode, mercPerMeter: number): [number, number] => {
+    const key = `${mode}:${mercPerMeter}`;
+    if (cachedShadowKey !== key) {
+      cachedShadowKey = key;
+      const preset = ARCHITECTURAL_LIGHT_PRESETS[mode];
+      cachedShadowProj = sunShadowMercatorPerMeter(preset.sunAzimuthDeg, preset.sunElevationDeg, mercPerMeter);
+    }
+    return cachedShadowProj;
+  };
 
   const notifyCustomActive = () => {
     const active = Boolean(!disposed && !isFlat && programsReady && !programsFailed && chunk && chunk.solidVertexCount > 0);
@@ -1586,6 +1780,7 @@ export function createBuilding3DController(
       bldgGlassBoost: gl.getUniformLocation(buildingProgram, "u_glass_boost"),
       bldgOpacity: gl.getUniformLocation(buildingProgram, "u_opacity"),
       bldgIsStreetMode: gl.getUniformLocation(buildingProgram, "u_is_street_mode"),
+      bldgMotionLod: gl.getUniformLocation(buildingProgram, "u_motion_lod"),
     };
 
     shadowBuffer = gl.createBuffer();
@@ -1653,6 +1848,8 @@ export function createBuilding3DController(
     if (status !== gl.FRAMEBUFFER_COMPLETE) return false;
     fboWidth = safeW;
     fboHeight = safeH;
+    shadowBufferFresh = false;
+    lastShadowRenderKey = "";
     return true;
   };
 
@@ -1666,7 +1863,16 @@ export function createBuilding3DController(
     gl.bufferData(gl.ARRAY_BUFFER, chunk.aoVertices, gl.STATIC_DRAW);
     gl.bindBuffer(gl.ARRAY_BUFFER, null);
     chunkUploaded = true;
+    shadowBufferFresh = false;
+    lastShadowRenderKey = "";
     notifyCustomActive();
+  };
+
+  const disposeWorker = () => {
+    if (workerInstance) {
+      workerInstance.terminate();
+      workerInstance = null;
+    }
   };
 
   const disposeGlResources = () => {
@@ -1694,6 +1900,8 @@ export function createBuilding3DController(
     shadowDepthStencil = null;
     shadowFbo = null;
     fboWidth = fboHeight = 0;
+    shadowBufferFresh = false;
+    lastShadowRenderKey = "";
     programsReady = false;
   };
 
@@ -1704,7 +1912,42 @@ export function createBuilding3DController(
     return t * t * (3 - 2 * t);
   };
 
-  const syncGeometry = () => {
+  const adoptBuiltChunk = (nextChunk: ArchitecturalChunkData, fingerprint: string) => {
+    if (disposed || isFlat) return;
+    if (!nextChunk.solidVertexCount) return;
+    if (chunk && chunk.signature === nextChunk.signature && Math.abs(chunk.originX - nextChunk.originX) < 0.002 && Math.abs(chunk.originY - nextChunk.originY) < 0.002) {
+      lastBuiltFingerprint = fingerprint;
+      return;
+    }
+    chunk = nextChunk;
+    chunkUploaded = false;
+    lastBuiltFingerprint = fingerprint;
+    notifyCustomActive();
+    map.triggerRepaint?.();
+  };
+
+  const ensureWorker = (): Worker | null => {
+    if (workerUnavailable || disposed) return null;
+    if (workerInstance) return workerInstance;
+    if (typeof Worker !== "function") {
+      workerUnavailable = true;
+      return null;
+    }
+    try {
+      const worker = new Worker(new URL("./building-3d-worker.ts", import.meta.url), { type: "module" });
+      worker.onerror = () => {
+        workerUnavailable = true;
+        disposeWorker();
+      };
+      workerInstance = worker;
+      return worker;
+    } catch {
+      workerUnavailable = true;
+      return null;
+    }
+  };
+
+  const syncGeometry = (preferSync = false) => {
     if (disposed || isFlat) return;
     if (typeof map.querySourceFeatures !== "function") return;
     const zoom = map.getZoom?.() ?? 0;
@@ -1712,6 +1955,7 @@ export function createBuilding3DController(
       if (chunk && chunk.featureCount > 0) {
         chunk = null;
         chunkUploaded = false;
+        lastBuiltFingerprint = "";
         notifyCustomActive();
       }
       return;
@@ -1726,15 +1970,67 @@ export function createBuilding3DController(
     if (!rawFeatures.length) return;
     const center = map.getCenter?.();
     if (!center) return;
-    const nextChunk = buildArchitecturalChunk(rawFeatures, center.lng, center.lat);
-    if (!nextChunk.solidVertexCount) return;
-    if (chunk && chunk.signature === nextChunk.signature && Math.abs(chunk.originX - nextChunk.originX) < 0.002 && Math.abs(chunk.originY - nextChunk.originY) < 0.002) {
-      return;
+    refreshCanvasClientWidth();
+
+    let cullBounds: [number, number, number, number] | undefined;
+    try {
+      const rawBounds = (map as unknown as { getBounds?: () => { getWest: () => number; getSouth: () => number; getEast: () => number; getNorth: () => number } }).getBounds?.();
+      if (rawBounds && typeof rawBounds.getWest === "function") {
+        const west = rawBounds.getWest();
+        const south = rawBounds.getSouth();
+        const east = rawBounds.getEast();
+        const north = rawBounds.getNorth();
+        if (
+          Number.isFinite(west)
+          && Number.isFinite(south)
+          && Number.isFinite(east)
+          && Number.isFinite(north)
+          && east >= west
+          && north >= south
+          && west >= -180
+          && east <= 180
+          && (east - west) <= 180
+        ) {
+          const padLng = Math.max(0.003, (east - west) * 0.25);
+          const padLat = Math.max(0.003, (north - south) * 0.25);
+          if (west - padLng >= -180 && east + padLng <= 180) {
+            cullBounds = [west - padLng, south - padLat, east + padLng, north + padLat];
+          }
+        }
+      }
+    } catch {
+      cullBounds = undefined;
     }
-    chunk = nextChunk;
-    chunkUploaded = false;
-    notifyCustomActive();
-    map.triggerRepaint?.();
+
+    const maxBuildings = zoom >= 16.2 ? 580 : 440;
+    const { features, fingerprint } = extractSerializableBuildings(rawFeatures, center.lng, center.lat, maxBuildings, cullBounds);
+    if (!features.length) return;
+    if (chunk && fingerprint === lastBuiltFingerprint) return;
+
+    const worker = preferSync ? null : ensureWorker();
+    if (worker) {
+      const requestId = ++workerRequestSeq;
+      worker.onmessage = (event: MessageEvent<{ requestId: number; chunk: ArchitecturalChunkData }>) => {
+        if (disposed || event.data.requestId !== workerRequestSeq) return;
+        adoptBuiltChunk(event.data.chunk, fingerprint);
+      };
+      try {
+        worker.postMessage({
+          requestId,
+          features,
+          originLng: center.lng,
+          originLat: center.lat,
+          maxBuildings,
+        });
+        return;
+      } catch {
+        workerUnavailable = true;
+        disposeWorker();
+      }
+    }
+
+    const nextChunk = buildArchitecturalChunk(features, center.lng, center.lat, maxBuildings);
+    adoptBuiltChunk(nextChunk, fingerprint);
   };
 
   const scheduleSync = (immediate = false) => {
@@ -1742,20 +2038,19 @@ export function createBuilding3DController(
     if (syncTimer) clearTimeout(syncTimer);
     if (immediate) {
       syncTimer = undefined;
-      syncGeometry();
+      syncGeometry(true);
       return;
     }
-    const motionMap = map as unknown as { isMoving?: () => boolean; isZooming?: () => boolean; isRotating?: () => boolean };
-    const interacting = Boolean(chunk && (motionMap.isMoving?.() || motionMap.isZooming?.() || motionMap.isRotating?.()));
+    const interacting = isMapInteracting();
     syncTimer = setTimeout(() => {
       syncTimer = undefined;
       if (disposed) return;
-      if (chunk && (motionMap.isMoving?.() || motionMap.isZooming?.() || motionMap.isRotating?.())) {
+      if (isMapInteracting()) {
         scheduleSync(false);
         return;
       }
-      syncGeometry();
-    }, interacting ? 220 : 110);
+      syncGeometry(false);
+    }, interacting ? 380 : 320);
   };
 
   const computeLocalProjection = (renderOpts: CustomRenderMethodInput): Float32Array | null => {
@@ -1764,7 +2059,7 @@ export function createBuilding3DController(
     const rawMatrix = renderOpts.defaultProjectionData.projectionTransition > 0.001
       ? renderOpts.defaultProjectionData.fallbackMatrix
       : renderOpts.defaultProjectionData.mainMatrix;
-    return composeLocalMvpFloat32(rawMatrix, chunk.originX, chunk.originY, chunk.mercPerMeter, localMvp64);
+    return composeLocalMvpFloat32(rawMatrix, chunk.originX, chunk.originY, chunk.mercPerMeter, localMvp64, localMvp32);
   };
 
   const shadowLayer: CustomLayerInterface = {
@@ -1773,6 +2068,7 @@ export function createBuilding3DController(
     renderingMode: "2d",
     onAdd(_m, gl) {
       glRef = gl;
+      refreshCanvasClientWidth();
       ensurePrograms(gl);
       notifyCustomActive();
     },
@@ -1785,9 +2081,23 @@ export function createBuilding3DController(
       glRef = gl;
       if (!ensurePrograms(gl)) return;
       uploadChunkIfNeeded(gl);
+      // Pause expensive 2-pass offscreen shadow FBO + gl.getParameter pipeline sync during active pan/zoom.
+      if (isMapInteracting()) {
+        shadowBufferFresh = false;
+        lastShadowRenderKey = "";
+        return;
+      }
       const heightScale = zoomHeightScale();
-      if (!chunk || !chunkUploaded || heightScale <= 0.005 || (!chunk.shadowVertexCount && !chunk.aoVertexCount)) return;
-      if (typeof renderOpts?.defaultProjectionData?.projectionTransition === "number" && renderOpts.defaultProjectionData.projectionTransition > 0.15) return;
+      if (!chunk || !chunkUploaded || heightScale <= 0.005 || (!chunk.shadowVertexCount && !chunk.aoVertexCount)) {
+        shadowBufferFresh = false;
+        lastShadowRenderKey = "";
+        return;
+      }
+      if (typeof renderOpts?.defaultProjectionData?.projectionTransition === "number" && renderOpts.defaultProjectionData.projectionTransition > 0.15) {
+        shadowBufferFresh = false;
+        lastShadowRenderKey = "";
+        return;
+      }
 
       const localMvp = computeLocalProjection(renderOpts);
       if (!localMvp) return;
@@ -1795,11 +2105,15 @@ export function createBuilding3DController(
       const targetShadowH = Math.max(2, Math.round(gl.drawingBufferHeight * 0.5));
       if (!ensureShadowFbo(gl, targetShadowW, targetShadowH)) return;
 
+      const nextShadowKey = `${chunk.signature}|${visualMode}|${fboWidth}x${fboHeight}|${heightScale.toFixed(4)}|${localMvp[0]!.toFixed(5)},${localMvp[1]!.toFixed(5)},${localMvp[3]!.toFixed(5)},${localMvp[4]!.toFixed(5)},${localMvp[5]!.toFixed(5)},${localMvp[7]!.toFixed(5)},${localMvp[12]!.toFixed(5)},${localMvp[13]!.toFixed(5)},${localMvp[14]!.toFixed(5)},${localMvp[15]!.toFixed(5)}`;
+      if (shadowBufferFresh && nextShadowKey === lastShadowRenderKey) {
+        return;
+      }
+
       const prevFbo = gl.getParameter(gl.FRAMEBUFFER_BINDING) as WebGLFramebuffer | null;
       const restoreW = gl.drawingBufferWidth;
       const restoreH = gl.drawingBufferHeight;
-      const preset = ARCHITECTURAL_LIGHT_PRESETS[visualMode];
-      const projPerM = sunShadowMercatorPerMeter(preset.sunAzimuthDeg, preset.sunElevationDeg, chunk.mercPerMeter);
+      const projPerM = getCachedShadowProj(visualMode, chunk.mercPerMeter);
 
       gl.bindFramebuffer(gl.FRAMEBUFFER, shadowFbo);
       gl.viewport(0, 0, fboWidth, fboHeight);
@@ -1844,9 +2158,11 @@ export function createBuilding3DController(
       gl.bindVertexArray(null);
       gl.bindFramebuffer(gl.FRAMEBUFFER, prevFbo);
       gl.viewport(0, 0, restoreW, restoreH);
+      shadowBufferFresh = true;
+      lastShadowRenderKey = nextShadowKey;
     },
     render(gl, renderOpts) {
-      if (disposed || isFlat || !programsReady || !chunk || !chunkUploaded || !shadowCompositeProgram || !shadowTex || !uniforms) return;
+      if (disposed || isFlat || !programsReady || !chunk || !chunkUploaded || !shadowCompositeProgram || !shadowTex || !uniforms || !shadowBufferFresh || isMapInteracting()) return;
       const heightScale = zoomHeightScale();
       if (heightScale <= 0.005) return;
       if (typeof renderOpts?.defaultProjectionData?.projectionTransition === "number" && renderOpts.defaultProjectionData.projectionTransition > 0.15) return;
@@ -1862,7 +2178,7 @@ export function createBuilding3DController(
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, shadowTex);
       gl.uniform1i(uniforms.compShadowTex, 0);
-      const dprScale = Math.max(1, gl.drawingBufferWidth / Math.max(1, map.getCanvas?.()?.clientWidth || gl.drawingBufferWidth));
+      const dprScale = Math.max(1, gl.drawingBufferWidth / Math.max(1, cachedClientWidth || gl.drawingBufferWidth));
       gl.uniform2f(uniforms.compTexelSize, (dprScale * 0.65) / Math.max(1, fboWidth), (dprScale * 0.65) / Math.max(1, fboHeight));
       gl.uniform3f(uniforms.compShadowColor, preset.shadowColor[0], preset.shadowColor[1], preset.shadowColor[2]);
       gl.uniform1f(uniforms.compDirShadowAlpha, preset.dirShadowAlpha * heightScale);
@@ -1893,8 +2209,8 @@ export function createBuilding3DController(
       notifyCustomActive();
 
       const preset = ARCHITECTURAL_LIGHT_PRESETS[visualMode];
-      const sunDir = sunDirectionENU(preset.sunAzimuthDeg, preset.sunElevationDeg);
-      const camPos = extractCameraLocalPositionMeters(localMvp64, chunk.mercPerMeter);
+      const sunDir = getCachedSunDir(visualMode);
+      const camPos = extractCameraLocalPositionMeters(localMvp64, chunk.mercPerMeter, invScratch64, camPosScratch);
 
       gl.enable(gl.DEPTH_TEST);
       gl.depthMask(true);
@@ -1919,6 +2235,7 @@ export function createBuilding3DController(
       gl.uniform1f(uniforms.bldgGlassBoost, preset.glassBoost);
       gl.uniform1f(uniforms.bldgOpacity, preset.opacity);
       gl.uniform1f(uniforms.bldgIsStreetMode, visualMode === "street" ? 1.0 : 0.0);
+      gl.uniform1f(uniforms.bldgMotionLod, isMapInteracting() ? 1.0 : 0.0);
 
       gl.bindVertexArray(solidVao);
       gl.drawArrays(gl.TRIANGLES, 0, chunk.solidVertexCount);
@@ -1945,6 +2262,8 @@ export function createBuilding3DController(
     const native3d = styleLayers.find((layer) => layer.id.endsWith(":3d"));
     const beforeId = native3d?.id;
     try {
+      refreshCanvasClientWidth();
+      (map as unknown as { on?: (event: string, listener: () => void) => void }).on?.("resize", refreshCanvasClientWidth);
       if (!map.getLayer?.(CUSTOM_BUILDING_SHADOW_LAYER_ID)) {
         map.addLayer(shadowLayer as unknown as Parameters<MapLibreMap["addLayer"]>[0], beforeId);
       }
@@ -1968,6 +2287,13 @@ export function createBuilding3DController(
       notifyCustomActive();
       map.triggerRepaint?.();
     },
+    setInteracting(active) {
+      if (disposed || explicitInteracting === active) return;
+      explicitInteracting = active;
+      if (!active && !isFlat && chunk && chunk.solidVertexCount > 0) {
+        map.triggerRepaint?.();
+      }
+    },
     scheduleSync,
     isRenderingCustom() {
       return customRenderedReported;
@@ -1976,7 +2302,9 @@ export function createBuilding3DController(
       disposed = true;
       if (syncTimer) clearTimeout(syncTimer);
       syncTimer = undefined;
+      disposeWorker();
       try {
+        (map as unknown as { off?: (event: string, listener: () => void) => void }).off?.("resize", refreshCanvasClientWidth);
         if (map.getLayer?.(CUSTOM_BUILDING_SCENE_LAYER_ID)) map.removeLayer?.(CUSTOM_BUILDING_SCENE_LAYER_ID);
         if (map.getLayer?.(CUSTOM_BUILDING_SHADOW_LAYER_ID)) map.removeLayer?.(CUSTOM_BUILDING_SHADOW_LAYER_ID);
       } catch {

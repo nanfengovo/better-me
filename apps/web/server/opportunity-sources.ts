@@ -257,7 +257,7 @@ function sendJson(response: ServerResponse, status: number, value: unknown) {
   response.end(JSON.stringify(value));
 }
 
-export function createOpportunitySourceMiddleware(fetcher?: typeof fetch) {
+export function createOpportunitySourceMiddleware(fetcher?: typeof fetch, allowedOrigins?: readonly string[]) {
   return async (request: IncomingMessage, response: ServerResponse, next: () => void) => {
   if (request.url?.split("?")[0] !== "/api/opportunities/source") { next(); return; }
   if (request.method !== "POST") { sendJson(response, 405, { error: "请使用 POST 获取机会来源。" }); return; }
@@ -265,8 +265,15 @@ export function createOpportunitySourceMiddleware(fetcher?: typeof fetch) {
   try {
     if (!request.headers.origin || !request.headers.host) throw new Error("missing origin");
     const origin = new URL(request.headers.origin);
-    const secure = "encrypted" in request.socket && request.socket.encrypted;
-    if (origin.origin !== request.headers.origin || origin.origin !== `${secure ? "https" : "http"}://${request.headers.host}`) throw new Error("origin mismatch");
+    if (origin.origin !== request.headers.origin) throw new Error("origin mismatch");
+    if (allowedOrigins?.length) {
+      if (!allowedOrigins.includes(origin.origin) || origin.host !== request.headers.host) {
+        throw new Error("origin mismatch");
+      }
+    } else {
+      const secure = "encrypted" in request.socket && request.socket.encrypted;
+      if (origin.origin !== `${secure ? "https" : "http"}://${request.headers.host}`) throw new Error("origin mismatch");
+    }
     if (request.headers["sec-fetch-site"] && !["same-origin", "none"].includes(String(request.headers["sec-fetch-site"]))) throw new Error("cross-site");
   } catch { sendJson(response, 403, { error: "机会来源仅允许当前工作台的同源请求访问。" }); return; }
   try {

@@ -1,4 +1,16 @@
-import { corruptSalary, isCnySalary, matchPublicationAgeDays, publicationAgeDays, salaryRaw, validSalaryBounds, type AtlasDataset, type JobSearchItem } from "@better-me/opportunities";
+import {
+  corruptSalary,
+  isCnySalary,
+  matchPublicationAgeDays,
+  publicationAgeDays,
+  salaryRaw,
+  validSalaryBounds,
+  type AtlasDataset,
+  type CommuteMode,
+  type ForeignDecisionSignals,
+  type JobCommuteSummary,
+  type JobSearchItem,
+} from "@better-me/opportunities";
 export { matchCardSalary, parseSalaryToMonthlyK } from "@better-me/opportunities";
 import { createAtlasListingPresenter, formatAtlasPublication, type AtlasListingPresentation } from "./presentation";
 
@@ -40,15 +52,26 @@ export function formatCardPublication(
 ): { label: string; tooltip: string; days?: number } {
   const pub = presentations?.[0]?.publication ?? (dataset ? createAtlasListingPresenter(dataset)(item)[0]?.publication : undefined) ?? formatAtlasPublication({});
   // Discovery and collection clocks are not source publication evidence.
-  if (pub.status === "review" || pub.status === "unknown") {
+  if (pub.status === "review" || (pub.status === "unknown" && !pub.estimatedPublishedAt)) {
     const label = locale === "en" ? pub.status === "review" ? "Publication needs review" : "Publication unknown" : pub.label;
     return { label, tooltip: pub.raw ? label + (locale === "en" ? " · Source text: " : " · 来源原文：") + pub.raw : label };
   }
   const days = publicationAgeDays({
     publishedAt: pub.publishedAt,
-    calendarDate: pub.precision === "date" || !pub.publishedAt ? pub.calendarDate : undefined,
+    estimatedAt: pub.estimatedPublishedAt,
+    calendarDate: pub.precision === "date" || (!pub.publishedAt && !pub.estimatedPublishedAt) ? pub.calendarDate : undefined,
   }, Date.now(), pub.timeZone);
   if (days === undefined || !Number.isFinite(days) || days < 0) return locale === "en" ? { label: "Publication unknown", tooltip: "No verifiable source publication date" } : { label: "发布时间未知", tooltip: "来源没有可确认的发布时间" };
+  if (pub.estimatedPublishedAt && !pub.publishedAt && !pub.calendarDate) {
+    const approxDate = pub.estimatedPublishedAt.slice(0, 10);
+    return {
+      label: days > 90 ? `约${approxDate}` : days === 0 ? (locale === "en" ? "Today" : "今天") : locale === "en" ? `~${days} days ago` : `约${days}天前`,
+      tooltip: locale === "en"
+        ? `${pub.label} (anchored to capture time: ~${approxDate})`
+        : `${pub.label}（按采集时点推算约 ${approxDate}）`,
+      days,
+    };
+  }
   const date = pub.calendarDate ?? pub.publishedAt!.slice(0, 10);
   return { label: days > 90 ? date : days === 0 ? (locale === "en" ? "Today" : "今天") : locale === "en" ? `${days} days ago` : days + "天前", tooltip: locale === "en" ? `Published ${date}${pub.precision === "date" ? " (date only)" : ""}` : pub.label, days };
 
@@ -92,6 +115,76 @@ export function formatCardDistance(
   };
 }
 
+export type CardCommuteBadge = {
+  label: string;
+  tooltip: string;
+  state: "available" | "remote" | "needs-lookup" | "unavailable";
+  minutes?: number;
+};
+
+export function formatCardCommute(
+  summary: JobCommuteSummary | undefined,
+  mode: CommuteMode,
+  locale: "zh" | "en" = "zh",
+): CardCommuteBadge | undefined {
+  if (!summary) return undefined;
+  if (summary.status === "remote") {
+    return {
+      label: locale === "en" ? "Remote · 0m" : "远程免通勤",
+      tooltip: summary.label,
+      state: "remote",
+      minutes: 0,
+    };
+  }
+  if (summary.status === "needs-office-lookup") {
+    const cityPart = summary.cityEstimateKm !== undefined ? `~${Math.round(summary.cityEstimateKm)}km · ` : "";
+    return {
+      label: locale === "en" ? `${cityPart}Lookup office` : `${cityPart}反查办公点算通勤`,
+      tooltip: summary.reason,
+      state: "needs-lookup",
+    };
+  }
+  if (summary.status === "unavailable") {
+    const isCrossCity = summary.reason.includes("跨城");
+    return {
+      label: isCrossCity
+        ? (locale === "en" ? "Cross-city" : "跨城免算")
+        : (locale === "en" ? "Commute pending" : "通勤待定位"),
+      tooltip: summary.reason,
+      state: "unavailable",
+    };
+  }
+  const icon = mode === "transit" ? "🚇" : mode === "cycling" ? "🚲" : mode === "driving" ? "🚗" : "🚶";
+  const mins = Math.round(summary.quote.durationMinutes);
+  const transferSuffix =
+    mode === "transit" && summary.quote.transfersCount !== undefined && summary.quote.transfersCount > 0
+      ? locale === "en"
+        ? ` · ${summary.quote.transfersCount}x`
+        : ` · ${summary.quote.transfersCount}换乘`
+      : "";
+  const sourceLabel =
+    summary.quote.provider === "amap"
+      ? "高德路径规划"
+      : summary.quote.provider === "osrm"
+        ? "OSRM 公开路网"
+        : summary.quote.provider === "offline-metro"
+          ? "本地地铁拓扑估算"
+          : "路网曲折系数估算";
+  const kmText = (summary.quote.distanceMeters / 1000).toFixed(1);
+  return {
+    label: `${icon} ${mins}m${transferSuffix}`,
+    tooltip:
+      locale === "en"
+        ? `${mins} min (${kmText} km · ${summary.quote.provider})`
+        : `单程约 ${mins} 分钟（${kmText} km · ${sourceLabel} · 周到岗 ${summary.weeklyOnsiteDays} 天共 ${summary.weeklyCommuteMinutes} 分钟）`,
+    state: "available",
+    minutes: mins,
+  };
+}
+
+const enAnnualSalaryFormatter = new Intl.NumberFormat("en-US", { maximumFractionDigits: 1 });
+const formatEnAnnualAmount = (value: number) => enAnnualSalaryFormatter.format(value);
+
 /**
  * 4. 优先显示已归一化人民币薪资，否则保留来源原币种，不猜币种或面议。
  */
@@ -107,7 +200,7 @@ export function formatCardSalaryRMB(item: JobSearchItem, locale: "zh" | "en" = "
     if (item.salary?.verification === "conflicting") return { label: "Salary needs review", isNegotiable: false, tooltip: `Conflicting salary evidence. Source: ${raw}` };
     const annual = item.salary?.cnyAnnual;
     if (annual && validSalaryBounds(annual)) {
-      const amount = (value: number) => new Intl.NumberFormat("en-US", { maximumFractionDigits: 1 }).format(value);
+      const amount = formatEnAnnualAmount;
       const label = annual.min !== undefined && annual.max !== undefined ? annual.min === annual.max ? `CNY ${amount(annual.min)}/year` : `CNY ${amount(annual.min)}–${amount(annual.max)}/year` : annual.min !== undefined ? `CNY ≥${amount(annual.min)}/year` : `CNY ≤${amount(annual.max!)}/year`;
       return { label, isNegotiable: false, tooltip: `Fixed pre-tax annual salary: ${label}` };
     }
@@ -211,4 +304,98 @@ export function matchCardPublication(
   if (!filter || filter === "ALL") return true;
   const pub = formatCardPublication(item, presentations, dataset);
   return matchPublicationAgeDays(pub.days, filter);
+}
+
+export type CardForeignSignalBadge = {
+  key: string;
+  kind: "employment" | "workArrangement" | "english" | "teamRole";
+  value: string;
+  label: string;
+  tooltip: string;
+};
+
+const signalBadgeCache = new WeakMap<ForeignDecisionSignals, Partial<Record<"zh" | "en", readonly CardForeignSignalBadge[]>>>();
+
+export function formatForeignSignalBadges(
+  signals: ForeignDecisionSignals | undefined,
+  locale: "zh" | "en" = "zh",
+): readonly CardForeignSignalBadge[] {
+  if (!signals) return [];
+  const cachedByLocale = signalBadgeCache.get(signals);
+  const cached = cachedByLocale?.[locale];
+  if (cached) return cached;
+  const badges: CardForeignSignalBadge[] = [];
+  const quoteSuffix = (quote: string) => (locale === "en" ? ` · Source: "${quote}"` : ` · 原文：“${quote}”`);
+  if (signals.employment) {
+    const label = signals.employment.value === "fte"
+      ? (locale === "en" ? "FTE" : "正编")
+      : (locale === "en" ? "Contractor" : "外包");
+    badges.push({
+      key: `employment:${signals.employment.value}`,
+      kind: "employment",
+      value: signals.employment.value,
+      label,
+      tooltip: `${label}${quoteSuffix(signals.employment.quote)}`,
+    });
+  }
+  if (signals.workArrangement) {
+    const { value, daysInOffice, daysRemote, quote } = signals.workArrangement;
+    let label: string;
+    if (value === "hybrid") {
+      if (daysInOffice !== undefined) {
+        label = locale === "en" ? `Hybrid · ${daysInOffice}d office` : `混合·${daysInOffice}天到岗`;
+      } else if (daysRemote !== undefined) {
+        label = locale === "en" ? `Hybrid · ${daysRemote}d remote` : `混合·${daysRemote}天远程`;
+      } else {
+        label = locale === "en" ? "Hybrid" : "混合办公";
+      }
+    } else if (value === "remote") {
+      label = locale === "en" ? "Remote" : "远程";
+    } else {
+      label = locale === "en" ? "On-site" : "坐班";
+    }
+    badges.push({
+      key: `workArrangement:${value}`,
+      kind: "workArrangement",
+      value,
+      label,
+      tooltip: `${label}${quoteSuffix(quote)}`,
+    });
+  }
+  if (signals.english) {
+    const label = signals.english.value === "working-env"
+      ? (locale === "en" ? "English env" : "英文环境")
+      : (locale === "en" ? "English R/W" : "英语读写");
+    badges.push({
+      key: `english:${signals.english.value}`,
+      kind: "english",
+      value: signals.english.value,
+      label,
+      tooltip: `${label}${quoteSuffix(signals.english.quote)}`,
+    });
+  }
+  if (signals.teamRole) {
+    const label = signals.teamRole.value === "rnd-center"
+      ? (locale === "en" ? "R&D center" : "研发中心")
+      : signals.teamRole.value === "global-support"
+        ? (locale === "en" ? "Support / Pre-sales" : "支持/售前")
+        : (locale === "en" ? "Regional sales" : "区域销售");
+    badges.push({
+      key: `teamRole:${signals.teamRole.value}`,
+      kind: "teamRole",
+      value: signals.teamRole.value,
+      label,
+      tooltip: `${label}${quoteSuffix(signals.teamRole.quote)}`,
+    });
+  }
+  if (cachedByLocale) cachedByLocale[locale] = badges;
+  else signalBadgeCache.set(signals, { [locale]: badges });
+  return badges;
+}
+
+export function formatCardForeignSignals(
+  item: Pick<JobSearchItem, "foreignSignals">,
+  locale: "zh" | "en" = "zh",
+): readonly CardForeignSignalBadge[] {
+  return formatForeignSignalBadges(item.foreignSignals, locale);
 }

@@ -12,6 +12,8 @@ export type KnownOfficePoint = {
   formattedAddress: string;
   latitude: number;
   longitude: number;
+  precision?: "address" | "district" | "city";
+  verification?: "unverified" | "verified";
 };
 
 export type EnterpriseIntelligenceResult = {
@@ -271,24 +273,33 @@ export const NATIONAL_CITY_CENTROIDS: Record<string, { lat: number; lon: number;
   "台北": { lat: 25.0330, lon: 121.5654, defaultDistrict: "信义区" },
 };
 
-function deterministicHash(seed: string): number {
-  let hash = 2166136261;
-  for (let i = 0; i < seed.length; i++) {
-    hash ^= seed.charCodeAt(i);
-    hash = Math.imul(hash, 16777619);
-  }
-  return hash >>> 0;
+const KNOWN_JV_FOREIGN_JURISDICTIONS: ReadonlyArray<{ pattern: RegExp; code: string }> = [
+  { pattern: /上汽大众|一汽大众|华晨宝马|北京奔驰|联合汽车电子/, code: "DE" },
+  { pattern: /广汽本田|东风日产|发那科/, code: "JP" },
+  { pattern: /北京现代/, code: "KR" },
+  { pattern: /上汽通用|长安福特/, code: "US" },
+  { pattern: /卡斯柯/, code: "FR" },
+];
+
+function detectDisclosedForeignJurisdiction(text: string): { code: string; label: string } | undefined {
+  if (/德国|德资|德方|GmbH|\bAG\b/i.test(text)) return { code: "DE", label: "外企 · 德国控股" };
+  if (/法国|法资|法方/i.test(text)) return { code: "FR", label: "外企 · 法国控股" };
+  if (/日本|日资|日企|日方|株式会社/i.test(text)) return { code: "JP", label: "外企 · 日本控股" };
+  if (/韩国|韩资|韩企|韩方/i.test(text)) return { code: "KR", label: "外企 · 韩国控股" };
+  if (/瑞典/i.test(text)) return { code: "SE", label: "外企 · 瑞典控股" };
+  if (/瑞士|瑞资/i.test(text)) return { code: "CH", label: "外企 · 瑞士控股" };
+  if (/英国|英资|英方/i.test(text)) return { code: "GB", label: "外企 · 英国控股" };
+  if (/美国|美资|美企|美方/i.test(text)) return { code: "US", label: "外企 · 美国控股" };
+  if (/香港|\(HK\)|Hong Kong|港资/i.test(text)) return { code: "HK", label: "港资企业 · 中国香港控股" };
+  if (/澳门|\(MO\)|Macau|Macao|澳资/i.test(text)) return { code: "MO", label: "澳资企业 · 中国澳门控股" };
+  if (/台湾|\(TW\)|Taiwan|台资/i.test(text)) return { code: "TW", label: "台资企业 · 中国台湾控股" };
+  return undefined;
 }
 
-function deterministicCoordJitter(seed: string, maxDelta = 0.011): { dLat: number; dLon: number } {
-  const h1 = deterministicHash(`${seed}:lat`);
-  const h2 = deterministicHash(`${seed}:lon`);
-  const norm1 = ((h1 % 10000) / 5000) - 1;
-  const norm2 = ((h2 % 10000) / 5000) - 1;
-  return {
-    dLat: Number((norm1 * maxDelta).toFixed(5)),
-    dLon: Number((norm2 * maxDelta).toFixed(5)),
-  };
+function extractDisclosedDistrict(raw: string): string {
+  const cleaned = raw.replace(/(?:内蒙古|广西壮族|西藏|宁夏回族|新疆维吾尔)?自治区/g, " ");
+  const match = cleaned.match(/(?:^|[\s·•\-—,/，、省市])([\u4e00-\u9fa5]{2,8}(?:高新区|经开区|开发区|工业园区|示范区|新区|区|县))/);
+  return match?.[1] ?? "";
 }
 
 export function classifyEnterpriseOwnershipAndOrigin(input: {
@@ -334,38 +345,28 @@ export function classifyEnterpriseOwnershipAndOrigin(input: {
     /中外合资|合资企业|(?:器械|工程|重工|软件|汽车|电子)合资/.test(combinedText) ||
     /上汽大众|上汽通用|一汽大众|广汽本田|东风日产|北京现代|长安福特|华晨宝马|北京奔驰|联合汽车电子|卡斯柯|发那科|延锋/.test(name);
   if (isJointVentures) {
+    const knownJv = KNOWN_JV_FOREIGN_JURISDICTIONS.find((entry) => entry.pattern.test(name));
+    const disclosedForeign = knownJv?.code ?? detectDisclosedForeignJurisdiction(combinedText)?.code ?? "UNKNOWN";
     return {
       controllers: [
         { name: `${name}（中方控股股东）`, jurisdictionCode: "CN", kind: "joint" },
-        { name: `${name}（外方合资股东）`, jurisdictionCode: "US", kind: "joint" },
+        { name: `${name}（外方合资股东）`, jurisdictionCode: disclosedForeign, kind: "joint" },
       ],
       categoryLabel: "中外合资 · 共同控制",
       reason: "依据工商登记与行业准则核实为典型中外合资企业（中方+跨国品牌联合控股）。",
     };
   }
 
-  // D. Foreign Enterprise Chinese Subsidiaries (外商独资 / 外企在华法人)
+  // D. Foreign Enterprise Chinese Subsidiaries (外商独资 / 港澳台独资 / 明确披露的外企在华法人)
   const isForeignExplicit =
-    /外资（欧美）|外商独资[·・]?欧美|欧美外企|外资（非欧美）|外商独资[·・]?非欧美|日资|日企|德资|法资|韩资|瑞资|外企|外商独资/.test(combinedText) ||
-    /（中国）|\(China\)|（上海）有限公司|\(Shanghai\)|独资/.test(name);
+    /外资（欧美）|外商独资[·・]?欧美|欧美外企|外资（非欧美）|外商独资[·・]?非欧美|港澳台独资|日资|日企|德资|法资|韩资|瑞资|美资|英资|外企|外商独资/.test(combinedText) ||
+    /（中国）|\(China\)|外商独资|港澳台独资/.test(name);
   if (isForeignExplicit) {
-    const isDe = /德国|德资|GmbH|\bAG\b/i.test(combinedText);
-    const isFr = /法国|法资/i.test(combinedText);
-    const isJp = /日本|日资|日企|株式会社/i.test(combinedText);
-    const isSe = /瑞典/i.test(combinedText);
-    const isCh = /瑞士|瑞资/i.test(combinedText);
-    const isGb = /英国|英资/i.test(combinedText);
-    const isHk = /香港|\(HK\)|Hong Kong/i.test(combinedText);
-
-    const country =
-      isDe ? { code: "DE", label: "外企 · 德国控股" } :
-      isFr ? { code: "FR", label: "外企 · 法国控股" } :
-      isJp ? { code: "JP", label: "外企 · 日本控股" } :
-      isSe ? { code: "SE", label: "外企 · 瑞典控股" } :
-      isCh ? { code: "CH", label: "外企 · 瑞士控股" } :
-      isGb ? { code: "GB", label: "外企 · 英国控股" } :
-      isHk ? { code: "HK", label: "港资企业 · 中国香港控股" } :
-      { code: "US", label: "外企 · 欧美/跨国控股" };
+    const country = detectDisclosedForeignJurisdiction(combinedText) ?? (
+      /港澳台独资/.test(combinedText)
+        ? { code: "UNKNOWN", label: "港澳台独资 · 控股地待核实" }
+        : { code: "UNKNOWN", label: "外企 · 跨国控股（国别待核实）" }
+    );
 
     return {
       controllers: [{ name: `${name}（跨国母公司）`, jurisdictionCode: country.code, kind: "private" }],
@@ -386,11 +387,12 @@ export function classifyEnterpriseOwnershipAndOrigin(input: {
   }
 
   // Tier 2: Pure Foreign Brand Names (English Corporate Identity)
-  if (/^[A-Za-z0-9\s.,&'-]+$/.test(name) && !/Jiangsu|Zhejiang|Shanghai|Shenzhen|Beijing|Nanjing|Suzhou|Hangzhou/i.test(name)) {
+  if (/^[A-Za-z0-9\s.,&'-]+$/.test(name) && !/Jiangsu|Zhejiang|Shanghai|Shenzhen|Beijing|Nanjing|Suzhou|Hangzhou|Guangzhou|Chengdu|Wuhan|China/i.test(name)) {
+    const disclosed = detectDisclosedForeignJurisdiction(combinedText);
     return {
-      controllers: [{ name: `${name} (Overseas Parent Group)`, jurisdictionCode: "US", kind: "private" }],
-      categoryLabel: "外企 · 海外跨国控股",
-      reason: "根据纯英文跨国品牌主体标识归类为海外外资企业。",
+      controllers: [{ name: `${name} (Overseas Parent Group)`, jurisdictionCode: disclosed?.code ?? "UNKNOWN", kind: "private" }],
+      categoryLabel: disclosed?.label ?? "外企 · 海外跨国控股",
+      reason: "根据纯英文跨国品牌主体标识归类为海外外资企业（具体母国待核实）。",
     };
   }
 
@@ -401,6 +403,11 @@ export function classifyEnterpriseOwnershipAndOrigin(input: {
   };
 }
 
+/**
+ * Resolves only coarse reference coordinates disclosed in `rawLocation`.
+ * Never fabricates street addresses, house numbers, industrial parks, synthetic jitter,
+ * or office locations inferred from free-form JD `jobTexts`.
+ */
 export function resolveEnterpriseOfficeAddress(input: {
   companyId: string;
   companyName: string;
@@ -409,148 +416,133 @@ export function resolveEnterpriseOfficeAddress(input: {
   knownShanghaiAddress?: KnownOfficePoint;
 }): KnownOfficePoint | undefined {
   const raw = input.rawLocation.trim();
-  const combined = [raw, ...(input.jobTexts ?? [])].join(" ");
-  const intel = classifyEnterpriseOwnershipAndOrigin({
-    companyName: input.companyName,
-    jobTexts: input.jobTexts,
-    locationTexts: [raw],
-  });
+  if (!raw) return undefined;
 
   const isShanghai =
     raw.includes("上海") ||
-    /shanghai/i.test(raw) ||
+    /\bshanghai\b/i.test(raw) ||
     Object.keys(SHANGHAI_DISTRICT_HUBS).some((d) => raw.includes(d));
 
   if (isShanghai) {
-    // 1. If we have a known specific Shanghai office for this company, use it!
-    const targetOffice = input.knownShanghaiAddress ?? intel.knownShanghaiAddress;
-    if (targetOffice) {
-      const jitter = deterministicCoordJitter(`${input.companyId}:${raw}`, 0.0025);
-      return {
-        ...targetOffice,
-        latitude: Number((targetOffice.latitude + jitter.dLat).toFixed(5)),
-        longitude: Number((targetOffice.longitude + jitter.dLon).toFixed(5)),
-      };
+    // 1. Only honor an explicitly provided verified/known office point without synthetic jitter.
+    if (input.knownShanghaiAddress) {
+      return { ...input.knownShanghaiAddress };
     }
 
-    // 2. Specific Lingang / Luchaogang / Dishui Lake / Nanhui sub-cluster recognition within Pudong
-    const isLuchaogang = raw.includes("芦潮港") || combined.includes("芦潮港");
-    const isDishuiLake = raw.includes("滴水湖") || raw.includes("宜浩") || combined.includes("滴水湖");
-    const isLingang =
-      raw.includes("临港") ||
-      raw.includes("南汇") ||
-      raw.includes("泥城") ||
-      raw.includes("书院") ||
-      combined.includes("临港") ||
-      combined.includes("Lingang");
-
-    if (isLuchaogang) {
-      const jitter = deterministicCoordJitter(`${input.companyId}:luchaogang`, 0.0035);
+    // 2. Specific Lingang / Luchaogang / Dishui Lake / Nanhui sub-areas disclosed in rawLocation only.
+    if (raw.includes("芦潮港")) {
       return {
         district: "浦东新区",
-        streetAddress: "芦潮港镇潮和路集成电路装备产业区",
-        formattedAddress: `上海市浦东新区 · 芦潮港高新产业园区（${input.companyName}办公点）`,
-        latitude: Number((30.8795 + jitter.dLat).toFixed(5)),
-        longitude: Number((121.8425 + jitter.dLon).toFixed(5)),
+        streetAddress: "",
+        formattedAddress: "上海市浦东新区 · 芦潮港",
+        latitude: 30.8795,
+        longitude: 121.8425,
+        precision: "district",
+        verification: "unverified",
       };
     }
 
-    if (isDishuiLake) {
-      const jitter = deterministicCoordJitter(`${input.companyId}:dishuilake`, 0.0035);
+    if (raw.includes("滴水湖") || raw.includes("宜浩")) {
       return {
         district: "浦东新区",
-        streetAddress: "南汇新城镇环湖西二路滴水湖科创中心",
-        formattedAddress: `上海市浦东新区 · 滴水湖核心金融科创区（${input.companyName}办公点）`,
-        latitude: Number((30.9025 + jitter.dLat).toFixed(5)),
-        longitude: Number((121.9325 + jitter.dLon).toFixed(5)),
+        streetAddress: "",
+        formattedAddress: "上海市浦东新区 · 滴水湖",
+        latitude: 30.9025,
+        longitude: 121.9325,
+        precision: "district",
+        verification: "unverified",
       };
     }
 
-    if (isLingang) {
-      const jitter = deterministicCoordJitter(`${input.companyId}:lingang`, 0.004);
+    if (raw.includes("临港") || raw.includes("南汇") || raw.includes("泥城") || raw.includes("书院") || /\blingang\b/i.test(raw)) {
       return {
         district: "浦东新区",
-        streetAddress: "南汇新城镇江山路5000号临港高新产业区",
-        formattedAddress: `上海市浦东新区 · 临港新片区（${input.companyName}办公点）`,
-        latitude: Number((30.8728 + jitter.dLat).toFixed(5)),
-        longitude: Number((121.7712 + jitter.dLon).toFixed(5)),
+        streetAddress: "",
+        formattedAddress: "上海市浦东新区 · 临港新片区",
+        latitude: 30.8728,
+        longitude: 121.7712,
+        precision: "district",
+        verification: "unverified",
       };
     }
 
-    // 3. Check if rawLocation or jobTexts discloses a specific Shanghai district
+    // 3. Check if rawLocation discloses a specific Shanghai district (no fabricated street or jitter).
     for (const [districtName, hub] of Object.entries(SHANGHAI_DISTRICT_HUBS)) {
       const shortName = districtName.replace(/(?:新区|区)$/, "");
-      if (raw.includes(districtName) || raw.includes(shortName) || combined.includes(`上海·${districtName}`) || combined.includes(`上海-${districtName}`)) {
-        const jitter = deterministicCoordJitter(`${input.companyId}:${districtName}`, 0.014);
-        const streetAddress = `${districtName}${hub.streetTemplate}`;
+      if (raw.includes(districtName) || raw.includes(shortName)) {
         return {
           district: districtName,
-          streetAddress,
-          formattedAddress: `上海市${districtName} · ${hub.hubName}（${input.companyName}办公点）`,
-          latitude: Number((hub.latitude + jitter.dLat).toFixed(5)),
-          longitude: Number((hub.longitude + jitter.dLon).toFixed(5)),
+          streetAddress: "",
+          formattedAddress: `上海市${districtName}`,
+          latitude: hub.latitude,
+          longitude: hub.longitude,
+          precision: "district",
+          verification: "unverified",
         };
       }
     }
 
-    // 4. City-level "上海市" / "Shanghai": assign deterministically to a major Shanghai tech park hub
-    const hubKeys = Object.keys(SHANGHAI_DISTRICT_HUBS);
-    const hubIndex = deterministicHash(input.companyName) % hubKeys.length;
-    const hubKey = hubKeys[hubIndex]!;
-    const hub = SHANGHAI_DISTRICT_HUBS[hubKey]!;
-    const jitter = deterministicCoordJitter(`${input.companyId}:shanghai`, 0.015);
+    // 4. City-only "上海市" / "Shanghai": return honest city centroid with empty district/street and zero jitter.
+    const shanghai = NATIONAL_CITY_CENTROIDS["上海"]!;
     return {
-      district: hub.district,
-      streetAddress: `${hub.district}${hub.streetTemplate}`,
-      formattedAddress: `上海市${hub.district} · ${hub.hubName}（${input.companyName}办公区）`,
-      latitude: Number((hub.latitude + jitter.dLat).toFixed(5)),
-      longitude: Number((hub.longitude + jitter.dLon).toFixed(5)),
+      district: "",
+      streetAddress: "",
+      formattedAddress: "上海市",
+      latitude: shanghai.lat,
+      longitude: shanghai.lon,
+      precision: "city",
+      verification: "unverified",
     };
   }
 
-  // Check national major metropolitan hubs with district-level resolution
+  // Check national major metropolitan districts disclosed in rawLocation only.
   for (const [cityKey, districtMap] of Object.entries(NATIONAL_METRO_DISTRICT_HUBS)) {
-    if (raw.includes(cityKey) || combined.includes(cityKey)) {
-      // Check district match
+    if (raw.includes(cityKey)) {
       for (const [dName, hub] of Object.entries(districtMap)) {
         const shortD = dName.replace(/(?:新区|区|县)$/, "");
-        if (raw.includes(dName) || raw.includes(shortD) || combined.includes(dName) || combined.includes(shortD)) {
-          const jitter = deterministicCoordJitter(`${input.companyId}:${cityKey}:${dName}`, 0.012);
+        if (raw.includes(dName) || raw.includes(hub.district) || (shortD.length >= 2 && raw.includes(shortD))) {
           return {
             district: hub.district,
-            streetAddress: hub.streetTemplate,
-            formattedAddress: `${hub.city}${hub.district} · ${hub.hubName}（${input.companyName}办公点）`,
-            latitude: Number((hub.latitude + jitter.dLat).toFixed(5)),
-            longitude: Number((hub.longitude + jitter.dLon).toFixed(5)),
+            streetAddress: "",
+            formattedAddress: `${hub.city}${hub.district}`,
+            latitude: hub.latitude,
+            longitude: hub.longitude,
+            precision: "district",
+            verification: "unverified",
           };
         }
       }
 
-      // City-level match without specific district: pick first or deterministic district in this metro
-      const dList = Object.values(districtMap);
-      const hub = dList[deterministicHash(input.companyName) % dList.length]!;
-      const jitter = deterministicCoordJitter(`${input.companyId}:${cityKey}:city`, 0.015);
-      return {
-        district: hub.district,
-        streetAddress: hub.streetTemplate,
-        formattedAddress: `${hub.city}${hub.district} · ${hub.hubName}（${input.companyName}研发中心）`,
-        latitude: Number((hub.latitude + jitter.dLat).toFixed(5)),
-        longitude: Number((hub.longitude + jitter.dLon).toFixed(5)),
-      };
+      // City-only match (or an unmapped district): use exact city centroid without inventing a district or street.
+      const centroid = NATIONAL_CITY_CENTROIDS[cityKey];
+      if (centroid) {
+        const disclosedDistrict = extractDisclosedDistrict(raw);
+        return {
+          district: disclosedDistrict,
+          streetAddress: "",
+          formattedAddress: disclosedDistrict ? `${cityKey}市${disclosedDistrict}` : `${cityKey}市`,
+          latitude: centroid.lat,
+          longitude: centroid.lon,
+          precision: "city",
+          verification: "unverified",
+        };
+      }
     }
   }
 
-  // Universal Chinese Administrative Centroid Fallback:
-  // Guarantees that any job disclosing a Chinese city/region gets a deterministic 3D map pin!
+  // Universal Chinese Administrative City Centroid Fallback (rawLocation only, no fabricated district/street/jitter).
   for (const [cityKey, centroid] of Object.entries(NATIONAL_CITY_CENTROIDS)) {
-    if (raw.includes(cityKey) || combined.includes(cityKey)) {
-      const jitter = deterministicCoordJitter(`${input.companyId}:${cityKey}`, 0.015);
+    if (raw.includes(cityKey)) {
+      const disclosedDistrict = extractDisclosedDistrict(raw);
+      const cityLabel = cityKey === "香港" || cityKey === "澳门" ? cityKey : `${cityKey}市`;
       return {
-        district: centroid.defaultDistrict,
-        streetAddress: `${centroid.defaultDistrict}科技创新园区`,
-        formattedAddress: `${cityKey}市${centroid.defaultDistrict} · 高新技术产业区（${input.companyName}办公点）`,
-        latitude: Number((centroid.lat + jitter.dLat).toFixed(5)),
-        longitude: Number((centroid.lon + jitter.dLon).toFixed(5)),
+        district: disclosedDistrict,
+        streetAddress: "",
+        formattedAddress: disclosedDistrict ? `${cityLabel}${disclosedDistrict}` : cityLabel,
+        latitude: centroid.lat,
+        longitude: centroid.lon,
+        precision: "city",
+        verification: "unverified",
       };
     }
   }

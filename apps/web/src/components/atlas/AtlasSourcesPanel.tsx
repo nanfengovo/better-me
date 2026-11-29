@@ -8,7 +8,7 @@ import { AtlasSourceServiceError, createAtlasSourceClient, parseAtlasSourceJson,
 import "./sources-panel.css";
 import { CompanyCareersPanel } from "./CompanyCareersPanel";
 import { SourceCatalogPanel } from "./SourceCatalogPanel";
-import { sourceCatalogIdentity } from "./source-catalog";
+import { CHINA_MNC_DEFAULT_REGIONS, CHINA_MNC_PACK_TAG, sourceCatalogIdentity } from "./source-catalog";
 
 export type AtlasSourcesPanelProps = {
   initialCompany?: string;
@@ -143,6 +143,25 @@ export function AtlasSourcesPanel({ endpoint, token, initialCompany, onSnapshot,
     }
     setNotice(`已添加 ${added} 个来源，已有配置未覆盖。关闭来源工具后，主搜索可同时查询已启用来源。`);
   }
+  async function toggleSourceEnabled(target: SourceDefinition, signal: AbortSignal) {
+    const nextEnabled = !target.enabled;
+    const updated: SourceDefinition = { ...target, enabled: nextEnabled, status: nextEnabled ? "active" : "disabled" };
+    const identity = JSON.stringify(["toggle", updated]);
+    if (!pending.current.has(identity)) {
+      const snapshot = await client.browseSnapshot({ signal }); signal.throwIfAborted();
+      pending.current.set(identity, { identity, key: crypto.randomUUID(), registration: { source: updated, expectedRevision: snapshot.revision } });
+    }
+    const write = pending.current.get(identity)!;
+    try { await client.register(write.registration!, { signal, idempotencyKey: write.key }); }
+    catch (failure) {
+      if (failure instanceof AtlasSourceServiceError && failure.code === "stale-version") pending.current.delete(identity);
+      throw failure;
+    }
+    signal.throwIfAborted(); pending.current.delete(identity);
+    await loadCatalog(signal);
+    const snapshot = await client.browseSnapshot({ signal }); signal.throwIfAborted(); onSnapshot(snapshot);
+    setNotice(nextEnabled ? t(`已启用 ${target.name}。`, `Enabled ${target.name}.`) : t(`已停用 ${target.name}。`, `Disabled ${target.name}.`));
+  }
   function editJson(value: string) { setJsonText(value); setConfigs([]); setConfigIndex(0); setReviewed(false); }
   function checkJson() {
     setError(""); setNotice("");
@@ -168,7 +187,15 @@ export function AtlasSourcesPanel({ endpoint, token, initialCompany, onSnapshot,
     {busy && <div role="status" className="atlas-sources-actions"><Loader2 size={15} className="animate-spin" /><span>{busy}</span><button type="button" onClick={() => active.current?.abort()}>{t("取消操作", "Cancel operation")}</button></div>}
     {error && <p role="alert" className="atlas-sources-error">{error}</p>}
     {notice && <p role="status" className="atlas-sources-callout">{notice}</p>}
-    <SourceCatalogPanel installed={catalog.sources} busy={Boolean(busy)} connected={usable} onInstall={(sources) => void operation(t("添加来源", "Add sources"), (signal) => installCatalogSources(sources, signal))} />
+    <SourceCatalogPanel
+      installed={catalog.sources}
+      busy={Boolean(busy)}
+      connected={usable}
+      onInstall={(sources, meta) => {
+        if (meta?.packTag === CHINA_MNC_PACK_TAG && !regions.trim()) setRegions(CHINA_MNC_DEFAULT_REGIONS.join(", "));
+        void operation(t("添加来源", "Add sources"), (signal) => installCatalogSources(sources, signal));
+      }}
+    />
     <div className="atlas-sources-actions">
       <button type="button" disabled={!usable || Boolean(busy)} onClick={() => void operation(t("读取来源", "Read sources"), loadCatalog)}><RefreshCw size={14} />{t("重新读取来源", "Reload sources")}</button>
       <button type="button" disabled={!usable || Boolean(busy)} onClick={() => void operation(t("读取公开快照", "Read public snapshot"), async (signal) => {
@@ -196,6 +223,19 @@ export function AtlasSourcesPanel({ endpoint, token, initialCompany, onSnapshot,
         <button type="button" disabled={Boolean(busy)} onClick={() => editJson(JSON.stringify(source, null, 2))}>{t("载入配置供编辑", "Load configuration for editing")}</button>
       </div>}
       {!catalog.sources.length && !busy && <p>{t("本机索引中暂无来源。可在下方导入 config/sources 中的完整 JSON，或自行配置已安装适配器。", "No sources are registered. Import complete JSON from config/sources below, or configure an installed adapter.")}</p>}
+      {catalog.sources.length > 0 && <ul className="atlas-sources-toggle-list" aria-label={t("已安装来源开关", "Installed source switches")}>
+        {catalog.sources.map((entry) => <li key={entry.sourceId}>
+          <span>{entry.name}</span>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={entry.enabled}
+            aria-label={t(`${entry.enabled ? "停用" : "启用"} ${entry.name}`, `${entry.enabled ? "Disable" : "Enable"} ${entry.name}`)}
+            disabled={!usable || Boolean(busy)}
+            onClick={() => void operation(t(entry.enabled ? "停用来源" : "启用来源", entry.enabled ? "Disable source" : "Enable source"), (signal) => toggleSourceEnabled(entry, signal))}
+          >{entry.enabled ? t("已启用", "Enabled") : t("已停用", "Disabled")}</button>
+        </li>)}
+      </ul>}
       <div className="atlas-sources-actions"><button type="button" disabled={!usable || !canEnumerate || Boolean(busy)} onClick={() => void operation(t("预览一页", "Preview one page"), async (signal) => {
         const { maxPages: _pages, ...options } = scopeInput(); void _pages;
         const value = await client.preview(sourceId, options, { signal }); signal.throwIfAborted(); setPreview({ sourceId, value }); setSync(undefined);

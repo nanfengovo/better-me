@@ -259,3 +259,36 @@ test("switching to another job resets only the pane scroll and preserves outside
   assert.equal(body.scrollTop, 0); assert.equal(dom.document.activeElement?.id, "job-card");
   assert.equal(dom.document.querySelector(".atlas-job-detail")!.getAttribute("data-job-id"), other.job.id);
 });
+
+test("foreign decision signals section renders verbatim quotes from item.foreignSignals and falls back to full JD evidence", async () => {
+  const props = await fixture();
+  const emptyPane = await render(props);
+  assert.equal(emptyPane.querySelector(".atlas-job-detail-foreign-signals"), null, "plain jobs without explicit signals omit the section");
+
+  // Fallback path: item.foreignSignals absent, full JD present on data.jobs (e.g. post-evidence load).
+  const fullJob = props.data.jobs.find((entry) => entry.id === props.item.job.id)!;
+  fullJob.description = "本岗位为正式编制，混合办公每周2天到岗，英语作为日常工作语言，加入上海研发中心。";
+  props.item = { ...props.item, job: { ...props.item.job, description: "" }, foreignSignals: undefined };
+  const fallbackPane = await render(props);
+  const section = fallbackPane.querySelector(".atlas-job-detail-foreign-signals")!;
+  assert.ok(section);
+  assert.match(section.textContent!, /外企信号/);
+  assert.match(section.textContent!, /正编 FTE/);
+  assert.match(section.textContent!, /混合办公（每周 2 天到岗）/);
+  assert.match(section.textContent!, /英文工作环境/);
+  assert.match(section.textContent!, /研发中心/);
+  assert.match(section.textContent!, /混合办公每周2天到岗/);
+
+  // Preferred path: item.foreignSignals supplied directly by queryJobs takes precedence.
+  props.item = {
+    ...props.item,
+    foreignSignals: {
+      employment: { value: "contractor", quote: "Employed through a vendor." },
+    },
+  };
+  const preferredPane = await render(props);
+  const preferredSection = preferredPane.querySelector(".atlas-job-detail-foreign-signals")!;
+  assert.match(preferredSection.textContent!, /外包 \/ 驻场/);
+  assert.match(preferredSection.textContent!, /Employed through a vendor\./);
+  assert.doesNotMatch(preferredSection.textContent!, /研发中心/);
+});

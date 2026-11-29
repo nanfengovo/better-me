@@ -127,4 +127,5 @@ test("manual controller corrections and partially evidenced jurisdictions match 
   assert.ok(coverage.ownership.values.includes("joint"));
   const corrected = await queryJobs(data, { controllerJurisdictions: ["GB"], page: { limit: 200 } }, { now: NOW });
   assert.equal(corrected.totalJobs, 3, "two corrected jobs plus the existing UK company");
+  assert.equal(coverage.controller.foreignJobs, 16, "non-mainland verified controllers (including HK) exclude CN");
 });

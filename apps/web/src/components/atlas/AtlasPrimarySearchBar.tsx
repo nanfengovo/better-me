@@ -1,5 +1,5 @@
 import type { Dispatch, MutableRefObject, ReactNode, SetStateAction } from "react";
-import { AlertTriangle, KeyRound, Loader2, MapPin, RefreshCw, Search, SlidersHorizontal, X } from "lucide-react";
+import { AlertTriangle, ChevronDown, KeyRound, Loader2, MapPin, RefreshCw, Search, SlidersHorizontal, X } from "lucide-react";
 import type { AtlasDataset } from "@better-me/opportunities";
 import type { BaselineProgress } from "../../../../job-service/src/dataset-baseline-contract";
 import { AtlasBaselineStatus } from "./AtlasBaselineStatus";
@@ -9,6 +9,7 @@ import { HarvestVisualConsent } from "./HarvestVisualConsent";
 import { countryName } from "./atlas-filter-presets";
 import { getChinaProvinces, type ChinaRegionFilter, type ChinaRegionSelection } from "./china-regions";
 import type { AtlasDataMode } from "./connection-session";
+import { parseAtlasSourceSearchBanner } from "./harvest-issue-presentation";
 
 type RegionOption = { code: string; label: string };
 type SourceOption = {
@@ -35,10 +36,9 @@ type AtlasPrimarySearchBarProps = {
   setRegionText: Dispatch<SetStateAction<string>>;
   sourceSearching: boolean;
   connecting: boolean;
-  filtersOpen: boolean;
-  setFiltersOpen: Dispatch<SetStateAction<boolean>>;
   commandOpen: boolean;
-  setCommandOpen: Dispatch<SetStateAction<boolean>>;
+  onOpenSettings: () => void;
+  onOpenPlatformSearch: () => void;
   searchFilterCount: number;
   searchableSources: ReadonlyArray<SourceOption>;
   searchSourceId: string;
@@ -48,8 +48,6 @@ type AtlasPrimarySearchBarProps = {
   setSearchDepth: Dispatch<SetStateAction<"quick" | "standard" | "deep">>;
   searchConcurrency: number;
   setSearchConcurrency: Dispatch<SetStateAction<number>>;
-  platformSearchOpen: boolean;
-  setPlatformSearchOpen: Dispatch<SetStateAction<boolean>>;
   collectionOpen: boolean;
   setCollectionOpen: Dispatch<SetStateAction<boolean>>;
   allowVisualFallback: boolean;
@@ -61,6 +59,7 @@ type AtlasPrimarySearchBarProps = {
   collectionRegion: string;
   connected: boolean;
   onManageSources: () => void;
+  onOpenJobSearch?: () => void;
   onDiscoverOfficialJobs?: () => void;
   onOpenAuthHub: () => void;
   onSearchSourceJobs: () => Promise<void>;
@@ -75,9 +74,46 @@ type AtlasPrimarySearchBarProps = {
   onConnect: (credentials: { endpoint: string; token: string }, manual: boolean) => Promise<void>;
   connectionNotice: string;
   sourceSearchError: string;
+  sourceErrorDismissed?: boolean;
+  onDismissSourceError?: () => void;
   indexError: string;
+  locale?: "zh" | "en";
   t: (zh: string, en: string) => string;
 };
+
+type RegionFilterProps = Pick<AtlasPrimarySearchBarProps, "mode" | "chinaSelection" | "setChinaSelection" | "chinaCities" | "chinaDistricts"
+  | "country" | "setCountry" | "countryOptions" | "setRegion" | "regionText" | "setRegionText" | "t">;
+
+export function AtlasRegionFilters({ mode, chinaSelection, setChinaSelection, chinaCities, chinaDistricts,
+  country, setCountry, countryOptions, setRegion, regionText, setRegionText, t, fieldPrefix = "",
+}: RegionFilterProps & { fieldPrefix?: string }) {
+  const name = (label: string) => fieldPrefix + label;
+  if (mode === "domestic") return (
+    <div className="atlas-domestic-region" role="group" aria-label={name("国内省市区筛选")}>
+      <span>中国</span>
+      <select aria-label={name("工作省份")} value={chinaSelection.provinceCode ?? ""} onChange={(e) => setChinaSelection({ provinceCode: e.target.value || undefined })}>
+        <option value="">全部省份</option>
+        {getChinaProvinces().map((entry) => <option key={entry.code} value={entry.code}>{entry.label}</option>)}
+      </select>
+      <select aria-label={name("工作城市")} disabled={!chinaCities.length} value={chinaSelection.cityCode ?? ""} onChange={(e) => setChinaSelection({ provinceCode: chinaSelection.provinceCode, cityCode: e.target.value || undefined })}>
+        <option value="">全部城市</option>
+        {chinaCities.map((entry) => <option key={entry.code} value={entry.code}>{entry.label}</option>)}
+      </select>
+      <select aria-label={name("工作区县")} disabled={!chinaDistricts.length} value={chinaSelection.districtCode ?? ""} onChange={(e) => setChinaSelection({ ...chinaSelection, districtCode: e.target.value || undefined })}>
+        <option value="">全部区 / 县</option>
+        {chinaDistricts.map((entry) => <option key={entry.code} value={entry.code}>{entry.label}</option>)}
+      </select>
+    </div>
+  );
+  const countryField = <select aria-label={name("工作国家或地区")} value={country} onChange={e => { setCountry(e.target.value); setRegion(""); setRegionText(""); }}>
+    <option value="">{t("所有国家 / 地区", "All countries / regions")}</option>
+    {countryOptions}
+  </select>;
+  const cityField = <input aria-label={name("工作城市或地区关键词")} value={regionText} onChange={e => { setRegionText(e.target.value); setRegion(""); }} placeholder="城市 / 地区（如北京）" maxLength={300} />;
+  return fieldPrefix
+    ? <><label>国家 / 地区{countryField}</label><label>城市关键词{cityField}</label></>
+    : <>{countryField}<label className="atlas-region-search"><MapPin size={15} />{cityField}</label></>;
+}
 
 export function AtlasPrimarySearchBar({
   active,
@@ -97,10 +133,9 @@ export function AtlasPrimarySearchBar({
   setRegionText,
   sourceSearching,
   connecting,
-  filtersOpen,
-  setFiltersOpen,
   commandOpen,
-  setCommandOpen,
+  onOpenSettings,
+  onOpenPlatformSearch,
   searchFilterCount,
   searchableSources,
   searchSourceId,
@@ -110,8 +145,6 @@ export function AtlasPrimarySearchBar({
   setSearchDepth,
   searchConcurrency,
   setSearchConcurrency,
-  platformSearchOpen,
-  setPlatformSearchOpen,
   collectionOpen,
   setCollectionOpen,
   allowVisualFallback,
@@ -123,7 +156,7 @@ export function AtlasPrimarySearchBar({
   collectionRegion,
   connected,
   onManageSources,
-  onDiscoverOfficialJobs,
+  onOpenJobSearch, onDiscoverOfficialJobs,
   onOpenAuthHub,
   onSearchSourceJobs,
   connectionError,
@@ -137,11 +170,19 @@ export function AtlasPrimarySearchBar({
   onConnect,
   connectionNotice,
   sourceSearchError,
+  sourceErrorDismissed = false,
+  onDismissSourceError,
   indexError,
+  locale,
   t,
 }: AtlasPrimarySearchBarProps) {
+  const regionFields = <AtlasRegionFilters {...{ mode, chinaSelection, setChinaSelection, chinaCities, chinaDistricts, country, setCountry, countryOptions, setRegion, regionText, setRegionText, t }} />;
   const sourceCount = searchSourceId ? Number(searchableSources.some(entry => entry.sourceId === searchSourceId)) : searchableSources.length;
   const canCollect = (collectionChannel === 'platforms' || sourceCount > 0) && (collectionChannel === 'configured' || (platformReady && Boolean(text.trim())));
+  const effectiveLocale = locale ?? (t("zh", "en") === "en" ? "en" : "zh");
+  const sourceStatusBanner = !commandOpen && sourceSearchError && !sourceErrorDismissed
+    ? parseAtlasSourceSearchBanner(sourceSearchError, effectiveLocale)
+    : null;
   function switchPanel(open: () => void) {
     setAllowVisualFallback(false);
     setCollectionOpen(false);
@@ -172,34 +213,9 @@ export function AtlasPrimarySearchBar({
                 className="atlas-region-menu"
                 label={<><MapPin size={14} />{chinaFilter.selectedCity?.name || chinaFilter.selectedProvince?.name || "全国"}</>}
               >
-                <div className="atlas-domestic-region" role="group" aria-label="国内省市区筛选">
-                  <span>中国</span>
-                  <select aria-label="工作省份" value={chinaSelection.provinceCode ?? ""} onChange={(e) => setChinaSelection({ provinceCode: e.target.value || undefined })}>
-                    <option value="">全部省份</option>
-                    {getChinaProvinces().map((entry) => <option key={entry.code} value={entry.code}>{entry.label}</option>)}
-                  </select>
-                  <select aria-label="工作城市" disabled={!chinaCities.length} value={chinaSelection.cityCode ?? ""} onChange={(e) => setChinaSelection({ provinceCode: chinaSelection.provinceCode, cityCode: e.target.value || undefined })}>
-                    <option value="">全部城市</option>
-                    {chinaCities.map((entry) => <option key={entry.code} value={entry.code}>{entry.label}</option>)}
-                  </select>
-                  <select aria-label="工作区县" disabled={!chinaDistricts.length} value={chinaSelection.districtCode ?? ""} onChange={(e) => setChinaSelection({ ...chinaSelection, districtCode: e.target.value || undefined })}>
-                    <option value="">全部区 / 县</option>
-                    {chinaDistricts.map((entry) => <option key={entry.code} value={entry.code}>{entry.label}</option>)}
-                  </select>
-                </div>
+                {regionFields}
               </AtlasToolbarMenu>
-            ) : (
-              <>
-                <select aria-label="工作国家或地区" value={country} onChange={(e) => { setCountry(e.target.value); setRegion(""); setRegionText(""); }}>
-                  <option value="">{t("所有国家 / 地区", "All countries / regions")}</option>
-                  {countryOptions}
-                </select>
-                <label className="atlas-region-search">
-                  <MapPin size={15} />
-                  <input aria-label="工作城市或地区关键词" value={regionText} onChange={(e) => { setRegionText(e.target.value); setRegion(""); }} placeholder="城市 / 地区，如北京、Berlin" maxLength={300} />
-                </label>
-              </>
-            )}
+            ) : regionFields}
             <button className="atlas-source-search" aria-busy={sourceSearching} type="button" onClick={() => setCollectionOpen(true)} disabled={sourceSearching || connecting}>
               {sourceSearching ? <Loader2 size={15} className="animate-spin" /> : <Search size={15} />}
               采集新岗位
@@ -208,10 +224,11 @@ export function AtlasPrimarySearchBar({
           <div className="atlas-search-utilities">
             <span id="atlas-search-help" className="atlas-search-hint">仅筛选已收录岗位 · Enter 不启动采集</span>
             <div className="atlas-search-tools">
+              {onOpenJobSearch && <button type="button" className="atlas-official-discovery" aria-haspopup="dialog" onClick={onOpenJobSearch}>{t("对话寻岗", "Find jobs in chat")}</button>}
               {onDiscoverOfficialJobs && <button type="button" className="atlas-official-discovery" aria-haspopup="dialog" onClick={onDiscoverOfficialJobs}>
                 <Search size={15} />{t("按简历发现官网岗位", "Discover employer jobs")}
               </button>}
-              <button type="button" onClick={() => { const next = !filtersOpen; setFiltersOpen(next); setCommandOpen(next); }} aria-controls="atlas-search-filters" aria-expanded={filtersOpen} aria-haspopup="dialog">
+              <button type="button" onClick={onOpenSettings} aria-controls="atlas-settings-dialog" aria-expanded={commandOpen} aria-haspopup="dialog">
                 <SlidersHorizontal size={15} />
                 筛选与设置
                 {searchFilterCount > 0 && <span className="atlas-filter-count">{searchFilterCount}</span>}
@@ -249,10 +266,10 @@ export function AtlasPrimarySearchBar({
                     <option value={2}>2 源并发（排队）</option>
                   </select>
                 </AtlasToolbarMenu>
-                <button type="button" className="atlas-auth-hub-trigger" onClick={onOpenAuthHub}>
+                <button type="button" data-close-menu className="atlas-auth-hub-trigger" onClick={onOpenAuthHub}>
                   <KeyRound size={15} />{t("招聘账号", "Recruitment accounts")}
                 </button>
-                <button type="button" aria-expanded={platformSearchOpen} className="atlas-platform-trigger" title="BOSS · 猎聘 · 51 · 领英 · Seek · Indeed · GradConnection · 官网" onClick={() => { setCommandOpen(true); setPlatformSearchOpen(!platformSearchOpen); }}>
+                <button type="button" data-close-menu aria-haspopup="dialog" aria-controls="atlas-settings-platforms" className="atlas-platform-trigger" onClick={onOpenPlatformSearch}>
                   全网平台
                 </button>
               </AtlasToolbarMenu>
@@ -282,7 +299,7 @@ export function AtlasPrimarySearchBar({
           {collectionChannel !== "platforms" && !searchableSources.length && <p className="atlas-small">{dataMode === "live" && liveData ? "尚未配置已启用的岗位来源。" : "连接本机岗位服务后可读取配置来源。"}</p>}
           <p className="atlas-small">登录、验证或来源限制会提前停止。取消后保留已收到的结果。</p>
           <div className="atlas-collection-actions">
-            <button type="button" onClick={() => { setAllowVisualFallback(false); setCollectionOpen(false); setCommandOpen(true); }}>调整范围</button>
+            <button type="button" onClick={() => switchPanel(onOpenSettings)}>调整范围</button>
             <button type="button" onClick={() => { setAllowVisualFallback(false); setCollectionOpen(false); }}>暂不采集</button>
             {!connected ? <button type="button" onClick={() => switchPanel(onOpenConnectionSettings)}>连接岗位索引</button>
               : canCollect ? <button type="button" onClick={() => { setCollectionOpen(false); void onSearchSourceJobs(); }}>确认开始采集</button>
@@ -308,7 +325,83 @@ export function AtlasPrimarySearchBar({
       )}
       {dataMode === "live" && preview && !preview.progress.complete && <AtlasBaselineStatus progress={preview.progress} loading={connecting} onRetry={() => void onConnect({ endpoint, token }, true)} />}
       {connectionNotice && <p role="status" className="atlas-small">{connectionNotice}</p>}
-      {!commandOpen && (sourceSearchError || (indexError && !connectionError)) && <p className="atlas-error" role="alert">{sourceSearchError || indexError}</p>}
+      {sourceStatusBanner && (
+        <div className="atlas-source-status-banner" role="alert">
+          <span className="atlas-source-status-icon" aria-hidden="true">
+            <AlertTriangle size={16} />
+          </span>
+          <div className="atlas-source-status-body">
+            <div className="atlas-source-status-headline">
+              <strong>{sourceStatusBanner.summary}</strong>
+              {sourceStatusBanner.subtitle && (
+                <span className="atlas-source-status-subtitle">{sourceStatusBanner.subtitle}</span>
+              )}
+            </div>
+            {sourceStatusBanner.notes.map((note, idx) => (
+              <p key={`${idx}-${note}`} className="atlas-source-status-note">{note}</p>
+            ))}
+            {sourceStatusBanner.items.length > 0 && (
+              <details className="atlas-source-status-details">
+                <summary>
+                  <span>
+                    {t(
+                      `查看逐源状态（${sourceStatusBanner.items.length}）`,
+                      `Per-source status (${sourceStatusBanner.items.length})`,
+                    )}
+                  </span>
+                  <ChevronDown size={13} className="atlas-source-status-chevron" aria-hidden="true" />
+                </summary>
+                <ul className="atlas-source-status-list">
+                  {sourceStatusBanner.items.map((item) => (
+                    <li key={item.key} className="atlas-source-status-item">
+                      <span className="atlas-source-status-item-source">
+                        <strong>{item.sourceName}</strong>
+                        {item.adapterLabel && (
+                          <em className="atlas-source-status-item-badge">{item.adapterLabel}</em>
+                        )}
+                      </span>
+                      <span className="atlas-source-status-item-reason">{item.reason}</span>
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            )}
+          </div>
+          <div className="atlas-source-status-actions">
+            <button
+              type="button"
+              className="atlas-source-status-btn is-retry"
+              disabled={sourceSearching || connecting}
+              onClick={() => { void onSearchSourceJobs(); }}
+            >
+              <RefreshCw size={13} aria-hidden="true" />
+              <span>{t("重试", "Retry")}</span>
+            </button>
+            <button
+              type="button"
+              className="atlas-source-status-btn"
+              onClick={onManageSources}
+            >
+              <SlidersHorizontal size={13} aria-hidden="true" />
+              <span>{t("来源设置", "Source settings")}</span>
+            </button>
+            {onDismissSourceError && (
+              <button
+                type="button"
+                className="atlas-source-status-dismiss"
+                aria-label={t("关闭来源状态提示", "Dismiss source status alert")}
+                title={t("关闭", "Dismiss")}
+                onClick={onDismissSourceError}
+              >
+                <X size={14} aria-hidden="true" />
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+      {!commandOpen && !sourceSearchError && indexError && !connectionError && (
+        <p className="atlas-error" role="alert">{indexError}</p>
+      )}
     </>
   );
 }

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { resolvePlatformSearchRegion } from "@better-me/source-adapters";
 import { jobSearchSynonyms } from "../src/lib/job-search-synonyms";
 import {
   runLiveBatchSearch,
@@ -212,16 +213,61 @@ export class OpportunityHarvestPipeline {
   /** Stage 2: Multi-Platform Concurrent Live Harvest */
   async stage2_HarvestPlatforms(signal?: AbortSignal): Promise<this> {
     if (!this.intent) this.stage1_ExpandIntent();
+    const intent = this.intent!;
     const start = Date.now();
     this.emit("stage2-platform-harvest", 2, `启动全网平台（BOSS · 51 · 猎聘 · 领英）多路实时并发抓取...`);
 
-    this.harvestResult = await PlatformHarvestTool.harvest(
-      {
-        keyword: this.input.keyword,
-        regionId: this.input.region,
-      },
-      signal,
-    );
+    const resolvedRegionId = this.input.region && resolvePlatformSearchRegion(this.input.region)
+      ? this.input.region
+      : intent.region && resolvePlatformSearchRegion(intent.region)
+        ? intent.region
+        : undefined;
+    const queryKeywords = intent.domainSynonyms.slice(0, 2);
+    const receipts: LiveBatchSearchResult[] = [];
+    for (let idx = 0; idx < queryKeywords.length; idx++) {
+      const term = queryKeywords[idx]!;
+      const res = await PlatformHarvestTool.harvest(
+        {
+          keyword: term,
+          ...(resolvedRegionId ? { regionId: resolvedRegionId } : {}),
+          ...(this.input.platforms?.length ? { providers: this.input.platforms } : {}),
+          ...(this.input.maxPagesPerPlatform ? { maxPages: this.input.maxPagesPerPlatform } : {}),
+        },
+        signal,
+      );
+      receipts.push(res);
+      // Avoid redundant second synonym round if primary query already yielded abundant cards
+      const countSoFar = receipts.reduce((sum, r) => sum + r.results.reduce((s, p) => s + p.cards.length, 0), 0);
+      if (countSoFar >= 24) break;
+    }
+
+    if (receipts.length <= 1) {
+      this.harvestResult = receipts[0] ?? { capturedAt: new Date().toISOString(), results: [] };
+    } else {
+      const mergedByProvider = new Map<string, LiveBatchSearchResult["results"][number]>();
+      for (const receipt of receipts) {
+        for (const entry of receipt.results) {
+          const prev = mergedByProvider.get(entry.provider);
+          if (!prev) {
+            mergedByProvider.set(entry.provider, { ...entry, cards: [...entry.cards], warnings: [...entry.warnings] });
+          } else {
+            const seenUrls = new Set(prev.cards.map((c) => c.url));
+            for (const card of entry.cards) {
+              if (!seenUrls.has(card.url)) {
+                seenUrls.add(card.url);
+                prev.cards.push(card);
+              }
+            }
+            prev.rawCardCount += entry.rawCardCount;
+            prev.warnings = [...new Set([...prev.warnings, ...entry.warnings])];
+          }
+        }
+      }
+      this.harvestResult = {
+        capturedAt: receipts.at(-1)!.capturedAt,
+        results: [...mergedByProvider.values()],
+      };
+    }
     this.timings["stage2_platform_harvest_ms"] = Date.now() - start;
 
     const totalCards = this.harvestResult.results.reduce((acc, r) => acc + r.cards.length, 0);

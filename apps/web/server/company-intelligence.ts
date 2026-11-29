@@ -1,10 +1,10 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { mkdir, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { resolveJobAtlasCacheFile } from "./job-atlas-paths";
 import { z } from "zod";
 import {
   classifyEnterpriseOwnershipAndOrigin,
-  resolveEnterpriseOfficeAddress,
   type EnterpriseIntelligenceResult,
   type KnownOfficePoint,
 } from "../src/components/atlas/company-intelligence-catalog";
@@ -72,7 +72,11 @@ function getCacheFilePath(): string {
   return resolveJobAtlasCacheFile("company-intelligence-cache.json");
 }
 
+const MAX_CACHE_ENTRIES = 2000;
 let memoryCache: Record<string, CachedCompanyRecord> | undefined;
+let pendingSaveTimer: ReturnType<typeof setTimeout> | undefined;
+let saveQueue: Promise<void> = Promise.resolve();
+let saveDirty = false;
 
 function loadCache(): Record<string, CachedCompanyRecord> {
   if (memoryCache) return memoryCache;
@@ -90,13 +94,38 @@ function loadCache(): Record<string, CachedCompanyRecord> {
   return memoryCache;
 }
 
-function saveCache(): void {
-  if (!memoryCache) return;
+function pruneCacheIfNeeded(cache: Record<string, CachedCompanyRecord>): void {
+  const keys = Object.keys(cache);
+  if (keys.length <= MAX_CACHE_ENTRIES) return;
+  keys.sort((left, right) => (cache[left]?.updatedAt ?? "").localeCompare(cache[right]?.updatedAt ?? ""));
+  const excess = keys.length - MAX_CACHE_ENTRIES;
+  for (let i = 0; i < excess; i++) delete cache[keys[i]!];
+}
+
+function flushCacheAsync(): Promise<void> {
+  if (pendingSaveTimer) { clearTimeout(pendingSaveTimer); pendingSaveTimer = undefined; }
+  if (!saveDirty || !memoryCache) return saveQueue;
+  saveDirty = false;
+  pruneCacheIfNeeded(memoryCache);
   const file = getCacheFilePath();
-  try {
-    mkdirSync(dirname(file), { recursive: true });
-    writeFileSync(file, JSON.stringify(memoryCache, null, 2), "utf8");
-  } catch { /* Best-effort operation: preserve the surrounding fallback on failure. */ }
+  const payload = JSON.stringify(memoryCache);
+  saveQueue = saveQueue
+    .then(async () => {
+      await mkdir(dirname(file), { recursive: true });
+      await writeFile(file, payload, "utf8");
+    })
+    .catch(() => { /* Best-effort operation: preserve the surrounding fallback on failure. */ });
+  return saveQueue;
+}
+
+function scheduleSaveCache(): void {
+  saveDirty = true;
+  if (pendingSaveTimer) return;
+  pendingSaveTimer = setTimeout(() => {
+    pendingSaveTimer = undefined;
+    void flushCacheAsync();
+  }, 200);
+  pendingSaveTimer.unref();
 }
 
 async function queryWebSnippet(query: string, signal?: AbortSignal): Promise<string> {
@@ -295,7 +324,7 @@ export async function lookupCompanyIntelligence(
     }
   }
 
-  // Resolve office address: check cache -> extracted street from JD/web snippet -> dynamic geocoder -> catalog resolver
+  // Resolve office address only from real extracted street text + real geocoding (never fabricated district hub jitter).
   let resolvedOffice: KnownOfficePoint | undefined = cached?.officesByCity?.[cityKey];
   if (!resolvedOffice) {
     const candidateTexts = [
@@ -313,7 +342,7 @@ export async function lookupCompanyIntelligence(
       );
       if (geocoded) {
         resolvedOffice = {
-          district: extractedStreet.district ?? "浦东新区",
+          district: extractedStreet.district ?? "",
           streetAddress: extractedStreet.streetAddress,
           formattedAddress: `${extractedStreet.formattedAddress}（${input.companyName}）`,
           latitude: geocoded.latitude,
@@ -321,28 +350,23 @@ export async function lookupCompanyIntelligence(
         };
       }
     }
-    if (!resolvedOffice) {
-      resolvedOffice = resolveEnterpriseOfficeAddress({
-        companyId: input.companyId || input.companyName,
-        companyName: input.companyName,
-        rawLocation: rawLoc,
-        jobTexts: candidateTexts,
-      });
-    }
   }
 
-  // Update persistent cache
-  cache[companyKey] = {
-    controllers: result.controllers,
-    categoryLabel: result.categoryLabel,
-    reason: result.reason,
-    updatedAt: new Date().toISOString(),
-    officesByCity: {
-      ...(cached?.officesByCity ?? {}),
-      ...(resolvedOffice ? { [cityKey]: resolvedOffice } : {}),
-    },
-  };
-  saveCache();
+  // Update persistent cache only when new or changed data was discovered
+  const officeAdded = Boolean(resolvedOffice && !cached?.officesByCity?.[cityKey]);
+  if (!cached || sourceMethod === "live-web-search" || officeAdded) {
+    cache[companyKey] = {
+      controllers: result.controllers,
+      categoryLabel: result.categoryLabel,
+      reason: result.reason,
+      updatedAt: new Date().toISOString(),
+      officesByCity: {
+        ...(cached?.officesByCity ?? {}),
+        ...(resolvedOffice ? { [cityKey]: resolvedOffice } : {}),
+      },
+    };
+    scheduleSaveCache();
+  }
 
   return {
     companyName: input.companyName,
@@ -382,5 +406,6 @@ export async function lookupCompanyIntelligenceBatch(
   await Promise.all(
     Array.from({ length: Math.min(concurrency, input.items.length) }, () => worker()),
   );
+  await flushCacheAsync();
   return { results };
 }

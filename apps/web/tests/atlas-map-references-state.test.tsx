@@ -117,3 +117,53 @@ test("a stale response remains an error and a timed out read cannot publish late
   assert.equal(signal!.aborted, true); assert.equal(state.loading, false); assert.match(state.error!, /超时/);
   await act(async () => late.resolve(response(batch))); assert.equal(state.result, undefined);
 });
+
+test("large snapshots with over 1000 locations fetch only eligible unlocated cities in bounded batches and merge them", async () => {
+  const base = createAtlasDemo();
+  const templateJob = base.jobs[0]!;
+  const templateLoc = base.locations[0]!;
+  const locations = [];
+  const jobs = [];
+  for (let i = 0; i < 1205; i++) {
+    const locId = `location.bulk.${String(i).padStart(4, "0")}`;
+    const hasCoord = i >= 1050;
+    locations.push({
+      ...structuredClone(templateLoc),
+      id: locId,
+      city: "上海",
+      countryCode: "CN",
+      kind: "office" as const,
+      ...(hasCoord ? {} : { coordinates: undefined, precision: "city" as const }),
+    });
+    jobs.push({ ...structuredClone(templateJob), id: `job.bulk.${String(i).padStart(4, "0")}`, locationIds: [locId], workMode: "on-site" as const });
+  }
+  const largeSnapshot = { ...base, jobs, locations };
+  const requests: Array<{ expectedRevision: number; locationIds?: string[]; limit?: number }> = [];
+  mockLegacyAtlasFetch(async (_url: RequestInfo | URL, init?: RequestInit) => {
+    const body = JSON.parse(String(init!.body)) as { expectedRevision: number; locationIds?: string[]; limit?: number };
+    requests.push(body);
+    const subset = largeSnapshot.locations.filter(l => body.locationIds!.includes(l.id));
+    const batch = await createMapReferenceFixture({ ...largeSnapshot, locations: subset });
+    return response(batch);
+  });
+  await render({ active: true, dataMode: "live", connected: true, endpoint: "http://127.0.0.1:5178", token: "synthetic-state-token", snapshot: largeSnapshot });
+  await settle();
+  assert.equal(requests.length, 2, "1050 eligible locations should split into two <=1000 batches");
+  assert.equal(requests[0]!.locationIds!.length, 1000);
+  assert.equal(requests[1]!.locationIds!.length, 50);
+  assert.equal(state.error, undefined);
+  assert.equal(state.result!.references.length, 1050);
+  assert.equal(state.result!.totalLocations, 1050);
+  assert.equal(state.result!.truncated, false);
+});
+
+test("409 stale-version marks the hook state stale without auto-retrying", async () => {
+  const props = fixture();
+  const fetcher = mockLegacyAtlasFetch(async () => new Response(JSON.stringify({ ok: false, requestId: "stale-test", error: { code: "stale-version", message: "stale" } }), { status: 409 }));
+  await render(props);
+  await settle();
+  assert.equal(fetcher.mock.callCount(), 1);
+  assert.equal(state.result, undefined);
+  assert.equal(state.stale, true);
+  assert.match(state.error!, /索引版本已更新/);
+});

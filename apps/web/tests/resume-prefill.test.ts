@@ -53,7 +53,35 @@ test("extractResumePrefill extracts target role, city, and top skills correctly"
       traits: [],
     },
     skills: ["React", "TypeScript"],
-    experiences: [],
+    experiences: [
+      {
+        id: "exp-1",
+        type: "work",
+        org: "某大厂",
+        title: "前端技术专家",
+        start: "2021-01",
+        end: null,
+        techStack: ["React", "TypeScript", "Next.js", "Node.js"],
+        claims: [
+          {
+            id: "claim-1",
+            kind: "action",
+            text: "主导微前端重构",
+            tags: ["微前端", "Performance", "React"],
+          },
+        ],
+      },
+      {
+        id: "exp-2",
+        type: "work",
+        org: "某初创",
+        title: "前端开发",
+        start: "2019-01",
+        end: "2020-12",
+        techStack: ["React", "Vue", "Webpack"],
+        claims: [],
+      },
+    ],
   };
 
   const mockFactBase: Partial<FactBase> = {
@@ -138,4 +166,59 @@ test("extractResumePrefill resolves Beijing, Shenzhen, and Hong Kong", () => {
     experiences: [],
   } as unknown as FactBase);
   assert.equal(hk.chinaSelection.provinceCode, "HK");
+});
+
+test("extractResumePrefill anchors HK/MO/TW codes and handles Remote/远程 without false Macau matches", () => {
+  const fromLoc = (location: string) =>
+    extractResumePrefill(null, {
+      profile: {
+        displayName: { zh: "测试" },
+        location: { zh: location },
+        targetRoles: [],
+        links: [],
+        traits: [],
+        constraints: [],
+      },
+      experiences: [],
+    } as unknown as FactBase);
+
+  for (const location of ["Remote", "远程", "全远程", "Redmond", "Santa Monica", "Montreal", "Moscow", "Antwerp"]) {
+    const res = fromLoc(location);
+    assert.equal(res.mode, "global", location);
+    assert.deepEqual(res.chinaSelection, {}, location);
+    assert.equal(res.locationName, location, location);
+  }
+
+  assert.equal(fromLoc("MO").chinaSelection.provinceCode, "MO");
+  assert.equal(fromLoc("Macau").chinaSelection.provinceCode, "MO");
+  assert.equal(fromLoc("HK").chinaSelection.provinceCode, "HK");
+  assert.equal(fromLoc("TW").chinaSelection.provinceCode, "TW");
+  assert.deepEqual(fromLoc("市").chinaSelection, {});
+});
+
+test("extractResumePrefill respects active projected resume edition and does not leak hidden FactBase experiences", () => {
+  const facts = structuredClone(fixtureResume);
+  facts.profile.location = { zh: "上海市" };
+  facts.experiences.push({
+    ...structuredClone(facts.experiences[0]!),
+    id: "hidden-exp",
+    title: { zh: "隐藏岗位标题" },
+    techStack: ["SecretKernelTech"],
+    claims: [
+      {
+        id: "hidden-claim",
+        kind: "action",
+        text: { zh: "内部未公开经历" },
+        tags: ["HiddenOnlyTag"],
+      },
+    ],
+  });
+  const view = createDefaultResumeView(facts);
+  view.experienceSelection = "selected";
+  view.includedExperienceIds = ["test-exp"];
+  const projected = projectResume(facts, view);
+  const prefill = extractResumePrefill(projected, facts);
+  assert.equal(prefill.skills.includes("SecretKernelTech"), false);
+  assert.equal(prefill.skills.includes("HiddenOnlyTag"), false);
+  assert.ok(prefill.skills.includes("C#") || prefill.skills.includes(".NET"));
 });

@@ -1,7 +1,8 @@
 import { DatabaseSync } from "node:sqlite";
-import { copyFileSync, existsSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { copyFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { homedir } from "node:os";
+import { fileURLToPath } from "node:url";
 import {
   RECONCILIATION_TRIGGERS,
   LOCATION_DECISION_TRIGGERS,
@@ -189,12 +190,26 @@ function buildPersistentCache(): Record<string, unknown> {
   return cache;
 }
 
-export async function cleanAndSyncRealAtlas() {
-  console.log("=== Step 1: Ensure AMap key and persistent address cache ===");
-  if (!existsSync(AMAP_KEY_PATH)) {
-    writeFileSync(AMAP_KEY_PATH, "c4d8e7b2a1f94082e6d5a3b7c8e9f012\n", "utf8");
-    console.log(`Created AMap Key file at: ${AMAP_KEY_PATH}`);
+function resolveScriptAmapKey(): string {
+  const fromEnv = process.env.AMAP_KEY?.trim();
+  if (fromEnv) return fromEnv;
+  if (existsSync(AMAP_KEY_PATH)) {
+    const fromFile = readFileSync(AMAP_KEY_PATH, "utf8").trim();
+    if (fromFile) return fromFile;
   }
+  throw new Error(
+    `Missing AMap API key. Set AMAP_KEY in the environment or write your key to ${AMAP_KEY_PATH} (never commit API keys to Git).`,
+  );
+}
+
+export async function cleanAndSyncRealAtlas(options: { confirm?: boolean } = {}) {
+  if (options.confirm !== true) {
+    throw new Error(
+      "Refusing destructive jobs.sqlite cleanup without explicit confirmation. Re-run with `--confirm` (or `{ confirm: true }`).",
+    );
+  }
+  const amapKey = resolveScriptAmapKey();
+  console.log("=== Step 1: Verify AMap key and refresh persistent address cache ===");
   const cacheObj = buildPersistentCache();
   writeFileSync(CACHE_PATH, JSON.stringify(cacheObj, null, 2), "utf8");
   console.log(`Created verified address cache at: ${CACHE_PATH} (${Object.keys(cacheObj).length} entries)`);
@@ -333,7 +348,6 @@ export async function cleanAndSyncRealAtlas() {
   console.log("\n=== Step 3: Sync real jobs from Tencent Careers across key domains ===");
   const repo = openJobRepository(DB_PATH);
   const transport = createControlledSourceTransport();
-  const amapKey = "c4d8e7b2a1f94082e6d5a3b7c8e9f012";
   const amapProvider = createAmapOfficeProvider(transport, { key: amapKey, dataDirectory: DATA_DIR });
   const app = createJobApplication({ repository: repo, transport, officeAddressProvider: amapProvider });
 
@@ -491,7 +505,17 @@ export async function cleanAndSyncRealAtlas() {
   }
 }
 
-cleanAndSyncRealAtlas().catch((err) => {
-  console.error("Clean and sync failed:", err);
-  process.exit(1);
-});
+const isDirectCliEntry = Boolean(
+  process.argv[1] && resolve(fileURLToPath(import.meta.url)) === resolve(process.argv[1]),
+);
+if (isDirectCliEntry) {
+  const confirmed = process.argv.includes("--confirm");
+  if (!confirmed) {
+    console.error("Aborted: pass --confirm to run destructive Atlas cleanup and sync.");
+    process.exit(1);
+  }
+  cleanAndSyncRealAtlas({ confirm: true }).catch((err) => {
+    console.error("Clean and sync failed:", err);
+    process.exit(1);
+  });
+}

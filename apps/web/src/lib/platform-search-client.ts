@@ -1,7 +1,6 @@
 import { z } from "zod";
-import { PlatformSearchInputSchema, buildPlatformSearchRequest, type PlatformSearchInput } from "@better-me/source-adapters/browser-contracts";
+import { PlatformSearchInputSchema, buildPlatformSearchRequest, matchesPlannedJobSearchUrl, type PlatformSearchInput } from "@better-me/source-adapters/browser-contracts";
 import { allowedJobUrl, zhaopinDetailId } from "./jd-source";
-import { zhaopinSearchPage } from "@better-me/source-adapters/platform-job-identity";
 import { readJdFailure, JdExtractionError } from "./jd-errors";
 import type { JdBrowserSession } from "./jd-import";
 import { createJdStartRequestId, isJdStartRequestId } from "./jd-start-request";
@@ -156,16 +155,11 @@ export async function cancelPlatformSearch(input: PlatformSearchInput, requestId
   if (payload.cancelled !== true || payload.closed !== true) throw error("本次搜索页尚未确认关闭，请重试结束本次请求。");
 }
 
-export async function readPlatformSearch(session: JdBrowserSession, signal?: AbortSignal): Promise<PlatformSearchReceipt> {
-  const parsed = result.safeParse(await request({ action: "read", sessionId: session.sessionId }, signal));
+export async function readPlatformSearch(session: JdBrowserSession, signal?: AbortSignal, resumeAfterLogin?: true): Promise<PlatformSearchReceipt> {
+  const parsed = result.safeParse(await request({ action: "read", sessionId: session.sessionId, ...(resumeAfterLogin ? { resumeAfterLogin } : {}) }, signal));
   if (!parsed.success || parsed.data.platform !== session.platform) throw error("搜索服务返回的列表格式或平台不一致。");
-  const receipt = parsed.data, initial = new URL(session.url), actual = new URL(receipt.url);
-  if (session.platform === "智联招聘" && !zhaopinSearchPage(receipt.url)) throw error("智联招聘搜索页的关键词或地区已改变。");
-  if (actual.origin !== initial.origin || actual.pathname.replace(/\/$/, "") !== initial.pathname.replace(/\/$/, "")
-    || [...new Set(initial.searchParams.keys())].some((key) => {
-      const before = initial.searchParams.getAll(key), after = actual.searchParams.getAll(key);
-      return !(before.length === 1 && before[0] === "" && after.length === 0) && JSON.stringify(after) !== JSON.stringify(before);
-    })) throw error("搜索页的关键词或地区已改变，请结束会话后重新搜索。");
+  const receipt = parsed.data;
+  if (!matchesPlannedJobSearchUrl(receipt.url, session.url)) throw error("搜索页的关键词或地区已改变，请结束会话后重新搜索。");
   const seen = new Set<string>();
   for (const item of receipt.cards) {
     let source: ReturnType<typeof allowedJobUrl>;
@@ -371,7 +365,7 @@ export async function runLivePlatformBatchSearch(
     maxPages?: number;
     collectionSessionId?: string;
     visualFallback?: boolean;
-    browserMode?: "managed" | "chrome-cdp";
+    browserMode?: "managed" | "managed-background" | "chrome-cdp";
   },
   signal?: AbortSignal,
   callbacks?: LiveBatchSearchCallbacks,

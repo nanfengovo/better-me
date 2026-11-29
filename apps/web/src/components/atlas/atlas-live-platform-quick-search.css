@@ -59,7 +59,7 @@
   color: var(--ui-accent, var(--color-accent)) !important;
   border: 1px solid color-mix(in srgb, var(--ui-accent, var(--color-accent)) 40%, transparent) !important;
   cursor: pointer;
-  transition: all 140ms ease;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, opacity 140ms ease, transform 140ms cubic-bezier(0.23, 1, 0.32, 1), box-shadow 140ms ease;
 }
 
 .atlas-live-broader-btn.primary {
@@ -69,8 +69,17 @@
 }
 
 .atlas-live-broader-btn:hover {
-  transform: translateY(-1px);
   box-shadow: 0 2px 6px rgba(0, 0, 0, 0.08);
+}
+@media (hover: hover) and (pointer: fine) {
+  .atlas-live-broader-btn:hover {
+    transform: translate3d(0, -1px, 0);
+  }
+}
+
+.atlas-live-broader-btn:active:not(:disabled) {
+  transform: scale(0.97);
+  transition-duration: 90ms;
 }
 
 .atlas-live-quick-search-header {
@@ -349,6 +358,41 @@
 }
 
 @keyframes fadeIn {
-  from { opacity: 0; transform: translateY(-4px); }
-  to { opacity: 1; transform: translateY(0); }
+  from { opacity: 0; transform: translate3d(0, -4px, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .atlas-live-notice {
+    animation: none !important;
+  }
+  .atlas-live-broader-btn,
+  .atlas-live-tile,
+  .atlas-live-btn-chrome,
+  .atlas-live-btn-direct,
+  .atlas-live-btn-batch-primary,
+  .atlas-live-btn-batch-secondary {
+    transition: none !important;
+  }
+  .atlas-live-broader-btn:hover,
+  .atlas-live-broader-btn:active,
+  .atlas-live-btn-chrome:active,
+  .atlas-live-btn-batch-primary:active {
+    transform: none !important;
+  }
+}
+
+html[data-reduce-motion="true"] .atlas-live-notice,
+.os-desktop[data-reduced-motion="true"] .atlas-live-notice {
+  animation: none !important;
+}
+
+html[data-reduce-motion="true"] :is(.atlas-live-broader-btn, .atlas-live-tile, .atlas-live-btn-chrome, .atlas-live-btn-direct, .atlas-live-btn-batch-primary, .atlas-live-btn-batch-secondary),
+.os-desktop[data-reduced-motion="true"] :is(.atlas-live-broader-btn, .atlas-live-tile, .atlas-live-btn-chrome, .atlas-live-btn-direct, .atlas-live-btn-batch-primary, .atlas-live-btn-batch-secondary) {
+  transition: none !important;
+}
+
+html[data-reduce-motion="true"] :is(.atlas-live-broader-btn:hover, .atlas-live-broader-btn:active, .atlas-live-btn-chrome:active, .atlas-live-btn-batch-primary:active),
+.os-desktop[data-reduced-motion="true"] :is(.atlas-live-broader-btn:hover, .atlas-live-broader-btn:active, .atlas-live-btn-chrome:active, .atlas-live-btn-batch-primary:active) {
+  transform: none !important;
 }

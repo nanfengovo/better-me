@@ -22,17 +22,69 @@ export type RealChromeLaunchOptions = {
 };
 
 const ownedLaunches = new Map<number, { process: ChildProcess; binary: string; profile: string; generation?: string }>();
+const OWNER_MARKER_FILE = ".betterme-chrome-owner.json";
 let desktopChrome: ReturnType<typeof createDesktopChrome> | undefined;
 export function configureDesktopChrome(profile: string) { desktopChrome = createDesktopChrome(profile); }
 export async function stopDesktopChrome() { await desktopChrome?.stop(); }
 
+function defaultDevChromeProfileDir(): string {
+  return path.join(os.homedir(), ".betterme-chrome-profile");
+}
+
+function hasOwnerProfileMarker(profileDir: string): boolean {
+  try {
+    const raw = fs.readFileSync(path.join(profileDir, OWNER_MARKER_FILE), "utf8");
+    const parsed = JSON.parse(raw) as { owner?: string; profileDir?: string };
+    return parsed?.owner === "betterme-recruitment-browser" && parsed?.profileDir === profileDir;
+  } catch {
+    return false;
+  }
+}
+
+function writeOwnerProfileMarker(profileDir: string, port: number): void {
+  try {
+    fs.writeFileSync(
+      path.join(profileDir, OWNER_MARKER_FILE),
+      JSON.stringify({ owner: "betterme-recruitment-browser", profileDir, port, updatedAt: new Date().toISOString() }),
+      { encoding: "utf8", mode: 0o600 },
+    );
+  } catch { /* best-effort */ }
+}
+
+function verifyDevProfileOwnershipOnPort(port: number): boolean {
+  const launch = ownedLaunches.get(port);
+  if (launch) {
+    return hasOwnerProfileMarker(launch.profile) && Boolean(ownedListenerPid(port, launch));
+  }
+  const profileDir = defaultDevChromeProfileDir();
+  if (!hasOwnerProfileMarker(profileDir)) return false;
+  if (process.platform === "win32") return false;
+  try {
+    const ids = execFileSync("lsof", ["-ti", `TCP:${port}`, "-sTCP:LISTEN"], { encoding: "utf8", timeout: 800 }).trim().split(/\s+/);
+    if (ids.length !== 1 || !/^\d+$/.test(ids[0] ?? "")) return false;
+    const pid = Number(ids[0]);
+    if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+    const command = execFileSync("ps", ["-ww", "-p", String(pid), "-o", "args="], { encoding: "utf8", timeout: 800 }).trim();
+    return command.includes(` --remote-debugging-port=${port} `) && command.includes(` --user-data-dir=${profileDir} `);
+  } catch {
+    return false;
+  }
+}
+
 function debugPort(port: number): number | undefined {
-  return desktopChrome ? desktopChrome.endpoint() : port;
+  if (desktopChrome) return desktopChrome.endpoint();
+  return verifyDevProfileOwnershipOnPort(port) ? port : undefined;
 }
 export async function connectRealChromeCdp(port = 9222) {
   const activePort = debugPort(port);
-  if (!activePort) throw nativeUnavailable("请先启动 BetterMe 的招聘专用浏览器。");
-  return connectNativeCdp(activePort);
+  if (!activePort) throw nativeUnavailable("请先启动 BetterMe 的招聘专用浏览器（拒绝附着未归属的浏览器端口）。");
+  const cdp = await connectNativeCdp(activePort);
+  const launch = ownedLaunches.get(activePort);
+  if (!desktopChrome && launch?.generation && cdp.browserGeneration && cdp.browserGeneration !== launch.generation) {
+    cdp.close();
+    throw nativeUnavailable("招聘专用浏览器实例已变化，已拒绝附着未知浏览器进程。");
+  }
+  return cdp;
 }
 
 export function realChromeLaunchCommand(
@@ -210,11 +262,23 @@ export async function launchRealChromeCdp(
       message: started ? "招聘专用浏览器已启动，可在该窗口登录。" : "招聘专用浏览器未能启动，请关闭遗留的 BetterMe 招聘窗口后重试。" };
   }
 
-  const profileDir = path.join(os.homedir(), ".betterme-chrome-profile");
-  await fs.promises.mkdir(profileDir, { recursive: true });
+  const profileDir = defaultDevChromeProfileDir();
+  await fs.promises.mkdir(profileDir, { recursive: true, mode: 0o700 });
   if (process.platform !== "win32" && (await chromiumProfileOccupancy(profileDir)) !== "clear") return {
     running: false, port, binaryFound: true, binaryPath: binary, message: "招聘专用浏览器目录仍被占用或归属无法确认，请核对原有窗口。",
   };
+  // S7: Reject launching onto a port already held by an unowned foreign browser (e.g. user's personal Chrome).
+  const foreignProbe = await probeNativeCdpEndpoint(port, 400);
+  if (foreignProbe !== "absent") {
+    return {
+      running: false,
+      port,
+      binaryFound: true,
+      binaryPath: binary,
+      message: `端口 ${port} 已被非 BetterMe 启动的浏览器占用，已拒绝附着以保护个人浏览器配置。`,
+    };
+  }
+  writeOwnerProfileMarker(profileDir, port);
 
   const args = [
     `--remote-debugging-port=${port}`,
@@ -640,7 +704,7 @@ export async function injectPlatformCookies(
           if (name === "wt2" || name.startsWith("__zp_")) domain = ".zhipin.com";
           else if (name === "lt_token" || name === "user_id") domain = ".liepin.com";
           else if (name === "li_at") domain = ".linkedin.com";
-          else domain = ".zhipin.com";
+          else continue; // S7: Never blindly assign domain-less cookies to .zhipin.com.
         }
         if (!domain.startsWith(".") && !domain.includes("/")) domain = `.${domain}`;
 

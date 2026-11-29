@@ -568,6 +568,7 @@ export class OpportunityHarvestChainedClientPipeline {
           {
             keyword: queryTerm,
             collectionSessionId,
+            browserMode: "managed-background",
             visualFallback: this.visualFallback,
             providers: [...providers],
             ...(this.region ? { regionId: this.region } : {}),

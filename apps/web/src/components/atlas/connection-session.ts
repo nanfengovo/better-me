@@ -1,5 +1,5 @@
-import { atlasPreviewOrigin } from './preview-origin';
-import { readRuntimeConnection } from "../../lib/runtime-connection";
+import { atlasPreviewOrigin, isAtlasSessionAuth } from './preview-origin';
+import { readRuntimeConnection, SESSION_AUTH_TOKEN } from "../../lib/runtime-connection";
 
 export const ATLAS_CONNECTION_SESSION_KEY = "better-me:atlas-connection-session:v1";
 export const DEFAULT_ATLAS_ENDPOINT = "http://127.0.0.1:5178";
@@ -16,15 +16,25 @@ function sessionStore(): SessionStore | undefined {
   try { return window.sessionStorage; } catch { return undefined; }
 }
 
-/** Automatic reconnection accepts loopback or the exact injected HTTPS gateway, never an arbitrary remote. */
+/** Automatic reconnection accepts loopback or the exact injected runtime gateway, never an arbitrary remote. */
 function validIdentity(value: Record<string, unknown>): value is Record<string, unknown> & AtlasConnectionIdentity {
   if (typeof value.endpoint !== "string" || value.endpoint.length > 200
       || typeof value.token !== "string" || !value.token.trim() || value.token.length > 4096 || /[\r\n\0]/.test(value.token)) return false;
   try {
     const url = new URL(value.endpoint);
-    return (["127.0.0.1", "localhost", "[::1]"].includes(url.hostname) || url.protocol === "https:" && [readRuntimeConnection()?.origin, atlasPreviewOrigin()].includes(url.origin))
-      && ["http:", "https:"].includes(url.protocol) && !url.username && !url.password
-      && !url.search && !url.hash && url.pathname === "/";
+    const runtimeOrigin = readRuntimeConnection()?.origin;
+    const previewOrigin = atlasPreviewOrigin();
+    const allowedOrigin = ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname)
+      || (runtimeOrigin !== undefined && url.origin === runtimeOrigin)
+      || (url.protocol === "https:" && previewOrigin !== undefined && url.origin === previewOrigin);
+    if (!allowedOrigin || !["http:", "https:"].includes(url.protocol) || url.username || url.password
+      || url.search || url.hash || url.pathname !== "/") {
+      return false;
+    }
+    if (value.token.trim() === SESSION_AUTH_TOKEN && !isAtlasSessionAuth(url, value.token)) {
+      return false;
+    }
+    return true;
   } catch { return false; }
 }
 

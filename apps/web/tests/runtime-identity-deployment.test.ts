@@ -46,12 +46,17 @@ test("the actual packaged entry loads OIDC, preserves existing owners and data a
       await new Promise(resolve => setTimeout(resolve, 100));
     }
   };
-  const token = async () => JSON.parse((await (await fetch(origin + "/__better-me/runtime.js")).text()).replace("window.__BETTER_ME_RUNTIME__=", "").replace(/;$/, "")).agentToken as string;
-  let transport = "";
+  const assertNoLeakedTokens = async () => {
+    const raw = await (await fetch(origin + "/__better-me/runtime.js")).text();
+    const cfg = JSON.parse(raw.replace("window.__BETTER_ME_RUNTIME__=", "").replace(/;$/, "")) as Record<string, unknown>;
+    assert.equal(cfg.sessionAuth, true, "packaged Docker/OIDC runtime must use session-authenticated gateway token injection");
+    assert.equal(cfg.agentToken, undefined, "runtime.js must never leak internal agentToken");
+    assert.equal(cfg.jobToken, undefined, "runtime.js must never leak internal jobToken");
+  };
   const call = (route: string, body?: unknown, cookie?: string, owner?: string) => fetch(origin + "/api/v1/agent/identity/" + route, { method: body ? "POST" : "GET", redirect: "manual",
-    headers: { Authorization: "Bearer " + transport, Origin: origin, "Content-Type": "application/json", ...(cookie ? { Cookie: cookie } : {}), ...(owner ? { "X-BetterMe-Owner": owner } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) });
+    headers: { Origin: origin, "Content-Type": "application/json", ...(cookie ? { Cookie: cookie } : {}), ...(owner ? { "X-BetterMe-Owner": owner } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) });
   const credentials = { username: "synthetic-existing-alice", password: "synthetic-runtime-password-2026" };
-  await launch({ BETTERME_AUTH_MODE: "local" }); transport = await token();
+  await launch({ BETTERME_AUTH_MODE: "local" }); await assertNoLeakedTokens();
   const registered = await call("register", credentials); assert.equal(registered.status, 200);
   const original = (await registered.json()).principal;
   const store = join(directory, "agent", "runs", "accounts-v1", "identities.json");
@@ -60,11 +65,13 @@ test("the actual packaged entry loads OIDC, preserves existing owners and data a
   await stop();
   await launch({ BETTERME_AUTH_MODE: "unified", BETTER_ME_PUBLIC_ORIGIN: origin, BETTERME_OIDC_ISSUER: idp.issuer, BETTERME_OIDC_CLIENT_ID: idp.options.clientId,
     BETTERME_OIDC_CLIENT_SECRET: idp.options.clientSecret, BETTERME_OIDC_ALLOW_LOOPBACK_HTTP: "true" });
-  transport = await token();
+  await assertNoLeakedTokens();
+  assert.equal((await fetch(origin + "/api/network/settings")).status, 401, "unauthenticated /api/network/settings must be rejected");
   assert.equal((await (await call("providers")).json()).service, "ready", "production entry must actually load the shared OIDC configuration");
   assert.equal(JSON.stringify(JSON.parse(await readFile(store, "utf8")).users) === users, true);
   const signedIn = await call("sign-in", credentials); assert.equal(signedIn.status, 200); assert.deepEqual((await signedIn.json()).principal, original);
   const cookie = signedIn.headers.getSetCookie()[0]!.split(";")[0]!;
+  assert.equal((await fetch(origin + "/api/network/settings", { headers: { Cookie: cookie } })).status, 200, "authenticated session can reach /api/network/settings");
   const start = await call("oidc/start", { intent: "link", provider: "github", password: credentials.password }, cookie, original.id);
   assert.equal(start.status, 200);
   const auth = new URL((await start.json()).url), browserCookie = start.headers.getSetCookie()[0]!.split(";")[0]!;
@@ -78,7 +85,7 @@ test("the actual packaged entry loads OIDC, preserves existing owners and data a
   assert.equal(JSON.stringify(JSON.parse(await readFile(store, "utf8")).users) === users, true);
   assert.equal(diagnostics.includes(idp.options.clientSecret), false);
   await stop();
-  await launch({ BETTERME_AUTH_MODE: "unified", BETTERME_OIDC_CONFIG: join(directory, "missing-oidc.json") }); transport = await token();
+  await launch({ BETTERME_AUTH_MODE: "unified", BETTERME_OIDC_CONFIG: join(directory, "missing-oidc.json") }); await assertNoLeakedTokens();
   assert.equal((await call("sign-in", credentials)).status, 200, "missing online config still preserves local recovery");
   assert.match(diagnostics, /oidc_configuration_missing/);
 });

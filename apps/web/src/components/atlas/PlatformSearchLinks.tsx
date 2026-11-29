@@ -18,6 +18,7 @@ export type PlatformSearchLinksProps = {
   zhaopinBatchAvailable?: boolean;
   embedded?: boolean;
   onOpenRecruitmentAccounts?: (provider?: RecruitmentProvider) => void;
+  inline?: boolean;
   open?: boolean;
   onToggleOpen?: (open: boolean) => void;
   onOpenSingleJob?: () => void;
@@ -51,7 +52,7 @@ function platformNote(request: PlatformSearchRequest, t: UiTranslator): string |
 }
 
 /** External launch links only; rendering never fetches, imports or updates map results. */
-export function PlatformSearchLinks({ keyword, regionText, countryCode, districtCode, dedicatedBrowserAvailable = true, zhaopinBatchAvailable = false, embedded = false, onOpenRecruitmentAccounts, open, onToggleOpen, onOpenSingleJob, onReviewCard, onIndexCard, onIndexCards }: PlatformSearchLinksProps) {
+export function PlatformSearchLinks({ keyword, regionText, countryCode, districtCode, dedicatedBrowserAvailable = true, zhaopinBatchAvailable = false, embedded = false, onOpenRecruitmentAccounts, inline = false, open, onToggleOpen, onOpenSingleJob, onReviewCard, onIndexCard, onIndexCards }: PlatformSearchLinksProps) {
   const { t } = useUiPreferences();
   const { region, regionError, searches } = planAtlasPlatformSearch({ keyword, regionText, countryCode, districtCode });
   const inputError = regionError === "unknown" ? t(
@@ -70,12 +71,10 @@ export function PlatformSearchLinks({ keyword, regionText, countryCode, district
     }
   };
 
-  return <details className="atlas-platform-search" aria-label={t("全网商业平台与官网搜索", "Search commercial platforms and company careers")} {...(typeof open === "boolean" ? { open } : {})} onToggle={(e) => onToggleOpen?.(e.currentTarget.open)}>
-    <summary>{t("51JOB · BOSS · 猎聘 · 智联 · LinkedIn · Seek · Indeed · GradConnection · 官网 全网聚合搜索", "Search on 51JOB · BOSS · Liepin · Zhaopin · LinkedIn · Seek · Indeed · GradConnection · Company Careers")}
-      <span>{t("全网聚合", "Aggregated search")}</span>
-    </summary>
+  const reader = <PlatformSearchSessionPanel available={dedicatedBrowserAvailable} embedded={embedded} onOpenRecruitmentAccounts={onOpenRecruitmentAccounts} requests={searches.flatMap((search) => search.request && (!embedded || recruitmentProviders.some(provider => provider === search.provider.id)) && (search.provider.id !== "zhaopin" || zhaopinBatchAvailable && Boolean(search.request.keyword)) ? [search.request] : [])} onReviewCard={onReviewCard} onIndexCard={onIndexCard} onIndexCards={onIndexCards} />;
+  const content = <>
     {!embedded && <RealChromeLaunchBar />}
-    {embedded && onOpenRecruitmentAccounts && <button className="atlas-auth-hub-trigger" type="button" onClick={() => onOpenRecruitmentAccounts()}>{t("招聘账号", "Recruitment accounts")}</button>}
+    {!inline && embedded && onOpenRecruitmentAccounts && <button className="atlas-auth-hub-trigger" type="button" onClick={() => onOpenRecruitmentAccounts()}>{t("招聘账号", "Recruitment accounts")}</button>}
     <p className="atlas-platform-search-disclosure">{embedded ? t("读取结果后，可核对卡片并收录。", "Review cards before adding results to your index.") : t("打开原站搜索；尚未采集到地图。", "Open the original platform search; no jobs have been collected into the map.")}</p>
     <p className="atlas-platform-search-scope">{t("关键词", "Keyword")}：<strong>{keyword.trim() || "—"}</strong> · {t("地区", "Region")}：{region
       ? `${region.name} (${region.countryCode})`
@@ -110,6 +109,7 @@ export function PlatformSearchLinks({ keyword, regionText, countryCode, district
         </button>
       </div>
     )}
+    {inline && reader}
     <ul className="atlas-platform-search-grid">
       {searches.map(({ provider, request, error }) => <li key={provider.id} data-platform-search={provider.id}>
         <strong>{provider.name}</strong>
@@ -146,10 +146,17 @@ export function PlatformSearchLinks({ keyword, regionText, countryCode, district
         <small>{t("各大企业官网与招聘系统（Workday、Greenhouse 等）直接解析与入库", "Direct parsing and indexing from company career sites and ATS portals.")}</small>
       </li>
     </ul>
-    <PlatformSearchSessionPanel available={dedicatedBrowserAvailable} embedded={embedded} onOpenRecruitmentAccounts={onOpenRecruitmentAccounts} requests={searches.flatMap((search) => search.request && (!embedded || recruitmentProviders.some(provider => provider === search.provider.id)) && (search.provider.id !== "zhaopin" || zhaopinBatchAvailable && Boolean(search.request.keyword)) ? [search.request] : [])} onReviewCard={onReviewCard} onIndexCard={onIndexCard} onIndexCards={onIndexCards} />
+    {!inline && reader}
     <div className="atlas-platform-search-followup"><p>{t(
       "在原站选择具体岗位后，可通过单岗读取核对来源并收藏。打开搜索页不会自动导入岗位。",
       "After selecting a specific job on the platform, use the single-job reader to review its source and save it. Opening a search page does not import jobs.",
     )}</p>{onOpenSingleJob && <button type="button" onClick={onOpenSingleJob}>{t("读取 / 收藏单个岗位", "Read / save one job")}</button>}</div>
+  </>;
+  if (inline) return <div className="atlas-platform-search atlas-platform-search-inline">{content}</div>;
+  return <details className="atlas-platform-search" aria-label={t("全网商业平台与官网搜索", "Search commercial platforms and company careers")} {...(typeof open === "boolean" ? { open } : {})} onToggle={(e) => onToggleOpen?.(e.currentTarget.open)}>
+    <summary>{t("51JOB · BOSS · 猎聘 · 智联 · LinkedIn · Seek · Indeed · GradConnection · 官网 全网聚合搜索", "Search on 51JOB · BOSS · Liepin · Zhaopin · LinkedIn · Seek · Indeed · GradConnection · Company Careers")}
+      <span>{t("全网聚合", "Aggregated search")}</span>
+    </summary>
+    {content}
   </details>;
 }
