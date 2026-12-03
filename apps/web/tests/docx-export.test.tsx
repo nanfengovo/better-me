@@ -56,6 +56,7 @@ test("real Chinese and English DOCX exports preserve selected text, section orde
     const output = await unpack(resume(locale));
     assert.match(output.blob.type, /wordprocessingml/);
     assert.ok(output.text.includes(locale === "zh" ? "匿名示例" : "Anonymous Example"));
+    assert.ok(output.text.includes("Portfolio: https://example.com/work?a=1&b=2"));
     assert.ok(output.text.indexOf("Visible Project") < output.text.indexOf("Example Company"));
     // Mammoth raw-text mode ignores soft breaks; its HTML reader must retain them.
     const html = (await mammoth.convertToHtml({ buffer: output.buffer })).value;

@@ -12,6 +12,7 @@ import {
   Bot,
   Check,
   CheckCircle2,
+  ChevronDown,
   Compass,
   Copy,
   FileText,
@@ -19,6 +20,7 @@ import {
   MessageSquare,
   RefreshCw,
   Send,
+  SlidersHorizontal,
   Square,
   ShieldCheck,
   Sparkles,
@@ -83,6 +85,7 @@ import { AgentFitAnalyticsHeader } from "./agent-workspace/AgentFitAnalyticsHead
 import { RequirementEvidencePanel } from "./RequirementEvidencePanel";
 import type { EvidenceWorkspace } from "../lib/requirement-evidence";
 import { Button, PageHeader } from "../design-system";
+import { KeepAliveSlot } from "../app-shell/KeepAliveSlot";
 
 import { isJobSearchRequest } from "../lib/job-search-intent";
 
@@ -163,18 +166,26 @@ function AgentWorkspaceSession({
   const speech = useAgentSpeech(`advisor:${privateKey(workspaceKey)}`, active && !showCareerCoach && taskView !== "handoff" && !showCareerTask);
   const [coachRequest, setCoachRequest] = useState<{ mode: CoachMode; id: number; trainingRequirement?: TrainingRequirementSelection }>();
   function selectTask(view: AgentTaskView, trainingRequirement?: TrainingRequirementSelection) {
-    interviewRecovery.field("open",false);
+    if (interviewRecovery.value.open) {
+      interviewRecovery.field("open", false);
+    }
     setShowCareerTask(false);
-    setTaskView(view);
     const mode: CoachMode | undefined = view === "resume" ? "resume" : view === "career" ? "analysis" : view === "learning" ? "plan" : view === "practice" ? "interview" : undefined;
-    setShowCareerCoach(Boolean(mode));
+    const nextShowCoach = Boolean(mode);
+    saveAdvisor(prev =>
+      prev.taskView === view && prev.showCareerCoach === nextShowCoach
+        ? prev
+        : { ...prev, taskView: view, showCareerCoach: nextShowCoach },
+    );
     if (mode) setCoachRequest(previous => ({ mode, id: (previous?.id ?? 0) + 1, trainingRequirement }));
   }
   const selectTaskRef = useRef(selectTask);
   selectTaskRef.current = selectTask;
   useEffect(() => { if (navigationRequest) selectTaskRef.current(navigationRequest.view, navigationRequest.trainingRequirement); }, [navigationRequest]);
-  const [careerCoachInitialized, setCareerCoachInitialized] = useState(false);
+  const [careerCoachInitialized, setCareerCoachInitialized] = useState(showCareerCoach);
+  const [handoffInitialized, setHandoffInitialized] = useState(taskView === "handoff");
   useEffect(() => { if (showCareerCoach) setCareerCoachInitialized(true); }, [showCareerCoach]);
+  useEffect(() => { if (taskView === "handoff") setHandoffInitialized(true); }, [taskView]);
   useEffect(() => { const open = () => { setTaskView("career"); setShowCareerCoach(true); }; window.addEventListener("betterme:open-growth", open); return () => window.removeEventListener("betterme:open-growth", open); }, [setTaskView, setShowCareerCoach]);
 
   // Current Target Job state
@@ -1285,12 +1296,24 @@ function AgentWorkspaceSession({
   },[interviewWorkspaceKey,interviewStorageError,saveInterview,resume,personalStatements,onActivate]);
 
   const careerCoachPanel = (showCareerCoach || careerCoachInitialized) && (
-    <section className="career-coach-shell" hidden={!showCareerCoach} style={{ display: showCareerCoach ? undefined : "none" }}>
-      {<CareerCoachWorkspace embedded onOpenResume={onNavigateToResume} key={workspaceKey} modeRequest={coachRequest} onModeChange={mode => { if (showCareerCoach) setTaskView(mode === "resume" ? "resume" : mode === "analysis" ? "career" : mode === "plan" || mode === "review" ? "learning" : "practice"); }} workspaceKey={workspaceKey} job={careerCoachJob}
+    <KeepAliveSlot
+      active={showCareerCoach && !showCareerTask}
+      className="career-coach-shell"
+      style={{ display: showCareerCoach && !showCareerTask ? undefined : "none" }}
+    >
+      <CareerCoachWorkspace embedded onOpenResume={onNavigateToResume} key={workspaceKey} modeRequest={coachRequest} onModeChange={mode => { if (showCareerCoach) setTaskView(mode === "resume" ? "resume" : mode === "analysis" ? "career" : mode === "plan" || mode === "review" ? "learning" : "practice"); }} workspaceKey={workspaceKey} job={careerCoachJob}
         resumeEditContext={resumeEditContext} llmConfig={llmConfig} onOpenConfig={onOpenConfig}
-        onApplyResumeProposal={onApplyResumeProposal} />}
-    </section>
+        onApplyResumeProposal={onApplyResumeProposal} />
+    </KeepAliveSlot>
   );
+
+  if (active === false) {
+    return (
+      <div className="advisor-workspace" hidden aria-hidden="true">
+        <div hidden style={{ display: "none" }}>{careerCoachPanel}</div>
+      </div>
+    );
+  }
 
   return (
     <div className="advisor-workspace">
@@ -1318,7 +1341,14 @@ function AgentWorkspaceSession({
     {defenseOptions.length>0&&!showCareerCoach&&<details className="mock-interview-topics"><summary>{t("面试攻防 · 选择题目开始对练", "Interview practice · Choose a question")}</summary><MockInterviewModePicker value={interviewMode} onChange={setInterviewMode}/>{defenseOptions.map(defense=><article key={defense.id}><strong>{defense.targetTopic}</strong><p>{defense.question}</p><button type="button" disabled={Boolean(interviewRecovery.error)} onClick={()=>void startDefense(defense)}>{t("与 AI 顾问对练这道题", "Practice this question with the AI advisor")}</button></article>)}</details>}
     <div hidden={showCareerTask} style={{ display: showCareerTask ? "none" : "contents" }}>{careerCoachPanel}</div>
     {careerTaskConfig && showCareerTask && <CareerTaskPanel {...careerTaskConfig} job={careerCoachJob ?? undefined} resumeFields={resumeEditContext} llmConfig={llmConfig} initialObjective={taskObjective} />}
-    <div hidden={taskView !== "handoff" || showCareerTask} style={{ display: taskView === "handoff" && !showCareerTask ? "flex" : "none", flex: 1, minHeight: 0 }}><AgentExternalHandoff workspaceKey={workspaceKey} job={currentJob} /></div>
+    {(handoffInitialized || taskView === "handoff") && (
+      <KeepAliveSlot
+        active={taskView === "handoff" && !showCareerTask}
+        style={{ display: taskView === "handoff" && !showCareerTask ? "flex" : "none", flex: 1, minHeight: 0 }}
+      >
+        <AgentExternalHandoff workspaceKey={workspaceKey} job={currentJob} />
+      </KeepAliveSlot>
+    )}
     <section
       style={{ display: showCareerTask || showCareerCoach || taskView === "handoff" ? "none" : undefined }}
       className={`advisor-job-panel w-full h-full flex flex-col min-h-0 overflow-hidden font-sans transition-colors duration-200 ${
@@ -1383,35 +1413,28 @@ function AgentWorkspaceSession({
               {/* Scrollable Form Body */}
               <div className="flex-1 min-h-0 overflow-y-auto agent-custom-scrollbar p-5 space-y-4">
                 {!isEditingJob && !inputDescription.trim() && (
-                  <div className={`rounded-2xl border p-3.5 space-y-2.5 ${
-                    isDark
-                      ? "bg-[var(--ui-surface-soft,#2c2e37)] border-[var(--ui-border,#484b58)]"
-                      : "bg-[var(--ui-surface-soft,#f6f7f2)] border-[var(--ui-border,#e2e7dc)]"
-                  }`}>
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                      <span className={`inline-flex items-center gap-1.5 font-semibold ${isDark ? "text-emerald-300" : "text-[var(--ui-accent,#1f5a47)]"}`}>
-                        <ShieldCheck size={13} aria-hidden="true" />
-                        {t("职业事实库上下文已就绪", "FactBase Context Ready")}
+                  <div className="advisor-factbase-banner">
+                    <div className="advisor-factbase-head">
+                      <span className="advisor-factbase-status">
+                        <ShieldCheck size={14} aria-hidden="true" />
+                        <span>{t("职业事实库上下文已就绪", "FactBase Context Ready")}</span>
                       </span>
-                      <span className={`tabular-nums ${isDark ? "text-[var(--ui-text-muted,#a7adbd)]" : "text-[var(--ui-text-muted,#64748b)]"}`}>
+                      <span className="advisor-factbase-meta">
                         {t(
                           `已载入 ${resume?.experiences.length ?? 0} 段经历 · ${resume?.experiences.reduce((sum, exp) => sum + exp.claims.length, 0) ?? 0} 条核验要点`,
                           `${resume?.experiences.length ?? 0} experiences · ${resume?.experiences.reduce((sum, exp) => sum + exp.claims.length, 0) ?? 0} claims loaded`,
                         )}
                       </span>
                     </div>
-                    <div className="flex flex-wrap items-center gap-2">
+                    <div className="advisor-factbase-actions">
                       <button
                         type="button"
+                        data-primary="true"
                         onClick={enterGlobalAdvisorMode}
-                        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold transition cursor-pointer ${
-                          isDark
-                            ? "border-emerald-500/45 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25"
-                            : "border-emerald-300 bg-emerald-50 text-emerald-900 hover:bg-emerald-100/80"
-                        }`}
+                        className="advisor-quick-chip"
                       >
                         <Compass size={12} aria-hidden="true" />
-                        {t("先不填 JD，直接全局策略对话", "Start global strategy chat (no JD)")}
+                        <span>{t("先不填 JD，直接全局策略对话", "Start global strategy chat (no JD)")}</span>
                       </button>
                       <button
                         type="button"
@@ -1423,58 +1446,46 @@ function AgentWorkspaceSession({
                             "Responsibilities:\n1. Architect core web workbench and design system with responsive high-craft interactions.\n2. Build grounded AI Agent workflows with strict factual verification.\n3. Partner with product and design on automated testing and performance.\n\nQualifications:\n1. 3+ years of TypeScript / React engineering experience.\n2. Strong foundation in state management, performance, and accessibility.\n3. Experience with AI applications, data visualization, or Electron preferred.",
                           ));
                         }}
-                        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-medium transition cursor-pointer ${
-                          isDark
-                            ? "border-[var(--ui-border,#484b58)] bg-[var(--ui-surface,#27282f)] text-[var(--ui-text,#edeef4)] hover:border-emerald-400/50"
-                            : "border-[var(--ui-border,#dce3d8)] bg-white text-[var(--ui-text,#1e293b)] hover:border-[var(--ui-accent,#1f5a47)]"
-                        }`}
+                        className="advisor-quick-chip"
                       >
                         <Sparkles size={12} aria-hidden="true" />
-                        {t("载入示例 JD 快速体验", "Load sample JD")}
+                        <span>{t("载入示例 JD 快速体验", "Load sample JD")}</span>
                       </button>
                       <button
                         type="button"
                         onClick={() => selectTask("resume")}
-                        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-medium transition cursor-pointer ${
-                          isDark
-                            ? "border-[var(--ui-border,#484b58)] bg-[var(--ui-surface,#27282f)] text-[var(--ui-text,#edeef4)] hover:border-emerald-400/50"
-                            : "border-[var(--ui-border,#dce3d8)] bg-white text-[var(--ui-text,#1e293b)] hover:border-[var(--ui-accent,#1f5a47)]"
-                        }`}
+                        className="advisor-quick-chip"
                       >
                         <FileText size={12} aria-hidden="true" />
-                        {t("先打磨当前简历亮点", "Polish active resume first")}
+                        <span>{t("先打磨当前简历亮点", "Polish active resume first")}</span>
                       </button>
                       <button
                         type="button"
                         onClick={() => selectTask("practice")}
-                        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-medium transition cursor-pointer ${
-                          isDark
-                            ? "border-[var(--ui-border,#484b58)] bg-[var(--ui-surface,#27282f)] text-[var(--ui-text,#edeef4)] hover:border-emerald-400/50"
-                            : "border-[var(--ui-border,#dce3d8)] bg-white text-[var(--ui-text,#1e293b)] hover:border-[var(--ui-accent,#1f5a47)]"
-                        }`}
+                        className="advisor-quick-chip"
                       >
                         <MessageSquare size={12} aria-hidden="true" />
-                        {t("直接进入模拟面试", "Jump to mock interview")}
+                        <span>{t("直接进入模拟面试", "Jump to mock interview")}</span>
                       </button>
                     </div>
                   </div>
                 )}
+
                 {/* Full JD Textarea */}
-                <div>
-                  <div className="flex items-center justify-between mb-1.5">
-                    <label className={`block text-[11px] font-medium ${isDark ? "text-[var(--ui-text-secondary,#c7cad4)]" : "text-slate-700"}`}>
-                      {t("岗位完整 JD 文本 (必填)", "Job Description (Required)")}
+                <div className="advisor-jd-section">
+                  <div className="advisor-field-head">
+                    <label className="advisor-field-label">
+                      <span>{t("岗位完整 JD 文本", "Job Description")}</span>
+                      <span className="advisor-field-badge">{t("必填", "Required")}</span>
                     </label>
-                    <div className="flex items-center gap-2 text-[10px]">
+                    <div className="flex items-center gap-2">
                       {inputDescription.trim().length > 0 && (
-                        <span className={isDark ? "text-[var(--ui-text-muted,#a7adbd)]" : "text-slate-500"}>
+                        <span className="advisor-char-pill">
                           {inputDescription.trim().length} {t("字符", "chars")}
                         </span>
                       )}
                       {sourcePlatform && (
-                        <span className={`font-medium px-2 py-0.5 rounded border ${
-                          isDark ? "bg-emerald-500/10 text-emerald-300 border-emerald-500/30" : "bg-emerald-50 text-emerald-700 border-emerald-200"
-                        }`}>
+                        <span className="advisor-source-pill">
                           {sourcePlatform} {sourceUrl ? "· 已关联链接" : ""}
                         </span>
                       )}
@@ -1482,11 +1493,9 @@ function AgentWorkspaceSession({
                   </div>
 
                   {isJdLinkOnly(inputDescription) && (
-                    <div className={`flex items-center justify-between p-3 rounded-2xl text-xs border mb-2.5 shadow-xs ${
-                      isDark ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-300" : "bg-emerald-50 border-emerald-200 text-emerald-800"
-                    }`}>
+                    <div className="advisor-link-detect-banner">
                       <span className="flex items-center gap-2">
-                        <Sparkles size={14} className="text-emerald-500 shrink-0" />
+                        <Sparkles size={14} className="shrink-0" style={{ color: "var(--ui-accent)" }} aria-hidden="true" />
                         <span className="font-medium">{t("检测到您粘贴了招聘链接，是否一键解析所有字段？", "Detected a job link. Extract all fields?")}</span>
                       </span>
                       <button
@@ -1497,9 +1506,10 @@ function AgentWorkspaceSession({
                           void handleExtractLink(inputDescription);
                         }}
                         disabled={isExtractingLink}
-                        className="agent-btn-press px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs transition cursor-pointer shadow-xs"
+                        data-tone="primary"
+                        className="req-evidence-btn"
                       >
-                        {isExtractingLink ? t("解析中...", "Extracting...") : t("一键解析填入", "Auto-Extract Now")}
+                        <span>{isExtractingLink ? t("解析中...", "Extracting...") : t("一键解析填入", "Auto-Extract Now")}</span>
                       </button>
                     </div>
                   )}
@@ -1511,7 +1521,7 @@ function AgentWorkspaceSession({
                       setInputDescription(e.target.value);
                     }}
                     onKeyDown={(e) => {
-                          if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+                      if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
                       if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
                         e.preventDefault();
                         handleSubmitJobSetup();
@@ -1519,275 +1529,303 @@ function AgentWorkspaceSession({
                     }}
                     aria-label={t("岗位链接或 JD 原文", "Job link or description")}
                     rows={4}
-                    placeholder={t("请在此粘贴招聘 JD 的职责描述、任职要求与福利待遇... (支持快捷键 ⌘+Enter 快速开始分析)", "Paste job description, requirements and responsibilities here... (⌘+Enter to submit)")}
-                    className={`w-full p-3.5 rounded-2xl border text-xs font-mono leading-relaxed focus:border-emerald-500/80 focus:outline-none focus:ring-1 focus:ring-emerald-500/20 resize-y transition ${
-                      isDark
-                        ? "border-[var(--ui-border,#484b58)] bg-[var(--ui-input,#22232a)] text-[var(--ui-text,#edeef4)] placeholder:text-[var(--ui-text-muted,#a7adbd)]"
-                        : "border-slate-200 bg-white text-slate-800 placeholder-slate-400 shadow-2xs"
-                    }`}
+                    placeholder={t("请在此粘贴招聘 JD 的职责描述、任职要求与福利待遇…（按 ⌘+Enter 快速开始分析）", "Paste job description, requirements and responsibilities here… (⌘+Enter to submit)")}
+                    className="advisor-jd-textarea"
                   />
                 </div>
+
                 {evidencePanel}
+
                 <details open={isExtractingLink || Boolean(linkError) || undefined} className="advisor-job-options">
-                  <summary>{t("岗位字段与来源导入", "Job fields and source import")}</summary>
-                  <button type="button" className="studio-button" aria-expanded={setupSummaryOpen}
-                    onClick={() => { setSetupSummaryOpen(!setupSummaryOpen); setMobilePane(setupSummaryOpen ? "material" : "result"); }}>
-                    {t("岗位摘要与范例", "Job summary and examples")}
-                  </button>
-                {/* ── Link Import Panel ── */}
-                {isLinkInputOpen && (
-                  <div
-                    className={`p-3.5 rounded-xl border space-y-2.5 ${
-                      isDark
-                        ? "bg-[var(--ui-surface-soft,#363842)] border-[var(--ui-border,#484b58)]"
-                        : "bg-slate-50 border-slate-200"
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <label className={`text-[11px] font-medium ${isDark ? "text-[var(--ui-text-secondary,#c7cad4)]" : "text-slate-600"}`}>
-                        {t("岗位链接或分享文字", "Job link or share text")}
-                      </label>
-                      <button
-                        type="button"
-                        onClick={() => void handlePasteClipboard()}
-                        className={`text-[11px] px-2 py-0.5 rounded-md border cursor-pointer ${
-                          isDark
-                            ? "border-[var(--ui-border,#484b58)] text-[var(--ui-text-muted,#a7adbd)] hover:text-white"
-                            : "border-slate-200 text-slate-600 hover:text-slate-900 bg-white"
-                        }`}
-                      >
-                        {t("粘贴", "Paste")}
-                      </button>
-                    </div>
-                    <textarea
-                      rows={2}
-                      value={linkInputValue}
-                      onChange={(e) => {
-                        cancelIntake();
-                        setLinkInputValue(e.target.value);
-                      }}
-                      onKeyDown={(e) => {
-                          if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
-                        if (e.key === "Enter" && !e.shiftKey && !isExtractingLink) {
-                          e.preventDefault();
-                          void handleExtractLink();
-                        }
-                      }}
-                      placeholder={t("粘贴 BOSS直聘 / 猎聘 / 51JOB / LinkedIn 岗位链接，或微信/APP分享的完整文字...", "Paste job link or share message...")}
-                      className={`w-full p-2.5 rounded-lg border text-xs focus:outline-none transition resize-none leading-relaxed font-mono ${
-                        isDark
-                          ? "bg-[var(--ui-input,#22232a)] border-[var(--ui-border,#484b58)] text-[var(--ui-text,#edeef4)] placeholder:text-[var(--ui-text-muted,#a7adbd)] focus:border-emerald-500"
-                          : "bg-white border-slate-200 text-slate-900 placeholder-slate-400 focus:border-emerald-600"
-                      }`}
-                    />
-                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
-                      <button
-                        type="button"
-                        disabled={isExtractingLink || !linkInputValue.trim()}
-                        onClick={() => void handleExtractLink()}
-                        className="agent-btn-press inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition disabled:opacity-40 cursor-pointer"
-                      >
-                        {isExtractingLink ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} />}
-                        <span>
-                          {isExtractingLink
-                            ? extractingStepMessage
-                              ? t("读取中...", "Reading...")
-                              : t("解析中...", "Extracting...")
-                            : t("读取并自动填入", "Extract & Fill")}
+                  <summary>
+                    <span className="req-disclosure-lead">
+                      <span className="req-disclosure-icon" aria-hidden="true">
+                        <SlidersHorizontal size={14} />
+                      </span>
+                      <span className="req-disclosure-title-group">
+                        <span className="req-disclosure-title">
+                          {t("岗位字段与来源导入", "Job fields and source import")}
                         </span>
-                      </button>
-                      <button type="button" disabled={isExtractingLink||!linkInputValue.trim()} onClick={()=>void handleExtractLink(undefined,undefined,true)}
-                        className="agent-btn-press inline-flex items-center gap-1.5 rounded-lg border border-emerald-600/40 px-3 py-2 text-xs font-medium disabled:opacity-40">
-                        {t("授权模型提取并填入", "Authorize model extraction & fill")}
-                      </button>
-                      {browserReadingAvailable && <button
+                        {(inputTitle.trim() || inputCompany.trim()) && (
+                          <span className="req-disclosure-subtitle" aria-hidden="true">
+                            {[inputCompany.trim(), inputTitle.trim()].filter(Boolean).join(" · ")}
+                          </span>
+                        )}
+                      </span>
+                    </span>
+                    <span className="req-disclosure-trail" aria-hidden="true">
+                      <span className="req-disclosure-pill">
+                        {t(
+                          `已填 ${[inputTitle, inputCompany, inputSalary, inputLocation].filter(v => v.trim()).length}/4`,
+                          `${[inputTitle, inputCompany, inputSalary, inputLocation].filter(v => v.trim()).length}/4 filled`,
+                        )}
+                      </span>
+                      <span className="req-disclosure-chevron">
+                        <ChevronDown size={15} />
+                      </span>
+                    </span>
+                  </summary>
+
+                  <div className="advisor-job-options-body">
+                    <div className="advisor-job-options-toolbar">
+                      <p className="advisor-job-options-hint">
+                        {t("粘贴招聘页链接自动提取，或手动补充岗位结构化信息。", "Paste a job URL to auto-extract, or fill structured role metadata manually.")}
+                      </p>
+                      <button
                         type="button"
-                        disabled={isExtractingLink || !linkInputValue.trim()}
-                        onClick={() => void handleExtractLink(undefined, "auto-browser")}
-                        className={`text-[11px] underline-offset-2 hover:underline disabled:opacity-40 cursor-pointer bg-transparent border-0 p-0 ${
-                          isDark ? "text-[var(--ui-text-muted,#a7adbd)] hover:text-emerald-300" : "text-slate-500 hover:text-emerald-700"
-                        }`}
+                        className="req-evidence-btn"
+                        data-tone={setupSummaryOpen ? "primary" : undefined}
+                        aria-expanded={setupSummaryOpen}
+                        onClick={() => {
+                          setSetupSummaryOpen(!setupSummaryOpen);
+                          setMobilePane(setupSummaryOpen ? "material" : "result");
+                        }}
                       >
-                        {t("用浏览器读取（验证码）", "Use browser (captcha)")}
-                      </button>}
+                        <PanelRightOpen size={13} aria-hidden="true" />
+                        <span>{t("岗位摘要与范例", "Job summary and examples")}</span>
+                      </button>
                     </div>
 
-                    {intakeTask&&<section aria-label={t("岗位字段提取任务", "Job field extraction task")} className="space-y-2 rounded-lg border border-emerald-600/25 p-3 text-xs">
-                      <p>{intakeTask.id} · {intakeTask.status} · {taskRuntime.label} · {t("根累计模型调用", "Root model calls")} {intakeTask.rootLedger?.usage.modelCalls??intakeTask.usage.modelCalls}</p>
-                      <details><summary>{t("完整来源、字段坐标与已有输出", "Complete source, field coordinates and output")}</summary><pre className="max-h-80 overflow-auto whitespace-pre-wrap break-words">{JSON.stringify({request:intakeTask.request,result:intakeTask.result,partialOutput:intakeTask.partialOutput,outputArtifacts:intakeTask.outputArtifacts},null,2)}</pre></details>
-                      {["paused","interrupted","budget_exhausted","failed"].includes(intakeTask.status)&&<>
-                        <label className="flex items-start gap-2"><input type="checkbox" checked={intakeResumeConsent} disabled={isExtractingLink} onChange={event=>setIntakeResumeConsent(event.target.checked)}/>{t("我已核对完整来源和当前底座，授权恢复原提取任务", "I reviewed the complete source and runtime and authorize resuming the original task")}</label>
-                        <button type="button" disabled={isExtractingLink||!intakeResumeConsent} onClick={()=>void resumeMetadata()} className="rounded-lg border px-3 py-2 disabled:opacity-40">{t("恢复原字段提取任务", "Resume original extraction task")}</button>
-                      </>}
-                      {intakeTask.status==="running"&&<button type="button" onClick={()=>{
-                        const version=++intakeVersion.current;intakeObserver.current?.abort();setIsExtractingLink(false);
-                        void defaultJdIntakeTaskClient.pause(intakeTask.id).then(task=>{if(version===intakeVersion.current)setIntakeTask(task);}).catch(failure=>{if(version===intakeVersion.current)setLinkError(failure instanceof Error?failure.message:"停止结果尚未确认，请核对原任务。");});
-                      }} className="rounded-lg border px-3 py-2">{t("停止字段提取", "Pause field extraction")}</button>}
-                    </section>}
-
-                    {isExtractingLink && extractingStepMessage && (
-                      <p className={`text-[11px] flex items-center gap-1.5 ${isDark ? "text-emerald-300" : "text-emerald-800"}`}>
-                        <Loader2 size={12} className="animate-spin shrink-0" />
-                        <span>{extractingStepMessage}</span>
-                      </p>
-                    )}
-
-                    {linkError && (
-                      <div
-                        className={`rounded-lg border px-3 py-2 text-[11px] space-y-2 ${
-                          isDark ? "border-rose-500/30 bg-rose-950/20 text-rose-200" : "border-rose-200 bg-rose-50 text-rose-800"
-                        }`}
-                      >
-                        <p className="leading-relaxed">{linkError}</p>
-                        <div className="flex flex-wrap items-center gap-2">
-                          {browserReadingAvailable && <button
-                            type="button"
-                            disabled={isExtractingLink}
-                            onClick={() => void handleExtractLink(undefined, "auto-browser")}
-                            className="agent-btn-press px-2 py-1 rounded-md bg-emerald-600 text-white text-[11px] font-semibold cursor-pointer disabled:opacity-50"
-                          >
-                            {t("重试（浏览器）", "Retry in browser")}
-                          </button>}
-                          {extractUrlFromText(linkInputValue) && (
-                            <a
-                              href={extractUrlFromText(linkInputValue)!}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className={`px-2 py-1 rounded-md border text-[11px] cursor-pointer ${
-                                isDark ? "border-[var(--ui-border,#484b58)]" : "border-slate-200 bg-white"
-                              }`}
-                            >
-                              {t("打开原页", "Open page")}
-                            </a>
-                          )}
+                    {/* ── Link Import Panel ── */}
+                    {isLinkInputOpen && (
+                      <div className="advisor-link-import-card">
+                        <div className="advisor-field-head">
+                          <label className="advisor-field-label">
+                            <span>{t("岗位链接或分享文字", "Job link or share text")}</span>
+                          </label>
                           <button
                             type="button"
-                            disabled={isExtractingLink}
-                            onClick={() => void handlePasteClipboardAndExtract()}
-                            className={`px-2 py-1 rounded-md border text-[11px] cursor-pointer disabled:opacity-50 ${
-                              isDark ? "border-[var(--ui-border,#484b58)]" : "border-slate-200 bg-white"
-                            }`}
+                            onClick={() => void handlePasteClipboard()}
+                            className="advisor-paste-btn"
                           >
-                            {t("读取剪贴板文字并提取", "Extract from clipboard")}
+                            <Copy size={11} aria-hidden="true" />
+                            <span>{t("粘贴", "Paste")}</span>
                           </button>
                         </div>
+                        <textarea
+                          rows={2}
+                          value={linkInputValue}
+                          onChange={(e) => {
+                            cancelIntake();
+                            setLinkInputValue(e.target.value);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+                            if (e.key === "Enter" && !e.shiftKey && !isExtractingLink) {
+                              e.preventDefault();
+                              void handleExtractLink();
+                            }
+                          }}
+                          placeholder={t("粘贴 BOSS直聘 / 猎聘 / 51JOB / LinkedIn 岗位链接，或微信/APP分享的完整文字...", "Paste job link or share message...")}
+                          className="advisor-link-textarea"
+                        />
+                        <div className="req-evidence-actions">
+                          <button
+                            type="button"
+                            disabled={isExtractingLink || !linkInputValue.trim()}
+                            onClick={() => void handleExtractLink()}
+                            data-tone="primary"
+                            className="req-evidence-btn"
+                          >
+                            {isExtractingLink ? <Loader2 size={13} className="animate-spin" aria-hidden="true" /> : <Sparkles size={13} aria-hidden="true" />}
+                            <span>
+                              {isExtractingLink
+                                ? extractingStepMessage
+                                  ? t("读取中...", "Reading...")
+                                  : t("解析中...", "Extracting...")
+                                : t("读取并自动填入", "Extract & Fill")}
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isExtractingLink || !linkInputValue.trim()}
+                            onClick={() => void handleExtractLink(undefined, undefined, true)}
+                            className="req-evidence-btn"
+                          >
+                            <span>{t("授权模型提取并填入", "Authorize model extraction & fill")}</span>
+                          </button>
+                          {browserReadingAvailable && (
+                            <button
+                              type="button"
+                              disabled={isExtractingLink || !linkInputValue.trim()}
+                              onClick={() => void handleExtractLink(undefined, "auto-browser")}
+                              className="req-evidence-btn"
+                              style={{ borderStyle: "dashed" }}
+                            >
+                              <span>{t("用浏览器读取（验证码）", "Use browser (captcha)")}</span>
+                            </button>
+                          )}
+                        </div>
+
+                        {intakeTask && (
+                          <section aria-label={t("岗位字段提取任务", "Job field extraction task")} className="space-y-2 rounded-lg border border-[var(--ui-border)] p-3 text-xs">
+                            <p>{intakeTask.id} · {intakeTask.status} · {taskRuntime.label} · {t("根累计模型调用", "Root model calls")} {intakeTask.rootLedger?.usage.modelCalls ?? intakeTask.usage.modelCalls}</p>
+                            <details>
+                              <summary>{t("完整来源、字段坐标与已有输出", "Complete source, field coordinates and output")}</summary>
+                              <pre className="max-h-80 overflow-auto whitespace-pre-wrap break-words">{JSON.stringify({ request: intakeTask.request, result: intakeTask.result, partialOutput: intakeTask.partialOutput, outputArtifacts: intakeTask.outputArtifacts }, null, 2)}</pre>
+                            </details>
+                            {["paused", "interrupted", "budget_exhausted", "failed"].includes(intakeTask.status) && (
+                              <>
+                                <label className="flex items-start gap-2">
+                                  <input type="checkbox" checked={intakeResumeConsent} disabled={isExtractingLink} onChange={event => setIntakeResumeConsent(event.target.checked)} />
+                                  {t("我已核对完整来源和当前底座，授权恢复原提取任务", "I reviewed the complete source and runtime and authorize resuming the original task")}
+                                </label>
+                                <button type="button" disabled={isExtractingLink || !intakeResumeConsent} onClick={() => void resumeMetadata()} className="req-evidence-btn">
+                                  <span>{t("恢复原字段提取任务", "Resume original extraction task")}</span>
+                                </button>
+                              </>
+                            )}
+                            {intakeTask.status === "running" && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const version = ++intakeVersion.current;
+                                  intakeObserver.current?.abort();
+                                  setIsExtractingLink(false);
+                                  void defaultJdIntakeTaskClient.pause(intakeTask.id)
+                                    .then(task => { if (version === intakeVersion.current) setIntakeTask(task); })
+                                    .catch(failure => { if (version === intakeVersion.current) setLinkError(failure instanceof Error ? failure.message : "停止结果尚未确认，请核对原任务。"); });
+                                }}
+                                className="req-evidence-btn"
+                              >
+                                <span>{t("停止字段提取", "Pause field extraction")}</span>
+                              </button>
+                            )}
+                          </section>
+                        )}
+
+                        {isExtractingLink && extractingStepMessage && (
+                          <p className="text-[11.5px] flex items-center gap-1.5" style={{ color: "var(--ui-accent)" }}>
+                            <Loader2 size={12} className="animate-spin shrink-0" aria-hidden="true" />
+                            <span>{extractingStepMessage}</span>
+                          </p>
+                        )}
+
+                        {linkError && (
+                          <div className="req-evidence-error space-y-2">
+                            <p className="leading-relaxed m-0">{linkError}</p>
+                            <div className="req-evidence-actions">
+                              {browserReadingAvailable && (
+                                <button
+                                  type="button"
+                                  disabled={isExtractingLink}
+                                  onClick={() => void handleExtractLink(undefined, "auto-browser")}
+                                  data-tone="primary"
+                                  className="req-evidence-btn"
+                                >
+                                  <span>{t("重试（浏览器）", "Retry in browser")}</span>
+                                </button>
+                              )}
+                              {extractUrlFromText(linkInputValue) && (
+                                <a
+                                  href={extractUrlFromText(linkInputValue)!}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="req-evidence-btn"
+                                  style={{ textDecoration: "none" }}
+                                >
+                                  <span>{t("打开原页", "Open page")}</span>
+                                </a>
+                              )}
+                              <button
+                                type="button"
+                                disabled={isExtractingLink}
+                                onClick={() => void handlePasteClipboardAndExtract()}
+                                className="req-evidence-btn"
+                              >
+                                <span>{t("读取剪贴板文字并提取", "Extract from clipboard")}</span>
+                              </button>
+                            </div>
+                          </div>
+                        )}
+
+                        {linkSuccessNotice && (
+                          <p className="text-[11.5px] flex items-center gap-1.5 m-0" style={{ color: "var(--bm-emerald, #10b981)" }}>
+                            <CheckCircle2 size={13} className="shrink-0" aria-hidden="true" />
+                            <span>{linkSuccessNotice}</span>
+                          </p>
+                        )}
                       </div>
                     )}
 
-                    {linkSuccessNotice && (
-                      <p className={`text-[11px] flex items-center gap-1.5 ${isDark ? "text-emerald-300" : "text-emerald-800"}`}>
-                        <CheckCircle2 size={13} className="shrink-0" />
-                        <span>{linkSuccessNotice}</span>
-                      </p>
-                    )}
-                  </div>
-                )}
-
-                {/* 2-column Metadata Grid */}
-                <div className="grid grid-cols-2 gap-3 text-xs">
-                  <div>
-                    <div className="flex items-center justify-between mb-1.5">
-                      <label className={`block text-[11px] font-medium ${isDark ? "text-[var(--ui-text-secondary,#c7cad4)]" : "text-slate-600"}`}>
-                        {t("职位名称", "Job Title")}
-                      </label>
+                    {/* 2-column Metadata Grid */}
+                    <div className="advisor-meta-grid">
+                      <div className="req-evidence-field">
+                        <label className="advisor-field-label">
+                          <span>{t("职位名称", "Job Title")}</span>
+                        </label>
+                        <input
+                          type="text"
+                          value={inputTitle}
+                          onChange={(e) => {
+                            cancelIntake();
+                            setInputTitle(e.target.value);
+                          }}
+                          placeholder={t("例如：资深前端工程师 / 架构师", "e.g. Senior Frontend Engineer")}
+                          className="advisor-meta-input"
+                        />
+                      </div>
+                      <div className="req-evidence-field">
+                        <label className="advisor-field-label">
+                          <span>{t("目标公司", "Company")}</span>
+                        </label>
+                        <input
+                          type="text"
+                          value={inputCompany}
+                          onChange={(e) => {
+                            cancelIntake();
+                            setInputCompany(e.target.value);
+                          }}
+                          placeholder={t("例如：字节跳动 / 腾讯 / 创新企业", "e.g. Acme Inc.")}
+                          className="advisor-meta-input"
+                        />
+                      </div>
+                      <div className="req-evidence-field">
+                        <label className="advisor-field-label">
+                          <span>{t("薪资范围", "Salary")}</span>
+                          <span className="advisor-field-badge" data-muted="true">{t("选填", "Optional")}</span>
+                        </label>
+                        <input
+                          type="text"
+                          value={inputSalary}
+                          onChange={(e) => {
+                            cancelIntake();
+                            setInputSalary(e.target.value);
+                          }}
+                          placeholder={t("例如：35k-50k · 16薪", "e.g. 35k-50k")}
+                          className="advisor-meta-input"
+                        />
+                      </div>
+                      <div className="req-evidence-field">
+                        <label className="advisor-field-label">
+                          <span>{t("工作地点", "Location")}</span>
+                          <span className="advisor-field-badge" data-muted="true">{t("选填", "Optional")}</span>
+                        </label>
+                        <input
+                          type="text"
+                          value={inputLocation}
+                          onChange={(e) => {
+                            cancelIntake();
+                            setInputLocation(e.target.value);
+                          }}
+                          placeholder={t("例如：上海 / 远程", "e.g. Shanghai / Remote")}
+                          className="advisor-meta-input"
+                        />
+                      </div>
                     </div>
-                    <input
-                      type="text"
-                      value={inputTitle}
-                      onChange={(e) => {
-                        cancelIntake();
-                        setInputTitle(e.target.value);
-                      }}
-                      placeholder={t("例如：资深前端工程师 / 架构师", "e.g. Senior Frontend Engineer")}
-                      className={`w-full px-3.5 py-2 rounded-xl border text-xs focus:border-emerald-500/80 focus:outline-none focus:ring-1 focus:ring-emerald-500/20 transition ${
-                        isDark
-                          ? "border-[var(--ui-border,#484b58)] bg-[var(--ui-input,#22232a)] text-[var(--ui-text,#edeef4)] placeholder:text-[var(--ui-text-muted,#a7adbd)]"
-                          : "border-slate-200 bg-white text-slate-900 placeholder-slate-400 shadow-2xs"
-                      }`}
-                    />
                   </div>
-                  <div>
-                    <div className="flex items-center justify-between mb-1.5">
-                      <label className={`block text-[11px] font-medium ${isDark ? "text-[var(--ui-text-secondary,#c7cad4)]" : "text-slate-600"}`}>
-                        {t("目标公司", "Company")}
-                      </label>
-                    </div>
-                    <input
-                      type="text"
-                      value={inputCompany}
-                      onChange={(e) => {
-                        cancelIntake();
-                        setInputCompany(e.target.value);
-                      }}
-                      placeholder={t("例如：字节跳动 / 腾讯 / 创新企业", "e.g. Acme Inc.")}
-                      className={`w-full px-3.5 py-2 rounded-xl border text-xs focus:border-emerald-500/80 focus:outline-none focus:ring-1 focus:ring-emerald-500/20 transition ${
-                        isDark
-                          ? "border-[var(--ui-border,#484b58)] bg-[var(--ui-input,#22232a)] text-[var(--ui-text,#edeef4)] placeholder:text-[var(--ui-text-muted,#a7adbd)]"
-                          : "border-slate-200 bg-white text-slate-900 placeholder-slate-400 shadow-2xs"
-                      }`}
-                    />
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-2 gap-3 text-xs">
-                  <div>
-                    <div className="flex items-center justify-between mb-1.5">
-                      <label className={`block text-[11px] font-medium ${isDark ? "text-[var(--ui-text-secondary,#c7cad4)]" : "text-slate-600"}`}>
-                        {t("薪资范围 (选填)", "Salary (Optional)")}
-                      </label>
-                    </div>
-                    <input
-                      type="text"
-                      value={inputSalary}
-                      onChange={(e) => {
-                        cancelIntake();
-                        setInputSalary(e.target.value);
-                      }}
-                      placeholder={t("例如：35k-50k · 16薪", "e.g. 35k-50k")}
-                      className={`w-full px-3.5 py-2 rounded-xl border text-xs focus:border-emerald-500/80 focus:outline-none focus:ring-1 focus:ring-emerald-500/20 transition ${
-                        isDark
-                          ? "border-[var(--ui-border,#484b58)] bg-[var(--ui-input,#22232a)] text-[var(--ui-text,#edeef4)] placeholder:text-[var(--ui-text-muted,#a7adbd)]"
-                          : "border-slate-200 bg-white text-slate-900 placeholder-slate-400 shadow-2xs"
-                      }`}
-                    />
-                  </div>
-                  <div>
-                    <div className="flex items-center justify-between mb-1.5">
-                      <label className={`block text-[11px] font-medium ${isDark ? "text-[var(--ui-text-secondary,#c7cad4)]" : "text-slate-600"}`}>
-                        {t("工作地点 (选填)", "Location (Optional)")}
-                      </label>
-                    </div>
-                    <input
-                      type="text"
-                      value={inputLocation}
-                      onChange={(e) => {
-                        cancelIntake();
-                        setInputLocation(e.target.value);
-                      }}
-                      placeholder={t("例如：上海 / 远程", "e.g. Shanghai / Remote")}
-                      className={`w-full px-3.5 py-2 rounded-xl border text-xs focus:border-emerald-500/80 focus:outline-none focus:ring-1 focus:ring-emerald-500/20 transition ${
-                        isDark
-                          ? "border-[var(--ui-border,#484b58)] bg-[var(--ui-input,#22232a)] text-[var(--ui-text,#edeef4)] placeholder:text-[var(--ui-text-muted,#a7adbd)]"
-                          : "border-slate-200 bg-white text-slate-900 placeholder-slate-400 shadow-2xs"
-                      }`}
-                    />
-                  </div>
-                </div>
-
-
                 </details>
-
               </div>
 
               {/* Bottom Sticky Action Footer */}
-              <div
-                className={`advisor-setup-footer p-4 border-t shrink-0 flex items-center justify-between ${
-                  isDark ? "bg-[var(--ui-surface-raised,#2e3038)] border-[var(--ui-border,#484b58)]" : "bg-slate-50/90 border-slate-200"
-                }`}
-              >
-                <div className={`text-[11px] flex items-center gap-1.5 ${isDark ? "text-slate-400" : "text-slate-500"}`}>
-                  <Sparkles size={13} className="text-emerald-500" />
-                  <span>{t("按 ⌘+Enter (Ctrl+Enter) 快速提交分析", "Press ⌘+Enter to start")}</span>
+              <div className="advisor-setup-footer shrink-0">
+                <div className="advisor-shortcut-hint">
+                  <Sparkles size={13} aria-hidden="true" />
+                  <span>{t("按", "Press")}</span>
+                  <kbd className="advisor-kbd">⌘</kbd>
+                  <span>+</span>
+                  <kbd className="advisor-kbd">Enter</kbd>
+                  <span>{t("快速提交分析", "to submit")}</span>
                 </div>
 
                 <div className="flex items-center gap-2">
@@ -1795,13 +1833,9 @@ function AgentWorkspaceSession({
                     <button
                       type="button"
                       onClick={handleCancelJobEdit}
-                      className={`agent-btn-press px-3.5 py-2 rounded-xl border text-xs font-semibold cursor-pointer transition ${
-                        isDark
-                          ? "text-[var(--ui-text-secondary,#c5c8d6)] hover:text-white border-[var(--ui-border,#484b58)] bg-[var(--ui-surface-soft,#363842)] hover:bg-[var(--ui-hover,#363842)]"
-                          : "text-slate-700 hover:text-slate-900 border-slate-200 bg-white hover:bg-slate-50 shadow-2xs"
-                      }`}
+                      className="req-evidence-btn"
                     >
-                      {t("取消修改", "Cancel")}
+                      <span>{t("取消修改", "Cancel")}</span>
                     </button>
                   )}
 
@@ -1812,8 +1846,8 @@ function AgentWorkspaceSession({
                     className={`agent-btn-press inline-flex items-center gap-2 px-5 py-2.5 rounded-full text-xs font-semibold disabled:cursor-not-allowed cursor-pointer ${
                       loading || !inputDescription.trim()
                         ? isDark
-                          ? "bg-slate-800/90 border border-slate-600/80 text-slate-200 disabled:opacity-100"
-                          : "bg-slate-100 border border-slate-300 text-slate-700 disabled:opacity-100"
+                          ? "bg-[var(--ui-surface-soft,#232936)] border border-[var(--ui-border,#262f3d)] text-[var(--ui-text-muted,#94a3b8)] disabled:opacity-100"
+                          : "bg-[var(--ui-surface-soft,#e5ecf6)] border border-[var(--ui-border,#d5dfec)] text-[var(--ui-text-muted,#52627a)] disabled:opacity-100"
                         : "bm-pill-cta"
                     }`}
                   >
@@ -2329,9 +2363,9 @@ function AgentWorkspaceSession({
                     </div>}
 
                     {/* Composer Footer Actions */}
-                    <div className="flex items-center justify-between pt-1 border-t border-slate-100 dark:border-slate-800/80">
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-slate-100 dark:border-slate-800/80">
                       <div className="flex min-w-0 items-center gap-1.5 text-[11px] select-none">
-                        <button type="button" disabled={chatLoading || readingChatImages || pendingAttachments.length >= MAX_CHAT_IMAGES} onClick={() => chatImageInputRef.current?.click()} title={t("添加原始图片（最多 3 张，单张不超过 2 MB，不压缩）", "Attach original images (up to 3, at most 2 MB each, no compression)")} className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border transition-colors duration-150 disabled:opacity-40 ${isDark ? "border-[var(--ui-border,#484b58)] text-[var(--ui-text-secondary,#c7cad4)] hover:border-emerald-500/40 hover:text-emerald-300" : "border-slate-200 text-slate-600 hover:border-emerald-300 hover:text-emerald-700"}`} aria-label={t("上传图片", "Upload image")}><ImagePlus size={15} /></button>
+                        <button type="button" disabled={chatLoading || readingChatImages || pendingAttachments.length >= MAX_CHAT_IMAGES} onClick={() => chatImageInputRef.current?.click()} title={t("添加原始图片（最多 3 张，单张不超过 2 MB，不压缩）", "Attach original images (up to 3, at most 2 MB each, no compression)")} className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border transition-colors duration-150 disabled:opacity-40 ${isDark ? "border-[var(--ui-border,#484b58)] text-[var(--ui-text-secondary,#c7cad4)] hover:border-emerald-500/40 hover:text-emerald-300" : "border-slate-200 text-slate-600 hover:border-emerald-300 hover:text-emerald-700"}`} aria-label={t("上传图片", "Upload image")}><ImagePlus size={15} /></button>
                         <div className="min-w-0">
                           <div className="flex items-center gap-1.5">
                             <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500 shadow-[0_0_6px_#10b981] animate-pulse" />
@@ -2339,7 +2373,7 @@ function AgentWorkspaceSession({
                             <span className="text-slate-300 dark:text-slate-600 hidden sm:inline">|</span>
                             <span className="text-slate-400 dark:text-slate-400 text-[10px] hidden sm:inline">{t("Enter 发送 · Shift+Enter 换行", "Enter to send, Shift+Enter for newline")}</span>
                           </div>
-                          <span className="mt-0.5 block max-w-[38rem] text-[10px] leading-4 text-slate-400">{shareResumeForEditing
+                          <span className="mt-0.5 hidden sm:block max-w-[38rem] text-[10px] leading-4 text-slate-400">{shareResumeForEditing
                             ? t("本次还会发送当前简历视图中可见的个人简介、技能与经历要点，以生成可核验的修改建议；不发送姓名、邮箱、电话、头像或全文。", "This request also shares the visible headline, skills and experience claims from the current resume view for grounded edits. Name, email, phone, photo and the full resume are excluded.")
                             : t("发送时会将对话内容、当前岗位，以及对话中的引用/图片发送给所选模型服务商；简历字段默认不共享，除非你明确开启上方开关或附加选中文字。", "Sending shares this conversation, current job and quoted text/images with the selected model provider. Resume fields are excluded unless you enable the switch above or attach selected text.")}</span>
                         </div>

@@ -38,18 +38,17 @@
 .chatgpt-agent-card-wrap .siwc-connection {
   width: 100%;
   padding: 18px 20px;
-  border: 1px solid color-mix(in srgb, var(--color-ink, #0f172a) 9%, transparent);
+  border: 1px solid var(--ui-border);
   border-radius: 16px;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04),
-    0 8px 24px -16px rgba(15, 23, 42, 0.14),
-    inset 0 1px 0 rgba(255, 255, 255, 0.8);
+  background: var(--ui-surface);
+  box-shadow: var(--bm-highlight-top, none), var(--bm-shadow-card, 0 1px 2px color-mix(in srgb, var(--ui-text) 5%, transparent));
 }
 
-:root[data-theme="dark"] .chatgpt-agent-card-wrap .siwc-connection,
-:root[data-theme="dark"] .chatgpt-agent-fields {
-  background: linear-gradient(rgba(255, 255, 255, 0.035), rgba(255, 255, 255, 0.035)) #1e2028;
-  border-color: rgba(255, 255, 255, 0.1);
-  box-shadow: 0 8px 24px -16px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+html[data-theme="dark"] .chatgpt-agent-card-wrap .siwc-connection,
+html[data-theme="dark"] .chatgpt-agent-fields {
+  background: var(--ui-surface-raised);
+  border-color: var(--ui-border);
+  box-shadow: var(--bm-highlight-top, inset 0 1px 0 rgba(255, 255, 255, 0.08)), 0 8px 24px -16px rgba(0, 0, 0, 0.45);
 }
 
 .chatgpt-agent-card-wrap .siwc-continue {
@@ -69,25 +68,19 @@
   justify-content: space-between;
   gap: 8px;
   padding: 10px 12px;
-  border: 1px solid color-mix(in srgb, #2366d1 28%, var(--color-line, #e5e7eb));
+  border: 1px solid var(--ui-info-border);
   border-radius: 12px;
-  background: color-mix(in srgb, #e5f3ff 45%, var(--color-panel, #ffffff));
-}
-
-:root[data-theme="dark"] .chatgpt-agent-waiting-bar,
-:root[data-theme="dark"] .chatgpt-agent-pending {
-  background: rgba(56, 139, 253, 0.12);
+  background: var(--ui-info-soft);
+  color: var(--ui-info);
 }
 
 .chatgpt-agent-fields {
   display: flex;
   flex-direction: column;
-  border: 1px solid color-mix(in srgb, var(--color-ink, #0f172a) 9%, transparent);
+  border: 1px solid var(--ui-border);
   border-radius: 16px;
-  background: var(--color-panel, #ffffff);
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04),
-    0 8px 24px -16px rgba(15, 23, 42, 0.12),
-    inset 0 1px 0 rgba(255, 255, 255, 0.8);
+  background: var(--ui-surface);
+  box-shadow: var(--bm-highlight-top, none), var(--bm-shadow-card, 0 1px 2px color-mix(in srgb, var(--ui-text) 5%, transparent));
   overflow: hidden;
 }
 
@@ -100,7 +93,7 @@
 }
 
 .chatgpt-agent-field-item + .chatgpt-agent-field-item {
-  border-top: 1px solid color-mix(in srgb, var(--color-ink, #0f172a) 7%, transparent);
+  border-top: 1px solid var(--ui-border);
 }
 
 .chatgpt-agent-field-label {
@@ -109,13 +102,13 @@
   gap: 7px;
   font-size: 13px;
   font-weight: 550;
-  color: var(--color-ink, #0d0d0d);
+  color: var(--ui-text);
 }
 
 .chatgpt-agent-field-label svg,
 .chatgpt-agent-select-chevron {
   flex: none;
-  color: var(--color-ink-muted, #5d5d5d);
+  color: var(--ui-text-muted);
 }
 
 .chatgpt-agent-field-row {
@@ -149,28 +142,25 @@
   min-width: 0;
   height: 36px;
   padding: 0 34px 0 12px;
-  border: 1px solid color-mix(in srgb, var(--color-ink, #0f172a) 11%, transparent);
+  border: 1px solid var(--ui-border);
   border-radius: 10px;
-  background-color: color-mix(in srgb, var(--color-ink, #0f172a) 2.2%, var(--color-panel, #ffffff));
-  color: var(--color-ink, #0d0d0d);
+  background-color: var(--ui-input, var(--ui-surface-raised));
+  color: var(--ui-text);
   font: inherit;
   font-size: 13px;
   font-weight: 500;
   text-overflow: ellipsis;
-  transition: background-color 150ms ease, border-color 150ms ease, box-shadow 150ms ease;
+  transition: background-color 150ms cubic-bezier(0.23, 1, 0.32, 1), border-color 150ms ease, box-shadow 150ms ease;
 }
 
-:root[data-theme="dark"] .chatgpt-agent-fields select {
+html[data-theme="dark"] .chatgpt-agent-fields select {
   color-scheme: dark;
-  background-color: rgba(255, 255, 255, 0.05);
-  border-color: rgba(255, 255, 255, 0.13);
-  color: #f3f4f6;
 }
 
 .chatgpt-agent-controls .chatgpt-agent-fields select:focus-visible {
-  border-color: var(--siwc-color-focus, #2366d1);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--siwc-color-focus, #2366d1) 16%, transparent);
-  outline: 1px solid var(--siwc-color-focus, #2366d1);
+  border-color: var(--ui-focus, var(--ui-accent));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ui-focus, var(--ui-accent)) 16%, transparent);
+  outline: 1px solid var(--ui-focus, var(--ui-accent));
   outline-offset: 0;
 }
 
@@ -185,39 +175,33 @@
   flex: none;
   font: inherit;
   font-size: 12.5px;
-  font-weight: 500;
-  border: 1px solid var(--color-line, rgba(15, 23, 42, 0.14));
+  font-weight: 540;
+  border: 1px solid var(--ui-border);
   border-radius: 10px;
-  color: var(--color-ink, #0d0d0d);
-  background: var(--color-panel, #ffffff);
+  color: var(--ui-text);
+  background: var(--ui-surface);
   padding: 0 12px;
   height: 36px;
   cursor: pointer;
   white-space: nowrap;
-  transition: background-color 130ms ease, transform 130ms cubic-bezier(0.23, 1, 0.32, 1);
+  box-shadow: var(--bm-highlight-top, none);
+  transition: background-color 140ms cubic-bezier(0.23, 1, 0.32, 1), border-color 140ms ease, transform 120ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 .chatgpt-agent-inline-btn {
   min-width: 98px;
   gap: 6px;
-  font-weight: 550;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04), inset 0 1px 0 rgba(255, 255, 255, 0.8);
-  transition: background-color 150ms ease, border-color 150ms ease,
-    transform 140ms cubic-bezier(0.23, 1, 0.32, 1);
+  font-weight: 560;
   text-decoration: none;
 }
 
-:root[data-theme="dark"] .chatgpt-agent-inline-btn,
-:root[data-theme="dark"] .chatgpt-agent-actions button,
-:root[data-theme="dark"] .chatgpt-agent-pending button,
-:root[data-theme="dark"] .chatgpt-agent-welcome button {
-  background: rgba(255, 255, 255, 0.06);
-  border-color: rgba(255, 255, 255, 0.14);
-  color: #f3f4f6;
-}
-
-:root[data-theme="dark"] .chatgpt-agent-inline-btn {
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+html[data-theme="dark"] .chatgpt-agent-inline-btn,
+html[data-theme="dark"] .chatgpt-agent-actions button,
+html[data-theme="dark"] .chatgpt-agent-pending button,
+html[data-theme="dark"] .chatgpt-agent-welcome button {
+  background: var(--ui-surface-soft);
+  border-color: var(--ui-border);
+  color: var(--ui-text);
 }
 
 @media (hover: hover) and (pointer: fine) {
@@ -226,23 +210,23 @@
   .chatgpt-agent-pending button:hover:not(:disabled),
   .chatgpt-agent-welcome button:hover:not(:disabled),
   .chatgpt-agent-fields select:hover:not(:disabled) {
-    background-color: color-mix(in srgb, var(--color-ink, #0d0d0d) 5%, var(--color-panel, #ffffff));
+    background-color: var(--ui-hover);
   }
 
   .chatgpt-agent-inline-btn:hover:not(:disabled),
+  .chatgpt-agent-actions button:hover:not(:disabled),
+  .chatgpt-agent-pending button:hover:not(:disabled),
+  .chatgpt-agent-welcome button:hover:not(:disabled),
   .chatgpt-agent-fields select:hover:not(:disabled, :focus-visible) {
-    border-color: color-mix(in srgb, var(--color-ink, #0f172a) 21%, transparent);
-  }
-
-  :root[data-theme="dark"] .chatgpt-agent-inline-btn:hover:not(:disabled),
-  :root[data-theme="dark"] .chatgpt-agent-fields select:hover:not(:disabled) {
-    background-color: rgba(255, 255, 255, 0.085);
+    border-color: var(--ui-border-strong);
   }
 }
 
 .chatgpt-agent-inline-btn:active:not(:disabled),
-.chatgpt-agent-actions button:active:not(:disabled) {
-  transform: scale(0.97);
+.chatgpt-agent-actions button:active:not(:disabled),
+.chatgpt-agent-pending button:active:not(:disabled),
+.chatgpt-agent-welcome button:active:not(:disabled) {
+  transform: scale(0.98);
 }
 
 .chatgpt-agent-controls button:disabled,
@@ -252,7 +236,7 @@
 }
 
 .chatgpt-agent-controls :focus-visible {
-  outline: 2px solid var(--siwc-color-focus, #2366d1);
+  outline: 2px solid var(--ui-focus, var(--ui-accent));
   outline-offset: 2px;
 }
 
@@ -264,8 +248,10 @@
 
 .chatgpt-agent-controls [role="alert"]:not(.chatgpt-agent-notice) {
   padding: 9px 11px;
-  border: 1px solid color-mix(in srgb, #b75c46 40%, var(--color-line, #e5e7eb));
+  border: 1px solid var(--ui-danger-border);
   border-radius: 10px;
+  background: var(--ui-danger-soft);
+  color: var(--ui-danger);
 }
 
 .chatgpt-agent-official-usage {
@@ -276,14 +262,16 @@
 
 .chatgpt-agent-usage-note {
   font-size: 11px;
-  color: var(--color-ink-muted, #6b7280);
+  font-variant-numeric: tabular-nums;
+  color: var(--ui-text-muted);
   line-height: 1.5;
 }
 
 .chatgpt-agent-welcome {
   padding: 12px;
-  border: 1px solid var(--siwc-color-focus, #2366d1);
+  border: 1px solid var(--ui-focus, var(--ui-accent));
   border-radius: 12px;
+  background: var(--ui-accent-soft);
   display: grid;
   gap: 8px;
 }
@@ -419,6 +407,7 @@
   border-radius: 8px;
   background: var(--notice-tint);
   font-size: 11px;
+  font-variant-numeric: tabular-nums;
 }
 
 .chatgpt-agent-notice svg {
@@ -489,13 +478,31 @@
     animation: none;
   }
 
+  .chatgpt-agent-fields select,
+  .chatgpt-agent-inline-btn,
+  .chatgpt-agent-actions button,
+  .chatgpt-agent-pending button,
+  .chatgpt-agent-welcome button,
   .chatgpt-agent-controls .chatgpt-agent-notice button.chatgpt-agent-notice__btn[type="button"],
   .agent-sidebar .chatgpt-agent-controls .chatgpt-agent-notice button.chatgpt-agent-notice__btn[type="button"] {
     transition: none;
   }
 
+  .chatgpt-agent-inline-btn:active,
+  .chatgpt-agent-actions button:active,
+  .chatgpt-agent-pending button:active,
+  .chatgpt-agent-welcome button:active,
   .chatgpt-agent-controls .chatgpt-agent-notice button.chatgpt-agent-notice__btn[type="button"]:active:not(:disabled),
   .agent-sidebar .chatgpt-agent-controls .chatgpt-agent-notice button.chatgpt-agent-notice__btn[type="button"]:active:not(:disabled) {
     transform: none;
   }
+}
+:is(html[data-reduce-motion="true"], html[data-reduced-motion="true"], .os-desktop[data-reduced-motion="true"]) :is(.chatgpt-agent-controls .chatgpt-agent-notice, .chatgpt-agent-controls .is-spinning) {
+  animation: none !important;
+}
+:is(html[data-reduce-motion="true"], html[data-reduced-motion="true"], .os-desktop[data-reduced-motion="true"]) :is(.chatgpt-agent-fields select, .chatgpt-agent-inline-btn, .chatgpt-agent-actions button, .chatgpt-agent-pending button, .chatgpt-agent-welcome button, .chatgpt-agent-controls .chatgpt-agent-notice button.chatgpt-agent-notice__btn[type="button"]) {
+  transition: none !important;
+}
+:is(html[data-reduce-motion="true"], html[data-reduced-motion="true"], .os-desktop[data-reduced-motion="true"]) :is(.chatgpt-agent-inline-btn:active, .chatgpt-agent-actions button:active, .chatgpt-agent-pending button:active, .chatgpt-agent-welcome button:active, .chatgpt-agent-controls .chatgpt-agent-notice button.chatgpt-agent-notice__btn[type="button"]:active:not(:disabled)) {
+  transform: none !important;
 }

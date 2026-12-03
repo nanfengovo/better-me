@@ -1,5 +1,6 @@
 import { agentOrigin, ownedFetch } from "../lib/identity";
 import { readRuntimeConnection } from "../lib/runtime-connection";
+import { buildProbeCacheKey, runDedupedProbe } from "./probe-cache";
 
 export const AGENT_HOST_DEV_TOKEN = "better-me-agent-token";
 
@@ -44,16 +45,22 @@ function authHeader(): Record<string, string> {
   return { Authorization: `Bearer ${readRuntimeConnection()?.agentToken ?? AGENT_HOST_DEV_TOKEN}` };
 }
 
-export async function fetchVorkStatus(signal?: AbortSignal): Promise<VorkStatus> {
-  const res = await ownedFetch(`${agentOrigin()}/api/v1/agent/vork/status`, {
-    headers: authHeader(),
-    signal,
-  });
-  if (!res.ok) {
-    const errorBody = await res.json().catch(() => ({})) as { message?: string; error?: string };
-    throw new Error(errorBody.message || errorBody.error || `Failed to fetch vork status: HTTP ${res.status}`);
-  }
-  return res.json();
+export function fetchVorkStatus(signal?: AbortSignal): Promise<VorkStatus> {
+  return runDedupedProbe(
+    buildProbeCacheKey("agent:vork"),
+    async () => {
+      const res = await ownedFetch(`${agentOrigin()}/api/v1/agent/vork/status`, {
+        headers: authHeader(),
+        signal: AbortSignal.timeout(4_000),
+      });
+      if (!res.ok) {
+        const errorBody = await res.json().catch(() => ({})) as { message?: string; error?: string };
+        throw new Error(errorBody.message || errorBody.error || `Failed to fetch vork status: HTTP ${res.status}`);
+      }
+      return res.json() as Promise<VorkStatus>;
+    },
+    { ttlMs: 15_000, signal },
+  );
 }
 
 export async function triggerVorkRender(options: {

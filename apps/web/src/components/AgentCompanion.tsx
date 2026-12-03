@@ -1,6 +1,9 @@
 /** @jsxRuntime automatic */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { LlmConfig, ProjectedResume } from "@better-me/core";
+import { createPortal } from "react-dom";
+import type { FactBase, LlmConfig, ProjectedResume, ResumeView } from "@better-me/core";
+import type { HarvestedProjectEvidence } from "@better-me/agent-contracts";
+import type { BetterMeDocument } from "@better-me/storage";
 import {
   Activity,
   Bot,
@@ -26,7 +29,8 @@ import { testLlmConnection } from "@better-me/core";
 import { useUiPreferences } from "../lib/ui-preferences";
 import { useLocalAgentRuntime } from "../lib/local-agent-runtime";
 import { readChatImage, chatImageErrorMessage, MAX_CHAT_IMAGES, type ChatImageAttachment } from "../lib/chat-images";
-import { createCompanionResumeSummary } from "../lib/resume-agent-context";
+import { applyFactAuditDecisionToFactBase, createCompanionResumeSummary, createResumeAgentContext, type ResumeProposalWrite } from "../lib/resume-agent-context";
+import { buildProactiveResumeIntake, buildProactiveStrategyPrompt, type FactAuditQuickDecision, type ProactiveFactAuditItem, type ProactiveResumeIntake } from "../lib/proactive-resume-intake";
 import {
   sendAgentChat,
   pauseAgentChatTask,
@@ -39,7 +43,11 @@ import { getModelImageCapability, modelImageCapabilityDescription, modelImageCap
 import { AgentBrandIcon as RuntimeIcon } from "./AgentBrandIcon";
 import { AgentMarkdownRenderer } from "./AgentMarkdownRenderer";
 import { AgentReplyMeta } from "./AgentReplyMeta";
-import { AgentReplyActionsCard } from "./agent-workspace/AgentReplyActionsCard";
+import { AgentReplyActionsCard, type ResumeProposalDecisionState } from "./agent-workspace/AgentReplyActionsCard";
+import { AgentWorkflowStepper, type AgentWorkflowStageId } from "./agent-workspace/AgentWorkflowStepper";
+import { ProactiveImportIntakeCard } from "./agent-workspace/ProactiveImportIntakeCard";
+import { ResumeRefactorCanvas, type ResumeRefactorPlanViewData } from "./agent-workspace/ResumeRefactorCanvas";
+import { StrategyBriefingCanvas, type StrategyBriefingData } from "./agent-workspace/StrategyBriefingCanvas";
 import "./agent-companion.css";
 import { useBetterMeAgent } from "../lib/betterme-agent/react";
 import { useAgentTaskRuntime } from "../lib/agent-task-runtime";
@@ -57,13 +65,29 @@ import { ChatGptComposerMenu } from "./ChatGptComposerMenu";
 
 import { isJobSearchRequest } from "../lib/job-search-intent";
 
+export interface ImportedIntakeSignal {
+  token: number;
+  documentId: string;
+  fileName?: string;
+}
+
 export interface AgentCompanionProps {
   onOpenJobSearch?: (message?: string) => void;
+  onNavigateToResume?: () => void;
   workspaceKey?: string;
   onOpenWorkspace: () => void;
   llmConfig: LlmConfig;
   onOpenAiConfig: () => void;
   resume?: ProjectedResume | null;
+  factBase?: FactBase | null;
+  resumeView?: ResumeView | null;
+  document?: BetterMeDocument | null;
+  onUpdateFactBase?: (factBase: FactBase) => void;
+  onApplyResumeProposal?: (proposal: ResumeProposalWrite) => Promise<{ ok: boolean; message?: string }>;
+  onApplyRefactorDocument?: (nextDoc: BetterMeDocument, label: string) => Promise<boolean> | boolean;
+  onJumpToAnchor?: (anchor: string) => void;
+  importedIntake?: ImportedIntakeSignal | null;
+  onImportedIntakeConsumed?: () => void;
   initialReference?: ResumeTextReference | null;
   onReferenceConsumed?: () => void;
   initialPrompt?: string | null;
@@ -234,7 +258,7 @@ export function AgentCompanion(props: AgentCompanionProps) {
   return <AgentCompanionSession key={privateKey(props.workspaceKey ?? "active-resume")} {...props} />;
 }
 
-function AgentCompanionSession({ workspaceKey = "active-resume", onOpenWorkspace, onOpenJobSearch, llmConfig, onOpenAiConfig, resume, initialReference, onReferenceConsumed, initialPrompt, onPromptConsumed, chatGptClient = defaultChatGptClient, sendChat = sendAgentChat }: AgentCompanionProps) {
+function AgentCompanionSession({ workspaceKey = "active-resume", onOpenWorkspace, onOpenJobSearch, onNavigateToResume, llmConfig, onOpenAiConfig, resume, factBase, resumeView, document: resumeDoc, onUpdateFactBase, onApplyResumeProposal, onApplyRefactorDocument, onJumpToAnchor, importedIntake, onImportedIntakeConsumed, initialReference, onReferenceConsumed, initialPrompt, onPromptConsumed, chatGptClient = defaultChatGptClient, sendChat = sendAgentChat }: AgentCompanionProps) {
   const recovery = useWorkspaceRecovery(`companion:${workspaceKey}`, CompanionRecoverySchema, () => ({ messages: [], draft: "", references: [], attachments: [], prompt: "", pending: false }));
   const saveRecoveryField = recovery.field;
   const { agent, snapshot: agentSnapshot } = useBetterMeAgent();
@@ -286,6 +310,13 @@ function AgentCompanionSession({ workspaceKey = "active-resume", onOpenWorkspace
   const [chatError, setChatError] = useState("");
   const [copiedActionId, setCopiedActionId] = useState<string | null>(null);
   const [submittedClarifications, setSubmittedClarifications] = useState<Record<string, string>>({});
+  const [proactiveIntake, setProactiveIntake] = useState<ProactiveResumeIntake | null>(null);
+  const [proactiveSubmittedSummary, setProactiveSubmittedSummary] = useState<string | undefined>(undefined);
+  const [auditDecisions, setAuditDecisions] = useState<Record<string, FactAuditQuickDecision>>({});
+  const [mountedProjects, setMountedProjects] = useState<HarvestedProjectEvidence[]>([]);
+  const [resumeProposalStates, setResumeProposalStates] = useState<Record<string, ResumeProposalDecisionState>>({});
+  const [activeBriefing, setActiveBriefing] = useState<StrategyBriefingData | null>(null);
+  const [activeRefactorPlan, setActiveRefactorPlan] = useState<ResumeRefactorPlanViewData | null>(null);
   const chatAbortRef = useRef<AbortController | null>(null);
   const kernelChatId = useRef<string|undefined>(undefined);
   const pendingChatRef = useRef<ChatMessage | null>(null);
@@ -296,10 +327,42 @@ function AgentCompanionSession({ workspaceKey = "active-resume", onOpenWorkspace
   const chatImageInputRef = useRef<HTMLInputElement>(null);
   const onReferenceConsumedRef = useRef(onReferenceConsumed);
   const onPromptConsumedRef = useRef(onPromptConsumed);
+  const onImportedIntakeConsumedRef = useRef(onImportedIntakeConsumed);
   const focusIncomingPromptRef = useRef(false);
 
   useEffect(() => { onReferenceConsumedRef.current = onReferenceConsumed; }, [onReferenceConsumed]);
   useEffect(() => { onPromptConsumedRef.current = onPromptConsumed; }, [onPromptConsumed]);
+  useEffect(() => { onImportedIntakeConsumedRef.current = onImportedIntakeConsumed; }, [onImportedIntakeConsumed]);
+
+  const launchLocalResumeIntake = useCallback((fileName?: string) => {
+    if (!factBase || !resumeView || !resume) return;
+    const intake = buildProactiveResumeIntake(factBase, resumeView, resume, t, {
+      fileName: fileName ?? factBase.importSource?.fileName,
+    });
+    setProactiveIntake(intake);
+    setProactiveSubmittedSummary(undefined);
+    setToolsExpanded(false);
+    setOpen(true);
+  }, [factBase, resumeView, resume, t, setOpen]);
+
+  useEffect(() => {
+    if (!importedIntake || !factBase || !resumeView || !resume) return;
+    launchLocalResumeIntake(importedIntake.fileName);
+    onImportedIntakeConsumedRef.current?.();
+  }, [importedIntake, factBase, resumeView, resume, launchLocalResumeIntake]);
+
+  useEffect(() => {
+    if (!activeBriefing && !activeRefactorPlan) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setActiveRefactorPlan(null);
+        setActiveBriefing(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [activeBriefing, activeRefactorPlan]);
   useEffect(() => { const openCompanion = () => setOpen(true); window.addEventListener("betterme:open-companion", openCompanion); return () => window.removeEventListener("betterme:open-companion", openCompanion); }, [setOpen]);
   useEffect(() => {
     if (!initialPrompt) return;
@@ -393,12 +456,14 @@ function AgentCompanionSession({ workspaceKey = "active-resume", onOpenWorkspace
         : t("暂无可用本机 Agent", "No local agent ready");
 
 
-  const handleSendChat = useCallback(async (customPrompt?: string): Promise<boolean> => {
+  const handleSendChat = useCallback(async (customPrompt?: string, options?: { authorizeResumeShare?: boolean; harvestedProjectsOverride?: HarvestedProjectEvidence[] }): Promise<boolean> => {
     const references = customPrompt ? [] : chatReferences;
     const attachments = customPrompt ? [] : chatAttachments;
     const typedText = customPrompt ?? chatDraft;
     const textToSend = typedText.trim() ? typedText : (references.length ? t("请结合引用的简历内容帮我分析。", "Please analyze the quoted resume text.") : "");
     if ((!textToSend && references.length === 0 && attachments.length === 0) || chatLoading || chatAbortRef.current || readingChatAttachments) return false;
+
+    const effectiveShareResume = shareResumeContext || Boolean(options?.authorizeResumeShare);
 
     if (onOpenJobSearch && !references.length && !attachments.length && isJobSearchRequest(textToSend)) {
       onOpenJobSearch(textToSend);
@@ -423,7 +488,7 @@ function AgentCompanionSession({ workspaceKey = "active-resume", onOpenWorkspace
       setChatAttachmentError(modelImageCapabilityDescription(imageCapability, t));
       return false;
     }
-    const history = agent ? agent.reusableCompanionHistory(shareAgentMemory, shareResumeContext).map(message => chatMessages.find(item=>item.id===message.id)??({ id: message.id, role: message.role === "user" ? "user" as const : "assistant" as const, content: message.text })) : chatMessages;
+    const history = agent ? agent.reusableCompanionHistory(shareAgentMemory, effectiveShareResume).map(message => chatMessages.find(item=>item.id===message.id)??({ id: message.id, role: message.role === "user" ? "user" as const : "assistant" as const, content: message.text })) : chatMessages;
     const requestMessages = chatMessagesForRequest([...history, userMessage]);
     const controller = new AbortController();
     chatAbortRef.current = controller;
@@ -446,20 +511,52 @@ function AgentCompanionSession({ workspaceKey = "active-resume", onOpenWorkspace
       const messageIds:{input:string;reply?:string}={input:userMessage.id};
       const produce = async (signal: AbortSignal, sharedText = ""): Promise<ChatMessage> => {
         taskRuntime.assertSelected();
+        const resumeEditContext = effectiveShareResume && factBase && resumeView
+          ? createResumeAgentContext(factBase, resumeView, resume ?? undefined)
+          : undefined;
+        const effectiveProjects = options?.harvestedProjectsOverride ?? mountedProjects;
         const reply = await sendChat({ messages:requestMessages, llmConfig, signal, workspaceKey:`companion:${workspaceKey}`,rootScopeKey:agent?.workspaceKey??workspaceKey,
           runtime:taskRuntime.runtime,preferredRuntimeId:taskRuntime.preferredRuntimeId,
           onTask:task=>{kernelChatId.current=task.id;},
-          context:sharedText||shareResumeContext?{...(sharedText?{sharedMemory:sharedText}:{}),...(shareResumeContext?{resumeSummary:createCompanionResumeSummary(resume)}:{})}:undefined });
+          context:sharedText||effectiveShareResume||effectiveProjects.length>0?{
+            ...(sharedText?{sharedMemory:sharedText}:{}),
+            ...(effectiveShareResume?{resumeSummary:createCompanionResumeSummary(resume)} : {}),
+            ...(resumeEditContext?{resumeEditContext}:{}),
+            ...(effectiveProjects.length>0?{harvestedProjects:effectiveProjects}:{}),
+          }:undefined });
         signal.throwIfAborted();taskRuntime.assertSelected();return reply;
       };
       const reply = agent ? await agent.run({ id: taskId, origin: "companion", label: "Agent 伴侣对话", input: [textToSend, ...references.map(reference => `引用：${reference.text}`)].join("\n"),
-        destination: routing?.enabled ? agentBaseLabel(routing.policy) : account ? `ChatGPT · ${selection?.model}` : `${llmConfig.provider} · ${llmConfig.model}`, shareMemories: shareAgentMemory, resumeShared: shareResumeContext, messageIds },
+        destination: routing?.enabled ? agentBaseLabel(routing.policy) : account ? `ChatGPT · ${selection?.model}` : `${llmConfig.provider} · ${llmConfig.model}`, shareMemories: shareAgentMemory, resumeShared: effectiveShareResume, messageIds },
         async (signal, shared) => {const result=await produce(AbortSignal.any([signal, controller.signal]), shared.text);messageIds.reply=result.id;return result;}, value => value.content)
         : await produce(controller.signal);
       if (controller.signal.aborted || chatAbortRef.current !== controller) return false;
       setChatMessages((current) => [...current, reply]);
       setChatAttachments([]);
       setTypingReplyId(reply.id);
+      const refactorCard = reply.actions?.find((card) => card.type === "resume_refactor_plan" && card.title && card.modules?.length);
+      const briefingCard = reply.actions?.find((card) => card.type === "strategy_briefing" && card.title && card.executiveSummary && card.anchors?.length);
+      if (refactorCard && refactorCard.type === "resume_refactor_plan") {
+        setActiveRefactorPlan({
+          title: refactorCard.title!,
+          subtitle: refactorCard.subtitle,
+          targetPageBudget: refactorCard.targetPageBudget ?? 2,
+          headlineProposal: refactorCard.headlineProposal,
+          modules: refactorCard.modules!,
+        });
+      } else if (briefingCard && briefingCard.type === "strategy_briefing") {
+        setActiveBriefing({
+          title: briefingCard.title!,
+          subtitle: briefingCard.subtitle,
+          executiveSummary: briefingCard.executiveSummary!,
+          anchors: briefingCard.anchors!,
+          riskChecklist: briefingCard.riskChecklist,
+          bilingualScripts: briefingCard.bilingualScripts,
+          pathMatrix: briefingCard.pathMatrix,
+          resumeRefactor: briefingCard.resumeRefactor,
+          phases: briefingCard.phases,
+        });
+      }
       pendingChatRef.current = null;
       saveRecoveryField("pending", false);
       return true;
@@ -488,7 +585,128 @@ function AgentCompanionSession({ workspaceKey = "active-resume", onOpenWorkspace
         setChatLoading(false);
       }
     }
-  }, [onOpenJobSearch, setOpen, workspaceKey, account, accountReady, agent, selection, shareAgentMemory, taskRuntime, sendChat, chatAttachments, chatDraft, chatLoading, chatMessages, chatReferences, imageCapability, llmConfig, readingChatAttachments, resume, shareResumeContext, t, routing, saveRecoveryField, setChatAttachments, setChatDraft, setChatMessages, setChatReferences]);
+  }, [onOpenJobSearch, setOpen, workspaceKey, account, accountReady, agent, selection, shareAgentMemory, taskRuntime, sendChat, chatAttachments, chatDraft, chatLoading, chatMessages, chatReferences, imageCapability, llmConfig, mountedProjects, readingChatAttachments, resume, factBase, resumeView, shareResumeContext, t, routing, saveRecoveryField, setChatAttachments, setChatDraft, setChatMessages, setChatReferences]);
+
+  const handleFactAuditDecision = useCallback(
+    (item: ProactiveFactAuditItem, decision: FactAuditQuickDecision) => {
+      setAuditDecisions((prev) => ({ ...prev, [item.id]: decision }));
+      if (factBase && onUpdateFactBase) {
+        onUpdateFactBase(applyFactAuditDecisionToFactBase(factBase, item, decision));
+      }
+    },
+    [factBase, onUpdateFactBase],
+  );
+
+  const handleDecideCompanionProposal = useCallback(
+    async (
+      key: string,
+      action: NonNullable<ChatMessage["actions"]>[number],
+      approve: boolean,
+    ) => {
+      if (!approve) {
+        setResumeProposalStates((prev) => ({
+          ...prev,
+          [key]: { status: "rejected", message: t("已忽略此条改写建议。", "Proposal dismissed.") },
+        }));
+        return;
+      }
+      if (!onApplyResumeProposal || !action.targetRef || !action.originalText || !action.proposedText) {
+        setResumeProposalStates((prev) => ({
+          ...prev,
+          [key]: { status: "error", message: t("当前环境未绑定可写回简历文档。", "Resume document binding unavailable.") },
+        }));
+        return;
+      }
+      setResumeProposalStates((prev) => ({ ...prev, [key]: { status: "saving" } }));
+      const result = await onApplyResumeProposal({
+        targetRef: action.targetRef,
+        originalText: action.originalText,
+        proposedText: action.proposedText,
+        ...(action.claimOwnership ? { ownership: action.claimOwnership } : {}),
+        ...(action.companionInterviewNote ? { companionInterviewNote: action.companionInterviewNote } : {}),
+      });
+      setResumeProposalStates((prev) => ({
+        ...prev,
+        [key]: {
+          status: result.ok ? "approved" : "conflict",
+          message:
+            result.message ??
+            (result.ok
+              ? action.companionInterviewNote
+                ? t("✓ 已写回简历并同步保存私有面试防守口径", "✓ Applied & saved private defense script")
+                : t("✓ 已批准并写回简历", "✓ Approved & written to resume")
+              : t("原文已变动或发生冲突，请重新生成提案。", "Source text changed; regenerate proposal.")),
+        },
+      }));
+    },
+    [onApplyResumeProposal, t],
+  );
+
+  const latestRefactorPlanCard = useMemo(() => {
+    for (let i = chatMessages.length - 1; i >= 0; i--) {
+      const card = chatMessages[i]?.actions?.find(
+        (a) => a.type === "resume_refactor_plan" && a.title && a.modules?.length,
+      );
+      if (card && card.type === "resume_refactor_plan") {
+        return {
+          title: card.title!,
+          subtitle: card.subtitle,
+          targetPageBudget: card.targetPageBudget ?? 2,
+          headlineProposal: card.headlineProposal,
+          modules: card.modules!,
+        } satisfies ResumeRefactorPlanViewData;
+      }
+    }
+    return null;
+  }, [chatMessages]);
+
+  const interviewNotesCount = useMemo(
+    () =>
+      factBase
+        ? factBase.experiences.reduce(
+            (sum, exp) => sum + exp.claims.filter((c) => c.kind === "interview" || c.kind === "pitfall").length,
+            0,
+          )
+        : 0,
+    [factBase],
+  );
+
+  const pendingFactAudits = useMemo(() => {
+    if (!proactiveIntake) return 0;
+    return proactiveIntake.factAuditItems.filter((item) => !auditDecisions[item.id]).length;
+  }, [proactiveIntake, auditDecisions]);
+
+  const handleSelectWorkflowStage = useCallback(
+    (stage: AgentWorkflowStageId) => {
+      if (stage === "intake" || stage === "audit") {
+        if (!proactiveIntake) launchLocalResumeIntake();
+        if (chatThreadRef.current) chatThreadRef.current.scrollTop = 0;
+        return;
+      }
+      if (stage === "refactor") {
+        if (latestRefactorPlanCard) {
+          setActiveRefactorPlan(latestRefactorPlanCard);
+          return;
+        }
+        const refactorPrompt = t(
+          "请基于我当前的简历字段、已确认的事实与归属度约束，直接输出一份完整的 resume_refactor_plan 整份双语重构方案（控制 ≤ 2 页预算，删除未核实估算百分比，并为敏感改写附带 companionInterviewNote 中英诚实面试口径）。",
+          "Based on my shared resume fields and verified fact/ownership constraints, generate a complete resume_refactor_plan card (<= 2 pages, no unverified guesses, with companionInterviewNote defense scripts).",
+        );
+        if (!shareResumeContext) setShareResumeContext(true);
+        void handleSendChat(refactorPrompt, { authorizeResumeShare: true });
+        return;
+      }
+      if (stage === "verify") {
+        const firstDefenseExp = factBase?.experiences.find((e) => e.claims.some((c) => c.kind === "interview"));
+        if (firstDefenseExp && onJumpToAnchor) {
+          onJumpToAnchor(`experience:${firstDefenseExp.id}`);
+        } else if (onNavigateToResume) {
+          onNavigateToResume();
+        }
+      }
+    },
+    [proactiveIntake, launchLocalResumeIntake, latestRefactorPlanCard, t, shareResumeContext, handleSendChat, factBase, onJumpToAnchor, onNavigateToResume],
+  );
 
   const handleStopChat = useCallback(() => {
     const controller = chatAbortRef.current;
@@ -717,7 +935,31 @@ function AgentCompanionSession({ workspaceKey = "active-resume", onOpenWorkspace
                   <small>{t("引用内容会随问题一并发送", "Quotes are sent with your question")}</small>
                 </div>
               </div>
+              {factBase && resumeView && resume && (
+                <AgentWorkflowStepper
+                  t={t}
+                  isDark={theme === "dark"}
+                  hasIntake={Boolean(proactiveIntake)}
+                  intakeSubmitted={Boolean(proactiveSubmittedSummary)}
+                  pendingFactAudits={pendingFactAudits}
+                  mountedProjectsCount={mountedProjects.length}
+                  hasRefactorPlan={Boolean(latestRefactorPlanCard)}
+                  interviewNotesCount={interviewNotesCount}
+                  estimatedPages={proactiveIntake?.diagnostics.estimatedPages}
+                  onSelectStage={handleSelectWorkflowStage}
+                />
+              )}
               <div className="agent-companion-chat-guides" aria-label={t("引导对话", "Guided conversation")}>
+                {factBase && resumeView && resume && (
+                  <button
+                    type="button"
+                    data-testid="agent-guide-proactive-intake"
+                    disabled={chatLoading}
+                    onClick={() => launchLocalResumeIntake()}
+                  >
+                    {t("本机初诊规划", "Local checkup")}
+                  </button>
+                )}
                 {onOpenJobSearch && <button type="button" disabled={chatLoading} onClick={() => { setOpen(false); onOpenJobSearch(); }}>
                   {t("对话寻岗", "Find jobs in chat")}</button>}
                 {CHAT_GUIDES.map((guide) => <button
@@ -733,6 +975,31 @@ function AgentCompanionSession({ workspaceKey = "active-resume", onOpenWorkspace
                 >{t(guide.zh, guide.en)}</button>)}
               </div>
               <div className="agent-companion-chat-thread" ref={chatThreadRef} onScroll={handleChatScroll} data-testid="agent-companion-chat-thread" tabIndex={0} aria-label={t("对话记录", "Conversation history")}>
+                {proactiveIntake && (
+                  <ProactiveImportIntakeCard
+                    intake={proactiveIntake}
+                    isDark={theme === "dark"}
+                    t={t}
+                    busy={chatLoading}
+                    shareResumeContext={shareResumeContext}
+                    onShareResumeContextChange={setShareResumeContext}
+                    submittedSummary={proactiveSubmittedSummary}
+                    auditDecisions={auditDecisions}
+                    onFactAuditDecision={handleFactAuditDecision}
+                    mountedProjects={mountedProjects}
+                    onMountedProjectsChange={setMountedProjects}
+                    onDismiss={() => setProactiveIntake(null)}
+                    onSubmitAnswers={async (formattedAnswers, authorizeResumeShare, extras) => {
+                      const promptText = buildProactiveStrategyPrompt(proactiveIntake, formattedAnswers, t, extras);
+                      const sent = await handleSendChat(promptText, {
+                        authorizeResumeShare,
+                        harvestedProjectsOverride: extras.harvestedProjects,
+                      });
+                      if (sent) setProactiveSubmittedSummary(formattedAnswers);
+                      return sent;
+                    }}
+                  />
+                )}
                 {chatMessages.map((message) => (
                   <article key={message.id} className={`agent-companion-chat-message ${message.role === "user" ? "is-user" : "is-assistant"}`}>
                     {message.role === "user" ? (
@@ -766,8 +1033,8 @@ function AgentCompanionSession({ workspaceKey = "active-resume", onOpenWorkspace
                                 setCopiedActionId(id);
                                 window.setTimeout(() => setCopiedActionId((cur) => (cur === id ? null : cur)), 2000);
                               }}
-                              resumeProposalStates={{}}
-                              onDecideResumeProposal={() => {}}
+                              resumeProposalStates={resumeProposalStates}
+                              onDecideResumeProposal={handleDecideCompanionProposal}
                               chatBusy={chatLoading}
                               submittedClarifications={submittedClarifications}
                               onSubmitClarification={async (key, formattedAnswer) => {
@@ -778,6 +1045,14 @@ function AgentCompanionSession({ workspaceKey = "active-resume", onOpenWorkspace
                               onSelectNextStep={async (nextPrompt) => {
                                 await handleSendChat(nextPrompt);
                               }}
+                              onOpenStrategyBriefing={(briefing) => {
+                                setActiveBriefing(briefing);
+                              }}
+                              onOpenRefactorPlan={
+                                resumeDoc && onApplyRefactorDocument
+                                  ? (plan) => setActiveRefactorPlan(plan)
+                                  : undefined
+                              }
                             />
                           </div>
                         )}
@@ -785,11 +1060,15 @@ function AgentCompanionSession({ workspaceKey = "active-resume", onOpenWorkspace
                     )}
                   </article>
                 ))}
-                {!chatMessages.length && !chatLoading && (
-                  <div className="agent-companion-chat-empty"><Sparkles size={17} /><p>{t("开始一段对话", "Start a conversation")}</p><small>{chatReferences.length ? t("已附上简历引用，写下你想了解的问题。", "Resume quote attached. Ask what you would like to know.") : t("可以提问，也可以从简历中引用内容后继续讨论。", "Ask a question, or reference resume content for context.")}</small></div>
+                {!chatMessages.length && !chatLoading && !proactiveIntake && (
+                  <div className="agent-companion-chat-empty">
+                    <Sparkles size={17} />
+                    <p>{t("开始一段对话", "Start a conversation")}</p>
+                    <small>{chatReferences.length ? t("已附上简历引用，写下你想了解的问题。", "Resume quote attached. Ask what you would like to know.") : t("可以提问、从简历引用内容，或先做一次免费的本机简历初诊。", "Ask a question, quote resume text, or run a free local resume checkup.")}</small>
+                  </div>
                 )}
               </div>
-              {chatLoading && <div className="agent-companion-chat-loading" role="status" aria-live="polite"><span className="agent-companion-thinking-dots" aria-hidden="true"><i /><i /><i /></span><span>{t("正在生成回复…", "Generating a reply…")}</span></div>}
+              {chatLoading && <div className="agent-companion-chat-loading" role="status" aria-live="polite"><span className="agent-companion-thinking-dots" aria-hidden="true"><i /><i /><i /></span><span>{shareResumeContext ? t("正在结合本机简历诊断与你的约束制定落地策略…", "Building a tailored strategy from your resume diagnostics and constraints…") : t("正在生成回复…", "Generating a reply…")}</span></div>}
               {chatReferences.map((reference, index) => (
                 <div key={`${reference.sourceLabel}-${index}`} className="agent-companion-chat-pending-reference">
                   <FileText size={12} />
@@ -894,6 +1173,69 @@ function AgentCompanionSession({ workspaceKey = "active-resume", onOpenWorkspace
         <span className={`agent-companion-status-dot ${online === false ? "is-offline" : available.length > 0 ? "is-ready" : "is-idle"}`} />
         {sharedRunning > 0 && <span id="betterme-agent-running-count" className="betterme-agent-running-count" aria-label={`${sharedRunning} 项 Agent 任务运行中`}>{sharedRunning}</span>}
       </button>}
+      {activeRefactorPlan && resumeDoc && onApplyRefactorDocument && typeof document !== "undefined" && createPortal(
+        <div
+          className="companion-canvas-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label={activeRefactorPlan.title}
+          onClick={(event) => {
+            if (event.target === event.currentTarget) setActiveRefactorPlan(null);
+          }}
+        >
+          <div className="companion-canvas-sheet">
+            <ResumeRefactorCanvas
+              plan={activeRefactorPlan}
+              doc={resumeDoc}
+              isDark={theme === "dark"}
+              t={t}
+              copiedId={copiedActionId}
+              onCopy={(text, id) => {
+                void navigator.clipboard?.writeText(text);
+                setCopiedActionId(id);
+                window.setTimeout(() => setCopiedActionId((cur) => (cur === id ? null : cur)), 2000);
+              }}
+              onApplyDocument={onApplyRefactorDocument}
+              onClose={() => setActiveRefactorPlan(null)}
+            />
+          </div>
+        </div>,
+        document.body,
+      )}
+      {activeBriefing && typeof document !== "undefined" && createPortal(
+        <div
+          className="companion-canvas-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label={activeBriefing.title}
+          onClick={(event) => {
+            if (event.target === event.currentTarget) setActiveBriefing(null);
+          }}
+        >
+          <div className="companion-canvas-sheet">
+            <StrategyBriefingCanvas
+              briefing={activeBriefing}
+              isDark={theme === "dark"}
+              t={t}
+              copiedId={copiedActionId}
+              onCopy={(text, id) => {
+                void navigator.clipboard?.writeText(text);
+                setCopiedActionId(id);
+                window.setTimeout(() => setCopiedActionId((cur) => (cur === id ? null : cur)), 2000);
+              }}
+              onClose={() => setActiveBriefing(null)}
+              onOpenJobSearch={onOpenJobSearch ? (query) => { setActiveBriefing(null); onOpenJobSearch(query); } : undefined}
+              onNavigateToResume={onNavigateToResume ? () => { setActiveBriefing(null); onNavigateToResume(); } : undefined}
+              onSendFollowUp={(followPrompt) => {
+                setActiveBriefing(null);
+                void handleSendChat(followPrompt);
+              }}
+              chatBusy={chatLoading}
+            />
+          </div>
+        </div>,
+        document.body,
+      )}
     </div>
   );
 }

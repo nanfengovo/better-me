@@ -55,7 +55,83 @@ export const taskIssueText: Record<string, string> = {
   credential_encryption_unavailable: "本机 OS 安全加密后端不可用，已拒绝明文保存凭据。",
   remote_auth_required: "目标私有来源需要有效的只读平台凭据，请在「设置 → 外部来源与凭据」中配置。",
   no_private_sources_to_strip: "当前会话没有需要剥离的私有来源。",
+  operation_failed: "模型调用失败，服务商拒绝了此次请求或返回了异常。常见原因：所选模型不支持当前对话接口、无调用权限、API Key/配额受限，或网络代理异常。建议在上方切换为「推荐可用」的对话模型后重试。",
+  model_provider_400: "服务商拒绝了请求参数（HTTP 400）。该模型可能不支持当前对话格式或结构化输出，建议换用常规对话模型（如 flash / pro）。",
+  model_provider_401: "身份认证失败（HTTP 401）。请检查 API Key 是否正确、是否过期或包含多余空格。",
+  model_provider_402: "服务商账户余额不足或尚未开通计费（HTTP 402）。请检查账户余额后再试。",
+  model_provider_403: "无权访问该模型或所在地区受限（HTTP 403）。请核对 API Key 权限、代理地区，或切换其他可用模型。",
+  model_provider_404: "当前 API 地址下找不到该模型（HTTP 404）。模型名称可能已下线、仅限内测或拼写有误，请点击「刷新列表」并选择「推荐可用」模型。",
+  model_provider_408: "模型服务商响应超时（HTTP 408）。请稍后重试或检查网络与代理设置。",
+  model_provider_422: "请求内容无法被该模型处理（HTTP 422）。建议更换其他对话模型重试。",
+  model_provider_429: "请求过于频繁，或当前账号免费/付费配额已用尽（HTTP 429）。请稍后重试、核对配额，或改选轻量模型（如 flash-lite）。",
+  model_provider_500: "模型服务商服务器内部错误（HTTP 500），并非你的配置问题，请稍后重试。",
+  model_provider_502: "模型服务商网关异常（HTTP 502），请稍后重试或检查代理链路。",
+  model_provider_503: "模型服务商当前过载或暂时不可用（HTTP 503），请稍后重试或切换其他模型。",
+  model_provider_504: "模型服务商网关超时（HTTP 504），请稍后重试或检查网络代理。",
+  model_provider_timeout: "连接模型服务商超时。请检查本机网络与代理设置，或确认目标 API 地址可访问。",
+  model_provider_network: "无法连接到模型服务商接口。请检查 API Base URL、代理设置（若使用本地 Ollama，请先确认本地服务已启动）。",
 };
+
+const taskIssueTextEn: Record<string, string> = {
+  operation_failed: "The model request failed or was rejected by the provider. Common causes: the model does not support this chat endpoint, lacks access/quota, or network/proxy failed. Try switching to a recommended chat model above.",
+  model_provider_400: "The provider rejected the request parameters (HTTP 400). This model may not support standard chat or structured output; try a standard chat model.",
+  model_provider_401: "Authentication failed (HTTP 401). Check that your API key is valid and has no extra spaces.",
+  model_provider_402: "Insufficient account balance or billing required (HTTP 402). Check your provider billing status.",
+  model_provider_403: "Access denied or region restricted (HTTP 403). Check API key permissions, proxy region, or try another model.",
+  model_provider_404: "Model not found at this API endpoint (HTTP 404). It may be retired or restricted; refresh the model list and choose a recommended model.",
+  model_provider_408: "The model provider timed out (HTTP 408). Retry shortly or check your network/proxy.",
+  model_provider_422: "The model could not process this request (HTTP 422). Try another chat model.",
+  model_provider_429: "Rate limit exceeded or quota exhausted (HTTP 429). Wait a moment, check your quota, or try a lighter model.",
+  model_provider_500: "Provider server error (HTTP 500). This is on the provider side—try again shortly.",
+  model_provider_502: "Provider bad gateway (HTTP 502). Retry shortly or check your proxy.",
+  model_provider_503: "Provider temporarily overloaded or unavailable (HTTP 503). Retry shortly or try another model.",
+  model_provider_504: "Provider gateway timed out (HTTP 504). Retry shortly or check your network.",
+  model_provider_timeout: "Connection to the model provider timed out. Check your network, proxy settings, or API Base URL.",
+  model_provider_network: "Could not reach the model provider endpoint. Check the API Base URL, proxy settings, or local Ollama server.",
+};
+
+export function describeTaskIssue(code: string | undefined, t?: (zh: string, en: string) => string): string | undefined {
+  if (!code) return undefined;
+  const zh = taskIssueText[code];
+  const en = taskIssueTextEn[code];
+  if (zh) return t ? t(zh, en ?? zh) : zh;
+  const httpMatch = /^model_provider_(\d{3})$/.exec(code);
+  if (httpMatch) {
+    const status = httpMatch[1]!;
+    return t
+      ? t(
+          `模型服务商返回了异常状态（HTTP ${status}）。请检查模型权限、API Key 或切换其他可用模型重试。`,
+          `The model provider returned HTTP ${status}. Check model access, API key, or try another model.`,
+        )
+      : `模型服务商返回了异常状态（HTTP ${status}）。请检查模型权限、API Key 或切换其他可用模型重试。`;
+  }
+  return undefined;
+}
+
+export function describeTaskStatus(
+  status: string,
+  t: (zh: string, en: string) => string,
+  options: { configurationProbe?: boolean } = {},
+): string {
+  switch (status) {
+    case "awaiting_answer":
+      return t("完整回复 · 待核对", "Full reply · review required");
+    case "failed":
+      return options.configurationProbe ? t("测试未通过", "Check failed") : t("执行失败", "Failed");
+    case "running":
+      return options.configurationProbe ? t("正在测试…", "Testing…") : t("执行中…", "Running…");
+    case "ready":
+      return t("待开始", "Ready");
+    case "paused":
+      return t("已暂停 (paused)", "Paused (paused)");
+    case "interrupted":
+      return t("执行已中断", "Interrupted");
+    case "budget_exhausted":
+      return t("工作区额度已用尽", "Workspace budget reached");
+    default:
+      return status;
+  }
+}
 
 export async function sha256Text(text: string): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));

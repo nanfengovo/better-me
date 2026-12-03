@@ -52,7 +52,7 @@ test("all registered templates retain profile, every experience type and the sam
 
   for (const template of RESUME_TEMPLATES) {
     const markup = render(resume, template.id);
-    for (const expected of [resume.profile.displayName, resume.profile.headline!, resume.profile.email!, "工作经历", "项目与作品经历", "教育背景", "Backend engineer", "System debugging", "Organization 0", "Organization 1", "Project 2", "Organization 3"]) {
+    for (const expected of [resume.profile.displayName, resume.profile.headline!, resume.profile.email!, "Portfolio: https://example.test/portfolio", "工作经历", "项目与作品经历", "教育背景", "Backend engineer", "System debugging", "Organization 0", "Organization 1", "Project 2", "Organization 3"]) {
       assert.ok(markup.includes(expected), `${template.id} should contain ${expected}`);
     }
     for (const experience of resume.experiences) {

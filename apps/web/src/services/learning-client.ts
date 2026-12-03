@@ -23,12 +23,21 @@ import {
   ownedFetch,
 } from "../lib/identity";
 import { readRuntimeConnection } from "../lib/runtime-connection";
+import { buildProbeCacheKey, invalidateProbeCache, runDedupedProbe } from "./probe-cache";
 
 const trainingModelTimeout = 225_000;
 
 export function createLearningClient(
   options: { baseUrl?: string; fetch?: typeof fetch } = {},
 ) {
+  const useSharedCache = !options.baseUrl && !options.fetch;
+  function readCached<T>(namespace: string, fetcher: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    if (!useSharedCache) return fetcher();
+    return runDedupedProbe(buildProbeCacheKey(`learning:${namespace}`), () => fetcher(), { ttlMs: 5_000, signal });
+  }
+  function clearCache(prefix = "learning:") {
+    if (useSharedCache) invalidateProbeCache(prefix);
+  }
   async function response(
     suffix: string,
     body?: unknown,
@@ -84,14 +93,16 @@ export function createLearningClient(
     if (value.ownerId !== ownerId) throw new IdentityBoundaryError();
     return value;
   }
-  async function materials(signal?: AbortSignal) {
-    const { value, ownerId } = await json(
-      "/materials",
-      z.object({ materials: z.array(LearningMaterialSchema) }).strict(),
-      undefined,
-      signal,
-    );
-    return value.materials.map((material) => own(material, ownerId));
+  function materials(signal?: AbortSignal) {
+    return readCached("materials", async () => {
+      const { value, ownerId } = await json(
+        "/materials",
+        z.object({ materials: z.array(LearningMaterialSchema) }).strict(),
+        undefined,
+        signal,
+      );
+      return value.materials.map((material) => own(material, ownerId));
+    }, signal);
   }
   async function material(id: string, signal?: AbortSignal) {
     const { value, ownerId } = await json(
@@ -141,6 +152,7 @@ export function createLearningClient(
       },
       signal,
     );
+    clearCache("learning:materials");
     return own(value.material, ownerId);
   }
   async function bytes(material: LearningMaterial, signal?: AbortSignal) {
@@ -191,14 +203,16 @@ export function createLearningClient(
       throw new Error("选段版本或权限已变化");
     return value.block;
   }
-  async function paths(signal?: AbortSignal) {
-    const { value, ownerId } = await json(
-      "/paths",
-      z.object({ paths: z.array(LearningPathSchema) }).strict(),
-      undefined,
-      signal,
-    );
-    return value.paths.map((path) => own(path, ownerId));
+  function paths(signal?: AbortSignal) {
+    return readCached("paths", async () => {
+      const { value, ownerId } = await json(
+        "/paths",
+        z.object({ paths: z.array(LearningPathSchema) }).strict(),
+        undefined,
+        signal,
+      );
+      return value.paths.map((path) => own(path, ownerId));
+    }, signal);
   }
   async function get(id: string, signal?: AbortSignal) {
     const { value, ownerId } = await json(
@@ -225,6 +239,7 @@ export function createLearningClient(
       input,
       signal,
     );
+    clearCache("learning:paths");
     return own(value.path, ownerId);
   }
   async function command(
@@ -239,6 +254,7 @@ export function createLearningClient(
       signal,
     );
     if (value.path.id !== id) throw new Error("学习目标标识不匹配");
+    clearCache("learning:paths");
     return own(value.path, ownerId);
   }
   async function revoke(id: string, requestId: string, signal?: AbortSignal) {
@@ -248,25 +264,30 @@ export function createLearningClient(
       { requestId, consent: true },
       signal,
     );
+    clearCache("learning:");
     return own(value.material, ownerId);
   }
-  async function translationBackend(signal?: AbortSignal,location:"local"|"cloud"="local") {
-    const { value } = await json(
-      location==="cloud"?"/translations/backend/cloud":"/translations/backend",
-      z.object({ backend: TranslationBackendSchema }).strict(),
-      undefined,
-      signal,
-    );
-    return value.backend;
+  function translationBackend(signal?: AbortSignal,location:"local"|"cloud"="local") {
+    return readCached(`translation-backend:${location}`, async () => {
+      const { value } = await json(
+        location==="cloud"?"/translations/backend/cloud":"/translations/backend",
+        z.object({ backend: TranslationBackendSchema }).strict(),
+        undefined,
+        signal,
+      );
+      return value.backend;
+    }, signal);
   }
-  async function translations(signal?: AbortSignal) {
-    const { value, ownerId } = await json(
-      "/translations",
-      z.object({ jobs: z.array(TranslationJobSchema).max(24) }).strict(),
-      undefined,
-      signal,
-    );
-    return value.jobs.map((job) => own(job, ownerId));
+  function translations(signal?: AbortSignal) {
+    return readCached("translations", async () => {
+      const { value, ownerId } = await json(
+        "/translations",
+        z.object({ jobs: z.array(TranslationJobSchema).max(24) }).strict(),
+        undefined,
+        signal,
+      );
+      return value.jobs.map((job) => own(job, ownerId));
+    }, signal);
   }
   async function translation(id: string, signal?: AbortSignal) {
     const { value, ownerId } = await json(
@@ -309,6 +330,7 @@ export function createLearningClient(
     );
     if (JSON.stringify(value.job.request) !== JSON.stringify(request))
       throw new Error("翻译作业没有绑定所选原件和后端");
+    clearCache("learning:translations");
     return own(value.job, ownerId);
   }
   async function cancelTranslation(id: string, signal?: AbortSignal) {
@@ -319,6 +341,7 @@ export function createLearningClient(
       signal,
     );
     if (value.job.id !== id) throw new Error("停止回执的作业编号不匹配");
+    clearCache("learning:translations");
     return own(value.job, ownerId);
   }
   async function reviewTranslation(
@@ -333,6 +356,7 @@ export function createLearningClient(
       signal,
     );
     if (value.job.id !== id) throw new Error("审阅回执的作业编号不匹配");
+    clearCache("learning:translations");
     return own(value.job, ownerId);
   }
   async function translationBytes(
@@ -398,11 +422,14 @@ export function createLearningClient(
     },
     async build(planId: string, requestId: string, signal?: AbortSignal, actions?: TrainingAction[]) {
       const r = await json("/training/build", kitShape, { planId, requestId, consent: true, ...(actions ? { actions } : {}) }, signal, trainingModelTimeout);
+      clearCache("learning:training");
       return own(r.value.kit, r.ownerId);
     },
-    async list(signal?:AbortSignal) {
-      const r=await json("/training",z.object({kits:z.array(TrainingSummary).max(24)}).strict(),undefined,signal);
-      return r.value.kits.map(k=>own(k,r.ownerId));
+    list(signal?:AbortSignal) {
+      return readCached("training", async () => {
+        const r=await json("/training",z.object({kits:z.array(TrainingSummary).max(24)}).strict(),undefined,signal);
+        return r.value.kits.map(k=>own(k,r.ownerId));
+      }, signal);
     },
     async get(id:string,signal?:AbortSignal) {
       const r=await json("/training/"+encodeURIComponent(id),kitShape,undefined,signal);
@@ -412,6 +439,7 @@ export function createLearningClient(
       const inference = command.action === "recommend-transfer" || command.action === "review-writing";
       const r=await json("/training/"+encodeURIComponent(id)+"/commands",z.object({kit:TrainingView.optional(),feedback:TrainingFeedback.optional()}).strict(),command,signal,inference ? trainingModelTimeout : undefined);
       if(r.value.kit){if(r.value.kit.id!==id)throw new Error("training_identity_mismatch");own(r.value.kit,r.ownerId);}
+      clearCache("learning:training");
       return r.value;
     },
   };

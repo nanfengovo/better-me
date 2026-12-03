@@ -221,7 +221,17 @@ export function exportInteractivePortfolioHtml({
       <article class="cv-paper">
         <h1 style="margin:0 0 6px;font-family:var(--font-serif);font-size:28px">${escapeHtml(payload.name)}</h1>
         ${payload.headline ? `<p style="margin:0 0 10px;color:var(--text-2);font-size:13.5px">${escapeHtml(payload.headline)}</p>` : ""}
-        <div class="meta-row">${payload.contacts.map((c) => `<span>${escapeHtml(c)}</span>`).join("")}</div>
+        <div class="meta-row">
+          ${payload.contacts.map((c) => `<span>${escapeHtml(c)}</span>`).join("")}
+          ${payload.links.map((l) => {
+            const href = safePortfolioHref(l.url);
+            const cleanLabel = l.label.trim();
+            const text = href ? (cleanLabel && cleanLabel !== href && !cleanLabel.includes(href) ? `${cleanLabel}: ${href}` : href) : cleanLabel;
+            return href
+              ? `<a href="${escapeHtml(href)}" target="_blank" rel="noreferrer">${escapeHtml(text)}</a>`
+              : text ? `<span>${escapeHtml(text)}</span>` : "";
+          }).join("")}
+        </div>
         ${payload.skills.length ? `<div class="cv-section"><h2>${isEn ? "Skills" : "专业技能"}</h2><p style="margin:0;font-size:13px;color:var(--text-2)">${payload.skills.map((s) => escapeHtml(s.name)).join(" · ")}</p></div>` : ""}
         <div class="cv-section">
           <h2>${isEn ? "Experience & Projects" : "经历与项目"}</h2>

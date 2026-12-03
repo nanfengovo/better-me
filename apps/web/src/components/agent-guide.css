@@ -19,10 +19,10 @@
 
 @keyframes agent-guided-glow {
   0% {
-    box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.2), 0 0 16px rgba(16, 185, 129, 0.2);
+    opacity: 0.88;
   }
   100% {
-    box-shadow: 0 0 0 6px rgba(16, 185, 129, 0.38), 0 0 36px rgba(16, 185, 129, 0.38);
+    opacity: 1;
   }
 }
 
@@ -65,21 +65,21 @@
 @keyframes agent-beacon-pulse {
   0% {
     transform: translateY(0);
-    box-shadow: 0 4px 14px rgba(5, 150, 105, 0.4);
   }
   100% {
     transform: translateY(-2px);
-    box-shadow: 0 8px 24px rgba(5, 150, 105, 0.6);
   }
 }
 
 /* ── Radar Scanner for JD Deep Analysis ────────────────────────── */
 .agent-radar-container {
   position: relative;
+  overflow: hidden;
 }
 
 .agent-radar-scanline {
   position: absolute;
+  top: 0;
   left: 0;
   right: 0;
   height: 48px;
@@ -93,12 +93,13 @@
   box-shadow: 0 2px 14px rgba(16, 185, 129, 0.4);
   pointer-events: none;
   z-index: 10;
+  will-change: transform, opacity;
   animation: agent-radar-sweep 2.4s ease-in-out infinite;
 }
 
 @keyframes agent-radar-sweep {
   0% {
-    top: -50px;
+    transform: translate3d(0, -50px, 0);
     opacity: 0;
   }
   10% {
@@ -108,7 +109,7 @@
     opacity: 1;
   }
   100% {
-    top: calc(100% + 10px);
+    transform: translate3d(0, 320px, 0);
     opacity: 0;
   }
 }
@@ -322,15 +323,16 @@
 
 @keyframes cyber-field-glow {
   0% {
-    box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.4), 0 0 16px rgba(16, 185, 129, 0.25);
+    opacity: 0.88;
   }
   100% {
-    box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.7), 0 0 24px rgba(16, 185, 129, 0.45);
+    opacity: 1;
   }
 }
 
 .cyber-typing-active {
   border-color: #10b981 !important;
+  box-shadow: 0 0 0 2.5px rgba(16, 185, 129, 0.45), 0 0 18px rgba(16, 185, 129, 0.3) !important;
   animation: cyber-field-glow 1.2s ease-in-out infinite alternate !important;
   font-family: ui-monospace, SFMono-Regular, "JetBrains Mono", Menlo, Consolas, monospace !important;
   letter-spacing: 0.015em !important;

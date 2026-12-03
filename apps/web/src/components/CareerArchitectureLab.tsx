@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { Download, Link2, Plus, Redo2, Save, Square, StickyNote, Undo2 } from "lucide-react";
 import {
   ARCHITECTURE_CANVAS, ARCHITECTURE_LIMITS, FAULT_KIND_LABELS, NODE_KIND_LABELS,
@@ -73,6 +73,7 @@ function ArchitectureSession(props: CareerArchitectureLabProps) {
   const [exportConfirmed, setExportConfirmed] = useState(false);
   const [zoom, setZoom] = useState(100);
   const canvas = useRef<SVGSVGElement>(null), viewport = useRef<HTMLDivElement>(null);
+  const canvasRectRef = useRef<DOMRect | null>(null);
   const drag = useRef<Drag | null>(null);
   const [connectFrom, setConnectFrom] = useState<string>();
   const connection = useRef<{ from: string; pointerId: number } | null>(null);
@@ -87,19 +88,41 @@ function ArchitectureSession(props: CareerArchitectureLabProps) {
   const answerRef = useRef(answer); answerRef.current = answer;
   const markerId = useId().replace(/:/g, ""), helpId = useId(), titleId = useId();
   void historyVersion;
-  const graphKey = architectureGraphFingerprint(document);
-  const currentFault = [...document.faults].reverse().find(fault => fault.graphFingerprint === graphKey);
-  const currentTurn = [...document.turns].reverse().find(turn => turn.graphFingerprint === graphKey && turn.faultRunId === currentFault?.id);
-  const selectedNode = selection?.kind === "node" ? document.nodes.find(node => node.id === selection.id) : undefined;
+  const graphKey = useMemo(() => architectureGraphFingerprint(document), [document]);
+  const docFingerprint = useMemo(() => architectureDocumentFingerprint(document), [document]);
+  const nodeById = useMemo(() => new Map(document.nodes.map(node => [node.id, node])), [document.nodes]);
+  const currentFault = useMemo(() => [...document.faults].reverse().find(fault => fault.graphFingerprint === graphKey), [document.faults, graphKey]);
+  const outcomeByNodeId = useMemo(() => new Map((currentFault?.outcomes ?? []).map(item => [item.nodeId, item])), [currentFault]);
+  const edgePathById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const edge of document.edges) {
+      const from = nodeById.get(edge.from), to = nodeById.get(edge.to);
+      if (!from || !to) { map.set(edge.id, ""); continue; }
+      const startX = from.x + 180, startY = from.y + 42, endX = to.x, endY = to.y + 42, distance = Math.max(50, Math.abs(endX - startX) / 2);
+      map.set(edge.id, `M ${startX} ${startY} C ${startX + distance} ${startY}, ${endX - distance} ${endY}, ${endX} ${endY}`);
+    }
+    return map;
+  }, [document.edges, nodeById]);
+  const currentTurn = useMemo(() => [...document.turns].reverse().find(turn => turn.graphFingerprint === graphKey && turn.faultRunId === currentFault?.id), [document.turns, graphKey, currentFault?.id]);
+  const selectedNode = selection?.kind === "node" ? nodeById.get(selection.id) : undefined;
   const selectedEdge = selection?.kind === "edge" ? document.edges.find(edge => edge.id === selection.id) : undefined;
   const selectedAnnotation = selection?.kind === "annotation" ? document.annotations.find(note => note.id === selection.id) : undefined;
-  const faultTargets = document.nodes.filter(node => faultKind !== "disk-full" || node.kind === "store");
+  const faultTargets = useMemo(() => document.nodes.filter(node => faultKind !== "disk-full" || node.kind === "store"), [document.nodes, faultKind]);
   const selectedTarget = faultTargets.find(node => node.id === targetId)?.id ?? faultTargets[0]?.id ?? "";
   const busy = !!working;
   let currentBinding = false;
   try { currentBinding = !!props.binding.ownerId && sameArchitectureBinding(props.binding, props.getCurrentBinding()); } catch { /* 不读取旧账号图。 */ }
 
-  useEffect(() => { alive.current = true; return () => { alive.current = false; operation.current?.abort(); }; }, []);
+  useEffect(() => {
+    alive.current = true;
+    const clearRect = () => { canvasRectRef.current = null; };
+    window.addEventListener("resize", clearRect);
+    return () => {
+      alive.current = false;
+      window.removeEventListener("resize", clearRect);
+      operation.current?.abort();
+    };
+  }, []);
   useEffect(() => { const draft = currentTurn?.draftAnswer ?? ""; setAnswer(draft); answerRef.current = draft; setReviewConsent(false); }, [currentTurn?.id, currentTurn?.draftAnswer]);
 
   function checkCurrent() {
@@ -149,12 +172,15 @@ function ArchitectureSession(props: CareerArchitectureLabProps) {
     mutate({ type: selection.kind === "node" ? "remove-node" : selection.kind === "edge" ? "remove-edge" : "remove-annotation", id: selection.id }); setSelection(undefined);
   }
   function graphPoint(event: { clientX: number; clientY: number }) {
-    return canvas.current ? clientToArchitecturePoint(event.clientX, event.clientY, canvas.current.getBoundingClientRect()) : undefined;
+    if (!canvas.current) return undefined;
+    const rect = canvasRectRef.current ?? canvas.current.getBoundingClientRect();
+    return clientToArchitecturePoint(event.clientX, event.clientY, rect);
   }
   function capture(pointerId: number) { try { canvas.current?.setPointerCapture?.(pointerId); } catch { /* DOM降级仍有键盘和表单。 */ } }
   function release(pointerId: number) { try { canvas.current?.releasePointerCapture?.(pointerId); } catch { /* 捕获可能已释放。 */ } }
   function beginDrag(event: PointerEvent<SVGGElement>, item: ArchitectureNode | ArchitectureAnnotation, kind: "node" | "annotation") {
     if (!checkCurrent() || drag.current || connection.current || event.button !== 0) return;
+    canvasRectRef.current = canvas.current?.getBoundingClientRect() ?? null;
     const point = graphPoint(event); if (!point) return;
     event.stopPropagation(); event.preventDefault(); event.currentTarget.focus();
     setSelection({ kind, id: item.id });
@@ -167,36 +193,46 @@ function ArchitectureSession(props: CareerArchitectureLabProps) {
     if (from === to) { setNotice("请选择另一个节点；显式画出队列或重试节点能更清楚表达环路。"); return; }
     const id = localId("edge");
     mutate({ type: "add-edge", edge: { id, from, to, label: "", kind: "request", failurePolicy: "unknown", sessionPolicy: "unknown", evidenceIds: [] } });
+    canvasRectRef.current = null;
     setSelection({ kind: "edge", id }); setConnectFrom(undefined); connection.current = null; setConnectionPoint(undefined); setNotice("已建立连线。请在详情中声明传播/会话策略；默认保持未知。");
   }
   function beginConnection(event: PointerEvent<SVGCircleElement>, node: ArchitectureNode) {
     if (!checkCurrent() || drag.current || connection.current || event.button !== 0) return;
     event.stopPropagation(); event.preventDefault();
+    canvasRectRef.current = canvas.current?.getBoundingClientRect() ?? null;
     connection.current = { from: node.id, pointerId: event.pointerId }; setConnectFrom(node.id);
     suppressPortClick.current = node.id;
     setConnectionPoint({ x: node.x + ARCHITECTURE_CANVAS.nodeWidth, y: node.y + ARCHITECTURE_CANVAS.nodeHeight / 2 }); capture(event.pointerId);
   }
   function pointerMove(event: PointerEvent<SVGSVGElement>) {
-    const point = graphPoint(event); if (!point) return;
     const moving = drag.current;
+    const drawing = connection.current;
+    if ((!moving || moving.pointerId !== event.pointerId) && drawing?.pointerId !== event.pointerId) return;
+    const point = graphPoint(event); if (!point) return;
     if (moving && moving.pointerId === event.pointerId) {
       if (!moving.moved) { pushHistory(moving.before); moving.moved = true; }
       const x = clamp(moving.origin.x + point.x - moving.start.x, ARCHITECTURE_CANVAS.width - (moving.kind === "node" ? ARCHITECTURE_CANVAS.nodeWidth : 220));
       const y = clamp(moving.origin.y + point.y - moving.start.y, ARCHITECTURE_CANVAS.height - (moving.kind === "node" ? ARCHITECTURE_CANVAS.nodeHeight : 56));
+      const cur = moving.kind === "node"
+        ? documentRef.current.nodes.find(n => n.id === moving.id)
+        : documentRef.current.annotations.find(a => a.id === moving.id);
+      if (cur && cur.x === x && cur.y === y) return;
       // 指针编辑不重设连线状态，也不为每一个像素建立撤销项。
       mutate({ type: moving.kind === "node" ? "update-node" : "update-annotation", id: moving.id, patch: { x, y } }, false);
-    } else if (connection.current?.pointerId === event.pointerId) setConnectionPoint(point);
+    } else if (drawing?.pointerId === event.pointerId) {
+      setConnectionPoint(prev => (prev && prev.x === point.x && prev.y === point.y ? prev : point));
+    }
   }
   function pointerEnd(event: PointerEvent<SVGSVGElement>, cancelled = false) {
     const moving = drag.current;
     if (moving?.pointerId === event.pointerId) {
-      drag.current = null; release(event.pointerId);
+      drag.current = null; canvasRectRef.current = null; release(event.pointerId);
       if (cancelled && moving.moved) restoreGraph(moving.before);
       return;
     }
     const drawing = connection.current;
     if (drawing?.pointerId !== event.pointerId) return;
-    const point = graphPoint(event); release(event.pointerId);
+    const point = graphPoint(event); canvasRectRef.current = null; release(event.pointerId);
     if (!cancelled && point) {
       const target = documentRef.current.nodes.find(node => Math.hypot(point.x - node.x, point.y - (node.y + ARCHITECTURE_CANVAS.nodeHeight / 2)) <= 28);
       if (target) { completeConnection(target.id); return; }
@@ -374,7 +410,7 @@ function ArchitectureSession(props: CareerArchitectureLabProps) {
 
   if (!currentBinding) return <section className="architecture-lab" aria-label="架构白板与故障面试舱"><p role="alert">当前账号、会话或授权项目版本不可用。旧图未展示，也不会继续模型调用或保存。</p></section>;
   return <section className="architecture-lab" aria-labelledby={titleId}>
-    <header className="cal-header"><div><p className="cal-eyebrow">项目理解 · 离线架构推演</p><h2 id={titleId}>架构白板与故障面试舱</h2><p>先画出真实理解，再用边界条件检验。图中的防护是你的假设，不是源码认证。</p></div><span className="cal-save-state">{savedFingerprint === architectureDocumentFingerprint(document) ? "已核对保存版本" : "本地草稿 · 未保存"}</span></header>
+    <header className="cal-header"><div><p className="cal-eyebrow">项目理解 · 离线架构推演</p><h2 id={titleId}>架构白板与故障面试舱</h2><p>先画出真实理解，再用边界条件检验。图中的防护是你的假设，不是源码认证。</p></div><span className="cal-save-state">{savedFingerprint === docFingerprint ? "已核对保存版本" : "本地草稿 · 未保存"}</span></header>
     <div className="cal-toolbar" aria-label="白板工具">
       {(Object.keys(NODE_KIND_LABELS) as ArchitectureNodeKind[]).map(kind => <button key={kind} type="button" data-action={`add-${kind}`} onClick={() => addNode(kind)} disabled={document.nodes.length >= ARCHITECTURE_LIMITS.nodes}><Plus size={14} aria-hidden="true" />{NODE_KIND_LABELS[kind]}</button>)}
       <button type="button" onClick={addAnnotation} disabled={document.annotations.length >= ARCHITECTURE_LIMITS.annotations}><StickyNote size={15} aria-hidden="true" />标注</button>
@@ -397,9 +433,9 @@ function ArchitectureSession(props: CareerArchitectureLabProps) {
             <defs><pattern id={`${markerId}-grid`} width="24" height="24" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r="1" className="cal-grid-dot" /></pattern><marker id={`${markerId}-arrow`} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" className="cal-arrow" /></marker></defs>
             <rect width="1200" height="760" fill={`url(#${markerId}-grid)`} />
             {!document.nodes.length && <text x="60" y="90" className="cal-empty-canvas">从工具栏添加一个真实项目节点。没有预置架构或虚构事实。</text>}
-            {document.edges.map(edge => <g key={edge.id} data-edge-id={edge.id} tabIndex={0} role="button" aria-label={`连线 ${document.nodes.find(node => node.id === edge.from)?.label || "起点"} 到 ${document.nodes.find(node => node.id === edge.to)?.label || "终点"}，${edge.label || "未填写说明"}`} className={`cal-edge ${selection?.id === edge.id ? "is-selected" : ""}`} onClick={() => setSelection({ kind: "edge", id: edge.id })} onKeyDown={event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); setSelection({ kind: "edge", id: edge.id }); } if (event.key === "Delete" || event.key === "Backspace") { event.preventDefault(); mutate({ type: "remove-edge", id: edge.id }); } }}><path d={edgePath(edge)} className="cal-edge-hit" /><path d={edgePath(edge)} id={`${markerId}-edge-${edge.id}`} className="cal-edge-line" markerEnd={`url(#${markerId}-arrow)`} />{edge.label && <text className="cal-edge-label" dy="-6"><textPath href={`#${markerId}-edge-${edge.id}`} startOffset="50%" textAnchor="middle">{short(edge.label, 22)}</textPath></text>}<title>{edge.label || "策略待补充"}</title></g>)}
-            {connectionPoint && connectFrom && (() => { const from = document.nodes.find(node => node.id === connectFrom); return from ? <path d={`M ${from.x + 180} ${from.y + 42} L ${connectionPoint.x} ${connectionPoint.y}`} className="cal-connection-draft" /> : null; })()}
-            {document.nodes.map(node => { const outcome = currentFault?.outcomes.find(item => item.nodeId === node.id); return <g key={node.id} data-node-id={node.id} transform={`translate(${node.x} ${node.y})`} className={`cal-node ${selection?.id === node.id ? "is-selected" : ""} ${outcome ? `is-${outcome.state}` : ""}`} tabIndex={0} role="button" aria-label={`节点 ${node.label || "未命名"}，${NODE_KIND_LABELS[node.kind]}，方向键移动，Delete删除`} onPointerDown={event => beginDrag(event, node, "node")} onClick={() => setSelection({ kind: "node", id: node.id })} onKeyDown={event => itemKey(event, node, "node")}>
+            {document.edges.map(edge => { const d = edgePathById.get(edge.id) ?? edgePath(edge); return <g key={edge.id} data-edge-id={edge.id} tabIndex={0} role="button" aria-label={`连线 ${nodeById.get(edge.from)?.label || "起点"} 到 ${nodeById.get(edge.to)?.label || "终点"}，${edge.label || "未填写说明"}`} className={`cal-edge ${selection?.id === edge.id ? "is-selected" : ""}`} onClick={() => setSelection({ kind: "edge", id: edge.id })} onKeyDown={event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); setSelection({ kind: "edge", id: edge.id }); } if (event.key === "Delete" || event.key === "Backspace") { event.preventDefault(); mutate({ type: "remove-edge", id: edge.id }); } }}><path d={d} className="cal-edge-hit" /><path d={d} id={`${markerId}-edge-${edge.id}`} className="cal-edge-line" markerEnd={`url(#${markerId}-arrow)`} />{edge.label && <text className="cal-edge-label" dy="-6"><textPath href={`#${markerId}-edge-${edge.id}`} startOffset="50%" textAnchor="middle">{short(edge.label, 22)}</textPath></text>}<title>{edge.label || "策略待补充"}</title></g>; })}
+            {connectionPoint && connectFrom && (() => { const from = nodeById.get(connectFrom); return from ? <path d={`M ${from.x + 180} ${from.y + 42} L ${connectionPoint.x} ${connectionPoint.y}`} className="cal-connection-draft" /> : null; })()}
+            {document.nodes.map(node => { const outcome = outcomeByNodeId.get(node.id); return <g key={node.id} data-node-id={node.id} transform={`translate(${node.x} ${node.y})`} className={`cal-node ${selection?.id === node.id ? "is-selected" : ""} ${outcome ? `is-${outcome.state}` : ""}`} tabIndex={0} role="button" aria-label={`节点 ${node.label || "未命名"}，${NODE_KIND_LABELS[node.kind]}，方向键移动，Delete删除`} onPointerDown={event => beginDrag(event, node, "node")} onClick={() => setSelection({ kind: "node", id: node.id })} onKeyDown={event => itemKey(event, node, "node")}>
               <rect width="180" height="84" rx="9" /><text x="14" y="22" className="cal-node-kind">{NODE_KIND_LABELS[node.kind]} · {outcome ? stateLabels[outcome.state] : "未推演"}</text><text x="14" y="45" className="cal-node-title">{short(node.label || "未命名节点", 12)}</text><text x="14" y="65" className="cal-node-meta">{node.evidenceIds.length ? `${node.evidenceIds.length} 条授权引用` : "尚未绑定引用"}</text>
               <circle cx="0" cy="42" r="13" data-port="input" data-port-node={node.id} className="cal-port" role="button" tabIndex={0} aria-label={`连接到 ${node.label || "未命名节点"}`} onPointerDown={event => event.stopPropagation()} onClick={event => { event.stopPropagation(); completeConnection(node.id); }} onKeyDown={event => { if (event.key === "Enter" || event.key === " ") { event.stopPropagation(); event.preventDefault(); completeConnection(node.id); } }} />
               <circle cx="180" cy="42" r="13" data-port="output" data-port-node={node.id} className="cal-port" role="button" tabIndex={0} aria-label={`从 ${node.label || "未命名节点"} 开始连线`} onPointerDown={event => beginConnection(event, node)} onClick={event => { event.stopPropagation(); if (suppressPortClick.current === node.id) { suppressPortClick.current = undefined; return; } setConnectFrom(node.id); }} onKeyDown={event => { if (event.key === "Enter" || event.key === " ") { event.stopPropagation(); event.preventDefault(); setConnectFrom(node.id); setNotice("起点已选择，请用Tab到目标左端点并按Enter。"); } }} />

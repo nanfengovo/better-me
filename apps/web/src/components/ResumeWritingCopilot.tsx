@@ -1,11 +1,10 @@
-import { useCallback, useEffect, useId, useImperativeHandle, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
+import { lazy, Suspense, useCallback, useEffect, useId, useImperativeHandle, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
 import { createPortal } from "react-dom";
 import { Bot, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, LocateFixed, Pause, RotateCcw, Settings2, ShieldAlert, Sparkles, Square, X } from "lucide-react";
 import { checkRewriteFactPreservation, type LlmConfig } from "@better-me/core";
-import type { InventorySession, ExperienceRefineTask } from "@better-me/agent-contracts";
+import { projectSourceHistory, projectSourceUpdatePrefix, type InventorySession, type ExperienceRefineTask, type ResumeProposalTarget, type UnderstandingSession } from "@better-me/agent-contracts";
 import { inventoryRefinements } from "../lib/inventory-refinements";
 import { choiceLabels } from "../lib/inventory-interview";
-import type { ResumeProposalTarget, UnderstandingSession } from "@better-me/agent-contracts";
 import {
   generateWritingReply, inspectWriting, isLocalWritingModel, newWritingNote, readWritingSession, reconcileWritingNotes,
   saveWritingSession, writingTargetKey, writingProjectSourceKey, writingOriginal, writingProposal, WritingReplyError, confirmedWritingProjectContext, writingDraft, writingAnswerWithDraft,
@@ -16,10 +15,26 @@ import type { EditorialFinding } from "../lib/resume-editorial-review";
 import { focusWritingSource, observeResumeWriting, readWritingPreviewSelection, revealEditionPreview, revealWritingPreview, useWritingGeometry, type WritingActivity } from "../lib/resume-writing-observer";
 import { quoteWritingText, resolveWritingQuote } from "../lib/writing-anchor";
 import { deduplicateWritingNotes, writingAnnotations, writingSourceIdentity } from "../lib/writing-annotations";
-import { extractUnderstandingUserSupplement, ProjectUnderstandingPanel } from "./ProjectUnderstandingPanel";
 import { defaultUnderstandingClient, type UnderstandingClient } from "../services/understanding-client";
 import "./resume-writing-copilot.css";
 import "./writing-annotations.css";
+
+const LazyProjectUnderstandingPanel = lazy(() =>
+  import("./ProjectUnderstandingPanel").then(m => ({ default: m.ProjectUnderstandingPanel })),
+);
+
+function extractUnderstandingUserSupplement(session: UnderstandingSession | undefined, draftAnswer = "", includeSource = true): string {
+  const filler = /^(没有|没问题|没有问题|确认|对的|好的|无|ok|okay|no|none|nothing|yes|confirmed|fine|looks good|那现在这里是闭环了吗.*)$/i;
+  const messages = session?.messages ?? [];
+  const { currentId, supersededIds } = projectSourceHistory(messages);
+  const parts = [
+    ...messages
+      .filter(m => m.role === "user" && !supersededIds.has(m.id) && (includeSource || m.id !== currentId))
+      .map(m => (m.id === currentId && m.text.startsWith(projectSourceUpdatePrefix) ? session!.sourceText : m.text).trim()),
+    draftAnswer.trim(),
+  ].filter(text => text.length > 0 && !filler.test(text));
+  return [...new Set(parts)].join("\n");
+}
 import { ResumeWritingExamples } from "./ResumeWritingExamples";
 import { ChatGptAgentControls } from "./ChatGptAgentControls";
 import { defaultChatGptClient, ChatGptClientError, type ChatGptClient, type ChatGptChoice } from "../services/chatgpt-client";
@@ -542,7 +557,7 @@ function WritingCopilotSession({ sessionKey, isolatedResumeId, sources, editoria
           }}>{t("在预览中定位", "Locate in preview")}</button>}
         </article>)}
       </details>}
-      {understandingSource && liveUnderstandingSource && understandingOriginal !== undefined && <div ref={understandingCard} className="writing-understanding-anchor"><nav className="writing-understanding-navigation" aria-label={t("当前项目导航", "Current project navigation")}>{sidebar && <button type="button" className="writing-return" disabled={understandingRunning} onClick={() => setUnderstandingSource(undefined)}><ChevronLeft size={14} />{t("返回伴写建议", "Back to suggestions")}</button>}<button type="button" className="writing-source" onClick={() => { onFocus(liveUnderstandingSource); if (sidebar && window.matchMedia("(max-width: 840px), (max-height: 500px)").matches) sidebar.hide(); focusWritingSource(liveUnderstandingSource); }}>{t("定位原文", "Locate source")} · {liveUnderstandingSource.label}</button></nav><ProjectUnderstandingPanel
+      {understandingSource && liveUnderstandingSource && understandingOriginal !== undefined && <div ref={understandingCard} className="writing-understanding-anchor"><nav className="writing-understanding-navigation" aria-label={t("当前项目导航", "Current project navigation")}>{sidebar && <button type="button" className="writing-return" disabled={understandingRunning} onClick={() => setUnderstandingSource(undefined)}><ChevronLeft size={14} />{t("返回伴写建议", "Back to suggestions")}</button>}<button type="button" onClick={() => { onFocus(liveUnderstandingSource); if (sidebar && window.matchMedia("(max-width: 840px), (max-height: 500px)").matches) sidebar.hide(); focusWritingSource(liveUnderstandingSource); }} className="writing-source">{t("定位原文", "Locate source")} · {liveUnderstandingSource.label}</button></nav><Suspense fallback={null}><LazyProjectUnderstandingPanel
         key={writingProjectSourceKey(understandingSource.targetRef, isolatedResumeId)} workspaceKey={sessionKey} projectKey={writingProjectSourceKey(understandingSource.targetRef, isolatedResumeId)}
         label={liveUnderstandingSource.label} sourceText={understandingOriginal} config={config} client={understandingClient}
         chatGpt={agentKind === "chatgpt" ? { ...chatGptChoice, ready: chatGptReady } : undefined}
@@ -606,7 +621,7 @@ function WritingCopilotSession({ sessionKey, isolatedResumeId, sources, editoria
             if (!current[key]) return current;
             const next = { ...current }; delete next[key]; return next;
           });
-        }} /></div>}
+        }} /></Suspense></div>}
       {applied && <div className="writing-applied"><Check size={14} />{t("已采用一条表达建议", "Applied 1 writing suggestion")}<button onClick={() => void apply(applied, true)}><RotateCcw size={12} />{t("撤销这次修改", "Undo change")}</button>{(() => { const s = sources.find(item => writingTargetKey(item.targetRef) === writingTargetKey(applied.source.targetRef)); return s ? <button onClick={() => reopenSourceNote(s, applied)}>{t("继续补充 / 二次修改", "Continue refining")}</button> : null; })()}</div>}
       {!!archived.length && <details className="writing-archive"><summary>{t(`已处理与历史批注（${archived.length}）`, `History & resolved notes (${archived.length})`)}</summary>{archived.map(note => {
         const current = sources.find(s => writingTargetKey(s.targetRef) === writingTargetKey(note.source.targetRef));

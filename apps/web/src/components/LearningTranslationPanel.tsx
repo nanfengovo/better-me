@@ -210,18 +210,11 @@ export function LearningTranslationPanel({
       .catch((error) => {
         if (alive() && !signal.aborted) setError(describe(error));
       });
-    const timer = setInterval(() => {
-      if (document.visibilityState === "visible")
-        void read().catch((error) => {
-          if (alive()) setError(describe(error));
-        });
-    }, 2500);
     return () => {
       mounted.current = false;
       abort.abort();
-      clearInterval(timer);
     };
-  }, [client, scope, read, alive,channel]);
+  }, [client, scope, alive,channel]);
   // Switching a source or result resets ephemeral authorizations/review checks.
   const job = jobs.find((item) => item.id === recovery.value.active) ?? jobs[0];
   useEffect(() => {
@@ -255,6 +248,18 @@ export function LearningTranslationPanel({
     channel,cloudKey,cloudLimit,recovery.value.bilingual,recovery.value.glossary,
   ]);
   const pending = recovery.value.pending;
+  const shouldPollTranslations = active || Boolean(pending);
+  useEffect(() => {
+    if (!shouldPollTranslations) return;
+    const timer = setInterval(() => {
+      if (document.visibilityState === "visible") {
+        void read().catch((error) => {
+          if (alive()) setError(describe(error));
+        });
+      }
+    }, 2500);
+    return () => clearInterval(timer);
+  }, [shouldPollTranslations, read, alive]);
   const pendingCloudId = pending?.kind === "cloud-create" ? pending.id :
     pending?.kind === "create" && pending.input.cloudGrant ? pending.input.requestId : undefined;
   const review = (job && recovery.value.reviews[job.id]) ?? emptyReview();

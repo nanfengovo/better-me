@@ -19,12 +19,16 @@ export function resumeDiscoveryCriteria(resume?: ProjectedResume | null, facts?:
   const skills = [...skillsFromResumeTraits(traits), ...(profile?.skills ?? prefill.skills)]
     .flatMap(skill => skill.split(/\s+\/\s+/)).map(skill => skill.trim()).filter(skill => skill && publicTerm(skill));
   const constraints = (facts?.profile.constraints ?? []).join("；");
+  const preferBoutiqueEmployer = /(?:小而美|小而精|精品外企|中小外企|隐形冠军|扁平外企|boutique|small[- ]to[- ]mid)/i.test(constraints);
+  const avoidStrictDegree = /(?:不卡学历|学历友好|学历不限|大专|专科|非统招|过滤硬卡学历|equivalent experience|no degree)/i.test(constraints);
   return {
     targetRole: role ?? "", skills: [...new Set(skills)].slice(0, 12),
     location: prefill.chinaSelection.provinceCode ? prefill.locationName : undefined,
     preferLowTravel: /(?:少|低频|减少|避免|不(?:想|愿|接受|喜欢|要)?|无|零|0)出差|(?:no|minimal|limited) travel/i.test(constraints),
-    preferForeignEmployer: !/(?:不(?:想去|喜欢|考虑|要)|排除|拒绝)(?:外企|外资企业)/.test(constraints)
-      && /(?:^|[，,、；;\s])(?:外企|外资企业)(?:优先|$|[，,、；;\s])|(?:优先|首选|偏好|只考虑|希望去|想去)(?:外企|外资企业)/.test(constraints),
+    preferForeignEmployer: preferBoutiqueEmployer || (!/(?:不(?:想去|喜欢|考虑|要)|排除|拒绝)(?:外企|外资企业)/.test(constraints)
+      && /(?:^|[，,、；;\s])(?:外企|外资企业)(?:优先|$|[，,、；;\s])|(?:优先|首选|偏好|只考虑|希望去|想去)(?:外企|外资企业)/.test(constraints)),
+    ...(preferBoutiqueEmployer ? { preferBoutiqueEmployer: true } : {}),
+    ...(avoidStrictDegree ? { avoidStrictDegree: true } : {}),
   };
 }
 

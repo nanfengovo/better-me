@@ -18,6 +18,7 @@ import { triggerAgentGuide } from "../../lib/agent-guide";
 import { safeHref, safeImageSrc } from "../../lib/safe-href";
 import type { ChatMessage } from "../../services/agent-client";
 import { ClarificationBundleCard } from "./ClarificationBundleCard";
+import type { ResumeRefactorPlanViewData } from "./ResumeRefactorCanvas";
 import { formatStrategyBriefingMarkdown, type StrategyBriefingData } from "./StrategyBriefingCanvas";
 
 export type TranslateFn = (zh: string, en: string) => string;
@@ -45,6 +46,7 @@ export interface AgentReplyActionsCardProps {
   onSubmitClarification?: (key: string, formattedAnswer: string) => Promise<boolean> | boolean | void;
   onSelectNextStep?: (prompt: string) => Promise<void> | void;
   onOpenStrategyBriefing?: (briefing: StrategyBriefingData) => void;
+  onOpenRefactorPlan?: (plan: ResumeRefactorPlanViewData) => void;
 }
 
 export function AgentReplyActionsCard({
@@ -61,6 +63,7 @@ export function AgentReplyActionsCard({
   onSubmitClarification,
   onSelectNextStep,
   onOpenStrategyBriefing,
+  onOpenRefactorPlan,
 }: AgentReplyActionsCardProps) {
   if (actions.length === 0) return null;
 
@@ -178,6 +181,27 @@ export function AgentReplyActionsCard({
                 <Lightbulb size={13} className="text-amber-500 shrink-0" />
                 <span>{action.rationale}</span>
               </p>
+              {(action.claimOwnership || action.companionInterviewNote) && (
+                <div className="space-y-1.5">
+                  {action.claimOwnership && (
+                    <span className="inline-block rounded-full border border-teal-500/30 bg-teal-500/10 px-2 py-0.5 text-[10px] font-semibold text-teal-700 dark:text-teal-300">
+                      {action.claimOwnership === "hand-coded"
+                        ? t("归属度：独立手写 · hand-coded", "Ownership: hand-coded")
+                        : action.claimOwnership === "team-slice"
+                          ? t("归属度：团队切片 · team-slice", "Ownership: team-slice")
+                          : t("归属度：Spec-Driven AI 架构主导", "Ownership: ai-assisted-spec")}
+                    </span>
+                  )}
+                  {action.companionInterviewNote && (
+                    <div className={`rounded-xl border p-2.5 text-[11px] leading-relaxed ${isDark ? "border-amber-500/30 bg-amber-500/10 text-amber-100" : "border-amber-200 bg-amber-50/70 text-slate-800"}`}>
+                      <div className="font-bold text-amber-600 dark:text-amber-300 mb-0.5">
+                        {t("🔒 伴生面试防守口径（批准后自动存为隐藏 interview 要点）", "🔒 Companion Interview Note (saved privately on approve)")}
+                      </div>
+                      <p>{action.companionInterviewNote.zh}</p>
+                    </div>
+                  )}
+                </div>
+              )}
               {(() => {
                 const proposalKey = `${msgId}:${aIdx}`;
                 const decision = resumeProposalStates[proposalKey];
@@ -481,6 +505,58 @@ export function AgentReplyActionsCard({
                   </button>
                 )}
               </div>
+            </div>
+          )}
+
+          {/* Full Bilingual Resume Refactor Plan Card */}
+          {action.type === "resume_refactor_plan" && action.title && action.modules && action.modules.length > 0 && (
+            <div className="space-y-2.5" data-testid="resume-refactor-plan-card">
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className={`font-bold flex min-w-0 items-center gap-1.5 ${isDark ? "text-teal-300" : "text-teal-900"}`}>
+                  <Edit3 size={14} className="text-teal-500 shrink-0" />
+                  <span className="truncate">{action.title}</span>
+                </span>
+                <span className="shrink-0 rounded-full border border-teal-500/30 bg-teal-500/10 px-2 py-0.5 text-[10px] font-semibold text-teal-700 dark:text-teal-300">
+                  {t(`≤ ${action.targetPageBudget ?? 2} 页预算`, `≤ ${action.targetPageBudget ?? 2}p budget`)}
+                </span>
+              </div>
+              {action.subtitle && (
+                <p className={`text-xs leading-relaxed ${isDark ? "text-[var(--ui-text-secondary,#c7cad4)]" : "text-slate-600"}`}>
+                  {action.subtitle}
+                </p>
+              )}
+              <div className="flex flex-wrap gap-2 text-[11px]">
+                <span className={`rounded-lg border px-2 py-1 ${isDark ? "border-white/10 bg-white/5" : "border-slate-200 bg-slate-50"}`}>
+                  {t(`${action.modules.length} 个改写模块`, `${action.modules.length} module(s)`)}
+                </span>
+                <span className={`rounded-lg border px-2 py-1 ${isDark ? "border-white/10 bg-white/5" : "border-slate-200 bg-slate-50"}`}>
+                  {t(
+                    `${action.modules.filter((m) => m.companionInterviewNote).length} 条伴生面试口径`,
+                    `${action.modules.filter((m) => m.companionInterviewNote).length} defense script(s)`,
+                  )}
+                </span>
+              </div>
+              {onOpenRefactorPlan && (
+                <div className="flex justify-end pt-1">
+                  <button
+                    type="button"
+                    data-testid="open-refactor-canvas-btn"
+                    onClick={() =>
+                      onOpenRefactorPlan({
+                        title: action.title!,
+                        subtitle: action.subtitle,
+                        targetPageBudget: action.targetPageBudget ?? 2,
+                        headlineProposal: action.headlineProposal,
+                        modules: action.modules!,
+                      })
+                    }
+                    className="agent-btn-press inline-flex h-8 items-center gap-1.5 rounded-xl bg-teal-600 px-3 text-xs font-bold text-white shadow-xs transition hover:bg-teal-500 cursor-pointer"
+                  >
+                    <PanelRightOpen size={13} />
+                    <span>{t("打开整份双语重构 Diff 审阅台", "Open Bilingual Refactor Diff")}</span>
+                  </button>
+                </div>
+              )}
             </div>
           )}
 

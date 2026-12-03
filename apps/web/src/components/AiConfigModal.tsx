@@ -1,6 +1,6 @@
 import { useUiPreferences } from "../lib/ui-preferences";
 /** @jsxRuntime automatic */
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { agentBaseLabel, useAgentRouting } from "../lib/agent-routing";
 import { useBetterMeAgent } from "../lib/betterme-agent/react";
@@ -16,7 +16,6 @@ import {
   Bot,
   Key,
   Globe,
-  ChevronDown,
   Cpu,
   X,
   Check,
@@ -31,6 +30,8 @@ import {
   List,
 } from "lucide-react";
 import {MODEL_CONFIGURATION_PROBE,OneOffAgentTask} from "./OneOffAgentTask";
+import { AiModelSelect } from "./AiModelSelect";
+import type { ModelProbeOutcome } from "../lib/ai-model-usability";
 
 export { DEFAULT_LLM_CONFIG } from "../lib/llm-config";
 import { DEFAULT_GEMINI_MODEL } from "../lib/llm-config";
@@ -101,12 +102,22 @@ const PRESETS = [
     kind: "models" | "generation";
   } | null>(null);
   const [availableModels, setAvailableModels] = useState<string[]>([]);
+  const [probeOutcomes, setProbeOutcomes] = useState<Record<string, ModelProbeOutcome>>({});
   const [customModelMode, setCustomModelMode] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [savedModel,setSavedModel] = useState<string | null>(null);
   const dialogRef = useRef<HTMLDialogElement>(null), doneRef = useRef<HTMLButtonElement>(null);
+  const modelTriggerRef = useRef<HTMLButtonElement>(null);
   const session = useRef(0);
+  const handleProbeStatus = useCallback((status: { model: string; state: "verified" | "failed"; reason?: string }) => {
+    if (!status.model) return;
+    setProbeOutcomes((prev) => {
+      const existing = prev[status.model];
+      if (existing?.state === status.state && existing.reason === status.reason) return prev;
+      return { ...prev, [status.model]: { state: status.state, reason: status.reason } };
+    });
+  }, []);
   useLayoutEffect(() => {
     if (!isOpen) { setSavedModel(null); return; }
     const dialog = dialogRef.current;
@@ -132,6 +143,7 @@ const PRESETS = [
       setTestResult(null);
       setSaveError(null);
       setAvailableModels([]);
+      setProbeOutcomes({});
       setCustomModelMode(false);
       setProbeConfig(undefined);
     }
@@ -162,6 +174,7 @@ const PRESETS = [
     if ("baseUrl" in changes || "apiKey" in changes) {
       setTestResult(null);
       setAvailableModels([]);
+      setProbeOutcomes({});
     }
   };
 
@@ -180,6 +193,7 @@ const PRESETS = [
     }));
     setTestResult(null);
     setAvailableModels([]);
+    setProbeOutcomes({});
     setSaveError(null);
   };
 
@@ -281,20 +295,16 @@ const PRESETS = [
     availableModels.length > 0
       ? availableModels
       : currentPreset?.fallbackModels ?? [];
-  const selectedModelLabel =
-    !displayModels.includes(formData.model) && formData.model
-      ? `${formData.model} ${t("(当前自定义)", "(current custom model)")}`
-      : formData.model || displayModels[0] || t("未选择模型", "No model selected");
 
   return createPortal(
       <dialog ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby="ai-config-title" onCancel={event=>{event.preventDefault();if(!saving)handleClose();}} className="ai-config-modal w-full min-w-0 max-w-2xl rounded-3xl bg-white/95 p-4 shadow-2xl border border-white/70 space-y-5">
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-slate-200/80 pb-4">
-          <div className="flex items-center gap-2">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-[var(--color-accent-soft)] text-[var(--color-accent)]">
+        <div className="flex items-center justify-between gap-2 border-b border-slate-200/80 pb-4">
+          <div className="flex min-w-0 flex-1 items-center gap-2.5">
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--color-accent-soft)] text-[var(--color-accent)]">
               <Bot className="h-5 w-5" />
             </div>
-            <div>
+            <div className="min-w-0">
               <h2 id="ai-config-title" className="text-base font-bold text-slate-900">
                 {t("AI 模型接入配置", "AI model configuration")}
               </h2>
@@ -308,7 +318,7 @@ const PRESETS = [
             onClick={handleClose}
             disabled={saving}
             aria-label={t("关闭 AI 配置", "Close AI configuration")}
-            className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600 transition"
+            className="inline-flex min-h-[40px] min-w-[40px] shrink-0 items-center justify-center rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600 transition"
           >
             <X className="h-5 w-5" />
           </button>
@@ -319,9 +329,9 @@ const PRESETS = [
             <strong>{t(`已保存「${savedModel}」的连接配置`,`Saved the connection for “${savedModel}”`)}</strong>
             <p>{t("本次保存没有运行文本生成。若要让尚未绑定模型的工作区使用这份配置，在「工具与授权 → 统一 Agent 来源」选「当前明确配置模型」即可。已绑定的工作区仍用原模型。","Saving did not run a generation test. To use this connection in a workspace that has not bound a model, select the configured API model under Tools & permissions → Agent source. Bound workspaces keep their original model.")}</p>
           </div></section>
-          <div className="ai-config-footer flex items-center justify-end gap-2">
-            {onChooseAgentSource&&<button type="button" onClick={()=>{handleClose();if(sidebar?.open)sidebar.hide();onChooseAgentSource();}}>{t("选择 Agent 来源","Choose Agent source")}</button>}
-            <button ref={doneRef} type="button" className="ai-config-save" onClick={handleClose}>{t("完成","Done")}</button>
+          <div className="ai-config-footer flex flex-wrap items-center justify-end gap-2">
+            {onChooseAgentSource&&<button type="button" className="min-h-[40px] sm:min-h-0" onClick={()=>{handleClose();if(sidebar?.open)sidebar.hide();onChooseAgentSource();}}>{t("选择 Agent 来源","Choose Agent source")}</button>}
+            <button ref={doneRef} type="button" className="ai-config-save min-h-[40px] sm:min-h-0" onClick={handleClose}>{t("完成","Done")}</button>
           </div>
         </> : <>
         <div className="ai-config-scroll" role="region" aria-label={t("模型配置表单", "Model configuration form")} tabIndex={0}>
@@ -330,7 +340,7 @@ const PRESETS = [
             <label className="mb-2 block text-xs font-semibold uppercase tracking-wide text-slate-500">
               {t("模型服务商预设", "Provider presets")}
             </label>
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               {PRESETS.map((p) => {
                 const active = currentPreset === p;
 
@@ -340,16 +350,16 @@ const PRESETS = [
                     type="button"
                     aria-pressed={active}
                     onClick={() => handleApplyPreset(p)}
-                    className={`rounded-xl border p-2 text-left text-xs transition ${
+                    className={`min-h-[40px] rounded-xl border p-2.5 text-left text-xs transition ${
                       active
                         ? "border-[var(--color-accent)] bg-[var(--color-accent-soft)]/40 font-semibold text-slate-900 shadow-2xs"
                         : "border-slate-200 bg-slate-50/60 font-medium text-slate-600 hover:border-slate-300 hover:bg-white"
                     }`}
                   >
-                    <div className="flex items-center justify-between">
-                      <span>{p.name}</span>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="min-w-0">{p.name}</span>
                       {active && (
-                        <Check className="h-3.5 w-3.5 text-[var(--color-accent)]" />
+                        <Check className="h-3.5 w-3.5 shrink-0 text-[var(--color-accent)]" />
                       )}
                     </div>
                   </button>
@@ -386,11 +396,11 @@ const PRESETS = [
           {isDeepSeek && (
             <div className="rounded-xl border border-blue-200 bg-blue-50/70 p-3 text-xs text-blue-900 space-y-2">
               <p>{t("Flash：日常伴写、对话与图片识别。Pro：复杂分析，仅文本。新预设默认快速回复，可按需开启思考。", "Flash: writing, chat and images. Pro: complex text analysis. New presets use fast replies; enable thinking when needed.")}</p>
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <label htmlFor="ai-thinking-mode">{t("思考模式", "Thinking mode")}
                   <select id="ai-thinking-mode" value={formData.thinkingMode ?? "enabled"}
                     onChange={e => updateDraft({ thinkingMode: e.target.value as "enabled" | "disabled" })}
-                    className="mt-1 w-full rounded-lg border border-blue-200 bg-white px-2 py-1.5">
+                    className="mt-1 min-h-[40px] w-full rounded-lg border border-blue-200 bg-white px-2.5 py-1.5">
                     <option value="disabled">{t("快速回复", "Fast reply")}</option>
                     <option value="enabled">{t("深度思考", "Thinking")}</option>
                   </select>
@@ -398,14 +408,14 @@ const PRESETS = [
                 <label htmlFor="ai-reasoning-effort">{t("思考强度", "Reasoning effort")}
                   <select id="ai-reasoning-effort" value={formData.reasoningEffort ?? "high"} disabled={formData.thinkingMode === "disabled"}
                     onChange={e => updateDraft({ reasoningEffort: e.target.value as "low" | "high" | "max" })}
-                    className="mt-1 w-full rounded-lg border border-blue-200 bg-white px-2 py-1.5 disabled:opacity-50">
+                    className="mt-1 min-h-[40px] w-full rounded-lg border border-blue-200 bg-white px-2.5 py-1.5 disabled:opacity-50">
                     <option value="low">{t("轻量", "Low")}</option><option value="high">{t("标准", "High")}</option><option value="max">{t("深入", "Max")}</option>
                   </select>
                 </label>
               </div>
               <label htmlFor="ai-max-tokens" className="block">{t("单次输出上限（含思考 tokens）", "Output limit (including reasoning tokens)")}
                 <input id="ai-max-tokens" type="number" min={1} max={393216} step={1} value={formData.maxTokens ?? (formData.thinkingMode === "disabled" ? 8192 : 16384)}
-                  onChange={e => updateDraft({ maxTokens: Number(e.target.value) })} className="mt-1 w-full rounded-lg border border-blue-200 bg-white px-2 py-1.5" />
+                  onChange={e => updateDraft({ maxTokens: Number(e.target.value) })} className="mt-1 min-h-[40px] w-full rounded-lg border border-blue-200 bg-white px-2.5 py-1.5" />
               </label>
               <p>{t("思考越深入可能越慢、消耗更多 tokens。只显示最终答复，不把思考过程当作简历内容。", "Deeper thinking may take longer and use more tokens. Only the final answer is used as resume content.")}</p>
               <a href="https://api-docs.deepseek.com/zh-cn/" target="_blank" rel="noreferrer" className="underline">{t("DeepSeek 官方接入文档", "DeepSeek API documentation")}</a>
@@ -498,7 +508,16 @@ const PRESETS = [
             {/* Model Name & Dynamic Model Selector */}
             <div>
               <div className="ai-config-field-head">
-                <label htmlFor="ai-model" className="flex items-center gap-1.5 text-xs font-semibold">
+                <label
+                  htmlFor="ai-model"
+                  onClick={(event) => {
+                    if (!customModelMode) {
+                      event.preventDefault();
+                      modelTriggerRef.current?.focus();
+                    }
+                  }}
+                  className="flex items-center gap-1.5 text-xs font-semibold"
+                >
                   <Cpu className="h-3.5 w-3.5" />
                   {t("模型名称 (Model)", "Model name")}
                 </label>
@@ -537,42 +556,25 @@ const PRESETS = [
                   placeholder={t("例如：deepseek-flash, deepseek-v4-pro", "For example: deepseek-flash, deepseek-v4-pro")}
                 />
               ) : (
-                <div className="ai-config-model-row flex min-w-0 flex-wrap gap-2 sm:flex-nowrap">
-                  <div className="ai-config-select-wrap">
-                    <div
-                      className="ai-config-select-display"
-                      data-value={selectedModelLabel}
-                      aria-hidden="true"
-                    >
-                      <ChevronDown size={15} className="ai-config-select-chevron" />
-                    </div>
-                    <select
-                      id="ai-model"
-                      aria-describedby="ai-model-help"
-                      value={formData.model}
-                      onChange={(e) =>
-                        updateDraft({ model: e.target.value })
-                      }
-                      className="ai-config-native-select font-mono"
-                    >
-                      {displayModels.map((m) => (
-                        <option key={m} value={m}>
-                          {m}
-                        </option>
-                      ))}
-                      {/* Keep current model in options if not listed */}
-                      {!displayModels.includes(formData.model) && formData.model && (
-                        <option value={formData.model}>
-                          {formData.model} {t("(当前自定义)", "(current custom model)")}
-                        </option>
-                      )}
-                    </select>
-                  </div>
+                <div className="ai-config-model-row flex min-w-0 flex-col gap-2 sm:flex-row sm:flex-nowrap">
+                  <AiModelSelect
+                    id="ai-model"
+                    ariaDescribedBy="ai-model-help"
+                    value={formData.model}
+                    displayModels={displayModels}
+                    availableModels={availableModels}
+                    provider={formData.provider}
+                    probeOutcomes={probeOutcomes}
+                    disabled={saving || testing}
+                    portalContainerRef={dialogRef}
+                    triggerRef={modelTriggerRef}
+                    onChange={(model) => updateDraft({ model })}
+                  />
                   <button
                     type="button"
                     onClick={() => void handleTestConnection()}
                     disabled={testing}
-                    className="ai-config-refresh-btn inline-flex shrink-0 items-center gap-1.5 disabled:opacity-50"
+                    className="ai-config-refresh-btn inline-flex min-h-[40px] sm:min-h-0 shrink-0 items-center justify-center gap-1.5 disabled:opacity-50"
                     title={t("请求服务商的模型列表；不发送生成请求", "Request the provider's model list; no generation request is sent")}
                   >
                     <RefreshCw
@@ -638,7 +640,7 @@ const PRESETS = [
                 </button>
               </div>
               <p className="ai-config-checks-note">{t("测试不是保存的前提。打开测试只检查当前工作区；勾选授权并开始运行后，才会通过本机 Agent Host 尝试生成，可能产生费用。","Testing is optional. Opening the check only inspects this workspace. Generation through the local Agent Host starts only after you authorize and run it; charges may apply.")}</p>
-              {probeConfig&&<OneOffAgentTask key={rootScopeKey} workspaceKey={`model-probe:${rootScopeKey}`} rootScopeKey={rootScopeKey} config={probeConfig} prompt={MODEL_CONFIGURATION_PROBE} onPromptChange={()=>{}} onDiscoverModels={()=>void handleTestConnection("models")} configurationProbe/>}
+              {probeConfig&&<OneOffAgentTask key={rootScopeKey} workspaceKey={`model-probe:${rootScopeKey}`} rootScopeKey={rootScopeKey} config={probeConfig} prompt={MODEL_CONFIGURATION_PROBE} onPromptChange={()=>{}} onDiscoverModels={()=>void handleTestConnection("models")} onProbeStatus={handleProbeStatus} configurationProbe/>}
 
               {testResult && (
                 <div
@@ -678,13 +680,13 @@ const PRESETS = [
 
         </div>
         {/* Footer */}
-        <div className="ai-config-footer flex items-center justify-end gap-2 pt-1">
-          {saveError && <p role="alert" className="ai-config-save-error">{saveError}</p>}
+        <div className="ai-config-footer flex flex-wrap items-center justify-end gap-2 pt-1">
+          {saveError && <p role="alert" className="ai-config-save-error w-full">{saveError}</p>}
           <button
             type="button"
             onClick={handleClose}
             disabled={saving}
-            className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-50 transition"
+            className="min-h-[42px] sm:min-h-0 rounded-lg border border-slate-200 px-3.5 py-2 sm:py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-50 transition"
           >
             {t("取消", "Cancel")}
           </button>
@@ -692,7 +694,7 @@ const PRESETS = [
             type="button"
             onClick={handleSave}
             disabled={saving || testing}
-            className="ai-config-save bm-pill-cta flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold transition-colors"
+            className="ai-config-save bm-pill-cta flex min-h-[42px] sm:min-h-0 items-center justify-center gap-1.5 px-4 py-2 sm:py-1.5 text-xs font-semibold transition-colors"
           >
             <Check className="h-3.5 w-3.5" />
             {saving ? t("正在保存...", "Saving...") : t("保存配置", "Save configuration")}

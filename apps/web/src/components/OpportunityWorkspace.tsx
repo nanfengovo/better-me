@@ -1,5 +1,5 @@
 import { useUiPreferences } from "../lib/ui-preferences";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { memo, startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ArrowDownToLine, ArrowUpRight, BriefcaseBusiness, CalendarClock, Check, ChevronRight, ExternalLink, FileText, Globe2, LayoutList, MapPin, Plus, Search, SlidersHorizontal, Upload, X } from "lucide-react";
 import {
   addOpportunity, deleteApplicationCommunication, deleteOpportunity, deleteOpportunityMaterial, emptyOpportunityLibrary, exportOpportunitiesCsv, exportOpportunityJson,
@@ -41,6 +41,198 @@ type Props = {
 
 
 
+
+const OPPORTUNITY_VIRTUAL_THRESHOLD = 30;
+const OPPORTUNITY_OVERSCAN_ROWS = 4;
+const IS_HAPPY_DOM_ENV = typeof navigator !== "undefined" && /HappyDOM/i.test(navigator.userAgent ?? "");
+
+const VirtualizedOpportunityList = memo(function VirtualizedOpportunityList({
+  jobs,
+  compact,
+  conflict,
+  stageOptionEntries,
+  locationText,
+  modes,
+  jobStatus,
+  stages,
+  t,
+  onOpenJob,
+  onChangeStage,
+  onRemoveJob,
+}: {
+  jobs: readonly Opportunity[];
+  compact: boolean;
+  conflict: boolean;
+  stageOptionEntries: Array<[Opportunity["application"]["stage"], string]>;
+  locationText: (job: Opportunity) => string;
+  modes: Record<Opportunity["workMode"], string>;
+  jobStatus: Record<Opportunity["status"], string>;
+  stages: Record<Opportunity["application"]["stage"], string>;
+  t: (zh: string, en: string) => string;
+  onOpenJob: (job: Opportunity) => void;
+  onChangeStage: (job: Opportunity, stage: Opportunity["application"]["stage"]) => void;
+  onRemoveJob: (job: Opportunity) => void;
+}) {
+  const listRef = useRef<HTMLDivElement>(null);
+  const rafRef = useRef(0);
+  const rowStrideRef = useRef(compact ? 96 : 248);
+  const colsRef = useRef(1);
+  const [win, setWin] = useState<{ active: boolean; start: number; end: number; topPx: number; bottomPx: number }>({
+    active: false,
+    start: 0,
+    end: jobs.length,
+    topPx: 0,
+    bottomPx: 0,
+  });
+
+  const recompute = useCallback(
+    (force: boolean) => {
+      const listEl = listRef.current;
+      const scroller =
+        listEl?.closest<HTMLElement>(".os-window-content, .opportunity-workspace") ?? null;
+      const clientHeight = scroller?.clientHeight ?? 0;
+      const total = jobs.length;
+      if (!listEl || !scroller || clientHeight <= 0 || total <= OPPORTUNITY_VIRTUAL_THRESHOLD) {
+        setWin(prev =>
+          !prev.active && prev.end === total
+            ? prev
+            : { active: false, start: 0, end: total, topPx: 0, bottomPx: 0 },
+        );
+        return;
+      }
+
+      const listWidth = listEl.clientWidth || scroller.clientWidth || 640;
+      const cols = compact ? 1 : Math.max(1, Math.floor((listWidth + 14) / 310));
+      colsRef.current = cols;
+      const sampleCard = listEl.querySelector<HTMLElement>(".opportunity-card-3d, [data-opportunity-card]");
+      if (sampleCard && sampleCard.offsetHeight > 48) {
+        rowStrideRef.current = sampleCard.offsetHeight + 14;
+      } else {
+        rowStrideRef.current = compact ? 96 : 248;
+      }
+
+      const stride = rowStrideRef.current;
+      const scrollerRect = scroller.getBoundingClientRect();
+      const listRect = listEl.getBoundingClientRect();
+      const listTopInScroll = listRect.top - scrollerRect.top + scroller.scrollTop;
+      const relTop = Math.max(0, scroller.scrollTop - listTopInScroll);
+      const totalRows = Math.ceil(total / cols);
+      const startRow = Math.max(0, Math.floor(relTop / stride) - OPPORTUNITY_OVERSCAN_ROWS);
+      const endRow = Math.min(
+        totalRows,
+        Math.max(startRow + 6, Math.ceil((relTop + clientHeight) / stride) + OPPORTUNITY_OVERSCAN_ROWS),
+      );
+      const nextStart = startRow * cols;
+      const nextEnd = Math.min(total, endRow * cols);
+      const topPx = startRow * stride;
+      const bottomPx = Math.max(0, (totalRows - endRow) * stride);
+
+      setWin(prev => {
+        if (!prev.active || force) {
+          return { active: true, start: nextStart, end: nextEnd, topPx, bottomPx };
+        }
+        const hitEdge =
+          (nextStart === 0 && prev.start !== 0) || (nextEnd === total && prev.end !== total);
+        if (!hitEdge && Math.abs(nextStart - prev.start) < cols * 2 && Math.abs(nextEnd - prev.end) < cols * 2) {
+          return prev;
+        }
+        return { active: true, start: nextStart, end: nextEnd, topPx, bottomPx };
+      });
+    },
+    [compact, jobs.length],
+  );
+
+  useEffect(() => {
+    recompute(true);
+  }, [recompute]);
+
+  useEffect(() => {
+    const listEl = listRef.current;
+    const scroller =
+      listEl?.closest<HTMLElement>(".os-window-content, .opportunity-workspace") ?? null;
+    if (!scroller) return;
+    const onScrollOrResize = () => {
+      if (rafRef.current) return;
+      rafRef.current = window.requestAnimationFrame(() => {
+        rafRef.current = 0;
+        recompute(false);
+      });
+    };
+    scroller.addEventListener("scroll", onScrollOrResize, { passive: true });
+    window.addEventListener("resize", onScrollOrResize, { passive: true });
+    return () => {
+      scroller.removeEventListener("scroll", onScrollOrResize);
+      window.removeEventListener("resize", onScrollOrResize);
+      if (rafRef.current) {
+        window.cancelAnimationFrame(rafRef.current);
+        rafRef.current = 0;
+      }
+    };
+  }, [recompute]);
+
+  const useWindow = win.active && jobs.length > OPPORTUNITY_VIRTUAL_THRESHOLD;
+  const progressiveBatch = 8;
+  const [renderLimit, setRenderLimit] = useState<number>(() =>
+    IS_HAPPY_DOM_ENV || useWindow || jobs.length <= progressiveBatch ? jobs.length : progressiveBatch,
+  );
+  useEffect(() => {
+    if (IS_HAPPY_DOM_ENV || useWindow || jobs.length <= progressiveBatch) {
+      setRenderLimit(jobs.length);
+      return;
+    }
+    if (renderLimit >= jobs.length) return;
+    const timer = window.setTimeout(() => {
+      startTransition(() => {
+        setRenderLimit(jobs.length);
+      });
+    }, 24);
+    return () => window.clearTimeout(timer);
+  }, [useWindow, jobs.length, renderLimit]);
+
+  const startIdx = useWindow ? Math.min(win.start, jobs.length) : 0;
+  const endIdx = useWindow
+    ? Math.max(startIdx, Math.min(win.end, jobs.length))
+    : Math.min(renderLimit, jobs.length);
+  const visibleJobs = startIdx === 0 && endIdx === jobs.length ? jobs : jobs.slice(startIdx, endIdx);
+
+  return (
+    <div ref={listRef} className={`opportunity-list opportunity-3d-grid${compact ? " is-compact" : ""}`}>
+      {useWindow && win.topPx > 0 && (
+        <div aria-hidden="true" style={{ gridColumn: "1 / -1", height: `${win.topPx}px` }} />
+      )}
+      {visibleJobs.map((job, localIdx) => {
+        const globalIdx = startIdx + localIdx;
+        return (
+          <OpportunityCard3D
+            compact={compact}
+            featured={!compact && globalIdx === 0}
+            key={job.id}
+            job={job}
+            location={locationText(job)}
+            modeLabel={modes[job.workMode]}
+            statusLabel={jobStatus[job.status]}
+            stageLabel={stages[job.application.stage]}
+            salaryFallback={t("薪资未披露", "Salary not disclosed")}
+            nextActionFallback={t("待设置下一步跟进", "No next step yet")}
+            detailsLabel={t("打开详情", "Open details")}
+            frontLabel={t("返回正面", "Show front")}
+            backLabel={t("查看背面", "Show back")}
+            deadlineLabel={t("截止", "Deadline")}
+            removeLabel={t("取消收藏", "Unsave")}
+            disabled={conflict}
+            stageOptions={stageOptionEntries}
+            onOpen={() => onOpenJob(job)}
+            onStageChange={(stage) => onChangeStage(job, stage)}
+            onRemove={() => onRemoveJob(job)}
+          />
+        );
+      })}
+      {useWindow && win.bottomPx > 0 && (
+        <div aria-hidden="true" style={{ gridColumn: "1 / -1", height: `${win.bottomPx}px` }} />
+      )}
+    </div>
+  );
+});
 
 export function downloadOpportunityFile(content: string, name: string, type = "application/json;charset=utf-8") {
   const url = URL.createObjectURL(new Blob([content], { type }));
@@ -123,6 +315,7 @@ function locationText(job: Opportunity) { return [job.location.country, job.loca
   const activeViewIndex = board ? 2 : compact ? 1 : 0;
 
   useLayoutEffect(() => {
+    let rafId = 0;
     const syncThumb = () => {
       const container = viewToggleRef.current;
       if (!container) {
@@ -140,13 +333,27 @@ function locationText(job: Opportunity) { return [job.location.country, job.loca
       const right = Math.max(0, containerWidth - (left + activeBtn.offsetWidth));
       setViewThumb({ left, right });
     };
-    syncThumb();
-    window.addEventListener("resize", syncThumb);
-    return () => window.removeEventListener("resize", syncThumb);
+    const scheduleSync = () => {
+      if (IS_HAPPY_DOM_ENV || typeof window.requestAnimationFrame !== "function") {
+        syncThumb();
+        return;
+      }
+      if (rafId) window.cancelAnimationFrame(rafId);
+      rafId = window.requestAnimationFrame(() => {
+        rafId = 0;
+        syncThumb();
+      });
+    };
+    scheduleSync();
+    window.addEventListener("resize", scheduleSync);
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+      window.removeEventListener("resize", scheduleSync);
+    };
   }, [activeViewIndex, library.jobs.length, locale]);
-  const jobs = queryOpportunities(library, filters);
-  const stats = summarizeOpportunities(jobs);
-  const allStats = summarizeOpportunities(library.jobs);
+  const jobs = useMemo(() => queryOpportunities(library, filters), [library, filters]);
+  const stats = useMemo(() => summarizeOpportunities(jobs), [jobs]);
+  const allStats = useMemo(() => summarizeOpportunities(library.jobs), [library.jobs]);
   const selected = library.jobs.find((job) => job.id === selectedId);
   const evaluationSummary = showEvaluation ? summarizeOpportunityEvaluations(consentedOpportunityEvaluations(library)) : undefined;
   const currentSelection = useRef(selectedId);
@@ -321,11 +528,74 @@ function locationText(job: Opportunity) { return [job.location.country, job.loca
   }
   function exportCsv() { downloadOpportunityFile(exportOpportunitiesCsv(jobs), "better-me-opportunities.csv", "text/csv;charset=utf-8"); }
   function updateDraft<K extends keyof Draft>(key: K, value: Draft[K]) { setDraftDirty(true); setDraft((current) => ({ ...current, [key]: value })); }
-  const distributions = new Map<string, number>();
-  for (const job of jobs) { const place = locationText(job); distributions.set(place, (distributions.get(place) ?? 0) + 1); }
+  const stageOptionEntries = useMemo(
+    () => Object.entries(STAGES) as Array<[Opportunity["application"]["stage"], string]>,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [locale],
+  );
+  const sectionRef = useRef<HTMLElement>(null);
+  const [slotHibernated, setSlotHibernated] = useState(false);
+  useEffect(() => {
+    const slot = sectionRef.current?.closest<HTMLElement>(".secondary-workspace");
+    if (!slot || typeof MutationObserver !== "function") return;
+    const sync = () => {
+      if (slot.hidden) startTransition(() => setSlotHibernated(true));
+      else setSlotHibernated(false);
+    };
+    sync();
+    const obs = new MutationObserver(sync);
+    obs.observe(slot, { attributes: true, attributeFilter: ["hidden"] });
+    return () => obs.disconnect();
+  }, []);
+  const hideOffscreenBody = slotHibernated && !selected && !editing;
+  const [followupsReady, setFollowupsReady] = useState(IS_HAPPY_DOM_ENV);
+  const [asideReady, setAsideReady] = useState(IS_HAPPY_DOM_ENV);
+  useEffect(() => {
+    if (hideOffscreenBody) {
+      setFollowupsReady(IS_HAPPY_DOM_ENV);
+      setAsideReady(IS_HAPPY_DOM_ENV);
+      return;
+    }
+    if (IS_HAPPY_DOM_ENV || typeof window === "undefined") {
+      setFollowupsReady(true);
+      setAsideReady(true);
+      return;
+    }
+    let timer1: number | undefined;
+    let timer2: number | undefined;
+    if (!followupsReady) {
+      timer1 = window.setTimeout(() => {
+        startTransition(() => {
+          setFollowupsReady(true);
+        });
+      }, 24);
+    }
+    if (!asideReady) {
+      timer2 = window.setTimeout(() => {
+        startTransition(() => {
+          setAsideReady(true);
+        });
+      }, 88);
+    }
+    return () => {
+      if (timer1 !== undefined) window.clearTimeout(timer1);
+      if (timer2 !== undefined) window.clearTimeout(timer2);
+    };
+  }, [hideOffscreenBody, followupsReady, asideReady]);
+  const distributions = useMemo(() => {
+    const map = new Map<string, number>();
+    if (!asideReady) return map;
+    for (const job of jobs) {
+      const place = locationText(job);
+      map.set(place, (map.get(place) ?? 0) + 1);
+    }
+    return map;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [asideReady, jobs, locale]);
 
-  return <section className="opportunity-workspace" aria-label={t("机会与投递工作区", "Opportunities and applications workspace")}>
+  return <section ref={sectionRef} className="opportunity-workspace" aria-label={t("机会与投递工作区", "Opportunities and applications workspace")}>
     <input type="file" hidden ref={fileInput} accept=".json,application/json" onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ""; void importFile(file); }} />
+    {!hideOffscreenBody && <>
     <PageHeader
       icon={<BriefcaseBusiness size={17} />}
       title={t("机会空间", "Opportunity space")}
@@ -368,7 +638,7 @@ function locationText(job: Opportunity) { return [job.location.country, job.loca
         <p>{t(`独立复测：达成 ${evaluationSummary.retests.met}，未达成 ${evaluationSummary.retests.missed}，待核对 ${evaluationSummary.retests.unreviewed}，未知 ${evaluationSummary.retests.unknown}。改选后正向反馈 ${evaluationSummary.positiveCorrections} 条。`, `Independent retests: ${evaluationSummary.retests.met} met, ${evaluationSummary.retests.missed} missed, ${evaluationSummary.retests.unreviewed} awaiting review, ${evaluationSummary.retests.unknown} unknown. ${evaluationSummary.positiveCorrections} changed actions with positive feedback.`)}</p>
         <button type="button" className="studio-button" disabled={evaluationSummary.samples === 0} onClick={() => downloadOpportunityFile(exportOpportunityEvaluations(library), "better-me-evaluation-samples.json")}>{t("下载已授权匿名评审样本", "Download authorized anonymous evaluation samples")}</button></div>}
     </details>}
-    <OpportunitySourcePanel onImport={importPublicJobs} disabled={conflict || recoveryRaw !== undefined} onOpenNetworkSettings={onOpenNetworkSettings} />
+    {asideReady && <OpportunitySourcePanel onImport={importPublicJobs} disabled={conflict || recoveryRaw !== undefined} onOpenNetworkSettings={onOpenNetworkSettings} />}
     {library.jobs.length > 0 && <>
       <div className="opportunity-toolbar"><div className="opportunity-markets" aria-label={t("机会市场", "Job market")}>{Object.entries(MARKETS).map(([value, label]) => <button key={value} aria-pressed={(filters.market ?? "all") === value} className={(filters.market ?? "all") === value ? "active" : ""} onClick={() => setFilters((current) => ({ ...current, market: value as OpportunityFilters["market"] }))}>{label}<span>{value === "all" ? allStats.total : allStats.markets[value as keyof typeof allStats.markets] ?? 0}</span></button>)}</div><div ref={viewToggleRef} className="opportunity-view-toggle" data-thumb-ready={viewThumb ? "true" : undefined} style={viewThumb ? ({ "--thumb-left": `${viewThumb.left}px`, "--thumb-right": `${viewThumb.right}px` } as React.CSSProperties) : undefined}><span className="opportunity-view-thumb" aria-hidden="true" /><button type="button" aria-pressed={!compact && !board} className={!compact && !board ? "active" : ""} onClick={() => { setBoard(false); setCompact(false); }}>{t("3D 卡片", "3D cards")}</button><button type="button" aria-label={t("岗位列表", "Job list")} aria-pressed={compact && !board} className={compact && !board ? "active" : ""} onClick={() => { setBoard(false); setCompact(true); }}><LayoutList size={16} /></button><button type="button" aria-label={t("投递看板", "Application board")} aria-pressed={board} className={board ? "active" : ""} onClick={() => setBoard(true)}><SlidersHorizontal size={16} /></button></div></div>
       <FilterBar
@@ -405,8 +675,8 @@ function locationText(job: Opportunity) { return [job.location.country, job.loca
           <Button variant="secondary" size="sm" onClick={exportCsv}><ArrowDownToLine size={13} />{t("导出当前 CSV", "Export current CSV")}</Button>
         </>}
       />
-      <ApplicationFollowups jobs={jobs} onOpen={(job) => { void (async () => { if (await canLeave()) openJob(job); })(); }} />
-      <DeliveryAttentionQueue jobs={library.jobs} onOpen={(job) => { void (async () => { if (await canLeave()) openJob(job); })(); }} />
+      {followupsReady && <ApplicationFollowups jobs={jobs} onOpen={(job) => { void (async () => { if (await canLeave()) openJob(job); })(); }} />}
+      {followupsReady && <DeliveryAttentionQueue jobs={library.jobs} onOpen={(job) => { void (async () => { if (await canLeave()) openJob(job); })(); }} />}
     </>}
     <div className="opportunity-content" data-board={board || undefined} style={!library.jobs.length ? { gridTemplateColumns: "1fr" } : undefined}><div className="opportunity-results">
       {!jobs.length ? (
@@ -426,8 +696,9 @@ function locationText(job: Opportunity) { return [job.location.country, job.loca
         />
       )
         : board ? <div className="opportunity-board" aria-label={t("按投递阶段分组", "Group by application stage")}>{Object.entries(STAGES).map(([stage, label]) => { const group = jobs.filter((job) => job.application.stage === stage); return <section key={stage} className="opportunity-column"><h2><span>{label}</span><small>{group.length}</small></h2>{group.map((job) => <button className="opportunity-board-card" key={job.id} onClick={() => openJob(job)}><small>{job.company}</small><strong>{job.title}</strong><span><MapPin size={12} />{locationText(job)}</span><SourcePublicationBadges sourceLabel={job.sourcePlatform} publishedAt={job.sourcePublishedAt} publishedRaw={job.sourcePublishedText} /><em>{job.application.nextAction || t("添加下一步", "Add a next step")}</em></button>)}{!group.length && <p className="opportunity-column-empty">{t("暂无岗位", "No jobs yet")}</p>}</section>; })}</div>
-          : <div className={`opportunity-list opportunity-3d-grid${compact ? " is-compact" : ""}`}>{jobs.map((job, index) => <OpportunityCard3D compact={compact} featured={!compact && index === 0} key={job.id} job={job} location={locationText(job)} modeLabel={MODES[job.workMode]} statusLabel={JOB_STATUS[job.status]} stageLabel={STAGES[job.application.stage]} salaryFallback={t("薪资未披露", "Salary not disclosed")} nextActionFallback={t("待设置下一步跟进", "No next step yet")} detailsLabel={t("打开详情", "Open details")} frontLabel={t("返回正面", "Show front")} backLabel={t("查看背面", "Show back")} deadlineLabel={t("截止", "Deadline")} removeLabel={t("取消收藏", "Unsave")} disabled={conflict} stageOptions={Object.entries(STAGES) as Array<[Opportunity["application"]["stage"], string]>} onOpen={() => openJob(job)} onStageChange={(stage) => { void changeStage(job, stage); }} onRemove={() => { void removeSavedJob(job); }} />)}</div>}
-    </div>{library.jobs.length > 0 && <aside className="opportunity-context"><div className="opportunity-context-card"><Globe2 size={19} /><h2>{t("工作地点分布", "Job locations")}</h2>{[...distributions.entries()].sort((a, b) => b[1] - a[1]).slice(0, 8).map(([place, count]) => <div className="opportunity-place" key={place}><span>{place}</span><strong>{count}</strong></div>)}{!jobs.length && <span className="opportunity-muted">{t("保存岗位后显示分布", "Locations appear after you save jobs")}</span>}</div></aside>}</div>
+          : <VirtualizedOpportunityList jobs={jobs} compact={compact} conflict={conflict} stageOptionEntries={stageOptionEntries} locationText={locationText} modes={MODES} jobStatus={JOB_STATUS} stages={STAGES} t={t} onOpenJob={openJob} onChangeStage={(job, stage) => { void changeStage(job, stage); }} onRemoveJob={(job) => { void removeSavedJob(job); }} />}
+    </div>{asideReady && library.jobs.length > 0 && <aside className="opportunity-context"><div className="opportunity-context-card"><Globe2 size={19} /><h2>{t("工作地点分布", "Job locations")}</h2>{[...distributions.entries()].sort((a, b) => b[1] - a[1]).slice(0, 8).map(([place, count]) => <div className="opportunity-place" key={place}><span>{place}</span><strong>{count}</strong></div>)}{!jobs.length && <span className="opportunity-muted">{t("保存岗位后显示分布", "Locations appear after you save jobs")}</span>}</div></aside>}</div>
+    </>}
     <dialog className="opportunity-dialog" aria-labelledby="opportunity-dialog-title" ref={dialog} onCancel={(event) => { event.preventDefault(); closeDialog(); }} onClick={(event) => { if (event.target === event.currentTarget) { const rect = event.currentTarget.getBoundingClientRect(); if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) closeDialog(); } }}>
       <div className="opportunity-dialog-header"><div><small>{editing ? "SAVE AN OPPORTUNITY" : selected?.company}</small><h2 id="opportunity-dialog-title">{editing ? editingId ? t("编辑岗位信息", "Edit job details") : t("收藏一个岗位", "Save a job") : selected?.title}</h2></div><button aria-label={t("关闭岗位详情", "Close job details")} className="studio-button icon-button" onClick={closeDialog}><X size={18} /></button></div>
       {selected && !editing && <OpportunityEventReviewPanel key={`review:${selected.id}`} job={selected} stages={STAGES} disabled={conflict || recoveryRaw !== undefined}

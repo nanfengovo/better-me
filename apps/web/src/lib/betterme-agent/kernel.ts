@@ -175,6 +175,9 @@ export class BetterMeAgent {
     });
     if (confirmed) this.track({ id: `consensus:${session.id}:${session.revision}`, kind: "consensus", label: `${session.label}：项目共同理解已确认；个人贡献仍需另外核对。`, origin: "understanding", memoryId });
   }
+  hasRunningRemoteTasks() {
+    return !this.identity.signal.aborted && this.snapshot.data.tasks.some(item => item.remote && item.status === "running");
+  }
   async refreshUnderstanding() {
     if (this.identity.signal.aborted) return;
     for (const task of this.snapshot.data.tasks.filter(item => item.remote && item.status === "running")) {

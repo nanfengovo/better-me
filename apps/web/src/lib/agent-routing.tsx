@@ -13,7 +13,7 @@ type RoutingContext = {
   respond: (instructions: string, messages: { role: "user" | "assistant"; content: string }[], signal: AbortSignal) => Promise<AgentBaseReply>;
 };
 const Context = createContext<RoutingContext | undefined>(undefined);
-export function AgentRoutingProvider({ children, client = defaultAgentRoutingClient, onSelectionChange }: { children: ReactNode; client?: AgentRoutingClient; onSelectionChange?: () => void }) {
+export function AgentRoutingProvider({ children, client = defaultAgentRoutingClient, onSelectionChange, deferInitialProbe = false }: { children: ReactNode; client?: AgentRoutingClient; onSelectionChange?: () => void; deferInitialProbe?: boolean }) {
   const [policy, setPolicy] = useState<AgentRoutingPolicy>(), [trace, setTrace] = useState<AgentRoutingTrace>();
   const [error, setError] = useState(""), [busy, setBusy] = useState(false);
   const current = useRef(policy); current.current = policy;
@@ -45,7 +45,7 @@ export function AgentRoutingProvider({ children, client = defaultAgentRoutingCli
         ? await runDedupedProbe(
             buildProbeCacheKey("agent:routing"),
             () => client.status(),
-            { ttlMs: 1_500, signal },
+            { ttlMs: 10_000, signal },
           )
         : await client.status(signal);
       if (signal.aborted) return;
@@ -63,7 +63,15 @@ export function AgentRoutingProvider({ children, client = defaultAgentRoutingCli
   useEffect(() => {
     const controller = new AbortController(); lifetime.current = controller;
     if ((!currentPrincipal() || isStaticPublicPreview()) && client === defaultAgentRoutingClient) return () => controller.abort();
-    void refresh();
+    let idleId: number | null = null;
+    if (deferInitialProbe && client === defaultAgentRoutingClient && typeof window !== "undefined" && typeof window.requestIdleCallback === "function") {
+      idleId = window.requestIdleCallback(() => {
+        idleId = null;
+        if (!controller.signal.aborted) void refresh();
+      }, { timeout: 600 });
+    } else {
+      void refresh();
+    }
     const poll = () => {
       if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
       void refresh();
@@ -71,16 +79,19 @@ export function AgentRoutingProvider({ children, client = defaultAgentRoutingCli
     const onVisibility = () => {
       if (typeof document !== "undefined" && document.visibilityState === "visible") void refresh();
     };
-    const timer = setInterval(poll, 5000);
+    const timer = setInterval(poll, 30_000);
     if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisibility);
     return () => {
       controller.abort();
+      if (idleId !== null && typeof window !== "undefined" && typeof window.cancelIdleCallback === "function") {
+        window.cancelIdleCallback(idleId);
+      }
       clearInterval(timer);
       if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibility);
     };
     // One provider per authenticated app scope; no browser persistence.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [client]);
+  }, [client, deferInitialProbe]);
   const update = useCallback(async (next: AgentRoutingPolicy) => {
     if (busyRef.current) return; setBusy(true); setError(""); const signal = lifetime.current.signal;
     try {

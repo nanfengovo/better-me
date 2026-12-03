@@ -7,7 +7,7 @@ import {defaultFreeChatTaskClient,type createFreeChatTaskClient} from "../servic
 import {assertTaskScope} from "../services/agent-task-scope";
 import {useAgentTaskRuntime} from "../lib/agent-task-runtime";
 import {useModelProbeCheck} from "../lib/use-model-probe-check";
-import {AgentTaskClientError} from "../services/agent-task-transport";
+import {AgentTaskClientError,describeTaskIssue,describeTaskStatus} from "../services/agent-task-transport";
 import {useWorkspaceRecovery} from "../lib/use-workspace-recovery";
 import {useUiPreferences} from "../lib/ui-preferences";
 import {AgentMarkdownRenderer} from "./AgentMarkdownRenderer";
@@ -26,8 +26,8 @@ type Client=ReturnType<typeof createFreeChatTaskClient>;
 
 /** A separate text request, not a second CLI executor. Host owns history,
  * runtime and root accounting. The journal stores no credentials or grants. */
-export function OneOffAgentTask({workspaceKey,rootScopeKey,config,prompt,onPromptChange,configurationProbe=false,onDiscoverModels,client=defaultFreeChatTaskClient}:{
-  workspaceKey:string;rootScopeKey:string;config:LlmConfig;prompt:string;onPromptChange:(value:string)=>void;configurationProbe?:boolean;onDiscoverModels?:()=>void;client?:Client;
+export function OneOffAgentTask({workspaceKey,rootScopeKey,config,prompt,onPromptChange,configurationProbe=false,onDiscoverModels,onProbeStatus,client=defaultFreeChatTaskClient}:{
+  workspaceKey:string;rootScopeKey:string;config:LlmConfig;prompt:string;onPromptChange:(value:string)=>void;configurationProbe?:boolean;onDiscoverModels?:()=>void;onProbeStatus?:(status:{model:string;state:"verified"|"failed";reason?:string})=>void;client?:Client;
 }){
   const recovery=useWorkspaceRecovery(`one-off:${workspaceKey}`,savedRequest,()=>({}));
   const {message,taskId}=recovery.value,setSaved=recovery.set;
@@ -70,6 +70,17 @@ export function OneOffAgentTask({workspaceKey,rootScopeKey,config,prompt,onPromp
   },[read]);
   useEffect(()=>{setConsent(false);},[selected.key,prompt]);
   useEffect(()=>()=>observer.current?.abort(),[]);
+  useEffect(()=>{
+    if(!configurationProbe||!onProbeStatus||!task)return;
+    const bindingLabel=task.runtimeBinding.label;
+    const testedModel=(bindingLabel.includes(" · ")?bindingLabel.split(" · ").slice(1).join(" · "):bindingLabel).trim()||config.model;
+    if(!testedModel)return;
+    if(task.status==="awaiting_answer"){
+      onProbeStatus({model:testedModel,state:"verified"});
+    }else if(task.status==="failed"||task.status==="budget_exhausted"){
+      onProbeStatus({model:testedModel,state:"failed",reason:task.error??task.status});
+    }
+  },[configurationProbe,onProbeStatus,task,config.model]);
   const onRead=async()=>{
     if(observer.current)return;setBusy(true);setError("");
     const controller=new AbortController();observer.current=controller;
@@ -139,10 +150,31 @@ export function OneOffAgentTask({workspaceKey,rootScopeKey,config,prompt,onPromp
       {message&&task&&!["ready","running"].includes(task.status)&&<button type="button" disabled={busy} onClick={()=>{setSaved({});setTask(undefined);setConsent(false);setError("");onPromptChange("");if(configurationProbe&&check.result.state==="first")check.refresh();}}>{t("新任务 · 沿用总额度","New task · same budget")}</button>}
     </div>
     {selected.error&&<p role="alert">{selected.error}</p>}
-    {error&&<p className="agent-companion-run-error" role="alert">{error}</p>}
+    {(()=>{
+      const taskErrorExplanation=describeTaskIssue(task?.error,t);
+      const primaryError=error||taskErrorExplanation||task?.error;
+      const showCode=Boolean(task?.error&&task.error!==primaryError);
+      const isFailure=Boolean(primaryError);
+      if(!isFailure)return null;
+      return (
+        <div className="agent-companion-run-error" role="alert">
+          <div className="agent-companion-run-error-head">
+            <strong>
+              {configurationProbe
+                ? t("本次模型测试未通过", "Model check failed")
+                : t("任务未能完成", "Task did not complete")}
+            </strong>
+            {showCode && <code className="agent-companion-run-error-code">{task!.error}</code>}
+          </div>
+          <p>{primaryError}</p>
+        </div>
+      );
+    })()}
     {task&&<>
-      <div className="agent-companion-run-status"><span>{done?t("完整回复 · 待核对","Full reply · review required"):task.status}</span><small>{t(`工作区模型用量 ${task.rootLedger?.usage.modelCalls??task.usage.modelCalls} / ${task.rootLedger?.budget.maxModelCalls??task.budget.maxModelCalls}`,`Workspace model calls ${task.rootLedger?.usage.modelCalls??task.usage.modelCalls} / ${task.rootLedger?.budget.maxModelCalls??task.budget.maxModelCalls}`)}</small></div>
-      {task.error&&<p className="agent-companion-run-error" role="status">{task.error}</p>}
+      <div className="agent-companion-run-status" data-status={task.status}>
+        <span>{describeTaskStatus(task.status,t,{configurationProbe})}</span>
+        <small>{t(`工作区模型用量 ${task.rootLedger?.usage.modelCalls??task.usage.modelCalls} / ${task.rootLedger?.budget.maxModelCalls??task.budget.maxModelCalls}`,`Workspace model calls ${task.rootLedger?.usage.modelCalls??task.usage.modelCalls} / ${task.rootLedger?.budget.maxModelCalls??task.budget.maxModelCalls}`)}</small>
+      </div>
       {output!==undefined&&<section className="agent-companion-output" aria-label={t("本次运行结果","Run output")}>
         {configurationProbe&&<p>{t(`任务记录来自「${task.runtimeBinding.label}」。查看记录不会重新测试当前配置。`,`Recorded result from “${task.runtimeBinding.label}”. Reading it does not retest this configuration.`)}</p>}
         <div className="agent-companion-section-heading"><span>{t("运行结果","Run output")}</span><button type="button" aria-label={t("复制完整运行结果","Copy complete run output")} onClick={()=>void navigator.clipboard.writeText(output).then(()=>setCopied(true)).catch(()=>setCopied(false))}>{copied?<Check size={12}/>:<Copy size={12}/>}</button></div>

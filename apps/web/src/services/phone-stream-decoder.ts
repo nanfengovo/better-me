@@ -363,6 +363,7 @@ export async function captureCanvasFramePng(
 export class PhoneStreamDecoder {
   private canvas: HTMLCanvasElement | null;
   private ctx: CanvasRenderingContext2D | null = null;
+  private currentSmoothing: boolean | null = null;
   private decoder: VideoDecoder | null = null;
   private configuredCodec: string | null = null;
   private cachedSpsAnnexB: Uint8Array | null = null;
@@ -398,8 +399,10 @@ export class PhoneStreamDecoder {
   }
 
   attachCanvas(canvas: HTMLCanvasElement | null): void {
+    if (this.canvas === canvas) return;
     this.canvas = canvas;
     this.ctx = null;
+    this.currentSmoothing = null;
   }
 
   getStats(): PhoneStreamDecoderStats {
@@ -433,8 +436,11 @@ export class PhoneStreamDecoder {
     }
 
     const targetSeq = ++this.frameSequence;
-    const pngCopy = cloneBytes(pngBytes);
-    const blob = new Blob([pngCopy.buffer as ArrayBuffer], { type: "image/png" });
+    const blobSource =
+      pngBytes.buffer instanceof ArrayBuffer
+        ? new Uint8Array(pngBytes.buffer, pngBytes.byteOffset, pngBytes.byteLength)
+        : cloneBytes(pngBytes);
+    const blob = new Blob([blobSource as Uint8Array<ArrayBuffer>], { type: "image/png" });
 
     try {
       void Promise.resolve(createBitmap(blob))
@@ -455,12 +461,17 @@ export class PhoneStreamDecoder {
                 canvas.width = width;
                 canvas.height = height;
                 this.ctx = null;
+                this.currentSmoothing = null;
               }
               if (!this.ctx) {
                 this.ctx = canvas.getContext("2d", { alpha: false, desynchronized: true });
+                this.currentSmoothing = null;
               }
               if (this.ctx) {
-                this.ctx.imageSmoothingEnabled = false;
+                if (this.currentSmoothing !== false) {
+                  this.ctx.imageSmoothingEnabled = false;
+                  this.currentSmoothing = false;
+                }
                 this.ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
               }
             }
@@ -682,13 +693,18 @@ export class PhoneStreamDecoder {
           canvas.width = width;
           canvas.height = height;
           this.ctx = null;
+          this.currentSmoothing = null;
         }
         if (!this.ctx) {
           this.ctx = canvas.getContext("2d", { alpha: false, desynchronized: true });
+          this.currentSmoothing = null;
         }
         if (this.ctx) {
-          this.ctx.imageSmoothingEnabled = true;
-          this.ctx.imageSmoothingQuality = "high";
+          if (this.currentSmoothing !== true) {
+            this.ctx.imageSmoothingEnabled = true;
+            this.ctx.imageSmoothingQuality = "high";
+            this.currentSmoothing = true;
+          }
           this.ctx.drawImage(frame, 0, 0, canvas.width, canvas.height);
         }
       }

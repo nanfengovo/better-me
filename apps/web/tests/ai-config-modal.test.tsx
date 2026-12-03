@@ -330,3 +330,43 @@ test("保存后回执文案准确指向工具与授权来源入口", async () =>
   await click("保存配置");
   assert.match(dom.document.querySelector('[role="status"]')?.textContent ?? "", /工具与授权 → 统一 Agent 来源/);
 });
+
+test("自定义模型下拉列表展示可用性标注、分组与筛选，并可通过点击选项切换模型", async () => {
+  const { saved } = await mount(() =>
+    modelsResponse(
+      "gemini-2.5-flash",
+      "gemini-2.5-flash-tts",
+      "gemini-embedding-001",
+      "imagen-4.0-generate-001",
+      "custom-chat-v1",
+    ),
+  );
+  await click("刷新列表");
+  await click("选择模型");
+
+  const popover = dom.document.querySelector(".ai-model-popover");
+  assert.ok(popover, "custom model dropdown popover should open");
+  assert.match(popover.textContent ?? "", /推荐可用/);
+  assert.match(popover.textContent ?? "", /不可用/);
+  assert.match(popover.textContent ?? "", /语音专用/);
+  assert.match(popover.textContent ?? "", /仅向量/);
+  assert.match(popover.textContent ?? "", /仅生图/);
+  assert.match(popover.textContent ?? "", /未在列表/);
+
+  const usableTab = [...popover.querySelectorAll('[role="tab"]')].find((el) => el.textContent?.includes("仅看可用")) as HTMLElement | undefined;
+  assert.ok(usableTab, "missing usable filter tab");
+  await flush(() => usableTab.click());
+  const visibleUsable = [...popover.querySelectorAll('[role="option"]')].map((el) => el.querySelector(".ai-model-option-id")?.textContent);
+  assert.deepEqual(visibleUsable, ["gemini-2.5-flash", "custom-chat-v1"]);
+
+  const flashOption = [...popover.querySelectorAll('[role="option"]')].find((el) =>
+    el.querySelector(".ai-model-option-id")?.textContent === "gemini-2.5-flash",
+  ) as HTMLElement | undefined;
+  assert.ok(flashOption, "missing gemini-2.5-flash option");
+  await flush(() => flashOption.click());
+
+  assert.equal(modelSelect().value, "gemini-2.5-flash");
+  await click("保存配置");
+  assert.equal(saved.length, 1);
+  assert.equal(saved[0]!.model, "gemini-2.5-flash");
+});

@@ -47,7 +47,8 @@ export function IssuesPanel({ issues, factBase, onNavigate, onConfirmMetric, onC
 
   useLayoutEffect(() => {
     if (!compact || !open || issues.length === 0) return;
-    const place = () => {
+    const place = (event?: Event) => {
+      if (event?.target instanceof Node && popoverRef.current?.contains(event.target)) return;
       const trigger = triggerRef.current;
       if (!trigger) return;
       const rect = trigger.getBoundingClientRect();
@@ -59,11 +60,15 @@ export function IssuesPanel({ issues, factBase, onNavigate, onConfirmMetric, onC
       const maxHeight = Math.max(220, vh - top - 16);
       const triggerCenterX = rect.left + rect.width / 2;
       const originX = Math.max(16, Math.min(width - 16, Math.round(triggerCenterX - left)));
-      setCoords({ top, left, width, maxHeight, originX });
+      setCoords((prev) =>
+        prev && prev.top === top && prev.left === left && prev.width === width && prev.maxHeight === maxHeight && prev.originX === originX
+          ? prev
+          : { top, left, width, maxHeight, originX },
+      );
     };
     place();
     window.addEventListener("resize", place);
-    window.addEventListener("scroll", place, true);
+    window.addEventListener("scroll", place, { capture: true, passive: true });
     return () => {
       window.removeEventListener("resize", place);
       window.removeEventListener("scroll", place, true);

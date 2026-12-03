@@ -51,18 +51,44 @@ function formattedFields(base: FactBase): Map<string, string> {
 }
 
 export function rebaseViewTextStyles(previous: FactBase, next: FactBase, views: ResumeView[], isolatedResumeId?: string): ResumeView[] {
+  const hasCandidateStyles = views.some((view) => {
+    if (isolatedResumeId !== undefined ? view.id !== isolatedResumeId || !view.isolatedFactBase : !!view.isolatedFactBase) {
+      return false;
+    }
+    return Boolean(view.textStyles && Object.keys(view.textStyles).length > 0);
+  });
+  if (!hasCandidateStyles) return views;
+
   const before = formattedFields(previous);
   const after = formattedFields(next);
-  return views.map((view) => {
+  let anyViewChanged = false;
+  const mapped = views.map((view) => {
     if (isolatedResumeId !== undefined ? view.id !== isolatedResumeId || !view.isolatedFactBase : !!view.isolatedFactBase) return view;
-    if (!view.textStyles) return view;
+    if (!view.textStyles || Object.keys(view.textStyles).length === 0) return view;
+    let viewChanged = false;
     const textStyles: Record<string, TextStyleRange[]> = {};
     for (const [key, ranges] of Object.entries(view.textStyles)) {
       const nextText = after.get(key);
-      if (nextText === undefined) continue;
-      const rebased = rebaseTextStyles(before.get(key) ?? "", nextText, ranges);
+      if (nextText === undefined) {
+        viewChanged = true;
+        continue;
+      }
+      const prevText = before.get(key) ?? "";
+      if (prevText === nextText) {
+        if (ranges.length) textStyles[key] = ranges;
+        else viewChanged = true;
+        continue;
+      }
+      const rebased = rebaseTextStyles(prevText, nextText, ranges);
+      if (rebased.length !== ranges.length || rebased.some((r, idx) => r.start !== ranges[idx]?.start || r.end !== ranges[idx]?.end)) {
+        viewChanged = true;
+      }
       if (rebased.length) textStyles[key] = rebased;
+      else if (ranges.length) viewChanged = true;
     }
+    if (!viewChanged) return view;
+    anyViewChanged = true;
     return { ...view, textStyles };
   });
+  return anyViewChanged ? mapped : views;
 }

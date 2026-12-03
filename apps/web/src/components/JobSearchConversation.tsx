@@ -1,5 +1,10 @@
 /** @jsxRuntime automatic */
 import { useEffect, useRef, useState } from "react";
+import {
+  ArrowUpDown, ArrowUpRight, BookmarkPlus, Check, Compass, ExternalLink,
+  MessageSquareText, Pencil, Plus, Radar, RefreshCw, Search, SendHorizontal,
+  SlidersHorizontal, Sparkles,
+} from "lucide-react";
 import { z } from "zod";
 import type { LlmConfig } from "@better-me/core";
 import { HttpUrlSchema, normalizeOfficialPostingUrl } from "@better-me/opportunities";
@@ -148,7 +153,6 @@ function ConversationDialog({ scopeKey, onClose, ...props }: Props & { scopeKey:
     return !props.initialMessage && options.some(o => o.id === previous) ? previous! : crypto.randomUUID();
   });
   const [seed, setSeed] = useState({ id: active, message: props.initialMessage });
-  const [conversationBusy, setConversationBusy] = useState(false);
   function select(id: string) {
     setActive(id);
     storage.setItem(prefix + "active", id);
@@ -157,20 +161,29 @@ function ConversationDialog({ scopeKey, onClose, ...props }: Props & { scopeKey:
     setOptions(known => known.some(o => o.id === active && o.label === label) ? known
       : [...known.filter(o => o.id !== active), { id: active, label }]);
   }
-  return <AtlasSettingsDialog title="对话寻岗" closeLabel="关闭对话寻岗" onClose={onClose} className="resume-job-dialog job-search-dialog">
-    <div className="js-directions">
-      <label className="js-directions-field">
-        <span className="js-directions-label">寻岗方向</span>
-        <select value={active} disabled={conversationBusy} onChange={e => select(e.target.value)}>
-          {!options.some(o => o.id === active) && <option value={active}>新方向</option>}
-          {options.map(o => <option key={o.id} value={o.id}>{o.label}</option>)}
-        </select>
-      </label>
-      <button type="button" className="js-btn-ghost" disabled={conversationBusy} onClick={() => select(crypto.randomUUID())}>新建方向</button>
-    </div>
+  return <AtlasSettingsDialog
+    title="对话寻岗"
+    closeLabel="关闭对话寻岗"
+    onClose={onClose}
+    className="resume-job-dialog job-search-dialog"
+    navigation={
+      <div className="js-directions">
+        <label className="js-directions-field">
+          <Compass size={13.5} className="js-directions-icon" aria-hidden="true" />
+          <span className="js-directions-label">寻岗方向</span>
+          <select aria-label="寻岗方向" value={active} onChange={e => select(e.target.value)}>
+            {!options.some(o => o.id === active) && <option value={active}>新方向</option>}
+            {options.map(o => <option key={o.id} value={o.id}>{o.label}</option>)}
+          </select>
+        </label>
+        <button type="button" className="js-btn-ghost js-btn-compact js-new-direction-btn" onClick={() => select(crypto.randomUUID())}>
+          <Plus size={13.5} aria-hidden="true" />新建方向
+        </button>
+      </div>
+    }
+  >
     <Conversation key={active} id={active} scopeKey={scopeKey} storage={storage}
       initialMessage={active === seed.id ? seed.message : undefined}
-      onBusyChange={setConversationBusy}
       onNewDirection={message => {
         const next = crypto.randomUUID(); setSeed({ id: next, message }); select(next);
       }}
@@ -198,8 +211,8 @@ function previewInput(job: Batch["result"]["candidates"][number], index: number)
 }
 
 type Task = "运行临时比较" | "理解需求" | "查找官网岗位" | "核对本批原文" | "收藏岗位" | "核对收藏回执";
-function Conversation({ id, scopeKey, rootScopeKey, storage, initialMessage, llmConfig, onWatch, onUpdated, onNewDirection, onBusyChange }: Omit<Props, "onClose"> & {
-  id: string; scopeKey: string; storage: Storage; onUpdated: (label: string) => void; onNewDirection: (message?: string) => void; onBusyChange?: (busy: boolean) => void;
+function Conversation({ id, scopeKey, rootScopeKey, storage, initialMessage, llmConfig, onWatch, onUpdated, onNewDirection }: Omit<Props, "onClose"> & {
+  id: string; scopeKey: string; storage: Storage; onUpdated: (label: string) => void; onNewDirection: (message?: string) => void;
 }) {
   const prefix = storagePrefix(scopeKey), key = prefix + "session:" + id;
   const [session, setSession] = useState<Session>(() => readRecord(storage, key) ?? fresh());
@@ -209,10 +222,6 @@ function Conversation({ id, scopeKey, rootScopeKey, storage, initialMessage, llm
   const runtime = useAgentTaskRuntime(llmConfig ?? DEFAULT_LLM_CONFIG);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState<Task>();
-  useEffect(() => {
-    onBusyChange?.(Boolean(busy));
-    return () => { onBusyChange?.(false); };
-  }, [busy, onBusyChange]);
   const [error, setError] = useState("");
   const [edit, setEdit] = useState(false);
   const [comparisonOpen, setComparisonOpen] = useState(false);
@@ -455,6 +464,7 @@ function Conversation({ id, scopeKey, rootScopeKey, storage, initialMessage, llm
     return () => { mounted = false; };
   }, [initialMessage]);
   const messagesEnd = useRef<HTMLDivElement>(null);
+  const composerRef = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
     const element = messagesEnd.current;
     if (element) element.scrollTop = element.scrollHeight;
@@ -506,15 +516,18 @@ function Conversation({ id, scopeKey, rootScopeKey, storage, initialMessage, llm
     "深圳全栈工程师，不接受频繁出差",
   ];
   return <div className="js-content">
-    <div ref={messagesEnd} className="js-messages" aria-label="寻岗对话" aria-live="polite">
+    <div ref={messagesEnd} className="js-messages" data-empty={!session.messages.length ? "true" : "false"} aria-label="寻岗对话" aria-live="polite">
       {!session.messages.length && (
         <div className="js-empty-state">
-          <p className="js-empty-lead">你想找什么样的工作？可以先说想做的事、工作地点，或希望避开的岗位。</p>
+          <div className="js-empty-intro">
+            <span className="js-empty-icon" aria-hidden="true"><Sparkles size={16} aria-hidden="true" /></span>
+            <p className="js-empty-lead">你想找什么样的工作？可以先说想做的事、工作地点，或希望避开的岗位。</p>
+          </div>
           {!intent && (
             <div className="js-quick-prompts" aria-label="示例表达">
               {quickPrompts.map(prompt => (
-                <button key={prompt} type="button" className="js-prompt-chip" disabled={!!busy} onClick={() => setInput(prompt)}>
-                  {prompt}
+                <button key={prompt} type="button" className="js-prompt-chip" disabled={!!busy} onClick={() => { setInput(prompt); composerRef.current?.focus(); }}>
+                  <ArrowUpRight size={12.5} aria-hidden="true" />{prompt}
                 </button>
               ))}
             </div>
@@ -528,12 +541,13 @@ function Conversation({ id, scopeKey, rootScopeKey, storage, initialMessage, llm
         </p>
       ))}
     </div>
-    <form className="js-composer" onSubmit={e => { e.preventDefault(); send(input); }}>
+    <form className="js-composer js-chat-composer" onSubmit={e => { e.preventDefault(); send(input); }}>
       <div className="js-composer-head">
-        <label htmlFor={"job-turn-" + id}>岗位需求或调整</label>
+        <label htmlFor={"job-turn-" + id}><MessageSquareText size={13.5} aria-hidden="true" />岗位需求或调整</label>
         <span className="js-composer-hint">⌘/Ctrl + Enter 发送</span>
       </div>
       <textarea
+        ref={composerRef}
         id={"job-turn-" + id}
         value={input}
         maxLength={4000}
@@ -548,7 +562,6 @@ function Conversation({ id, scopeKey, rootScopeKey, storage, initialMessage, llm
         placeholder="例如：先帮我拟一版上海后端研发的需求，排除长期驻场。"
       />
       <div className="js-actions js-composer-actions">
-        <button type="submit" className="js-btn-primary" disabled={!!busy || !input.trim()}>发送</button>
         {busy && (
           <div className="js-busy-pill">
             <span className="js-busy-dot" aria-hidden="true" />
@@ -556,10 +569,13 @@ function Conversation({ id, scopeKey, rootScopeKey, storage, initialMessage, llm
             <button type="button" className="js-btn-ghost js-btn-compact" onClick={cancel}>停止</button>
           </div>
         )}
+        <button type="submit" className="js-btn-primary js-send-btn" disabled={!!busy || !input.trim()}>
+          <SendHorizontal size={13.5} aria-hidden="true" />发送
+        </button>
       </div>
     </form>
     {error && <p className="js-error-banner" role="alert">{error}</p>}
-    {intent && <section className="js-brief"><header><h3>岗位需求 · v{revision}</h3><button type="button" className="js-btn-ghost js-btn-compact" disabled={!!busy} onClick={() => setEdit(!edit)}>{edit ? "收起编辑" : "编辑条件"}</button></header>
+    {intent && <section className="js-brief"><header><h3><SlidersHorizontal size={13.5} aria-hidden="true" />岗位需求 · v{revision}</h3><button type="button" className="js-btn-ghost js-btn-compact" disabled={!!busy} onClick={() => setEdit(!edit)}><Pencil size={12.5} aria-hidden="true" />{edit ? "收起编辑" : "编辑条件"}</button></header>
       {edit ? <IntentEditor key={revision} intent={intent} question={question} onCancel={() => setEdit(false)} onApply={value => void run("核对本批原文", async signal => {
         await changeIntent(value, undefined, signal); setEdit(false);
       })}/> : <>
@@ -574,9 +590,9 @@ function Conversation({ id, scopeKey, rootScopeKey, storage, initialMessage, llm
             {saved.question && <span> · {saved.question}</span>}</span>
           <button type="button" className="js-btn-ghost js-btn-compact" disabled={!!busy || edit} onClick={() => void run("核对本批原文", signal => restoreRevision(saved.revision, signal))}>恢复 v{saved.revision}</button>
         </li>)}</ul></details>}
-      <div className="js-actions js-brief-actions"><button type="button" className="js-btn-primary" disabled={!!busy || !ready || edit} onClick={() => void run("查找官网岗位", search)}>按这版需求搜索</button>
-        <button type="button" className="js-btn-secondary" disabled={!!busy || !ready || edit} onClick={() => void run("理解需求", async () => startWatch())}>设置持续寻岗</button>
-        {batch && sameScope && !evaluated && ready && <button type="button" className="js-btn-ghost" disabled={!!busy || edit} onClick={() => void run("核对本批原文", signal => grade(batch, intent, revision, signal))}>重新核对本批</button>}
+      <div className="js-actions js-brief-actions"><button type="button" className="js-btn-primary" disabled={!!busy || !ready || edit} onClick={() => void run("查找官网岗位", search)}><Search size={14} aria-hidden="true" />按这版需求搜索</button>
+        <button type="button" className="js-btn-secondary" disabled={!!busy || !ready || edit} onClick={() => void run("理解需求", async () => startWatch())}><Radar size={14} aria-hidden="true" />设置持续寻岗</button>
+        {batch && sameScope && !evaluated && ready && <button type="button" className="js-btn-ghost" disabled={!!busy || edit} onClick={() => void run("核对本批原文", signal => grade(batch, intent, revision, signal))}><RefreshCw size={13.5} aria-hidden="true" />重新核对本批</button>}
       </div>
     </section>}
     {batch && <section className="js-results" aria-label="官网搜索结果">
@@ -591,7 +607,7 @@ function Conversation({ id, scopeKey, rootScopeKey, storage, initialMessage, llm
       {evaluated && ordered?.length && !intent?.rules.length ? <p className="js-guidance">你最希望优先看哪类工作？可以直接告诉我一项偏好，我会用本批原文重新核对。</p> : null}
       {evaluated && !ordered?.length && batch.result.status !== "provider-unavailable" && <p className="js-guidance">本轮范围没有结果。你可以保留地区，换一个岗位名称再试，或在对话里指定另一个地区。</p>}
       {evaluated && !!comparisonInput.length && <div className="js-compare">
-        <button type="button" className="js-btn-secondary js-btn-compact" aria-expanded={comparisonOpen} onClick={() => { setComparisonOpen(!comparisonOpen); if (comparisonOpen) setComparison(undefined); }} disabled={!!busy}>临时比较</button>
+        <button type="button" className="js-btn-secondary js-btn-compact" aria-expanded={comparisonOpen} onClick={() => { setComparisonOpen(!comparisonOpen); if (comparisonOpen) setComparison(undefined); }} disabled={!!busy}><ArrowUpDown size={13} aria-hidden="true" />临时比较</button>
         {comparisonOpen && <form className="js-composer js-compare-form" onSubmit={e => { e.preventDefault(); void run("运行临时比较", signal => compare(instruction, signal)); }}>
           <label htmlFor={"job-compare-" + id}>这次想怎么比较？</label>
           <textarea id={"job-compare-" + id} value={instruction} rows={2} maxLength={4000}
@@ -615,18 +631,20 @@ function Conversation({ id, scopeKey, rootScopeKey, storage, initialMessage, llm
         const rowId = String(index + 1);
         const old = grade && batch.previous?.find(g => g.id === rowId);
         const receipt = postingReceipt(session.receipts, batch, job, index);
-        return <article key={rowId} className="js-job"><header><h4>{index + 1}. {job.title}</h4>{grade && <span data-tier={grade.tier}>{comparison ? "正式条件 · " : ""}{groupText(grade.tier, job, currentRules)}</span>}</header>
+        const ungrouped = !currentRules && job.verification === "official-detail" && job.availability === "open";
+        const cardTier = grade ? (ungrouped ? "neutral" : grade.tier) : undefined;
+        return <article key={rowId} className="js-job" data-job-tier={cardTier}><header><h4>{index + 1}. {job.title}</h4>{grade && <span data-tier={grade.tier} data-ungrouped={ungrouped ? "true" : undefined}>{comparison ? "正式条件 · " : ""}{groupText(grade.tier, job, currentRules)}</span>}</header>
           <p className="js-job-meta">{[job.company, job.location, job.verification === "official-detail" ? "官网详情" : "待核实线索", job.availability === "open" ? "已观察到在招" : "在招状态待核实"].filter(Boolean).join(" · ")}</p>
           {comparison && <p className="js-comparison-evidence"><strong>临时比较依据</strong> · {comparisonEvidence.get(rowId)?.length ? comparisonEvidence.get(rowId)!.join(" / ") : "未找到可核对的原文依据"}</p>}
           {old && grade && groupText(old.tier, job, priorRules) !== groupText(grade.tier, job, currentRules) && <p className="js-job-shift">v{batch.previousRevision} {groupText(old.tier, job, priorRules)} → v{revision} {groupText(grade.tier, job, currentRules)}</p>}
           {grade && intent?.rules.map(r => {
             const evidence = grade.evidence.filter(e => e.ruleId === r.id);
-            return <p key={r.id} className="js-job-evidence"><b>{r.label}</b> · {evidence.length ? evidence.map(e => e.quote).join(" / ") : "缺少可核对的原文证据"}</p>;
+            return <p key={r.id} className="js-job-evidence" data-matched={evidence.length ? "true" : "false"} data-rule-mode={r.mode}><b>{r.label}</b> · {evidence.length ? evidence.map(e => e.quote).join(" / ") : "缺少可核对的原文证据"}</p>;
           })}
           <details className="js-jd-details"><summary>查看本轮原文</summary><p className="js-jd">{job.description || "此来源未提供岗位正文。"}</p></details>
           {job.description && job.description.length > limits.descriptionLength && <p className="js-job-note">正文超出本轮核对长度，请查看完整原文。</p>}
-          <div className="js-actions js-job-actions">{(() => { const safeUrl = safeHref(job.url); return safeUrl ? <a className="js-source-link" href={safeUrl} target="_blank" rel="noreferrer">打开来源</a> : null; })()}
-            {job.verification === "official-detail" && job.candidateId && <button type="button" className={receipt ? "js-btn-ghost js-btn-compact" : "js-btn-secondary js-btn-compact"} disabled={!!busy || !!receipt} onClick={() => void run("收藏岗位", signal => collect(index, signal))}>{receipt ? "已收藏" : "收藏岗位"}</button>}
+          <div className="js-actions js-job-actions">{(() => { const safeUrl = safeHref(job.url); return safeUrl ? <a className="js-source-link" href={safeUrl} target="_blank" rel="noreferrer"><ExternalLink size={13} aria-hidden="true" />打开来源</a> : null; })()}
+            {job.verification === "official-detail" && job.candidateId && <button type="button" className={receipt ? "js-btn-saved js-btn-compact" : "js-btn-secondary js-btn-compact"} disabled={!!busy || !!receipt} onClick={() => void run("收藏岗位", signal => collect(index, signal))}>{receipt ? <Check size={13} aria-hidden="true" /> : <BookmarkPlus size={13} aria-hidden="true" />}{receipt ? "已收藏" : "收藏岗位"}</button>}
           </div>
           {receipt && <p className="js-job-receipt" role="status">收藏回执 · {receipt.jobIds.join("、")} · 索引版本 {receipt.revision}</p>}
         </article>;
@@ -655,7 +673,7 @@ function IntentEditor({ intent, question, onApply, onCancel }: { intent: JobSear
       <label>搜索地区<input value={region} onChange={e => setRegion(e.target.value)} maxLength={80}/></label>
       <label className="js-editor-full">核心技能<input value={skills} onChange={e => setSkills(e.target.value)} placeholder="用顿号或逗号分隔"/></label>
     </div>
-    {rules.map(r => <fieldset key={r.id}><legend>{r.label || "新增条件"}</legend>
+    {rules.map(r => <fieldset key={r.id} data-mode={r.mode}><legend>{r.label || "新增条件"}</legend>
       <label>规则名称<input value={r.label} onChange={e => patch(r.id, { label: e.target.value })}/></label>
       <label>条件类型<select value={r.mode} onChange={e => patch(r.id, { mode: e.target.value as typeof r.mode })}>
         <option value="require">必须</option><option value="exclude">排除</option><option value="prefer">偏好</option>
@@ -666,9 +684,11 @@ function IntentEditor({ intent, question, onApply, onCancel }: { intent: JobSear
         <button type="button" className="js-btn-danger js-btn-compact" onClick={() => setRules(items => items.filter(item => item.id !== r.id))}>移除规则</button>
       </div>
     </fieldset>)}
-    <div className="js-actions"><button type="button" className="js-btn-ghost js-btn-compact" disabled={rules.length >= limits.rules} onClick={() => setRules(items => [...items, { id: crypto.randomUUID(), label: "", mode: "require", match: "", exempt: "" }])}>添加规则</button>
-      {onCancel && <button type="button" className="js-btn-ghost js-btn-compact" onClick={onCancel}>取消</button>}
-      <button type="submit" className="js-btn-primary js-btn-compact">{question ? "按编辑后的条件确认需求" : "应用修改"}</button>
+    <div className="js-actions js-editor-actions"><button type="button" className="js-btn-ghost js-btn-compact" disabled={rules.length >= limits.rules} onClick={() => setRules(items => [...items, { id: crypto.randomUUID(), label: "", mode: "require", match: "", exempt: "" }])}><Plus size={13} aria-hidden="true" />添加规则</button>
+      <div className="js-editor-submit-group">
+        {onCancel && <button type="button" className="js-btn-ghost js-btn-compact" onClick={onCancel}>取消</button>}
+        <button type="submit" className="js-btn-primary js-btn-compact">{question ? "按编辑后的条件确认需求" : "应用修改"}</button>
+      </div>
     </div>
     {error && <p className="js-error-banner" role="alert">{error}</p>}
   </form>;

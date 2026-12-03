@@ -43,6 +43,7 @@ const { UiPreferencesProvider } = await import("../src/lib/ui-preferences.tsx");
 const { ConfirmationProvider } = await import("../src/components/ConfirmationDialog.tsx");
 const { FactEditor } = await import("../src/components/FactEditor.tsx");
 const { ResumePreview } = await import("../src/components/ResumePreview.tsx");
+const { ResumeTemplatePicker } = await import("../src/components/ResumeTemplatePicker.tsx");
 const { DesktopShell } = await import("../src/components/desktop/DesktopShell.tsx");
 
 let root: ReturnType<typeof createRoot> | undefined;
@@ -414,6 +415,11 @@ test("DesktopShell passive scroll capture pauses live wallpaper video during .os
   assert.equal(pauseCount, 1, "continued scroll events should extend settle timer without spamming video.pause()");
   assert.equal(playCount, 0, "video must remain paused until scrolling settles");
   assert.equal(childRenders, rendersBeforeScroll, "scroll pause must use refs with zero React setState re-renders");
+  assert.equal(
+    dom.document.querySelector<HTMLElement>(".os-desktop")?.dataset.scrolling,
+    "true",
+    "active .os-window-content scroll must stamp data-scrolling=true on .os-desktop",
+  );
 
   // After 240ms settle window, video resumes at slow aerial playback rate with zero React re-renders
   await act(async () => {
@@ -424,6 +430,11 @@ test("DesktopShell passive scroll capture pauses live wallpaper video during .os
   assert.equal(playCount, 1, "wallpaper video should call play() once upon settle");
   assert.equal(video.playbackRate, 0.72, "resumed wallpaper video must preserve 0.72x slow aerial playback rate");
   assert.equal(childRenders, rendersBeforeScroll, "scroll settle resume must trigger zero React re-renders");
+  assert.equal(
+    dom.document.querySelector<HTMLElement>(".os-desktop")?.dataset.scrolling,
+    undefined,
+    "scroll settle must clear data-scrolling attribute from .os-desktop",
+  );
 
   // Unrelated scroll outside .os-window-content (e.g. Dock) must NOT pause wallpaper video
   const dock = dom.document.querySelector<HTMLElement>(".os-dock")!;
@@ -433,4 +444,131 @@ test("DesktopShell passive scroll capture pauses live wallpaper video during .os
   });
   assert.equal(isPaused, false, "scrolling outside .os-window-content must be ignored");
   assert.equal(pauseCount, 1);
+});
+
+test("App-wide fast-scroll compositor hardening keeps promoted scrollports opaque, binds radial-gradients to local attachment, and suppresses maximized window backdrop blur", async () => {
+  const [scrollPerfCss, desktopCss, studioCss, homeCss, oppCss, atlasCraftCss] = await Promise.all([
+    readFile(new URL("../src/components/scroll-perf.css", import.meta.url), "utf8"),
+    readFile(new URL("../src/components/desktop/desktop.css", import.meta.url), "utf8"),
+    readFile(new URL("../src/components/studio-workbench.css", import.meta.url), "utf8"),
+    readFile(new URL("../src/components/continuity-home.css", import.meta.url), "utf8"),
+    readFile(new URL("../src/components/opportunities.css", import.meta.url), "utf8"),
+    readFile(new URL("../src/components/atlas/atlas-spatial-craft.css", import.meta.url), "utf8"),
+  ]);
+
+  // 1. Missing primary scrollports are promoted in scroll-perf.css with opaque backing surfaces
+  assert.match(scrollPerfCss, /\.os-desktop\s+\.continuity-home-scroll\b/);
+  assert.match(scrollPerfCss, /\.os-desktop\s+\.studio-panel-slot\s*>\s*\.resume-design-panel\b/);
+  assert.match(scrollPerfCss, /\.rtp-list\b/);
+  assert.match(scrollPerfCss, /\.ams-list\b/);
+  assert.match(scrollPerfCss, /background-color\s*:\s*var\(--ui-canvas/);
+  assert.match(scrollPerfCss, /background-color\s*:\s*var\(--ui-surface/);
+
+  // 2. desktop.css disables 4.8MP window-level backdrop-filter on maximized business windows
+  //    and never forces background: transparent !important onto leaf workspace scrollports
+  assert.match(
+    desktopCss,
+    /\.os-desktop:not\(\[data-page="atlas"\]\)\s+\.os-business-window\.is-maximized\s*\{[^}]*backdrop-filter:\s*none\s*!important/,
+  );
+  const transparentRule = desktopCss.match(/background:\s*transparent\s*!important\s*;/)?.input ?? "";
+  assert.doesNotMatch(
+    transparentRule.slice(transparentRule.indexOf("Keep non-scrolling layout wrappers transparent")),
+    /\.opportunity-workspace|\.knowledge-hub-workspace|\.learning-path-workspace|\.growth-journey-workspace/,
+  );
+
+  // 3. Scroll containers with decorative gradients use background-attachment: local & opaque base colors
+  const previewCanvasBodies = extractRuleBodies(studioCss, /\.resume-preview-canvas\b/);
+  assert.ok(previewCanvasBodies.some((body) => /background-attachment\s*:\s*local/.test(body)));
+  assert.doesNotMatch(studioCss, /--studio-paper-desk\s*:[^;]*\btransparent\b/);
+  assert.match(homeCss, /\.continuity-home-scroll\s*\{[^}]*background-attachment\s*:\s*local/);
+  assert.doesNotMatch(homeCss, /\.continuity-hero-backlight\s*\{[^}]*filter\s*:\s*blur/);
+  assert.match(oppCss, /\.opportunity-workspace\s*\{[^}]*background-attachment\s*:\s*local/);
+  assert.match(atlasCraftCss, /background-attachment\s*:\s*local/);
+  assert.match(
+    atlasCraftCss,
+    /\.atlas-workspace\.atlas-experience\.atlas-command-center:is\(\[data-pane-layout="wide"\],\s*\[data-pane-layout="medium"\]\)\s*\{\s*overflow:\s*hidden;\s*\}/,
+  );
+
+  // 4. Occluded widget stacks & idle Dock layers are culled, unfocused format toolbars skip layout, and folded experiences use content-visibility: hidden
+  const [primitivesCss, resumeDesignCss] = await Promise.all([
+    readFile(new URL("../src/design-system/primitives.css", import.meta.url), "utf8"),
+    readFile(new URL("../src/components/resume-design.css", import.meta.url), "utf8"),
+  ]);
+  assert.match(
+    desktopCss,
+    /\.os-desktop:has\(\.os-business-window\.is-maximized:not\(\[data-hidden="true"\]\)\)\s+\.os-widget-stack\s*\{[^}]*visibility:\s*hidden/,
+  );
+  assert.match(
+    primitivesCss,
+    /\.formatted-field\s+\.text-format-toolbar\s*\{[^}]*display:\s*none/,
+  );
+  assert.match(
+    resumeDesignCss,
+    /\.bm-exp-collapse\[data-collapsed="true"\]:not\(\[data-animating="true"\]\)\s*>\s*\.bm-exp-collapse-inner\s*\{[^}]*content-visibility:\s*hidden/,
+  );
+});
+
+test("ResumeTemplatePicker ignores self-scroll layout thrash and suppresses synthetic mouseenter preview churn during rapid list scrolling", async () => {
+  const host = dom.document.createElement("div");
+  dom.document.body.append(host);
+  root = createRoot(host);
+
+  await flush(() =>
+    root!.render(
+      h(
+        UiPreferencesProvider,
+        { initialPreferences: { locale: "zh", theme: "light" } },
+        h(ResumeTemplatePicker, {
+          value: "zh-classic",
+          onChange() {},
+        }),
+      ),
+    ),
+  );
+
+  const trigger = dom.document.querySelector<HTMLButtonElement>(".rtp-trigger")!;
+  assert.ok(trigger);
+
+  await flush(() => trigger.click());
+
+  const list = dom.document.querySelector<HTMLElement>(".rtp-list")!;
+  const options = [...list.querySelectorAll<HTMLButtonElement>('[role="option"]')];
+  assert.ok(options.length > 10, "expected full template list inside popover");
+
+  let triggerRectReads = 0;
+  const origGetRect = trigger.getBoundingClientRect.bind(trigger);
+  trigger.getBoundingClientRect = () => {
+    triggerRectReads += 1;
+    return origGetRect();
+  };
+
+  const previewTitleBefore = dom.document.querySelector(".rtp-preview-head strong")?.textContent;
+  assert.ok(previewTitleBefore);
+
+  // Simulate rapid scroll inside .rtp-list + synthetic mouseenter on a different template row
+  await act(async () => {
+    list.dispatchEvent(new dom.Event("scroll", { bubbles: false }));
+    options[5]!.dispatchEvent(new dom.MouseEvent("mouseover", { bubbles: true }));
+    await delay(75);
+  });
+
+  assert.equal(triggerRectReads, 0, "scrolling inside .rtp-list must not re-measure trigger geometry");
+  assert.equal(
+    dom.document.querySelector(".rtp-preview-head strong")?.textContent,
+    previewTitleBefore,
+    "synthetic hover during active list scroll must not re-mount preview thumbnail",
+  );
+
+  // After 120ms scroll settle, deliberate hover updates preview normally
+  await act(async () => {
+    await delay(140);
+    options[5]!.dispatchEvent(new dom.MouseEvent("mouseover", { bubbles: true }));
+    await delay(75);
+  });
+
+  assert.notEqual(
+    dom.document.querySelector(".rtp-preview-head strong")?.textContent,
+    previewTitleBefore,
+    "deliberate hover after scroll settle should update preview template",
+  );
 });

@@ -1,5 +1,5 @@
 /** @jsxRuntime automatic */
-import { memo, useLayoutEffect, useRef } from "react";
+import { memo, useLayoutEffect, useMemo, useRef } from "react";
 import type { ProjectedResume } from "@better-me/core";
 import type { UiLocale } from "../lib/ui-preferences";
 import { ResumeTemplate, type ResumeTemplateId } from "./ResumeTemplate";
@@ -81,6 +81,13 @@ const CATALOGUE_RESUMES: Record<UiLocale, ProjectedResume> = {
 /** The actual paper renderer at A4 size, scaled into a noninteractive viewport. */
 export const TemplateThumbnail = memo(function TemplateThumbnail({ id, locale }: { id: ResumeTemplateId; locale: UiLocale }) {
   const viewport = useRef<HTMLSpanElement>(null);
+  const sampleResume = useMemo(
+    () => ({
+      ...CATALOGUE_RESUMES[locale],
+      layout: { ...CATALOGUE_RESUMES[locale].layout, ...getResumeTemplate(id).recommended },
+    }),
+    [id, locale],
+  );
   useLayoutEffect(() => {
     const node = viewport.current;
     if (!node) return;
@@ -100,6 +107,6 @@ export const TemplateThumbnail = memo(function TemplateThumbnail({ id, locale }:
   }, []);
 
   return <span className="template-thumbnail" ref={viewport} aria-hidden="true" inert>
-    <span className="template-thumbnail-sheet"><ResumeTemplate resume={{ ...CATALOGUE_RESUMES[locale], layout: { ...CATALOGUE_RESUMES[locale].layout, ...getResumeTemplate(id).recommended } }} templateId={id} showAvatar={false} decorative /></span>
+    <span className="template-thumbnail-sheet"><ResumeTemplate resume={sampleResume} templateId={id} showAvatar={false} decorative /></span>
   </span>;
 });

@@ -1,7 +1,7 @@
 /** @jsxRuntime automatic */
 import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Bell, BellRing, ChevronLeft, ChevronRight, ExternalLink, Pause, Play, Radar, X } from "lucide-react";
+import { Bell, BellRing, Briefcase, ChevronLeft, ChevronRight, Clock, ExternalLink, FileText, Globe, Info, Pause, Play, Radar, SlidersHorizontal, Sparkles, X } from "lucide-react";
 import { z } from "zod";
 import {
   JobWatchConfigSchema, JobWatchHandleSchema,
@@ -31,7 +31,7 @@ type WatchEntry = { record: WatchRecord; status?: JobWatchStatus; error?: boolea
 export type BackgroundWatchTarget = {
   scopeKey: string; name: string;
   conversationRules?: NonNullable<JobWatchConfig["rules"]>;
-  defaults: { targetRole: string; skills: readonly string[]; location?: string };
+  defaults: { targetRole: string; skills: readonly string[]; location?: string; preferBoutiqueEmployer?: boolean; avoidStrictDegree?: boolean };
 };
 const pageSize = 30;
 const pollMs = 12_000;
@@ -66,6 +66,8 @@ function defaultsFor(target: BackgroundWatchTarget) {
   return {
     role: target.defaults.targetRole, skills: primary, secondarySkills: target.defaults.skills.filter(skill => !primary.includes(skill)),
     region: target.defaults.location ?? "中国", preferForeignEmployer: true, preferLowTravel: true,
+    ...(target.defaults.preferBoutiqueEmployer ? { preferBoutiqueEmployer: true } : {}),
+    ...(target.defaults.avoidStrictDegree ? { avoidStrictDegree: true } : {}),
   };
 }
 const timeText = (value: string | undefined, locale: string) => value
@@ -190,6 +192,8 @@ function WatchDetail({ target, entry, onRecord, onChange, onOpenMap, onAnalyzeJo
   const [secondary, setSecondary] = useState(initial.criteria.secondarySkills?.join(", ") ?? "");
   const [region, setRegion] = useState(initial.criteria.region ?? "");
   const [foreign, setForeign] = useState(Boolean(initial.criteria.preferForeignEmployer));
+  const [boutique, setBoutique] = useState(Boolean(initial.criteria.preferBoutiqueEmployer));
+  const [avoidDegree, setAvoidDegree] = useState(Boolean(initial.criteria.avoidStrictDegree));
   const [lowTravel, setLowTravel] = useState(Boolean(initial.criteria.preferLowTravel));
   const [interval, setInterval] = useState<JobWatchConfig["intervalMinutes"]>(initial.intervalMinutes);
   const [edit, setEdit] = useState(!entry?.status);
@@ -272,6 +276,8 @@ function WatchDetail({ target, entry, onRecord, onChange, onOpenMap, onAnalyzeJo
     const parsed = JobWatchConfigSchema.safeParse({ criteria: {
       role: role.trim(), skills: uniqueSkills(primary), secondarySkills: uniqueSkills(secondary), ...(region.trim() ? { region: region.trim() } : {}),
       preferForeignEmployer: foreign, preferLowTravel: lowTravel,
+      ...(boutique ? { preferBoutiqueEmployer: true } : {}),
+      ...(avoidDegree ? { avoidStrictDegree: true } : {}),
     }, intervalMinutes: interval, ...(rules ? { rules } : {}) });
     if (!parsed.success) { setError(t("请检查岗位方向、核心技能和地区格式。", "Check the role, main skills and region.")); return; }
     const handle = handleRef.current ?? { watchId: crypto.randomUUID(), watchKey: crypto.randomUUID() };
@@ -308,38 +314,64 @@ function WatchDetail({ target, entry, onRecord, onChange, onOpenMap, onAnalyzeJo
     list.push(hit); groups.set(name, list);
   }
   return <div className="job-watch-content">
-    <p className="resume-job-origin">{rules ? t("求职意向", "Search intent") : t("简历", "Resume")} · {target?.name ?? record?.name}</p>
+    <div className="job-watch-origin-bar">
+      <span className="resume-job-origin">
+        {rules ? <Sparkles size={13} aria-hidden="true" /> : <FileText size={13} aria-hidden="true" />}
+        <span>{rules ? t("求职意向", "Search intent") : t("简历", "Resume")} · {target?.name ?? record?.name}</span>
+      </span>
+      {status?.lastRunAt && <span className="job-watch-origin-time"><Clock size={12} aria-hidden="true" />{t("最近完成", "Last completed")} {timeText(status.lastRunAt, locale)}</span>}
+    </div>
     {status && <section className="job-watch-state" data-phase={status.phase}>
-      <div className="job-watch-state-title"><div><Radar size={18} aria-hidden="true" /><strong>{phaseLabel}</strong></div>
-        <button type="button" disabled={busy || !handleRef.current} onClick={() => void command((client, signal) => client.enable(handleRef.current!, paused || blocked, signal))}>
+      <div className="job-watch-state-title">
+        <div className="job-watch-phase-head">
+          <span className="job-watch-radar" data-phase={status.phase}><Radar size={18} aria-hidden="true" /></span>
+          <div className="job-watch-phase-copy">
+            <div className="job-watch-phase-line">
+              <span className="job-watch-phase-dot" data-phase={status.phase} aria-hidden="true" />
+              <strong>{phaseLabel}</strong>
+            </div>
+            <p className="job-watch-muted">{t(`累计 ${status.rounds} 轮 · 进一步探索 ${status.pages} 个网页线索 · ${status.pendingPages} 个待探索`,
+              `${status.rounds} rounds · ${status.pages} further pages checked · ${status.pendingPages} queued`)}{upcoming && ` · ${t("下一轮", "Next")} ${upcoming}`}</p>
+          </div>
+        </div>
+        <button type="button" className="job-watch-phase-btn" disabled={busy || !handleRef.current} onClick={() => void command((client, signal) => client.enable(handleRef.current!, paused || blocked, signal))}>
           {paused || blocked ? <Play size={14} /> : <Pause size={14} />}{blocked ? t("验证完成后继续", "Resume after verification") : paused ? t("继续后台寻岗", "Resume watch") : t("暂停", "Pause")}
         </button>
       </div>
       <div className="job-watch-metrics">
-        <div><strong>{status.companies}</strong><span>{t("相关公司", "Employers")}</span></div>
-        <div><strong>{status.priority}</strong><span>{t("优先匹配", "Priority")}</span></div>
-        <div><strong>{status.confirm}</strong><span>{rules?.length ? t("条件待核实", "Check conditions") : t("出差待确认", "Travel unclear")}</span></div>
-        <div><strong>{status.unread}</strong><span>{t("未读提醒", "Unread")}</span></div>
+        <div className="job-watch-metric"><strong>{status.companies}</strong><span>{t("相关公司", "Employers")}</span></div>
+        <div className={`job-watch-metric${status.priority > 0 ? " is-accent" : ""}`}><strong>{status.priority}</strong><span>{t("优先匹配", "Priority")}</span></div>
+        <div className={`job-watch-metric${status.confirm > 0 ? " is-warn" : ""}`}><strong>{status.confirm}</strong><span>{rules?.length ? t("条件待核实", "Check conditions") : t("出差待确认", "Travel unclear")}</span></div>
+        <div className={`job-watch-metric${status.unread > 0 ? " is-unread" : ""}`}><strong>{status.unread}</strong><span>{t("未读提醒", "Unread")}</span></div>
       </div>
-      <p className="job-watch-muted">{t(`累计 ${status.rounds} 轮 · 进一步探索 ${status.pages} 个网页线索 · ${status.pendingPages} 个待探索`,
-        `${status.rounds} rounds · ${status.pages} further pages checked · ${status.pendingPages} queued`)}{upcoming && ` · ${t("下一轮", "Next")} ${upcoming}`}</p>
-      {status.lastRunAt && <p className="job-watch-muted">{t("最近完成", "Last completed")} {timeText(status.lastRunAt, locale)}</p>}
-      {!connection && entry?.error && <p role="status">{t("暂时无法读取服务进度，恢复连接后会同步。", "Progress is temporarily unavailable; it will sync on reconnection.")}</p>}
-      <details className="job-watch-details"><summary>{t("查看本轮状态", "Round status")}</summary>
-        {status.crawl && <p>{t(
-          `已读取 ${status.crawl.completed} · 确认关闭 ${status.crawl.closed} · 等待重试 ${status.crawl.retrying} · 等本人处理 ${status.crawl.blocked} · 失败 ${status.crawl.failed}`,
-          `${status.crawl.completed} checked · ${status.crawl.closed} closed · ${status.crawl.retrying} queued to retry · ${status.crawl.blocked} need attention · ${status.crawl.failed} failed`,
-        )}</p>}
-        {status.warnings.length ? <ul>{status.warnings.map(warning => <li key={warning}>{warning}</li>)}</ul> : <p>{t("暂无本轮提示。", "No round messages.")}</p>}
+      {!connection && entry?.error && <p className="job-watch-sync-warn" role="status">{t("暂时无法读取服务进度，恢复连接后会同步。", "Progress is temporarily unavailable; it will sync on reconnection.")}</p>}
+      <details className="job-watch-details">
+        <summary className="job-watch-disclosure-summary">
+          <span>{t("查看本轮状态", "Round status")}</span>
+          <ChevronRight size={14} className="job-watch-disclosure-chevron" aria-hidden="true" />
+        </summary>
+        <div className="job-watch-details-body">
+          {status.crawl && <p>{t(
+            `已读取 ${status.crawl.completed} · 确认关闭 ${status.crawl.closed} · 等待重试 ${status.crawl.retrying} · 等本人处理 ${status.crawl.blocked} · 失败 ${status.crawl.failed}`,
+            `${status.crawl.completed} checked · ${status.crawl.closed} closed · ${status.crawl.retrying} queued to retry · ${status.crawl.blocked} need attention · ${status.crawl.failed} failed`,
+          )}</p>}
+          {status.warnings.length ? <ul>{status.warnings.map(warning => <li key={warning}>{warning}</li>)}</ul> : <p>{t("暂无本轮提示。", "No round messages.")}</p>}
+        </div>
       </details>
     </section>}
     {!status && record && entry?.error && <p className="job-watch-muted" role="status">{t("正在核对已保存任务。若未收到开启回执，可以重试原任务。", "Checking the saved task. Retry the same watch if the start receipt was lost.")}</p>}
     {status && !edit && <div className="job-watch-criteria-summary">
-      <span>{[config?.criteria.role, config?.criteria.skills.join(" / "), config?.criteria.region || t("全部地区", "All regions"),
-        config?.criteria.preferForeignEmployer && t("外企优先", "Foreign employers"), config?.criteria.preferLowTravel && t("少出差优先", "Minimal travel")].filter(Boolean).join(" · ")}</span>
+      <div className="job-watch-criteria-lead">
+        <SlidersHorizontal size={14} className="job-watch-criteria-icon" aria-hidden="true" />
+        <span>{[config?.criteria.role, config?.criteria.skills.join(" / "), config?.criteria.region || t("全部地区", "All regions"),
+          config?.criteria.preferForeignEmployer && t("外企优先", "Foreign employers"),
+          config?.criteria.preferBoutiqueEmployer && t("小而美外企", "Boutique firms"),
+          config?.criteria.avoidStrictDegree && t("过滤硬卡学历", "Degree-friendly"),
+          config?.criteria.preferLowTravel && t("少出差优先", "Minimal travel")].filter(Boolean).join(" · ")}</span>
+      </div>
       <button type="button" disabled={busy} onClick={() => setEdit(true)}>{t("调整条件", "Edit criteria")}</button>
     </div>}
-    {!!rules?.length && <ul aria-label={t("对话筛选规则", "Conversation rules")}>{rules.map(rule =>
+    {!!rules?.length && <ul className="job-watch-rule-chips" aria-label={t("对话筛选规则", "Conversation rules")}>{rules.map(rule =>
       <li key={rule.id}>{rule.label}</li>)}</ul>}
     {edit && <section className="job-watch-config">
       <header className="job-watch-config-head">
@@ -353,19 +385,24 @@ function WatchDetail({ target, entry, onRecord, onChange, onOpenMap, onAnalyzeJo
         <label>{t("目标岗位", "Target role")}<input readOnly={!!rules} value={role} onChange={event => setRole(event.target.value)} maxLength={120} /></label>
         <label>{t("核心技能", "Core skills")}<input readOnly={!!rules} value={primary} onChange={event => setPrimary(event.target.value)} placeholder="C#, .NET" /></label>
         <label>{t("补充技能", "Additional skills")}<input readOnly={!!rules} value={secondary} onChange={event => setSecondary(event.target.value)} placeholder="Python, Vue, React" /></label>
-        <div className="job-watch-region-field"><label htmlFor={regionId}>{t("探索地区", "Search region")}</label><div className="job-watch-region"><input id={regionId} readOnly={!!rules} value={region} onChange={event => setRegion(event.target.value)} maxLength={120} placeholder={t("中国", "China")} /><button type="button" disabled={!!rules} onClick={() => setRegion("中国")}>{t("全国", "China")}</button></div></div>
+        <div className="job-watch-region-field"><label htmlFor={regionId}>{t("探索地区", "Search region")}</label><div className="job-watch-region"><input id={regionId} readOnly={!!rules} value={region} onChange={event => setRegion(event.target.value)} maxLength={120} placeholder={t("中国", "China")} /><button type="button" disabled={!!rules} onClick={() => setRegion("中国")}><Globe size={13} aria-hidden="true" />{t("全国", "China")}</button></div></div>
       </div>
       <div className="job-watch-preferences"><label><input type="checkbox" disabled={!!rules} checked={foreign} onChange={event => setForeign(event.target.checked)} />{t("外企优先", "Prefer foreign employers")}</label>
+        <label><input type="checkbox" disabled={!!rules} checked={boutique} onChange={event => { setBoutique(event.target.checked); if (event.target.checked) setForeign(true); }} />{t("小而美外企", "Boutique foreign firms")}</label>
+        <label><input type="checkbox" disabled={!!rules} checked={avoidDegree} onChange={event => setAvoidDegree(event.target.checked)} />{t("过滤硬卡学历", "Avoid strict degree gates")}</label>
         <label><input type="checkbox" disabled={!!rules} checked={lowTravel} onChange={event => setLowTravel(event.target.checked)} />{t("少出差优先", "Prefer minimal travel")}</label>
-        <label className="job-watch-interval">{t("官网重新查找间隔", "Refresh interval")}<select value={interval} onChange={event => setInterval(Number(event.target.value) as JobWatchConfig["intervalMinutes"])}>{[15,30,60].map(minutes => <option key={minutes} value={minutes}>{t(`${minutes} 分钟`, `${minutes} min`)}</option>)}</select></label>
+        <label className="job-watch-interval"><span>{t("官网重新查找间隔", "Refresh interval")}</span><select value={interval} onChange={event => setInterval(Number(event.target.value) as JobWatchConfig["intervalMinutes"])}>{[15,30,60].map(minutes => <option key={minutes} value={minutes}>{t(`${minutes} 分钟`, `${minutes} min`)}</option>)}</select></label>
       </div>
       {status && <p className="job-watch-muted">{t("修改岗位、技能或地区后会重新整理此任务的待审阅列表。", "Changing the role, skills or region rebuilds this watch’s review list.")}</p>}
       <div className="job-watch-config-actions"><button type="button" className="job-watch-primary" disabled={busy} onClick={save}><Radar size={15} aria-hidden="true" />{busy ? t("正在保存…", "Saving…") : status ? t("保存条件并继续", "Save criteria and resume") : t("开启后台寻岗", "Start background search")}</button>
         {status && <button type="button" disabled={busy} onClick={() => setEdit(false)}>{t("取消调整", "Cancel edit")}</button>}</div>
     </section>}
     {error && <p role="alert" className="job-watch-error">{error}</p>}
-    <p className="job-watch-muted">{t("关闭此面板仍会继续探索。BetterMe 本机岗位服务运行时自动寻岗；服务停止后，在下次启动恢复进度。新发现会出现在顶部铃铛。", "Closing this panel keeps the watch running while the local job service is active. Progress resumes when the service restarts. New findings appear at the top bell.")}</p>
-    {!window.desktopApi?.notifyJobWatch && notificationPermission === "default" && <button className="job-watch-notification-setting" type="button" onClick={() => void Notification.requestPermission().then(setNotificationPermission).catch(() => {})}>{t("开启浏览器系统提醒", "Enable browser notifications")}</button>}
+    <div className="job-watch-footnote">
+      <Info size={14} className="job-watch-footnote-icon" aria-hidden="true" />
+      <p className="job-watch-muted">{t("关闭此面板仍会继续探索。BetterMe 本机岗位服务运行时自动寻岗；服务停止后，在下次启动恢复进度。新发现会出现在顶部铃铛。", "Closing this panel keeps the watch running while the local job service is active. Progress resumes when the service restarts. New findings appear at the top bell.")}</p>
+      {!window.desktopApi?.notifyJobWatch && notificationPermission === "default" && <button className="job-watch-notification-setting" type="button" onClick={() => void Notification.requestPermission().then(setNotificationPermission).catch(() => {})}><Bell size={13} aria-hidden="true" />{t("开启浏览器系统提醒", "Enable browser notifications")}</button>}
+    </div>
     {status && <section className="job-watch-results">
       <header><div><h3>{t("待审阅官网岗位", "Employer jobs to review")}</h3><small>{t("按岗位原文、核心要求、外企依据和出差描述排序。", "Ranked by original posting, core requirements, employer evidence and travel.")}</small></div>
         <button disabled={busy || sourceBusy || !hits.some(hit => hit.unread)} type="button" onClick={() => void command(async (client, signal) => {
@@ -376,24 +413,29 @@ function WatchDetail({ target, entry, onRecord, onChange, onOpenMap, onAnalyzeJo
         <button type="button" aria-pressed={view === "matches"} disabled={sourceBusy || busy} onClick={() => { if (view !== "matches") switchView("matches"); }}>{t("优先及待确认", "Priority and review")} <span>{matchedCount}</span></button>
         <button type="button" aria-pressed={view === "related"} disabled={sourceBusy || busy} onClick={() => { if (view !== "related") switchView("related"); }}>{t("其他相关线索", "Other related roles")} <span>{relatedCount}</span></button>
       </div>
-      {!visibleCount && <div className="job-watch-empty"><Radar size={27} /><strong>{view === "related" ? t("暂无其他线索", "No related roles yet")
-        : paused || blocked ? t("暂无待审阅匹配", "No matches to review") : t("Agent 正在寻找匹配岗位", "Looking for matching jobs")}</strong>
+      {!visibleCount && <div className="job-watch-empty">
+        <span className="job-watch-empty-badge"><Radar size={24} aria-hidden="true" /></span>
+        <strong>{view === "related" ? t("暂无其他线索", "No related roles yet")
+          : paused || blocked ? t("暂无待审阅匹配", "No matches to review") : t("Agent 正在寻找匹配岗位", "Looking for matching jobs")}</strong>
         <p>{t("核对到企业招聘原文后，会在这里显示证据和待审阅公司。", "Verified employer postings and reviewable companies appear here.")}</p></div>}
-      {visibleCount > 0 && !detail && <p role="status">{t("正在读取岗位详情…", "Loading job details…")}</p>}
+      {visibleCount > 0 && !detail && <p role="status" className="job-watch-muted">{t("正在读取岗位详情…", "Loading job details…")}</p>}
       {[...groups].map(([company, jobs]) => {
         const proposals = new Map(jobs.flatMap(hit => hit.job.sourceProposal ? [[sourceCatalogIdentity(hit.job.sourceProposal), hit.job.sourceProposal] as const] : []));
         return <article className="ard-company job-watch-company" key={company}>
-          <h4>{company}</h4>
+          <header className="job-watch-company-head">
+            <h4><Briefcase size={15} className="job-watch-company-icon" aria-hidden="true" />{company}</h4>
+            <span className="job-watch-company-count">{t(`${jobs.length} 个岗位`, `${jobs.length} roles`)}</span>
+          </header>
           {jobs.map(hit => <WatchJob key={hit.id} hit={hit} now={now} savingDisabled={busy || sourceBusy} onImport={onAnalyzeJob ? () => importHit(hit) : undefined} />)}
           {connection && [...proposals].map(([id, proposal]) => <AtlasDiscoveredSourceReview key={id} proposal={proposal} {...connection}
             disabled={busy || sourceBusy} onBusy={setSourceBusy} alreadyEnabled={enabledSources.has(id)}
             onEnabled={() => { setEnabledSources(previous => new Set([...previous, id])); invalidateResumeJobCandidates(); }} />)}
-          {!proposals.size && (jobs.some(hit => hit.job.sourceId) ? <p className="job-watch-muted">{t("此公司已有采集来源，请到岗位地图核对启用状态。", "Review this company’s existing source in the job map.")} <button type="button" onClick={onOpenMap}>{t("岗位地图", "Job map")}</button></p>
-            : <p className="job-watch-muted">{t("当前已发现官网职位；公司采集入口仍待核对。", "Employer posting found; collection entry is pending verification.")}</p>)}
+          {!proposals.size && (jobs.some(hit => hit.job.sourceId) ? <p className="job-watch-muted job-watch-source-note">{t("此公司已有采集来源，请到岗位地图核对启用状态。", "Review this company’s existing source in the job map.")} <button type="button" onClick={onOpenMap}>{t("岗位地图", "Job map")}</button></p>
+            : <p className="job-watch-muted job-watch-source-note">{t("当前已发现官网职位；公司采集入口仍待核对。", "Employer posting found; collection entry is pending verification.")}</p>)}
         </article>;
       })}
       {(offset > 0 || visibleCount > pageSize) && <footer className="job-watch-page"><button type="button" disabled={!offset || busy || sourceBusy} onClick={() => { setDetail(undefined); setOffset(value => Math.max(0, value - pageSize)); }}><ChevronLeft size={15} />{t("上一页", "Previous")}</button>
-        <span>{Math.floor(offset/pageSize)+1} / {Math.ceil(visibleCount/pageSize)}</span><button type="button" disabled={offset+pageSize >= visibleCount || busy || sourceBusy} onClick={() => { setDetail(undefined); setOffset(value => value + pageSize); }}>{t("下一页", "Next")}<ChevronRight size={15} /></button></footer>}
+        <span className="job-watch-page-num">{Math.floor(offset/pageSize)+1} / {Math.ceil(visibleCount/pageSize)}</span><button type="button" disabled={offset+pageSize >= visibleCount || busy || sourceBusy} onClick={() => { setDetail(undefined); setOffset(value => value + pageSize); }}>{t("下一页", "Next")}<ChevronRight size={15} /></button></footer>}
     </section>}
   </div>;
 }
@@ -407,19 +449,32 @@ function WatchJob({ hit, now, savingDisabled, onImport }: { hit: JobWatchHit; no
   return <div className="job-watch-job">
     <div className="job-watch-job-title"><h5>{job.title}</h5><span className="job-watch-tier" data-tier={match.tier}>{tier}{hit.unread && ` · ${t("新", "New")}`}</span></div>
     <p className="job-watch-muted">{job.location || t("地点未说明", "Location not disclosed")} · {t("上次确认在招", "Last observed open")} {timeText(hit.lastObservedAt, locale)}{old && ` · ${t("超过一天，请重新核对", "Over a day ago · recheck")}`}</p>
-    {job.employerGroup ? <p>{t("外企集团依据", "Employer group evidence")} · {job.employerGroup.name} · {job.employerGroup.headquarters} <a href={job.employerGroup.evidenceUrl} target="_blank" rel="noreferrer">{t("出处", "Evidence")}</a></p>
-      : job.employerNatureEvidence ? <p>{t("企业披露", "Employer disclosure")} · {job.employerNatureEvidence}</p> : <p className="job-watch-muted">{t("外企背景待确认", "Employer background unconfirmed")}</p>}
-    <p>{t("出差", "Travel")} · {travel}{job.travelEvidence && <small className="job-watch-quote">{job.travelEvidence}</small>}</p>
-    {!!match.ruleEvidence?.length && <details className="job-watch-details"><summary>{t("意向规则原文", "Search rule evidence")}</summary>
-      {match.ruleEvidence.map((item, index) => <p key={index}>{item.quote}</p>)}</details>}
-    {match.skillEvidence.length ? <details className="job-watch-details"><summary>{t("核心技能原文", "Core skill evidence")} · {match.skillEvidence.map(item => item.skill).join(" / ")}</summary>
-      {match.skillEvidence.map(item => <p key={item.skill}><strong>{item.skill}</strong> · {item.quote}</p>)}</details>
+    {job.employerGroup ? <p className="job-watch-meta-row"><strong>{t("外企集团依据", "Employer group evidence")}</strong> · {job.employerGroup.name} · {job.employerGroup.headquarters} <a href={job.employerGroup.evidenceUrl} target="_blank" rel="noreferrer">{t("出处", "Evidence")}</a></p>
+      : job.employerNatureEvidence ? <p className="job-watch-meta-row"><strong>{t("企业披露", "Employer disclosure")}</strong> · {job.employerNatureEvidence}</p> : <p className="job-watch-muted">{t("外企背景待确认", "Employer background unconfirmed")}</p>}
+    <p className="job-watch-meta-row"><strong>{t("出差", "Travel")}</strong> · {travel}{job.travelEvidence && <small className="job-watch-quote">{job.travelEvidence}</small>}</p>
+    {job.educationGate && job.educationGate !== "unknown" && <p className="job-watch-meta-row"><strong>{t("学历门槛", "Education gate")}</strong> · {({
+      friendly: t("友好（等效经验可投）", "Friendly (equivalent experience)"),
+      "not-mentioned": t("全文未设硬门槛", "No degree gate stated"),
+      flexible: t("弹性（本科优先，非硬卡）", "Flexible (degree preferred)"),
+      strict: t("硬卡本科/硕士", "Strict degree required"),
+    })[job.educationGate]}{job.educationEvidence && <small className="job-watch-quote">{job.educationEvidence}</small>}</p>}
+    {!!match.ruleEvidence?.length && <details className="job-watch-details">
+      <summary className="job-watch-disclosure-summary"><span>{t("意向规则原文", "Search rule evidence")}</span><ChevronRight size={14} className="job-watch-disclosure-chevron" aria-hidden="true" /></summary>
+      <div className="job-watch-details-body">{match.ruleEvidence.map((item, index) => <p key={index}>{item.quote}</p>)}</div>
+    </details>}
+    {match.skillEvidence.length ? <details className="job-watch-details">
+      <summary className="job-watch-disclosure-summary"><span>{t("核心技能原文", "Core skill evidence")} · {match.skillEvidence.map(item => item.skill).join(" / ")}</span><ChevronRight size={14} className="job-watch-disclosure-chevron" aria-hidden="true" /></summary>
+      <div className="job-watch-details-body">{match.skillEvidence.map(item => <p key={item.skill}><strong>{item.skill}</strong> · {item.quote}</p>)}</div>
+    </details>
       : <p className="job-watch-muted">{t("核心技能要求尚未明确，建议核对岗位原文。", "Core skill requirements not established. Review the original posting.")}</p>}
     {match.secondaryMatches.length > 0 && <p className="job-watch-muted">{t("原文包含补充技能", "Additional skills in posting")} · {match.secondaryMatches.join(" / ")}</p>}
     <div className="job-watch-link"><a href={job.url} target="_blank" rel="noopener noreferrer">{t("打开招聘官网岗位", "Open employer posting")} <ExternalLink size={13} /></a>
       {onImport && job.availability === "open" && job.verification === "official-detail" && job.description?.trim() && <button type="button" className="job-watch-primary" disabled={savingDisabled} onClick={onImport}>
         {t("保存并进入 JD 匹配", "Save and open JD match")}
       </button>}</div>
-    {job.description && <details className="job-watch-details"><summary>{t("查看职位正文", "View job description")}</summary><p className="ard-description">{job.description}</p></details>}
+    {job.description && <details className="job-watch-details">
+      <summary className="job-watch-disclosure-summary"><span>{t("查看职位正文", "View job description")}</span><ChevronRight size={14} className="job-watch-disclosure-chevron" aria-hidden="true" /></summary>
+      <div className="job-watch-details-body"><p className="ard-description">{job.description}</p></div>
+    </details>}
   </div>;
 }

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import type { ClaimIssue, FactBase, LlmConfig, Locale, ResumeView } from "@better-me/core";
 import type { BetterMeDocument } from "@better-me/storage";
 import {
@@ -25,7 +25,6 @@ import { Button, SegmentedControl, SelectMenu } from "../../design-system";
 import { AutoSaveControls } from "../AutoSaveControls";
 import { DocumentSaveStatus } from "../DocumentSaveStatus";
 import { IssuesPanel } from "../IssuesPanel";
-import { AgentTopBarStatus } from "../AgentTopBarStatus";
 import { addResumeView, duplicateResumeView } from "../../lib/resume-views";
 import { isAtsEnglishPreset, toggleAtsEnglishPreset } from "../../lib/ats-english-preset";
 import { openSystemSettings } from "../../lib/settings-navigation";
@@ -33,6 +32,10 @@ import { useAnimatedPresence } from "../../lib/useAnimatedPresence";
 import type { IssueNavigationRequest } from "../../lib/issue-navigation";
 import type { useDocumentPersistence } from "../../lib/useDocumentPersistence";
 import type { WorkspacePage } from "../../lib/workspace-navigation";
+
+const LazyAgentTopBarStatus = lazy(() =>
+  import("../AgentTopBarStatus").then(module => ({ default: module.AgentTopBarStatus })),
+);
 
 export interface ResumeStudioHeaderProps {
   t: (zh: string, en: string) => string;
@@ -395,12 +398,14 @@ export function ResumeStudioHeader(props: ResumeStudioHeaderProps) {
                 <GitBranch size={14} />
                 {t("历史版本", "Version history")}
               </button>
-              <AgentTopBarStatus
-                config={llmConfig}
-                active={false}
-                onNavigateToAgent={() => { onSetPage("agent"); setIsMenuOpen(false); }}
-                onOpenAiConfig={() => { openSystemSettings("connections"); setIsMenuOpen(false); }}
-              />
+              <Suspense fallback={null}>
+                <LazyAgentTopBarStatus
+                  config={llmConfig}
+                  active={false}
+                  onNavigateToAgent={() => { onSetPage("agent"); setIsMenuOpen(false); }}
+                  onOpenAiConfig={() => { openSystemSettings("connections"); setIsMenuOpen(false); }}
+                />
+              </Suspense>
               <button type="button" role="menuitem" onClick={() => { onOpenImportModal(); setIsMenuOpen(false); }}>
                 <Upload size={14} />
                 {t("导入简历", "Import resume")}

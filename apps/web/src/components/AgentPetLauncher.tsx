@@ -182,8 +182,10 @@ function PetMediaStage({
         key={layer.url}
         src={layer.url}
         alt={alt}
+        width={72}
+        height={72}
         draggable={false}
-        decoding="async"
+        decoding={layer.url === source.poster ? "sync" : "async"}
         className={className}
         aria-hidden="true"
       />
@@ -654,13 +656,14 @@ export interface AgentPetLauncherProps {
   deepThinking?: boolean;
   hasError?: boolean;
   completedCount?: number;
+  snapshotReady?: boolean;
   controlsId: string;
   onOpen: () => void;
 }
 
 export const AgentPetLauncher = forwardRef<HTMLButtonElement, AgentPetLauncherProps>(
   function AgentPetLauncher(
-    { open, running, deepThinking = false, hasError = false, completedCount = 0, controlsId, onOpen },
+    { open, running, deepThinking = false, hasError = false, completedCount = 0, snapshotReady = true, controlsId, onOpen },
     ref,
   ) {
     const {
@@ -676,6 +679,7 @@ export const AgentPetLauncher = forwardRef<HTMLButtonElement, AgentPetLauncherPr
 
     const [wardrobeOpen, setWardrobeOpen] = useState(false);
     const [hovered, setHovered] = useState(false);
+    const [idleAnimationAwake, setIdleAnimationAwake] = useState(false);
     const [blinking, setBlinking] = useState(false);
     const [isResting, setIsResting] = useState(false);
     const [autoHeadTurn, setAutoHeadTurn] = useState(false);
@@ -692,6 +696,7 @@ export const AgentPetLauncher = forwardRef<HTMLButtonElement, AgentPetLauncherPr
     const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
     const restTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
     const prevCompletedRef = useRef(completedCount);
+    const snapshotSeededRef = useRef(snapshotReady);
     const customMediaRef = useRef(customMedia);
     customMediaRef.current = customMedia;
 
@@ -737,16 +742,24 @@ export const AgentPetLauncher = forwardRef<HTMLButtonElement, AgentPetLauncherPr
       if (restTimer.current) clearTimeout(restTimer.current);
     }, []);
 
-    // Warm HTTP cache without starting a shared Blink animated-WebP clock (so state changes always play from Frame 0!)
+    const warmedPacksRef = useRef<Set<string>>(new Set());
+
+    // Lazily warm non-idle mood WebPs only after user hovers/interacts with the pet dock,
+    // using Image() so requests share the exact <img> cache partition with zero cold-boot network overhead.
     useEffect(() => {
-      if (!builtInPack || typeof fetch !== "function") return;
+      if ((!hovered && !wardrobeOpen) || !builtInPack || typeof Image === "undefined") return;
+      if (warmedPacksRef.current.has(currentPet.id)) return;
+      warmedPacksRef.current.add(currentPet.id);
       const timer = setTimeout(() => {
         for (const state of AGENT_PET_STATES) {
-          void fetch(builtInPack.states[state], { cache: "force-cache" }).catch(() => {});
+          if (state === "idle") continue;
+          const img = new Image();
+          img.decoding = "async";
+          img.src = builtInPack.states[state];
         }
-      }, 900);
+      }, 120);
       return () => clearTimeout(timer);
-    }, [builtInPack]);
+    }, [hovered, wardrobeOpen, builtInPack, currentPet.id]);
 
     // Close studio when Agent sidebar opens
     useEffect(() => {
@@ -756,19 +769,35 @@ export const AgentPetLauncher = forwardRef<HTMLButtonElement, AgentPetLauncherPr
       }
     }, [open]);
 
-    // Celebrate briefly when an Agent task finishes
+    // Celebrate briefly when an Agent task finishes (ignore initial snapshot hydration of historical completed tasks)
     useEffect(() => {
+      if (!snapshotReady) {
+        prevCompletedRef.current = completedCount;
+        return;
+      }
+      if (!snapshotSeededRef.current) {
+        snapshotSeededRef.current = true;
+        prevCompletedRef.current = completedCount;
+        return;
+      }
       if (completedCount > prevCompletedRef.current) {
         triggerTransientState("happy", 3200);
       }
       prevCompletedRef.current = completedCount;
-    }, [completedCount, triggerTransientState]);
+    }, [completedCount, snapshotReady, triggerTransientState]);
+
+    useEffect(() => {
+      if ((hovered || wardrobeOpen) && !idleAnimationAwake) {
+        setIdleAnimationAwake(true);
+      }
+    }, [hovered, wardrobeOpen, idleAnimationAwake]);
 
     // Periodic idle head-turn (Ping-Pong) + natural blink for vector fallback
     useEffect(() => {
       if (open || reducedMotion) return;
       let blinkTimeout: ReturnType<typeof setTimeout>;
       const blinkInterval = setInterval(() => {
+        if (isMediaModeRef.current || (typeof document !== "undefined" && document.hidden)) return;
         setBlinking(true);
         blinkTimeout = setTimeout(() => setBlinking(false), 170);
       }, 4200);
@@ -786,6 +815,7 @@ export const AgentPetLauncher = forwardRef<HTMLButtonElement, AgentPetLauncherPr
       }
       let turnEnd: ReturnType<typeof setTimeout>;
       const interval = setInterval(() => {
+        if (typeof document !== "undefined" && document.hidden) return;
         setAutoHeadTurn(true);
         turnEnd = setTimeout(() => setAutoHeadTurn(false), 2400);
       }, 13500);
@@ -863,7 +893,11 @@ export const AgentPetLauncher = forwardRef<HTMLButtonElement, AgentPetLauncherPr
         }
       : builtInPack
         ? {
-            url: playToken > 0 && effectiveState !== "idle" ? `${builtInPack.states[effectiveState]}?p=${playToken}` : builtInPack.states[effectiveState],
+            url: effectiveState === "idle" && !idleAnimationAwake && builtInPack.poster
+              ? builtInPack.poster
+              : playToken > 0 && effectiveState !== "idle"
+                ? `${builtInPack.states[effectiveState]}?p=${playToken}`
+                : builtInPack.states[effectiveState],
             kind: "image",
             poster: builtInPack.poster,
           }
@@ -884,7 +918,7 @@ export const AgentPetLauncher = forwardRef<HTMLButtonElement, AgentPetLauncherPr
       window.addEventListener("resize", invalidateRect, { passive: true });
       let lastRx = "", lastRy = "", lastEx = "", lastEy = "";
       const onMove = (event: globalThis.MouseEvent) => {
-        if (raf) return;
+        if (raf || event.buttons !== 0 || (typeof document !== "undefined" && document.hidden)) return;
         raf = window.requestAnimationFrame(() => {
           raf = 0;
           const node = dockRef.current;

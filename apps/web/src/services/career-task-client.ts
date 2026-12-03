@@ -54,7 +54,9 @@ const pathFor = (id: string) => `/${encodeURIComponent(id)}`;
 
 /** Only this same-origin/paired Agent host receives credentials. No browser persistence or automatic retry. */
 export function createCareerTaskClient(fetcher?: typeof fetch): CareerTaskClient {
+  let listInFlight: { key: string; promise: Promise<z.output<typeof many>> } | null = null;
   async function request<S extends z.ZodTypeAny>(path: string, schema: S, body?: unknown, signal?: AbortSignal): Promise<z.output<S>> {
+    if (body !== undefined) listInFlight = null;
     const lease = captureIdentityLease(); lease.assert();
     if (!lease.ownerId) throw new CareerTaskError("请先登录当前 BetterMe 账号。", 401, "identity_required");
     const timer = AbortSignal.timeout(15_000);
@@ -83,9 +85,58 @@ export function createCareerTaskClient(fetcher?: typeof fetch): CareerTaskClient
     const {task}=await request(pathFor(id)+suffix,single,body,signal);
     if(task.id!==id) throw new CareerTaskError("任务标识不匹配，未载入。",409,"wrong_task"); return task;
   };
+  function listAllShared(signal?: AbortSignal): Promise<z.output<typeof many>> {
+    const lease = captureIdentityLease();
+    lease.assert();
+    const key = `${lease.ownerId ?? "anon"}|${agentOrigin()}`;
+    if (!signal && listInFlight && listInFlight.key === key) {
+      return listInFlight.promise;
+    }
+    if (listInFlight && listInFlight.key === key && signal && !signal.aborted) {
+      return new Promise<z.output<typeof many>>((resolve, reject) => {
+        const onAbort = () => reject(signal.reason ?? new DOMException("The operation was aborted.", "AbortError"));
+        signal.addEventListener("abort", onAbort, { once: true });
+        listInFlight!.promise.then(
+          val => {
+            signal.removeEventListener("abort", onAbort);
+            lease.assert();
+            resolve(val);
+          },
+          err => {
+            signal.removeEventListener("abort", onAbort);
+            reject(err);
+          },
+        );
+      });
+    }
+    const promise = request("", many, undefined).finally(() => {
+      if (listInFlight?.promise === promise) listInFlight = null;
+    });
+    void promise.catch(() => undefined);
+    listInFlight = { key, promise };
+    if (!signal) return promise;
+    if (signal.aborted) {
+      return Promise.reject(signal.reason ?? new DOMException("The operation was aborted.", "AbortError"));
+    }
+    return new Promise<z.output<typeof many>>((resolve, reject) => {
+      const onAbort = () => reject(signal.reason ?? new DOMException("The operation was aborted.", "AbortError"));
+      signal.addEventListener("abort", onAbort, { once: true });
+      promise.then(
+        val => {
+          signal.removeEventListener("abort", onAbort);
+          lease.assert();
+          resolve(val);
+        },
+        err => {
+          signal.removeEventListener("abort", onAbort);
+          reject(err);
+        },
+      );
+    });
+  }
   return {
-    list:async signal=>(await request("",many,undefined,signal)).tasks.filter(isCareerTask),
-    root:async(rootScopeKey,signal)=>selectTaskRoot((await request("",many,undefined,signal)).tasks,rootScopeKey)?.root,
+    list:async signal=>(await listAllShared(signal)).tasks.filter(isCareerTask),
+    root:async(rootScopeKey,signal)=>selectTaskRoot((await listAllShared(signal)).tasks,rootScopeKey)?.root,
     get:(id,signal)=>one(id,"",undefined,signal),
     create:async input=>(await request("",single,taskCreatePayload(CareerTaskCreateSchema.parse(input),input.budget))).task,
     run:(id,action,{runtime,...input})=>one(id,`/${action}`,{...CareerTaskRunSchema.parse(input),runtime}),

@@ -1,5 +1,5 @@
 /** @jsxRuntime automatic */
-import { useState, type ReactNode } from "react";
+import { memo, useMemo, useState, type ReactNode } from "react";
 import { Check, Copy, Terminal, Shield, Sparkles } from "lucide-react";
 
 interface AgentMarkdownRendererProps {
@@ -11,10 +11,10 @@ interface AgentMarkdownRendererProps {
  * High-Tech Markdown renderer designed specifically for Career Copilot responses.
  * Highlights standards, bold technical terms, interview strategies, and code snippets.
  */
-export function AgentMarkdownRenderer({ content, isDark = true }: AgentMarkdownRendererProps) {
-  if (!content) return null;
+export const AgentMarkdownRenderer = memo(function AgentMarkdownRenderer({ content, isDark = true }: AgentMarkdownRendererProps) {
+  const blocks = useMemo(() => (content ? parseBlocks(content) : []), [content]);
 
-  const blocks = parseBlocks(content);
+  if (!content) return null;
 
   return (
     <div className="agent-markdown-content space-y-2.5 text-xs leading-relaxed font-sans select-text">
@@ -23,7 +23,7 @@ export function AgentMarkdownRenderer({ content, isDark = true }: AgentMarkdownR
       ))}
     </div>
   );
-}
+});
 
 // ── Types ────────────────────────────────────────────────────────────
 type TableAlignment = "left" | "center" | "right";
@@ -251,7 +251,7 @@ function parseBlocks(markdown: string): BlockType[] {
 }
 
 // ── Block Component Renderer ─────────────────────────────────────────
-function BlockRenderer({ block, isDark }: { block: BlockType; isDark: boolean }) {
+const BlockRenderer = memo(function BlockRenderer({ block, isDark }: { block: BlockType; isDark: boolean }) {
   switch (block.type) {
     case "header": {
       if (block.level === 1) {
@@ -427,7 +427,7 @@ function BlockRenderer({ block, isDark }: { block: BlockType; isDark: boolean })
     default:
       return null;
   }
-}
+});
 
 // ── Code Block with Copy Button ──────────────────────────────────────
 function CodeBlock({ lang, code, isDark }: { lang: string; code: string; isDark: boolean }) {

@@ -8,6 +8,7 @@ import {
   type LlmConfig,
   type PersonalStatement,
   type ProjectedResume,
+  type ResumeView,
   decomposeJdText,
   alignJdWithResume,
   type DecomposedJd,
@@ -64,6 +65,7 @@ import { WorkspaceRecoveryNotice } from "./WorkspaceRecoveryNotice";
 import {createInterviewSelection,requestMockInterview} from "../lib/mock-interview-launch";
 import {MOCK_INTERVIEW_DEFAULT_MODE,mockInterviewModeIdentity,type MockInterviewMode} from "@better-me/agent-contracts";
 import {MockInterviewModePicker} from "./MockInterviewModePicker";
+import { assessBoutiqueOutreach } from "../lib/boutique-outreach-advisor";
 
 export interface DrawerJobContext {
   id?: string;
@@ -83,6 +85,10 @@ export interface JdMatchDrawerProps {
   onClose: () => void;
   job: DrawerJobContext | null;
   resume: ProjectedResume | null;
+  resumeViews?: readonly ResumeView[];
+  activeResumeId?: string;
+  onSelectResumeView?: (viewId: string) => void;
+  onOpenTranslation?: () => void;
   personalStatements?: readonly PersonalStatement[];
   llmConfig: LlmConfig;
   onOpenConfig: () => void;
@@ -107,6 +113,10 @@ function JdMatchDrawerSession({
   onClose,
   job,
   resume,
+  resumeViews,
+  activeResumeId,
+  onSelectResumeView,
+  onOpenTranslation,
   personalStatements,
   llmConfig,
   onOpenConfig,
@@ -143,6 +153,21 @@ function JdMatchDrawerSession({
     if (!decomposedJd || !resume) return null;
     return alignJdWithResume(decomposedJd, resume);
   }, [decomposedJd, resume]);
+
+  const boutiqueAssessment = useMemo(() => {
+    const desc = currentJob?.description || inputDescription;
+    if (!desc || desc.trim().length < 20) return null;
+    return assessBoutiqueOutreach({
+      title: currentJob?.title || inputTitle,
+      company: currentJob?.company || inputCompany,
+      description: desc,
+      sourceUrl: currentJob?.sourceUrl,
+    }, resume);
+  }, [currentJob?.description, currentJob?.title, currentJob?.company, currentJob?.sourceUrl, inputDescription, inputTitle, inputCompany, resume]);
+
+  const [outreachOpen, setOutreachOpen] = useState(false);
+  const [outreachLang, setOutreachLang] = useState<"zh" | "en">("en");
+  const [copiedOutreach, setCopiedOutreach] = useState(false);
 
   // Matching state
   const [threadId, setThreadId] = useRecoveryField(recovery, "threadId");
@@ -788,6 +813,135 @@ function JdMatchDrawerSession({
               <div className="flex items-center gap-2 p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-700">
                 <AlertTriangle size={14} className="shrink-0" />
                 <span className="truncate">{errorNotice}</span>
+              </div>
+            )}
+
+            {/* Boutique Passability & Direct Hiring-Manager Outreach Card */}
+            {boutiqueAssessment && (
+              <div className="rounded-xl border border-slate-200 bg-white p-3 shadow-2xs space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold border ${
+                      boutiqueAssessment.passabilityTier === "high"
+                        ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                        : boutiqueAssessment.passabilityTier === "medium"
+                          ? "bg-amber-50 text-amber-700 border-amber-200"
+                          : "bg-rose-50 text-rose-700 border-rose-200"
+                    }`}>
+                      <ShieldCheck size={12} />
+                      <span>
+                        {boutiqueAssessment.passabilityTier === "high"
+                          ? t("简历可过率：高（适合直投）", "Passability: High")
+                          : boutiqueAssessment.passabilityTier === "medium"
+                            ? t("简历可过率：中（建议带作品破局）", "Passability: Medium (lead with portfolio)")
+                            : t("简历可过率：谨慎（疑似硬卡学历/大厂ATS）", "Passability: Cautious (strict gate)")}
+                      </span>
+                    </span>
+                    {boutiqueAssessment.educationGate !== "unknown" && (
+                      <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-slate-100 text-slate-700">
+                        {({
+                          friendly: t("学历友好", "Degree-friendly"),
+                          "not-mentioned": t("全文未卡学历", "No degree gate"),
+                          flexible: t("本科优先·非硬卡", "Degree preferred"),
+                          strict: t("硬性学历要求", "Strict degree"),
+                        })[boutiqueAssessment.educationGate]}
+                      </span>
+                    )}
+                    {boutiqueAssessment.companyScale === "boutique" && (
+                      <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-teal-50 text-teal-700 border border-teal-200">
+                        {t("小而美 / 扁平信号", "Boutique / Flat team")}
+                      </span>
+                    )}
+                    {boutiqueAssessment.localeMismatch && (() => {
+                      const matchingView = resumeViews?.find(v => v.locale === boutiqueAssessment.recommendedResumeLocale && v.id !== activeResumeId);
+                      return (
+                        <>
+                          <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-blue-50 text-blue-700 border border-blue-200">
+                            {boutiqueAssessment.recommendedResumeLocale === "en"
+                              ? t("英文 JD · 建议切到英文 ATS 简历视图", "English JD · switch to English ATS resume")
+                              : t("中文 JD · 建议切到中文简历视图", "Chinese JD · switch to Chinese resume")}
+                          </span>
+                          {matchingView && onSelectResumeView ? (
+                            <button
+                              type="button"
+                              onClick={() => onSelectResumeView(matchingView.id)}
+                              className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-blue-600 text-white hover:bg-blue-700 cursor-pointer transition"
+                            >
+                              <RefreshCw size={10} />
+                              <span>{t(`一键切到「${matchingView.name}」`, `Switch to "${matchingView.name}"`)}</span>
+                            </button>
+                          ) : boutiqueAssessment.recommendedResumeLocale === "en" && onOpenTranslation ? (
+                            <button
+                              type="button"
+                              onClick={onOpenTranslation}
+                              className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-blue-600 text-white hover:bg-blue-700 cursor-pointer transition"
+                            >
+                              <Sparkles size={10} />
+                              <span>{t("生成英文简历视图", "Create English resume view")}</span>
+                            </button>
+                          ) : null}
+                        </>
+                      );
+                    })()}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!outreachOpen) setOutreachLang(boutiqueAssessment.recommendedResumeLocale);
+                      setOutreachOpen(!outreachOpen);
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 cursor-pointer transition"
+                  >
+                    <Send size={11} />
+                    <span>{outreachOpen ? t("收起破局自荐信", "Hide outreach note") : t("生成直投破局自荐信", "Direct outreach note")}</span>
+                  </button>
+                </div>
+                <p className="text-[11.5px] text-slate-600 leading-relaxed">
+                  {t(boutiqueAssessment.strategyTipZh, boutiqueAssessment.strategyTipEn)}
+                </p>
+                {boutiqueAssessment.educationEvidence && (
+                  <p className="text-[11px] text-slate-500 pl-2.5 border-l-2 border-slate-300">
+                    {t("JD 学历原文：", "JD education clause: ")}{boutiqueAssessment.educationEvidence}
+                  </p>
+                )}
+                {outreachOpen && (
+                  <div className="pt-2 border-t border-slate-100 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="inline-flex rounded-full bg-slate-100 p-0.5 text-[11px]">
+                        <button
+                          type="button"
+                          onClick={() => setOutreachLang("en")}
+                          className={`px-2.5 py-0.5 rounded-full font-medium cursor-pointer ${outreachLang === "en" ? "bg-white text-slate-900 shadow-2xs" : "text-slate-600"}`}
+                        >
+                          {t("英文直投 (Email / LinkedIn)", "English Note")}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setOutreachLang("zh")}
+                          className={`px-2.5 py-0.5 rounded-full font-medium cursor-pointer ${outreachLang === "zh" ? "bg-white text-slate-900 shadow-2xs" : "text-slate-600"}`}
+                        >
+                          {t("中文打招呼话术", "Chinese Note")}
+                        </button>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const text = outreachLang === "en" ? boutiqueAssessment.outreachEn : boutiqueAssessment.outreachZh;
+                          void navigator.clipboard?.writeText(text);
+                          setCopiedOutreach(true);
+                          setTimeout(() => setCopiedOutreach(false), 1800);
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 cursor-pointer"
+                      >
+                        {copiedOutreach ? <Check size={12} className="text-emerald-600" /> : <Copy size={12} />}
+                        <span>{copiedOutreach ? t("已复制", "Copied") : t("一键复制", "Copy")}</span>
+                      </button>
+                    </div>
+                    <pre className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-800 whitespace-pre-wrap font-sans leading-relaxed m-0">
+                      {outreachLang === "en" ? boutiqueAssessment.outreachEn : boutiqueAssessment.outreachZh}
+                    </pre>
+                  </div>
+                )}
               </div>
             )}
           </div>

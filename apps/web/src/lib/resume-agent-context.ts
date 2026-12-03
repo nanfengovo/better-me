@@ -1,6 +1,8 @@
 import {
   checkRewriteFactPreservation,
+  createDefaultResumeView,
   ExperienceSchema,
+  extractMetricFromText,
   FactClaimSchema,
   isResumeProfileVisible,
   isResumeSectionVisible,
@@ -12,18 +14,31 @@ import {
   resolveResumeFactBase,
   snapshotResumeFacts,
   type FactBase,
+  type FactOwnership,
   type ProjectedResume,
   type ResumeView,
   type RewritePreservationReport,
 } from "@better-me/core";
-import type { CareerDiagnosticSnapshot, ResumeEditContext, ResumeProposalTarget } from "@better-me/agent-contracts";
+import type {
+  CareerDiagnosticSnapshot,
+  CompanionInterviewNote,
+  ResumeEditContext,
+  ResumeProposalTarget,
+  ResumeRefactorPlanCard,
+} from "@better-me/agent-contracts";
 import { DocumentSchema, type BetterMeDocument } from "@better-me/storage";
+import { loadSensitiveTermRules, scanResumeSensitiveTerms, type SensitiveTermHit, type SensitiveTermRule } from "./local-privacy-guard";
+import type { FactAuditQuickDecision, ProactiveFactAuditItem } from "./proactive-resume-intake";
 import { writingProjectSourceKey, writingSources, writingTargetKey, type WritingSource } from "./resume-copilot";
 
 export type ResumeProposalWrite = {
   targetRef: ResumeProposalTarget;
   originalText: string;
   proposedText: string;
+  /** Optional contribution ownership level to record on the target claim. */
+  ownership?: FactOwnership;
+  /** Optional private interview defense script saved as `kind: "interview"` (excluded from PDF/DOCX exports). */
+  companionInterviewNote?: CompanionInterviewNote;
   /** Optional user-confirmed supplement texts that may also ground numbers in `proposedText`. */
   additionalFactTexts?: readonly string[];
   /** Explicit human override after reviewing novel numbers flagged by the Fact-Preservation Guard. */
@@ -256,6 +271,7 @@ export function createResumeAgentContext(
     experiences: projected.experiences
       .filter((experience) => isResumeSectionVisible(view, experience.type === "work" ? "experience" : experience.type === "education" ? "education" : "projects"))
       .map((experience) => {
+        const sourceExp = resolved.experiences.find((item) => item.id === experience.id);
         const expClaims = claimsByExperienceId.get(experience.id);
         const tenureMonths = computeTenureMonths(experience.start, experience.end, referenceYm);
         return {
@@ -267,12 +283,14 @@ export function createResumeAgentContext(
           end: experience.end,
           ...(tenureMonths !== undefined ? { tenureMonths } : {}),
           ...(experience.projectName ? { projectName: experience.projectName } : {}),
+          ...(sourceExp?.ownership ? { ownership: sourceExp.ownership } : {}),
           ...(experience.techStack.length ? { techStack: experience.techStack.slice(0, 40) } : {}),
           ...(experience.url ? { hasPublicRepoUrl: true } : {}),
           claims: expClaims
             ? experience.claims.flatMap((claim) => {
                 const source = expClaims.get(claim.id);
                 if (!source) return [];
+                const effectiveOwnership = source.ownership ?? sourceExp?.ownership;
                 return [{
                   targetRef: {
                     kind: "claim_text" as const,
@@ -282,6 +300,8 @@ export function createResumeAgentContext(
                   },
                   kind: claim.kind,
                   text: claim.text,
+                  ...(effectiveOwnership ? { ownership: effectiveOwnership } : {}),
+                  ...(source.metric ? { metricConfirmed: source.metric.confirmed } : {}),
                   tags: claim.tags,
                 }];
               })
@@ -415,6 +435,52 @@ function nonIsolatedViewFilterKey(view: ResumeView): string | null {
   ]);
 }
 
+/** Fast writing-source projection without running the 120-line regex diagnostic pass. */
+function extractViewWritingSources(
+  factBase: FactBase,
+  view: ResumeView,
+  locale: "zh" | "en",
+  projectedOverride?: ProjectedResume,
+): WritingSource[] {
+  const effectiveView = view.locale === locale ? view : { ...view, locale };
+  const resolved = resolveResumeFactBase(factBase, effectiveView);
+  const projected = projectedOverride ?? projectResume(resolved, effectiveView);
+  const sources: WritingSource[] = [];
+  const headlineText = projected.profile.headline;
+  if (headlineText && isResumeProfileVisible(effectiveView, "headline")) {
+    sources.push({
+      targetRef: { kind: "profile_headline", locale },
+      text: headlineText,
+      label: "个人简介",
+    });
+  }
+  const claimIdsByExp = new Map(
+    resolved.experiences.map((exp) => [exp.id, new Set(exp.claims.map((claim) => claim.id))]),
+  );
+  for (const experience of projected.experiences) {
+    const section = experience.type === "work" ? "experience" : experience.type === "education" ? "education" : "projects";
+    if (!isResumeSectionVisible(effectiveView, section)) continue;
+    const validClaims = claimIdsByExp.get(experience.id);
+    if (!validClaims) continue;
+    let index = 0;
+    for (const claim of experience.claims) {
+      if (!validClaims.has(claim.id)) continue;
+      index += 1;
+      sources.push({
+        targetRef: {
+          kind: "claim_text",
+          experienceId: experience.id,
+          claimId: claim.id,
+          locale,
+        },
+        text: claim.text,
+        label: `${experience.org} · 要点 ${index}`,
+      });
+    }
+  }
+  return sources;
+}
+
 export function computeResumeWritingDerived(
   doc: BetterMeDocument,
   activeResume: ResumeView,
@@ -428,7 +494,7 @@ export function computeResumeWritingDerived(
   const resumeEditContext = createResumeAgentContext(doc.factBase, activeResume, projected);
   const inventoryFields = writingSources(resumeEditContext);
   const otherLocale = activeResume.locale === "en" ? ("zh" as const) : ("en" as const);
-  const otherSources = writingSources(createResumeAgentContext(doc.factBase, { ...activeResume, locale: otherLocale }));
+  const otherSources = extractViewWritingSources(doc.factBase, activeResume, otherLocale);
 
   const writingMap = new Map<string, WritingSource>();
   for (const s of inventoryFields) writingMap.set(writingTargetKey(s.targetRef), s);
@@ -455,8 +521,8 @@ export function computeResumeWritingDerived(
         pair = hit;
       } else {
         pair = {
-          zh: writingSources(createResumeAgentContext(doc.factBase, { ...view, locale: "zh" })),
-          en: writingSources(createResumeAgentContext(doc.factBase, { ...view, locale: "en" })),
+          zh: extractViewWritingSources(doc.factBase, view, "zh"),
+          en: extractViewWritingSources(doc.factBase, view, "en"),
         };
         if (fk !== null) sharedViewCache.set(fk, pair);
       }
@@ -548,16 +614,311 @@ export function applyResumeProposal(
   const factBase = {
     ...effective,
     updatedAt: now,
-    experiences: effective.experiences.map((item) => item.id !== targetRef.experienceId ? item : {
-      ...item,
-      claims: item.claims.map((entry) => entry.id !== targetRef.claimId ? entry : {
+    experiences: effective.experiences.map((item) => {
+      if (item.id !== targetRef.experienceId) return item;
+      const updatedClaims = item.claims.map((entry) => entry.id !== targetRef.claimId ? entry : {
         ...entry,
         text: { ...entry.text, [targetRef.locale]: proposedText },
+        ...(proposal.ownership ? { ownership: proposal.ownership } : {}),
         updatedAt: now,
-      }),
+      });
+      if (!proposal.companionInterviewNote?.zh.trim()) {
+        return { ...item, claims: updatedClaims };
+      }
+      const defenseId = `interview-defense-${targetRef.claimId}`;
+      const noteText = {
+        zh: proposal.companionInterviewNote.zh.trim(),
+        ...(proposal.companionInterviewNote.en?.trim() ? { en: proposal.companionInterviewNote.en.trim() } : {}),
+      };
+      const hasExistingDefense = updatedClaims.some((entry) => entry.id === defenseId);
+      const nextClaims = hasExistingDefense
+        ? updatedClaims.map((entry) =>
+            entry.id === defenseId
+              ? { ...entry, kind: "interview" as const, text: noteText, updatedAt: now }
+              : entry,
+          )
+        : [
+            ...updatedClaims,
+            {
+              id: defenseId,
+              kind: "interview" as const,
+              text: noteText,
+              tags: ["companion-defense", targetRef.claimId],
+              createdAt: now,
+              updatedAt: now,
+            },
+          ];
+      return { ...item, claims: nextClaims };
     }),
   };
   return finish(factBase);
+}
+
+/** Persist a user's 1-click inline Fact & Ownership Audit decision directly into `FactBase`. */
+export function applyFactAuditDecisionToFactBase(
+  factBase: FactBase,
+  item: ProactiveFactAuditItem,
+  decision: FactAuditQuickDecision,
+  now = new Date().toISOString(),
+): FactBase {
+  return {
+    ...factBase,
+    updatedAt: now,
+    experiences: factBase.experiences.map((exp) => {
+      if (exp.id !== item.experienceId) return exp;
+      if (!item.claimId) {
+        if (decision === "hand_coded" || decision === "team_slice" || decision === "ai_assisted_spec") {
+          const mapped: FactOwnership = decision === "hand_coded" ? "hand-coded" : decision === "team_slice" ? "team-slice" : "ai-assisted-spec";
+          return { ...exp, ownership: mapped };
+        }
+        return exp;
+      }
+      return {
+        ...exp,
+        claims: exp.claims.map((claim) => {
+          if (claim.id !== item.claimId) return claim;
+          if (decision === "confirmed_metric") {
+            const existingMetric = claim.metric ?? extractMetricFromText(claim.text.zh) ?? (claim.text.en ? extractMetricFromText(claim.text.en) : undefined);
+            return {
+              ...claim,
+              ...(existingMetric ? { kind: "metric" as const, metric: { ...existingMetric, confirmed: true } } : {}),
+              updatedAt: now,
+            };
+          }
+          if (decision === "estimate_remove") {
+            return {
+              ...claim,
+              kind: "action" as const,
+              metric: undefined,
+              tags: [...new Set([...claim.tags, "estimate-needs-rewrite"])],
+              updatedAt: now,
+            };
+          }
+          const mapped: FactOwnership = decision === "hand_coded" ? "hand-coded" : decision === "team_slice" ? "team-slice" : "ai-assisted-spec";
+          return {
+            ...claim,
+            ownership: mapped,
+            updatedAt: now,
+          };
+        }),
+      };
+    }),
+  };
+}
+
+export interface RefactorCompileGateReport {
+  schemaValid: boolean;
+  zhEstimatedPages: number;
+  enEstimatedPages: number;
+  zhClaimCount: number;
+  enClaimCount: number;
+  targetPageBudget: number;
+  withinPageBudget: boolean;
+  enPhotoHidden: boolean;
+  headerAntiPatterns: string[];
+  sensitiveHits: SensitiveTermHit[];
+  autoTrimAvailable: boolean;
+  companionNotesAdded: number;
+}
+
+/**
+ * Deterministic Compile & Verification Gate for whole-resume bilingual refactor plans:
+ * Builds a candidate `BetterMeDocument` updating `FactBase` (`zh` + `en` + `ownership` + `kind:"interview"` defense notes),
+ * ensures both a Chinese primary view and an English `en-ats` view exist, and runs schema + page-budget + ATS + NDA checks.
+ */
+export function compileAndVerifyRefactorPlan(
+  currentDoc: BetterMeDocument,
+  plan: Omit<ResumeRefactorPlanCard, "type">,
+  selectedModuleIds: ReadonlySet<string>,
+  options: {
+    autoTrimToBudget?: boolean;
+    sensitiveRules?: readonly SensitiveTermRule[];
+    now?: string;
+  } = {},
+): { candidateDoc: BetterMeDocument; report: RefactorCompileGateReport } {
+  const now = options.now ?? new Date().toISOString();
+  const baseSource = structuredClone(currentDoc.factBase);
+  let companionNotesAdded = 0;
+
+  if (plan.headlineProposal && selectedModuleIds.has("__headline__")) {
+    const prevHeadline = baseSource.profile.headline ?? { zh: "" };
+    baseSource.profile.headline = {
+      zh: plan.headlineProposal.zh.trim() || prevHeadline.zh,
+      ...(plan.headlineProposal.en?.trim() ? { en: plan.headlineProposal.en.trim() } : prevHeadline.en ? { en: prevHeadline.en } : {}),
+    };
+  }
+
+  for (const mod of plan.modules) {
+    if (!selectedModuleIds.has(mod.id) || !mod.targetRef) continue;
+    if (mod.targetRef.kind === "profile_headline") {
+      const prevHeadline = baseSource.profile.headline ?? { zh: "" };
+      baseSource.profile.headline = {
+        zh: mod.proposedZh.trim() || prevHeadline.zh,
+        ...(mod.proposedEn?.trim() ? { en: mod.proposedEn.trim() } : prevHeadline.en ? { en: prevHeadline.en } : {}),
+      };
+      continue;
+    }
+    const targetRef = mod.targetRef;
+    baseSource.experiences = baseSource.experiences.map((exp) => {
+      if (exp.id !== targetRef.experienceId) return exp;
+      const nextClaims = exp.claims.map((claim) => {
+        if (claim.id !== targetRef.claimId) return claim;
+        return {
+          ...claim,
+          kind: claim.kind === "metric" && !/\d/.test(mod.proposedZh) ? ("action" as const) : claim.kind,
+          ...(claim.metric && !/\d/.test(mod.proposedZh) ? { metric: undefined } : {}),
+          text: {
+            zh: mod.proposedZh.trim(),
+            ...(mod.proposedEn?.trim() ? { en: mod.proposedEn.trim() } : claim.text.en ? { en: claim.text.en } : {}),
+          },
+          ...(mod.ownership ? { ownership: mod.ownership } : {}),
+          updatedAt: now,
+        };
+      });
+      if (mod.companionInterviewNote?.zh.trim()) {
+        const defenseId = `interview-defense-${targetRef.claimId}`;
+        const noteText = {
+          zh: mod.companionInterviewNote.zh.trim(),
+          ...(mod.companionInterviewNote.en?.trim() ? { en: mod.companionInterviewNote.en.trim() } : {}),
+        };
+        const exists = nextClaims.some((c) => c.id === defenseId);
+        companionNotesAdded += 1;
+        return {
+          ...exp,
+          claims: exists
+            ? nextClaims.map((c) => (c.id === defenseId ? { ...c, kind: "interview" as const, text: noteText, updatedAt: now } : c))
+            : [
+                ...nextClaims,
+                {
+                  id: defenseId,
+                  kind: "interview" as const,
+                  text: noteText,
+                  tags: ["companion-defense", targetRef.claimId],
+                  createdAt: now,
+                  updatedAt: now,
+                },
+              ],
+        };
+      }
+      return { ...exp, claims: nextClaims };
+    });
+  }
+  baseSource.updatedAt = now;
+
+  // Ensure both a Chinese view and an English Foreign-MNC ATS view (`en-ats`, photo hidden) exist.
+  let views = currentDoc.resumeViews.map((v) =>
+    v.isolatedFactBase ? { ...v, isolatedFactBase: undefined, updatedAt: now } : { ...v, updatedAt: now },
+  );
+  let zhView = views.find((v) => v.locale === "zh");
+  if (!zhView) {
+    zhView = {
+      ...createDefaultResumeView(baseSource, now),
+      id: "view-zh-primary",
+      name: "中文主力版",
+      locale: "zh",
+      templateId: "clean-modern",
+      profileVisibility: { education: false, photo: false },
+    };
+    views = [zhView, ...views];
+  }
+  let enView = views.find((v) => v.locale === "en");
+  if (!enView) {
+    enView = {
+      ...createDefaultResumeView(baseSource, now),
+      id: "view-en-ats",
+      name: "English ATS (2-Page)",
+      locale: "en",
+      templateId: "en-ats",
+      resumePreset: "ats-en",
+      profileVisibility: { education: false, photo: false, targetRoles: false },
+    };
+    views = [...views, enView];
+  } else {
+    enView = {
+      ...enView,
+      templateId: enView.templateId === "zh-classic" ? "en-ats" : enView.templateId,
+      profileVisibility: { ...enView.profileVisibility, photo: false },
+    };
+    views = views.map((v) => (v.id === enView!.id ? enView! : v));
+  }
+
+  const maxClaimsForBudget = plan.targetPageBudget <= 1 ? 6 : plan.targetPageBudget === 2 ? 14 : 22;
+  if (options.autoTrimToBudget) {
+    const visibleClaims = baseSource.experiences.flatMap((exp) =>
+      exp.claims
+        .filter((c) => c.kind !== "interview" && c.kind !== "pitfall" && !(c.metric && !c.metric.confirmed))
+        .map((c, idx) => ({
+          claimId: c.id,
+          expType: exp.type,
+          tenureMonths: computeTenureMonths(exp.start, exp.end, now.slice(0, 7)) ?? 24,
+          indexInExp: idx,
+        })),
+    );
+    if (visibleClaims.length > maxClaimsForBudget) {
+      // Prioritize keeping top bullets of core roles; trim trailing bullets of short stints (<=6m) or deep lists (>3 bullets) first.
+      const scored = visibleClaims.map((item, globalOrder) => {
+        let keepPriority = 100 - item.indexInExp * 12;
+        if (item.tenureMonths <= 6 && item.indexInExp >= 2) keepPriority -= 40;
+        if (item.indexInExp >= 4) keepPriority -= 30;
+        return { ...item, globalOrder, keepPriority };
+      });
+      const keptIds = new Set(
+        scored
+          .slice()
+          .sort((a, b) => b.keepPriority - a.keepPriority || a.globalOrder - b.globalOrder)
+          .slice(0, maxClaimsForBudget)
+          .map((item) => item.claimId),
+      );
+      views = views.map((v) => ({
+        ...v,
+        claimSelection: "selected" as const,
+        includedClaimIds: visibleClaims.filter((c) => keptIds.has(c.claimId)).map((c) => c.claimId),
+      }));
+      zhView = views.find((v) => v.id === zhView!.id)!;
+      enView = views.find((v) => v.id === enView!.id)!;
+    }
+  }
+
+  const candidateDoc: BetterMeDocument = {
+    ...currentDoc,
+    factBase: baseSource,
+    resumeViews: views,
+    activeResumeId: views.some((v) => v.id === currentDoc.activeResumeId) ? currentDoc.activeResumeId : zhView.id,
+  };
+
+  const schemaValid = DocumentSchema.safeParse(candidateDoc).success;
+  const zhProjected = projectResume(candidateDoc.factBase, zhView);
+  const enProjected = projectResume(candidateDoc.factBase, enView);
+  const zhDiag = buildCareerDiagnosticSnapshot(candidateDoc.factBase, zhView, zhProjected);
+  const enDiag = buildCareerDiagnosticSnapshot(candidateDoc.factBase, enView, enProjected);
+
+  const zhClaimCount = zhProjected.experiences.reduce((n, e) => n + e.claims.length, 0);
+  const enClaimCount = enProjected.experiences.reduce((n, e) => n + e.claims.length, 0);
+  const zhEstimatedPages = zhDiag.estimatedPages ?? 1;
+  const enEstimatedPages = enDiag.estimatedPages ?? 1;
+  const rules = options.sensitiveRules ?? loadSensitiveTermRules();
+  const sensitiveHits = [
+    ...scanResumeSensitiveTerms(zhProjected, rules),
+    ...scanResumeSensitiveTerms(enProjected, rules),
+  ];
+
+  return {
+    candidateDoc,
+    report: {
+      schemaValid,
+      zhEstimatedPages,
+      enEstimatedPages,
+      zhClaimCount,
+      enClaimCount,
+      targetPageBudget: plan.targetPageBudget,
+      withinPageBudget: zhEstimatedPages <= plan.targetPageBudget && enEstimatedPages <= plan.targetPageBudget,
+      enPhotoHidden: !enDiag.hasPhotoVisible,
+      headerAntiPatterns: [...new Set([...zhDiag.headerAntiPatterns, ...enDiag.headerAntiPatterns])],
+      sensitiveHits,
+      autoTrimAvailable: zhClaimCount > maxClaimsForBudget || enClaimCount > maxClaimsForBudget,
+      companionNotesAdded,
+    },
+  };
 }
 
 /** Resolve model-provided targets strictly against fields included in the consented ContextPack. */

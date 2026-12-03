@@ -1,5 +1,6 @@
 /** @jsxRuntime automatic */
 import { useEffect, useMemo, useRef, useState } from "react";
+import { CheckCircle2, ChevronDown, Compass, History, RefreshCw, ShieldCheck, Sparkles } from "lucide-react";
 import { careerJobSnapshotVersion, careerTrainingRequirements, type CareerTrainingJob } from "@better-me/agent-contracts";
 import { pickLocale, type DecomposedJdItem } from "@better-me/core";
 import type { RequirementEvidenceLink } from "@better-me/core/document";
@@ -36,11 +37,55 @@ export function RequirementEvidencePanel(props: Props) {
   const { t } = useUiPreferences();
   const version = useMemo(() => careerJobSnapshotVersion(props.job), [props.job]);
   const [open, setOpen] = useState(false);
-  return <details className="requirement-evidence rounded-xl border border-[var(--ui-border)] p-3 text-sm"
-    open={open} onToggle={event => setOpen(event.currentTarget.open)}>
-    <summary className="cursor-pointer font-semibold">{t("这条要求，我能用什么证明？", "What evidence do I have for this requirement?")}</summary>
-    {open && <RequirementReview key={version} {...props} version={version}/>}
-  </details>;
+  const headerStats = useMemo(() => {
+    const items = careerTrainingRequirements(props.job);
+    const sources = evidenceSources(props.workspace.facts);
+    const links = props.workspace.links.filter(link => link.jobVersion === version);
+    const coverage = summarizeRequirements(items, links, sources);
+    return {
+      total: items.length,
+      verified: coverage.supported + coverage.partial,
+      supported: coverage.supported,
+    };
+  }, [props.job, props.workspace.facts, props.workspace.links, version]);
+
+  return (
+    <details
+      className="requirement-evidence"
+      open={open}
+      onToggle={event => setOpen(event.currentTarget.open)}
+    >
+      <summary>
+        <span className="req-disclosure-lead">
+          <span className="req-disclosure-icon" aria-hidden="true">
+            <ShieldCheck size={15} />
+          </span>
+          <span className="req-disclosure-title-group">
+            <span className="req-disclosure-title">
+              {t("这条要求，我能用什么证明？", "What evidence do I have for this requirement?")}
+            </span>
+          </span>
+        </span>
+        <span className="req-disclosure-trail" aria-hidden="true">
+          {headerStats.total > 0 && (
+            <span
+              className="req-disclosure-pill"
+              data-ready={headerStats.supported > 0 ? "true" : undefined}
+            >
+              {t(
+                `已核对 ${headerStats.verified}/${headerStats.total}`,
+                `${headerStats.verified}/${headerStats.total} reviewed`,
+              )}
+            </span>
+          )}
+          <span className="req-disclosure-chevron">
+            <ChevronDown size={15} />
+          </span>
+        </span>
+      </summary>
+      {open && <RequirementReview key={version} {...props} version={version} />}
+    </details>
+  );
 }
 
 function RequirementReview({ job, workspace, version, onTrain }: Props & { version: string }) {
@@ -53,28 +98,102 @@ function RequirementReview({ job, workspace, version, onTrain }: Props & { versi
   const previousVersions = job.id ? workspace.links.filter(link => link.jobId === job.id && link.jobVersion !== version) : [];
   const coverage = summarizeRequirements(items, links, sources);
   const labelOf = ([zh, en]: readonly [string, string]) => t(zh, en);
-  if (!item) return <p>{t("尚未识别到可核对的岗位原句。", "No reviewable requirement found.")}</p>;
-  return <div className="mt-3 grid gap-3">
-    <p>{t(`共 ${items.length} 条 · 本人核对支持 ${coverage.supported} · 部分支持 ${coverage.partial} · 待补证 ${items.length - coverage.supported - coverage.partial}`,
-      `${items.length} items · ${coverage.supported} supported · ${coverage.partial} partial · ${items.length - coverage.supported - coverage.partial} need evidence`)}</p>
-    <label>{t("选择岗位原句", "Choose a requirement")}<select className="block w-full" value={item.id} onChange={event => setSelection(event.target.value)}>
-      {items.map(i => <option key={i.id} value={i.id}>{i.sourceSpan?.line ? t(`第 ${i.sourceSpan.line} 行 · `, `Line ${i.sourceSpan.line} · `) : ""}{i.originalQuote}</option>)}
-    </select></label>
-    <RequirementSources key={item.id} item={item} job={job} workspace={workspace} onTrain={onTrain}
-      links={links.filter(link => link.itemId === item.id && link.quote === item.originalQuote)} sources={sources}/>
-    {previousVersions.length > 0 && <details><summary className="cursor-pointer">{t("查看此前岗位版本的证据", "Review evidence from earlier job versions")}</summary>
-      {previousVersions.slice().reverse().map((link, i) => {
-        const label = link.assessment === "withdrawn" ? labels.withdrawn
-          : link.sourceKind === "independent-retest" ? results[link.result] : labels[link.assessment];
-        return <article className="mt-2" key={i}>
-          <blockquote>{link.quote}</blockquote>
-          <p>{labelOf(label)}
-            {" · "}{link.sourceKind === "independent-retest" ? link.sourceLabel : link.sourceExcerpt ?? link.sourceLabel}</p>
-          <time dateTime={link.reviewedAt}>{new Date(link.reviewedAt).toLocaleDateString()}</time>
-        </article>;
-      })}
-    </details>}
-  </div>;
+  if (!item) {
+    return (
+      <div className="req-evidence-body">
+        <p className="req-evidence-empty-note">{t("尚未识别到可核对的岗位原句。", "No reviewable requirement found.")}</p>
+      </div>
+    );
+  }
+  const pendingCount = Math.max(0, items.length - coverage.supported - coverage.partial);
+  const totalSafe = Math.max(1, items.length);
+  const supportedPct = Math.round((coverage.supported / totalSafe) * 100);
+  const partialPct = Math.round((coverage.partial / totalSafe) * 100);
+
+  return (
+    <div className="req-evidence-body">
+      <div className="req-evidence-telemetry">
+        <p className="req-evidence-summary-line">
+          <span className="req-metric-chip">{t(`共 ${items.length} 条`, `${items.length} items`)}</span>
+          <span className="req-metric-sep" aria-hidden="true">·</span>
+          <span className="req-metric-chip">
+            <i className="req-metric-dot" data-tone="supported" aria-hidden="true" />
+            {t(`本人核对支持 ${coverage.supported}`, `${coverage.supported} supported`)}
+          </span>
+          <span className="req-metric-sep" aria-hidden="true">·</span>
+          <span className="req-metric-chip">
+            <i className="req-metric-dot" data-tone="partial" aria-hidden="true" />
+            {t(`部分支持 ${coverage.partial}`, `${coverage.partial} partial`)}
+          </span>
+          <span className="req-metric-sep" aria-hidden="true">·</span>
+          <span className="req-metric-chip">
+            <i className="req-metric-dot" aria-hidden="true" />
+            {t(`待补证 ${pendingCount}`, `${pendingCount} need evidence`)}
+          </span>
+        </p>
+        <div className="req-evidence-meter" aria-hidden="true">
+          {supportedPct > 0 && (
+            <span className="req-evidence-meter-seg" data-tone="supported" style={{ width: `${supportedPct}%` }} />
+          )}
+          {partialPct > 0 && (
+            <span className="req-evidence-meter-seg" data-tone="partial" style={{ width: `${partialPct}%` }} />
+          )}
+        </div>
+      </div>
+
+      <label className="req-evidence-field">
+        <span className="req-evidence-field-label">{t("选择岗位原句", "Choose a requirement")}</span>
+        <span className="req-evidence-select-shell">
+          <select value={item.id} onChange={event => setSelection(event.target.value)}>
+            {items.map(i => (
+              <option key={i.id} value={i.id}>
+                {i.sourceSpan?.line ? t(`第 ${i.sourceSpan.line} 行 · `, `Line ${i.sourceSpan.line} · `) : ""}
+                {i.originalQuote}
+              </option>
+            ))}
+          </select>
+          <ChevronDown size={15} className="req-evidence-select-chevron" aria-hidden="true" />
+        </span>
+      </label>
+
+      <RequirementSources
+        key={item.id}
+        item={item}
+        job={job}
+        workspace={workspace}
+        onTrain={onTrain}
+        links={links.filter(link => link.itemId === item.id && link.quote === item.originalQuote)}
+        sources={sources}
+      />
+
+      {previousVersions.length > 0 && (
+        <details className="req-evidence-subdetails">
+          <summary>
+            <History size={13} aria-hidden="true" />
+            <span>{t("查看此前岗位版本的证据", "Review evidence from earlier job versions")}</span>
+            <ChevronDown size={13} className="req-subdetails-chevron" aria-hidden="true" />
+          </summary>
+          <div className="req-evidence-history-stack">
+            {previousVersions.slice().reverse().map((link, i) => {
+              const label = link.assessment === "withdrawn" ? labels.withdrawn
+                : link.sourceKind === "independent-retest" ? results[link.result] : labels[link.assessment];
+              return (
+                <article className="req-evidence-card" key={i}>
+                  <blockquote>{link.quote}</blockquote>
+                  <p className="req-evidence-card-meta">
+                    {labelOf(label)}
+                    {" · "}
+                    {link.sourceKind === "independent-retest" ? link.sourceLabel : link.sourceExcerpt ?? link.sourceLabel}
+                  </p>
+                  <time dateTime={link.reviewedAt}>{new Date(link.reviewedAt).toLocaleDateString()}</time>
+                </article>
+              );
+            })}
+          </div>
+        </details>
+      )}
+    </div>
+  );
 }
 
 function RequirementSources({ item, job, workspace, onTrain, links, sources }: Props & {
@@ -93,12 +212,14 @@ function RequirementSources({ item, job, workspace, onTrain, links, sources }: P
   const active = currentRequirementLinks(links);
   const historical = links.filter(link => !active.includes(link));
   const source = sources.find(s => requirementSourceKey({ experienceId: s.experience.id, claimId: s.claim.id }) === sourceKey);
+
   async function save(command: RequirementReviewCommand) {
     setSaving(true); setError("");
     try { await workspace.save(command); }
     catch (cause) { setError(cause instanceof Error ? cause.message : t("保存失败，请重试。", "Could not save. Try again.")); }
     finally { setSaving(false); }
   }
+
   async function loadRetests() {
     if (read.current) return;
     const controller = new AbortController();
@@ -111,69 +232,228 @@ function RequirementSources({ item, job, workspace, onTrain, links, sources }: P
       if (!controller.signal.aborted) setReadingRetests(false);
     }
   }
+
   function record(link: RequirementEvidenceLink, history = false) {
     const state = history ? link.assessment : currentLinkState(link, sources);
     const material = link.sourceKind !== "independent-retest" && sources.find(s => s.experience.id === link.experienceId
       && s.claim.id === link.claimId && s.sourceVersion === link.sourceVersion);
-    return <article className="rounded-lg border border-[var(--ui-border)] p-2">
-      <strong>{link.sourceKind === "independent-retest"
-        ? t("独立复测", "Independent retest") + " · " + labelOf(state === "withdrawn" ? labels.withdrawn : results[link.result])
-        : t("工作材料", "Work evidence") + " · " + labelOf(labels[state]) + " · " + labelOf(roles[link.contribution])}</strong>
-      {link.sourceKind === "independent-retest" ? <>
-        <p>{link.sourceLabel}</p><blockquote>{link.changedCondition}</blockquote><p>{link.criterion}</p>
-      </> : material ? <>
-        <p>{pickLocale(material.experience.org, locale)} · {pickLocale(material.experience.projectName ?? material.experience.title, locale)}</p>
-        <blockquote>{pickLocale(material.claim.text, locale)}</blockquote>
-      </> : <blockquote>{link.sourceExcerpt ?? link.sourceLabel}</blockquote>}
-      {history && <time dateTime={link.reviewedAt}>{new Date(link.reviewedAt).toLocaleString(locale === "zh" ? "zh-CN" : "en")}</time>}
-      {!history && link.assessment !== "withdrawn" && <button type="button" disabled={saving} className="studio-button ml-2"
-        onClick={() => void save({ ...link, job, assessment: "withdrawn" })}>{t("撤回关联", "Withdraw link")}</button>}
-    </article>;
+    return (
+      <article className="req-evidence-card">
+        <div className="req-evidence-card-head">
+          <strong>
+            {link.sourceKind === "independent-retest"
+              ? t("独立复测", "Independent retest") + " · " + labelOf(state === "withdrawn" ? labels.withdrawn : results[link.result])
+              : t("工作材料", "Work evidence") + " · " + labelOf(labels[state]) + " · " + labelOf(roles[link.contribution])}
+          </strong>
+          {!history && link.assessment !== "withdrawn" && (
+            <button
+              type="button"
+              disabled={saving}
+              data-tone="subtle"
+              className="req-evidence-btn"
+              onClick={() => void save({ ...link, job, assessment: "withdrawn" })}
+            >
+              {t("撤回关联", "Withdraw link")}
+            </button>
+          )}
+        </div>
+        {link.sourceKind === "independent-retest" ? (
+          <>
+            <p className="req-evidence-card-meta">{link.sourceLabel}</p>
+            <blockquote>{link.changedCondition}</blockquote>
+            <p className="req-evidence-card-meta">{link.criterion}</p>
+          </>
+        ) : material ? (
+          <>
+            <p className="req-evidence-card-meta">
+              {pickLocale(material.experience.org, locale)} · {pickLocale(material.experience.projectName ?? material.experience.title, locale)}
+            </p>
+            <blockquote>{pickLocale(material.claim.text, locale)}</blockquote>
+          </>
+        ) : (
+          <blockquote>{link.sourceExcerpt ?? link.sourceLabel}</blockquote>
+        )}
+        {history && <time dateTime={link.reviewedAt}>{new Date(link.reviewedAt).toLocaleString(locale === "zh" ? "zh-CN" : "en")}</time>}
+      </article>
+    );
   }
-  return <>
-    <blockquote>{item.originalQuote}</blockquote>
-    <p role="status">{labelOf(suggestions[requirementEvidenceAdvice(links, sources)])}</p>
-    {active.map(link => <div key={requirementSourceKey(link)}>{record(link)}</div>)}
-    {sources.length > 0 && <label>{t("核对工作材料", "Review a work source")}<select className="block w-full" value={sourceKey} onChange={event => {
-      setSourceKey(event.target.value); setContribution("implementation"); setError("");
-    }}><option value="">{t("选择一条经历记录", "Select a source claim")}</option>
-      {sources.map(s => {
-        const key = requirementSourceKey({ experienceId: s.experience.id, claimId: s.claim.id });
-        return <option key={key} value={key}>{pickLocale(s.experience.org, locale)} · {pickLocale(s.claim.text, locale)}</option>;
-      })}
-    </select></label>}
-    {source && <><blockquote>{pickLocale(source.claim.text, locale)}</blockquote><small>{labelOf(labels[source.kind])}</small>
-      {(source.kind === "personal-action" || source.kind === "self-report") && <><label>{t("这项工作中我负责", "My contribution")}<select className="block w-full" value={contribution} onChange={e => setContribution(e.target.value as typeof contribution)}>
-        {Object.entries(roles).map(([role, label]) => <option value={role} key={role}>{labelOf(label)}</option>)}</select></label>
-        <div className="flex flex-wrap gap-2">{(["partial", "supports"] as const).map(assessment => <button type="button" className="studio-button" key={assessment}
-          disabled={saving || (assessment === "supports" && !canSupportRequirement(source, item.originalQuote, contribution))}
-          onClick={() => void save({ job, itemId: item.id, quote: item.originalQuote, sourceVersion: source.sourceVersion,
-            claimId: source.claim.id, experienceId: source.experience.id, assessment, contribution })}>{assessment === "partial" ? t("记录部分支持", "Record partial support") : t("确认支持这项要求", "Confirm support")}</button>)}</div>
-      </>}
-    </>}
-    <div className="flex flex-wrap gap-2">
-      <button type="button" className="studio-button" disabled={readingRetests} onClick={() => void loadRetests()}>
-        {readingRetests ? t("正在核对复测…", "Checking retests…") : t("查找独立复测", "Find independent retests")}
-      </button>
-      {onTrain && <button type="button" className="studio-button" onClick={() => onTrain(item.originalQuote, item.id)}>
-        {t("为这条要求安排练习", "Practice this requirement")}
-      </button>}
-    </div>
-    {retests?.length === 0 && <p>{t("这条要求暂无可关联的独立换情境复测。", "There is no eligible independent retest for this requirement yet.")}</p>}
-    {retests?.map(retest => {
-      const linked = active.some(link => link.sourceKind === "independent-retest" && link.kitId === retest.kitId
-        && link.sourceVersion === retest.version && link.assessment !== "withdrawn");
-      return <article key={retest.kitId} className="rounded-lg border border-[var(--ui-border)] p-2">
-        <strong>{retest.title} · {labelOf(results[retest.result])}</strong><p>{retest.change.after}</p>
-        <button type="button" className="studio-button" disabled={saving || linked} onClick={() => void save({
-          job, itemId: item.id, quote: item.originalQuote, sourceKind: "independent-retest", kitId: retest.kitId, sourceVersion: retest.version,
-          assessment: "partial", contribution: "other",
-        })}>{linked ? t("已关联", "Linked") : t("关联这次独立复测", "Link this independent retest")}</button>
-      </article>;
-    })}
-    {historical.length > 0 && <details><summary className="cursor-pointer">{t("查看这条要求的历史证据", "Review historical evidence for this requirement")}</summary>
-      {historical.slice().reverse().map((link, i) => <div key={i}>{record(link, true)}</div>)}
-    </details>}
-    {error && <p role="alert">{error}</p>}
-  </>;
+
+  return (
+    <>
+      <div className="req-evidence-callout">
+        <blockquote className="req-evidence-callout-quote">{item.originalQuote}</blockquote>
+        <p role="status" className="req-evidence-advice">
+          <Sparkles size={13} aria-hidden="true" />
+          <span>{labelOf(suggestions[requirementEvidenceAdvice(links, sources)])}</span>
+        </p>
+      </div>
+
+      {active.length > 0 && (
+        <div className="req-evidence-list">
+          {active.map(link => <div key={requirementSourceKey(link)}>{record(link)}</div>)}
+        </div>
+      )}
+
+      {sources.length > 0 && (
+        <label className="req-evidence-field">
+          <span className="req-evidence-field-label">{t("核对工作材料", "Review a work source")}</span>
+          <span className="req-evidence-select-shell">
+            <select
+              value={sourceKey}
+              onChange={event => {
+                setSourceKey(event.target.value);
+                setContribution("implementation");
+                setError("");
+              }}
+            >
+              <option value="">{t("选择一条经历记录", "Select a source claim")}</option>
+              {sources.map(s => {
+                const key = requirementSourceKey({ experienceId: s.experience.id, claimId: s.claim.id });
+                return (
+                  <option key={key} value={key}>
+                    {pickLocale(s.experience.org, locale)} · {pickLocale(s.claim.text, locale)}
+                  </option>
+                );
+              })}
+            </select>
+            <ChevronDown size={15} className="req-evidence-select-chevron" aria-hidden="true" />
+          </span>
+        </label>
+      )}
+
+      {source && (
+        <div className="req-evidence-draft">
+          <div className="req-evidence-draft-head">
+            <small className="req-evidence-kind-tag">{labelOf(labels[source.kind])}</small>
+          </div>
+          <blockquote>{pickLocale(source.claim.text, locale)}</blockquote>
+          {(source.kind === "personal-action" || source.kind === "self-report") && (
+            <>
+              <label className="req-evidence-field">
+                <span className="req-evidence-field-label">{t("这项工作中我负责", "My contribution")}</span>
+                <span className="req-evidence-select-shell">
+                  <select
+                    value={contribution}
+                    onChange={e => setContribution(e.target.value as typeof contribution)}
+                  >
+                    {Object.entries(roles).map(([role, label]) => (
+                      <option value={role} key={role}>{labelOf(label)}</option>
+                    ))}
+                  </select>
+                  <ChevronDown size={15} className="req-evidence-select-chevron" aria-hidden="true" />
+                </span>
+              </label>
+              <div className="req-evidence-actions">
+                {(["partial", "supports"] as const).map(assessment => (
+                  <button
+                    type="button"
+                    className="req-evidence-btn"
+                    data-tone={assessment === "supports" ? "primary" : undefined}
+                    key={assessment}
+                    disabled={saving || (assessment === "supports" && !canSupportRequirement(source, item.originalQuote, contribution))}
+                    onClick={() => void save({
+                      job,
+                      itemId: item.id,
+                      quote: item.originalQuote,
+                      sourceVersion: source.sourceVersion,
+                      claimId: source.claim.id,
+                      experienceId: source.experience.id,
+                      assessment,
+                      contribution,
+                    })}
+                  >
+                    {assessment === "supports" && <CheckCircle2 size={13} aria-hidden="true" />}
+                    <span>
+                      {assessment === "partial"
+                        ? t("记录部分支持", "Record partial support")
+                        : t("确认支持这项要求", "Confirm support")}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
+      <div className="req-evidence-actions">
+        <button
+          type="button"
+          className="req-evidence-btn"
+          disabled={readingRetests}
+          onClick={() => void loadRetests()}
+        >
+          <RefreshCw size={13} className={readingRetests ? "animate-spin" : undefined} aria-hidden="true" />
+          <span>{readingRetests ? t("正在核对复测…", "Checking retests…") : t("查找独立复测", "Find independent retests")}</span>
+        </button>
+        {onTrain && (
+          <button
+            type="button"
+            className="req-evidence-btn"
+            data-tone="primary"
+            onClick={() => onTrain(item.originalQuote, item.id)}
+          >
+            <Compass size={13} aria-hidden="true" />
+            <span>{t("为这条要求安排练习", "Practice this requirement")}</span>
+          </button>
+        )}
+      </div>
+
+      {retests?.length === 0 && (
+        <p className="req-evidence-empty-note">
+          {t("这条要求暂无可关联的独立换情境复测。", "There is no eligible independent retest for this requirement yet.")}
+        </p>
+      )}
+
+      {retests && retests.length > 0 && (
+        <div className="req-evidence-list">
+          {retests.map(retest => {
+            const linked = active.some(link => link.sourceKind === "independent-retest" && link.kitId === retest.kitId
+              && link.sourceVersion === retest.version && link.assessment !== "withdrawn");
+            return (
+              <article key={retest.kitId} className="req-evidence-card">
+                <div className="req-evidence-card-head">
+                  <strong>{retest.title} · {labelOf(results[retest.result])}</strong>
+                  <button
+                    type="button"
+                    className="req-evidence-btn"
+                    data-tone="primary"
+                    disabled={saving || linked}
+                    onClick={() => void save({
+                      job,
+                      itemId: item.id,
+                      quote: item.originalQuote,
+                      sourceKind: "independent-retest",
+                      kitId: retest.kitId,
+                      sourceVersion: retest.version,
+                      assessment: "partial",
+                      contribution: "other",
+                    })}
+                  >
+                    <span>{linked ? t("已关联", "Linked") : t("关联这次独立复测", "Link this independent retest")}</span>
+                  </button>
+                </div>
+                <p className="req-evidence-card-meta">{retest.change.after}</p>
+              </article>
+            );
+          })}
+        </div>
+      )}
+
+      {historical.length > 0 && (
+        <details className="req-evidence-subdetails">
+          <summary>
+            <History size={13} aria-hidden="true" />
+            <span>{t("查看这条要求的历史证据", "Review historical evidence for this requirement")}</span>
+            <ChevronDown size={13} className="req-subdetails-chevron" aria-hidden="true" />
+          </summary>
+          <div className="req-evidence-history-stack">
+            {historical.slice().reverse().map((link, i) => <div key={i}>{record(link, true)}</div>)}
+          </div>
+        </details>
+      )}
+
+      {error && <p role="alert" className="req-evidence-error">{error}</p>}
+    </>
+  );
 }

@@ -3,11 +3,15 @@ import { readRuntimeConnection } from "../lib/runtime-connection";
 import { agentOrigin, ownedFetch as fetch, captureIdentity } from "../lib/identity";
 import type {
   AgentChatContext,
+  CompanionInterviewNote,
+  FactOwnershipLevel,
   FreeChatTask,
+  HarvestedProjectEvidence,
   JdMatchTask,
   JdMatchMaterial,
   ResumeEditContext,
   ResumeProposalTarget,
+  ResumeRefactorModuleItem,
   StrategyBilingualScript,
   StrategyBriefingAnchor,
   StrategyPathTier,
@@ -19,6 +23,7 @@ import { createFreeChatTaskClient, defaultFreeChatTaskClient } from "./free-chat
 import { understandingModelRuntime, type UnderstandingRuntime } from "./understanding-client";
 import { createJdMatchTaskClient,defaultJdMatchTaskClient } from "./jd-match-task-client";
 import { AgentTaskClientError } from "./agent-task-transport";
+import { buildProbeCacheKey, invalidateProbeCache, runDedupedProbe } from "./probe-cache";
 
 export interface MatchProposal {
   id: string;
@@ -70,10 +75,17 @@ export interface NextStepItem {
   prompt: string;
 }
 
+export type BoundResumeRefactorModuleItem = ResumeRefactorModuleItem & {
+  sourceVerified?: boolean;
+  sourceIssue?: "missing_target" | "not_shared" | "original_mismatch";
+};
+
 export interface AgentActionCard {
-  type: "company_card" | "resume_proposal" | "job_match" | "interview_defense" | "badge_3d" | "clarification_bundle" | "next_steps" | "strategy_briefing";
+  type: "company_card" | "resume_proposal" | "job_match" | "interview_defense" | "badge_3d" | "clarification_bundle" | "next_steps" | "strategy_briefing" | "resume_refactor_plan";
   companyName?: string;
   ownership?: string;
+  claimOwnership?: FactOwnershipLevel;
+  companionInterviewNote?: CompanionInterviewNote;
   jurisdiction?: string;
   summary?: string;
   verified?: boolean;
@@ -96,6 +108,14 @@ export interface AgentActionCard {
   pathMatrix?: StrategyPathTier[];
   resumeRefactor?: StrategyResumeRefactorItem[];
   phases?: StrategyPhaseItem[];
+  targetPageBudget?: number;
+  headlineProposal?: {
+    originalText?: string;
+    zh: string;
+    en?: string;
+    rationale: string;
+  };
+  modules?: BoundResumeRefactorModuleItem[];
   company?: string;
   salary?: string;
   location?: string;
@@ -241,14 +261,20 @@ export interface StartLocalAgentRunResponse {
   statusUrl: string;
 }
 
-export async function listLocalAgentRuntimes(baseUrl = currentAgentHostUrl()): Promise<LocalRuntimeInfo[]> {
-  const res = await fetch(`${baseUrl}/api/v1/agent/runtimes`, {
-    headers: { Authorization: `Bearer ${currentAgentToken()}` },
-    signal: AbortSignal.timeout(3_500),
-  });
-  if (!res.ok) throw new Error(`agent_host_${res.status}`);
-  const data = await res.json() as { runtimes?: LocalRuntimeInfo[] };
-  return Array.isArray(data.runtimes) ? data.runtimes : [];
+export function listLocalAgentRuntimes(baseUrl = currentAgentHostUrl()): Promise<LocalRuntimeInfo[]> {
+  return runDedupedProbe(
+    buildProbeCacheKey("agent:runtimes", { baseUrl }),
+    async () => {
+      const res = await fetch(`${baseUrl}/api/v1/agent/runtimes`, {
+        headers: { Authorization: `Bearer ${currentAgentToken()}` },
+        signal: AbortSignal.timeout(3_500),
+      });
+      if (!res.ok) throw new Error(`agent_host_${res.status}`);
+      const data = await res.json() as { runtimes?: LocalRuntimeInfo[] };
+      return Array.isArray(data.runtimes) ? data.runtimes : [];
+    },
+    { ttlMs: 10_000 },
+  );
 }
 
 export async function scanLocalAgentRuntimes(baseUrl = currentAgentHostUrl()): Promise<LocalRuntimeInfo[]> {
@@ -258,6 +284,8 @@ export async function scanLocalAgentRuntimes(baseUrl = currentAgentHostUrl()): P
     signal: AbortSignal.timeout(8_000),
   });
   if (!res.ok) throw new Error(`agent_host_${res.status}`);
+  invalidateProbeCache("agent:runtimes");
+  invalidateProbeCache("system:engines");
   const data = await res.json() as { runtimes?: LocalRuntimeInfo[] };
   return Array.isArray(data.runtimes) ? data.runtimes : [];
 }
@@ -407,27 +435,33 @@ export async function getLegacyCareerWorkflow(params: { threadId: string; baseUr
   return value as LegacyCareerWorkflowCheckpoint;
 }
 
-export async function checkAgentHostHealth(baseUrl = currentAgentHostUrl()): Promise<boolean> {
-  try {
-    const res = await fetch(`${baseUrl}/api/v1/agent/health`, {
-      method: "GET",
-      headers: { Authorization: `Bearer ${currentAgentToken()}` },
-      signal: AbortSignal.timeout(1500),
-    });
-    if (!res.ok) return false;
-    const contentType = res.headers.get("content-type") ?? "";
-    if (!contentType.includes("application/json")) return false;
-    const payload: unknown = await res.json();
-    return Boolean(
-      payload
-      && typeof payload === "object"
-      && "status" in payload
-      && (payload as { status?: unknown }).status === "ok"
-      && (!("service" in payload) || (payload as { service?: unknown }).service === "agent-host"),
-    );
-  } catch {
-    return false;
-  }
+export function checkAgentHostHealth(baseUrl = currentAgentHostUrl()): Promise<boolean> {
+  return runDedupedProbe(
+    buildProbeCacheKey("agent:health", { baseUrl }),
+    async () => {
+      try {
+        const res = await fetch(`${baseUrl}/api/v1/agent/health`, {
+          method: "GET",
+          headers: { Authorization: `Bearer ${currentAgentToken()}` },
+          signal: AbortSignal.timeout(1500),
+        });
+        if (!res.ok) return false;
+        const contentType = res.headers.get("content-type") ?? "";
+        if (!contentType.includes("application/json")) return false;
+        const payload: unknown = await res.json();
+        return Boolean(
+          payload
+          && typeof payload === "object"
+          && "status" in payload
+          && (payload as { status?: unknown }).status === "ok"
+          && (!("service" in payload) || (payload as { service?: unknown }).service === "agent-host"),
+        );
+      } catch {
+        return false;
+      }
+    },
+    { ttlMs: 3_000 },
+  );
 }
 
 export async function startJdMatch(params: {
@@ -503,23 +537,98 @@ export async function sendAgentChat(params: {
 }
 export const pauseAgentChatTask=(id:string)=>defaultFreeChatTaskClient.pause(id);
 
+export interface PublicLinkReachabilityItem {
+  url: string;
+  ok: boolean;
+  status?: number;
+  reason?: string;
+}
+
+export async function scanLocalProjectDirectory(
+  directoryPath: string,
+  redactTerms: string[] = [],
+  baseUrl = currentAgentHostUrl(),
+): Promise<{ rootPath: string; projects: HarvestedProjectEvidence[] }> {
+  const res = await fetch(`${baseUrl}/api/v1/agent/evidence-harvester/scan-local-dir`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${currentAgentToken()}`,
+    },
+    body: JSON.stringify({ directoryPath, redactTerms }),
+    signal: AbortSignal.timeout(8_000),
+  });
+  const data = (await res.json().catch(() => ({}))) as { error?: string; rootPath?: string; projects?: HarvestedProjectEvidence[] };
+  if (!res.ok) {
+    throw new Error(data.error || `agent_host_${res.status}`);
+  }
+  return {
+    rootPath: data.rootPath ?? directoryPath,
+    projects: Array.isArray(data.projects) ? data.projects : [],
+  };
+}
+
+export async function checkPublicResumeLinks(
+  urls: string[],
+  baseUrl = currentAgentHostUrl(),
+): Promise<PublicLinkReachabilityItem[]> {
+  const res = await fetch(`${baseUrl}/api/v1/agent/evidence-harvester/check-links`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${currentAgentToken()}`,
+    },
+    body: JSON.stringify({ urls }),
+    signal: AbortSignal.timeout(10_000),
+  });
+  const data = (await res.json().catch(() => ({}))) as { error?: string; results?: PublicLinkReachabilityItem[] };
+  if (!res.ok) {
+    throw new Error(data.error || `agent_host_${res.status}`);
+  }
+  return Array.isArray(data.results) ? data.results : [];
+}
+
 export function bindResumeProposalSources(reply: ChatMessage, context?: ResumeEditContext): ChatMessage {
   if (!reply.actions?.length) return reply;
   return {
     ...reply,
     actions: reply.actions.map((action) => {
+      if (action.type === "resume_refactor_plan" && action.modules?.length) {
+        return {
+          ...action,
+          modules: action.modules.map((mod) => {
+            if (!mod.targetRef || !context) {
+              return { ...mod, sourceVerified: false, sourceIssue: mod.targetRef ? ("not_shared" as const) : ("missing_target" as const) };
+            }
+            const originalText = findResumeContextSource(context, mod.targetRef);
+            if (originalText === undefined) {
+              return { ...mod, sourceVerified: false, sourceIssue: "not_shared" as const };
+            }
+            const sourceVerified = !mod.originalText || mod.originalText === originalText;
+            return {
+              ...mod,
+              originalText,
+              sourceVerified,
+              ...(!sourceVerified ? { sourceIssue: "original_mismatch" as const } : {}),
+            };
+          }),
+        };
+      }
       if (action.type !== "resume_proposal") return action;
+      const claimOwnership = (action.ownership === "hand-coded" || action.ownership === "team-slice" || action.ownership === "ai-assisted-spec")
+        ? action.ownership
+        : action.claimOwnership;
       if (!action.targetRef || !context) {
         const { targetRef: _target, originalText: _original, sourceVerified: _verified, sourceIssue: _issue, ...readOnly } = action;
-        return { ...readOnly, sourceVerified: false, sourceIssue: action.targetRef ? "not_shared" : "missing_target" };
+        return { ...readOnly, ...(claimOwnership ? { claimOwnership } : {}), sourceVerified: false, sourceIssue: action.targetRef ? "not_shared" : "missing_target" };
       }
       const originalText = findResumeContextSource(context, action.targetRef);
       if (originalText === undefined) {
         const { targetRef: _untrustedTarget, originalText: _untrustedOriginal, sourceVerified: _verified, sourceIssue: _issue, ...readOnly } = action;
-        return { ...readOnly, sourceVerified: false, sourceIssue: "not_shared" };
+        return { ...readOnly, ...(claimOwnership ? { claimOwnership } : {}), sourceVerified: false, sourceIssue: "not_shared" };
       }
       const sourceVerified = action.originalText === originalText;
-      return { ...action, originalText, sourceVerified, ...(!sourceVerified ? { sourceIssue: "original_mismatch" as const } : {}) };
+      return { ...action, ...(claimOwnership ? { claimOwnership } : {}), originalText, sourceVerified, ...(!sourceVerified ? { sourceIssue: "original_mismatch" as const } : {}) };
     }),
   };
 }

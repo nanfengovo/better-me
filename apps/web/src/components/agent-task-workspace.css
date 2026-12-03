@@ -2,25 +2,38 @@
 .advisor-handoff-intro{max-width:680px;margin-bottom:20px}
 .advisor-handoff-intro h2{margin:0 0 6px;font-size:21px;font-weight:660;letter-spacing:var(--bm-tracking-title,-0.018em)}
 .advisor-handoff-intro p{margin:0;font-size:13.5px;line-height:1.78}
-.advisor-inline-link{padding:6px 0 0;font-size:12px}
+.advisor-inline-link{padding:6px 0 0;font-size:12px;transition:color 140ms cubic-bezier(.23,1,.32,1),opacity 140ms ease,transform 110ms cubic-bezier(.23,1,.32,1)}
+.advisor-inline-link:active:not(:disabled){transform:scale(.98)}
 .advisor-handoff-columns{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px;align-items:start}
 .advisor-card{padding:24px 26px;border-radius:var(--bm-radius-bento,22px);border:1px solid var(--bm-bento-border,var(--ui-border));background:var(--bm-bento-bg,var(--ui-surface));box-shadow:var(--bm-specular-rim),var(--bm-frost-sheen),var(--bm-shadow-bento)}
 .advisor-card h3{margin-bottom:14px;font-size:15px;font-weight:640}
-.advisor-card textarea{border-radius:14px;background:var(--ui-input);font-size:13.5px;line-height:1.75}
-.advisor-card .advisor-primary{min-height:36px;height:36px;border-radius:var(--bm-radius-pill,9999px);padding:0 18px;background:var(--bm-cta-gradient,var(--ui-action));border:1px solid var(--bm-cta-border,transparent);color:#ffffff;box-shadow:var(--bm-cta-shadow,none);font-weight:600;transition:background-color 150ms ease,box-shadow 150ms ease,transform 120ms cubic-bezier(.23,1,.32,1)}
+.advisor-card h3 span,.advisor-context,.advisor-context-note{font-variant-numeric:tabular-nums}
+.advisor-card textarea{border-radius:14px;background:var(--ui-input);font-size:13.5px;line-height:1.75;transition:border-color 150ms cubic-bezier(.23,1,.32,1),box-shadow 150ms cubic-bezier(.23,1,.32,1),background-color 150ms ease}
+.advisor-card textarea:focus{border-color:var(--ui-focus,var(--ui-accent));background:var(--ui-surface);box-shadow:0 0 0 3px color-mix(in srgb,var(--ui-focus,var(--ui-accent)) 16%,transparent);outline:none}
+.advisor-card .advisor-primary{min-height:36px;height:36px;border-radius:var(--bm-radius-pill,9999px);padding:0 18px;background:var(--bm-cta-gradient,var(--ui-action));border:1px solid var(--bm-cta-border,transparent);color:var(--ui-on-action,#ffffff);box-shadow:var(--bm-cta-shadow,none);font-weight:600;transition:background-color 150ms cubic-bezier(.23,1,.32,1),box-shadow 150ms cubic-bezier(.23,1,.32,1),transform 120ms cubic-bezier(.23,1,.32,1)}
+.advisor-card .advisor-primary:active:not(:disabled){transform:scale(.98)}
 .advisor-card .advisor-primary:disabled{opacity:1;background:var(--ui-surface-soft);border-color:var(--ui-border);color:var(--ui-text-muted);box-shadow:none}
 .advisor-card .advisor-returned-result{min-height:168px}
 .advisor-source-note{padding:11px 0;border-radius:0;border-top:1px solid var(--ui-border);background:transparent;font-size:12px;line-height:1.7}
-.advisor-provider-links a{border-radius:var(--bm-radius-pill,9999px);padding:5px 10px}
+.advisor-provider-links a{border-radius:var(--bm-radius-pill,9999px);padding:5px 10px;background:var(--ui-surface-raised,var(--ui-surface));transition:background-color 140ms cubic-bezier(.23,1,.32,1),border-color 140ms ease,color 140ms ease,transform 110ms cubic-bezier(.23,1,.32,1)}
+.advisor-provider-links a:active{transform:scale(.98)}
+@media(hover:hover) and (pointer:fine){
+  .advisor-card .advisor-primary:hover:not(:disabled){background:var(--bm-cta-gradient-hover,var(--ui-action-hover));box-shadow:var(--bm-cta-shadow-hover,none);transform:translateY(-1px)}
+  .advisor-provider-links a:hover{background:var(--ui-hover);border-color:var(--ui-border-strong);color:var(--ui-text)}
+  .advisor-inline-link:hover:not(:disabled){opacity:.85}
+}
 
 /* Explicit compositor-friendly property transitions for Agent surfaces */
-html .agent-guided-active{transition:box-shadow 220ms cubic-bezier(.23,1,.32,1),background-color 220ms ease,border-color 220ms ease!important}
-html .cyber-stream-badge .cyber-skip-btn{transition:background-color 150ms ease,border-color 150ms ease,color 150ms ease,transform 120ms cubic-bezier(.23,1,.32,1)}
-html .agent-composer-deck{transition:border-color 180ms cubic-bezier(.23,1,.32,1),box-shadow 180ms cubic-bezier(.23,1,.32,1),background-color 180ms ease,transform 180ms cubic-bezier(.23,1,.32,1)}
-html .fit-mix-seg{transition:background-color 180ms ease!important}
-@media(prefers-reduced-motion:reduce){html .agent-guided-active,html .cyber-stream-badge .cyber-skip-btn,html .agent-composer-deck,html .fit-mix-seg,.advisor-card .advisor-primary{transition:none!important}.advisor-card .advisor-primary:active:not(:disabled){transform:none}}
-:is(html[data-reduce-motion="true"],html[data-reduced-motion="true"],.os-desktop[data-reduced-motion="true"]) :is(.advisor-tasks button,.agent-guided-active,.cyber-stream-badge .cyber-skip-btn,.agent-composer-deck,.fit-mix-seg,.advisor-card .advisor-primary){transition:none!important}
-:is(html[data-reduce-motion="true"],html[data-reduced-motion="true"],.os-desktop[data-reduced-motion="true"]) :is(.advisor-tasks button:active:not(:disabled),.advisor-card .advisor-primary:active:not(:disabled)){transform:none!important}
+html .agent-guided-active{transition:box-shadow 180ms cubic-bezier(.23,1,.32,1),background-color 180ms ease,border-color 180ms ease!important}
+html .cyber-stream-badge .cyber-skip-btn{transition:background-color 150ms cubic-bezier(.23,1,.32,1),border-color 150ms ease,color 150ms ease,transform 120ms cubic-bezier(.23,1,.32,1)}
+html .agent-composer-deck{transition:border-color 160ms cubic-bezier(.23,1,.32,1),box-shadow 160ms cubic-bezier(.23,1,.32,1),background-color 160ms ease,transform 160ms cubic-bezier(.23,1,.32,1)}
+html .agent-composer-deck:focus-within{border-color:color-mix(in srgb,var(--ui-focus,var(--ui-accent)) 68%,var(--ui-border))!important;box-shadow:0 0 0 3px color-mix(in srgb,var(--ui-focus,var(--ui-accent)) 14%,transparent),var(--bm-shadow-card,none)!important}
+html .fit-mix-seg{transition:background-color 160ms cubic-bezier(.23,1,.32,1)!important}
+@media(prefers-reduced-transparency:reduce){.advisor-navigation{background:var(--ui-surface);backdrop-filter:none;-webkit-backdrop-filter:none}}
+@media(prefers-reduced-motion:reduce){html .agent-guided-active,html .cyber-stream-badge .cyber-skip-btn,html .agent-composer-deck,html .fit-mix-seg,.advisor-card .advisor-primary,.advisor-card textarea,.advisor-provider-links a,.advisor-inline-link{transition:none!important}.advisor-card .advisor-primary:hover:not(:disabled),.advisor-card .advisor-primary:active:not(:disabled),.advisor-provider-links a:active,.advisor-inline-link:active:not(:disabled){transform:none}}
+:is(html[data-reduce-motion="true"],html[data-reduced-motion="true"],.os-desktop[data-reduced-motion="true"]) :is(.advisor-tasks button,.agent-guided-active,.cyber-stream-badge .cyber-skip-btn,.agent-composer-deck,.fit-mix-seg,.advisor-card .advisor-primary,.advisor-card textarea,.advisor-provider-links a,.advisor-inline-link){transition:none!important}
+:is(html[data-reduce-motion="true"],html[data-reduced-motion="true"],.os-desktop[data-reduced-motion="true"]) :is(.advisor-tasks button:active:not(:disabled),.advisor-card .advisor-primary:hover:not(:disabled),.advisor-card .advisor-primary:active:not(:disabled),.advisor-provider-links a:active,.advisor-inline-link:active:not(:disabled)){transform:none!important}
 
 @media(max-width:800px){.advisor-handoff-panel{padding:16px 14px 28px}.advisor-handoff-columns{grid-template-columns:1fr;gap:12px}}
+@media(max-width:640px){.advisor-card{padding:16px 14px;border-radius:16px}.advisor-card textarea{font-size:16px}.advisor-card .advisor-primary{min-height:44px;height:auto;width:100%;justify-content:center}}
 @supports not (backdrop-filter:blur(1px)){.advisor-navigation{background:var(--ui-surface)}}

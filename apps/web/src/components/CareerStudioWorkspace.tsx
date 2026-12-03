@@ -240,6 +240,9 @@ export function CareerStudioWorkspace(props: CareerStudioWorkspaceProps) {
     ...(busy ? [t("正在处理当前操作，请等待回执。", "An operation is in progress. Wait for its receipt.")] : []),
   ];
   const activeStep = !runtime ? 1 : (!selected.length && !jobIds.length) ? 2 : 3;
+  if (props.active === false) {
+    return <div className="career-studio" data-testid="career-studio" hidden aria-hidden="true" />;
+  }
   return <div className="career-studio" data-testid="career-studio"><header className="cs-header"><div><h1>{t("演练与证据", "Practice & evidence")}</h1><p>{t("基于简历经历与目标岗位开展模拟演练、项目复盘与证据沉淀。", "Run structured practice, project reviews and evidence collection around your material.")}</p></div></header>
     {notice && <p className="cs-notice" role="status">{notice}</p>}{error && <p className="cs-error" role="alert">{error}</p>}
     {!context ? <section className="cs-setup" aria-label={t("选择本次资料和权限", "Choose material and permissions")}>

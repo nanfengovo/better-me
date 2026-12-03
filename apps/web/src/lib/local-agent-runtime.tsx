@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
 import useSWR, { SWRConfig } from "swr";
 import { listLocalAgentRuntimes, scanLocalAgentRuntimes, type LocalRuntimeInfo } from "../services/agent-client";
 
@@ -34,14 +34,22 @@ function useRuntimeState(enabled: boolean) {
 }
 
 const Context = createContext<ReturnType<typeof useRuntimeState> | null>(null);
-function RuntimeScope({ children }: { children: ReactNode }) {
-  const state = useRuntimeState(true);
+function RuntimeScope({ children, deferInitialProbe = false }: { children: ReactNode; deferInitialProbe?: boolean }) {
+  const [probeReady, setProbeReady] = useState(
+    () => !deferInitialProbe || typeof window === "undefined" || typeof window.requestIdleCallback !== "function",
+  );
+  useEffect(() => {
+    if (probeReady) return;
+    const idleId = window.requestIdleCallback(() => setProbeReady(true), { timeout: 600 });
+    return () => window.cancelIdleCallback(idleId);
+  }, [probeReady]);
+  const state = useRuntimeState(probeReady);
   return <Context.Provider value={state}>{children}</Context.Provider>;
 }
 
-export function LocalAgentRuntimeProvider({ children }: { children: ReactNode }) {
+export function LocalAgentRuntimeProvider({ children, deferInitialProbe = false }: { children: ReactNode; deferInitialProbe?: boolean }) {
   const [cache] = useState(() => new Map());
-  return <SWRConfig value={{ provider: () => cache }}><RuntimeScope>{children}</RuntimeScope></SWRConfig>;
+  return <SWRConfig value={{ provider: () => cache }}><RuntimeScope deferInitialProbe={deferInitialProbe}>{children}</RuntimeScope></SWRConfig>;
 }
 
 export function useLocalAgentRuntime() {

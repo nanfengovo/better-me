@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { BrainCircuit, CircleDot, Code2, Cpu, Orbit, Sparkles, Terminal, WandSparkles } from "lucide-react";
+import { Bot, BrainCircuit, CircleDot, Code2, Cpu, Orbit, Sparkles, Terminal, WandSparkles } from "lucide-react";
 import { getAgentIconAsset } from "./agent-icon-manifest";
 
 /** Decorative artwork: the adjacent runtime/provider name is the accessible label. */
@@ -27,7 +27,7 @@ function BrandIcon({ id }: { id: string }) {
   }
   if (asset?.brandIcon) return <svg className="agent-runtime-brand" data-agent-fallback={id} viewBox="0 0 24 24" aria-hidden="true"><path d={asset.brandIcon.path} /></svg>;
   const fallbacks: Record<string, typeof Terminal> = { "claude-code": Sparkles, opencode: Code2, "gemini-cli": WandSparkles, codex: Terminal,
-    "deepseek-harness": BrainCircuit, pi: CircleDot, antigravity: Orbit, ollama: Cpu };
+    "deepseek-harness": BrainCircuit, pi: CircleDot, antigravity: Orbit, ollama: Cpu, betterme: Bot, chatgpt: Sparkles };
   const Icon = Object.hasOwn(fallbacks,id) ? fallbacks[id]! : Terminal;
   return <Icon size={19} strokeWidth={1.8} aria-hidden="true" data-agent-fallback={id} />;
 }

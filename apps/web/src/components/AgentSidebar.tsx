@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Bot, CircleHelp, PanelRightClose, Settings2 } from "lucide-react";
 import { useBetterMeAgent } from "../lib/betterme-agent/react";
@@ -14,25 +14,15 @@ import { openSystemSettings } from "../lib/settings-navigation";
 import { useShellEvent } from "../lib/shell-bus";
 import { AgentPetLauncher } from "./AgentPetLauncher";
 import type { UnderstandingClient } from "../services/understanding-client";
-import type { CareerTask } from "@better-me/agent-contracts";
-import type { CareerWritingFocus } from "../lib/career-task-focus";
-
-type Tab = "conversation" | "memory" | "settings";
-type Conversation = "writing" | "companion" | "task";
-type TaskRequest={job?:{id?:string;title:string;company?:string;description:string}|null;objective?:string;focus?:CareerWritingFocus};
-type Surface = Conversation | "memory" | "writing-settings" | "companion-settings" | "tools";
-type Sidebar = {
-  open: boolean; tab: Tab; conversation: Conversation;
-  show: (tab?: Tab, conversation?: Conversation) => void; hide: () => void;
-  slots: Partial<Record<Surface, HTMLDivElement>>;
-  register: (name: Surface, node: HTMLDivElement | null) => void;
-  learn: (lesson?: AgentLesson) => void;
-  readerRuntime: string; setReaderRuntime: (runtime: string) => void;
-  understandingClient?: UnderstandingClient;
-  taskRequest?:TaskRequest;requestTask:(request:TaskRequest)=>void;
-  taskState?:Pick<CareerTask,"id"|"status">;setTaskState:(state:Pick<CareerTask,"id"|"status">|undefined)=>void;
-};
-const Context = createContext<Sidebar | null>(null);
+import {
+  AgentSidebarContext as Context,
+  useAgentSidebar,
+  type AgentSidebarConversation as Conversation,
+  type AgentSidebarSurface as Surface,
+  type AgentSidebarTab as Tab,
+  type AgentSidebarTaskRequest as TaskRequest,
+  type AgentSidebarValue as Sidebar,
+} from "./agent-sidebar-context";
 const AGENT_WIDTH_KEY = "betterme.agent.sidebar-width.v1";
 const AGENT_USER_RESIZED_KEY = "betterme.agent.sidebar-user-resized.v1";
 export const AGENT_WIDTH_DEFAULT = 380;
@@ -79,7 +69,7 @@ function formatAgentResizeHud(width: number, snappedLabel: ResizeSnapLabel, view
   const suffix = snappedLabel ?? `${Math.round((width / safeViewport) * 100)}%`;
   return `${width}px · ${suffix}`;
 }
-export const useAgentSidebar = () => useContext(Context);
+export { useAgentSidebar };
 
 /** UI lifetime is separate from task lifetime. Stable portal targets never move on tab/route changes. */
 export function AgentSurface({ name, children }: { name: Surface; children: ReactNode }) {
@@ -499,15 +489,18 @@ export function AgentSidebarProvider({ children, understandingClient }: { childr
       </section>
       </div>
     </aside>
-    <AgentPetLauncher
-      ref={launcher}
-      open={open}
-      running={running}
-      deepThinking={deepThinking}
-      hasError={hasError}
-      completedCount={completedCount}
-      controlsId={id}
-      onOpen={() => show()}
-    />
+    {!(typeof window !== "undefined" && window.innerWidth > 0 && window.innerWidth <= 640) && (
+      <AgentPetLauncher
+        ref={launcher}
+        open={open}
+        running={running}
+        deepThinking={deepThinking}
+        hasError={hasError}
+        completedCount={completedCount}
+        snapshotReady={Boolean(snapshot)}
+        controlsId={id}
+        onOpen={() => show()}
+      />
+    )}
   </div></Context.Provider>;
 }

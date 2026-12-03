@@ -137,13 +137,22 @@ function CareerCoachSession({ workspaceKey, embedded = false, onOpenResume, mode
   const [resumeCandidate, setResumeCandidate] = useState<{request:CoachRequest;scope:string;task:CoachGuidanceTask;apply?:(next:CoachState,record:CoachRecord)=>CoachState}>();
   const [resumeConsent, setResumeConsent] = useState(false);
   const { state, ready, persistenceError, conflict, update, reload, clear, flush } = useCareerCoach(workspaceKey, repository);
-  const recovery = useWorkspaceRecovery(`coach-view:${workspaceKey}`, CoachViewRecoverySchema, initialCoachView);
+  const recovery = useWorkspaceRecovery(`coach-view:${workspaceKey}`, CoachViewRecoverySchema, () => ({
+    ...initialCoachView(),
+    ...(modeRequest ? { mode: modeRequest.mode } : {}),
+  }));
   const [mode, setMode] = useRecoveryField(recovery, "mode");
   const workspaceElement = useRef<HTMLElement>(null);
   useEffect(() => { workspaceElement.current?.scrollTo({ top: 0 }); }, [mode]);
   const modeRef = useRef(mode); modeRef.current = mode;
   const notifyMode = useRef(onModeChange); notifyMode.current = onModeChange;
-  useEffect(() => { notifyMode.current?.(mode); }, [mode]);
+  const lastHandledModeRequestId = useRef<number | undefined>(undefined);
+  useEffect(() => {
+    if (modeRequest && modeRequest.id !== lastHandledModeRequestId.current && modeRequest.mode !== mode && !requestRef.current.busy) {
+      return;
+    }
+    notifyMode.current?.(mode);
+  }, [mode, modeRequest]);
   const [shareResume, setShareResume] = useState(false);
   const [shareJob, setShareJob] = useState(false);
   const input = recovery.value.inputs[mode] ?? "";
@@ -165,6 +174,7 @@ function CareerCoachSession({ workspaceKey, embedded = false, onOpenResume, mode
   const applyingRef = useRef(false);
   useEffect(() => {
     if (!modeRequest) return;
+    lastHandledModeRequestId.current = modeRequest.id;
     if (requestRef.current.busy) { setNotice("当前任务仍在执行，未切换模式。请完成或停止后再选择任务。"); notifyMode.current?.(modeRef.current); return; }
     setMode(modeRequest.mode);
   }, [modeRequest, setMode]);

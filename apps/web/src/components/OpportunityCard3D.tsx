@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type PointerEvent } from "react";
+import { memo, useCallback, useEffect, useRef, useState, type PointerEvent } from "react";
 import { useReducedMotion } from "../lib/ui-preferences";
 import { ArrowUpRight, BookmarkX, Building2, CalendarClock, MapPin, RotateCcw } from "lucide-react";
 import type { Opportunity } from "../lib/opportunities";
@@ -29,7 +29,7 @@ type Props = {
 const TILT_LERP = 0.22;
 const TILT_EPSILON = 0.05;
 
-export function OpportunityCard3D({
+export const OpportunityCard3D = memo(function OpportunityCard3D({
   compact = false,
   featured = false,
   job,
@@ -282,4 +282,4 @@ export function OpportunityCard3D({
       </div>
     </article>
   );
-}
+});

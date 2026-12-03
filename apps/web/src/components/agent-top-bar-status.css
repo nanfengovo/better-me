@@ -33,18 +33,21 @@
 .agent-top-bar-chevron.is-open { transform: rotate(180deg); }
 
 .agent-status-dot-wrapper { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 10px; height: 10px; }
-.agent-status-dot { width: 7px; height: 7px; flex-shrink: 0; color: var(--ui-accent, #285b44); border-radius: 50%; background: currentColor; transition: color 160ms ease, background-color 160ms ease; }
-.agent-status-dot.dot-ready { color: var(--ui-accent, #285b44); animation: agentStatusPulse 2.2s infinite ease-out; }
-.agent-status-dot.dot-unconfigured { color: var(--ui-warning, #8b6327); animation: agentStatusPulse 2.2s infinite ease-out; }
-.agent-status-dot.dot-offline { color: var(--ui-danger, #a03f43); animation: agentStatusPulse 2.2s infinite ease-out; }
-.agent-status-dot.dot-probing { color: var(--ui-info, #315c9d); animation: agentStatusPulse 1.4s infinite ease-out; }
+.agent-status-dot { position: relative; width: 7px; height: 7px; flex-shrink: 0; color: var(--ui-accent, #285b44); border-radius: 50%; background: currentColor; transition: color 160ms ease, background-color 160ms ease; }
+.agent-status-dot::after { content: ""; position: absolute; inset: 0; border-radius: 50%; background: currentColor; opacity: 0; pointer-events: none; will-change: transform, opacity; }
+.agent-status-dot.dot-ready { color: var(--ui-accent, #285b44); }
+.agent-status-dot.dot-ready::after { animation: agentStatusPulse 2.4s infinite ease-out; }
+.agent-status-dot.dot-unconfigured { color: var(--ui-warning, #8b6327); }
+.agent-status-dot.dot-offline { color: var(--ui-danger, #a03f43); }
+.agent-status-dot.dot-probing { color: var(--ui-info, #315c9d); }
+.agent-status-dot.dot-probing::after { animation: agentStatusPulse 1.4s infinite ease-out; }
 .agent-status-spark { color: var(--ui-accent, #285b44); }
 .agent-status-spark-ready { animation: agentSparkle 2.4s ease-in-out infinite; }
 .agent-status-spark-unconfigured { color: var(--ui-warning, #8b6327); }
 .agent-status-spark-offline { color: var(--ui-danger, #a03f43); }
 .agent-status-spark-probing { color: var(--ui-info, #315c9d); animation: agentSparkle 1.2s ease-in-out infinite; }
 
-@keyframes agentStatusPulse { 0% { box-shadow: 0 0 0 0 currentColor; } 70% { box-shadow: 0 0 0 6px transparent; } 100% { box-shadow: 0 0 0 0 transparent; } }
+@keyframes agentStatusPulse { 0% { opacity: .45; transform: scale(1); } 70% { opacity: 0; transform: scale(2.4); } 100% { opacity: 0; transform: scale(2.4); } }
 @keyframes agentSparkle { 0%, 100% { opacity: .72; transform: rotate(0deg) scale(.94); } 50% { opacity: 1; transform: rotate(8deg) scale(1.08); } }
 
 .agent-pill-badge, .agent-dropdown-status-pill { display: inline-flex; align-items: center; gap: 4px; border-radius: 9999px; font-size: 9.5px; font-weight: 650; letter-spacing: .02em; }

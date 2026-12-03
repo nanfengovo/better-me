@@ -1,0 +1,1044 @@
+/* ==========================================================================
+   Target-Job Setup & Requirement Evidence Workbench Polish
+   Follows BetterMe Dual-Polarity Optical & Tactile Tokens (--ui-*, --bm-*)
+   Scroll-safe: zero backdrop-filter inside scrolling containers; explicit transitions.
+   ========================================================================== */
+
+@media screen {
+  /* ── 1. FactBase Context Ready Banner (Empty JD State) ── */
+  .advisor-factbase-banner {
+    border-radius: 14px;
+    border: 1px solid var(--ui-border);
+    background: color-mix(in srgb, var(--ui-surface-raised, var(--ui-surface)) 86%, var(--ui-canvas));
+    padding: 13px 15px;
+    display: grid;
+    gap: 10px;
+    box-shadow: var(--bm-highlight-top, inset 0 1px 0 rgba(255, 255, 255, 0.7));
+  }
+
+  .advisor-factbase-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 11.5px;
+  }
+
+  .advisor-factbase-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-weight: 620;
+    color: var(--ui-text);
+  }
+
+  .advisor-factbase-status svg {
+    color: var(--bm-emerald, #10b981);
+    flex-shrink: 0;
+  }
+
+  .advisor-factbase-meta {
+    display: inline-flex;
+    align-items: center;
+    height: 22px;
+    padding: 0 9px;
+    border-radius: 9999px;
+    border: 1px solid color-mix(in srgb, var(--ui-border) 85%, transparent);
+    background: var(--ui-surface);
+    color: var(--ui-text-muted);
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .advisor-factbase-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 7px;
+  }
+
+  .advisor-quick-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 30px;
+    padding: 0 12px;
+    border-radius: 9999px;
+    border: 1px solid var(--ui-border);
+    background: var(--ui-surface);
+    color: var(--ui-text-secondary);
+    font-family: var(--bm-font-ui, var(--font-sans));
+    font-size: 11.5px;
+    font-weight: 560;
+    line-height: 1;
+    cursor: pointer;
+    box-shadow: var(--bm-highlight-top, inset 0 1px 0 rgba(255, 255, 255, 0.7)), 0 1px 2px rgba(15, 23, 42, 0.03);
+    transition:
+      background-color 150ms cubic-bezier(0.23, 1, 0.32, 1),
+      border-color 150ms cubic-bezier(0.23, 1, 0.32, 1),
+      color 150ms cubic-bezier(0.23, 1, 0.32, 1),
+      transform 90ms ease-out;
+  }
+
+  .advisor-quick-chip[data-primary="true"] {
+    border-color: color-mix(in srgb, var(--ui-accent) 28%, var(--ui-border));
+    background: color-mix(in srgb, var(--ui-accent) 9%, var(--ui-surface));
+    color: var(--ui-accent);
+    font-weight: 600;
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .advisor-quick-chip:hover {
+      border-color: var(--ui-border-strong, var(--ui-accent));
+      background: var(--ui-surface-raised, var(--ui-hover));
+      color: var(--ui-text);
+    }
+
+    .advisor-quick-chip[data-primary="true"]:hover {
+      border-color: color-mix(in srgb, var(--ui-accent) 45%, var(--ui-border));
+      background: color-mix(in srgb, var(--ui-accent) 14%, var(--ui-surface));
+      color: var(--ui-accent);
+    }
+  }
+
+  .advisor-quick-chip:active:not(:disabled) {
+    transform: scale(0.97);
+  }
+
+  .advisor-quick-chip:focus-visible {
+    outline: none;
+    box-shadow: var(--bm-focus-ring);
+  }
+
+  /* ── 2. JD Textarea & Form Field Primitives ── */
+  .advisor-jd-section {
+    display: grid;
+    gap: 8px;
+  }
+
+  .advisor-field-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+
+  .advisor-field-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--ui-text);
+    letter-spacing: -0.005em;
+  }
+
+  .advisor-field-badge {
+    display: inline-flex;
+    align-items: center;
+    height: 19px;
+    padding: 0 7px;
+    border-radius: 9999px;
+    font-size: 10.5px;
+    font-weight: 560;
+    color: var(--ui-accent);
+    background: color-mix(in srgb, var(--ui-accent) 10%, var(--ui-surface));
+    border: 1px solid color-mix(in srgb, var(--ui-accent) 22%, transparent);
+  }
+
+  .advisor-field-badge[data-muted="true"] {
+    color: var(--ui-text-muted);
+    background: color-mix(in srgb, var(--ui-text) 5%, transparent);
+    border-color: transparent;
+  }
+
+  .advisor-char-pill {
+    display: inline-flex;
+    align-items: center;
+    height: 21px;
+    padding: 0 8px;
+    border-radius: 9999px;
+    background: color-mix(in srgb, var(--ui-text) 5%, transparent);
+    color: var(--ui-text-muted);
+    font-size: 11px;
+    font-weight: 540;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .advisor-source-pill {
+    display: inline-flex;
+    align-items: center;
+    height: 21px;
+    padding: 0 8px;
+    border-radius: 9999px;
+    border: 1px solid color-mix(in srgb, var(--bm-emerald, #10b981) 30%, transparent);
+    background: color-mix(in srgb, var(--bm-emerald, #10b981) 11%, var(--ui-surface));
+    color: var(--ui-text);
+    font-size: 11px;
+    font-weight: 560;
+  }
+
+  .advisor-jd-textarea,
+  .advisor-link-textarea,
+  .advisor-meta-input {
+    width: 100%;
+    border-radius: 12px;
+    border: 1px solid var(--ui-border);
+    background: var(--ui-input, var(--ui-surface));
+    color: var(--ui-text);
+    font-family: var(--bm-font-ui, var(--font-sans));
+    box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.03);
+    transition:
+      border-color 150ms cubic-bezier(0.23, 1, 0.32, 1),
+      box-shadow 150ms cubic-bezier(0.23, 1, 0.32, 1),
+      background-color 150ms cubic-bezier(0.23, 1, 0.32, 1);
+  }
+
+  .advisor-jd-textarea {
+    min-height: 116px;
+    padding: 12px 14px;
+    font-size: 13px;
+    line-height: 1.66;
+    resize: vertical;
+  }
+
+  .advisor-link-textarea {
+    padding: 9px 12px;
+    border-radius: 10px;
+    font-size: 12.5px;
+    line-height: 1.55;
+    resize: none;
+  }
+
+  .advisor-meta-input {
+    height: 38px;
+    padding: 0 12px;
+    border-radius: 10px;
+    font-size: 12.5px;
+    line-height: 36px;
+  }
+
+  .advisor-jd-textarea::placeholder,
+  .advisor-link-textarea::placeholder,
+  .advisor-meta-input::placeholder {
+    color: var(--ui-text-muted);
+    opacity: 0.78;
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .advisor-jd-textarea:hover:not(:focus),
+    .advisor-link-textarea:hover:not(:focus),
+    .advisor-meta-input:hover:not(:focus) {
+      border-color: var(--ui-border-strong, var(--ui-border));
+    }
+  }
+
+  .advisor-jd-textarea:focus,
+  .advisor-link-textarea:focus,
+  .advisor-meta-input:focus {
+    outline: none;
+    border-color: var(--ui-focus, var(--ui-accent));
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--ui-focus, var(--ui-accent)) 16%, transparent);
+  }
+
+  .advisor-link-detect-banner {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 10px 13px;
+    border-radius: 12px;
+    border: 1px solid color-mix(in srgb, var(--ui-accent) 26%, var(--ui-border));
+    background: color-mix(in srgb, var(--ui-accent) 8%, var(--ui-surface));
+    color: var(--ui-text);
+    font-size: 12px;
+  }
+
+  /* ── 3. Shared Disclosure Cards: RequirementEvidencePanel & AdvisorJobOptions ── */
+  details.requirement-evidence,
+  details.advisor-job-options {
+    border-radius: 14px;
+    border: 1px solid var(--ui-border);
+    background: color-mix(in srgb, var(--ui-surface) 96%, var(--ui-surface-raised, var(--ui-canvas)));
+    color: var(--ui-text);
+    padding: 0;
+    margin: 0;
+    overflow: hidden;
+    max-height: none;
+    box-shadow: var(--bm-highlight-top, inset 0 1px 0 rgba(255, 255, 255, 0.75)), 0 1px 2px rgba(15, 23, 42, 0.03);
+    transition:
+      border-color 180ms cubic-bezier(0.23, 1, 0.32, 1),
+      box-shadow 180ms cubic-bezier(0.23, 1, 0.32, 1);
+  }
+
+  /* Keep bounded height when RequirementEvidencePanel renders inside the compact active-job top bar */
+  .advisor-job-panel [data-global-advisor] details.requirement-evidence,
+  .advisor-job-panel .shrink-0 > details.requirement-evidence {
+    max-height: 48vh;
+    overflow-y: auto;
+  }
+
+  details.requirement-evidence[open],
+  details.advisor-job-options[open] {
+    border-color: color-mix(in srgb, var(--ui-border-strong, var(--ui-accent)) 52%, var(--ui-border));
+    box-shadow: var(--bm-highlight-top, inset 0 1px 0 rgba(255, 255, 255, 0.82)), 0 6px 18px -10px rgba(15, 23, 42, 0.09);
+  }
+
+  details.requirement-evidence > summary,
+  details.advisor-job-options > summary {
+    list-style: none;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    min-height: 48px;
+    padding: 10px 14px;
+    cursor: pointer;
+    user-select: none;
+    color: var(--ui-text);
+    font-size: 13px;
+    font-weight: 620;
+    letter-spacing: -0.01em;
+    transition: background-color 150ms cubic-bezier(0.23, 1, 0.32, 1);
+  }
+
+  details.requirement-evidence > summary::-webkit-details-marker,
+  details.advisor-job-options > summary::-webkit-details-marker,
+  .req-evidence-subdetails > summary::-webkit-details-marker {
+    display: none;
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    details.requirement-evidence > summary:hover,
+    details.advisor-job-options > summary:hover {
+      background: color-mix(in srgb, var(--ui-text) 3%, transparent);
+    }
+  }
+
+  details.requirement-evidence > summary:focus-visible,
+  details.advisor-job-options > summary:focus-visible,
+  .req-evidence-subdetails > summary:focus-visible {
+    outline: none;
+    box-shadow: inset 0 0 0 2px var(--ui-focus, var(--ui-accent));
+  }
+
+  .req-disclosure-lead {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+  }
+
+  .req-disclosure-icon {
+    width: 28px;
+    height: 28px;
+    border-radius: 8px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    background: color-mix(in srgb, var(--ui-accent) 11%, var(--ui-surface));
+    color: var(--ui-accent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ui-accent) 22%, transparent);
+  }
+
+  .req-disclosure-title-group {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 8px;
+    min-width: 0;
+  }
+
+  .req-disclosure-title {
+    font-size: 13px;
+    font-weight: 620;
+    color: var(--ui-text);
+    line-height: 1.3;
+  }
+
+  .req-disclosure-subtitle {
+    font-size: 11.5px;
+    font-weight: 480;
+    color: var(--ui-text-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 340px;
+  }
+
+  .req-disclosure-trail {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+
+  .req-disclosure-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 22px;
+    padding: 0 9px;
+    border-radius: 9999px;
+    border: 1px solid var(--ui-border);
+    background: var(--ui-surface);
+    color: var(--ui-text-secondary);
+    font-size: 11px;
+    font-weight: 560;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  .req-disclosure-pill[data-ready="true"] {
+    border-color: color-mix(in srgb, var(--bm-emerald, #10b981) 34%, transparent);
+    background: color-mix(in srgb, var(--bm-emerald, #10b981) 11%, var(--ui-surface));
+    color: var(--ui-text);
+  }
+
+  .req-disclosure-chevron {
+    width: 24px;
+    height: 24px;
+    border-radius: 9999px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--ui-text-muted);
+    background: color-mix(in srgb, var(--ui-text) 4%, transparent);
+    transition:
+      transform 180ms cubic-bezier(0.23, 1, 0.32, 1),
+      background-color 150ms cubic-bezier(0.23, 1, 0.32, 1),
+      color 150ms cubic-bezier(0.23, 1, 0.32, 1);
+  }
+
+  details.requirement-evidence[open] > summary .req-disclosure-chevron,
+  details.advisor-job-options[open] > summary .req-disclosure-chevron,
+  .req-evidence-subdetails[open] > summary .req-subdetails-chevron {
+    transform: rotate(180deg);
+    color: var(--ui-accent);
+    background: color-mix(in srgb, var(--ui-accent) 12%, transparent);
+  }
+
+  /* ── 4. RequirementEvidencePanel Interior ── */
+  .req-evidence-body {
+    padding: 14px 16px 16px;
+    border-top: 1px solid color-mix(in srgb, var(--ui-border) 72%, transparent);
+    display: grid;
+    gap: 13px;
+  }
+
+  .req-evidence-telemetry {
+    display: grid;
+    gap: 8px;
+    padding: 10px 12px;
+    border-radius: 11px;
+    border: 1px solid color-mix(in srgb, var(--ui-border) 78%, transparent);
+    background: color-mix(in srgb, var(--ui-surface-raised, var(--ui-canvas)) 72%, var(--ui-surface));
+  }
+
+  .req-evidence-summary-line {
+    margin: 0;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    font-size: 11.5px;
+    font-weight: 540;
+    color: var(--ui-text-secondary);
+    font-variant-numeric: tabular-nums;
+    line-height: 1.4;
+  }
+
+  .req-metric-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 22px;
+    padding: 0 8px;
+    border-radius: 9999px;
+    background: var(--ui-surface);
+    border: 1px solid color-mix(in srgb, var(--ui-border) 82%, transparent);
+    color: var(--ui-text);
+    font-weight: 560;
+  }
+
+  .req-metric-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 9999px;
+    flex-shrink: 0;
+    background: var(--ui-text-muted);
+  }
+
+  .req-metric-dot[data-tone="supported"] {
+    background: var(--bm-emerald, #10b981);
+  }
+
+  .req-metric-dot[data-tone="partial"] {
+    background: var(--bm-amber, #f59e0b);
+  }
+
+  .req-metric-sep {
+    color: var(--ui-text-muted);
+    opacity: 0.55;
+    font-size: 11px;
+  }
+
+  .req-evidence-meter {
+    height: 4px;
+    border-radius: 9999px;
+    background: color-mix(in srgb, var(--ui-text) 8%, transparent);
+    display: flex;
+    overflow: hidden;
+    gap: 1px;
+  }
+
+  .req-evidence-meter-seg {
+    height: 100%;
+    transition: width 220ms cubic-bezier(0.23, 1, 0.32, 1);
+  }
+
+  .req-evidence-meter-seg[data-tone="supported"] {
+    background: var(--bm-emerald, #10b981);
+  }
+
+  .req-evidence-meter-seg[data-tone="partial"] {
+    background: var(--bm-amber, #f59e0b);
+  }
+
+  /* Custom Single-Line Select Controls (No Wrapped Arrow!) */
+  .req-evidence-field {
+    display: grid;
+    gap: 6px;
+    margin: 0;
+  }
+
+  .req-evidence-field-label {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--ui-text-secondary);
+    line-height: 1.3;
+  }
+
+  .req-evidence-select-shell {
+    position: relative;
+    display: flex;
+    align-items: center;
+    width: 100%;
+    min-width: 0;
+  }
+
+  .requirement-evidence .req-evidence-select-shell select {
+    appearance: none;
+    -webkit-appearance: none;
+    margin: 0;
+    width: 100%;
+    max-width: 100%;
+    height: 38px;
+    padding: 0 36px 0 12px;
+    border-radius: 10px;
+    border: 1px solid var(--ui-border);
+    background: var(--ui-input, var(--ui-surface));
+    color: var(--ui-text);
+    font-family: var(--bm-font-ui, var(--font-sans));
+    font-size: 12.5px;
+    font-weight: 520;
+    line-height: 36px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    cursor: pointer;
+    box-shadow: var(--bm-highlight-top, inset 0 1px 0 rgba(255, 255, 255, 0.7)), 0 1px 2px rgba(15, 23, 42, 0.03);
+    transition:
+      border-color 150ms cubic-bezier(0.23, 1, 0.32, 1),
+      box-shadow 150ms cubic-bezier(0.23, 1, 0.32, 1),
+      background-color 150ms cubic-bezier(0.23, 1, 0.32, 1);
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .requirement-evidence .req-evidence-select-shell select:hover:not(:disabled) {
+      border-color: var(--ui-border-strong, var(--ui-accent));
+      background: var(--ui-surface);
+    }
+  }
+
+  .requirement-evidence .req-evidence-select-shell select:focus-visible {
+    outline: none;
+    border-color: var(--ui-focus, var(--ui-accent));
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--ui-focus, var(--ui-accent)) 16%, transparent);
+  }
+
+  .req-evidence-select-chevron {
+    position: absolute;
+    right: 11px;
+    top: 50%;
+    transform: translateY(-50%);
+    pointer-events: none;
+    color: var(--ui-text-muted);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  /* Selected Requirement Specimen & Next-Step Callout */
+  .req-evidence-callout {
+    border-radius: 11px;
+    border: 1px solid color-mix(in srgb, var(--ui-accent) 20%, var(--ui-border));
+    border-left: 3px solid var(--ui-accent);
+    background: color-mix(in srgb, var(--ui-accent) 4.5%, var(--ui-surface));
+    padding: 11px 13px;
+    display: grid;
+    gap: 8px;
+  }
+
+  .req-evidence-callout-quote {
+    margin: 0;
+    font-size: 13px;
+    font-weight: 580;
+    line-height: 1.56;
+    color: var(--ui-text);
+  }
+
+  .req-evidence-advice {
+    margin: 0;
+    padding-top: 7px;
+    border-top: 1px dashed color-mix(in srgb, var(--ui-border) 80%, transparent);
+    display: flex;
+    align-items: flex-start;
+    gap: 7px;
+    font-size: 12px;
+    line-height: 1.5;
+    color: var(--ui-text-secondary);
+  }
+
+  .req-evidence-advice svg {
+    margin-top: 2px;
+    flex-shrink: 0;
+    color: var(--ui-accent);
+  }
+
+  /* Active / Retest / Draft Evidence Cards */
+  .req-evidence-list {
+    display: grid;
+    gap: 8px;
+  }
+
+  .req-evidence-card {
+    border-radius: 11px;
+    border: 1px solid var(--ui-border);
+    background: var(--ui-surface);
+    padding: 11px 13px;
+    display: grid;
+    gap: 7px;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+  }
+
+  .req-evidence-card-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .req-evidence-card-head strong {
+    font-size: 12px;
+    font-weight: 620;
+    color: var(--ui-text);
+    line-height: 1.4;
+  }
+
+  .req-evidence-card-meta {
+    margin: 0;
+    font-size: 11.5px;
+    color: var(--ui-text-muted);
+    line-height: 1.45;
+  }
+
+  .req-evidence-card blockquote {
+    margin: 0;
+    padding: 7px 10px;
+    border-radius: 8px;
+    background: color-mix(in srgb, var(--ui-surface-raised, var(--ui-canvas)) 78%, var(--ui-surface));
+    border-left: 2px solid color-mix(in srgb, var(--ui-accent) 45%, var(--ui-border));
+    font-size: 12px;
+    line-height: 1.55;
+    color: var(--ui-text-secondary);
+  }
+
+  .req-evidence-card time {
+    font-size: 11px;
+    color: var(--ui-text-muted);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .req-evidence-draft {
+    border-radius: 11px;
+    border: 1px solid color-mix(in srgb, var(--ui-accent) 24%, var(--ui-border));
+    background: color-mix(in srgb, var(--ui-surface-raised, var(--ui-canvas)) 65%, var(--ui-surface));
+    padding: 12px 13px;
+    display: grid;
+    gap: 10px;
+  }
+
+  .req-evidence-draft-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .req-evidence-kind-tag {
+    display: inline-flex;
+    align-items: center;
+    height: 21px;
+    padding: 0 8px;
+    border-radius: 9999px;
+    background: color-mix(in srgb, var(--ui-accent) 10%, var(--ui-surface));
+    border: 1px solid color-mix(in srgb, var(--ui-accent) 22%, transparent);
+    color: var(--ui-accent);
+    font-size: 11px;
+    font-weight: 580;
+  }
+
+  .req-evidence-draft blockquote {
+    margin: 0;
+    font-size: 12.5px;
+    line-height: 1.58;
+    color: var(--ui-text);
+  }
+
+  /* Tactile Capsule Buttons inside Evidence & Job Options */
+  .req-evidence-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .req-evidence-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    height: 32px;
+    padding: 0 13px;
+    border-radius: 9999px;
+    border: 1px solid var(--ui-border);
+    background: var(--ui-surface);
+    color: var(--ui-text);
+    font-family: var(--bm-font-ui, var(--font-sans));
+    font-size: 12px;
+    font-weight: 570;
+    line-height: 1;
+    white-space: nowrap;
+    cursor: pointer;
+    box-shadow: var(--bm-highlight-top, inset 0 1px 0 rgba(255, 255, 255, 0.75)), 0 1px 2px rgba(15, 23, 42, 0.04);
+    transition:
+      background-color 150ms cubic-bezier(0.23, 1, 0.32, 1),
+      border-color 150ms cubic-bezier(0.23, 1, 0.32, 1),
+      color 150ms cubic-bezier(0.23, 1, 0.32, 1),
+      box-shadow 150ms cubic-bezier(0.23, 1, 0.32, 1),
+      transform 90ms ease-out;
+  }
+
+  .req-evidence-btn svg {
+    flex-shrink: 0;
+    color: var(--ui-text-secondary);
+  }
+
+  .req-evidence-btn[data-tone="primary"] {
+    border-color: color-mix(in srgb, var(--ui-accent) 34%, transparent);
+    background: color-mix(in srgb, var(--ui-accent) 12%, var(--ui-surface));
+    color: var(--ui-accent);
+    font-weight: 610;
+  }
+
+  .req-evidence-btn[data-tone="primary"] svg {
+    color: var(--ui-accent);
+  }
+
+  .req-evidence-btn[data-tone="subtle"] {
+    height: 26px;
+    padding: 0 10px;
+    font-size: 11.5px;
+    color: var(--ui-text-secondary);
+    background: transparent;
+    box-shadow: none;
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .req-evidence-btn:hover:not(:disabled) {
+      border-color: var(--ui-border-strong, var(--ui-accent));
+      background: var(--ui-surface-raised, var(--ui-hover));
+      box-shadow: var(--bm-highlight-top, inset 0 1px 0 rgba(255, 255, 255, 0.82)), 0 3px 8px rgba(15, 23, 42, 0.07);
+    }
+
+    .req-evidence-btn[data-tone="primary"]:hover:not(:disabled) {
+      border-color: color-mix(in srgb, var(--ui-accent) 52%, transparent);
+      background: color-mix(in srgb, var(--ui-accent) 18%, var(--ui-surface));
+    }
+
+    .req-evidence-btn[data-tone="subtle"]:hover:not(:disabled) {
+      border-color: color-mix(in srgb, var(--ui-danger, #e11d48) 35%, var(--ui-border));
+      background: color-mix(in srgb, var(--ui-danger, #e11d48) 8%, var(--ui-surface));
+      color: var(--ui-danger, #e11d48);
+      box-shadow: none;
+    }
+  }
+
+  .req-evidence-btn:active:not(:disabled) {
+    transform: scale(0.97);
+  }
+
+  .req-evidence-btn:disabled {
+    opacity: 0.46;
+    cursor: not-allowed;
+    box-shadow: none;
+  }
+
+  .req-evidence-btn:focus-visible {
+    outline: none;
+    box-shadow: var(--bm-focus-ring);
+  }
+
+  .req-evidence-empty-note {
+    margin: 0;
+    padding: 9px 12px;
+    border-radius: 10px;
+    border: 1px dashed var(--ui-border);
+    background: color-mix(in srgb, var(--ui-text) 2.5%, transparent);
+    font-size: 12px;
+    color: var(--ui-text-muted);
+  }
+
+  .req-evidence-error {
+    margin: 0;
+    padding: 9px 12px;
+    border-radius: 10px;
+    border: 1px solid var(--ui-danger-border, rgba(225, 29, 72, 0.32));
+    background: var(--ui-danger-soft, rgba(225, 29, 72, 0.08));
+    color: var(--ui-danger, #e11d48);
+    font-size: 12px;
+  }
+
+  /* Nested Historical / Previous Version Disclosures */
+  .req-evidence-subdetails {
+    border-top: 1px dashed color-mix(in srgb, var(--ui-border) 78%, transparent);
+    padding-top: 10px;
+  }
+
+  .req-evidence-subdetails > summary {
+    list-style: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    cursor: pointer;
+    font-size: 12px;
+    font-weight: 560;
+    color: var(--ui-text-secondary);
+    padding: 3px 6px;
+    margin-left: -6px;
+    border-radius: 7px;
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .req-evidence-subdetails > summary:hover {
+      color: var(--ui-text);
+      background: color-mix(in srgb, var(--ui-text) 4%, transparent);
+    }
+  }
+
+  .req-subdetails-chevron {
+    transition: transform 160ms cubic-bezier(0.23, 1, 0.32, 1);
+    color: var(--ui-text-muted);
+  }
+
+  .req-evidence-history-stack {
+    margin-top: 8px;
+    display: grid;
+    gap: 8px;
+  }
+
+  /* ── 5. Advisor Job Options (岗位字段与来源导入) Interior ── */
+  .advisor-job-options-body {
+    padding: 14px 16px 16px;
+    border-top: 1px solid color-mix(in srgb, var(--ui-border) 72%, transparent);
+    display: grid;
+    gap: 14px;
+  }
+
+  details.advisor-job-options[open] > .advisor-job-options-body {
+    margin-top: 0;
+  }
+
+  .advisor-job-options-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+
+  .advisor-job-options-hint {
+    margin: 0;
+    font-size: 12px;
+    color: var(--ui-text-muted);
+    line-height: 1.45;
+  }
+
+  .advisor-link-import-card {
+    border-radius: 12px;
+    border: 1px solid color-mix(in srgb, var(--ui-border) 88%, transparent);
+    background: color-mix(in srgb, var(--ui-surface-raised, var(--ui-canvas)) 74%, var(--ui-surface));
+    padding: 12px 14px;
+    display: grid;
+    gap: 10px;
+  }
+
+  .advisor-paste-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 25px;
+    padding: 0 9px;
+    border-radius: 9999px;
+    border: 1px solid var(--ui-border);
+    background: var(--ui-surface);
+    color: var(--ui-text-secondary);
+    font-size: 11px;
+    font-weight: 560;
+    cursor: pointer;
+    transition:
+      background-color 150ms cubic-bezier(0.23, 1, 0.32, 1),
+      border-color 150ms cubic-bezier(0.23, 1, 0.32, 1),
+      color 150ms cubic-bezier(0.23, 1, 0.32, 1),
+      transform 90ms ease-out;
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .advisor-paste-btn:hover {
+      border-color: var(--ui-border-strong, var(--ui-accent));
+      color: var(--ui-text);
+      background: var(--ui-surface-raised, var(--ui-hover));
+    }
+  }
+
+  .advisor-paste-btn:active {
+    transform: scale(0.97);
+  }
+
+  .advisor-meta-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+
+  @media (max-width: 640px) {
+    .advisor-meta-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .req-disclosure-subtitle {
+      max-width: 100%;
+      white-space: normal;
+    }
+    details.requirement-evidence > summary,
+    details.advisor-job-options > summary {
+      padding: 10px 12px;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .req-evidence-body,
+    .advisor-job-options-body {
+      padding: 12px;
+    }
+    .advisor-setup-footer {
+      padding: 10px 12px;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .advisor-jd-textarea,
+    .advisor-link-textarea,
+    .advisor-meta-input,
+    .requirement-evidence .req-evidence-select-shell select {
+      font-size: 16px;
+    }
+    .advisor-quick-chip,
+    .req-evidence-btn {
+      min-height: 36px;
+      height: auto;
+      padding: 6px 12px;
+      white-space: normal;
+      text-align: left;
+    }
+  }
+
+  /* ── 6. Sticky Setup Footer & Keycap Shortcut Hint ── */
+  .advisor-setup-footer {
+    background: color-mix(in srgb, var(--ui-surface-raised, var(--ui-surface)) 92%, var(--ui-canvas));
+    border-top: 1px solid var(--ui-border);
+    padding: 12px 20px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+
+  .advisor-shortcut-hint {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11.5px;
+    color: var(--ui-text-muted);
+  }
+
+  .advisor-shortcut-hint svg {
+    color: var(--ui-accent);
+    flex-shrink: 0;
+  }
+
+  .advisor-kbd {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 20px;
+    height: 20px;
+    padding: 0 5px;
+    border-radius: 5px;
+    border: 1px solid var(--ui-border);
+    background: var(--ui-surface);
+    color: var(--ui-text-secondary);
+    font-family: var(--bm-font-ui, var(--font-sans));
+    font-size: 10.5px;
+    font-weight: 600;
+    line-height: 1;
+    box-shadow: 0 1px 0 var(--ui-border);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .advisor-quick-chip,
+    .advisor-jd-textarea,
+    .advisor-link-textarea,
+    .advisor-meta-input,
+    details.requirement-evidence,
+    details.advisor-job-options,
+    details.requirement-evidence > summary,
+    details.advisor-job-options > summary,
+    .req-disclosure-chevron,
+    .req-evidence-meter-seg,
+    .requirement-evidence .req-evidence-select-shell select,
+    .req-evidence-btn,
+    .req-subdetails-chevron,
+    .advisor-paste-btn {
+      transition: none !important;
+    }
+
+    .advisor-quick-chip:active:not(:disabled),
+    .req-evidence-btn:active:not(:disabled),
+    .advisor-paste-btn:active {
+      transform: none !important;
+    }
+  }
+}

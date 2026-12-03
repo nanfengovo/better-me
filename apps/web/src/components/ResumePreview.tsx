@@ -1,6 +1,6 @@
 import { downloadResumeMarkdown } from "../lib/resume-markdown-download";
 import { useUiPreferences } from "../lib/ui-preferences";
-import { memo, useState, useRef, useLayoutEffect, useEffect, useCallback, useId, useMemo } from "react";
+import { memo, useState, useRef, useLayoutEffect, useEffect, useCallback, useId, useMemo, useDeferredValue } from "react";
 import { projectResume, projectedResumeToMarkdown, projectedResumeToRenderCvYaml, type FactBase, type ProjectedResume, type ResumeView } from "@better-me/core";
 import { buildEnglishAtsChecklist } from "../lib/ats-diagnostics";
 import { isAtsEnglishPreset } from "../lib/ats-english-preset";
@@ -9,10 +9,12 @@ import { AtsEnglishChecklist } from "./resume/AtsEnglishChecklist";
 import { getResumePrintCss } from "../lib/resume-print";
 import { canExportDocxPhoto, projectedResumeToDocx } from "../lib/docx-export";
 import { Printer, FileDown, FileText, FileCode2, Image, Copy, Check, Layout, ZoomIn, ZoomOut, User, Maximize2, ScanLine, HelpCircle, FileSearch, Scissors, X } from "lucide-react";
-import { Button, SegmentedControl, SelectMenu, SplitButton, type SplitButtonMenuEntry } from "../design-system";
+import { Button, SegmentedControl, SplitButton, type SplitButtonMenuEntry } from "../design-system";
 import { useAnimatedPresence } from "../lib/useAnimatedPresence";
-import { RESUME_TEMPLATES, resolveResumeTemplate, ResumeTemplate } from "./ResumeTemplate";
-import { getTemplateUiMetadata, TEMPLATE_SOURCES } from "./template-catalog";
+import { resolveResumeTemplate, ResumeTemplate } from "./ResumeTemplate";
+import { getTemplateUiMetadata } from "./template-catalog";
+import { ResumeTemplatePicker } from "./ResumeTemplatePicker";
+import { ExportCompliancePrecheckPopover } from "./ExportCompliancePrecheckPopover";
 import { getFitPreviewZoom, getPreviewScrollTop, resolvePreviewAnchor, type PreviewFollowChannel, type PreviewFollowTarget } from "../lib/preview-follow";
 import "../design-system/tokens.css";
 import "../design-system/primitives.css";
@@ -98,10 +100,14 @@ export const ResumePreview = memo(function ResumePreview({ resume, onTemplateCha
     else setLocalShowAvatar((value) => !value);
   }
   const templateId = resolveResumeTemplate(resume.templateId);
-  const template = getTemplateUiMetadata(templateId, locale);
+  const template = useMemo(() => getTemplateUiMetadata(templateId, locale), [templateId, locale]);
   const isAts = templateId === "en-ats";
   const hasExportablePhoto = useMemo(() => !isAts && showAvatar && canExportDocxPhoto(resume.profile.avatarUrl),
     [isAts, showAvatar, resume.profile.avatarUrl]);
+  const resumeRef = useRef(resume);
+  resumeRef.current = resume;
+  const viewRef = useRef(view);
+  viewRef.current = view;
   const measureSheetHeight = useCallback(() => {
     const sheet = paperRef.current?.querySelector<HTMLElement>(".resume-sheet") ?? paperRef.current;
     return sheet ? (sheet.scrollHeight || sheet.offsetHeight) : 0;
@@ -110,10 +116,13 @@ export const ResumePreview = memo(function ResumePreview({ resume, onTemplateCha
   useLayoutEffect(() => {
     if (previewMode !== "visual") return;
     const measure = () => {
+      if (paperRef.current?.closest("[hidden]")) return;
       const height = measureSheetHeight();
       if (height > 0) {
-        setExactPages(Math.max(0.1, height / A4_PAGE_HEIGHT_PX));
-        setPageCount(Math.max(1, Math.ceil((height - 10) / A4_PAGE_HEIGHT_PX)));
+        const nextExact = Math.max(0.1, height / A4_PAGE_HEIGHT_PX);
+        const nextCount = Math.max(1, Math.ceil((height - 10) / A4_PAGE_HEIGHT_PX));
+        setExactPages(prev => (Math.abs(prev - nextExact) < 0.001 ? prev : nextExact));
+        setPageCount(prev => (prev === nextCount ? prev : nextCount));
       }
     };
     measure();
@@ -123,7 +132,19 @@ export const ResumePreview = memo(function ResumePreview({ resume, onTemplateCha
     const sheet = paperRef.current.querySelector<HTMLElement>(".resume-sheet");
     if (sheet) observer.observe(sheet);
     return () => observer.disconnect();
-  }, [previewMode, resume, templateId, showAvatar, measureSheetHeight]);
+  }, [previewMode, templateId, showAvatar, measureSheetHeight]);
+
+  useLayoutEffect(() => {
+    if (previewMode !== "visual" || typeof ResizeObserver !== "undefined") return;
+    if (paperRef.current?.closest("[hidden]")) return;
+    const height = measureSheetHeight();
+    if (height > 0) {
+      const nextExact = Math.max(0.1, height / A4_PAGE_HEIGHT_PX);
+      const nextCount = Math.max(1, Math.ceil((height - 10) / A4_PAGE_HEIGHT_PX));
+      setExactPages(prev => (Math.abs(prev - nextExact) < 0.001 ? prev : nextExact));
+      setPageCount(prev => (prev === nextCount ? prev : nextCount));
+    }
+  }, [previewMode, resume, measureSheetHeight]);
 
   const updateFitWidth = useCallback(() => {
     const canvas = canvasRef.current;
@@ -186,13 +207,46 @@ export const ResumePreview = memo(function ResumePreview({ resume, onTemplateCha
     });
   }, [followChannel, followCurrentTarget, translationReveal]);
 
+  const typingFollowRafRef = useRef(0);
+  const prevFollowLayoutKeyRef = useRef<{
+    zoom: number;
+    showAvatar: boolean;
+    translationReveal: Props["translationReveal"];
+  } | null>(null);
+
+  useEffect(() => () => {
+    if (typingFollowRafRef.current) cancelAnimationFrame(typingFollowRafRef.current);
+  }, []);
+
   useLayoutEffect(() => {
     const activeTarget = followTarget !== undefined ? followTarget : (followChannel ? followChannel.get() : null);
-    if (previousTargetRef.current !== activeTarget) {
+    const targetChanged = previousTargetRef.current !== activeTarget;
+    if (targetChanged) {
       previousTargetRef.current = activeTarget;
       manualPreviewRef.current = false;
     }
-    if (!translationReveal || translationReveal.requestId === revealedRequestRef.current) followCurrentTarget(activeTarget);
+    const prevLayout = prevFollowLayoutKeyRef.current;
+    const layoutChanged =
+      !prevLayout ||
+      prevLayout.zoom !== zoom ||
+      prevLayout.showAvatar !== showAvatar ||
+      prevLayout.translationReveal !== translationReveal;
+    prevFollowLayoutKeyRef.current = { zoom, showAvatar, translationReveal };
+
+    if (!translationReveal || translationReveal.requestId === revealedRequestRef.current) {
+      if (targetChanged || layoutChanged || typeof requestAnimationFrame !== "function") {
+        if (typingFollowRafRef.current) {
+          cancelAnimationFrame(typingFollowRafRef.current);
+          typingFollowRafRef.current = 0;
+        }
+        followCurrentTarget(activeTarget);
+      } else if (!typingFollowRafRef.current) {
+        typingFollowRafRef.current = requestAnimationFrame(() => {
+          typingFollowRafRef.current = 0;
+          followCurrentTarget(activeTarget);
+        });
+      }
+    }
   }, [followTarget, followChannel, followCurrentTarget, resume, zoom, showAvatar, translationReveal]);
 
   useLayoutEffect(() => {
@@ -390,37 +444,39 @@ export const ResumePreview = memo(function ResumePreview({ resume, onTemplateCha
     highlightedRef.current = null;
   }
 
-  async function handleCopyMarkdown() {
+  const handleCopyMarkdown = useCallback(async () => {
     try {
-      await navigator.clipboard.writeText(projectedResumeToMarkdown(resume));
+      await navigator.clipboard.writeText(projectedResumeToMarkdown(resumeRef.current));
       setCopied(true);
       setCopyError("");
       setTimeout(() => setCopied(false), 2000);
     } catch {
       setCopyError(t("复制失败，请使用「下载 MD」保存文件。", "Copy failed. Use Download MD to save the file."));
     }
-  }
+  }, [t]);
 
-  function handleDownloadMarkdown() {
-    downloadResumeMarkdown(resume, view?.careerTaskReceipt ? view.name : undefined);
-  }
+  const handleDownloadMarkdown = useCallback(() => {
+    const curView = viewRef.current;
+    downloadResumeMarkdown(resumeRef.current, curView?.careerTaskReceipt ? curView.name : undefined);
+  }, []);
 
-  function handleRenderCvExport() {
+  const handleRenderCvExport = useCallback(() => {
+    const curResume = resumeRef.current;
     try {
-      const result = projectedResumeToRenderCvYaml(resume);
+      const result = projectedResumeToRenderCvYaml(curResume);
       const url = URL.createObjectURL(new Blob([result.yaml], { type: "application/yaml;charset=utf-8" }));
-      const link = document.createElement("a"); link.href = url; link.download = `better-me-rendercv-${resume.locale}.yaml`; link.click();
+      const link = document.createElement("a"); link.href = url; link.download = `better-me-rendercv-${curResume.locale}.yaml`; link.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
-      setExportNotes([t(`已导出 RenderCV ${result.targetVersion} YAML；需在本地 RenderCV 中渲染。`, `Exported RenderCV ${result.targetVersion} YAML; render it with local RenderCV.`), ...(resume.themeId ? [t("RenderCV 使用自身的主题与字体设置；本次 YAML 不复现所选简历主题。保留纸面风格请导出 PDF。", "RenderCV uses its own theme and font settings. This YAML does not reproduce the selected resume theme. Export PDF to keep the paper styling.")] : []), ...result.diagnostics.map((item) => item.message)]);
+      setExportNotes([t(`已导出 RenderCV ${result.targetVersion} YAML；需在本地 RenderCV 中渲染。`, `Exported RenderCV ${result.targetVersion} YAML; render it with local RenderCV.`), ...(curResume.themeId ? [t("RenderCV 使用自身的主题与字体设置；本次 YAML 不复现所选简历主题。保留纸面风格请导出 PDF。", "RenderCV uses its own theme and font settings. This YAML does not reproduce the selected resume theme. Export PDF to keep the paper styling.")] : []), ...result.diagnostics.map((item) => item.message)]);
     } catch (err) { setCopyError(err instanceof Error ? err.message : t("RenderCV 导出失败。", "RenderCV export failed.")); }
-  }
+  }, [t]);
 
-  async function handleDocxExport(includePhoto: boolean) {
+  const handleDocxExport = useCallback(async (includePhoto: boolean) => {
     if (docxExporting) return;
     setDocxExporting(true);
     setCopyError("");
     try {
-      const result = await projectedResumeToDocx(resume, { includePhoto: includePhoto && hasExportablePhoto });
+      const result = await projectedResumeToDocx(resumeRef.current, { includePhoto: includePhoto && hasExportablePhoto });
       const url = URL.createObjectURL(result.blob);
       const link = document.createElement("a");
       link.href = url;
@@ -435,7 +491,56 @@ export const ResumePreview = memo(function ResumePreview({ resume, onTemplateCha
     } finally {
       setDocxExporting(false);
     }
-  }
+  }, [docxExporting, hasExportablePhoto, t]);
+
+  const exportMenuItems = useMemo<SplitButtonMenuEntry[]>(
+    () => [
+      {
+        id: "docx",
+        label: docxExporting ? t("正在生成 DOCX…", "Creating DOCX…") : t("下载 DOCX", "Download DOCX"),
+        description: t("可编辑文档 · 无照片", "Editable document · no photo"),
+        badge: ".docx",
+        icon: <FileText size={15} />,
+        disabled: docxExporting,
+        busy: docxExporting,
+        onSelect: () => { void handleDocxExport(false); },
+      },
+      ...(hasExportablePhoto ? [{
+        id: "docx-photo",
+        label: t("下载带照片的 DOCX", "Download photo DOCX"),
+        description: t("包含预览中的本地照片", "Includes the local photo shown in preview"),
+        badge: ".docx",
+        icon: <Image size={15} />,
+        disabled: docxExporting,
+        onSelect: () => { void handleDocxExport(true); },
+      }] : []),
+      {
+        id: "copy-md",
+        label: copied ? t("已复制 MD", "MD copied") : t("复制 MD", "Copy MD"),
+        description: t("复制为 Markdown", "Copy as Markdown"),
+        icon: copied ? <Check size={15} /> : <Copy size={15} />,
+        onSelect: () => { void handleCopyMarkdown(); },
+      },
+      {
+        id: "download-md",
+        label: t("下载 MD", "Download MD"),
+        description: t("纯文本与基本格式", "Text and basic formatting"),
+        badge: ".md",
+        icon: <FileDown size={15} />,
+        onSelect: handleDownloadMarkdown,
+      },
+      { kind: "divider", id: "rendercv-divider" },
+      {
+        id: "rendercv",
+        label: t("导出 RenderCV YAML", "Export RenderCV YAML"),
+        description: t("用于本地 RenderCV", "For local RenderCV"),
+        badge: ".yaml",
+        icon: <FileCode2 size={15} />,
+        onSelect: handleRenderCvExport,
+      },
+    ],
+    [copied, docxExporting, handleCopyMarkdown, handleDocxExport, handleDownloadMarkdown, handleRenderCvExport, hasExportablePhoto, t],
+  );
 
   async function handlePdfExport() {
     const desktopPdf = window.desktopApi?.exportPdf;
@@ -462,14 +567,8 @@ export const ResumePreview = memo(function ResumePreview({ resume, onTemplateCha
     }
   }
 
-  const printCss = useMemo(() => getResumePrintCss(resume), [resume]);
-  const templateGroups = useMemo(() => TEMPLATE_SOURCES.map((source) => ({
-    label: source[locale],
-    options: RESUME_TEMPLATES.filter((item) => item.source === source.id).map((item) => ({
-      value: item.id,
-      label: getTemplateUiMetadata(item.id, locale).name,
-    })),
-  })), [locale]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const printCss = useMemo(() => getResumePrintCss(resume), [resume.templateId, resume.themeId, resume.layout, resume.locale]);
   const atsSnapshot = useMemo(() => {
     if (previewMode !== "ats") return null;
     const plain = toAtsPlainText(projectedResumeToMarkdown(resume));
@@ -479,23 +578,25 @@ export const ResumePreview = memo(function ResumePreview({ resume, onTemplateCha
     return { plain, charCount, expCount, claimCount };
   }, [previewMode, resume]);
 
+  const deferredChecklistResume = useDeferredValue(resume);
+  const deferredChecklistFactBase = useDeferredValue(factBase);
   const atsEnglishChecklistState = useMemo(() => {
     if (!view || !isAtsEnglishPreset(view)) return null;
     const englishResume =
-      factBase && resume.locale !== "en"
-        ? projectResume(factBase, { ...view, locale: "en" })
-        : resume;
+      deferredChecklistFactBase && deferredChecklistResume.locale !== "en"
+        ? projectResume(deferredChecklistFactBase, { ...view, locale: "en" })
+        : deferredChecklistResume;
     const markdown = projectedResumeToMarkdown(englishResume);
     const plainText = toAtsPlainText(markdown);
     const hasEmbeddedImage = /!\[[^\]]*\]\([^)]*\)/i.test(markdown);
-    const translationFields = factBase ? resumeTranslationFields(factBase, view) : null;
+    const translationFields = deferredChecklistFactBase ? resumeTranslationFields(deferredChecklistFactBase, view) : null;
     const missingTranslationCount = translationFields
       ? translationFields.filter(needsResumeTranslation).length
       : 0;
     const checklist = buildEnglishAtsChecklist({
       resumeText: plainText,
       templateId,
-      hasPhoto: Boolean(resume.profile.avatarUrl) || hasEmbeddedImage,
+      hasPhoto: Boolean(deferredChecklistResume.profile.avatarUrl) || hasEmbeddedImage,
       photoVisibility: view.profileVisibility?.photo,
       locale: view.locale,
       translationStats: translationFields
@@ -505,7 +606,7 @@ export const ResumePreview = memo(function ResumePreview({ resume, onTemplateCha
       targetRole: englishResume.profile.targetRoles[0] ?? englishResume.profile.headline,
     });
     return { checklist, missingTranslationCount };
-  }, [view, factBase, resume, templateId, targetJdText]);
+  }, [view, deferredChecklistFactBase, deferredChecklistResume, templateId, targetJdText]);
 
   return (
     <section className="resume-preview flex min-h-0 flex-col overflow-hidden" aria-label={t("简历预览", "Resume preview")}>
@@ -514,11 +615,9 @@ export const ResumePreview = memo(function ResumePreview({ resume, onTemplateCha
         <div className="preview-toolbar-main">
           <div className="preview-template-control">
             <label htmlFor="resume-template"><Layout size={15} aria-hidden="true" />{t("模板", "Template")}</label>
-            <SelectMenu
+            <ResumeTemplatePicker
               id="resume-template"
-              ariaLabel={t("选择简历模板", "Select resume template")}
               value={templateId}
-              groups={templateGroups}
               onChange={(nextId) => {
                 if (onTemplateChange) onTemplateChange(nextId);
                 else if (view && onViewChange) onViewChange({ ...view, templateId: nextId, updatedAt: new Date().toISOString() });
@@ -535,6 +634,7 @@ export const ResumePreview = memo(function ResumePreview({ resume, onTemplateCha
             )}
           </div>
           <div className="preview-export-actions">
+            <ExportCompliancePrecheckPopover resume={resume} />
             <div className="preview-help" ref={helpRef} onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node)) setIsHelpOpen(false); }}>
               <Button ref={helpTriggerRef} variant="ghost" size="sm" iconOnly className="preview-icon-button" aria-label={t("预览与导出说明", "Preview and export information")} aria-expanded={isHelpOpen} aria-controls={helpId} onClick={() => setIsHelpOpen((value) => !value)}><HelpCircle size={15} /></Button>
               {helpPresence.mounted && (
@@ -567,51 +667,7 @@ export const ResumePreview = memo(function ResumePreview({ resume, onTemplateCha
               onPrimaryClick={() => { setIsHelpOpen(false); void handlePdfExport(); }}
               menuLabel={t("更多导出格式", "More export formats")}
               menuHeading={t("其他格式", "Other formats")}
-              items={[
-                {
-                  id: "docx",
-                  label: docxExporting ? t("正在生成 DOCX…", "Creating DOCX…") : t("下载 DOCX", "Download DOCX"),
-                  description: t("可编辑文档 · 无照片", "Editable document · no photo"),
-                  badge: ".docx",
-                  icon: <FileText size={15} />,
-                  disabled: docxExporting,
-                  busy: docxExporting,
-                  onSelect: () => { void handleDocxExport(false); },
-                },
-                ...(hasExportablePhoto ? [{
-                  id: "docx-photo",
-                  label: t("下载带照片的 DOCX", "Download photo DOCX"),
-                  description: t("包含预览中的本地照片", "Includes the local photo shown in preview"),
-                  badge: ".docx",
-                  icon: <Image size={15} />,
-                  disabled: docxExporting,
-                  onSelect: () => { void handleDocxExport(true); },
-                }] : []),
-                {
-                  id: "copy-md",
-                  label: copied ? t("已复制 MD", "MD copied") : t("复制 MD", "Copy MD"),
-                  description: t("复制为 Markdown", "Copy as Markdown"),
-                  icon: copied ? <Check size={15} /> : <Copy size={15} />,
-                  onSelect: () => { void handleCopyMarkdown(); },
-                },
-                {
-                  id: "download-md",
-                  label: t("下载 MD", "Download MD"),
-                  description: t("纯文本与基本格式", "Text and basic formatting"),
-                  badge: ".md",
-                  icon: <FileDown size={15} />,
-                  onSelect: handleDownloadMarkdown,
-                },
-                { kind: "divider", id: "rendercv-divider" },
-                {
-                  id: "rendercv",
-                  label: t("导出 RenderCV YAML", "Export RenderCV YAML"),
-                  description: t("用于本地 RenderCV", "For local RenderCV"),
-                  badge: ".yaml",
-                  icon: <FileCode2 size={15} />,
-                  onSelect: handleRenderCvExport,
-                },
-              ] satisfies SplitButtonMenuEntry[]}
+              items={exportMenuItems}
             />
           </div>
         </div>

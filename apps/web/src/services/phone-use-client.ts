@@ -1,7 +1,9 @@
+import { LlmConfigSchema } from "@better-me/core";
 import { DEFAULT_ATLAS_ENDPOINT, readAtlasConnectionSession } from "../components/atlas/connection-session";
 import { ATLAS_DEV_JOB_INDEX_PATH, parseDevJobIndexBootstrap } from "../components/atlas/dev-index-bootstrap";
 import { atlasAuthHeaders, atlasPreviewOrigin, currentAtlasPageOrigin, isAtlasSessionAuth } from "../components/atlas/preview-origin";
-import { agentOrigin, ownedFetch } from "../lib/identity";
+import { agentOrigin, ownedFetch, privateStorage } from "../lib/identity";
+import { upgradeGeminiDefault } from "../lib/llm-config";
 import { SESSION_AUTH_TOKEN, readRuntimeConnection } from "../lib/runtime-connection";
 import { AGENT_HOST_DEV_TOKEN } from "./vork-client";
 
@@ -26,7 +28,9 @@ export type PhoneAppDiscoveryMethod =
   | "adb-pm"
   | "foreground-ocr"
   | "homescreen-ocr"
+  | "homescreen-vlm"
   | "ios-spotlight"
+  | "spotlight-vlm"
   | "none";
 
 export type PhoneScreenState =
@@ -132,6 +136,13 @@ export interface PhoneCollectedJob {
   tapCenter?: [number, number];
 }
 
+export interface PhoneVisionModelSettings {
+  provider?: "openai-compatible" | "gemini" | "ollama" | "custom";
+  baseUrl?: string;
+  model: string;
+  apiKey?: string;
+}
+
 export interface PhoneUseStatus {
   ok: boolean;
   platform: string;
@@ -139,6 +150,8 @@ export interface PhoneUseStatus {
   appleVisionAvailable: boolean;
   opencvAvailable: boolean;
   opencvVersion?: string | null;
+  visionModelAvailable?: boolean;
+  visionModelName?: string | null;
   ready: boolean;
   permissions?: {
     screenRecording?: "granted" | "denied" | "unknown";
@@ -475,12 +488,44 @@ function normalizeDiscoveryMethod(raw: unknown): PhoneAppDiscoveryMethod {
     raw === "adb-pm" ||
     raw === "foreground-ocr" ||
     raw === "homescreen-ocr" ||
+    raw === "homescreen-vlm" ||
     raw === "ios-spotlight" ||
+    raw === "spotlight-vlm" ||
     raw === "none"
   ) {
     return raw;
   }
   return "none";
+}
+
+function readOptionalVisionModelSettings(): PhoneVisionModelSettings | undefined {
+  if (typeof window === "undefined") return undefined;
+  try {
+    const raw = privateStorage.getItem("better-me:llm-config");
+    if (!raw) return undefined;
+    const parsed = LlmConfigSchema.safeParse(JSON.parse(raw));
+    if (!parsed.success) return undefined;
+    const cfg = upgradeGeminiDefault(parsed.data);
+    const model = cfg.model?.trim();
+    if (!model) return undefined;
+    if (/^(?:deepseek-chat|deepseek-reasoner|deepseek-coder|qwen2\.5:(?!vl)|llama3)/i.test(model)) {
+      return undefined;
+    }
+    if (cfg.baseUrl && /^https:\/\/api\.deepseek\.com/i.test(cfg.baseUrl.trim())) {
+      return undefined;
+    }
+    if (cfg.provider !== "ollama" && !cfg.apiKey?.trim()) {
+      return undefined;
+    }
+    return {
+      ...(cfg.provider ? { provider: cfg.provider } : {}),
+      ...(cfg.baseUrl?.trim() ? { baseUrl: cfg.baseUrl.trim() } : {}),
+      model,
+      ...(cfg.apiKey?.trim() ? { apiKey: cfg.apiKey.trim() } : {}),
+    };
+  } catch {
+    return undefined;
+  }
 }
 
 function normalizeActionTrace(raw: unknown): PhoneActionTraceEntry[] {
@@ -854,7 +899,7 @@ export async function fetchPhoneUseStatus(
     `${agentOrigin()}/api/v1/agent/phone-use/status`,
     {
       headers: agentAuthHeader(),
-      signal: combineTimeout(4500, signal),
+      signal: combineTimeout(12_000, signal),
     },
     fetcher,
   );
@@ -876,6 +921,8 @@ export async function fetchPhoneUseStatus(
     appleVisionAvailable: Boolean(body.appleVisionAvailable),
     opencvAvailable: Boolean(body.opencvAvailable),
     opencvVersion: typeof body.opencvVersion === "string" ? body.opencvVersion : null,
+    visionModelAvailable: Boolean(body.visionModelAvailable),
+    visionModelName: typeof body.visionModelName === "string" ? body.visionModelName : null,
     ready: Boolean(body.ready),
     permissions: body.permissions,
     ...(discoveredApps !== undefined ? { discoveredApps } : {}),
@@ -931,24 +978,41 @@ export async function observePhoneScreen(
   };
 }
 
+function formatClientNetworkError(err: unknown, fallbackZh: string): Error {
+  if (err instanceof Error) {
+    if (err.name === "TimeoutError" || /signal timed out|aborted due to timeout/i.test(err.message)) {
+      return new Error(`${fallbackZh}（操作耗时超过上限，请确认手机已解锁停留在桌面或目标 App 后重试）`);
+    }
+    return err;
+  }
+  return new Error(fallbackZh);
+}
+
 export async function discoverPhoneApps(
   options: PhoneAppDiscoveryRequest = {},
   signal?: AbortSignal,
   fetcher?: typeof fetch,
 ): Promise<PhoneAppDiscoveryResult> {
-  const res = await ownedFetch(
-    `${agentOrigin()}/api/v1/agent/phone-use/apps/discover`,
-    {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        ...agentAuthHeader(),
+  const visionModel = readOptionalVisionModelSettings();
+  const payload = visionModel ? { ...options, visionModel } : options;
+  let res: Response;
+  try {
+    res = await ownedFetch(
+      `${agentOrigin()}/api/v1/agent/phone-use/apps/discover`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...agentAuthHeader(),
+        },
+        body: JSON.stringify(payload),
+        signal: combineTimeout(75_000, signal),
       },
-      body: JSON.stringify(options),
-      signal: combineTimeout(60_000, signal),
-    },
-    fetcher,
-  );
+      fetcher,
+    );
+  } catch (err) {
+    throw formatClientNetworkError(err, "扫描手机招聘 App 超时");
+  }
   const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   const humanGate = normalizeHumanGate(body.humanGate);
   if (!res.ok && !humanGate) {
@@ -986,19 +1050,26 @@ export async function launchPhoneApp(
   signal?: AbortSignal,
   fetcher?: typeof fetch,
 ): Promise<PhoneAppLaunchResult> {
-  const res = await ownedFetch(
-    `${agentOrigin()}/api/v1/agent/phone-use/apps/launch`,
-    {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        ...agentAuthHeader(),
+  const visionModel = readOptionalVisionModelSettings();
+  const payload = visionModel ? { ...options, visionModel } : options;
+  let res: Response;
+  try {
+    res = await ownedFetch(
+      `${agentOrigin()}/api/v1/agent/phone-use/apps/launch`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...agentAuthHeader(),
+        },
+        body: JSON.stringify(payload),
+        signal: combineTimeout(65_000, signal),
       },
-      body: JSON.stringify(options),
-      signal: combineTimeout(45_000, signal),
-    },
-    fetcher,
-  );
+      fetcher,
+    );
+  } catch (err) {
+    throw formatClientNetworkError(err, "启动手机招聘 App 超时");
+  }
   const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   const humanGate = normalizeHumanGate(body.humanGate);
   const errCode = typeof body.error === "string" ? body.error : undefined;
@@ -1040,10 +1111,12 @@ export async function searchPhoneJobs(
   signal?: AbortSignal,
   fetcher?: typeof fetch,
 ): Promise<PhoneAppSearchResult> {
+  const visionModel = readOptionalVisionModelSettings();
   const payload = {
     ...options,
     keyword: options.keyword.trim(),
     ...(options.city?.trim() ? { city: options.city.trim() } : { city: undefined }),
+    ...(visionModel ? { visionModel } : {}),
   };
   const res = await ownedFetch(
     `${agentOrigin()}/api/v1/agent/phone-use/apps/search`,
@@ -1192,11 +1265,13 @@ export async function startPhoneCollection(
   signal?: AbortSignal,
   fetcher?: typeof fetch,
 ): Promise<PhoneCollectSessionState> {
-  const payload: StartPhoneCollectionRequest = {
+  const visionModel = readOptionalVisionModelSettings();
+  const payload = {
     ...params,
     keyword: params.keyword?.trim() ? params.keyword.trim() : undefined,
     city: params.city?.trim() ? params.city.trim() : undefined,
     ...(params.autoNavigate !== undefined ? { autoNavigate: params.autoNavigate } : {}),
+    ...(visionModel ? { visionModel } : {}),
   };
   const res = await ownedFetch(
     `${agentOrigin()}/api/v1/agent/phone-use/collect/start`,

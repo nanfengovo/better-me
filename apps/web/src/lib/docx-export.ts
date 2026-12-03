@@ -111,10 +111,18 @@ export async function projectedResumeToDocx(resume: ProjectedResume, { includePh
     ...headingDecoration,
     heading: HeadingLevel.HEADING_1, keepNext: true, spacing: { before: Math.round(bounded(layout.sectionSpacing, 12, 36) * 15), after: 90 },
   });
-  const link = (label: string, target: string): InstanceType<typeof ExternalHyperlink> | undefined => {
+  const link = (label: string, target: string, showDestination = false): InstanceType<typeof ExternalHyperlink> | undefined => {
     const url = safeLink(target);
     if (!url) { unsafeLinks++; return undefined; }
-    return new ExternalHyperlink({ link: url, children: textRuns(label || url, undefined, bodySize, { color: colors?.accent ?? "000000", underline: { type: UnderlineType.SINGLE } }) });
+    const cleanLabel = label.trim();
+    const displayUrl = target.trim();
+    const runStyle: IRunOptions = { color: colors?.accent ?? "000000", underline: { type: UnderlineType.SINGLE } };
+    const children = cleanLabel
+      ? (showDestination && cleanLabel !== displayUrl && !cleanLabel.includes(displayUrl)
+        ? [...textRuns(cleanLabel, undefined, bodySize, runStyle), ...textRuns(`: ${displayUrl}`, undefined, bodySize, runStyle)]
+        : textRuns(cleanLabel, undefined, bodySize, runStyle))
+      : textRuns(displayUrl, undefined, bodySize, runStyle);
+    return new ExternalHyperlink({ link: url, children });
   };
   const bullet = (text: string, key?: string) => paragraph(textRuns(text, key), { numbering: { reference: "resume-bullets", level: 0 }, spacing: { after: 65 } });
 
@@ -135,7 +143,7 @@ export async function projectedResumeToDocx(resume: ProjectedResume, { includePh
   const contact = [resume.profile.location, resume.profile.education, resume.profile.phone, resume.profile.email].filter(Boolean).join(" | ");
   if (contact) paragraph(textRuns(contact, undefined, bodySize, mutedStyle), { spacing: { after: 70 } });
   const links = resume.profile.links.flatMap((item) => {
-    const itemLink = link(item.label, item.url);
+    const itemLink = link(item.label, item.url, true);
     return itemLink ? [itemLink] : [];
   });
   if (links.length) paragraph(links.flatMap((item, index) => index ? [new TextRun(" | "), item] : [item]), { spacing: { after: 70 } });

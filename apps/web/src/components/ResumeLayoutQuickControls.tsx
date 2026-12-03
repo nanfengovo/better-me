@@ -233,7 +233,8 @@ export function ResumeLayoutQuickControls({
 
   useLayoutEffect(() => {
     if (!open) return;
-    const place = () => {
+    const place = (event?: Event) => {
+      if (event?.target instanceof Node && popoverRef.current?.contains(event.target)) return;
       const trigger = triggerRef.current;
       if (!trigger) return;
       const rect = trigger.getBoundingClientRect();
@@ -243,11 +244,15 @@ export function ResumeLayoutQuickControls({
       const maxHeight = Math.max(180, window.innerHeight - top - 12);
       const triggerCenterX = rect.left + rect.width / 2;
       const originX = Math.max(16, Math.min(width - 16, Math.round(triggerCenterX - left)));
-      setCoords({ top, left, maxHeight, originX });
+      setCoords((prev) =>
+        prev && prev.top === top && prev.left === left && prev.maxHeight === maxHeight && prev.originX === originX
+          ? prev
+          : { top, left, maxHeight, originX },
+      );
     };
     place();
     window.addEventListener("resize", place);
-    window.addEventListener("scroll", place, true);
+    window.addEventListener("scroll", place, { capture: true, passive: true });
     return () => {
       window.removeEventListener("resize", place);
       window.removeEventListener("scroll", place, true);

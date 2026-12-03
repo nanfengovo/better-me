@@ -1,5 +1,5 @@
 import { careerJobSnapshotVersion, type CareerTrainingJob } from "@better-me/agent-contracts";
-import { privateStorage as localStorage } from "./private-storage";
+import { privateKey, privateStorage as localStorage } from "./private-storage";
 
 import { createDeliveryPlan, parseDeliveryPlans, transitionDelivery, type DeliveryCommand, type DeliveryInput, type DeliveryPlan } from "./domestic-delivery";
 
@@ -178,9 +178,30 @@ function shanghaiEpoch(value: string): number {
   return Date.parse(/^\d{4}-\d{2}-\d{2}$/.test(value) ? `${value}T00:00:00+08:00` : /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/.test(value) ? `${value}+08:00` : value);
 }
 
+const SHANGHAI_MINUTE_FORMATTER = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "Asia/Shanghai",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+});
+const SHANGHAI_SECOND_FORMATTER = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "Asia/Shanghai",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+  hourCycle: "h23",
+});
+
 export function opportunityDateTimeInput(value?: string, precision: "minute" | "second" = "minute"): string {
   if (!value) return "";
-  const parts = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", ...(precision === "second" ? { second: "2-digit" as const } : {}), hourCycle: "h23" }).formatToParts(shanghaiEpoch(value));
+  const formatter = precision === "second" ? SHANGHAI_SECOND_FORMATTER : SHANGHAI_MINUTE_FORMATTER;
+  const parts = formatter.formatToParts(shanghaiEpoch(value));
   const part = (type: Intl.DateTimeFormatPartTypes) => parts.find((entry) => entry.type === type)!.value;
   return `${part("year")}-${part("month")}-${part("day")}T${part("hour")}:${part("minute")}${precision === "second" ? `:${part("second")}` : ""}`;
 }
@@ -541,29 +562,62 @@ export function emptyOpportunityLibrary(): OpportunityLibrary {
   return { schemaVersion: 1, revision: 0, updatedAt: EPOCH, jobs: [] };
 }
 
-export function readOpportunityLibrary(): { library: OpportunityLibrary; error?: string; recoveryRaw?: string } {
+let cachedOpportunityEntry:
+  | { scopedKey: string; raw: string; library: OpportunityLibrary }
+  | null = null;
+
+/** Read-only cached view of the opportunity library without cloning when raw localStorage bytes are unchanged. */
+export function peekOpportunityLibrary(): { library: Readonly<OpportunityLibrary>; error?: string; recoveryRaw?: string } {
   let raw: string | null = null;
   try {
+    const scopedKey = privateKey(OPPORTUNITY_STORAGE_KEY);
     raw = localStorage.getItem(OPPORTUNITY_STORAGE_KEY);
-    if (raw === null) return { library: emptyOpportunityLibrary() };
-    return { library: importOpportunityJson(raw) };
+    if (raw === null) {
+      cachedOpportunityEntry = null;
+      return { library: emptyOpportunityLibrary() };
+    }
+    if (cachedOpportunityEntry && cachedOpportunityEntry.scopedKey === scopedKey && cachedOpportunityEntry.raw === raw) {
+      return { library: cachedOpportunityEntry.library };
+    }
+    const parsed = importOpportunityJson(raw);
+    cachedOpportunityEntry = { scopedKey, raw, library: parsed };
+    return { library: parsed };
   } catch (error) {
     return { library: emptyOpportunityLibrary(), error: `机会库读取失败：${error instanceof Error ? error.message : "浏览器存储不可用。"} 原数据未被覆盖。`, ...(raw !== null ? { recoveryRaw: raw } : {}) };
   }
 }
 
+export function readOpportunityLibrary(): { library: OpportunityLibrary; error?: string; recoveryRaw?: string } {
+  const result = peekOpportunityLibrary();
+  if (result.error || result.library.jobs.length === 0) {
+    return {
+      library: result.library.jobs.length === 0 ? { ...result.library, jobs: [] } : structuredClone(result.library),
+      ...(result.error ? { error: result.error } : {}),
+      ...(result.recoveryRaw !== undefined ? { recoveryRaw: result.recoveryRaw } : {}),
+    };
+  }
+  return { library: structuredClone(result.library) };
+}
+
 /** The saved revision must be adopted by the caller; stale tabs cannot overwrite it. */
 export function saveOpportunityLibrary(library: OpportunityLibrary): OpportunityLibrary {
   const clean = parseLibrary(library);
-  let raw: string | null;
-  try { raw = localStorage.getItem(OPPORTUNITY_STORAGE_KEY); } catch { throw new Error("浏览器存储不可用，机会尚未保存，请下载备份。"); }
-  let stored: OpportunityLibrary;
-  try { stored = raw === null ? emptyOpportunityLibrary() : importOpportunityJson(raw); } catch { throw new Error("本地机会库损坏或版本不兼容。请先下载原始数据；为避免丢失，已阻止覆盖。"); }
+  const storedResult = peekOpportunityLibrary();
+  if (storedResult.error) {
+    if (storedResult.recoveryRaw !== undefined) {
+      throw new Error("本地机会库损坏或版本不兼容。请先下载原始数据；为避免丢失，已阻止覆盖。");
+    }
+    throw new Error("浏览器存储不可用，机会尚未保存，请下载备份。");
+  }
+  const stored = storedResult.library;
   if (stored.revision !== clean.revision) throw new Error("机会库已在另一个窗口修改。请先导出当前编辑，再重新载入合并，已阻止覆盖。");
   const saved: OpportunityLibrary = { ...clean, revision: clean.revision + 1, updatedAt: new Date().toISOString() };
   const serialized = exportOpportunityJson(saved);
-  try { localStorage.setItem(OPPORTUNITY_STORAGE_KEY, serialized); } catch { throw new Error("机会库保存失败，可能是浏览器存储空间不足。原数据保留，请下载备份。"); }
-  return saved;
+  try {
+    localStorage.setItem(OPPORTUNITY_STORAGE_KEY, serialized);
+    cachedOpportunityEntry = { scopedKey: privateKey(OPPORTUNITY_STORAGE_KEY), raw: serialized, library: saved };
+  } catch { throw new Error("机会库保存失败，可能是浏览器存储空间不足。原数据保留，请下载备份。"); }
+  return structuredClone(saved);
 }
 
 /** Explicit recovery preserves the corrupt original before replacing it. */
@@ -578,8 +632,12 @@ export function replaceCorruptOpportunityLibrary(library: OpportunityLibrary, co
     try { localStorage.setItem(OPPORTUNITY_RECOVERY_KEY, raw); } catch { throw new Error("无法保护原始数据，恢复未执行。请先下载原文并释放空间。"); }
   }
   const saved: OpportunityLibrary = { ...clean, revision: 1, updatedAt: new Date().toISOString() };
-  try { localStorage.setItem(OPPORTUNITY_STORAGE_KEY, exportOpportunityJson(saved)); } catch { throw new Error("恢复保存失败，原始数据仍保留。"); }
-  return saved;
+  const serialized = exportOpportunityJson(saved);
+  try {
+    localStorage.setItem(OPPORTUNITY_STORAGE_KEY, serialized);
+    cachedOpportunityEntry = { scopedKey: privateKey(OPPORTUNITY_STORAGE_KEY), raw: serialized, library: saved };
+  } catch { throw new Error("恢复保存失败，原始数据仍保留。"); }
+  return structuredClone(saved);
 }
 
 export function createOpportunity(input: OpportunityInput, now?: string): Opportunity {
