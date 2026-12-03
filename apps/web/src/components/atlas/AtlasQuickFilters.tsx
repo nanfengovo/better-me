@@ -1,4 +1,4 @@
-import type { Dispatch, SetStateAction } from "react";
+import { memo, type Dispatch, type SetStateAction } from "react";
 import { Filter, Home, RotateCcw, Sparkles, X } from "lucide-react";
 import type { CompanyColorConfig, JobQueryResult, JobSearchItem } from "@better-me/opportunities";
 import {
@@ -21,6 +21,7 @@ export type AtlasFilterPill = {
 };
 
 type AtlasQuickFiltersProps = {
+  active?: boolean;
   activeFilterCount: number;
   activeFilterPills: AtlasFilterPill[];
   filtersCollapsed: boolean;
@@ -68,7 +69,8 @@ type AtlasQuickFiltersProps = {
   t: (zh: string, en: string) => string;
 };
 
-export function AtlasQuickFilters({
+export const AtlasQuickFilters = memo(function AtlasQuickFilters({
+  active = true,
   activeFilterCount,
   activeFilterPills,
   filtersCollapsed,
@@ -119,6 +121,25 @@ export function AtlasQuickFilters({
     setOwnership("");
     setOrigin(origin === next ? "FOREIGN_ALL" : next);
   };
+
+  if (!active) {
+    return (
+      <>
+        {!hasLiveHarvest && (
+          <div className="atlas-mnc-views" aria-hidden="true" style={{ visibility: "hidden", pointerEvents: "none" }}>
+            <div className="atlas-filter-row" style={{ minHeight: "32px" }} />
+          </div>
+        )}
+        <div
+          id="atlas-quick-filters"
+          className={`atlas-quick-filters ${filtersCollapsed ? "is-collapsed" : ""}`}
+          hidden
+          role="group"
+          aria-label="岗位多维快捷筛选"
+        />
+      </>
+    );
+  }
 
   return (
     <>
@@ -422,5 +443,5 @@ export function AtlasQuickFilters({
       </div>
     </>
   );
-}
+});
 export type { JobSearchItem };

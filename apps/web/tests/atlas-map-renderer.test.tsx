@@ -31,8 +31,8 @@ class SyntheticMap {
   addControl() {} getCanvas() { return this.canvas; } getZoom() { return this.zoom; } getPitch() { return this.pitch; } getBearing() { return 0; }
   center = { lng: 104, lat: 26 };
   getCenter() { return this.center; } getBounds() { return { getWest: () => 100, getEast: () => 110, getSouth: () => 20, getNorth: () => 30 }; }
-  resizes = 0;
-  isMoving() { return this.moving; } stop() { this.moving = false; } setCenter() {} resize() { this.resizes++; } triggerRepaint() {}
+  resizes = 0; pixelRatioChanges: number[] = [];
+  isMoving() { return this.moving; } stop() { this.moving = false; } setCenter() {} resize() { this.resizes++; } setPixelRatio(pr: number) { this.pixelRatioChanges.push(pr); this.resize(); } triggerRepaint() {}
   getStyle() { return this.options.style as { layers: Array<{ id: string }>; sources?: Record<string, unknown> }; }
   getLayer(id: string) { return this.getStyle().layers.some(layer => layer.id === id) || this.addedLayers.some(layer => layer.id === id); }
   getSource(id?: string) {
@@ -1366,6 +1366,221 @@ test("wetland and landuse underlays render beneath basemap:water, and satellite 
     });
     assert.equal(host.querySelector(".atlas-map-basemap-warning"), null);
     assert.equal(map.getTerrain(), null);
+  } finally {
+    await act(async () => { root.unmount(); });
+    host.remove();
+    globalThis.fetch = prevFetch;
+  }
+});
+
+test("Retina drag/wheel/scrub never call setPixelRatio (avoiding MapLibre resize()->stop() drag abort), button-down mousemove skips hover hit-tests, and hover avoids redundant circle geometry scans", async () => {
+  const host = dom.document.createElement("div");
+  dom.document.body.append(host);
+  const root = createRoot(host as unknown as HTMLElement);
+  const originalDpr = Object.getOwnPropertyDescriptor(dom, "devicePixelRatio");
+  Object.defineProperty(dom, "devicePixelRatio", { configurable: true, value: 2 });
+  const beforeInstances = instances.length;
+
+  const coLocatedBuckets = [
+    { id: "stack-1", label: "上海市徐汇区云锦路700号腾讯华东总部大厦", latitude: 31.17, longitude: 121.45, jobCount: 5, displayGrade: "building", categories: [{ color: "#38bdf8", jobCount: 5 }] },
+    { id: "stack-2", label: "上海市徐汇区云锦路700号西塔", latitude: 31.17, longitude: 121.45, jobCount: 3, displayGrade: "building", categories: [{ color: "#22c55e", jobCount: 3 }] },
+  ] as AtlasPrototypeProps["buckets"];
+
+  try {
+    await act(async () => {
+      root.render(h(MapLibrePrototype, {
+        mode: "global",
+        basemap: null,
+        buckets: coLocatedBuckets,
+        visual: { theme: "light", autoRotate: false, maxDpr: 2 },
+      }));
+    });
+    for (let i = 0; i < 6 && instances.length === beforeInstances; i++) await nextTurn();
+    const map = instances.at(-1)!;
+    await act(async () => { map.emit("load"); await nextTurn(); });
+
+    const initialResizes = map.resizes;
+    assert.deepEqual(map.pixelRatioChanges, [], "load keeps constructor pixelRatio without runtime resize");
+
+    // 1. Drag, rotate, wheel, and slider scrub must never invoke setPixelRatio on Retina displays.
+    act(() => {
+      map.moving = true;
+      map.emit("dragstart");
+      map.emit("move");
+    });
+    assert.deepEqual(map.pixelRatioChanges, [], "dragstart must not call setPixelRatio (which triggers MapLibre resize()->stop() and aborts DragHandler)");
+    assert.equal(map.resizes, initialResizes, "dragstart must not resize WebGL framebuffer");
+
+    // Mid-drag mousemove must queue zero hover frames even if MapLibre's isMoving() momentarily reports false.
+    map.queries = 0;
+    map.moving = false;
+    for (let i = 0; i < 10; i++) {
+      map.emit("mousemove", { point: { x: 100 + i, y: 100 }, originalEvent: { buttons: 1 } });
+    }
+    assert.equal(frames.size, 0, "interacting / button-down mousemove never schedules hover hit-tests");
+    assert.equal(map.queries, 0);
+
+    act(() => {
+      map.emit("dragend");
+      map.emit("moveend");
+    });
+    await new Promise((r) => setTimeout(r, 220));
+    assert.deepEqual(map.pixelRatioChanges, [], "post-drag settle must not resize WebGL framebuffer");
+
+    // Pre-drag 1-2px mousemove with primary button pressed (before MapLibre's 3px dragstart threshold) also skips hover.
+    frames.clear();
+    map.queries = 0;
+    map.emit("mousemove", { point: { x: 121.45, y: 31.17 }, originalEvent: { buttons: 1 } });
+    assert.equal(frames.size, 0, "button-down pre-drag mousemove skips expensive hover queryRenderedFeatures");
+
+    // Wheel zoom and slider scrub also keep pixelRatio stable.
+    act(() => { map.emit("wheel"); });
+    await new Promise((r) => setTimeout(r, 250));
+    assert.deepEqual(map.pixelRatioChanges, [], "trackpad wheel never thrashes pixelRatio");
+
+    // 2. Idle hover omits high-cardinality circle layers (handled by O(1) projectionIndex) while preserving stack hover cards.
+    map.zoom = 2.8;
+    map.queryResults = [];
+    map.projectedPoint = null;
+    map.emit("mousemove", { point: { x: 121.45, y: 31.17 }, originalEvent: { buttons: 0 } });
+    assert.equal(frames.size, 1);
+    const queued = [...frames.values()];
+    frames.clear();
+    act(() => queued.forEach((cb) => cb(performance.now())));
+    assert.equal(map.queries, 1);
+    const hoveredLayers = (map.queryArguments.at(-1)?.[1] as { layers: string[] }).layers;
+    assert.equal(hoveredLayers.includes("bucket-cores"), false, "hover avoids scanning thousands of circle cores on Globe");
+    assert.equal(hoveredLayers.includes("bucket-rings"), false, "hover avoids scanning thousands of category ring circles on Globe");
+    assert.equal(hoveredLayers.includes("bucket-stack-markers"), false, "hover resolves co-located stack state from coordinateStackByBucket without scanning stack circles");
+    assert.match(host.textContent ?? "", /2 个来源地址共用此坐标/, "hovering a co-located coordinate still renders stack summary card via O(1) stack index");
+  } finally {
+    if (originalDpr) Object.defineProperty(dom, "devicePixelRatio", originalDpr);
+    else Reflect.deleteProperty(dom, "devicePixelRatio");
+    await act(async () => { root.unmount(); });
+    host.remove();
+  }
+});
+
+test("zooming across z1.6..z17 never snaps projection or re-layouts 3D building visibility mid-zoom, preclassifies wheel/pinch with zero 40ms lag, and uses fine 0.01 slider steps", async () => {
+  const prevFetch = globalThis.fetch;
+  const host = dom.document.createElement("div");
+  dom.document.body.append(host);
+  const root = createRoot(host as unknown as HTMLElement);
+  const beforeInstances = instances.length;
+
+  globalThis.fetch = async (input) => new Response(JSON.stringify(String(input).endsWith("style.json") ? {
+    version: 8,
+    sources: { openmaptiles: { type: "vector", url: "https://synthetic.invalid/planet" } },
+    glyphs: "https://synthetic.invalid/{fontstack}/{range}.pbf",
+    layers: [
+      { id: "background", type: "background", paint: { "background-color": "#0e1726" } },
+      { id: "building", type: "fill", source: "openmaptiles", "source-layer": "building", minzoom: 12, filter: ["==", ["get", "class"], "building"], paint: { "fill-color": "#123456" } },
+    ],
+  } : { type: "FeatureCollection", features: [] }), { headers: { "content-type": "application/json" } });
+
+  const basemap = {
+    id: "openfreemap-liberty",
+    name: "OpenFreeMap Liberty",
+    maxZoom: 22,
+    type: "vector-style" as const,
+    styleUrl: "http://127.0.0.1/style.json",
+    attributions: [{ label: "OpenFreeMap", url: "https://openfreemap.org" }],
+  };
+
+  try {
+    await act(async () => {
+      root.render(h(MapLibrePrototype, {
+        mode: "global",
+        basemap,
+        buckets: [],
+        visual: { theme: "dark", autoRotate: false },
+      }));
+      for (let i = 0; i < 6 && instances.length === beforeInstances; i++) await nextTurn();
+    });
+    const map = instances.at(-1)!;
+    const sz = map.scrollZoom as unknown as { _type: string | null; _lastWheelEventTime: number; _timeout: ReturnType<typeof setTimeout> | null };
+    sz._type = null;
+    sz._lastWheelEventTime = 0;
+    sz._timeout = null;
+
+    await act(async () => { map.emit("load"); await nextTurn(); });
+    assert.deepEqual(map.projection, { type: "globe" }, "global 3D initializes with MapLibre native globe->mercator morphing projection");
+
+    const skiesAfterLoad = map.skies.length;
+    const lightsAfterLoad = map.lights.length;
+    const visibilityAfterLoad = map.visibility.length;
+    let setProjectionCallsDuringZoom = 0;
+    const origSetProj = map.setProjection.bind(map);
+    map.setProjection = (val: unknown) => {
+      setProjectionCallsDuringZoom++;
+      origSetProj(val);
+    };
+
+    // 1. Zooming in across z5.5 and back out across z4.8 must never invoke setProjection, setLight, or setSky mid-zoom.
+    for (const z of [2.5, 4.9, 5.5, 6.4, 13.5, 5.2, 4.7, 2.8]) {
+      map.zoom = z;
+      map.emit("zoom");
+    }
+    map.emit("zoomend");
+    assert.equal(setProjectionCallsDuringZoom, 0, "rely on MapLibre native GlobeProjection transition instead of snapping projection at z5.5/z4.8");
+    assert.equal(map.lights.length, lightsAfterLoad, "zooming across globe/mercator boundary does not rewrite light");
+    assert.equal(map.skies.length, skiesAfterLoad, "atmosphere fades via GPU zoom expression without calling setSky mid-zoom");
+    assert.equal(map.visibility.length, visibilityAfterLoad, "zooming does not mutate style layout visibility");
+
+    // 2. Capture-phase wheel preclassification eliminates MapLibre's 40ms _timeout startup lag for pinch, trackpad, and mouse wheel.
+    const container = map.options.container as HTMLElement;
+    const pinchEvt = Object.assign(new dom.Event("wheel", { bubbles: true, cancelable: true }), { deltaY: -14, deltaMode: 0, ctrlKey: true });
+    container.dispatchEvent(pinchEvt);
+    assert.equal(sz._type, "trackpad", "trackpad pinch (ctrlKey) immediately classifies as 1:1 trackpad even when |deltaY| >= 4");
+    assert.ok(sz._lastWheelEventTime > 0, "seeds _lastWheelEventTime so ScrollZoomHandler skips its 40ms idle timeout");
+
+    const mouseWheelEvt = Object.assign(new dom.Event("wheel", { bubbles: true, cancelable: true }), { deltaY: -120, deltaMode: 0, ctrlKey: false });
+    container.dispatchEvent(mouseWheelEvt);
+    assert.equal(sz._type, "wheel", "large discrete mouse wheel notches classify immediately as smoothed wheel");
+
+    // Fast two-finger trackpad flicks that start < 24px and accelerate past 80px stay 1:1 finger-locked as trackpad.
+    await new Promise((r) => setTimeout(r, 160));
+    for (const dy of [-14, -52, -96, -114, -36]) {
+      const flickEvt = Object.assign(new dom.Event("wheel", { bubbles: true, cancelable: true }), { deltaY: dy, deltaMode: 0, ctrlKey: false });
+      container.dispatchEvent(flickEvt);
+      assert.equal(sz._type, "trackpad", `fast trackpad flick deltaY=${dy} stays locked as 1:1 trackpad without mid-gesture wheel flip`);
+    }
+
+    // Rapid + button clicks accumulate full integer zoom steps with 140ms ease without losing mid-animation progress.
+    map.zoom = 10;
+    map.eases.length = 0;
+    const plusBtn = host.querySelector<HTMLButtonElement>('button.atlas-zoom-step[aria-label="放大地图"]')!;
+    act(() => {
+      plusBtn.click();
+      plusBtn.click();
+      plusBtn.click();
+    });
+    const lastZoomEase = map.eases.at(-1) as unknown as { zoom: number; duration: number };
+    assert.equal(lastZoomEase.zoom, 13, "three rapid + clicks accumulate +3.0 target zoom cleanly");
+    assert.equal(lastZoomEase.duration, 140, "button zoom uses snappy 140ms ease curve");
+
+    // 3. Slider uses 0.01 fine step for continuous scrubbing instead of coarse 0.1 jumps.
+    const slider = host.querySelector<HTMLInputElement>(".atlas-zoom-slider")!;
+    assert.equal(slider.getAttribute("step"), "0.01", "zoom slider uses continuous 0.01 resolution");
+
+    // 4. Surface theme attribute & HUD classes track live layer-mode switches (street vs dark vs satellite),
+    //    and globe sky keeps Mercator ground/horizon fog at 0 below z4.8 so upper-hemisphere glare never appears.
+    const rendererEl = host.querySelector<HTMLElement>("[data-atlas-renderer='maplibre']")!;
+    assert.equal(rendererEl.getAttribute("data-surface-theme"), "dark");
+    assert.ok(host.querySelector(".atlas-natural-earth-credit"), "renders Natural Earth credit badge in bottom-left legal lane");
+    assert.ok(host.querySelector(".atlas-geolocate-label"), "renders truncatable geolocate label span inside bottom-left pill");
+
+    const streetBtn = [...host.querySelectorAll<HTMLButtonElement>(".atlas-map-layer-switcher button")].find(b => b.textContent?.includes("高清街区"))!;
+    await act(async () => { streetBtn.click(); await nextTurn(); });
+    assert.equal(rendererEl.getAttribute("data-surface-theme"), "light");
+    assert.equal(host.querySelector(".atlas-map-zoom-hud")?.classList.contains("light"), true);
+    const latestSky = map.skies.at(-1) as Record<string, unknown>;
+    assert.deepEqual((latestSky["fog-ground-blend"] as unknown[])?.slice(0, 5), ["interpolate", ["linear"], ["zoom"], 4.8, 0]);
+
+    const satBtn = [...host.querySelectorAll<HTMLButtonElement>(".atlas-map-layer-switcher button")].find(b => b.textContent?.includes("卫星实景"))!;
+    await act(async () => { satBtn.click(); await nextTurn(); });
+    assert.equal(rendererEl.getAttribute("data-surface-theme"), "dark", "satellite mode switches floating HUDs to dark surface theme");
+    assert.equal(host.querySelector(".atlas-map-zoom-hud")?.classList.contains("light"), false);
   } finally {
     await act(async () => { root.unmount(); });
     host.remove();

@@ -210,8 +210,9 @@ export function createAtlasSourceClient(endpoint: string, token: string) {
       const query = input(MapReferencesInputSchema, value);
       const result = await request("locations/map-references", MapReferencesResultSchema, options, query);
       const ids = [...result.references, ...result.unresolved].map(entry => entry.locationId);
+      const allowedIds = query.locationIds ? new Set(query.locationIds) : undefined;
       if (result.snapshotRevision !== query.expectedRevision || result.processedLocations > query.limit
-        || (query.locationIds && (result.totalLocations !== query.locationIds.length || ids.some(id => !query.locationIds!.includes(id)))))
+        || (allowedIds && (result.totalLocations !== allowedIds.size || ids.some(id => !allowedIds.has(id)))))
         throw new AtlasSourceServiceError("invalid-response", "城市分布参考与本次地点范围或索引版本不一致，请重新读取。");
       return result;
     },

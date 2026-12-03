@@ -513,14 +513,23 @@
 }
 
 .atlas-workspace[data-pane-layout="narrow"] .atlas-job-detail-footer {
-  padding: 10px 18px max(14px, env(safe-area-inset-bottom));
-  grid-template-columns: 1fr 1fr;
+  padding: 10px 16px max(14px, env(safe-area-inset-bottom));
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 8px;
 }
 
 .atlas-workspace[data-pane-layout="narrow"] .atlas-job-detail-footer button {
-  font-size: 11px;
-  padding: 7px 8px;
+  min-height: 44px;
+  font-size: 12px;
+  padding: 8px 10px;
+  white-space: normal;
+  line-height: 1.25;
+}
+
+@media (max-width: 400px) {
+  .atlas-workspace[data-pane-layout="narrow"] .atlas-job-detail-footer {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .atlas-workspace[data-pane-layout="narrow"] .atlas-job-detail-footer > p {

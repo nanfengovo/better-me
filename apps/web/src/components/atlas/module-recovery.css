@@ -1,2 +1,6 @@
 .atlas-module-state{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;width:100%;min-height:220px;height:100%;padding:24px;color:var(--ui-text,var(--color-ink));background:var(--ui-surface,var(--color-panel));text-align:center;overflow:auto}
 .atlas-module-state strong{font-size:16px;font-weight:600}.atlas-module-state p{max-width:38em;margin:0;color:var(--ui-text-secondary,var(--color-ink-muted));font-size:13px;line-height:1.7}.atlas-module-state>div{display:flex;flex-wrap:wrap;justify-content:center;gap:8px}.atlas-module-state button{min-height:40px;padding:8px 14px;border:1px solid var(--ui-border,var(--color-line));border-radius:10px;background:var(--ui-surface,var(--color-panel));color:inherit;cursor:pointer;font:inherit;font-size:13px}.atlas-module-state button:focus-visible{outline:2px solid var(--color-accent);outline-offset:3px}.atlas-module-state button:hover{background:var(--color-accent-soft)}
+.atlas-module-loading{min-height:260px}
+.atlas-module-spinner{width:24px;height:24px;border-radius:999px;border:2.5px solid var(--ui-border,rgba(148,163,184,0.3));border-top-color:var(--ui-accent,#0284c7);animation:atlas-module-spin 720ms linear infinite}
+@keyframes atlas-module-spin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.atlas-module-spinner{animation:none}}

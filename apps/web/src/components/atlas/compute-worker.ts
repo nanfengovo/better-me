@@ -1,4 +1,4 @@
-import type { AtlasDataset } from "@better-me/opportunities";
+import { mergeMapReferences, prepareCityMapReferences, type AtlasDataset, type MapReferencesResult } from "@better-me/opportunities";
 import { queryAtlasPageDirect, type AtlasPageResult } from "./client";
 import { createAtlasSnapshotSynchronizer } from "./snapshot-sync";
 import { getAtlasDataCoverage } from "./coverage";
@@ -7,9 +7,35 @@ import { prepareAtlasMapGeometry } from "./prototypes/map-performance";
 import { ATLAS_CHUNK_SIZE, ATLAS_TABLES, emptyComputeSnapshot, type ComputeRequest, type ComputeResponse, type AtlasTable } from "./compute-protocol";
 import { datasetEntityId } from "../../../../job-service/src/dataset-sync-contract";
 import { createAtlasBrowseReader } from "./browse-reader";
+import { AtlasSourceServiceError, createAtlasSourceClient } from "./service-client";
+
+const MAP_REFERENCE_BATCH_SIZE = 1000;
+const MAP_REFERENCE_CONCURRENCY = 3;
+
+function summarizeMapReferences(result: MapReferencesResult): MapReferencesResult {
+  return {
+    schemaVersion: result.schemaVersion,
+    snapshotRevision: result.snapshotRevision,
+    providerId: result.providerId,
+    ...(result.provenance ? { provenance: result.provenance } : {}),
+    places: [],
+    references: [],
+    unresolved: [],
+    warnings: result.warnings,
+    totalLocations: result.totalLocations,
+    processedLocations: result.processedLocations,
+    truncated: result.truncated,
+  };
+}
 
 type WorkerPort = { postMessage(message: ComputeResponse): void; onmessage: ((event: { data: ComputeRequest }) => void) | null };
 const yieldTask = () => new Promise<void>(resolve => setTimeout(resolve, 0));
+const MAX_CACHED_SNAPSHOT_ROWS = 90_000;
+function datasetRowCount(data: AtlasDataset): number {
+  let total = 0;
+  for (let i = 0; i < ATLAS_TABLES.length; i++) total += data[ATLAS_TABLES[i]!].length;
+  return total;
+}
 
 /** Exported for a real worker-thread harness, not a main-thread fallback. */
 export function startAtlasComputeWorker(port: WorkerPort) {
@@ -20,6 +46,8 @@ export function startAtlasComputeWorker(port: WorkerPort) {
   const pages = new WeakMap<AtlasDataset, Map<string, Promise<AtlasPageResult>>>();
   const geometries = new WeakMap<AtlasPageResult["summary"]["mapBuckets"], ReturnType<typeof prepareAtlasMapGeometry>>();
   const coverages = new WeakMap<AtlasDataset, { key: string; value: ReturnType<typeof getAtlasDataCoverage> }>();
+  const mapRefsCache = new Map<string, MapReferencesResult>();
+  const mapRefChunkCache = new Map<string, MapReferencesResult>();
   const installing = new Map<string, AtlasDataset>();
   const controllers = new Map<number, AbortController>();
   const acknowledgements = new Map<string, () => void>();
@@ -27,9 +55,13 @@ export function startAtlasComputeWorker(port: WorkerPort) {
   function put(key: string, value: AtlasDataset) {
     snapshotKeys.set(value, key);
     snapshots.delete(key); snapshots.set(key, value);
-    while (snapshots.size > 3) {
-      const oldest = snapshots.keys().next().value!;
-      snapshots.delete(oldest); port.postMessage({ type: "evicted", snapshot: oldest });
+    let totalRows = 0;
+    for (const item of snapshots.values()) totalRows += datasetRowCount(item);
+    while (snapshots.size > 3 || (snapshots.size > 2 && totalRows > MAX_CACHED_SNAPSHOT_ROWS)) {
+      const oldestKey = snapshots.keys().next().value!;
+      const oldest = snapshots.get(oldestKey)!;
+      totalRows -= datasetRowCount(oldest);
+      snapshots.delete(oldestKey); port.postMessage({ type: "evicted", snapshot: oldestKey });
     }
   }
   function get(key: string): AtlasDataset {
@@ -113,7 +145,9 @@ export function startAtlasComputeWorker(port: WorkerPort) {
         }
       } else if (operation.kind === "page") {
         const dataset = get(operation.snapshot);
-        const key = JSON.stringify([operation.query, operation.options, operation.page, (operation.options.now ?? new Date().toISOString()).slice(0, 10)]);
+        const workerMapReferences = operation.mapReferencesKey ? mapRefsCache.get(operation.mapReferencesKey) : undefined;
+        const effectiveOptions = workerMapReferences ? { ...operation.options, mapReferences: workerMapReferences } : operation.options;
+        const key = JSON.stringify([operation.query, operation.options, workerMapReferences ? operation.mapReferencesKey : null, operation.page, (operation.options.now ?? new Date().toISOString()).slice(0, 10)]);
         const cache = pages.get(dataset) ?? new Map<string, Promise<AtlasPageResult>>();
         pages.set(dataset, cache);
         let computation = cache.get(key);
@@ -121,7 +155,7 @@ export function startAtlasComputeWorker(port: WorkerPort) {
           // A caller's cancellation cannot cancel a shared read. Each observer
           // still discards its own late result; no mutation runs in this worker.
           if ("view" in dataset && dataset.view === "browse" && !browse.has(dataset)) throw Object.assign(new Error("岗位浏览会话已释放，请重新读取索引。"), { code: "snapshot-missing" });
-          computation = (browse.has(dataset) ? browse.query(dataset, operation.query, operation.options, { ...operation.page, signal: AbortSignal.timeout(30_000) }) : queryAtlasPageDirect(dataset, operation.query, operation.options, operation.page))
+          computation = (browse.has(dataset) ? browse.query(dataset, operation.query, effectiveOptions, { ...operation.page, signal: AbortSignal.timeout(30_000) }) : queryAtlasPageDirect(dataset, operation.query, effectiveOptions, operation.page))
             .then(async value => {
               let geometry = geometries.get(value.summary.mapBuckets);
               if (!geometry) { geometry = prepareAtlasMapGeometry(value.summary.mapBuckets); geometries.set(value.summary.mapBuckets, geometry); }
@@ -147,6 +181,74 @@ export function startAtlasComputeWorker(port: WorkerPort) {
       } else if (operation.kind === "detail") {
         const value = await browse.detail(get(operation.snapshot), operation.jobId, controller.signal);
         controller.signal.throwIfAborted(); port.postMessage({ type: "result", id, value }); return;
+      } else if (operation.kind === "mapReferences") {
+        const dataset = get(operation.snapshot);
+        const referenced = new Set<string>();
+        for (let i = 0; i < dataset.jobs.length; i++) {
+          const job = dataset.jobs[i]!;
+          if (job.workMode === "remote") continue;
+          for (let j = 0; j < job.locationIds.length; j++) referenced.add(job.locationIds[j]!);
+        }
+        const eligibleIds = dataset.locations
+          .filter(location => referenced.has(location.id) && location.kind !== "remote-region"
+            && !location.coordinates && !!location.countryCode && !!location.city && location.verification !== "conflicting")
+          .map(location => location.id)
+          .sort((a, b) => a < b ? -1 : a > b ? 1 : 0);
+        if (!eligibleIds.length) {
+          port.postMessage({ type: "result", id, value: null });
+          return;
+        }
+        const mapRefKey = `${operation.endpoint}|${dataset.revision}|${eligibleIds.length}|${eligibleIds[0]}|${eligibleIds[eligibleIds.length - 1]}`;
+        let merged = mapRefsCache.get(mapRefKey);
+        if (!merged) {
+          const sourceClient = createAtlasSourceClient(operation.endpoint, operation.token);
+          if (dataset.locations.length <= MAP_REFERENCE_BATCH_SIZE) {
+            merged = await sourceClient.mapReferences({ expectedRevision: dataset.revision }, { signal: controller.signal });
+          } else {
+            const slices: string[][] = [];
+            for (let offset = 0; offset < eligibleIds.length; offset += MAP_REFERENCE_BATCH_SIZE) {
+              slices.push(eligibleIds.slice(offset, offset + MAP_REFERENCE_BATCH_SIZE));
+            }
+            const batches = new Array<MapReferencesResult>(slices.length);
+            let nextSlice = 0;
+            const runWorkerLane = async () => {
+              while (true) {
+                controller.signal.throwIfAborted();
+                const idx = nextSlice++;
+                if (idx >= slices.length) return;
+                const chunk = slices[idx]!;
+                const chunkKey = `${operation.endpoint}|${dataset.revision}|${idx}|${chunk.length}|${chunk[0]}|${chunk[chunk.length - 1]}`;
+                let batch = mapRefChunkCache.get(chunkKey);
+                if (!batch) {
+                  batch = await sourceClient.mapReferences(
+                    { expectedRevision: dataset.revision, locationIds: chunk },
+                    { signal: controller.signal },
+                  );
+                  mapRefChunkCache.delete(chunkKey);
+                  mapRefChunkCache.set(chunkKey, batch);
+                  while (mapRefChunkCache.size > 32) mapRefChunkCache.delete(mapRefChunkCache.keys().next().value!);
+                }
+                batches[idx] = batch;
+              }
+            };
+            await Promise.all(
+              Array.from({ length: Math.min(MAP_REFERENCE_CONCURRENCY, slices.length) }, () => runWorkerLane()),
+            );
+            controller.signal.throwIfAborted();
+            merged = mergeMapReferences(batches, eligibleIds.length);
+          }
+          mapRefsCache.delete(mapRefKey);
+          mapRefsCache.set(mapRefKey, merged);
+          while (mapRefsCache.size > 8) mapRefsCache.delete(mapRefsCache.keys().next().value!);
+        } else {
+          mapRefsCache.delete(mapRefKey);
+          mapRefsCache.set(mapRefKey, merged);
+        }
+        try { await prepareCityMapReferences(dataset, merged); }
+        catch { throw new AtlasSourceServiceError("invalid-response", "城市分布参考与当前索引地点不一致，请重新读取；岗位列表仍可使用。"); }
+        controller.signal.throwIfAborted();
+        port.postMessage({ type: "result", id, value: { key: mapRefKey, summary: summarizeMapReferences(merged) } });
+        return;
       } else {
         const dataset = get(operation.snapshot);
         if ("view" in dataset && dataset.view === "browse" && !browse.has(dataset)) throw Object.assign(new Error("岗位浏览会话已释放，请重新读取索引。"), { code: "snapshot-missing" });
@@ -169,7 +271,14 @@ export function startAtlasComputeWorker(port: WorkerPort) {
       controller.signal.throwIfAborted(); port.postMessage({ type: "result", id });
     })().catch((error: unknown) => {
       const value = error instanceof Error ? error : new Error("岗位计算失败，请重试。");
-      port.postMessage({ type: "error", id, name: value.name, message: value.message, ...("code" in value && typeof value.code === "string" ? { code: value.code } : {}) });
+      port.postMessage({
+        type: "error",
+        id,
+        name: value.name,
+        message: value.message,
+        ...("code" in value && typeof value.code === "string" ? { code: value.code } : {}),
+        ...("status" in value && typeof value.status === "number" ? { status: value.status } : {}),
+      });
     }).finally(() => { controllers.delete(id); });
   };
 }

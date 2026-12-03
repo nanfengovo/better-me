@@ -1,4 +1,4 @@
-import type { Dispatch, MutableRefObject, ReactNode, SetStateAction } from "react";
+import { memo, type Dispatch, type MutableRefObject, type ReactNode, type SetStateAction } from "react";
 import { AlertTriangle, ChevronDown, KeyRound, Loader2, MapPin, RefreshCw, Search, SlidersHorizontal, X } from "lucide-react";
 import type { AtlasDataset } from "@better-me/opportunities";
 import type { BaselineProgress } from "../../../../job-service/src/dataset-baseline-contract";
@@ -84,7 +84,7 @@ type AtlasPrimarySearchBarProps = {
 type RegionFilterProps = Pick<AtlasPrimarySearchBarProps, "mode" | "chinaSelection" | "setChinaSelection" | "chinaCities" | "chinaDistricts"
   | "country" | "setCountry" | "countryOptions" | "setRegion" | "regionText" | "setRegionText" | "t">;
 
-export function AtlasRegionFilters({ mode, chinaSelection, setChinaSelection, chinaCities, chinaDistricts,
+export const AtlasRegionFilters = memo(function AtlasRegionFilters({ mode, chinaSelection, setChinaSelection, chinaCities, chinaDistricts,
   country, setCountry, countryOptions, setRegion, regionText, setRegionText, t, fieldPrefix = "",
 }: RegionFilterProps & { fieldPrefix?: string }) {
   const name = (label: string) => fieldPrefix + label;
@@ -113,9 +113,9 @@ export function AtlasRegionFilters({ mode, chinaSelection, setChinaSelection, ch
   return fieldPrefix
     ? <><label>国家 / 地区{countryField}</label><label>城市关键词{cityField}</label></>
     : <>{countryField}<label className="atlas-region-search"><MapPin size={15} />{cityField}</label></>;
-}
+});
 
-export function AtlasPrimarySearchBar({
+export const AtlasPrimarySearchBar = memo(function AtlasPrimarySearchBar({
   active,
   text,
   setText,
@@ -404,4 +404,4 @@ export function AtlasPrimarySearchBar({
       )}
     </>
   );
-}
+});

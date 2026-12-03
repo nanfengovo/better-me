@@ -1,8 +1,8 @@
-import { JobQueryError, type AtlasDataset, type JobQueryInput, type QueryOptions } from "@better-me/opportunities";
+import { JobQueryError, type AtlasDataset, type JobQueryInput, type MapReferencesResult, type QueryOptions } from "@better-me/opportunities";
 import { AtlasClientError } from "./client-error";
 import type { AtlasPageOptions, AtlasPageResult, SnapshotOptions } from "./client";
 import type { AtlasCoverageOptions } from "./coverage";
-import { ATLAS_CHUNK_SIZE, ATLAS_TABLES, emptyComputeSnapshot, type AtlasMetadata, type ComputeOperation, type ComputeRequest, type ComputeResponse } from "./compute-protocol";
+import { ATLAS_CHUNK_SIZE, ATLAS_TABLES, emptyComputeSnapshot, type AtlasMapReferencesHandle, type AtlasMetadata, type ComputeOperation, type ComputeRequest, type ComputeResponse } from "./compute-protocol";
 import { applyDatasetTableDelta, emptyDatasetUpserts, type DatasetDelta } from "../../../../job-service/src/dataset-sync-contract";
 import type { DatasetUpserts } from "../../../../job-service/src/dataset-sync-contract";
 import type { BaselineProgress } from "../../../../job-service/src/dataset-baseline-contract";
@@ -27,6 +27,7 @@ type Pending = {
 };
 // The exact service binding follows the immutable UI projection across worker eviction or restart.
 const browseBindings = new WeakMap<AtlasDataset, AtlasBrowseBinding>();
+const mapRefKeys = new WeakMap<MapReferencesResult, string>();
 const nextTask = () => new Promise<void>(resolve => setTimeout(resolve, 0));
 export const atlasComputeAvailable = () => {
   const node = (globalThis as typeof globalThis & { process?: { versions?: { node?: string } } }).process?.versions?.node;
@@ -34,6 +35,13 @@ export const atlasComputeAvailable = () => {
   // Worker disabled must surface an actionable error, not freeze on a large DB.
   return typeof document !== "undefined" && (typeof Worker !== "undefined" || !node);
 };
+
+const MAX_CACHED_SNAPSHOT_ROWS = 90_000;
+function datasetRowCount(data: AtlasDataset): number {
+  let total = 0;
+  for (let i = 0; i < ATLAS_TABLES.length; i++) total += data[ATLAS_TABLES[i]!].length;
+  return total;
+}
 
 /** One bounded page-owned worker; snapshots are installed once, not once per query. */
 export function createAtlasComputeClient(port: AtlasComputePort, options: { yieldTask?: () => Promise<void>; onFailure?: () => void } = {}) {
@@ -47,7 +55,15 @@ export function createAtlasComputeClient(port: AtlasComputePort, options: { yiel
   const unavailable = () => new AtlasClientError("invalid-response", "岗位计算服务暂不可用，请重试连接；已入库数据不受影响。");
   function remember(record: Installed) {
     installed.delete(record.key); installed.set(record.key, record);
-    while (installed.size > 3) { const oldest = installed.keys().next().value!; installed.get(oldest)!.valid = false; installed.delete(oldest); }
+    let totalRows = 0;
+    for (const item of installed.values()) totalRows += datasetRowCount(item.data);
+    while (installed.size > 3 || (installed.size > 2 && totalRows > MAX_CACHED_SNAPSHOT_ROWS)) {
+      const oldestKey = installed.keys().next().value!;
+      const oldest = installed.get(oldestKey)!;
+      totalRows -= datasetRowCount(oldest.data);
+      oldest.valid = false;
+      installed.delete(oldestKey);
+    }
   }
   function fail() {
     if (failed) return;
@@ -124,7 +140,7 @@ export function createAtlasComputeClient(port: AtlasComputePort, options: { yiel
         pending.delete(message.id); item.cleanup();
         const error = message.name === "JobQueryError" ? new JobQueryError(message.code as JobQueryError["code"], message.message)
           : message.name === "AtlasClientError" ? new AtlasClientError(message.code as AtlasClientError["code"], message.message)
-          : Object.assign(new Error(message.message), { name: message.name, code: message.code });
+          : Object.assign(new Error(message.message), { name: message.name, code: message.code, ...(message.status !== undefined ? { status: message.status } : {}) });
         item.reject(error);
       } else if (item.patch) {
         const { base, delta } = item.patch;
@@ -255,10 +271,33 @@ export function createAtlasComputeClient(port: AtlasComputePort, options: { yiel
       return onSnapshot<AtlasJobEvidence>(data, snapshot => ({ kind: "detail", snapshot, jobId }), signal);
     },
     queryPage(data: AtlasDataset, query: JobQueryInput, queryOptions: QueryOptions = {}, { signal, ...page }: AtlasPageOptions = {}) {
-      return onSnapshot<AtlasPageResult>(data, snapshot => ({ kind: "page", snapshot, query, options: queryOptions, page }), signal);
+      const mapReferencesKey = queryOptions.mapReferences ? mapRefKeys.get(queryOptions.mapReferences) : undefined;
+      const wireOptions = mapReferencesKey ? { ...queryOptions, mapReferences: undefined } : queryOptions;
+      return onSnapshot<AtlasPageResult>(
+        data,
+        snapshot => ({
+          kind: "page",
+          snapshot,
+          query,
+          options: wireOptions,
+          ...(mapReferencesKey ? { mapReferencesKey } : {}),
+          page,
+        }),
+        signal,
+      );
     },
     metadata(data: AtlasDataset, coverageOptions: AtlasCoverageOptions, text: string, signal?: AbortSignal) {
       return onSnapshot<AtlasMetadata>(data, snapshot => ({ kind: "metadata", snapshot, options: coverageOptions, text }), signal);
+    },
+    async mapReferences(data: AtlasDataset, endpoint: string, token: string, signal?: AbortSignal): Promise<MapReferencesResult | undefined> {
+      const handle = await onSnapshot<AtlasMapReferencesHandle | null>(
+        data,
+        snapshot => ({ kind: "mapReferences", snapshot, endpoint, token }),
+        signal,
+      );
+      if (!handle) return undefined;
+      mapRefKeys.set(handle.summary, handle.key);
+      return handle.summary;
     },
     dispose: fail,
   };
@@ -277,4 +316,5 @@ export const atlasCompute = {
   readSnapshot: async (...args: Parameters<ReturnType<typeof createAtlasComputeClient>["readSnapshot"]>) => client().readSnapshot(...args),
   queryPage: async (...args: Parameters<ReturnType<typeof createAtlasComputeClient>["queryPage"]>) => client().queryPage(...args),
   metadata: async (...args: Parameters<ReturnType<typeof createAtlasComputeClient>["metadata"]>) => client().metadata(...args),
+  mapReferences: async (...args: Parameters<ReturnType<typeof createAtlasComputeClient>["mapReferences"]>) => client().mapReferences(...args),
 };

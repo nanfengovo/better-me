@@ -38,6 +38,10 @@ jobs:
       - run: pnpm memory:check
       - run: pnpm lint
       - run: pnpm typecheck
+      - name: Run static performance anti-pattern guard
+        run: pnpm perf:guard
+      - name: Verify performance CI gate, static guard and git hook contracts
+        run: node --test scripts/tests/perf-ci-gate.test.mjs
       - name: Verify native-account isolation and Windows ACL checks
         run: pnpm exec tsx --test apps/agent-host/tests/native-account-tools.test.ts
       - name: Repeat real Windows TCP proxy regressions before the complete suite
@@ -101,6 +105,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Build all workspace packages
         run: pnpm build
+      - name: Enforce CI bundle, SQLite query-plan, compression and telemetry performance budgets
+        run: pnpm perf:ci
       - name: Run Golden Flow E2E smoke test (fails in CI if Chromium missing)
         run: pnpm test:golden
       - name: Validate optional unified-identity deployment overlays without secrets

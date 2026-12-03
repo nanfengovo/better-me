@@ -23,51 +23,51 @@ export interface ArchitecturalLightPreset {
 export const ARCHITECTURAL_LIGHT_PRESETS: Record<BuildingLayerVisualMode, ArchitecturalLightPreset> = {
   street: {
     sunAzimuthDeg: 222,
-    sunElevationDeg: 36,
-    sunColor: [1.0, 0.94, 0.84],
-    sunIntensity: 1.52,
-    skyZenithColor: [0.30, 0.58, 0.92],
-    skyHorizonColor: [0.85, 0.93, 0.99],
-    groundBounceColor: [0.82, 0.78, 0.72],
-    fogColor: [0.86, 0.91, 0.96],
-    shadowColor: [0.06, 0.12, 0.24],
-    dirShadowAlpha: 0.40,
-    contactAoAlpha: 0.48,
+    sunElevationDeg: 40,
+    sunColor: [1.0, 0.96, 0.89],
+    sunIntensity: 1.34,
+    skyZenithColor: [0.26, 0.54, 0.90],
+    skyHorizonColor: [0.80, 0.90, 0.98],
+    groundBounceColor: [0.76, 0.73, 0.68],
+    fogColor: [0.84, 0.88, 0.93],
+    shadowColor: [0.09, 0.15, 0.26],
+    dirShadowAlpha: 0.27,
+    contactAoAlpha: 0.32,
     nightEmissive: 0.0,
-    glassBoost: 1.38,
+    glassBoost: 1.32,
     opacity: 1.0,
   },
   dark: {
     sunAzimuthDeg: 214,
     sunElevationDeg: 38,
-    sunColor: [0.78, 0.90, 1.0],
-    sunIntensity: 1.52,
-    skyZenithColor: [0.11, 0.24, 0.42],
-    skyHorizonColor: [0.28, 0.52, 0.76],
-    groundBounceColor: [0.12, 0.20, 0.32],
-    fogColor: [0.05, 0.09, 0.16],
-    shadowColor: [0.01, 0.02, 0.05],
-    dirShadowAlpha: 0.64,
-    contactAoAlpha: 0.68,
-    nightEmissive: 1.0,
-    glassBoost: 1.32,
+    sunColor: [0.72, 0.88, 1.0],
+    sunIntensity: 1.42,
+    skyZenithColor: [0.05, 0.14, 0.30],
+    skyHorizonColor: [0.16, 0.38, 0.64],
+    groundBounceColor: [0.04, 0.09, 0.18],
+    fogColor: [0.008, 0.018, 0.036],
+    shadowColor: [0.005, 0.012, 0.028],
+    dirShadowAlpha: 0.60,
+    contactAoAlpha: 0.62,
+    nightEmissive: 1.05,
+    glassBoost: 1.36,
     opacity: 1.0,
   },
   satellite: {
-    sunAzimuthDeg: 215,
-    sunElevationDeg: 44,
+    sunAzimuthDeg: 218,
+    sunElevationDeg: 43,
     sunColor: [1.0, 0.96, 0.88],
     sunIntensity: 1.32,
-    skyZenithColor: [0.36, 0.60, 0.88],
-    skyHorizonColor: [0.76, 0.85, 0.93],
-    groundBounceColor: [0.54, 0.56, 0.53],
-    fogColor: [0.18, 0.28, 0.38],
-    shadowColor: [0.03, 0.06, 0.13],
-    dirShadowAlpha: 0.46,
-    contactAoAlpha: 0.48,
-    nightEmissive: 0.15,
-    glassBoost: 1.04,
-    opacity: 0.94,
+    skyZenithColor: [0.28, 0.56, 0.88],
+    skyHorizonColor: [0.74, 0.86, 0.96],
+    groundBounceColor: [0.42, 0.45, 0.43],
+    fogColor: [0.03, 0.06, 0.11],
+    shadowColor: [0.02, 0.05, 0.11],
+    dirShadowAlpha: 0.42,
+    contactAoAlpha: 0.38,
+    nightEmissive: 0.12,
+    glassBoost: 1.22,
+    opacity: 0.95,
   },
 };
 
@@ -76,7 +76,7 @@ const MAX_MERCATOR_LAT = 85.05112878;
 const DEG_TO_RAD = Math.PI / 180;
 const MIN_EXPOSED_HEIGHT_M = 1.2;
 const MAX_BUILDING_HEIGHT_M = 850;
-const CONTACT_AO_WIDTH_M = 5.2;
+const CONTACT_AO_WIDTH_M = 3.4;
 const MAX_SHADOW_PROJ_TAN = 2.15;
 const DEFAULT_MAX_BUILDINGS_PER_CHUNK = 750;
 const DETAIL_PARAPET_DISTANCE_M_SQ = 420 * 420;
@@ -951,27 +951,29 @@ export function buildArchitecturalChunk(
 
         // Ground contact Ambient Occlusion skirt + corner radial bevel cap (when base rests on ground).
         if (emitContactAo && minH < 0.75) {
-          const aoMercX = nx * CONTACT_AO_WIDTH_M * mercPerMeter;
-          const aoMercY = -ny * CONTACT_AO_WIDTH_M * mercPerMeter;
-          pushAoTri(p0.dx, p0.dy, 0.0, p1.dx, p1.dy, 0.0, p1.dx + aoMercX, p1.dy + aoMercY, 1.0);
-          pushAoTri(p0.dx, p0.dy, 0.0, p1.dx + aoMercX, p1.dy + aoMercY, 1.0, p0.dx + aoMercX, p0.dy + aoMercY, 1.0);
+          const aoWidthM = Math.max(1.3, Math.min(CONTACT_AO_WIDTH_M, 1.0 + heightSpan * 0.11));
+          const aoBaseT = heightSpan < 10 ? 0.28 : heightSpan < 22 ? 0.12 : 0.0;
+          const aoMercX = nx * aoWidthM * mercPerMeter;
+          const aoMercY = -ny * aoWidthM * mercPerMeter;
+          pushAoTri(p0.dx, p0.dy, aoBaseT, p1.dx, p1.dy, aoBaseT, p1.dx + aoMercX, p1.dy + aoMercY, 1.0);
+          pushAoTri(p0.dx, p0.dy, aoBaseT, p1.dx + aoMercX, p1.dy + aoMercY, 1.0, p0.dx + aoMercX, p0.dy + aoMercY, 1.0);
 
           const [nxPrev, nyPrev, prevLen] = edgeNormals[(i - 1 + n) % n]!;
           if (prevLen >= 0.05) {
             // Add rounded bevel fan at convex vertices so AO halo never gaps at corners.
             const cross = nxPrev * ny - nyPrev * nx;
             if (cross > 0.05) {
-              const prevX = p0.dx + nxPrev * CONTACT_AO_WIDTH_M * mercPerMeter;
-              const prevY = p0.dy - nyPrev * CONTACT_AO_WIDTH_M * mercPerMeter;
+              const prevX = p0.dx + nxPrev * aoWidthM * mercPerMeter;
+              const prevY = p0.dy - nyPrev * aoWidthM * mercPerMeter;
               const midNx = nxPrev + nx;
               const midNy = nyPrev + ny;
               const midLen = Math.hypot(midNx, midNy) || 1;
-              const midX = p0.dx + (midNx / midLen) * CONTACT_AO_WIDTH_M * mercPerMeter;
-              const midY = p0.dy - (midNy / midLen) * CONTACT_AO_WIDTH_M * mercPerMeter;
+              const midX = p0.dx + (midNx / midLen) * aoWidthM * mercPerMeter;
+              const midY = p0.dy - (midNy / midLen) * aoWidthM * mercPerMeter;
               const curX = p0.dx + aoMercX;
               const curY = p0.dy + aoMercY;
-              pushAoTri(p0.dx, p0.dy, 0.0, prevX, prevY, 1.0, midX, midY, 1.0);
-              pushAoTri(p0.dx, p0.dy, 0.0, midX, midY, 1.0, curX, curY, 1.0);
+              pushAoTri(p0.dx, p0.dy, aoBaseT, prevX, prevY, 1.0, midX, midY, 1.0);
+              pushAoTri(p0.dx, p0.dy, aoBaseT, midX, midY, 1.0, curX, curY, 1.0);
             }
           }
         }
@@ -1283,21 +1285,22 @@ void main() {
   float groundBounce = clamp(-N.z * 0.3 + (1.0 - abs(N.z)) * 0.32, 0.0, 1.0);
 
   // Subtle vertical contact occlusion grounding lower building floors + upper eaves overhang shadow.
-  float baseAo = mix(0.52, 1.0, smoothstep(0.0, 5.2, v_z_above_base));
-  float eavesAo = mix(0.74, 1.0, smoothstep(0.0, 1.35, max(0.0, v_building_height - v_z_above_base)));
-  float towerFactor = smoothstep(20.0, 54.0, v_building_height);
+  float baseAo = mix(mix(0.62, 0.80, u_is_street_mode), 1.0, smoothstep(0.0, 5.2, v_z_above_base));
+  float eavesAo = mix(mix(0.76, 0.86, u_is_street_mode), 1.0, smoothstep(0.0, 1.35, max(0.0, v_building_height - v_z_above_base)));
+  float towerFactor = smoothstep(18.0, 52.0, v_building_height);
   float archetype = hash1(v_seed * 11.3);
-  float glassStyle = clamp(mix(0.32, 0.90, archetype) + towerFactor * 0.25, 0.28, 0.96);
+  float glassStyle = clamp(mix(0.26, 0.88, archetype) + towerFactor * 0.28, 0.24, 0.96);
 
-  // Cohesive architectural material base palette per lighting mode, honoring optional OSM colour tags.
-  vec3 streetWallPalette = mix(vec3(0.91, 0.87, 0.81), vec3(0.68, 0.76, 0.85), hash1(v_seed * 5.7));
-  vec3 darkWallPalette = mix(vec3(0.18, 0.27, 0.39), vec3(0.26, 0.37, 0.51), hash1(v_seed * 5.7));
+  // Cohesive linear architectural material base palette per lighting mode, honoring optional OSM colour tags.
+  vec3 streetWallPalette = mix(vec3(0.68, 0.64, 0.58), vec3(0.45, 0.53, 0.64), hash1(v_seed * 5.7));
+  vec3 darkWallPalette = mix(vec3(0.036, 0.072, 0.138), vec3(0.072, 0.132, 0.232), hash1(v_seed * 5.7));
   vec3 stoneBase = mix(darkWallPalette, streetWallPalette, u_is_street_mode);
   if (v_custom_tint.r >= 0.0) {
-    stoneBase = mix(stoneBase, v_custom_tint, u_is_street_mode > 0.5 ? 0.38 : 0.24);
+    vec3 linearTint = pow(clamp(v_custom_tint, 0.0, 1.0), vec3(2.2));
+    stoneBase = mix(stoneBase, linearTint, u_is_street_mode > 0.5 ? 0.36 : 0.24);
   }
 
-  vec3 glassAlbedo = mix(vec3(0.05, 0.14, 0.25), vec3(0.06, 0.18, 0.31), u_is_street_mode);
+  vec3 glassAlbedo = mix(vec3(0.015, 0.048, 0.105), vec3(0.085, 0.185, 0.320), u_is_street_mode);
   vec3 litColor;
   bool fastPath = u_motion_lod > 0.5 || camDist > 1100.0;
 
@@ -1402,7 +1405,7 @@ void main() {
     }
   } else if (v_surface_role < 0.45) {
     // 2. Stepped rooftop mechanical penthouses & louvered HVAC equipment housings.
-    vec3 metalAlbedo = mix(vec3(0.14, 0.21, 0.32), vec3(0.32, 0.37, 0.44), u_is_street_mode);
+    vec3 metalAlbedo = mix(vec3(0.045, 0.085, 0.155), vec3(0.34, 0.38, 0.44), u_is_street_mode);
     if (!fastPath) {
       float louv = v_z_above_base * 3.8;
       float lfw = max(fwidth(louv), 0.02);
@@ -1414,17 +1417,17 @@ void main() {
                     + u_sky_horizon * (skyFill * 0.54);
     float specMetal = pow(max(dot(N, H), 0.0), 26.0) * 0.32;
     litColor = metalAlbedo * metalLight + u_sun_color * specMetal;
-    litColor *= mix(0.66, 1.0, smoothstep(0.0, 0.75, v_z_above_base));
+    litColor *= mix(0.72, 1.0, smoothstep(0.0, 0.75, v_z_above_base));
   } else if (v_surface_role < 0.75) {
     // 3. Raised rooftop parapet rim: brighter cornice catching crisp top light & rim silhouette.
-    vec3 rimAlbedo = mix(stoneBase * 1.22 + vec3(0.05, 0.07, 0.10), stoneBase * 1.08 + vec3(0.05), u_is_street_mode);
-    vec3 rimLight = u_sun_color * (ndl * u_sun_intensity * 0.88 + 0.14)
+    vec3 rimAlbedo = mix(stoneBase * 1.38 + vec3(0.025, 0.042, 0.072), stoneBase * 1.16 + vec3(0.08, 0.08, 0.07), u_is_street_mode);
+    vec3 rimLight = u_sun_color * (ndl * u_sun_intensity * 0.90 + 0.16)
                   + u_sky_zenith * (skyFill * 0.58);
-    float fresnelRim = pow(1.0 - ndv, 3.0) * (u_is_street_mode > 0.5 ? 0.18 : 0.36);
+    float fresnelRim = pow(1.0 - ndv, 3.0) * (u_is_street_mode > 0.5 ? 0.22 : 0.38);
     litColor = rimAlbedo * rimLight + u_sky_horizon * fresnelRim;
   } else {
     // 4. Recessed interior roof membrane with analytical rooftop seam panels & skylight grids.
-    vec3 roofBase = mix(stoneBase * 0.70, mix(vec3(0.68, 0.67, 0.63), vec3(0.51, 0.55, 0.60), archetype), u_is_street_mode);
+    vec3 roofBase = mix(stoneBase * 0.82, mix(vec3(0.62, 0.60, 0.56), vec3(0.46, 0.52, 0.59), archetype), u_is_street_mode);
     vec3 capTint = roofBase;
     if (!fastPath) {
       vec2 roofUv = v_world_pos_m.xy / 6.0;
@@ -1433,30 +1436,31 @@ void main() {
       float gridY = abs(fract(roofUv.y) - 0.5);
       float seam = (1.0 - smoothstep(0.44 - rfw.x, 0.48 + rfw.x, gridX)) * (1.0 - smoothstep(0.44 - rfw.y, 0.48 + rfw.y, gridY));
       float seamFade = 1.0 - smoothstep(0.3, 0.75, max(rfw.x, rfw.y));
-      roofBase *= mix(1.0, 0.90 + 0.10 * seam, seamFade);
+      roofBase *= mix(1.0, 0.92 + 0.08 * seam, seamFade);
 
       // Brushed aluminum top caps on stepped penthouses + tinted glass skylight bays on roof slabs.
       float skylightHash = hash2(floor(roofUv * 0.5), v_seed * 3.1);
       float isPenthouseCap = step(v_wall_u, 0.28) * step(0.22, v_wall_u);
-      capTint = mix(roofBase, mix(vec3(0.36, 0.47, 0.60), vec3(0.84, 0.86, 0.89), u_is_street_mode), isPenthouseCap * 0.85);
+      capTint = mix(roofBase, mix(vec3(0.14, 0.24, 0.38), vec3(0.76, 0.79, 0.83), u_is_street_mode), isPenthouseCap * 0.85);
       if (isPenthouseCap < 0.5 && skylightHash > 0.84) {
-        capTint = mix(capTint, u_sky_zenith * 0.56, 0.42 * seamFade);
+        capTint = mix(capTint, u_sky_zenith * 0.56, 0.36 * seamFade);
       }
     }
 
     // Soft ambient shadow inside parapet perimeter + sunlit open center.
     float rimShade = smoothstep(0.75, 1.0, v_wall_u);
-    float roofAo = mix(1.0, 0.74, rimShade * 0.70);
-    vec3 roofLight = u_sun_color * (ndl * u_sun_intensity * 0.84 + 0.10) + u_sky_zenith * 0.54;
+    float roofAo = mix(1.0, 0.82, rimShade * 0.62);
+    vec3 roofLight = u_sun_color * (ndl * u_sun_intensity * 0.86 + 0.14) + u_sky_zenith * 0.52;
     litColor = capTint * roofLight * roofAo;
   }
 
   // Distance aerial perspective gently receding far skylines into sky horizon haze.
-  float fogAmount = clamp(1.0 - exp(-max(0.0, camDist - 360.0) * 0.00058), 0.0, 0.58);
+  float fogAmount = clamp(1.0 - exp(-max(0.0, camDist - 420.0) * 0.00052), 0.0, 0.54);
   vec3 finalRgb = mix(litColor, u_fog_color, fogAmount);
 
-  // Soft filmic tone compression preventing clipped highlights.
+  // Soft filmic tone compression + linear-to-sRGB OETF so sunlit roofs & glass render with crisp luminance.
   finalRgb = (finalRgb * (2.51 * finalRgb + 0.03)) / (finalRgb * (2.43 * finalRgb + 0.59) + 0.14);
+  finalRgb = pow(clamp(finalRgb, 0.0, 1.0), vec3(1.0 / 2.2));
   fragColor = vec4(finalRgb * u_opacity, u_opacity);
 }`;
 
@@ -1504,6 +1508,7 @@ export interface Building3DController {
   attach: () => void;
   setVisualState: (mode: BuildingLayerVisualMode, flat: boolean) => void;
   setInteracting?: (active: boolean) => void;
+  notifyTileData?: () => void;
   scheduleSync: (immediate?: boolean) => void;
   isRenderingCustom: () => boolean;
   dispose: () => void;
@@ -1569,14 +1574,14 @@ function extractSerializableBuildings(
   };
   for (let i = 0; i < rawFeatures.length; i++) {
     const raw = rawFeatures[i];
-    if (!raw?.geometry) continue;
-    const geom = raw.geometry;
-    if (geom.type !== "Polygon" && geom.type !== "MultiPolygon") continue;
+    if (!raw) continue;
     const props = raw.properties;
     if (props && (props.hide_3d === true || props.hide_3d === "true" || props.hide_3d === 1)) continue;
     const hRaw = props?.render_height ?? props?.height;
     const h = typeof hRaw === "number" ? hRaw : typeof hRaw === "string" ? Number(hRaw) : 0;
     if (!Number.isFinite(h) || h < MIN_EXPOSED_HEIGHT_M) continue;
+    const geom = raw.geometry;
+    if (!geom || (geom.type !== "Polygon" && geom.type !== "MultiPolygon")) continue;
     if (cullBounds && isGeometryOutsideBounds(geom, cullBounds)) continue;
     const minHRaw = props?.render_min_height ?? props?.min_height;
     const minH = typeof minHRaw === "number" ? minHRaw : typeof minHRaw === "string" ? Number(minHRaw) : 0;
@@ -1636,6 +1641,10 @@ export function createBuilding3DController(
   let chunk: ArchitecturalChunkData | null = null;
   let chunkUploaded = false;
   let lastBuiltFingerprint = "";
+  let tileDataEpoch = 0;
+  let lastSyncedTileEpoch = -1;
+  let lastSyncedBounds: [number, number, number, number] | null = null;
+  let lastSyncedLowZoomFilter = false;
   let workerInstance: Worker | null = null;
   let workerUnavailable = Boolean(options.disableWorker);
   let workerRequestSeq = 0;
@@ -1836,7 +1845,8 @@ export function createBuilding3DController(
     gl.bindRenderbuffer(gl.RENDERBUFFER, shadowDepthStencil);
     gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH24_STENCIL8, safeW, safeH);
 
-    const prevFbo = gl.getParameter(gl.FRAMEBUFFER_BINDING) as WebGLFramebuffer | null;
+    const terrainActive = Boolean((map as unknown as { getTerrain?: () => unknown }).getTerrain?.());
+    const prevFbo = terrainActive ? (gl.getParameter(gl.FRAMEBUFFER_BINDING) as WebGLFramebuffer | null) : null;
     gl.bindFramebuffer(gl.FRAMEBUFFER, shadowFbo);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, shadowTex, 0);
     gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_STENCIL_ATTACHMENT, gl.RENDERBUFFER, shadowDepthStencil);
@@ -1951,7 +1961,8 @@ export function createBuilding3DController(
     if (disposed || isFlat) return;
     if (typeof map.querySourceFeatures !== "function") return;
     const zoom = map.getZoom?.() ?? 0;
-    if (zoom < 12.6) {
+    if (zoom < 13.1) {
+      lastSyncedBounds = null;
       if (chunk && chunk.featureCount > 0) {
         chunk = null;
         chunkUploaded = false;
@@ -1961,17 +1972,12 @@ export function createBuilding3DController(
       return;
     }
 
-    let rawFeatures: BuildingFeatureInput[];
-    try {
-      rawFeatures = map.querySourceFeatures(options.sourceId, { sourceLayer: "building" }) as unknown as BuildingFeatureInput[];
-    } catch {
-      return;
-    }
-    if (!rawFeatures.length) return;
     const center = map.getCenter?.();
     if (!center) return;
-    refreshCanvasClientWidth();
+    const lowZoomFilter = zoom < 13.8;
+    const maxBuildings = lowZoomFilter ? 940 : 1280;
 
+    let viewportBounds: [number, number, number, number] | undefined;
     let cullBounds: [number, number, number, number] | undefined;
     try {
       const rawBounds = (map as unknown as { getBounds?: () => { getWest: () => number; getSouth: () => number; getEast: () => number; getNorth: () => number } }).getBounds?.();
@@ -1991,20 +1997,79 @@ export function createBuilding3DController(
           && east <= 180
           && (east - west) <= 180
         ) {
-          const padLng = Math.max(0.003, (east - west) * 0.25);
-          const padLat = Math.max(0.003, (north - south) * 0.25);
+          viewportBounds = [west, south, east, north];
+          const padLng = Math.max(0.0032, (east - west) * 0.28);
+          const padLat = Math.max(0.0032, (north - south) * 0.28);
           if (west - padLng >= -180 && east + padLng <= 180) {
             cullBounds = [west - padLng, south - padLat, east + padLng, north + padLat];
           }
         }
       }
     } catch {
+      viewportBounds = undefined;
       cullBounds = undefined;
     }
 
-    const maxBuildings = zoom >= 16.2 ? 580 : 440;
+    // Fast O(1) spatial-bounds + tile-epoch check: when zooming in across z13.8..z18.5 or panning within
+    // the 28% padded chunk envelope with no newly decoded vector tiles, every visible building is already
+    // extruded in the uploaded GPU chunk — skip synchronous querySourceFeatures & protobuf decoding entirely.
+    if (
+      !preferSync
+      && chunk
+      && chunk.featureCount > 0
+      && viewportBounds
+      && lastSyncedBounds
+      && tileDataEpoch === lastSyncedTileEpoch
+      && lowZoomFilter === lastSyncedLowZoomFilter
+      && viewportBounds[0] >= lastSyncedBounds[0]
+      && viewportBounds[1] >= lastSyncedBounds[1]
+      && viewportBounds[2] <= lastSyncedBounds[2]
+      && viewportBounds[3] <= lastSyncedBounds[3]
+    ) {
+      return;
+    }
+
+    let rawFeatures: BuildingFeatureInput[];
+    try {
+      const queryOptions = (lowZoomFilter
+        ? {
+            sourceLayer: "building",
+            filter: [">=", ["to-number", ["coalesce", ["get", "render_height"], ["get", "height"]], 0], 4.5],
+          }
+        : {
+            sourceLayer: "building",
+            filter: ["any", ["has", "render_height"], ["has", "height"]],
+          }) as unknown as Parameters<MapLibreMap["querySourceFeatures"]>[1];
+      rawFeatures = map.querySourceFeatures(options.sourceId, queryOptions) as unknown as BuildingFeatureInput[];
+    } catch {
+      return;
+    }
+    if (!rawFeatures.length) {
+      lastSyncedBounds = null;
+      if (chunk && chunk.featureCount > 0) {
+        chunk = null;
+        chunkUploaded = false;
+        lastBuiltFingerprint = "";
+        notifyCustomActive();
+      }
+      return;
+    }
+    refreshCanvasClientWidth();
+
     const { features, fingerprint } = extractSerializableBuildings(rawFeatures, center.lng, center.lat, maxBuildings, cullBounds);
-    if (!features.length) return;
+    if (!features.length) {
+      lastSyncedBounds = null;
+      if (chunk && chunk.featureCount > 0) {
+        chunk = null;
+        chunkUploaded = false;
+        lastBuiltFingerprint = "";
+        notifyCustomActive();
+      }
+      return;
+    }
+    lastSyncedBounds = cullBounds ?? null;
+    lastSyncedTileEpoch = tileDataEpoch;
+    lastSyncedLowZoomFilter = lowZoomFilter;
     if (chunk && fingerprint === lastBuiltFingerprint) return;
 
     const worker = preferSync ? null : ensureWorker();
@@ -2050,7 +2115,7 @@ export function createBuilding3DController(
         return;
       }
       syncGeometry(false);
-    }, interacting ? 380 : 320);
+    }, interacting ? 220 : 160);
   };
 
   const computeLocalProjection = (renderOpts: CustomRenderMethodInput): Float32Array | null => {
@@ -2110,7 +2175,8 @@ export function createBuilding3DController(
         return;
       }
 
-      const prevFbo = gl.getParameter(gl.FRAMEBUFFER_BINDING) as WebGLFramebuffer | null;
+      const terrainActive = Boolean((map as unknown as { getTerrain?: () => unknown }).getTerrain?.());
+      const prevFbo = terrainActive ? (gl.getParameter(gl.FRAMEBUFFER_BINDING) as WebGLFramebuffer | null) : null;
       const restoreW = gl.drawingBufferWidth;
       const restoreH = gl.drawingBufferHeight;
       const projPerM = getCachedShadowProj(visualMode, chunk.mercPerMeter);
@@ -2234,7 +2300,7 @@ export function createBuilding3DController(
       gl.uniform1f(uniforms.bldgNightEmissive, preset.nightEmissive);
       gl.uniform1f(uniforms.bldgGlassBoost, preset.glassBoost);
       gl.uniform1f(uniforms.bldgOpacity, preset.opacity);
-      gl.uniform1f(uniforms.bldgIsStreetMode, visualMode === "street" ? 1.0 : 0.0);
+      gl.uniform1f(uniforms.bldgIsStreetMode, visualMode === "street" ? 1.0 : visualMode === "satellite" ? 0.68 : 0.0);
       gl.uniform1f(uniforms.bldgMotionLod, isMapInteracting() ? 1.0 : 0.0);
 
       gl.bindVertexArray(solidVao);
@@ -2293,6 +2359,9 @@ export function createBuilding3DController(
       if (!active && !isFlat && chunk && chunk.solidVertexCount > 0) {
         map.triggerRepaint?.();
       }
+    },
+    notifyTileData() {
+      tileDataEpoch += 1;
     },
     scheduleSync,
     isRenderingCustom() {

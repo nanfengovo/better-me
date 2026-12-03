@@ -5,7 +5,7 @@ import { readRuntimeConnection, SESSION_AUTH_TOKEN } from "../lib/runtime-connec
 import { checkAgentHostHealth, listLocalAgentRuntimes, type LocalRuntimeInfo } from "./agent-client";
 import { requestDevJobIndex } from "../components/atlas/dev-index-bootstrap";
 import { fetchVorkStatus } from "./vork-client";
-import { detectNetworkProxies, getNetworkSettings } from "../lib/network-settings";
+import { detectNetworkProxies, getNetworkSettings, getNetworkSettingsRevision } from "../lib/network-settings";
 import type { SettingsSection } from "../lib/settings-navigation";
 import { buildProbeCacheKey, runDedupedProbe } from "./probe-cache";
 
@@ -119,11 +119,11 @@ export function fetchHostHealth(): Promise<StatusItem> {
         settingsSection: "connections",
       },
     };
-  }, { ttlMs: 0 });
+  }, { ttlMs: 3_000 });
 }
 
 export function fetchJobServiceHealth(): Promise<StatusItem> {
-  return runDedupedProbe(buildProbeCacheKey("system:jobs"), async () => fetchJobServiceHealthUncached(), { ttlMs: 0 });
+  return runDedupedProbe(buildProbeCacheKey("system:jobs"), async () => fetchJobServiceHealthUncached(), { ttlMs: 3_000 });
 }
 
 async function fetchJobServiceHealthUncached(): Promise<StatusItem> {
@@ -226,7 +226,11 @@ async function fetchJobServiceHealthUncached(): Promise<StatusItem> {
   }
 }
 
-export async function fetchProxyStatus(): Promise<StatusItem> {
+export function fetchProxyStatus(): Promise<StatusItem> {
+  return runDedupedProbe(buildProbeCacheKey(`system:proxy:${getNetworkSettingsRevision()}`), () => fetchProxyStatusUncached(), { ttlMs: 15_000 });
+}
+
+async function fetchProxyStatusUncached(): Promise<StatusItem> {
   try {
     const settings = await getNetworkSettings();
     if (settings.mode === "direct") {
@@ -325,7 +329,7 @@ const runtimeDetail: Record<LocalRuntimeInfo["status"], string> = {
 };
 
 export function fetchEngineStatus(): Promise<StatusItem[]> {
-  return runDedupedProbe(buildProbeCacheKey("system:engines"), () => fetchEngineStatusUncached(), { ttlMs: 0 });
+  return runDedupedProbe(buildProbeCacheKey("system:engines"), () => fetchEngineStatusUncached(), { ttlMs: 10_000 });
 }
 
 async function fetchEngineStatusUncached(): Promise<StatusItem[]> {
@@ -421,18 +425,81 @@ function pricingEntries<T>(values: unknown, schema: z.ZodType<T>): T[] {
   }) : [];
 }
 
+function fnv1aUpdate(hash: number, text: string): number {
+  let h = hash >>> 0;
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return h;
+}
+
+function computePricingFingerprint(value: Record<string, unknown> & { rates: unknown[] }): string | undefined {
+  let h = 2166136261;
+  const rates = value.rates;
+  h = fnv1aUpdate(h, `r:${rates.length}|`);
+  for (let i = 0; i < rates.length; i++) {
+    const item = rates[i];
+    if (!item || typeof item !== "object") return undefined;
+    const r = item as Record<string, unknown>;
+    h = fnv1aUpdate(
+      h,
+      `${String(r.provider ?? "")}\u0000${String(r.id ?? "")}\u0000${String(r.contextTier ?? "")}\u0000${String(r.inputPerMillionUsd ?? "")}\u0000${String(r.outputPerMillionUsd ?? "")}\u0000${String(r.cachedInputPerMillionUsd ?? "")}\u0000${String(r.sourceTier ?? "")}\u0000${String(r.updatedAt ?? "")}\u0000${String(r.fetchedAt ?? "")};`,
+    );
+  }
+  const aliases = "aliases" in value && Array.isArray(value.aliases) ? value.aliases : [];
+  h = fnv1aUpdate(h, `|a:${aliases.length}|`);
+  for (let i = 0; i < aliases.length; i++) {
+    const item = aliases[i];
+    if (!item || typeof item !== "object") return undefined;
+    const a = item as Record<string, unknown>;
+    h = fnv1aUpdate(
+      h,
+      `${String(a.aliasId ?? "")}\u0000${String(a.targetProvider ?? "")}\u0000${String(a.targetModelId ?? "")}\u0000${String(a.matchKind ?? "")};`,
+    );
+  }
+  const hasSources = "sources" in value;
+  const sourcesObj = hasSources && value.sources && typeof value.sources === "object" ? (value.sources as Record<string, unknown>) : null;
+  const sourceEntries = sourcesObj ? Object.entries(sourcesObj) : [];
+  h = fnv1aUpdate(h, `|s:${hasSources ? 1 : 0}:${sourceEntries.length}|`);
+  for (let i = 0; i < sourceEntries.length; i++) {
+    const [key, item] = sourceEntries[i]!;
+    if (!item || typeof item !== "object") return undefined;
+    const s = item as Record<string, unknown>;
+    h = fnv1aUpdate(
+      h,
+      `${key}\u0000${String(s.provider ?? "")}\u0000${String(s.status ?? "")}\u0000${String(s.lastAttemptAt ?? "")}\u0000${String(s.lastSuccessAt ?? "")}\u0000${String(s.modelsParsed ?? "")};`,
+    );
+  }
+  return `${rates.length}:${aliases.length}:${sourceEntries.length}:${h >>> 0}`;
+}
+
+let cachedSanitizedPricing: { fingerprint: string; snapshot: PricingCatalogSnapshot } | null = null;
+
 function sanitizePricing(value: unknown): PricingCatalogSnapshot | undefined {
   if (!value || typeof value !== "object" || !("rates" in value) || !Array.isArray(value.rates)) return;
+  const record = value as Record<string, unknown> & { rates: unknown[] };
+  const fingerprint = computePricingFingerprint(record);
+  if (fingerprint && cachedSanitizedPricing && cachedSanitizedPricing.fingerprint === fingerprint) {
+    return cachedSanitizedPricing.snapshot;
+  }
   const rates = pricingEntries<ModelPriceRate>(value.rates, pricingRate);
   const aliases = pricingEntries<PricingAlias>("aliases" in value ? value.aliases : undefined, pricingAlias);
   const sources: Array<[string, PricingSyncSourceStatus]> = [];
+  let sourceCount = 0;
   if ("sources" in value && value.sources && typeof value.sources === "object") {
     for (const [key, source] of Object.entries(value.sources)) {
+      sourceCount++;
       const parsed = pricingSource.safeParse(source);
       if (parsed.success && parsed.data.provider === key) sources.push([key, parsed.data]);
     }
   }
-  return { rates, aliases, ...("sources" in value && { sources: Object.fromEntries(sources) }) };
+  const snapshot: PricingCatalogSnapshot = { rates, aliases, ...("sources" in value && { sources: Object.fromEntries(sources) }) };
+  const rawAliasCount = "aliases" in value && Array.isArray(value.aliases) ? value.aliases.length : 0;
+  if (fingerprint && rates.length === value.rates.length && aliases.length === rawAliasCount && sources.length === sourceCount) {
+    cachedSanitizedPricing = { fingerprint, snapshot };
+  }
+  return snapshot;
 }
 
 export async function refreshAgentPricing(options?: { providers?: string[]; force?: boolean; reason?: string }): Promise<PricingCatalogSnapshot | null> {
@@ -451,7 +518,7 @@ export async function refreshAgentPricing(options?: { providers?: string[]; forc
 }
 
 export function fetchUsage(): Promise<UsageSnapshot | null> {
-  return runDedupedProbe(buildProbeCacheKey("system:usage"), () => fetchUsageUncached(), { ttlMs: 0 });
+  return runDedupedProbe(buildProbeCacheKey("system:usage"), () => fetchUsageUncached(), { ttlMs: 2_500 });
 }
 
 async function fetchUsageUncached(): Promise<UsageSnapshot | null> {

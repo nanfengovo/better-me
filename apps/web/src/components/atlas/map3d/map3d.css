@@ -234,23 +234,14 @@ html[data-theme="dark"] .atlas-scene-preparing {
   position: relative;
   width: 100%;
   height: 100%;
-  color: #0f172a;
-  --scene-panel: rgba(255, 255, 255, 0.95);
-  --scene-ink: #0f172a;
-  --scene-muted: #475569;
-  --scene-line: rgba(15, 23, 42, 0.12);
-  --scene-hover: rgba(15, 118, 110, 0.1);
-  --scene-accent: #0f766e;
-  --scene-shadow: 0 6px 20px -6px rgba(15, 23, 42, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.92);
-}
-.atlas-map-viewport.dark .atlas-cesium {
-  --scene-panel: rgba(12, 20, 30, 0.93);
+  color: #f1f5f9;
+  --scene-panel: rgba(10, 18, 28, 0.92);
   --scene-ink: #f1f5f9;
   --scene-muted: #94a3b8;
-  --scene-line: rgba(255, 255, 255, 0.14);
-  --scene-hover: rgba(94, 234, 212, 0.14);
+  --scene-line: rgba(255, 255, 255, 0.15);
+  --scene-hover: rgba(94, 234, 212, 0.16);
   --scene-accent: #5eead4;
-  --scene-shadow: 0 6px 20px -6px rgba(0, 0, 0, 0.52), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  --scene-shadow: 0 8px 22px -6px rgba(0, 0, 0, 0.56), inset 0 1px 0 rgba(255, 255, 255, 0.09);
 }
 .atlas-cesium-canvas { position: absolute; inset: 0; }
 .atlas-cesium .cesium-viewer,
@@ -258,21 +249,42 @@ html[data-theme="dark"] .atlas-scene-preparing {
 .atlas-cesium .cesium-widget,
 .atlas-cesium .cesium-widget canvas { width: 100%; height: 100%; }
 .atlas-cesium .cesium-viewer-bottom {
-  bottom: 4px;
-  left: 8px;
-  right: 8px;
-  max-width: calc(100% - 16px);
+  bottom: 6px !important;
+  left: 10px !important;
+  right: auto !important;
+  max-width: calc(100% - 20px);
+  display: inline-flex !important;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px !important;
   background: var(--scene-panel);
   border: 1px solid var(--scene-line);
   border-radius: 6px;
-  color: var(--scene-ink);
+  color: var(--scene-muted) !important;
+  box-shadow: var(--scene-shadow);
 }
-.atlas-cesium .cesium-credit-textContainer { font-size: 10.5px; line-height: 1.5; }
-.atlas-cesium .cesium-credit-expand-link { color: var(--scene-accent); }
+.atlas-cesium .cesium-viewer-bottom *,
+.atlas-cesium .cesium-widget-credits,
+.atlas-cesium .cesium-credit-textContainer {
+  text-shadow: none !important;
+  color: var(--scene-muted) !important;
+  font-size: 10px !important;
+  line-height: 1.35 !important;
+}
+.atlas-cesium .cesium-credit-logoContainer {
+  display: inline-flex !important;
+  align-items: center;
+}
+.atlas-cesium .cesium-credit-logoContainer img {
+  height: 13px !important;
+  width: auto !important;
+  opacity: 0.85;
+}
+.atlas-cesium .cesium-credit-expand-link { color: var(--scene-accent) !important; }
 .atlas-cesium-head {
   position: absolute;
   z-index: 2;
-  inset: 12px 12px auto;
+  inset: 10px 10px auto;
   display: flex;
   flex-wrap: wrap;
   align-items: flex-start;
@@ -280,11 +292,12 @@ html[data-theme="dark"] .atlas-scene-preparing {
   gap: 6px;
   pointer-events: none;
 }
-.atlas-cesium-overview,
-.atlas-cesium-addresses,
-.atlas-cesium-scan,
-.atlas-cesium-focus-note,
-.atlas-cesium-navigation {
+.atlas-cesium .atlas-cesium-overview,
+.atlas-cesium button.atlas-cesium-addresses,
+.atlas-cesium button.atlas-cesium-surface-toggle,
+.atlas-cesium button.atlas-cesium-scan,
+.atlas-cesium .atlas-cesium-focus-note,
+.atlas-cesium .atlas-cesium-navigation {
   border: 1px solid var(--scene-line);
   border-radius: 10px;
   background: var(--scene-panel);
@@ -327,7 +340,9 @@ html[data-theme="dark"] .atlas-scene-preparing {
   border-color: color-mix(in srgb, var(--scene-accent) 45%, var(--scene-line));
 }
 .atlas-cesium-addresses:active,
+.atlas-cesium-surface-toggle:active,
 .atlas-cesium-scan:active { transform: scale(0.97); }
+.atlas-cesium-surface-toggle,
 .atlas-cesium-scan {
   display: flex;
   align-items: center;
@@ -340,7 +355,10 @@ html[data-theme="dark"] .atlas-scene-preparing {
   font-weight: 600;
   transition: background-color 140ms ease, border-color 140ms ease, transform 90ms ease-out;
 }
+.atlas-cesium-surface-toggle > svg,
 .atlas-cesium-scan > svg { color: var(--scene-accent); }
+.atlas-cesium-surface-toggle:hover,
+.atlas-cesium-surface-toggle[aria-pressed="true"],
 .atlas-cesium-scan:hover {
   background: var(--scene-hover);
   border-color: color-mix(in srgb, var(--scene-accent) 45%, var(--scene-line));

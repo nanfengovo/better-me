@@ -8,6 +8,7 @@ import { JdBrowserStartCleanupError } from "../../lib/jd-errors";
 import { jdBrowserCleanupTracker } from "../../lib/jd-browser-cleanup";
 import { readRuntimeConnection } from "../../lib/runtime-connection";
 import { createAtlasSourceClient, AtlasSourceServiceError } from "./service-client";
+import { getDatasetIndex } from "./dataset-index";
 import "./AtlasDetailLocations.css";
 
 export type AtlasDetailLocationsProps = {
@@ -29,16 +30,22 @@ async function closeOwnedSession(session: JdBrowserSession) {
   catch (error) { jdBrowserCleanupTracker.record(key, () => closeJdBrowserSession(session.sessionId)); throw error; }
 }
 export function detailLocationTargets(data: AtlasDataset, jobId: string): Target[] {
-  const job = data.jobs.find(entry => entry.id === jobId);
+  const idx = getDatasetIndex(data);
+  const job = idx.getJobs().get(jobId);
   if (!job) return [];
-  return data.listings.flatMap(listing => {
-    if (!job.listingIds.includes(listing.id) || listing.canonicalJobId !== jobId || !listing.canonicalUrl) return [];
+  const listings = idx.getListings();
+  const sources = idx.getSources();
+  const targets: Target[] = [];
+  for (let i = 0; i < job.listingIds.length; i++) {
+    const listing = listings.get(job.listingIds[i]!);
+    if (!listing || listing.canonicalJobId !== jobId || !listing.canonicalUrl) continue;
     const provider = (Object.keys(REVIEWED_PLATFORM_NAMES) as PlatformDetailLocations["provider"][]).find(value => listing.sourceId === `reviewed-platform-${value}`);
     const identity = provider && reviewedCardIdentity(listing.canonicalUrl, provider);
-    if (!identity || !provider || listing.sourceRecordId !== identity.id) return [];
-    const source = data.sources.find(entry => entry.sourceId === listing.sourceId);
-    return source ? [{ listingId: listing.id, jobId, url: listing.canonicalUrl, provider, label: source.attribution.label }] : [];
-  });
+    if (!identity || !provider || listing.sourceRecordId !== identity.id) continue;
+    const source = sources.get(listing.sourceId);
+    if (source) targets.push({ listingId: listing.id, jobId, url: listing.canonicalUrl, provider, label: source.attribution.label });
+  }
+  return targets;
 }
 
 /** A normal document section, independent of filtering after a successful address import. */
@@ -55,7 +62,7 @@ export function AtlasDetailLocations(props: AtlasDetailLocationsProps) {
   if (!target) return null;
   return <section className="atlas-detail-locations" aria-label="原岗位办公地点读取">
     <header><h2>核对岗位办公地点</h2><button type="button" aria-label="关闭原岗位地址核对" onClick={props.onClose}><X size={16} /></button></header>
-    <p>{props.data.jobs.find(job => job.id === props.jobId)?.title.value}</p>
+    <p>{getDatasetIndex(props.data).getJobs().get(props.jobId)?.title.value}</p>
     {targets.length > 1 && <label>地址来源<select aria-label="办公地点来源" value={target.listingId} onChange={event => setSelected(event.target.value)}>{targets.map(entry => <option key={entry.listingId} value={entry.listingId}>{entry.label}</option>)}</select></label>}
     <DetailLocationReader key={`${props.endpoint}:${props.token}:${target.jobId}:${target.listingId}:${target.url}`} {...props} target={target} />
   </section>;

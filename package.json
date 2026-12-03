@@ -46,6 +46,11 @@
     "auth:check": "node --import tsx apps/agent-host/scripts/check-identity.ts",
     "auth:identity:init": "node --import tsx apps/agent-host/scripts/init-identity-deployment.ts",
     "memory:check": "node scripts/check-memory.mjs",
+    "hooks:install": "node scripts/install-git-hooks.mjs",
+    "perf:guard": "node scripts/perf-bench/static-perf-guard.mjs",
+    "perf:ci": "node scripts/perf-bench/run-perf-gate.mjs --ci",
+    "perf:bench": "node scripts/perf-bench/run-perf-gate.mjs --report-only",
+    "perf:gate": "node scripts/perf-bench/run-perf-gate.mjs",
     "network:domestic:start": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/domestic-route.ps1 -Action Start",
     "network:domestic:status": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/domestic-route.ps1 -Action Status",
     "network:domestic:stop": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/domestic-route.ps1 -Action Stop"

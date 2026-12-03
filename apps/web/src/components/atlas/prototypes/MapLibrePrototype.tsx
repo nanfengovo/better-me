@@ -30,7 +30,7 @@ import {
   type UserGeolocationFix,
   type UserLocationState,
 } from "./user-location";
-import { canvasHostStyle, creditStyle, errorStyle, loadBoundary, NATURAL_EARTH_CREDIT, prototypeFrameStyle, regionSelection, type AtlasPrototypeProps, type BoundaryFeature, type PrototypeHandle } from "./types";
+import { canvasHostStyle, errorStyle, loadBoundary, NATURAL_EARTH_CREDIT, prototypeFrameStyle, regionSelection, type AtlasPrototypeProps, type BoundaryFeature, type PrototypeHandle } from "./types";
 import {
   buildCommuteHousingMapLibreLayers,
   buildCommuteRouteGeoJson,
@@ -39,7 +39,7 @@ import {
   buildSweetSpotsGeoJson,
   EMPTY_FEATURE_COLLECTION,
 } from "./commute-housing-layers";
-import { atlasBucketData, atlasCoordinateStacks, createAtlasHover, createAtlasMapUpdates, createAtlasProjectionIndex, mapBucketPrecisionLabel, mappableOfficeBuckets, positionMapPickMenu } from "./map-performance";
+import { atlasBucketData, atlasCoordinateStacks, createAtlasHover, createAtlasMapUpdates, createAtlasProjectionIndex, mapBucketPrecisionLabel, mappableOfficeBuckets, positionMapPickMenu, settleScaleControlUpdates, writeFrameText } from "./map-performance";
 import "../map-interactions.css";
 
 const MAP_HIT_RADIUS_PX = 28;
@@ -258,9 +258,9 @@ function syncTerrainForLayerState(
 ) {
   const zoom = ownedMap.getZoom?.() ?? 0;
   const pitch = ownedMap.getPitch?.() ?? 0;
-  // Only enable raster DEM terrain in tilted satellite views within regional scales:
+  // Only enable raster DEM terrain in tilted satellite views within regional scales (before 3D buildings at z13.1):
   // at pitch <= 1 (top-down), 3D relief is invisible and MapLibre's tight 1.01x farZ can cull bathymetric parent tiles.
-  const shouldEnableTerrain = !terrainBlocked && !flat && nextMode === "satellite" && pitch > 1 && zoom >= 6.5 && zoom < 15.8;
+  const shouldEnableTerrain = !terrainBlocked && !flat && nextMode === "satellite" && pitch > 1 && zoom >= 6.5 && zoom < 13.1;
   try {
     if (ownedMap.getSource?.("basemap:terrain")) {
       const hasTerrain = Boolean(ownedMap.getTerrain?.());
@@ -281,18 +281,27 @@ function syncNative3dExtrusionLayers(
   const hideNative = flat || custom3dActive;
   const edgePaint = buildBuildingEdgePaint(effectiveMode);
   const styleLayers = ownedMap.getStyle?.()?.layers ?? [];
+  const getLayout = (ownedMap as unknown as { getLayoutProperty?: (id: string, name: string) => unknown }).getLayoutProperty;
   for (const layer of styleLayers) {
     const id = layer.id;
     if (id.endsWith(":3d")) {
       if (ownedMap.getLayer?.(id)) {
-        ownedMap.setLayoutProperty(id, "visibility", hideNative ? "none" : "visible");
+        // Keep layout `visibility` stable during 3D zoom (`custom3dActive` handoffs) so MapLibre
+        // never re-layouts vector tiles mid-zoom; suppress native extrusions via GPU opacity 0 instead.
+        const desiredVis = flat ? "none" : "visible";
+        if (typeof getLayout !== "function" ? flat : getLayout.call(ownedMap, id, "visibility") !== desiredVis) {
+          ownedMap.setLayoutProperty(id, "visibility", desiredVis);
+        }
         ownedMap.setPaintProperty(id, "fill-extrusion-opacity", (hideNative
           ? 0
           : ["interpolate", ["linear"], ["zoom"], 13.0, 0, 14.0, showSat ? 0.56 : street ? 0.94 : 0.96]) as ExpressionSpecification | number);
       }
     } else if (id.endsWith(":3d-edges")) {
       if (ownedMap.getLayer?.(id)) {
-        ownedMap.setLayoutProperty(id, "visibility", hideNative ? "none" : "visible");
+        const desiredVis = flat ? "none" : "visible";
+        if (typeof getLayout !== "function" ? flat : getLayout.call(ownedMap, id, "visibility") !== desiredVis) {
+          ownedMap.setLayoutProperty(id, "visibility", desiredVis);
+        }
         ownedMap.setPaintProperty(id, "line-opacity", (hideNative
           ? 0
           : ["interpolate", ["linear"], ["zoom"], 13.0, 0, 14.0, edgePaint.opacity]) as ExpressionSpecification | number);
@@ -332,10 +341,10 @@ function applyMapLayerMode(
   if (scopeMode === "domestic") {
     setVis("regions", !showSat && !flat);
     if (!showSat && !flat) {
-      setPaint("regions", "fill-extrusion-color", street ? "#dfd9cb" : "#153f57");
+      setPaint("regions", "fill-extrusion-color", street ? "#d5cfc1" : "#184864");
       setPaint("regions", "fill-extrusion-opacity", street
-        ? ["interpolate", ["linear"], ["zoom"], 3, 0.35, 6.5, 0]
-        : ["interpolate", ["linear"], ["zoom"], 3, 0.72, 4.5, 0.68, 6.5, 0]);
+        ? ["interpolate", ["linear"], ["zoom"], 3, 0.58, 4.6, 0.52, 6.5, 0]
+        : ["interpolate", ["linear"], ["zoom"], 3, 0.80, 4.6, 0.74, 6.5, 0]);
     }
   } else {
     setPaint("regions", "fill-color", street ? "#e4dfd3" : showSat ? "#38bdf8" : "#6b9aad");
@@ -356,7 +365,7 @@ function applyMapLayerMode(
   for (const layer of styleLayers) {
     const id = layer.id;
     if (id.endsWith(":3d")) {
-      setVis(id, !flat && !custom3dActive);
+      setVis(id, !flat);
       setPaint(id, "fill-extrusion-color", buildingColorExpr);
       setPaint(id, "fill-extrusion-opacity", flat || custom3dActive
         ? 0
@@ -364,7 +373,7 @@ function applyMapLayerMode(
       continue;
     }
     if (id.endsWith(":3d-edges")) {
-      setVis(id, !flat && !custom3dActive);
+      setVis(id, !flat);
       setPaint(id, "line-color", edgePaint.color);
       setPaint(id, "line-opacity", flat || custom3dActive
         ? 0
@@ -392,6 +401,18 @@ function applyMapLayerMode(
     }
     if (!id.startsWith("basemap:") || id === "basemap:satellite-layer" || id === "basemap:hillshade-layer") continue;
     const rawId = id.slice("basemap:".length);
+    if (layer.type === "raster" && rawId.includes("ne2")) {
+      setVis(id, !showSat);
+      if (!showSat) {
+        setPaint(id, "raster-opacity", street
+          ? ["interpolate", ["linear"], ["zoom"], 0, 0.54, 4.2, 0.40, 6, 0]
+          : ["interpolate", ["linear"], ["zoom"], 0, 0.34, 4.5, 0.22, 6, 0]);
+        setPaint(id, "raster-brightness-max", street ? 0.84 : 0.34);
+        setPaint(id, "raster-contrast", street ? 0.14 : 0.20);
+        setPaint(id, "raster-saturation", street ? 0.06 : -0.35);
+      }
+      continue;
+    }
     if (layer.type === "fill") {
       setVis(id, !showSat);
       if (!showSat) {
@@ -650,6 +671,21 @@ function refineBasemapLayer(layer: LayerSpecification, minzoom: number, source: 
         "text-halo-color": light ? "rgba(255,255,255,0.96)" : "rgba(6,14,22,0.95)",
         "text-halo-width": 1.9,
         "text-halo-blur": 0,
+      },
+    } as LayerSpecification;
+  }
+
+  if (layer.type === "raster" && layer.id.includes("ne2")) {
+    return {
+      ...base,
+      paint: {
+        ...(layer.paint ?? {}),
+        "raster-opacity": light
+          ? ["interpolate", ["linear"], ["zoom"], 0, 0.54, 4.2, 0.40, 6, 0]
+          : ["interpolate", ["linear"], ["zoom"], 0, 0.34, 4.5, 0.22, 6, 0],
+        "raster-brightness-max": light ? 0.84 : 0.34,
+        "raster-contrast": light ? 0.14 : 0.20,
+        "raster-saturation": light ? 0.06 : -0.35,
       },
     } as LayerSpecification;
   }
@@ -1093,9 +1129,8 @@ function buildCityReferencesGeoJson(cityReferences: readonly NonNullable<AtlasPr
   };
 }
 
-function cubicEaseOut(t: number): number {
-  const inv = 1 - t;
-  return 1 - inv * inv * inv;
+function smoothZoomEase(t: number): number {
+  return 1 - Math.pow(1 - t, 3.1);
 }
 
 /** One continuous WGS84 camera: dotted globe → countries → vector streets/buildings. */
@@ -1109,6 +1144,8 @@ export function MapLibrePrototype(props: AtlasPrototypeProps) {
   const locationListRef = useRef<HTMLDivElement>(null);
   const locationWasOpen = useRef(false);
   const [failure, setFailure] = useState<string | null>(null); const [basemapWarning, setBasemapWarning] = useState("");
+  const basemapWarningRef = useRef(basemapWarning);
+  basemapWarningRef.current = basemapWarning;
   const [pickMenu, setPickMenu] = useState<{ left: number; top: number; candidates: NonNullable<AtlasPrototypeProps["buckets"]>[number][] } | null>(null);
   const [hoverCard, setHoverCard] = useState<{ left: number; top: number; bucket: NonNullable<AtlasPrototypeProps["buckets"]>[number]; stack?: { locationCount: number; jobCount: number } } | null>(null);
   const [hoverNearbyCard, setHoverNearbyCard] = useState<{ left: number; top: number; company: NearbyCompanyHit } | null>(null);
@@ -1122,6 +1159,8 @@ export function MapLibrePrototype(props: AtlasPrototypeProps) {
   const [streetSearching, setStreetSearching] = useState(false);
   const [streetSearchedEmpty, setStreetSearchedEmpty] = useState(false);
   const [viewportScanCenter, setViewportScanCenter] = useState<{ longitude: number; latitude: number; zoom: number } | null>(null);
+  const viewportScanCenterRef = useRef(viewportScanCenter);
+  viewportScanCenterRef.current = viewportScanCenter;
   const [scanningViewportArea, setScanningViewportArea] = useState(false);
   const mapInstanceRef = useRef<Map | null>(null);
   const building3dRef = useRef<Building3DController | null>(null);
@@ -1138,9 +1177,12 @@ export function MapLibrePrototype(props: AtlasPrototypeProps) {
   const lastFocusedCompanyReqRef = useRef<string | null>(null);
   const pickUserLocationRef = useRef(false);
   const flyOnNextFixRef = useRef(false);
+  const userForcedOverheadRef = useRef(false);
   const mode = props.mode; const light = props.visual?.theme === "light";
   const background = props.visual?.background ?? (light ? "#f5f6f4" : "#080f18");
   const maxDpr = Math.min(2, Math.max(1, props.visual?.maxDpr ?? 2));
+  const maxDprRef = useRef(maxDpr);
+  maxDprRef.current = maxDpr;
   const entrance = props.visual?.entrance !== false;
   const basemap = props.basemap === null ? null : parseAtlasBasemap(props.basemap ?? (light ? ATLAS_BASEMAPS.find((item) => item.id === "openfreemap-positron") : DEFAULT_ATLAS_BASEMAP));
   const basemapKey = JSON.stringify(basemap);
@@ -1162,9 +1204,8 @@ export function MapLibrePrototype(props: AtlasPrototypeProps) {
   const scrubTargetRef = useRef<number | null>(null);
   const scrubFrameRef = useRef(0);
   const scrubSettleTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const stepDownDprRef = useRef<() => void>(() => {});
-  const restoreDprRef = useRef<() => void>(() => {});
   const nudgeTargetRef = useRef<{ zoom: number; expiresAt: number } | null>(null);
+  const nudgeZoomRef = useRef<(delta: number) => void>(() => {});
   const activeOverlayRef = useRef({ pick: false, hover: false, hoverNearby: false });
   const lastHudCacheRef = useRef({
     zooming: false,
@@ -1188,24 +1229,25 @@ export function MapLibrePrototype(props: AtlasPrototypeProps) {
     }
     if (zoomTierRef.current && cache.tier !== tier) {
       cache.tier = tier;
-      zoomTierRef.current.textContent = tier;
+      writeFrameText(zoomTierRef.current, tier);
     }
     const zoomText = `z${zoom.toFixed(1)}`;
     if (zoomValueRef.current && cache.zoomText !== zoomText) {
       cache.zoomText = zoomText;
-      zoomValueRef.current.textContent = zoomText;
+      writeFrameText(zoomValueRef.current, zoomText);
     }
     if (zoomDetailRef.current && cache.hint !== hint) {
       cache.hint = hint;
-      zoomDetailRef.current.textContent = hint;
+      writeFrameText(zoomDetailRef.current, hint);
     }
     if (zoomSliderRef.current) {
-      const clampedStr = clamped.toFixed(1);
+      const clampedVal = zooming && !scrubbingRef.current ? Math.round(clamped * 10) / 10 : clamped;
+      const clampedStr = clampedVal.toFixed(2);
       if (!scrubbingRef.current && cache.clampedStr !== clampedStr) {
         cache.clampedStr = clampedStr;
         zoomSliderRef.current.value = clampedStr;
       }
-      const progressPct = `${Math.round(progress)}%`;
+      const progressPct = zooming && !scrubbingRef.current ? `${Math.round(progress)}%` : `${progress.toFixed(1)}%`;
       if (cache.progressPct !== progressPct) {
         cache.progressPct = progressPct;
         zoomSliderRef.current.style.setProperty("--zoom-progress", progressPct);
@@ -1222,7 +1264,7 @@ export function MapLibrePrototype(props: AtlasPrototypeProps) {
       const pitchText = isFlat ? "平面" : tilted ? `2.5D · ${Math.round(pitch)}°` : "俯视";
       if (cache.pitchText !== pitchText) {
         cache.pitchText = pitchText;
-        zoomPitchBtnRef.current.textContent = pitchText;
+        writeFrameText(zoomPitchBtnRef.current, pitchText);
       }
     }
     if (zoomPresetsRef.current && cache.presetIndex !== presetIndex) {
@@ -1701,8 +1743,13 @@ export function MapLibrePrototype(props: AtlasPrototypeProps) {
     const restoreOpeningView = latest.current.restoreInitialView;
     const provider = basemapKey === "null" ? null : parseAtlasBasemap(JSON.parse(basemapKey));
     let stopped = false; let map: Map | undefined; let observer: ResizeObserver | undefined; let rotationFrame = 0; let resizeFrame = 0;
-    let rotationResume: ReturnType<typeof setTimeout> | undefined, interacting = false, userMoved = false; let cancelHover = () => {};
-    let focusMarker: Marker | undefined; let markerSignature = ""; let terrainSyncTimer: ReturnType<typeof setTimeout> | undefined;
+    // Host size cached from ResizeObserver: reading clientWidth/clientHeight inside camera,
+    // hover or React-commit paths forces a synchronous full-document layout when the DOM is dirty.
+    let hostWidth = element.clientWidth; let hostHeight = element.clientHeight;
+    let rotationResume: ReturnType<typeof setTimeout> | undefined, interacting = false, gestureActive = false, userMoved = false;
+    let userMovedForSearch: string | undefined;
+    let cancelHover = () => {};
+    let focusMarker: Marker | undefined; let markerSignature = ""; let focusedFeatureIds: string[] = []; let terrainSyncTimer: ReturnType<typeof setTimeout> | undefined;
     const abort = new AbortController(); const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
     const report = (error: unknown) => { if (stopped || abort.signal.aborted) return; setFailure("三维地图暂不可用，仍可通过岗位列表浏览与选择。"); latest.current.onError?.(error instanceof Error ? error : new Error("Map renderer unavailable.")); };
     const warnTiles = () => { if (!stopped) setBasemapWarning("在线底图未完整加载，概略轮廓和岗位列表仍可使用。可切换底图或稍后重试。"); };
@@ -1941,10 +1988,10 @@ export function MapLibrePrototype(props: AtlasPrototypeProps) {
         { id: "overview-land", type: "fill", source: "boundaries", ...(remoteLayers.length ? { maxzoom: 7 } : {}), layout: { visibility: initialSatVisible ? "none" : "visible" }, paint: { "fill-color": mode === "global" ? light ? "#b4c3c1" : "#3a5b6e" : light ? "#b8cace" : "#173a50", "fill-opacity": mode === "global" ? (light ? .22 : .24) : .85 } },
         ...imageryUnderlayLayers,
         ...remoteLayers,
-        ...(mode === "global" ? [{ id: "land-dots", type: "circle" as const, source: "land-dots", maxzoom: 3.7, paint: { "circle-color": light ? "#455459" : "#9ec6d6", "circle-radius": ["interpolate", ["linear"], ["zoom"], 0, .65, 3, 1.15], "circle-opacity": ["interpolate", ["linear"], ["zoom"], 0, .72, 2.7, .72, 3.6, 0], "circle-pitch-alignment": "map" } } as LayerSpecification] : []),
+        ...(mode === "global" && maxDprRef.current > 1 ? [{ id: "land-dots", type: "circle" as const, source: "land-dots", maxzoom: 3.7, paint: { "circle-color": light ? "#455459" : "#9ec6d6", "circle-radius": ["interpolate", ["linear"], ["zoom"], 0, .65, 3, 1.15], "circle-opacity": ["interpolate", ["linear"], ["zoom"], 0, .72, 2.7, .72, 3.6, 0], "circle-pitch-alignment": "map" } } as LayerSpecification] : []),
         ...(mode === "global" ? [{ id: "regions", type: "fill" as const, source: "boundaries", paint: { "fill-color": light ? "#769696" : "#6b9aad", "fill-opacity": ["interpolate", ["linear"], ["zoom"], 0, .03, 3, .06, 6, 0] } } as LayerSpecification] : [
           // Natural Earth province shapes are intentionally rendered as a low-relief overview, not fabricated terrain.
-          { id: "regions", type: "fill-extrusion" as const, source: "boundaries", maxzoom: 6.6, paint: { "fill-extrusion-color": light ? "#829fa8" : "#153f57", "fill-extrusion-height": ["interpolate", ["linear"], ["zoom"], 3, 12_000, 4.5, 12_000, 6.5, 0], "fill-extrusion-base": 0, "fill-extrusion-opacity": ["interpolate", ["linear"], ["zoom"], 3, .72, 4.5, .68, 6.5, 0], "fill-extrusion-vertical-gradient": true } } as LayerSpecification,
+          { id: "regions", type: "fill-extrusion" as const, source: "boundaries", maxzoom: 6.6, paint: { "fill-extrusion-color": light ? "#c8d4d9" : "#184864", "fill-extrusion-height": ["interpolate", ["linear"], ["zoom"], 3, 18_000, 4.6, 16_000, 6.5, 0], "fill-extrusion-base": 0, "fill-extrusion-opacity": ["interpolate", ["linear"], ["zoom"], 3, light ? .62 : .80, 4.6, light ? .56 : .74, 6.5, 0], "fill-extrusion-vertical-gradient": true } } as LayerSpecification,
         ]),
         { id: "boundary-casing", type: "line", source: "boundaries", maxzoom: 7, layout: { "line-join": "round", "line-cap": "round" }, paint: { "line-color": light ? "#f1f7f5" : "#06131c", "line-width": ["interpolate", ["linear"], ["zoom"], 0, mode === "global" ? .85 : 1, 4.5, mode === "global" ? 1.5 : 1.85, 6.5, 1.05], "line-opacity": ["interpolate", ["linear"], ["zoom"], 0, mode === "global" ? .32 : .42, 4.5, .5, 6.5, .18] } },
         { id: "boundaries", type: "line", source: "boundaries", maxzoom: 7, layout: { "line-join": "round", "line-cap": "round" }, paint: { "line-color": light ? "#497885" : "#7dd3fc", "line-width": ["interpolate", ["linear"], ["zoom"], 0, mode === "global" ? .45 : .55, 4.5, mode === "global" ? .82 : 1.02, 6.5, .62], "line-opacity": ["interpolate", ["linear"], ["zoom"], 0, mode === "global" ? .30 : .58, 4.5, mode === "global" ? .42 : .68, 6.5, 0] } },
@@ -2130,11 +2177,11 @@ export function MapLibrePrototype(props: AtlasPrototypeProps) {
           },
         } as LayerSpecification] : []),
         ...commuteUnderlayLayers,
-        { id: "bucket-glow", type: "circle", source: "buckets", filter: ["==", ["get", "kind"], "core"], paint: { "circle-radius": ["+", ["get", "radius"], 6], "circle-color": ["get", "color"], "circle-blur": .85, "circle-opacity": light ? .18 : .30 } },
+        { id: "bucket-glow", type: "circle", source: "buckets", ...(maxDprRef.current <= 1 ? { minzoom: 5 } : {}), filter: ["==", ["get", "kind"], "core"], paint: { "circle-radius": ["interpolate", ["linear"], ["zoom"], 3, ["+", ["max", 4, ["*", ["get", "radius"], .48]], 2.5], 10, ["+", ["get", "radius"], 5], 16, ["+", ["get", "radius"], 6]], "circle-color": ["get", "color"], "circle-blur": maxDprRef.current <= 1 ? .25 : .85, "circle-opacity": light ? .18 : .30, "circle-pitch-alignment": "viewport" } },
         { id: "bucket-selection", type: "circle", source: "buckets", filter: ["all", ["==", ["get", "kind"], "core"], ["==", ["get", "bucketId"], ""]], paint: { "circle-radius": ["+", ["get", "radius"], 10], "circle-color": light ? "#0f766e" : "#5eead4", "circle-opacity": .18, "circle-stroke-color": light ? "#0f766e" : "#5eead4", "circle-stroke-width": 2, "circle-pitch-alignment": "map" } },
-        { id: "bucket-rings", type: "circle", source: "buckets", filter: ["==", ["get", "kind"], "category"], paint: { "circle-radius": ["get", "radius"], "circle-color": "#ffffff", "circle-opacity": 0, "circle-stroke-color": ["get", "color"], "circle-stroke-width": 1.4, "circle-stroke-opacity": .9, "circle-pitch-alignment": "viewport" } },
-        { id: "bucket-cores", type: "circle", source: "buckets", filter: ["==", ["get", "kind"], "core"], paint: { "circle-radius": ["interpolate", ["linear"], ["zoom"], 3, ["max", 4, ["*", ["get", "radius"], .48]], 14, ["max", 6, ["*", ["get", "radius"], .68]], 17, ["max", 8.5, ["*", ["get", "radius"], .85]]], "circle-color": ["get", "color"], "circle-stroke-color": ["match", ["get", "grade"], "building", light ? "#0f4c42" : "#ffffff", light ? "#ffffff" : "#cceee6"], "circle-stroke-width": ["match", ["get", "grade"], "building", 1.9, "street", 1.4, "address", 1.15, 0.85], "circle-opacity": ["match", ["get", "grade"], "street", 0.86, 0.98] } },
-        { id: "bucket-stack-glow", type: "circle", source: "buckets", filter: ["==", ["get", "kind"], "stack"], paint: { "circle-radius": ["interpolate", ["linear"], ["zoom"], 1, 11, 6, 15, 11, ["+", ["min", 18, ["get", "radius"]], 5], 16, ["+", ["get", "radius"], 2]], "circle-color": light ? "#0f766e" : "#2dd4bf", "circle-blur": .85, "circle-opacity": ["interpolate", ["linear"], ["zoom"], 1, light ? .14 : .24, 12.5, light ? .18 : .30, 15.0, 0.02] } },
+        { id: "bucket-rings", type: "circle", source: "buckets", minzoom: 6, filter: ["==", ["get", "kind"], "category"], paint: { "circle-radius": ["get", "radius"], "circle-color": "#ffffff", "circle-opacity": 0, "circle-stroke-color": ["get", "color"], "circle-stroke-width": 1.4, "circle-stroke-opacity": .9, "circle-pitch-alignment": "viewport" } },
+        { id: "bucket-cores", type: "circle", source: "buckets", filter: ["==", ["get", "kind"], "core"], paint: { "circle-radius": ["interpolate", ["linear"], ["zoom"], 3, ["max", 4, ["*", ["get", "radius"], .48]], 14, ["max", 6, ["*", ["get", "radius"], .68]], 17, ["max", 8.5, ["*", ["get", "radius"], .85]]], "circle-color": ["get", "color"], "circle-stroke-color": ["match", ["get", "grade"], "building", light ? "#0f4c42" : "#ffffff", light ? "#ffffff" : "#cceee6"], "circle-stroke-width": ["match", ["get", "grade"], "building", 1.9, "street", 1.4, "address", 1.15, 0.85], "circle-opacity": ["match", ["get", "grade"], "street", 0.86, 0.98], "circle-pitch-alignment": "viewport" } },
+        { id: "bucket-stack-glow", type: "circle", source: "buckets", ...(maxDprRef.current <= 1 ? { minzoom: 5 } : {}), filter: ["==", ["get", "kind"], "stack"], paint: { "circle-radius": ["interpolate", ["linear"], ["zoom"], 1, 8.5, 6, 14, 11, ["+", ["min", 18, ["get", "radius"]], 5], 16, ["+", ["get", "radius"], 2]], "circle-color": light ? "#0f766e" : "#2dd4bf", "circle-blur": maxDprRef.current <= 1 ? .25 : .85, "circle-opacity": ["interpolate", ["linear"], ["zoom"], 1, light ? .14 : .24, 12.5, light ? .18 : .30, 15.0, 0.02], "circle-pitch-alignment": "viewport" } },
         { id: "bucket-stack-markers", type: "circle", source: "buckets", filter: ["==", ["get", "kind"], "stack"], paint: { "circle-radius": ["interpolate", ["linear"], ["zoom"], 1, ["min", 11, ["max", 8, ["*", ["get", "radius"], .46]]], 6, ["min", 14.5, ["max", 10, ["*", ["get", "radius"], .62]]], 11, ["min", 18, ["get", "radius"]], 16, ["max", 7, ["*", ["get", "radius"], .48]]], "circle-color": light ? "#0f766e" : "#115e59", "circle-opacity": ["interpolate", ["linear"], ["zoom"], 12.5, ["case", ["boolean", ["feature-state", "focused"], false], 0, .96], 15.0, ["case", ["boolean", ["feature-state", "focused"], false], 0, .14]], "circle-stroke-color": light ? "#ffffff" : "#5eead4", "circle-stroke-width": ["interpolate", ["linear"], ["zoom"], 1, 1.5, 10, 1.85], "circle-stroke-opacity": ["interpolate", ["linear"], ["zoom"], 12.5, ["case", ["boolean", ["feature-state", "focused"], false], 0, 1], 15.0, ["case", ["boolean", ["feature-state", "focused"], false], 0, .24]], "circle-pitch-alignment": "viewport" } },
         ...(remote.glyphs ? [{ id: "bucket-labels", type: "symbol" as const, source: "buckets", filter: ["all", ["==", ["get", "kind"], "core"], ["==", ["get", "labelVisible"], true]], layout: { "text-field": ["get", "label"], "text-size": 11, "text-font": ["Noto Sans Regular"], "text-offset": [0, 1.5], "text-anchor": "top", "text-padding": 8, "text-max-width": 10 }, paint: { "text-color": light ? "#1e293b" : "#f0f7fa", "text-halo-color": background, "text-halo-width": 2, "text-opacity": ["interpolate", ["linear"], ["zoom"], 5.2, 0, 6.4, ["case", ["boolean", ["feature-state", "focused"], false], 0, 1], 11.2, ["case", ["boolean", ["feature-state", "focused"], false], 0, 1], 12.2, ["case", ["boolean", ["feature-state", "focused"], false], 0, ["match", ["get", "grade"], ["building", "street", "address"], 0, 1]]] } } as LayerSpecification] : []),
         ...(remote.glyphs ? [{ id: "bucket-detail-labels", type: "symbol" as const, source: "buckets", minzoom: 11, filter: ["all", ["==", ["get", "kind"], "core"], ["match", ["get", "grade"], ["building", "street", "address"], true, false]], layout: { "text-field": ["get", "fullLabel"], "text-size": ["interpolate", ["linear"], ["zoom"], 11, 10, 16.5, 11.5], "text-font": ["Noto Sans Regular"], "text-offset": [0, 1.25], "text-anchor": "top", "text-padding": 12, "text-max-width": 11, "symbol-sort-key": ["*", -1, ["coalesce", ["get", "jobCount"], 1]], "text-optional": true }, paint: { "text-color": light ? "#1e293b" : "#f0f7fa", "text-halo-color": background, "text-halo-width": 2.2, "text-opacity": ["interpolate", ["linear"], ["zoom"], 11.4, 0, 12.6, ["case", ["boolean", ["feature-state", "focused"], false], 0, 1]] } } as LayerSpecification] : []),
@@ -2143,10 +2190,11 @@ export function MapLibrePrototype(props: AtlasPrototypeProps) {
       ];
       const savedView = latest.current.initialView;
       const flatView = () => latest.current.visual?.viewMode === "flat";
-      const projection = (zoomValue?: number) => {
-        const z = zoomValue ?? savedView?.zoom ?? (mode === "global" ? 1.65 : 3.1);
-        return { type: mode === "global" && !flatView() && z < 5.5 ? "globe" as const : "mercator" as const };
-      };
+      // MapLibre's native `globe` projection continuously morphs into zero-overhead Web Mercator
+      // across zoom 5..6 on the GPU without any discrete projection swap or anchor drift.
+      const projection = () => ({
+        type: mode === "global" && !flatView() ? "globe" as const : "mercator" as const,
+      });
       const perspective = (detail = false) => {
         if (flatView()) return { pitch: 0, bearing: 0 };
         if (mode === "domestic") return { pitch: 38, bearing: -12 };
@@ -2155,9 +2203,10 @@ export function MapLibrePrototype(props: AtlasPrototypeProps) {
       };
       const reliefLayers = layers.filter(layer => layer.type === "fill-extrusion" && (layer.id === "regions" || layer.id.endsWith(":3d")) || layer.id.endsWith(":3d-edges"));
       if (flatView()) for (const layer of reliefLayers) layer.layout = { ...layer.layout, visibility: "none" };
-      const basePixelRatio = Math.min(window.devicePixelRatio || 1, maxDpr);
+      const lowPowerRender = maxDprRef.current <= 1;
+      const basePixelRatio = Math.min(window.devicePixelRatio || 1, maxDprRef.current);
       map = new Map({ container: element, center: mode === "global" ? [104, 26] : [104, 35], zoom: mode === "global" ? 1.65 : 3.1, pitch: mode === "domestic" ? 38 : 0, bearing: mode === "domestic" ? -12 : 0, ...savedView, ...(flatView() ? { pitch: 0, bearing: 0 } : {}),
-        maxZoom: provider?.maxZoom ?? 22, minZoom: mode === "global" ? 1.0 : 1.2, maxPitch: 58, pixelRatio: basePixelRatio, canvasContextAttributes: { antialias: true, powerPreference: "high-performance" },
+        maxZoom: provider?.maxZoom ?? 22, minZoom: mode === "global" ? 1.0 : 1.2, maxPitch: 58, pixelRatio: basePixelRatio, canvasContextAttributes: { antialias: !lowPowerRender, powerPreference: "high-performance" },
         // Use 1ms fade so street/POI labels appear immediately after decode while preserving MapLibre's 2ms incremental PauseablePlacement frame budget.
         fadeDuration: 1,
         crossSourceCollisions: false,
@@ -2169,8 +2218,103 @@ export function MapLibrePrototype(props: AtlasPrototypeProps) {
         style: { version: 8, ...remote, projection: projection(), sources, layers } });
       const ownedMap = map;
       mapInstanceRef.current = ownedMap;
-      (ownedMap as { scrollZoom?: { setZoomRate?: (rate: number) => void; setWheelZoomRate?: (rate: number) => void } }).scrollZoom?.setZoomRate?.(1 / 100);
-      (ownedMap as { scrollZoom?: { setZoomRate?: (rate: number) => void; setWheelZoomRate?: (rate: number) => void } }).scrollZoom?.setWheelZoomRate?.(1 / 260);
+      const scrollZoomCtrl = (ownedMap as unknown as {
+        scrollZoom?: {
+          setZoomRate?: (rate: number) => void;
+          setWheelZoomRate?: (rate: number) => void;
+          _type?: "wheel" | "trackpad" | null;
+          _lastWheelEventTime?: number;
+          _timeout?: ReturnType<typeof setTimeout> | null;
+        };
+      }).scrollZoom;
+      const TRACKPAD_PINCH_ZOOM_RATE = 1 / 42;
+      const TRACKPAD_SCROLL_ZOOM_RATE = 1 / 105;
+      const MACOS_WHEEL_ZOOM_RATE = 1 / 58;
+      const STANDARD_WHEEL_ZOOM_RATE = 1 / 115;
+      let appliedDefaultRate = TRACKPAD_PINCH_ZOOM_RATE;
+      let appliedWheelRate = STANDARD_WHEEL_ZOOM_RATE;
+      scrollZoomCtrl?.setZoomRate?.(appliedDefaultRate);
+      scrollZoomCtrl?.setWheelZoomRate?.(appliedWheelRate);
+      const ensureDefaultZoomRate = (rate: number) => {
+        if (appliedDefaultRate !== rate) {
+          appliedDefaultRate = rate;
+          scrollZoomCtrl?.setZoomRate?.(rate);
+        }
+      };
+      const ensureWheelZoomRate = (rate: number) => {
+        if (appliedWheelRate !== rate) {
+          appliedWheelRate = rate;
+          scrollZoomCtrl?.setWheelZoomRate?.(rate);
+        }
+      };
+      // Session-locked capture + bubble wheel pipeline:
+      // 1. Eliminates MapLibre's 40ms idle detection timeout on gesture start.
+      // 2. Keeps macOS pinch and fast two-finger trackpad flicks 1:1 finger-locked without flipping
+      //    `_type` to `"wheel"` mid-gesture when |deltaY| >= 80.
+      // 3. Gives compact macOS mouse wheel notches and standard discrete wheels immediate frame-1 velocity.
+      let wheelSessionKind: "pinch" | "trackpad" | "wheel" | null = null;
+      let lastRawWheelTs = -Infinity;
+      const preclassifyWheel = (event: WheelEvent) => {
+        if (!scrollZoomCtrl || !("_type" in scrollZoomCtrl)) return;
+        if (scrollZoomCtrl._timeout) {
+          clearTimeout(scrollZoomCtrl._timeout);
+          scrollZoomCtrl._timeout = null;
+        }
+        const now = performance.now();
+        const gapMs = now - lastRawWheelTs;
+        lastRawWheelTs = now;
+        const absDelta = Math.abs(event.deltaY);
+        const isMouseWheelMultiple = absDelta > 0 && (absDelta % 4.000244140625) === 0;
+        if (event.ctrlKey) {
+          wheelSessionKind = "pinch";
+          ensureDefaultZoomRate(TRACKPAD_PINCH_ZOOM_RATE);
+          scrollZoomCtrl._type = "trackpad";
+        } else if (
+          event.deltaMode === 0
+          && !isMouseWheelMultiple
+          && (
+            (wheelSessionKind === "trackpad" && gapMs < 140)
+            || absDelta < 24
+            || !Number.isInteger(event.deltaY)
+            || (typeof event.deltaX === "number" && event.deltaX !== 0)
+          )
+        ) {
+          wheelSessionKind = "trackpad";
+          ensureDefaultZoomRate(TRACKPAD_SCROLL_ZOOM_RATE);
+          scrollZoomCtrl._type = "trackpad";
+        } else {
+          wheelSessionKind = "wheel";
+          ensureWheelZoomRate(absDelta > 0 && absDelta < 64 ? MACOS_WHEEL_ZOOM_RATE : STANDARD_WHEEL_ZOOM_RATE);
+          scrollZoomCtrl._type = "wheel";
+        }
+        scrollZoomCtrl._lastWheelEventTime = now;
+      };
+      const postWheelLeadIn = () => {
+        if (!scrollZoomCtrl || scrollZoomCtrl._type !== "wheel") return;
+        if (typeof scrollZoomCtrl._lastWheelEventTime === "number" && scrollZoomCtrl._lastWheelEventTime > 0) {
+          scrollZoomCtrl._lastWheelEventTime = Math.max(1, scrollZoomCtrl._lastWheelEventTime - 68);
+        }
+      };
+      const interceptNavControlZoom = (event: MouseEvent) => {
+        const target = event.target;
+        if (!target || typeof (target as Element).closest !== "function") return;
+        const zoomInBtn = (target as Element).closest(".maplibregl-ctrl-zoom-in");
+        if (zoomInBtn) {
+          event.preventDefault();
+          event.stopPropagation();
+          nudgeZoomRef.current(1);
+          return;
+        }
+        const zoomOutBtn = (target as Element).closest(".maplibregl-ctrl-zoom-out");
+        if (zoomOutBtn) {
+          event.preventDefault();
+          event.stopPropagation();
+          nudgeZoomRef.current(-1);
+        }
+      };
+      element.addEventListener("wheel", preclassifyWheel, { capture: true, passive: true });
+      element.addEventListener("wheel", postWheelLeadIn, { passive: true });
+      element.addEventListener("click", interceptNavControlZoom, true);
       let lastFocusLabelBelow: boolean | null = null;
       let lastFocusProjKey = "";
       const updateFocusLabelPlacement = (force = false) => {
@@ -2211,56 +2355,11 @@ export function MapLibrePrototype(props: AtlasPrototypeProps) {
         }, 160);
       };
       const motionMap = ownedMap as unknown as { isMoving?: () => boolean; isZooming?: () => boolean; isRotating?: () => boolean };
-      const dprMap = ownedMap as unknown as { setPixelRatio?: (pixelRatio: number) => void };
-      let appliedPixelRatio = basePixelRatio;
-      let dprRestoreTimer: ReturnType<typeof setTimeout> | undefined;
       let wheelSettleTimer: ReturnType<typeof setTimeout> | undefined;
-      const stepDownInteractionDpr = () => {
-        if (typeof dprMap.setPixelRatio !== "function" || basePixelRatio <= 1.25) return;
-        if (dprRestoreTimer) {
-          clearTimeout(dprRestoreTimer);
-          dprRestoreTimer = undefined;
-        }
-        const interactiveDpr = Number(Math.max(1, Math.min(1.35, basePixelRatio * 0.72)).toFixed(2));
-        if (appliedPixelRatio !== interactiveDpr) {
-          appliedPixelRatio = interactiveDpr;
-          try {
-            dprMap.setPixelRatio(interactiveDpr);
-          } catch { /* Ignore synthetic map stubs */ }
-        }
-      };
-      const scheduleRestoreInteractionDpr = () => {
-        if (typeof dprMap.setPixelRatio !== "function" || basePixelRatio <= 1.25) return;
-        if (dprRestoreTimer) clearTimeout(dprRestoreTimer);
-        dprRestoreTimer = setTimeout(() => {
-          dprRestoreTimer = undefined;
-          if (stopped || scrubbingRef.current || wheelSettleTimer || motionMap.isMoving?.() || motionMap.isZooming?.() || motionMap.isRotating?.()) return;
-          if (appliedPixelRatio !== basePixelRatio) {
-            appliedPixelRatio = basePixelRatio;
-            try {
-              dprMap.setPixelRatio?.(basePixelRatio);
-            } catch { /* Ignore synthetic map stubs */ }
-          }
-        }, 180);
-      };
-      stepDownDprRef.current = stepDownInteractionDpr;
-      restoreDprRef.current = scheduleRestoreInteractionDpr;
+      let wheelPitchTimer: ReturnType<typeof setTimeout> | undefined;
       const settleBuildingInteraction = () => {
         if (!scrubbingRef.current && !wheelSettleTimer && !motionMap.isMoving?.() && !motionMap.isZooming?.() && !motionMap.isRotating?.()) {
           building3dRef.current?.setInteracting?.(false);
-          scheduleRestoreInteractionDpr();
-        }
-      };
-      let activeProjectionType: "globe" | "mercator" = projection().type;
-      const syncAdaptiveProjection = (zoomValue: number) => {
-        if (!mapLoadedRef.current || mode !== "global" || flatView()) return;
-        const desired: "globe" | "mercator" = activeProjectionType === "globe"
-          ? (zoomValue >= 5.5 ? "mercator" : "globe")
-          : (zoomValue <= 4.8 ? "globe" : "mercator");
-        if (desired !== activeProjectionType) {
-          activeProjectionType = desired;
-          ownedMap.setProjection?.({ type: desired });
-          applyCameraLightAndSky(ownedMap, layerModeRef.current, desired === "globe" ? "global" : "domestic");
         }
       };
       ownedMap.on("move", () => {
@@ -2268,27 +2367,41 @@ export function MapLibrePrototype(props: AtlasPrototypeProps) {
       });
       ownedMap.on("zoom", () => {
         const z = ownedMap.getZoom();
-        syncAdaptiveProjection(z);
-        syncZoomHud(true);
+        const activelyZooming = Boolean(scrubbingRef.current || wheelSettleTimer || motionMap.isZooming?.()) || Math.abs(z - zoomStateRef.current.zoom) >= 0.02;
+        syncZoomHud(activelyZooming);
         if (!scrubbingRef.current) updateFocusLabelPlacement();
       });
       ownedMap.on("zoomend", () => {
         if (scrubbingRef.current) return;
         const z = ownedMap.getZoom();
-        syncAdaptiveProjection(z);
         syncZoomHud(false);
         updateFocusLabelPlacement(true);
         scheduleSatelliteTerrainSync();
         settleBuildingInteraction();
-        if (z >= 12.6 && !wheelSettleTimer) building3dRef.current?.scheduleSync();
+        if (z >= 13.1 && !wheelSettleTimer) building3dRef.current?.scheduleSync();
       });
       ownedMap.on("pitch", () => syncZoomHud(false));
       ownedMap.on("pitchend", () => {
         syncZoomHud(false);
         scheduleSatelliteTerrainSync();
       });
-      ownedMap.addControl(new NavigationControl({ visualizePitch: true }), "top-right"); ownedMap.addControl(new ScaleControl({ maxWidth: 100, unit: "metric" }), "bottom-left");
-      if (provider) ownedMap.addControl(new AttributionControl({ compact: false, customAttribution: attributionHtml(provider) }), "bottom-right");
+      ownedMap.addControl(new NavigationControl({ visualizePitch: true }), "top-right");
+      const scaleControl = new ScaleControl({ maxWidth: 82, unit: "metric" });
+      ownedMap.addControl(scaleControl, "bottom-left");
+      settleScaleControlUpdates(ownedMap, scaleControl);
+      if (provider) {
+        const hasInlineSourceAttribution = Object.values(sources).some(
+          (src) => typeof (src as { attribution?: unknown }).attribution === "string" && Boolean((src as { attribution?: string }).attribution?.trim()),
+        );
+        const remoteTileJsonProvidesAttribution = provider.type === "vector-style" && provider.id.startsWith("openfreemap") && remoteLayers.length > 0;
+        ownedMap.addControl(
+          new AttributionControl({
+            compact: false,
+            ...(hasInlineSourceAttribution || remoteTileJsonProvidesAttribution ? {} : { customAttribution: attributionHtml(provider) }),
+          }),
+          "bottom-right",
+        );
+      }
       const lost = (event: Event) => { event.preventDefault(); stopRotation(); report(new Error("MapLibre WebGL context lost.")); };
       const restored = () => { if (!stopped) { setFailure(null); ownedMap.triggerRepaint(); rotate(); } };
       ownedMap.getCanvas().addEventListener("webglcontextlost", lost); ownedMap.getCanvas().addEventListener("webglcontextrestored", restored);
@@ -2316,45 +2429,56 @@ export function MapLibrePrototype(props: AtlasPrototypeProps) {
         if (sourceId?.startsWith("basemap:") || /(?:tile|glyph|sprite|fetch|network|status|AJAX|HTTP)/i.test(event.error.message)) warnTiles();
         else report(event.error);
       });
+      const syncViewportScanCenter = () => {
+        if (!latest.current.onScanViewportArea) return;
+        const nextZoom = ownedMap.getZoom();
+        const center = ownedMap.getCenter();
+        if (nextZoom < 10.8 || !isValidLngLat(center.lng, center.lat)) {
+          if (viewportScanCenterRef.current !== null) setViewportScanCenter(null);
+          return;
+        }
+        const nextLng = Number(center.lng.toFixed(4));
+        const nextLat = Number(center.lat.toFixed(4));
+        const nextZ = Number(nextZoom.toFixed(1));
+        const prev = viewportScanCenterRef.current;
+        if (prev && Math.abs(prev.longitude - nextLng) < 0.002 && Math.abs(prev.latitude - nextLat) < 0.002 && Math.abs(prev.zoom - nextZ) < 0.8) {
+          return;
+        }
+        setViewportScanCenter({ longitude: nextLng, latitude: nextLat, zoom: nextZ });
+      };
       ownedMap.on("sourcedata", (event) => {
         if (stopped) return;
         const ev = event as { sourceId?: string; isSourceLoaded?: boolean; dataType?: string; tile?: unknown };
         const sourceId = ev.sourceId;
         const loaded = ev.isSourceLoaded === true;
         if (sourceId && sourceId.startsWith("basemap:") && sourceId !== "basemap:satellite" && sourceId !== "basemap:terrain" && sourceId !== "basemap:hillshade-dem") {
-          const cameraIdle = !scrubbingRef.current && !motionMap.isMoving?.() && !motionMap.isZooming?.() && !motionMap.isRotating?.();
-          if (cameraIdle && ownedMap.getZoom() >= 12.6 && (loaded || ev.tile) && ev.dataType !== "metadata") {
-            building3dRef.current?.scheduleSync();
+          if ((loaded || ev.tile) && ev.dataType !== "metadata") {
+            building3dRef.current?.notifyTileData?.();
+            const cameraIdle = !scrubbingRef.current && !wheelSettleTimer && !motionMap.isMoving?.() && !motionMap.isZooming?.() && !motionMap.isRotating?.();
+            if (cameraIdle && ownedMap.getZoom() >= 13.1) {
+              building3dRef.current?.scheduleSync();
+            }
           }
-          if (loaded) setBasemapWarning((prev) => (prev ? "" : prev));
+          if (loaded && basemapWarningRef.current) setBasemapWarning("");
         }
       });
       const viewChanged = () => {
         if (!mapLoadedRef.current) return;
         updateFocusLabelPlacement(true);
         settleBuildingInteraction();
-        if (ownedMap.getZoom() >= 12.6) building3dRef.current?.scheduleSync();
+        if (ownedMap.getZoom() >= 13.1 && !wheelSettleTimer) building3dRef.current?.scheduleSync();
         if (scrubbingRef.current) return;
         if (rotationFrame && ownedMap.getZoom() < 3.5) return;
         const center = ownedMap.getCenter();
         const bounds = ownedMap.getBounds();
         const nextZoom = ownedMap.getZoom();
-        setViewportScanCenter(prev => {
-          if (nextZoom < 10.8 || !isValidLngLat(center.lng, center.lat)) return prev === null ? prev : null;
-          const nextLng = Number(center.lng.toFixed(4));
-          const nextLat = Number(center.lat.toFixed(4));
-          const nextZ = Number(nextZoom.toFixed(1));
-          if (prev && Math.abs(prev.longitude - nextLng) < 0.002 && Math.abs(prev.latitude - nextLat) < 0.002 && Math.abs(prev.zoom - nextZ) < 0.5) {
-            return prev;
-          }
-          return { longitude: nextLng, latitude: nextLat, zoom: nextZ };
-        });
+        if (!wheelSettleTimer) syncViewportScanCenter();
         latest.current.onViewChange?.({ zoom: nextZoom, center: [center.lng, center.lat], pitch: ownedMap.getPitch(), bearing: ownedMap.getBearing(), bounds: [bounds.getWest(), bounds.getSouth(), bounds.getEast(), bounds.getNorth()] });
       };
       ownedMap.on("moveend", viewChanged);
       mapLoadedRef.current = false;
-      ownedMap.on("load", () => {
-        if (stopped) return;
+      const onMapReady = () => {
+        if (stopped || mapLoadedRef.current) return;
         mapLoadedRef.current = true;
         ownedMap.setProjection(projection());
         ownedMap.resize();
@@ -2387,7 +2511,7 @@ export function MapLibrePrototype(props: AtlasPrototypeProps) {
         }
         syncZoomHudDomRef.current(ownedMap.getZoom(), ownedMap.getPitch(), false);
         const frameWideGlobe = (target?: [number, number, number, number]) => {
-          const zoom = globeFillZoom(element.clientWidth, element.clientHeight);
+          const zoom = globeFillZoom(hostWidth, hostHeight);
           const center: [number, number] = target
             ? [(target[0] + target[2]) / 2, Math.max(-46, Math.min(52, (target[1] + target[3]) / 2))]
             : [105, 28];
@@ -2396,9 +2520,19 @@ export function MapLibrePrototype(props: AtlasPrototypeProps) {
         };
         const keepInitialFrame = Boolean(savedView && restoreOpeningView && latest.current.framingKey === openingFramingKey);
         let framedSearch: string | undefined = keepInitialFrame ? openingFramingKey : undefined;
+        let lastFitSignature = "";
         const fit = (bounds = latest.current.bounds) => {
           const search = latest.current.framingKey;
+          const searchToken = search ?? "__default__";
+          if (userMovedForSearch !== undefined && userMovedForSearch !== searchToken) {
+            userMovedForSearch = undefined;
+          }
+          // Never hijack or abort an active drag/zoom when background data streams in for the same query.
+          if (gestureActive || userMovedForSearch === searchToken) return;
           if (search !== undefined && framedSearch === search) return;
+          const fitSignature = `${searchToken}|${bounds ? `${bounds[0]},${bounds[1]},${bounds[2]},${bounds[3]}` : "none"}|${latest.current.boundsMaxZoom ?? ""}`;
+          if (fitSignature === lastFitSignature) return;
+          lastFitSignature = fitSignature;
           if (bounds) framedSearch = search;
           if (!bounds) {
             if (userFixRef.current && userFixRef.current.source !== "ip") return;
@@ -2414,7 +2548,6 @@ export function MapLibrePrototype(props: AtlasPrototypeProps) {
           ownedMap.fitBounds([[bounds[0], bounds[1]], [bounds[2], bounds[3]]], { padding: { top: 76, bottom: 78, left: 42, right: 48 }, duration: motion.matches || !entrance ? 0 : 900, maxZoom: Math.min(16, Math.max(1, cap)), ...perspective(true) });
         };
         const focus = (target: NonNullable<AtlasPrototypeProps["focus"]>) => { const options = mapFocusCameraOptions(target, provider?.maxZoom ?? 22, motion.matches); if (!options) return; stopRotation(); ownedMap.stop(); ownedMap.flyTo({ ...options, ...(flatView() ? { pitch: 0, bearing: 0 } : {}) }); };
-        let focusedFeatureIds: string[] = [];
         const syncFocusedBucketLabels = (target: ReturnType<typeof activeMapFocus>, current: AtlasPrototypeProps) => {
           const setter = (ownedMap as { setFeatureState?: (feature: { source: string; id: string }, state: Record<string, unknown>) => void }).setFeatureState;
           if (!setter) return;
@@ -2566,14 +2699,59 @@ export function MapLibrePrototype(props: AtlasPrototypeProps) {
           }
           if (rotating !== (current.visual?.autoRotate === true)) { rotating = current.visual?.autoRotate === true; rotate(); }
         };
-        handle.current = { fit, update, focus, dispose: () => { building3dRef.current?.dispose(); building3dRef.current = null; focusMarker?.remove(); userLocationMarkerRef.current?.remove(); userLocationMarkerRef.current = null; ownedMap.getCanvas().removeEventListener("webglcontextlost", lost); ownedMap.getCanvas().removeEventListener("webglcontextrestored", restored); } };
-        update(latest.current);
-        if (latest.current.focus && latest.current.focus !== openingFocus) focus(latest.current.focus);
-        else if (keepInitialFrame && savedView) ownedMap.jumpTo({ ...savedView, ...(flatView() ? { pitch: 0, bearing: 0 } : {}) });
-        else if (latest.current.bounds) fit();
-        else if (savedView) ownedMap.jumpTo({ ...savedView, ...(flatView() ? { pitch: 0, bearing: 0 } : {}) });
-        else if (latest.current.focus) focus(latest.current.focus);
-        else fit();
+        let initialSyncTimer: ReturnType<typeof setTimeout> | undefined;
+        let initialFitTimer: ReturnType<typeof setTimeout> | undefined;
+        let initialCityTimer: ReturnType<typeof setTimeout> | undefined;
+        handle.current = {
+          fit,
+          update,
+          focus,
+          dispose: () => {
+            if (initialSyncTimer !== undefined) { clearTimeout(initialSyncTimer); initialSyncTimer = undefined; }
+            if (initialFitTimer !== undefined) { clearTimeout(initialFitTimer); initialFitTimer = undefined; }
+            if (initialCityTimer !== undefined) { clearTimeout(initialCityTimer); initialCityTimer = undefined; }
+            building3dRef.current?.dispose();
+            building3dRef.current = null;
+            focusMarker?.remove();
+            userLocationMarkerRef.current?.remove();
+            userLocationMarkerRef.current = null;
+            ownedMap.getCanvas().removeEventListener("webglcontextlost", lost);
+            ownedMap.getCanvas().removeEventListener("webglcontextrestored", restored);
+          },
+        };
+        const runInitialFit = () => {
+          if (stopped) return;
+          if (latest.current.focus && latest.current.focus !== openingFocus) focus(latest.current.focus);
+          else if (keepInitialFrame && savedView) ownedMap.jumpTo({ ...savedView, ...(flatView() ? { pitch: 0, bearing: 0 } : {}) });
+          else if (latest.current.bounds) fit();
+          else if (savedView) ownedMap.jumpTo({ ...savedView, ...(flatView() ? { pitch: 0, bearing: 0 } : {}) });
+          else if (latest.current.focus) focus(latest.current.focus);
+          else fit();
+        };
+        if (latest.current.buckets.length > 300) {
+          initialSyncTimer = setTimeout(() => {
+            initialSyncTimer = undefined;
+            if (stopped) return;
+            const current = latest.current;
+            const cityRefs = current.cityReferences;
+            if (cityRefs && cityRefs.length > 50) {
+              update({ ...current, cityReferences: lastCityReferencesRef });
+              initialCityTimer = setTimeout(() => {
+                initialCityTimer = undefined;
+                if (!stopped) update(latest.current);
+              }, 16);
+            } else {
+              update(current);
+            }
+            initialFitTimer = setTimeout(() => {
+              initialFitTimer = undefined;
+              runInitialFit();
+            }, 32);
+          }, 0);
+        } else {
+          update(latest.current);
+          runInitialFit();
+        }
         // Silently display user's current location when permission was already granted, without hijacking initial framing.
         try {
           const geoApi = typeof navigator !== "undefined" ? navigator.geolocation : undefined;
@@ -2590,23 +2768,26 @@ export function MapLibrePrototype(props: AtlasPrototypeProps) {
           if (resizeFrame) cancelAnimationFrame(resizeFrame);
           resizeFrame = requestAnimationFrame(() => {
           resizeFrame = 0;
-          if (stopped || element.clientWidth <= 0 || element.clientHeight <= 0) return;
+          hostWidth = element.clientWidth; hostHeight = element.clientHeight;
+          if (stopped || hostWidth <= 0 || hostHeight <= 0) return;
           ownedMap.resize();
           if (userMoved || mode !== "global") return;
           const target = latest.current.bounds;
           if (target && !wideGlobeBounds([target[0], target[1], target[2], target[3]])) return;
-          const zoom = globeFillZoom(element.clientWidth, element.clientHeight);
+          const zoom = globeFillZoom(hostWidth, hostHeight);
           if (Math.abs(ownedMap.getZoom() - zoom) > 0.08) ownedMap.jumpTo({ center: ownedMap.getCenter().toArray() as [number, number], zoom });
           });
         }); observer.observe(element);
         ownedMap.once("render", () => { if (!stopped) { latest.current.onReady?.(); viewChanged(); } }); rotate();
-      });
+      };
+      ownedMap.on("style.load", onMapReady);
+      ownedMap.on("load", onMapReady);
       const projectionIndex = createAtlasProjectionIndex();
       const projectLngLat = (coords: [number, number]) => ownedMap.project(coords);
       const buildCameraProjectionKey = () => {
         const c = ownedMap.getCenter?.();
         const synthProj = (ownedMap as unknown as { projectedPoint?: { x: number; y: number } | null }).projectedPoint;
-        return `${ownedMap.getZoom()}:${c?.lng ?? 0}:${c?.lat ?? 0}:${ownedMap.getPitch?.() ?? 0}:${ownedMap.getBearing?.() ?? 0}:${element.clientWidth}x${element.clientHeight}:${synthProj ? `${synthProj.x},${synthProj.y}` : ""}`;
+        return `${ownedMap.getZoom()}:${c?.lng ?? 0}:${c?.lat ?? 0}:${ownedMap.getPitch?.() ?? 0}:${ownedMap.getBearing?.() ?? 0}:${hostWidth}x${hostHeight}:${synthProj ? `${synthProj.x},${synthProj.y}` : ""}`;
       };
       ownedMap.on("click", (event) => {
         if (pickUserLocationRef.current) {
@@ -2691,7 +2872,7 @@ export function MapLibrePrototype(props: AtlasPrototypeProps) {
           const canvas = ownedMap.getCanvas();
           if (canvas.tabIndex < 0) canvas.tabIndex = 0;
           pickReturnFocusRef.current = canvas;
-          const position = positionMapPickMenu(event.point, { width: element.clientWidth, height: element.clientHeight });
+          const position = positionMapPickMenu(event.point, { width: hostWidth, height: hostHeight });
           activeOverlayRef.current.pick = true;
           setPickMenu({
             ...position,
@@ -2730,8 +2911,9 @@ export function MapLibrePrototype(props: AtlasPrototypeProps) {
         if (feature) { latest.current.onCountry?.(regionSelection(feature)); const bounds = featureBounds(feature); stopRotation(); ownedMap.fitBounds([[bounds[0], bounds[1]], [bounds[2], bounds[3]]], { padding: 65, maxZoom: 9, duration: motion.matches ? 0 : 1200, pitch: flatView() ? 0 : mode === "domestic" ? 40 : 15 }); }
       });
       let hoverResumeTimer: ReturnType<typeof setTimeout> | undefined;
+      let pointerPressed = false;
       const hover = createAtlasHover<Parameters<Map["queryRenderedFeatures"]>[0]>({ requestFrame: callback => requestAnimationFrame(callback), cancelFrame: id => cancelAnimationFrame(id),
-        moving: () => stopped || scrubbingRef.current || Boolean(wheelSettleTimer) || ownedMap.isMoving() || Boolean(motionMap.isZooming?.()) || !!rotationFrame,
+        moving: () => stopped || pointerPressed || gestureActive || scrubbingRef.current || Boolean(wheelSettleTimer) || ownedMap.isMoving() || Boolean(motionMap.isZooming?.()) || !!rotationFrame,
         hit: point => {
           if (pickUserLocationRef.current || latest.current.commuteOverlay?.pickingMode) {
             if (ownedMap.getCanvas().style.cursor !== "crosshair") ownedMap.getCanvas().style.cursor = "crosshair";
@@ -2746,13 +2928,12 @@ export function MapLibrePrototype(props: AtlasPrototypeProps) {
           const hasHousing = (latest.current.commuteOverlay?.housingCandidates?.length ?? 0) > 0;
           const hasSweetSpots = (latest.current.commuteOverlay?.sweetSpots?.length ?? 0) > 0;
           const hasCityRefs = currentZoom < 11 && (latest.current.cityReferences?.length ?? 0) > 0;
+          // Office marker circle hits are resolved in O(1) via projectionIndex's screen-space grid,
+          // so hover only queries symbol/auxiliary layers rather than scanning thousands of circles on Globe.
           const hoverQueryLayers: string[] = [
-            "bucket-cores",
-            "bucket-rings",
-            ...(ownedMap.getLayer("bucket-stack-markers") ? ["bucket-stack-markers"] : []),
             ...(ownedMap.getLayer("bucket-labels") ? ["bucket-labels"] : []),
-            ...(ownedMap.getLayer("bucket-detail-labels") ? ["bucket-detail-labels"] : []),
-            ...(ownedMap.getLayer("bucket-stack-labels") ? ["bucket-stack-labels"] : []),
+            ...(currentZoom >= 11 && ownedMap.getLayer("bucket-detail-labels") ? ["bucket-detail-labels"] : []),
+            ...(currentZoom < 15 && ownedMap.getLayer("bucket-stack-labels") ? ["bucket-stack-labels"] : []),
             ...(hasNearby && ownedMap.getLayer?.("nearby-company-cores") ? ["nearby-company-cores"] : []),
             ...(hasNearby && ownedMap.getLayer?.("nearby-company-rings") ? ["nearby-company-rings"] : []),
             ...(hasNearby && ownedMap.getLayer?.("nearby-company-labels") ? ["nearby-company-labels"] : []),
@@ -2762,12 +2943,28 @@ export function MapLibrePrototype(props: AtlasPrototypeProps) {
             ...(hasCityRefs && ownedMap.getLayer?.("city-reference-halos") ? ["city-reference-halos"] : []),
             ...(currentZoom <= 6.5 && ownedMap.getLayer?.("regions") ? ["regions"] : []),
           ];
-          const hits = ownedMap.queryRenderedFeatures([[x - 18, y - 18], [x + 18, y + 18]], { layers: hoverQueryLayers });
+          const hits = hoverQueryLayers.length > 0
+            ? ownedMap.queryRenderedFeatures([[x - 18, y - 18], [x + 18, y + 18]], { layers: hoverQueryLayers })
+            : [];
           const camKey = buildCameraProjectionKey();
           const activeOfficeBuckets = officeBucketsRef.current;
           const target = projectionIndex.rankHits(hits, activeOfficeBuckets, camKey, { x, y }, projectLngLat, MAP_HIT_RADIUS_PX)[0];
 
-          let stackHit = false;
+          const individualLabelHit = Boolean(
+            target
+            && hits.some(
+              feature =>
+                (feature.layer?.id === "bucket-labels" || feature.layer?.id === "bucket-detail-labels")
+                && (feature.properties as { bucketId?: unknown } | undefined)?.bucketId === target.id,
+            ),
+          );
+          let stackHit = Boolean(
+            target
+            && !individualLabelHit
+            && currentZoom < 15
+            && coordinateStackByBucket.current.has(target.id)
+            && !focusedFeatureIds.includes(`stack:${target.longitude},${target.latitude}`),
+          );
           let nearbyCompanyId = "";
           let housingHoverHit = false;
           let sweetSpotHoverHit = false;
@@ -2804,7 +3001,7 @@ export function MapLibrePrototype(props: AtlasPrototypeProps) {
             const stack = stackHit ? coordinateStackByBucket.current.get(target.id) : undefined;
             if (current?.bucket.id === target.id && Boolean(current.stack) === Boolean(stack)) return current;
             const projected = projectionIndex.projectBucket(target, activeOfficeBuckets, camKey, projectLngLat);
-            return { bucket: target, ...(stack ? { stack } : {}), left: Math.max(12, Math.min(projected.x + 14, element.clientWidth - 296)), top: Math.max(12, Math.min(projected.y + 12, element.clientHeight - 108)) };
+            return { bucket: target, ...(stack ? { stack } : {}), left: Math.max(12, Math.min(projected.x + 14, hostWidth - 296)), top: Math.max(12, Math.min(projected.y + 12, hostHeight - 108)) };
           });
           activeOverlayRef.current.hoverNearby = Boolean(nearbyTarget);
           setHoverNearbyCard(current => {
@@ -2813,17 +3010,37 @@ export function MapLibrePrototype(props: AtlasPrototypeProps) {
             const projected = ownedMap.project([nearbyTarget.longitude, nearbyTarget.latitude]);
             return {
               company: nearbyTarget,
-              left: Math.max(12, Math.min(projected.x + 14, element.clientWidth - 276)),
-              top: Math.max(12, Math.min(projected.y + 12, element.clientHeight - 96)),
+              left: Math.max(12, Math.min(projected.x + 14, hostWidth - 276)),
+              top: Math.max(12, Math.min(projected.y + 12, hostHeight - 96)),
             };
           });
         },
       });
       cancelHover = hover.cancel;
       let lastPointer: Parameters<Map["queryRenderedFeatures"]>[0] | null = null;
+      const onCanvasPointerDown = (event: MouseEvent | PointerEvent) => {
+        if (event.button !== 0) return;
+        pointerPressed = true;
+        if (hoverResumeTimer) { clearTimeout(hoverResumeTimer); hoverResumeTimer = undefined; }
+        hover.cancel();
+      };
+      const onWindowPointerRelease = () => {
+        pointerPressed = false;
+      };
+      ownedMap.getCanvas().addEventListener("pointerdown", onCanvasPointerDown, { passive: true });
+      ownedMap.getCanvas().addEventListener("mousedown", onCanvasPointerDown, { passive: true });
+      window.addEventListener("pointerup", onWindowPointerRelease, { passive: true });
+      window.addEventListener("mouseup", onWindowPointerRelease, { passive: true });
+      window.addEventListener("pointercancel", onWindowPointerRelease, { passive: true });
+      window.addEventListener("blur", onWindowPointerRelease);
       ownedMap.on("mousemove", event => {
         lastPointer = event.point;
-        if (!scrubbingRef.current && !wheelSettleTimer) hover.queue(event.point);
+        const buttons = (event as { originalEvent?: { buttons?: number } }).originalEvent?.buttons ?? 0;
+        if (pointerPressed || buttons !== 0 || gestureActive || scrubbingRef.current || wheelSettleTimer) {
+          if (pointerPressed || buttons !== 0) hover.cancel();
+          return;
+        }
+        hover.queue(event.point);
       });
       const leave = () => {
         lastPointer = null;
@@ -2841,8 +3058,8 @@ export function MapLibrePrototype(props: AtlasPrototypeProps) {
       };
       const pauseInteraction = (isDrag = false) => {
         interacting = true;
+        gestureActive = true;
         building3dRef.current?.setInteracting?.(true);
-        if (isDrag) stepDownInteractionDpr();
         if (rotationResume) { clearTimeout(rotationResume); rotationResume = undefined; }
         if (hoverResumeTimer) { clearTimeout(hoverResumeTimer); hoverResumeTimer = undefined; }
         stopRotation();
@@ -2851,6 +3068,7 @@ export function MapLibrePrototype(props: AtlasPrototypeProps) {
         if (isDrag && ownedMap.getCanvas().style.cursor !== "grabbing") ownedMap.getCanvas().style.cursor = "grabbing";
       };
       const resumeInteraction = (isDrag = false) => {
+        gestureActive = false;
         if (scrubbingRef.current) return;
         if (rotationResume) clearTimeout(rotationResume);
         if (isDrag) {
@@ -2862,33 +3080,52 @@ export function MapLibrePrototype(props: AtlasPrototypeProps) {
           if (hoverResumeTimer) clearTimeout(hoverResumeTimer);
           hoverResumeTimer = setTimeout(() => {
             hoverResumeTimer = undefined;
-            if (!stopped && !scrubbingRef.current && !wheelSettleTimer && lastPointer) hover.queue(lastPointer);
+            if (!stopped && !pointerPressed && !gestureActive && !scrubbingRef.current && !wheelSettleTimer && lastPointer) hover.queue(lastPointer);
           }, 180);
         }
         rotationResume = setTimeout(() => { rotationResume = undefined; interacting = false; rotate(); }, 700);
       };
-      ownedMap.on("dragstart", () => { userMoved = true; pauseInteraction(true); });
-      ownedMap.on("wheel", () => {
+      const markUserMovedCamera = () => {
         userMoved = true;
+        userMovedForSearch = latest.current.framingKey ?? "__default__";
+      };
+      ownedMap.on("dragstart", () => { markUserMovedCamera(); pauseInteraction(true); });
+      ownedMap.on("wheel", () => {
+        markUserMovedCamera();
         nudgeTargetRef.current = null;
+        stopRotation();
         if (hoverResumeTimer) { clearTimeout(hoverResumeTimer); hoverResumeTimer = undefined; }
         hover.cancel();
         clearInteractiveOverlays();
         building3dRef.current?.setInteracting?.(true);
-        stepDownInteractionDpr();
         if (wheelSettleTimer) clearTimeout(wheelSettleTimer);
+        if (wheelPitchTimer) clearTimeout(wheelPitchTimer);
         wheelSettleTimer = setTimeout(() => {
           wheelSettleTimer = undefined;
           settleBuildingInteraction();
-          if (!stopped && !scrubbingRef.current && lastPointer) hover.queue(lastPointer);
+          syncViewportScanCenter();
+          if (ownedMap.getZoom() >= 13.1) building3dRef.current?.scheduleSync();
+          if (!stopped && !pointerPressed && !gestureActive && !scrubbingRef.current && lastPointer) hover.queue(lastPointer);
         }, 220);
+        wheelPitchTimer = setTimeout(() => {
+          wheelPitchTimer = undefined;
+          if (!stopped && !flatView() && !userForcedOverheadRef.current && !motion.matches && !wheelSettleTimer && !motionMap.isZooming?.() && !motionMap.isMoving?.()) {
+            const z = ownedMap.getZoom();
+            const p = ownedMap.getPitch();
+            if (z >= 13.0 && p < 16) {
+              ownedMap.easeTo({ pitch: z >= 15.0 ? 44 : 36, duration: 220, easing: smoothZoomEase });
+            } else if (z <= 3.3 && p > 8) {
+              ownedMap.easeTo({ pitch: 0, bearing: 0, duration: 220, easing: smoothZoomEase });
+            }
+          }
+        }, 420);
       });
       ownedMap.on("dragend", () => resumeInteraction(true));
       ownedMap.on("zoomstart", () => { if (!scrubbingRef.current) pauseInteraction(false); });
       ownedMap.on("zoomend", () => resumeInteraction(false));
-      ownedMap.on("rotatestart", () => pauseInteraction(true));
+      ownedMap.on("rotatestart", () => { markUserMovedCamera(); pauseInteraction(true); });
       ownedMap.on("rotateend", () => resumeInteraction(true));
-      ownedMap.on("pitchstart", () => pauseInteraction(false));
+      ownedMap.on("pitchstart", () => { markUserMovedCamera(); pauseInteraction(false); });
       ownedMap.on("pitchend", () => resumeInteraction(false));
       ownedMap.on("movestart", () => {
         if (scrubbingRef.current) return;
@@ -2897,23 +3134,24 @@ export function MapLibrePrototype(props: AtlasPrototypeProps) {
       });
       abort.signal.addEventListener("abort", () => {
         if (wheelSettleTimer) { clearTimeout(wheelSettleTimer); wheelSettleTimer = undefined; }
+        if (wheelPitchTimer) { clearTimeout(wheelPitchTimer); wheelPitchTimer = undefined; }
         if (hoverResumeTimer) { clearTimeout(hoverResumeTimer); hoverResumeTimer = undefined; }
-        if (dprRestoreTimer) { clearTimeout(dprRestoreTimer); dprRestoreTimer = undefined; }
-        if (typeof dprMap.setPixelRatio === "function" && appliedPixelRatio !== basePixelRatio) {
-          appliedPixelRatio = basePixelRatio;
-          try {
-            dprMap.setPixelRatio(basePixelRatio);
-          } catch { /* Ignore teardown map stubs */ }
-        }
         projectionIndex.clear();
+        element.removeEventListener("wheel", preclassifyWheel, true);
+        element.removeEventListener("wheel", postWheelLeadIn);
+        element.removeEventListener("click", interceptNavControlZoom, true);
+        ownedMap.getCanvas().removeEventListener("pointerdown", onCanvasPointerDown);
+        ownedMap.getCanvas().removeEventListener("mousedown", onCanvasPointerDown);
         ownedMap.getCanvas().removeEventListener("mouseleave", leave);
+        window.removeEventListener("pointerup", onWindowPointerRelease);
+        window.removeEventListener("mouseup", onWindowPointerRelease);
+        window.removeEventListener("pointercancel", onWindowPointerRelease);
+        window.removeEventListener("blur", onWindowPointerRelease);
       }, { once: true });
     })().catch(report);
     return () => {
       stopped = true;
       abort.abort();
-      stepDownDprRef.current = () => {};
-      restoreDprRef.current = () => {};
       stopRotation();
       if (resizeFrame) cancelAnimationFrame(resizeFrame);
       if (scrubFrameRef.current) {
@@ -2941,7 +3179,12 @@ export function MapLibrePrototype(props: AtlasPrototypeProps) {
       cancelStreetAssist();
       map?.remove();
     };
-  }, [mode, background, maxDpr, entrance, basemapKey, light, supportsRealImagery]);
+  }, [mode, background, entrance, basemapKey, light, supportsRealImagery]);
+  useEffect(() => {
+    const ownedMap = mapInstanceRef.current as (Map & { setPixelRatio?: (ratio: number) => void }) | null;
+    if (!ownedMap || typeof ownedMap.setPixelRatio !== "function") return;
+    ownedMap.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxDpr));
+  }, [maxDpr]);
   useEffect(() => {
     handle.current?.update(latest.current);
     if (userFixRef.current && mapInstanceRef.current && mapLoadedRef.current) {
@@ -3034,26 +3277,43 @@ export function MapLibrePrototype(props: AtlasPrototypeProps) {
     if (!ownedMap) return;
     const reduced = typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     const maxZoom = basemap?.maxZoom ?? 22;
+    const clampedTargetZoom = Math.min(maxZoom, targetZoom);
+    const zoomSpan = Math.abs(clampedTargetZoom - ownedMap.getZoom());
+    const duration = reduced ? 0 : Math.round(Math.min(620, Math.max(220, 180 + zoomSpan * 28)));
+    const curCenter = ownedMap.getCenter();
     const center = visibleFocus
       ? ([visibleFocus.longitude, visibleFocus.latitude] as [number, number])
-      : ([ownedMap.getCenter().lng, ownedMap.getCenter().lat] as [number, number]);
+      : ([curCenter.lng, curCenter.lat] as [number, number]);
+    const lateralDeg = Math.hypot(center[0] - curCenter.lng, center[1] - curCenter.lat);
+    userForcedOverheadRef.current = targetPitch === 0 && clampedTargetZoom >= 12;
+    building3dRef.current?.setInteracting?.(true);
     ownedMap.stop();
-    ownedMap.flyTo({
-      center,
-      zoom: Math.min(maxZoom, targetZoom),
-      pitch: flatViewMode ? 0 : targetPitch,
-      curve: 1.25,
-      duration: reduced ? 0 : 560,
-      easing: cubicEaseOut,
-    });
+    if (lateralDeg < 0.01) {
+      ownedMap.easeTo({
+        center,
+        zoom: clampedTargetZoom,
+        pitch: flatViewMode ? 0 : targetPitch,
+        duration,
+        easing: smoothZoomEase,
+      });
+    } else {
+      ownedMap.flyTo({
+        center,
+        zoom: clampedTargetZoom,
+        pitch: flatViewMode ? 0 : targetPitch,
+        curve: 1.35,
+        duration,
+      });
+    }
   };
   const scrubZoom = (nextZoom: number) => {
     const ownedMap = mapInstanceRef.current;
     if (!ownedMap) return;
     const targetZoom = Math.max(minSliderZoom, Math.min(maxSliderZoom, nextZoom));
+    const wasScrubbing = scrubbingRef.current;
     scrubbingRef.current = true;
     building3dRef.current?.setInteracting?.(true);
-    stepDownDprRef.current();
+    if (!wasScrubbing) ownedMap.stop();
     scrubTargetRef.current = targetZoom;
     syncZoomHudDomRef.current(targetZoom, zoomStateRef.current.pitch, true);
     const applyScrub = () => {
@@ -3061,7 +3321,6 @@ export function MapLibrePrototype(props: AtlasPrototypeProps) {
       const queuedZoom = scrubTargetRef.current;
       scrubTargetRef.current = null;
       if (queuedZoom === null || mapInstanceRef.current !== ownedMap) return;
-      ownedMap.stop();
       ownedMap.jumpTo({ zoom: queuedZoom });
     };
     if (!scrubFrameRef.current) {
@@ -3074,8 +3333,7 @@ export function MapLibrePrototype(props: AtlasPrototypeProps) {
       scrubbingRef.current = false;
       if (mapInstanceRef.current !== ownedMap) return;
       building3dRef.current?.setInteracting?.(false);
-      restoreDprRef.current();
-      if (ownedMap.getZoom() >= 12.6) building3dRef.current?.scheduleSync();
+      if (ownedMap.getZoom() >= 13.1) building3dRef.current?.scheduleSync();
       syncZoomHudDomRef.current(ownedMap.getZoom(), ownedMap.getPitch(), false);
       const center = ownedMap.getCenter();
       const bounds = ownedMap.getBounds();
@@ -3100,17 +3358,22 @@ export function MapLibrePrototype(props: AtlasPrototypeProps) {
       ? nudgeTargetRef.current.zoom
       : ownedMap.getZoom();
     const targetZoom = Math.max(minSliderZoom, Math.min(maxSliderZoom, baseZoom + delta));
-    const duration = reduced ? 0 : 240;
-    nudgeTargetRef.current = duration > 0 ? { zoom: targetZoom, expiresAt: now + duration + 40 } : null;
-    ownedMap.easeTo({ zoom: targetZoom, duration, easing: cubicEaseOut });
+    const duration = reduced ? 0 : 140;
+    nudgeTargetRef.current = duration > 0 ? { zoom: targetZoom, expiresAt: now + duration + 60 } : null;
+    building3dRef.current?.setInteracting?.(true);
+    syncZoomHudDomRef.current(targetZoom, zoomStateRef.current.pitch, true);
+    ownedMap.easeTo({ zoom: targetZoom, duration, easing: smoothZoomEase });
   };
+  nudgeZoomRef.current = nudgeZoom;
   const togglePitch = () => {
     const ownedMap = mapInstanceRef.current;
     if (!ownedMap || flatViewMode) return;
     const reduced = typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     const tilted = ownedMap.getPitch() > 12;
+    userForcedOverheadRef.current = tilted;
+    const nextPitch = tilted ? 0 : ownedMap.getZoom() >= 14.5 ? 46 : 38;
     ownedMap.stop();
-    ownedMap.easeTo({ pitch: tilted ? 0 : 38, bearing: tilted ? 0 : -12, duration: reduced ? 0 : 320 });
+    ownedMap.easeTo({ pitch: nextPitch, bearing: tilted ? 0 : -12, duration: reduced ? 0 : 320 });
   };
   const renderStreetSearchAssist = (cityHint?: string) => (
     <>
@@ -3161,13 +3424,14 @@ export function MapLibrePrototype(props: AtlasPrototypeProps) {
       )}
     </>
   );
-  return <div className={props.className} data-atlas-renderer="maplibre" data-atlas-mode={mode} data-atlas-view={props.visual?.viewMode ?? "spatial"} data-atlas-basemap={basemap?.id ?? "offline"} data-atlas-office-controls={officeBuckets.length > 0} style={{ ...prototypeFrameStyle, background, ...props.style }}>
+  const surfaceLight = supportsRealImagery ? layerMode === "street" : light;
+  return <div className={props.className} data-atlas-renderer="maplibre" data-atlas-mode={mode} data-atlas-view={props.visual?.viewMode ?? "spatial"} data-atlas-basemap={basemap?.id ?? "offline"} data-surface-theme={surfaceLight ? "light" : "dark"} data-atlas-office-controls={officeBuckets.length > 0} style={{ ...prototypeFrameStyle, background, ...props.style }}>
     <div ref={host} style={canvasHostStyle} aria-label={`${mode === "global" ? "全球岗位" : "国内岗位"}${props.visual?.viewMode === "flat" ? "平面地图" : mode === "global" ? "三维地球" : "三维省域地图"}，可连续缩放到街道，拖拽与方向键移动`} />
     {officeBuckets.length > 0 && <>
       <button
         ref={locationTriggerRef}
         type="button"
-        className={`atlas-map-location-trigger${light ? " light" : ""}`}
+        className={`atlas-map-location-trigger${surfaceLight ? " light" : ""}`}
         aria-expanded={locationBrowserOpen}
         aria-controls="atlas-map-location-browser"
         aria-label={`查看可点办公地址，共 ${officeBuckets.length} 个地点`}
@@ -3178,7 +3442,7 @@ export function MapLibrePrototype(props: AtlasPrototypeProps) {
         <span>办公地址</span>
         <strong>{officeBuckets.length}</strong>
       </button>
-      {locationBrowserOpen && <div id="atlas-map-location-browser" className={`atlas-map-location-browser${light ? " light" : ""}`} role="dialog" aria-label="选择可点办公地址" onWheel={event => event.stopPropagation()}>
+      {locationBrowserOpen && <div id="atlas-map-location-browser" className={`atlas-map-location-browser${surfaceLight ? " light" : ""}`} role="dialog" aria-label="选择可点办公地址" onWheel={event => event.stopPropagation()}>
         <div className="atlas-map-location-heading">
           <div>
             <strong>可点办公地址</strong>
@@ -3302,7 +3566,7 @@ export function MapLibrePrototype(props: AtlasPrototypeProps) {
         </div>
       );
     })()}
-    {pickMenu && <div className={`atlas-map-pick-menu${light ? " light" : ""}`} role="dialog" aria-label="选择附近地点" style={{ left: pickMenu.left, top: pickMenu.top }} onWheel={event => event.stopPropagation()} onKeyDown={event => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); setPickMenu(null); } }}>
+    {pickMenu && <div className={`atlas-map-pick-menu${surfaceLight ? " light" : ""}`} role="dialog" aria-label="选择附近地点" style={{ left: pickMenu.left, top: pickMenu.top }} onWheel={event => event.stopPropagation()} onKeyDown={event => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); setPickMenu(null); } }}>
       <div className="atlas-map-pick-menu-heading"><div><strong>附近有 {pickMenu.candidates.length} 个地点</strong><small>选择要查看的岗位位置</small></div><button type="button" aria-label="关闭地点选择" onClick={() => setPickMenu(null)}><X aria-hidden="true" size={14} /></button></div>
       <div className="atlas-map-pick-menu-list">
         {pickMenu.candidates.map((candidate, index) => <button key={candidate.id} ref={index === 0 ? firstPickRef : undefined} type="button" title={candidate.label} aria-label={`${candidate.label}，${candidate.jobCount.toLocaleString()} 个岗位，${mapBucketPrecisionLabel(candidate)}`} onClick={() => { setPickMenu(null); latest.current.onPick?.(candidate); latest.current.onActivateBucket?.(candidate); }}>
@@ -3312,10 +3576,10 @@ export function MapLibrePrototype(props: AtlasPrototypeProps) {
       </div>
       <p>按来源地址区分位置；“本人核对”不代表招聘方或企业认证。</p>
     </div>}
-    <a href={`${import.meta.env.BASE_URL}legal/geography/`} target="_blank" rel="noopener noreferrer" style={{ ...creditStyle, left: 12, bottom: 38, padding: "2px 8px", borderRadius: 6, fontSize: 10.5, lineHeight: 1.4, fontWeight: 500, background: light ? "#ffffff" : "#0b141d", border: light ? "1px solid rgba(15, 118, 110, 0.22)" : "1px solid rgba(148, 163, 184, 0.26)", color: light ? "#2d4a43" : "#dce9f5", pointerEvents: "auto", textDecoration: "none" }}>{NATURAL_EARTH_CREDIT}</a>
+    <a className={`atlas-natural-earth-credit${surfaceLight ? " light" : ""}`} href={`${import.meta.env.BASE_URL}legal/geography/`} target="_blank" rel="noopener noreferrer" title={NATURAL_EARTH_CREDIT}>{NATURAL_EARTH_CREDIT}</a>
     {props.adminBoundary && (
       <div
-        className={`atlas-admin-boundary-badge${light ? " light" : ""}`}
+        className={`atlas-admin-boundary-badge${surfaceLight ? " light" : ""}`}
         role="status"
         aria-live="polite"
         style={{
@@ -3331,7 +3595,7 @@ export function MapLibrePrototype(props: AtlasPrototypeProps) {
           fontSize: "var(--atlas-boundary-font-size, 12px)",
           fontWeight: 600,
           letterSpacing: "0.02em",
-          background: light ? "#ffffff" : "#0a141e",
+          background: surfaceLight ? "#ffffff" : "#0a141e",
           color: props.adminBoundary.color,
           border: `1.5px solid ${props.adminBoundary.color}`,
           boxShadow: `0 4px 14px rgba(0, 0, 0, 0.24), 0 0 10px ${props.adminBoundary.glowColor}33`,
@@ -3355,11 +3619,11 @@ export function MapLibrePrototype(props: AtlasPrototypeProps) {
       const focusSubject = visibleFocus.label ? formatAtlasAddress(visibleFocus.label).conciseLabel || visibleFocus.label : "";
       const focusPlace = visibleFocus.locationLabel ? formatAtlasAddress(visibleFocus.locationLabel).conciseLabel : "";
       const placeSegment = focusPlace && focusPlace !== focusSubject ? ` · ${focusPlace}` : "";
-      return <div className={`atlas-focus-status${light ? " light" : ""}${basemapWarning ? " has-warning" : ""}`} role="status" aria-live="polite">已定位{focusSubject ? `：${focusSubject}${placeSegment} · ` : focusPlace ? `：${focusPlace} · ` : " · "}{mapFocusCompactPrecisionLabel(visibleFocus)}</div>;
+      return <div className={`atlas-focus-status${surfaceLight ? " light" : ""}${basemapWarning ? " has-warning" : ""}`} role="status" aria-live="polite">已定位{focusSubject ? `：${focusSubject}${placeSegment} · ` : focusPlace ? `：${focusPlace} · ` : " · "}{mapFocusCompactPrecisionLabel(visibleFocus)}</div>;
     })()}
     {props.commuteOverlay?.pickingMode && (
       <div
-        className={`atlas-user-location-notice is-picking atlas-commute-picking-banner${light ? " light" : ""}`}
+        className={`atlas-user-location-notice is-picking atlas-commute-picking-banner${surfaceLight ? " light" : ""}`}
         role="status"
         aria-live="polite"
         style={{
@@ -3373,9 +3637,9 @@ export function MapLibrePrototype(props: AtlasPrototypeProps) {
           borderRadius: 9999,
           fontSize: 12,
           fontWeight: 600,
-          background: light ? "#eff6ff" : "#0b1b29",
-          color: light ? "#1e3a8a" : "#e0f2fe",
-          border: light ? "1px solid rgba(37, 99, 235, 0.38)" : "1px solid rgba(56, 189, 248, 0.5)",
+          background: surfaceLight ? "#eff6ff" : "#0b1b29",
+          color: surfaceLight ? "#1e3a8a" : "#e0f2fe",
+          border: surfaceLight ? "1px solid rgba(37, 99, 235, 0.38)" : "1px solid rgba(56, 189, 248, 0.5)",
           boxShadow: "0 8px 22px rgba(0, 0, 0, 0.28)",
           whiteSpace: "nowrap",
         }}
@@ -3383,7 +3647,7 @@ export function MapLibrePrototype(props: AtlasPrototypeProps) {
         <span>点击地图标注「{props.commuteOverlay.pickingMode.label}」坐标</span>
       </div>
     )}
-    <div className={`atlas-map-geolocate-bar${supportsRealImagery ? " has-layer-switcher" : ""}${layerMode === "street" || light ? " light" : ""}`} role="group" aria-label="当前位置定位">
+    <div className={`atlas-map-geolocate-bar${supportsRealImagery ? " has-layer-switcher" : ""}${surfaceLight ? " light" : ""}`} role="group" aria-label="当前位置定位">
       {userLocation.phase === "active" && userLocation.fix.source === "ip" && !ipRefineNoticeDismissed && (
         <div className="atlas-user-location-notice is-approximate" role="status" aria-live="polite">
           <div className="atlas-user-location-header">
@@ -3476,39 +3740,46 @@ export function MapLibrePrototype(props: AtlasPrototypeProps) {
           </button>
         )}
         <div className="atlas-map-geolocate-pill">
-        <button
-          type="button"
-          className={`atlas-map-geolocate-btn${userLocation.phase === "active" ? " is-active" : userLocation.phase === "locating" || userLocation.phase === "picking" ? " is-locating" : ""}`}
-          aria-pressed={userLocation.phase === "active" || userLocation.phase === "picking"}
-          aria-label={userLocation.phase === "active"
-            ? `居中到我的当前位置（${formatFixPrecisionLabel(userLocation.fix)}）`
-            : userLocation.phase === "locating"
-              ? "正在获取当前位置"
-              : userLocation.phase === "picking"
-                ? "正在地图上点选我的位置，点击取消"
-                : "显示并居中我的当前位置"}
-          title={userLocation.phase === "picking" ? "点击取消地图点选" : "使用浏览器真实定位或地图点选显示我的当前位置"}
-          onClick={handleLocateUser}
-        >
-          {userLocation.phase === "locating"
-            ? <LoaderCircle size={13} className="atlas-spin" aria-hidden="true" />
-            : <LocateFixed size={13} aria-hidden="true" />}
-          <span>
-            {userLocation.phase === "locating"
-              ? "定位中…"
-              : userLocation.phase === "picking"
-                ? "点选地图中…"
+        {(() => {
+          const activeGeoLabel = userLocation.phase === "locating"
+            ? "定位中…"
+            : userLocation.phase === "picking"
+              ? "点选地图中…"
+              : userLocation.phase === "active"
+                ? (() => {
+                    const dist = visibleFocus
+                      ? haversineDistanceMeters(userLocation.fix, { longitude: visibleFocus.longitude, latitude: visibleFocus.latitude })
+                      : null;
+                    const acc = formatFixPrecisionLabel(userLocation.fix);
+                    return dist !== null ? `我的位置 · 距此 ${formatDistanceLabel(dist)}` : `我的位置 · ${acc}`;
+                  })()
+                : "我的定位";
+          return (
+            <button
+              type="button"
+              className={`atlas-map-geolocate-btn${userLocation.phase === "active" ? " is-active" : userLocation.phase === "locating" || userLocation.phase === "picking" ? " is-locating" : ""}`}
+              aria-pressed={userLocation.phase === "active" || userLocation.phase === "picking"}
+              aria-label={userLocation.phase === "active"
+                ? `居中到我的当前位置（${formatFixPrecisionLabel(userLocation.fix)}）`
+                : userLocation.phase === "locating"
+                  ? "正在获取当前位置"
+                  : userLocation.phase === "picking"
+                    ? "正在地图上点选我的位置，点击取消"
+                    : "显示并居中我的当前位置"}
+              title={userLocation.phase === "picking"
+                ? "点击取消地图点选"
                 : userLocation.phase === "active"
-                  ? (() => {
-                      const dist = visibleFocus
-                        ? haversineDistanceMeters(userLocation.fix, { longitude: visibleFocus.longitude, latitude: visibleFocus.latitude })
-                        : null;
-                      const acc = formatFixPrecisionLabel(userLocation.fix);
-                      return dist !== null ? `我的位置 · 距此 ${formatDistanceLabel(dist)}` : `我的位置 · ${acc}`;
-                    })()
-                  : "我的定位"}
-          </span>
-        </button>
+                  ? `${activeGeoLabel}（点击重新居中）`
+                  : "使用浏览器真实定位或地图点选显示我的当前位置"}
+              onClick={handleLocateUser}
+            >
+              {userLocation.phase === "locating"
+                ? <LoaderCircle size={13} className="atlas-spin" aria-hidden="true" />
+                : <LocateFixed size={13} aria-hidden="true" />}
+              <span className="atlas-geolocate-label">{activeGeoLabel}</span>
+            </button>
+          );
+        })()}
         {userLocation.phase === "active" && (
           <button
             type="button"
@@ -3524,7 +3795,7 @@ export function MapLibrePrototype(props: AtlasPrototypeProps) {
       </div>
     </div>
     {supportsRealImagery && (
-      <div className={`atlas-map-layer-switcher${layerMode === "street" || light ? " light" : ""}`} role="group" aria-label="底图视觉图层">
+      <div className={`atlas-map-layer-switcher${surfaceLight ? " light" : ""}`} role="group" aria-label="底图视觉图层">
         <button type="button" className={layerMode === "satellite" ? "is-active" : ""} aria-pressed={layerMode === "satellite"} onClick={() => switchLayerMode("satellite")}>
           <Satellite size={12} aria-hidden="true" />卫星实景
         </button>
@@ -3536,7 +3807,7 @@ export function MapLibrePrototype(props: AtlasPrototypeProps) {
         </button>
       </div>
     )}
-    <div ref={zoomHudElRef} className={`atlas-map-zoom-hud${light ? " light" : ""}`} role="group" aria-label="缩放尺度与快捷视野">
+    <div ref={zoomHudElRef} className={`atlas-map-zoom-hud${surfaceLight ? " light" : ""}`} role="group" aria-label="缩放尺度与快捷视野">
       <div className="atlas-zoom-hud-row">
         <span className="atlas-zoom-telemetry" aria-live="polite">
           <strong ref={zoomTierRef}>{initialTelemetry.tier}</strong>
@@ -3557,20 +3828,20 @@ export function MapLibrePrototype(props: AtlasPrototypeProps) {
       </div>
       <div className="atlas-zoom-hud-row">
         <div className="atlas-zoom-scrubber" aria-label="连续缩放调节">
-          <button type="button" className="atlas-zoom-step" aria-label="缩小地图" onClick={() => nudgeZoom(-0.85)}>−</button>
+          <button type="button" className="atlas-zoom-step" aria-label="缩小地图" onClick={() => nudgeZoom(-1)}>−</button>
           <input
             ref={zoomSliderRef}
             type="range"
             className="atlas-zoom-slider"
             min={minSliderZoom}
             max={maxSliderZoom}
-            step={0.1}
+            step={0.01}
             defaultValue={initialTelemetry.clamped}
             aria-label="连续缩放级别"
             style={{ "--zoom-progress": `${initialTelemetry.progress}%` } as CSSProperties}
             onChange={(event) => scrubZoom(Number(event.target.value))}
           />
-          <button type="button" className="atlas-zoom-step" aria-label="放大地图" onClick={() => nudgeZoom(0.85)}>+</button>
+          <button type="button" className="atlas-zoom-step" aria-label="放大地图" onClick={() => nudgeZoom(1)}>+</button>
         </div>
         <div ref={zoomPresetsRef} className="atlas-zoom-presets">
           {ZOOM_PRESET_SPECS.map((preset, index) => (

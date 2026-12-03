@@ -2,6 +2,7 @@ import { Component, lazy, memo, Suspense, useCallback, useEffect, useRef, useSta
 import type { AtlasCamera, AtlasPrototypeProps } from "./prototypes/types";
 import type { NativeSceneCamera, SceneStatus } from "./map3d/cesium-runtime";
 import { SCENE_QUALITY, validateSceneSource, type SceneSource, type SceneQuality, type SceneSurface, type SceneSurfaceStatus } from "./map3d/config";
+import { isPerfLiteActive, PERF_ATLAS_DOWNGRADE_EVENT, PERF_LITE_CHANGED_EVENT } from "../../lib/perf-remediation";
 import { useAnimatedPresence } from "../../lib/useAnimatedPresence";
 import "./map3d/map3d.css";
 
@@ -39,9 +40,27 @@ function AtlasMapViewport(props: AtlasPrototypeProps) {
   const [CesiumMap, setCesiumMap] = useState(() => lazy(loadCesium));
   const [engine, setEngine] = useState<"work" | "globe" | "real">("work");
   const [source, setSource] = useState<SceneSource>(GLOBE_SCENE_SOURCE);
-  const [quality, setQuality] = useState<SceneQuality>("balanced");
+  const [quality, setQuality] = useState<SceneQuality>(() => (isPerfLiteActive() ? "economy" : "balanced"));
   const [surface, setSurface] = useState<SceneSurface>("local");
   const [surfaceStatus, setSurfaceStatus] = useState<SceneSurfaceStatus>("local");
+  useEffect(() => {
+    const downgradeIfNeeded = () => {
+      if (isPerfLiteActive()) {
+        setQuality("economy");
+        setEngine(prev => (prev === "globe" ? "work" : prev));
+      }
+    };
+    const forceDowngrade = () => {
+      setQuality("economy");
+      setEngine("work");
+    };
+    window.addEventListener(PERF_LITE_CHANGED_EVENT, downgradeIfNeeded);
+    window.addEventListener(PERF_ATLAS_DOWNGRADE_EVENT, forceDowngrade);
+    return () => {
+      window.removeEventListener(PERF_LITE_CHANGED_EVENT, downgradeIfNeeded);
+      window.removeEventListener(PERF_ATLAS_DOWNGRADE_EVENT, forceDowngrade);
+    };
+  }, []);
   const [settings, setSettings] = useState(false), [configReason, setConfigReason] = useState<"general" | "real-setup">("general"), [provider, setProvider] = useState<"google" | "tileset">("google");
   const settingsPresence = useAnimatedPresence(settings, 150);
   const [key, setKey] = useState(""), [url, setUrl] = useState(""), [credit, setCredit] = useState("");
@@ -163,7 +182,7 @@ function AtlasMapViewport(props: AtlasPrototypeProps) {
     <div className="atlas-scene-stage">
       <RendererBoundary key={`${showWork ? "work" : "cesium"}:${attempt}`} onRetry={retryRenderer} resetRevision={props.resetRevision} onWork={() => selectEngine("work")}><Suspense fallback={<div className="atlas-scene-preparing" role="status">正在准备地图引擎，岗位列表可继续使用。</div>}>
         {showWork ? <WorkMap key={`${props.resetRevision}:${attempt}`} {...props} initialView={sameFrame ? sharedCamera.current : undefined} restoreInitialView={!!cameraFrame.current && sameFrame} onViewChange={handleWorkViewChange} />
-          : <CesiumMap key={attempt} {...props} initialView={sameFrame ? sharedCamera.current : undefined} restoreInitialView={!!cameraFrame.current && sameFrame} source={engine === "globe" ? GLOBE_SCENE_SOURCE : source} quality={quality} surface={surface} onSurfaceStatus={setSurfaceStatus} nativeCamera={sameFrame ? nativeCamera.current : undefined}
+          : <CesiumMap key={attempt} {...props} initialView={sameFrame ? sharedCamera.current : undefined} restoreInitialView={!!cameraFrame.current && sameFrame} source={engine === "globe" ? GLOBE_SCENE_SOURCE : source} quality={quality} surface={surface} onSurfaceChange={setSurface} onSurfaceStatus={setSurfaceStatus} nativeCamera={sameFrame ? nativeCamera.current : undefined}
               onViewChange={handleCesiumViewChange}
               onNativeCamera={handleNativeCamera} onStatus={setStatus} />}
       </Suspense></RendererBoundary>

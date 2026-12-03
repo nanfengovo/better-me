@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { AtlasDatasetSchema, queryJobs } from "@better-me/opportunities";
 import { createAtlasDemo } from "../src/components/atlas/demo.ts";
+import { getDatasetIndex } from "../src/components/atlas/dataset-index.ts";
 import { buildAtlasListingPresentations, createAtlasListingPresenter, formatAtlasPublication, getAtlasSourceBadge, getDefaultAtlasPresentationConfig, parseAtlasPresentationConfig } from "../src/components/atlas/presentation.ts";
 
 const NOW = "2026-10-18T12:00:00.000Z";
@@ -136,4 +137,37 @@ test("equivalent timestamp offsets do not create false publication conflicts, bu
   assert.equal(buildAtlasListingPresentations(data, item, { now: NOW })[0]!.publication.status, "fresh");
   other.sourcePublishedRaw = "2026-10-16";
   assert.equal(buildAtlasListingPresentations(data, item, { now: NOW })[0]!.publication.reason, "conflicting-publication");
+});
+
+test("getDatasetIndex caches entity maps per snapshot and invalidates when revision or table length changes", () => {
+  const data = createAtlasDemo();
+  const first = getDatasetIndex(data);
+  const second = getDatasetIndex(data);
+  assert.equal(first, second);
+  const firstJob = data.jobs[0]!;
+  assert.equal(first.getJobs().get(firstJob.id), firstJob);
+  assert.equal(first.getCompanies().get(data.companies[0]!.id), data.companies[0]);
+
+  const bumpedRevision = { ...data, revision: data.revision + 1 };
+  const third = getDatasetIndex(bumpedRevision);
+  assert.notEqual(third, first);
+  assert.equal(third.getJobs().get(firstJob.id), firstJob);
+
+  const appended = { ...bumpedRevision, jobs: [...bumpedRevision.jobs, { ...firstJob, id: "synthetic-extra-job" }] };
+  const fourth = getDatasetIndex(appended);
+  assert.notEqual(fourth, third);
+  assert.equal(fourth.getJobs().get("synthetic-extra-job")?.id, "synthetic-extra-job");
+});
+
+test("createAtlasListingPresenter reuses memoized presenter and entry cache for matching options", async () => {
+  const data = createAtlasDemo();
+  const p1 = createAtlasListingPresenter(data, { now: NOW });
+  const p2 = createAtlasListingPresenter(data, { now: NOW });
+  assert.equal(p1, p2);
+
+  const item = (await queryJobs(data, { jobIds: [data.jobs[0]!.id] }, { now: NOW })).items[0]!;
+  const firstOut = p1(item);
+  const secondOut = p2(item);
+  assert.deepEqual(firstOut, secondOut);
+  assert.notEqual(firstOut, secondOut);
 });

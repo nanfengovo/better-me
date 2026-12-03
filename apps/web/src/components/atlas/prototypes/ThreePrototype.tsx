@@ -13,9 +13,9 @@ function disposeTree(object: Object3D) {
   });
 }
 function atmosphere() {
-  return new Mesh(new SphereGeometry(4.20, 64, 48), new ShaderMaterial({ side: BackSide, transparent: true, blending: AdditiveBlending, depthWrite: false,
+  return new Mesh(new SphereGeometry(4.26, 72, 54), new ShaderMaterial({ side: BackSide, transparent: true, blending: AdditiveBlending, depthWrite: false,
     vertexShader: `varying vec3 vNormal;varying vec3 vWorld;void main(){vec4 p=modelMatrix*vec4(position,1.0);vWorld=p.xyz;vNormal=normalize(mat3(modelMatrix)*normal);gl_Position=projectionMatrix*viewMatrix*p;}`,
-    fragmentShader: `varying vec3 vNormal;varying vec3 vWorld;void main(){float f=pow(1.0-abs(dot(normalize(vNormal),normalize(cameraPosition-vWorld))),3.4);gl_FragColor=vec4(vec3(0.19,0.59,0.75)*f,f*0.46);}`,
+    fragmentShader: `varying vec3 vNormal;varying vec3 vWorld;void main(){float rim=1.0-abs(dot(normalize(vNormal),normalize(cameraPosition-vWorld)));float f=pow(rim,3.1);vec3 col=mix(vec3(0.14,0.52,0.86),vec3(0.36,0.92,0.84),pow(rim,1.6));gl_FragColor=vec4(col*f,f*0.58);}`,
   }));
 }
 

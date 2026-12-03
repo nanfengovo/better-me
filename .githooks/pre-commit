@@ -1,0 +1,101 @@
+#!/usr/bin/env sh
+set -eu
+
+if [ "${BETTER_ME_SKIP_PERF_HOOK:-0}" = "1" ]; then
+  echo "[pre-commit] Skipped (BETTER_ME_SKIP_PERF_HOOK=1)."
+  exit 0
+fi
+
+# Auto-resolve Node.js / pnpm across macOS GUI Git clients, nvm, Homebrew, Volta, fnm, and Linux/Windows shells
+if [ -n "${NVM_DIR:-}" ] && [ -d "${NVM_DIR}/versions/node" ]; then
+  latest_nvm_bin="$(ls -1d "${NVM_DIR}"/versions/node/v*/bin 2>/dev/null | sort -V | tail -n 1 || true)"
+  if [ -n "${latest_nvm_bin}" ]; then
+    PATH="${latest_nvm_bin}:${PATH}"
+  fi
+elif [ -d "${HOME:-}/.nvm/versions/node" ]; then
+  latest_nvm_bin="$(ls -1d "${HOME}"/.nvm/versions/node/v*/bin 2>/dev/null | sort -V | tail -n 1 || true)"
+  if [ -n "${latest_nvm_bin}" ]; then
+    PATH="${latest_nvm_bin}:${PATH}"
+  fi
+fi
+
+for extra_bin in \
+  "${HOME:-}/.local/share/pnpm" \
+  "${HOME:-}/Library/pnpm" \
+  "${HOME:-}/.volta/bin" \
+  "/opt/homebrew/bin" \
+  "/usr/local/bin"
+do
+  if [ -d "${extra_bin}" ]; then
+    PATH="${extra_bin}:${PATH}"
+  fi
+done
+export PATH
+
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+cd "${REPO_ROOT}"
+
+# 1. Fast static performance anti-pattern guard (< 1.5s)
+node scripts/perf-bench/static-perf-guard.mjs
+
+# 2. Staged lint check across linted workspaces (< 5s)
+STAGED_ALL="$(git diff --cached --name-only --diff-filter=ACMR || true)"
+
+if [ -n "${STAGED_ALL}" ]; then
+  # Reset positional parameters to collect matching staged lint files safely (preserving spaces)
+  set --
+  OLD_IFS="${IFS}"
+  IFS='
+'
+  for file in ${STAGED_ALL}; do
+    [ -f "${file}" ] || continue
+    case "${file}" in
+      apps/web/vite.config.ts|\
+      apps/web/src/*.ts|apps/web/src/*.tsx|apps/web/src/*.mjs|\
+      apps/web/src/*/*.ts|apps/web/src/*/*.tsx|apps/web/src/*/*.mjs|\
+      apps/web/server/*.ts|apps/web/server/*.tsx|apps/web/server/*.mjs|\
+      apps/job-service/src/*.ts|apps/job-service/src/*.tsx|apps/job-service/src/*.mjs|\
+      apps/agent-host/src/*.ts|apps/agent-host/src/*.tsx|apps/agent-host/src/*.mjs|\
+      packages/core/src/*.ts|packages/core/src/*.tsx|packages/core/src/*.mjs|\
+      packages/storage/src/*.ts|packages/storage/src/*.tsx|packages/storage/src/*.mjs|\
+      packages/opportunities/src/*.ts|packages/opportunities/src/*.tsx|packages/opportunities/src/*.mjs|\
+      packages/source-adapters/src/*.ts|packages/source-adapters/src/*.tsx|packages/source-adapters/src/*.mjs|\
+      scripts/*.mjs|scripts/*/*.mjs)
+        set -- "$@" "${file}"
+        ;;
+    esac
+  done
+  IFS="${OLD_IFS}"
+
+  if [ "$#" -gt 0 ]; then
+    pnpm exec eslint --no-warn-ignored --max-warnings 0 "$@"
+  fi
+fi
+
+# 3. Fast dist chunk & preload budget verification (< 1s) when build config/dependencies are staged or forced
+SHOULD_CHECK_BUNDLE=0
+if [ "${BETTER_ME_PRECOMMIT_BUNDLE:-0}" = "1" ]; then
+  SHOULD_CHECK_BUNDLE=1
+elif [ -n "${STAGED_ALL}" ]; then
+  OLD_IFS="${IFS}"
+  IFS='
+'
+  for file in ${STAGED_ALL}; do
+    case "${file}" in
+      apps/web/vite.config.ts|package.json|apps/web/package.json)
+        if [ -f "apps/web/dist/index.html" ]; then
+          SHOULD_CHECK_BUNDLE=1
+        fi
+        ;;
+    esac
+  done
+  IFS="${OLD_IFS}"
+fi
+
+if [ "${SHOULD_CHECK_BUNDLE}" = "1" ]; then
+  if [ -f "apps/web/dist/index.html" ]; then
+    node scripts/perf-bench/bundle-check.mjs --reuse-dist --compact
+  else
+    echo "[pre-commit] Skipping bundle-check --reuse-dist (apps/web/dist/index.html not built yet)."
+  fi
+fi

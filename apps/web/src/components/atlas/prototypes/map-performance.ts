@@ -39,6 +39,39 @@ export function mappableOfficeBuckets(input: readonly MapBucket[]): MapBucket[] 
 
 export type AtlasCoordinateStack = { id: string; latitude: number; longitude: number; bucketIds: string[]; locationCount: number; jobCount: number };
 
+/**
+ * Per-frame HUD text writer. `textContent =` replaces the Text node, and every
+ * node insertion/removal makes Blink re-evaluate the many ancestor `:has()`
+ * rules (`.os-desktop`, `.agent-layout`, `body`), which invalidates whole
+ * subtrees and forces a full-document style + layout pass on each camera frame.
+ * Mutating the existing Text node's data only dirties the label's own layout.
+ */
+export function writeFrameText(element: HTMLElement | null | undefined, text: string): void {
+  if (!element) return;
+  const first = element.firstChild;
+  if (first && first === element.lastChild && first.nodeType === 3) {
+    if ((first as Text).data !== text) (first as Text).data = text;
+    return;
+  }
+  if (element.textContent !== text) element.textContent = text;
+}
+
+type ScaleControlLike = { _onMove?: () => void };
+type ScaleControlMap = { on: (type: string, listener: () => void) => unknown; off: (type: string, listener: () => void) => unknown };
+
+/**
+ * MapLibre's ScaleControl rewrites its width (and label) on every `move` frame.
+ * That per-frame layout/`:has()` churn is the main source of 30–50 ms layout
+ * passes while panning the globe, so refresh the scale once the camera settles.
+ */
+export function settleScaleControlUpdates(map: ScaleControlMap, control: unknown): () => void {
+  const onMove = (control as ScaleControlLike | null)?._onMove;
+  if (typeof onMove !== "function") return () => {};
+  map.off("move", onMove);
+  map.on("moveend", onMove);
+  return () => { map.off("moveend", onMove); };
+}
+
 function stacksFromSortedBuckets(buckets: readonly MapBucket[]): AtlasCoordinateStack[] {
   const groups = new Map<string, MapBucket[]>();
   for (const bucket of buckets) {

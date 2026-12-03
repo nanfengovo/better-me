@@ -12,6 +12,7 @@ import "cesium/Build/Cesium/Widgets/widgets.css";
 
 export type CesiumAtlasProps = AtlasPrototypeProps & {
   source: SceneSource; quality: SceneQuality; surface: SceneSurface; onStatus: (status: SceneStatus) => void;
+  onSurfaceChange?: (surface: SceneSurface) => void;
   onSurfaceStatus: (status: SceneSurfaceStatus) => void;
   nativeCamera?: NativeSceneCamera; onNativeCamera: (view: NativeSceneCamera) => void;
 };
@@ -82,6 +83,18 @@ function CesiumAtlas(props: CesiumAtlasProps) {
       if (addressesOpen && !candidateMode) closePicker();
       else { setCandidates([]); setAddressQuery(""); setVisibleLimit(100); setAddressesOpen(true); }
     }} aria-expanded={pickerOpen}><List size={16} aria-hidden="true" /> <span>办公地址 <b>{office.length.toLocaleString()}</b></span></button>
+    {props.source.kind === "globe" && props.basemap !== null && props.onSurfaceChange && (
+      <button
+        type="button"
+        className="atlas-cesium-surface-toggle"
+        aria-pressed={props.surface === "streets"}
+        title={props.surface === "streets" ? "切换回离线本地概略地球" : "在三维地球上叠加高精度在线街道纹理"}
+        onClick={() => props.onSurfaceChange?.(props.surface === "streets" ? "local" : "streets")}
+      >
+        <Map size={15} aria-hidden="true" />
+        <span>{props.surface === "streets" ? "街道纹理 · 开" : "启用街道纹理"}</span>
+      </button>
+    )}
     {stats?.canScan && props.onScanViewportArea && <button type="button" className="atlas-cesium-scan" title="以当前三维视野中心为目标探测周边企业" onClick={() => runtime.current?.scanViewport()}><Radar size={15} aria-hidden="true" /> 扫此区域企业</button>}
     {focus && <div className="atlas-cesium-focus-note">{focus.label ?? focus.locationLabel ?? "所选地点"}{focus.estimated ? " · 临时估算，不代表办公地址" : " · 来源坐标"}</div>}</div>
     <div className="atlas-cesium-navigation" role="group" aria-label="三维相机控制">

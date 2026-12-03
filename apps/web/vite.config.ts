@@ -1,6 +1,6 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { defineConfig, loadEnv } from "vite";
+import { defineConfig, loadEnv, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { jdExtractorPlugin } from "./server/jd-extractor";
@@ -10,6 +10,71 @@ import { atlasAssetsPlugin } from "./server/atlas-assets";
 import { atlasDevIndexPlugin } from "./server/atlas-dev-index";
 import { agentHostDevPlugin } from "./server/agent-host-dev";
 import { cesiumAssetsPlugin } from "./server/cesium-assets";
+
+const SIMPLE_ICONS_VIRTUAL_QUERY = "virtual:simple-icons?";
+const SIMPLE_ICONS_RESOLVED_PREFIX = "\0virtual:simple-icons?";
+const SIMPLE_ICONS_IMPORT_RE = /(^|\n)([ \t]*import\s+)\{([^}]+)\}(\s*from\s*["']simple-icons["'][ \t]*;?)/g;
+
+let simpleIconsCatalogPromise: Promise<Record<string, unknown>> | null = null;
+function loadSimpleIconsCatalog(): Promise<Record<string, unknown>> {
+  if (!simpleIconsCatalogPromise) {
+    simpleIconsCatalogPromise = import("simple-icons") as Promise<Record<string, unknown>>;
+  }
+  return simpleIconsCatalogPromise;
+}
+
+/**
+ * Rewrites named value imports from the 5.3 MB `simple-icons` barrel into a tiny
+ * virtual module containing only the requested icon definitions in both dev and build.
+ */
+function simpleIconsSubsetPlugin(): Plugin {
+  return {
+    name: "better-me:simple-icons-subset",
+    enforce: "pre",
+    resolveId(id) {
+      if (id.startsWith(SIMPLE_ICONS_VIRTUAL_QUERY)) {
+        return `\0${id}`;
+      }
+      return null;
+    },
+    async load(id) {
+      if (!id.startsWith(SIMPLE_ICONS_RESOLVED_PREFIX)) return null;
+      const params = new URLSearchParams(id.slice(SIMPLE_ICONS_RESOLVED_PREFIX.length));
+      const names = (params.get("icons") ?? "")
+        .split(",")
+        .map(s => s.trim())
+        .filter(s => /^[A-Za-z0-9_]+$/.test(s));
+      const catalog = await loadSimpleIconsCatalog();
+      return names
+        .map(name => `export const ${name} = ${JSON.stringify(catalog[name] ?? null)};`)
+        .join("\n");
+    },
+    transform(code, id) {
+      if (id.includes("node_modules") || !code.includes("simple-icons")) return null;
+      if (!/\.[cm]?[jt]sx?(?:\?|$)/.test(id)) return null;
+      let mutated = false;
+      const next = code.replace(SIMPLE_ICONS_IMPORT_RE, (full, lead: string, prefix: string, rawSpecifiers: string, suffix: string) => {
+        if (/^\s*import\s+type\b/.test(prefix)) return full;
+        const valueExports: string[] = [];
+        const keptSpecifiers: string[] = [];
+        for (const rawPart of rawSpecifiers.split(",")) {
+          const part = rawPart.trim();
+          if (!part || /^type\s+/.test(part)) continue;
+          const imported = part.split(/\s+as\s+/)[0]?.trim() ?? "";
+          if (!/^[A-Za-z0-9_]+$/.test(imported)) return full;
+          valueExports.push(imported);
+          keptSpecifiers.push(part);
+        }
+        if (valueExports.length === 0) return full;
+        mutated = true;
+        const uniqueSorted = [...new Set(valueExports)].sort().join(",");
+        const semi = suffix.trim().endsWith(";") ? ";" : "";
+        return `${lead}${prefix}{ ${keptSpecifiers.join(", ")} } from "${SIMPLE_ICONS_VIRTUAL_QUERY}icons=${uniqueSorted}"${semi}`;
+      });
+      return mutated ? { code: next, map: null } : null;
+    },
+  };
+}
 
 const isWin = process.platform === "win32";
 const appDir = path.dirname(fileURLToPath(import.meta.url));
@@ -35,7 +100,22 @@ const trustedHttpsDevOrigins = new Set([
 const trustedDevProxyOrigins = new Set([...trustedLocalDevOrigins, ...trustedHttpsDevOrigins]);
 
 export default defineConfig({
-  plugins: [react(), tailwindcss(), atlasAssetsPlugin(), cesiumAssetsPlugin(), agentHostDevPlugin(), atlasDevIndexPlugin({ previewOrigin }), networkProxyPlugin(), jdExtractorPlugin({ useNativeLiepin: isWin, useNativeBoss: isWin, useNative51Job: isWin }), opportunitySourcesPlugin()],
+  plugins: [simpleIconsSubsetPlugin(), react(), tailwindcss(), atlasAssetsPlugin(), cesiumAssetsPlugin(), agentHostDevPlugin(), atlasDevIndexPlugin({ previewOrigin }), networkProxyPlugin(), jdExtractorPlugin({ useNativeLiepin: isWin, useNativeBoss: isWin, useNative51Job: isWin }), opportunitySourcesPlugin()],
+  optimizeDeps: {
+    exclude: ["simple-icons"],
+    include: [
+      "react",
+      "react-dom",
+      "react-dom/client",
+      "lucide-react",
+      "zod",
+      "swr",
+      "@better-me/core",
+      "@better-me/agent-contracts",
+      "@better-me/opportunities",
+      "@better-me/storage",
+    ],
+  },
   resolve: {
     alias: {
       "@": path.resolve(appDir, "./src"),
@@ -75,11 +155,38 @@ export default defineConfig({
     },
   },
   build: {
+    modulePreload: {
+      resolveDependencies(_filename, deps, context) {
+        if (context.hostType === "html") {
+          return deps.filter(
+            dep =>
+              !dep.includes("fact-editor") &&
+              !dep.includes("design-system") &&
+              !dep.includes("better-me-opportunities") &&
+              !dep.includes("better-me-core") &&
+              !dep.includes("desktop-shell") &&
+              !dep.includes("agent-sidebar-shell") &&
+              !dep.includes("vendor-swr") &&
+              !dep.includes("vendor-simple-icons") &&
+              !dep.includes("workspace-overlays") &&
+              !dep.includes("writing-copilot") &&
+              !dep.includes("vendor-maplibre") &&
+              !dep.includes("vendor-three") &&
+              !dep.includes("vendor-pdfjs") &&
+              !dep.includes("vendor-office"),
+          );
+        }
+        return deps;
+      },
+    },
     rollupOptions: {
       output: {
         manualChunks(id) {
           if (id.includes("vite/preload-helper")) {
             return "boot-runtime";
+          }
+          if (id.startsWith(SIMPLE_ICONS_RESOLVED_PREFIX)) {
+            return "vendor-simple-icons";
           }
           const normalized = id.split(path.sep).join("/");
           if (normalized.includes("/node_modules/react/") || normalized.includes("/node_modules/react-dom/") || normalized.includes("/node_modules/scheduler/")) {
@@ -94,8 +201,32 @@ export default defineConfig({
           if (normalized.includes("/node_modules/yaml/")) {
             return "vendor-yaml";
           }
+          if (normalized.includes("/node_modules/swr/")) {
+            return "vendor-swr";
+          }
+          if (normalized.includes("/node_modules/maplibre-gl/")) {
+            return "vendor-maplibre";
+          }
+          if (normalized.includes("/node_modules/three/")) {
+            return "vendor-three";
+          }
+          if (normalized.includes("/node_modules/pdfjs-dist/")) {
+            return "vendor-pdfjs";
+          }
+          if (normalized.includes("/node_modules/docx/") || normalized.includes("/node_modules/mammoth/")) {
+            return "vendor-office";
+          }
+          if (normalized.includes("/node_modules/simple-icons/")) {
+            return "vendor-simple-icons";
+          }
+          if (normalized.includes("/apps/web/src/design-system/")) {
+            return "design-system";
+          }
           if (normalized.includes("/apps/web/src/components/FactEditor")) {
             return "fact-editor";
+          }
+          if (normalized.includes("/apps/web/src/components/GlobalWorkspaceOverlays")) {
+            return "workspace-overlays";
           }
           if (normalized.includes("/apps/web/src/components/templates/")) {
             if (normalized.endsWith(".css") || normalized.includes(".css?")) {
@@ -105,9 +236,16 @@ export default defineConfig({
           }
           if (
             normalized.includes("/apps/web/src/lib/ui-preferences") ||
+            normalized.includes("/apps/web/src/themes/workspace-theme") ||
             normalized.includes("/apps/web/src/lib/identity") ||
+            normalized.includes("/apps/web/src/lib/runtime-connection") ||
             normalized.includes("/apps/web/src/lib/private-storage") ||
             normalized.includes("/apps/web/src/lib/runtime-mode") ||
+            normalized.includes("/apps/web/src/lib/perf-monitor") ||
+            normalized.includes("/apps/web/src/lib/perf-remediation") ||
+            normalized.includes("/apps/web/src/lib/desktop-wallpaper") ||
+            normalized.includes("/apps/web/src/lib/first-run-guide") ||
+            normalized.includes("/apps/web/src/app-shell/StudioBootShell") ||
             normalized.includes("/apps/web/src/components/ConfirmationDialog") ||
             normalized.includes("/apps/web/src/components/ProductMark") ||
             normalized.includes("/apps/web/src/components/atlas/RecoverableModule") ||
@@ -122,7 +260,26 @@ export default defineConfig({
           if (normalized.includes("/packages/opportunities/") || normalized.includes("/packages/source-adapters/")) {
             return "better-me-opportunities";
           }
-          if (normalized.includes("/apps/web/src/components/desktop/")) {
+          if (
+            normalized.includes("/apps/web/src/components/desktop/") &&
+            !normalized.includes("/DesktopSettings") &&
+            !normalized.includes("/DesktopEvalSettings") &&
+            !normalized.includes("/DesktopMcpSettings") &&
+            !normalized.includes("/DesktopSourcesSettings") &&
+            !normalized.includes("/DesktopWallpaperSettings") &&
+            !normalized.includes("/DesktopShortcutSettings") &&
+            !normalized.includes("/VorkStudioCard") &&
+            !normalized.includes("/DesktopWidgetLayer") &&
+            !normalized.includes("/IPhoneMirrorWindow") &&
+            !normalized.includes("/PhoneUseCollectorDrawer") &&
+            !normalized.includes("/WindowedLaunchpad") &&
+            !normalized.includes("/desktop-eval-settings.css") &&
+            !normalized.includes("/desktop-sources-settings.css") &&
+            !normalized.includes("/desktop-widgets.css") &&
+            !normalized.includes("/iphone-mirror.css") &&
+            !normalized.includes("/phone-use-collector.css") &&
+            !normalized.includes("/windowed-launchpad.css")
+          ) {
             return "desktop-shell";
           }
           if (

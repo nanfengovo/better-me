@@ -854,6 +854,28 @@
   }
 }
 
+@media (max-width: 640px) {
+  .platform-auth-hub-overlay {
+    padding: 10px;
+  }
+  .platform-auth-hub-container {
+    max-height: calc(100dvh - 20px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+    border-radius: 16px;
+  }
+  .platform-auth-hub-header,
+  .platform-auth-hub-quick-actions {
+    padding-inline: 14px;
+  }
+  .platform-auth-hub-banner {
+    margin-inline: 14px;
+  }
+  .platform-auth-close-btn {
+    width: 44px;
+    height: 44px;
+    flex-shrink: 0;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .platform-auth-hub-overlay,
   .platform-auth-hub-container {

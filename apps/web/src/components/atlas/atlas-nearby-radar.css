@@ -80,6 +80,7 @@
   font-size: 10.5px;
   color: var(--color-ink-muted);
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 .atlas-nearby-radar-actions {
@@ -104,6 +105,16 @@
   font-weight: 600;
   white-space: nowrap;
   cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, transform 90ms ease-out;
+}
+
+.atlas-workspace .atlas-nearby-anchor-btn:active:not(:disabled),
+.atlas-workspace .atlas-nearby-icon-btn:active:not(:disabled),
+.atlas-workspace .atlas-nearby-radius-group > button:active:not(:disabled),
+.atlas-workspace .atlas-nearby-bucket-pill:active:not(:disabled),
+.atlas-workspace .atlas-nearby-job-btn:active:not(:disabled),
+.atlas-workspace .atlas-nearby-harvest-btn:active:not(:disabled) {
+  transform: scale(0.96);
 }
 
 .atlas-workspace .atlas-nearby-anchor-btn.is-active {
@@ -126,11 +137,14 @@
   background: var(--color-panel);
   color: var(--color-ink-muted);
   cursor: pointer;
+  transition: border-color 140ms ease, color 140ms ease, transform 90ms ease-out;
 }
 
-.atlas-workspace .atlas-nearby-icon-btn:hover {
-  color: var(--color-ink);
-  border-color: var(--color-accent);
+@media (hover: hover) and (pointer: fine) {
+  .atlas-workspace .atlas-nearby-icon-btn:hover:not(:disabled) {
+    color: var(--color-ink);
+    border-color: var(--color-accent);
+  }
 }
 
 .atlas-nearby-radar-body {
@@ -216,6 +230,7 @@
 .atlas-nearby-bucket-pill > strong {
   font-size: 10px;
   flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
 }
 
 .atlas-nearby-city-hint,
@@ -374,7 +389,25 @@
   color: var(--color-ink-muted);
 }
 
-.atlas-workspace .atlas-nearby-harvest-btn:hover:not(:disabled) {
-  border-color: var(--color-accent);
-  color: var(--color-ink);
+@media (hover: hover) and (pointer: fine) {
+  .atlas-workspace .atlas-nearby-harvest-btn:hover:not(:disabled) {
+    border-color: var(--color-accent);
+    color: var(--color-ink);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .atlas-nearby-card,
+  .atlas-workspace .atlas-nearby-anchor-btn,
+  .atlas-workspace .atlas-nearby-icon-btn {
+    transition: none !important;
+  }
+  .atlas-workspace .atlas-nearby-anchor-btn:active:not(:disabled),
+  .atlas-workspace .atlas-nearby-icon-btn:active:not(:disabled),
+  .atlas-workspace .atlas-nearby-radius-group > button:active:not(:disabled),
+  .atlas-workspace .atlas-nearby-bucket-pill:active:not(:disabled),
+  .atlas-workspace .atlas-nearby-job-btn:active:not(:disabled),
+  .atlas-workspace .atlas-nearby-harvest-btn:active:not(:disabled) {
+    transform: none !important;
+  }
 }

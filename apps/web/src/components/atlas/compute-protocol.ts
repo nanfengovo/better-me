@@ -1,4 +1,4 @@
-import type { AtlasDataset, JobQueryInput, QueryOptions } from "@better-me/opportunities";
+import type { AtlasDataset, JobQueryInput, MapReferencesResult, QueryOptions } from "@better-me/opportunities";
 import type { AtlasPageOptions, AtlasPageResult } from "./client";
 import type { AtlasCoverageOptions, AtlasDataCoverage } from "./coverage";
 import type { DatasetDelta } from "../../../../job-service/src/dataset-sync-contract";
@@ -10,12 +10,14 @@ export const ATLAS_TABLES = ["sources", "companies", "jobs", "locations", "compe
 export type AtlasTable = typeof ATLAS_TABLES[number];
 export const ATLAS_CHUNK_SIZE = 128;
 export type AtlasMetadata = { coverage: AtlasDataCoverage; penetratedIds: string[] };
+export type AtlasMapReferencesHandle = { key: string; summary: MapReferencesResult };
 export type ComputeHeader = Pick<AtlasDataset, "schemaVersion" | "revision"> & { view?: "browse" };
 export type ComputeOperation =
   | { kind: "snapshot"; endpoint: string; token: string; maxBytes?: number; view?: "browse"; knownSnapshots?: string[] }
-  | { kind: "page"; snapshot: string; query: JobQueryInput; options: QueryOptions; page: Omit<AtlasPageOptions, "signal"> }
+  | { kind: "page"; snapshot: string; query: JobQueryInput; options: QueryOptions; mapReferencesKey?: string; page: Omit<AtlasPageOptions, "signal"> }
   | { kind: "detail"; snapshot: string; jobId: string }
-  | { kind: "metadata"; snapshot: string; options: AtlasCoverageOptions; text: string };
+  | { kind: "metadata"; snapshot: string; options: AtlasCoverageOptions; text: string }
+  | { kind: "mapReferences"; snapshot: string; endpoint: string; token: string };
 export type ComputeRequest =
   | { type: "run"; id: number; operation: ComputeOperation }
   | { type: "cancel"; id: number }
@@ -32,8 +34,8 @@ export type ComputeResponse =
   | { type: "use-snapshot"; id: number; snapshot: string; browseId?: string }
   | { type: "begin-page"; id: number; value: AtlasPageResult }
   | { type: "chunk"; id: number; sequence: number; target: AtlasTable | "summaryBuckets" | "pageBuckets" | "mapFeatures" | "officeBucketIds" | "coordinateStacks"; values: unknown[] }
-  | { type: "result"; id: number; value?: AtlasMetadata | AtlasJobEvidence }
-  | { type: "error"; id: number; name: string; message: string; code?: string };
+  | { type: "result"; id: number; value?: AtlasMetadata | AtlasJobEvidence | AtlasMapReferencesHandle | null }
+  | { type: "error"; id: number; name: string; message: string; code?: string; status?: number };
 
 export function emptyComputeSnapshot(header: ComputeHeader): AtlasDataset {
   return { ...header, sources: [], companies: [], jobs: [], locations: [], compensations: [], listings: [], observations: [], snapshots: [] };

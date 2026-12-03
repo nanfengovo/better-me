@@ -1,8 +1,9 @@
-import { lazy, Suspense, useEffect, useState, type Dispatch, type SetStateAction } from "react";
+import { lazy, memo, Suspense, useEffect, useState, type Dispatch, type SetStateAction } from "react";
 import { Loader2, MapPin } from "lucide-react";
 import type { AtlasDataset, GeocodingCandidate, GeocodingResult, JobLocation, JobSearchItem } from "@better-me/opportunities";
 import type { AtlasDataMode } from "./connection-session";
 import { AtlasJobDetail } from "./AtlasJobDetail";
+import { getDatasetIndex } from "./dataset-index";
 import type { AtlasListingPresentation } from "./presentation";
 
 const AtlasLocationConfirmation = lazy(() =>
@@ -43,7 +44,7 @@ interface AtlasJobDetailPaneProps {
   displayedData: AtlasDataset | null;
   resultData: AtlasDataset | null;
   selected?: JobSearchItem;
-  selectedEvidence: { data: AtlasDataset | null; loading: boolean; error?: string };
+  selectedEvidence: { data: AtlasDataset | null; detailData?: AtlasDataset | null; loading: boolean; error?: string };
   listItems: JobSearchItem[];
   endpoint: string;
   token: string;
@@ -74,7 +75,7 @@ interface AtlasJobDetailPaneProps {
   chooseLocationCandidate: (candidate: GeocodingCandidate) => void;
 }
 
-export function AtlasJobDetailPane({
+export const AtlasJobDetailPane = memo(function AtlasJobDetailPane({
   active,
   enrichmentScope,
   enrichmentBatchJobIds,
@@ -228,7 +229,7 @@ export function AtlasJobDetailPane({
         <AtlasJobDetail
           key={selected.job.id}
           item={selected}
-          data={selectedEvidence.data ?? displayedData ?? data}
+          data={selectedEvidence.detailData ?? selectedEvidence.data ?? displayedData ?? data}
           evidenceLoading={selectedEvidence.loading}
           evidenceError={selectedEvidence.error}
           searchQuery={text}
@@ -267,7 +268,10 @@ export function AtlasJobDetailPane({
               : undefined
           }
           onReadLocations={
-            connected && selected.job.listingIds.some((id) => data.listings.find((listing) => listing.id === id)?.sourceId.startsWith("reviewed-platform-"))
+            connected && (() => {
+              const listingsMap = getDatasetIndex(data).getListings();
+              return selected.job.listingIds.some((id) => listingsMap.get(id)?.sourceId.startsWith("reviewed-platform-"));
+            })()
               ? () => setDetailReviewJobId(selected.job.id)
               : undefined
           }
@@ -279,7 +283,7 @@ export function AtlasJobDetailPane({
                 endpoint={endpoint}
                 token={token}
                 data={selectedEvidence.data ?? liveData}
-                job={selectedEvidence.data?.jobs.find((entry) => entry.id === selected.job.id) ?? selected.job}
+                job={selectedEvidence.detailData?.jobs[0] ?? (selectedEvidence.data ? getDatasetIndex(selectedEvidence.data).getJobs().get(selected.job.id) : undefined) ?? selected.job}
                 location={reverseLookupReview.location}
                 onClose={() => setReverseLookupReview(undefined)}
                 onConfirmed={(snapshot, location) => {
@@ -374,4 +378,4 @@ export function AtlasJobDetailPane({
       )}
     </>
   );
-}
+});

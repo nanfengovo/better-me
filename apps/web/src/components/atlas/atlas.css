@@ -37,7 +37,7 @@
 .atlas-live-harvest-coverage details[data-state="error"] .atlas-live-harvest-provider-name i{background:var(--color-warn,#d97706);opacity:1}
 .atlas-live-harvest-coverage details[data-state="cancelled"] .atlas-live-harvest-provider-name i{background:var(--color-ink-muted);opacity:.8}
 .atlas-live-harvest-coverage details[data-state="error"] .atlas-live-harvest-provider-name i,.atlas-live-harvest-coverage details[data-state="verification_required"] .atlas-live-harvest-provider-name i,.atlas-live-harvest-coverage details[data-state="login_required"] .atlas-live-harvest-provider-name i{background:#d28a48;opacity:1}
-@keyframes atlas-live-pulse{0%,100%{transform:scale(.82);box-shadow:0 0 0 0 color-mix(in srgb,var(--ui-accent,var(--color-accent)) 28%,transparent)}50%{transform:scale(1);box-shadow:0 0 0 4px transparent}}
+@keyframes atlas-live-pulse{0%,100%{transform:scale(.82);opacity:.65}50%{transform:scale(1.18);opacity:1}}
 @media(prefers-reduced-motion:reduce){.atlas-live-harvest-coverage details[data-state="running"] .atlas-live-harvest-provider-name i{animation:none}}
 .atlas-live-harvest-coverage summary strong{font-size:10px;color:var(--ui-accent,var(--color-accent))}
 .atlas-live-harvest-coverage summary small{justify-self:end;text-align:right;font-size:9px;color:var(--color-ink-muted)}
@@ -304,8 +304,8 @@ details[open]>summary .atlas-disclosure-chevron{transform:rotate(180deg);opacity
 .atlas-job-card-tags{display:flex;flex-wrap:wrap;align-items:center;gap:4px;margin-top:3px}
 .atlas-workspace[data-pane-layout="wide"] .atlas-job-card-tags{grid-column:1 / -1;grid-row:4;display:flex!important}
 .atlas-badge-platform{display:inline-flex;align-items:center;gap:3px;padding:1.5px 6.5px;border-radius:4px;font-size:10px;line-height:1.35;font-weight:550;color:#dc2626;background:#fef2f2;border:1px solid #fecaca;white-space:nowrap}
-.atlas-badge-publication{display:inline-flex;align-items:center;gap:3px;padding:1.5px 6.5px;border-radius:4px;font-size:10px;line-height:1.35;font-weight:550;color:#2563eb;background:#eff6ff;border:1px solid #bfdbfe;white-space:nowrap}
-.atlas-badge-distance{display:inline-flex;align-items:center;gap:3px;padding:1.5px 6.5px;border-radius:4px;font-size:10px;line-height:1.35;font-weight:550;color:#b45309;background:#fffbeb;border:1px solid #fde68a;white-space:nowrap}
+.atlas-badge-publication{display:inline-flex;align-items:center;gap:3px;padding:1.5px 6.5px;border-radius:4px;font-size:10px;line-height:1.35;font-weight:550;font-variant-numeric:tabular-nums;color:#2563eb;background:#eff6ff;border:1px solid #bfdbfe;white-space:nowrap}
+.atlas-badge-distance{display:inline-flex;align-items:center;gap:3px;padding:1.5px 6.5px;border-radius:4px;font-size:10px;line-height:1.35;font-weight:550;font-variant-numeric:tabular-nums;color:#b45309;background:#fffbeb;border:1px solid #fde68a;white-space:nowrap}
 .atlas-badge-distance[data-unlocated="true"]{color:var(--color-ink-muted);background:transparent;border-color:color-mix(in srgb,var(--color-line) 80%,transparent);font-weight:450;opacity:.78}
 [data-theme="dark"] .atlas-badge-platform{color:#f87171;background:rgba(239,68,68,0.12);border-color:rgba(239,68,68,0.35)}
 [data-theme="dark"] .atlas-badge-publication{color:#60a5fa;background:rgba(59,130,246,0.12);border-color:rgba(59,130,246,0.35)}
@@ -473,9 +473,8 @@ details.atlas-list-note>p{margin:0;padding:0 14px 10px;font-size:11px;line-heigh
   animation: harvestShimmer 1.8s infinite linear;
 }
 @keyframes harvestShimmer {
-  0% { filter: brightness(1); }
-  50% { filter: brightness(1.25); }
-  100% { filter: brightness(1); }
+  0%, 100% { opacity: 0.8; }
+  50% { opacity: 1; }
 }
 .atlas-local-cache-btn {
   display: inline-flex;
@@ -1052,6 +1051,11 @@ details.atlas-list-note>p{margin:0;padding:0 14px 10px;font-size:11px;line-heigh
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.08),
     0 12px 28px -16px rgba(0, 0, 0, 0.46);
+}
+
+:root[data-perf-lite="true"] .atlas-source-status-banner {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
 }
 
 .atlas-source-status-icon {

@@ -544,3 +544,92 @@ test("createBuilding3DController skips offscreen shadow FBO passes during active
   assert.equal(draws.length, 4, "settled frame renders shadow, AO, shadow composite, and architectural pass");
   controller.dispose();
 });
+
+test("createBuilding3DController spatial-bounds + tile-epoch cache skips redundant querySourceFeatures while zooming in and avoids FRAMEBUFFER_BINDING stalls without terrain", () => {
+  const { fakeGl } = createMockWebGL2();
+  let fboBindingQueries = 0;
+  fakeGl.getParameter = (param: number) => {
+    if (param === 0x8ca6) fboBindingQueries += 1;
+    return null;
+  };
+  type MockCustomLayer = {
+    id: string;
+    onAdd?: (map: unknown, gl: unknown) => void;
+    prerender?: (gl: unknown, opts: unknown) => void;
+  };
+  const added: MockCustomLayer[] = [];
+  let zoom = 14.3;
+  const centerLng = 121.4997;
+  const centerLat = 31.2397;
+  let halfSpan = 0.012;
+  let qsfCalls = 0;
+
+  const glMap = {
+    getCanvas: () => ({ getContext: (kind: string) => (kind === "webgl2" ? fakeGl : null), clientWidth: 800, clientHeight: 600 }),
+    getStyle: () => ({ layers: [{ id: "basemap:building:3d" }] }),
+    getLayer: (id: string) => id === "basemap:building:3d" || added.some((layer) => layer.id === id),
+    addLayer: (layer: MockCustomLayer) => { added.push(layer); layer.onAdd?.(glMap, fakeGl); },
+    removeLayer: () => {},
+    getTerrain: () => null,
+    getZoom: () => zoom,
+    getCenter: () => ({ lng: centerLng, lat: centerLat }),
+    getBounds: () => ({
+      getWest: () => centerLng - halfSpan,
+      getEast: () => centerLng + halfSpan,
+      getSouth: () => centerLat - halfSpan,
+      getNorth: () => centerLat + halfSpan,
+    }),
+    isMoving: () => false,
+    isZooming: () => false,
+    isRotating: () => false,
+    querySourceFeatures: () => {
+      qsfCalls += 1;
+      return [{
+        properties: { render_height: 68 },
+        geometry: {
+          type: "Polygon",
+          coordinates: [[[121.4995, 31.2395], [121.4999, 31.2395], [121.4999, 31.2399], [121.4995, 31.2399], [121.4995, 31.2395]]],
+        },
+      }];
+    },
+    triggerRepaint: () => {},
+  };
+
+  const controller = createBuilding3DController(glMap as never, {
+    sourceId: "basemap:openmaptiles",
+    initialMode: "street",
+    initialFlat: false,
+    disableWorker: true,
+  });
+  controller.attach();
+  assert.equal(qsfCalls, 1, "initial attach queries visible building features once");
+
+  const identity = new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+  added[0]!.prerender?.(fakeGl, { defaultProjectionData: { mainMatrix: identity, fallbackMatrix: identity, projectionTransition: 0 } });
+  assert.equal(fboBindingQueries, 0, "prerender avoids synchronous gl.getParameter(FRAMEBUFFER_BINDING) when 3D terrain is inactive");
+
+  // Zooming in across z14.3 -> z15.5 -> z17.1 shrinks viewport bounds inside the 28% padded envelope:
+  // with no new tile arrivals, syncGeometry skips querySourceFeatures in O(1).
+  zoom = 15.5;
+  halfSpan = 0.005;
+  return new Promise<void>((resolve) => {
+    controller.scheduleSync(false);
+    setTimeout(() => {
+      assert.equal(qsfCalls, 1, "zooming in within cached envelope and unchanged tile epoch skips querySourceFeatures");
+      zoom = 17.1;
+      halfSpan = 0.0018;
+      controller.scheduleSync(false);
+      setTimeout(() => {
+        assert.equal(qsfCalls, 1, "deep building zoom continues reusing cached 3D geometry without main-thread scans");
+        // Arriving vector tile increments tile epoch and refreshes cleanly.
+        controller.notifyTileData?.();
+        controller.scheduleSync(false);
+        setTimeout(() => {
+          assert.equal(qsfCalls, 2, "new tile arrival triggers a fresh geometry sync");
+          controller.dispose();
+          resolve();
+        }, 210);
+      }, 210);
+    }, 210);
+  });
+});

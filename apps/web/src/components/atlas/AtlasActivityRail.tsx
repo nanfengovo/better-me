@@ -1,5 +1,5 @@
 import { Check, ChevronDown, CircleAlert, Database, Ellipsis, Layers3, MapPinned, Minus, Radio } from "lucide-react";
-import { useEffect, useId, useRef, useState } from "react";
+import { memo, useEffect, useId, useRef, useState } from "react";
 
 export type AtlasActivity = {
   state: "idle" | "working" | "ready" | "attention";
@@ -52,7 +52,7 @@ function useActivityMotion() {
 }
 
 /** Presentation only. Counts are supplied by their own receipts, never inferred across lanes. */
-export function AtlasActivityRail({ index, collection, enrichment, map }: {
+export const AtlasActivityRail = memo(function AtlasActivityRail({ index, collection, enrichment, map }: {
   index: AtlasActivity;
   collection: AtlasActivity;
   enrichment: AtlasActivity;
@@ -100,4 +100,4 @@ export function AtlasActivityRail({ index, collection, enrichment, map }: {
     </li>)}
     </ol>
   </div>;
-}
+});

@@ -56,41 +56,41 @@ export function buildBuildingColorExpr(mode: MapLayerMode): ExpressionSpecificat
   if (mode === "street") {
     return [
       "interpolate", ["linear"], BUILDING_HEIGHT_EXPR,
-      0, "#e2e8f0",
-      12, "#cbd5e1",
-      28, "#b0c1d6",
-      65, "#8da7c7",
-      140, "#6789b0",
+      0, "#e6e2da",
+      10, "#d8dee6",
+      28, "#bccbe0",
+      65, "#94b0d0",
+      140, "#6d92bd",
     ] as unknown as ExpressionSpecification;
   }
   if (mode === "satellite") {
     return [
       "interpolate", ["linear"], BUILDING_HEIGHT_EXPR,
-      0, "#475569",
-      24, "#0ea5e9",
-      80, "#7dd3fc",
+      0, "#cbd5e1",
+      24, "#93c5fd",
+      80, "#60a5fa",
     ] as unknown as ExpressionSpecification;
   }
   return [
     "interpolate", ["linear"], BUILDING_HEIGHT_EXPR,
-    0, "#213a54",
-    12, "#2f577d",
-    30, "#4174a3",
-    68, "#5899cc",
-    145, "#7ec6f2",
+    0, "#1d3550",
+    12, "#2b5278",
+    30, "#3d72a4",
+    68, "#5698cf",
+    145, "#7ec8f5",
   ] as unknown as ExpressionSpecification;
 }
 
 export function buildBuildingEdgePaint(mode: MapLayerMode) {
-  if (mode === "street") return { color: "#788da4", opacity: 0.44 };
-  if (mode === "satellite") return { color: "#bae6fd", opacity: 0.56 };
-  return { color: "#7cc2ef", opacity: 0.48 };
+  if (mode === "street") return { color: "#7c90a6", opacity: 0.48 };
+  if (mode === "satellite") return { color: "#e0f2fe", opacity: 0.58 };
+  return { color: "#7cc4f2", opacity: 0.52 };
 }
 
 export function buildStreetBackgroundPaint(mode: MapLayerMode): unknown {
   if (mode === "street") return ["interpolate", ["linear"], ["zoom"], 6.4, "#9ecae6", 7.8, "#f3f1ec"];
-  if (mode === "satellite") return "#040c17";
-  return ["interpolate", ["linear"], ["zoom"], 6.4, "#06101a", 7.8, "#0b141f"];
+  if (mode === "satellite") return "#030914";
+  return ["interpolate", ["linear"], ["zoom"], 6.4, "#050d17", 7.8, "#0b141f"];
 }
 
 export function buildCivicLanduseColorExpr(daylight: boolean): ExpressionSpecification {
@@ -112,17 +112,55 @@ export function applyCameraLightAndSky(ownedMap: Map, mode: MapLayerMode, scopeM
   const showSat = mode === "satellite";
   ownedMap.setLight?.(
     street
-      ? { anchor: "viewport", color: "#fffcf5", intensity: 0.82, position: [1.45, 215, 58] }
+      ? { anchor: "viewport", color: "#fffaf0", intensity: 0.76, position: [1.42, 218, 54] }
       : showSat
-        ? { anchor: "viewport", color: "#e0f2fe", intensity: 0.72, position: [1.4, 205, 52] }
-        : { anchor: "viewport", color: "#dbeafe", intensity: 0.88, position: [1.45, 205, 56] },
+        ? { anchor: "viewport", color: "#f0f9ff", intensity: 0.76, position: [1.4, 210, 50] }
+        : { anchor: "viewport", color: "#dbeafe", intensity: 0.86, position: [1.45, 208, 54] },
   );
+  const atmosphereExpr = (globalPeak: number, cityLevel: number) =>
+    (scopeMode === "global"
+      ? ["interpolate", ["linear"], ["zoom"], 3.5, globalPeak, 6.2, cityLevel]
+      : cityLevel) as unknown as number;
+  // Keep flat-plane ground & horizon fog at 0 while the 3D Globe curvature is active (`z <= 4.8`)
+  // so MapLibre's Mercator fog plane never slices a bright ring across the upper hemisphere.
+  const fogGroundExpr = (cityFog: number) =>
+    (scopeMode === "global"
+      ? ["interpolate", ["linear"], ["zoom"], 4.8, 0, 7.0, cityFog]
+      : cityFog) as unknown as number;
+  const horizonFogExpr = (cityHorizon: number) =>
+    (scopeMode === "global"
+      ? ["interpolate", ["linear"], ["zoom"], 4.8, 0, 7.0, cityHorizon]
+      : cityHorizon) as unknown as number;
   ownedMap.setSky?.(
     street
-      ? { "sky-color": "#cfe5fc", "horizon-color": "#edf4fc", "fog-color": "#f3f1ec", "fog-ground-blend": 0.42, "horizon-fog-blend": 0.6, "sky-horizon-blend": 0.6, "atmosphere-blend": scopeMode === "global" ? 0.78 : 0.22 }
+      ? {
+          "sky-color": scopeMode === "global" ? "#2d5a8c" : "#b8d9f8",
+          "horizon-color": "#93c5fd",
+          "fog-color": "#f3f1ec",
+          "fog-ground-blend": fogGroundExpr(0.32),
+          "horizon-fog-blend": horizonFogExpr(0.46),
+          "sky-horizon-blend": 0.52,
+          "atmosphere-blend": atmosphereExpr(0.72, 0.16),
+        }
       : showSat
-        ? { "sky-color": "#020712", "horizon-color": "#1d4e78", "fog-color": "#07111e", "fog-ground-blend": 0.38, "horizon-fog-blend": 0.6, "sky-horizon-blend": 0.5, "atmosphere-blend": scopeMode === "global" ? 0.92 : 0.3 }
-        : { "sky-color": "#060d15", "horizon-color": "#163047", "fog-color": "#0b131d", "fog-ground-blend": 0.48, "horizon-fog-blend": 0.65, "sky-horizon-blend": 0.55, "atmosphere-blend": scopeMode === "global" ? 0.9 : 0.25 },
+        ? {
+            "sky-color": "#020611",
+            "horizon-color": "#1e5688",
+            "fog-color": "#06101d",
+            "fog-ground-blend": fogGroundExpr(0.34),
+            "horizon-fog-blend": horizonFogExpr(0.54),
+            "sky-horizon-blend": 0.48,
+            "atmosphere-blend": atmosphereExpr(0.88, 0.26),
+          }
+        : {
+            "sky-color": "#040a14",
+            "horizon-color": "#1b4368",
+            "fog-color": "#0a131f",
+            "fog-ground-blend": fogGroundExpr(0.38),
+            "horizon-fog-blend": horizonFogExpr(0.56),
+            "sky-horizon-blend": 0.50,
+            "atmosphere-blend": atmosphereExpr(0.86, 0.22),
+          },
   );
 }
 

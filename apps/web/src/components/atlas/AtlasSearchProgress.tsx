@@ -1,5 +1,5 @@
 /** @jsxRuntime automatic */
-import { type CSSProperties, useEffect, useState } from "react";
+import { type CSSProperties, memo, useEffect, useState } from "react";
 import { Check, CheckCheck, CircleAlert, Clock3, LoaderCircle, Pause, X } from "lucide-react";
 import type { AtlasAggregateProgress, AtlasAggregateSource } from "./aggregate-search";
 import "./atlas-search-progress.css";
@@ -73,7 +73,7 @@ function SourceRow({ source, onReview }: { source: AtlasAggregateSource; onRevie
 }
 
 /** Real source receipts and measured elapsed time; no simulated percentage or remaining ETA. */
-export function AtlasSearchProgress({ progress, busy, onCancel, onReviewSource }: AtlasSearchProgressProps) {
+export const AtlasSearchProgress = memo(function AtlasSearchProgress({ progress, busy, onCancel, onReviewSource }: AtlasSearchProgressProps) {
   const [expanded, setExpanded] = useState(false);
   const [clock, setClock] = useState<{ seconds: number; measured: boolean }>({ seconds: 0, measured: false });
   useEffect(() => {
@@ -118,4 +118,4 @@ export function AtlasSearchProgress({ progress, busy, onCancel, onReviewSource }
     {progress && progress.sources.length > 0 ? <ul id="atlas-acquisition-details" hidden={!busy && !expanded} className="atlas-acquisition-sources" aria-label="逐来源读取状态">{progress.sources.map((source) => <SourceRow key={source.sourceId} source={source} onReview={busy ? undefined : onReviewSource} />)}</ul>
       : busy && <div className="atlas-acquisition-skeleton" aria-hidden="true"><span /><span /><span /></div>}
   </section>;
-}
+});

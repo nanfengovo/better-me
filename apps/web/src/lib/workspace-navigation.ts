@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { z } from "zod";
 import { useRecoveryField, useWorkspaceRecovery } from "./use-workspace-recovery";
 
@@ -10,6 +10,7 @@ const NavigationSchema = z.object({ page: PageSchema, workspaceTab: z.enum(["con
 const WORKSPACE_PAGE_ALIASES: Record<string, WorkspacePage> = {
   sources: "resources",
   knowledge: "resources",
+  continuity: "home",
 };
 
 export function workspacePageFromSearch(search: string) {
@@ -50,12 +51,20 @@ export function useWorkspaceNavigation() {
     window.addEventListener("popstate", back);
     return () => window.removeEventListener("popstate", back);
   }, [urlAtOpen, updatePage]);
-  const setPage = (next: typeof page) => {
-    if (next !== page) {
-      const url = new URL(window.location.href); url.searchParams.set("workspace", next);
-      window.history.pushState(null, "", url);
+  const pageRef = useRef(page);
+  pageRef.current = page;
+  const setPage = useCallback((next: typeof page) => {
+    if (next !== pageRef.current) {
+      pageRef.current = next;
+      try {
+        const url = new URL(window.location.href);
+        url.searchParams.set("workspace", next);
+        window.history.pushState(null, "", url);
+      } catch {
+        /* Ignore opaque URLs in non-browser harnesses. */
+      }
     }
     updatePage(next);
-  };
+  }, [updatePage]);
   return { page, setPage, workspaceTab, setWorkspaceTab, agentMode, setAgentMode, recovery };
 }

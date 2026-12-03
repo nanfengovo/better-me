@@ -109,6 +109,7 @@ export interface DesktopBridgeApi {
   };
   getAgentHostInfo?: () => Promise<{ endpoint: string; token: string; port: number }>;
   toggleStarPrompterHud?: () => Promise<void>;
+  syncStarPrompterHud?: (payload: unknown) => Promise<boolean>;
   notifyJobWatch?: () => Promise<void>;
   onJobWatchNotice?: (callback: () => void) => () => void;
   openExternal?: (url: string) => Promise<void>;

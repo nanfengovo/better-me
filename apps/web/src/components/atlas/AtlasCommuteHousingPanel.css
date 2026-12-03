@@ -997,7 +997,58 @@
   color: var(--color-ink-muted);
 }
 
-/* ── Narrow / Sidebar Responsive (<= 420px / 360px) ── */
+/* ── Narrow / Sidebar Responsive (<= 640px & <= 460px) ── */
+@media (max-width: 767px) {
+  .atlas-ch-input,
+  .atlas-ch-select,
+  .atlas-ch-textarea {
+    font-size: 16px !important;
+    min-height: 42px;
+  }
+}
+
+@media (max-width: 640px) {
+  .atlas-ch-segmented {
+    display: flex;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+  .atlas-ch-segmented::-webkit-scrollbar {
+    display: none;
+  }
+  .atlas-workspace .atlas-ch-segmented > button,
+  .atlas-ch-segmented > button {
+    flex: 0 0 auto;
+    min-height: 34px;
+    padding: 4px 10px;
+  }
+  .atlas-workspace .atlas-ch-add-btn,
+  .atlas-ch-add-btn,
+  .atlas-workspace .atlas-ch-primary-btn,
+  .atlas-ch-primary-btn,
+  .atlas-ch-search-row > button,
+  .atlas-workspace .atlas-ch-hit-btn,
+  .atlas-ch-hit-btn {
+    min-height: 40px;
+  }
+  .atlas-workspace .atlas-ch-anchor-chip > .atlas-ch-anchor-select,
+  .atlas-ch-anchor-chip > .atlas-ch-anchor-select {
+    min-height: 36px;
+    max-width: 210px;
+  }
+  .atlas-workspace .atlas-ch-anchor-chip > .atlas-ch-anchor-del,
+  .atlas-ch-anchor-chip > .atlas-ch-anchor-del {
+    min-height: 36px;
+    width: 34px;
+  }
+  .atlas-ch-route-head > strong {
+    max-width: 100%;
+    white-space: normal;
+  }
+}
+
 @media (max-width: 460px) {
   .atlas-ch-panel {
     padding: 8px 10px 12px;

@@ -16,7 +16,40 @@ import type { AtlasListingPresentation } from "./presentation";
 import { validMapFocus } from "./map-focus";
 import { analyzeAiJobRelevance } from "./ai-job-relevance";
 import { AtlasWorkingConditions } from "./AtlasWorkingConditions";
+import { getDatasetIndex } from "./dataset-index";
 import "./AtlasJobDetail.css";
+
+const displayNamesCache = new Map<string, Intl.DisplayNames | null>();
+function getRegionDisplayNames(locale: string): Intl.DisplayNames | undefined {
+  if (!displayNamesCache.has(locale)) {
+    let instance: Intl.DisplayNames | null = null;
+    if (typeof Intl.DisplayNames === "function") {
+      try { instance = new Intl.DisplayNames([locale], { type: "region" }); } catch { instance = null; }
+    }
+    displayNamesCache.set(locale, instance);
+  }
+  return displayNamesCache.get(locale) ?? undefined;
+}
+
+const dateFormatterCache = new Map<string, Intl.DateTimeFormat>();
+function getDateFormatter(locale: string): Intl.DateTimeFormat {
+  let fmt = dateFormatterCache.get(locale);
+  if (!fmt) {
+    fmt = new Intl.DateTimeFormat(locale, { dateStyle: "medium" });
+    dateFormatterCache.set(locale, fmt);
+  }
+  return fmt;
+}
+
+const numberFormatterCache = new Map<string, Intl.NumberFormat>();
+function getIntegerNumberFormatter(locale: string): Intl.NumberFormat {
+  let fmt = numberFormatterCache.get(locale);
+  if (!fmt) {
+    fmt = new Intl.NumberFormat(locale, { maximumFractionDigits: 0 });
+    numberFormatterCache.set(locale, fmt);
+  }
+  return fmt;
+}
 
 const AtlasLivingEnvCard = lazy(() =>
   import("./AtlasLivingEnvCard").then((m) => ({ default: m.AtlasLivingEnvCard })),
@@ -46,7 +79,7 @@ export type AtlasJobDetailProps = {
 function annual(value: NonNullable<JobSearchItem["salary"]>["originalAnnual"], t: UiTranslator, locale: string) {
   if (!value) return t("薪资待核实", "Salary not disclosed or comparable");
   const format = (amount?: number) => amount === undefined ? "?" : value.currency === "CNY"
-    ? (amount / 10000).toFixed(1) : new Intl.NumberFormat(locale, { maximumFractionDigits: 0 }).format(amount);
+    ? (amount / 10000).toFixed(1) : getIntegerNumberFormatter(locale).format(amount);
   const range = value.min !== undefined && value.min === value.max ? format(value.min) : `${format(value.min)}–${format(value.max)}`;
   return `${value.currency} ${range}${value.currency === "CNY" ? t(" 万", " × 10,000") : ""}${t(" / 年", " / year")}`;
 }
@@ -75,11 +108,14 @@ function locationPrecision(location: JobLocation, t: UiTranslator) {
 
 /** Presentation URLs must still belong to this job's listing and pass the shared URL contract. */
 function sourcesForDetail(item: JobSearchItem, data: AtlasDataset, presentations: readonly AtlasListingPresentation[]) {
+  const listings = getDatasetIndex(data).getListings();
   return presentations.filter((presentation) => item.job.listingIds.includes(presentation.listingId)
     && item.sources.some((source) => source.listingId === presentation.listingId && source.sourceId === presentation.sourceId))
     .map((presentation) => {
-      const listing = data.listings.find((entry) => entry.id === presentation.listingId && entry.sourceId === presentation.sourceId
-        && (!entry.canonicalJobId || entry.canonicalJobId === item.job.id));
+      const candidate = listings.get(presentation.listingId);
+      const listing = candidate && candidate.sourceId === presentation.sourceId
+        && (!candidate.canonicalJobId || candidate.canonicalJobId === item.job.id)
+        ? candidate : undefined;
       const safe = listing?.canonicalUrl === presentation.url && HttpUrlSchema.safeParse(presentation.url).success;
       return { ...presentation, url: safe ? presentation.url : undefined };
     });
@@ -98,28 +134,38 @@ export function AtlasJobDetail({ item, data, demo, originalCurrency, presentatio
     return () => window.removeEventListener("keydown", escape);
   }, [onClose]);
   useEffect(() => { if (body.current) body.current.scrollTop = 0; }, [item.job.id]);
+  const idx = getDatasetIndex(data);
   const sources = sourcesForDetail(item, data, presentations);
-  const snapshot = item.job.selectedSnapshotId ? data.snapshots.find((entry) => entry.id === item.job.selectedSnapshotId
-    && entry.text === item.job.description && item.job.listingIds.includes(entry.listingId)) : undefined;
-  const read = snapshot ? data.observations.find((entry) => entry.id === snapshot.observationId && entry.listingId === snapshot.listingId
-    && (entry.result === "read" || entry.result === "partial") && (!entry.snapshotId || entry.snapshotId === snapshot.id)) : undefined;
+  const snapshotCandidate = item.job.selectedSnapshotId ? idx.getSnapshots().get(item.job.selectedSnapshotId) : undefined;
+  const snapshot = snapshotCandidate && snapshotCandidate.text === item.job.description && item.job.listingIds.includes(snapshotCandidate.listingId)
+    ? snapshotCandidate : undefined;
+  const readCandidate = snapshot ? idx.getObservations().get(snapshot.observationId) : undefined;
+  const read = snapshot && readCandidate && readCandidate.listingId === snapshot.listingId
+    && (readCandidate.result === "read" || readCandidate.result === "partial")
+    && (!readCandidate.snapshotId || readCandidate.snapshotId === snapshot.id)
+    ? readCandidate : undefined;
   const primary = sources.find((entry) => entry.url && entry.listingId === snapshot?.listingId) ?? sources.find((entry) => entry.url);
   const completeness = snapshot && read ? snapshot.completeness === "lead" || read.completeness === "lead" ? "lead"
     : snapshot.completeness === "excerpt" || read.completeness === "excerpt" ? "excerpt" : "detail" : "unknown";
   const hasDescription = Boolean(item.job.description.trim());
   const salary = originalCurrency ? item.salary?.originalAnnual : item.salary?.cnyAnnual;
-  const rawPay = data.compensations.filter((entry) => item.job.compensationIds.includes(entry.id)).map((entry) => entry.raw).filter(Boolean);
+  const compMap = idx.getCompensations();
+  const rawPay: string[] = [];
+  for (let i = 0; i < item.job.compensationIds.length; i++) {
+    const raw = compMap.get(item.job.compensationIds[i]!)?.raw;
+    if (raw) rawPay.push(raw);
+  }
   if (item.salary?.raw && !rawPay.includes(item.salary.raw)) rawPay.unshift(item.salary.raw);
-  const regionNames = typeof Intl.DisplayNames === "function" ? new Intl.DisplayNames([locale], { type: "region" }) : undefined;
+  const regionNames = getRegionDisplayNames(locale);
   const origins = item.color.classification.jurisdictions.map((code: string) => {
     if (code === "unknown") return t("待核实", "Unverified");
     try { return regionNames?.of(code) ?? code; } catch { return code; }
   }).join(" / ");
   const updated = Date.parse(item.job.updatedAt);
-  const updatedLabel = Number.isFinite(updated) ? new Intl.DateTimeFormat(locale, { dateStyle: "medium" }).format(updated) : t("未披露", "Unknown");
+  const updatedLabel = Number.isFinite(updated) ? getDateFormatter(locale).format(updated) : t("未披露", "Unknown");
   const status = item.job.status === "open" ? t("在招", "Open") : item.job.status === "closed" ? t("已关闭", "Closed") : t("待核验", "Unverified");
   const aiRelevance = analyzeAiJobRelevance(item.job, searchQuery, item.company.names[0]);
-  const detailJob = data.jobs.find((entry) => entry.id === item.job.id) ?? item.job;
+  const detailJob = idx.getJobs().get(item.job.id) ?? item.job;
   const foreignSignals = useMemo<ForeignDecisionSignals | undefined>(() => {
     if (hasForeignDecisionSignals(item.foreignSignals)) return item.foreignSignals;
     const extracted = extractForeignDecisionSignals({

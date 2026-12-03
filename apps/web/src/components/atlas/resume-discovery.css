@@ -1,47 +1,1266 @@
 .atlas-resume-discovery {
   display: grid;
-  gap: 16px;
+  gap: 14px;
   min-width: 0;
   color: var(--color-ink);
 }
-.atlas-resume-discovery p { margin: 0; line-height: 1.55; overflow-wrap: anywhere; }
-.ard-intro, .ard-hint, .atlas-resume-discovery small, .ard-results time { color: var(--color-ink-muted); }
-.atlas-resume-discovery fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
-.ard-inputs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
-.ard-inputs label { display: grid; gap: 5px; font-weight: 600; }
-.ard-inputs input { width: 100%; min-width: 0; box-sizing: border-box; font-weight: 400; }
-.atlas-resume-discovery small { display: block; margin-top: 8px; }
-.ard-actions, .ard-preferences { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; margin-top: 14px; }
-.ard-preferences label { display: inline-flex; align-items: center; gap: 6px; }
-.ard-preferences input[type="checkbox"] { width: auto; height: auto; margin: 0; }
-.ard-results { display: grid; gap: 12px; }
-.ard-results header { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
-.ard-results time, .ard-hint { font-size: 12px; }
-.ard-results summary { cursor: pointer; }
-.ard-company { display: grid; gap: 8px; padding: 14px; border: 1px solid var(--color-line); border-radius: 10px; background: var(--color-panel); }
-.ard-company h3, .ard-company h4 { margin: 0; }
-.ard-company article { display: grid; gap: 6px; padding: 11px 0 0; border-top: 1px solid var(--color-line); }
-.ard-company article > button { justify-self: start; }
-.ard-company a { color: var(--color-accent); overflow-wrap: anywhere; }
-.atlas-resume-discovery button.ard-primary { background: var(--color-accent); color: var(--color-on-accent, white); border-color: var(--color-accent); }
-.atlas-resume-discovery button:disabled { opacity: .6; }
-.atlas-resume-discovery .ard-description { white-space: pre-line; max-height: 15rem; overflow: auto; }
-.ard-error { color: var(--color-danger, #ae3542); }
-@media (max-width: 580px) { .ard-inputs { grid-template-columns: 1fr; } }
-.ard-source-review { padding: 10px 12px; border: 1px solid var(--color-line); border-radius: 8px; }
-.ard-source-review[open] > * + * { margin-top: 8px; }
-.ard-scope { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; justify-content: space-between; }
-.ard-scope > span { color: var(--color-ink-muted); font-size: 13px; }
-.ard-ownership, .ard-ownership label { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: 13px; }
-.ard-ownership input[type="checkbox"] { margin: 0; width: auto; }
-.atlas-resume-discovery .ard-scope > button { color: var(--color-accent); font-weight: 600; }
-.ard-company-jobs > * + * { margin-top: 10px; }
-.ard-company h3 { font-weight: 650; }
-.ard-company-jobs > summary { color: var(--color-accent); font-size: 14px; line-height: 1.5; }
-.ard-company-jobs > summary > span { color: var(--color-ink); }
-.ard-company-jobs > summary > small, .ard-leads li > small { margin-top: 2px; }
-.ard-leads ul { padding-inline-start: 20px; }
-.ard-leads li + li { margin-top: 8px; }
-.ard-discovery-progress { display: grid; gap: 7px; padding: 12px; border: 1px solid var(--color-line); border-radius: 10px; background: var(--color-panel); }
-.ard-discovery-progress > div { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 5px 12px; }
-.ard-discovery-progress button { justify-self: start; color: var(--color-accent); font-weight: 600; }
+.atlas-resume-discovery p {
+  margin: 0;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.ard-intro,
+.ard-hint,
+.atlas-resume-discovery small,
+.ard-results time {
+  color: var(--color-ink-muted);
+}
+.atlas-resume-discovery fieldset {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+}
+
+/* Search inputs & preferences */
+.ard-inputs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 14px;
+}
+.ard-inputs label {
+  display: grid;
+  gap: 6px;
+  font-weight: 600;
+  font-size: 12px;
+  color: var(--color-ink-muted);
+}
+.ard-inputs input {
+  width: 100%;
+  min-width: 0;
+  height: 36px;
+  min-height: 36px;
+  box-sizing: border-box;
+  font-weight: 450;
+  font-size: 13px;
+  color: var(--color-ink);
+  border: 1px solid var(--color-line);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--color-paper) 42%, var(--color-panel));
+  padding: 0 11px;
+  transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
+}
+.ard-inputs input:hover:not(:focus) {
+  border-color: color-mix(in srgb, var(--color-accent) 34%, var(--color-line));
+}
+.ard-inputs input:focus {
+  border-color: var(--color-accent);
+  background: var(--color-panel);
+  outline: none;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-accent) 16%, transparent);
+}
+.atlas-resume-discovery small {
+  display: block;
+  margin-top: 8px;
+  font-size: 12px;
+}
+
+.ard-preferences {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  margin-top: 12px;
+}
+.ard-preferences label {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 32px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid var(--color-line);
+  background: var(--color-panel);
+  color: var(--color-ink-muted);
+  font-size: 12.5px;
+  font-weight: 560;
+  cursor: pointer;
+  user-select: none;
+  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease, transform 120ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+.ard-preferences label:active {
+  transform: scale(0.97);
+}
+.ard-preferences label:has(input:checked) {
+  background: color-mix(in srgb, var(--color-accent) 9%, var(--color-panel));
+  border-color: color-mix(in srgb, var(--color-accent) 42%, var(--color-line));
+  color: var(--color-accent);
+}
+.ard-preferences input[type="checkbox"] {
+  width: auto;
+  height: auto;
+  margin: 0;
+  accent-color: var(--color-accent);
+}
+.ard-boutique-hint {
+  margin-top: 8px !important;
+  padding: 7px 11px;
+  border-radius: 9px;
+  border: 1px solid color-mix(in srgb, #0d9488 26%, var(--color-line));
+  background: color-mix(in srgb, #0d9488 6%, var(--color-panel));
+  color: #0f766e;
+  font-size: 12px;
+}
+.ard-ownership-toggles {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+}
+.ard-boutique-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(13, 148, 136, 0.1);
+  border: 1px solid rgba(13, 148, 136, 0.28);
+  color: #0f766e;
+  font-size: 11px;
+  font-weight: 620;
+}
+.ard-education-row {
+  display: grid;
+  gap: 4px;
+}
+.ard-education-badge {
+  justify-self: start;
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 620;
+  border: 1px solid var(--color-line);
+}
+.ard-education-badge[data-gate="friendly"],
+.ard-education-badge[data-gate="not-mentioned"] {
+  border-color: rgba(16, 185, 129, 0.3);
+  background: rgba(16, 185, 129, 0.09);
+  color: #047857;
+}
+.ard-education-badge[data-gate="flexible"] {
+  border-color: rgba(217, 119, 6, 0.3);
+  background: rgba(245, 158, 11, 0.1);
+  color: #b45309;
+}
+.ard-education-badge[data-gate="strict"] {
+  border-color: rgba(225, 29, 72, 0.28);
+  background: rgba(225, 29, 72, 0.08);
+  color: #be123c;
+}
+.ard-education-quote {
+  margin: 0 !important;
+  padding: 5px 9px;
+  border-left: 2.5px solid color-mix(in srgb, var(--color-line-strong) 70%, transparent);
+  border-radius: 0 7px 7px 0;
+  background: color-mix(in srgb, var(--color-paper) 50%, var(--color-panel));
+  font-size: 11.5px;
+  color: var(--color-ink-muted);
+}
+
+/* Primary action row */
+.ard-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 12px;
+}
+.atlas-resume-discovery button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 580;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, box-shadow 140ms ease, transform 140ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+.atlas-resume-discovery button:enabled:active {
+  transform: scale(0.97);
+}
+.atlas-resume-discovery button:disabled {
+  opacity: 0.54;
+  cursor: default;
+}
+.atlas-resume-discovery button.ard-primary {
+  min-height: 38px;
+  padding: 0 18px;
+  border-radius: 999px;
+  background: var(--bm-cta-gradient, linear-gradient(90deg, #137CEF 0%, #3D69E6 52%, #525BDD 100%));
+  border-color: var(--bm-cta-border, rgba(191, 219, 254, 0.45));
+  color: #ffffff;
+  font-weight: 620;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 8px 18px -6px rgba(37, 99, 235, 0.42);
+}
+@media (hover: hover) and (pointer: fine) {
+  .atlas-resume-discovery button.ard-primary:enabled:hover {
+    transform: translate3d(0, -1px, 0);
+    background: var(--bm-cta-gradient-hover, linear-gradient(90deg, #1D86F7 0%, #4874EE 52%, #5E67E6 100%));
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.42), 0 12px 22px -6px rgba(37, 99, 235, 0.48);
+  }
+}
+.atlas-resume-discovery button.ard-secondary-btn {
+  min-height: 36px;
+  padding: 0 14px;
+  border-radius: 999px;
+  border: 1px solid var(--color-line);
+  background: var(--color-panel);
+  color: var(--color-ink);
+  font-size: 12.5px;
+}
+
+@keyframes ard-spin {
+  to { transform: rotate(360deg); }
+}
+.ard-spin {
+  animation: ard-spin 0.9s linear infinite;
+}
+
+/* Status / Notice / Error banners */
+.ard-status-banner,
+.ard-notice {
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--color-accent) 24%, var(--color-line));
+  background: color-mix(in srgb, var(--color-accent) 6%, var(--color-panel));
+  color: var(--color-ink);
+  font-size: 12.5px;
+}
+.ard-error {
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--color-danger, #dc2626) 30%, var(--color-line));
+  background: color-mix(in srgb, var(--color-danger, #dc2626) 6%, var(--color-panel));
+  color: var(--color-danger, #be123c);
+  font-size: 12.5px;
+}
+
+/* Shared disclosure summary styling */
+.ard-criteria-card,
+.ard-coverage-card,
+.ard-leads,
+.ard-job-detail,
+.ard-source-review {
+  border: 1px solid var(--color-line);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--color-panel) 94%, var(--color-accent) 2%);
+  overflow: hidden;
+  transition: border-color 150ms ease, background-color 150ms ease;
+}
+
+.ard-criteria-card:hover,
+.ard-coverage-card:hover,
+.ard-leads:hover,
+.ard-job-detail:hover,
+.ard-source-review:hover {
+  border-color: color-mix(in srgb, var(--color-accent) 34%, var(--color-line));
+}
+
+.ard-disclosure-summary,
+.ard-company-jobs-summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 13px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-ink);
+  cursor: pointer;
+  user-select: none;
+  transition: background-color 140ms ease;
+}
+
+.ard-disclosure-summary::-webkit-details-marker,
+.ard-company-jobs-summary::-webkit-details-marker {
+  display: none;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .ard-disclosure-summary:hover,
+  .ard-company-jobs-summary:hover {
+    background: color-mix(in srgb, var(--color-accent) 5%, transparent);
+  }
+}
+
+.ard-disclosure-lead {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.ard-disclosure-icon {
+  flex-shrink: 0;
+  color: var(--color-accent);
+  opacity: 0.9;
+}
+
+.ard-disclosure-chevron {
+  flex-shrink: 0;
+  color: var(--color-ink-muted);
+  transition: transform 180ms cubic-bezier(0.23, 1, 0.32, 1), color 140ms ease;
+}
+
+details[open] > .ard-disclosure-summary {
+  border-bottom: 1px solid color-mix(in srgb, var(--color-line) 80%, transparent);
+}
+
+details[open] > .ard-disclosure-summary .ard-disclosure-chevron,
+details[open] > .ard-company-jobs-summary .ard-disclosure-chevron {
+  transform: rotate(90deg);
+  color: var(--color-accent);
+}
+
+.ard-criteria-body {
+  padding: 13px 14px 14px;
+  display: grid;
+  gap: 10px;
+  background: var(--color-panel);
+}
+
+/* Results container card */
+.ard-results {
+  display: grid;
+  gap: 13px;
+  padding: 16px 17px;
+  border: 1px solid var(--color-line);
+  border-radius: 16px;
+  background: var(--color-panel);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+}
+
+.ard-results-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-bottom: 11px;
+  border-bottom: 1px solid color-mix(in srgb, var(--color-line) 78%, transparent);
+}
+
+.ard-results-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14.5px;
+  letter-spacing: -0.01em;
+}
+
+.ard-status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: #10b981;
+  box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.18);
+}
+
+.ard-status-dot.is-partial {
+  background: #d97706;
+  box-shadow: 0 0 0 3px rgba(217, 119, 6, 0.18);
+}
+
+.ard-status-dot.is-provider-unavailable {
+  background: var(--color-danger, #dc2626);
+  box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.16);
+}
+
+.ard-results time,
+.ard-hint {
+  font-size: 12px;
+}
+.ard-results time {
+  font-variant-numeric: tabular-nums;
+}
+.ard-results summary {
+  cursor: pointer;
+}
+
+/* Summary KPI strip */
+.ard-summary-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  padding: 10px 12px;
+  border-radius: 11px;
+  border: 1px solid color-mix(in srgb, var(--color-accent) 18%, var(--color-line));
+  background: color-mix(in srgb, var(--color-accent) 4%, var(--color-panel));
+}
+
+.ard-results-summary {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-ink);
+}
+
+.ard-open-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(16, 185, 129, 0.28);
+  background: rgba(16, 185, 129, 0.08);
+  color: #047857;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.ard-empty-hint {
+  padding: 14px 16px;
+  border-radius: 12px;
+  border: 1px dashed var(--color-line);
+  font-size: 12.5px;
+  color: var(--color-ink-muted);
+  text-align: center;
+}
+
+.ard-unavailable-callout {
+  display: grid;
+  gap: 8px;
+  padding: 13px 14px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--color-danger, #dc2626) 28%, var(--color-line));
+  background: color-mix(in srgb, var(--color-danger, #dc2626) 5%, var(--color-panel));
+}
+
+.ard-unavailable-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  color: var(--color-ink);
+}
+
+.ard-unavailable-icon {
+  flex-shrink: 0;
+  color: var(--color-danger, #dc2626);
+}
+
+.ard-unavailable-tip {
+  font-size: 12.5px;
+  color: var(--color-ink-muted);
+}
+
+.ard-unavailable-details {
+  display: grid;
+  gap: 4px;
+  padding-top: 6px;
+  border-top: 1px solid color-mix(in srgb, var(--color-danger, #dc2626) 16%, var(--color-line));
+}
+
+.ard-unavailable-details .ard-hint {
+  color: var(--color-ink);
+  font-size: 12px;
+}
+
+/* Search coverage & keywords collapsible card body */
+.ard-coverage-body {
+  padding: 12px 13px 13px;
+  display: grid;
+  gap: 10px;
+  background: var(--color-panel);
+}
+
+.ard-coverage-warnings {
+  display: grid;
+  gap: 6px;
+}
+
+.ard-coverage-warnings .ard-hint {
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, #f59e0b 28%, var(--color-line));
+  background: color-mix(in srgb, #f59e0b 7%, transparent);
+  color: var(--color-ink);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.ard-coverage-timestamps {
+  font-size: 11.5px;
+  color: var(--color-ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.ard-query-chips {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ard-query-chips li {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--color-accent) 26%, var(--color-line));
+  background: color-mix(in srgb, var(--color-accent) 7%, var(--color-panel));
+  color: var(--color-ink);
+  font-size: 11.5px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  line-height: 1.4;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+/* Scope bar */
+.ard-scope {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 12px;
+  border-radius: 11px;
+  border: 1px solid color-mix(in srgb, var(--color-line) 75%, transparent);
+  background: color-mix(in srgb, var(--color-paper) 55%, var(--color-panel));
+}
+
+.ard-scope-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--color-ink-muted);
+  font-size: 12.5px;
+  font-weight: 560;
+}
+
+.atlas-resume-discovery .ard-scope > button,
+.ard-scope-btn {
+  min-height: 30px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--color-accent) 34%, var(--color-line));
+  background: color-mix(in srgb, var(--color-accent) 8%, var(--color-panel));
+  color: var(--color-accent);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .atlas-resume-discovery .ard-scope > button:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--color-accent) 15%, var(--color-panel));
+    border-color: var(--color-accent);
+  }
+}
+
+/* Agent discovery progress card */
+.ard-discovery-progress {
+  display: grid;
+  gap: 7px;
+  padding: 12px 14px;
+  border: 1px solid color-mix(in srgb, var(--color-accent) 26%, var(--color-line));
+  border-left: 3px solid var(--color-accent);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--color-accent) 4%, var(--color-panel));
+}
+
+.ard-discovery-progress > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px 12px;
+}
+
+.ard-discovery-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--color-ink);
+}
+
+.ard-discovery-progress button {
+  justify-self: start;
+  min-height: 32px;
+  padding: 0 13px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--color-accent) 36%, var(--color-line));
+  background: color-mix(in srgb, var(--color-accent) 9%, var(--color-panel));
+  color: var(--color-accent);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+/* Ownership filter bar */
+.ard-ownership {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--color-line) 75%, transparent);
+  background: color-mix(in srgb, var(--color-paper) 45%, var(--color-panel));
+  font-size: 12.5px;
+  color: var(--color-ink-muted);
+}
+
+.ard-ownership label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--color-line);
+  background: var(--color-panel);
+  color: var(--color-ink);
+  font-size: 12px;
+  font-weight: 560;
+  cursor: pointer;
+}
+
+.ard-ownership input[type="checkbox"] {
+  margin: 0;
+  width: auto;
+  accent-color: var(--color-accent);
+}
+
+/* Company & job cards */
+.ard-company {
+  display: grid;
+  gap: 10px;
+  padding: 15px 16px;
+  border: 1px solid var(--color-line);
+  border-radius: 14px;
+  background: var(--color-panel);
+  transition: border-color 140ms ease;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .ard-company:hover {
+    border-color: color-mix(in srgb, var(--color-accent) 34%, var(--color-line));
+  }
+}
+
+.ard-company-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.ard-company-title-group {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ard-company-avatar {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  color: var(--color-accent);
+  background: color-mix(in srgb, var(--color-accent) 10%, var(--color-panel));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-accent) 20%, transparent);
+}
+
+.ard-company h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 680;
+  letter-spacing: -0.012em;
+  color: var(--color-ink);
+}
+
+.ard-new-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--color-accent) 10%, var(--color-panel));
+  border: 1px solid color-mix(in srgb, var(--color-accent) 26%, transparent);
+  color: var(--color-accent);
+  font-size: 11px;
+  font-weight: 620;
+}
+
+.ard-company-actions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ard-company-site {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--color-line);
+  background: color-mix(in srgb, var(--color-paper) 45%, var(--color-panel));
+  color: var(--color-ink);
+  font-size: 12px;
+  font-weight: 560;
+  text-decoration: none;
+  transition: border-color 140ms ease, color 140ms ease;
+}
+
+.ard-company-site:hover {
+  border-color: color-mix(in srgb, var(--color-accent) 40%, var(--color-line));
+  color: var(--color-accent);
+}
+
+.ard-company-source-btn {
+  min-height: 30px;
+  padding: 0 11px;
+  border-radius: 999px;
+  font-size: 12px;
+}
+
+.ard-company-meta {
+  display: grid;
+  gap: 5px;
+  font-size: 12.5px;
+}
+
+.ard-company-meta:empty {
+  display: none;
+}
+
+.ard-meta-pill.is-registered {
+  justify-self: start;
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(16, 185, 129, 0.28);
+  background: rgba(16, 185, 129, 0.08);
+  color: #047857;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.ard-employer-group a {
+  color: var(--color-accent);
+  font-weight: 560;
+  text-decoration: none;
+}
+.ard-employer-group a:hover {
+  text-decoration: underline;
+}
+
+.ard-ownership-evidence {
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--color-paper) 55%, var(--color-panel));
+  font-size: 12px;
+  color: var(--color-ink);
+}
+
+/* Compact job list inside multi-company view */
+.ard-company-jobs {
+  display: grid;
+  gap: 10px;
+}
+
+details.ard-company-jobs {
+  border: 1px solid color-mix(in srgb, var(--color-line) 82%, transparent);
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--color-paper) 35%, var(--color-panel));
+  overflow: hidden;
+  gap: 0;
+}
+
+details.ard-company-jobs > .ard-job-item,
+details.ard-company-jobs > .ard-source-review {
+  margin: 0 12px 12px;
+}
+
+details.ard-company-jobs > .ard-job-item:first-of-type {
+  margin-top: 10px;
+}
+
+.ard-company-jobs-lead {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  min-width: 0;
+  font-size: 13px;
+}
+
+.ard-jobs-count-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--color-accent) 10%, var(--color-panel));
+  color: var(--color-accent);
+  font-size: 11.5px;
+  font-weight: 640;
+}
+
+.ard-company-jobs-summary > .ard-company-jobs-lead > span:not(.ard-jobs-count-pill) {
+  color: var(--color-ink);
+  font-weight: 560;
+}
+
+.ard-company-jobs-summary small {
+  margin: 0;
+  color: var(--color-ink-muted);
+  font-weight: 450;
+}
+
+/* Individual job item */
+.ard-job-item {
+  display: grid;
+  gap: 8px;
+  padding: 12px 0 2px;
+  border-top: 1px solid color-mix(in srgb, var(--color-line) 78%, transparent);
+}
+
+details.ard-company-jobs > .ard-job-item:first-of-type {
+  border-top: 0;
+  padding-top: 4px;
+}
+
+.ard-job-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.ard-company h4 {
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: 640;
+  flex: 1 1 220px;
+}
+
+.ard-company h4 a {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--color-ink);
+  text-decoration: none;
+  transition: color 140ms ease;
+}
+
+.ard-company h4 a:hover {
+  color: var(--color-accent);
+  text-decoration: underline;
+}
+
+.ard-ext-icon {
+  flex: none;
+  opacity: 0.65;
+  vertical-align: -1px;
+}
+
+.ard-job-actions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.atlas-resume-discovery .ard-match-btn {
+  min-height: 32px;
+  padding: 0 13px;
+  border-radius: 999px;
+  background: var(--bm-cta-gradient, linear-gradient(90deg, #137CEF 0%, #3D69E6 52%, #525BDD 100%));
+  border-color: var(--bm-cta-border, rgba(191, 219, 254, 0.45));
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 620;
+  white-space: nowrap;
+}
+
+/* Boutique Watchlist & Custom ATS Panel */
+.ard-watchlist-body {
+  padding: 12px 14px 14px;
+  display: grid;
+  gap: 11px;
+  background: var(--color-panel);
+}
+
+.ard-watchlist-tabs {
+  display: inline-flex;
+  justify-self: start;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 999px;
+  border: 1px solid var(--color-line);
+  background: color-mix(in srgb, var(--color-paper) 65%, var(--color-panel));
+}
+
+.ard-watchlist-tabs button {
+  min-height: 29px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--color-ink-muted);
+  font-size: 12px;
+}
+
+.ard-watchlist-tabs button.is-active {
+  background: var(--color-panel);
+  color: var(--color-accent);
+  border-color: color-mix(in srgb, var(--color-accent) 24%, var(--color-line));
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
+  font-weight: 640;
+}
+
+.ard-watchlist-cats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ard-watchlist-cats button {
+  min-height: 28px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid var(--color-line);
+  background: var(--color-panel);
+  color: var(--color-ink-muted);
+  font-size: 11.5px;
+}
+
+.ard-watchlist-cats button.is-selected {
+  border-color: color-mix(in srgb, #0d9488 40%, var(--color-line));
+  background: rgba(13, 148, 136, 0.09);
+  color: #0f766e;
+  font-weight: 620;
+}
+
+.ard-watchlist-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  max-height: 280px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.ard-watchlist-item {
+  display: grid;
+  gap: 5px;
+  padding: 11px 12px;
+  border: 1px solid var(--color-line);
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--color-paper) 28%, var(--color-panel));
+}
+
+.ard-watchlist-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ard-watchlist-item-title {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.ard-watchlist-ats {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--color-line) 55%, transparent);
+  color: var(--color-ink-muted);
+  font-size: 10.5px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+.atlas-resume-discovery .ard-watchlist-btn {
+  min-height: 27px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--color-accent) 34%, var(--color-line));
+  background: color-mix(in srgb, var(--color-accent) 8%, var(--color-panel));
+  color: var(--color-accent);
+  font-size: 11.5px;
+}
+
+.atlas-resume-discovery .ard-watchlist-btn.is-added {
+  border-color: rgba(16, 185, 129, 0.34);
+  background: rgba(16, 185, 129, 0.1);
+  color: #047857;
+}
+
+.ard-watchlist-desc {
+  font-size: 12px;
+  color: var(--color-ink);
+  line-height: 1.5;
+}
+
+.ard-watchlist-tags {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding-top: 2px;
+}
+
+.ard-watchlist-tags span {
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--color-paper) 75%, var(--color-panel));
+  color: var(--color-ink-muted);
+  font-size: 11px;
+}
+
+.ard-watchlist-tags a {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--color-accent);
+  font-size: 11.5px;
+  font-weight: 580;
+  text-decoration: none;
+}
+
+.ard-watchlist-custom {
+  display: grid;
+  gap: 10px;
+}
+
+@media (max-width: 640px) {
+  .ard-watchlist-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.atlas-resume-discovery .ard-collect-btn {
+  min-height: 32px;
+  padding: 0 13px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--color-accent) 36%, var(--color-line));
+  background: color-mix(in srgb, var(--color-accent) 8%, var(--color-panel));
+  color: var(--color-accent);
+  font-size: 12px;
+  font-weight: 620;
+  white-space: nowrap;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .atlas-resume-discovery .ard-collect-btn:enabled:hover {
+    background: var(--color-accent);
+    border-color: var(--color-accent);
+    color: #ffffff;
+  }
+}
+
+.atlas-resume-discovery .ard-collect-btn.is-saved {
+  border-color: rgba(16, 185, 129, 0.34);
+  background: rgba(16, 185, 129, 0.1);
+  color: #047857;
+  opacity: 0.9;
+}
+
+.ard-job-facts {
+  font-size: 12px;
+  color: var(--color-ink-muted);
+}
+
+.ard-skill-rows {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ard-skill-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 560;
+  border: 1px solid var(--color-line);
+  background: color-mix(in srgb, var(--color-paper) 55%, var(--color-panel));
+  color: var(--color-ink);
+}
+
+.ard-skill-tag.is-primary {
+  border-color: color-mix(in srgb, var(--color-accent) 30%, var(--color-line));
+  background: color-mix(in srgb, var(--color-accent) 8%, var(--color-panel));
+  color: var(--color-accent);
+}
+
+.ard-skill-tag.is-extra {
+  border-color: rgba(16, 185, 129, 0.28);
+  background: rgba(16, 185, 129, 0.08);
+  color: #047857;
+}
+
+.ard-travel-evidence {
+  padding: 6px 10px;
+  border-left: 2.5px solid color-mix(in srgb, var(--color-accent) 44%, var(--color-line));
+  border-radius: 0 8px 8px 0;
+  background: color-mix(in srgb, var(--color-accent) 4%, var(--color-panel));
+  font-size: 12px;
+  color: var(--color-ink);
+}
+
+.ard-travel-evidence[data-travel="required"] {
+  border-left-color: #d97706;
+  background: color-mix(in srgb, #f59e0b 7%, var(--color-panel));
+}
+
+.ard-travel-evidence[data-travel="not-required"] {
+  border-left-color: #10b981;
+  background: rgba(16, 185, 129, 0.06);
+}
+
+.ard-job-detail-summary {
+  padding: 8px 11px;
+  font-size: 12px;
+  font-weight: 580;
+}
+
+.ard-job-detail-body {
+  padding: 10px 12px 11px;
+  display: grid;
+  gap: 7px;
+  background: var(--color-panel);
+}
+
+.atlas-resume-discovery .ard-description {
+  white-space: pre-line;
+  max-height: 15rem;
+  overflow: auto;
+  font-size: 12.5px;
+  color: var(--color-ink);
+  line-height: 1.6;
+}
+
+/* Company source review disclosure card */
+.ard-source-review-summary {
+  padding: 9px 12px;
+  font-size: 12.5px;
+}
+
+.ard-source-review-body {
+  padding: 11px 13px 12px;
+  display: grid;
+  gap: 7px;
+  background: var(--color-panel);
+  font-size: 12.5px;
+}
+
+.ard-source-review-body a {
+  color: var(--color-accent);
+  overflow-wrap: anywhere;
+}
+
+.atlas-resume-discovery .ard-source-enable-btn {
+  justify-self: start;
+  min-height: 32px;
+  padding: 0 13px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--color-accent) 36%, var(--color-line));
+  background: color-mix(in srgb, var(--color-accent) 8%, var(--color-panel));
+  color: var(--color-accent);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.atlas-resume-discovery .ard-source-enable-btn.is-enabled {
+  border-color: rgba(16, 185, 129, 0.32);
+  background: rgba(16, 185, 129, 0.1);
+  color: #047857;
+}
+
+.ard-source-message {
+  font-size: 12px;
+  color: var(--color-ink);
+}
+
+/* Unverified leads card */
+.ard-leads ul {
+  list-style: none;
+  padding: 10px 13px 12px;
+  margin: 0;
+  display: grid;
+  gap: 8px;
+  background: var(--color-panel);
+}
+
+.ard-leads li {
+  display: grid;
+  gap: 2px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid color-mix(in srgb, var(--color-line) 72%, transparent);
+  background: color-mix(in srgb, var(--color-paper) 36%, var(--color-panel));
+}
+
+.ard-leads li a {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--color-ink);
+  font-size: 13px;
+  font-weight: 580;
+  text-decoration: none;
+}
+
+.ard-leads li a:hover {
+  color: var(--color-accent);
+  text-decoration: underline;
+}
+
+.ard-leads li small {
+  margin: 0;
+  font-size: 11.5px;
+}
+
+@media (max-width: 580px) {
+  .ard-inputs {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ard-disclosure-chevron,
+  .ard-criteria-card,
+  .ard-coverage-card,
+  .ard-leads,
+  .ard-company,
+  .ard-job-detail,
+  .ard-source-review,
+  .atlas-resume-discovery button,
+  .ard-preferences label {
+    transition: none;
+  }
+  .ard-spin {
+    animation: none;
+  }
+}

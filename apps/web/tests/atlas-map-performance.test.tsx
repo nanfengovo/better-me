@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { MapBucket } from "@better-me/opportunities";
 import { formatAtlasAddress, splitAtlasAddressDisplay } from "../src/components/atlas/address-format.ts";
-import { atlasBucketData, atlasCoordinateStacks, prepareAtlasMapGeometry, createAtlasHover, createAtlasMapUpdates, isMappableOfficeBucket, mapBucketPrecisionLabel, mappableOfficeBuckets, positionMapPickMenu, rankAtlasBucketHits } from "../src/components/atlas/prototypes/map-performance.ts";
+import { atlasBucketData, atlasCoordinateStacks, prepareAtlasMapGeometry, createAtlasHover, createAtlasMapUpdates, isMappableOfficeBucket, mapBucketPrecisionLabel, mappableOfficeBuckets, positionMapPickMenu, rankAtlasBucketHits, settleScaleControlUpdates, writeFrameText } from "../src/components/atlas/prototypes/map-performance.ts";
 
 const bucket = (id: string, jobCount = 1): MapBucket => ({ id, label: `Synthetic ${id}`, latitude: 31, longitude: 121, jobCount,
   jobIds: [`job-${id}`], locationIds: [`location-${id}`], pinCount: jobCount, categories: [{ id: "synthetic", label: "Synthetic", color: "#123456", jobCount }], displayGrade: "address" } as MapBucket);
@@ -218,4 +218,46 @@ test("formatAtlasAddress splits regional prefixes, street numbers and landmarks 
   assert.equal(core.properties.label, "北京市海淀区西北旺东路10号院西区9号楼腾讯北京总部大楼 · 12 · 办公楼级来源坐标");
   assert.ok(collection.features.some(feature => feature.properties.featureId === "category:tx-hq:0"));
   assert.ok(collection.features.some(feature => feature.properties.featureId === "stack:116.28,40.05"));
+});
+
+test("per-frame HUD text reuses the existing Text node so ancestor :has() rules are not re-evaluated", async () => {
+  const { Window } = await import("happy-dom");
+  const dom = new Window();
+  try {
+    const label = dom.document.createElement("span") as unknown as HTMLElement;
+    writeFrameText(label, "z1.6");
+    const textNode = label.firstChild;
+    assert.equal(label.textContent, "z1.6");
+    const inserted: string[] = [];
+    const observer = new dom.MutationObserver(records => { for (const record of records) if (record.type === "childList") inserted.push(record.type); });
+    observer.observe(label as never, { childList: true, characterData: true, subtree: true });
+    for (let zoom = 1.7; zoom < 3; zoom += 0.1) writeFrameText(label, `z${zoom.toFixed(1)}`);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    observer.disconnect();
+    assert.equal(label.firstChild, textNode, "the original Text node is mutated in place");
+    assert.equal(inserted.length, 0, "no child insertions/removals while the camera moves");
+    assert.equal(label.textContent, "z2.9");
+    writeFrameText(null, "ignored");
+  } finally {
+    await dom.happyDOM.abort();
+  }
+});
+
+test("scale control redraws once the camera settles instead of on every move frame", () => {
+  const listeners = new Map<string, Set<() => void>>();
+  const map = {
+    on: (type: string, fn: () => void) => { (listeners.get(type) ?? listeners.set(type, new Set()).get(type)!).add(fn); },
+    off: (type: string, fn: () => void) => { listeners.get(type)?.delete(fn); },
+  };
+  let redraws = 0;
+  const control = { _onMove: () => { redraws++; } };
+  map.on("move", control._onMove);
+  const dispose = settleScaleControlUpdates(map, control);
+  for (let frame = 0; frame < 60; frame++) listeners.get("move")?.forEach(fn => fn());
+  assert.equal(redraws, 0);
+  listeners.get("moveend")?.forEach(fn => fn());
+  assert.equal(redraws, 1);
+  dispose();
+  assert.equal(listeners.get("moveend")?.size ?? 0, 0);
+  assert.doesNotThrow(() => settleScaleControlUpdates(map, {})());
 });

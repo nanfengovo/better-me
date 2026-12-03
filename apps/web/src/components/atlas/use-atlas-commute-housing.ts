@@ -23,6 +23,7 @@ import {
   type Wgs84Coordinate,
 } from "@better-me/opportunities";
 import { formatCardCommute, type CardCommuteBadge } from "./card-badges";
+import { getDatasetIndex } from "./dataset-index";
 import {
   fetchCommuteRoutesBatch,
   loadActiveAnchorId,
@@ -68,6 +69,8 @@ function normalizeJobWorkMode(
   return "unknown";
 }
 
+const EMPTY_MAPPABLE_JOBS: MappableJobSummary[] = [];
+
 export function filterDatasetJobIdsByCommute(
   data: AtlasDataset,
   origin: Wgs84Coordinate,
@@ -75,7 +78,7 @@ export function filterDatasetJobIdsByCommute(
   departureSlot: DepartureSlot,
   maxMinutes: number,
 ): string[] {
-  const locById = new Map(data.locations.map((loc) => [loc.id, loc]));
+  const locById = getDatasetIndex(data).getLocations();
   const matched: string[] = [];
   for (const job of data.jobs) {
     if (job.status === "closed") continue;
@@ -543,6 +546,7 @@ export function useAtlasCommuteHousing({
   }, [lens, prefs.showIsochrones, activeAnchor, prefs.mode, prefs.departureSlot]);
 
   const mappableJobs = useMemo<MappableJobSummary[]>(() => {
+    if (lens !== "housing") return EMPTY_MAPPABLE_JOBS;
     const out: MappableJobSummary[] = [];
     const seen = new Set<string>();
     for (const item of visibleItems) {
@@ -564,9 +568,10 @@ export function useAtlasCommuteHousing({
       if (out.length >= 30) return out;
     }
     if (data && out.length < 24) {
-      const locById = new Map(data.locations.map((l) => [l.id, l]));
-      const compById = new Map(data.companies.map((c) => [c.id, c]));
-      const salaryById = new Map(data.compensations.map((c) => [c.id, c]));
+      const idx = getDatasetIndex(data);
+      const locById = idx.getLocations();
+      const compById = idx.getCompanies();
+      const salaryById = idx.getCompensations();
       for (const job of data.jobs) {
         if (seen.has(job.id) || job.status === "closed") continue;
         const office = job.locationIds
@@ -600,7 +605,7 @@ export function useAtlasCommuteHousing({
       }
     }
     return out;
-  }, [visibleItems, data]);
+  }, [lens, visibleItems, data]);
 
   const effectiveSweetSpotIds = useMemo(() => {
     const validSet = new Set(mappableJobs.map((j) => j.jobId));
@@ -696,6 +701,20 @@ export function useAtlasCommuteHousing({
     ],
   );
 
+  const setMode = useCallback((mode: CommuteMode) => updatePrefs({ mode }), [updatePrefs]);
+  const setDepartureSlot = useCallback((departureSlot: DepartureSlot) => updatePrefs({ departureSlot }), [updatePrefs]);
+  const setMaxCommuteMinutes = useCallback((maxCommuteMinutes: number | undefined) => updatePrefs({ maxCommuteMinutes }), [updatePrefs]);
+  const setShowIsochrones = useCallback((showIsochrones: boolean) => updatePrefs({ showIsochrones }), [updatePrefs]);
+  const toggleSortByCommute = useCallback(() => setSortByCommute((prev) => !prev), []);
+  const setSelectedSweetSpotJobIds = useCallback(
+    (sweetSpotTargetJobIds: string[]) => updatePrefs({ sweetSpotTargetJobIds, sweetSpotCustomized: true }),
+    [updatePrefs],
+  );
+  const setIncludePartnerInSweetSpot = useCallback(
+    (sweetSpotIncludePartner: boolean) => updatePrefs({ sweetSpotIncludePartner }),
+    [updatePrefs],
+  );
+
   return {
     lens,
     setLens,
@@ -705,25 +724,24 @@ export function useAtlasCommuteHousing({
     handleDeleteAnchor,
     handleSelectAnchor,
     mode: prefs.mode,
-    setMode: (mode: CommuteMode) => updatePrefs({ mode }),
+    setMode,
     departureSlot: prefs.departureSlot,
-    setDepartureSlot: (departureSlot: DepartureSlot) => updatePrefs({ departureSlot }),
+    setDepartureSlot,
     maxCommuteMinutes: prefs.maxCommuteMinutes,
-    setMaxCommuteMinutes: (maxCommuteMinutes: number | undefined) => updatePrefs({ maxCommuteMinutes }),
+    setMaxCommuteMinutes,
     showIsochrones: prefs.showIsochrones,
-    setShowIsochrones: (showIsochrones: boolean) => updatePrefs({ showIsochrones }),
+    setShowIsochrones,
     sortByCommute,
     setSortByCommute,
-    toggleSortByCommute: () => setSortByCommute((prev) => !prev),
+    toggleSortByCommute,
     activeRoute,
     scopedL2Quotes,
     amapConfigured,
     mappableJobs,
     selectedSweetSpotJobIds: effectiveSweetSpotIds,
-    setSelectedSweetSpotJobIds: (sweetSpotTargetJobIds: string[]) =>
-      updatePrefs({ sweetSpotTargetJobIds, sweetSpotCustomized: true }),
+    setSelectedSweetSpotJobIds,
     includePartnerInSweetSpot: prefs.sweetSpotIncludePartner,
-    setIncludePartnerInSweetSpot: (sweetSpotIncludePartner: boolean) => updatePrefs({ sweetSpotIncludePartner }),
+    setIncludePartnerInSweetSpot,
     sweetSpots,
     selectedSweetSpotId,
     handleSelectSweetSpot,

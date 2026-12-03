@@ -284,6 +284,8 @@ export function AtlasWorkbench({ map, jobs, detail, hasDetail, layout, active = 
     const element = grid.current;
     if (!element || !active) return;
     const scrollport = element.closest<HTMLElement>(".atlas-workspace");
+    let cachedPaddingBottom = scrollport ? Number.parseFloat(window.getComputedStyle(scrollport).paddingBottom) || 0 : 0;
+    let measureRafId = 0;
     const measure = () => {
       const rect = element.getBoundingClientRect();
       if (!Number.isFinite(rect.width) || rect.width <= 0) return;
@@ -298,12 +300,26 @@ export function AtlasWorkbench({ map, jobs, detail, hasDetail, layout, active = 
       const offset = scrollport && portRect
         ? rect.top - portRect.top - scrollport.clientTop + scrollport.scrollTop
         : unscrolledTop(element, rect.top);
-      const padding = scrollport ? Number.parseFloat(window.getComputedStyle(scrollport).paddingBottom) || 0 : 0;
       const handle = element.parentElement?.querySelector<HTMLElement>(":scope > .atlas-workbench-height");
-      const nextHeight = Math.max(280, Math.min(1400, available - offset - padding - (handle?.getBoundingClientRect().height ?? 0)));
+      const nextHeight = Math.max(280, Math.min(1400, available - offset - cachedPaddingBottom - (handle?.getBoundingClientRect().height ?? 0)));
       setAutomaticHeight(previous => previous === nextHeight ? previous : nextHeight);
     };
-    const observer = typeof ResizeObserver === "function" ? new ResizeObserver(measure) : undefined;
+    const scheduleMeasure = (refreshPadding = false) => {
+      if (refreshPadding && scrollport) {
+        cachedPaddingBottom = Number.parseFloat(window.getComputedStyle(scrollport).paddingBottom) || 0;
+      }
+      if (typeof window === "undefined" || typeof window.requestAnimationFrame !== "function") {
+        measure();
+        return;
+      }
+      if (measureRafId) return;
+      measureRafId = window.requestAnimationFrame(() => {
+        measureRafId = 0;
+        measure();
+      });
+    };
+    const onResizeEvent = () => scheduleMeasure(true);
+    const observer = typeof ResizeObserver === "function" ? new ResizeObserver(onResizeEvent) : undefined;
     observer?.observe(element);
     if (scrollport) observer?.observe(scrollport);
     // Header/filter disclosures can move the grid without resizing it. Observe
@@ -316,14 +332,22 @@ export function AtlasWorkbench({ map, jobs, detail, hasDetail, layout, active = 
     };
     observePrecedingSiblings();
     const childObserver = scrollport && typeof MutationObserver === "function"
-      ? new MutationObserver(() => { observePrecedingSiblings(); measure(); })
+      ? new MutationObserver(() => { observePrecedingSiblings(); scheduleMeasure(false); })
       : undefined;
     if (scrollport) childObserver?.observe(scrollport, { childList: true });
     const handle = element.parentElement?.querySelector<HTMLElement>(":scope > .atlas-workbench-height");
     if (handle) observer?.observe(handle);
     measureRef.current = measure;
-    window.addEventListener("resize", measure); measure();
-    return () => { measureRef.current = () => {}; childObserver?.disconnect(); observer?.disconnect(); window.removeEventListener("resize", measure); };
+    window.addEventListener("resize", onResizeEvent); measure();
+    return () => {
+      measureRef.current = () => {};
+      if (measureRafId && typeof window !== "undefined" && typeof window.cancelAnimationFrame === "function") {
+        window.cancelAnimationFrame(measureRafId);
+      }
+      childObserver?.disconnect();
+      observer?.disconnect();
+      window.removeEventListener("resize", onResizeEvent);
+    };
   }, [active, columns, focused]);
   useEffect(() => { if (focused === "detail" && !hasDetail) setFocused(null); }, [hasDetail, focused]);
   useEffect(() => { cancelRef.current(); }, [layout, width, hasDetail, active, focused, preferences.arrangement]);

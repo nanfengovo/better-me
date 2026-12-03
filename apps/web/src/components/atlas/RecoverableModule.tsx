@@ -19,7 +19,7 @@ class ModuleBoundary extends Component<{ children: ReactNode; label: string; ret
   }
 }
 
-export function RecoverableModule<P extends object>({ load, componentProps, label, onExit, resetRevision }: {
+export function RecoverableModule<P extends object>({ load, componentProps, label, onExit, loadingHint, resetRevision }: {
   load: () => Promise<{ default: ComponentType<P> }>; componentProps: P; label: string; onExit?: () => void; loadingHint?: string; resetRevision?: number;
 }) {
   const { t } = useUiPreferences();
@@ -30,8 +30,15 @@ export function RecoverableModule<P extends object>({ load, componentProps, labe
     setLoaded(() => lazy(load));
     setAttempt(value => value + 1);
   }
+  const fallback = (
+    <section className="atlas-module-state atlas-module-loading" role="status" aria-live="polite">
+      <span className="atlas-module-spinner" aria-hidden="true" />
+      <strong>{t(`正在加载${label}…`, `Loading ${label}…`)}</strong>
+      {loadingHint && <p>{loadingHint}</p>}
+    </section>
+  );
   return <ModuleBoundary key={attempt} label={label} retry={retry} onExit={onExit} t={t} resetRevision={resetRevision}>
-    <Suspense fallback={null}>
+    <Suspense fallback={fallback}>
       <Loaded {...componentProps} />
     </Suspense>
   </ModuleBoundary>;

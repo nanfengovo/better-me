@@ -4,8 +4,8 @@ export type SceneSurface = "local" | "streets";
 export type SceneSurfaceStatus = "local" | "streets" | "unavailable";
 export const SCENE_QUALITY = {
   economy: { label: "流畅", maxDpr: 1, maximumScreenSpaceError: 32, cacheBytes: 64 * 1024 ** 2, maximumCacheOverflowBytes: 32 * 1024 ** 2 },
-  balanced: { label: "均衡", maxDpr: 1.5, maximumScreenSpaceError: 16, cacheBytes: 128 * 1024 ** 2, maximumCacheOverflowBytes: 64 * 1024 ** 2 },
-  sharp: { label: "精细", maxDpr: 2, maximumScreenSpaceError: 8, cacheBytes: 256 * 1024 ** 2, maximumCacheOverflowBytes: 128 * 1024 ** 2 },
+  balanced: { label: "均衡", maxDpr: 1.15, maximumScreenSpaceError: 16, cacheBytes: 128 * 1024 ** 2, maximumCacheOverflowBytes: 64 * 1024 ** 2 },
+  sharp: { label: "精细", maxDpr: 1.75, maximumScreenSpaceError: 8, cacheBytes: 256 * 1024 ** 2, maximumCacheOverflowBytes: 128 * 1024 ** 2 },
 } as const;
 
 /** Validation is deliberately before importing/creating a renderer or requesting a root. */

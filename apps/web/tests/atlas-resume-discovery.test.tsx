@@ -408,3 +408,195 @@ test("keeps C# and .NET as primary when both are disclosed under the resume's ma
     [["C#", ".NET"], ["Vue", "Python"]], [["C#", ".NET"], ["Vue", "Python"]],
   ]);
 });
+
+test("auto-search mode surfaces provider-unavailable diagnostics visibly outside the collapsed coverage panel", async () => {
+  mock.method(globalThis, "fetch", () => Promise.resolve(envelope({
+    ...sample,
+    status: "provider-unavailable",
+    candidates: [],
+    queries: ["Workable · C#"],
+    warnings: ["Workable 未完成本次读取。"],
+  })));
+  await render({ autoSearchOnOpen: true, onManageSources: undefined });
+  const callout = dom.document.querySelector(".ard-unavailable-callout");
+  assert.ok(callout, "provider-unavailable should render a visible diagnostic callout");
+  assert.match(callout.textContent!, /当前无法连通公开招聘来源/);
+  assert.match(callout.textContent!, /Fake-IP/);
+  assert.match(callout.textContent!, /Workable 未完成本次读取/);
+  const coverage = dom.document.querySelector(".ard-coverage-card");
+  assert.ok(coverage);
+  assert.equal(coverage.querySelector("summary")!.textContent, "搜索范围与关键词");
+});
+
+test("boutique & degree-friendly toggles send opt-in flags, display passability badges, and filter strict-degree postings", async () => {
+  const sent: Array<Record<string, unknown>> = [];
+  const boutiqueJob = {
+    ...sample.candidates[0]!,
+    company: "Boutique Craft GmbH",
+    url: "https://boards.greenhouse.io/boutiquecraft/jobs/101",
+    candidateId: "boutique-1",
+    companyScale: "boutique" as const,
+    companyScaleEvidence: "Small engineering team with flat hierarchy.",
+    educationGate: "friendly" as const,
+    educationEvidence: "BS or equivalent practical experience.",
+  };
+  const strictJob = {
+    ...sample.candidates[0]!,
+    company: "Giant Corp",
+    url: "https://careers.giant.example.org/jobs/202",
+    candidateId: "strict-2",
+    companyScale: "enterprise" as const,
+    companyScaleEvidence: "Fortune 500",
+    educationGate: "strict" as const,
+    educationEvidence: "全日制统招本科及以上学历",
+  };
+  mock.method(globalThis, "fetch", async (_url: URL, init: RequestInit) => {
+    sent.push(JSON.parse(String(init.body)));
+    return envelope({ ...sample, candidates: [strictJob, boutiqueJob] });
+  });
+  await render({ autoSearchOnOpen: true, preferBoutiqueEmployer: true, avoidStrictDegree: true, onManageSources: undefined });
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0]!.preferBoutiqueEmployer, true);
+  assert.equal(sent[0]!.avoidStrictDegree, true);
+  assert.equal(sent[0]!.preferForeignEmployer, true);
+  const cards = dom.document.querySelectorAll(".ard-company");
+  assert.equal(cards.length, 2);
+  assert.match(cards[0]!.textContent!, /Boutique Craft GmbH/);
+  assert.match(cards[0]!.textContent!, /小而美 \/ 隐形冠军/);
+  assert.match(dom.document.body.textContent!, /学历友好 · 等效经验可投/);
+  assert.match(dom.document.body.textContent!, /硬卡学历门槛/);
+  const hideToggle = [...dom.document.querySelectorAll<HTMLLabelElement>(".ard-ownership label")]
+    .find(label => label.textContent?.includes("隐藏硬卡学历岗位"))?.querySelector("input");
+  assert.ok(hideToggle);
+  await React.act(async () => hideToggle.click());
+  assert.equal(dom.document.querySelectorAll(".ard-company").length, 1);
+  assert.match(dom.document.querySelector(".ard-company")!.textContent!, /Boutique Craft GmbH/);
+});
+
+test("1-click Save & JD Match collects once idempotently and opens JdMatchDrawer payload; BoutiqueWatchlistPanel shows only live resume-matched employers and probes custom boards", async () => {
+  const analyzed: Array<Record<string, unknown>> = [];
+  const postedSources: Array<Record<string, unknown>> = [];
+  let importCalls = 0;
+  mock.method(globalThis, "fetch", async (url: URL, init: RequestInit) => {
+    if (url.pathname.endsWith("/discover-official")) return envelope(boardResult);
+    if (url.pathname.endsWith("/import")) {
+      importCalls++;
+      return envelope({ ...receipt, snapshotIds: ["snap-boutique-1"] });
+    }
+    if (url.pathname.endsWith("/browse")) return envelope(boardView([]));
+    if (url.pathname === "/api/v1/sources") {
+      postedSources.push(JSON.parse(String(init.body)));
+      return envelope({ ...receipt, revision: 8, jobIds: [], counts: { ...receipt.counts, newJobs: 0 } });
+    }
+    if (url.pathname.endsWith("/preview")) {
+      return envelope({
+        page: { observedAt: "2026-11-30T10:00:00Z", records: [], coverage: { complete: true, partial: false, fetchedRecords: 0, appliedFilters: [], ignoredFilters: [] }, warnings: [] },
+        localMatchedRecords: 0,
+        localFilters: { roles: [], regions: [], companyNames: [] },
+      });
+    }
+    throw new Error(`Unexpected path ${url.pathname}`);
+  });
+
+  await render({
+    autoSearchOnOpen: true,
+    preferBoutiqueEmployer: true,
+    onManageSources: undefined,
+    onAnalyzeJob: job => analyzed.push(job),
+  });
+
+  // 1-click Save & JD Match imports and forwards jobId + snapshotId
+  await click("保存并进入 JD 匹配");
+  assert.equal(importCalls, 1);
+  assert.equal(analyzed.length, 1);
+  assert.deepEqual(analyzed[0], {
+    id: "job-synthetic",
+    sourceSnapshotId: "snap-boutique-1",
+    title: "Backend developer",
+    company: "Fixture Labs",
+    description: "Build services in C# with Python.",
+    sourceUrl: "https://job-boards.greenhouse.io/fixturelabs/jobs/12345",
+    sourcePlatform: "企业官网",
+    location: "Synthetic city",
+  });
+
+  // Clicking Save & JD Match again reuses the cached receipt without re-importing
+  await click("保存并进入 JD 匹配");
+  assert.equal(importCalls, 1);
+  assert.equal(analyzed.length, 2);
+
+  // Open BoutiqueWatchlistPanel: must ONLY show Fixture Labs (matched in this search), zero hardcoded companies!
+  const watchlist = dom.document.querySelector<HTMLDetailsElement>("details.ard-watchlist-card");
+  assert.ok(watchlist);
+  await React.act(async () => {
+    watchlist.open = true;
+    watchlist.dispatchEvent(new dom.Event("toggle"));
+  });
+  assert.match(watchlist.textContent!, /Fixture Labs/);
+  assert.doesNotMatch(watchlist.textContent!, /Konecranes|Solidigm|Miltenyi/);
+  const watchButtons = [...watchlist.querySelectorAll<HTMLButtonElement>(".ard-watchlist-btn")];
+  assert.equal(watchButtons.length, 1);
+  await React.act(async () => watchButtons[0]!.click());
+  assert.equal(postedSources.length, 1);
+
+  await click("实时探测目标外企 / 粘贴 ATS 链接");
+  const customInputs = watchlist.querySelectorAll<HTMLInputElement>(".ard-watchlist-custom input");
+  assert.equal(customInputs.length, 2);
+  await React.act(async () => {
+    const setter = Object.getOwnPropertyDescriptor(dom.HTMLInputElement.prototype, "value")!.set!;
+    setter.call(customInputs[0], "Euro Precision GmbH");
+    customInputs[0]!.dispatchEvent(new dom.Event("input", { bubbles: true }));
+    setter.call(customInputs[1], "https://boards.greenhouse.io/europrecision");
+    customInputs[1]!.dispatchEvent(new dom.Event("input", { bubbles: true }));
+  });
+  await click("解析校验并加入关注");
+  assert.equal(postedSources.length, 2);
+  assert.equal((postedSources[1]!.source as { adapterId: string }).adapterId, "greenhouse");
+});
+
+test("stops automatic expansion cleanly on nextRetryAt cooldown and degrades HTTP 429 rate-limited to a calm notice without alert banner", async () => {
+  const sessionId = "55555555-5555-4555-8555-555555555555";
+  let calls = 0;
+  mock.method(globalThis, "fetch", async () => {
+    calls++;
+    if (calls === 1) {
+      return envelope({
+        ...sample,
+        discovery: { sessionId, round: 0, checkedPages: 2, pendingPages: 4, canContinue: true, newCompanies: 1 },
+      });
+    }
+    if (calls === 2) {
+      return envelope({
+        ...sample,
+        discovery: { sessionId, round: 1, checkedPages: 5, pendingPages: 3, canContinue: true, newCompanies: 0, nextRetryAt: Date.now() + 20_000 },
+      });
+    }
+    return new Response(JSON.stringify({ ok: false, requestId: "rl-1", error: { code: "rate-limited", message: "Cooldown active." } }), { status: 429 });
+  });
+
+  await render({ autoSearchOnOpen: true, onManageSources: undefined });
+  // Round 1 returned nextRetryAt in the future, so Round 2 must NOT fire automatically!
+  assert.equal(calls, 2);
+  assert.equal(dom.document.querySelector('[role="alert"]'), null);
+  assert.ok(dom.document.querySelector(".ard-company"), "verified company results stay visible");
+  assert.ok(button("站点限流冷却中，稍后可继续…").disabled);
+
+  // Also verify direct 429 handling if server ever returns rate-limited before nextRetryAt is known
+  calls = 0;
+  mock.method(globalThis, "fetch", async () => {
+    calls++;
+    if (calls === 1) {
+      return envelope({
+        ...sample,
+        discovery: { sessionId, round: 0, checkedPages: 2, pendingPages: 4, canContinue: true, newCompanies: 1 },
+      });
+    }
+    return new Response(JSON.stringify({ ok: false, requestId: "rl-2", error: { code: "rate-limited", message: "Cooldown active." } }), { status: 429 });
+  });
+  await render({ autoSearchOnOpen: true, token: "fresh-session-token", onManageSources: undefined });
+  assert.equal(calls, 2);
+  assert.equal(dom.document.querySelector('[role="alert"]'), null, "must never display scary red error alert on continuation rate-limit");
+  assert.doesNotMatch(dom.document.body.textContent!, /来源工具返回 rate-limited/);
+  assert.match(dom.document.body.textContent!, /短暂限流保护/);
+  assert.ok(dom.document.querySelector(".ard-company"), "verified company results remain intact");
+});

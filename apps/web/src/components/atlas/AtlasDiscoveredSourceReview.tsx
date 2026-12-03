@@ -1,5 +1,6 @@
 /** @jsxRuntime automatic */
 import { useEffect, useRef, useState } from "react";
+import { ChevronRight, Database } from "lucide-react";
 import type { SourceDefinition } from "@better-me/opportunities";
 import { useUiPreferences } from "../../lib/ui-preferences";
 import { AtlasSourceServiceError, createAtlasSourceClient, type AtlasRegisterSource } from "./service-client";
@@ -68,20 +69,29 @@ export function AtlasDiscoveredSourceReview({ proposal, endpoint, token, disable
     }
   }
 
-  return <details className="ard-source-review"><summary>{status === "enabled" ? t("已加入公司采集", "Company source enabled") : t("将公司加入岗位采集", "Add company to job collection")} · {proposal.attribution.label}</summary>
-    {proposal.attribution.homepageUrl && <p>{t("公司招聘板", "Company careers board")} · <a href={proposal.attribution.homepageUrl} target="_blank" rel="noopener noreferrer">{proposal.attribution.homepageUrl}</a></p>}
-    <p>{t("本次启用的采集地址", "Source endpoint to enable")} · <a href={proposal.entryUrl} target="_blank" rel="noopener noreferrer">{proposal.entryUrl}</a></p>
-    <p>{t("采集范围", "Scope")} · {proposal.options?.countryCode && typeof proposal.options.countryCode === "string" ? proposal.options.countryCode + " · " : ""}
-      {t(`此招聘板每次最多 ${proposal.refreshPolicy.maxPages} 页、${proposal.refreshPolicy.maxRecords} 条。`,
-         `Up to ${proposal.refreshPolicy.maxPages} pages and ${proposal.refreshPolicy.maxRecords} records per run on this board.`)}</p>
-    {proposal.entryUrl && new URL(proposal.entryUrl).hostname.endsWith(".myworkdayjobs.com") && <p className="ard-hint">{t("此招聘板可能包含集团内其他招聘主体和地区的岗位。", "This careers board may include roles from other subsidiaries and locations.")}</p>}
-    {proposal.attribution.usage === "link-only" && <p>{t("来源使用范围 · 仅链接", "Source usage · links only")}</p>}
-    <p className="ard-hint">{t("启用后由你在地图中发起岗位采集。", "Start collection from the map after enabling the source.")}</p>
-    <button type="button" disabled={disabled || busy || status === "enabled" || status === "review"} onClick={() => void enable()}>
-      {busy ? t("正在核对公司来源…", "Checking company source…") : status === "enabled" ? t("来源已启用", "Source enabled") :
-        status === "review" ? t("已有配置待核对", "Review existing configuration") : status === "retry" ?
-          t("使用原请求重试", "Retry original request") : t("确认启用公司来源", "Confirm and enable company source")}
-    </button>
-    {message && <p role="status">{message}</p>}
+  return <details className="ard-source-review">
+    <summary className="ard-disclosure-summary ard-source-review-summary">
+      <span className="ard-disclosure-lead">
+        <Database size={13} className="ard-disclosure-icon" aria-hidden="true" />
+        <span>{status === "enabled" ? t("已加入公司采集", "Company source enabled") : t("将公司加入岗位采集", "Add company to job collection")} · {proposal.attribution.label}</span>
+      </span>
+      <ChevronRight size={14} className="ard-disclosure-chevron" aria-hidden="true" />
+    </summary>
+    <div className="ard-source-review-body">
+      {proposal.attribution.homepageUrl && <p>{t("公司招聘板", "Company careers board")} · <a href={proposal.attribution.homepageUrl} target="_blank" rel="noopener noreferrer">{proposal.attribution.homepageUrl}</a></p>}
+      <p>{t("本次启用的采集地址", "Source endpoint to enable")} · <a href={proposal.entryUrl} target="_blank" rel="noopener noreferrer">{proposal.entryUrl}</a></p>
+      <p>{t("采集范围", "Scope")} · {proposal.options?.countryCode && typeof proposal.options.countryCode === "string" ? proposal.options.countryCode + " · " : ""}
+        {t(`此招聘板每次最多 ${proposal.refreshPolicy.maxPages} 页、${proposal.refreshPolicy.maxRecords} 条。`,
+           `Up to ${proposal.refreshPolicy.maxPages} pages and ${proposal.refreshPolicy.maxRecords} records per run on this board.`)}</p>
+      {proposal.entryUrl && new URL(proposal.entryUrl).hostname.endsWith(".myworkdayjobs.com") && <p className="ard-hint">{t("此招聘板可能包含集团内其他招聘主体和地区的岗位。", "This careers board may include roles from other subsidiaries and locations.")}</p>}
+      {proposal.attribution.usage === "link-only" && <p>{t("来源使用范围 · 仅链接", "Source usage · links only")}</p>}
+      <p className="ard-hint">{t("启用后由你在地图中发起岗位采集。", "Start collection from the map after enabling the source.")}</p>
+      <button type="button" className={`ard-source-enable-btn${status === "enabled" ? " is-enabled" : ""}`} disabled={disabled || busy || status === "enabled" || status === "review"} onClick={() => void enable()}>
+        {busy ? t("正在核对公司来源…", "Checking company source…") : status === "enabled" ? t("来源已启用", "Source enabled") :
+          status === "review" ? t("已有配置待核对", "Review existing configuration") : status === "retry" ?
+            t("使用原请求重试", "Retry original request") : t("确认启用公司来源", "Confirm and enable company source")}
+      </button>
+      {message && <p className="ard-source-message" role="status">{message}</p>}
+    </div>
   </details>;
 }

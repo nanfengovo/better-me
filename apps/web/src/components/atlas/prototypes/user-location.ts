@@ -345,7 +345,7 @@ export type NearbyCompanyHit = {
   ownershipLabel: string;
   ownershipColor: string;
   ownershipReason?: string;
-  sourceTag?: "osm-map" | "street-web";
+  sourceTag?: "osm-map" | "street-web" | "amap-poi" | "mapkit-poi" | "atlas-index";
   /** Explicitly open jobs linked to this employer and this office in the local index. */
   officeJobs?: NearbyOfficeJobs;
 };
@@ -654,7 +654,13 @@ export async function requestNearbyCompanies(
         ? rec.ownershipColor
         : "#38BDF8",
       ...(typeof rec.ownershipReason === "string" && rec.ownershipReason.trim() ? { ownershipReason: rec.ownershipReason.trim() } : {}),
-      ...(rec.sourceTag === "street-web" || rec.sourceTag === "osm-map" ? { sourceTag: rec.sourceTag } : {}),
+      ...(rec.sourceTag === "street-web"
+        || rec.sourceTag === "osm-map"
+        || rec.sourceTag === "amap-poi"
+        || rec.sourceTag === "mapkit-poi"
+        || rec.sourceTag === "atlas-index"
+        ? { sourceTag: rec.sourceTag }
+        : {}),
     });
   }
   return hits;

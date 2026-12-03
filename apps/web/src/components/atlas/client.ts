@@ -9,6 +9,7 @@ import { createAtlasBrowseReader } from "./browse-reader";
 import { getAtlasDataCoverage, type AtlasCoverageOptions } from "./coverage";
 import { analyzeAiJobRelevance } from "./ai-job-relevance";
 import { AtlasClientError } from "./client-error";
+import { getDatasetIndex } from "./dataset-index";
 export { AtlasClientError } from "./client-error";
 
 export type { SnapshotOptions } from "./snapshot-transport";
@@ -60,18 +61,34 @@ export type AtlasJobAction = { title: string; jobTitle: string; company: string;
 
 /** A record update or a failed read never becomes a source capture timestamp. */
 export function buildAtlasJobAction(data: AtlasDataset, item: JobSearchItem): AtlasJobAction {
-  const candidates = item.sources.map((source) => ({ source, listing: data.listings.find((listing) =>
-    listing.id === source.listingId && listing.sourceId === source.sourceId && item.job.listingIds.includes(listing.id)
-      && (!listing.canonicalJobId || listing.canonicalJobId === item.job.id)) })).filter((entry) => entry.listing);
-  const snapshot = item.job.selectedSnapshotId ? data.snapshots.find((entry) => entry.id === item.job.selectedSnapshotId
-    && item.job.listingIds.includes(entry.listingId)) : undefined;
+  const idx = getDatasetIndex(data);
+  const listingsMap = idx.getListings();
+  const candidates = item.sources.map((source) => {
+    const entry = listingsMap.get(source.listingId);
+    const listing = entry && entry.sourceId === source.sourceId && item.job.listingIds.includes(entry.id)
+      && (!entry.canonicalJobId || entry.canonicalJobId === item.job.id)
+      ? entry : undefined;
+    return { source, listing };
+  }).filter((entry) => entry.listing);
+  const snapshotCandidate = item.job.selectedSnapshotId ? idx.getSnapshots().get(item.job.selectedSnapshotId) : undefined;
+  const snapshot = snapshotCandidate && item.job.listingIds.includes(snapshotCandidate.listingId) ? snapshotCandidate : undefined;
   const primary = snapshot ? candidates.find((entry) => entry.listing!.id === snapshot.listingId) : candidates[0];
-  const observationIds = new Set(primary?.listing?.observationIds ?? []);
-  const observation = primary ? data.observations.filter((entry) => observationIds.has(entry.id)
-    && entry.listingId === primary.listing!.id && (entry.result === "read" || entry.result === "partial")
-    && (!item.job.selectedSnapshotId || (snapshot?.text === item.job.description && entry.id === snapshot.observationId
-      && (!entry.snapshotId || entry.snapshotId === snapshot.id))))
-    .sort((a, b) => Date.parse(b.fetchedAt) - Date.parse(a.fetchedAt) || a.id.localeCompare(b.id))[0] : undefined;
+  const observationsMap = idx.getObservations();
+  let observation: AtlasDataset["observations"][number] | undefined;
+  if (primary?.listing) {
+    const obsIds = primary.listing.observationIds;
+    const matched: AtlasDataset["observations"][number][] = [];
+    for (let i = 0; i < obsIds.length; i++) {
+      const entry = observationsMap.get(obsIds[i]!);
+      if (entry && entry.listingId === primary.listing.id && (entry.result === "read" || entry.result === "partial")
+        && (!item.job.selectedSnapshotId || (snapshot?.text === item.job.description && entry.id === snapshot.observationId
+          && (!entry.snapshotId || entry.snapshotId === snapshot.id)))) {
+        matched.push(entry);
+      }
+    }
+    matched.sort((a, b) => Date.parse(b.fetchedAt) - Date.parse(a.fetchedAt) || a.id.localeCompare(b.id));
+    observation = matched[0];
+  }
   const url = primary ? snapshot?.sourceUrl ?? primary.listing?.canonicalUrl : undefined;
   const company = item.company.names[0] || "目标企业";
   const jobTitle = item.job.title.value || "目标岗位";

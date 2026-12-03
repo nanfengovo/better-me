@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type SyntheticEvent } from "react";
+import { lazy, memo, startTransition, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type SyntheticEvent } from "react";
 import { currentPrincipal, privateStorage as localStorage } from "./lib/identity";
 import { resolveUserAvatarInitial } from "./lib/user-display-name";
 import { useWorkspaceNavigation } from "./lib/workspace-navigation";
@@ -13,9 +13,7 @@ import {
   type LlmConfig,
   type ClaimIssue,
 } from "@better-me/core";
-import { FactEditor } from "./components/FactEditor";
-import { ResumePreview } from "./components/ResumePreview";
-import { ArrowRight, Loader2, MessageSquare, ShieldCheck, Sparkles, X } from "lucide-react";
+import { Loader2, ShieldCheck } from "lucide-react";
 import type { BackgroundWatchTarget } from "./components/BackgroundJobWatch";
 import { resumeDiscoveryCriteria } from "./lib/resume-discovery-criteria";
 import type { ResumeDiscoverySelection } from "./components/ResumeJobDiscoveryDialog";
@@ -23,12 +21,11 @@ import { inventorySource } from "./lib/inventory-source";
 import { inventoryClient } from "./services/inventory-client";
 import { careerJobSnapshotVersion, inventoryKey, type InventoryView, type TrainingMockInterviewSource } from "@better-me/agent-contracts";
 import "./components/career-inventory.css";
-import { ResizableWorkspace } from "./components/ResizableWorkspace";
 import { showResumeEditor } from "./lib/agent-navigation";
 import { DEFAULT_LLM_CONFIG, upgradeGeminiDefault } from "./lib/llm-config";
 import type { DrawerJobContext } from "./components/JdMatchDrawer";
 import type { TrainingRequirementSelection } from "./components/CareerTrainingPanel";
-import { AgentTaskNavigation, type AgentTaskView } from "./components/AgentTaskNavigation";
+import type { AgentTaskView } from "./components/AgentTaskNavigation";
 import { openSystemSettings } from "./lib/settings-navigation";
 import type { MatchProposal, ResumeTextReference } from "./services/agent-client";
 import { computeResumeWritingDerived, isCompleteBetterMeDocument } from "./lib/resume-agent-context";
@@ -42,7 +39,7 @@ import "./components/resume-themes.css";
 import { useConfirm } from "./components/ConfirmationDialog";
 import type { OpportunitySeed } from "./components/OpportunityWorkspace";
 import { resumeNamesByOpportunity } from "./lib/resume-views";
-import { opportunityDecisionCareerJob, readOpportunityLibrary } from "./lib/opportunities";
+import { opportunityDecisionCareerJob, peekOpportunityLibrary } from "./lib/opportunities";
 import { useDocumentPersistence } from "./lib/useDocumentPersistence";
 import { isStaticPublicPreview } from "./lib/runtime-mode";
 import { useUiPreferences } from "./lib/ui-preferences";
@@ -52,14 +49,12 @@ import { createPreviewFollowChannel, type PreviewFollowTarget } from "./lib/prev
 import { createIssueNavigation, type IssueNavigationRequest } from "./lib/issue-navigation";
 import { formatShortcut, isEditableOrOverlayShortcutTarget, isMacPlatform, matchesShortcut, useShortcuts } from "./lib/shortcuts";
 import { useDocumentUndo } from "./lib/useDocumentUndo";
-import { AgentTopBarStatus } from "./components/AgentTopBarStatus";
 import { LocalAgentRuntimeProvider } from "./lib/local-agent-runtime";
-import { ResumeWritingCopilot, type InventoryWritingControl } from "./components/ResumeWritingCopilot";
-import { FirstRunGuide } from "./components/FirstRunGuide";
-import { writingTargetKey } from "./lib/resume-copilot";
+import type { InventoryWritingControl } from "./components/ResumeWritingCopilot";
+import { writingTargetKey, type WritingSource } from "./lib/resume-copilot";
 import { reviewResumeEdition } from "./lib/resume-editorial-review";
-import { AgentSourceBridge, BetterMeAgentProvider } from "./lib/betterme-agent/react";
-import { AgentSidebarProvider } from "./components/AgentSidebar";
+import { AgentSourceBridge, BetterMeAgentProvider, useBetterMeAgent } from "./lib/betterme-agent/react";
+import { AgentSidebarProvider, useAgentSidebar } from "./components/AgentSidebar";
 import { DesktopShell } from "./components/desktop/DesktopShell";
 import { computeDesktopResumeTelemetry, useDesktopLiveCounts } from "./lib/desktop-live-telemetry";
 import "./components/desktop/desktop.css";
@@ -68,29 +63,183 @@ import { emitShellEvent } from "./lib/shell-bus";
 import { downloadJson, useResumeDocumentController } from "./lib/use-resume-document-controller";
 import { useCareerTaskBridge } from "./lib/use-career-task-bridge";
 import { buildWorkspaceCommandItems } from "./lib/command-palette-items";
-import { GlobalWorkspaceOverlays, type JdSelectionState } from "./components/GlobalWorkspaceOverlays";
-import { ResumeStudioHeader } from "./components/resume/ResumeStudioHeader";
+import type { JdSelectionState } from "./components/GlobalWorkspaceOverlays";
+import { ResumeStudioPane } from "./app-shell/ResumeStudioPane";
+import { KeepAliveSlot, useAfterPaintValue } from "./app-shell/KeepAliveSlot";
+import { StudioBootShell } from "./app-shell/StudioBootShell";
+import {
+  loadAgentTaskNavigation,
+  loadAgentWorkspace,
+  loadAtlasWorkspace,
+  loadAutopilotStudioWorkspace,
+  loadCareerStudioWorkspace,
+  loadContinuityHomeWorkspace,
+  loadGlobalWorkspaceOverlays,
+  loadGrowthWorkspace,
+  loadKnowledgeHubWorkspace,
+  loadOpportunityWorkspace,
+  preloadDesktopTarget,
+  preloadWorkspacePage,
+  scheduleIdleWorkspaceWarmup,
+  msSinceLastUserActivity,
+} from "./app-shell/workspace-preload";
+import { useIdleCoalescedValue } from "./lib/useIdleCoalescedValue";
+import { getResolvedFirstRunGuide, isFirstRunGuidePending, loadFirstRunGuide } from "./lib/first-run-guide-loader";
+import { isPerfMonitorOpen, setPerfWorkspace, subscribePerfMonitor } from "./lib/perf-monitor";
 
-const ResumeReplacementEditor = lazy(() => import("./components/ResumeReplacementEditor").then(module => ({ default: module.ResumeReplacementEditor })));
+const GlobalWorkspaceOverlays = lazy(loadGlobalWorkspaceOverlays);
+const LazyNetworkSettingsModal = lazy(() => import("./components/NetworkSettingsModal").then(module => ({ default: module.NetworkSettingsModal })));
+const PerfMonitorOverlay = lazy(() => import("./app-shell/PerfMonitorOverlay").then(module => ({ default: module.PerfMonitorOverlay })));
+const FirstRunGuide = lazy(loadFirstRunGuide);
+const EMPTY_ISSUES: ClaimIssue[] = [];
+const AgentTaskNavigation = lazy(loadAgentTaskNavigation);
+const AgentTopBarStatus = lazy(() => import("./components/AgentTopBarStatus").then(module => ({ default: module.AgentTopBarStatus })));
 const BackgroundJobWatchCenter = lazy(() => import("./components/BackgroundJobWatch").then(module => ({ default: module.BackgroundJobWatchCenter })));
 const UnifiedCareerTaskSurface = lazy(() => import("./components/UnifiedCareerTaskSurface").then(module => ({ default: module.UnifiedCareerTaskSurface })));
-const ResumeThemeStyles = lazy(() => import("./components/resume/ResumeThemeStyles"));
-const ContinuityHomeWorkspace = lazy(() => import("./components/ContinuityHomeWorkspace").then(module => ({ default: module.ContinuityHomeWorkspace })));
-const ResumeDesignPanel = lazy(() => import("./components/ResumeDesignPanel").then(module => ({ default: module.ResumeDesignPanel })));
-const ImportSourceReview = lazy(() => import("./components/ImportSourceReview").then(module => ({ default: module.ImportSourceReview })));
-const loadAtlasWorkspace = () => import("./components/AtlasWorkspace");
+const ContinuityHomeWorkspace = lazy(loadContinuityHomeWorkspace);
 function AtlasWorkspace(props: ComponentProps<typeof import("./components/AtlasWorkspace").default>) {
   return <RecoverableModule load={loadAtlasWorkspace} componentProps={props} label="岗位地图" onExit={props.onOpenOpportunitySources} />;
 }
-const ResumeJobRecommendations = lazy(() => import("./components/ResumeJobRecommendations"));
-const CareerStudioWorkspace = lazy(() => import("./components/CareerStudioWorkspace").then(module => ({ default: module.CareerStudioWorkspace })));
-const GrowthJourneyWorkspace = lazy(() => import("./components/GrowthWorkspace").then(module => ({ default: module.GrowthWorkspace })));
-const AgentWorkspace = lazy(() => import("./components/AgentWorkspace").then(module => ({ default: module.AgentWorkspace })));
-const OpportunityWorkspace = lazy(() => import("./components/OpportunityWorkspace").then(module => ({ default: module.OpportunityWorkspace })));
-const KnowledgeHubWorkspace = lazy(() => import("./components/KnowledgeHubWorkspace").then(module => ({ default: module.KnowledgeHubWorkspace })));
-const AutopilotStudioWorkspace = lazy(() => import("./components/AutopilotStudioWorkspace").then(module => ({ default: module.AutopilotStudioWorkspace })));
+const CareerStudioWorkspace = lazy(loadCareerStudioWorkspace);
+const GrowthJourneyWorkspace = memo(lazy(loadGrowthWorkspace));
+const AgentWorkspace = lazy(loadAgentWorkspace);
+const OpportunityWorkspace = memo(lazy(loadOpportunityWorkspace));
+const KnowledgeHubWorkspace = memo(lazy(loadKnowledgeHubWorkspace));
+const AutopilotStudioWorkspace = lazy(loadAutopilotStudioWorkspace);
+
+function NetworkSettingsModal({ isOpen, onClose }: { isOpen: boolean; onClose: () => void }) {
+  if (!isOpen) return null;
+  return (
+    <Suspense fallback={null}>
+      <LazyNetworkSettingsModal isOpen={isOpen} onClose={onClose} />
+    </Suspense>
+  );
+}
+
+function hasSavedActiveCareerTask(workspaceKey: string): boolean {
+  try {
+    return Boolean(localStorage.getItem(`career-task.v1:${encodeURIComponent(workspaceKey)}`));
+  } catch {
+    return false;
+  }
+}
+
+function DeferredCareerTaskSurface(props: ComponentProps<typeof UnifiedCareerTaskSurface>) {
+  const sidebar = useAgentSidebar();
+  const activeNow = Boolean(sidebar?.open || sidebar?.taskRequest);
+  const [mounted, setMounted] = useState(() => hasSavedActiveCareerTask(props.workspaceKey));
+  if (activeNow && !mounted) {
+    setMounted(true);
+  }
+  if (!mounted && !activeNow) return null;
+  return (
+    <Suspense fallback={null}>
+      <UnifiedCareerTaskSurface {...props} />
+    </Suspense>
+  );
+}
+
+const FrozenGlobalOverlays = memo(
+  function FrozenGlobalOverlays({
+    overlayProps,
+  }: {
+    activeNow: boolean;
+    overlayProps: ComponentProps<typeof GlobalWorkspaceOverlays>;
+  }) {
+    return <GlobalWorkspaceOverlays {...overlayProps} />;
+  },
+  (prev, next) => !prev.activeNow && !next.activeNow,
+);
+
+function DeferredWorkspaceOverlays({
+  hasOpenOverlay,
+  overlayProps,
+}: {
+  hasOpenOverlay: boolean;
+  overlayProps: ComponentProps<typeof GlobalWorkspaceOverlays>;
+}) {
+  const sidebar = useAgentSidebar();
+  const { snapshot } = useBetterMeAgent();
+  const activeNow = Boolean(hasOpenOverlay || sidebar?.open || snapshot?.centerOpen);
+  const [mounted, setMounted] = useState(false);
+  if (activeNow && !mounted) {
+    setMounted(true);
+  }
+  useEffect(() => {
+    if (mounted) return;
+    const onOpenCompanion = () => {
+      setMounted(true);
+      sidebar?.show("conversation", "companion");
+    };
+    window.addEventListener("betterme:open-companion", onOpenCompanion);
+    return () => window.removeEventListener("betterme:open-companion", onOpenCompanion);
+  }, [mounted, sidebar]);
+  if (!mounted && !activeNow) return null;
+  return (
+    <Suspense fallback={null}>
+      <FrozenGlobalOverlays activeNow={activeNow} overlayProps={overlayProps} />
+    </Suspense>
+  );
+}
+
+const AccountControlsSlot = memo(function AccountControlsSlot({
+  avatarInitial,
+  eligible,
+  onPrepare,
+}: {
+  avatarInitial: string;
+  eligible: boolean;
+  onPrepare: () => void;
+}) {
+  const [guideReady, setGuideReady] = useState(() => Boolean(getResolvedFirstRunGuide()) || isFirstRunGuidePending());
+
+  const EagerGuide = getResolvedFirstRunGuide();
+  const handleAiConfig = useCallback(() => openSystemSettings("connections"), []);
+  const renderTrigger = useCallback(
+    (start: () => void) => (
+      <WorkspaceMenu initial={avatarInitial} onGuide={start} onAiConfig={handleAiConfig} />
+    ),
+    [avatarInitial, handleAiConfig],
+  );
+
+  if (EagerGuide) {
+    return <EagerGuide eligible={eligible} onPrepare={onPrepare} renderTrigger={renderTrigger} />;
+  }
+
+  if (!guideReady) {
+    return (
+      <div
+        onPointerEnter={() => {
+          void loadFirstRunGuide().catch(() => {});
+          setGuideReady(true);
+        }}
+        onFocusCapture={() => {
+          void loadFirstRunGuide().catch(() => {});
+          setGuideReady(true);
+        }}
+      >
+        <WorkspaceMenu
+          initial={avatarInitial}
+          onGuide={() => setGuideReady(true)}
+          onAiConfig={handleAiConfig}
+        />
+      </div>
+    );
+  }
+
+  return (
+    <Suspense
+      fallback={
+        <WorkspaceMenu initial={avatarInitial} onGuide={() => {}} onAiConfig={handleAiConfig} />
+      }
+    >
+      <FirstRunGuide eligible={eligible} onPrepare={onPrepare} renderTrigger={renderTrigger} />
+    </Suspense>
+  );
+});
 
 const LLM_CONFIG_KEY = "better-me:llm-config";
+const identityClone = <T,>(value: T): T => value;
 
 const ANCHOR_LABELS: Record<string, string> = {
   profile: "个人信息",
@@ -117,6 +266,8 @@ export function App() {
   const confirm = useConfirm();
   const {
     doc,
+    liveDocStore,
+    commitPendingUpdate,
     ready,
     loadError,
     status,
@@ -134,49 +285,181 @@ export function App() {
     autoSavePreferenceError,
   } = useDocumentPersistence();
   const { shortcuts } = useShortcuts();
-  const docUndo = useDocumentUndo<NonNullable<typeof doc>>(50);
+  const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
+  const docUndo = useDocumentUndo<NonNullable<typeof doc>>(50, identityClone, isCommandPaletteOpen);
   const { page, setPage, workspaceTab, setWorkspaceTab, agentMode, setAgentMode, recovery: navigationRecovery } = useWorkspaceNavigation();
+  const deferredPage = useAfterPaintValue(page);
+  const deferredAgentMode = useAfterPaintValue(agentMode);
+  const navigatePage = useCallback((next: typeof page) => {
+    commitPendingUpdate();
+    preloadWorkspacePage(next);
+    setPage(next);
+  }, [commitPendingUpdate, setPage]);
+  const switchWorkspaceTab = useCallback(
+    (next: typeof workspaceTab | ((prev: typeof workspaceTab) => typeof workspaceTab)) => {
+      commitPendingUpdate();
+      setWorkspaceTab(prev => {
+        const resolved = typeof next === "function" ? next(prev) : next;
+        if (resolved === "design") preloadDesktopTarget("resume-design");
+        return resolved;
+      });
+    },
+    [commitPendingUpdate, setWorkspaceTab],
+  );
 
   const [studioInitialized, setStudioInitialized] = useState(agentMode === "studio");
+  const [agentGrowthInitialized, setAgentGrowthInitialized] = useState(page === "agent" && agentMode === "growth");
   const [agentNavigation, setAgentNavigation] = useState<{ view: AgentTaskView; id: number; trainingRequirement?: TrainingRequirementSelection }>();
   const [mockInterviewTrainingSeed, setMockInterviewTrainingSeed] = useState<TrainingMockInterviewSource>();
-  function openAgentArea(area: "growth" | "studio") {
-    if (area === "studio") setStudioInitialized(true);
+  const openAgentArea = useCallback((area: "growth" | "studio") => {
+    preloadDesktopTarget(area === "studio" ? "agent-studio" : "growth");
     setAgentMode(area);
-  }
-  function openPracticeFromInterviewAnswer(source: TrainingMockInterviewSource) {
+  }, [setAgentMode]);
+  const openPracticeFromInterviewAnswer = useCallback((source: TrainingMockInterviewSource) => {
+    preloadWorkspacePage("growth");
     setMockInterviewTrainingSeed(source);
     setPage("growth");
-  }
+  }, [setPage]);
 
-  const [focused, setFocused] = useState(false);
+  const [focused, setFocusedState] = useState(false);
+  const setFocused = useCallback((next: boolean | ((prev: boolean) => boolean)) => {
+    setTimeout(() => {
+      startTransition(() => {
+        setFocusedState(prev => {
+          const resolved = typeof next === "function" ? next(prev) : next;
+          return resolved === prev ? prev : resolved;
+        });
+      });
+    }, 0);
+  }, []);
   const [resumeDiscovery, setResumeDiscovery] = useState<ResumeDiscoverySelection>();
   const [jobSearch, setJobSearch] = useState<{ initialMessage?: string }>();
   const openJobSearch = useCallback((initialMessage?: string) => setJobSearch({ initialMessage }), []);
   const [backgroundWatch, setBackgroundWatch] = useState<BackgroundWatchTarget>();
 
   const [homeInitialized, setHomeInitialized] = useState(page === "home");
-  const [atlasInitialized, setAtlasInitialized] = useState(page === "atlas");
+  const [resumeInitialized, setResumeInitialized] = useState(page === "resume");
+  const [atlasInitialized, setAtlasInitializedState] = useState(page === "atlas");
+  const setAtlasInitialized = useCallback((value: boolean) => {
+    startTransition(() => setAtlasInitializedState(value));
+  }, []);
   const [opportunitiesInitialized, setOpportunitiesInitialized] = useState(page === "opportunities");
-  const [growthInitialized, setGrowthInitialized] = useState(page === "growth");
   const [resourcesInitialized, setResourcesInitialized] = useState(page === "resources");
-  const [agentAdvisorInitialized, setAgentAdvisorInitialized] = useState(page === "agent" && agentMode === "advisor");
+  const [growthInitialized, setGrowthInitialized] = useState(page === "growth");
   const [autopilotInitialized, setAutopilotInitialized] = useState(page === "autopilot");
+  const [agentAdvisorInitialized, setAgentAdvisorInitialized] = useState(page === "agent" && agentMode === "advisor");
+  const [perfHudEverOpened, setPerfHudEverOpened] = useState(() => isPerfMonitorOpen());
   useEffect(() => {
-    if (page === "home") setHomeInitialized(true);
+    setPerfWorkspace(page);
     if (page === "atlas") setAtlasInitialized(true);
-    if (page === "opportunities") setOpportunitiesInitialized(true);
-    if (page === "growth") setGrowthInitialized(true);
-    if (page === "resources") setResourcesInitialized(true);
-    if (page === "agent" && agentMode === "advisor") setAgentAdvisorInitialized(true);
-    if (page === "autopilot") setAutopilotInitialized(true);
-  }, [page, agentMode]);
+  }, [page, agentMode, setAtlasInitialized]);
+  useEffect(() => {
+    if (deferredPage === "home") setHomeInitialized(true);
+    if (deferredPage === "resume") setResumeInitialized(true);
+    if (deferredPage === "atlas") setAtlasInitializedState(true);
+    if (deferredPage === "opportunities") setOpportunitiesInitialized(true);
+    if (deferredPage === "resources") setResourcesInitialized(true);
+    if (deferredPage === "growth") setGrowthInitialized(true);
+    if (deferredPage === "autopilot") setAutopilotInitialized(true);
+    if (deferredPage === "agent" && deferredAgentMode === "advisor") setAgentAdvisorInitialized(true);
+    if (deferredPage === "agent" && deferredAgentMode === "growth") setAgentGrowthInitialized(true);
+    if (deferredPage === "agent" && deferredAgentMode === "studio") setStudioInitialized(true);
+  }, [deferredPage, deferredAgentMode]);
+  const hasReadyDocument = Boolean(ready && doc);
+  const [bgDerivedReady, setBgDerivedReady] = useState(
+    () => typeof window === "undefined" || typeof window.requestIdleCallback !== "function",
+  );
+  useEffect(() => {
+    if (!hasReadyDocument || bgDerivedReady) return;
+    let idleId: number | null = null;
+    const raf = window.requestAnimationFrame(() => {
+      idleId = window.requestIdleCallback(
+        () => {
+          idleId = null;
+          startTransition(() => setBgDerivedReady(true));
+        },
+        { timeout: 550 },
+      );
+    });
+    return () => {
+      window.cancelAnimationFrame(raf);
+      if (idleId !== null && typeof window.cancelIdleCallback === "function") {
+        window.cancelIdleCallback(idleId);
+      }
+    };
+  }, [hasReadyDocument, bgDerivedReady]);
+  useEffect(() => {
+    if (!hasReadyDocument) return;
+    return scheduleIdleWorkspaceWarmup(15_000);
+  }, [hasReadyDocument]);
+  useEffect(() => {
+    if (perfHudEverOpened) return;
+    return subscribePerfMonitor(() => {
+      if (isPerfMonitorOpen()) setPerfHudEverOpened(true);
+    });
+  }, [perfHudEverOpened]);
 
   const [opportunitySeed, setOpportunitySeed] = useState<OpportunitySeed | null>(null);
   const [focusedOpportunityId, setFocusedOpportunityId] = useState<string | null>(null);
   const [jdSelection, setJdSelection] = useState<JdSelectionState | null>(null);
   const previewFollowChannel = useMemo(() => createPreviewFollowChannel(), []);
-  const handlePreviewTargetChange = useCallback((target: PreviewFollowTarget) => previewFollowChannel.set(target), [previewFollowChannel]);
+  const previewFollowTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const previewFollowIdleRef = useRef<number | null>(null);
+  const lastFocusTargetRef = useRef<{ anchor: string; at: number }>({ anchor: "", at: 0 });
+  useEffect(
+    () => () => {
+      if (previewFollowTimerRef.current !== null) {
+        clearTimeout(previewFollowTimerRef.current);
+      }
+      if (previewFollowIdleRef.current !== null && typeof window !== "undefined" && typeof window.cancelIdleCallback === "function") {
+        window.cancelIdleCallback(previewFollowIdleRef.current);
+      }
+    },
+    [],
+  );
+  const handlePreviewTargetChange = useCallback(
+    (target: PreviewFollowTarget) => {
+      if (target.source === "focus") {
+        const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+        if (lastFocusTargetRef.current.anchor === target.anchor && now - lastFocusTargetRef.current.at < 240) {
+          return;
+        }
+        lastFocusTargetRef.current = { anchor: target.anchor, at: now };
+        if (previewFollowTimerRef.current !== null) {
+          clearTimeout(previewFollowTimerRef.current);
+          previewFollowTimerRef.current = null;
+        }
+        if (previewFollowIdleRef.current !== null && typeof window !== "undefined" && typeof window.cancelIdleCallback === "function") {
+          window.cancelIdleCallback(previewFollowIdleRef.current);
+          previewFollowIdleRef.current = null;
+        }
+        const scheduleFollow = (delayMs: number) => {
+          previewFollowTimerRef.current = setTimeout(() => {
+            previewFollowTimerRef.current = null;
+            if (msSinceLastUserActivity() < 180) {
+              scheduleFollow(200);
+              return;
+            }
+            if (typeof window !== "undefined" && typeof window.requestIdleCallback === "function") {
+              previewFollowIdleRef.current = window.requestIdleCallback(
+                () => {
+                  previewFollowIdleRef.current = null;
+                  previewFollowChannel.set(target);
+                },
+                { timeout: 180 },
+              );
+            } else {
+              previewFollowChannel.set(target);
+            }
+          }, delayMs);
+        };
+        scheduleFollow(180);
+        return;
+      }
+      previewFollowChannel.set(target);
+    },
+    [previewFollowChannel],
+  );
 
   const [writingFocus, setWritingFocus] = useState<{ key: string; experienceId?: string; locale: "zh" | "en"; requestId: number } | null>(null);
   const [issueNavigation, setIssueNavigation] = useState<IssueNavigationRequest | null>(null);
@@ -193,6 +476,8 @@ export function App() {
   const [replacementSelection, setReplacementSelection] = useState<{ viewId: string; job: DrawerJobContext }>();
   const [agentCompanionReference, setAgentCompanionReference] = useState<ResumeTextReference | null>(null);
   const [agentCompanionPrompt, setAgentCompanionPrompt] = useState<string | null>(null);
+  const [importedIntake, setImportedIntake] = useState<{ token: number; documentId: string; fileName?: string } | null>(null);
+  const importIntakeTokenRef = useRef(0);
   const [resumeSelectionReference, setResumeSelectionReference] = useState<ResumeTextReference | null>(null);
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
   const [isTranslationOpen, setIsTranslationOpen] = useState(false);
@@ -204,18 +489,24 @@ export function App() {
   const recommendationRequestRef = useRef(0);
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
   const [isMenuOpen, setIsMenuOpen] = useState(false);
-  const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
   const [isAtsDiagnosticsOpen, setIsAtsDiagnosticsOpen] = useState(false);
   const [isSkillAtlasOpen, setIsSkillAtlasOpen] = useState(false);
   const [editorFocusAnchor, setEditorFocusAnchor] = useState<{ anchor: string; requestId: number } | null>(null);
   const [llmConfig, setLlmConfig] = useState<LlmConfig>(DEFAULT_LLM_CONFIG);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const docRef = useRef(doc);
-  docRef.current = doc;
+  if (liveDocStore.getDoc() !== null) {
+    docRef.current = liveDocStore.getDoc();
+  } else {
+    docRef.current = doc;
+  }
   const [careerFpState, setCareerFpState] = useState<{ doc: NonNullable<typeof doc>; resumeId: string; value: string }>();
   const lastFpResumeIdRef = useRef<string | undefined>(undefined);
 
-  const activeResume = useMemo(() => doc?.resumeViews.find(view => view.id === doc.activeResumeId) ?? doc?.resumeViews[0] ?? null, [doc]);
+  const activeResume = useMemo(
+    () => doc?.resumeViews.find(view => view.id === doc.activeResumeId) ?? doc?.resumeViews[0] ?? null,
+    [doc?.resumeViews, doc?.activeResumeId],
+  );
   const careerSourceFingerprint =
     doc && activeResume && careerFpState && careerFpState.doc === doc && careerFpState.resumeId === activeResume.id
       ? careerFpState.value
@@ -247,6 +538,11 @@ export function App() {
     setInventoryInvite,
     onImportedRecommendation: (documentId, factBase) => {
       setJobRecommendation({ documentId, factBase, requestId: ++recommendationRequestRef.current });
+      setImportedIntake({
+        token: ++importIntakeTokenRef.current,
+        documentId,
+        fileName: factBase.importSource?.fileName,
+      });
     },
   });
 
@@ -307,31 +603,77 @@ export function App() {
   } = careerBridge;
 
   useEffect(() => {
-    try {
-      const saved = localStorage.getItem(LLM_CONFIG_KEY);
-      if (saved) {
-        const parsed = LlmConfigSchema.safeParse(JSON.parse(saved));
-        if (parsed.success) setLlmConfig(upgradeGeminiDefault(parsed.data));
+    const readSavedLlmConfig = () => {
+      try {
+        const saved = localStorage.getItem(LLM_CONFIG_KEY);
+        if (saved) {
+          const parsed = LlmConfigSchema.safeParse(JSON.parse(saved));
+          if (parsed.success) setLlmConfig(upgradeGeminiDefault(parsed.data));
+        }
+      } catch {
+        /* Separate model configuration must not prevent opening the resume. */
       }
-    } catch {
-      /* Separate model configuration must not prevent opening the resume. */
+    };
+    if (typeof window !== "undefined" && typeof window.requestIdleCallback === "function") {
+      const idleId = window.requestIdleCallback(readSavedLlmConfig, { timeout: 450 });
+      return () => window.cancelIdleCallback(idleId);
     }
+    readSavedLlmConfig();
+    return undefined;
   }, []);
 
-  const effectiveFactBase = useMemo(() => (doc && activeResume ? resolveResumeFactBase(doc.factBase, activeResume) : doc?.factBase), [doc, activeResume]);
-  const projected = useMemo(() => (doc && activeResume ? projectResume(doc.factBase, activeResume) : null), [doc, activeResume]);
+  const effectiveFactBase = useMemo(
+    () =>
+      doc && activeResume
+        ? activeResume.isolatedFactBase
+          ? resolveResumeFactBase(doc.factBase, activeResume)
+          : doc.factBase
+        : doc?.factBase,
+    [doc, activeResume],
+  );
 
-  function openResumeDiscovery(direction?: string) {
-    if (!doc || !activeResume || !projected || !effectiveFactBase) return;
+  // Coalesce rapid typing bursts (~450ms quiet window) so preview projection, ATS/editorial regex scans,
+  // writing copilot sources, and shell telemetry execute once after typing pauses instead of per keystroke.
+  const shouldFlushBgDocImmediately = useCallback(
+    (prev: typeof doc, next: typeof doc) =>
+      !prev ||
+      !next ||
+      prev.documentId !== next.documentId ||
+      prev.activeResumeId !== next.activeResumeId ||
+      prev.resumeViews.length !== next.resumeViews.length,
+    [],
+  );
+  const bgDoc = useIdleCoalescedValue(doc, {
+    quietMs: 520,
+    idleTimeoutMs: 200,
+    flushKey: `${page}:${workspaceTab}`,
+    shouldFlushImmediately: shouldFlushBgDocImmediately,
+  });
+  const bgActiveResume = useMemo(
+    () => (bgDoc === doc ? activeResume : (bgDoc?.resumeViews.find(view => view.id === bgDoc.activeResumeId) ?? bgDoc?.resumeViews[0] ?? null)),
+    [bgDoc, doc, activeResume],
+  );
+  const bgEffectiveFactBase = useMemo(
+    () => (bgDoc === doc ? effectiveFactBase : (bgDoc && bgActiveResume ? resolveResumeFactBase(bgDoc.factBase, bgActiveResume) : bgDoc?.factBase)),
+    [bgDoc, doc, effectiveFactBase, bgActiveResume],
+  );
+  const projected = useMemo(() => (bgDoc && bgActiveResume ? projectResume(bgDoc.factBase, bgActiveResume) : null), [bgDoc, bgActiveResume]);
+
+  const openResumeDiscovery = useCallback((direction?: string) => {
+    const cur = docRef.current;
+    const view = cur?.resumeViews.find(item => item.id === cur.activeResumeId) ?? cur?.resumeViews[0];
+    if (!cur || !view) return;
+    const facts = resolveResumeFactBase(cur.factBase, view);
+    const resume = projectResume(cur.factBase, view);
     setResumeDiscovery({
-      documentId: doc.documentId,
-      viewId: activeResume.id,
-      name: activeResume.name === "Default" ? t("我的简历", "My resume") : activeResume.name,
-      facts: effectiveFactBase,
-      resume: projected,
+      documentId: cur.documentId,
+      viewId: view.id,
+      name: view.name === "Default" ? t("我的简历", "My resume") : view.name,
+      facts,
+      resume,
       direction,
     });
-  }
+  }, [t]);
 
   useEffect(() => {
     const mac = isMacPlatform();
@@ -407,46 +749,63 @@ export function App() {
         : undefined;
 
   const targetJdText = useMemo(() => {
-    if (!activeResume || activeResume.resumePreset !== "ats-en") return undefined;
+    if (!bgActiveResume || bgActiveResume.resumePreset !== "ats-en") return undefined;
     const direct = editorJob?.description?.trim();
     if (direct) return direct;
-    if (!activeResume.targetJdId) return undefined;
-    return readOpportunityLibrary().library.jobs.find(job => job.id === activeResume.targetJdId)?.description?.trim() || undefined;
-  }, [activeResume, editorJob]);
+    if (!bgActiveResume.targetJdId) return undefined;
+    return peekOpportunityLibrary().library.jobs.find(job => job.id === bgActiveResume.targetJdId)?.description?.trim() || undefined;
+  }, [bgActiveResume, editorJob]);
 
   const inventoryMaterial = useMemo(() => {
-    if (!doc?.documentId || !activeResume || !effectiveFactBase) return null;
-    try { return inventorySource(doc.documentId, activeResume.id, effectiveFactBase); } catch { return null; }
-  }, [doc?.documentId, activeResume?.id, effectiveFactBase]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (!bgDerivedReady || !bgDoc?.documentId || !bgActiveResume || !bgEffectiveFactBase) return null;
+    try { return inventorySource(bgDoc.documentId, bgActiveResume.id, bgEffectiveFactBase); } catch { return null; }
+  }, [bgDerivedReady, bgDoc?.documentId, bgActiveResume?.id, bgEffectiveFactBase]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const currentInventory = inventoryReview?.session.source.fingerprint === inventoryMaterial?.fingerprint ? inventoryReview : null;
 
-  function assertInventorySource() {
+  const inventoryMaterialRef = useRef(inventoryMaterial);
+  inventoryMaterialRef.current = inventoryMaterial;
+
+  const assertInventorySource = useCallback(() => {
     const cur = docRef.current;
     const view = cur?.resumeViews.find(r => r.id === cur.activeResumeId);
+    const material = inventoryMaterialRef.current;
     if (
       !cur?.documentId ||
       !view ||
-      !inventoryMaterial ||
+      !material ||
       status.externalConflict ||
-      inventorySource(cur.documentId, view.id, resolveResumeFactBase(cur.factBase, view)).fingerprint !== inventoryMaterial.fingerprint
+      inventorySource(cur.documentId, view.id, resolveResumeFactBase(cur.factBase, view)).fingerprint !== material.fingerprint
     ) {
       throw Error("底稿已变化，请重新核对最新版本。");
     }
-  }
+  }, [status.externalConflict]);
 
-  function openInventory() {
-    if (doc && !doc.documentId) {
+  const openInventory = useCallback(() => {
+    commitPendingUpdate();
+    const cur = docRef.current;
+    if (cur && !cur.documentId) {
       setActionError("这份早期文档没有可绑定的标识，尚未开始盘点。可从更多简历操作下载 JSON 备份，再使用「从备份恢复」保留内容和视图并生成新标识。");
       return;
     }
-    if (!inventoryMaterial || status.externalConflict) {
+    const view = cur?.resumeViews.find(r => r.id === cur.activeResumeId) ?? cur?.resumeViews[0];
+    const latestMaterial =
+      cur?.documentId && view
+        ? (() => {
+            try {
+              return inventorySource(cur.documentId, view.id, resolveResumeFactBase(cur.factBase, view));
+            } catch {
+              return null;
+            }
+          })()
+        : inventoryMaterialRef.current;
+    if (!latestMaterial || status.externalConflict) {
       setActionError("底稿标识、材料大小或内容无法安全核对；请保存有效版本并处理窗口冲突后再盘点。");
       return;
     }
     setInventoryOpen(true);
     setInventoryInvite(undefined);
-  }
+  }, [commitPendingUpdate, setActionError, status.externalConflict]);
 
   const inventoryRecordKey = inventoryMaterial ? inventoryKey(inventoryMaterial) : undefined;
   useEffect(() => {
@@ -458,25 +817,32 @@ export function App() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [isAtsDiagnosticsOpen]);
 
+  const lastFetchedInventoryRef = useRef<string | undefined>(undefined);
   useEffect(() => {
-    if (!inventoryRecordKey || page !== "resume" || isStaticPublicPreview()) return;
+    if (!bgDerivedReady || !inventoryRecordKey || page !== "resume" || isStaticPublicPreview()) return;
+    const fetchToken = `${inventoryRecordKey}:${inventoryOpen ? "open" : "closed"}`;
+    if (lastFetchedInventoryRef.current === fetchToken) return;
+    lastFetchedInventoryRef.current = fetchToken;
     let alive = true;
     void inventoryClient.get(inventoryRecordKey).then(
       v => { if (alive) setInventoryReview(v?.session.phase === "confirmed" ? v : null); },
       () => { if (alive) setInventoryReview(null); },
     );
     return () => { alive = false; };
-  }, [inventoryRecordKey, page, inventoryOpen]);
+  }, [bgDerivedReady, inventoryRecordKey, page, inventoryOpen]);
 
-  const issues = useMemo(() => (effectiveFactBase ? scanFactBase(effectiveFactBase) : []), [effectiveFactBase]);
+  const issues = useMemo(
+    () => (bgDerivedReady && bgEffectiveFactBase ? scanFactBase(bgEffectiveFactBase) : EMPTY_ISSUES),
+    [bgDerivedReady, bgEffectiveFactBase],
+  );
   useEffect(() => {
-    if (!doc || !activeResume) {
-      lastFpResumeIdRef.current = undefined;
+    if (!bgDerivedReady || !bgDoc || !bgActiveResume) {
+      if (!bgDoc || !bgActiveResume) lastFpResumeIdRef.current = undefined;
       return;
     }
     let current = true;
-    const targetDoc = doc;
-    const targetResumeId = activeResume.id;
+    const targetDoc = bgDoc;
+    const targetResumeId = bgActiveResume.id;
     const isInitialOrViewSwitch = lastFpResumeIdRef.current !== targetResumeId;
     lastFpResumeIdRef.current = targetResumeId;
 
@@ -492,18 +858,24 @@ export function App() {
       computeFp();
       return () => { current = false; };
     }
-    const timer = setTimeout(computeFp, 80);
+    const timer = setTimeout(computeFp, 400);
     return () => {
       current = false;
       clearTimeout(timer);
     };
-  }, [doc, activeResume]);
+  }, [bgDerivedReady, bgDoc, bgActiveResume]);
 
-  const editorialFindings = useMemo(() => (projected ? reviewResumeEdition(projected) : undefined), [projected]);
-  const matchReadiness = useMemo(() => (projected ? getJdMatchReadiness(projected) : null), [projected]);
+  const editorialFindings = useMemo(
+    () => (bgDerivedReady && projected ? reviewResumeEdition(projected) : undefined),
+    [bgDerivedReady, projected],
+  );
+  const matchReadiness = useMemo(
+    () => (bgDerivedReady && projected ? getJdMatchReadiness(projected) : null),
+    [bgDerivedReady, projected],
+  );
   const writingDerived = useMemo(
-    () => (doc && activeResume && projected ? computeResumeWritingDerived(doc, activeResume, projected) : null),
-    [doc, activeResume, projected],
+    () => (bgDerivedReady && bgDoc && bgActiveResume && projected ? computeResumeWritingDerived(bgDoc, bgActiveResume, projected) : null),
+    [bgDerivedReady, bgDoc, bgActiveResume, projected],
   );
   const resumeEditContext = writingDerived?.resumeEditContext;
   const inventoryFields = writingDerived?.inventoryFields ?? [];
@@ -524,28 +896,28 @@ export function App() {
     if (page === "resume" && workspaceTab === "design") showResumeEditor();
   }, [page, workspaceTab]);
   const hasIncompleteDraft = useMemo(
-    () => status.kind === "draft" && !!doc && !isCompleteBetterMeDocument(doc),
-    [status.kind, doc],
+    () => status.kind === "draft" && !!bgDoc && !isCompleteBetterMeDocument(bgDoc),
+    [status.kind, bgDoc],
   );
   const agentSources = writingDerived?.agentSources ?? [];
-  const linkedResumeNames = useMemo(() => (doc ? resumeNamesByOpportunity(doc) : (Object.create(null) as Record<string, string[]>)), [doc]);
-  const resumeViewIdsKey = doc ? doc.resumeViews.map(view => view.id).join("\0") : "";
+  const linkedResumeNames = useMemo(() => (bgDoc ? resumeNamesByOpportunity(bgDoc) : (Object.create(null) as Record<string, string[]>)), [bgDoc]);
+  const resumeViewIdsKey = bgDoc ? bgDoc.resumeViews.map(view => view.id).join("\0") : "";
   const trainingWorkspaces = useMemo(
-    () => (doc ? [doc.documentId ?? "default", ...doc.resumeViews.map(view => view.id)] : []),
-    [doc?.documentId, resumeViewIdsKey], // eslint-disable-line react-hooks/exhaustive-deps
+    () => (bgDoc ? [bgDoc.documentId ?? "default", ...bgDoc.resumeViews.map(view => view.id)] : []),
+    [bgDoc?.documentId, resumeViewIdsKey], // eslint-disable-line react-hooks/exhaustive-deps
   );
   const evidenceWorkspace = useMemo(
-    () => (effectiveFactBase ? createEvidenceWorkspace(effectiveFactBase, trainingWorkspaces) : null),
-    [createEvidenceWorkspace, effectiveFactBase, trainingWorkspaces],
+    () => (bgEffectiveFactBase ? createEvidenceWorkspace(bgEffectiveFactBase, trainingWorkspaces) : null),
+    [createEvidenceWorkspace, bgEffectiveFactBase, trainingWorkspaces],
   );
-  const desktopLiveCounts = useDesktopLiveCounts(Boolean(ready && doc));
+  const desktopLiveCounts = useDesktopLiveCounts(Boolean(ready && bgDoc));
   const desktopTelemetry = useMemo(
     () =>
-      doc && effectiveFactBase
+      bgDoc && bgEffectiveFactBase
         ? computeDesktopResumeTelemetry({
-            factBase: effectiveFactBase,
-            activeResume,
-            resumeCount: doc.resumeViews.length,
+            factBase: bgEffectiveFactBase,
+            activeResume: bgActiveResume,
+            resumeCount: bgDoc.resumeViews.length,
             issues,
             locale,
             principal: currentPrincipal(),
@@ -555,16 +927,16 @@ export function App() {
             activeResumeTab: workspaceTab,
           })
         : undefined,
-    [doc, effectiveFactBase, activeResume, issues, locale, desktopLiveCounts, llmConfig.provider, llmConfig.model, workspaceTab],
+    [bgDoc, bgEffectiveFactBase, bgActiveResume, issues, locale, desktopLiveCounts, llmConfig.provider, llmConfig.model, workspaceTab],
   );
 
-  function editResumeForMatching() {
+  const editResumeForMatching = useCallback(() => {
     setIsJdMatchOpen(false);
-    setPage("resume");
-    setWorkspaceTab("content");
-  }
+    navigatePage("resume");
+    switchWorkspaceTab("content");
+  }, [navigatePage, switchWorkspaceTab]);
 
-  function navigateToIssue(issue: ClaimIssue) {
+  const navigateToIssue = useCallback((issue: ClaimIssue) => {
     const current = docRef.current;
     const view = current?.resumeViews.find(item => item.id === current.activeResumeId);
     const request = current && view && createIssueNavigation(resolveResumeFactBase(current.factBase, view), issue, ++issueRequestIdRef.current);
@@ -572,13 +944,13 @@ export function App() {
       setActionError(t("这条要点已删除或不在当前文档中，请重新查看内容检查。", "This item is no longer in this document. Reopen the content checks."));
       return;
     }
-    setPage("resume");
-    setWorkspaceTab("content");
+    navigatePage("resume");
+    switchWorkspaceTab("content");
     setIssueNavigation(request);
     showResumeEditor();
-  }
+  }, [navigatePage, switchWorkspaceTab, setActionError, t]);
 
-  function handleSaveLlmConfig(config: LlmConfig) {
+  const handleSaveLlmConfig = useCallback((config: LlmConfig) => {
     const validated = LlmConfigSchema.parse(config);
     try {
       localStorage.setItem(LLM_CONFIG_KEY, JSON.stringify(validated));
@@ -591,18 +963,19 @@ export function App() {
       );
     }
     setLlmConfig(validated);
-  }
+  }, [t]);
 
-  function openAgentWorkspace(job?: DrawerJobContext) {
+  const openAgentWorkspace = useCallback((job?: DrawerJobContext) => {
+    preloadWorkspacePage("agent");
     if (job) {
       setAgentDrawerJob(job);
       setAgentMode("advisor");
       setAgentNavigation(previous => ({ view: "job", id: (previous?.id ?? 0) + 1 }));
     }
     setPage("agent");
-  }
+  }, [setAgentMode, setPage]);
 
-  function openGrowthRequirement(job: DrawerJobContext, quote: string, itemId: string) {
+  const openGrowthRequirement = useCallback((job: DrawerJobContext, quote: string, itemId: string) => {
     setIsJdMatchOpen(false);
     setJdSelection(null);
     openAgentWorkspace(job);
@@ -611,31 +984,44 @@ export function App() {
       id: (previous?.id ?? 0) + 1,
       trainingRequirement: { quote, itemId, snapshotVersion: careerJobSnapshotVersion(job) },
     }));
-  }
+  }, [openAgentWorkspace]);
 
-  function openBackgroundWatch(selection?: ResumeDiscoverySelection) {
-    if (!doc || !activeResume || !projected || !effectiveFactBase) return;
+  const openBackgroundWatch = useCallback((selection?: ResumeDiscoverySelection) => {
+    const cur = docRef.current;
+    const view = cur?.resumeViews.find(item => item.id === cur.activeResumeId) ?? cur?.resumeViews[0];
+    if (!cur || !view) return;
+    const facts = resolveResumeFactBase(cur.factBase, view);
+    const resume = projectResume(cur.factBase, view);
     const defaults = selection
       ? resumeDiscoveryCriteria(selection.resume, selection.facts, selection.direction)
-      : resumeDiscoveryCriteria(projected, effectiveFactBase);
+      : resumeDiscoveryCriteria(resume, facts);
     setResumeDiscovery(undefined);
     setBackgroundWatch({
-      scopeKey: JSON.stringify([selection?.documentId ?? doc.documentId ?? "legacy", selection?.viewId ?? activeResume.id]),
-      name: selection?.name ?? (activeResume.name === "Default" ? t("我的简历", "My resume") : activeResume.name),
+      scopeKey: JSON.stringify([selection?.documentId ?? cur.documentId ?? "legacy", selection?.viewId ?? view.id]),
+      name: selection?.name ?? (view.name === "Default" ? t("我的简历", "My resume") : view.name),
       defaults,
     });
-  }
+  }, [t]);
 
-  function refreshJobRecommendations() {
+  const refreshJobRecommendations = useCallback(() => {
     const current = docRef.current;
     const view = current?.resumeViews.find(item => item.id === current.activeResumeId);
     if (current && view) {
       setJobRecommendation({ documentId: current.documentId!, factBase: resolveResumeFactBase(current.factBase, view), requestId: ++recommendationRequestRef.current });
     }
-  }
+  }, []);
 
-  function captureResumeTextSelection(event: SyntheticEvent) {
+  const captureResumeTextSelection = useCallback((event: SyntheticEvent) => {
+    if (event.type === "keyup" && !(event as unknown as KeyboardEvent).shiftKey) return;
     const target = event.target;
+    if (
+      target instanceof HTMLTextAreaElement ||
+      target instanceof HTMLInputElement ||
+      target instanceof HTMLButtonElement ||
+      target instanceof HTMLSelectElement
+    ) {
+      return;
+    }
     if (!(target instanceof Element) || !target.closest(".resume-workspace-body")) return;
     if (target.closest("textarea, input, button, select")) return;
     const text = window.getSelection()?.toString().trim();
@@ -649,22 +1035,366 @@ export function App() {
       sourceLabel: `简历 · ${label ?? (target.closest(".resume-preview-canvas") ? "预览内容" : "简历内容")}`,
       text,
     });
-  }
+  }, []);
 
-  function handleApplyCustomResume(payload: {
+  const handleApplyCustomResume = useCallback((payload: {
     acceptedProposals: MatchProposal[];
     customResumeName: string;
     targetJobTitle: string;
     targetCompany: string;
-  }) {
+  }) => {
     setActionError(
       t(
         `“${payload.customResumeName}”尚未保存。请在岗位定制任务中重新取证并逐句审阅。`,
         `“${payload.customResumeName}” is not saved. Use the evidence-backed tailoring task and review each change.`,
       ),
     );
+    navigatePage("agent");
+  }, [navigatePage, setActionError, t]);
+
+  const handleShellContent = useCallback(() => switchWorkspaceTab("content"), [switchWorkspaceTab]);
+  const handleShellNavigate = useCallback((next: typeof page) => {
+    commitPendingUpdate();
+    preloadWorkspacePage(next);
+    if (next === "resume") setWorkspaceTab("content");
+    setPage(next);
+  }, [commitPendingUpdate, setPage, setWorkspaceTab]);
+  const handleShellDesign = useCallback(() => {
+    commitPendingUpdate();
+    preloadDesktopTarget("resume-design");
+    setPage("resume");
+    setWorkspaceTab("design");
+    showResumeEditor();
+  }, [commitPendingUpdate, setPage, setWorkspaceTab]);
+  const handleOpenBackgroundWatch = useCallback(() => openBackgroundWatch(), [openBackgroundWatch]);
+  const handleSeedConsumed = useCallback(() => setOpportunitySeed(null), []);
+  const handleFocusOpportunityConsumed = useCallback(() => setFocusedOpportunityId(null), []);
+  const handleOpenJdModal = useCallback(() => {
+    commitPendingUpdate();
+    setIsJdMatchOpen(true);
+  }, [commitPendingUpdate]);
+  const handleOpenOpportunitySources = useCallback(() => navigatePage("opportunities"), [navigatePage]);
+  const handleOpenJobSearchBlank = useCallback(() => openJobSearch(), [openJobSearch]);
+  const handleOpenMicroApp = useCallback((app: Parameters<typeof emitShellEvent>[1]) => {
+    emitShellEvent("betterme:open-micro-app", app as never);
+  }, []);
+  const handleAnalyzeOpportunityRecord = useCallback(
+    (job: Parameters<typeof opportunityDecisionCareerJob>[0] & { location: { city?: string; region?: string }; salaryText?: string }) => {
+      openAgentWorkspace({
+        ...opportunityDecisionCareerJob(job),
+        location: [job.location.city, job.location.region].filter(Boolean).join(" · ") || undefined,
+        salary: job.salaryText || undefined,
+      });
+    },
+    [openAgentWorkspace],
+  );
+  const handleOpenOpportunityFromHome = useCallback(
+    (job: { id: string }) => {
+      setFocusedOpportunityId(job.id);
+      navigatePage("opportunities");
+    },
+    [navigatePage],
+  );
+  const handleOpenHomeResumeDiscovery = useCallback(() => {
+    navigatePage("resume");
+    openResumeDiscovery();
+  }, [navigatePage, openResumeDiscovery]);
+  const handleOpenHomeInventory = useCallback(() => {
+    navigatePage("resume");
+    openInventory();
+  }, [navigatePage]); // eslint-disable-line react-hooks/exhaustive-deps
+  const handleSaveAtlasOpportunity = useCallback(
+    (seed: OpportunitySeed) => {
+      setOpportunitySeed(seed);
+      navigatePage("opportunities");
+    },
+    [navigatePage],
+  );
+  const handleAnalyzeAtlasItem = useCallback(
+    (item: { jobTitle: string; company: string; text: string; url?: string; platform?: string }) => {
+      openAgentWorkspace({
+        title: item.jobTitle,
+        company: item.company,
+        description: item.text,
+        sourceUrl: item.url,
+        sourcePlatform: item.platform,
+      });
+    },
+    [openAgentWorkspace],
+  );
+  const handleOpenProjectUnderstanding = useCallback(() => {
+    preloadWorkspacePage("agent");
     setPage("agent");
-  }
+    setAgentMode("advisor");
+    setAgentNavigation(previous => ({ view: "handoff", id: (previous?.id ?? 0) + 1 }));
+  }, [setPage, setAgentMode]);
+  const handleActivateAgentAdvisor = useCallback(() => {
+    setPage("agent");
+    setAgentMode("advisor");
+    setIsAgentDrawerOpen(false);
+  }, [setPage, setAgentMode]);
+  const handleOpenConnectionsSettings = useCallback(() => openSystemSettings("connections"), []);
+  const handleNavigateBackToResumeContent = useCallback(() => {
+    navigatePage("resume");
+    switchWorkspaceTab("content");
+  }, [navigatePage, switchWorkspaceTab]);
+  const handleSaveAgentOpportunity = useCallback(
+    (job: DrawerJobContext) => {
+      setOpportunitySeed({
+        token: crypto.randomUUID(),
+        title: job.title,
+        company: job.company,
+        description: job.description,
+        sourceJobId: job.id,
+        sourceUrl: job.sourceUrl,
+        sourcePlatform: job.sourcePlatform,
+      });
+      navigatePage("opportunities");
+    },
+    [navigatePage],
+  );
+  const handleAnalyzeAutopilotJob = useCallback(
+    (job: {
+      id: string;
+      title: string;
+      company: string;
+      location: { city?: string; region?: string };
+      salaryText?: string;
+      description: string;
+      sourceUrl?: string;
+      sourcePlatform?: string;
+    }) => {
+      openAgentWorkspace({
+        id: job.id,
+        title: job.title,
+        company: job.company,
+        location: [job.location.city, job.location.region].filter(Boolean).join(" · ") || undefined,
+        salary: job.salaryText || undefined,
+        description: job.description,
+        sourceUrl: job.sourceUrl || undefined,
+        sourcePlatform: job.sourcePlatform,
+      });
+    },
+    [openAgentWorkspace],
+  );
+  const handleOpenHistory = useCallback(() => {
+    commitPendingUpdate();
+    setIsHistoryOpen(true);
+  }, [commitPendingUpdate]);
+  const handleOpenAiConfig = useCallback(() => setIsAiConfigOpen(true), []);
+  const handleOpenNetwork = useCallback(() => setIsNetworkSettingsOpen(true), []);
+  const handleCloseNetworkSettings = useCallback(() => setIsNetworkSettingsOpen(false), []);
+  const handleOpenSkillAtlas = useCallback(() => {
+    commitPendingUpdate();
+    setIsSkillAtlasOpen(true);
+  }, [commitPendingUpdate]);
+  const handleOpenTranslation = useCallback(() => {
+    commitPendingUpdate();
+    setIsTranslationOpen(true);
+  }, [commitPendingUpdate]);
+  const handleOpenAtsDiagnostics = useCallback(() => {
+    commitPendingUpdate();
+    setIsAtsDiagnosticsOpen(true);
+  }, [commitPendingUpdate]);
+  const handleOpenImportModal = useCallback(() => setIsImportModalOpen(true), []);
+  const handleTriggerRestoreFile = useCallback(() => fileInputRef.current?.click(), []);
+  const handleDismissIssue = useCallback(() => setIssueNavigation(null), []);
+  const handleSelectForResume = useCallback((job: DrawerJobContext) => {
+    const viewId = docRef.current?.activeResumeId;
+    if (viewId) setReplacementSelection({ viewId, job });
+    setJobRecommendation(null);
+    switchWorkspaceTab("content");
+    showResumeEditor();
+  }, [switchWorkspaceTab]);
+  const handleEditResumeFromRecs = useCallback(() => {
+    switchWorkspaceTab("content");
+    requestAnimationFrame(() => {
+      const panel = document.getElementById("resume-editor-panel");
+      panel?.scrollIntoView({ block: "start", behavior: "instant" });
+      panel?.focus({ preventScroll: true });
+    });
+  }, [switchWorkspaceTab]);
+  const handleDismissInventoryInviteToEditor = useCallback(() => {
+    setInventoryInvite(undefined);
+    switchWorkspaceTab("content");
+    showResumeEditor();
+  }, [switchWorkspaceTab]);
+  const handleStartImportedIntake = useCallback(() => {
+    const cur = docRef.current;
+    const view = cur?.resumeViews.find(item => item.id === cur.activeResumeId) ?? cur?.resumeViews[0];
+    if (!cur || !view) return;
+    const facts = resolveResumeFactBase(cur.factBase, view);
+    setImportedIntake({
+      token: ++importIntakeTokenRef.current,
+      documentId: cur.documentId ?? view.id,
+      fileName: facts.importSource?.fileName,
+    });
+  }, []);
+  const handleCopilotFocus = useCallback((source: WritingSource) => {
+    const target = source.targetRef;
+    navigatePage("resume");
+    switchWorkspaceTab("content");
+    setWritingFocus({
+      key: writingTargetKey(target),
+      locale: target.locale,
+      experienceId: target.kind === "claim_text" ? target.experienceId : undefined,
+      requestId: ++issueRequestIdRef.current,
+    });
+    previewFollowChannel.set({ anchor: target.kind === "claim_text" ? `claim:${target.claimId}` : "profile:headline", source: "focus" });
+  }, [navigatePage, switchWorkspaceTab, previewFollowChannel]);
+  const handleFocusTranslatedEditor = useCallback(() => {
+    switchWorkspaceTab("content");
+    setEditorTranslationSync({ requestId: ++issueRequestIdRef.current, mode: "bilingual", anchors: translationReveal?.anchors ?? [] });
+  }, [switchWorkspaceTab, translationReveal?.anchors]);
+  const handleSelectPreviewAnchor = useCallback((anchor: string) => {
+    switchWorkspaceTab("content");
+    setEditorFocusAnchor({ anchor, requestId: ++issueRequestIdRef.current });
+  }, [switchWorkspaceTab]);
+  const handleSelectResumeView = useCallback((nextId: string) => {
+    const current = docRef.current;
+    if (current) edit({ ...current, activeResumeId: nextId });
+  }, [edit]);
+  const handleImportedIntakeConsumed = useCallback(() => setImportedIntake(null), []);
+  const handleApplyRefactorDocument = useCallback((nextDoc: NonNullable<typeof doc>, label: string) => {
+    if (status.externalConflict) return false;
+    edit(nextDoc);
+    void protectEdit(label);
+    return true;
+  }, [status.externalConflict, edit, protectEdit]);
+  const handleJumpToAnchor = useCallback((anchor: string) => {
+    navigatePage("resume");
+    switchWorkspaceTab("content");
+    setEditorFocusAnchor({ anchor, requestId: ++issueRequestIdRef.current });
+  }, [navigatePage, switchWorkspaceTab]);
+  const handleNavigateGrowth = useCallback(() => {
+    preloadWorkspacePage("growth");
+    setMockInterviewTrainingSeed(undefined);
+    setPage("growth");
+  }, [setPage]);
+
+  const jobWatchControls = useMemo(
+    () => (
+      <Suspense fallback={null}>
+        <BackgroundJobWatchCenter
+          target={backgroundWatch}
+          onAnalyzeJob={openAgentWorkspace}
+          onCloseTarget={() => setBackgroundWatch(undefined)}
+          onOpenMap={() => {
+            setBackgroundWatch(undefined);
+            navigatePage("atlas");
+          }}
+        />
+      </Suspense>
+    ),
+    [backgroundWatch, openAgentWorkspace, navigatePage],
+  );
+
+  const avatarInitial = useMemo(
+    () => (bgDoc ? resolveUserAvatarInitial(bgDoc.factBase, currentPrincipal(), "我") : "我"),
+    [bgDoc],
+  );
+  const firstRunEligible =
+    page === "resume" &&
+    workspaceTab === "content" &&
+    !isAiConfigOpen &&
+    !isNetworkSettingsOpen &&
+    !isJdMatchOpen &&
+    !isAgentDrawerOpen &&
+    !isImportModalOpen &&
+    !isHistoryOpen &&
+    !isRestoring;
+
+  const handlePrepareFirstRun = useCallback(() => {
+    navigatePage("resume");
+    switchWorkspaceTab("content");
+    setIsMenuOpen(false);
+  }, [navigatePage, switchWorkspaceTab]);
+
+  const accountControls = useMemo(
+    () => (
+      <AccountControlsSlot
+        avatarInitial={avatarInitial}
+        eligible={firstRunEligible}
+        onPrepare={handlePrepareFirstRun}
+      />
+    ),
+    [avatarInitial, firstRunEligible, handlePrepareFirstRun],
+  );
+
+  const mac = isMacPlatform();
+  const commandItems = useMemo(
+    () =>
+      buildWorkspaceCommandItems({
+        open: isCommandPaletteOpen,
+        t,
+        shortcuts,
+        mac,
+        workspaceTab,
+        focused,
+        canUndo: isCommandPaletteOpen ? docUndo.peekCanUndo() : false,
+        canRedo: isCommandPaletteOpen ? docUndo.peekCanRedo() : false,
+        setPage: navigatePage,
+        setWorkspaceTab: switchWorkspaceTab,
+        setFocused,
+        openResumeDiscovery,
+        flush,
+        undoCurrent,
+        redoCurrent,
+        openHistory: handleOpenHistory,
+        openInventory,
+        openImportModal: handleOpenImportModal,
+        openSkillAtlas: handleOpenSkillAtlas,
+        exportInteractivePortfolio: handleExportInteractivePortfolio,
+        exportJsonResume: handleExportJsonResume,
+        openAtsDiagnostics: handleOpenAtsDiagnostics,
+        setTemplate,
+      }),
+    [
+      isCommandPaletteOpen,
+      t,
+      shortcuts,
+      mac,
+      workspaceTab,
+      focused,
+      setFocused,
+      docUndo,
+      navigatePage,
+      switchWorkspaceTab,
+      openResumeDiscovery,
+      flush,
+      undoCurrent,
+      redoCurrent,
+      handleOpenHistory,
+      openInventory,
+      handleOpenImportModal,
+      handleOpenSkillAtlas,
+      handleExportInteractivePortfolio,
+      handleExportJsonResume,
+      handleOpenAtsDiagnostics,
+      setTemplate,
+    ],
+  );
+
+  const careerTaskConfig = useMemo(
+    () => ({
+      workspaceKey: bgDoc?.documentId ?? "default",
+      sourceResumeId: bgActiveResume?.id ?? "default",
+      sourceResumeName: bgActiveResume?.name ?? "Default",
+      sourceFingerprint: careerSourceFingerprint,
+      onSave: handleSaveCareerTask,
+      onCommitFact: handleCommitCareerFact,
+      onReconcile: reconcileCareerWorkspace,
+    }),
+    [
+      bgDoc?.documentId,
+      bgActiveResume?.id,
+      bgActiveResume?.name,
+      careerSourceFingerprint,
+      handleSaveCareerTask,
+      handleCommitCareerFact,
+      reconcileCareerWorkspace,
+    ],
+  );
 
   if (ready && loadError && !doc) {
     const { rawOfficialRecovery, rawDraftRecovery, rawPreviousDraftRecovery } = status;
@@ -707,17 +1437,14 @@ export function App() {
     );
   }
 
-  if (!ready || !doc || !activeResume || !projected || !effectiveFactBase || !evidenceWorkspace) {
-    return (
-      <div className="studio-loading">
-        <Loader2 size={24} className="animate-spin" />
-        <span>{t("正在打开你的简历工作室…", "Opening your resume studio…")}</span>
-      </div>
-    );
+  if (!ready || !doc || !activeResume || !projected || !effectiveFactBase || !bgDoc || !bgActiveResume || !bgEffectiveFactBase || !evidenceWorkspace) {
+    return <StudioBootShell hint={t("正在打开你的简历工作室…", "Opening your resume studio…")} />;
   }
 
   const visibleFacts = effectiveFactBase;
-  const personalStatements = doc.factBase.personalStatements;
+  const previewFacts = bgEffectiveFactBase;
+  const previewResume = bgActiveResume;
+  const personalStatements = bgDoc.factBase.personalStatements;
   const autoSaveDescription = !autoSaveSettings.enabled
     ? t("自动保存已关闭", "Autosave is off")
     : autoSaveSettings.trigger === "enter"
@@ -727,203 +1454,131 @@ export function App() {
         : t(`停止输入 ${autoSaveSettings.delayMs / 1000} 秒后保存`, `Save after ${autoSaveSettings.delayMs / 1000} seconds of inactivity`);
   const saveShortcutLabel = formatShortcut(shortcuts.save);
   const cmdShortcutLabel = formatShortcut(shortcuts.commandPalette);
-  const mac = isMacPlatform();
 
-  const commandItems = buildWorkspaceCommandItems({
-    open: isCommandPaletteOpen,
-    t,
-    shortcuts,
-    mac,
-    workspaceTab,
-    focused,
-    canUndo: docUndo.canUndo,
-    canRedo: docUndo.canRedo,
-    setPage,
-    setWorkspaceTab,
-    setFocused,
-    openResumeDiscovery,
-    flush,
-    undoCurrent,
-    redoCurrent,
-    openHistory: () => setIsHistoryOpen(true),
-    openInventory,
-    openImportModal: () => setIsImportModalOpen(true),
-    openSkillAtlas: () => setIsSkillAtlasOpen(true),
-    exportInteractivePortfolio: handleExportInteractivePortfolio,
-    exportJsonResume: handleExportJsonResume,
-    openAtsDiagnostics: () => setIsAtsDiagnosticsOpen(true),
-    setTemplate,
-  });
+  const copilotActive =
+    deferredPage === "resume" &&
+    !inventoryOpen &&
+    !(inventoryInvite && inventoryInvite === doc.documentId) &&
+    workspaceTab === "content" &&
+    !isHistoryOpen &&
+    !isJdMatchOpen &&
+    !isImportModalOpen &&
+    !isAiConfigOpen &&
+    !isNetworkSettingsOpen &&
+    !isAgentDrawerOpen;
+
+  const hasOpenOverlay = Boolean(
+    inventoryOpen ||
+      isAiConfigOpen ||
+      resumeDiscovery ||
+      isJdMatchOpen ||
+      isImportModalOpen ||
+      isTranslationOpen ||
+      isHistoryOpen ||
+      isAgentDrawerOpen ||
+      navigationRecovery.error ||
+      agentCompanionReference ||
+      agentCompanionPrompt ||
+      importedIntake ||
+      jobSearch ||
+      isCommandPaletteOpen ||
+      isAtsDiagnosticsOpen ||
+      isSkillAtlasOpen,
+  );
+
+  const shouldMountHome = homeInitialized || deferredPage === "home";
+  const shouldMountResume = resumeInitialized || deferredPage === "resume";
+  const shouldMountOpportunities = opportunitiesInitialized || deferredPage === "opportunities";
+  const shouldMountAtlas = atlasInitialized || deferredPage === "atlas";
+  const shouldMountResources = resourcesInitialized || deferredPage === "resources";
+  const shouldMountGrowth = growthInitialized || deferredPage === "growth";
+  const shouldMountAutopilot = autopilotInitialized || deferredPage === "autopilot";
+  const shouldMountAgentAdvisor =
+    agentAdvisorInitialized || (deferredPage === "agent" && deferredAgentMode === "advisor");
+  const shouldMountAgentGrowth =
+    agentGrowthInitialized || (deferredPage === "agent" && deferredAgentMode === "growth");
+  const shouldMountStudio =
+    studioInitialized || (deferredPage === "agent" && deferredAgentMode === "studio");
+  const isCurrentWorkspacePendingMount =
+    (page === "home" && !shouldMountHome) ||
+    (page === "resume" && !shouldMountResume) ||
+    (page === "opportunities" && !shouldMountOpportunities) ||
+    (page === "atlas" && !shouldMountAtlas) ||
+    (page === "resources" && !shouldMountResources) ||
+    (page === "growth" && !shouldMountGrowth) ||
+    (page === "autopilot" && !shouldMountAutopilot);
 
   return (
-    <LocalAgentRuntimeProvider>
-      <BetterMeAgentProvider workspaceKey={doc.documentId ?? activeResume.id}>
-        <AgentSidebarProvider>
-          <DesktopShell
-            desktopTelemetry={desktopTelemetry}
-            jobWatchControls={
-              <Suspense fallback={null}>
-                <BackgroundJobWatchCenter
-                  target={backgroundWatch}
-                  onAnalyzeJob={openAgentWorkspace}
-                  onCloseTarget={() => setBackgroundWatch(undefined)}
-                  onOpenMap={() => {
-                    setBackgroundWatch(undefined);
-                    setPage("atlas");
-                  }}
-                />
-              </Suspense>
-            }
-            page={page}
-            resumeTab={workspaceTab}
-            focused={focused}
-            onContent={() => setWorkspaceTab("content")}
-            accountControls={
-              <FirstRunGuide
-                eligible={
-                  page === "resume" &&
-                  workspaceTab === "content" &&
-                  !isAiConfigOpen &&
-                  !isNetworkSettingsOpen &&
-                  !isJdMatchOpen &&
-                  !isAgentDrawerOpen &&
-                  !isImportModalOpen &&
-                  !isHistoryOpen &&
-                  !isRestoring
-                }
-                onPrepare={() => {
-                  setPage("resume");
-                  setWorkspaceTab("content");
-                  setIsMenuOpen(false);
-                }}
-                renderTrigger={start => (
-                  <WorkspaceMenu
-                    initial={resolveUserAvatarInitial(doc.factBase, currentPrincipal(), "我")}
-                    onGuide={start}
-                    onAiConfig={() => openSystemSettings("connections")}
-                  />
-                )}
-              />
-            }
-            onNavigate={next => {
-              if (next === "resume") setWorkspaceTab("content");
-              setPage(next);
-            }}
-            onDesign={() => {
-              setPage("resume");
-              setWorkspaceTab("design");
-              showResumeEditor();
-            }}
-            onHistory={() => setIsHistoryOpen(true)}
-            onAiConfig={() => setIsAiConfigOpen(true)}
-            onNetwork={() => setIsNetworkSettingsOpen(true)}
-          >
-            <div className="studio-app compact-chrome">
-              {page === "resume" && (
-                <Suspense fallback={null}>
-                  <ResumeThemeStyles />
-                </Suspense>
-              )}
+    <LocalAgentRuntimeProvider deferInitialProbe>
+      <BetterMeAgentProvider workspaceKey={doc.documentId ?? activeResume.id} deferInitialRouting>
+        <AgentSidebarProvider><DesktopShell desktopTelemetry={desktopTelemetry} factBase={previewFacts} jobWatchControls={jobWatchControls} page={page} resumeTab={workspaceTab} focused={focused} onContent={handleShellContent} accountControls={accountControls} onNavigate={handleShellNavigate} onDesign={handleShellDesign} onHistory={handleOpenHistory} onAiConfig={handleOpenAiConfig} onNetwork={handleOpenNetwork}><div className="studio-app compact-chrome">
               <AgentSourceBridge sources={agentSources} />
-              <Suspense fallback={null}>
-                <UnifiedCareerTaskSurface
-                  workspaceKey={doc.documentId ?? "default"}
-                  sourceResumeId={activeResume.id}
-                  sourceResumeName={activeResume.name}
-                  sourceFingerprint={careerSourceFingerprint}
-                  resumeFields={resumeEditContext}
-                  llmConfig={llmConfig}
-                  onSave={handleSaveCareerTask}
-                  onCommitFact={handleCommitCareerFact}
-                  onReconcile={reconcileCareerWorkspace}
-                />
-              </Suspense>
+              <DeferredCareerTaskSurface
+                workspaceKey={bgDoc.documentId ?? "default"}
+                sourceResumeId={previewResume.id}
+                sourceResumeName={previewResume.name}
+                sourceFingerprint={careerSourceFingerprint}
+                resumeFields={resumeEditContext}
+                llmConfig={llmConfig}
+                onSave={handleSaveCareerTask}
+                onCommitFact={handleCommitCareerFact}
+                onReconcile={reconcileCareerWorkspace}
+              />
               <input type="file" ref={fileInputRef} onChange={handleFileSelected} accept=".json" className="hidden" />
               <div className="studio-workspace">
                 {page !== "home" && page !== "resume" && page !== "agent" && page !== "atlas" && page !== "autopilot" && page !== "opportunities" && page !== "growth" && page !== "resources" && (
                   <header className="studio-header no-print">
-                    <AgentTopBarStatus
-                      config={llmConfig}
-                      active={false}
-                      onNavigateToAgent={() => setPage("agent")}
-                      onOpenAiConfig={() => openSystemSettings("connections")}
-                    />
-                  </header>
-                )}
-                {homeInitialized && (
-                  <div className="secondary-workspace no-print" hidden={page !== "home"}>
-                    <Suspense fallback={<div className="studio-loading"><Loader2 className="animate-spin" />{t("正在加载今日中枢…", "Loading continuity home…")}</div>}>
-                      <ContinuityHomeWorkspace
-                        active={page === "home"}
-                        factBase={visibleFacts}
-                        activeResume={activeResume}
-                        resumeCount={doc.resumeViews.length}
-                        issues={issues}
-                        onNavigate={next => {
-                          if (next === "resume") setWorkspaceTab("content");
-                          setPage(next);
-                        }}
-                        onOpenResumeDiscovery={() => {
-                          setPage("resume");
-                          openResumeDiscovery();
-                        }}
-                        onOpenJobSearch={() => openJobSearch()}
-                        onOpenInventory={() => {
-                          setPage("resume");
-                          openInventory();
-                        }}
-                        onOpenGrowthWorkshop={() => {
-                          setMockInterviewTrainingSeed(undefined);
-                          setPage("growth");
-                        }}
-                        onAnalyzeOpportunity={job =>
-                          openAgentWorkspace({
-                            ...opportunityDecisionCareerJob(job),
-                            location: [job.location.city, job.location.region].filter(Boolean).join(" · ") || undefined,
-                            salary: job.salaryText || undefined,
-                          })
-                        }
-                        onOpenOpportunity={job => {
-                          setFocusedOpportunityId(job.id);
-                          setPage("opportunities");
-                        }}
+                    <Suspense fallback={null}>
+                      <AgentTopBarStatus
+                        config={llmConfig}
+                        active={false}
+                        onNavigateToAgent={() => navigatePage("agent")}
+                        onOpenAiConfig={() => openSystemSettings("connections")}
                       />
                     </Suspense>
-                  </div>
+                  </header>
                 )}
-                <div className="resume-workspace-body" hidden={page !== "resume"} onMouseUpCapture={captureResumeTextSelection} onKeyUpCapture={captureResumeTextSelection}>
-                  {resumeSelectionReference && (
-                    <div className="no-print flex items-center gap-2 border-b border-emerald-200 bg-emerald-50 px-4 py-2 text-[11px] text-emerald-950">
-                      <MessageSquare size={14} className="shrink-0 text-emerald-700" />
-                      <span className="min-w-0 flex-1 truncate" title={resumeSelectionReference.text}>
-                        {t("已选中简历预览文字：", "Selected resume text: ")}
-                        {resumeSelectionReference.text}
-                      </span>
-                      <button
-                        type="button"
-                        className="rounded-lg bg-emerald-700 px-3 py-1.5 font-semibold text-white hover:bg-emerald-800"
-                        onClick={() => {
-                          setAgentCompanionReference(resumeSelectionReference);
-                          setResumeSelectionReference(null);
-                        }}
-                      >
-                        {t("向 Agent 提问", "Ask Agent")}
-                      </button>
-                      <button
-                        type="button"
-                        aria-label={t("关闭引用工具", "Dismiss quote action")}
-                        onClick={() => setResumeSelectionReference(null)}
-                        className="rounded p-1 text-emerald-700 hover:bg-emerald-100"
-                      >
-                        <X size={13} />
-                      </button>
-                    </div>
-                  )}
-                  <ResumeStudioHeader
+                {isCurrentWorkspacePendingMount && (
+                  <div className="secondary-workspace no-print" aria-busy="true" />
+                )}
+                {shouldMountHome && (
+                  <KeepAliveSlot
+                    active={page === "home"}
+                    childActive={deferredPage === "home"}
+                    className="secondary-workspace no-print"
+                  >
+                    <Suspense fallback={<div className="studio-loading"><Loader2 className="animate-spin" />{t("正在加载今日中枢…", "Loading continuity home…")}</div>}>
+                      <ContinuityHomeWorkspace
+                        active={deferredPage === "home"}
+                        factBase={previewFacts}
+                        activeResume={previewResume}
+                        resumeCount={bgDoc.resumeViews.length}
+                        issues={issues}
+                        onNavigate={handleShellNavigate}
+                        onOpenResumeDiscovery={handleOpenHomeResumeDiscovery}
+                        onOpenJobSearch={handleOpenJobSearchBlank}
+                        onOpenInventory={handleOpenHomeInventory}
+                        onOpenGrowthWorkshop={handleNavigateGrowth}
+                        onAnalyzeOpportunity={handleAnalyzeOpportunityRecord}
+                        onOpenOpportunity={handleOpenOpportunityFromHome}
+                      />
+                    </Suspense>
+                  </KeepAliveSlot>
+                )}
+                {shouldMountResume && (
+                  <ResumeStudioPane
+                    visible={page === "resume"}
+                    active={deferredPage === "resume"}
+                    workspaceTab={workspaceTab}
                     t={t}
                     doc={doc}
+                    liveDocStore={liveDocStore}
+                    docRef={docRef}
                     activeResume={activeResume}
                     visibleFacts={visibleFacts}
+                    previewFacts={previewFacts}
+                    previewResume={previewResume}
+                    projected={projected}
                     issues={issues}
                     issueNavigation={issueNavigation}
                     matchReadinessReason={matchReadiness?.reason}
@@ -931,407 +1586,220 @@ export function App() {
                     setAutoSaveSettings={setAutoSaveSettings}
                     autoSavePreferenceError={autoSavePreferenceError}
                     status={status}
+                    hasIncompleteDraft={hasIncompleteDraft}
+                    isRestoring={isRestoring}
+                    actionError={actionError}
+                    loadError={loadError}
                     focused={focused}
                     setFocused={setFocused}
                     llmConfig={llmConfig}
                     isMenuOpen={isMenuOpen}
                     setIsMenuOpen={setIsMenuOpen}
-                    onSelectResumeView={nextId => {
-                      const current = docRef.current;
-                      if (current) edit({ ...current, activeResumeId: nextId });
-                    }}
-                    onUpdateResume={updateResume}
-                    onEditDocument={edit}
-                    onFlush={() => void flush()}
-                    onNavigateToIssue={navigateToIssue}
-                    onConfirmMetric={(experienceId, claimId) => {
-                      updateFactBase({
-                        ...visibleFacts,
-                        experiences: visibleFacts.experiences.map(exp =>
-                          exp.id === experienceId
-                            ? {
-                                ...exp,
-                                claims: exp.claims.map(c => (c.id === claimId && c.metric ? { ...c, metric: { ...c.metric, confirmed: true } } : c)),
-                              }
-                            : exp,
-                        ),
-                      });
-                    }}
-                    onConfirmAllMetrics={() => {
-                      updateFactBase({
-                        ...visibleFacts,
-                        experiences: visibleFacts.experiences.map(exp => ({
-                          ...exp,
-                          claims: exp.claims.map(c => (c.metric ? { ...c, metric: { ...c.metric, confirmed: true } } : c)),
-                        })),
-                      });
-                    }}
-                    onSetResumeLocale={setResumeLocale}
-                    onOpenResumeDiscovery={() => openResumeDiscovery()}
-                    onOpenJobSearch={() => openJobSearch()}
-                    onOpenBackgroundWatch={() => openBackgroundWatch()}
-                    onOpenSkillAtlas={() => setIsSkillAtlasOpen(true)}
-                    onOpenInventory={openInventory}
-                    onOpenTranslation={() => setIsTranslationOpen(true)}
-                    onOpenAtsDiagnostics={() => setIsAtsDiagnosticsOpen(true)}
-                    onOpenHistory={() => setIsHistoryOpen(true)}
-                    onOpenImportModal={() => setIsImportModalOpen(true)}
-                    onRefreshJobRecommendations={refreshJobRecommendations}
-                    onExportBackup={handleExportBackup}
-                    onExportJsonResume={handleExportJsonResume}
-                    onExportInteractivePortfolio={() => void handleExportInteractivePortfolio()}
-                    onTriggerRestoreFile={() => fileInputRef.current?.click()}
-                    onDeleteResumeView={id => void deleteResumeView(id)}
-                    onResetDemo={() => void resetDemo()}
-                    onSetPage={setPage}
+                    resumeSelectionReference={resumeSelectionReference}
+                    setResumeSelectionReference={setResumeSelectionReference}
+                    setAgentCompanionReference={setAgentCompanionReference}
+                    captureResumeTextSelection={captureResumeTextSelection}
+                    inventoryInvite={inventoryInvite}
+                    setInventoryInvite={setInventoryInvite}
+                    onStartImportedIntake={handleStartImportedIntake}
+                    jobRecommendation={jobRecommendation}
+                    setJobRecommendation={setJobRecommendation}
+                    editorJob={editorJob}
+                    careerSourceFingerprint={careerSourceFingerprint}
+                    editionReadback={editionReadback}
+                    checkReplacementReadback={checkReplacementReadback}
+                    saveReplacementEdition={saveReplacementEdition}
+                    editorTranslationSync={editorTranslationSync}
+                    writingFocus={writingFocus}
+                    editorFocusAnchor={editorFocusAnchor}
+                    copilotSources={copilotSources}
+                    inventoryOpen={inventoryOpen}
+                    currentInventorySession={currentInventory?.session}
+                    inventoryWriting={inventoryWriting}
+                    editorialFindings={editorialFindings}
+                    agentDrawerJob={agentDrawerJob}
+                    copilotActive={copilotActive}
+                    targetJdText={targetJdText}
+                    translationReveal={translationReveal}
+                    dismissTranslationReveal={dismissTranslationReveal}
+                    previewFollowChannel={previewFollowChannel}
+                    handlePreviewTargetChange={handlePreviewTargetChange}
+                    onDismissIssue={handleDismissIssue}
+                    edit={edit}
+                    updateFactBase={updateFactBase}
+                    updateResume={updateResume}
+                    updateStyles={updateStyles}
+                    setResumeLocale={setResumeLocale}
+                    setTemplate={setTemplate}
+                    flush={flush}
+                    navigateToIssue={navigateToIssue}
+                    openResumeDiscovery={openResumeDiscovery}
+                    openJobSearch={openJobSearch}
+                    openBackgroundWatch={handleOpenBackgroundWatch}
+                    openSkillAtlas={handleOpenSkillAtlas}
+                    openInventory={openInventory}
+                    openTranslation={handleOpenTranslation}
+                    openAtsDiagnostics={handleOpenAtsDiagnostics}
+                    openHistory={handleOpenHistory}
+                    openImportModal={handleOpenImportModal}
+                    refreshJobRecommendations={refreshJobRecommendations}
+                    handleExportBackup={handleExportBackup}
+                    handleExportJsonResume={handleExportJsonResume}
+                    handleExportInteractivePortfolio={handleExportInteractivePortfolio}
+                    onTriggerRestoreFile={handleTriggerRestoreFile}
+                    deleteResumeView={deleteResumeView}
+                    resetDemo={resetDemo}
+                    setPage={navigatePage}
+                    onOpenAtlas={() => setPage("atlas")}
+                    openAgentWorkspace={openAgentWorkspace}
+                    onSelectForResume={handleSelectForResume}
+                    onEditResumeFromRecs={handleEditResumeFromRecs}
+                    onDismissInventoryInviteToEditor={handleDismissInventoryInviteToEditor}
+                    handleApplyWritingProposal={handleApplyWritingProposal}
+                    onCopilotFocus={handleCopilotFocus}
+                    onFocusTranslatedEditor={handleFocusTranslatedEditor}
+                    onSelectPreviewAnchor={handleSelectPreviewAnchor}
+                    onDownloadRawJson={downloadJson}
                   />
-                  <div className="studio-notices no-print">
-                    {(status.kind === "error" ||
-                      (status.kind === "draft" && hasIncompleteDraft) ||
-                      status.historyError ||
-                      isRestoring ||
-                      actionError ||
-                      status.rawDraftRecovery ||
-                      status.rawOfficialRecovery ||
-                      status.rawPreviousDraftRecovery ||
-                      loadError) && (
-                      <div className={`persistence-notice ${status.kind === "error" ? "error" : ""}`} role="status" aria-live="polite">
-                        <span>
-                          {isRestoring ? t("正在读取备份，继续编辑会取消本次恢复。", "Reading backup. Continuing to edit will cancel this restoration.") : actionError || loadError || status.message}
-                          {status.historyError && ` ${status.historyError}`}
-                        </span>
-                        <div>
-                          {status.kind === "error" && <button onClick={() => void flush()}>{t("重试保存", "Retry save")}</button>}
-                          {status.rawDraftRecovery && <button onClick={() => downloadJson(status.rawDraftRecovery!, "better-me-draft-recovery.json")}>{t("下载原始草稿", "Download original draft")}</button>}
-                          <button onClick={handleExportBackup}>{t("下载备份", "Download backup")}</button>
-                          {status.rawOfficialRecovery && <button onClick={() => downloadJson(status.rawOfficialRecovery!, "better-me-backup-recovery.json")}>{t("下载原始文档", "Download original document")}</button>}
-                          {status.rawPreviousDraftRecovery && <button onClick={() => downloadJson(status.rawPreviousDraftRecovery!, "better-me-draft-before-switch.json")}>{t("下载切换前草稿", "Download pre-switch draft")}</button>}
-                        </div>
-                      </div>
-                    )}
-                    {inventoryInvite && inventoryInvite === doc.documentId && (
-                      <section className="iv-invite" aria-label={t("导入后的下一步", "Next step after import")}>
-                        <div className="iv-invite-copy">
-                          <span className="iv-invite-badge" aria-hidden="true">
-                            <Sparkles size={12} />
-                            <span>{t("导入完成", "Draft imported")}</span>
-                          </span>
-                          <strong>{t("旧稿导入好了。这之后，有哪些变化？", "Your resume draft is imported. What has changed since then?")}</strong>
-                          <p className="iv-invite-desc">
-                            {t("花 2 分钟快速盘点近期新项目、职责升级或关键成果，先选准素材再动笔更省力。", "Take 2 minutes to review recent projects, milestones, or impact before editing.")}
-                          </p>
-                        </div>
-                        <div className="iv-invite-actions">
-                          <button type="button" className="iv-primary" onClick={openInventory}>
-                            <span>{t("一起盘点最近的变化", "Review recent changes")}</span>
-                            <ArrowRight size={15} className="iv-primary-arrow" aria-hidden="true" />
-                          </button>
-                          <button type="button" className="iv-secondary" onClick={() => { setInventoryInvite(undefined); setWorkspaceTab("content"); showResumeEditor(); }}>
-                            {t("直接进入编辑", "Go to editor")}
-                          </button>
-                        </div>
-                      </section>
-                    )}
-                    {visibleFacts.importSource && (
-                      <Suspense fallback={null}>
-                        <ImportSourceReview source={visibleFacts.importSource} factBase={visibleFacts} onUpdateFactBase={updateFactBase} />
-                      </Suspense>
-                    )}
-                    {jobRecommendation && jobRecommendation.documentId === doc.documentId && (
-                      <Suspense fallback={<div className="persistence-notice" role="status">{t("正在打开岗位推荐…", "Opening job recommendations…")}</div>}>
-                        <ResumeJobRecommendations
-                          evidenceLinks={doc.requirementEvidence}
-                          key={jobRecommendation.documentId}
-                          factBase={jobRecommendation.factBase}
-                          currentFactBase={visibleFacts}
-                          requestId={jobRecommendation.requestId}
-                          onRefresh={refreshJobRecommendations}
-                          onClose={() => setJobRecommendation(null)}
-                          onOpenAtlas={() => setPage("atlas")}
-                          onDiscoverOfficialJobs={openResumeDiscovery}
-                          onAnalyze={openAgentWorkspace}
-                          onSelectForResume={job => {
-                            setReplacementSelection({ viewId: activeResume.id, job });
-                            setJobRecommendation(null);
-                            setWorkspaceTab("content");
-                            showResumeEditor();
-                          }}
-                          onEditResume={() => {
-                            setWorkspaceTab("content");
-                            requestAnimationFrame(() => {
-                              const panel = document.getElementById("resume-editor-panel");
-                              panel?.scrollIntoView({ block: "start", behavior: "instant" });
-                              panel?.focus({ preventScroll: true });
-                            });
-                          }}
-                        />
-                      </Suspense>
-                    )}
-                  </div>
-                  <ResizableWorkspace>
-                    <div id="resume-editor-panel" tabIndex={-1} data-onboarding="editor" className="studio-editor-pane no-print">
-                      <div id="content-panel" role="tabpanel" className="studio-panel-slot" hidden={workspaceTab !== "content"}>
-                        {page === "resume" && workspaceTab === "content" && (
-                          <Suspense fallback={null}>
-                            <ResumeReplacementEditor
-                              key={JSON.stringify([doc.documentId, activeResume.id, editorJob && careerJobSnapshotVersion(editorJob)])}
-                              facts={visibleFacts}
-                              view={activeResume}
-                              projected={projected}
-                              fingerprint={careerSourceFingerprint}
-                              initialJob={editorJob}
-                              onCheckReadback={() => void checkReplacementReadback()}
-                              readback={
-                                editionReadback &&
-                                !editionReadback.identitySignal.aborted &&
-                                editionReadback.workspaceKey === (doc.documentId ?? "default") &&
-                                (activeResume.id === editionReadback.editionId || activeResume.id === editionReadback.receipt.sourceResumeId)
-                                  ? editionReadback
-                                  : undefined
-                              }
-                              workspaceKey={doc.documentId ?? "default"}
-                              config={llmConfig}
-                              onSave={saveReplacementEdition}
-                            />
-                          </Suspense>
-                        )}
-                        <FactEditor
-                          translationSync={editorTranslationSync}
-                          writingFocus={writingFocus}
-                          focusAnchor={editorFocusAnchor}
-                          factBase={visibleFacts}
-                          onChange={updateFactBase}
-                          onAskAgentReference={reference => setAgentCompanionReference(reference)}
-                          textStyles={activeResume.textStyles}
-                          onTextStylesChange={updateStyles}
-                          onPreviewTargetChange={handlePreviewTargetChange}
-                          issueNavigation={issueNavigation}
-                          onDismissIssue={() => setIssueNavigation(null)}
-                        />
-                      </div>
-                      <div id="design-panel" role="tabpanel" className="studio-panel-slot" hidden={workspaceTab !== "design"}>
-                        <Suspense fallback={null}>
-                          <ResumeDesignPanel view={activeResume} factBase={visibleFacts} onChange={updateResume} />
-                        </Suspense>
-                      </div>
-                    </div>
-                    <div id="resume-preview-panel" className="studio-preview-pane">
-                      <ResumeWritingCopilot
-                        key={`${doc.documentId ?? "legacy"}:${activeResume.id}:${activeResume.targetJdId ?? ""}`}
-                        sessionKey={`${doc.documentId ?? "legacy"}:${activeResume.id}:${activeResume.targetJdId ?? ""}`}
-                        isolatedResumeId={activeResume.isolatedFactBase ? activeResume.id : undefined}
-                        sources={copilotSources}
-                        inventorySession={currentInventory?.session}
-                        inventoryControl={inventoryWriting}
-                        editorialFindings={editorialFindings}
-                        config={llmConfig}
-                        careerTask={{ sourceResumeId: activeResume.id, sourceFingerprint: careerSourceFingerprint, job: agentDrawerJob }}
-                        active={
-                          page === "resume" &&
-                          !inventoryOpen &&
-                          !(inventoryInvite && inventoryInvite === doc.documentId) &&
-                          workspaceTab === "content" &&
-                          !isHistoryOpen &&
-                          !isJdMatchOpen &&
-                          !isImportModalOpen &&
-                          !isAiConfigOpen &&
-                          !isNetworkSettingsOpen &&
-                          !isAgentDrawerOpen
-                        }
-                        onApply={handleApplyWritingProposal}
-                        onFocus={source => {
-                          const target = source.targetRef;
-                          setPage("resume");
-                          setWorkspaceTab("content");
-                          setWritingFocus({
-                            key: writingTargetKey(target),
-                            locale: target.locale,
-                            experienceId: target.kind === "claim_text" ? target.experienceId : undefined,
-                            requestId: ++issueRequestIdRef.current,
-                          });
-                          previewFollowChannel.set({ anchor: target.kind === "claim_text" ? `claim:${target.claimId}` : "profile:headline", source: "focus" });
-                        }}
-                      >
-                        <ResumePreview
-                          resume={projected}
-                          view={activeResume}
-                          factBase={visibleFacts}
-                          targetJdText={targetJdText}
-                          onViewChange={updateResume}
-                          onOpenTranslation={() => setIsTranslationOpen(true)}
-                          translationReveal={translationReveal}
-                          onDismissTranslationReveal={dismissTranslationReveal}
-                          onFocusTranslatedEditor={() => {
-                            setWorkspaceTab("content");
-                            setEditorTranslationSync({ requestId: ++issueRequestIdRef.current, mode: "bilingual", anchors: translationReveal?.anchors ?? [] });
-                          }}
-                          onTemplateChange={setTemplate}
-                          followChannel={workspaceTab === "content" ? previewFollowChannel : null}
-                          onSelectAnchor={anchor => {
-                            setWorkspaceTab("content");
-                            setEditorFocusAnchor({ anchor, requestId: ++issueRequestIdRef.current });
-                          }}
-                          onOpenAtsDiagnostics={() => setIsAtsDiagnosticsOpen(true)}
-                        />
-                      </ResumeWritingCopilot>
-                    </div>
-                  </ResizableWorkspace>
-                </div>
-                {opportunitiesInitialized && (
-                  <div className="secondary-workspace no-print" hidden={page !== "opportunities"}>
+                )}
+                {shouldMountOpportunities && (
+                  <KeepAliveSlot
+                    active={page === "opportunities"}
+                    childActive={deferredPage === "opportunities"}
+                    className="secondary-workspace no-print"
+                  >
                     <Suspense fallback={<div className="studio-loading"><Loader2 className="animate-spin" />{t("正在加载机会工作区…", "Loading opportunity workspace…")}</div>}>
                       <OpportunityWorkspace
                         seed={opportunitySeed}
-                        onSeedConsumed={() => setOpportunitySeed(null)}
+                        onSeedConsumed={handleSeedConsumed}
                         focusOpportunityId={focusedOpportunityId}
-                        onFocusOpportunityConsumed={() => setFocusedOpportunityId(null)}
+                        onFocusOpportunityConsumed={handleFocusOpportunityConsumed}
                         linkedResumeNames={linkedResumeNames}
                         getCurrentResumeMaterial={currentResumeMaterial}
                         getDecisionEvidence={currentOpportunityDecisionEvidence}
                         getDecisionContext={currentOpportunityDecisionContext}
-                        onOpenJd={() => setIsJdMatchOpen(true)}
-                        onOpenNetworkSettings={() => setIsNetworkSettingsOpen(true)}
+                        onOpenJd={handleOpenJdModal}
+                        onOpenNetworkSettings={handleOpenNetwork}
                         onCreateResume={createJobResume}
-                        onAnalyze={job => {
-                          openAgentWorkspace({
-                            ...opportunityDecisionCareerJob(job),
-                            location: [job.location.city, job.location.region].filter(Boolean).join(" · ") || undefined,
-                            salary: job.salaryText || undefined,
-                          });
-                        }}
+                        onAnalyze={handleAnalyzeOpportunityRecord}
                       />
                     </Suspense>
-                  </div>
+                  </KeepAliveSlot>
                 )}
-                {atlasInitialized && (
-                  <div className="secondary-workspace no-print" hidden={page !== "atlas"}>
+                {shouldMountAtlas && (
+                  <KeepAliveSlot
+                    active={page === "atlas"}
+                    childActive={deferredPage === "atlas"}
+                    className="secondary-workspace no-print"
+                  >
                     <Suspense fallback={<div className="studio-loading"><Loader2 className="animate-spin" />{t("正在加载岗位地图…", "Loading opportunity atlas…")}</div>}>
                       <AtlasWorkspace
-                        onOpenJobSearch={() => openJobSearch()}
+                        onOpenJobSearch={handleOpenJobSearchBlank}
                         resume={projected}
-                        factBase={visibleFacts}
-                        resumeIdentity={JSON.stringify([doc.documentId, activeResume.id])}
+                        factBase={previewFacts}
+                        resumeIdentity={JSON.stringify([bgDoc.documentId, previewResume.id])}
                         agentConfig={llmConfig}
                         onAskAgentAboutHarvest={setAgentCompanionPrompt}
-                        onOpenOpportunitySources={() => setPage("opportunities")}
-                        active={page === "atlas"}
-                        onSaveOpportunity={seed => {
-                          setOpportunitySeed(seed);
-                          setPage("opportunities");
-                        }}
-                        onAnalyze={item => {
-                          openAgentWorkspace({ title: item.jobTitle, company: item.company, description: item.text, sourceUrl: item.url, sourcePlatform: item.platform });
-                        }}
+                        onOpenOpportunitySources={handleOpenOpportunitySources}
+                        active={deferredPage === "atlas"}
+                        onSaveOpportunity={handleSaveAtlasOpportunity}
+                        onAnalyze={handleAnalyzeAtlasItem}
                       />
                     </Suspense>
-                  </div>
+                  </KeepAliveSlot>
                 )}
-                {resourcesInitialized && (
-                  <div className="secondary-workspace no-print" hidden={page !== "resources"}>
+                {shouldMountResources && (
+                  <KeepAliveSlot
+                    active={page === "resources"}
+                    childActive={deferredPage === "resources"}
+                    className="secondary-workspace no-print"
+                  >
                     <Suspense fallback={<div className="studio-loading"><Loader2 className="animate-spin" />{t("正在加载知识中心…", "Loading knowledge hub…")}</div>}>
                       <KnowledgeHubWorkspace
-                        onOpenProjectUnderstanding={() => {
-                          setPage("agent");
-                          setAgentMode("advisor");
-                          setAgentNavigation(previous => ({ view: "handoff", id: (previous?.id ?? 0) + 1 }));
-                        }}
-                        onOpenGrowthMaterials={() => {
-                          setMockInterviewTrainingSeed(undefined);
-                          setPage("growth");
-                        }}
+                        onOpenProjectUnderstanding={handleOpenProjectUnderstanding}
+                        onOpenGrowthMaterials={handleNavigateGrowth}
                       />
                     </Suspense>
-                  </div>
+                  </KeepAliveSlot>
                 )}
-                {growthInitialized && (
-                  <div className="secondary-workspace no-print" hidden={page !== "growth"}>
+                {shouldMountGrowth && (
+                  <KeepAliveSlot
+                    active={page === "growth"}
+                    childActive={deferredPage === "growth"}
+                    className="secondary-workspace no-print"
+                  >
                     <Suspense fallback={<div className="studio-loading"><Loader2 className="animate-spin" />{t("正在打开成长工坊…", "Opening growth studio…")}</div>}>
                       <GrowthJourneyWorkspace cloudConfig={llmConfig} mockInterviewSeed={mockInterviewTrainingSeed} />
                     </Suspense>
-                  </div>
+                  </KeepAliveSlot>
                 )}
                 <div className="secondary-workspace no-print" hidden={page !== "agent"}>
                   {agentMode !== "advisor" && (
-                    <AgentTaskNavigation
-                      active={agentMode}
-                      onOpenArea={openAgentArea}
-                      onSelect={view => {
-                        setAgentNavigation(previous => ({ view, id: (previous?.id ?? 0) + 1 }));
-                        setAgentMode("advisor");
-                      }}
-                      onBack={() => {
-                        setPage("resume");
-                        setWorkspaceTab("content");
-                      }}
-                    />
+                    <Suspense fallback={null}>
+                      <AgentTaskNavigation
+                        active={agentMode}
+                        onOpenArea={openAgentArea}
+                        onSelect={view => {
+                          setAgentNavigation(previous => ({ view, id: (previous?.id ?? 0) + 1 }));
+                          setAgentMode("advisor");
+                        }}
+                        onBack={handleNavigateBackToResumeContent}
+                      />
+                    </Suspense>
                   )}
-                  {agentAdvisorInitialized && (
-                    <div className="cs-advisor-slot" hidden={agentMode !== "advisor"}>
+                  {shouldMountAgentAdvisor && (
+                    <KeepAliveSlot
+                      active={page === "agent" && agentMode === "advisor"}
+                      childActive={deferredPage === "agent" && deferredAgentMode === "advisor"}
+                      className="cs-advisor-slot"
+                    >
                       <Suspense fallback={<div className="studio-loading"><Loader2 className="animate-spin" />{t("正在加载 AI 职业顾问…", "Loading AI career advisor…")}</div>}>
                         <AgentWorkspace
                           onOpenJobSearch={openJobSearch}
                           evidenceWorkspace={evidenceWorkspace}
                           navigationRequest={agentNavigation}
                           onOpenArea={openAgentArea}
-                          workspaceKey={activeResume?.id ?? "default"}
-                          active={page === "agent" && agentMode === "advisor"}
-                          onActivate={() => {
-                            setPage("agent");
-                            setAgentMode("advisor");
-                            setIsAgentDrawerOpen(false);
-                          }}
+                          workspaceKey={previewResume.id ?? "default"}
+                          active={deferredPage === "agent" && deferredAgentMode === "advisor"}
+                          onActivate={handleActivateAgentAdvisor}
                           job={agentDrawerJob}
                           resume={projected}
                           personalStatements={personalStatements}
                           resumeEditContext={resumeEditContext}
-                          careerTaskConfig={{
-                            workspaceKey: doc.documentId ?? "default",
-                            sourceResumeId: activeResume.id,
-                            sourceResumeName: activeResume.name,
-                            sourceFingerprint: careerSourceFingerprint,
-                            onSave: handleSaveCareerTask,
-                            onCommitFact: handleCommitCareerFact,
-                            onReconcile: reconcileCareerWorkspace,
-                          }}
+                          careerTaskConfig={careerTaskConfig}
                           onApplyResumeProposal={handleApplyResumeProposal}
                           onPracticeFromInterviewAnswer={openPracticeFromInterviewAnswer}
                           llmConfig={llmConfig}
-                          onOpenConfig={() => openSystemSettings("connections")}
-                          onNavigateToResume={() => {
-                            setPage("resume");
-                            setWorkspaceTab("content");
-                          }}
+                          onOpenConfig={handleOpenConnectionsSettings}
+                          onNavigateToResume={handleNavigateBackToResumeContent}
                           onApplyToResume={handleApplyCustomResume}
-                          onSaveOpportunity={job => {
-                            setOpportunitySeed({
-                              token: crypto.randomUUID(),
-                              title: job.title,
-                              company: job.company,
-                              description: job.description,
-                              sourceJobId: job.id,
-                              sourceUrl: job.sourceUrl,
-                              sourcePlatform: job.sourcePlatform,
-                            });
-                            setPage("opportunities");
-                          }}
+                          onSaveOpportunity={handleSaveAgentOpportunity}
                         />
                       </Suspense>
-                    </div>
+                    </KeepAliveSlot>
                   )}
-                  <div className="cs-growth-slot" hidden={agentMode !== "growth"}>
-                    {page === "agent" && agentMode === "growth" && (
+                  <KeepAliveSlot
+                    active={page === "agent" && agentMode === "growth"}
+                    childActive={deferredPage === "agent" && deferredAgentMode === "growth"}
+                    className="cs-growth-slot"
+                  >
+                    {shouldMountAgentGrowth && (
                       <Suspense fallback={<div className="studio-loading"><Loader2 className="animate-spin" />{t("正在读取成长记录…", "Loading learning records…")}</div>}>
                         <GrowthJourneyWorkspace cloudConfig={llmConfig} mockInterviewSeed={mockInterviewTrainingSeed} />
                       </Suspense>
                     )}
-                  </div>
-                  {studioInitialized && (
-                    <div className="cs-studio-slot" hidden={agentMode !== "studio"}>
+                  </KeepAliveSlot>
+                  {shouldMountStudio && (
+                    <KeepAliveSlot
+                      active={page === "agent" && agentMode === "studio"}
+                      childActive={deferredPage === "agent" && deferredAgentMode === "studio"}
+                      className="cs-studio-slot"
+                    >
                       <Suspense fallback={<div className="studio-loading"><Loader2 className="animate-spin" />{t("正在加载证据工作台…", "Loading the evidence workspace…")}</div>}>
                         <CareerStudioWorkspace
-                          active={page === "agent" && agentMode === "studio"}
-                          workspaceKey={doc.documentId ?? "default"}
-                          resumeId={activeResume.id}
+                          active={deferredPage === "agent" && deferredAgentMode === "studio"}
+                          workspaceKey={bgDoc.documentId ?? "default"}
+                          resumeId={previewResume.id}
                           sourceFingerprint={careerSourceFingerprint ?? ""}
                           resume={projected}
                           resumeEditContext={resumeEditContext}
@@ -1340,34 +1808,28 @@ export function App() {
                           onAdoptEvidence={handleStudioEvidence}
                         />
                       </Suspense>
-                    </div>
+                    </KeepAliveSlot>
                   )}
                 </div>
-                {autopilotInitialized && (
-                  <div className="secondary-workspace no-print" hidden={page !== "autopilot"}>
+                {shouldMountAutopilot && (
+                  <KeepAliveSlot
+                    active={page === "autopilot"}
+                    childActive={deferredPage === "autopilot"}
+                    className="secondary-workspace no-print"
+                  >
                     <Suspense fallback={<div className="studio-loading"><Loader2 className="animate-spin" />{t("正在加载 Autopilot 工坊…", "Loading Autopilot Studio…")}</div>}>
                       <AutopilotStudioWorkspace
-                        active={page === "autopilot"}
-                        factBase={visibleFacts}
+                        active={deferredPage === "autopilot"}
+                        llmConfig={llmConfig}
+                        factBase={previewFacts}
                         resume={projected}
-                        onOpenMicroApp={app => emitShellEvent("betterme:open-micro-app", app)}
-                        onOpenOpportunitySources={() => setPage("opportunities")}
-                        onOpenOpportunity={() => setPage("opportunities")}
-                        onAnalyzeOpportunity={job =>
-                          openAgentWorkspace({
-                            id: job.id,
-                            title: job.title,
-                            company: job.company,
-                            location: [job.location.city, job.location.region].filter(Boolean).join(" · ") || undefined,
-                            salary: job.salaryText || undefined,
-                            description: job.description,
-                            sourceUrl: job.sourceUrl || undefined,
-                            sourcePlatform: job.sourcePlatform,
-                          })
-                        }
+                        onOpenMicroApp={handleOpenMicroApp}
+                        onOpenOpportunitySources={handleOpenOpportunitySources}
+                        onOpenOpportunity={handleOpenOpportunitySources}
+                        onAnalyzeOpportunity={handleAnalyzeAutopilotJob}
                       />
                     </Suspense>
-                  </div>
+                  </KeepAliveSlot>
                 )}
                 <footer className="studio-footer no-print">
                   <span>
@@ -1396,89 +1858,100 @@ export function App() {
               </div>
             </div>
           </DesktopShell>
-          <GlobalWorkspaceOverlays
-            t={t}
-            page={page}
-            setPage={setPage}
-            setWorkspaceTab={setWorkspaceTab}
-            doc={doc}
-            docRef={docRef}
-            activeResume={activeResume}
-            visibleFacts={visibleFacts}
-            projected={projected}
-            personalStatements={personalStatements}
-            llmConfig={llmConfig}
-            onSaveLlmConfig={handleSaveLlmConfig}
-            evidenceWorkspace={evidenceWorkspace}
-            openGrowthRequirement={openGrowthRequirement}
-            isNetworkSettingsOpen={isNetworkSettingsOpen}
-            setIsNetworkSettingsOpen={setIsNetworkSettingsOpen}
-            inventoryOpen={inventoryOpen}
-            setInventoryOpen={setInventoryOpen}
-            inventoryMaterial={inventoryMaterial}
-            inventoryFields={inventoryFields}
-            assertInventorySource={assertInventorySource}
-            inventoryWriting={inventoryWriting}
-            setInventoryReview={setInventoryReview}
-            isAiConfigOpen={isAiConfigOpen}
-            setIsAiConfigOpen={setIsAiConfigOpen}
-            resumeDiscovery={resumeDiscovery}
-            setResumeDiscovery={setResumeDiscovery}
-            openBackgroundWatch={openBackgroundWatch}
-            jobRecommendationDocumentId={jobRecommendation?.documentId}
-            refreshJobRecommendations={refreshJobRecommendations}
-            isJdMatchOpen={isJdMatchOpen}
-            setIsJdMatchOpen={setIsJdMatchOpen}
-            jdSelection={jdSelection}
-            setJdSelection={setJdSelection}
-            setOpportunitySeed={setOpportunitySeed}
-            editResumeForMatching={editResumeForMatching}
-            isImportModalOpen={isImportModalOpen}
-            setIsImportModalOpen={setIsImportModalOpen}
-            onImportResumeSuccess={handleImportResumeSuccess}
-            isTranslationOpen={isTranslationOpen}
-            setIsTranslationOpen={setIsTranslationOpen}
-            restoreOperationRef={restoreOperationRef}
-            adoptEnglishTranslation={adoptEnglishTranslation}
-            isHistoryOpen={isHistoryOpen}
-            setIsHistoryOpen={setIsHistoryOpen}
-            history={history}
-            persistenceStatus={status}
-            checkpoint={checkpoint}
-            restoreVersion={restoreVersion}
-            restoreVersionField={restoreVersionField}
-            isAgentDrawerOpen={isAgentDrawerOpen}
-            setIsAgentDrawerOpen={setIsAgentDrawerOpen}
-            agentDrawerJob={agentDrawerJob}
-            handleApplyCustomResume={handleApplyCustomResume}
-            navigationRecovery={navigationRecovery}
-            openJobSearch={openJobSearch}
-            agentCompanionReference={agentCompanionReference}
-            setAgentCompanionReference={setAgentCompanionReference}
-            agentCompanionPrompt={agentCompanionPrompt}
-            setAgentCompanionPrompt={setAgentCompanionPrompt}
-            jobSearch={jobSearch}
-            setJobSearch={setJobSearch}
-            setBackgroundWatch={setBackgroundWatch}
-            isCommandPaletteOpen={isCommandPaletteOpen}
-            setIsCommandPaletteOpen={setIsCommandPaletteOpen}
-            commandItems={commandItems}
-            isAtsDiagnosticsOpen={isAtsDiagnosticsOpen}
-            setIsAtsDiagnosticsOpen={setIsAtsDiagnosticsOpen}
-            isSkillAtlasOpen={isSkillAtlasOpen}
-            setIsSkillAtlasOpen={setIsSkillAtlasOpen}
-            updateResume={updateResume}
-            handleExportInteractivePortfolio={handleExportInteractivePortfolio}
-            onJumpToAnchor={anchor => {
-              setPage("resume");
-              setWorkspaceTab("content");
-              setEditorFocusAnchor({ anchor, requestId: ++issueRequestIdRef.current });
-            }}
-            onNavigateGrowth={() => {
-              setMockInterviewTrainingSeed(undefined);
-              setPage("growth");
-            }}
-          />
+          <div className="no-print">
+            <NetworkSettingsModal isOpen={isNetworkSettingsOpen} onClose={handleCloseNetworkSettings} />
+            <DeferredWorkspaceOverlays
+              hasOpenOverlay={hasOpenOverlay}
+              overlayProps={{
+                t,
+                page,
+                setPage: navigatePage,
+                setWorkspaceTab: switchWorkspaceTab,
+                doc: bgDoc,
+                docRef,
+                activeResume: previewResume,
+                visibleFacts: previewFacts,
+                projected,
+                personalStatements,
+                llmConfig,
+                onSaveLlmConfig: handleSaveLlmConfig,
+                evidenceWorkspace,
+                openGrowthRequirement,
+                isNetworkSettingsOpen: false,
+                setIsNetworkSettingsOpen,
+                inventoryOpen,
+                setInventoryOpen,
+                inventoryMaterial,
+                inventoryFields,
+                assertInventorySource,
+                inventoryWriting,
+                setInventoryReview,
+                isAiConfigOpen,
+                setIsAiConfigOpen,
+                resumeDiscovery,
+                setResumeDiscovery,
+                openBackgroundWatch,
+                jobRecommendationDocumentId: jobRecommendation?.documentId,
+                refreshJobRecommendations,
+                isJdMatchOpen,
+                setIsJdMatchOpen,
+                jdSelection,
+                setJdSelection,
+                setOpportunitySeed,
+                editResumeForMatching,
+                isImportModalOpen,
+                setIsImportModalOpen,
+                onImportResumeSuccess: handleImportResumeSuccess,
+                isTranslationOpen,
+                setIsTranslationOpen,
+                restoreOperationRef,
+                adoptEnglishTranslation,
+                isHistoryOpen,
+                setIsHistoryOpen,
+                history,
+                persistenceStatus: status,
+                checkpoint,
+                restoreVersion,
+                restoreVersionField,
+                isAgentDrawerOpen,
+                setIsAgentDrawerOpen,
+                agentDrawerJob,
+                setAgentDrawerJob,
+                onSelectResumeView: handleSelectResumeView,
+                handleApplyCustomResume,
+                navigationRecovery,
+                openJobSearch,
+                agentCompanionReference,
+                setAgentCompanionReference,
+                agentCompanionPrompt,
+                setAgentCompanionPrompt,
+                importedIntake,
+                onImportedIntakeConsumed: handleImportedIntakeConsumed,
+                jobSearch,
+                setJobSearch,
+                setBackgroundWatch,
+                isCommandPaletteOpen,
+                setIsCommandPaletteOpen,
+                commandItems,
+                isAtsDiagnosticsOpen,
+                setIsAtsDiagnosticsOpen,
+                isSkillAtlasOpen,
+                setIsSkillAtlasOpen,
+                updateResume,
+                updateFactBase,
+                handleApplyResumeProposal,
+                onApplyRefactorDocument: handleApplyRefactorDocument,
+                handleExportInteractivePortfolio,
+                onJumpToAnchor: handleJumpToAnchor,
+                onNavigateGrowth: handleNavigateGrowth,
+              }}
+            />
+            {perfHudEverOpened && (
+              <Suspense fallback={null}>
+                <PerfMonitorOverlay />
+              </Suspense>
+            )}
+          </div>
         </AgentSidebarProvider>
       </BetterMeAgentProvider>
     </LocalAgentRuntimeProvider>

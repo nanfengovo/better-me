@@ -1,0 +1,337 @@
+{
+  "schemaVersion": 3,
+  "description": "BetterMe full-stack quantitative performance budgets and regression gates (30 enforced budgets across static guard, bundle, browser cold/warm LCP & TBT, interactive jank, backend HTTP/Brotli/unchanged-snapshot, desktop runtime static caching, telemetry, and SQLite query plans)",
+  "viewport": {
+    "width": 1440,
+    "height": 900,
+    "entryPath": "/?workspace=resume"
+  },
+  "baselines": {
+    "round0Original": {
+      "appChunkRawKB": 532.88,
+      "indexPreloadJsRawKB": 1601.9,
+      "criticalBootJsRawKB": 3259.75,
+      "circularChunkWarnings": 1,
+      "coldFcpMs": 744,
+      "coldLcpMs": 2692,
+      "warmLcpMs": 2084,
+      "coldBootTbtMs": 539,
+      "coldDomNodes": 3756,
+      "postSweepDomNodes": 7912,
+      "coldJsHeapUsedMB": 62.06,
+      "coldMp4WallpaperKB": 10604.3,
+      "typingResumeInpMs": 240,
+      "typingResumeTbtMs": 1004,
+      "scrollAtlasAvgFps": 16.0,
+      "scrollAtlasTbtMs": 1131,
+      "panAtlasAvgFps": null,
+      "panAtlasTbtMs": null,
+      "workspaceSwitchMaxTbtMs": 357,
+      "atlasBrowseWarmP50Ms": 2931.74,
+      "atlasBrowseWireMiB": 39.2,
+      "openJobRepoReadOnlyMs": 26830.6
+    },
+    "round1PostFix": {
+      "appChunkRawKB": 155.97,
+      "indexPreloadJsRawKB": 1023.51,
+      "criticalBootJsRawKB": 1840.02,
+      "circularChunkWarnings": 1,
+      "coldFcpMs": 464,
+      "coldLcpMs": 2792,
+      "warmLcpMs": 2084,
+      "coldBootTbtMs": 343,
+      "coldDomNodes": 1911,
+      "postSweepDomNodes": 3895,
+      "coldJsHeapUsedMB": 39.17,
+      "coldMp4WallpaperKB": 10604.3,
+      "typingResumeInpMs": 144,
+      "typingResumeTbtMs": 384,
+      "scrollAtlasAvgFps": 41.3,
+      "scrollAtlasTbtMs": 196,
+      "workspaceSwitchMaxTbtMs": 83,
+      "atlasBrowseWarmP50Ms": 28.24,
+      "atlasBrowseWireMiB": 10.12,
+      "openJobRepoReadOnlyMs": 2.79
+    },
+    "round2DeepOpt": {
+      "appChunkRawKB": 147.27,
+      "indexPreloadJsRawKB": 752.72,
+      "criticalBootJsRawKB": 1264.42,
+      "circularChunkWarnings": 0,
+      "coldFcpMs": 284,
+      "coldLcpMs": 1720,
+      "warmLcpMs": 1720,
+      "coldBootTbtMs": 272,
+      "coldDomNodes": 1544,
+      "postSweepDomNodes": 5647,
+      "coldJsHeapUsedMB": 35.81,
+      "coldMp4WallpaperKB": 0,
+      "typingResumeInpMs": 104,
+      "typingResumeTbtMs": 153,
+      "scrollAtlasAvgFps": 51.6,
+      "scrollAtlasTbtMs": 4,
+      "panAtlasAvgFps": 30.3,
+      "panAtlasTbtMs": 533,
+      "workspaceSwitchMaxTbtMs": 120,
+      "atlasBrowseWarmP50Ms": 20.66,
+      "atlasBrowseWireMiB": 5.92,
+      "openJobRepoReadOnlyMs": 2.29
+    },
+    "round3CiGate": {
+      "staticGuardViolations": 0,
+      "appChunkRawKB": 154.75,
+      "indexPreloadJsRawKB": 968.87,
+      "criticalBootJsRawKB": 1497.64,
+      "circularChunkWarnings": 0,
+      "coldFcpMs": 416,
+      "coldLcpMs": 648,
+      "warmLcpMs": 2652,
+      "coldBootTbtMs": 369,
+      "coldDomNodes": 1546,
+      "postSweepDomNodes": 2547,
+      "coldJsHeapUsedMB": 29.45,
+      "coldMp4WallpaperKB": 0,
+      "typingResumeInpMs": 128,
+      "typingResumeTbtMs": 8,
+      "scrollAtlasAvgFps": 52.7,
+      "scrollAtlasTbtMs": 16,
+      "panAtlasAvgFps": 45.6,
+      "panAtlasTbtMs": 61,
+      "workspaceSwitchMaxTbtMs": 117,
+      "atlasBrowseWarmP50Ms": 34.13,
+      "atlasBrowseWireMiB": 5.92,
+      "openJobRepoReadOnlyMs": 2.82,
+      "sqliteQueryPlanScans": 0
+    }
+  },
+  "budgets": {
+    "staticGuard": {
+      "violations": {
+        "operator": "eq",
+        "limit": 0,
+        "unit": "violations",
+        "ci": true,
+        "label": "Static Guard: Performance anti-pattern violations"
+      }
+    },
+    "bundle": {
+      "appChunkRawKB": {
+        "operator": "lt",
+        "limit": 200,
+        "unit": "kB",
+        "ci": true,
+        "label": "Bundle: App entry chunk (raw)"
+      },
+      "indexPreloadJsRawKB": {
+        "operator": "lt",
+        "limit": 1150,
+        "unit": "kB",
+        "ci": true,
+        "label": "Bundle: index.html preload JS (raw)"
+      },
+      "criticalBootJsRawKB": {
+        "operator": "lt",
+        "limit": 1900,
+        "unit": "kB",
+        "ci": true,
+        "label": "Bundle: Critical Boot JS (raw)"
+      },
+      "circularChunkWarnings": {
+        "operator": "eq",
+        "limit": 0,
+        "unit": "warnings",
+        "ci": true,
+        "label": "Bundle: Circular chunk warnings"
+      }
+    },
+    "browser": {
+      "coldFcpMs": {
+        "operator": "lt",
+        "limit": 800,
+        "unit": "ms",
+        "ci": false,
+        "label": "Browser Cold: FCP (?workspace=resume)"
+      },
+      "coldLcpMs": {
+        "operator": "lt",
+        "limit": 1500,
+        "stretchLimit": 1200,
+        "unit": "ms",
+        "ci": false,
+        "label": "Browser Cold: LCP (?workspace=resume)"
+      },
+      "warmLcpMs": {
+        "operator": "lt",
+        "limit": 1200,
+        "stretchLimit": 850,
+        "unit": "ms",
+        "ci": false,
+        "label": "Browser Warm: LCP (?workspace=resume)"
+      },
+      "coldBootTbtMs": {
+        "operator": "lt",
+        "limit": 260,
+        "stretchLimit": 200,
+        "unit": "ms",
+        "ci": false,
+        "label": "Browser Cold: Boot TBT"
+      },
+      "coldDomNodes": {
+        "operator": "lt",
+        "limit": 2200,
+        "unit": "nodes",
+        "ci": false,
+        "label": "Browser Cold: DOM node count"
+      },
+      "postSweepDomNodes": {
+        "operator": "lt",
+        "limit": 3500,
+        "stretchLimit": 3000,
+        "unit": "nodes",
+        "ci": false,
+        "label": "Browser Post-Sweep: Retained DOM node count"
+      },
+      "coldJsHeapUsedMB": {
+        "operator": "lt",
+        "limit": 50,
+        "unit": "MB",
+        "ci": false,
+        "label": "Browser Cold: JS Heap Used"
+      },
+      "coldMp4WallpaperRequests": {
+        "operator": "eq",
+        "limit": 0,
+        "unit": "requests",
+        "ci": false,
+        "label": "Browser Cold: Maximized .mp4 wallpaper downloads"
+      }
+    },
+    "interactions": {
+      "typingResumeInpMs": {
+        "operator": "lte",
+        "limit": 200,
+        "unit": "ms",
+        "ci": false,
+        "label": "Interaction: typing:resume-editor INP"
+      },
+      "typingResumeTbtMs": {
+        "operator": "lt",
+        "limit": 100,
+        "stretchLimit": 80,
+        "unit": "ms",
+        "ci": false,
+        "label": "Interaction: typing:resume-editor TBT"
+      },
+      "scrollAtlasAvgFps": {
+        "operator": "gte",
+        "limit": 45,
+        "unit": "fps",
+        "ci": false,
+        "label": "Interaction: scroll:atlas-list Avg FPS"
+      },
+      "scrollAtlasTbtMs": {
+        "operator": "lt",
+        "limit": 200,
+        "unit": "ms",
+        "ci": false,
+        "label": "Interaction: scroll:atlas-list TBT"
+      },
+      "panAtlasAvgFps": {
+        "operator": "gte",
+        "limit": 48,
+        "unit": "fps",
+        "ci": false,
+        "label": "Interaction: pan:atlas-canvas-map Avg FPS"
+      },
+      "panAtlasTbtMs": {
+        "operator": "lt",
+        "limit": 180,
+        "stretchLimit": 120,
+        "unit": "ms",
+        "ci": false,
+        "label": "Interaction: pan:atlas-canvas-map TBT"
+      },
+      "workspaceSwitchMaxTbtMs": {
+        "operator": "lt",
+        "limit": 100,
+        "stretchLimit": 75,
+        "unit": "ms",
+        "ci": false,
+        "label": "Interaction: Max workspace switch TBT"
+      }
+    },
+    "backend": {
+      "atlasBrowseWarmP50Ms": {
+        "operator": "lt",
+        "limit": 60,
+        "unit": "ms",
+        "ci": true,
+        "label": "Backend: POST /api/v1/atlas/browse warm P50"
+      },
+      "atlasBrowseWireMiB": {
+        "operator": "lt",
+        "limit": 8.5,
+        "requiredEncoding": "br",
+        "unit": "MiB",
+        "ci": true,
+        "label": "Backend: POST /api/v1/atlas/browse Brotli wire size"
+      },
+      "atlasBrowseUnchangedP50Ms": {
+        "operator": "lt",
+        "limit": 15,
+        "unit": "ms",
+        "ci": true,
+        "label": "Backend: POST /api/v1/atlas/browse unchanged-snapshot P50"
+      },
+      "atlasBrowseUnchangedWireBytes": {
+        "operator": "lt",
+        "limit": 2048,
+        "unit": "B",
+        "ci": true,
+        "label": "Backend: POST /api/v1/atlas/browse unchanged-snapshot wire size"
+      },
+      "serverTimingPresent": {
+        "operator": "eq",
+        "limit": true,
+        "unit": "bool",
+        "ci": true,
+        "label": "Backend: Server-Timing header present"
+      },
+      "agentPerfTelemetryValid": {
+        "operator": "eq",
+        "limit": true,
+        "unit": "bool",
+        "ci": true,
+        "label": "Backend: GET /api/v1/agent/perf valid telemetry JSON"
+      },
+      "jobPerfTelemetryValid": {
+        "operator": "eq",
+        "limit": true,
+        "unit": "bool",
+        "ci": true,
+        "label": "Backend: GET /api/v1/perf valid telemetry JSON"
+      },
+      "openJobRepoReadOnlyMs": {
+        "operator": "lt",
+        "limit": 50,
+        "unit": "ms",
+        "ci": true,
+        "label": "SQLite: openJobRepository(readOnly) latency"
+      },
+      "sqliteQueryPlanScans": {
+        "operator": "eq",
+        "limit": 0,
+        "unit": "scans",
+        "ci": true,
+        "label": "SQLite: V8 index & EXPLAIN QUERY PLAN full-table scans"
+      },
+      "desktopRuntimeCachingValid": {
+        "operator": "eq",
+        "limit": true,
+        "unit": "bool",
+        "ci": true,
+        "label": "Desktop Runtime: Packaged server Brotli/ETag/immutable headers"
+      }
+    }
+  }
+}

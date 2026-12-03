@@ -69,11 +69,30 @@ export function createCesiumAtlas(element: HTMLElement, initial: AtlasPrototypeP
   const { scene, camera } = viewer;
   const cleanup: Array<() => void> = [];
   try {
-  scene.globe.baseColor = C.Color.fromCssColorString("#173e42");
+  scene.globe.baseColor = C.Color.fromCssColorString("#0e3547");
   scene.globe.enableLighting = false;
-  scene.backgroundColor = C.Color.fromCssColorString("#101e29");
+  scene.globe.showGroundAtmosphere = true;
+  scene.globe.atmosphereLightIntensity = 12.5;
+  scene.globe.tileCacheSize = 256;
+  scene.globe.preloadSiblings = true;
+  if (scene.skyAtmosphere) {
+    scene.skyAtmosphere.show = true;
+    scene.skyAtmosphere.hueShift = -0.02;
+    scene.skyAtmosphere.saturationShift = 0.12;
+    scene.skyAtmosphere.brightnessShift = 0.04;
+  }
+  if (scene.fog) {
+    scene.fog.enabled = true;
+    scene.fog.density = 0.00015;
+  }
+  if (scene.postProcessStages?.fxaa) scene.postProcessStages.fxaa.enabled = false;
+  scene.backgroundColor = C.Color.fromCssColorString("#07131f");
   scene.screenSpaceCameraController.minimumZoomDistance = 40;
   scene.screenSpaceCameraController.maximumZoomDistance = 30_000_000;
+  scene.screenSpaceCameraController.zoomFactor = 7.5;
+  scene.screenSpaceCameraController.inertiaSpin = 0.88;
+  scene.screenSpaceCameraController.inertiaTranslate = 0.88;
+  scene.screenSpaceCameraController.inertiaZoom = 0.66;
   // Keep SDK copyright and dynamic tileset credits in the normal, visible credit area.
   const sourceCredit = new C.Credit("BetterMe · Natural Earth 概略边界 · 岗位坐标来自独立来源", true);
   viewer.creditDisplay.addStaticCredit(sourceCredit);
@@ -126,6 +145,18 @@ export function createCesiumAtlas(element: HTMLElement, initial: AtlasPrototypeP
   const requestRender = () => { if (!disposed) scene.requestRender(); };
   const status = (phase: SceneStatus["phase"], failure?: SceneFailure) => { if (!disposed && (!renderFailed || phase === "error")) callbacks.status({ phase, rootRequests, ...(failure ? { failure } : {}), ...(tilesProgress ? { tiles: { ...tilesProgress } } : {}) }); };
 
+  const activeHeightReference = () =>
+    currentSource.kind === "globe" ? C.HeightReference.NONE : C.HeightReference.CLAMP_TO_GROUND;
+  function syncBillboardHeightReferences() {
+    const targetRef = activeHeightReference();
+    for (const point of points.values()) point.heightReference = targetRef;
+    for (const point of nearbyPoints.values()) point.heightReference = targetRef;
+    for (const point of housingPoints.values()) point.heightReference = targetRef;
+    for (const point of sweetSpotPoints.values()) point.heightReference = targetRef;
+    for (const point of anchorPoints.values()) point.heightReference = targetRef;
+    if (radarPoint) radarPoint.heightReference = targetRef;
+  }
+
   function setSelected(id?: string) {
     if (pickedMarker && points.has(pickedMarker)) { points.get(pickedMarker)!.scale = 1; }
     if (id && points.has(id)) points.get(id)!.scale = 1.45;
@@ -142,7 +173,7 @@ export function createCesiumAtlas(element: HTMLElement, initial: AtlasPrototypeP
       if (!point) {
         point = billboards.add({ id: { atlasMarker: marker.id }, image,
           position,
-          heightReference: C.HeightReference.CLAMP_TO_GROUND, width: size, height: size,
+          heightReference: activeHeightReference(), width: size, height: size,
           color: nextColor,
           scaleByDistance: new C.NearFarScalar(150, 1.12, 24_000_000, .82),
           pixelOffset: new C.Cartesian2(0, -4), verticalOrigin: C.VerticalOrigin.BOTTOM,
@@ -183,7 +214,7 @@ export function createCesiumAtlas(element: HTMLElement, initial: AtlasPrototypeP
       const nextScale = company.id === nearbySelection ? 1.45 : 1;
       if (!point) {
         point = billboards.add({ id: { atlasNearbyCompany: company.id }, image: nearbyImage, position,
-          heightReference: C.HeightReference.CLAMP_TO_GROUND, width: 25, height: 25,
+          heightReference: activeHeightReference(), width: 25, height: 25,
           color: nextColor, scale: nextScale,
           verticalOrigin: C.VerticalOrigin.BOTTOM, pixelOffset: new C.Cartesian2(0, -3) });
         nearbyPoints.set(company.id, point);
@@ -195,7 +226,7 @@ export function createCesiumAtlas(element: HTMLElement, initial: AtlasPrototypeP
     }
     if (visible && radarInput && validPosition(radarInput.latitude, radarInput.longitude)) {
       const position = C.Cartesian3.fromDegrees(radarInput.longitude, radarInput.latitude);
-      if (!radarPoint) radarPoint = billboards.add({ image: radarImage, position, width: 29, height: 29, heightReference: C.HeightReference.CLAMP_TO_GROUND });
+      if (!radarPoint) radarPoint = billboards.add({ image: radarImage, position, width: 29, height: 29, heightReference: activeHeightReference() });
       else if (!C.Cartesian3.equals(radarPoint.position, position)) radarPoint.position = position;
     } else if (radarPoint) { billboards.remove(radarPoint); radarPoint = undefined; }
     requestRender();
@@ -245,7 +276,7 @@ export function createCesiumAtlas(element: HTMLElement, initial: AtlasPrototypeP
           id: { atlasHousingCandidate: item.id },
           image: housingImage,
           position,
-          heightReference: C.HeightReference.CLAMP_TO_GROUND,
+          heightReference: activeHeightReference(),
           width: 26,
           height: 26,
           verticalOrigin: C.VerticalOrigin.BOTTOM,
@@ -277,7 +308,7 @@ export function createCesiumAtlas(element: HTMLElement, initial: AtlasPrototypeP
           id: { atlasSweetSpot: zone.id },
           image: sweetSpotImage,
           position,
-          heightReference: C.HeightReference.CLAMP_TO_GROUND,
+          heightReference: activeHeightReference(),
           width: 28,
           height: 28,
           verticalOrigin: C.VerticalOrigin.CENTER,
@@ -308,7 +339,7 @@ export function createCesiumAtlas(element: HTMLElement, initial: AtlasPrototypeP
           id: { atlasPersonalAnchor: item.id },
           image: anchorImage,
           position,
-          heightReference: C.HeightReference.CLAMP_TO_GROUND,
+          heightReference: activeHeightReference(),
           width: 26,
           height: 26,
           verticalOrigin: C.VerticalOrigin.CENTER,
@@ -427,7 +458,7 @@ export function createCesiumAtlas(element: HTMLElement, initial: AtlasPrototypeP
     if (props.radarCenter && (haversineDistanceMeters(coordinates, props.radarCenter) ?? 999) <= (zoom >= 14 ? 260 : 600)) return;
     return coordinates;
   }
-  function look(longitude: number, latitude: number, zoom: number, animate = false, bearing = 0, pitch = 25) {
+  function look(longitude: number, latitude: number, zoom: number, animate = false, bearing = 0, pitch = zoom >= 11 ? 44 : zoom >= 5 ? 30 : 16) {
     const target = C.Cartesian3.fromDegrees(longitude, latitude);
     const offset = new C.HeadingPitchRange(C.Math.toRadians(bearing), C.Math.toRadians(Math.min(80, Math.max(0, pitch)) - 90), zoomToHeight(zoom, latitude));
     if (animate && !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) camera.flyToBoundingSphere(new C.BoundingSphere(target, 1), { offset, duration: .65 });
@@ -435,8 +466,17 @@ export function createCesiumAtlas(element: HTMLElement, initial: AtlasPrototypeP
     requestRender();
   }
   if (nativeView) camera.setView({ destination: nativeView.position, orientation: nativeView });
-  else if (initial.initialView) look(...initial.initialView.center, initial.initialView.zoom, false, initial.initialView.bearing, initial.initialView.pitch);
-  else look(initial.mode === "domestic" ? 104 : 105, initial.mode === "domestic" ? 35 : 28, initial.mode === "domestic" ? 3.1 : 1.65);
+  else if (initial.initialView) {
+    const pullBackOverview = currentSource.kind === "globe" && surface === "local" && initial.initialView.zoom > 10.5;
+    look(
+      ...initial.initialView.center,
+      pullBackOverview ? (initial.mode === "domestic" ? 3.8 : 2.15) : initial.initialView.zoom,
+      false,
+      pullBackOverview ? 0 : initial.initialView.bearing,
+      pullBackOverview ? (initial.mode === "domestic" ? 32 : 16) : initial.initialView.pitch,
+    );
+  }
+  else look(initial.mode === "domestic" ? 104 : 105, initial.mode === "domestic" ? 35 : 28, initial.mode === "domestic" ? 3.4 : 1.85, false, initial.mode === "domestic" ? -8 : 0, initial.mode === "domestic" ? 34 : 18);
 
   const input = new C.ScreenSpaceEventHandler(scene.canvas);
   cleanup.push(() => input.destroy());
@@ -509,9 +549,9 @@ export function createCesiumAtlas(element: HTMLElement, initial: AtlasPrototypeP
     if (enabled) rotationFrame = requestAnimationFrame(rotate);
   }
   const interacted = () => { framed = props.framingKey; hasFramed = true; restored = false; interactionUntil = performance.now() + 2000; orbit = undefined; };
-  scene.canvas.addEventListener("pointerdown", interacted);
+  scene.canvas.addEventListener("pointerdown", interacted, { passive: true });
   const drag = (event: PointerEvent) => { if (event.buttons) interacted(); };
-  scene.canvas.addEventListener("pointermove", drag);
+  scene.canvas.addEventListener("pointermove", drag, { passive: true });
   scene.canvas.addEventListener("wheel", interacted, { passive: true });
   document.addEventListener("visibilitychange", syncRotation); motion?.addEventListener("change", syncRotation);
   cleanup.push(() => { rotationActive = false; cancelAnimationFrame(rotationFrame); document.removeEventListener("visibilitychange", syncRotation); motion?.removeEventListener("change", syncRotation); scene.canvas.removeEventListener("pointerdown", interacted); scene.canvas.removeEventListener("pointermove", drag); scene.canvas.removeEventListener("wheel", interacted); });
@@ -547,7 +587,7 @@ export function createCesiumAtlas(element: HTMLElement, initial: AtlasPrototypeP
       if (disposed || abort.signal.aborted) return;
       const lines = { type: "FeatureCollection", features: data.features.map(feature => ({type:"Feature", id:feature.id, properties:feature.properties,
         geometry:{type:"MultiLineString",coordinates:boundaryRings(feature).map(ring => Array.from({length:ring.length / 2},(_,i)=>[ring[i*2],ring[i*2+1]]))} })) };
-      const loaded = await C.GeoJsonDataSource.load(lines, { stroke: C.Color.fromCssColorString("#80aaa7"), strokeWidth: 1, clampToGround: false });
+      const loaded = await C.GeoJsonDataSource.load(lines, { stroke: C.Color.fromCssColorString("#67e8f9").withAlpha(0.72), strokeWidth: 1.4, clampToGround: false });
       if (disposed || abort.signal.aborted) return;
       for (const entity of loaded.entities.values) if (entity.polyline) entity.polyline.arcType = new C.ConstantProperty(C.ArcType.GEODESIC);
       if (boundary) viewer.dataSources.remove(boundary, true);
@@ -589,13 +629,13 @@ export function createCesiumAtlas(element: HTMLElement, initial: AtlasPrototypeP
     void localBoundary(next.mode); void updateHighlight(next.adminBoundary);
     if (lastTheme !== next.visual?.theme) {
       lastTheme = next.visual?.theme;
-      scene.backgroundColor = C.Color.fromCssColorString(lastTheme === "light" ? "#dae5e4" : "#101e29"); requestRender();
+      scene.backgroundColor = C.Color.fromCssColorString(lastTheme === "light" ? "#0f2436" : "#07131f"); requestRender();
     }
     const focus = activeMapFocus(next.focus, next.selectedJobId);
     const identity = focus ? `${focus.requestId ?? ""}:${focus.jobId ?? ""}:${focus.longitude}:${focus.latitude}:${focus.zoom}` : undefined;
     if (focus && identity !== focusId) { focusId = identity; restored = false; hasFramed = true; framed = next.framingKey; look(focus.longitude, focus.latitude, focus.zoom ?? 14, next.visual?.animateViewChange); cameraChanged = true; }
     else if (!focus) focusId = undefined;
-    if (!focus && next.bounds && (!hasFramed || next.framingKey !== framed)) {
+    if (!focus && !moving && next.bounds && (!hasFramed || next.framingKey !== framed)) {
       hasFramed = true; framed = next.framingKey;
       if (restored) { restored = false; syncMarkers(); return; }
       const [west, south, east, north] = next.bounds;
@@ -622,12 +662,12 @@ export function createCesiumAtlas(element: HTMLElement, initial: AtlasPrototypeP
   function applyQuality() {
     const profile = SCENE_QUALITY[quality];
     const nativeDpr = window.devicePixelRatio || 1;
+    // Keep resolutionScale constant across moveStart/moveEnd so Cesium never
+    // destroys and reallocates its WebGL SceneFramebuffer & GlobeDepth on Frame 1 of drag.
     const baseScale = Math.min(nativeDpr, profile.maxDpr);
-    const targetScale = moving
-      ? Math.min(1.25, Math.max(0.78, Number((baseScale * 0.72).toFixed(2))))
-      : baseScale;
     viewer.useBrowserRecommendedResolution = true;
-    if (viewer.resolutionScale !== targetScale) viewer.resolutionScale = targetScale;
+    if (viewer.resolutionScale !== baseScale) viewer.resolutionScale = baseScale;
+    scene.globe.maximumScreenSpaceError = moving ? 3 : 2;
     if (tileset) {
       tileset.maximumScreenSpaceError = profile.maximumScreenSpaceError * (moving ? 1.5 : 1);
       tileset.cacheBytes = profile.cacheBytes;
@@ -641,6 +681,7 @@ export function createCesiumAtlas(element: HTMLElement, initial: AtlasPrototypeP
     const source = validateSceneSource(raw);
     if (JSON.stringify(source) === JSON.stringify(currentSource)) return;
     currentSource = source; const generation = ++sourceGeneration;
+    syncBillboardHeightReferences();
     updateSurface();
     sourceCleanup?.(); sourceCleanup = undefined;
     if (tileset) scene.primitives.remove(tileset); tileset = undefined;
