@@ -456,9 +456,21 @@ html[data-theme="dark"] .delivery-panel option {
   color: var(--ui-text);
 }
 
-@media (max-width: 620px) {
+@media (max-width: 767px) {
+  .delivery-panel :is(input:not([type="checkbox"]):not([type="radio"]), select, textarea) {
+    font-size: 16px !important;
+    min-height: 44px;
+  }
+}
+
+@media (max-width: 640px) {
   .opportunity-dialog > .delivery-panel {
     margin: 12px 14px 0;
+  }
+  .delivery-attention button,
+  .delivery-buttons button,
+  .delivery-card > .studio-button {
+    min-height: 44px;
   }
 }
 

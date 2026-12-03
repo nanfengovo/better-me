@@ -78,16 +78,23 @@ export function SpotlightGuide({ stepId, targets, titleId, descriptionId, dialog
     function schedule() { window.cancelAnimationFrame(frame); frame = window.requestAnimationFrame(measure); }
     measure();
     if (panel.current) observer.observe(panel.current);
-    const mutations = new window.MutationObserver(schedule);
-    mutations.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["hidden", "open"] });
-    window.addEventListener("resize", schedule); window.addEventListener("scroll", schedule, true);
-    return () => { observer.disconnect(); mutations.disconnect(); window.cancelAnimationFrame(frame); window.removeEventListener("resize", schedule); window.removeEventListener("scroll", schedule, true); };
+    const mutations = targets.length > 0 ? new window.MutationObserver(schedule) : null;
+    mutations?.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["hidden", "open"] });
+    window.addEventListener("resize", schedule);
+    if (targets.length > 0) window.addEventListener("scroll", schedule, true);
+    return () => {
+      observer.disconnect();
+      mutations?.disconnect();
+      window.cancelAnimationFrame(frame);
+      window.removeEventListener("resize", schedule);
+      if (targets.length > 0) window.removeEventListener("scroll", schedule, true);
+    };
   }, [stepId, targets, dialogRef]);
   useLayoutEffect(() => { if (positioned) dialogRef.current?.querySelector<HTMLElement>(`#${titleId}`)?.focus({ preventScroll: true }); }, [stepId, positioned, titleId, dialogRef]);
   useEffect(() => {
     motion.current?.cancel();
     if (!animated || keyboard || !panel.current?.animate) return;
-    const animation = panel.current.animate([{ opacity: .45, transform: "translateY(12px) scale(.97)" }, { opacity: 1, transform: "translateY(0) scale(1)" }], { duration: 250, easing: "cubic-bezier(.16, 1, .3, 1)" });
+    const animation = panel.current.animate([{ transform: "translateY(8px) scale(.985)" }, { transform: "translateY(0) scale(1)" }], { duration: 180, easing: "cubic-bezier(.16, 1, .3, 1)" });
     motion.current = animation;
     void animation.finished.catch(() => { /* Navigating or closing intentionally interrupts motion. */ });
     return () => animation.cancel();

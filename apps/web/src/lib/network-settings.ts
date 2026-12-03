@@ -1,4 +1,8 @@
 export type NetworkSettings = { mode: "auto" | "direct" | "manual"; proxyUrl: string; bypass: string; domesticProxyUrl?: string };
+let networkSettingsRevision = 0;
+export function getNetworkSettingsRevision(): number {
+  return networkSettingsRevision;
+}
 export type NetworkRoute = { mode: NetworkSettings["mode"]; source: string; proxyUrl?: string };
 export type NetworkProxyCandidate = { url: string; source: string; reachable: boolean };
 export type NetworkDetectionResult = { candidates: NetworkProxyCandidate[]; warnings: string[]; autoRoute: NetworkRoute };
@@ -59,6 +63,7 @@ export async function saveNetworkSettings(settings: NetworkSettings, signal?: Ab
   const result = await networkApi<{ settings: unknown }>("settings", {
     method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ settings: validateNetworkSettings(settings) }), signal,
   });
+  networkSettingsRevision += 1;
   return validateNetworkSettings(result.settings);
 }
 

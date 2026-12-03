@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 
 import { ArrowLeft, ArrowRight, Check, Compass, FileText, Orbit, ShieldCheck, Sparkles, WandSparkles, X } from "lucide-react";
 import { useUiPreferences } from "../lib/ui-preferences";
 import { FIRST_RUN_GUIDE_KEY, GUIDE_STEPS, rememberGuide, shouldShowGuide } from "../lib/first-run-guide";
-import { useAgentSidebar } from "./AgentSidebar";
+import { useAgentSidebar } from "./agent-sidebar-context";
 import { SpotlightGuide, useGuideEffects } from "./SpotlightGuide";
 
 const targets = GUIDE_STEPS.map(item => item.target ? [item.target] : []);
@@ -45,7 +45,7 @@ export function FirstRunGuide({ eligible, onPrepare, renderTrigger }: Props) {
       if (document.activeElement?.matches("input, textarea, select, [contenteditable=true]")) return;
       previousFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       setStep(0);
-    }, 650);
+    }, 32);
     return () => clearTimeout(timer);
   }, [eligible]);
   useEffect(() => {

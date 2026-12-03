@@ -64,6 +64,8 @@ export interface WorkspaceCommandItemsParams {
   extraItems?: CommandItem[];
 }
 
+const EMPTY_COMMAND_ITEMS: CommandItem[] = [];
+
 export function buildWorkspaceCommandItems(params: WorkspaceCommandItemsParams): CommandItem[] {
   const {
     open,
@@ -92,7 +94,7 @@ export function buildWorkspaceCommandItems(params: WorkspaceCommandItemsParams):
     extraItems = [],
   } = params;
 
-  if (!open) return [];
+  if (!open) return EMPTY_COMMAND_ITEMS;
 
   return [
     {

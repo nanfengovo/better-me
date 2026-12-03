@@ -933,8 +933,20 @@ export function DesktopWidgetLayer(props: DesktopWidgetLayerProps): JSX.Element 
   useEffect(() => {
     if (!open) return;
     setNow(new Date());
-    const timer = window.setInterval(() => setNow(new Date()), 1_000);
-    return () => window.clearInterval(timer);
+    const timer = window.setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      setNow(new Date());
+    }, 1_000);
+    const onVisibility = () => {
+      if (typeof document !== "undefined" && !document.hidden) {
+        setNow(new Date());
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
   }, [open]);
 
   useEffect(() => {

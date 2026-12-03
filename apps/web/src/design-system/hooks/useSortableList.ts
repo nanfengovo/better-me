@@ -30,12 +30,20 @@ export function useSortableList<T extends { id: string }>(
   onReorder: (nextItems: T[]) => void,
 ) {
   const itemRefs = useRef(new Map<string, HTMLElement>());
+  const refCallbacks = useRef(new Map<string, (node: HTMLElement | null) => void>());
   const [drag, setDrag] = useState<DragState | null>(null);
   const dragRef = useRef<DragState | null>(null);
 
-  const registerItem = useCallback((id: string) => (node: HTMLElement | null) => {
-    if (node) itemRefs.current.set(id, node);
-    else itemRefs.current.delete(id);
+  const registerItem = useCallback((id: string) => {
+    let cb = refCallbacks.current.get(id);
+    if (!cb) {
+      cb = (node: HTMLElement | null) => {
+        if (node) itemRefs.current.set(id, node);
+        else itemRefs.current.delete(id);
+      };
+      refCallbacks.current.set(id, cb);
+    }
+    return cb;
   }, []);
 
   const itemsRef = useRef(items);
@@ -70,8 +78,13 @@ export function useSortableList<T extends { id: string }>(
     const itemStep = currentRect.height + gap;
 
     let started = false;
+    let rafId = 0;
 
     const cleanup = () => {
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
       window.removeEventListener("pointermove", onPointerMove);
       window.removeEventListener("pointerup", onPointerUp);
       window.removeEventListener("pointercancel", onPointerCancel);
@@ -109,7 +122,12 @@ export function useSortableList<T extends { id: string }>(
         itemStep,
       };
       dragRef.current = nextState;
-      setDrag(nextState);
+      if (!rafId) {
+        rafId = requestAnimationFrame(() => {
+          rafId = 0;
+          setDrag(dragRef.current);
+        });
+      }
     };
 
     const finish = (commit: boolean) => {

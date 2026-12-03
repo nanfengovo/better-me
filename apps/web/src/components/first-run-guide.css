@@ -112,23 +112,40 @@
 @media (prefers-reduced-motion: reduce) { .first-run-guide *, .first-run-guide *::before, .first-run-guide *::after { animation: none !important; transition: opacity 150ms ease !important; } .first-run-guide button:active, .first-run-guide .guide-primary:hover { transform: none; } }
 @media (max-width: 1000px) { .guide-replay span { display: none; } }
 @media (max-width: 699px) {
-  .guide-panel { border-radius: 20px; }
-  .guide-top { padding: 15px 19px 6px; }
-  .guide-copy { padding: 16px 21px 20px; }
-  .guide-copy h2 { font-size: 24px; margin: 10px 0; }
-  .guide-copy > p { font-size: 12px; line-height: 1.8; }
+  .guide-panel {
+    border-radius: 20px;
+    width: calc(100vw - 20px) !important;
+    max-width: calc(100vw - 20px) !important;
+    left: 10px !important;
+    right: 10px !important;
+    max-height: calc(100dvh - 24px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)) !important;
+  }
+  .guide-storage-warning {
+    left: 12px;
+    right: 12px;
+    bottom: max(16px, env(safe-area-inset-bottom, 0px));
+    max-width: none;
+  }
+  .guide-top { padding: 15px 18px 6px; }
+  .guide-icon-button { width: 44px; height: 44px; flex-basis: 44px; }
+  .guide-copy { padding: 14px 18px 18px; }
+  .guide-copy h2 { font-size: 22px; margin: 10px 0; }
+  .guide-copy > p { font-size: 12.5px; line-height: 1.75; }
   .guide-hint { margin-top: 14px; padding: 9px 11px; }
-  .guide-footer { padding: 0 21px 15px; }
+  .guide-footer { padding: 0 18px 16px; }
+  .guide-actions { flex-wrap: wrap; }
+  .guide-primary, .guide-secondary { min-height: 44px; flex: 1 1 auto; }
   .is-cinematic .guide-panel { grid-template-columns: 1fr; }
-  .is-cinematic .guide-copy { padding: 0 23px 18px; }
-  .is-cinematic .guide-copy h2 { font-size: 29px; }
-  .guide-scene { height: 170px; }
+  .is-cinematic .guide-copy { padding: 0 18px 16px; }
+  .is-cinematic .guide-copy h2 { font-size: 24px; }
+  .guide-scene { height: 156px; }
   .guide-paper { transform: scale(.7) rotateZ(-9deg); }
   .has-effects .guide-paper { animation-name: guide-float-small; }
-  .guide-orbit { width: 230px; height: 230px; }
-  .orbit-two { width: 265px; height: 265px; }
-  .tag-one { top: 14px; right: 24px; } .tag-two { top: 85px; left: 28px; } .tag-three { bottom: 10px; right: 18px; }
-  .guide-utilities { margin-top: 13px; }
+  .guide-orbit { width: 220px; height: 220px; }
+  .orbit-two { width: 250px; height: 250px; }
+  .tag-one { top: 14px; right: 16px; } .tag-two { top: 82px; left: 16px; } .tag-three { bottom: 10px; right: 14px; }
+  .guide-utilities { margin-top: 13px; flex-wrap: wrap; gap: 8px 12px; }
+  .guide-utilities label, .guide-utilities button { min-height: 36px; display: inline-flex; align-items: center; }
 }
 @keyframes guide-float-small { from { transform: scale(.7) rotateZ(-9deg); } to { transform: translateY(-5px) scale(.7) rotateZ(-3deg); } }
 @media (pointer: coarse) { .guide-icon-button { width: 44px; height: 44px; flex-basis: 44px; } .guide-progress button { height: 28px; padding-block: 12px; } .guide-utilities button { min-height: 32px; padding-inline: 5px; } }

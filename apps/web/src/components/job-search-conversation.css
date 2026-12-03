@@ -1,57 +1,205 @@
-/* 对话寻岗 (JobSearchConversation) — BetterMe editorial surface & tactile controls */
+/* 对话寻岗 (JobSearchConversation) — Editorial Command Surface, Semantic Hierarchy & Tactile Craft */
 
-dialog.job-search-dialog {
+dialog.job-search-dialog,
+html[data-theme] dialog.job-search-dialog,
+html[data-workspace-theme][data-theme] dialog.atlas-settings.atlas-settings-dialog.resume-job-dialog.job-search-dialog {
+  --js-ease-out: var(--bm-ease-out, cubic-bezier(0.23, 1, 0.32, 1));
+  --js-brand: var(--ui-action, #1368d6);
+  --js-brand-ink: var(--ui-accent, #0f52ba);
+  --js-brand-soft: color-mix(in srgb, var(--js-brand) 10%, var(--ui-surface));
+  --js-brand-border: color-mix(in srgb, var(--js-brand) 26%, var(--ui-border));
+
+  --js-sky-ink: #0369a1;
+  --js-sky-soft: #e8f5fe;
+  --js-sky-border: #bae0fd;
+
+  --js-emerald-ink: #047857;
+  --js-emerald-soft: #e7f8f1;
+  --js-emerald-border: #a7e8ce;
+  --js-emerald-accent: #10b981;
+
+  --js-amber-ink: #9a5205;
+  --js-amber-soft: #fff6e3;
+  --js-amber-border: #f3d292;
+  --js-amber-accent: #f59e0b;
+
+  --js-rose-ink: #be123c;
+  --js-rose-soft: #ffecef;
+  --js-rose-border: #f7b6c2;
+  --js-rose-accent: #f43f5e;
+
   width: min(820px, calc(100vw - 24px));
-  border-radius: 18px;
-  border: 1px solid var(--ui-border);
-  background: var(--ui-surface);
-  box-shadow: var(--ui-shadow, 0 22px 64px rgba(18, 28, 24, 0.22));
+  max-height: min(880px, calc(100dvh - 36px));
+  border-radius: 20px;
+  border: 1px solid color-mix(in srgb, var(--ui-border) 90%, rgba(15, 23, 42, 0.08));
+  background: color-mix(in srgb, var(--ui-surface-raised) 36%, var(--ui-surface));
+  box-shadow:
+    0 28px 72px -16px rgba(15, 23, 42, 0.28),
+    0 6px 20px -6px rgba(15, 23, 42, 0.1),
+    inset 0 1px 0 rgba(255, 255, 255, 0.78);
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", sans-serif;
+  transform: translateY(0) scale(1);
+  opacity: 1;
+  transition:
+    opacity 180ms var(--js-ease-out),
+    transform 200ms var(--js-ease-out);
 }
 
-dialog.job-search-dialog::backdrop {
-  background: rgba(14, 22, 18, 0.44);
-  backdrop-filter: blur(6px);
-  -webkit-backdrop-filter: blur(6px);
+html[data-theme="dark"] dialog.job-search-dialog,
+html[data-workspace-theme][data-theme="dark"] dialog.atlas-settings.atlas-settings-dialog.resume-job-dialog.job-search-dialog {
+  --js-brand: var(--ui-action, #3b82f6);
+  --js-brand-ink: var(--ui-accent, #93c5fd);
+  --js-brand-soft: color-mix(in srgb, var(--js-brand) 20%, var(--ui-surface));
+  --js-brand-border: color-mix(in srgb, var(--js-brand-ink) 36%, var(--ui-border));
+
+  --js-sky-ink: #7dd3fc;
+  --js-sky-soft: rgba(14, 165, 233, 0.14);
+  --js-sky-border: rgba(56, 189, 248, 0.3);
+
+  --js-emerald-ink: #6ee7b7;
+  --js-emerald-soft: rgba(16, 185, 129, 0.14);
+  --js-emerald-border: rgba(52, 211, 153, 0.3);
+  --js-emerald-accent: #34d399;
+
+  --js-amber-ink: #fcd34d;
+  --js-amber-soft: rgba(245, 158, 11, 0.14);
+  --js-amber-border: rgba(251, 191, 36, 0.32);
+  --js-amber-accent: #fbbf24;
+
+  --js-rose-ink: #fda4af;
+  --js-rose-soft: rgba(244, 63, 94, 0.15);
+  --js-rose-border: rgba(251, 113, 133, 0.32);
+  --js-rose-accent: #fb7185;
+
+  border-color: color-mix(in srgb, var(--ui-border-strong) 45%, var(--ui-border));
+  background: var(--ui-surface);
+  box-shadow:
+    0 32px 80px -16px rgba(2, 6, 16, 0.72),
+    0 0 0 1px rgba(255, 255, 255, 0.05),
+    inset 0 1px 0 rgba(255, 255, 255, 0.07);
 }
+
+@starting-style {
+  dialog.job-search-dialog[open] {
+    opacity: 0;
+    transform: translateY(6px) scale(0.985);
+  }
+}
+
+dialog.job-search-dialog::backdrop,
+html[data-workspace-theme][data-theme] dialog.job-search-dialog::backdrop {
+  background: rgba(12, 18, 28, 0.46);
+  backdrop-filter: blur(7px) saturate(1.2);
+  -webkit-backdrop-filter: blur(7px) saturate(1.2);
+}
+
+html[data-theme="dark"] dialog.job-search-dialog::backdrop,
+html[data-workspace-theme][data-theme="dark"] dialog.job-search-dialog::backdrop {
+  background: rgba(4, 8, 18, 0.68);
+}
+
+/* ── 1. Unified Command Header & Docked Direction Switcher ── */
 
 .job-search-dialog > header {
-  padding: 15px 22px;
-  background: color-mix(in srgb, var(--ui-surface) 92%, transparent);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
-  border-bottom: 1px solid var(--ui-border);
+  padding: 16px 22px 11px;
+  background: color-mix(in srgb, var(--ui-surface) 94%, transparent);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border-bottom: 0;
 }
 
 .job-search-dialog > header h2 {
-  font-size: 16.5px;
-  font-weight: 650;
-  letter-spacing: -0.015em;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  font-size: 17px;
+  font-weight: 680;
+  letter-spacing: -0.018em;
+  line-height: 1.25;
   color: var(--ui-text);
 }
 
-.job-search-dialog .atlas-settings-dialog-close {
-  width: 32px;
-  height: 32px;
-  min-height: 32px;
-  padding: 0;
-  border-radius: 9px;
-  border-color: transparent;
-  background: transparent;
+.job-search-dialog > header h2::before {
+  content: "";
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='15' height='15' viewBox='0 0 24 24' fill='none' stroke='%23ffffff' stroke-width='2.1' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z'/%3E%3Cpath d='m12 7 1.1 2.4L15.5 10.5l-2.4 1.1L12 14l-1.1-2.4L8.5 10.5l2.4-1.1Z'/%3E%3C/svg%3E") center / 15px 15px no-repeat,
+    linear-gradient(135deg, #137cef 0%, #3d69e6 55%, #525bdd 100%);
+  box-shadow:
+    0 4px 12px -3px rgba(37, 99, 235, 0.42),
+    inset 0 1px 0 rgba(255, 255, 255, 0.38);
+}
+
+.job-search-dialog > header h2::after {
+  content: "自然语言定标 · 官网原文核验";
+  font-size: 11.5px;
+  font-weight: 550;
+  letter-spacing: 0.01em;
+  line-height: 1.3;
+  padding: 3px 9px;
+  border-radius: 999px;
+  color: var(--js-brand-ink);
+  background: var(--js-brand-soft);
+  border: 1px solid var(--js-brand-border);
+  white-space: nowrap;
+}
+
+.job-search-dialog > .js-directions {
+  flex: none;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 0 22px 13px;
+  margin: 0;
+  background: color-mix(in srgb, var(--ui-surface) 94%, transparent);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border-bottom: 1px solid color-mix(in srgb, var(--ui-border) 84%, transparent);
+}
+
+.job-search-dialog .js-directions-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 280px;
+  max-width: min(560px, 100%);
+  min-width: 0;
+  padding: 3px 4px 3px 11px;
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--ui-surface-soft) 58%, var(--ui-surface));
+  border: 1px solid color-mix(in srgb, var(--ui-border) 92%, transparent);
+}
+
+.job-search-dialog .js-directions-icon {
+  flex: none;
+  color: var(--js-brand-ink);
+}
+
+.job-search-dialog .js-directions-label {
+  flex-shrink: 0;
+  font-size: 12px;
+  font-weight: 620;
   color: var(--ui-text-secondary);
-  transition: background-color 160ms ease, color 160ms ease, border-color 160ms ease;
 }
 
-.job-search-dialog .atlas-settings-dialog-close:hover {
-  background: var(--ui-hover);
-  color: var(--ui-text);
-}
-
-.job-search-dialog .atlas-settings-dialog-body {
+.job-search-dialog > .atlas-settings-dialog-body {
   padding: 18px 22px 24px;
+  background: color-mix(in srgb, var(--ui-surface-raised) 44%, var(--ui-surface));
 }
 
-/* Base layout & typography resets */
+html[data-theme="dark"] .job-search-dialog > .atlas-settings-dialog-body {
+  background: color-mix(in srgb, var(--ui-canvas) 35%, var(--ui-surface));
+}
+
+/* ── 2. Base Layout & Typography Resets ── */
+
 .job-search-dialog .js-content,
 .job-search-dialog .js-editor,
 .job-search-dialog .js-results,
@@ -61,7 +209,7 @@ dialog.job-search-dialog::backdrop {
   min-width: 0;
 }
 
-.job-search-dialog :is(.js-directions, .js-actions, .js-brief > header, .js-job > header, .js-results-head) {
+.job-search-dialog :is(.js-actions, .js-brief > header, .js-job > header, .js-results-head) {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -82,35 +230,80 @@ dialog.job-search-dialog::backdrop {
 }
 
 .job-search-dialog :is(label, summary) {
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 600;
   color: var(--ui-text);
 }
 
-/* Inputs & Selects */
-.job-search-dialog :is(textarea, input, select) {
+.job-search-dialog svg {
+  flex-shrink: 0;
+}
+
+/* ── 3. Form Controls & Custom Selects ── */
+
+.job-search-dialog :is(textarea, input, select),
+html[data-theme] dialog.job-search-dialog :is(textarea, input, select),
+html[data-workspace-theme][data-theme] dialog.job-search-dialog :is(textarea, input, select) {
   color: var(--ui-text);
-  background: var(--ui-input, var(--ui-surface));
+  background-color: var(--ui-input, var(--ui-surface));
   border: 1px solid var(--ui-border);
-  padding: 8px 11px;
+  padding: 7px 11px;
   border-radius: 10px;
   box-sizing: border-box;
   min-width: 0;
-  min-height: 38px;
+  min-height: 36px;
   font-size: 13.5px;
   line-height: 1.5;
   font-family: inherit;
-  transition: border-color 160ms ease, box-shadow 160ms ease, background-color 160ms ease;
+  transition:
+    border-color 150ms var(--js-ease-out),
+    box-shadow 150ms var(--js-ease-out),
+    background-color 150ms var(--js-ease-out);
 }
 
-.job-search-dialog :is(textarea, input, select):hover {
-  border-color: var(--ui-border-strong);
+.job-search-dialog select,
+html[data-theme] dialog.job-search-dialog select,
+html[data-workspace-theme][data-theme] dialog.job-search-dialog select {
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: 30px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%2364748b' stroke-width='2.1' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 9px center;
+  background-size: 14px;
+  cursor: pointer;
+  text-overflow: ellipsis;
+}
+
+html[data-theme="dark"] dialog.job-search-dialog select,
+html[data-workspace-theme][data-theme="dark"] dialog.job-search-dialog select {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%2394a3b8' stroke-width='2.1' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+}
+
+.job-search-dialog .js-directions select,
+html[data-theme] dialog.job-search-dialog .js-directions select,
+html[data-workspace-theme][data-theme] dialog.job-search-dialog .js-directions select {
+  flex: 1 1 180px;
+  min-height: 30px;
+  padding: 3px 28px 3px 10px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 560;
+  border-color: color-mix(in srgb, var(--ui-border) 72%, transparent);
+  background-color: var(--ui-surface);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .job-search-dialog :is(textarea, input, select):hover:not(:disabled) {
+    border-color: var(--ui-border-strong);
+  }
 }
 
 .job-search-dialog :is(textarea, input, select):focus {
   outline: none;
-  border-color: var(--ui-accent);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ui-accent) 16%, transparent);
+  border-color: var(--js-brand);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--js-brand) 16%, transparent);
 }
 
 .job-search-dialog textarea {
@@ -119,52 +312,106 @@ dialog.job-search-dialog::backdrop {
   padding: 10px 12px;
 }
 
-/* Tactile button system */
+/* ── 4. Tactile Button System ── */
+
 .job-search-dialog button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
-  min-height: 36px;
+  min-height: 35px;
   padding: 0 14px;
   border-radius: 10px;
   font-family: inherit;
   font-size: 13px;
-  font-weight: 550;
+  font-weight: 580;
   letter-spacing: 0.005em;
   line-height: 1;
   color: var(--ui-text);
   background: var(--ui-surface);
   border: 1px solid var(--ui-border);
-  box-shadow: 0 1px 2px rgba(18, 34, 26, 0.05);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
   transition:
-    background-color 160ms ease,
-    border-color 160ms ease,
-    color 160ms ease,
-    box-shadow 160ms ease,
-    transform 120ms ease;
+    background-color 150ms var(--js-ease-out),
+    border-color 150ms var(--js-ease-out),
+    color 150ms var(--js-ease-out),
+    box-shadow 150ms var(--js-ease-out),
+    transform 120ms var(--js-ease-out);
 }
 
-.job-search-dialog button:hover:not(:disabled) {
-  background: var(--ui-hover);
-  border-color: var(--ui-border-strong);
+@media (hover: hover) and (pointer: fine) {
+  .job-search-dialog button:hover:not(:disabled) {
+    background: var(--ui-hover);
+    border-color: var(--ui-border-strong);
+  }
 }
 
 .job-search-dialog button:active:not(:disabled) {
-  transform: scale(0.985);
+  transform: scale(0.975);
+  transition-duration: 85ms;
 }
 
 .job-search-dialog button:disabled {
-  opacity: 0.48;
+  opacity: 0.5;
   cursor: not-allowed;
   box-shadow: none;
 }
 
-.job-search-dialog .js-btn-compact {
+/* Circular header close button — placed after generic button rules so size & pill radius win */
+.job-search-dialog > header .atlas-settings-dialog-close,
+html[data-theme] dialog.job-search-dialog > header .atlas-settings-dialog-close {
+  width: 32px;
+  height: 32px;
   min-height: 32px;
-  padding: 0 12px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: color-mix(in srgb, var(--ui-text) 6%, transparent);
+  color: var(--ui-text-secondary);
+  box-shadow: none;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .job-search-dialog > header .atlas-settings-dialog-close:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--ui-text) 12%, transparent);
+    border-color: transparent;
+    color: var(--ui-text);
+  }
+}
+
+.job-search-dialog > header .atlas-settings-dialog-close:active:not(:disabled) {
+  transform: scale(0.92);
+}
+
+.job-search-dialog > header .atlas-settings-dialog-close:focus-visible,
+html[data-theme] dialog.job-search-dialog > header .atlas-settings-dialog-close:focus-visible,
+html[data-workspace-theme][data-theme] dialog.job-search-dialog > header .atlas-settings-dialog-close:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--js-brand) 44%, transparent);
+  outline-offset: 2px;
+}
+
+.job-search-dialog .js-btn-compact {
+  min-height: 31px;
+  padding: 0 11.5px;
   font-size: 12.5px;
-  border-radius: 8px;
+  border-radius: 8.5px;
+}
+
+.job-search-dialog .js-new-direction-btn {
+  border-radius: 999px;
+  min-height: 32px;
+  padding: 0 13px;
+  font-weight: 600;
+  color: var(--ui-text);
+  background: var(--ui-surface);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .job-search-dialog .js-new-direction-btn:hover:not(:disabled) {
+    color: var(--js-brand-ink);
+    background: var(--js-brand-soft);
+    border-color: var(--js-brand-border);
+  }
 }
 
 .job-search-dialog .js-btn-primary {
@@ -173,28 +420,55 @@ dialog.job-search-dialog::backdrop {
   color: #ffffff;
   border-color: var(--bm-cta-border, rgba(191, 219, 254, 0.45));
   font-weight: 620;
-  box-shadow: var(--bm-cta-shadow, 0 10px 24px -6px rgba(37, 99, 235, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.36));
+  padding: 0 16px;
+  box-shadow: var(--bm-cta-shadow, 0 8px 20px -6px rgba(37, 99, 235, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.34));
 }
 
-.job-search-dialog .js-btn-primary:hover:not(:disabled) {
-  background: var(--bm-cta-gradient-hover, linear-gradient(90deg, #1d86f7 0%, #4874ee 52%, #5e67e6 100%));
-  border-color: rgba(191, 219, 254, 0.65);
-  color: #ffffff;
-  box-shadow: var(--bm-cta-shadow-hover);
+@media (hover: hover) and (pointer: fine) {
+  .job-search-dialog .js-btn-primary:hover:not(:disabled) {
+    background: var(--bm-cta-gradient-hover, linear-gradient(90deg, #1d86f7 0%, #4874ee 52%, #5e67e6 100%));
+    border-color: rgba(191, 219, 254, 0.65);
+    color: #ffffff;
+    box-shadow: var(--bm-cta-shadow-hover, 0 12px 24px -6px rgba(37, 99, 235, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.44));
+  }
+}
+
+.job-search-dialog .js-btn-primary:disabled,
+html[data-theme] dialog.job-search-dialog .js-btn-primary:disabled {
+  background: var(--ui-surface-soft);
+  color: var(--ui-text-muted);
+  border-color: var(--ui-border);
+  box-shadow: none;
+  opacity: 0.78;
 }
 
 .job-search-dialog .js-btn-secondary {
-  background: var(--ui-accent-soft);
-  color: var(--ui-accent);
-  border-color: color-mix(in srgb, var(--ui-accent) 26%, var(--ui-border));
-  font-weight: 600;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.45), 0 1px 2px rgba(18, 34, 26, 0.04);
+  border-radius: var(--bm-radius-pill, 9999px);
+  background: var(--js-brand-soft);
+  color: var(--js-brand-ink);
+  border-color: var(--js-brand-border);
+  font-weight: 610;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 1px 2px rgba(15, 23, 42, 0.04);
 }
 
-.job-search-dialog .js-btn-secondary:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--ui-accent-soft) 72%, var(--ui-accent) 12%);
-  border-color: color-mix(in srgb, var(--ui-accent) 42%, var(--ui-border));
-  color: var(--ui-accent);
+@media (hover: hover) and (pointer: fine) {
+  .job-search-dialog .js-btn-secondary:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--js-brand) 16%, var(--ui-surface));
+    border-color: color-mix(in srgb, var(--js-brand) 42%, var(--ui-border));
+    color: var(--js-brand-ink);
+  }
+}
+
+.job-search-dialog .js-btn-saved,
+.job-search-dialog .js-btn-saved:disabled,
+html[data-theme] dialog.job-search-dialog .js-btn-saved:disabled {
+  border-radius: var(--bm-radius-pill, 9999px);
+  background: var(--js-emerald-soft);
+  color: var(--js-emerald-ink);
+  border-color: var(--js-emerald-border);
+  font-weight: 620;
+  opacity: 1;
+  cursor: default;
 }
 
 .job-search-dialog .js-btn-ghost {
@@ -203,77 +477,78 @@ dialog.job-search-dialog::backdrop {
   border-color: var(--ui-border);
 }
 
-.job-search-dialog .js-btn-ghost:hover:not(:disabled) {
-  background: var(--ui-surface-soft);
-  color: var(--ui-text);
-  border-color: var(--ui-border-strong);
+@media (hover: hover) and (pointer: fine) {
+  .job-search-dialog .js-btn-ghost:hover:not(:disabled) {
+    background: var(--ui-hover);
+    color: var(--ui-text);
+    border-color: var(--ui-border-strong);
+  }
 }
 
 .job-search-dialog .js-btn-danger {
-  background: var(--ui-danger-soft);
-  color: var(--ui-danger);
-  border-color: var(--ui-danger-border);
+  background: var(--js-rose-soft);
+  color: var(--js-rose-ink);
+  border-color: var(--js-rose-border);
 }
 
-.job-search-dialog .js-btn-danger:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--ui-danger-soft) 75%, var(--ui-danger) 14%);
-  border-color: var(--ui-danger);
-  color: var(--ui-danger);
+@media (hover: hover) and (pointer: fine) {
+  .job-search-dialog .js-btn-danger:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--js-rose-soft) 72%, var(--js-rose-accent) 16%);
+    border-color: var(--js-rose-accent);
+    color: var(--js-rose-ink);
+  }
 }
 
-/* Direction bar */
-.job-search-dialog .js-directions {
-  justify-content: space-between;
-  padding: 10px 14px;
-  margin-block-end: 14px;
-  background: var(--ui-surface-raised);
-  border: 1px solid var(--ui-border);
-  border-radius: 12px;
-}
+/* ── 5. Onboarding Canvas & Conversational Stream ── */
 
-.job-search-dialog .js-directions-field {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-  flex: 1 1 260px;
-  min-width: 0;
-}
-
-.job-search-dialog .js-directions-label {
-  flex-shrink: 0;
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--ui-text-secondary);
-}
-
-.job-search-dialog .js-directions select {
-  flex: 1 1 180px;
-  max-width: min(360px, 64vw);
-  min-height: 34px;
-  padding: 5px 10px;
-}
-
-/* Conversation messages */
 .job-search-dialog .js-messages {
-  max-height: 240px;
+  max-height: 224px;
   overflow: auto;
-  padding: 12px 14px;
-  gap: 10px;
-  border-radius: 13px;
-  border: 1px solid var(--ui-border);
-  background: color-mix(in srgb, var(--ui-surface-soft) 52%, var(--ui-surface));
+  padding: 13px 14px;
+  gap: 9px;
+  border-radius: 15px;
+  border: 1px solid color-mix(in srgb, var(--ui-border) 92%, transparent);
+  background: var(--ui-surface);
+  box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.03);
+}
+
+.job-search-dialog .js-messages[data-empty="true"] {
+  max-height: none;
+  padding: 16px 18px;
+  background:
+    radial-gradient(circle at 0% 0%, color-mix(in srgb, var(--js-brand) 8%, transparent) 0%, transparent 56%),
+    var(--ui-surface);
+  box-shadow: 0 2px 10px -6px rgba(15, 23, 42, 0.06);
 }
 
 .job-search-dialog .js-empty-state {
   display: grid;
-  gap: 10px;
-  padding: 4px 2px;
+  gap: 13px;
+}
+
+.job-search-dialog .js-empty-intro {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.job-search-dialog .js-empty-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  color: var(--js-brand-ink);
+  background: var(--js-brand-soft);
+  border: 1px solid var(--js-brand-border);
 }
 
 .job-search-dialog .js-empty-lead {
   font-size: 13.5px;
+  font-weight: 520;
   line-height: 1.55;
-  color: var(--ui-text-secondary);
+  color: var(--ui-text);
 }
 
 .job-search-dialog .js-quick-prompts {
@@ -283,69 +558,120 @@ dialog.job-search-dialog::backdrop {
 }
 
 .job-search-dialog .js-prompt-chip {
-  min-height: 30px;
-  padding: 4px 11px;
+  min-height: 31px;
+  padding: 4px 12px 4px 10px;
   border-radius: 999px;
-  font-size: 12px;
-  font-weight: 500;
+  font-size: 12.5px;
+  font-weight: 540;
   color: var(--ui-text-secondary);
-  background: var(--ui-surface);
+  background: color-mix(in srgb, var(--ui-surface-raised) 70%, var(--ui-surface));
   border: 1px solid var(--ui-border);
-  box-shadow: 0 1px 2px rgba(18, 34, 26, 0.04);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
 }
 
-.job-search-dialog .js-prompt-chip:hover:not(:disabled) {
-  color: var(--ui-accent);
-  border-color: color-mix(in srgb, var(--ui-accent) 40%, var(--ui-border));
-  background: var(--ui-accent-soft);
+.job-search-dialog .js-prompt-chip svg {
+  color: var(--js-brand-ink);
+  opacity: 0.78;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .job-search-dialog .js-prompt-chip:hover:not(:disabled) {
+    color: var(--js-brand-ink);
+    border-color: var(--js-brand-border);
+    background: var(--js-brand-soft);
+    transform: translateY(-1px);
+  }
+  .job-search-dialog .js-prompt-chip:hover:not(:disabled) svg {
+    opacity: 1;
+  }
 }
 
 .job-search-dialog .js-bubble {
   display: grid;
-  gap: 4px;
-  padding: 10px 13px;
-  border-radius: 12px;
+  gap: 3px;
+  padding: 9px 13px;
   font-size: 13.5px;
   line-height: 1.55;
   white-space: pre-line;
-  max-width: 92%;
+  max-width: 88%;
 }
 
 .job-search-dialog .js-bubble strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   font-size: 11px;
-  font-weight: 650;
+  font-weight: 660;
   letter-spacing: 0.02em;
   margin: 0;
 }
 
 .job-search-dialog .js-bubble[data-role="user"] {
   justify-self: end;
-  background: var(--ui-accent-soft);
-  border: 1px solid color-mix(in srgb, var(--ui-accent) 22%, var(--ui-border));
+  border-radius: 14px 14px 4px 14px;
+  background: var(--js-brand-soft);
+  border: 1px solid var(--js-brand-border);
   color: var(--ui-text);
 }
 
 .job-search-dialog .js-bubble[data-role="user"] strong {
-  color: var(--ui-accent);
+  justify-self: end;
+  color: var(--js-brand-ink);
 }
 
 .job-search-dialog .js-bubble[data-role="agent"] {
   justify-self: start;
-  background: var(--ui-surface);
+  border-radius: 14px 14px 14px 4px;
+  background: color-mix(in srgb, var(--ui-surface-raised) 72%, var(--ui-surface));
   border: 1px solid var(--ui-border);
   color: var(--ui-text);
-  box-shadow: 0 1px 3px rgba(18, 34, 26, 0.04);
 }
 
 .job-search-dialog .js-bubble[data-role="agent"] strong {
   color: var(--ui-text-muted);
 }
 
-/* Composer */
+.job-search-dialog .js-bubble[data-role="agent"] strong::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--js-brand);
+}
+
+/* ── 6. Unified Chat Composer Capsule ── */
+
 .job-search-dialog .js-composer {
   display: grid;
   gap: 8px;
   min-width: 0;
+}
+
+.job-search-dialog .js-chat-composer {
+  gap: 0;
+  border-radius: 15px;
+  border: 1px solid var(--ui-border);
+  background: var(--ui-input, var(--ui-surface));
+  box-shadow:
+    0 2px 10px -4px rgba(15, 23, 42, 0.06),
+    inset 0 1px 0 rgba(255, 255, 255, 0.5);
+  overflow: hidden;
+  transition:
+    border-color 160ms var(--js-ease-out),
+    box-shadow 160ms var(--js-ease-out);
+}
+
+html[data-theme="dark"] .job-search-dialog .js-chat-composer {
+  box-shadow:
+    0 4px 14px -6px rgba(0, 0, 0, 0.45),
+    inset 0 1px 0 rgba(255, 255, 255, 0.04);
+}
+
+.job-search-dialog .js-chat-composer:focus-within {
+  border-color: var(--js-brand);
+  box-shadow:
+    0 0 0 3px color-mix(in srgb, var(--js-brand) 15%, transparent),
+    0 8px 22px -10px rgba(15, 23, 42, 0.14);
 }
 
 .job-search-dialog .js-composer-head {
@@ -353,35 +679,85 @@ dialog.job-search-dialog::backdrop {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  padding: 10px 14px 2px;
+}
+
+.job-search-dialog .js-composer-head label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 620;
+  color: var(--ui-text-secondary);
+}
+
+.job-search-dialog .js-composer-head label svg {
+  color: var(--js-brand-ink);
 }
 
 .job-search-dialog .js-composer-hint {
-  font-size: 11.5px;
+  font-size: 11px;
+  font-weight: 540;
+  padding: 2px 7px;
+  border-radius: 6px;
   color: var(--ui-text-muted);
+  background: color-mix(in srgb, var(--ui-surface-soft) 65%, transparent);
+  border: 1px solid color-mix(in srgb, var(--ui-border) 75%, transparent);
+}
+
+.job-search-dialog .js-chat-composer textarea,
+html[data-theme] dialog.job-search-dialog .js-chat-composer textarea,
+html[data-workspace-theme][data-theme] dialog.job-search-dialog .js-chat-composer textarea {
+  border: 0;
+  border-radius: 0;
+  background-color: transparent;
+  box-shadow: none;
+  resize: none;
+  min-height: 52px;
+  padding: 6px 14px 10px;
+  font-size: 13.5px;
+  line-height: 1.55;
+}
+
+.job-search-dialog .js-chat-composer textarea:focus,
+html[data-theme] dialog.job-search-dialog .js-chat-composer textarea:focus,
+html[data-workspace-theme][data-theme] dialog.job-search-dialog .js-chat-composer textarea:focus {
+  outline: none;
+  border-color: transparent;
+  box-shadow: none;
 }
 
 .job-search-dialog .js-composer-actions {
   justify-content: space-between;
+  padding: 7px 10px 8px 12px;
+  border-top: 1px solid color-mix(in srgb, var(--ui-border) 56%, transparent);
+  background: color-mix(in srgb, var(--ui-surface-raised) 58%, transparent);
+}
+
+.job-search-dialog .js-send-btn {
+  margin-inline-start: auto;
+  min-height: 32px;
+  padding: 0 15px;
 }
 
 .job-search-dialog .js-busy-pill {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  padding: 4px 6px 4px 12px;
+  padding: 3px 5px 3px 11px;
   border-radius: 999px;
-  background: var(--ui-accent-soft);
-  border: 1px solid color-mix(in srgb, var(--ui-accent) 24%, var(--ui-border));
-  color: var(--ui-accent);
-  font-size: 12.5px;
-  font-weight: 550;
+  background: var(--js-brand-soft);
+  border: 1px solid var(--js-brand-border);
+  color: var(--js-brand-ink);
+  font-size: 12px;
+  font-weight: 580;
 }
 
 .job-search-dialog .js-busy-dot {
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: var(--ui-accent);
+  background: var(--js-brand);
   animation: js-pulse 1.3s ease-in-out infinite;
 }
 
@@ -390,63 +766,77 @@ dialog.job-search-dialog::backdrop {
   50% { opacity: 1; transform: scale(1.1); }
 }
 
-/* Alerts & status banners */
+/* ── 7. Alerts & Status Banners ── */
+
 .job-search-dialog .js-error-banner {
   padding: 10px 13px;
-  border-radius: 10px;
+  border-radius: 11px;
   font-size: 13px;
   line-height: 1.5;
-  color: var(--ui-danger);
-  background: var(--ui-danger-soft);
-  border: 1px solid var(--ui-danger-border);
+  color: var(--js-rose-ink);
+  background: var(--js-rose-soft);
+  border: 1px solid var(--js-rose-border);
 }
 
 .job-search-dialog .js-status-banner {
   padding: 10px 13px;
-  border-radius: 10px;
+  border-radius: 11px;
   font-size: 13px;
   line-height: 1.5;
-  color: var(--ui-warning);
-  background: var(--ui-warning-soft);
-  border: 1px solid var(--ui-warning-border);
+  color: var(--js-amber-ink);
+  background: var(--js-amber-soft);
+  border: 1px solid var(--js-amber-border);
 }
 
-/* 岗位需求卡片 (Brief Card) */
+/* ── 8. Intent Brief Bento Card & Version Disclosure ── */
+
 .job-search-dialog .js-brief {
   display: grid;
   gap: 12px;
   min-width: 0;
-  padding: 18px 20px;
-  border-radius: var(--bm-radius-island, 20px);
-  border: 1px solid var(--bm-bento-border, var(--ui-border));
-  background: var(--bm-bento-bg, var(--ui-surface));
-  box-shadow: var(--bm-specular-rim), var(--bm-frost-sheen), var(--bm-shadow-bento);
+  padding: 16px 18px;
+  border-radius: 16px;
+  border: 1px solid color-mix(in srgb, var(--js-brand) 16%, var(--ui-border));
+  background: var(--ui-surface);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.8),
+    0 8px 24px -12px rgba(15, 23, 42, 0.1);
+}
+
+html[data-theme="dark"] .job-search-dialog .js-brief {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.06),
+    0 12px 28px -12px rgba(0, 0, 0, 0.5);
 }
 
 .job-search-dialog .js-brief > header {
   padding-bottom: 10px;
-  border-bottom: 1px solid color-mix(in srgb, var(--ui-border) 82%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--ui-border) 78%, transparent);
 }
 
 .job-search-dialog .js-brief > header h3 {
-  font-size: 13px;
-  font-weight: 650;
-  letter-spacing: 0.01em;
-  color: var(--ui-accent);
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 650;
+  letter-spacing: 0.01em;
+  font-variant-numeric: tabular-nums;
+  color: var(--js-brand-ink);
+  background: var(--js-brand-soft);
+  border: 1px solid var(--js-brand-border);
 }
 
 .job-search-dialog .js-brief-summary {
   font-size: 16px;
-  font-weight: 650;
-  letter-spacing: -0.015em;
+  font-weight: 680;
+  letter-spacing: -0.016em;
   line-height: 1.45;
   color: var(--ui-text);
 }
 
-/* Rules pills */
 .job-search-dialog .js-rules {
   display: flex;
   flex-wrap: wrap;
@@ -458,53 +848,91 @@ dialog.job-search-dialog::backdrop {
 .job-search-dialog .js-rule-pill {
   display: inline-flex;
   align-items: center;
-  padding: 4px 10px;
+  gap: 6px;
+  padding: 4px 11px;
   border-radius: 999px;
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 610;
   line-height: 1.35;
   border: 1px solid var(--ui-border);
   background: var(--ui-surface-soft);
   color: var(--ui-text);
 }
 
-.job-search-dialog .js-rule-pill[data-mode="require"] {
-  background: var(--ui-accent-soft);
-  color: var(--ui-accent);
-  border-color: color-mix(in srgb, var(--ui-accent) 28%, transparent);
+.job-search-dialog .js-rule-pill::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.78;
 }
 
-.job-search-dialog .js-rule-pill[data-mode="exclude"] {
-  background: var(--ui-danger-soft);
-  color: var(--ui-danger);
-  border-color: var(--ui-danger-border);
+.job-search-dialog .js-rule-pill[data-mode="require"] {
+  background: var(--js-brand-soft);
+  color: var(--js-brand-ink);
+  border-color: var(--js-brand-border);
 }
 
 .job-search-dialog .js-rule-pill[data-mode="prefer"] {
-  background: var(--ui-info-soft);
-  color: var(--ui-info);
-  border-color: var(--ui-info-border);
+  background: var(--js-sky-soft);
+  color: var(--js-sky-ink);
+  border-color: var(--js-sky-border);
 }
 
-/* History collapsible */
-.job-search-dialog .js-history-details {
+.job-search-dialog .js-rule-pill[data-mode="exclude"] {
+  background: var(--js-rose-soft);
+  color: var(--js-rose-ink);
+  border-color: var(--js-rose-border);
+}
+
+/* Custom disclosure styling for History & JD details */
+.job-search-dialog :is(.js-history-details, .js-jd-details) {
   border-radius: 10px;
-  border: 1px solid color-mix(in srgb, var(--ui-border) 85%, transparent);
-  background: color-mix(in srgb, var(--ui-surface-soft) 55%, var(--ui-surface));
-  padding: 2px 10px;
+  border: 1px solid color-mix(in srgb, var(--ui-border) 82%, transparent);
+  background: color-mix(in srgb, var(--ui-surface-raised) 70%, var(--ui-surface));
+  padding: 2px 11px;
 }
 
-.job-search-dialog .js-history-details > summary {
+.job-search-dialog :is(.js-history-details, .js-jd-details) > summary {
+  list-style: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
   cursor: pointer;
-  padding: 7px 2px;
-  font-size: 12.5px;
+  padding: 6px 0;
+  font-size: 12px;
   font-weight: 600;
   color: var(--ui-text-secondary);
   user-select: none;
 }
 
-.job-search-dialog .js-history-details > summary:hover {
-  color: var(--ui-text);
+.job-search-dialog :is(.js-history-details, .js-jd-details) > summary::-webkit-details-marker {
+  display: none;
+}
+
+.job-search-dialog :is(.js-history-details, .js-jd-details) > summary::before {
+  content: "";
+  width: 13px;
+  height: 13px;
+  flex: none;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='13' height='13' viewBox='0 0 24 24' fill='none' stroke='%2364748b' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m9 18 6-6-6-6'/%3E%3C/svg%3E") center / contain no-repeat;
+  transition: transform 160ms var(--js-ease-out);
+}
+
+html[data-theme="dark"] .job-search-dialog :is(.js-history-details, .js-jd-details) > summary::before {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='13' height='13' viewBox='0 0 24 24' fill='none' stroke='%2394a3b8' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m9 18 6-6-6-6'/%3E%3C/svg%3E");
+}
+
+.job-search-dialog :is(.js-history-details, .js-jd-details)[open] > summary::before {
+  transform: rotate(90deg);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .job-search-dialog :is(.js-history-details, .js-jd-details) > summary:hover {
+    color: var(--ui-text);
+  }
 }
 
 .job-search-dialog .js-history {
@@ -520,7 +948,7 @@ dialog.job-search-dialog::backdrop {
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 10px;
-  padding: 8px 10px;
+  padding: 8px 11px;
   border-radius: 9px;
   border: 1px solid var(--ui-border);
   background: var(--ui-surface);
@@ -534,16 +962,17 @@ dialog.job-search-dialog::backdrop {
 }
 
 .job-search-dialog .js-history-text strong {
-  color: var(--ui-accent);
-  font-weight: 650;
+  color: var(--js-brand-ink);
+  font-weight: 660;
 }
 
 .job-search-dialog .js-brief-actions {
-  padding-top: 6px;
+  padding-top: 8px;
   border-top: 1px solid color-mix(in srgb, var(--ui-border) 75%, transparent);
 }
 
-/* Intent editor */
+/* ── 9. Structured Intent Editor ── */
+
 .job-search-dialog .js-editor {
   gap: 12px;
 }
@@ -562,7 +991,8 @@ dialog.job-search-dialog::backdrop {
   display: grid;
   gap: 5px;
   min-width: 0;
-  font-size: 12.5px;
+  font-size: 12px;
+  font-weight: 600;
   color: var(--ui-text-secondary);
 }
 
@@ -573,15 +1003,29 @@ dialog.job-search-dialog::backdrop {
   min-width: 0;
   margin: 0;
   border: 1px solid var(--ui-border);
-  border-radius: 11px;
-  padding: 12px;
-  background: var(--ui-surface);
+  border-inline-start: 3px solid var(--js-brand);
+  border-radius: 12px;
+  padding: 12px 14px;
+  background: color-mix(in srgb, var(--ui-surface-raised) 65%, var(--ui-surface));
+}
+
+.job-search-dialog fieldset[data-mode="prefer"] {
+  border-inline-start-color: var(--js-sky-ink);
+}
+
+.job-search-dialog fieldset[data-mode="exclude"] {
+  border-inline-start-color: var(--js-rose-accent);
 }
 
 .job-search-dialog fieldset legend {
-  padding: 0 6px;
+  float: left;
+  width: 100%;
+  grid-column: 1 / -1;
+  padding: 0 0 8px;
+  margin: 0 0 2px;
+  border-bottom: 1px solid color-mix(in srgb, var(--ui-border) 72%, transparent);
   font-size: 12.5px;
-  font-weight: 650;
+  font-weight: 660;
   color: var(--ui-text);
 }
 
@@ -589,42 +1033,83 @@ dialog.job-search-dialog::backdrop {
   grid-column: 1 / -1;
   display: flex;
   justify-content: flex-end;
+  padding-top: 2px;
 }
 
-/* Results & Job cards */
+.job-search-dialog .js-editor-actions {
+  justify-content: space-between;
+  padding-top: 6px;
+  border-top: 1px solid color-mix(in srgb, var(--ui-border) 72%, transparent);
+}
+
+.job-search-dialog .js-editor-submit-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-inline-start: auto;
+}
+
+/* ── 10. Official Search Results & Candidate Cards ── */
+
 .job-search-dialog .js-results {
-  gap: 12px;
-  padding-top: 4px;
+  gap: 11px;
+  padding-top: 6px;
 }
 
 .job-search-dialog .js-results-head h3 {
   font-size: 15px;
-  font-weight: 650;
+  font-weight: 680;
+  letter-spacing: -0.012em;
   color: var(--ui-text);
 }
 
-.job-search-dialog .js-results-meta,
+.job-search-dialog .js-results-meta {
+  font-size: 12px;
+  font-weight: 540;
+  font-variant-numeric: tabular-nums;
+  padding: 3px 9px;
+  border-radius: 999px;
+  color: var(--ui-text-secondary);
+  background: color-mix(in srgb, var(--ui-surface-soft) 68%, var(--ui-surface));
+  border: 1px solid color-mix(in srgb, var(--ui-border) 82%, transparent);
+}
+
 .job-search-dialog .js-results-tip,
-.job-search-dialog .js-results-diff,
 .job-search-dialog .js-results-empty {
   font-size: 12.5px;
   color: var(--ui-text-secondary);
 }
 
+.job-search-dialog .js-results-diff {
+  justify-self: start;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--js-brand-ink);
+  background: var(--js-brand-soft);
+  border: 1px solid var(--js-brand-border);
+}
+
 .job-search-dialog .js-guidance {
   padding: 11px 14px;
-  border-radius: 11px;
-  border: 1px solid color-mix(in srgb, var(--ui-accent) 22%, var(--ui-border));
-  border-inline-start: 3px solid var(--ui-accent);
-  background: color-mix(in srgb, var(--ui-accent-soft) 52%, var(--ui-surface));
+  border-radius: 12px;
+  border: 1px solid var(--js-brand-border);
+  border-inline-start: 3px solid var(--js-brand);
+  background: color-mix(in srgb, var(--js-brand-soft) 65%, var(--ui-surface));
   font-size: 13px;
   line-height: 1.55;
   color: var(--ui-text);
 }
 
 .job-search-dialog .js-guidance strong {
-  color: var(--ui-accent);
+  color: var(--js-brand-ink);
   margin-inline-end: 6px;
+}
+
+.job-search-dialog .js-guidance button {
+  margin-inline-start: 6px;
+  vertical-align: middle;
 }
 
 .job-search-dialog .js-compare {
@@ -635,26 +1120,28 @@ dialog.job-search-dialog::backdrop {
 
 .job-search-dialog .js-compare-form {
   width: 100%;
-  background: var(--ui-surface-raised);
+  background: var(--ui-surface);
   border: 1px solid var(--ui-border);
-  border-radius: 12px;
-  padding: 13px 14px;
+  border-radius: 14px;
+  padding: 14px 16px;
   box-sizing: border-box;
+  box-shadow: 0 4px 16px -8px rgba(15, 23, 42, 0.08);
 }
 
 .job-search-dialog .js-compare-form p {
-  font-size: 12.5px;
-  line-height: 1.5;
+  font-size: 12px;
+  line-height: 1.55;
   color: var(--ui-text-secondary);
 }
 
 .job-search-dialog .js-receipt-recovery {
-  padding: 10px 12px;
-  border-radius: 10px;
-  background: var(--ui-warning-soft);
-  border: 1px solid var(--ui-warning-border);
+  padding: 10px 13px;
+  border-radius: 11px;
+  background: var(--js-amber-soft);
+  border: 1px solid var(--js-amber-border);
   font-size: 12.5px;
-  color: var(--ui-warning);
+  font-weight: 560;
+  color: var(--js-amber-ink);
   justify-content: space-between;
 }
 
@@ -662,160 +1149,312 @@ dialog.job-search-dialog::backdrop {
   display: grid;
   gap: 8px;
   min-width: 0;
-  padding: 14px 16px;
-  border-radius: 13px;
+  padding: 15px 17px;
+  border-radius: 15px;
   border: 1px solid var(--ui-border);
+  border-inline-start: 3px solid var(--ui-border-strong);
   background: var(--ui-surface);
-  box-shadow: 0 2px 8px -4px rgba(18, 34, 26, 0.08);
-  transition: border-color 160ms ease, box-shadow 160ms ease;
+  box-shadow: 0 2px 10px -6px rgba(15, 23, 42, 0.08);
+  transition:
+    border-color 160ms var(--js-ease-out),
+    box-shadow 160ms var(--js-ease-out);
 }
 
-.job-search-dialog .js-job:hover {
-  border-color: var(--ui-border-strong);
-  box-shadow: 0 6px 18px -10px rgba(18, 34, 26, 0.14);
+.job-search-dialog .js-job[data-job-tier="priority"] {
+  border-inline-start-color: var(--js-emerald-accent);
+}
+
+.job-search-dialog .js-job[data-job-tier="review"] {
+  border-inline-start-color: var(--js-amber-accent);
+}
+
+.job-search-dialog .js-job[data-job-tier="conflict"] {
+  border-inline-start-color: var(--js-rose-accent);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .job-search-dialog .js-job:hover {
+    border-color: var(--ui-border-strong);
+    box-shadow: 0 8px 22px -12px rgba(15, 23, 42, 0.16);
+  }
+  .job-search-dialog .js-job[data-job-tier="priority"]:hover {
+    border-inline-start-color: var(--js-emerald-accent);
+  }
+  .job-search-dialog .js-job[data-job-tier="review"]:hover {
+    border-inline-start-color: var(--js-amber-accent);
+  }
+  .job-search-dialog .js-job[data-job-tier="conflict"]:hover {
+    border-inline-start-color: var(--js-rose-accent);
+  }
 }
 
 .job-search-dialog .js-job h4 {
-  font-size: 14.5px;
-  font-weight: 650;
-  letter-spacing: -0.01em;
+  font-size: 15px;
+  font-weight: 670;
+  letter-spacing: -0.014em;
+  line-height: 1.38;
   color: var(--ui-text);
+  flex: 1 1 240px;
 }
 
 .job-search-dialog .js-job > header span[data-tier] {
   display: inline-flex;
   align-items: center;
-  padding: 3px 9px;
+  gap: 5px;
+  padding: 3px 10px;
   border-radius: 999px;
   font-size: 11.5px;
-  font-weight: 650;
-  line-height: 1.3;
+  font-weight: 640;
+  line-height: 1.35;
   border: 1px solid transparent;
+  white-space: nowrap;
 }
 
 .job-search-dialog .js-job > header span[data-tier="priority"] {
-  background: var(--ui-accent-soft);
-  color: var(--ui-accent);
-  border-color: color-mix(in srgb, var(--ui-accent) 26%, transparent);
+  background: var(--js-emerald-soft);
+  color: var(--js-emerald-ink);
+  border-color: var(--js-emerald-border);
 }
 
 .job-search-dialog .js-job > header span[data-tier="review"] {
-  background: var(--ui-warning-soft);
-  color: var(--ui-warning);
-  border-color: var(--ui-warning-border);
+  background: var(--js-amber-soft);
+  color: var(--js-amber-ink);
+  border-color: var(--js-amber-border);
 }
 
 .job-search-dialog .js-job > header span[data-tier="conflict"] {
-  background: var(--ui-danger-soft);
-  color: var(--ui-danger);
-  border-color: var(--ui-danger-border);
+  background: var(--js-rose-soft);
+  color: var(--js-rose-ink);
+  border-color: var(--js-rose-border);
 }
 
-.job-search-dialog .js-job-meta,
-.job-search-dialog .js-job-note,
-.job-search-dialog .js-job-shift,
-.job-search-dialog .js-job-evidence,
-.job-search-dialog .js-comparison-evidence {
-  font-size: 13px;
-  line-height: 1.5;
+.job-search-dialog .js-job > header span[data-ungrouped="true"] {
+  background: var(--ui-surface-soft);
   color: var(--ui-text-secondary);
+  border-color: var(--ui-border);
 }
 
-.job-search-dialog .js-job-evidence b,
-.job-search-dialog .js-comparison-evidence strong {
-  color: var(--ui-text);
-  font-weight: 600;
-}
-
-.job-search-dialog .js-jd-details {
-  border-radius: 9px;
-  border: 1px solid color-mix(in srgb, var(--ui-border) 80%, transparent);
-  background: color-mix(in srgb, var(--ui-surface-soft) 45%, var(--ui-surface));
-  padding: 2px 10px;
-}
-
-.job-search-dialog .js-jd-details > summary {
-  cursor: pointer;
-  padding: 6px 0;
+.job-search-dialog .js-job-meta {
   font-size: 12.5px;
+  font-weight: 520;
+  line-height: 1.45;
+  color: var(--ui-text-muted);
+}
+
+.job-search-dialog .js-job-shift {
+  justify-self: start;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 610;
+  color: var(--js-brand-ink);
+  background: var(--js-brand-soft);
+  border: 1px solid var(--js-brand-border);
+}
+
+.job-search-dialog .js-comparison-evidence {
+  padding: 6px 10px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--ui-text);
+  background: var(--js-sky-soft);
+  border: 1px solid var(--js-sky-border);
+}
+
+.job-search-dialog .js-comparison-evidence strong {
+  color: var(--js-sky-ink);
+  font-weight: 650;
+}
+
+.job-search-dialog .js-job-evidence {
+  font-size: 12.5px;
+  line-height: 1.52;
   color: var(--ui-text-secondary);
+}
+
+.job-search-dialog .js-job-evidence[data-matched="true"] {
+  padding: 6px 10px;
+  border-radius: 8px;
+  color: var(--ui-text);
+  background: color-mix(in srgb, var(--js-brand-soft) 58%, var(--ui-surface-raised));
+  border-inline-start: 2.5px solid color-mix(in srgb, var(--js-brand) 65%, transparent);
+}
+
+.job-search-dialog .js-job-evidence[data-matched="true"] b {
+  color: var(--js-brand-ink);
+  font-weight: 650;
+}
+
+.job-search-dialog .js-job-evidence[data-matched="true"][data-rule-mode="prefer"] {
+  background: color-mix(in srgb, var(--js-sky-soft) 68%, var(--ui-surface));
+  border-inline-start-color: var(--js-sky-ink);
+}
+
+.job-search-dialog .js-job-evidence[data-matched="true"][data-rule-mode="prefer"] b {
+  color: var(--js-sky-ink);
+}
+
+.job-search-dialog .js-job-evidence[data-matched="true"][data-rule-mode="exclude"] {
+  background: color-mix(in srgb, var(--js-rose-soft) 72%, var(--ui-surface));
+  border-inline-start-color: var(--js-rose-accent);
+}
+
+.job-search-dialog .js-job-evidence[data-matched="true"][data-rule-mode="exclude"] b {
+  color: var(--js-rose-ink);
+}
+
+.job-search-dialog .js-job-evidence[data-matched="false"] {
+  padding: 1px 2px;
+  font-size: 12px;
+  color: var(--ui-text-muted);
+}
+
+.job-search-dialog .js-job-evidence[data-matched="false"] b {
+  color: var(--ui-text-secondary);
+  font-weight: 580;
+}
+
+.job-search-dialog .js-job-note {
+  font-size: 12px;
+  color: var(--js-amber-ink);
 }
 
 .job-search-dialog .js-job .js-jd {
-  max-height: 32vh;
+  max-height: 30vh;
   overflow: auto;
   white-space: pre-wrap;
   padding: 6px 0 10px;
+  border-top: 1px solid color-mix(in srgb, var(--ui-border) 65%, transparent);
   font-size: 12.5px;
-  line-height: 1.6;
+  line-height: 1.62;
   color: var(--ui-text-secondary);
 }
 
 .job-search-dialog .js-job-actions {
-  padding-top: 4px;
+  padding-top: 6px;
+  border-top: 1px solid color-mix(in srgb, var(--ui-border) 60%, transparent);
 }
 
 .job-search-dialog .js-source-link {
   display: inline-flex;
   align-items: center;
-  min-height: 32px;
-  padding: 0 11px;
-  border-radius: 8px;
+  gap: 5px;
+  min-height: 31px;
+  padding: 0 12px;
+  border-radius: 999px;
   border: 1px solid var(--ui-border);
   background: var(--ui-surface);
-  color: var(--ui-accent);
+  color: var(--ui-text);
   font-size: 12.5px;
-  font-weight: 600;
+  font-weight: 580;
   text-decoration: none;
-  transition: background-color 150ms ease, border-color 150ms ease;
+  transition:
+    background-color 150ms var(--js-ease-out),
+    border-color 150ms var(--js-ease-out),
+    color 150ms var(--js-ease-out),
+    transform 120ms var(--js-ease-out);
 }
 
-.job-search-dialog .js-source-link:hover {
-  background: var(--ui-accent-soft);
-  border-color: color-mix(in srgb, var(--ui-accent) 34%, var(--ui-border));
+@media (hover: hover) and (pointer: fine) {
+  .job-search-dialog .js-source-link:hover {
+    background: var(--js-brand-soft);
+    border-color: var(--js-brand-border);
+    color: var(--js-brand-ink);
+  }
+}
+
+.job-search-dialog .js-source-link:active {
+  transform: scale(0.975);
 }
 
 .job-search-dialog .js-job-receipt {
-  padding: 7px 10px;
-  border-radius: 8px;
+  justify-self: start;
+  padding: 4px 11px;
+  border-radius: 999px;
   font-size: 12px;
-  font-weight: 550;
-  color: var(--ui-accent);
-  background: var(--ui-accent-soft);
-  border: 1px solid color-mix(in srgb, var(--ui-accent) 22%, transparent);
+  font-weight: 580;
+  font-variant-numeric: tabular-nums;
+  color: var(--js-emerald-ink);
+  background: var(--js-emerald-soft);
+  border: 1px solid var(--js-emerald-border);
 }
 
-/* Dark theme subtle refinements */
-html[data-theme="dark"] .job-search-dialog .js-brief {
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.06),
-    0 10px 28px -12px rgba(0, 0, 0, 0.55);
-}
-
-html[data-theme="dark"] .job-search-dialog .js-btn-secondary {
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07);
-}
+/* ── 11. Responsive & Reduced Motion ── */
 
 @media (max-width: 600px) {
-  .job-search-dialog .atlas-settings-dialog-body {
-    padding: 14px;
+  dialog.job-search-dialog,
+  html[data-theme] dialog.job-search-dialog,
+  html[data-workspace-theme][data-theme] dialog.atlas-settings.atlas-settings-dialog.resume-job-dialog.job-search-dialog {
+    width: calc(100vw - 16px);
+    max-height: calc(100dvh - 20px);
+    border-radius: 16px;
   }
+
+  .job-search-dialog > header {
+    padding: 13px 15px 9px;
+  }
+
+  .job-search-dialog > header h2::after {
+    display: none;
+  }
+
+  .job-search-dialog > .js-directions {
+    padding: 0 15px 11px;
+    flex-wrap: nowrap;
+    gap: 8px;
+  }
+
+  .job-search-dialog .js-directions-field {
+    flex: 1 1 0;
+  }
+
+  .job-search-dialog .js-directions-label {
+    display: none;
+  }
+
+  .job-search-dialog .js-new-direction-btn {
+    flex: none;
+  }
+
+  .job-search-dialog > .atlas-settings-dialog-body {
+    padding: 14px 15px 18px;
+  }
+
   .job-search-dialog .js-brief {
     padding: 14px;
   }
+
   .job-search-dialog .js-editor-grid,
   .job-search-dialog fieldset {
     grid-template-columns: minmax(0, 1fr);
   }
 }
 
+:root[data-perf-lite="true"] dialog.job-search-dialog::backdrop,
+:root[data-perf-lite="true"] .job-search-dialog > header,
+:root[data-perf-lite="true"] .job-search-dialog > .js-directions {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
 @media (prefers-reduced-motion: reduce) {
+  dialog.job-search-dialog,
   .job-search-dialog button,
   .job-search-dialog :is(textarea, input, select),
+  .job-search-dialog .js-chat-composer,
   .job-search-dialog .js-job,
-  .job-search-dialog .js-source-link {
+  .job-search-dialog .js-source-link,
+  .job-search-dialog :is(.js-history-details, .js-jd-details) > summary::before {
     transition: none;
   }
+
+  .job-search-dialog button:active:not(:disabled),
+  .job-search-dialog .js-prompt-chip:hover:not(:disabled),
+  .job-search-dialog .js-source-link:active {
+    transform: none;
+  }
+
   .job-search-dialog .js-busy-dot {
     animation: none;
   }

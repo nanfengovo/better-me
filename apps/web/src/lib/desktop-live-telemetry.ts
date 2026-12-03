@@ -7,8 +7,9 @@ import {
   fetchAutopilotKernelTelemetry,
   type AutopilotKernelTelemetry,
 } from "../components/autopilot/autopilot-telemetry";
+import { msSinceLastUserActivity } from "../app-shell/workspace-preload";
 import { currentPrincipal } from "./identity";
-import { readOpportunityLibrary, type Opportunity } from "./opportunities";
+import { peekOpportunityLibrary, type Opportunity } from "./opportunities";
 import { isStaticPublicPreview } from "./runtime-mode";
 import { useShellEvent } from "./shell-bus";
 import { resolveUserDisplayName, type DisplayNamePrincipal } from "./user-display-name";
@@ -218,21 +219,74 @@ export function useDesktopLiveCounts(active: boolean): DesktopLiveCounts {
   const staticPreview = isStaticPublicPreview();
   const ownerId = currentPrincipal()?.id;
 
-  const [opportunities, setOpportunities] = useState<Opportunity[]>(
-    () => readOpportunityLibrary().library?.jobs ?? [],
+  const [initialOwnerId] = useState(ownerId);
+  const [localReady, setLocalReady] = useState(
+    () => typeof window === "undefined" || typeof window.requestIdleCallback !== "function",
+  );
+  const [opportunities, setOpportunities] = useState<Opportunity[]>(() =>
+    typeof window === "undefined" || typeof window.requestIdleCallback !== "function"
+      ? (peekOpportunityLibrary().library?.jobs ?? [])
+      : [],
   );
 
   useEffect(() => {
     if (!active) return;
-    setOpportunities(readOpportunityLibrary().library?.jobs ?? []);
-  }, [active, ownerId]);
+    if (!localReady) {
+      const idleId = window.requestIdleCallback(
+        () => {
+          setLocalReady(true);
+          setOpportunities(peekOpportunityLibrary().library?.jobs ?? []);
+        },
+        { timeout: 500 },
+      );
+      return () => window.cancelIdleCallback(idleId);
+    }
+    if (ownerId !== initialOwnerId) {
+      setOpportunities(peekOpportunityLibrary().library?.jobs ?? []);
+    }
+    return undefined;
+  }, [active, localReady, ownerId, initialOwnerId]);
 
   useShellEvent("betterme:opportunities-updated", () => {
     if (!active) return;
-    setOpportunities(readOpportunityLibrary().library?.jobs ?? []);
+    setOpportunities(peekOpportunityLibrary().library?.jobs ?? []);
   });
 
-  const swrKey = active && ownerId && !staticPreview ? `desktop-live-counts:${ownerId}` : null;
+  const [remoteReady, setRemoteReady] = useState(false);
+  useEffect(() => {
+    if (!active || staticPreview || !ownerId || remoteReady) return;
+    let idleId: number | null = null;
+    let timer: number | null = null;
+    const schedule = (delayMs: number) => {
+      timer = window.setTimeout(() => {
+        timer = null;
+        if (msSinceLastUserActivity() < 2_500) {
+          schedule(3_000);
+          return;
+        }
+        if (typeof window.requestIdleCallback === "function") {
+          idleId = window.requestIdleCallback(() => {
+            if (msSinceLastUserActivity() < 2_500) {
+              schedule(3_000);
+              return;
+            }
+            setRemoteReady(true);
+          }, { timeout: 1_500 });
+        } else {
+          setRemoteReady(true);
+        }
+      }, delayMs);
+    };
+    schedule(9_000);
+    return () => {
+      if (timer !== null) window.clearTimeout(timer);
+      if (idleId !== null && typeof window.cancelIdleCallback === "function") {
+        window.cancelIdleCallback(idleId);
+      }
+    };
+  }, [active, staticPreview, ownerId, remoteReady]);
+
+  const swrKey = active && remoteReady && ownerId && !staticPreview ? `desktop-live-counts:${ownerId}` : null;
   const remote = useSWR(swrKey, () => fetchRemoteContinuitySnapshot(ownerId!), {
     revalidateOnFocus: false,
     shouldRetryOnError: false,

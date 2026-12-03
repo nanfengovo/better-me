@@ -5,6 +5,7 @@ import {
   useRef,
   useState,
   type JSX,
+  type PointerEvent as ReactPointerEvent,
   type RefObject,
 } from "react";
 import {
@@ -67,6 +68,10 @@ export interface PhoneUseCollectorDrawerProps {
   open: boolean;
   anchorRef?: RefObject<HTMLElement | null>;
   anchorLayoutKey?: string;
+  onDragPointerDown?: (event: ReactPointerEvent<HTMLElement>) => void;
+  onDragPointerMove?: (event: ReactPointerEvent<HTMLElement>) => void;
+  onDragPointerUp?: (event: ReactPointerEvent<HTMLElement>) => void;
+  onResetPosition?: () => void;
   onClose: () => void;
   onNavigate: (page: DesktopPage) => void;
 }
@@ -187,7 +192,17 @@ function formatScreenChipLabel(
 }
 
 export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JSX.Element | null {
-  const { open, anchorRef, anchorLayoutKey, onClose, onNavigate } = props;
+  const {
+    open,
+    anchorRef,
+    anchorLayoutKey,
+    onDragPointerDown,
+    onDragPointerMove,
+    onDragPointerUp,
+    onResetPosition,
+    onClose,
+    onNavigate,
+  } = props;
   const { t } = useUiPreferences();
 
   const [wingSide, setWingSide] = useState<"left" | "right">("left");
@@ -898,10 +913,27 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
       data-has-jobs={jobs.length > 0 ? "true" : undefined}
       aria-label={t("视觉岗位采集面板", "Visual Job Collector Panel")}
       onPointerDown={(e) => e.stopPropagation()}
+      onMouseDown={(e) => e.stopPropagation()}
+      onDoubleClick={(e) => e.stopPropagation()}
+      onDragStart={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+      }}
     >
       {/* 1. Header & App Discovery Strip */}
       <header className="os-phone-collector-header" data-compact={isInspectorExpanded && !controlsExpandedInInspector ? "true" : undefined}>
-        <div className="os-phone-collector-title-row">
+        <div
+          className="os-phone-collector-title-row"
+          data-draggable={onDragPointerDown ? "true" : undefined}
+          onPointerDown={onDragPointerDown}
+          onPointerMove={onDragPointerMove}
+          onPointerUp={onDragPointerUp}
+          onPointerCancel={onDragPointerUp}
+          onDoubleClick={(e) => {
+            if ((e.target as HTMLElement | null)?.closest("button")) return;
+            onResetPosition?.();
+          }}
+        >
           <div className="os-phone-collector-title-wrap">
             <ScanSearch size={14} className="os-phone-collector-title-icon" aria-hidden="true" />
             <h3 className="os-phone-collector-title">
@@ -931,6 +963,26 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
                 <span className="os-phone-collector-chip is-emerald">
                   <span className="os-phone-collector-chip-dot" aria-hidden="true" />
                   <span>{formatOpenCvLabel(engineStatus.opencvVersion)}</span>
+                </span>
+              )}
+              {engineStatus?.visionModelAvailable && (
+                <span
+                  className="os-phone-collector-chip is-amber"
+                  title={
+                    engineStatus.visionModelName
+                      ? t(
+                          `多模态视觉模型已就绪（${engineStatus.visionModelName}）`,
+                          `Multimodal Vision Model ready (${engineStatus.visionModelName})`,
+                        )
+                      : t("多模态视觉模型已就绪", "Multimodal Vision Model ready")
+                  }
+                >
+                  <span className="os-phone-collector-chip-dot" aria-hidden="true" />
+                  <span>
+                    {engineStatus.visionModelName
+                      ? `VLM · ${engineStatus.visionModelName.split(":")[0]}`
+                      : "Vision VLM"}
+                  </span>
                 </span>
               )}
               {!engineStatus?.appleVisionAvailable && !engineStatus?.opencvAvailable && (

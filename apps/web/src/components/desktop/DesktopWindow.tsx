@@ -331,19 +331,37 @@ export function DesktopWindow({
     onSnapModeChange?.(snapMode);
   }, [snapMode, onSnapModeChange]);
 
+  const floatHandlersRef = useRef({
+    settings,
+    inactive,
+    hidden,
+    snapMode,
+    layoutKey,
+    applySnap,
+  });
+  floatHandlersRef.current = {
+    settings,
+    inactive,
+    hidden,
+    snapMode,
+    layoutKey,
+    applySnap,
+  };
+
   useEffect(() => {
     if (settings || inactive) return;
     const onToggleFloat = () => {
-      if (hidden) return;
-      if (snapMode === "maximized") {
-        applySnap(restoreModes.current[layoutKey] ?? "centered");
+      const cur = floatHandlersRef.current;
+      if (cur.hidden) return;
+      if (cur.snapMode === "maximized") {
+        cur.applySnap(restoreModes.current[cur.layoutKey] ?? "centered");
       } else {
-        applySnap("maximized");
+        cur.applySnap("maximized");
       }
     };
     const onSetSnap = (raw: Event) => {
       const nextMode = (raw as CustomEvent<SnapMode>).detail;
-      if (nextMode) applySnap(nextMode);
+      if (nextMode) floatHandlersRef.current.applySnap(nextMode);
     };
     window.addEventListener("betterme:toggle-window-float", onToggleFloat);
     window.addEventListener("betterme:set-window-snap", onSetSnap);
@@ -351,7 +369,7 @@ export function DesktopWindow({
       window.removeEventListener("betterme:toggle-window-float", onToggleFloat);
       window.removeEventListener("betterme:set-window-snap", onSetSnap);
     };
-  });
+  }, [settings, inactive]);
 
   // 4. Drag Lifecycle
   function startDrag(event: PointerEvent<HTMLElement>) {

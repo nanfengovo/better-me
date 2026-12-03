@@ -76,22 +76,58 @@
 @keyframes network-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .network-spinner { animation: none; } }
 @media (max-width: 540px) {
-  .network-settings-dialog { width: calc(100vw - 18px); max-height: calc(100dvh - 18px); border-radius: 15px; }
-  .network-settings-header { gap: 9px; padding: 16px; }
+  .network-settings-dialog {
+    width: calc(100vw - 16px);
+    max-width: calc(100vw - 16px);
+    max-height: calc(100dvh - 20px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+    border-radius: 16px;
+  }
+  .network-settings-header { gap: 9px; padding: 14px 16px; }
   .network-settings-header h2 { font-size: 16px; }
-  .network-settings-icon { width: 35px; height: 35px; border-radius: 10px; }
-  .network-settings-body { gap: 19px; padding: 16px; }
-  .network-mode-options { grid-template-columns: 1fr; gap: 7px; }
-  .network-mode-option { padding: 10px; }
+  .network-settings-icon { width: 36px; height: 36px; border-radius: 10px; }
+  .network-close-button { width: 44px; height: 44px; }
+  .network-settings-body { gap: 16px; padding: 14px 16px; }
+  .network-mode-options { grid-template-columns: 1fr; gap: 8px; }
+  .network-mode-option { padding: 11px; min-height: 44px; }
   .network-mode-description { margin-top: 3px; }
+  .network-field input, .network-field select { min-height: 44px; font-size: 16px; }
   .network-detection, .network-connectivity { padding: 12px; }
   .network-section-heading { flex-wrap: wrap; gap: 9px; }
-  .network-section-heading .network-button { margin-left: auto; }
-  .network-candidates li { align-items: flex-start; gap: 8px; }
-  .network-candidates .network-button { padding: 6px 8px; font-size: 10px !important; }
+  .network-section-heading .network-button { margin-left: auto; min-height: 40px; }
+  .network-candidates li { flex-wrap: wrap; align-items: flex-start; gap: 8px; }
+  .network-candidates .network-button { min-height: 38px; padding: 6px 10px; font-size: 11px !important; }
   .network-test-controls { flex-direction: column; }
-  .network-test-controls .network-button { align-self: flex-start; }
-  .network-settings-footer { flex-wrap: wrap; padding: 13px 16px; gap: 10px; }
+  .network-test-controls select { min-height: 44px; font-size: 16px; }
+  .network-test-controls .network-button { align-self: stretch; min-height: 42px; }
+  .network-settings-footer { flex-wrap: wrap; padding: 12px 16px; gap: 10px; }
   .network-settings-footer p { max-width: none; flex-basis: 100%; }
-  .network-settings-footer > div { width: 100%; justify-content: flex-end; }
+  .network-settings-footer > div { width: 100%; justify-content: flex-end; flex-wrap: wrap; }
+  .network-settings-footer .network-button { min-height: 44px; flex: 1 1 auto; }
 }
+@media (pointer: coarse) {
+  .network-close-button { width: 44px; height: 44px; }
+  .network-button { min-height: 44px; }
+  .network-field input, .network-field select, .network-test-controls select { min-height: 44px; font-size: 16px; }
+}
+html[data-theme="dark"] .network-settings-dialog { background: #141b25; border-color: rgba(255, 255, 255, 0.14); color: #e2e8f0; box-shadow: 0 28px 100px rgba(0, 0, 0, 0.72); }
+html[data-theme="dark"] .network-settings-header,
+html[data-theme="dark"] .network-settings-footer { background: #18212e; border-color: rgba(255, 255, 255, 0.1); }
+html[data-theme="dark"] .network-settings-header p,
+html[data-theme="dark"] .network-field > small,
+html[data-theme="dark"] .network-section-heading p,
+html[data-theme="dark"] .network-mode-description,
+html[data-theme="dark"] .network-detection-note,
+html[data-theme="dark"] .network-settings-footer p { color: #94a3b8; }
+html[data-theme="dark"] .network-close-button { color: #94a3b8; }
+html[data-theme="dark"] .network-close-button:hover { background: rgba(255, 255, 255, 0.1); color: #f8fafc; }
+html[data-theme="dark"] .network-scope-note,
+html[data-theme="dark"] .network-detection,
+html[data-theme="dark"] .network-connectivity,
+html[data-theme="dark"] .network-domestic-proxy { background: rgba(255, 255, 255, 0.04); border-color: rgba(255, 255, 255, 0.1); color: #cbd5e1; }
+html[data-theme="dark"] .network-mode-option,
+html[data-theme="dark"] .network-field input,
+html[data-theme="dark"] .network-field select,
+html[data-theme="dark"] .network-button:not(.is-primary) { background: #0f1621; border-color: rgba(255, 255, 255, 0.14); color: #f1f5f9; }
+html[data-theme="dark"] .network-mode-option.is-selected { background: rgba(56, 189, 248, 0.12); border-color: rgba(56, 189, 248, 0.45); }
+html[data-theme="dark"] .network-mode-title { color: #f1f5f9; }
+html[data-theme="dark"] .network-candidates code { color: #7dd3fc; }

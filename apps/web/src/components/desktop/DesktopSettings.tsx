@@ -14,6 +14,7 @@ import { SelectMenu } from "../../design-system";
 import { useBetterMeAgent } from "../../lib/betterme-agent/react";
 import { useMinimizeEffect, type MinimizeEffectKind } from "../../lib/desktop-minimize-effect";
 import { ChatGptAgentControls } from "../ChatGptAgentControls";
+import { KeepAliveSlot } from "../../app-shell/KeepAliveSlot";
 
 function SettingRow({ label, children }: { label: string; children: ReactNode }) {
   return <div className="os-setting-row"><span>{label}</span><div>{children}</div></div>;
@@ -48,10 +49,16 @@ export function DesktopSettings({ onAiConfig, onNetwork, request }: { onAiConfig
   const { agent, snapshot } = useBetterMeAgent();
   const [minimizeEffect, setMinimizeEffect] = useMinimizeEffect();
   const [tab, setTab] = useState("appearance");
+  const [visitedTabs, setVisitedTabs] = useState<Record<string, boolean>>({ appearance: true });
   const [query, setQuery] = useState("");
   const [mobileDetail, setMobileDetail] = useState(false);
+  const activateTab = (nextTab: string, openMobileDetail = false) => {
+    setVisitedTabs(prev => (prev[nextTab] ? prev : { ...prev, [nextTab]: true }));
+    setTab(nextTab);
+    if (openMobileDetail) setMobileDetail(true);
+  };
   useEffect(() => {
-    if (request) { setTab(request.section); setMobileDetail(true); }
+    if (request) { activateTab(request.section, true); }
   }, [request]);
   const tabs = [
     { id: "appearance", name: t("外观", "Appearance"), keywords: "深色 浅色 主题 语言 萌宠 配色 dark light theme locale pet", icon: Palette },
@@ -74,7 +81,7 @@ export function DesktopSettings({ onAiConfig, onNetwork, request }: { onAiConfig
     <aside className="os-settings-sidebar">
       <div className="os-settings-identity"><ProductMark size={38} /><div><strong>BetterMe</strong><small>{t("你的职业工作空间", "Your career workspace")}</small></div></div>
       <label className="os-settings-search"><Search size={14} /><input value={query} onChange={e => setQuery(e.target.value)} aria-label={t("搜索设置分类", "Search settings categories")} placeholder={t("搜索分类名称", "Search category names")} /></label>
-      <nav aria-label={t("设置分类", "Settings categories")}>{filteredTabs.map(item => <button key={item.id} type="button" aria-current={tab === item.id ? "page" : undefined} onClick={() => { setTab(item.id); setMobileDetail(true); }}><span className={`os-category-icon ${item.id}`}><item.icon size={15} /></span>{item.name}</button>)}</nav>
+      <nav aria-label={t("设置分类", "Settings categories")}>{filteredTabs.map(item => <button key={item.id} type="button" aria-current={tab === item.id ? "page" : undefined} onClick={() => activateTab(item.id, true)}><span className={`os-category-icon ${item.id}`}><item.icon size={15} /></span>{item.name}</button>)}</nav>
       {normalizedQuery && filteredTabs.length === 0 && <p className="os-setting-note">{t("没有匹配的设置分类", "No matching settings")}</p>}
     </aside>
     <div className="os-settings-content">
@@ -136,7 +143,7 @@ export function DesktopSettings({ onAiConfig, onNetwork, request }: { onAiConfig
         </div>
         <p className="os-setting-note">{t("仅改变工作空间外观，简历纸张与导出保持不变。", "Resume paper and exports keep their own design.")}</p>
       </>}
-      {tab === "desktop" && <>
+      {(visitedTabs.desktop || tab === "desktop") && <KeepAliveSlot active={tab === "desktop"}>
         <p className="os-setting-intro">{t("留出空间，专注眼前。", "More space for what matters.")}</p>
         <h2>{t("桌面壁纸", "Wallpaper")}</h2>
         <DesktopWallpaperSettings />
@@ -182,7 +189,7 @@ export function DesktopSettings({ onAiConfig, onNetwork, request }: { onAiConfig
 
           {/* 2. Dock 大小 (Icon Size) */}
           <div className="os-setting-row">
-            <div style={{ flex: 1 }}>
+            <div style={{ flex: 1, minWidth: 0 }}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                 <span style={{ fontWeight: 600 }}>{t("大小", "Size")}</span>
                 <b style={{ fontVariantNumeric: "tabular-nums", fontSize: 11 }}>{dockSize}px</b>
@@ -191,7 +198,7 @@ export function DesktopSettings({ onAiConfig, onNetwork, request }: { onAiConfig
                 {t("调整 Dock 栏和图标的显示尺寸", "Adjust the icon and Dock size")}
               </small>
             </div>
-            <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 180 }}>
+            <div className="os-setting-slider-group">
               <span style={{ fontSize: 10, color: "var(--os-muted)" }}>{t("小", "Small")}</span>
               <input
                 type="range"
@@ -219,13 +226,13 @@ export function DesktopSettings({ onAiConfig, onNetwork, request }: { onAiConfig
           {/* 放大倍率微调 */}
           {dockMagnification && (
             <div className="os-setting-row" style={{ paddingLeft: 16, background: "rgba(255, 255, 255, 0.03)" }}>
-              <div style={{ flex: 1 }}>
+              <div style={{ flex: 1, minWidth: 0 }}>
                 <span style={{ fontSize: 11.5 }}>{t("放大倍率", "Magnification scale")}</span>
                 <small style={{ display: "block", color: "var(--os-muted)", fontSize: 10, marginTop: 1 }}>
                   {t("鼠标悬停在图标上方时的缩放幅度", "Scale factor when pointer hovers over an icon")}
                 </small>
               </div>
-              <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 180 }}>
+              <div className="os-setting-slider-group" style={{ gap: 8 }}>
                 <input
                   type="range"
                   min="1.1"
@@ -245,7 +252,7 @@ export function DesktopSettings({ onAiConfig, onNetwork, request }: { onAiConfig
 
           {/* 4. Dock 不透明度 (Opacity) */}
           <div className="os-setting-row">
-            <div style={{ flex: 1 }}>
+            <div style={{ flex: 1, minWidth: 0 }}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                 <span style={{ fontWeight: 600 }}>{t("Dock 不透明度", "Dock Opacity")}</span>
                 <b style={{ fontVariantNumeric: "tabular-nums", fontSize: 11 }}>{Math.round(dockOpacity * 100)}%</b>
@@ -254,7 +261,7 @@ export function DesktopSettings({ onAiConfig, onNetwork, request }: { onAiConfig
                 {t("调节底座透光度，展现 8K 壁纸与晶莹亚克力质感", "Adjust transparency to reveal the 8K wallpaper")}
               </small>
             </div>
-            <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 180 }}>
+            <div className="os-setting-slider-group">
               <input
                 type="range"
                 min="0.1"
@@ -290,7 +297,7 @@ export function DesktopSettings({ onAiConfig, onNetwork, request }: { onAiConfig
 
           {/* 5. Dock 毛玻璃景深虚化 (Blur) */}
           <div className="os-setting-row">
-            <div style={{ flex: 1 }}>
+            <div style={{ flex: 1, minWidth: 0 }}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                 <span style={{ fontWeight: 600 }}>{t("Dock 毛玻璃景深虚化", "Dock Glass Blur")}</span>
                 <b style={{ fontVariantNumeric: "tabular-nums", fontSize: 11 }}>{dockBlur}px</b>
@@ -299,7 +306,7 @@ export function DesktopSettings({ onAiConfig, onNetwork, request }: { onAiConfig
                 {t("底座后方壁纸的光学弥散半径", "Optical dispersion radius behind the Dock")}
               </small>
             </div>
-            <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 180 }}>
+            <div className="os-setting-slider-group">
               <input
                 type="range"
                 min="0"
@@ -361,9 +368,17 @@ export function DesktopSettings({ onAiConfig, onNetwork, request }: { onAiConfig
             ? t("鼠标靠近屏幕右边缘时唤出。支持毛玻璃质感、悬浮放大和图标大小任意调节。", "Hover near right screen edge to reveal. Supports acrylic glass, magnification, and sizing.")
             : t("鼠标靠近屏幕底部中央时唤出。支持毛玻璃质感、悬浮放大和图标大小任意调节。", "Hover near bottom edge to reveal. Supports acrylic glass, magnification, and sizing.")}
         </p>
-      </>}
-      {tab === "shortcuts" && <DesktopShortcutSettings />}
-      {tab === "mcp" && <DesktopMcpSettings />}
+      </KeepAliveSlot>}
+      {(visitedTabs.shortcuts || tab === "shortcuts") && (
+        <KeepAliveSlot active={tab === "shortcuts"}>
+          <DesktopShortcutSettings />
+        </KeepAliveSlot>
+      )}
+      {(visitedTabs.mcp || tab === "mcp") && (
+        <KeepAliveSlot active={tab === "mcp"}>
+          <DesktopMcpSettings />
+        </KeepAliveSlot>
+      )}
       {tab === "accessibility" && <>
         <p className="os-setting-intro">{t("按你的节奏使用。", "Move at your own pace.")}</p>
         <div className="os-settings-card"><SettingRow label={t("减少动态效果", "Reduce motion")}><Toggle label={t("减少动态效果", "Reduce motion")} value={reduceMotion} onChange={value => setDesktopPreferences({ reduceMotion: value })} /></SettingRow></div>
@@ -371,7 +386,7 @@ export function DesktopSettings({ onAiConfig, onNetwork, request }: { onAiConfig
       </>}
       {tab === "connections" && <>
         <p className="os-setting-intro">{t("填写服务地址和 Key，请打开「模型与 AI 配置」，或直接登录 ChatGPT 使用你的订阅套餐。", "Open Models & AI configuration to enter an endpoint and key, or sign in with ChatGPT to use your ChatGPT plan.")}</p>
-        <div className="os-settings-card os-settings-links"><button type="button" onClick={onAiConfig}><SlidersHorizontal size={18} /><span>{t("模型与 AI 配置", "Models & AI configuration")}</span><ArrowUpRight size={16} /></button><button type="button" onClick={()=>{setTab("tools");setMobileDetail(true);}}><Accessibility size={18}/><span>{t("选择 Agent 来源","Choose Agent source")}</span><ArrowUpRight size={16}/></button><button type="button" onClick={onNetwork}><Globe size={18} /><span>{t("网络与代理", "Network & proxy")}</span><ArrowUpRight size={16} /></button></div>
+        <div className="os-settings-card os-settings-links"><button type="button" onClick={onAiConfig}><SlidersHorizontal size={18} /><span>{t("模型与 AI 配置", "Models & AI configuration")}</span><ArrowUpRight size={16} /></button><button type="button" onClick={()=>activateTab("tools", true)}><Accessibility size={18}/><span>{t("选择 Agent 来源","Choose Agent source")}</span><ArrowUpRight size={16}/></button><button type="button" onClick={onNetwork}><Globe size={18} /><span>{t("网络与代理", "Network & proxy")}</span><ArrowUpRight size={16} /></button></div>
         {agent && snapshot && <>
           <h2>{t("使用 ChatGPT 套餐", "Sign in with ChatGPT")}</h2>
           <ChatGptAgentControls
@@ -390,8 +405,16 @@ export function DesktopSettings({ onAiConfig, onNetwork, request }: { onAiConfig
         </>}
       </>}
       <section className="os-agent-settings" hidden={tab !== "tools"}><p className="os-setting-intro">{t("选择任务执行方式与推理模型。资料按每轮授权使用。", "Choose an execution source and model. Material access is granted per turn.")}</p><AgentSettingsPanel active={tab === "tools"} /></section>
-      {tab === "sources" && <DesktopSourcesSettings />}
-      {tab === "evals" && <DesktopEvalSettings onAiConfig={onAiConfig} />}
+      {(visitedTabs.sources || tab === "sources") && (
+        <KeepAliveSlot active={tab === "sources"}>
+          <DesktopSourcesSettings />
+        </KeepAliveSlot>
+      )}
+      {(visitedTabs.evals || tab === "evals") && (
+        <KeepAliveSlot active={tab === "evals"}>
+          <DesktopEvalSettings onAiConfig={onAiConfig} />
+        </KeepAliveSlot>
+      )}
       {tab === "research" && <>
         <p className="os-setting-intro">{t("推理不等于检索，来源与时效需要单独核对。", "Inference is not retrieval. Verify sources and freshness separately.")}</p>
         <div className="os-settings-card">

@@ -1,9 +1,10 @@
-import { lazy, Suspense, type MutableRefObject } from "react";
+import { lazy, Suspense, useEffect, useState, type MutableRefObject } from "react";
 import { projectedResumeToMarkdown, type FactBase, type LlmConfig, type PersonalStatement, type ProjectedResume, type ResumeView } from "@better-me/core";
 import type { BetterMeDocument, DocumentFieldChange, DocumentVersion } from "@better-me/storage";
 import type { InventorySource, InventoryView } from "@better-me/agent-contracts";
 import { Loader2 } from "lucide-react";
 import { CommandPalette, type CommandItem } from "../design-system";
+import { useAgentSidebar } from "./AgentSidebar";
 import { LazyResumeImportModal } from "./LazyResumeImportModal";
 import { WorkspaceRecoveryNotice } from "./WorkspaceRecoveryNotice";
 import { BetterMeAgentCenter } from "./BetterMeAgentCenter";
@@ -16,7 +17,7 @@ import type { InventoryWritingControl } from "./ResumeWritingCopilot";
 import type { MatchProposal, ResumeTextReference } from "../services/agent-client";
 import type { TranslationCandidate, TranslationField } from "../lib/resume-translation";
 import type { EvidenceWorkspace } from "../lib/requirement-evidence";
-import { createResumeAgentContext } from "../lib/resume-agent-context";
+import { createResumeAgentContext, type ResumeProposalWrite } from "../lib/resume-agent-context";
 import { writingSources, writingTargetKey, type WritingSource } from "../lib/resume-copilot";
 import { showResumeEditor } from "../lib/agent-navigation";
 import { openSystemSettings } from "../lib/settings-navigation";
@@ -118,6 +119,8 @@ export interface GlobalWorkspaceOverlaysProps {
   isAgentDrawerOpen: boolean;
   setIsAgentDrawerOpen: (open: boolean) => void;
   agentDrawerJob: DrawerJobContext | null;
+  setAgentDrawerJob?: (job: DrawerJobContext | null) => void;
+  onSelectResumeView?: (viewId: string) => void;
   handleApplyCustomResume: (payload: {
     acceptedProposals: MatchProposal[];
     customResumeName: string;
@@ -130,6 +133,8 @@ export interface GlobalWorkspaceOverlaysProps {
   setAgentCompanionReference: (reference: ResumeTextReference | null) => void;
   agentCompanionPrompt: string | null;
   setAgentCompanionPrompt: (prompt: string | null) => void;
+  importedIntake?: { token: number; documentId: string; fileName?: string } | null;
+  onImportedIntakeConsumed?: () => void;
   jobSearch: { initialMessage?: string } | undefined;
   setJobSearch: (next: { initialMessage?: string } | undefined) => void;
   setBackgroundWatch: (target: BackgroundWatchTarget | undefined) => void;
@@ -141,6 +146,9 @@ export interface GlobalWorkspaceOverlaysProps {
   isSkillAtlasOpen: boolean;
   setIsSkillAtlasOpen: (open: boolean) => void;
   updateResume: (view: ResumeView) => void;
+  updateFactBase?: (factBase: FactBase) => void;
+  handleApplyResumeProposal?: (proposal: ResumeProposalWrite) => Promise<{ ok: boolean; message?: string }>;
+  onApplyRefactorDocument?: (nextDoc: BetterMeDocument, label: string) => Promise<boolean> | boolean;
   handleExportInteractivePortfolio: () => Promise<void>;
   onJumpToAnchor: (anchor: string) => void;
   onNavigateGrowth?: () => void;
@@ -208,6 +216,8 @@ export function GlobalWorkspaceOverlays(props: GlobalWorkspaceOverlaysProps) {
     setAgentCompanionReference,
     agentCompanionPrompt,
     setAgentCompanionPrompt,
+    importedIntake,
+    onImportedIntakeConsumed,
     jobSearch,
     setJobSearch,
     setBackgroundWatch,
@@ -219,10 +229,25 @@ export function GlobalWorkspaceOverlays(props: GlobalWorkspaceOverlaysProps) {
     isSkillAtlasOpen,
     setIsSkillAtlasOpen,
     updateResume,
+    updateFactBase,
+    handleApplyResumeProposal,
+    onApplyRefactorDocument,
     handleExportInteractivePortfolio,
     onJumpToAnchor,
     onNavigateGrowth,
   } = props;
+
+  const sidebar = useAgentSidebar();
+  const shouldMountCompanionNow =
+    !sidebar ||
+    sidebar.open ||
+    Boolean(importedIntake || agentCompanionReference || agentCompanionPrompt);
+  const [companionMounted, setCompanionMounted] = useState(shouldMountCompanionNow);
+  useEffect(() => {
+    if (shouldMountCompanionNow && !companionMounted) {
+      setCompanionMounted(true);
+    }
+  }, [shouldMountCompanionNow, companionMounted]);
 
   return (
     <div className="no-print">
@@ -288,6 +313,10 @@ export function GlobalWorkspaceOverlays(props: GlobalWorkspaceOverlaysProps) {
               setResumeDiscovery(undefined);
               setPage("atlas");
             }}
+            onAnalyzeJob={props.setAgentDrawerJob ? job => {
+              props.setAgentDrawerJob!(job);
+              setIsAgentDrawerOpen(true);
+            } : undefined}
           />
         </Suspense>
       )}
@@ -401,6 +430,13 @@ export function GlobalWorkspaceOverlays(props: GlobalWorkspaceOverlaysProps) {
             onClose={() => setIsAgentDrawerOpen(false)}
             job={agentDrawerJob}
             resume={projected}
+            resumeViews={doc.resumeViews}
+            activeResumeId={activeResume.id}
+            onSelectResumeView={props.onSelectResumeView}
+            onOpenTranslation={() => {
+              setIsAgentDrawerOpen(false);
+              setIsTranslationOpen(true);
+            }}
             personalStatements={personalStatements}
             llmConfig={llmConfig}
             onOpenConfig={() => {
@@ -425,20 +461,32 @@ export function GlobalWorkspaceOverlays(props: GlobalWorkspaceOverlaysProps) {
         </Suspense>
       )}
       {navigationRecovery.error && <div className="os-global-recovery-toast"><WorkspaceRecoveryNotice {...navigationRecovery} /></div>}
-      <Suspense fallback={null}>
-        <AgentCompanion
-          workspaceKey={activeResume.id}
-          onOpenJobSearch={openJobSearch}
-          onOpenWorkspace={() => setPage("agent")}
-          llmConfig={llmConfig}
-          resume={projected}
-          initialReference={agentCompanionReference}
-          onReferenceConsumed={() => setAgentCompanionReference(null)}
-          initialPrompt={agentCompanionPrompt}
-          onPromptConsumed={() => setAgentCompanionPrompt(null)}
-          onOpenAiConfig={() => openSystemSettings("connections")}
-        />
-      </Suspense>
+      {(companionMounted || shouldMountCompanionNow) && (
+        <Suspense fallback={null}>
+          <AgentCompanion
+            workspaceKey={activeResume.id}
+            onOpenJobSearch={openJobSearch}
+            onNavigateToResume={() => setPage("resume")}
+            onOpenWorkspace={() => setPage("agent")}
+            llmConfig={llmConfig}
+            resume={projected}
+            factBase={visibleFacts}
+            resumeView={activeResume}
+            document={doc}
+            onUpdateFactBase={updateFactBase}
+            onApplyResumeProposal={handleApplyResumeProposal}
+            onApplyRefactorDocument={onApplyRefactorDocument}
+            onJumpToAnchor={onJumpToAnchor}
+            importedIntake={importedIntake}
+            onImportedIntakeConsumed={onImportedIntakeConsumed}
+            initialReference={agentCompanionReference}
+            onReferenceConsumed={() => setAgentCompanionReference(null)}
+            initialPrompt={agentCompanionPrompt}
+            onPromptConsumed={() => setAgentCompanionPrompt(null)}
+            onOpenAiConfig={() => openSystemSettings("connections")}
+          />
+        </Suspense>
+      )}
       {jobSearch && (
         <Suspense fallback={null}>
           <JobSearchConversation

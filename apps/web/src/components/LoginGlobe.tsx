@@ -200,8 +200,14 @@ export function LoginGlobe({ paused }: { paused: boolean }) {
     let dragPhiAccumulator = 0;
 
     const showcase = stage?.closest(".login-showcase") as HTMLElement | null;
+    let cachedShowcaseRect: DOMRect | null = null;
+    const refreshShowcaseRect = () => {
+      cachedShowcaseRect = showcase ? showcase.getBoundingClientRect() : null;
+    };
+    refreshShowcaseRect();
     const handlePointerDown = (e: PointerEvent) => {
       if ((e.target as HTMLElement | null)?.closest("button, a, input, select")) return;
+      refreshShowcaseRect();
       isPointerDragging = true;
       dragStartX = e.clientX;
       dragStartY = e.clientY;
@@ -211,7 +217,7 @@ export function LoginGlobe({ paused }: { paused: boolean }) {
     };
     const handlePointerMove = (e: PointerEvent) => {
       if (pausedRef.current || reduced.matches || !showcase) return;
-      const rect = showcase.getBoundingClientRect();
+      const rect = cachedShowcaseRect ?? (cachedShowcaseRect = showcase.getBoundingClientRect());
       if (!rect.width || !rect.height) return;
       if (isPointerDragging) {
         const dx = e.clientX - dragStartX;
@@ -247,12 +253,13 @@ export function LoginGlobe({ paused }: { paused: boolean }) {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     let visibleClip: GlobeClipBounds | undefined;
     const measureVisibleClip = (pxSize: number) => {
+      refreshShowcaseRect();
       if (!fxElement || !showcase) {
         visibleClip = undefined;
         return;
       }
       const canvasRect = fxElement.getBoundingClientRect();
-      const showcaseRect = showcase.getBoundingClientRect();
+      const showcaseRect = cachedShowcaseRect ?? showcase.getBoundingClientRect();
       if (!canvasRect.width || !canvasRect.height || !showcaseRect.width || !showcaseRect.height) {
         visibleClip = undefined;
         return;

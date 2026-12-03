@@ -3,6 +3,7 @@ import { ChevronDown, Check } from "lucide-react";
 import { desktopIcons, type DesktopPage } from "./DesktopDock";
 import { useReducedMotion, useUiPreferences } from "../../lib/ui-preferences";
 import { shouldSkipExitAnimation } from "../../lib/useAnimatedPresence";
+import { preloadWorkspacePage } from "../../app-shell/workspace-preload";
 import "./app-menu.css";
 
 export const CLOSE_MENUBAR_DROPDOWNS_EVENT = "betterme:close-menubar-dropdowns";
@@ -181,8 +182,11 @@ export function DesktopAppMenu({
             key={app.id}
             type="button"
             aria-current={page === app.id ? "page" : undefined}
+            onPointerEnter={() => preloadWorkspacePage(app.id)}
+            onPointerDown={() => preloadWorkspacePage(app.id)}
+            onFocus={() => preloadWorkspacePage(app.id)}
             onClick={() => {
-              close({ restoreFocus: true });
+              close({ immediate: true, restoreFocus: true });
               onNavigate(app.id);
             }}
           >

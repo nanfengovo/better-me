@@ -188,12 +188,14 @@ export function DesktopWallpaperSettings() {
                         src={publicAssetUrl(item.thumb)}
                         alt=""
                         loading="lazy"
+                        decoding="async"
                         className="os-wallpaper-card-img os-wallpaper-split-day"
                       />
                       <img
                         src={publicAssetUrl(item.darkThumb)}
                         alt=""
                         loading="lazy"
+                        decoding="async"
                         className="os-wallpaper-card-img os-wallpaper-split-night"
                       />
                     </div>
@@ -202,6 +204,7 @@ export function DesktopWallpaperSettings() {
                       src={publicAssetUrl(item.thumb)}
                       alt={item.title[locale]}
                       loading="lazy"
+                      decoding="async"
                       className="os-wallpaper-card-img"
                     />
                   )}

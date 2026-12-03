@@ -70,7 +70,7 @@
     0 28px 72px -12px rgba(0, 0, 0, 0.65),
     0 6px 20px rgba(0, 0, 0, 0.34);
   transform: translate3d(calc(var(--mirror-lane-x) + var(--mirror-dx)), var(--mirror-dy), 0);
-  animation: os-iphone-crystallize 220ms var(--mirror-ease-out) both;
+  animation: os-iphone-crystallize 220ms var(--mirror-ease-out) backwards;
   transition:
     transform 220ms var(--mirror-ease-spring),
     width 220ms var(--mirror-ease-spring),
@@ -88,7 +88,13 @@
   }
 }
 
+.os-iphone-mirror[data-user-placed="true"] {
+  animation: none;
+}
+
 .os-iphone-mirror[data-dragging="true"] {
+  animation: none;
+  will-change: transform;
   transition: box-shadow 180ms ease;
 }
 
@@ -164,6 +170,7 @@
   min-height: 0;
   border-radius: 41px;
   overflow: hidden;
+  contain: layout style;
   display: flex;
   flex-direction: column;
   position: relative;
@@ -191,14 +198,18 @@
   top: 0;
   left: 0;
   right: 0;
-  height: 22px;
+  height: 26px;
   z-index: 24;
   pointer-events: auto;
+  cursor: grab;
+  touch-action: none;
 }
 
 .os-iphone-top-zone[data-pinned="true"],
-.os-iphone-top-zone[data-revealed="true"] {
+.os-iphone-top-zone[data-revealed="true"],
+.os-iphone-top-zone:has(:focus-visible) {
   height: auto;
+  pointer-events: auto;
 }
 
 .os-iphone-topbar {
@@ -237,13 +248,19 @@
   pointer-events: auto;
 }
 
-.os-iphone-top-zone:hover .os-iphone-topbar,
+.os-iphone-mirror:not([data-touching="true"]) .os-iphone-top-zone:hover .os-iphone-topbar,
 .os-iphone-top-zone:has(:focus-visible) .os-iphone-topbar,
 .os-iphone-top-zone[data-revealed="true"] .os-iphone-topbar,
 .os-iphone-mirror[data-dragging="true"] .os-iphone-topbar {
   opacity: 1;
   transform: translate3d(0, 0, 0);
   pointer-events: auto;
+}
+
+.os-iphone-mirror[data-touching="true"] .os-iphone-top-zone,
+.os-iphone-mirror[data-touching="true"] .os-iphone-topbar {
+  opacity: 0;
+  pointer-events: none;
 }
 
 @media (hover: none) {
@@ -256,6 +273,8 @@
 
 .os-iphone-mirror[data-dragging="true"] .os-iphone-topbar {
   cursor: grabbing;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
 .os-iphone-topbar-row {

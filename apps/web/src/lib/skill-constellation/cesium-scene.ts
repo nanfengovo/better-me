@@ -47,8 +47,13 @@ export const createSkillConstellationScene: SkillConstellationSceneFactory = asy
   };
   try {
     if (!shared) {
-      scene.globe.baseColor = C.Color.fromCssColorString("#173e42"); scene.globe.enableLighting = false;
-      scene.backgroundColor = C.Color.fromCssColorString("#101e29");
+      scene.globe.baseColor = C.Color.fromCssColorString("#0e3547"); scene.globe.enableLighting = false;
+      scene.globe.showGroundAtmosphere = true;
+      if (scene.skyAtmosphere) {
+        scene.skyAtmosphere.show = true;
+        scene.skyAtmosphere.saturationShift = 0.1;
+      }
+      scene.backgroundColor = C.Color.fromCssColorString("#07131f");
       scene.screenSpaceCameraController.minimumZoomDistance = 100;
       scene.screenSpaceCameraController.maximumZoomDistance = 40_000_000;
       viewer.resolutionScale = Math.min(window.devicePixelRatio || 1, SCENE_QUALITY.balanced.maxDpr) / (window.devicePixelRatio || 1);
@@ -102,14 +107,46 @@ export const createSkillConstellationScene: SkillConstellationSceneFactory = asy
       const longitude = Math.atan2(vector[1], vector[0]) * 180 / Math.PI, latitude = Math.asin(vector[2] / radius) * 180 / Math.PI;
       camera.setView({ destination: C.Cartesian3.fromDegrees(longitude, latitude, C.Ellipsoid.WGS84.maximumRadius * 2.9), orientation: { heading: 0, pitch: -C.Math.PI_OVER_TWO, roll: 0 } }); render();
     }
+    const entryRecords = new Map<string, { office: C.Entity; arc: C.Entity; strength: number }>();
+    function applyEntrySelection(record: { office: C.Entity; arc: C.Entity; strength: number }, isSelected: boolean) {
+      const color = C.Color.fromCssColorString(isSelected ? "#fff1b8" : "#92d7c3");
+      if (record.office.point) {
+        record.office.point.pixelSize = new C.ConstantProperty(isSelected ? 13 : 7);
+        record.office.point.color = new C.ConstantProperty(color);
+      }
+      if (record.office.label) {
+        record.office.label.show = new C.ConstantProperty(isSelected);
+      }
+      if (record.arc.polyline) {
+        record.arc.polyline.width = new C.ConstantProperty(isSelected ? 4 : 1 + record.strength * 2.5);
+        record.arc.polyline.material = new C.ColorMaterialProperty(color.withAlpha(isSelected ? .95 : .55));
+      }
+    }
     function update(next: SkillConstellationModel, selectedJobId?: string) {
       if (!active() || failed || next.status === "invalid") return;
       const fingerprint = skillConstellationFingerprint(next);
       if (modelKey === fingerprint && selected === selectedJobId) return;
+      if (modelKey === fingerprint && entryRecords.size > 0) {
+        const prevSelected = selected;
+        model = next; selected = selectedJobId;
+        overlay.entities.suspendEvents();
+        try {
+          if (prevSelected && prevSelected !== selectedJobId) {
+            const prevRec = entryRecords.get(prevSelected);
+            if (prevRec) applyEntrySelection(prevRec, false);
+          }
+          if (selectedJobId) {
+            const nextRec = entryRecords.get(selectedJobId);
+            if (nextRec) applyEntrySelection(nextRec, true);
+          }
+        } finally { overlay.entities.resumeEvents(); }
+        render();
+        return;
+      }
       model = next; modelKey = fingerprint; selected = selectedJobId;
       overlay.entities.suspendEvents();
       try {
-        overlay.entities.removeAll(); entityJobs.clear();
+        overlay.entities.removeAll(); entityJobs.clear(); entryRecords.clear();
         badgeEntityId = `${prefix}-virtual-badge`;
         overlay.entities.add({ id: badgeEntityId, position: point(next.virtualNode.position),
           point: { pixelSize: 21, color: C.Color.fromCssColorString("#98e2cb"), outlineColor: C.Color.fromCssColorString("#153d37"), outlineWidth: 3 },
@@ -117,20 +154,21 @@ export const createSkillConstellationScene: SkillConstellationSceneFactory = asy
             backgroundColor: C.Color.fromCssColorString("#17362e"), pixelOffset: new C.Cartesian2(0, -28), verticalOrigin: C.VerticalOrigin.BOTTOM },
         });
         next.entries.forEach((entry, index) => {
-          const selected = entry.jobId === selectedJobId, color = C.Color.fromCssColorString(selected ? "#fff1b8" : "#92d7c3");
+          const isSelected = entry.jobId === selectedJobId, color = C.Color.fromCssColorString(isSelected ? "#fff1b8" : "#92d7c3");
           const jobId = `${prefix}-office-${index}`, arcId = `${prefix}-arc-${index}`;
           const path = constellationArc(entry, next.virtualNode).map(point);
           // Exact source office endpoint, never the spherical approximation used
           // by the intermediate presentation path.
           path[path.length - 1] = C.Cartesian3.fromDegrees(entry.longitude, entry.latitude);
           entityJobs.set(jobId, entry.jobId); entityJobs.set(arcId, entry.jobId);
-          overlay.entities.add({ id: jobId, position: C.Cartesian3.fromDegrees(entry.longitude, entry.latitude),
-            point: { pixelSize: selected ? 13 : 7, color, outlineColor: C.Color.fromCssColorString("#173e42"), outlineWidth: 2 },
-            label: { show: selected, text: entry.label.slice(0, 36), font: "13px system-ui", fillColor: C.Color.WHITE, showBackground: true,
+          const office = overlay.entities.add({ id: jobId, position: C.Cartesian3.fromDegrees(entry.longitude, entry.latitude),
+            point: { pixelSize: isSelected ? 13 : 7, color, outlineColor: C.Color.fromCssColorString("#173e42"), outlineWidth: 2 },
+            label: { show: isSelected, text: entry.label.slice(0, 36), font: "13px system-ui", fillColor: C.Color.WHITE, showBackground: true,
               backgroundColor: C.Color.fromCssColorString("#17362e"), pixelOffset: new C.Cartesian2(0, -16), verticalOrigin: C.VerticalOrigin.BOTTOM },
           });
-          overlay.entities.add({ id: arcId, polyline: { positions: path, arcType: C.ArcType.NONE, width: selected ? 4 : 1 + entry.strength * 2.5,
-            material: color.withAlpha(selected ? .95 : .55) } });
+          const arc = overlay.entities.add({ id: arcId, polyline: { positions: path, arcType: C.ArcType.NONE, width: isSelected ? 4 : 1 + entry.strength * 2.5,
+            material: color.withAlpha(isSelected ? .95 : .55) } });
+          entryRecords.set(entry.jobId, { office, arc, strength: entry.strength });
         });
       } finally { overlay.entities.resumeEvents(); }
       render();

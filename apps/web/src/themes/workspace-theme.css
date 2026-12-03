@@ -79,7 +79,7 @@
   html[data-workspace-theme][data-theme]:not([data-workspace-theme="atelier"]) ::-webkit-scrollbar-thumb { background:var(--ui-border-strong); }
   html[data-workspace-theme][data-theme]:not([data-workspace-theme="atelier"]) ::-webkit-scrollbar-thumb:hover { background:var(--ui-text-muted); }
   /* Keep the tour's full-screen surface and Liquid Glass shell popovers un-clobbered. */
-  html[data-workspace-theme][data-theme]:not([data-workspace-theme="atelier"]) :is(dialog,[role="dialog"]):not(.first-run-guide):not(.os-control-center):not(.bm-cmd-dialog):not(.os-window-opacity-popover) { color:var(--ui-text); background:var(--ui-surface); border-color:var(--ui-border); box-shadow:var(--ui-shadow); }
+  html[data-workspace-theme][data-theme]:not([data-workspace-theme="atelier"]) :is(dialog,[role="dialog"]):not(.first-run-guide):not(.os-control-center):not(.bm-cmd-dialog):not(.os-window-opacity-popover):not(.star-hud) { color:var(--ui-text); background:var(--ui-surface); border-color:var(--ui-border); box-shadow:var(--ui-shadow); }
   html[data-workspace-theme][data-theme]:not([data-workspace-theme="atelier"]) dialog:not(.first-run-guide)::backdrop { background:#04060ab3; }
 
   /* Original workbench surfaces and text. These class names never occur in paper. */
@@ -240,7 +240,7 @@
   html[data-workspace-theme][data-theme]:not([data-workspace-theme="atelier"]) .studio-app .studio-rail button.active::before { background: var(--workspace-rail-marker); }
   html[data-workspace-theme][data-theme]:not([data-workspace-theme="atelier"]) .studio-app .studio-rail button:focus-visible { outline-color: var(--workspace-rail-marker); }
   html[data-workspace-theme][data-theme]:not([data-workspace-theme="atelier"]) .studio-app .studio-preview-pane .resume-preview { background: var(--atelier-canvas); }
-  html[data-workspace-theme][data-theme]:not([data-workspace-theme="atelier"]) .studio-app .resume-preview-canvas { background-color: var(--atelier-canvas); background-image: radial-gradient(var(--atelier-dot) .7px,transparent .7px); background-size: 18px 18px; }
+  html[data-workspace-theme][data-theme]:not([data-workspace-theme="atelier"]) .studio-app .resume-preview-canvas { background-color: var(--atelier-canvas); background-image: radial-gradient(var(--atelier-dot) .7px,transparent .7px); background-size: 18px 18px; background-attachment: local; }
   html[data-workspace-theme][data-theme]:not([data-workspace-theme="atelier"]) .template-card-stage { background: radial-gradient(ellipse at 45% 35%,var(--ui-surface-raised),var(--ui-surface-soft)); }
   html[data-workspace-theme][data-theme]:not([data-workspace-theme="atelier"]) .template-library .template-card-index { color: var(--ui-text-muted); }
   html[data-workspace-theme][data-theme]:not([data-workspace-theme="atelier"]) .template-card.is-selected .template-card-status { background: var(--ui-action); color: var(--ui-on-action); }

@@ -38,7 +38,11 @@ export function IdentityGate({ children }: { children: ReactNode }) {
     let active = true;
     void identityRequest("session").then(result => {
       if (!active) return;
-      if (result.principal) { activatePrincipal(result.principal); setUser(result.principal); }
+      if (result.principal) {
+        activatePrincipal(result.principal);
+        setBootDone(true);
+        setUser(result.principal);
+      }
       setReady(true);
     }).catch(() => { if (active) { setError("无法连接本机账号服务。请确认最新版 Agent Host 已启动；已有资料未改动。"); setReady(true); } });
     const invalid = () => {
@@ -50,10 +54,16 @@ export function IdentityGate({ children }: { children: ReactNode }) {
   }, [staticPreview]);
   useEffect(() => {
     if (staticPreview || !user || expired) return;
-    let active = true, checking = false;
-    const check = async () => {
+    let active = true, checking = false, lastCheckAt = 0;
+    // Focus + visibilitychange (and DevTools focus churn) arrive in bursts; collapse them
+    // into one probe per 3s while still re-verifying on every real return to the window.
+    const MIN_GAP_MS = 3_000;
+    const check = async (force = false) => {
       if (!active || checking) return;
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      if (!force && Date.now() - lastCheckAt < MIN_GAP_MS) return;
       checking = true;
+      lastCheckAt = Date.now();
       try {
         const result = await identityRequest("session");
         if (active && result.principal?.id !== user.id) {
@@ -63,10 +73,17 @@ export function IdentityGate({ children }: { children: ReactNode }) {
       } catch { /* A temporary offline host does not discard the mounted draft. Private calls still fail closed. */ }
       finally { checking = false; }
     };
-    const focus = () => { void check(); };
-    const timer = window.setInterval(focus, 30_000);
-    window.addEventListener("focus", focus);
-    return () => { active = false; clearInterval(timer); window.removeEventListener("focus", focus); };
+    const onFocus = () => { void check(); };
+    const onVisibility = () => { if (document.visibilityState === "visible") void check(); };
+    const timer = window.setInterval(() => { void check(true); }, 60_000);
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      active = false;
+      clearInterval(timer);
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
   }, [staticPreview, user, expired]);
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault(); const form = event.currentTarget, data = new FormData(form);
@@ -77,6 +94,7 @@ export function IdentityGate({ children }: { children: ReactNode }) {
       if (!result.principal) throw new Error("未收到有效身份，未打开任何私人资料。");
       form.reset(); setRegister(false);
       if (user) { window.location.reload(); return; }
+      setBootDone(false);
       activatePrincipal(result.principal); setUser(result.principal); setExpired(false);
     } catch (failure) { setError(failure instanceof Error ? failure.message : "登录未完成，请重试。"); }
     finally { setBusy(false); }

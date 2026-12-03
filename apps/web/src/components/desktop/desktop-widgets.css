@@ -4,7 +4,7 @@
   pointer-events: none;
   z-index: 4;
   overflow: hidden;
-  transition: opacity 180ms ease;
+  transition: opacity 160ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 .os-desktop-widgets[data-pinned="true"] {
@@ -22,8 +22,10 @@
     opacity: 0.42;
   }
 
-  .os-stage:has(.os-settings-window:not([data-hidden="true"])) .os-desktop-widgets:not([data-pinned="true"]):not([data-dragging-active="true"]):hover {
-    opacity: 0.92;
+  @media (hover: hover) and (pointer: fine) {
+    .os-stage:has(.os-settings-window:not([data-hidden="true"])) .os-desktop-widgets:not([data-pinned="true"]):not([data-dragging-active="true"]):hover {
+      opacity: 0.92;
+    }
   }
 }
 
@@ -85,14 +87,19 @@
   cursor: grab;
   perspective: 760px;
   transition:
-    transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
-    box-shadow 200ms ease;
+    transform 180ms cubic-bezier(0.23, 1, 0.32, 1),
+    box-shadow 180ms cubic-bezier(0.23, 1, 0.32, 1);
   border-radius: 22px;
 }
 
-.os-widget-stack:hover,
 .os-widget-stack[data-dragging="true"] {
   will-change: transform;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .os-widget-stack:hover {
+    will-change: transform;
+  }
 }
 
 .os-widget-stack:focus-visible {
@@ -103,7 +110,7 @@
 .os-widget-stack[data-dragging="true"] {
   cursor: grabbing;
   z-index: 60;
-  transition: box-shadow 160ms ease;
+  transition: box-shadow 150ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 .os-widget-stack[data-dragging="true"] * {
@@ -111,7 +118,7 @@
 }
 
 .os-widget-stack[data-dragging="true"] button:active {
-  transform: none;
+  transform: none !important;
 }
 
 .os-widget-stack[data-dragging="true"] .os-widget-card {
@@ -163,21 +170,28 @@
   max-width: calc(100% - 8px);
   padding: 2px 5px;
   border-radius: 999px;
-  background: rgba(10, 16, 29, 0.78);
+  background: rgba(10, 16, 29, 0.82);
   border: 1px solid rgba(255, 255, 255, 0.24);
   backdrop-filter: blur(16px) saturate(180%);
   -webkit-backdrop-filter: blur(16px) saturate(180%);
   box-shadow:
-    0 8px 20px rgba(2, 6, 23, 0.42),
-    inset 0 1px 0 rgba(255, 255, 255, 0.18);
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    0 2px 6px rgba(2, 6, 23, 0.24),
+    0 10px 24px -4px rgba(2, 6, 23, 0.46);
   white-space: nowrap;
   z-index: 9;
   opacity: 0;
   pointer-events: none;
   transform: translate3d(-50%, 3px, 0);
   transition:
-    opacity 150ms ease,
-    transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+    opacity 140ms cubic-bezier(0.23, 1, 0.32, 1),
+    transform 160ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+:root[data-perf-lite="true"] .os-widget-hover-tools {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  background: rgba(12, 19, 34, 0.94);
 }
 
 /* Invisible hover bridge spanning the 5px gap between card edge and external pill bar */
@@ -202,13 +216,20 @@
   height: 8px;
 }
 
-.os-widget-stack:not([data-dragging="true"]):hover .os-widget-hover-tools,
 .os-widget-stack:not([data-dragging="true"]):focus-within .os-widget-hover-tools,
-.os-widget-stack[data-tools-placement="bottom"]:not([data-dragging="true"]):hover .os-widget-hover-tools,
 .os-widget-stack[data-tools-placement="bottom"]:not([data-dragging="true"]):focus-within .os-widget-hover-tools {
   opacity: 1;
   pointer-events: auto;
   transform: translate3d(-50%, 0, 0);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .os-widget-stack:not([data-dragging="true"]):hover .os-widget-hover-tools,
+  .os-widget-stack[data-tools-placement="bottom"]:not([data-dragging="true"]):hover .os-widget-hover-tools {
+    opacity: 1;
+    pointer-events: auto;
+    transform: translate3d(-50%, 0, 0);
+  }
 }
 
 .os-widget-grip-cue {
@@ -239,9 +260,9 @@
   cursor: pointer;
   flex-shrink: 0;
   transition:
-    background-color 150ms ease,
-    border-color 150ms ease,
-    transform 100ms cubic-bezier(0.23, 1, 0.32, 1);
+    background-color 140ms cubic-bezier(0.23, 1, 0.32, 1),
+    border-color 140ms cubic-bezier(0.23, 1, 0.32, 1),
+    transform 120ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 .os-widget-tool-pill.is-icon-only {
@@ -249,14 +270,20 @@
   padding: 0;
 }
 
-.os-widget-tool-pill:hover,
 .os-widget-tool-pill[aria-pressed="true"] {
   background: rgba(23, 122, 226, 0.82);
   border-color: rgba(186, 230, 253, 0.65);
 }
 
-.os-widget-tool-pill:active {
-  transform: scale(0.96);
+@media (hover: hover) and (pointer: fine) {
+  .os-widget-tool-pill:hover {
+    background: rgba(23, 122, 226, 0.82);
+    border-color: rgba(186, 230, 253, 0.65);
+  }
+}
+
+.os-widget-tool-pill:active:not(:disabled) {
+  transform: scale(0.95);
 }
 
 /* Shared Ice-Crystal Material Language */
@@ -267,9 +294,9 @@
   border-radius: 22px;
   overflow: hidden;
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.28),
-    0 16px 36px -12px rgba(8, 12, 24, 0.42),
-    0 2px 6px rgba(8, 12, 24, 0.18);
+    inset 0 1px 0 rgba(255, 255, 255, 0.32),
+    0 3px 8px rgba(8, 12, 24, 0.20),
+    0 18px 40px -10px rgba(8, 12, 24, 0.46);
 }
 
 /* Optical Specular Refractive Rim */
@@ -348,6 +375,11 @@
   -webkit-backdrop-filter: blur(28px) saturate(190%);
   color: #ffffff;
   z-index: 1;
+}
+
+:root[data-perf-lite="true"] .os-widget-surface {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
 }
 
 /* =========================================================================
@@ -473,9 +505,9 @@
   font-variant-numeric: tabular-nums;
   cursor: pointer;
   transition:
-    background-color 150ms ease,
-    border-color 150ms ease,
-    transform 100ms cubic-bezier(0.23, 1, 0.32, 1);
+    background-color 140ms cubic-bezier(0.23, 1, 0.32, 1),
+    border-color 140ms cubic-bezier(0.23, 1, 0.32, 1),
+    transform 120ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 .os-widget-sprint-reset {
@@ -495,15 +527,21 @@
   box-shadow: 0 0 7px rgba(52, 211, 153, 0.85);
 }
 
-.os-widget-sprint-btn[aria-pressed="true"],
-.os-widget-sprint-btn:hover,
-.os-widget-sprint-reset:hover {
+.os-widget-sprint-btn[aria-pressed="true"] {
   background: rgba(16, 185, 129, 0.46);
   border-color: rgba(167, 243, 208, 0.52);
 }
 
-.os-widget-sprint-btn:active,
-.os-widget-sprint-reset:active {
+@media (hover: hover) and (pointer: fine) {
+  .os-widget-sprint-btn:hover,
+  .os-widget-sprint-reset:hover {
+    background: rgba(16, 185, 129, 0.46);
+    border-color: rgba(167, 243, 208, 0.52);
+  }
+}
+
+.os-widget-sprint-btn:active:not(:disabled),
+.os-widget-sprint-reset:active:not(:disabled) {
   transform: scale(0.97);
 }
 
@@ -600,9 +638,9 @@
   font-weight: 600;
   cursor: pointer;
   transition:
-    background-color 150ms ease,
-    border-color 150ms ease,
-    transform 100ms cubic-bezier(0.23, 1, 0.32, 1);
+    background-color 140ms cubic-bezier(0.23, 1, 0.32, 1),
+    border-color 140ms cubic-bezier(0.23, 1, 0.32, 1),
+    transform 120ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 @media (hover: hover) and (pointer: fine) {
@@ -613,7 +651,7 @@
   }
 }
 
-.os-widget-focus-actions button:active {
+.os-widget-focus-actions button:active:not(:disabled) {
   transform: scale(0.97);
 }
 
@@ -628,7 +666,7 @@
   background:
     radial-gradient(120% 90% at 82% 8%, rgba(254, 240, 138, 0.20) 0%, transparent 52%),
     linear-gradient(160deg, rgba(48, 110, 178, 0.72) 0%, rgba(28, 68, 122, 0.84) 100%);
-  transition: background-color 220ms ease;
+  transition: background-color 180ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 .os-widget-surface.is-weather[data-sky="sunny"] {
@@ -689,15 +727,17 @@
   letter-spacing: -0.015em;
   cursor: pointer;
   transition:
-    opacity 150ms ease,
-    transform 100ms cubic-bezier(0.23, 1, 0.32, 1);
+    opacity 140ms cubic-bezier(0.23, 1, 0.32, 1),
+    transform 120ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
-.os-widget-city-btn:hover {
-  opacity: 0.88;
+@media (hover: hover) and (pointer: fine) {
+  .os-widget-city-btn:hover {
+    opacity: 0.88;
+  }
 }
 
-.os-widget-city-btn:active {
+.os-widget-city-btn:active:not(:disabled) {
   transform: scale(0.97);
 }
 
@@ -734,19 +774,21 @@
   cursor: pointer;
   flex-shrink: 0;
   transition:
-    background-color 150ms ease,
-    border-color 150ms ease,
-    color 150ms ease,
-    transform 100ms cubic-bezier(0.23, 1, 0.32, 1);
+    background-color 140ms cubic-bezier(0.23, 1, 0.32, 1),
+    border-color 140ms cubic-bezier(0.23, 1, 0.32, 1),
+    color 140ms cubic-bezier(0.23, 1, 0.32, 1),
+    transform 120ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
-.os-widget-weather-refresh:hover {
-  background: rgba(15, 23, 42, 0.40);
-  border-color: rgba(255, 255, 255, 0.42);
-  color: #ffffff;
+@media (hover: hover) and (pointer: fine) {
+  .os-widget-weather-refresh:hover {
+    background: rgba(15, 23, 42, 0.40);
+    border-color: rgba(255, 255, 255, 0.42);
+    color: #ffffff;
+  }
 }
 
-.os-widget-weather-refresh:active {
+.os-widget-weather-refresh:active:not(:disabled) {
   transform: scale(0.95);
 }
 
@@ -852,13 +894,15 @@
   line-height: 1.2;
   text-align: left;
   cursor: pointer;
-  transition: opacity 150ms ease;
+  transition: opacity 140ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
-.os-widget-weather-cond-btn:hover {
-  opacity: 0.86;
-  text-decoration: underline;
-  text-underline-offset: 2px;
+@media (hover: hover) and (pointer: fine) {
+  .os-widget-weather-cond-btn:hover {
+    opacity: 0.86;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
 }
 
 .os-widget-weather-meta {
@@ -903,7 +947,9 @@
   font-weight: 660;
   letter-spacing: -0.01em;
   cursor: pointer;
-  transition: color 150ms ease;
+  transition:
+    color 140ms cubic-bezier(0.23, 1, 0.32, 1),
+    transform 120ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 .os-widget-ai-sparkle {
@@ -911,8 +957,14 @@
   font-size: 11px;
 }
 
-.os-widget-ai-title-btn:hover {
-  color: #ffffff;
+@media (hover: hover) and (pointer: fine) {
+  .os-widget-ai-title-btn:hover {
+    color: #ffffff;
+  }
+}
+
+.os-widget-ai-title-btn:active:not(:disabled) {
+  transform: scale(0.97);
 }
 
 .os-widget-ai-badge {
@@ -932,17 +984,19 @@
   white-space: nowrap;
   cursor: pointer;
   transition:
-    background-color 150ms ease,
-    border-color 150ms ease,
-    transform 100ms cubic-bezier(0.23, 1, 0.32, 1);
+    background-color 140ms cubic-bezier(0.23, 1, 0.32, 1),
+    border-color 140ms cubic-bezier(0.23, 1, 0.32, 1),
+    transform 120ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
-.os-widget-ai-badge:hover {
-  background: rgba(16, 185, 129, 0.28);
-  border-color: rgba(110, 231, 183, 0.52);
+@media (hover: hover) and (pointer: fine) {
+  .os-widget-ai-badge:hover {
+    background: rgba(16, 185, 129, 0.28);
+    border-color: rgba(110, 231, 183, 0.52);
+  }
 }
 
-.os-widget-ai-badge:active {
+.os-widget-ai-badge:active:not(:disabled) {
   transform: scale(0.97);
 }
 
@@ -1075,17 +1129,19 @@
   font-weight: 600;
   cursor: pointer;
   transition:
-    background-color 150ms ease,
-    border-color 150ms ease,
-    transform 100ms cubic-bezier(0.23, 1, 0.32, 1);
+    background-color 140ms cubic-bezier(0.23, 1, 0.32, 1),
+    border-color 140ms cubic-bezier(0.23, 1, 0.32, 1),
+    transform 120ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
-.os-widget-matrix-cfg:hover {
-  background: rgba(79, 70, 229, 0.44);
-  border-color: rgba(199, 210, 254, 0.48);
+@media (hover: hover) and (pointer: fine) {
+  .os-widget-matrix-cfg:hover {
+    background: rgba(79, 70, 229, 0.44);
+    border-color: rgba(199, 210, 254, 0.48);
+  }
 }
 
-.os-widget-matrix-cfg:active {
+.os-widget-matrix-cfg:active:not(:disabled) {
   transform: scale(0.97);
 }
 
@@ -1113,9 +1169,9 @@
   white-space: nowrap;
   overflow: hidden;
   transition:
-    background-color 150ms ease,
-    border-color 150ms ease,
-    transform 100ms cubic-bezier(0.23, 1, 0.32, 1);
+    background-color 140ms cubic-bezier(0.23, 1, 0.32, 1),
+    border-color 140ms cubic-bezier(0.23, 1, 0.32, 1),
+    transform 120ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 @media (hover: hover) and (pointer: fine) {
@@ -1126,7 +1182,7 @@
   }
 }
 
-.os-widget-matrix-pill:active {
+.os-widget-matrix-pill:active:not(:disabled) {
   transform: scale(0.97);
 }
 
@@ -1185,11 +1241,19 @@
   font-size: 11px;
   font-weight: 550;
   cursor: pointer;
-  transition: background-color 150ms ease;
+  transition:
+    background-color 140ms cubic-bezier(0.23, 1, 0.32, 1),
+    transform 120ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
-.os-widget-matrix-empty:hover {
-  background: rgba(255, 255, 255, 0.11);
+@media (hover: hover) and (pointer: fine) {
+  .os-widget-matrix-empty:hover {
+    background: rgba(255, 255, 255, 0.11);
+  }
+}
+
+.os-widget-matrix-empty:active:not(:disabled) {
+  transform: scale(0.98);
 }
 
 .os-widget-matrix-foot {
@@ -1251,8 +1315,15 @@
   transform-origin: center;
   transform: scaleY(0.34);
   transition:
-    transform 180ms cubic-bezier(0.22, 1, 0.36, 1),
-    background-color 160ms ease;
+    transform 160ms cubic-bezier(0.23, 1, 0.32, 1),
+    background-color 140ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .os-widget-dot:not([data-active="true"]):hover {
+    background: rgba(255, 255, 255, 0.62);
+    transform: scaleY(0.54);
+  }
 }
 
 .os-widget-dot[data-active="true"] {
@@ -1268,11 +1339,14 @@
   .os-widget-focus-microbar > i {
     transition-property: opacity, background-color, border-color, color, box-shadow !important;
     transition-duration: 150ms !important;
-    transition-timing-function: ease !important;
+    transition-timing-function: cubic-bezier(0.23, 1, 0.32, 1) !important;
   }
   .os-widget-card[data-entering],
   .os-widget-weather-refresh[data-loading="true"] svg {
     animation: none !important;
+  }
+  .os-desktop-widgets button:active {
+    transform: none !important;
   }
 }
 
@@ -1280,12 +1354,23 @@ html:is([data-reduce-motion="true"], [data-reduced-motion="true"]) :is(.os-widge
 .os-desktop-widgets[data-reduced-motion="true"] :is(.os-widget-stack, .os-widget-hover-tools, .os-widget-dot, .os-widget-ai-track > span, .os-widget-focus-microbar > i) {
   transition-property: opacity, background-color, border-color, color, box-shadow !important;
   transition-duration: 150ms !important;
-  transition-timing-function: ease !important;
+  transition-timing-function: cubic-bezier(0.23, 1, 0.32, 1) !important;
 }
 
 html:is([data-reduce-motion="true"], [data-reduced-motion="true"]) :is(.os-widget-card[data-entering], .os-widget-weather-refresh[data-loading="true"] svg),
 .os-desktop-widgets[data-reduced-motion="true"] :is(.os-widget-card[data-entering], .os-widget-weather-refresh[data-loading="true"] svg) {
   animation: none !important;
+}
+
+html:is([data-reduce-motion="true"], [data-reduced-motion="true"]) .os-desktop-widgets button:active,
+.os-desktop-widgets[data-reduced-motion="true"] button:active {
+  transform: none !important;
+}
+
+@media (max-width: 640px) {
+  .os-widget-stack {
+    max-width: calc(100vw - 24px);
+  }
 }
 
 @media print {

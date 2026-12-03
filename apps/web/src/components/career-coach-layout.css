@@ -300,6 +300,7 @@ html[data-theme] .career-coach .coach-result {
   color: var(--ui-text-secondary);
   font-size: 11px;
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 .coach-rail-pill[data-status="complete"] { color: var(--coach-ready-color); background: var(--coach-ready-tint); }
 .coach-rail-pill[data-status="pending"] { color: var(--coach-pending-color); background: var(--coach-pending-tint); }
@@ -440,9 +441,6 @@ html[data-theme] .career-coach .coach-result {
     0 14px 34px -12px rgba(15, 23, 42, 0.09);
   transition: transform 180ms cubic-bezier(0.23, 1, 0.32, 1), border-color 180ms ease, box-shadow 180ms ease;
 }
-.coach-empty:hover {
-  border-color: color-mix(in srgb, var(--coach-accent, #0B5CAB) 34%, var(--bm-bento-border, var(--ui-border)));
-}
 .coach-empty-mark {
   display: inline-flex;
   align-items: center;
@@ -500,15 +498,20 @@ html[data-theme="dark"] .career-coach .coach-compose {
 }
 html[data-theme="dark"] .career-coach .bm-icon-well,
 html[data-theme="dark"] .career-coach .coach-empty-mark {
-  background: color-mix(in srgb, var(--coach-accent, #38BDF8) 16%, rgba(15, 23, 42, 0.65));
-  border-color: color-mix(in srgb, var(--coach-accent, #38BDF8) 30%, transparent);
-  color: #93C5FD;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18);
+  background: color-mix(in srgb, var(--coach-accent, var(--ui-accent)) 16%, var(--ui-surface));
+  border-color: color-mix(in srgb, var(--coach-accent, var(--ui-accent)) 32%, transparent);
+  color: var(--coach-accent, var(--ui-accent));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .career-coach .coach-tabs button:hover:not([aria-pressed=true]) { color: var(--ui-text); }
+  .career-coach .coach-tabs button:hover:not([aria-pressed=true]) { color: var(--ui-text); background: color-mix(in srgb, var(--ui-text) 5%, transparent); }
   .coach-rail > details > summary:hover { background: color-mix(in srgb, var(--ui-hover) 72%, transparent); }
+  .coach-empty:hover,
+  .career-coach .coach-direction-grid article:hover,
+  .career-coach .coach-metrics > div:hover {
+    border-color: color-mix(in srgb, var(--coach-accent, var(--ui-accent)) 36%, var(--bm-bento-border, var(--ui-border)));
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   .career-coach .coach-compose textarea,

@@ -306,3 +306,60 @@
   border: 1px solid var(--ui-warning-border, rgba(217, 119, 6, 0.42));
   background: var(--ui-warning-soft, rgba(217, 119, 6, 0.08));
 }
+
+@media (max-width: 767px) {
+  .remote-grant-control :is(input:not([type="checkbox"]):not([type="radio"]), select, textarea) {
+    font-size: 16px !important;
+    min-height: 44px;
+  }
+}
+
+@media (max-width: 640px) {
+  .remote-grant-subtabs button[role="tab"],
+  .remote-grant-settings-link {
+    min-height: 42px !important;
+    padding: 6px 12px !important;
+  }
+  .remote-grant-settings-link {
+    margin-left: 0;
+  }
+  .remote-grant-url-row {
+    flex-direction: column;
+  }
+  .remote-grant-url-row button {
+    width: 100%;
+    min-height: 44px;
+    justify-content: center;
+  }
+  .remote-grant-inline-select {
+    flex-wrap: wrap;
+    width: 100%;
+    min-width: 0;
+  }
+  .remote-grant-inline-select select {
+    flex: 1 1 180px;
+    min-width: 0;
+    max-width: 100%;
+  }
+  .remote-grant-confirm-row .understanding-primary {
+    min-height: 44px;
+    width: 100%;
+    justify-content: center;
+  }
+  .remote-grant-library-list li {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .understanding-grant-actions-col {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    width: 100%;
+    padding-top: 8px;
+    border-top: 1px solid color-mix(in srgb, var(--ui-border, var(--color-line)) 70%, transparent);
+  }
+  .understanding-grant-actions-col button {
+    min-height: 40px;
+  }
+}

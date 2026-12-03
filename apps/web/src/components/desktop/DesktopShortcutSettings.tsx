@@ -64,8 +64,8 @@ export function DesktopShortcutSettings() {
 
   return (
     <>
-      <div className="flex items-center justify-between gap-3 mb-4">
-        <p className="os-setting-intro" style={{ margin: 0 }}>
+      <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+        <p className="os-setting-intro" style={{ margin: 0, flex: "1 1 220px", minWidth: 0 }}>
           {t("点击任意键帽后按下新的组合键即可修改，全局实时生效。按 Esc 取消，Backspace 恢复默认。", "Click any keycap and press a new key combination. Changes apply globally right away. Press Esc to cancel or Backspace to reset.")}
         </p>
         {hasCustom && (

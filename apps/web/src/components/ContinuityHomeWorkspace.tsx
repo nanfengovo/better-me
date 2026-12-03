@@ -562,6 +562,10 @@ export function ContinuityHomeWorkspace(props: ContinuityHomeWorkspaceProps) {
     weekday: "short",
   });
 
+  if (active === false) {
+    return <div className="continuity-home" hidden aria-hidden="true" />;
+  }
+
   return (
     <div className="continuity-home-scroll">
       <div
@@ -788,62 +792,82 @@ export function ContinuityHomeWorkspace(props: ContinuityHomeWorkspaceProps) {
 
             {filteredInboxEntries.length === 0 ? (
               <div key={`empty-${inboxFilter}`} className="continuity-empty continuity-inbox-enter bm-border-beam" data-priority="primary">
-                <div className="continuity-empty-copy">
-                  <span className="bm-icon-well" data-size="sm" aria-hidden="true">
-                    <CheckCircle2 size={17} />
-                  </span>
-                  <div>
-                    <span className="continuity-priority-kicker">
-                      {t("下一步首选推荐 · NEXT ACTION", "PRIMARY NEXT STEP")}
+                <div className="continuity-empty-main">
+                  <div className="continuity-empty-copy">
+                    <span className="bm-icon-well" data-size="sm" aria-hidden="true">
+                      <CheckCircle2 size={17} />
                     </span>
-                    <strong>
-                      {inboxFilter === "all"
-                        ? t("当前没有待续接事项", "Your continuity queue is clear")
-                        : inboxFilter === "retest"
-                          ? t("暂无到期的换题复测", "No retests due right now")
-                          : inboxFilter === "task"
-                            ? t("暂无待审阅或中断的 Agent 任务", "No paused or awaiting Agent tasks")
-                            : t("暂无处于跟进阶段的收藏岗位", "No active saved opportunities")}
-                    </strong>
-                    <p>
-                      {inboxFilter === "all"
-                        ? t("未完结的顾问对话、到期复测与收藏岗位会自动汇聚于此，可先去探索新机会或盘点近期经历。", "Unfinished sessions, due retests, and saved roles gather here automatically.")
-                        : inboxFilter === "retest"
-                          ? t("在成长工坊完成靶向练习后，到达冷静窗口的独立复测会自动提醒。", "Delayed retests appear here automatically once their cooldown window opens.")
-                          : inboxFilter === "task"
-                            ? t("所有需要你补充事实或逐条审阅确认的任务都会保留断点。", "Tasks awaiting your review or factual input stay bookmarked here.")
-                            : t("从 3D 岗位地图或对话寻岗收藏心仪职位后，可在此跟踪评估与投递。", "Save roles from 3D Atlas or Job Search to track evaluation and applications.")}
-                    </p>
+                    <div>
+                      <span className="continuity-priority-kicker">
+                        {t("下一步首选推荐 · NEXT ACTION", "PRIMARY NEXT STEP")}
+                      </span>
+                      <strong>
+                        {inboxFilter === "all"
+                          ? t("当前没有待续接事项", "Your continuity queue is clear")
+                          : inboxFilter === "retest"
+                            ? t("暂无到期的换题复测", "No retests due right now")
+                            : inboxFilter === "task"
+                              ? t("暂无待审阅或中断的 Agent 任务", "No paused or awaiting Agent tasks")
+                              : t("暂无处于跟进阶段的收藏岗位", "No active saved opportunities")}
+                      </strong>
+                      <p>
+                        {inboxFilter === "all"
+                          ? t("未完结的顾问对话、到期复测与收藏岗位会自动汇聚于此，可先去探索新机会或盘点近期经历。", "Unfinished sessions, due retests, and saved roles gather here automatically.")
+                          : inboxFilter === "retest"
+                            ? t("在成长工坊完成靶向练习后，到达冷静窗口的独立复测会自动提醒。", "Delayed retests appear here automatically once their cooldown window opens.")
+                            : inboxFilter === "task"
+                              ? t("所有需要你补充事实或逐条审阅确认的任务都会保留断点。", "Tasks awaiting your review or factual input stay bookmarked here.")
+                              : t("从 3D 岗位地图或对话寻岗收藏心仪职位后，可在此跟踪评估与投递。", "Save roles from 3D Atlas or Job Search to track evaluation and applications.")}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="continuity-empty-actions">
+                    {inboxFilter !== "all" && totalInboxCount > 0 && (
+                      <Button variant="ghost" size="sm" onClick={() => setInboxFilter("all")}>
+                        {t(`查看全部 (${totalInboxCount})`, `Show all (${totalInboxCount})`)}
+                      </Button>
+                    )}
+                    {inboxFilter === "retest" ? (
+                      <Button variant="secondary" size="sm" onClick={onOpenGrowthWorkshop}>
+                        {t("前往成长工坊", "Open Growth Workshop")}
+                        <ArrowRight size={13} />
+                      </Button>
+                    ) : inboxFilter === "task" ? (
+                      <Button variant="secondary" size="sm" onClick={() => onNavigate("agent")}>
+                        {t("打开 AI 顾问", "Open AI Advisor")}
+                        <ArrowRight size={13} />
+                      </Button>
+                    ) : (
+                      <>
+                        <Button variant="tinted" size="sm" onClick={() => onNavigate("atlas")}>
+                          <Compass size={13} />
+                          {t("探索 3D 岗位地图", "Explore 3D Atlas")}
+                        </Button>
+                        <Button variant="secondary" size="sm" onClick={onOpenInventory}>
+                          {t("盘点近期变化", "Career Inventory")}
+                        </Button>
+                      </>
+                    )}
                   </div>
                 </div>
-                <div className="continuity-empty-actions">
-                  {inboxFilter !== "all" && totalInboxCount > 0 && (
-                    <Button variant="ghost" size="sm" onClick={() => setInboxFilter("all")}>
-                      {t(`查看全部 (${totalInboxCount})`, `Show all (${totalInboxCount})`)}
-                    </Button>
-                  )}
-                  {inboxFilter === "retest" ? (
-                    <Button variant="secondary" size="sm" onClick={onOpenGrowthWorkshop}>
-                      {t("前往成长工坊", "Open Growth Workshop")}
-                      <ArrowRight size={13} />
-                    </Button>
-                  ) : inboxFilter === "task" ? (
-                    <Button variant="secondary" size="sm" onClick={() => onNavigate("agent")}>
-                      {t("打开 AI 顾问", "Open AI Advisor")}
-                      <ArrowRight size={13} />
-                    </Button>
-                  ) : (
-                    <>
-                      <Button variant="tinted" size="sm" onClick={() => onNavigate("atlas")}>
-                        <Compass size={13} />
-                        {t("探索 3D 岗位地图", "Explore 3D Atlas")}
-                      </Button>
-                      <Button variant="secondary" size="sm" onClick={onOpenInventory}>
-                        {t("盘点近期变化", "Career Inventory")}
-                      </Button>
-                    </>
-                  )}
-                </div>
+                <dl className="continuity-empty-readiness" aria-label={t("当前工作台就绪快照", "Workspace readiness snapshot")}>
+                  <div>
+                    <dt>{t("主简历视图", "Active resume")}</dt>
+                    <dd>{resumeLabel} · {activeResume.locale === "en" ? t("英文输出", "EN") : t("中文输出", "ZH")}</dd>
+                  </div>
+                  <div>
+                    <dt>{t("事实库核实度", "FactBase verified")}</dt>
+                    <dd>
+                      {verifiedRatio}% · {issues.length === 0
+                        ? t(`${factBulletCount} 条要点就绪`, `${factBulletCount} bullets ready`)
+                        : t(`${issues.length} 项待核实`, `${issues.length} to check`)}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>{t("机会与复测储备", "Pipeline & drills")}</dt>
+                    <dd>{t(`${opportunities.length} 个岗位 · ${trainingShelf.length} 组训练`, `${opportunities.length} role(s) · ${trainingShelf.length} drill(s)`)}</dd>
+                  </div>
+                </dl>
               </div>
             ) : (
               <>

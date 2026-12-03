@@ -1,5 +1,6 @@
 import {
   lazy,
+  memo,
   Suspense,
   useCallback,
   useEffect,
@@ -13,6 +14,7 @@ import {
 import "../../design-system/tokens.css";
 import "../../design-system/primitives.css";
 import {
+  Activity,
   Bluetooth,
   Bot,
   ChevronRight,
@@ -32,7 +34,7 @@ import {
   Wifi,
   Zap,
 } from "lucide-react";
-import { useAgentSidebar } from "../AgentSidebar";
+import { useAgentSidebar } from "../agent-sidebar-context";
 import { CommandPalette, type CommandItem } from "../../design-system";
 import type { DesktopLiveTelemetry } from "../../lib/desktop-live-telemetry";
 import { isMacPlatform } from "../../lib/shortcuts";
@@ -53,13 +55,6 @@ import {
   type WindowCaptureKey,
 } from "./captureWindowTexture";
 import { useMinimizeEffect } from "../../lib/desktop-minimize-effect";
-import { DesktopWidgetLayer } from "./DesktopWidgetLayer";
-import {
-  IPHONE_SCREENSHOT_EVENT,
-  IPHONE_TOGGLE_REMOTE_EVENT,
-  IPhoneMirrorWindow,
-} from "./IPhoneMirrorWindow";
-import { WindowedLaunchpad } from "./WindowedLaunchpad";
 import { useDesktopWallpaper } from "../../lib/use-desktop-wallpaper";
 import {
   WALLPAPER_LIVE_CHANGED_EVENT,
@@ -67,13 +62,184 @@ import {
   readWallpaperLivePlay,
 } from "../../lib/desktop-wallpaper";
 import { resolveSavedWallpaper } from "../../lib/preset-wallpapers";
+import type { FactBase } from "@better-me/core";
 import { publicAssetUrl } from "../../lib/public-assets";
-import { useInstalledMicroApps, type InstalledMicroApp } from "../../lib/micro-app-registry";
-import { useShellEvent } from "../../lib/shell-bus";
+import {
+  projectOffersFromOpportunityLibrary,
+  projectStarCardsFromFactBase,
+  useInstalledMicroApps,
+  type InstalledMicroApp,
+} from "../../lib/micro-app-registry";
+import {
+  readOpportunityLibrary,
+  saveOpportunityLibrary,
+  updateApplication,
+} from "../../lib/opportunities";
+import {
+  clearStarHudSession,
+  toggleStarHudSession,
+  useStarHudSession,
+} from "../../lib/star-hud-bridge";
+import { emitShellEvent, useShellEvent } from "../../lib/shell-bus";
 import { ProductMark } from "../ProductMark";
+import type { SandboxedAppDecisionEvent } from "../SandboxedAppHost";
+import {
+  loadDesktopSettings,
+  loadIPhoneMirrorWindow,
+  loadWindowedLaunchpad,
+  preloadDesktopTarget,
+} from "../../app-shell/workspace-preload";
 
-const DesktopSettings = lazy(() => import("./DesktopSettings").then((m) => ({ default: m.DesktopSettings })));
+const DesktopSettings = lazy(loadDesktopSettings);
 const SandboxedAppHost = lazy(() => import("../SandboxedAppHost").then((m) => ({ default: m.SandboxedAppHost })));
+const DesktopWidgetLayer = lazy(() => import("./DesktopWidgetLayer").then((m) => ({ default: m.DesktopWidgetLayer })));
+const IPhoneMirrorWindow = lazy(loadIPhoneMirrorWindow);
+const WindowedLaunchpad = lazy(loadWindowedLaunchpad);
+const StarPrompterHudOverlay = lazy(() =>
+  import("../StarPrompterHudOverlay").then((m) => ({ default: m.StarPrompterHudOverlay })),
+);
+const MemoMenuDropdowns = memo(DesktopMenuDropdowns);
+const MemoControlCenter = memo(DesktopControlCenter);
+const MemoStageRail = memo(DesktopStageRail);
+
+const IPHONE_SCREENSHOT_EVENT = "betterme:iphone-screenshot";
+const IPHONE_TOGGLE_REMOTE_EVENT = "betterme:iphone-toggle-remote";
+
+const MenuBarClock = memo(function MenuBarClock({ locale }: { locale: "zh" | "en" }) {
+  const [now, setNow] = useState(() => new Date());
+  const clockFormatter = useMemo(
+    () =>
+      new Intl.DateTimeFormat(locale === "zh" ? "zh-CN" : "en-US", {
+        month: "short",
+        day: "numeric",
+        weekday: "short",
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: false,
+      }),
+    [locale],
+  );
+
+  useEffect(() => {
+    const tick = () => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      setNow(new Date());
+    };
+    const timer = setInterval(tick, 30_000);
+    const onVisibility = () => {
+      if (typeof document !== "undefined" && !document.hidden) {
+        setNow(new Date());
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, []);
+
+  return <time dateTime={now.toISOString()}>{clockFormatter.format(now)}</time>;
+});
+
+type MenuBarPerfState = {
+  status: "good" | "warn" | "bad";
+  alertCount: number;
+};
+
+function readInitialMenuBarPerfState(): MenuBarPerfState {
+  if (typeof window === "undefined") return { status: "good", alertCount: 0 };
+  try {
+    const api = (window as Window & {
+      __BETTERME_PERF__?: {
+        getSnapshot?: () => {
+          status?: unknown;
+          alertCount?: unknown;
+          guardrails?: { status?: unknown; alertCount?: unknown };
+        };
+      };
+    }).__BETTERME_PERF__;
+    const snap = api?.getSnapshot?.();
+    const rawStatus = snap?.status ?? snap?.guardrails?.status;
+    const rawCount = snap?.alertCount ?? snap?.guardrails?.alertCount;
+    const status = rawStatus === "warn" || rawStatus === "bad" ? rawStatus : "good";
+    const alertCount = typeof rawCount === "number" && Number.isFinite(rawCount) && rawCount > 0 ? Math.floor(rawCount) : 0;
+    return { status, alertCount };
+  } catch {
+    return { status: "good", alertCount: 0 };
+  }
+}
+
+const MenuBarPerfButton = memo(function MenuBarPerfButton({
+  t,
+}: {
+  t: (zh: string, en: string) => string;
+}) {
+  const [perfState, setPerfState] = useState<MenuBarPerfState>(readInitialMenuBarPerfState);
+
+  useEffect(() => {
+    const syncFromEvent = (event: Event) => {
+      const detail = (event as CustomEvent<{ status?: unknown; alertCount?: unknown }>).detail;
+      if (!detail || typeof detail !== "object") return;
+      const nextStatus: MenuBarPerfState["status"] =
+        detail.status === "warn" || detail.status === "bad" ? detail.status : "good";
+      const nextCount =
+        typeof detail.alertCount === "number" && Number.isFinite(detail.alertCount) && detail.alertCount > 0
+          ? Math.floor(detail.alertCount)
+          : 0;
+      setPerfState((prev) =>
+        prev.status === nextStatus && prev.alertCount === nextCount
+          ? prev
+          : { status: nextStatus, alertCount: nextCount },
+      );
+    };
+    setPerfState((prev) => {
+      const current = readInitialMenuBarPerfState();
+      return prev.status === current.status && prev.alertCount === current.alertCount ? prev : current;
+    });
+    window.addEventListener("betterme:perf-status", syncFromEvent);
+    return () => {
+      window.removeEventListener("betterme:perf-status", syncFromEvent);
+    };
+  }, []);
+
+  const ariaLabel =
+    perfState.alertCount > 0
+      ? t(
+          `性能监测（${perfState.alertCount} 项预算提醒）`,
+          `Performance monitor (${perfState.alertCount} budget alerts)`,
+        )
+      : t("性能监测", "Performance monitor");
+  const titleText =
+    perfState.alertCount > 0
+      ? t(
+          `性能监测 · ${perfState.alertCount} 项告警 (Alt+Shift+P)`,
+          `Performance Monitor · ${perfState.alertCount} alerts (Alt+Shift+P)`,
+        )
+      : t("性能监测 (Alt+Shift+P)", "Performance Monitor (Alt+Shift+P)");
+
+  return (
+    <button
+      type="button"
+      className="os-sysicon-btn os-menubar-perf-trigger"
+      data-testid="menubar-perf-trigger"
+      data-perf-status={perfState.status}
+      aria-label={ariaLabel}
+      title={titleText}
+      onClick={() => {
+        const Ctor = window.CustomEvent ?? CustomEvent;
+        window.dispatchEvent(new Ctor("betterme:toggle-perf-monitor"));
+      }}
+    >
+      <Activity size={12.5} strokeWidth={2.1} />
+      <span className="os-menubar-perf-dot" data-perf-status={perfState.status} aria-hidden="true" />
+      {perfState.alertCount > 0 && (
+        <span className="os-menubar-perf-badge" aria-hidden="true">
+          {perfState.alertCount > 9 ? "9+" : perfState.alertCount}
+        </span>
+      )}
+    </button>
+  );
+});
 
 const WIDGETS_OPEN_STORAGE_KEY = "betterme.desktop.widgets.open";
 const WIDGETS_PIN_STORAGE_KEY = "betterme.desktop.widgets.pinTop";
@@ -142,7 +308,7 @@ interface StageSwapGhostState {
   toScaleY: number;
 }
 
-export function DesktopShell({
+function DesktopShellImpl({
   children,
   page,
   onNavigate,
@@ -155,6 +321,7 @@ export function DesktopShell({
   jobWatchControls,
   focused = false,
   desktopTelemetry,
+  factBase,
 }: {
   children: ReactNode;
   page: DesktopPage;
@@ -169,6 +336,7 @@ export function DesktopShell({
   jobWatchControls?: ReactNode;
   focused?: boolean;
   desktopTelemetry?: DesktopLiveTelemetry;
+  factBase?: FactBase;
 }) {
   const sidebar = useAgentSidebar();
   const {
@@ -233,6 +401,7 @@ export function DesktopShell({
   } | null>(null);
   const lastStageWinRectRef = useRef<{ left: number; top: number; width: number; height: number } | null>(null);
   const prevPageRef = useRef<DesktopPage>(page);
+  const recentPagesRef = useRef<DesktopPage[]>([page]);
   const [recentPages, setRecentPages] = useState<DesktopPage[]>([page]);
   const [swapGhost, setSwapGhost] = useState<StageSwapGhostState | null>(null);
 
@@ -293,24 +462,85 @@ export function DesktopShell({
     });
   }, []);
 
-  const clockFormatter = useMemo(
-    () =>
-      new Intl.DateTimeFormat(locale === "zh" ? "zh-CN" : "en-US", {
-        month: "short",
-        day: "numeric",
-        weekday: "short",
-        hour: "2-digit",
-        minute: "2-digit",
-        hour12: false,
-      }),
-    [locale],
-  );
   const installedMicroApps = useInstalledMicroApps();
   const pinnedMicroApps = installedMicroApps.filter((app) => app.pinnedToDock);
   const [activeMicroApp, setActiveMicroApp] = useState<InstalledMicroApp | null>(null);
+  const [opportunityTick, setOpportunityTick] = useState(0);
+  const starHudSession = useStarHudSession();
+  const factBaseRef = useRef(factBase);
+  factBaseRef.current = factBase;
+
+  useEffect(() => {
+    if (!activeMicroApp) return;
+    const bump = () => setOpportunityTick((n) => n + 1);
+    window.addEventListener("betterme:opportunities-updated", bump);
+    window.addEventListener("storage", bump);
+    return () => {
+      window.removeEventListener("betterme:opportunities-updated", bump);
+      window.removeEventListener("storage", bump);
+    };
+  }, [activeMicroApp]);
+
+  const availableOffers = useMemo(
+    () => (activeMicroApp ? projectOffersFromOpportunityLibrary() : []),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [activeMicroApp, opportunityTick],
+  );
+  const needsStarCards = Boolean(activeMicroApp || starHudSession.open);
+  const availableStarCards = useMemo(
+    () => (needsStarCards ? projectStarCardsFromFactBase(factBase) : []),
+    [needsStarCards, factBase],
+  );
+
+  const handleMicroAppDecision = useCallback(
+    (decision: SandboxedAppDecisionEvent) => {
+      try {
+        const { library, error } = readOpportunityLibrary();
+        if (error) throw new Error(error);
+        const target = library.jobs.find((j) => j.id === decision.offerId);
+        if (!target) throw new Error(t("未找到对应本地岗位记录。", "Saved opportunity record not found."));
+        const stamp = new Date().toISOString().slice(0, 10);
+        const actionLine =
+          decision.action === "onboard"
+            ? `[${stamp} 沙箱决胜台确认] 标记为首选跟进意向${decision.summary ? `（${decision.summary}）` : ""}`
+            : `[${stamp} 沙箱决胜台谈薪备忘] 准备推进薪资与福利沟通${decision.summary ? `（${decision.summary}）` : ""}`;
+        const nextAction =
+          decision.action === "onboard"
+            ? t("核对书面 Offer 条款并确认入职细节", "Verify written Offer terms & onboarding details")
+            : t("依据税后净时薪锚点与 HR 推进谈薪沟通", "Follow up on compensation negotiation with HR");
+        const mergedNotes = [target.application.notes.trim(), actionLine].filter(Boolean).join("\n").slice(0, 980);
+        const updated = updateApplication(library, target.id, {
+          stage: target.application.stage,
+          notes: mergedNotes,
+          nextAction,
+        });
+        saveOpportunityLibrary(updated);
+        emitShellEvent("betterme:opportunities-updated");
+        setOpportunityTick((n) => n + 1);
+        dispatchGlassToast({
+          id: `microapp-decision-${Date.now()}`,
+          title: t(`已更新「${decision.company}」跟进备忘`, `Updated follow-up for ${decision.company}`),
+          body: nextAction,
+          tone: "emerald",
+        });
+      } catch (err) {
+        dispatchGlassToast({
+          id: `microapp-decision-err-${Date.now()}`,
+          title: t("未能写入机会库", "Could not update opportunity library"),
+          body: err instanceof Error ? err.message : String(err),
+          tone: "amber",
+        });
+      }
+    },
+    [t],
+  );
 
   useShellEvent("betterme:open-micro-app", (detail) => {
     if (detail?.appId) setActiveMicroApp(detail);
+  });
+  useShellEvent("betterme:before-sign-out", () => {
+    setActiveMicroApp(null);
+    clearStarHudSession();
   });
   useShellEvent("betterme:open-settings", (section) => {
     if (
@@ -334,12 +564,21 @@ export function DesktopShell({
   });
 
   const [mainHidden, setMainHidden] = useState(false);
-  const [now, setNow] = useState(() => new Date());
+  const [desktopWidgetsMounted, setDesktopWidgetsMounted] = useState(false);
+  const [iphoneMirrorMounted, setIphoneMirrorMounted] = useState(false);
+  const [windowedLaunchpadMounted, setWindowedLaunchpadMounted] = useState(false);
+  const desktopWidgetsVisible =
+    desktopWidgetsOpen && (mainHidden || windowSnapMode !== "maximized" || desktopWidgetsPinTop);
 
   useEffect(() => {
-    const timer = setInterval(() => setNow(new Date()), 30_000);
-    return () => clearInterval(timer);
-  }, []);
+    if (desktopWidgetsVisible) setDesktopWidgetsMounted(true);
+  }, [desktopWidgetsVisible]);
+  useEffect(() => {
+    if (iphoneMirrorOpen) setIphoneMirrorMounted(true);
+  }, [iphoneMirrorOpen]);
+  useEffect(() => {
+    if (windowedLaunchpadOpen) setWindowedLaunchpadMounted(true);
+  }, [windowedLaunchpadOpen]);
   useEffect(() => {
     setMainHidden(false);
     const active = genieJobRef.current;
@@ -406,6 +645,16 @@ export function DesktopShell({
       if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === "w") {
         event.preventDefault();
         toggleDesktopWidgets();
+        return;
+      }
+      if (
+        (event.metaKey || event.ctrlKey) &&
+        event.shiftKey &&
+        event.key.toLowerCase() === "h" &&
+        !window.desktopApi?.toggleStarPrompterHud
+      ) {
+        event.preventDefault();
+        toggleStarHudSession(projectStarCardsFromFactBase(factBaseRef.current));
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -442,7 +691,7 @@ export function DesktopShell({
 
   // Track active business window geometry inside .os-stage for FLIP stage swap & Genie restore
   useLayoutEffect(() => {
-    if (mainHidden) return;
+    if (mainHidden || !stageRailOpen || reduceMotion) return;
     const stageEl = shell.current?.querySelector<HTMLElement>(".os-stage");
     const winEl = shell.current?.querySelector<HTMLElement>(".os-business-window");
     if (!stageEl || !winEl) return;
@@ -456,14 +705,24 @@ export function DesktopShell({
         height: winRect.height,
       };
     }
-  }, [page, mainHidden, stageRailOpen, windowSnapMode]);
+  }, [page, mainHidden, stageRailOpen, reduceMotion, windowSnapMode]);
+
+  useEffect(() => {
+    if (stageRailOpen) {
+      setRecentPages(recentPagesRef.current);
+    }
+  }, [stageRailOpen]);
 
   // Bidirectional 3D Stage Manager FLIP Swap Ghost (crop_26)
   useLayoutEffect(() => {
     const outgoing = prevPageRef.current;
     if (outgoing === page) return;
     prevPageRef.current = page;
-    setRecentPages((prev) => [page, outgoing, ...prev.filter((p) => p !== page && p !== outgoing)].slice(0, 4));
+    const nextRecent = [page, outgoing, ...recentPagesRef.current.filter((p) => p !== page && p !== outgoing)].slice(0, 4);
+    recentPagesRef.current = nextRecent;
+    if (stageRailOpen) {
+      setRecentPages(nextRecent);
+    }
 
     if (
       !stageRailOpen ||
@@ -473,7 +732,7 @@ export function DesktopShell({
       window.innerWidth < 1180 ||
       window.innerHeight < 501
     ) {
-      setSwapGhost(null);
+      setSwapGhost(prev => (prev === null ? prev : null));
       return;
     }
     const stageEl = shell.current?.querySelector<HTMLElement>(".os-stage");
@@ -1181,12 +1440,28 @@ export function DesktopShell({
     };
   }, []);
 
+  const isWallpaperOccluded =
+    windowSnapMode === "maximized" &&
+    !mainHidden &&
+    !stageRailOpen &&
+    !windowedLaunchpadOpen &&
+    genieJob === null &&
+    cloakedTarget === null;
+  const [wallpaperRevealedOnce, setWallpaperRevealedOnce] = useState(() => !isWallpaperOccluded);
+  useEffect(() => {
+    if (!isWallpaperOccluded && !wallpaperRevealedOnce) {
+      setWallpaperRevealedOnce(true);
+    }
+  }, [isWallpaperOccluded, wallpaperRevealedOnce]);
+  const attachWallpaperMedia = !isWallpaperOccluded || wallpaperRevealedOnce;
+
   const isVideoErrored = Boolean(activeVideoUrl && videoErrorUrl === activeVideoUrl);
   const hasActiveVideo = Boolean(activeVideoUrl && !isVideoErrored);
   const isVideoReady = Boolean(
     hasActiveVideo && videoReadyState.ready && videoReadyState.url === activeVideoUrl,
   );
   const shouldPlayVideo = Boolean(hasActiveVideo && wallpaperLivePlay && !reduceMotion && page !== "atlas");
+  const canPlayWallpaperVideo = shouldPlayVideo && !isWallpaperOccluded;
   const shouldPlayVideoRef = useRef(shouldPlayVideo);
   shouldPlayVideoRef.current = shouldPlayVideo;
 
@@ -1216,10 +1491,12 @@ export function DesktopShell({
       const target = eventElement(event.target);
       if (!target || !target.closest(".os-window-content")) return;
 
-      const video = videoRef.current;
-      if (!video || !shouldPlayVideoRef.current) return;
+      if (shellEl.dataset.scrolling !== "true") {
+        shellEl.dataset.scrolling = "true";
+      }
 
-      if (!video.paused) {
+      const video = videoRef.current;
+      if (video && shouldPlayVideoRef.current && !video.paused) {
         scrollPausedVideoRef.current = true;
         if (typeof video.pause === "function") {
           try {
@@ -1228,13 +1505,12 @@ export function DesktopShell({
             /* Ignore pause errors in synthetic DOM. */
           }
         }
-      } else if (!scrollPausedVideoRef.current) {
-        return;
       }
 
       clearScrollTimer();
       scrollVideoTimerRef.current = window.setTimeout(() => {
         scrollVideoTimerRef.current = undefined;
+        delete shellEl.dataset.scrolling;
         if (!scrollPausedVideoRef.current) return;
         scrollPausedVideoRef.current = false;
         const currentVideo = videoRef.current;
@@ -1260,6 +1536,7 @@ export function DesktopShell({
     return () => {
       shellEl.removeEventListener("scroll", onScrollCapture, { capture: true });
       clearScrollTimer();
+      delete shellEl.dataset.scrolling;
       scrollPausedVideoRef.current = false;
     };
   }, []);
@@ -1268,7 +1545,7 @@ export function DesktopShell({
     const video = videoRef.current;
     if (!video || !activeVideoUrl || isVideoErrored) return;
 
-    if (!shouldPlayVideo) {
+    if (!canPlayWallpaperVideo) {
       if (scrollVideoTimerRef.current !== undefined) {
         window.clearTimeout(scrollVideoTimerRef.current);
         scrollVideoTimerRef.current = undefined;
@@ -1276,24 +1553,28 @@ export function DesktopShell({
       scrollPausedVideoRef.current = false;
     }
 
-    try {
-      video.defaultMuted = true;
-      video.muted = true;
-      video.playsInline = true;
-      applySlowAerialRate(video);
-      if (video.readyState >= 2 || (isCustomVideo && !shouldPlayVideo && video.readyState >= 1)) {
-        setVideoReadyState({ url: activeVideoUrl, ready: true });
+    if (attachWallpaperMedia) {
+      try {
+        video.defaultMuted = true;
+        video.muted = true;
+        video.playsInline = true;
+        applySlowAerialRate(video);
+        if (video.readyState >= 2 || (isCustomVideo && !canPlayWallpaperVideo && video.readyState >= 1)) {
+          setVideoReadyState({ url: activeVideoUrl, ready: true });
+        }
+      } catch {
+        /* Ignore readonly media property stubs in synthetic DOM environments. */
       }
-    } catch {
-      /* Ignore readonly media property stubs in synthetic DOM environments. */
     }
 
     const syncPlayback = () => {
       const target = videoRef.current;
       if (!target) return;
-      applySlowAerialRate(target);
+      if (attachWallpaperMedia) {
+        applySlowAerialRate(target);
+      }
       const hidden = typeof document !== "undefined" && document.hidden;
-      if (!shouldPlayVideo || hidden || scrollPausedVideoRef.current) {
+      if (!attachWallpaperMedia || !canPlayWallpaperVideo || hidden || scrollPausedVideoRef.current) {
         if (typeof target.pause === "function") {
           try {
             target.pause();
@@ -1320,13 +1601,14 @@ export function DesktopShell({
       return () => document.removeEventListener("visibilitychange", syncPlayback);
     }
     return undefined;
-  }, [activeVideoUrl, isCustomVideo, isVideoErrored, shouldPlayVideo]);
+  }, [activeVideoUrl, attachWallpaperMedia, canPlayWallpaperVideo, isCustomVideo, isVideoErrored]);
 
   // 420ms Live Wallpaper Crossfade via CSS background-image span (never an <img>)
-  const effectiveBackdropUrl =
-    wallpaperSource ||
-    activePosterUrl ||
-    (!customSource && !isBlockedWallpaperScheme && !rawWallpaper.includes("..") ? scenicDefaultUrl : undefined);
+  const effectiveBackdropUrl = !attachWallpaperMedia && !wallpaperSource
+    ? undefined
+    : wallpaperSource ||
+      activePosterUrl ||
+      (!customSource && !isBlockedWallpaperScheme && !rawWallpaper.includes("..") ? scenicDefaultUrl : undefined);
   const prevBackdropRef = useRef<string | undefined>(effectiveBackdropUrl);
   const [fadeBackdrop, setFadeBackdrop] = useState<{ url: string; key: number } | null>(null);
 
@@ -1378,11 +1660,13 @@ export function DesktopShell({
         aria-hidden="true"
         data-custom={Boolean(customSource)}
         data-video-live={hasActiveVideo ? "true" : undefined}
+        data-occluded={isWallpaperOccluded ? "true" : undefined}
         data-sequoia-live={isSequoiaScenic && !hasActiveVideo && !reduceMotion ? "true" : undefined}
         data-sequoia-mode={isSequoiaScenic ? sequoiaMode : undefined}
         style={
           {
-            "--os-scenic-default": `url("${scenicDefaultUrl}")`,
+            "--os-scenic-default": attachWallpaperMedia ? `url("${scenicDefaultUrl}")` : "none",
+            backgroundImage: !attachWallpaperMedia && !wallpaperSource ? "none" : undefined,
             opacity: wallpaperOpacity,
             filter: computedWallpaperFilter,
             transform: wallpaperBlur > 0 ? "scale(1.04)" : undefined,
@@ -1394,13 +1678,19 @@ export function DesktopShell({
             ref={videoRef}
             key={activeVideoUrl}
             className="os-wallpaper-video"
-            src={activeVideoUrl}
-            poster={activePosterUrl}
+            src={attachWallpaperMedia ? activeVideoUrl : undefined}
+            poster={attachWallpaperMedia ? activePosterUrl : undefined}
             muted
             loop
             playsInline
-            autoPlay={shouldPlayVideo}
-            preload={shouldPlayVideo || isVideoReady || isCustomVideo ? "auto" : "metadata"}
+            autoPlay={canPlayWallpaperVideo}
+            preload={
+              attachWallpaperMedia
+                ? canPlayWallpaperVideo || isVideoReady || isCustomVideo
+                  ? "auto"
+                  : "metadata"
+                : "none"
+            }
             data-ready={isVideoReady ? "true" : undefined}
             onLoadedMetadata={(event) => {
               applySlowAerialRate(event.currentTarget);
@@ -1465,7 +1755,7 @@ export function DesktopShell({
             title={settingsOpen ? t("系统设置", "System settings") : titles[page]}
             onNavigate={navigate}
           />
-          <DesktopMenuDropdowns
+          <MemoMenuDropdowns
             page={page}
             onNavigate={navigate}
             desktopWidgetsOpen={desktopWidgetsOpen}
@@ -1504,6 +1794,8 @@ export function DesktopShell({
                     aria-pressed={page === "growth" && !mainHidden}
                     aria-label={t("成长工坊快捷入口", "Quick open Growth Studio")}
                     title={t("成长工坊", "Growth Studio")}
+                    onPointerEnter={() => preloadDesktopTarget("growth")}
+                    onPointerDown={() => preloadDesktopTarget("growth")}
                     onClick={() => navigate("growth")}
                   >
                     <img className="os-tray-app-img" src={desktopIcons.growth} width={16} height={16} alt="" draggable={false} />
@@ -1515,6 +1807,8 @@ export function DesktopShell({
                     aria-pressed={page === "resources" && !mainHidden}
                     aria-label={t("资料库快捷入口", "Quick open Evidence Hub")}
                     title={t("知识与资料库", "Knowledge & Evidence Hub")}
+                    onPointerEnter={() => preloadDesktopTarget("resources")}
+                    onPointerDown={() => preloadDesktopTarget("resources")}
                     onClick={() => navigate("resources")}
                   >
                     <img className="os-tray-app-img" src={desktopIcons.resources} width={16} height={16} alt="" draggable={false} />
@@ -1526,6 +1820,8 @@ export function DesktopShell({
                     aria-pressed={page === "autopilot" && !mainHidden}
                     aria-label={t("自动化工坊快捷入口", "Quick open Autopilot")}
                     title={t("自动化工坊", "Autopilot Studio")}
+                    onPointerEnter={() => preloadDesktopTarget("autopilot")}
+                    onPointerDown={() => preloadDesktopTarget("autopilot")}
                     onClick={() => navigate("autopilot")}
                   >
                     <img className="os-tray-app-img" src={desktopIcons.autopilot} width={16} height={16} alt="" draggable={false} />
@@ -1537,6 +1833,8 @@ export function DesktopShell({
                     aria-pressed={iphoneMirrorOpen}
                     aria-label={t("切换 iPhone 16 Pro 镜像", "Toggle iPhone 16 Pro Mirror")}
                     title={t("iPhone 16 Pro · 无线/USB 镜像 (F8)", "iPhone 16 Pro Mirroring (F8)")}
+                    onPointerEnter={() => preloadDesktopTarget("mirror")}
+                    onPointerDown={() => preloadDesktopTarget("mirror")}
                     onClick={() => setIphoneMirrorOpen((v) => !v)}
                   >
                     <img className="os-tray-app-img" src={desktopIcons.mirror} width={16} height={16} alt="" draggable={false} />
@@ -1547,6 +1845,8 @@ export function DesktopShell({
               <button
                 type="button"
                 className="os-tray-btn os-tray-secondary"
+                onPointerEnter={() => preloadDesktopTarget("home")}
+                onPointerDown={() => preloadDesktopTarget("home")}
                 onClick={() => navigate("home")}
                 aria-pressed={page === "home" && !mainHidden}
                 aria-label={t("今日中枢快捷入口", "Quick open Today Hub")}
@@ -1561,6 +1861,8 @@ export function DesktopShell({
                 aria-pressed={page === "resume" && !mainHidden}
                 aria-label={t("简历工作室快捷入口", "Quick open Resume Studio")}
                 title={t("简历工作室", "Resume Studio")}
+                onPointerEnter={() => preloadDesktopTarget("resume")}
+                onPointerDown={() => preloadDesktopTarget("resume")}
                 onClick={() => navigate("resume")}
               >
                 <img className="os-tray-app-img" src={desktopIcons.resume} width={16} height={16} alt="" draggable={false} />
@@ -1572,6 +1874,8 @@ export function DesktopShell({
                 aria-pressed={page === "agent" && !mainHidden}
                 aria-label={t("AI 顾问快捷入口", "Quick open AI Workspace")}
                 title={t("AI 顾问", "AI Workspace")}
+                onPointerEnter={() => preloadDesktopTarget("agent")}
+                onPointerDown={() => preloadDesktopTarget("agent")}
                 onClick={() => navigate("agent")}
               >
                 <img className="os-tray-app-img" src={desktopIcons.agent} width={16} height={16} alt="" draggable={false} />
@@ -1583,6 +1887,8 @@ export function DesktopShell({
                 aria-pressed={page === "opportunities" && !mainHidden}
                 aria-label={t("机会与投递快捷入口", "Quick open Opportunities")}
                 title={t("机会与投递", "Opportunities")}
+                onPointerEnter={() => preloadDesktopTarget("opportunities")}
+                onPointerDown={() => preloadDesktopTarget("opportunities")}
                 onClick={() => navigate("opportunities")}
               >
                 <img className="os-tray-app-img" src={desktopIcons.opportunities} width={16} height={16} alt="" draggable={false} />
@@ -1592,6 +1898,8 @@ export function DesktopShell({
                 type="button"
                 className="os-tray-btn"
                 data-onboarding="atlas"
+                onPointerEnter={() => preloadDesktopTarget("atlas")}
+                onPointerDown={() => preloadDesktopTarget("atlas")}
                 onClick={() => navigate("atlas")}
                 aria-pressed={page === "atlas" && !mainHidden}
                 aria-label={t("岗位地图快捷入口", "Quick open Opportunity Atlas")}
@@ -1615,6 +1923,8 @@ export function DesktopShell({
                 type="button"
                 className="os-tray-btn"
                 aria-pressed={settingsOpen}
+                onPointerEnter={() => preloadDesktopTarget("settings")}
+                onPointerDown={() => preloadDesktopTarget("settings")}
                 onClick={() => openSettings()}
                 aria-label={t("打开系统设置", "Open system settings")}
                 title={t("打开系统设置", "Open system settings")}
@@ -1690,6 +2000,8 @@ export function DesktopShell({
                 <Search size={12} strokeWidth={2.2} />
               </button>
 
+              <MenuBarPerfButton t={t} />
+
               <button
                 ref={ccTriggerRef}
                 type="button"
@@ -1709,11 +2021,11 @@ export function DesktopShell({
               </button>
             </div>
           </div>
-          <time dateTime={now.toISOString()}>{clockFormatter.format(now)}</time>
+          <MenuBarClock locale={locale} />
         </div>
       </DesktopMenuBar>
 
-      <DesktopControlCenter
+      <MemoControlCenter
         open={ccOpen}
         onClose={() => setCcOpen(false)}
         pageTitle={titles[page]}
@@ -1732,17 +2044,21 @@ export function DesktopShell({
       <DesktopToastStack />
 
       <div className="os-stage">
-        <DesktopWidgetLayer
-          open={desktopWidgetsOpen}
-          pinnedTop={desktopWidgetsPinTop}
-          resetToken={widgetResetToken}
-          telemetry={desktopTelemetry}
-          onTogglePinTop={toggleDesktopWidgetsPinTop}
-          onNavigate={navigate}
-          onAiConfig={onAiConfig}
-        />
+        {(desktopWidgetsVisible || desktopWidgetsMounted) && (
+          <Suspense fallback={null}>
+            <DesktopWidgetLayer
+              open={desktopWidgetsVisible}
+              pinnedTop={desktopWidgetsPinTop}
+              resetToken={widgetResetToken}
+              telemetry={desktopTelemetry}
+              onTogglePinTop={toggleDesktopWidgetsPinTop}
+              onNavigate={navigate}
+              onAiConfig={onAiConfig}
+            />
+          </Suspense>
+        )}
 
-        <DesktopStageRail
+        <MemoStageRail
           open={Boolean(stageRailOpen)}
           page={page}
           theme={theme}
@@ -1803,7 +2119,15 @@ export function DesktopShell({
                     >
                       {t("内容", "Content")}
                     </button>
-                    <button type="button" aria-pressed={resumeTab === "design"} aria-controls="design-panel" onClick={onDesign}>
+                    <button
+                      type="button"
+                      aria-pressed={resumeTab === "design"}
+                      aria-controls="design-panel"
+                      onPointerEnter={() => preloadDesktopTarget("resume-design")}
+                      onPointerDown={() => preloadDesktopTarget("resume-design")}
+                      onFocus={() => preloadDesktopTarget("resume-design")}
+                      onClick={onDesign}
+                    >
                       {t("设计", "Design")}
                     </button>
                   </div>
@@ -1823,10 +2147,22 @@ export function DesktopShell({
                 </>
               ) : page === "atlas" || page === "opportunities" ? (
                 <div className="os-job-app-switch" role="group" aria-label={t("岗位应用", "Job applications")}>
-                  <button type="button" aria-pressed={page === "opportunities"} onClick={() => navigate("opportunities")}>
+                  <button
+                    type="button"
+                    aria-pressed={page === "opportunities"}
+                    onPointerEnter={() => preloadDesktopTarget("opportunities")}
+                    onPointerDown={() => preloadDesktopTarget("opportunities")}
+                    onClick={() => navigate("opportunities")}
+                  >
                     {t("岗位与投递", "Jobs")}
                   </button>
-                  <button type="button" aria-pressed={page === "atlas"} onClick={() => navigate("atlas")}>
+                  <button
+                    type="button"
+                    aria-pressed={page === "atlas"}
+                    onPointerEnter={() => preloadDesktopTarget("atlas")}
+                    onPointerDown={() => preloadDesktopTarget("atlas")}
+                    onClick={() => navigate("atlas")}
+                  >
                     {t("地图", "Map")}
                   </button>
                 </div>
@@ -1857,60 +2193,80 @@ export function DesktopShell({
 
         {activeMicroApp && (
           <Suspense fallback={null}>
-            <SandboxedAppHost app={activeMicroApp} onClose={() => setActiveMicroApp(null)} />
+            <SandboxedAppHost
+              app={activeMicroApp}
+              availableOffers={availableOffers}
+              availableStarCards={availableStarCards}
+              onDecision={handleMicroAppDecision}
+              onClose={() => setActiveMicroApp(null)}
+            />
           </Suspense>
         )}
 
-        <IPhoneMirrorWindow
-          open={iphoneMirrorOpen}
-          genieCloaked={cloakedTarget === "iphone"}
-          remoteControlActive={iphoneRemoteControl}
-          onToggleRemoteControl={() => setIphoneRemoteControl((v) => !v)}
-          onSetRemoteControl={setIphoneRemoteControl}
-          onClose={() => {
-            setIphoneMirrorOpen(false);
-            setIphoneRemoteControl(false);
-          }}
-          onMinimize={(rect, options) => {
-            if (!reduceMotion && canRunGenieCanvas() && rect.width > 40 && rect.height > 40) {
-              const mirrorEl = options?.element ?? shell.current?.querySelector<HTMLElement>(".os-iphone-mirror");
-              const snapshot = mirrorEl ? captureWindowTexture(mirrorEl, { key: "iphone", theme }) : null;
-              const target = resolveDockTarget(page, true);
-              pendingRecaptureRef.current = null;
-              commitCloakedTarget(null);
-              setSettledTarget(null);
-              commitGenieJob({
-                id: ++genieSeqRef.current,
-                mode: "minimize",
-                effect: minimizeEffect,
-                dockPosition,
-                dockSize,
-                slowMotion: Boolean(options?.shiftKey),
-                page: "iphone",
-                targetAppId: page,
-                title: t("iPhone 16 Pro · 无线/USB 镜像", "iPhone 16 Pro · Wireless/USB Mirror"),
-                winRect: { left: rect.left, top: rect.top, width: rect.width, height: rect.height },
-                targetX: target.x,
-                targetY: target.y,
-                neckWidth: Math.round(Math.max(20, Math.min(38, dockSize * 0.56))),
-                theme,
-                snapshot,
-              });
-            } else {
-              cancelGenieFlight();
-            }
-            setIphoneMirrorOpen(false);
-          }}
-          onNavigate={navigate}
-        />
+        {starHudSession.open && (
+          <Suspense fallback={null}>
+            <StarPrompterHudOverlay fallbackCards={availableStarCards} disableGlobalShortcut />
+          </Suspense>
+        )}
 
-        <WindowedLaunchpad
-          open={windowedLaunchpadOpen}
-          onClose={() => setWindowedLaunchpadOpen(false)}
-          onNavigate={navigate}
-          onOpenMirror={() => setIphoneMirrorOpen(true)}
-          onOpenSettings={() => openSettings()}
-        />
+        {(iphoneMirrorOpen || iphoneMirrorMounted) && (
+          <Suspense fallback={null}>
+            <IPhoneMirrorWindow
+              open={iphoneMirrorOpen}
+              genieCloaked={cloakedTarget === "iphone"}
+              remoteControlActive={iphoneRemoteControl}
+              onToggleRemoteControl={() => setIphoneRemoteControl((v) => !v)}
+              onSetRemoteControl={setIphoneRemoteControl}
+              onClose={() => {
+                setIphoneMirrorOpen(false);
+                setIphoneRemoteControl(false);
+              }}
+              onMinimize={(rect, options) => {
+                if (!reduceMotion && canRunGenieCanvas() && rect.width > 40 && rect.height > 40) {
+                  const mirrorEl = options?.element ?? shell.current?.querySelector<HTMLElement>(".os-iphone-mirror");
+                  const snapshot = mirrorEl ? captureWindowTexture(mirrorEl, { key: "iphone", theme }) : null;
+                  const target = resolveDockTarget(page, true);
+                  pendingRecaptureRef.current = null;
+                  commitCloakedTarget(null);
+                  setSettledTarget(null);
+                  commitGenieJob({
+                    id: ++genieSeqRef.current,
+                    mode: "minimize",
+                    effect: minimizeEffect,
+                    dockPosition,
+                    dockSize,
+                    slowMotion: Boolean(options?.shiftKey),
+                    page: "iphone",
+                    targetAppId: page,
+                    title: t("iPhone 16 Pro · 无线/USB 镜像", "iPhone 16 Pro · Wireless/USB Mirror"),
+                    winRect: { left: rect.left, top: rect.top, width: rect.width, height: rect.height },
+                    targetX: target.x,
+                    targetY: target.y,
+                    neckWidth: Math.round(Math.max(20, Math.min(38, dockSize * 0.56))),
+                    theme,
+                    snapshot,
+                  });
+                } else {
+                  cancelGenieFlight();
+                }
+                setIphoneMirrorOpen(false);
+              }}
+              onNavigate={navigate}
+            />
+          </Suspense>
+        )}
+
+        {(windowedLaunchpadOpen || windowedLaunchpadMounted) && (
+          <Suspense fallback={null}>
+            <WindowedLaunchpad
+              open={windowedLaunchpadOpen}
+              onClose={() => setWindowedLaunchpadOpen(false)}
+              onNavigate={navigate}
+              onOpenMirror={() => setIphoneMirrorOpen(true)}
+              onOpenSettings={() => openSettings()}
+            />
+          </Suspense>
+        )}
       </div>
 
       <GenieMinimizeOverlay
@@ -1964,3 +2320,5 @@ export function DesktopShell({
     </div>
   );
 }
+
+export const DesktopShell = memo(DesktopShellImpl);

@@ -8,6 +8,7 @@ import type { SnapMode } from "./DesktopWindow";
 import { OPEN_STATUS_EVENT } from "./DynamicIsland";
 import { dispatchGlassToast } from "./DesktopToastStack";
 import { CLOSE_APP_MENU_EVENT, CLOSE_MENUBAR_DROPDOWNS_EVENT } from "./DesktopAppMenu";
+import { preloadDesktopTarget } from "../../app-shell/workspace-preload";
 
 type MenuBarSectionId = "desktop" | "window" | "go";
 
@@ -601,6 +602,9 @@ export function DesktopMenuDropdowns({
                       role="menuitemcheckbox"
                       aria-checked={active}
                       className="os-menubar-dropdown-item"
+                      onPointerEnter={() => preloadDesktopTarget(ws.id)}
+                      onPointerDown={() => preloadDesktopTarget(ws.id)}
+                      onFocus={() => preloadDesktopTarget(ws.id)}
                       onClick={() => {
                         onNavigate(ws.id);
                         closeMenu();
@@ -637,6 +641,8 @@ export function DesktopMenuDropdowns({
                   type="button"
                   role="menuitem"
                   className="os-menubar-dropdown-item"
+                  onPointerEnter={() => preloadDesktopTarget("settings")}
+                  onPointerDown={() => preloadDesktopTarget("settings")}
                   onClick={() => {
                     onOpenSettings();
                     closeMenu();

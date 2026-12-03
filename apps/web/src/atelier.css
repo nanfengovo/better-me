@@ -102,11 +102,10 @@
     border: 1px solid transparent;
     border-radius: 13px;
     color: var(--atelier-rail-text);
-    transition: color 160ms, background 160ms, border-color 160ms, transform 160ms var(--atelier-ease);
+    transition: color 160ms var(--atelier-ease), background-color 160ms var(--atelier-ease), border-color 160ms var(--atelier-ease), transform 140ms var(--atelier-ease);
   }
   html .studio-app .studio-rail button span { font-size: 10px; line-height: 1.35; font-weight: 550; }
   html .studio-app .studio-rail button > svg { stroke-width: 1.65; }
-  html .studio-app .studio-rail button:hover { color: #f6f7ef; background: #ffffff0c; }
   html .studio-app .studio-rail button.active {
     color: var(--atelier-rail-active);
     background: var(--atelier-rail-selected);
@@ -168,7 +167,7 @@
     min-height: 27px;
     padding: 4px 7px;
     font-size: 11px;
-    transition: background 140ms, color 140ms, box-shadow 140ms;
+    transition: background-color 140ms var(--atelier-ease), color 140ms var(--atelier-ease), box-shadow 140ms var(--atelier-ease);
   }
   html .studio-app .workspace-preference-group button[aria-pressed="true"] {
     color: var(--ui-text);
@@ -176,7 +175,6 @@
     border-color: var(--ui-border);
     box-shadow: 0 1px 3px #172d1710;
   }
-  html .studio-app .workspace-preference-group button:hover:not([aria-pressed="true"]) { background: var(--ui-hover); }
   html .studio-app .workspace-preference-error { color: var(--ui-danger); }
 
   html .studio-app .studio-document-bar {
@@ -198,7 +196,6 @@
     line-height: 1.3;
     text-overflow: ellipsis;
   }
-  html .studio-app .document-title-row input:hover { border-bottom-color: var(--ui-border-strong); }
   html .studio-app .document-title-row input:focus { border-bottom-color: var(--ui-accent); }
   html .studio-app .atelier-document-kicker { display: flex; align-items: center; gap: 7px; margin-bottom: 7px; color: var(--ui-text-muted); font-size: 10px; letter-spacing: .14em; font-weight: 600; }
   html .studio-app .atelier-document-subtitle { margin: 7px 0 0; font-size: 11px; line-height: 1.6; color: var(--ui-text-muted); }
@@ -217,7 +214,6 @@
     cursor: pointer;
   }
   html .studio-app .resume-view-picker button { padding: 5px 7px; min-height: 28px; border-radius: 6px; color: var(--ui-text-secondary); background: transparent; border-color: transparent; }
-  html .studio-app .resume-view-picker button:hover:not(:disabled) { background: var(--ui-surface); border-color: var(--ui-border); color: var(--ui-accent); }
   html .studio-app .output-language { padding: 3px; background: var(--ui-surface-soft); border-color: var(--ui-border); color: var(--ui-text-muted); font-size: 11px; border-radius: 9px; }
   html .studio-app .output-language-label { font-size: 10px; padding-right: 3px; }
   html .studio-app .output-language button { min-height: 28px; padding: 5px 8px; border-radius: 6px; }
@@ -235,13 +231,10 @@
     line-height: 1.35;
     font-weight: 550;
     box-shadow: 0 1px 2px #19281906, inset 0 1px 0 #ffffff1a;
-    transition: background 150ms, border-color 150ms, box-shadow 150ms, transform 150ms var(--atelier-ease);
+    transition: background-color 150ms var(--atelier-ease), border-color 150ms var(--atelier-ease), box-shadow 150ms var(--atelier-ease), transform 130ms var(--atelier-ease);
   }
-  html .studio-app .studio-button:hover:not(:disabled) { background: var(--ui-surface-raised); border-color: var(--ui-border-strong); color: var(--ui-text); box-shadow: 0 2px 5px #1928190a; }
   html .studio-app .studio-button.primary { color: var(--ui-on-action); background: var(--ui-action); border-color: var(--ui-action); box-shadow: 0 2px 3px #1f42311c, inset 0 1px 0 #ffffff15; }
-  html .studio-app .studio-button.primary:hover:not(:disabled) { color: var(--ui-on-action); background: var(--ui-action-hover); border-color: var(--ui-action-hover); }
   html .studio-app .studio-button.subtle { min-height: 30px; padding: 5px 3px; color: var(--ui-text-secondary); background: transparent; border-color: transparent; box-shadow: none; font-size: 11px; }
-  html .studio-app .studio-button.subtle:hover { background: transparent; color: var(--ui-accent); box-shadow: none; }
   html .studio-app :is(.studio-button,.studio-rail button,.workspace-preference-group button,.output-language button,.text-format-toolbar button,.document-dropdown button):active:not(:disabled) { transform: scale(.97); box-shadow: none; }
   html .studio-app :is(.studio-button,.resume-view-picker select,.resume-view-picker button,.output-language button,.workspace-preference-group button):focus-visible { outline: 2px solid var(--ui-focus); outline-offset: 3px; }
   html .studio-app .studio-button:disabled { opacity: .5; cursor: not-allowed; }
@@ -255,8 +248,7 @@
     animation: atelier-menu-enter 160ms var(--atelier-ease) both;
     transform-origin: top right;
   }
-  html .studio-app .document-dropdown button { padding: 11px 9px; color: var(--ui-text-secondary); border-radius: 7px; font-size: 12px; transition: background-color 140ms ease, color 140ms ease, transform 140ms var(--atelier-ease); }
-  html .studio-app .document-dropdown button:hover { color: var(--ui-text); background: var(--ui-hover); }
+  html .studio-app .document-dropdown button { padding: 11px 9px; color: var(--ui-text-secondary); border-radius: 7px; font-size: 12px; transition: background-color 140ms var(--atelier-ease), color 140ms var(--atelier-ease), transform 130ms var(--atelier-ease); }
   html .studio-app .document-dropdown button span { color: var(--ui-text-muted); font-size: 10px; }
   html .studio-app .document-dropdown hr { border-color: var(--ui-border); margin: 5px 0; }
 
@@ -268,11 +260,11 @@
   html .studio-app .studio-splitter { min-width: 24px; }
   html .studio-app .studio-splitter::before { top: 20px; bottom: 20px; width: 1px; background: var(--ui-border); }
   html .studio-app .studio-splitter-line { width: 15px; height: 44px; border-color: var(--ui-border); background: var(--ui-surface-raised); color: var(--ui-text-muted); box-shadow: 0 1px 3px #00000007; }
-  html .studio-app :is(.studio-splitter:hover,.studio-splitter:focus-visible,.is-resizing .studio-splitter) .studio-splitter-line { background: var(--ui-accent-soft); border-color: var(--ui-border-strong); color: var(--ui-accent); }
-  html .studio-app :is(.studio-splitter:hover,.studio-splitter:focus-visible,.is-resizing .studio-splitter)::before { width: 2px; background: var(--ui-border-strong); }
+  html .studio-app :is(.studio-splitter:focus-visible,.is-resizing .studio-splitter) .studio-splitter-line { background: var(--ui-accent-soft); border-color: var(--ui-border-strong); color: var(--ui-accent); }
+  html .studio-app :is(.studio-splitter:focus-visible,.is-resizing .studio-splitter)::before { width: 2px; background: var(--ui-border-strong); }
   html .studio-app .studio-splitter-value { color: var(--ui-accent); background: var(--ui-surface); border-color: var(--ui-border); box-shadow: var(--ui-shadow); font-size: 11px; }
   html .studio-app .studio-preview-pane .resume-preview { border: 1px solid var(--ui-border); border-radius: 17px; background: var(--atelier-canvas); box-shadow: var(--atelier-panel-shadow); }
-  html .studio-app .resume-preview-canvas { background-color: var(--atelier-canvas); background-image: radial-gradient(var(--atelier-dot) .7px,transparent .7px); background-size: 18px 18px; }
+  html .studio-app .resume-preview-canvas { background-color: var(--atelier-canvas); background-image: radial-gradient(var(--atelier-dot) .7px,transparent .7px); background-size: 18px 18px; background-attachment: local; }
   html .studio-app .resume-preview-stage { padding: 32px 58px; }
   html .studio-app .resume-preview-scale { box-shadow: 0 30px 65px -35px #27312545; }
 
@@ -339,7 +331,6 @@
     border-radius: 9px;
     background: var(--ui-surface-raised);
   }
-  html .studio-app .fact-editor [data-editor-anchor^="claim:"]:hover { border-color: var(--ui-border-strong); }
   html .studio-app .fact-editor [data-editor-anchor^="claim:"] > div:first-child > div { flex-wrap: wrap; min-width: 0; }
   html .studio-app .fact-editor [data-editor-anchor^="claim:"] label span { line-height: 1.6; white-space: normal; }
   html .studio-app .fact-editor [data-issue-active="true"] { border-color: var(--ui-warning); box-shadow: 0 0 0 2px #d9ac532d; }
@@ -352,7 +343,6 @@
   html .studio-app .formatted-field textarea { padding: 11px 12px; color: var(--ui-text); background: var(--ui-input); font-size: 13px; line-height: 1.85; }
   html .studio-app .text-format-toolbar { min-height: 33px; padding: 4px 6px; background: var(--ui-surface-raised); border-color: var(--ui-border); color: var(--ui-text-muted); }
   html .studio-app .text-format-toolbar button { width: 26px; height: 25px; border-radius: 5px; color: var(--ui-text-secondary); }
-  html .studio-app .text-format-toolbar button:hover:not(:disabled) { background: var(--ui-hover); }
   html .studio-app .text-format-toolbar button[aria-pressed="true"] { color: var(--ui-accent); background: var(--ui-accent-soft); }
   html .studio-app .text-format-toolbar select { min-height: 24px; width: 55px; padding: 2px; border: 0; background: transparent; color: var(--ui-text-secondary); font-size: 11px; box-shadow: none; }
   html .studio-app .text-format-toolbar .format-highlight-color { width: 41px; }
@@ -360,14 +350,27 @@
   html .studio-app .format-selection-hint { color: var(--ui-text-muted); font-size: 10px; }
 
   /* The assistant invitation reads as a final action, not a competing banner. */
-  html .studio-app .jd-workspace-invite { padding: 15px 18px; gap: 11px; background: var(--ui-surface); border-color: var(--ui-border); transition: background-color 150ms ease, transform 140ms var(--atelier-ease); }
-  html .studio-app .jd-workspace-invite:hover { background: var(--ui-accent-soft); }
+  html .studio-app .jd-workspace-invite { padding: 15px 18px; gap: 11px; background: var(--ui-surface); border-color: var(--ui-border); transition: background-color 150ms var(--atelier-ease), transform 130ms var(--atelier-ease); }
   html .studio-app .jd-workspace-invite:active { transform: scale(.985); }
   html .studio-app .jd-invite-icon { width: 34px; height: 34px; border-radius: 10px; color: var(--ui-accent); background: var(--ui-accent-soft); border-color: transparent; transition: transform 160ms var(--atelier-ease); }
   html .studio-app .jd-workspace-invite strong { color: var(--ui-text); font-size: 12px; line-height: 1.5; font-weight: 600; }
   html .studio-app .jd-workspace-invite small { margin-top: 4px; color: var(--ui-text-muted); font-size: 10px; line-height: 1.5; }
   html .studio-app .jd-workspace-invite > svg { color: var(--ui-accent); transition: transform 160ms var(--atelier-ease); }
   @media (hover:hover) and (pointer:fine) {
+    html .studio-app .studio-rail button:hover { color: #f6f7ef; background: #ffffff0c; }
+    html .studio-app .workspace-preference-group button:hover:not([aria-pressed="true"]) { background: var(--ui-hover); }
+    html .studio-app .document-title-row input:hover { border-bottom-color: var(--ui-border-strong); }
+    html .studio-app .resume-view-picker button:hover:not(:disabled) { background: var(--ui-surface); border-color: var(--ui-border); color: var(--ui-accent); }
+    html .studio-app .studio-button:hover:not(:disabled) { background: var(--ui-surface-raised); border-color: var(--ui-border-strong); color: var(--ui-text); box-shadow: 0 2px 5px #1928190a; }
+    html .studio-app .studio-button.primary:hover:not(:disabled) { color: var(--ui-on-action); background: var(--ui-action-hover); border-color: var(--ui-action-hover); }
+    html .studio-app .studio-button.subtle:hover { background: transparent; color: var(--ui-accent); box-shadow: none; }
+    html .studio-app .document-dropdown button:hover { color: var(--ui-text); background: var(--ui-hover); }
+    html .studio-app .studio-splitter:hover .studio-splitter-line { background: var(--ui-accent-soft); border-color: var(--ui-border-strong); color: var(--ui-accent); }
+    html .studio-app .studio-splitter:hover::before { width: 2px; background: var(--ui-border-strong); }
+    html .studio-app .fact-editor [data-editor-anchor^="claim:"]:hover { border-color: var(--ui-border-strong); }
+    html .studio-app .text-format-toolbar button:hover:not(:disabled) { background: var(--ui-hover); }
+    html .studio-app .jd-workspace-invite:hover { background: var(--ui-accent-soft); }
+    html .studio-app :is(.autosave-switch,.autosave-settings-button,.autosave-close):hover { color: var(--ui-text); background: var(--ui-hover); }
     html .studio-app .jd-workspace-invite:hover > svg { transform: translate(2px, -2px); }
     html .studio-app .jd-workspace-invite:hover .jd-invite-icon { transform: scale(1.04); }
   }
@@ -392,7 +395,6 @@
   html .studio-app .autosave-switch-track { background: var(--ui-border-strong); }
   html .studio-app .autosave-switch.is-on .autosave-switch-track { background: var(--ui-action); }
   html .studio-app .autosave-settings-button { color: var(--ui-text-muted); border-color: var(--ui-border); }
-  html .studio-app :is(.autosave-switch,.autosave-settings-button,.autosave-close):hover { color: var(--ui-text); background: var(--ui-hover); }
   html .studio-app .autosave-popover { width: 340px; padding: 20px; border-radius: 14px; color: var(--ui-text); background: var(--ui-surface); border-color: var(--ui-border); box-shadow: var(--ui-shadow); animation: atelier-menu-enter 150ms var(--atelier-ease) both; }
   html .studio-app .autosave-popover h2 { color: var(--ui-text); font-size: 17px; }
   html .studio-app .autosave-eyebrow { color: var(--ui-text-muted); font-size: 10px; }
@@ -499,10 +501,10 @@
   html .studio-app .autosave-switch { min-height: 32px; font-size: 10px; padding: 6px 7px; }
   html .studio-app .autosave-settings-button { min-width: 29px; padding: 6px 4px; }
   html .studio-app .autosave-now { min-height: 34px; padding: 7px 8px; }
-  html .studio-app .autosave-popover { position: fixed; left: 64px; right: 12px; top: 80px; width: auto; max-width: none; padding: 16px; max-height: calc(100dvh - 100px); overflow-y: auto; }
-  html .studio-app .autosave-setting-field { grid-template-columns: minmax(0,1fr) auto; gap: 7px; font-size: 11px; }
-  html .studio-app .autosave-setting-field select { min-width: 100px; max-width: 133px; padding-left: 6px; padding-right: 15px; font-size: 11px; }
-  html .studio-app .autosave-seconds-input input { width: 60px; }
+  html .studio-app .autosave-popover { position: fixed; left: 12px; right: 12px; top: 64px; width: auto; max-width: calc(100vw - 24px); padding: 16px; max-height: calc(100dvh - 130px); overflow-y: auto; }
+  html .studio-app .autosave-setting-field { grid-template-columns: minmax(0,1fr); gap: 7px; font-size: 12px; }
+  html .studio-app .autosave-setting-field select { min-width: 0; max-width: none; width: 100%; padding-left: 8px; padding-right: 20px; font-size: 16px; }
+  html .studio-app .autosave-seconds-input input { width: 84px; font-size: 16px; }
   html .studio-app .studio-main { gap: 16px; }
   html .studio-app :is(.studio-editor-pane,.studio-preview-pane .resume-preview) { border-radius: 13px; }
   html .studio-app .studio-editor-pane { height: 780px; }

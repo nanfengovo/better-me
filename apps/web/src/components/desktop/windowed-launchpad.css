@@ -45,7 +45,7 @@ html[data-theme] .os-desktop .os-launchpad-window {
   display: flex;
   flex-direction: column;
   gap: 20px;
-  z-index: 41;
+  z-index: 72;
   user-select: none;
   -webkit-user-select: none;
   cursor: grab;
@@ -56,13 +56,36 @@ html[data-theme] .os-desktop .os-launchpad-window {
   backdrop-filter: blur(36px) saturate(195%) !important;
   -webkit-backdrop-filter: blur(36px) saturate(195%) !important;
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.44),
-    0 28px 68px -12px rgba(3, 8, 20, 0.66),
-    0 4px 16px rgba(2, 6, 18, 0.32) !important;
-  animation: os-launchpad-enter 195ms cubic-bezier(0.22, 1, 0.36, 1) both;
+    inset 0 1px 0 rgba(255, 255, 255, 0.46),
+    0 6px 18px rgba(2, 6, 18, 0.34),
+    0 28px 68px -12px rgba(3, 8, 20, 0.68) !important;
+  animation: os-launchpad-enter 185ms cubic-bezier(0.23, 1, 0.32, 1) both;
   transition:
-    width 220ms var(--bm-ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
-    height 220ms var(--bm-ease-out, cubic-bezier(0.23, 1, 0.32, 1));
+    width 200ms var(--bm-ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
+    height 200ms var(--bm-ease-out, cubic-bezier(0.23, 1, 0.32, 1));
+}
+
+html[data-theme="light"] .os-desktop .os-launchpad-window {
+  color: #0f172a !important;
+  background:
+    radial-gradient(120% 85% at 16% 0%, rgba(255, 255, 255, 0.94) 0%, transparent 56%),
+    linear-gradient(162deg, rgba(244, 249, 255, 0.88) 0%, rgba(224, 235, 249, 0.84) 100%) !important;
+  box-shadow:
+    inset 0 1px 0 #ffffff,
+    0 6px 18px rgba(15, 23, 42, 0.10),
+    0 28px 68px -12px rgba(15, 23, 42, 0.28),
+    0 0 0 1px rgba(15, 23, 42, 0.08) !important;
+}
+
+:root[data-perf-lite="true"] .os-launchpad-window,
+html[data-theme][data-perf-lite="true"] .os-desktop .os-launchpad-window {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  background: #172032 !important;
+}
+
+html[data-theme="light"][data-perf-lite="true"] .os-desktop .os-launchpad-window {
+  background: #f3f8fe !important;
 }
 
 .os-launchpad-window[data-state="closing"],
@@ -132,9 +155,17 @@ html[data-theme] .os-desktop .os-launchpad-window[data-state="closing"] {
   gap: 9px;
   cursor: text;
   transition:
-    border-color 160ms ease,
-    background-color 160ms ease,
-    box-shadow 160ms ease;
+    border-color 150ms cubic-bezier(0.23, 1, 0.32, 1),
+    background-color 150ms cubic-bezier(0.23, 1, 0.32, 1),
+    box-shadow 150ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+html[data-theme="light"] .os-desktop .os-launchpad-search {
+  background: rgba(255, 255, 255, 0.72);
+  border-color: rgba(15, 23, 42, 0.12);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.92),
+    0 1px 3px rgba(15, 23, 42, 0.05);
 }
 
 .os-launchpad-search:focus-within {
@@ -145,9 +176,21 @@ html[data-theme] .os-desktop .os-launchpad-window[data-state="closing"] {
     inset 0 1px 1px rgba(0, 0, 0, 0.16);
 }
 
+html[data-theme="light"] .os-desktop .os-launchpad-search:focus-within {
+  background: rgba(255, 255, 255, 0.92);
+  border-color: color-mix(in srgb, var(--ui-accent, #137cef) 56%, transparent);
+  box-shadow:
+    0 0 0 3px color-mix(in srgb, var(--ui-accent, #137cef) 16%, transparent),
+    inset 0 1px 0 #ffffff;
+}
+
 .os-launchpad-search-icon {
   flex: 0 0 auto;
   color: rgba(226, 232, 240, 0.86);
+}
+
+html[data-theme="light"] .os-desktop .os-launchpad-search-icon {
+  color: #475569;
 }
 
 .os-launchpad-search input,
@@ -164,6 +207,10 @@ html[data-theme] .os-desktop .os-launchpad-search input {
   font-weight: 500;
 }
 
+html[data-theme="light"] .os-desktop .os-launchpad-search input {
+  color: #0f172a !important;
+}
+
 .os-launchpad-search input:focus,
 .os-launchpad-search input:focus-visible,
 html[data-theme] .os-desktop .os-launchpad-search input:focus,
@@ -178,6 +225,10 @@ html[data-theme] .os-desktop .os-launchpad-search input::placeholder {
   color: rgba(203, 213, 225, 0.78) !important;
 }
 
+html[data-theme="light"] .os-desktop .os-launchpad-search input::placeholder {
+  color: #64748b !important;
+}
+
 .os-launchpad-clear {
   width: 20px;
   height: 20px;
@@ -190,6 +241,29 @@ html[data-theme] .os-desktop .os-launchpad-search input::placeholder {
   align-items: center;
   justify-content: center;
   cursor: pointer;
+  transition:
+    background-color 140ms cubic-bezier(0.23, 1, 0.32, 1),
+    color 140ms cubic-bezier(0.23, 1, 0.32, 1),
+    transform 120ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+html[data-theme="light"] .os-desktop .os-launchpad-clear {
+  background: rgba(15, 23, 42, 0.08);
+  color: #334155;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .os-launchpad-clear:hover {
+    background: rgba(255, 255, 255, 0.24);
+  }
+  html[data-theme="light"] .os-desktop .os-launchpad-clear:hover {
+    background: rgba(15, 23, 42, 0.14);
+    color: #0f172a;
+  }
+}
+
+.os-launchpad-clear:active:not(:disabled) {
+  transform: scale(0.94);
 }
 
 /* Ocean-Blue ❐ 窗口模式 Capsule Pill (crop_19) */
@@ -211,17 +285,33 @@ html[data-theme] .os-desktop .os-launchpad-search input::placeholder {
   white-space: nowrap;
   cursor: pointer;
   transition:
-    background-color 160ms ease,
-    border-color 160ms ease,
-    transform 160ms ease;
+    background-color 150ms cubic-bezier(0.23, 1, 0.32, 1),
+    border-color 150ms cubic-bezier(0.23, 1, 0.32, 1),
+    box-shadow 150ms cubic-bezier(0.23, 1, 0.32, 1),
+    transform 120ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
-.os-launchpad-mode-pill:hover {
-  background: #1d5d9c;
-  border-color: rgba(186, 230, 253, 0.68);
+html[data-theme="light"] .os-desktop .os-launchpad-mode-pill {
+  background: color-mix(in srgb, var(--ui-accent, #137cef) 14%, #ffffff);
+  border-color: color-mix(in srgb, var(--ui-accent, #137cef) 34%, transparent);
+  box-shadow:
+    inset 0 1px 0 #ffffff,
+    0 3px 10px rgba(15, 23, 42, 0.08);
+  color: var(--ui-accent, #0b5cab);
 }
 
-.os-launchpad-mode-pill:active {
+@media (hover: hover) and (pointer: fine) {
+  .os-launchpad-mode-pill:hover {
+    background: #1d5d9c;
+    border-color: rgba(186, 230, 253, 0.68);
+  }
+  html[data-theme="light"] .os-desktop .os-launchpad-mode-pill:hover {
+    background: color-mix(in srgb, var(--ui-accent, #137cef) 20%, #ffffff);
+    border-color: color-mix(in srgb, var(--ui-accent, #137cef) 48%, transparent);
+  }
+}
+
+.os-launchpad-mode-pill:active:not(:disabled) {
   transform: scale(0.97);
 }
 
@@ -233,19 +323,37 @@ html[data-theme] .os-desktop .os-launchpad-close-btn {
   border-radius: 50%;
   border: 1px solid rgba(255, 255, 255, 0.28) !important;
   background: rgba(15, 23, 42, 0.56) !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
   color: rgba(241, 245, 249, 0.92) !important;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  transition: background-color 150ms ease, color 150ms ease, border-color 150ms ease;
+  transition:
+    background-color 140ms cubic-bezier(0.23, 1, 0.32, 1),
+    color 140ms cubic-bezier(0.23, 1, 0.32, 1),
+    border-color 140ms cubic-bezier(0.23, 1, 0.32, 1),
+    transform 120ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
-.os-launchpad-close-btn:hover,
-html[data-theme] .os-desktop .os-launchpad-close-btn:hover {
-  background: rgba(239, 68, 68, 0.72) !important;
-  border-color: rgba(252, 165, 165, 0.55) !important;
-  color: #ffffff !important;
+html[data-theme="light"] .os-desktop .os-launchpad-close-btn {
+  border-color: rgba(15, 23, 42, 0.14) !important;
+  background: rgba(255, 255, 255, 0.78) !important;
+  box-shadow: inset 0 1px 0 #ffffff, 0 1px 3px rgba(15, 23, 42, 0.08);
+  color: #334155 !important;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .os-launchpad-close-btn:hover,
+  html[data-theme] .os-desktop .os-launchpad-close-btn:hover {
+    background: rgba(239, 68, 68, 0.78) !important;
+    border-color: rgba(252, 165, 165, 0.62) !important;
+    color: #ffffff !important;
+  }
+}
+
+.os-launchpad-close-btn:active:not(:disabled) {
+  transform: scale(0.94);
 }
 
 /* 5 x 2 / 4 x 2 Squircle App Grid over Dark Capsule Labels (crop_19) */
@@ -265,9 +373,77 @@ html[data-theme] .os-desktop .os-launchpad-close-btn:hover {
   gap: 30px 18px;
 }
 
-@media (max-width: 620px) {
+@media (max-width: 640px) {
+  .os-launchpad-window,
+  html[data-theme] .os-desktop .os-launchpad-window,
+  .os-launchpad-window[data-size="showcase"] {
+    width: calc(100vw - 16px) !important;
+    max-width: calc(100vw - 16px) !important;
+    height: auto !important;
+    max-height: calc(100% - 16px) !important;
+    left: 50% !important;
+    top: 50% !important;
+    transform: translate3d(-50%, -50%, 0) !important;
+    padding: 16px 14px 18px !important;
+    gap: 16px !important;
+    border-radius: 22px !important;
+    cursor: default;
+  }
+  .os-launchpad-topbar {
+    height: 44px;
+    flex: 0 0 44px;
+    gap: 8px;
+  }
+  .os-launchpad-search {
+    height: 44px;
+    padding: 0 12px;
+  }
+  .os-launchpad-search input,
+  html[data-theme] .os-desktop .os-launchpad-search input {
+    font-size: 16px !important;
+  }
+  .os-launchpad-clear {
+    width: 28px;
+    height: 28px;
+  }
+  .os-launchpad-mode-pill {
+    display: none !important;
+  }
+  .os-launchpad-close-btn,
+  html[data-theme] .os-desktop .os-launchpad-close-btn {
+    width: 44px !important;
+    height: 44px !important;
+    flex: 0 0 44px !important;
+  }
   .os-launchpad-grid {
     grid-template-columns: repeat(4, minmax(0, 1fr));
+    align-content: start;
+    gap: 16px 8px;
+    padding: 4px 2px;
+  }
+  .os-launchpad-item {
+    min-height: 44px;
+    gap: 7px;
+  }
+  .os-launchpad-squircle,
+  .os-launchpad-window[data-size="showcase"] .os-launchpad-squircle {
+    width: 52px;
+    height: 52px;
+    border-radius: 14px;
+  }
+  .os-launchpad-capsule,
+  .os-launchpad-window[data-size="showcase"] .os-launchpad-capsule {
+    min-width: 0;
+    max-width: 100%;
+    padding: 3px 7px;
+    font-size: 11px;
+  }
+}
+
+@media (max-width: 440px) {
+  .os-launchpad-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 16px 10px;
   }
 }
 
@@ -280,16 +456,16 @@ html[data-theme] .os-desktop .os-launchpad-close-btn:hover {
   align-items: center;
   gap: 9px;
   cursor: pointer;
-  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: transform 160ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 @media (hover: hover) and (pointer: fine) {
   .os-launchpad-item:hover {
-    transform: translateY(-3px) scale(1.05);
+    transform: translateY(-3px) scale(1.045);
   }
 }
 
-.os-launchpad-item:active {
+.os-launchpad-item:active:not(:disabled) {
   transform: scale(0.96);
 }
 
@@ -302,8 +478,16 @@ html[data-theme] .os-desktop .os-launchpad-close-btn:hover {
   align-items: center;
   justify-content: center;
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.38),
-    0 10px 22px rgba(2, 6, 20, 0.44);
+    inset 0 1px 0 rgba(255, 255, 255, 0.42),
+    0 3px 8px rgba(2, 6, 20, 0.24),
+    0 12px 24px -4px rgba(2, 6, 20, 0.44);
+}
+
+html[data-theme="light"] .os-desktop .os-launchpad-squircle {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.65),
+    0 3px 8px rgba(15, 23, 42, 0.14),
+    0 10px 22px -4px rgba(15, 23, 42, 0.22);
 }
 
 .os-launchpad-window[data-size="showcase"] .os-launchpad-squircle {
@@ -325,8 +509,9 @@ html[data-theme] .os-desktop .os-launchpad-close-btn:hover {
   box-sizing: border-box;
   padding: 3px 9px;
   border-radius: 9999px;
-  background: rgba(8, 12, 20, 0.58);
-  border: 1px solid rgba(255, 255, 255, 0.10);
+  background: rgba(8, 12, 20, 0.62);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.10);
   color: #f8fafc;
   font-size: 11px;
   font-weight: 600;
@@ -335,6 +520,15 @@ html[data-theme] .os-desktop .os-launchpad-close-btn:hover {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+html[data-theme="light"] .os-desktop .os-launchpad-capsule {
+  background: rgba(255, 255, 255, 0.82);
+  border-color: rgba(15, 23, 42, 0.10);
+  box-shadow:
+    inset 0 1px 0 #ffffff,
+    0 2px 6px rgba(15, 23, 42, 0.06);
+  color: #0f172a;
 }
 
 .os-launchpad-window[data-size="showcase"] .os-launchpad-capsule {
@@ -356,28 +550,42 @@ html[data-theme] .os-desktop .os-launchpad-close-btn:hover {
   text-align: center;
 }
 
+html[data-theme="light"] .os-desktop .os-launchpad-empty {
+  color: #475569;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .os-launchpad-window {
     animation: none !important;
-    transition: opacity 150ms ease !important;
+    transition: opacity 150ms cubic-bezier(0.23, 1, 0.32, 1) !important;
   }
   .os-launchpad-item {
     transition: none !important;
   }
   .os-launchpad-mode-pill {
-    transition: background-color 150ms ease, border-color 150ms ease !important;
+    transition:
+      background-color 150ms cubic-bezier(0.23, 1, 0.32, 1),
+      border-color 150ms cubic-bezier(0.23, 1, 0.32, 1) !important;
+  }
+  .os-launchpad-window :is(.os-launchpad-item:active, .os-launchpad-mode-pill:active, .os-launchpad-clear:active, .os-launchpad-close-btn:active) {
+    transform: none !important;
   }
 }
 
 html:is([data-reduce-motion="true"], [data-reduced-motion="true"]) .os-launchpad-window,
 .os-launchpad-window[data-reduced-motion="true"] {
   animation: none !important;
-  transition: opacity 150ms ease !important;
+  transition: opacity 150ms cubic-bezier(0.23, 1, 0.32, 1) !important;
 }
 
 html:is([data-reduce-motion="true"], [data-reduced-motion="true"]) .os-launchpad-item,
 .os-launchpad-window[data-reduced-motion="true"] .os-launchpad-item {
   transition: none !important;
+}
+
+html:is([data-reduce-motion="true"], [data-reduced-motion="true"]) .os-launchpad-window :is(.os-launchpad-item:active, .os-launchpad-mode-pill:active, .os-launchpad-clear:active, .os-launchpad-close-btn:active),
+.os-launchpad-window[data-reduced-motion="true"] :is(.os-launchpad-item:active, .os-launchpad-mode-pill:active, .os-launchpad-clear:active, .os-launchpad-close-btn:active) {
+  transform: none !important;
 }
 
 @media print {

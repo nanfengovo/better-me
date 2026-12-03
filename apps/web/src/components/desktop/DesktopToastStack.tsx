@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { AlertTriangle, Bell, CheckCircle2, Sparkles, X } from "lucide-react";
 import { useUiPreferences } from "../../lib/ui-preferences";
 
@@ -18,6 +18,7 @@ export interface GlassToastPayload {
 interface ActiveGlassToast extends GlassToastPayload {
   id: string;
   createdAt: number;
+  closing?: boolean;
 }
 
 export function dispatchGlassToast(payload: GlassToastPayload): void {
@@ -27,18 +28,52 @@ export function dispatchGlassToast(payload: GlassToastPayload): void {
 }
 
 export function DesktopToastStack() {
-  const { t } = useUiPreferences();
+  const { t, reduceMotion } = useUiPreferences();
   const [toasts, setToasts] = useState<ActiveGlassToast[]>([]);
   const hoveredRef = useRef(false);
+  const closeTimersRef = useRef<Map<string, number>>(new Map());
+
+  const dismissToast = useCallback(
+    (id: string) => {
+      if (reduceMotion) {
+        setToasts((prev) => prev.filter((item) => item.id !== id));
+        return;
+      }
+      setToasts((prev) =>
+        prev.map((item) => (item.id === id && !item.closing ? { ...item, closing: true } : item)),
+      );
+      if (!closeTimersRef.current.has(id)) {
+        const handle = window.setTimeout(() => {
+          closeTimersRef.current.delete(id);
+          setToasts((prev) => prev.filter((item) => item.id !== id));
+        }, 150);
+        closeTimersRef.current.set(id, handle);
+      }
+    },
+    [reduceMotion],
+  );
+
+  useEffect(() => {
+    const timers = closeTimersRef.current;
+    return () => {
+      timers.forEach((handle) => window.clearTimeout(handle));
+      timers.clear();
+    };
+  }, []);
 
   useEffect(() => {
     const onToast = (raw: Event) => {
       const detail = (raw as CustomEvent<GlassToastPayload>).detail;
       if (!detail?.title) return;
       const id = detail.id ?? `toast-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const existingTimer = closeTimersRef.current.get(id);
+      if (existingTimer !== undefined) {
+        window.clearTimeout(existingTimer);
+        closeTimersRef.current.delete(id);
+      }
       setToasts((prev) => {
         const filtered = prev.filter((item) => item.id !== id);
-        return [{ ...detail, id, createdAt: Date.now() }, ...filtered].slice(0, 3);
+        return [{ ...detail, id, createdAt: Date.now(), closing: false }, ...filtered].slice(0, 3);
       });
     };
     window.addEventListener(GLASS_TOAST_EVENT, onToast);
@@ -48,12 +83,16 @@ export function DesktopToastStack() {
   useEffect(() => {
     if (!toasts.length) return;
     const timer = window.setInterval(() => {
-      if (hoveredRef.current) return;
+      if (hoveredRef.current || (typeof document !== "undefined" && document.hidden)) return;
       const cutoff = Date.now() - 4500;
-      setToasts((prev) => prev.filter((item) => item.createdAt > cutoff));
-    }, 450);
+      toasts.forEach((item) => {
+        if (!item.closing && item.createdAt <= cutoff) {
+          dismissToast(item.id);
+        }
+      });
+    }, 350);
     return () => window.clearInterval(timer);
-  }, [toasts.length]);
+  }, [dismissToast, toasts]);
 
   return (
     <div
@@ -78,7 +117,13 @@ export function DesktopToastStack() {
                 ? CheckCircle2
                 : Bell;
         return (
-          <div key={toast.id} className="os-glass-toast" data-tone={tone} role="status">
+          <div
+            key={toast.id}
+            className="os-glass-toast"
+            data-tone={tone}
+            data-state={toast.closing ? "closing" : "open"}
+            role="status"
+          >
             <span className="os-glass-toast-squircle" data-tone={tone} aria-hidden="true">
               <Icon size={17} />
             </span>
@@ -98,7 +143,7 @@ export function DesktopToastStack() {
               type="button"
               className="os-glass-toast-close"
               aria-label={t("关闭通知横幅", "Dismiss notification banner")}
-              onClick={() => setToasts((prev) => prev.filter((item) => item.id !== toast.id))}
+              onClick={() => dismissToast(toast.id)}
             >
               <X size={13} />
             </button>

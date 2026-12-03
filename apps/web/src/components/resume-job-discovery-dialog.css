@@ -3,35 +3,204 @@ dialog.resume-job-dialog {
   inset: 0;
   margin: auto;
   padding: 0;
-  width: min(740px, calc(100vw - 24px));
+  width: min(760px, calc(100vw - 24px));
   max-height: calc(100dvh - 40px);
-  overflow: auto;
+  overflow: hidden;
   overscroll-behavior: contain;
   background: var(--ui-surface);
-  border: 1px solid var(--ui-border);
-  border-radius: 16px;
+  border: 1px solid color-mix(in srgb, var(--ui-border) 92%, transparent);
+  border-radius: 18px;
   color: var(--ui-text);
-  box-shadow: 0 16px 64px #121a292e;
+  box-shadow: 0 24px 64px -16px rgba(15, 23, 42, 0.24), 0 0 0 1px rgba(15, 23, 42, 0.04);
+  opacity: 1;
+  transition: opacity 150ms ease;
 }
-.resume-job-dialog::backdrop { background: #10182366; }
+dialog.resume-job-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+@starting-style {
+  dialog.resume-job-dialog[open] {
+    opacity: 0;
+  }
+}
+.resume-job-dialog::backdrop {
+  background: rgba(15, 23, 42, 0.44);
+}
 .resume-job-dialog > header {
-  position: sticky; top: 0; z-index: 1; display: flex; justify-content: space-between; align-items: center;
-  padding: 12px 20px; gap: 12px; border-bottom: 1px solid var(--ui-border); background: var(--ui-surface);
+  flex: none;
+  z-index: 2;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 14px 20px;
+  gap: 12px;
+  border-bottom: 1px solid color-mix(in srgb, var(--ui-border) 82%, transparent);
+  background: var(--ui-surface);
 }
-.resume-job-dialog h2 { margin: 0; font-size: 18px; font-weight: 650; }
-.resume-job-dialog .atlas-settings-dialog-body { padding: 16px 20px 20px; }
+.resume-job-dialog h2 {
+  margin: 0;
+  font-size: 16.5px;
+  font-weight: 680;
+  letter-spacing: -0.015em;
+  color: var(--ui-text);
+}
+.resume-job-dialog > .atlas-settings-dialog-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior-y: contain;
+  -webkit-overflow-scrolling: touch;
+  isolation: isolate;
+  transform: translate3d(0, 0, 0);
+  backface-visibility: hidden;
+  will-change: scroll-position;
+  padding: 18px 20px 22px;
+}
 .resume-job-dialog button, .resume-job-dialog .ard-inputs input {
-  min-height: 36px; padding: 6px 10px; border: 1px solid var(--ui-border); border-radius: 8px; color: inherit; background: var(--ui-surface);
+  min-height: 36px; padding: 6px 10px; border: 1px solid var(--ui-border); border-radius: 9px; color: inherit; background: var(--ui-surface);
 }
 .resume-job-dialog button { cursor: pointer; }
 .resume-job-dialog button:focus-visible, .resume-job-dialog summary:focus-visible { outline: 2px solid var(--ui-accent); outline-offset: 2px; }
-.resume-job-dialog .atlas-settings-dialog-close { display: grid; place-items: center; padding: 7px; }
-.resume-job-dialog .resume-job-origin { margin: 0 0 10px; font-size: 12px; color: var(--ui-text-secondary); overflow-wrap: anywhere; }
-.resume-job-connection { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.resume-job-connection p { width: 100%; }
+.resume-job-dialog .atlas-settings-dialog-close {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  min-height: 32px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: color-mix(in srgb, var(--ui-border) 28%, transparent);
+  color: var(--ui-text-secondary);
+  transition: background-color 140ms ease, color 140ms ease, transform 120ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+@media (hover: hover) and (pointer: fine) {
+  .resume-job-dialog .atlas-settings-dialog-close:hover {
+    background: color-mix(in srgb, var(--ui-border) 55%, transparent);
+    color: var(--ui-text);
+  }
+}
+.resume-job-dialog .atlas-settings-dialog-close:active {
+  transform: scale(0.94);
+}
+.resume-job-discovery-dialog {
+  background: color-mix(in srgb, var(--ui-surface-soft, #f8fafc) 60%, var(--ui-surface));
+}
+.resume-job-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin-bottom: 14px;
+}
+.resume-job-dialog .resume-job-origin {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  padding: 4px 11px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--ui-accent) 22%, var(--ui-border));
+  background: color-mix(in srgb, var(--ui-accent) 6%, var(--ui-surface));
+  color: var(--ui-text);
+  font-size: 12px;
+  font-weight: 560;
+  overflow-wrap: anywhere;
+}
+.resume-job-dialog .resume-job-origin svg {
+  flex: none;
+  color: var(--ui-accent);
+}
+.resume-job-topbar .job-watch-from-search {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  min-height: 32px;
+  padding: 0 13px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--ui-accent) 32%, var(--ui-border));
+  background: color-mix(in srgb, var(--ui-accent) 8%, var(--ui-surface));
+  color: var(--ui-accent);
+  font-size: 12.5px;
+  font-weight: 600;
+  transition: background-color 140ms ease, border-color 140ms ease, transform 120ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+@media (hover: hover) and (pointer: fine) {
+  .resume-job-topbar .job-watch-from-search:hover {
+    background: color-mix(in srgb, var(--ui-accent) 14%, var(--ui-surface));
+    border-color: var(--ui-accent);
+  }
+}
+.resume-job-topbar .job-watch-from-search:active {
+  transform: scale(0.97);
+}
+.resume-job-connection {
+  display: grid;
+  gap: 12px;
+  padding: 16px 18px;
+  border: 1px solid var(--ui-border);
+  border-radius: 14px;
+  background: var(--ui-surface);
+}
+.resume-job-connection-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.resume-job-connection-head p {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ui-text);
+}
+.resume-job-connection-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  color: #b45309;
+  background: color-mix(in srgb, #f59e0b 12%, var(--ui-surface));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, #f59e0b 26%, transparent);
+}
+.resume-job-connection-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.resume-job-dialog .resume-job-connect-primary {
+  background: var(--ui-accent);
+  border-color: var(--ui-accent);
+  color: #ffffff;
+  font-weight: 600;
+  border-radius: 999px;
+  padding: 0 16px;
+}
+.resume-job-connecting {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 16px 18px;
+  border: 1px solid var(--ui-border);
+  border-radius: 14px;
+  background: var(--ui-surface);
+  font-size: 13px;
+  color: var(--ui-text-secondary);
+}
+@media (prefers-reduced-motion: reduce) {
+  dialog.resume-job-dialog,
+  .resume-job-dialog .atlas-settings-dialog-close {
+    transition: none;
+  }
+}
 @media (max-width: 600px) {
-  dialog.resume-job-dialog { width: calc(100vw - 16px); max-height: calc(100dvh - 20px); }
+  dialog.resume-job-dialog { width: calc(100vw - 16px); max-height: calc(100dvh - 20px); border-radius: 14px; }
   .resume-job-dialog .atlas-settings-dialog-body { padding: 14px; }
-  .resume-job-dialog > header { padding: 10px 14px; }
+  .resume-job-dialog > header { padding: 12px 14px; }
 }
 @media print { dialog.resume-job-dialog { display: none !important; } }

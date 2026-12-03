@@ -14,12 +14,17 @@
 
 /* Tier 1 — GPU compositor scroll layers (no contain: paint because descendants may render
  * unportaled dropdown menus, SelectMenu popovers, or floating setting panels). */
+.os-desktop .continuity-home-scroll,
 .os-desktop .opportunity-workspace,
 .os-desktop .knowledge-hub-workspace,
+.os-desktop .secondary-workspace:not([hidden]),
 .os-desktop .career-coach,
-.os-desktop .cs-studio-slot,
-.os-desktop .cs-growth-slot,
+.os-desktop .cs-studio-slot:not([hidden]),
+.os-desktop .cs-growth-slot:not([hidden]),
 .os-desktop .studio-workshop > .studio-stage,
+.os-desktop .studio-panel-slot > .resume-design-panel,
+.os-desktop .bm-ats-view,
+.os-desktop .os-settings-content,
 .os-desktop .atlas-workspace-controls .atlas-settings-dialog-body,
 .os-desktop .resume-preview-canvas,
 .advisor-workspace > .career-task-panel,
@@ -31,6 +36,25 @@
   backface-visibility: hidden;
   will-change: scroll-position;
   overscroll-behavior-y: contain;
+}
+
+/* Guarantee opaque backing surfaces on promoted workspace scrollports so Blink marks
+ * cc::PictureLayer::contents_opaque = true and skips per-tile RGBA alpha blending. */
+.os-desktop :is(
+  .continuity-home-scroll,
+  .opportunity-workspace,
+  .knowledge-hub-workspace,
+  .secondary-workspace,
+  .career-coach,
+  .bm-ats-view
+) {
+  background-color: var(--ui-canvas, #eef2f8);
+}
+
+.os-desktop .studio-panel-slot > .resume-design-panel {
+  background-color: var(--studio-pane, var(--ui-surface, #ffffff));
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
 }
 
 /* Tier 2 — Verified leaf scrollports with strict paint/layout/style containment. */
@@ -46,6 +70,8 @@
 .agent-companion-chat-thread,
 .agent-custom-scrollbar,
 .studio-issues-portal-body,
+.rtp-list,
+.ams-list,
 .asc-job-list,
 .crfp-timeline,
 .cal-details,
@@ -63,13 +89,97 @@
   contain: layout style paint;
 }
 
+:is(
+  .rtp-list,
+  .ams-list,
+  .studio-issues-portal-body,
+  .resume-job-dialog > .atlas-settings-dialog-body
+) {
+  background-color: var(--ui-surface, #ffffff);
+}
+
+/* Pause ambient decorative idle animations (3D companion pet) during active
+ * .os-window-content flings so 100% of the 120Hz VSync budget goes to scroll tiles. */
+.agent-layout:has(.os-desktop[data-scrolling="true"]) :is(
+  .agent-sidebar-launcher.is-3d-pet,
+  .agent-pet-dock *,
+  .agent-sidebar-launcher.is-3d-pet *
+) {
+  animation-play-state: paused !important;
+}
+
+/* Reserve full viewport height on root container so lazy workspace / auth gate
+ * transitions never collapse document height and trigger full-screen CLS spikes. */
+#root {
+  min-height: 100dvh;
+}
+
+/* ==========================================================================
+   Performance Lite Mode (:root[data-perf-lite="true"]) — Compositor Fast-Path
+   Replaces multi-pass GPU Gaussian backdrop-filter layers with crisp opaque
+   theme-matched surfaces and suspends ambient decorative animations.
+   ========================================================================== */
+:root[data-perf-lite="true"] :is(
+  .os-window,
+  .os-settings-window,
+  .os-settings-sidebar,
+  .os-menubar,
+  .os-menubar-context,
+  .os-dock::before,
+  .os-dock button:is(:hover, :focus-visible) .os-dock-label,
+  .os-control-center,
+  .os-island-pill,
+  .os-island-panel,
+  .agent-sidebar,
+  .agent-status-dropdown,
+  .workspace-menu-panel,
+  .star-hud,
+  .bm-perf-hud
+) {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+:root[data-perf-lite="true"] .os-window {
+  background: color-mix(in srgb, var(--ui-surface, #ffffff) 98%, var(--ui-canvas, #f4f6fa)) !important;
+  box-shadow: 0 12px 28px -10px rgba(15, 23, 42, 0.22), 0 0 0 1px var(--ui-border, rgba(15, 23, 42, 0.1)) !important;
+}
+
+:root[data-theme="dark"][data-perf-lite="true"] .os-window {
+  background: color-mix(in srgb, var(--ui-surface, #111827) 98%, #080c15) !important;
+  box-shadow: 0 14px 32px -10px rgba(0, 0, 0, 0.55), 0 0 0 1px var(--ui-border, rgba(255, 255, 255, 0.12)) !important;
+}
+
+:root[data-perf-lite="true"] .os-dock::before {
+  background: color-mix(in srgb, var(--ui-surface, #ffffff) 92%, var(--ui-canvas, #e2e8f0)) !important;
+}
+
+:root[data-theme="dark"][data-perf-lite="true"] .os-dock::before {
+  background: color-mix(in srgb, var(--ui-surface, #1e293b) 94%, #090d16) !important;
+}
+
+:root[data-perf-lite="true"] :is(
+  .agent-sidebar-launcher.is-3d-pet,
+  .agent-pet-dock *,
+  .agent-sidebar-launcher.is-3d-pet *,
+  .os-wallpaper[data-sequoia-live="true"]::before,
+  .os-wallpaper[data-sequoia-live="true"]::after
+) {
+  animation-play-state: paused !important;
+}
+
 @media print {
+  .os-desktop .continuity-home-scroll,
   .os-desktop .opportunity-workspace,
   .os-desktop .knowledge-hub-workspace,
+  .os-desktop .secondary-workspace,
   .os-desktop .career-coach,
   .os-desktop .cs-studio-slot,
   .os-desktop .cs-growth-slot,
   .os-desktop .studio-workshop > .studio-stage,
+  .os-desktop .studio-panel-slot > .resume-design-panel,
+  .os-desktop .bm-ats-view,
+  .os-desktop .os-settings-content,
   .os-desktop .atlas-workspace-controls .atlas-settings-dialog-body,
   .os-desktop .resume-preview-canvas,
   .advisor-workspace > .career-task-panel,
@@ -88,6 +198,8 @@
   .agent-companion-chat-thread,
   .agent-custom-scrollbar,
   .studio-issues-portal-body,
+  .rtp-list,
+  .ams-list,
   .asc-job-list,
   .crfp-timeline,
   .cal-details,

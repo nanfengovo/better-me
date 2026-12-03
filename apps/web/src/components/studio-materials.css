@@ -1,41 +1,76 @@
 /* Apple HIG Materials: glass belongs to navigation and controls, never resume content.
    Web approximation only; retain the existing theme and native paper rendering. */
 @media screen {
-  :root {
-    --studio-glass: color-mix(in srgb, var(--ui-surface) 84%, transparent);
+  :root,
+  html[data-workspace-theme][data-theme] {
+    --studio-glass: color-mix(in srgb, var(--ui-surface) 94%, var(--ui-surface-raised));
     --studio-glass-edge: rgba(255, 255, 255, 0.9);
     --studio-control-shadow: 0 1px 3px rgba(15, 23, 42, 0.08), inset 0 1px 0 var(--studio-glass-edge);
+    --studio-pill-bg: color-mix(in srgb, var(--ui-accent) 12%, var(--ui-surface));
+    --studio-pill-text: var(--ui-accent);
+    --studio-pill-border: color-mix(in srgb, var(--ui-accent) 26%, transparent);
   }
-  :root[data-theme=dark] {
-    --studio-glass: color-mix(in srgb, var(--ui-surface-raised) 88%, transparent);
-    --studio-glass-edge: rgba(255, 255, 255, 0.18);
+  :root[data-theme=dark],
+  html[data-workspace-theme][data-theme=dark] {
+    --studio-glass: color-mix(in srgb, var(--ui-surface-raised) 96%, var(--ui-surface));
+    --studio-glass-edge: rgba(255, 255, 255, 0.16);
     --studio-control-shadow: 0 2px 8px rgba(2, 6, 16, 0.42), inset 0 1px 0 var(--studio-glass-edge);
+    --studio-pill-bg: color-mix(in srgb, var(--ui-action) 42%, var(--ui-surface-raised));
+    --studio-pill-text: var(--ui-text);
+    --studio-pill-border: color-mix(in srgb, var(--ui-accent) 34%, rgba(255, 255, 255, 0.14));
   }
   html .os-desktop[data-studio=true] .studio-document-bar {
     background: var(--studio-glass);
-    -webkit-backdrop-filter: blur(26px) saturate(1.65);
-    backdrop-filter: blur(26px) saturate(1.65);
-    border-bottom-color: color-mix(in srgb, var(--ui-border) 68%, transparent);
-    box-shadow: inset 0 1px 0 var(--studio-glass-edge);
+    border-bottom-color: color-mix(in srgb, var(--ui-border) 74%, transparent);
+    box-shadow: inset 0 1px 0 var(--studio-glass-edge), 0 1px 2px rgba(15, 23, 42, 0.03);
   }
   html .os-desktop[data-studio=true] .preview-toolbar {
     background: var(--studio-glass);
-    -webkit-backdrop-filter: blur(26px) saturate(1.65);
-    backdrop-filter: blur(26px) saturate(1.65);
-    box-shadow: inset 0 1px 0 var(--studio-glass-edge), 0 3px 12px rgba(15, 23, 42, 0.05);
+    box-shadow: inset 0 1px 0 var(--studio-glass-edge), 0 2px 8px rgba(15, 23, 42, 0.04);
   }
   html .os-desktop[data-studio=true] .studio-mode-switch {
     border-radius: 9999px;
-    background: color-mix(in srgb, var(--ui-surface-soft) 84%, transparent);
-    box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.08);
+    background: color-mix(in srgb, var(--ui-surface-soft) 86%, transparent);
+    border-color: color-mix(in srgb, var(--ui-border) 82%, transparent);
+    box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.07);
+  }
+  html[data-theme=dark] .os-desktop[data-studio=true] .studio-mode-switch {
+    background: color-mix(in srgb, var(--ui-input) 78%, transparent);
+    border-color: color-mix(in srgb, var(--ui-border-strong) 42%, var(--ui-border));
+    box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.34);
   }
   html .os-desktop[data-studio=true] .studio-mode-switch button {
     border-radius: 9999px;
+    transition:
+      background-color 150ms cubic-bezier(0.23, 1, 0.32, 1),
+      color 150ms cubic-bezier(0.23, 1, 0.32, 1),
+      box-shadow 150ms cubic-bezier(0.23, 1, 0.32, 1),
+      transform 120ms cubic-bezier(0.23, 1, 0.32, 1);
+  }
+  html .os-desktop[data-studio=true] .studio-mode-switch button:active:not(:disabled) {
+    transform: scale(0.97);
   }
   html .os-desktop[data-studio=true] .studio-mode-switch button[aria-pressed=true] {
-    background: var(--bm-nav-pill-active-bg, var(--ui-surface));
-    color: var(--bm-nav-pill-active-text, var(--ui-text));
-    box-shadow: var(--studio-control-shadow);
+    background: var(--studio-pill-bg);
+    color: var(--studio-pill-text);
+    box-shadow: var(--studio-control-shadow), inset 0 0 0 1px var(--studio-pill-border);
+  }
+  /* Harmonize SegmentedControl inside Resume Studio across all 4 workspace palettes */
+  html[data-theme=dark] .os-desktop[data-studio=true] .bm-segmented {
+    background: color-mix(in srgb, var(--ui-input) 82%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ui-border-strong) 42%, var(--ui-border));
+  }
+  html[data-theme=dark] .os-desktop[data-studio=true] .bm-segmented-thumb {
+    background: var(--studio-pill-bg);
+    box-shadow: var(--studio-control-shadow), inset 0 0 0 1px var(--studio-pill-border);
+  }
+  html[data-theme=dark] .os-desktop[data-studio=true] .bm-segmented:not([data-has-thumb="true"]) .bm-segmented-item[aria-pressed="true"] {
+    background: var(--studio-pill-bg);
+    color: var(--studio-pill-text);
+    box-shadow: var(--studio-control-shadow), inset 0 0 0 1px var(--studio-pill-border);
+  }
+  html .os-desktop[data-studio=true] .bm-segmented:not([data-has-thumb="true"]) .bm-segmented-item[aria-pressed="true"] {
+    color: var(--studio-pill-text);
   }
   html .os-desktop[data-studio=true] .fact-editor>div:first-child>div:first-child>div {
     gap: 3px;
@@ -43,6 +78,10 @@
     border-radius: 10px;
     background: var(--ui-surface-soft);
     box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.06);
+  }
+  html[data-theme=dark] .os-desktop[data-studio=true] .fact-editor>div:first-child>div:first-child>div {
+    background: color-mix(in srgb, var(--ui-input) 84%, var(--ui-surface));
+    box-shadow: inset 0 0 0 1px var(--ui-border);
   }
   html .os-desktop[data-studio=true] .fact-editor>div:first-child button {
     height: 30px;
@@ -53,9 +92,9 @@
   }
   html .os-desktop[data-studio=true] .fact-editor>div:first-child button[aria-selected="true"],
   html .os-desktop[data-studio=true] .fact-editor>div:first-child button[class~="text-white"] {
-    background: var(--bm-nav-pill-active-bg, var(--ui-surface));
-    color: var(--bm-nav-pill-active-text, var(--ui-text));
-    box-shadow: var(--studio-control-shadow);
+    background: var(--studio-pill-bg);
+    color: var(--studio-pill-text);
+    box-shadow: var(--studio-control-shadow), inset 0 0 0 1px var(--studio-pill-border);
   }
   html .os-desktop[data-studio=true] :is(.studio-button,.output-language) {
     border-radius: 9999px;
@@ -68,8 +107,6 @@
   }
   html .os-desktop[data-studio=true] .preview-bottom {
     background: var(--studio-glass);
-    -webkit-backdrop-filter: blur(22px) saturate(1.5);
-    backdrop-filter: blur(22px) saturate(1.5);
     box-shadow: inset 0 1px 0 var(--studio-glass-edge);
   }
   html .os-desktop[data-studio=true] .preview-bottom button {
@@ -106,6 +143,22 @@
   }
   .agent-layout:has(.os-desktop[data-studio=true]) .agent-sidebar .writing-note button {
     border-radius: 10px;
+  }
+  :root[data-perf-lite="true"] :is(
+    .os-desktop[data-studio=true] .os-window-toolbar,
+    .os-desktop[data-studio=true] .studio-document-bar,
+    .os-desktop[data-studio=true] .preview-toolbar,
+    .os-desktop[data-studio=true] .preview-bottom,
+    .os-desktop[data-studio=true] .document-dropdown,
+    .studio-issues-portal-popover,
+    .preview-export-menu,
+    .preview-help-panel,
+    .rtp-popover,
+    .bm-layout-popover,
+    .autosave-popover
+  ) {
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
   }
 }
 @media screen and (max-width:600px) {

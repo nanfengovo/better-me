@@ -45,3 +45,22 @@
   background-color: var(--ui-accent, #137cef);
 }
 .ifu-card summary:focus-visible { outline: 2px solid var(--ui-focus, #137cef); outline-offset: 2px; }
+
+@media (max-width: 767px) {
+  .ifu :is(input:not([type="checkbox"]):not([type="radio"]), select, textarea) {
+    font-size: 16px !important;
+    min-height: 44px;
+  }
+}
+
+@media (max-width: 560px) {
+  .ifu-card dl > div {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 3px;
+  }
+  .ifu-card summary,
+  .ifu button,
+  .ifu .ifu-choices label {
+    min-height: 44px;
+  }
+}

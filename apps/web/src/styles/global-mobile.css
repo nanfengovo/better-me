@@ -1,0 +1,545 @@
+/* ─────────────────────────────────────────────────────────────────────────────
+ * BetterMe Global Mobile & Tablet Adaptive Layer
+ * Preserves 100% of desktop OS chrome while giving phones & narrow split-panes
+ * native safe-area framing, scrollable Dock, 44px touch targets & zero overflow.
+ * ───────────────────────────────────────────────────────────────────────────── */
+
+@media screen and (max-width: 940px) {
+  html,
+  body,
+  #root {
+    overflow-x: clip;
+    overscroll-behavior-y: none;
+    -webkit-text-size-adjust: 100%;
+  }
+
+  button,
+  a,
+  summary,
+  [role="button"] {
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  /* Safe-area aware top menu bar */
+  .os-desktop .os-menubar {
+    padding-top: env(safe-area-inset-top, 0px);
+    min-height: calc(32px + env(safe-area-inset-top, 0px));
+  }
+
+  /* Prevent secondary workspaces from shrinking into cramped scrollable cages */
+  .os-desktop .secondary-workspace {
+    height: 100%;
+    min-height: 0;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+  }
+}
+
+/* Prevent iOS Safari forced page zoom on input focus */
+@media screen and (max-width: 767px) and (pointer: coarse) {
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+  textarea,
+  select {
+    font-size: 16px !important;
+  }
+}
+
+/* ── Phone Full-Bleed App Shell & Scrollable 9-App iOS Dock (<= 640px) ── */
+@media screen and (max-width: 640px) {
+  /* Edge-to-edge native mobile app stage */
+  .os-desktop .os-stage {
+    height: calc(100% - 44px - env(safe-area-inset-top, 0px)) !important;
+    padding: 0 !important;
+  }
+
+  html body .os-desktop .os-business-window,
+  html body .os-desktop .os-business-window.is-maximized {
+    inset: 0 0 auto 0 !important;
+    left: 0 !important;
+    top: 0 !important;
+    right: 0 !important;
+    bottom: auto !important;
+    width: 100% !important;
+    height: calc(100% - 72px - env(safe-area-inset-bottom, 0px)) !important;
+    max-width: 100% !important;
+    max-height: calc(100% - 72px - env(safe-area-inset-bottom, 0px)) !important;
+    border-radius: 0 !important;
+    border-left: 0 !important;
+    border-right: 0 !important;
+    box-shadow: none !important;
+  }
+
+  /* Hide desktop snap/opacity popovers on phone; keep close button ONLY on Settings & MicroApp modals */
+  .os-desktop .os-window-toolbar .os-toolbar-control-wrap,
+  .os-desktop .os-business-window:not([data-layout-key^="microapp-"]) > .os-window-toolbar > .os-traffic {
+    display: none !important;
+  }
+
+  .os-desktop .os-window-toolbar {
+    height: 46px;
+    padding: 0 10px;
+    border-radius: 0 !important;
+    gap: 6px;
+  }
+
+  /* Enlarge undersized segmented pills and workspace avatar button to >=34px touch targets on phone */
+  .os-desktop .os-window-toolbar :is(button, [role="tab"]) {
+    min-height: 34px !important;
+  }
+
+  .os-desktop .os-window-toolbar .workspace-menu-trigger {
+    min-height: 34px !important;
+    padding: 4px 10px !important;
+  }
+
+  /* Prevent top menubar app title from colliding with Dynamic Island on 390px phones */
+  .os-desktop .os-menubar {
+    gap: 6px !important;
+    padding-left: 8px !important;
+    padding-right: 8px !important;
+  }
+
+  .os-desktop .os-menubar .os-menubar-app-btn,
+  .os-desktop .os-menubar .os-app-menu-trigger {
+    max-width: 104px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* Floating 9-App iOS Dock: fits ALL 9 apps + Settings + Agent inside 390px/430px with zero edge clipping */
+  .os-desktop .os-dock-system {
+    left: 0;
+    right: 0;
+    pointer-events: none;
+  }
+
+  /* Specificity note: desktop.css pins `.os-dock-system[data-position="bottom"] .os-dock`
+   * (0,3,0) with !important gap/padding, so every phone Dock rule is anchored on
+   * `.os-dock-system .os-dock` (0,3,2). Slot size scales with the viewport so all
+   * 8 apps + Settings + Agent fit on 360–440px phones without horizontal clipping. */
+  html body .os-desktop .os-dock-system .os-dock {
+    --m-dock-slot: clamp(28px, calc((100vw - 104px) / 10), 36px);
+    pointer-events: auto;
+    left: 50% !important;
+    right: auto !important;
+    top: auto !important;
+    transform: translate3d(-50%, 0, 0) !important;
+    bottom: max(6px, env(safe-area-inset-bottom, 0px)) !important;
+    max-width: calc(100vw - 12px) !important;
+    width: max-content !important;
+    height: auto !important;
+    min-height: 0 !important;
+    flex-direction: row !important;
+    align-items: center !important;
+    justify-content: flex-start !important;
+    overflow-x: auto !important;
+    overflow-y: hidden !important;
+    overscroll-behavior-x: contain;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    gap: 4px !important;
+    padding: 6px 7px !important;
+    border-radius: 20px !important;
+  }
+
+  html body .os-desktop .os-dock-system .os-dock::-webkit-scrollbar {
+    display: none;
+  }
+
+  html body .os-desktop .os-dock-system .os-dock > * {
+    margin: 0 !important;
+  }
+
+  html body .os-desktop .os-dock-system .os-dock > button {
+    flex: 0 0 auto !important;
+    width: var(--m-dock-slot) !important;
+    height: calc(var(--m-dock-slot) + 6px) !important;
+    min-width: var(--m-dock-slot) !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  html body .os-desktop .os-dock-system .os-dock > button[data-dock-app="settings"] {
+    margin-left: 3px !important;
+  }
+
+  html body .os-desktop .os-dock-system .os-dock > button[data-dock-app="settings"]:before {
+    left: -4px !important;
+    height: 60% !important;
+    top: 20% !important;
+  }
+
+  html body .os-desktop .os-dock-system .os-app-icon {
+    width: calc(var(--m-dock-slot) - 2px) !important;
+    height: calc(var(--m-dock-slot) - 2px) !important;
+    border-radius: 24% !important;
+  }
+
+  html body .os-desktop .os-dock-system .os-running-dot {
+    bottom: -1px !important;
+    left: 50% !important;
+    transform: translateX(-50%) !important;
+  }
+
+  html body .os-desktop .os-dock-system .os-dock-companion {
+    display: inline-flex !important;
+    flex: 0 0 auto !important;
+    margin-left: 2px !important;
+    padding: 0 !important;
+  }
+
+  html body .os-desktop .os-dock-system .os-dock-companion-copy,
+  html body .os-desktop .os-dock-system .os-dock-companion-eq {
+    display: none !important;
+  }
+
+  html body .os-desktop .os-dock-system .os-dock-companion-pill {
+    padding: 0 !important;
+    width: var(--m-dock-slot) !important;
+    height: var(--m-dock-slot) !important;
+    min-width: var(--m-dock-slot) !important;
+    min-height: var(--m-dock-slot) !important;
+    justify-content: center !important;
+    border-radius: 24% !important;
+  }
+
+  /* Hide floating desktop 3D pet on narrow phones so it never blocks primary CTAs or Dock */
+  .agent-pet-dock {
+    display: none !important;
+  }
+
+  /* Mobile-native STAR HUD sheet */
+  [data-testid="web-star-prompter-hud"] {
+    left: 8px !important;
+    right: 8px !important;
+    width: auto !important;
+    max-width: none !important;
+    top: max(46px, calc(env(safe-area-inset-top, 0px) + 42px)) !important;
+    max-height: calc(100dvh - 132px - env(safe-area-inset-bottom, 0px)) !important;
+  }
+
+  [data-testid="web-star-prompter-hud"] .star-hud-head {
+    flex-wrap: wrap !important;
+    gap: 6px !important;
+  }
+
+  [data-testid="web-star-prompter-hud"] .star-hud-opacity {
+    display: none !important;
+  }
+
+  /* Mobile-safe toast & modal sheets */
+  .os-global-recovery-toast {
+    left: 10px !important;
+    right: 10px !important;
+    max-width: none !important;
+    bottom: calc(80px + env(safe-area-inset-bottom, 0px)) !important;
+  }
+
+  dialog,
+  [role="dialog"]:not([data-testid="web-star-prompter-hud"]):not(.agent-sidebar):not(.os-island) {
+    max-width: calc(100vw - 16px) !important;
+    max-height: calc(100dvh - 20px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)) !important;
+  }
+
+  /* Desktop Settings full-screen mobile detail navigation cleanly above Dock */
+  html body .os-desktop .os-settings-window {
+    inset: 0 0 auto 0 !important;
+    width: 100% !important;
+    height: calc(100% - 72px - env(safe-area-inset-bottom, 0px)) !important;
+    border-radius: 0 !important;
+  }
+
+  /* Global workspace single-column mobile hygiene */
+  .os-desktop .studio-footer {
+    padding: 6px 12px !important;
+  }
+
+  .os-desktop .studio-footer > span:last-child {
+    display: none !important;
+  }
+
+  /* Pre-hydration loading skeleton: stack vertically on phone instead of 50/50 split */
+  .studio-loading,
+  .recovery-screen {
+    grid-template-columns: minmax(0, 1fr) !important;
+    flex-direction: column !important;
+    padding: 20px 16px !important;
+  }
+
+  /* Public Landing navbar: prevent right-edge CTA clipping at 390px & 430px */
+  .bm-public-nav-inner {
+    padding: 0 10px !important;
+    gap: 6px !important;
+  }
+
+  .bm-public-nav-actions {
+    gap: 4px !important;
+    flex-shrink: 0;
+  }
+
+  .bm-public-nav-actions a[href*="github.com"] {
+    display: none !important;
+  }
+
+  .bm-public-nav-actions :is(button, a) {
+    min-height: 36px !important;
+    white-space: nowrap !important;
+  }
+
+  /* Resume Studio mobile: reclaim vertical height & prevent horizontal clipping */
+  .os-desktop .studio-document-bar {
+    padding: 8px 10px !important;
+    gap: 6px !important;
+  }
+
+  .os-desktop .persistence-notice {
+    padding: 6px 10px !important;
+    font-size: 11px !important;
+    flex-wrap: wrap !important;
+    gap: 6px !important;
+  }
+
+  .os-desktop .persistence-notice button {
+    min-height: 32px !important;
+    padding: 4px 8px !important;
+  }
+
+  .os-desktop .resume-preview-toolbar,
+  .os-desktop .rtp-filter-bar,
+  .os-desktop .design-presets {
+    max-width: 100% !important;
+    overflow-x: auto !important;
+    flex-wrap: nowrap !important;
+    scrollbar-width: none !important;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .os-desktop .resume-preview-toolbar::-webkit-scrollbar,
+  .os-desktop .rtp-filter-bar::-webkit-scrollbar,
+  .os-desktop .design-presets::-webkit-scrollbar {
+    display: none;
+  }
+
+  /* Agent Workspace mobile: single-line mode select, compact header, scrollable quick prompts */
+  html body .advisor-navigation-compact :is(select, button, [role="combobox"]) {
+    display: inline-flex !important;
+    flex-wrap: nowrap !important;
+    align-items: center !important;
+    justify-content: space-between !important;
+    gap: 6px !important;
+    white-space: nowrap !important;
+    min-height: 36px !important;
+    height: 38px !important;
+  }
+
+  html body .advisor-navigation-compact {
+    padding: 6px 12px !important;
+  }
+
+  /* Atlas mobile: keyword field + compact primary CTA share one row (saves ~50px). */
+  html body .atlas-workspace .atlas-primary-search .atlas-search-fields {
+    display: grid !important;
+    grid-template-columns: minmax(0, 1fr) auto !important;
+    grid-auto-rows: auto !important;
+    align-items: stretch !important;
+    gap: 8px !important;
+    height: auto !important;
+  }
+
+  html body .atlas-workspace .atlas-primary-search .atlas-search-fields > * {
+    flex: none !important;
+    width: auto !important;
+    max-width: 100% !important;
+    min-width: 0 !important;
+    height: auto !important;
+    min-height: 42px !important;
+    grid-column: auto !important;
+  }
+
+  html body .atlas-workspace .atlas-primary-search .atlas-search-fields > :not(.atlas-search):not(.atlas-source-search) {
+    grid-column: 1 / -1 !important;
+    grid-row: auto !important;
+  }
+
+  html body .atlas-workspace .atlas-primary-search .atlas-search-fields > .atlas-search {
+    grid-column: 1 !important;
+    grid-row: 1 !important;
+  }
+
+  html body .atlas-workspace .atlas-primary-search .atlas-search-fields > .atlas-region-search {
+    grid-row: 2 !important;
+  }
+
+  html body .atlas-workspace .atlas-primary-search .atlas-source-search {
+    grid-column: 2 !important;
+    grid-row: 1 !important;
+    order: 0 !important;
+    width: auto !important;
+    justify-content: center !important;
+    min-height: 42px !important;
+    padding: 0 14px !important;
+    white-space: nowrap !important;
+  }
+
+  .atlas-map-card,
+  .atlas-scene {
+    max-height: min(52dvh, 420px) !important;
+    min-height: 300px !important;
+  }
+
+  /* Scroll clearance so bottom CTAs & cards never sit obscured behind floating Dock */
+  .continuity-home-scroll,
+  .opportunity-workspace,
+  .growth-workspace,
+  .knowledge-hub-workspace,
+  .autopilot-stage {
+    padding-bottom: calc(28px + env(safe-area-inset-bottom, 0px)) !important;
+  }
+
+  /* Ensure Continuity Home, Growth, Knowledge Hub, Opportunities never overflow horizontally */
+  .continuity-home-workspace,
+  .growth-workspace,
+  .knowledge-hub-workspace,
+  .opportunity-workspace,
+  .atlas-workspace {
+    max-width: 100% !important;
+    overflow-x: clip !important;
+  }
+
+  .continuity-home-workspace .ch-grid,
+  .continuity-home-workspace .ch-flywheel-grid,
+  .knowledge-hub-workspace .kh-grid,
+  .growth-workspace .gj-grid {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+
+  /* Sandboxed micro-app toolbar wraps cleanly on phone */
+  .os-desktop .os-window[data-layout-key^="microapp-"] {
+    inset: 0 0 auto 0 !important;
+    width: 100% !important;
+    height: calc(100% - 74px - env(safe-area-inset-bottom, 0px)) !important;
+    border-radius: 0 !important;
+  }
+
+  /* ── Studio frame: drop the legacy 82px bottom-rail padding (the Dock replaced the
+   * studio rail inside the OS shell) so no workspace ends in a blank band. ── */
+  html body .os-desktop .studio-app.compact-chrome {
+    padding-bottom: 0 !important;
+    min-height: 100% !important;
+  }
+
+  /* ── Resume Studio: one natural page scroll instead of a 364px nested editor cage.
+   * The document header scrolls away; the 编辑/预览 switcher stays pinned. ── */
+  html body .os-desktop .os-window-content:has(.resume-workspace-body:not([hidden])) {
+    overflow-y: auto !important;
+    overflow-x: hidden !important;
+    overscroll-behavior-y: contain;
+    -webkit-overflow-scrolling: touch;
+    scroll-padding-top: 56px;
+  }
+
+  html body .os-desktop .studio-app.compact-chrome:has(.resume-workspace-body:not([hidden])) {
+    height: auto !important;
+    overflow: visible !important;
+  }
+
+  html body .os-desktop .studio-app.compact-chrome:has(.resume-workspace-body:not([hidden])) .studio-workspace,
+  html body .os-desktop .resume-workspace-body:not([hidden]) {
+    height: auto !important;
+    min-height: 0 !important;
+    flex: none !important;
+    overflow: visible !important;
+  }
+
+  html body .os-desktop .resume-workspace-body .studio-main[data-workspace-layout="single"] {
+    height: auto !important;
+    min-height: 0 !important;
+    flex: none !important;
+    overflow: visible !important;
+    grid-template-rows: auto !important;
+    align-content: start !important;
+    padding: 8px 10px 12px !important;
+    gap: 10px !important;
+  }
+
+  html body .os-desktop .resume-workspace-body .studio-main[data-workspace-layout="single"] .workspace-view-tabs {
+    position: sticky !important;
+    top: 0 !important;
+    z-index: 40 !important;
+    isolation: isolate;
+    margin: 0 -2px;
+    background: var(--ui-surface-soft, #f1f5f9) !important;
+    box-shadow: 0 6px 14px -10px rgba(15, 23, 42, 0.28) !important;
+    backdrop-filter: none !important;
+  }
+
+  html body .os-desktop .resume-workspace-body .studio-main[data-workspace-layout="single"] :is(.studio-editor-pane, .studio-panel-slot, .fact-editor) {
+    height: auto !important;
+    max-height: none !important;
+    min-height: 0 !important;
+    flex: none !important;
+    overflow: visible !important;
+  }
+
+  html body .os-desktop .resume-workspace-body .studio-main[data-workspace-layout="single"] .fact-editor-scroller {
+    height: auto !important;
+    max-height: none !important;
+    flex: none !important;
+    overflow: visible !important;
+    padding: 12px 10px 16px !important;
+  }
+
+  /* Preview keeps its own pan/zoom canvas, sized to the space under the pinned tabs. */
+  html body .os-desktop .resume-workspace-body .studio-main[data-workspace-layout="single"] .studio-preview-pane {
+    height: calc(100dvh - 44px - 44px - 62px - 72px - env(safe-area-inset-bottom, 0px)) !important;
+    min-height: 460px !important;
+  }
+
+  /* Compact document header: fewer, denser rows above the editor. */
+  html body .os-desktop .resume-workspace-body .studio-document-bar {
+    padding: 8px 12px !important;
+    gap: 6px 8px !important;
+  }
+
+  html body .os-desktop .resume-workspace-body .document-actions .studio-button {
+    min-height: 36px !important;
+    padding: 6px 10px !important;
+  }
+
+  html body .os-desktop .resume-workspace-body .studio-notices {
+    padding: 6px 10px 0 !important;
+  }
+
+  /* ── Agent advisor: top-align the job panel (it was vertically centered, leaving a ~50px void). ── */
+  html body .os-desktop .advisor-panes {
+    justify-content: flex-start !important;
+    padding-top: 8px !important;
+  }
+
+  /* ── Atlas: (keyword + CTA row is defined above). ── */
+
+  /* ── Opportunities: denser 2×2 KPI tiles (≈70px instead of ≈117px). ── */
+  html body .opportunity-workspace .opportunity-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 8px !important;
+  }
+
+  html[data-theme] body .opportunity-workspace.opportunity-workspace .opportunity-stats > div {
+    min-height: 0 !important;
+    padding: 10px 14px !important;
+    border-radius: 16px !important;
+    gap: 0 !important;
+  }
+
+  html body .opportunity-workspace .opportunity-stats strong {
+    font-size: 24px !important;
+    margin: 0 !important;
+  }
+
+  html body .opportunity-workspace .opportunity-stats small {
+    font-size: 11px !important;
+  }
+}

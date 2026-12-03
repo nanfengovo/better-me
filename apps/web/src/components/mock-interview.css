@@ -23,10 +23,88 @@ html[data-theme="dark"] .mock-interview-badge[data-assessment=clear] { backgroun
 .mock-interview-practice-btn { background:var(--ui-action) !important; color:var(--ui-on-action) !important; border-color:transparent !important; font-weight:600; }
 .mock-interview > footer { flex-shrink:0; display:grid; gap:10px; padding:14px 24px; border-top:1px solid var(--ui-border); background:var(--ui-surface); max-height:55dvh; overflow:auto; }.mock-interview-actions { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }.mock-interview-consent { display:flex; gap:8px; align-items:flex-start; font-size:12px; line-height:1.7; }.mock-interview-consent input { margin-top:4px; flex-shrink:0; accent-color:var(--ui-accent); }.mock-interview textarea { width:100%; min-height:92px; resize:vertical; padding:10px 12px; border:1px solid var(--ui-border); border-radius:8px; background:var(--ui-canvas); color:inherit; font:inherit; line-height:1.7; }
 .mock-interview-topics { margin:10px 16px; padding:10px 12px; border:1px solid var(--ui-border); border-radius:10px; flex-shrink:0; max-height:35dvh; overflow:auto; }.mock-interview-topics summary { cursor:pointer; line-height:24px; }.mock-interview-topics article { margin-top:12px; }.mock-interview-topics p { white-space:pre-wrap; line-height:1.75; }.mock-interview-topics button { min-height:36px; padding:6px 10px; border:1px solid var(--ui-border); border-radius:8px; background:var(--ui-surface); color:var(--ui-text); cursor:pointer; }
-@media(max-width:840px),(pointer:coarse) { .mock-interview :is(button,summary),.mock-interview-topics :is(button,summary) { min-height:44px; }.mock-interview > header,.mock-interview-scroll,.mock-interview > footer { padding-inline:16px; } }
+@media(max-width:840px),(pointer:coarse) {
+  .mock-interview :is(button,summary),
+  .mock-interview-topics :is(button,summary) { min-height:44px; }
+  .mock-interview > header,
+  .mock-interview-scroll,
+  .mock-interview > footer { padding-inline:14px; }
+}
+@media(max-width:767px) {
+  .mock-interview :is(textarea, input:not([type="checkbox"]):not([type="radio"]), select) {
+    font-size:16px !important;
+  }
+}
+@media(max-width:680px) {
+  .mock-interview > header {
+    flex-wrap:wrap;
+    gap:10px 12px;
+    padding:12px 14px;
+  }
+  .mock-interview > header > div {
+    flex:1 1 220px;
+    min-width:0;
+  }
+  .mock-interview h2 {
+    font-size:17.5px;
+    line-height:1.32;
+  }
+  .mock-interview-mode-tag {
+    display:inline-flex;
+    margin:4px 6px 0 0;
+    max-width:100%;
+    white-space:normal;
+  }
+  .mock-interview-topics {
+    margin:8px 12px 0;
+    max-height:22dvh;
+  }
+  .mock-interview-scroll {
+    min-height:160px;
+    padding:12px 14px;
+  }
+  .mock-interview-thread > :is(article,section),
+  .mock-interview-diagnoses {
+    padding:14px;
+  }
+  .mock-interview-diagnosis-card {
+    padding:12px 14px;
+    min-width:0;
+  }
+  .mock-interview-diagnosis-meta {
+    flex-wrap:wrap;
+  }
+  .mock-interview-diagnosis-actions > button {
+    width:100%;
+    min-height:44px;
+  }
+  .mock-interview > footer {
+    padding:10px 14px max(12px, env(safe-area-inset-bottom, 0px));
+    gap:8px;
+    max-height:38dvh;
+  }
+  .mock-interview textarea {
+    min-height:68px;
+  }
+}
 @media(prefers-reduced-motion:reduce) { .mock-interview button:active:not(:disabled) { transform:none; } }
-.mock-interview-mode { display:flex; flex-wrap:wrap; gap:8px; margin:8px 0; }.mock-interview-mode [role=group] { display:inline-flex; border:1px solid var(--ui-border, #e2e8f0); border-radius:8px; overflow:hidden; background:var(--ui-surface, #fff); }
+.mock-interview-mode { display:flex; flex-wrap:wrap; gap:8px; margin:8px 0; max-width:100%; }.mock-interview-mode [role=group] { display:inline-flex; max-width:100%; border:1px solid var(--ui-border, #e2e8f0); border-radius:8px; overflow:hidden; background:var(--ui-surface, #fff); }
 .mock-interview-mode button,.mock-interview-topics .mock-interview-mode button { min-height:28px; padding:3px 10px; border:0; border-radius:0; background:transparent; color:var(--ui-text-muted, #64748b); font-size:12px; line-height:20px; cursor:pointer; }.mock-interview-mode button + button { border-left:1px solid var(--ui-border, #e2e8f0); }
 .mock-interview-mode button[aria-pressed=true],.mock-interview-topics .mock-interview-mode button[aria-pressed=true] { background:var(--ui-accent-soft, #ecfdf5); color:var(--ui-accent, #047857); font-weight:600; }.mock-interview-mode button:focus-visible { outline:2px solid var(--ui-accent, #047857); outline-offset:-2px; }.mock-interview-mode button:disabled { opacity:.5; cursor:not-allowed; }
 .mock-interview-mode-tag { display:inline-block; margin-left:8px; padding:1px 8px; border:1px solid var(--ui-border); border-radius:999px; font-size:12px; font-weight:500; color:var(--ui-text-muted); vertical-align:middle; }
+@media(max-width:640px) {
+  .mock-interview-mode [role=group] {
+    display:flex;
+    width:100%;
+  }
+  .mock-interview-mode button,
+  .mock-interview-topics .mock-interview-mode button {
+    flex:1 1 0;
+    min-width:0;
+    min-height:44px;
+    padding:6px 8px;
+    white-space:normal;
+    line-height:1.25;
+  }
+}
 @media(pointer:coarse) { .mock-interview-mode button,.mock-interview-topics .mock-interview-mode button { min-height:44px; } }

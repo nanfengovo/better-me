@@ -5,6 +5,7 @@ import { BUILTIN_PET_MEDIA_PACKS } from "../../lib/pet-media-store";
 import { publicAssetUrl } from "../../lib/public-assets";
 import { subscribeMinimizeChoreo, type MinimizeChoreoDetail } from "../../lib/desktop-minimize-effect";
 import type { InstalledMicroApp } from "../../lib/micro-app-registry";
+import { preloadDesktopTarget } from "../../app-shell/workspace-preload";
 
 export type DesktopPage = "home" | "resume" | "agent" | "opportunities" | "growth" | "resources" | "atlas" | "autopilot";
 
@@ -99,7 +100,19 @@ export function DesktopDock({
   const pointer = useRef<number | null>(null);
   const hovered = useRef(false);
   const animate = useRef<() => void>(() => {});
-  const isVertical = dockPosition === "left" || dockPosition === "right";
+  const [compactViewport, setCompactViewport] = useState(
+    () => typeof window !== "undefined" && Boolean(window.matchMedia?.("(max-width: 640px)").matches),
+  );
+  const isVertical = (dockPosition === "left" || dockPosition === "right") && !compactViewport;
+
+  useEffect(() => {
+    if (typeof window === "undefined" || !window.matchMedia) return;
+    const mql = window.matchMedia("(max-width: 640px)");
+    const sync = () => setCompactViewport(mql.matches);
+    sync();
+    mql.addEventListener("change", sync);
+    return () => mql.removeEventListener("change", sync);
+  }, []);
 
   const triggerRestoreLaunch = useCallback(
     (appId: string) => {
@@ -574,10 +587,12 @@ export function DesktopDock({
     onNavigate(id, { shiftKey });
   }
 
+  const effectivePosition = compactViewport ? "bottom" : dockPosition;
+
   return (
     <div
       className="os-dock-system no-print"
-      data-position={dockPosition}
+      data-position={effectivePosition}
       data-auto-hide={dockAutoHide}
       data-visible={visible}
       style={
@@ -589,13 +604,13 @@ export function DesktopDock({
       }
     >
       <div
-        className={`os-dock-edge is-${dockPosition}`}
+        className={`os-dock-edge is-${effectivePosition}`}
         aria-hidden="true"
         onPointerEnter={enter}
         onPointerLeave={leave}
       />
       <nav
-        className={`os-dock is-${dockPosition}`}
+        className={`os-dock is-${effectivePosition}`}
         ref={dock}
         aria-label={t("应用程序 Dock", "Application Dock")}
         onPointerEnter={enter}
@@ -628,6 +643,9 @@ export function DesktopDock({
               data-restoring-launch={restoringLaunch === item.id ? "true" : undefined}
               aria-label={item.label}
               aria-pressed={item.id === "settings" ? settingsOpen : page === item.id && !mainHidden}
+              onPointerEnter={() => preloadDesktopTarget(item.id)}
+              onPointerDown={() => preloadDesktopTarget(item.id)}
+              onFocus={() => preloadDesktopTarget(item.id)}
               onClick={(event) => activate(item.id, event)}
               style={{ width: dockSize, height: dockSize + 4 }}
             >
@@ -683,7 +701,7 @@ export function DesktopDock({
               }}
             >
               <span className="os-dock-companion-avatar" aria-hidden="true">
-                <img src={petThumbSrc} alt="" draggable={false} />
+                {(!dockAutoHide || visible) && <img src={petThumbSrc} alt="" decoding="async" draggable={false} />}
               </span>
               <span className="os-dock-companion-copy">
                 <strong>BetterMe Agent</strong>

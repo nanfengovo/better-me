@@ -6,21 +6,39 @@
 .os-app-menu > summary {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
   height: 22px;
   padding: 0 8px;
-  border-radius: 5px;
+  border-radius: 6px;
   font-size: 12.5px;
   font-weight: 620;
+  letter-spacing: -0.01em;
   color: rgba(248, 250, 252, 0.96);
   cursor: pointer;
   list-style: none;
   white-space: nowrap;
-  transition: background-color 140ms ease, color 140ms ease;
+  user-select: none;
+  transition:
+    background-color 140ms cubic-bezier(0.23, 1, 0.32, 1),
+    color 140ms cubic-bezier(0.23, 1, 0.32, 1),
+    box-shadow 140ms cubic-bezier(0.23, 1, 0.32, 1),
+    transform 120ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 .os-app-menu > summary::-webkit-details-marker {
   display: none;
+}
+
+.os-app-menu > summary > svg {
+  opacity: 0.78;
+  transition:
+    transform 160ms cubic-bezier(0.23, 1, 0.32, 1),
+    opacity 140ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.os-app-menu[open]:not([data-closing="true"]) > summary > svg {
+  transform: rotate(180deg);
+  opacity: 1;
 }
 
 .os-app-menu > summary:focus-visible {
@@ -28,10 +46,22 @@
   outline-offset: 2px;
 }
 
-.os-app-menu[open]:not([data-closing="true"]) > summary,
-.os-app-menu > summary:hover {
-  background: rgba(255, 255, 255, 0.16);
+.os-app-menu[open]:not([data-closing="true"]) > summary {
+  background: rgba(255, 255, 255, 0.18);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24);
   color: #ffffff;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .os-app-menu > summary:hover {
+    background: rgba(255, 255, 255, 0.16);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.20);
+    color: #ffffff;
+  }
+}
+
+.os-app-menu > summary:active {
+  transform: scale(0.97);
 }
 
 .os-app-menu > nav {
@@ -42,21 +72,28 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
-  min-width: 240px;
+  min-width: 244px;
   padding: 6px;
-  border-radius: 14px;
+  border-radius: 15px;
   border: 1px solid rgba(255, 255, 255, 0.24) !important;
   background:
-    radial-gradient(120% 80% at 15% 0%, rgba(255, 255, 255, 0.14), transparent 52%),
-    linear-gradient(165deg, rgba(30, 41, 59, 0.92) 0%, rgba(12, 18, 30, 0.95) 100%) !important;
+    radial-gradient(120% 80% at 15% 0%, rgba(255, 255, 255, 0.16), transparent 52%),
+    linear-gradient(165deg, rgba(28, 39, 56, 0.93) 0%, rgba(11, 16, 28, 0.96) 100%) !important;
   color: #f8fafc !important;
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.44),
-    0 22px 50px -10px rgba(4, 8, 18, 0.68) !important;
+    inset 0 1px 0 rgba(255, 255, 255, 0.46),
+    0 4px 12px rgba(2, 6, 18, 0.34),
+    0 24px 54px -10px rgba(4, 8, 18, 0.72) !important;
   backdrop-filter: blur(40px) saturate(195%) !important;
   -webkit-backdrop-filter: blur(40px) saturate(195%) !important;
   transform-origin: top left;
-  animation: os-app-menu-pop 175ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: os-app-menu-pop 170ms cubic-bezier(0.23, 1, 0.32, 1) both;
+}
+
+:root[data-perf-lite="true"] .os-app-menu > nav {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  background: #141c2b !important;
 }
 
 .os-app-menu[data-closing="true"] > nav {
@@ -96,30 +133,34 @@
   gap: 10px;
   width: 100%;
   box-sizing: border-box;
-  padding: 6px 14px 6px 10px !important;
+  padding: 6px 12px 6px 10px !important;
   text-align: left;
   min-height: 33px;
-  border-radius: 8px !important;
+  border-radius: 9px !important;
   color: #f8fafc !important;
   font-size: 12.5px;
-  font-weight: 520;
+  font-weight: 530;
+  letter-spacing: -0.005em;
   white-space: nowrap;
   text-shadow: none !important;
   transition:
-    background-color 140ms ease,
-    color 140ms ease,
-    transform 90ms ease-out;
+    background-color 140ms cubic-bezier(0.23, 1, 0.32, 1),
+    color 140ms cubic-bezier(0.23, 1, 0.32, 1),
+    box-shadow 140ms cubic-bezier(0.23, 1, 0.32, 1),
+    transform 120ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 .os-menubar .os-app-menu nav button:active:not(:disabled) {
-  transform: scale(0.985);
+  transform: scale(0.98);
 }
 
 @media (prefers-reduced-motion: reduce) {
   .os-app-menu > nav {
     animation: none;
   }
-  .os-menubar .os-app-menu nav button:active:not(:disabled) {
+  .os-app-menu > summary:active,
+  .os-menubar .os-app-menu nav button:active:not(:disabled),
+  .os-job-app-switch button:active:not(:disabled) {
     transform: none;
   }
 }
@@ -129,8 +170,8 @@ html:is([data-reduce-motion="true"], [data-reduced-motion="true"]) .os-app-menu 
   animation: none;
 }
 
-html:is([data-reduce-motion="true"], [data-reduced-motion="true"]) .os-menubar .os-app-menu nav button:active:not(:disabled),
-.os-desktop[data-reduced-motion="true"] .os-menubar .os-app-menu nav button:active:not(:disabled) {
+html:is([data-reduce-motion="true"], [data-reduced-motion="true"]) :is(.os-app-menu > summary:active, .os-menubar .os-app-menu nav button:active:not(:disabled), .os-job-app-switch button:active:not(:disabled)),
+.os-desktop[data-reduced-motion="true"] :is(.os-app-menu > summary:active, .os-menubar .os-app-menu nav button:active:not(:disabled), .os-job-app-switch button:active:not(:disabled)) {
   transform: none;
 }
 
@@ -145,34 +186,51 @@ html:is([data-reduce-motion="true"], [data-reduced-motion="true"]) .os-menubar .
   flex-shrink: 0;
   margin-left: auto;
   color: #7dd3fc;
+  transition: color 130ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
-.os-menubar .os-app-menu nav button:hover,
 .os-menubar .os-app-menu nav button:focus-visible {
   background: linear-gradient(90deg, #177ae2 0%, #2563eb 100%) !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.26);
   color: #ffffff !important;
   outline: none;
 }
 
-.os-menubar .os-app-menu nav button:is(:hover, :focus-visible) svg {
+.os-menubar .os-app-menu nav button:focus-visible svg {
   color: #ffffff;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .os-menubar .os-app-menu nav button:hover {
+    background: linear-gradient(90deg, #177ae2 0%, #2563eb 100%) !important;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.26);
+    color: #ffffff !important;
+  }
+
+  .os-menubar .os-app-menu nav button:hover svg {
+    color: #ffffff;
+  }
 }
 
 .os-app-menu nav button[aria-current="page"] {
   background: rgba(255, 255, 255, 0.11);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
   color: #ffffff !important;
   font-weight: 600;
 }
 
-.os-menubar .os-app-menu nav button[aria-current="page"]:hover {
-  background: linear-gradient(90deg, #177ae2 0%, #2563eb 100%) !important;
+@media (hover: hover) and (pointer: fine) {
+  .os-menubar .os-app-menu nav button[aria-current="page"]:hover {
+    background: linear-gradient(90deg, #177ae2 0%, #2563eb 100%) !important;
+  }
 }
 
 .os-app-menu nav button img {
   width: 20px;
   height: 20px;
-  border-radius: 5px;
+  border-radius: 5.5px;
   object-fit: contain;
+  filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.38));
 }
 
 .os-job-app-switch {
@@ -190,15 +248,24 @@ html:is([data-reduce-motion="true"], [data-reduced-motion="true"]) .os-menubar .
   padding: 4px 10px;
   white-space: nowrap;
   border-radius: 6px;
+  transition:
+    background-color 140ms cubic-bezier(0.23, 1, 0.32, 1),
+    color 140ms cubic-bezier(0.23, 1, 0.32, 1),
+    box-shadow 140ms cubic-bezier(0.23, 1, 0.32, 1),
+    transform 120ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.os-job-app-switch button:active:not(:disabled) {
+  transform: scale(0.97);
 }
 
 .os-job-app-switch button[aria-pressed="true"] {
   background: var(--os-panel);
   color: var(--os-text);
-  box-shadow: 0 1px 3px #0002;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.55), 0 1px 3px rgba(0, 0, 0, 0.14);
 }
 
-@media (max-width: 600px) {
+@media (max-width: 640px) {
   .os-menubar {
     gap: 6px;
   }
@@ -210,6 +277,36 @@ html:is([data-reduce-motion="true"], [data-reduced-motion="true"]) .os-menubar .
     display: none;
   }
   .os-app-menu > summary {
-    font-size: 12px;
+    min-height: 36px;
+    height: 36px;
+    padding: 0 9px;
+    border-radius: 9px;
+    font-size: 12.5px;
+    max-width: 118px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .os-app-menu > nav {
+    position: fixed;
+    top: calc(44px + env(safe-area-inset-top, 0px));
+    left: 8px;
+    right: auto;
+    width: min(276px, calc(100vw - 16px));
+    min-width: 0;
+    max-width: calc(100vw - 16px);
+    max-height: calc(100dvh - 58px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  .os-menubar .os-app-menu nav button {
+    min-height: 44px;
+    padding: 8px 14px 8px 12px !important;
+    font-size: 13.5px;
+  }
+}
+
+@media (pointer: coarse) {
+  .os-menubar .os-app-menu nav button {
+    min-height: 44px;
   }
 }

@@ -49,9 +49,15 @@ export function ResizableWorkspace({ children: [editor, preview] }: Props) {
     const container = containerRef.current;
     if (!container) return;
     const measure = () => {
-      setCompactViewport(window.innerWidth <= 940);
+      if (container.clientWidth <= 0 || container.closest("[hidden]")) return;
+      const nextCompact = window.innerWidth <= 940;
+      setCompactViewport(prev => (prev === nextCompact ? prev : nextCompact));
       const styles = getComputedStyle(container);
-      setAvailableWidth(Math.max(1, container.clientWidth - parseFloat(styles.paddingLeft) - parseFloat(styles.paddingRight) - SPLIT_HANDLE_WIDTH));
+      const nextWidth = Math.max(
+        1,
+        container.clientWidth - parseFloat(styles.paddingLeft) - parseFloat(styles.paddingRight) - SPLIT_HANDLE_WIDTH,
+      );
+      setAvailableWidth(prev => (prev === nextWidth ? prev : nextWidth));
       if (container.clientWidth - parseFloat(styles.paddingLeft) - parseFloat(styles.paddingRight) < 800 && dragRef.current) {
         const { pointerId, percent: current } = dragRef.current;
         dragRef.current = null;

@@ -368,8 +368,11 @@ export function IPhoneMirrorWindow(props: IPhoneMirrorWindowProps): JSX.Element 
 
   const shutterTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const pillTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const topBarHoverTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const moveRafRef = useRef<number>(0);
   const anchorSyncRafRef = useRef<number>(0);
+  const lastHoverCalibrateAtRef = useRef<number>(0);
+  const liveOffsetRef = useRef<{ dx: number; dy: number } | null>(null);
   const singleWindowModeRef = useRef(singleWindowMode);
   singleWindowModeRef.current = singleWindowMode;
   const viewportScreenOffsetRef = useRef<ViewportScreenOffset | null>(null);
@@ -537,8 +540,16 @@ export function IPhoneMirrorWindow(props: IPhoneMirrorWindowProps): JSX.Element 
     decoderRef.current?.attachCanvas(el);
   }, []);
 
+  const clearTopBarHoverTimer = useCallback(() => {
+    if (topBarHoverTimerRef.current !== undefined) {
+      clearTimeout(topBarHoverTimerRef.current);
+      topBarHoverTimerRef.current = undefined;
+    }
+  }, []);
+
   const resetRemotePointerState = useCallback(() => {
     remotePointerDownRef.current = false;
+    windowRef.current?.removeAttribute("data-touching");
     if (moveRafRef.current) {
       cancelAnimationFrame(moveRafRef.current);
       moveRafRef.current = 0;
@@ -566,7 +577,10 @@ export function IPhoneMirrorWindow(props: IPhoneMirrorWindowProps): JSX.Element 
   }, []);
 
   const calibrateViewportOffsetFromEvent = useCallback(
-    (event: { screenX: number; screenY: number; clientX: number; clientY: number }) => {
+    (
+      event: { screenX: number; screenY: number; clientX: number; clientY: number },
+      options?: { forceImmediateCheck?: boolean },
+    ) => {
       if (
         !Number.isFinite(event.screenX) ||
         !Number.isFinite(event.screenY) ||
@@ -582,16 +596,26 @@ export function IPhoneMirrorWindow(props: IPhoneMirrorWindowProps): JSX.Element 
       };
       viewportScreenOffsetRef.current = nextOffset;
 
+      // Never trigger synchronous DOM layout reads or native window moves mid-gesture or mid-window-drag.
+      if (remotePointerDownRef.current || dragSessionRef.current?.moved) {
+        return;
+      }
+
       if (
         isWsLiveRef.current &&
         connectionKindRef.current === "ws-ios" &&
         singleWindowModeRef.current &&
         isMirrorDocumentVisible()
       ) {
+        const now = Date.now();
+        const prevAnchor = lastSyncedAnchorRef.current;
+        if (prevAnchor && !options?.forceImmediateCheck && now - lastHoverCalibrateAtRef.current < 240) {
+          return;
+        }
+        lastHoverCalibrateAtRef.current = now;
         const session = wsSessionRef.current;
         const anchor = computeMirrorScreenAnchor(windowRef.current, nextOffset);
         if (session && session.isOpen && anchor) {
-          const prevAnchor = lastSyncedAnchorRef.current;
           const deltaExceeded =
             !prevAnchor ||
             Math.abs(prevAnchor.screenX - anchor.screenX) > 6 ||
@@ -633,6 +657,7 @@ export function IPhoneMirrorWindow(props: IPhoneMirrorWindowProps): JSX.Element 
       setFrameDims({ width: 0, height: 0 });
       setVideoDims({ width: 0, height: 0 });
       setConnectingTarget(null);
+      clearTopBarHoverTimer();
       setTopBarRevealed(false);
       setCollectorOpen(false);
       if (!keepNotice) {
@@ -668,7 +693,7 @@ export function IPhoneMirrorWindow(props: IPhoneMirrorWindowProps): JSX.Element 
         });
       }
     },
-    [commitRemoteState, internalRemote, pulseStatus, remoteControlActive, resetRemotePointerState, t],
+    [clearTopBarHoverTimer, commitRemoteState, internalRemote, pulseStatus, remoteControlActive, resetRemotePointerState, t],
   );
 
   const teardownAllRef = useRef(teardownAll);
@@ -1000,6 +1025,7 @@ export function IPhoneMirrorWindow(props: IPhoneMirrorWindowProps): JSX.Element 
       connectAttemptIdRef.current += 1;
       clearTimeout(shutterTimerRef.current);
       clearTimeout(pillTimerRef.current);
+      clearTimeout(topBarHoverTimerRef.current);
       if (moveRafRef.current) cancelAnimationFrame(moveRafRef.current);
       if (anchorSyncRafRef.current) cancelAnimationFrame(anchorSyncRafRef.current);
       wsSessionRef.current?.close();
@@ -1549,11 +1575,17 @@ export function IPhoneMirrorWindow(props: IPhoneMirrorWindowProps): JSX.Element 
 
   const handleRemotePointerDown = useCallback(
     (event: ReactPointerEvent<HTMLDivElement>) => {
-      calibrateViewportOffsetFromEvent(event);
+      event.stopPropagation();
+      clearTopBarHoverTimer();
+      if (topBarRevealed) {
+        setTopBarRevealed(false);
+      }
+      calibrateViewportOffsetFromEvent(event, { forceImmediateCheck: true });
       if (!canControlLive || !effectiveRemote) return;
       event.preventDefault();
       imeInputRef.current?.focus({ preventScroll: true });
       remotePointerDownRef.current = true;
+      windowRef.current?.setAttribute("data-touching", "true");
       if (!(isWsLive && connectionKind === "ws-ios" && singleWindowMode)) {
         try {
           event.currentTarget.setPointerCapture(event.pointerId);
@@ -1574,17 +1606,20 @@ export function IPhoneMirrorWindow(props: IPhoneMirrorWindowProps): JSX.Element 
       activeCropInsets,
       calibrateViewportOffsetFromEvent,
       canControlLive,
+      clearTopBarHoverTimer,
       connectionKind,
       dispatchControl,
       effectiveRemote,
       isWsLive,
       resolveStagePoint,
       singleWindowMode,
+      topBarRevealed,
     ],
   );
 
   const handleRemotePointerMove = useCallback(
     (event: ReactPointerEvent<HTMLDivElement>) => {
+      event.stopPropagation();
       calibrateViewportOffsetFromEvent(event);
       if (event.buttons === 0) {
         resetRemotePointerState();
@@ -1593,26 +1628,38 @@ export function IPhoneMirrorWindow(props: IPhoneMirrorWindowProps): JSX.Element 
       if (!canControlLive || !effectiveRemote) return;
       if (!remotePointerDownRef.current || event.buttons <= 0) return;
       const { nx, ny } = resolveStagePoint(event.clientX, event.clientY);
-      pendingMoveRef.current = {
+      const nextMove = {
         nx,
         ny,
         buttons: event.buttons,
         ...(isWsLive ? {} : { crop: activeCropInsets }),
       };
-      if (moveRafRef.current) return;
-      moveRafRef.current = requestAnimationFrame(() => {
-        moveRafRef.current = 0;
-        const payload = pendingMoveRef.current;
-        pendingMoveRef.current = null;
-        if (!payload || !remotePointerDownRef.current || payload.buttons <= 0) return;
+      if (!moveRafRef.current) {
+        // Dispatch the leading frame immediately (0ms wait) and pace intra-frame bursts to display refresh
         void dispatchControl({
           type: "pointerMove",
-          nx: payload.nx,
-          ny: payload.ny,
-          buttons: payload.buttons,
-          ...(payload.crop ? { crop: payload.crop } : {}),
+          nx: nextMove.nx,
+          ny: nextMove.ny,
+          buttons: nextMove.buttons,
+          ...(nextMove.crop ? { crop: nextMove.crop } : {}),
         });
-      });
+        pendingMoveRef.current = null;
+        moveRafRef.current = requestAnimationFrame(() => {
+          moveRafRef.current = 0;
+          const payload = pendingMoveRef.current;
+          pendingMoveRef.current = null;
+          if (!payload || !remotePointerDownRef.current || payload.buttons <= 0) return;
+          void dispatchControl({
+            type: "pointerMove",
+            nx: payload.nx,
+            ny: payload.ny,
+            buttons: payload.buttons,
+            ...(payload.crop ? { crop: payload.crop } : {}),
+          });
+        });
+        return;
+      }
+      pendingMoveRef.current = nextMove;
     },
     [
       activeCropInsets,
@@ -1628,13 +1675,18 @@ export function IPhoneMirrorWindow(props: IPhoneMirrorWindowProps): JSX.Element 
 
   const handleRemotePointerUp = useCallback(
     (event: ReactPointerEvent<HTMLDivElement>) => {
-      calibrateViewportOffsetFromEvent(event);
+      event.stopPropagation();
       if (!canControlLive || !effectiveRemote) {
         resetRemotePointerState();
+        calibrateViewportOffsetFromEvent(event);
         return;
       }
-      if (!remotePointerDownRef.current) return;
+      if (!remotePointerDownRef.current) {
+        calibrateViewportOffsetFromEvent(event);
+        return;
+      }
       resetRemotePointerState();
+      calibrateViewportOffsetFromEvent(event);
       try {
         if (event.currentTarget.hasPointerCapture(event.pointerId)) {
           event.currentTarget.releasePointerCapture(event.pointerId);
@@ -1829,36 +1881,68 @@ export function IPhoneMirrorWindow(props: IPhoneMirrorWindowProps): JSX.Element 
     [canControlLive, dispatchControl, effectiveRemote],
   );
 
-  // Hover-only top overlay reveal tracking (zero layout shift, zero app-header obstruction)
+  // Non-passive wheel containment on `.os-iphone-mirror` shell so scrolling over topbar/bezel/paused screen never scrolls underlying BetterMe workspace
+  useEffect(() => {
+    if (!open) return;
+    const shellEl = windowRef.current;
+    if (!shellEl) return;
+    const onShellWheel = (event: WheelEvent) => {
+      event.stopPropagation();
+      const target = event.target as HTMLElement | null;
+      if (
+        !target?.closest(
+          ".os-phone-collector-wing, .os-iphone-continuity-panel, .os-iphone-android-panel, .os-iphone-usb-panel",
+        )
+      ) {
+        event.preventDefault();
+      }
+    };
+    shellEl.addEventListener("wheel", onShellWheel, { passive: false });
+    return () => {
+      shellEl.removeEventListener("wheel", onShellWheel);
+    };
+  }, [open]);
+
+  // Hover-only top overlay reveal tracking (zero layout shift, zero app-header obstruction, hover-intent guarded)
   const handleShellPointerDown = useCallback(
     (event: ReactPointerEvent<HTMLElement>) => {
-      calibrateViewportOffsetFromEvent(event);
+      event.stopPropagation();
+      clearTopBarHoverTimer();
+      calibrateViewportOffsetFromEvent(event, { forceImmediateCheck: true });
     },
-    [calibrateViewportOffsetFromEvent],
+    [calibrateViewportOffsetFromEvent, clearTopBarHoverTimer],
   );
 
   const handleShellPointerMove = useCallback(
     (event: ReactPointerEvent<HTMLElement>) => {
       calibrateViewportOffsetFromEvent(event);
-      if (!isConnected || dragging) return;
+      if (!isConnected || dragging || dragSessionRef.current?.moved) return;
+      // Never pop open the floating window titlebar while a phone touch/swipe or mouse button is active!
+      if (remotePointerDownRef.current || event.buttons !== 0) {
+        clearTopBarHoverTimer();
+        return;
+      }
       const el = windowRef.current;
       if (!el) return;
       const rect = el.getBoundingClientRect();
       const localY = event.clientY - rect.top;
-      if (!topBarRevealed && localY <= 26) {
+      if (!topBarRevealed && localY <= 30) {
+        clearTopBarHoverTimer();
         setTopBarRevealed(true);
-      } else if (topBarRevealed && localY > 76) {
+      } else if (topBarRevealed && localY > 74) {
+        clearTopBarHoverTimer();
         setTopBarRevealed(false);
       }
     },
-    [calibrateViewportOffsetFromEvent, dragging, isConnected, topBarRevealed],
+    [calibrateViewportOffsetFromEvent, clearTopBarHoverTimer, dragging, isConnected, topBarRevealed],
   );
 
   const handleShellPointerLeave = useCallback(() => {
+    clearTopBarHoverTimer();
     if (!dragging) {
       setTopBarRevealed(false);
     }
-  }, [dragging]);
+  }, [clearTopBarHoverTimer, dragging]);
 
   // Reset remote pointer state immediately on window blur, global pointer end, or tab hide
   useEffect(() => {
@@ -1885,16 +1969,19 @@ export function IPhoneMirrorWindow(props: IPhoneMirrorWindowProps): JSX.Element 
     };
   }, [isConnected, open, resetRemotePointerState, scheduleAnchorSync]);
 
-  // Window Topbar Dragging
+  // Window Topbar Dragging (Zero-React-render direct GPU CSS variable updates during 120Hz drag)
   const handleTopbarPointerDown = useCallback(
     (event: ReactPointerEvent<HTMLElement>) => {
+      event.stopPropagation();
+      clearTopBarHoverTimer();
       if (event.button !== 0) return;
       if ((event.target as HTMLElement | null)?.closest("button")) return;
       const el = windowRef.current;
       const winRect = el?.getBoundingClientRect();
       const parentRect = el?.parentElement?.getBoundingClientRect();
-      const origDx = userOffset?.dx ?? 0;
-      const origDy = userOffset?.dy ?? 0;
+      const currentOffset = liveOffsetRef.current ?? userOffset;
+      const origDx = currentOffset?.dx ?? 0;
+      const origDy = currentOffset?.dy ?? 0;
       const hasParent = Boolean(winRect && parentRect && parentRect.width > 0 && parentRect.height > 0);
       const minDx = hasParent ? Math.round(parentRect!.left + 10 - winRect!.left + origDx) : -1400;
       const maxDx = hasParent ? Math.round(parentRect!.right - 10 - winRect!.right + origDx) : 400;
@@ -1914,36 +2001,49 @@ export function IPhoneMirrorWindow(props: IPhoneMirrorWindowProps): JSX.Element 
         moved: false,
       };
     },
-    [userOffset],
+    [clearTopBarHoverTimer, userOffset],
   );
 
   const handleTopbarPointerMove = useCallback((event: ReactPointerEvent<HTMLElement>) => {
     const session = dragSessionRef.current;
     if (!session || session.pointerId !== event.pointerId) return;
+    event.stopPropagation();
     const dx = event.clientX - session.startX;
     const dy = event.clientY - session.startY;
+    const el = windowRef.current;
+    const nextDx = Math.round(Math.max(session.minDx, Math.min(session.maxDx, session.origDx + dx)));
+    const nextDy = Math.round(Math.max(session.minDy, Math.min(session.maxDy, session.origDy + dy)));
     if (!session.moved) {
       if (Math.hypot(dx, dy) <= 4) return;
       session.moved = true;
+      // Update liveOffsetRef BEFORE setDragging(true) so React's single drag-start re-render preserves exact --mirror-dx/--mirror-dy!
+      liveOffsetRef.current = { dx: nextDx, dy: nextDy };
+      el?.setAttribute("data-dragging", "true");
       setDragging(true);
       try {
         event.currentTarget.setPointerCapture(event.pointerId);
       } catch {
         /* Ignore */
       }
+    } else {
+      liveOffsetRef.current = { dx: nextDx, dy: nextDy };
     }
-    setUserOffset({
-      dx: Math.round(Math.max(session.minDx, Math.min(session.maxDx, session.origDx + dx))),
-      dy: Math.round(Math.max(session.minDy, Math.min(session.maxDy, session.origDy + dy))),
-    });
+    event.preventDefault();
+    if (el) {
+      el.style.setProperty("--mirror-dx", `${nextDx}px`);
+      el.style.setProperty("--mirror-dy", `${nextDy}px`);
+      el.setAttribute("data-user-placed", "true");
+    }
   }, []);
 
   const handleTopbarPointerUp = useCallback(
     (event: ReactPointerEvent<HTMLElement>) => {
-      calibrateViewportOffsetFromEvent(event);
+      event.stopPropagation();
       const session = dragSessionRef.current;
       if (!session || session.pointerId !== event.pointerId) return;
       dragSessionRef.current = null;
+      const el = windowRef.current;
+      el?.removeAttribute("data-dragging");
       if (session.moved) {
         try {
           if (event.currentTarget.hasPointerCapture(event.pointerId)) {
@@ -1952,7 +2052,13 @@ export function IPhoneMirrorWindow(props: IPhoneMirrorWindowProps): JSX.Element 
         } catch {
           /* Ignore */
         }
+        if (liveOffsetRef.current) {
+          setUserOffset(liveOffsetRef.current);
+        }
+        calibrateViewportOffsetFromEvent(event, { forceImmediateCheck: true });
         scheduleAnchorSync();
+      } else {
+        calibrateViewportOffsetFromEvent(event);
       }
       setDragging(false);
     },
@@ -1960,6 +2066,13 @@ export function IPhoneMirrorWindow(props: IPhoneMirrorWindowProps): JSX.Element 
   );
 
   const resetMirrorPosition = useCallback(() => {
+    liveOffsetRef.current = null;
+    const el = windowRef.current;
+    if (el) {
+      el.style.removeProperty("--mirror-dx");
+      el.style.removeProperty("--mirror-dy");
+      el.removeAttribute("data-user-placed");
+    }
     setUserOffset(null);
     scheduleAnchorSync();
   }, [scheduleAnchorSync]);
@@ -2074,13 +2187,14 @@ export function IPhoneMirrorWindow(props: IPhoneMirrorWindowProps): JSX.Element 
   const axDenied = envStatus.permissions.accessibility === "denied" || accessibilityPromptNeeded;
   const scaleTag = scalePreset === "compact" ? t("小", "S") : scalePreset === "large" ? t("大", "L") : t("标", "M");
 
+  const effectiveOffset = liveOffsetRef.current ?? userOffset;
   const shellStyle: CSSProperties = {
     "--mirror-width": `${mirrorBoxDims.width}px`,
     "--mirror-height": `${mirrorBoxDims.height}px`,
-    ...(userOffset
+    ...(effectiveOffset
       ? {
-          "--mirror-dx": `${userOffset.dx}px`,
-          "--mirror-dy": `${userOffset.dy}px`,
+          "--mirror-dx": `${effectiveOffset.dx}px`,
+          "--mirror-dy": `${effectiveOffset.dy}px`,
         }
       : {}),
   } as CSSProperties;
@@ -2090,7 +2204,7 @@ export function IPhoneMirrorWindow(props: IPhoneMirrorWindowProps): JSX.Element 
       ref={windowRef}
       className="os-iphone-mirror no-print"
       data-dragging={dragging ? "true" : undefined}
-      data-user-placed={userOffset ? "true" : undefined}
+      data-user-placed={effectiveOffset ? "true" : undefined}
       data-connected={isConnected ? "true" : undefined}
       data-live-source={liveSource}
       data-remote-active={effectiveRemote && canControlLive ? "true" : undefined}
@@ -2103,12 +2217,22 @@ export function IPhoneMirrorWindow(props: IPhoneMirrorWindowProps): JSX.Element 
       onPointerDown={handleShellPointerDown}
       onPointerMove={handleShellPointerMove}
       onPointerLeave={handleShellPointerLeave}
+      onMouseDown={(event) => event.stopPropagation()}
+      onDoubleClick={(event) => event.stopPropagation()}
+      onDragStart={(event) => {
+        event.preventDefault();
+        event.stopPropagation();
+      }}
     >
       {isConnected && collectorOpen && (
         <PhoneUseCollectorDrawer
           open={collectorOpen}
           anchorRef={windowRef}
           anchorLayoutKey={`${scalePreset}-${userOffset?.dx ?? 0}-${userOffset?.dy ?? 0}`}
+          onDragPointerDown={handleTopbarPointerDown}
+          onDragPointerMove={handleTopbarPointerMove}
+          onDragPointerUp={handleTopbarPointerUp}
+          onResetPosition={resetMirrorPosition}
           onClose={() => setCollectorOpen(false)}
           onNavigate={onNavigate}
         />
@@ -2156,18 +2280,16 @@ export function IPhoneMirrorWindow(props: IPhoneMirrorWindowProps): JSX.Element 
           className="os-iphone-top-zone"
           data-pinned={!isConnected || dragging ? "true" : undefined}
           data-revealed={topBarRevealed ? "true" : undefined}
+          onPointerDown={handleTopbarPointerDown}
+          onPointerMove={handleTopbarPointerMove}
+          onPointerUp={handleTopbarPointerUp}
+          onPointerCancel={handleTopbarPointerUp}
+          onDoubleClick={(e) => {
+            if ((e.target as HTMLElement | null)?.closest("button")) return;
+            resetMirrorPosition();
+          }}
         >
-          <header
-            className="os-iphone-topbar"
-            onPointerDown={handleTopbarPointerDown}
-            onPointerMove={handleTopbarPointerMove}
-            onPointerUp={handleTopbarPointerUp}
-            onPointerCancel={handleTopbarPointerUp}
-            onDoubleClick={(e) => {
-              if ((e.target as HTMLElement | null)?.closest("button")) return;
-              resetMirrorPosition();
-            }}
-          >
+          <header className="os-iphone-topbar">
             <div className="os-iphone-topbar-row">
               <div className="os-iphone-traffic">
                 <button

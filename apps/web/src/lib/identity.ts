@@ -8,17 +8,43 @@ export type BetterMePrincipal = z.infer<typeof Principal>;
 let principal: BetterMePrincipal | undefined;
 let epoch = 0;
 let lifetime = new AbortController();
+
+const identityFetchIds = new WeakMap<object, number>();
+let nextIdentityFetchId = 1;
+function getFetchTag(fn: unknown): number {
+  if (!fn || (typeof fn !== "function" && typeof fn !== "object")) return 0;
+  let id = identityFetchIds.get(fn as object);
+  if (!id) {
+    id = nextIdentityFetchId++;
+    identityFetchIds.set(fn as object, id);
+  }
+  return id;
+}
+
+const identityGetInFlight = new Map<string, Promise<unknown>>();
+const identityGetCache = new Map<string, { value: unknown; expiresAt: number }>();
+const summaryGetInFlight = new Map<string, Promise<{ status: number; statusText: string; headers: [string, string][]; bodyText: string }>>();
+const summaryGetCache = new Map<string, { value: { status: number; statusText: string; headers: [string, string][]; bodyText: string }; expiresAt: number }>();
+
+function clearIdentityReadCaches() {
+  identityGetInFlight.clear();
+  identityGetCache.clear();
+  summaryGetInFlight.clear();
+  summaryGetCache.clear();
+}
+
 export class IdentityBoundaryError extends Error {
   constructor() { super("BetterMe 身份已失效或已在另一窗口切换。本页草稿仍保留，请重新登录原账号；未发送到其他账号或计费通道。"); this.name = "IdentityBoundaryError"; }
 }
 export function currentPrincipal() { return principal; }
 export function activatePrincipal(next: BetterMePrincipal | undefined) {
   lifetime.abort(); lifetime = new AbortController(); epoch++;
+  clearIdentityReadCaches();
   principal = next ? Principal.parse(next) : undefined;
   activateStorageOwner(principal?.id);
 }
 /** Lock transports without changing storage scope while the old App still has pending cleanup. */
-export function invalidateIdentity() { lifetime.abort(); epoch++; }
+export function invalidateIdentity() { lifetime.abort(); epoch++; clearIdentityReadCaches(); }
 export function agentOrigin() {
   return readRuntimeConnection()?.origin ?? (typeof window === "undefined" ? "http://127.0.0.1:5179" : window.location.origin);
 }
@@ -33,8 +59,7 @@ function transportHeaders(): Record<string, string> {
 export class IdentityRequestError extends Error {
   constructor(readonly code: string, message: string) { super(message); this.name = "IdentityRequestError"; }
 }
-/** Cookie is HttpOnly. Expected owner is a race guard, not an authentication credential. */
-export async function identityRequest(route: string, body?: unknown) {
+async function identityRequestUncached(route: string, body?: unknown) {
   const response = await fetch(`${agentOrigin()}/api/v1/agent/identity/${route}`, {
     method: body === undefined ? "GET" : "POST", credentials: "include", cache: "no-store",
     headers: { ...transportHeaders(), "Content-Type": "application/json", ...(principal ? { "X-BetterMe-Owner": principal.id } : {}) },
@@ -58,11 +83,138 @@ export async function identityRequest(route: string, body?: unknown) {
   }
   return z.object({ principal: Principal.nullable().optional() }).passthrough().parse(payload);
 }
+
+/** Cookie is HttpOnly. Expected owner is a race guard, not an authentication credential. */
+export async function identityRequest(route: string, body?: unknown) {
+  if (body !== undefined) {
+    clearIdentityReadCaches();
+    return identityRequestUncached(route, body);
+  }
+  if (route.includes("refresh=1")) {
+    identityGetCache.clear();
+    return identityRequestUncached(route);
+  }
+  const cacheKey = `${epoch}|${principal?.id ?? "anon"}|${getFetchTag(globalThis.fetch)}|${agentOrigin()}|${route}`;
+  const ttlMs = route === "providers" || route === "account" ? 3_000 : 0;
+  if (ttlMs > 0) {
+    const cached = identityGetCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return structuredClone(cached.value) as Awaited<ReturnType<typeof identityRequestUncached>>;
+    }
+  }
+  const pending = identityGetInFlight.get(cacheKey);
+  if (pending) {
+    return structuredClone(await pending) as Awaited<ReturnType<typeof identityRequestUncached>>;
+  }
+  const requestPromise = identityRequestUncached(route)
+    .then(result => {
+      if (ttlMs > 0) {
+        identityGetCache.set(cacheKey, { value: structuredClone(result), expiresAt: Date.now() + ttlMs });
+      }
+      return result;
+    })
+    .finally(() => {
+      if (identityGetInFlight.get(cacheKey) === requestPromise) {
+        identityGetInFlight.delete(cacheKey);
+      }
+    });
+  identityGetInFlight.set(cacheKey, requestPromise);
+  return structuredClone(await requestPromise) as Awaited<ReturnType<typeof identityRequestUncached>>;
+}
 /** All private Agent transports cross this seam, including SSE and injected test transports. */
 export async function ownedFetch(input: RequestInfo | URL, init: RequestInit = {}, fetcher: typeof fetch = fetch): Promise<Response> {
   const assertIdentity = captureIdentity();
   assertIdentity();
   const owner = principal, version = epoch, signal = lifetime.signal;
+  const method = (init.method ?? "GET").toUpperCase();
+  const urlString = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+  const isDefaultFetch = fetcher === globalThis.fetch;
+  if (isDefaultFetch && method !== "GET" && urlString.includes("/api/v1/agent/tasks")) {
+    summaryGetCache.clear();
+    summaryGetInFlight.clear();
+  }
+  const isCoalescedTasksGet =
+    isDefaultFetch &&
+    method === "GET" &&
+    (urlString.endsWith("/api/v1/agent/tasks/summary") ||
+      urlString.endsWith("/api/v1/agent/tasks") ||
+      urlString.endsWith("/api/v1/agent/tasks/tools"));
+  if (isCoalescedTasksGet) {
+    if (init.signal?.aborted) {
+      throw init.signal.reason ?? new DOMException("The operation was aborted.", "AbortError");
+    }
+    const cacheTtlMs = urlString.endsWith("/api/v1/agent/tasks/summary") ? 2_000 : 1_500;
+    const summaryKey = `${version}|${owner?.id ?? "anon"}|${getFetchTag(fetcher)}|${urlString}`;
+    const hit = summaryGetCache.get(summaryKey);
+    const guardCached = (snap: { status: number; statusText: string; headers: [string, string][]; bodyText: string }) => {
+      const synthetic = new Response(snap.bodyText, { status: snap.status, statusText: snap.statusText, headers: snap.headers });
+      const guard = (value: Response): Response => new Proxy(value, { get(target, property) {
+        if (property === "clone") return () => { assertIdentity(); return guard(target.clone()); };
+        if (["json", "text", "arrayBuffer", "blob", "formData"].includes(String(property))) return async () => {
+          assertIdentity();
+          try { return await (target[property as "json"] as () => Promise<unknown>).call(target); }
+          finally { assertIdentity(); }
+        };
+        const propVal: unknown = Reflect.get(target, property, target);
+        return typeof propVal === "function" ? propVal.bind(target) : propVal;
+      } });
+      return guard(synthetic);
+    };
+    if (hit && hit.expiresAt > Date.now()) {
+      return guardCached(hit.value);
+    }
+    let shared = summaryGetInFlight.get(summaryKey);
+    if (!shared) {
+      const headers = new Headers(init.headers);
+      if (owner) headers.set("X-BetterMe-Owner", owner.id);
+      shared = (async () => {
+        const res = await fetcher(input, { headers, credentials: "include", cache: "no-store", signal });
+        if (version !== epoch) {
+          void res.body?.cancel().catch(() => undefined);
+          throw new IdentityBoundaryError();
+        }
+        const bodyText = await res.text();
+        const snap = {
+          status: res.status,
+          statusText: res.statusText,
+          headers: Array.from(res.headers.entries()),
+          bodyText,
+        };
+        if (res.ok && version === epoch) {
+          summaryGetCache.set(summaryKey, { value: snap, expiresAt: Date.now() + cacheTtlMs });
+        }
+        return snap;
+      })().finally(() => {
+        if (summaryGetInFlight.get(summaryKey) === shared) {
+          summaryGetInFlight.delete(summaryKey);
+        }
+      });
+      void shared.catch(() => undefined);
+      summaryGetInFlight.set(summaryKey, shared);
+    }
+    const snap = init.signal
+      ? await new Promise<Awaited<typeof shared>>((resolve, reject) => {
+          const onAbort = () => reject(init.signal!.reason ?? new DOMException("The operation was aborted.", "AbortError"));
+          init.signal!.addEventListener("abort", onAbort, { once: true });
+          shared!.then(
+            val => { init.signal!.removeEventListener("abort", onAbort); resolve(val); },
+            err => { init.signal!.removeEventListener("abort", onAbort); reject(err); },
+          );
+        })
+      : await shared;
+    if (version !== epoch) throw new IdentityBoundaryError();
+    if (owner && (snap.status === 401 || snap.status === 409)) {
+      let payload: unknown;
+      try { payload = JSON.parse(snap.bodyText); } catch { payload = undefined; }
+      assertIdentity();
+      if (payload && typeof payload === "object" && "error" in payload && ["identity_required", "identity_changed"].includes(String(payload.error))) {
+        invalidateIdentity();
+        if (typeof window !== "undefined") window.dispatchEvent(new Event("betterme:identity-expired"));
+        throw new IdentityBoundaryError();
+      }
+    }
+    return guardCached(snap);
+  }
   const headers = new Headers(init.headers);
   if (owner) headers.set("X-BetterMe-Owner", owner.id);
   let response: Response;

@@ -62,7 +62,7 @@ function SecondsField({ label, valueMs, min, max, onCommit }: SecondsFieldProps)
         />
         <span>{t("秒", "seconds")}</span>
       </span>
-      <small>{min}–{max} {t(" 秒，回车或离开后应用", "seconds; press Enter or leave to apply")}</small>
+      <small>{min}–{max} {t("秒，回车或离开后应用", "seconds; press Enter or leave to apply")}</small>
     </label>
   );
 }

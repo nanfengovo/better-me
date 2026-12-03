@@ -4,21 +4,30 @@
   align-items: center;
   gap: 5px;
   height: 28px;
-  padding: 0 9px;
+  padding: 0 10px;
   border: 1px solid var(--ui-border);
   border-radius: 9999px;
-  background: color-mix(in srgb, var(--ui-surface) 84%, transparent);
+  background: color-mix(in srgb, var(--ui-surface) 90%, var(--ui-surface-raised));
   color: var(--ui-text-secondary);
   font-size: 11.5px;
-  font-weight: 540;
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
   cursor: pointer;
-  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, transform 120ms cubic-bezier(0.23, 1, 0.32, 1);
+  box-shadow: var(--bm-highlight-top), 0 1px 2px rgba(15, 23, 42, 0.04);
+  transition:
+    background-color 140ms cubic-bezier(0.23, 1, 0.32, 1),
+    border-color 140ms cubic-bezier(0.23, 1, 0.32, 1),
+    color 140ms cubic-bezier(0.23, 1, 0.32, 1),
+    transform 120ms cubic-bezier(0.23, 1, 0.32, 1);
 }
-.save-status-trigger:hover, .save-status-trigger[aria-expanded="true"] {
-  background: var(--ui-hover);
-  border-color: var(--ui-border-strong);
-  color: var(--ui-text);
+.save-status-trigger:active:not(:disabled) {
+  transform: scale(0.98);
+}
+.save-status-trigger[aria-expanded="true"] {
+  background: var(--studio-pill-bg, var(--ui-hover));
+  border-color: var(--studio-pill-border, var(--ui-border-strong));
+  color: var(--studio-pill-text, var(--ui-text));
 }
 .save-status-chevron {
   flex-shrink: 0;
@@ -89,10 +98,19 @@
   cursor: pointer;
   border-radius: 9999px 0 0 9999px;
   color: var(--ui-text-secondary);
+  transition:
+    background-color 140ms cubic-bezier(0.23, 1, 0.32, 1),
+    color 140ms cubic-bezier(0.23, 1, 0.32, 1),
+    transform 120ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+.autosave-switch:active:not(:disabled),
+.autosave-settings-button:active:not(:disabled),
+.autosave-close:active:not(:disabled),
+.autosave-compact-actions button:active:not(:disabled) {
+  transform: scale(0.98);
 }
 .autosave-switch small { color: var(--ui-text-muted); font-size: 10px; }
 .autosave-switch.is-on small { color: var(--ui-accent); }
-.autosave-switch:hover, .autosave-settings-button:hover { background: var(--ui-hover); color: var(--ui-text); }
 .autosave-switch-track {
   display: flex;
   align-items: center;
@@ -102,7 +120,7 @@
   padding: 2px;
   border-radius: 9999px;
   background: var(--ui-border-strong);
-  transition: background .15s;
+  transition: background-color 150ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 .autosave-switch-track>span {
   display: grid;
@@ -113,7 +131,7 @@
   background: #ffffff;
   color: var(--ui-action);
   box-shadow: 0 1px 2px rgba(15, 23, 42, 0.22);
-  transition: transform .15s;
+  transition: transform 150ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 .autosave-switch.is-on .autosave-switch-track { background: var(--ui-action); }
 .autosave-switch.is-on .autosave-switch-track>span { transform: translateX(11px); }
@@ -128,8 +146,12 @@
   border-radius: 0 9999px 9999px 0;
   color: var(--ui-text-muted);
   cursor: pointer;
+  transition:
+    background-color 140ms cubic-bezier(0.23, 1, 0.32, 1),
+    color 140ms cubic-bezier(0.23, 1, 0.32, 1),
+    transform 120ms cubic-bezier(0.23, 1, 0.32, 1);
 }
-.autosave-settings-button>svg:last-child { transition: transform .15s; }
+.autosave-settings-button>svg:last-child { transition: transform 160ms cubic-bezier(0.23, 1, 0.32, 1); }
 .autosave-settings-button>svg.is-open { transform: rotate(180deg); }
 .autosave-now:disabled { opacity: .55; cursor: wait; }
 .autosave-controls button:focus-visible, .autosave-controls input:focus-visible, .autosave-controls select:focus-visible { outline: 2px solid var(--ui-focus); outline-offset: 2px; }
@@ -141,9 +163,9 @@
   width: 332px;
   max-width: calc(100vw - 32px);
   padding: 16px 18px;
-  border: 1px solid color-mix(in srgb, var(--ui-border-strong) 82%, rgba(255, 255, 255, 0.45));
+  border: 1px solid color-mix(in srgb, var(--ui-border-strong) 82%, var(--ui-border));
   border-radius: 16px;
-  background: color-mix(in srgb, var(--ui-surface) 94%, transparent);
+  background: color-mix(in srgb, var(--ui-surface) 95%, transparent);
   -webkit-backdrop-filter: blur(26px) saturate(1.65);
   backdrop-filter: blur(26px) saturate(1.65);
   box-shadow: var(--bm-highlight-top), var(--bm-shadow-float, var(--ui-shadow));
@@ -151,6 +173,10 @@
   white-space: normal;
   transform-origin: top left;
   animation: autosave-popover-in 175ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+html[data-theme="dark"] .autosave-popover {
+  background: color-mix(in srgb, var(--ui-surface-raised) 95%, transparent);
+  border-color: color-mix(in srgb, var(--ui-border-strong) 65%, rgba(255, 255, 255, 0.14));
 }
 .autosave-popover[data-state="closing"] {
   pointer-events: none;
@@ -167,8 +193,20 @@
 .autosave-popover-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; margin-bottom: 14px; }
 .autosave-eyebrow { display: block; color: var(--ui-accent); font-size: 10px; font-weight: 600; letter-spacing: .06em; margin-bottom: 3px; }
 .autosave-popover h2 { margin: 0; font-size: 15px; font-weight: 650; color: var(--ui-text); }
-.autosave-close { display: grid; place-items: center; width: 26px; height: 26px; flex-shrink: 0; border-radius: 9999px; color: var(--ui-text-muted); cursor: pointer; }
-.autosave-close:hover { background: var(--ui-hover); color: var(--ui-text); }
+.autosave-close {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  flex-shrink: 0;
+  border-radius: 9999px;
+  color: var(--ui-text-muted);
+  cursor: pointer;
+  transition:
+    background-color 140ms cubic-bezier(0.23, 1, 0.32, 1),
+    color 140ms cubic-bezier(0.23, 1, 0.32, 1),
+    transform 120ms cubic-bezier(0.23, 1, 0.32, 1);
+}
 .autosave-compact-actions { display: flex; align-items: center; gap: 6px; margin-bottom: 12px; }
 .autosave-compact-actions button {
   flex: 1;
@@ -185,13 +223,34 @@
   font-size: 11.5px;
   font-weight: 560;
   cursor: pointer;
+  transition:
+    background-color 140ms cubic-bezier(0.23, 1, 0.32, 1),
+    border-color 140ms cubic-bezier(0.23, 1, 0.32, 1),
+    color 140ms cubic-bezier(0.23, 1, 0.32, 1),
+    transform 120ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 .autosave-compact-actions button[aria-checked="true"] {
-  background: var(--bm-nav-pill-active-bg, var(--ui-accent-soft));
-  color: var(--bm-nav-pill-active-text, var(--ui-accent));
-  border-color: color-mix(in srgb, var(--bm-nav-pill-active-text, var(--ui-accent)) 28%, transparent);
+  background: var(--studio-pill-bg, var(--ui-accent-soft));
+  color: var(--studio-pill-text, var(--ui-accent));
+  border-color: var(--studio-pill-border, color-mix(in srgb, var(--ui-accent) 28%, transparent));
 }
-.autosave-compact-actions button:hover:not(:disabled) { background: var(--ui-hover); border-color: var(--ui-border-strong); }
+@media (hover: hover) and (pointer: fine) {
+  .save-status-trigger:hover:not(:disabled):not([aria-expanded="true"]) {
+    background: var(--ui-hover);
+    border-color: var(--ui-border-strong);
+    color: var(--ui-text);
+  }
+  .autosave-switch:hover:not(:disabled),
+  .autosave-settings-button:hover:not(:disabled),
+  .autosave-close:hover:not(:disabled) {
+    background: var(--ui-hover);
+    color: var(--ui-text);
+  }
+  .autosave-compact-actions button:hover:not(:disabled):not([aria-checked="true"]) {
+    background: var(--ui-hover);
+    border-color: var(--ui-border-strong);
+  }
+}
 .autosave-setting-field { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 8px; margin: 11px 0; font-size: 11.5px; color: var(--ui-text-secondary); }
 .autosave-setting-field select { min-width: 128px; padding: 6px 24px 6px 9px; border: 1px solid var(--ui-border); border-radius: 8px; background: var(--ui-input); color: var(--ui-text); font-size: 11.5px; cursor: pointer; }
 .autosave-seconds-input { display: flex; align-items: center; gap: 6px; color: var(--ui-text-muted); font-size: 11px; }
@@ -203,18 +262,21 @@
 .autosave-paused, .autosave-preference-error { margin: 10px 0 0; padding: 7px 10px; border-radius: 8px; background: var(--ui-surface-soft); color: var(--ui-text-secondary); font-size: 10.5px; line-height: 1.6; }
 .autosave-preference-error { background: var(--ui-warning-soft); color: var(--ui-warning); }
 @media(max-width:1200px) { .autosave-switch small { display: none; } }
-@media(max-width:620px) {
+@media(max-width:640px) {
   .autosave-controls { gap: 5px; }
-  .autosave-switch { min-height: 30px; padding: 5px 7px; gap: 5px; font-size: 10.5px; }
-  .autosave-settings-button { min-width: 29px; padding: 5px 4px; }
-  .autosave-now { min-height: 30px; padding: 5px 8px; }
+  .autosave-switch { min-height: 34px; padding: 5px 8px; gap: 5px; font-size: 11px; }
+  .autosave-settings-button { min-width: 34px; padding: 5px 6px; }
+  .autosave-now { min-height: 34px; padding: 5px 8px; }
   .autosave-now>span { display: none; }
-  .autosave-popover { position: fixed; top: 66px; left: 70px; right: 12px; width: auto; max-width: none; padding: 14px; }
-  .autosave-setting-field { gap: 6px; font-size: 10.5px; }
-  .autosave-setting-field select { min-width: 116px; max-width: 145px; font-size: 10.5px; }
+  .autosave-popover { position: fixed; top: 64px; left: 12px; right: 12px; width: auto; max-width: calc(100vw - 24px); max-height: calc(100dvh - 140px); overflow-y: auto; padding: 14px; }
+  .autosave-close { width: 36px; height: 36px; }
+  .autosave-compact-actions button { min-height: 40px; height: auto; }
+  .autosave-setting-field { grid-template-columns: minmax(0, 1fr); gap: 6px; font-size: 12px; }
+  .autosave-setting-field select { min-width: 0; max-width: none; width: 100%; min-height: 40px; font-size: 16px; }
+  .autosave-seconds-input input { min-height: 40px; font-size: 16px; }
   .autosave-popover-heading { margin-bottom: 12px; }
 }
-@media(max-width:360px) { .autosave-popover { left: 12px; } .autosave-setting-field select { min-width: 108px; } }
+@media(max-width:360px) { .autosave-popover { left: 10px; right: 10px; } }
 @media (prefers-reduced-motion: reduce) {
   .autosave-popover,
   .save-status-chevron {

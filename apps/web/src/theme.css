@@ -104,7 +104,7 @@
   html[data-theme="dark"] ::-webkit-scrollbar-thumb { background:var(--ui-border-strong); }
   html[data-theme="dark"] ::-webkit-scrollbar-thumb:hover { background:var(--ui-text-muted); }
   /* The tour paints its own SVG shade with a clear spotlight cutout; Liquid Glass shell popovers own their refractive surfaces. */
-  html[data-theme="dark"] :is(dialog,[role="dialog"]):not(.first-run-guide):not(.os-control-center):not(.bm-cmd-dialog):not(.os-window-opacity-popover) { color:var(--ui-text); background:var(--ui-surface); border-color:var(--ui-border); box-shadow:var(--ui-shadow); }
+  html[data-theme="dark"] :is(dialog,[role="dialog"]):not(.first-run-guide):not(.os-control-center):not(.bm-cmd-dialog):not(.os-window-opacity-popover):not(.star-hud) { color:var(--ui-text); background:var(--ui-surface); border-color:var(--ui-border); box-shadow:var(--ui-shadow); }
   html[data-theme="dark"] dialog:not(.first-run-guide)::backdrop { background:#040812b8; }
 
   /* Original workbench surfaces and text. These class names never occur in paper. */
@@ -580,6 +580,64 @@ html:is([data-reduce-motion="true"],[data-reduced-motion="true"]) .ai-config-mod
 .ai-config-modal .model-probe-prompt summary { cursor:pointer; }
 .ai-config-modal .model-probe-prompt pre { margin-top:8px; padding:10px; border-radius:10px; background:var(--ui-surface); white-space:pre-wrap; overflow-wrap:anywhere; font-size:11px; }
 .ai-config-modal .agent-companion-run :is(.agent-output-text,.agent-companion-run-error) { overflow-wrap:anywhere; }
+.ai-config-modal .agent-companion-run-error {
+  margin:10px 0;
+  padding:11px 13px;
+  border-radius:11px;
+  border:1px solid color-mix(in srgb, #e11d48 28%, var(--ui-border));
+  background:color-mix(in srgb, #f43f5e 7%, var(--ui-surface));
+  color:#9f1239;
+  font-size:12px;
+  line-height:1.55;
+}
+html[data-theme="dark"] .ai-config-modal .agent-companion-run-error {
+  border-color:rgba(251, 113, 133, 0.3);
+  background:rgba(244, 63, 94, 0.11);
+  color:#fecdd3;
+}
+.ai-config-modal .agent-companion-run-error-head {
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+  margin-bottom:4px;
+}
+.ai-config-modal .agent-companion-run-error-head strong {
+  font-size:12.5px;
+  font-weight:650;
+}
+.ai-config-modal .agent-companion-run-error-code {
+  padding:1px 6px;
+  border-radius:6px;
+  font-family:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size:10.5px;
+  background:color-mix(in srgb, currentColor 11%, transparent);
+  opacity:0.85;
+}
+.ai-config-modal .agent-companion-run-error p { margin:0; line-height:1.6; }
+.ai-config-modal .agent-companion-run-status {
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+  margin:8px 0 4px;
+  font-size:12px;
+  color:var(--ui-text-secondary);
+}
+.ai-config-modal .agent-companion-run-status[data-status="failed"] > span {
+  color:#be123c;
+  font-weight:600;
+}
+html[data-theme="dark"] .ai-config-modal .agent-companion-run-status[data-status="failed"] > span {
+  color:#fda4af;
+}
+.ai-config-modal .agent-companion-run-status[data-status="awaiting_answer"] > span {
+  color:#059669;
+  font-weight:600;
+}
+html[data-theme="dark"] .ai-config-modal .agent-companion-run-status[data-status="awaiting_answer"] > span {
+  color:#6ee7b7;
+}
 .ai-config-modal .agent-companion-run-actions button:focus-visible,.ai-config-modal .model-probe-prompt summary:focus-visible { outline:2px solid var(--color-accent); outline-offset:3px; }
 @media(hover:hover) and (pointer:fine) { .ai-config-modal .agent-companion-run-actions button:hover:not(:disabled) { border-color:var(--color-accent); background:var(--ui-surface-raised); } }
 @media(max-width:600px) { .ai-config-modal .agent-companion-run-actions button { min-height:44px; } }

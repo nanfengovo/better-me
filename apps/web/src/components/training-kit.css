@@ -561,6 +561,74 @@ html[data-theme] .training-kit .training-primary:hover:not(:disabled) {
   line-height: 1.75;
 }
 
+@media (max-width: 767px) {
+  .training-kit :is(input:not([type="checkbox"]):not([type="radio"]), textarea, select) {
+    font-size: 16px !important;
+    min-height: 44px;
+  }
+}
+
+@media (max-width: 680px) {
+  .training-kit,
+  html[data-theme] .training-kit {
+    margin: 12px 0;
+    padding: 16px;
+    border-radius: 20px;
+    gap: 12px;
+  }
+  .training-kit header.training-kit-header {
+    padding: 14px;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 10px;
+  }
+  .training-kit h2 {
+    font-size: 19px;
+  }
+  .training-kit button,
+  .training-kit .training-primary,
+  html[data-theme] .training-kit .training-primary,
+  .training-kit details > summary,
+  .training-demos > summary {
+    min-height: 44px;
+    height: auto;
+    padding: 8px 14px;
+    max-width: 100%;
+    white-space: normal;
+    line-height: 1.35;
+  }
+  .training-data {
+    padding: 12px 14px 12px 22px !important;
+  }
+  .training-order li {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+  .training-order li button {
+    min-height: 40px;
+    min-width: 40px;
+    padding: 6px 10px;
+  }
+  .training-action-picker > div {
+    flex-direction: column;
+  }
+  .training-action-picker label {
+    flex: 1 1 auto;
+    width: 100%;
+  }
+}
+
+@media (pointer: coarse) {
+  .training-kit button,
+  .training-kit .training-primary,
+  .training-kit details > summary,
+  .training-demos > summary {
+    min-height: 44px;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .training-kit header.training-kit-header::after,
   .training-kit button.bm-spotlight-card::after,
