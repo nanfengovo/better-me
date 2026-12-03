@@ -1,5 +1,12 @@
 # Progress
 
+## Gemini 4 Neon Agent 团队编排配置（`@0xMovez` 8 步方案） · 2026-12-03
+
+- [x] **安装并验证 `gemini-api` CLI（Step 06）**：安装 `gemini-api v0.5.1` 至 `~/.local/bin/gemini-api`，保留订阅 / Orchestrator 默认配置并通过 `--dry-run` 校验。
+- [x] **补齐全局模型与思考档位规则（Step 02 / 04 / 05）**：在 `~/.gemini/config/rules/model-routing.md` 新增 `Orchestrator · Gemini 4 Neon High`、`medium/high/xhigh` 档位约束与 `/swarm` 异构 `@verifier` 编排规则。
+- [x] **部署 4 类定制子代理（Step 03 / 08）**：在 `.agents/agents/` 与 `~/.gemini/config/agents/` 建立 `verifier.md`、`planner.md`、`implementer.md`、`motion-designer.md`。
+- [x] **升级 `AGENTS.md` 与 `neon-team-playbook` 技能（Step 03 / 04 / 06 / 07 / 08）**：升级仓库 `AGENTS.md` 与 `~/.codex/AGENTS.md`，并在 `.agents/skills/neon-team-playbook/SKILL.md` 与 `~/.gemini/config/skills/neon-team-playbook/SKILL.md` 沉淀 9 条模板提示词、CLI 食谱与 ADK 2.0 `Workflow` 样板。
+
 ## 全栈第三轮性能优化（Atlas 交互、HUD 窗口化、后端遥测与 SQLite 降耗） · 2026-12-03
 
 - [x] **地图交互零样式失效（`map-performance.ts` / `MapLibrePrototype.tsx`）**：原位改写坐标 HUD `Text.data`、`moveend` 结算 `ScaleControl` 与 `ResizeObserver` 缓存尺寸，10s 交互实测长任务 `68 -> 8`、TBT `797ms -> 62ms`、FPS `41.2 -> 56.3`、P95 帧时 `66.6ms -> 16.8ms`。
