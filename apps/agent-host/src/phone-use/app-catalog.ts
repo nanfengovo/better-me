@@ -43,7 +43,7 @@ export const PHONE_APP_CATALOG: Readonly<Record<PhonePlatform, PhoneAppCatalogEn
     androidPackages: ["com.job.android"],
     spotlightQueries: ["前程无忧", "51Job"],
     asciiSpotlightQuery: "51job",
-    iconRegex: /前程无忧|51\s*job/i,
+    iconRegex: /前程无忧|51\s*j[o0]b/i,
     jobTabs: ["职位", "首页"],
     wrongTabs: ["消息", "我的", "社区"],
     searchPlaceholders: ["搜索职位", "搜索公司", "请输入关键词", "搜索"],
@@ -73,7 +73,7 @@ export const PHONE_APP_CATALOG: Readonly<Record<PhonePlatform, PhoneAppCatalogEn
     androidPackages: ["com.linkedin.android", "com.linkedin.android.injobs"],
     spotlightQueries: ["LinkedIn", "领英"],
     asciiSpotlightQuery: "linkedin",
-    iconRegex: /linked\s*in|领英/iu,
+    iconRegex: /linked\s*[il1]n|领英/iu,
     jobTabs: ["Jobs", "职位"],
     wrongTabs: [
       "Home",

@@ -247,16 +247,26 @@ export class IdentityService {
   }
   /** Checks whether the owner is authorized to mutate installation-wide pricing overrides. */
   async isPricingAdmin(ownerId: string, configuredAdminsEnv?: string): Promise<boolean> {
-    return this.transaction(state => {
-      const user = state.users.find(item => item.id === ownerId);
+    const evaluate = (user: z.infer<typeof User> | undefined, users: readonly z.infer<typeof User>[]): boolean => {
       if (!user) return false;
       const allowlist = configuredAdminsEnv?.split(",").map(s => s.trim()).filter(Boolean);
       if (allowlist && allowlist.length > 0) {
         return allowlist.includes(user.id) || allowlist.includes(user.username);
       }
       // Default: single-user local/desktop or first registered installation owner is admin.
-      return state.users.length <= 1 || state.users[0]?.id === ownerId;
-    }, { write: false });
+      return users.length <= 1 || users[0]?.id === ownerId;
+    };
+    const run = this.queue.then(async () => {
+      const file = this.filePath();
+      const meta = await this.statMeta(file);
+      if (this.cache && this.sameMeta(this.cache, meta)) {
+        return evaluate(this.cache.usersById.get(ownerId), this.cache.state.users);
+      }
+      const state = await this.loadState();
+      return evaluate(state.users.find(item => item.id === ownerId), state.users);
+    });
+    this.queue = run.catch(() => undefined);
+    return run;
   }
   /** Binding needs both the original live session and a fresh local password check at flow start. */
   async verifyLocal(cookie: string | undefined, password: string): Promise<Principal> {

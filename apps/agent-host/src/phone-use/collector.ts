@@ -20,7 +20,9 @@ import {
   type PhoneCollectStartOptions,
   type PhoneHumanGate,
   type PhoneObserveResult,
+  type PhoneVisionModelSettings,
 } from "./types.js";
+import type { PhoneVisionAdvisor } from "./vision-advisor.js";
 import type { VisionBridge } from "./vision-bridge.js";
 
 const MAX_TRACE_ENTRIES = 30;
@@ -29,6 +31,7 @@ export interface PhoneCollectorDeps {
   driver: PhoneDriver;
   navigator?: PhoneNavigator;
   visionBridge?: Pick<VisionBridge, "checkStability" | "checkScrollDelta">;
+  visionAdvisor?: PhoneVisionAdvisor;
   sleep?: (ms: number) => Promise<void>;
   readingDelayMs?: () => number;
   stabilityPollDelayMs?: number;
@@ -62,8 +65,10 @@ export interface PhoneJobCollector {
 
 interface InternalSession {
   state: PhoneCollectSessionState;
+  visionModel?: PhoneVisionModelSettings;
   seenDedupKeys: Set<string>;
   lastFramePath: string | undefined;
+  consecutiveEmptyScrolls: number;
   navigationReady: boolean;
   searchApplied: boolean;
   stopRequested: boolean;
@@ -107,6 +112,7 @@ export function createPhoneJobCollector(deps: PhoneCollectorDeps): PhoneJobColle
     deps.navigator ??
     createPhoneNavigator({
       driver,
+      ...(deps.visionAdvisor ? { visionAdvisor: deps.visionAdvisor } : {}),
       sleep,
       now,
       settleMs: detailSettleDelayMs > 0 ? 320 : 0,
@@ -267,7 +273,12 @@ export function createPhoneJobCollector(deps: PhoneCollectorDeps): PhoneJobColle
     if (needsLaunch) {
       session.state.phase = "launching_app";
       session.state.updatedAt = now().toISOString();
-      const launchRes = await navigator.launchApp({ platform, deviceType, serial });
+      const launchRes = await navigator.launchApp({
+        platform,
+        deviceType,
+        serial,
+        visionModel: session.visionModel,
+      });
       appendExternalTrace(session, launchRes.trace);
       session.state.screenState = launchRes.screenState;
 
@@ -333,7 +344,7 @@ export function createPhoneJobCollector(deps: PhoneCollectorDeps): PhoneJobColle
       }
     }
 
-    // 3. Exit job detail if started inside a detail view
+    // 3. Exit job detail if started inside a detail view (back -> top-left '<' chevron -> VLM)
     if (current.cls.state === "target_app_job_detail") {
       session.state.phase = "navigating_tab";
       await driver.key({ key: "back", deviceType, serial });
@@ -346,15 +357,28 @@ export function createPhoneJobCollector(deps: PhoneCollectorDeps): PhoneJobColle
         pauseSessionForHuman(session, current.cls.humanGate);
         return { ready: false };
       }
+      if (current.cls.state === "target_app_job_detail") {
+        await driver.tap({ x: 0.065, y: 0.072, deviceType, serial });
+        appendTrace(session, "navigating_tab", "tap_top_left_back", "侧滑未退出详情页，补点左上角返回按钮", true);
+        if (detailSettleDelayMs > 0) await sleep(detailSettleDelayMs);
+        current = await observeAndClassify();
+        if (!current) return { ready: false };
+        if (current.cls.humanGate) {
+          pauseSessionForHuman(session, current.cls.humanGate);
+          return { ready: false };
+        }
+      }
     }
 
     // 4. Switch to Jobs tab if on a wrong tab (消息 / 我的 / Home)
-    if (current.cls.state === "target_app_wrong_tab" && current.cls.jobTabTarget) {
+    if (current.cls.state === "target_app_wrong_tab") {
       session.state.phase = "navigating_tab";
       session.state.updatedAt = now().toISOString();
+      const tabCenter = current.cls.jobTabTarget?.center ?? [0.12, 0.94];
+      const tabLabel = current.cls.jobTabTarget?.text ?? "职位";
       const tapRes = await driver.tap({
-        x: current.cls.jobTabTarget.center[0],
-        y: current.cls.jobTabTarget.center[1],
+        x: tabCenter[0],
+        y: tabCenter[1],
         deviceType,
         serial,
       });
@@ -362,7 +386,7 @@ export function createPhoneJobCollector(deps: PhoneCollectorDeps): PhoneJobColle
         session,
         "navigating_tab",
         "switch_job_tab",
-        `自动切换至「${current.cls.jobTabTarget.text}」职位页`,
+        `自动切换至「${tabLabel}」职位页`,
         tapRes.ok,
       );
       mutatedScreen = true;
@@ -389,6 +413,7 @@ export function createPhoneJobCollector(deps: PhoneCollectorDeps): PhoneJobColle
         ...(city ? { city } : {}),
         deviceType,
         serial,
+        visionModel: session.visionModel,
       });
       appendExternalTrace(session, searchRes.trace);
       session.state.screenState = searchRes.screenState;
@@ -418,6 +443,64 @@ export function createPhoneJobCollector(deps: PhoneCollectorDeps): PhoneJobColle
       if (current.cls.humanGate) {
         pauseSessionForHuman(session, current.cls.humanGate);
         return { ready: false };
+      }
+    }
+
+    // 6. Multimodal Vision Model (VLM) self-healing pass if still stuck on an intermediate modal/drawer/page
+    if (
+      (current.cls.detectedPlatform !== platform || current.cls.state !== "target_app_job_list") &&
+      deps.visionAdvisor &&
+      current.obs.imagePath
+    ) {
+      const diag = await deps.visionAdvisor.diagnoseStuckScreen({
+        imagePath: current.obs.imagePath,
+        blocks: current.obs.blocks,
+        platform,
+        goal: current.cls.state === "target_app_search_input" ? "submit_search" : "reach_job_list",
+        ...(keyword ? { keyword } : {}),
+        ...(city ? { city } : {}),
+        settings: session.visionModel,
+      });
+      if (diag.action.kind === "pause_human") {
+        pauseSessionForHuman(session, {
+          reason: diag.action.gateReason,
+          matchedText: diag.action.reason,
+          confidence: 0.9,
+        });
+        return { ready: false };
+      }
+      if (diag.action.kind === "tap") {
+        await driver.tap({ x: diag.action.x, y: diag.action.y, deviceType, serial });
+        appendTrace(
+          session,
+          "navigating_tab",
+          "vlm_self_heal",
+          `视觉模型（${diag.modelName ?? "VLM"}）执行页面自愈：${diag.action.reason}`,
+          true,
+        );
+        if (detailSettleDelayMs > 0) await sleep(detailSettleDelayMs);
+        current = await observeAndClassify();
+        if (!current) return { ready: false };
+        if (current.cls.humanGate) {
+          pauseSessionForHuman(session, current.cls.humanGate);
+          return { ready: false };
+        }
+      } else if (diag.action.kind === "back" || diag.action.kind === "enter") {
+        await driver.key({ key: diag.action.kind, deviceType, serial });
+        appendTrace(
+          session,
+          "navigating_tab",
+          "vlm_self_heal",
+          `视觉模型（${diag.modelName ?? "VLM"}）触发 ${diag.action.kind} 恢复：${diag.action.reason}`,
+          true,
+        );
+        if (detailSettleDelayMs > 0) await sleep(detailSettleDelayMs);
+        current = await observeAndClassify();
+        if (!current) return { ready: false };
+        if (current.cls.humanGate) {
+          pauseSessionForHuman(session, current.cls.humanGate);
+          return { ready: false };
+        }
       }
     }
 
@@ -545,6 +628,64 @@ export function createPhoneJobCollector(deps: PhoneCollectorDeps): PhoneJobColle
       session.state.phase = "collecting";
     }
 
+    // Mid-collection recovery if an accidental tap / splash drifted onto job detail or wrong tab when autoNavigate is enabled
+    if (
+      session.state.autoNavigate &&
+      (cls.state === "target_app_job_detail" || cls.state === "target_app_wrong_tab")
+    ) {
+      if (cls.state === "target_app_job_detail") {
+        await driver.key({
+          key: "back",
+          deviceType: session.state.deviceType,
+          serial: session.state.serial,
+        });
+        appendTrace(session, "navigating_tab", "recover_from_detail", "采集途中误入详情页，自动返回列表", true);
+      } else {
+        const tabCenter = cls.jobTabTarget?.center ?? [0.12, 0.94];
+        await driver.tap({
+          x: tabCenter[0],
+          y: tabCenter[1],
+          deviceType: session.state.deviceType,
+          serial: session.state.serial,
+        });
+        appendTrace(session, "navigating_tab", "recover_wrong_tab", "采集途中偏离职位页，自动切回职位标签", true);
+      }
+      if (detailSettleDelayMs > 0) await sleep(detailSettleDelayMs);
+      const recObs = await driver.observe({
+        platform: session.state.platform,
+        deviceType: session.state.deviceType,
+        serial: session.state.serial,
+      });
+      if (recObs.ok) {
+        obs = recObs;
+        if (obs.humanGate) {
+          pauseSessionForHuman(session, obs.humanGate);
+          return;
+        }
+        cls = classifyScreenState(obs.blocks, session.state.platform, obs.cards.length);
+        session.state.screenState = cls.state;
+      }
+      if (cls.state === "target_app_job_detail") {
+        await driver.tap({
+          x: 0.065,
+          y: 0.072,
+          deviceType: session.state.deviceType,
+          serial: session.state.serial,
+        });
+        if (detailSettleDelayMs > 0) await sleep(detailSettleDelayMs);
+        const recObs2 = await driver.observe({
+          platform: session.state.platform,
+          deviceType: session.state.deviceType,
+          serial: session.state.serial,
+        });
+        if (recObs2.ok) {
+          obs = recObs2;
+          cls = classifyScreenState(obs.blocks, session.state.platform, obs.cards.length);
+          session.state.screenState = cls.state;
+        }
+      }
+    }
+
     // Mandatory Foreground & Job-List Gate right before card collection
     if (
       cls.state === "home_screen" ||
@@ -610,7 +751,7 @@ export function createPhoneJobCollector(deps: PhoneCollectorDeps): PhoneJobColle
               };
             }
           }
-          // Return to list strictly read-only
+          // Return to list strictly read-only (with top-left '<' chevron fallback if edge-swipe stays on detail page)
           await driver.key({
             key: "back",
             deviceType: session.state.deviceType,
@@ -618,6 +759,37 @@ export function createPhoneJobCollector(deps: PhoneCollectorDeps): PhoneJobColle
           });
           await sleep(detailSettleDelayMs);
           await waitForFrameStability(session, 2);
+          if (detailObs.ok && detailSettleDelayMs > 0) {
+            const backCheck = await driver.observe({
+              platform: session.state.platform,
+              deviceType: session.state.deviceType,
+              serial: session.state.serial,
+              fast: true,
+            });
+            if (backCheck.ok) {
+              const backCls = classifyScreenState(
+                backCheck.blocks,
+                session.state.platform,
+                backCheck.cards.length,
+              );
+              if (backCls.state === "target_app_job_detail") {
+                await driver.tap({
+                  x: 0.065,
+                  y: 0.072,
+                  deviceType: session.state.deviceType,
+                  serial: session.state.serial,
+                });
+                appendTrace(
+                  session,
+                  "enriching_detail",
+                  "detail_back_chevron_fallback",
+                  "侧滑未退出详情页，补点左上角返回箭头回到职位列表",
+                  true,
+                );
+                await sleep(detailSettleDelayMs);
+              }
+            }
+          }
         }
         session.state.phase = "collecting";
       }
@@ -646,6 +818,7 @@ export function createPhoneJobCollector(deps: PhoneCollectorDeps): PhoneJobColle
     }
 
     if (newlyAddedThisStep > 0) {
+      session.consecutiveEmptyScrolls = 0;
       appendTrace(
         session,
         "collecting",
@@ -653,6 +826,50 @@ export function createPhoneJobCollector(deps: PhoneCollectorDeps): PhoneJobColle
         `本屏新增 ${newlyAddedThisStep} 条职位（累计 ${session.state.jobs.length}/${session.state.maxJobs}）`,
         true,
       );
+    } else {
+      session.consecutiveEmptyScrolls += 1;
+      // If 2 consecutive steps yielded 0 new jobs, ask Multimodal Vision Model if an unlisted modal/drawer is blocking the list
+      if (
+        session.consecutiveEmptyScrolls >= 2 &&
+        deps.visionAdvisor &&
+        obs.imagePath &&
+        !session.stopRequested &&
+        !closed
+      ) {
+        const diag = await deps.visionAdvisor.diagnoseStuckScreen({
+          imagePath: obs.imagePath,
+          blocks: obs.blocks,
+          platform: session.state.platform,
+          goal: "dismiss_popup",
+          settings: session.visionModel,
+        });
+        if (diag.action.kind === "pause_human") {
+          pauseSessionForHuman(session, {
+            reason: diag.action.gateReason,
+            matchedText: diag.action.reason,
+            confidence: 0.9,
+          });
+          return;
+        }
+        if (diag.action.kind === "tap") {
+          await driver.tap({
+            x: diag.action.x,
+            y: diag.action.y,
+            deviceType: session.state.deviceType,
+            serial: session.state.serial,
+          });
+          appendTrace(
+            session,
+            "dismissing_popup",
+            "vlm_unstuck_collect",
+            `视觉模型（${diag.modelName ?? "VLM"}）关闭遮挡层恢复采集：${diag.action.reason}`,
+            true,
+          );
+          session.consecutiveEmptyScrolls = 0;
+          if (detailSettleDelayMs > 0) await sleep(detailSettleDelayMs);
+          return;
+        }
+      }
     }
 
     if (session.state.scrollCount >= session.state.maxScrolls) {
@@ -810,8 +1027,10 @@ export function createPhoneJobCollector(deps: PhoneCollectorDeps): PhoneJobColle
         startedAt: ts,
         updatedAt: ts,
       },
+      ...(options.visionModel ? { visionModel: options.visionModel } : {}),
       seenDedupKeys: new Set(),
       lastFramePath: undefined,
+      consecutiveEmptyScrolls: 0,
       navigationReady: !autoNavigate,
       searchApplied: !keyword,
       stopRequested: false,

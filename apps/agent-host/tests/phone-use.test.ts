@@ -15,8 +15,10 @@ import {
   createPhoneJobCollector,
   createPhoneNavigator,
   createPhoneUseService,
+  createPhoneVisionAdvisor,
   createVisionBridge,
   detectHumanGateFromBlocks,
+  detectVisibleHomeAppIcons,
   extractJobDetailText,
   isForbiddenWriteActionText,
   parseIosSpotlightDiscovery,
@@ -3308,5 +3310,548 @@ describe("Phase 24 Upgrades: Anchor Sync, In-App Spotlight, Jiggle Exit, 16-Page
       "collector must skip redundant waitForFrameStability before observe once scrollCount > 0",
     );
     await collector.close();
+  });
+});
+
+describe("Phase 25 Upgrades: Layout-Safe Jiggle Guard, Wallpaper/Pinyin Resilience & Multimodal VLM Co-Pilot", () => {
+  it("resists newspaper wallpaper hyphens, merges stacked 'BOSS'+'直聘' icon blocks & multi-column captions, and protects Home Screen layout with in-place Done exit + Jiggle Freeze Guard", async () => {
+    // 1. Newspaper wallpaper with hyphenated English text at bottom must remain home_screen (NOT spotlight_search!)
+    const newspaperHomePage2: PhoneOcrBlock[] = [
+      makeBlock(1, "13:29", [0.1, 0.03, 0.22, 0.055]),
+      makeBlock(2, "：InvestBrain.", [0.05, 0.21, 0.26, 0.23]),
+      makeBlock(3, "4 ReactN.•", [0.28, 0.21, 0.45, 0.23]),
+      makeBlock(4, "5个人所….", [0.54, 0.21, 0.67, 0.23]),
+      makeBlock(5, "4.wPsOf...", [0.71, 0.21, 0.89, 0.23]),
+      makeBlock(6, "大众点评", [0.32, 0.32, 0.45, 0.34]),
+      makeBlock(7, "淘宝闪购", [0.54, 0.32, 0.67, 0.34]),
+      makeBlock(8, "小 菜鸟", [0.75, 0.32, 0.86, 0.34]),
+      // Stacked in-icon blocks on BOSS直聘 teal icon while newspaper print corrupted caption below!
+      makeBlock(9, "BOSS", [0.765, 0.363, 0.898, 0.384]),
+      makeBlock(10, "直聘", [0.762, 0.388, 0.891, 0.418]),
+      // Wallpaper-merged 3-column caption row (> 28 chars) containing 猎聘 in column 3!
+      makeBlock(11, "联想 mead weiphidne 猎聘 水印相机Part（..", [0.35, 0.75, 0.93, 0.775]),
+      // Newspaper English hyphen at y = 0.88 that previously triggered false-positive Spotlight!
+      makeBlock(12, "twenty-five - years of print", [0.18, 0.87, 0.78, 0.895]),
+    ];
+
+    assert.equal(isSpotlightOpen(newspaperHomePage2), false, "newspaper hyphen must NEVER trigger Spotlight");
+    const cls = classifyScreenState(newspaperHomePage2);
+    assert.equal(cls.state, "home_screen");
+    const icons = detectVisibleHomeAppIcons(newspaperHomePage2);
+    const bossIcon = icons.find((i) => i.platform === "boss");
+    const liepinIcon = icons.find((i) => i.platform === "liepin");
+    assert.ok(bossIcon, "must detect stacked 'BOSS' + '直聘' inside icon graphic");
+    assert.ok(bossIcon.iconCenter[0] > 0.75 && bossIcon.iconCenter[1] > 0.36 && bossIcon.iconCenter[1] < 0.42);
+    assert.ok(liepinIcon, "must extract 猎聘 from merged multi-column newspaper row");
+
+    // 2. Mid-sweep Jiggle Mode on Page 2 taps top-right '完成' IN PLACE (without pressing Home back to Page 1!)
+    //    AND Hard Jiggle Freeze Guard blocks all swipes/taps if Jiggle Mode fails to clear!
+    let currentPage = 0;
+    let page2Jiggle = true;
+    const tappedCoords: Array<[number, number]> = [];
+    const swipedCoords: Array<{ from: [number, number]; to: [number, number] }> = [];
+    const homePage1Blocks: PhoneOcrBlock[] = [
+      makeBlock(1, "美团", [0.08, 0.22, 0.2, 0.25]),
+      makeBlock(2, "音乐", [0.32, 0.22, 0.44, 0.25]),
+      makeBlock(3, "高德地图", [0.56, 0.22, 0.7, 0.25]),
+      makeBlock(4, "滴滴", [0.8, 0.22, 0.92, 0.25]),
+      makeBlock(5, "携程旅行", [0.08, 0.5, 0.22, 0.53]),
+      makeBlock(6, "TikTok", [0.32, 0.5, 0.46, 0.53]),
+      makeBlock(7, "电鸭", [0.8, 0.5, 0.92, 0.53]),
+    ];
+
+    const layoutSafeDriver: PhoneDriver = {
+      getStatus: async () => ({
+        ok: true,
+        platform: "darwin",
+        activeDeviceType: "ios-continuity",
+        appleVisionAvailable: true,
+        opencvAvailable: true,
+        ready: true,
+        permissions: { screenRecording: "granted", accessibility: "granted" },
+        iosWindowFound: true,
+        androidDevices: [],
+      }),
+      snapshotOnly: async () => ({ ok: true, imagePath: "/tmp/p.png", sha256: `sha-${currentPage}` }),
+      observe: async (opts) => {
+        if (currentPage === 99) {
+          return {
+            ok: true,
+            deviceType: "ios-continuity",
+            elapsedMs: 15,
+            width: 588,
+            height: 1298,
+            sha256: SAMPLE_SHA256,
+            ocrEngine: "apple-vision",
+            blocks: REAL_BOSS_SCREENSHOT_BLOCKS,
+            cards: opts?.platform
+              ? parsePhoneJobCards(opts.platform, undefined, REAL_BOSS_SCREENSHOT_BLOCKS, SAMPLE_SHA256, "2026-12-01T06:00:00.000Z")
+              : [],
+            humanGate: null,
+          };
+        }
+        const blocks =
+          currentPage === 0
+            ? homePage1Blocks
+            : page2Jiggle
+              ? [
+                  makeBlock(90, "编辑", [0.06, 0.05, 0.2, 0.09]),
+                  makeBlock(91, "完成", [0.8, 0.05, 0.94, 0.09]),
+                  ...newspaperHomePage2,
+                ]
+              : newspaperHomePage2;
+        return {
+          ok: true,
+          deviceType: "ios-continuity",
+          elapsedMs: 15,
+          width: 588,
+          height: 1298,
+          sha256: `sha-p${currentPage}-${page2Jiggle ? "jig" : "ok"}`,
+          ocrEngine: "apple-vision",
+          blocks,
+          cards: [],
+          humanGate: null,
+        };
+      },
+      tap: async (opts) => {
+        if (typeof opts.x === "number" && typeof opts.y === "number") {
+          tappedCoords.push([opts.x, opts.y]);
+          // Tapping '完成' at top-right clears jiggle mode IN PLACE on Page 2!
+          if (opts.x > 0.75 && opts.y < 0.14) {
+            page2Jiggle = false;
+          } else if (currentPage === 1 && !page2Jiggle && opts.x > 0.75) {
+            currentPage = 99; // BOSS直聘 launched!
+          }
+        }
+        return { ok: true };
+      },
+      tapByText: async () => ({ ok: true }),
+      swipe: async (opts) => {
+        swipedCoords.push({ from: opts.from, to: opts.to });
+        if (currentPage === 0) currentPage = 1;
+        return { ok: true };
+      },
+      type: async () => ({ ok: true }),
+      key: async (opts) => {
+        // Real iOS behavior: pressing Home jumps back to Page 1!
+        if (opts.key === "home") currentPage = 0;
+        return { ok: true };
+      },
+      close: async () => {},
+    };
+
+    const nav = createPhoneNavigator({
+      driver: layoutSafeDriver,
+      sleep: async () => {},
+      settleMs: 0,
+      launchSettleMs: 0,
+      searchSettleMs: 0,
+    });
+    const launchRes = await nav.launchApp({ platform: "boss" });
+    assert.equal(launchRes.ok, true, "must exit Jiggle Mode in place on Page 2 and launch BOSS直聘");
+    assert.equal(
+      swipedCoords[0]?.from[1],
+      0.812,
+      "Home Screen page-turn swipe must stay in empty inter-band gap y=0.812, never on icon rows",
+    );
+
+    // 3. Hard Jiggle Freeze Guard: if Jiggle Mode refuses to exit, ZERO swipes or icon taps may occur!
+    let stuckJiggleSwipes = 0;
+    let stuckJiggleIconTaps = 0;
+    const stuckJiggleDriver: PhoneDriver = {
+      ...layoutSafeDriver,
+      observe: async () => ({
+        ok: true,
+        deviceType: "ios-continuity",
+        elapsedMs: 10,
+        width: 588,
+        height: 1298,
+        sha256: "sha-stuck-jiggle",
+        ocrEngine: "apple-vision",
+        blocks: [
+          makeBlock(1, "编辑", [0.06, 0.05, 0.2, 0.09]),
+          makeBlock(2, "完成", [0.8, 0.05, 0.94, 0.09]),
+          ...newspaperHomePage2,
+        ],
+        cards: [],
+        humanGate: null,
+      }),
+      tap: async (opts) => {
+        if (typeof opts.y === "number" && opts.y >= 0.14) {
+          stuckJiggleIconTaps += 1;
+        }
+        return { ok: true };
+      },
+      swipe: async () => {
+        stuckJiggleSwipes += 1;
+        return { ok: true };
+      },
+    };
+    const stuckNav = createPhoneNavigator({
+      driver: stuckJiggleDriver,
+      sleep: async () => {},
+      settleMs: 0,
+      launchSettleMs: 0,
+      searchSettleMs: 0,
+    });
+    const stuckDisc = await stuckNav.discoverApps({ strategy: "homescreen", platforms: ["boss"] });
+    assert.equal(stuckJiggleSwipes, 0, "must NEVER swipe when Home Screen remains in Jiggle Mode");
+    assert.equal(stuckJiggleIconTaps, 0, "must NEVER tap app icons when Home Screen remains in Jiggle Mode");
+    assert.ok(stuckDisc.trace.some((t) => t.action === "jiggle_freeze_guard"));
+  });
+
+  it("recovers '猎聘' via Spotlight CJK paste retry + VLM Home-Screen grounding, rejects hallucinated tax/shopping icons, and self-heals stuck detail/search pages", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "phone-use-p25-vlm-"));
+    const samplePng = path.join(tmpDir, "screen.png");
+    await fs.writeFile(samplePng, Buffer.from("89504e470d0a1a0a", "hex"));
+
+    try {
+      // 1. PhoneVisionAdvisor unit test: local Ollama vision + anti-hallucination guard + CAPTCHA/write-CTA safety
+      let vlmMode: "home" | "detail_recover" | "captcha" | "forbidden_cta" = "home";
+      const mockVlmFetch: typeof globalThis.fetch = async (input) => {
+        const url = String(input);
+        if (url.endsWith("/api/tags")) {
+          return new Response(
+            JSON.stringify({
+              models: [{ name: "gemma4:e2b-it-qat", capabilities: ["completion", "vision"] }],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        if (vlmMode === "home") {
+          // Slot 3 has OCR '个人所得税' (must be rejected!), Slot 8 genuinely has 猎聘!
+          return new Response(
+            JSON.stringify({
+              message: {
+                content: JSON.stringify({
+                  jiggleMode: false,
+                  found: [
+                    { slot: 3, platform: "zhaopin", label: "个人所得税", confidence: 0.9 },
+                    { slot: 8, platform: "liepin", label: "猎聘", confidence: 0.94 },
+                  ],
+                }),
+              },
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        if (vlmMode === "captcha") {
+          return new Response(
+            JSON.stringify({
+              message: {
+                content: JSON.stringify({
+                  screenState: "human_gate",
+                  humanGateReason: "captcha",
+                  action: "pause_human",
+                  reason: "检测到图形滑块验证",
+                }),
+              },
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        if (vlmMode === "forbidden_cta") {
+          // Attempt to tap forbidden CTA '立即沟通' at (0.5, 0.92) -> MUST be blocked by safety filter!
+          return new Response(
+            JSON.stringify({
+              message: {
+                content: JSON.stringify({
+                  screenState: "target_app_job_detail",
+                  action: "tap_point",
+                  x: 0.5,
+                  y: 0.92,
+                  reason: "bad tap on apply button",
+                }),
+              },
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            message: {
+              content: JSON.stringify({
+                screenState: "target_app_job_detail",
+                humanGateReason: null,
+                action: "tap_candidate",
+                candidateId: 91,
+                reason: "点击左上角返回箭头回到岗位列表",
+              }),
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      };
+
+      const advisor = createPhoneVisionAdvisor({ fetch: mockVlmFetch });
+      const health = await advisor.checkHealth();
+      assert.equal(health.available, true);
+      assert.equal(health.modelName, "gemma4:e2b-it-qat");
+
+      const homeBlocksWithTaxApp: PhoneOcrBlock[] = [
+        // Slot 3 is at (0.616, 0.148) -> '个人所得税'
+        makeBlock(1, "个人所得税", [0.55, 0.16, 0.68, 0.19]),
+      ];
+      const located = await advisor.locateAppsOnScreen({
+        imagePath: samplePng,
+        blocks: homeBlocksWithTaxApp,
+        targetPlatforms: ["zhaopin", "liepin"],
+        context: "home_screen",
+      });
+      assert.equal(located.ok, true);
+      assert.equal(
+        located.icons.some((i) => i.platform === "zhaopin"),
+        false,
+        "must reject hallucinated recruitment match over '个人所得税' slot",
+      );
+      assert.equal(located.icons.find((i) => i.platform === "liepin")?.slot, 8);
+
+      // Verify VLM safety blocks forbidden write CTA coordinates and pauses on CAPTCHA
+      vlmMode = "forbidden_cta";
+      const blockedDiag = await advisor.diagnoseStuckScreen({
+        imagePath: samplePng,
+        blocks: [makeBlock(1, "立即沟通", [0.15, 0.88, 0.85, 0.96])],
+        platform: "boss",
+        goal: "exit_detail",
+      });
+      assert.equal(blockedDiag.action.kind, "none", "VLM must NEVER be allowed to tap 立即沟通");
+
+      vlmMode = "captcha";
+      const captchaDiag = await advisor.diagnoseStuckScreen({
+        imagePath: samplePng,
+        blocks: [],
+        platform: "boss",
+        goal: "reach_job_list",
+      });
+      assert.equal(captchaDiag.action.kind, "pause_human");
+
+      // 2. End-to-end Screenshot 2 reproduction:
+      //    'liepin' Pinyin commit misses in Spotlight (no '获取' button) -> retries CJK '猎聘' paste + VLM Home Sweep -> finds 猎聘!
+      vlmMode = "home";
+      let spOpen = false;
+      let spQuery = "";
+      let spMode = "";
+      let pinyinCommitted = false;
+      const typeHistory: Array<{ text: string; mode?: string }> = [];
+
+      const liepinDriver: PhoneDriver = {
+        getStatus: async () => ({
+          ok: true,
+          platform: "darwin",
+          activeDeviceType: "ios-continuity",
+          appleVisionAvailable: true,
+          opencvAvailable: true,
+          ready: true,
+          permissions: { screenRecording: "granted", accessibility: "granted" },
+          iosWindowFound: true,
+          androidDevices: [],
+        }),
+        snapshotOnly: async () => ({ ok: true, imagePath: samplePng, sha256: "sha-lp" }),
+        observe: async () => {
+          if (spOpen) {
+            if (spQuery === "liepin" && !pinyinCommitted) {
+              return {
+                ok: true,
+                deviceType: "ios-continuity",
+                elapsedMs: 15,
+                width: 588,
+                height: 1298,
+                sha256: "sha-lp-pinyin",
+                imagePath: samplePng,
+                ocrEngine: "apple-vision",
+                blocks: [
+                  makeBlock(1, "1 猎聘", [0.06, 0.85, 0.36, 0.89]),
+                  makeBlock(2, "liepin", [0.16, 0.9, 0.46, 0.94]),
+                ],
+                cards: [],
+                humanGate: null,
+              };
+            }
+            if (spQuery === "liepin" && pinyinCommitted) {
+              // Non-authoritative Spotlight miss (only '建议' + '在 App 中搜索', NO '获取'!)
+              return {
+                ok: true,
+                deviceType: "ios-continuity",
+                elapsedMs: 15,
+                width: 588,
+                height: 1298,
+                sha256: "sha-lp-miss",
+                imagePath: samplePng,
+                ocrEngine: "apple-vision",
+                blocks: [
+                  makeBlock(1, "建议", [0.06, 0.16, 0.2, 0.19]),
+                  makeBlock(2, "在 App 中搜索", [0.06, 0.36, 0.38, 0.39]),
+                  makeBlock(3, "搜索", [0.12, 0.9, 0.3, 0.94]),
+                ],
+                cards: [],
+                humanGate: null,
+              };
+            }
+            if (spQuery === "猎聘" && spMode === "paste") {
+              //Suppose Universal Clipboard is off so Spotlight stays non-authoritative -> triggers VLM Home Sweep!
+              return {
+                ok: true,
+                deviceType: "ios-continuity",
+                elapsedMs: 15,
+                width: 588,
+                height: 1298,
+                sha256: "sha-lp-cjk-off",
+                imagePath: samplePng,
+                ocrEngine: "apple-vision",
+                blocks: [
+                  makeBlock(1, "建议", [0.06, 0.16, 0.2, 0.19]),
+                  makeBlock(2, "搜索", [0.12, 0.9, 0.3, 0.94]),
+                ],
+                cards: [],
+                humanGate: null,
+              };
+            }
+            return {
+              ok: true,
+              deviceType: "ios-continuity",
+              elapsedMs: 15,
+              width: 588,
+              height: 1298,
+              sha256: "sha-sp-open",
+              imagePath: samplePng,
+              ocrEngine: "apple-vision",
+              blocks: [
+                makeBlock(1, "搜索", [0.14, 0.08, 0.5, 0.11]),
+                makeBlock(2, "取消", [0.82, 0.08, 0.94, 0.11]),
+              ],
+              cards: [],
+              humanGate: null,
+            };
+          }
+          // Home screen where 猎聘 icon label was obscured by wallpaper, so VLM spots slot #8!
+          return {
+            ok: true,
+            deviceType: "ios-continuity",
+            elapsedMs: 15,
+            width: 588,
+            height: 1298,
+            sha256: "sha-home-vlm",
+            imagePath: samplePng,
+            ocrEngine: "apple-vision",
+            blocks: [
+              makeBlock(1, "微信", [0.08, 0.15, 0.2, 0.18]),
+              makeBlock(2, "支付宝", [0.32, 0.15, 0.48, 0.18]),
+              makeBlock(3, "个人所得税", [0.55, 0.16, 0.68, 0.19]),
+              makeBlock(4, "设置", [0.8, 0.15, 0.92, 0.18]),
+              makeBlock(5, "相册", [0.08, 0.4, 0.2, 0.43]),
+              makeBlock(6, "日历", [0.32, 0.4, 0.44, 0.43]),
+            ],
+            cards: [],
+            humanGate: null,
+          };
+        },
+        tap: async () => ({ ok: true }),
+        tapByText: async () => ({ ok: true }),
+        swipe: async () => ({ ok: true }),
+        type: async (opts) => {
+          typeHistory.push({ text: opts.text, ...(opts.mode ? { mode: opts.mode } : {}) });
+          spQuery = opts.text;
+          spMode = opts.mode ?? "";
+          pinyinCommitted = false;
+          return { ok: true };
+        },
+        key: async (opts) => {
+          if (opts.key === "spotlight") spOpen = true;
+          if (opts.key === "home") spOpen = false;
+          if (opts.key === "enter") pinyinCommitted = true;
+          return { ok: true };
+        },
+        close: async () => {},
+      };
+
+      const navWithVlm = createPhoneNavigator({
+        driver: liepinDriver,
+        visionAdvisor: advisor,
+        sleep: async () => {},
+        settleMs: 0,
+        launchSettleMs: 0,
+        searchSettleMs: 0,
+      });
+      const disc = await navWithVlm.discoverApps({ strategy: "auto", platforms: ["liepin"] });
+      assert.equal(disc.ok, true);
+      assert.ok(
+        typeHistory.some((t) => t.text === "猎聘" && t.mode === "paste"),
+        "must retry Spotlight with exact Chinese name '猎聘' when ASCII Pinyin commit fails",
+      );
+      assert.equal(disc.apps[0]?.installState, "installed", "must find 猎聘 via Home Screen + VLM instead of false 未安装");
+      assert.equal(disc.apps[0]?.discoveryMethod, "homescreen-vlm");
+
+      // 3. Collector stuck on BOSS直聘 job detail page where edge-swipe 'back' fails -> taps top-left '<' chevron [0.065, 0.072] and collects!
+      let stuckInDetail = true;
+      const detailTaps: Array<[number, number]> = [];
+      const stuckDetailDriver: PhoneDriver = {
+        ...liepinDriver,
+        observe: async (opts) => {
+          const blocks = stuckInDetail
+            ? [
+                makeBlock(1, "BOSS直聘", [0.38, 0.03, 0.62, 0.055]),
+                makeBlock(2, "C#/.NET开发工程师 (外企)", [0.06, 0.14, 0.68, 0.18]),
+                makeBlock(3, "14-19K·13薪", [0.7, 0.14, 0.94, 0.18]),
+                makeBlock(4, "职位详情", [0.06, 0.36, 0.28, 0.39]),
+                makeBlock(5, "立即沟通", [0.12, 0.88, 0.88, 0.95]),
+              ]
+            : REAL_BOSS_SCREENSHOT_BLOCKS;
+          return {
+            ok: true,
+            deviceType: "ios-continuity",
+            elapsedMs: 15,
+            width: 588,
+            height: 1298,
+            sha256: stuckInDetail ? "sha-detail" : SAMPLE_SHA256,
+            imagePath: samplePng,
+            ocrEngine: "apple-vision",
+            blocks,
+            cards:
+              !stuckInDetail && opts?.platform
+                ? parsePhoneJobCards(opts.platform, undefined, blocks, SAMPLE_SHA256, "2026-12-01T06:05:00.000Z")
+                : [],
+            humanGate: null,
+          };
+        },
+        key: async () => {
+          // Simulate iOS modal/detail page where left-edge 'back' swipe does NOT exit!
+          return { ok: true };
+        },
+        tap: async (opts) => {
+          if (typeof opts.x === "number" && typeof opts.y === "number") {
+            detailTaps.push([opts.x, opts.y]);
+            if (opts.x < 0.15 && opts.y < 0.12) {
+              stuckInDetail = false;
+            }
+          }
+          return { ok: true };
+        },
+      };
+
+      const collector = createPhoneJobCollector({
+        driver: stuckDetailDriver,
+        visionAdvisor: advisor,
+        sleep: async () => {},
+        readingDelayMs: () => 0,
+        stabilityPollDelayMs: 0,
+        detailSettleDelayMs: 0,
+      });
+      const started = await collector.startCollection("owner-p25", {
+        platform: "boss",
+        maxJobs: 4,
+        autoNavigate: true,
+        autoRun: false,
+      });
+      const afterStep = await collector.stepCollection("owner-p25", started.session.sessionId);
+      assert.equal(afterStep.session.status, "completed");
+      assert.equal(afterStep.session.jobs.length, 4);
+      assert.ok(
+        detailTaps.some(([x, y]) => x < 0.15 && y < 0.12),
+        "must tap top-left '<' back chevron when edge-swipe fails to exit detail page",
+      );
+      await collector.close();
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
   });
 });

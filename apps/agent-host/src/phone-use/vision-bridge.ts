@@ -93,6 +93,29 @@ export interface VisionBridgeDeps {
   now?: () => number;
 }
 
+export interface VisionVlmCandidate {
+  id: number;
+  label?: string;
+  row?: number;
+  col?: number;
+  bbox: [number, number, number, number];
+  center: [number, number];
+  satMean?: number;
+  tealRatio?: number;
+  blueRatio?: number;
+  orangeRatio?: number;
+}
+
+export interface VisionPrepareVlmFrameResult {
+  ok: boolean;
+  mimeType: string;
+  width: number;
+  height: number;
+  imageBase64: string;
+  candidates: VisionVlmCandidate[];
+  error?: string;
+}
+
 export interface VisionBridge {
   checkHealth(): Promise<VisionHealthResult>;
   allocateTempPngPath(prefix?: string): Promise<string>;
@@ -120,6 +143,16 @@ export interface VisionBridge {
     blocks: readonly PhoneOcrBlock[];
     renderSom?: boolean;
   }): Promise<VisionSegmentCardsResult>;
+  prepareVlmFrame?(params: {
+    imagePath: string;
+    mode: "home_icons" | "stuck_screen";
+    candidates?: ReadonlyArray<{
+      id: number;
+      label?: string;
+      bbox?: [number, number, number, number];
+      center?: [number, number];
+    }>;
+  }): Promise<VisionPrepareVlmFrameResult>;
   close?: () => Promise<void> | void;
   dispose(): Promise<void>;
 }
@@ -1071,6 +1104,116 @@ export function createVisionBridge(deps: VisionBridgeDeps = {}): VisionBridge {
     };
   };
 
+  const prepareVlmFrame: NonNullable<VisionBridge["prepareVlmFrame"]> = async ({
+    imagePath,
+    mode,
+    candidates,
+  }) => {
+    if (!imagePath || !existsSync(imagePath)) {
+      return {
+        ok: false,
+        mimeType: "image/png",
+        width: 0,
+        height: 0,
+        imageBase64: "",
+        candidates: [],
+        error: "image_not_found",
+      };
+    }
+
+    const pyRes = await invokeOpencv(
+      {
+        cmd: "prepare-vlm-frame",
+        imagePath,
+        mode,
+        ...(candidates ? { candidates } : {}),
+      },
+      5000,
+    );
+
+    if (pyRes?.ok && typeof pyRes.imageBase64 === "string" && pyRes.imageBase64.length > 0) {
+      const parsedCandidates: VisionVlmCandidate[] = [];
+      if (Array.isArray(pyRes.candidates)) {
+        for (const raw of pyRes.candidates) {
+          if (!raw || typeof raw !== "object") continue;
+          const rec = raw as Record<string, unknown>;
+          const bbox = Array.isArray(rec.bbox) && rec.bbox.length >= 4
+            ? ([
+                Number(rec.bbox[0]),
+                Number(rec.bbox[1]),
+                Number(rec.bbox[2]),
+                Number(rec.bbox[3]),
+              ] as [number, number, number, number])
+            : ([0.1, 0.1, 0.2, 0.2] as [number, number, number, number]);
+          const center = Array.isArray(rec.center) && rec.center.length >= 2
+            ? ([Number(rec.center[0]), Number(rec.center[1])] as [number, number])
+            : ([(bbox[0] + bbox[2]) * 0.5, (bbox[1] + bbox[3]) * 0.5] as [number, number]);
+          parsedCandidates.push({
+            id: typeof rec.id === "number" ? rec.id : parsedCandidates.length + 1,
+            ...(typeof rec.label === "string" ? { label: rec.label } : {}),
+            ...(typeof rec.row === "number" ? { row: rec.row } : {}),
+            ...(typeof rec.col === "number" ? { col: rec.col } : {}),
+            bbox,
+            center,
+            ...(typeof rec.satMean === "number" ? { satMean: rec.satMean } : {}),
+            ...(typeof rec.tealRatio === "number" ? { tealRatio: rec.tealRatio } : {}),
+            ...(typeof rec.blueRatio === "number" ? { blueRatio: rec.blueRatio } : {}),
+            ...(typeof rec.orangeRatio === "number" ? { orangeRatio: rec.orangeRatio } : {}),
+          });
+        }
+      }
+      return {
+        ok: true,
+        mimeType: typeof pyRes.mimeType === "string" ? pyRes.mimeType : "image/jpeg",
+        width: typeof pyRes.width === "number" ? pyRes.width : 480,
+        height: typeof pyRes.height === "number" ? pyRes.height : 1040,
+        imageBase64: pyRes.imageBase64,
+        candidates: parsedCandidates,
+      };
+    }
+
+    // Pure-TS fallback: read raw PNG file as base64
+    try {
+      const buf = await fs.readFile(imagePath);
+      const fallbackCandidates: VisionVlmCandidate[] = (candidates ?? []).map((c, idx) => {
+        const bbox: [number, number, number, number] = c.bbox ?? [
+          Math.max(0, (c.center?.[0] ?? 0.5) - 0.05),
+          Math.max(0, (c.center?.[1] ?? 0.5) - 0.025),
+          Math.min(1, (c.center?.[0] ?? 0.5) + 0.05),
+          Math.min(1, (c.center?.[1] ?? 0.5) + 0.025),
+        ];
+        const center: [number, number] = c.center ?? [
+          (bbox[0] + bbox[2]) * 0.5,
+          (bbox[1] + bbox[3]) * 0.5,
+        ];
+        return {
+          id: c.id || idx + 1,
+          ...(c.label ? { label: c.label } : {}),
+          bbox,
+          center,
+        };
+      });
+      return {
+        ok: true,
+        mimeType: "image/png",
+        width: 588,
+        height: 1298,
+        imageBase64: buf.toString("base64"),
+        candidates: fallbackCandidates,
+      };
+    } catch {
+      return {
+        ok: false,
+        mimeType: "image/png",
+        width: 0,
+        height: 0,
+        imageBase64: "",
+        candidates: [],
+        error: "read_image_failed",
+      };
+    }
+  };
+
   const close = async (): Promise<void> => {
     stopDaemons();
   };
@@ -1091,6 +1234,7 @@ export function createVisionBridge(deps: VisionBridgeDeps = {}): VisionBridge {
     checkStability,
     checkScrollDelta,
     segmentCards,
+    prepareVlmFrame,
     close,
     dispose,
   };

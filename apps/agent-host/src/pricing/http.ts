@@ -48,8 +48,11 @@ export async function handleUsageAndPricingHttp(
       return true;
     }
     const pricing = deps.getPricing();
-    pricing.refreshInBackground({ reason: "usage" });
-    deps.sendJson(res, 200, { ownerId: deps.ownerId, ...deps.modelUsage.snapshot(), budget, pricing: pricing.snapshot() });
+    const pricingCatalog = pricing.snapshot();
+    deps.sendJson(res, 200, { ownerId: deps.ownerId, ...deps.modelUsage.snapshot(), budget, pricing: pricingCatalog });
+    setImmediate(() => {
+      pricing.refreshInBackground({ reason: "usage" });
+    });
     return true;
   }
   if (pathname === "/api/v1/agent/usage/budget" && req.method === "PUT") {

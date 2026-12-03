@@ -1,9 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
+import { performance } from "node:perf_hooks";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 
 const nativePrepare = DatabaseSync.prototype.prepare;
 import {
-  AtlasDatasetObjectSchema, AtlasDatasetSchema, validateAtlasDatasetReferences, freezeValidatedAtlasSnapshot, normalizeSearchText,
+  AtlasDatasetObjectSchema, AtlasDatasetSchema, validateAtlasDatasetReferences, freezeValidatedAtlasSnapshot, markValidatedAtlasSnapshot, normalizeSearchText,
   SourceDefinitionSchema, CompanySchema, type SourceDefinition, type AtlasDataset, type Company, type CanonicalJob, type SourceListing,
   EntityIdSchema, MergeDecisionSchema, ReconciliationReceiptSchema, JobAliasEventSchema,
   ConfirmMergeInputSchema, RejectMergeInputSchema, RevokeMergeInputSchema, explainMergeCandidate,
@@ -49,6 +50,7 @@ import { DatasetSyncRequestSchema, type DatasetSyncRequest, type DatasetSyncResp
 import { createProjectionSlice, type ProjectionSelection } from "./projection-slice.js";
 import { createProjectionDependencies } from "./projection-dependencies.js";
 import { DATASET_TABLES as TABLES, DATASET_ENTITY_LIMITS } from "./dataset-tables.js";
+import { instrumentSqliteStatement, recordSqliteQuery } from "./telemetry.js";
 export type { BackgroundEnrichmentOptions, BackgroundEnrichmentStatus, BackgroundEnrichmentBatchResult } from "./background-enrichment.js";
 
 export type RepositoryErrorCode = "invalid-data" | "conflict" | "stale-version" | "idempotency-conflict" | "cancelled" | "not-authorized" | "not-found" | "closed" | "unsupported-schema" | "invalid-backup" | "storage-error" | "rate-limited";
@@ -401,8 +403,8 @@ export function openJobRepository(path: string, options: { now?: () => string; r
         } catch (error) { db.exec("ROLLBACK"); throw error; }
       }
     }
-    if (!options.readOnly) db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;");
-    db.exec("PRAGMA temp_store=MEMORY; PRAGMA cache_size=-32000;");
+    if (!options.readOnly) db.exec("PRAGMA journal_mode=WAL; PRAGMA journal_size_limit=4194304; PRAGMA synchronous=NORMAL;");
+    db.exec("PRAGMA temp_store=MEMORY; PRAGMA cache_size=-64000; PRAGMA mmap_size=268435456;");
     // Opening a file with a matching user_version is not sufficient proof of this schema.
     db.prepare("SELECT value FROM metadata WHERE key='revision'").get();
     for (const table of TABLES) db.prepare(`SELECT id,document FROM ${table} LIMIT 0`).all();
@@ -415,8 +417,13 @@ export function openJobRepository(path: string, options: { now?: () => string; r
     db.prepare("SELECT table_name,entity_id,revision,deleted FROM dataset_changes LIMIT 0").all();
     db.prepare("SELECT job_id,kind,entity_id FROM base_job_dependencies LIMIT 0").all();
     for (const key of ["sync_epoch", "sync_floor"]) if (!db.prepare("SELECT value FROM metadata WHERE key=?").get(key)) throw new RepositoryError("storage-error");
-    const check = db.prepare("PRAGMA quick_check").get() as Record<string, unknown>;
-    if (Object.values(check)[0] !== "ok") throw new RepositoryError("storage-error");
+    if (!options.readOnly) {
+      const pageCount = Number((db.prepare("PRAGMA page_count").get() as { page_count?: number } | undefined)?.page_count ?? 0);
+      if (pageCount <= 8192) {
+        const check = db.prepare("PRAGMA quick_check(1)").get() as Record<string, unknown>;
+        if (Object.values(check)[0] !== "ok") throw new RepositoryError("storage-error");
+      }
+    }
   } catch (error) { db.close(); throw error instanceof RepositoryError ? error : new RepositoryError("storage-error"); }
 
   function ensureOpen() { if (closed) throw new RepositoryError("closed"); }
@@ -429,7 +436,7 @@ export function openJobRepository(path: string, options: { now?: () => string; r
     if (db.prepare !== nativePrepare) return db.prepare(sql);
     let statement = statements.get(sql);
     if (!statement) {
-      statement = db.prepare(sql);
+      statement = instrumentSqliteStatement(db.prepare(sql), sql);
       statements.set(sql, statement);
     }
     return statement;
@@ -539,18 +546,23 @@ export function openJobRepository(path: string, options: { now?: () => string; r
     }
     const dataset = emptyDataset(key ? key.revision : revision());
     for (const table of TABLES) {
-      const statement = prep(`SELECT document FROM ${table} ORDER BY id`);
+      const sql = `SELECT id,document FROM ${table}`;
+      const statement = prep(sql);
       statement.setReturnArrays(true);
-      const rows: unknown[] = [];
-      // Decode each SQLite row before stepping, without retaining every raw JSON string.
-      for (const [document] of statement.iterate() as unknown as Iterable<[string]>) {
-        rows.push(JSON.parse(document) as unknown);
+      const entries: Array<[string, unknown]> = [];
+      const scanStart = performance.now();
+      // Sequential table scan avoids random non-rowid PK index lookups across multi-100MB tables.
+      for (const [id, document] of statement.iterate() as unknown as Iterable<[string, string]>) {
+        entries.push([id, JSON.parse(document) as unknown]);
       }
-      (dataset[table] as unknown[]) = rows;
+      recordSqliteQuery(sql, performance.now() - scanStart);
+      entries.sort((left, right) => compareIds(left[0], right[0]));
+      (dataset[table] as unknown[]) = entries.map(([, value]) => value);
     }
     const validated = checked(AtlasDatasetSchema, dataset);
     verifyContentHashes(validated);
     if (options.readOnly) freezeValidatedAtlasSnapshot(validated);
+    else markValidatedAtlasSnapshot(validated);
     if (key) {
       cachedRead = { localWriteGen, dataVersion: key.dataVersion, revision: key.revision, dataset: validated };
     }
@@ -558,8 +570,8 @@ export function openJobRepository(path: string, options: { now?: () => string; r
   }
   function receipt<T>(actorScope: string, tool: string, idempotencyKey: string, expectedSignature: string, explicitOwnerId?: string): T | undefined {
     const row = (hasOwnerId.get("receipts")
-      ? db.prepare("SELECT signature,response,owner_id FROM receipts WHERE actor_scope=? AND tool=? AND idempotency_key=?").get(actorScope, tool, idempotencyKey)
-      : db.prepare("SELECT signature,response FROM receipts WHERE actor_scope=? AND tool=? AND idempotency_key=?").get(actorScope, tool, idempotencyKey)) as { signature: string; response: string; owner_id?: string } | undefined;
+      ? prep("SELECT signature,response,owner_id FROM receipts WHERE actor_scope=? AND tool=? AND idempotency_key=?").get(actorScope, tool, idempotencyKey)
+      : prep("SELECT signature,response FROM receipts WHERE actor_scope=? AND tool=? AND idempotency_key=?").get(actorScope, tool, idempotencyKey)) as { signature: string; response: string; owner_id?: string } | undefined;
     if (!row) return undefined;
     if (explicitOwnerId !== undefined && hasOwnerId.get("receipts") && (row.owner_id ?? DEFAULT_OWNER_ID) !== ownerFor(actorScope, explicitOwnerId)) {
       throw new RepositoryError("not-authorized");
@@ -568,13 +580,13 @@ export function openJobRepository(path: string, options: { now?: () => string; r
     return JSON.parse(row.response) as T;
   }
   function saveReceipt(actorScope: string, tool: string, idempotencyKey: string, requestSignature: string, result: ImportReceipt | SyncRun | DiscoveryLeadReceipt | ReconciliationReceipt | LocationConfirmationReceipt | OfficeAddressReceipt | CompanyControllerOverrideReceipt | CompensationAuditReceipt, explicitOwnerId?: string) {
-    db.prepare("INSERT INTO receipts(actor_scope,tool,idempotency_key,signature,response,created_at,owner_id) VALUES (?,?,?,?,?,?,?)").run(actorScope, tool, idempotencyKey, requestSignature, json(result), now(), ownerFor(actorScope, explicitOwnerId));
+    prep("INSERT INTO receipts(actor_scope,tool,idempotency_key,signature,response,created_at,owner_id) VALUES (?,?,?,?,?,?,?)").run(actorScope, tool, idempotencyKey, requestSignature, json(result), now(), ownerFor(actorScope, explicitOwnerId));
   }
   function runById(runId: string, filter?: OwnerFilterOptions): SyncRun | undefined {
     ensureOpen();
     const row = (hasOwnerId.get("runs")
-      ? db.prepare("SELECT document,owner_id FROM runs WHERE id=?").get(runId)
-      : db.prepare("SELECT document FROM runs WHERE id=?").get(runId)) as { document: string; owner_id?: string } | undefined;
+      ? prep("SELECT document,owner_id FROM runs WHERE id=?").get(runId)
+      : prep("SELECT document FROM runs WHERE id=?").get(runId)) as { document: string; owner_id?: string } | undefined;
     if (!row) return undefined;
     const run = checked(SyncRunSchema, JSON.parse(row.document));
     if (filter && (filter.ownerId !== undefined || filter.actorScope !== undefined)) {
@@ -589,7 +601,7 @@ export function openJobRepository(path: string, options: { now?: () => string; r
     if (!run) throw new RepositoryError("not-found");
     if (actorScope !== undefined && actorScope !== run.actorScope) throw new RepositoryError("not-authorized");
     if (run.status === "cancelled") throw new RepositoryError("cancelled");
-    const generation = db.prepare("SELECT generation FROM source_generations WHERE source_id=?").get(run.sourceId) as { generation: number } | undefined;
+    const generation = prep("SELECT generation FROM source_generations WHERE source_id=?").get(run.sourceId) as { generation: number } | undefined;
     if (run.status !== "running" || !generation || generation.generation !== run.generation) throw new RepositoryError("stale-version");
     return run;
   }
@@ -616,19 +628,19 @@ export function openJobRepository(path: string, options: { now?: () => string; r
   function saveRun(run: SyncRun, explicitOwnerId?: string) {
     const clean = checked(SyncRunSchema, run);
     const ownerId = ownerFor(clean.actorScope, explicitOwnerId);
-    db.prepare("INSERT INTO runs(id,source_id,generation,status,document,owner_id) VALUES (?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET status=excluded.status,document=excluded.document").run(clean.runId, clean.sourceId, clean.generation, clean.status, json(clean), ownerId);
+    prep("INSERT INTO runs(id,source_id,generation,status,document,owner_id) VALUES (?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET status=excluded.status,document=excluded.document").run(clean.runId, clean.sourceId, clean.generation, clean.status, json(clean), ownerId);
   }
   function rowOwnerId(table: "merge_decisions" | "location_decisions" | "office_decisions", id: string, fallbackActorScope: string): string {
     if (!hasOwnerId.get(table)) return ownerFor(fallbackActorScope);
-    const row = db.prepare(`SELECT owner_id FROM ${table} WHERE id=?`).get(id) as { owner_id: string } | undefined;
+    const row = prep(`SELECT owner_id FROM ${table} WHERE id=?`).get(id) as { owner_id: string } | undefined;
     return row?.owner_id ?? DEFAULT_OWNER_ID;
   }
   function decisions(filter?: OwnerFilterOptions): MergeDecision[] {
     const filtered = Boolean(filter && (filter.ownerId !== undefined || filter.actorScope !== undefined));
     const expectedOwner = filtered ? ownerFor(filter!.actorScope, filter!.ownerId) : undefined;
     const rows = (filtered && hasOwnerId.get("merge_decisions")
-      ? db.prepare("SELECT document FROM merge_decisions WHERE owner_id=? ORDER BY revision").all(expectedOwner!)
-      : db.prepare("SELECT document FROM merge_decisions ORDER BY revision").all()) as Array<{ document: string }>;
+      ? prep("SELECT document FROM merge_decisions WHERE owner_id=? ORDER BY revision").all(expectedOwner!)
+      : prep("SELECT document FROM merge_decisions ORDER BY revision").all()) as Array<{ document: string }>;
     const parsed = rows.map((row) => checked(MergeDecisionSchema, JSON.parse(row.document)));
     return filtered && !hasOwnerId.get("merge_decisions")
       ? parsed.filter((entry) => ownerFor(entry.actorScope) === expectedOwner)
@@ -638,8 +650,8 @@ export function openJobRepository(path: string, options: { now?: () => string; r
     const filtered = Boolean(filter && (filter.ownerId !== undefined || filter.actorScope !== undefined));
     const expectedOwner = filtered ? ownerFor(filter!.actorScope, filter!.ownerId) : undefined;
     const rows = (filtered && hasOwnerId.get("location_decisions")
-      ? db.prepare("SELECT document FROM location_decisions WHERE owner_id=? ORDER BY revision").all(expectedOwner!)
-      : db.prepare("SELECT document FROM location_decisions ORDER BY revision").all()) as Array<{ document: string }>;
+      ? prep("SELECT document FROM location_decisions WHERE owner_id=? ORDER BY revision").all(expectedOwner!)
+      : prep("SELECT document FROM location_decisions ORDER BY revision").all()) as Array<{ document: string }>;
     const parsed = rows.map(row => checked(LocationConfirmationDecisionSchema, JSON.parse(row.document)));
     return filtered && !hasOwnerId.get("location_decisions")
       ? parsed.filter((entry) => ownerFor(entry.actorScope) === expectedOwner)
@@ -649,8 +661,8 @@ export function openJobRepository(path: string, options: { now?: () => string; r
     const filtered = Boolean(filter && (filter.ownerId !== undefined || filter.actorScope !== undefined));
     const expectedOwner = filtered ? ownerFor(filter!.actorScope, filter!.ownerId) : undefined;
     const rows = (filtered && hasOwnerId.get("office_decisions")
-      ? db.prepare("SELECT document FROM office_decisions WHERE owner_id=? ORDER BY revision").all(expectedOwner!)
-      : db.prepare("SELECT document FROM office_decisions ORDER BY revision").all()) as Array<{ document: string }>;
+      ? prep("SELECT document FROM office_decisions WHERE owner_id=? ORDER BY revision").all(expectedOwner!)
+      : prep("SELECT document FROM office_decisions ORDER BY revision").all()) as Array<{ document: string }>;
     const parsed = rows.map(row => checked(OfficeAddressDecisionSchema, JSON.parse(row.document)));
     return filtered && !hasOwnerId.get("office_decisions")
       ? parsed.filter((entry) => ownerFor(entry.actorScope) === expectedOwner)
@@ -660,9 +672,13 @@ export function openJobRepository(path: string, options: { now?: () => string; r
     // Every caller supplies read()'s validated current snapshot (or uses the
     // default). Validate the replaced base entities and their array bounds once,
     // then validate all composed references without reparsing unchanged tables.
+    const baseJobsRows = (prep("SELECT id,document FROM base_jobs").all() as Array<{ id: string; document: string }>)
+      .sort((a, b) => compareIds(a.id, b.id));
+    const baseLocationRows = (prep("SELECT id,document FROM base_locations").all() as Array<{ id: string; document: string }>)
+      .sort((a, b) => compareIds(a.id, b.id));
     const { jobs, locations } = checked(BASE_ENTITIES_SCHEMA, {
-      jobs: (db.prepare("SELECT document FROM base_jobs ORDER BY id").all() as Array<{ document: string }>).map(row => JSON.parse(row.document)),
-      locations: (db.prepare("SELECT document FROM base_locations ORDER BY id").all() as Array<{ document: string }>).map(row => JSON.parse(row.document)),
+      jobs: baseJobsRows.map(row => JSON.parse(row.document)),
+      locations: baseLocationRows.map(row => JSON.parse(row.document)),
     });
     const owner = new Map(jobs.flatMap((job) => job.listingIds.map((id) => [id, job.id] as const)));
     const result = { ...current, jobs, locations, listings: current.listings.map((listing) => ({ ...listing, ...(owner.has(listing.id) ? { canonicalJobId: owner.get(listing.id) } : {}) })) };
@@ -1004,11 +1020,11 @@ export function openJobRepository(path: string, options: { now?: () => string; r
     const affected = entry.kind === "merge" ? [entry.targetJobId, entry.sourceJobId] : revoked?.kind === "merge" ? [aliasId(revoked.targetJobId), aliasId(revoked.sourceJobId)].filter((id): id is string => Boolean(id)) : [];
     const projection = canonicalProjection(base, current, [...prior, entry], entry.at, slice.locations, slice.offices);
     projection.dataset.revision = entry.revision;
-    db.prepare("INSERT INTO merge_decisions(id,revision,document,owner_id) VALUES (?,?,?,?)").run(entry.id, entry.revision, json(entry), ownerFor(options.actorScope, options.ownerId));
+    prep("INSERT INTO merge_decisions(id,revision,document,owner_id) VALUES (?,?,?,?)").run(entry.id, entry.revision, json(entry), ownerFor(options.actorScope, options.ownerId));
     write(projection.dataset, false, new Set(current.jobs.map(job => job.id)));
     saveAliases(projection.aliases, entry.revision, entry.at, entry.id, true);
     if (affected.length) supersedeSources(current, affected, "reconciliation-changed");
-    const aliases = db.prepare("SELECT job_id AS jobId,canonical_job_id AS canonicalJobId FROM job_aliases ORDER BY job_id").all();
+    const aliases = prep("SELECT job_id AS jobId,canonical_job_id AS canonicalJobId FROM job_aliases ORDER BY job_id").all();
     const result = checked(ReconciliationReceiptSchema, { ok: true, revision: entry.revision, decision: entry, aliases });
     saveReceipt(options.actorScope, tool, options.idempotencyKey, requestSignature, result, options.ownerId);
     return result;
@@ -1048,7 +1064,7 @@ export function openJobRepository(path: string, options: { now?: () => string; r
     const base = { ...slice.base, revision: entry.revision };
     const projection = canonicalProjection(base, current, slice.merges, entry.at, entries, slice.offices);
     projection.dataset.revision = entry.revision;
-    db.prepare("INSERT INTO location_decisions(id,revision,document,owner_id) VALUES (?,?,?,?)").run(entry.id, entry.revision, json(entry), ownerFor(options.actorScope, options.ownerId));
+    prep("INSERT INTO location_decisions(id,revision,document,owner_id) VALUES (?,?,?,?)").run(entry.id, entry.revision, json(entry), ownerFor(options.actorScope, options.ownerId));
     write(projection.dataset, false, new Set(current.jobs.map(job => job.id)));
     const location = projection.dataset.locations.find(value => value.id === entry.locationId)!;
     const result = checked(LocationConfirmationReceiptSchema, { ok: true, revision: entry.revision, jobId: requestedJobId, locationId: entry.locationId, decisionId: entry.id, ...(location.userResolution ? { activeDecisionId: location.userResolution.decisionId } : {}), location });
@@ -1088,7 +1104,7 @@ export function openJobRepository(path: string, options: { now?: () => string; r
     const base = { ...slice.base, revision: entry.revision };
     const projection = canonicalProjection(base, current, slice.merges, entry.at, slice.locations, [...slice.offices, entry]);
     projection.dataset.revision = entry.revision;
-    db.prepare("INSERT INTO office_decisions(id,revision,document,owner_id) VALUES (?,?,?,?)").run(entry.id, entry.revision, json(entry), ownerFor(options.actorScope, options.ownerId));
+    prep("INSERT INTO office_decisions(id,revision,document,owner_id) VALUES (?,?,?,?)").run(entry.id, entry.revision, json(entry), ownerFor(options.actorScope, options.ownerId));
     write(projection.dataset, false, new Set(current.jobs.map(job => job.id)));
     const location = projection.dataset.locations.find(value => value.id === entry.locationId)!;
     const result = checked(OfficeAddressReceiptSchema, { ok: true, revision: entry.revision, jobId: requestedJobId, locationId: entry.locationId, decisionId: entry.id,
@@ -1190,7 +1206,7 @@ export function openJobRepository(path: string, options: { now?: () => string; r
         // without pretending any facts committed; a crash leaves the lease for recovery.
         transaction(() => {
           for (const task of claimed) {
-            const row = db.prepare("SELECT document FROM enrichment_tasks WHERE id=?").get(task.id) as { document: string } | undefined;
+            const row = prep("SELECT document FROM enrichment_tasks WHERE id=?").get(task.id) as { document: string } | undefined;
             if (row && checked(BackgroundEnrichmentTaskSchema, JSON.parse(row.document)).leaseId === task.leaseId) saveEnrichmentTask(releaseEnrichment(task, options.signal?.aborted ? "pending" : "failed", now()));
           }
         });
@@ -1199,7 +1215,7 @@ export function openJobRepository(path: string, options: { now?: () => string; r
       }
     },
     async readSourceDefinitions(): Promise<SourceDefinition[]> {
-      return transaction(() => (db.prepare("SELECT document FROM sources ORDER BY id").all() as { document: string }[])
+      return transaction(() => (prep("SELECT document FROM sources ORDER BY id").all() as { document: string }[])
         .map(row => JSON.parse(row.document) as SourceDefinition), true);
     },
     async readSnapshot(): Promise<AtlasDataset> {
@@ -1211,6 +1227,7 @@ export function openJobRepository(path: string, options: { now?: () => string; r
         const stored = read();
         const snapshot = projectPublicOfficeLocations(stored, officeDecisions());
         if (options.readOnly && snapshot !== stored) freezeValidatedAtlasSnapshot(snapshot);
+        else markValidatedAtlasSnapshot(snapshot);
         cachedSnapshot = { localWriteGen, dataVersion: key.dataVersion, revision: key.revision, snapshot };
         return snapshot;
       }, true);
@@ -1261,7 +1278,7 @@ export function openJobRepository(path: string, options: { now?: () => string; r
     async readProjectionSnapshot(selection?: ProjectionSelection, exactListingUrl?: string, options?: { includeConfirmedLocations: boolean }): Promise<AtlasDataset & { confirmedLocationIds?: readonly string[] }> {
       return transaction(() => {
         if (!selection) return baseSnapshot();
-        const linked = exactListingUrl ? db.prepare("SELECT id FROM listings WHERE json_extract(document,'$.canonicalUrl')=?").all(exactListingUrl) as { id: string }[] : [];
+        const linked = exactListingUrl ? prep("SELECT id FROM listings WHERE json_extract(document,'$.canonicalUrl')=?").all(exactListingUrl) as { id: string }[] : [];
         const seeds = linked.length ? { ...selection, listings: [...(selection.listings ?? []), ...linked.map(row => row.id)] } : selection;
         const { base, current } = projectionSlice.read({ seeds, listingHistory: true });
         if (!options?.includeConfirmedLocations) return base;
@@ -1736,7 +1753,7 @@ export function openJobRepository(path: string, options: { now?: () => string; r
       checked(EntityIdSchema, jobId);
       if (options.atRevision !== undefined && (!Number.isSafeInteger(options.atRevision) || options.atRevision < 0)) throw new RepositoryError("invalid-data");
       return transaction(() => {
-        const history = (db.prepare("SELECT document FROM job_alias_history WHERE job_id=? ORDER BY revision,sequence").all(jobId) as Array<{ document: string }>).map((row) => checked(JobAliasEventSchema, JSON.parse(row.document)));
+        const history = (prep("SELECT document FROM job_alias_history WHERE job_id=? ORDER BY revision,sequence").all(jobId) as Array<{ document: string }>).map((row) => checked(JobAliasEventSchema, JSON.parse(row.document)));
         const canonicalJobId = options.atRevision === undefined ? aliasId(jobId) : history.filter((event) => event.revision <= options.atRevision!).at(-1)?.canonicalJobId;
         if (!canonicalJobId) return undefined;
         return { requestedJobId: jobId, canonicalJobId, snapshotRevision: revision(), history };
@@ -1858,17 +1875,17 @@ export function openJobRepository(path: string, options: { now?: () => string; r
           if (!current) throw new RepositoryError("stale-version");
           return current;
         }
-        const sourceRow = db.prepare("SELECT document FROM sources WHERE id=?").get(input.sourceId) as { document: string } | undefined;
+        const sourceRow = prep("SELECT document FROM sources WHERE id=?").get(input.sourceId) as { document: string } | undefined;
         if (!sourceRow) throw new RepositoryError("not-found");
         const source = checked(SourceDefinitionSchema, JSON.parse(sourceRow.document));
-        const latestRow = db.prepare("SELECT document FROM runs WHERE source_id=? ORDER BY generation DESC LIMIT 1").get(input.sourceId) as { document: string } | undefined;
+        const latestRow = prep("SELECT document FROM runs WHERE source_id=? ORDER BY generation DESC LIMIT 1").get(input.sourceId) as { document: string } | undefined;
         const startedAt = now();
         if (latestRow && Date.parse(startedAt) - Date.parse(checked(SyncRunSchema, JSON.parse(latestRow.document)).startedAt) < source.refreshPolicy.minIntervalSeconds * 1000) throw new RepositoryError("rate-limited");
-        const previous = db.prepare("SELECT document FROM runs WHERE source_id=? AND status='running'").all(input.sourceId) as Array<{ document: string }>;
+        const previous = prep("SELECT document FROM runs WHERE source_id=? AND status='running'").all(input.sourceId) as Array<{ document: string }>;
         for (const row of previous) saveRun({ ...checked(SyncRunSchema, JSON.parse(row.document)), status: "superseded", finishedAt: now() });
-        const oldGeneration = db.prepare("SELECT generation FROM source_generations WHERE source_id=?").get(input.sourceId) as { generation: number } | undefined;
+        const oldGeneration = prep("SELECT generation FROM source_generations WHERE source_id=?").get(input.sourceId) as { generation: number } | undefined;
         const generation = (oldGeneration?.generation ?? 0) + 1;
-        db.prepare("INSERT INTO source_generations VALUES (?,?) ON CONFLICT(source_id) DO UPDATE SET generation=excluded.generation").run(input.sourceId, generation);
+        prep("INSERT INTO source_generations VALUES (?,?) ON CONFLICT(source_id) DO UPDATE SET generation=excluded.generation").run(input.sourceId, generation);
         const run: SyncRun = { runId: `run_${randomUUID()}`, sourceId: input.sourceId, actorScope: input.actorScope, generation, scope, ...(requestFingerprint === undefined ? {} : { requestFingerprint }), status: "running", startedAt };
         saveRun(run, input.ownerId); saveReceipt(input.actorScope, "runs.start", input.idempotencyKey, requestSignature, run, input.ownerId); return run;
       });
@@ -1879,7 +1896,7 @@ export function openJobRepository(path: string, options: { now?: () => string; r
       if (input.ownerId !== undefined) checked(OwnerIdSchema, input.ownerId);
       const requestFingerprint = checked(RequestFingerprintSchema, input.requestFingerprint);
       return transaction(() => {
-        const row = db.prepare("SELECT signature,response FROM receipts WHERE actor_scope=? AND tool='runs.start' AND idempotency_key=?").get(input.actorScope, input.idempotencyKey) as { signature: string; response: string } | undefined;
+        const row = prep("SELECT signature,response FROM receipts WHERE actor_scope=? AND tool='runs.start' AND idempotency_key=?").get(input.actorScope, input.idempotencyKey) as { signature: string; response: string } | undefined;
         if (!row) return undefined;
         const stored = checked(SyncRunSchema, JSON.parse(row.response));
         if (stored.actorScope !== input.actorScope || stored.requestFingerprint !== requestFingerprint
@@ -1896,8 +1913,8 @@ export function openJobRepository(path: string, options: { now?: () => string; r
       const filtered = Boolean(filter && (filter.ownerId !== undefined || filter.actorScope !== undefined));
       const expectedOwner = filtered ? ownerFor(filter!.actorScope, filter!.ownerId) : undefined;
       const rows = (filtered && hasOwnerId.get("runs")
-        ? db.prepare("SELECT document FROM runs WHERE owner_id=? ORDER BY rowid DESC").all(expectedOwner!)
-        : db.prepare("SELECT document FROM runs ORDER BY rowid DESC").all()) as Array<{ document: string }>;
+        ? prep("SELECT document FROM runs WHERE owner_id=? ORDER BY rowid DESC").all(expectedOwner!)
+        : prep("SELECT document FROM runs ORDER BY rowid DESC").all()) as Array<{ document: string }>;
       const parsed = rows.map((row) => checked(SyncRunSchema, JSON.parse(row.document)));
       return filtered && !hasOwnerId.get("runs")
         ? parsed.filter((run) => ownerFor(run.actorScope) === expectedOwner)
@@ -1970,14 +1987,14 @@ export function openJobRepository(path: string, options: { now?: () => string; r
           upsertLead.run(lead.id, lead.sourceId, json(lead));
         }
         const nextRevision = revision() + Number(changed);
-        if (changed) { db.prepare("UPDATE metadata SET value=? WHERE key='revision'").run(String(nextRevision)); datasetSync.finish(nextRevision); }
+        if (changed) { prep("UPDATE metadata SET value=? WHERE key='revision'").run(String(nextRevision)); datasetSync.finish(nextRevision); }
         const result: DiscoveryLeadReceipt = { ok: true, revision: nextRevision, leadIds: leads.map((lead) => lead.id) };
         if (run && importOptions.sourceContinuation) updateSourceContinuation(run, importOptions.sourceContinuation);
         saveReceipt(importOptions.actorScope, "leads.save", importOptions.idempotencyKey, requestSignature, result); return result;
       });
     },
     async listDiscoveryLeads(): Promise<DiscoveryLead[]> {
-      ensureOpen(); return (db.prepare("SELECT document FROM discovery_leads ORDER BY id").all() as Array<{ document: string }>).map((row) => checked(DiscoveryLeadSchema, JSON.parse(row.document)));
+      ensureOpen(); return (prep("SELECT document FROM discovery_leads ORDER BY id").all() as Array<{ document: string }>).map((row) => checked(DiscoveryLeadSchema, JSON.parse(row.document)));
     },
     async candidateIds(input: CandidateQuery = {}): Promise<CandidateResult> {
       return transaction(() => {

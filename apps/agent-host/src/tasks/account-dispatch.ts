@@ -36,6 +36,7 @@ export class AccountModelBudget {
   private readonly statements = new Map<string, StatementSync>();
   private opening?: Promise<DatabaseSync>;
   private closed = false;
+  private cachedSnapshot?: { day: string; dataVersion: number; value: AccountModelBudgetSnapshot };
   constructor(private readonly options: { ownerId: string; directory: string; now?: () => Date }) {
     if (!options.ownerId || !path.isAbsolute(options.directory) || path.dirname(options.directory) === options.directory) deny("account_budget_invalid_store", 503);
   }
@@ -91,9 +92,20 @@ export class AccountModelBudget {
   private transaction<T>(db: DatabaseSync, run: () => T): T {
     try { db.exec("BEGIN IMMEDIATE"); }
     catch { return deny("account_budget_store_unavailable", 503); }
+    try { const result = run(); db.exec("COMMIT"); this.cachedSnapshot = undefined; return result; }
+    catch (error) {
+      this.cachedSnapshot = undefined;
+      try { db.exec("ROLLBACK"); } catch { /* no dispatch after a failed commit */ }
+      if (error instanceof AccountModelBudgetError) throw error;
+      return deny("account_budget_store_unavailable", 503);
+    }
+  }
+  private readTransaction<T>(db: DatabaseSync, run: () => T): T {
+    try { db.exec("BEGIN"); }
+    catch { return deny("account_budget_store_unavailable", 503); }
     try { const result = run(); db.exec("COMMIT"); return result; }
     catch (error) {
-      try { db.exec("ROLLBACK"); } catch { /* no dispatch after a failed commit */ }
+      try { db.exec("ROLLBACK"); } catch { /* ignore rollback error on read failure */ }
       if (error instanceof AccountModelBudgetError) throw error;
       return deny("account_budget_store_unavailable", 503);
     }
@@ -124,7 +136,18 @@ export class AccountModelBudget {
   async releaseClosing(id:string):Promise<void>{const db=await this.open();this.transaction(db,()=>{this.prep(db,"DELETE FROM closing_holds WHERE id=?").run(id);});}
   async snapshot(): Promise<AccountModelBudgetSnapshot> {
     const db = await this.open();
-    return this.transaction(db, () => this.read(db, this.day()));
+    const day = this.day();
+    const dataVersion = Number(this.prep(db, "PRAGMA data_version").get()?.data_version ?? -1);
+    if (
+      this.cachedSnapshot &&
+      this.cachedSnapshot.day === day &&
+      this.cachedSnapshot.dataVersion === dataVersion
+    ) {
+      return { ...this.cachedSnapshot.value };
+    }
+    const value = this.readTransaction(db, () => this.read(db, day));
+    this.cachedSnapshot = { day, dataVersion, value };
+    return { ...value };
   }
   async setLimit(raw: z.input<typeof AccountModelBudgetCommand>, valid: () => Promise<boolean>) {
     const command = AccountModelBudgetCommand.parse(raw);
@@ -171,6 +194,7 @@ export class AccountModelBudget {
   }
   async close() {
     this.closed = true;
+    this.cachedSnapshot = undefined;
     await this.opening?.catch(() => undefined);
     this.statements.clear();
     this.database?.close();

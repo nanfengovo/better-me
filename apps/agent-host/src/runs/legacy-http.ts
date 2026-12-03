@@ -62,7 +62,7 @@ export async function handleLegacyAndRuntimeHttp(
   }
 
   if (req.method === "POST" && pathname === "/api/v1/agent/runtimes/scan") {
-    const runtimes = await (deps.trustedSingleUserRuntimeExecution ? deps.runtimeRegistry.scan() : deps.runtimeRegistry.discoverExecutables());
+    const runtimes = await (deps.trustedSingleUserRuntimeExecution ? deps.runtimeRegistry.scan() : deps.runtimeRegistry.discoverExecutables({ force: true }));
     deps.sendJson(res, 200, {
       runtimes: runtimes.map(runtime =>
         deps.trustedSingleUserRuntimeExecution ? runtime : { ...runtime, canRun: false, readiness: "unsupported", detail: UNTRUSTED_CLI_DETAIL },

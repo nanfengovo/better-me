@@ -35,7 +35,9 @@ export type PhoneAppDiscoveryMethod =
   | "adb-pm"
   | "foreground-ocr"
   | "homescreen-ocr"
+  | "homescreen-vlm"
   | "ios-spotlight"
+  | "spotlight-vlm"
   | "none";
 
 export type PhoneAppDiscoveryStrategy = "auto" | "fast" | "spotlight" | "homescreen";
@@ -88,11 +90,19 @@ export interface PhoneDiscoveredApp {
   checkedAt: string;
 }
 
+export interface PhoneVisionModelSettings {
+  provider?: "openai-compatible" | "gemini" | "ollama" | "custom";
+  baseUrl?: string;
+  model: string;
+  apiKey?: string;
+}
+
 export interface PhoneAppDiscoveryOptions {
   strategy?: PhoneAppDiscoveryStrategy;
   platforms?: PhonePlatform[];
   deviceType?: PhoneDeviceType;
   serial?: string;
+  visionModel?: PhoneVisionModelSettings;
 }
 
 export interface PhoneAppDiscoveryResult {
@@ -112,6 +122,7 @@ export interface PhoneAppLaunchOptions {
   platform: PhonePlatform;
   deviceType?: PhoneDeviceType;
   serial?: string;
+  visionModel?: PhoneVisionModelSettings;
 }
 
 export interface PhoneAppLaunchResult {
@@ -134,6 +145,7 @@ export interface PhoneAppSearchOptions {
   city?: string;
   deviceType?: PhoneDeviceType;
   serial?: string;
+  visionModel?: PhoneVisionModelSettings;
 }
 
 export interface PhoneAppSearchResult {
@@ -207,6 +219,8 @@ export interface PhoneUseStatus {
   appleVisionAvailable: boolean;
   opencvAvailable: boolean;
   opencvVersion?: string;
+  visionModelAvailable?: boolean;
+  visionModelName?: string;
   ready: boolean;
   permissions: {
     screenRecording: "granted" | "denied" | "unknown";
@@ -310,6 +324,7 @@ export interface PhoneCollectStartOptions {
   autoNavigate?: boolean;
   deviceType?: PhoneDeviceType;
   serial?: string;
+  visionModel?: PhoneVisionModelSettings;
 }
 
 export interface PhoneCollectSessionState {

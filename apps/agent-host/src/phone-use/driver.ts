@@ -14,6 +14,7 @@ import {
   parsePhoneJobCards,
 } from "./platform-parsers.js";
 import { classifyScreenState } from "./navigator.js";
+import type { PhoneVisionAdvisor } from "./vision-advisor.js";
 import { createVisionBridge, type VisionBridge } from "./vision-bridge.js";
 import type {
   PhoneActionResult,
@@ -42,6 +43,7 @@ export interface AdbBinaryExecResult {
 export interface PhoneDriverDeps {
   deviceMirrorService?: DeviceMirrorService;
   visionBridge?: VisionBridge;
+  visionAdvisor?: Pick<PhoneVisionAdvisor, "checkHealth">;
   existsSync?: (target: string) => boolean;
   spawnProcess?: (file: string, args: readonly string[]) => ChildProcess;
   execAdbBinary?: (
@@ -482,9 +484,10 @@ export function createPhoneDriver(deps: PhoneDriverDeps = {}): PhoneDriver {
   };
 
   const getStatus = async (): Promise<PhoneUseStatus> => {
-    const [{ deviceType, mirrorStatus }, health] = await Promise.all([
+    const [{ deviceType, mirrorStatus }, health, vlmHealth] = await Promise.all([
       resolveActiveTarget(),
       vision.checkHealth(),
+      deps.visionAdvisor ? deps.visionAdvisor.checkHealth() : Promise.resolve(null),
     ]);
 
     const ready =
@@ -503,6 +506,12 @@ export function createPhoneDriver(deps: PhoneDriverDeps = {}): PhoneDriver {
       appleVisionAvailable: health.appleVisionAvailable,
       opencvAvailable: health.opencvAvailable,
       ...(health.opencvVersion ? { opencvVersion: health.opencvVersion } : {}),
+      ...(vlmHealth
+        ? {
+            visionModelAvailable: vlmHealth.available,
+            ...(vlmHealth.modelName ? { visionModelName: vlmHealth.modelName } : {}),
+          }
+        : {}),
       ready,
       permissions: mirrorStatus.permissions,
       iosWindowFound: mirrorStatus.iphoneMirroringWindowFound,

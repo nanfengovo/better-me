@@ -7,6 +7,7 @@ import { privateDirectory, readPrivateJson, writePrivateJson } from "../identity
 import { CareerTaskError } from "../tasks/evidence.js";
 import type { AnyStore } from "./kernel-helpers.js";
 import { TaskArchiveIndex, sameTaskFile, statTaskFile, type TaskFileMetadata } from "./task-archive-index.js";
+import { instrumentSqliteStatement } from "../telemetry.js";
 
 const nativePrepare = DatabaseSync.prototype.prepare;
 export type TaskStorageMode="sqlite"|"legacy-json";
@@ -38,7 +39,7 @@ export class TaskJournalStore {
   private prep(db:DatabaseSync,sql:string):StatementSync{
     if(db.prepare!==nativePrepare)return db.prepare(sql);
     let stmt=this.statements.get(sql);
-    if(!stmt){stmt=db.prepare(sql);this.statements.set(sql,stmt);}
+    if(!stmt){stmt=instrumentSqliteStatement(db.prepare(sql),sql);this.statements.set(sql,stmt);}
     return stmt;
   }
   private file(id:string){if(!/^ct_[a-f0-9]{32}$/.test(id))fail("task_not_found",404);return path.join(this.directory,id+".json");}
@@ -126,7 +127,7 @@ export class TaskJournalStore {
       // a missing authority table, even if the database file itself exists.
       if(authority!==undefined){const required=(authority as typeof marker).schema===2?["journal_meta","task_journal","task_heartbeat"]:["journal_meta","task_journal"];
         const table=db.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name=?");for(const name of required)if(!table.get(name))fail("task_journal_missing");}
-      db.exec("PRAGMA trusted_schema=OFF; PRAGMA synchronous=FULL; PRAGMA journal_mode=DELETE; CREATE TABLE IF NOT EXISTS journal_meta(id INTEGER PRIMARY KEY CHECK(id=1),owner TEXT NOT NULL,ready INTEGER NOT NULL CHECK(ready IN (0,1))); CREATE TABLE IF NOT EXISTS task_journal(id TEXT PRIMARY KEY,root_id TEXT NOT NULL,parent_id TEXT,scope_key TEXT,payload TEXT NOT NULL,payload_hash TEXT NOT NULL,mirror_hash TEXT,pending INTEGER NOT NULL CHECK(pending IN (0,1)),kind TEXT NOT NULL,title TEXT NOT NULL,status TEXT NOT NULL,updated_at TEXT NOT NULL); CREATE INDEX IF NOT EXISTS task_journal_root ON task_journal(root_id); CREATE INDEX IF NOT EXISTS task_journal_scope ON task_journal(scope_key); CREATE INDEX IF NOT EXISTS task_journal_pending ON task_journal(pending);");
+      db.exec("PRAGMA trusted_schema=OFF; PRAGMA synchronous=FULL; PRAGMA journal_mode=DELETE; CREATE TABLE IF NOT EXISTS journal_meta(id INTEGER PRIMARY KEY CHECK(id=1),owner TEXT NOT NULL,ready INTEGER NOT NULL CHECK(ready IN (0,1))); CREATE TABLE IF NOT EXISTS task_journal(id TEXT PRIMARY KEY,root_id TEXT NOT NULL,parent_id TEXT,scope_key TEXT,payload TEXT NOT NULL,payload_hash TEXT NOT NULL,mirror_hash TEXT,pending INTEGER NOT NULL CHECK(pending IN (0,1)),kind TEXT NOT NULL,title TEXT NOT NULL,status TEXT NOT NULL,updated_at TEXT NOT NULL); CREATE INDEX IF NOT EXISTS task_journal_root ON task_journal(root_id); CREATE INDEX IF NOT EXISTS task_journal_scope ON task_journal(scope_key); CREATE INDEX IF NOT EXISTS task_journal_pending ON task_journal(pending); CREATE INDEX IF NOT EXISTS task_journal_summary ON task_journal(id,kind,title,status,updated_at);");
       db.exec("CREATE INDEX IF NOT EXISTS task_journal_workspace_kind ON task_journal(kind,json_extract(payload,'$.task.workspaceKey'))");
       db.prepare("INSERT OR IGNORE INTO journal_meta VALUES(1,?,0)").run(this.ownerId);
       const state=db.prepare("SELECT owner,ready FROM journal_meta WHERE id=1").get();if(state?.owner!==this.ownerId)fail("invalid_private_task");

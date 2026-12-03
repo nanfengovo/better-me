@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { transform } from "esbuild";
 import { z } from "zod";
 
-const scope = z.enum(["selected_offers", "backcheck_summary", "job_snapshots"]);
+const scope = z.enum(["selected_offers", "backcheck_summary", "job_snapshots", "verified_star_cards"]);
 export type MicroAppScope = z.infer<typeof scope>;
 const template = z.object({
   appId: z.string().regex(/^[a-z][a-z0-9-]{1,63}$/), name: z.string().min(1).max(200),
@@ -26,10 +26,10 @@ export class SandboxBuildError extends Error {
 // supplied by the caller. Changing markup, permissions or metadata needs review
 // and a deliberate pin update. Model-generated code must use the QuickJS lab.
 const reviewed = new Map([
-  ["offer-backcheck-radar", "831f81dc8f61f3f69c38dc7b21f28944a98fecf1c9c55ea0b764d5f054121551"],
-  ["star-prompter", "dc16b9fbcc2a8785d9f750ddad1b6c32b40d5f5399992eb9b47ba8dea3ba7735"],
-  ["tax-fund-calculator", "d97726fbd7bb08a987e61cc13b4edb3f0d6328835507095c9da048164609f70a"],
-  ["equity-options-calculator", "58b76857dc51d90c20a5d74881c1ea3b91c3daa2d1cf49eeb03c3044ca53f9d3"],
+  ["offer-backcheck-radar", "1bf5217e7112f921c2c0729c7632d4695f786e1b2a4858751d97ee18492052ec"],
+  ["star-prompter", "57e7d7a77695006170437309c510cc8facd3a0d7ae2137ec2b749a0a2875b860"],
+  ["tax-fund-calculator", "392d5f44889fdb5408b64bb2c995df04dc8e7a0234d0630e171d0c7292328f9e"],
+  ["equity-options-calculator", "50568a53ea722abdfdb23805ddcab53d772b65ba54efcddb1f904f3debf2cea7"],
 ]);
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const csp = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none';";

@@ -1,12 +1,108 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { timingSafeEqual, randomUUID } from "node:crypto";
+import { promisify } from "node:util";
+import { brotliCompress, constants as zlibConstants, createBrotliCompress, gzip, gzipSync } from "node:zlib";
 import { createToolRegistry, type TrustedToolContext } from "@better-me/opportunities";
 import type { JobRuntimeHealth, SerializedToolResult } from "./application-runtime-protocol.js";
 import { OwnerIdSchema, actorScopeForOwner } from "./repository-schema.js";
+import {
+  createRuntimeTelemetryCollector,
+  mergeExternalSqliteStats,
+  normalizeJobServiceRoute,
+  runWithSqliteRequestTiming,
+} from "./telemetry.js";
+
+const gzipAsync = promisify(gzip);
+const brotliAsync = promisify(brotliCompress);
+const COMPRESS_MIN_BYTES = 1024;
+const BROWSE_VIEW_MARKER_TEXT = ',"value":{"protocol":"better-me/atlas-browse-v1","kind":"view","snapshot":"';
+const BROWSE_VIEW_MARKER = Buffer.from(BROWSE_VIEW_MARKER_TEXT);
+const BROWSE_CACHE_LIMIT = 4;
+const BROWSE_BROTLI_PREFIX_LEN = 192;
+const BROWSE_BROTLI_MAX_PREFIX_BYTES = 190;
+
+// 190 bytes of distinct 2-byte pairs over byte values impossible in UTF-8 JSON (0x00..0x1f, 0xc0, 0xc1, 0xf5..0xff)
+// followed by two ASCII spaces (0x20, 0x20), ensuring zero internal LZ77 backreferences (preserving RFC 7932's
+// initial 4-distance ring buffer [16, 15, 11, 4]) and exact pos=192 + literal context (0x20, 0x20) at suffix start.
+const BROWSE_BROTLI_DUMMY_PREFIX: Buffer = (() => {
+  const nonJsonBytes = [
+    ...Array.from({ length: 32 }, (_, i) => i),
+    0xc0, 0xc1, 0xf5, 0xf6, 0xf7, 0xf8, 0xf9, 0xfa, 0xfb, 0xfc, 0xfd, 0xfe, 0xff,
+  ];
+  const buf = Buffer.alloc(BROWSE_BROTLI_PREFIX_LEN);
+  let offset = 0;
+  outer: for (let i = 0; i < nonJsonBytes.length; i++) {
+    for (let j = i + 1; j < nonJsonBytes.length; j++) {
+      if (offset + 2 <= BROWSE_BROTLI_MAX_PREFIX_BYTES) {
+        buf[offset++] = nonJsonBytes[i]!;
+        buf[offset++] = nonJsonBytes[j]!;
+      } else {
+        break outer;
+      }
+    }
+  }
+  buf[190] = 0x20;
+  buf[191] = 0x20;
+  return buf;
+})();
+
+function compressBrowseBrotliSuffix(suffixBuf: Buffer): Promise<Buffer> {
+  return new Promise<Buffer>((resolve, reject) => {
+    const compressor = createBrotliCompress({
+      params: {
+        [zlibConstants.BROTLI_PARAM_MODE]: zlibConstants.BROTLI_MODE_TEXT,
+        [zlibConstants.BROTLI_PARAM_QUALITY]: 4,
+        [zlibConstants.BROTLI_PARAM_LGWIN]: 24,
+        [zlibConstants.BROTLI_PARAM_SIZE_HINT]: BROWSE_BROTLI_PREFIX_LEN + suffixBuf.byteLength,
+      },
+    });
+    let afterPrefixFlush = false;
+    const suffixChunks: Buffer[] = [];
+    compressor.on("data", (chunk: Buffer) => {
+      if (afterPrefixFlush) suffixChunks.push(chunk);
+    });
+    compressor.on("error", reject);
+    compressor.on("end", () => resolve(Buffer.concat(suffixChunks)));
+    compressor.write(BROWSE_BROTLI_DUMMY_PREFIX);
+    compressor.flush(zlibConstants.BROTLI_OPERATION_FLUSH, () => {
+      afterPrefixFlush = true;
+      compressor.end(suffixBuf);
+    });
+  });
+}
+
+function encodePaddedBrotliPrefix192(prefixBuf: Buffer): Buffer {
+  // RFC 7932 Section 9.1 & 9.2: WBITS=24 (0b1111, 4 bits) | ISLAST=0 (1 bit) | MNIBBLES=00 (2 bits, 4 nibbles)
+  // | MLEN-1=191 (16 bits) | ISUNCOMPRESSED=1 (1 bit) = 24 bits (3 exact bytes) + 192 raw bytes.
+  const header24 = 0x0f | ((BROWSE_BROTLI_PREFIX_LEN - 1) << 7) | (1 << 23);
+  const out = Buffer.allocUnsafe(3 + BROWSE_BROTLI_PREFIX_LEN);
+  out[0] = header24 & 0xff;
+  out[1] = (header24 >>> 8) & 0xff;
+  out[2] = (header24 >>> 16) & 0xff;
+  prefixBuf.copy(out, 3);
+  out.fill(0x20, 3 + prefixBuf.byteLength, 3 + BROWSE_BROTLI_PREFIX_LEN);
+  return out;
+}
+
+type BrowseCompressionCaches = {
+  br: Map<string, Promise<Buffer>>;
+  gzip: Map<string, Promise<Buffer>>;
+};
 
 type Registry = Pick<ReturnType<typeof createToolRegistry>, "execute"> & {
   /** The isolated runtime has already validated and serialized this response. */
-  executeSerialized?: (tool: string, input: unknown, context: TrustedToolContext) => Promise<Omit<SerializedToolResult, "json"> & { json: string | Uint8Array }>;
+  executeSerialized?: (
+    tool: string,
+    input: unknown,
+    context: TrustedToolContext,
+    options?: { knownBrowseSnapshots?: readonly string[] },
+  ) => Promise<Omit<SerializedToolResult, "json"> & { json: string | Uint8Array }>;
+  executeSerializedBytes?: (
+    tool: string,
+    input: unknown,
+    context: TrustedToolContext,
+    options?: { knownBrowseSnapshots?: readonly string[] },
+  ) => Promise<Omit<SerializedToolResult, "json"> & { json: Uint8Array }>;
 };
 export interface JobHttpOptions {
   registry: Registry;
@@ -88,10 +184,155 @@ const ROUTES: Array<{ method: string; path: RegExp; tool: string; key?: string }
 export function toolResponseBudgetBytes(tool: string): number {
   return (tool === "jobs.sync-public" || tool === "jobs.export-public" ? 96 : 64) * 1024 * 1024;
 }
+function negotiateEncoding(acceptEncoding: string | string[] | undefined): "br" | "gzip" | null {
+  if (!acceptEncoding) return null;
+  const header = Array.isArray(acceptEncoding) ? acceptEncoding.join(",") : acceptEncoding;
+  const lower = header.toLowerCase();
+  if (/\bbr\b/.test(lower)) return "br";
+  if (/\bgzip\b/.test(lower)) return "gzip";
+  return null;
+}
+function acceptsGzip(acceptEncoding: string | string[] | undefined): boolean {
+  if (!acceptEncoding) return false;
+  const header = Array.isArray(acceptEncoding) ? acceptEncoding.join(",") : acceptEncoding;
+  return /\bgzip\b/i.test(header);
+}
+async function sendPayload(
+  request: IncomingMessage,
+  response: ServerResponse,
+  status: number,
+  payload: string | Uint8Array,
+  browseCaches?: BrowseCompressionCaches,
+): Promise<void> {
+  if (response.destroyed || response.writableEnded) return;
+  const headers: Record<string, string | number> = {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store",
+    "x-content-type-options": "nosniff",
+  };
+  const acceptEncoding = request.headers["accept-encoding"];
+  const negotiated = negotiateEncoding(acceptEncoding);
+  // Multi-stream Brotli (RFC 7932 WBITS=24 byte-aligned uncompressed prefix + cached suffix) & multi-member Gzip cache
+  // for large immutable browse views: compress the 40MB+ value suffix once per snapshot ID with zero warm concat/CPU.
+  if (browseCaches && negotiated) {
+    const isString = typeof payload === "string";
+    const roughLen = isString ? payload.length : payload.byteLength;
+    if (roughLen >= COMPRESS_MIN_BYTES) {
+      let markerIndex: number;
+      let snapshotId = "";
+      if (isString) {
+        const head = payload.slice(0, 256);
+        markerIndex = head.indexOf(BROWSE_VIEW_MARKER_TEXT);
+        if (markerIndex > 0) {
+          const snapStart = markerIndex + BROWSE_VIEW_MARKER_TEXT.length;
+          const snapEnd = snapStart + 32;
+          if (snapEnd < head.length && head.charCodeAt(snapEnd) === 34) {
+            snapshotId = head.slice(snapStart, snapEnd);
+          }
+        }
+      } else {
+        const rawView = Buffer.from(payload.buffer, payload.byteOffset, payload.byteLength);
+        const head = rawView.subarray(0, Math.min(256, rawView.byteLength));
+        markerIndex = head.indexOf(BROWSE_VIEW_MARKER);
+        if (markerIndex > 0) {
+          const snapStart = markerIndex + BROWSE_VIEW_MARKER.byteLength;
+          const snapEnd = snapStart + 32;
+          if (snapEnd < head.byteLength && head[snapEnd] === 34) {
+            snapshotId = head.subarray(snapStart, snapEnd).toString("ascii");
+          }
+        }
+      }
+      if (markerIndex > 0 && /^[a-f0-9]{32}$/.test(snapshotId)) {
+        const prefixBuf = isString
+          ? Buffer.from(payload.slice(0, markerIndex), "utf8")
+          : Buffer.from(payload.buffer, payload.byteOffset, markerIndex);
+        if (negotiated === "br" && prefixBuf.byteLength <= BROWSE_BROTLI_MAX_PREFIX_BYTES) {
+          let suffixPromise = browseCaches.br.get(snapshotId);
+          if (!suffixPromise) {
+            const suffixBuf = isString
+              ? Buffer.from(payload.slice(markerIndex), "utf8")
+              : Buffer.from(payload.buffer, payload.byteOffset + markerIndex, payload.byteLength - markerIndex);
+            suffixPromise = compressBrowseBrotliSuffix(Buffer.from(suffixBuf)).catch((error) => {
+              browseCaches.br.delete(snapshotId);
+              throw error;
+            });
+            browseCaches.br.set(snapshotId, suffixPromise);
+            while (browseCaches.br.size > BROWSE_CACHE_LIMIT) {
+              browseCaches.br.delete(browseCaches.br.keys().next().value!);
+            }
+          }
+          const prefixBr = encodePaddedBrotliPrefix192(prefixBuf);
+          const suffixBr = await suffixPromise;
+          if (response.destroyed || response.writableEnded) return;
+          headers["content-encoding"] = "br";
+          headers["content-length"] = prefixBr.byteLength + suffixBr.byteLength;
+          response.writeHead(status, headers);
+          response.write(prefixBr);
+          response.end(suffixBr);
+          return;
+        }
+        if (negotiated === "gzip" || acceptsGzip(acceptEncoding)) {
+          let suffixPromise = browseCaches.gzip.get(snapshotId);
+          if (!suffixPromise) {
+            const suffixBuf = isString
+              ? Buffer.from(payload.slice(markerIndex), "utf8")
+              : Buffer.from(payload.buffer, payload.byteOffset + markerIndex, payload.byteLength - markerIndex);
+            suffixPromise = gzipAsync(Buffer.from(suffixBuf), { level: 4 }).catch((error) => {
+              browseCaches.gzip.delete(snapshotId);
+              throw error;
+            });
+            browseCaches.gzip.set(snapshotId, suffixPromise);
+            while (browseCaches.gzip.size > BROWSE_CACHE_LIMIT) {
+              browseCaches.gzip.delete(browseCaches.gzip.keys().next().value!);
+            }
+          }
+          const prefixGz = gzipSync(prefixBuf, { level: 1 });
+          const suffixGz = await suffixPromise;
+          if (response.destroyed || response.writableEnded) return;
+          headers["content-encoding"] = "gzip";
+          headers["content-length"] = prefixGz.byteLength + suffixGz.byteLength;
+          response.writeHead(status, headers);
+          response.write(prefixGz);
+          response.end(suffixGz);
+          return;
+        }
+      }
+    }
+  }
+  const raw = typeof payload === "string" ? Buffer.from(payload, "utf8") : Buffer.from(payload.buffer, payload.byteOffset, payload.byteLength);
+  if (raw.byteLength >= COMPRESS_MIN_BYTES && negotiated) {
+    const compressed = negotiated === "br"
+      ? await brotliAsync(raw, {
+          params: {
+            [zlibConstants.BROTLI_PARAM_MODE]: zlibConstants.BROTLI_MODE_TEXT,
+            [zlibConstants.BROTLI_PARAM_QUALITY]: 4,
+            [zlibConstants.BROTLI_PARAM_SIZE_HINT]: raw.byteLength,
+          },
+        })
+      : await gzipAsync(raw, { level: 3 });
+    if (response.destroyed || response.writableEnded) return;
+    if (compressed.byteLength < raw.byteLength) {
+      headers["content-encoding"] = negotiated;
+      headers["content-length"] = compressed.byteLength;
+      response.writeHead(status, headers);
+      response.end(compressed);
+      return;
+    }
+  }
+  headers["content-length"] = raw.byteLength;
+  response.writeHead(status, headers);
+  response.end(raw);
+}
 function send(response: ServerResponse, status: number, value: unknown): void {
   if (response.destroyed || response.writableEnded) return;
-  response.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" });
-  response.end(JSON.stringify(value));
+  const raw = Buffer.from(JSON.stringify(value), "utf8");
+  response.writeHead(status, {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store",
+    "x-content-type-options": "nosniff",
+    "content-length": raw.byteLength,
+  });
+  response.end(raw);
 }
 function sameToken(header: string | undefined, token: string): boolean {
   if (!header?.startsWith("Bearer ")) return false;
@@ -128,7 +369,14 @@ export function createJobHttpServer(options: JobHttpOptions) {
   }));
   const token = options.token;
   const maxBytes = options.maxRequestBytes ?? 64 * 1024 * 1024;
-  const server = createServer(async (request, response) => {
+  const browseCaches: BrowseCompressionCaches = {
+    br: new Map<string, Promise<Buffer>>(),
+    gzip: new Map<string, Promise<Buffer>>(),
+  };
+  const telemetry = createRuntimeTelemetryCollector("job-service");
+  const server = createServer((request, response) => runWithSqliteRequestTiming(async () => {
+    let routeLabel = `${(request.method ?? "GET").toUpperCase()} /invalid`;
+    telemetry.instrumentResponse(response, () => routeLabel);
     // Host and peer checks protect the local API against DNS rebinding as well as CORS bypass.
     const listening = server.address();
     const port = listening && typeof listening === "object" ? listening.port : options.port;
@@ -138,7 +386,15 @@ export function createJobHttpServer(options: JobHttpOptions) {
     if (origin !== undefined && !origins.has(origin)) return send(response, 403, { error: "origin-not-allowed" });
     if (origin !== undefined) {
       response.setHeader("access-control-allow-origin", origin);
-      response.setHeader("vary", "Origin");
+      response.setHeader("vary", "Origin, Accept-Encoding");
+    } else {
+      response.setHeader("vary", "Accept-Encoding");
+    }
+    if (request.url?.startsWith("/") && !request.url.startsWith("//")) {
+      try {
+        const parsedPath = new URL(request.url, "http://127.0.0.1").pathname;
+        routeLabel = normalizeJobServiceRoute(request.method, parsedPath);
+      } catch { /* retain fallback label */ }
     }
     if (request.method === "OPTIONS") {
       if (!origin || !["GET", "POST"].includes(request.headers["access-control-request-method"] ?? "")) return send(response, 403, { error: "invalid-preflight" });
@@ -146,6 +402,7 @@ export function createJobHttpServer(options: JobHttpOptions) {
       if (names.some((name) => !["authorization", "content-type", "idempotency-key", "x-request-id", "x-betterme-owner"].includes(name))) return send(response, 403, { error: "invalid-preflight" });
       response.setHeader("access-control-allow-methods", "GET, POST");
       response.setHeader("access-control-allow-headers", "Authorization, Content-Type, Idempotency-Key, X-Request-Id, X-BetterMe-Owner");
+      response.setHeader("access-control-max-age", "600");
       return send(response, 200, { ok: true });
     }
     if (!sameToken(request.headers.authorization, token)) return send(response, 401, { error: "unauthorized" });
@@ -154,12 +411,19 @@ export function createJobHttpServer(options: JobHttpOptions) {
     try { url = new URL(request.url, "http://127.0.0.1"); }
     catch { return send(response, 400, { error: "invalid-request" }); }
     if (url.search) return send(response, 400, { error: "query-parameters-not-supported" });
+    routeLabel = normalizeJobServiceRoute(request.method, url.pathname);
     if (request.method === "GET" && ["/healthz", "/api/v1/jobs/health"].includes(url.pathname)) {
       const health = options.health?.() ?? { status: "ok" };
       return send(response, health.status === "ok" ? 200 : 503, { ...health, mode: "local-job-service", apiVersion: 1 });
     }
+    if (request.method === "GET" && url.pathname === "/api/v1/perf") {
+      return sendPayload(request, response, 200, JSON.stringify(telemetry.snapshot()));
+    }
     const route = ROUTES.find((candidate) => candidate.method === request.method && candidate.path.test(url.pathname));
-    if (!route) return send(response, 404, { error: "route-not-found" });
+    if (!route) {
+      routeLabel = `${(request.method ?? "GET").toUpperCase()} /unmatched`;
+      return send(response, 404, { error: "route-not-found" });
+    }
     const cancellation = new AbortController();
     request.once("aborted", () => cancellation.abort());
     response.once("close", () => { if (!response.writableEnded) cancellation.abort(); });
@@ -191,26 +455,82 @@ export function createJobHttpServer(options: JobHttpOptions) {
         budget: { requests: route.tool === "jobs.discover-official" ? 144 : 80, bytes: toolResponseBudgetBytes(route.tool), timeoutMs: 120_000 },
         ...(typeof key === "string" ? { idempotencyKey: key } : {}),
       };
-      const serialized = options.registry.executeSerialized ? await options.registry.executeSerialized(route.tool, input, context) : undefined;
+      const negotiatedBrowse = route.tool === "jobs.browse" ? negotiateEncoding(request.headers["accept-encoding"]) : null;
+      const knownBrowseSnapshots = negotiatedBrowse === "br"
+        ? [...browseCaches.br.keys()]
+        : negotiatedBrowse === "gzip"
+          ? [...browseCaches.gzip.keys()]
+          : undefined;
+      const knownOpts = knownBrowseSnapshots?.length ? { knownBrowseSnapshots } : undefined;
+      const serialized = options.registry.executeSerializedBytes
+        ? await options.registry.executeSerializedBytes(route.tool, input, context, knownOpts)
+        : options.registry.executeSerialized
+          ? await options.registry.executeSerialized(route.tool, input, context, knownOpts)
+          : undefined;
+      if (serialized) {
+        mergeExternalSqliteStats(serialized.dbMs, serialized.slowQueries);
+      }
+      if (serialized?.ok && serialized.browseViewHit && negotiatedBrowse) {
+        const hit = serialized.browseViewHit;
+        const prefixBuf = Buffer.from(hit.prefix.buffer, hit.prefix.byteOffset, hit.prefix.byteLength);
+        if (negotiatedBrowse === "br" && prefixBuf.byteLength <= BROWSE_BROTLI_MAX_PREFIX_BYTES) {
+          const suffixPromise = browseCaches.br.get(hit.snapshotId);
+          if (suffixPromise) {
+            const prefixBr = encodePaddedBrotliPrefix192(prefixBuf);
+            const suffixBr = await suffixPromise;
+            if (!response.destroyed && !response.writableEnded) {
+              response.writeHead(200, {
+                "content-type": "application/json; charset=utf-8",
+                "cache-control": "no-store",
+                "x-content-type-options": "nosniff",
+                "content-encoding": "br",
+                "content-length": prefixBr.byteLength + suffixBr.byteLength,
+              });
+              response.write(prefixBr);
+              response.end(suffixBr);
+            }
+            return;
+          }
+        } else if (negotiatedBrowse === "gzip") {
+          const suffixPromise = browseCaches.gzip.get(hit.snapshotId);
+          if (suffixPromise) {
+            const prefixGz = gzipSync(prefixBuf, { level: 1 });
+            const suffixGz = await suffixPromise;
+            if (!response.destroyed && !response.writableEnded) {
+              response.writeHead(200, {
+                "content-type": "application/json; charset=utf-8",
+                "cache-control": "no-store",
+                "x-content-type-options": "nosniff",
+                "content-encoding": "gzip",
+                "content-length": prefixGz.byteLength + suffixGz.byteLength,
+              });
+              response.write(prefixGz);
+              response.end(suffixGz);
+            }
+            return;
+          }
+        }
+      }
       const result = serialized ? undefined : await options.registry.execute(route.tool, input, context);
       const ok = serialized?.ok ?? result!.ok;
       const code = serialized?.errorCode ?? (result && !result.ok ? result.error.code : undefined);
       const status = serialized?.temporarilyUnavailable ? 503 : ok ? 200 : code === "invalid-input" || code === "invalid-context" ? 400 : code === "not-authorized" ? 403 : code === "stale-version" || code === "idempotency-conflict" ? 409 : code === "timeout" ? 504 : code === "rate-limited" ? 429 : 422;
       if (serialized) {
-        if (!response.destroyed && !response.writableEnded) {
-          response.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" });
-          response.end(serialized.json);
-        }
-      } else send(response, status, result);
+        await sendPayload(request, response, status, serialized.json, route.tool === "jobs.browse" && ok ? browseCaches : undefined);
+      } else {
+        await sendPayload(request, response, status, JSON.stringify(result), route.tool === "jobs.browse" && ok ? browseCaches : undefined);
+      }
     } catch (error) {
       send(response, error instanceof Error && error.message === "too-large" ? 413 : 400, { error: "invalid-request" });
     }
-  });
+  }));
+  server.once("close", () => telemetry.close());
   server.requestTimeout = 130_000;
   server.headersTimeout = 15_000;
   server.maxHeadersCount = 40;
   return {
     server,
+    telemetry,
     async listen(): Promise<{ url: string; port: number }> {
       await new Promise<void>((resolve, reject) => { server.once("error", reject); server.listen(options.port ?? 5178, options.host ?? "127.0.0.1", () => { server.off("error", reject); resolve(); }); });
       const address = server.address();
@@ -218,6 +538,7 @@ export function createJobHttpServer(options: JobHttpOptions) {
       return { url: `http://${options.host === "::1" ? "[::1]" : "127.0.0.1"}:${address.port}`, port: address.port };
     },
     async close(): Promise<void> {
+      telemetry.close();
       server.closeAllConnections();
       await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
     },

@@ -190,3 +190,24 @@ test("account tool quota bounds a project batch, preserves its confirmation, and
   assert.equal(task.status,"awaiting_review",task.error);assert.equal(task.usage.toolCalls,2);task=ProjectUnderstandingTaskSchema.parse(await one.confirmProject(task.id,task.revision,task.project.summaryHash!,access));assert.equal(task.usage.toolCalls,3);assert.equal((await account.snapshot()).remainingToolCalls,0);
   const next=await run(two,await create(two,"account-tool-second"),"account-tool-second-turn");assert.equal(next.status,"awaiting_review",next.error);assert.equal(next.usage.toolCalls,0);assert.equal((await account.snapshot()).admittedToolCalls,3);
 });
+
+test("AccountModelBudget.snapshot caches reads cleanly across repeated calls and invalidates on local or cross-connection mutations",async t=>{
+  const directory=await mkdtemp(path.join(os.tmpdir(),"betterme-account-snapshot-cache-"));
+  const first=new AccountModelBudget({ownerId,directory:path.join(directory,"account")});
+  const second=new AccountModelBudget({ownerId,directory:path.join(directory,"account")});
+  t.after(async()=>{await first.close();await second.close();await rm(directory,{recursive:true,force:true});});
+
+  await first.setLimit({...command(0,5),maxToolCallsPerDay:4},access.valid);
+  const initialFirst=await first.snapshot();
+  const repeatedFirst=await first.snapshot();
+  assert.deepEqual(repeatedFirst,initialFirst);
+  assert.equal(repeatedFirst.maxCallsPerDay,5);
+
+  const initialSecond=await second.snapshot();
+  assert.equal(initialSecond.maxCallsPerDay,5);
+  assert.equal(initialSecond.admittedCalls,0);
+
+  await second.reserve(signal);
+  assert.equal((await second.snapshot()).admittedCalls,1);
+  assert.equal((await first.snapshot()).admittedCalls,1);
+});

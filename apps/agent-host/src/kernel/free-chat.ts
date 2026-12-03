@@ -124,12 +124,26 @@ export const freeChatImages=(task:ConversationTask)=>task.conversation.messages.
 const sameTarget=(a:ResumeProposalTarget,b:ResumeProposalTarget)=>a.kind===b.kind&&a.locale===b.locale&&(a.kind==="profile_headline"||b.kind==="claim_text"&&a.experienceId===b.experienceId&&a.claimId===b.claimId);
 /** Proposal anchor validation is not semantic fact verification. Workspace still owns adoption. */
 export function freeChatActions(task:FreeChatTask,decision:z.infer<typeof FreeChatReplyDecisionSchema>){
+  const context=task.conversation.context?.resumeEditContext;
+  const fields=context?[...(context.profile.headline?[context.profile.headline]:[]),...context.experiences.flatMap(item=>item.claims)]:[];
   return decision.actions?.map(card=>{
     if(card.type==="resume_proposal"){
-      const context=task.conversation.context?.resumeEditContext;
-      const fields=context?[...(context.profile.headline?[context.profile.headline]:[]),...context.experiences.flatMap(item=>item.claims)]:[];
       const matching=card.targetRef?fields.filter(field=>sameTarget(field.targetRef,card.targetRef!)):[];
       if(matching.length!==1||card.originalText!==matching[0]!.text)throw new CareerTaskError("resume_proposal_source_not_granted",422);
+    }
+    if(card.type==="resume_refactor_plan"){
+      return {
+        ...card,
+        modules: card.modules.map(mod => {
+          if (!mod.targetRef) return mod;
+          const matching = fields.filter(field => sameTarget(field.targetRef, mod.targetRef!));
+          if (matching.length !== 1) {
+            const { targetRef: _dropped, ...readOnlyMod } = mod;
+            return readOnlyMod;
+          }
+          return { ...mod, originalText: matching[0]!.text };
+        }),
+      };
     }
     if(card.type==="company_card")return {...card,verified:false};
     if(card.type==="badge_3d"){

@@ -40,7 +40,14 @@ export function createCheckpointer(dbPath: string): SqliteSaver {
     fs.mkdirSync(dir, { recursive: true });
   }
   try {
-    return SqliteSaver.fromConnString(dbPath);
+    const saver = SqliteSaver.fromConnString(dbPath);
+    try {
+      const db = (saver as unknown as { db?: { exec?: (sql: string) => unknown } }).db;
+      db?.exec?.("PRAGMA journal_mode=WAL; PRAGMA journal_size_limit=4194304; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-16000;");
+    } catch {
+      // Best-effort tuning; preserve default SqliteSaver behavior if pragma exec is unavailable.
+    }
+    return saver;
   } catch (error) {
     console.warn(
       `[agent-host] SqliteSaver native addon unavailable (${error instanceof Error ? error.message.split("\n")[0] : "unknown"}); falling back to in-memory checkpointer.`

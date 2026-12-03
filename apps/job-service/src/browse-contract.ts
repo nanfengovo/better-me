@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { AtlasDatasetObjectSchema, validateAtlasDatasetReferences, JobQuerySchema, QueryOptionsSchema, JobQueryResultSchema, EntityIdSchema, RevisionSchema, CanonicalJobSchema, CompanySchema, JobLocationSchema, CompensationSchema, SourceListingSchema, SourceObservationSchema, JdSnapshotSchema, SourceDefinitionSchema } from "@better-me/opportunities";
+import { AtlasDatasetObjectSchema, validateAtlasDatasetReferences, JobQuerySchema, QueryOptionsSchema, JobQueryResultSchema, EntityIdSchema, RevisionSchema, CanonicalJobSchema, CompanySchema, JobLocationSchema, CompensationSchema, SourceListingSchema, SourceObservationSchema, JdSnapshotSchema, SourceDefinitionSchema, type EvidenceRef, type Evidenced } from "@better-me/opportunities";
 import { DatasetUpsertsSchema, DatasetDeletesSchema, DATASET_TABLES, datasetEntityId, MAX_DELTA_ENTITIES, type DatasetUpserts } from "./dataset-sync-contract.js";
 
 export const BROWSE_PROTOCOL = "better-me/atlas-browse-v1" as const;
@@ -38,29 +38,118 @@ export const AtlasJobEvidenceSchema = z.object({ snapshotRevision: RevisionSchem
   locations: z.array(JobLocationSchema), compensations: z.array(CompensationSchema), listings: z.array(SourceListingSchema), observations: z.array(SourceObservationSchema), snapshots: z.array(JdSnapshotSchema), sources: z.array(SourceDefinitionSchema) }).strict();
 export type AtlasJobEvidence = z.infer<typeof AtlasJobEvidenceSchema>;
 
+function compactEvidenceRefs(refs: readonly EvidenceRef[], referenced: Set<string>): EvidenceRef[] {
+  let out: EvidenceRef[] | undefined;
+  for (let i = 0; i < refs.length; i++) {
+    const ref = refs[i]!;
+    referenced.add(ref.observationId);
+    if (ref.quote !== undefined || ref.selector !== undefined) {
+      if (!out) out = refs.slice(0, i);
+      out.push({ observationId: ref.observationId, sourceUrl: ref.sourceUrl, observedAt: ref.observedAt });
+    } else if (out) {
+      out.push(ref);
+    }
+  }
+  return (out ?? refs) as EvidenceRef[];
+}
+
+function compactEvidencedField<T>(field: Evidenced<T>, referenced: Set<string>): Evidenced<T> {
+  const evidence = compactEvidenceRefs(field.evidence, referenced);
+  return evidence === field.evidence ? field : { ...field, evidence };
+}
+
 /** Keep structured facts, source provenance and publication/conflict metadata.
  * Diagnostic history, evidence excerpts/selectors and full text are detail-only.
  * No durable entity or history record is changed by this projection. */
 export function projectBrowseRows(rows: DatasetUpserts): DatasetUpserts {
   const referenced = new Set<string>();
-  function compact<T>(value: T): T {
-    if (Array.isArray(value)) return value.map(item => compact(item)) as T;
-    if (!value || typeof value !== "object") return value;
-    const record = value as Record<string, unknown>;
-    if (typeof record.observationId === "string" && typeof record.sourceUrl === "string" && typeof record.observedAt === "string") {
-      referenced.add(record.observationId);
-      const { quote: _quote, selector: _selector, ...reference } = record;
-      return reference as T;
+  const companies = rows.companies.map((company) => {
+    const ultimateControllers = compactEvidencedField(company.ultimateControllers, referenced);
+    const legalEntity = company.legalEntity ? compactEvidencedField(company.legalEntity, referenced) : undefined;
+    let manualOverrides = company.manualOverrides;
+    let overridesChanged = false;
+    for (let i = 0; i < company.manualOverrides.length; i++) {
+      const override = company.manualOverrides[i]!;
+      if (override.field === "legalEntity") {
+        const nextVal = compactEvidencedField(override.value, referenced);
+        if (nextVal !== override.value) {
+          if (!overridesChanged) { manualOverrides = company.manualOverrides.slice(0, i); overridesChanged = true; }
+          manualOverrides.push({ ...override, value: nextVal });
+        } else if (overridesChanged) manualOverrides.push(override);
+      } else if (override.field === "ultimateControllers") {
+        const nextVal = compactEvidencedField(override.value, referenced);
+        if (nextVal !== override.value) {
+          if (!overridesChanged) { manualOverrides = company.manualOverrides.slice(0, i); overridesChanged = true; }
+          manualOverrides.push({ ...override, value: nextVal });
+        } else if (overridesChanged) manualOverrides.push(override);
+      } else if (overridesChanged) {
+        manualOverrides.push(override);
+      }
     }
-    return Object.fromEntries(Object.entries(record).map(([key, item]) => [key, compact(item)])) as T;
-  }
-  const structured = compact({ ...rows, jobs: rows.jobs.map(({ selectedSnapshotId: _snapshot, ...job }) => ({ ...job, description: "" })), observations: [], snapshots: [] });
+    if (ultimateControllers === company.ultimateControllers && legalEntity === company.legalEntity && !overridesChanged) {
+      return company;
+    }
+    return {
+      ...company,
+      ultimateControllers,
+      ...(legalEntity !== undefined ? { legalEntity } : {}),
+      manualOverrides,
+    };
+  });
+  const jobs = rows.jobs.map((job) => {
+    const title = compactEvidencedField(job.title, referenced);
+    const roleFamily = job.roleFamily ? compactEvidencedField(job.roleFamily, referenced) : undefined;
+    const seniority = job.seniority ? compactEvidencedField(job.seniority, referenced) : undefined;
+    const { selectedSnapshotId: _snapshot, ...rest } = job;
+    return {
+      ...rest,
+      title,
+      ...(roleFamily !== undefined ? { roleFamily } : {}),
+      ...(seniority !== undefined ? { seniority } : {}),
+      description: "",
+    };
+  });
+  const locations = rows.locations.map((location) => {
+    const evidence = compactEvidenceRefs(location.evidence, referenced);
+    return evidence === location.evidence ? location : { ...location, evidence };
+  });
+  const compensations = rows.compensations.map((comp) => {
+    const evidence = compactEvidenceRefs(comp.evidence, referenced);
+    return evidence === comp.evidence ? comp : { ...comp, evidence };
+  });
   // Keep every publication disclosure (including simultaneous conflicts), plus
   // every observation still referenced by a structured fact. History is fetched
   // for one selected job, never represented as a complete backup by this view.
-  const observations = rows.observations.filter(row => referenced.has(row.id)
-    || (row.result === "read" || row.result === "partial") && Boolean(row.sourcePublishedAt || row.sourcePublishedRaw?.trim()))
-    .map(({ rawText: _text, snapshotId: _snapshot, contentHash: _hash, warnings: _warnings, ...row }) => ({ ...row, warnings: [] }));
-  const kept = new Set(observations.map(row => row.id));
-  return { ...structured, observations, listings: structured.listings.map(row => ({ ...row, observationIds: row.observationIds.filter(id => kept.has(id)) })) };
+  const observations: DatasetUpserts["observations"] = [];
+  const kept = new Set<string>();
+  for (let i = 0; i < rows.observations.length; i++) {
+    const row = rows.observations[i]!;
+    if (referenced.has(row.id) || ((row.result === "read" || row.result === "partial") && Boolean(row.sourcePublishedAt || row.sourcePublishedRaw?.trim()))) {
+      kept.add(row.id);
+      const { rawText: _text, snapshotId: _snapshot, contentHash: _hash, warnings: _warnings, ...clean } = row;
+      observations.push({ ...clean, warnings: [] });
+    }
+  }
+  const listings = rows.listings.map((row) => {
+    let filtered: string[] | undefined;
+    for (let i = 0; i < row.observationIds.length; i++) {
+      const id = row.observationIds[i]!;
+      if (!kept.has(id)) {
+        if (!filtered) filtered = row.observationIds.slice(0, i);
+      } else if (filtered) {
+        filtered.push(id);
+      }
+    }
+    return filtered ? { ...row, observationIds: filtered } : row;
+  });
+  return {
+    sources: rows.sources,
+    companies,
+    jobs,
+    locations,
+    compensations,
+    listings,
+    observations,
+    snapshots: [],
+  };
 }

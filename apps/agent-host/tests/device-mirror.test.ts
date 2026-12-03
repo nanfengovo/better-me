@@ -754,6 +754,166 @@ describe("createDeviceMirrorService & Android ScrcpySession", () => {
     }
   });
 
+  it("coalesces queued pointerMove & wheel commands while control-daemon is busy and drops stale pointerMove before pointerUp", async () => {
+    const cacheDir = await fs.mkdtemp(path.join(os.tmpdir(), "betterme-ios-coalesce-test-"));
+    try {
+      const daemonLines: Array<Record<string, unknown>> = [];
+      let releaseNextDaemonAck: (() => void) | null = null;
+      let daemonStdoutRef: PassThrough | null = null;
+
+      const iosEngine = createIosStreamEngine({
+        platform: "darwin",
+        osRelease: "25.0.0",
+        cacheDir,
+        swiftSourceCandidates: ["/mock/iphone-mirror-helper.swift"],
+        existsSync: (target) =>
+          target === "/mock/iphone-mirror-helper.swift" ||
+          target === "/usr/bin/swiftc" ||
+          target.startsWith(cacheDir),
+        readFile: async () => "// coalesce mock swift",
+        execFile: async (file, args) => {
+          if (file === "/usr/bin/swiftc") {
+            const outIdx = args.indexOf("-o");
+            if (outIdx >= 0 && args[outIdx + 1]) {
+              await fs.writeFile(args[outIdx + 1]!, "#!/bin/sh\n", { mode: 0o700 });
+            }
+          }
+          if (args[0] === "status") {
+            return {
+              code: 0,
+              stdout: JSON.stringify({
+                iphoneMirroringAppInstalled: true,
+                iphoneMirroringRunning: true,
+                iphoneMirroringWindowFound: true,
+                quickTimeInstalled: true,
+                usbIosDevices: [],
+                permissions: { screenRecording: "granted", accessibility: "granted" },
+                window: { pid: 888, windowId: 100, title: "iPhone镜像", x: 500, y: 100, width: 294, height: 649 },
+              }),
+              stderr: "",
+            };
+          }
+          return { code: 0, stdout: JSON.stringify({ ok: true }), stderr: "" };
+        },
+        spawnProcess: (_file, args) => {
+          const stdin = new PassThrough();
+          const stdout = new PassThrough();
+          const proc = Object.assign(new EventEmitter(), {
+            stdin,
+            stdout,
+            stderr: new PassThrough(),
+            exitCode: null as number | null,
+            signalCode: null as NodeJS.Signals | null,
+            kill() {
+              proc.exitCode = 0;
+              return true;
+            },
+          });
+          if (args[0] === "control-daemon") {
+            daemonStdoutRef = stdout;
+            let buf = "";
+            stdin.setEncoding("utf8");
+            stdin.on("data", (chunk: string) => {
+              buf += chunk;
+              let idx = buf.indexOf("\n");
+              while (idx >= 0) {
+                const line = buf.slice(0, idx).trim();
+                buf = buf.slice(idx + 1);
+                idx = buf.indexOf("\n");
+                if (!line) continue;
+                const parsed = JSON.parse(line) as Record<string, unknown>;
+                daemonLines.push(parsed);
+                if (parsed.type === "pointerDown") {
+                  // Hold ack until test explicitly flushes so subsequent moves/wheels queue up
+                  releaseNextDaemonAck = () => {
+                    stdout.write(JSON.stringify({ ok: true }) + "\n");
+                  };
+                } else {
+                  stdout.write(JSON.stringify({ ok: true }) + "\n");
+                }
+              }
+            });
+          } else if (args[0] === "stream-ios") {
+            queueMicrotask(() => {
+              const metaPayload = Buffer.from(
+                JSON.stringify({
+                  deviceName: "iPhone镜像",
+                  width: 588,
+                  height: 1298,
+                  windowWidth: 294,
+                  windowHeight: 649,
+                  fps: 60,
+                  permissions: { screenRecording: "granted", accessibility: "granted" },
+                }),
+                "utf8",
+              );
+              const hdr = Buffer.alloc(12);
+              hdr[0] = 1;
+              hdr.writeUInt32BE(metaPayload.length, 6);
+              stdout.write(Buffer.concat([hdr, metaPayload]));
+            });
+          }
+          return proc as never;
+        },
+      });
+
+      let onControl!: (msg: any) => void;
+      const fakeConn = {
+        closed: false,
+        sendJson() {},
+        sendVideoFrame() {},
+        close() {},
+        onControlMessage(fn: (msg: any) => void) {
+          onControl = fn;
+        },
+        onClose() {},
+      };
+
+      const session = await iosEngine.startSession(fakeConn as never, {});
+      await new Promise((r) => setTimeout(r, 15));
+      assert.ok(daemonStdoutRef);
+
+      // 1. pointerDown enters in-flight state; 3 rapid pointerMoves coalesce into ONLY the latest coordinate!
+      onControl({ type: "pointerDown", nx: 0.5, ny: 0.8, button: "left" });
+      onControl({ type: "pointerMove", nx: 0.5, ny: 0.7, buttons: 1 });
+      onControl({ type: "pointerMove", nx: 0.5, ny: 0.5, buttons: 1 });
+      onControl({ type: "pointerMove", nx: 0.5, ny: 0.3, buttons: 1 });
+      await new Promise((r) => setTimeout(r, 10));
+      assert.equal(daemonLines.length, 1, "Only 1 command may be written in-flight while awaiting daemon ack");
+      assert.equal(daemonLines[0]?.type, "pointerDown");
+
+      releaseNextDaemonAck?.();
+      await new Promise((r) => setTimeout(r, 15));
+      assert.equal(daemonLines.length, 2, "3 queued pointerMoves must coalesce into 1 single latest pointerMove");
+      assert.equal(daemonLines[1]?.type, "pointerMove");
+      assert.equal(daemonLines[1]?.ny, 0.3);
+
+      // 2. While another pointerDown is in-flight, queued pointerMove followed by pointerUp drops the stale pointerMove,
+      //    and consecutive wheel events accumulate their deltas cleanly!
+      daemonLines.length = 0;
+      onControl({ type: "pointerDown", nx: 0.4, ny: 0.6, button: "left" });
+      onControl({ type: "pointerMove", nx: 0.4, ny: 0.5, buttons: 1 });
+      onControl({ type: "pointerUp", nx: 0.4, ny: 0.45, button: "left" });
+      onControl({ type: "wheel", nx: 0.5, ny: 0.5, deltaX: 0, deltaY: 40 });
+      onControl({ type: "wheel", nx: 0.5, ny: 0.5, deltaX: -12, deltaY: 60 });
+      await new Promise((r) => setTimeout(r, 10));
+
+      releaseNextDaemonAck?.();
+      await new Promise((r) => setTimeout(r, 20));
+      assert.deepEqual(
+        daemonLines.map((item) => item.type),
+        ["pointerDown", "pointerUp", "wheel"],
+        "Stale queued pointerMove before pointerUp must be dropped and consecutive wheels coalesced",
+      );
+      assert.equal(daemonLines[2]?.deltaX, -12);
+      assert.equal(daemonLines[2]?.deltaY, 100);
+
+      session.close();
+    } finally {
+      await fs.rm(cacheDir, { recursive: true, force: true });
+    }
+  });
+
   it("runs Android scrcpy 4.1 push, port forward, dual TCP video+control tunnel, and cleans up adb forward (including mid-forward early close)", async () => {
     const adbCalls: Array<readonly string[]> = [];
     let shellKilled = false;

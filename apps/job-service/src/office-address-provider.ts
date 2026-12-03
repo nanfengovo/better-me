@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
@@ -579,13 +580,13 @@ export function createAmapOfficeProvider(transport: SourceTransport, options: { 
     } catch { /* Ignore unusable cache data. */ }
   }
 
-  const savePersistentCache = () => {
+  const savePersistentCache = async () => {
     if (!persistentCachePath) return;
     const staged = persistentCachePath + "." + randomUUID() + ".tmp";
     try {
-      writeFileSync(staged, JSON.stringify(Object.fromEntries(persistentMap)), { encoding: "utf8", mode: 0o600, flag: "wx" });
-      renameSync(staged, persistentCachePath);
-    } catch { try { rmSync(staged, { force: true }); } catch { /* Cache is optional. */ } }
+      await writeFile(staged, JSON.stringify(Object.fromEntries(persistentMap)), { encoding: "utf8", mode: 0o600, flag: "wx" });
+      await rename(staged, persistentCachePath);
+    } catch { try { await rm(staged, { force: true }); } catch { /* Cache is optional. */ } }
   };
 
   return Object.freeze({
@@ -696,7 +697,7 @@ export function createAmapOfficeProvider(transport: SourceTransport, options: { 
         if (candidates.length) {
           if (persistentMap.size >= 2000) persistentMap.delete(persistentMap.keys().next().value!);
           persistentMap.set(key, { at: now(), candidates: structuredClone(candidates) });
-          savePersistentCache();
+          await savePersistentCache();
         }
 
         if (candidates.length || definitiveEmpty) {

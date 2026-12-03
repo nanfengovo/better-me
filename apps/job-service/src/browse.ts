@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
-import { ToolError, queryJobPage, analyzeAiJobRelevance, stripUndefinedProperties, type AtlasDataset, type MapReferencesResult, type ToolHandlerContext, type JobQueryResult } from "@better-me/opportunities";
+import { ToolError, queryJobPage, analyzeAiJobRelevance, stripUndefinedProperties, markImmutableToolOutput, isValidatedAtlasSnapshot, type AtlasDataset, type MapReferencesResult, type ToolHandlerContext, type JobQueryResult } from "@better-me/opportunities";
 import type { z } from "zod";
-import { BROWSE_PROTOCOL, projectBrowseRows, type BrowseDataset, type BrowseResponse, type BrowseQuerySchema, type BrowsePenetrationSchema } from "./browse-contract.js";
+import { BROWSE_PROTOCOL, BrowseResponseSchema, projectBrowseRows, type BrowseDataset, type BrowseResponse, type BrowseQuerySchema, type BrowsePenetrationSchema } from "./browse-contract.js";
 import { DATASET_TABLES, datasetEntityId, emptyDatasetUpserts, emptyDatasetDeletes, MAX_DELTA_ENTITIES, MAX_DELTA_BYTES, sameDatasetCursor, type DatasetCursor, type DatasetSyncResponse } from "./dataset-sync-contract.js";
 
 type DetailIndex = {
@@ -14,7 +14,7 @@ type DetailIndex = {
   snapshotsByListing: Map<string, AtlasDataset["snapshots"]>;
   sources: Map<string, AtlasDataset["sources"][number]>;
 };
-type Entry = { id: string; cursor: DatasetCursor; source: AtlasDataset; view: BrowseDataset; rows?: Map<string, string>; detailIndex?: DetailIndex; lastMapReferences?: { key: string; value: MapReferencesResult } };
+type Entry = { id: string; cursor: DatasetCursor; source: AtlasDataset; view: BrowseDataset; viewResponse: BrowseResponse; rows?: Map<string, string>; detailIndex?: DetailIndex; lastMapReferences?: { key: string; value: MapReferencesResult } };
 
 function ensureRows(entry: Entry): Map<string, string> {
   if (entry.rows) return entry.rows;
@@ -78,7 +78,11 @@ export function createAtlasBrowse(repository: { readSnapshot(): Promise<AtlasDat
     for (const entry of entries.values()) if (sameDatasetCursor(entry.cursor, cursor)) return entry;
     const id = randomBytes(16).toString("hex");
     const view: BrowseDataset = stripUndefinedProperties({ ...projectBrowseRows(source), schemaVersion: 1, revision: source.revision, view: "browse" });
-    const entry: Entry = { id, cursor, source, view }; entries.set(id, entry);
+    const viewResponse: BrowseResponse = markImmutableToolOutput(
+      { protocol: BROWSE_PROTOCOL, kind: "view", snapshot: id, dataset: view },
+      isValidatedAtlasSnapshot(source) ? { prevalidatedSchema: BrowseResponseSchema } : undefined,
+    );
+    const entry: Entry = { id, cursor, source, view, viewResponse }; entries.set(id, entry);
     while (entries.size > 4) entries.delete(entries.keys().next().value!);
     return entry;
   }
@@ -111,7 +115,7 @@ export function createAtlasBrowse(repository: { readSnapshot(): Promise<AtlasDat
         const delta: BrowseResponse = { protocol: BROWSE_PROTOCOL, kind: "delta", snapshot: next.id, base: previous.id, revision: next.source.revision, upserts, deletes };
         if (count <= MAX_DELTA_ENTITIES && Buffer.byteLength(JSON.stringify(delta)) <= MAX_DELTA_BYTES) return delta;
       }
-      return { protocol: BROWSE_PROTOCOL, kind: "view", snapshot: next.id, dataset: next.view };
+      return next.viewResponse;
     },
     async query(input: z.infer<typeof BrowseQuerySchema>, context: ToolHandlerContext): Promise<{ summary: JobQueryResult; page: JobQueryResult; pageIndex?: number }> {
       context.throwIfCancelled();

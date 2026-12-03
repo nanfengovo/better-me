@@ -95,6 +95,28 @@ test("catalog is installation-scoped, coalesced and briefly cached; starting a f
   assert.equal((await module.list()).channels[2]?.state, "disabled");
 });
 
+test("expired catalog is served stale while revalidating, and a slow refresh never overrides a flow-start reread", async () => {
+  let now = 0;
+  const app = application();
+  const releases: Array<() => void> = [];
+  let holdNext = false;
+  const module = new SocialLoginCatalogModule(options, async () => {
+    const body = JSON.stringify({ status: "ok", data: app });
+    if (holdNext) { holdNext = false; await new Promise<void>(resolve => releases.push(resolve)); }
+    return new Response(body, { headers: { "Content-Type": "application/json" } });
+  }, () => now);
+  assert.equal((await module.list()).channels[2]?.state, "available");
+  now = 10_001;
+  holdNext = true;
+  // The background refresh is held open; list() must still answer from the cached catalog.
+  assert.equal((await module.list()).channels[2]?.state, "available");
+  app.providers[2]!.canSignIn = false;
+  await assert.rejects(module.resolve("github"), /social_provider_unavailable/);
+  releases.splice(0).forEach(release => release());
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal((await module.list()).channels[2]?.state, "disabled");
+});
+
 test("unconfigured, offline, malformed, redirected, oversized or wrong-client responses never advertise live channels", async () => {
   assert.equal(SocialLoginCatalogSchema.parse(unconfiguredSocialLogin()).service, "not_configured");
   const fetchers: (typeof fetch)[] = [async () => { throw new Error("private network detail"); },

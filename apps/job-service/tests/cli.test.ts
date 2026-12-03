@@ -21,6 +21,9 @@ test("CLI defaults loopback and 5178 with explicit directory and origin; DNS and
   if (!parsed.help) { assert.equal(parsed.config.host, "127.0.0.1"); assert.equal(parsed.config.port, 5178); assert.equal(parsed.config.dns, "system"); }
   const custom = parseJobServiceArgs(argumentsFor("--dns", "google-doh", "--host", "::1", "--port", "5190", "--origin", "http://127.0.0.1:5173"));
   if (!custom.help) { assert.equal(custom.config.dns, "google-doh"); assert.equal(custom.config.host, "::1"); assert.equal(custom.config.port, 5190); assert.equal(custom.config.allowedOrigins.length, 2); }
+  const autoDns = parseJobServiceArgs(argumentsFor("--dns", "auto"));
+  assert.equal(autoDns.help, false);
+  if (!autoDns.help) { assert.equal(autoDns.config.dns, "auto"); }
 });
 test("CLI rejects ambiguous, missing, public-bind and wildcard configuration", () => {
   for (const args of [[], ["--data-dir", tmpdir()], ["--origin", "http://localhost:5173"], argumentsFor("--port", "0"), argumentsFor("--port", "1.2"), argumentsFor("--port", "65536"), argumentsFor("--host", "0.0.0.0"), argumentsFor("--origin", "*"), argumentsFor("--dns", "custom"), argumentsFor("--dns", "https://resolver.example.test"), argumentsFor("--port", "5178", "--port", "5179"), argumentsFor("--token", "secret"), argumentsFor("--port"), argumentsFor("unexpected")]) assert.throws(() => parseJobServiceArgs(args), (error: unknown) => error instanceof LocalJobServiceError && error.code === "invalid-config");

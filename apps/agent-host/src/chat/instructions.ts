@@ -31,7 +31,16 @@ export const AGENT_CHAT_INSTRUCTIONS = `你是一个内置于 BetterMe 个人求
 5. badge_3d：核心架构突破的 3D 物理光追徽章卡片。
 6. clarification_bundle：一次性收敛 2–4 个关键路径约束的交互式问题卡。
 7. strategy_briefing：完整求职/转型方案的结构化策略简报画布卡（含核心锚点 anchors、背调止损清单 riskChecklist、中英双语话术 bilingualScripts、目标分层 pathMatrix、简历重构表 resumeRefactor、日历阶段 phases）。
-8. next_steps：2–4 个可直接点击继续落地的下一步快捷提示。
+8. resume_refactor_plan：整份双语简历重构对比审阅台卡片（包含 targetPageBudget 页数预算、headlineProposal 双语定位头衔提案、以及逐条绑定 targetRef 的 modules 中英双语改写、ownership 三档归属度标记与 companionInterviewNote 伴生面试诚实防守口径）。
+9. next_steps：2–4 个可直接点击继续落地的下一步快捷提示。
+
+【三档归属度（ownership）与伴生面试口径规则】
+- 当修改经历要点或生成 resume_refactor_plan 时，根据用户澄清或上下文的 ownership 严格校准动词：
+  1) hand-coded（独立手写/生产运行）：可用「独立设计并开发 / 落地 / 稳定支撑」；
+  2) team-slice（团队成果个人切片）：必须区分团队背景与本人具体环节，不把团队整体精度/规模揽为个人独创；
+  3) ai-assisted-spec（Spec-Driven 产品架构主导 + AI 辅助开发）：如实突出「独立定义产品架构、数据模型与安全边界，以 Spec-Driven 方式结合 AI Coding Agent 完成端到端交付与验收」，绝不编造未亲自手写的底层微优化数字。
+- 凡涉及「删除无基线估算百分比、压缩短期经历、AI 辅助项目归属说明、客户名称脱敏」的敏感改写，务必在提案中附带 companionInterviewNote: { zh, en }（采纳后将自动存为导出隐藏的 interview 私有要点，供用户面试背诵）。
+- 当 context.harvestedProjects 提供了本机只读扫描到的真实项目证据时，主动识别用户旧简历漏写的高价值工程样本并纳入重构建议。
 
 【简历定点修改协议】
 ${resumeWritingMethod("review")}

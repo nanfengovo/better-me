@@ -19,6 +19,7 @@
 
 import http from "node:http";
 import { isDeepStrictEqual } from "node:util";
+import { brotliCompress, constants as zlibConstants, gzip } from "node:zlib";
 import path from "node:path";
 import { z } from "zod";
 import { DeepSeekApiError } from "./model.js";
@@ -125,6 +126,13 @@ import { EphemeralCloneManager } from "./sources/ephemeral-clone.js";
 import { CompositeEvidenceBroker } from "./sources/composite-broker.js";
 import { createSourcesHandler } from "./sources/http.js";
 import type { LocalOllamaVerifier } from "./sources/egress-policy.js";
+import { checkPublicResumeLinks, LocalRepoHarvesterError, scanLocalProjectDirectory } from "./local-repo-harvester/service.js";
+import { createCuaDriverService, CuaDriverError, type CuaDriverService } from "./cua-driver/service.js";
+import {
+  createRuntimeTelemetryCollector,
+  normalizeAgentHostRoute,
+  runWithSqliteRequestTiming,
+} from "./telemetry.js";
 
 // ── Server factory ────────────────────────────────────────────────────────────
 
@@ -205,17 +213,59 @@ export interface ServerOptions {
   deviceMirrorService?: DeviceMirrorService;
   /** Trusted phone-use service seam for unit/HTTP tests; never supplied from HTTP. */
   phoneUseService?: PhoneUseService;
+  /** Trusted cua-driver service seam for unit/HTTP tests; never supplied from HTTP. */
+  cuaDriverService?: CuaDriverService;
   /** Installation-owned renderer; browser requests cannot select executables. */
   careerFinalExportRenderer?: CareerFinalExportRenderer;
   /** Read-only JobService authority; HTTP coordinate flags are never trusted. */
   careerVerifiedJobResolver?: VerifiedJobResolver;
 }
 
+const AGENT_COMPRESS_MIN_BYTES = 1024;
+
+function negotiateAgentEncoding(acceptEncoding: string | string[] | undefined): "br" | "gzip" | null {
+  if (!acceptEncoding) return null;
+  const header = Array.isArray(acceptEncoding) ? acceptEncoding.join(",") : acceptEncoding;
+  const lower = header.toLowerCase();
+  if (/\bbr\b/.test(lower)) return "br";
+  if (/\bgzip\b/.test(lower)) return "gzip";
+  return null;
+}
+
 function jsonResponse(res: http.ServerResponse, status: number, body: unknown): void {
-  const payload = JSON.stringify(body);
+  if (res.destroyed || res.writableEnded) return;
+  const payload = Buffer.from(JSON.stringify(body), "utf8");
+  const encoding = payload.byteLength >= AGENT_COMPRESS_MIN_BYTES
+    ? negotiateAgentEncoding(res.req?.headers["accept-encoding"])
+    : null;
+  if (encoding) {
+    const finish = (err: Error | null, compressed: Buffer) => {
+      if (res.destroyed || res.writableEnded) return;
+      if (!err && compressed.byteLength < payload.byteLength) {
+        res.writeHead(status, {
+          "Content-Type": "application/json",
+          "Content-Encoding": encoding,
+          "Content-Length": compressed.byteLength,
+        });
+        res.end(compressed);
+        return;
+      }
+      res.writeHead(status, {
+        "Content-Type": "application/json",
+        "Content-Length": payload.byteLength,
+      });
+      res.end(payload);
+    };
+    if (encoding === "br") {
+      brotliCompress(payload, { params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 4 } }, finish);
+    } else {
+      gzip(payload, { level: 3 }, finish);
+    }
+    return;
+  }
   res.writeHead(status, {
     "Content-Type": "application/json",
-    "Content-Length": Buffer.byteLength(payload),
+    "Content-Length": payload.byteLength,
   });
   res.end(payload);
 }
@@ -512,6 +562,7 @@ export function createAgentServer(opts: ServerOptions): http.Server {
   const activeDeviceMirror = opts.deviceMirrorService ?? defaultDeviceMirrorService;
   const activePhoneUse =
     opts.phoneUseService ?? createPhoneUseService({ deviceMirrorService: activeDeviceMirror });
+  const activeCuaDriver = opts.cuaDriverService ?? createCuaDriverService();
   const mirrorTicketStore = new StreamTicketStore({ ttlMs: 30_000 });
 
   function serverOrigin() {
@@ -520,11 +571,35 @@ export function createAgentServer(opts: ServerOptions): http.Server {
     return `http://${host.includes(":") ? `[${host}]` : host}:${port}`;
   }
 
-  const server = http.createServer(async (req, res) => {
+  function isLoopbackRemote(address: string | undefined): boolean {
+    if (!address) return false;
+    return address === "127.0.0.1"
+      || address === "::1"
+      || address === "::ffff:127.0.0.1"
+      || /^127\.\d+\.\d+\.\d+$/.test(address)
+      || /^::ffff:127\.\d+\.\d+\.\d+$/.test(address);
+  }
+
+  function isLoopbackOriginUrl(candidate: string): boolean {
+    try {
+      const parsed = new URL(candidate);
+      const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+      return host === "127.0.0.1" || host === "localhost" || host === "::1" || host.endsWith(".localhost");
+    } catch {
+      return false;
+    }
+  }
+
+  const localDevTelemetryAllowed = opts.allowedOrigins.length > 0 && opts.allowedOrigins.every(isLoopbackOriginUrl);
+  const telemetry = createRuntimeTelemetryCollector("agent-host");
+
+  const server = http.createServer((req, res) => runWithSqliteRequestTiming(async () => {
+    let routeLabel = `${(req.method ?? "GET").toUpperCase()} /invalid`;
+    telemetry.instrumentResponse(res, () => routeLabel);
     // ── CORS ──────────────────────────────────────────────────────────────────
     const origin = req.headers["origin"] ?? "";
     res.setHeader("Cache-Control", "no-store");
-    res.setHeader("Vary", "Origin");
+    res.setHeader("Vary", "Origin, Accept-Encoding");
     const allowedOrigin = opts.allowedOrigins.includes(origin) || origin === serverOrigin();
     if (origin && !allowedOrigin) return jsonResponse(res, 403, { error: "origin_rejected" });
     if (typeof origin === "string" && allowedOrigin) {
@@ -532,11 +607,13 @@ export function createAgentServer(opts: ServerOptions): http.Server {
       res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
       res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, X-BetterMe-Owner");
       res.setHeader("Access-Control-Allow-Credentials", "true");
+      res.setHeader("Access-Control-Max-Age", "600");
     }
-    if (req.method === "OPTIONS") { res.writeHead(204); res.end(); return; }
-
     const url = new URL(req.url ?? "/", "http://127.0.0.1");
     const { pathname } = url;
+    routeLabel = normalizeAgentHostRoute(req.method, pathname);
+    if (req.method === "OPTIONS") { res.writeHead(204); res.end(); return; }
+
     // Capsule/MCP capabilities use their own narrow, expiring bearer tokens;
     // never require or expose the private installation transport token here.
     if (pathname.startsWith("/api/v1/agent/career-studio/public/")) {
@@ -550,7 +627,21 @@ export function createAgentServer(opts: ServerOptions): http.Server {
     const auth = req.headers["authorization"] ?? "";
     const expectedBearer = Buffer.from(`Bearer ${opts.authToken}`, "utf8");
     const actualBearer = Buffer.from(auth, "utf8");
-    if (actualBearer.length !== expectedBearer.length || !timingSafeEqual(actualBearer, expectedBearer)) {
+    const bearerMatched = actualBearer.length === expectedBearer.length && timingSafeEqual(actualBearer, expectedBearer);
+    if (req.method === "GET" && pathname === "/api/v1/agent/perf") {
+      if (req.headers["sec-fetch-site"] === "cross-site") {
+        return jsonResponse(res, 403, { error: "origin_rejected" });
+      }
+      if (auth.length > 0) {
+        if (!bearerMatched) return jsonResponse(res, 401, { error: "unauthorized" });
+        return jsonResponse(res, 200, telemetry.snapshot());
+      }
+      if (localDevTelemetryAllowed && isLoopbackRemote(req.socket.remoteAddress)) {
+        return jsonResponse(res, 200, telemetry.snapshot());
+      }
+      return jsonResponse(res, 401, { error: "unauthorized" });
+    }
+    if (!bearerMatched) {
       return jsonResponse(res, 401, { error: "unauthorized" });
     }
 
@@ -734,6 +825,14 @@ export function createAgentServer(opts: ServerOptions): http.Server {
           .parse(await readBody(req, 16 * 1024));
         return jsonResponse(res, 200, await activePhoneUse.driver.key(body));
       }
+      const phoneVisionModelSchema = z
+        .object({
+          provider: z.enum(["openai-compatible", "gemini", "ollama", "custom"]).optional(),
+          baseUrl: z.string().url().max(500).optional(),
+          model: z.string().trim().min(1).max(120),
+          apiKey: z.string().max(4096).optional(),
+        })
+        .strict();
       if (req.method === "POST" && pathname === "/api/v1/agent/phone-use/apps/discover") {
         const rawBody = await readBody(req, 16 * 1024, true);
         const body =
@@ -749,6 +848,7 @@ export function createAgentServer(opts: ServerOptions): http.Server {
                     .optional(),
                   deviceType: z.enum(["ios-continuity", "android-scrcpy"]).optional(),
                   serial: z.string().trim().min(1).max(128).optional(),
+                  visionModel: phoneVisionModelSchema.optional(),
                 })
                 .strict()
                 .parse(rawBody);
@@ -760,6 +860,7 @@ export function createAgentServer(opts: ServerOptions): http.Server {
             platform: z.enum(["boss", "51job", "liepin", "linkedin", "zhaopin"]),
             deviceType: z.enum(["ios-continuity", "android-scrcpy"]).optional(),
             serial: z.string().trim().min(1).max(128).optional(),
+            visionModel: phoneVisionModelSchema.optional(),
           })
           .strict()
           .parse(await readBody(req, 16 * 1024));
@@ -773,6 +874,7 @@ export function createAgentServer(opts: ServerOptions): http.Server {
             city: z.string().trim().min(1).max(40).optional(),
             deviceType: z.enum(["ios-continuity", "android-scrcpy"]).optional(),
             serial: z.string().trim().min(1).max(128).optional(),
+            visionModel: phoneVisionModelSchema.optional(),
           })
           .strict()
           .parse(await readBody(req, 16 * 1024));
@@ -791,6 +893,7 @@ export function createAgentServer(opts: ServerOptions): http.Server {
             autoNavigate: z.boolean().optional(),
             deviceType: z.enum(["ios-continuity", "android-scrcpy"]).optional(),
             serial: z.string().trim().min(1).max(128).optional(),
+            visionModel: phoneVisionModelSchema.optional(),
           })
           .strict()
           .parse(await readBody(req, 16 * 1024));
@@ -876,9 +979,61 @@ export function createAgentServer(opts: ServerOptions): http.Server {
         const result = await vorkService.render(request);
         return jsonResponse(res, 200, result);
       }
+      // ── cua-driver Background Desktop Automation & Gemini Computer-Use Loop ───
+      if (req.method === "GET" && pathname === "/api/v1/agent/cua/status") {
+        return jsonResponse(res, 200, await activeCuaDriver.getStatus());
+      }
+      if (req.method === "POST" && pathname === "/api/v1/agent/cua/invoke") {
+        const body = z
+          .object({
+            tool: z.string().trim().min(1).max(120),
+            args: z.record(z.string(), z.unknown()).optional(),
+            consent: z.boolean(),
+          })
+          .strict()
+          .parse(await readBody(req, 64 * 1024));
+        return jsonResponse(res, 200, await activeCuaDriver.invokeTool(body));
+      }
+      if (req.method === "POST" && pathname === "/api/v1/agent/cua/run") {
+        const body = z
+          .object({
+            goal: z.string().trim().min(1).max(2000),
+            apiKey: z.string().trim().min(1).max(4096).optional(),
+            model: z.string().trim().min(1).max(120).optional(),
+            endpoint: z.string().url().max(500).optional(),
+            targetApp: z.string().trim().min(1).max(160).optional(),
+            maxSteps: z.number().int().min(1).max(20).optional(),
+            consent: z.boolean(),
+          })
+          .strict()
+          .parse(await readBody(req, 64 * 1024));
+        return jsonResponse(res, 200, await activeCuaDriver.runGeminiLoop(body));
+      }
       if (req.method === "POST" && pathname === "/api/v1/agent/sandbox/build") {
         const artifact = await sandboxBuildService.build(await readBody(req,192*1024));
         return jsonResponse(res, 200, { ok: true, app: artifact, verification: artifact.verification });
+      }
+      if (req.method === "POST" && pathname === "/api/v1/agent/evidence-harvester/scan-local-dir") {
+        try {
+          const body = z.object({
+            directoryPath: z.string().trim().min(1).max(1024),
+            redactTerms: z.array(z.string().trim().max(120)).max(40).optional(),
+          }).strict().parse(await readBody(req, 32 * 1024));
+          const result = await scanLocalProjectDirectory(body);
+          return jsonResponse(res, 200, result);
+        } catch (err) {
+          if (err instanceof LocalRepoHarvesterError) {
+            return jsonResponse(res, err.status, { error: err.message, code: err.code });
+          }
+          throw err;
+        }
+      }
+      if (req.method === "POST" && pathname === "/api/v1/agent/evidence-harvester/check-links") {
+        const body = z.object({
+          urls: z.array(z.string().trim().min(1).max(1024)).max(10),
+        }).strict().parse(await readBody(req, 32 * 1024));
+        const results = await checkPublicResumeLinks(body.urls);
+        return jsonResponse(res, 200, { results });
       }
       let owner = owners.get(principal.id);
       if (!owner) { owner = makeOwner(principal); owners.set(principal.id, owner); }
@@ -989,10 +1144,12 @@ export function createAgentServer(opts: ServerOptions): http.Server {
         sendJson: jsonResponse,
       })) return;
 
+      routeLabel = `${(req.method ?? "GET").toUpperCase()} /unmatched`;
       return jsonResponse(res, 404, { error: "not_found" });
     } catch (err: any) {
       if (err instanceof AccountModelBudgetError) return jsonResponse(res, err.status, { error: err.code });
       if (err instanceof PhoneUseError) return jsonResponse(res, err.status, { ok: false, error: err.code });
+      if (err instanceof CuaDriverError) return jsonResponse(res, err.status, { ok: false, error: err.code, message: err.message });
       if (err instanceof CodingTaskError || err instanceof SandboxBuildError) return jsonResponse(res, err.status, { error:err.code });
       if (err instanceof VorkRenderError) return jsonResponse(res, err.status, { success: false, error: err.code, message: err.message });
       if (err instanceof GrowthJourneyError) return jsonResponse(res, err.status, { error: err.code });
@@ -1014,7 +1171,7 @@ export function createAgentServer(opts: ServerOptions): http.Server {
       console.error("[agent-host] private request failed:", err instanceof Error ? err.name : "UnknownError");
       return jsonResponse(res, 500, { error: "internal_error" });
     }
-  });
+  }));
 
   const mirrorWsServer = attachDeviceMirrorWsServer({
     server,
@@ -1028,8 +1185,10 @@ export function createAgentServer(opts: ServerOptions): http.Server {
 
   let draining:Promise<void>|undefined;
   const drain=()=>draining??=(async()=>{
+    telemetry.close();
     mirrorWsServer.closeAll();
     await activePhoneUse.close().catch(() => {});
+    await activeCuaDriver.close().catch(() => {});
     codingLeases.close();
     for (const streams of ownerStreams.values()) {
       for (const stream of streams) {

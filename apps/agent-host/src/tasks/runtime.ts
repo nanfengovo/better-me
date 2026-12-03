@@ -21,6 +21,40 @@ import type { UnderstandingGrant } from "@better-me/agent-contracts";
 
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
+function classifyModelProviderError(error: unknown): CareerTaskError | undefined {
+  if (!error || typeof error !== "object") return undefined;
+  const record = error as { status?: unknown; statusCode?: unknown; name?: unknown; code?: unknown; cause?: unknown };
+  const cause = record.cause && typeof record.cause === "object"
+    ? (record.cause as { status?: unknown; statusCode?: unknown; name?: unknown; code?: unknown })
+    : undefined;
+  const rawStatus = typeof record.status === "number" ? record.status
+    : typeof record.statusCode === "number" ? record.statusCode
+    : typeof cause?.status === "number" ? cause.status
+    : typeof cause?.statusCode === "number" ? cause.statusCode
+    : undefined;
+  if (rawStatus !== undefined && Number.isInteger(rawStatus) && rawStatus >= 400 && rawStatus <= 599) {
+    return new CareerTaskError(`model_provider_${rawStatus}`, rawStatus);
+  }
+  const name = typeof record.name === "string" ? record.name : "";
+  const code = typeof record.code === "string" ? record.code : typeof cause?.code === "string" ? cause.code : "";
+  if (
+    name === "APIConnectionTimeoutError" ||
+    name === "TimeoutError" ||
+    code === "ETIMEDOUT" ||
+    code === "UND_ERR_CONNECT_TIMEOUT" ||
+    code === "UND_ERR_HEADERS_TIMEOUT"
+  ) {
+    return new CareerTaskError("model_provider_timeout", 504);
+  }
+  if (
+    name === "APIConnectionError" ||
+    ["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "ECONNRESET", "EHOSTUNREACH", "ENETUNREACH", "UND_ERR_SOCKET"].includes(code)
+  ) {
+    return new CareerTaskError("model_provider_network", 502);
+  }
+  return undefined;
+}
+
 /** One task, one explicitly chosen runtime. SDK retries and routing fallbacks are
  * disabled: every subsequent dispatch must pass the task's own budget gate. */
 export function createCareerTaskRuntimeResolver(deps: {
@@ -300,8 +334,11 @@ export function createCareerTaskRuntimeResolver(deps: {
         if(error instanceof RejectedTaskModelOutput)throw error;
         // Only trusted, sanitized adapter errors enter durable task/UI codes.
         // Arbitrary provider messages/keys still collapse to operation_failed.
+        if(error instanceof CareerTaskError)throw error;
         if(error instanceof NativeToolError)throw new CareerTaskError(error.code,error.status);
         if(error instanceof DeepSeekApiError)throw new CareerTaskError(`model_provider_${error.status}`,error.status);
+        const providerError=classifyModelProviderError(error);
+        if(providerError)throw providerError;
         throw error;
       }
     } };

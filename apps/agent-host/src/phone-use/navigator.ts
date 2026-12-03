@@ -26,21 +26,28 @@ import {
   type PhoneOcrBlock,
   type PhonePlatform,
   type PhoneScreenState,
+  type PhoneVisionModelSettings,
 } from "./types.js";
+import type { PhoneVisionAdvisor } from "./vision-advisor.js";
 
 const BENIGN_DISMISS_BTN_RE =
-  /^(?:跳过(?:\s*\d+\s*s?)?|跳过广告|稍后再说|以后再说|暂不更新|下次再说|暂不允许|不允许|拒绝|我知道了|知道了|关闭|残忍拒绝|暂不开启|暂不设置|skip(?:\s*\d+\s*s?)?|not\s+now|later|dismiss|no\s+thanks|don'?t\s+allow)$/iu;
+  /^(?:跳过(?:\s*\d+\s*s?)?|跳过广告|稍后再说|以后再说|暂不更新|下次再说|暂不允许|不允许|拒绝|我知道了|知道了|关闭|残忍拒绝|暂不开启|暂不设置|暂不切换|取消切换|不用了|下次吧|skip(?:\s*\d+\s*s?)?|not\s+now|later|dismiss|no\s+thanks|don'?t\s+allow)$/iu;
 
 const SKIP_SPLASH_RE = /^(?:跳过(?:\s*\d+\s*s?)?|跳过广告|skip(?:\s*\d+\s*s?)?)$/iu;
 
 const BENIGN_MODAL_CUE_RE =
-  /新版本|版本更新|发现新版本|立即更新|升级|开启通知|推送通知|通知权限|定位权限|位置权限|权限|广告|倒计时|允许.*发送|允许.*访问|更新提示|开启消息通知|隐私政策摘要|update\s+available|new\s+version|notifications?|would\s+like\s+to\s+send|allow\s+.+\s+to\s+use/iu;
+  /新版本|版本更新|发现新版本|立即更新|升级|开启通知|推送通知|通知权限|定位权限|位置权限|开启定位|切换城市|当前定位|青少年模式|个性化推荐|权限|广告|倒计时|允许.*发送|允许.*访问|更新提示|开启消息通知|隐私政策摘要|update\s+available|new\s+version|notifications?|would\s+like\s+to\s+send|allow\s+.+\s+to\s+use/iu;
 
 const SPOTLIGHT_SECTION_RE =
   /^(?:最佳搜索结果|最佳匹配|top\s+hit|建议|siri\s*建议|siri\s+suggestions?|在\s*app\s*中搜索|搜索\s*app\s*store|在\s*app\s*store\s*中搜索|显示更多结果|search\s+web|网页搜索|来自\s*app\s*的建议|应用程序|applications)$/iu;
 
 const SPOTLIGHT_STORE_SECTION_RE =
-  /^(?:app\s*store|搜索\s*app\s*store|在\s*app\s*store\s*中搜索|在\s*app\s*中搜索|搜索[“"']?地图[”"']?|建议|siri\s*建议|siri\s+suggestions?|网页搜索|search\s+web|网页|web\s+results?)$/iu;
+  /^(?:app\s*store|搜索\s*app\s*store|在\s*app\s*store\s*中搜索|在\s*app\s*中搜索|搜索[“"']?地图[”"']?|网页搜索|search\s+web|网页|web\s+results?)$/iu;
+
+const SPOTLIGHT_SUGGESTION_SECTION_RE =
+  /^(?:建议|siri\s*建议|siri\s+suggestions?|来自\s*app\s*的建议)$/iu;
+
+const SPOTLIGHT_APP_SECTION_RE = /^(?:最佳搜索结果|最佳匹配|top\s+hit|应用程序|applications)$/iu;
 
 const SPOTLIGHT_DOWNLOAD_BTN_RE =
   /^(?:获取|get|下载|云端下载|安装|install|重新下载)$/iu;
@@ -52,7 +59,9 @@ const SPOTLIGHT_NON_APP_SECTION_RE =
 
 const SPOTLIGHT_NO_RESULTS_RE = /^(?:无结果|没有结果|no\s+results?)$/iu;
 
-const SPOTLIGHT_BOTTOM_BAR_HINT_RE = /[—一-]\s*(?:打开|open|\S+)/iu;
+// Require em-dash '—'/'一' OR explicit '打开/Open' suffix so English hyphenated words on a wallpaper NEVER match!
+const SPOTLIGHT_BOTTOM_BAR_HINT_RE =
+  /^(?:[\u4e00-\u9fa5a-z0-9._+-]{1,28}\s*[—一]\s*(?:打开|open|[\u4e00-\u9fa5a-z0-9]{2,16})|.+\s*[—一-]\s*(?:打开|open))$/iu;
 
 const PINYIN_CANDIDATE_BAR_RE = /^[12]\s*\S+/u;
 
@@ -113,12 +122,14 @@ export interface ScreenStateClassification {
 
 export interface IosSpotlightDiscoveryParse {
   installState: PhoneAppInstallState;
+  authoritative?: boolean;
   matchedLabel?: string;
   tapCenter?: [number, number];
 }
 
 export interface PhoneNavigatorDeps {
   driver: PhoneDriver;
+  visionAdvisor?: PhoneVisionAdvisor;
   sleep?: (ms: number) => Promise<void>;
   settleMs?: number;
   launchSettleMs?: number;
@@ -164,19 +175,76 @@ function hasBottomRecruitmentTabBar(blocks: readonly PhoneOcrBlock[]): boolean {
   return false;
 }
 
+const HOME_GRID_COL_CENTERS = [0.155, 0.385, 0.615, 0.845] as const;
+const MAX_SWEEP_VLM_CALLS = 2;
+const MAX_SWEEP_BUDGET_MS = 32_000;
+
+function extractHomePageSignature(blocks: readonly PhoneOcrBlock[]): Set<string> {
+  const sig = new Set<string>();
+  for (const b of blocks) {
+    if (b.center[1] < 0.12 || b.center[1] > 0.83) continue;
+    const t = cleanText(b.text).toLowerCase();
+    if (!t || t.length < 2 || t.length > 24 || STATUS_BAR_NOISE_RE.test(t)) continue;
+    sig.add(t);
+  }
+  return sig;
+}
+
+function isSameHomePagePerceptually(
+  prevSha: string,
+  prevSig: ReadonlySet<string>,
+  currObs: PhoneObserveResult,
+): boolean {
+  if (prevSha && currObs.sha256 && currObs.sha256 === prevSha) {
+    return true;
+  }
+  if (prevSig.size < 4) return false;
+  const currSig = extractHomePageSignature(currObs.blocks);
+  if (currSig.size < 4) return false;
+  let shared = 0;
+  for (const tok of currSig) {
+    if (prevSig.has(tok)) shared += 1;
+  }
+  const minSize = Math.min(prevSig.size, currSig.size);
+  return shared / minSize >= 0.75;
+}
+
+function snapToHomeGridCol(x: number): number {
+  let best: number = HOME_GRID_COL_CENTERS[0];
+  let bestDist = Math.abs(x - best);
+  for (let i = 1; i < HOME_GRID_COL_CENTERS.length; i += 1) {
+    const d = Math.abs(x - HOME_GRID_COL_CENTERS[i]!);
+    if (d < bestDist) {
+      bestDist = d;
+      best = HOME_GRID_COL_CENTERS[i]!;
+    }
+  }
+  return best;
+}
+
 export function detectVisibleHomeAppIcons(blocks: readonly PhoneOcrBlock[]): VisibleHomeAppIcon[] {
   const found: VisibleHomeAppIcon[] = [];
   const seen = new Set<PhonePlatform>();
 
+  // Pass 1: Direct single-block caption or in-icon text (width <= 0.34, length <= 28)
   for (const block of blocks) {
     const text = cleanText(block.text);
-    if (!text || text.length > 24) continue;
+    const width = block.bbox[2] - block.bbox[0];
+    if (!text || text.length > 28 || width > 0.36) continue;
     if (block.center[1] < 0.07 || block.center[1] > 0.96) continue;
 
     for (const platform of PHONE_PLATFORMS) {
       if (seen.has(platform)) continue;
       const entry = PHONE_APP_CATALOG[platform];
       if (entry.iconRegex.test(text)) {
+        // Check if another block sits directly below at the same column (meaning `block` is ALREADY inside the icon face)
+        const hasCaptionBelow = blocks.some(
+          (other) =>
+            other !== block &&
+            Math.abs(other.center[0] - block.center[0]) <= 0.075 &&
+            other.center[1] - block.center[1] >= 0.028 &&
+            other.center[1] - block.center[1] <= 0.082,
+        );
         seen.add(platform);
         found.push({
           platform,
@@ -184,12 +252,84 @@ export function detectVisibleHomeAppIcons(blocks: readonly PhoneOcrBlock[]): Vis
           labelCenter: [roundCoord(block.center[0]), roundCoord(block.center[1])],
           iconCenter: [
             roundCoord(clamp(block.center[0], 0.06, 0.94)),
-            roundCoord(clamp(block.center[1] - 0.035, 0.06, 0.92)),
+            roundCoord(clamp(hasCaptionBelow ? block.center[1] : block.center[1] - 0.035, 0.06, 0.92)),
           ],
         });
       }
     }
   }
+
+  // Pass 2: Vertically/horizontally split in-icon stacked tokens (e.g. "BOSS" + "直聘" inside teal icon,
+  // "51" + "Job", "前程" + "无忧", "智联" + "招聘" when noisy wallpaper corrupts the white caption below!)
+  const tileTokens = blocks.filter((b) => {
+    const t = cleanText(b.text);
+    const w = b.bbox[2] - b.bbox[0];
+    return Boolean(t) && t.length <= 14 && w <= 0.26 && b.center[1] >= 0.08 && b.center[1] <= 0.92;
+  });
+  for (let i = 0; i < tileTokens.length; i += 1) {
+    const a = tileTokens[i]!;
+    const ta = cleanText(a.text);
+    for (let j = i + 1; j < tileTokens.length; j += 1) {
+      const b = tileTokens[j]!;
+      const tb = cleanText(b.text);
+      const dx = Math.abs(a.center[0] - b.center[0]);
+      const dy = Math.abs(a.center[1] - b.center[1]);
+      if (dx > 0.085 || dy > 0.075) continue;
+      const topFirst = a.center[1] <= b.center[1] || (dy < 0.015 && a.center[0] <= b.center[0]);
+      const combined = topFirst ? `${ta}${tb}` : `${tb}${ta}`;
+      const combinedSpaced = topFirst ? `${ta} ${tb}` : `${tb} ${ta}`;
+      for (const platform of PHONE_PLATFORMS) {
+        if (seen.has(platform)) continue;
+        const entry = PHONE_APP_CATALOG[platform];
+        if (entry.iconRegex.test(combined) || entry.iconRegex.test(combinedSpaced)) {
+          seen.add(platform);
+          const avgX = 0.5 * (a.center[0] + b.center[0]);
+          const avgY = 0.5 * (a.center[1] + b.center[1]);
+          found.push({
+            platform,
+            matchedLabel: combinedSpaced,
+            labelCenter: [roundCoord(avgX), roundCoord(avgY)],
+            // Stacked pair is inside the icon graphic itself -> tap centroid directly!
+            iconCenter: [
+              roundCoord(clamp(avgX, 0.06, 0.94)),
+              roundCoord(clamp(avgY, 0.06, 0.92)),
+            ],
+          });
+        }
+      }
+    }
+  }
+
+  // Pass 3: Wallpaper-merged multi-column caption line (e.g. "联想 mead BOSS直聘 水印相机..." > 28 chars)
+  const hasSalaryNoise = blocks.some((b) => SALARY_CUE_RE.test(cleanText(b.text)));
+  if (!hasSalaryNoise) {
+    for (const block of blocks) {
+      const text = cleanText(block.text);
+      if (!text || text.length <= 12 || text.length > 72) continue;
+      if (block.center[1] < 0.14 || block.center[1] > 0.86) continue;
+      for (const platform of PHONE_PLATFORMS) {
+        if (seen.has(platform)) continue;
+        const entry = PHONE_APP_CATALOG[platform];
+        const m = text.match(entry.iconRegex);
+        if (m && typeof m.index === "number") {
+          const frac = clamp((m.index + m[0].length * 0.5) / Math.max(1, text.length), 0, 1);
+          const rawX = block.bbox[0] + (block.bbox[2] - block.bbox[0]) * frac;
+          const colX = block.bbox[2] - block.bbox[0] > 0.34 ? snapToHomeGridCol(rawX) : rawX;
+          seen.add(platform);
+          found.push({
+            platform,
+            matchedLabel: m[0],
+            labelCenter: [roundCoord(colX), roundCoord(block.center[1])],
+            iconCenter: [
+              roundCoord(clamp(colX, 0.06, 0.94)),
+              roundCoord(clamp(block.center[1] - 0.04, 0.06, 0.92)),
+            ],
+          });
+        }
+      }
+    }
+  }
+
   return found;
 }
 
@@ -561,6 +701,13 @@ export function classifyScreenState(
         b.center[0] > 0.68 &&
         /^(?:搜索|search)$/iu.test(cleanText(b.text)),
     );
+    const keyboardSubmitSearchBlock = blocks.find(
+      (b) =>
+        b.center[1] >= 0.84 &&
+        b.center[0] >= 0.68 &&
+        /^(?:搜索|search|前往|go)$/iu.test(cleanText(b.text)),
+    );
+    const effectiveSubmitBlock = topSubmitSearchBlock ?? keyboardSubmitSearchBlock;
     if (
       hasSearchInputCue ||
       ((topCancelBlock || topSubmitSearchBlock) &&
@@ -579,13 +726,13 @@ export function classifyScreenState(
         state: "target_app_search_input",
         detectedPlatform: effectivePlatform,
         humanGate: null,
-        ...(topSubmitSearchBlock
+        ...(effectiveSubmitBlock
           ? {
               submitSearchTarget: {
-                text: cleanText(topSubmitSearchBlock.text),
+                text: cleanText(effectiveSubmitBlock.text),
                 center: [
-                  roundCoord(topSubmitSearchBlock.center[0]),
-                  roundCoord(topSubmitSearchBlock.center[1]),
+                  roundCoord(effectiveSubmitBlock.center[0]),
+                  roundCoord(effectiveSubmitBlock.center[1]),
                 ] as [number, number],
               },
             }
@@ -730,19 +877,28 @@ export function parseIosSpotlightDiscovery(
 
   const catalog = PHONE_APP_CATALOG[platform];
 
-  // Locate App Store / Siri Suggestions / Web Search boundary Y coordinate
-  let storeSectionY = Number.POSITIVE_INFINITY;
+  // Locate App Store / Web Search boundary Y coordinate vs Siri Suggestions vs explicit Applications header
+  let storeOnlySectionY = Number.POSITIVE_INFINITY;
+  let suggestionSectionY = Number.POSITIVE_INFINITY;
+  let appListSectionY = Number.POSITIVE_INFINITY;
   // Locate non-app Spotlight sections (备忘录, 邮件, 文件, 设置, etc.) so files/notes never masquerade as apps
   let nonAppSectionY = Number.POSITIVE_INFINITY;
   for (const b of blocks) {
     const t = cleanText(b.text);
     if (b.center[1] >= 0.13 && SPOTLIGHT_STORE_SECTION_RE.test(t)) {
-      storeSectionY = Math.min(storeSectionY, b.center[1]);
+      storeOnlySectionY = Math.min(storeOnlySectionY, b.center[1]);
+    }
+    if (b.center[1] >= 0.13 && SPOTLIGHT_SUGGESTION_SECTION_RE.test(t)) {
+      suggestionSectionY = Math.min(suggestionSectionY, b.center[1]);
+    }
+    if (b.center[1] >= 0.13 && /^(?:应用程序|applications)$/iu.test(t)) {
+      appListSectionY = Math.min(appListSectionY, b.center[1]);
     }
     if (b.center[1] >= 0.13 && SPOTLIGHT_NON_APP_SECTION_RE.test(t)) {
       nonAppSectionY = Math.min(nonAppSectionY, b.center[1]);
     }
   }
+  const storeSectionY = Math.min(storeOnlySectionY, suggestionSectionY);
   const sectionCutoffY = Math.min(storeSectionY, nonAppSectionY);
 
   // Locate cancel button row so we never mistake the typed query inside the search bar for a Top Hit
@@ -757,12 +913,12 @@ export function parseIosSpotlightDiscovery(
 
   // Locate Spotlight "打开" / "OPEN" buttons (high-confidence installed Top Hit signal)
   const openBtnBlocks = blocks.filter(
-    (b) => b.center[1] >= 0.13 && b.center[1] <= 0.6 && SPOTLIGHT_OPEN_BTN_RE.test(cleanText(b.text)),
+    (b) => b.center[1] >= 0.13 && b.center[1] <= 0.74 && SPOTLIGHT_OPEN_BTN_RE.test(cleanText(b.text)),
   );
 
-  // Scan Top Hit / Application area y in [0.13..0.55]
+  // Scan Top Hit / Application area y in [0.13..0.74]
   const sortedCandidates = blocks
-    .filter((b) => b.center[1] >= 0.13 && b.center[1] <= 0.55)
+    .filter((b) => b.center[1] >= 0.13 && b.center[1] <= 0.74)
     .sort((a, b) => a.center[1] - b.center[1] || a.center[0] - b.center[0]);
 
   // Pass 1: High-confidence match paired with an explicit "打开" / "OPEN" button on the same row (|dy| < 0.048)
@@ -776,25 +932,31 @@ export function parseIosSpotlightDiscovery(
     if (sameRowOpenBtn) {
       return {
         installState: "installed",
+        authoritative: true,
         matchedLabel: t,
         tapCenter: [roundCoord(sameRowOpenBtn.center[0]), roundCoord(sameRowOpenBtn.center[1])],
       };
     }
   }
 
-  // Pass 2: Installed Top Hit / Application match strictly above both storeSectionY and nonAppSectionY
+  // Pass 2: Installed Top Hit (above storeSectionY & nonAppSectionY) OR inside an explicit '应用程序/Applications' section!
   for (const block of sortedCandidates) {
     const t = cleanText(block.text);
     if (!t || !catalog.iconRegex.test(t)) continue;
     // Skip if on the exact same row as Cancel (input box text)
     if (cancelRows.some((cy) => Math.abs(cy - block.center[1]) < 0.032)) continue;
-    // Must appear ABOVE App Store / Siri Suggestions AND non-app sections
-    if (block.center[1] >= sectionCutoffY) continue;
+    const insideExplicitAppsSection =
+      appListSectionY < Number.POSITIVE_INFINITY &&
+      block.center[1] > appListSectionY &&
+      block.center[1] < storeOnlySectionY &&
+      block.center[1] < nonAppSectionY;
+    if (!insideExplicitAppsSection && block.center[1] >= sectionCutoffY) continue;
     // Must NOT have a "获取"/"GET"/"下载"/"安装" button on the same visual row
     if (downloadRows.some((dy) => Math.abs(dy - block.center[1]) < 0.045)) continue;
 
     return {
       installState: "installed",
+      authoritative: true,
       matchedLabel: t,
       tapCenter: [roundCoord(block.center[0]), roundCoord(block.center[1])],
     };
@@ -818,6 +980,7 @@ export function parseIosSpotlightDiscovery(
     });
     return {
       installState: "installed",
+      authoritative: true,
       matchedLabel: topHitMatch ? cleanText(topHitMatch.text) : cleanText(bottomBarMatch.text),
       tapCenter: topHitMatch
         ? [roundCoord(topHitMatch.center[0]), roundCoord(topHitMatch.center[1])]
@@ -830,9 +993,9 @@ export function parseIosSpotlightDiscovery(
     const t = cleanText(b.text);
     return (
       b.center[1] >= 0.13 &&
-      /^(?:建议|在\s*app\s*中搜索|显示更多结果|最佳搜索结果|最佳匹配|top\s+hit|应用程序|applications)$/iu.test(
-        t,
-      )
+      (SPOTLIGHT_APP_SECTION_RE.test(t) ||
+        SPOTLIGHT_SUGGESTION_SECTION_RE.test(t) ||
+        /^(?:在\s*app\s*中搜索|显示更多结果)$/iu.test(t))
     );
   });
   if (
@@ -842,10 +1005,13 @@ export function parseIosSpotlightDiscovery(
     hasActiveSpotlightResults ||
     hasNoResults
   ) {
-    return { installState: "not_installed" };
+    return {
+      installState: "not_installed",
+      authoritative: downloadRows.length > 0 || hasNoResults,
+    };
   }
 
-  return { installState: "unknown" };
+  return { installState: "unknown", authoritative: false };
 }
 
 export function createPhoneNavigator(deps: PhoneNavigatorDeps): PhoneNavigator {
@@ -975,6 +1141,14 @@ export function createPhoneNavigator(deps: PhoneNavigatorDeps): PhoneNavigator {
     return reObs.ok ? reObs : obs;
   };
 
+  const findJiggleDoneButton = (blocks: readonly PhoneOcrBlock[]): PhoneOcrBlock | undefined =>
+    blocks.find(
+      (b) =>
+        b.center[1] < 0.14 &&
+        b.center[0] > 0.65 &&
+        IOS_JIGGLE_DONE_RE.test(cleanText(b.text)),
+    );
+
   const exitJiggleModeIfNeeded = async (
     obs: PhoneObserveResult,
     deviceType: PhoneDeviceType,
@@ -982,10 +1156,42 @@ export function createPhoneNavigator(deps: PhoneNavigatorDeps): PhoneNavigator {
     trace: PhoneActionTraceEntry[],
     phase: PhoneCollectPhase,
     platform?: PhonePlatform,
+    inPlaceOnly = false,
   ): Promise<PhoneObserveResult> => {
     if (deviceType !== "ios-continuity" || !obs.ok || !isIosHomeJiggleMode(obs.blocks)) {
       return obs;
     }
+
+    // When sweeping Home Screen pages (page > 0), tapping top-right '完成/Done' exits Jiggle Mode IN PLACE
+    // without jumping back to Page 1!
+    const doneBtn = findJiggleDoneButton(obs.blocks);
+    if (inPlaceOnly && doneBtn) {
+      const doneTap = await driver.tap({
+        x: roundCoord(doneBtn.center[0]),
+        y: roundCoord(doneBtn.center[1]),
+        deviceType,
+        serial,
+      });
+      if (settleMs > 0) await sleep(Math.max(settleMs, 260));
+      trace.push(
+        makeTrace(
+          phase,
+          "exit_jiggle_mode",
+          "检测到 iOS 主屏幕编辑抖动模式，已点击右上角「完成」原位退出",
+          doneTap.ok,
+        ),
+      );
+      const afterDone = await driver.observe({
+        ...(platform ? { platform } : {}),
+        deviceType,
+        serial,
+      });
+      if (afterDone.ok && !isIosHomeJiggleMode(afterDone.blocks)) {
+        return afterDone;
+      }
+      obs = afterDone.ok ? afterDone : obs;
+    }
+
     const keyRes = await driver.key({ key: "home", deviceType, serial });
     if (settleMs > 0) await sleep(Math.max(settleMs, 320));
     trace.push(
@@ -996,12 +1202,42 @@ export function createPhoneNavigator(deps: PhoneNavigatorDeps): PhoneNavigator {
         keyRes.ok,
       ),
     );
-    const reObs = await driver.observe({
+    let reObs = await driver.observe({
       ...(platform ? { platform } : {}),
       deviceType,
       serial,
     });
-    return reObs.ok ? reObs : obs;
+    if (!reObs.ok) return obs;
+
+    // Fallback: on iOS 26 Continuity, pressing Home on Page 1 may leave Jiggle Mode active -> tap '完成/Done'!
+    if (isIosHomeJiggleMode(reObs.blocks)) {
+      const retryDone = findJiggleDoneButton(reObs.blocks);
+      if (retryDone) {
+        const tapDone = await driver.tap({
+          x: roundCoord(retryDone.center[0]),
+          y: roundCoord(retryDone.center[1]),
+          deviceType,
+          serial,
+        });
+        if (settleMs > 0) await sleep(Math.max(settleMs, 260));
+        trace.push(
+          makeTrace(
+            phase,
+            "exit_jiggle_mode_done",
+            "Home 键后仍处抖动模式，补点右上角「完成」确保退出编辑态",
+            tapDone.ok,
+          ),
+        );
+        const finalObs = await driver.observe({
+          ...(platform ? { platform } : {}),
+          deviceType,
+          serial,
+        });
+        if (finalObs.ok) reObs = finalObs;
+      }
+    }
+
+    return reObs;
   };
 
   const closeIosSpotlight = async (
@@ -1123,10 +1359,12 @@ export function createPhoneNavigator(deps: PhoneNavigatorDeps): PhoneNavigator {
     trace: PhoneActionTraceEntry[],
     phase: PhoneCollectPhase,
     onlyDeviceLockedGate: boolean,
+    visionSettings?: PhoneVisionModelSettings,
   ): Promise<{
     ok: boolean;
     obs?: PhoneObserveResult;
     parsed: IosSpotlightDiscoveryParse;
+    usedVlm?: boolean;
     humanGate: PhoneHumanGate | null;
   }> => {
     const entry = PHONE_APP_CATALOG[platform];
@@ -1151,9 +1389,11 @@ export function createPhoneNavigator(deps: PhoneNavigatorDeps): PhoneNavigator {
     }
 
     let parsed = parseIosSpotlightDiscovery(platform, spObs.blocks);
+    let hadPinyinBar = false;
 
     // iOS 26 Pinyin Candidate Bar Check: commit raw ASCII buffer once with Enter without launching
     if (parsed.installState !== "installed" && hasPinyinCandidateBar(spObs.blocks)) {
+      hadPinyinBar = true;
       await driver.key({ key: "enter", deviceType, serial });
       trace.push(
         makeTrace(
@@ -1172,6 +1412,84 @@ export function createPhoneNavigator(deps: PhoneNavigatorDeps): PhoneNavigator {
           return { ok: false, obs: spObs, parsed: { installState: "unknown" }, humanGate: gate2 };
         }
         parsed = parseIosSpotlightDiscovery(platform, spObs.blocks);
+      }
+    }
+
+    // Exact Chinese Spotlight retry when ASCII Pinyin commit (e.g. "liepin") only showed web suggestions without App Store "获取"
+    const cjkQuery = entry.spotlightQueries.find((q) => /[\u4e00-\u9fa5]/u.test(q));
+    if (
+      parsed.installState !== "installed" &&
+      !parsed.authoritative &&
+      hadPinyinBar &&
+      cjkQuery &&
+      isSpotlightOpen(spObs.blocks)
+    ) {
+      await driver.key({ key: "clear", deviceType, serial });
+      await driver.type({
+        text: cjkQuery,
+        submit: false,
+        mode: "paste",
+        deviceType,
+        serial,
+      });
+      trace.push(
+        makeTrace(
+          phase,
+          "spotlight_cjk_retry",
+          `拼音英文词未命中本地 App，改用中文名称「${cjkQuery}」精确检索`,
+          true,
+        ),
+      );
+      if (settleMs > 0) await sleep(Math.max(settleMs, 320));
+      const cjkObs = await driver.observe({ deviceType, serial });
+      if (cjkObs.ok) {
+        spObs = cjkObs;
+        const gateCjk = detectHumanGateFromBlocks(spObs.blocks);
+        if (gateCjk && (!onlyDeviceLockedGate || gateCjk.reason === "device_locked")) {
+          return { ok: false, obs: spObs, parsed: { installState: "unknown" }, humanGate: gateCjk };
+        }
+        parsed = parseIosSpotlightDiscovery(platform, spObs.blocks);
+      }
+    }
+
+    // Multimodal Vision Model (VLM) Spotlight fallback ONLY when OCR returned sparse blocks (< 4)
+    if (
+      parsed.installState !== "installed" &&
+      !parsed.authoritative &&
+      deps.visionAdvisor &&
+      spObs.imagePath &&
+      spObs.blocks.length < 4 &&
+      isSpotlightOpen(spObs.blocks)
+    ) {
+      const vlmRes = await deps.visionAdvisor.locateAppsOnScreen({
+        imagePath: spObs.imagePath,
+        blocks: spObs.blocks,
+        targetPlatforms: [platform],
+        context: "spotlight",
+        settings: visionSettings,
+      });
+      const vlmHit = vlmRes.icons.find((i) => i.platform === platform);
+      if (vlmHit) {
+        trace.push(
+          makeTrace(
+            phase,
+            "spotlight_vlm_match",
+            `视觉模型（${vlmRes.modelName ?? "VLM"}）在 Spotlight 中识别到 ${entry.platformName}`,
+            true,
+          ),
+        );
+        return {
+          ok: true,
+          obs: spObs,
+          parsed: {
+            installState: "installed",
+            authoritative: true,
+            matchedLabel: vlmHit.matchedLabel,
+            tapCenter: vlmHit.iconCenter,
+          },
+          usedVlm: true,
+          humanGate: null,
+        };
       }
     }
 
@@ -1509,6 +1827,7 @@ export function createPhoneNavigator(deps: PhoneNavigatorDeps): PhoneNavigator {
             spOpenRes.humanGate.reason === "device_locked" ? "device_locked" : "human_gate";
         } else if (spOpenRes.opened) {
           spotlightOpened = true;
+          const nonAuthoritativeMisses = new Set<PhonePlatform>();
           for (const platform of unresolved) {
             const entry = PHONE_APP_CATALOG[platform];
             const probe = await probePlatformInSpotlight(
@@ -1518,6 +1837,7 @@ export function createPhoneNavigator(deps: PhoneNavigatorDeps): PhoneNavigator {
               trace,
               "discovering",
               true,
+              options.visionModel,
             );
             if (probe.humanGate) {
               finalHumanGate = probe.humanGate;
@@ -1526,16 +1846,29 @@ export function createPhoneNavigator(deps: PhoneNavigatorDeps): PhoneNavigator {
             }
             if (!probe.ok) continue;
 
-            const { parsed } = probe;
-            if (parsed.installState !== "unknown") {
+            const { parsed, usedVlm } = probe;
+            if (parsed.installState === "installed" || parsed.authoritative) {
               spotlightResolvedCount += 1;
+            } else if (parsed.installState === "not_installed") {
+              nonAuthoritativeMisses.add(platform);
             }
             appMap.set(platform, {
               platform,
               platformName: entry.platformName,
-              installState: parsed.installState,
+              // Non-authoritative Spotlight miss stays 'unknown' until Home Screen + VLM sweep confirms!
+              installState:
+                parsed.installState === "not_installed" && !parsed.authoritative
+                  ? "unknown"
+                  : parsed.installState,
               active: false,
-              discoveryMethod: parsed.installState === "unknown" ? "none" : "ios-spotlight",
+              discoveryMethod:
+                parsed.installState === "installed"
+                  ? usedVlm
+                    ? "spotlight-vlm"
+                    : "ios-spotlight"
+                  : parsed.authoritative
+                    ? "ios-spotlight"
+                    : "none",
               ...(parsed.matchedLabel ? { matchedLabel: parsed.matchedLabel } : {}),
               ...(parsed.tapCenter ? { iconCenter: parsed.tapCenter } : {}),
               checkedAt: now().toISOString(),
@@ -1544,11 +1877,18 @@ export function createPhoneNavigator(deps: PhoneNavigatorDeps): PhoneNavigator {
               makeTrace(
                 "discovering",
                 "spotlight_probe",
-                `${entry.platformName}：${parsed.installState === "installed" ? "已安装" : parsed.installState === "not_installed" ? "未安装" : "未知"}`,
+                `${entry.platformName}：${
+                  parsed.installState === "installed"
+                    ? "已安装"
+                    : parsed.authoritative
+                      ? "未安装（App Store 确认）"
+                      : "Spotlight 未直接命中，待桌面视觉核验"
+                }`,
                 true,
               ),
             );
           }
+          void nonAuthoritativeMisses;
           // Close Spotlight cleanly via Home key
           if (!finalHumanGate) {
             await closeIosSpotlight(deviceType, serial);
@@ -1557,16 +1897,16 @@ export function createPhoneNavigator(deps: PhoneNavigatorDeps): PhoneNavigator {
       }
     }
 
-    // Stage 2: Visual Home-Screen Page Sweep (explicit strategy === "homescreen" OR automatic fallback in "auto" ONLY when Spotlight failed to open or resolved 0 platforms)
+    // Stage 2: Visual Home-Screen Page Sweep (+ Multimodal VLM Co-Pilot)
+    // Runs on explicit "homescreen", OR in "auto" whenever any platform remains "unknown" (including non-authoritative Spotlight misses!)
     const hasRemainingUnknown = targetPlatforms.some(
       (p) => appMap.get(p)?.installState === "unknown",
     );
     const needsHomeSweep =
       !finalHumanGate &&
-      (strategy === "homescreen" ||
-        (strategy === "auto" &&
-          hasRemainingUnknown &&
-          (!spotlightOpened || spotlightResolvedCount === 0)));
+      (strategy === "homescreen" || (strategy === "auto" && hasRemainingUnknown));
+    void spotlightOpened;
+    void spotlightResolvedCount;
 
     if (needsHomeSweep) {
       // Press Home twice (320ms apart) so iOS reliably returns to Home Screen Page 1 before sweeping
@@ -1576,7 +1916,21 @@ export function createPhoneNavigator(deps: PhoneNavigatorDeps): PhoneNavigator {
       if (settleMs > 0) await sleep(Math.max(settleMs, 320));
 
       let prevSha = "";
+      let prevSig: Set<string> = new Set();
+      let vlmCallsUsed = 0;
+      const sweepStartMs = now().getTime();
       for (let page = 0; page < MAX_HOME_SWEEP_PAGES; page += 1) {
+        if (page > 0 && now().getTime() - sweepStartMs > MAX_SWEEP_BUDGET_MS) {
+          trace.push(
+            makeTrace(
+              "discovering",
+              "sweep_budget_reached",
+              `桌面扫描已达时间预算上限（第 ${page} 页），提前结束以防请求超时`,
+              true,
+            ),
+          );
+          break;
+        }
         let pageObs = await driver.observe({ deviceType, serial });
         if (!pageObs.ok) break;
         const gate = detectHumanGateFromBlocks(pageObs.blocks);
@@ -1585,9 +1939,33 @@ export function createPhoneNavigator(deps: PhoneNavigatorDeps): PhoneNavigator {
           finalScreenState = "device_locked";
           break;
         }
-        pageObs = await exitJiggleModeIfNeeded(pageObs, deviceType, serial, trace, "discovering");
+        pageObs = await exitJiggleModeIfNeeded(
+          pageObs,
+          deviceType,
+          serial,
+          trace,
+          "discovering",
+          undefined,
+          page > 0,
+        );
+        // HARD SAFETY INVARIANT: NEVER swipe or tap Home Screen if iOS is still in Jiggle/Edit Mode!
+        if (isIosHomeJiggleMode(pageObs.blocks)) {
+          trace.push(
+            makeTrace(
+              "discovering",
+              "jiggle_freeze_guard",
+              "桌面仍处编辑抖动状态，已立即锁定翻页操作以保护现有图标布局",
+              false,
+            ),
+          );
+          break;
+        }
+        if (page > 0 && isSameHomePagePerceptually(prevSha, prevSig, pageObs)) {
+          break;
+        }
         const pageCls = classifyScreenState(pageObs.blocks);
         finalScreenState = pageCls.state;
+        const pageSpotted: PhonePlatform[] = [];
         for (const icon of pageCls.visibleAppIcons) {
           if (!appMap.has(icon.platform)) continue;
           const existing = appMap.get(icon.platform)!;
@@ -1604,9 +1982,69 @@ export function createPhoneNavigator(deps: PhoneNavigatorDeps): PhoneNavigator {
               checkedAt: now().toISOString(),
             });
           }
+          pageSpotted.push(icon.platform);
         }
-        const spottedNames = pageCls.visibleAppIcons
-          .map((icon) => PHONE_PLATFORM_NAMES[icon.platform])
+
+        // Multimodal Vision Model (VLM) assist (bounded to MAX_SWEEP_VLM_CALLS so multi-page sweeps never time out!)
+        const stillMissingOnPage = targetPlatforms.filter(
+          (p) => appMap.get(p)?.installState === "unknown",
+        );
+        if (
+          stillMissingOnPage.length > 0 &&
+          vlmCallsUsed < MAX_SWEEP_VLM_CALLS &&
+          deps.visionAdvisor &&
+          pageObs.imagePath &&
+          pageCls.state === "home_screen"
+        ) {
+          vlmCallsUsed += 1;
+          const vlmRes = await deps.visionAdvisor.locateAppsOnScreen({
+            imagePath: pageObs.imagePath,
+            blocks: pageObs.blocks,
+            targetPlatforms: stillMissingOnPage,
+            context: "home_screen",
+            settings: options.visionModel,
+          });
+          if (vlmRes.jiggleMode) {
+            trace.push(
+              makeTrace(
+                "discovering",
+                "vlm_jiggle_guard",
+                `视觉模型（${vlmRes.modelName ?? "VLM"}）检测到桌面抖动编辑态，已中止翻页保护布局`,
+                false,
+              ),
+            );
+            break;
+          }
+          for (const vlmIcon of vlmRes.icons) {
+            if (!appMap.has(vlmIcon.platform)) continue;
+            const existing = appMap.get(vlmIcon.platform)!;
+            if (existing.installState !== "installed") {
+              appMap.set(vlmIcon.platform, {
+                platform: vlmIcon.platform,
+                platformName: PHONE_PLATFORM_NAMES[vlmIcon.platform],
+                installState: "installed",
+                active: false,
+                discoveryMethod: "homescreen-vlm",
+                matchedLabel: vlmIcon.matchedLabel,
+                iconCenter: vlmIcon.iconCenter,
+                homePage: page + 1,
+                checkedAt: now().toISOString(),
+              });
+              pageSpotted.push(vlmIcon.platform);
+              trace.push(
+                makeTrace(
+                  "discovering",
+                  "homescreen_vlm_match",
+                  `视觉模型（${vlmRes.modelName ?? "VLM"}）在桌面第 ${page + 1} 页识别到 ${PHONE_PLATFORM_NAMES[vlmIcon.platform]}`,
+                  true,
+                ),
+              );
+            }
+          }
+        }
+
+        const spottedNames = [...new Set(pageSpotted)]
+          .map((p) => PHONE_PLATFORM_NAMES[p])
           .join("、");
         trace.push(
           makeTrace(
@@ -1620,15 +2058,17 @@ export function createPhoneNavigator(deps: PhoneNavigatorDeps): PhoneNavigator {
         );
         const reachedLibrary = pageObs.blocks.some((b) => HOME_LIBRARY_RE.test(cleanText(b.text)));
         const allFound = targetPlatforms.every((p) => appMap.get(p)?.installState === "installed");
-        if (reachedLibrary || allFound || (prevSha && pageObs.sha256 && pageObs.sha256 === prevSha)) {
+        if (reachedLibrary || allFound) {
           break;
         }
         prevSha = pageObs.sha256;
+        prevSig = extractHomePageSignature(pageObs.blocks);
         if (page < MAX_HOME_SWEEP_PAGES - 1) {
+          // Swipe strictly inside the icon-free gap (y = 0.812) between Row 6 labels and Page Dots
           await driver.swipe({
-            from: [0.84, 0.5],
-            to: [0.16, 0.5],
-            durationMs: 260,
+            from: [0.84, 0.812],
+            to: [0.16, 0.812],
+            durationMs: 160,
             deviceType,
             serial,
           });
@@ -1898,6 +2338,7 @@ export function createPhoneNavigator(deps: PhoneNavigatorDeps): PhoneNavigator {
         trace,
         "launching_app",
         false,
+        options.visionModel,
       );
       if (probe.humanGate) {
         return {
@@ -1914,7 +2355,8 @@ export function createPhoneNavigator(deps: PhoneNavigatorDeps): PhoneNavigator {
 
       if (probe.ok) {
         const spParsed = probe.parsed;
-        if (spParsed.installState === "not_installed") {
+        // ONLY abort before Home Screen Sweep when App Store / No Results AUTHORITATIVELY confirms not installed!
+        if (spParsed.installState === "not_installed" && spParsed.authoritative) {
           await closeIosSpotlight(deviceType, serial);
           const existingCache = (status.discoveredApps ?? []).filter((a) => a.platform !== platform);
           driver.updateDiscoveryCache?.(
@@ -1955,6 +2397,12 @@ export function createPhoneNavigator(deps: PhoneNavigatorDeps): PhoneNavigator {
         }
 
         if (spParsed.installState === "installed") {
+          // If Pinyin Candidate Bar (e.g. '1 博士生') is still active when Top Hit matched, first Enter commits Pinyin, second Enter launches!
+          const pinyinStillOpen = Boolean(probe.obs && hasPinyinCandidateBar(probe.obs.blocks));
+          if (pinyinStillOpen) {
+            await driver.key({ key: "enter", deviceType, serial });
+            if (settleMs > 0) await sleep(Math.min(settleMs, 180));
+          }
           // Zero-focus Spotlight launch: try background Enter first via postToPid (no mouse tap / no focus switch)
           const enterRes = await driver.key({
             key: "enter",
@@ -2047,7 +2495,21 @@ export function createPhoneNavigator(deps: PhoneNavigatorDeps): PhoneNavigator {
     await driver.key({ key: "home", deviceType, serial });
     if (settleMs > 0) await sleep(Math.max(settleMs, 320));
     let prevSweepSha = "";
+    let prevSweepSig: Set<string> = new Set();
+    let launchVlmCallsUsed = 0;
+    const launchSweepStartMs = now().getTime();
     for (let page = 0; page < MAX_HOME_SWEEP_PAGES; page += 1) {
+      if (page > 0 && now().getTime() - launchSweepStartMs > MAX_SWEEP_BUDGET_MS) {
+        trace.push(
+          makeTrace(
+            "launching_app",
+            "sweep_budget_reached",
+            `桌面查找已达时间预算上限（第 ${page} 页），提前结束以防请求超时`,
+            false,
+          ),
+        );
+        break;
+      }
       let pageObs = await driver.observe({ deviceType, serial });
       if (!pageObs.ok) break;
       const pageGate = detectHumanGateFromBlocks(pageObs.blocks);
@@ -2063,7 +2525,30 @@ export function createPhoneNavigator(deps: PhoneNavigatorDeps): PhoneNavigator {
           error: pageGate.reason,
         };
       }
-      pageObs = await exitJiggleModeIfNeeded(pageObs, deviceType, serial, trace, "launching_app");
+      pageObs = await exitJiggleModeIfNeeded(
+        pageObs,
+        deviceType,
+        serial,
+        trace,
+        "launching_app",
+        platform,
+        page > 0,
+      );
+      // HARD SAFETY INVARIANT: NEVER tap or swipe on a jiggling Home Screen!
+      if (isIosHomeJiggleMode(pageObs.blocks)) {
+        trace.push(
+          makeTrace(
+            "launching_app",
+            "jiggle_freeze_guard",
+            "桌面仍处编辑抖动状态，已立即终止桌面点击与翻页以保护现有布局",
+            false,
+          ),
+        );
+        break;
+      }
+      if (page > 0 && isSameHomePagePerceptually(prevSweepSha, prevSweepSig, pageObs)) {
+        break;
+      }
       const pageCls = classifyScreenState(pageObs.blocks, platform);
       lastState = pageCls.state;
       if (pageCls.detectedPlatform === platform) {
@@ -2078,7 +2563,94 @@ export function createPhoneNavigator(deps: PhoneNavigatorDeps): PhoneNavigator {
           trace,
         };
       }
-      const foundIcon = pageCls.visibleAppIcons.find((i) => i.platform === platform);
+      let foundIcon: { matchedLabel: string; iconCenter: [number, number]; viaVlm?: boolean } | undefined =
+        pageCls.visibleAppIcons.find((i) => i.platform === platform);
+
+      // Multimodal Vision Model (VLM) Home Screen + Folder icon locator (bounded to MAX_SWEEP_VLM_CALLS)
+      if (
+        !foundIcon &&
+        launchVlmCallsUsed < MAX_SWEEP_VLM_CALLS &&
+        deps.visionAdvisor &&
+        pageObs.imagePath &&
+        pageCls.state === "home_screen"
+      ) {
+        launchVlmCallsUsed += 1;
+        const vlmRes = await deps.visionAdvisor.locateAppsOnScreen({
+          imagePath: pageObs.imagePath,
+          blocks: pageObs.blocks,
+          targetPlatforms: [platform],
+          context: "home_screen",
+          settings: options.visionModel,
+        });
+        if (vlmRes.jiggleMode) {
+          trace.push(
+            makeTrace(
+              "launching_app",
+              "vlm_jiggle_guard",
+              `视觉模型（${vlmRes.modelName ?? "VLM"}）检测到桌面抖动编辑态，已中止翻页保护布局`,
+              false,
+            ),
+          );
+          break;
+        }
+        const vlmHit = vlmRes.icons.find((i) => i.platform === platform);
+        if (vlmHit) {
+          foundIcon = {
+            matchedLabel: vlmHit.matchedLabel,
+            iconCenter: vlmHit.iconCenter,
+            viaVlm: true,
+          };
+        } else if (vlmRes.openFolderCenter) {
+          // Open folder containing recruitment mini-icon, re-observe, and tap target icon inside folder!
+          const folderTap = await driver.tap({
+            x: vlmRes.openFolderCenter[0],
+            y: vlmRes.openFolderCenter[1],
+            deviceType,
+            serial,
+          });
+          trace.push(
+            makeTrace(
+              "launching_app",
+              "open_home_folder",
+              `视觉模型在第 ${page + 1} 页发现疑似招聘文件夹，点开查找 ${catalog.platformName}`,
+              folderTap.ok,
+            ),
+          );
+          if (folderTap.ok) {
+            if (settleMs > 0) await sleep(Math.max(settleMs, 320));
+            const folderObs = await driver.observe({ deviceType, serial });
+            if (folderObs.ok && !isIosHomeJiggleMode(folderObs.blocks)) {
+              const folderIcons = detectVisibleHomeAppIcons(folderObs.blocks);
+              const folderHit = folderIcons.find((i) => i.platform === platform);
+              if (folderHit) {
+                foundIcon = folderHit;
+              } else if (folderObs.imagePath) {
+                const innerVlm = await deps.visionAdvisor.locateAppsOnScreen({
+                  imagePath: folderObs.imagePath,
+                  blocks: folderObs.blocks,
+                  targetPlatforms: [platform],
+                  context: "home_screen",
+                  settings: options.visionModel,
+                });
+                const innerHit = innerVlm.icons.find((i) => i.platform === platform);
+                if (innerHit) {
+                  foundIcon = {
+                    matchedLabel: innerHit.matchedLabel,
+                    iconCenter: innerHit.iconCenter,
+                    viaVlm: true,
+                  };
+                }
+              }
+              if (!foundIcon) {
+                // Close folder cleanly via single Home press so page sweep can continue
+                await driver.key({ key: "home", deviceType, serial });
+                if (settleMs > 0) await sleep(Math.min(settleMs, 240));
+              }
+            }
+          }
+        }
+      }
+
       if (foundIcon) {
         const tapRes = await driver.tap({
           x: foundIcon.iconCenter[0],
@@ -2089,8 +2661,8 @@ export function createPhoneNavigator(deps: PhoneNavigatorDeps): PhoneNavigator {
         trace.push(
           makeTrace(
             "launching_app",
-            "tap_homescreen_icon",
-            `在桌面第 ${page + 1} 页找到并点击「${foundIcon.matchedLabel}」启动 ${catalog.platformName}`,
+            foundIcon.viaVlm ? "tap_homescreen_vlm_icon" : "tap_homescreen_icon",
+            `在桌面第 ${page + 1} 页${foundIcon.viaVlm ? "经视觉模型" : ""}找到并点击「${foundIcon.matchedLabel}」启动 ${catalog.platformName}`,
             tapRes.ok,
           ),
         );
@@ -2117,15 +2689,17 @@ export function createPhoneNavigator(deps: PhoneNavigatorDeps): PhoneNavigator {
       }
 
       const reachedLibrary = pageObs.blocks.some((b) => HOME_LIBRARY_RE.test(cleanText(b.text)));
-      if (reachedLibrary || (prevSweepSha && pageObs.sha256 && pageObs.sha256 === prevSweepSha)) {
+      if (reachedLibrary) {
         break;
       }
       prevSweepSha = pageObs.sha256;
+      prevSweepSig = extractHomePageSignature(pageObs.blocks);
       if (page < MAX_HOME_SWEEP_PAGES - 1) {
+        // Swipe strictly inside the icon-free gap (y = 0.812) between Row 6 labels and Page Dots
         await driver.swipe({
-          from: [0.84, 0.5],
-          to: [0.16, 0.5],
-          durationMs: 260,
+          from: [0.84, 0.812],
+          to: [0.16, 0.812],
+          durationMs: 160,
           deviceType,
           serial,
         });
@@ -2169,6 +2743,7 @@ export function createPhoneNavigator(deps: PhoneNavigatorDeps): PhoneNavigator {
       platform,
       deviceType: options.deviceType,
       serial: options.serial,
+      visionModel: options.visionModel,
     });
     trace.push(...launchRes.trace);
 
@@ -2233,19 +2808,73 @@ export function createPhoneNavigator(deps: PhoneNavigatorDeps): PhoneNavigator {
       };
     }
 
-    // Exit detail page if currently inside a single job detail
+    // Exit detail page if currently inside a single job detail (edge-back -> top-left '<' chevron -> VLM)
     if (cls.state === "target_app_job_detail") {
       await driver.key({ key: "back", deviceType, serial });
       trace.push(makeTrace("navigating_tab", "exit_detail", "从职位详情返回职位列表", true));
       if (settleMs > 0) await sleep(settleMs);
       ({ obs, cls } = await dismissBenignPopups(platform, deviceType, serial, trace));
+
+      if (obs.ok && cls.state === "target_app_job_detail") {
+        const backBtnBlock = obs.blocks.find(
+          (b) =>
+            b.center[0] <= 0.18 &&
+            b.center[1] >= 0.045 &&
+            b.center[1] <= 0.13 &&
+            /^(?:[<‹×xX✕]|返回|关闭)$/iu.test(cleanText(b.text)),
+        );
+        const backCenter: [number, number] = backBtnBlock
+          ? [roundCoord(backBtnBlock.center[0]), roundCoord(backBtnBlock.center[1])]
+          : [0.065, 0.072];
+        const backTap = await driver.tap({
+          x: backCenter[0],
+          y: backCenter[1],
+          deviceType,
+          serial,
+        });
+        trace.push(
+          makeTrace(
+            "navigating_tab",
+            "tap_top_left_back",
+            "侧滑返回未退出详情页，补点左上角返回按钮",
+            backTap.ok,
+          ),
+        );
+        if (settleMs > 0) await sleep(settleMs);
+        ({ obs, cls } = await dismissBenignPopups(platform, deviceType, serial, trace));
+      }
+
+      if (obs.ok && cls.state === "target_app_job_detail" && deps.visionAdvisor && obs.imagePath) {
+        const diag = await deps.visionAdvisor.diagnoseStuckScreen({
+          imagePath: obs.imagePath,
+          blocks: obs.blocks,
+          platform,
+          goal: "exit_detail",
+          settings: options.visionModel,
+        });
+        if (diag.action.kind === "tap") {
+          await driver.tap({ x: diag.action.x, y: diag.action.y, deviceType, serial });
+          trace.push(
+            makeTrace(
+              "navigating_tab",
+              "vlm_exit_detail",
+              `视觉模型（${diag.modelName ?? "VLM"}）引导退出详情页：${diag.action.reason}`,
+              true,
+            ),
+          );
+          if (settleMs > 0) await sleep(settleMs);
+          ({ obs, cls } = await dismissBenignPopups(platform, deviceType, serial, trace));
+        }
+      }
     }
 
     // Switch to Jobs tab if currently on wrong tab (e.g. 消息 / 我的 / Home)
-    if (cls.state === "target_app_wrong_tab" && cls.jobTabTarget) {
+    if (cls.state === "target_app_wrong_tab") {
+      const tabCenter = cls.jobTabTarget?.center ?? [0.12, 0.94];
+      const tabName = cls.jobTabTarget?.text ?? catalog.jobTabs[0] ?? "职位";
       const tabTap = await driver.tap({
-        x: cls.jobTabTarget.center[0],
-        y: cls.jobTabTarget.center[1],
+        x: tabCenter[0],
+        y: tabCenter[1],
         deviceType,
         serial,
       });
@@ -2253,7 +2882,7 @@ export function createPhoneNavigator(deps: PhoneNavigatorDeps): PhoneNavigator {
         makeTrace(
           "navigating_tab",
           "switch_job_tab",
-          `自动从非职位页切换至「${cls.jobTabTarget.text}」标签`,
+          `自动从非职位页切换至「${tabName}」标签`,
           tabTap.ok,
         ),
       );
@@ -2406,6 +3035,110 @@ export function createPhoneNavigator(deps: PhoneNavigatorDeps): PhoneNavigator {
       );
       if (searchSettleMs > 0) await sleep(searchSettleMs);
       after = await dismissBenignPopups(platform, deviceType, serial, trace);
+    }
+
+    // Anti-stuck search recovery: tap first autocomplete suggestion row OR invoke Multimodal VLM if still stuck on search input!
+    if (after.obs.ok && after.cls.state === "target_app_search_input") {
+      const suggestionBlock = after.obs.blocks.find((b) => {
+        if (b.center[1] < 0.14 || b.center[1] > 0.34) return false;
+        const t = cleanText(b.text);
+        if (!t || SEARCH_INPUT_CUE_RE.test(t) || STATUS_BAR_NOISE_RE.test(t)) return false;
+        if (isForbiddenWriteActionText(t).blocked) return false;
+        return (
+          t.toLowerCase().includes(keyword.toLowerCase()) ||
+          (city ? t.toLowerCase().includes(city.toLowerCase()) : false)
+        );
+      });
+      if (suggestionBlock) {
+        const sugTap = await driver.tap({
+          x: roundCoord(suggestionBlock.center[0]),
+          y: roundCoord(suggestionBlock.center[1]),
+          deviceType,
+          serial,
+        });
+        trace.push(
+          makeTrace(
+            "searching",
+            "tap_search_suggestion",
+            `搜索页仍未跳转，点击联想词「${cleanText(suggestionBlock.text)}」进入列表`,
+            sugTap.ok,
+          ),
+        );
+        if (searchSettleMs > 0) await sleep(searchSettleMs);
+        after = await dismissBenignPopups(platform, deviceType, serial, trace);
+      }
+    }
+
+    if (
+      after.obs.ok &&
+      after.cls.state !== "target_app_job_list" &&
+      !after.cls.humanGate &&
+      deps.visionAdvisor &&
+      after.obs.imagePath
+    ) {
+      const diag = await deps.visionAdvisor.diagnoseStuckScreen({
+        imagePath: after.obs.imagePath,
+        blocks: after.obs.blocks,
+        platform,
+        goal: after.cls.state === "target_app_search_input" ? "submit_search" : "reach_job_list",
+        keyword,
+        ...(city ? { city } : {}),
+        settings: options.visionModel,
+      });
+      if (diag.action.kind === "pause_human") {
+        return {
+          ok: false,
+          platform,
+          keyword,
+          ...(city ? { city } : {}),
+          screenState: diag.action.gateReason === "device_locked" ? "device_locked" : "human_gate",
+          cards: [],
+          humanGate: {
+            reason: diag.action.gateReason,
+            matchedText: diag.action.reason,
+            confidence: 0.9,
+          },
+          trace,
+          error: diag.action.gateReason,
+        };
+      }
+      if (diag.action.kind === "tap") {
+        await driver.tap({ x: diag.action.x, y: diag.action.y, deviceType, serial });
+        trace.push(
+          makeTrace(
+            "searching",
+            "vlm_unstuck_search",
+            `视觉模型（${diag.modelName ?? "VLM"}）执行脱困动作：${diag.action.reason}`,
+            true,
+          ),
+        );
+        if (searchSettleMs > 0) await sleep(searchSettleMs);
+        after = await dismissBenignPopups(platform, deviceType, serial, trace);
+      } else if (diag.action.kind === "enter") {
+        await driver.key({ key: "enter", deviceType, serial });
+        trace.push(
+          makeTrace(
+            "searching",
+            "vlm_unstuck_enter",
+            `视觉模型（${diag.modelName ?? "VLM"}）触发回车提交：${diag.action.reason}`,
+            true,
+          ),
+        );
+        if (searchSettleMs > 0) await sleep(searchSettleMs);
+        after = await dismissBenignPopups(platform, deviceType, serial, trace);
+      } else if (diag.action.kind === "back") {
+        await driver.key({ key: "back", deviceType, serial });
+        trace.push(
+          makeTrace(
+            "searching",
+            "vlm_unstuck_back",
+            `视觉模型（${diag.modelName ?? "VLM"}）触发返回恢复：${diag.action.reason}`,
+            true,
+          ),
+        );
+        if (searchSettleMs > 0) await sleep(searchSettleMs);
+        after = await dismissBenignPopups(platform, deviceType, serial, trace);
+      }
     }
 
     if (!after.obs.ok) {

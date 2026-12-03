@@ -136,6 +136,7 @@ export function createBackgroundJobWatch(options: Options) {
     );`;
   db.exec(`
     PRAGMA journal_mode = WAL;
+    PRAGMA journal_size_limit = 4194304;
     PRAGMA synchronous = NORMAL;
     PRAGMA temp_store = MEMORY;
     PRAGMA foreign_keys = ON;

@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
+import { instrumentSqliteStatement } from "../telemetry.js";
 import {
   BUILT_IN_PRICING_ALIASES, BUILT_IN_PRICING_SEED,
   type ModelPriceRate, type PricingAlias, type PricingCatalogSnapshot, type PricingSyncSourceStatus,
@@ -36,6 +37,26 @@ function withoutNulls<T>(row: Record<string, unknown>): T {
   return Object.fromEntries(Object.entries(row).filter(([, value]) => value !== null)) as T;
 }
 
+function mapRateRow(row: Record<string, unknown>): Readonly<ModelPriceRate> {
+  const out: Record<string, unknown> = {
+    provider: row.provider,
+    id: row.id,
+    inputPerMillionUsd: row.inputPerMillionUsd,
+    outputPerMillionUsd: row.outputPerMillionUsd,
+  };
+  if (row.displayName !== null && row.displayName !== undefined) out.displayName = row.displayName;
+  if (row.cachedInputPerMillionUsd !== null && row.cachedInputPerMillionUsd !== undefined) {
+    out.cachedInputPerMillionUsd = row.cachedInputPerMillionUsd;
+  }
+  if (row.contextTier !== null && row.contextTier !== undefined) out.contextTier = row.contextTier;
+  if (row.sourceTier !== null && row.sourceTier !== undefined) out.sourceTier = row.sourceTier;
+  if (row.sourceUrl !== null && row.sourceUrl !== undefined) out.sourceUrl = row.sourceUrl;
+  if (row.fetchedAt !== null && row.fetchedAt !== undefined) out.fetchedAt = row.fetchedAt;
+  if (row.updatedAt !== null && row.updatedAt !== undefined) out.updatedAt = row.updatedAt;
+  if (row.note !== null && row.note !== undefined) out.note = row.note;
+  return Object.freeze(out as unknown as ModelPriceRate);
+}
+
 function checkFile(file: string) {
   const stat = fs.lstatSync(file, { throwIfNoEntry: false });
   if (stat && (!stat.isFile() || stat.nlink !== 1 || (process.platform !== "win32" && (stat.mode & 0o077) !== 0))) {
@@ -63,7 +84,7 @@ export class SqlitePricingStore {
     if (this.db.prepare !== nativePrepare) return this.db.prepare(sql);
     let stmt = this.statements.get(sql);
     if (!stmt) {
-      stmt = this.db.prepare(sql);
+      stmt = instrumentSqliteStatement(this.db.prepare(sql), sql);
       this.statements.set(sql, stmt);
     }
     return stmt;
@@ -90,7 +111,8 @@ export class SqlitePricingStore {
     try {
       this.dataVersion = this.db.prepare("PRAGMA data_version");
       this.db.exec(`PRAGMA busy_timeout=3000; PRAGMA trusted_schema=OFF;
-        PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL;
+        PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA journal_size_limit=4194304;
+        PRAGMA synchronous=NORMAL; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-16000;
         CREATE TABLE IF NOT EXISTS model_prices (
           provider TEXT NOT NULL, model_id TEXT NOT NULL, display_name TEXT,
           input_per_1m_usd REAL NOT NULL CHECK(input_per_1m_usd BETWEEN 0 AND 500),
@@ -151,12 +173,12 @@ export class SqlitePricingStore {
         input_per_1m_usd AS inputPerMillionUsd, cached_input_per_1m_usd AS cachedInputPerMillionUsd,
         output_per_1m_usd AS outputPerMillionUsd, context_tier AS contextTier, source_tier AS sourceTier,
         source_url AS sourceUrl, fetched_at AS fetchedAt, updated_at AS updatedAt, notes AS note
-        FROM model_prices ORDER BY provider, model_id, context_tier`).all().map(withoutNulls<ModelPriceRate>);
+        FROM model_prices ORDER BY provider, model_id, context_tier`).all().map(mapRateRow);
       const aliases = this.prep(`SELECT alias_id AS aliasId, target_provider AS targetProvider,
         target_model_id AS targetModelId, match_kind AS matchKind, note FROM pricing_model_aliases`).all().map(withoutNulls<PricingAlias>);
       const sources = this.prep(selectSource).all().map(row => this.publicSource(withoutNulls<SourceRecord>(row)));
       return Object.freeze({
-        rates: Object.freeze(rates.map(item => Object.freeze(item))),
+        rates: Object.freeze(rates),
         aliases: Object.freeze(aliases.map(item => Object.freeze(item))),
         sources: Object.freeze(Object.fromEntries(sources.map(source => [source.provider, Object.freeze(source)]))),
       });
@@ -207,7 +229,20 @@ export class SqlitePricingStore {
     this.prep(`UPDATE pricing_sync_sources SET source_url=CASE WHEN last_success_at IS NULL THEN ? ELSE source_url END,
       status='failed', last_attempt_at=?, last_error_code=?, last_error_message=? WHERE provider=?`)
       .run(result.sourceUrl, result.attemptedAt, result.errorCode, result.errorMessage, provider);
-    this.cached = undefined;
+    const version = Number(this.dataVersion.get()?.data_version);
+    if (this.cached?.version === version) {
+      const sources = this.prep(selectSource).all().map(row => this.publicSource(withoutNulls<SourceRecord>(row)));
+      this.cached = {
+        version,
+        snapshot: Object.freeze({
+          rates: this.cached.snapshot.rates,
+          aliases: this.cached.snapshot.aliases,
+          sources: Object.freeze(Object.fromEntries(sources.map(source => [source.provider, Object.freeze(source)]))),
+        }),
+      };
+    } else {
+      this.cached = undefined;
+    }
   }
 
   setUserOverride(rate: ModelPriceRate) {

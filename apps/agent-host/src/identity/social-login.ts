@@ -27,6 +27,8 @@ export const unconfiguredSocialLogin = () => unavailable(false);
 export class SocialLoginCatalogModule {
   private cached?: { expiresAt: number; snapshot: Snapshot };
   private pending?: Promise<Snapshot>;
+  private loadSequence = 0;
+  private cachedSequence = 0;
   constructor(private options: SocialLoginOptions, private fetcher: typeof fetch = fetch, private clock: () => number = Date.now) {}
 
   private async discover(): Promise<Snapshot> {
@@ -79,11 +81,29 @@ export class SocialLoginCatalogModule {
   }
 
   private snapshot(fresh: boolean): Promise<Snapshot> {
-    if (!fresh && this.cached && this.cached.expiresAt > this.clock()) return Promise.resolve(this.cached.snapshot);
-    this.pending ??= this.discover().catch((): Snapshot => ({ ready: false, entries: [], unifiedLoginAvailable: false }))
-      .then(snapshot => { this.cached = { snapshot, expiresAt: this.clock() + 10_000 }; return snapshot; })
-      .finally(() => { this.pending = undefined; });
+    // Flow starts always reread the broker so a stale catalog can never enable a channel.
+    if (fresh) return this.load();
+    if (this.cached) {
+      // The catalog is only a UI hint, so serve the last snapshot immediately and refresh it
+      // in the background instead of blocking the login screen on a 300–500 ms broker
+      // round-trip every 10 seconds.
+      if (this.cached.expiresAt <= this.clock()) this.pending ??= this.load().finally(() => { this.pending = undefined; });
+      return Promise.resolve(this.cached.snapshot);
+    }
+    this.pending ??= this.load().finally(() => { this.pending = undefined; });
     return this.pending;
+  }
+  private load(): Promise<Snapshot> {
+    const sequence = ++this.loadSequence;
+    return this.discover().catch((): Snapshot => ({ ready: false, entries: [], unifiedLoginAvailable: false }))
+      .then(snapshot => {
+        // A slower background refresh must not overwrite a newer flow-start reread.
+        if (sequence > this.cachedSequence) {
+          this.cachedSequence = sequence;
+          this.cached = { snapshot, expiresAt: this.clock() + 10_000 };
+        }
+        return snapshot;
+      });
   }
   private select(snapshot: Snapshot, id: SocialProviderId, userAgent: string): Entry | undefined {
     const context = /MicroMessenger/i.test(userAgent) ? "wechat" : "browser";

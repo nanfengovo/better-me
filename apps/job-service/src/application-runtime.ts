@@ -57,7 +57,7 @@ function createLane(config: RuntimeConfig, onFailure: () => void, spawn: SpawnWo
     ready,
     get available() { return available(); },
     get inFlight() { return pending.size; },
-    async execute(tool: string, input: unknown, context: TrustedToolContext): Promise<SerializedToolResult> {
+    async execute(tool: string, input: unknown, context: TrustedToolContext, knownBrowseSnapshots?: readonly string[]): Promise<SerializedToolResult> {
       if (!available()) return fixedFailure(context, "internal-error", true);
       if (context.signal.aborted) return fixedFailure(context, "cancelled");
       if (pending.size >= 64) return fixedFailure(context, "budget-exceeded");
@@ -73,7 +73,7 @@ function createLane(config: RuntimeConfig, onFailure: () => void, spawn: SpawnWo
         } });
         context.signal.addEventListener("abort", cancel, { once: true });
         const { signal: _signal, ...wireContext } = context;
-        try { post({ type: "execute", id, tool, input, context: wireContext }); }
+        try { post({ type: "execute", id, tool, input, context: wireContext, ...(knownBrowseSnapshots?.length ? { knownBrowseSnapshots } : {}) }); }
         catch { pending.get(id)?.finish(fixedFailure(context, "internal-error")); }
       });
     },
@@ -194,11 +194,11 @@ export async function startJobApplicationRuntime(config: Omit<RuntimeConfig, "re
     const leastBusy = ready.filter(lane => lane.inFlight === minFlight);
     return leastBusy[minFlight > 0 && leastBusy.length > 1 ? tieBreaker++ % leastBusy.length : 0];
   }
-  async function executeSerialized(tool: string, input: unknown, context: TrustedToolContext) {
+  async function executeSerialized(tool: string, input: unknown, context: TrustedToolContext, options?: { knownBrowseSnapshots?: readonly string[] }) {
     if (context.signal.aborted) return fixedFailure(context, "cancelled");
     const lane = READ_LANE_TOOLS.has(tool) ? chooseReader(tool) : writerSlot.lane;
     if (stopping || !lane) return fixedFailure(context, "internal-error", true);
-    return lane.execute(tool, input, context);
+    return lane.execute(tool, input, context, options?.knownBrowseSnapshots);
   }
   return {
     registry: {

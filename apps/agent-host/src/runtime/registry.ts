@@ -220,61 +220,68 @@ export async function probeRuntime(
 
   const timeout = options.timeoutMs ?? 4_000;
   const env = probeEnvironment(options, parsedDefinition.id);
-  let version: string | undefined;
-  let versionCheck: "passed" | "failed" = "passed";
-  let versionDetail: string | undefined;
-  try {
-    const result = await execFileAsync(resolvedCommand, parsedDefinition.versionArgs, {
-      timeout,
-      windowsHide: true,
-      env,
-      maxBuffer: 64 * 1024,
-    });
-    version = firstLine(`${result.stdout ?? ""}\n${result.stderr ?? ""}`);
-    if (!version) versionDetail = "已找到可执行文件，版本命令未返回文本";
-  } catch (error) {
-    versionCheck = "failed";
-    versionDetail = error instanceof Error ? error.message.slice(0, 500) : "版本探测失败";
-    const code = typeof error === "object" && error !== null && "code" in error ? String(error.code) : "";
-    if (code === "ENOENT") {
-      return RuntimeAgentInfoSchema.parse({
-        ...parsedDefinition,
-        status: "not-installed",
-        resolvedCommand,
-        checkedAt: now,
-        detail: versionDetail,
-        checks: { version: "failed", protocol: "skipped", auth: "unknown" },
-        readiness: "error",
-        canRun: false,
-      });
-    }
-  }
-
-  let protocol: "passed" | "failed" | "skipped" = "skipped";
-  let protocolDetail: string | undefined;
-  if (parsedDefinition.probeArgs?.length) {
-    try {
-      const result = await execFileAsync(resolvedCommand, parsedDefinition.probeArgs, {
-        timeout: Math.min(timeout, 3_000),
-        windowsHide: true,
-        env,
-        maxBuffer: 128 * 1024,
-      });
-      const output = `${result.stdout ?? ""}\n${result.stderr ?? ""}`;
-      const missingFlag = parsedDefinition.requiredFlags.find((flag) => !output.includes(flag));
-      if (missingFlag) {
-        protocol = "failed";
-        protocolDetail = `协议探测未发现 ${missingFlag}`;
-      } else {
-        protocol = "passed";
+  const [versionOutcome, protocolOutcome, auth] = await Promise.all([
+    (async (): Promise<{ version?: string; check: "passed" | "failed"; detail?: string; enoent?: boolean }> => {
+      try {
+        const result = await execFileAsync(resolvedCommand, parsedDefinition.versionArgs, {
+          timeout,
+          windowsHide: true,
+          env,
+          maxBuffer: 64 * 1024,
+        });
+        const parsedVersion = firstLine(`${result.stdout ?? ""}\n${result.stderr ?? ""}`);
+        return {
+          version: parsedVersion,
+          check: "passed",
+          ...(parsedVersion ? {} : { detail: "已找到可执行文件，版本命令未返回文本" }),
+        };
+      } catch (error) {
+        const detail = error instanceof Error ? error.message.slice(0, 500) : "版本探测失败";
+        const code = typeof error === "object" && error !== null && "code" in error ? String(error.code) : "";
+        return { check: "failed", detail, enoent: code === "ENOENT" };
       }
-    } catch (error) {
-      protocol = "failed";
-      protocolDetail = firstLine(outputFrom(error)) ?? (error instanceof Error ? error.message.slice(0, 300) : "协议探测失败");
-    }
+    })(),
+    (async (): Promise<{ check: "passed" | "failed" | "skipped"; detail?: string }> => {
+      if (!parsedDefinition.probeArgs?.length) return { check: "skipped" };
+      try {
+        const result = await execFileAsync(resolvedCommand, parsedDefinition.probeArgs, {
+          timeout: Math.min(timeout, 3_000),
+          windowsHide: true,
+          env,
+          maxBuffer: 128 * 1024,
+        });
+        const output = `${result.stdout ?? ""}\n${result.stderr ?? ""}`;
+        const missingFlag = parsedDefinition.requiredFlags.find((flag) => !output.includes(flag));
+        if (missingFlag) {
+          return { check: "failed", detail: `协议探测未发现 ${missingFlag}` };
+        }
+        return { check: "passed" };
+      } catch (error) {
+        const detail = firstLine(outputFrom(error)) ?? (error instanceof Error ? error.message.slice(0, 300) : "协议探测失败");
+        return { check: "failed", detail };
+      }
+    })(),
+    inspectAuth(parsedDefinition, options),
+  ]);
+
+  if (versionOutcome.enoent) {
+    return RuntimeAgentInfoSchema.parse({
+      ...parsedDefinition,
+      status: "not-installed",
+      resolvedCommand,
+      checkedAt: now,
+      detail: versionOutcome.detail,
+      checks: { version: "failed", protocol: "skipped", auth: "unknown" },
+      readiness: "error",
+      canRun: false,
+    });
   }
 
-  const auth = await inspectAuth(parsedDefinition, options);
+  const version = versionOutcome.version;
+  const versionCheck = versionOutcome.check;
+  const versionDetail = versionOutcome.detail;
+  const protocol = protocolOutcome.check;
+  const protocolDetail = protocolOutcome.detail;
   const checks = { version: versionCheck, protocol, auth: auth.state };
   const readiness = readinessFor(checks);
   const detail = auth.detail ?? (protocolDetail ? `协议探测失败：${protocolDetail}` : versionDetail);
@@ -292,40 +299,72 @@ export async function probeRuntime(
 
 export interface RuntimeRegistryOptions extends RuntimeProbeOptions {
   definitions?: RuntimeAgentDef[];
+  discoveryCacheTtlMs?: number;
 }
+
+const DEFAULT_DISCOVERY_CACHE_TTL_MS = 30_000;
 
 export class RuntimeRegistry {
   private readonly definitions: RuntimeAgentDef[];
   private snapshot: RuntimeAgentInfo[] = [];
+  private lastDiscoveredAt = 0;
+  private inflightScan?: Promise<RuntimeAgentInfo[]>;
+  private inflightDiscover?: Promise<RuntimeAgentInfo[]>;
 
   constructor(options: RuntimeRegistryOptions = {}) {
     this.definitions = (options.definitions ?? BUILTIN_RUNTIME_DEFINITIONS).map((definition) => RuntimeAgentDefSchema.parse(definition));
     this.probeOptions = options;
+    this.discoveryCacheTtlMs = options.discoveryCacheTtlMs ?? DEFAULT_DISCOVERY_CACHE_TTL_MS;
   }
 
   private readonly probeOptions: RuntimeProbeOptions;
+  private readonly discoveryCacheTtlMs: number;
 
   async scan(): Promise<RuntimeAgentInfo[]> {
-    const next = await Promise.all(this.definitions.map((definition) => probeRuntime(definition, this.probeOptions)));
-    this.snapshot = next;
+    if (this.inflightScan) return (await this.inflightScan).map(item => ({ ...item, checks: { ...item.checks } }));
+    const pending = Promise.all(this.definitions.map((definition) => probeRuntime(definition, this.probeOptions)))
+      .then((next) => {
+        this.snapshot = next;
+        this.lastDiscoveredAt = (this.probeOptions.now?.() ?? new Date()).getTime();
+        return next;
+      })
+      .finally(() => { this.inflightScan = undefined; });
+    this.inflightScan = pending;
+    await pending;
     return this.list();
   }
 
   /** Resolve executable locations only: no process, configuration or auth probe.
    * Use a dedicated registry instance; this snapshot is NOT permission to run. */
-  async discoverExecutables(): Promise<RuntimeAgentInfo[]> {
-    this.snapshot = await Promise.all(this.definitions.map(async definition => {
+  async discoverExecutables(options?: { force?: boolean }): Promise<RuntimeAgentInfo[]> {
+    const nowMs = (this.probeOptions.now?.() ?? new Date()).getTime();
+    if (!options?.force && this.snapshot.length > 0 && nowMs - this.lastDiscoveredAt < this.discoveryCacheTtlMs) {
+      return this.list();
+    }
+    if (this.inflightDiscover) {
+      await this.inflightDiscover;
+      return this.list();
+    }
+    const pending = Promise.all(this.definitions.map(async definition => {
       let resolvedCommand: string | undefined;
       for (const command of [definition.command, ...definition.fallbackCommands]) {
         resolvedCommand = await resolveExecutable(command, this.probeOptions);
         if (resolvedCommand) break;
       }
       return RuntimeAgentInfoSchema.parse({ ...definition, resolvedCommand,
-        status: resolvedCommand ? "available" : "not-installed", checkedAt: new Date().toISOString(),
+        status: resolvedCommand ? "available" : "not-installed", checkedAt: new Date(nowMs).toISOString(),
         readiness: "unknown", canRun: false,
         checks: { version: "skipped", protocol: "skipped", auth: "unknown" },
       });
-    }));
+    }))
+      .then((next) => {
+        this.snapshot = next;
+        this.lastDiscoveredAt = (this.probeOptions.now?.() ?? new Date()).getTime();
+        return next;
+      })
+      .finally(() => { this.inflightDiscover = undefined; });
+    this.inflightDiscover = pending;
+    await pending;
     return this.list();
   }
 

@@ -779,6 +779,182 @@ def handle_segment_cards(req: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def prepare_vlm_frame(req: dict[str, Any]) -> dict[str, Any]:
+    image_path = str(req.get("imagePath") or "")
+    mode = str(req.get("mode") or "stuck_screen")
+    raw_candidates = req.get("candidates")
+    candidates_in = raw_candidates if isinstance(raw_candidates, list) else []
+
+    img_bgr = load_image_bgr(image_path)
+    if img_bgr is None:
+        return {"ok": False, "error": "image_load_failed"}
+
+    h, w = img_bgr.shape[:2]
+    if h < 40 or w < 40:
+        return {"ok": False, "error": "image_too_small"}
+
+    out_candidates: list[dict[str, Any]] = []
+
+    if mode == "home_icons" and not candidates_in:
+        # Standard iOS 4x6 Home Screen icon grid (rows y in [0.14..0.81], cols x in [0.15..0.85])
+        cols = [0.152, 0.384, 0.616, 0.848]
+        rows = [0.148, 0.278, 0.408, 0.538, 0.668, 0.798]
+        hsv = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2HSV) if HAS_CV2 else None
+        slot_id = 1
+        for r_idx, cy in enumerate(rows):
+            for c_idx, cx in enumerate(cols):
+                x0 = clamp(cx - 0.088, 0.02, 0.98)
+                y0 = clamp(cy - 0.044, 0.04, 0.92)
+                x1 = clamp(cx + 0.088, x0 + 0.02, 0.98)
+                y1 = clamp(cy + 0.044, y0 + 0.02, 0.92)
+                px0, py0 = int(round(x0 * w)), int(round(y0 * h))
+                px1, py1 = int(round(x1 * w)), int(round(y1 * h))
+                patch_bgr = img_bgr[py0:py1, px0:px1]
+                sat_mean = 0.0
+                teal_ratio = 0.0
+                blue_ratio = 0.0
+                orange_ratio = 0.0
+                if hsv is not None and patch_bgr.size > 0:
+                    patch_hsv = hsv[py0:py1, px0:px1]
+                    hh = patch_hsv[:, :, 0]
+                    ss = patch_hsv[:, :, 1]
+                    vv = patch_hsv[:, :, 2]
+                    sat_mean = float(np.mean(ss))
+                    vivid = (ss >= 65) & (vv >= 55)
+                    total_px = max(1, hh.size)
+                    # OpenCV Hue range is [0..179]: teal/cyan ~ [78..102], blue ~ [98..126], orange/gold ~ [6..26]
+                    teal_ratio = float(np.sum(vivid & (hh >= 78) & (hh <= 102))) / total_px
+                    blue_ratio = float(np.sum(vivid & (hh >= 98) & (hh <= 126))) / total_px
+                    orange_ratio = float(np.sum(vivid & (hh >= 6) & (hh <= 26))) / total_px
+                out_candidates.append(
+                    {
+                        "id": slot_id,
+                        "row": r_idx + 1,
+                        "col": c_idx + 1,
+                        "bbox": [round(x0, 4), round(y0, 4), round(x1, 4), round(y1, 4)],
+                        "center": [round(cx, 4), round(cy, 4)],
+                        "satMean": round(sat_mean, 2),
+                        "tealRatio": round(teal_ratio, 4),
+                        "blueRatio": round(blue_ratio, 4),
+                        "orangeRatio": round(orange_ratio, 4),
+                    }
+                )
+                slot_id += 1
+    else:
+        for idx, item in enumerate(candidates_in):
+            if not isinstance(item, dict):
+                continue
+            cid = int(item.get("id") or (idx + 1))
+            bbox = item.get("bbox")
+            center = item.get("center")
+            if isinstance(bbox, list) and len(bbox) >= 4:
+                x0 = clamp(float(bbox[0]), 0.0, 1.0)
+                y0 = clamp(float(bbox[1]), 0.0, 1.0)
+                x1 = clamp(float(bbox[2]), x0, 1.0)
+                y1 = clamp(float(bbox[3]), y0, 1.0)
+            elif isinstance(center, list) and len(center) >= 2:
+                cx_f = clamp(float(center[0]), 0.0, 1.0)
+                cy_f = clamp(float(center[1]), 0.0, 1.0)
+                x0 = clamp(cx_f - 0.05, 0.0, 1.0)
+                y0 = clamp(cy_f - 0.025, 0.0, 1.0)
+                x1 = clamp(cx_f + 0.05, x0, 1.0)
+                y1 = clamp(cy_f + 0.025, y0, 1.0)
+            else:
+                continue
+            cx = clamp(float(center[0]), 0.0, 1.0) if isinstance(center, list) and len(center) >= 2 else 0.5 * (x0 + x1)
+            cy = clamp(float(center[1]), 0.0, 1.0) if isinstance(center, list) and len(center) >= 2 else 0.5 * (y0 + y1)
+            out_candidates.append(
+                {
+                    "id": cid,
+                    "label": str(item.get("label") or ""),
+                    "bbox": [round(x0, 4), round(y0, 4), round(x1, 4), round(y1, 4)],
+                    "center": [round(cx, 4), round(cy, 4)],
+                }
+            )
+
+    scale = min(1.0, 336.0 / float(w), 728.0 / float(h))
+    out_w = max(120, int(round(w * scale)))
+    out_h = max(200, int(round(h * scale)))
+
+    if HAS_PIL:
+        rgb = img_bgr[:, :, ::-1]
+        pil_img = Image.fromarray(rgb).resize((out_w, out_h), Image.Resampling.BILINEAR)
+        draw = ImageDraw.Draw(pil_img)
+        font = None
+        if hasattr(Image, "truetype"):
+            pass
+        try:
+            from PIL import ImageFont  # type: ignore
+
+            for font_path in (
+                "/System/Library/Fonts/Helvetica.ttc",
+                "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+            ):
+                if os.path.exists(font_path):
+                    font = ImageFont.truetype(font_path, 14)
+                    break
+        except Exception:
+            font = None
+
+        for cand in out_candidates:
+            bx0, by0, bx1, by1 = cand["bbox"]
+            rx0 = int(round(bx0 * out_w))
+            ry0 = int(round(by0 * out_h))
+            rx1 = int(round(bx1 * out_w))
+            ry1 = int(round(by1 * out_h))
+            color = (220, 38, 38) if mode == "home_icons" else (16, 185, 129)
+            draw.rectangle([rx0, ry0, rx1, ry1], outline=color, width=2)
+            tag = str(cand["id"])
+            tw = 16 if len(tag) == 1 else 24
+            th = 17
+            tx0 = max(0, min(out_w - tw, rx0))
+            ty0 = max(0, ry0 - th if ry0 >= th + 2 else ry0)
+            draw.rectangle([tx0, ty0, tx0 + tw, ty0 + th], fill=color, outline=(255, 255, 255), width=1)
+            draw.text((tx0 + 3, ty0 + 1), tag, fill=(255, 255, 255), font=font)
+
+        buf = io.BytesIO()
+        pil_img.save(buf, format="JPEG", quality=88)
+        b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+        return {
+            "ok": True,
+            "mimeType": "image/jpeg",
+            "width": out_w,
+            "height": out_h,
+            "imageBase64": b64,
+            "candidates": out_candidates,
+        }
+
+    if HAS_CV2:
+        resized = cv2.resize(img_bgr, (out_w, out_h), interpolation=cv2.INTER_AREA)
+        for cand in out_candidates:
+            bx0, by0, bx1, by1 = cand["bbox"]
+            rx0, ry0 = int(round(bx0 * out_w)), int(round(by0 * out_h))
+            rx1, ry1 = int(round(bx1 * out_w)), int(round(by1 * out_h))
+            bgr_col = (38, 38, 220) if mode == "home_icons" else (129, 185, 16)
+            cv2.rectangle(resized, (rx0, ry0), (rx1, ry1), bgr_col, 2)
+            cv2.putText(
+                resized,
+                str(cand["id"]),
+                (rx0 + 2, max(14, ry0 + 14)),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.48,
+                (255, 255, 255),
+                2,
+            )
+        ok_enc, enc = cv2.imencode(".jpg", resized, [int(cv2.IMWRITE_JPEG_QUALITY), 88])
+        if ok_enc:
+            return {
+                "ok": True,
+                "mimeType": "image/jpeg",
+                "width": out_w,
+                "height": out_h,
+                "imageBase64": base64.b64encode(enc.tobytes()).decode("ascii"),
+                "candidates": out_candidates,
+            }
+
+    return {"ok": False, "error": "no_image_encoder"}
+
+
 def handle_request(req: Any) -> dict[str, Any]:
     if not isinstance(req, dict):
         return {"ok": False, "error": "invalid_payload"}
@@ -793,6 +969,8 @@ def handle_request(req: Any) -> dict[str, Any]:
             return handle_scroll_delta(req)
         if cmd == "segment-cards":
             return handle_segment_cards(req)
+        if cmd == "prepare-vlm-frame":
+            return prepare_vlm_frame(req)
         return {"ok": False, "error": f"unknown_cmd: {cmd}"}
     except Exception as exc:
         return {"ok": False, "error": str(exc)}

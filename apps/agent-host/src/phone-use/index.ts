@@ -69,7 +69,18 @@ import {
   type PhoneTapOptions,
   type PhoneTypeOptions,
   type PhoneUseStatus,
+  type PhoneVisionModelSettings,
 } from "./types.js";
+import {
+  createPhoneVisionAdvisor,
+  type PhoneVisionAdvisor,
+  type PhoneVisionAdvisorDeps,
+  type PhoneVisionHealth,
+  type VlmLocateAppsResult,
+  type VlmLocatedAppIcon,
+  type VlmRecoveryAction,
+  type VlmScreenDiagnosis,
+} from "./vision-advisor.js";
 import { createVisionBridge, type VisionBridge, type VisionBridgeDeps } from "./vision-bridge.js";
 
 export {
@@ -78,6 +89,7 @@ export {
   createPhoneDriver,
   createPhoneJobCollector,
   createPhoneNavigator,
+  createPhoneVisionAdvisor,
   createVisionBridge,
   detectForegroundPlatform,
   detectHumanGateFromBlocks,
@@ -135,22 +147,32 @@ export {
   type PhoneTapOptions,
   type PhoneTypeOptions,
   type PhoneUseStatus,
+  type PhoneVisionAdvisor,
+  type PhoneVisionAdvisorDeps,
+  type PhoneVisionHealth,
+  type PhoneVisionModelSettings,
   type ScreenStateClassification,
   type VisibleHomeAppIcon,
   type VisionBridge,
   type VisionBridgeDeps,
+  type VlmLocateAppsResult,
+  type VlmLocatedAppIcon,
+  type VlmRecoveryAction,
+  type VlmScreenDiagnosis,
 };
 
 export interface PhoneUseService {
   driver: PhoneDriver;
   navigator: PhoneNavigator;
   collector: PhoneJobCollector;
+  visionAdvisor?: PhoneVisionAdvisor;
   close(): Promise<void>;
 }
 
 export interface CreatePhoneUseServiceOptions {
   deviceMirrorService?: DeviceMirrorService;
   visionBridge?: VisionBridge;
+  visionAdvisor?: PhoneVisionAdvisor | null;
   driver?: PhoneDriver;
   navigator?: PhoneNavigator;
   readingDelayMs?: () => number;
@@ -162,16 +184,22 @@ export interface CreatePhoneUseServiceOptions {
 
 export function createPhoneUseService(options: CreatePhoneUseServiceOptions = {}): PhoneUseService {
   const visionBridge = options.visionBridge ?? createVisionBridge();
+  const visionAdvisor =
+    options.visionAdvisor === null
+      ? undefined
+      : (options.visionAdvisor ?? createPhoneVisionAdvisor({ visionBridge }));
   const driver =
     options.driver ??
     createPhoneDriver({
       deviceMirrorService: options.deviceMirrorService,
       visionBridge,
+      ...(visionAdvisor ? { visionAdvisor } : {}),
     });
   const navigator =
     options.navigator ??
     createPhoneNavigator({
       driver,
+      ...(visionAdvisor ? { visionAdvisor } : {}),
       ...(options.sleep ? { sleep: options.sleep } : {}),
       ...(options.settleMs !== undefined ? { settleMs: options.settleMs } : {}),
       ...(options.launchSettleMs !== undefined ? { launchSettleMs: options.launchSettleMs } : {}),
@@ -181,6 +209,7 @@ export function createPhoneUseService(options: CreatePhoneUseServiceOptions = {}
     driver,
     navigator,
     visionBridge,
+    ...(visionAdvisor ? { visionAdvisor } : {}),
     ...(options.readingDelayMs ? { readingDelayMs: options.readingDelayMs } : {}),
     ...(options.sleep ? { sleep: options.sleep } : {}),
   });
@@ -189,6 +218,7 @@ export function createPhoneUseService(options: CreatePhoneUseServiceOptions = {}
     driver,
     navigator,
     collector,
+    ...(visionAdvisor ? { visionAdvisor } : {}),
     async close(): Promise<void> {
       await collector.close();
       await driver.close();

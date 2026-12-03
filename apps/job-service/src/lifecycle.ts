@@ -18,12 +18,13 @@ export class LocalJobServiceError extends Error {
     this.name = "LocalJobServiceError";
   }
 }
+export type JobServiceDnsMode = "system" | "auto" | "google-doh";
 export type JobServiceConfig = {
   dataDirectory: string;
   host?: "127.0.0.1" | "::1";
   port?: number;
   allowedOrigins: readonly string[];
-  dns?: "system" | "google-doh";
+  dns?: JobServiceDnsMode;
   proxy?: string;
   careerSearch?: CareerWebSearchConfig;
   officeGeocoder?: OfficeGeocoderConfig;
@@ -39,7 +40,7 @@ export function validateJobServiceConfig(config: JobServiceConfig): ValidatedJob
   if (careerSearch && !careerSearch.success) throw new LocalJobServiceError("invalid-config", "Invalid career search configuration. Choose a supported provider and its permitted endpoint options.");
   const officeGeocoder = config.officeGeocoder === undefined ? undefined : OfficeGeocoderConfigSchema.safeParse(config.officeGeocoder);
   if (officeGeocoder && !officeGeocoder.success) throw new LocalJobServiceError("invalid-config", "Office geocoding supports nominatim or amap only.");
-  if (!["127.0.0.1", "::1"].includes(host) || !Number.isInteger(port) || port < 0 || port > 65535 || !["system", "google-doh"].includes(dns)) throw new LocalJobServiceError("invalid-config", "Invalid loopback listener or DNS configuration.");
+  if (!["127.0.0.1", "::1"].includes(host) || !Number.isInteger(port) || port < 0 || port > 65535 || !["system", "auto", "google-doh"].includes(dns)) throw new LocalJobServiceError("invalid-config", "Invalid loopback listener or DNS configuration.");
   if (!Array.isArray(config.allowedOrigins) || config.allowedOrigins.length === 0) throw new LocalJobServiceError("invalid-config", "Configure at least one exact UI origin.");
   for (const origin of config.allowedOrigins) {
     try {
@@ -190,7 +191,7 @@ export type JobServiceDependencies = {
 };
 export type LocalJobServiceHandle = {
   url: string; port: number; dataDirectory: string; databasePath: string; tokenPath: string;
-  allowedOrigins: readonly string[]; dns: "system" | "google-doh"; recoveredRuns: number;
+  allowedOrigins: readonly string[]; dns: JobServiceDnsMode; recoveredRuns: number;
   close: () => Promise<void>;
 };
 export async function startLocalJobService(input: JobServiceConfig, dependencies: JobServiceDependencies = {}): Promise<LocalJobServiceHandle> {

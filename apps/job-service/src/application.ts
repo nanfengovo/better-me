@@ -2,7 +2,7 @@ import { z } from "zod";
 import { fileURLToPath } from "node:url";
 import {
   AtlasDatasetSchema, CanonicalJobSchema, CompanySchema, JobLocationSchema, CompensationSchema, RevisionSchema, SourceDefinitionSchema, SourceListingSchema, SourceObservationSchema, JdSnapshotSchema,
-  EntityIdSchema, createJobQueryService, createJobsSearchTool, createToolRegistry, defineTool, normalizeSearchText, stripUndefinedProperties, ToolError,
+  EntityIdSchema, createJobQueryService, createJobsSearchTool, createToolRegistry, defineTool, isImmutableToolOutput, normalizeSearchText, stripUndefinedProperties, ToolError,
   type QueryOptions, type SourceDefinition, type ToolHandlerContext, type ToolDefinition,
 } from "@better-me/opportunities";
 import {
@@ -116,7 +116,10 @@ export function createJobApplication(options: JobApplicationOptions) {
   }
   async function guarded<T>(operation: () => Promise<T>): Promise<T> {
     if (stopping) throw new ToolError("cancelled");
-    const task = (async () => clean(await operation()))();
+    const task = (async () => {
+      const value = await operation();
+      return isImmutableToolOutput(value) ? value : clean(value);
+    })();
     pending.add(task);
     try { return await task; } catch (error) { throw mappedError(error); }
     finally { pending.delete(task); }

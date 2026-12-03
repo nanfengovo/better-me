@@ -15,7 +15,7 @@ Required:
 Options:
   --host <address>       127.0.0.1 (default) or ::1 only.
   --port <number>        5178 by default; 1-65535.
-  --dns <provider>       system (default) or google-doh; applies only inside this service.
+  --dns <provider>       system (default), auto (Fake-IP DoH fallback), or google-doh; applies only inside this service.
   --proxy <mode>         direct (default), auto, or an HTTP(S) proxy URL; applies only inside this service.
   --career-search <id>   Optional duckduckgo-html or searxng; disabled by default.
   --career-search-endpoint <https-url>  Required only for searxng; no API keys are supported.

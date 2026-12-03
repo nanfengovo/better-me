@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { defineTool, deriveEntityId, normalizeSourceUrl, SourceDefinitionSchema, ToolError, type ToolHandlerContext } from "@better-me/opportunities";
 import {
-  createCareerWebSearchProvider, discoverOfficialJobs, discoverWorkableJobs, discoverSmartRecruitersJobs, discoverWorkdayJobs, discoverEightfoldJobs, withEmployerGroupEvidence,
+  createCareerWebSearchProvider, discoverOfficialJobs, discoverWorkableJobs, discoverSmartRecruitersJobs, discoverWorkdayJobs, discoverEightfoldJobs, discoverBoutiqueAtsJobs, withEmployerGroupEvidence,
   interleaveEmployers, rankOfficialJob, sourcePlaces, DiscoverOfficialJobsInputSchema, OfficialJobDiscoveryResultSchema,
   createWebJobDiscoveryState, expandWebJobDiscovery, webDiscoveryReadyAt, workdaySearchBoards,
   type CareerWebSearchProvider, type OfficialJobDiscoveryCandidate, type OfficialJobDiscoveryExecution, type DiscoverOfficialJobsInput, type WebJobDiscoveryState, type OfficialJobDiscoveryResult, type SourcePage, type SourceTransport,
@@ -172,8 +172,21 @@ export const discoverAcrossSources: typeof discoverOfficialJobs = async (input, 
       return { status: "provider-unavailable" as const, candidates: [], queries: [], closures: [], sourceDeferrals: [], warnings: [label + " 未完成本次读取。"] };
     }
   }
-  const results = await Promise.all([run(discoverWorkableJobs, "Workable"), run(discoverOfficialJobs, "网页搜索"),
-    run(discoverSmartRecruitersJobs, "SmartRecruiters"), run(discoverWorkdayJobs, "Workday"), run(discoverEightfoldJobs, "Eightfold")]);
+  const hasUserAtsSources = Boolean(execution.registeredSources?.some(source =>
+    source.enabled && source.status === "active" && ["greenhouse", "ashby", "lever", "smartrecruiters"].includes(source.adapterId)));
+  const tasks = [
+    run(discoverWorkableJobs, "Workable"),
+    run(discoverOfficialJobs, "网页搜索"),
+    run(discoverSmartRecruitersJobs, "SmartRecruiters"),
+    ...((input.preferBoutiqueEmployer || hasUserAtsSources) ? [
+      run(discoverBoutiqueAtsJobs, "精品外企与关注招聘板"),
+    ] : []),
+    ...(!input.preferBoutiqueEmployer ? [
+      run(discoverWorkdayJobs, "Workday"),
+      run(discoverEightfoldJobs, "Eightfold"),
+    ] : []),
+  ];
+  const results = await Promise.all(tasks);
   const ordered = results.flatMap(item => item.candidates).map(withEmployerGroupEvidence)
     .sort((a, b) => rankOfficialJob(b, input) - rankOfficialJob(a, input) || a.url.localeCompare(b.url));
   const jobs: OfficialJobDiscoveryCandidate[] = [];
@@ -267,11 +280,14 @@ export function createOfficialJobDiscoveryTools(options: {
             const previousCompanies = state.knownCompanies.size;
             result = await expandWebJobDiscovery(criteria, state, execution);
             context.throwIfCancelled();
+            const endTime = Date.parse(now());
+            const nextReadyAt = webDiscoveryReadyAt(state, endTime);
             result.discovery = { sessionId: continueDiscovery, round: state.round, checkedPages: state.visited.size,
-              pendingPages: state.queued.length, newCompanies: state.knownCompanies.size - previousCompanies, canContinue: webDiscoveryReadyAt(state, Date.parse(now())) !== undefined };
+              pendingPages: state.queued.length, newCompanies: state.knownCompanies.size - previousCompanies, canContinue: nextReadyAt !== undefined,
+              ...(nextReadyAt !== undefined && nextReadyAt > endTime ? { nextRetryAt: nextReadyAt } : {}) };
             result = OfficialJobDiscoveryResultSchema.parse(result);
             session.state = state;
-            session.expiresAt = Date.parse(now()) + evidenceTtlMs;
+            session.expiresAt = endTime + evidenceTtlMs;
           } finally { session.busy = false; }
         } else {
           result = OfficialJobDiscoveryResultSchema.parse(await discover(criteria, execution));
@@ -283,9 +299,12 @@ export function createOfficialJobDiscoveryTools(options: {
             if (oldest) sessions.delete(oldest[0]);
           }
           if (sessions.size < 12) {
-            sessions.set(sessionId, { actorScope: context.actorScope, criteria, expiresAt: Date.parse(now()) + evidenceTtlMs, state, busy: false });
+            const endTime = Date.parse(now());
+            const nextReadyAt = webDiscoveryReadyAt(state, endTime);
+            sessions.set(sessionId, { actorScope: context.actorScope, criteria, expiresAt: endTime + evidenceTtlMs, state, busy: false });
             result.discovery = { sessionId, round: 0, checkedPages: state.visited.size, pendingPages: state.queued.length,
-              newCompanies: state.knownCompanies.size, canContinue: webDiscoveryReadyAt(state, Date.parse(now())) !== undefined };
+              newCompanies: state.knownCompanies.size, canContinue: nextReadyAt !== undefined,
+              ...(nextReadyAt !== undefined && nextReadyAt > endTime ? { nextRetryAt: nextReadyAt } : {}) };
           }
         }
         context.throwIfCancelled();

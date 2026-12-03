@@ -549,16 +549,30 @@ export function createIosStreamEngine(deps: IosStreamEngineDeps = {}) {
     let streamChild: ChildProcess | null = null;
     let controlChild: ChildProcess | null = null;
     let controlStdoutBuf = "";
-    const pendingControl: Array<{
-      resolve: (res: { ok: boolean; error?: string }) => void;
+    type ControlAckResult = { ok: boolean; error?: string };
+    let inFlightControl: {
+      resolvers: Array<(res: ControlAckResult) => void>;
       timer: ReturnType<typeof setTimeout>;
+    } | null = null;
+    const queuedControls: Array<{
+      msg: MirrorClientControlMessage;
+      resolvers: Array<(res: ControlAckResult) => void>;
     }> = [];
 
     const flushControlQueue = (errorCode: string) => {
-      while (pendingControl.length > 0) {
-        const item = pendingControl.shift()!;
-        clearTimeout(item.timer);
-        item.resolve({ ok: false, error: errorCode });
+      if (inFlightControl) {
+        const active = inFlightControl;
+        inFlightControl = null;
+        clearTimeout(active.timer);
+        for (const resolve of active.resolvers) {
+          resolve({ ok: false, error: errorCode });
+        }
+      }
+      while (queuedControls.length > 0) {
+        const item = queuedControls.shift()!;
+        for (const resolve of item.resolvers) {
+          resolve({ ok: false, error: errorCode });
+        }
       }
     };
 
@@ -695,18 +709,24 @@ export function createIosStreamEngine(deps: IosStreamEngineDeps = {}) {
           controlStdoutBuf = controlStdoutBuf.slice(nl + 1);
           nl = controlStdoutBuf.indexOf("\n");
           if (!line) continue;
-          const pending = pendingControl.shift();
-          if (!pending) continue;
-          clearTimeout(pending.timer);
+          const active = inFlightControl;
+          if (!active) continue;
+          inFlightControl = null;
+          clearTimeout(active.timer);
+          let result: ControlAckResult;
           try {
             const parsed = JSON.parse(line) as { ok?: unknown; error?: unknown };
-            pending.resolve({
+            result = {
               ok: Boolean(parsed.ok),
               ...(typeof parsed.error === "string" ? { error: parsed.error } : {}),
-            });
+            };
           } catch {
-            pending.resolve({ ok: false, error: "invalid_daemon_response" });
+            result = { ok: false, error: "invalid_daemon_response" };
           }
+          for (const resolve of active.resolvers) {
+            resolve(result);
+          }
+          pumpControlQueue();
         }
       });
 
@@ -726,32 +746,115 @@ export function createIosStreamEngine(deps: IosStreamEngineDeps = {}) {
       return daemon;
     };
 
-    const sendToControlDaemon = (msg: MirrorClientControlMessage): Promise<{ ok: boolean; error?: string }> => {
+    const pumpControlQueue = (): void => {
+      if (closed || inFlightControl || queuedControls.length === 0) return;
+      const daemon = ensureControlDaemon();
+      if (!daemon || !daemon.stdin || daemon.stdin.destroyed) {
+        flushControlQueue("control_daemon_unavailable");
+        return;
+      }
+      const next = queuedControls.shift()!;
+      const entry = {
+        resolvers: next.resolvers,
+        timer: setTimeout(() => {
+          if (inFlightControl === entry) {
+            inFlightControl = null;
+            for (const resolve of entry.resolvers) {
+              resolve({ ok: false, error: "control_timeout" });
+            }
+            pumpControlQueue();
+          }
+        }, 1500),
+      };
+      inFlightControl = entry;
+      try {
+        daemon.stdin.write(JSON.stringify(next.msg) + "\n");
+      } catch {
+        if (inFlightControl === entry) {
+          inFlightControl = null;
+          clearTimeout(entry.timer);
+        }
+        for (const resolve of entry.resolvers) {
+          resolve({ ok: false, error: "control_write_failed" });
+        }
+        pumpControlQueue();
+      }
+    };
+
+    const sendToControlDaemon = (msg: MirrorClientControlMessage): Promise<ControlAckResult> => {
       const daemon = ensureControlDaemon();
       if (!daemon || !daemon.stdin || daemon.stdin.destroyed) {
         return Promise.resolve({ ok: false, error: "control_daemon_unavailable" });
       }
+
+      // Coalesce high-frequency move/wheel/anchor updates while a command is currently executing in Swift
+      // so pointer drags and trackpad scrolls track 1:1 with zero FIFO queue lag!
+      if (inFlightControl) {
+        if (msg.type === "pointerMove") {
+          for (let i = queuedControls.length - 1; i >= 0; i -= 1) {
+            const candidate = queuedControls[i]!;
+            if (candidate.msg.type === "pointerMove") {
+              candidate.msg = msg;
+              return new Promise((resolve) => {
+                candidate.resolvers.push(resolve);
+              });
+            }
+            if (
+              candidate.msg.type === "pointerDown" ||
+              candidate.msg.type === "pointerUp" ||
+              candidate.msg.type === "action"
+            ) {
+              break;
+            }
+          }
+        } else if (msg.type === "wheel") {
+          const last = queuedControls.at(-1);
+          if (last && last.msg.type === "wheel") {
+            const sumX = Math.max(-480, Math.min(480, last.msg.deltaX + msg.deltaX));
+            const sumY = Math.max(-480, Math.min(480, last.msg.deltaY + msg.deltaY));
+            last.msg = {
+              ...msg,
+              deltaX: sumX,
+              deltaY: sumY,
+            };
+            return new Promise((resolve) => {
+              last.resolvers.push(resolve);
+            });
+          }
+        } else if (msg.type === "syncAnchor") {
+          const existingAnchor = queuedControls.find((item) => item.msg.type === "syncAnchor");
+          if (existingAnchor) {
+            existingAnchor.msg = msg;
+            return new Promise((resolve) => {
+              existingAnchor.resolvers.push(resolve);
+            });
+          }
+        } else if (msg.type === "pointerUp") {
+          // Drop any unsent trailing pointerMove immediately before pointerUp so finger release is instant!
+          for (let i = queuedControls.length - 1; i >= 0; i -= 1) {
+            const item = queuedControls[i]!;
+            if (item.msg.type === "pointerMove") {
+              queuedControls.splice(i, 1);
+              for (const resolve of item.resolvers) {
+                resolve({ ok: true });
+              }
+            } else if (item.msg.type === "pointerDown") {
+              break;
+            }
+          }
+        }
+      }
+
       if (
-        pendingControl.length >= 64 &&
+        queuedControls.length >= 32 &&
         (msg.type === "pointerMove" || msg.type === "wheel" || msg.type === "syncAnchor")
       ) {
         return Promise.resolve({ ok: false, error: "throttled" });
       }
+
       return new Promise((resolve) => {
-        const timer = setTimeout(() => {
-          const idx = pendingControl.findIndex((p) => p.timer === timer);
-          if (idx >= 0) pendingControl.splice(idx, 1);
-          resolve({ ok: false, error: "control_timeout" });
-        }, 1500);
-        pendingControl.push({ resolve, timer });
-        try {
-          daemon.stdin!.write(JSON.stringify(msg) + "\n");
-        } catch {
-          const idx = pendingControl.findIndex((p) => p.timer === timer);
-          if (idx >= 0) pendingControl.splice(idx, 1);
-          clearTimeout(timer);
-          resolve({ ok: false, error: "control_write_failed" });
-        }
+        queuedControls.push({ msg, resolvers: [resolve] });
+        pumpControlQueue();
       });
     };
 

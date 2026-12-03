@@ -33,7 +33,7 @@ export class StudioArtifactStore {
     if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || (process.platform !== "win32" && (stat.mode & 0o077) !== 0)) throw new StudioError("unsafe_studio_store", 503);
     this.db = new DatabaseSync(file, { allowExtension: false });
     try {
-      this.db.exec("PRAGMA busy_timeout=0; PRAGMA trusted_schema=OFF; CREATE TABLE IF NOT EXISTS studio_owner(id INTEGER PRIMARY KEY CHECK(id=1), owner TEXT NOT NULL); CREATE TABLE IF NOT EXISTS artifacts(kind TEXT NOT NULL,id TEXT NOT NULL,revision INTEGER NOT NULL,hash TEXT NOT NULL,payload TEXT NOT NULL,updated_at TEXT NOT NULL,PRIMARY KEY(kind,id)); CREATE INDEX IF NOT EXISTS artifacts_kind_updated ON artifacts(kind,updated_at DESC,id);");
+      this.db.exec("PRAGMA busy_timeout=0; PRAGMA trusted_schema=OFF; PRAGMA journal_mode=WAL; PRAGMA journal_size_limit=4194304; PRAGMA synchronous=NORMAL; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-16000; CREATE TABLE IF NOT EXISTS studio_owner(id INTEGER PRIMARY KEY CHECK(id=1), owner TEXT NOT NULL); CREATE TABLE IF NOT EXISTS artifacts(kind TEXT NOT NULL,id TEXT NOT NULL,revision INTEGER NOT NULL,hash TEXT NOT NULL,payload TEXT NOT NULL,updated_at TEXT NOT NULL,PRIMARY KEY(kind,id)); CREATE INDEX IF NOT EXISTS artifacts_kind_updated ON artifacts(kind,updated_at DESC,id);");
       this.db.prepare("INSERT OR IGNORE INTO studio_owner(id,owner) VALUES(1,?)").run(ownerId);
       if (this.db.prepare("SELECT owner FROM studio_owner WHERE id=1").get()?.["owner"] !== ownerId) throw new StudioError("studio_owner_mismatch", 403);
     } catch (error) { this.db.close(); throw error; }

@@ -1,7 +1,8 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync, type StatementSync } from "node:sqlite";
+import { instrumentSqliteStatement } from "../telemetry.js";
 import {
   EvalCaseResultSchema,
   EvalRunDetailSchema,
@@ -32,9 +33,22 @@ export function defaultEvalDbPath(): string {
   return path.join(base, "better-me", "agent", "eval-runs.sqlite");
 }
 
+const nativePrepare = DatabaseSync.prototype.prepare;
+
 export class SqliteEvalStore {
   private readonly db: DatabaseSync;
+  private readonly statements = new Map<string, StatementSync>();
   private closed = false;
+
+  private prep(sql: string): StatementSync {
+    if (this.db.prepare !== nativePrepare) return this.db.prepare(sql);
+    let stmt = this.statements.get(sql);
+    if (!stmt) {
+      stmt = instrumentSqliteStatement(this.db.prepare(sql), sql);
+      this.statements.set(sql, stmt);
+    }
+    return stmt;
+  }
 
   constructor(readonly filePath: string = defaultEvalDbPath()) {
     const resolved = path.resolve(filePath);
@@ -61,6 +75,10 @@ export class SqliteEvalStore {
         PRAGMA trusted_schema=OFF;
         PRAGMA foreign_keys=ON;
         PRAGMA journal_mode=WAL;
+        PRAGMA journal_size_limit=4194304;
+        PRAGMA synchronous=NORMAL;
+        PRAGMA temp_store=MEMORY;
+        PRAGMA cache_size=-16000;
         CREATE TABLE IF NOT EXISTS eval_runs (
           id TEXT PRIMARY KEY,
           created_at TEXT NOT NULL,
@@ -102,13 +120,13 @@ export class SqliteEvalStore {
     this.assertOpen();
     const validated = EvalRunDetailSchema.parse(detail);
     const { cases, ...summary } = validated;
-    const insertRun = this.db.prepare(`
+    const insertRun = this.prep(`
       INSERT OR REPLACE INTO eval_runs (
         id, created_at, finished_at, label, status, target_kind, target_label, target_model, target_json, suites_json, summary_json
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
-    const deleteCases = this.db.prepare("DELETE FROM eval_case_results WHERE run_id = ?");
-    const insertCase = this.db.prepare(`
+    const deleteCases = this.prep("DELETE FROM eval_case_results WHERE run_id = ?");
+    const insertCase = this.prep(`
       INSERT INTO eval_case_results (
         run_id, case_id, suite, status, hard_gate_passed, domain_score, latency_ms, result_json
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -153,8 +171,8 @@ export class SqliteEvalStore {
   listRuns(limit = 50): EvalRunSummary[] {
     this.assertOpen();
     const bounded = Math.max(1, Math.min(200, Math.floor(limit)));
-    const rows = this.db
-      .prepare("SELECT summary_json AS summaryJson FROM eval_runs ORDER BY created_at DESC, rowid DESC LIMIT ?")
+    const rows = this
+      .prep("SELECT summary_json AS summaryJson FROM eval_runs ORDER BY created_at DESC, rowid DESC LIMIT ?")
       .all(bounded) as Array<{ summaryJson: string }>;
     const results: EvalRunSummary[] = [];
     for (const row of rows) {
@@ -166,13 +184,13 @@ export class SqliteEvalStore {
 
   getRun(id: string): EvalRunDetail | undefined {
     this.assertOpen();
-    const row = this.db
-      .prepare("SELECT summary_json AS summaryJson FROM eval_runs WHERE id = ?")
+    const row = this
+      .prep("SELECT summary_json AS summaryJson FROM eval_runs WHERE id = ?")
       .get(id) as { summaryJson: string } | undefined;
     if (!row) return undefined;
     const summary = EvalRunSummarySchema.parse(JSON.parse(row.summaryJson));
-    const caseRows = this.db
-      .prepare("SELECT result_json AS resultJson FROM eval_case_results WHERE run_id = ? ORDER BY rowid ASC")
+    const caseRows = this
+      .prep("SELECT result_json AS resultJson FROM eval_case_results WHERE run_id = ? ORDER BY rowid ASC")
       .all(id) as Array<{ resultJson: string }>;
     const cases: EvalCaseResult[] = caseRows.map(item => EvalCaseResultSchema.parse(JSON.parse(item.resultJson)));
     return EvalRunDetailSchema.parse({ ...summary, cases });
@@ -180,13 +198,14 @@ export class SqliteEvalStore {
 
   deleteRun(id: string): boolean {
     this.assertOpen();
-    const result = this.db.prepare("DELETE FROM eval_runs WHERE id = ?").run(id);
+    const result = this.prep("DELETE FROM eval_runs WHERE id = ?").run(id);
     return Number(result.changes ?? 0) > 0;
   }
 
   close(): void {
     if (this.closed) return;
     this.closed = true;
+    this.statements.clear();
     this.db.close();
   }
 }
