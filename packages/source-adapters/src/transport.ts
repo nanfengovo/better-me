@@ -74,13 +74,21 @@ function ipv6Words(address: string): number[] | undefined {
   return words.length === 8 ? words : undefined;
 }
 
+/** Returns true when an IPv4 address belongs to the 198.18.0.0/15 TUN Fake-IP pool. */
+export function isFakeIpAddress(address: string): boolean {
+  const parts = ipv4Parts(address);
+  if (!parts) return false;
+  const [a, b] = parts as [number, number, number, number];
+  return a === 198 && (b === 18 || b === 19);
+}
+
 /** Conservative global-unicast policy: no loopback, metadata, private, transition or documentation ranges. */
 export function isPublicAddress(address: string, options: { allowFakeIp?: boolean } = {}): boolean {
   const parts = ipv4Parts(address);
   if (parts) {
     const [a, b, c] = parts as [number, number, number, number];
     // Allow TUN Fake-IP pool (198.18.0.0/15) only when explicitly configured or in live TUN runtime
-    if (options.allowFakeIp && a === 198 && (b === 18 || b === 19)) return true;
+    if (options.allowFakeIp && isFakeIpAddress(address)) return true;
     return !(a === 0 || a === 10 || a === 127 || a >= 224 || (a === 100 && b >= 64 && b <= 127)
       || address === '168.63.129.16'
       || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)
@@ -579,7 +587,7 @@ export function createControlledSourceTransport(options: ControlledTransportOpti
  * bootstrap and the same budget/stream/timeout checks as source requests; no arbitrary DoH URL.
  * Both DNS HTTP traffic and the eventual source request count toward the caller's total budget.
  */
-export function createGoogleDohResolver(options: { send?: PinnedSender; timeoutMs?: number; cacheMaxTtlMs?: number; now?: () => number } = {}): DnsResolver {
+export function createGoogleDohResolver(options: { send?: PinnedSender; timeoutMs?: number; cacheMaxTtlMs?: number; now?: () => number; resolveProxy?: SourceProxyResolver } = {}): DnsResolver {
   const dnsSource: SourceDefinition = {
     sourceId: 'betterme-dns-google', name: 'Google Public DNS HTTPS resolver', adapterId: 'internal-dns', adapterVersion: '1',
     capabilities: [], runtime: ['local-service', 'server'], entityType: 'company-directory', enabled: true, status: 'active', remoteFilters: [],
@@ -590,6 +598,7 @@ export function createGoogleDohResolver(options: { send?: PinnedSender; timeoutM
   const dnsTransport = createControlledSourceTransport({
     resolve: async () => [{ address: '8.8.8.8', family: 4 }],
     ...(options.send ? { send: options.send } : {}),
+    ...(options.resolveProxy ? { resolveProxy: options.resolveProxy } : {}),
     timeoutMs: options.timeoutMs ?? 5000,
     maxResponseBytes: 64 * 1024,
   });
@@ -678,5 +687,43 @@ export function createGoogleDohResolver(options: { send?: PinnedSender; timeoutM
         active.controller.abort();
       }
     }
+  };
+}
+
+/**
+ * Uses OS DNS by default, and transparently resolves real public IPs via pinned Google DoH
+ * only when OS DNS answers exclusively from the 198.18.0.0/15 TUN Fake-IP pool.
+ * Private, loopback, and link-local answers are never bypassed.
+ */
+export function createAutoDnsResolver(options: {
+  systemResolve?: DnsResolver;
+  dohResolve?: DnsResolver;
+  send?: PinnedSender;
+  timeoutMs?: number;
+  cacheMaxTtlMs?: number;
+  now?: () => number;
+  resolveProxy?: SourceProxyResolver;
+} = {}): DnsResolver {
+  const systemResolve: DnsResolver = options.systemResolve ?? (async (hostname: string) => {
+    const addresses = await lookup(hostname, { all: true, verbatim: true });
+    return addresses.map((entry) => ({ address: entry.address, family: entry.family as 4 | 6 }));
+  });
+  let dohResolve = options.dohResolve;
+  const ensureDoh = (): DnsResolver => {
+    dohResolve ??= createGoogleDohResolver({
+      ...(options.send ? { send: options.send } : {}),
+      ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+      cacheMaxTtlMs: options.cacheMaxTtlMs ?? 30_000,
+      ...(options.now ? { now: options.now } : {}),
+      ...(options.resolveProxy ? { resolveProxy: options.resolveProxy } : {}),
+    });
+    return dohResolve;
+  };
+  return async (hostname, context, signal) => {
+    const addresses = await systemResolve(hostname, context, signal);
+    if (addresses.length > 0 && addresses.every((entry) => isFakeIpAddress(entry.address))) {
+      return await ensureDoh()(hostname, context, signal);
+    }
+    return addresses;
   };
 }

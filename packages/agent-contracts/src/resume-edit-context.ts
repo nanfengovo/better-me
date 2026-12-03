@@ -1,4 +1,8 @@
 import { z } from "zod";
+
+export const FactOwnershipLevelSchema = z.enum(["hand-coded", "team-slice", "ai-assisted-spec"]);
+export type FactOwnershipLevel = z.infer<typeof FactOwnershipLevelSchema>;
+
 /** Stable, allow-listed resume fields an Agent proposal may target. */
 export const ResumeProposalTargetSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("profile_headline"), locale: z.enum(["zh", "en"]) }),
@@ -48,12 +52,15 @@ export const ResumeEditContextSchema = z.object({
     end: z.string().max(32).nullable().optional(),
     tenureMonths: z.number().int().nonnegative().max(600).optional(),
     projectName: z.string().max(500).optional(),
+    ownership: FactOwnershipLevelSchema.optional(),
     techStack: z.array(z.string().max(120)).max(60).optional(),
     hasPublicRepoUrl: z.boolean().optional(),
     claims: z.array(z.object({
       targetRef: ResumeProposalTargetSchema,
       kind: z.string().max(100),
       text: z.string().min(1).max(12_000),
+      ownership: FactOwnershipLevelSchema.optional(),
+      metricConfirmed: z.boolean().optional(),
       tags: z.array(z.string().max(120)).max(40),
     })).max(120),
   })).max(80),

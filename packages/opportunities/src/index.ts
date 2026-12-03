@@ -16,7 +16,7 @@ export {
   type MapDisplayGrade, type MapBucket, type JobQueryResult,
 } from "./query.js";
 export { createJobQueryIndex, type JobQueryIndex } from "./query-index.js";
-export { freezeValidatedAtlasSnapshot } from "./validated-snapshot.js";
+export { freezeValidatedAtlasSnapshot, markValidatedAtlasSnapshot, isValidatedAtlasSnapshot, isFrozenValidatedAtlasSnapshot } from "./validated-snapshot.js";
 export { queryJobPage } from "./query-page.js";
 export * from "./ai-job-relevance.js";
 export * from "./query-output.js";

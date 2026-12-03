@@ -10,6 +10,8 @@ const criteriaFields = {
   region: term.optional(),
   preferLowTravel: z.boolean().optional(),
   preferForeignEmployer: z.boolean().optional(),
+  preferBoutiqueEmployer: z.boolean().optional(),
+  avoidStrictDegree: z.boolean().optional(),
 };
 const hasCriteria = (input: { role: string; skills: string[] }) => Boolean(input.role || input.skills.length);
 export const OfficialJobCriteriaSchema = z.object(criteriaFields).strict().refine(hasCriteria, "Provide a target role or at least one primary skill.");
@@ -30,6 +32,8 @@ export const OfficialJobDiscoveryCandidateSchema = z.object({
   verificationEvidence: z.string().max(2000).optional(), detailEvidenceUrl: HttpUrlSchema.optional(), matchedSkills: z.array(term).max(28),
   relatedSkills: z.array(term).max(8).optional(),
   travel: z.enum(["unknown", "not-required", "low-frequency", "required", "mentioned"]), travelEvidence: z.string().max(1000).optional(),
+  educationGate: z.enum(["unknown", "friendly", "not-mentioned", "flexible", "strict"]).optional(), educationEvidence: z.string().max(1000).optional(),
+  companyScale: z.enum(["unknown", "boutique", "enterprise"]).optional(), companyScaleEvidence: z.string().max(1000).optional(),
   employerNature: z.enum(["foreign-disclosed", "unknown"]).optional(), employerNatureEvidence: z.string().max(1000).optional(),
   employerGroup: z.object({ name: term, headquarters: term, evidenceUrl: HttpUrlSchema, evidenceKind: z.literal("public-entity").optional() }).strict().optional(),
   discoveryEvidenceUrl: HttpUrlSchema.optional(),
@@ -43,6 +47,10 @@ export const OfficialJobDiscoveryCandidateSchema = z.object({
     ctx.addIssue({ code: "custom", message: "Employer identity disclosure requires a source excerpt." });
   if (value.travel !== "unknown" && !value.travelEvidence?.trim())
     ctx.addIssue({ code: "custom", message: "Travel labels require a source excerpt." });
+  if (value.educationGate && !["unknown", "not-mentioned"].includes(value.educationGate) && !value.educationEvidence?.trim())
+    ctx.addIssue({ code: "custom", message: "Explicit education gate labels require a source excerpt." });
+  if (value.companyScale && value.companyScale !== "unknown" && !value.companyScaleEvidence?.trim())
+    ctx.addIssue({ code: "custom", message: "Company scale labels require a source excerpt." });
   if (value.verification === "official-detail" && (!value.company || !value.description || !value.verificationEvidence))
     ctx.addIssue({ code: "custom", message: "An official detail requires employer, job text and source evidence." });
 });
@@ -50,6 +58,7 @@ export type OfficialJobDiscoveryCandidate = z.infer<typeof OfficialJobDiscoveryC
 export const OfficialDiscoveryProgressSchema = z.object({
   sessionId: z.uuid(), round: z.number().int().nonnegative(), checkedPages: z.number().int().nonnegative(),
   newCompanies: z.number().int().nonnegative(), pendingPages: z.number().int().nonnegative(), canContinue: z.boolean(),
+  nextRetryAt: z.number().int().nonnegative().optional(),
 }).strict();
 export const OfficialJobClosureEvidenceSchema = z.object({
   url: HttpUrlSchema, aliases: z.array(HttpUrlSchema).max(4).optional(), evidenceUrl: HttpUrlSchema, observedAt: TimestampSchema,

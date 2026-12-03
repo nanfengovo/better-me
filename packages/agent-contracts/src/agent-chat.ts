@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { ResumeEditContextSchema, ResumeProposalTargetSchema, type ResumeEditContext, type ResumeProposalTarget } from "./index.js";
+import { FactOwnershipLevelSchema, ResumeEditContextSchema, ResumeProposalTargetSchema, type ResumeEditContext, type ResumeProposalTarget } from "./index.js";
 const target:z.ZodType<ResumeProposalTarget>=z.lazy(()=>ResumeProposalTargetSchema);
 const editContext:z.ZodType<ResumeEditContext>=z.lazy(()=>ResumeEditContextSchema);
 
@@ -101,16 +101,62 @@ export const StrategyBriefingCardSchema = z.object({
 });
 export type StrategyBriefingCard = z.infer<typeof StrategyBriefingCardSchema>;
 
+export const CompanionInterviewNoteSchema = z.object({
+  zh: z.string().trim().min(1).max(1600),
+  en: z.string().trim().max(1600).optional(),
+}).strict();
+export type CompanionInterviewNote = z.infer<typeof CompanionInterviewNoteSchema>;
+
+export const HarvestedProjectEvidenceSchema = z.object({
+  id: z.string().trim().min(1).max(120),
+  name: z.string().trim().min(1).max(160),
+  relativePath: z.string().trim().min(1).max(260),
+  detectedStack: z.array(z.string().trim().min(1).max(80)).max(24).default([]),
+  readmeSummary: z.string().trim().max(600).optional(),
+  publicRepoUrl: HttpUrlSchema.optional(),
+  ownershipHint: FactOwnershipLevelSchema.optional(),
+}).strict();
+export type HarvestedProjectEvidence = z.infer<typeof HarvestedProjectEvidenceSchema>;
+
+export const ResumeRefactorModuleItemSchema = z.object({
+  id: z.string().trim().min(1).max(80),
+  sectionLabel: z.string().trim().min(1).max(160),
+  targetRef: target.optional(),
+  originalText: z.string().max(12_000).optional(),
+  proposedZh: z.string().trim().min(1).max(12_000),
+  proposedEn: z.string().trim().max(12_000).optional(),
+  ownership: FactOwnershipLevelSchema.optional(),
+  rationale: z.string().trim().min(1).max(600),
+  companionInterviewNote: CompanionInterviewNoteSchema.optional(),
+}).strict();
+export type ResumeRefactorModuleItem = z.infer<typeof ResumeRefactorModuleItemSchema>;
+
+export const ResumeRefactorPlanCardSchema = z.object({
+  type: z.literal("resume_refactor_plan"),
+  title: z.string().trim().min(1).max(160),
+  subtitle: z.string().trim().max(320).optional(),
+  targetPageBudget: z.number().int().min(1).max(4).default(2),
+  headlineProposal: z.object({
+    originalText: z.string().max(1000).optional(),
+    zh: z.string().trim().min(1).max(400),
+    en: z.string().trim().max(400).optional(),
+    rationale: z.string().trim().max(400),
+  }).strict().optional(),
+  modules: z.array(ResumeRefactorModuleItemSchema).min(1).max(24),
+});
+export type ResumeRefactorPlanCard = z.infer<typeof ResumeRefactorPlanCardSchema>;
+
 /** Shared data contract. Cards are proposals, never permission to execute an effect. */
 export const AgentActionCardSchema = z.discriminatedUnion("type", [
   z.object({ type:z.literal("company_card"), companyName:z.string(), ownership:z.string().optional(), jurisdiction:z.string().optional(), summary:z.string(), verified:z.boolean().default(false), officialUrl:HttpUrlSchema.optional() }),
-  z.object({ type:z.literal("resume_proposal"), targetSection:z.string(), originalText:z.string().optional(), proposedText:z.string(), rationale:z.string(), targetRef:target.optional() }),
+  z.object({ type:z.literal("resume_proposal"), targetSection:z.string(), originalText:z.string().optional(), proposedText:z.string(), rationale:z.string(), targetRef:target.optional(), ownership:FactOwnershipLevelSchema.optional(), companionInterviewNote:CompanionInterviewNoteSchema.optional() }),
   z.object({ type:z.literal("job_match"), jobId:z.string().optional(), title:z.string(), company:z.string(), salary:z.string().optional(), location:z.string().optional(), highlight:z.string() }),
   z.object({ type:z.literal("interview_defense"), gapItem:z.string(), strategy:z.string(), sampleAnswer:z.string() }),
   z.object({ type:z.literal("badge_3d"), title:z.string(), highlight:z.string(), style:z.enum(["quantum_prism","cyber_neon","sunset_solitude"]).default("quantum_prism"), imageUrl:SafeBadgeImageUrlSchema.optional(), renderDurationMs:z.number().optional(), rationale:z.string().optional() }),
   z.object({ type:z.literal("clarification_bundle"), title:z.string().trim().min(1).max(160), summary:z.string().trim().max(500).optional(), questions:z.array(ClarificationQuestionSchema).min(1).max(5), submitLabel:z.string().trim().max(80).optional() }),
   z.object({ type:z.literal("next_steps"), title:z.string().trim().max(160).optional(), items:z.array(NextStepItemSchema).min(1).max(4) }),
   StrategyBriefingCardSchema,
+  ResumeRefactorPlanCardSchema,
 ]);
 export type AgentActionCard = z.infer<typeof AgentActionCardSchema>;
 export const AgentMessageMetaSchema = z.object({
@@ -132,6 +178,7 @@ export const AgentChatContextSchema = z.object({
   resumeSummary:z.object({ displayName:z.string().optional(), headline:z.string().optional(), skills:z.array(z.string()).optional(), recentExperience:z.string().optional() }).optional(),
   selectedText:z.string().optional(), resumeEditContext:editContext.optional(),
   sharedMemory:z.string().optional(),
+  harvestedProjects:z.array(HarvestedProjectEvidenceSchema).max(12).optional(),
   workspaceSignals:z.object({
     referenceDate:z.string().max(32).optional(),
     localMarketNote:z.string().max(600).optional(),

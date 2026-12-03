@@ -13,7 +13,16 @@ const TRAVEL_PERCENTAGES = [
   new RegExp(String.raw`(?:\btravel\b|出差)(?:\s+(?:is|of|up|to|about|around|roughly|approximately|expected|required|estimated|at|maximum)|[\s:：-]|比例|约占|时间|最多|不超过){0,12}(?:${PERCENT_RANGE})`, "gi"),
   new RegExp(String.raw`(?:${PERCENT_RANGE})\s*(?:business\s+)?(?:travel\b|出差)`, "gi"),
 ];
-const FOREIGN = /外商独资(?:企业|公司)?|外资企业|外资公司|(?:德国|法国|美国|英国|日本|瑞士|荷兰|瑞典)(?:独资|跨国|企业|公司)|foreign[- ](?:owned|invested) (?:company|enterprise|subsidiary)|(?:French|German|American|Japanese|Swiss|British|Dutch|Swedish) (?:multinational|company|corporation)/i;
+const FOREIGN = /外商独资(?:企业|公司)?|外资企业|外资公司|(?:德国|法国|美国|英国|日本|瑞士|荷兰|瑞典|丹麦|芬兰|挪威|奥地利|比利时|加拿大|澳大利亚|新加坡|欧洲|北欧|欧美)(?:独资|跨国|隐形冠军|家族|企业|公司|研发中心)|foreign[- ](?:owned|invested) (?:company|enterprise|subsidiary)|(?:French|German|American|Japanese|Swiss|British|Dutch|Swedish|Danish|Finnish|Norwegian|Austrian|Belgian|Canadian|Australian|European|Nordic) (?:multinational|company|corporation|engineering|software|industrial|hidden champion|family[- ]owned)/i;
+const FRIENDLY_DEGREE = /\bor equivalent (?:practical |hands[- ]on |professional |industry |real[- ]world |work |engineering )?experience\b|\bno (?:college |university |formal )?degree (?:is )?required\b|\bdegree (?:is )?not required\b|\bregardless of (?:formal )?(?:degree|education)\b|\bskills over degrees\b|同等(?:实践|实际|工作|工程|项目)?经验|不限学历|学历不限|大专及以上|专科及以上|不唯学历|能力优先/i;
+const DEGREE_MENTION = /\b(?:bachelor(?:'s|s)?|master(?:'s|s)?|bs\/ms|b\.?s\.?\b|b\.?sc\.?\b|m\.?s\.?\b|m\.?sc\.?\b|phd|ph\.d\.|university degree|college degree|undergraduate degree)\b|全日制(?:统招)?本科|统招本科|本科及以上|硕士及以上|研究生及以上|学士学位|本科学历|硕士学历|985|211|双一流/i;
+const DEGREE_BENEFIT_NOISE = /\b(?:tuition (?:reimbursement|assistance)|student loan|education (?:stipend|budget|allowance))\b|学历补贴|教育津贴|学费报销/i;
+const FLEXIBLE_DEGREE = /\b(?:preferred|desirable|a plus|is a bonus|nice[- ]to[- ]have|advantage(?:ous)?|ideally)\b|本科优先|学位优先|加分|优先考虑/i;
+const STRICT_DEGREE = /\b(?:required|must have|minimum (?:of )?a|at least a|mandatory)\b|全日制|统招|及以上学历|985|211|双一流|硬性要求/i;
+
+const BOUTIQUE_SCALE = /\b(?:small (?:and agile |engineering )?team|close[- ]knit team|flat (?:hierarchy|organization|structure)|autonomous (?:engineering )?team|boutique|hidden champion|mittelstand|family[- ]owned|(?:20|30|50|80|100)\s*(?:[-–]|to)\s*(?:100|150|200|300|500)\s*(?:employees|people|engineers|colleagues))\b|隐形冠军|小而美|小而精|精品(?:外企|团队|研发)|扁平(?:化|管理)|家族企业/i;
+const ENTERPRISE_SCALE = /\b(?:fortune (?:100|500)|global 2000|s&p 500|(?:10,?000|20,?000|50,?000|100,?000)\+?\s*(?:employees|colleagues|people))\b|世界\s*500\s*强|财富\s*500\s*强|万人(?:以上|规模)|全球拥有超过\s*[1-9]\d*\s*万/i;
+const KNOWN_MEGACORPS = /\b(?:microsoft|bosch|western digital|maersk|mærsk|agilent|sap\b|ibm\b|oracle|cisco|intel\b|amazon|google|meta\b|siemens|philips|schneider electric|honeywell)\b|微软|博世|西部数据|马士基|安捷伦|西门子|施耐德|飞利浦|霍尼韦尔/i;
 function travelLevel(clause: string): OfficialJobDiscoveryCandidate["travel"] {
   const field = TRAVEL_FIELD.exec(clause);
   const value = field ? clause.slice(field.index + field[0].length).trim() : undefined;
@@ -41,9 +50,35 @@ function snippet(text: string, pattern: RegExp): string {
   const start = Math.max(0, position - 140);
   return text.slice(start, start + 430);
 }
+function detectEducationGate(lines: readonly string[], fullText: string): Pick<OfficialJobDiscoveryCandidate, "educationGate" | "educationEvidence"> {
+  const friendly = lines.find(line => FRIENDLY_DEGREE.test(line) && !DEGREE_BENEFIT_NOISE.test(line));
+  if (friendly) return { educationGate: "friendly", educationEvidence: snippet(friendly, FRIENDLY_DEGREE) };
+  const degreeLines = lines.filter(line => DEGREE_MENTION.test(line) && !DEGREE_BENEFIT_NOISE.test(line));
+  if (degreeLines.length > 0) {
+    const allFlexible = degreeLines.every(line => FLEXIBLE_DEGREE.test(line) && !STRICT_DEGREE.test(line));
+    if (allFlexible) return { educationGate: "flexible", educationEvidence: snippet(degreeLines[0]!, DEGREE_MENTION) };
+    const strictLine = degreeLines.find(line => STRICT_DEGREE.test(line)) ?? degreeLines[0]!;
+    return { educationGate: "strict", educationEvidence: snippet(strictLine, DEGREE_MENTION) };
+  }
+  if (fullText.trim().length >= 160) return { educationGate: "not-mentioned" };
+  return {};
+}
+
+function detectCompanyScale(lines: readonly string[], company: string): Pick<OfficialJobDiscoveryCandidate, "companyScale" | "companyScaleEvidence"> {
+  const trimmed = company.trim();
+  if (trimmed && KNOWN_MEGACORPS.test(trimmed)) {
+    return { companyScale: "enterprise", companyScaleEvidence: `大型跨国集团（${trimmed.slice(0, 120)}）` };
+  }
+  const enterpriseLine = lines.find(line => ENTERPRISE_SCALE.test(line));
+  if (enterpriseLine) return { companyScale: "enterprise", companyScaleEvidence: snippet(enterpriseLine, ENTERPRISE_SCALE) };
+  const boutiqueLine = lines.find(line => BOUTIQUE_SCALE.test(line));
+  if (boutiqueLine) return { companyScale: "boutique", companyScaleEvidence: snippet(boutiqueLine, BOUTIQUE_SCALE) };
+  return {};
+}
+
 /** Preferences are supported by text attributable to this role or the named hiring organization. */
 export function describeJobPreferences(text: string, company: string): Pick<OfficialJobDiscoveryCandidate,
-  "travel" | "travelEvidence" | "employerNature" | "employerNatureEvidence"> {
+  "travel" | "travelEvidence" | "educationGate" | "educationEvidence" | "companyScale" | "companyScaleEvidence" | "employerNature" | "employerNatureEvidence"> {
   // Workday may render the value immediately below its field label.
   const fields = text.replace(/(\btravel(?: required| requirements| frequency| percentage)?|出差(?:要求|频率|比例|安排)?)\s*[:：][^\S\r\n]*\r?\n+\s*(?=occasional|rare|infrequent|frequent|regular|none\b|no\b|n\/a\b|not required|\d|偶尔|无需|无|经常)/gi, "$1: ");
   const lines = fields.split(/(?<=[。！!?;；])|(?<=\.)\s+(?=[A-Z])|\n+/u).map(line => line.trim()).filter(Boolean);
@@ -66,6 +101,8 @@ export function describeJobPreferences(text: string, company: string): Pick<Offi
     return /(?:本公司|本企业|我们|我司|we (?:are|are part of)|our company is|the company is)[^。.!?;；]{0,35}$/i.test(before)
       || Boolean(name && before.includes(name) && /(?:是|为|属于|为一家|\bis\b|\ban?\b|[,，:：])[^。.!?;；]{0,45}$/i.test(before));
   });
-  return { travel: level, ...(travelEvidence ? { travelEvidence } : {}), employerNature: nature ? "foreign-disclosed" : "unknown",
+  const education = detectEducationGate(lines, text);
+  const scale = detectCompanyScale(lines, company);
+  return { travel: level, ...(travelEvidence ? { travelEvidence } : {}), ...education, ...scale, employerNature: nature ? "foreign-disclosed" : "unknown",
     ...(nature ? { employerNatureEvidence: snippet(nature, FOREIGN) } : {}) };
 }

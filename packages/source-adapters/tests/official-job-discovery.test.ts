@@ -286,3 +286,234 @@ test("Workable consumes locally capped rows before using the vendor's next-page 
   const { SourceCursorChangedError } = await import("../src/contracts.js");
   await assert.rejects(workableAdapter.list({ ...input, cursor: p1.nextCursor }), SourceCursorChangedError);
 });
+
+test("boutique ATS discovery, education-gate classification, and watch tiering favor degree-friendly smaller foreign employers", async () => {
+  const { describeJobPreferences } = await import("../src/official-job-preferences.js");
+  const { assessJobWatchMatch } = await import("../src/job-watch-match.js");
+  const { rankOfficialJob } = await import("../src/official-job-discovery.js");
+
+  const friendly = describeJobPreferences(
+    "Firgrove is a German hidden champion with a small engineering team and flat hierarchy. Requirements: BS in CS or equivalent practical experience.",
+    "Firgrove",
+  );
+  assert.equal(friendly.educationGate, "friendly");
+  assert.match(friendly.educationEvidence!, /equivalent practical experience/);
+  assert.equal(friendly.companyScale, "boutique");
+  assert.equal(friendly.employerNature, "foreign-disclosed");
+
+  const flexible = describeJobPreferences("Requirements: C# experience. Bachelor's degree preferred.", "Firgrove");
+  assert.equal(flexible.educationGate, "flexible");
+
+  const strict = describeJobPreferences("任职要求：全日制统招本科及以上学历，熟练掌握 C#。", "Firgrove");
+  assert.equal(strict.educationGate, "strict");
+
+  const noGate = describeJobPreferences(
+    "Responsibilities: Build distributed C# and .NET backend services, collaborate closely with product engineers across Shanghai and Europe, maintain automated tests and CI pipelines, and ship reliable production releases.",
+    "Firgrove",
+  );
+  assert.equal(noGate.educationGate, "not-mentioned");
+
+  // Personio boutique ATS tenant verification
+  const personioUrl = "https://firgrove.jobs.personio.de/job/998877";
+  const personioParsed = inspectOfficialJobPage(detail(personioUrl), new URL(personioUrl), request, [], now);
+  assert.ok(personioParsed && typeof personioParsed === "object" && !("closure" in personioParsed));
+  assert.equal(personioParsed.verification, "official-detail");
+  assert.equal(personioParsed.jobId, "998877");
+
+  // Boutique discovery query generation & ranking
+  const boutiqueInput = { ...request, preferBoutiqueEmployer: true, avoidStrictDegree: true, preferForeignEmployer: true };
+  const ghUrl = "https://boards.greenhouse.io/firgrove/jobs/445566";
+  const wdUrl = "https://microsoft.wd5.myworkdayjobs.com/Global/job/Shanghai/Engineer_1";
+  const discovery = await discoverOfficialJobs(boutiqueInput, fixture([ghUrl], { [ghUrl]: detail(ghUrl) }));
+  assert.ok(discovery.queries.some(q => q.includes("site:boards.greenhouse.io")));
+  assert.ok(discovery.queries.some(q => q.includes("site:jobs.personio.de")));
+  assert.equal(discovery.queries.some(q => q.includes("site:myworkdayjobs.com")), false);
+
+  const boutiqueCandidate = {
+    ...friendly,
+    url: ghUrl, title: "C# Engineer", company: "Firgrove", description: "Requirements: C# experience. BS or equivalent practical experience.",
+    verification: "official-detail" as const, verificationEvidence: "Greenhouse tenant", availability: "open" as const,
+    matchedSkills: ["C#"], travel: "not-required" as const, travelEvidence: "No travel required.",
+  };
+  const giantStrictCandidate = {
+    url: wdUrl, title: "C# Engineer", company: "Microsoft", description: "Requirements: C# experience. 全日制统招本科及以上学历。",
+    verification: "official-detail" as const, verificationEvidence: "Workday tenant", availability: "open" as const,
+    matchedSkills: ["C#"], travel: "not-required" as const, travelEvidence: "No travel required.",
+    educationGate: "strict" as const, educationEvidence: "全日制统招本科及以上学历",
+    companyScale: "enterprise" as const, companyScaleEvidence: "大型跨国集团（Microsoft）",
+  };
+  assert.ok(rankOfficialJob(boutiqueCandidate, boutiqueInput) > rankOfficialJob(giantStrictCandidate, boutiqueInput) + 200);
+  assert.equal(assessJobWatchMatch(boutiqueCandidate, boutiqueInput)?.tier, "priority");
+  assert.equal(assessJobWatchMatch(giantStrictCandidate, boutiqueInput)?.tier, "related");
+  assert.equal(assessJobWatchMatch({ ...boutiqueCandidate, educationGate: flexible.educationGate, educationEvidence: flexible.educationEvidence }, boutiqueInput)?.tier, "confirm");
+});
+
+test("boutique ATS direct scanner dynamically discovers boards from live hiring feeds & user-registered sources with zero hardcoded employers", async () => {
+  const {
+    parseRecognizedAtsUrl,
+    sourceFromCustomAtsUrl,
+    discoverBoutiqueAtsJobs,
+  } = await import("../src/boutique-ats-job-search.js");
+
+  assert.equal(parseRecognizedAtsUrl("https://boards.greenhouse.io/dynamic-firm/jobs/7001")?.adapterId, "greenhouse");
+  const customGh = await sourceFromCustomAtsUrl("https://boards.greenhouse.io/acme-craft/jobs/9911", "Acme Craft");
+  assert.equal(customGh?.adapterId, "greenhouse");
+  assert.equal(customGh?.options?.boardToken, "acme-craft");
+
+  const customEuLever = await sourceFromCustomAtsUrl("https://jobs.eu.lever.co/euro-automation/123", "Euro Automation");
+  assert.equal(customEuLever?.adapterId, "lever");
+  assert.equal(customEuLever?.entryUrl, "https://api.eu.lever.co/v0/postings/euro-automation?mode=json");
+
+  const customAshby = await sourceFromCustomAtsUrl("https://jobs.ashbyhq.com/tinycloud", "TinyCloud");
+  assert.equal(customAshby?.adapterId, "ashby");
+
+  const customSr = await sourceFromCustomAtsUrl("https://careers.smartrecruiters.com/HiddenChamp", "HiddenChamp");
+  assert.equal(customSr?.adapterId, "smartrecruiters");
+  assert.deepEqual(customSr?.remoteFilters, ["roles"]);
+
+  // Reject unsafe or invalid URLs
+  assert.equal(await sourceFromCustomAtsUrl("http://boards.greenhouse.io/acme", "Acme"), undefined);
+  assert.equal(await sourceFromCustomAtsUrl("https://user:pass@boards.greenhouse.io/acme", "Acme"), undefined);
+  assert.equal(await sourceFromCustomAtsUrl("https://boards.greenhouse.io/bad.slug", "Acme"), undefined);
+  assert.equal(await sourceFromCustomAtsUrl("https://unknown.example.com/acme", "Acme"), undefined);
+
+  const run = fixture([], {});
+  run.transport = {
+    async request({ url }) {
+      if (url.startsWith("https://hn.algolia.com/api/v1/search_by_date?tags=story")) {
+        return {
+          url,
+          status: 200,
+          headers: {},
+          text: JSON.stringify({ hits: [{ objectID: "50338728", title: "Ask HN: Who is hiring? (November 2026)" }] }),
+        };
+      }
+      if (url.startsWith("https://hn.algolia.com/api/v1/search_by_date?tags=comment")) {
+        return {
+          url,
+          status: 200,
+          headers: {},
+          text: JSON.stringify({
+            hits: [
+              {
+                objectID: "90001",
+                comment_text: "OctoCraft | Remote (APAC / Global) | Full-time | C# / .NET<p>Apply at https:&#x2F;&#x2F;boards.greenhouse.io&#x2F;octocraft",
+              },
+            ],
+          }),
+        };
+      }
+      if (url === "https://boards-api.greenhouse.io/v1/boards/octocraft/jobs?content=true") {
+        return {
+          url,
+          status: 200,
+          headers: {},
+          text: JSON.stringify({
+            jobs: [
+              {
+                id: 7001,
+                title: "Senior C# .NET Software Engineer",
+                absolute_url: "https://boards.greenhouse.io/octocraft/jobs/7001",
+                location: { name: "Remote - APAC" },
+                content: "<p>Build distributed systems in C# and .NET with TypeScript. BS or equivalent practical experience.</p>",
+              },
+              {
+                id: 7002,
+                title: "Senior C# .NET Software Engineer (US)",
+                absolute_url: "https://boards.greenhouse.io/octocraft/jobs/7002",
+                location: { name: "Remote - US Only" },
+                content: "<p>Build systems in C# and .NET.</p>",
+              },
+            ],
+          }),
+        };
+      }
+      if (url === "https://api.eu.lever.co/v0/postings/euro-automation?mode=json&limit=40") {
+        return {
+          url,
+          status: 200,
+          headers: {},
+          text: JSON.stringify([
+            {
+              id: "lev-1",
+              text: "Industrial C# Automation Engineer",
+              hostedUrl: "https://jobs.eu.lever.co/euro-automation/lev-1",
+              workplaceType: "onsite",
+              categories: { location: "Shanghai, China" },
+              descriptionPlain: "Develop C# equipment control software in Shanghai. No degree gate; practical experience valued.",
+            },
+          ]),
+        };
+      }
+      if (url === "https://api.ashbyhq.com/posting-api/job-board/tinycloud?includeCompensation=true") {
+        return {
+          url,
+          status: 200,
+          headers: {},
+          text: JSON.stringify({
+            jobs: [
+              {
+                id: "ash-1",
+                title: "Full Stack Engineer",
+                isListed: true,
+                isRemote: true,
+                location: "Remote (Global)",
+                jobUrl: "https://jobs.ashbyhq.com/tinycloud/ash-1",
+                descriptionPlain: "Build developer tools with TypeScript and C# integrations.",
+              },
+            ],
+          }),
+        };
+      }
+      if (url.startsWith("https://api.smartrecruiters.com/v1/companies/HiddenChamp/postings?")) {
+        return {
+          url,
+          status: 200,
+          headers: {},
+          text: JSON.stringify({
+            content: [{ id: "744000999888777", name: "Automation Software Engineer", location: { country: "cn", city: "Shanghai" } }],
+          }),
+        };
+      }
+      if (url === "https://api.smartrecruiters.com/v1/companies/HiddenChamp/postings/744000999888777") {
+        return {
+          url,
+          status: 200,
+          headers: {},
+          text: JSON.stringify({
+            id: "744000999888777",
+            name: "Automation Software Engineer",
+            active: true,
+            visibility: "PUBLIC",
+            company: { identifier: "HiddenChamp", name: "HiddenChamp" },
+            postingUrl: "https://jobs.smartrecruiters.com/HiddenChamp/744000999888777-automation-software-engineer",
+            location: { city: "Shanghai", country: "CN", fullLocation: "Shanghai, China" },
+            jobAd: {
+              sections: {
+                jobDescription: { text: "<p>Develop control systems using C# and .NET.</p>" },
+                qualifications: { text: "<p>3+ years C# experience. Bachelor degree preferred.</p>" },
+              },
+            },
+          }),
+        };
+      }
+      return { url, status: 200, headers: {}, text: JSON.stringify({ jobs: [], content: [] }) };
+    },
+  };
+
+  const scanned = await discoverBoutiqueAtsJobs(
+    { role: "Software Engineer", skills: ["C#", ".NET"], secondarySkills: ["TypeScript"], region: "上海", preferBoutiqueEmployer: true, avoidStrictDegree: true },
+    { ...run, registeredSources: [customEuLever!, customAshby!, customSr!] },
+  );
+
+  assert.equal(scanned.status, "partial");
+  const urls = scanned.candidates.map(item => item.url);
+  assert.ok(urls.includes("https://boards.greenhouse.io/octocraft/jobs/7001"), "Dynamically discovered Greenhouse APAC remote role is surfaced");
+  assert.ok(!urls.includes("https://boards.greenhouse.io/octocraft/jobs/7002"), "US-only remote role is excluded when searching Shanghai");
+  assert.ok(urls.includes("https://jobs.eu.lever.co/euro-automation/lev-1"), "User-registered EU Lever Shanghai role is surfaced");
+  assert.ok(urls.includes("https://jobs.ashbyhq.com/tinycloud/ash-1"), "User-registered Ashby Global Remote role is surfaced");
+  assert.ok(urls.includes("https://jobs.smartrecruiters.com/HiddenChamp/744000999888777-automation-software-engineer"), "User-registered SmartRecruiters Shanghai role is surfaced");
+  const ghMatch = scanned.candidates.find(c => c.jobId === "7001")!;
+  assert.equal(ghMatch.educationGate, "friendly");
+  assert.equal(ghMatch.companyScale, "boutique");
+});

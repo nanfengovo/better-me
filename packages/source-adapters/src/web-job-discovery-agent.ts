@@ -230,11 +230,17 @@ function searchPlan(input: DiscoverOfficialJobsInput, state: WebJobDiscoveryStat
   for (const visited of state.visited) {
     const url = new URL(visited);
     if (url.origin !== directoryOrigin && !successfulHosts.has(url.hostname) && !workdayBoard(visited)
-      && !/(?:^|\.)(?:greenhouse\.io|lever\.co|ashbyhq\.com|smartrecruiters\.com|workable\.com)$/.test(url.hostname))
+      && !/(?:^|\.)(?:greenhouse\.io|lever\.co|ashbyhq\.com|smartrecruiters\.com|workable\.com|personio\.de|personio\.com|recruitee\.com|teamtailor\.com|bamboohr\.com)$/.test(url.hostname))
       counts.set(url.hostname, (counts.get(url.hostname) ?? 0) + 1);
   }
   const excluded = [...counts].filter(([, count]) => count >= 3).sort((a,b) => b[1] - a[1]).slice(0, 4).map(([host]) => "-site:" + host);
   const plans = titles.flatMap(role => terms.flatMap(skill => [
+    ...(input.preferBoutiqueEmployer ? [
+      [skill, role, place, "site:boards.greenhouse.io"],
+      [skill, role, place, "site:jobs.lever.co OR site:jobs.ashbyhq.com"],
+      [skill, role, place, "site:jobs.personio.de OR site:recruitee.com OR site:teamtailor.com"],
+      [role, skill, place, "GmbH OR European R&D center careers"],
+    ] : []),
     [skill, role, place, "careers job openings"], [role, skill, input.region, "招聘 职位 官网"],
     [role, skill, place, input.preferForeignEmployer ? "international company official careers" : "careers apply online"],
   ].map(parts => [...parts, ...excluded].filter(Boolean).join(" ").slice(0, 500))));
@@ -298,7 +304,8 @@ function linkedCareers(lead: Lead, links: Link[], input: DiscoverOfficialJobsInp
   const origin = new URL(lead.url).origin;
   return links.filter(link => link.url !== lead.url && (careerWords.test(link.label + " " + new URL(link.url).pathname)
     || new URL(link.url).origin === origin && /sitemap.*\.xml$/i.test(new URL(link.url).pathname))
-    && (new URL(link.url).origin === origin || !!workdayBoard(link.url) || /^(?:boards\.greenhouse\.io|job-boards\.greenhouse\.io|jobs\.lever\.co|jobs\.ashbyhq\.com|jobs\.smartrecruiters\.com)$/.test(new URL(link.url).hostname)
+    && (new URL(link.url).origin === origin || !!workdayBoard(link.url) || /^(?:boards\.greenhouse\.io|job-boards\.greenhouse\.io|jobs\.lever\.co|jobs\.eu\.lever\.co|jobs\.ashbyhq\.com|apply\.workable\.com|jobs\.smartrecruiters\.com)$/.test(new URL(link.url).hostname)
+      || /\.(?:jobs\.personio\.(?:de|com)|recruitee\.com|teamtailor\.com|bamboohr\.com)$/.test(new URL(link.url).hostname)
       || /^(?:careers?|jobs?|招聘|职位|查看.*岗位|join us)$/i.test(link.label)))
     .map(link => ({ ...link, depth: lead.depth + 1, priority: priority(link.label, input) + 8, evidenceUrl: lead.evidenceUrl ?? lead.url }))
     .sort((a,b) => b.priority - a.priority).slice(0, 24);

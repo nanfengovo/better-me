@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { ToolError, type SourceDefinition } from '@better-me/opportunities';
 import type { SourceAdapterContext } from '../src/contracts.js';
-import { createControlledSourceTransport, createGoogleDohResolver, isPublicAddress, SourceTransportError, type PinnedResponse, type PinnedSendRequest } from '../src/transport.js';
+import { createAutoDnsResolver, createControlledSourceTransport, createGoogleDohResolver, isFakeIpAddress, isPublicAddress, SourceTransportError, type PinnedResponse, type PinnedSendRequest } from '../src/transport.js';
 
 function source(overrides: Partial<SourceDefinition['endpointPolicy']> = {}): SourceDefinition {
   return {
@@ -289,4 +289,58 @@ test('production proxy sender retries second approved DNS address on pre-header 
     timedOutSocket.request({ source: source(), context: context().value, url: 'https://careers.example.com/jobs' }),
     (error: unknown) => error instanceof SourceTransportError && error.code === 'timeout',
   );
+});
+
+test('auto DNS resolver falls back to Google DoH only on Fake-IP answers and preserves private-IP blocking', async () => {
+  assert.equal(isFakeIpAddress('198.18.0.44'), true);
+  assert.equal(isFakeIpAddress('198.19.255.1'), true);
+  assert.equal(isFakeIpAddress('127.0.0.1'), false);
+  assert.equal(isFakeIpAddress('10.0.0.1'), false);
+  assert.equal(isFakeIpAddress('104.16.148.37'), false);
+
+  let dohCalls = 0;
+  let dohProxySeen: string | undefined;
+  const fakeIpAuto = createAutoDnsResolver({
+    systemResolve: async () => [{ address: '198.18.0.44', family: 4 }],
+    resolveProxy: () => ({ url: 'http://127.0.0.1:7890' }),
+    send: async (input) => {
+      dohCalls++;
+      dohProxySeen = input.proxyUrl?.toString();
+      return response(200, [JSON.stringify({ Status: 0, Answer: [{ type: 1, data: '104.16.148.37' }] })]).value;
+    },
+  });
+  const transport = createControlledSourceTransport({
+    resolve: fakeIpAuto,
+    send: async (input) => {
+      assert.equal(input.address.address, '104.16.148.37');
+      return response(200, ['ok-via-doh']).value;
+    },
+  });
+  const ok = await transport.request({ source: source(), context: context().value, url: 'https://careers.example.com/jobs' });
+  assert.equal(ok.text, 'ok-via-doh');
+  assert.equal(dohCalls, 1);
+  assert.equal(dohProxySeen, 'http://127.0.0.1:7890/');
+
+  // Public OS DNS returns directly without calling DoH.
+  let publicDohCalls = 0;
+  const directAuto = createAutoDnsResolver({
+    systemResolve: async () => [{ address: '93.184.216.34', family: 4 }],
+    dohResolve: async () => { publicDohCalls++; return [{ address: '1.1.1.1', family: 4 }]; },
+  });
+  const directTransport = createControlledSourceTransport({ resolve: directAuto, send: async () => response(200, ['direct-ok']).value });
+  assert.equal((await directTransport.request({ source: source(), context: context().value, url: 'https://careers.example.com/jobs' })).text, 'direct-ok');
+  assert.equal(publicDohCalls, 0);
+
+  // Private/loopback OS DNS must NEVER fall back to DoH and remains blocked.
+  let privateDohCalls = 0;
+  const privateAuto = createAutoDnsResolver({
+    systemResolve: async () => [{ address: '127.0.0.1', family: 4 }],
+    dohResolve: async () => { privateDohCalls++; return [{ address: '1.1.1.1', family: 4 }]; },
+  });
+  const privateTransport = createControlledSourceTransport({ resolve: privateAuto, send: async () => response(200, ['never']).value });
+  await assert.rejects(
+    privateTransport.request({ source: source(), context: context().value, url: 'https://careers.example.com/jobs' }),
+    (error: unknown) => error instanceof SourceTransportError && error.code === 'unsafe-endpoint',
+  );
+  assert.equal(privateDohCalls, 0);
 });

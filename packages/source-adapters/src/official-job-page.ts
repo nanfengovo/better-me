@@ -60,7 +60,12 @@ function atsTenant(url: URL): string | undefined {
   if (board && url.pathname.includes("/" + board.site + "/job/")) return board.tenant;
   if (["boards.greenhouse.io", "job-boards.greenhouse.io"].includes(url.hostname) && path[1] === "jobs" && /^\d+$/.test(path[2] ?? "")) return path[0];
   if (["jobs.lever.co", "jobs.eu.lever.co", "jobs.ashbyhq.com"].includes(url.hostname) && /^[\da-f-]{36}$/i.test(path[1] ?? "")) return path[0];
+  if (url.hostname === "apply.workable.com" && path[1] === "j" && /^[A-Za-z0-9]{6,24}$/.test(path[2] ?? "")) return path[0];
   if (url.hostname === "jobs.smartrecruiters.com" && /^\d{6,}(?:-|$)/.test(path[1] ?? "")) return path[0];
+  if (/^[a-z\d-]+\.jobs\.personio\.(?:de|com)$/.test(url.hostname) && path[0] === "job" && /^\d+$/.test(path[1] ?? "")) return url.hostname.split(".")[0];
+  if (/^[a-z\d-]+\.recruitee\.com$/.test(url.hostname) && path[0] === "o" && Boolean(path[1])) return url.hostname.split(".")[0];
+  if (/^[a-z\d-]+\.bamboohr\.com$/.test(url.hostname) && (path[0] === "careers" || path[0] === "jobs") && Boolean(path[1])) return url.hostname.split(".")[0];
+  if (/^[a-z\d-]+\.teamtailor\.com$/.test(url.hostname) && path[0] === "jobs" && /^\d+/.test(path[1] ?? "")) return url.hostname.split(".")[0];
   if (/^[a-z\d-]+\.wd\d+\.myworkdayjobs\.com$/.test(url.hostname) && path.includes("job")) return url.hostname.split(".")[0];
   return undefined;
 }
@@ -68,8 +73,13 @@ function atsPostingId(url: URL): string | undefined {
   const [, posting, id] = url.pathname.split("/").filter(Boolean);
   const tenant = atsTenant(url);
   if (tenant && ["boards.greenhouse.io", "job-boards.greenhouse.io"].includes(url.hostname)) return id;
+  if (tenant && url.hostname === "apply.workable.com") return id;
   if (tenant && ["jobs.lever.co", "jobs.eu.lever.co", "jobs.ashbyhq.com"].includes(url.hostname)) return posting;
   if (tenant && url.hostname === "jobs.smartrecruiters.com") return posting?.match(/^\d{6,}/)?.[0];
+  if (tenant && /^[a-z\d-]+\.jobs\.personio\.(?:de|com)$/.test(url.hostname)) return posting;
+  if (tenant && /^[a-z\d-]+\.recruitee\.com$/.test(url.hostname)) return posting;
+  if (tenant && /^[a-z\d-]+\.bamboohr\.com$/.test(url.hostname)) return posting;
+  if (tenant && /^[a-z\d-]+\.teamtailor\.com$/.test(url.hostname)) return posting?.match(/^\d+/)?.[0];
   if (url.hostname === "careers.tencent.com" && url.pathname === "/jobdesc.html") {
     const ids = url.searchParams.getAll("postId");
     if (ids.length === 1 && ids[0] && /^[a-zA-Z0-9_-]{1,100}$/.test(ids[0])) return ids[0];

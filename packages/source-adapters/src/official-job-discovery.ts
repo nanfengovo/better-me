@@ -43,16 +43,36 @@ function resultUrl(value: string): URL | undefined {
   for (const key of Array.from(url.searchParams.keys())) if (/^utm_|^gclid$|^fbclid$/i.test(key)) url.searchParams.delete(key);
   return url;
 }
+export function isBoutiqueAtsHost(hostname: string): boolean {
+  const host = hostname.toLowerCase();
+  return /^(?:boards\.greenhouse\.io|job-boards\.greenhouse\.io|jobs\.lever\.co|jobs\.eu\.lever\.co|jobs\.ashbyhq\.com|apply\.workable\.com|jobs\.workable\.com)$/.test(host)
+    || /\.(?:jobs\.personio\.(?:de|com)|recruitee\.com|teamtailor\.com|bamboohr\.com)$/.test(host);
+}
+function isEnterpriseAtsHost(hostname: string): boolean {
+  const host = hostname.toLowerCase();
+  return /\.myworkdayjobs\.com$/.test(host) || host === "apply.careers.microsoft.com" || host === "careers.microsoft.com";
+}
 function buildQueries(input: DiscoverOfficialJobsInput): string[] {
   const role = input.role || undefined, primary = input.skills[0], secondary = input.secondarySkills?.[0];
   const join = (parts: Array<string | undefined>) => parts.filter(Boolean).join(" ").slice(0, 500);
   const place = discoveryRegion(input.region).english ?? input.region;
   const aliases = officialQuerySkills(input);
   const searchSkill = aliases.find(term => term === ".NET") ?? primary ?? role;
+  if (input.preferBoutiqueEmployer) {
+    return [...new Set([
+      join([searchSkill, place, "site:boards.greenhouse.io"]),
+      join([searchSkill, place, "site:jobs.lever.co"]),
+      join([searchSkill, place, "site:jobs.ashbyhq.com"]),
+      join([searchSkill, place, "site:jobs.personio.de OR site:recruitee.com OR site:teamtailor.com"]),
+      join([primary ?? role, place, "GmbH OR European OR R&D center careers jobs"]),
+      join([role, primary, input.region, input.avoidStrictDegree ? "equivalent experience OR 能力优先" : undefined, "外企 研发 招聘"]),
+    ])];
+  }
   return [...new Set([
     join([role, primary, input.region, "careers jobs 招聘"]),
     join([primary ?? role, input.region, input.preferForeignEmployer ? "multinational" : undefined, "job description responsibilities careers"]),
     join([role, input.skills[1] ?? secondary, input.region, input.preferLowTravel ? "travel" : undefined, "招聘 职位描述"]),
+    join([searchSkill, place, "site:boards.greenhouse.io OR site:jobs.lever.co OR site:jobs.ashbyhq.com"]),
     join([searchSkill, place, "site:jobs.smartrecruiters.com"]),
     join([searchSkill, place, "site:myworkdayjobs.com"]),
     join([primary ?? role, place, "developer careers apply"]),
@@ -60,11 +80,21 @@ function buildQueries(input: DiscoverOfficialJobsInput): string[] {
 }
 export function rankOfficialJob(candidate: OfficialJobDiscoveryCandidate, input: DiscoverOfficialJobsInput): number {
   const primaryHits = candidate.matchedSkills.filter(skill => input.skills.includes(skill)).length;
+  let host = "";
+  try { host = new URL(candidate.url).hostname; } catch { /* ignore malformed */ }
+  const boutiqueScore = input.preferBoutiqueEmployer
+    ? (candidate.companyScale === "boutique" ? 75 : candidate.companyScale === "enterprise" ? -90 : 0)
+      + (host && isBoutiqueAtsHost(host) ? 40 : host && isEnterpriseAtsHost(host) ? -60 : 0)
+    : 0;
+  const degreeScore = input.avoidStrictDegree
+    ? ({ friendly: 65, "not-mentioned": 40, flexible: 10, unknown: 0, strict: -120 }[candidate.educationGate ?? "unknown"])
+    : 0;
   return (candidate.verification === "official-detail" ? 10000 : 0)
     + (candidate.availability === "open" ? 100 : 0)
     + (input.region && candidate.location && includesSearchText(candidate.location, input.region) ? 200 : 0)
     + (input.preferLowTravel ? ({ "not-required": 45, "low-frequency": 15, mentioned: 0, unknown: 0, required: -45 }[candidate.travel]) : 0)
     + (input.preferForeignEmployer && (candidate.employerNature === "foreign-disclosed" || candidate.employerGroup) ? 50 : 0)
+    + boutiqueScore + degreeScore
     + 20 * primaryHits + candidate.matchedSkills.length;
 }
 

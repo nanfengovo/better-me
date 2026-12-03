@@ -1,4 +1,4 @@
-import type { FactBase, Experience, FactClaim } from "../schema/fact.js";
+import type { FactBase, Experience, FactClaim, FactOwnership } from "../schema/fact.js";
 import { getResumeLayout, getResumeSectionOrder, isResumeProfileVisible, isResumeSectionVisible, type ResumeView, type ResumeLayout, type ResumeSectionId, type TextStyleRange } from "../schema/resume.js";
 import { pickLocale, type Locale } from "../schema/locale.js";
 
@@ -7,6 +7,7 @@ export type ProjectedClaim = {
   kind: FactClaim["kind"];
   text: string;
   metric?: FactClaim["metric"];
+  ownership?: FactOwnership;
   tags: string[];
 };
 
@@ -19,6 +20,7 @@ export type ProjectedExperience = {
   end: string | null;
   projectName?: string;
   url?: string;
+  ownership?: FactOwnership;
   techStack: string[];
   claims: ProjectedClaim[];
 };
@@ -125,6 +127,7 @@ export function projectResume(
           kind: c.kind,
           text: pickLocale(c.text, locale),
           metric: c.metric,
+          ...(c.ownership ?? exp.ownership ? { ownership: c.ownership ?? exp.ownership } : {}),
           tags: c.tags,
         }));
 
@@ -139,6 +142,7 @@ export function projectResume(
           ? pickLocale(exp.projectName, locale)
           : undefined,
         url: exp.url,
+        ...(exp.ownership ? { ownership: exp.ownership } : {}),
         techStack: exp.techStack,
         claims,
       };

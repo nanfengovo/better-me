@@ -237,19 +237,76 @@ async function awaitReceipt(pending: Promise<ToolResult>, context: TrustedToolCo
   }
 }
 
+const immutableToolOutputs = new WeakSet<object>();
+const immutableValidatedJson = new WeakMap<object, { text: string; bytes: number; utf8?: Uint8Array }>();
+const utf8ByteEncoder = new TextEncoder();
+
+function deepFreezeValue(value: object, seen = new Set<object>()): void {
+  if (Object.isFrozen(value) || seen.has(value)) return;
+  seen.add(value);
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i++) {
+      const child = value[i] as unknown;
+      if (child && typeof child === "object") deepFreezeValue(child, seen);
+    }
+  } else {
+    const keys = Object.keys(value);
+    const record = value as Record<string, unknown>;
+    for (let i = 0; i < keys.length; i++) {
+      const child = record[keys[i]!];
+      if (child && typeof child === "object") deepFreezeValue(child, seen);
+    }
+  }
+  Object.freeze(value);
+}
+
+/** Deep-freeze a read-only tool output so repeated executions returning the same
+ * immutable object can reuse its validated JSON serialization safely. */
+export function markImmutableToolOutput<T extends object>(value: T, options?: { prevalidatedSchema?: z.ZodTypeAny }): T {
+  if (!immutableToolOutputs.has(value)) {
+    deepFreezeValue(value);
+    immutableToolOutputs.add(value);
+  }
+  if (options?.prevalidatedSchema && !immutableValidatedJson.has(value)) {
+    const text = JSON.stringify(value);
+    const bytes = utf8ByteEncoder.encode(text).byteLength;
+    immutableValidatedJson.set(value, { text, bytes });
+  }
+  return value;
+}
+
+export function isImmutableToolOutput(value: unknown): value is object {
+  return Boolean(value && typeof value === "object" && immutableToolOutputs.has(value));
+}
+
 /** Shared runtime for HTTP, UI and future Agent wrappers; it never performs network or storage itself. */
 export function createToolRegistry(definitions: readonly ToolDefinition<any, any>[]) {
   const tools = new Map<string, ToolDefinition<any, any>>();
+  const serializedOutputCache = new Map<string, WeakMap<object, { text: string; bytes: number; utf8?: Uint8Array }>>();
   const receipts = new Map<string, { signature: string; pending: Promise<ToolResult> }>();
   for (const raw of definitions) {
     const tool = defineTool(raw);
     if (tools.has(tool.name)) throw new ToolError("invalid-input");
     tools.set(tool.name, tool);
+    serializedOutputCache.set(tool.name, new WeakMap());
   }
 
-  type ExecutionOutcome = { result: ToolResult; serializedJson?: string };
+  type ExecutionOutcome = {
+    result: ToolResult;
+    serializedJson?: string;
+    serializedBytes?: Uint8Array;
+    matchedSnapshotHit?: { snapshotId: string; prefix: Uint8Array };
+  };
 
-  async function executeInternal(name: string, input: unknown, context: TrustedToolContext, wantSerialized: boolean): Promise<ExecutionOutcome> {
+  const SNAPSHOT_VALUE_HEAD = utf8ByteEncoder.encode('{"protocol":"better-me/atlas-browse-v1","kind":"view","snapshot":"');
+
+  async function executeInternal(
+    name: string,
+    input: unknown,
+    context: TrustedToolContext,
+    mode: "object" | "string" | "bytes",
+    knownSnapshots?: readonly string[],
+  ): Promise<ExecutionOutcome> {
     let requestId = "invalid-context";
     try {
       const trusted = CONTEXT_SCHEMA.safeParse({
@@ -294,6 +351,7 @@ export function createToolRegistry(definitions: readonly ToolDefinition<any, any
       if (receiptKey && !receipts.has(receiptKey) && receipts.size >= 10_000) throw new ToolError("budget-exceeded");
 
       let directSerializedValue: string | undefined;
+      let directSerializedEntry: { text: string; bytes: number; utf8?: Uint8Array } | undefined;
       const run = async (): Promise<ToolResult> => {
         const controller = new AbortController();
         let abortCode: "cancelled" | "timeout" = "cancelled";
@@ -332,16 +390,40 @@ export function createToolRegistry(definitions: readonly ToolDefinition<any, any
             const output: unknown = recoveryOf ? await tool.recoverInterrupted!(parsed.data, handlerContext) : await tool.execute(parsed.data, handlerContext);
             if (recoveryOf && output === undefined) throw new ToolError(recoveryOf.error.code);
             check();
-            // Validate before and after parsing: coercions must not conceal an unserializable service result.
-            validateJsonValue(output, "invalid-output", trusted.data.budget.bytes - bytes);
-            const validated = await tool.outputSchema.safeParseAsync(output);
-            if (!validated.success) throw new ToolError("invalid-output");
-            check();
-            const { text: serialized, bytes: serializedBytes } = jsonText(validated.data, "invalid-output", trusted.data.budget.bytes - bytes, false);
+            const toolCache = !mutating ? serializedOutputCache.get(tool.name) : undefined;
+            const cachedOutput = toolCache && isImmutableToolOutput(output)
+              ? (toolCache.get(output) ?? (immutableValidatedJson.has(output) ? (() => {
+                  const pre = immutableValidatedJson.get(output)!;
+                  toolCache.set(output, pre);
+                  return pre;
+                })() : undefined))
+              : undefined;
+            let serialized: string;
+            let serializedBytes: number;
+            let cacheEntry = cachedOutput;
+            if (cacheEntry) {
+              if (cacheEntry.bytes > trusted.data.budget.bytes - bytes) throw new ToolError("budget-exceeded");
+              serialized = cacheEntry.text;
+              serializedBytes = cacheEntry.bytes;
+            } else {
+              // Validate before and after parsing: coercions must not conceal an unserializable service result.
+              validateJsonValue(output, "invalid-output", trusted.data.budget.bytes - bytes);
+              const validated = await tool.outputSchema.safeParseAsync(output);
+              if (!validated.success) throw new ToolError("invalid-output");
+              check();
+              const encoded = jsonText(validated.data, "invalid-output", trusted.data.budget.bytes - bytes, false);
+              serialized = encoded.text;
+              serializedBytes = encoded.bytes;
+              if (toolCache && isImmutableToolOutput(output)) {
+                cacheEntry = { text: serialized, bytes: serializedBytes };
+                toolCache.set(output, cacheEntry);
+              }
+            }
             consume("bytes", serializedBytes);
-            if (wantSerialized && !receiptKey) {
+            if (mode !== "object" && !receiptKey) {
               check();
               directSerializedValue = serialized;
+              directSerializedEntry = cacheEntry;
               return undefined;
             }
             const detached: unknown = JSON.parse(serialized);
@@ -366,7 +448,32 @@ export function createToolRegistry(definitions: readonly ToolDefinition<any, any
       }
       const resolved = await pending;
       if (Date.now() >= deadline) throw new ToolError("timeout");
-      if (wantSerialized && !receiptKey && resolved.ok && directSerializedValue !== undefined) {
+      if (mode === "bytes" && !receiptKey && resolved.ok && directSerializedValue !== undefined) {
+        const valueBytes = directSerializedEntry
+          ? (directSerializedEntry.utf8 ??= utf8ByteEncoder.encode(directSerializedEntry.text))
+          : utf8ByteEncoder.encode(directSerializedValue);
+        if (knownSnapshots?.length && valueBytes.byteLength > SNAPSHOT_VALUE_HEAD.byteLength + 33) {
+          let headMatches = true;
+          for (let i = 0; i < SNAPSHOT_VALUE_HEAD.byteLength; i++) {
+            if (valueBytes[i] !== SNAPSHOT_VALUE_HEAD[i]) { headMatches = false; break; }
+          }
+          if (headMatches && valueBytes[SNAPSHOT_VALUE_HEAD.byteLength + 32] === 34) {
+            let snapshotId = "";
+            for (let i = 0; i < 32; i++) snapshotId += String.fromCharCode(valueBytes[SNAPSHOT_VALUE_HEAD.byteLength + i]!);
+            if (knownSnapshots.includes(snapshotId)) {
+              const prefix = utf8ByteEncoder.encode(`{"ok":true,"requestId":${JSON.stringify(requestId)}`);
+              return { result: resolved, matchedSnapshotHit: { snapshotId, prefix } };
+            }
+          }
+        }
+        const prefix = utf8ByteEncoder.encode(`{"ok":true,"requestId":${JSON.stringify(requestId)},"value":`);
+        const combined = new Uint8Array(prefix.byteLength + valueBytes.byteLength + 1);
+        combined.set(prefix, 0);
+        combined.set(valueBytes, prefix.byteLength);
+        combined[combined.byteLength - 1] = 0x7d;
+        return { result: resolved, serializedBytes: combined };
+      }
+      if (mode === "string" && !receiptKey && resolved.ok && directSerializedValue !== undefined) {
         return { result: resolved, serializedJson: `{"ok":true,"requestId":${JSON.stringify(requestId)},"value":${directSerializedValue}}` };
       }
       // Read-only tools are never stored in `receipts` and `resolved.value` was freshly JSON.parsed.
@@ -378,13 +485,35 @@ export function createToolRegistry(definitions: readonly ToolDefinition<any, any
   }
 
   async function execute<O = unknown>(name: string, input: unknown, context: TrustedToolContext): Promise<ToolResult<O>> {
-    const outcome = await executeInternal(name, input, context, false);
+    const outcome = await executeInternal(name, input, context, "object");
     return outcome.result as ToolResult<O>;
   }
 
   async function executeSerialized(name: string, input: unknown, context: TrustedToolContext): Promise<{ ok: boolean; errorCode?: ToolErrorCode; json: string }> {
-    const outcome = await executeInternal(name, input, context, true);
+    const outcome = await executeInternal(name, input, context, "string");
     const json = outcome.serializedJson ?? JSON.stringify(outcome.result);
+    return {
+      ok: outcome.result.ok,
+      ...(!outcome.result.ok ? { errorCode: outcome.result.error.code } : {}),
+      json,
+    };
+  }
+
+  async function executeSerializedBytes(
+    name: string,
+    input: unknown,
+    context: TrustedToolContext,
+    options?: { knownBrowseSnapshots?: readonly string[] },
+  ): Promise<{ ok: boolean; errorCode?: ToolErrorCode; browseViewHit?: { snapshotId: string; prefix: Uint8Array }; json: Uint8Array }> {
+    const outcome = await executeInternal(name, input, context, "bytes", options?.knownBrowseSnapshots);
+    if (outcome.matchedSnapshotHit) {
+      return {
+        ok: true,
+        browseViewHit: outcome.matchedSnapshotHit,
+        json: new Uint8Array(0),
+      };
+    }
+    const json = outcome.serializedBytes ?? utf8ByteEncoder.encode(outcome.serializedJson ?? JSON.stringify(outcome.result));
     return {
       ok: outcome.result.ok,
       ...(!outcome.result.ok ? { errorCode: outcome.result.error.code } : {}),
@@ -396,5 +525,6 @@ export function createToolRegistry(definitions: readonly ToolDefinition<any, any
     list: () => [...tools.values()].map(({ name, version, description, inputSchema, outputSchema, effect }) => ({ name, version, description, inputSchema, outputSchema, effect })),
     execute,
     executeSerialized,
+    executeSerializedBytes,
   });
 }

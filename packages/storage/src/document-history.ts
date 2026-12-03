@@ -92,11 +92,67 @@ function mergePersonalStatements(
 
 const VersionSchema = z.object({ id: z.string().min(1), createdAt: z.string().datetime(), label: z.string(), kind: z.enum(["automatic", "checkpoint", "restore", "import"]), coalesceStartedAt: z.string().datetime().optional(), document: DocumentSchema });
 
+function containsNaNNumber(value: unknown): boolean {
+  if (typeof value === "number") return Number.isNaN(value);
+  if (!value || typeof value !== "object") return false;
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i++) {
+      if (containsNaNNumber(value[i])) return true;
+    }
+    return false;
+  }
+  const record = value as Record<string, unknown>;
+  const keys = Object.keys(record);
+  for (let i = 0; i < keys.length; i++) {
+    if (containsNaNNumber(record[keys[i]!])) return true;
+  }
+  return false;
+}
+
 function encodeDraft(value: unknown): string {
+  if (!containsNaNNumber(value)) return JSON.stringify(value);
   return JSON.stringify(value, (_key, item) => typeof item === "number" && Number.isNaN(item) ? { $betterMeNumber: "NaN" } : item);
 }
 function decodeDraft(raw: string): unknown {
+  if (!raw.includes('"$betterMeNumber"')) return JSON.parse(raw);
   return JSON.parse(raw, (_key, item) => item && typeof item === "object" && !Array.isArray(item) && Object.keys(item).length === 1 && item.$betterMeNumber === "NaN" ? Number.NaN : item);
+}
+
+function stripTimestampsForFingerprint(value: unknown): unknown {
+  if (!value || typeof value !== "object") return value;
+  if (Array.isArray(value)) {
+    let changed = false;
+    const next = new Array<unknown>(value.length);
+    for (let i = 0; i < value.length; i++) {
+      const item = value[i];
+      const stripped = stripTimestampsForFingerprint(item);
+      next[i] = stripped;
+      if (stripped !== item) changed = true;
+    }
+    return changed ? next : value;
+  }
+  const record = value as Record<string, unknown>;
+  const keys = Object.keys(record);
+  let out: Record<string, unknown> | undefined;
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i]!;
+    if (key === "updatedAt" || key === "createdAt") {
+      if (!out) {
+        out = {};
+        for (let j = 0; j < i; j++) { const pk = keys[j]!; out[pk] = record[pk]; }
+      }
+      continue;
+    }
+    const item = record[key];
+    const stripped = item && typeof item === "object" ? stripTimestampsForFingerprint(item) : item;
+    if (out) out[key] = stripped;
+    else if (stripped !== item) {
+      out = {};
+      for (let j = 0; j < i; j++) { const pk = keys[j]!; out[pk] = record[pk]; }
+      out[key] = stripped;
+    }
+  }
+  return out ?? value;
 }
 
 function clone<T>(value: T): T { return structuredClone(value); }
@@ -107,7 +163,7 @@ function storageError(error: unknown): string {
 }
 /** Timestamps do not create noise in history. API configuration is never included. */
 export function documentFingerprint(document: BetterMeDocument): string {
-  return JSON.stringify(document, (key, value) => key === "updatedAt" || key === "createdAt" ? undefined : value);
+  return JSON.stringify(stripTimestampsForFingerprint(document));
 }
 
 function isConnectionClosingError(error: unknown): boolean {

@@ -64,9 +64,10 @@ export async function discoverSmartRecruitersJobs(input: DiscoverOfficialJobsInp
     return list(url);
   });
   if (!loaded) return { ...result, status: "provider-unavailable", warnings: ["SmartRecruiters 跨企业公开搜索暂时不可用。"] };
-  const titleScore = (job: Listing) => discoveryRoleScore(job.name, input) + (skills.some(skill => includesSearchText(job.name, skill)) ? 16 : 0);
+  const titleScore = (job: Listing) => discoveryRoleScore(job.name, input) + (skills.some(skill => includesSearchText(job.name, skill)) ? 16 : 0)
+    + (input.preferBoutiqueEmployer && describeJobPreferences("", job.company.name).companyScale === "enterprise" ? -12 : 0);
   const indexed = publicLists.flat().sort((a, b) => titleScore(b) - titleScore(a));
-  const tenants = [...new Set(indexed.map(job => job.company.identifier))].slice(0, 8);
+  const tenants = [...new Set(indexed.map(job => job.company.identifier))].slice(0, input.preferBoutiqueEmployer ? 14 : 8);
   const scoped = await mapDiscoveryItems(tenants.flatMap(tenant => tenantTerms.map(term => ({ tenant, term }))), 5, ({ tenant, term }) => {
     const url = new URL(tenant + "/postings", api);
     url.searchParams.set("q", term);

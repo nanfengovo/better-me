@@ -9,8 +9,12 @@ export const CurrencyCodeSchema = z.string().regex(/^[A-Z]{3}$/);
 export const VerificationSchema = z.enum(["verified", "unverified", "conflicting", "unknown"]);
 export type Verification = z.infer<typeof VerificationSchema>;
 
+const MAX_VALID_HTTP_URL_CACHE = 32_768;
+const validHttpUrlCache = new Set<string>();
+
 /** Syntax validation only; an executor must separately enforce DNS/redirect/endpoint policy. */
 export const HttpUrlSchema = z.string().min(1).max(4096).refine((value) => {
+  if (validHttpUrlCache.has(value)) return true;
   if (value !== value.trim()) return false;
   for (let index = 0; index < value.length; index++) {
     const code = value.charCodeAt(index);
@@ -18,8 +22,13 @@ export const HttpUrlSchema = z.string().min(1).max(4096).refine((value) => {
   }
   try {
     const url = new URL(value);
-    return (url.protocol === "https:" || url.protocol === "http:") &&
+    const ok = (url.protocol === "https:" || url.protocol === "http:") &&
       Boolean(url.hostname) && !url.username && !url.password;
+    if (ok) {
+      if (validHttpUrlCache.size >= MAX_VALID_HTTP_URL_CACHE) validHttpUrlCache.clear();
+      validHttpUrlCache.add(value);
+    }
+    return ok;
   } catch {
     return false;
   }
@@ -31,7 +40,21 @@ export const DomainSchema = z.string().min(1).max(253).refine((value) =>
 
 function uniqueArray<T extends z.ZodType<string>>(schema: T, max: number) {
   return z.array(schema).max(max).superRefine((values, context) => {
-    if (values.length > 1 && new Set(values).size !== values.length) {
+    const len = values.length;
+    if (len <= 1) return;
+    if (len === 2) {
+      if (values[0] === values[1]) {
+        context.addIssue({ code: z.ZodIssueCode.custom, message: "Duplicate array values are not allowed." });
+      }
+      return;
+    }
+    if (len === 3) {
+      if (values[0] === values[1] || values[0] === values[2] || values[1] === values[2]) {
+        context.addIssue({ code: z.ZodIssueCode.custom, message: "Duplicate array values are not allowed." });
+      }
+      return;
+    }
+    if (new Set(values).size !== len) {
       context.addIssue({ code: z.ZodIssueCode.custom, message: "Duplicate array values are not allowed." });
     }
   });
@@ -415,47 +438,92 @@ export function validateAtlasDatasetReferences(dataset: AtlasDataset): DatasetRe
     sources: new Set(), companies: new Set(), jobs: new Set(), locations: new Set(),
     compensations: new Set(), listings: new Set(), observations: new Set(), snapshots: new Set(),
   };
-  for (const table of tables) {
-    dataset[table].forEach((row, index) => {
-      const id = "sourceId" in row && table === "sources" ? row.sourceId : (row as { id: string }).id;
-      if (ids[table].has(id)) issues.push({ code: "duplicate-id", path: [table, index], message: `Duplicate ${table} ID: ${id}` });
-      ids[table].add(id);
-    });
+  for (let t = 0; t < tables.length; t++) {
+    const table = tables[t]!;
+    const rows = dataset[table];
+    const tableIds = ids[table];
+    for (let index = 0; index < rows.length; index++) {
+      const row = rows[index]!;
+      const id = table === "sources" ? (row as SourceDefinition).sourceId : (row as { id: string }).id;
+      if (tableIds.has(id)) issues.push({ code: "duplicate-id", path: [table, index], message: `Duplicate ${table} ID: ${id}` });
+      tableIds.add(id);
+    }
   }
-  const requireRef = (table: typeof tables[number], id: string, path: Array<string | number>) => {
-    if (!ids[table].has(id)) issues.push({ code: "missing-reference", path, message: `Missing ${table} reference: ${id}` });
+  const observationIds = ids.observations;
+  const checkEvidenceRefs = (refs: readonly EvidenceRef[], buildBasePath: () => Array<string | number>) => {
+    for (let i = 0; i < refs.length; i++) {
+      const obsId = refs[i]!.observationId;
+      if (!observationIds.has(obsId)) {
+        issues.push({ code: "missing-reference", path: [...buildBasePath(), i, "observationId"], message: `Missing observations reference: ${obsId}` });
+      }
+    }
   };
-  const evidenceRefs = (refs: EvidenceRef[], path: Array<string | number>) => refs.forEach((ref, index) =>
-    requireRef("observations", ref.observationId, [...path, index, "observationId"]));
-  dataset.companies.forEach((company, index) => {
-    company.parentCompanyIds.forEach((id, i) => requireRef("companies", id, ["companies", index, "parentCompanyIds", i]));
-    evidenceRefs(company.ultimateControllers.evidence, ["companies", index, "ultimateControllers", "evidence"]);
-    if (company.legalEntity) evidenceRefs(company.legalEntity.evidence, ["companies", index, "legalEntity", "evidence"]);
-    company.manualOverrides.forEach((override, i) => {
+  for (let index = 0; index < dataset.companies.length; index++) {
+    const company = dataset.companies[index]!;
+    for (let i = 0; i < company.parentCompanyIds.length; i++) {
+      const id = company.parentCompanyIds[i]!;
+      if (!ids.companies.has(id)) issues.push({ code: "missing-reference", path: ["companies", index, "parentCompanyIds", i], message: `Missing companies reference: ${id}` });
+    }
+    checkEvidenceRefs(company.ultimateControllers.evidence, () => ["companies", index, "ultimateControllers", "evidence"]);
+    if (company.legalEntity) checkEvidenceRefs(company.legalEntity.evidence, () => ["companies", index, "legalEntity", "evidence"]);
+    for (let i = 0; i < company.manualOverrides.length; i++) {
+      const override = company.manualOverrides[i]!;
       if (override.field === "legalEntity" || override.field === "ultimateControllers") {
-        evidenceRefs(override.value.evidence, ["companies", index, "manualOverrides", i, "value", "evidence"]);
+        checkEvidenceRefs(override.value.evidence, () => ["companies", index, "manualOverrides", i, "value", "evidence"]);
       } else if (override.field === "parentCompanyIds") {
-        override.value.forEach((id, j) => requireRef("companies", id, ["companies", index, "manualOverrides", i, "value", j]));
+        for (let j = 0; j < override.value.length; j++) {
+          const id = override.value[j]!;
+          if (!ids.companies.has(id)) issues.push({ code: "missing-reference", path: ["companies", index, "manualOverrides", i, "value", j], message: `Missing companies reference: ${id}` });
+        }
       }
-    });
-  });
-  const listingById = new Map(dataset.listings.map((listing) => [listing.id, listing]));
-  const jobById = new Map(dataset.jobs.map((job) => [job.id, job]));
-  const observationById = new Map(dataset.observations.map((observation) => [observation.id, observation]));
-  const snapshotById = new Map(dataset.snapshots.map((snapshot) => [snapshot.id, snapshot]));
-  const compensationById = new Map(dataset.compensations.map((compensation) => [compensation.id, compensation]));
+    }
+  }
+  const listingById = new Map<string, SourceListing>();
+  for (let i = 0; i < dataset.listings.length; i++) { const r = dataset.listings[i]!; listingById.set(r.id, r); }
+  const jobById = new Map<string, CanonicalJob>();
+  for (let i = 0; i < dataset.jobs.length; i++) { const r = dataset.jobs[i]!; jobById.set(r.id, r); }
+  const observationById = new Map<string, SourceObservation>();
+  for (let i = 0; i < dataset.observations.length; i++) { const r = dataset.observations[i]!; observationById.set(r.id, r); }
+  const snapshotById = new Map<string, JdSnapshot>();
+  for (let i = 0; i < dataset.snapshots.length; i++) { const r = dataset.snapshots[i]!; snapshotById.set(r.id, r); }
+  const compensationById = new Map<string, Compensation>();
+  for (let i = 0; i < dataset.compensations.length; i++) { const r = dataset.compensations[i]!; compensationById.set(r.id, r); }
+  const listingObservationSetCache = new Map<string, Set<string>>();
+  const listingHasObservation = (listing: SourceListing, obsId: string): boolean => {
+    const list = listing.observationIds;
+    if (list.length <= 16) return list.includes(obsId);
+    let set = listingObservationSetCache.get(listing.id);
+    if (!set) {
+      set = new Set(list);
+      listingObservationSetCache.set(listing.id, set);
+    }
+    return set.has(obsId);
+  };
   const listingOwners = new Map<string, string>();
-  dataset.jobs.forEach((job, index) => {
-    requireRef("companies", job.companyId, ["jobs", index, "companyId"]);
-    job.locationIds.forEach((id, i) => requireRef("locations", id, ["jobs", index, "locationIds", i]));
-    job.compensationIds.forEach((id, i) => {
-      requireRef("compensations", id, ["jobs", index, "compensationIds", i]);
-      if (compensationById.get(id)?.locationIds?.some((locationId) => !job.locationIds.includes(locationId))) {
-        issues.push({ code: "inconsistent-reference", path: ["jobs", index, "compensationIds", i], message: "Compensation location does not belong to this job." });
+  for (let index = 0; index < dataset.jobs.length; index++) {
+    const job = dataset.jobs[index]!;
+    if (!ids.companies.has(job.companyId)) issues.push({ code: "missing-reference", path: ["jobs", index, "companyId"], message: `Missing companies reference: ${job.companyId}` });
+    for (let i = 0; i < job.locationIds.length; i++) {
+      const id = job.locationIds[i]!;
+      if (!ids.locations.has(id)) issues.push({ code: "missing-reference", path: ["jobs", index, "locationIds", i], message: `Missing locations reference: ${id}` });
+    }
+    let jobLocationSet: Set<string> | undefined;
+    for (let i = 0; i < job.compensationIds.length; i++) {
+      const id = job.compensationIds[i]!;
+      if (!ids.compensations.has(id)) issues.push({ code: "missing-reference", path: ["jobs", index, "compensationIds", i], message: `Missing compensations reference: ${id}` });
+      const compLocs = compensationById.get(id)?.locationIds;
+      if (compLocs?.length) {
+        const hasMissing = job.locationIds.length > 16
+          ? (() => { jobLocationSet ??= new Set(job.locationIds); return compLocs.some(locId => !jobLocationSet!.has(locId)); })()
+          : compLocs.some(locId => !job.locationIds.includes(locId));
+        if (hasMissing) {
+          issues.push({ code: "inconsistent-reference", path: ["jobs", index, "compensationIds", i], message: "Compensation location does not belong to this job." });
+        }
       }
-    });
-    job.listingIds.forEach((id, i) => {
-      requireRef("listings", id, ["jobs", index, "listingIds", i]);
+    }
+    for (let i = 0; i < job.listingIds.length; i++) {
+      const id = job.listingIds[i]!;
+      if (!ids.listings.has(id)) issues.push({ code: "missing-reference", path: ["jobs", index, "listingIds", i], message: `Missing listings reference: ${id}` });
       const owner = listingOwners.get(id);
       if (owner && owner !== job.id) {
         issues.push({ code: "inconsistent-reference", path: ["jobs", index, "listingIds", i], message: "A source listing cannot belong to multiple canonical jobs." });
@@ -465,64 +533,92 @@ export function validateAtlasDatasetReferences(dataset: AtlasDataset): DatasetRe
       if (listing?.canonicalJobId && listing.canonicalJobId !== job.id) {
         issues.push({ code: "inconsistent-reference", path: ["jobs", index, "listingIds", i], message: "Listing belongs to a different canonical job." });
       }
-    });
+    }
     if (job.selectedSnapshotId) {
-      requireRef("snapshots", job.selectedSnapshotId, ["jobs", index, "selectedSnapshotId"]);
+      if (!ids.snapshots.has(job.selectedSnapshotId)) issues.push({ code: "missing-reference", path: ["jobs", index, "selectedSnapshotId"], message: `Missing snapshots reference: ${job.selectedSnapshotId}` });
       const snapshot = snapshotById.get(job.selectedSnapshotId);
       if (snapshot && !job.listingIds.includes(snapshot.listingId)) {
         issues.push({ code: "inconsistent-reference", path: ["jobs", index, "selectedSnapshotId"], message: "Selected snapshot is not from this job's listings." });
       }
     }
-    evidenceRefs(job.title.evidence, ["jobs", index, "title", "evidence"]);
-    if (job.roleFamily) evidenceRefs(job.roleFamily.evidence, ["jobs", index, "roleFamily", "evidence"]);
-    if (job.seniority) evidenceRefs(job.seniority.evidence, ["jobs", index, "seniority", "evidence"]);
-  });
-  dataset.locations.forEach((location, index) => evidenceRefs(location.evidence, ["locations", index, "evidence"]));
-  dataset.compensations.forEach((compensation, index) => {
-    evidenceRefs(compensation.evidence, ["compensations", index, "evidence"]);
-    compensation.locationIds?.forEach((id, i) => requireRef("locations", id, ["compensations", index, "locationIds", i]));
-  });
-  dataset.listings.forEach((listing, index) => {
-    requireRef("sources", listing.sourceId, ["listings", index, "sourceId"]);
-    listing.locationIds?.forEach((id, i) => requireRef("locations", id, ["listings", index, "locationIds", i]));
-    listing.compensationIds?.forEach((id, i) => requireRef("compensations", id, ["listings", index, "compensationIds", i]));
-    listing.discoverySourceIds?.forEach((id, i) => requireRef("sources", id, ["listings", index, "discoverySourceIds", i]));
+    checkEvidenceRefs(job.title.evidence, () => ["jobs", index, "title", "evidence"]);
+    if (job.roleFamily) checkEvidenceRefs(job.roleFamily.evidence, () => ["jobs", index, "roleFamily", "evidence"]);
+    if (job.seniority) checkEvidenceRefs(job.seniority.evidence, () => ["jobs", index, "seniority", "evidence"]);
+  }
+  for (let index = 0; index < dataset.locations.length; index++) {
+    checkEvidenceRefs(dataset.locations[index]!.evidence, () => ["locations", index, "evidence"]);
+  }
+  for (let index = 0; index < dataset.compensations.length; index++) {
+    const compensation = dataset.compensations[index]!;
+    checkEvidenceRefs(compensation.evidence, () => ["compensations", index, "evidence"]);
+    if (compensation.locationIds) {
+      for (let i = 0; i < compensation.locationIds.length; i++) {
+        const id = compensation.locationIds[i]!;
+        if (!ids.locations.has(id)) issues.push({ code: "missing-reference", path: ["compensations", index, "locationIds", i], message: `Missing locations reference: ${id}` });
+      }
+    }
+  }
+  for (let index = 0; index < dataset.listings.length; index++) {
+    const listing = dataset.listings[index]!;
+    if (!ids.sources.has(listing.sourceId)) issues.push({ code: "missing-reference", path: ["listings", index, "sourceId"], message: `Missing sources reference: ${listing.sourceId}` });
+    if (listing.locationIds) {
+      for (let i = 0; i < listing.locationIds.length; i++) {
+        const id = listing.locationIds[i]!;
+        if (!ids.locations.has(id)) issues.push({ code: "missing-reference", path: ["listings", index, "locationIds", i], message: `Missing locations reference: ${id}` });
+      }
+    }
+    if (listing.compensationIds) {
+      for (let i = 0; i < listing.compensationIds.length; i++) {
+        const id = listing.compensationIds[i]!;
+        if (!ids.compensations.has(id)) issues.push({ code: "missing-reference", path: ["listings", index, "compensationIds", i], message: `Missing compensations reference: ${id}` });
+      }
+    }
+    if (listing.discoverySourceIds) {
+      for (let i = 0; i < listing.discoverySourceIds.length; i++) {
+        const id = listing.discoverySourceIds[i]!;
+        if (!ids.sources.has(id)) issues.push({ code: "missing-reference", path: ["listings", index, "discoverySourceIds", i], message: `Missing sources reference: ${id}` });
+      }
+    }
     if (listing.canonicalJobId) {
-      requireRef("jobs", listing.canonicalJobId, ["listings", index, "canonicalJobId"]);
+      if (!ids.jobs.has(listing.canonicalJobId)) issues.push({ code: "missing-reference", path: ["listings", index, "canonicalJobId"], message: `Missing jobs reference: ${listing.canonicalJobId}` });
       const owner = jobById.get(listing.canonicalJobId);
       if (owner && !owner.listingIds.includes(listing.id)) {
         issues.push({ code: "inconsistent-reference", path: ["listings", index, "canonicalJobId"], message: "Canonical job does not include this listing." });
       }
     }
-    listing.observationIds.forEach((id, i) => {
-      requireRef("observations", id, ["listings", index, "observationIds", i]);
-      if (observationById.get(id)?.listingId !== undefined && observationById.get(id)?.listingId !== listing.id) {
+    for (let i = 0; i < listing.observationIds.length; i++) {
+      const id = listing.observationIds[i]!;
+      if (!observationIds.has(id)) issues.push({ code: "missing-reference", path: ["listings", index, "observationIds", i], message: `Missing observations reference: ${id}` });
+      const obsListingId = observationById.get(id)?.listingId;
+      if (obsListingId !== undefined && obsListingId !== listing.id) {
         issues.push({ code: "inconsistent-reference", path: ["listings", index, "observationIds", i], message: "Observation belongs to a different listing." });
       }
-    });
-  });
-  dataset.observations.forEach((observation, index) => {
-    requireRef("listings", observation.listingId, ["observations", index, "listingId"]);
+    }
+  }
+  for (let index = 0; index < dataset.observations.length; index++) {
+    const observation = dataset.observations[index]!;
+    if (!ids.listings.has(observation.listingId)) issues.push({ code: "missing-reference", path: ["observations", index, "listingId"], message: `Missing listings reference: ${observation.listingId}` });
     const listing = listingById.get(observation.listingId);
-    if (listing && !listing.observationIds.includes(observation.id)) {
+    if (listing && !listingHasObservation(listing, observation.id)) {
       issues.push({ code: "inconsistent-reference", path: ["observations", index, "listingId"], message: "Listing does not include this observation." });
     }
     if (observation.snapshotId) {
-      requireRef("snapshots", observation.snapshotId, ["observations", index, "snapshotId"]);
+      if (!ids.snapshots.has(observation.snapshotId)) issues.push({ code: "missing-reference", path: ["observations", index, "snapshotId"], message: `Missing snapshots reference: ${observation.snapshotId}` });
       const snapshot = snapshotById.get(observation.snapshotId);
       if (snapshot && snapshot.listingId !== observation.listingId) {
         issues.push({ code: "inconsistent-reference", path: ["observations", index, "snapshotId"], message: "Snapshot and observation belong to different listings." });
       }
     }
-  });
-  dataset.snapshots.forEach((snapshot, index) => {
-    requireRef("listings", snapshot.listingId, ["snapshots", index, "listingId"]);
-    requireRef("observations", snapshot.observationId, ["snapshots", index, "observationId"]);
+  }
+  for (let index = 0; index < dataset.snapshots.length; index++) {
+    const snapshot = dataset.snapshots[index]!;
+    if (!ids.listings.has(snapshot.listingId)) issues.push({ code: "missing-reference", path: ["snapshots", index, "listingId"], message: `Missing listings reference: ${snapshot.listingId}` });
+    if (!observationIds.has(snapshot.observationId)) issues.push({ code: "missing-reference", path: ["snapshots", index, "observationId"], message: `Missing observations reference: ${snapshot.observationId}` });
     const observation = observationById.get(snapshot.observationId);
     if (observation && observation.listingId !== snapshot.listingId) {
       issues.push({ code: "inconsistent-reference", path: ["snapshots", index, "observationId"], message: "Snapshot and observation belong to different listings." });
     }
-  });
+  }
   return issues;
 }
 

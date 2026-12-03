@@ -42,11 +42,16 @@ export function assessJobWatchMatch(job: OfficialJobDiscoveryCandidate, input: D
   const travelConflicts = Boolean(input.preferLowTravel && (job.travel === "mentioned" || job.travel === "required"));
   const hasDisclosedTravel = !input.preferLowTravel || job.travel === "not-required" || job.travel === "low-frequency";
   const employerMatches = !input.preferForeignEmployer || foreignConfirmed;
+  const degreeConflicts = Boolean(input.avoidStrictDegree && job.educationGate === "strict");
+  const degreeNeedsConfirm = Boolean(input.avoidStrictDegree && job.educationGate === "flexible");
+  const scaleConflicts = Boolean(input.preferBoutiqueEmployer && job.companyScale === "enterprise");
   // Related results remain inspectable but cannot create an alert.
   const relevant = roleMatches && (skillMatches || primary.some(skill => includesSearchText(job.description!, skill)))
     || skillMatches && input.skills.length > 0;
   if (!relevant) return;
-  const tier: JobWatchMatch["tier"] = !roleMatches || !skillMatches || travelConflicts || !employerMatches ? "related" : hasDisclosedTravel ? "priority" : "confirm";
+  const tier: JobWatchMatch["tier"] = !roleMatches || !skillMatches || travelConflicts || !employerMatches || degreeConflicts || scaleConflicts
+    ? "related"
+    : hasDisclosedTravel && !degreeNeedsConfirm ? "priority" : "confirm";
   const secondaryMatches = (input.secondarySkills ?? []).filter(skill => includesSearchText(job.description!, skill));
   const baseMatch = { tier, skillEvidence: requiredSkills, foreignConfirmed, secondaryMatches };
   if (!rules?.length) return baseMatch;

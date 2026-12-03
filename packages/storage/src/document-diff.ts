@@ -108,12 +108,13 @@ function styleSummary(document: BetterMeDocument, view: ResumeView, key: string,
 
 /** Match stable IDs; reordered arrays cannot turn an edit into a fabricated deletion/addition. */
 export function getDocumentFieldChanges(before: BetterMeDocument, after: BetterMeDocument): DocumentFieldChange[] {
+  if (before === after) return [];
   const diffContext = { before: createDocumentDiffLookup(before), after: createDocumentDiffLookup(after) };
   const changes: DocumentFieldChange[] = [];
   const add = (target: DocumentFieldTarget, label: string, previous: string, next: string, kind: DocumentFieldChange["kind"] = "changed", force = false) => {
     if (previous !== next || force) changes.push(createDocumentFieldChange(before, after, target, { label, before: previous, after: next, kind }, diffContext));
   };
-  const rawDiffers = (previous: unknown, next: unknown) => JSON.stringify(previous) !== JSON.stringify(next);
+  const rawDiffers = (previous: unknown, next: unknown) => previous !== next && JSON.stringify(previous) !== JSON.stringify(next);
   const localizedFields = (target: Extract<DocumentFieldTarget, { scope: "profile" | "experience" | "claim" }>, label: string, previous?: LocalizedString, next?: LocalizedString) => {
     for (const locale of ["zh", "en"] as const) add({ ...target, locale }, `${label}（${locale === "zh" ? "中文" : "英文"}）`, text(previous?.[locale]), text(next?.[locale]), "changed", !Object.is(previous?.[locale], next?.[locale]));
   };
@@ -157,6 +158,7 @@ export function getDocumentFieldChanges(before: BetterMeDocument, after: BetterM
   for (const id of new Set([...oldExperiences.keys(), ...newExperiences.keys()])) {
     const previous = oldExperiences.get(id);
     const next = newExperiences.get(id);
+    if (previous && next && previous === next) continue;
     const name = experienceName(next ?? previous);
     if (!previous && next) add({ scope: "experience-item", experienceId: id }, `新增经历 · ${name}`, "不存在", experienceSummary(next), "added");
     else if (previous && !next) add({ scope: "experience-item", experienceId: id }, `删除经历 · ${name}`, experienceSummary(previous), "不存在", "removed");
@@ -180,6 +182,7 @@ export function getDocumentFieldChanges(before: BetterMeDocument, after: BetterM
     for (const claimId of new Set([...oldClaims.keys(), ...newClaims.keys()])) {
       const oldClaim = oldClaims.get(claimId);
       const newClaim = newClaims.get(claimId);
+      if (oldClaim && newClaim && oldClaim === newClaim) continue;
       const prefix = `${name} · 要点「${claimName(newClaim ?? oldClaim)}」`;
       if (!oldClaim && newClaim) add({ scope: "claim-item", experienceId: id, claimId }, `新增要点 · ${prefix}`, "不存在", claimSummary(newClaim), "added");
       else if (oldClaim && !newClaim) add({ scope: "claim-item", experienceId: id, claimId }, `删除要点 · ${prefix}`, claimSummary(oldClaim), "不存在", "removed");
@@ -233,6 +236,7 @@ export function getDocumentFieldChanges(before: BetterMeDocument, after: BetterM
     if (!previous && next) { add({ scope: "view-item", viewId: id }, `新增简历 · ${name}`, "不存在", `${name}\n${TEMPLATE_LABELS[next.templateId] ?? "自定义模板"}`, "added"); continue; }
     if (previous && !next) { add({ scope: "view-item", viewId: id }, `删除简历 · ${name}`, `${name}\n${TEMPLATE_LABELS[previous.templateId] ?? "自定义模板"}`, "不存在", "removed"); continue; }
     if (!previous || !next) continue;
+    if (previous === next && before.factBase === after.factBase) continue;
     const prefix = `简历「${name}」· `;
     for (const [field, label] of [["name", "名称"], ["targetJdId", "关联目标岗位"], ["templateId", "模板"]] as const) {
       if (previous[field] === next[field]) continue;

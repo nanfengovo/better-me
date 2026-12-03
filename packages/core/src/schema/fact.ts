@@ -17,11 +17,22 @@ export type Metric = z.infer<typeof MetricSchema>;
 export const StandardFactClaimKinds = ["action", "metric", "note", "pitfall", "interview"] as const;
 export type StandardFactClaimKind = typeof StandardFactClaimKinds[number];
 
+/**
+ * Three-tier contribution ownership calibration:
+ * - `hand-coded`: Personally designed & implemented in production/codebase.
+ * - `team-slice`: Individual engineering slice within a larger team outcome.
+ * - `ai-assisted-spec`: Spec-driven architecture/product ownership delivered with AI coding agents.
+ */
+export const FactOwnershipLevels = ["hand-coded", "team-slice", "ai-assisted-spec"] as const;
+export const FactOwnershipSchema = z.enum(FactOwnershipLevels);
+export type FactOwnership = z.infer<typeof FactOwnershipSchema>;
+
 export const FactClaimSchema = z.object({
   id: z.string().min(1),
   kind: z.string().min(1),
   text: LocalizedStringSchema,
   metric: MetricSchema.optional(),
+  ownership: FactOwnershipSchema.optional(),
   /** Capability tags for future skill-gap matrix. */
   tags: z.array(z.string()).default([]),
   createdAt: z.string().datetime().optional(),
@@ -47,6 +58,7 @@ export const ExperienceSchema = z.object({
     .nullable(),
   projectName: LocalizedStringSchema.optional(),
   url: z.string().url().optional(),
+  ownership: FactOwnershipSchema.optional(),
   techStack: z.array(z.string()).default([]),
   claims: z.array(FactClaimSchema).default([]),
 }).refine((experience) => experience.end === null || experience.end >= experience.start, {
