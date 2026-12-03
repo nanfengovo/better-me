@@ -39,3 +39,54 @@ Agent **无法检测**你何时关闭聊天窗口。及时保存靠：
 - 模板带 `LICENSE` / `NOTICE`（若移植开源主题）
 - UI 与排版：Avoid unnecessary secondary labels and descriptions. Let the layout do the explaining.
 - 开源借鉴：遇到不熟悉的功能别直接从零开发，先检索GitHub上维护活跃、许可证明确的同类开源项目，对比后优先借鉴成熟方案，避免用来源不明、兼容性差的代码，能有效减少项目返工~
+
+## Project
+
+BetterMe（迈向更好）is a local-first Personal Career & Growth OS monorepo built with TypeScript, React + Vite + MapLibre/Cesium (`apps/web`, `:5173`), Node + SQLite (`apps/job-service`, `:5178`; `apps/agent-host`, `:5179`), shared domain packages (`packages/{core,storage,opportunities,source-adapters,agent-contracts,siwc-*}`), and Electron (`apps/desktop` packaged to `../BetterMe.app`). Grounded resume authoring, ATS job discovery, office-location verification, and agent workflows keep private career SSOT files strictly untracked on disk.
+
+## Commands (agents may run read/verify commands without asking)
+
+- install: `pnpm install`
+- dev: `pnpm dev`
+- typecheck: `pnpm typecheck`
+- lint: `pnpm lint`
+- test: `pnpm test:unit` / `pnpm test:desktop`
+- perf: `pnpm perf:guard` / `pnpm perf:ci`
+- desktop: `pnpm desktop:build && pnpm desktop:dist -- --dir && pnpm desktop:smoke`
+- memory: `pnpm memory:check`
+
+## Ownership (/swarm & subagent tracks)
+
+- `packages/*` → shared domain/contracts track; downstream consumers coordinate interface changes via `@coordinator`
+- `apps/agent-host/` → agent kernel, identity, pricing, phone-use & CUA backend track
+- `apps/job-service/` → SQLite job index, browse compression & harvest service track
+- `apps/web/src/components/atlas/` → Atlas map, commute/housing & spatial UI track
+- `apps/web/src/components/autopilot/` → Autopilot Studio & sandbox micro-app UI track
+- `apps/web/src/components/desktop/` & `apps/desktop/` → macOS Sequoia shell & Electron runtime track
+- Shared entrypoints (`package.json`, `apps/web/vite.config.ts`, `apps/web/src/App.tsx`) → nobody edits in parallel without `@coordinator` assignment
+- Security & anti-fabrication boundaries (`packages/core/src/grounding*`, `apps/agent-host/src/identity/`, `apps/web/server/controlled-egress.ts`) → require `@verifier` sign-off
+
+## Done means
+
+- `pnpm typecheck`, `pnpm lint`, `pnpm perf:guard`, and affected tests pass
+- Any `apps/web` change is built, smoke-tested, and synced to `../BetterMe.app` per `双端同步演进规则`
+- Every claim in a worker report cites a repo-relative path + 1-based line number
+- Post `@verifier [done]` with a summary under 15 lines
+
+## Never
+
+- `git push`, deploy, or touch `.env*` unless explicitly requested by the user
+- Stage or commit private SSOT/data files (`.agent-memory/{careerObjectives,factBase,resumeGuidelines,careerStrategy,targetCompanies,englishInterviewSprint}.md`, `*.sqlite*`, `BetterMe.app/`)
+- Rewrite files outside your owned paths
+- Invent numbers: if you did not measure it, write `not measured`
+
+## Gemini API CLI (`gemini-api`)
+
+```text
+You have access to gemini-api through the shell.
+Use it to call Gemini models, generate or edit media, analyze files, or launch managed agents.
+1. Inspect --help to choose a command, and pipe --schema through jq when building a --body JSON payload.
+2. Preview API calls with --dry-run (or --dry-run --output-format json).
+3. For discrete JSON output or --jq filtering on streaming commands (generate, agent run, agent status --stream), pass --stream=false --output-format json (--background on agent run returns a single interaction without streaming unless --stream is passed).
+4. Capture returned file paths (from media commands) and interaction IDs (from agent/model runs) to continue multi-step tasks. Keep multimodal tool outputs (video, audio, PDF) inside tool results rather than pasting them back as plain user text.
+```
