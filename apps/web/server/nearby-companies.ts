@@ -4,6 +4,7 @@ import {
   classifyEnterpriseOwnershipAndOrigin,
   type EnterpriseControllerEntry,
 } from "../src/components/atlas/company-intelligence-catalog";
+import { searchNearbyViaMacosMapKit } from "./macos-mapkit-geo";
 import { getNetworkFetch } from "./network-proxy";
 import {
   discoverStreetEmployersViaWeb,
@@ -37,7 +38,7 @@ export type NearbyCompanyResult = {
   ownershipColor: string;
   ownershipReason: string;
   controllers: EnterpriseControllerEntry[];
-  sourceTag?: "osm-map" | "street-web" | "amap-poi" | "atlas-index";
+  sourceTag?: "osm-map" | "street-web" | "amap-poi" | "mapkit-poi" | "atlas-index";
 };
 
 export type NearbyCompaniesResponse = {
@@ -177,7 +178,7 @@ const EXCLUDED_CATEGORIES = new Set([
 ]);
 
 const INFRASTRUCTURE_NOISE_PATTERN =
-  /(?:垃圾|码头|堆放区?|吊车|塔吊|变电站|开关站|泵站|污水处理|污水厂|自来水厂|净水厂|加油站|加气站|充电站|收费站|遗址|古迹|坟|墓|陵园|宗祠|教堂|清真寺|寺庙|菜场|农贸|公厕|公共厕所|停车场|立体车库|地铁站|公交站|公交枢纽|高架桥|立交桥|隧道|高速出口|服务区|教学楼|实验楼|学院楼|宿舍楼|出入口$)|^[\d一二三四五六七八九十A-Za-z-]+(?:号楼|座|幢|栋|单元)$/;
+  /(?:垃圾|码头|装卸储运|堆放区?|吊车|塔吊|变电站|开关站|泵站|污水处理|污水厂|自来水厂|净水厂|加油站|加气站|充电站|收费站|遗址|古迹|坟|墓|陵园|宗祠|教堂|清真寺|寺庙|菜场|农贸|公厕|公共厕所|停车场|立体车库|地铁站|公交站|公交枢纽|高架桥|立交桥|隧道|高速出口|服务区|教学楼|实验楼|学院楼|宿舍楼|食堂$|餐厅$|门卫$|保安室?$|传达室$|[东南西北\d一二三四]+门$|出入口$)|^(?:[东南西北中前后左右]段)?[东南西北](?:起|至|接|抵|折)|(?:有限公司|集团)[A-Za-z0-9一二三四五六七八九十]+(?:号楼|楼|座|幢|栋)$|^[\d一二三四五六七八九十A-Za-z-]+(?:号楼|座|幢|栋|单元)$/;
 
 const NON_EMPLOYER_NAME_PATTERN =
   /(?:小区|公寓|宿舍|住宅|新村|家园|苑$|花园$|号院$|弄\d|菜场|农贸|超市|便利店|药房|药店|诊所|卫生室|社区卫生|小学|中学|幼儿园|学院|教学楼|食堂|图书馆|体育馆|公园|公厕|停车场|地铁站|公交站|酒店|宾馆|招待所|民宿|网吧|足浴|美发|美容院|环卫|生活广场|购物广场|百货|派出所|消防(?:支队|大队|中队|救援站)|居委会|村委会|党群服务|早教|驾校|废品|洗车|快递驿站|菜鸟驿站|丰巢)/;
@@ -353,30 +354,56 @@ export function parseNearbyCompaniesFromNominatim(
   return sortAndCompactNearbyCompanies(results);
 }
 
+function canonicalBrandStem(item: Pick<NearbyCompanyResult, "name" | "searchKeyword">): string {
+  const raw = `${item.name} ${item.searchKeyword}`.toLowerCase();
+  if (/sandisk|晟碟|闪迪/.test(raw)) return "brand:sandisk";
+  if (/neusoft|东软/.test(raw)) return "brand:neusoft";
+  if (/microsoft|微软/.test(raw)) return "brand:microsoft";
+  if (/omron|欧姆龙/.test(raw)) return "brand:omron";
+  if (/coca[\s-]*cola|可口可乐/.test(raw)) return "brand:cocacola";
+  if (/yamaha|雅马哈/.test(raw)) return "brand:yamaha";
+  if (/exxon|埃克森美孚/.test(raw)) return "brand:exxonmobil";
+  return item.searchKeyword.toLowerCase().replace(/[\s()（）·\-_.]+/g, "");
+}
+
 function sortAndCompactNearbyCompanies(results: NearbyCompanyResult[]): NearbyCompanyResult[] {
   const kindWeight: Record<NearbyCompanyKind, number> = {
     company: 0,
     research: 1,
     park: 2,
   };
+  const sourceQuality = (item: NearbyCompanyResult): number => {
+    if (item.sourceTag === "atlas-index") return 0;
+    if (item.sourceTag === "mapkit-poi" || item.sourceTag === "amap-poi") return 1;
+    if (item.streetAddress) return 2;
+    return 3;
+  };
 
   const ordered = [...results].sort((left, right) => {
     const kindDiff = kindWeight[left.kind] - kindWeight[right.kind];
     if (kindDiff !== 0) return kindDiff;
+    // Prefer verified address-bearing / POI-sourced entities when distances are comparable
+    if (Math.abs(left.distanceMeters - right.distanceMeters) <= 90) {
+      const srcDiff = sourceQuality(left) - sourceQuality(right);
+      if (srcDiff !== 0) return srcDiff;
+    }
     return left.distanceMeters - right.distanceMeters;
   });
 
-  // Suppress duplicate close-by entries sharing the same stripped search brand inside 60m.
+  // Suppress duplicate close-by entries sharing the same brand stem (including unaddressed OSM landuse drifts).
   const compacted: NearbyCompanyResult[] = [];
   const seenDedupKeys = new Set<string>();
   for (const item of ordered) {
     const nameKey = item.name.toLowerCase().replace(/[\s()（）·\-_.]+/g, "");
     if (seenDedupKeys.has(nameKey)) continue;
-    const duplicateBrandNearby = compacted.some(
-      (kept) =>
-        kept.searchKeyword.toLowerCase() === item.searchKeyword.toLowerCase()
-        && haversineMeters(kept.longitude, kept.latitude, item.longitude, item.latitude) < 60,
-    );
+    const brandStem = canonicalBrandStem(item);
+    const duplicateBrandNearby = compacted.some((kept) => {
+      if (canonicalBrandStem(kept) !== brandStem) return false;
+      const dist = haversineMeters(kept.longitude, kept.latitude, item.longitude, item.latitude);
+      // Unaddressed OSM landuse polygons can suffer ~500m GCJ-02 tracing drift relative to verified street POIs
+      const mergeRadius = kept.streetAddress && !item.streetAddress ? 750 : 140;
+      return dist < mergeRadius;
+    });
     if (duplicateBrandNearby) continue;
     seenDedupKeys.add(nameKey);
     compacted.push(item);
@@ -632,6 +659,56 @@ async function fetchAmapNearbyEmployers(
   }
 }
 
+type AtlasReadOnlyHandle = {
+  dbFile: string;
+  db: import("node:sqlite").DatabaseSync;
+  rtreeStmt?: import("node:sqlite").StatementSync;
+  scanStmt: import("node:sqlite").StatementSync;
+};
+let cachedAtlasDb: AtlasReadOnlyHandle | null = null;
+
+async function getAtlasReadOnlyHandle(dbFile: string): Promise<AtlasReadOnlyHandle> {
+  if (cachedAtlasDb && cachedAtlasDb.dbFile === dbFile) return cachedAtlasDb;
+  if (cachedAtlasDb) {
+    try { cachedAtlasDb.db.close(); } catch { /* ignore */ }
+    cachedAtlasDb = null;
+  }
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(dbFile, { readOnly: true });
+  db.exec("PRAGMA temp_store=MEMORY; PRAGMA cache_size=-16000; PRAGMA mmap_size=134217728;");
+  let rtreeStmt: import("node:sqlite").StatementSync | undefined;
+  try {
+    rtreeStmt = db.prepare(`
+      SELECT loc.id AS locId, loc.latitude AS lat, loc.longitude AS lon, loc.document AS locDoc, comp.document AS compDoc
+      FROM location_rtree r
+      JOIN location_rtree_ids li ON li.rid = r.rid
+      JOIN locations loc ON loc.id = li.location_id
+      JOIN job_locations jl ON jl.location_id = loc.id
+      JOIN jobs j ON j.id = jl.job_id
+      JOIN companies comp ON comp.id = j.company_id
+      WHERE r.max_lat >= ? AND r.min_lat <= ?
+        AND r.max_lon >= ? AND r.min_lon <= ?
+      GROUP BY loc.id, comp.id
+      LIMIT 80
+    `);
+  } catch {
+    rtreeStmt = undefined;
+  }
+  const scanStmt = db.prepare(`
+    SELECT loc.id AS locId, loc.latitude AS lat, loc.longitude AS lon, loc.document AS locDoc, comp.document AS compDoc
+    FROM locations loc
+    JOIN job_locations jl ON jl.location_id = loc.id
+    JOIN jobs j ON j.id = jl.job_id
+    JOIN companies comp ON comp.id = j.company_id
+    WHERE loc.latitude BETWEEN ? AND ?
+      AND loc.longitude BETWEEN ? AND ?
+    GROUP BY loc.id, comp.id
+    LIMIT 80
+  `);
+  cachedAtlasDb = { dbFile, db, rtreeStmt, scanStmt };
+  return cachedAtlasDb;
+}
+
 async function fetchLocalIndexedNearbyEmployers(
   centerLon: number,
   centerLat: number,
@@ -640,29 +717,32 @@ async function fetchLocalIndexedNearbyEmployers(
   try {
     const dbFile = resolveJobAtlasCacheFile("jobs.sqlite");
     if (!existsSync(dbFile)) return [];
-    const { DatabaseSync } = await import("node:sqlite");
     const cosLat = Math.max(0.15, Math.cos((centerLat * Math.PI) / 180));
     const dLat = (radiusMeters * 1.15) / 111_320;
     const dLon = (radiusMeters * 1.15) / (111_320 * cosLat);
-    const db = new DatabaseSync(dbFile, { readOnly: true });
+    let handle: AtlasReadOnlyHandle;
     try {
-      const rows = db.prepare(`
-        SELECT loc.id AS locId, loc.latitude AS lat, loc.longitude AS lon, loc.document AS locDoc, comp.document AS compDoc
-        FROM locations loc
-        JOIN job_locations jl ON jl.location_id = loc.id
-        JOIN jobs j ON j.id = jl.job_id
-        JOIN companies comp ON comp.id = j.company_id
-        WHERE loc.latitude BETWEEN ? AND ?
-          AND loc.longitude BETWEEN ? AND ?
-        GROUP BY loc.id, comp.id
-        LIMIT 80
-      `).all(centerLat - dLat, centerLat + dLat, centerLon - dLon, centerLon + dLon) as Array<{
-        locId: string;
-        lat: number;
-        lon: number;
-        locDoc: string;
-        compDoc: string;
-      }>;
+      handle = await getAtlasReadOnlyHandle(dbFile);
+    } catch {
+      cachedAtlasDb = null;
+      return [];
+    }
+    let rows: Array<{
+      locId: string;
+      lat: number;
+      lon: number;
+      locDoc: string;
+      compDoc: string;
+    }>;
+    try {
+      const stmt = handle.rtreeStmt ?? handle.scanStmt;
+      rows = stmt.all(centerLat - dLat, centerLat + dLat, centerLon - dLon, centerLon + dLon) as typeof rows;
+    } catch {
+      try { handle.db.close(); } catch { /* ignore */ }
+      if (cachedAtlasDb === handle) cachedAtlasDb = null;
+      return [];
+    }
+    {
 
       const results: NearbyCompanyResult[] = [];
       for (const row of rows) {
@@ -701,8 +781,6 @@ async function fetchLocalIndexedNearbyEmployers(
         });
       }
       return results;
-    } finally {
-      db.close();
     }
   } catch {
     return [];
@@ -798,27 +876,36 @@ export async function discoverNearbyCompanies(
     Math.min(timeoutMs, 3_400),
   ).catch(() => []);
 
+  const useNativeMapKit = !options.fetchImpl && process.platform === "darwin" && process.env.BETTERME_DISABLE_MAPKIT_GEO !== "1";
+
+  const mapKitPromise = useNativeMapKit
+    ? searchNearbyViaMacosMapKit(longitude, latitude, radiusMeters, Math.min(timeoutMs, 4_200)).catch(() => [])
+    : Promise.resolve([]);
+
   const initialWebPromise = (options.streetHints?.road || options.streetHints?.suburb)
     ? discoverStreetEmployersViaWeb(
         {
           longitude,
           latitude,
+          radiusMeters,
           road: options.streetHints.road,
           district: options.streetHints.district,
           city: options.streetHints.city,
           suburb: options.streetHints.suburb,
           roadPoints: [],
+          useNativeMapKit,
         },
         fetchImpl,
         Math.min(timeoutMs, 3_800),
       ).catch(() => [] as StreetWebEmployerCandidate[])
     : null;
 
-  const [batches, rawOsm, photonItems, initialWebHits] = await Promise.all([
+  const [batches, rawOsm, photonItems, initialWebHits, mapKitPois] = await Promise.all([
     Promise.all(terms.map((term) => queryNominatimBounded(term, viewbox, fetchImpl, timeoutMs))),
     rawOsmPromise,
     photonPromise,
     initialWebPromise ?? Promise.resolve([] as StreetWebEmployerCandidate[]),
+    mapKitPromise,
   ]);
 
   const roadPoints = rawOsm.roadPoints;
@@ -836,7 +923,7 @@ export async function discoverNearbyCompanies(
 
   // Fallback to office towers ("大厦") when mapped employer density is still sparse
   const osmPreview = parseNearbyCompaniesFromNominatim([...merged.values()], longitude, latitude, radiusMeters);
-  if (osmPreview.filter((entry) => entry.kind !== "park").length < 6) {
+  if (osmPreview.filter((entry) => entry.kind !== "park").length + mapKitPois.length < 6) {
     const towers = await queryNominatimBounded("大厦", viewbox, fetchImpl, Math.min(timeoutMs, 3_200));
     for (const item of towers) {
       if (!item || typeof item !== "object") continue;
@@ -847,7 +934,7 @@ export async function discoverNearbyCompanies(
   }
 
   let webHits = initialWebHits;
-  if (!initialWebPromise) {
+  if (!initialWebPromise && mapKitPois.length < 6) {
     let resolvedHints = inferStreetHintsFromNominatim([...merged.values()]);
     if (!resolvedHints.road && !resolvedHints.suburb) {
       const rev = await reverseGeocodeStreet(longitude, latitude, { fetchImpl, timeoutMs: 1_800 }).catch(() => null);
@@ -866,28 +953,57 @@ export async function discoverNearbyCompanies(
         {
           longitude,
           latitude,
+          radiusMeters,
           road: resolvedHints.road,
           district: resolvedHints.district,
           city: resolvedHints.city,
           suburb: resolvedHints.suburb,
           roadPoints,
+          useNativeMapKit,
         },
         fetchImpl,
         Math.min(timeoutMs, 3_600),
       ).catch(() => [] as StreetWebEmployerCandidate[]);
     }
-  } else if (roadPoints.length >= 2 && webHits.length > 0) {
-    // Anchor street-web candidates onto real OSM road polyline points when road vertices arrived in parallel
-    const anchorPts = [...roadPoints].sort((a, b) => a.longitude - b.longitude || a.latitude - b.latitude);
-    webHits = webHits.map((cand, index) => {
-      const ratio = webHits.length === 1 ? 0.5 : (index + 1) / (webHits.length + 1);
-      const ptIdx = Math.min(anchorPts.length - 1, Math.max(0, Math.floor(ratio * (anchorPts.length - 1))));
-      const base = anchorPts[ptIdx]!;
-      return {
-        ...cand,
-        longitude: Number(base.longitude.toFixed(6)),
-        latitude: Number((base.latitude + ((index % 2 === 0 ? 1 : -1) * 18) / 111_320).toFixed(6)),
-      };
+  }
+
+  const mapKitCompanies: NearbyCompanyResult[] = [];
+  for (let i = 0; i < mapKitPois.length; i++) {
+    const poi = mapKitPois[i]!;
+    const rawName = poi.name.trim();
+    if (!rawName || rawName.length < 2) continue;
+    if (LOW_SIGNAL_PROPERTY_PATTERN.test(rawName) || INFRASTRUCTURE_NOISE_PATTERN.test(rawName)) continue;
+    const isExplicitCompany = EXPLICIT_COMPANY_NAME_PATTERN.test(rawName);
+    const isResearch = RESEARCH_NAME_PATTERN.test(rawName);
+    const isPark = PARK_OR_BUILDING_PATTERN.test(rawName) && !/(?:有限公司|有限责任公司|股份有限公司|分公司|集团)/.test(rawName);
+    if (!isExplicitCompany && !isResearch && !isPark) continue;
+    if (!isExplicitCompany && NON_EMPLOYER_NAME_PATTERN.test(rawName)) continue;
+
+    const distanceMeters = haversineMeters(longitude, latitude, poi.longitude, poi.latitude);
+    if (distanceMeters > radiusMeters * 1.15) continue;
+
+    const kind: NearbyCompanyKind = isPark ? "park" : isResearch ? "research" : "company";
+    const roadWithNum = poi.road && poi.houseNumber && !poi.road.includes(poi.houseNumber)
+      ? `${poi.road}${poi.houseNumber}`
+      : poi.road;
+    const streetAddress = [poi.district, roadWithNum].filter(Boolean).join(" · ") || undefined;
+    const ownership = resolveOwnershipDisplay(rawName, kind, poi.title || streetAddress || "", streetAddress);
+    const labels = deriveEmployerSearchLabels(rawName);
+    mapKitCompanies.push({
+      id: `mk-${i}-${poi.longitude.toFixed(5)},${poi.latitude.toFixed(5)}`,
+      name: rawName,
+      shortName: labels.shortName,
+      searchKeyword: labels.searchKeyword,
+      kind,
+      longitude: poi.longitude,
+      latitude: poi.latitude,
+      distanceMeters,
+      ...(streetAddress ? { streetAddress } : {}),
+      ...ownership,
+      ownershipReason: ownership.ownershipReason.includes("OSM")
+        ? "来自实测街道企业 POI（已校准 WGS-84 坐标），控股性质待进一步核对。"
+        : ownership.ownershipReason,
+      sourceTag: "mapkit-poi",
     });
   }
 
@@ -898,7 +1014,8 @@ export async function discoverNearbyCompanies(
     : [];
   let amapCompanies: NearbyCompanyResult[] = [];
   const nonParkCount =
-    osmCompanies.filter((entry) => entry.kind !== "park").length
+    mapKitCompanies.filter((entry) => entry.kind !== "park").length
+    + osmCompanies.filter((entry) => entry.kind !== "park").length
     + webCompanies.filter((entry) => entry.kind !== "park").length
     + localIndexedCompanies.length;
   const resolvedAmapKey = options.amapKey !== undefined
@@ -916,7 +1033,13 @@ export async function discoverNearbyCompanies(
       Math.min(timeoutMs, 3_600),
     );
   }
-  const companies = sortAndCompactNearbyCompanies([...osmCompanies, ...localIndexedCompanies, ...amapCompanies, ...webCompanies]);
+  const companies = sortAndCompactNearbyCompanies([
+    ...localIndexedCompanies,
+    ...mapKitCompanies,
+    ...amapCompanies,
+    ...osmCompanies,
+    ...webCompanies,
+  ]);
 
   if (companies.length > 0) {
     if (nearbyCache.size >= MAX_CACHE_ENTRIES) {

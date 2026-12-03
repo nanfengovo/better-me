@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { mkdir, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import {
   CommuteBatchRequestSchema,
@@ -102,18 +103,25 @@ function readCommuteCache(cacheFile: string): Record<string, CommuteCacheEntry> 
   return empty;
 }
 
+const commuteCacheWriteQueue = new Map<string, Promise<void>>();
+
 function writeCommuteCache(cacheFile: string, cache: Record<string, CommuteCacheEntry>): void {
   const entries = Object.entries(cache);
   const trimmed = entries.length > COMMUTE_MAX_CACHE_ENTRIES
     ? Object.fromEntries(entries.slice(entries.length - COMMUTE_MAX_CACHE_ENTRIES))
     : cache;
   memoryCacheByFile.set(cacheFile, trimmed);
-  try {
-    mkdirSync(dirname(cacheFile), { recursive: true, mode: 0o700 });
-    writeFileSync(cacheFile, JSON.stringify(trimmed), { encoding: "utf8", mode: 0o600 });
-  } catch {
-    // Cache persistence is best-effort.
-  }
+  const payload = JSON.stringify(trimmed);
+  const prev = commuteCacheWriteQueue.get(cacheFile) ?? Promise.resolve();
+  const next = prev
+    .then(async () => {
+      await mkdir(dirname(cacheFile), { recursive: true, mode: 0o700 });
+      await writeFile(cacheFile, payload, { encoding: "utf8", mode: 0o600 });
+    })
+    .catch(() => {
+      // Cache persistence is best-effort.
+    });
+  commuteCacheWriteQueue.set(cacheFile, next);
 }
 
 function buildCacheKey(

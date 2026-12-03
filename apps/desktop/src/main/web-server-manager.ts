@@ -106,16 +106,18 @@ export class WebServerManager {
       }
     });
 
-    // Wait until web server responds
+    // Wait until web server responds with progressive exponential backoff
     const start = Date.now();
+    let delayMs = 80;
     while (!exited && Date.now() - start < 15000) {
       const probe = await this.probe();
       if (probe === "ready") {
         console.log("[desktop:web] Successfully connected to web server at", this.url);
         return;
       }
-      if (probe === "occupied") break;
-      await new Promise((r) => setTimeout(r, 400));
+      if (probe === "occupied" || exited) break;
+      await new Promise((r) => setTimeout(r, delayMs));
+      delayMs = Math.min(Math.round(delayMs * 1.8), 800);
     }
     this.stop();
     throw new Error("本机 BetterMe Web 服务未能在 127.0.0.1:5173 就绪。未加载其他页面；请检查端口及工作区依赖后重试。");

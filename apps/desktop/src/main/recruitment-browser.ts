@@ -157,6 +157,9 @@ export function createRecruitmentBrowserHost(options: { getWindow: () => Browser
     window.removeListener("resize", place);
     window.removeListener("closed", hideOnWindowClose);
     if (!window.isDestroyed()) window.contentView.removeChildView(page.view);
+    if (!page.view.webContents.isDestroyed()) {
+      page.view.webContents.setBackgroundThrottling?.(true);
+    }
     return page;
   }
 
@@ -274,6 +277,7 @@ export function createRecruitmentBrowserHost(options: { getWindow: () => Browser
     const contents = view.webContents;
     pagesByWebContentsId.set(contents.id, page);
     contents.setAudioMuted(true);
+    contents.setBackgroundThrottling?.(true);
     contents.once("destroyed", () => {
       if (pages.get(id) === page) { hide(id); pages.delete(id); }
       if (pagesByWebContentsId.get(contents.id) === page) pagesByWebContentsId.delete(contents.id);
@@ -401,6 +405,7 @@ export function createRecruitmentBrowserHost(options: { getWindow: () => Browser
           }
           void hideAndFlush().catch(() => {});
           shown = { page, window, bounds };
+          page.view.webContents.setBackgroundThrottling?.(false);
           window.contentView.addChildView(page.view);
           window.on("resize", place);
           window.on("closed", hideOnWindowClose);

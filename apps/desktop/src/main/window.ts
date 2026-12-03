@@ -34,12 +34,43 @@ export function createMainWindow(options: MainWindowOptions): BrowserWindow {
       sandbox: true,
       webSecurity: true,
       spellcheck: false,
+      backgroundThrottling: true,
     },
   });
 
+  let shown = false;
+  const revealMainWindow = () => {
+    if (shown) return;
+    shown = true;
+    if (typeof win.isDestroyed === "function" && win.isDestroyed()) return;
+    win.webContents?.setBackgroundThrottling?.(false);
+    win.show?.();
+    win.focus?.();
+  };
+
+  const showFallback = setTimeout(revealMainWindow, 2500);
+  showFallback?.unref?.();
+
   win.once("ready-to-show", () => {
-    win.show();
-    win.focus();
+    if (typeof clearTimeout === "function") clearTimeout(showFallback);
+    revealMainWindow();
+  });
+
+  win.on("hide", () => {
+    win.webContents?.setBackgroundThrottling?.(true);
+  });
+  win.on("minimize", () => {
+    win.webContents?.setBackgroundThrottling?.(true);
+  });
+  win.on("show", () => {
+    win.webContents?.setBackgroundThrottling?.(false);
+  });
+  win.on("restore", () => {
+    win.webContents?.setBackgroundThrottling?.(false);
+  });
+  win.once("closed", () => {
+    shown = true;
+    if (typeof clearTimeout === "function") clearTimeout(showFallback);
   });
 
   // Open external links in default browser

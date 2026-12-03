@@ -574,6 +574,7 @@ export function createIphoneMirrorController(deps: IphoneMirrorControllerDeps) {
 
   let cachedUsbDevices: UsbIosDevice[] = [];
   let usbCacheUntil = 0;
+  let usbProbeInflight: Promise<UsbIosDevice[]> | null = null;
 
   let daemonProcess: ChildProcess | null = null;
   let daemonStdoutBuffer = "";
@@ -699,15 +700,25 @@ export function createIphoneMirrorController(deps: IphoneMirrorControllerDeps) {
   const probeUsbProfilerCached = async (): Promise<UsbIosDevice[]> => {
     if (platform !== "darwin") return [];
     if (now() < usbCacheUntil) return cachedUsbDevices.map((d) => ({ ...d }));
-    const res = await execFile("system_profiler", ["SPUSBDataType", "-json"], 2400).catch(() => ({
-      code: 1,
-      stdout: "",
-      stderr: "",
-    }));
-    const parsed = res.code === 0 ? parseSystemProfilerUsbIosDevices(res.stdout) : [];
-    cachedUsbDevices = parsed;
-    usbCacheUntil = now() + 2500;
-    return parsed.map((d) => ({ ...d }));
+    if (usbProbeInflight) {
+      const shared = await usbProbeInflight;
+      return shared.map((d) => ({ ...d }));
+    }
+    usbProbeInflight = (async () => {
+      const res = await execFile("system_profiler", ["SPUSBDataType", "-json"], 2400).catch(() => ({
+        code: 1,
+        stdout: "",
+        stderr: "",
+      }));
+      const parsed = res.code === 0 ? parseSystemProfilerUsbIosDevices(res.stdout) : [];
+      cachedUsbDevices = parsed;
+      usbCacheUntil = now() + 5000;
+      return parsed;
+    })().finally(() => {
+      usbProbeInflight = null;
+    });
+    const resolved = await usbProbeInflight;
+    return resolved.map((d) => ({ ...d }));
   };
 
   const listCaptureWindows = async (helperWindowId?: number | null): Promise<DesktopCaptureWindowSource[]> => {

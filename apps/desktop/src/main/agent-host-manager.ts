@@ -116,23 +116,29 @@ export class AgentHostManager {
         if (str && !str.includes("ExperimentalWarning")) console.error(`[agent-host:stderr] ${str}`);
       });
 
+      let childExited = false;
       this.process.on("error", () => {
         console.error("[desktop:agent-host] Child process could not start.");
+        childExited = true;
         this.process = null;
       });
       this.process.on("exit", (code) => {
         console.log(`[desktop:agent-host] Process exited with code ${code}`);
+        childExited = true;
         this.process = null;
       });
 
-      // Wait up to 5 seconds for health endpoint
+      // Wait up to 5 seconds for health endpoint with progressive exponential backoff
       const startTime = Date.now();
-      while (Date.now() - startTime < 5000) {
+      let delayMs = 80;
+      while (!childExited && Date.now() - startTime < 5000) {
         if (await this.isRunning()) {
           console.log("[desktop:agent-host] Embedded host verified healthy on port", this.port);
           return;
         }
-        await new Promise((r) => setTimeout(r, 300));
+        if (childExited) break;
+        await new Promise((r) => setTimeout(r, delayMs));
+        delayMs = Math.min(Math.round(delayMs * 1.75), 650);
       }
     } catch (err) {
       console.error("[desktop:agent-host] Failed to spawn agent-host:", err);

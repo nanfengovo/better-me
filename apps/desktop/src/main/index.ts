@@ -1,8 +1,9 @@
-import { Notification, app, BrowserWindow, desktopCapturer, dialog, ipcMain, shell, nativeTheme } from "electron";
+import { Notification, app, BrowserWindow, desktopCapturer, dialog, globalShortcut, ipcMain, shell, nativeTheme } from "electron";
 import path from "node:path";
 import { AgentHostManager } from "./agent-host-manager.js";
 import { WebServerManager } from "./web-server-manager.js";
 import { createMainWindow, setupNativeMenu } from "./window.js";
+import { clearStarHud, closeStarHudWindow, isStarHudSender, syncStarHud, toggleStarHud } from "./hud-window.js";
 import { exportWindowToPdf } from "./pdf-export.js";
 import { prepareDesktopQaProfile, resolveDesktopQaConfig } from "./isolated-qa-config.js";
 import { registerIphoneMirrorIpc } from "./iphone-mirror-bridge.js";
@@ -43,12 +44,8 @@ function parseExternalHttpUrl(input: unknown): string | undefined {
 const trusted = (event?: Electron.IpcMainInvokeEvent): boolean =>
   Boolean(mainWindow && event && event.sender === mainWindow.webContents && event.senderFrame === mainWindow.webContents.mainFrame);
 
-const explainHud = (): void => {
-  void dialog.showMessageBox({
-    type: "info",
-    message: "请先在工作台准备并核对面试材料。",
-    detail: "此版本不展示预置的个人经历、指标或未经核对的防守话术。",
-  });
+const openOrToggleHud = (): void => {
+  toggleStarHud(preloadPath);
 };
 
 // These belong to the Host lifetime, not a window lifetime. macOS can close
@@ -67,7 +64,11 @@ ipcMain.handle("desktop:notify-job-watch", event => {
   notification.show();
 });
 ipcMain.handle("desktop:toggle-hud", (event) => {
-  if (trusted(event)) explainHud();
+  if (trusted(event) || isStarHudSender(event)) openOrToggleHud();
+});
+ipcMain.handle("desktop:sync-hud", (event, payload: unknown) => {
+  if (!trusted(event)) return false;
+  return syncStarHud(preloadPath, payload);
 });
 ipcMain.handle("desktop:open-external", async (event, url: unknown) => {
   const safe = parseExternalHttpUrl(url);
@@ -104,7 +105,7 @@ async function openWorkspace() {
   ]);
 
   // 2. Setup Native Menu
-  setupNativeMenu(explainHud);
+  setupNativeMenu(openOrToggleHud);
 
   // 3. Create Main Window
   // Vite root assets and the Agent API proxy require the same HTTP origin.
@@ -120,15 +121,24 @@ async function openWorkspace() {
 
   mainWindow.on("closed", () => {
     iphoneMirror.stopRemoteControl();
+    closeStarHudWindow();
     mainWindow = null;
   });
 }
 
 // App lifecycle
-app.whenReady().then(bootstrap);
+app.whenReady().then(() => {
+  try {
+    globalShortcut?.register?.("CommandOrControl+Shift+H", openOrToggleHud);
+  } catch {
+    // Menu accelerator remains active if OS shortcut registration is unavailable.
+  }
+  return bootstrap();
+});
 
 app.on("window-all-closed", () => {
   iphoneMirror.stopRemoteControl();
+  closeStarHudWindow();
   if (process.platform !== "darwin") {
     agentHostManager.stop();
     webServerManager.stop();
@@ -137,7 +147,11 @@ app.on("window-all-closed", () => {
 });
 
 app.on("before-quit", () => {
+  try {
+    globalShortcut?.unregisterAll?.();
+  } catch { /* ignore shortcut cleanup error */ }
   iphoneMirror.stopRemoteControl();
+  clearStarHud();
   agentHostManager.stop();
   webServerManager.stop();
 });

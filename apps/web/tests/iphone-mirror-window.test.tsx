@@ -2374,3 +2374,360 @@ test("Phase 20: non-passive native wheel listener normalizes deltaMode (pixel/li
     });
   }
 });
+
+test("Smoothness & anti-misoperation regression: isolates pointer/drag/wheel events from parent layout, guards topbar hover-intent during active touch, and updates --mirror-dx/--mirror-dy synchronously during drag", async () => {
+  installMockWebCodecs({ width: 588, height: 1298 });
+  globalThis.WebSocket = MockWebSocket as unknown as typeof WebSocket;
+
+  const hostStatus: HostDeviceMirrorStatus = {
+    platform: "darwin",
+    iphoneMirroringAppInstalled: true,
+    iphoneMirroringRunning: true,
+    iphoneMirroringWindowFound: true,
+    iphoneMirroringBundleId: "com.apple.ScreenContinuity",
+    quickTimeInstalled: true,
+    usbIosDevices: [],
+    permissions: { screenRecording: "granted", accessibility: "granted" },
+    iosStreamEngine: {
+      screenCaptureKitAvailable: true,
+      helperBinaryReady: true,
+      windowBounds: { width: 294, height: 649 },
+    },
+    android: {
+      adbInstalled: false,
+      scrcpyInstalled: false,
+      scrcpyVersion: null,
+      scrcpyServerPath: null,
+      devices: [],
+    },
+    checkedAt: Date.now(),
+  };
+
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.endsWith("/api/v1/agent/device-mirror/status")) {
+      return new Response(JSON.stringify(hostStatus), { status: 200, headers: { "Content-Type": "application/json" } });
+    }
+    if (url.endsWith("/api/v1/agent/device-mirror/stream-ticket")) {
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          ticket: "smooth-isolation-ticket",
+          wsPath: "/api/v1/agent/device-mirror/stream?ticket=smooth-isolation-ticket",
+          wsUrl: "ws://127.0.0.1:5179/api/v1/agent/device-mirror/stream?ticket=smooth-isolation-ticket",
+          deviceType: "ios-continuity",
+          expiresAt: Date.now() + 30_000,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    if (url.endsWith("/api/v1/agent/device-mirror/hide-native")) {
+      return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "Content-Type": "application/json" } });
+    }
+    return new Response("{}", { status: 404 });
+  }) as typeof fetch;
+
+  const origGetContext = dom.HTMLCanvasElement.prototype.getContext;
+  Object.defineProperty(dom.HTMLCanvasElement.prototype, "getContext", {
+    configurable: true,
+    value: () => ({ drawImage() {} }),
+  });
+
+  try {
+    const host = dom.document.createElement("div");
+    dom.document.body.append(host);
+    root = createRoot(host);
+
+    let leakedPointerDown = 0;
+    let leakedMouseDown = 0;
+    let leakedDragStart = 0;
+    let leakedDoubleClick = 0;
+    let leakedWheel = 0;
+    host.addEventListener("wheel", () => {
+      leakedWheel += 1;
+    });
+
+    await flush(() =>
+      root!.render(
+        h(
+          UiPreferencesProvider,
+          null,
+          h(
+            "div",
+            {
+              className: "mock-desktop-shell-parent",
+              onPointerDown() {
+                leakedPointerDown += 1;
+              },
+              onMouseDown() {
+                leakedMouseDown += 1;
+              },
+              onDragStart() {
+                leakedDragStart += 1;
+              },
+              onDoubleClick() {
+                leakedDoubleClick += 1;
+              },
+            },
+            h(IPhoneMirrorWindow, {
+              open: true,
+              onClose() {},
+              onNavigate() {},
+            }),
+          ),
+        ),
+      ),
+    );
+
+    const ws = MockWebSocket.instances[0]!;
+    await flush(() => {
+      ws.emitOpen();
+      ws.emitJson({
+        type: "meta",
+        deviceType: "ios-continuity",
+        deviceName: "iPhone 16 Pro",
+        width: 588,
+        height: 1298,
+        windowWidth: 294,
+        windowHeight: 649,
+        codec: "h264",
+        fps: 60,
+        remoteControlSupported: true,
+      });
+      ws.emitBinary(buildBinaryPacket(STREAM_FLAG_KEYFRAME | STREAM_FLAG_CONFIG, 16, concat(SPS_MAIN_31, PPS_NAL, IDR_NAL)));
+    });
+
+    const mirrorEl = dom.document.querySelector<HTMLElement>(".os-iphone-mirror")!;
+    const topZoneEl = dom.document.querySelector<HTMLElement>(".os-iphone-top-zone")!;
+    const topbarEl = dom.document.querySelector<HTMLElement>(".os-iphone-topbar")!;
+    const surface = dom.document.querySelector<HTMLElement>(".os-iphone-remote-surface")!;
+    Object.defineProperty(mirrorEl, "getBoundingClientRect", {
+      configurable: true,
+      value: () => new dom.DOMRect(800, 40, 294, 649),
+    });
+
+    // 1. Swiping into the top 10px while remote pointer is pressed NEVER pops open `.os-iphone-topbar`
+    await flush(() => {
+      surface.dispatchEvent(
+        new dom.PointerEvent("pointerdown", {
+          bubbles: true,
+          cancelable: true,
+          pointerId: 3,
+          button: 0,
+          buttons: 1,
+          clientX: 800 + 120,
+          clientY: 40 + 240,
+        }),
+      );
+      mirrorEl.dispatchEvent(
+        new dom.PointerEvent("pointermove", {
+          bubbles: true,
+          cancelable: true,
+          pointerId: 3,
+          buttons: 1,
+          clientX: 800 + 120,
+          clientY: 40 + 8,
+        }),
+      );
+    });
+    assert.equal(mirrorEl.getAttribute("data-touching"), "true");
+    assert.equal(topZoneEl.getAttribute("data-revealed"), null, "Active phone swipe must never pop open floating titlebar");
+
+    await flush(() => {
+      surface.dispatchEvent(
+        new dom.PointerEvent("pointerup", {
+          bubbles: true,
+          cancelable: true,
+          pointerId: 3,
+          button: 0,
+          buttons: 0,
+          clientX: 800 + 120,
+          clientY: 40 + 8,
+        }),
+      );
+    });
+    assert.equal(mirrorEl.getAttribute("data-touching"), null);
+
+    // 2. Direct zero-delay drag on `.os-iphone-top-zone` (even BEFORE any hover reveal!) moves the mirror immediately,
+    //    AND hovering top rim with buttons === 0 reveals `.os-iphone-topbar` immediately with zero lag
+    await flush(() => {
+      topZoneEl.dispatchEvent(
+        new dom.PointerEvent("pointerdown", {
+          bubbles: true,
+          cancelable: true,
+          pointerId: 4,
+          button: 0,
+          buttons: 1,
+          clientX: 900,
+          clientY: 50,
+        }),
+      );
+      topZoneEl.dispatchEvent(
+        new dom.PointerEvent("pointermove", {
+          bubbles: true,
+          cancelable: true,
+          pointerId: 4,
+          buttons: 1,
+          clientX: 840,
+          clientY: 75,
+        }),
+      );
+    });
+    assert.equal(mirrorEl.getAttribute("data-dragging"), "true");
+    assert.equal(mirrorEl.style.getPropertyValue("--mirror-dx"), "-60px");
+    assert.equal(mirrorEl.style.getPropertyValue("--mirror-dy"), "25px");
+
+    await flush(() => {
+      topZoneEl.dispatchEvent(
+        new dom.PointerEvent("pointerup", {
+          bubbles: true,
+          cancelable: true,
+          pointerId: 4,
+          button: 0,
+          buttons: 0,
+          clientX: 840,
+          clientY: 75,
+        }),
+      );
+    });
+    assert.equal(mirrorEl.getAttribute("data-dragging"), null);
+    assert.equal(mirrorEl.dataset.userPlaced, "true");
+    assert.equal(mirrorEl.style.getPropertyValue("--mirror-dx"), "-60px");
+    assert.equal(mirrorEl.style.getPropertyValue("--mirror-dy"), "25px");
+
+    // 3. Hovering top rim with buttons === 0 reveals `.os-iphone-topbar` immediately, and dragging a second time starts from (-60, 25) cleanly
+    await flush(() => {
+      mirrorEl.dispatchEvent(
+        new dom.PointerEvent("pointermove", {
+          bubbles: true,
+          cancelable: true,
+          pointerId: 5,
+          buttons: 0,
+          clientX: 800 + 120,
+          clientY: 40 + 12,
+        }),
+      );
+    });
+    assert.equal(topZoneEl.getAttribute("data-revealed"), "true", "Hovering top rim with buttons === 0 reveals floating titlebar immediately");
+
+    await flush(() => {
+      topbarEl.dispatchEvent(
+        new dom.PointerEvent("pointerdown", {
+          bubbles: true,
+          cancelable: true,
+          pointerId: 5,
+          button: 0,
+          buttons: 1,
+          clientX: 840,
+          clientY: 55,
+        }),
+      );
+      topbarEl.dispatchEvent(
+        new dom.PointerEvent("pointermove", {
+          bubbles: true,
+          cancelable: true,
+          pointerId: 5,
+          buttons: 1,
+          clientX: 820,
+          clientY: 65,
+        }),
+      );
+    });
+    assert.equal(mirrorEl.style.getPropertyValue("--mirror-dx"), "-80px");
+    assert.equal(mirrorEl.style.getPropertyValue("--mirror-dy"), "35px");
+    await flush(() => {
+      topbarEl.dispatchEvent(
+        new dom.PointerEvent("pointerup", {
+          bubbles: true,
+          cancelable: true,
+          pointerId: 5,
+          button: 0,
+          buttons: 0,
+          clientX: 820,
+          clientY: 65,
+        }),
+      );
+    });
+
+    // 3b. Opening `采集` wing allows coupled dragging from `.os-phone-collector-title-row` AND preserves native wheel scroll inside collector wing
+    await flush(() => findButton("采集").click());
+    const collectorWing = dom.document.querySelector<HTMLElement>(".os-phone-collector-wing")!;
+    const collectorTitleRow = dom.document.querySelector<HTMLElement>(".os-phone-collector-title-row")!;
+    assert.ok(collectorWing && collectorTitleRow);
+    assert.equal(collectorTitleRow.getAttribute("data-draggable"), "true");
+
+    await flush(() => {
+      collectorTitleRow.dispatchEvent(
+        new dom.PointerEvent("pointerdown", {
+          bubbles: true,
+          cancelable: true,
+          pointerId: 6,
+          button: 0,
+          buttons: 1,
+          clientX: 600,
+          clientY: 60,
+        }),
+      );
+      collectorTitleRow.dispatchEvent(
+        new dom.PointerEvent("pointermove", {
+          bubbles: true,
+          cancelable: true,
+          pointerId: 6,
+          buttons: 1,
+          clientX: 630,
+          clientY: 80,
+        }),
+      );
+    });
+    assert.equal(mirrorEl.style.getPropertyValue("--mirror-dx"), "-50px");
+    assert.equal(mirrorEl.style.getPropertyValue("--mirror-dy"), "55px");
+    await flush(() => {
+      collectorTitleRow.dispatchEvent(
+        new dom.PointerEvent("pointerup", {
+          bubbles: true,
+          cancelable: true,
+          pointerId: 6,
+          button: 0,
+          buttons: 0,
+          clientX: 630,
+          clientY: 80,
+        }),
+      );
+    });
+
+    const collectorWheel = new dom.WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: 120 });
+    await flush(() => {
+      collectorWing.dispatchEvent(collectorWheel);
+    });
+    assert.equal(
+      collectorWheel.defaultPrevented,
+      false,
+      "Collector wing inner lists must preserve native browser wheel scrolling",
+    );
+    assert.equal(leakedWheel, 0, "Collector wing wheel must still not leak to parent workspace");
+
+    // 4. Even when F8 remote control is paused, wheel/dragstart/mousedown/pointerdown on mirror NEVER leak to parent layout
+    await flush(() => dom.dispatchEvent(new dom.Event(IPHONE_TOGGLE_REMOTE_EVENT)));
+    const dragEvt = new dom.Event("dragstart", { bubbles: true, cancelable: true });
+    const pausedWheel = new dom.WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: 80 });
+    await flush(() => {
+      mirrorEl.dispatchEvent(new dom.MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+      mirrorEl.dispatchEvent(new dom.MouseEvent("dblclick", { bubbles: true, cancelable: true }));
+      mirrorEl.dispatchEvent(new dom.PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0 }));
+      mirrorEl.dispatchEvent(dragEvt);
+      mirrorEl.dispatchEvent(pausedWheel);
+    });
+    assert.equal(dragEvt.defaultPrevented, true);
+    assert.equal(pausedWheel.defaultPrevented, true);
+    assert.equal(leakedPointerDown, 0, "Zero pointerdown events may leak out of mirror to DesktopWindow/DesktopShell");
+    assert.equal(leakedMouseDown, 0, "Zero mousedown events may leak out of mirror");
+    assert.equal(leakedDoubleClick, 0, "Zero dblclick events may leak out of mirror");
+    assert.equal(leakedDragStart, 0, "Zero dragstart events may leak out of mirror");
+    assert.equal(leakedWheel, 0, "Zero wheel events may leak out of mirror even when F8 remote is paused");
+  } finally {
+    Object.defineProperty(dom.HTMLCanvasElement.prototype, "getContext", {
+      configurable: true,
+      value: origGetContext,
+    });
+  }
+});

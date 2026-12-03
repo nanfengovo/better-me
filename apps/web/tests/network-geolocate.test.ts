@@ -875,6 +875,41 @@ test("nearby company discovery covers non-software industrial plants, raw OSM el
   assert.equal(webEmployers[0]?.streetAddress, "闵行区 · 江川东路388号");
   assert.match(webEmployers[0]?.industrySummary ?? "", /集成电路制造/);
 
+  // Regression: never fabricate 55m/83m spiral coordinates when road geometry is empty,
+  // and reject road-history prose clauses ("西段南起上海染料化工厂") & dock noise ("上海闵行装卸储运公司").
+  const noisyBaikeHtml = `
+    <div class="result results_links results_links_deep web-result">
+      <a class="result__a" href="#">江川东路 - 百度百科</a>
+      <a class="result__snippet" href="#">江川东路100号历史记载：曾分为两段，西段南起上海染料化工厂，向北折西接江川路。</a>
+    </div>
+    <div class="result results_links results_links_deep web-result">
+      <a class="result__a" href="#">上海闵行装卸储运公司 - 企业档案</a>
+      <a class="result__snippet" href="#">上海闵行装卸储运公司，位于闵行区江川东路12号码头岸线。</a>
+    </div>
+    <div class="result results_links results_links_deep web-result">
+      <a class="result__a" href="#">晟碟半导体（上海）有限公司 - 工商信息</a>
+      <a class="result__snippet" href="#">晟碟半导体（上海）有限公司，位于上海市闵行区江川东路388号，主营：集成电路封装测试。</a>
+    </div>
+  `;
+  assert.deepEqual(
+    parseDuckDuckGoStreetResults(
+      noisyBaikeHtml,
+      { road: "江川东路", district: "闵行区", city: "上海市" },
+      121.440819,
+      31.01664,
+      [],
+    ),
+    [],
+  );
+  const filteredMentions = parseDuckDuckGoStreetResults(
+    noisyBaikeHtml,
+    { road: "江川东路", district: "闵行区", city: "上海市" },
+    121.4585,
+    31.0205,
+    rawOsm.roadPoints,
+  );
+  assert.deepEqual(filteredMentions.map((item) => item.name), ["晟碟半导体（上海）有限公司"]);
+
   let forwardedHints: { road?: string; district?: string; city?: string } | undefined;
   const middleware = createNetworkMiddleware({} as NetworkRuntime, {
     nearbyCompanies: async (longitude, latitude, opts) => {

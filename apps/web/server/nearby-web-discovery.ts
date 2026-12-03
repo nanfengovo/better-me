@@ -1,3 +1,4 @@
+import { geocodeAddressViaMacosMapKit } from "./macos-mapkit-geo";
 import type { GeocoderFetch } from "./street-geocoder";
 
 export type RawOsmEmployerItem = {
@@ -27,6 +28,8 @@ export type StreetWebEmployerCandidate = {
   latitude: number;
 };
 
+export type StreetWebEmployerMention = Omit<StreetWebEmployerCandidate, "longitude" | "latitude">;
+
 type OsmRawElement = {
   type?: unknown;
   id?: unknown;
@@ -50,12 +53,15 @@ const HIGHWAY_WAY_TAGS = new Set([
 ]);
 
 const DIRECTORY_OR_PORTAL_PATTERN =
-  /(?:爱企查|企查查|天眼查|企知道|顺企网|启信宝|水滴信用|11467|黄页|企业名录|供应商|批发商|企业单位名录|百度百科|邮政编码|邮编查询|公交线路|招聘网|官网首页)$|企业信息查询平台|查企业_查老板|企业黄页/;
+  /(?:爱企查|企查查|天眼查|企知道|顺企网|启信宝|水滴信用|11467|黄页|企业名录|供应商|批发商|企业单位名录|百度百科|维基百科|历史沿革|地名志|邮政编码|邮编查询|公交线路|招聘网|官网首页)$|企业信息查询平台|查企业_查老板|企业黄页/;
 
-const STRICT_LISTING_DIR_PATTERN = /(?:黄页|企业名录|供应商\|批发商|企业单位名录|企业大全)/;
+const STRICT_LISTING_DIR_PATTERN = /(?:黄页|企业名录|供应商\|批发商|企业单位名录|企业大全|百度百科|历史沿革|道路志)/;
 
 const NON_EMPLOYER_SNIPPET_TITLE =
-  /(?:小区|公寓|宿舍|住宅|新村|家园|菜场|农贸|便利店|药房|药店|诊所|小学|中学|幼儿园|公厕|快递驿站|菜鸟驿站|丰巢|洗车|美容美发|足浴|宾馆|民宿|网吧|烟酒.*批发部|餐厅$)/;
+  /(?:小区|公寓|宿舍|住宅|新村|家园|菜场|农贸|便利店|药房|药店|诊所|小学|中学|幼儿园|公厕|快递驿站|菜鸟驿站|丰巢|洗车|美容美发|足浴|宾馆|民宿|网吧|烟酒.*批发部|餐厅$|装卸储运|货运码头|垃圾码头)/;
+
+const PROSE_OR_HISTORY_FRAGMENT_PATTERN =
+  /(?:^(?:[东南西北中前后左右]段)?[东南西北](?:起|至|接|抵|折|临|靠|连)|[东南西北](?:起|至|接|抵|折)[\u4e00-\u9fa5]{2,}|^(?:起于|止于|始于|终于|原名|曾名|曾用名|前身为?|历史上|改建为?|搬迁|旧址|原址|遗址|途经|北折|南折|东折|西折|其中|此外|毗邻|紧邻|邻近|靠近|对面)|(?:动迁|拆迁|停产|关闭|破产|已注销|已吊销))/;
 
 const EMPLOYER_ALLOW_OVERRIDE =
   /(?:半导体|集成电路|微电子|芯片|晶圆|制造|工业|研发|研究院|研究所|实验室|生物医药|制药|医疗器械|光电|能源|材料|汽车|航天|航空|自动化|机器人|软件|信息技术|网络科技|人工智能|云计算|数据|电子|精密)/;
@@ -87,6 +93,16 @@ function stripTags(html: string): string {
   return decodeHtmlEntities(html.replace(/<[^>]+>/g, " "))
     .replace(/\s+/g, " ")
     .trim();
+}
+
+function haversineMeters(lon1: number, lat1: number, lon2: number, lat2: number): number {
+  const rad = Math.PI / 180;
+  const dLat = (lat2 - lat1) * rad;
+  const dLon = (lon2 - lon1) * rad;
+  const a =
+    Math.sin(dLat / 2) ** 2
+    + Math.cos(lat1 * rad) * Math.cos(lat2 * rad) * Math.sin(dLon / 2) ** 2;
+  return Math.round(6_371_008.8 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)));
 }
 
 function buildCoreOsmBbox(lon: number, lat: number, maxMeters: number): string {
@@ -259,9 +275,9 @@ function cleanCompanyCandidateName(raw: string): string {
   return raw
     .trim()
     .replace(/^[【[]+|[】\]]+$/g, "")
-    .replace(/^(?:关于|走进|参观|招聘|欢迎|位於|位于|地址|在|包括|有包括|以及)/, "")
+    .replace(/^(?:关于|走进|参观|招聘|欢迎|位於|位于|坐落于|地址|在|包括|有包括|以及|其中|系|由)/, "")
     .replace(/\s*[-_|–—]\s*(?:爱企查|企查查|天眼查|企知道|顺企网|启信宝|百度百科|官网|简介|招聘|工商信息|信用信息).*$/i, "")
-    .replace(/_【[^】]*】.*$/g, "")
+    .replace(/_【[^】]*】.*$/i, "")
     .replace(/[（(][^）)]{14,}[）)]$/g, "")
     .trim();
 }
@@ -272,7 +288,11 @@ function extractIndustryCue(snippet: string): string | undefined {
   return match[1].replace(/[，、,;；]+$/, "").trim();
 }
 
-export function parseDuckDuckGoStreetResults(
+/**
+ * Extracts verified corporate registrations with explicit street house numbers from
+ * public search snippets, strictly rejecting encyclopedia/history/prose clauses.
+ */
+export function extractDuckDuckGoStreetEmployerMentions(
   html: string,
   hints: {
     road?: string;
@@ -280,17 +300,17 @@ export function parseDuckDuckGoStreetResults(
     district?: string;
     city?: string;
   },
-  centerLon: number,
-  centerLat: number,
-  roadPoints: readonly OsmPoint[],
-): StreetWebEmployerCandidate[] {
+): StreetWebEmployerMention[] {
   const blocks = html.split(/class="result\s+results_links/i).slice(1, 20);
   if (blocks.length === 0) return [];
 
   const roadStem = hints.road ? stripRoadSuffix(hints.road) : "";
   const suburbStem = hints.suburb ? stripRoadSuffix(hints.suburb) : "";
-  const roadRegex = roadStem ? new RegExp(`${escapeRegExp(roadStem)}\\s*(?:(\\d{1,5})\\s*号|([A-Za-z0-9-]+栋)|与|交[汇叉]|园区?)`, "u") : null;
-  const candidates: Array<Omit<StreetWebEmployerCandidate, "longitude" | "latitude">> = [];
+  // Require an explicit street house number or building code rather than loose road mentions in history articles.
+  const roadRegex = roadStem
+    ? new RegExp(`${escapeRegExp(roadStem)}\\s*(?:(\\d{1,5})\\s*(?:号|弄)|([A-Za-z0-9-]+栋))`, "u")
+    : null;
+  const candidates: StreetWebEmployerMention[] = [];
   const seen = new Set<string>();
 
   for (const block of blocks) {
@@ -313,16 +333,17 @@ export function parseDuckDuckGoStreetResults(
       const roadMatch = combined.match(roadRegex);
       if (roadMatch) {
         houseNumber = roadMatch[1] ? Number(roadMatch[1]) : undefined;
+        const bldg = roadMatch[2]?.trim();
         matchedAddress = [
           hints.district,
-          houseNumber ? `${roadStem}${houseNumber}号` : `${roadStem}沿线`,
+          houseNumber ? `${roadStem}${houseNumber}号` : bldg ? `${roadStem}${bldg}` : "",
         ].filter(Boolean).join(" · ");
       }
     }
 
     if (!matchedAddress && suburbStem && suburbStem.length >= 2) {
       const parkAddrMatch = combined.match(
-        new RegExp(`(?:位于|地址[:：]?|坐落于)[^，。；]{0,20}(${escapeRegExp(suburbStem)}[^，。；]{0,18}(?:号|路|园|港|大厦)?)`),
+        new RegExp(`(?:位于|注册地址[:：]?|办公地址[:：]?|坐落于)[^，。；]{0,16}(${escapeRegExp(suburbStem)}[^，。；]{0,16}(?:\\d+号|[A-Za-z0-9-]+栋|大厦))`),
       );
       if (parkAddrMatch?.[1]) {
         matchedAddress = [hints.district, parkAddrMatch[1].trim()].filter(Boolean).join(" · ");
@@ -331,19 +352,20 @@ export function parseDuckDuckGoStreetResults(
 
     if (!matchedAddress) continue;
 
-    // Extract clean legal/research/industrial employer name from snippet first, then title prefix.
+    // Anchor entity extraction cleanly after start/punctuation so preceding prose clauses ("西段南起...") never attach.
     const snippetEntityMatch = snippet.match(
-      /([\u4e00-\u9fa5A-Za-z0-9（）()·]{3,30}(?:有限责任公司|股份有限公司|有限公司|研究院|研究所|实验室|产业园|创新中心|科技园|制造中心|工厂))(?:[，,]|\s|成立于|位于|是)/,
+      /(?:^|[，。；：、\s]|(?:位于|坐落于|是|系|由))([\u4e00-\u9fa5A-Za-z0-9（）()·]{3,28}(?:有限责任公司|股份有限公司|有限公司|研究院|研究所|实验室|创新中心))(?:[，,。；]|\s|成立于|位于|注册|是)/,
     );
     const titlePrefix = cleanCompanyCandidateName(title.split(/\s*[|｜\-–—_]\s*/)[0] ?? "");
     const rawName = cleanCompanyCandidateName(snippetEntityMatch?.[1] || titlePrefix);
-    if (!rawName || rawName.length < 3 || rawName.length > 36) continue;
+    if (!rawName || rawName.length < 3 || rawName.length > 34) continue;
     if (/^[（()）]/.test(rawName)) continue;
-    if (/(?:有哪些公司|有哪些企业|有什么公司|什么公司|怎么样|好不好|在哪里|在哪儿|怎么走|推荐$)/.test(rawName)) continue;
+    if (PROSE_OR_HISTORY_FRAGMENT_PATTERN.test(rawName)) continue;
+    if (/(?:有哪些公司|有哪些企业|有什么公司|什么公司|怎么样|好不好|在哪里|在哪儿|怎么走|推荐$|历史|沿革|百科)/.test(rawName)) continue;
     if (rawName.replace(/（[^）]*）|\([^)]*\)|有限责任公司|股份有限公司|有限公司|分公司|公司/g, "").trim().length < 2) continue;
     if (DIRECTORY_OR_PORTAL_PATTERN.test(rawName)) continue;
     if (NON_EMPLOYER_SNIPPET_TITLE.test(rawName) && !EMPLOYER_ALLOW_OVERRIDE.test(rawName)) continue;
-    if (!/(?:公司|集团|研究院|研究所|中心|工厂|工业|制造|半导体|微电子|科技|生物|医药|能源|电子|电气|光电|汽车|软件)/.test(rawName)) {
+    if (!/(?:有限公司|有限责任公司|股份有限公司|分公司|集团|研究院|研究所|创新中心|实验室)/.test(rawName)) {
       continue;
     }
 
@@ -360,39 +382,113 @@ export function parseDuckDuckGoStreetResults(
     });
   }
 
-  if (candidates.length === 0) return [];
+  return candidates;
+}
 
-  // Place street-verified employers along the actual OSM road vertices when available,
-  // or gently staggered along a short 45-160m street corridor around center so pins never stack.
-  const anchorPts = roadPoints.length >= 2
-    ? [...roadPoints].sort((a, b) => a.longitude - b.longitude || a.latitude - b.latitude)
-    : [];
-  const cosLat = Math.max(0.25, Math.cos((centerLat * Math.PI) / 180));
+/**
+ * Parses DuckDuckGo street employer mentions and places them ONLY onto verified nearby
+ * road polyline segments within the local corridor; never fabricates spiral coordinates
+ * around the user's location when road geometry is absent.
+ */
+export function parseDuckDuckGoStreetResults(
+  html: string,
+  hints: {
+    road?: string;
+    suburb?: string;
+    district?: string;
+    city?: string;
+  },
+  centerLon: number,
+  centerLat: number,
+  roadPoints: readonly OsmPoint[],
+): StreetWebEmployerCandidate[] {
+  const mentions = extractDuckDuckGoStreetEmployerMentions(html, hints);
+  if (mentions.length === 0) return [];
 
-  return candidates.map((cand, index) => {
-    let lon: number;
-    let lat: number;
-    if (anchorPts.length >= 2) {
-      const ratio = candidates.length === 1 ? 0.5 : (index + 1) / (candidates.length + 1);
-      const ptIdx = Math.min(anchorPts.length - 1, Math.max(0, Math.floor(ratio * (anchorPts.length - 1))));
-      const base = anchorPts[ptIdx]!;
-      // Nudge slightly perpendicular to avoid overlapping road centerline label
-      const latOffset = (((index % 2 === 0 ? 1 : -1) * 18) / 111_320);
-      lon = base.longitude;
-      lat = base.latitude + latOffset;
-    } else {
-      const angle = ((index * 67 + 25) * Math.PI) / 180;
-      const offsetMeters = 55 + index * 28;
-      lon = centerLon + (offsetMeters * Math.cos(angle)) / (111_320 * cosLat);
-      lat = centerLat + (offsetMeters * Math.sin(angle)) / 111_320;
-    }
+  // Filter to road vertices genuinely near the search center (<= 600m) and never synthesize spiral offsets.
+  const localRoadPts = roadPoints
+    .filter((pt) => haversineMeters(centerLon, centerLat, pt.longitude, pt.latitude) <= 600)
+    .sort((a, b) => a.longitude - b.longitude || a.latitude - b.latitude);
 
+  if (localRoadPts.length < 2) {
+    return [];
+  }
+
+  return mentions.map((cand, index) => {
+    const ratio = mentions.length === 1 ? 0.5 : (index + 1) / (mentions.length + 1);
+    const ptIdx = Math.min(localRoadPts.length - 1, Math.max(0, Math.floor(ratio * (localRoadPts.length - 1))));
+    const base = localRoadPts[ptIdx]!;
+    const latOffset = (((index % 2 === 0 ? 1 : -1) * 14) / 111_320);
     return {
       ...cand,
-      longitude: Number(lon.toFixed(6)),
-      latitude: Number(lat.toFixed(6)),
+      longitude: Number(base.longitude.toFixed(6)),
+      latitude: Number((base.latitude + latOffset).toFixed(6)),
     };
   });
+}
+
+async function geocodeMentionCoordinate(
+  mention: StreetWebEmployerMention,
+  hints: { city?: string; district?: string; road?: string },
+  fetchImpl: GeocoderFetch,
+  useNativeMapKit: boolean,
+  timeoutMs: number,
+): Promise<{ longitude: number; latitude: number } | null> {
+  const addrPart = mention.streetAddress.split("·").pop()?.trim() || mention.streetAddress;
+  const fullAddress = [hints.city, hints.district, addrPart].filter(Boolean).join("");
+
+  if (useNativeMapKit) {
+    const byName = await geocodeAddressViaMacosMapKit(
+      [hints.city, hints.district, mention.name].filter(Boolean).join(""),
+      Math.min(2_400, timeoutMs),
+    );
+    if (byName) {
+      return { longitude: byName.longitude, latitude: byName.latitude };
+    }
+    const byAddr = await geocodeAddressViaMacosMapKit(fullAddress, Math.min(2_400, timeoutMs));
+    if (byAddr) {
+      return { longitude: byAddr.longitude, latitude: byAddr.latitude };
+    }
+  }
+
+  // Cross-platform structured Nominatim lookup requiring house_number or building-level rank
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), Math.min(2_200, timeoutMs));
+  try {
+    const url =
+      `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(fullAddress)}` +
+      `&format=jsonv2&addressdetails=1&limit=3&accept-language=zh-CN`;
+    const res = await fetchImpl(url, {
+      headers: { Accept: "application/json", "User-Agent": "BetterMeJobAtlas/1.0" },
+      signal: controller.signal,
+    });
+    if (!res.ok) return null;
+    const items = (await res.json()) as Array<{
+      lon?: unknown;
+      lat?: unknown;
+      category?: unknown;
+      place_rank?: unknown;
+      address?: Record<string, unknown>;
+    }>;
+    if (!Array.isArray(items)) return null;
+    for (const item of items) {
+      const lon = Number(item?.lon);
+      const lat = Number(item?.lat);
+      if (!Number.isFinite(lon) || !Number.isFinite(lat)) continue;
+      const cat = cleanText(item?.category).toLowerCase();
+      const rank = Number(item?.place_rank ?? 0);
+      const hasHouseNo = Boolean(cleanText(item?.address?.house_number));
+      // Never accept a bare highway centerline (place_rank 26 without house_number) as an exact company address!
+      if (cat === "highway" && !hasHouseNo) continue;
+      if (rank < 28 && !hasHouseNo) continue;
+      return { longitude: Number(lon.toFixed(6)), latitude: Number(lat.toFixed(6)) };
+    }
+    return null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 let ddgCooldownUntil = 0;
@@ -484,18 +580,20 @@ export async function fetchPhotonBoundedEmployers(
 }
 
 /**
- * Discovers unmapped street-corridor employers across China (manufacturing fabs,
- * plants, R&D campuses, offices) via one polite public web street query without hardcoding.
+ * Discovers unmapped street-corridor employers and geocodes each candidate's disclosed
+ * address to a verified coordinate within `radiusMeters` (never fabricating map pins).
  */
 export async function discoverStreetEmployersViaWeb(
   params: {
     longitude: number;
     latitude: number;
+    radiusMeters?: number;
     road?: string;
     district?: string;
     city?: string;
     suburb?: string;
     roadPoints: readonly OsmPoint[];
+    useNativeMapKit?: boolean;
   },
   fetchImpl: GeocoderFetch,
   timeoutMs = 3_600,
@@ -522,7 +620,6 @@ export async function discoverStreetEmployersViaWeb(
       },
       signal: controller.signal,
     });
-    // Back off politely when DuckDuckGo returns a deferred/rate-limit challenge status (202/429).
     if (res.status === 202 || res.status === 429) {
       ddgCooldownUntil = Date.now() + 90_000;
       return [];
@@ -530,14 +627,38 @@ export async function discoverStreetEmployersViaWeb(
     if (!res.ok) return [];
     const html = await res.text();
     if (!html) return [];
-    const parsed = parseDuckDuckGoStreetResults(
-      html,
-      { road: roadStem, suburb, district, city },
-      params.longitude,
-      params.latitude,
-      params.roadPoints,
+
+    const mentions = extractDuckDuckGoStreetEmployerMentions(html, {
+      road: roadStem,
+      suburb,
+      district,
+      city,
+    }).slice(0, 8);
+    if (mentions.length === 0) return [];
+
+    const maxRadius = (params.radiusMeters ?? 2_500) * 1.15;
+    const geocoded = await Promise.all(
+      mentions.map(async (mention): Promise<StreetWebEmployerCandidate | null> => {
+        const coord = await geocodeMentionCoordinate(
+          mention,
+          { city: params.city || city, district, road: roadStem },
+          fetchImpl,
+          Boolean(params.useNativeMapKit),
+          timeoutMs,
+        );
+        if (!coord) return null;
+        if (haversineMeters(params.longitude, params.latitude, coord.longitude, coord.latitude) > maxRadius) {
+          return null;
+        }
+        return {
+          ...mention,
+          longitude: coord.longitude,
+          latitude: coord.latitude,
+        };
+      }),
     );
-    return parsed.slice(0, 14);
+
+    return geocoded.filter((item): item is StreetWebEmployerCandidate => item !== null);
   } catch {
     return [];
   } finally {

@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { load } from "cheerio";
 import { z } from "zod";
@@ -353,6 +354,7 @@ function readDiskCache(dataDir: string): Record<string, CacheEntry> {
 }
 
 const deferredBatchFlushDirs = new Map<string, { depth: number; dirty: boolean }>();
+const diskCacheWriteQueue = new Map<string, Promise<void>>();
 
 function writeDiskCache(cache: Record<string, CacheEntry>, dataDir: string, force = false): void {
   const entries = Object.entries(cache);
@@ -366,12 +368,17 @@ function writeDiskCache(cache: Record<string, CacheEntry>, dataDir: string, forc
     return;
   }
   const file = join(dataDir, "office-reverse-lookup-cache.json");
-  try {
-    mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-    writeFileSync(file, JSON.stringify(trimmed), { encoding: "utf8", mode: 0o600 });
-  } catch {
-    // Cache persistence is best-effort.
-  }
+  const payload = JSON.stringify(trimmed);
+  const prev = diskCacheWriteQueue.get(file) ?? Promise.resolve();
+  const next = prev
+    .then(async () => {
+      await mkdir(dirname(file), { recursive: true, mode: 0o700 });
+      await writeFile(file, payload, { encoding: "utf8", mode: 0o600 });
+    })
+    .catch(() => {
+      // Cache persistence is best-effort.
+    });
+  diskCacheWriteQueue.set(file, next);
 }
 
 function cleanText(value: unknown): string {

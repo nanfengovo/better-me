@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { mkdir, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { z } from "zod";
 import {
@@ -136,18 +137,25 @@ function readAmenitiesCache(cacheFile: string): Record<string, CacheEntry> {
   return empty;
 }
 
+const amenitiesCacheWriteQueue = new Map<string, Promise<void>>();
+
 function writeAmenitiesCache(cacheFile: string, cache: Record<string, CacheEntry>): void {
   const entries = Object.entries(cache);
   const trimmed = entries.length > MAX_CACHE_ENTRIES
     ? Object.fromEntries(entries.slice(entries.length - MAX_CACHE_ENTRIES))
     : cache;
   memoryCacheByFile.set(cacheFile, trimmed);
-  try {
-    mkdirSync(dirname(cacheFile), { recursive: true, mode: 0o700 });
-    writeFileSync(cacheFile, JSON.stringify(trimmed), { encoding: "utf8", mode: 0o600 });
-  } catch {
-    // Cache persistence is best-effort.
-  }
+  const payload = JSON.stringify(trimmed);
+  const prev = amenitiesCacheWriteQueue.get(cacheFile) ?? Promise.resolve();
+  const next = prev
+    .then(async () => {
+      await mkdir(dirname(cacheFile), { recursive: true, mode: 0o700 });
+      await writeFile(cacheFile, payload, { encoding: "utf8", mode: 0o600 });
+    })
+    .catch(() => {
+      // Cache persistence is best-effort.
+    });
+  amenitiesCacheWriteQueue.set(cacheFile, next);
 }
 
 function cleanTag(value: unknown): string {

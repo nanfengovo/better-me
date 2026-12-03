@@ -28,11 +28,17 @@ function homebrewNode(prefix: string): string | undefined {
   } catch { return; }
 }
 
+let cachedSelfRuntime: HostRuntime | undefined;
+
 export function resolveAgentHostRuntime(): HostRuntime {
+  if (cachedSelfRuntime && cachedSelfRuntime.executable === process.execPath) {
+    return cachedSelfRuntime;
+  }
   if (path.isAbsolute(process.execPath) && supportsHost(process.versions.node)) {
     try {
       if (typeof process.getBuiltinModule?.("node:sqlite")?.DatabaseSync === "function") {
-        return { executable: process.execPath, electron: Boolean(process.versions.electron) };
+        cachedSelfRuntime = { executable: process.execPath, electron: Boolean(process.versions.electron) };
+        return cachedSelfRuntime;
       }
     } catch { /* The embedded build can omit a builtin even on a compatible Node. */ }
   }

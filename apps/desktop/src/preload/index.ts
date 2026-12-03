@@ -75,6 +75,7 @@ export interface DesktopApi {
   };
   getAgentHostInfo: () => Promise<{ endpoint: string; token: string; port: number }>;
   toggleStarPrompterHud: () => Promise<void>;
+  syncStarPrompterHud: (payload: unknown) => Promise<boolean>;
   notifyJobWatch: () => Promise<void>;
   onJobWatchNotice: (callback: () => void) => () => void;
   openExternal: (url: string) => Promise<void>;
@@ -95,6 +96,7 @@ const desktopApi: DesktopApi = {
   },
   getAgentHostInfo: () => ipcRenderer.invoke("desktop:get-agent-info"),
   toggleStarPrompterHud: () => ipcRenderer.invoke("desktop:toggle-hud"),
+  syncStarPrompterHud: (payload: unknown) => ipcRenderer.invoke("desktop:sync-hud", payload),
   notifyJobWatch: () => ipcRenderer.invoke("desktop:notify-job-watch"),
   onJobWatchNotice: callback => { const listener = () => callback(); ipcRenderer.on("desktop:open-job-watch", listener); return () => ipcRenderer.removeListener("desktop:open-job-watch", listener); },
   openExternal: (url: string) => ipcRenderer.invoke("desktop:open-external", url),

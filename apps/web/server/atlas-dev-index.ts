@@ -33,11 +33,12 @@ export function defaultJobAtlasDataDirectory(home = homedir()): string {
   return resolveJobAtlasDataDirectory({ home });
 }
 
-export function jobServiceLaunchArgs(spec: { dataDirectory: string; port: string; origins: readonly string[]; cliPath: string; tsxLoader: string; officeGeocoder?: string; proxy?: string }): string[] {
+export function jobServiceLaunchArgs(spec: { dataDirectory: string; port: string; origins: readonly string[]; cliPath: string; tsxLoader: string; officeGeocoder?: string; proxy?: string; dns?: string }): string[] {
   return [
     "--import", spec.tsxLoader, spec.cliPath,
     "--data-dir", spec.dataDirectory, "--host", "127.0.0.1", "--port", spec.port,
     ...spec.origins.flatMap((origin) => ["--origin", origin]),
+    ...(spec.dns ? ["--dns", spec.dns] : []),
     ...(spec.proxy ? ["--proxy", spec.proxy] : []),
     ...(spec.officeGeocoder ? ["--office-geocoder", spec.officeGeocoder] : []),
   ];
@@ -95,6 +96,7 @@ function launchJobService(spec: JobServiceStartSpec): StartedJobService {
     origins: spec.origins,
     cliPath: join(directory, "src", "cli.ts"),
     tsxLoader: loader,
+    dns: defaults.dns,
     proxy: defaults.proxy,
     officeGeocoder: defaults.officeGeocoder?.provider,
   }), { cwd: directory, stdio: ["ignore", "ignore", "pipe"] });

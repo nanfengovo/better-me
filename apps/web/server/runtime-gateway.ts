@@ -1,12 +1,18 @@
 import { createReadStream } from "node:fs";
 import { readFile, realpath, stat } from "node:fs/promises";
 import { createServer, request as httpRequest, type IncomingMessage, type ServerResponse } from "node:http";
-import { timingSafeEqual } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
+import type { AddressInfo } from "node:net";
 import { extname, resolve, sep } from "node:path";
+import { promisify } from "node:util";
+import { brotliCompress as zlibBrotliCompress, constants as zlibConstants, createBrotliCompress, createGzip, gzip as zlibGzip } from "node:zlib";
 import { handleLocalLocationRoute } from "./network-geolocate";
 import { isLocalBridgeTransfer } from "./local-bridge";
 import { createNetworkMiddleware, createNetworkRuntime, setDefaultNetworkRuntime } from "./network-proxy";
 import { createOpportunitySourceMiddleware } from "./opportunity-sources";
+
+const brotliCompressAsync = promisify(zlibBrotliCompress);
+const gzipAsync = promisify(zlibGzip);
 
 export type GatewayMiddleware = (
   req: IncomingMessage,
@@ -180,14 +186,33 @@ async function proxy(
     authorization: "Bearer " + token,
     ...(req.headers.origin ? { origin: req.headers.origin } : {}),
     ...(req.headers.cookie ? { cookie: req.headers.cookie } : {}),
+    ...(req.headers["accept-encoding"] ? { "accept-encoding": req.headers["accept-encoding"] } : {}),
     ...(req.headers["user-agent"] ? { "user-agent": req.headers["user-agent"] } : {}),
     ...(ownerHeader ? { "x-betterme-owner": ownerHeader } : {}),
     ...(req.headers["content-type"] ? { "content-type": req.headers["content-type"] } : {}),
     ...(req.headers["idempotency-key"] ? { "idempotency-key": req.headers["idempotency-key"] } : {}),
     ...(req.headers["x-request-id"] ? { "x-request-id": req.headers["x-request-id"] } : {}),
+    ...(req.headers["if-none-match"] ? { "if-none-match": req.headers["if-none-match"] } : {}),
+    ...(req.headers["if-modified-since"] ? { "if-modified-since": req.headers["if-modified-since"] } : {}),
     ...(body && body.length ? { "content-length": String(body.length) } : {}),
   } }, response => {
-    res.writeHead(response.statusCode ?? 502, { ...response.headers, "cache-control": "no-store", "x-content-type-options": "nosniff" });
+    const upstreamServerTiming = response.headers["server-timing"];
+    const outHeaders: Record<string, string | string[] | number | undefined> = {
+      ...response.headers,
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff",
+      ...(upstreamServerTiming !== undefined ? { "server-timing": upstreamServerTiming } : {}),
+    };
+    if (upstreamServerTiming !== undefined) {
+      const existingExpose = response.headers["access-control-expose-headers"];
+      const exposeText = Array.isArray(existingExpose) ? existingExpose.join(", ") : existingExpose;
+      if (!exposeText) {
+        outHeaders["access-control-expose-headers"] = "Server-Timing";
+      } else if (!exposeText.toLowerCase().split(",").some((h) => h.trim() === "server-timing")) {
+        outHeaders["access-control-expose-headers"] = `${exposeText}, Server-Timing`;
+      }
+    }
+    res.writeHead(response.statusCode ?? 502, outHeaders);
     response.pipe(res);
   });
   upstream.setTimeout(180_000, () => upstream.destroy(new Error("upstream timeout")));
@@ -196,8 +221,134 @@ async function proxy(
   if (body && body.length) upstream.end(body);
   else upstream.end();
 }
-const mime: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css", ".json": "application/json", ".geojson": "application/geo+json", ".svg": "image/svg+xml", ".png": "image/png", ".webp": "image/webp", ".jpg": "image/jpeg", ".ico": "image/x-icon", ".wasm": "application/wasm", ".woff2": "font/woff2", ".txt": "text/plain", ".md": "text/plain" };
-const HASHED_ASSET_RE = /\/assets\/.+-[\w-]{8,}\./;
+const mime: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".mjs": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".geojson": "application/geo+json; charset=utf-8",
+  ".webmanifest": "application/manifest+json; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".xml": "application/xml; charset=utf-8",
+  ".png": "image/png",
+  ".webp": "image/webp",
+  ".jpg": "image/jpeg",
+  ".ico": "image/x-icon",
+  ".wasm": "application/wasm",
+  ".woff2": "font/woff2",
+  ".txt": "text/plain; charset=utf-8",
+  ".md": "text/plain; charset=utf-8",
+};
+const COMPRESSIBLE_STATIC_EXTS = new Set([
+  ".html",
+  ".js",
+  ".mjs",
+  ".css",
+  ".json",
+  ".geojson",
+  ".webmanifest",
+  ".svg",
+  ".xml",
+  ".wasm",
+  ".txt",
+  ".md",
+]);
+const HASHED_ASSET_RE = /\/assets\/.+-[\w-]{6,}\./;
+const GATEWAY_SESSION_CACHE_TTL_MS = 2_000;
+const MIN_STATIC_COMPRESS_BYTES = 1024;
+const MAX_CACHEABLE_RAW_ASSET_BYTES = 4 * 1024 * 1024;
+const MAX_IMMUTABLE_LRU_BYTES = 32 * 1024 * 1024;
+
+type ImmutableChunkEntry = {
+  file: string;
+  ext: string;
+  contentType: string;
+  size: number;
+  etag: string;
+  cachedBytes: number;
+  raw?: Buffer;
+  br?: Buffer;
+  gzip?: Buffer;
+  rawPromise?: Promise<Buffer>;
+  brPromise?: Promise<Buffer>;
+  gzipPromise?: Promise<Buffer>;
+};
+
+export function negotiateStaticEncoding(req: IncomingMessage): "br" | "gzip" | null {
+  const raw = req.headers["accept-encoding"];
+  if (!raw) return null;
+  const header = (Array.isArray(raw) ? raw.join(",") : raw).toLowerCase();
+  if (/\bbr\b(?:\s*;\s*q\s*=\s*(?!0(?:\.0+)?\b))?/.test(header) && !/\bbr\s*;\s*q\s*=\s*0(?:\.0+)?\b/.test(header)) {
+    return "br";
+  }
+  if (/\bgzip\b(?:\s*;\s*q\s*=\s*(?!0(?:\.0+)?\b))?/.test(header) && !/\bgzip\s*;\s*q\s*=\s*0(?:\.0+)?\b/.test(header)) {
+    return "gzip";
+  }
+  return null;
+}
+
+function normalizeWeakEtag(tag: string): string {
+  const trimmed = tag.trim();
+  return trimmed.startsWith("W/") || trimmed.startsWith("w/") ? trimmed.slice(2).trim() : trimmed;
+}
+
+export function staticEtagMatches(req: IncomingMessage, etag: string): boolean {
+  const header = req.headers["if-none-match"];
+  if (!header) return false;
+  const raw = Array.isArray(header) ? header.join(",") : header;
+  const target = normalizeWeakEtag(etag);
+  return raw.split(",").some((candidate) => {
+    const trimmed = candidate.trim();
+    if (!trimmed) return false;
+    if (trimmed === "*") return true;
+    return normalizeWeakEtag(trimmed) === target;
+  });
+}
+
+async function compressBufferBrotli(raw: Buffer): Promise<Buffer> {
+  return brotliCompressAsync(raw, {
+    params: {
+      [zlibConstants.BROTLI_PARAM_QUALITY]: 5,
+      [zlibConstants.BROTLI_PARAM_SIZE_HINT]: raw.byteLength,
+    },
+  });
+}
+
+async function compressBufferGzip(raw: Buffer): Promise<Buffer> {
+  return gzipAsync(raw, { level: 5 });
+}
+
+function streamStaticAssetFallback(req: IncomingMessage, res: ServerResponse, file: string, ext: string, size: number, onError?: () => void) {
+  const compressible = size >= MIN_STATIC_COMPRESS_BYTES && COMPRESSIBLE_STATIC_EXTS.has(ext);
+  const encoding = compressible ? negotiateStaticEncoding(req) : null;
+  if (COMPRESSIBLE_STATIC_EXTS.has(ext)) {
+    res.setHeader("Vary", "Accept-Encoding");
+  }
+  if (req.method === "HEAD") {
+    if (!encoding) res.setHeader("Content-Length", String(size));
+    res.end();
+    return;
+  }
+  const source = createReadStream(file);
+  source.on("error", () => { onError?.(); res.destroy(); });
+  if (encoding === "br") {
+    res.setHeader("Content-Encoding", "br");
+    const compressor = createBrotliCompress({ params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 4 } });
+    compressor.on("error", () => res.destroy());
+    source.pipe(compressor).pipe(res);
+    return;
+  }
+  if (encoding === "gzip") {
+    res.setHeader("Content-Encoding", "gzip");
+    const compressor = createGzip({ level: 4 });
+    compressor.on("error", () => res.destroy());
+    source.pipe(compressor).pipe(res);
+    return;
+  }
+  res.setHeader("Content-Length", String(size));
+  source.pipe(res);
+}
 
 export function createRuntimeGateway(options: GatewayOptions) {
   const isDesktop = options.mode === "desktop";
@@ -207,8 +358,150 @@ export function createRuntimeGateway(options: GatewayOptions) {
   const expectedJobAuth = Buffer.from("Bearer " + options.jobToken);
   let resolvedRootPromise: Promise<string> | undefined;
   const getResolvedRoot = () => (resolvedRootPromise ??= realpath(options.root).catch(error => { resolvedRootPromise = undefined; throw error; }));
-  const immutableAssetCache = new Map<string, { file: string; contentType: string }>();
-  let cachedIndexHtml: { file: string; mtimeMs: number; size: number; html: string } | undefined;
+  const immutableAssetCache = new Map<string, ImmutableChunkEntry>();
+  let immutableCachedBytes = 0;
+
+  const evictImmutableEntry = (key: string) => {
+    const existing = immutableAssetCache.get(key);
+    if (!existing) return;
+    immutableCachedBytes = Math.max(0, immutableCachedBytes - existing.cachedBytes);
+    immutableAssetCache.delete(key);
+  };
+
+  const enforceImmutableLruBudget = (protectedKey?: string) => {
+    while (
+      (immutableCachedBytes > MAX_IMMUTABLE_LRU_BYTES || immutableAssetCache.size > 1024) &&
+      immutableAssetCache.size > 0
+    ) {
+      const oldestKey = immutableAssetCache.keys().next().value;
+      if (oldestKey === undefined) break;
+      if (oldestKey === protectedKey && immutableAssetCache.size === 1) break;
+      if (oldestKey === protectedKey) {
+        const entry = immutableAssetCache.get(oldestKey)!;
+        immutableAssetCache.delete(oldestKey);
+        immutableAssetCache.set(oldestKey, entry);
+        continue;
+      }
+      evictImmutableEntry(oldestKey);
+    }
+  };
+
+  const touchImmutableEntry = (key: string, entry: ImmutableChunkEntry) => {
+    immutableAssetCache.delete(key);
+    immutableAssetCache.set(key, entry);
+  };
+
+  const getImmutablePayload = async (
+    key: string,
+    entry: ImmutableChunkEntry,
+    encoding: "br" | "gzip" | null,
+  ): Promise<Buffer> => {
+    touchImmutableEntry(key, entry);
+    const readRaw = () => {
+      if (entry.raw) return Promise.resolve(entry.raw);
+      return (entry.rawPromise ??= readFile(entry.file).finally(() => {
+        entry.rawPromise = undefined;
+      }));
+    };
+    if (encoding === "br") {
+      if (entry.br) return entry.br;
+      return (entry.brPromise ??= (async () => {
+        const raw = await readRaw();
+        const compressed = await compressBufferBrotli(raw);
+        entry.br = compressed;
+        entry.cachedBytes += compressed.byteLength;
+        enforceImmutableLruBudget(key);
+        return compressed;
+      })().finally(() => {
+        entry.brPromise = undefined;
+      }));
+    }
+    if (encoding === "gzip") {
+      if (entry.gzip) return entry.gzip;
+      return (entry.gzipPromise ??= (async () => {
+        const raw = await readRaw();
+        const compressed = await compressBufferGzip(raw);
+        entry.gzip = compressed;
+        entry.cachedBytes += compressed.byteLength;
+        enforceImmutableLruBudget(key);
+        return compressed;
+      })().finally(() => {
+        entry.gzipPromise = undefined;
+      }));
+    }
+    if (entry.raw) return entry.raw;
+    const raw = await readRaw();
+    if (!COMPRESSIBLE_STATIC_EXTS.has(entry.ext) || entry.size < MIN_STATIC_COMPRESS_BYTES) {
+      entry.raw = raw;
+      entry.cachedBytes += raw.byteLength;
+      enforceImmutableLruBudget(key);
+    }
+    return raw;
+  };
+
+  const serveImmutableEntry = async (pathname: string, entry: ImmutableChunkEntry, req: IncomingMessage, res: ServerResponse) => {
+    touchImmutableEntry(pathname, entry);
+    const compressible = COMPRESSIBLE_STATIC_EXTS.has(entry.ext);
+    res.setHeader("Content-Type", entry.contentType);
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+    res.setHeader("ETag", entry.etag);
+    if (compressible) res.setHeader("Vary", "Accept-Encoding");
+    if (staticEtagMatches(req, entry.etag)) {
+      res.statusCode = 304;
+      res.end();
+      return;
+    }
+    if (entry.size > MAX_CACHEABLE_RAW_ASSET_BYTES) {
+      streamStaticAssetFallback(req, res, entry.file, entry.ext, entry.size, () => evictImmutableEntry(pathname));
+      return;
+    }
+    const encoding = compressible && entry.size >= MIN_STATIC_COMPRESS_BYTES ? negotiateStaticEncoding(req) : null;
+    try {
+      const payload = await getImmutablePayload(pathname, entry, encoding);
+      if (encoding) res.setHeader("Content-Encoding", encoding);
+      res.setHeader("Content-Length", String(payload.byteLength));
+      if (req.method === "HEAD") {
+        res.end();
+        return;
+      }
+      res.end(payload);
+    } catch {
+      evictImmutableEntry(pathname);
+      if (!res.headersSent) sendRuntimeJson(res, 404, { error: "not_found" });
+      else res.destroy();
+    }
+  };
+
+  const sessionCache = new Map<string, { expiresAt: number; value: VerifiedGatewaySession | null }>();
+  const sessionInflight = new Map<string, Promise<VerifiedGatewaySession | null>>();
+  const checkGatewaySession = (cookieHeader: string | undefined): Promise<VerifiedGatewaySession | null> => {
+    if (!cookieHeader || !cookieHeader.includes("betterme_session=")) return Promise.resolve(null);
+    const key = createHash("sha256").update(cookieHeader).digest("hex");
+    const now = Date.now();
+    const cached = sessionCache.get(key);
+    if (cached && cached.expiresAt > now) return Promise.resolve(cached.value);
+    const existing = sessionInflight.get(key);
+    if (existing) return existing;
+    const pending = validateGatewaySession(options.agentEndpoint, options.agentToken, cookieHeader)
+      .then((value) => {
+        if (sessionCache.size >= 256) sessionCache.clear();
+        sessionCache.set(key, { expiresAt: Date.now() + GATEWAY_SESSION_CACHE_TTL_MS, value });
+        return value;
+      })
+      .finally(() => { sessionInflight.delete(key); });
+    sessionInflight.set(key, pending);
+    return pending;
+  };
+  let cachedIndexHtml: {
+    file: string;
+    mtimeMs: number;
+    size: number;
+    etag: string;
+    utf8: Buffer;
+    br?: Buffer;
+    gzip?: Buffer;
+  } | undefined;
   const opportunitySource = createOpportunitySourceMiddleware(undefined, options.origins);
   const networkRuntime = createNetworkRuntime({ settingsFile: options.networkSettingsFile ?? resolve(process.cwd(), "data/network-settings.json") });
   setDefaultNetworkRuntime(networkRuntime);
@@ -250,7 +543,7 @@ export function createRuntimeGateway(options: GatewayOptions) {
     if (url.pathname === "/__better-me/dev/local-job-index") {
       if (req.method !== "GET") return sendRuntimeJson(res, 405, { error: "method_not_allowed" });
       if (sessionGatedMode) {
-        const session = await validateGatewaySession(options.agentEndpoint, options.agentToken, req.headers.cookie);
+        const session = await checkGatewaySession(req.headers.cookie);
         if (!session) return sendRuntimeJson(res, 401, { error: "identity_required" });
         // P0-2: Never expose raw jobToken in docker/OIDC/public mode; gateway injects it server-side per validated session.
         return sendRuntimeJson(res, 200, { endpoint: configured, sessionAuth: true });
@@ -259,7 +552,7 @@ export function createRuntimeGateway(options: GatewayOptions) {
     }
     if (url.pathname === "/api/opportunities/source") {
       if (sessionGatedMode) {
-        const session = await validateGatewaySession(options.agentEndpoint, options.agentToken, req.headers.cookie);
+        const session = await checkGatewaySession(req.headers.cookie);
         if (!session) return sendRuntimeJson(res, 401, { error: "identity_required" });
       }
       await opportunitySource(req, res, () => sendRuntimeJson(res, 404, { error: "not_found" }));
@@ -267,7 +560,7 @@ export function createRuntimeGateway(options: GatewayOptions) {
     }
     if (url.pathname.startsWith("/api/network/")) {
       if (sessionGatedMode) {
-        const session = await validateGatewaySession(options.agentEndpoint, options.agentToken, req.headers.cookie);
+        const session = await checkGatewaySession(req.headers.cookie);
         if (!session) return sendRuntimeJson(res, 401, { error: "identity_required" });
         // Global egress/API-key mutations require owner/admin privilege in docker/OIDC/public mode.
         if (req.method === "PUT" && (url.pathname === "/api/network/settings" || url.pathname === "/api/network/amap-key") && !session.isAdmin) {
@@ -284,7 +577,7 @@ export function createRuntimeGateway(options: GatewayOptions) {
     }
     if (!isDesktop && url.pathname === "/api/jd/extract") {
       if (sessionGatedMode) {
-        const session = await validateGatewaySession(options.agentEndpoint, options.agentToken, req.headers.cookie);
+        const session = await checkGatewaySession(req.headers.cookie);
         if (!session) return sendRuntimeJson(res, 401, { error: "identity_required" });
       }
       const { jdExtractRequest } = await import("./jd-extractor");
@@ -300,11 +593,14 @@ export function createRuntimeGateway(options: GatewayOptions) {
     }
     if (url.pathname.startsWith("/api/v1/")) {
       const agent = url.pathname.startsWith("/api/v1/agent/");
+      if (agent && url.pathname.startsWith("/api/v1/agent/identity/") && req.method !== "GET" && req.method !== "HEAD") {
+        sessionCache.clear();
+      }
       if (sessionGatedMode) {
         if (oidcCallback || (agent && isPublicIdentityBootstrap(req.method, url.pathname))) {
           return proxy(req, res, options.agentEndpoint, agentOrigin, options.agentToken, expectedAgentAuth, options.ollamaEndpoint, true);
         }
-        const session = await validateGatewaySession(options.agentEndpoint, options.agentToken, req.headers.cookie);
+        const session = await checkGatewaySession(req.headers.cookie);
         if (session) {
           // Validated session cookie: inject internal Bearer token server-side so raw tokens never touch the browser.
           // For job-service routes (!agent), unconditionally overwrite X-BetterMe-Owner with the validated session principal ID
@@ -327,7 +623,8 @@ export function createRuntimeGateway(options: GatewayOptions) {
         }
         return sendRuntimeJson(res, 401, { error: "identity_required" });
       }
-      return proxy(req, res, agent ? options.agentEndpoint : options.jobEndpoint, agent ? agentOrigin : jobOrigin, agent ? options.agentToken : options.jobToken, agent ? expectedAgentAuth : expectedJobAuth, agent ? options.ollamaEndpoint : undefined, oidcCallback);
+      const allowLocalPerfRead = agent && req.method === "GET" && url.pathname === "/api/v1/agent/perf" && !req.headers.authorization;
+      return proxy(req, res, agent ? options.agentEndpoint : options.jobEndpoint, agent ? agentOrigin : jobOrigin, agent ? options.agentToken : options.jobToken, agent ? expectedAgentAuth : expectedJobAuth, agent ? options.ollamaEndpoint : undefined, oidcCallback || allowLocalPerfRead);
     }
     if (url.pathname.startsWith("/api/") || url.pathname === "/api") return sendRuntimeJson(res, 501, { error: "host_browser_required", message: "此操作需要宿主机可交互的招聘浏览器。请使用本机 pnpm dev，或粘贴岗位原文；容器不会接管你的个人浏览器。" });
     if (!["GET", "HEAD"].includes(req.method ?? "")) return sendRuntimeJson(res, 405, { error: "method_not_allowed" });
@@ -336,11 +633,7 @@ export function createRuntimeGateway(options: GatewayOptions) {
     const isImmutableAsset = HASHED_ASSET_RE.test(pathname);
     const cachedAsset = isImmutableAsset ? immutableAssetCache.get(pathname) : undefined;
     if (cachedAsset) {
-      res.setHeader("Content-Type", cachedAsset.contentType);
-      res.setHeader("X-Content-Type-Options", "nosniff");
-      res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
-      if (req.method === "HEAD") { res.end(); return; }
-      createReadStream(cachedAsset.file).on("error", () => { immutableAssetCache.delete(pathname); res.destroy(); }).pipe(res);
+      await serveImmutableEntry(pathname, cachedAsset, req, res);
       return;
     }
     const root = await getResolvedRoot();
@@ -357,27 +650,93 @@ export function createRuntimeGateway(options: GatewayOptions) {
     }
     file = await realpath(file);
     if (!file.startsWith(root + sep)) return sendRuntimeJson(res, 404, { error: "not_found" });
-    const contentType = mime[extname(file)] ?? "application/octet-stream";
+    const ext = extname(file).toLowerCase();
+    const contentType = mime[ext] ?? "application/octet-stream";
+    const fileInfo = info ?? await stat(file);
+    const etag = `W/"${fileInfo.size.toString(16)}-${Math.floor(fileInfo.mtimeMs).toString(16)}"`;
     if (isImmutableAsset) {
-      if (immutableAssetCache.size >= 1024) immutableAssetCache.clear();
-      immutableAssetCache.set(pathname, { file, contentType });
+      const entry: ImmutableChunkEntry = {
+        file,
+        ext,
+        contentType,
+        size: fileInfo.size,
+        etag,
+        cachedBytes: 0,
+      };
+      immutableAssetCache.set(pathname, entry);
+      enforceImmutableLruBudget(pathname);
+      await serveImmutableEntry(pathname, entry, req, res);
+      return;
     }
     res.setHeader("Content-Type", contentType);
     res.setHeader("X-Content-Type-Options", "nosniff");
-    res.setHeader("Cache-Control", isImmutableAsset ? "public, max-age=31536000, immutable" : "no-store");
-    if (req.method === "HEAD") { res.end(); return; }
+    const mutableCacheControl = isDesktop ? "no-cache" : "no-store";
     if (file === resolve(root, "index.html")) {
-      const htmlStat = info ?? await stat(file);
-      if (cachedIndexHtml && cachedIndexHtml.file === file && cachedIndexHtml.mtimeMs === htmlStat.mtimeMs && cachedIndexHtml.size === htmlStat.size) {
-        res.end(cachedIndexHtml.html); return;
+      res.setHeader("Cache-Control", mutableCacheControl);
+      res.setHeader("Vary", "Accept-Encoding");
+      if (!cachedIndexHtml || cachedIndexHtml.file !== file || cachedIndexHtml.mtimeMs !== fileInfo.mtimeMs || cachedIndexHtml.size !== fileInfo.size) {
+        const rawHtml = await readFile(file, "utf8");
+        const renderedHtml = rawHtml.replace("<head>", '<head><script src="/__better-me/runtime.js"></script>');
+        const utf8 = Buffer.from(renderedHtml, "utf8");
+        const htmlHash = createHash("sha256").update(utf8).digest("hex").slice(0, 24);
+        cachedIndexHtml = {
+          file,
+          mtimeMs: fileInfo.mtimeMs,
+          size: fileInfo.size,
+          etag: `"${htmlHash}"`,
+          utf8,
+        };
       }
-      const rawHtml = await readFile(file, "utf8");
-      const renderedHtml = rawHtml.replace("<head>", '<head><script src="/__better-me/runtime.js"></script>');
-      cachedIndexHtml = { file, mtimeMs: htmlStat.mtimeMs, size: htmlStat.size, html: renderedHtml };
-      res.end(renderedHtml); return;
+      res.setHeader("ETag", cachedIndexHtml.etag);
+      if (staticEtagMatches(req, cachedIndexHtml.etag)) {
+        res.statusCode = 304;
+        res.end();
+        return;
+      }
+      const htmlEncoding = cachedIndexHtml.utf8.byteLength >= MIN_STATIC_COMPRESS_BYTES ? negotiateStaticEncoding(req) : null;
+      let htmlPayload = cachedIndexHtml.utf8;
+      if (htmlEncoding === "br") {
+        cachedIndexHtml.br ??= await compressBufferBrotli(cachedIndexHtml.utf8);
+        htmlPayload = cachedIndexHtml.br;
+        res.setHeader("Content-Encoding", "br");
+      } else if (htmlEncoding === "gzip") {
+        cachedIndexHtml.gzip ??= await compressBufferGzip(cachedIndexHtml.utf8);
+        htmlPayload = cachedIndexHtml.gzip;
+        res.setHeader("Content-Encoding", "gzip");
+      }
+      res.setHeader("Content-Length", String(htmlPayload.byteLength));
+      if (req.method === "HEAD") { res.end(); return; }
+      res.end(htmlPayload);
+      return;
     }
-    createReadStream(file).on("error", () => res.destroy()).pipe(res);
+    res.setHeader("Cache-Control", mutableCacheControl);
+    res.setHeader("ETag", etag);
+    const compressible = COMPRESSIBLE_STATIC_EXTS.has(ext);
+    if (compressible) res.setHeader("Vary", "Accept-Encoding");
+    if (staticEtagMatches(req, etag)) { res.statusCode = 304; res.end(); return; }
+    if (compressible && fileInfo.size >= MIN_STATIC_COMPRESS_BYTES && fileInfo.size <= MAX_CACHEABLE_RAW_ASSET_BYTES) {
+      const encoding = negotiateStaticEncoding(req);
+      if (encoding) {
+        const raw = await readFile(file);
+        const compressed = encoding === "br" ? await compressBufferBrotli(raw) : await compressBufferGzip(raw);
+        res.setHeader("Content-Encoding", encoding);
+        res.setHeader("Content-Length", String(compressed.byteLength));
+        if (req.method === "HEAD") { res.end(); return; }
+        res.end(compressed);
+        return;
+      }
+    }
+    streamStaticAssetFallback(req, res, file, ext, fileInfo.size);
   })().catch(() => { if (!res.headersSent) sendRuntimeJson(res, 500, { error: "request_failed" }); else res.destroy(); }); });
+  if (isDesktop && options.origins.length === 0) {
+    server.on("listening", () => {
+      if (options.origins.length > 0) return;
+      const addr = server.address() as AddressInfo | string | null;
+      if (addr && typeof addr === "object" && addr.port > 0) {
+        options.origins.push(`http://127.0.0.1:${addr.port}`);
+      }
+    });
+  }
   let draining: Promise<void> | undefined;
   const drain = () => draining ??= (async () => {
     try { await options.onClose?.(); }

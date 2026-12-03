@@ -1,7 +1,13 @@
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import { brotliCompress, constants as zlibConstants, gzip } from "node:zlib";
 import type { Plugin } from "vite";
+
+const gzipAsync = promisify(gzip);
+const brotliAsync = promisify(brotliCompress);
+type CachedAtlasAsset = { bytes: Uint8Array; etag: string; contentType: string; gzip?: Promise<Buffer>; br?: Promise<Buffer> };
 
 export const ATLAS_PUBLIC_GEOGRAPHY_FILES = [
   "world-countries-110m.geojson", "china-provinces-10m.geojson", "world-land-dots.geojson",
@@ -45,7 +51,18 @@ export function atlasAssetsPlugin(): Plugin {
       for (const [filename, source] of await collectAtlasPublicGeography()) this.emitFile({ type: "asset", fileName: `${prefix}${filename}`, source });
     },
     configureServer(server) {
-      let cached: Promise<ReadonlyMap<string, Uint8Array>> | undefined;
+      let cached: Promise<Map<string, CachedAtlasAsset>> | undefined;
+      const loadCached = () => cached ??= collectAtlasPublicGeography().then((files) => {
+        const out = new Map<string, CachedAtlasAsset>();
+        for (const [name, bytes] of files) {
+          out.set(name, {
+            bytes,
+            etag: `"${sha256(bytes).slice(0, 16)}"`,
+            contentType: name.endsWith(".html") ? "text/html; charset=utf-8" : name.endsWith(".geojson") ? "application/geo+json" : name.endsWith(".json") ? "application/json" : "text/plain; charset=utf-8",
+          });
+        }
+        return out;
+      });
       server.watcher.add(directory);
       server.watcher.on("change", (file) => { if (file.startsWith(directory)) cached = undefined; });
       server.middlewares.use(async (request, response, next) => {
@@ -56,12 +73,41 @@ export function atlasAssetsPlugin(): Plugin {
         const filename = pathname.slice(route.length) || "index.html";
         if (!["GET", "HEAD"].includes(request.method ?? "GET")) { response.statusCode = 405; response.end(); return; }
         try {
-          cached ??= collectAtlasPublicGeography();
-          const bytes = (await cached).get(filename);
-          if (!bytes) { response.statusCode = 404; response.end("Not found"); return; }
-          response.setHeader("Content-Type", filename.endsWith(".html") ? "text/html; charset=utf-8" : filename.endsWith(".geojson") ? "application/geo+json" : filename.endsWith(".json") ? "application/json" : "text/plain; charset=utf-8");
-          response.setHeader("Cache-Control", "no-cache"); response.setHeader("X-Content-Type-Options", "nosniff");
-          response.end(request.method === "HEAD" ? undefined : bytes);
+          const entry = (await loadCached()).get(filename);
+          if (!entry) { response.statusCode = 404; response.end("Not found"); return; }
+          response.setHeader("Content-Type", entry.contentType);
+          response.setHeader("Cache-Control", "public, max-age=60, must-revalidate");
+          response.setHeader("ETag", entry.etag);
+          response.setHeader("Vary", "Accept-Encoding");
+          response.setHeader("X-Content-Type-Options", "nosniff");
+          const ifNoneMatch = request.headers["if-none-match"];
+          if (ifNoneMatch && ifNoneMatch.split(",").some((tag) => {
+            const trimmed = tag.trim();
+            return trimmed === "*" || trimmed === entry.etag || trimmed === `W/${entry.etag}`;
+          })) {
+            response.statusCode = 304;
+            response.end();
+            return;
+          }
+          let body: Uint8Array = entry.bytes;
+          if (entry.bytes.byteLength >= 1024) {
+            const acceptEncoding = String(request.headers["accept-encoding"] ?? "").toLowerCase();
+            if (/\bbr\b/.test(acceptEncoding)) {
+              const compressed = await (entry.br ??= brotliAsync(entry.bytes, { params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 4 } }));
+              if (compressed.byteLength < entry.bytes.byteLength) {
+                response.setHeader("Content-Encoding", "br");
+                body = compressed;
+              }
+            } else if (/\bgzip\b/.test(acceptEncoding)) {
+              const compressed = await (entry.gzip ??= gzipAsync(entry.bytes, { level: 5 }));
+              if (compressed.byteLength < entry.bytes.byteLength) {
+                response.setHeader("Content-Encoding", "gzip");
+                body = compressed;
+              }
+            }
+          }
+          response.setHeader("Content-Length", String(body.byteLength));
+          response.end(request.method === "HEAD" ? undefined : body);
         } catch (error) { next(error); }
       });
     },

@@ -1,3 +1,7 @@
+import {
+  geocodeAddressViaMacosMapKit,
+  reverseGeocodeViaMacosMapKit,
+} from "./macos-mapkit-geo";
 import { getNetworkFetch } from "./network-proxy";
 
 export type ReverseGeocodeResult = {
@@ -311,14 +315,48 @@ export async function reverseGeocodeStreet(
   if (!coords) {
     return null;
   }
+  const useNativeMapKit = !options.fetchImpl && process.platform === "darwin" && process.env.BETTERME_DISABLE_MAPKIT_GEO !== "1";
   const fetchImpl = options.fetchImpl ?? (await getNetworkFetch());
   const timeoutMs = options.timeoutMs ?? 3_500;
 
   const nominatimUrl =
     `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${encodeURIComponent(String(coords.latitude))}` +
     `&lon=${encodeURIComponent(String(coords.longitude))}&zoom=18&addressdetails=1&accept-language=zh-CN`;
-  const nominatimPayload = await fetchGeocoderJson(nominatimUrl, fetchImpl, timeoutMs);
+  const [nominatimPayload, mapKitInfo] = await Promise.all([
+    fetchGeocoderJson(nominatimUrl, fetchImpl, timeoutMs),
+    useNativeMapKit ? reverseGeocodeViaMacosMapKit(coords.longitude, coords.latitude, Math.min(timeoutMs, 3_000)) : Promise.resolve(null),
+  ]);
   const nominatimParsed = parseNominatimReverseResult(nominatimPayload);
+
+  if (mapKitInfo) {
+    const rawAddr = (nominatimPayload && typeof nominatimPayload === "object" && "address" in nominatimPayload)
+      ? (nominatimPayload as { address?: Record<string, unknown> }).address ?? {}
+      : {};
+    const state = mapKitInfo.state || cleanPart(rawAddr.state) || cleanPart(rawAddr.province);
+    const city = mapKitInfo.city || cleanPart(rawAddr.city);
+    const district = mapKitInfo.district || nominatimParsed?.district || "";
+    const subdistrict = nominatimParsed?.subdistrict || "";
+    const road = mapKitInfo.road || nominatimParsed?.road || "";
+    const houseNumber = mapKitInfo.houseNumber || cleanPart(rawAddr.house_number);
+    const poiName = mapKitInfo.aoi || (mapKitInfo.name && mapKitInfo.name !== road && !mapKitInfo.name.includes(houseNumber || "\0") ? mapKitInfo.name : "");
+    const formatted = formatChineseStreetLabel({
+      state,
+      city,
+      district,
+      subdistrict,
+      road,
+      houseNumber,
+      name: poiName,
+    });
+    return {
+      cityLabel: formatted.cityLabel,
+      streetLabel: formatted.streetLabel,
+      ...(formatted.district ? { district: formatted.district } : {}),
+      ...(subdistrict ? { subdistrict } : {}),
+      ...(road ? { road } : {}),
+    };
+  }
+
   if (nominatimParsed) {
     return nominatimParsed;
   }
@@ -338,6 +376,7 @@ export async function searchStreetLocations(
   if (!trimmed) {
     return [];
   }
+  const useNativeMapKit = !options.fetchImpl && process.platform === "darwin" && process.env.BETTERME_DISABLE_MAPKIT_GEO !== "1";
   const fetchImpl = options.fetchImpl ?? (await getNetworkFetch());
   const timeoutMs = options.timeoutMs ?? 4_000;
   const cityHint = options.cityHint?.trim() ?? "";
@@ -363,5 +402,33 @@ export async function searchStreetLocations(
   const photonTerm = searchTerms[0] ?? trimmed;
   const photonUrl = `https://photon.komoot.io/api/?q=${encodeURIComponent(photonTerm)}&limit=6`;
   const photonPayload = await fetchGeocoderJson(photonUrl, fetchImpl, timeoutMs);
-  return parsePhotonSearchResults(photonPayload);
+  const photonParsed = parsePhotonSearchResults(photonPayload);
+  if (photonParsed.length > 0) {
+    return photonParsed;
+  }
+
+  if (useNativeMapKit) {
+    const hit = await geocodeAddressViaMacosMapKit(searchTerms[0] ?? trimmed, Math.min(timeoutMs, 3_500));
+    if (hit) {
+      const poiTitle = hit.aoi || hit.name;
+      const cleanRoad = hit.road.replace(/([\d]+号).*$/u, "$1");
+      const formatted = formatChineseStreetLabel({
+        state: hit.state,
+        city: hit.city,
+        district: hit.district,
+        road: cleanRoad,
+        houseNumber: hit.houseNumber,
+        name: poiTitle,
+      });
+      return [{
+        id: `mk-${hit.longitude},${hit.latitude}`,
+        label: formatted.streetLabel !== formatted.cityLabel ? `${formatted.streetLabel}（${formatted.cityLabel}）` : formatted.streetLabel,
+        streetLabel: formatted.streetLabel,
+        cityLabel: formatted.cityLabel,
+        longitude: hit.longitude,
+        latitude: hit.latitude,
+      }];
+    }
+  }
+  return [];
 }

@@ -885,31 +885,38 @@ private func activateContinuityIfNeeded(
   lastActivatedAt: inout TimeInterval,
   minInterval: TimeInterval = 0.2,
   waitUntilActive: Bool = true,
-  postActiveSettleSec: TimeInterval = 0.045
+  postActiveSettleSec: TimeInterval = 0.010
 ) {
   guard let app = NSRunningApplication(processIdentifier: pid) else { return }
   let now = ProcessInfo.processInfo.systemUptime
-  if (now - lastActivatedAt) < minInterval { return }
   let wasAlreadyActive = app.isActive
+  if wasAlreadyActive && (now - lastActivatedAt) < max(minInterval, 0.25) {
+    return
+  }
+  if !wasAlreadyActive && (now - lastActivatedAt) < minInterval {
+    return
+  }
   lastActivatedAt = now
-  activateRunningApp(app)
-  if AXIsProcessTrusted(), let mainWin = findMainMirrorAxWindow(pid: pid) {
-    _ = AXUIElementPerformAction(mainWin.element, kAXRaiseAction as CFString)
+  if !wasAlreadyActive {
+    activateRunningApp(app)
+    if AXIsProcessTrusted(), let mainWin = findMainMirrorAxWindow(pid: pid) {
+      _ = AXUIElementPerformAction(mainWin.element, kAXRaiseAction as CFString)
+    }
   }
   if waitUntilActive {
     if !wasAlreadyActive {
-      for _ in 0..<10 {
+      for _ in 0..<12 {
         if NSRunningApplication(processIdentifier: pid)?.isActive == true || app.isActive {
           break
         }
-        Thread.sleep(forTimeInterval: 0.010)
+        Thread.sleep(forTimeInterval: 0.004)
+      }
+      if postActiveSettleSec > 0 {
+        Thread.sleep(forTimeInterval: postActiveSettleSec)
       }
     }
-    if postActiveSettleSec > 0 {
-      Thread.sleep(forTimeInterval: postActiveSettleSec)
-    }
   } else if !wasAlreadyActive {
-    Thread.sleep(forTimeInterval: 0.02)
+    Thread.sleep(forTimeInterval: 0.010)
   }
 }
 
@@ -975,6 +982,8 @@ private final class HostReturnCoordinator: @unchecked Sendable {
   private var armedAtUptime: TimeInterval = 0
   private var releaseGraceDeadline: TimeInterval?
   private var warpBackCursor: CGPoint?
+  var onPhysicalPointerDragged: ((CGPoint) -> Void)?
+  var onPhysicalButtonsReleased: (() -> Void)?
   var onBeforeReturnToHost: (() -> Void)?
   var onReturnedToHost: (() -> Void)?
 
@@ -1014,7 +1023,7 @@ private final class HostReturnCoordinator: @unchecked Sendable {
       warpBackCursor = nil
     }
     if !isPhysicalMouseButtonDown() {
-      releaseGraceDeadline = now + 0.11
+      releaseGraceDeadline = now + 1.6
     }
   }
 
@@ -1032,7 +1041,7 @@ private final class HostReturnCoordinator: @unchecked Sendable {
     self.activeMirrorRect = mirrorRect
     self.mode = .wheel
     self.armedAtUptime = now
-    self.deadlineUptime = now + 0.28
+    self.deadlineUptime = now + 1.6
     self.releaseGraceDeadline = nil
     if warpBackCursor != nil {
       self.warpBackCursor = warpBackCursor
@@ -1045,20 +1054,31 @@ private final class HostReturnCoordinator: @unchecked Sendable {
       || CGEventSource.buttonState(.hidSystemState, button: .right)
   }
 
-  private func isCursorInHoverZoneOrOutside(_ cursor: CGPoint) -> Bool {
-    if activeMirrorRect.contains(cursor) && cursor.y <= activeMirrorRect.minY + 28.0 {
+  private func isCursorInHoverZoneOrOutside(_ cursor: CGPoint, allowTopBarHandoff: Bool) -> Bool {
+    if allowTopBarHandoff && activeMirrorRect.contains(cursor) && cursor.y <= activeMirrorRect.minY + 26.0 {
       return true
     }
-    if !activeMirrorRect.insetBy(dx: -8.0, dy: -8.0).contains(cursor) {
+    if !activeMirrorRect.insetBy(dx: -4.0, dy: -4.0).contains(cursor) {
       return true
     }
     return false
   }
 
+  private func secondsSinceAnyMirrorActivity() -> Double {
+    let s1 = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .leftMouseDown)
+    let s2 = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .leftMouseUp)
+    let s3 = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .leftMouseDragged)
+    let s4 = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .rightMouseDown)
+    let s5 = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .rightMouseUp)
+    let s6 = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .scrollWheel)
+    let s7 = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .mouseMoved)
+    return min(s1, min(s2, min(s3, min(s4, min(s5, min(s6, s7))))))
+  }
+
   private func ensureTimerStarted() {
     if timer != nil { return }
     let source = DispatchSource.makeTimerSource(queue: .main)
-    source.schedule(deadline: .now() + .milliseconds(25), repeating: .milliseconds(25))
+    source.schedule(deadline: .now() + .milliseconds(10), repeating: .milliseconds(10))
     source.setEventHandler { [weak self] in
       self?.tick()
     }
@@ -1075,46 +1095,48 @@ private final class HostReturnCoordinator: @unchecked Sendable {
 
     switch mode {
     case .pointer:
-      if (now - armedAtUptime) < 0.045 {
-        return
-      }
       if isPhysicalMouseButtonDown() {
         releaseGraceDeadline = nil
+        if let cursor = CGEvent(source: nil)?.location {
+          onPhysicalPointerDragged?(cursor)
+        }
         return
       }
-      if let cursor = CGEvent(source: nil)?.location, isCursorInHoverZoneOrOutside(cursor) {
+      if (now - armedAtUptime) < 0.030 {
+        return
+      }
+      // Physical mouse button is now UP: immediately ensure any synthetic down sent to Continuity is released
+      // so iOS never sees a lingering >350ms touch hold (Home Screen jiggle / app icon rearrange).
+      onPhysicalButtonsReleased?()
+      let allowTopHandoff = (now - armedAtUptime) >= 0.16
+      if let cursor = CGEvent(source: nil)?.location,
+         isCursorInHoverZoneOrOutside(cursor, allowTopBarHandoff: allowTopHandoff) {
         performReturnToHost(hostPid: hostPid)
         return
       }
-      let secSinceLeftDown = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .leftMouseDown)
-      let secSinceLeftUp = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .leftMouseUp)
-      let secSinceRightDown = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .rightMouseDown)
-      let secSinceRightUp = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .rightMouseUp)
-      let secSinceScroll = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .scrollWheel)
-      let minSecSinceActivity = min(
-        secSinceLeftDown,
-        min(secSinceLeftUp, min(secSinceRightDown, min(secSinceRightUp, secSinceScroll)))
-      )
+      let minSecSinceActivity = secondsSinceAnyMirrorActivity()
       if releaseGraceDeadline == nil {
-        releaseGraceDeadline = now + 0.09
+        releaseGraceDeadline = now + 1.6
       }
       if let graceDeadline = releaseGraceDeadline,
          now >= graceDeadline,
-         minSecSinceActivity >= 0.11 {
+         minSecSinceActivity >= 1.5 {
         performReturnToHost(hostPid: hostPid)
       }
 
     case .wheel:
       if isPhysicalMouseButtonDown() {
-        deadlineUptime = max(deadlineUptime, now + 0.20)
+        deadlineUptime = max(deadlineUptime, now + 1.6)
         return
       }
-      if let cursor = CGEvent(source: nil)?.location, isCursorInHoverZoneOrOutside(cursor) {
+      let allowTopHandoff = (now - armedAtUptime) >= 0.14
+      if let cursor = CGEvent(source: nil)?.location,
+         isCursorInHoverZoneOrOutside(cursor, allowTopBarHandoff: allowTopHandoff) {
         performReturnToHost(hostPid: hostPid)
         return
       }
-      let secSinceWheel = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .scrollWheel)
-      if now >= deadlineUptime && secSinceWheel >= 0.28 {
+      let minSecSinceActivity = secondsSinceAnyMirrorActivity()
+      if now >= deadlineUptime && minSecSinceActivity >= 1.5 {
         performReturnToHost(hostPid: hostPid)
       }
     }
@@ -1143,9 +1165,7 @@ private final class HostReturnCoordinator: @unchecked Sendable {
 
 private final class ControlDaemonContext: @unchecked Sendable {
   private struct VirtualWheelPanState {
-    var curX: Double
-    var curY: Double
-    var contentRect: CGRect
+    var scrollPt: CGPoint
     var mirrorRect: CGRect
     var targetPid: pid_t
     var hostPid: pid_t?
@@ -1170,6 +1190,8 @@ private final class ControlDaemonContext: @unchecked Sendable {
   private var lastActivatedAt: TimeInterval = 0
   private var leftButtonDown = false
   private var rightButtonDown = false
+  private var lastPointerPoint: CGPoint?
+  private var activePointerTargetPid: pid_t?
   private var pointerDownSeq: UInt64 = 0
   private var wheelPanState: VirtualWheelPanState?
   private var pasteRestoreGeneration: UInt64 = 0
@@ -1177,6 +1199,12 @@ private final class ControlDaemonContext: @unchecked Sendable {
 
   init(singleWindowMode: Bool) {
     self.singleWindowMode = singleWindowMode
+    self.hostReturnCoordinator.onPhysicalPointerDragged = { [weak self] cursor in
+      self?.forwardPhysicalPointerDragIfNeeded(cursor: cursor)
+    }
+    self.hostReturnCoordinator.onPhysicalButtonsReleased = { [weak self] in
+      self?.releaseSyntheticPointerButtonsIfNeeded()
+    }
     self.hostReturnCoordinator.onBeforeReturnToHost = { [weak self] in
       self?.releaseStuckSyntheticButtonsBeforeHostReturn()
     }
@@ -1184,9 +1212,111 @@ private final class ControlDaemonContext: @unchecked Sendable {
       guard let self = self else { return }
       self.leftButtonDown = false
       self.rightButtonDown = false
+      self.lastPointerPoint = nil
+      self.activePointerTargetPid = nil
       self.savedScaledCursor = nil
       self.lastActivatedAt = 0
     }
+  }
+
+  private func forwardPhysicalPointerDragIfNeeded(cursor: CGPoint) {
+    guard singleWindowMode, leftButtonDown || rightButtonDown else { return }
+    guard let pid = activePointerTargetPid ?? cachedWindow?.pid,
+          NSRunningApplication(processIdentifier: pid)?.isActive == true else {
+      return
+    }
+    var clampedPt = cursor
+    if let win = cachedWindow {
+      let minX = CGFloat(win.x + 4.0)
+      let maxX = CGFloat(max(win.x + 4.0, win.x + win.width - 4.0))
+      let minY = CGFloat(win.y + 29.0)
+      let maxY = CGFloat(max(win.y + 29.0, win.y + win.height - 4.0))
+      clampedPt = CGPoint(
+        x: min(max(cursor.x, minX), maxX),
+        y: min(max(cursor.y, minY), maxY)
+      )
+    }
+    if let lastPt = lastPointerPoint, hypot(clampedPt.x - lastPt.x, clampedPt.y - lastPt.y) < 1.5 {
+      return
+    }
+    lastPointerPoint = clampedPt
+    let isRight = rightButtonDown && !leftButtonDown
+    let dragType: CGEventType = isRight ? .rightMouseDragged : .leftMouseDragged
+    let dragButton: CGMouseButton = isRight ? .right : .left
+    if let dragEv = CGEvent(
+      mouseEventSource: eventSource,
+      mouseType: dragType,
+      mouseCursorPosition: clampedPt,
+      mouseButton: dragButton
+    ) {
+      dragEv.post(tap: .cghidEventTap)
+    }
+  }
+
+  @discardableResult
+  private func postContinuousTrackpadWheel(
+    wheelY: Int32,
+    wheelX: Int32,
+    phase: Int64,
+    location: CGPoint,
+    targetPid: pid_t
+  ) -> Bool {
+    guard let ev = CGEvent(
+      scrollWheelEvent2Source: privateEventSource,
+      units: .pixel,
+      wheelCount: 2,
+      wheel1: wheelY,
+      wheel2: wheelX,
+      wheel3: 0
+    ) else {
+      return false
+    }
+    ev.location = location
+    ev.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
+    ev.setIntegerValueField(.scrollWheelEventScrollPhase, value: phase)
+    if NSRunningApplication(processIdentifier: targetPid)?.isActive == true {
+      ev.post(tap: .cghidEventTap)
+    } else {
+      ev.postToPid(targetPid)
+    }
+    return true
+  }
+
+  private func postSyntheticMouseUp(isRight: Bool, point: CGPoint, targetPid: pid_t?) {
+    let upType: CGEventType = isRight ? .rightMouseUp : .leftMouseUp
+    let mouseButton: CGMouseButton = isRight ? .right : .left
+    guard let upEv = CGEvent(
+      mouseEventSource: eventSource,
+      mouseType: upType,
+      mouseCursorPosition: point,
+      mouseButton: mouseButton
+    ) else {
+      return
+    }
+    upEv.setIntegerValueField(.mouseEventClickState, value: 1)
+    if let pid = targetPid {
+      if NSRunningApplication(processIdentifier: pid)?.isActive == true {
+        upEv.post(tap: .cghidEventTap)
+      } else {
+        upEv.postToPid(pid)
+      }
+    } else {
+      upEv.post(tap: .cghidEventTap)
+    }
+  }
+
+  private func releaseSyntheticPointerButtonsIfNeeded() {
+    let fallbackLoc = lastPointerPoint ?? CGEvent(source: nil)?.location ?? .zero
+    let targetPid = activePointerTargetPid ?? cachedWindow?.pid
+    if leftButtonDown {
+      leftButtonDown = false
+      postSyntheticMouseUp(isRight: false, point: fallbackLoc, targetPid: targetPid)
+    }
+    if rightButtonDown {
+      rightButtonDown = false
+      postSyntheticMouseUp(isRight: true, point: fallbackLoc, targetPid: targetPid)
+    }
+    lastPointerPoint = nil
   }
 
   private func releaseVirtualWheelPanImmediately(warpCursor: Bool, armHostReturn: Bool) {
@@ -1194,16 +1324,13 @@ private final class ControlDaemonContext: @unchecked Sendable {
     wheelPanState = nil
     pan.releaseWorkItem?.cancel()
 
-    let endPt = CGPoint(x: pan.curX, y: pan.curY)
-    if let upEv = CGEvent(
-      mouseEventSource: eventSource,
-      mouseType: .leftMouseUp,
-      mouseCursorPosition: endPt,
-      mouseButton: .left
-    ) {
-      upEv.setIntegerValueField(.mouseEventClickState, value: 1)
-      upEv.post(tap: .cghidEventTap)
-    }
+    _ = postContinuousTrackpadWheel(
+      wheelY: 0,
+      wheelX: 0,
+      phase: 4,
+      location: pan.scrollPt,
+      targetPid: pan.targetPid
+    )
 
     if warpCursor, let savedCursor = pan.savedWheelCursor {
       CGWarpMouseCursorPosition(savedCursor)
@@ -1223,23 +1350,7 @@ private final class ControlDaemonContext: @unchecked Sendable {
     if wheelPanState != nil {
       releaseVirtualWheelPanImmediately(warpCursor: true, armHostReturn: false)
     }
-    let loc = CGEvent(source: nil)?.location ?? .zero
-    if leftButtonDown {
-      leftButtonDown = false
-      if CGEventSource.buttonState(.hidSystemState, button: .left),
-         let upEv = CGEvent(mouseEventSource: eventSource, mouseType: .leftMouseUp, mouseCursorPosition: loc, mouseButton: .left) {
-        upEv.setIntegerValueField(.mouseEventClickState, value: 1)
-        upEv.post(tap: .cghidEventTap)
-      }
-    }
-    if rightButtonDown {
-      rightButtonDown = false
-      if CGEventSource.buttonState(.hidSystemState, button: .right),
-         let upEv = CGEvent(mouseEventSource: eventSource, mouseType: .rightMouseUp, mouseCursorPosition: loc, mouseButton: .right) {
-        upEv.setIntegerValueField(.mouseEventClickState, value: 1)
-        upEv.post(tap: .cghidEventTap)
-      }
-    }
+    releaseSyntheticPointerButtonsIfNeeded()
   }
 
   func shutdown() {
@@ -1294,25 +1405,77 @@ private final class ControlDaemonContext: @unchecked Sendable {
     return nil
   }
 
-  private func alignMirrorForSingleWindowInteraction(
+  private func safeMirrorLocalOffset(
     window: MirrorWindowInfo,
     nxRaw: Any?,
     nyRaw: Any?,
     cropRaw: Any?,
-    prevCursor: CGPoint?
-  ) -> MirrorWindowInfo {
+    avoidWindowTitlebarDrag: Bool
+  ) -> (dx: Double, dy: Double) {
     let nx = clampUnit((nxRaw as? NSNumber)?.doubleValue ?? 0.5)
     let ny = clampUnit((nyRaw as? NSNumber)?.doubleValue ?? 0.5)
     let (top, bottom, left, right) = parseCropInsets(cropRaw)
     let contentW = max(1.0, window.width * max(0.1, 1.0 - left - right))
     let contentH = max(1.0, window.height * max(0.1, 1.0 - top - bottom))
+    let dx = window.width * left + nx * contentW
+    var dy = window.height * top + ny * contentH
+    // Protect iPhone Mirroring.app's top ~28pt macOS window-drag titlebar strip when uncropped
+    // so top-edge swipes/clicks interact with iOS instead of dragging the native macOS window!
+    if avoidWindowTitlebarDrag && top < 0.01 && window.height >= 200.0 {
+      dy = max(dy, 29.0)
+    }
+    return (dx, dy)
+  }
+
+  private func safeMirrorInteractionPoint(
+    window: MirrorWindowInfo,
+    nxRaw: Any?,
+    nyRaw: Any?,
+    cropRaw: Any?,
+    avoidWindowTitlebarDrag: Bool
+  ) -> CGPoint {
+    let offset = safeMirrorLocalOffset(
+      window: window,
+      nxRaw: nxRaw,
+      nyRaw: nyRaw,
+      cropRaw: cropRaw,
+      avoidWindowTitlebarDrag: avoidWindowTitlebarDrag
+    )
+    return CGPoint(x: window.x + offset.dx, y: window.y + offset.dy)
+  }
+
+  private func alignMirrorForSingleWindowInteraction(
+    window: MirrorWindowInfo,
+    nxRaw: Any?,
+    nyRaw: Any?,
+    cropRaw: Any?,
+    prevCursor: CGPoint?,
+    avoidWindowTitlebarDrag: Bool = true
+  ) -> MirrorWindowInfo {
+    // Fast 1:1 bypass: in standard 1x mode, when iPhone Mirroring is already parked at anchorRect,
+    // every point is already 1:1 aligned under the cursor — skip AX window-move IPC completely (0ms)!
+    if let anchor = anchorRect,
+       abs(window.width - anchor.width) <= 6.0,
+       abs(window.height - anchor.height) <= 6.0,
+       abs(window.x - anchor.screenX) <= 3.0,
+       abs(window.y - anchor.screenY) <= 3.0 {
+      return window
+    }
+
+    let offset = safeMirrorLocalOffset(
+      window: window,
+      nxRaw: nxRaw,
+      nyRaw: nyRaw,
+      cropRaw: cropRaw,
+      avoidWindowTitlebarDrag: avoidWindowTitlebarDrag
+    )
 
     let alignedTarget: CGPoint
     let displayProbe: CGPoint?
 
     if let cursor = prevCursor {
-      let alignedX = (Double(cursor.x) - (window.width * left + nx * contentW)).rounded()
-      let alignedY = (Double(cursor.y) - (window.height * top + ny * contentH)).rounded()
+      let alignedX = (Double(cursor.x) - offset.dx).rounded()
+      let alignedY = (Double(cursor.y) - offset.dy).rounded()
       alignedTarget = CGPoint(x: alignedX, y: alignedY)
       displayProbe = cursor
     } else if let anchor = anchorRect {
@@ -1321,6 +1484,10 @@ private final class ControlDaemonContext: @unchecked Sendable {
       alignedTarget = CGPoint(x: cx, y: cy)
       displayProbe = CGPoint(x: anchor.screenX + anchor.width * 0.5, y: anchor.screenY + anchor.height * 0.5)
     } else {
+      return window
+    }
+
+    if abs(Double(alignedTarget.x) - window.x) <= 2.5 && abs(Double(alignedTarget.y) - window.y) <= 2.5 {
       return window
     }
 
@@ -1605,8 +1772,8 @@ private final class ControlDaemonContext: @unchecked Sendable {
   }
 
   private func waitForPhysicalUserIdle(
-    maxWaitSec: TimeInterval = 2.0,
-    quietWindowSec: TimeInterval = 0.42
+    maxWaitSec: TimeInterval = 1.2,
+    quietWindowSec: TimeInterval = 0.14
   ) {
     let monitoredTypes: [CGEventType] = [
       .keyDown,
@@ -1631,7 +1798,7 @@ private final class ControlDaemonContext: @unchecked Sendable {
       if ProcessInfo.processInfo.systemUptime >= deadline {
         break
       }
-      Thread.sleep(forTimeInterval: 0.040)
+      Thread.sleep(forTimeInterval: 0.015)
     }
   }
 
@@ -1798,6 +1965,10 @@ private final class ControlDaemonContext: @unchecked Sendable {
       if wheelPanState != nil {
         releaseVirtualWheelPanImmediately(warpCursor: true, armHostReturn: false)
       }
+      // Ensure any prior stuck pointer down is cleanly released before beginning a new press
+      if leftButtonDown || rightButtonDown {
+        releaseSyntheticPointerButtonsIfNeeded()
+      }
       let prevCursor = singleWindowMode ? CGEvent(source: nil)?.location : nil
       let hostPid = singleWindowMode ? refreshLastHostPid(mirrorWindow: targetWindow) : nil
 
@@ -1807,23 +1978,34 @@ private final class ControlDaemonContext: @unchecked Sendable {
           nxRaw: cmd["nx"],
           nyRaw: cmd["ny"],
           cropRaw: cmd["crop"],
-          prevCursor: prevCursor
+          prevCursor: prevCursor,
+          avoidWindowTitlebarDrag: true
         )
         activateContinuityIfNeeded(pid: targetWindow.pid, lastActivatedAt: &lastActivatedAt, minInterval: 0.035)
       } else {
         activateContinuityIfNeeded(pid: targetWindow.pid, lastActivatedAt: &lastActivatedAt)
       }
 
-      let point = mapNormalizedPoint(window: targetWindow, nxRaw: cmd["nx"], nyRaw: cmd["ny"], cropRaw: cmd["crop"])
+      let point = safeMirrorInteractionPoint(
+        window: targetWindow,
+        nxRaw: cmd["nx"],
+        nyRaw: cmd["ny"],
+        cropRaw: cmd["crop"],
+        avoidWindowTitlebarDrag: true
+      )
       let cursorClamped = prevCursor.map { hypot(point.x - $0.x, point.y - $0.y) > 4.0 } ?? false
       savedScaledCursor = (singleWindowMode && cursorClamped) ? prevCursor : nil
 
       let isRight = (cmd["button"] as? String) == "right"
       let mouseButton: CGMouseButton = isRight ? .right : .left
-      let physicalWasDownBeforePost = CGEventSource.buttonState(.hidSystemState, button: mouseButton)
+      // Sample physical button state AFTER window alignment & Continuity activation so clicks released
+      // during activation are detected as completed taps and NEVER left pressed on iOS!
+      let physicalStillDownAtPost = CGEventSource.buttonState(.hidSystemState, button: mouseButton)
 
       pointerDownSeq &+= 1
       let currentDownSeq = pointerDownSeq
+      activePointerTargetPid = targetWindow.pid
+      lastPointerPoint = point
       if isRight {
         rightButtonDown = true
       } else {
@@ -1851,9 +2033,9 @@ private final class ControlDaemonContext: @unchecked Sendable {
           mirrorRect: mirrorRect,
           warpBackCursor: cursorClamped ? prevCursor : nil
         )
-        if !physicalWasDownBeforePost {
+        if !physicalStillDownAtPost {
           let targetPid = targetWindow.pid
-          DispatchQueue.main.asyncAfter(deadline: .now() + 0.038) { [weak self] in
+          DispatchQueue.main.asyncAfter(deadline: .now() + 0.024) { [weak self] in
             guard let self = self, self.pointerDownSeq == currentDownSeq else { return }
             let stillMarkedDown = isRight ? self.rightButtonDown : self.leftButtonDown
             guard stillMarkedDown else { return }
@@ -1862,14 +2044,10 @@ private final class ControlDaemonContext: @unchecked Sendable {
             } else {
               self.leftButtonDown = false
             }
-            let isContinuityActive = NSRunningApplication(processIdentifier: targetPid)?.isActive ?? false
-            if isContinuityActive || CGEventSource.buttonState(.hidSystemState, button: mouseButton) {
-              let upType: CGEventType = isRight ? .rightMouseUp : .leftMouseUp
-              if let upEv = CGEvent(mouseEventSource: self.eventSource, mouseType: upType, mouseCursorPosition: point, mouseButton: mouseButton) {
-                upEv.setIntegerValueField(.mouseEventClickState, value: 1)
-                upEv.post(tap: .cghidEventTap)
-              }
-            }
+            self.lastPointerPoint = nil
+            // Unconditionally release synthetic touch (via HID tap if active, else postToPid)
+            // so iOS NEVER sees a stuck >350ms long-press that enters Home Screen jiggle mode!
+            self.postSyntheticMouseUp(isRight: isRight, point: point, targetPid: targetPid)
             var warped = false
             if let restoreCursor = self.savedScaledCursor {
               self.savedScaledCursor = nil
@@ -1887,16 +2065,14 @@ private final class ControlDaemonContext: @unchecked Sendable {
       if singleWindowMode {
         let isContinuityActive = NSRunningApplication(processIdentifier: targetWindow.pid)?.isActive ?? false
         if !isContinuityActive {
-          leftButtonDown = false
-          rightButtonDown = false
+          releaseSyntheticPointerButtonsIfNeeded()
           emitRawJson(["ok": true])
           return
         }
         let physicalDown = CGEventSource.buttonState(.hidSystemState, button: .left)
           || CGEventSource.buttonState(.hidSystemState, button: .right)
         if buttonsMask == 0 || !physicalDown {
-          leftButtonDown = false
-          rightButtonDown = false
+          releaseSyntheticPointerButtonsIfNeeded()
           emitRawJson(["ok": true])
           return
         }
@@ -1906,13 +2082,22 @@ private final class ControlDaemonContext: @unchecked Sendable {
       let draggingRight = buttonsMask != nil ? ((buttonsMask! & 2) != 0) : rightButtonDown
 
       if singleWindowMode && !draggingLeft && !draggingRight {
-        leftButtonDown = false
-        rightButtonDown = false
+        releaseSyntheticPointerButtonsIfNeeded()
         emitRawJson(["ok": true])
         return
       }
 
-      let point = mapNormalizedPoint(window: targetWindow, nxRaw: cmd["nx"], nyRaw: cmd["ny"], cropRaw: cmd["crop"])
+      let point = safeMirrorInteractionPoint(
+        window: targetWindow,
+        nxRaw: cmd["nx"],
+        nyRaw: cmd["ny"],
+        cropRaw: cmd["crop"],
+        avoidWindowTitlebarDrag: draggingLeft || draggingRight
+      )
+      if draggingLeft || draggingRight {
+        lastPointerPoint = point
+        activePointerTargetPid = targetWindow.pid
+      }
       let eventType: CGEventType
       let mouseButton: CGMouseButton
       if draggingLeft {
@@ -1937,31 +2122,34 @@ private final class ControlDaemonContext: @unchecked Sendable {
 
     case "pointerUp":
       let isRight = (cmd["button"] as? String) == "right"
+      let wasMarkedDown = isRight ? rightButtonDown : leftButtonDown
+      let point = safeMirrorInteractionPoint(
+        window: targetWindow,
+        nxRaw: cmd["nx"],
+        nyRaw: cmd["ny"],
+        cropRaw: cmd["crop"],
+        avoidWindowTitlebarDrag: true
+      )
+      if isRight {
+        rightButtonDown = false
+      } else {
+        leftButtonDown = false
+      }
+      lastPointerPoint = nil
+
       if singleWindowMode {
         let isContinuityActive = NSRunningApplication(processIdentifier: targetWindow.pid)?.isActive ?? false
         if !isContinuityActive {
-          leftButtonDown = false
-          rightButtonDown = false
+          if wasMarkedDown {
+            postSyntheticMouseUp(isRight: isRight, point: point, targetPid: targetWindow.pid)
+          }
           savedScaledCursor = nil
           emitRawJson(["ok": true])
           return
         }
       }
 
-      let point = mapNormalizedPoint(window: targetWindow, nxRaw: cmd["nx"], nyRaw: cmd["ny"], cropRaw: cmd["crop"])
-      if isRight {
-        rightButtonDown = false
-      } else {
-        leftButtonDown = false
-      }
-      let eventType: CGEventType = isRight ? .rightMouseUp : .leftMouseUp
-      let mouseButton: CGMouseButton = isRight ? .right : .left
-      guard let ev = CGEvent(mouseEventSource: eventSource, mouseType: eventType, mouseCursorPosition: point, mouseButton: mouseButton) else {
-        emitRawJson(["ok": false, "error": "event_creation_failed"])
-        return
-      }
-      ev.setIntegerValueField(.mouseEventClickState, value: 1)
-      ev.post(tap: .cghidEventTap)
+      postSyntheticMouseUp(isRight: isRight, point: point, targetPid: targetWindow.pid)
 
       if singleWindowMode {
         var warped = false
@@ -1979,22 +2167,37 @@ private final class ControlDaemonContext: @unchecked Sendable {
       let rawDyVal = (cmd["deltaY"] as? NSNumber)?.doubleValue ?? 0.0
       let cleanDx = rawDxVal.isFinite ? rawDxVal : 0.0
       let cleanDy = rawDyVal.isFinite ? rawDyVal : 0.0
-      let stepX = min(max(-cleanDx * 0.85, -180.0), 180.0)
-      let stepY = min(max(-cleanDy * 0.85, -220.0), 220.0)
+      let wheelX = Int32(min(max((-cleanDx * 1.0).rounded(), -240.0), 240.0))
+      let wheelY = Int32(min(max((-cleanDy * 1.0).rounded(), -240.0), 240.0))
 
-      if hypot(stepX, stepY) < 0.5 {
+      if wheelX == 0 && wheelY == 0 {
         emitRawJson(["ok": true])
         return
       }
 
-      var panState: VirtualWheelPanState
-      var justPressedDown = false
+      // Native continuous pixel trackpad scroll (phase 1 began -> phase 2 changed -> phase 4 ended):
+      // ZERO .leftMouseDown events are ever posted during scrolling, making it 100% impossible for
+      // scrolling to trigger iOS 350ms long-press / Home Screen app-icon jiggle mode or drag windows!
+      var scrollState: VirtualWheelPanState
 
-      if var existingPan = wheelPanState {
-        existingPan.releaseWorkItem?.cancel()
-        existingPan.releaseWorkItem = nil
-        activateContinuityIfNeeded(pid: existingPan.targetPid, lastActivatedAt: &lastActivatedAt, minInterval: 0.08)
-        panState = existingPan
+      if var existingScroll = wheelPanState {
+        existingScroll.releaseWorkItem?.cancel()
+        existingScroll.releaseWorkItem = nil
+        activateContinuityIfNeeded(
+          pid: existingScroll.targetPid,
+          lastActivatedAt: &lastActivatedAt,
+          minInterval: 0.12,
+          waitUntilActive: false,
+          postActiveSettleSec: 0
+        )
+        _ = postContinuousTrackpadWheel(
+          wheelY: wheelY,
+          wheelX: wheelX,
+          phase: 2,
+          location: existingScroll.scrollPt,
+          targetPid: existingScroll.targetPid
+        )
+        scrollState = existingScroll
       } else {
         let prevCursor = CGEvent(source: nil)?.location
         let hostPid = singleWindowMode ? refreshLastHostPid(mirrorWindow: targetWindow) : nil
@@ -2006,7 +2209,8 @@ private final class ControlDaemonContext: @unchecked Sendable {
             nxRaw: cmd["nx"],
             nyRaw: cmd["ny"],
             cropRaw: cmd["crop"],
-            prevCursor: prevCursor
+            prevCursor: prevCursor,
+            avoidWindowTitlebarDrag: true
           )
           activateContinuityIfNeeded(pid: targetWindow.pid, lastActivatedAt: &lastActivatedAt, minInterval: 0.035)
         } else {
@@ -2027,172 +2231,77 @@ private final class ControlDaemonContext: @unchecked Sendable {
           height: targetWindow.height
         )
 
-        let rawStart = mapNormalizedPoint(
+        let rawPt = mapNormalizedPoint(
           window: targetWindow,
           nxRaw: cmd["nx"],
           nyRaw: cmd["ny"],
           cropRaw: cmd["crop"]
         )
-        let safeMinX = Double(contentRect.minX + contentRect.width * 0.12)
-        let safeMaxX = Double(contentRect.minX + contentRect.width * 0.88)
-        let safeMinY = Double(contentRect.minY + contentRect.height * 0.18)
-        let safeMaxY = Double(contentRect.minY + contentRect.height * 0.82)
-        let edgeMinX = Double(contentRect.minX + contentRect.width * 0.10)
-        let edgeMaxX = Double(contentRect.minX + contentRect.width * 0.90)
-        let edgeMinY = Double(contentRect.minY + contentRect.height * 0.16)
-        let edgeMaxY = Double(contentRect.minY + contentRect.height * 0.84)
+        let safeMinX = Double(contentRect.minX + contentRect.width * 0.14)
+        let safeMaxX = Double(contentRect.minX + contentRect.width * 0.86)
+        let safeMinY = max(Double(targetWindow.y + 34.0), Double(contentRect.minY + contentRect.height * 0.16))
+        let safeMaxY = Double(contentRect.minY + contentRect.height * 0.84)
+        let scrollPt = CGPoint(
+          x: min(max(Double(rawPt.x), safeMinX), safeMaxX),
+          y: min(max(Double(rawPt.y), safeMinY), max(safeMinY, safeMaxY))
+        )
+        let cursorClamped = prevCursor.map { !mirrorRect.insetBy(dx: 8.0, dy: 8.0).contains($0) } ?? false
 
-        var sx = min(max(Double(rawStart.x), safeMinX), safeMaxX)
-        var sy = min(max(Double(rawStart.y), safeMinY), safeMaxY)
-        if sy + stepY < edgeMinY {
-          sy = Double(contentRect.minY + contentRect.height * 0.72)
-        } else if sy + stepY > edgeMaxY {
-          sy = Double(contentRect.minY + contentRect.height * 0.28)
-        }
-        if sx + stepX < edgeMinX {
-          sx = Double(contentRect.minX + contentRect.width * 0.72)
-        } else if sx + stepX > edgeMaxX {
-          sx = Double(contentRect.minX + contentRect.width * 0.28)
-        }
-
-        let startPt = CGPoint(x: sx, y: sy)
+        // Always update Continuity's hover responder at scrollPt before starting a trackpad scroll phase!
         if let moveEv = CGEvent(
-          mouseEventSource: eventSource,
+          mouseEventSource: privateEventSource,
           mouseType: .mouseMoved,
-          mouseCursorPosition: startPt,
+          mouseCursorPosition: scrollPt,
           mouseButton: .left
         ) {
           moveEv.post(tap: .cghidEventTap)
         }
-        guard let downEv = CGEvent(
-          mouseEventSource: eventSource,
-          mouseType: .leftMouseDown,
-          mouseCursorPosition: startPt,
-          mouseButton: .left
+
+        let beganY: Int32 = wheelY != 0 ? (abs(wheelY) > 4 ? Int32((Double(wheelY) * 0.4).rounded()) : wheelY) : 0
+        let beganX: Int32 = wheelX != 0 ? (abs(wheelX) > 4 ? Int32((Double(wheelX) * 0.4).rounded()) : wheelX) : 0
+        let remY: Int32 = wheelY - beganY
+        let remX: Int32 = wheelX - beganX
+
+        guard postContinuousTrackpadWheel(
+          wheelY: beganY,
+          wheelX: beganX,
+          phase: 1,
+          location: scrollPt,
+          targetPid: targetWindow.pid
         ) else {
           emitRawJson(["ok": false, "error": "event_creation_failed"])
           return
         }
-        downEv.setIntegerValueField(.mouseEventClickState, value: 1)
-        downEv.post(tap: .cghidEventTap)
-        justPressedDown = true
+        if remY != 0 || remX != 0 {
+          let targetPid = targetWindow.pid
+          DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(4)) { [weak self] in
+            guard let self = self, self.wheelPanState != nil else { return }
+            _ = self.postContinuousTrackpadWheel(
+              wheelY: remY,
+              wheelX: remX,
+              phase: 2,
+              location: scrollPt,
+              targetPid: targetPid
+            )
+          }
+        }
 
-        panState = VirtualWheelPanState(
-          curX: sx,
-          curY: sy,
-          contentRect: contentRect,
+        scrollState = VirtualWheelPanState(
+          scrollPt: scrollPt,
           mirrorRect: mirrorRect,
           targetPid: targetWindow.pid,
           hostPid: hostPid,
-          savedWheelCursor: prevCursor,
+          savedWheelCursor: (singleWindowMode && cursorClamped) ? prevCursor : nil,
           releaseWorkItem: nil
         )
       }
 
-      let contentRect = panState.contentRect
-      let edgeMinX = Double(contentRect.minX + contentRect.width * 0.10)
-      let edgeMaxX = Double(contentRect.minX + contentRect.width * 0.90)
-      let edgeMinY = Double(contentRect.minY + contentRect.height * 0.16)
-      let edgeMaxY = Double(contentRect.minY + contentRect.height * 0.84)
-
-      let candidateX = panState.curX + stepX
-      let candidateY = panState.curY + stepY
-      let crossesY = candidateY < edgeMinY || candidateY > edgeMaxY
-      let crossesX = candidateX < edgeMinX || candidateX > edgeMaxX
-
-      if crossesY || crossesX {
-        let liftPt = CGPoint(x: panState.curX, y: panState.curY)
-        if let upEv = CGEvent(
-          mouseEventSource: eventSource,
-          mouseType: .leftMouseUp,
-          mouseCursorPosition: liftPt,
-          mouseButton: .left
-        ) {
-          upEv.setIntegerValueField(.mouseEventClickState, value: 1)
-          upEv.post(tap: .cghidEventTap)
-        }
-        Thread.sleep(forTimeInterval: 0.005)
-
-        if candidateY < edgeMinY {
-          panState.curY = Double(contentRect.minY + contentRect.height * 0.72)
-        } else if candidateY > edgeMaxY {
-          panState.curY = Double(contentRect.minY + contentRect.height * 0.28)
-        }
-        if candidateX < edgeMinX {
-          panState.curX = Double(contentRect.minX + contentRect.width * 0.72)
-        } else if candidateX > edgeMaxX {
-          panState.curX = Double(contentRect.minX + contentRect.width * 0.28)
-        }
-
-        let reanchorPt = CGPoint(x: panState.curX, y: panState.curY)
-        if let moveEv = CGEvent(
-          mouseEventSource: eventSource,
-          mouseType: .mouseMoved,
-          mouseCursorPosition: reanchorPt,
-          mouseButton: .left
-        ) {
-          moveEv.post(tap: .cghidEventTap)
-        }
-        if let downEv = CGEvent(
-          mouseEventSource: eventSource,
-          mouseType: .leftMouseDown,
-          mouseCursorPosition: reanchorPt,
-          mouseButton: .left
-        ) {
-          downEv.setIntegerValueField(.mouseEventClickState, value: 1)
-          downEv.post(tap: .cghidEventTap)
-        }
-        justPressedDown = true
-      }
-
-      let fromX = panState.curX
-      let fromY = panState.curY
-      let toX = min(max(fromX + stepX, edgeMinX), edgeMaxX)
-      let toY = min(max(fromY + stepY, edgeMinY), edgeMaxY)
-      let segDist = hypot(toX - fromX, toY - fromY)
-
-      if segDist >= 24.0 {
-        let microSteps = min(5, max(3, Int((segDist / 45.0).rounded())))
-        for step in 1...microSteps {
-          Thread.sleep(forTimeInterval: 0.004)
-          let ratio = Double(step) / Double(microSteps)
-          let pt = CGPoint(
-            x: fromX + (toX - fromX) * ratio,
-            y: fromY + (toY - fromY) * ratio
-          )
-          if let dragEv = CGEvent(
-            mouseEventSource: eventSource,
-            mouseType: .leftMouseDragged,
-            mouseCursorPosition: pt,
-            mouseButton: .left
-          ) {
-            dragEv.post(tap: .cghidEventTap)
-          }
-        }
-      } else if segDist > 0.25 {
-        if justPressedDown {
-          Thread.sleep(forTimeInterval: 0.003)
-        }
-        let pt = CGPoint(x: toX, y: toY)
-        if let dragEv = CGEvent(
-          mouseEventSource: eventSource,
-          mouseType: .leftMouseDragged,
-          mouseCursorPosition: pt,
-          mouseButton: .left
-        ) {
-          dragEv.post(tap: .cghidEventTap)
-        }
-      }
-
-      panState.curX = toX
-      panState.curY = toY
-
       let releaseWork = DispatchWorkItem { [weak self] in
         self?.releaseVirtualWheelPanImmediately(warpCursor: true, armHostReturn: true)
       }
-      panState.releaseWorkItem = releaseWork
-      wheelPanState = panState
-      DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(130), execute: releaseWork)
+      scrollState.releaseWorkItem = releaseWork
+      wheelPanState = scrollState
+      DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(140), execute: releaseWork)
 
       emitRawJson(["ok": true])
 
@@ -2213,7 +2322,13 @@ private final class ControlDaemonContext: @unchecked Sendable {
           hostPid: hostPid,
           prevCursor: prevCursor
         )
-        activateContinuityIfNeeded(pid: targetWindow.pid, lastActivatedAt: &lastActivatedAt, minInterval: 0.02)
+        activateContinuityIfNeeded(
+          pid: targetWindow.pid,
+          lastActivatedAt: &lastActivatedAt,
+          minInterval: 0.02,
+          waitUntilActive: true,
+          postActiveSettleSec: 0.042
+        )
       } else {
         activateContinuityIfNeeded(pid: targetWindow.pid, lastActivatedAt: &lastActivatedAt, minInterval: 0.05)
       }
@@ -2273,7 +2388,13 @@ private final class ControlDaemonContext: @unchecked Sendable {
           hostPid: hostPid,
           prevCursor: prevCursor
         )
-        activateContinuityIfNeeded(pid: targetWindow.pid, lastActivatedAt: &lastActivatedAt, minInterval: 0.02)
+        activateContinuityIfNeeded(
+          pid: targetWindow.pid,
+          lastActivatedAt: &lastActivatedAt,
+          minInterval: 0.02,
+          waitUntilActive: true,
+          postActiveSettleSec: 0.042
+        )
       } else {
         activateContinuityIfNeeded(pid: targetWindow.pid, lastActivatedAt: &lastActivatedAt, minInterval: 0.05)
       }
@@ -2282,23 +2403,29 @@ private final class ControlDaemonContext: @unchecked Sendable {
       let fromYRaw = cmd["fromY"] ?? NSNumber(value: 0.74)
       let toXRaw = cmd["toX"] ?? NSNumber(value: 0.5)
       let toYRaw = cmd["toY"] ?? NSNumber(value: 0.26)
+      let fromX = clampUnit((fromXRaw as? NSNumber)?.doubleValue ?? 0.5)
       let fromY = clampUnit((fromYRaw as? NSNumber)?.doubleValue ?? 0.74)
+      let toY = clampUnit((toYRaw as? NSNumber)?.doubleValue ?? 0.26)
       let rawDurationMs = (cmd["durationMs"] as? NSNumber)?.doubleValue ?? 320.0
-      let durationMs = min(max(rawDurationMs.isFinite ? rawDurationMs : 320.0, 120.0), 1200.0)
-      let steps = min(24, max(10, Int((durationMs / 18.0).rounded())))
+      let durationMs = min(max(rawDurationMs.isFinite ? rawDurationMs : 320.0, 80.0), 1200.0)
 
-      let pStart = mapNormalizedPoint(window: targetWindow, nxRaw: fromXRaw, nyRaw: fromYRaw, cropRaw: cmd["crop"])
-      let pEnd = mapNormalizedPoint(window: targetWindow, nxRaw: toXRaw, nyRaw: toYRaw, cropRaw: cmd["crop"])
+      var pStart = mapNormalizedPoint(window: targetWindow, nxRaw: fromXRaw, nyRaw: fromYRaw, cropRaw: cmd["crop"])
+      var pEnd = mapNormalizedPoint(window: targetWindow, nxRaw: toXRaw, nyRaw: toYRaw, cropRaw: cmd["crop"])
       let rawDx = pEnd.x - pStart.x
       let rawDy = pEnd.y - pStart.y
-      let isHomeSpotlightPullDown = (fromY < 0.45 && rawDy > 0)
+      let isHorizontalSwipe = abs(rawDx) >= abs(rawDy)
+      let isHomeSpotlightPullDown = (fromY < 0.45 && rawDy > 0 && !isHorizontalSwipe)
 
-      let isVerticalTrackpadScroll = abs(rawDy) > abs(rawDx) && !isHomeSpotlightPullDown
+      // Vertical list scrolling uses zero-mouseDown continuous trackpad wheel1.
+      // Note: Continuity does NOT map horizontal scrollWheel wheel2 to SpringBoard Home Screen page turns,
+      // so horizontal page turns use an ultra-fast (<90ms) mouse flick strictly inside the icon-free
+      // page-dots band (y ≈ 0.852, between Row 6 labels <=0.78 and Dock >=0.88) so NO icon is ever touched!
+      let isVerticalTrackpadScroll = !isHorizontalSwipe && !isHomeSpotlightPullDown
       if isVerticalTrackpadScroll {
-        let totalWheelPx = rawDy * 1.25
+        let totalWheelY = rawDy * 1.25
         let centerPt = mapNormalizedPoint(
           window: targetWindow,
-          nxRaw: fromXRaw,
+          nxRaw: NSNumber(value: 0.5),
           nyRaw: NSNumber(value: 0.52),
           cropRaw: cmd["crop"]
         )
@@ -2307,70 +2434,73 @@ private final class ControlDaemonContext: @unchecked Sendable {
           return
         }
         moveEv.post(tap: .cghidEventTap)
-        Thread.sleep(forTimeInterval: 0.015)
+        Thread.sleep(forTimeInterval: 0.014)
 
-        func postTrackpadScrollPhase(wheel1: Int32, phase: Int64) -> Bool {
-          guard let ev = CGEvent(
-            scrollWheelEvent2Source: self.privateEventSource,
-            units: .pixel,
-            wheelCount: 1,
-            wheel1: wheel1,
-            wheel2: 0,
-            wheel3: 0
-          ) else {
-            return false
-          }
-          ev.location = centerPt
-          ev.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
-          ev.setIntegerValueField(.scrollWheelEventScrollPhase, value: phase)
-          ev.post(tap: .cghidEventTap)
-          return true
-        }
-
-        let beganDelta = Int32((totalWheelPx * 0.06).rounded())
-        guard postTrackpadScrollPhase(wheel1: beganDelta, phase: 1) else {
+        let beganY = Int32((totalWheelY * 0.12).rounded())
+        guard postContinuousTrackpadWheel(
+          wheelY: beganY,
+          wheelX: 0,
+          phase: 1,
+          location: centerPt,
+          targetPid: targetWindow.pid
+        ) else {
           emitRawJson(["ok": false, "error": "event_creation_failed"])
           return
         }
-        Thread.sleep(forTimeInterval: 0.014)
+        Thread.sleep(forTimeInterval: 0.012)
 
-        let stepDelta = Int32((totalWheelPx * 0.94 / 6.0).rounded())
+        let stepY = Int32((totalWheelY * 0.88 / 6.0).rounded())
         for _ in 0..<6 {
-          guard postTrackpadScrollPhase(wheel1: stepDelta, phase: 2) else {
+          guard postContinuousTrackpadWheel(
+            wheelY: stepY,
+            wheelX: 0,
+            phase: 2,
+            location: centerPt,
+            targetPid: targetWindow.pid
+          ) else {
             emitRawJson(["ok": false, "error": "event_creation_failed"])
             return
           }
-          Thread.sleep(forTimeInterval: 0.014)
+          Thread.sleep(forTimeInterval: 0.012)
         }
 
-        guard postTrackpadScrollPhase(wheel1: 0, phase: 4) else {
+        guard postContinuousTrackpadWheel(
+          wheelY: 0,
+          wheelX: 0,
+          phase: 4,
+          location: centerPt,
+          targetPid: targetWindow.pid
+        ) else {
           emitRawJson(["ok": false, "error": "event_creation_failed"])
           return
         }
       } else {
+        // Safety clamp: for non-edge horizontal page swipes, steer Y into the icon-free gap (0.812)
+        // between Row 6 labels (<= 0.775) and the UIPageControl dots (0.855)!
+        let isEdgeBackSwipe = (fromX < 0.08 && rawDx > 0 && isHorizontalSwipe)
+        if isHorizontalSwipe && !isEdgeBackSwipe && abs(fromY - toY) < 0.06 {
+          let safeBandY = (fromY >= 0.79 && fromY <= 0.835) ? fromY : 0.812
+          pStart = mapNormalizedPoint(window: targetWindow, nxRaw: fromXRaw, nyRaw: NSNumber(value: safeBandY), cropRaw: cmd["crop"])
+          pEnd = mapNormalizedPoint(window: targetWindow, nxRaw: toXRaw, nyRaw: NSNumber(value: safeBandY), cropRaw: cmd["crop"])
+        }
+
         guard let moveEv = CGEvent(mouseEventSource: privateEventSource, mouseType: .mouseMoved, mouseCursorPosition: pStart, mouseButton: .left),
               let downEv = CGEvent(mouseEventSource: privateEventSource, mouseType: .leftMouseDown, mouseCursorPosition: pStart, mouseButton: .left) else {
           emitRawJson(["ok": false, "error": "event_creation_failed"])
           return
         }
-        let isHorizontalSwipe = abs(rawDx) >= abs(rawDy)
         downEv.setIntegerValueField(.mouseEventClickState, value: 1)
         moveEv.post(tap: .cghidEventTap)
+        Thread.sleep(forTimeInterval: 0.008)
         downEv.post(tap: .cghidEventTap)
-        if isHorizontalSwipe {
-          Thread.sleep(forTimeInterval: 0.002)
-        } else {
-          Thread.sleep(forTimeInterval: 0.025)
-        }
+        // Give ScreenContinuity 1 full 60Hz frame (18ms) to register touchesBegan at pStart before dragging!
+        Thread.sleep(forTimeInterval: isHorizontalSwipe ? 0.018 : 0.022)
 
-        let stepSleepSec = (durationMs / 1000.0) / Double(steps)
-        for step in 1...steps {
-          if !(isHorizontalSwipe && step == 1) {
-            Thread.sleep(forTimeInterval: stepSleepSec)
-          }
-          let t = Double(step) / Double(steps)
-          // Smooth ease-out cubic bezier curve: 1 - (1 - t)^3
-          let eased = 1.0 - pow(1.0 - t, 3.0)
+        let effectiveSteps = isHorizontalSwipe ? 9 : min(20, max(8, Int((durationMs / 18.0).rounded())))
+        let stepSleepSec = isHorizontalSwipe ? 0.016 : ((durationMs / 1000.0) / Double(effectiveSteps))
+        for step in 1...effectiveSteps {
+          let t = Double(step) / Double(effectiveSteps)
+          let eased = 1.0 - pow(1.0 - t, 2.2)
           let cur = CGPoint(
             x: pStart.x + (pEnd.x - pStart.x) * eased,
             y: pStart.y + (pEnd.y - pStart.y) * eased
@@ -2378,8 +2508,8 @@ private final class ControlDaemonContext: @unchecked Sendable {
           if let dragEv = CGEvent(mouseEventSource: privateEventSource, mouseType: .leftMouseDragged, mouseCursorPosition: cur, mouseButton: .left) {
             dragEv.post(tap: .cghidEventTap)
           }
+          Thread.sleep(forTimeInterval: stepSleepSec)
         }
-        Thread.sleep(forTimeInterval: 0.012)
         if let upEv = CGEvent(mouseEventSource: privateEventSource, mouseType: .leftMouseUp, mouseCursorPosition: pEnd, mouseButton: .left) {
           upEv.setIntegerValueField(.mouseEventClickState, value: 1)
           upEv.post(tap: .cghidEventTap)
@@ -2628,6 +2758,8 @@ private final class ControlDaemonContext: @unchecked Sendable {
         if let axId = spec.toolbarAxId,
            pressContinuityToolbarButton(pid: targetPid, axIdentifier: axId) {
           ok = true
+        } else if pressContinuityMenuItem(pid: targetPid, cmdChar: spec.cmdChar, fallbackTitles: spec.fallbackTitles) {
+          ok = true
         } else {
           ok = postZeroFocusKeyStrokeToPid(pid: targetPid, keyCode: spec.keyCode, flags: .maskCommand)
         }
@@ -2669,9 +2801,14 @@ private final class ControlDaemonContext: @unchecked Sendable {
         let lowerKey = key.count == 1 ? key.lowercased() : key
         if let mapped = ansiKeyCodeByName[lowerKey] ?? domCodeToKeyCode[code] {
           let targetPid = targetWindow.pid
+          let forceActivate = (cmd["activate"] as? Bool) == true
           let ok: Bool
-          if singleWindowMode {
+          if singleWindowMode && !forceActivate {
             ok = postZeroFocusKeyStrokeToPid(pid: targetPid, keyCode: mapped, flags: flags)
+          } else if singleWindowMode && forceActivate {
+            ok = withTemporaryContinuityActivation(targetWindow: &targetWindow, holdAfterSec: 0.045) {
+              postActiveHidKeyStroke(keyCode: mapped, flags: flags)
+            }
           } else {
             activateContinuityIfNeeded(pid: targetPid, lastActivatedAt: &lastActivatedAt)
             if lowerKey == "a" && flags.contains(.maskCommand),
@@ -3162,8 +3299,8 @@ private final class IosMirrorStreamer: NSObject, SCStreamOutput, SCStreamDelegat
     VTSessionSetProperty(vtSession, key: kVTCompressionPropertyKey_RealTime, value: kCFBooleanTrue)
     VTSessionSetProperty(vtSession, key: kVTCompressionPropertyKey_AllowFrameReordering, value: kCFBooleanFalse)
     VTSessionSetProperty(vtSession, key: kVTCompressionPropertyKey_ProfileLevel, value: kVTProfileLevel_H264_High_AutoLevel)
-    VTSessionSetProperty(vtSession, key: kVTCompressionPropertyKey_MaxKeyFrameInterval, value: NSNumber(value: fps))
-    VTSessionSetProperty(vtSession, key: kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, value: NSNumber(value: 1.0))
+    VTSessionSetProperty(vtSession, key: kVTCompressionPropertyKey_MaxKeyFrameInterval, value: NSNumber(value: max(15, fps / 2)))
+    VTSessionSetProperty(vtSession, key: kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, value: NSNumber(value: 0.5))
     VTSessionSetProperty(vtSession, key: kVTCompressionPropertyKey_AverageBitRate, value: NSNumber(value: 16_000_000))
     VTSessionSetProperty(vtSession, key: kVTCompressionPropertyKey_Quality, value: NSNumber(value: 0.95))
     VTSessionSetProperty(vtSession, key: kVTCompressionPropertyKey_ColorPrimaries, value: kCVImageBufferColorPrimaries_ITU_R_709_2)
@@ -3281,7 +3418,7 @@ private final class IosMirrorStreamer: NSObject, SCStreamOutput, SCStreamDelegat
     if immediate {
       pngQueue.async(execute: workItem)
     } else {
-      pngQueue.asyncAfter(deadline: .now() + 0.18, execute: workItem)
+      pngQueue.asyncAfter(deadline: .now() + 0.45, execute: workItem)
     }
   }
 

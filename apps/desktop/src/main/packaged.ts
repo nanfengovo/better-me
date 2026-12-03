@@ -1,9 +1,10 @@
-import { Notification, app, BrowserWindow, desktopCapturer, dialog, ipcMain, nativeTheme, safeStorage, session, shell } from "electron";
+import { Notification, app, BrowserWindow, desktopCapturer, dialog, globalShortcut, ipcMain, nativeTheme, safeStorage, session, shell } from "electron";
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { createMainWindow, setupNativeMenu } from "./window.js";
+import { clearStarHud, closeStarHudWindow, isStarHudSender, syncStarHud, toggleStarHud } from "./hud-window.js";
 import { externalUrl, validateSmokeProfile } from "./launch-policy.js";
 import { exportWindowToPdf } from "./pdf-export.js";
 import { createElectronCredentialEncryption } from "./credential-encryption.js";
@@ -50,7 +51,7 @@ export function startPackagedApp() {
     desktopCapturer,
     getWindow: () => window,
   });
-  const explainHud = () => { void dialog.showMessageBox({ type: "info", message: "请先在工作台准备并核对面试材料。", detail: "此版本不展示预置的个人经历、指标或未经核对的防守话术。" }); };
+  const openOrToggleHud = () => { toggleStarHud(preloadPath); };
   let lastJobWatchNotice = 0;
   ipcMain.handle("desktop:notify-job-watch", event => {
     if (!trusted(event) || !Notification.isSupported() || Date.now() - lastJobWatchNotice < 10_000) return;
@@ -60,7 +61,11 @@ export function startPackagedApp() {
     notification.on("click", () => { window?.show(); window?.focus(); window?.webContents.send("desktop:open-job-watch"); });
     notification.show();
   });
-  ipcMain.handle("desktop:toggle-hud", event => { if (trusted(event)) explainHud(); });
+  ipcMain.handle("desktop:toggle-hud", event => { if (trusted(event) || isStarHudSender(event)) openOrToggleHud(); });
+  ipcMain.handle("desktop:sync-hud", (event, payload: unknown) => {
+    if (!trusted(event)) return false;
+    return syncStarHud(preloadPath, payload);
+  });
   nativeTheme.on("updated", () => window?.webContents.send("desktop:theme-changed", nativeTheme.shouldUseDarkColors ? "dark" : "light"));
 
   async function runtime() {
@@ -139,11 +144,26 @@ export function startPackagedApp() {
     });
     child!.once("exit", () => { ready = undefined; if (!quitting) { dialog.showErrorBox("本机服务已停止", "已保存的资料仍保留。请重新打开 BetterMe；不会接管其他进程或重置资料。"); app.quit(); } });
   }
+  let runtimeStarting: Promise<void> | undefined;
+  const ensureRuntime = () => (runtimeStarting ??= runtime().catch(err => {
+    runtimeStarting = undefined;
+    throw err;
+  }));
+  // Pre-warm bundled Node + SQLite runtime in parallel with Electron native app readiness.
+  let initialRuntimeBoot: Promise<void> | undefined = ensureRuntime();
+  initialRuntimeBoot.catch(() => { /* Surfaced deterministically in bootstrap() once app is ready. */ });
+
   async function open() {
     if (window) { window.show(); window.focus(); return; }
-    if (!ready) await runtime();
+    if (!ready) {
+      const pending = initialRuntimeBoot ?? ensureRuntime();
+      initialRuntimeBoot = undefined;
+      await pending;
+    } else {
+      initialRuntimeBoot = undefined;
+    }
     trace("window-create");
-    setupNativeMenu(explainHud);
+    setupNativeMenu(openOrToggleHud);
     window = createMainWindow({
       preloadPath,
       workspaceUrl: ready!.origin + "/?workspace=resume",
@@ -151,16 +171,16 @@ export function startPackagedApp() {
       iconPath: path.join(resources, "icon.png"),
       onMirrorWindowDisarmOrClose: () => iphoneMirror.stopRemoteControl(),
     });
-    window.on("closed", () => { iphoneMirror.stopRemoteControl(); window = null; });
+    window.on("closed", () => { iphoneMirror.stopRemoteControl(); closeStarHudWindow(); window = null; });
     if (smoke) {
       const current = window;
       await new Promise<void>((accept, reject) => { current.webContents.once("did-finish-load", () => accept()); current.webContents.once("did-fail-load", (_event, _code, message) => reject(new Error(message))); });
       trace("renderer-loaded");
       let rendered = false;
-      for (let attempt = 0; attempt < 100; attempt++) {
+      for (let attempt = 0; attempt < 250; attempt++) {
         rendered = await current.webContents.executeJavaScript("Boolean(document.querySelector('#root')?.childElementCount)");
         if (rendered) break;
-        await new Promise(accept => setTimeout(accept, 100));
+        await new Promise(accept => setTimeout(accept, 40));
       }
       if (!rendered) throw new Error("The packaged renderer did not mount.");
       trace("renderer-mounted");
@@ -219,14 +239,19 @@ export function startPackagedApp() {
       }
       next({ requestHeaders: headers });
     });
+    try {
+      globalShortcut?.register?.("CommandOrControl+Shift+H", openOrToggleHud);
+    } catch { /* Menu accelerator remains active if OS shortcut registration is unavailable. */ }
     trace("app-ready");
     return bootstrap();
   });
   app.on("activate", () => { if (!quitting) void bootstrap(); });
   app.on("second-instance", () => { if (!quitting) void bootstrap(); });
-  app.on("window-all-closed", () => { iphoneMirror.stopRemoteControl(); if (process.platform !== "darwin" || smoke) app.quit(); });
+  app.on("window-all-closed", () => { iphoneMirror.stopRemoteControl(); closeStarHudWindow(); if (process.platform !== "darwin" || smoke) app.quit(); });
   app.on("before-quit", event => {
+    try { globalShortcut?.unregisterAll?.(); } catch { /* ignore */ }
     iphoneMirror.stopRemoteControl();
+    clearStarHud();
     if (stopped) return;
     event.preventDefault(); if (quitting) return; quitting = true;
     trace("runtime-shutdown");

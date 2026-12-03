@@ -506,6 +506,10 @@ export type LocalLocationRouteDeps = {
   ) => Promise<NearbyCompaniesResponse>;
 };
 
+const GEOLOCATE_CACHE_TTL_MS = 30_000;
+let cachedDefaultGeolocate: { expiresAt: number; result: NetworkGeolocateResult } | undefined;
+let inflightDefaultGeolocate: Promise<NetworkGeolocateResult> | undefined;
+
 export async function handleLocalLocationRoute(
   pathname: string,
   searchParams: URLSearchParams,
@@ -517,8 +521,27 @@ export async function handleLocalLocationRoute(
       return { status: 405, body: { error: "不支持的定位请求方法。" } };
     }
     const allowPrompt = searchParams.get("authorize") === "1";
+    const useDefault = !deps.geolocate && !allowPrompt;
+    if (useDefault) {
+      if (cachedDefaultGeolocate && cachedDefaultGeolocate.expiresAt > Date.now()) {
+        return { status: cachedDefaultGeolocate.result.ok ? 200 : 503, body: cachedDefaultGeolocate.result };
+      }
+      if (!inflightDefaultGeolocate) {
+        inflightDefaultGeolocate = detectHostNetworkLocation({ allowPrompt: false })
+          .then((result) => {
+            if (result.ok) cachedDefaultGeolocate = { expiresAt: Date.now() + GEOLOCATE_CACHE_TTL_MS, result };
+            return result;
+          })
+          .finally(() => { inflightDefaultGeolocate = undefined; });
+      }
+      const result = await inflightDefaultGeolocate;
+      return { status: result.ok ? 200 : 503, body: result };
+    }
     const run = deps.geolocate ?? detectHostNetworkLocation;
     const result = await run({ allowPrompt });
+    if (!deps.geolocate && result.ok) {
+      cachedDefaultGeolocate = { expiresAt: Date.now() + GEOLOCATE_CACHE_TTL_MS, result };
+    }
     return { status: result.ok ? 200 : 503, body: result };
   }
 

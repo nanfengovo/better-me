@@ -7,29 +7,30 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const desktopRoot = path.resolve(__dirname, "../..");
 
 async function buildMainAndPreload() {
-  console.log("[dev-runner] Compiling Electron main and preload scripts...");
+  console.log("[dev-runner] Compiling Electron main and preload scripts in parallel...");
 
-  await esbuild.build({
-    entryPoints: [path.join(desktopRoot, "src/main/index.ts")],
-    outfile: path.join(desktopRoot, "dist/main/index.cjs"),
-    bundle: true,
-    platform: "node",
-    target: "node22",
-    format: "cjs",
-    external: ["electron"],
-    sourcemap: true,
-  });
-
-  await esbuild.build({
-    entryPoints: [path.join(desktopRoot, "src/preload/index.ts")],
-    outfile: path.join(desktopRoot, "dist/preload/index.cjs"),
-    bundle: true,
-    platform: "node",
-    target: "node22",
-    format: "cjs",
-    external: ["electron"],
-    sourcemap: true,
-  });
+  await Promise.all([
+    esbuild.build({
+      entryPoints: [path.join(desktopRoot, "src/main/index.ts")],
+      outfile: path.join(desktopRoot, "dist/main/index.cjs"),
+      bundle: true,
+      platform: "node",
+      target: "node22",
+      format: "cjs",
+      external: ["electron"],
+      sourcemap: true,
+    }),
+    esbuild.build({
+      entryPoints: [path.join(desktopRoot, "src/preload/index.ts")],
+      outfile: path.join(desktopRoot, "dist/preload/index.cjs"),
+      bundle: true,
+      platform: "node",
+      target: "node22",
+      format: "cjs",
+      external: ["electron"],
+      sourcemap: true,
+    }),
+  ]);
 
   console.log("[dev-runner] Compilation complete!");
 }
