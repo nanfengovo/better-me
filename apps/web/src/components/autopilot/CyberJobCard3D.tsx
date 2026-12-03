@@ -1,4 +1,4 @@
-import { type CSSProperties, useCallback, useEffect, useRef } from "react";
+import { type CSSProperties, memo, useCallback, useEffect, useRef } from "react";
 import { ChevronRight, MapPin, RotateCw, Terminal } from "lucide-react";
 import type { Opportunity } from "../../lib/opportunities";
 import { useReducedMotion, useUiPreferences } from "../../lib/ui-preferences";
@@ -45,7 +45,25 @@ export interface CyberJobCard3DProps {
   theme?: "light" | "dark";
 }
 
-export function CyberJobCard3D({
+const CYBER_DATE_FORMATTER_EN = new Intl.DateTimeFormat("en-US", {
+  timeZone: "Asia/Shanghai",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  hour12: false,
+});
+
+const CYBER_DATE_FORMATTER_ZH = new Intl.DateTimeFormat("zh-CN", {
+  timeZone: "Asia/Shanghai",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  hour12: false,
+});
+
+export const CyberJobCard3D = memo(function CyberJobCard3D({
   job,
   agent,
   isFlipped,
@@ -63,6 +81,7 @@ export function CyberJobCard3D({
   const frontFlipRef = useRef<HTMLButtonElement>(null);
   const backFlipRef = useRef<HTMLButtonElement>(null);
   const rafRef = useRef<number | null>(null);
+  const pointerClientRef = useRef<{ x: number; y: number } | null>(null);
   const currentTiltRef = useRef({ rx: 0, ry: 0, gx: 50, gy: 30 });
   const targetTiltRef = useRef({ rx: 0, ry: 0, gx: 50, gy: 30 });
 
@@ -90,6 +109,7 @@ export function CyberJobCard3D({
       window.cancelAnimationFrame(rafRef.current);
       rafRef.current = null;
     }
+    pointerClientRef.current = null;
     currentTiltRef.current = { rx: 0, ry: 0, gx: 50, gy: 30 };
     targetTiltRef.current = { rx: 0, ry: 0, gx: 50, gy: 30 };
     applyTiltVars(0, 0, 50, 30, false);
@@ -109,6 +129,21 @@ export function CyberJobCard3D({
   }, []);
 
   const stepTilt = useCallback(() => {
+    const pendingPtr = pointerClientRef.current;
+    if (pendingPtr && cardRef.current) {
+      pointerClientRef.current = null;
+      const rect = cardRef.current.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        const x = pendingPtr.x - rect.left;
+        const y = pendingPtr.y - rect.top;
+        targetTiltRef.current = {
+          rx: -((y - rect.height / 2) / (rect.height / 2)) * 11,
+          ry: ((x - rect.width / 2) / (rect.width / 2)) * 11,
+          gx: Math.max(0, Math.min(100, (x / rect.width) * 100)),
+          gy: Math.max(0, Math.min(100, (y / rect.height) * 100)),
+        };
+      }
+    }
     const cur = currentTiltRef.current;
     const tgt = targetTiltRef.current;
     const lerp = 0.22;
@@ -140,16 +175,7 @@ export function CyberJobCard3D({
     if (typeof window !== "undefined" && typeof window.matchMedia === "function" && !window.matchMedia("(hover: hover) and (pointer: fine)").matches) {
       return;
     }
-    const rect = cardRef.current.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return;
-    const x = e.clientX - rect.left;
-    const y = e.clientY - rect.top;
-    targetTiltRef.current = {
-      rx: -((y - rect.height / 2) / (rect.height / 2)) * 11,
-      ry: ((x - rect.width / 2) / (rect.width / 2)) * 11,
-      gx: Math.max(0, Math.min(100, (x / rect.width) * 100)),
-      gy: Math.max(0, Math.min(100, (y / rect.height) * 100)),
-    };
+    pointerClientRef.current = { x: e.clientX, y: e.clientY };
     if (rafRef.current === null) {
       rafRef.current = window.requestAnimationFrame(stepTilt);
     }
@@ -168,14 +194,7 @@ export function CyberJobCard3D({
     });
   }, [isFlipped, onToggleFlip]);
 
-  const updatedText = new Intl.DateTimeFormat(locale === "en" ? "en-US" : "zh-CN", {
-    timeZone: "Asia/Shanghai",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  }).format(new Date(job.updatedAt));
+  const updatedText = (locale === "en" ? CYBER_DATE_FORMATTER_EN : CYBER_DATE_FORMATTER_ZH).format(new Date(job.updatedAt));
 
   return (
     <article
@@ -491,4 +510,4 @@ export function CyberJobCard3D({
       </div>
     </article>
   );
-}
+});

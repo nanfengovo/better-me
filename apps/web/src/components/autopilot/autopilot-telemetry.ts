@@ -58,7 +58,10 @@ const NODE_KIND_MAP: Record<string, AgentTaskSummary["kind"][]> = {
   TRIAGE: ["jd_match", "career_coach"],
   TAILOR: ["resume_tailor", "experience_refine", "studio_committee"],
   VERIFY: ["studio_committee", "resume_tailor"],
+  DELIVERY: ["resume_tailor", "career_coach"],
+  TRACKING: ["career_coach", "jd_match"],
   INTERVIEW: ["mock_interview", "career_coach", "growth_practice"],
+  DECISION: ["career_coach", "jd_match"],
   SANDBOX: ["free_chat"],
 };
 

@@ -1,13 +1,19 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { Pin, PinOff, ShieldAlert, ShieldCheck } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Check, Database, Pin, PinOff, ShieldAlert, ShieldCheck, X } from "lucide-react";
 import { useUiPreferences } from "../lib/ui-preferences";
-import { sandboxOfferProjection } from "../lib/sandbox-offer-projection";
+import {
+  sandboxOfferProjection,
+  sandboxStarCardProjection,
+} from "../lib/sandbox-offer-projection";
+import { syncStarHudSession } from "../lib/star-hud-bridge";
 import { DesktopWindow } from "./desktop/DesktopWindow";
 import {
   revokeAndUninstallMicroApp,
   togglePinMicroApp,
+  updateMicroAppAuthorizedRecords,
   type InstalledMicroApp,
   type OfferBackcheckProjection,
+  type VerifiedStarCardProjection,
 } from "../lib/micro-app-registry";
 
 export interface SandboxedAppDecisionEvent {
@@ -15,17 +21,24 @@ export interface SandboxedAppDecisionEvent {
   action: "onboard" | "negotiate";
   company: string;
   offerId: string;
+  summary?: string;
 }
-
 
 export function SandboxedAppHost({
   app,
   offers,
+  availableOffers,
+  availableStarCards,
   onClose,
   onDecision,
 }: {
   app: InstalledMicroApp;
+  /** Direct pre-selected offers (kept for legacy callers/tests). */
   offers?: OfferBackcheckProjection[];
+  /** Candidate offers from the user's OpportunityLibrary; filtered by explicit user selection. */
+  availableOffers?: OfferBackcheckProjection[];
+  /** Candidate verified STAR cards from the user's FactBase; filtered by explicit user selection. */
+  availableStarCards?: VerifiedStarCardProjection[];
   onClose: () => void;
   onDecision?: (decision: SandboxedAppDecisionEvent) => void;
 }) {
@@ -33,12 +46,50 @@ export function SandboxedAppHost({
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const [pinned, setPinned] = useState(app.pinnedToDock);
   const [bridgeStatus, setBridgeStatus] = useState<"connecting" | "connected">("connecting");
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [pendingDecision, setPendingDecision] = useState<SandboxedAppDecisionEvent | null>(null);
+
+  const candidatePool = useMemo(() => {
+    const offerPool = availableOffers ?? offers ?? [];
+    const starPool = availableStarCards ?? [];
+    return { offerPool, starPool };
+  }, [availableOffers, availableStarCards, offers]);
+
+  const [selectedIds, setSelectedIds] = useState<string[]>(() => {
+    if (app.authorizedRecordIds !== undefined) return app.authorizedRecordIds;
+    if (offers !== undefined && availableOffers === undefined) return offers.map((o) => o.id);
+    return [];
+  });
+
+  useEffect(() => {
+    setPinned(app.pinnedToDock);
+    setPendingDecision(null);
+    setPickerOpen(false);
+    if (app.authorizedRecordIds !== undefined) {
+      setSelectedIds(app.authorizedRecordIds);
+    } else if (offers !== undefined && availableOffers === undefined) {
+      setSelectedIds(offers.map((o) => o.id));
+    } else {
+      setSelectedIds([]);
+    }
+  }, [app.appId, app.authorizedRecordIds, app.pinnedToDock, availableOffers, offers]);
+
+  const selectedOffers = useMemo(
+    () => candidatePool.offerPool.filter((o) => selectedIds.includes(o.id)),
+    [candidatePool.offerPool, selectedIds],
+  );
+
+  const selectedStarCards = useMemo(
+    () => candidatePool.starPool.filter((c) => selectedIds.includes(c.id)),
+    [candidatePool.starPool, selectedIds],
+  );
 
   const pushAuthorizedProjection = useCallback(() => {
     const win = iframeRef.current?.contentWindow;
     if (!win) return;
-    // Only send data projections that match the app's explicitly granted scopes.
-    const allowedOffers = sandboxOfferProjection(app.grantedScopes, offers);
+    // Only send data projections that match BOTH the app's grantedScopes AND explicit record selection.
+    const allowedOffers = sandboxOfferProjection(app.grantedScopes, selectedOffers);
+    const allowedStarCards = sandboxStarCardProjection(app.grantedScopes, selectedStarCards);
     win.postMessage(
       {
         jsonrpc: "2.0",
@@ -50,12 +101,19 @@ export function SandboxedAppHost({
           grantedScopes: app.grantedScopes,
           theme,
           offers: allowedOffers,
+          starCards: allowedStarCards,
         },
       },
-      "*"
+      "*",
     );
     setBridgeStatus("connected");
-  }, [app.appId, app.codeHash, app.grantedScopes, app.version, offers, theme]);
+  }, [app.appId, app.codeHash, app.grantedScopes, app.version, selectedOffers, selectedStarCards, theme]);
+
+  useEffect(() => {
+    if (bridgeStatus === "connected") {
+      pushAuthorizedProjection();
+    }
+  }, [bridgeStatus, pushAuthorizedProjection]);
 
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
@@ -70,20 +128,72 @@ export function SandboxedAppHost({
       }
 
       if (payload.method === "workspace/proposeDecision" && payload.params) {
-        const { action, company, offerId } = payload.params as {
+        const { action, company, offerId, summary } = payload.params as {
           action?: string;
           company?: string;
           offerId?: string;
+          summary?: string;
         };
-        if ((action === "onboard" || action === "negotiate") && typeof company === "string" && typeof offerId === "string"
-          && app.grantedScopes.includes("selected_offers") && offers?.slice(0,20).some(o => o.id === offerId && o.company === company)) {
-          onDecision?.({ appId: app.appId, action, company, offerId });
+        if (
+          (action === "onboard" || action === "negotiate") &&
+          typeof company === "string" &&
+          typeof offerId === "string" &&
+          app.grantedScopes.includes("selected_offers") &&
+          selectedOffers.slice(0, 20).some((o) => o.id === offerId && o.company === company)
+        ) {
+          setPendingDecision({
+            appId: app.appId,
+            action,
+            company,
+            offerId,
+            ...(typeof summary === "string" ? { summary: summary.slice(0, 240) } : {}),
+          });
         }
+        return;
+      }
+
+      if (payload.method === "workspace/syncStarHud" && payload.params) {
+        if (!app.grantedScopes.includes("verified_star_cards")) return;
+        const { activeCardId, lang, cueOnly } = payload.params as {
+          activeCardId?: string;
+          lang?: string;
+          cueOnly?: boolean;
+        };
+        const authorizedStarCards = sandboxStarCardProjection(app.grantedScopes, selectedStarCards);
+        void syncStarHudSession({
+          cards: authorizedStarCards,
+          activeCardId: typeof activeCardId === "string" ? activeCardId : undefined,
+          lang: lang === "en" ? "en" : "zh",
+          cueOnly: cueOnly === true,
+          open: true,
+        });
       }
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [app.appId, app.grantedScopes, offers, onDecision, pushAuthorizedProjection]);
+  }, [app.appId, app.grantedScopes, pushAuthorizedProjection, selectedOffers, selectedStarCards]);
+
+  const selectableItems = useMemo(() => {
+    const items: Array<{ id: string; label: string; meta: string }> = [];
+    if (app.grantedScopes.includes("selected_offers")) {
+      for (const o of candidatePool.offerPool) {
+        items.push({ id: o.id, label: `${o.company} · ${o.role}`, meta: `${o.monthlyBaseK}k×${o.months}` });
+      }
+    }
+    if (app.grantedScopes.includes("verified_star_cards")) {
+      for (const c of candidatePool.starPool) {
+        items.push({ id: c.id, label: `${c.orgZh} · ${c.projectZh}`, meta: c.period });
+      }
+    }
+    return items;
+  }, [app.grantedScopes, candidatePool.offerPool, candidatePool.starPool]);
+
+  const commitSelectedIds = (nextIds: string[]) => {
+    setSelectedIds(nextIds);
+    if (!app.sessionOnly) {
+      updateMicroAppAuthorizedRecords(app.appId, nextIds);
+    }
+  };
 
   function handleTogglePin() {
     if (app.sessionOnly) return;
@@ -97,6 +207,10 @@ export function SandboxedAppHost({
     onClose();
   }
 
+  const activeSelectedCount = selectableItems.filter((item) => selectedIds.includes(item.id)).length;
+  const showRecordGrantButton =
+    app.grantedScopes.includes("selected_offers") || app.grantedScopes.includes("verified_star_cards");
+
   return (
     <DesktopWindow
       title={`${app.icon} ${t(app.name, app.nameEn)} · ${t("Agent 微应用", "Agent Micro-App")}`}
@@ -104,15 +218,32 @@ export function SandboxedAppHost({
       defaultSnap="centered"
       onHide={onClose}
       actions={
-        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 relative">
           <span
-            className="autopilot-sandbox-origin-tag"
+            className="autopilot-sandbox-origin-tag hidden sm:inline-flex items-center gap-1 text-[11px] text-sky-400 whitespace-nowrap"
             title="sandbox='allow-scripts' (no allow-same-origin)"
-            style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: 11, color: "#38bdf8" }}
           >
             <ShieldCheck size={12} />
-            <span>{t("隔离源域", "Isolated")} {bridgeStatus === "connected" ? "· RPC ✓" : ""}</span>
+            <span>
+              {t("隔离源域", "Isolated")} {bridgeStatus === "connected" ? "· RPC ✓" : ""}
+            </span>
           </span>
+
+          {showRecordGrantButton && (
+            <button
+              type="button"
+              className="os-toolbar-icon-btn"
+              aria-expanded={pickerOpen}
+              onClick={() => setPickerOpen((v) => !v)}
+              title={t("选择允许注入当前隔离沙箱的具体记录", "Choose which records are injected into this sandbox")}
+            >
+              <Database size={12} />
+              <span>
+                {t(`授权记录 (${activeSelectedCount}/${selectableItems.length})`, `Records (${activeSelectedCount}/${selectableItems.length})`)}
+              </span>
+            </button>
+          )}
+
           <button
             type="button"
             className="os-toolbar-icon-btn"
@@ -136,7 +267,137 @@ export function SandboxedAppHost({
         </div>
       }
     >
-      <div className="autopilot-sandbox-body" style={{ width: "100%", height: "100%", display: "flex", flexDirection: "column", flex: 1, minHeight: 0 }}>
+      <div
+        className="autopilot-sandbox-body"
+        style={{ width: "100%", height: "100%", display: "flex", flexDirection: "column", flex: 1, minHeight: 0, position: "relative" }}
+      >
+        {pickerOpen && (
+          <div
+            role="region"
+            aria-label={t("沙箱数据记录授权面板", "Sandbox record authorization panel")}
+            className={`px-4 py-2.5 border-b text-xs flex flex-col gap-2 shrink-0 ${
+              theme === "light" ? "bg-slate-50 border-slate-200 text-slate-800" : "bg-[#0E1520] border-white/10 text-slate-200"
+            }`}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-bold min-w-0">
+                {t("勾选允许注入本次沙箱的本地记录（未勾选项绝不进入 iframe）", "Check records allowed into this sandbox")}
+              </span>
+              <div className="flex items-center gap-2 font-mono text-[11px]">
+                {selectableItems.length > 0 && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => commitSelectedIds(selectableItems.map((i) => i.id))}
+                      className="inline-flex min-h-[34px] items-center px-1.5 text-cyan-500 hover:underline"
+                    >
+                      {t("全选", "Select all")}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => commitSelectedIds([])}
+                      className="inline-flex min-h-[34px] items-center px-1.5 text-slate-400 hover:underline"
+                    >
+                      {t("清空", "Clear")}
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  aria-label={t("收起记录选择", "Close record picker")}
+                  onClick={() => setPickerOpen(false)}
+                  className="inline-flex min-h-[34px] min-w-[34px] items-center justify-center p-1 rounded hover:bg-white/10"
+                >
+                  <X size={13} />
+                </button>
+              </div>
+            </div>
+            {selectableItems.length > 0 ? (
+              <div className="flex flex-wrap gap-1.5 max-h-32 overflow-y-auto">
+                {selectableItems.map((item) => {
+                  const checked = selectedIds.includes(item.id);
+                  return (
+                    <label
+                      key={item.id}
+                      className={`min-h-[36px] px-2.5 py-1.5 rounded-lg border flex items-center gap-1.5 cursor-pointer text-[11px] font-mono ${
+                        checked
+                          ? theme === "light"
+                            ? "bg-cyan-50 border-cyan-300 text-cyan-900 font-bold"
+                            : "bg-cyan-500/15 border-cyan-400/50 text-cyan-200 font-bold"
+                          : theme === "light"
+                            ? "bg-white border-slate-200 text-slate-600"
+                            : "bg-white/5 border-white/10 text-slate-400"
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() =>
+                          commitSelectedIds(
+                            checked ? selectedIds.filter((id) => id !== item.id) : [...selectedIds, item.id],
+                          )
+                        }
+                        className="accent-cyan-500"
+                      />
+                      <span>{item.label}</span>
+                      <span className="opacity-65">({item.meta})</span>
+                    </label>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="text-[11px] opacity-75">
+                {t(
+                  "当前本地库暂无可授权记录；请先在「岗位与投递」保存真实岗位或在「简历工作室」录入 FactBase 经历。",
+                  "No local records available yet; save an opportunity or add FactBase entries first.",
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {pendingDecision && (
+          <div
+            role="status"
+            className={`px-4 py-2.5 border-b flex items-center justify-between gap-3 flex-wrap text-xs shrink-0 ${
+              theme === "light"
+                ? "bg-amber-50 border-amber-200 text-amber-950"
+                : "bg-amber-950/35 border-amber-500/35 text-amber-100"
+            }`}
+          >
+            <div className="min-w-0 flex-1">
+              <span className="font-bold">
+                {pendingDecision.action === "onboard"
+                  ? t(`确认将「${pendingDecision.company}」标记为首选跟进意向？`, `Mark ${pendingDecision.company} as preferred choice?`)
+                  : t(`确认向「${pendingDecision.company}」写入谈薪锚点备忘？`, `Save negotiation memo to ${pendingDecision.company}?`)}
+              </span>
+              {pendingDecision.summary && (
+                <span className="ml-2 font-mono text-[11px] opacity-85">({pendingDecision.summary})</span>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+              <button
+                type="button"
+                onClick={() => {
+                  onDecision?.(pendingDecision);
+                  setPendingDecision(null);
+                }}
+                className="min-h-[38px] sm:min-h-0 px-3 py-1.5 sm:py-1 rounded-lg text-xs font-bold bg-emerald-500 text-slate-950 hover:bg-emerald-400 flex items-center justify-center gap-1"
+              >
+                <Check size={12} />
+                <span>{t("本人确认写入机会库", "Confirm & write to library")}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setPendingDecision(null)}
+                className="min-h-[38px] sm:min-h-0 px-3 py-1.5 sm:py-1 rounded-lg text-xs border border-current/25 opacity-80 hover:opacity-100"
+              >
+                {t("取消", "Cancel")}
+              </button>
+            </div>
+          </div>
+        )}
+
         <iframe
           ref={iframeRef}
           data-testid="sandboxed-microapp-iframe"

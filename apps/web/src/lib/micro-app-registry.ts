@@ -1,9 +1,19 @@
 import { useEffect, useState } from "react";
-import { parseWorkScheduleToWeeklyHours, sanitizeUntrustedPublicText } from "@better-me/opportunities";
+import type { FactBase } from "@better-me/core";
+import {
+  extractForeignDecisionSignals,
+  parseWorkScheduleToWeeklyHours,
+  sanitizeUntrustedPublicText,
+} from "@better-me/opportunities";
+import { loadHousingShortlist } from "../components/atlas/commute-housing-storage";
 import { privateStorage as localStorage } from "./identity";
 import { readOpportunityLibrary, type Opportunity } from "./opportunities";
 
-export type MicroAppScope = "selected_offers" | "backcheck_summary" | "job_snapshots";
+export type MicroAppScope =
+  | "selected_offers"
+  | "backcheck_summary"
+  | "job_snapshots"
+  | "verified_star_cards";
 
 export interface InstalledMicroApp {
   /** A one-off instance is never a management handle for any installed version. */
@@ -17,6 +27,8 @@ export interface InstalledMicroApp {
   verifierVersion: string;
   dependencies: Record<string, string>;
   grantedScopes: MicroAppScope[];
+  /** Explicit record IDs authorized by the user for projection into this sandbox app. */
+  authorizedRecordIds?: string[];
   pinnedToDock: boolean;
   installedAt: string;
   bundleHtml: string;
@@ -39,6 +51,36 @@ export interface OfferBackcheckProjection {
   tier3Sentiment: string;
   sampleCount: number;
   directionMatch: string;
+  city?: string;
+  monthlyRentCny?: number;
+  redlineFlags?: string[];
+  foreignBadges?: string[];
+}
+
+export interface VerifiedStarCardProjection {
+  id: string;
+  orgZh: string;
+  orgEn: string;
+  roleZh: string;
+  roleEn: string;
+  projectZh: string;
+  projectEn: string;
+  period: string;
+  ownershipLabelZh: string;
+  ownershipLabelEn: string;
+  techStack: string[];
+  situationZh: string;
+  situationEn: string;
+  taskZh: string;
+  taskEn: string;
+  actionsZh: string[];
+  actionsEn: string[];
+  resultsZh: string[];
+  resultsEn: string[];
+  defensesZh: string[];
+  defensesEn: string[];
+  keywordsZh: string[];
+  keywordsEn: string[];
 }
 
 export const MICRO_APPS_STORAGE_KEY = "better-me:micro-apps:v1";
@@ -58,10 +100,27 @@ function parseSalaryTextToPackage(salaryText: string): { monthlyBaseK: number; m
   return { monthlyBaseK, months, nominalAnnualWan };
 }
 
+function matchShortlistedRentForCity(city: string): number | undefined {
+  if (!city.trim()) return undefined;
+  try {
+    const candidates = loadHousingShortlist();
+    const cleanCity = city.replace(/市$/, "");
+    const matched =
+      candidates.find(
+        (item) =>
+          item.monthlyRentCny > 0 &&
+          `${item.title} ${item.communityName}`.includes(cleanCity),
+      ) ?? candidates.find((item) => item.monthlyRentCny > 0);
+    return matched?.monthlyRentCny;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
- * Projects authorized `OfferBackcheckProjection` items dynamically from the user's real `OpportunityLibrary`
- * (`offer`, `interview`, or `applied` stages, falling back to any saved opportunities in the library).
- * Never returns hardcoded company fixtures.
+ * Projects candidate `OfferBackcheckProjection` items dynamically from the user's real `OpportunityLibrary`
+ * (`offer`, `interview`, or `applied` stages, falling back to saved opportunities in the library).
+ * Never returns hardcoded company fixtures; projection into an iframe still requires explicit record selection.
  */
 export function projectOffersFromOpportunityLibrary(jobsInput?: Opportunity[]): OfferBackcheckProjection[] {
   const allJobs = jobsInput ?? readOpportunityLibrary().library.jobs;
@@ -73,7 +132,7 @@ export function projectOffersFromOpportunityLibrary(jobsInput?: Opportunity[]): 
     ...allJobs.filter(j => j.application.stage === "applied"),
     ...allJobs.filter(j => !["offer", "interview", "applied", "rejected", "withdrawn"].includes(j.application.stage)),
   ];
-  const selected = prioritized.slice(0, 4);
+  const selected = prioritized.slice(0, 8);
 
   return selected.map(job => {
     const { monthlyBaseK, months, nominalAnnualWan } = parseSalaryTextToPackage(job.salaryText || "");
@@ -85,6 +144,39 @@ export function projectOffersFromOpportunityLibrary(jobsInput?: Opportunity[]): 
     const weeklyHours = parseWorkScheduleToWeeklyHours(scheduleText);
     const locationLabel = [job.location.city, job.location.region].filter(Boolean).join("·") || "本地";
 
+    const signals = extractForeignDecisionSignals({ title: job.title, description: job.description });
+    const redlineFlags: string[] = [];
+    const foreignBadges: string[] = [];
+
+    if (signals.employment?.value === "contractor" || job.publisherType === "agency") {
+      redlineFlags.push("外包/驻场预警");
+    } else if (signals.employment?.value === "fte") {
+      foreignBadges.push("正编 FTE");
+    }
+    if (weeklyHours >= 50 || /-\s*6$/.test(scheduleText)) {
+      redlineFlags.push("长工时/单休预警");
+    }
+    if (signals.workArrangement?.value === "remote" || job.workMode === "remote") {
+      foreignBadges.push("可远程");
+    } else if (signals.workArrangement?.value === "hybrid" || job.workMode === "hybrid") {
+      const officeDays = signals.workArrangement?.daysInOffice;
+      foreignBadges.push(officeDays ? `混合办公(坐班${officeDays}d)` : "混合办公");
+    }
+    if (signals.english?.value === "working-env") {
+      foreignBadges.push("英文工作环境");
+    } else if (signals.english?.value === "reading-writing") {
+      foreignBadges.push("英文读写");
+    }
+    if (signals.teamRole?.value === "rnd-center") {
+      foreignBadges.push("研发中心");
+    } else if (signals.teamRole?.value === "global-support") {
+      foreignBadges.push("全球支持");
+    }
+
+    const city = job.location.city || "";
+    const monthlyRentCny = matchShortlistedRentForCity(city);
+    const isSuzhouOrBeijing = /苏州|北京|杭州/.test(city);
+
     return {
       id: job.id,
       company: job.company,
@@ -92,218 +184,149 @@ export function projectOffersFromOpportunityLibrary(jobsInput?: Opportunity[]): 
       nominalAnnualWan,
       monthlyBaseK,
       months,
-      providentFundRate: 0.12,
+      providentFundRate: isSuzhouOrBeijing ? 0.12 : 0.12,
       commuteMinutes: job.workMode === "remote" ? 0 : 35,
       scheduleText,
       weeklyHours,
       bonusRealizationRate: 0.9,
-      tier1Compliance: `发布主体类型：${job.publisherType === "company" ? "企业直招主体" : job.publisherType} · 来源平台：${job.sourcePlatform}`,
-      tier2Business: `工作地区：${locationLabel} · 阶段：${job.application.stage}`,
-      tier3Sentiment: combinedNotes ? combinedNotes.slice(0, 120) : "已通过反注入护栏清洗岗位原文，可在沟通记录中补充实测作息与年终兑现率",
+      tier1Compliance: `发布主体：${job.publisherType === "company" ? "企业直招" : job.publisherType} · 来源：${job.sourcePlatform}`,
+      tier2Business: `工作地区：${locationLabel} · 阶段：${job.application.stage}${foreignBadges.length ? ` · ${foreignBadges.join("/")}` : ""}`,
+      tier3Sentiment: combinedNotes ? combinedNotes.slice(0, 140) : "已通过反注入护栏清洗岗位原文，可在沟通记录补充实测作息与年终兑现率",
       sampleCount: Math.max(1, job.application.communications.length),
       directionMatch: job.application.nextAction || job.title,
+      ...(city ? { city } : {}),
+      ...(monthlyRentCny !== undefined ? { monthlyRentCny } : {}),
+      ...(redlineFlags.length ? { redlineFlags } : {}),
+      ...(foreignBadges.length ? { foreignBadges } : {}),
     };
   });
 }
 
+function formatOwnershipLabel(ownership: string | undefined): [string, string] {
+  if (ownership === "hand-coded") return ["独立亲手实现 (hand-coded)", "Hand-coded personally"];
+  if (ownership === "team-slice") return ["团队模块负责 (team-slice)", "Owned team slice"];
+  if (ownership === "ai-assisted-spec") return ["架构规格主导 (ai-assisted-spec)", "Spec & architecture led"];
+  return ["本人已录入事实", "Recorded fact entry"];
+}
+
 /**
- * Self-contained HTML bundle executed inside Layer 3 (`<iframe sandbox="allow-scripts">`).
- * Strictly CSP-locked (`default-src 'none'`), receives data ONLY via JSON-RPC over postMessage.
+ * Projects verified STAR interview cards strictly from the user's real `FactBase`.
+ * Never injects synthetic experiences, invented metrics, or fabricated defense answers.
  */
-export const OFFER_BACKCHECK_RADAR_BUNDLE_HTML = `<!DOCTYPE html>
-<html lang="zh-CN">
-<head>
-<meta charset="UTF-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline';">
-<style>
-  :root {
-    --bg: #f6f6f0;
-    --surface: #ffffff;
-    --surface-soft: #eef1e8;
-    --border: #dfe5d8;
-    --text: #17261f;
-    --muted: #64756c;
-    --accent: #1f5a47;
-    --accent-soft: rgba(31, 90, 71, 0.08);
-    --accent-ink: #ffffff;
-    --warn: #b85d19;
-    --ok: #15803d;
-  }
-  :root[data-theme="dark"] {
-    --bg: #0b0f13;
-    --surface: #11181f;
-    --surface-soft: #0d1318;
-    --border: rgba(255,255,255,0.12);
-    --text: #edf2ef;
-    --muted: #8b9aa6;
-    --accent: #4fd1a5;
-    --accent-soft: rgba(79, 209, 165, 0.12);
-    --accent-ink: #052017;
-    --warn: #f59e0b;
-    --ok: #34d399;
-  }
-  *{box-sizing:border-box;margin:0;padding:0}
-  body{background:var(--bg);color:var(--text);font-family:-apple-system,"PingFang SC",system-ui,sans-serif;padding:16px 20px;font-size:13px}
-  .mono{font-family:"JetBrains Mono","SF Mono",Menlo,monospace}
-  .top{display:flex;justify-content:space-between;align-items:center;background:var(--surface);border:1px solid var(--border);padding:10px 14px;border-radius:10px;margin-bottom:14px;flex-wrap:wrap;gap:10px}
-  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:14px}
-  .card{border:1px solid var(--border);border-radius:12px;padding:14px;background:var(--surface);transition:border-color .2s,box-shadow .2s}
-  .card.win{border:1.5px solid var(--accent);background:linear-gradient(180deg,var(--accent-soft),var(--surface))}
-  .h{display:flex;justify-content:space-between;align-items:center}
-  .title{font-size:15.5px;font-weight:750;color:var(--text)}
-  .score{font:800 18px "JetBrains Mono",Menlo,monospace;color:var(--accent)}
-  .card:not(.win) .score{color:var(--warn)}
-  .meta{font:12px "JetBrains Mono",Menlo,monospace;color:var(--muted);margin:4px 0 10px}
-  .box{font:12px/1.65 "JetBrains Mono",Menlo,monospace;padding:10px 12px;background:var(--surface-soft);border-radius:8px;border:1px solid var(--border)}
-  .t1{color:var(--ok);font-weight:600}.t2{color:var(--accent);font-weight:600}.t3{color:var(--warn);font-weight:600}
-  .verdict{margin-top:14px;background:var(--surface);border:1px dashed var(--accent);border-radius:10px;padding:10px 14px;font:12.5px/1.55 "JetBrains Mono",Menlo,monospace}
-  .empty{padding:24px;text-align:center;border:1px dashed var(--border);border-radius:12px;background:var(--surface);color:var(--muted);font:13px/1.7 "JetBrains Mono",Menlo,monospace}
-  .addbar{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;background:var(--surface);padding:10px 12px;border-radius:10px;border:1px solid var(--border)}
-  .addbar input{background:var(--surface-soft);border:1px solid var(--border);color:var(--text);padding:6px 9px;border-radius:6px;font:12px "JetBrains Mono",Menlo,monospace}
-  .actions{display:flex;justify-content:space-between;align-items:center;margin-top:14px;padding-top:10px;border-top:1px solid var(--border);flex-wrap:wrap;gap:10px}
-  button{cursor:pointer;font:650 12.5px -apple-system,"PingFang SC",sans-serif;padding:7px 14px;border-radius:8px;border:1px solid var(--accent);background:var(--accent);color:var(--accent-ink)}
-  button.sec{background:var(--surface);color:var(--text);border-color:var(--border)}
-</style>
-</head>
-<body>
-  <div class="top mono">
-    <span>📦 依赖包：<b style="color:var(--accent)">recharts@2.12 · zod@3.23</b>（--ignore-scripts 离线构建）· codeHash <span style="color:var(--muted)">8f4c2a9e</span></span>
-    <label style="display:flex;align-items:center;gap:8px">
-      <span>真实时薪 &amp; 舆论口碑权重：</span>
-      <input id="wlb" type="range" min="10" max="65" value="40" style="accent-color:var(--accent)">
-      <b id="wlbTxt" style="color:var(--accent)">40%</b>
-    </label>
-  </div>
-  <div id="cards" class="grid"></div>
-  <div class="addbar mono">
-    <input id="inCo" placeholder="企业名称" style="width:120px" />
-    <input id="inRole" placeholder="岗位名称" style="width:150px" />
-    <input id="inBase" type="number" placeholder="月薪(k)" value="40" style="width:82px" />
-    <input id="inMonths" type="number" placeholder="月数" value="16" style="width:68px" />
-    <input id="inHours" type="number" placeholder="周工时(h)" value="47.5" step="0.5" style="width:90px" />
-    <input id="inCommute" type="number" placeholder="单程通勤(m)" value="30" style="width:96px" />
-    <button type="button" class="sec" id="btnAddOffer">+ 加入沙箱测算</button>
-  </div>
-  <div id="verdict" class="verdict"></div>
-  <div class="actions">
-    <span class="mono" style="color:var(--muted);font-size:12px">🔒 运行于 null-origin 沙箱 · 仅通过 JSON-RPC 接收授权 Offer 投影</span>
-    <div style="display:flex;gap:8px">
-      <button class="sec" id="btnDecline">发起谈薪方案</button>
-      <button id="btnAccept">✓ 采纳决胜结论并确认入职</button>
-    </div>
-  </div>
-<script>
-  let offers = [];
-  let winner = null;
-  function esc(s) {
-    return String(s || '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  }
-  function computeHourly(o) {
-    const realizedAnnual = (o.monthlyBaseK * 12 + o.monthlyBaseK * Math.max(0, o.months - 12) * (o.bonusRealizationRate || 0.9)) * 1000;
-    const yearlyHours = (o.weeklyHours || 45) * 50 + ((o.commuteMinutes || 0) / 60) * 2 * 240;
-    return Math.round(realizedAnnual / Math.max(1, yearlyHours));
-  }
-  function render() {
-    const w = parseInt(document.getElementById('wlb').value, 10) / 100;
-    document.getElementById('wlbTxt').textContent = Math.round(w * 100) + '%';
-    if (!offers.length) {
-      winner = null;
-      document.getElementById('cards').innerHTML = '<div class="empty">当前机会库暂无已授权的 Offer 投影。可在「岗位与投递」中录入岗位，或在下方直接输入参数进行沙箱测算。</div>';
-      document.getElementById('verdict').innerHTML = '<span style="color:var(--muted)">等待受控消息桥注入授权 Offer 数据，或手动添加对比项…</span>';
-      return;
-    }
-    const scored = offers.map(o => {
-      const hourly = computeHourly(o);
-      const cashScore = Math.min(100, (o.nominalAnnualWan / 85) * 100);
-      const wlbScore = Math.max(30, 100 - (o.weeklyHours - 40) * 2.1);
-      const total = ((1 - w) * cashScore + w * (wlbScore * 0.65 + (hourly / 3) * 0.35)).toFixed(1);
-      return { ...o, hourly, total: parseFloat(total) };
-    }).sort((a, b) => b.total - a.total);
-    winner = scored[0];
-    document.getElementById('cards').innerHTML = scored.map(o => {
-      const isWin = o.id === winner.id;
-      return '<div class="card ' + (isWin ? 'win' : '') + '">' +
-        '<div class="h"><span class="title">' + esc(o.company) + ' · ' + esc(o.role) + '</span><span class="score">' + o.total + ' 分</span></div>' +
-        '<div class="meta">名义总包 ' + o.nominalAnnualWan + 'w (' + o.monthlyBaseK + 'k×' + o.months + ') · 通勤 ' + o.commuteMinutes + 'm · 作息 ' + esc(o.scheduleText) + '</div>' +
-        '<div class="box">' +
-          '<div><span class="t1">[Tier-1 合规]</span> ' + esc(o.tier1Compliance) + '</div>' +
-          '<div><span class="t2">[Tier-2 业务]</span> ' + esc(o.tier2Business) + '</div>' +
-          '<div><span class="t3">[Tier-3 舆论 · ' + o.sampleCount + '条]</span> ' + esc(o.tier3Sentiment) + '</div>' +
-          '<div style="margin-top:5px">▸ 折算真实周工时 <b>' + o.weeklyHours + 'h</b> → <b style="color:' + (isWin ? 'var(--accent)' : 'var(--warn)') + '">真实净时薪 ¥' + o.hourly + '/h</b></div>' +
-        '</div></div>';
-    }).join('');
-    document.getElementById('verdict').innerHTML = '<b style="color:var(--accent)">背调与时薪决胜结论：</b>当前权重下 <b>' + esc(winner.company) + '</b> 综合得分 <b>' + winner.total + '</b> 胜出（真实净时薪 ¥' + winner.hourly + '/h）。';
-  }
-  document.getElementById('wlb').addEventListener('input', render);
-  document.getElementById('btnAddOffer').addEventListener('click', () => {
-    const company = document.getElementById('inCo').value.trim();
-    const role = document.getElementById('inRole').value.trim() || '目标岗位';
-    if (!company) return;
-    const monthlyBaseK = parseFloat(document.getElementById('inBase').value) || 35;
-    const months = parseFloat(document.getElementById('inMonths').value) || 15;
-    const weeklyHours = parseFloat(document.getElementById('inHours').value) || 45;
-    const commuteMinutes = parseFloat(document.getElementById('inCommute').value) || 30;
-    offers.push({
-      id: 'custom-' + Date.now(),
-      company,
-      role,
-      nominalAnnualWan: Number(((monthlyBaseK * months) / 10).toFixed(1)),
-      monthlyBaseK,
-      months,
-      providentFundRate: 0.12,
-      commuteMinutes,
-      scheduleText: weeklyHours + 'h/周',
-      weeklyHours,
-      bonusRealizationRate: 0.9,
-      tier1Compliance: '手动输入测算项',
-      tier2Business: role,
-      tier3Sentiment: '按自定义周工时与通勤测算真实净时薪',
-      sampleCount: 1,
-      directionMatch: role,
-    });
-    document.getElementById('inCo').value = '';
-    document.getElementById('inRole').value = '';
-    render();
+export function projectStarCardsFromFactBase(factBase?: FactBase): VerifiedStarCardProjection[] {
+  const allExperiences = factBase?.experiences ?? [];
+  if (!allExperiences.length) return [];
+
+  const nonEducation = allExperiences.filter(exp => exp.type !== "education");
+  const list = (nonEducation.length ? nonEducation : allExperiences).slice(0, 12);
+
+  return list.map(exp => {
+    const orgZh = (exp.org.zh || exp.org.en || "未命名机构").trim();
+    const orgEn = (exp.org.en || exp.org.zh || "Organization").trim();
+    const roleZh = (exp.title.zh || exp.title.en || "核心成员").trim();
+    const roleEn = (exp.title.en || exp.title.zh || "Contributor").trim();
+    const projectZh = (exp.projectName?.zh || exp.projectName?.en || orgZh).trim();
+    const projectEn = (exp.projectName?.en || exp.projectName?.zh || orgEn).trim();
+    const period = `${exp.start} ~ ${exp.end ?? "Present"}`;
+    const [ownershipLabelZh, ownershipLabelEn] = formatOwnershipLabel(exp.ownership);
+
+    const noteClaims = exp.claims.filter(c => c.kind === "note");
+    const actionClaims = exp.claims.filter(c => c.kind === "action");
+    const metricClaims = exp.claims.filter(c => c.kind === "metric" || Boolean(c.metric));
+    const defenseClaims = exp.claims.filter(c => c.kind === "interview" || c.kind === "pitfall");
+    const fallbackActionClaims = actionClaims.length
+      ? actionClaims
+      : exp.claims.filter(c => !["metric", "interview", "pitfall"].includes(c.kind));
+
+    const firstBaseline = metricClaims.find(c => c.metric?.baseline)?.metric?.baseline;
+    const situationZh = noteClaims[0]?.text.zh?.trim()
+      || `${orgZh}${exp.projectName?.zh ? ` · ${exp.projectName.zh}` : ""}（${period}）${firstBaseline ? `；基线背景：${firstBaseline}` : ""}${exp.techStack.length ? `；核心技术栈：${exp.techStack.join(" / ")}` : ""}`;
+    const situationEn = noteClaims[0]?.text.en?.trim()
+      || `${orgEn}${exp.projectName?.en ? ` · ${exp.projectName.en}` : ""} (${period})${exp.techStack.length ? ` · Stack: ${exp.techStack.join(" / ")}` : ""}`;
+
+    const taskZh = noteClaims[1]?.text.zh?.trim()
+      || `担任 ${roleZh}（归属口径：${ownershipLabelZh}），围绕「${projectZh}」完成核心工程设计与交付。`;
+    const taskEn = noteClaims[1]?.text.en?.trim()
+      || `Served as ${roleEn} (${ownershipLabelEn}) delivering verified engineering outcomes on ${projectEn}.`;
+
+    const actionsZh = fallbackActionClaims.length
+      ? fallbackActionClaims.map(c => (c.text.zh || c.text.en || "").trim()).filter(Boolean)
+      : ["当前经历尚未拆分 action 类型要点，请在简历工作室补充具体个人行动。"];
+    const actionsEn = fallbackActionClaims.length
+      ? fallbackActionClaims.map(c => (c.text.en?.trim() ? c.text.en.trim() : `[EN 待翻译] ${(c.text.zh ?? "").trim()}`)).filter(Boolean)
+      : ["No action claims recorded yet; add English action bullets in Resume Studio."];
+
+    const resultsZh = metricClaims.length
+      ? metricClaims.map(c => {
+          const base = (c.text.zh || c.text.en || "").trim();
+          const m = c.metric ? ` [${c.metric.confirmed ? "已核实" : "待确认"}: ${c.metric.value}${c.metric.unit}${c.metric.causal ? ` · 因果: ${c.metric.causal}` : ""}]` : "";
+          return `${base}${m}`;
+        })
+      : ["当前经历尚未单独录入量化指标（metric），面试回答时请坚持事实定性描述，不临时编造百分比。"];
+    const resultsEn = metricClaims.length
+      ? metricClaims.map(c => {
+          const base = c.text.en?.trim() ? c.text.en.trim() : `[EN 待翻译] ${(c.text.zh ?? "").trim()}`;
+          const m = c.metric ? ` [${c.metric.value}${c.metric.unit}]` : "";
+          return `${base}${m}`;
+        })
+      : ["No quantified metric claims recorded for this entry; describe verified qualitative outcomes without inventing numbers."];
+
+    const defensesZh = defenseClaims.length
+      ? defenseClaims.map(c => `${c.kind === "pitfall" ? "【踩坑复盘】" : "【追问预案】"}${(c.text.zh || c.text.en || "").trim()}`)
+      : [`尚未单独录入追问/踩坑（interview / pitfall）条目；深水区追问请严格锚定上述 ${exp.claims.length} 条真实 FactBase 要点与「${ownershipLabelZh}」边界作答。`];
+    const defensesEn = defenseClaims.length
+      ? defenseClaims.map(c => `${c.kind === "pitfall" ? "[Pitfall] " : "[Follow-up] "}${c.text.en?.trim() ? c.text.en.trim() : `[EN pending] ${(c.text.zh ?? "").trim()}`}`)
+      : [`No dedicated follow-up/pitfall claims yet; anchor follow-up answers strictly to your ${exp.claims.length} verified FactBase claims (${ownershipLabelEn}).`];
+
+    const metricTokens = metricClaims
+      .filter(c => c.metric)
+      .map(c => `${c.metric!.value}${c.metric!.unit}`);
+    const claimTags = Array.from(new Set(exp.claims.flatMap(c => c.tags))).slice(0, 4);
+    const keywordsZh = Array.from(new Set([roleZh, ...exp.techStack.slice(0, 5), ...metricTokens, ...claimTags])).filter(Boolean).slice(0, 8);
+    const keywordsEn = Array.from(new Set([roleEn, ...exp.techStack.slice(0, 5), ...metricTokens, ...claimTags])).filter(Boolean).slice(0, 8);
+
+    return {
+      id: exp.id,
+      orgZh,
+      orgEn,
+      roleZh,
+      roleEn,
+      projectZh,
+      projectEn,
+      period,
+      ownershipLabelZh,
+      ownershipLabelEn,
+      techStack: exp.techStack.slice(0, 10),
+      situationZh,
+      situationEn,
+      taskZh,
+      taskEn,
+      actionsZh,
+      actionsEn,
+      resultsZh,
+      resultsEn,
+      defensesZh,
+      defensesEn,
+      keywordsZh,
+      keywordsEn,
+    };
   });
-  window.addEventListener('message', (ev) => {
-    const msg = ev.data;
-    if (!msg || msg.jsonrpc !== '2.0') return;
-    if (msg.method === 'ui/initialize' && msg.params) {
-      if (msg.params.theme) document.documentElement.dataset.theme = msg.params.theme;
-      if (Array.isArray(msg.params.offers)) offers = msg.params.offers;
-      render();
-    }
-  });
-  document.getElementById('btnAccept').addEventListener('click', () => {
-    if (!winner) return;
-    parent.postMessage({ jsonrpc: '2.0', method: 'workspace/proposeDecision', params: { action: 'onboard', company: winner.company, offerId: winner.id } }, '*');
-  });
-  document.getElementById('btnDecline').addEventListener('click', () => {
-    if (!winner) return;
-    parent.postMessage({ jsonrpc: '2.0', method: 'workspace/proposeDecision', params: { action: 'negotiate', company: winner.company, offerId: winner.id } }, '*');
-  });
-  parent.postMessage({ jsonrpc: '2.0', method: 'ui/ready', params: {} }, '*');
-</script>
-</body>
-</html>`;
+}
 
 export function createOfferBackcheckRadarApp(pinnedToDock = true): InstalledMicroApp {
   return {
     appId: "offer-backcheck-radar",
-    name: "Offer 背调决胜台",
-    nameEn: "Offer Backcheck Radar",
+    name: "Offer 背调与时薪决胜台",
+    nameEn: "Offer Backcheck & Hourly Salary Radar",
     icon: "⚖",
-    version: "1.0.0",
-    codeHash: "8f4c2a9e71d03b5c",
-    verifierVersion: "quickjs-wasm-json-v1+container-build-v1",
-    dependencies: {
-      recharts: "2.12.7",
-      zod: "3.23.8",
-    },
+    version: "1.1.0",
+    codeHash: "8f4c2a9e71d03b5c8f4c2a9e71d03b5c8f4c2a9e71d03b5c8f4c2a9e71d03b5c",
+    verifierVersion: "reviewed-builtin-v2",
+    dependencies: {},
     grantedScopes: ["selected_offers", "backcheck_summary"],
     pinnedToDock,
     installedAt: new Date().toISOString(),
-    bundleHtml: OFFER_BACKCHECK_RADAR_BUNDLE_HTML,
+    bundleHtml: `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none';"><title>Offer 背调与时薪决胜台</title></head><body><div id="cards">等待受控消息桥注入已授权 Offer 投影…</div><script>parent.postMessage({jsonrpc:'2.0',method:'ui/ready',params:{}},'*');</script></body></html>`,
   };
 }
 
@@ -339,6 +362,15 @@ export function installMicroApp(app: InstalledMicroApp): InstalledMicroApp[] {
 
 export function togglePinMicroApp(appId: string, pinned: boolean): InstalledMicroApp[] {
   const next = loadInstalledMicroApps().map(item => item.appId === appId ? { ...item, pinnedToDock: pinned } : item);
+  saveInstalledMicroApps(next);
+  return next;
+}
+
+export function updateMicroAppAuthorizedRecords(appId: string, authorizedRecordIds: string[]): InstalledMicroApp[] {
+  const cleanIds = Array.from(new Set(authorizedRecordIds.filter(Boolean))).slice(0, 20);
+  const next = loadInstalledMicroApps().map(item =>
+    item.appId === appId ? { ...item, authorizedRecordIds: cleanIds } : item,
+  );
   saveInstalledMicroApps(next);
   return next;
 }

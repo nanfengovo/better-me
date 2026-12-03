@@ -12,4 +12,14 @@
 .coding-lab summary{min-height:44px;cursor:pointer;font-weight:600}.coding-lab li{margin:4px 0}.coding-lab ol{list-style:decimal;padding-left:20px}.coding-history{display:block;text-align:start;margin-top:6px}
 .coding-lab .coding-source{padding:16px;border:1px solid var(--ui-border);border-radius:var(--workspace-card-radius,12px);background:var(--ui-surface-soft)}.coding-lab .coding-error{color:var(--ui-danger)}
 @media(hover:hover) and (pointer:fine){.coding-lab button:enabled:hover:not(.coding-primary){background:var(--ui-surface-soft)}}
-@media(max-width:620px){.coding-lab{padding:16px}.coding-lab .coding-bounds{grid-template-columns:1fr}}
+@media(max-width:640px){
+  .coding-lab{padding:12px 12px calc(96px + env(safe-area-inset-bottom, 0px));gap:12px;overflow-x:clip}
+  .coding-lab .coding-bounds{grid-template-columns:minmax(0,1fr);gap:10px}
+  .coding-form>.coding-actions:first-child{flex-wrap:nowrap;overflow-x:auto;-webkit-overflow-scrolling:touch;overscroll-behavior-x:contain;scrollbar-width:none;padding-bottom:2px}
+  .coding-form>.coding-actions:first-child::-webkit-scrollbar{display:none}
+  .coding-form>.coding-actions:first-child>button{flex:0 0 auto;white-space:nowrap;min-height:38px;padding:6px 12px;font-size:12.5px}
+  .coding-lab input:not([type=checkbox]),.coding-lab textarea{font-size:16px}
+  .coding-lab pre{max-width:100%;overflow-x:auto;font-size:11.5px;white-space:pre-wrap;word-break:break-word}
+  .coding-lab .coding-primary{width:100%}
+  .coding-lab .coding-source{padding:12px}
+}

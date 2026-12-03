@@ -1,13 +1,19 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { CheckCircle2, ShieldCheck, Lock, X, Code2, AlertTriangle, Pin } from "lucide-react";
 import { useUiPreferences } from "../lib/ui-preferences";
 import { presetCanRun, type BuiltMicroAppArtifact } from "../services/sandbox-build-client";
+import type {
+  OfferBackcheckProjection,
+  VerifiedStarCardProjection,
+} from "../lib/micro-app-registry";
 
 interface MicroAppPermissionModalProps {
   artifact: BuiltMicroAppArtifact | null;
   isOpen: boolean;
   onClose: () => void;
-  onApprove: (artifact: BuiltMicroAppArtifact, pinToDock: boolean) => void;
+  onApprove: (artifact: BuiltMicroAppArtifact, pinToDock: boolean, authorizedRecordIds?: string[]) => void;
+  candidateOffers?: OfferBackcheckProjection[];
+  candidateStarCards?: VerifiedStarCardProjection[];
 }
 
 export function MicroAppPermissionModal({
@@ -15,9 +21,27 @@ export function MicroAppPermissionModal({
   isOpen,
   onClose,
   onApprove,
+  candidateOffers,
+  candidateStarCards,
 }: MicroAppPermissionModalProps) {
   const { t, theme } = useUiPreferences();
   const [showCode, setShowCode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+
+  const needsOffers = Boolean(artifact?.grantedScopes.includes("selected_offers"));
+  const needsStars = Boolean(artifact?.grantedScopes.includes("verified_star_cards"));
+
+  useEffect(() => {
+    if (!isOpen || !artifact) return;
+    setShowCode(false);
+    const defaultOfferIds = artifact.grantedScopes.includes("selected_offers")
+      ? (candidateOffers ?? []).slice(0, 4).map((o) => o.id)
+      : [];
+    const defaultStarIds = artifact.grantedScopes.includes("verified_star_cards")
+      ? (candidateStarCards ?? []).slice(0, 6).map((c) => c.id)
+      : [];
+    setSelectedIds(Array.from(new Set([...defaultOfferIds, ...defaultStarIds])));
+  }, [artifact, candidateOffers, candidateStarCards, isOpen]);
 
   if (!isOpen || !artifact) return null;
 
@@ -25,15 +49,36 @@ export function MicroAppPermissionModal({
   const canRun = presetCanRun(artifact);
   const checks = artifact.verification.checks;
 
+  const selectableRecords: Array<{ id: string; primary: string; secondary: string }> = [
+    ...(needsOffers
+      ? (candidateOffers ?? []).map((o) => ({
+          id: o.id,
+          primary: `${o.company} · ${o.role}`,
+          secondary: `${o.monthlyBaseK}k×${o.months} · ${o.scheduleText}`,
+        }))
+      : []),
+    ...(needsStars
+      ? (candidateStarCards ?? []).map((c) => ({
+          id: c.id,
+          primary: `${c.orgZh} · ${c.projectZh}`,
+          secondary: `${c.roleZh} (${c.period})`,
+        }))
+      : []),
+  ];
+
+  const toggleRecord = (id: string) => {
+    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-in fade-in duration-200"
+      className="fixed inset-0 z-50 flex items-center justify-center p-2.5 sm:p-4 bg-black/60 backdrop-blur-sm animate-in fade-in duration-200"
       role="dialog"
       aria-modal="true"
       aria-label={t("内置预设运行授权", "Built-in preset permissions")}
     >
       <div
-        className={`w-full max-w-xl rounded-2xl border shadow-2xl overflow-hidden flex flex-col transition-all ${
+        className={`w-full max-w-xl max-h-[calc(100dvh-20px)] rounded-2xl border shadow-2xl overflow-hidden flex flex-col transition-[opacity,transform] duration-200 ${
           isDark
             ? "bg-[#111822] border-cyan-500/30 text-slate-100"
             : "bg-white border-slate-300 text-slate-900"
@@ -46,16 +91,16 @@ export function MicroAppPermissionModal({
       >
         {/* Modal Header */}
         <div
-          className={`flex items-center justify-between px-6 py-4 border-b ${
+          className={`flex items-center justify-between gap-2 px-4 py-3.5 sm:px-6 sm:py-4 border-b shrink-0 ${
             isDark ? "border-white/10 bg-black/20" : "border-slate-100 bg-slate-50/80"
           }`}
         >
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl flex items-center justify-center text-xl bg-gradient-to-br from-amber-400 to-cyan-400 shadow-md">
+          <div className="flex items-center gap-3 min-w-0 flex-1">
+            <div className="w-10 h-10 rounded-xl flex items-center justify-center text-xl bg-gradient-to-br from-amber-400 to-cyan-400 shadow-md shrink-0">
               {artifact.icon || "📦"}
             </div>
-            <div>
-              <div className="flex items-center gap-2">
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
                 <h3 className="text-base font-bold tracking-tight">
                   {artifact.name}
                 </h3>
@@ -69,9 +114,10 @@ export function MicroAppPermissionModal({
             </div>
           </div>
           <button
+            type="button"
             aria-label={t("关闭", "Close")}
             onClick={onClose}
-            className={`p-1.5 rounded-lg transition-colors ${
+            className={`inline-flex min-h-[40px] min-w-[40px] shrink-0 items-center justify-center p-1.5 rounded-lg transition-colors ${
               isDark ? "hover:bg-white/10 text-slate-400" : "hover:bg-slate-200 text-slate-500"
             }`}
           >
@@ -80,29 +126,29 @@ export function MicroAppPermissionModal({
         </div>
 
         {/* Modal Body */}
-        <div className="p-6 space-y-5 overflow-y-auto max-h-[70vh]">
+        <div className="p-4 sm:p-6 space-y-4 overflow-y-auto flex-1 min-h-0">
           {/* Security Digest Banner */}
           <div
-            className={`p-3.5 rounded-xl border flex items-center justify-between font-mono text-xs ${
+            className={`p-3.5 rounded-xl border flex items-center justify-between gap-2 flex-wrap font-mono text-xs ${
               isDark
                 ? "bg-emerald-950/20 border-emerald-500/30 text-emerald-300"
                 : "bg-emerald-50 border-emerald-200 text-emerald-800"
             }`}
           >
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 min-w-0">
               <ShieldCheck className="w-4 h-4 text-emerald-500 shrink-0" />
-              <span>
+              <span className="truncate">
                 SHA-256: <b>{artifact.codeHash}</b>
               </span>
             </div>
-            <span className="text-[10px] px-2 py-0.5 rounded bg-emerald-500/20 font-bold">
+            <span className="text-[10px] px-2 py-0.5 rounded bg-emerald-500/20 font-bold shrink-0">
               {t("构建摘要，非发布签名", "Build digest, not a signature")}
             </span>
           </div>
 
           {/* Pre-flight Automated Verification Checks */}
           <div className="space-y-2">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-1.5">
               <span className={`text-xs font-bold uppercase tracking-wider ${isDark ? "text-slate-400" : "text-slate-600"}`}>
                 {t("宿主对内置预设的检查", "Host checks for this preset")}
               </span>
@@ -137,15 +183,17 @@ export function MicroAppPermissionModal({
               isDark ? "border-white/10 bg-black/20" : "border-slate-200 bg-white"
             }`}>
               {artifact.grantedScopes.map((scope) => (
-                <div key={scope} className="flex items-center gap-2">
-                  <Lock className="w-3.5 h-3.5 text-cyan-500 shrink-0" />
-                  <span className="font-mono font-bold text-cyan-500">{scope}</span>
-                  <span className={`text-[11px] ${isDark ? "text-slate-400" : "text-slate-500"}`}>
+                <div key={scope} className="flex flex-wrap sm:flex-nowrap items-start gap-2">
+                  <Lock className="w-3.5 h-3.5 text-cyan-500 shrink-0 mt-0.5" />
+                  <span className="font-mono font-bold text-cyan-500 shrink-0">{scope}</span>
+                  <span className={`text-[11px] min-w-0 ${isDark ? "text-slate-400" : "text-slate-500"}`}>
                     {scope === "selected_offers"
-                      ? "— 授权读取工作区的 Offer 投影，包括公司、岗位和部分薪酬或备注字段"
+                      ? t("— 授权读取你勾选的岗位/Offer 薪资与作息投影（不含未勾选记录与下一步计划）", "— Read only the Offer projections you select below")
                       : scope === "backcheck_summary"
-                      ? "— 授权读取背调摘要和备注；其中可能含有你填写的内容"
-                      : "— 仅限局部工作区只读快照"}
+                        ? t("— 授权附带所选岗位的发布主体、外企信号与备注摘要", "— Include publisher provenance & note excerpts for selected offers")
+                        : scope === "verified_star_cards"
+                          ? t("— 授权读取你勾选的真实 FactBase 项目经历卡片（中/英 STAR 与防踩坑要点），零虚构注入", "— Read only the verified FactBase STAR cards you select below")
+                          : t("— 仅限局部工作区只读快照", "— Read-only local snapshot")}
                   </span>
                 </div>
               ))}
@@ -154,18 +202,76 @@ export function MicroAppPermissionModal({
               }`}>
                 <AlertTriangle size={13} className="shrink-0" />
                 <span>
-                  浏览器用 <code>&lt;iframe sandbox="allow-scripts"&gt;</code> 隔离页面；权限桥仍可提供以上授权数据。模板和编译检查不是全面安全证明。
+                  浏览器用 <code>&lt;iframe sandbox="allow-scripts"&gt;</code> 隔离页面；权限桥仅传递你明确勾选的记录。
                 </span>
               </div>
             </div>
           </div>
+
+          {/* Explicit Record Picker */}
+          {(needsOffers || needsStars) && selectableRecords.length > 0 && (
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className={`text-xs font-bold ${isDark ? "text-slate-300" : "text-slate-700"}`}>
+                  {t(
+                    `勾选本次允许注入沙箱的记录 (${selectedIds.length}/${selectableRecords.length})`,
+                    `Select records to inject (${selectedIds.length}/${selectableRecords.length})`,
+                  )}
+                </span>
+                <div className="flex items-center gap-2 text-[11px] font-mono">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedIds(selectableRecords.map((r) => r.id))}
+                    className="inline-flex min-h-[34px] items-center px-1.5 text-cyan-500 hover:underline"
+                  >
+                    {t("全选", "Select all")}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedIds([])}
+                    className={`inline-flex min-h-[34px] items-center px-1.5 ${isDark ? "text-slate-400 hover:underline" : "text-slate-500 hover:underline"}`}
+                  >
+                    {t("清空", "Clear")}
+                  </button>
+                </div>
+              </div>
+              <div
+                className={`max-h-36 overflow-y-auto divide-y rounded-xl border ${
+                  isDark ? "divide-white/5 border-white/10 bg-black/30" : "divide-slate-100 border-slate-200 bg-slate-50/70"
+                }`}
+              >
+                {selectableRecords.map((rec) => {
+                  const checked = selectedIds.includes(rec.id);
+                  return (
+                    <label
+                      key={rec.id}
+                      className="px-3 py-2.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs cursor-pointer hover:bg-cyan-500/5"
+                    >
+                      <span className="flex items-center gap-2 min-w-0">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => toggleRecord(rec.id)}
+                          className="accent-cyan-500 shrink-0"
+                        />
+                        <span className="font-semibold truncate">{rec.primary}</span>
+                      </span>
+                      <span className={`text-[11px] font-mono shrink-0 ${isDark ? "text-slate-400" : "text-slate-500"}`}>
+                        {rec.secondary}
+                      </span>
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           {/* Inspect Code Toggle */}
           <div>
             <button
               type="button"
               onClick={() => setShowCode(!showCode)}
-              className={`text-xs font-mono flex items-center gap-1.5 transition-colors ${
+              className={`min-h-[36px] text-xs font-mono flex items-center gap-1.5 transition-colors ${
                 isDark ? "text-slate-400 hover:text-cyan-400" : "text-slate-600 hover:text-cyan-600"
               }`}
             >
@@ -186,26 +292,28 @@ export function MicroAppPermissionModal({
 
         {/* Modal Actions */}
         <div
-          className={`flex items-center justify-between px-6 py-4 border-t ${
+          className={`flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-between gap-2.5 px-4 py-3.5 sm:px-6 sm:py-4 border-t shrink-0 ${
             isDark ? "border-white/10 bg-black/40" : "border-slate-100 bg-slate-50"
           }`}
         >
           <button
             type="button"
             onClick={onClose}
-            className={`px-4 py-2 rounded-xl text-xs font-semibold transition-colors ${
+            className={`min-h-[42px] sm:min-h-0 px-4 py-2 rounded-xl text-xs font-semibold text-center transition-colors ${
               isDark ? "text-slate-400 hover:bg-white/10" : "text-slate-600 hover:bg-slate-200"
             }`}
           >
             {t("拒绝并关闭", "Reject & Close")}
           </button>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
             <button
               type="button"
               disabled={!canRun}
-              onClick={() => { if (canRun) onApprove(artifact, false); }}
-              className={`px-4 py-2 rounded-xl text-xs font-semibold border transition-all ${
+              onClick={() => {
+                if (canRun) onApprove(artifact, false, selectedIds);
+              }}
+              className={`min-h-[42px] sm:min-h-0 px-4 py-2 rounded-xl text-xs font-semibold text-center border transition-transform duration-150 active:scale-[0.97] ${
                 isDark
                   ? "border-white/20 text-slate-200 hover:bg-white/10"
                   : "border-slate-300 text-slate-700 hover:bg-white"
@@ -216,8 +324,10 @@ export function MicroAppPermissionModal({
             <button
               type="button"
               disabled={!canRun}
-              onClick={() => { if (canRun) onApprove(artifact, true); }}
-              className="px-5 py-2 rounded-xl text-xs font-bold bg-gradient-to-r from-emerald-500 to-cyan-500 text-slate-950 hover:brightness-110 shadow-lg flex items-center gap-1.5 transition-all"
+              onClick={() => {
+                if (canRun) onApprove(artifact, true, selectedIds);
+              }}
+              className="min-h-[42px] sm:min-h-0 px-5 py-2 rounded-xl text-xs font-bold bg-gradient-to-r from-emerald-500 to-cyan-500 text-slate-950 hover:brightness-110 shadow-lg flex items-center justify-center gap-1.5 transition-transform duration-150 active:scale-[0.97]"
             >
               <Pin size={13} />
               <span>{t("批准并固定到 Dock", "Approve & Pin to Dock")}</span>

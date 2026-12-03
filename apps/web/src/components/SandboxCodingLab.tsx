@@ -6,6 +6,62 @@ import "./sandbox-coding-lab.css";
 
 const pointer = "sandbox-coding.active.v1";
 const example = JSON.stringify([{id:"zero",input:0,expected:0},{id:"positive",input:3,expected:6}],null,2);
+const SYNTHETIC_RECIPES: ReadonlyArray<{
+  key: string;
+  labelZh: string;
+  labelEn: string;
+  goalZh: string;
+  goalEn: string;
+  casesJson: string;
+}> = [
+  {
+    key: "fx-comp",
+    labelZh: "配方 1：跨币种年薪换算",
+    labelEn: "Recipe 1: FX Annual Package",
+    goalZh: "输入合成对象 { monthlyUsd, months, fxRate }，返回四舍五入后的等值整数年薪 monthlyUsd * months * fxRate。",
+    goalEn: "Given synthetic { monthlyUsd, months, fxRate }, return Math.round(monthlyUsd * months * fxRate).",
+    casesJson: JSON.stringify(
+      [
+        { id: "base", input: { monthlyUsd: 5000, months: 13, fxRate: 7.2 }, expected: 468000 },
+        { id: "zeroBonus", input: { monthlyUsd: 6200, months: 12, fxRate: 7.15 }, expected: 531960 },
+      ],
+      null,
+      2,
+    ),
+  },
+  {
+    key: "rsu-vest",
+    labelZh: "配方 2：RSU 阶梯归属净额",
+    labelEn: "Recipe 2: Graded RSU Vesting",
+    goalZh: "输入合成对象 { grantTotal, yearIndex, weights }，返回第 yearIndex 年（从 0 开始）归属整数金额 Math.round(grantTotal * weights[yearIndex])，越界返回 0。",
+    goalEn: "Given synthetic { grantTotal, yearIndex, weights }, return Math.round(grantTotal * weights[yearIndex]) or 0 if out of range.",
+    casesJson: JSON.stringify(
+      [
+        { id: "year1", input: { grantTotal: 400000, yearIndex: 0, weights: [0.05, 0.15, 0.4, 0.4] }, expected: 20000 },
+        { id: "year3", input: { grantTotal: 400000, yearIndex: 2, weights: [0.05, 0.15, 0.4, 0.4] }, expected: 160000 },
+        { id: "after4y", input: { grantTotal: 400000, yearIndex: 5, weights: [0.25, 0.25, 0.25, 0.25] }, expected: 0 },
+      ],
+      null,
+      2,
+    ),
+  },
+  {
+    key: "skill-gap",
+    labelZh: "配方 3：技能标签缺失差集",
+    labelEn: "Recipe 3: Missing Skill Tags",
+    goalZh: "输入合成对象 { required: string[], owned: string[] }，不区分大小写找出 required 中未出现在 owned 里的原词数组（保持原顺序）。",
+    goalEn: "Given synthetic { required, owned } string arrays, return items in required missing from owned (case-insensitive, preserving order).",
+    casesJson: JSON.stringify(
+      [
+        { id: "partial", input: { required: ["C#", "Orleans", "Kubernetes"], owned: ["c#", "Docker"] }, expected: ["Orleans", "Kubernetes"] },
+        { id: "allMet", input: { required: ["TypeScript"], owned: ["typescript", "React"] }, expected: [] },
+      ],
+      null,
+      2,
+    ),
+  },
+];
+
 const identities=new WeakMap<AbortSignal,number>(); let sequence=0;
 function identitySnapshot(){const l=captureIdentityLease();return l.signal.aborted||!l.ownerId?null:l.signal;}
 function subscribeIdentity(notify:()=>void){
@@ -21,7 +77,7 @@ export function SandboxCodingLab({client=sandboxCodingClient}:{client?:SandboxCo
   return <Lab key={identities.get(generation)} client={client}/>;
 }
 function Lab({client}:{client:SandboxCodingClient}){
-  const {t}=useUiPreferences();
+  const {locale,t}=useUiPreferences();
   const labels:Record<CodingTask["status"],string>={ready:t("可推进","Ready"),running:t("宿主运行中","Running on Host"),paused:t("已暂停","Paused"),interrupted:t("上轮中断","Last run interrupted"),budget_exhausted:t("预算已耗尽","Budget exhausted"),review_ready:t("候选待审阅","Candidate ready for review")};
   const outcomes:Record<NonNullable<CodingTask["lastAttempt"]>["outcome"],string>={running:t("宿主正在执行","Host is running"),accepted:t("本轮候选已保留","Candidate retained"),regression:t("拒绝回归，保留上一版","Regression rejected; previous version retained"),failed:t("本轮失败","Run failed"),interrupted:t("本轮中断","Run interrupted")};
   const stopReasons:Record<string,string>={coding_review_ready:t("固定用例已全部通过，等待人工审阅","All fixed cases passed; awaiting human review"),coding_budget_exhausted:t("轮数或主动用时预算已用完","Attempt or active-time budget exhausted"),
@@ -108,6 +164,18 @@ function Lab({client}:{client:SandboxCodingClient}){
     </details>
     {catalogError&&<p role="status">{catalogError}</p>}
     {!task&&busy!=="load"&&<div className="coding-form">
+      <div className="coding-actions">
+        {SYNTHETIC_RECIPES.map(r=>(
+          <button
+            key={r.key}
+            type="button"
+            disabled={!!busy}
+            onClick={()=>changeForm(()=>{setGoal(locale==="en"?r.goalEn:r.goalZh);setFixtures(r.casesJson);})}
+          >
+            {locale==="en"?r.labelEn:r.labelZh}
+          </button>
+        ))}
+      </div>
       <label>{t("通用目标","Generic goal")}<textarea name="coding-goal" maxLength={4000} placeholder={t("例如：将输入的合成数字乘以二，返回一个数字。","Example: multiply a synthetic input number by two and return a number.")} value={goal} onChange={e=>changeForm(()=>setGoal(e.target.value))}/></label>
       <label>{t("本机 Ollama 模型名","Local Ollama model name")}<input name="coding-model" value={model} onChange={e=>changeForm(()=>setModel(e.target.value))}/></label>
       <div className="coding-bounds"><label>{t("最多尝试几轮","Maximum attempts")}<input name="coding-attempts" type="number" min={1} max={8} value={attempts} onChange={e=>changeForm(()=>setAttempts(e.target.value))}/></label>
