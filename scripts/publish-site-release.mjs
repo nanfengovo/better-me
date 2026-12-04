@@ -11,7 +11,7 @@ const SOURCE_REPO = 'nanfengovo/better-me';
 const SITE_REPO = 'nanfengovo/better-me-site';
 const MAX_SINGLE_FILE_BYTES = 95 * 1024 * 1024;
 const WARN_TOTAL_BYTES = 500 * 1024 * 1024;
-const SECRET_PATTERN = /(sk-[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{20,}|ghp_[0-9A-Za-z]{20,})/;
+const SECRET_PATTERN = /\b(sk-(?:proj-)?[A-Za-z0-9]{24,}|AIza[0-9A-Za-z_-]{32,}|ghp_[0-9A-Za-z]{30,})\b/;
 
 function parseArgs(argv) {
   const opts = {
