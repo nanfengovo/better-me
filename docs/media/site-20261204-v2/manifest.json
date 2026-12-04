@@ -1,0 +1,21 @@
+{
+  "capturedAt": "2026-12-04T03:13:59.283Z",
+  "targetUrl": "http://localhost:5173/",
+  "screenshots": [
+    "ats-visual.png",
+    "ats-visual.png",
+    "ats-parser.png",
+    "iphone-mirror.png"
+  ],
+  "skipped": [],
+  "segments": {
+    "desktop-shell": {
+      "startSec": 17.02,
+      "endSec": 27.58
+    }
+  },
+  "phoneUseEmptyState": true,
+  "rawVideo": "v2-raw-capture.webm",
+  "consoleErrorCount": 0,
+  "consoleErrors": []
+}
