@@ -13,8 +13,9 @@
   </p>
 
   <p>
-    <a href="https://nanfengovo.github.io/better-me/"><strong>🌐 Live Web Preview</strong></a> ·
-    <a href="https://github.com/nanfengovo/better-me/releases/latest"><strong>📦 Download Desktop App</strong></a> ·
+    <a href="https://nanfengovo.github.io/better-me-site/"><strong>🏠 Website</strong></a> ·
+    <a href="https://nanfengovo.github.io/better-me-site/app/"><strong>🌐 Live Web Preview</strong></a> ·
+    <a href="https://nanfengovo.github.io/better-me-site/#download"><strong>📦 Download Desktop App</strong></a> ·
     <a href="#-quick-start"><strong>🚀 Quick Start</strong></a> ·
     <a href="CONTEXT.md"><strong>📐 Product Boundaries</strong></a> ·
     <a href="docs/ROADMAP.md"><strong>🗺️ Roadmap</strong></a>
@@ -125,20 +126,21 @@ Most "AI resume builders" are single-shot prompt wrappers: models invent metrics
 
 ### 🌐 Online Preview & Zero-Auth Tools
 Try the Agent OS UI, 119 resume templates, and zero-login browser tools directly (static build, no local backend):
-- **Agent OS Workspace**: 👉 **[https://nanfengovo.github.io/better-me/](https://nanfengovo.github.io/better-me/)**
-- **Zero-Auth ATS & JD Diagnostics**: 👉 **[https://nanfengovo.github.io/better-me/?view=ats](https://nanfengovo.github.io/better-me/?view=ats)** (pure browser deterministic scoring, no upload, no API key)
-- **Editorial Product Overview**: 👉 **[https://nanfengovo.github.io/better-me/?view=landing](https://nanfengovo.github.io/better-me/?view=landing)**
+- **Official Website**: 👉 **[https://nanfengovo.github.io/better-me-site/](https://nanfengovo.github.io/better-me-site/)**
+- **Agent OS Workspace**: 👉 **[https://nanfengovo.github.io/better-me-site/app/](https://nanfengovo.github.io/better-me-site/app/)**
+- **Zero-Auth ATS & JD Diagnostics**: 👉 **[https://nanfengovo.github.io/better-me-site/app/?view=ats](https://nanfengovo.github.io/better-me-site/app/?view=ats)** (pure browser deterministic scoring, no upload, no API key)
+- **Editorial Product Overview**: 👉 **[https://nanfengovo.github.io/better-me-site/app/?view=landing](https://nanfengovo.github.io/better-me-site/app/?view=landing)**
 - **Agent OS branch preview** · [Open the latest CI-approved `agent-os` build](https://nanfengovo.github.io/better-me/agent-os/). This preview uses its own BetterMe document storage namespace.
 
 ### 💻 Desktop Installers (macOS / Windows / Linux)
-Pre-built native Electron installers with bundled local services (`agent-host` + `job-service`) and verified `SHA256SUMS` are published on **[GitHub Releases](https://github.com/nanfengovo/better-me/releases/latest)**:
+Pre-built native Electron installers with bundled local services (`agent-host` + `job-service`) and verified `SHA256SUMS` are published on **[BetterMe Download Page](https://nanfengovo.github.io/better-me-site/#download)** ([GitHub Releases](https://github.com/nanfengovo/better-me-site/releases/latest)):
 
 | Platform | Architecture | Installer / Archive | Checksums |
 | :--- | :--- | :--- | :--- |
-| **macOS** | Apple Silicon (`arm64`) | [`.dmg`](https://github.com/nanfengovo/better-me/releases/latest) · [`.zip`](https://github.com/nanfengovo/better-me/releases/latest) | `SHA256SUMS-darwin-arm64.txt` |
-| **macOS** | Intel (`x64`) | [`.dmg`](https://github.com/nanfengovo/better-me/releases/latest) · [`.zip`](https://github.com/nanfengovo/better-me/releases/latest) | `SHA256SUMS-darwin-x64.txt` |
-| **Windows** | `x64` | [`-setup.exe`](https://github.com/nanfengovo/better-me/releases/latest) | `SHA256SUMS-win32-x64.txt` |
-| **Linux** | `x64` (glibc ≥ 2.34) | [`.AppImage`](https://github.com/nanfengovo/better-me/releases/latest) | `SHA256SUMS-linux-x64.txt` |
+| **macOS** | Apple Silicon (`arm64`) | [`.dmg`](https://nanfengovo.github.io/better-me-site/#download) · [`.zip`](https://github.com/nanfengovo/better-me/releases/latest) | `SHA256SUMS-darwin-arm64.txt` |
+| **macOS** | Intel (`x64`) | [`.dmg`](https://nanfengovo.github.io/better-me-site/#download) · [`.zip`](https://github.com/nanfengovo/better-me/releases/latest) | `SHA256SUMS-darwin-x64.txt` |
+| **Windows** | `x64` | [`-setup.exe`](https://nanfengovo.github.io/better-me-site/#download) | `SHA256SUMS-win32-x64.txt` |
+| **Linux** | `x64` (glibc ≥ 2.34) | [`.AppImage`](https://nanfengovo.github.io/better-me-site/#download) | `SHA256SUMS-linux-x64.txt` |
 
 > **Note**: macOS builds use ad-hoc signing and Windows builds are currently unsigned. Verify the published SHA-256 checksums before installation.
 

@@ -13,8 +13,9 @@
   </p>
 
   <p>
-    <a href="https://nanfengovo.github.io/better-me/"><strong>🌐 在线网页预览</strong></a> ·
-    <a href="https://github.com/nanfengovo/better-me/releases/latest"><strong>📦 下载桌面客户端</strong></a> ·
+    <a href="https://nanfengovo.github.io/better-me-site/"><strong>🏠 官网</strong></a> ·
+    <a href="https://nanfengovo.github.io/better-me-site/app/"><strong>🌐 在线网页预览</strong></a> ·
+    <a href="https://nanfengovo.github.io/better-me-site/#download"><strong>📦 下载桌面客户端</strong></a> ·
     <a href="#-快速开始"><strong>🚀 快速开始</strong></a> ·
     <a href="CONTEXT.md"><strong>📐 产品边界</strong></a> ·
     <a href="docs/ROADMAP.md"><strong>🗺️ 路线图</strong></a>
@@ -125,20 +126,21 @@
 
 ### 🌐 在线网页预览 & 免登录工具
 无需安装或登录，立即在浏览器体验 Agent OS 工作台、119 套简历模板与纯本地 ATS 诊断工具（纯静态托管，不上传数据）：
-- **Agent OS 工作台**：👉 **[https://nanfengovo.github.io/better-me/](https://nanfengovo.github.io/better-me/)**
-- **免登录 ATS & JD 纯文本诊断**：👉 **[https://nanfengovo.github.io/better-me/?view=ats](https://nanfengovo.github.io/better-me/?view=ats)**（纯浏览器确定性评分，无需 API Key）
-- **产品概览 Landing Page**：👉 **[https://nanfengovo.github.io/better-me/?view=landing](https://nanfengovo.github.io/better-me/?view=landing)**
+- **产品官网**：👉 **[https://nanfengovo.github.io/better-me-site/](https://nanfengovo.github.io/better-me-site/)**
+- **Agent OS 工作台**：👉 **[https://nanfengovo.github.io/better-me-site/app/](https://nanfengovo.github.io/better-me-site/app/)**
+- **免登录 ATS & JD 纯文本诊断**：👉 **[https://nanfengovo.github.io/better-me-site/app/?view=ats](https://nanfengovo.github.io/better-me-site/app/?view=ats)**（纯浏览器确定性评分，无需 API Key）
+- **产品概览 Landing Page**：👉 **[https://nanfengovo.github.io/better-me-site/app/?view=landing](https://nanfengovo.github.io/better-me-site/app/?view=landing)**
 - **Agent OS 分支预览** · [打开最近通过 CI 的 `agent-os` 版本](https://nanfengovo.github.io/better-me/agent-os/)。预览中的 BetterMe 文档使用独立的存储命名空间。
 
 ### 💻 桌面客户端下载（macOS / Windows / Linux）
-完整内置前端工作台、`agent-host` 与 `job-service`，所有平台均附带 `SHA256SUMS` 校验文件，前往 **[GitHub Releases](https://github.com/nanfengovo/better-me/releases/latest)** 下载：
+完整内置前端工作台、`agent-host` 与 `job-service`，所有平台均附带 `SHA256SUMS` 校验文件，前往 **[BetterMe 官网下载页](https://nanfengovo.github.io/better-me-site/#download)**（或 **[GitHub Releases](https://github.com/nanfengovo/better-me-site/releases/latest)**）下载：
 
 | 平台 | 架构 | 安装包 / 压缩包 | 校验文件 |
 | :--- | :--- | :--- | :--- |
-| **macOS** | Apple Silicon (`arm64`) | [`.dmg`](https://github.com/nanfengovo/better-me/releases/latest) · [`.zip`](https://github.com/nanfengovo/better-me/releases/latest) | `SHA256SUMS-darwin-arm64.txt` |
-| **macOS** | Intel (`x64`) | [`.dmg`](https://github.com/nanfengovo/better-me/releases/latest) · [`.zip`](https://github.com/nanfengovo/better-me/releases/latest) | `SHA256SUMS-darwin-x64.txt` |
-| **Windows** | `x64` | [`-setup.exe`](https://github.com/nanfengovo/better-me/releases/latest) | `SHA256SUMS-win32-x64.txt` |
-| **Linux** | `x64` (glibc ≥ 2.34) | [`.AppImage`](https://github.com/nanfengovo/better-me/releases/latest) | `SHA256SUMS-linux-x64.txt` |
+| **macOS** | Apple Silicon (`arm64`) | [`.dmg`](https://nanfengovo.github.io/better-me-site/#download) · [`.zip`](https://github.com/nanfengovo/better-me/releases/latest) | `SHA256SUMS-darwin-arm64.txt` |
+| **macOS** | Intel (`x64`) | [`.dmg`](https://nanfengovo.github.io/better-me-site/#download) · [`.zip`](https://github.com/nanfengovo/better-me/releases/latest) | `SHA256SUMS-darwin-x64.txt` |
+| **Windows** | `x64` | [`-setup.exe`](https://nanfengovo.github.io/better-me-site/#download) | `SHA256SUMS-win32-x64.txt` |
+| **Linux** | `x64` (glibc ≥ 2.34) | [`.AppImage`](https://nanfengovo.github.io/better-me-site/#download) | `SHA256SUMS-linux-x64.txt` |
 
 > **说明**：macOS 使用 ad-hoc 签名，Windows 暂未签发商业代码证书，安装前请核对对应 `SHA256SUMS-*` 并遵循系统人工确认流程。
 

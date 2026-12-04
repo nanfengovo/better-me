@@ -1,0 +1,28 @@
+{
+  "capturedAt": "2026-12-04T01:22:01.112Z",
+  "targetUrl": "http://localhost:5173/",
+  "screenshots": [
+    "inventory-factbase.png",
+    "today-hub.png",
+    "mock-interview.png",
+    "atlas-commute-isochrone.png"
+  ],
+  "skipped": [],
+  "segments": {
+    "inventory-factbase": {
+      "startSec": 43.16,
+      "endSec": 54.45
+    },
+    "mock-interview": {
+      "startSec": 59.79,
+      "endSec": 69.6
+    },
+    "atlas-commute-isochrone": {
+      "startSec": 111.7,
+      "endSec": 136.47
+    }
+  },
+  "rawVideo": "site-raw-capture.webm",
+  "consoleErrorCount": 0,
+  "consoleErrors": []
+}
