@@ -31,10 +31,15 @@ function side(state: Pick<State, "dataset" | "aliases">, requestedJobId: string)
 }
 async function previewRevoke(repository: JobRepository, value: PreviewRevokeMergeReviewInput, context: ToolHandlerContext) {
   context.throwIfCancelled(); const input = PreviewRevokeMergeReviewInputSchema.parse(value);
-  const state = await repository.readReconciliationState();
+  const state = await repository.readReconciliationState({ actorScope: context.actorScope });
   if (input.expectedRevision !== state.dataset.revision) throw new ToolError("stale-version");
   const decision = state.decisions.find(entry => entry.id === input.decisionId);
-  if (!decision || decision.kind === "revoke" || state.decisions.some(entry => entry.kind === "revoke" && entry.targetDecisionId === decision.id)) throw new ToolError("invalid-input");
+  if (!decision) {
+    const other = (await repository.listMergeDecisions()).find(entry => entry.id === input.decisionId);
+    if (other && other.kind !== "revoke") throw new ToolError("not-authorized");
+    throw new ToolError("invalid-input");
+  }
+  if (decision.kind === "revoke" || state.decisions.some(entry => entry.kind === "revoke" && entry.targetDecisionId === decision.id)) throw new ToolError("invalid-input");
   if (decision.actorScope !== context.actorScope) throw new ToolError("not-authorized");
   const referenced = decision.kind === "merge" ? [decision.targetJobId, decision.sourceJobId] : [decision.leftJobId, decision.rightJobId];
   const currentGroups = new Set(referenced.map(id => canonicalId(state, id)));
@@ -54,7 +59,7 @@ async function previewRevoke(repository: JobRepository, value: PreviewRevokeMerg
 async function preview(repository: JobRepository, value: PreviewMergeReviewInput, context: ToolHandlerContext): Promise<MergeReviewPreview> {
   context.throwIfCancelled();
   const input = PreviewMergeReviewInputSchema.parse(value);
-  const state = await repository.readReconciliationState();
+  const state = await repository.readReconciliationState({ actorScope: context.actorScope });
   if (input.expectedRevision !== state.dataset.revision) throw new ToolError("stale-version");
   const target = side(state, input.targetJobId), source = side(state, input.sourceJobId);
   if (target.canonicalJobId === source.canonicalJobId) throw new ToolError("invalid-input");
@@ -85,7 +90,7 @@ export function createReconciliationTools(repository: JobRepository) {
   return [
     defineTool({ name: "jobs.list-merge-candidates", version: 1, effect: "read-index", description: "有限扫描已收录岗位的跨源同岗候选，显示信号与冲突，不自动认定企业或合并。", inputSchema: ListMergeCandidatesInputSchema, outputSchema: MergeCandidatesPageSchema,
       execute: async (input, context) => {
-        context.throwIfCancelled(); const state = await repository.readReconciliationState();
+        context.throwIfCancelled(); const state = await repository.readReconciliationState({ actorScope: context.actorScope });
         const callerOwnerId = resolveOwnerId(context.actorScope);
         const ownerDecisions = state.decisions.filter(value => resolveOwnerId(value.actorScope) === callerOwnerId);
         const canonicalJobId = input.jobId ? canonicalId(state, input.jobId) : undefined;
@@ -121,7 +126,7 @@ export function createReconciliationTools(repository: JobRepository) {
       } }),
     defineTool({ name: "jobs.list-merge-decisions", version: 1, effect: "read-index", description: "按同一快照有界读取归并、拒绝及撤销历史，标记当前有效状态。", inputSchema: ListMergeDecisionsInputSchema, outputSchema: MergeDecisionsPageSchema,
       execute: async (input, context) => {
-        context.throwIfCancelled(); const state = await repository.readReconciliationState();
+        context.throwIfCancelled(); const state = await repository.readReconciliationState({ actorScope: context.actorScope });
         const callerOwnerId = resolveOwnerId(context.actorScope);
         const ownerDecisions = state.decisions.filter(value => resolveOwnerId(value.actorScope) === callerOwnerId);
         const canonicalJobId = input.jobId ? canonicalId(state, input.jobId) : undefined;

@@ -30,6 +30,16 @@ async function buildMainAndPreload() {
       external: ["electron"],
       sourcemap: true,
     }),
+    esbuild.build({
+      entryPoints: [path.join(desktopRoot, "src/preload/hud.ts")],
+      outfile: path.join(desktopRoot, "dist/preload/hud.cjs"),
+      bundle: true,
+      platform: "node",
+      target: "node22",
+      format: "cjs",
+      external: ["electron"],
+      sourcemap: true,
+    }),
   ]);
 
   console.log("[dev-runner] Compilation complete!");

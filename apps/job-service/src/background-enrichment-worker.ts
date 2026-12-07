@@ -5,6 +5,7 @@ type BatchResult = {
 
 type Processor = {
   processEnrichmentBatch(options?: { limit?: number; actorScope?: string; signal?: AbortSignal }): Promise<BatchResult>;
+  listActiveEnrichmentScopes?(): Promise<string[]>;
 };
 
 export type BackgroundEnrichmentWorkerState = {
@@ -32,8 +33,9 @@ const workers = new WeakMap<Processor, Map<string, BackgroundEnrichmentWorker>>(
 
 /** Service-owned lifetime: neither an HTTP disconnect nor a search owns this signal. */
 export function startBackgroundEnrichmentWorker(repository: Processor, options: WorkerOptions = {}): BackgroundEnrichmentWorker {
-  const actorScope = options.actorScope ?? "local-owner";
-  const existing = workers.get(repository)?.get(actorScope);
+  const fixedActorScope = options.actorScope;
+  const workerKey = fixedActorScope ?? "*";
+  const existing = workers.get(repository)?.get(workerKey);
   if (existing) return existing;
   const batchSize = options.batchSize ?? 16;
   const interval = options.pollIntervalMs ?? 1000;
@@ -53,6 +55,7 @@ export function startBackgroundEnrichmentWorker(repository: Processor, options: 
   let stopped = false;
   let wakeRequested = false;
   let idleStreak = 0;
+  let roundRobinIndex = 0;
 
   function queue(delayMs: number): void {
     if (stopped || cancelScheduled) return;
@@ -62,6 +65,15 @@ export function startBackgroundEnrichmentWorker(repository: Processor, options: 
     }, delayMs);
   }
 
+  async function resolveScopes(): Promise<string[]> {
+    if (fixedActorScope !== undefined) return [fixedActorScope];
+    if (typeof repository.listActiveEnrichmentScopes === "function") {
+      const active = await repository.listActiveEnrichmentScopes();
+      if (active.length > 0) return active;
+    }
+    return ["local-owner"];
+  }
+
   async function run(): Promise<void> {
     // Keep the inFlight promise installed even if a dependency throws synchronously.
     await Promise.resolve();
@@ -69,18 +81,34 @@ export function startBackgroundEnrichmentWorker(repository: Processor, options: 
     let delayMs = interval;
     try {
       controller.signal.throwIfAborted();
-      const operation = () => {
-        controller.signal.throwIfAborted();
-        return repository.processEnrichmentBatch({ limit: batchSize, actorScope, signal: controller.signal });
-      };
-      const result = await (options.runLocalBatch ? options.runLocalBatch(operation) : operation());
+      const scopes = await resolveScopes();
+      const startIndex = scopes.length ? roundRobinIndex % scopes.length : 0;
+      let totalProcessed = 0;
+      let earliestRetryAt: string | undefined;
+      for (let offset = 0; offset < scopes.length; offset++) {
+        const index = (startIndex + offset) % scopes.length;
+        const actorScope = scopes[index]!;
+        const operation = () => {
+          controller.signal.throwIfAborted();
+          return repository.processEnrichmentBatch({ limit: batchSize, actorScope, signal: controller.signal });
+        };
+        const result = await (options.runLocalBatch ? options.runLocalBatch(operation) : operation());
+        if (result.status.nextRetryAt && (!earliestRetryAt || result.status.nextRetryAt < earliestRetryAt)) {
+          earliestRetryAt = result.status.nextRetryAt;
+        }
+        if (result.processed > 0) {
+          totalProcessed += result.processed;
+          roundRobinIndex = (index + 1) % scopes.length;
+          break;
+        }
+      }
       state = { workerState: "idle" };
-      if (result.processed > 0) {
+      if (totalProcessed > 0) {
         idleStreak = 0;
         delayMs = 0;
-      } else if (result.status.nextRetryAt) {
+      } else if (earliestRetryAt) {
         idleStreak = 0;
-        const retryAt = Date.parse(result.status.nextRetryAt);
+        const retryAt = Date.parse(earliestRetryAt);
         if (Number.isFinite(retryAt)) delayMs = Math.max(1, Math.min(30_000, retryAt - (options.now?.() ?? Date.now())));
       } else {
         // Back off repeated idle ticks because writes wake this worker explicitly.
@@ -118,11 +146,11 @@ export function startBackgroundEnrichmentWorker(repository: Processor, options: 
       cancelScheduled = undefined;
       await inFlight;
       state = { workerState: "stopped" };
-      if (workers.get(repository)?.get(actorScope) === worker) workers.get(repository)?.delete(actorScope);
+      if (workers.get(repository)?.get(workerKey) === worker) workers.get(repository)?.delete(workerKey);
     },
   };
   const scopedWorkers = workers.get(repository) ?? new Map<string, BackgroundEnrichmentWorker>();
-  scopedWorkers.set(actorScope, worker);
+  scopedWorkers.set(workerKey, worker);
   workers.set(repository, scopedWorkers);
   queue(0);
   return worker;

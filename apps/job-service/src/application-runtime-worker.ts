@@ -17,6 +17,14 @@ const calls = new Map<number, AbortController>();
 const pending = new Set<Promise<void>>();
 const textEncoder = new TextEncoder();
 let closing = false;
+const idleSnapshotWarmupTimer = readOnly
+  ? setTimeout(() => {
+      if (!closing && pending.size === 0) {
+        void repository.readSnapshot().catch(() => {});
+      }
+    }, 1_500)
+  : undefined;
+idleSnapshotWarmupTimer?.unref();
 const send = (message: RuntimeResponse, transfer: ArrayBuffer[] = []) => port.postMessage(message, transfer);
 function safeSendBytesResult(
   id: number,
@@ -54,6 +62,7 @@ port.on("message", (message: RuntimeRequest) => {
   if (message.type === "close") {
     if (closing) return;
     closing = true;
+    if (idleSnapshotWarmupTimer) clearTimeout(idleSnapshotWarmupTimer);
     void (async () => {
       try {
         await application.shutdown();

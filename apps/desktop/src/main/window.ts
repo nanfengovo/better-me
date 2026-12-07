@@ -80,6 +80,10 @@ export function createMainWindow(options: MainWindowOptions): BrowserWindow {
     return { action: "deny" };
   });
 
+  win.webContents.on("will-attach-webview", (event) => {
+    event.preventDefault();
+  });
+
   if (options.restrictOrigin) {
     const origin = new URL(options.workspaceUrl).origin;
     const stayOnWorkspace = (event: { preventDefault(): void }, destination: string) => {
@@ -88,6 +92,10 @@ export function createMainWindow(options: MainWindowOptions): BrowserWindow {
     };
     win.webContents.on("will-navigate", stayOnWorkspace);
     win.webContents.on("will-redirect", stayOnWorkspace);
+    win.webContents.on("will-frame-navigate", (details) => {
+      try { if (new URL(details.url).origin === origin) return; } catch { /* deny invalid destinations */ }
+      details.preventDefault();
+    });
   }
   const mirrorPermit = installIphoneMirrorWindowSession(win, options.workspaceUrl, {
     desktopCapturer,
@@ -109,31 +117,37 @@ export function createMainWindow(options: MainWindowOptions): BrowserWindow {
 export function setupNativeMenu(onToggleHud: () => void): void {
   const isMac = process.platform === "darwin";
 
-  const template: any[] = [
-    ...(isMac
-      ? [
-          {
-            label: app.name,
-            submenu: [
-              { role: "about" },
-              { type: "separator" },
-              {
-                label: "STAR 实时提词悬浮窗 (HUD)",
-                accelerator: "CommandOrControl+Shift+H",
-                click: onToggleHud,
-              },
-              { type: "separator" },
-              { role: "services" },
-              { type: "separator" },
-              { role: "hide" },
-              { role: "hideOthers" },
-              { role: "unhide" },
-              { type: "separator" },
-              { role: "quit" },
-            ],
-          },
-        ]
-      : []),
+  const macAppMenu: Electron.MenuItemConstructorOptions[] = isMac
+    ? [
+        {
+          label: app.name,
+          submenu: [
+            { role: "about" },
+            { type: "separator" },
+            {
+              label: "STAR 实时提词悬浮窗 (HUD)",
+              accelerator: "CommandOrControl+Shift+H",
+              click: onToggleHud,
+            },
+            { type: "separator" },
+            { role: "services" },
+            { type: "separator" },
+            { role: "hide" },
+            { role: "hideOthers" },
+            { role: "unhide" },
+            { type: "separator" },
+            { role: "quit" },
+          ],
+        },
+      ]
+    : [];
+
+  const windowTail: Electron.MenuItemConstructorOptions[] = isMac
+    ? [{ type: "separator" }, { role: "front" }, { type: "separator" }, { role: "window" }]
+    : [{ role: "close" }];
+
+  const template: Electron.MenuItemConstructorOptions[] = [
+    ...macAppMenu,
     {
       label: "编辑",
       submenu: [
@@ -170,9 +184,7 @@ export function setupNativeMenu(onToggleHud: () => void): void {
           accelerator: "CommandOrControl+Shift+H",
           click: onToggleHud,
         },
-        ...(isMac
-          ? [{ type: "separator" }, { role: "front" }, { type: "separator" }, { role: "window" }]
-          : [{ role: "close" }]),
+        ...windowTail,
       ],
     },
     {

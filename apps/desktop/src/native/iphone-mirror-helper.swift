@@ -333,7 +333,6 @@ private let preferredHostAppNames: [String] = [
   "Safari",
   "Chromium",
   "Electron",
-  "Antigravity",
 ]
 
 private func matchesHostAppCandidate(_ app: NSRunningApplication, candidate: String) -> Bool {
@@ -360,8 +359,6 @@ private func matchesHostAppCandidate(_ app: NSRunningApplication, candidate: Str
     return bundleId == "org.chromium.chromium"
   case "Electron":
     return bundleId == "com.github.electron" || name.localizedCaseInsensitiveContains("Electron")
-  case "Antigravity":
-    return name.localizedCaseInsensitiveContains("Antigravity") || bundleId.contains("antigravity")
   default:
     return false
   }
@@ -1880,14 +1877,27 @@ private final class ControlDaemonContext: @unchecked Sendable {
 
     guard let lineData = trimmed.data(using: .utf8),
           let jsonObj = try? JSONSerialization.jsonObject(with: lineData, options: []),
-          let cmd = jsonObj as? [String: Any],
-          let type = cmd["type"] as? String else {
+          let cmd = jsonObj as? [String: Any] else {
       emitRawJson(["ok": false, "error": "invalid_json"])
+      return
+    }
+    let reqId = cmd["id"]
+    func emitReply(_ payload: [String: Any]) {
+      if let reqId = reqId, !(reqId is NSNull) {
+        var withId = payload
+        withId["id"] = reqId
+        emitRawJson(withId)
+      } else {
+        emitRawJson(payload)
+      }
+    }
+    guard let type = cmd["type"] as? String else {
+      emitReply(["ok": false, "error": "invalid_json"])
       return
     }
 
     if type == "ping" {
-      emitRawJson(["ok": true, "pong": true])
+      emitReply(["ok": true, "pong": true])
       return
     }
 
@@ -1896,7 +1906,7 @@ private final class ControlDaemonContext: @unchecked Sendable {
 
     if type == "setSingleWindow" {
       guard let enabled = cmd["enabled"] as? Bool else {
-        emitRawJson(["ok": false, "error": "invalid_enabled"])
+        emitReply(["ok": false, "error": "invalid_enabled"])
         return
       }
       singleWindowMode = enabled
@@ -1905,7 +1915,7 @@ private final class ControlDaemonContext: @unchecked Sendable {
         hostReturnCoordinator.disarm()
         savedScaledCursor = nil
       }
-      emitRawJson(["ok": true])
+      emitReply(["ok": true])
       return
     }
 
@@ -1920,7 +1930,7 @@ private final class ControlDaemonContext: @unchecked Sendable {
             height.isFinite,
             width >= 100.0,
             height >= 100.0 else {
-        emitRawJson(["ok": false, "error": "invalid_anchor"])
+        emitReply(["ok": false, "error": "invalid_anchor"])
         return
       }
       let nextAnchor = MirrorAnchorRect(screenX: screenX, screenY: screenY, width: width, height: height)
@@ -1944,18 +1954,18 @@ private final class ControlDaemonContext: @unchecked Sendable {
           }
         }
       }
-      emitRawJson(["ok": true])
+      emitReply(["ok": true])
       return
     }
 
     guard AXIsProcessTrusted() else {
-      emitRawJson(["ok": false, "error": "accessibility_denied"])
+      emitReply(["ok": false, "error": "accessibility_denied"])
       return
     }
 
     let forceRefresh = (type != "pointerMove")
     guard let initialWindow = resolveWindow(forceRefresh: forceRefresh) ?? resolveWindow(forceRefresh: true) else {
-      emitRawJson(["ok": false, "error": "window_not_found"])
+      emitReply(["ok": false, "error": "window_not_found"])
       return
     }
     var targetWindow = initialWindow
@@ -2020,7 +2030,7 @@ private final class ControlDaemonContext: @unchecked Sendable {
 
       let eventType: CGEventType = isRight ? .rightMouseDown : .leftMouseDown
       guard let ev = CGEvent(mouseEventSource: eventSource, mouseType: eventType, mouseCursorPosition: point, mouseButton: mouseButton) else {
-        emitRawJson(["ok": false, "error": "event_creation_failed"])
+        emitReply(["ok": false, "error": "event_creation_failed"])
         return
       }
       ev.setIntegerValueField(.mouseEventClickState, value: 1)
@@ -2058,7 +2068,7 @@ private final class ControlDaemonContext: @unchecked Sendable {
           }
         }
       }
-      emitRawJson(["ok": true])
+      emitReply(["ok": true])
 
     case "pointerMove":
       let buttonsMask = (cmd["buttons"] as? NSNumber)?.intValue
@@ -2066,14 +2076,14 @@ private final class ControlDaemonContext: @unchecked Sendable {
         let isContinuityActive = NSRunningApplication(processIdentifier: targetWindow.pid)?.isActive ?? false
         if !isContinuityActive {
           releaseSyntheticPointerButtonsIfNeeded()
-          emitRawJson(["ok": true])
+          emitReply(["ok": true])
           return
         }
         let physicalDown = CGEventSource.buttonState(.hidSystemState, button: .left)
           || CGEventSource.buttonState(.hidSystemState, button: .right)
         if buttonsMask == 0 || !physicalDown {
           releaseSyntheticPointerButtonsIfNeeded()
-          emitRawJson(["ok": true])
+          emitReply(["ok": true])
           return
         }
       }
@@ -2083,7 +2093,7 @@ private final class ControlDaemonContext: @unchecked Sendable {
 
       if singleWindowMode && !draggingLeft && !draggingRight {
         releaseSyntheticPointerButtonsIfNeeded()
-        emitRawJson(["ok": true])
+        emitReply(["ok": true])
         return
       }
 
@@ -2111,14 +2121,14 @@ private final class ControlDaemonContext: @unchecked Sendable {
         mouseButton = .left
       }
       guard let ev = CGEvent(mouseEventSource: eventSource, mouseType: eventType, mouseCursorPosition: point, mouseButton: mouseButton) else {
-        emitRawJson(["ok": false, "error": "event_creation_failed"])
+        emitReply(["ok": false, "error": "event_creation_failed"])
         return
       }
       ev.post(tap: .cghidEventTap)
       if singleWindowMode && (draggingLeft || draggingRight) {
         hostReturnCoordinator.notifyPointerDragActivity()
       }
-      emitRawJson(["ok": true])
+      emitReply(["ok": true])
 
     case "pointerUp":
       let isRight = (cmd["button"] as? String) == "right"
@@ -2144,7 +2154,7 @@ private final class ControlDaemonContext: @unchecked Sendable {
             postSyntheticMouseUp(isRight: isRight, point: point, targetPid: targetWindow.pid)
           }
           savedScaledCursor = nil
-          emitRawJson(["ok": true])
+          emitReply(["ok": true])
           return
         }
       }
@@ -2160,7 +2170,7 @@ private final class ControlDaemonContext: @unchecked Sendable {
         }
         hostReturnCoordinator.notifyPointerUp(alreadyWarpedCursor: warped)
       }
-      emitRawJson(["ok": true])
+      emitReply(["ok": true])
 
     case "wheel":
       let rawDxVal = (cmd["deltaX"] as? NSNumber)?.doubleValue ?? 0.0
@@ -2171,7 +2181,7 @@ private final class ControlDaemonContext: @unchecked Sendable {
       let wheelY = Int32(min(max((-cleanDy * 1.0).rounded(), -240.0), 240.0))
 
       if wheelX == 0 && wheelY == 0 {
-        emitRawJson(["ok": true])
+        emitReply(["ok": true])
         return
       }
 
@@ -2269,7 +2279,7 @@ private final class ControlDaemonContext: @unchecked Sendable {
           location: scrollPt,
           targetPid: targetWindow.pid
         ) else {
-          emitRawJson(["ok": false, "error": "event_creation_failed"])
+          emitReply(["ok": false, "error": "event_creation_failed"])
           return
         }
         if remY != 0 || remX != 0 {
@@ -2303,7 +2313,7 @@ private final class ControlDaemonContext: @unchecked Sendable {
       wheelPanState = scrollState
       DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(140), execute: releaseWork)
 
-      emitRawJson(["ok": true])
+      emitReply(["ok": true])
 
     case "tap":
       if singleWindowMode {
@@ -2347,7 +2357,7 @@ private final class ControlDaemonContext: @unchecked Sendable {
       guard let moveEv = CGEvent(mouseEventSource: privateEventSource, mouseType: .mouseMoved, mouseCursorPosition: tapPoint, mouseButton: .left),
             let downEv = CGEvent(mouseEventSource: privateEventSource, mouseType: downType, mouseCursorPosition: tapPoint, mouseButton: tapButton),
             let upEv = CGEvent(mouseEventSource: privateEventSource, mouseType: upType, mouseCursorPosition: tapPoint, mouseButton: tapButton) else {
-        emitRawJson(["ok": false, "error": "event_creation_failed"])
+        emitReply(["ok": false, "error": "event_creation_failed"])
         return
       }
       downEv.setIntegerValueField(.mouseEventClickState, value: 1)
@@ -2369,7 +2379,7 @@ private final class ControlDaemonContext: @unchecked Sendable {
           lastActivatedAt = 0
         }
       }
-      emitRawJson(["ok": true])
+      emitReply(["ok": true])
 
     case "swipe":
       if singleWindowMode {
@@ -2430,7 +2440,7 @@ private final class ControlDaemonContext: @unchecked Sendable {
           cropRaw: cmd["crop"]
         )
         guard let moveEv = CGEvent(mouseEventSource: privateEventSource, mouseType: .mouseMoved, mouseCursorPosition: centerPt, mouseButton: .left) else {
-          emitRawJson(["ok": false, "error": "event_creation_failed"])
+          emitReply(["ok": false, "error": "event_creation_failed"])
           return
         }
         moveEv.post(tap: .cghidEventTap)
@@ -2444,7 +2454,7 @@ private final class ControlDaemonContext: @unchecked Sendable {
           location: centerPt,
           targetPid: targetWindow.pid
         ) else {
-          emitRawJson(["ok": false, "error": "event_creation_failed"])
+          emitReply(["ok": false, "error": "event_creation_failed"])
           return
         }
         Thread.sleep(forTimeInterval: 0.012)
@@ -2458,7 +2468,7 @@ private final class ControlDaemonContext: @unchecked Sendable {
             location: centerPt,
             targetPid: targetWindow.pid
           ) else {
-            emitRawJson(["ok": false, "error": "event_creation_failed"])
+            emitReply(["ok": false, "error": "event_creation_failed"])
             return
           }
           Thread.sleep(forTimeInterval: 0.012)
@@ -2471,7 +2481,7 @@ private final class ControlDaemonContext: @unchecked Sendable {
           location: centerPt,
           targetPid: targetWindow.pid
         ) else {
-          emitRawJson(["ok": false, "error": "event_creation_failed"])
+          emitReply(["ok": false, "error": "event_creation_failed"])
           return
         }
       } else {
@@ -2486,7 +2496,7 @@ private final class ControlDaemonContext: @unchecked Sendable {
 
         guard let moveEv = CGEvent(mouseEventSource: privateEventSource, mouseType: .mouseMoved, mouseCursorPosition: pStart, mouseButton: .left),
               let downEv = CGEvent(mouseEventSource: privateEventSource, mouseType: .leftMouseDown, mouseCursorPosition: pStart, mouseButton: .left) else {
-          emitRawJson(["ok": false, "error": "event_creation_failed"])
+          emitReply(["ok": false, "error": "event_creation_failed"])
           return
         }
         downEv.setIntegerValueField(.mouseEventClickState, value: 1)
@@ -2528,11 +2538,11 @@ private final class ControlDaemonContext: @unchecked Sendable {
           lastActivatedAt = 0
         }
       }
-      emitRawJson(["ok": true])
+      emitReply(["ok": true])
 
     case "text":
       guard let textValue = cmd["text"] as? String, !textValue.isEmpty else {
-        emitRawJson(["ok": false, "error": "empty_text"])
+        emitReply(["ok": false, "error": "empty_text"])
         return
       }
       let mode = (cmd["mode"] as? String) ?? "paste"
@@ -2557,7 +2567,7 @@ private final class ControlDaemonContext: @unchecked Sendable {
               Thread.sleep(forTimeInterval: 0.024)
             }
           }
-          emitRawJson(ok ? ["ok": true] : ["ok": false, "error": "event_creation_failed"])
+          emitReply(ok ? ["ok": true] : ["ok": false, "error": "event_creation_failed"])
           return
         }
 
@@ -2585,7 +2595,7 @@ private final class ControlDaemonContext: @unchecked Sendable {
           }
           return true
         }
-        emitRawJson(ok ? ["ok": true] : ["ok": false, "error": "event_creation_failed"])
+        emitReply(ok ? ["ok": true] : ["ok": false, "error": "event_creation_failed"])
         return
       }
 
@@ -2605,7 +2615,7 @@ private final class ControlDaemonContext: @unchecked Sendable {
 
       pasteboard.clearContents()
       guard pasteboard.setString(textValue, forType: .string) else {
-        emitRawJson(["ok": false, "error": "pasteboard_write_failed"])
+        emitReply(["ok": false, "error": "pasteboard_write_failed"])
         return
       }
       let injectedChangeCount = pasteboard.changeCount
@@ -2629,7 +2639,7 @@ private final class ControlDaemonContext: @unchecked Sendable {
           _ = pb.setString(restore, forType: .string)
         }
       }
-      emitRawJson(ok ? ["ok": true] : ["ok": false, "error": "event_creation_failed"])
+      emitReply(ok ? ["ok": true] : ["ok": false, "error": "event_creation_failed"])
 
     case "action":
       let actionName = (cmd["action"] as? String) ?? ""
@@ -2646,7 +2656,7 @@ private final class ControlDaemonContext: @unchecked Sendable {
               Thread.sleep(forTimeInterval: 0.012)
             }
           }
-          emitRawJson(ok ? ["ok": true] : ["ok": false, "error": "event_creation_failed"])
+          emitReply(ok ? ["ok": true] : ["ok": false, "error": "event_creation_failed"])
           return
         }
 
@@ -2661,7 +2671,7 @@ private final class ControlDaemonContext: @unchecked Sendable {
           }
           return true
         }
-        emitRawJson(ok ? ["ok": true] : ["ok": false, "error": "event_creation_failed"])
+        emitReply(ok ? ["ok": true] : ["ok": false, "error": "event_creation_failed"])
         return
       }
 
@@ -2701,7 +2711,7 @@ private final class ControlDaemonContext: @unchecked Sendable {
         )
         guard let moveEv = CGEvent(mouseEventSource: privateEventSource, mouseType: .mouseMoved, mouseCursorPosition: pStart, mouseButton: .left),
               let downEv = CGEvent(mouseEventSource: privateEventSource, mouseType: .leftMouseDown, mouseCursorPosition: pStart, mouseButton: .left) else {
-          emitRawJson(["ok": false, "error": "event_creation_failed"])
+          emitReply(["ok": false, "error": "event_creation_failed"])
           return
         }
         downEv.setIntegerValueField(.mouseEventClickState, value: 1)
@@ -2737,7 +2747,7 @@ private final class ControlDaemonContext: @unchecked Sendable {
             lastActivatedAt = 0
           }
         }
-        emitRawJson(["ok": true])
+        emitReply(["ok": true])
         return
       }
 
@@ -2749,7 +2759,7 @@ private final class ControlDaemonContext: @unchecked Sendable {
       default: actionSpec = nil
       }
       guard let spec = actionSpec else {
-        emitRawJson(["ok": false, "error": "unknown_action"])
+        emitReply(["ok": false, "error": "unknown_action"])
         return
       }
       let targetPid = targetWindow.pid
@@ -2763,7 +2773,7 @@ private final class ControlDaemonContext: @unchecked Sendable {
         } else {
           ok = postZeroFocusKeyStrokeToPid(pid: targetPid, keyCode: spec.keyCode, flags: .maskCommand)
         }
-        emitRawJson(ok ? ["ok": true] : ["ok": false, "error": "event_creation_failed"])
+        emitReply(ok ? ["ok": true] : ["ok": false, "error": "event_creation_failed"])
         return
       }
 
@@ -2773,7 +2783,7 @@ private final class ControlDaemonContext: @unchecked Sendable {
         }
         return postActiveHidKeyStroke(keyCode: spec.keyCode, flags: .maskCommand)
       }
-      emitRawJson(ok ? ["ok": true] : ["ok": false, "error": "event_creation_failed"])
+      emitReply(ok ? ["ok": true] : ["ok": false, "error": "event_creation_failed"])
 
     case "key":
       let key = (cmd["key"] as? String) ?? ""
@@ -2787,7 +2797,7 @@ private final class ControlDaemonContext: @unchecked Sendable {
 
       let modifierOnlyKeys: Set<String> = ["Shift", "Control", "Alt", "Meta", "CapsLock"]
       if modifierOnlyKeys.contains(key) {
-        emitRawJson(["ok": true, "ignored": true])
+        emitReply(["ok": true, "ignored": true])
         return
       }
 
@@ -2818,7 +2828,7 @@ private final class ControlDaemonContext: @unchecked Sendable {
               ok = postActiveHidKeyStroke(keyCode: mapped, flags: flags)
             }
           }
-          emitRawJson(ok ? ["ok": true] : ["ok": false, "error": "event_creation_failed"])
+          emitReply(ok ? ["ok": true] : ["ok": false, "error": "event_creation_failed"])
           return
         }
       }
@@ -2850,13 +2860,13 @@ private final class ControlDaemonContext: @unchecked Sendable {
               Thread.sleep(forTimeInterval: 0.024)
             }
           }
-          emitRawJson(ok ? ["ok": true] : ["ok": false, "error": "event_creation_failed"])
+          emitReply(ok ? ["ok": true] : ["ok": false, "error": "event_creation_failed"])
         } else {
           activateContinuityIfNeeded(pid: targetWindow.pid, lastActivatedAt: &lastActivatedAt)
           var utf16 = Array(content.utf16)
           guard let keyDown = CGEvent(keyboardEventSource: self.eventSource, virtualKey: 0, keyDown: true),
                 let keyUp = CGEvent(keyboardEventSource: self.eventSource, virtualKey: 0, keyDown: false) else {
-            emitRawJson(["ok": false, "error": "event_creation_failed"])
+            emitReply(["ok": false, "error": "event_creation_failed"])
             return
           }
           if flags.contains(.maskShift) {
@@ -2868,14 +2878,14 @@ private final class ControlDaemonContext: @unchecked Sendable {
           keyDown.post(tap: .cghidEventTap)
           Thread.sleep(forTimeInterval: 0.012)
           keyUp.post(tap: .cghidEventTap)
-          emitRawJson(["ok": true])
+          emitReply(["ok": true])
         }
       } else {
-        emitRawJson(["ok": true, "ignored": true])
+        emitReply(["ok": true, "ignored": true])
       }
 
     default:
-      emitRawJson(["ok": false, "error": "unknown_command_type"])
+      emitReply(["ok": false, "error": "unknown_command_type"])
     }
   }
 }
@@ -2918,28 +2928,41 @@ private let streamFlagLosslessPng: UInt8 = 0x04
 private final class BinaryStdoutWriter: @unchecked Sendable {
   private let lock = NSLock()
   private var closed = false
+  var onClosed: (() -> Void)?
 
   func writePacket(type: UInt8, flags: UInt8, ptsMs: UInt32, payload: Data) {
+    var didClose = false
     lock.lock()
-    defer { lock.unlock() }
-    if closed { return }
+    if !closed {
+      var header = Data(capacity: 12 + payload.count)
+      header.append(type)
+      header.append(flags)
+      var ptsBe = ptsMs.bigEndian
+      var lenBe = UInt32(payload.count).bigEndian
+      var resBe = UInt16(0).bigEndian
+      withUnsafeBytes(of: &ptsBe) { header.append(contentsOf: $0) }
+      withUnsafeBytes(of: &lenBe) { header.append(contentsOf: $0) }
+      withUnsafeBytes(of: &resBe) { header.append(contentsOf: $0) }
+      header.append(payload)
 
-    var header = Data(capacity: 12 + payload.count)
-    header.append(type)
-    header.append(flags)
-    var ptsBe = ptsMs.bigEndian
-    var lenBe = UInt32(payload.count).bigEndian
-    var resBe = UInt16(0).bigEndian
-    withUnsafeBytes(of: &ptsBe) { header.append(contentsOf: $0) }
-    withUnsafeBytes(of: &lenBe) { header.append(contentsOf: $0) }
-    withUnsafeBytes(of: &resBe) { header.append(contentsOf: $0) }
-    header.append(payload)
+      do {
+        try FileHandle.standardOutput.write(contentsOf: header)
+      } catch {
+        closed = true
+        didClose = true
+      }
+    }
+    let closedHandler = didClose ? onClosed : nil
+    lock.unlock()
 
-    do {
-      try FileHandle.standardOutput.write(contentsOf: header)
-    } catch {
-      closed = true
-      exit(0)
+    if didClose {
+      if let handler = closedHandler {
+        DispatchQueue.global(qos: .userInitiated).async {
+          handler()
+        }
+      } else {
+        exit(0)
+      }
     }
   }
 
@@ -3653,6 +3676,9 @@ private func runStreamIosCommand(args: [String]) {
   }
 
   let streamer = IosMirrorStreamer(writer: writer, fps: fps, maxDim: maxDim)
+  writer.onClosed = { [weak streamer] in
+    streamer?.stopAndExit(code: 0)
+  }
 
   signal(SIGTERM, SIG_IGN)
   signal(SIGINT, SIG_IGN)
@@ -3856,16 +3882,90 @@ private func captureLiveMirrorCgImage(maxDim: Int) -> Result<CGImage, HelperCapt
   return lastShotResult
 }
 
-private func writeDataAtomically(_ data: Data, toPath outPath: String) -> Bool {
-  let outUrl = URL(fileURLWithPath: outPath)
-  let parentDir = outUrl.deletingLastPathComponent()
-  do {
-    try FileManager.default.createDirectory(at: parentDir, withIntermediateDirectories: true)
-    try data.write(to: outUrl, options: .atomic)
-    return true
-  } catch {
-    return false
+private let maxSandboxedImageBytes = 32 * 1024 * 1024
+
+private func canonicalRealPath(_ rawPath: String) -> String? {
+  var buf = [CChar](repeating: 0, count: Int(PATH_MAX))
+  guard let resolved = realpath(rawPath, &buf) else { return nil }
+  return String(cString: resolved)
+}
+
+private func isSymlinkPath(_ path: String) -> Bool {
+  var st = stat()
+  guard lstat(path, &st) == 0 else { return false }
+  return (st.st_mode & S_IFMT) == S_IFLNK
+}
+
+/// Strictly confine helper file I/O to existing BetterMe temporary frame subdirectories
+/// under the OS temp root with `.png` filenames and zero symlink traversal.
+private func resolveSandboxedTempPngPath(_ rawPath: String) -> String? {
+  if rawPath.isEmpty || rawPath.contains("\0") { return nil }
+  let url = URL(fileURLWithPath: rawPath).standardizedFileURL
+  if url.pathComponents.contains("..") { return nil }
+  let fileName = url.lastPathComponent
+  if fileName.isEmpty || fileName.hasPrefix(".") || !fileName.lowercased().hasSuffix(".png") {
+    return nil
   }
+  let parentUrl = url.deletingLastPathComponent()
+  guard !isSymlinkPath(parentUrl.path),
+        let canonicalParent = canonicalRealPath(parentUrl.path) else {
+    return nil
+  }
+  let parentName = URL(fileURLWithPath: canonicalParent).lastPathComponent
+  guard parentName.hasPrefix("betterme-phone-use-") || parentName.hasPrefix("betterme-mirror-") else {
+    return nil
+  }
+  let grandParent = URL(fileURLWithPath: canonicalParent).deletingLastPathComponent().path
+  let allowedRoots: Set<String> = Set([
+    canonicalRealPath(NSTemporaryDirectory()),
+    canonicalRealPath("/tmp"),
+    canonicalRealPath("/private/tmp"),
+  ].compactMap { $0 })
+  guard allowedRoots.contains(grandParent) else {
+    return nil
+  }
+  let candidate = URL(fileURLWithPath: canonicalParent).appendingPathComponent(fileName).path
+  if isSymlinkPath(candidate) { return nil }
+  return candidate
+}
+
+private func writeSandboxedPngData(_ data: Data, toPath rawPath: String) -> String? {
+  guard let safePath = resolveSandboxedTempPngPath(rawPath) else { return nil }
+  let fd = open(safePath, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, S_IRUSR | S_IWUSR)
+  guard fd >= 0 else { return nil }
+  defer { close(fd) }
+  var st = stat()
+  guard fstat(fd, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else { return nil }
+  let written: Bool = data.withUnsafeBytes { rawBuf in
+    guard let base = rawBuf.baseAddress else { return false }
+    var remaining = rawBuf.count
+    var offset = 0
+    while remaining > 0 {
+      let n = Darwin.write(fd, base.advanced(by: offset), remaining)
+      if n <= 0 { return false }
+      offset += n
+      remaining -= n
+    }
+    return true
+  }
+  return written ? safePath : nil
+}
+
+private func readSandboxedPngData(fromPath rawPath: String) -> (path: String, data: Data)? {
+  guard let safePath = resolveSandboxedTempPngPath(rawPath) else { return nil }
+  let fd = open(safePath, O_RDONLY | O_NOFOLLOW)
+  guard fd >= 0 else { return nil }
+  defer { close(fd) }
+  var st = stat()
+  guard fstat(fd, &st) == 0,
+        (st.st_mode & S_IFMT) == S_IFREG,
+        st.st_size > 0,
+        st.st_size <= maxSandboxedImageBytes else {
+    return nil
+  }
+  let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: false)
+  guard let fileData = try? handle.readToEnd(), !fileData.isEmpty else { return nil }
+  return (safePath, fileData)
 }
 
 private func runSnapshotCommand(args: [String]) {
@@ -3883,6 +3983,11 @@ private func runSnapshotCommand(args: [String]) {
     } else {
       idx += 1
     }
+  }
+
+  if let outPath = outPath, !outPath.isEmpty, resolveSandboxedTempPngPath(outPath) == nil {
+    emitRawJson(["ok": false, "error": "path_outside_sandbox"])
+    exit(1)
   }
 
   let cgImage: CGImage
@@ -3904,7 +4009,7 @@ private func runSnapshotCommand(args: [String]) {
   let height = cgImage.height
 
   if let outPath = outPath, !outPath.isEmpty {
-    guard writeDataAtomically(pngData, toPath: outPath) else {
+    guard let safeWrittenPath = writeSandboxedPngData(pngData, toPath: outPath) else {
       emitRawJson(["ok": false, "error": "file_write_failed"])
       exit(1)
     }
@@ -3913,7 +4018,7 @@ private func runSnapshotCommand(args: [String]) {
       "width": width,
       "height": height,
       "sha256": hex,
-      "path": outPath
+      "path": safeWrittenPath
     ])
   } else {
     emitRawJson([
@@ -3956,22 +4061,30 @@ private func performVisionOcr(
   var resolvedImagePath: String?
 
   if let imgPath = inputPath, !imgPath.isEmpty {
-    let fileUrl = URL(fileURLWithPath: imgPath)
-    guard let fileData = try? Data(contentsOf: fileUrl),
-          !fileData.isEmpty,
-          let source = CGImageSourceCreateWithURL(fileUrl as CFURL, nil),
+    guard resolveSandboxedTempPngPath(imgPath) != nil else {
+      return ["ok": false, "error": "path_outside_sandbox"]
+    }
+    guard let loadedFile = readSandboxedPngData(fromPath: imgPath),
+          let source = CGImageSourceCreateWithData(loadedFile.data as CFData, nil),
           let loaded = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
       return ["ok": false, "error": "image_load_failed"]
     }
     cgImage = loaded
-    sha256Hex = sha256LowercaseHex(fileData)
-    resolvedImagePath = imgPath
+    sha256Hex = sha256LowercaseHex(loadedFile.data)
+    resolvedImagePath = loadedFile.path
     if let outPath = outPath, !outPath.isEmpty, outPath != imgPath {
-      if let pngData = encodeCgImageToPngData(loaded), writeDataAtomically(pngData, toPath: outPath) {
-        resolvedImagePath = outPath
+      guard resolveSandboxedTempPngPath(outPath) != nil else {
+        return ["ok": false, "error": "path_outside_sandbox"]
+      }
+      if let pngData = encodeCgImageToPngData(loaded),
+         let safeOut = writeSandboxedPngData(pngData, toPath: outPath) {
+        resolvedImagePath = safeOut
       }
     }
   } else {
+    if let outPath = outPath, !outPath.isEmpty, resolveSandboxedTempPngPath(outPath) == nil {
+      return ["ok": false, "error": "path_outside_sandbox"]
+    }
     switch captureLiveMirrorCgImage(maxDim: maxDim) {
     case .success(let captured):
       cgImage = captured
@@ -3983,10 +4096,10 @@ private func performVisionOcr(
     }
     sha256Hex = sha256LowercaseHex(pngData)
     if let outPath = outPath, !outPath.isEmpty {
-      guard writeDataAtomically(pngData, toPath: outPath) else {
+      guard let safeOut = writeSandboxedPngData(pngData, toPath: outPath) else {
         return ["ok": false, "error": "file_write_failed"]
       }
-      resolvedImagePath = outPath
+      resolvedImagePath = safeOut
     }
   }
 

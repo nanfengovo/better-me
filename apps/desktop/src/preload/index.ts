@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from "electron";
+import { contextBridge, ipcRenderer, type IpcRendererEvent } from "electron";
 
 export interface UsbIosDevice {
   name: string;
@@ -41,7 +41,8 @@ export type MirrorControlEvent =
   | { type: "pointerUp"; nx: number; ny: number; button?: "left" | "right"; crop?: MirrorCropInsets }
   | { type: "wheel"; nx: number; ny: number; deltaX: number; deltaY: number; crop?: MirrorCropInsets }
   | { type: "key"; key: string; code?: string; text?: string; meta?: boolean; ctrl?: boolean; alt?: boolean; shift?: boolean }
-  | { type: "action"; action: "home" | "switcher" | "spotlight" };
+  | { type: "text"; text: string }
+  | { type: "action"; action: "home" | "back" | "switcher" | "spotlight" };
 
 export interface DesktopIphoneMirrorApi {
   getStatus: () => Promise<HostDeviceMirrorStatus & {
@@ -104,7 +105,7 @@ const desktopApi: DesktopApi = {
   armInventoryMicrophone:()=>ipcRenderer.invoke("inventory:arm-microphone"),
   disarmInventoryMicrophone:()=>ipcRenderer.send("inventory:disarm-microphone"),
   onThemeChange: (callback: (theme: "dark" | "light") => void) => {
-    const listener = (_: any, theme: "dark" | "light") => callback(theme);
+    const listener = (_: IpcRendererEvent, theme: "dark" | "light") => callback(theme);
     ipcRenderer.on("desktop:theme-changed", listener);
     return () => ipcRenderer.removeListener("desktop:theme-changed", listener);
   },

@@ -225,10 +225,11 @@ export const discoverAcrossSources: typeof discoverOfficialJobs = async (input, 
 };
 
 export function createOfficialJobDiscoveryTools(options: {
-  repository: JobRepository; now: () => string; transport: SourceTransport; detailTransport: SourceTransport; searchProvider?: CareerWebSearchProvider;
+  repository: JobRepository; now: () => string; transport: SourceTransport; detailTransport: SourceTransport; searchProvider?: CareerWebSearchProvider; enableWebSearch?: boolean;
 }, discover = discoverAcrossSources) {
   const { repository, now } = options;
-  const provider = options.searchProvider ?? createCareerWebSearchProvider({ provider: "duckduckgo-html" });
+  const provider = options.searchProvider
+    ?? (options.enableWebSearch === true ? createCareerWebSearchProvider({ provider: "duckduckgo-html" }) : undefined);
   const remembered = new Map<string, Evidence>();
   const sessions = new Map<string, { actorScope: string; criteria: DiscoverOfficialJobsInput; expiresAt: number; state: WebJobDiscoveryState; busy: boolean }>();
 

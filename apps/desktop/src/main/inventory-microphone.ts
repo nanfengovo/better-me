@@ -4,7 +4,7 @@ type Frame={window:boolean;mainFrame:boolean;url?:string;origin?:string};
 export class InventoryMicPermit{
   private until=0;
   constructor(private workspace:string,private now=Date.now){}
-  private trusted(frame:Frame){
+  trusted(frame:Frame){
     try{const site=new URL(this.workspace),url=new URL(frame.url??"");
       return frame.window&&frame.mainFrame&&["http:","https:"].includes(site.protocol)&&
         ["127.0.0.1","[::1]","localhost"].includes(site.hostname)&&url.origin===site.origin&&frame.origin===site.origin&&!url.username&&!url.password;
@@ -31,21 +31,27 @@ export function installInventoryMic(win:BrowserWindow,url:string,hooks?:Inventor
   ctx.handle("inventory:arm-microphone",e=>!win.isDestroyed()&&win.isFocused()&&permit.arm(frame(e)));
   ctx.on("inventory:disarm-microphone",e=>{if(e.sender===wc&&e.senderFrame===wc.mainFrame)permit.disarm();});
   wc.on("did-start-navigation",()=>permit.disarm());win.on("blur",()=>permit.disarm());win.on("closed",()=>permit.disarm());
+  const isActiveWindow=()=>!win.isDestroyed()&&win.isFocused();
   wc.session.setPermissionCheckHandler((sender,permission,origin,details)=>{
     const f={window:sender===wc,mainFrame:details.isMainFrame,url:details.requestingUrl,origin:origin?.replace(/\/$/,"")};
     const types=[details.mediaType??"unknown"];
-    return permission==="clipboard-sanitized-write"||
-      (permission==="geolocation"&&permit.allowGeolocation(f))||
+    return (permission==="clipboard-sanitized-write"&&permit.trusted(f))||
+      (permission==="geolocation"&&isActiveWindow()&&permit.allowGeolocation(f))||
       (permission==="media"&&(permit.allow(f,types)||Boolean(hooks?.allowVideoCapture?.(f,types))));
   });
   wc.session.setPermissionRequestHandler((sender,permission,callback,details)=>{
+    let reqOrigin=(details as {securityOrigin?:string}).securityOrigin?.replace(/\/$/,"");
+    if(!reqOrigin&&details.requestingUrl){try{reqOrigin=new URL(details.requestingUrl).origin;}catch{reqOrigin=undefined;}}
+    const baseFrame={window:sender===wc,mainFrame:details.isMainFrame,url:details.requestingUrl,origin:reqOrigin};
     if(permission==="geolocation"){
-      let geoOrigin=(details as {securityOrigin?:string}).securityOrigin?.replace(/\/$/,"");
-      if(!geoOrigin&&details.requestingUrl){try{geoOrigin=new URL(details.requestingUrl).origin;}catch{geoOrigin=undefined;}}
-      callback(permit.allowGeolocation({window:sender===wc,mainFrame:details.isMainFrame,url:details.requestingUrl,origin:geoOrigin}));
+      callback(isActiveWindow()&&permit.allowGeolocation(baseFrame));
       return;
     }
-    if(permission!=="media"){callback(permission==="clipboard-sanitized-write");return;}
+    if(permission==="clipboard-sanitized-write"){
+      callback(permit.trusted(baseFrame));
+      return;
+    }
+    if(permission!=="media"){callback(false);return;}
     const media=details as Electron.MediaAccessPermissionRequest;
     const f={window:sender===wc,mainFrame:media.isMainFrame,url:media.requestingUrl,origin:media.securityOrigin?.replace(/\/$/,"")};
     const types=media.mediaTypes??[];

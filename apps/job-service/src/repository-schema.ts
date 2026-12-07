@@ -247,8 +247,12 @@ CREATE INDEX IF NOT EXISTS runs_status_only ON runs(status);
 CREATE INDEX IF NOT EXISTS listings_canonical_url ON listings(json_extract(document,'$.canonicalUrl'));
 CREATE INDEX IF NOT EXISTS listings_job ON listings(job_id);
 CREATE INDEX IF NOT EXISTS enrichment_tasks_state ON enrichment_tasks(state);
+CREATE INDEX IF NOT EXISTS dataset_changes_rev_cover ON dataset_changes(revision, table_name, entity_id, deleted);
+`;
+
+/** Owner-scoped secondary indexes; MUST run only after owner_id columns exist on all OWNER_SCOPED_TABLES. */
+export const REPOSITORY_OWNER_INDEXES = `
 CREATE INDEX IF NOT EXISTS merge_decisions_owner_rev ON merge_decisions(owner_id, revision);
 CREATE INDEX IF NOT EXISTS location_decisions_owner_rev ON location_decisions(owner_id, revision);
 CREATE INDEX IF NOT EXISTS office_decisions_owner_rev ON office_decisions(owner_id, revision);
-CREATE INDEX IF NOT EXISTS dataset_changes_rev_cover ON dataset_changes(revision, table_name, entity_id, deleted);
 `;

@@ -1,8 +1,10 @@
 import { randomBytes } from "node:crypto";
 import { ToolError, queryJobPage, analyzeAiJobRelevance, stripUndefinedProperties, markImmutableToolOutput, isValidatedAtlasSnapshot, type AtlasDataset, type MapReferencesResult, type ToolHandlerContext, type JobQueryResult } from "@better-me/opportunities";
 import type { z } from "zod";
-import { BROWSE_PROTOCOL, BrowseResponseSchema, projectBrowseRows, type BrowseDataset, type BrowseResponse, type BrowseQuerySchema, type BrowsePenetrationSchema } from "./browse-contract.js";
+import { BROWSE_PROTOCOL, BrowseQueryResultSchema, BrowseResponseSchema, projectBrowseRows, type BrowseDataset, type BrowseResponse, type BrowseQuerySchema, type BrowsePenetrationSchema } from "./browse-contract.js";
 import { DATASET_TABLES, datasetEntityId, emptyDatasetUpserts, emptyDatasetDeletes, MAX_DELTA_ENTITIES, MAX_DELTA_BYTES, sameDatasetCursor, type DatasetCursor, type DatasetSyncResponse } from "./dataset-sync-contract.js";
+import { resolveOwnerId } from "./repository-schema.js";
+import type { OwnerFilterOptions } from "./repository-types.js";
 
 type DetailIndex = {
   jobs: Map<string, AtlasDataset["jobs"][number]>;
@@ -14,7 +16,19 @@ type DetailIndex = {
   snapshotsByListing: Map<string, AtlasDataset["snapshots"]>;
   sources: Map<string, AtlasDataset["sources"][number]>;
 };
-type Entry = { id: string; cursor: DatasetCursor; source: AtlasDataset; view: BrowseDataset; viewResponse: BrowseResponse; rows?: Map<string, string>; detailIndex?: DetailIndex; lastMapReferences?: { key: string; value: MapReferencesResult } };
+type BrowseQueryOutput = { summary: JobQueryResult; page: JobQueryResult; pageIndex?: number };
+type Entry = {
+  id: string;
+  ownerId: string;
+  cursor: DatasetCursor;
+  source: AtlasDataset;
+  view: BrowseDataset;
+  viewResponse: BrowseResponse;
+  rows?: Map<string, string>;
+  detailIndex?: DetailIndex;
+  lastMapReferences?: { key: string; value: MapReferencesResult };
+  queryCache?: Map<string, BrowseQueryOutput>;
+};
 
 function ensureRows(entry: Entry): Map<string, string> {
   if (entry.rows) return entry.rows;
@@ -55,50 +69,56 @@ function ensureDetailIndex(entry: Entry): DetailIndex {
 
 /** One bounded, read-only browse module. Snapshot IDs bind page/metadata reads to the
  * exact captured object, not just a revision shared by independent stores. */
-export function createAtlasBrowse(repository: { readSnapshot(): Promise<AtlasDataset>; syncSnapshot(input: object, paged: boolean): Promise<DatasetSyncResponse> }) {
+export function createAtlasBrowse(repository: { readSnapshot(filter?: OwnerFilterOptions): Promise<AtlasDataset>; syncSnapshot(input: object, paged: boolean): Promise<DatasetSyncResponse> }) {
   const entries = new Map<string, Entry>();
-  function get(id: string) {
+  function get(id: string, filter?: OwnerFilterOptions) {
     const entry = entries.get(id);
     if (!entry) throw new ToolError("stale-version");
+    if (filter && (filter.ownerId !== undefined || filter.actorScope !== undefined)) {
+      const ownerId = resolveOwnerId(filter.actorScope, filter.ownerId);
+      if (entry.ownerId !== ownerId) throw new ToolError("not-authorized");
+    }
     return entry;
   }
-  async function current() {
+  async function current(filter?: OwnerFilterOptions) {
+    const ownerId = resolveOwnerId(filter?.actorScope, filter?.ownerId);
     let source: AtlasDataset | undefined, cursor: DatasetCursor | undefined;
     for (let attempt = 0; attempt < 3; attempt++) {
       const before = await repository.syncSnapshot({}, true);
       if (before.kind !== "baseline-required") throw new ToolError("internal-error");
-      for (const entry of entries.values()) if (sameDatasetCursor(entry.cursor, before.cursor)) return entry;
-      const candidate = await repository.readSnapshot();
+      for (const entry of entries.values()) if (entry.ownerId === ownerId && sameDatasetCursor(entry.cursor, before.cursor)) return entry;
+      const candidate = await repository.readSnapshot(filter);
       const after = await repository.syncSnapshot({}, true);
       if (after.kind === "baseline-required" && sameDatasetCursor(before.cursor, after.cursor) && candidate.revision === after.cursor.revision) { source = candidate; cursor = after.cursor; break; }
     }
     if (!source || !cursor) throw new ToolError("stale-version");
     // Concurrent first readers may finish the same capture together. Reuse its
     // identity so one observer cannot evict another observer's identical view.
-    for (const entry of entries.values()) if (sameDatasetCursor(entry.cursor, cursor)) return entry;
+    for (const entry of entries.values()) if (entry.ownerId === ownerId && sameDatasetCursor(entry.cursor, cursor)) return entry;
     const id = randomBytes(16).toString("hex");
     const view: BrowseDataset = stripUndefinedProperties({ ...projectBrowseRows(source), schemaVersion: 1, revision: source.revision, view: "browse" });
     const viewResponse: BrowseResponse = markImmutableToolOutput(
       { protocol: BROWSE_PROTOCOL, kind: "view", snapshot: id, dataset: view },
       isValidatedAtlasSnapshot(source) ? { prevalidatedSchema: BrowseResponseSchema } : undefined,
     );
-    const entry: Entry = { id, cursor, source, view, viewResponse }; entries.set(id, entry);
+    const entry: Entry = { id, ownerId, cursor, source, view, viewResponse }; entries.set(id, entry);
     while (entries.size > 4) entries.delete(entries.keys().next().value!);
     return entry;
   }
   return {
-    findSnapshotByRevision(revision: number): AtlasDataset | undefined {
+    findSnapshotByRevision(revision: number, filter?: OwnerFilterOptions): AtlasDataset | undefined {
+      const ownerId = resolveOwnerId(filter?.actorScope, filter?.ownerId);
       let matched: AtlasDataset | undefined;
       for (const entry of entries.values()) {
-        if (entry.source.revision === revision) matched = entry.source;
+        if (entry.ownerId === ownerId && entry.source.revision === revision) matched = entry.source;
       }
       return matched;
     },
-    async read(input: { snapshot?: string }): Promise<BrowseResponse> {
-      const next = await current();
+    async read(input: { snapshot?: string }, filter?: OwnerFilterOptions): Promise<BrowseResponse> {
+      const next = await current(filter);
       if (input.snapshot === next.id) return { protocol: BROWSE_PROTOCOL, kind: "unchanged", snapshot: next.id };
       const previous = input.snapshot ? entries.get(input.snapshot) : undefined;
-      if (previous && previous.cursor.epoch === next.cursor.epoch && previous.source.revision < next.source.revision) {
+      if (previous && previous.ownerId === next.ownerId && previous.cursor.epoch === next.cursor.epoch && previous.source.revision < next.source.revision) {
         const nextRows = ensureRows(next);
         const prevRows = ensureRows(previous);
         const upserts = emptyDatasetUpserts(), deletes = emptyDatasetDeletes(); let count = 0;
@@ -117,23 +137,49 @@ export function createAtlasBrowse(repository: { readSnapshot(): Promise<AtlasDat
       }
       return next.viewResponse;
     },
-    async query(input: z.infer<typeof BrowseQuerySchema>, context: ToolHandlerContext): Promise<{ summary: JobQueryResult; page: JobQueryResult; pageIndex?: number }> {
+    async query(input: z.infer<typeof BrowseQuerySchema>, context: ToolHandlerContext): Promise<BrowseQueryOutput> {
       context.throwIfCancelled();
-      const entry = get(input.snapshot);
+      const entry = get(input.snapshot, { actorScope: context.actorScope });
       let options = input.options;
+      let mapRefKey = "";
       if (options?.mapReferences) {
-        const key = JSON.stringify(options.mapReferences);
-        if (entry.lastMapReferences?.key === key) {
+        mapRefKey = JSON.stringify(options.mapReferences);
+        if (entry.lastMapReferences?.key === mapRefKey) {
           options = { ...options, mapReferences: entry.lastMapReferences.value };
         } else {
-          entry.lastMapReferences = { key, value: options.mapReferences };
+          entry.lastMapReferences = { key: mapRefKey, value: options.mapReferences };
         }
       }
+      const validatedSource = isValidatedAtlasSnapshot(entry.source);
+      const { mapReferences: _ignoredMapRef, ...restOptions } = options ?? {};
+      void _ignoredMapRef;
+      // Only cache queries that do not embed explicit `now` or mutable timestamps beyond day-bucketed options
+      const queryCacheKey = validatedSource
+        ? JSON.stringify([input.query, input.page, mapRefKey ? entry.lastMapReferences?.value.snapshotRevision : null, mapRefKey.length, mapRefKey, restOptions])
+        : "";
+      if (validatedSource && entry.queryCache?.has(queryCacheKey)) {
+        const hit = entry.queryCache.get(queryCacheKey)!;
+        entry.queryCache.delete(queryCacheKey);
+        entry.queryCache.set(queryCacheKey, hit);
+        return hit;
+      }
       const result = await queryJobPage(entry.source, input.query, options, { ...input.page, signal: context.signal });
-      context.throwIfCancelled(); return stripUndefinedProperties(result);
+      context.throwIfCancelled();
+      const cleaned = stripUndefinedProperties(result);
+      const output = validatedSource
+        ? markImmutableToolOutput(cleaned, { prevalidatedSchema: BrowseQueryResultSchema })
+        : cleaned;
+      if (validatedSource) {
+        entry.queryCache ??= new Map();
+        entry.queryCache.set(queryCacheKey, output);
+        while (entry.queryCache.size > 8) {
+          entry.queryCache.delete(entry.queryCache.keys().next().value!);
+        }
+      }
+      return output;
     },
     async penetration(input: z.infer<typeof BrowsePenetrationSchema>, context: ToolHandlerContext) {
-      const entry = get(input.snapshot);
+      const entry = get(input.snapshot, { actorScope: context.actorScope });
       const data = entry.source;
       const companies = ensureDetailIndex(entry).companies;
       const penetratedIds: string[] = [];
@@ -146,7 +192,7 @@ export function createAtlasBrowse(repository: { readSnapshot(): Promise<AtlasDat
     },
     async detail(input: { snapshot: string; jobId: string }, context: ToolHandlerContext) {
       context.throwIfCancelled();
-      const entry = get(input.snapshot);
+      const entry = get(input.snapshot, { actorScope: context.actorScope });
       const index = ensureDetailIndex(entry);
       const job = index.jobs.get(input.jobId);
       if (!job) throw new ToolError("invalid-input");

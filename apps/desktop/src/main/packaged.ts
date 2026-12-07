@@ -4,12 +4,23 @@ import { randomBytes } from "node:crypto";
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { createMainWindow, setupNativeMenu } from "./window.js";
-import { clearStarHud, closeStarHudWindow, isStarHudSender, syncStarHud, toggleStarHud } from "./hud-window.js";
+import { clearStarHud, closeStarHudWindow, getStarHudState, isStarHudSender, syncStarHud, toggleStarHud } from "./hud-window.js";
 import { externalUrl, validateSmokeProfile } from "./launch-policy.js";
 import { exportWindowToPdf } from "./pdf-export.js";
 import { createElectronCredentialEncryption } from "./credential-encryption.js";
 import { registerIphoneMirrorIpc } from "./iphone-mirror-bridge.js";
 import { createRecruitmentBrowserHost } from "./recruitment-browser.js";
+
+const STRIPPED_RUNTIME_ENV_RE =
+  /^(?:NODE_OPTIONS|NODE_PATH|NODE_CHANNEL_FD|NODE_CHANNEL_SERIALIZATION_MODE|ESBUILD_BINARY_PATH|TSX_TSCONFIG_PATH|LD_PRELOAD|LD_LIBRARY_PATH|DYLD_.*)$/i;
+
+export function sanitizePackagedRuntimeEnv(sourceEnv: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const environment = { ...sourceEnv };
+  for (const key of Object.keys(environment)) {
+    if (STRIPPED_RUNTIME_ENV_RE.test(key)) delete environment[key];
+  }
+  return environment;
+}
 
 export function startPackagedApp() {
   const smoke = app.commandLine.hasSwitch("betterme-smoke-test");
@@ -33,6 +44,7 @@ export function startPackagedApp() {
   let opening: Promise<void> | undefined, quitting = false, stopped = false;
   const resources = path.join(process.resourcesPath, "runtime");
   const preloadPath = path.resolve(__dirname, "../preload/index.cjs");
+  const hudPreloadPath = path.resolve(__dirname, "../preload/hud.cjs");
   const trusted = (event: Electron.IpcMainInvokeEvent) => !!window && event.sender === window.webContents && event.senderFrame === window.webContents.mainFrame;
   ipcMain.handle("desktop:get-agent-info", event => {
     if (!trusted(event) || !ready) throw new Error("Workspace is not ready.");
@@ -51,7 +63,7 @@ export function startPackagedApp() {
     desktopCapturer,
     getWindow: () => window,
   });
-  const openOrToggleHud = () => { toggleStarHud(preloadPath); };
+  const openOrToggleHud = () => { toggleStarHud(hudPreloadPath); };
   let lastJobWatchNotice = 0;
   ipcMain.handle("desktop:notify-job-watch", event => {
     if (!trusted(event) || !Notification.isSupported() || Date.now() - lastJobWatchNotice < 10_000) return;
@@ -62,16 +74,19 @@ export function startPackagedApp() {
     notification.show();
   });
   ipcMain.handle("desktop:toggle-hud", event => { if (trusted(event) || isStarHudSender(event)) openOrToggleHud(); });
+  ipcMain.handle("hud:get-state", event => {
+    if (!isStarHudSender(event)) throw new Error("Untrusted HUD state request.");
+    return getStarHudState();
+  });
   ipcMain.handle("desktop:sync-hud", (event, payload: unknown) => {
     if (!trusted(event)) return false;
-    return syncStarHud(preloadPath, payload);
+    return syncStarHud(hudPreloadPath, payload);
   });
   nativeTheme.on("updated", () => window?.webContents.send("desktop:theme-changed", nativeTheme.shouldUseDarkColors ? "dark" : "light"));
 
   async function runtime() {
     trace("runtime-spawn");
-    const environment = { ...process.env };
-    for (const key of Object.keys(environment)) if (["NODE_OPTIONS", "NODE_PATH", "NODE_CHANNEL_FD", "NODE_CHANNEL_SERIALIZATION_MODE"].includes(key.toUpperCase())) delete environment[key];
+    const environment = sanitizePackagedRuntimeEnv(process.env);
     child = spawn(process.execPath, [path.join(app.getAppPath(), "dist/runtime/server.mjs")], {
       cwd: resources, env: { ...environment, ELECTRON_RUN_AS_NODE: "1", NODE_ENV: "production", BETTERME_DESKTOP_DATA: path.join(userData, "runtime"), BETTERME_DESKTOP_SMOKE: smoke ? "1" : "0", BETTERME_RECRUITMENT_WINDOW_TOKEN: recruitmentWindowToken }, stdio: ["ignore", "pipe", "pipe", "ipc"], windowsHide: true,
     });

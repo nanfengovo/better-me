@@ -1,5 +1,6 @@
-import { z } from "zod";
+import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
+import { z } from "zod";
 import {
   AtlasDatasetSchema, CanonicalJobSchema, CompanySchema, JobLocationSchema, CompensationSchema, RevisionSchema, SourceDefinitionSchema, SourceListingSchema, SourceObservationSchema, JdSnapshotSchema,
   EntityIdSchema, createJobQueryService, createJobsSearchTool, createToolRegistry, defineTool, isImmutableToolOutput, normalizeSearchText, stripUndefinedProperties, ToolError,
@@ -17,7 +18,7 @@ import {
   type SourceAdapter, type SourcePage, type SourceTransport, type CareerWebSearchProvider,
 } from "@better-me/source-adapters";
 import { RepositoryError, type JobRepository } from "./repository.js";
-import { DiscoveryLeadSchema, ImportReceiptSchema, SyncRunSchema, type PublicRunSummary } from "./repository-schema.js";
+import { DEFAULT_OWNER_ID, DiscoveryLeadSchema, ImportReceiptSchema, SyncRunSchema, resolveOwnerId, type PublicRunSummary } from "./repository-schema.js";
 import { projectSourcePage, sourceProjectionSelection } from "./projection.js";
 import { createBackgroundJobWatch } from "./background-job-watch.js";
 import { createOfficialJobDiscoveryTools } from "./official-job-discovery.js";
@@ -146,10 +147,13 @@ export function createJobApplication(options: JobApplicationOptions) {
   const addressEnrichmentTool = createAddressEnrichmentTool(repository, { canReadOfficialSource: source => {
     try { sources.resolve(source, "list-jobs", "local-service"); return true; } catch { return false; }
   } });
-  const searchTool = createJobsSearchTool(query, async (input, context, snapshot) => ({ now: now(),
+  type SearchOptionsResolver = NonNullable<Parameters<typeof createJobsSearchTool>[1]>;
+  const resolveSearchOptions: SearchOptionsResolver = async (input, context, snapshot) => ({
+    now: now(),
     ...(options.resolveQueryOptions ? await options.resolveQueryOptions(context) : {}),
     ...(input.mapCityReferences ? { mapReferences: await projectAllCityMapReferences(snapshot, mapReferenceProvider, context) } : {}),
-  }));
+  });
+  const searchTool = createJobsSearchTool(query, resolveSearchOptions);
   const detailTransport = options.officialJobDetailTransport ?? createControlledSourceTransport({ allowFakeIp: false, timeoutMs: 5000 });
   const jobWatch = options.backgroundEnrichment !== false && options.jobWatchDatabasePath ? createBackgroundJobWatch({
     databasePath: options.jobWatchDatabasePath, repository, transport, detailTransport, searchProvider: options.careerWebSearchProvider,
@@ -157,7 +161,7 @@ export function createJobApplication(options: JobApplicationOptions) {
   const definitions: ToolDefinition<any, any>[] = [
     ...(jobWatch?.definitions ?? []).map(definition => ({ ...definition, execute: (input: any, context: ToolHandlerContext) => guarded(async () => (definition.execute as (input: any, context: ToolHandlerContext) => any)(input, context)) })),
     defineTool({ name: "jobs.browse", version: 1, description: "读取不含JD正文与历史原文的浏览投影；不是完整备份。", effect: "read-index", inputSchema: BrowseRequestSchema, outputSchema: BrowseResponseSchema,
-      execute: (input, context) => guarded(async () => { context.throwIfCancelled(); return browse.read(input); }) }),
+      execute: (input, context) => guarded(async () => { context.throwIfCancelled(); return browse.read(input, { actorScope: context.actorScope }); }) }),
     defineTool({ name: "jobs.browse-query", version: 1, description: "在已捕获完整索引上查询全量统计/地图与当前页，不触发采集。", effect: "read-index", inputSchema: BrowseQuerySchema, outputSchema: BrowseQueryResultSchema,
       execute: (input, context) => guarded(() => browse.query(input, context)) }),
     defineTool({ name: "jobs.browse-penetration", version: 1, description: "在同一完整索引上执行正文关键词规则，返回岗位ID，不调用模型。", effect: "read-index", inputSchema: BrowsePenetrationSchema, outputSchema: BrowsePenetrationResultSchema,
@@ -193,7 +197,12 @@ export function createJobApplication(options: JobApplicationOptions) {
       execute: (input: any, context: ToolHandlerContext) => guarded(async () => definition.execute(input, context)) })),
     ...createCompanyControllerTools(repository).map(definition => ({ ...definition, execute: (input: any, context: ToolHandlerContext) => guarded(async () => definition.execute(input, context)) })),
     ...createCompensationAuditTools(repository).map(definition => ({ ...definition, execute: (input: any, context: ToolHandlerContext) => guarded(async () => definition.execute(input, context)) })),
-    defineTool({ ...searchTool, execute: (input, context) => guarded(async () => searchTool.execute(input, context)) }),
+    defineTool({ ...searchTool, execute: (input, context) => guarded(async () => {
+      if (resolveOwnerId(context.actorScope) === DEFAULT_OWNER_ID) return searchTool.execute(input, context);
+      const scopedQuery = createJobQueryService({ readSnapshot: () => repository.readSnapshot({ actorScope: context.actorScope }) });
+      const scopedSearch = createJobsSearchTool(scopedQuery, resolveSearchOptions);
+      return scopedSearch.execute(input, context);
+    }) }),
     defineTool({ ...mapReferenceTool, execute: (input, context) => guarded(async () => mapReferenceTool.execute(input, context)) }),
     defineTool({ ...geocodingTool, execute: (input, context) => guarded(async () => {
       context.throwIfCancelled();
@@ -408,7 +417,7 @@ export function createJobApplication(options: JobApplicationOptions) {
     defineTool({ name: "jobs.import-public", version: 1, description: "只导入公共白名单快照；私人绑定与投递材料应留在浏览器。", effect: "local-write", inputSchema: z.object({ dataset: AtlasDatasetSchema, expectedRevision: z.number().int().nonnegative().optional() }).strict(), outputSchema: ImportReceiptSchema,
       execute: (input, context) => guarded(async () => { context.throwIfCancelled(); return repository.importSnapshot(input.dataset, { expectedRevision: input.expectedRevision, actorScope: context.actorScope, idempotencyKey: key(context) }); }),
     }),
-    defineTool({ name: "jobs.export-public", version: 1, description: "导出公共岗位快照，不包含浏览器简历、投递记录或服务凭据。", effect: "read-index", inputSchema: emptyInput, outputSchema: AtlasDatasetSchema, execute: () => guarded(() => repository.readSnapshot()) }),
+    defineTool({ name: "jobs.export-public", version: 1, description: "导出公共岗位快照，不包含浏览器简历、投递记录或服务凭据。", effect: "read-index", inputSchema: emptyInput, outputSchema: AtlasDatasetSchema, execute: (_input, context) => guarded(() => repository.readSnapshot({ actorScope: context.actorScope })) }),
     defineTool({ name: "jobs.sync-public", version: 1, description: "按已提交版本同步公共岗位增量；首次连接或版本断档时返回同版本公共快照。", effect: "read-index", inputSchema: DatasetSyncRequestSchema, outputSchema: DatasetSyncResponseSchema, execute: input => guarded(() => repository.syncSnapshot(input)) }),
     defineTool({ name: "jobs.sync-pages", version: 1, description: "同步公共增量；缺少基线时仅返回分页指引，不构造整库快照。", effect: "read-index", inputSchema: DatasetSyncRequestSchema, outputSchema: DatasetSyncResponseSchema, execute: input => guarded(() => repository.syncSnapshot(input, true)) }),
     defineTool({ name: "jobs.baseline-page", version: 1, description: "分批读取同一只读版本的公共基线，不锁住采集写入。", effect: "read-index", inputSchema: BaselineRequestSchema, outputSchema: BaselineResponseSchema,
@@ -417,17 +426,18 @@ export function createJobApplication(options: JobApplicationOptions) {
       execute: (input, context) => guarded(() => repository.closeBaselineSession(input.session, context.actorScope)) }),
     defineTool({ name: "jobs.read-detail", version: 1, description: "返回同一索引版本中的岗位、结构化地点、薪资分项、全部来源、观察和不可变JD快照，保留多源差异。", effect: "read-index", inputSchema: z.object({ jobId: EntityIdSchema }).strict(),
       outputSchema: z.object({ snapshotRevision: RevisionSchema, job: CanonicalJobSchema, company: CompanySchema, locations: z.array(JobLocationSchema), compensations: z.array(CompensationSchema), listings: z.array(SourceListingSchema), observations: z.array(SourceObservationSchema), snapshots: z.array(JdSnapshotSchema), sources: z.array(SourceDefinitionSchema) }).strict(),
-      execute: (input) => guarded(async () => {
+      execute: (input, context) => guarded(async () => {
+        const ownerFilter = { actorScope: context.actorScope };
         if (typeof repository.readJobDetail === "function") {
-          const detail = await repository.readJobDetail(input.jobId);
+          const detail = await repository.readJobDetail(input.jobId, ownerFilter);
           if (detail !== "fallback") {
             if (!detail) throw new ToolError("invalid-input");
             return detail;
           }
         }
-        const snapshot = await repository.readSnapshot();
+        const snapshot = await repository.readSnapshot(ownerFilter);
         // Resolve against the captured snapshot so a concurrent merge/revoke cannot mix IDs and rows.
-        const resolved = await repository.resolveJobId(input.jobId, { atRevision: snapshot.revision });
+        const resolved = await repository.resolveJobId(input.jobId, { atRevision: snapshot.revision, ...ownerFilter });
         const job = snapshot.jobs.find((job) => job.id === resolved?.canonicalJobId); if (!job) throw new ToolError("invalid-input");
         const locationIds = new Set(job.locationIds), compensationIds = new Set(job.compensationIds);
         const listings = snapshot.listings.filter((listing) => job.listingIds.includes(listing.id));
@@ -455,4 +465,3 @@ export function createJobApplication(options: JobApplicationOptions) {
     while (pending.size) await Promise.allSettled([...pending]);
   } };
 }
-import { createHash } from "node:crypto";

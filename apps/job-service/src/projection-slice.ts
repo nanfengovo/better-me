@@ -1,6 +1,7 @@
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 import type { AtlasDataset, MergeDecision, LocationConfirmationDecision, OfficeAddressDecision } from "@better-me/opportunities";
 import { DATASET_TABLES, type DatasetTable } from "./dataset-tables.js";
+import { DEFAULT_OWNER_ID, resolveOwnerId, type OwnerScopedTable } from "./repository-schema.js";
 
 export type ProjectionSelection = Partial<Record<DatasetTable, readonly string[]>>;
 type Row = Record<string, unknown>;
@@ -8,7 +9,11 @@ const nativePrepare = DatabaseSync.prototype.prepare;
 const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
 
 /** Transaction-local dependency closure. No whole-library cache or second source of truth. */
-export function createProjectionSlice(db: DatabaseSync, validate: (input: unknown) => AtlasDataset) {
+export function createProjectionSlice(
+  db: DatabaseSync,
+  validate: (input: unknown) => AtlasDataset,
+  hasOwnerId?: ReadonlyMap<OwnerScopedTable, boolean>,
+) {
   const cachedStatements = new Map<string, StatementSync>();
   const statement = (sql: string): StatementSync => {
     if (db.prepare !== nativePrepare) return db.prepare(sql);
@@ -19,8 +24,11 @@ export function createProjectionSlice(db: DatabaseSync, validate: (input: unknow
     }
     return value;
   };
+  const ownerColumnReady = (table: OwnerScopedTable) => hasOwnerId?.get(table) ?? true;
   return {
-    read(options: { incoming?: AtlasDataset; seeds?: ProjectionSelection; companyContext?: boolean; listingHistory?: boolean } = {}) {
+    read(options: { incoming?: AtlasDataset; seeds?: ProjectionSelection; companyContext?: boolean; listingHistory?: boolean; ownerId?: string } = {}) {
+      const ownerId = options.ownerId ?? DEFAULT_OWNER_ID;
+      const isLocalOwner = ownerId === DEFAULT_OWNER_ID;
       const stored = new Map(DATASET_TABLES.map(table => [table, new Map<string, Row>()]));
       const origins = new Map<string, Row>(), sourceLocations = new Map<string, Row>();
       const requested = new Set<string>(), queue: [DatasetTable, string][] = [];
@@ -81,33 +89,64 @@ export function createProjectionSlice(db: DatabaseSync, validate: (input: unknow
         if (table === "jobs") {
           const origin = doc("base_jobs", id);
           if (origin) { origins.set(id, origin); references(origin); }
-          const alias = statement("SELECT canonical_job_id FROM job_aliases WHERE job_id=?").get(id) as { canonical_job_id: string } | undefined;
-          if (alias) {
-            request("jobs", alias.canonical_job_id);
-            requestJobs("SELECT job_id FROM job_aliases WHERE canonical_job_id=?", alias.canonical_job_id);
+          if (isLocalOwner) {
+            const alias = statement("SELECT canonical_job_id FROM job_aliases WHERE job_id=?").get(id) as { canonical_job_id: string } | undefined;
+            if (alias) {
+              request("jobs", alias.canonical_job_id);
+              requestJobs("SELECT job_id FROM job_aliases WHERE canonical_job_id=?", alias.canonical_job_id);
+            }
           }
           if (options.companyContext && origin && typeof origin.companyId === "string") {
             companyRoots.add(origin.companyId);
             requestJobs("SELECT job_id FROM base_job_dependencies WHERE kind='company' AND entity_id=?", origin.companyId);
           }
-          const entries = statement("SELECT document FROM merge_decisions WHERE json_extract(document,'$.targetJobId')=?1 OR json_extract(document,'$.sourceJobId')=?1 OR json_extract(document,'$.leftJobId')=?1 OR json_extract(document,'$.rightJobId')=?1 ORDER BY revision").all(id) as { document: string }[];
+          const entries = (ownerColumnReady("merge_decisions")
+            ? statement("SELECT document FROM merge_decisions WHERE owner_id=?1 AND (json_extract(document,'$.targetJobId')=?2 OR json_extract(document,'$.sourceJobId')=?2 OR json_extract(document,'$.leftJobId')=?2 OR json_extract(document,'$.rightJobId')=?2) ORDER BY revision").all(ownerId, id)
+            : statement("SELECT document FROM merge_decisions WHERE json_extract(document,'$.targetJobId')=?1 OR json_extract(document,'$.sourceJobId')=?1 OR json_extract(document,'$.leftJobId')=?1 OR json_extract(document,'$.rightJobId')=?1 ORDER BY revision").all(id)) as { document: string }[];
           for (const row of entries) {
-            const entry = JSON.parse(row.document) as MergeDecision; mergeEntries.set(entry.id, entry);
-            const revocations = statement("SELECT document FROM merge_decisions WHERE json_extract(document,'$.targetDecisionId')=? ORDER BY revision").all(entry.id) as { document: string }[];
-            for (const revoked of revocations) { const item = JSON.parse(revoked.document) as MergeDecision; mergeEntries.set(item.id, item); }
+            const entry = JSON.parse(row.document) as MergeDecision;
+            if (!ownerColumnReady("merge_decisions") && resolveOwnerId(entry.actorScope) !== ownerId) continue;
+            mergeEntries.set(entry.id, entry);
+            const rawRevocations = (ownerColumnReady("merge_decisions")
+              ? statement("SELECT document FROM merge_decisions WHERE owner_id=?1 AND json_extract(document,'$.targetDecisionId')=?2 ORDER BY revision").all(ownerId, entry.id)
+              : statement("SELECT document FROM merge_decisions WHERE json_extract(document,'$.targetDecisionId')=? ORDER BY revision").all(entry.id)) as { document: string }[];
+            const revocations: MergeDecision[] = [];
+            for (const revoked of rawRevocations) {
+              const item = JSON.parse(revoked.document) as MergeDecision;
+              if (!ownerColumnReady("merge_decisions") && resolveOwnerId(item.actorScope) !== ownerId) continue;
+              mergeEntries.set(item.id, item);
+              revocations.push(item);
+            }
             if (entry.kind === "merge" && !revocations.length) { request("jobs", entry.targetJobId); request("jobs", entry.sourceJobId); }
           }
         } else if (table === "locations") {
           const origin = doc("base_locations", id);
           if (origin) { sourceLocations.set(id, origin); references(origin); }
           requestJobs("SELECT job_id FROM base_job_dependencies WHERE kind='location' AND entity_id=?", id);
-          for (const row of statement("SELECT document FROM location_decisions WHERE json_extract(document,'$.locationId')=? ORDER BY revision").all(id) as { document: string }[]) {
-            const entry = JSON.parse(row.document) as LocationConfirmationDecision; locationEntries.set(entry.id, entry); decisionRefs(entry);
+          const locRows = (ownerColumnReady("location_decisions")
+            ? statement("SELECT document FROM location_decisions WHERE owner_id=?1 AND json_extract(document,'$.locationId')=?2 ORDER BY revision").all(ownerId, id)
+            : statement("SELECT document FROM location_decisions WHERE json_extract(document,'$.locationId')=? ORDER BY revision").all(id)) as { document: string }[];
+          for (const row of locRows) {
+            const entry = JSON.parse(row.document) as LocationConfirmationDecision;
+            if (!ownerColumnReady("location_decisions") && resolveOwnerId(entry.actorScope) !== ownerId) continue;
+            locationEntries.set(entry.id, entry); decisionRefs(entry);
           }
-          for (const row of statement("SELECT document FROM office_decisions WHERE json_extract(document,'$.locationId')=? ORDER BY revision").all(id) as { document: string }[]) {
-            const entry = JSON.parse(row.document) as OfficeAddressDecision; officeEntries.set(entry.id, entry); decisionRefs(entry);
-            if (entry.kind === "confirm") for (const invalidation of statement("SELECT document FROM office_decisions WHERE json_extract(document,'$.kind')='invalidate' AND EXISTS (SELECT 1 FROM json_each(document,'$.targetDecisionIds') WHERE value=?) ORDER BY revision").all(entry.id) as { document: string }[]) {
-              const item = JSON.parse(invalidation.document) as OfficeAddressDecision; officeEntries.set(item.id, item);
+          const offRows = (ownerColumnReady("office_decisions")
+            ? statement("SELECT document FROM office_decisions WHERE owner_id=?1 AND json_extract(document,'$.locationId')=?2 ORDER BY revision").all(ownerId, id)
+            : statement("SELECT document FROM office_decisions WHERE json_extract(document,'$.locationId')=? ORDER BY revision").all(id)) as { document: string }[];
+          for (const row of offRows) {
+            const entry = JSON.parse(row.document) as OfficeAddressDecision;
+            if (!ownerColumnReady("office_decisions") && resolveOwnerId(entry.actorScope) !== ownerId) continue;
+            officeEntries.set(entry.id, entry); decisionRefs(entry);
+            if (entry.kind === "confirm") {
+              const invalidations = (ownerColumnReady("office_decisions")
+                ? statement("SELECT document FROM office_decisions WHERE owner_id=?1 AND json_extract(document,'$.kind')='invalidate' AND EXISTS (SELECT 1 FROM json_each(document,'$.targetDecisionIds') WHERE value=?2) ORDER BY revision").all(ownerId, entry.id)
+                : statement("SELECT document FROM office_decisions WHERE json_extract(document,'$.kind')='invalidate' AND EXISTS (SELECT 1 FROM json_each(document,'$.targetDecisionIds') WHERE value=?) ORDER BY revision").all(entry.id)) as { document: string }[];
+              for (const invalidation of invalidations) {
+                const item = JSON.parse(invalidation.document) as OfficeAddressDecision;
+                if (!ownerColumnReady("office_decisions") && resolveOwnerId(item.actorScope) !== ownerId) continue;
+                officeEntries.set(item.id, item);
+              }
             }
           }
         } else if (table === "companies" && companyRoots.has(id)) {

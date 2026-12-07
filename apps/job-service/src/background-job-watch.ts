@@ -96,6 +96,7 @@ type Options = {
   transport: SourceTransport;
   detailTransport: SourceTransport;
   searchProvider?: CareerWebSearchProvider;
+  enableWebSearch?: boolean;
   now?: () => number;
   seed?: typeof discoverAcrossSources;
   expand?: typeof expandWebJobDiscovery;
@@ -107,7 +108,8 @@ type Options = {
 /** Durable public research and availability evidence for already indexed jobs. */
 export function createBackgroundJobWatch(options: Options) {
   const now = options.now ?? Date.now;
-  const provider = options.searchProvider ?? createCareerWebSearchProvider({ provider: "duckduckgo-html" });
+  const provider = options.searchProvider
+    ?? (options.enableWebSearch === true ? createCareerWebSearchProvider({ provider: "duckduckgo-html" }) : undefined);
   const seed = options.seed ?? discoverAcrossSources;
   const expand = options.expand ?? expandWebJobDiscovery;
   if (options.databasePath !== ":memory:") {

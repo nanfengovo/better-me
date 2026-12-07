@@ -34,15 +34,17 @@ export interface StarHudSyncPayload {
   close?: boolean;
 }
 
-let hudWindow: BrowserWindow | null = null;
-let hudDirty = false;
-let hudReadyShown = false;
-let syncedState: {
+export interface StarHudState {
   cards: StarHudCard[];
   activeCardId: string;
   lang: "zh" | "en";
   cueOnly: boolean;
-} = {
+}
+
+let hudWindow: BrowserWindow | null = null;
+let hudDirty = false;
+let hudReadyShown = false;
+let syncedState: StarHudState = {
   cards: [],
   activeCardId: "",
   lang: "zh",
@@ -53,7 +55,14 @@ export function isStarHudWindowCreated(): boolean {
   return Boolean(hudWindow && !hudWindow.isDestroyed());
 }
 
-export function getStarHudStateSnapshot(): Readonly<typeof syncedState> & { windowCreated: boolean; dirtyWhenHidden: boolean } {
+export function getStarHudState(): StarHudState {
+  return {
+    ...syncedState,
+    cards: [...syncedState.cards],
+  };
+}
+
+export function getStarHudStateSnapshot(): Readonly<StarHudState> & { windowCreated: boolean; dirtyWhenHidden: boolean } {
   return {
     ...syncedState,
     cards: [...syncedState.cards],
@@ -119,19 +128,13 @@ export function sanitizeStarHudPayload(raw: unknown): StarHudSyncPayload | null 
   };
 }
 
-function buildHudHtml(): string {
-  const safeJson = JSON.stringify(syncedState)
-    .replace(/</g, "\\u003c")
-    .replace(/>/g, "\\u003e")
-    .replace(/&/g, "\\u0026")
-    .replace(/\u2028/g, "\\u2028")
-    .replace(/\u2029/g, "\\u2029");
-
+/** Static, script-free HUD document; all DOM rendering and IPC happen inside isolated preload/hud.cjs. */
+export function buildHudHtml(): string {
   return `<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline';">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'none'; style-src 'unsafe-inline';">
 <style>
   :root {
     --hud-alpha: 0.9;
@@ -184,99 +187,6 @@ function buildHudHtml(): string {
     </div>
     <div id="body" class="content"></div>
   </div>
-  <script id="hud-seed" type="application/json">${safeJson}</script>
-  <script>
-    const state = JSON.parse(document.getElementById('hud-seed').textContent || '{}');
-    let cards = Array.isArray(state.cards) ? state.cards : [];
-    let activeCardId = state.activeCardId || (cards[0] && cards[0].id) || '';
-    let lang = state.lang === 'en' ? 'en' : 'zh';
-    let cueOnly = Boolean(state.cueOnly);
-    let tab = 'S';
-
-    function el(tag, cls, text) {
-      const node = document.createElement(tag);
-      if (cls) node.className = cls;
-      if (text !== undefined) node.textContent = text;
-      return node;
-    }
-
-    function render() {
-      const pillsEl = document.getElementById('pills');
-      const tabsEl = document.getElementById('tabs');
-      const bodyEl = document.getElementById('body');
-      const btnLang = document.getElementById('btnLang');
-      const btnCue = document.getElementById('btnCue');
-      btnLang.textContent = lang === 'en' ? 'EN' : '中文';
-      btnLang.classList.toggle('on', lang === 'en');
-      btnCue.textContent = cueOnly ? '关键词' : '全文';
-      btnCue.classList.toggle('on', cueOnly);
-
-      pillsEl.replaceChildren();
-      tabsEl.replaceChildren();
-      bodyEl.replaceChildren();
-
-      const cur = cards.find(c => c.id === activeCardId) || cards[0] || null;
-      if (!cur) {
-        const b = el('b', '', '请先在工作台勾选并同步真实 FactBase 提词卡片');
-        const p = el('p', '', '在「自动化工坊 -> #20 沙箱应用工坊 -> STAR 实时面试提词器」中勾选真实项目经历，点击「同步至浮动 HUD」即可在此多屏置顶展示。本窗口绝不预置任何虚构故事或指标。');
-        p.style.marginTop = '6px';
-        p.style.color = '#94a3b8';
-        bodyEl.append(b, p);
-        return;
-      }
-
-      cards.forEach((c, idx) => {
-        const b = el('button', 'ctrl-btn' + (c.id === cur.id ? ' on' : ''), '#' + (idx + 1) + ' ' + (lang === 'en' ? (c.projectEn || c.orgEn) : (c.projectZh || c.orgZh)).slice(0, 12));
-        b.type = 'button';
-        b.onclick = () => { activeCardId = c.id; render(); };
-        pillsEl.append(b);
-      });
-
-      ['S', 'T', 'A', 'R'].forEach(k => {
-        const tBtn = el('button', 'tab-btn' + (tab === k ? ' active' : ''), k);
-        tBtn.type = 'button';
-        tBtn.onclick = () => { tab = k; render(); };
-        tabsEl.append(tBtn);
-      });
-
-      const isEn = lang === 'en';
-      const meta = el('div', 'meta', (isEn ? (cur.orgEn + ' · ' + cur.roleEn) : (cur.orgZh + ' · ' + cur.roleZh)) + ' (' + cur.period + ') · ' + (isEn ? cur.ownershipLabelEn : cur.ownershipLabelZh));
-      bodyEl.append(meta);
-
-      const lines = tab === 'S' ? [isEn ? cur.situationEn : cur.situationZh]
-        : tab === 'T' ? [isEn ? cur.taskEn : cur.taskZh]
-        : tab === 'A' ? (isEn ? cur.actionsEn : cur.actionsZh)
-        : (isEn ? cur.resultsEn : cur.resultsZh);
-
-      if (cueOnly) {
-        const wrap = el('div', 'kw-wrap');
-        const kws = isEn ? cur.keywordsEn : cur.keywordsZh;
-        (kws.length ? kws : ['FactBase']).forEach(kw => wrap.append(el('span', 'kw', kw)));
-        bodyEl.append(wrap);
-        if (lines[0]) bodyEl.append(el('div', 'meta', '▸ ' + String(lines[0]).slice(0, 88)));
-      } else {
-        const ul = el('ul', 'list');
-        lines.forEach(line => ul.append(el('li', '', line)));
-        bodyEl.append(ul);
-      }
-
-      const defBox = el('div', 'defense-box');
-      defBox.append(el('div', 'defense-title', isEn ? '🛡 Verified Follow-up Defense' : '🛡 已核实追问与边界防线'));
-      (isEn ? cur.defensesEn : cur.defensesZh).forEach(d => defBox.append(el('div', 'defense-item', '• ' + d)));
-      bodyEl.append(defBox);
-    }
-
-    document.getElementById('btnLang').onclick = () => { lang = lang === 'zh' ? 'en' : 'zh'; render(); };
-    document.getElementById('btnCue').onclick = () => { cueOnly = !cueOnly; render(); };
-    document.getElementById('btnClose').onclick = () => {
-      if (window.desktopApi && window.desktopApi.toggleStarPrompterHud) window.desktopApi.toggleStarPrompterHud();
-      else window.close();
-    };
-    document.getElementById('alphaRange').oninput = (e) => {
-      document.documentElement.style.setProperty('--hud-alpha', String((Number(e.target.value) || 90) / 100));
-    };
-    render();
-  </script>
 </body>
 </html>`;
 }
@@ -312,12 +222,17 @@ function showHudFlickerFree(win: BrowserWindow): void {
   fallback?.unref?.();
 }
 
-function loadHudContent(win: BrowserWindow): void {
+function pushHudState(win: BrowserWindow): void {
+  hudDirty = false;
+  win.webContents?.send?.("hud:state", getStarHudState());
+}
+
+function loadHudDocument(win: BrowserWindow): void {
   hudDirty = false;
   void win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(buildHudHtml())}`);
 }
 
-function ensureHudWindow(preloadPath: string): { win: BrowserWindow; created: boolean } {
+function ensureHudWindow(hudPreloadPath: string): { win: BrowserWindow; created: boolean } {
   if (hudWindow && !hudWindow.isDestroyed()) {
     return { win: hudWindow, created: false };
   }
@@ -335,7 +250,7 @@ function ensureHudWindow(preloadPath: string): { win: BrowserWindow; created: bo
     hasShadow: true,
     resizable: true,
     webPreferences: {
-      preload: preloadPath,
+      preload: hudPreloadPath,
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
@@ -346,6 +261,12 @@ function ensureHudWindow(preloadPath: string): { win: BrowserWindow; created: bo
   });
   hudWindow.setAlwaysOnTop?.(true, "floating", 1);
   hudWindow.setVisibleOnAllWorkspaces?.(true, { visibleOnFullScreen: true });
+  hudWindow.webContents?.setWindowOpenHandler?.(() => ({ action: "deny" }));
+  hudWindow.webContents?.on?.("will-navigate", (event) => { event.preventDefault(); });
+  hudWindow.webContents?.on?.("will-attach-webview", (event) => { event.preventDefault(); });
+  hudWindow.webContents?.on?.("did-finish-load", () => {
+    if (hudWindow && !hudWindow.isDestroyed()) pushHudState(hudWindow);
+  });
   hudWindow.on("hide", () => {
     hudWindow?.webContents?.setBackgroundThrottling?.(true);
   });
@@ -354,11 +275,11 @@ function ensureHudWindow(preloadPath: string): { win: BrowserWindow; created: bo
     hudDirty = false;
     hudReadyShown = false;
   });
-  loadHudContent(hudWindow);
+  loadHudDocument(hudWindow);
   return { win: hudWindow, created: true };
 }
 
-export function toggleStarHud(preloadPath: string): BrowserWindow {
+export function toggleStarHud(hudPreloadPath: string): BrowserWindow {
   if (hudWindow && !hudWindow.isDestroyed()) {
     if (hudWindow.isVisible()) {
       hudWindow.webContents?.setBackgroundThrottling?.(true);
@@ -366,17 +287,17 @@ export function toggleStarHud(preloadPath: string): BrowserWindow {
       return hudWindow;
     }
     if (hudDirty) {
-      loadHudContent(hudWindow);
+      pushHudState(hudWindow);
     }
     showHudFlickerFree(hudWindow);
     return hudWindow;
   }
-  const { win } = ensureHudWindow(preloadPath);
+  const { win } = ensureHudWindow(hudPreloadPath);
   showHudFlickerFree(win);
   return win;
 }
 
-export function syncStarHud(preloadPath: string, rawPayload: unknown): boolean {
+export function syncStarHud(hudPreloadPath: string, rawPayload: unknown): boolean {
   const clean = sanitizeStarHudPayload(rawPayload);
   if (!clean) return false;
   if (clean.close) {
@@ -392,17 +313,17 @@ export function syncStarHud(preloadPath: string, rawPayload: unknown): boolean {
   if (clean.open === false) {
     if (hudWindow && !hudWindow.isDestroyed()) {
       if (hudWindow.isVisible()) {
-        loadHudContent(hudWindow);
+        pushHudState(hudWindow);
       } else {
-        // Defer reloading hidden HUD DOM until next show so background renderer stays idle.
+        // Defer pushing hidden HUD updates until next show so background renderer stays idle.
         hudDirty = true;
       }
     }
     return true;
   }
-  const { win, created } = ensureHudWindow(preloadPath);
+  const { win, created } = ensureHudWindow(hudPreloadPath);
   if (!created) {
-    loadHudContent(win);
+    pushHudState(win);
   }
   showHudFlickerFree(win);
   return true;

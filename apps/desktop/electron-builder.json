@@ -2,7 +2,7 @@
   "appId": "io.github.nanfengovo.betterme",
   "productName": "BetterMe",
   "asar": true,
-  "asarUnpack": ["**/*.node", "**/esbuild/**", "**/@esbuild/**", "src/native/iphone-mirror-helper.swift"],
+  "asarUnpack": ["**/*.node", "**/esbuild/**", "**/@esbuild/**", "dist/native/iphone-mirror-helper", "src/native/iphone-mirror-helper.swift"],
   "files": ["dist/**", "resources/icon.png", "package.json", "src/native/iphone-mirror-helper.swift"],
   "forceCodeSigning": false,
   "npmRebuild": false,

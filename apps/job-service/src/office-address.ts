@@ -22,7 +22,8 @@ export function createOfficeAddressTools(repository: JobRepository, provider?: O
       inputSchema: OfficeAddressCandidatesInputSchema, outputSchema: OfficeAddressCandidatesResultSchema,
       execute: async (input, context) => {
         context.throwIfCancelled();
-        const target = await repository.readOfficeAddressTarget(input);
+        const ownerFilter = { actorScope: context.actorScope };
+        const target = await repository.readOfficeAddressTarget(input, ownerFilter);
         if (!input.query || !provider) return { ...target, configured: Boolean(provider), status: input.query ? "not-configured" as const : "manual-available" as const, candidates: [],
           warnings: [input.query && !provider ? "尚未配置地址查询provider，可手工填写来源确实披露的街址、WGS84坐标和出处核对。" : "来源原文保留不变；可核对街址与WGS84坐标，或明确输入地址查询。"] };
         const candidates = (await provider.search({ query: input.query, location: target.sourceLocation,
@@ -31,13 +32,13 @@ export function createOfficeAddressTools(repository: JobRepository, provider?: O
         context.throwIfCancelled();
         if (candidates.length > 20 || candidates.some(candidate => candidate.providerId !== provider.providerId)) throw new ToolError("source-changed");
         // A slow provider response cannot be applied to a new source/admin snapshot.
-        await repository.readOfficeAddressTarget(input);
+        await repository.readOfficeAddressTarget(input, ownerFilter);
         return { ...target, configured: true, status: candidates.length ? "candidates" as const : "no-address-match" as const, candidates,
           warnings: ["地址provider候选仅供参考。请核对岗位原文与办公地点关联；保存仍是本人确认，不代表provider或雇主认证。"] };
       } }),
     defineTool({ name: "locations.preview-office-confirmation", version: 1, effect: "read-index", description: "预览具体街址与本人核对的WGS84位置，不写入，不将城市中心当办公室。",
       inputSchema: PreviewOfficeConfirmationInputSchema, outputSchema: OfficeAddressPreviewSchema,
-      execute: (input, context) => { context.throwIfCancelled(); return repository.previewOfficeConfirmation(input); } }),
+      execute: (input, context) => { context.throwIfCancelled(); return repository.previewOfficeConfirmation(input, { actorScope: context.actorScope }); } }),
     defineTool({ name: "locations.confirm-office-address", version: 1, effect: "local-write", description: "本人明确核对后保存可撤销办公地址位置；来源及地区变化会使旧确认失效，仍标待核实。",
       inputSchema: ConfirmOfficeAddressInputSchema, outputSchema: OfficeAddressReceiptSchema,
       recoverInterrupted: (input, context) => repository.findOfficeAddressReceipt("locations.confirm-office-address", input, writeOptions(context, input.expectedRevision)),

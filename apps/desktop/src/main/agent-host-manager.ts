@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { app } from "electron";
@@ -25,7 +26,7 @@ export class AgentHostManager {
       if (qa.externalOnly !== true) throw new Error("desktop_qa_configuration_invalid");
     }
     this.port = qa?.port ?? 5179;
-    this.token = qa?.token ?? "better-me-agent-token";
+    this.token = qa?.token ?? (process.env.BETTERME_AGENT_TOKEN?.trim() || randomBytes(32).toString("base64url"));
     this.endpoint = qa?.endpoint ?? "http://127.0.0.1:5179";
     this.externalOnly = qa?.externalOnly === true;
   }

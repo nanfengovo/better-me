@@ -1,4 +1,4 @@
-import { MapReferencesInputSchema, MapReferencesResultSchema, MapReferenceProjectionSchema, ToolError, defineTool, fingerprintMapReferenceLocation, mergeMapReferences,
+import { MapReferencesInputSchema, MapReferencesResultSchema, MapReferenceProjectionSchema, ToolError, defineTool, fingerprintMapReferenceLocation, isValidatedAtlasSnapshot, markImmutableToolOutput, mergeMapReferences,
   type AtlasDataset, type MapReferencesResult, type ToolHandlerContext } from "@better-me/opportunities";
 import { GeocodingProviderError, type MapReferenceProvider } from "@better-me/source-adapters";
 import type { JobRepository } from "./repository.js";
@@ -24,12 +24,24 @@ export async function projectLocationMapReferences(
     const byId = new Map(locations.map(location => [location.id, location]));
     if (projection.providerId !== provider.providerId || projection.references.length + projection.unresolved.length !== locations.length
       || [...projection.references, ...projection.unresolved].some(row => !byId.has(row.locationId))) throw new ToolError("invalid-output");
-    for (const reference of projection.references) {
-      const location = byId.get(reference.locationId)!;
-      if (location.kind === "remote-region" || location.coordinates || location.verification === "conflicting"
-        || location.countryCode !== reference.countryCode || location.city !== reference.city
-        || await fingerprintMapReferenceLocation(location) !== reference.locationFingerprint) throw new ToolError("invalid-output");
-      context.throwIfCancelled();
+    const fingerprints = await Promise.all(
+      projection.references.map(async reference => {
+        const location = byId.get(reference.locationId)!;
+        if (
+          location.kind === "remote-region" ||
+          location.coordinates ||
+          location.verification === "conflicting" ||
+          location.countryCode !== reference.countryCode ||
+          location.city !== reference.city
+        ) {
+          throw new ToolError("invalid-output");
+        }
+        return [reference.locationFingerprint, await fingerprintMapReferenceLocation(location)] as const;
+      }),
+    );
+    context.throwIfCancelled();
+    for (const [expectedFp, actualFp] of fingerprints) {
+      if (actualFp !== expectedFp) throw new ToolError("invalid-output");
     }
     return MapReferencesResultSchema.parse({ schemaVersion: 1, snapshotRevision: snapshot.revision, ...projection,
       totalLocations: selected.length, processedLocations: locations.length, truncated: selected.length > locations.length });
@@ -70,6 +82,7 @@ export function createLocationMapReferencesTool(
   provider: MapReferenceProvider,
   options?: { findCachedSnapshot?: (revision: number) => Pick<AtlasDataset, "revision" | "locations"> | undefined },
 ) {
+  const resultCache = new Map<string, { snapshotRef: object; result: MapReferencesResult }>();
   return defineTool({
     name: "locations.map-references", version: 1, effect: "read-index",
     description: "从同版本岗位地点的明确国家和城市派生离线城市分布参考，保留地名来源和歧义；不核实办公地址、不写索引、不计算离家距离。",
@@ -81,7 +94,24 @@ export function createLocationMapReferencesTool(
       const snapshot = options?.findCachedSnapshot?.(input.expectedRevision) ?? await repository.readSnapshot();
       context.throwIfCancelled();
       if (snapshot.revision !== input.expectedRevision) throw new ToolError("stale-version");
-      return projectLocationMapReferences(snapshot, provider, input, context);
+      const idsKey = input.locationIds ? [...input.locationIds].sort().join(",") : "*";
+      const cacheKey = `${snapshot.revision}:${provider.providerId}:${input.limit}:${idsKey}`;
+      const cached = resultCache.get(cacheKey);
+      if (cached && cached.snapshotRef === snapshot) {
+        return cached.result;
+      }
+      const computed = await projectLocationMapReferences(snapshot, provider, input, context);
+      const validatedSnap = isValidatedAtlasSnapshot(snapshot as AtlasDataset);
+      const immutable = validatedSnap
+        ? markImmutableToolOutput(computed, { prevalidatedSchema: MapReferencesResultSchema })
+        : computed;
+      if (validatedSnap) {
+        resultCache.set(cacheKey, { snapshotRef: snapshot, result: immutable });
+        while (resultCache.size > 4) {
+          resultCache.delete(resultCache.keys().next().value!);
+        }
+      }
+      return immutable;
     },
   });
 }

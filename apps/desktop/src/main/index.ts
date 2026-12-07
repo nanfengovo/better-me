@@ -3,7 +3,7 @@ import path from "node:path";
 import { AgentHostManager } from "./agent-host-manager.js";
 import { WebServerManager } from "./web-server-manager.js";
 import { createMainWindow, setupNativeMenu } from "./window.js";
-import { clearStarHud, closeStarHudWindow, isStarHudSender, syncStarHud, toggleStarHud } from "./hud-window.js";
+import { clearStarHud, closeStarHudWindow, getStarHudState, isStarHudSender, syncStarHud, toggleStarHud } from "./hud-window.js";
 import { exportWindowToPdf } from "./pdf-export.js";
 import { prepareDesktopQaProfile, resolveDesktopQaConfig } from "./isolated-qa-config.js";
 import { registerIphoneMirrorIpc } from "./iphone-mirror-bridge.js";
@@ -25,6 +25,7 @@ if (qaConfig) {
 
 // In CommonJS, __dirname is already a global variable.
 const preloadPath = path.resolve(__dirname, "../preload/index.cjs");
+const hudPreloadPath = path.resolve(__dirname, "../preload/hud.cjs");
 
 const agentHostManager = new AgentHostManager(qaConfig ? { ...qaConfig.host, externalOnly: true } : undefined);
 const webServerManager = new WebServerManager(qaConfig ? { ...qaConfig.web, externalOnly: true } : undefined);
@@ -45,7 +46,7 @@ const trusted = (event?: Electron.IpcMainInvokeEvent): boolean =>
   Boolean(mainWindow && event && event.sender === mainWindow.webContents && event.senderFrame === mainWindow.webContents.mainFrame);
 
 const openOrToggleHud = (): void => {
-  toggleStarHud(preloadPath);
+  toggleStarHud(hudPreloadPath);
 };
 
 // These belong to the Host lifetime, not a window lifetime. macOS can close
@@ -66,9 +67,13 @@ ipcMain.handle("desktop:notify-job-watch", event => {
 ipcMain.handle("desktop:toggle-hud", (event) => {
   if (trusted(event) || isStarHudSender(event)) openOrToggleHud();
 });
+ipcMain.handle("hud:get-state", (event) => {
+  if (!isStarHudSender(event)) throw new Error("Untrusted HUD state request.");
+  return getStarHudState();
+});
 ipcMain.handle("desktop:sync-hud", (event, payload: unknown) => {
   if (!trusted(event)) return false;
-  return syncStarHud(preloadPath, payload);
+  return syncStarHud(hudPreloadPath, payload);
 });
 ipcMain.handle("desktop:open-external", async (event, url: unknown) => {
   const safe = parseExternalHttpUrl(url);

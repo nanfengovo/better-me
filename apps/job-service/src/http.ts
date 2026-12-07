@@ -1,5 +1,5 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { timingSafeEqual, randomUUID } from "node:crypto";
+import { createHmac, timingSafeEqual, randomUUID } from "node:crypto";
 import { promisify } from "node:util";
 import { brotliCompress, constants as zlibConstants, createBrotliCompress, gzip, gzipSync } from "node:zlib";
 import { createToolRegistry, type TrustedToolContext } from "@better-me/opportunities";
@@ -112,6 +112,7 @@ export interface JobHttpOptions {
   host?: "127.0.0.1" | "::1";
   port?: number;
   maxRequestBytes?: number;
+  trustProxySecret?: string;
 }
 
 const ROUTES: Array<{ method: string; path: RegExp; tool: string; key?: string }> = [
@@ -343,6 +344,14 @@ function sameToken(header: string | undefined, token: string): boolean {
 function loopback(address: string | undefined): boolean {
   return address === "127.0.0.1" || address === "::1" || address === "::ffff:127.0.0.1";
 }
+function sameOwnerSignature(header: string | string[] | undefined, ownerId: string, secret: string): boolean {
+  if (typeof header !== "string") return false;
+  const normalized = header.startsWith("sha256=") ? header.slice(7) : header;
+  if (!/^[a-f0-9]{64}$/i.test(normalized)) return false;
+  const expected = createHmac("sha256", secret).update(ownerId).digest();
+  const actual = Buffer.from(normalized.toLowerCase(), "hex");
+  return actual.length === expected.length && timingSafeEqual(actual, expected);
+}
 async function readBody(request: IncomingMessage, maxBytes: number): Promise<Record<string, unknown>> {
   const length = request.headers["content-length"];
   if (length && (!/^\d+$/.test(length) || Number(length) > maxBytes)) throw new Error("too-large");
@@ -399,9 +408,9 @@ export function createJobHttpServer(options: JobHttpOptions) {
     if (request.method === "OPTIONS") {
       if (!origin || !["GET", "POST"].includes(request.headers["access-control-request-method"] ?? "")) return send(response, 403, { error: "invalid-preflight" });
       const names = (request.headers["access-control-request-headers"] ?? "").toLowerCase().split(",").map((name) => name.trim()).filter(Boolean);
-      if (names.some((name) => !["authorization", "content-type", "idempotency-key", "x-request-id", "x-betterme-owner"].includes(name))) return send(response, 403, { error: "invalid-preflight" });
+      if (names.some((name) => !["authorization", "content-type", "idempotency-key", "x-request-id", "x-betterme-owner", "x-betterme-owner-signature"].includes(name))) return send(response, 403, { error: "invalid-preflight" });
       response.setHeader("access-control-allow-methods", "GET, POST");
-      response.setHeader("access-control-allow-headers", "Authorization, Content-Type, Idempotency-Key, X-Request-Id, X-BetterMe-Owner");
+      response.setHeader("access-control-allow-headers", "Authorization, Content-Type, Idempotency-Key, X-Request-Id, X-BetterMe-Owner, X-BetterMe-Owner-Signature");
       response.setHeader("access-control-max-age", "600");
       return send(response, 200, { ok: true });
     }
@@ -446,6 +455,14 @@ export function createJobHttpServer(options: JobHttpOptions) {
         if (typeof rawOwner !== "string") return send(response, 400, { error: "invalid-owner-header" });
         const parsedOwner = OwnerIdSchema.safeParse(rawOwner);
         if (!parsedOwner.success) return send(response, 400, { error: "invalid-owner-header" });
+        const proxySecret = options.trustProxySecret ?? process.env["JOB_SERVICE_TRUST_PROXY_SECRET"];
+        if (proxySecret && proxySecret.length > 0) {
+          if (!sameOwnerSignature(request.headers["x-betterme-owner-signature"], parsedOwner.data, proxySecret)) {
+            return send(response, 403, { error: "invalid-owner-signature" });
+          }
+        } else if (!loopback(request.socket.remoteAddress)) {
+          return send(response, 403, { error: "untrusted-owner-header" });
+        }
         actorScope = actorScopeForOwner(parsedOwner.data);
       }
       const key = request.headers["idempotency-key"];
