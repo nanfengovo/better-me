@@ -1,5 +1,5 @@
 // Adapted from openai/sign-in-with-chatgpt-devkit (examples/paste-perfect/electron/credential-encryption.ts)
-import type { CredentialEncryption } from "@siwc/local";
+import type { CredentialEncryption } from "@better-me/agent-contracts";
 import type { SafeStorage } from "electron";
 
 type StorageAPI = Pick<SafeStorage, "isEncryptionAvailable" | "encryptString" | "decryptString" | "getSelectedStorageBackend">;

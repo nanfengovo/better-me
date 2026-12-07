@@ -1,11 +1,23 @@
 /* Official OpenAI Sign in with ChatGPT DevKit (@siwc/react) styles + BetterMe Light/Dark adaptation */
-@import "@siwc/react/styles.css";
+/* Base styles from @siwc/react/styles.css are optionally loaded via composer/siwc-ui-adapter.tsx */
 
 /* Ensure official components fit fluidly inside BetterMe sidebars, settings cards, and composer popovers */
 .siwc-connection {
+  box-sizing: border-box;
   width: 100%;
+  max-width: 100%;
+  min-width: 0;
   padding: 20px 22px;
   border-radius: 16px;
+  overflow-wrap: anywhere;
+}
+
+.siwc-connection__content,
+.siwc-connection__message,
+.siwc-connection__actions {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
 }
 
 /* Shield SIWC headings from host container rules like `.os-settings-content h2` */

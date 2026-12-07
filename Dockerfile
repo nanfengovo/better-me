@@ -1,6 +1,7 @@
 # Override only with a trusted registry and the same digest when a local mirror is unavailable.
 ARG NODE_IMAGE=node:24.15.0-bookworm-slim@sha256:4e6b70dd6cbfc88c8157ba19aa3d9f9cce6ba4703576d55459e45efcbc9c5f5d
 FROM ${NODE_IMAGE} AS build
+ARG INCLUDE_NONCOMMERCIAL_SIWC=0
 WORKDIR /workspace
 ENV CI=true \
     TURBO_TELEMETRY_DISABLED=1
@@ -21,8 +22,8 @@ COPY packages/core/package.json ./packages/core/package.json
 COPY packages/storage/package.json ./packages/storage/package.json
 COPY packages/opportunities/package.json ./packages/opportunities/package.json
 COPY packages/source-adapters/package.json ./packages/source-adapters/package.json
-COPY packages/siwc-local/package.json ./packages/siwc-local/package.json
-COPY packages/siwc-react/package.json ./packages/siwc-react/package.json
+COPY extensions/siwc-local/package.json ./extensions/siwc-local/package.json
+COPY extensions/siwc-react/package.json ./extensions/siwc-react/package.json
 RUN pnpm install --frozen-lockfile
 
 COPY apps/web ./apps/web
@@ -33,8 +34,10 @@ COPY packages/core ./packages/core
 COPY packages/storage ./packages/storage
 COPY packages/opportunities ./packages/opportunities
 COPY packages/source-adapters ./packages/source-adapters
-COPY packages/siwc-local ./packages/siwc-local
-COPY packages/siwc-react ./packages/siwc-react
+COPY extensions/siwc-local ./extensions/siwc-local
+COPY extensions/siwc-react ./extensions/siwc-react
+# Exclude optional noncommercial @siwc/* extensions by default for pure Apache-2.0 images.
+RUN if [ "$INCLUDE_NONCOMMERCIAL_SIWC" != "1" ]; then rm -rf extensions/siwc-local extensions/siwc-react; fi
 COPY config/geography/countries.json ./config/geography/countries.json
 COPY config/geography ./config/geography
 COPY config/sources/catalog.json ./config/sources/catalog.json

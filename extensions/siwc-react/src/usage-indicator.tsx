@@ -1,3 +1,4 @@
+// Modified for BetterMe bilingual localization and dark-mode token integration per Section 4(b) of the Sign-in with ChatGPT DevKit Noncommercial License v1.0.
 import { ChatGPTMark, classes } from './shared.js';
 import type { ChatGPTBrandProps, ChatGPTLocale } from './shared.js';
 import { ChatGPTManageUsageButton } from './manage-usage.js';

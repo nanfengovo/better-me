@@ -1,0 +1,247 @@
+import {
+  forwardRef,
+  type ButtonHTMLAttributes,
+  type ComponentType,
+  type ForwardRefExoticComponent,
+  type RefAttributes,
+} from "react";
+
+export type ChatGPTLocale = "en" | "zh";
+
+export interface ChatGPTBrandProps {
+  logoSrc?: string;
+  className?: string;
+  locale?: ChatGPTLocale;
+}
+
+export type ChatGPTConnectionStatus = "disconnected" | "connecting" | "connected" | "reauth_required";
+export type ChatGPTUsageSource = "plan" | "credits" | "unknown";
+export type ChatGPTLimitWindow = "five_hour" | "weekly" | "unknown";
+export type ChatGPTRecoveryKind = "usage_limit" | "sharing_declined" | "reauth_required" | "connection_error";
+
+export interface ContinueWithChatGPTButtonProps
+  extends Omit<ButtonHTMLAttributes<HTMLButtonElement>, "children">,
+    ChatGPTBrandProps {
+  loading?: boolean;
+  appearance?: "black" | "white";
+  label?: "continue" | "sign-in";
+  variant?: "solid" | "outline";
+}
+
+export interface ChatGPTUsageIndicatorProps extends ChatGPTBrandProps {
+  source: ChatGPTUsageSource;
+  onManageUsage: () => void;
+  limitReached?: boolean;
+  limitWindow?: ChatGPTLimitWindow;
+  disabled?: boolean;
+}
+
+export interface ChatGPTRecoveryNoticeProps extends ChatGPTBrandProps {
+  kind: ChatGPTRecoveryKind;
+  appName?: string;
+  limitWindow?: ChatGPTLimitWindow;
+  onPrimaryAction: () => void;
+  primaryActionLabel?: string;
+  onSecondaryAction?: () => void;
+  secondaryActionLabel?: string;
+  onDismiss?: () => void;
+  busy?: boolean;
+}
+
+export interface ChatGPTRecoveryDialogProps extends ChatGPTRecoveryNoticeProps {
+  open: boolean;
+  onDismiss: () => void;
+}
+
+export interface ChatGPTConnectionCardProps extends ChatGPTBrandProps {
+  status: ChatGPTConnectionStatus;
+  sharing: boolean;
+  identity?: { name?: string; email?: string };
+  onConnect: () => void;
+  onDisconnect?: () => void;
+  onManageUsage?: () => void;
+  appName?: string;
+  onConnectCodex?: () => void;
+  context?: "default" | "setup";
+}
+
+interface SiwcReactModule {
+  ContinueWithChatGPTButton: ForwardRefExoticComponent<
+    ContinueWithChatGPTButtonProps & RefAttributes<HTMLButtonElement>
+  >;
+  ChatGPTUsageIndicator: ComponentType<ChatGPTUsageIndicatorProps>;
+  ChatGPTRecoveryNotice: ComponentType<ChatGPTRecoveryNoticeProps>;
+  ChatGPTRecoveryDialog: ComponentType<ChatGPTRecoveryDialogProps>;
+  ChatGPTConnectionCard: ComponentType<ChatGPTConnectionCardProps>;
+}
+
+const viteSiwcModules: Record<string, unknown> | undefined =
+  typeof import.meta.glob === "function"
+    ? import.meta.glob("../../../../../extensions/siwc-react/dist/{index.js,styles.css}", { eager: true })
+    : undefined;
+
+function loadOptionalSiwcReact(): SiwcReactModule | undefined {
+  if (viteSiwcModules) {
+    for (const [key, mod] of Object.entries(viteSiwcModules)) {
+      if (
+        key.endsWith("/index.js")
+        && mod
+        && typeof (mod as Partial<SiwcReactModule>).ChatGPTConnectionCard === "function"
+        && Boolean((mod as Partial<SiwcReactModule>).ContinueWithChatGPTButton)
+      ) {
+        return mod as SiwcReactModule;
+      }
+    }
+    return undefined;
+  }
+
+  try {
+    const proc = (
+      globalThis as { process?: { getBuiltinModule?: (id: string) => unknown } }
+    ).process;
+    const nodeModule = proc?.getBuiltinModule?.("node:module") as
+      | { createRequire?: (url: string) => (id: string) => unknown }
+      | undefined;
+    if (typeof nodeModule?.createRequire === "function") {
+      const req = nodeModule.createRequire(import.meta.url);
+      const loaded = req("../../../../../extensions/siwc-react/dist/index.js") as Partial<SiwcReactModule>;
+      if (typeof loaded?.ChatGPTConnectionCard === "function" && Boolean(loaded?.ContinueWithChatGPTButton)) {
+        return loaded as SiwcReactModule;
+      }
+    }
+  } catch {
+    // Optional noncommercial extension absent in pure Apache-2.0 builds.
+  }
+  return undefined;
+}
+
+const siwcReact = loadOptionalSiwcReact();
+
+export function isSiwcUiAvailable(): boolean {
+  return siwcReact !== undefined;
+}
+
+function joinClasses(...values: (string | undefined | false)[]): string {
+  return values.filter(Boolean).join(" ");
+}
+
+export const ContinueWithChatGPTButton = forwardRef<HTMLButtonElement, ContinueWithChatGPTButtonProps>(
+  function ContinueWithChatGPTButtonAdapter(props, ref) {
+    if (siwcReact) {
+      const Impl = siwcReact.ContinueWithChatGPTButton;
+      return <Impl ref={ref} {...props} />;
+    }
+    const {
+      locale = "en",
+      loading: _loading,
+      appearance: _appearance,
+      label: _label,
+      variant: _variant,
+      logoSrc: _logoSrc,
+      className,
+      disabled,
+      type = "button",
+      ...rest
+    } = props;
+    return (
+      <button
+        {...rest}
+        ref={ref}
+        type={type}
+        disabled={disabled ?? true}
+        className={joinClasses("siwc", "siwc-continue", "siwc-continue--unavailable", className)}
+      >
+        <span>{locale === "zh" ? "ChatGPT 直连扩展未启用" : "ChatGPT extension unavailable"}</span>
+      </button>
+    );
+  },
+);
+
+export function ChatGPTUsageIndicator(props: ChatGPTUsageIndicatorProps) {
+  if (siwcReact) {
+    const Impl = siwcReact.ChatGPTUsageIndicator;
+    return <Impl {...props} />;
+  }
+  const { locale = "en", onManageUsage, disabled, className } = props;
+  return (
+    <div className={joinClasses("siwc", "siwc-usage", className)}>
+      <span className="siwc-usage__label">
+        {locale === "zh" ? "未启用 ChatGPT 套餐扩展（Apache-2.0 模式）" : "ChatGPT plan extension unavailable"}
+      </span>
+      <button type="button" className="siwc-manage" onClick={onManageUsage} disabled={disabled}>
+        {locale === "zh" ? "管理用量" : "Manage usage"}
+      </button>
+    </div>
+  );
+}
+
+export function ChatGPTRecoveryNotice(props: ChatGPTRecoveryNoticeProps) {
+  if (siwcReact) {
+    const Impl = siwcReact.ChatGPTRecoveryNotice;
+    return <Impl {...props} />;
+  }
+  const { locale = "en", onPrimaryAction, primaryActionLabel, onSecondaryAction, secondaryActionLabel, busy, className } = props;
+  return (
+    <section className={joinClasses("siwc", "siwc-recovery", "siwc-recovery--inline", className)}>
+      <p className="siwc-recovery__description">
+        {locale === "zh" ? "当前构建未包含可选 ChatGPT 直连扩展。" : "Optional ChatGPT sign-in extension is not installed in this build."}
+      </p>
+      <div className="siwc-recovery__actions">
+        <button type="button" className="siwc-action" onClick={onPrimaryAction} disabled={busy}>
+          {primaryActionLabel ?? (locale === "zh" ? "重试" : "Retry")}
+        </button>
+        {onSecondaryAction && secondaryActionLabel && (
+          <button type="button" className="siwc-action siwc-action--secondary" onClick={onSecondaryAction} disabled={busy}>
+            {secondaryActionLabel}
+          </button>
+        )}
+      </div>
+    </section>
+  );
+}
+
+export function ChatGPTRecoveryDialog(props: ChatGPTRecoveryDialogProps) {
+  if (siwcReact) {
+    const Impl = siwcReact.ChatGPTRecoveryDialog;
+    return <Impl {...props} />;
+  }
+  if (!props.open) return null;
+  const zh = props.locale === "zh";
+  return (
+    <dialog open className={joinClasses("siwc", "siwc-recovery", "siwc-recovery--dialog", props.className)}>
+      <p className="siwc-recovery__description">
+        {zh ? "当前构建未包含可选 ChatGPT 直连扩展。" : "Optional ChatGPT sign-in extension is not installed in this build."}
+      </p>
+      <button type="button" className="siwc-action" onClick={props.onDismiss}>
+        {zh ? "关闭" : "Close"}
+      </button>
+    </dialog>
+  );
+}
+
+export function ChatGPTConnectionCard(props: ChatGPTConnectionCardProps) {
+  if (siwcReact) {
+    const Impl = siwcReact.ChatGPTConnectionCard;
+    return <Impl {...props} />;
+  }
+  const zh = props.locale === "zh";
+  return (
+    <section
+      className={joinClasses("siwc", "siwc-connection", props.className)}
+      aria-label={zh ? "ChatGPT 连接" : "ChatGPT connection"}
+    >
+      <div className="siwc-connection__content">
+        <div className="siwc-connection__message">
+          <h2 className="siwc-connection__title">
+            {zh ? "ChatGPT 套餐直连（可选扩展）" : "ChatGPT Plan (Optional Extension)"}
+          </h2>
+          <p className="siwc-connection__description">
+            {zh
+              ? "当前为纯 Apache-2.0 构建，未内置受非商业条款约束的 @siwc/react 扩展；请使用标准 API Key 或本机 CLI。"
+              : "This Apache-2.0 build excludes the optional @siwc/react extension. Use a standard API key or local CLI."}
+          </p>
+        </div>
+      </div>
+    </section>
+  );
+}

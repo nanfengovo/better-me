@@ -7,24 +7,24 @@
   "type": "module",
   "productName": "BetterMe",
   "author": "BetterMe contributors",
-  "license": "UNLICENSED",
+  "license": "Apache-2.0",
   "files": ["dist", "resources/icon.png", "src/native/iphone-mirror-helper.swift"],
   "scripts": {
     "dev": "node --import tsx src/main/dev-runner.ts",
     "build:main": "esbuild src/main/index.ts --bundle --platform=node --target=node22 --outfile=dist/main/index.cjs --format=cjs --external:electron",
-    "build:preload": "esbuild src/preload/index.ts --bundle --platform=node --target=node22 --outfile=dist/preload/index.cjs --format=cjs --external:electron",
+    "build:preload": "esbuild src/preload/index.ts --bundle --platform=node --target=node22 --outfile=dist/preload/index.cjs --format=cjs --external:electron && esbuild src/preload/hud.ts --bundle --platform=node --target=node22 --outfile=dist/preload/hud.cjs --format=cjs --external:electron",
     "build": "pnpm build:main && pnpm build:preload && node scripts/build-runtime.mjs",
     "start": "electron dist/main/index.cjs",
-    "typecheck": "tsc --noEmit -p tsconfig.json"
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.test.json"
   },
   "dependencies": {
     "@better-me/agent-host": "workspace:*",
     "@better-me/job-service": "workspace:*",
-    "@siwc/local": "workspace:*",
     "better-sqlite3": "13.0.0",
     "pdfjs-dist": "^6.4.299"
   },
   "devDependencies": {
+    "@better-me/agent-contracts": "workspace:*",
     "@types/node": "^22.13.0",
     "electron": "45.2.3",
     "electron-builder": "26.18.0",

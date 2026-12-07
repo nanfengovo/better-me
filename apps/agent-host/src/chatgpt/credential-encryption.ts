@@ -2,7 +2,7 @@ import { execFile, spawn } from "node:child_process";
 import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { promisify } from "node:util";
-import type { CredentialEncryption } from "@siwc/local";
+import type { CredentialEncryption } from "@better-me/agent-contracts";
 
 const execFileAsync = promisify(execFile);
 
@@ -58,9 +58,8 @@ function createMacOsKeychainEncryption(scopeId: string): CredentialEncryption {
         throw new Error("macOS Keychain credential key is unavailable.", { cause: error });
       }
       const fresh = randomBytes(32);
-      await execFileAsync("/usr/bin/security", [
-        "add-generic-password", "-s", service, "-a", account, "-w", fresh.toString("hex"), "-U",
-      ], { timeout: 10_000, maxBuffer: 4096 });
+      const command = `add-generic-password -s ${service} -a ${account} -w ${fresh.toString("hex")} -U\n`;
+      await runWithStdin("/usr/bin/security", ["-i"], command);
       cachedKey = fresh;
       return fresh;
     }

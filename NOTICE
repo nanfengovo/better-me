@@ -1,0 +1,86 @@
+BetterMe (迈向更好)
+Copyright 2026 BetterMe Contributors
+
+This product includes software developed by BetterMe Contributors
+(https://github.com/nanfengovo/better-me), licensed under the Apache License,
+Version 2.0 (see LICENSE).
+
+================================================================================
+1. Optional Noncommercial Extension (Excluded from Default OSS Distributions)
+================================================================================
+
+The optional packages under `extensions/siwc-local/` and `extensions/siwc-react/`
+(`@siwc/local` and `@siwc/react`) are NOT licensed under the Apache License 2.0.
+They are governed separately by the:
+
+  Sign-in with ChatGPT DevKit Noncommercial License, Version 1.0
+  Copyright 2026 OpenAI
+  See `extensions/siwc-local/LICENSE` and `extensions/siwc-react/LICENSE`.
+
+Per Section 1 and Section 4 of that license, those extensions may be used and
+redistributed only for Noncommercial Purposes, and modified files carry prominent
+Section 4(b) change notices. Bundled Inter and Open Sans fonts under
+`extensions/siwc-react/assets/fonts/` remain under SIL Open Font License 1.1.
+OpenAI and ChatGPT names, marks, and exported visual assets remain subject to
+OpenAI's brand guidelines and are not granted under Apache-2.0.
+
+Default open-source container builds (`Dockerfile` with default
+`ARG INCLUDE_NONCOMMERCIAL_SIWC=0`) exclude `extensions/siwc-*` entirely so the
+resulting image contains only OSI-compatible components and degrades cleanly via
+the core adapter seams.
+
+================================================================================
+2. Third-Party Software Dependencies (MIT / Apache-2.0 / ISC / BSD)
+================================================================================
+
+BetterMe incorporates open-source npm packages (including React, Zod, MapLibre
+GL, Three.js, pdfjs-dist, docx, mammoth, LangGraph, OpenAI SDK, jose,
+proper-lockfile, better-sqlite3, and Electron) licensed predominantly under
+MIT, Apache-2.0, ISC, and BSD licenses. Complete per-package license texts,
+checksums, and upstream provenance overrides are collected during builds by
+`docker/collect-licenses.mjs` using `docker/license-overrides/`.
+
+================================================================================
+3. Geographic Datasets & Online Map Attributions
+================================================================================
+
+- Natural Earth (Public Domain):
+  Simplified world/country boundary outlines and decorative dot-matrix assets
+  under `config/geography/` and `apps/web/src/components/atlas/` derive from
+  Natural Earth public domain data. See `apps/web/dist/legal/geography/NOTICE.md`
+  and `NATURAL-EARTH-LICENSE.md` generated during web builds.
+
+- GeoNames (CC BY 4.0):
+  City and place-name gazetteer data under `config/geography/gazetteer/`
+  incorporates GeoNames data licensed under Creative Commons Attribution 4.0
+  International (CC BY 4.0), https://www.geonames.org/.
+
+- China Administrative Divisions (`config/geography/china-administrative/`):
+  Includes `LICENSE` and `NOTICE` with exact upstream attribution and scope.
+
+- Live Online Map Tiles (External Runtime Services):
+  Online street/building vector tiles are not bundled in offline builds; when
+  enabled, OpenFreeMap, OpenMapTiles, and OpenStreetMap attributions apply per
+  their respective terms.
+
+================================================================================
+4. Evaluation Reference Corpus (Isolated from Runtime Bundles)
+================================================================================
+
+- GitLab Handbook (CC BY-SA 4.0):
+  Evaluation reference excerpts isolated exclusively under
+  `evals/resume-quality/gold/` include material adapted from the GitLab Handbook
+  under Creative Commons Attribution-ShareAlike 4.0 International (CC BY-SA 4.0).
+  These evaluation fixtures are never bundled into the web, desktop, or server
+  runtime distributions.
+
+================================================================================
+5. Resume Templates (Per-Source Licensing)
+================================================================================
+
+Resume template adaptations under `apps/web/src/components/templates/` are
+cataloged with per-source LICENSE and NOTICE files under `templates/licenses/`,
+`templates/CATALOG.md`, and `templates/catalog.json` (MIT, ISC, Apache-2.0,
+LPPL-1.3c, CC BY-SA 4.0, and `jsonresume-rickosborne` under CC BY-NC-SA 4.0).
+Commercial distributors must exclude `jsonresume-rickosborne` or obtain separate
+permission from its author.

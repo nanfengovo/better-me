@@ -1,6 +1,7 @@
 packages:
   - "apps/*"
   - "packages/*"
+  - "extensions/*"
 
 # 26.18 calls ElectronDownloadCacheMode (not exported by its declared get v3).
 # Scope the compatible API to the packager; keep Electron's own downloader intact.

@@ -1,5 +1,5 @@
-import { ChatGPTError as SdkChatGPTError } from "@siwc/local";
 import type { ChatGptIssue } from "@better-me/agent-contracts";
+import { isSdkChatGPTError } from "./siwc-adapter.js";
 
 export class ChatGptError extends Error {
   constructor(readonly issue: ChatGptIssue) { super(issue.message); this.name = "ChatGptError"; }
@@ -254,7 +254,7 @@ const SDK_CODE_MAP: Record<string, { kind: ChatGptIssue["kind"]; message: string
 
 export function fromSdkError(error: unknown): ChatGptError {
   if (error instanceof ChatGptError) return error;
-  if (error instanceof SdkChatGPTError) {
+  if (isSdkChatGPTError(error)) {
     const mapped = SDK_CODE_MAP[error.code];
     const kind: ChatGptIssue["kind"] = mapped?.kind
       ?? (error.status === 401 ? "auth"

@@ -2,11 +2,11 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import type { CredentialEncryption } from "@siwc/local";
 import {
   CredentialPlatformSchema,
   SourceCredentialSaveSchema,
   SourceCredentialSummarySchema,
+  type CredentialEncryption,
   type SourceCredentialSave,
   type SourceCredentialSummary,
 } from "@better-me/agent-contracts";

@@ -1,16 +1,24 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import path from "node:path";
-import {
-  CHATGPT_USAGE_URL,
-  ChatGPTError as SdkChatGPTError,
-  createChatGPT,
-  type ChatGPTClient as SdkChatGPTClient,
-  type CredentialEncryption,
-  type ResponseUsage,
-} from "@siwc/local";
-import type { ChatGptIssue, ChatGptModel, ChatGptProfile, ChatGptResponseRequest, ChatGptState } from "@better-me/agent-contracts";
+import type {
+  ChatGptIssue,
+  ChatGptModel,
+  ChatGptProfile,
+  ChatGptResponseRequest,
+  ChatGptState,
+  CredentialEncryption,
+} from "@better-me/agent-contracts";
 import { createOsCredentialEncryption, createTestCredentialEncryption } from "./credential-encryption.js";
 import { ChatGptError, failure, fromSdkError, safeFailure } from "./errors.js";
+import {
+  CHATGPT_USAGE_URL,
+  SIWC_LOCAL_UNAVAILABLE_REASON,
+  createOptionalChatGPT,
+  createSdkCancelledError,
+  isSdkChatGPTError,
+  type SdkChatGPTClient,
+  type SdkResponseUsage,
+} from "./siwc-adapter.js";
 
 type AccountRequest = Omit<ChatGptResponseRequest, "consentToSend">;
 export type AccountOutput = {
@@ -19,7 +27,7 @@ export type AccountOutput = {
   profileId: string;
   finishReason: string;
   issue?: ChatGptIssue;
-  usage?: ResponseUsage;
+  usage?: SdkResponseUsage;
 };
 
 type SignInInput = string | { profileId?: string; newProfile?: boolean; reconsent?: boolean; label?: string };
@@ -53,7 +61,7 @@ function testEncryptionForDirectory(directory: string): CredentialEncryption {
  * streaming with zero API-key or billing fallback.
  */
 export class ChatGptPlanService {
-  private readonly sdk: SdkChatGPTClient;
+  private readonly sdk?: SdkChatGPTClient;
   private attempt?: ActiveAttempt;
   private activeSignIn?: Promise<void>;
   private starting = false;
@@ -77,7 +85,7 @@ export class ChatGptPlanService {
     const encryption = options.credentialEncryption
       ?? (options.fetch ? testEncryptionForDirectory(options.directory) : createOsCredentialEncryption(options.directory));
 
-    this.sdk = createChatGPT({
+    this.sdk = createOptionalChatGPT({
       appName: "BetterMe",
       appId: "betterme",
       redirectPort: options.redirectPort ?? 0,
@@ -87,14 +95,35 @@ export class ChatGptPlanService {
       ...(options.sendHostId !== undefined ? { sendHostId: options.sendHostId } : {}),
       openBrowser: async (url: string) => {
         const sink = this.browserUrlSink;
-        if (!sink) throw new SdkChatGPTError("cancelled", "Sign-in was cancelled.");
+        if (!sink) throw createSdkCancelledError("Sign-in was cancelled.");
         this.browserUrlSink = undefined;
         sink(url);
       },
     });
   }
 
+  private unavailableReason(): string | undefined {
+    return this.options.authorizationUnavailableReason
+      ?? (this.sdk ? undefined : SIWC_LOCAL_UNAVAILABLE_REASON);
+  }
+
+  private requireSdk(): SdkChatGPTClient {
+    if (!this.sdk) {
+      throw failure("unavailable", "authorization_unavailable", SIWC_LOCAL_UNAVAILABLE_REASON, 503);
+    }
+    return this.sdk;
+  }
+
   async state(): Promise<ChatGptState> {
+    const unavailableReason = this.unavailableReason();
+    if (!this.sdk) {
+      return {
+        profiles: [],
+        usageUrl: CHATGPT_USAGE_URL,
+        automaticBillingFallback: false,
+        ...(unavailableReason ? { authorizationUnavailableReason: unavailableReason } : {}),
+      };
+    }
     const attempt = this.attempt;
     const attemptState = attempt && { id: attempt.id, profileId: attempt.profileId, phase: attempt.phase,
       expiresAt: attempt.expiresAt, ...(attempt.issue ? { issue: attempt.issue } : {}) };
@@ -158,6 +187,7 @@ export class ChatGptPlanService {
     if (this.options.authorizationUnavailableReason) {
       throw failure("protocol", "interactive_authorization_unavailable", this.options.authorizationUnavailableReason, 422);
     }
+    const sdk = this.requireSdk();
     if (this.closed || this.starting || (this.attempt && ["waiting", "exchanging"].includes(this.attempt.phase))) {
       throw failure("auth", "authorization_pending", "已有授权正在进行，请完成或取消后再试。", 409);
     }
@@ -172,7 +202,7 @@ export class ChatGptPlanService {
 
     this.starting = true;
     try {
-      const existingProfiles = await this.sdk.listProfiles();
+      const existingProfiles = await sdk.listProfiles();
       const targetProfile = opts.profileId ? existingProfiles.find(item => item.id === opts.profileId) : undefined;
       if (opts.profileId && !targetProfile) {
         throw failure("auth", "profile_not_found", "所选账号记录不存在，请刷新账号列表。", 404);
@@ -213,14 +243,14 @@ export class ChatGptPlanService {
           if (this.attempt?.id === attemptId && ["waiting", "exchanging"].includes(this.attempt.phase)) {
             attempt.timedOut = true;
             this.finishAttempt(attempt, "expired", failure("auth", "authorization_expired", "授权等待已超时，请重新发起；输入和对话仍保留。").issue);
-            this.sdk.cancelSignIn();
+            this.sdk?.cancelSignIn();
           }
         }, ttl);
         attempt.timer.unref?.();
         resolveUrl(url);
       };
 
-      const signInPromise = this.sdk.signIn({
+      const signInPromise = sdk.signIn({
         ...(newProfile ? { newProfile: true } : {}),
         ...(opts.profileId ? { profileId: opts.profileId } : {}),
         ...(opts.label ? { label: opts.label } : {}),
@@ -282,13 +312,14 @@ export class ChatGptPlanService {
   cancelSignIn(id: string): void {
     if (this.attempt?.id === id && ["waiting", "exchanging"].includes(this.attempt.phase)) {
       this.finishAttempt(this.attempt, "cancelled");
-      this.sdk.cancelSignIn();
+      this.sdk?.cancelSignIn();
     }
   }
 
   async selectProfile(profileId: string): Promise<ChatGptState> {
+    const sdk = this.requireSdk();
     try {
-      await this.sdk.selectProfile(profileId);
+      await sdk.selectProfile(profileId);
       return await this.state();
     } catch (error) {
       throw fromSdkError(error);
@@ -305,9 +336,10 @@ export class ChatGptPlanService {
   }
 
   async models(profileId: string, signal?: AbortSignal): Promise<ChatGptModel[]> {
+    const sdk = this.requireSdk();
     const grant = await this.authorizationFingerprint(profileId);
     try {
-      const catalog = await this.sdk.listModels({ profileId, signal });
+      const catalog = await sdk.listModels({ profileId, signal });
       if (await this.safeGrantFingerprint(profileId) !== grant) {
         throw failure("auth", "authorization_changed", "账号授权已替换，旧模型目录未采用。", 409);
       }
@@ -327,11 +359,12 @@ export class ChatGptPlanService {
    * No token, subject, email or client ID is exposed to the task ledger.
    */
   async authorizationFingerprint(profileId: string): Promise<string> {
+    const sdk = this.requireSdk();
     if (this.closed || this.disconnecting.has(profileId)) {
       throw failure("auth", "account_disconnecting", "所选 ChatGPT 账号正在断开，未发送请求。", 401);
     }
     try {
-      return await this.sdk.getGrantFingerprint(profileId);
+      return await sdk.getGrantFingerprint(profileId);
     } catch (error) {
       throw fromSdkError(error);
     }
@@ -342,7 +375,7 @@ export class ChatGptPlanService {
     catch { return undefined; }
   }
 
-  async respond(input: AccountRequest, signal: AbortSignal): Promise<{ text: string; model: string; profileId: string; usage?: ResponseUsage }> {
+  async respond(input: AccountRequest, signal: AbortSignal): Promise<{ text: string; model: string; profileId: string; usage?: SdkResponseUsage }> {
     const { text, model, profileId, usage } = await this.perform(input, signal);
     return { text, model, profileId, ...(usage ? { usage } : {}) };
   }
@@ -381,7 +414,7 @@ export class ChatGptPlanService {
       await checkGrant();
       combined.throwIfAborted();
 
-      const streamed = await this.sdk.streamResponse({
+      const streamed = await this.requireSdk().streamResponse({
         profileId: input.profileId,
         model: input.model,
         instructions: input.instructions,
@@ -445,11 +478,12 @@ export class ChatGptPlanService {
   }
 
   private async endSession(profileId: string, forget: boolean): Promise<"revoked" | "unconfirmed" | "no-local-session"> {
+    const sdk = this.requireSdk();
     if (this.disconnecting.has(profileId)) throw failure("unavailable", "connection_busy", "账号正在更新，请稍后再试。", 409);
     this.disconnecting.add(profileId);
     if (this.attempt?.profileId === profileId && ["waiting", "exchanging"].includes(this.attempt.phase)) {
       this.finishAttempt(this.attempt, "cancelled");
-      this.sdk.cancelSignIn();
+      sdk.cancelSignIn();
     }
     try {
       this.controllers.get(profileId)?.forEach(controller => controller.abort());
@@ -457,10 +491,10 @@ export class ChatGptPlanService {
       try {
         if (forget) {
           if (this.attempt?.profileId === profileId && this.activeSignIn) await this.activeSignIn;
-          revocation = await this.sdk.removeProfile(profileId);
-        } else await this.sdk.disconnect(profileId);
+          revocation = await sdk.removeProfile(profileId);
+        } else await sdk.disconnect(profileId);
       } catch (error) {
-        if (error instanceof SdkChatGPTError && error.code === "revocation_failed") {
+        if (isSdkChatGPTError(error) && error.code === "revocation_failed") {
           revocation = "unconfirmed";
         } else {
           throw fromSdkError(error);
@@ -479,7 +513,7 @@ export class ChatGptPlanService {
     this.closed = true;
     if (this.attempt) {
       this.finishAttempt(this.attempt, "cancelled");
-      this.sdk.cancelSignIn();
+      this.sdk?.cancelSignIn();
     }
     this.controllers.forEach(set => set.forEach(controller => controller.abort()));
     // The SDK may acquire a storage lock while unwinding an aborted sign-in.
