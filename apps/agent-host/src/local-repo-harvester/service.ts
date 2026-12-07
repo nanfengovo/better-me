@@ -4,6 +4,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import type { HarvestedProjectEvidence } from "@better-me/agent-contracts";
+import { ControlledRemoteTransport, type RawRemoteSender, type RemoteDnsResolver } from "../sources/remote-transport.js";
 
 export class LocalRepoHarvesterError extends Error {
   constructor(
@@ -257,14 +258,39 @@ async function inspectProjectFolder(
  * Strictly read-only, metadata-only local project harvester.
  * Never reads source code files (.cs, .ts, .py, .env) or escapes the user's home directory.
  */
+async function resolveForbiddenRoots(extraRoots: readonly string[] = []): Promise<string[]> {
+  const defaults = [
+    path.join(os.homedir(), ".ssh"),
+    path.join(os.homedir(), ".aws"),
+    path.join(os.homedir(), ".gnupg"),
+  ];
+  const combined = [...new Set([...defaults, ...extraRoots].filter(Boolean))];
+  return Promise.all(combined.map((root) => fs.realpath(root).catch(() => path.resolve(root))));
+}
+
+function isInsideAnyRoot(targetReal: string, roots: readonly string[]): boolean {
+  for (const root of roots) {
+    const rel = path.relative(root, targetReal);
+    if (rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel))) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export async function scanLocalProjectDirectory(params: {
   directoryPath: string;
   redactTerms?: readonly string[];
   allowedRootOverride?: string;
+  forbiddenRoots?: readonly string[];
+  requireExplicitAllowedRoot?: boolean;
 }): Promise<{ rootPath: string; projects: HarvestedProjectEvidence[] }> {
   const rawInput = params.directoryPath.trim();
   if (!rawInput) {
     throw new LocalRepoHarvesterError("请输入要扫描的本机项目目录路径。", "empty_directory_path", 400);
+  }
+  if (params.requireExplicitAllowedRoot && !params.allowedRootOverride) {
+    throw new LocalRepoHarvesterError("多租户模式下未配置允许扫描的本机根目录，已拒绝默认回退到宿主机主目录。", "allowed_root_required", 403);
   }
   const homeReal = await fs.realpath(params.allowedRootOverride ?? os.homedir());
   const expanded = rawInput.startsWith("~/") ? path.join(homeReal, rawInput.slice(2)) : rawInput;
@@ -280,7 +306,8 @@ export async function scanLocalProjectDirectory(params: {
     throw new LocalRepoHarvesterError("出于安全限制，仅允许只读扫描当前用户主目录下的项目文件夹。", "outside_home_directory", 403);
   }
   const segments = relToHome.split(path.sep).filter(Boolean);
-  if (segments.some((seg) => BLOCKED_DIR_SEGMENTS.has(seg) || seg.startsWith(".env"))) {
+  const resolvedForbiddenRoots = await resolveForbiddenRoots(params.forbiddenRoots);
+  if (segments.some((seg) => BLOCKED_DIR_SEGMENTS.has(seg) || seg.startsWith(".env")) || isInsideAnyRoot(targetReal, resolvedForbiddenRoots)) {
     throw new LocalRepoHarvesterError("该目录包含系统或凭据敏感路径，已拒绝扫描。", "sensitive_directory_blocked", 403);
   }
 
@@ -308,7 +335,7 @@ export async function scanLocalProjectDirectory(params: {
     } catch {
       continue;
     }
-    if (path.relative(targetReal, childReal).startsWith("..")) continue;
+    if (path.relative(targetReal, childReal).startsWith("..") || isInsideAnyRoot(childReal, resolvedForbiddenRoots)) continue;
     const found = await inspectProjectFolder(childReal, targetReal, redactTerms);
     if (found) {
       projects.push(found);
@@ -320,7 +347,7 @@ export async function scanLocalProjectDirectory(params: {
         if (projects.length >= 12) break;
         if (!grand.isDirectory() || grand.name.startsWith(".") || BLOCKED_DIR_SEGMENTS.has(grand.name)) continue;
         const grandReal = await fs.realpath(path.join(childReal, grand.name)).catch(() => undefined);
-        if (!grandReal || path.relative(targetReal, grandReal).startsWith("..")) continue;
+        if (!grandReal || path.relative(targetReal, grandReal).startsWith("..") || isInsideAnyRoot(grandReal, resolvedForbiddenRoots)) continue;
         const grandFound = await inspectProjectFolder(grandReal, targetReal, redactTerms);
         if (grandFound) {
           projects.push(grandFound);
@@ -380,8 +407,33 @@ export async function checkPublicResumeLinks(
   } = {},
 ): Promise<PublicLinkCheckResult[]> {
   const uniqueUrls = [...new Set(urls.map((u) => u.trim()).filter(Boolean))].slice(0, 10);
-  const resolveDns = options.resolveDns ?? ((hostname: string) => dns.lookup(hostname, { all: true }));
-  const fetchImpl = options.fetchFn ?? fetch;
+  const resolveDns: RemoteDnsResolver = options.resolveDns
+    ? async (hostname: string) =>
+        (await options.resolveDns!(hostname)).map((entry) => ({
+          address: entry.address,
+          family: (net.isIP(entry.address) === 6 ? 6 : 4) as 4 | 6,
+        }))
+    : async (hostname: string) => {
+        const records = await dns.lookup(hostname, { all: true, verbatim: true });
+        return records.map((r) => ({ address: r.address, family: (r.family === 6 ? 6 : 4) as 4 | 6 }));
+      };
+  const customSend: RawRemoteSender | undefined = options.fetchFn
+    ? async ({ url, method, headers, signal }) => {
+        const res = await options.fetchFn!(url.toString(), { method, redirect: "manual", headers, signal });
+        const outHeaders: Record<string, string> = {};
+        res.headers.forEach((v, k) => {
+          outHeaders[k.toLowerCase()] = v;
+        });
+        const bytes = Buffer.from(await res.arrayBuffer());
+        return { status: res.status, headers: outHeaders, bytes };
+      }
+    : undefined;
+  const transport = new ControlledRemoteTransport({
+    resolveDns,
+    ...(customSend ? { send: customSend } : {}),
+    maxResponseBytes: 64 * 1024,
+    timeoutMs: 4_500,
+  });
 
   const results: PublicLinkCheckResult[] = [];
   for (const rawUrl of uniqueUrls) {
@@ -407,22 +459,18 @@ export async function checkPublicResumeLinks(
     }
 
     try {
-      const addresses = await resolveDns(hostname);
-      if (!addresses.length || addresses.some((entry) => isPrivateOrReservedIp(entry.address))) {
-        results.push({ url: rawUrl, ok: false, reason: "目标域名解析至保留/私有网段，已安全拦截" });
-        continue;
-      }
-
-      let response = await fetchImpl(parsed.toString(), {
+      let response = await transport.request({
+        url: parsed.toString(),
         method: "HEAD",
-        redirect: "manual",
+        followRedirects: false,
         headers: { "User-Agent": "BetterMe-LinkPrecheck/1.0" },
         signal: AbortSignal.timeout(4_500),
       });
       if (response.status === 405 || response.status === 501) {
-        response = await fetchImpl(parsed.toString(), {
+        response = await transport.request({
+          url: parsed.toString(),
           method: "GET",
-          redirect: "manual",
+          followRedirects: false,
           headers: { Range: "bytes=0-0", "User-Agent": "BetterMe-LinkPrecheck/1.0" },
           signal: AbortSignal.timeout(4_500),
         });
@@ -436,8 +484,13 @@ export async function checkPublicResumeLinks(
         results.push({ url: rawUrl, ok: false, status, reason: `HTTP ${status}` });
       }
     } catch (error) {
-      const msg = error instanceof Error && error.name === "TimeoutError" ? "请求超时（网络受限或站点响应慢）" : "网络探测未连通";
-      results.push({ url: rawUrl, ok: false, reason: msg });
+      const code = (error as { code?: string })?.code;
+      if (code === "ssrf_blocked_private_ip" || code === "ssrf_blocked_host") {
+        results.push({ url: rawUrl, ok: false, reason: "目标域名解析至保留/私有网段，已安全拦截" });
+      } else {
+        const msg = error instanceof Error && error.name === "TimeoutError" ? "请求超时（网络受限或站点响应慢）" : "网络探测未连通";
+        results.push({ url: rawUrl, ok: false, reason: msg });
+      }
     }
   }
   return results;

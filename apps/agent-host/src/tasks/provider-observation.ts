@@ -1,3 +1,7 @@
+import type {
+  AgentExecutionSummary,
+  AntigravityEffortLevel,
+} from "@better-me/agent-contracts";
 import type { CareerTaskModelOutput } from "../kernel/model-protocol.js";
 import type { ProviderTokenUsage } from "./usage-meter.js";
 
@@ -8,7 +12,14 @@ export type NativeDispatchReceipt = Readonly<{
   mode: "one-shot-isolated";
   providerSessionObserved: boolean;
 }>;
-export type ProviderObservation = Readonly<{ wallMs: number; nativeDispatch?: NativeDispatchReceipt } & Partial<ProviderTokenUsage>>;
+export type ProviderObservation = Readonly<{
+  wallMs: number;
+  durationMs?: number;
+  thoughtTokens?: number;
+  effort?: AntigravityEffortLevel;
+  executionSummary?: AgentExecutionSummary;
+  nativeDispatch?: NativeDispatchReceipt;
+} & Partial<ProviderTokenUsage>>;
 const observations = new WeakMap<object, ProviderObservation>();
 
 /** The configured adapter records its own response object, before parsing model text. */

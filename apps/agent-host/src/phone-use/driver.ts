@@ -243,7 +243,9 @@ export function createPhoneDriver(deps: PhoneDriverDeps = {}): PhoneDriver {
   let idleTimer: ReturnType<typeof setTimeout> | null = null;
   let lastSyncedAnchorKey: string | null = null;
   let closed = false;
+  let nextControlId = 1;
   const pendingDaemonQueue: Array<{
+    id: number;
     resolve: (res: { ok: boolean; error?: string }) => void;
     timer: ReturnType<typeof setTimeout>;
   }> = [];
@@ -306,17 +308,18 @@ export function createPhoneDriver(deps: PhoneDriverDeps = {}): PhoneDriver {
     if (!daemon.stdin || daemon.stdin.destroyed) {
       return Promise.resolve({ ok: false, error: "control_daemon_unavailable" });
     }
+    const id = nextControlId++;
     return new Promise((resolve) => {
       const timer = setTimeout(() => {
-        const idx = pendingDaemonQueue.findIndex((p) => p.timer === timer);
+        const idx = pendingDaemonQueue.findIndex((p) => p.id === id);
         if (idx >= 0) pendingDaemonQueue.splice(idx, 1);
         resolve({ ok: false, error: "control_timeout" });
       }, timeoutMs);
-      pendingDaemonQueue.push({ resolve, timer });
+      pendingDaemonQueue.push({ id, resolve, timer });
       try {
-        daemon.stdin!.write(JSON.stringify(payload) + "\n");
+        daemon.stdin!.write(JSON.stringify({ ...payload, id }) + "\n");
       } catch {
-        const idx = pendingDaemonQueue.findIndex((p) => p.timer === timer);
+        const idx = pendingDaemonQueue.findIndex((p) => p.id === id);
         if (idx >= 0) pendingDaemonQueue.splice(idx, 1);
         clearTimeout(timer);
         resolve({ ok: false, error: "control_write_failed" });
@@ -349,18 +352,27 @@ export function createPhoneDriver(deps: PhoneDriverDeps = {}): PhoneDriver {
           controlStdoutBuf = controlStdoutBuf.slice(nl + 1);
           nl = controlStdoutBuf.indexOf("\n");
           if (!line) continue;
-          const pending = pendingDaemonQueue.shift();
+          let parsed: { id?: unknown; ok?: unknown; error?: unknown } | null = null;
+          try {
+            parsed = JSON.parse(line) as { id?: unknown; ok?: unknown; error?: unknown };
+          } catch {
+            parsed = null;
+          }
+          let pending: (typeof pendingDaemonQueue)[number] | undefined;
+          if (parsed && typeof parsed.id === "number") {
+            const idx = pendingDaemonQueue.findIndex((item) => item.id === parsed.id);
+            if (idx < 0) continue;
+            pending = pendingDaemonQueue.splice(idx, 1)[0];
+          } else {
+            pending = pendingDaemonQueue.shift();
+          }
           if (!pending) continue;
           clearTimeout(pending.timer);
-          try {
-            const parsed = JSON.parse(line) as { ok?: unknown; error?: unknown };
-            pending.resolve({
-              ok: Boolean(parsed.ok),
-              ...(typeof parsed.error === "string" ? { error: parsed.error } : {}),
-            });
-          } catch {
-            pending.resolve({ ok: false, error: "invalid_daemon_response" });
-          }
+          pending.resolve(
+            parsed
+              ? { ok: Boolean(parsed.ok), ...(typeof parsed.error === "string" ? { error: parsed.error } : {}) }
+              : { ok: false, error: "invalid_daemon_response" },
+          );
         }
       });
 

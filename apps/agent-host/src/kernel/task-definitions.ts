@@ -1,32 +1,91 @@
-import type { AgentTask, AgentTaskCreate, CareerTaskCreate } from "@better-me/agent-contracts";
-import type { CareerTaskAccess } from "./kernel-helpers.js";
+import type {
+  AgentTask,
+  AgentTaskCreate,
+  AgentTaskRunSchema,
+  CareerTask,
+  CareerTaskCreate,
+  UnderstandingGrant,
+} from "@better-me/agent-contracts";
+import type { z } from "zod";
+import { fail, type AnyStore, type CareerTaskAccess, type CareerTaskRuntime, type Store } from "./kernel-helpers.js";
 import type { Active } from "./task-run-lifecycle.js";
-import { fail } from "./kernel-helpers.js";
 
 export type TaskKind = NonNullable<AgentTask["kind"]>;
-type InputFor<K extends TaskKind> = K extends "resume_tailor" ? CareerTaskCreate : Extract<AgentTaskCreate, { kind: K }>;
-type Executor = (id: string, active: Active, continuing: boolean) => Promise<void>;
+export type TaskRunOp = "start" | "resume" | "answer";
+export type ParsedTaskRunInput = z.infer<typeof AgentTaskRunSchema>;
 
-/** Routing is Host-owned; an Agent chooses its actions inside its runner. A
- * definition does not encode a predetermined sequence of model/tool phases. */
-export type TaskDefinition<K extends TaskKind> = {
+export type TaskCreateInputFor<K extends TaskKind> = K extends "resume_tailor"
+  ? CareerTaskCreate
+  : Extract<AgentTaskCreate, { kind: K }>;
+
+export type TaskEntityFor<K extends TaskKind> = K extends "resume_tailor"
+  ? CareerTask
+  : Extract<AgentTask, { kind: K }>;
+
+export type TaskExecutor = (id: string, active: Active, continuing: boolean) => Promise<void>;
+
+export interface TaskRunDescriptorContext<K extends TaskKind> {
+  store: Store<TaskEntityFor<K>>;
+  op: TaskRunOp;
+  data: ParsedTaskRunInput;
+  runtime: CareerTaskRuntime;
+  access: CareerTaskAccess;
+}
+
+/**
+ * Declarative per-kind descriptor governing task creation, run preflight/admission,
+ * egress grant resolution, account closing reservation eligibility, and execution.
+ *
+ * Routing remains Host-owned; an Agent chooses its actions inside its runner.
+ */
+export type TaskKindDescriptor<K extends TaskKind = TaskKind> = {
   readonly kind: K;
-  create: (input: AgentTaskCreate, access?: CareerTaskAccess) => Promise<AgentTask>;
-} & ({ execution: "agent" | "bounded-model"; execute: Executor } | { execution: "explicit-step" });
+  readonly extraResumeStatuses?: readonly string[];
+  readonly holdsAccountClosing?: (task: TaskEntityFor<K>) => boolean;
+  readonly checkReplay?: (store: AnyStore, data: ParsedTaskRunInput) => Promise<AgentTask | undefined>;
+  readonly resolveEgressGrants?: (store: AnyStore) => Promise<readonly UnderstandingGrant[]>;
+  readonly validateRun?: (ctx: TaskRunDescriptorContext<K>) => Promise<void> | void;
+  readonly applyRunInput?: (ctx: TaskRunDescriptorContext<K>) => Promise<void> | void;
+  readonly create: (input: AgentTaskCreate, access?: CareerTaskAccess) => Promise<AgentTask>;
+} & (
+  | { readonly execution: "agent" | "bounded-model"; readonly execute: TaskExecutor }
+  | { readonly execution: "explicit-step" }
+);
 
-export type TaskDefinitions = { [K in TaskKind]: TaskDefinition<K> };
+export type TaskKindDescriptorTable = { [K in TaskKind]: TaskKindDescriptor<K> };
 
-export function defineTask<K extends TaskKind>(kind: K, create: (input: InputFor<K>, access?: CareerTaskAccess) => Promise<AgentTask>,
-  execution: { execution: "agent" | "bounded-model"; execute: Executor } | { execution: "explicit-step" }): TaskDefinition<K> {
-  return { ...execution, kind, create(input, access) {
-    // The kind check narrows the union before the task's own input schema runs.
-    if ((input.kind ?? "resume_tailor") !== kind) fail("invalid_task_kind", 422);
-    return create(input as InputFor<K>, access);
-  } };
+export type TaskKindHooks<K extends TaskKind> = Omit<TaskKindDescriptor<K>, "kind" | "create" | "execution" | "execute">;
+
+export function defineTaskKindDescriptor<K extends TaskKind>(
+  kind: K,
+  create: (input: TaskCreateInputFor<K>, access?: CareerTaskAccess) => Promise<AgentTask>,
+  execution:
+    | { execution: "agent" | "bounded-model"; execute: TaskExecutor }
+    | { execution: "explicit-step" },
+  hooks: TaskKindHooks<K> = {},
+): TaskKindDescriptor<K> {
+  return {
+    ...hooks,
+    ...execution,
+    kind,
+    create(input, access) {
+      if ((input.kind ?? "resume_tailor") !== kind) fail("invalid_task_kind", 422);
+      return create(input as TaskCreateInputFor<K>, access);
+    },
+  };
 }
 
-export function taskDefinition(definitions: TaskDefinitions, kind: AgentTask["kind"] | AgentTaskCreate["kind"]) {
+export function resolveTaskKindDescriptor(
+  descriptors: TaskKindDescriptorTable,
+  kind: AgentTask["kind"] | AgentTaskCreate["kind"],
+): TaskKindDescriptor<TaskKind> {
   const key = kind ?? "resume_tailor";
-  if (!Object.hasOwn(definitions, key)) fail("invalid_task_kind", 422);
-  return definitions[key];
+  if (!Object.hasOwn(descriptors, key)) fail("invalid_task_kind", 422);
+  return descriptors[key] as TaskKindDescriptor<TaskKind>;
 }
+
+// Backward-compatible aliases
+export type TaskDefinition<K extends TaskKind> = TaskKindDescriptor<K>;
+export type TaskDefinitions = TaskKindDescriptorTable;
+export const defineTask = defineTaskKindDescriptor;
+export const taskDefinition = resolveTaskKindDescriptor;

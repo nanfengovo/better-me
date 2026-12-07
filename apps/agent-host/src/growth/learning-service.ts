@@ -392,10 +392,14 @@ export class LearningPaths {
             supplementReview.evidenceAttemptIds.at(-1) !== last?.id)
         )
           learningFail("learning_review_required");
+        const questionSpec = Object.hasOwn(learningQuestions, input.questionId)
+          ? learningQuestions[input.questionId as keyof typeof learningQuestions]
+          : undefined;
+        if (!questionSpec) learningFail("learning_unknown_question", 422);
         record.attempts.push({
           id: `la_${learningFingerprint([id, input.requestId]).slice(0, 32)}`,
           questionId: input.questionId,
-          prompt: learningQuestions[input.questionId].prompt,
+          prompt: questionSpec.prompt,
           createdAt: this.date(),
           hints: [],
         });
@@ -403,10 +407,14 @@ export class LearningPaths {
         const attempt = attemptFor(input.attemptId);
         if (attempt.submittedAt || attempt.hints.length)
           learningFail("learning_hint_already_recorded");
+        const questionSpec = Object.hasOwn(learningQuestions, attempt.questionId)
+          ? learningQuestions[attempt.questionId as keyof typeof learningQuestions]
+          : undefined;
+        if (!questionSpec) learningFail("learning_unknown_question", 422);
         attempt.hints.push({
           at: this.date(),
           draftAnswer: input.draftAnswer,
-          content: learningQuestions[attempt.questionId].hint,
+          content: questionSpec.hint,
         });
       } else if (input.kind === "submit_answer") {
         const attempt = attemptFor(input.attemptId);

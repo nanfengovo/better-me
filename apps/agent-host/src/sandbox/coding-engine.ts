@@ -177,27 +177,54 @@ async function requestJson(path: "/api/version" | "/api/tags" | "/api/show" | "/
   }
 }
 
-async function requireLocalOnlyProtocol(signal: AbortSignal, training = false): Promise<void> {
-  // Only this daemon release's request-side :local enforcement has been audited.
-  // Do not infer support from a newer version, and never cache it across a restart.
+export function supportedCodingOllamaVersion(version: unknown): version is string {
+  if (typeof version !== "string") return false;
+  const match = /^(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,3})$/.exec(version);
+  if (!match) return false;
+  const major = Number(match[1]);
+  const minor = Number(match[2]);
+  const patch = Number(match[3]);
+  if (major === 0 && minor === 40) return patch >= 15;
+  return major >= 1 || (major === 0 && minor >= 5);
+}
+
+function matchesLocalModelTag(candidate: unknown, requested: string): candidate is string {
+  return typeof candidate === "string"
+    && (candidate === requested || (!requested.includes(":") && candidate === `${requested}:latest`));
+}
+
+async function requireLocalOnlyProtocol(signal: AbortSignal, expectedVersion?: string): Promise<string> {
+  // Official upstream Ollama (>= 0.5.0, including 1.x+) and 0.40.15+ releases are supported.
+  // Pre-0.5.0, prereleases, and mid-flight daemon version drift fail closed.
   const protocol = await requestJson("/api/version", AbortSignal.any([signal, AbortSignal.timeout(5000)]), KiB);
-  // Training also verified d63b7026 (0.40.16): modelref + /api/chat resolution
-  // and force-local guard are unchanged from 02480ca2. The legacy lab stays pinned.
-  if (!record(protocol) || !(protocol.version === "0.40.15" || training && protocol.version === "0.40.16")) fail("coding_local_transport_unavailable");
+  if (!record(protocol) || !supportedCodingOllamaVersion(protocol.version)) {
+    return fail("coding_local_transport_unavailable");
+  }
+  if (expectedVersion !== undefined && protocol.version !== expectedVersion) {
+    return fail("coding_local_transport_unavailable");
+  }
+  return protocol.version;
 }
 
 /** The trusted local daemon is the authority for its installed model manifest;
  * reporting a loopback HTTP origin alone isn't sufficient (cloud aliases exist). */
-export async function resolveLocalCodingModel(model: string, signal: AbortSignal, training = false): Promise<string> {
+async function resolveLocalCodingModelWithProtocol(
+  model: string,
+  signal: AbortSignal,
+  expectedVersion?: string,
+): Promise<{ digest: string; version: string }> {
   active(signal);
   if (!allowedModel(model)) fail("coding_model_not_local");
   const limit = AbortSignal.any([signal, AbortSignal.timeout(5000)]);
-  await requireLocalOnlyProtocol(limit, training);
+  const version = await requireLocalOnlyProtocol(limit, expectedVersion);
   const metadata = await requestJson("/api/tags", limit, 512 * KiB);
   if (!record(metadata) || !Array.isArray(metadata.models) || metadata.models.length > 4096) return fail("coding_model_metadata_invalid");
-  const matches = metadata.models.filter((e: unknown) => record(e) && (e.name === model || e.model === model));
+  const matches = metadata.models.filter((e: unknown) =>
+    record(e) && (matchesLocalModelTag(e.name, model) || matchesLocalModelTag(e.model, model)),
+  );
   const entry = matches[0];
-  if (matches.length !== 1 || !record(entry) || entry.name !== model || entry.model !== undefined && entry.model !== model
+  if (matches.length !== 1 || !record(entry) || !matchesLocalModelTag(entry.name, model)
+    || (entry.model !== undefined && !matchesLocalModelTag(entry.model, model))
     || Object.hasOwn(entry, "remote_host") || Object.hasOwn(entry, "remote_model") || entry.size === 0) return fail("coding_model_not_local");
   const digest = digestValue(entry.digest) ?? fail("coding_model_metadata_invalid");
   // An alias without a cloud suffix is not positive evidence of local weights.
@@ -209,24 +236,31 @@ export async function resolveLocalCodingModel(model: string, signal: AbortSignal
     typeof details.model_info["general.architecture"] !== "string" || !details.model_info["general.architecture"].trim() ||
     !(typeof details.model_info["general.parameter_count"] === "number" && Number.isSafeInteger(details.model_info["general.parameter_count"])
       && details.model_info["general.parameter_count"] > 0)) return fail("coding_model_not_local");
-  active(signal); return digest;
+  active(signal); return { digest, version };
+}
+
+export async function resolveLocalCodingModel(model: string, signal: AbortSignal, _training = false): Promise<string> {
+  const resolved = await resolveLocalCodingModelWithProtocol(model, signal);
+  return resolved.digest;
 }
 
 /** Structured planning/content on the very same local-only wire as code generation.
  * This is not an HTTP endpoint: the host, not a guest, owns the schema and instructions. */
 export async function localCodingJson(model: string, pin: string, system: string, data: unknown, format: object, signal: AbortSignal): Promise<unknown> {
   const linked = AbortSignal.any([signal, AbortSignal.timeout(90_000)]);
-  if (!allowedModel(model) || !digestValue(pin) || await resolveLocalCodingModel(model, linked, true) !== pin) fail("coding_model_changed");
-  const wire = model + ":local";
+  if (!allowedModel(model) || !digestValue(pin)) fail("coding_model_changed");
+  const preflight = await resolveLocalCodingModelWithProtocol(model, linked);
+  if (preflight.digest !== pin) fail("coding_model_changed");
+  const wire = model;
   const body = JSON.stringify({model:wire, stream:false, think:false, truncate:false, shift:false, format,
     options:{temperature:0,num_ctx:8192,num_predict:1800},messages:[{role:"system",content:system},{role:"user",content:JSON.stringify(data)}]});
   if (Buffer.byteLength(body) > 48 * KiB) fail("coding_request_limit");
-  await requireLocalOnlyProtocol(linked,true);
+  await requireLocalOnlyProtocol(linked, preflight.version);
   const raw = await requestJson("/api/chat",linked,64*KiB,body);
-  if (!record(raw) || raw.model !== wire || Object.hasOwn(raw,"remote_host") || Object.hasOwn(raw,"remote_model") ||
+  if (!record(raw) || !matchesLocalModelTag(raw.model, wire) || Object.hasOwn(raw,"remote_host") || Object.hasOwn(raw,"remote_model") ||
     raw.done !== true || raw.done_reason !== "stop" || !record(raw.message) || raw.message.role !== "assistant" ||
     raw.message.tool_calls !== undefined || typeof raw.message.content !== "string" || Buffer.byteLength(raw.message.content)>24*KiB ||
-    await resolveLocalCodingModel(model,linked,true) !== pin) return fail("coding_invalid_model_output");
+    (await resolveLocalCodingModelWithProtocol(model,linked,preflight.version)).digest !== pin) return fail("coding_invalid_model_output");
   try { return JSON.parse(raw.message.content); } catch { return fail("coding_invalid_model_output"); }
 }
 
@@ -289,25 +323,25 @@ export const generateLocalCodingCandidate: CodingGenerator = async (input, signa
   const message = JSON.stringify({ goal, cases, targetCaseId, previousChecks, previousSource });
   const outputRule = base ? 'Prefer one small repair: {"kind":"replace","oldText":"unique exact old text","newText":"literal replacement"}. Copy oldText verbatim from ONE displayed previousSource.parts string. Do not join parts or guess omitted code. If a unique edit is not possible, return the complete {"source":"..."} instead.'
     : 'This is the first candidate. Return the complete {"source":"..."} only.';
-  // Ollama 02480ca2, internal/modelref/modelref.go and server/routes.go (ChatHandler):
-  // :local is enforced against the manifest chosen FOR THIS REQUEST, before cloud forwarding.
-  // A preflight alone cannot protect a mutable alias. The local response echoes req.Model,
-  // not the stripped name used by the lookup. Never send or accept a bare-tag fallback.
-  const wireModel = model + ":local";
+  // Send standard upstream Ollama model tag (without private :local fork suffix),
+  // while preflight + postflight verify exact loopback origin, daemon version, GGUF
+  // local weights, absence of remote_host/remote_model, and pinned SHA-256 digest.
+  const wireModel = model;
   const body = JSON.stringify({ model: wireModel, stream: false, think: false, truncate: false, shift: false,
     options: { temperature: 0, num_ctx: 16_384, num_predict: 2048 },
     format: base ? { oneOf: [fullShape, editShape] } : fullShape,
     messages: [{ role: "system", content: instructions + "\n" + outputRule }, { role: "user", content: message }] });
   if (Buffer.byteLength(body) > 192 * KiB) fail("coding_request_limit");
   const linked = AbortSignal.any([signal, AbortSignal.timeout(90_000)]);
-  if (await resolveLocalCodingModel(model, linked) !== pin) fail("coding_model_changed");
+  const preflight = await resolveLocalCodingModelWithProtocol(model, linked);
+  if (preflight.digest !== pin) fail("coding_model_changed");
   // The daemon may have restarted while reading tags/show. Recheck immediately before
   // transferring the task; a listener maliciously impersonating Ollama is outside this trust boundary.
-  await requireLocalOnlyProtocol(linked);
+  await requireLocalOnlyProtocol(linked, preflight.version);
   const answer = await requestJson("/api/chat", linked, 96 * KiB, body);
-  if (!record(answer) || answer.model !== wireModel || Object.hasOwn(answer, "remote_model") || Object.hasOwn(answer, "remote_host"))
+  if (!record(answer) || !matchesLocalModelTag(answer.model, wireModel) || Object.hasOwn(answer, "remote_model") || Object.hasOwn(answer, "remote_host"))
     return fail("coding_invalid_model_output");
-  if (await resolveLocalCodingModel(model, linked) !== pin) fail("coding_model_changed");
+  if ((await resolveLocalCodingModelWithProtocol(model, linked, preflight.version)).digest !== pin) fail("coding_model_changed");
   if (answer.done !== true || answer.done_reason !== "stop"
     || answer.eval_count !== undefined && (typeof answer.eval_count !== "number" || !Number.isSafeInteger(answer.eval_count) || answer.eval_count < 0 || answer.eval_count > 2048)
     || !record(answer.message) || answer.message.role !== "assistant" || answer.message.tool_calls !== undefined

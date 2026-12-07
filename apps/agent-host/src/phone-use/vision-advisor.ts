@@ -1,6 +1,8 @@
 import fs from "node:fs/promises";
 import { z } from "zod";
 import { PHONE_APP_CATALOG } from "./app-catalog.js";
+import { assertSafeEgressUrl, type EgressDnsResolver } from "./egress-guard.js";
+export { assertSafeEgressUrl } from "./egress-guard.js";
 import { isForbiddenWriteActionText } from "./platform-parsers.js";
 import {
   PHONE_PLATFORMS,
@@ -123,6 +125,8 @@ export interface PhoneVisionAdvisorDeps {
   fetch?: typeof globalThis.fetch;
   ollamaOrigin?: string;
   defaultSettings?: PhoneVisionModelSettings;
+  allowlistedUrls?: readonly string[];
+  resolveDns?: EgressDnsResolver;
   timeoutMs?: number;
   now?: () => number;
 }
@@ -135,6 +139,7 @@ export interface PhoneVisionAdvisor {
     targetPlatforms: readonly PhonePlatform[];
     context: "home_screen" | "spotlight";
     settings?: PhoneVisionModelSettings;
+    consent?: boolean;
   }): Promise<VlmLocateAppsResult>;
   diagnoseStuckScreen(params: {
     imagePath?: string;
@@ -144,6 +149,7 @@ export interface PhoneVisionAdvisor {
     keyword?: string;
     city?: string;
     settings?: PhoneVisionModelSettings;
+    consent?: boolean;
   }): Promise<VlmScreenDiagnosis>;
 }
 
@@ -402,6 +408,7 @@ export function createPhoneVisionAdvisor(deps: PhoneVisionAdvisorDeps = {}): Pho
     imageBase64: string;
     mimeType: string;
     settings?: PhoneVisionModelSettings;
+    consent?: boolean;
   }): Promise<{ ok: boolean; rawJson?: unknown; modelName?: string }> => {
     const effective = params.settings ?? deps.defaultSettings;
 
@@ -412,15 +419,24 @@ export function createPhoneVisionAdvisor(deps: PhoneVisionAdvisorDeps = {}): Pho
           .replace(/\/chat\/completions\/?$/, "")
           .replace(/\/+$/, "");
         const endpoint = `${base}/chat/completions`;
+        const egress = await assertSafeEgressUrl(endpoint, {
+          allowlistedUrls: deps.allowlistedUrls,
+          resolveDns: deps.resolveDns,
+          skipDnsLookup: Boolean(deps.fetch && !deps.resolveDns),
+        });
+        if (!egress.isLoopback && params.consent !== true) {
+          throw new Error("vision_cloud_consent_required");
+        }
         const headers: Record<string, string> = {
           "Content-Type": "application/json",
         };
         if (effective.apiKey?.trim()) {
           headers.Authorization = `Bearer ${effective.apiKey.trim()}`;
         }
-        const res = await fetcher(endpoint, {
+        const res = await fetcher(egress.url.toString(), {
           method: "POST",
           headers,
+          redirect: "error",
           signal: AbortSignal.timeout(timeoutMs),
           body: JSON.stringify({
             model: effective.model.trim(),
@@ -577,6 +593,7 @@ export function createPhoneVisionAdvisor(deps: PhoneVisionAdvisorDeps = {}): Pho
     targetPlatforms,
     context,
     settings,
+    consent,
   }) => {
     const wanted =
       targetPlatforms.length > 0 ? [...new Set(targetPlatforms)] : [...PHONE_PLATFORMS];
@@ -640,6 +657,7 @@ export function createPhoneVisionAdvisor(deps: PhoneVisionAdvisorDeps = {}): Pho
       imageBase64: frame.imageBase64,
       mimeType: frame.mimeType,
       settings,
+      consent: consent ?? settings?.consent,
     });
     if (!vlmRes.ok || !vlmRes.rawJson) {
       return { ok: false, icons: [] };
@@ -708,6 +726,7 @@ export function createPhoneVisionAdvisor(deps: PhoneVisionAdvisorDeps = {}): Pho
     keyword,
     city,
     settings,
+    consent,
   }) => {
     const catalog = PHONE_APP_CATALOG[platform];
 
@@ -791,6 +810,7 @@ Return strict JSON: {"screenState":"target_app_job_detail","humanGateReason":nul
       imageBase64: frame.imageBase64,
       mimeType: frame.mimeType,
       settings,
+      consent: consent ?? settings?.consent,
     });
     if (!vlmRes.ok || !vlmRes.rawJson) {
       return { ok: false, action: { kind: "none", reason: "vlm_unavailable" } };

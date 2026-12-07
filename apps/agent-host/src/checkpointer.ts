@@ -20,7 +20,20 @@ import { MemorySaver } from "@langchain/langgraph";
 import { SqliteSaver } from "@langchain/langgraph-checkpoint-sqlite";
 
 export function resolveCheckpointPath(override?: string): string {
-  if (override) return override;
+  if (override) {
+    const trimmed = override.trim();
+    const isSqliteFile = /\.(?:sqlite|sqlite3|db)$/i.test(trimmed);
+    let isExistingDir: boolean;
+    try {
+      isExistingDir = fs.statSync(trimmed).isDirectory();
+    } catch {
+      isExistingDir = false;
+    }
+    if (isExistingDir || !isSqliteFile) {
+      return path.join(trimmed, "checkpoints.sqlite");
+    }
+    return trimmed;
+  }
   const fromEnv = process.env["AGENT_CHECKPOINT_DIR"];
   if (fromEnv) return path.join(fromEnv, "checkpoints.sqlite");
 

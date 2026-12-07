@@ -174,6 +174,11 @@ async function inspectAuth(definition: RuntimeAgentDef, options: RuntimeProbeOpt
   const hasAuthFile = await Promise.any(
     definition.authFiles.map((candidate) => pathExists(expandHome(candidate, home))),
   ).catch(() => false);
+  if (definition.id === "antigravity") {
+    return hasAuthFile
+      ? { state: "configured" }
+      : { state: "missing", detail: "已检测到 Antigravity CLI (`agy`)，请运行 `agy acp --login` 完成 Google 官方登录授权。" };
+  }
   return hasAuthFile ? { state: "configured" } : { state: "missing" };
 }
 
@@ -302,7 +307,7 @@ export interface RuntimeRegistryOptions extends RuntimeProbeOptions {
   discoveryCacheTtlMs?: number;
 }
 
-const DEFAULT_DISCOVERY_CACHE_TTL_MS = 30_000;
+const DEFAULT_DISCOVERY_CACHE_TTL_MS = 0;
 
 export class RuntimeRegistry {
   private readonly definitions: RuntimeAgentDef[];

@@ -221,13 +221,13 @@ function execute(input: NativeProcessInput, command: string, args: string[], env
       size += Buffer.byteLength(chunk);
       if (size > 2_000_000) { stop(new NativeToolError("output_limit")); return; }
       output += chunk;
-      try { input.onOutput?.(chunk); input.onControlOutput?.(chunk); } catch { stop(new NativeToolError("protocol_violation")); }
+      try { input.onOutput?.(chunk); input.onControlOutput?.(chunk); } catch (error) { stop(error instanceof NativeToolError ? error : new NativeToolError("protocol_violation")); }
     });
     child.stderr.on("data", (chunk: Buffer) => {
       size += chunk.length; if (size > 2_000_000) stop(new NativeToolError("output_limit"));
       diagnosticTail = (diagnosticTail + chunk.toString("utf8")).slice(-2000);
       if (diagnosticTail.includes("Failed to synchronize managed preferences")) managedPolicyFailed = true;
-      try { input.onControlOutput?.(chunk.toString("utf8")); } catch { stop(new NativeToolError("protocol_violation")); }
+      try { input.onControlOutput?.(chunk.toString("utf8")); } catch (error) { stop(error instanceof NativeToolError ? error : new NativeToolError("protocol_violation")); }
     });
     child.stdin.on("error", () => stop(new NativeToolError("process_failed")));
     child.once("error", () => stop(new NativeToolError("process_failed")));

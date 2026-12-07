@@ -97,13 +97,15 @@ export function careerTaskProtocol(phase: CareerTaskModelPhase, candidateSource?
   }
   if (phase === "project_understanding" && analysisContract !== undefined && candidateSource === undefined) {
     const {evidenceIds} = projectReplyMode.parse(analysisContract);
-    const reference = z.enum(evidenceIds);
+    const hasEvidence = evidenceIds.length > 0;
+    const reference = hasEvidence ? z.enum(evidenceIds as [string, ...string[]]) : z.string();
     const reply = ProjectUnderstandingTaskDecisionSchema.options[1], understanding = reply.shape.understanding;
-    const citations = z.array(reference).max(30);
+    const citations = z.array(reference).max(hasEvidence ? 30 : 0);
+    const leadCitations = hasEvidence ? z.array(reference).min(1).max(12) : z.array(reference).max(0);
     const schema = reply.extend({ understanding: understanding.extend({
       claims: z.array(understanding.shape.claims.element.extend({ evidenceIds: citations })).max(100),
       terms: z.array(understanding.shape.terms.element.extend({ evidenceIds: citations })).max(80),
-      contributionLeads: z.array(ContributionLeadSchema.extend({ evidenceIds: z.array(reference).min(1).max(12) })).max(6).optional(),
+      contributionLeads: z.array(ContributionLeadSchema.extend({ evidenceIds: leadCitations })).max(hasEvidence ? 6 : 0).optional(),
     }) });
     return { name: "agent_project_understanding_reply", schema,
       instructions: protocols.project_understanding.instructions + " Reading is complete for this turn. Return the reply decision now, grounded in the supplied passages. Mark unverified consequences as inferences or unknown." };

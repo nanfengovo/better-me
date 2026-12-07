@@ -21,4 +21,8 @@ export * from "./runtime/index.js";
 export * from "./events/event-bus.js";
 export * from "./runs/run-manager.js";
 export * from "./runs/sandbox.js";
+export * from "./antigravity/client.js";
+export * from "./antigravity/service.js";
+export * from "./antigravity/http.js";
+export * from "./tasks/execution-stream.js";
 export * from "./server.js";

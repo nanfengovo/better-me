@@ -51,9 +51,15 @@ function publicSelection(document: ArchitectureDocument, input: Selection) {
   // This conservative local guard may reject an innocently matching label;
   // it never treats a lack of matches as proof of complete declassification.
   const sourceLines = document.evidence.filter(item => item.path || item.id.startsWith("code-")).flatMap(item => item.excerpt.split(/\r?\n/).map(line => line.trim().replace(/\s+/g, " ").toLowerCase()).filter(Boolean));
+  const isSingleIdentifier = (line: string) => /^[a-z0-9_$-]+$/i.test(line);
   const sanitize = (text: string) => {
-    const normalized = text.toLowerCase().replace(/\s+/g, " ");
-    if (disclosureViolations(text).length || sourceLines.some(line => normalized.includes(line)) || knownPrivate.some(value => {
+    const normalized = text.toLowerCase().replace(/\s+/g, " ").trim();
+    const hasLeakedSourceLine = sourceLines.some(line => {
+      if (isSingleIdentifier(line)) return false;
+      if (line.length < 12) return normalized === line;
+      return normalized.includes(line);
+    });
+    if (disclosureViolations(text).length || hasLeakedSourceLine || knownPrivate.some(value => {
       const escaped = value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
       return new RegExp(`(^|[^\\p{L}\\p{N}_:-])${escaped}($|[^\\p{L}\\p{N}_:-])`, "iu").test(text);
     })) throw new StudioError("studio_architecture_publication_private_content", 400);

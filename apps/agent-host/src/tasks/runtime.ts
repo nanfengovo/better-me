@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { toJsonSchema } from "@langchain/core/utils/json_schema";
 import { ChatOpenAI } from "@langchain/openai";
-import { careerRuntimeBinding, type CareerTask, type ResumeCandidateSource } from "@better-me/agent-contracts";
+import { careerRuntimeBinding, resolveAntigravityModelSlug, type CareerTask, type ResumeCandidateSource } from "@better-me/agent-contracts";
 import { careerTaskProtocol, RejectedTaskModelOutput, type CareerTaskModelOutput, type CareerTaskModelPhase, type CareerTaskReasoner } from "../kernel/model-protocol.js";
 import { buildModel,DeepSeekApiError } from "../model.js";
 import {CareerTaskError} from "./evidence.js";
@@ -13,6 +13,9 @@ import type { ProjectContextBudget } from "../kernel/project-context-compiler.js
 import type { AgentRouting } from "../routing/service.js";
 import type { ChatGptPlanService } from "../chatgpt/service.js";
 import { ChatGptError } from "../chatgpt/errors.js";
+import type { AntigravityAcpService } from "../antigravity/service.js";
+import { AntigravityAcpError } from "../antigravity/client.js";
+import type { TaskExecutionStreamHub } from "./execution-stream.js";
 import { providerTokenCounts, type ModelUsageEntry, type ModelUsageMeter, type ProviderTokenUsage } from "./usage-meter.js";
 import { providerObservation, recordProviderObservation, type NativeDispatchReceipt } from "./provider-observation.js";
 import { isLoopbackHost } from "../privacy/http-cloud.js";
@@ -60,6 +63,8 @@ function classifyModelProviderError(error: unknown): CareerTaskError | undefined
 export function createCareerTaskRuntimeResolver(deps: {
   nativeTools: NativeAccountTools; routing: AgentRouting; scan: () => Promise<void>;
   chatGpt?: ChatGptPlanService;
+  antigravity?: AntigravityAcpService;
+  executionStreams?: TaskExecutionStreamHub;
   usage?: ModelUsageMeter;
   projectContextBudget?: ProjectContextBudget;
   /** Live local Ollama daemon verifier for private source `local_only` egress enforcement. */
@@ -114,11 +119,16 @@ export function createCareerTaskRuntimeResolver(deps: {
     let preferred: string | undefined;
     let authorization: { id: string; fingerprint: string } | undefined;
     let chatGptAuthorization: string | undefined;
+    let antigravityAuthorization: string | undefined;
     let usageLabel: string;
     let usageKind: ModelUsageEntry["kind"];
     const accountCall = async <T>(action: () => Promise<T>) => {
       try { return await action(); }
       catch (error) { if (error instanceof ChatGptError) throw new NativeToolError(error.issue.code, error.issue.status ?? 502); throw error; }
+    };
+    const antigravityCall = async <T>(action: () => Promise<T>) => {
+      try { return await action(); }
+      catch (error) { if (error instanceof AntigravityAcpError) throw new NativeToolError(error.code, error.status); throw error; }
     };
     if (runtime.kind === "unified") {
       const policy = await deps.routing.policy();
@@ -151,6 +161,54 @@ export function createCareerTaskRuntimeResolver(deps: {
           ...(result.usage?.cachedInputTokens !== undefined ? { cachedInputTokens: result.usage.cachedInputTokens } : {}),
         });
         return output;
+      });
+      reasoner = acquired.reasoner; release = acquired.release; configuredBindingCurrent = acquired.current;
+    } else if (runtime.kind === "antigravity") {
+      const account = deps.antigravity;
+      if (!account) throw new NativeToolError("antigravity_runtime_unavailable", 422);
+      const profileId = runtime.profileId && runtime.profileId !== "default" ? runtime.profileId : undefined;
+      antigravityAuthorization = await antigravityCall(() => account.authorizationFingerprint(profileId));
+      const pin = antigravityAuthorization;
+      const resolvedSlug = resolveAntigravityModelSlug(runtime.model, runtime.effort);
+      usageLabel = profileId ? `Antigravity (${profileId}) · ${resolvedSlug}` : `Antigravity · ${resolvedSlug}`;
+      usageKind = "native";
+      runtimeFingerprint = hash([
+        "owner-antigravity-v1",
+        ...(profileId ? [profileId] : []),
+        resolvedSlug,
+        runtime.effort ?? null,
+        runtime.permissionMode ?? "plan",
+        pin,
+      ]);
+      const acquired = await adapter(hash([runtimeFingerprint, task.id]), lease.session, async () => {
+        if (deps.reasoner) return deps.reasoner(structuredClone(runtime));
+        return async (prompt, signal, phase, images, candidateSource, analysisContract) => {
+          const protocol = careerTaskProtocol(phase, candidateSource, analysisContract);
+          const result = await antigravityCall(() => account.runTaskPrompt({
+            taskId: task.id,
+            ...(profileId ? { profileId } : {}),
+            prompt,
+            instructions: [protocol.instructions, `Host output schema: ${JSON.stringify(protocol.jsonSchema ?? toJsonSchema(protocol.schema))}`].join("\n\n"),
+            model: runtime.model,
+            effort: runtime.effort,
+            permissionMode: runtime.permissionMode,
+            images,
+            signal,
+            executionStreams: deps.executionStreams,
+          }, lease.session));
+          const output = { text: result.text, finishReason: result.finishReason };
+          recordProviderObservation(output, {
+            wallMs: result.durationMs,
+            durationMs: result.durationMs,
+            ...(result.effort ? { effort: result.effort } : {}),
+            ...(result.usage?.inputTokens !== undefined ? { inputTokens: result.usage.inputTokens } : {}),
+            ...(result.usage?.outputTokens !== undefined ? { outputTokens: result.usage.outputTokens } : {}),
+            ...(result.usage?.cachedReadTokens !== undefined ? { cachedInputTokens: result.usage.cachedReadTokens } : {}),
+            ...(result.usage?.thoughtTokens !== undefined ? { thoughtTokens: result.usage.thoughtTokens } : {}),
+            executionSummary: result.executionSummary,
+          });
+          return output;
+        };
       });
       reasoner = acquired.reasoner; release = acquired.release; configuredBindingCurrent = acquired.current;
     } else if (runtime.kind === "model") {
@@ -214,14 +272,21 @@ export function createCareerTaskRuntimeResolver(deps: {
     } else {
       await deps.scan();
       const selected = runtime.kind === "native" ? runtime.runtimeId : preferred!;
-      usageLabel = selected; usageKind = "native";
+      const nativeModel = runtime.kind === "native" ? runtime.model : undefined;
+      const nativeEffort = runtime.kind === "native" ? runtime.effort : undefined;
+      usageLabel = nativeModel ? `${selected} · ${nativeModel}` : selected;
+      usageKind = "native";
       const pin = await deps.nativeTools.authorizationFingerprint(selected, lease);
       authorization = { id: selected, fingerprint: pin };
-      runtimeFingerprint = hash(["owner-native-v1", selected, pin, runtime.kind === "unified" ? runtime.expectedRevision : null]);
+      runtimeFingerprint = nativeModel || nativeEffort
+        ? hash(["owner-native-v1", selected, nativeModel ?? null, nativeEffort ?? null, pin, runtime.kind === "unified" ? runtime.expectedRevision : null])
+        : hash(["owner-native-v1", selected, pin, runtime.kind === "unified" ? runtime.expectedRevision : null]);
       // A stateless native binding is task-local, not shared by sibling tasks
       // or sessions. Each individual subprocess still runs with fresh isolation.
       const acquired = await nativeAdapters.acquire(hash([runtimeFingerprint, lease.session, task.id]), lease.session, async () => {
-        const native = await deps.nativeTools.reasoner(selected, lease);
+        const native = nativeModel || nativeEffort
+          ? await deps.nativeTools.reasoner(selected, lease, { model: nativeModel, effort: nativeEffort })
+          : await deps.nativeTools.reasoner(selected, lease);
         return async (prompt, signal, phase, images, candidateSource, analysisContract) => {
           if(images?.length)throw new NativeToolError("task_images_not_supported",422);
           const protocol = careerTaskProtocol(phase, candidateSource, analysisContract);
@@ -238,9 +303,9 @@ export function createCareerTaskRuntimeResolver(deps: {
       nativeTurn=acquired.dispatch;
       nativeBindingCurrent=acquired.current;
       try {
-        // This task has already resolved a specific native destination;
-        // changes to the default routing policy affect only future runs.
-        const unwatch = deps.nativeTools.watchTurn(`career-task:${task.id}`, selected, lease, cancel);
+        const unwatch = runtime.kind === "unified"
+          ? await deps.routing.watchTurn(`career-task:${task.id}`, lease, cancel)
+          : deps.nativeTools.watchTurn(`career-task:${task.id}`, selected, lease, cancel);
         release=()=>{if(nativeReleased)return;nativeReleased=true;try{unwatch();}finally{acquired.release();}};
       } catch(error) { acquired.release(); throw error; }
     }
@@ -251,8 +316,17 @@ export function createCareerTaskRuntimeResolver(deps: {
       if (nativeBindingCurrent && !nativeBindingCurrent()) throw new NativeToolError("native_task_binding_changed", 409);
       if (configuredBindingCurrent && !configuredBindingCurrent()) throw new NativeToolError("runtime_binding_changed", 409);
       await checkLease();
+      if (runtime.kind === "unified" && (await deps.routing.policy()).preferred !== preferred) {
+        throw new NativeToolError("runtime_binding_changed", 409);
+      }
       if (authorization && await deps.nativeTools.authorizationFingerprint(authorization.id, lease) !== authorization.fingerprint) throw new NativeToolError("authorization_changed", 409);
       if (runtime.kind === "chatgpt" && await accountCall(() => deps.chatGpt!.authorizationFingerprint(runtime.profileId)) !== chatGptAuthorization) throw new NativeToolError("authorization_changed", 409);
+      if (runtime.kind === "antigravity") {
+        const agyProfileId = runtime.profileId && runtime.profileId !== "default" ? runtime.profileId : undefined;
+        if (await antigravityCall(() => deps.antigravity!.authorizationFingerprint(agyProfileId)) !== antigravityAuthorization) {
+          throw new NativeToolError("authorization_changed", 409);
+        }
+      }
     };
     let activeEgressGrants: readonly UnderstandingGrant[] | undefined;
     const checkEgress = async (grants: readonly UnderstandingGrant[], signal?: AbortSignal) => {
@@ -265,7 +339,7 @@ export function createCareerTaskRuntimeResolver(deps: {
         signal,
       });
     };
-    return { runtimeFingerprint, release, accountClosingId, supportsImages:runtime.kind==="model", projectContextBudget:deps.projectContextBudget, checkEgress, reasoner: async (prompt: string, signal: AbortSignal, phase: CareerTaskModelPhase, images?:import("../kernel/model-protocol.js").TaskImage[], candidateSource?:ResumeCandidateSource, analysisContract?:Record<string,unknown>) => {
+    return { runtimeFingerprint, release, accountClosingId, supportsImages:runtime.kind==="model"||runtime.kind==="antigravity", projectContextBudget:deps.projectContextBudget, checkEgress, reasoner: async (prompt: string, signal: AbortSignal, phase: CareerTaskModelPhase, images?:import("../kernel/model-protocol.js").TaskImage[], candidateSource?:ResumeCandidateSource, analysisContract?:Record<string,unknown>) => {
       try{
         careerTaskProtocol(phase, candidateSource, analysisContract);
         signal.throwIfAborted(); await checkBinding();
@@ -293,7 +367,24 @@ export function createCareerTaskRuntimeResolver(deps: {
                 preWireLocalFingerprint = preWire.localProof?.fingerprint;
               }
             }
-            const result = await bound(prompt, dispatchSignal, phase, images, candidateSource, analysisContract);
+            const fallbackRecorder = runtime.kind !== "antigravity" && deps.executionStreams
+              ? deps.executionStreams.beginTurn(task.id, { providerLabel: binding.label, model: usageLabel })
+              : undefined;
+            fallbackRecorder?.phase("thinking");
+            let result: CareerTaskModelOutput;
+            try {
+              result = await bound(prompt, dispatchSignal, phase, images, candidateSource, analysisContract);
+            } catch (wireError) {
+              fallbackRecorder?.fail(
+                wireError instanceof NativeToolError ? wireError.code : wireError instanceof CareerTaskError ? wireError.code : "provider_error",
+                "模型调用未完成。",
+                { cancelled: dispatchSignal.aborted },
+              );
+              throw wireError;
+            }
+            fallbackRecorder?.phase("drafting");
+            const observed = providerObservation(result);
+            fallbackRecorder?.complete("end_turn", observed?.wallMs !== undefined ? { durationMs: observed.wallMs } : undefined);
             if (requirePostWireLocalRecheck) {
               const postWire = await verifyRuntimeLocalExecution(runtime, {
                 verifyLocalOllama: deps.verifyLocalOllama,

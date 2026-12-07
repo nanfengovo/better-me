@@ -176,8 +176,8 @@ function hasCloudReferenceInModelfile(modelfile: string | undefined): boolean {
   return false;
 }
 
-function parseHostManagedCloudDisabledOrigins(): Set<string> {
-  const raw = process.env["BETTERME_MANAGED_OLLAMA_NO_CLOUD_ORIGINS"];
+function parseHostManagedCloudDisabledOrigins(env: NodeJS.ProcessEnv = process.env): Set<string> {
+  const raw = env["BETTERME_MANAGED_OLLAMA_NO_CLOUD_ORIGINS"];
   if (!raw) return new Set();
   const out = new Set<string>();
   for (const item of raw.split(",")) {
@@ -197,18 +197,77 @@ function hasNoCloudEnvFlag(rawEnvText: string): boolean {
   return /(?:^|[\s\0])OLLAMA_NO_CLOUD=(?:1|true)(?:$|[\s\0])/i.test(rawEnvText);
 }
 
+export type InspectLoopbackOllamaDaemonOptions = {
+  platform?: NodeJS.Platform;
+  env?: NodeJS.ProcessEnv;
+  execFileImpl?: (
+    file: string,
+    args: readonly string[],
+    options: { timeout: number; maxBuffer: number; signal: AbortSignal; windowsHide?: boolean },
+  ) => Promise<{ stdout: string; stderr?: string }>;
+};
+
+function parseWin32ListeningPids(netstatStdout: string, port: number): number[] {
+  const pids = new Set<number>();
+  const portSuffix = `:${port}`;
+  for (const rawLine of netstatStdout.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line.toUpperCase().startsWith("TCP")) continue;
+    const cols = line.split(/\s+/);
+    // TCP <LocalAddress> <ForeignAddress> <State> <PID>
+    if (cols.length < 5) continue;
+    const localAddr = cols[1]!;
+    const state = cols[3]!.toUpperCase();
+    const pid = Number(cols[4]);
+    if (state !== "LISTENING" || !localAddr.endsWith(portSuffix)) continue;
+    const hostPart = localAddr.slice(0, -portSuffix.length);
+    if (!hostPart || hostPart.endsWith(":")) {
+      // Ensure exact port match rather than e.g. :1143 matching :21143
+      if (!hostPart) continue;
+    }
+    if (Number.isSafeInteger(pid) && pid > 0) pids.add(pid);
+  }
+  return [...pids];
+}
+
+function parseWin32TasklistImageName(csvStdout: string): string | undefined {
+  for (const rawLine of csvStdout.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line.startsWith("\"")) continue;
+    const endQuote = line.indexOf("\"", 1);
+    if (endQuote <= 1) continue;
+    return line.slice(1, endQuote).trim();
+  }
+  return undefined;
+}
+
+function hasWin32RegistryNoCloudFlag(regStdout: string): boolean {
+  for (const rawLine of regStdout.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!/^OLLAMA_NO_CLOUD\s+REG_(?:EXPAND_)?SZ\s+/i.test(line)) continue;
+    const val = line.replace(/^OLLAMA_NO_CLOUD\s+REG_(?:EXPAND_)?SZ\s+/i, "").trim();
+    if (/^(?:1|true)$/i.test(val)) return true;
+  }
+  return false;
+}
+
 /**
  * Verifies that the loopback listener serving `origin` is either:
  * 1. An explicit BetterMe Host-managed Ollama instance started with cloud disabled, OR
- * 2. A local same-UID `ollama` binary (never an ssh/ngrok/socat/proxy tunnel) whose
- *    process environment explicitly carries `OLLAMA_NO_CLOUD=1` (or `true`).
+ * 2. A local `ollama` binary (`darwin`, `linux`, or `win32` — never an ssh/ngrok/socat/proxy tunnel)
+ *    with `OLLAMA_NO_CLOUD=1` (or `true`) enabled in process/user/system environment.
  *
  * Fails closed whenever execution location or cloud-offload disablement cannot be proven.
  */
 export async function inspectLoopbackOllamaDaemon(
   origin: string,
   signal?: AbortSignal,
+  options: InspectLoopbackOllamaDaemonOptions = {},
 ): Promise<OllamaDaemonCloudCheckResult> {
+  const platform = options.platform ?? process.platform;
+  const env = options.env ?? process.env;
+  const runExecFile = options.execFileImpl ?? execFileAsync;
+
   let endpoint: URL;
   try {
     endpoint = new URL(origin);
@@ -219,11 +278,11 @@ export async function inspectLoopbackOllamaDaemon(
     return { confirmed: false, reason: "non_loopback_endpoint" };
   }
 
-  if (parseHostManagedCloudDisabledOrigins().has(endpoint.origin)) {
+  if (parseHostManagedCloudDisabledOrigins(env).has(endpoint.origin)) {
     return { confirmed: true, source: "host_managed" };
   }
 
-  if (process.platform !== "darwin" && process.platform !== "linux") {
+  if (platform !== "darwin" && platform !== "linux" && platform !== "win32") {
     return { confirmed: false, reason: "ollama_cloud_disable_unverifiable_on_platform" };
   }
 
@@ -234,6 +293,54 @@ export async function inspectLoopbackOllamaDaemon(
 
   const timeout = AbortSignal.timeout(1500);
   const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
+
+  if (platform === "win32") {
+    try {
+      const netstatOut = await runExecFile("netstat", ["-ano", "-p", "tcp"], {
+        timeout: 1500,
+        maxBuffer: 256 * 1024,
+        signal: combined,
+        windowsHide: true,
+      });
+      const pids = parseWin32ListeningPids(netstatOut.stdout, port);
+      if (!pids.length) {
+        return { confirmed: false, reason: "ollama_listener_not_found" };
+      }
+      for (const pid of pids) {
+        const taskOut = await runExecFile(
+          "tasklist",
+          ["/FI", `PID eq ${pid}`, "/FO", "CSV", "/NH"],
+          { timeout: 1500, maxBuffer: 64 * 1024, signal: combined, windowsHide: true },
+        );
+        const imageName = parseWin32TasklistImageName(taskOut.stdout);
+        const normalizedImage = imageName ? path.win32.basename(imageName).toLowerCase().replace(/\.exe$/i, "") : "";
+        if (normalizedImage !== "ollama" && normalizedImage !== "ollama app") {
+          return { confirmed: false, reason: "ollama_listener_not_ollama_binary" };
+        }
+      }
+      const envVal = env["OLLAMA_NO_CLOUD"]?.trim() ?? "";
+      if (/^(?:1|true)$/i.test(envVal)) {
+        return { confirmed: true, source: "local_daemon_env" };
+      }
+      for (const regKey of [
+        "HKCU\\Environment",
+        "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment",
+      ]) {
+        const regOut = await runExecFile(
+          "reg",
+          ["query", regKey, "/v", "OLLAMA_NO_CLOUD"],
+          { timeout: 1500, maxBuffer: 16 * 1024, signal: combined, windowsHide: true },
+        ).catch(() => ({ stdout: "" }));
+        if (hasWin32RegistryNoCloudFlag(regOut.stdout)) {
+          return { confirmed: true, source: "local_daemon_env" };
+        }
+      }
+      return { confirmed: false, reason: "ollama_cloud_not_disabled" };
+    } catch {
+      return { confirmed: false, reason: "ollama_cloud_not_disabled" };
+    }
+  }
+
   const uid = typeof process.getuid === "function" ? String(process.getuid()) : undefined;
   try {
     const lsofArgs = [
@@ -244,7 +351,7 @@ export async function inspectLoopbackOllamaDaemon(
       "-Fp",
       "-Fc",
     ];
-    const { stdout } = await execFileAsync("lsof", lsofArgs, {
+    const { stdout } = await runExecFile("lsof", lsofArgs, {
       timeout: 1500,
       maxBuffer: 64 * 1024,
       signal: combined,
@@ -268,10 +375,10 @@ export async function inspectLoopbackOllamaDaemon(
         return { confirmed: false, reason: "ollama_listener_not_ollama_binary" };
       }
       let envText = "";
-      if (process.platform === "linux") {
+      if (platform === "linux") {
         envText = await fs.readFile(`/proc/${listener.pid}/environ`, "utf8").catch(() => "");
       } else {
-        const psOut = await execFileAsync("ps", ["eww", "-o", "command=", "-p", String(listener.pid)], {
+        const psOut = await runExecFile("ps", ["eww", "-o", "command=", "-p", String(listener.pid)], {
           timeout: 1500,
           maxBuffer: 256 * 1024,
           signal: combined,

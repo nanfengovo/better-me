@@ -95,6 +95,7 @@ export interface PhoneVisionModelSettings {
   baseUrl?: string;
   model: string;
   apiKey?: string;
+  consent?: boolean;
 }
 
 export interface PhoneAppDiscoveryOptions {

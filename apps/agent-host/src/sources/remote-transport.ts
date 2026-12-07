@@ -12,13 +12,14 @@ export type RemoteDnsResolver = (hostname: string) => Promise<readonly RemoteDns
 
 export type RemoteHttpRequest = {
   url: string;
-  method?: "GET" | "POST";
+  method?: "GET" | "POST" | "HEAD";
   headers?: Record<string, string>;
   body?: string;
   trustedInstanceId?: string;
   maxResponseBytes?: number;
   timeoutMs?: number;
   maxRedirects?: number;
+  followRedirects?: boolean;
   signal?: AbortSignal;
 };
 
@@ -33,7 +34,7 @@ export type RemoteHttpResponse = {
 
 export type RawRemoteSender = (req: {
   url: URL;
-  method: "GET" | "POST";
+  method: "GET" | "POST" | "HEAD";
   address: RemoteDnsAddress;
   headers: Record<string, string>;
   body?: string;
@@ -279,7 +280,7 @@ export class ControlledRemoteTransport {
     const signal = input.signal ?? new AbortController().signal;
 
     let currentUrl = input.url;
-    let currentMethod: "GET" | "POST" = method;
+    let currentMethod: "GET" | "POST" | "HEAD" = method;
     let currentBody: string | undefined = method === "POST" ? input.body : undefined;
     let currentHeaders = { ...(input.headers ?? {}) };
     let currentTrustedId = input.trustedInstanceId;
@@ -307,7 +308,7 @@ export class ControlledRemoteTransport {
         signal,
       });
 
-      if ([301, 302, 303, 307, 308].includes(raw.status) && raw.headers["location"]) {
+      if (input.followRedirects !== false && [301, 302, 303, 307, 308].includes(raw.status) && raw.headers["location"]) {
         if (redirectCount >= maxRedirects) {
           throw new RemoteSourceError("too_many_redirects", "远端重定向次数过多。", 502);
         }

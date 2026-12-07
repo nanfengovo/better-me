@@ -550,7 +550,9 @@ export function createIosStreamEngine(deps: IosStreamEngineDeps = {}) {
     let controlChild: ChildProcess | null = null;
     let controlStdoutBuf = "";
     type ControlAckResult = { ok: boolean; error?: string };
+    let nextControlId = 1;
     let inFlightControl: {
+      id: number;
       resolvers: Array<(res: ControlAckResult) => void>;
       timer: ReturnType<typeof setTimeout>;
     } | null = null;
@@ -709,20 +711,22 @@ export function createIosStreamEngine(deps: IosStreamEngineDeps = {}) {
           controlStdoutBuf = controlStdoutBuf.slice(nl + 1);
           nl = controlStdoutBuf.indexOf("\n");
           if (!line) continue;
+          let parsed: { id?: unknown; ok?: unknown; error?: unknown } | null;
+          try {
+            parsed = JSON.parse(line) as { id?: unknown; ok?: unknown; error?: unknown };
+          } catch {
+            parsed = null;
+          }
           const active = inFlightControl;
           if (!active) continue;
+          if (parsed && typeof parsed.id === "number" && parsed.id !== active.id) {
+            continue;
+          }
           inFlightControl = null;
           clearTimeout(active.timer);
-          let result: ControlAckResult;
-          try {
-            const parsed = JSON.parse(line) as { ok?: unknown; error?: unknown };
-            result = {
-              ok: Boolean(parsed.ok),
-              ...(typeof parsed.error === "string" ? { error: parsed.error } : {}),
-            };
-          } catch {
-            result = { ok: false, error: "invalid_daemon_response" };
-          }
+          const result: ControlAckResult = parsed
+            ? { ok: Boolean(parsed.ok), ...(typeof parsed.error === "string" ? { error: parsed.error } : {}) }
+            : { ok: false, error: "invalid_daemon_response" };
           for (const resolve of active.resolvers) {
             resolve(result);
           }
@@ -754,7 +758,9 @@ export function createIosStreamEngine(deps: IosStreamEngineDeps = {}) {
         return;
       }
       const next = queuedControls.shift()!;
+      const id = nextControlId++;
       const entry = {
+        id,
         resolvers: next.resolvers,
         timer: setTimeout(() => {
           if (inFlightControl === entry) {
@@ -768,7 +774,7 @@ export function createIosStreamEngine(deps: IosStreamEngineDeps = {}) {
       };
       inFlightControl = entry;
       try {
-        daemon.stdin.write(JSON.stringify(next.msg) + "\n");
+        daemon.stdin.write(JSON.stringify({ ...next.msg, id }) + "\n");
       } catch {
         if (inFlightControl === entry) {
           inFlightControl = null;

@@ -240,6 +240,23 @@ export async function executeConversationTask(id: string, host: ConversationExec
     await host.checkedAny(s => {
       if (!isConversationTask(s.task)) fail("task_kind_not_supported_by_operation", 422);
       const current = s.task as ConversationTask;
+      const observation = providerFields.providerObservation;
+      const isAntigravity = current.runtimeBinding.id.startsWith("antigravity:");
+      const splitIdx = current.runtimeBinding.label.indexOf("·");
+      const rawLeft = splitIdx > 0 ? current.runtimeBinding.label.slice(0, splitIdx).trim() : current.runtimeBinding.label.trim();
+      const rawRight = splitIdx > 0 ? current.runtimeBinding.label.slice(splitIdx + 1).trim() : "";
+      const lowerBinding = current.runtimeBinding.label.toLowerCase();
+      const inferredProvider: "antigravity" | "gemini" | "ollama" | "openai-compatible" | "custom" =
+        isAntigravity
+          ? "antigravity"
+          : /generativelanguage\.googleapis\.com|\bgemini\b/.test(lowerBinding)
+            ? "gemini"
+            : /localhost|127\.0\.0\.1|\[::1\]|\bollama\b/.test(lowerBinding)
+              ? "ollama"
+              : /api\.openai\.com|chatgpt|\bopenai\b|deepseek|openrouter|anthropic/.test(lowerBinding)
+                ? "openai-compatible"
+                : "custom";
+      const effectiveDurationMs = observation?.durationMs ?? observation?.wallMs;
       const reply: NonNullable<FreeChatTask["reply"]> = {
         id: `msg_${digest([id, current.turn]).slice(0, 28)}`,
         role: "assistant",
@@ -247,14 +264,21 @@ export async function executeConversationTask(id: string, host: ConversationExec
         ...(decision.actions?.length ? { actions: decision.actions } : {}),
         createdAt: date(),
         meta: {
-          provider: "custom",
-          providerLabel: current.runtimeBinding.label,
-          model: current.runtimeBinding.label,
+          provider: inferredProvider,
+          providerLabel: rawRight ? rawLeft : current.runtimeBinding.label,
+          model: rawRight || current.runtimeBinding.label,
           source: "agent-host",
           status: "ready",
           observedAt: date(),
           taskId: current.id,
           ...(finishReason ? { finishReason, ...(["stop", "end_turn"].includes(finishReason) ? { completeness: "complete" as const } : {}) } : {}),
+          ...(isAntigravity && observation?.effort
+            ? { effort: observation.effort }
+            : current.runtimeBinding.effort
+              ? { effort: current.runtimeBinding.effort }
+              : {}),
+          ...(isAntigravity && effectiveDurationMs !== undefined ? { durationMs: effectiveDurationMs } : {}),
+          ...(isAntigravity && observation?.executionSummary ? { executionSummary: observation.executionSummary } : {}),
         },
       };
       if (current.conversation.messages.some(message => message.id === reply.id)) fail("duplicate_message_identity", 422);

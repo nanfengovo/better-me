@@ -111,9 +111,10 @@ export function mountProjectContext(s:ProjectStore){
 }
 export function projectReplyContract(s:ProjectStore) {
   const activeUsers=projectProtocol(s).contextMessages(protocolState(s)).filter(message=>message.role==="user");
-  const mounted=new Set(s.exposedEvidenceIds);
+  const mounted=new Set(s.exposedEvidenceIds ?? []);
   const references=activeProjectEvidence(s).filter(item=>mounted.has(item.id)).map(item=>item.id);
-  return {mode:"project_reply_only", evidenceIds:[...new Set([...references,...activeUsers.map(message=>message.id)])]};
+  const evidenceIds=[...new Set([...references,...activeUsers.map(message=>message.id)])].filter(id=>id.length>0);
+  return {mode:"project_reply_only", evidenceIds};
 }
 /** A model turn may request only this task's active grants or its own
  * conversation; paging is available after an active evidence manifest exists. */

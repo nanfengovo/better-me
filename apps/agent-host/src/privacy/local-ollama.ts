@@ -22,12 +22,17 @@ export class LocalOllamaCompletionError extends PrivacyError {
 const generationLimitsSchema = z.object({ contextTokens: z.number().int().min(1024).max(16_384), maxOutputTokens: z.number().int().min(1).max(4096) }).strict()
   .refine(value => value.maxOutputTokens <= value.contextTokens - 512, "generation_requires_context_headroom");
 const defaultGenerationLimits: Readonly<LocalGenerationLimits> = Object.freeze({ contextTokens: 16_384, maxOutputTokens: 4096 });
-function supportedCompletionVersion(version: string): boolean {
-  // The reviewed 0.40.15 API supports generate's truncate/shift flags. Unknown
-  // majors/prereleases fail closed; a local daemon remains an operator trust
-  // boundary, not a remote attestation authority or a reason to choose cloud.
-  const match = /^0\.(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,3})$/.exec(version);
-  return !!match && (Number(match[1]) > 40 || (Number(match[1]) === 40 && Number(match[2]) >= 15));
+export function supportedCompletionVersion(version: string): boolean {
+  // Official upstream Ollama (>= 0.5.0, including 1.x+) as well as 0.40.15+ releases
+  // support bounded generate options. Pre-0.5.0, prereleases, and malformed versions
+  // fail closed; loopback + pinned model digest remain enforced on every request.
+  const match = /^(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,3})$/.exec(version);
+  if (!match) return false;
+  const major = Number(match[1]);
+  const minor = Number(match[2]);
+  const patch = Number(match[3]);
+  if (major === 0 && minor === 40) return patch >= 15;
+  return major >= 1 || (major === 0 && minor >= 5);
 }
 export function localOllamaCompletionWireBudget(budget: LocalCallBudget) {
   validBudget(budget);
@@ -83,8 +88,10 @@ export function createLocalOllamaClient(options: {
       } catch { throw new PrivacyError(signal.aborted ? "privacy_cancelled" : "local_completion_safety_unavailable"); }
       const response = await fetch(`${base}/api/tags`, { signal, redirect: "error" });
       const tags = tagsSchema.parse(await readBoundedJson(response, 1_000_000, signal));
+      const matchesRequestedTag = (candidate: string | undefined, requested: string) =>
+        candidate !== undefined && (candidate === requested || (!requested.includes(":") && candidate === `${requested}:latest`));
       const requireModel = (name: string, expected: string) => {
-        const entry = tags.models.find(value => value.name === name || value.model === name);
+        const entry = tags.models.find(value => matchesRequestedTag(value.name, name) || matchesRequestedTag(value.model, name));
         if (!entry || entry.remote_host !== undefined || entry.remote_model !== undefined || /(?:-cloud|:cloud)(?:$|[:/])/i.test(entry.name) || (entry.model && /(?:-cloud|:cloud)(?:$|[:/])/i.test(entry.model)) || normalizeDigest(entry.digest) !== expected) throw new PrivacyError("local_model_missing_remote_or_changed");
         return entry;
       };
@@ -138,7 +145,7 @@ export function createLocalOllamaClient(options: {
         thinking: z.string().optional(), created_at: z.string().max(100).optional(), done_reason: z.string().max(100).optional(),
         total_duration: counter, load_duration: counter, prompt_eval_count: counter, prompt_eval_cached_count: counter, prompt_eval_duration: counter, eval_count: counter, eval_duration: counter,
       }).strict().safeParse(raw);
-      if (!result.success || (result.data.model !== undefined && result.data.model !== options.model)) throw new PrivacyError("invalid_local_completion");
+      if (!result.success || (result.data.model !== undefined && result.data.model !== options.model && !(!options.model.includes(":") && result.data.model === `${options.model}:latest`))) throw new PrivacyError("invalid_local_completion");
       if (Buffer.byteLength(result.data.response) + Buffer.byteLength(result.data.thinking ?? "") > input.budget.maxOutputBytes) throw new LocalOllamaCompletionError("privacy_http_output_limit", "generated");
       if (result.data.done_reason === "length") throw new LocalOllamaCompletionError("local_generation_limit", "generated");
       if (result.data.done_reason !== "stop" || (result.data.eval_count !== undefined && result.data.eval_count > generation.maxOutputTokens)
@@ -152,7 +159,7 @@ export function createLocalOllamaClient(options: {
     if (Buffer.byteLength(JSON.stringify(body)) > input.budget.maxInputBytes) throw new PrivacyError("local_input_limit");
     const response = await fetch(`${base}/api/embed`, { method: "POST", redirect: "error", headers: { "content-type": "application/json" }, body: JSON.stringify(body), signal });
     const result = z.object({ embeddings: z.array(z.array(z.number().finite()).min(1).max(8192)).min(1).max(201), model: z.string().optional() }).passthrough().safeParse(await readBoundedJson(response, input.budget.maxOutputBytes, signal));
-    if (!result.success || result.data.embeddings.length !== input.texts.length || (result.data.model !== undefined && result.data.model !== options.embeddingModel)) throw new PrivacyError("invalid_local_embeddings");
+    if (!result.success || result.data.embeddings.length !== input.texts.length || (result.data.model !== undefined && result.data.model !== options.embeddingModel && !(options.embeddingModel && !options.embeddingModel.includes(":") && result.data.model === `${options.embeddingModel}:latest`))) throw new PrivacyError("invalid_local_embeddings");
     return result.data.embeddings;
   });
   return client;

@@ -1,6 +1,11 @@
 import { z } from "zod";
 import { ModelSettingsSchema } from "../model.js";
-import { ResumeEditContextSchema, ResumeProposalTargetSchema } from "@better-me/agent-contracts";
+import {
+  AgentExecutionSummarySchema,
+  AgentMessageReasoningEffortSchema,
+  ResumeEditContextSchema,
+  ResumeProposalTargetSchema,
+} from "@better-me/agent-contracts";
 
 export const AgentActionCardSchema = z.discriminatedUnion("type", [
   z.object({
@@ -49,7 +54,7 @@ export const AgentActionCardSchema = z.discriminatedUnion("type", [
 export type AgentActionCard = z.infer<typeof AgentActionCardSchema>;
 
 export const AgentMessageMetaSchema = z.object({
-  provider: z.enum(["openai-compatible", "gemini", "ollama", "custom"]),
+  provider: z.enum(["openai-compatible", "gemini", "ollama", "antigravity", "custom"]),
   providerLabel: z.string().optional(),
   model: z.string().min(1),
   source: z.enum(["agent-host", "browser-direct"]),
@@ -58,6 +63,10 @@ export const AgentMessageMetaSchema = z.object({
   observedAt: z.string().datetime().optional(),
   finishReason: z.string().optional(),
   warning: z.string().optional(),
+  taskId: z.string().regex(/^ct_[a-f0-9]{32}$/).optional(),
+  effort: AgentMessageReasoningEffortSchema.optional(),
+  durationMs: z.number().nonnegative().optional(),
+  executionSummary: AgentExecutionSummarySchema.optional(),
 });
 
 export type AgentMessageMeta = z.infer<typeof AgentMessageMetaSchema>;

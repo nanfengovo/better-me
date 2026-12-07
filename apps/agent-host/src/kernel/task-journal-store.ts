@@ -214,11 +214,22 @@ export class TaskJournalStore {
     const db=await this.queryDb();
     return this.prep(db,"SELECT id FROM task_journal WHERE kind IN ('resume_tailor','interview_prep','application_strategy') ORDER BY id").all().map(row=>String(row.id));
   }
-  async matchingWorkspace(kind: string, workspaceKey: string) {
+  async matchingWorkspace(kind?: string, workspaceKey?: string) {
     if (this.mode === "legacy-json") return this.ids();
     const db = await this.queryDb();
-    return this.prep(db, "SELECT id FROM task_journal WHERE kind=? AND json_extract(payload,'$.task.workspaceKey')=? ORDER BY id")
-      .all(kind, workspaceKey).map(row => String(row.id));
+    if (kind !== undefined && workspaceKey !== undefined) {
+      return this.prep(db, "SELECT id FROM task_journal WHERE kind=? AND json_extract(payload,'$.task.workspaceKey')=? ORDER BY id")
+        .all(kind, workspaceKey).map(row => String(row.id));
+    }
+    if (kind !== undefined) {
+      return this.prep(db, "SELECT id FROM task_journal WHERE kind=? ORDER BY id")
+        .all(kind).map(row => String(row.id));
+    }
+    if (workspaceKey !== undefined) {
+      return this.prep(db, "SELECT id FROM task_journal WHERE json_extract(payload,'$.task.workspaceKey')=? ORDER BY id")
+        .all(workspaceKey).map(row => String(row.id));
+    }
+    return this.ids();
   }
   async scoped(scope:string){if(this.mode==="legacy-json"){await this.checkLegacy();return this.legacy.scoped(scope);}const db=await this.queryDb();return this.prep(db,"SELECT id FROM task_journal WHERE scope_key=? ORDER BY id").all(scope).map(row=>String(row.id));}
   async legacyRoots(){if(this.mode==="legacy-json"){await this.checkLegacy();return this.legacy.legacyRoots();}const db=await this.queryDb();return this.prep(db,"SELECT id FROM task_journal WHERE root_id=id AND parent_id IS NULL AND scope_key IS NULL ORDER BY id").all().map(row=>String(row.id));}

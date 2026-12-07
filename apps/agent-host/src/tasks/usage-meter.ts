@@ -1,7 +1,7 @@
 /** Per-owner usage observed at the Host's model-dispatch boundaries.
  * Tokens come only from provider usage reports; runtimes without one stay
  * `metered: false` instead of being estimated. Resets daily counters at local
- * midnight while preserving a 7-day rolling daily summary in private JSON. */
+ * midnight while preserving a 180-day rolling daily summary in private JSON. */
 import { estimateModelCost, summarizeUsageCost, type PricingCatalogSnapshot } from "@better-me/core";
 import fsSync from "node:fs";
 import { z } from "zod";
@@ -28,6 +28,13 @@ export type RecentModelCallEntry = {
   outputTokens?: number;
   cachedInputTokens?: number;
 };
+export type ProviderDailyUsageEntry = {
+  calls: number;
+  failures: number;
+  inputTokens: number;
+  outputTokens: number;
+  estimatedCostUsd?: number;
+};
 export type DailyUsageHistoryEntry = {
   day: string;
   estimatedCostUsd?: number;
@@ -35,6 +42,7 @@ export type DailyUsageHistoryEntry = {
   failures: number;
   inputTokens: number;
   outputTokens: number;
+  providers?: Record<string, ProviderDailyUsageEntry>;
 };
 export type ModelUsageSnapshot = {
   day: string; since: string;
@@ -49,7 +57,7 @@ export type ProviderTokenUsage = { inputTokens: number; outputTokens: number; ca
 const MAX_MODELS = 32;
 const MAX_ACTIVE = 16;
 const MAX_RECENT_CALLS = 15;
-const MAX_HISTORY_DAYS = 7;
+const MAX_HISTORY_DAYS = 180;
 const localDay = (date: Date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 const count = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 
@@ -81,6 +89,14 @@ const persistedRecentCallSchema = z.object({
   cachedInputTokens: z.number().int().nonnegative().optional(),
 }).strict();
 
+const persistedProviderDailySchema = z.object({
+  estimatedCostUsd: z.number().nonnegative().optional(),
+  calls: z.number().int().nonnegative(),
+  failures: z.number().int().nonnegative(),
+  inputTokens: z.number().int().nonnegative(),
+  outputTokens: z.number().int().nonnegative(),
+}).strict();
+
 const persistedHistorySchema = z.object({
   estimatedCostUsd: z.number().nonnegative().optional(),
   day: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
@@ -88,7 +104,71 @@ const persistedHistorySchema = z.object({
   failures: z.number().int().nonnegative(),
   inputTokens: z.number().int().nonnegative(),
   outputTokens: z.number().int().nonnegative(),
+  providers: z.record(z.string().min(1).max(40), persistedProviderDailySchema).optional(),
 }).strict();
+
+export function inferUsageProviderKey(label: string): string {
+  const normalized = label.trim().toLowerCase();
+  if (!normalized) return "other";
+  if (normalized.startsWith("antigravity") || normalized.includes("antigravity")) return "antigravity";
+  if (normalized.startsWith("chatgpt")) return "chatgpt";
+  if (normalized.startsWith("codex") || normalized.includes("codex")) return "codex";
+  if (normalized.startsWith("claude-code") || normalized.includes("claude") || normalized.includes("anthropic")) return "claude-code";
+  if (normalized.startsWith("opencode") || normalized.includes("opencode")) return "opencode";
+  if (normalized.startsWith("gemini-cli")) return "gemini";
+  if (normalized.includes("deepseek")) return "deepseek";
+  if (normalized.includes("gemini") || normalized.includes("gemma") || normalized.includes("googleapis.com")) return "gemini";
+  if (normalized.includes("local:") || normalized.includes("ollama") || normalized.includes("llama") || normalized.includes("qwen")) {
+    return "ollama";
+  }
+  if (/^(?:opus|sonnet|haiku)(?:-(?:low|medium|high|xhigh))?$/.test(normalized)) return "claude-code";
+  if (normalized.includes("o3") || normalized.includes("o4-")) return "codex";
+  if (normalized.includes("chatgpt") || normalized.includes("gpt-") || normalized.includes("openai")) return "chatgpt";
+  return "other";
+}
+
+function buildProviderHistoryBreakdown(
+  models: readonly ModelUsageEntry[],
+  telemetry: Readonly<Record<string, ModelTelemetryEntry>> | undefined,
+  catalog?: PricingCatalogSnapshot,
+): Record<string, ProviderDailyUsageEntry> | undefined {
+  if (!models.length) return undefined;
+  const grouped = new Map<string, ModelUsageEntry[]>();
+  for (const model of models) {
+    const key = inferUsageProviderKey(model.label);
+    const list = grouped.get(key);
+    if (list) list.push(model);
+    else grouped.set(key, [model]);
+  }
+  const result: Record<string, ProviderDailyUsageEntry> = {};
+  for (const [provider, bucket] of grouped.entries()) {
+    let calls = 0, failures = 0, inputTokens = 0, outputTokens = 0;
+    for (const model of bucket) {
+      calls += model.calls;
+      failures += model.failures;
+      inputTokens += model.inputTokens;
+      outputTokens += model.outputTokens;
+    }
+    const { totalEstimatedUsd } = summarizeUsageCost(bucket, telemetry, catalog);
+    result[provider] = {
+      calls,
+      failures,
+      inputTokens,
+      outputTokens,
+      ...(totalEstimatedUsd !== null && { estimatedCostUsd: Number(totalEstimatedUsd.toFixed(6)) }),
+    };
+  }
+  return Object.keys(result).length ? result : undefined;
+}
+
+function cloneHistoryEntry(entry: DailyUsageHistoryEntry): DailyUsageHistoryEntry {
+  if (!entry.providers) return { ...entry };
+  const providers: Record<string, ProviderDailyUsageEntry> = {};
+  for (const [key, val] of Object.entries(entry.providers)) {
+    providers[key] = { ...val };
+  }
+  return { ...entry, providers };
+}
 
 const persistedSnapshotSchema = z.object({
   day: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
@@ -102,13 +182,21 @@ const persistedSnapshotSchema = z.object({
 export function providerTokenCounts(value: unknown): Partial<ProviderTokenUsage> {
   if (!value || typeof value !== "object") return {};
   const usage = value as Record<string, unknown>;
-  const inputTokens = count(usage.input_tokens), outputTokens = count(usage.output_tokens);
+  const inputTokens = count(usage.input_tokens ?? usage.inputTokens);
+  const outputTokens = count(usage.output_tokens ?? usage.outputTokens);
   // The installed SDK normalizes prompt_tokens_details.cached_tokens to
-  // input_token_details.cache_read. Codex JSONL uses cached_input_tokens.
+  // input_token_details.cache_read. Codex JSONL uses cached_input_tokens,
+  // and Antigravity ACP uses camelCase cachedReadTokens / cachedInputTokens.
   // Accept only a reported, internally consistent subset of total input;
   // unknown or contradictory telemetry is not a zero cache hit.
   const details = usage.input_token_details && typeof usage.input_token_details === "object" ? usage.input_token_details as Record<string, unknown> : {};
-  const reportedCache = [usage.cache_read_input_tokens, usage.cached_input_tokens, details.cache_read].filter(value => value !== undefined && value !== null);
+  const reportedCache = [
+    usage.cache_read_input_tokens,
+    usage.cached_input_tokens,
+    usage.cachedReadTokens,
+    usage.cachedInputTokens,
+    details.cache_read,
+  ].filter(value => value !== undefined && value !== null);
   const cache = count(reportedCache[0]);
   const cachedInputTokens = inputTokens !== undefined && cache !== undefined && cache <= inputTokens && reportedCache.every(value => count(value) === cache) ? cache : undefined;
   return {
@@ -177,10 +265,14 @@ export class ModelUsageMeter {
       outputTokens += model.outputTokens;
     }
     if (calls > 0 || this.history.has(this.day)) {
-      const { totalEstimatedUsd } = summarizeUsageCost(models, Object.fromEntries(this.telemetry), catalog ?? this.getPricingCatalog?.());
+      const telemetryObj = Object.fromEntries(this.telemetry);
+      const effectiveCatalog = catalog ?? this.getPricingCatalog?.();
+      const { totalEstimatedUsd } = summarizeUsageCost(models, telemetryObj, effectiveCatalog);
+      const providers = buildProviderHistoryBreakdown(models, telemetryObj, effectiveCatalog);
       this.history.set(this.day, {
         day: this.day, calls, failures, inputTokens, outputTokens,
         ...(totalEstimatedUsd !== null && { estimatedCostUsd: Number(totalEstimatedUsd.toFixed(6)) }),
+        ...(providers ? { providers } : {}),
       });
     }
     if (this.history.size > MAX_HISTORY_DAYS) {
@@ -203,15 +295,17 @@ export class ModelUsageMeter {
       if (!parsed.success) return;
       if (parsed.data.history) {
         for (const item of parsed.data.history) {
-          this.history.set(item.day, { ...item });
+          this.history.set(item.day, cloneHistoryEntry(item));
         }
       }
       if (parsed.data.day !== this.day) {
-        // Archive previous day summary into rolling 7-day history if it had activity
+        // Archive previous day summary into rolling history if it had activity
         const prevCalls = parsed.data.models.reduce((s, m) => s + m.calls, 0);
         const archived = this.history.get(parsed.data.day);
-        if (prevCalls > 0 && archived?.estimatedCostUsd === undefined) {
-          const { totalEstimatedUsd } = summarizeUsageCost(parsed.data.models, parsed.data.telemetry, this.getPricingCatalog?.());
+        if (prevCalls > 0 && (archived?.estimatedCostUsd === undefined || archived?.providers === undefined)) {
+          const effectiveCatalog = this.getPricingCatalog?.();
+          const { totalEstimatedUsd } = summarizeUsageCost(parsed.data.models, parsed.data.telemetry, effectiveCatalog);
+          const providers = archived?.providers ?? buildProviderHistoryBreakdown(parsed.data.models, parsed.data.telemetry, effectiveCatalog);
           this.history.set(parsed.data.day, {
             day: parsed.data.day,
             calls: prevCalls,
@@ -219,7 +313,8 @@ export class ModelUsageMeter {
             inputTokens: parsed.data.models.reduce((s, m) => s + m.inputTokens, 0),
             outputTokens: parsed.data.models.reduce((s, m) => s + m.outputTokens, 0),
             ...archived,
-            ...(totalEstimatedUsd !== null && { estimatedCostUsd: Number(totalEstimatedUsd.toFixed(6)) }),
+            ...(archived?.estimatedCostUsd === undefined && totalEstimatedUsd !== null && { estimatedCostUsd: Number(totalEstimatedUsd.toFixed(6)) }),
+            ...(providers ? { providers } : {}),
           });
         }
         this.syncTodayHistory();
@@ -388,7 +483,7 @@ export class ModelUsageMeter {
       active: [...this.active.values()].map(item => ({ ...item })),
       telemetry: telemetryObj,
       recentCalls: this.recentCalls.map(c => ({ ...c })),
-      history: [...this.history.values()].sort((a, b) => a.day.localeCompare(b.day)).map(h => ({ ...h })),
+      history: [...this.history.values()].sort((a, b) => a.day.localeCompare(b.day)).map(cloneHistoryEntry),
     };
   }
 }

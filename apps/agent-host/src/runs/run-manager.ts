@@ -58,6 +58,59 @@ function safeRunId(): string {
 
 const MAX_RUN_OUTPUT_BYTES = 8 * 1024 * 1024;
 
+const SAFE_RUN_HOST_ENV_KEYS = [
+  "PATH",
+  "HOME",
+  "USER",
+  "LOGNAME",
+  "TMPDIR",
+  "TEMP",
+  "TMP",
+  "LANG",
+  "LC_ALL",
+  "LC_CTYPE",
+  "TERM",
+  "SHELL",
+  "SYSTEMROOT",
+  "COMSPEC",
+  "PATHEXT",
+  "WINDIR",
+  "USERPROFILE",
+  "APPDATA",
+  "LOCALAPPDATA",
+  "XDG_CONFIG_HOME",
+  "XDG_CACHE_HOME",
+  "XDG_DATA_HOME",
+  "XDG_STATE_HOME",
+  "SSL_CERT_FILE",
+  "SSL_CERT_DIR",
+  "NODE_EXTRA_CA_CERTS",
+] as const;
+
+export function buildSafeRunSubprocessEnv(
+  hostEnv: NodeJS.ProcessEnv,
+  launchEnv: Record<string, string | undefined> | undefined,
+  runId: string,
+): NodeJS.ProcessEnv {
+  const clean: NodeJS.ProcessEnv = {};
+  for (const key of SAFE_RUN_HOST_ENV_KEYS) {
+    const val = hostEnv[key];
+    if (typeof val === "string" && val.length > 0) {
+      clean[key] = val;
+    }
+  }
+  if (launchEnv) {
+    for (const [k, v] of Object.entries(launchEnv)) {
+      if (k === "AGENT_HOST_TOKEN") continue;
+      if (typeof v === "string") clean[k] = v;
+    }
+  }
+  clean["NO_COLOR"] = "1";
+  clean["BETTER_ME_RUN_ID"] = runId;
+  delete clean["AGENT_HOST_TOKEN"];
+  return clean;
+}
+
 export class AgentRunManager {
   readonly events: AgentEventBus;
   private readonly root: string;
@@ -152,12 +205,13 @@ export class AgentRunManager {
     this.publish(runId, "run.started", { workflow: input.workflow, runtimeId: runtime.id, adapter: adapter.id, isolation: sandbox.isolation, sandboxProvider: sandbox.provider });
 
     this.publish(runId, "agent.started", { runtimeId: runtime.id, adapter: adapter.id }, runtime.id);
+    const safeHostEnv = buildSafeRunSubprocessEnv(process.env, launch.env, runId);
     const processHandle = spawn(sandbox.command, sandbox.args, {
       cwd: runDirectory,
       shell: false,
       windowsHide: true,
       stdio: ["ignore", "pipe", "pipe"],
-      env: { ...process.env, ...launch.env, NO_COLOR: "1", BETTER_ME_RUN_ID: runId },
+      env: safeHostEnv,
     });
     managed.process = processHandle;
 

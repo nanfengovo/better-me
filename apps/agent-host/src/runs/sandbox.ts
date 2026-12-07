@@ -20,6 +20,7 @@ export interface SandboxPlanInput {
   cwd: string;
   runDirectory: string;
   allowedReadPaths: string[];
+  allowNetwork?: boolean;
   mode?: SandboxMode;
   platform?: NodeJS.Platform;
   env?: NodeJS.ProcessEnv;
@@ -88,14 +89,30 @@ async function macosPlan(input: SandboxPlanInput, sandboxExecutable: string): Pr
   };
 }
 
+const MINIMAL_LINUX_RO_MOUNTS = [
+  "/usr",
+  "/bin",
+  "/sbin",
+  "/lib",
+  "/lib64",
+  "/etc/ssl",
+  "/etc/ca-certificates",
+  "/etc/resolv.conf",
+  "/etc/hosts",
+  "/etc/passwd",
+] as const;
+
 async function linuxPlan(input: SandboxPlanInput, bubblewrapExecutable: string): Promise<SandboxPlan> {
+  const systemRoArgs = MINIMAL_LINUX_RO_MOUNTS.flatMap((item) => ["--ro-bind-try", item, item]);
   const bindArgs = input.allowedReadPaths.flatMap((item) => ["--ro-bind", item, item]);
+  const netArgs = input.allowNetwork === true ? [] : ["--unshare-net"];
   return {
     command: bubblewrapExecutable,
     args: [
       "--die-with-parent",
       "--new-session",
-      "--ro-bind", "/", "/",
+      ...netArgs,
+      ...systemRoArgs,
       "--bind", input.runDirectory, input.runDirectory,
       ...bindArgs,
       "--proc", "/proc",
@@ -108,7 +125,7 @@ async function linuxPlan(input: SandboxPlanInput, bubblewrapExecutable: string):
     ],
     isolation: "os-sandbox",
     provider: "linux-bubblewrap",
-    detail: "bubblewrap: root filesystem read-only; run directory is the only writable project mount",
+    detail: "bubblewrap: minimal system paths read-only; run directory is the only writable project mount",
   };
 }
 

@@ -3,7 +3,10 @@ import { z } from "zod";
 import {
   UnderstandingCreateSchema, UnderstandingConfirmSchema,
   UnderstandingDecisionSchema, type UnderstandingReasoner,
+  AntigravityRuntimeSchema,
   ChatGptRuntimeSchema,
+  NativeProfileIdSchema,
+  NativeRuntimeSchema,
 } from "@better-me/agent-contracts";
 import { toJsonSchema } from "@langchain/core/utils/json_schema";
 import { buildModel, ModelSettingsSchema } from "../model.js";
@@ -19,8 +22,9 @@ import { RoutingError } from "../routing/service.js";
 
 const _RuntimeSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("model"), modelSettings: ModelSettingsSchema }),
-  z.object({ kind: z.literal("native"), runtimeId: z.string().min(1).max(120) }),
+  NativeRuntimeSchema,
   ChatGptRuntimeSchema,
+  AntigravityRuntimeSchema,
   z.object({ kind: z.literal("unified"), expectedRevision: z.number().int().nonnegative() }).strict(),
 ]);
 export type UnderstandingRuntime = z.infer<typeof _RuntimeSchema>;
@@ -37,6 +41,9 @@ type Dependencies = {
 
 export async function createUnderstandingReasoner(runtime: UnderstandingRuntime, registry: RuntimeRegistry, chatGpt?: ChatGptPlanService): Promise<UnderstandingReasoner> {
   if (runtime.kind === "unified") throw new RoutingError("routing_unavailable");
+  if (runtime.kind === "antigravity") {
+    throw failure("unavailable", "antigravity_use_tasks", "请通过受控任务接口使用 Antigravity ACP。");
+  }
   if (runtime.kind === "chatgpt") {
     if (!chatGpt) throw failure("unavailable", "chatgpt_unavailable", "此 Agent Host 尚未提供 ChatGPT 账号通道，未改用其他模型。");
     return async (prompt, signal) => (await chatGpt.respond({ profileId: runtime.profileId, model: runtime.model,
@@ -85,19 +92,59 @@ export function createUnderstandingHandler(deps: Dependencies) {
         deps.sendJson(res, 200, { runtimes: await nativeUnderstandingCapabilities(deps.registry) });
         return true;
       }
+      if (req.method === "GET" && pathname === `${prefix}/native/profiles`) {
+        await deps.ensureRuntimeScan();
+        if (!deps.nativeTools) {
+          deps.sendJson(res, 200, { providers: [] });
+          return true;
+        }
+        deps.sendJson(res, 200, { providers: await deps.nativeTools.listProviderProfiles() });
+        return true;
+      }
+      const nativeProfilesRoute = pathname.match(
+        /^\/api\/v1\/agent\/understanding\/native\/([A-Za-z0-9-]+)\/profiles(?:\/([^/]+))?$/,
+      );
+      if (nativeProfilesRoute && deps.nativeTools && lease) {
+        await deps.ensureRuntimeScan();
+        const [, providerId, segment] = nativeProfilesRoute;
+        if (!segment && req.method === "POST") {
+          const { label } = z
+            .object({ label: z.string().trim().min(1).max(60) })
+            .strict()
+            .parse(await deps.readBody(req));
+          deps.sendJson(res, 201, await deps.nativeTools.createProfile(providerId!, label, lease));
+        } else if (segment === "select" && req.method === "POST") {
+          const { profileId } = z
+            .object({ profileId: NativeProfileIdSchema })
+            .strict()
+            .parse(await deps.readBody(req));
+          deps.sendJson(res, 200, await deps.nativeTools.selectProfile(providerId!, profileId, lease));
+        } else if (segment && segment !== "select" && req.method === "DELETE") {
+          const decodedProfileId = decodeURIComponent(segment);
+          deps.sendJson(res, 200, await deps.nativeTools.deleteProfile(providerId!, decodedProfileId, lease));
+        } else {
+          deps.sendJson(res, 405, { error: "method_not_allowed" });
+        }
+        return true;
+      }
       const native = pathname.match(/^\/api\/v1\/agent\/understanding\/native\/([A-Za-z0-9-]+)\/(authorization|login|login-code)$/);
       if (native && deps.nativeTools && lease) {
         await deps.ensureRuntimeScan();
         const [, runtimeId, operation] = native;
+        const rawQueryProfile = new URL(req.url ?? "/", "http://127.0.0.1").searchParams.get("profileId") ?? undefined;
+        const queryProfileId =
+          rawQueryProfile !== undefined ? NativeProfileIdSchema.parse(rawQueryProfile) : undefined;
         if (operation === "authorization" && req.method === "POST") {
-          await deps.nativeTools.authorizeApi(runtimeId!, await deps.readBody(req), lease);
+          await deps.nativeTools.authorizeApi(runtimeId!, await deps.readBody(req), lease, queryProfileId);
           deps.sendJson(res, 200, { saved: true });
         } else if (operation === "authorization" && req.method === "DELETE") {
-          await deps.nativeTools.disconnect(runtimeId!, lease); deps.sendJson(res, 200, { disconnected: true });
+          await deps.nativeTools.disconnect(runtimeId!, lease, queryProfileId); deps.sendJson(res, 200, { disconnected: true });
         } else if (operation === "login" && ["codex", "claude-code"].includes(runtimeId!) && req.method === "POST") {
-          DeviceAuthorization.parse(await deps.readBody(req)); deps.sendJson(res, 202, runtimeId === "claude-code" ? await deps.nativeTools.startClaudeLogin(lease) : await deps.nativeTools.startDeviceLogin(lease));
+          const parsedLogin = DeviceAuthorization.parse(await deps.readBody(req));
+          const targetProfileId = parsedLogin.profileId ?? queryProfileId;
+          deps.sendJson(res, 202, runtimeId === "claude-code" ? await deps.nativeTools.startClaudeLogin(lease, targetProfileId) : await deps.nativeTools.startDeviceLogin(lease, targetProfileId));
         } else if (operation === "login-code" && runtimeId === "claude-code" && req.method === "POST") {
-          await deps.nativeTools.submitClaudeCode(await deps.readBody(req), lease); deps.sendJson(res, 202, { submitted: true });
+          await deps.nativeTools.submitClaudeCode(await deps.readBody(req), lease, queryProfileId); deps.sendJson(res, 202, { submitted: true });
         } else if (operation === "login" && ["codex", "claude-code"].includes(runtimeId!) && req.method === "GET") {
           deps.sendJson(res, 200, await deps.nativeTools.loginStatus(lease));
         } else if (operation === "login" && ["codex", "claude-code"].includes(runtimeId!) && req.method === "DELETE") {

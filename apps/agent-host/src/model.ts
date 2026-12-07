@@ -19,7 +19,7 @@ export const ModelSettingsSchema = z.object({
   apiKey: z.string().optional().default("ollama-key"),
   temperature: z.number().min(0).max(2).optional(),
   thinkingMode: z.enum(["enabled", "disabled"]).optional(),
-  reasoningEffort: z.enum(["low", "high", "max"]).optional(),
+  reasoningEffort: z.enum(["low", "medium", "high", "xhigh", "max"]).optional(),
   maxTokens: z.number().int().min(1).max(393216).optional(),
 });
 
@@ -35,7 +35,7 @@ export interface ModelSettings {
   /** Temperature for generation (default: 0). */
   temperature?: number;
   thinkingMode?: "enabled" | "disabled";
-  reasoningEffort?: "low" | "high" | "max";
+  reasoningEffort?: "low" | "medium" | "high" | "xhigh" | "max";
   maxTokens?: number;
 }
 

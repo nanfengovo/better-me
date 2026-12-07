@@ -1,22 +1,26 @@
 import type http from "node:http";
 import { z } from "zod";
-import { CareerTaskBudgetSchema, AgentTaskCreateSchema, AgentTaskRunSchema, CareerTaskMutationSchema, CareerTaskReceiptSchema, ChatGptRuntimeSchema, JdMatchReviewSchema, JdOcrUploadSchema, RemoteGrantRequestSchema, isCareerTask, agentTaskSourceFingerprint, canBindPreparedProject, PROJECT_PREPARATION_RUNTIME, type AgentTask, type AgentTaskCreate } from "@better-me/agent-contracts";
+import { AntigravityRuntimeSchema, CareerTaskBudgetSchema, AgentTaskCreateSchema, AgentTaskRunSchema, CareerTaskMutationSchema, CareerTaskReceiptSchema, ChatGptRuntimeSchema, JdMatchReviewSchema, JdOcrUploadSchema, NativeRuntimeSchema, RemoteGrantRequestSchema, isCareerTask, agentTaskSourceFingerprint, canBindPreparedProject, PROJECT_PREPARATION_RUNTIME, type AgentTask, type AgentTaskCreate } from "@better-me/agent-contracts";
 import { RemoteSourceError } from "../sources/errors.js";
 import { ModelSettingsSchema } from "../model.js";
 import type { NativeLease } from "../native-tools/service.js";
 import type { UnderstandingRuntime } from "../understanding/http.js";
 import { CareerTaskError, CareerTaskService, type CareerTaskRuntime } from "./service.js";
+import type { TaskExecutionStreamHub } from "./execution-stream.js";
 import { taskTools } from "../kernel/tools.js";
 import { TaskRootScopeKeySchema, TaskScopeAssociationRequestSchema } from "@better-me/agent-contracts";
 
 const runtimeSchema=z.discriminatedUnion("kind",[
   z.object({kind:z.literal("model"),modelSettings:ModelSettingsSchema}).strict(),
-  z.object({kind:z.literal("native"),runtimeId:z.string().min(1).max(120)}).strict(),
+  NativeRuntimeSchema,
   z.object({kind:z.literal("unified"),expectedRevision:z.number().int().nonnegative()}).strict(),ChatGptRuntimeSchema,
+  AntigravityRuntimeSchema,
 ]);
 const runSchema=AgentTaskRunSchema.extend({runtime:runtimeSchema}).strict();
 type Dependencies={ownerId:string;service:CareerTaskService;readBody:(req:http.IncomingMessage)=>Promise<unknown>;
   sendJson:(res:http.ServerResponse,status:number,value:unknown)=>void;
+  executionStreams?:TaskExecutionStreamHub;
+  getOwnerStreams?:()=>Set<http.ServerResponse>;
   resolveReasoner:(runtime:UnderstandingRuntime,lease:NativeLease,task:AgentTask,cancel:()=>Promise<void>)=>Promise<CareerTaskRuntime>};
 const roots=["/api/v1/agent/tasks","/api/v1/agent/career-tasks"];
 /** Authentication, host/origin checks and owner selection must already have happened in the host. Never bind a task's abort signal to this observer's connection. */
@@ -59,26 +63,28 @@ export function createCareerTaskHandler(deps:Dependencies){
       }
       if (pathname === root && req.method === "GET") {
         const query = new URL(req.url ?? "", "http://localhost").searchParams;
-        const filter = query.has("kind") || query.has("workspaceKey") ? {
-          kind: z.enum([
-            "resume_tailor",
-            "interview_prep",
-            "application_strategy",
-            "free_chat",
-            "experience_refine",
-            "project_understanding",
-            "jd_match",
-            "mock_interview",
-            "career_coach",
-            "career_inventory",
-            "jd_intake",
-            "jd_ocr",
-            "studio_analysis",
-            "studio_committee",
-            "growth_practice",
-          ]).parse(query.get("kind")),
-          workspaceKey: z.string().min(1).max(400).parse(query.get("workspaceKey")),
-        } : undefined;
+        const kindSchema = z.enum([
+          "resume_tailor",
+          "interview_prep",
+          "application_strategy",
+          "free_chat",
+          "experience_refine",
+          "project_understanding",
+          "jd_match",
+          "mock_interview",
+          "career_coach",
+          "career_inventory",
+          "jd_intake",
+          "jd_ocr",
+          "studio_analysis",
+          "studio_committee",
+          "growth_practice",
+        ]);
+        const kind = query.has("kind") ? kindSchema.parse(query.get("kind")) : undefined;
+        const workspaceKey = query.has("workspaceKey") ? z.string().min(1).max(400).parse(query.get("workspaceKey")) : undefined;
+        const filter = kind !== undefined || workspaceKey !== undefined
+          ? { ...(kind !== undefined ? { kind } : {}), ...(workspaceKey !== undefined ? { workspaceKey } : {}) }
+          : undefined;
         const tasks = root.endsWith("career-tasks") ? await service.list() : await service.listTasks(filter);
         await valid(); deps.sendJson(res, 200, { tasks }); return true;
       }
@@ -162,7 +168,7 @@ export function createCareerTaskHandler(deps:Dependencies){
         const c=CareerTaskMutationSchema.extend({decisions:JdMatchReviewSchema,consent:z.literal(true)}).strict().parse(await deps.readBody(req));
         const task=await service.reviewJdMatch(jdReview[1]!,c.expectedRevision,c.decisions,lease);await valid();deps.sendJson(res,200,{task});return true;
       }
-      const match=/^\/(ct_[a-f0-9]{32})(?:\/(start|resume|answer|pause|revoke|budget|update-budget|receipt|facts|events|tools)(?:\/(fact_[a-f0-9]{24})\/(approve|reject))?)?$/.exec(pathname.slice(root.length));
+      const match=/^\/(ct_[a-f0-9]{32})(?:\/(start|resume|answer|pause|revoke|budget|update-budget|receipt|facts|events|stream|tools)(?:\/(fact_[a-f0-9]{24})\/(approve|reject))?)?$/.exec(pathname.slice(root.length));
       if(!match)throw new CareerTaskError("task_route_not_found",404);
       const [,rawId,op,factId,factOp]=match,id=rawId!;
       if(!op&&req.method==="GET"){const task=await service.readTask(id);await valid();deps.sendJson(res,200,{task});return true;}
@@ -170,6 +176,24 @@ export function createCareerTaskHandler(deps:Dependencies){
         const after=new URL(req.url??"", "http://localhost").searchParams.get("after")??"0";
         if(!/^\d{1,12}$/.test(after))throw new CareerTaskError("invalid_event_cursor",422);
         const feed=await service.watch(id,Number(after));await valid();deps.sendJson(res,200,feed);return true;
+      }
+      if(op==="stream"&&req.method==="GET"){
+        if(!deps.executionStreams)throw new CareerTaskError("execution_stream_unavailable",404);
+        const queryAfter=new URL(req.url??"", "http://localhost").searchParams.get("after");
+        const headerAfter=typeof req.headers["last-event-id"]==="string"?req.headers["last-event-id"].trim():undefined;
+        const after=queryAfter??(headerAfter?headerAfter:"0");
+        if(!/^\d{1,12}$/.test(after))throw new CareerTaskError("invalid_event_cursor",422);
+        const task=await service.readTask(id);await valid();
+        deps.executionStreams.attachSse({
+          taskId:id,
+          taskRunning:task.status==="running",
+          afterSeq:Number(after),
+          session:lease.session,
+          res,
+          isValidLease:lease.valid,
+          ownerStreams:deps.getOwnerStreams?.(),
+        });
+        return true;
       }
       if(op==="tools"&&req.method==="GET"){const task=await service.readTask(id);await valid();deps.sendJson(res,200,{taskId:id,tools:isCareerTask(task)?taskTools(task):[]});return true;}
       if(req.method!=="POST"||!op)throw new CareerTaskError("method_not_allowed",405);
@@ -184,6 +208,7 @@ export function createCareerTaskHandler(deps:Dependencies){
         // Resolve the explicitly consented destination. The kernel atomically
         // rechecks revision and persists the first execution binding on acceptance.
         const selected=await deps.resolveReasoner(runtime,lease,bindPrepared&&current.kind==="project_understanding"?{...current,runtimeBinding:input.runtimeBinding}:current,()=>service.cancelActive(id,input.expectedRevision+1));
+        deps.executionStreams?.prepareTurn(id);
         task=await service.dispatch(id,{kind:op,input,runtime:selected},input.expectedRevision,lease);
       }else if(op==="pause"||op==="revoke"){const c=CareerTaskMutationSchema.parse(raw);task=await service.dispatch(id,{kind:op},c.expectedRevision,lease);}
       else if(op==="budget"||op==="update-budget"){const c=CareerTaskMutationSchema.extend({budget:CareerTaskBudgetSchema,consent:z.literal(true)}).parse(raw);task=await service.dispatch(id,{kind:"budget",budget:c.budget},c.expectedRevision,lease);}
