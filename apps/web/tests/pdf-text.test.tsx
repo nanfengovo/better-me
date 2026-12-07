@@ -77,3 +77,26 @@ test("PDF punctuation kerning, original text and empty pages preserve content", 
   assert.equal(reflowPdfText([]), "");
   assert.equal(reflowPdfText([{ str: "", hasEOL: true }, { str: "  " }]), "");
 });
+
+test("PDF XY-Cut++ masks full-width spanning top headers and bottom footers without collapsing two-column resumes", () => {
+  const items: PdfTextItem[] = [
+    // Full-width top spanning header banner (x=40..550 across the gutter at x~220)
+    item("林明远 · 高级后端与分布式架构工程师 | lin@example.org | +86-10000000000", 40, 810, 510, 14),
+    item("求职意向：云原生架构师 · 上海 / 杭州 · 8年核心系统经验", 40, 790, 495, 11),
+  ];
+  for (let row = 0; row < 10; row++) {
+    items.push(item(`左栏技能与教育${row}`, 40, 740 - row * 24, 160, 10));
+    items.push(item(`右栏工作经历与量化业绩${row}`, 240, 740 - row * 24, 310, 10));
+  }
+  // Full-width bottom spanning footer across the gutter
+  items.push(item("作品集与开源主页：https://example.org/portfolio · 第 1 / 1 页", 40, 80, 510, 9));
+
+  const text = reflowPdfText(items);
+  const expected = [
+    "林明远 · 高级后端与分布式架构工程师 | lin@example.org | +86-10000000000\n求职意向：云原生架构师 · 上海 / 杭州 · 8年核心系统经验",
+    Array.from({ length: 10 }, (_, row) => `左栏技能与教育${row}`).join("\n"),
+    Array.from({ length: 10 }, (_, row) => `右栏工作经历与量化业绩${row}`).join("\n"),
+    "作品集与开源主页：https://example.org/portfolio · 第 1 / 1 页",
+  ].join("\n\n");
+  assert.equal(text, expected);
+});

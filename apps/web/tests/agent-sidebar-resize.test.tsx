@@ -14,7 +14,7 @@ const dom = new Window({ url: "http://agent-resize-fixture.invalid", width: 1440
 const React = await import("react");
 
 let rafSeq = 0;
-let rafQueue = new Map<number, FrameRequestCallback>();
+const rafQueue = new Map<number, FrameRequestCallback>();
 const testRequestAnimationFrame = (callback: FrameRequestCallback) => {
   const id = ++rafSeq;
   rafQueue.set(id, callback);

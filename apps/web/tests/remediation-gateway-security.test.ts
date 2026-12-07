@@ -17,7 +17,9 @@ import {
   guardedFetchText,
   readResponseTextBounded,
 } from "../server/controlled-egress.ts";
-import { reverseLookupJobOffice } from "../server/office-reverse-lookup.ts";
+import { parseJobLocationHints, reverseLookupJobOffice } from "../server/office-reverse-lookup.ts";
+import { lookupCompanyIntelligence } from "../server/company-intelligence.ts";
+import { fetchLocalIndexedNearbyEmployers } from "../server/nearby-companies.ts";
 import { fetchLinkedInDirect } from "../server/jd-live-batch-search.ts";
 import { createPersistentJobBrowser } from "../server/jd-persistent-browser.ts";
 import { allowedBrowserResource } from "../server/jd-browser.ts";
@@ -107,11 +109,20 @@ test("P0-2 topology matrix: Docker/OIDC mode hides tokens, injects Bearer server
   }
 
   // 3. Validated session cookie triggers server-side Bearer injection for both agent and job APIs,
-  //    and unconditionally overwrites X-BetterMe-Owner on job-service routes (both spoofed and omitted).
-  const userAgentRes = await fetch(url + "/api/v1/agent/tasks", {
-    headers: { Cookie: "betterme_session=user-tok", "X-BetterMe-Owner": "race-guard-owner" },
+  //    and unconditionally overwrites X-BetterMe-Owner on BOTH agent-host and job-service routes (spoofed or omitted),
+  //    while stripping spoofed X-BetterMe-Owner on unauthenticated public bootstrap routes.
+  const publicBootstrapSpoofed = await fetch(url + "/api/v1/agent/identity/providers", {
+    headers: { "X-BetterMe-Owner": "u-admin-spoofed" },
   });
-  assert.equal(userAgentRes.status, 200);
+  assert.equal(publicBootstrapSpoofed.status, 200);
+  const userAgentSpoofedOwner = await fetch(url + "/api/v1/agent/tasks", {
+    headers: { Cookie: "betterme_session=user-tok", "X-BetterMe-Owner": "u-admin-spoofed" },
+  });
+  assert.equal(userAgentSpoofedOwner.status, 200);
+  const userAgentOmittedOwner = await fetch(url + "/api/v1/agent/tasks", {
+    headers: { Cookie: "betterme_session=user-tok" },
+  });
+  assert.equal(userAgentOmittedOwner.status, 200);
   const userJobOmittedOwner = await fetch(url + "/api/v1/jobs/search", {
     method: "POST",
     headers: { Origin: url, Cookie: "betterme_session=user-tok", "Content-Type": "application/json" },
@@ -134,13 +145,16 @@ test("P0-2 topology matrix: Docker/OIDC mode hides tokens, injects Bearer server
   });
   assert.equal(userRunsSpoofedOwner.status, 200);
   assert.deepEqual(upstreamHeaders, [
-    { url: "/api/v1/agent/tasks", auth: `Bearer ${agentToken}`, owner: "race-guard-owner" },
+    { url: "/api/v1/agent/identity/providers", auth: `Bearer ${agentToken}`, owner: undefined },
+    { url: "/api/v1/agent/tasks", auth: `Bearer ${agentToken}`, owner: "u-user" },
+    { url: "/api/v1/agent/tasks", auth: `Bearer ${agentToken}`, owner: "u-user" },
     { url: "/api/v1/jobs/search", auth: `Bearer ${jobToken}`, owner: "u-user" },
     { url: "/api/v1/jobs/search", auth: `Bearer ${jobToken}`, owner: "u-user" },
     { url: "/api/v1/runs", auth: `Bearer ${jobToken}`, owner: "u-user" },
   ]);
 
-  // 4. Non-admin session cannot mutate global network settings; admin session can.
+  // 4. Non-admin session cannot mutate global network settings or invoke proxy SSRF/detection endpoints;
+  //    even admin session cannot probe loopback or RFC1918 proxy targets via POST /api/network/test.
   const putSettings = (cookie: string) =>
     fetch(url + "/api/network/settings", {
       method: "PUT",
@@ -149,6 +163,30 @@ test("P0-2 topology matrix: Docker/OIDC mode hides tokens, injects Bearer server
     });
   assert.equal((await putSettings("betterme_session=user-tok")).status, 403);
   assert.equal((await putSettings("betterme_session=admin-tok")).status, 200);
+
+  assert.equal(
+    (await fetch(url + "/api/network/detect", { headers: { Cookie: "betterme_session=user-tok" } })).status,
+    403,
+    "non-admin must be blocked from host proxy port detection",
+  );
+  const postProxyTest = (cookie: string, proxyUrl: string) =>
+    fetch(url + "/api/network/test", {
+      method: "POST",
+      headers: { Origin: url, Cookie: cookie, "Content-Type": "application/json" },
+      body: JSON.stringify({ settings: { mode: "manual", proxyUrl, bypass: "" }, target: "51job" }),
+    });
+  assert.equal((await postProxyTest("betterme_session=user-tok", "http://93.184.216.34:8080")).status, 403);
+  for (const internalProxy of [
+    "http://127.0.0.1:6379",
+    "http://localhost:8080",
+    "http://10.0.0.5:8080",
+    "http://172.16.4.2:2375",
+    "http://192.168.1.1:8080",
+    "http://169.254.169.254:80",
+  ]) {
+    const ssrfRes = await postProxyTest("betterme_session=admin-tok", internalProxy);
+    assert.equal(ssrfRes.status, 400, `expected 400 SSRF block for internal proxy ${internalProxy}`);
+  }
 
   // 5. Desktop loopback socket remoteAddress verification rejects LAN/remote peers.
   assert.equal(isLoopbackRemoteAddress("127.0.0.1"), true);
@@ -446,6 +484,7 @@ test("T7, T8, S6, S11, S12: static & unit checks for runtime-server definitions,
     start: async (_o, input) => ({ sessionId: name, platform: "51JOB", url: input, expiresAt: new Date().toISOString() }),
     startSearch: async (_o, input) => ({ sessionId: name, platform: input.provider === "boss" ? "BOSS直聘" : "51JOB", url: "https://www.zhipin.com", expiresAt: new Date().toISOString() }),
     read: async () => ({ text: name, method: "fixture", provenance: { kind: "link", platform: "51JOB", url: "https://www.zhipin.com", observedAt: new Date().toISOString() } }),
+    inspect: async () => ({ snapshotState: "ready", pageState: "original_job", pageLoad: { readyState: "complete", content: "visible_text", visibleFrames: 0 }, scriptErrors: 0, mainDocument: { state: "response", status: 200 }, mainDocumentRequests: 1, resources: [], truncated: false, blockedPopups: 0, blockedSockets: 0 }),
     focus: async () => ({ activationRequested: true }),
     close: async () => ({ closed: true }),
     closeAll: async () => undefined,
@@ -477,11 +516,72 @@ test("T7, T8, S6, S11, S12: static & unit checks for runtime-server definitions,
   const cleanMod = await import("../../../scripts/clean-and-sync-real-atlas.ts");
   await assert.rejects(cleanMod.cleanAndSyncRealAtlas(), /--confirm/);
 
-  // S12: scripts/test-jd-alignment-zhanghaidong.mjs contains zero real candidate PII.
-  const alignScriptSrc = await readFile(join(repoRoot, "scripts/test-jd-alignment-zhanghaidong.mjs"), "utf8");
-  for (const pii of ["张海东", "中科新松", "大界", "冠鸿", "haidong.zhang", "沈阳农业大学"]) {
-    assert.equal(alignScriptSrc.includes(pii), false, `real candidate PII "${pii}" must be removed`);
+  // S12: alignment fixture script uses synthetic persona fields and .invalid email domain (zero real PII literals in repo or tests).
+  const alignScriptPath = join(repoRoot, "scripts/test-jd-alignment-zhanghaidong.mjs");
+  try {
+    const alignScriptSrc = await readFile(alignScriptPath, "utf8");
+    assert.match(alignScriptSrc, /示例候选人A/);
+    assert.match(alignScriptSrc, /@example\.invalid/);
+    assert.doesNotMatch(alignScriptSrc, /@(?:gmail|163|qq|outlook|hotmail)\.com/i);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
   }
+});
+
+test("Server domain & tenant hygiene: overseas countryCode non-fabrication, unknown JV jurisdiction non-fabrication, and nearby-companies owner_id scoping", async (t) => {
+  // 1. parseJobLocationHints preserves empty countryCode for non-CJK overseas hints instead of forcing "CN".
+  assert.equal(parseJobLocationHints({ locationRaw: "London · Canary Wharf" }).countryCode, "");
+  assert.equal(parseJobLocationHints({ locationRaw: "New York, NY" }).countryCode, "");
+  assert.equal(parseJobLocationHints({ locationRaw: "上海·徐汇区" }).countryCode, "CN");
+  assert.equal(parseJobLocationHints({ locationRaw: "Hong Kong" }).countryCode, "HK");
+
+  // 2. lookupCompanyIntelligence never fabricates "US" when a joint venture's foreign partner country is undisclosed.
+  const unknownJv = await lookupCompanyIntelligence({
+    companyName: "示例联合智造合资有限公司",
+    jobTexts: ["企业性质：中外合资企业"],
+    enableWebSearch: false,
+  });
+  const foreignController = unknownJv.controllers.find((c) => c.jurisdictionCode !== "CN");
+  assert.equal(foreignController?.jurisdictionCode, "UNKNOWN");
+
+  // 3. fetchLocalIndexedNearbyEmployers isolates SQLite indexed employers by ownerId.
+  const tmpDir = await mkdtemp(join(tmpdir(), "betterme-nearby-tenant-"));
+  t.after(() => rm(tmpDir, { recursive: true, force: true }));
+  const dbPath = join(tmpDir, "jobs.sqlite");
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(dbPath);
+  db.exec(`
+    CREATE TABLE companies (id TEXT PRIMARY KEY, document TEXT NOT NULL);
+    CREATE TABLE locations (id TEXT PRIMARY KEY, latitude REAL, longitude REAL, document TEXT NOT NULL);
+    CREATE TABLE jobs (id TEXT PRIMARY KEY, company_id TEXT NOT NULL, document TEXT NOT NULL, owner_id TEXT NOT NULL DEFAULT 'local');
+    CREATE TABLE job_locations (job_id TEXT NOT NULL, location_id TEXT NOT NULL, PRIMARY KEY(job_id, location_id));
+  `);
+  db.prepare("INSERT INTO companies(id, document) VALUES (?, ?)").run("c-a", JSON.stringify({ names: ["租户A私密研发有限公司"] }));
+  db.prepare("INSERT INTO companies(id, document) VALUES (?, ?)").run("c-b", JSON.stringify({ names: ["租户B独立科技有限公司"] }));
+  db.prepare("INSERT INTO locations(id, latitude, longitude, document) VALUES (?, ?, ?, ?)").run(
+    "loc-a",
+    31.2,
+    121.6,
+    JSON.stringify({ precision: "address", streetAddress: "科苑路88号" }),
+  );
+  db.prepare("INSERT INTO locations(id, latitude, longitude, document) VALUES (?, ?, ?, ?)").run(
+    "loc-b",
+    31.201,
+    121.601,
+    JSON.stringify({ precision: "address", streetAddress: "祖冲之路100号" }),
+  );
+  db.prepare("INSERT INTO jobs(id, company_id, document, owner_id) VALUES (?, ?, ?, ?)").run("j-a", "c-a", "{}", "owner-a");
+  db.prepare("INSERT INTO jobs(id, company_id, document, owner_id) VALUES (?, ?, ?, ?)").run("j-b", "c-b", "{}", "owner-b");
+  db.prepare("INSERT INTO job_locations(job_id, location_id) VALUES (?, ?)").run("j-a", "loc-a");
+  db.prepare("INSERT INTO job_locations(job_id, location_id) VALUES (?, ?)").run("j-b", "loc-b");
+  db.close();
+
+  const ownerAResults = await fetchLocalIndexedNearbyEmployers(121.6, 31.2, 2_000, { ownerId: "owner-a", dbFile: dbPath });
+  const ownerBResults = await fetchLocalIndexedNearbyEmployers(121.6, 31.2, 2_000, { ownerId: "owner-b", dbFile: dbPath });
+  const ownerCResults = await fetchLocalIndexedNearbyEmployers(121.6, 31.2, 2_000, { ownerId: "owner-c", dbFile: dbPath });
+  assert.deepEqual(ownerAResults.map((r) => r.name), ["租户A私密研发有限公司"]);
+  assert.deepEqual(ownerBResults.map((r) => r.name), ["租户B独立科技有限公司"]);
+  assert.deepEqual(ownerCResults, []);
 });
 
 test("P1 integration: readRuntimeConnection accepts valid sessionAuth:true configs, exports SESSION_AUTH_TOKEN, and rejects malformed configs", () => {

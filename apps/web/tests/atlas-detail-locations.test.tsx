@@ -538,7 +538,7 @@ test("desktop workspace exchanges its third reading column for address review wh
   await click("读取原岗位办公地点"); await settled(() => !!dom.document.querySelector('[aria-label="原岗位办公地点读取"]'));
   const review = dom.document.querySelector('[aria-label="岗位办公地址核对面板"]')!;
   assert.equal(dom.document.querySelector('[aria-label="地图岗位详情"]'), null, "the address reader replaces the same reading column");
-  assert.ok(dom.document.getElementById(card.getAttribute("aria-controls")!) === review, "the expanded card still controls the replacement reading pane");
+  assert.equal(dom.document.getElementById(card.getAttribute("aria-controls")!), review, "the expanded card still controls the replacement reading pane");
   assert.equal(dom.document.querySelectorAll('#atlas-job-detail').length, 1);
   assert.equal(review.parentElement?.querySelectorAll(":scope > .atlas-job-detail").length, 1);
   assert.equal(review.getAttribute("role"), null); assert.equal(review.getAttribute("aria-modal"), null);

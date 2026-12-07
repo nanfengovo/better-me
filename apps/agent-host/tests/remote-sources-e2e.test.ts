@@ -228,7 +228,7 @@ test("AC-1 & AC-6: Day 1 non-default branch `agent-os` read + 0 B ephemeral clea
   // Day 1: Agent reads frontend entry -> agent-host kernel -> confirms understanding.
   const localOllama: UnderstandingRuntime = {
     kind: "model",
-    modelSettings: { provider: "ollama", model: "qwen2.5-coder:14b", baseUrl: "http://127.0.0.1:11434/v1" },
+    modelSettings: { provider: "ollama", model: "qwen2.5-coder:14b", baseUrl: "http://127.0.0.1:11434/v1", apiKey: "ollama-key" },
   };
   let callCount = 0;
   const { runtime, binding } = makeRuntime(localOllama, async prompt => {
@@ -363,11 +363,11 @@ test("AC-2, AC-3, AC-4, AC-5: Private egress interception (0 cloud calls), publi
 
   const localOllama: UnderstandingRuntime = {
     kind: "model",
-    modelSettings: { provider: "ollama", model: "qwen2.5-coder:14b", baseUrl: "http://127.0.0.1:11434/v1" },
+    modelSettings: { provider: "ollama", model: "qwen2.5-coder:14b", baseUrl: "http://127.0.0.1:11434/v1", apiKey: "ollama-key" },
   };
   const cloudDeepSeek: UnderstandingRuntime = {
     kind: "model",
-    modelSettings: { provider: "deepseek", model: "deepseek-chat", baseUrl: "https://api.deepseek.com/v1", apiKey: "sk-test" },
+    modelSettings: { provider: "openai-compatible", model: "deepseek-chat", baseUrl: "https://api.deepseek.com/v1", apiKey: "sk-test" },
   };
   const cloudGemini: UnderstandingRuntime = {
     kind: "model",
@@ -543,6 +543,7 @@ test("AC-2, AC-3, AC-4, AC-5: Private egress interception (0 cloud calls), publi
     }
     if (tailorCalls === 2) {
       // Simulate offline Day 2 before the second model turn: delete remote bare repo!
+      await rm(publicRepo.bareDir, { recursive: true, force: true });
       return JSON.stringify({ kind: "tool", tool: "read_job" });
     }
     return JSON.stringify({ kind: "draft", patches: [], unknowns: ["需补充个人职责"] });

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { privateTerms, forbiddenPersonalTerms } from "./sources.mjs";
+import { privateTerms, forbiddenPersonalTerms, forbiddenPersonalTermSalt, forbiddenPersonalTermSha256s } from "./sources.mjs";
 
 export const digest = value => createHash("sha256").update(value).digest("hex");
 export const redact = text => privateTerms.reduce((s, [term, replacement]) => s.split(term).join(replacement), text);
@@ -12,9 +12,34 @@ function tex(text) {
     .replace(/\\(?:begin|end)\{[^}]+\}(?:\[[^\]]*\])?/g, " ")
     .replace(/\\LaTeX\b/g, "LaTeX").replace(/\\([&%_])/g, "$1").replace(/\\item\b/g, " ");
 }
-export function piiFindings(text) {
+function saltedPersonalHashFindings(
+  text,
+  forbiddenSha256s = forbiddenPersonalTermSha256s,
+  salt = forbiddenPersonalTermSalt,
+) {
+  if (!forbiddenSha256s.length) return [];
+  const targetHashes = new Set(forbiddenSha256s);
+  const words = text.toLowerCase().split(/\s+/).filter(Boolean);
+  const candidates = new Set();
+  for (let i = 0; i < words.length; i++) {
+    for (let span = 1; span <= 3 && i + span <= words.length; span++) {
+      const phrase = words.slice(i, i + span).join(" ");
+      candidates.add(phrase);
+      const trimmed = phrase.replace(/^[,;("'`]+|[,;)"'`]+$/g, "");
+      if (trimmed) candidates.add(trimmed);
+    }
+  }
+  const matches = new Set();
+  for (const candidate of candidates) {
+    const hash = digest(salt + candidate);
+    if (targetHashes.has(hash)) matches.add(`personal-hash:${hash.slice(0, 12)}`);
+  }
+  return [...matches];
+}
+export function piiFindings(text, options = {}) {
   return [
     ...forbiddenPersonalTerms.filter(term => text.toLowerCase().includes(term.toLowerCase())).map(term => `personal:${term}`),
+    ...saltedPersonalHashFindings(text, options.forbiddenSha256s, options.salt),
     ...(text.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi) ?? []).map(() => "email"),
     ...(text.match(/(?:https?:\/\/|www\.)[^\s<>]+/g) ?? []).map(() => "url"),
     ...(text.match(/\b\d{3}[- ]\d{3,4}[- ]\d{4}\b/g) ?? []).map(() => "phone"),

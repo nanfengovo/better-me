@@ -52,7 +52,7 @@ function field(pattern: RegExp, selector = "input:not([type=checkbox]),textarea,
   const result = label?.querySelector(selector); assert.ok(result, `missing field ${pattern}`); return result;
 }
 async function check(pattern: RegExp) { const result = field(pattern, "input[type=checkbox]"); await settle(() => (result as unknown as HTMLInputElement).click()); }
-async function choose(pattern: RegExp, value: string) { const result = field(pattern, "select") as InstanceType<typeof win.HTMLSelectElement>; await settle(() => { result.value = value; result.dispatchEvent(new win.Event("change", { bubbles: true })); }); }
+async function choose(pattern: RegExp, value: string) { const result = field(pattern, "select") as unknown as HTMLSelectElement; await settle(() => { result.value = value; result.dispatchEvent(new win.Event("change", { bubbles: true })); }); }
 async function fill(pattern: RegExp, value: string) {
   const result = field(pattern), prototype = result.tagName === "TEXTAREA" ? win.HTMLTextAreaElement.prototype : win.HTMLInputElement.prototype;
   await settle(() => { Object.getOwnPropertyDescriptor(prototype, "value")!.set!.call(result, value); result.dispatchEvent(new win.Event("input", { bubbles: true })); });

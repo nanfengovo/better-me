@@ -94,3 +94,29 @@ test("AgentReplyMeta visibly marks a length-limited model answer as incomplete",
   assert.match(content, /可能不完整/);
   await act(async () => root.unmount());
 });
+
+test("AgentReplyMeta normalizes raw URL runtime bindings into clean provider + model badges without duplication", async () => {
+  dom.document.body.innerHTML = '<main id="fixture"></main>';
+  const root = createRoot(dom.document.getElementById("fixture")!);
+  const meta: AgentMessageMeta = {
+    provider: "custom",
+    providerLabel: "https://generativelanguage.googleapis.com · gemini-4-hydrogen",
+    model: "https://generativelanguage.googleapis.com · gemini-4-hydrogen",
+    source: "agent-host",
+    status: "ready",
+    observedAt: "2026-12-06T08:40:00.000Z",
+  };
+  await act(async () => {
+    root.render(h(UiPreferencesProvider, { initialPreferences: { locale: "zh", theme: "light" } }, h(AgentReplyMeta, { meta, compact: true })));
+  });
+  const providerEl = dom.document.querySelector(".agent-reply-provider");
+  const modelEl = dom.document.querySelector(".agent-reply-model");
+  assert.ok(providerEl);
+  assert.ok(modelEl);
+  assert.equal(providerEl.textContent?.trim(), "Gemini");
+  assert.ok(providerEl.className.includes("tone-gemini"));
+  assert.equal(modelEl.textContent?.trim(), "gemini-4-hydrogen");
+  assert.doesNotMatch(dom.document.getElementById("fixture")?.textContent ?? "", /https:\/\/generativelanguage/);
+  assert.equal(providerEl.getAttribute("title"), "https://generativelanguage.googleapis.com · gemini-4-hydrogen");
+  await act(async () => root.unmount());
+});

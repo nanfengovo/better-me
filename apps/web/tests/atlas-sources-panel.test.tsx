@@ -129,7 +129,7 @@ test("scope preview and finite sync use real routes and update the map only with
   await click("预览一页 · 不写入");
   const preview = requests.find((entry) => entry.path.endsWith("/preview"))!;
   assert.deepEqual(preview.body, { scope: { roles: ["TypeScript", "自动化"], regions: ["上海"], companyNames: ["Synthetic"] }, maxRecords: 15 });
-  assert.equal(received, undefined);
+  assert.equal(received as AtlasDataset | undefined, undefined);
   await click("手动刷新并更新地图");
   const sync = requests.find((entry) => entry.path.endsWith("/sync"))!;
   assert.deepEqual(sync.body, { ...preview.body, maxPages: 2 }); assert.ok(new Headers(sync.init?.headers).get("Idempotency-Key"));

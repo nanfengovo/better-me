@@ -18,7 +18,7 @@ test("six coaching operations are real frozen tasks, sharing root budget with no
   const {kernel}=await fixture(t);let calls=0;
   for(const mode of ["analysis","resume","plan","review","drill","interview"] as const){
     const data=input(mode),task=await kernel.createTask(data,access);assert.equal(task.kind,"career_coach");assert.deepEqual(task.request,data.request);assert.equal(task.usage.modelCalls,0);
-    const runtime:CareerTaskRuntime={runtimeFingerprint:"same-coach-runtime",reasoner:async(prompt,_signal,phase)=>{calls++;assert.equal(phase,"career_coach");assert.ok(prompt.includes("完整输入🚧END"));return JSON.stringify(coachPayload(data.request));}};
+    const runtime:CareerTaskRuntime={runtimeFingerprint:"same-coach-runtime",reasoner:async(prompt,_signal,phase)=>{calls++;assert.equal(phase,"career_coach");assert.ok(prompt.includes("完整输入🚧END"));return JSON.stringify(coachPayload(task.request));}};
     await kernel.run(task.id,"start",command(task),runtime,access);const done=await settled(kernel,task.id);assert.equal(done.status,"completed",done.error);assert.equal(done.result!.payload.kind,mode);assert.equal(done.rootLedger!.usage.modelCalls,calls);
     assert.equal(done.usage.toolCalls,0);assert.ok(!("grants" in done));assert.equal((await kernel.createTask(data,access)).id,done.id);
     await assert.rejects(kernel.fact(done.id,done.revision,"不可自动采用",["invalid"],access),/task_kind_not_supported/);
@@ -29,21 +29,21 @@ test("six coaching operations are real frozen tasks, sharing root budget with no
 
 test("invalid modes, copied source and workflow violations repair only through the same charged ledger",async t=>{
   const {kernel,directory}=await fixture(t),data=input("resume");data.budget={maxModelCalls:2,maxToolCalls:1,maxActiveMs:60000};let task=await kernel.createTask(data,access),calls=0;
-  const wrong=coachPayload(data.request);assert.equal(wrong.kind,"resume");if(wrong.kind!=="resume")throw Error();wrong.proposals[0]!.originalText="不是原文";
-  const raw=JSON.stringify(wrong),runtime:CareerTaskRuntime={runtimeFingerprint:"same-coach-runtime",reasoner:async prompt=>{calls++;if(calls===1)return raw;assert.ok(prompt.includes("完整原文无法"));return JSON.stringify(coachPayload(data.request));}};
+  const wrong=coachPayload(task.request);assert.equal(wrong.kind,"resume");if(wrong.kind!=="resume")throw Error();wrong.proposals[0]!.originalText="不是原文";
+  const raw=JSON.stringify(wrong),runtime:CareerTaskRuntime={runtimeFingerprint:"same-coach-runtime",reasoner:async prompt=>{calls++;if(calls===1)return raw;assert.ok(prompt.includes("完整原文无法"));return JSON.stringify(coachPayload(task.request));}};
   await kernel.run(task.id,"start",command(task),runtime,access);task=await settled(kernel,task.id);assert.equal(task.status,"completed",task.error);assert.equal(task.usage.modelCalls,2);assert.equal(calls,2);
   const stored=await readPrivateJson(path.join(directory,`${task.id}.json`)) as {recent:{output?:string}[]};assert.ok(stored.recent.some(item=>item.output===raw));
   await assert.rejects(kernel.createTask(input("analysis","synthetic-coach-root-full"),access),/model_call_budget/);assert.equal(calls,2);
 });
 
 test("complete whitespace, Unicode input, invalid output and incomplete output survive without auto continuation",async t=>{
-  const {kernel,directory}=await fixture(t),data=input();data.request.input="  早期纠正\r\n"+"完整🚧材料\r\n".repeat(600)+"INPUT-END  ";let calls=0,task=await kernel.createTask(data,access);const output=JSON.stringify(coachPayload(data.request));
+  const {kernel,directory}=await fixture(t),data=input();data.request.input="  早期纠正\r\n"+"完整🚧材料\r\n".repeat(600)+"INPUT-END  ";let calls=0,task=await kernel.createTask(data,access);const output=JSON.stringify(coachPayload(task.request));
   const runtime:CareerTaskRuntime={runtimeFingerprint:"same-coach-runtime",reasoner:async prompt=>{calls++;const messages=prompt.split("\n\n"),request=JSON.parse(messages.find(item=>item.startsWith("以下JSON"))!.split("\n").slice(1).join("\n"));assert.equal(request.input,data.request.input);return {text:output,finishReason:"length"};}};
   await kernel.run(task.id,"start",command(task),runtime,access);task=await settled(kernel,task.id);assert.equal(task.status,"paused");assert.equal(task.partialOutput!.text,output);assert.equal(task.result,undefined);assert.equal(calls,1);
   await kernel.readTask(task.id);assert.equal(calls,1);assert.equal(task.request.input,data.request.input);
   const stored=await readPrivateJson(path.join(directory,`${task.id}.json`));assert.ok(JSON.stringify(stored).includes("INPUT-END"));
   await assert.rejects(kernel.run(task.id,"resume",command(task),{...runtime,runtimeFingerprint:"changed-authorization"},access),/runtime_authorization_changed/);assert.equal(calls,1);
-  await kernel.run(task.id,"resume",command(task),{...runtime,reasoner:async()=>{calls++;return JSON.stringify(coachPayload(data.request));}},access);task=await settled(kernel,task.id);assert.equal(task.status,"completed");assert.equal(task.usage.modelCalls,2);
+  await kernel.run(task.id,"resume",command(task),{...runtime,reasoner:async()=>{calls++;return JSON.stringify(coachPayload(task.request));}},access);task=await settled(kernel,task.id);assert.equal(task.status,"completed");assert.equal(task.usage.modelCalls,2);
 });
 
 test("oversized coaching output is a complete private artifact, never a clipped success or hidden retry",async t=>{

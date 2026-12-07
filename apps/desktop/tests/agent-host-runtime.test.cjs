@@ -70,3 +70,11 @@ test("a cli discovered only through an unrelated launch directory never runs", a
   await assert.rejects(f.manager.ensureStarted(), /desktop_agent_host_source_unavailable/);
   assert.equal(f.starts.length, 0); assert.equal(f.probes.length, 0);
 });
+
+test("AgentHostManager generates an ephemeral 32-byte random token when unset instead of a static secret", () => {
+  const first = fixture().manager.getConfig().token;
+  const second = fixture().manager.getConfig().token;
+  assert.notEqual(first, "better-me-agent-token");
+  assert.ok(first.length >= 43, "32-byte base64url token must be at least 43 characters");
+  assert.notEqual(first, second, "ephemeral dev tokens must be freshly randomized per instance");
+});

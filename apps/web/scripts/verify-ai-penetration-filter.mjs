@@ -1,8 +1,10 @@
 import { chromium } from "playwright";
 import fs from "fs";
+import os from "os";
 import path from "path";
 
-const artifactDir = "/Users/feng/.gemini/antigravity/brain/1c53dd12-c792-4c43-987e-d0f16f35a0f6";
+const artifactDir = process.env.ARTIFACT_DIR || path.join(os.tmpdir(), "better-me-ai-penetration-filter");
+fs.mkdirSync(artifactDir, { recursive: true });
 
 async function main() {
   console.log("Launching browser to verify AI penetration filter and UI...");

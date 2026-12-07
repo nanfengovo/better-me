@@ -181,7 +181,7 @@ test("pipeline ends with explicit partial coverage when platforms return failure
     for (const entry of providers) {
       events.push({ type: "provider-result", result: {
         provider: entry.provider, platform: entry.platform, pageUrl: entry.pageUrl, status: entry.status,
-        cards: [], rawCardCount: 0, warnings: [], ...(entry.error ? { error: entry.error } : {}),
+        cards: [], rawCardCount: 0, warnings: [], ...("error" in entry && entry.error ? { error: entry.error } : {}),
         coverage: { pagesVisited: 0, pageLimit: entry.provider === "boss" ? 1 : 5, scrollSteps: 0, scrollLimit: entry.provider === "boss" ? 80 : 0, cardLimit: 500, stopReason: entry.stopReason, partial: true },
       } });
     }

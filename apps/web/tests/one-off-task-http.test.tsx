@@ -10,7 +10,6 @@ import {Window} from "happy-dom";
 import type {FreeChatTask} from "@better-me/agent-contracts";
 import {MemorySaver} from "../../agent-host/tests/fixtures/checkpointer";
 import {createAgentServer} from "../../agent-host/src/server";
-import type {CareerTaskReasoner} from "../../agent-host/src/kernel/model-protocol";
 import {registerTestIdentity} from "../../agent-host/tests/fixtures/identity";
 import {activatePrincipal} from "../src/lib/identity";
 import {createFreeChatTaskClient} from "../src/services/free-chat-task-client";
@@ -35,7 +34,7 @@ const button=(label:string)=>[...dom.document.querySelectorAll<HTMLButtonElement
 const consent=()=>dom.document.querySelector<HTMLInputElement>('.agent-companion-run input[type="checkbox"]')!;
 async function input(text:string){const field=dom.document.querySelector<HTMLTextAreaElement>(".agent-companion-field textarea")!;assert.ok(field);await flush(()=>{Object.getOwnPropertyDescriptor(dom.HTMLTextAreaElement.prototype,"value")!.set!.call(field,text);field.dispatchEvent(new dom.Event("input",{bubbles:true}));});}
 
-async function fixture(reasoner:CareerTaskReasoner,modelProbe=false){
+async function fixture(reasoner:NonNullable<Parameters<typeof createAgentServer>[0]["careerTaskReasoner"]>,modelProbe=false){
   const directory=await mkdtemp(path.join(os.tmpdir(),"betterme-one-off-http-")),originalFetch=globalThis.fetch,wire:{path:string;method:string}[]=[];
   const server=createAgentServer({host:"127.0.0.1",port:0,authToken:"synthetic-one-off-token",allowedOrigins:[],identityDirectory:path.join(directory,"identity"),runtimeDefinitions:[],checkpointer:new MemorySaver() as never,careerTaskReasoner:reasoner});
   await once(server,"listening");const address=server.address();assert.ok(address&&typeof address!=="string");const base=`http://127.0.0.1:${address.port}`;
@@ -49,6 +48,9 @@ async function fixture(reasoner:CareerTaskReasoner,modelProbe=false){
         assert.equal(method,"GET");assert.equal(init?.body,undefined);
         if(previewMode==="older-host")return Response.json({error:"task_route_not_found"},{status:404});
         if(previewMode==="offline")throw new TypeError("synthetic host unavailable");
+      }
+      if(previewMode==="older-host"&&pathname==="/api/v1/agent/tasks"&&method==="POST"){
+        return Response.json({error:"root_runtime_binding_changed"},{status:409});
       }
       const headers=new Headers(init?.headers);for(const [key,value] of Object.entries(identity.headers))headers.set(key,value);headers.set("Authorization","Bearer synthetic-one-off-token");
       const response=await originalFetch(base+pathname+new URL(String(url)).search,{...init,headers});
@@ -132,7 +134,7 @@ test("partial output survives remount; explicit resume keeps task/root/usage and
     await f.render();await f.open();await input("原文不变");await flush(()=>consent().click());await flush(()=>button("开始运行")!.click());await until(()=>Boolean(dom.document.querySelector(".agent-companion-run pre")));
     const before=(await f.tasks())[0]!;assert.equal(before.status,"paused");assert.equal(before.partialOutput!.text,partial);
     await f.remount();await until(()=>Boolean(dom.document.querySelector(".agent-companion-run pre")));assert.equal(consent().checked,false);assert.equal(calls,1);
-    await assert.rejects(f.client.resume({task:before,rootScopeKey:scope,runtime:{...runtime,modelSettings:{...runtime.modelSettings,model:"other"}}}),/底座已变化/);assert.equal(calls,1);
+    await assert.rejects(f.client.resume({task:before,rootScopeKey:scope,runtime:{...runtime,modelSettings:{...runtime.modelSettings,model:"other"}}}),error=>error instanceof Error&&"code" in error&&error.code==="runtime_binding_changed"&&/固定使用原模型/.test(error.message));assert.equal(calls,1);
     await flush(()=>consent().click());await flush(()=>button("继续原任务")!.click());await until(()=>Boolean(dom.document.querySelector(".agent-output-text")));
     const after=(await f.tasks())[0]!;assert.equal(after.id,before.id);assert.equal(after.rootTaskId,before.rootTaskId);assert.equal(after.usage.modelCalls,2);assert.equal(calls,2);
     assert.equal(f.wire.filter(row=>row.method==="POST"&&row.path.endsWith("/resume")).length,1);
@@ -186,11 +188,11 @@ test("configuration probe refuses a conflicting root model without fallback, new
   try{
     await f.client.send({workspaceKey:"advisor:other-model",rootScopeKey:scope,runtime:{...runtime,modelSettings:{...runtime.modelSettings,model:"different-fixed-model"}},messages:[{id:"other-model-prior",role:"user",content:"原对话保留。"}]});
     const before=JSON.stringify(await f.tasks());await f.render();const start=f.wire.length;await f.open();
-    await until(()=>Boolean(dom.document.querySelector('.agent-companion-run [role="alert"]')));
-    const warning=dom.document.querySelector('.agent-companion-run [role="alert"]')!.textContent!;
+    await until(()=>dom.document.querySelector("#model-probe-guidance")?.getAttribute("data-state")==="conflict");
+    const warning=dom.document.querySelector("#model-probe-guidance")!.textContent!;
     assert.equal(dom.document.activeElement?.id,"model-probe-guidance","opening the check must bring its explanation into view");
-    assert.match(warning,/different-fixed-model/);assert.match(warning,/synthetic-one-off/);assert.match(warning,/仍可保存配置/);
-    assert.equal(consent().disabled,true);assert.equal(button("开始运行")!.disabled,true);
+    assert.match(warning,/different-fixed-model/);assert.match(warning,/synthetic-one-off/);assert.match(warning,/继续累计原工作区额度/);assert.match(warning,/尚未发送请求/);
+    assert.equal(consent().checked,false);assert.equal(button("开始运行")!.disabled,true);
     assert.ok(f.wire.slice(start).every(row=>row.method==="GET"));assert.ok(f.wire.slice(start).some(row=>row.path.endsWith("/workspace-binding")));
     assert.equal(calls,1);assert.equal(JSON.stringify(await f.tasks()),before);
     const payload=await (await fetch(f.base+"/api/v1/agent/tasks/workspace-binding?rootScopeKey="+encodeURIComponent(scope))).json();
@@ -204,10 +206,10 @@ test("older Host without preview still refuses a different model after explicit 
   try{
     await f.client.send({workspaceKey:"prior",rootScopeKey:scope,runtime:{...runtime,modelSettings:{...runtime.modelSettings,model:"other"}},messages:[{id:"older-host",role:"user",content:"synthetic"}]});
     const before=JSON.stringify(await f.tasks());f.setPreview("older-host");await f.render();await f.open();
-    assert.match(dom.document.querySelector("#model-probe-guidance")!.textContent!,/不支持提前/);assert.equal(calls,1);
+    assert.match(dom.document.querySelector("#model-probe-guidance")!.textContent!,/不支持提前.*共识与进度 → 任务 → 工作区共享额度/);assert.equal(calls,1);
     await flush(()=>consent().click());await flush(()=>button("开始运行")!.click());
     await until(()=>Boolean(dom.document.querySelector(".agent-companion-run-error")));
-    assert.match(dom.document.querySelector(".agent-companion-run-error")!.textContent!,/共识与进度 → 任务 → 工作区共享额度/);
+    assert.match(dom.document.querySelector(".agent-companion-run-error")!.textContent!,/旧版工作区模型锁定规则.*未发送模型请求/);
     assert.equal(calls,1);assert.equal(JSON.stringify(await f.tasks()),before);
   }finally{await f.close();}
 });
@@ -218,7 +220,7 @@ test("an unreachable preview is not an unbound workspace; retrying it only reads
     f.setPreview("offline");await f.render();await f.open();
     assert.match(dom.document.querySelector("#model-probe-guidance")!.textContent!,/无法读取/);assert.equal(consent().disabled,true);
     f.setPreview("live");await flush(()=>button("重新检查工作区模型")!.click());await until(()=>!consent().disabled);
-    assert.match(dom.document.querySelector("#model-probe-guidance")!.textContent!,/运行首次测试会把/);
+    assert.match(dom.document.querySelector("#model-probe-guidance")!.textContent!,/运行首次测试会为本任务绑定/);
     assert.equal(consent().checked,false);assert.equal(calls,0);assert.ok(f.wire.every(row=>row.method==="GET"));
   }finally{await f.close();}
 });
@@ -240,7 +242,7 @@ test("first configuration probe refreshes guidance from first-bind to match befo
   try{
     await f.render();await f.open();
     assert.equal(dom.document.querySelector("#model-probe-guidance")?.getAttribute("data-state"),"first");
-    assert.match(dom.document.querySelector("#model-probe-guidance")!.textContent!,/还没有绑定模型/);
+    assert.match(dom.document.querySelector("#model-probe-guidance")!.textContent!,/运行首次测试会为本任务绑定/);
     await flush(()=>consent().click());await flush(()=>button("开始运行")!.click());
     await until(()=>Boolean(dom.document.querySelector(".agent-output-text")));
     await until(()=>dom.document.querySelector("#model-probe-guidance")?.getAttribute("data-state")==="match");

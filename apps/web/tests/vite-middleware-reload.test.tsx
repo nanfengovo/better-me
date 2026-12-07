@@ -6,7 +6,11 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { isRuntimeBuildFile, startDevServer } from "../dev-server.mjs";
+const devServerModuleId = "../dev-server.mjs";
+const { isRuntimeBuildFile, startDevServer } = (await import(devServerModuleId)) as {
+  isRuntimeBuildFile: (filePath: string) => boolean;
+  startDevServer: (...args: any[]) => any;
+};
 
 const viteCliPath = path.join(path.dirname(createRequire(import.meta.url).resolve("vite/package.json")), "bin/vite.js");
 
@@ -78,14 +82,14 @@ export default { server: { hmr: false }, plugins: [{ name: "fixture", configureS
       cwd: webDirectory, workspaceDirectory: directory, viteCliPath,
       args: ["--host", "127.0.0.1", "--port", String(port), "--strictPort"],
       stdio: ["ignore", "pipe", "pipe"], debounceMs: 100, log: () => {},
-      onSpawn(child) {
+      onSpawn(child: import("node:child_process").ChildProcess) {
         childClosures.push(new Promise<void>((resolve) => child.once("close", () => resolve())));
         spawns += 1;
         running += 1;
         maxRunning = Math.max(maxRunning, running);
         child.once("exit", () => { running -= 1; });
-        child.stdout?.on("data", (chunk) => { output += chunk.toString(); });
-        child.stderr?.on("data", (chunk) => { output += chunk.toString(); });
+        child.stdout?.on("data", (chunk: Buffer | string) => { output += chunk.toString(); });
+        child.stderr?.on("data", (chunk: Buffer | string) => { output += chunk.toString(); });
       },
     });
     const url = `http://127.0.0.1:${port}/generation`;

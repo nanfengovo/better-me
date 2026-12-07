@@ -7,8 +7,9 @@
     "dev": "node dev-server.mjs",
     "build": "tsc -b && tsc -p tsconfig.node.json && vite build",
     "preview": "vite preview",
-    "typecheck": "tsc -b --pretty false && tsc -p tsconfig.node.json --pretty false",
-    "lint": "eslint src"
+    "typecheck": "tsc -b --pretty false && tsc -p tsconfig.node.json --pretty false && tsc -p tsconfig.test.json --noEmit --pretty false",
+    "lint": "eslint src",
+    "test": "tsx --tsconfig tsconfig.json --test tests/*.test.ts tests/*.test.tsx tests/ui-lab/*.test.ts"
   },
   "dependencies": {
     "@better-me/agent-contracts": "workspace:*",
@@ -16,7 +17,6 @@
     "@better-me/opportunities": "workspace:*",
     "@better-me/source-adapters": "workspace:*",
     "@better-me/storage": "workspace:*",
-    "@siwc/react": "workspace:*",
     "cesium": "1.146.0",
     "cheerio": "^1.2.0",
     "class-variance-authority": "^0.7.1",

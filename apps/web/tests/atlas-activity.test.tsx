@@ -103,8 +103,8 @@ test("mobile disclosure starts closed, names attention lanes and preserves their
   assert.equal(button.getAttribute("aria-expanded"), "false");
   assert.equal(overview.getAttribute("data-expanded"), "false");
   assert.equal(button.getAttribute("aria-controls"), rail.id);
-  assert.match(button.textContent, /索引未读取/);
-  assert.match(button.textContent, /1 项需关注/);
+  assert.match(button.textContent ?? "", /索引未读取/);
+  assert.match(button.textContent ?? "", /1 项需关注/);
   assert.match(button.getAttribute("aria-label")!, /来源采集/);
 
   await React.act(async () => button.click());
@@ -114,8 +114,8 @@ test("mobile disclosure starts closed, names attention lanes and preserves their
   const next = activities("ready", 15000);
   next.map = { state: "attention", value: 0, detail: "尚未取得来源真实坐标" };
   await render(next);
-  assert.match(button.textContent, /索引 15,000 岗/);
-  assert.match(button.textContent, /2 项需关注/);
+  assert.match(button.textContent ?? "", /索引 15,000 岗/);
+  assert.match(button.textContent ?? "", /2 项需关注/);
   assert.match(button.getAttribute("aria-label")!, /来源采集、地图落点/);
   assert.equal(button.getAttribute("aria-expanded"), "true", "receipt updates do not discard the user's disclosure choice");
   assert.deepEqual([...rail.querySelectorAll("[data-lane]")], lanes);
@@ -134,13 +134,13 @@ test("mobile summary distinguishes zero from unknown and never invents overall c
   props.collection = { state: "idle", detail: "等待用户采集" };
   const rail = await render(props);
   const button = rail.parentElement!.querySelector("button")!;
-  assert.match(button.textContent, /索引 0 岗/);
-  assert.match(button.textContent, /状态详情/);
-  assert.doesNotMatch(button.textContent, /未读取|需关注|全部|完成|正常/);
+  assert.match(button.textContent ?? "", /索引 0 岗/);
+  assert.match(button.textContent ?? "", /状态详情/);
+  assert.doesNotMatch(button.textContent ?? "", /未读取|需关注|全部|完成|正常/);
   assert.equal(rail.parentElement!.getAttribute("data-attention"), "false");
   await render({ ...props, index: { state: "working", detail: "等待本机索引回执" } });
-  assert.match(button.textContent, /索引读取中/);
-  assert.doesNotMatch(button.textContent, /索引 0 岗/);
+  assert.match(button.textContent ?? "", /索引读取中/);
+  assert.doesNotMatch(button.textContent ?? "", /索引 0 岗/);
 });
 
 for (const [width, layout] of [[1600, "wide"], [900, "medium"], [1600, "narrow"], [390, "narrow"]] as const) {

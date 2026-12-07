@@ -57,15 +57,16 @@ function extraction(value = capture()) {
     method: "Synthetic JSON-LD", provenance: { kind: "link", platform: "猎聘", url: value.url, observedAt: DETAIL_AT }, detailLocations: value };
 }
 function location(jobId = JOB.id): JobLocation {
-  return { ...capture(listing(jobId).canonicalUrl).locations[0]!, id: `${jobId}-source-street`, kind: "office", precision: "city", verification: "unverified",
-    evidence: [{ observationId: `${jobId}-detail-observation`, sourceUrl: listing(jobId).canonicalUrl, observedAt: DETAIL_AT, ...capture().locations[0]!.evidence }] };
+  const canonicalUrl = listing(jobId).canonicalUrl ?? "";
+  return { ...capture(canonicalUrl).locations[0]!, id: `${jobId}-source-street`, kind: "office", precision: "city", verification: "unverified",
+    evidence: [{ ...capture().locations[0]!.evidence, observationId: `${jobId}-detail-observation`, sourceUrl: canonicalUrl, observedAt: DETAIL_AT }] };
 }
 function item(jobId = JOB.id, overrides: Partial<AddressEnrichmentPlanItem> = {}): AddressEnrichmentPlanItem {
   const job = BASE.jobs.find(value => value.id === jobId) ?? { ...JOB, id: jobId };
   const source = listing(BASE.jobs.some(value => value.id === jobId) ? jobId : JOB.id);
   return { jobId, title: job.title.value, companyId: job.companyId, companyName, status: "platform-detail", currentOffice: [], sourceStreetTargets: [],
     pendingLocationIds: ["remote-only", "office-ready"].includes(overrides.status ?? "") ? [] : overrides.sourceStreetTargets?.map(target => target.locationId) ?? job.locationIds,
-    exactPlatformTargets: [{ listingId: source.id, sourceId: source.sourceId, provider: "liepin", url: source.canonicalUrl, label: "Synthetic original listing" }],
+    exactPlatformTargets: [{ listingId: source.id, sourceId: source.sourceId, provider: "liepin", url: source.canonicalUrl ?? "", label: "Synthetic original listing" }],
     ownedOfficialTargets: [], companyLookup: { companyName, association: "unverified", strength: "weak" }, truncated: false, warnings: [], ...overrides };
 }
 function plan(items = [item()], revision = BASE.revision): AddressEnrichmentPlan {
@@ -161,7 +162,7 @@ test("two-job read queue is bounded, skips office-ready and remote jobs, and pre
 
 test("street candidates receive only the explicit source street constraints and remain read-only until manual continuation", async () => {
   const source = location(), row = item(JOB.id, { status: "source-street", exactPlatformTargets: [], sourceStreetTargets: [{ listingId: listing().id,
-    sourceId: listing().sourceId, locationId: source.id, sourceUrl: listing().canonicalUrl, sourceLocation: source }] });
+    sourceId: listing().sourceId, locationId: source.id, sourceUrl: listing().canonicalUrl ?? "", sourceLocation: source }] });
   const result: OfficeAddressCandidatesResult = { revision: BASE.revision, jobId: JOB.id, locationId: source.id, sourceLocation: source, configured: true, status: "candidates", warnings: [],
     candidates: [{ id: "synthetic-candidate", providerId: "synthetic-provider", estimated: true, verification: "unverified", attribution: "Synthetic geocoder",
       evidenceUrl: "https://maps.example.invalid/candidate", proposal: { basis: "manual-user-confirmation", countryCode: "CN", formattedAddress: "Synthetic Batch Road 10, Shanghai",
@@ -357,7 +358,7 @@ test("two source listings of the same job retain separate saved checkboxes and a
     assert.equal(call.path, paths.write);
     current = { ...current, revision: current.revision + 1, jobs: current.jobs.map(value => value.id === JOB.id ? { ...value, locationIds: [...value.locationIds, source.id], revision: value.revision + 1 } : value),
       listings: current.listings.map(value => value.id === target.id ? { ...value, locationIds: [source.id], observationIds: [...value.observationIds, `${target.id}-batch-observation`] } : value),
-      locations: [...current.locations, source], observations: [...current.observations, { id: `${target.id}-batch-observation`, listingId: target.id, fetchedAt: DETAIL_AT,
+      locations: [...current.locations, source] as AtlasDataset["locations"], observations: [...current.observations, { id: `${target.id}-batch-observation`, listingId: target.id, fetchedAt: DETAIL_AT,
         detailFetchedAt: DETAIL_AT, result: "partial", availability: "unknown", completeness: "excerpt", warnings: [] }] };
     return response({ ok: true, revision: current.revision, jobIds: [JOB.id], snapshotIds: [], counts: { newJobs: 0, updatedJobs: 1, unchangedJobs: 0, newListings: 0, newObservations: 1, newSnapshots: 0 } });
   });
@@ -496,7 +497,7 @@ test("internal office save publishes the exact fresh office and job once while s
   const snapshots: AtlasDataset[] = [], officeEvents: Array<{ snapshot: AtlasDataset; location: JobLocation; jobId: string }> = [];
   let officeData: AtlasDataset | undefined, officeWrites = 0;
   const proposal: OfficeAddressProposal = { basis: "manual-user-confirmation", countryCode: "CN", formattedAddress: "Synthetic Batch Road 10, Shanghai",
-    streetAddress: "Synthetic Batch Road 10", postalCode: "200000", coordinateMeaning: "building", evidenceUrl: listing().canonicalUrl,
+    streetAddress: "Synthetic Batch Road 10", postalCode: "200000", coordinateMeaning: "building", evidenceUrl: listing().canonicalUrl ?? "",
     coordinates: { latitude: 31.123456, longitude: 121.654321, coordinateSystem: "WGS84" } };
   function proposedPoint() {
     const source = snapshots[0]!.locations.find(value => value.id === location().id)!;

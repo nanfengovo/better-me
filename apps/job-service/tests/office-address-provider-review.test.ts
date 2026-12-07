@@ -111,6 +111,6 @@ test("review: malformed, oversized, wrong-MIME or redirected results cannot inje
   for (const changes of [{ text: "broken JSON" }, { text: JSON.stringify(Array.from({ length: 6 }, () => row())) }, { text: "x".repeat(512 * 1024 + 1) },
     { headers: { "content-type": "text/html" } }, { url: "https://untrusted.example.test/private" }]) {
     const provider = createNominatimOfficeProvider({ async request(input) { return { url: input.url, status: 200, headers: {}, text: JSON.stringify([row()]), ...changes }; } }, { now: () => 0 });
-    await assert.rejects(provider.search({ query: "10 Road", location }, context()), error("text" in changes && changes.text.length > 512 * 1024 ? "budget-exceeded" : "source-changed"));
+    await assert.rejects(provider.search({ query: "10 Road", location }, context()), error("text" in changes && typeof changes.text === "string" && changes.text.length > 512 * 1024 ? "budget-exceeded" : "source-changed"));
   }
 });

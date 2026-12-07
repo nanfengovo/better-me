@@ -34,7 +34,7 @@ async function fixture() {
     method: body === undefined ? "GET" : "POST", headers: { ...identity.headers, Authorization: "Bearer fictional-agent-token", Origin: "http://fixture.invalid", "Content-Type": "application/json", ...headers },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
-  const tasks=projectTaskHttp(request);
+  const tasks=projectTaskHttp((route,body)=>request(route,body));
   return { directory, understandingDirectory, provider, service, profileId, request, tasks, origin, get fallbackCalls() { return fallbackCalls; },
     close: async () => { await new Promise<void>(resolve => server.close(() => resolve())); await rm(directory, { recursive: true, force: true }); } };
 }

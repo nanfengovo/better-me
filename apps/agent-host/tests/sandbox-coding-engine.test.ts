@@ -15,20 +15,20 @@ test("one immutable oracle per fresh guest; JSON object order is irrelevant but 
   assert.deepEqual(cases, original);
 });
 
-const model = "synthetic-coder:tiny", wireModel = model + ":local", digest = "a".repeat(64);
+const model = "synthetic-coder:tiny", wireModel = model, digest = "a".repeat(64);
 const job: CodingGenerateInput = { goal: "Copy the JSON input", cases: [{ id: "fixed", input: 2, expected: 2 }], targetCaseId: "fixed", previousChecks: [], model, modelDigest: digest };
 const tags = (entry = {}) => Response.json({ models: [{ name: model, model, digest: "sha256:" + digest, ...entry }] });
 const localShow = (extra = {}) => Response.json({ details: { format: "gguf" },
   model_info: { "general.architecture": "test", "general.parameter_count": 1024 }, ...extra });
-const supported = () => Response.json({ version: "0.40.15" });
+const supported = () => Response.json({ version: "0.6.2" });
 const reply = (extra = {}) => Response.json({ model: wireModel, done: true, done_reason: "stop",
   message: { role: "assistant", content: JSON.stringify({ source: "input => input" }) }, ...extra });
 
-test("structured training on audited .16: only exact local wire, no bare retries or delivery after a changed pin",async t=>{
-  let after=false,mode="valid",sent:string[]=[];
+test("structured training on official 0.5.x+ and 0.40.16: standard local model tag without :local fork suffix, rejecting changed pin or remote markers",async t=>{
+  let after=false,mode="valid",sent:string[]=[],ver="0.6.2";
   t.mock.method(globalThis,"fetch",async(url:string,init:RequestInit)=>{
     assert.equal(new URL(url).origin,"http://127.0.0.1:11434");
-    if(url.endsWith("/api/version"))return Response.json({version:"0.40.16"});
+    if(url.endsWith("/api/version"))return Response.json({version:ver});
     if(url.endsWith("/api/tags"))return after&&mode==="drift"?tags({digest:"b".repeat(64)}):tags();
     if(url.endsWith("/api/show"))return localShow();
     assert.equal(init.redirect,"error");assert.equal(init.credentials,"omit");
@@ -36,11 +36,14 @@ test("structured training on audited .16: only exact local wire, no bare retries
     return reply(mode==="remote"?{remote_host:"remote.invalid"}:mode==="cut"?{done_reason:"length"}:{});
   });
   const call=()=>localCodingJson(model,digest,"instruction",{goal:"synthetic"},{type:"object"},live());
-  assert.deepEqual(await call(),{source:"input => input"});assert.deepEqual(sent,[wireModel]);
+  for (const okVer of ["0.5.0", "0.6.2", "0.15.2", "0.40.15", "0.40.16", "1.0.0"]) {
+    ver = okVer; sent = [];
+    assert.deepEqual(await call(),{source:"input => input"});assert.deepEqual(sent,[wireModel]);
+  }
   for(mode of ["drift","remote","cut"]){after=false;sent=[];await assert.rejects(call(),/coding_invalid_model_output/);assert.deepEqual(sent,[wireModel]);}
 });
 
-test("the daemon version is an explicit protocol allowlist, not a semver guess; unsupported versions see no task", async t => {
+test("daemon version rejects pre-0.5.0, prereleases, and malformed strings while accepting upstream >= 0.5.0 and 0.40.15+", async t => {
   let advertised: unknown, paths: string[] = [];
   t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
     const p = new URL(url).pathname; paths.push(p);
@@ -49,18 +52,18 @@ test("the daemon version is an explicit protocol allowlist, not a semver guess; 
     if (p === "/api/show") return localShow();
     return reply();
   });
-  for (advertised of [{ version: "0.40.14" }, { version: "0.40.16" }, { version: "0.40.15-rc.1" },
-    { version: "v0.40.15" }, { version: 40.15 }, {}, null]) {
+  for (advertised of [{ version: "0.4.9" }, { version: "0.3.14" }, { version: "0.40.14" }, { version: "0.5.0-rc.1" },
+    { version: "0.40.15-rc.1" }, { version: "v0.6.2" }, { version: 40.15 }, {}, null]) {
     paths = [];
     await assert.rejects(generateLocalCodingCandidate(job, live()), { message: "coding_local_transport_unavailable" });
     assert.deepEqual(paths, ["/api/version"]);
   }
 });
 
-test("replacement by an unaudited daemon during model preflight fails before the prompt-bearing request", async t => {
+test("mid-flight daemon version drift during preflight fails before the prompt-bearing request", async t => {
   let changed = false, requests = 0;
   t.mock.method(globalThis, "fetch", async (url: string) => {
-    if (url.endsWith("/api/version")) return changed ? Response.json({ version: "0.40.16" }) : supported();
+    if (url.endsWith("/api/version")) return changed ? Response.json({ version: "0.15.2" }) : supported();
     if (url.endsWith("/api/tags")) return tags();
     if (url.endsWith("/api/show")) { changed = true; return localShow(); }
     requests++; return reply();
@@ -69,7 +72,7 @@ test("replacement by an unaudited daemon during model preflight fails before the
   assert.equal(requests, 0);
 });
 
-test("an installed alias becomes remote after metadata preflight: the local-only request is refused, never forwarded or retried bare", async t => {
+test("an installed alias failing or turning remote after metadata preflight is refused, never forwarded or retried", async t => {
   const chatModels: string[] = []; let aliasBecameRemote = false, forwarded = 0;
   t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
     const p = new URL(url).pathname;
@@ -79,7 +82,6 @@ test("an installed alias becomes remote after metadata preflight: the local-only
     assert.equal(p, "/api/chat"); assert.equal(aliasBecameRemote, true);
     const body = JSON.parse(String(init.body)); chatModels.push(body.model);
     assert.ok(body.messages.some((m: {content: string}) => m.content.includes(job.goal)));
-    // Mirror v0.40.15 ChatHandler's guard on the resolved manifest, before its upstream client.
     if (body.model === wireModel) return Response.json({ error: "not found" }, { status: 404 });
     forwarded++; return reply({ model: body.model });
   });
@@ -87,7 +89,7 @@ test("an installed alias becomes remote after metadata preflight: the local-only
   assert.deepEqual(chatModels, [wireModel]); assert.equal(forwarded, 0);
 });
 
-test("only an exact source-qualified reply is eligible; a bare name, different model, or remote marker never triggers fallback", async t => {
+test("only an exact model-matched local reply is eligible; a mismatched model or remote marker never triggers fallback", async t => {
   let metadata: Record<string, unknown> = {}, chatModels: string[] = [];
   t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
     if (url.endsWith("/api/version")) return supported();
@@ -96,7 +98,7 @@ test("only an exact source-qualified reply is eligible; a bare name, different m
     assert.equal(new URL(url).pathname, "/api/chat"); chatModels.push(JSON.parse(String(init.body)).model);
     return reply(metadata);
   });
-  for (metadata of [{ model }, { model: "other:tiny:local" }, { model: "" }, { remote_model: "cloud" },
+  for (metadata of [{ model: "synthetic-coder" }, { model: "other:tiny" }, { model: "" }, { remote_model: "cloud" },
     { remote_host: "https://example.invalid" }, { remote_model: "" }, { remote_host: null }]) {
     chatModels = []; await assert.rejects(generateLocalCodingCandidate(job, live()), { message: "coding_invalid_model_output" });
     assert.deepEqual(chatModels, [wireModel]);

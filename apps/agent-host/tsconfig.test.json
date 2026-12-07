@@ -1,0 +1,15 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "lib": ["ES2024", "DOM", "DOM.Iterable"],
+    "jsx": "react-jsx",
+    "rootDir": "../..",
+    "allowImportingTsExtensions": true,
+    "noEmit": true,
+    "noUnusedLocals": false,
+    "noUnusedParameters": false,
+    "noUncheckedIndexedAccess": false,
+    "strict": true
+  },
+  "include": ["src/**/*.ts", "tests/**/*.ts", "tests/**/*.tsx", "tests/**/*.d.ts", "scripts/**/*.ts"]
+}

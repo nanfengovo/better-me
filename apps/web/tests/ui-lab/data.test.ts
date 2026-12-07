@@ -25,7 +25,7 @@ for (const size of [5000, 15000]) test(`UI lab ${size} isolated records preserve
   assert.equal(updated.revision, 5);
   assert.equal(delta.upserts.locations.length, 41, "multiple updates to one map point coalesce");
   assert.equal(DatasetSyncResponseSchema.parse(syncLab(state, delta.to)).kind, "unchanged");
-  assert.ok(updated.snapshots.every(snapshot => snapshot.sourceUrl.startsWith("https://careers.example.test/")));
+  assert.ok(updated.snapshots.every(snapshot => snapshot.sourceUrl?.startsWith("https://careers.example.test/") ?? false));
 });
 
 test("UI lab empty and unlocated scenarios never invent production points", () => {

@@ -21,7 +21,7 @@ function context(key: string, allowedEffects: TrustedToolContext["allowedEffects
   return { requestId: key, idempotencyKey: key, actorScope: "synthetic-policy-owner", signal: new AbortController().signal,
     allowedEffects, budget: { requests: 5, bytes: 1_000_000, timeoutMs: 1000 } };
 }
-function value(result: ToolResult) { assert.equal(result.ok, true, JSON.stringify(result)); if (!result.ok) throw new Error(result.error.code); return result.value; }
+function value<T = any>(result: ToolResult<any>): T { assert.equal(result.ok, true, JSON.stringify(result)); return result.value as T; }
 function code(result: ToolResult) { assert.equal(result.ok, false, JSON.stringify(result)); return result.ok ? undefined : result.error.code; }
 async function fixture(run: (repo: JobRepository, app: ReturnType<typeof createJobApplication>) => Promise<void>, options: Omit<JobApplicationOptions, "repository"> = {}) {
   const repo = openJobRepository(":memory:", { now: () => at });

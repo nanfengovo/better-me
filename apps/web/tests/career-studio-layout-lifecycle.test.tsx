@@ -44,7 +44,7 @@ const fetcher: typeof fetch = async (input, init = {}) => {
     revision: 1, claimHashes: {}, limitations: [],
   } : route === "/runtime/select" ? { selected: true, runtime } : route === "/context/revoke" ? { revoked: true } : undefined;
   if (!value) throw Error(`No external transport allowed: ${route}`);
-  if ("context" in value) Reflect.deleteProperty(value.context, "consent");
+  if ("context" in value && value.context) Reflect.deleteProperty(value.context as object, "consent");
   return new Response(JSON.stringify(value), { headers: { "Content-Type": "application/json" } });
 };
 for (const [key, value] of Object.entries({ window: win, document: win.document, navigator: win.navigator, localStorage: win.localStorage,

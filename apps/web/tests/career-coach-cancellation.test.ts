@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { fetchChatCompletion, fetchChatCompletionResult } from "../../../packages/core/src/ai/client.ts";
 
-const config = { provider: "ollama" as const, baseUrl: "https://synthetic-model.invalid/v1", model: "synthetic-model", apiKey: "" };
+const config = { provider: "ollama" as const, baseUrl: "https://synthetic-model.invalid/v1", model: "synthetic-model", apiKey: "", temperature: 0 };
 const messages = [{ role: "user" as const, content: "synthetic input" }];
 
 test("coach caller cancellation rejects before any provider request", async (t) => {

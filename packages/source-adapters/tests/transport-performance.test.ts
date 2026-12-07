@@ -241,3 +241,67 @@ test("createGoogleDohResolver keeps default uncached behavior and supports opt-i
   await cached("jobs.example.com", makeContext().ctx, new AbortController().signal);
   assert.equal(dohCalls, 3);
 });
+
+test("createGoogleDohResolver decouples singleflight budget callbacks from Caller A's AbortSignal", async () => {
+  let dohCalls = 0;
+  let releaseChunk!: () => void;
+  const chunkGate = new Promise<void>((resolve) => { releaseChunk = resolve; });
+  const dohSend = async () => {
+    dohCalls++;
+    return {
+      status: 200,
+      headers: { "content-type": "application/dns-json" },
+      body: (async function* () {
+        await chunkGate;
+        yield Buffer.from(JSON.stringify({
+          Status: 0,
+          Answer: [{ type: 1, TTL: 30, data: "93.184.216.34" }],
+        }), "utf8");
+      })(),
+      close: () => {},
+    };
+  };
+
+  const makeStrictAbortContext = (signal: AbortSignal) => {
+    let reqs = 0;
+    let bytes = 0;
+    const ctx: SourceAdapterContext = {
+      observedAt: "2026-10-18T00:00:00.000Z",
+      requestId: "strict-doh-req",
+      signal,
+      actorScope: "synthetic-user",
+      budget: { requests: 10, bytes: 100_000, timeoutMs: 5_000 },
+      consumeRequests: (count = 1) => {
+        if (signal.aborted) throw new ToolError("cancelled");
+        reqs += count;
+      },
+      consumeBytes: (count) => {
+        if (signal.aborted) throw new ToolError("cancelled");
+        bytes += count;
+      },
+      throwIfCancelled: () => {
+        if (signal.aborted) throw new ToolError("cancelled");
+      },
+    };
+    return { ctx, reqs: () => reqs, bytes: () => bytes };
+  };
+
+  const cached = createGoogleDohResolver({ send: dohSend, cacheMaxTtlMs: 30_000 });
+  const c1 = new AbortController();
+  const c2 = new AbortController();
+  const strictA = makeStrictAbortContext(c1.signal);
+  const strictB = makeStrictAbortContext(c2.signal);
+
+  const p1 = cached("jobs.example.com", strictA.ctx, c1.signal);
+  const p2 = cached("jobs.example.com", strictB.ctx, c2.signal);
+
+  // Caller A aborts BEFORE response chunks arrive (so consumeBytes runs after A is aborted).
+  c1.abort();
+  await assert.rejects(p1, (err: unknown) => err instanceof SourceTransportError && err.code === "cancelled");
+
+  releaseChunk();
+  const resolved = await p2;
+  assert.equal(resolved[0]?.address, "93.184.216.34");
+  assert.equal(dohCalls, 1);
+  assert.ok(strictB.bytes() > 0, "live Caller B must cleanly receive and account for DoH response bytes");
+});

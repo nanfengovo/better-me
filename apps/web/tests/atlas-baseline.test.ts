@@ -28,12 +28,14 @@ async function fixture(size: number) {
         const http = createJobHttpServer({ ...options, registry: { ...registry, async executeSerialized(tool, input, context) {
           const at = performance.now();
           const result = await registry.executeSerialized!(tool, input, context);
-          calls.push({ tool, input, bytes: result.json.byteLength, startedMs: at, elapsedMs: performance.now() - at,
-            ...(tool === "jobs.baseline-page" || tool === "enrichment.status" ? { value: JSON.parse(new TextDecoder().decode(result.json)).value } : {}) });
+          const rawBytes = typeof result.json === "string" ? Buffer.byteLength(result.json) : result.json.byteLength;
+          const decodedJson = typeof result.json === "string" ? result.json : new TextDecoder().decode(result.json);
+          calls.push({ tool, input, bytes: rawBytes, startedMs: at, elapsedMs: performance.now() - at,
+            ...(tool === "jobs.baseline-page" || tool === "enrichment.status" ? { value: JSON.parse(decodedJson).value } : {}) });
           return result;
         } } });
         const listener = http.server.listeners("request")[0]!;
-        http.server.removeListener("request", listener);
+        http.server.removeListener("request", listener as (...args: unknown[]) => void);
         http.server.on("request", (request, response) => {
           // Reference path: simulate only an old service's explicit 404 feature
           // negotiation. Its existing full-sync handler remains unmodified.

@@ -12,15 +12,15 @@ const URL = "https://www.liepin.com/job/123456789.shtml";
 const TITLE = ".NET开发工程师（上海-闵行区）";
 const COMPANY = "上海大阈信息技术有限公司";
 
-function capture(capturedAt: string): ReviewedCardsCapture {
+function capture(capturedAt: string, title = TITLE): ReviewedCardsCapture {
   // Synthetic reproduction of the missing structured field, not a live capture.
   return ReviewedCardsCaptureSchema.parse({
     provider: "liepin", pageUrl: PAGE, capturedAt, cards: [{
-      platform: "猎聘", url: URL, title: TITLE, company: COMPANY,
-      cardText: `${TITLE} ${COMPANY} 20-30k`,
+      platform: "猎聘", url: URL, title, company: COMPANY,
+      cardText: `${title} ${COMPANY} 20-30k`,
       evidence: { pageUrl: PAGE, cardSelector: ".synthetic-card", fields: [
         { field: "url", selector: "a", text: URL },
-        { field: "title", selector: ".title", text: TITLE },
+        { field: "title", selector: ".title", text: title },
         { field: "company", selector: ".company", text: COMPANY },
       ] },
     }],
@@ -51,7 +51,7 @@ test("re-capturing an existing Minhang .NET card repairs its source location wit
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async () => Response.json({ results: {} });
   try {
-    await importCapture(repo, capture("2026-10-26T00:00:00.000Z"), "legacy-import");
+    await importCapture(repo, capture("2026-10-26T00:00:00.000Z", ".NET开发工程师"), "legacy-import");
     const before = await repo.readSnapshot();
     const jobId = before.jobs[0]!.id;
     assert.deepEqual(before.jobs[0]!.locationIds, []);

@@ -237,7 +237,7 @@ test("palette-only remote changes apply the latest storage value without echo wr
     assert.equal(dom.document.documentElement.style.getPropertyValue("--workspace-action"), "#744381");
     assert.equal(writes, 0);
     dom.localStorage.removeItem(UI_PREFERENCES_KEY);
-    await flush(() => dom.dispatchEvent(new dom.StorageEvent("storage", { key: null, newValue: null })));
+    await flush(() => dom.dispatchEvent(new dom.StorageEvent("storage", { key: undefined, newValue: undefined })));
     assert.equal(palettePicker().value, "atelier");
     assert.equal(writes, 0);
   } finally { Object.defineProperty(globalThis, "localStorage", original); }

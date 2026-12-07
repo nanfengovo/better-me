@@ -134,7 +134,7 @@ test("unreviewed or extra private payloads, unbounded reads and malformed keys s
   await assert.rejects(service.previewMerge({ ...query, requisitionLinks: [] } as PreviewMergeReviewInput), AtlasSourceServiceError);
   await assert.rejects(service.listMergeCandidates({ limit: 101 }), AtlasSourceServiceError);
   await assert.rejects(service.listMergeDecisions({ jobId: "bad/id" }), AtlasSourceServiceError);
-  await assert.rejects(service.revokeMerge({ ...revokeCommand, reviewed: false } as typeof revokeCommand, options), AtlasSourceServiceError);
+  await assert.rejects(service.revokeMerge({ ...revokeCommand, reviewed: false } as unknown as typeof revokeCommand, options), AtlasSourceServiceError);
   await assert.rejects(service.mergeJobs(command, { idempotencyKey: "bad\nkey" }), AtlasSourceServiceError);
   assert.equal(calls.length, 0);
 });

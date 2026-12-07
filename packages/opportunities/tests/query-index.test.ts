@@ -3,7 +3,7 @@ import test from "node:test";
 import { createJobQueryIndex } from "../src/query-index.js";
 import { queryJobs, JobQueryError, DEFAULT_TECHNICAL_ALIASES, type JobQueryInput, type QueryOptions } from "../src/query.js";
 import { getDefaultCompanyColorConfig } from "../src/colors.js";
-import { syntheticAtlas } from "../../../apps/job-service/tests/synthetic-atlas.ts";
+import { syntheticAtlas } from "./synthetic-atlas.ts";
 import type { AtlasDataset } from "../src/schema.js";
 
 const options: QueryOptions = { now: "2026-10-28T01:00:00.000Z", aliases: DEFAULT_TECHNICAL_ALIASES };

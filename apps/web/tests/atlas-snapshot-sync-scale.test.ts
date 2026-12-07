@@ -27,7 +27,7 @@ test("5000/15000 jobs: three real ingest/enrichment batches use revision deltas 
           assert.ok(original.executeSerialized, "the normal isolated read lane must remain active");
           return createJobHttpServer({ ...options, registry: { ...original, async executeSerialized(tool, input, context) {
             const result = await original.executeSerialized!(tool, input, context);
-            if (tool === "jobs.sync-public" || tool === "jobs.sync-pages" || tool === "jobs.baseline-page") syncReads.push({ bytes: result.json.byteLength, since: (input as { cursor?: { revision: number } }).cursor?.revision });
+            if (tool === "jobs.sync-public" || tool === "jobs.sync-pages" || tool === "jobs.baseline-page") syncReads.push({ bytes: typeof result.json === "string" ? Buffer.byteLength(result.json) : result.json.byteLength, since: (input as { cursor?: { revision: number } }).cursor?.revision });
             return result;
           } } });
         },

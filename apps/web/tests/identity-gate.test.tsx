@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test, { after } from "node:test";
 import { registerHooks } from "node:module";
-import { Window, type HTMLInputElement } from "happy-dom";
+import { Window } from "happy-dom";
 import { activatePrincipal, captureIdentity, currentPrincipal, IdentityBoundaryError } from "../src/lib/identity";
 
 const css = registerHooks({ load(url, context, next) {
@@ -16,11 +16,14 @@ const originals = new Map<string, PropertyDescriptor | undefined>();
 for (const [key, value] of Object.entries({ window: dom, document: dom.document, navigator: dom.navigator,
   HTMLElement: dom.HTMLElement, Element: dom.Element, Node: dom.Node, Event: dom.Event, FormData: dom.FormData,
   React, IS_REACT_ACT_ENVIRONMENT: true,
-  fetch: async (input: RequestInfo | URL) => {
+  fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
     const route = new URL(String(input)).pathname.split("/").at(-1);
     if (route === "providers") return Response.json({ casdoor: false });
     if (route === "register") session = alice;
-    else assert.equal(route, "session", "this fixture must not send data or execute a model");
+    else if (route === "sign-in") {
+      const body = init?.body ? JSON.parse(String(init.body)) as { username?: string } : {};
+      session = body.username === "bob" ? bob : alice;
+    } else assert.equal(route, "session", "this fixture must not send data or execute a model");
     return Response.json({ principal: session ?? null });
   },
 })) {
@@ -133,6 +136,42 @@ test("a newly registered account locks with a sign-in form, preserving its mount
     assert.ok(draft.parentElement?.hasAttribute("inert"));
     assert.equal(currentPrincipal()?.id, alice.id, "the old mounted App must retain its own storage scope");
     assert.throws(lease, IdentityBoundaryError);
+
+    // Re-authenticating as the SAME principal (alice) on the lock screen must NOT reload the page and MUST preserve mounted drafts!
+    let reloadCount = 0;
+    const origReload = dom.location.reload.bind(dom.location);
+    dom.location.reload = (() => { reloadCount += 1; }) as typeof dom.location.reload;
+    try {
+      for (const [name, value] of Object.entries({ username: "alice", password: "synthetic-only-password-2026" })) {
+        const field = dom.document.querySelector<HTMLInputElement>(`input[name="${name}"]`);
+        assert.ok(field);
+        field.value = value;
+      }
+      await act(async () => {
+        dom.document.querySelector("form")!.dispatchEvent(new dom.Event("submit", { bubbles: true, cancelable: true }));
+      });
+      assert.equal(reloadCount, 0, "same-principal lock-screen sign-in must never call window.location.reload()");
+      assert.equal(dom.document.querySelector(".identity-screen"), null, "lock screen closes immediately on same-user re-login");
+      assert.equal(dom.document.querySelector(".workspace-boot"), null, "same-user unlock does not replay boot screen");
+      assert.equal(draft.parentElement?.hasAttribute("hidden"), false);
+      assert.equal(draft.parentElement?.hasAttribute("inert"), false);
+      assert.equal(draft.value, "ALICE-ONLY unsent correction", "in-memory draft value is preserved intact");
+
+      // Re-lock and sign in as a DIFFERENT principal (bob) -> MUST trigger window.location.reload() for clean JS realm isolation!
+      session = undefined;
+      await act(async () => { dom.dispatchEvent(new dom.Event("betterme:identity-expired")); });
+      for (const [name, value] of Object.entries({ username: "bob", password: "synthetic-only-password-2026" })) {
+        const field = dom.document.querySelector<HTMLInputElement>(`input[name="${name}"]`);
+        assert.ok(field);
+        field.value = value;
+      }
+      await act(async () => {
+        dom.document.querySelector("form")!.dispatchEvent(new dom.Event("submit", { bubbles: true, cancelable: true }));
+      });
+      assert.equal(reloadCount, 1, "switching to a different principal on lock screen must reload into a fresh JS realm");
+    } finally {
+      dom.location.reload = origReload;
+    }
   } finally {
     await act(async () => root.unmount()); container.remove();
   }

@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import { FreeChatTaskCreateSchema, reviewResumeCandidateAttribution } from "@better-me/agent-contracts";
+import { FreeChatTaskCreateSchema, FreeChatTaskSchema, reviewResumeCandidateAttribution } from "@better-me/agent-contracts";
 import { AgentTaskKernel } from "../src/kernel/service.js";
 
 const sha = (value: string) => createHash("sha256").update(value).digest("hex");
@@ -59,7 +59,7 @@ test("candidate cannot turn an exact academic contribution into internship work 
     let task = await kernel.createTask(request, access);
     await kernel.run(task.id, "start", { expectedRevision: task.revision, sourceFingerprint: task.sourceFingerprint, runtimeBinding, consent: true },
       { runtimeFingerprint: "synthetic-attribution", reasoner: async () => { calls++; return { text: raw, finishReason: "stop" }; } }, access);
-    for (let i = 0; i < 400; i++) { task = await kernel.readTask(task.id); if (task.status !== "running") break; await delay(5); }
+    for (let i = 0; i < 400; i++) { task = FreeChatTaskSchema.parse(await kernel.readTask(task.id)); if (task.status !== "running") break; await delay(5); }
     assert.equal(task.status, "budget_exhausted", "valid handle must not bypass the attribution conflict guard");
     assert.equal(task.reply, undefined); assert.equal(calls, 1); assert.equal(task.usage.modelCalls, 1);
     const stored = JSON.parse(await fs.readFile(path.join(directory, `${task.id}.json`), "utf8"));
@@ -94,7 +94,7 @@ test("attribution repair receives complete rejected wire and full conflicting so
         assert.deepEqual(rejection.attribution[0].matchingSources, [material.candidate.evidence[1]]);
         return { text: good, finishReason: "stop" };
       } }, access);
-    for (let i = 0; i < 400; i++) { task = await kernel.readTask(task.id); if (task.status !== "running") break; await delay(5); }
+    for (let i = 0; i < 400; i++) { task = FreeChatTaskSchema.parse(await kernel.readTask(task.id)); if (task.status !== "running") break; await delay(5); }
     assert.equal(task.status, "awaiting_answer", task.error); assert.equal(task.reply?.content, good);
     assert.equal(calls, 2); assert.equal(task.usage.modelCalls, 2); assert.equal(task.usage.toolCalls, 0);
     const stored = JSON.parse(await fs.readFile(path.join(directory, `${task.id}.json`), "utf8"));
@@ -102,7 +102,7 @@ test("attribution repair receives complete rejected wire and full conflicting so
     assert.equal(stored.task.budget.maxModelCalls, 2);
     await kernel.close();
     const restored = new AgentTaskKernel({ ownerId: "synthetic-attribution", directory });
-    try { assert.equal((await restored.readTask(task.id)).reply?.content, good); assert.equal(calls, 2); } finally { await restored.close(); }
+    try { assert.equal(FreeChatTaskSchema.parse(await restored.readTask(task.id)).reply?.content, good); assert.equal(calls, 2); } finally { await restored.close(); }
   } finally { await kernel.close(); }
 });
 
@@ -120,7 +120,7 @@ test("historical v3 retains its original acceptance policy, not silently regrade
       { runtimeFingerprint: "synthetic-attribution-historical", reasoner: async prompt => {
         calls++; assert.doesNotMatch(prompt, /Source-attribution policy v1/); return { text: raw, finishReason: "stop" };
       } }, access);
-    for (let i = 0; i < 400; i++) { task = await kernel.readTask(task.id); if (task.status !== "running") break; await delay(5); }
+    for (let i = 0; i < 400; i++) { task = FreeChatTaskSchema.parse(await kernel.readTask(task.id)); if (task.status !== "running") break; await delay(5); }
     assert.equal(task.status, "awaiting_answer"); assert.equal(task.reply?.content, raw); assert.equal(calls, 1);
   } finally { await kernel.close(); }
 });

@@ -31,6 +31,7 @@ async function startHost(directory: string) {
     env: {
       PATH: process.env.PATH, SystemRoot: process.env.SystemRoot,
       TEMP: os.tmpdir(), TMP: os.tmpdir(), BETTERME_AUTH_MODE: "local",
+      BETTERME_SEMANTIC_VERIFIER: "off",
       AGENT_CHECKPOINT_DIR: path.join(directory, "checkpoints"),
     },
     stdio: ["ignore", "pipe", "pipe"],

@@ -55,8 +55,10 @@ test("production metadata client uses authenticated tasks, full tail source, the
     assert.deepEqual(await readTaskIds(filter),[first.id,resumed.id].sort());
     assert.deepEqual(await readTaskIds(`?${new URLSearchParams({kind:"free_chat",workspaceKey})}`),[rootId]);
     assert.deepEqual(await readTaskIds(`?${new URLSearchParams({kind:"jd_match",workspaceKey})}`),[]);
+    assert.deepEqual(await readTaskIds(`?${new URLSearchParams({workspaceKey})}`),[rootId,first.id,resumed.id].sort());
+    assert.deepEqual(await readTaskIds("?kind=jd_intake"),[first.id,resumed.id,unrelatedTask.id].sort());
     assert.deepEqual(await readTaskIds(""),[rootId,first.id,resumed.id,unrelatedTask.id].sort());
-    for(const search of [`?${new URLSearchParams({workspaceKey})}`,"?kind=jd_intake",`?${new URLSearchParams({kind:"unknown_kind",workspaceKey})}`]){
+    for(const search of ["?workspaceKey=",`?${new URLSearchParams({kind:"unknown_kind",workspaceKey})}`,"?kind=unknown_kind"]){
       const response=await fetch(tasksUrl+search,{headers:auth});
       assert.equal(response.status,400);
       assert.equal((await response.json()).error,"invalid_task_request");

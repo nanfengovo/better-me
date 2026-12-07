@@ -4,6 +4,7 @@ import { registerHooks } from "node:module";
 import { setImmediate as tick } from "node:timers/promises";
 import { Window } from "happy-dom";
 import type { FactBase } from "@better-me/core";
+import type { JobPipelineItem } from "../src/components/autopilot/CyberJobCard3D";
 import type {
   InstalledMicroApp,
   OfferBackcheckProjection,
@@ -65,14 +66,14 @@ const {
 const { EMPTY_AUTOPILOT_TELEMETRY } = await import("../src/components/autopilot/autopilot-telemetry");
 
 let root: ReturnType<typeof createRoot> | undefined;
-const ownerA = { id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", username: "user-a", displayName: "张海东" };
+const ownerA = { id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", username: "user-a", displayName: "林知行" };
 const ownerB = { id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", username: "user-b", displayName: "Other" };
 
 const sampleFactBase: FactBase = {
   schemaVersion: 1,
   updatedAt: "2026-11-30T00:00:00.000Z",
   profile: {
-    displayName: { zh: "张海东", en: "Haidong Zhang" },
+    displayName: { zh: "林知行", en: "Zhixing Lin" },
     links: [],
     traits: [],
     targetRoles: [{ zh: ".NET 全栈开发工程师", en: ".NET Full-Stack Engineer" }],
@@ -291,7 +292,7 @@ test("permission modal record picker, SandboxedAppHost human confirmation bar, a
   await flush(() => {
     win.dispatchEvent(
       new win.MessageEvent("message", {
-        source: iframe.contentWindow,
+        source: iframe.contentWindow as unknown as Window | null,
         data: {
           jsonrpc: "2.0",
           method: "workspace/proposeDecision",
@@ -552,22 +553,31 @@ test("20-card bespoke blueprints, per-job/channel status scoping, and inline #06
     "ready",
   );
 
-  const contosoJob = {
+  const contosoJob: JobPipelineItem = {
     id: "job-contoso",
+    queueRank: "01",
+    tier: "TIER-1",
     company: "Contoso",
     shortName: "Contoso",
+    logoText: "C",
+    logoGradient: "linear-gradient(135deg, #06B6D4, #0284C7)",
+    glowColor: "#06B6D4",
     role: "Principal .NET Architect",
+    city: "上海",
     salary: "45k-60k·15薪",
-    location: "上海",
+    annualTotal: "675k-900k",
+    workHours: "常规弹性",
     sourcePlatform: "greenhouse",
     sourceUrl: "https://boards.greenhouse.io/contoso/jobs/1",
     description: dirtyJd,
-    stage3D: "saved" as const,
+    stage3D: "saved",
     materialsCount: 0,
     communicationsCount: 0,
+    collectedIn3D: true,
+    isNewMint: false,
+    tags: [],
     nextAction: "待拆解",
     updatedAt: "2026-12-02",
-    accentHex: "#06B6D4",
     sourceJob: {
       id: "job-contoso",
       company: "Contoso",
@@ -584,11 +594,10 @@ test("20-card bespoke blueprints, per-job/channel status scoping, and inline #06
       remoteEligibleRegions: [],
       salaryText: "45k-60k·15薪",
       employmentType: "social" as const,
-      publishedAt: "2026-12-01",
-      capturedAt: "2026-12-01T00:00:00Z",
+      applicationDeadlineText: "",
+      firstDiscoveredAt: "2026-12-01T00:00:00Z",
+      collectedAt: "2026-12-01T00:00:00Z",
       status: "open" as const,
-      verification: { method: "source-read" as const, verifiedAt: "2026-12-01T00:00:00Z", evidence: "ok" },
-      tags: [],
       materials: [],
       decisions: [],
       application: {

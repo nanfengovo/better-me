@@ -148,3 +148,48 @@ test("D-9: factBaseToJsonResume respects ResumeView visibility & URL hygiene, an
   assert.equal(diag.factBase.experiences[0]!.claims[0]!.metric?.confirmed, false);
   assert.equal(diag.unparsedLines.length, 2);
 });
+
+test("B9: jsonResumeToFactBase keeps global skills out of work[0].techStack and warns on year-only dates", () => {
+  const payload = {
+    basics: { name: "Li Hua" },
+    work: [
+      {
+        name: "Acme Tech",
+        position: "Engineer",
+        startDate: "2020",
+        endDate: "2022",
+        highlights: ["Built APIs"],
+      },
+    ],
+    projects: [
+      {
+        name: "SideProject",
+        roles: ["Author"],
+        startDate: "2021-03",
+        endDate: "2022",
+        highlights: ["Shipped tool"],
+      },
+    ],
+    education: [
+      {
+        institution: "Example University",
+        studyType: "B.S.",
+        area: "CS",
+        startDate: "2016",
+        endDate: "2020",
+      },
+    ],
+    skills: [{ name: "Languages", keywords: ["TypeScript", "Go", "Rust"] }],
+  };
+  const diag = jsonResumeToFactBaseWithDiagnostics(payload, "2026-11-27T00:00:00.000Z");
+  assert.deepEqual(diag.factBase.experiences[0]!.techStack, [], "work[0] without keywords must not inherit global skills");
+  assert.deepEqual(diag.factBase.skills, ["TypeScript", "Go", "Rust"], "global skills stay in FactBase.skills");
+  assert.ok(diag.warnings.some((w) => w.includes("work[0]") && w.includes("2020")));
+  assert.ok(diag.warnings.some((w) => w.includes("work[0]") && w.includes("2022")));
+  assert.ok(diag.warnings.some((w) => w.includes("projects[0]") && w.includes("2022")));
+  assert.ok(diag.warnings.some((w) => w.includes("education[0]") && w.includes("2016")));
+  assert.ok(diag.warnings.some((w) => w.includes("education[0]") && w.includes("2020")));
+
+  const exported = factBaseToJsonResume(diag.factBase, "en");
+  assert.deepEqual(exported.skills?.find((s) => s.name === "Technical Skills")?.keywords, ["TypeScript", "Go", "Rust"]);
+});

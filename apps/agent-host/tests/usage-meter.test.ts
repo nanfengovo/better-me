@@ -110,4 +110,36 @@ test("ModelUsageMeter records per-call duration telemetry, recent call trace rin
   assert.equal(snap.recentCalls?.[0]?.durationMs, 2000);
   assert.equal(snap.history?.length, 1);
   assert.equal(snap.history?.[0]?.inputTokens, 800);
+  assert.equal(snap.history?.[0]?.providers?.codex?.inputTokens, 800);
+  assert.equal(snap.history?.[0]?.providers?.codex?.calls, 1);
+});
+
+test("ModelUsageMeter records and archives per-provider daily history breakdown", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "betterme-usage-providers-"));
+  const filePath = path.join(dir, "usage-metrics.json");
+  try {
+    let now = new Date(2026, 10, 21, 9, 0, 0);
+    const meter = new ModelUsageMeter({ now: () => now, filePath });
+    meter.begin("gemini-4-hydrogen", "model")({ ok: true, usage: { inputTokens: 20_000, outputTokens: 5_000 } });
+    meter.begin("deepseek-chat", "model")({ ok: true, usage: { inputTokens: 10_000, outputTokens: 2_000 } });
+    await meter.flush();
+
+    const snap = meter.snapshot();
+    const todayProviders = snap.history?.[0]?.providers;
+    assert.ok(todayProviders);
+    assert.equal(todayProviders?.gemini?.inputTokens, 20_000);
+    assert.equal(todayProviders?.gemini?.outputTokens, 5_000);
+    assert.equal(todayProviders?.gemini?.calls, 1);
+    assert.equal(todayProviders?.deepseek?.inputTokens, 10_000);
+    assert.equal(todayProviders?.deepseek?.calls, 1);
+    assert.equal(todayProviders?.codex, undefined);
+
+    now = new Date(2026, 10, 22, 8, 0, 0);
+    const nextDay = new ModelUsageMeter({ now: () => now, filePath });
+    const archived = nextDay.snapshot().history?.find((entry) => entry.day === "2026-11-21");
+    assert.equal(archived?.providers?.gemini?.inputTokens, 20_000);
+    assert.equal(archived?.providers?.deepseek?.outputTokens, 2_000);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
 });

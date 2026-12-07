@@ -384,7 +384,7 @@ test("BOSS native flag is explicit, cannot select a missing backend and preserve
   const standard = fixture("standard"), native = fixture("native"), boss = fixture("boss");
   const router = createJobSessionRouter(standard.backend, native.backend, { nativeBoss: boss.backend });
   assert.equal((await router.start("owner", bossOriginal)).sessionId, "standard");
-  assert.deepEqual(boss.calls, []);
+  assert.deepEqual(boss.calls as string[], []);
   await router.close("owner", "standard");
   router.configure({ useNativeLiepin: true, useNativeBoss: true });
   router.configure({ useNativeLiepin: false });
@@ -559,7 +559,7 @@ test("legacy mode=browser HTTP requests cannot bypass an active session or stop 
     assert.equal(rejected.status, 422);
     assert.equal((await rejected.json()).failure.code, "browser_unavailable");
     assert.equal(native.sessions.get("native"), existingOwner);
-    assert.deepEqual(standard.calls, []);
+    assert.deepEqual(standard.calls as string[], []);
     assert.equal((await post("/api/jd/extract", { input: other, mode: "browser" }, "https://evil.test")).status, 403);
     await router.close(existingOwner!, "native");
     const read = await post("/api/jd/extract", { input: original, mode: "browser" });

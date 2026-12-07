@@ -308,19 +308,21 @@ test("logout cancels an in-flight generation and discards any late response, no 
     await h.clean();
   }
 });
-test("training local wire rejects unknown newer daemon before any goal or source is posted", async (t) => {
-  const calls: string[] = [];
-  t.mock.method(globalThis, "fetch", async (url: string) => {
-    calls.push(url);
-    return Response.json({ version: "0.40.17" });
-  });
-  await assert.rejects(
-    localTrainingAuthor.pin(
-      "fixture:local-weight",
-      new AbortController().signal,
-    ),
-  );
-  assert.deepEqual(calls, ["http://127.0.0.1:11434/api/version"]);
+test("training local wire rejects unsupported pre-0.5.0 or prerelease daemon before any goal or source is posted", async (t) => {
+  for (const unsupported of ["0.4.9", "0.5.0-rc.1"]) {
+    const calls: string[] = [];
+    t.mock.method(globalThis, "fetch", async (url: string) => {
+      calls.push(url);
+      return Response.json({ version: unsupported });
+    });
+    await assert.rejects(
+      localTrainingAuthor.pin(
+        "fixture:local-weight",
+        new AbortController().signal,
+      ),
+    );
+    assert.deepEqual(calls, ["http://127.0.0.1:11434/api/version"]);
+  }
 });
 test("open-topic canvas composes different controls per scene; self-report is not a proficiency score", async () => {
   const h = await setup("canvas", {
@@ -444,7 +446,7 @@ test("goal alone reaches the local studio author and preserves per-action feedba
     steps: [{ ...practice.steps[0], constraints: [{ before: "山城", after: "河口" }] }],
   };
   t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
-    if (url.endsWith("/api/version")) return Response.json({ version: "0.40.16" });
+    if (url.endsWith("/api/version")) return Response.json({ version: "0.6.2" });
     if (url.endsWith("/api/tags")) return Response.json({ models: [{ name: model, model, digest, size: 10 }] });
     if (url.endsWith("/api/show")) return Response.json({ details: { format: "gguf" },
       model_info: { "general.architecture": "synthetic", "general.parameter_count": 1 } });
@@ -458,7 +460,7 @@ test("goal alone reaches the local studio author and preserves per-action feedba
         transfer: { brief: transfer.brief, situation: transfer.situation, first: { mode: "order", firstEvents: [{ name: "山城", observation: "改签中转" }],
           between: [], lastEvents: [{ name: "河口", observation: "终点下车" }], additionalEvent: "列车临停" }, second: practice.steps[1], extra: [] },
       };
-    return Response.json({ done: true, done_reason: "stop", model: model + ":local",
+    return Response.json({ done: true, done_reason: "stop", model,
       message: { role: "assistant", content: JSON.stringify(reply) } });
   });
   const dir = await mkdtemp(path.join(tmpdir(), "betterme-studio-wire-"));
@@ -528,12 +530,12 @@ test("generated code exercises freeze typed cases only after the private referen
     transfer: { sourceLabel: "另一组坐标", first: first(3), extra: [] },
   };
   t.mock.method(globalThis, "fetch", async (url: string) => {
-    if (url.endsWith("/api/version")) return Response.json({ version: "0.40.16" });
+    if (url.endsWith("/api/version")) return Response.json({ version: "0.6.2" });
     if (url.endsWith("/api/tags")) return Response.json({ models: [{ name: model, model, digest: pin, size: 10 }] });
     if (url.endsWith("/api/show")) return Response.json({ details: { format: "gguf" },
       model_info: { "general.architecture": "synthetic", "general.parameter_count": 1 } });
     assert.equal(url, "http://127.0.0.1:11434/api/chat");
-    return Response.json({ done: true, done_reason: "stop", model: model + ":local",
+    return Response.json({ done: true, done_reason: "stop", model,
       message: { role: "assistant", content: JSON.stringify(reply) } });
   });
   const design = (signature: NonNullable<TrainingAdvice["codeSignature"]> = { input: "integer", output: "integer" }) => localTrainingAuthor.design({

@@ -5,7 +5,7 @@ import { formatAtlasAddress, splitAtlasAddressDisplay } from "../src/components/
 import { atlasBucketData, atlasCoordinateStacks, prepareAtlasMapGeometry, createAtlasHover, createAtlasMapUpdates, isMappableOfficeBucket, mapBucketPrecisionLabel, mappableOfficeBuckets, positionMapPickMenu, rankAtlasBucketHits, settleScaleControlUpdates, writeFrameText } from "../src/components/atlas/prototypes/map-performance.ts";
 
 const bucket = (id: string, jobCount = 1): MapBucket => ({ id, label: `Synthetic ${id}`, latitude: 31, longitude: 121, jobCount,
-  jobIds: [`job-${id}`], locationIds: [`location-${id}`], pinCount: jobCount, categories: [{ id: "synthetic", label: "Synthetic", color: "#123456", jobCount }], displayGrade: "address" } as MapBucket);
+  jobIds: [`job-${id}`], locationIds: [`location-${id}`], pinCount: jobCount, categories: [{ ruleId: "synthetic", label: "Synthetic", color: "#123456", jobCount }], displayGrade: "address" } as MapBucket);
 
 test("prepared geometry bypasses UI projection and unchanged geometry hashes do not re-index the map", async () => {
   const first = [bucket("one"), bucket("two")], geometry = await prepareAtlasMapGeometry(first);
@@ -118,7 +118,7 @@ test("overlapping marker hit tests are deduplicated, distance-ranked, and keep h
 test("projected hit targets remain selectable without rendered features and never include city or ungraded points", () => {
   const office = { ...bucket("office"), label: "上海市浦东新区科苑路 399 号" };
   const nearby = { ...bucket("nearby"), longitude: 150 };
-  const city = { ...bucket("city"), displayGrade: "city" };
+  const city = { ...bucket("city"), displayGrade: "city" as const };
   const ungraded = { ...bucket("ungraded"), displayGrade: undefined };
   const candidates = rankAtlasBucketHits([], [office, nearby, city, ungraded], { x: 121, y: 31 }, item => ({ x: item.longitude, y: item.latitude }));
   assert.deepEqual(candidates.map(item => item.id), ["office"], "the 44px projected target does not depend on MapLibre returning a feature");
@@ -199,8 +199,8 @@ test("formatAtlasAddress splits regional prefixes, street numbers and landmarks 
       longitude: 116.28,
       latitude: 40.05,
       displayGrade: "building",
-      categories: [{ id: "backend", label: "Backend", color: "#38bdf8", jobCount: 5 }],
-    } as MapBucket,
+      categories: [{ ruleId: "backend", label: "Backend", color: "#38bdf8", jobCount: 5 }],
+    },
     {
       ...bucket("tx-wing", 3),
       label: "北京市海淀区西北旺东路10号院4号楼云研发中心",

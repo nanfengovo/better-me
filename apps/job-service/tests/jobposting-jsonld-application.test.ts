@@ -18,7 +18,7 @@ const source = SourceDefinitionSchema.parse({ sourceId: "synthetic-structured", 
   attribution: { label: "Synthetic source provenance", usage: "unknown", requiresAttribution: true }, refreshPolicy: { mode: "manual", minIntervalSeconds: 0, maxRecords: 2, maxPages: 2, requestsPerMinute: 30 } });
 function context(key?: string): TrustedToolContext { return { requestId: `synthetic-jsonld-${key ?? "read"}`, actorScope: "local-owner", allowedEffects: ["read-index", "local-write", "external-read"], signal: new AbortController().signal,
   budget: { requests: 20, bytes: 4_000_000, timeoutMs: 10_000 }, ...(key ? { idempotencyKey: key } : {}) }; }
-function value(result: ToolResult): any { assert.equal(result.ok, true, JSON.stringify(result)); if (!result.ok) throw new Error(result.error.code); return result.value; }
+function value(result: ToolResult): any { assert.equal(result.ok, true, JSON.stringify(result)); return result.value; }
 function document(id: string, company = true) {
   const record = { "@context": "https://schema.org", "@type": "JobPosting", identifier: { "@type": "PropertyValue", value: id }, url: `${origin}/jobs/${id}`,
     title: `Synthetic ${id === "one" ? "C#" : "C++"} Engineer`, description: `<p>Build ${id === "one" ? "C#" : "C++"} systems with source evidence.</p>`,

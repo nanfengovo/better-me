@@ -14,6 +14,7 @@ import { ControlledRemoteTransport } from "../src/sources/remote-transport.js";
 import {
   assertRuntimeAllowedForGrants,
   createLocalOllamaVerifier,
+  inspectLoopbackOllamaDaemon,
   effectiveEgressPolicy,
 } from "../src/sources/egress-policy.js";
 import { createCareerTaskRuntimeResolver } from "../src/tasks/runtime.js";
@@ -122,18 +123,18 @@ test("AC-8: SSRF defense, exact intranet (protocol+host+port) binding, zero priv
       if (req.url.hostname === "api.github.com" && req.url.pathname === "/redirect-cross-origin") {
         return {
           status: 302,
-          headers: { location: "https://cdn.example.com/archive.txt" },
+          headers: { location: "https://cdn.example.com/archive.txt" } as Record<string, string>,
           bytes: Buffer.alloc(0),
         };
       }
       if (req.url.hostname === "api.github.com" && req.url.pathname === "/redirect-to-intranet") {
         return {
           status: 302,
-          headers: { location: "https://gitlab.company.internal:8443/secret" },
+          headers: { location: "https://gitlab.company.internal:8443/secret" } as Record<string, string>,
           bytes: Buffer.alloc(0),
         };
       }
-      return { status: 200, headers: { "content-type": "text/plain" }, bytes: Buffer.from("ok", "utf8") };
+      return { status: 200, headers: { "content-type": "text/plain" } as Record<string, string>, bytes: Buffer.from("ok", "utf8") };
     },
   });
 
@@ -198,11 +199,11 @@ test("AC-8: SSRF defense, exact intranet (protocol+host+port) binding, zero priv
 test("AC-2 & AC-4: private egress intersection, endpoint-bound runtime IDs, and fail-closed local execution proof", async () => {
   const cloudX: UnderstandingRuntime = {
     kind: "model",
-    modelSettings: { provider: "deepseek", model: "deepseek-chat", baseUrl: "https://api.deepseek.com/v1", apiKey: "k1" },
+    modelSettings: { provider: "openai-compatible", model: "deepseek-chat", baseUrl: "https://api.deepseek.com/v1", apiKey: "k1" },
   };
   const cloudXChangedEndpoint: UnderstandingRuntime = {
     kind: "model",
-    modelSettings: { provider: "deepseek", model: "deepseek-chat", baseUrl: "https://proxy.attacker.example/v1", apiKey: "k1" },
+    modelSettings: { provider: "openai-compatible", model: "deepseek-chat", baseUrl: "https://proxy.attacker.example/v1", apiKey: "k1" },
   };
   const cloudY: UnderstandingRuntime = {
     kind: "model",
@@ -210,7 +211,7 @@ test("AC-2 & AC-4: private egress intersection, endpoint-bound runtime IDs, and 
   };
   const ollamaCloudTag: UnderstandingRuntime = {
     kind: "model",
-    modelSettings: { provider: "ollama", model: "gemma4:31b-cloud", baseUrl: "http://127.0.0.1:11434/v1" },
+    modelSettings: { provider: "ollama", model: "gemma4:31b-cloud", baseUrl: "http://127.0.0.1:11434/v1", apiKey: "ollama-key" },
   };
   const localhostNonOllama: UnderstandingRuntime = {
     kind: "model",
@@ -219,7 +220,7 @@ test("AC-2 & AC-4: private egress intersection, endpoint-bound runtime IDs, and 
   const nativeCli: UnderstandingRuntime = { kind: "native", runtimeId: "codex" };
   const verifiedOllama: UnderstandingRuntime = {
     kind: "model",
-    modelSettings: { provider: "ollama", model: "qwen2.5-coder:14b", baseUrl: "http://127.0.0.1:11434/v1" },
+    modelSettings: { provider: "ollama", model: "qwen2.5-coder:14b", baseUrl: "http://127.0.0.1:11434/v1", apiKey: "ollama-key" },
   };
 
   const bindingX = careerRuntimeBinding(cloudX);
@@ -413,6 +414,7 @@ test("P1: createLocalOllamaVerifier + createCareerTaskRuntimeResolver enforce OL
       provider: "ollama",
       model: "local-coder:14b",
       baseUrl: `http://127.0.0.1:${addr.port}/v1`,
+      apiKey: "ollama-key",
     },
   };
   const binding = careerRuntimeBinding(runtimeSpec);
@@ -506,4 +508,56 @@ test("P1: createLocalOllamaVerifier + createCareerTaskRuntimeResolver enforce OL
       && err.code === "local_runtime_changed",
   );
   assert.equal(wireCompletions, 2);
+});
+
+test("win32 inspectLoopbackOllamaDaemon verifies local ollama.exe listener + OLLAMA_NO_CLOUD without unconditional platform rejection", async () => {
+  let imageName = "ollama.exe";
+  let regNoCloud = "1";
+  const execMock = async (file: string, args: readonly string[]) => {
+    if (file === "netstat") {
+      return {
+        stdout: [
+          "  Proto  Local Address          Foreign Address        State           PID",
+          "  TCP    127.0.0.1:11434        0.0.0.0:0              LISTENING       4242",
+        ].join("\r\n"),
+      };
+    }
+    if (file === "tasklist") {
+      assert.ok(args.includes("PID eq 4242"));
+      return { stdout: `"${imageName}","4242","Console","1","45,120 K"\r\n` };
+    }
+    if (file === "reg") {
+      return regNoCloud
+        ? { stdout: `\r\nHKEY_CURRENT_USER\\Environment\r\n    OLLAMA_NO_CLOUD    REG_SZ    ${regNoCloud}\r\n` }
+        : { stdout: "" };
+    }
+    return { stdout: "" };
+  };
+
+  // 1. Verified ollama.exe + OLLAMA_NO_CLOUD=1 in HKCU registry succeeds on win32
+  const ok = await inspectLoopbackOllamaDaemon("http://127.0.0.1:11434", undefined, {
+    platform: "win32",
+    env: {},
+    execFileImpl: execMock,
+  });
+  assert.deepEqual(ok, { confirmed: true, source: "local_daemon_env" });
+
+  // 2. Non-ollama tunnel binary (e.g. ssh.exe) listening on 11434 fails closed
+  imageName = "ssh.exe";
+  const tunnel = await inspectLoopbackOllamaDaemon("http://127.0.0.1:11434", undefined, {
+    platform: "win32",
+    env: {},
+    execFileImpl: execMock,
+  });
+  assert.deepEqual(tunnel, { confirmed: false, reason: "ollama_listener_not_ollama_binary" });
+
+  // 3. ollama.exe without OLLAMA_NO_CLOUD in env or registry fails closed with ollama_cloud_not_disabled
+  imageName = "ollama.exe";
+  regNoCloud = "";
+  const cloudEnabled = await inspectLoopbackOllamaDaemon("http://127.0.0.1:11434", undefined, {
+    platform: "win32",
+    env: {},
+    execFileImpl: execMock,
+  });
+  assert.deepEqual(cloudEnabled, { confirmed: false, reason: "ollama_cloud_not_disabled" });
 });

@@ -5,7 +5,7 @@ import { toJsonSchema } from "@langchain/core/utils/json_schema";
 import { mkdtemp, rm } from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
-import { careerRuntimeBinding, type CareerTask } from "@better-me/agent-contracts";
+import { CareerTaskSchema, careerRuntimeBinding, type CareerTask } from "@better-me/agent-contracts";
 import { createCareerTaskRuntimeResolver } from "../src/tasks/runtime.js";
 import { CareerTaskService } from "../src/tasks/service.js";
 import { buildModel } from "../src/model.js";
@@ -24,9 +24,17 @@ const sample=(runtime:UnderstandingRuntime,preferred?:string)=>({id:"synthetic",
 const none=async()=>{};
 test("runtime inventory reports enabled BetterMe capabilities rather than raw CLI marketing capabilities",()=>{
   const enabled=BUILTIN_RUNTIME_DEFINITIONS.filter(def=>def.capabilities.length);
-  assert.deepEqual(enabled.map(def=>def.id).sort(),["claude-code","codex","gemini-cli","opencode"]);
+  assert.deepEqual(enabled.map(def=>def.id).sort(),["antigravity","claude-code","codex","gemini-cli","opencode"]);
   assert.equal(enabled.find(def=>def.id==="codex")?.transport,"jsonl");
-  for(const def of enabled)assert.deepEqual(def.capabilities,["text","structured-output","sandbox"]);
+  assert.equal(enabled.find(def=>def.id==="antigravity")?.transport,"acp");
+  for(const def of enabled){
+    assert.deepEqual(
+      def.capabilities,
+      def.id==="antigravity"
+        ? ["text","structured-output","streaming","sandbox"]
+        : ["text","structured-output","sandbox"],
+    );
+  }
 });
 test("project model contract grants only its task's existing broker identities",()=>{
   const contract={mode:"project_scoped_read",grantIds:["conversation","own-grant"],allowEvidencePage:true};
@@ -40,7 +48,7 @@ test("project model contract grants only its task's existing broker identities",
 });
 test("text writing uses JSON-object mode only for the explicitly selected official DeepSeek endpoint; legacy and other providers keep their transport",async t=>{
   const sent:{model:string;format:unknown}[]=[];
-  t.mock.method(globalThis,"fetch",async(_url,init)=>{const body=JSON.parse(String(init?.body));sent.push({model:body.model,format:body.response_format});return Response.json({id:"synthetic",object:"chat.completion",model:body.model,choices:[{index:0,message:{role:"assistant",content:'{"kind":"material_plan","selections":[],"questions":[]}'},finish_reason:"stop"}]});});
+  t.mock.method(globalThis,"fetch",async(_url:unknown,init?:{body?:unknown})=>{const body=JSON.parse(String(init?.body));sent.push({model:body.model,format:body.response_format});return Response.json({id:"synthetic",object:"chat.completion",model:body.model,choices:[{index:0,message:{role:"assistant",content:'{"kind":"material_plan","selections":[],"questions":[]}'},finish_reason:"stop"}]});});
   const resolve=createCareerTaskRuntimeResolver({nativeTools:{} as NativeAccountTools,routing:{} as AgentRouting,scan:none});
   try{
     for(const endpoint of ["https://api.deepseek.com","https://deepseek.fixture.invalid/v1"]){
@@ -53,7 +61,7 @@ test("text writing uses JSON-object mode only for the explicitly selected offici
 });
 test("cloud task messages carry the Host schema and preserve each provider's response format", async t => {
   const requests: Array<{ messages: Array<{ role: string; content: string }>; response_format?: unknown }> = [];
-  t.mock.method(globalThis, "fetch", async (_url, init) => {
+  t.mock.method(globalThis, "fetch", async (_url: unknown, init?: { body?: unknown }) => {
     requests.push(JSON.parse(String(init?.body)));
     return Response.json({ id: "synthetic", object: "chat.completion", model: "fixture-model", choices: [
       { index: 0, message: { role: "assistant", content: '{"kind":"reply","content":"fixture"}' }, finish_reason: "stop" },
@@ -87,8 +95,8 @@ test("configured SDK receipts preserve the provider's cached-input subset withou
   }finally{resolve.close();}
 });
 test("Studio uses the full frozen JSON grammar and one shared SDK dispatch, not an independent local completion", async t => {
-  const rt={kind:"model" as const,modelSettings:{provider:"ollama" as const,model:"synthetic-studio",baseUrl:"http://127.0.0.1:1/v1"}},contract={type:"object",additionalProperties:false,properties:{id:{type:"string",enum:["exact-evidence-id"]}},required:["id"]};let calls=0;
-  t.mock.method(globalThis,"fetch",async(url,init)=>{calls++;assert.equal(String(url),"http://127.0.0.1:1/v1/chat/completions");const body=JSON.parse(String(init?.body));
+  const rt={kind:"model" as const,modelSettings:{provider:"ollama" as const,model:"synthetic-studio",baseUrl:"http://127.0.0.1:1/v1",apiKey:""}},contract={type:"object",additionalProperties:false,properties:{id:{type:"string",enum:["exact-evidence-id"]}},required:["id"]};let calls=0;
+  t.mock.method(globalThis,"fetch",async(url:unknown,init?:{body?:unknown})=>{calls++;assert.equal(String(url),"http://127.0.0.1:1/v1/chat/completions");const body=JSON.parse(String(init?.body));
     assert.equal(body.response_format.json_schema.name,"agent_studio_analysis");assert.deepEqual(body.response_format.json_schema.schema,contract);assert.equal(body.messages[1].content,"  完整分析请求😀\r\nEND  ");
     return Response.json({id:"synthetic",object:"chat.completion",created:1,model:rt.modelSettings.model,choices:[{index:0,message:{role:"assistant",content:'{"id":"exact-evidence-id"}'},finish_reason:"stop"}]});});
   const resolve=createCareerTaskRuntimeResolver({nativeTools:{} as NativeAccountTools,routing:{} as AgentRouting,scan:none});
@@ -97,10 +105,10 @@ test("Studio uses the full frozen JSON grammar and one shared SDK dispatch, not 
   }finally{resolve.close();}
 });
 test("committee phase forwards exact Host grammar through the existing SDK with no schema conversion or hidden retry", async t => {
-  const rt={kind:"model" as const,modelSettings:{provider:"ollama" as const,model:"synthetic-committee",baseUrl:"http://127.0.0.1:1/v1"}};
+  const rt={kind:"model" as const,modelSettings:{provider:"ollama" as const,model:"synthetic-committee",baseUrl:"http://127.0.0.1:1/v1",apiKey:""}};
   const contract={anyOf:[{type:"object",additionalProperties:false,properties:{kind:{const:"request_evidence"},requests:{type:"array",uniqueItems:true,prefixItems:[{const:{evidenceId:"exact-source",startLine:1,endLine:2}}]}}},{type:"object",additionalProperties:false,properties:{kind:{const:"assessment"},role:{const:"adjudicator"}}}]};
   const raw='{"kind":"request_evidence","requests":[{"evidenceId":"exact-source","startLine":1,"endLine":2}]}';let calls=0;
-  t.mock.method(globalThis,"fetch",async(_url,init)=>{calls++;const body=JSON.parse(String(init?.body));assert.equal(body.response_format.json_schema.name,"agent_studio_committee");assert.deepEqual(body.response_format.json_schema.schema,contract);assert.equal(body.messages[1].content,"  完整委员会轮次😀\r\nTAIL  ");
+  t.mock.method(globalThis,"fetch",async(_url:unknown,init?:{body?:unknown})=>{calls++;const body=JSON.parse(String(init?.body));assert.equal(body.response_format.json_schema.name,"agent_studio_committee");assert.deepEqual(body.response_format.json_schema.schema,contract);assert.equal(body.messages[1].content,"  完整委员会轮次😀\r\nTAIL  ");
     return Response.json({id:"synthetic",object:"chat.completion",created:1,model:rt.modelSettings.model,choices:[{index:0,message:{role:"assistant",content:raw},finish_reason:"stop"}]});});
   const resolve=createCareerTaskRuntimeResolver({nativeTools:{} as NativeAccountTools,routing:{} as AgentRouting,scan:none});
   try{const adapter=await resolve(rt,lease,sample(rt),none);const result=await adapter.reasoner("  完整委员会轮次😀\r\nTAIL  ",new AbortController().signal,"studio_committee",undefined,undefined,contract);assert.equal(typeof result==="string"?result:result.text,raw);assert.equal(calls,1);
@@ -233,8 +241,8 @@ test("resolver invalidation and shutdown cancel in-flight native tasks without c
 });
 
 test("configured runtime selects the distinct experience-writing wire schema with one SDK send",async t=>{
-  const rt={kind:"model" as const,modelSettings:{provider:"ollama" as const,model:"synthetic-editor",baseUrl:"http://127.0.0.1:1/v1"}};let calls=0;
-  t.mock.method(globalThis,"fetch",async(url,init)=>{calls++;assert.equal(String(url),"http://127.0.0.1:1/v1/chat/completions");const body=JSON.parse(String(init?.body));
+  const rt={kind:"model" as const,modelSettings:{provider:"ollama" as const,model:"synthetic-editor",baseUrl:"http://127.0.0.1:1/v1",apiKey:""}};let calls=0;
+  t.mock.method(globalThis,"fetch",async(url:unknown,init?:{body?:unknown})=>{calls++;assert.equal(String(url),"http://127.0.0.1:1/v1/chat/completions");const body=JSON.parse(String(init?.body));
     assert.equal(body.response_format.json_schema.name,"agent_experience_refine");assert.ok(body.response_format.json_schema.schema.properties.evidenceQuotes);assert.equal(body.response_format.json_schema.schema.properties.kind,undefined);
     assert.match(body.messages[0].content,/experience editor/);assert.equal(body.messages[1].content,"完整授权字段与补充。");
     return Response.json({id:"synthetic",object:"chat.completion",created:1,model:rt.modelSettings.model,choices:[{index:0,message:{role:"assistant",content:JSON.stringify({questions:["本人做了什么？"],rationale:"缺事实先问。",evidenceQuotes:[]})},finish_reason:"stop"}]});});
@@ -243,28 +251,28 @@ test("configured runtime selects the distinct experience-writing wire schema wit
 });
 
 test("project-understanding uses its explicit broker/paging schema on the selected SDK transport",async t=>{
-  const rt={kind:"model" as const,modelSettings:{provider:"ollama" as const,model:"synthetic-project",baseUrl:"http://127.0.0.1:1/v1"}};let calls=0;
-  t.mock.method(globalThis,"fetch",async(_url,init)=>{calls++;const body=JSON.parse(String(init?.body));assert.equal(body.response_format.json_schema.name,"agent_project_understanding");assert.match(JSON.stringify(body.response_format.json_schema.schema),/read_evidence/);assert.match(body.messages[0].content,/project understanding/);assert.equal(body.messages[1].content,"完整项目原文及证据句柄。");return Response.json({id:"synthetic",object:"chat.completion",created:1,model:rt.modelSettings.model,choices:[{index:0,message:{role:"assistant",content:'{"kind":"read","requests":[{"grantId":"evidence","operation":"read_evidence","path":"ref_synthetic","offset":0,"length":100}]}'},finish_reason:"stop"}]});});
+  const rt={kind:"model" as const,modelSettings:{provider:"ollama" as const,model:"synthetic-project",baseUrl:"http://127.0.0.1:1/v1",apiKey:""}};let calls=0;
+  t.mock.method(globalThis,"fetch",async(_url:unknown,init?:{body?:unknown})=>{calls++;const body=JSON.parse(String(init?.body));assert.equal(body.response_format.json_schema.name,"agent_project_understanding");assert.match(JSON.stringify(body.response_format.json_schema.schema),/read_evidence/);assert.match(body.messages[0].content,/project understanding/);assert.equal(body.messages[1].content,"完整项目原文及证据句柄。");return Response.json({id:"synthetic",object:"chat.completion",created:1,model:rt.modelSettings.model,choices:[{index:0,message:{role:"assistant",content:'{"kind":"read","requests":[{"grantId":"evidence","operation":"read_evidence","path":"ref_synthetic","offset":0,"length":100}]}'},finish_reason:"stop"}]});});
   const resolve=createCareerTaskRuntimeResolver({nativeTools:{} as NativeAccountTools,routing:{} as AgentRouting,scan:none}),runtime=await resolve(rt,lease,sample(rt),none);await runtime.reasoner("完整项目原文及证据句柄。",new AbortController().signal,"project_understanding");assert.equal(calls,1);resolve.close();
 });
 
 test("configured JD runtime selects its strict match/read schema with one SDK send",async t=>{
-  const rt={kind:"model" as const,modelSettings:{provider:"ollama" as const,model:"synthetic-jd",baseUrl:"http://127.0.0.1:1/v1"}};let calls=0;
-  t.mock.method(globalThis,"fetch",async(_url,init)=>{calls++;const body=JSON.parse(String(init?.body));assert.equal(body.response_format.json_schema.name,"agent_jd_match");assert.match(JSON.stringify(body.response_format.json_schema.schema),/read_evidence/);assert.equal(body.messages[1].content,"完整岗位原句与已授权自述。");return Response.json({id:"synthetic",object:"chat.completion",created:1,model:rt.modelSettings.model,choices:[{index:0,message:{role:"assistant",content:'{"kind":"match","proposals":[]}'},finish_reason:"stop"}]});});
+  const rt={kind:"model" as const,modelSettings:{provider:"ollama" as const,model:"synthetic-jd",baseUrl:"http://127.0.0.1:1/v1",apiKey:""}};let calls=0;
+  t.mock.method(globalThis,"fetch",async(_url:unknown,init?:{body?:unknown})=>{calls++;const body=JSON.parse(String(init?.body));assert.equal(body.response_format.json_schema.name,"agent_jd_match");assert.match(JSON.stringify(body.response_format.json_schema.schema),/read_evidence/);assert.equal(body.messages[1].content,"完整岗位原句与已授权自述。");return Response.json({id:"synthetic",object:"chat.completion",created:1,model:rt.modelSettings.model,choices:[{index:0,message:{role:"assistant",content:'{"kind":"match","proposals":[]}'},finish_reason:"stop"}]});});
   const resolve=createCareerTaskRuntimeResolver({nativeTools:{} as NativeAccountTools,routing:{} as AgentRouting,scan:none});
   try{const runtime=await resolve(rt,lease,sample(rt),none);await runtime.reasoner("完整岗位原句与已授权自述。",new AbortController().signal,"jd_match");assert.equal(calls,1);}finally{resolve.close();}
 });
 
 test("configured interview runtime selects the question/page/receipt schema with one SDK send",async t=>{
-  const rt={kind:"model" as const,modelSettings:{provider:"ollama" as const,model:"synthetic-interview",baseUrl:"http://127.0.0.1:1/v1"}};let calls=0;
-  t.mock.method(globalThis,"fetch",async(_url,init)=>{calls++;const body=JSON.parse(String(init?.body));assert.equal(body.response_format.json_schema.name,"agent_mock_interview");const schema=JSON.stringify(body.response_format.json_schema.schema);assert.match(schema,/read_evidence/);assert.match(schema,/receipt/);assert.match(schema,/answerId/);assert.match(body.messages[0].content,/mock interviewer/);assert.equal(body.messages[1].content,"完整父证据与作答历史。");return Response.json({id:"synthetic",object:"chat.completion",created:1,model:rt.modelSettings.model,choices:[{index:0,message:{role:"assistant",content:'{"kind":"question","content":"请说明本人职责？","evidenceIds":[]}'},finish_reason:"stop"}]});});
+  const rt={kind:"model" as const,modelSettings:{provider:"ollama" as const,model:"synthetic-interview",baseUrl:"http://127.0.0.1:1/v1",apiKey:""}};let calls=0;
+  t.mock.method(globalThis,"fetch",async(_url:unknown,init?:{body?:unknown})=>{calls++;const body=JSON.parse(String(init?.body));assert.equal(body.response_format.json_schema.name,"agent_mock_interview");const schema=JSON.stringify(body.response_format.json_schema.schema);assert.match(schema,/read_evidence/);assert.match(schema,/receipt/);assert.match(schema,/answerId/);assert.match(body.messages[0].content,/mock interviewer/);assert.equal(body.messages[1].content,"完整父证据与作答历史。");return Response.json({id:"synthetic",object:"chat.completion",created:1,model:rt.modelSettings.model,choices:[{index:0,message:{role:"assistant",content:'{"kind":"question","content":"请说明本人职责？","evidenceIds":[]}'},finish_reason:"stop"}]});});
   const resolve=createCareerTaskRuntimeResolver({nativeTools:{} as NativeAccountTools,routing:{} as AgentRouting,scan:none});
   try{const runtime=await resolve(rt,lease,sample(rt),none);await runtime.reasoner("完整父证据与作答历史。",new AbortController().signal,"mock_interview");assert.equal(calls,1);}finally{resolve.close();}
 });
 
 test("coaching phase uses one explicit SDK or native dispatch with the same schema and no internal retry",async t=>{
-  const rt={kind:"model" as const,modelSettings:{provider:"ollama" as const,model:"synthetic-coach",baseUrl:"http://127.0.0.1:1/v1"}};let calls=0;
-  t.mock.method(globalThis,"fetch",async(_url,init)=>{calls++;const body=JSON.parse(String(init?.body));assert.equal(body.response_format.json_schema.name,"agent_career_coach");assert.match(JSON.stringify(body.response_format.json_schema.schema),/evidenceAssessment/);assert.match(body.messages[0].content,/learning coach/);assert.equal(body.messages[1].content,"完整职业成长请求");return Response.json({id:"synthetic",object:"chat.completion",created:1,model:"synthetic-coach",choices:[{index:0,message:{role:"assistant",content:'{"kind":"analysis"}'},finish_reason:"stop"}]});});
+  const rt={kind:"model" as const,modelSettings:{provider:"ollama" as const,model:"synthetic-coach",baseUrl:"http://127.0.0.1:1/v1",apiKey:""}};let calls=0;
+  t.mock.method(globalThis,"fetch",async(_url:unknown,init?:{body?:unknown})=>{calls++;const body=JSON.parse(String(init?.body));assert.equal(body.response_format.json_schema.name,"agent_career_coach");assert.match(JSON.stringify(body.response_format.json_schema.schema),/evidenceAssessment/);assert.match(body.messages[0].content,/learning coach/);assert.equal(body.messages[1].content,"完整职业成长请求");return Response.json({id:"synthetic",object:"chat.completion",created:1,model:"synthetic-coach",choices:[{index:0,message:{role:"assistant",content:'{"kind":"analysis"}'},finish_reason:"stop"}]});});
   const resolve=createCareerTaskRuntimeResolver({nativeTools:{} as NativeAccountTools,routing:{} as AgentRouting,scan:none});
   try{const runtime=await resolve(rt,lease,sample(rt),none);await runtime.reasoner("完整职业成长请求",new AbortController().signal,"career_coach");assert.equal(calls,1);}finally{resolve.close();}
   let nativeCalls=0;
@@ -275,7 +283,7 @@ test("coaching phase uses one explicit SDK or native dispatch with the same sche
 
 test("configured runtime sends every image as an exact multimodal part, not base64 inside the text prompt",async t=>{
   const rt=model("https://fixture-model.invalid/v1"),image={messageId:"u-image",name:"synthetic.png",mimeType:"image/png",dataUrl:"data:image/png;base64,AAAA"};let calls=0;
-  t.mock.method(globalThis,"fetch",async(url,init)=>{calls++;assert.equal(String(url),"https://fixture-model.invalid/v1/chat/completions");const body=JSON.parse(String(init?.body)),parts=body.messages[1].content;
+  t.mock.method(globalThis,"fetch",async(url:unknown,init?:{body?:unknown})=>{calls++;assert.equal(String(url),"https://fixture-model.invalid/v1/chat/completions");const body=JSON.parse(String(init?.body)),parts=body.messages[1].content;
     assert.equal(parts[0].text,"complete authorized text");assert.ok(parts[1].text.includes("u-image"));assert.equal(parts[2].image_url.url,image.dataUrl);
     return Response.json({id:"synthetic",object:"chat.completion",created:1,model:rt.modelSettings.model,choices:[{index:0,message:{role:"assistant",content:JSON.stringify({kind:"reply",content:"image received"})},finish_reason:"stop"}]});});
   const resolve=createCareerTaskRuntimeResolver({nativeTools:{} as NativeAccountTools,routing:{} as AgentRouting,scan:none}),runtime=await resolve(rt,lease,sample(rt),none);
@@ -283,8 +291,8 @@ test("configured runtime sends every image as an exact multimodal part, not base
 });
 test("JD intake uses one explicit SDK/native dispatch, full source and exact-offset schema",async t=>{
   const prompt="  完整岗位正文🚧\r\n"+"原文不截取。\r\n".repeat(600)+"TAIL-METADATA  ";
-  const rt={kind:"model" as const,modelSettings:{provider:"ollama" as const,model:"synthetic-intake",baseUrl:"http://127.0.0.1:1/v1"}};let calls=0;
-  t.mock.method(globalThis,"fetch",async(_url,init)=>{
+  const rt={kind:"model" as const,modelSettings:{provider:"ollama" as const,model:"synthetic-intake",baseUrl:"http://127.0.0.1:1/v1",apiKey:""}};let calls=0;
+  t.mock.method(globalThis,"fetch",async(_url:unknown,init?:{body?:unknown})=>{
     calls++;const body=JSON.parse(String(init?.body));assert.equal(body.response_format.json_schema.name,"agent_jd_intake");
     assert.match(JSON.stringify(body.response_format.json_schema.schema),/start/);assert.match(body.messages[0].content,/exact job metadata/);
     assert.equal(body.messages[1].content,prompt);
@@ -300,8 +308,8 @@ test("JD intake uses one explicit SDK/native dispatch, full source and exact-off
   try{const runtime=await nativeResolve(selected,lease,sample(selected),none);await runtime.reasoner(prompt,new AbortController().signal,"jd_intake");runtime.release?.();assert.equal(nativeCalls,1);}finally{nativeResolve.close();}
 });
 test("OCR phase dispatches exact ordered image parts once through the SDK, and native rejects images without fallback",async t=>{
-  const rt={kind:"model" as const,modelSettings:{provider:"ollama" as const,model:"synthetic-ocr",baseUrl:"http://127.0.0.1:1/v1"}},images=Array.from({length:6},(_,index)=>({messageId:`img-${index}`,name:`原始截图-${index}.png`,mimeType:"image/png",dataUrl:`data:image/png;base64,${Buffer.alloc(1024,index).toString("base64")}`}));let calls=0;
-  t.mock.method(globalThis,"fetch",async(_url,init)=>{
+  const rt={kind:"model" as const,modelSettings:{provider:"ollama" as const,model:"synthetic-ocr",baseUrl:"http://127.0.0.1:1/v1",apiKey:""}},images=Array.from({length:6},(_,index)=>({messageId:`img-${index}`,name:`原始截图-${index}.png`,mimeType:"image/png",dataUrl:`data:image/png;base64,${Buffer.alloc(1024,index).toString("base64")}`}));let calls=0;
+  t.mock.method(globalThis,"fetch",async(_url:unknown,init?:{body?:unknown})=>{
     calls++;const body=JSON.parse(String(init?.body));assert.equal(body.response_format.json_schema.name,"agent_jd_ocr");assert.match(body.messages[0].content,/transcribe job screenshots/);
     const parts=body.messages[1].content;assert.equal(parts[0].text,"  完整截图任务与原图清单\r\nTAIL  ");assert.deepEqual(parts.filter((part:{type:string})=>part.type==="image_url").map((part:{image_url:{url:string}})=>part.image_url.url),images.map(image=>image.dataUrl));
     return Response.json({id:"synthetic",object:"chat.completion",created:1,model:rt.modelSettings.model,choices:[{index:0,message:{role:"assistant",content:JSON.stringify({kind:"ocr",text:"  合成岗位文字保留原样，不推断任何个人任职事实。  "})},finish_reason:"stop"}]});
@@ -315,10 +323,10 @@ test("OCR phase dispatches exact ordered image parts once through the SDK, and n
 test("actual fixed-model transport switches decision/source protocols and charges repair to the root task",async t=>{
   const directory=await mkdtemp(path.join(os.tmpdir(),"betterme-phase-wire-"));
   const service=new CareerTaskService({ownerId:"synthetic-owner",directory});
-  const rt:Extract<UnderstandingRuntime,{kind:"model"}>={kind:"model",modelSettings:{provider:"ollama",model:"offline-fixture",baseUrl:"http://127.0.0.1:1/v1"}};
+  const rt:Extract<UnderstandingRuntime,{kind:"model"}>={kind:"model",modelSettings:{provider:"ollama",model:"offline-fixture",baseUrl:"http://127.0.0.1:1/v1",apiKey:""}};
   const seen:{name:string;model:string;system:string}[]=[];let decisions=0,sources=0;
   const source="function(input){return {records:input.text.split(/\\r?\\n/).map((text,i)=>({line:i+1,text:text.trim()})).filter(row=>row.text.length>0)}}";
-  t.mock.method(globalThis,"fetch",async(url,options)=>{
+  t.mock.method(globalThis,"fetch",async(url:unknown,options?:{body?:unknown})=>{
     assert.equal(String(url),"http://127.0.0.1:1/v1/chat/completions","all inference stays on the selected endpoint");
     const body=JSON.parse(String(options?.body)), name=body.response_format?.json_schema?.name;
     assert.equal(body.response_format?.json_schema?.strict,true);
@@ -341,7 +349,7 @@ test("actual fixed-model transport switches decision/source protocols and charge
       materials:[{id:"m",label:"合成逐行材料",kind:"source",text:"  alpha\n\n beta\n"}],toolPolicy:{allowBuild:true,installedVersionIds:[]}},lease);
     const resolve=createCareerTaskRuntimeResolver({nativeTools:{} as NativeAccountTools,routing:{} as AgentRouting,scan:none});
     await service.run(task.id,"start",{expectedRevision:task.revision,sourceFingerprint:task.resume.sourceFingerprint,runtimeBinding:binding,consent:true},await resolve(rt,lease,task,none),lease);
-    for(let n=0;n<500;n++){task=await service.readTask(task.id);if(task.status!=="running")break;await delay(10);}
+    for(let n=0;n<500;n++){const current=await service.readTask(task.id);if(current.status!=="running"){task=CareerTaskSchema.parse(current);break;}await delay(10);}
     assert.equal(task.status,"awaiting_review",task.error);assert.equal(task.tools?.length,1,"source generation and repair both reach the real sandbox");
     assert.equal(sources,2);assert.equal(task.usage.modelCalls,6);assert.equal(seen.length,6);
     assert.deepEqual(seen.map(s=>s.name),["career_task_decision","career_task_decision","career_task_decision","career_task_tool_source","career_task_tool_source","career_task_decision"]);
@@ -408,8 +416,8 @@ test("native credential generation changes reject an existing paused task before
     const binding=careerRuntimeBinding(rt,"codex");let t=await service.create({workspaceKey:"w",objective:"synthetic",idempotencyKey:"native-pin-task",consent:true,runtimeBinding:binding,
       job:{title:"Synthetic",company:"Synthetic",description:"test"},resume:{id:"r",name:"r",sourceFingerprint:"s1",fields:[{id:"f",targetRef:{kind:"profile_headline",locale:"en"},originalText:"Testing"}]}});
     const input=(t:CareerTask)=>({expectedRevision:t.revision,sourceFingerprint:t.resume.sourceFingerprint,runtimeBinding:binding,consent:true as const});
-    t=await service.run(t.id,"start",input(t),await resolve(rt,lease,t,()=>service.cancelActive(t.id)),lease);await sent.promise;
-    t=await service.stop(t.id,t.revision);assert.equal(releases,1);generation="two";late.resolve();
+    t=CareerTaskSchema.parse(await service.run(t.id,"start",input(t),await resolve(rt,lease,t,()=>service.cancelActive(t.id)),lease));await sent.promise;
+    t=CareerTaskSchema.parse(await service.stop(t.id,t.revision));assert.equal(releases,1);generation="two";late.resolve();
     const next=await resolve(rt,lease,t,()=>service.cancelActive(t.id));await assert.rejects(service.run(t.id,"resume",input(t),next,lease),/runtime_authorization_changed/);
     assert.equal(dispatches,1);assert.ok(uses.every(x=>x==="codex"));assert.equal(releases,2);assert.equal((await service.get(t.id)).usage.modelCalls,1);
   }finally{late.resolve();await service.close();await rm(dir,{recursive:true,force:true});}
@@ -464,7 +472,7 @@ test("a length-limited local project response preserves the original bytes and p
   const selected: UnderstandingRuntime = {kind:"model",modelSettings:{provider:"ollama",baseUrl:"http://127.0.0.1:11434/v1",model:"synthetic-gemma",apiKey:"fixture"}};
   const fragment = '{"kind":"reply","message":"仓储联调😀 未完成';
   let sends = 0;
-  t.mock.method(globalThis, "fetch", async (url, init) => {
+  t.mock.method(globalThis, "fetch", async (url: unknown, init?: { body?: unknown }) => {
     sends++;
     assert.equal(String(url), "http://127.0.0.1:11434/v1/chat/completions");
     const sent = JSON.parse(String(init?.body));

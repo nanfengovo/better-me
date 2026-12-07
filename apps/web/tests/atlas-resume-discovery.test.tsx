@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import test, { after, afterEach, mock } from "node:test";
-import { Window, type HTMLButtonElement } from "happy-dom";
+import { Window } from "happy-dom";
 import type { ComponentProps } from "react";
 import { companyBoardFromOfficialJob } from "../../../packages/source-adapters/src/career-discovery.ts";
 import type { OfficialJobDiscoveryResult } from "@better-me/source-adapters/browser-contracts";
@@ -358,7 +358,7 @@ test("widening to China preserves the resume's other criteria and city results, 
   assert.match(disclosed!.textContent!, /在华主体股权未核实/);
   assert.doesNotMatch(disclosed!.textContent!, /外企归属待核实/);
   assert.match(other!.textContent!, /外企归属待核实/);
-  const jobs = disclosed!.querySelector("details.ard-company-jobs")!;
+  const jobs = disclosed!.querySelector<HTMLDetailsElement>("details.ard-company-jobs")!;
   assert.ok(!jobs.open);
   await React.act(async () => { jobs.open = true; });
   assert.equal(jobs.querySelector("article a")?.getAttribute("href"), furtherJob.url);
@@ -498,12 +498,7 @@ test("1-click Save & JD Match collects once idempotently and opens JdMatchDrawer
     throw new Error(`Unexpected path ${url.pathname}`);
   });
 
-  await render({
-    autoSearchOnOpen: true,
-    preferBoutiqueEmployer: true,
-    onManageSources: undefined,
-    onAnalyzeJob: job => analyzed.push(job),
-  });
+  await render({ autoSearchOnOpen: true, preferBoutiqueEmployer: true, onManageSources: undefined, onAnalyzeJob: job => analyzed.push(job) });
 
   // 1-click Save & JD Match imports and forwards jobId + snapshotId
   await click("保存并进入 JD 匹配");
@@ -550,6 +545,7 @@ test("1-click Save & JD Match collects once idempotently and opens JdMatchDrawer
     customInputs[1]!.dispatchEvent(new dom.Event("input", { bubbles: true }));
   });
   await click("解析校验并加入关注");
+  for (let i = 0; i < 10 && postedSources.length < 2; i++) await React.act(async () => { await new Promise((r) => setTimeout(r, 10)); });
   assert.equal(postedSources.length, 2);
   assert.equal((postedSources[1]!.source as { adapterId: string }).adapterId, "greenhouse");
 });
@@ -559,12 +555,7 @@ test("stops automatic expansion cleanly on nextRetryAt cooldown and degrades HTT
   let calls = 0;
   mock.method(globalThis, "fetch", async () => {
     calls++;
-    if (calls === 1) {
-      return envelope({
-        ...sample,
-        discovery: { sessionId, round: 0, checkedPages: 2, pendingPages: 4, canContinue: true, newCompanies: 1 },
-      });
-    }
+    if (calls === 1) return envelope({ ...sample, discovery: { sessionId, round: 0, checkedPages: 2, pendingPages: 4, canContinue: true, newCompanies: 1 } });
     if (calls === 2) {
       return envelope({
         ...sample,
@@ -585,12 +576,7 @@ test("stops automatic expansion cleanly on nextRetryAt cooldown and degrades HTT
   calls = 0;
   mock.method(globalThis, "fetch", async () => {
     calls++;
-    if (calls === 1) {
-      return envelope({
-        ...sample,
-        discovery: { sessionId, round: 0, checkedPages: 2, pendingPages: 4, canContinue: true, newCompanies: 1 },
-      });
-    }
+    if (calls === 1) return envelope({ ...sample, discovery: { sessionId, round: 0, checkedPages: 2, pendingPages: 4, canContinue: true, newCompanies: 1 } });
     return new Response(JSON.stringify({ ok: false, requestId: "rl-2", error: { code: "rate-limited", message: "Cooldown active." } }), { status: 429 });
   });
   await render({ autoSearchOnOpen: true, token: "fresh-session-token", onManageSources: undefined });

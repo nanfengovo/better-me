@@ -58,7 +58,7 @@ test("location enrichment within one source page deduplicates the legacy ID whil
   const entry = record(); entry.locations.push({ ...core, streetAddress: "Source street 10", postalCode: "00123" });
   const result = await projectSourcePage(emptyDelta(), source, page(entry), "synthetic-overlapping-locations");
   assert.equal(result.delta.locations.length, 1); assert.equal(result.delta.locations[0]!.streetAddress, "Source street 10");
-  assert.equal(result.delta.jobs[0]!.locationIds.length, 1); assert.equal(result.delta.listings[0]!.locationIds.length, 1);
+  assert.equal(result.delta.jobs[0]!.locationIds.length, 1); assert.equal(result.delta.listings[0]!.locationIds!.length, 1);
 });
 
 test("an explicit street or postal change creates a new identity without inheriting the old office's missing fields", async () => {
@@ -107,7 +107,7 @@ test("two explicitly different offices with the same source label remain distinc
 test("source address enrichment rejects visible administrative overlays and requires the repository base snapshot", async () => {
   const initial = (await projectSourcePage(emptyDelta(), source, page(record()), "synthetic-initial-run")).delta;
   initial.locations[0]!.userResolution = { decisionId: "synthetic-area-decision", method: "explicit-user-confirmation", at,
-    originalLocationId: initial.locations[0]!.id };
+    originalLocationId: initial.locations[0]!.id, basis: { kind: "manual-area" } };
   await assert.rejects(projectSourcePage(initial, source, page(record({ ...core, streetAddress: "Source street 10" }), nextAt), "synthetic-visible-overlay-run"), changed);
 });
 

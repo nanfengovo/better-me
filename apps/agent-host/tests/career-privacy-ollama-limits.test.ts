@@ -5,7 +5,7 @@ import { createLocalOllamaClient, type LocalOllamaClient } from "../src/privacy/
 
 const model = "synthetic-local", digest = "a".repeat(64), budget = { maxInputBytes: 180_000, maxOutputBytes: 48_000, maxActiveMs: 3000 };
 async function fixture(t: test.TestContext) {
-  let version = "0.40.15", versionStatus = 200, generationStatus = 200, afterGenerate: (() => void) | undefined;
+  let version = "0.6.2", versionStatus = 200, generationStatus = 200, afterGenerate: (() => void) | undefined;
   let wrapper: Record<string, unknown> = { model, done: true, done_reason: "stop", response: "{}", prompt_eval_count: 20, eval_count: 3 };
   const requests: Array<{ path: string; body: Record<string, any> }> = [];
   const server = createServer(async (request, response) => {
@@ -37,14 +37,14 @@ test("a generated response stopped by length is never accepted as complete even 
   await assert.rejects(f.complete(), code("local_generation_limit")); assert.equal(f.requests.filter(row => row.path === "/api/generate").length, 1);
 });
 
-test("old, unversioned, prerelease or unreviewed major APIs cannot silently ignore no-truncation flags", async t => {
+test("old, unversioned, prerelease or malformed APIs cannot silently ignore no-truncation flags, while official 0.5.x+/1.x+ and 0.40.15+ succeed", async t => {
   const f = await fixture(t);
-  for (const version of ["0.40.14", "0.39.999", "1.0.0", "0.40.15-rc.1", "unknown", "0.040.15"]) {
+  for (const version of ["0.4.9", "0.3.14", "0.0.0", "0.40.14", "0.5.0-rc.1", "0.40.15-rc.1", "unknown", "0.040.15", "v0.6.2"]) {
     f.setVersion(version); await assert.rejects(f.complete(), code("local_completion_safety_unavailable"));
   }
-  f.setVersion("0.40.15", 404); await assert.rejects(f.complete(), code("local_completion_safety_unavailable"));
+  f.setVersion("0.6.2", 404); await assert.rejects(f.complete(), code("local_completion_safety_unavailable"));
   assert.equal(f.requests.some(row => row.path === "/api/generate"), false);
-  for (const version of ["0.40.15", "0.40.16", "0.41.0"]) { f.setVersion(version); assert.equal(await f.complete(), "{}"); }
+  for (const version of ["0.5.0", "0.6.2", "0.15.2", "0.40.15", "0.40.16", "0.41.0", "1.0.0"]) { f.setVersion(version); assert.equal(await f.complete(), "{}"); }
 });
 
 test("generation limits are immutable, bounded, reserve context space and change the runtime fingerprint", async t => {
@@ -63,7 +63,7 @@ test("generation limits are immutable, bounded, reserve context space and change
 test("each call rechecks fresh API capability and rejects a late version change without accepting output or retrying", async t => {
   const f = await fixture(t); await f.client.binding(); f.afterGenerate(() => f.setVersion("0.40.14"));
   await assert.rejects(f.complete(), code("local_completion_safety_unavailable")); assert.equal(f.requests.filter(row => row.path === "/api/generate").length, 1);
-  f.setVersion("0.40.15"); f.afterGenerate(() => f.setVersion("0.40.16"));
+  f.setVersion("0.6.2"); f.afterGenerate(() => f.setVersion("0.15.2"));
   await assert.rejects(f.complete(), code("local_runtime_changed")); assert.equal(f.requests.filter(row => row.path === "/api/generate").length, 2);
 });
 

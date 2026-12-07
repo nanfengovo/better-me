@@ -39,7 +39,7 @@ const layout = () => dom.document.querySelector("section")!.getAttribute("data-l
 
 afterEach(async () => {
   if (root) await act(async () => root!.unmount());
-  root = undefined; width = 0; observers = []; dom.ResizeObserver = originalObserver;
+  root = undefined; width = 0; observers = []; Object.defineProperty(dom, "ResizeObserver", { configurable: true, writable: true, value: originalObserver });
 });
 after(() => {
   Object.defineProperty(dom.HTMLElement.prototype, "getBoundingClientRect", { configurable: true, value: originalRect });
@@ -50,7 +50,7 @@ after(() => {
 });
 
 test("embedded workspace width chooses desktop columns even below the former 1200px viewport breakpoint", async () => {
-  dom.ResizeObserver = FixtureObserver as unknown as typeof dom.ResizeObserver;
+  Object.defineProperty(dom, "ResizeObserver", { configurable: true, writable: true, value: FixtureObserver });
   dom.innerWidth = 1000; width = 950;
   await render(); assert.equal(layout(), "wide");
   assert.equal(observers[0]!.element, dom.document.querySelector("section"));
@@ -64,7 +64,7 @@ test("embedded workspace width chooses desktop columns even below the former 120
 });
 
 test("hidden workspaces preserve layout, reactivation remeasures, and stale observer delivery is ignored", async () => {
-  dom.ResizeObserver = FixtureObserver as unknown as typeof dom.ResizeObserver;
+  Object.defineProperty(dom, "ResizeObserver", { configurable: true, writable: true, value: FixtureObserver });
   width = 1000; await render(); assert.equal(layout(), "wide");
   const previous = observers[0]!;
   width = 0; await act(async () => previous.notify()); assert.equal(layout(), "wide");
@@ -77,7 +77,7 @@ test("hidden workspaces preserve layout, reactivation remeasures, and stale obse
 });
 
 test("without ResizeObserver, resize uses the actual container and an initially hidden pane stays in normal flow", async () => {
-  dom.ResizeObserver = undefined as unknown as typeof dom.ResizeObserver;
+  Object.defineProperty(dom, "ResizeObserver", { configurable: true, writable: true, value: undefined });
   dom.innerWidth = 1500; width = 0; await render(); assert.equal(layout(), "medium");
   width = 1000; await act(async () => dom.dispatchEvent(new dom.Event("resize"))); assert.equal(layout(), "wide");
   width = 390; await act(async () => dom.dispatchEvent(new dom.Event("resize"))); assert.equal(layout(), "narrow");

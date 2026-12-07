@@ -29,7 +29,7 @@ function page(request: SourceAdapterRequest, records: SourceJobRecord[], nextCur
 function context(key?: string, signal = new AbortController().signal): TrustedToolContext {
   return { requestId: randomUUID(), actorScope: "local-owner", allowedEffects: ["read-index", "local-write", "external-read"], signal, budget: { requests: 20, bytes: 4_000_000, timeoutMs: 4000 }, ...(key ? { idempotencyKey: key } : {}) };
 }
-function value<T = any>(result: ToolResult<T>): T { assert.equal(result.ok, true, JSON.stringify(result)); if (!result.ok) throw new Error(result.error.code); return result.value; }
+function value<T = any>(result: ToolResult<any>): T { assert.equal(result.ok, true, JSON.stringify(result)); return result.value as T; }
 function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>((done) => { resolve = done; }); return { promise, resolve }; }
 async function fixture(handler: SourceAdapter["list"], transport?: SourceTransport) {
   const directory = await mkdtemp(join(tmpdir(), "better-me-app-test-"));

@@ -10,7 +10,7 @@ import { applyDatasetDelta, DATASET_TABLES, DatasetSyncResponseSchema, SYNC_REVI
 import { createDatasetSyncStore } from "../src/dataset-sync.js";
 import { syntheticAtlas, SYNTHETIC_AT } from "./synthetic-atlas.js";
 
-const options = (idempotencyKey: string, expectedRevision?: number) => ({ actorScope: "synthetic-owner", idempotencyKey, ...(expectedRevision === undefined ? {} : { expectedRevision }) });
+const options = (idempotencyKey: string, expectedRevision = 0) => ({ actorScope: "synthetic-owner", idempotencyKey, expectedRevision });
 async function baseline(repo: JobRepository) {
   const result = DatasetSyncResponseSchema.parse(await repo.syncSnapshot());
   assert.equal(result.kind, "snapshot");
@@ -66,7 +66,7 @@ test("public legacy office quarantine and its warning disappear together when su
     async function confirm(reason: string, key: string) {
       const data = await repo.readSnapshot();
       const input = { jobId: data.jobs[0]!.id, locationId: data.locations[0]!.id, expectedRevision: data.revision, reason,
-        proposal: { basis: "manual-user-confirmation" as const, countryCode: "CN", formattedAddress: "上海 Synthetic Road 123", streetAddress: "Synthetic Road 123", evidenceUrl: seed.listings[0]!.canonicalUrl, coordinates: { latitude: 31.2, longitude: 121.5, coordinateSystem: "WGS84" as const }, coordinateMeaning: "building" as const } };
+        proposal: { basis: "manual-user-confirmation" as const, countryCode: "CN", formattedAddress: "上海 Synthetic Road 123", streetAddress: "Synthetic Road 123", evidenceUrl: seed.listings[0]!.canonicalUrl!, coordinates: { latitude: 31.2, longitude: 121.5, coordinateSystem: "WGS84" as const }, coordinateMeaning: "building" as const } };
       const preview = await repo.previewOfficeConfirmation(input);
       return repo.confirmOfficeAddress({ ...input, reviewed: true, previewFingerprint: preview.previewFingerprint }, options(key, data.revision));
     }

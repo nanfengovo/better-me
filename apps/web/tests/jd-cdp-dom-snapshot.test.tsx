@@ -366,7 +366,7 @@ test("search metadata never leaks hidden excluded or unrendered links and timest
     { styles: { visibility: "hidden" } }, { styles: { opacity: "0" } }, { styles: { "content-visibility": "hidden" } },
     { attrs: { class: "job-recommend-list" } },
   ]) {
-    const parent = f.add("DIV", f.body, options);
+    const parent = f.add("DIV", f.body, options as unknown as Parameters<typeof f.add>[2]);
     for (const tag of ["A", "TIME"]) {
       const element = f.add(tag, parent, { attrs: { href: "HIDDEN_HREF", datetime: "HIDDEN_DATE" } });
       f.add("#text", element, { text: "HIDDEN_TEXT" });
@@ -501,7 +501,7 @@ test("hidden ancestors, zero text opacity, recommendation ancestors and editable
     { attrs: { hidden: "" } }, { attrs: { "aria-hidden": "true" } }, { styles: { display: "none" } },
     { styles: { visibility: "hidden" } }, { styles: { opacity: "0" } }, { styles: { "content-visibility": "hidden" } },
     { attrs: { class: "card job-recommend-list" } },
-  ]) { const parent = f.add("DIV", f.body, options); f.paragraph("HIDDEN_SECRET", parent); }
+  ]) { const parent = f.add("DIV", f.body, options as unknown as Parameters<typeof f.add>[2]); f.paragraph("HIDDEN_SECRET", parent); }
   for (const tag of ["FORM", "TEXTAREA", "INPUT", "SELECT", "IFRAME", "ASIDE", "FOOTER"]) {
     const parent = f.add(tag, f.body, { attrs: { value: "ATTRIBUTE_SECRET" } }); f.add("#text", parent, { text: "FIELD_SECRET" });
   }
@@ -712,7 +712,7 @@ for (const [name, effect] of Object.entries({
   "ellipsis": { "text-overflow": "ellipsis" }, "clip path": { "clip-path": "inset(0 0 50% 0)" }, "legacy clip": { clip: "rect(0px, 10px, 10px, 0px)" },
   "transformed text": { transform: "matrix(1, 0, 0, 1, 5, 5)" }, "filter": { filter: "opacity(0)" }, "mask": { "mask-image": "linear-gradient(black, transparent)" },
 })) test(`known unsupported visibility: ${name} fails instead of exporting hidden text`, () => {
-  const f = fixture(); f.paragraph(description, f.body, { styles: effect });
+  const f = fixture(); f.paragraph(description, f.body, { styles: effect as unknown as Record<string, string> });
   const details: Record<string, string> = { "line clamp": "line_clamp", "overflow clipping": "overflow_clip_or_scroll", "scroll container": "overflow_clip_or_scroll", ellipsis: "text_ellipsis", "clip path": "clip_path", "legacy clip": "legacy_clip", "transformed text": "transform", filter: "filter", mask: "mask" };
   assert.throws(() => projectNativeDomSnapshot(f.snapshot, frame, load), (error: unknown) => {
     assert.ok(error instanceof NativeDomSnapshotError);
@@ -1834,7 +1834,7 @@ test("liepin scope does not fall back to unclassified text for hidden or empty m
 });
 
 test("liepin DT label classification cannot use hidden, transparent, input or metadata-only text", () => {
-  for (const options of [{ attrs: { hidden: "" } }, { attrs: { "aria-hidden": "true" } }, { styles: { display: "none" } }, { styles: { opacity: "0" } }]) assert.throws(() => projectLiepin(liepinFixture({ dtOptions: options })), visibilityFails("overflow_clip_or_scroll"));
+  for (const options of [{ attrs: { hidden: "" } }, { attrs: { "aria-hidden": "true" } }, { styles: { display: "none" } }, { styles: { opacity: "0" } }]) assert.throws(() => projectLiepin(liepinFixture({ dtOptions: options as unknown as { attrs?: Record<string, string>; styles?: Record<string, string> } })), visibilityFails("overflow_clip_or_scroll"));
   for (const tag of ["INPUT", "TEXTAREA", "SCRIPT"]) {
     const f = liepinFixture({ label: "职位" }); const node = f.add(tag, f.dt, { attrs: { value: "描述" } }); f.add("#text", node, { text: "描述" }); f.completeStyles();
     assert.throws(() => projectLiepin(f), visibilityFails("overflow_clip_or_scroll"), tag);

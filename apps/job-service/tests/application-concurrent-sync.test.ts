@@ -27,7 +27,7 @@ function context(idempotencyKey: string): TrustedToolContext {
   return { requestId: randomUUID(), actorScope, idempotencyKey, allowedEffects: ["read-index", "local-write", "external-read"], signal: new AbortController().signal,
     budget: { requests: 10, bytes: 4_000_000, timeoutMs: 5000 } };
 }
-function value<T = any>(result: ToolResult<T>): T { assert.equal(result.ok, true, JSON.stringify(result)); if (!result.ok) throw new Error(result.error.code); return result.value; }
+function value<T = any>(result: ToolResult<any>): T { assert.equal(result.ok, true, JSON.stringify(result)); return result.value as T; }
 function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>((done) => { resolve = done; }); return { promise, resolve }; }
 async function fixture(list: SourceAdapter["list"], beforeImport?: (options: ImportOptions, repository: JobRepository, application: ReturnType<typeof createJobApplication>) => Promise<void>) {
   const directory = await mkdtemp(join(tmpdir(), "better-me-concurrent-sync-"));

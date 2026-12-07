@@ -386,6 +386,6 @@ test("project claims open their own source excerpt and a replaced project field 
     panel.dispatchEvent(new dom.Event("toggle"));
   });
   await waitFor(() => reference.parentElement?.querySelector("pre")?.textContent === note);
-  assert.match(reference.parentElement!.textContent, /recording\.md · 第 2–2 行/);
-  assert.ok(reference.parentElement!.textContent.includes("a".repeat(64)));
+  assert.match(reference.parentElement!.textContent ?? "", /recording\.md · 第 2–2 行/);
+  assert.ok((reference.parentElement!.textContent ?? "").includes("a".repeat(64)));
 });

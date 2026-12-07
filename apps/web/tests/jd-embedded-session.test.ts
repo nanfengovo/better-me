@@ -108,7 +108,7 @@ test("embedded inspection distinguishes pending navigation, official gates and u
   try {
     const pending = await f.backend.startSearch(owner, search);
     let current = pending;
-    t.mock.method(globalThis, "fetch", async (_url, init) => {
+    t.mock.method(globalThis, "fetch", async (_url: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
       assert.deepEqual(JSON.parse(String(init?.body)), { action: "inspect", sessionId: current.sessionId });
       return Response.json(await f.backend.inspect(owner, current.sessionId));
     });

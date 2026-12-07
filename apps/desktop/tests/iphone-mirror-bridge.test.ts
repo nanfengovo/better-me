@@ -8,9 +8,11 @@ import { PassThrough } from "node:stream";
 import { installInventoryMic } from "../src/main/inventory-microphone.js";
 import {
   PhoneMirrorPermit,
+  createHelperBinaryManager,
   createIphoneMirrorController,
   installIphoneMirrorWindowSession,
   registerIphoneMirrorIpc,
+  resolveDefaultPrecompiledHelperCandidates,
   resolveDefaultSwiftCandidates,
   sortAndClassifyCaptureWindows,
   validateMirrorControlEvent,
@@ -242,6 +244,8 @@ test("createIphoneMirrorController & registerIphoneMirrorIpc manage helper compi
   try {
     let accessibilityState: "granted" | "denied" = "denied";
     const daemonCommands: Array<Record<string, unknown>> = [];
+    const spawnedBinaries: string[] = [];
+    const executedBinaries: string[] = [];
     let daemonKilled = false;
 
     const createFakeDaemon = () => {
@@ -311,6 +315,7 @@ test("createIphoneMirrorController & registerIphoneMirrorIpc manage helper compi
           await fs.writeFile(outFile, "#!/bin/sh\n", { mode: 0o700 });
           return { code: 0, stdout: "", stderr: "" };
         }
+        if (file !== "system_profiler") executedBinaries.push(file);
         if (file === "system_profiler") {
           return {
             code: 0,
@@ -347,12 +352,17 @@ test("createIphoneMirrorController & registerIphoneMirrorIpc manage helper compi
         }
         return { code: 0, stdout: "", stderr: "" };
       },
-      spawnDaemon: () => createFakeDaemon() as never,
+      spawnDaemon: (binaryPath) => {
+        spawnedBinaries.push(binaryPath);
+        return createFakeDaemon() as never;
+      },
       sleep: async () => {},
     });
 
+    const canonicalExpected = path.join(tmpUserData, "native-helper", "iphone-mirror-helper");
     const status = await controller.getStatus();
     assert.equal(status.helperReady, true);
+    assert.equal(executedBinaries.at(-1), canonicalExpected, "must execute stable canonicalBin, never hashedBin");
     assert.equal(status.iphoneMirroringWindowFound, true);
     assert.equal(status.matchedSourceId, "window:777:0");
     assert.deepEqual(status.iosStreamEngine.windowBounds, { width: 294, height: 649 });
@@ -366,6 +376,7 @@ test("createIphoneMirrorController & registerIphoneMirrorIpc manage helper compi
     accessibilityState = "granted";
     const enabledRc = await controller.setRemoteControl(true);
     assert.deepEqual(enabledRc, { ok: true, active: true });
+    assert.deepEqual(spawnedBinaries, [canonicalExpected], "control-daemon must spawn stable canonicalBin for TCC persistence");
 
     const pointerRes = await controller.sendControlEvent({
       type: "pointerDown",
@@ -390,7 +401,7 @@ test("createIphoneMirrorController & registerIphoneMirrorIpc manage helper compi
       app: { getPath: () => tmpUserData, getAppPath: () => tmpUserData },
       ipcMain: {
         handle(ch, fn) { handlers.set(ch, fn as (...args: unknown[]) => unknown); },
-        on() {},
+        on() { return this as never; },
       },
       desktopCapturer: { getSources: async () => [] },
       getWindow: () => win as never,
@@ -421,13 +432,32 @@ test("electron-builder.json and package.json package/unpack iphone-mirror-helper
 
   assert.ok(pkg.files?.includes("src/native/iphone-mirror-helper.swift"));
   assert.ok(builder.files?.includes("src/native/iphone-mirror-helper.swift"));
+  assert.ok(builder.asarUnpack?.includes("dist/native/iphone-mirror-helper"));
   assert.ok(builder.asarUnpack?.includes("src/native/iphone-mirror-helper.swift"));
   assert.equal(typeof builder.mac?.extendInfo?.NSCameraUsageDescription, "string");
   assert.ok((builder.mac?.extendInfo?.NSCameraUsageDescription?.length ?? 0) > 10);
 
-  // Verify Swift source file exists at the exact packaged relative path
-  const swiftStat = await fs.stat(path.join(desktopRoot, "src/native/iphone-mirror-helper.swift"));
+  // Verify Swift source file exists and has removed Antigravity hardcode & NSLock exit(0)
+  const swiftPath = path.join(desktopRoot, "src/native/iphone-mirror-helper.swift");
+  const swiftStat = await fs.stat(swiftPath);
   assert.equal(swiftStat.isFile(), true);
+  const swiftText = await fs.readFile(swiftPath, "utf8");
+  assert.doesNotMatch(swiftText, /Antigravity/);
+  assert.doesNotMatch(swiftText, /func writeDataAtomically/);
+  assert.match(swiftText, /resolveSandboxedTempPngPath/);
+
+  // Verify precompiled helper candidates cover app.asar.unpacked and dist/native
+  const precompiledCandidates = resolveDefaultPrecompiledHelperCandidates({
+    resourcesPath: "/Applications/BetterMe.app/Contents/Resources",
+    appPath: "/Applications/BetterMe.app/Contents/Resources/app.asar",
+    dirname: path.join(desktopRoot, "dist/main"),
+  });
+  assert.ok(
+    precompiledCandidates.includes(
+      "/Applications/BetterMe.app/Contents/Resources/app.asar.unpacked/dist/native/iphone-mirror-helper",
+    ),
+  );
+  assert.ok(precompiledCandidates.includes(path.join(desktopRoot, "dist/native/iphone-mirror-helper")));
 
   // Verify resolveDefaultSwiftCandidates covers app.asar.unpacked, app.asar, and dist/main paths
   const candidates = resolveDefaultSwiftCandidates({
@@ -446,4 +476,78 @@ test("electron-builder.json and package.json package/unpack iphone-mirror-helper
     ),
   );
   assert.ok(candidates.includes(path.join(desktopRoot, "src/native/iphone-mirror-helper.swift")));
+});
+
+test("createHelperBinaryManager prefers precompiled helper, blocks swiftc in packaged builds, and preserves stable canonicalBin in dev", async () => {
+  const tmpUserData = await fs.mkdtemp(path.join(os.tmpdir(), "bm-mirror-binary-test-"));
+  try {
+    // 1. Precompiled binary wins with zero swiftc invocations
+    let swiftcCalls = 0;
+    const precompiledPath = path.join(tmpUserData, "dist/native/iphone-mirror-helper");
+    const precompiledMgr = createHelperBinaryManager({
+      app: { getPath: () => tmpUserData, getAppPath: () => tmpUserData, isPackaged: true },
+      platform: "darwin",
+      precompiledBinaryCandidates: [precompiledPath],
+      existsSync: (p) => p === precompiledPath,
+      execFile: async () => {
+        swiftcCalls += 1;
+        return { code: 0, stdout: "", stderr: "" };
+      },
+    });
+    const res1 = await precompiledMgr.ensureCompiledHelper();
+    assert.equal(res1.binaryPath, precompiledPath);
+    assert.equal(swiftcCalls, 0);
+
+    // 2. Packaged app without precompiled binary refuses runtime swiftc
+    const packagedMissingMgr = createHelperBinaryManager({
+      app: { getPath: () => tmpUserData, getAppPath: () => tmpUserData, isPackaged: true },
+      platform: "darwin",
+      precompiledBinaryCandidates: ["/nonexistent/dist/native/iphone-mirror-helper"],
+      existsSync: () => false,
+      execFile: async () => {
+        swiftcCalls += 1;
+        return { code: 0, stdout: "", stderr: "" };
+      },
+    });
+    const res2 = await packagedMissingMgr.ensureCompiledHelper();
+    assert.equal(res2.binaryPath, null);
+    assert.equal(swiftcCalls, 0);
+
+    // 3. Unpackaged dev fallback writes & returns stable canonicalBin and updates atomically only when hash changes
+    let sourceVersion = "// swift v1";
+    const makeDevMgr = () =>
+      createHelperBinaryManager({
+        app: { getPath: () => tmpUserData, getAppPath: () => tmpUserData, isPackaged: false },
+        platform: "darwin",
+        swiftSourceCandidates: ["/virtual/helper.swift"],
+        readFile: async () => sourceVersion,
+        execFile: async (file, args) => {
+          if (file === "/usr/bin/swiftc") {
+            swiftcCalls += 1;
+            const outFile = args[args.indexOf("-o") + 1]!;
+            await fs.writeFile(outFile, `#!/bin/sh\n# ${sourceVersion}\n`, { mode: 0o700 });
+          }
+          return { code: 0, stdout: "", stderr: "" };
+        },
+      });
+    const canonicalBin = path.join(tmpUserData, "native-helper", "iphone-mirror-helper");
+    const dev1 = await makeDevMgr().ensureCompiledHelper();
+    assert.equal(dev1.binaryPath, canonicalBin);
+    assert.equal(swiftcCalls, 1);
+
+    // Same hash: skips recompiling and returns same canonicalBin
+    const dev2 = await makeDevMgr().ensureCompiledHelper();
+    assert.equal(dev2.binaryPath, canonicalBin);
+    assert.equal(swiftcCalls, 1);
+
+    // Updated source hash: atomically updates canonicalBin and STILL returns canonicalBin (not hashedBin)
+    sourceVersion = "// swift v2";
+    const dev3 = await makeDevMgr().ensureCompiledHelper();
+    assert.equal(dev3.binaryPath, canonicalBin);
+    assert.equal(swiftcCalls, 2);
+    const updatedContents = await fs.readFile(canonicalBin, "utf8");
+    assert.match(updatedContents, /swift v2/);
+  } finally {
+    await fs.rm(tmpUserData, { recursive: true, force: true });
+  }
 });

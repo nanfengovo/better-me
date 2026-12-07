@@ -80,7 +80,7 @@ test("IME Escape and clicks within input, select, or ordinary action preserve th
     input.dispatchEvent(new dom.PointerEvent("pointerdown", { bubbles: true })); input.click(); input.focus(); input.value = "尚未提交";
     input.dispatchEvent(new dom.KeyboardEvent("keydown", { key: "Escape", isComposing: true, bubbles: true, cancelable: true }));
     select.dispatchEvent(new dom.PointerEvent("pointerdown", { bubbles: true })); select.click(); select.value = "quick";
-    select.dispatchEvent(new dom.Event("change", { bubbles: true })); ordinary.click();
+    select.dispatchEvent(new dom.Event("change", { bubbles: true })); (ordinary as HTMLElement).click();
   });
   assert.equal(details.open, true);
   assert.equal(input.value, "尚未提交");
@@ -102,7 +102,7 @@ test("outside pointer dismisses without reclaiming focus from the destination", 
 
 test("a nested close-action target invokes its action once, closes, and restores summary focus", async () => {
   const { details, summary, action, actions } = await mount();
-  await flush(() => { summary.click(); }); action.focus();
+  await flush(() => { summary.click(); }); (action as HTMLElement).focus();
   await flush(() => { action.querySelector("span")!.click(); });
   assert.equal(actions(), 1);
   assert.equal(details.open, false);

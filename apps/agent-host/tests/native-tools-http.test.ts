@@ -161,7 +161,7 @@ test("unified broker turn retains its cancellation fence across idempotent retri
       await f.call(f.a.headers, "/understanding/native/opencode/authorization", { mode: "api-key", apiKey: "synthetic-cancellable-key", model: "synthetic-model", consent: true });
       const before = await f.create(f.a.headers,{kind:"unified",expectedRevision:policy.policy.revision}), count = f.runner.executions.length;
       f.runner.gate = new Promise<void>(resolve => { release = resolve; });
-      const input = { ...f.turn(before, "opencode"), runtime: { kind: "unified", expectedRevision: policy.policy.revision } };
+      const input = { ...f.turn(before, "opencode"), runtime: { kind: "unified" as const, expectedRevision: policy.policy.revision } };
       assert.equal((await f.tasks(f.a.headers).start(before.id,input)).status,202);
       assert.equal((await f.tasks(f.a.headers).start(before.id,input)).status,200);
       for (let countWait = 0; countWait < 100 && f.runner.executions.length === count; countWait++) await new Promise(resolve => setTimeout(resolve, 2));

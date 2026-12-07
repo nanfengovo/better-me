@@ -47,7 +47,7 @@ test("a changed source cannot be silently reused, and copying one claim does not
   const saved = withRequirementEvidence(doc, facts, command(1, "supports", "design"), at);
   const copy = structuredClone(facts.experiences[0]!.claims[1]!);
   facts.experiences[0]!.claims.push({ ...copy, id: "copied" });
-  assert.throws(() => withRequirementEvidence(saved, facts, { ...command(1, "supports", "design"), claimId: "copied" }, at), /副本/);
+  assert.throws(() => withRequirementEvidence(saved, facts, { ...(command(1, "supports", "design") as Extract<ReturnType<typeof command>, { claimId: string }>), claimId: "copied" }, at), /副本/);
   assert.equal(recommendationReviewReader(saved.requirementEvidence!, facts)(databaseJob)?.supported, 1);
   facts.experiences[0]!.claims[1]!.text.zh = "按图实施数据库";
   assert.throws(() => withRequirementEvidence(saved, facts, command(1, "supports", "design"), at));

@@ -9,7 +9,9 @@ import {
   parseIpinfoGeo,
   selectPhysicalIpv4Addresses,
 } from "../server/network-geolocate";
-import { createNetworkMiddleware, type NetworkRuntime } from "../server/network-proxy";
+import { createNetworkMiddleware } from "../server/network-proxy";
+
+type NetworkRuntime = Parameters<typeof createNetworkMiddleware>[0];
 import {
   formatChineseStreetLabel,
   parseNominatimReverseResult,
@@ -392,7 +394,7 @@ test("detectHostNetworkLocation prefers macOS CoreLocation street fix and keeps 
   const deniedFallback = await detectHostNetworkLocation({
     interfaces: { en0: [v4("192.168.0.176")] },
     now: () => 1763218000456,
-    macosLocate: async () => ({ ok: false, status: "denied" }),
+    macosLocate: async () => ({ ok: false, status: "denied", error: "denied" }),
     fetchJson: async (url) => {
       if (url.includes("bilibili")) {
         return {

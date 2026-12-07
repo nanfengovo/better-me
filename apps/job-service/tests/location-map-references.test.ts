@@ -28,7 +28,7 @@ function fixture(data: AtlasDataset, provider: MapReferenceProvider = localProvi
   const tool = createLocationMapReferencesTool(repository, provider);
   return { registry: createToolRegistry([tool]), reads: () => reads };
 }
-function value(result: ToolResult) { assert.equal(result.ok, true, JSON.stringify(result)); if (!result.ok) throw new Error(result.error.code); return MapReferencesResultSchema.parse(result.value); }
+function value(result: ToolResult) { assert.equal(result.ok, true, JSON.stringify(result)); return MapReferencesResultSchema.parse(result.value); }
 function failure(result: ToolResult, code: string) { assert.equal(result.ok, false, JSON.stringify(result)); if (!result.ok) assert.equal(result.error.code, code); }
 
 test("map reference tool reads one bound snapshot and derives deduplicated cities without modifying source facts", async () => {
@@ -93,7 +93,7 @@ test("authenticated map-reference HTTP and jobs.search reuse the bound projectio
   const source: SourceDefinition = { sourceId: "synthetic-city-map-source", name: "Synthetic map source", adapterId: "synthetic", adapterVersion: "1", capabilities: ["list-jobs"], runtime: ["local-service"], entityType: "job-posting", enabled: false, status: "active", remoteFilters: [],
     endpointPolicy: { allowedHosts: ["careers.example.test"], allowedPathPrefixes: ["/"], requireHttps: true, allowRedirects: false, maxRedirects: 0 },
     attribution: { label: "Synthetic source", usage: "metadata", requiresAttribution: true }, refreshPolicy: { mode: "manual", minIntervalSeconds: 0, maxRecords: 10, maxPages: 1, requestsPerMinute: 10 } };
-  const repository = openJobRepository(":memory:", { now: () => at }); const application = createJobApplication({ repository, now: () => at });
+  const repository = openJobRepository(":memory:", { now: () => at }); const application = createJobApplication({ repository, now: () => at, backgroundEnrichment: false });
   const token = "synthetic-map-http-token-1234567890", origin = "http://localhost:5173";
   const http = createJobHttpServer({ registry: application.registry, token, allowedOrigins: [origin], port: 0 });
   try {

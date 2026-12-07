@@ -22,9 +22,9 @@ class SyntheticMap {
   lights: unknown[] = []; skies: unknown[] = [];
   paintProps: Array<{ id: string; name: string; value: unknown }> = [];
   featureStates: Array<{ target: { source: string; id: string | number }; state: Record<string, unknown> }> = [];
-  queryResults: unknown[] = [{ properties: { bucketId: "synthetic-0" } }]; queryArguments: unknown[] = [];
+  queryResults: unknown[] = [{ properties: { bucketId: "synthetic-0" } }]; queryArguments: Array<unknown[]> = [];
   projectedPoint: { x: number; y: number } | null = null;
-  constructor(readonly options: Record<string, unknown>) { this.canvas.tabIndex = 0; (options.container as HTMLElement).append(this.canvas); instances.push(this); }
+  constructor(readonly options: Record<string, unknown>) { this.canvas.tabIndex = 0; (options.container as unknown as HTMLElement).append(this.canvas as unknown as Node); instances.push(this); }
   on(name: string, callback: (...args: unknown[]) => void) { this.handlers.set(name, [...(this.handlers.get(name) ?? []), callback]); return this; }
   once(name: string, callback: (...args: unknown[]) => void) { const once = (...args: unknown[]) => { this.handlers.set(name, this.handlers.get(name)!.filter(entry => entry !== once)); callback(...args); }; return this.on(name, once); }
   emit(name: string, event: unknown = {}) { for (const handler of [...(this.handlers.get(name) ?? [])]) handler(event); }
@@ -154,7 +154,7 @@ test("window resizing is frame-coalesced, skips hidden geometry and cancels on u
 test("real map effects keep one renderer and unchanged worker data across camera/UI updates, while selection, point changes and office focus remain live", async () => {
   const host = dom.document.createElement("div"); dom.document.body.append(host); const root = createRoot(host as unknown as HTMLDivElement);
   const basemap = { id: "synthetic", name: "Synthetic", maxZoom: 22, type: "vector-style" as const, styleUrl: "http://127.0.0.1/style.json", attributions: [{ label: "Synthetic", url: "https://synthetic.invalid" }] };
-  const buckets = Array.from({ length: 100 }, (_, i) => ({ id: `synthetic-${i}`, label: `Synthetic ${i}`, latitude: i < 2 ? 31 : i < 4 ? 80 : 85, longitude: 121, jobCount: i + 1, displayGrade: "address", categories: [{ color: "#123456", jobCount: i + 1 }] })) as AtlasPrototypeProps["buckets"];
+  const buckets = Array.from({ length: 100 }, (_, i) => ({ id: `synthetic-${i}`, label: `Synthetic ${i}`, latitude: i < 2 ? 31 : i < 4 ? 80 : 85, longitude: 121, jobCount: i + 1, displayGrade: "address", categories: [{ color: "#123456", jobCount: i + 1 }] })) as unknown as AtlasPrototypeProps["buckets"];
   let views = 0;
   let picked: string | undefined;
   let props: AtlasPrototypeProps = { mode: "global", buckets, basemap, visual: { autoRotate: false }, onViewChange: () => { views++; }, onPick: bucket => { picked = bucket.id; } };
@@ -167,7 +167,7 @@ test("real map effects keep one renderer and unchanged worker data across camera
     assert.equal(building3d!.type, "fill-extrusion"); assert.equal(building3d!.source, "basemap:openmaptiles");
     assert.deepEqual(building3d!.filter, ["all", ["any", ["==", ["get", "class"], "building"], ["==", ["get", "class"], "building-part"]], ["any", ["has", "render_height"], ["has", "height"]]], "extruded buildings retain base-style visibility and require a height attribute");
     assert.deepEqual(building3d!.paint && (building3d!.paint as Record<string, unknown>)["fill-extrusion-height"], ["case", ["has", "render_height"], ["to-number", ["get", "render_height"], 0], ["to-number", ["get", "height"], 0]], "rendered height remains tied to the source's actual height field");
-    const styleLayers = (map.options.style as { layers: Array<{ id: string }> }).layers;
+    const styleLayers = (map.options.style as { layers: Array<Record<string, any>> }).layers;
     const buildingEdges = styleLayers.find(layer => layer.id === "basemap:building:3d-edges");
     assert.ok(buildingEdges, "height-backed building extrusions have a fine footprint edge layer");
     assert.deepEqual(buildingEdges!.filter, building3d!.filter, "the same basemap and height filters apply to footprint edges");
@@ -179,7 +179,7 @@ test("real map effects keep one renderer and unchanged worker data across camera
     const stackLayer = styleLayers.find(layer => layer.id === "bucket-stack-markers");
     assert.ok(stackLayer, "exactly co-located source addresses receive one visible aggregate marker");
     const initialBucketData = (map.options.style as any).sources.buckets.data;
-    const stack = initialBucketData.features.find(feature => feature.properties.kind === "stack" && feature.geometry.coordinates[1] === 31);
+    const stack = initialBucketData.features.find((feature: any) => feature.properties.kind === "stack" && feature.geometry.coordinates[1] === 31);
     assert.deepEqual(stack?.geometry.coordinates, [121, 31]);
     assert.equal(stack?.properties.stackLocationCount, 2);
     assert.equal(stack?.properties.stackJobCount, 3);
@@ -318,15 +318,13 @@ test("continuous zooming causes zero React re-renders or style-layer storms, def
   };
   const focus: AtlasMapFocus = {
     requestId: "edge-focus",
-    bucketId: "b1",
     jobId: "j1",
     label: "中关村软件园",
-    coordinates: [116.29, 40.05],
     longitude: 116.29,
     latitude: 40.05,
-    precision: "building",
+    precision: "address",
     estimated: false,
-    addressLine: "东北旺西路 8 号",
+    locationLabel: "东北旺西路 8 号",
   };
   function Harness() {
     parentRenders++;
@@ -418,7 +416,10 @@ test("continuous zooming causes zero React re-renders or style-layer storms, def
 });
 
 test("bilingual label deduplication strips semicolon repeats and map overlays avoid blurry backdrop-filter haze", () => {
-  const mapProtoSource = readFileSync(new URL("../src/components/atlas/prototypes/MapLibrePrototype.tsx", import.meta.url), "utf8");
+  const mapProtoSource = [
+    readFileSync(new URL("../src/components/atlas/prototypes/MapLibrePrototype.tsx", import.meta.url), "utf8"),
+    readFileSync(new URL("../src/components/atlas/prototypes/maplibre/basemap-layer-refiner.ts", import.meta.url), "utf8"),
+  ].join("\n");
   assert.match(mapProtoSource, /\["in", ";", nonLatinRaw\]/, "bilingual label builder guards against semicolon-joined repeats like 菲律賓;菲律賓");
   assert.match(mapProtoSource, /\["in", "\/", nonLatinRaw\]/, "bilingual label builder guards against slash-joined repeats like 印度尼西亞 / 印度尼西亞");
   assert.match(mapProtoSource, /\["in", ";", latinName\]/, "bilingual label builder guards against semicolon-joined latin suffixes");
@@ -492,13 +493,12 @@ test("3D buildings sit between roads and labels with height-graded color, street
     await act(async () => {
       root.render(h(MapLibrePrototype, {
         mode: "domestic",
-        view: "3d",
         basemap,
         buckets,
         selectedBucketId: "tencent-hq",
         selectedJobId: "job-tx",
         focus,
-        visual: { autoRotate: false },
+        visual: { autoRotate: false, viewMode: "spatial" },
       }));
     });
     for (let turn = 0; turn < 6 && instances.length === before; turn++) await nextTurn();
@@ -560,11 +560,10 @@ test("3D buildings sit between roads and labels with height-graded color, street
     await act(async () => {
       root.render(h(MapLibrePrototype, {
         mode: "domestic",
-        view: "3d",
         basemap,
         buckets,
         focus: undefined,
-        visual: { autoRotate: false },
+        visual: { autoRotate: false, viewMode: "spatial" },
       }));
       await nextTurn();
     });
@@ -577,13 +576,12 @@ test("3D buildings sit between roads and labels with height-graded color, street
     await act(async () => {
       root.render(h(MapLibrePrototype, {
         mode: "domestic",
-        view: "3d",
         basemap,
         buckets,
         selectedBucketId: "tencent-hq",
         selectedJobId: "job-tx",
         focus,
-        visual: { autoRotate: false },
+        visual: { autoRotate: false, viewMode: "spatial" },
       }));
       await nextTurn();
     });
@@ -660,10 +658,10 @@ test("map detail clarity enhancements remove low maxzoom caps, keep crisp halos/
   let onGeoSuccess: ((pos: any) => void) | undefined;
   let onGeoError: ((err: any) => void) | undefined;
 
-  const coLocatedBuckets = [
-    { id: "stack-a", label: "外滩办公点 A", latitude: 31.2397, longitude: 121.4900, jobCount: 4, displayGrade: "address", locationIds: ["loc-geo"], categories: [{ color: "#123456", jobCount: 4 }] },
-    { id: "stack-b", label: "外滩办公点 B", latitude: 31.2397, longitude: 121.4900, jobCount: 2, displayGrade: "address", locationIds: ["loc-geo-2"], categories: [{ color: "#654321", jobCount: 2 }] },
-  ] as AtlasPrototypeProps["buckets"];
+  const coLocatedBuckets: AtlasPrototypeProps["buckets"] = [
+    { id: "stack-a", label: "外滩办公点 A", latitude: 31.2397, longitude: 121.4900, jobIds: ["j-a"], pinCount: 1, jobCount: 4, displayGrade: "address", locationIds: ["loc-geo"], categories: [{ ruleId: "c1", label: "C1", color: "#123456", jobCount: 4 }] },
+    { id: "stack-b", label: "外滩办公点 B", latitude: 31.2397, longitude: 121.4900, jobIds: ["j-b"], pinCount: 1, jobCount: 2, displayGrade: "address", locationIds: ["loc-geo-2"], categories: [{ ruleId: "c2", label: "C2", color: "#654321", jobCount: 2 }] },
+  ];
 
   try {
     await act(async () => {
@@ -901,14 +899,16 @@ test("browser timeout automatically recovers via /api/network/geolocate, plots I
             label: "静安办公点",
             latitude: 31.23,
             longitude: 121.45,
+            jobIds: ["j-sh"],
+            pinCount: 1,
             jobCount: 1,
             displayGrade: "address",
             locationIds: ["loc-sh"],
-            categories: [{ color: "#123456", jobCount: 1 }],
+            categories: [{ ruleId: "c1", label: "C1", color: "#123456", jobCount: 1 }],
           },
-        ] as AtlasPrototypeProps["buckets"],
-        selectedJobId: null,
-        focus: null,
+        ],
+        selectedJobId: undefined,
+        focus: undefined,
         visual: { theme: "dark", autoRotate: false },
       }));
     });
@@ -1078,8 +1078,8 @@ test("supports macOS CoreLocation street fix, inline street search refinement, a
           attributions: [{ label: "Synthetic", url: "https://synthetic.invalid" }],
         },
         buckets: [] as AtlasPrototypeProps["buckets"],
-        selectedJobId: null,
-        focus: null,
+        selectedJobId: undefined,
+        focus: undefined,
         visual: { theme: "dark", autoRotate: false },
       }));
     });
@@ -1381,10 +1381,10 @@ test("Retina drag/wheel/scrub never call setPixelRatio (avoiding MapLibre resize
   Object.defineProperty(dom, "devicePixelRatio", { configurable: true, value: 2 });
   const beforeInstances = instances.length;
 
-  const coLocatedBuckets = [
-    { id: "stack-1", label: "上海市徐汇区云锦路700号腾讯华东总部大厦", latitude: 31.17, longitude: 121.45, jobCount: 5, displayGrade: "building", categories: [{ color: "#38bdf8", jobCount: 5 }] },
-    { id: "stack-2", label: "上海市徐汇区云锦路700号西塔", latitude: 31.17, longitude: 121.45, jobCount: 3, displayGrade: "building", categories: [{ color: "#22c55e", jobCount: 3 }] },
-  ] as AtlasPrototypeProps["buckets"];
+  const coLocatedBuckets: AtlasPrototypeProps["buckets"] = [
+    { id: "stack-1", label: "上海市徐汇区云锦路700号腾讯华东总部大厦", latitude: 31.17, longitude: 121.45, jobIds: ["j-1"], pinCount: 1, locationIds: ["loc-1"], jobCount: 5, displayGrade: "building", categories: [{ ruleId: "c1", label: "C1", color: "#38bdf8", jobCount: 5 }] },
+    { id: "stack-2", label: "上海市徐汇区云锦路700号西塔", latitude: 31.17, longitude: 121.45, jobIds: ["j-2"], pinCount: 1, locationIds: ["loc-2"], jobCount: 3, displayGrade: "building", categories: [{ ruleId: "c2", label: "C2", color: "#22c55e", jobCount: 3 }] },
+  ];
 
   try {
     await act(async () => {

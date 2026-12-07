@@ -186,7 +186,7 @@ test("external handoff shares no job by default, preserves drafts across tabs, a
 });
 
 test("top-level learning and interview navigation reaches the existing real modes", async () => {
-  await mount(h(AgentWorkspace, {...{sendChat:widgetChat}, job: null, resume: dummyResume, llmConfig: dummyLlmConfig, onOpenConfig() {}, onNavigateToResume() {} }));
+  await mount(h(AgentWorkspace, {...{sendChat:widgetChat}, job: null, resume: dummyResume, llmConfig: dummyLlmConfig, onOpenConfig() {}, onNavigateToResume() {}, onApplyToResume() {} }));
   const choose = async (text: string) => flush(() => [...dom.document.querySelectorAll('.advisor-tasks button')].find(b => b.textContent?.includes(text))!.dispatchEvent(new dom.MouseEvent('click', { bubbles: true })));
   await choose('学习提升');
   assert.ok(dom.document.querySelector('.coach-tabs [aria-pressed="true"]')?.textContent?.includes('学习方案'));
@@ -195,11 +195,14 @@ test("top-level learning and interview navigation reaches the existing real mode
 });
 
 const dummyResume: ProjectedResume = {
+  locale: "zh",
+  templateId: "zh-classic",
   profile: {
     displayName: "张敏",
     headline: "资深全栈工程师",
     education: "硕士",
     location: "上海",
+    links: [],
     targetRoles: ["前端专家", "全栈架构师"],
     traits: ["技术攻坚", "工程化"],
   },
@@ -213,15 +216,12 @@ const dummyResume: ProjectedResume = {
       end: null,
       type: "work",
       claims: [
-        { id: "claim-1", text: "负责前端架构重构，主导微前端方案落地" },
+        { id: "claim-1", kind: "responsibility", text: "负责前端架构重构，主导微前端方案落地", tags: [] },
       ],
       techStack: ["React", "TypeScript"],
     },
   ],
   skills: ["React", "TypeScript", "Node.js"],
-  projects: [],
-  educations: [],
-  activities: [],
 };
 
 const dummyLlmConfig: LlmConfig = {
@@ -236,7 +236,7 @@ test("reopening the advisor restores chat history and the next unsent question w
   chatRequestBodies = [];
   nextChatReply = () => ({ id: "synthetic-recovery-reply", role: "assistant", content: "已为你查询到该公司背景：合成说明" });
   const props = { sendChat:widgetChat, workspaceKey: "synthetic-navigation-recovery", job: { title: "合成工程师", company: "合成企业", description: "合成岗位说明" },
-    resume: dummyResume, llmConfig: dummyLlmConfig, onOpenConfig() {}, onNavigateToResume() {} };
+    resume: dummyResume, llmConfig: dummyLlmConfig, onOpenConfig() {}, onNavigateToResume() {}, onApplyToResume() {} };
   await mount(h(AgentWorkspace, props));
   const fillComposer = async (text: string) => flush(() => {
     const field = dom.document.querySelector(".agent-chat-textarea")!;
@@ -259,7 +259,7 @@ test("reopening the advisor restores chat history and the next unsent question w
 
 test("reopening the advisor restores the selected task and external returned draft but not sharing consent", async () => {
   const props = { workspaceKey: "synthetic-handoff-reopen", job: { title: "合成工程师", company: "合成企业", description: "合成 JD" },
-    resume: dummyResume, llmConfig: dummyLlmConfig, onOpenConfig() {}, onNavigateToResume() {} };
+    resume: dummyResume, llmConfig: dummyLlmConfig, onOpenConfig() {}, onNavigateToResume() {}, onApplyToResume() {} };
   await mount(h(AgentWorkspace, props));
   await flush(() => dom.document.querySelector<HTMLButtonElement>('[aria-label="外部协作"]')!.click());
   await flush(() => {
@@ -283,7 +283,7 @@ test("an interrupted conversation and empty matching result restore without sile
   dom.localStorage.setItem("betterme.recovery.v1:advisor:synthetic-no-replay", JSON.stringify({ version: 1, value: state }));
   const matches = matchingRequestCount, chats = chatRequestBodies.length;
   await mount(h(AgentWorkspace, {...{sendChat:widgetChat}, workspaceKey: "synthetic-no-replay", job, resume: dummyResume,
-    llmConfig: dummyLlmConfig, onOpenConfig() {}, onNavigateToResume() {} }));
+    llmConfig: dummyLlmConfig, onOpenConfig() {}, onNavigateToResume() {}, onApplyToResume() {} }));
   const text = dom.document.getElementById("fixture")!.textContent ?? "";
   assert.match(text, /这条问题发送后窗口意外关闭/);
   assert.match(text, /上次对话请求已中断/);
@@ -293,7 +293,7 @@ test("an interrupted conversation and empty matching result restore without sile
 
 test("switching resume workspaces cannot copy chat drafts into the other resume", async () => {
   const props = { job: { title: "合成工程师", company: "合成企业", description: "合成 JD" },
-    resume: dummyResume, llmConfig: dummyLlmConfig, onOpenConfig() {}, onNavigateToResume() {} };
+    resume: dummyResume, llmConfig: dummyLlmConfig, onOpenConfig() {}, onNavigateToResume() {}, onApplyToResume() {} };
   await mount(h(AgentWorkspace, {...{sendChat:widgetChat}, ...props, workspaceKey: "resume-a" }));
   await flush(() => {
     const field = dom.document.querySelector<HTMLTextAreaElement>(".agent-chat-textarea")!;
@@ -738,9 +738,10 @@ test("AgentWorkspace handles proposal accept and triggers onApplyToResume", asyn
     applyButton?.click();
   });
 
-  assert.ok(appliedPayload !== null, "onApplyToResume should be invoked");
-  assert.ok(appliedPayload.acceptedProposals.length >= 1, "Should include accepted proposal");
-  assert.ok(appliedPayload.customResumeName.includes("领先科技 · 全栈架构师"), "Custom resume name should match");
+  const capturedPayload = appliedPayload as { acceptedProposals: MatchProposal[]; customResumeName: string } | null;
+  assert.ok(capturedPayload !== null, "onApplyToResume should be invoked");
+  assert.ok(capturedPayload.acceptedProposals.length >= 1, "Should include accepted proposal");
+  assert.ok(capturedPayload.customResumeName.includes("领先科技 · 全栈架构师"), "Custom resume name should match");
 });
 
 test("AgentWorkspace displays API Key notice banner when key is missing and navigates back to resume", async () => {
@@ -868,7 +869,7 @@ test("AgentWorkspace provides link extraction button, opens input panel, and aut
   assert.ok(textarea?.value?.includes("智能 Agent 前端架构演进"), "JD text area should be populated");
 });
 
-async function openSetupSummary(fixture: HTMLElement) {
+async function openSetupSummary(fixture: { querySelectorAll: (selector: string) => Iterable<{ textContent?: string | null; click: () => void }> }) {
   const toggle = Array.from(fixture.querySelectorAll("button")).find(button => button.textContent?.trim() === "岗位摘要与范例");
   assert.ok(toggle);
   await flush(() => toggle.click());
@@ -895,7 +896,7 @@ test("Docker link intake retains static extraction and preserves source failure 
   };
   try {
     await mount(h(AgentWorkspace, { sendChat: widgetChat, workspaceKey: "synthetic-docker-jd",
-      job: null, resume: dummyResume, llmConfig: dummyLlmConfig, onOpenConfig() {}, onNavigateToResume() {} }));
+      job: null, resume: dummyResume, llmConfig: dummyLlmConfig, onOpenConfig() {}, onNavigateToResume() {}, onApplyToResume() {} }));
     const fixture = dom.document.getElementById("fixture")!;
     const input = fixture.querySelector<HTMLTextAreaElement>('textarea[placeholder*="粘贴 BOSS直聘"]')!;
     await flush(() => {

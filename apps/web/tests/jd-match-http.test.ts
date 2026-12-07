@@ -28,7 +28,7 @@ test("visible resume material preserves unusual IDs and rejects collisions inste
 test("production JD facade uses only tasks, shares the chat root/runtime, restores without inference, and confirms exact proposals",async t=>{
   const directory=await mkdtemp(path.join(os.tmpdir(),"betterme-web-jd-http-"));let server:http.Server|undefined,calls=0,adapters=0;
   const originalFetch=globalThis.fetch,wire:{path:string;method:string;body?:Record<string,unknown>}[]=[],token="synthetic-jd-http";
-  const runtime={kind:"model" as const,modelSettings:{provider:"ollama" as const,model:"synthetic",baseUrl:"http://127.0.0.1:1/v1",apiKey:"SYNTHETIC-DO-NOT-PERSIST"}};
+  const runtime={kind:"model" as const,modelSettings:{provider:"ollama" as const,model:"synthetic",baseUrl:"http://127.0.0.1:1/v1",apiKey:"SYNTHETIC-DO-NOT-PERSIST",temperature:0}};
   const material={rawJd:"岗位职责\n维护 C# 导入工具。\n任职要求\n了解异常重试。",allowedProfileEntryIds:["c1"],sessionClaims:{c1:"维护 C# 导入工具，验证异常重试。"}};
   try{
     server=createAgentServer({host:"127.0.0.1",port:0,authToken:token,allowedOrigins:[],runtimeDefinitions:[],identityDirectory:path.join(directory,"identity"),runsDirectory:path.join(directory,"runs"),understandingDirectory:path.join(directory,"understanding"),checkpointer:new MemorySaver() as never,
@@ -64,7 +64,7 @@ test("production JD facade uses only tasks, shares the chat root/runtime, restor
 test("malformed or failed task replies never activate browser direct generation",async t=>{
   const calls:string[]=[];activatePrincipal({id:"11111111-1111-4111-8111-111111111111",username:"jd-failure",displayName:"synthetic"});
   t.after(()=>activatePrincipal(undefined));
-  t.mock.method(globalThis,"fetch",async url=>{calls.push(String(url));return Response.json({tasks:null});});
-  await assert.rejects(startJdMatch({threadId:"synthetic",rawJd:"任职要求\n掌握 C#。",allowedProfileEntryIds:[],llmConfig:{provider:"ollama",model:"synthetic",baseUrl:"http://127.0.0.1:1/v1"},consent:true}),error=>error instanceof AgentTaskClientError&&error.code==="invalid_response");
+  t.mock.method(globalThis,"fetch",async (url:Parameters<typeof fetch>[0])=>{calls.push(String(url));return Response.json({tasks:null});});
+  await assert.rejects(startJdMatch({threadId:"synthetic",rawJd:"任职要求\n掌握 C#。",allowedProfileEntryIds:[],llmConfig:{provider:"ollama",model:"synthetic",baseUrl:"http://127.0.0.1:1/v1",apiKey:"",temperature:0},consent:true}),error=>error instanceof AgentTaskClientError&&error.code==="invalid_response");
   assert.equal(calls.length,1);const queried = new URL(calls[0]!, "http://localhost"); assert.equal(queried.pathname, "/api/v1/agent/tasks"); assert.equal(queried.searchParams.get("kind"), "jd_match"); assert.ok(queried.searchParams.get("workspaceKey")?.startsWith("jd:"));
 });

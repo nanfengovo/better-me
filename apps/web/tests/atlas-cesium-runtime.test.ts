@@ -28,7 +28,7 @@ class Viewer {
   dataSources = {add:async(data:any) => {this.datasources.push(data);return data;},remove:() => {}};
   imageryLayers={addImageryProvider:(provider:any,index=this.imagery.length)=>{const layer={provider};this.imagery.splice(index,0,layer);return layer;},remove:(layer:any)=>{this.imagery=this.imagery.filter(item=>item!==layer);}};
   constructor(element: HTMLElement, readonly options: any) {
-    const canvas=dom.document.createElement("canvas"); element.append(canvas);
+    const canvas=dom.document.createElement("canvas"); element.append(canvas as unknown as Node);
     this.scene={canvas, globe:{show:true,pick:()=>Cesium.Cartesian3.fromDegrees(121,31)},screenSpaceCameraController:{},
       primitives:{add:(p:any)=>{this.primitives.push(p);return p;},remove:(p:any)=>{p.destroy?.();return true;}},
       renderError:new Event(),requestRender:()=>{this.renders++;},drillPick:()=>[]}; viewers.push(this);
@@ -175,7 +175,7 @@ test("nearby radar pins and scan actions remain source-specific and require stre
     kind:"company" as const,longitude:121.001,latitude:31.001,distanceMeters:150,ownershipLabel:"Unknown",ownershipColor:"#d5ad65"};
   let selected: string | undefined, scans=0;
   const next={...props,nearbyCompanies:[company],radarCenter:{longitude:121.01,latitude:31.01},
-    onSelectNearbyCompany:(value: typeof company | null)=>{selected=value?.id;},
+    onSelectNearbyCompany:(value: { id: string } | null)=>{selected=value?.id;},
     onScanViewportArea:()=>{scans++;}};
   const handle=createCesiumAtlas(dom.document.createElement("div") as unknown as HTMLElement,next,{status(){},pick(){assert.fail("radar click must not select a job");},camera(){}});
   const viewer=viewers.at(-1)!, points=collections.at(-1)!;

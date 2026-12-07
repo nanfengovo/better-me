@@ -331,14 +331,14 @@ test("usage history uses the current catalog and signals only missing exact mete
   });
   store.setUserOverride({ provider: "openai", id: "gpt-5.4", inputPerMillionUsd: 3, outputPerMillionUsd: 7, cachedInputPerMillionUsd: 1 });
   meter.begin("gpt-5.4", "model")({ ok: true, usage: { inputTokens: 1_000_000, outputTokens: 1_000_000, cachedInputTokens: 500_000 } });
-  assert.equal(meter.snapshot().history.at(-1)?.estimatedCostUsd, 9);
+  assert.equal(meter.snapshot().history?.at(-1)?.estimatedCostUsd, 9);
   meter.begin("gpt-5.6-sol", "chatgpt")({ ok: true, usage: { inputTokens: 1_000_000, outputTokens: 0 } });
   meter.begin("codex", "native")({ ok: true });
   meter.begin("local:llama3", "model")({ ok: true, usage: { inputTokens: 100, outputTokens: 10 } });
-  assert.equal(meter.snapshot().history.at(-1)?.estimatedCostUsd, 12);
+  assert.equal(meter.snapshot().history?.at(-1)?.estimatedCostUsd, 12);
   assert.deepEqual(unknown, ["gpt-5.6-sol"]);
   store.setUserOverride({ provider: "openai", id: "gpt-5.6-sol", inputPerMillionUsd: 4, outputPerMillionUsd: 7 });
-  assert.equal(meter.snapshot().history.at(-1)?.estimatedCostUsd, 13);
+  assert.equal(meter.snapshot().history?.at(-1)?.estimatedCostUsd, 13);
 });
 
 test("fetcher rejects external redirects and oversized streaming bodies", async () => {
@@ -451,8 +451,9 @@ test("live HTTPS pricing inflates gzip and limits the decoded response", async t
   fs.writeFileSync(networkSettingsPath, JSON.stringify({ mode: "direct" }));
   let payload = gzipSync(openai);
   t.mock.method(https, "get", (_url: URL, options: https.RequestOptions, receive: (response: unknown) => void) => {
-    assert.equal(options.headers?.["accept-encoding"], "gzip, deflate, br");
-    assert.equal(options.headers?.["user-agent"], "BetterMe-AgentHost/1.0");
+    const reqHeaders = options.headers as Record<string, string | string[] | undefined> | undefined;
+    assert.equal(reqHeaders?.["accept-encoding"], "gzip, deflate, br");
+    assert.equal(reqHeaders?.["user-agent"], "BetterMe-AgentHost/1.0");
     const response = Object.assign(Readable.from([payload]), {
       statusCode: 200,
       headers: { "content-encoding": "gzip", "content-length": String(payload.length) },

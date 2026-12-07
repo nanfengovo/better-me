@@ -103,7 +103,7 @@ test(
 
       // 1. Cold session: downloads full `view` and writes snapshot to IndexedDB off the critical path
       const session1 = createAtlasBrowseReader({ idbFactory });
-      const cold = await session1.read(serviceA.url, tokenA, { view: "browse" });
+      const cold = (await session1.read(serviceA.url, tokenA, { view: "browse" }))!;
       assert.equal(cold.dataset.jobs.length, 24);
       assert.equal(browseNetworkLog.at(-1)?.kind, "view");
       assert.equal(browseNetworkLog.at(-1)?.requestBody, "{}");
@@ -122,7 +122,7 @@ test(
       // sends `{ snapshot }` and gets ~120 B `kind: "unchanged"` with working server bindings!
       browseNetworkLog.length = 0;
       const session2 = createAtlasBrowseReader({ idbFactory });
-      const warm = await session2.read(serviceA.url, tokenA, { view: "browse" });
+      const warm = (await session2.read(serviceA.url, tokenA, { view: "browse" }))!;
       assert.equal(warm.dataset.jobs.length, 24);
       assert.equal(browseNetworkLog.length, 1);
       assert.equal(browseNetworkLog[0]!.kind, "unchanged");
@@ -153,7 +153,7 @@ test(
 
       browseNetworkLog.length = 0;
       const session3 = createAtlasBrowseReader({ idbFactory });
-      const afterDelta = await session3.read(serviceA.url, tokenA, { view: "browse" });
+      const afterDelta = (await session3.read(serviceA.url, tokenA, { view: "browse" }))!;
       assert.equal(browseNetworkLog.at(-1)?.kind, "delta");
       assert.equal(afterDelta.dataset.jobs.length, 27);
 
@@ -182,7 +182,7 @@ test(
 
       browseNetworkLog.length = 0;
       const session4 = createAtlasBrowseReader({ idbFactory });
-      const afterRestart = await session4.read(serviceB.url, tokenB, { view: "browse" });
+      const afterRestart = (await session4.read(serviceB.url, tokenB, { view: "browse" }))!;
       assert.equal(browseNetworkLog.at(-1)?.kind, "view");
       assert.equal(afterRestart.dataset.jobs.length, 9);
       const savedAfterRestart = await waitForIdbRecord(
@@ -193,7 +193,7 @@ test(
 
       // 5. Disabled IndexedDB (`idbFactory: null`) falls back cleanly without throwing
       const sessionNoIdb = createAtlasBrowseReader({ idbFactory: null });
-      const fallbackResult = await sessionNoIdb.read(serviceB.url, tokenB, { view: "browse" });
+      const fallbackResult = (await sessionNoIdb.read(serviceB.url, tokenB, { view: "browse" }))!;
       assert.equal(fallbackResult.dataset.jobs.length, 9);
     } finally {
       globalThis.fetch = originalFetch;
@@ -218,7 +218,7 @@ test("browse-idb-cache: enforces max-2 LRU eviction by endpoint and evicts corru
       svc = await startLocalJobService({ dataDirectory: dir, port: 0, allowedOrigins: ["http://localhost:5173"] });
       const tok = (await readFile(svc.tokenPath, "utf8")).trim();
       const reader = createAtlasBrowseReader({ idbFactory: null });
-      return (await reader.read(svc.url, tok, { view: "browse" })).dataset;
+      return (await reader.read(svc.url, tok, { view: "browse" }))!.dataset;
     } finally {
       await svc?.close();
       await rm(dir, { recursive: true, force: true });
@@ -269,4 +269,50 @@ test("browse-idb-cache: enforces max-2 LRU eviction by endpoint and evicts corru
   const remaining = await readAllRawIdbRecords(idbFactory);
   assert.equal(remaining.length, 1);
   assert.equal(remaining[0]?.endpoint, "http://127.0.0.1:15103");
+});
+
+test("browse-idb-cache: isolates cached snapshots and LRU eviction strictly per ownerId", async () => {
+  const idbFactory = new IDBFactory();
+  const cache = createAtlasBrowseIdbCache(idbFactory);
+  const sample = await (async () => {
+    const dir = await mkdtemp(join(tmpdir(), "better-me-idb-owner-"));
+    let svc: Awaited<ReturnType<typeof startLocalJobService>> | undefined;
+    try {
+      const repo = openJobRepository(join(dir, "jobs.sqlite"));
+      await repo.importSnapshot(syntheticAtlas(2), { actorScope: "synthetic", idempotencyKey: "owner-iso" });
+      repo.close();
+      svc = await startLocalJobService({ dataDirectory: dir, port: 0, allowedOrigins: ["http://localhost:5173"] });
+      const tok = (await readFile(svc.tokenPath, "utf8")).trim();
+      const reader = createAtlasBrowseReader({ idbFactory: null });
+      return (await reader.read(svc.url, tok, { view: "browse" }))!.dataset;
+    } finally {
+      await svc?.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  })();
+
+  const sharedEndpoint = "http://127.0.0.1:15201";
+  await cache.write({
+    endpoint: sharedEndpoint,
+    ownerId: "user-alice",
+    snapshot: "a".repeat(32),
+    epoch: "1".repeat(32),
+    savedAt: 1000,
+    bytes: 512,
+    dataset: sample,
+  });
+
+  // User Bob reading the exact same endpoint must NOT see Alice's cached snapshot
+  assert.equal(await cache.read(sharedEndpoint, "user-bob"), undefined);
+  assert.equal(await cache.read(sharedEndpoint), undefined);
+  assert.equal((await cache.read(sharedEndpoint, "user-alice"))?.snapshot, "a".repeat(32));
+
+  // Bob writing 3 endpoints triggers Bob's per-owner max-2 LRU without evicting Alice's entry
+  await cache.write({ endpoint: "http://127.0.0.1:15201", ownerId: "user-bob", snapshot: "b".repeat(32), epoch: "2".repeat(32), savedAt: 2000, bytes: 512, dataset: sample });
+  await cache.write({ endpoint: "http://127.0.0.1:15202", ownerId: "user-bob", snapshot: "c".repeat(32), epoch: "3".repeat(32), savedAt: 3000, bytes: 512, dataset: sample });
+  await cache.write({ endpoint: "http://127.0.0.1:15203", ownerId: "user-bob", snapshot: "d".repeat(32), epoch: "4".repeat(32), savedAt: 4000, bytes: 512, dataset: sample });
+
+  assert.equal((await cache.read(sharedEndpoint, "user-alice"))?.snapshot, "a".repeat(32), "Alice's cache entry must survive Bob's LRU eviction");
+  assert.equal(await cache.read("http://127.0.0.1:15201", "user-bob"), undefined, "Bob's oldest endpoint must be evicted");
+  assert.equal((await cache.read("http://127.0.0.1:15203", "user-bob"))?.snapshot, "d".repeat(32));
 });

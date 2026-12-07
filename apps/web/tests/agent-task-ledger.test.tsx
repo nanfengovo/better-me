@@ -41,7 +41,7 @@ test("running members require a manual group stop; failures keep the current led
 
 test("root ledger exposes all member output handles without automatic body reads or budget mutation",async(t)=>{
   const text="\ufeff  根账中的完整原文😀\r\nEND  ",root={...fixture(),id:"ct_"+"a".repeat(32)},child={...fixture(),id:"ct_"+"b".repeat(32),parentTaskId:root.id,rootTaskId:root.id,outputArtifacts:[{id:"out_"+"c".repeat(32),bytes:Buffer.byteLength(text),hash:createHash("sha256").update(text).digest("hex"),createdAt:"now"}]};
-  let reads=0;t.mock.method(globalThis,"fetch",async(url,init)=>{reads++;assert.equal(init?.method,"GET");assert.ok(String(url).endsWith(`/tasks/${child.id}/outputs/${child.outputArtifacts[0]!.id}`));return new Response(text,{headers:{"Content-Type":"text/plain"}});});
+  let reads=0;t.mock.method(globalThis,"fetch",async(url:Parameters<typeof fetch>[0],init?:Parameters<typeof fetch>[1])=>{reads++;assert.equal(init?.method,"GET");assert.ok(String(url).endsWith(`/tasks/${child.id}/outputs/${child.outputArtifacts[0]!.id}`));return new Response(text,{headers:{"Content-Type":"text/plain"}});});
   const client:typeof defaultTaskLedgerClient={...noAssociation,read:async()=>({root,members:[root,child]}),budget:async()=>assert.fail("read does not adjust budget"),pause:async()=>assert.fail("read does not stop task")};
   await render(client);assert.match(dom.document.querySelector("summary")!.textContent!,/原始输出 1 项任务/);assert.equal(reads,0);
   await act(async()=>dom.document.querySelector("summary")!.click());assert.equal(reads,0);
@@ -60,7 +60,7 @@ test("legacy preview is explicit, exact confirmation associates only metadata an
   await act(async()=>dom.document.querySelector('input[type="radio"]')!.dispatchEvent(new dom.MouseEvent("click",{bubbles:true})));
   assert.equal(button("确认关联原根账").disabled,true);
   await act(async()=>dom.document.querySelector('input[type="checkbox"]')!.dispatchEvent(new dom.MouseEvent("click",{bubbles:true})));
-  await act(async()=>button("确认关联原根账").click());assert.equal(associations,1);assert.equal(reads,2);assert.match(dom.document.body.textContent!,/已关联原根/);assert.equal(root.rootLedger.usage.modelCalls,3);
+  await act(async()=>button("确认关联原根账").click());assert.equal(associations,1);assert.equal(reads,2);assert.match(dom.document.body.textContent!,/已关联原根/);assert.equal(root.rootLedger!.usage.modelCalls,3);
 });
 
 test("owner generation change clears old preview and aggregate totals without sending or adopting a late result",async()=>{

@@ -140,3 +140,33 @@ test("ResumeViewSchema remains backward-compatible with legacy views lacking res
   assert.equal(ResumeViewSchema.parse({ ...view, resumePreset: "ats-en" }).resumePreset, "ats-en");
   assert.equal(ResumeViewSchema.safeParse({ ...view, resumePreset: "unknown-preset" }).success, false);
 });
+
+test("projectedResumeToMarkdown blocks data:image/svg+xml XSS and non-HTTP URLs while preserving safe raster avatars", () => {
+  const { base, view } = fixture();
+  const baseProjected = projectResume(base, view);
+  const svgAvatarMd = projectedResumeToMarkdown({
+    ...baseProjected,
+    profile: {
+      ...baseProjected.profile,
+      avatarUrl: "data:image/svg+xml;base64,PHN2ZyBvbmxvYWQ9YWxlcnQoMSk+PC9zdmc+",
+      links: [
+        { label: "BadJS", url: "javascript:alert(1)" },
+        { label: "BadData", url: "data:image/png;base64,iVBORw0KGgo=" },
+        { label: "GoodSite", url: "https://example.test/profile" },
+      ],
+    },
+  });
+  assert.doesNotMatch(svgAvatarMd, /data:image\/svg\+xml/i);
+  assert.doesNotMatch(svgAvatarMd, /javascript:/i);
+  assert.doesNotMatch(svgAvatarMd, /BadData/);
+  assert.match(svgAvatarMd, /\[GoodSite\]\(https:\/\/example\.test\/profile\)/);
+
+  const safePngAvatarMd = projectedResumeToMarkdown({
+    ...baseProjected,
+    profile: {
+      ...baseProjected.profile,
+      avatarUrl: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==",
+    },
+  });
+  assert.match(safePngAvatarMd, /!\[照片\]\(data:image\/png;base64,iVBORw0KGgoAAAANSUhEUg==\)/);
+});

@@ -5,7 +5,7 @@ import { generateWritingReply, writingMessages, type WritingSource } from "../sr
 import { sendAgentChat, startJdMatch } from "../src/services/agent-client.ts";
 import {chatHost} from "./fixtures/free-chat-host";
 
-const config: LlmConfig = { provider: "ollama", model: "synthetic", baseUrl: "http://fixture.invalid/v1", temperature: 0 };
+const config: LlmConfig = { provider: "ollama", model: "synthetic", baseUrl: "http://fixture.invalid/v1", apiKey: "", temperature: 0 };
 const field: WritingSource = { targetRef: { kind: "claim_text", locale: "zh", experienceId: "fixture", claimId: "c" }, text: "维护导入工具。", label: "合成条目" };
 
 test("a single field gets the appropriate writing method, not the other fields, CV examples or layout assumptions", () => {

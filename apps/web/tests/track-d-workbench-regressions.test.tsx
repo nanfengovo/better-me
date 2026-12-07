@@ -8,7 +8,7 @@ import "fake-indexeddb/auto";
 import { createDefaultResumeView, createDemoFactBase } from "@better-me/core";
 
 let cobeUpdates: Array<Record<string, unknown>> = [];
-let localRuntimeState = {
+const localRuntimeState = {
   selectedRuntime: { id: "codex", name: "Codex CLI", version: "0.1.0", available: true },
   selectedRuntimeId: "codex",
   ready: true,
@@ -422,6 +422,7 @@ test("DesktopSourcesSettings catches rejected policy/delete mutations into error
   sourcesClient.listLibrary = async () => [
     {
       id: "lib-1",
+      ownerId: "owner-1",
       label: "Private Repo",
       url: "https://github.com/user/private-repo",
       provider: "github",
@@ -436,6 +437,7 @@ test("DesktopSourcesSettings catches rejected policy/delete mutations into error
   sourcesClient.listCredentials = async () => [
     {
       id: "cred-1",
+      ownerId: "owner-1",
       label: "GH PAT",
       platform: "github",
       instanceOrigin: "https://github.com",
@@ -449,12 +451,13 @@ test("DesktopSourcesSettings catches rejected policy/delete mutations into error
   sourcesClient.listInstances = async () => [
     {
       id: "inst-1",
+      ownerId: "owner-1",
       label: "Corp GitLab",
       provider: "gitlab",
       origin: "https://gitlab.corp.internal:8443",
       protocol: "https:",
       hostname: "gitlab.corp.internal",
-      port: "8443",
+      port: 8443,
       createdAt: "2026-11-26T00:00:00Z",
     },
   ];
@@ -614,12 +617,12 @@ test("App.tsx undo/redo guards editable & dialog/sidebar targets, includes all m
   const plainCanvasBtn = dom.document.createElement("button");
   dom.document.body.append(textarea, input, sidebar, dialog, settingsWin, plainCanvasBtn);
 
-  assert.equal(isEditableOrOverlayShortcutTarget(textarea), true);
-  assert.equal(isEditableOrOverlayShortcutTarget(input), true);
-  assert.equal(isEditableOrOverlayShortcutTarget(sidebarBtn), true);
-  assert.equal(isEditableOrOverlayShortcutTarget(dialogBtn), true);
-  assert.equal(isEditableOrOverlayShortcutTarget(settingsBtn), true);
-  assert.equal(isEditableOrOverlayShortcutTarget(plainCanvasBtn), false);
+  assert.equal(isEditableOrOverlayShortcutTarget(textarea as unknown as EventTarget), true);
+  assert.equal(isEditableOrOverlayShortcutTarget(input as unknown as EventTarget), true);
+  assert.equal(isEditableOrOverlayShortcutTarget(sidebarBtn as unknown as EventTarget), true);
+  assert.equal(isEditableOrOverlayShortcutTarget(dialogBtn as unknown as EventTarget), true);
+  assert.equal(isEditableOrOverlayShortcutTarget(settingsBtn as unknown as EventTarget), true);
+  assert.equal(isEditableOrOverlayShortcutTarget(plainCanvasBtn as unknown as EventTarget), false);
 
   // Verify AtlasWorkspace reads/writes better-me:atlas-anchor:v1 via privateStorage (isolated per BetterMe account)
   const atlasSource = await readFile(new URL("../src/components/AtlasWorkspace.tsx", import.meta.url), "utf8");

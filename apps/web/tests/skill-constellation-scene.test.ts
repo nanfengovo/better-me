@@ -66,6 +66,6 @@ test("an overlay attached after cancellation is removed without destroying the s
   scene.dataSources.add = dataSource => new Promise(resolve => { attach = async () => { resolve(await originalAdd(dataSource)); }; });
   const operation = createSkillConstellationScene(scene.host as unknown as HTMLElement, model, { status() {}, pick() {}, inspectBadge() {} },
     { signal: abort.signal, isCurrent: () => true, sharedViewer: scene.viewer });
-  abort.abort(); assert.ok(attach); await attach(); await assert.rejects(operation, /取消|授权版本/);
+  abort.abort(); assert.ok(attach); await attach(); await assert.rejects(Promise.resolve(operation), /取消|授权版本/);
   assert.equal(scene.dataSources.length, 0); assert.equal(scene.counts().destroys, 0);
 });

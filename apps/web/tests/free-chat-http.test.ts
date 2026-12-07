@@ -25,6 +25,6 @@ test("production Web client and real authenticated HTTP kernel complete two imag
     const second=await client.send({workspaceKey:"advisor:isolated-http",messages:[user,{...first,meta:undefined},{id:"web-u2",role:"user",content:"继续，不编造。"}],runtime});
     assert.equal(first.meta?.taskId,second.meta?.taskId);const task=await client.get(second.meta!.taskId!);assert.equal(task.usage.modelCalls,2);assert.equal(task.turn,2);assert.equal(task.conversation.messages.length,4);assert.equal(calls,2);assert.equal(adapterBuilds,1,"both authenticated turns use the same owner runtime adapter");
     assert.ok(wire.every(row=>row.path.startsWith("/api/v1/agent/tasks")));assert.equal(wire.filter(row=>row.path==="/api/v1/agent/tasks"&&row.method==="POST").length,1);
-    await client.send({workspaceKey:"advisor:isolated-http",messages:[user,first,{id:"web-u2",role:"user",content:"继续，不编造。"}],runtime});assert.equal(calls,2,"same message reconnect is read-only");
+    await client.send({workspaceKey:"advisor:isolated-http",messages:[user,first as Parameters<typeof client.send>[0]["messages"][number],{id:"web-u2",role:"user",content:"继续，不编造。"}],runtime});assert.equal(calls,2,"same message reconnect is read-only");
   }finally{activatePrincipal(undefined);if(server){const current=server;await new Promise<void>(resolve=>current.close(()=>resolve()));}await rm(directory,{recursive:true,force:true});}
 });

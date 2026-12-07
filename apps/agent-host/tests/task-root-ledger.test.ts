@@ -35,13 +35,13 @@ test("Host close while start is awaiting access confirmation cannot publish or d
 });
 
 test("a failed stop export during Host close releases the runtime and owner writer for recovery",async t=>{
-  const directory=await mkdtemp(path.join(os.tmpdir(),"betterme-close-export-fault-"));const kernel=new AgentTaskKernel({ownerId:"synthetic-owner",directory});let reopened:AgentTaskKernel|undefined;
+  const directory=await mkdtemp(path.join(os.tmpdir(),"betterme-close-export-fault-"));const kernel=new AgentTaskKernel({ownerId:"synthetic-owner",directory});const holder:{reopened?:AgentTaskKernel}={};
   let releases=0;const dispatched=Promise.withResolvers<void>(),finish=Promise.withResolvers<string>();
-  t.after(async()=>{finish.resolve(reply());await kernel.close().catch(()=>{});await reopened?.close();await rm(directory,{recursive:true,force:true});});
+  t.after(async()=>{finish.resolve(reply());await kernel.close().catch(()=>{});await holder.reopened?.close();await rm(directory,{recursive:true,force:true});});
   const task=await kernel.createTask(input("close-export-fault"),access);await kernel.run(task.id,"start",command(task),{runtimeFingerprint:"close-fault-runtime",reasoner:async()=>{dispatched.resolve();return finish.promise;},release:()=>{releases++;}},access);await dispatched.promise;
   const file=path.join(directory,task.id+".json"),rename=fs.rename,fault=t.mock.method(fs,"rename",(async(from:string,to:string)=>{if(to===file)throw Error("fixture_close_export_failed");return rename(from,to);}) as typeof fs.rename);
   try{await assert.rejects(kernel.close(),/fixture_close_export_failed/);}finally{fault.mock.restore();}
-  assert.equal(releases,1);reopened=new AgentTaskKernel({ownerId:"synthetic-owner",directory});
+  assert.equal(releases,1);const reopened=holder.reopened=new AgentTaskKernel({ownerId:"synthetic-owner",directory});
   const recovered=await reopened.readTask(task.id);assert.equal(recovered.status,"interrupted");assert.equal(recovered.usage.modelCalls,1);assert.equal(recovered.rootLedger?.usage.modelCalls,1);finish.resolve(reply());
   await delay(15);assert.equal((await reopened.readTask(task.id)).status,"interrupted");assert.equal(releases,1);
 });

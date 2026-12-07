@@ -71,7 +71,7 @@ function mockPointerCapture(element: HTMLElement) {
 }
 async function mount() {
   function Harness() {
-    const [page, setPage] = React.useState<"resume" | "agent" | "opportunities" | "resources" | "atlas" | "autopilot">("resume");
+    const [page, setPage] = React.useState<import("../src/components/desktop/desktop-app-registry").DesktopPage>("resume");
     const [draft, setDraft] = React.useState("合成草稿");
     React.useLayoutEffect(() => {
       const stage = dom.document.querySelector<HTMLElement>(".os-stage")!;
@@ -184,11 +184,11 @@ test("synthetic resize events detach maximized Agent geometry without losing its
 test("task links open one settings window at the requested section without altering the editor", async () => {
   await mount();
   const editor = dom.document.querySelector('textarea');
-  await flush(() => dom.dispatchEvent(new dom.CustomEvent('betterme:open-settings', { detail: 'research' })));
+  await flush(() => dom.dispatchEvent(new dom.CustomEvent('betterme:open-settings', { detail: 'research' as unknown as object })));
   assert.equal(dom.document.querySelector('.os-settings-window')?.getAttribute('data-hidden'), 'false');
   assert.equal(dom.document.querySelector('.os-settings-content h1')?.textContent, '联网与外部协作');
   await click('外观');
-  await flush(() => dom.dispatchEvent(new dom.CustomEvent('betterme:open-settings', { detail: 'research' })));
+  await flush(() => dom.dispatchEvent(new dom.CustomEvent('betterme:open-settings', { detail: 'research' as unknown as object })));
   assert.equal(dom.document.querySelector('.os-settings-content h1')?.textContent, '联网与外部协作');
   assert.equal(dom.document.querySelectorAll('.os-settings-window').length, 1);
   assert.equal(dom.document.querySelector('textarea'), editor);
@@ -687,4 +687,29 @@ test("autopilot studio Dock item navigates to autopilot and pinned micro-apps op
   const iframe = dom.document.querySelector<HTMLIFrameElement>('[data-testid="sandboxed-microapp-iframe"]');
   assert.ok(iframe, "Expected sandboxed iframe to render");
   assert.equal(iframe!.getAttribute("sandbox"), "allow-scripts", "Iframe must not have allow-same-origin");
+});
+
+test("window toolbar raises stacking context via data-popover-open when snap or opacity popovers open", async () => {
+  const fs = await import("node:fs");
+  const desktopCss = fs.readFileSync(new URL("../src/components/desktop/desktop.css", import.meta.url), "utf8");
+  const baseZ = Number(desktopCss.match(/\.os-window-toolbar\{[^}]*z-index:(\d+)/)?.[1] ?? "0");
+  const openZ = Number(desktopCss.match(/\.os-window-toolbar\[data-popover-open="true"\]\{[^}]*z-index:(\d+)/)?.[1] ?? "0");
+  assert.ok(baseZ >= 60, `expected .os-window-toolbar baseline z-index >= 60 above studio-document-bar (40), got ${baseZ}`);
+  assert.ok(openZ >= 120, `expected open toolbar popover z-index >= 120, got ${openZ}`);
+
+  await mount();
+  const toolbar = dom.document.querySelector<HTMLElement>(".os-business-window > .os-window-toolbar")!;
+  assert.equal(toolbar.getAttribute("data-popover-open"), null);
+
+  await click("分屏布局");
+  assert.ok(toolbar.querySelector(".os-snap-menu-popover"), "snap popover mounts on click");
+  assert.equal(toolbar.getAttribute("data-popover-open"), "true");
+
+  await click("窗口透明度");
+  assert.ok(toolbar.querySelector(".os-window-opacity-popover"), "opacity popover mounts on click");
+  assert.equal(toolbar.getAttribute("data-popover-open"), "true");
+
+  await flush(() => dom.window.dispatchEvent(new dom.KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+  await act(async () => { await delay(180); });
+  assert.equal(toolbar.getAttribute("data-popover-open"), null);
 });

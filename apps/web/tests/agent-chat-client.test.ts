@@ -5,7 +5,7 @@ import {sendAgentChat} from "../src/services/agent-client";
 import {createFreeChatTaskClient,FreeChatTaskError} from "../src/services/free-chat-task-client";
 import {activatePrincipal,IdentityBoundaryError} from "../src/lib/identity";
 import {chatHost,chatOwner} from "./fixtures/free-chat-host";
-const config={provider:"ollama" as const,model:"synthetic",baseUrl:"http://127.0.0.1:1/v1",apiKey:"SYNTHETIC-NEVER-A-REAL-KEY"};
+const config={provider:"ollama" as const,model:"synthetic",baseUrl:"http://127.0.0.1:1/v1",apiKey:"SYNTHETIC-NEVER-A-REAL-KEY",temperature:0};
 const user={id:"u1",role:"user" as const,content:"只参与测试，不负责上线。"};
 const answer=(content="请保留实际职责，缺少结果时先问。")=>JSON.stringify({kind:"reply",content});
 afterEach(()=>{mock.restoreAll();activatePrincipal(undefined);});
@@ -60,7 +60,7 @@ test("observer cancellation does not cancel execution; explicit pause fences lat
 });
 test("unavailable, malformed or foreign task responses never trigger a browser provider",async t=>{
   activatePrincipal(chatOwner);let calls=0;
-  t.mock.method(globalThis,"fetch",async url=>{calls++;assert.match(String(url),/\/api\/v1\/agent\/tasks$/);throw new TypeError("Failed to fetch");});
+  t.mock.method(globalThis,"fetch",async (url:Parameters<typeof fetch>[0])=>{calls++;assert.match(String(url),/\/api\/v1\/agent\/tasks$/);throw new TypeError("Failed to fetch");});
   await assert.rejects(sendAgentChat({messages:[user],llmConfig:config}),e=>e instanceof FreeChatTaskError&&e.code==="outcome_unknown");assert.equal(calls,1);
   t.mock.method(globalThis,"fetch",async()=>Response.json({reply:null}));
   await assert.rejects(sendAgentChat({messages:[user],llmConfig:config}),e=>e instanceof FreeChatTaskError&&e.code==="invalid_response");

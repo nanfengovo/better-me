@@ -88,7 +88,7 @@ async function click(label: string, init?: { shiftKey?: boolean }) {
 
 async function mountShell(initialPreferences?: Record<string, unknown>) {
   function Harness() {
-    const [page, setPage] = React.useState<"resume" | "agent" | "opportunities" | "resources" | "atlas" | "autopilot">("resume");
+    const [page, setPage] = React.useState<import("../src/components/desktop/desktop-app-registry").DesktopPage>("resume");
     const [draft, setDraft] = React.useState("合成草稿");
     React.useLayoutEffect(() => {
       const stage = dom.document.querySelector<HTMLElement>(".os-stage")!;

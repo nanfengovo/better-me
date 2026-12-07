@@ -20,7 +20,7 @@ export const fixtureSchema = z.object({
   && c.expectedFacts.every(f => c.sources.some(s => s.id === f.sourceId && s.text.includes(f.quote))));
 export const profileSchema = z.object({
   prompts: z.array(z.object({ id: text, system: text }).strict()).min(1),
-  agents: z.array(z.object({ id: z.enum(["bm25-v1", "hybrid-tfidf-v2"]), topK: z.number().int().positive().max(40) }).strict()).min(1),
+  agents: z.array(z.object({ id: z.enum(["bm25-v1", "hybrid-tfidf-v2", "bilingual-tfidf-v3"]), topK: z.number().int().positive().max(40) }).strict()).min(1),
 }).strict().refine(p => [p.prompts, p.agents].every(items => new Set(items.map(i => i.id)).size === items.length));
 
 export const sha = value => digest(JSON.stringify(value));

@@ -173,3 +173,21 @@ test("resume-derived conversation remains archived but cannot be resent after re
   assert.equal(agent.reusableCompanionHistory(false, true).length, 2);
   assert.equal(agent.getSnapshot().data.messages.filter(message => message.origin === "companion").length, 2);
 });
+test("failed companion turns never poison reusableCompanionHistory, and archiveCompanionHistory starts clean without erasing history", async () => {
+  const { agent } = await setup();
+  await agent.run(descriptor, async () => "第一轮正常回复", text => text);
+  assert.equal(agent.reusableCompanionHistory().length, 2);
+  await assert.rejects(
+    agent.run({ ...descriptor, input: "失败的一轮提问" }, async () => { throw new Error("synthetic network failure"); }, text => text),
+    /synthetic network failure/,
+  );
+  // Failed turn stays in raw audit log, but is excluded from reusableCompanionHistory so it cannot desync server tasks.
+  assert.equal(agent.getSnapshot().data.messages.filter(m => m.origin === "companion").length, 3);
+  assert.equal(agent.reusableCompanionHistory().length, 2);
+  assert.equal(agent.reusableCompanionHistory().some(m => m.text === "失败的一轮提问"), false);
+  // Explicit archive starts a fresh conversation without deleting prior messages.
+  agent.archiveCompanionHistory();
+  await agent.flush();
+  assert.equal(agent.reusableCompanionHistory().length, 0);
+  assert.equal(agent.getSnapshot().data.messages.filter(m => m.origin === "companion").length, 3);
+});

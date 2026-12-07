@@ -242,3 +242,95 @@ test("telemetry route prefixes resolve cloud API rates while explicit ollama pre
   });
   assert.deepEqual(unknownPrefixed.failedProviders, ["openai"]);
 });
+
+test("Antigravity effort suffixes strip cleanly and Gemini 4 / Orchestrator classify as plan", () => {
+  for (const [label, expectedId, expectedInput] of [
+    ["Antigravity · claude-opus-5-5-high", "claude-opus-5-5", 5],
+    ["Antigravity · claude-opus-5-5-low", "claude-opus-5-5", 5],
+    ["Antigravity · claude-sonnet-5-5-medium", "claude-sonnet-5-5", 3],
+  ]) {
+    assert.equal(lookupModelPrice(label)?.id, expectedId, label);
+    const estimate = estimateModelCost({ label, kind: "native", inputTokens: 1_000_000, outputTokens: 0 });
+    assert.equal(estimate.billingMode, "plan-equivalent", label);
+    assert.equal(estimate.normalizedModel, expectedId, label);
+    assert.equal(estimate.costUsd, expectedInput, label);
+  }
+
+  for (const [label, normalizedModel] of [
+    ["Antigravity · gemini-4-neon-high", "gemini-4-neon"],
+    ["Antigravity · gemini-4-neon-xhigh", "gemini-4-neon"],
+    ["Antigravity · gemini-4-carbon-medium", "gemini-4-carbon"],
+    ["Antigravity · gemini-4-hydrogen-low", "gemini-4-hydrogen"],
+    ["Antigravity · gemini-pro-orchestrator-neon", "gemini-pro-orchestrator-neon"],
+    ["Antigravity · gemini-pro-orchestrator", "gemini-pro-orchestrator"],
+  ]) {
+    const estimate = estimateModelCost({ label, kind: "native", metered: true, inputTokens: 100_000, outputTokens: 1_000 });
+    assert.equal(estimate.billingMode, "plan", label);
+    assert.equal(estimate.costUsd, null, label);
+    assert.equal(estimate.normalizedModel, normalizedModel, label);
+  }
+
+  const failedGemini = { provider: "gemini", sourceUrl: "https://ai.google.dev", status: "failed", modelsParsed: 0 };
+  const summary = summarizeUsageCost(
+    [
+      { label: "Antigravity · gemini-4-neon-high", kind: "native", metered: true, inputTokens: 50_000, outputTokens: 500 },
+      { label: "Antigravity · claude-sonnet-5-5-high", kind: "native", metered: true, inputTokens: 1_000_000, outputTokens: 0 },
+    ],
+    undefined,
+    { rates: [], sources: { gemini: failedGemini } },
+  );
+  assert.equal(summary.planEquivalentUsd, 3);
+  assert.equal(summary.pricedModelCount, 1);
+  assert.equal(summary.unpricedMeteredCount, 1);
+  assert.deepEqual(summary.failedProviders, []);
+});
+
+test("multi-account Antigravity and Native CLI slot labels resolve to plan or reference pricing without regressions", () => {
+  for (const [label, expectedNormalized] of [
+    ["Antigravity (副号) · gemini-4-neon-high", "gemini-4-neon"],
+    ["Antigravity (agy_sub01) · gemini-4-carbon-medium", "gemini-4-carbon"],
+    ["Antigravity (Work) · gemini-pro-orchestrator-neon", "gemini-pro-orchestrator-neon"],
+    ["antigravity:agy_1234 · gemini-4-neon-xhigh", "gemini-4-neon"],
+  ]) {
+    const estimate = estimateModelCost({ label, kind: "native", metered: true, inputTokens: 100_000, outputTokens: 2_000 });
+    assert.equal(estimate.billingMode, "plan", label);
+    assert.equal(estimate.costUsd, null, label);
+    assert.equal(estimate.normalizedModel, expectedNormalized, label);
+  }
+
+  for (const [label, expectedId, expectedInput] of [
+    ["Antigravity (副号) · claude-opus-5-5-high", "claude-opus-5-5", 5],
+    ["claude-code@acct_1234 · opus", "claude-opus-5-5", 5],
+    ["claude-code@acct_1234 · opus-high", "claude-opus-5-5", 5],
+    ["Claude Code · sonnet", "claude-sonnet-5-5", 3],
+    ["Claude Code (工作号) · haiku-medium", "claude-haiku-5-5", 1],
+    ["codex@acct_1234 · o3", "o3", 2],
+    ["codex@acct_1234 · gpt-5.4-high", "gpt-5.4", 2.5],
+    ["codex@acct_1234 · o4-mini-medium", "o4-mini", 1.1],
+    ["gemini-cli@acct_1234 · gemini-2.5-pro-high", "gemini-2.5-pro", 1.25],
+    ["gemini-cli@acct_1234 · gemini-2.5-flash-medium", "gemini-2.5-flash", 0.3],
+  ]) {
+    assert.equal(lookupModelPrice(label)?.id, expectedId, label);
+    const estimate = estimateModelCost({ label, kind: "native", metered: true, inputTokens: 1_000_000, outputTokens: 0 });
+    assert.equal(estimate.billingMode, "plan-equivalent", label);
+    assert.equal(estimate.matchedModelId, expectedId, label);
+    assert.equal(estimate.costUsd, expectedInput, label);
+  }
+
+  const failedGemini = { provider: "gemini", sourceUrl: "https://ai.google.dev", status: "failed", modelsParsed: 0 };
+  const summary = summarizeUsageCost(
+    [
+      { label: "Antigravity (副号) · gemini-4-neon-high", kind: "native", metered: true, inputTokens: 80_000, outputTokens: 1_000 },
+      { label: "claude-code@acct_1234 · opus", kind: "native", metered: true, inputTokens: 1_000_000, outputTokens: 0 },
+      { label: "Claude Code · sonnet", kind: "native", metered: true, inputTokens: 1_000_000, outputTokens: 0 },
+      { label: "codex@acct_1234 · o3", kind: "native", metered: true, inputTokens: 1_000_000, outputTokens: 0 },
+    ],
+    undefined,
+    { rates: [], sources: { gemini: failedGemini } },
+  );
+  assert.equal(summary.planEquivalentUsd, 10);
+  assert.equal(summary.pricedModelCount, 3);
+  assert.equal(summary.unpricedMeteredCount, 1);
+  assert.equal(summary.hasFamilyFallback, false);
+  assert.deepEqual(summary.failedProviders, []);
+});

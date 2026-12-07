@@ -235,7 +235,7 @@ test("actual screenshot button keeps original bytes, pauses, restores originals 
   await flush(()=>root!.unmount());root=createRoot(dom.document.getElementById("fixture")! as unknown as Element);await render();await click("截图识别");
   await click("读取上次截图任务与原图（不重新识别）");await waitUntil(()=>text().includes("恢复原截图任务")&&!button("读取上次截图任务与原图（不重新识别）").disabled);
   const section=dom.document.querySelector('section[aria-label="截图任务记录"]');assert.ok(section);
-  const grant=section.querySelector('input[type="checkbox"]');assert.ok(grant instanceof dom.HTMLInputElement);assert.equal(grant.checked,false);assert.equal(button("恢复原截图任务").disabled,true);
+  const grant=section.querySelector<HTMLInputElement>('input[type="checkbox"]')!;assert.ok((grant as unknown) instanceof dom.HTMLInputElement);assert.equal(grant.checked,false);assert.equal(button("恢复原截图任务").disabled,true);
   assert.equal(dom.document.querySelector('img[alt="岗位截图 1"]')?.getAttribute("src"),original.dataUrl);assert.equal(calls.length,1);assert.equal(wire.filter(row=>row.method==="POST").length,posts);
   await flush(()=>grant.click());await click("恢复原截图任务");await waitUntil(()=>!!dom.document.getElementById("jd-extracted"));
   assert.equal(calls.length,2);const candidate=dom.document.getElementById("jd-extracted");assert.ok(candidate instanceof dom.HTMLTextAreaElement);assert.equal(candidate.value,ocrText);assert.equal(jdField().value,jdText);assert.equal(saved.length,0);

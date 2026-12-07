@@ -79,41 +79,53 @@ test("formatCardPlatform identifies platforms correctly", () => {
   );
 });
 
-test("formatCardPublication calculates days ago and dates over 3 months", () => {
-  const now = Date.now();
-  const threeDaysAgo = new Date(now - 3 * 86400000).toISOString();
-  const mockPub = (publishedAt: string) => [
-    {
-      listingId: "listing-1",
-      sourceId: "src-1",
-      label: "51Job",
-      badge: { foreground: "#000", background: "#fff", border: "#ccc", id: "1", matchedBy: "sourceId" as const },
-      publication: {
-        label: "3天前",
-        status: "recent" as const,
-        precision: "instant" as const,
-        colors: { foreground: "#000", background: "#fff", border: "#ccc" },
-        timeZone: "Asia/Shanghai",
-        publishedAt,
+test("formatCardPublication calculates days ago and dates over 3 months", (t) => {
+  const fixedNow = Date.parse("2026-10-15T12:00:00.000Z");
+  t.mock.timers.enable({ apis: ["Date"], now: fixedNow });
+  try {
+    const now = Date.now();
+    const threeDaysAgo = new Date(now - 3 * 86400000).toISOString();
+    const mockPub = (publishedAt: string) => [
+      {
+        listingId: "listing-1",
+        sourceId: "src-1",
+        label: "51Job",
+        badge: { foreground: "#000", background: "#fff", border: "#ccc", id: "1", matchedBy: "sourceId" as const },
+        publication: {
+          label: "3天前",
+          status: "recent" as const,
+          precision: "instant" as const,
+          colors: { foreground: "#000", background: "#fff", border: "#ccc" },
+          timeZone: "Asia/Shanghai",
+          publishedAt,
+        },
       },
-    },
-  ];
+    ];
 
-  const item = createMockItem();
+    const item = createMockItem();
 
-  // 3 days ago
-  const res3Days = formatCardPublication(item, mockPub(threeDaysAgo));
-  assert.equal(res3Days.label, "3天前");
+    // 3 days ago
+    const res3Days = formatCardPublication(item, mockPub(threeDaysAgo));
+    assert.equal(res3Days.label, "3天前");
 
-  // Today
-  const todayIso = new Date().toISOString();
-  const resToday = formatCardPublication(item, mockPub(todayIso));
-  assert.equal(resToday.label, "今天");
+    // Today
+    const todayIso = new Date().toISOString();
+    const resToday = formatCardPublication(item, mockPub(todayIso));
+    assert.equal(resToday.label, "今天");
 
-  // 120 days ago (>90 days -> must show publication date YYYY-MM-DD)
-  const d120DaysAgo = new Date(now - 120 * 86400000);
-  const res120Days = formatCardPublication(item, mockPub(d120DaysAgo.toISOString()));
-  assert.equal(res120Days.label, d120DaysAgo.toISOString().slice(0, 10));
+    // 120 days ago (>90 days -> must show publication date YYYY-MM-DD in Asia/Shanghai / UTC-consistent date)
+    const d120DaysAgo = new Date(now - 120 * 86400000);
+    const shanghaiDate = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Asia/Shanghai",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(d120DaysAgo);
+    const res120Days = formatCardPublication(item, mockPub(d120DaysAgo.toISOString()));
+    assert.equal(res120Days.label, shanghaiDate);
+  } finally {
+    t.mock.timers.reset();
+  }
 });
 
 test("formatCardDistance handles coordinates, missing coordinates and missing anchor", () => {

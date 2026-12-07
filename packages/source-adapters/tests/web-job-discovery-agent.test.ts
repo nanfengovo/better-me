@@ -43,7 +43,13 @@ test("successive searches discover unrelated, previously unseen official website
     queries.push(query);
     return { results: [{ url, title: "C# job openings" }], partial: false };
   } };
-  const execution = { context: context(), transport, detailTransport: transport, searchProvider };
+  const execution = {
+    context: context(),
+    transport,
+    detailTransport: transport,
+    searchProvider,
+    allowedDiscoveryHosts: ["careers.northstar-example.com", "careers.orbit-example.com"],
+  };
   const first = await expandWebJobDiscovery(input, state, execution);
   assert.equal(first.candidates[0]?.company, companies[0]);
   assert.equal(first.candidates[0]?.availability, "open");
@@ -83,7 +89,7 @@ test("public role index leads reach an unknown Workday tenant and only open offi
     if (!text) throw new Error("unexpected URL");
     return { url, text, status: 200, headers: { "content-type": url === api ? "application/json" : url === manifest ? "application/xml" : "text/html" } };
   } };
-  const result = await expandWebJobDiscovery(input, createWebJobDiscoveryState(input, seed), { context: context(), transport, detailTransport: transport });
+  const result = await expandWebJobDiscovery(input, createWebJobDiscoveryState(input, seed), { context: context(), transport, detailTransport: transport, allowedDiscoveryHosts: ["jobseveryhour.com"] });
   assert.equal(result.candidates.length, 1);
   assert.equal(result.candidates[0]?.url, job);
   assert.equal(result.candidates[0]?.sourceProposal?.entryUrl, manifest);
@@ -91,7 +97,7 @@ test("public role index leads reach an unknown Workday tenant and only open offi
   const closed = JSON.parse(pages.get(api)!);
   closed.jobPostingInfo.canApply = false;
   pages.set(api, JSON.stringify(closed));
-  const again = await expandWebJobDiscovery(input, createWebJobDiscoveryState(input, seed), { context: context(), transport, detailTransport: transport });
+  const again = await expandWebJobDiscovery(input, createWebJobDiscoveryState(input, seed), { context: context(), transport, detailTransport: transport, allowedDiscoveryHosts: ["jobseveryhour.com"] });
   assert.equal(again.candidates.length, 0);
   assert.deepEqual(again.closures, [{ url: job, evidenceUrl: api, observedAt, reason: "applications-disabled",
     workday: { tenant: "futurelabs", site: "External", nativeJobId: "1" } }]);
@@ -138,6 +144,7 @@ test("queue checkpoint preserves a 503 Retry-After across restart and reports su
   const state = createWebJobDiscoveryState({ ...input, region: undefined }, seed);
   const execution = {
     context: context(), transport, detailTransport: transport, webDiscoveryNow: () => clock,
+    allowedDiscoveryHosts: ["careers.recovery-example.org"],
     searchProvider: { async search({ query }: { query: string }) {
       queried.push(query);
       return { results: [job, sibling].map(url => ({ url, title: "C# Software Engineer" })), partial: false };
@@ -181,7 +188,7 @@ test("per-request retry is bounded and a verification wall blocks sibling reads 
     if (!verified) return { url, status: 200, headers: {}, text: "<title>Just a moment...</title><h1>Verify you are human</h1>" };
     return { url, status: 429, headers: { "retry-after": "90" }, text: "Wait" };
   } };
-  const execution = { context: context(), transport, detailTransport: transport, webDiscoveryNow: () => clock };
+  const execution = { context: context(), transport, detailTransport: transport, webDiscoveryNow: () => clock, allowedDiscoveryHosts: ["careers.verification-example.org"] };
   const criteria = { ...input, region: undefined };
   const blocked = await expandWebJobDiscovery(criteria, state, execution);
   assert.equal(blocked.crawl?.status, "blocked");
@@ -221,6 +228,7 @@ test("search retry reuses the frozen request, and a verified newer JD for a know
     return { url, status: 200, headers: {}, text: fixturePage(url, prior.company!) };
   } };
   const execution = { context: context(), transport, detailTransport: transport, webDiscoveryNow: () => clock,
+    allowedDiscoveryHosts: ["careers.search-recovery-example.org"],
     searchProvider: { async search({ query, page }: { query: string; page?: number }) {
       captured.push(query + "#" + page);
       if (captured.length === 1) throw new SourceTransportError("rate-limited", 429, 100);
@@ -257,7 +265,7 @@ test("Workday temporary failure and identity mismatch preserve the prior known p
       jobReqId: "2", jobPostingSiteId: "External", externalUrl: url.replace("Engineer_1", "Engineer_2"), posted: false,
     } }) };
   } };
-  const execution = { context: context(), transport, detailTransport: transport, webDiscoveryNow: () => clock };
+  const execution = { context: context(), transport, detailTransport: transport, webDiscoveryNow: () => clock, allowedDiscoveryHosts: ["careers.verification-example.org"] };
   const temporary = await expandWebJobDiscovery(criteria, state, execution);
   assert.equal(temporary.closures, undefined);
   assert.equal(temporary.crawl?.nextRetryAt, clock + 30_000);
@@ -269,4 +277,22 @@ test("Workday temporary failure and identity mismatch preserve the prior known p
   assert.equal(state.requestFailures?.[0]?.errorCode, "identity-mismatch");
   assert.equal(state.knownJobs.get(url)?.availability, "open");
   assert.equal(calls, 2);
+});
+
+test("A6: arbitrary unapproved third-party hosts are rejected with unsafe-endpoint before hitting transport", async () => {
+  let called = 0;
+  const transport: SourceTransport = {
+    async request({ url }) {
+      called++;
+      return { url, status: 200, headers: {}, text: fixturePage(url, "Rogue Corp") };
+    },
+  };
+  const rogueUrl = "https://unreviewed-thirdparty.example.com/jobs/role-1";
+  const state = createWebJobDiscoveryState({ ...input, region: undefined }, {
+    ...seed,
+    candidates: [{ url: rogueUrl, title: "C# Engineer", verification: "unverified-lead", matchedSkills: [], travel: "unknown", availability: "unknown" }],
+  });
+  await expandWebJobDiscovery({ ...input, region: undefined }, state, { context: context(), transport, detailTransport: transport });
+  assert.equal(called, 0, "unapproved third-party host must never reach transport");
+  assert.equal(state.requestFailures?.[0]?.errorCode, "unsafe-endpoint");
 });

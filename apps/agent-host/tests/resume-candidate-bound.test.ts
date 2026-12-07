@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import { FreeChatTaskCreateSchema, careerRuntimeBinding } from "@better-me/agent-contracts";
+import { FreeChatTaskCreateSchema, FreeChatTaskSchema, careerRuntimeBinding } from "@better-me/agent-contracts";
 import { createCareerTaskRuntimeResolver } from "../src/tasks/runtime.js";
 import type { NativeAccountTools } from "../src/native-tools/service.js";
 import type { AgentRouting } from "../src/routing/service.js";
@@ -45,7 +45,7 @@ test("bound candidate selects exact authorized handles instead of inventing grou
         assert.equal(schema.safeParse({ ...candidate, bullets: [{ ...candidate.bullets[0], evidenceIds: ["e-1", "e-2"] }] }).success, false);
         return { text: calls === 1 ? JSON.stringify({ ...candidate, bullets: [{ ...candidate.bullets[0], evidenceIds: ["made-up"] }] }) : raw, finishReason: "stop" };
       } }, access);
-    for (let i = 0; i < 400; i++) { task = await kernel.readTask(task.id); if (task.status !== "running") break; await delay(5); }
+    for (let i = 0; i < 400; i++) { task = FreeChatTaskSchema.parse(await kernel.readTask(task.id)); if (task.status !== "running") break; await delay(5); }
     assert.equal(task.status, "awaiting_answer", task.error); assert.equal(task.usage.modelCalls, 2); assert.equal(calls, 2);
     if (task.kind !== "free_chat") throw Error("wrong task kind"); assert.equal(task.reply?.content, raw);
     const canonical = candidateContracts.materializeResumeCandidate(material, JSON.parse(raw));
@@ -77,10 +77,10 @@ test("bound source rejects missing/changed/duplicate bindings, evidence hashes a
 });
 
 test("bound schema passes unchanged through configured and native adapters, with per-request source and no hidden retry", async t => {
-  const rt = { kind: "model" as const, modelSettings: { provider: "ollama" as const, model: "synthetic-bound", baseUrl: "http://127.0.0.1:1/v1" } };
+  const rt = { kind: "model" as const, modelSettings: { provider: "ollama" as const, model: "synthetic-bound", baseUrl: "http://127.0.0.1:1/v1", apiKey: "ollama-key" } };
   const prompt = " \r\n完整授权文本😀。".repeat(4000) + "FULL-END  ", raw = " \r\n" + JSON.stringify(candidate) + " \r\n";
   let calls = 0;
-  t.mock.method(globalThis, "fetch", async (_url, init) => {
+  t.mock.method(globalThis, "fetch", async (_url: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
     calls++; const body = JSON.parse(String(init?.body)), format = body.response_format.json_schema;
     assert.equal(format.name, "agent_resume_candidate_bound"); assert.equal(format.strict, true);
     assert.equal(format.schema.properties.groups, undefined); assert.equal(body.messages[1].content, prompt);

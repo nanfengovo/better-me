@@ -13,7 +13,7 @@ const directory = await realpath(requested ?? await mkdtemp(path.join(os.tmpdir(
 const server = createAgentServer({ port: 5279, host: "127.0.0.1", allowedOrigins: ["http://127.0.0.1:5273"], authToken: "better-me-agent-token",
   checkpointer: createCheckpointer(path.join(directory, "checkpoints.sqlite")), identityDirectory: path.join(directory, "accounts"),
   runsDirectory: path.join(directory, "runs"), runtimeDefinitions: [], sandboxMode: "required",
-  careerVorkBinary: "/Users/feng/.local/lib/vork/vork",
+  careerVorkBinary: process.env.BETTERME_VORK_BIN ?? "vork",
   careerFinalExportRenderer: careerExportRendererFromEnvironment(),
 });
 server.once("listening", () => console.info(JSON.stringify({ service: "isolated-career-studio", port: 5279, directory, model: "explicit-local-selection-only", cloudConfigured: false })));

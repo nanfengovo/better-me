@@ -440,9 +440,9 @@ test("idle hints stay compact and model/memory settings have one disclosure with
   style.textContent = readFileSync(new URL("../src/components/resume-writing-copilot.css", import.meta.url), "utf8");
   dom.document.head.append(style);
   try {
-    assert.equal(dom.getComputedStyle(shell).getPropertyValue("--writing-agent-track"), "auto");
-    assert.equal(dom.getComputedStyle(shell).gridTemplateRows, "auto auto minmax(0,1fr)", "the idle track must size to content, leaving the flexible track for the resume");
-    assert.notEqual(dom.getComputedStyle(dom.document.querySelector(".writing-agent-pane")!).maxHeight, "none");
+    assert.equal(dom.getComputedStyle(shell as unknown as import("happy-dom").Element).getPropertyValue("--writing-agent-track"), "auto");
+    assert.equal(dom.getComputedStyle(shell as unknown as import("happy-dom").Element).gridTemplateRows, "auto auto minmax(0,1fr)", "the idle track must size to content, leaving the flexible track for the resume");
+    assert.notEqual(dom.getComputedStyle(dom.document.querySelector(".writing-agent-pane")! as unknown as import("happy-dom").Element).maxHeight, "none");
   } finally { style.remove(); }
   await click("一起完善");
   assert.equal(shell.classList.contains("is-agent-idle"), false);

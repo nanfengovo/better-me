@@ -50,7 +50,7 @@ test("atlas/browse serves valid RFC 7932 Brotli suffix-cached responses, falls b
   const app = createJobApplication({ repository, backgroundEnrichment: false });
   const token = "synthetic-round2-browse-perf-token-1234567890";
   const origin = "http://localhost:5173";
-  const server = createJobHttpServer({ registry: app.registry, health: app.health, token, allowedOrigins: [origin], port: 0 });
+  const server = createJobHttpServer({ registry: app.registry, token, allowedOrigins: [origin], port: 0 });
 
   try {
     const seed = syntheticAtlas(48);

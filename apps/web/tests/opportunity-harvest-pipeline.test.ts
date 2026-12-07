@@ -162,6 +162,7 @@ test("OpportunityHarvestPipeline executes chained stages and emits progress even
     keyword: "C#",
     region: "上海",
     enableWebSearch: false,
+    maxPagesPerPlatform: 2,
   });
 
   pipeline.onProgress((p) => {

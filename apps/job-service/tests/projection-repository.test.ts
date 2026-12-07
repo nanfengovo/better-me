@@ -183,8 +183,8 @@ test("duplicate source locations, salaries and remote regions normalize to valid
     const actual = await repo.readSnapshot();
     assert.equal(actual.locations.length, 1);
     assert.equal(actual.compensations.length, 1);
-    assert.equal(actual.listings[0]!.locationIds.length, 1);
-    assert.equal(actual.listings[0]!.compensationIds.length, 1);
+    assert.equal(actual.listings[0]!.locationIds!.length, 1);
+    assert.equal(actual.listings[0]!.compensationIds!.length, 1);
     assert.deepEqual(actual.jobs[0]!.remoteEligibleRegions, ["中国大陆"]);
   });
 });

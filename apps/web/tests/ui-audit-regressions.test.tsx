@@ -109,7 +109,7 @@ test("F08/F22: failed usage is not zero and model bars use the reported total wi
 });
 
 test("F11/F13: fallback ID has one selected card and advanced details retain mounted controls", async () => {
-  const facts = createDemoFactBase(); const view = { ...createDefaultResumeView(), templateId: "legacy-unknown" };
+  const facts = createDemoFactBase(); const view = { ...createDefaultResumeView(facts), templateId: "legacy-unknown" };
   const host = await mount(h(ResumeDesignPanel, { view, factBase: facts, onChange: () => assert.fail("opening does not rewrite settings") }));
   assert.equal(host.querySelectorAll('[data-template-choice][aria-pressed="true"]').length, 1);
   assert.equal(host.querySelector('[data-template-choice][aria-pressed="true"]')!.getAttribute("data-template-choice"), resolveResumeTemplate(view.templateId));

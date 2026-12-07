@@ -42,7 +42,7 @@ async function fixture(count = 2) {
   }
   return { dataset, ids };
 }
-async function withRepository(task: (repo: JobRepository, path: string, fixture: Awaited<ReturnType<typeof fixture>>) => Promise<void>, count = 2) {
+async function withRepository(task: (repo: JobRepository, path: string, fixture: { dataset: AtlasDataset; ids: Array<{ jobId: string; listingId: string; companyId: string; sourceId: string; city: string }> }) => Promise<void>, count = 2) {
   const dir = await mkdtemp(join(tmpdir(), "better-me-reconciliation-test-")); const path = join(dir, "jobs.sqlite");
   const repo = openJobRepository(path, { now: () => AT });
   try { const data = await fixture(count); await repo.importSnapshot(data.dataset, options("seed", 0)); await task(repo, path, data); }
@@ -168,10 +168,10 @@ test("incremental secondary indexes remove merged jobs and reconstruct their exa
     await assertIndexes();
     const merged = await repo.mergeJobs({ targetJobId: a!.jobId, sourceJobId: b!.jobId, reason: "Synthetic secondary-index merge", companyIdentityConfirmed: true }, options("index-merge", 1));
     await assertIndexes();
-    assert.deepEqual((await repo.candidateIds({ search: "TypeScript" })).indexedHits, [a!.jobId, unrelated!.jobId].sort());
+    assert.deepEqual((inspector.prepare("SELECT job_id FROM jobs_fts WHERE jobs_fts MATCH ? ORDER BY job_id").all('"typescript"*') as Array<{ job_id: string }>).map(row => row.job_id), [a!.jobId, unrelated!.jobId].sort());
     await repo.revokeMerge({ decisionId: merged.decision.id, reason: "Synthetic secondary-index split" }, options("index-split", merged.revision));
     await assertIndexes();
-    assert.deepEqual((await repo.candidateIds({ search: "TypeScript" })).indexedHits, data.ids.map(value => value.jobId).sort());
+    assert.deepEqual((inspector.prepare("SELECT job_id FROM jobs_fts WHERE jobs_fts MATCH ? ORDER BY job_id").all('"typescript"*') as Array<{ job_id: string }>).map(row => row.job_id), data.ids.map((value: { jobId: string }) => value.jobId).sort());
   } finally { inspector.close(); }
 }, 3));
 

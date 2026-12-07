@@ -15,7 +15,7 @@ import type { AgentRouting } from "../src/routing/service.js";
 import type { UnderstandingRuntime } from "../src/understanding/http.js";
 
 const ownerId="synthetic-owner", access={session:"fixture",valid:async()=>true};
-const runtime={kind:"model",modelSettings:{provider:"custom",model:"fixture-model",baseUrl:"http://127.0.0.1:1/v1"}} as const satisfies UnderstandingRuntime;
+const runtime={kind:"model",modelSettings:{provider:"custom",model:"fixture-model",baseUrl:"http://127.0.0.1:1/v1",apiKey:"fixture-key"}} as const satisfies UnderstandingRuntime;
 const binding=careerRuntimeBinding(runtime), signal=new AbortController().signal, none=async()=>{};
 const command=(revision:number,limit:number|null)=>({expectedRevision:revision,maxCallsPerDay:limit,consent:true as const});
 const denied=/account_model_budget_exhausted/;
@@ -52,7 +52,7 @@ test("a running career task keeps its account finishing slot across independent 
   }});
   t.after(async()=>{release.resolve();await kernel.close();resolve.close();await account.close();await competing.close();await rm(directory,{recursive:true,force:true});});
   await account.setLimit(command(0,3),access.valid);
-  let task=await kernel.createTask({workspaceKey:"fixture",idempotencyKey:"account-closing-career",objective:"核对材料",job:{title:"测试",company:"虚构",description:"测试"},resume:{id:"r",name:"合成",sourceFingerprint:"v1",fields:[{id:"f",originalText:"参与测试",targetRef:{kind:"profile_headline",locale:"zh"}}]},runtimeBinding:binding,budget:{maxModelCalls:3,maxToolCalls:5,maxActiveMs:60000},consent:true},access);
+  let task=CareerTaskSchema.parse(await kernel.createTask({workspaceKey:"fixture",idempotencyKey:"account-closing-career",objective:"核对材料",job:{title:"测试",company:"虚构",description:"测试"},resume:{id:"r",name:"合成",sourceFingerprint:"v1",fields:[{id:"f",originalText:"参与测试",targetRef:{kind:"profile_headline",locale:"zh"}}]},runtimeBinding:binding,budget:{maxModelCalls:3,maxToolCalls:5,maxActiveMs:60000},consent:true},access));
   await kernel.run(task.id,"start",{expectedRevision:task.revision,sourceFingerprint:task.resume.sourceFingerprint,runtimeBinding:binding,consent:true},await resolve(runtime,access,task,none),access);
   await entered.promise;
   try{await assert.rejects(otherMeter.dispatch("unrelated", "model", signal, async()=>"not dispatched"),denied);}finally{release.resolve();}
@@ -109,7 +109,7 @@ test("closing leases survive facade restart and expire without refunding actual 
 test("one durable account limit is atomic across owners' namespace facades, revisions and restart",async t=>{
   const directory=await mkdtemp(path.join(os.tmpdir(),"betterme-account-dispatch-"));let now=new Date(2026,10,22,12);
   const first=new AccountModelBudget({ownerId,directory,now:()=>now}), second=new AccountModelBudget({ownerId,directory,now:()=>now});
-  let reopened:AccountModelBudget|undefined;t.after(async()=>{await first.close();await second.close();await reopened?.close();await rm(directory,{recursive:true,force:true});});
+  const holder:{reopened?:AccountModelBudget}={};t.after(async()=>{await first.close();await second.close();await holder.reopened?.close();await rm(directory,{recursive:true,force:true});});
   assert.equal((await first.snapshot()).maxCallsPerDay,null);
   await assert.rejects(first.setLimit(command(0,2),async()=>false),/account_budget_access_invalid/);
   assert.equal((await first.setLimit({...command(0,2),maxToolCallsPerDay:1},access.valid)).remainingCalls,2);
@@ -121,7 +121,7 @@ test("one durable account limit is atomic across owners' namespace facades, revi
   const tools=await Promise.allSettled([first.reserveTool(),second.reserveTool()]);
   assert.equal(tools.filter(r=>r.status==="fulfilled").length,1);assert.equal(tools.filter(r=>r.status==="rejected"&&/account_tool_budget_exhausted/.test(String(r.reason))).length,1);
   await first.close();await second.close();
-  reopened=new AccountModelBudget({ownerId,directory,now:()=>now});assert.equal((await reopened.snapshot()).remainingCalls,0);
+  const reopened=holder.reopened=new AccountModelBudget({ownerId,directory,now:()=>now});assert.equal((await reopened.snapshot()).remainingCalls,0);
   const lowered=await reopened.setLimit(command(1,1),access.valid);assert.equal(lowered.admittedCalls,2,"lowering the limit cannot erase admissions");assert.equal(lowered.maxToolCallsPerDay,1);assert.equal(lowered.admittedToolCalls,1);
   await assert.rejects(reopened.reserve(),denied);
   now=new Date(2026,10,23,1);assert.equal((await reopened.snapshot()).admittedCalls,0);assert.equal((await reopened.snapshot()).admittedToolCalls,0);assert.equal((await reopened.snapshot()).revision,2);

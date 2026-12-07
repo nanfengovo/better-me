@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import { FreeChatTaskCreateSchema, resumeCandidateWorkInventory, reviewResumeCandidateWorkCoverage } from "@better-me/agent-contracts";
+import { FreeChatTaskCreateSchema, FreeChatTaskSchema, resumeCandidateWorkInventory, reviewResumeCandidateWorkCoverage } from "@better-me/agent-contracts";
 import { AgentTaskKernel } from "../src/kernel/service.js";
 
 const sha = (text: string) => createHash("sha256").update(text).digest("hex");
@@ -71,7 +71,7 @@ test("a full resume cannot silently replace explicitly ongoing work with portfol
     let task = await kernel.createTask(request, access);
     await kernel.run(task.id, "start", { expectedRevision: task.revision, sourceFingerprint: task.sourceFingerprint, runtimeBinding, consent: true },
       { runtimeFingerprint: "synthetic-coverage", reasoner: async () => { calls++; return { text: raw, finishReason: "stop" }; } }, access);
-    for (let i = 0; i < 400; i++) { task = await kernel.readTask(task.id); if (task.status !== "running") break; await delay(5); }
+    for (let i = 0; i < 400; i++) { task = FreeChatTaskSchema.parse(await kernel.readTask(task.id)); if (task.status !== "running") break; await delay(5); }
     assert.equal(task.status, "budget_exhausted", "explicitly ongoing employment must not disappear from a full resume candidate");
     assert.equal(task.reply, undefined); assert.equal(calls, 1); assert.equal(task.usage.modelCalls, 1);
     const stored = JSON.parse(await fs.readFile(path.join(directory, `${task.id}.json`), "utf8"));
@@ -107,7 +107,7 @@ test("same-root repair receives the complete source, rejected wire and current-g
         assert.equal(rejection.workCoverage.requiredGroups[0].originalPeriod, material.candidate.groups[0]!.originalPeriod);
         return { text: good, finishReason: "stop" };
       } }, access);
-    for (let i = 0; i < 400; i++) { task = await kernel.readTask(task.id); if (task.status !== "running") break; await delay(5); }
+    for (let i = 0; i < 400; i++) { task = FreeChatTaskSchema.parse(await kernel.readTask(task.id)); if (task.status !== "running") break; await delay(5); }
     assert.equal(task.status, "awaiting_answer", task.error); assert.equal(task.reply?.content, good);
     assert.equal(calls, 2); assert.equal(task.usage.modelCalls, 2); assert.equal(task.usage.toolCalls, 0);
     assert.equal(task.rootLedger?.usage.modelCalls, 2); assert.equal(task.budget.maxModelCalls, 2);
@@ -115,7 +115,7 @@ test("same-root repair receives the complete source, rejected wire and current-g
     assert.deepEqual(stored.recent.filter((r: { kind: string }) => r.kind === "free_chat_output").map((r: { output: string }) => r.output), [raw, good]);
     await kernel.close();
     const restored = new AgentTaskKernel({ ownerId: "synthetic-coverage", directory });
-    try { assert.equal((await restored.readTask(task.id)).reply?.content, good); assert.equal(calls, 2); } finally { await restored.close(); }
+    try { assert.equal(FreeChatTaskSchema.parse(await restored.readTask(task.id)).reply?.content, good); assert.equal(calls, 2); } finally { await restored.close(); }
   } finally { await kernel.close(); }
 });
 
@@ -134,7 +134,7 @@ test("historical v4 preserves its accepted output and prompt, without silently a
         assert.equal(JSON.parse(prompt.split("\n\n").at(-1)!).currentWorkInventory, undefined);
         return { text: raw, finishReason: "stop" };
       } }, access);
-    for (let i = 0; i < 400; i++) { task = await kernel.readTask(task.id); if (task.status !== "running") break; await delay(5); }
+    for (let i = 0; i < 400; i++) { task = FreeChatTaskSchema.parse(await kernel.readTask(task.id)); if (task.status !== "running") break; await delay(5); }
     assert.equal(task.status, "awaiting_answer"); assert.equal(task.reply?.content, raw); assert.equal(calls, 1);
   } finally { await kernel.close(); }
 });

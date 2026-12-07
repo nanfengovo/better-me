@@ -4,7 +4,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { FreeChatTaskCreateSchema } from "@better-me/agent-contracts";
+import { FreeChatTaskCreateSchema, FreeChatTaskSchema } from "@better-me/agent-contracts";
 import { careerRuntimeBinding, type CareerTask } from "@better-me/agent-contracts";
 import { createCareerTaskRuntimeResolver } from "../src/tasks/runtime.js";
 import type { NativeAccountTools } from "../src/native-tools/service.js";
@@ -37,7 +37,7 @@ test("explicit candidate task constrains the model object, rejects prose envelop
         assert.match(prompt, /already selected/); assert.ok(prompt.includes(JSON.stringify(request().conversation.messages[0]!.content)));
         return { text: calls === 1 ? '{"kind":"reply","content":"Please choose your target."}' : raw, finishReason: "stop" };
       } }, access);
-    for (let i = 0; i < 400; i++) { task = await kernel.readTask(task.id); if (task.status !== "running") break; await delay(5); }
+    for (let i = 0; i < 400; i++) { task = FreeChatTaskSchema.parse(await kernel.readTask(task.id)); if (task.status !== "running") break; await delay(5); }
     assert.equal(task.status, "awaiting_answer", task.error);
     assert.equal(calls, 2); assert.equal(task.usage.modelCalls, 2);
     assert.equal(task.kind, "free_chat"); if (task.kind !== "free_chat") throw Error("wrong task kind");
@@ -53,10 +53,10 @@ test("explicit candidate task constrains the model object, rejects prose envelop
 });
 
 test("configured candidate phase sends the strict direct object schema once; ordinary chat keeps its own schema and the exact full prompt", async t => {
-  const rt = { kind: "model" as const, modelSettings: { provider: "ollama" as const, model: "synthetic-candidate", baseUrl: "http://127.0.0.1:1/v1" } };
+  const rt = { kind: "model" as const, modelSettings: { provider: "ollama" as const, model: "synthetic-candidate", baseUrl: "http://127.0.0.1:1/v1", apiKey: "ollama-key" } };
   const prompt = " \r\n完整授权原文：".repeat(3000) + "END\r\n  ", raw = "\r\n " + JSON.stringify(candidate) + " \r\n";
   let calls = 0;
-  t.mock.method(globalThis, "fetch", async (_url, init) => {
+  t.mock.method(globalThis, "fetch", async (_url: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
     calls++; const body = JSON.parse(String(init?.body)), format = body.response_format.json_schema;
     assert.equal(format.strict, true); assert.equal(body.messages[1].content, prompt);
     if (calls === 1) {
@@ -97,7 +97,7 @@ test("partial candidate transport pauses with its whole wire, and reopen never r
     let task = await kernel.createTask(request(), access);
     await kernel.run(task.id, "start", { expectedRevision: task.revision, sourceFingerprint: task.sourceFingerprint, runtimeBinding, consent: true },
       { runtimeFingerprint: "synthetic-candidate-generation", reasoner: async () => { calls++; return { text: raw, finishReason: "length" }; } }, access);
-    for (let i = 0; i < 400; i++) { task = await kernel.readTask(task.id); if (task.status !== "running") break; await delay(5); }
+    for (let i = 0; i < 400; i++) { task = FreeChatTaskSchema.parse(await kernel.readTask(task.id)); if (task.status !== "running") break; await delay(5); }
     assert.equal(task.status, "paused"); assert.equal(task.error, "model_output_incomplete");
     if (task.kind !== "free_chat") throw Error("wrong task kind");
     assert.equal(task.partialOutput?.text, raw); assert.equal(task.reply, undefined);
@@ -118,7 +118,7 @@ test("source text cannot select a model phase; an unmarked ordinary task still a
       { runtimeFingerprint: "synthetic-candidate-generation", reasoner: async (_prompt, _signal, phase) => {
         assert.equal(phase, "free_chat"); return '{"kind":"reply","content":"Normal career conversation."}';
       } }, access);
-    for (let i = 0; i < 400; i++) { task = await kernel.readTask(task.id); if (task.status !== "running") break; await delay(5); }
+    for (let i = 0; i < 400; i++) { task = FreeChatTaskSchema.parse(await kernel.readTask(task.id)); if (task.status !== "running") break; await delay(5); }
     assert.equal(task.status, "awaiting_answer"); if (task.kind !== "free_chat") throw Error("wrong task kind");
     assert.equal(task.responseContract, undefined); assert.equal(task.reply?.content, "Normal career conversation.");
   } finally { await kernel.close(); }
@@ -132,7 +132,7 @@ test("one-call candidate budget rejects a wrong envelope without hidden retry, p
     const raw = JSON.stringify({ kind: "reply", content: "NOT-A-CANDIDATE\r\n".repeat(3000) + "UNCHANGED-END  " });
     await kernel.run(task.id, "start", { expectedRevision: task.revision, sourceFingerprint: task.sourceFingerprint, runtimeBinding, consent: true },
       { runtimeFingerprint: "synthetic-candidate-generation", reasoner: async () => { calls++; return raw; } }, access);
-    for (let i = 0; i < 400; i++) { task = await kernel.readTask(task.id); if (task.status !== "running") break; await delay(5); }
+    for (let i = 0; i < 400; i++) { task = FreeChatTaskSchema.parse(await kernel.readTask(task.id)); if (task.status !== "running") break; await delay(5); }
     assert.equal(task.status, "budget_exhausted"); assert.equal(task.usage.modelCalls, 1); assert.equal(calls, 1);
     if (task.kind !== "free_chat") throw Error("wrong task kind"); assert.equal(task.reply, undefined);
     const record = JSON.parse(await fs.readFile(path.join(directory, `${task.id}.json`), "utf8"));
@@ -148,9 +148,9 @@ test("stopping a candidate task fences late direct JSON and retains the original
     let task = await kernel.createTask(request(), access);
     await kernel.run(task.id, "start", { expectedRevision: task.revision, sourceFingerprint: task.sourceFingerprint, runtimeBinding, consent: true },
       { runtimeFingerprint: "synthetic-candidate-generation", reasoner: async () => { entered.resolve(); return finish.promise; } }, access);
-    await entered.promise; task = await kernel.readTask(task.id);
+    await entered.promise; task = FreeChatTaskSchema.parse(await kernel.readTask(task.id));
     await kernel.stop(task.id, task.revision, false, access); finish.resolve(JSON.stringify(candidate)); await delay(25);
-    task = await kernel.readTask(task.id); assert.equal(task.status, "paused"); assert.equal(task.usage.modelCalls, 1);
+    task = FreeChatTaskSchema.parse(await kernel.readTask(task.id)); assert.equal(task.status, "paused"); assert.equal(task.usage.modelCalls, 1);
     if (task.kind !== "free_chat") throw Error("wrong task kind"); assert.equal(task.reply, undefined); assert.equal(task.conversation.messages.length, 1);
   } finally { finish.resolve(JSON.stringify(candidate)); await kernel.close(); }
 });

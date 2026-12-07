@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { registerHooks } from "node:module";
+import test, { after } from "node:test";
 import { Window } from "happy-dom";
 import { act, createElement, useState } from "react";
 import { createRoot } from "react-dom/client";
@@ -8,10 +9,17 @@ import {
 } from "@better-me/agent-contracts";
 import { createDefaultResumeView, createDemoFactBase, parseFactBase } from "@better-me/core";
 import { exportDocumentJson, parseDocumentJson, type BetterMeDocument } from "@better-me/storage";
-import { RequirementEvidencePanel } from "../src/components/RequirementEvidencePanel";
 import {
   evidenceSources, preserveRequirementReviews, recommendationReviewReader, requirementRetest, requirementSourceKey, withRequirementEvidence,
 } from "../src/lib/requirement-evidence";
+
+const cssHook = registerHooks({
+  load(url, context, next) {
+    return url.endsWith(".css") ? { format: "module", source: "", shortCircuit: true } : next(url, context);
+  },
+});
+const { RequirementEvidencePanel } = await import("../src/components/RequirementEvidencePanel");
+after(() => { cssHook.deregister(); });
 
 const at = "2026-11-20T00:00:00.000Z";
 const completedAt = "2026-11-21T00:00:00.000Z";
@@ -88,7 +96,7 @@ test("one requirement retains independent work and retest history and updates th
   function withdraw(kind: string) {
     const card = [...container.querySelectorAll("article")].find(node => node.querySelector("strong")?.textContent?.startsWith(kind));
     assert.ok(card);
-    return click("撤回关联", card as typeof container);
+    return click("撤回关联", card as unknown as typeof container);
   }
   const review = () => recommendationReviewReader(current.requirementEvidence ?? [], facts)(job);
   await act(async () => root.render(createElement(Harness)));

@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { mkdtemp, rm } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
-import { CAREER_TASK_DEFAULT_BUDGET, CareerSemanticReviewSchema, careerRuntimeBinding, unacknowledgedSemanticPatchIds, type CareerTask, type CareerTaskBudget, type CareerTaskCreate, type CareerTaskEvidence, type UnderstandingReasoner } from "@better-me/agent-contracts";
+import { CAREER_TASK_DEFAULT_BUDGET, CareerSemanticReviewSchema, CareerTaskSchema, careerRuntimeBinding, unacknowledgedSemanticPatchIds, type CareerTask, type CareerTaskBudget, type CareerTaskCreate, type CareerTaskEvidence, type UnderstandingReasoner } from "@better-me/agent-contracts";
 import { CareerTaskService } from "../src/tasks/service.js";
 import { evidence } from "../src/tasks/evidence.js";
 import { runSemanticReview, semanticReviewPlan, type SemanticReviewHooks } from "../src/kernel/semantic-review.js";
@@ -34,7 +34,7 @@ async function fixture(fn: (service: CareerTaskService) => Promise<void>, semant
   const s = new CareerTaskService({ ownerId: "synthetic-A", directory: path.join(dir, "owner"), ...(semanticVerifier ? { semanticVerifier } : {}) });
   try { await fn(s); } finally { await s.close(); await rm(dir, { recursive: true, force: true }); }
 }
-async function settled(s: CareerTaskService, id: string) { for (let i = 0; i < 400; i++) { const t = await s.get(id); if (t.status !== "running") return t; await delay(4); } throw Error("synthetic wait expired"); }
+async function settled(s: CareerTaskService, id: string) { for (let i = 0; i < 400; i++) { const t = await s.get(id); if (t.status !== "running") return CareerTaskSchema.parse(t); await delay(4); } throw Error("synthetic wait expired"); }
 /** read_job → read_resume → draft(s). Drafts cite only the resume field, never the team design material. */
 function drafting(proposals: string[]) {
   let calls = 0, drafts = 0;
@@ -54,7 +54,7 @@ test("a guard-passing draft that adds an unsupported responsibility is flagged, 
   await fixture(async s => {
     let t = await s.create(sample(), access);
     const flow = drafting(["维护缓存模块与回归验证。"]);
-    t = await s.run(t.id, "start", cmd(t), flow.reasoner, access); t = await settled(s, t.id);
+    t = CareerTaskSchema.parse(await s.run(t.id, "start", cmd(t), flow.reasoner, access)); t = await settled(s, t.id);
     assert.equal(t.status, "awaiting_review", t.error);
     const review = t.draft!.semanticReview!;
     assert.equal(CareerSemanticReviewSchema.safeParse(review).success, true);
@@ -82,7 +82,7 @@ test("a contradiction proven by an exact source quote rejects the draft into a c
   await fixture(async s => {
     let t = await s.create(sample(), access);
     const flow = drafting(["主持缓存模块重构。", "维护缓存模块的可测试性。"]);
-    t = await s.run(t.id, "start", cmd(t), flow.reasoner, access); t = await settled(s, t.id);
+    t = CareerTaskSchema.parse(await s.run(t.id, "start", cmd(t), flow.reasoner, access)); t = await settled(s, t.id);
     assert.equal(t.status, "awaiting_review", t.error);
     assert.equal(flow.drafts(), 2, "the model repaired after the semantic rejection");
     assert.ok(t.events.some(event => event.detail.includes("semantic_claim_contradicted")));
@@ -96,7 +96,7 @@ test("a contradiction proven by an exact source quote rejects the draft into a c
 test("without a verifier or capacity nothing passes silently: the review says what did not run", async () => {
   await fixture(async s => {
     let t = await s.create(sample(), access);
-    t = await s.run(t.id, "start", cmd(t), drafting(["维护缓存模块与回归验证。"]).reasoner, access); t = await settled(s, t.id);
+    t = CareerTaskSchema.parse(await s.run(t.id, "start", cmd(t), drafting(["维护缓存模块与回归验证。"]).reasoner, access)); t = await settled(s, t.id);
     assert.equal(t.status, "awaiting_review", t.error);
     assert.equal(t.draft!.semanticReview!.status, "unavailable"); assert.equal(t.draft!.semanticReview!.reason, "verifier_not_configured");
     assert.equal(t.draft!.semanticReview!.findings[0]!.verdict, "unchecked"); assert.equal(t.usage.toolCalls, 2);
@@ -104,7 +104,7 @@ test("without a verifier or capacity nothing passes silently: the review says wh
   const check = verifier(() => ({ verdict: "supported", issues: [] }));
   await fixture(async s => {
     let t = await s.create(sample({ ...CAREER_TASK_DEFAULT_BUDGET, maxToolCalls: 2 }), access);
-    t = await s.run(t.id, "start", cmd(t), drafting(["维护缓存模块与回归验证。"]).reasoner, access); t = await settled(s, t.id);
+    t = CareerTaskSchema.parse(await s.run(t.id, "start", cmd(t), drafting(["维护缓存模块与回归验证。"]).reasoner, access)); t = await settled(s, t.id);
     assert.equal(t.status, "awaiting_review", t.error);
     assert.equal(t.draft!.semanticReview!.status, "partial"); assert.equal(t.draft!.semanticReview!.findings[0]!.reason, "budget_limited");
     assert.equal(check.calls.length, 0, "no check is dispatched without a free tool call"); assert.equal(t.usage.toolCalls, 2);
@@ -171,7 +171,7 @@ test("draft_from_anchor runs semantic review and text_v1 verbatim edits skip red
         unknowns: [],
       });
     });
-    t = await s.run(t.id, "start", cmd(t), reasoner, access);
+    t = CareerTaskSchema.parse(await s.run(t.id, "start", cmd(t), reasoner, access));
     t = await settled(s, t.id);
     assert.equal(t.status, "awaiting_review", t.error);
     assert.equal(anchorCheck.calls.length, 1);
@@ -187,7 +187,7 @@ test("draft_from_anchor runs semantic review and text_v1 verbatim edits skip red
       selections: [{ fieldId: "f1", include: true, reason: "直接对应岗位缓存模块要求" }],
       questions: [{ fieldId: "f1", question: "本人补充了哪些缓存测试？" }],
     }));
-    t = await s.run(t.id, "start", cmd(t), planReasoner, access);
+    t = CareerTaskSchema.parse(await s.run(t.id, "start", cmd(t), planReasoner, access));
     t = await settled(s, t.id);
     assert.equal(t.status, "awaiting_answer", t.error);
     const plan = t.writingPlan!;
@@ -198,7 +198,7 @@ test("draft_from_anchor runs semantic review and text_v1 verbatim edits skip red
       answers: plan.questions.map(q => ({ questionId: q.id, text: "本人补充了缓存失效单测。" })),
     });
     const draftReasoner = options(async () => JSON.stringify({ kind: "grounded_edits", selectedIds: ["E1"] }));
-    t = await s.run(t.id, "answer", { ...cmd(t), answer: answerPayload }, draftReasoner, access);
+    t = CareerTaskSchema.parse(await s.run(t.id, "answer", { ...cmd(t), answer: answerPayload }, draftReasoner, access));
     t = await settled(s, t.id);
     assert.equal(t.status, "awaiting_review", t.error);
     assert.equal(verbatimCheck.calls.length, 0);

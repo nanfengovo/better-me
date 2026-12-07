@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { FreeChatTaskCreateSchema } from "@better-me/agent-contracts";
+import { FreeChatTaskCreateSchema, FreeChatTaskSchema } from "@better-me/agent-contracts";
 import { parseReplacementSelection, buildReplacementSelectionPrompt } from "@better-me/core";
 import { AgentTaskKernel } from "../src/kernel/service.js";
 import { careerTaskProtocol } from "../src/kernel/model-protocol.js";
@@ -40,7 +40,7 @@ for (const [label, raw, expected] of [
       return raw;
     }};
     await kernel.run(task.id,"start",{expectedRevision:task.revision,sourceFingerprint:task.sourceFingerprint,runtimeBinding:binding,consent:true},runtime,access);
-    for (let i=0;i<300;i++) {task=await kernel.readTask(task.id); if(task.status!=="running") break; await delay(10);}
+    for (let i=0;i<300;i++) {task=FreeChatTaskSchema.parse(await kernel.readTask(task.id)); if(task.status!=="running") break; await delay(10);}
     assert.equal(task.kind,"free_chat");
     if(task.kind!=="free_chat") throw Error("wrong_task_kind");
     assert.equal(calls,1); assert.equal(task.usage.modelCalls,1); assert.equal(task.usage.toolCalls,0);
@@ -83,7 +83,7 @@ test("formatting notes in a JD, resume and model reply do not change the read-on
       },
     }, access);
     for (let i = 0; i < 300; i++) {
-      task = await kernel.readTask(task.id);
+      task = FreeChatTaskSchema.parse(await kernel.readTask(task.id));
       if (task.status !== "running") break;
       await delay(10);
     }

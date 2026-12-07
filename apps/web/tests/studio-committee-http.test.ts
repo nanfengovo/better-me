@@ -53,7 +53,7 @@ async function fixture(t: TestContext, override?: CareerTaskReasoner, maxModelCa
   };
   const post = async (route: string, body: unknown) => { const response = await fetcher(base + "/api/v1/agent" + route, { method: "POST", body: JSON.stringify(body), headers: { "Content-Type": "application/json" } }); const data = await response.json(); assert.ok(response.ok, `${response.status}:${JSON.stringify(data)}`); return data; };
   let parent = (await post("/tasks", { kind: "free_chat", workspaceKey: "prior-chat", rootScopeKey: scope, objective: "合成原根", conversation: { messages: [{ id: "prior-message", role: "user", content: "PRIVATE-PRIOR-CHAT" }] }, runtimeBinding: careerRuntimeBinding(runtime), budget: { maxModelCalls, maxToolCalls: 500, maxActiveMs: fixtureActiveBudgetMs }, consent: true, idempotencyKey: "synthetic-prior-chat-root" })).task as AgentTask;
-  await post(`/tasks/${parent.id}/start`, { expectedRevision: parent.revision, sourceFingerprint: parent.sourceFingerprint, runtimeBinding: parent.runtimeBinding, consent: true, runtime });
+  await post(`/tasks/${parent.id}/start`, { expectedRevision: parent.revision, sourceFingerprint: "sourceFingerprint" in parent ? parent.sourceFingerprint : undefined, runtimeBinding: parent.runtimeBinding, consent: true, runtime });
   const tasks = async () => (await (await fetcher(base + "/api/v1/agent/tasks")).json()).tasks as AgentTask[];
   for (let i = 0; i < 300; i++) { parent = (await tasks()).find(row => row.id === parent.id)!; if (parent.status !== "running") break; await delay(5); } assert.equal(parent.status, "awaiting_answer");
   const studio = createCareerStudioClient(fetcher), { context } = await studio.context({ workspaceKey: scope, resumeId: "synthetic-resume", sourceFingerprint: "b".repeat(64), consent: true,
@@ -154,7 +154,7 @@ for (const oversized of [false,true]) test(`actual owner runtime preserves a ful
     const rename = fs.rename;
     // Emulate an exclusive external reader during Windows atomic replacement.
     // Only this fixture's final journal is guarded; real writes still execute.
-    t.mock.method(fs, "rename", async (from, to) => {
+    t.mock.method(fs, "rename", async (from: Parameters<typeof fs.rename>[0], to: Parameters<typeof fs.rename>[1]) => {
       if (String(to) === file) {
         publicationAttempted.resolve();
         if (readingSnapshot) {
@@ -180,15 +180,16 @@ for (const oversized of [false,true]) test(`actual owner runtime preserves a ful
   // Still verify the complete private bytes, not just a model callback or status.
   const publicationDeadline = Date.now() + 30_000;
   while (Date.now() < publicationDeadline) {
-    const observed = (await f.tasks()).find(row => row.id === operation.id)!;
-    if (observed.revision <= pausedRevision || oversized && !observed.outputArtifacts?.length) { await delay(25); continue; }
+    const observed = (await f.tasks()).find(row => row.id === operation.id) as StudioCommitteeTask;
+    if (oversized && !observed.outputArtifacts?.length) { await delay(25); continue; }
     const record = await readSnapshot();
     if(oversized){
       const artifact=record.task.outputArtifacts?.[0];
       if(artifact)retained=(await readFile(path.join(path.dirname(file),"outputs",operation.id,`${artifact.id}.txt`),"utf8"))===expected;
     }else retained = record.recent.some((row: { kind: string; output?: string; late?: boolean }) => row.kind === "studio_committee_output" && row.output === expected && row.late === true);
     if (retained) {
-      assert.equal(record.task.revision, observed.revision);
+      assert.equal(observed.revision, pausedRevision);
+      assert.equal(record.task.revision, pausedRevision);
       if (oversized) assert.deepEqual(record.task.outputArtifacts, observed.outputArtifacts);
       assert.equal(record.committeeState.completed.length,0);assert.equal(record.task.result,undefined);break;
     }

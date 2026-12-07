@@ -44,7 +44,8 @@ async function callClaudeCli(
       "--system-prompt",
       bundle.systemInstruction,
     ];
-    const child = spawn("/Users/feng/.local/bin/claude", args, {
+    const claudeBin = process.env["CLAUDE_BIN"] ?? "claude";
+    const child = spawn(claudeBin, args, {
       stdio: ["pipe", "pipe", "pipe"],
     });
     let out = "";

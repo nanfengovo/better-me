@@ -26,7 +26,7 @@ const { UiPreferencesProvider } = await import("../src/lib/ui-preferences");
 const { AgentSidebarProvider, AgentSurface, useAgentSidebar } = await import("../src/components/AgentSidebar");
 const owner = "11111111-1111-4111-8111-111111111111";
 const context: ResumeEditContext = { locale: "zh", profile: { headline: { targetRef: { kind: "profile_headline", locale: "zh" }, text: "合成标题" }, skills: [] },
-  experiences: [{id:"test-project",organization:"演示机构",title:"演示工程",type:"project",
+  experiences: [{id:"test-project",organization:"演示机构",title:"演示工程",type:"work",
     claims:[{targetRef:{kind:"claim_text",locale:"zh",experienceId:"test-project",claimId:"s1"},text:"不勾选的保密合成文本",kind:"responsibility",tags:[]}]}] };
 const props: CareerTaskPanelProps = { workspaceKey:"fixture-workspace", job:{id:"demo-job",title:"演示岗位",company:"测试公司",description:"合成岗位原句"},
   resumeFields:context,sourceResumeId:"cv-one",sourceResumeName:"合成简历",sourceFingerprint:"fixture-source-fp",
@@ -347,7 +347,7 @@ test("semantically flagged rewrites require per-item acknowledgement before appr
   });
   let server = flaggedTask;
   let savedArgs: { ids: string[]; acks: string[] } | undefined;
-  let receiptBodies: unknown[] = [];
+  const receiptBodies: unknown[] = [];
   let receiptAttempts = 0;
   const client: Partial<CareerTaskClient> = {
     list: async () => [server],

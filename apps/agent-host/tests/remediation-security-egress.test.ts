@@ -49,7 +49,6 @@ test("P0-1: configured external OIDC fails closed instead of silently starting b
         clientSecret: "prod-client-secret",
         callbackUrl: "http://127.0.0.1:5173/api/v1/agent/identity/oidc/callback",
         allowLoopbackHttp: true,
-        timeoutMs: 800,
       },
     }),
     (err: unknown) => err instanceof ConfiguredOidcUnavailableError,
@@ -416,7 +415,7 @@ test("S9: one-time cloud egress consent is stripped from Source Library, bound t
       authorizedAt: new Date().toISOString(),
     },
   });
-  assert.equal(saved.contentEgressPolicy.mode, "local_only", "private library item must never persist allow_specific_cloud");
+  assert.equal(saved.contentEgressPolicy?.mode, "local_only", "private library item must never persist allow_specific_cloud");
 
   // Direct updatePolicy to allow_specific_cloud on private item MUST fail with 422 library_cloud_consent_forbidden.
   await assert.rejects(
@@ -440,12 +439,12 @@ test("S9: one-time cloud egress consent is stripped from Source Library, bound t
     }),
   );
   const reloaded = await store.get(saved.id);
-  assert.equal(reloaded?.contentEgressPolicy.mode, "local_only", "legacy library cloud consent must be downgraded on read");
+  assert.equal(reloaded?.contentEgressPolicy?.mode, "local_only", "legacy library cloud consent must be downgraded on read");
 
   // Task-bound consent: valid for same taskId before TTL, denied for different taskId or after TTL expiry.
   const cloudRt = {
     kind: "model" as const,
-    modelSettings: { provider: "deepseek" as const, model: "deepseek-chat", baseUrl: "https://api.deepseek.com/v1", apiKey: "k" },
+    modelSettings: { provider: "openai-compatible" as const, model: "deepseek-chat", baseUrl: "https://api.deepseek.com/v1", apiKey: "k" },
   };
   const binding = careerRuntimeBinding(cloudRt);
   const t0 = Date.now();
@@ -606,12 +605,12 @@ test("S10: intranet registry, remote transport redirect handling, and http-cloud
     send: async (req) => {
       calls.push({ method: req.method, url: req.url.href, body: req.body });
       if (req.url.pathname === "/post-302") {
-        return { status: 302, headers: { location: "https://other.example.com/landed" }, bytes: Buffer.alloc(0) };
+        return { status: 302, headers: { location: "https://other.example.com/landed" } as Record<string, string>, bytes: Buffer.alloc(0) };
       }
       if (req.url.pathname === "/post-307") {
-        return { status: 307, headers: { location: "https://other.example.com/replay" }, bytes: Buffer.alloc(0) };
+        return { status: 307, headers: { location: "https://other.example.com/replay" } as Record<string, string>, bytes: Buffer.alloc(0) };
       }
-      return { status: 200, headers: { "content-type": "text/plain" }, bytes: Buffer.from("ok") };
+      return { status: 200, headers: { "content-type": "text/plain" } as Record<string, string>, bytes: Buffer.from("ok") };
     },
   });
 
@@ -653,7 +652,7 @@ test("S10: intranet registry, remote transport redirect handling, and http-cloud
     "https://localhost/v1",
   ]) {
     assert.throws(
-      () => createJsonHttpCloudAdapter({ id: "test-cloud", endpoint: badEndpoint }),
+      () => createJsonHttpCloudAdapter({ recipientId: "test-cloud", model: "deepseek-chat", endpoint: badEndpoint }),
       /invalid_cloud_endpoint|SSRF|loopback|private|blocked|reserved/i,
     );
   }

@@ -3,7 +3,7 @@ import test from "node:test";
 import fs, { mkdtemp, readFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { careerRuntimeBinding } from "@better-me/agent-contracts";
+import { CareerTaskSchema, careerRuntimeBinding } from "@better-me/agent-contracts";
 import { setTimeout as delay } from "node:timers/promises";
 import { CareerTaskService, CareerTaskError } from "../src/tasks/service.js";
 import { RejectedTaskModelOutput } from "../src/kernel/model-protocol.js";
@@ -14,8 +14,8 @@ for(const mode of ["returned","fenced"] as const)test(`text ${mode} late respons
   const entered=Promise.withResolvers<void>(),done=Promise.withResolvers<void>(),archiving=Promise.withResolvers<void>(),flush=Promise.withResolvers<void>(),durable=Promise.withResolvers<void>(),output="  完整迟到文本😀\r\n"+"合成完整输出，不得裁剪或采用。".repeat(300)+"\r\nTAIL  ";let calls=0;
   try{
     let task=await service.create({workflow:"text_v1",workspaceKey:"synthetic",idempotencyKey:`synthetic-late-${mode}`,objective:"合成暂停边界",consent:true,runtimeBinding:binding,budget:{maxModelCalls:2,maxToolCalls:1,maxActiveMs:300000},job:{title:"合成岗位",company:"",description:"缓存测试。"},resume:{id:"r",name:"合成",sourceFingerprint:"s1",fields:[{id:"f",targetRef:{kind:"profile_headline",locale:"zh"},originalText:"维护缓存测试。"}]}},access);
-    task=await service.run(task.id,"start",{expectedRevision:task.revision,sourceFingerprint:task.resume.sourceFingerprint,runtimeBinding:binding,consent:true},{runtimeFingerprint:"fixture",reasoner:async()=>{calls++;entered.resolve();await done.promise;if(mode==="fenced")throw new RejectedTaskModelOutput({text:output,finishReason:"stop"},new CareerTaskError("stale_task_turn"));return {text:output,finishReason:"stop"};}},access);
-    await entered.promise;task=await service.stop(task.id,task.revision);
+    task=CareerTaskSchema.parse(await service.run(task.id,"start",{expectedRevision:task.revision,sourceFingerprint:task.resume.sourceFingerprint,runtimeBinding:binding,consent:true},{runtimeFingerprint:"fixture",reasoner:async()=>{calls++;entered.resolve();await done.promise;if(mode==="fenced")throw new RejectedTaskModelOutput({text:output,finishReason:"stop"},new CareerTaskError("stale_task_turn"));return {text:output,finishReason:"stop"};}},access));
+    await entered.promise;task=CareerTaskSchema.parse(await service.stop(task.id,task.revision));
     const pausedRevision=task.revision;
     const journal=path.join(directory,`${task.id}.json`),rename=fs.rename;
     t.mock.method(fs,"rename",async(...args:Parameters<typeof fs.rename>)=>{

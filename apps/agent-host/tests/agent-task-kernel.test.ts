@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
-import { careerRuntimeBinding, type CareerTask, type CareerTaskCreate } from "@better-me/agent-contracts";
+import { careerRuntimeBinding, CareerTaskSchema, type CareerTask, type CareerTaskCreate } from "@better-me/agent-contracts";
 import { AgentTaskKernel } from "../src/kernel/service.js";
 import { EvidenceBroker, type EvidenceRequest } from "../src/understanding/evidence-broker.js";
 import type { UnderstandingGrant } from "@better-me/agent-contracts";
@@ -19,8 +19,8 @@ const input = (key = "synthetic-kernel-task"): CareerTaskCreate => ({
   resume: { id: "synthetic-resume", name: "合成原稿", sourceFingerprint: "source-1", fields: [{ id: "f1", originalText: "参与缓存测试。", targetRef: { kind: "profile_headline", locale: "zh" } }] },
 });
 const runInput = (t: CareerTask) => ({ expectedRevision: t.revision, sourceFingerprint: t.resume.sourceFingerprint, runtimeBinding: t.runtimeBinding, consent: true as const });
-async function settled(kernel: AgentTaskKernel, id: string) {
-  for (let i = 0; i < 400; i++) { const task = await kernel.readTask(id); if (task.status !== "running") return task; await delay(5); }
+async function settled(kernel: AgentTaskKernel, id: string): Promise<CareerTask> {
+  for (let i = 0; i < 400; i++) { const task = await kernel.readTask(id); if (task.status !== "running") return CareerTaskSchema.parse(task); await delay(5); }
   throw new Error("isolated kernel did not settle");
 }
 
@@ -28,7 +28,7 @@ test("one host task exposes scoped tools and cursor events without replaying a d
   const dir = await mkdtemp(path.join(os.tmpdir(), "betterme-kernel-"));
   const kernel = new AgentTaskKernel({ ownerId: "synthetic-owner", directory: dir });
   try {
-    const task = await kernel.createTask(input(), access);
+    const task = CareerTaskSchema.parse(await kernel.createTask(input(), access));
     let calls = 0;
     await kernel.run(task.id, "start", runInput(task), { runtimeFingerprint: "synthetic-runtime", reasoner: async prompt => {
       calls++;
@@ -59,7 +59,7 @@ test("bounded context retains early personal corrections and can rehydrate preci
     const data = input("synthetic-context-task");
     data.budget = {maxModelCalls:60,maxToolCalls:60,maxActiveMs:180_000};
     data.materials = Array.from({length:30}, (_,i) => ({id:`m${i}`,label:`合成材料${i}`,kind:"source",text:i===0?"x".repeat(6500)+"长行尾部：仅设计，未投产。":"合成无关记录。"}));
-    let task = await kernel.createTask(data, access), initial = 0;
+    let task = CareerTaskSchema.parse(await kernel.createTask(data, access)), initial = 0;
     const readState = (prompt:string) => JSON.parse(prompt.split("\n\n").at(-1)!);
     await kernel.run(task.id,"start",runInput(task),{runtimeFingerprint:"synthetic-runtime",reasoner:async prompt=>{
       if(++initial===1)return JSON.stringify({kind:"tool",tool:"read_job"});
@@ -94,7 +94,7 @@ test("line ranges retain exact offsets in CRLF sources",async()=>{
   const directory=await mkdtemp(path.join(os.tmpdir(),"betterme-crlf-")),kernel=new AgentTaskKernel({ownerId:"synthetic-owner",directory});
   try{
     const data=input("synthetic-crlf-material");data.materials=[{id:"crlf",label:"合成换行",kind:"design",text:"alpha\r\nbeta\r\n仅设计，不投产"}];
-    let task=await kernel.createTask(data,access),calls=0;
+    let task=CareerTaskSchema.parse(await kernel.createTask(data,access)),calls=0;
     await kernel.run(task.id,"start",runInput(task),{runtimeFingerprint:"synthetic-runtime",reasoner:async prompt=>{
       calls++;if(calls===1)return JSON.stringify({kind:"tool",tool:"read_job"});
       if(calls===2)return JSON.stringify({kind:"tool",tool:"read_resume"});
@@ -112,14 +112,14 @@ test("kernel persists every ranked passage before citation and pages omitted sou
   try{
     const data=input("synthetic-ranked-projection");data.budget={maxModelCalls:30,maxToolCalls:30,maxActiveMs:60000};
     data.materials=Array.from({length:9},(_,i)=>({id:`m${i}`,label:`合成材料${i}`,kind:"design",text:"无关设计。".repeat(1200)+(i===8?"C# 缓存测试，尚未投产。":"其他设计。")}));
-    let current=await kernel.createTask(data,access),calls=0,retrievals=0;
+    let current=CareerTaskSchema.parse(await kernel.createTask(data,access)),calls=0,retrievals=0;
     await kernel.run(current.id,"start",runInput(current),{runtimeFingerprint:"synthetic-runtime",reasoner:async prompt=>{
       const state=JSON.parse(prompt.split("\n\n").at(-1)!);
-      assert.equal(state.retrieval.version,"hybrid-tfidf-v2");assert.ok(state.retrieval.selected.length<=6);
+      assert.equal(state.retrieval.version,"bilingual-tfidf-v3");assert.ok(state.retrieval.selected.length<=6);
       if(++calls===1)return JSON.stringify({kind:"tool",tool:"read_job"});
       if(calls===2)return JSON.stringify({kind:"tool",tool:"read_resume"});
       if(calls<=11)return JSON.stringify({kind:"tool",tool:"read_material",id:`m${calls-3}`});
-      const persisted=await kernel.readTask(current.id);
+      const persisted=CareerTaskSchema.parse(await kernel.readTask(current.id));
       for(const mounted of state.evidence)assert.ok(persisted.evidence.some(item=>item.id===mounted.id&&item.excerpt===mounted.excerpt),"citation identity is durable before model observation");
       for(const mounted of state.evidence)assert.ok(state.citableEvidenceIds.includes(mounted.id),"all and only actually mounted identities enter the citation gate");
       if(retrievals++===0){
@@ -141,7 +141,7 @@ test("an unmounted indexed source is rejected, then explicit page retrieval unlo
   const directory=await mkdtemp(path.join(os.tmpdir(),"betterme-ranked-citations-")),kernel=new AgentTaskKernel({ownerId:"synthetic-owner",directory});
   try{
     const data=input("synthetic-ranked-citations");data.materials=[{id:"long",label:"合成材料",kind:"design",text:"无关设计。".repeat(1600)+"尾部仍未上线。"}];
-    let current=await kernel.createTask(data,access),calls=0;
+    let current=CareerTaskSchema.parse(await kernel.createTask(data,access)),calls=0;
     await kernel.run(current.id,"start",runInput(current),{runtimeFingerprint:"synthetic-runtime",reasoner:async prompt=>{
       const state=JSON.parse(prompt.split("\n\n").at(-1)!);
       if(++calls===1)return JSON.stringify({kind:"tool",tool:"read_job"});
@@ -182,7 +182,7 @@ test("file edits between read and the next decision pause before stale ranked ev
   const kernel=new AgentTaskKernel({ownerId:"synthetic-owner",directory:path.join(directory,"owner"),broker:new EditedBroker()});
   try{
     const data=input("synthetic-ranked-stale");data.directories=[{path:source,label:"合成源码"}];
-    let current=await kernel.createTask(data,access),calls=0;
+    let current=CareerTaskSchema.parse(await kernel.createTask(data,access)),calls=0;
     await kernel.run(current.id,"start",runInput(current),{runtimeFingerprint:"synthetic-runtime",reasoner:async prompt=>{
       calls++;assert.equal(calls,1,"no subsequent send may contain the stale projection");
       const state=JSON.parse(prompt.split("\n\n").at(-1)!);
@@ -204,7 +204,7 @@ test("ordinary directory search is capped by the remaining source verification b
   await mkdir(source);for(const name of ["a.cs","b.cs","c.cs"])await writeFile(path.join(source,name),"合成缓存测试记录。");
   const kernel=new AgentTaskKernel({ownerId:"synthetic-owner",directory:path.join(directory,"owner")});
   try{
-    let current=await kernel.createTask({...input("closing-search"),directories:[{path:source,label:"合成源码"}],budget:{maxModelCalls:4,maxToolCalls:4,maxActiveMs:60_000}},access),calls=0;
+    let current=CareerTaskSchema.parse(await kernel.createTask({...input("closing-search"),directories:[{path:source,label:"合成源码"}],budget:{maxModelCalls:4,maxToolCalls:4,maxActiveMs:60_000}},access)),calls=0;
     await kernel.run(current.id,"start",runInput(current),{runtimeFingerprint:"synthetic-closing-search",reasoner:async prompt=>{
       const state=JSON.parse(prompt.split("\n\n").at(-1)!);calls++;
       if(calls===1)return JSON.stringify({kind:"tool",tool:"read_job"});
@@ -294,7 +294,7 @@ test("a legacy persisted span gains hash-checked coordinates without replacing i
   const broker=new EvidenceBroker(),ownerDirectory=path.join(directory,"owner");let kernel=new AgentTaskKernel({ownerId:"synthetic-owner",directory:ownerDirectory,broker,storageMode:"legacy-json"});
   try{
     const data=input("synthetic-legacy-mount");data.directories=[{path:source,label:"合成源码"}];
-    let current=await kernel.createTask(data,access);
+    let current=CareerTaskSchema.parse(await kernel.createTask(data,access));
     const file=path.join(ownerDirectory,`${current.id}.json`),stored=await readPrivateJson(file) as {task:CareerTask;grants:UnderstandingGrant[]};
     const observed=await observe(stored.task,stored.grants,broker,{kind:"tool",tool:"read_file",id:stored.grants[0]!.id,path:"legacy.cs",startLine:3,endLine:3},new AbortController().signal);
     const legacy=observed.evidence[0]!;delete legacy.startOffset;delete legacy.endOffset;delete legacy.sourceLength;

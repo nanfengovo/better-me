@@ -89,6 +89,14 @@ class AssetTests(unittest.TestCase):
                     preparer.download(root, dict(entry, sha3_256="0" * 64))
             self.assertEqual(filename.read_bytes(), original)
 
+    def test_optional_pdf2zh_lockfile_lives_under_extensions_optional_pdf2zh(self):
+        repo_root = Path(__file__).resolve().parents[2]
+        expected = repo_root / "extensions" / "optional-pdf2zh" / "pdf2zh-runtime-macos14-arm64-py312.lock"
+        legacy = repo_root / "scripts" / "pdf2zh-runtime-macos14-arm64-py312.lock"
+        self.assertEqual(preparer.runtime_lockfile_path(), expected)
+        self.assertTrue(expected.is_file())
+        self.assertFalse(legacy.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

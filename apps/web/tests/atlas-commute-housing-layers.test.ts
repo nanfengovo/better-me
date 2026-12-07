@@ -85,7 +85,7 @@ test("buildCommuteRouteGeoJson emits dashed walk legs, colored transit/cycle/dri
   };
 
   const geo = buildCommuteRouteGeoJson(transitRoute);
-  const legFeatures = geo.features.filter((f) => f.properties.kind === "leg");
+  const legFeatures = geo.features.filter((f): f is Extract<(typeof geo.features)[number], { properties: { kind: "leg" } }> => f.properties.kind === "leg");
   const stopFeatures = geo.features.filter((f) => f.properties.kind === "stop");
 
   assert.equal(legFeatures.length, 3);
@@ -138,7 +138,7 @@ test("buildCommuteRouteGeoJson emits dashed walk legs, colored transit/cycle/dri
     [121.48, 31.24],
   ]);
   assert.equal(fallbackGeo.features[0]?.properties.color, "#10B981");
-  assert.equal(fallbackGeo.features[0]?.properties.isWalk, false);
+  assert.equal((fallbackGeo.features[0]?.properties as { isWalk?: boolean }).isWalk, false);
 });
 
 test("buildPersonalAnchorsGeoJson emits badgeText, active flag, and skips invalid coordinates", () => {

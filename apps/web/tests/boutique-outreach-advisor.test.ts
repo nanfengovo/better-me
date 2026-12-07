@@ -7,10 +7,10 @@ const zhResume: ProjectedResume = {
   locale: "zh",
   templateId: "clean-modern",
   profile: {
-    displayName: "张海东",
+    displayName: "林知行",
     targetRoles: ["全栈开发工程师"],
     location: "上海",
-    links: [{ label: "GitHub", url: "https://github.com/nanfengovo" }],
+    links: [{ label: "GitHub", url: "https://github.com/example/sample-portfolio" }],
     traits: ["C#", ".NET", "Vue", "TypeScript"],
   },
   skills: ["C#", ".NET", "Vue", "TypeScript", "SQLite"],
@@ -56,10 +56,10 @@ test("assessBoutiqueOutreach flags high passability on boutique English JD with 
   assert.equal(result.recommendedResumeLocale, "en");
   assert.equal(result.localeMismatch, true);
   assert.deepEqual(result.matchedSkills, ["C#", ".NET", "Vue", "TypeScript"]);
-  assert.equal(result.portfolioUrl, "https://github.com/nanfengovo");
+  assert.equal(result.portfolioUrl, "https://github.com/example/sample-portfolio");
   assert.match(result.outreachEn, /Beckhoff Automation/);
-  assert.match(result.outreachEn, /https:\/\/github\.com\/nanfengovo/);
-  assert.match(result.outreachZh, /张海东/);
+  assert.match(result.outreachEn, /https:\/\/github\.com\/example\/sample-portfolio/);
+  assert.match(result.outreachZh, /林知行/);
 });
 
 test("assessBoutiqueOutreach marks strict全日制本科 or Fortune-500 enterprise JDs as cautious", () => {

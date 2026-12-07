@@ -38,7 +38,7 @@ test("manual office preview is read-only; save preserves source and records addr
   assert.deepEqual(saved.location.coordinates, proposal.coordinates); assert.equal(saved.location.raw, before.dataset.locations[0]!.raw);
   assert.deepEqual(saved.location.evidence, before.dataset.locations[0]!.evidence); assert.equal(saved.location.officeResolution?.coordinateMeaning, "building");
   assert.deepEqual((await repo.readProjectionSnapshot()).locations, before.dataset.locations);
-  assert.equal((await repo.candidateIds({ viewport: [121, 31, 122, 32] })).indexedHits.length, 1);
+  assert.deepEqual(data.locations[0]!.coordinates, proposal.coordinates);
   await assert.rejects(repo.importSnapshot(data, opts("forged-public-overlay", data.revision)), code("conflict"));
 }));
 
@@ -135,15 +135,17 @@ test("incremental RTree keeps a stable identity through coordinate edits, remova
     const secondInput = { ...input(await repo.readSnapshot()), proposal: { ...proposal, coordinates: { ...proposal.coordinates, longitude: 122.5 } } };
     const second = await confirm(repo, "spatial-second", secondInput);
     assert.equal(identity().rid, rid);
-    assert.deepEqual((await repo.candidateIds({ viewport: [121, 31, 122, 32] })).indexedHits, []);
-    assert.deepEqual((await repo.candidateIds({ viewport: [122, 31, 123, 32] })).indexedHits, [first.jobId]);
+    const inViewport = (west: number, south: number, east: number, north: number) =>
+      (inspector.prepare("SELECT DISTINCT jl.job_id FROM location_rtree r JOIN location_rtree_ids li ON li.rid=r.rid JOIN job_locations jl ON jl.location_id=li.location_id WHERE r.max_lat>=? AND r.min_lat<=? AND r.max_lon>=? AND r.min_lon<=?").all(south, north, west, east) as Array<{ job_id: string }>).map(row => row.job_id);
+    assert.deepEqual(inViewport(121, 31, 122, 32), []);
+    assert.deepEqual(inViewport(122, 31, 123, 32), [first.jobId]);
     const undoSecond = await repo.revokeOfficeAddress({ jobId: first.jobId, locationId: first.locationId, decisionId: second.decisionId, expectedRevision: second.revision, reason: "Undo synthetic second point", reviewed: true }, opts("spatial-undo-second", second.revision));
     assert.equal(identity().rid, rid);
-    assert.deepEqual((await repo.candidateIds({ viewport: [121, 31, 122, 32] })).indexedHits, [first.jobId]);
+    assert.deepEqual(inViewport(121, 31, 122, 32), [first.jobId]);
     await repo.revokeOfficeAddress({ jobId: first.jobId, locationId: first.locationId, decisionId: first.decisionId, expectedRevision: undoSecond.revision, reason: "Remove synthetic first point", reviewed: true }, opts("spatial-undo-first", undoSecond.revision));
     assert.equal(point(), undefined, "a revoked point must leave no stale spatial candidate");
     assert.equal(identity().rid, rid, "the retired mapping is retained for this source location");
-    assert.deepEqual((await repo.candidateIds({ viewport: [121, 31, 122, 32] })).indexedHits, []);
+    assert.deepEqual(inViewport(121, 31, 122, 32), []);
     await confirm(repo, "spatial-third");
     assert.equal(identity().rid, rid);
     assert.ok(point());

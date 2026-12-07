@@ -99,7 +99,7 @@ test("the resume toolbar opens the current version and searches an uploaded resu
   await dialog.waitFor({ state: "hidden" });
 
   await page.getByRole("button", { name: "更多简历操作", exact: true }).click();
-  await page.getByRole("button", { name: "导入简历", exact: true }).click();
+  await page.getByRole("menuitem", { name: "导入简历", exact: true }).click();
   const importer = page.locator("dialog.resume-import-dialog");
   await importer.locator('input[type="file"]').first().setInputFiles({ name: "示例简历.txt", mimeType: "text/plain", buffer: Buffer.from(resumeText) });
   await importer.getByRole("button", { name: "使用离线规则解析", exact: true }).click();

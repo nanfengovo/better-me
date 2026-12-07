@@ -59,7 +59,7 @@ test("bypassesProxy and resolveNetworkRoute support macOS ExceptionsList wildcar
   const system = parseMacProxyOutput(SCUTIL_CLASH);
   const settings = { mode: "auto" as const, proxyUrl: "", bypass: "localhost,127.0.0.1,::1" };
 
-  const overseas = resolveNetworkRoute(settings, new URL("https://boards-api.greenhouse.io/v1/boards/duolingo/jobs"), { env: {}, system });
+  const overseas = resolveNetworkRoute(settings, new URL("https://boards-api.greenhouse.io/v1/boards/duolingo/jobs"), { env: {}, system, warnings: [] });
   assert.equal(overseas.mode, "auto");
   assert.equal(overseas.source, "macOS 系统代理");
   assert.equal(overseas.proxyUrl, "http://127.0.0.1:7890");
@@ -71,7 +71,7 @@ test("bypassesProxy and resolveNetworkRoute support macOS ExceptionsList wildcar
     "http://127.0.0.2:8080/",
     "http://192.168.1.10/",
   ]) {
-    const route = resolveNetworkRoute(settings, new URL(directUrl), { env: {}, system });
+    const route = resolveNetworkRoute(settings, new URL(directUrl), { env: {}, system, warnings: [] });
     assert.equal(route.proxyUrl, undefined, directUrl);
     assert.equal(route.source, "命中系统绕过代理规则，直接连接");
   }
@@ -84,13 +84,13 @@ test("resolveNetworkRoute surfaces clear errors for macOS SOCKS-only and PAC con
   const settings = { mode: "auto" as const, proxyUrl: "", bypass: "" };
   const socks = parseMacProxyOutput("SOCKSEnable : 1\nSOCKSProxy : 127.0.0.1\nSOCKSPort : 7890");
   assert.throws(
-    () => resolveNetworkRoute(settings, new URL("https://boards-api.greenhouse.io/"), { env: {}, system: socks }),
+    () => resolveNetworkRoute(settings, new URL("https://boards-api.greenhouse.io/"), { env: {}, system: socks, warnings: [] }),
     /SOCKS/,
   );
 
   const pac = parseMacProxyOutput("ProxyAutoConfigEnable : 1\nProxyAutoConfigURLString : http://127.0.0.1/pac");
   assert.throws(
-    () => resolveNetworkRoute(settings, new URL("https://boards-api.greenhouse.io/"), { env: {}, system: pac }),
+    () => resolveNetworkRoute(settings, new URL("https://boards-api.greenhouse.io/"), { env: {}, system: pac, warnings: [] }),
     /PAC/,
   );
 });

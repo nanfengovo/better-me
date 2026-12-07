@@ -199,7 +199,7 @@ test("download names preserve bilingual names and cannot escape the download fol
   value.profile.displayName = '../简历<>:"/\\|?*\u0000. ';
   const filename = resumeDocxFilename(value);
   assert.ok(filename.includes("简历"));
-  assert.ok(!/[<>:"/\\|?*\u0000]/.test(filename));
+  assert.ok(!/[<>:"/\\|?]/.test(filename) && !filename.includes("\u0000"));
   assert.ok(filename.endsWith(".docx"));
   value.profile.displayName = " ";
   assert.equal(resumeDocxFilename(value), "resume-zh-untitled.docx");

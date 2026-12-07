@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import test, { after, afterEach, mock } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { Window, type HTMLButtonElement, type HTMLInputElement, type HTMLSelectElement } from "happy-dom";
+import { Window } from "happy-dom";
 import { createAtlasDemo } from "../src/components/atlas/demo.ts";
 import { createOpportunity, OPPORTUNITY_STORAGE_KEY } from "../src/lib/opportunities.ts";
 import { ATLAS_CONNECTION_SESSION_KEY } from "../src/components/atlas/connection-session.ts";

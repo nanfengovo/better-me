@@ -91,14 +91,14 @@ test("built-in zero-install OIDC broker enables WeChat, QQ, GitHub, Google and u
     assert.ok(csrfMatch?.[1], `expected csrf input in authorize page for ${provider}`);
 
     // P0-1: state-changing GET /authorize/complete must be rejected with 405.
-    const getRes = await fetch(new URL(`/authorize/complete?flow=${encodeURIComponent(flowMatch[1])}`, builtinHandle.issuer), {
+    const getRes: Response = await fetch(new URL(`/authorize/complete?flow=${encodeURIComponent(flowMatch[1])}`, builtinHandle.issuer), {
       method: "GET",
       headers: { Cookie: idpCookie },
       redirect: "manual",
     });
     assert.equal(getRes.status, 405);
 
-    const completeRes = await fetch(new URL("/authorize/complete", builtinHandle.issuer), {
+    const completeRes: Response = await fetch(new URL("/authorize/complete", builtinHandle.issuer), {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded", Cookie: idpCookie },
       body: new URLSearchParams({

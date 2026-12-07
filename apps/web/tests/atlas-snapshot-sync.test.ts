@@ -138,7 +138,7 @@ test("browse query and full evidence retain their exact server binding after evi
     assert.equal((await replacement.detail(snapshot, seed.jobs[0]!.id)).job.description, text);
     assert.equal(queryRequests, 3);
     assert.equal(requests.findLast(message => message.type === "install")?.header.view, "browse");
-    for (const key of ["revised-1", "revised-2"]) {
+    for (const key of ["revised-1", "revised-2", "revised-3", "revised-4"]) {
       await repo.importSnapshot(syntheticAtlas(1, key), opts(key));
       await replacement.readSnapshot(server.endpoint, "synthetic-token", { view: "browse" });
     }

@@ -103,7 +103,7 @@ for (const outcome of ["recovered", "gate", "declined", "not-enabled"] as const)
     } };
     let settled = false;
     const pending = captureProviderViaNativeCdp(cdp, { provider: "51job", platform: "51JOB", url: pageUrl }, [], "Java", undefined, 0, "quick", 1,
-      async () => { focused++; return true; }, undefined, () => {}, undefined, outcome === "not-enabled" ? undefined : recovery).finally(() => { settled = true; });
+      async () => { focused++; return true; }, undefined, (async () => undefined) as never, undefined, outcome === "not-enabled" ? undefined : recovery).finally(() => { settled = true; });
     for (let n = 0; n < 160 && !settled; n++) { t.mock.timers.tick(250); await new Promise<void>(resolve => setImmediate(resolve)); }
     const result = await pending;
     assert.equal(visualCalls, outcome === "not-enabled" ? 0 : 1);
@@ -859,7 +859,7 @@ test("a same-URL platform gate waits for the visible original search and never r
   for (const resume of ["original", "changed-district", "still-blocked"] as const) {
     let navigated = 0, focused = 0, readsWhileBlocked = 0;
     const start = Date.now();
-    const cdp: NativeCdp = { ...cdpReturning(undefined), async send<T>(method, params): Promise<T> {
+    const cdp: NativeCdp = { ...cdpReturning(undefined), async send<T>(method: string, params?: Record<string, unknown>): Promise<T> {
       if (method === "Target.createTarget") return { targetId: "readiness-target" } as T;
       if (method === "Target.attachToTarget") return { sessionId: "synthetic-session" } as T;
       if (method === "Page.navigate") { navigated++; assert.equal(params?.url, url); }

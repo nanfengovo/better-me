@@ -29,10 +29,9 @@ function context(key?: string): TrustedToolContext {
   return { requestId: randomUUID(), actorScope: "local-owner", allowedEffects: ["read-index", "local-write", "external-read"],
     signal: new AbortController().signal, budget: { requests: 10, bytes: 4_000_000, timeoutMs: 4000 }, ...(key ? { idempotencyKey: key } : {}) };
 }
-function value<T = any>(result: ToolResult<T>): T {
+function value<T = any>(result: ToolResult<any>): T {
   assert.equal(result.ok, true, JSON.stringify(result));
-  if (!result.ok) throw new Error(result.error.code);
-  return result.value;
+  return result.value as T;
 }
 async function fixture(handler: SourceAdapter["list"]) {
   const repository = openJobRepository(":memory:", { now: () => at });

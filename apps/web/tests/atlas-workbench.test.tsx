@@ -41,7 +41,7 @@ const grid = () => host.querySelector<HTMLElement>(".atlas-workbench-grid")!;
 const current = () => JSON.parse(localStorage.getItem(WORKBENCH_LAYOUT_KEY)!);
 const notifyResize = async () => { await React.act(async () => { for (const observer of resizeObservers) observer.callback([], observer); }); };
 async function mount(props: Partial<React.ComponentProps<typeof AtlasWorkbench>> = {}, leading?: React.ReactNode) {
-  host = dom.document.createElement("div") as unknown as HTMLDivElement; dom.document.body.append(host);
+  host = dom.document.createElement("div") as unknown as HTMLDivElement; dom.document.body.append(host as unknown as import("happy-dom").Node);
   host.className = "atlas-workspace";
   root = createRoot(host);
   await React.act(async()=>{root!.render(<>{leading}<AtlasWorkbench map={<p>Map content</p>} jobs={<p>Jobs content</p>} detail={<p>JD content</p>} hasDetail layout="wide" {...props} /></>);});

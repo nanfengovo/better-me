@@ -91,10 +91,27 @@ export function compareRule(actual, rule, extra = {}) {
 
   let stretchPassed = null;
   if (typeof rule.stretchLimit === "number") {
-    stretchPassed = rule.operator === "lte" ? actual <= rule.stretchLimit : actual < rule.stretchLimit;
+    switch (rule.operator) {
+      case "lt":
+        stretchPassed = actual < rule.stretchLimit;
+        break;
+      case "lte":
+        stretchPassed = actual <= rule.stretchLimit;
+        break;
+      case "gt":
+        stretchPassed = actual > rule.stretchLimit;
+        break;
+      case "gte":
+        stretchPassed = actual >= rule.stretchLimit;
+        break;
+      default:
+        stretchPassed = actual < rule.stretchLimit;
+    }
+    const opSym =
+      rule.operator === "lte" ? "<=" : rule.operator === "gt" ? ">" : rule.operator === "gte" ? ">=" : "<";
     const stretchTag = stretchPassed
-      ? `stretch <${rule.stretchLimit}${rule.unit} MET`
-      : `stretch <${rule.stretchLimit}${rule.unit}`;
+      ? `stretch ${opSym}${rule.stretchLimit}${rule.unit} MET`
+      : `stretch ${opSym}${rule.stretchLimit}${rule.unit}`;
     note = note ? `${note}; ${stretchTag}` : stretchTag;
   }
 

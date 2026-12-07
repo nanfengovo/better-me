@@ -195,7 +195,7 @@ test("manual pin fixes omit accuracy rings and render honest 手动标点 labels
   const geoJson = buildUserLocationGeoJson(manualFix);
   assert.equal(geoJson.features.length, 1);
   assert.equal(geoJson.features[0]?.geometry.type, "Point");
-  assert.equal(geoJson.features[0]?.properties?.label, "我的位置 · 手动标点");
+  assert.equal((geoJson.features[0]?.properties as { label?: string } | undefined)?.label, "我的位置 · 手动标点");
 
   const dom = new Window({ url: "http://user-location.invalid" });
   try {

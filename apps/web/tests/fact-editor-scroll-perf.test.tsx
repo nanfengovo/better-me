@@ -359,6 +359,7 @@ test("DesktopShell passive scroll capture pauses live wallpaper video during .os
             locale: "zh",
             theme: "light",
             wallpaper: "sequoia-dynamic",
+            stageRailOpen: true,
             reduceMotion: false,
           },
         },
@@ -447,12 +448,32 @@ test("DesktopShell passive scroll capture pauses live wallpaper video during .os
 });
 
 test("App-wide fast-scroll compositor hardening keeps promoted scrollports opaque, binds radial-gradients to local attachment, and suppresses maximized window backdrop blur", async () => {
+  async function readCssWithImports(url: URL): Promise<string> {
+    const raw = await readFile(url, "utf8");
+    const importRe = /@import\s+["'](.+?)["'];/g;
+    const parts: string[] = [];
+    let lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = importRe.exec(raw)) !== null) {
+      parts.push(raw.slice(lastIndex, m.index));
+      const spec = m[1]!;
+      if (spec.startsWith("./Opportunity")) {
+        parts.push(await readCssWithImports(new URL(spec, url)));
+      } else {
+        parts.push(m[0]);
+      }
+      lastIndex = m.index + m[0].length;
+    }
+    parts.push(raw.slice(lastIndex));
+    return parts.join("");
+  }
+
   const [scrollPerfCss, desktopCss, studioCss, homeCss, oppCss, atlasCraftCss] = await Promise.all([
     readFile(new URL("../src/components/scroll-perf.css", import.meta.url), "utf8"),
     readFile(new URL("../src/components/desktop/desktop.css", import.meta.url), "utf8"),
     readFile(new URL("../src/components/studio-workbench.css", import.meta.url), "utf8"),
     readFile(new URL("../src/components/continuity-home.css", import.meta.url), "utf8"),
-    readFile(new URL("../src/components/opportunities.css", import.meta.url), "utf8"),
+    readCssWithImports(new URL("../src/components/opportunities.css", import.meta.url)),
     readFile(new URL("../src/components/atlas/atlas-spatial-craft.css", import.meta.url), "utf8"),
   ]);
 

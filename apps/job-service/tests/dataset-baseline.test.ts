@@ -142,7 +142,7 @@ test("paged public office quarantine agrees exactly with full export without rew
     const input = { jobId: seed.jobs[0]!.id, locationId: seed.locations[0]!.id, expectedRevision: current.revision,
       reason: "企业公开办公区与园区坐标核实：Synthetic historical campus", proposal: { basis: "manual-user-confirmation" as const,
         countryCode: "CN", formattedAddress: "上海 Synthetic Road 123", streetAddress: "Synthetic Road 123",
-        evidenceUrl: seed.listings[0]!.canonicalUrl, coordinates: { latitude: 31.2, longitude: 121.5, coordinateSystem: "WGS84" as const }, coordinateMeaning: "building" as const } };
+        evidenceUrl: seed.listings[0]!.canonicalUrl!, coordinates: { latitude: 31.2, longitude: 121.5, coordinateSystem: "WGS84" as const }, coordinateMeaning: "building" as const } };
     const preview = await f.repo.previewOfficeConfirmation(input);
     await f.repo.confirmOfficeAddress({ ...input, reviewed: true, previewFingerprint: preview.previewFingerprint }, { ...options("legacy"), expectedRevision: current.revision });
     const expected = await f.repo.readSnapshot(), pages: BaselinePage[] = []; let next: BaselinePage["next"];

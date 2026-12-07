@@ -190,7 +190,7 @@ test("a lost write reply reuses its exact input and key despite a newer parent r
     assert.equal(call.path, officeRoutes.snapshot); return respond({ ...officeSnapshot, revision: 99 });
   });
   const props = fixture(); await render(props); await fillDraft(); await click(previewLabel); await check(); await click(saveLabel);
-  assert.equal(button(retryLabel).disabled, false); assert.equal(field("完整办公地址").closest("fieldset")!.disabled, true);
+  assert.equal(button(retryLabel).disabled, false); assert.equal((field("完整办公地址").closest("fieldset") as unknown as HTMLFieldSetElement).disabled, true);
   await render({ ...props, revision: 99 }); await click(retryLabel);
   const submitted = calls.filter(call => call.path === officeRoutes.confirm);
   assert.equal(submitted.length, 2); assert.deepEqual(submitted[0]!.body, submitted[1]!.body); assert.equal(submitted[0]!.key, submitted[1]!.key);
@@ -236,7 +236,7 @@ test("a committed write receipt survives a newer revision but its older snapshot
   const props = fixture(); props.onSnapshot = data => snapshots.push(data);
   await render(props); await fillDraft(); await click(previewLabel); await check(); await click(saveLabel);
   await render({ ...props, revision: 99 }); await act(async () => late.resolve(respond(officeReceipt)));
-  assert.ok(dom.document.querySelector(".atlas-office-saved")); assert.deepEqual(snapshots, []);
+  assert.ok(dom.document.querySelector(".atlas-office-saved")); assert.deepEqual(snapshots as AtlasDataset[], []);
   assert.match(dom.document.querySelector('[role="alert"]')!.textContent!, /已保存.*刷新未完成/);
   await click("重新读取索引"); assert.deepEqual(snapshots.map(value => value.revision), [99]);
   assert.equal(calls.filter(call => call.path === officeRoutes.confirm).length, 1);

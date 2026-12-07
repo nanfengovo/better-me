@@ -2,7 +2,7 @@ import { mockLegacyAtlasFetch } from "./atlas-legacy-fetch";
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import test, { after, afterEach, mock } from "node:test";
-import { Window, type HTMLButtonElement, type HTMLInputElement, type HTMLSelectElement, type HTMLTextAreaElement } from "happy-dom";
+import { Window } from "happy-dom";
 import type { AtlasDataset, JobLocation, LocationConfirmationPreview, PreviewLocationConfirmationInput } from "@better-me/opportunities";
 import { ReviewedCardsCaptureSchema, type ReviewedCardsCapture, type ReviewedCardsPreview } from "@better-me/source-adapters/browser-contracts";
 import type { AtlasReviewedCardImportProps } from "../src/components/atlas/AtlasReviewedCardImport.tsx";

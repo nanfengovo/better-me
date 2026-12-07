@@ -37,7 +37,7 @@ test("a valid map result must still match this revision, requested locations and
     [{ expectedRevision: data.revision, limit: 1 }, batch], [{ expectedRevision: data.revision }, { ...batch, privateToken: "PRIVATE_RESULT" }],
   ] as const) {
     const fetcher = mock.method(globalThis, "fetch", async () => response(value));
-    await assert.rejects(client().mapReferences(query), (error: unknown) => error instanceof AtlasSourceServiceError && error.code === "invalid-response" && !error.message.includes("PRIVATE_RESULT"));
+    await assert.rejects(client().mapReferences(query as Parameters<ReturnType<typeof client>["mapReferences"]>[0]), (error: unknown) => error instanceof AtlasSourceServiceError && error.code === "invalid-response" && !error.message.includes("PRIVATE_RESULT"));
     fetcher.mock.restore();
   }
 });

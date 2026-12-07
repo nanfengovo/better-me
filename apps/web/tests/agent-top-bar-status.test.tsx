@@ -101,6 +101,7 @@ test("AgentTopBarStatus renders ready state when config is valid and opens dropd
         }),
       );
     });
+    assert.equal(openedConfig, false);
 
     // Wait for async probe to settle
     await new Promise((r) => setTimeout(r, 80));

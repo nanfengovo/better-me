@@ -159,7 +159,7 @@ test("saved platform sessions stay out of the connection queue without hiding an
     { saved: ["boss", "liepin"] });
   try {
     assert.match(routine.element.textContent ?? "", /本机已保留 2 个平台的登录/);
-    assert.equal(routine.element.querySelectorAll('[data-state="unchecked"]').item(0).textContent, "本机已保留 · 待确认");
+    assert.equal(routine.element.querySelectorAll('[data-state="unchecked"]').item(0)?.textContent, "本机已保留 · 待确认");
     await routine.click("依次连接平台");
     assert.deepEqual(routine.calls.filter(item => item.action === "open").map(item => item.provider), ["zhaopin"]);
   } finally { await routine.close(); }

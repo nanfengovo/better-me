@@ -882,7 +882,7 @@ describe("createDeviceMirrorService & Android ScrcpySession", () => {
       assert.equal(daemonLines.length, 1, "Only 1 command may be written in-flight while awaiting daemon ack");
       assert.equal(daemonLines[0]?.type, "pointerDown");
 
-      releaseNextDaemonAck?.();
+      (releaseNextDaemonAck as (() => void) | null)?.();
       await new Promise((r) => setTimeout(r, 15));
       assert.equal(daemonLines.length, 2, "3 queued pointerMoves must coalesce into 1 single latest pointerMove");
       assert.equal(daemonLines[1]?.type, "pointerMove");
@@ -898,7 +898,7 @@ describe("createDeviceMirrorService & Android ScrcpySession", () => {
       onControl({ type: "wheel", nx: 0.5, ny: 0.5, deltaX: -12, deltaY: 60 });
       await new Promise((r) => setTimeout(r, 10));
 
-      releaseNextDaemonAck?.();
+      (releaseNextDaemonAck as (() => void) | null)?.();
       await new Promise((r) => setTimeout(r, 20));
       assert.deepEqual(
         daemonLines.map((item) => item.type),

@@ -163,7 +163,7 @@ class MockWebSocket {
   }
   emitOpen() {
     this.readyState = MockWebSocket.OPEN;
-    this.onopen?.(new dom.Event("open"));
+    this.onopen?.(new dom.Event("open") as unknown as Event);
   }
   emitJson(payload: unknown) {
     this.onmessage?.({ data: JSON.stringify(payload) } as MessageEvent);
@@ -781,7 +781,7 @@ test("PhoneUseCollectorDrawer flips to right wing (`data-side='right'`) when mir
         null,
         h(PhoneUseCollectorDrawer, {
           open: true,
-          anchorRef: { current: anchorEl },
+          anchorRef: { current: anchorEl as unknown as HTMLElement },
           anchorLayoutKey: "left-edge",
           onClose() {},
           onNavigate() {},
@@ -1909,5 +1909,115 @@ test("PhoneUseCollectorDrawer Master-Detail Job Inspector: clicking card opens d
       configurable: true,
       value: origClipboard,
     });
+  }
+});
+
+test("closing or unmounting PhoneUseCollectorDrawer while auto-collect is running immediately stops backend swipes", async () => {
+  const stopCalls: Array<string | undefined> = [];
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    const body = init?.body ? JSON.parse(String(init.body)) : {};
+    if (url.endsWith("/api/v1/agent/phone-use/status")) {
+      return new Response(
+        JSON.stringify({ ok: true, platform: "darwin", appleVisionAvailable: true, opencvAvailable: true, ready: true }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    if (url.endsWith("/api/v1/agent/phone-use/collect/start")) {
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          session: {
+            sessionId: "sess-runaway-guard",
+            platform: "boss",
+            status: "running",
+            maxJobs: 20,
+            openDetail: false,
+            maxScrolls: 10,
+            scrollCount: 0,
+            stepCount: 1,
+            jobs: [],
+            humanGate: null,
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    if (url.endsWith("/api/v1/agent/phone-use/collect/stop")) {
+      stopCalls.push((body as { sessionId?: string }).sessionId);
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          session: {
+            sessionId: "sess-runaway-guard",
+            platform: "boss",
+            status: "stopped",
+            maxJobs: 20,
+            openDetail: false,
+            maxScrolls: 10,
+            scrollCount: 1,
+            stepCount: 2,
+            jobs: [],
+            humanGate: null,
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    if (url.includes("/api/v1/agent/phone-use/collect/status")) {
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          session: {
+            sessionId: "sess-runaway-guard",
+            platform: "boss",
+            status: "running",
+            maxJobs: 20,
+            openDetail: false,
+            maxScrolls: 10,
+            scrollCount: 1,
+            stepCount: 2,
+            jobs: [],
+            humanGate: null,
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "Content-Type": "application/json" } });
+  }) as typeof globalThis.fetch;
+
+  try {
+    let openState = true;
+    const host = dom.document.createElement("div");
+    dom.document.body.append(host);
+    root = createRoot(host);
+    const renderDrawer = () =>
+      root!.render(
+        <UiPreferencesProvider initialPreferences={{ locale: "zh", theme: "dark" }}>
+          <PhoneUseCollectorDrawer
+            open={openState}
+            onClose={() => {
+              openState = false;
+              renderDrawer();
+            }}
+            onNavigate={() => {}}
+          />
+        </UiPreferencesProvider>,
+      );
+
+    await flush(() => renderDrawer());
+    const startBtn = [...dom.document.querySelectorAll<HTMLButtonElement>("button")].find((b) =>
+      (b.textContent ?? "").includes("自动采集"),
+    )!;
+    assert.ok(startBtn);
+    await flush(() => startBtn.click());
+    assert.equal(stopCalls.length, 0);
+
+    const closeBtn = dom.document.querySelector<HTMLButtonElement>('[aria-label="关闭岗位采集面板"]')!;
+    await flush(() => closeBtn.click());
+    assert.deepEqual(stopCalls, ["sess-runaway-guard"], "closing drawer while running must call /collect/stop once");
+  } finally {
+    globalThis.fetch = origFetch;
   }
 });

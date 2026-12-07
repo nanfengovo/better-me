@@ -13,5 +13,5 @@ test("legacy routing execution refuses before fetch but policy reads and updates
 
 test("browser writing has no default model transport; only explicit synthetic protocol adapters can run",async()=>{
   const source={targetRef:{kind:"profile_headline" as const,locale:"zh" as const},label:"合成字段",text:"负责接口测试。"};
-  await assert.rejects(generateWritingReply({provider:"ollama",baseUrl:"http://127.0.0.1:1/v1",model:"never-call",apiKey:""},source,"完整本人补充",new AbortController().signal),/旧浏览器写作执行器已退役/);
+  await assert.rejects(generateWritingReply({provider:"ollama",baseUrl:"http://127.0.0.1:1/v1",model:"never-call",apiKey:"",temperature:0},source,"完整本人补充",new AbortController().signal),/旧浏览器写作执行器已退役/);
 });

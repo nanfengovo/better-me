@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  HousingCandidateSchema,
   buildCommuteIsochroneGeoJson,
+  buildExternalRentalSearchLinks,
   computeHousingSweetSpots,
   evaluateJobCommute,
   evaluateLocationCommuteL1,
@@ -165,4 +167,42 @@ test("parseHousingClipText extracts structured unverified proposal and evaluateW
   assert.ok(econ.estimatedMonthlyNetPayCny! > 20_000 && econ.estimatedMonthlyNetPayCny! < 28_000);
   assert.ok(econ.monthlyNetDisposableCny! > 14_000);
   assert.ok(econ.effectiveHourlyDisposableCny! > 75);
+});
+
+test("buildExternalRentalSearchLinks never falls back overseas or unknown cities to Shanghai, and HousingCandidateSchema enforces http(s) sourceUrl", () => {
+  assert.deepEqual(buildExternalRentalSearchLinks("Berlin", "Mitte"), []);
+  assert.deepEqual(buildExternalRentalSearchLinks("Tokyo", "Shibuya"), []);
+  assert.deepEqual(buildExternalRentalSearchLinks(undefined, "Central"), []);
+  assert.ok(buildExternalRentalSearchLinks("上海市", "张江").some((link) => link.url.startsWith("https://sh.zu.ke.com/")));
+  assert.ok(buildExternalRentalSearchLinks("Beijing", "Wangjing").some((link) => link.url.startsWith("https://bj.zu.ke.com/")));
+
+  const berlinZones = computeHousingSweetSpots(
+    [
+      {
+        id: "job-berlin",
+        label: "Berlin Mitte Office",
+        coordinates: { latitude: 52.52, longitude: 13.405, coordinateSystem: "WGS84" },
+        weight: 1,
+        weeklyOnsiteDays: 5,
+      },
+    ],
+    { mode: "transit", topK: 2 },
+  );
+  assert.ok(berlinZones.length > 0);
+  for (const zone of berlinZones) {
+    assert.deepEqual(zone.externalSearchLinks, []);
+  }
+
+  const baseCandidate = {
+    id: "house-1",
+    title: "Synthetic Apartment",
+    communityName: "Synthetic Residence",
+    monthlyRentCny: 5000,
+    createdAt: "2026-10-28T00:00:00.000Z",
+    updatedAt: "2026-10-28T00:00:00.000Z",
+  };
+  assert.equal(HousingCandidateSchema.safeParse({ ...baseCandidate, sourceUrl: "https://example.test/listing/1" }).success, true);
+  for (const badUrl of ["javascript:alert(1)", "file:///etc/passwd", "data:text/html,<script>1</script>"]) {
+    assert.equal(HousingCandidateSchema.safeParse({ ...baseCandidate, sourceUrl: badUrl }).success, false, badUrl);
+  }
 });

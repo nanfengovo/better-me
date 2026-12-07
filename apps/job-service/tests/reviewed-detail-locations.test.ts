@@ -231,8 +231,8 @@ test("V2 altered visible evidence, injected administration, V1 visible and wrong
     ];
     for (const changed of [...changedLocations.map(location => ({ ...capture, locations: [location] })), { ...capture, version: 1 },
       { ...capture, provider: "boss", url: "https://www.zhipin.com/job_detail/synthetic123.html" }]) {
-      await assert.rejects(prepared.tools[0].execute({ ...prepared.input, capture: changed } as PreviewDetailLocationsInput, context("invalid-visible-preview")), hasCode("invalid-input"));
-      await assert.rejects(prepared.tools[1].execute({ ...prepared.command, capture: changed } as ImportDetailLocationsInput, context("invalid-visible-import")), hasCode("invalid-input"));
+      await assert.rejects(async () => prepared.tools[0].execute({ ...prepared.input, capture: changed } as PreviewDetailLocationsInput, context("invalid-visible-preview")), hasCode("invalid-input"));
+      await assert.rejects(async () => prepared.tools[1].execute({ ...prepared.command, capture: changed } as ImportDetailLocationsInput, context("invalid-visible-import")), hasCode("invalid-input"));
       assert.deepEqual(await repo.readSnapshot(), saved);
     }
   } finally { repo.close(); }
@@ -265,15 +265,15 @@ test("same-platform identity, exact target, stale input, source definition and c
     for (const changed of [
       { ...input, jobId: second.jobId }, { ...input, listingId: second.listingId },
       { ...input, capture: disclosure("https://www.liepin.com/job/987654321.shtml") },
-    ]) await assert.rejects(tools[0].execute(changed, context("wrong")), hasCode("invalid-input"));
-    await assert.rejects(tools[0].execute({ ...input, expectedRevision: before.revision - 1 }, context()), hasCode("stale-version"));
-    await assert.rejects(tools[0].execute({ ...input, capture: disclosure(undefined, undefined, "2026-10-19T01:05:00.001Z") }, context()), hasCode("invalid-input"));
-    await assert.rejects(tools[0].execute({ ...input, capture: disclosure(undefined, undefined, "2026-10-18T23:59:59.000Z") }, context()), hasCode("stale-version"));
-    await assert.rejects(tools[1].execute({ ...command, capture: disclosure(undefined, "Different Road 5") }, context()), hasCode("stale-version"));
+    ]) await assert.rejects(async () => tools[0].execute(changed, context("wrong")), hasCode("invalid-input"));
+    await assert.rejects(async () => tools[0].execute({ ...input, expectedRevision: before.revision - 1 }, context()), hasCode("stale-version"));
+    await assert.rejects(async () => tools[0].execute({ ...input, capture: disclosure(undefined, undefined, "2026-10-19T01:05:00.001Z") }, context()), hasCode("invalid-input"));
+    await assert.rejects(async () => tools[0].execute({ ...input, capture: disclosure(undefined, undefined, "2026-10-18T23:59:59.000Z") }, context()), hasCode("stale-version"));
+    await assert.rejects(async () => tools[1].execute({ ...command, capture: disclosure(undefined, "Different Road 5") }, context()), hasCode("stale-version"));
     assert.deepEqual(await repo.readSnapshot(), before);
     await repo.registerSource({ ...reviewedCardsSource("liepin"), name: "Changed reserved policy" }, { actorScope: ACTOR, idempotencyKey: "change-policy", expectedRevision: before.revision });
     const occupied = await repo.readSnapshot();
-    await assert.rejects(tools[0].execute({ ...input, expectedRevision: occupied.revision }, context()), hasCode("source-changed"));
+    await assert.rejects(async () => tools[0].execute({ ...input, expectedRevision: occupied.revision }, context()), hasCode("source-changed"));
   } finally { repo.close(); }
 });
 
@@ -283,7 +283,7 @@ test("empty disclosures cannot delete old locations, unknown mode never inherits
     await seed(repo); const before = await repo.readProjectionSnapshot(); const tools = makeTools(repo); const listing = before.listings[0]!;
     const remoteEmpty = PlatformDetailLocationsSchema.parse({ version: 1, provider: "liepin", url: listing.canonicalUrl!, capturedAt: CAPTURED,
       locations: [], workMode: "remote", workModeEvidence: { selector: "jobLocationType", quote: '"TELECOMMUTE"' } });
-    await assert.rejects(tools[0].execute({ jobId: before.jobs[0]!.id, listingId: listing.id, expectedRevision: before.revision, capture: remoteEmpty }, context()), hasCode("invalid-input"));
+    await assert.rejects(async () => tools[0].execute({ jobId: before.jobs[0]!.id, listingId: listing.id, expectedRevision: before.revision, capture: remoteEmpty }, context()), hasCode("invalid-input"));
     assert.deepEqual(await repo.readProjectionSnapshot(), before);
     const delta: AtlasDataset = { schemaVersion: 1, revision: before.revision, sources: [], companies: [], locations: [], compensations: [], listings: [], observations: [], snapshots: [],
       jobs: [{ ...before.jobs[0]!, workMode: "remote", revision: before.jobs[0]!.revision + 1, updatedAt: AT }] };
@@ -330,7 +330,7 @@ test("durable receipt is recovered before stale projection after close/reopen, a
     await seed(repo, "987654321"); const saved = await repo.readSnapshot(); repo.close(); repo = openJobRepository(path, { now: () => NOW });
     assert.deepEqual(await makeTools(repo)[1].execute(command, context("durable")), receipt); assert.deepEqual(await repo.readSnapshot(), saved);
     const changed = await prepare(repo, undefined, disclosure(undefined, "Different street", "2026-10-19T00:20:00.000Z"));
-    await assert.rejects(changed.tools[1].execute(changed.command, context("durable")), hasCode("idempotency-conflict"));
+    await assert.rejects(async () => changed.tools[1].execute(changed.command, context("durable")), hasCode("idempotency-conflict"));
   } finally { repo.close(); await rm(dir, { recursive: true, force: true }); }
 });
 
@@ -401,12 +401,12 @@ test("stale prepared command, absent target and cancelled command never create a
   const repo = openJobRepository(":memory:", { now: () => NOW });
   try {
     const tools = makeTools(repo); const capture = disclosure();
-    await assert.rejects(tools[0].execute({ jobId: "missing-job", listingId: "missing-listing", expectedRevision: 0, capture }, context()), hasCode("source-changed"));
+    await assert.rejects(async () => tools[0].execute({ jobId: "missing-job", listingId: "missing-listing", expectedRevision: 0, capture }, context()), hasCode("source-changed"));
     assert.equal((await repo.readSnapshot()).jobs.length, 0); assert.equal((await repo.readSnapshot()).sources.length, 0);
     await seed(repo); const { command } = await prepare(repo); await seed(repo, "987654321"); const saved = await repo.readSnapshot();
-    await assert.rejects(tools[1].execute(command, context()), hasCode("stale-version"));
+    await assert.rejects(async () => tools[1].execute(command, context()), hasCode("stale-version"));
     const fresh = await prepare(repo); const controller = new AbortController(); controller.abort();
-    await assert.rejects(tools[1].execute(fresh.command, context("cancelled", controller.signal)), hasCode("cancelled"));
+    await assert.rejects(async () => tools[1].execute(fresh.command, context("cancelled", controller.signal)), hasCode("cancelled"));
     assert.deepEqual(await repo.readSnapshot(), saved);
   } finally { repo.close(); }
 });

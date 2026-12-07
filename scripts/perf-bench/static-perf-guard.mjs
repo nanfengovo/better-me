@@ -50,92 +50,72 @@ function lineAndColumnAt(text, index) {
  * Replaces JS/TS line and block comments with spaces while keeping newlines intact
  * so character offsets map to exact 1-based line numbers in the original source.
  */
+const REGEX_PREFIX_KEYWORDS = new Set(["return", "throw", "case", "typeof", "void", "delete", "in", "instanceof", "of", "yield", "await", "new", "else", "do"]);
+const REGEX_PREFIX_PUNCT = new Set([..."=(,[!:;&|?+-*%^~{"]);
+
 function stripCodeCommentsPreservingLines(source) {
   const chars = Array.from(source);
   const len = chars.length;
   let i = 0;
-  let inSingle = false;
-  let inDouble = false;
-  let inTemplate = false;
+  let mode = 0; // 0=code, 1=single, 2=double, 3=template
+  let canStartRegex = true;
 
   while (i < len) {
     const ch = chars[i];
     const next = i + 1 < len ? chars[i + 1] : "";
-
-    if (inSingle) {
-      if (ch === "\\" && i + 1 < len) {
-        i += 2;
-        continue;
+    if (mode !== 0) {
+      if (ch === "\\" && i + 1 < len) { i += 2; continue; }
+      if ((mode === 1 && ch === "'") || (mode === 2 && ch === '"') || (mode === 3 && ch === "`")) {
+        mode = 0;
+        canStartRegex = false;
       }
-      if (ch === "'") inSingle = false;
       i++;
       continue;
     }
-    if (inDouble) {
-      if (ch === "\\" && i + 1 < len) {
-        i += 2;
-        continue;
-      }
-      if (ch === '"') inDouble = false;
+    if (ch === "'" || ch === '"' || ch === "`") {
+      mode = ch === "'" ? 1 : ch === '"' ? 2 : 3;
       i++;
       continue;
     }
-    if (inTemplate) {
-      if (ch === "\\" && i + 1 < len) {
-        i += 2;
-        continue;
-      }
-      if (ch === "`") inTemplate = false;
-      i++;
-      continue;
-    }
-
-    if (ch === "'") {
-      inSingle = true;
-      i++;
-      continue;
-    }
-    if (ch === '"') {
-      inDouble = true;
-      i++;
-      continue;
-    }
-    if (ch === "`") {
-      inTemplate = true;
-      i++;
-      continue;
-    }
-
     if (ch === "/" && next === "/") {
       chars[i] = " ";
       chars[i + 1] = " ";
       i += 2;
-      while (i < len && chars[i] !== "\n") {
-        if (chars[i] !== "\r") chars[i] = " ";
-        i++;
-      }
+      while (i < len && chars[i] !== "\n") { if (chars[i] !== "\r") chars[i] = " "; i++; }
       continue;
     }
-
     if (ch === "/" && next === "*") {
       chars[i] = " ";
       chars[i + 1] = " ";
       i += 2;
-      while (i < len && !(chars[i] === "*" && chars[i + 1] === "/")) {
-        if (chars[i] !== "\n" && chars[i] !== "\r") chars[i] = " ";
-        i++;
-      }
-      if (i + 1 < len) {
-        chars[i] = " ";
-        chars[i + 1] = " ";
-        i += 2;
-      }
+      while (i < len && !(chars[i] === "*" && chars[i + 1] === "/")) { if (chars[i] !== "\n" && chars[i] !== "\r") chars[i] = " "; i++; }
+      if (i + 1 < len) { chars[i] = " "; chars[i + 1] = " "; i += 2; }
       continue;
     }
-
+    if (ch === "/" && canStartRegex) {
+      let j = i + 1, inClass = false;
+      while (j < len && chars[j] !== "\n" && chars[j] !== "\r") {
+        if (chars[j] === "\\" && j + 1 < len) { j += 2; continue; }
+        if (chars[j] === "[") inClass = true;
+        else if (chars[j] === "]" && inClass) inClass = false;
+        else if (chars[j] === "/" && !inClass) { j++; break; }
+        j++;
+      }
+      while (j < len && /[a-zA-Z]/.test(chars[j])) j++;
+      i = j;
+      canStartRegex = false;
+      continue;
+    }
+    if (/[A-Za-z_$]/.test(ch)) {
+      let j = i + 1;
+      while (j < len && /[\w$]/.test(chars[j])) j++;
+      canStartRegex = REGEX_PREFIX_KEYWORDS.has(chars.slice(i, j).join(""));
+      i = j;
+      continue;
+    }
+    if (!/\s/.test(ch)) canStartRegex = REGEX_PREFIX_PUNCT.has(ch);
     i++;
   }
-
   return chars.join("");
 }
 

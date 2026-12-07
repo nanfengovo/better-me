@@ -13,7 +13,7 @@ test("Node-API SQLite preserves LangGraph checkpoints and pending writes across 
   const saved = await saver.put(config, {
     v: 4, id: "checkpoint-001", ts: new Date().toISOString(), channel_values: { count: 7 },
     channel_versions: { count: 1 }, versions_seen: {},
-  }, { source: "input", step: 0, parents: {} }, { count: 1 });
+  }, { source: "input", step: 0, parents: {} });
   await saver.putWrites(saved, [["result", "verified"]], "task-001");
   saver.db.exec("CREATE TABLE rollback_probe (value INTEGER)");
   assert.throws(() => saver.db.transaction(() => {

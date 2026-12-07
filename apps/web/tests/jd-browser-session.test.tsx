@@ -73,8 +73,8 @@ function fixture(overrides: BrowserSessionOptions = {}) {
   Object.assign(page, { bringToFront: async () => { activations += 1; } });
   let requestRoute!: (route: Route) => Promise<void>;
   let socketRoute!: (socket: { close: () => void }) => void;
-  page.route = async (_pattern, handler) => { requestRoute = handler; };
-  page.routeWebSocket = async (_pattern, handler) => { socketRoute = handler; };
+  page.route = (async (_pattern: unknown, handler: (route: Route) => Promise<void>) => { requestRoute = handler; return { [Symbol.dispose]() {}, async dispose() {} }; }) as unknown as typeof page.route;
+  page.routeWebSocket = (async (_pattern: unknown, handler: (socket: { close: () => void }) => void) => { socketRoute = handler; return { [Symbol.dispose]() {}, async dispose() {} }; }) as unknown as typeof page.routeWebSocket;
   const context = Object.assign(new EventEmitter(), {
     route: async (_pattern: string, handler: typeof requestRoute) => { requestRoute = handler; },
     routeWebSocket: async (_pattern: string, handler: typeof socketRoute) => { socketRoute = handler; },
@@ -1584,12 +1584,12 @@ test("inspect仅返回枚举加载状态与受限计数，缺失或无效测量�
       { readyState: "interactive", content: "visible_text", visibleFrames: 2 },
       { readyState: "complete", content: "embedded_content", visibleFrames: 1000 },
     ] as const) {
-      f.setSnapshot({ html: "<main>private-page-content</main>", url: source, title: "private-title", pageLoad: { ...measured, text: "private-text", frameUrl: "private-frame-url" } as BrowserSessionInspection["pageLoad"] });
+      f.setSnapshot({ html: "<main>private-page-content</main>", url: source, title: "private-title", pageLoad: { ...measured, text: "private-text", frameUrl: "private-frame-url" } as unknown as BrowserSessionInspection["pageLoad"] });
       const result = await f.manager.inspect(owner, info.sessionId);
       assert.deepEqual(result.pageLoad, measured);
       assert.equal(result.scriptErrors, 0);
       assert.doesNotMatch(JSON.stringify(result), /private|frameUrl|https?:|stack|message/);
-      result.pageLoad.visibleFrames = 99;
+      (result.pageLoad as { visibleFrames: number }).visibleFrames = 99;
       assert.deepEqual((await f.manager.inspect(owner, info.sessionId)).pageLoad, measured, "返回对象不共享测量引用");
     }
     for (const invalid of [

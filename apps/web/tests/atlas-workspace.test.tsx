@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import test, { after, afterEach, mock } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { Window, type HTMLButtonElement, type HTMLInputElement, type HTMLSelectElement } from "happy-dom";
+import { Window } from "happy-dom";
 import { AtlasDatasetSchema, GeocodingRequestSchema, GeocodingResultSchema, applyOfficeAddressConfirmation, type AddressEnrichmentPlan, type AtlasDataset, type GeocodingRequest } from "@better-me/opportunities";
 import type { ProjectedResume, FactBase } from "@better-me/core";
 import { createOpportunity, OPPORTUNITY_STORAGE_KEY } from "../src/lib/opportunities.ts";
@@ -87,11 +87,11 @@ for (const [key, value] of Object.entries(globals)) Object.defineProperty(global
 const hooks = registerHooks({
   resolve(specifier, context, nextResolve) {
     if (specifier.includes("MapLibrePrototype")) return { url: "data:text/javascript,export default globalThis.__atlasMapProbe", shortCircuit: true };
-    if (specifier === "./harvest-journal") return { url: "data:text/javascript,export const openHarvestJournal=(...args)=>globalThis.__atlasRecoveryIO.openHarvestJournal(...args);export const acquireHarvestLease=(...args)=>globalThis.__atlasRecoveryIO.acquireHarvestLease(...args)", shortCircuit: true };
-    if (specifier === "./atlas/AtlasSourcesPanel") return { url: "data:text/javascript,export const AtlasSourcesPanel = globalThis.__atlasSourcesProbe", shortCircuit: true };
-    if (specifier === "./atlas/AtlasJobDetail" || specifier === "./AtlasJobDetail") return { url: "data:text/javascript,export const AtlasJobDetail = globalThis.__atlasDetailProbe", shortCircuit: true };
-    if (specifier === "./atlas/AtlasOfficeAddressConfirmation" || specifier === "./AtlasOfficeAddressConfirmation") return { url: "data:text/javascript,export const AtlasOfficeAddressConfirmation = globalThis.__atlasOfficeProbe", shortCircuit: true };
-    if (specifier === "./atlas/client") return { url: `data:text/javascript,export {buildAtlasJobAction} from ${JSON.stringify(new URL("../src/components/atlas/client.ts", import.meta.url).href)};export const readAtlasSnapshot=globalThis.__atlasWorkspaceRead;export const readAtlasBrowseSnapshot=globalThis.__atlasWorkspaceRead;export const queryAtlasPage=globalThis.__atlasWorkspacePage`, shortCircuit: true };
+    if (specifier === "./harvest-journal" || specifier === "../harvest-journal") return { url: "data:text/javascript,export const openHarvestJournal=(...args)=>globalThis.__atlasRecoveryIO.openHarvestJournal(...args);export const acquireHarvestLease=(...args)=>globalThis.__atlasRecoveryIO.acquireHarvestLease(...args)", shortCircuit: true };
+    if (specifier === "./atlas/AtlasSourcesPanel" || specifier === "../AtlasSourcesPanel") return { url: "data:text/javascript,export const AtlasSourcesPanel = globalThis.__atlasSourcesProbe", shortCircuit: true };
+    if (specifier === "./atlas/AtlasJobDetail" || specifier === "./AtlasJobDetail" || specifier === "../AtlasJobDetail") return { url: "data:text/javascript,export const AtlasJobDetail = globalThis.__atlasDetailProbe", shortCircuit: true };
+    if (specifier === "./atlas/AtlasOfficeAddressConfirmation" || specifier === "./AtlasOfficeAddressConfirmation" || specifier === "../AtlasOfficeAddressConfirmation") return { url: "data:text/javascript,export const AtlasOfficeAddressConfirmation = globalThis.__atlasOfficeProbe", shortCircuit: true };
+    if (specifier === "./atlas/client" || (specifier === "../client" && context.parentURL?.includes("/components/atlas/workspace/"))) return { url: `data:text/javascript,export {buildAtlasJobAction} from ${JSON.stringify(new URL("../src/components/atlas/client.ts", import.meta.url).href)};export const readAtlasSnapshot=globalThis.__atlasWorkspaceRead;export const readAtlasBrowseSnapshot=globalThis.__atlasWorkspaceRead;export const queryAtlasPage=globalThis.__atlasWorkspacePage`, shortCircuit: true };
     return nextResolve(specifier, context);
   },
   load(url, context, nextLoad) {
@@ -257,7 +257,12 @@ function installWorkspaceFetch(handler: typeof fetch, mapReply?: (input: { expec
     return response;
   });
 }
-const sourceReceipt = (scope: unknown) => ({ run: { runId: "synthetic-main-search-run", sourceId: "atlas-demo", actorScope: "local-owner", generation: 1,
+const sourceReceipt = (scope: unknown): {
+  run: { runId: string; sourceId: string; actorScope: string; generation: number; scope: Record<string, unknown>; status: string; startedAt: string; summary: { records: number; pages: number; partial: boolean } };
+  localFilters: unknown;
+  warnings: string[];
+  sourceError?: { code: string };
+} => ({ run: { runId: "synthetic-main-search-run", sourceId: "atlas-demo", actorScope: "local-owner", generation: 1,
   scope: {}, status: "partial", startedAt: "2026-10-18T12:00:00.000Z", summary: { records: 9, pages: 1, partial: true } }, localFilters: scope, warnings: ["Synthetic bounded fixture, not real recruitment coverage"] });
 function pointerClick(card: HTMLButtonElement, detail: number) {
   card.dispatchEvent(new dom.MouseEvent("click", { bubbles: true, detail, button: 0 }));
@@ -284,8 +289,9 @@ test("double-clicking a job with multiple workplaces asks for a location and foc
   assert.ok(dom.document.querySelector('[aria-label="选择要定位的工作地点"]'));
   assert.equal(mapProps?.focus, undefined, "no arbitrary first-office focus");
   await flush(() => button(second.raw).click());
-  assert.equal(mapProps?.focus?.locationId, second.id); assert.equal(mapProps?.focus?.latitude, 40);
-  assert.equal(mapProps?.focus?.zoom, 16.5); assert.deepEqual(mapProps?.focus?.viewportOffset, [0, 0]);
+  const focus = (mapProps as AtlasPrototypeProps | undefined)?.focus;
+  assert.equal(focus?.locationId, second.id); assert.equal(focus?.latitude, 40);
+  assert.equal(focus?.zoom, 16.5); assert.deepEqual(focus?.viewportOffset, [0, 0]);
 });
 function cityCandidates(request: GeocodingRequest) {
   return GeocodingResultSchema.parse({
@@ -379,7 +385,7 @@ test("settings open the filters and keep the other sections directly reachable",
   await flush(() => changeInput(filters.querySelector<HTMLInputElement>('[aria-label="筛选关键词"]')!, "C#"));
   assert.equal(dom.document.querySelector<HTMLInputElement>('[aria-label="搜索地图岗位"]')?.value, "C#");
   await act(async () => dialog.querySelector<HTMLButtonElement>('[aria-controls="atlas-settings-platforms"]')!.click());
-  assert.equal(dom.document.activeElement?.id, "atlas-settings-platforms");
+  assert.equal((dom.document.activeElement as { id?: string } | null)?.id, "atlas-settings-platforms");
   assert.equal(dialog.querySelector("#atlas-settings-filters"), filters, "section navigation keeps controls mounted");
   await act(async () => dialog.querySelector<HTMLButtonElement>('[aria-label="关闭筛选与设置"]')!.click());
   assert.equal(button("筛选与设置").getAttribute("aria-expanded"), "false");
@@ -463,13 +469,13 @@ test("the toolbar and zero-match shortcuts open the same platform section", asyn
   await act(async () => button("全网平台").click());
   const dialog = () => dom.document.querySelector<HTMLDialogElement>("dialog#atlas-settings-dialog[open]")!;
   const close = () => dialog().querySelector<HTMLButtonElement>('[aria-label="关闭筛选与设置"]')!.click();
-  assert.equal(dom.document.activeElement?.id, "atlas-settings-platforms");
+  assert.equal((dom.document.activeElement as { id?: string } | null)?.id, "atlas-settings-platforms");
   assert.ok(dialog().querySelector("#atlas-settings-filters .atlas-filters"));
   await act(async () => close());
   await flush(() => changeInput(dom.document.querySelector<HTMLInputElement>('[aria-label="搜索地图岗位"]')!, "no-test-match-489-058"));
   await waitFor(() => Boolean(dom.document.querySelector(".atlas-live-quick-search button")), "zero-match platform actions");
   await act(async () => button("打开采集面板，按平台读取").click());
-  assert.equal(dom.document.activeElement?.id, "atlas-settings-platforms");
+  assert.equal((dom.document.activeElement as { id?: string } | null)?.id, "atlas-settings-platforms");
   assert.match(dialog().querySelector(".atlas-platform-search-scope")?.textContent ?? "", /no-test-match-489-058/);
 });
 
@@ -1129,7 +1135,7 @@ for (const savedState of ["running", "cancelled", "needs-attention"] as const) t
   await render(true, false); await connectFixture();
   if (savedState !== "running") {
     assert.equal(captures, 0, "stopped or failed work cannot silently restart after refresh");
-    await waitFor(() => dom.document.querySelector(".atlas-harvest-progress")?.textContent?.includes("可继续上次采集"), "retained checkpoint shown before a new search");
+    await waitFor(() => Boolean(dom.document.querySelector(".atlas-harvest-progress")?.textContent?.includes("可继续上次采集")), "retained checkpoint shown before a new search");
     await act(async () => button("后台核对并继续").click());
   }
   await waitFor(() => recoveryFixture?.saved.run.state === "completed", "the recovered bounded run to finish without a manual search");
@@ -2024,22 +2030,21 @@ test("a batch's exact saved office is rechecked and highlighted while its readin
 test("resume prefill bar displays smart keywords from active resume and pre-fills search criteria", async () => {
   const fetcher = installWorkspaceFetch(async () => { throw new Error("A résumé keyword chip cannot start collection"); });
   const mockResume: ProjectedResume = {
-    header: {
-      fullName: "测试候选人",
-      targetRole: "全栈技术专家",
+    locale: "zh",
+    templateId: "zh-classic",
+    profile: {
+      displayName: "测试候选人",
+      headline: "全栈技术专家",
+      education: "本科",
       location: "北京市海淀区",
       email: "test@example.com",
       phone: "13800000000",
+      links: [],
+      targetRoles: ["全栈技术专家"],
+      traits: [],
     },
-    summary: "精通 React 与 Node.js 构建高可用分布式架构",
-    skills: [
-      { name: "全栈技术专家", level: "expert", keywords: [] },
-      { name: "React", level: "master", keywords: ["Next.js"] },
-      { name: "TypeScript", level: "expert", keywords: [] },
-    ],
+    skills: ["全栈技术专家", "React", "Next.js", "TypeScript"],
     experiences: [],
-    educations: [],
-    projects: [],
   };
 
   await render(true, true, mockResume);
@@ -2188,7 +2193,7 @@ test("live collection keeps office points when index is sorted by distance", asy
   await flush(() => { sort.value="distance"; sort.dispatchEvent(new dom.Event("change",{bubbles:true})); });
   assert.equal(mapProps!.buckets.length,1);
   await flush(() => button("全网重新抓取").click());
-  await waitFor(() => dom.document.querySelector(".atlas-live-harvest-results") && mapProps!.buckets.length === 1, "live receipt and original mapped job");
+  await waitFor(() => Boolean(dom.document.querySelector(".atlas-live-harvest-results") && mapProps!.buckets.length === 1), "live receipt and original mapped job");
   assert.doesNotMatch(dom.document.body.textContent!, /请先设置本次查询的本地距离参照点/);
   assert.equal(captures, 1);
   assert.match(dom.document.querySelector(".atlas-results-heading h2")!.textContent!, /本轮已入库岗位.*1/);

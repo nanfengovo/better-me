@@ -53,34 +53,36 @@ const sampleFactBase: FactBase = {
   schemaVersion: 1,
   updatedAt: "2026-11-30T00:00:00.000Z",
   profile: {
-    displayName: { zh: "保密姓名张某某", en: "Secret Name" },
-    headline: { zh: "C# / .NET 全栈开发", en: "Position: C# | Salary: 20-28K" },
-    location: { zh: "上海", en: "Shanghai" },
-    email: "secret-user@example.invalid",
-    phone: "13900001111",
-    links: [{ label: "GitHub", url: "https://github.com/example/better-me" }],
+    displayName: { zh: "保密姓名林某某", en: "Synthetic Name" },
+    headline: { zh: "C# / .NET 全栈开发", en: "Full-Stack Developer | Salary: 22-30K" },
+    location: { zh: "杭州", en: "Hangzhou" },
+    email: "synthetic-user@example.invalid",
+    phone: "13800002222",
+    links: [{ label: "GitHub", url: "https://github.com/example/sample-workspace" }],
     traits: ["熟悉 .NET 8、React、Vue3、TypeScript、Docker 与 AI Agent 应用"],
     targetRoles: [{ zh: "全栈开发", en: "Full Stack" }],
+    constraints: [],
   },
   importSource: {
     fileName: "imported-resume.pdf",
     importedAt: "2026-11-30T00:00:00.000Z",
     rawText: "=== PAGE 1 ===\n...\n=== PAGE 2 ===\n...",
+    unparsedLines: [],
   },
   experiences: [
     {
       id: "exp-1",
       type: "work",
-      org: { zh: "中科新松", en: "Siasun" },
+      org: { zh: "星云科技", en: "Nebula Systems" },
       title: { zh: "全栈开发", en: "Full Stack Developer" },
-      start: "2025-09",
+      start: "2024-07",
       end: null,
-      techStack: ["ASP.NET Core", "ABP vNext", "React"],
+      techStack: ["ASP.NET Core", "React", "TypeScript"],
       claims: [
         {
           id: "c-1",
           kind: "action",
-          text: { zh: "参与 RCS 调度平台研发，设计设备适配层", en: "Built RCS scheduling platform and adapter layer" },
+          text: { zh: "参与分布式任务调度平台研发，设计设备适配层", en: "Built distributed scheduling platform and adapter layer" },
           tags: ["dotnet"],
         },
       ],
@@ -88,16 +90,16 @@ const sampleFactBase: FactBase = {
     {
       id: "exp-2",
       type: "work",
-      org: { zh: "大界机器人", en: "Dajie Robotics" },
+      org: { zh: "启明智造", en: "Qiming Tech" },
       title: { zh: "后端开发", en: "Backend Developer" },
-      start: "2025-05",
-      end: "2025-08",
-      techStack: ["C#", "WPF"],
+      start: "2024-02",
+      end: "2024-05",
+      techStack: ["C#", "PostgreSQL"],
       claims: [
         {
           id: "c-2",
           kind: "action",
-          text: { zh: "负责现场运维、PLC 与 Modbus TCP 协议对接", en: "On-site maintenance with PLC and Modbus TCP" },
+          text: { zh: "负责现场运维、现场调试与现场交付支持", en: "On-site maintenance and field support" },
           tags: ["onsite"],
         },
       ],
@@ -106,9 +108,9 @@ const sampleFactBase: FactBase = {
       id: "exp-edu",
       type: "education",
       org: { zh: "示例职业技术学院", en: "Example Vocational College" },
-      title: { zh: "大专 · 电子信息工程", en: "Vocation Education" },
-      start: "2020-09",
-      end: "2023-06",
+      title: { zh: "大专 · 软件工程技术", en: "Associate Degree" },
+      start: "2019-09",
+      end: "2022-06",
       techStack: [],
       claims: [],
     },
@@ -166,9 +168,9 @@ test("buildProactiveResumeIntake detects strengths, friction signals, and tailor
   assert.equal(intake.questions.length, 4);
 
   const serialized = JSON.stringify(intake);
-  assert.ok(!serialized.includes("保密姓名张某某"));
-  assert.ok(!serialized.includes("secret-user@example.invalid"));
-  assert.ok(!serialized.includes("13900001111"));
+  assert.ok(!serialized.includes("保密姓名林某某"));
+  assert.ok(!serialized.includes("synthetic-user@example.invalid"));
+  assert.ok(!serialized.includes("13800002222"));
 });
 
 test("importing a resume proactively opens local intake in AgentCompanion with 0 LLM calls, then sends sanitized diagnostics + opens Strategy Canvas on explicit submit", async () => {
@@ -219,7 +221,7 @@ test("importing a resume proactively opens local intake in AgentCompanion with 0
                     { label: "薪资底线", value: "18K+", detail: "优先稳落地跑起面试量" },
                     { label: "工作方式", value: "不出差", detail: "剔除现场运维关键词" },
                   ],
-                  riskChecklist: ["确认离职证明写明协商一致解除"],
+                  riskChecklist: ["核对背调日期与在职证明记录一致"],
                 },
               ],
             };
@@ -256,9 +258,9 @@ test("importing a resume proactively opens local intake in AgentCompanion with 0
   assert.ok(reqContext?.resumeSummary, "sanitized resumeSummary should be included after explicit submit");
   assert.ok(reqContext?.resumeEditContext, "sanitized resumeEditContext with diagnostics should be included");
   const ctxJson = JSON.stringify(reqContext);
-  assert.ok(!ctxJson.includes("保密姓名张某某"), "PII name must never leave device");
-  assert.ok(!ctxJson.includes("secret-user@example.invalid"), "PII email must never leave device");
-  assert.ok(!ctxJson.includes("13900001111"), "PII phone must never leave device");
+  assert.ok(!ctxJson.includes("保密姓名林某某"), "PII name must never leave device");
+  assert.ok(!ctxJson.includes("synthetic-user@example.invalid"), "PII email must never leave device");
+  assert.ok(!ctxJson.includes("13800002222"), "PII phone must never leave device");
 
   const canvas = dom.document.querySelector('[data-testid="strategy-briefing-canvas"]');
   assert.ok(canvas, "StrategyBriefingCanvas should open when Agent replies with strategy_briefing");

@@ -82,14 +82,14 @@ test("four provider replies expose local-only read/stop controls; hide, page exi
   globalThis.fetch=async()=>Response.json({runtimes:[]});
   dom.document.body.innerHTML='<main id="fixture"></main>';
   let root=createRoot(dom.document.getElementById("fixture")!);
-  const render=()=>root.render(h(UiPreferencesProvider,null,h(AgentCompanion,{workspaceKey:"synthetic-speech-unit",llmConfig:{provider:"ollama",model:"fixture",baseUrl:"http://127.0.0.1:1/v1"},onOpenWorkspace(){},onOpenAiConfig(){},sendChat:async()=>{calls++;throw Error("must not send");}})));
+  const render=()=>root.render(h(UiPreferencesProvider,null,h(AgentCompanion,{workspaceKey:"synthetic-speech-unit",llmConfig:{provider:"ollama",model:"fixture",baseUrl:"http://127.0.0.1:1/v1",apiKey:"",temperature:0},onOpenWorkspace(){},onOpenAiConfig(){},sendChat:async()=>{calls++;throw Error("must not send");}})));
   const click=(label:string,index=0)=>flush(()=>dom.document.querySelectorAll<HTMLButtonElement>(`[aria-label="${label}"]`)[index]!.click());
   try {
     await flush(render);await click("打开 Agent 伴侣");assert.equal(spoken.length,0);
     assert.equal(dom.document.querySelectorAll('[aria-label="本机朗读"]').length,4,"error assistant is not a model reply");
     for(let index=0;index<4;index++){
       await click("本机朗读",index);assert.equal(spoken.at(-1)?.voice?.localService,true);await click("停止朗读");
-      const count=spoken.length;await flush(()=>spoken.at(-1)?.onend?.());assert.equal(spoken.length,count,"late end after stop cannot enqueue");
+      const count:number=spoken.length;await flush(()=>spoken.at(-1)?.onend?.());assert.equal(spoken.length,count,"late end after stop cannot enqueue");
     }
     await click("本机朗读");const beforeHide=cancels;await click("关闭 Agent 伴侣");assert.equal(cancels,beforeHide+1);
     const beforeOpen=spoken.length;await click("打开 Agent 伴侣");assert.equal(spoken.length,beforeOpen);
@@ -105,7 +105,7 @@ test("four provider replies expose local-only read/stop controls; hide, page exi
 });
 
 test("companion restores all saved turns and the unfinished question after remount without sending", async () => {
-  const llmConfig: LlmConfig = { provider: "ollama", baseUrl: "https://synthetic.invalid", apiKey: "", model: "fixture" };
+  const llmConfig: LlmConfig = { provider: "ollama", baseUrl: "https://synthetic.invalid", apiKey: "", model: "fixture", temperature: 0 };
   const messages = Array.from({ length: 30 }, (_, index) => ({ id: `synthetic-${index}`, role: index % 2 ? "assistant" : "user", content: `保留的第${index}轮` }));
   dom.localStorage.setItem("betterme.recovery.v1:companion:synthetic-reopen", JSON.stringify({ version: 1,
     value: { messages, draft: "尚未发送的伴侣草稿", references: [], attachments: [], prompt: "", pending: true } }));
@@ -139,7 +139,7 @@ test("the single text task is secondary, explicitly authorized and has no indepe
   dom.document.body.innerHTML='<main id="fixture"></main>';
   const root=createRoot(dom.document.getElementById("fixture")!);
   try{
-    await flush(()=>root.render(h(UiPreferencesProvider,null,h(AgentCompanion,{sendChat:widgetChat,llmConfig:{provider:"ollama",baseUrl:"http://127.0.0.1:1/v1",model:"fixture"},onOpenWorkspace(){},onOpenAiConfig(){}}))));
+    await flush(()=>root.render(h(UiPreferencesProvider,null,h(AgentCompanion,{sendChat:widgetChat,llmConfig:{provider:"ollama",baseUrl:"http://127.0.0.1:1/v1",model:"fixture",apiKey:"",temperature:0},onOpenWorkspace(){},onOpenAiConfig(){}}))));
     await flush(()=>dom.document.querySelector<HTMLButtonElement>('[aria-label="打开 Agent 伴侣"]')!.click());
     const tools=dom.document.querySelector<HTMLButtonElement>('[data-testid="agent-companion-tools-toggle"]')!;
     assert.equal(tools.getAttribute("aria-expanded"),"false");await flush(()=>tools.click());
@@ -655,6 +655,78 @@ test("an Atlas diagnosis opens guided Agent chat as an editable draft without se
     assert.equal(consumed, 1);
     assert.equal(chatRequests, 0, "the user decides whether to send the draft");
     assert.equal(dom.document.querySelector('[aria-label="已引用简历片段"]'), null);
+  } finally {
+    await flush(() => root.unmount());
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("Companion exposes local offline voice input trigger and renders nested inline code inside bold prose", async () => {
+  globalThis.fetch = (async () => Response.json({ runtimes: [] })) as typeof fetch;
+  dom.localStorage.setItem(
+    "betterme.recovery.v1:companion:synthetic-voice-markdown",
+    JSON.stringify({
+      version: 1,
+      value: {
+        messages: [
+          {
+            id: "reply-bold-code",
+            role: "assistant",
+            content: "请补充 **可编辑简历字段（`resumeEditContext`）** 并确认约束。",
+            meta: {
+              provider: "custom",
+              providerLabel: "https://generativelanguage.googleapis.com · gemini-4-hydrogen",
+              model: "https://generativelanguage.googleapis.com · gemini-4-hydrogen",
+              source: "agent-host",
+              status: "ready",
+              completeness: "complete",
+              observedAt: "2026-12-06T08:40:00.000Z",
+            },
+          },
+        ],
+        draft: "",
+        references: [],
+        attachments: [],
+        prompt: "",
+        pending: false,
+      },
+    }),
+  );
+  dom.document.body.innerHTML = '<main id="fixture"></main>';
+  const root = createRoot(dom.document.getElementById("fixture")!);
+  const llmConfig: LlmConfig = { provider: "ollama", baseUrl: "http://127.0.0.1:11434/v1", apiKey: "", model: "fixture", temperature: 0.3 };
+  try {
+    await flush(() =>
+      root.render(
+        h(
+          UiPreferencesProvider,
+          { initialPreferences: { locale: "zh", theme: "light" } },
+          h(AgentCompanion, {
+            workspaceKey: "synthetic-voice-markdown",
+            sendChat: widgetChat,
+            onOpenWorkspace: () => {},
+            llmConfig,
+            onOpenAiConfig: () => {},
+          }),
+        ),
+      ),
+    );
+    await flush(() => dom.document.querySelector<HTMLButtonElement>('[aria-label="打开 Agent 伴侣"]')?.click());
+
+    const strongCode = dom.document.querySelector(".agent-markdown-content strong code");
+    assert.ok(strongCode, "inline code inside bold text should render as <code>");
+    assert.equal(strongCode.textContent, "resumeEditContext");
+    assert.doesNotMatch(dom.document.querySelector(".agent-markdown-content")?.textContent ?? "", /`/);
+
+    const voiceBtn = dom.document.querySelector<HTMLButtonElement>('[data-testid="agent-companion-voice-trigger"]');
+    assert.ok(voiceBtn, "composer should offer a local voice input trigger");
+    assert.equal(voiceBtn.getAttribute("aria-expanded"), "false");
+    await flush(() => voiceBtn.click());
+    const voiceTray = dom.document.querySelector('[data-testid="agent-companion-voice-tray"]');
+    assert.ok(voiceTray, "clicking voice trigger should open the inline local voice tray");
+    assert.match(voiceTray.textContent ?? "", /离线 · 不上传音频/);
+    await flush(() => dom.document.querySelector<HTMLButtonElement>('[aria-label="关闭语音面板"]')?.click());
+    assert.equal(dom.document.querySelector('[data-testid="agent-companion-voice-tray"]'), null);
   } finally {
     await flush(() => root.unmount());
     globalThis.fetch = originalFetch;

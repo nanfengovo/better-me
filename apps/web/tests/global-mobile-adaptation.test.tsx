@@ -136,8 +136,8 @@ test("global-mobile.css enforces coarse-pointer 16px inputs, safe-area framing, 
   assert.match(mobileCss, /env\(safe-area-inset-top/);
   assert.match(mobileCss, /env\(safe-area-inset-bottom/);
 
-  assert.match(mobileCss, /\.os-desktop\s+\.os-dock\s*\{[^}]*overflow-x:\s*auto/);
-  assert.match(mobileCss, /\.os-desktop\s+\.os-dock\s*\{[^}]*max-width:\s*calc\(100vw/);
+  assert.match(mobileCss, /\.os-desktop\s+(?:\.os-dock-system\s+)?\.os-dock\s*\{[^}]*overflow-x:\s*auto/);
+  assert.match(mobileCss, /\.os-desktop\s+(?:\.os-dock-system\s+)?\.os-dock\s*\{[^}]*max-width:\s*calc\(100vw/);
   assert.match(mobileCss, /\.os-desktop\s+\.os-business-window/);
   assert.match(mobileCss, /\.os-desktop\s+\.os-settings-window/);
   assert.match(mobileCss, /\[data-testid="web-star-prompter-hud"\]/);
@@ -171,7 +171,7 @@ test("DesktopShell mounts cleanly at 375x812 across Light and Dark themes with a
     root = createRoot(host);
 
     function Harness() {
-      const [page, setPage] = React.useState<"resume" | "agent" | "opportunities" | "resources" | "atlas" | "autopilot">("resume");
+      const [page, setPage] = React.useState<import("../src/components/desktop/desktop-app-registry").DesktopPage>("resume");
       return h(
         DesktopShell,
         {

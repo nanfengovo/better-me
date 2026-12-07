@@ -80,7 +80,7 @@ test("missing failure diagnostics are admitted explicitly instead of guessed", (
 test("receipt-confirmed import errors are visible without guessing source failure", () => {
   const markup = renderToStaticMarkup(React.createElement(AtlasHarvestProgress, {
     progress: { stage: "completed", stageIndex: 5, totalStages: 5, message: "平台读取结束", stats: { committedCards: 1122, pendingCards: 0, failedCards: 15 } },
-    importFailures: [{ platform: "51JOB", pageUrl: "https://example.invalid", cards: 15, error: "岗位服务响应超时" }],
+    importFailures: [{ platform: "51JOB", cards: 15, error: "岗位服务响应超时" }],
     providers: [], busy: false, failed: true,
   }));
   const summary = markup.slice(0, markup.indexOf("<details"));

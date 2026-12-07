@@ -14,8 +14,14 @@ function runtime(overrides: Partial<RuntimeAgentInfo> = {}): RuntimeAgentInfo {
     capabilities: ["text", "structured-output", "streaming"],
     promptArgs: ["-p", "--output-format", "stream-json"],
     status: "available",
+    readiness: "ready",
+    canRun: true,
+    checks: { version: "passed", protocol: "passed", auth: "configured" },
     resolvedCommand: "/usr/local/bin/claude",
     checkedAt: "2026-01-01T00:00:00.000Z",
+    requiredFlags: [],
+    authEnvVars: [],
+    authFiles: [],
     ...overrides,
   };
 }

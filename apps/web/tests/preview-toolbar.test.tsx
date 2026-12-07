@@ -53,17 +53,17 @@ function button(label: string) {
 }
 function menu() { return dom.document.querySelector('[role="menu"]'); }
 function items() { return [...dom.document.querySelectorAll('[role="menuitem"]')]; }
-async function key(target: Element, value: string) {
+async function key(target: { dispatchEvent(event: unknown): boolean }, value: string) {
   await flush(() => target.dispatchEvent(new dom.KeyboardEvent("keydown", { key: value, bubbles: true, cancelable: true })));
 }
-async function pointerClick(target: Element) {
+async function pointerClick(target: { dispatchEvent(event: unknown): boolean; focus(): void; click(): void }) {
   await flush(() => {
     target.dispatchEvent(new dom.PointerEvent("pointerdown", { bubbles: true }));
-    (target as HTMLElement).focus();
-    (target as HTMLElement).click();
+    target.focus();
+    target.click();
   });
 }
-function expectActive(target: Element | undefined) { assert.ok(dom.document.activeElement === target, `expected focus on ${target?.getAttribute("aria-label") ?? target?.textContent?.trim()}; received ${dom.document.activeElement?.getAttribute("aria-label") ?? dom.document.activeElement?.textContent?.trim().slice(0, 100)}`); }
+function expectActive(target: { getAttribute(name: string): string | null; textContent: string | null } | undefined) { assert.equal(dom.document.activeElement as unknown, target, `expected focus on ${target?.getAttribute("aria-label") ?? target?.textContent?.trim()}; received ${dom.document.activeElement?.getAttribute("aria-label") ?? dom.document.activeElement?.textContent?.trim().slice(0, 100)}`); }
 
 afterEach(async () => {
   if (root) await flush(() => root!.unmount());
@@ -237,7 +237,7 @@ test("the primary PDF control remains a direct print action with no export menu"
 
 test("only template changes animate; rapid changes safely cancel real unfinished animations", async () => {
   const animations: ReturnType<typeof dom.HTMLElement.prototype.animate>[] = [];
-  Object.defineProperty(dom.HTMLElement.prototype, "animate", { configurable: true, value: function (this: HTMLElement, ...args: unknown[]) {
+  Object.defineProperty(dom.HTMLElement.prototype, "animate", { configurable: true, value: function (this: HTMLElement, ...args: Parameters<typeof dom.HTMLElement.prototype.animate>) {
     const animation = nativeAnimate.apply(this, args);
     animations.push(animation);
     return animation;
@@ -260,7 +260,7 @@ test("only template changes animate; rapid changes safely cancel real unfinished
 
 test("reduced motion suppresses paper transitions while a template change still renders", async () => {
   let animations = 0;
-  Object.defineProperty(dom.HTMLElement.prototype, "animate", { configurable: true, value: function (this: HTMLElement, ...args: unknown[]) {
+  Object.defineProperty(dom.HTMLElement.prototype, "animate", { configurable: true, value: function (this: HTMLElement, ...args: Parameters<typeof dom.HTMLElement.prototype.animate>) {
     animations += 1;
     return nativeAnimate.apply(this, args);
   } });

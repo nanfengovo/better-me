@@ -18,7 +18,7 @@ const headers = { Authorization: `Bearer ${token}`, "Content-Type": "application
 function context(signal = new AbortController().signal): TrustedToolContext {
   return { requestId: randomUUID(), actorScope: "local-owner", allowedEffects: ["read-index"], signal, budget: { requests: 0, bytes: 2_000_000, timeoutMs: 5000 } };
 }
-function value(result: ToolResult) { assert.equal(result.ok, true, JSON.stringify(result)); if (!result.ok) throw new Error(result.error.code); return GeocodingResultSchema.parse(result.value); }
+function value(result: ToolResult) { assert.equal(result.ok, true, JSON.stringify(result)); return GeocodingResultSchema.parse(result.value); }
 function unresolved(input: GeocodingInput) {
   return GeocodingResultSchema.parse({ schemaVersion: 1, providerId: "synthetic-geocoding", request: input, status: "unresolved", reason: "no-match-in-scope",
     candidates: [], totalCandidates: 0, truncated: false, requiresConfirmation: true, searchedCountryCodes: [], warnings: [] });

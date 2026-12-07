@@ -58,4 +58,11 @@ export const privateTerms = [
   ["chandra-acis-analysis", "Research project B"], ["fg21sim", "Research project C"], ["FG21sim", "Research project C"],
   ["cdae-eor", "Research project D"], ["atoolbox", "Personal project A"], ["dfly-update", "Personal project B"], ["openrcs", "Personal project C"],
 ];
-export const forbiddenPersonalTerms = ["yunghunghuang984", "blackdesert575", "Olivier Philippon", "olivierphi", "Qifan Yang", "underwindfall", "Mirnes", "Glamočić", "mirnesglamocic", "Weitian", "liweitianux", "132-6262-0332", "1991 Sept.", "wt@liwt.net"];
+export const forbiddenPersonalTerms = ["yunghunghuang984", "blackdesert575", "Olivier Philippon", "olivierphi", "Qifan Yang", "underwindfall", "Mirnes", "Glamočić", "mirnesglamocic", "Weitian", "liweitianux"];
+export const forbiddenPersonalTermSalt = "betterme-gold-pii-guard-v1:";
+// Salted SHA-256 of lowercased third-party phone, birth month/year, and personal email.
+export const forbiddenPersonalTermSha256s = [
+  "a055bb56c62a9d614697ef5a2e65141990b793b7226f37ef593f7c8237f3baef",
+  "7fa37d32ac8b9708fbaae5beed06d03d7f57e589bc06d9e1a989ce2939f079fc",
+  "563c1dcea0cada5672d92fa04c828fc613ea4367879e5f8b09607610c2065506",
+];

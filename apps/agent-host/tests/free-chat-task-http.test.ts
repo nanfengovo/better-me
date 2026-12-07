@@ -7,7 +7,7 @@ import { once } from "node:events";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { MemorySaver } from "@langchain/langgraph";
-import { AgentTaskSchema, careerRuntimeBinding, isCareerTask, type FreeChatTask } from "@better-me/agent-contracts";
+import { careerRuntimeBinding, FreeChatTaskSchema, type FreeChatTask } from "@better-me/agent-contracts";
 import { createAgentServer } from "../src/server.js";
 import { registerTestIdentity } from "./fixtures/identity.js";
 
@@ -23,7 +23,7 @@ test("the authenticated unified task entry executes free_chat on the owner kerne
     const a=await registerTestIdentity(base,"synthetic-chat-token","free-chat-alice"),b=await registerTestIdentity(base,"synthetic-chat-token","free-chat-bob");
     const headers=(owner:Record<string,string>)=>({...owner,Authorization:"Bearer synthetic-chat-token","Content-Type":"application/json"});
     const call=(owner:Record<string,string>,suffix:string,body?:unknown)=>fetch(`${base}/api/v1/agent/tasks${suffix}`,{method:body===undefined?"GET":"POST",headers:headers(owner),...(body===undefined?{}:{body:JSON.stringify(body)})});
-    const parsed=async(response:Response)=>{const value=await response.json();assert.ok(response.ok,JSON.stringify(value));const task=AgentTaskSchema.parse(value.task);assert.ok(!isCareerTask(task));return task;};
+    const parsed=async(response:Response)=>{const value=await response.json();assert.ok(response.ok,JSON.stringify(value));return FreeChatTaskSchema.parse(value.task);};
     const run=(task:FreeChatTask)=>({expectedRevision:task.revision,sourceFingerprint:task.sourceFingerprint,runtimeBinding,runtime,consent:true});
     const poll=async(id:string)=>{for(let i=0;i<180;i++){const task=await parsed(await call(a.headers,`/${id}`));if(task.status!=="running")return task;await delay(5);}throw Error("synthetic HTTP chat did not settle");};
     assert.equal((await call({},"")).status,401);

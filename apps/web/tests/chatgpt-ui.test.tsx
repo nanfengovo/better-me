@@ -346,7 +346,7 @@ test("ChatGptAgentControls groups labeled native selects and shows both phases o
   assert.ok(connection);
   assert.equal(connection.querySelector(".siwc-connection__identity strong")?.textContent, "Alex");
   assert.equal(connection.querySelector(".siwc-connection__status")?.textContent, "已连接");
-  const manageButton = connection.querySelector("button.siwc-manage--secondary");
+  const manageButton = connection.querySelector<HTMLButtonElement>("button.siwc-manage--secondary");
   assert.ok(manageButton);
   await flush(() => manageButton.click());
   assert.deepEqual(openedUrls, [connected.usageUrl]);
@@ -365,10 +365,10 @@ test("ChatGptAgentControls groups labeled native selects and shows both phases o
   }
 
   const modelSelect = fields[1].querySelector("select");
-  const refreshButton = fields[1].querySelector("button.chatgpt-agent-inline-btn");
+  const refreshButton = fields[1].querySelector<HTMLButtonElement>("button.chatgpt-agent-inline-btn");
   assert.ok(modelSelect);
   assert.ok(refreshButton);
-  const addButton = fields[0].querySelector("button.chatgpt-agent-inline-btn");
+  const addButton = fields[0].querySelector<HTMLButtonElement>("button.chatgpt-agent-inline-btn");
   assert.ok(addButton);
   assert.equal(addButton.textContent, "添加账号");
   await flush(() => {
@@ -427,7 +427,7 @@ test("ChatGptAgentControls hides empty selects when disconnected and localizes a
   assert.match(dom.document.body.textContent ?? "", /Try again/);
 });
 
-test("AgentPetLauncher renders Pixar 3D Corgi media state machine, previews all 8 states, switches characters, and opens Agent", async () => {
+test("AgentPetLauncher renders 3D Corgi media state machine, previews all 8 states, switches characters, and opens Agent", async () => {
   let opened = 0;
   const host = dom.document.createElement("div");
   dom.document.body.append(host);
@@ -479,8 +479,11 @@ test("AgentPetLauncher renders Pixar 3D Corgi media state machine, previews all 
   const refDownload = dom.document.querySelector<HTMLAnchorElement>('a[download="pixar-corgi-reference.jpg"]');
   assert.equal(refDownload?.getAttribute("href"), "/pets/pixar-corgi/reference.jpg");
 
-  // Switch to official Slowy (慢羊羊村长 — exclusive thinking grass pet) and verify thinking sprout clip
-  const sheepBtn = [...dom.document.querySelectorAll<HTMLButtonElement>(".agent-pet-choice")].find(b => (b.textContent ?? "").includes("慢羊羊村长"));
+  // Switch to Wisdom Sheep (智慧绵羊 — exclusive thinking grass pet) and verify thinking sprout clip
+  const sheepBtn = [...dom.document.querySelectorAll<HTMLButtonElement>(".agent-pet-choice")].find(b => {
+    const label = b.textContent ?? "";
+    return label.includes("智慧绵羊") || label.includes("慢羊羊");
+  });
   assert.ok(sheepBtn);
   await flush(() => sheepBtn.click());
   assert.equal(dom.document.querySelector(".agent-pet-dock")?.getAttribute("data-pet-id"), "wisdom-sheep");
@@ -495,9 +498,11 @@ test("AgentPetLauncher renders Pixar 3D Corgi media state machine, previews all 
     dom.document.querySelector<HTMLAnchorElement>('a[download="wisdom-sheep-reference.jpg"]')?.getAttribute("href"),
     "/pets/wisdom-sheep/reference.jpg",
   );
-  // Grass copy & video prompts are exclusive to wisdom-sheep (Slowy)
+  // Grass copy & video prompts are exclusive to wisdom-sheep and contain zero commercial cartoon IP names
   assert.match(getPetStateSpeech("wisdom-sheep", "thinking", "zh"), /智慧草/);
   assert.match(getPetVideoPrompt("wisdom-sheep", "deep_thinking", "zh"), /绿叶藤/);
+  assert.doesNotMatch(getPetVideoPrompt("wisdom-sheep", "deep_thinking", "en"), /Pixar|Pleasant Goat|Slowy/i);
+  assert.doesNotMatch(getPetVideoPrompt("pixar-corgi", "idle", "en"), /Pixar|Disney/i);
   assert.doesNotMatch(getPetStateSpeech("pixar-corgi", "thinking", "zh"), /草|柳/);
   assert.doesNotMatch(getPetVideoPrompt("pixar-corgi", "deep_thinking", "zh"), /草|柳/);
   assert.doesNotMatch(getPetVideoPrompt("mochi-cat", "thinking", "zh"), /草|柳/);
@@ -547,7 +552,8 @@ test("ChatGptAgentControls preserves network error details and retries the model
   ));
 
   const error = host.querySelector('.chatgpt-agent-notice.is-error[role="alert"]');
-  assert.ok(error?.querySelector(".lucide-wifi-off"));
+  assert.ok(error);
+  assert.ok(error.querySelector(".lucide-wifi-off"));
   assert.equal(error.querySelector(".chatgpt-agent-notice__title")?.textContent, "暂时无法连接 ChatGPT 服务");
   assert.equal(error.querySelector(".chatgpt-agent-notice__body")?.textContent, message);
   assert.deepEqual([...error.querySelectorAll(".chatgpt-agent-notice__meta > span")].map(chip => chip.textContent),

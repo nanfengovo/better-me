@@ -16,7 +16,7 @@ import { parseWritingReply, WritingReplyError } from "@better-me/core/experience
 import { AgentActionCardSchema } from "@better-me/agent-contracts";
 import { analyzeAiJobRelevance, normalizeCoreJobTitle, parseSalaryToMonthlyK, isCnySalary } from "@better-me/opportunities";
 import { IndexedDbDraftRepository } from "@better-me/storage";
-import { createChatGPT } from "../../../packages/siwc-local/dist/index.js";
+import { createChatGPT } from "../../../extensions/siwc-local/dist/index.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -298,10 +298,11 @@ test("D-2: AgentProposalListSection runs Fact-Preservation Guard on Save edit an
           rationale: "原建议",
         }],
         decisions: {},
+        proposalFilter: "all",
         gapProposals: [],
         showGapsSummary: false,
         onToggleGapsSummary: () => {},
-        onAskAdvisor: () => {},
+        onAskGap: () => {},
         editingProposalId: "p-1",
         editedText: "优化接口延迟，将 P99 降低 85% 并支撑 10万QPS。",
         onChangeEditedText: () => {},

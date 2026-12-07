@@ -1067,3 +1067,54 @@ test("whole-version restore preserves newer active personalStatements without re
   assert.deepEqual(afterRestore.factBase.personalStatements, [s2, s3]);
   assert.deepEqual((await store.load())?.factBase.personalStatements, [s2, s3]);
 });
+
+test("load rescues valid IndexedDB previousDraft backup when localStorage JSON is corrupt or has NaN timestamp, and survives corrupt officialRaw metadata", async t => {
+  const { storage, data } = storageFixture(t);
+  const validDoc = createInitialDocument("2026-10-18T00:00:00.000Z");
+  const idbBackup = JSON.stringify({
+    schemaVersion: 1,
+    savedAt: "2026-10-18T01:00:00.000Z",
+    document: validDoc,
+  });
+
+  // Case 1: localStorage previousDraft is malformed JSON
+  data.set(PREVIOUS_DRAFT_STORAGE_KEY, "{not-valid-json");
+  const controller1 = new DocumentPersistenceController({
+    storage,
+    history: new LocalDocumentHistory(new MemoryVersions()),
+    previousDraftRepository: { load: async () => idbBackup, save: async () => {} },
+    draftRepository: { load: async () => null, save: async () => {} },
+  });
+  await controller1.load();
+  assert.equal(controller1.getState().status.rawPreviousDraftRecovery, idbBackup);
+  controller1.dispose();
+
+  // Case 2: localStorage previousDraft has NaN/invalid savedAt timestamp
+  data.set(PREVIOUS_DRAFT_STORAGE_KEY, JSON.stringify({ schemaVersion: 1, savedAt: "not-a-timestamp", document: validDoc }));
+  const controller2 = new DocumentPersistenceController({
+    storage,
+    history: new LocalDocumentHistory(new MemoryVersions()),
+    previousDraftRepository: { load: async () => idbBackup, save: async () => {} },
+    draftRepository: { load: async () => null, save: async () => {} },
+  });
+  await controller2.load();
+  assert.equal(controller2.getState().status.rawPreviousDraftRecovery, idbBackup);
+  controller2.dispose();
+
+  // Case 3: custom store returns valid official while localStorage[STORAGE_KEY] contains corrupt raw bytes
+  data.set(STORAGE_KEY, "{corrupt-official-raw");
+  const customStore = new LocalJsonStore(STORAGE_KEY, storage);
+  customStore.load = async () => validDoc;
+  const controller3 = new DocumentPersistenceController({
+    storage,
+    store: customStore,
+    history: new LocalDocumentHistory(new MemoryVersions()),
+    previousDraftRepository: { load: async () => null, save: async () => {} },
+    draftRepository: { load: async () => null, save: async () => {} },
+  });
+  await controller3.load();
+  assert.equal(controller3.getState().ready, true);
+  assert.equal(controller3.getState().loadError, null);
+  assert.deepEqual(controller3.getState().doc?.factBase.profile.displayName, validDoc.factBase.profile.displayName);
+  controller3.dispose();
+});

@@ -7,7 +7,9 @@ import test from "node:test";
 import { haversineKm, quantizeOriginGrid100m, wgs84ToGcj02 } from "@better-me/opportunities";
 import { resolveCommuteRoutesBatch } from "../server/commute-router.ts";
 import { queryLivingAmenities } from "../server/living-amenities.ts";
-import { createNetworkMiddleware, type NetworkRuntime } from "../server/network-proxy.ts";
+import { createNetworkMiddleware } from "../server/network-proxy.ts";
+
+type NetworkRuntime = Parameters<typeof createNetworkMiddleware>[0];
 
 function jsonResponse(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
@@ -315,8 +317,10 @@ test("resolveCommuteRoutesBatch enforces 100m privacy quantization in OSRM URLs 
 
     // Cache file should exist with 0o600 permissions and quantized gridKey
     const cacheFile = join(dataDir, "commute-routes-cache.json");
-    const modeBits = statSync(cacheFile).mode & 0o777;
-    assert.equal(modeBits, 0o600);
+    if (process.platform !== "win32") {
+      const modeBits = statSync(cacheFile).mode & 0o777;
+      assert.equal(modeBits, 0o600);
+    }
     const cacheJson = JSON.parse(readFileSync(cacheFile, "utf8")) as Record<string, unknown>;
     const cacheKeys = Object.keys(cacheJson);
     assert.equal(cacheKeys.length, 1);

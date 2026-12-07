@@ -101,12 +101,12 @@ test("live batch SSE streams provider state/results before a compact final recei
     rawCardCount: 1, warnings: [], coverage,
   };
   let calls = 0;
-  const runner = async (_input: { keyword: string; providers?: Array<"liepin"> }, _signal: AbortSignal | undefined, callbacks: LiveBatchSearchCallbacks): Promise<LiveBatchSearchResult> => {
+  const runner = async (_input: unknown, _signal: AbortSignal | undefined, callbacks?: LiveBatchSearchCallbacks): Promise<LiveBatchSearchResult> => {
     calls++;
     await callbacks?.onProviderQueued?.("liepin", "猎聘");
     await callbacks?.onProviderStart?.("liepin", "猎聘");
     await callbacks?.onProviderProgress?.({ provider: "liepin", platform: "猎聘", pagesVisited: 1, scrollSteps: 0, cardsCaptured: 1, cards: result.cards });
-    await callbacks.onProviderResult?.(result as LiveBatchSearchResult["results"][number]);
+    await callbacks?.onProviderResult?.(result as LiveBatchSearchResult["results"][number]);
     return { capturedAt: "2026-10-26T00:00:00.000Z", results: [result as LiveBatchSearchResult["results"][number]] };
   };
   const server = createServer((_request, response) => {
@@ -131,9 +131,9 @@ test("live batch SSE streams provider state/results before a compact final recei
 
 test("live batch SSE aborts the collector when the client disconnects", async () => {
   let sawAbort = false;
-  const runner = async (_input: { keyword: string; providers?: Array<"liepin"> }, signal: AbortSignal | undefined, callbacks: LiveBatchSearchCallbacks): Promise<LiveBatchSearchResult> => {
-    await callbacks.onProviderQueued?.("liepin", "猎聘");
-    await new Promise<never>((_resolve, reject) => {
+  const runner = async (_input: unknown, signal: AbortSignal | undefined, callbacks?: LiveBatchSearchCallbacks): Promise<LiveBatchSearchResult> => {
+    await callbacks?.onProviderQueued?.("liepin", "猎聘");
+    return await new Promise<never>((_resolve, reject) => {
       if (signal?.aborted) { sawAbort = true; reject(signal.reason); return; }
       signal?.addEventListener("abort", () => { sawAbort = true; reject(signal.reason); }, { once: true });
     });

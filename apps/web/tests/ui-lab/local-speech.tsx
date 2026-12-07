@@ -47,13 +47,13 @@ const seed = (key: string, value: unknown) => {
 seed("betterme.recovery.v1:companion:synthetic-speech", { messages, draft: "合成未发送草稿，朗读和重开都应保留。", references: [], attachments: [], prompt: "", pending: false });
 const job = { title: "合成测试岗位", company: "合成项目", description: "只用于朗读界面验收，不是求职数据。" };
 seed("betterme.recovery.v1:advisor:synthetic-speech", { ...initialAdvisorRecovery(job), messages, inputMessage: "合成未发送草稿，朗读和重开都应保留。" });
-const llmConfig: LlmConfig = { provider: "ollama", model: "synthetic-no-model", baseUrl: "http://127.0.0.1:1/v1" };
+const llmConfig: LlmConfig = { provider: "ollama", model: "synthetic-no-model", baseUrl: "http://127.0.0.1:1/v1", apiKey: "", temperature: 0 };
 const noSend = async (): Promise<ChatMessage> => { qa.modelCalls++; throw new Error("隔离朗读验收不允许模型请求。"); };
 
 function Lab() {
   const [pane, setPane] = useState(new URLSearchParams(location.search).get("pane") ?? "companion");
   const [mounted, setMounted] = useState(true);
-  return <UiPreferencesProvider initialPreferences={{ theme: new URLSearchParams(location.search).get("theme") === "dark" ? "dark" : "light" }}>
+  return <UiPreferencesProvider initialPreferences={{ locale: "zh", theme: new URLSearchParams(location.search).get("theme") === "dark" ? "dark" : "light" }}>
     <div style={{ height: "100dvh", display: "flex", flexDirection: "column", color: "var(--ui-text)", background: "var(--ui-canvas)" }}>
       <header style={{ padding: "12px 20px", borderBottom: "1px solid var(--ui-border)", display: "flex", flexWrap: "wrap", gap: 16, fontSize: 12 }}>
         <strong>本机朗读 · 四种模型模拟回复</strong><button onClick={() => setPane("companion")}>伴侣入口</button><button onClick={() => setPane("advisor")}>工作区入口</button>
@@ -61,7 +61,7 @@ function Lab() {
       </header>
       <main style={{ flex: 1, minHeight: 0, position: "relative", display: "flex", flexDirection: "column" }}>
         {mounted && (pane === "companion" ? <AgentCompanion workspaceKey="synthetic-speech" llmConfig={llmConfig} sendChat={noSend} onOpenWorkspace={() => {}} onOpenAiConfig={() => {}} /> :
-          <AgentWorkspace workspaceKey="synthetic-speech" llmConfig={llmConfig} job={job} sendChat={noSend} onOpenConfig={() => {}} onNavigateToResume={() => {}} onApplyToResume={() => {}} />)}
+          <AgentWorkspace workspaceKey="synthetic-speech" llmConfig={llmConfig} job={job} resume={null} sendChat={noSend} onOpenConfig={() => {}} onNavigateToResume={() => {}} onApplyToResume={() => {}} />)}
       </main>
     </div>
   </UiPreferencesProvider>;

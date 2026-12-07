@@ -32,7 +32,7 @@ test("macOS launch activation is opt-in while an explicit foreground request sti
   const activate = () => { activations++; };
 
   assert.equal(scheduleLaunchActivation({}, schedule, activate, "darwin"), false);
-  assert.deepEqual(scheduled, [], "default background startup must not schedule AppleScript activation");
+  assert.deepEqual(scheduled as typeof scheduled, [], "default background startup must not schedule AppleScript activation");
   assert.equal(scheduleLaunchActivation({ focusOnLaunch: true }, schedule, activate, "darwin"), true);
   assert.equal(scheduled.length, 1);
   assert.equal(scheduled[0]?.delay, 700);

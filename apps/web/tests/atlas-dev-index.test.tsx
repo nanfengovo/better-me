@@ -11,7 +11,7 @@ import { ATLAS_DEV_JOB_INDEX_PATH as CLIENT_PATH, parseDevJobIndexBootstrap, req
 import {
   ATLAS_DEV_JOB_INDEX_ENDPOINT, ATLAS_DEV_JOB_INDEX_PATH, ATLAS_DEV_PAGE_ORIGINS, atlasDevIndexPlugin,
   createDevJobIndexBroker, createDevJobIndexMiddleware, defaultJobAtlasDataDirectory, jobServiceLaunchArgs,
-  probeJobServiceOrigin, publicDevIndexError,
+  publicDevIndexError,
 } from "../server/atlas-dev-index.ts";
 import { resolveJobAtlasDataDirectory } from "../server/job-atlas-paths.ts";
 
@@ -32,7 +32,8 @@ test("development bootstrap stays on the fixed loopback index and outside the re
   assert.equal(CLIENT_PATH, ATLAS_DEV_JOB_INDEX_PATH);
   assert.equal(defaultJobAtlasDataDirectory(syntheticHome), dataDirectory);
   assert.ok(isAbsolute(dataDirectory));
-  assert.equal(dataDirectory.includes(`${join("简历", "简历Agent")}`), false);
+  assert.equal(dataDirectory.startsWith(syntheticHome), true);
+  assert.equal(dataDirectory.startsWith(process.cwd()), false);
   assert.deepEqual(jobServiceLaunchArgs({
     dataDirectory: defaultJobAtlasDataDirectory(syntheticHome), port: "5178", origins,
     cliPath: "/opt/job-service/src/cli.ts", tsxLoader: "/opt/tsx/dist/loader.mjs",

@@ -51,7 +51,7 @@ async function check(pattern: RegExp) {
   const label = [...win.document.querySelectorAll("label")].find(element => pattern.test(element.textContent ?? "") && element.querySelector("input[type=checkbox]"));
   const item = label?.querySelector("input[type=checkbox]"); assert.ok(item, `missing checkbox ${pattern}`); await settle(() => (item as unknown as HTMLInputElement).click());
 }
-async function choose(pattern: RegExp, value: string) { const item = field(pattern, "select") as InstanceType<typeof win.HTMLSelectElement>; await settle(() => { item.value = value; item.dispatchEvent(new win.Event("change", { bubbles: true })); }); }
+async function choose(pattern: RegExp, value: string) { const item = field(pattern, "select") as unknown as HTMLSelectElement; await settle(() => { item.value = value; item.dispatchEvent(new win.Event("change", { bubbles: true })); }); }
 async function waitFor(predicate: () => boolean, timeoutMs = 6000) {
   // Real SQLite replay validation awaits several WebCrypto jobs. Immediate
   // turns are not a time budget: 50 spins can finish before a valid async job,

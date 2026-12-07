@@ -51,7 +51,7 @@ function runIsolatedPdfScript(script: string, options: { environment?: NodeJS.Pr
     for (const [stream, append] of [
       [child.stdout, (value: string) => { stdout += value; }],
       [child.stderr, (value: string) => { stderr += value; }],
-    ] as const) stream.on("data", (chunk: Buffer) => {
+    ] as const) stream?.on("data", (chunk: Buffer) => {
       outputBytes += chunk.length;
       if (outputBytes <= 256 * 1024) append(chunk.toString());
       else stop("output limit exceeded");

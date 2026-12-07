@@ -76,7 +76,7 @@ test("native subscription login is preferred inside the approved chain, without 
     // This keeps delayed native completion deterministic without a wall-clock sleep.
     let pendingReads = 0;
     const loginStatus = f.native.loginStatus.bind(f.native);
-    t.mock.method(f.native, "loginStatus", async currentLease => {
+    t.mock.method(f.native, "loginStatus", async (currentLease: Parameters<typeof loginStatus>[0]) => {
       const status = await loginStatus(currentLease);
       if (status.state === "pending" && ++pendingReads === 25) loginReady.resolve();
       return status;
@@ -124,7 +124,7 @@ test("change selection, revoke authorization, or invalidate identity rejects a d
       await f.api("opencode"); const policy = await f.save({ mode: "manual", preferred: "opencode", backups: [] });
       const dispatched = Promise.withResolvers<void>();
       const run = f.runner.run.bind(f.runner);
-      t.mock.method(f.runner, "run", input => {
+      t.mock.method(f.runner, "run", (input: Parameters<typeof run>[0]) => {
         const result = run(input);
         if (f.runner.executions.length) dispatched.resolve();
         return result;

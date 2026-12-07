@@ -1,16 +1,21 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { JobLocation, ToolHandlerContext } from "@better-me/opportunities";
-import type { SourceTransport, SourceTransportRequest, SourceTransportResponse } from "@better-me/source-adapters";
+import type { SourceTransport, SourceTransportResponse } from "@better-me/source-adapters";
+type SourceTransportRequest = Parameters<SourceTransport["request"]>[0];
 import {
-  gcj02ToWgs84, parseAmapOfficeCandidates, parseAmapPoiCandidates, createAmapOfficeProvider, resolveAmapApiKey,
+  gcj02ToWgs84, parseAmapOfficeCandidates, parseAmapPoiCandidates, createAmapOfficeProvider,
 } from "../src/office-address-provider.js";
 import { parseJobServiceArgs } from "../src/cli.js";
 
 const context = (): ToolHandlerContext => ({
+  requestId: "req-office-amap",
+  signal: new AbortController().signal,
+  budget: { requests: 10, bytes: 1_000_000, timeoutMs: 5000 },
   actorScope: "test",
-  now: () => Date.now(),
-  throwIfCancelled: () => {},
+  consumeRequests() {},
+  consumeBytes() {},
+  throwIfCancelled() {},
 });
 
 const officeLocation: JobLocation = {
@@ -18,8 +23,9 @@ const officeLocation: JobLocation = {
   kind: "office",
   countryCode: "CN",
   raw: "上海市浦东新区张江高科",
-  evidence: [{ quote: "上海张江", sourceId: "test-src", url: "https://example.com/job/1" }],
-  displayLabel: "上海",
+  precision: "unknown",
+  verification: "unverified",
+  evidence: [{ quote: "上海张江", sourceUrl: "https://example.com/job/1", observationId: "obs-1", observedAt: "2026-10-18T00:00:00.000Z" }],
 };
 
 test("gcj02ToWgs84 accurately converts GCJ-02 coordinates to WGS-84 in China and leaves foreign points unchanged", () => {

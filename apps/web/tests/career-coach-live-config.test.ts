@@ -11,7 +11,7 @@ test("the isolated full-app preview starts both local services and allows only i
   assert.equal(config.server?.host, "127.0.0.1");
   assert.equal(config.server?.port, 5193);
   assert.equal(config.server?.strictPort, true);
-  const plugins = (config.plugins ?? []).flat();
+  const plugins = (config.plugins ?? []).flat() as Array<{ name?: string } | null | undefined | false>;
   assert.ok(plugins.some((plugin) => plugin && typeof plugin === "object" && plugin.name === "better-me-agent-host-dev"));
   assert.ok(plugins.some((plugin) => plugin && typeof plugin === "object" && plugin.name === "better-me-atlas-dev-index"));
   assert.ok(plugins.some((plugin) => plugin && typeof plugin === "object" && plugin.name === "betterme-public-jd-extractor"), "the isolated page must register the real Chrome status and launch route");

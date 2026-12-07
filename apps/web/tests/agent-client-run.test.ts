@@ -18,7 +18,7 @@ test("retired career start/resume refuse before fetch; legacy checkpoint reads f
   await assert.rejects(resumeCareerWorkflow({threadId:"legacy",approval:{status:"approved",actorScope:"synthetic",idempotencyKey:"synthetic-key"}}),error=>error instanceof Error&&"code" in error&&error.code==="career_workflow_moved_to_tasks");
   await assert.rejects(getLegacyCareerWorkflow({threadId:"../foreign"}),/标识无效/);assert.equal(calls,0);
   const full="  完整历史😀\r\n"+"不裁剪。".repeat(10000)+"END  ",record={legacy:true,readOnly:true,threadId:"legacy",checkpointId:"synthetic-checkpoint",state:{task:full,artifacts:[{payload:{task:full}}]},pendingWrites:[["interrupt",full]]};
-  mock.method(globalThis,"fetch",async(url,init)=>{calls++;assert.match(String(url),/\/workflows\/career\/state\/legacy$/);assert.equal(init?.body,undefined);assert.equal(init?.method??"GET","GET");return Response.json(record);});
+  mock.method(globalThis,"fetch",async(url:Parameters<typeof fetch>[0],init?:Parameters<typeof fetch>[1])=>{calls++;assert.match(String(url),/\/workflows\/career\/state\/legacy$/);assert.equal(init?.body,undefined);assert.equal(init?.method??"GET","GET");return Response.json(record);});
   assert.deepEqual(await getLegacyCareerWorkflow({threadId:"legacy"}),record);assert.equal(calls,1);
   mock.method(globalThis,"fetch",async()=>Response.json({...record,threadId:"other"}));
   await assert.rejects(getLegacyCareerWorkflow({threadId:"legacy"}),/格式不完整/);

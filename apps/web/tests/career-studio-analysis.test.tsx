@@ -24,7 +24,7 @@ async function mounted(overrides: Partial<CareerAnalysisPanelProps> = {}) {
 function field(label: RegExp, selector = "input,select,textarea") { const result = [...win.document.querySelectorAll("label")].find(node => label.test(node.textContent ?? ""))?.querySelector(selector); assert.ok(result, `missing field ${label}`); return result; }
 async function fill(label: RegExp, value: string) { const node = field(label), prototype = node.tagName === "SELECT" ? win.HTMLSelectElement.prototype : node.tagName === "TEXTAREA" ? win.HTMLTextAreaElement.prototype : win.HTMLInputElement.prototype;
   await settle(() => { Object.getOwnPropertyDescriptor(prototype, "value")!.set!.call(node, value); node.dispatchEvent(new win.Event(node.tagName === "SELECT" ? "change" : "input", { bubbles: true })); }); }
-async function check(label: RegExp) { await settle(() => (field(label, "input[type=checkbox]") as InstanceType<typeof win.HTMLInputElement>).click()); }
+async function check(label: RegExp) { await settle(() => (field(label, "input[type=checkbox]") as unknown as HTMLInputElement).click()); }
 async function click(label: RegExp) { const node = [...win.document.querySelectorAll("button")].find(button => label.test(button.textContent ?? "")); assert.ok(node, `missing button ${label}`); await settle(() => node.click()); }
 afterEach(async () => { await settle(() => root?.unmount()); root = undefined; win.document.body.innerHTML = ""; });
 after(() => { for (const [key, descriptor] of originals) if (descriptor) Object.defineProperty(globalThis, key, descriptor); else Reflect.deleteProperty(globalThis, key); win.happyDOM.cancelAsync(); });
@@ -60,7 +60,7 @@ test("oversized range never dispatches and editing an authorized selection clear
   await fill(/指标资料目录/, "/explicit/project"); await fill(/转换表文件/, "states.json"); await fill(/转换表结束行/, "201"); await check(/授权只读以上明确文件/);
   await click(/编译回执徽章/); assert.equal(calls.includes("/badge/start"), false); assert.match(win.document.body.textContent ?? "", /最多200行/);
   await fill(/转换表结束行/, "20");
-  assert.equal((field(/授权只读以上明确文件/, "input[type=checkbox]") as InstanceType<typeof win.HTMLInputElement>).checked, false);
+  assert.equal((field(/授权只读以上明确文件/, "input[type=checkbox]") as unknown as HTMLInputElement).checked, false);
   const compile = [...win.document.querySelectorAll("button")].find(button => /编译回执徽章/.test(button.textContent ?? ""))!; assert.equal(compile.disabled, true);
 });
 

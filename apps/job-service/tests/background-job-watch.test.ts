@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { createToolRegistry, queryJobs, type ToolResult, type TrustedToolContext } from "@better-me/opportunities";
-import { assessJobWatchMatch, expandWebJobDiscovery, type JobWatchConfig, type JobWatchStatus, type OfficialJobDiscoveryCandidate, type SourceTransport } from "@better-me/source-adapters";
+import { assessJobWatchMatch, expandWebJobDiscovery, type JobWatchConfig, type JobWatchStatus, type OfficialJobDiscoveryCandidate, type SourceTransport, type SourceTransportResponse } from "@better-me/source-adapters";
 import { createBackgroundJobWatch } from "../src/background-job-watch.ts";
 import { openJobRepository, RepositoryError } from "../src/repository.ts";
 import { createJobHttpServer } from "../src/http.ts";
@@ -72,7 +72,8 @@ test("a conversation watch retains its rules across restart and sends only publi
   const rules: NonNullable<JobWatchConfig["rules"]> = [{ id: "onsite", label: "排除长期驻场", mode: "exclude", match: ["长期驻场"], exempt: [] }];
   const criteria = { role: "Software Engineer", skills: [], region: "上海" };
   const expected = ["需长期驻场", "无需长期驻场", "参与产品开发"];
-  const makeWatch = () => createBackgroundJobWatch({ databasePath: join(directory, "watch.sqlite"), repository: repo, autoStart: false,
+  const noopTransport: SourceTransport = { async request() { throw new Error("Unexpected network request"); } };
+  const makeWatch = () => createBackgroundJobWatch({ databasePath: join(directory, "watch.sqlite"), repository: repo, transport: noopTransport, detailTransport: noopTransport, autoStart: false,
     seed: async (input, { context }) => {
       assert.deepEqual(input, criteria);
       return { observedAt: context.observedAt, status: "complete", candidates: expected.map((description, i) =>
@@ -174,7 +175,7 @@ test("durable automatic rounds resume after restart and acknowledge only selecte
     researchGate = () => {};
     now += 2000;
     const running = worker.runDue();
-    for (let attempt = 0; attempt < 20 && expandCalls !== 2; attempt++) await new Promise(resolve => setTimeout(resolve, 5));
+    for (let attempt = 0; attempt < 20 && (expandCalls as number) !== 2; attempt++) await new Promise(resolve => setTimeout(resolve, 5));
     assert.equal(expandCalls, 2);
     success(await registry.execute("jobs.watch-enable", { ...handle, enabled: false }, context()));
     researchGate!();
@@ -272,7 +273,7 @@ test("Workday temporary failures remain open across restart until a matching clo
   const job = other({ url: displayUrl, detailEvidenceUrl: apiUrl, jobId: "REQ1" });
   let now = Date.parse("2026-11-25T03:00:00Z");
   let reads = 0;
-  const transport: SourceTransport = { async request({ url: requestUrl }) {
+  const transport: SourceTransport = { async request({ url: requestUrl }): Promise<SourceTransportResponse> {
     assert.equal(requestUrl, apiUrl, "only the verified Workday detail is read");
     reads++;
     if (reads === 1) return { url: requestUrl, status: 503, headers: { "retry-after": "30" }, text: "" };
@@ -505,7 +506,10 @@ test("persistent cyclic review rotates beyond twelve dead links and isolated HTT
       observedAt: context.observedAt, status: "partial", queries: [], warnings: [], candidates: ++seeds === 1 ? links : [],
     }),
     expand: async (input, cursor, execution) => {
-      const result = await expandWebJobDiscovery(input, cursor, execution);
+      const result = await expandWebJobDiscovery(input, cursor, {
+        ...execution,
+        allowedDiscoveryHosts: links.map((item) => new URL(item.url).hostname),
+      });
       cursor.round = 100;
       return result;
     },

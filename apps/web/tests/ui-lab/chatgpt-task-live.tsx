@@ -26,7 +26,7 @@ async function start(){
   const identity=session.principal?session:await(await fetch("/api/v1/agent/identity/register",{method:"POST",headers,body:JSON.stringify({username:"synthetic-account-browser",displayName:"隔离合成账号",password:"synthetic-only-browser-2026"})})).json();
   if(!identity.principal)throw Error("Synthetic login failed");activatePrincipal(identity.principal);
   const qa=await(await fetch("/__account-qa/state")).json(),choice={profileId:qa.profileId,model:"fixture-gpt",ready:true};
-  const config={provider:"ollama" as const,model:"never-call-configured-model",baseUrl:"http://127.0.0.1:1/v1",apiKey:""};
+  const config={provider:"ollama" as const,model:"never-call-configured-model",baseUrl:"http://127.0.0.1:1/v1",apiKey:"",temperature:0};
   const text="负责接口开发，参与设备联调。",source={targetRef:{kind:"claim_text" as const,experienceId:"synthetic-account-exp",claimId:"synthetic-account-claim",locale:"zh" as const},text,label:"合成经历 · 要点 1"};
   const resume:ProjectedResume={locale:"zh",templateId:"zh-classic",profile:{displayName:"合成验收",links:[],targetRoles:[],traits:[]},experiences:[{id:"synthetic-account-exp",type:"work",org:"合成案例设备研发部",title:"软件工程师",start:"2025-01",end:null,techStack:["C#"],claims:[{id:"synthetic-account-claim",kind:"action",text,tags:[]}]}]};
   const job={title:"合成接口测试工程师",company:"合成企业",description:"岗位要求\n熟悉 C# 与 .NET 接口测试。"};

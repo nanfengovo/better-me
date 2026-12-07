@@ -368,7 +368,7 @@ test("official discovery preserves disclosed offices, and a later unknown observ
     ] };
   const repo = openJobRepository(":memory:", { now: () => observedAt });
   const transport = { async request() { throw new Error("No external reads"); } };
-  const tools = createToolRegistry(createOfficialJobDiscoveryTools({ repository: repo, now: () => observedAt, transport },
+  const tools = createToolRegistry(createOfficialJobDiscoveryTools({ repository: repo, now: () => observedAt, transport, detailTransport: transport },
     async () => ({ observedAt, status: "partial", queries: [], candidates: [job], warnings: [] })));
   const app = createJobApplication({ repository: repo, now: () => observedAt, transport });
   const save = async (key: string) => {

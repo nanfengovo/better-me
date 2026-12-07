@@ -76,10 +76,10 @@ test("English AI configuration preserves unsaved model/key and exact saved value
   await editInput("ai-model", "private-custom-model");
   await editInput("ai-api-key", "private-unsaved-fixture");
   await click("fixture-zh");
-  assert.equal((dom.document.getElementById("ai-model") as HTMLInputElement).value, "private-custom-model");
+  assert.equal((dom.document.getElementById("ai-model") as unknown as HTMLInputElement).value, "private-custom-model");
   await click("fixture-en");
-  assert.equal((dom.document.getElementById("ai-api-key") as HTMLInputElement).value, "private-unsaved-fixture");
-  assert.equal((dom.document.getElementById("ai-api-key") as HTMLInputElement).type, "password");
+  assert.equal((dom.document.getElementById("ai-api-key") as unknown as HTMLInputElement).value, "private-unsaved-fixture");
+  assert.equal((dom.document.getElementById("ai-api-key") as unknown as HTMLInputElement).type, "password");
   await click("Save configuration");
   assert.deepEqual(saved, [{ ...config, model: "private-custom-model", apiKey: "private-unsaved-fixture" }]);
   assert.equal(requests, 0);
@@ -95,7 +95,7 @@ test("English matching UI shares original Chinese material with its task and pre
     return new Promise<{report:JdMatchReport}>(resolve => { finish=resolve; });
   });
   await mount(h(JdMatchModal, { isOpen: true, resume, llmConfig: config, initialText: jd, onClose() {}, onOpenConfig() {}, onOpenNetworkSettings() {} }));
-  assert.equal((dom.document.getElementById("jd-text") as HTMLTextAreaElement).value, jd);
+  assert.equal((dom.document.getElementById("jd-text") as unknown as HTMLTextAreaElement).value, jd);
   assert.equal(calls.length,0,"opening the modal must not dispatch an analysis");
   await click("Share current resume & create report");
   assert.equal(calls.length, 1);
@@ -105,7 +105,7 @@ test("English matching UI shares original Chinese material with its task and pre
   assert.equal(calls[0]!.rootScopeKey,calls[0]!.workspaceKey);
   await click("fixture-zh"); await click("fixture-en");
   assert.equal(calls.length, 1, "UI translation must not restart analysis");
-  await flush(() => finish({report:{matchScore:60,scoreSummary:"合成中文报告原文，保持原样。",matchingStrengths:["合成匹配依据"],missingGaps:[],tailoredSuggestions:[],interviewDefenseTips:["合成中文追问"]}}));
+  await flush(() => finish({report:{matchScore:60,scoreSummary:"合成中文报告原文，保持原样。",matchingStrengths:["合成匹配依据"],missingGaps:[],tailoredSuggestions:[],unverifiedSuggestionCount:0,interviewDefenseTips:["合成中文追问"]}}));
   assert.match(dom.document.body.textContent ?? "", /AI text reference score/);
   assert.match(dom.document.body.textContent ?? "", /合成中文报告原文，保持原样。/);
   assert.match(dom.document.body.textContent ?? "", /合成中文追问/);
@@ -118,7 +118,7 @@ test("English import UI opens without a network request or changing resume/confi
   await mount(h(ResumeImportModal, { isOpen: true, llmConfig: config, onClose() {}, onImportSuccess() { imported = true; }, onOpenAiConfig() {} }));
   const content = dom.document.body.textContent ?? "";
   assert.match(content, /Import and structure a resume/);
-  assert.match(content, /Choose a resume file \(or drop here\)/);
+  assert.match(content, /Choose a resume file \(or drop it here\)/);
   const dialog = dom.document.querySelector<HTMLDialogElement>(".resume-import-dialog")!;
   assert.ok(dialog.open);
   assert.equal(dialog.getAttribute("aria-labelledby"), "resume-import-title");

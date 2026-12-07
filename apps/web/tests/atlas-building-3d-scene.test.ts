@@ -414,7 +414,7 @@ test("createBuilding3DController no-ops gracefully without WebGL2 and drives ren
 test("buildArchitecturalChunk prioritizes landmark towers under maxBuildings cap and scheduleSync defers while map is moving", async () => {
   const originLng = 116.458;
   const originLat = 39.910;
-  const manyFeatures = [];
+  const manyFeatures: Parameters<typeof buildArchitecturalChunk>[0][number][] = [];
   for (let i = 0; i < 900; i++) {
     const col = i % 30;
     const row = Math.floor(i / 30);
@@ -424,7 +424,6 @@ test("buildArchitecturalChunk prioritizes landmark towers under maxBuildings cap
     // Place two tall skyscrapers far from 0 and many short blocks around them.
     const h = i === 10 || i === 880 ? 220 : 12 + (i % 15);
     manyFeatures.push({
-      type: "Feature" as const,
       properties: { render_height: h, render_min_height: 0 },
       geometry: {
         type: "Polygon" as const,
@@ -632,4 +631,97 @@ test("createBuilding3DController spatial-bounds + tile-epoch cache skips redunda
       }, 210);
     }, 210);
   });
+});
+
+test("createBuilding3DController recovers programs, FBOs, and uploaded geometry cleanly after WebGL context loss and restore", () => {
+  const ctx1 = createMockWebGL2();
+  const ctx2 = createMockWebGL2();
+  let currentGl = ctx1.fakeGl;
+  let lost = false;
+  const canvasListeners = new Map<string, Set<(e: Event) => void>>();
+
+  type MockCustomLayer = {
+    id: string;
+    onAdd?: (map: unknown, gl: unknown) => void;
+    prerender?: (gl: unknown, opts: unknown) => void;
+    render?: (gl: unknown, opts: unknown) => void;
+  };
+  const added: MockCustomLayer[] = [];
+  const activeTransitions: boolean[] = [];
+
+  const mockCanvas = {
+    clientWidth: 600,
+    clientHeight: 400,
+    getContext: (kind: string) => (kind === "webgl2" ? currentGl : null),
+    addEventListener: (type: string, fn: (e: Event) => void) => {
+      if (!canvasListeners.has(type)) canvasListeners.set(type, new Set());
+      canvasListeners.get(type)!.add(fn);
+    },
+    removeEventListener: (type: string, fn: (e: Event) => void) => {
+      canvasListeners.get(type)?.delete(fn);
+    },
+  };
+
+  (ctx1.fakeGl as unknown as { isContextLost: () => boolean }).isContextLost = () => lost;
+  (ctx2.fakeGl as unknown as { isContextLost: () => boolean }).isContextLost = () => false;
+
+  const glMap = {
+    getCanvas: () => mockCanvas,
+    getStyle: () => ({ layers: [{ id: "basemap:building:3d" }] }),
+    getLayer: (id: string) => id === "basemap:building:3d" || added.some((layer) => layer.id === id),
+    addLayer: (layer: MockCustomLayer) => { added.push(layer); layer.onAdd?.(glMap, currentGl); },
+    removeLayer: () => {},
+    getZoom: () => 16.4,
+    getCenter: () => ({ lng: 121.4997, lat: 31.2397 }),
+    querySourceFeatures: () => [{
+      properties: { render_height: 60 },
+      geometry: {
+        type: "Polygon",
+        coordinates: [[[121.4995, 31.2395], [121.4999, 31.2395], [121.4999, 31.2399], [121.4995, 31.2399], [121.4995, 31.2395]]],
+      },
+    }],
+    triggerRepaint: () => {},
+  };
+
+  const controller = createBuilding3DController(glMap as never, {
+    sourceId: "basemap:openmaptiles",
+    initialMode: "dark",
+    initialFlat: false,
+    disableWorker: true,
+    onCustomStateChange: (active) => activeTransitions.push(active),
+  });
+  controller.attach();
+  assert.equal(controller.isRenderingCustom(), true);
+
+  const identity = new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+  const renderArgs = { defaultProjectionData: { mainMatrix: identity, fallbackMatrix: identity, projectionTransition: 0 } };
+  added[0]!.prerender?.(currentGl, renderArgs);
+  added[0]!.render?.(currentGl, renderArgs);
+  added[1]!.render?.(currentGl, renderArgs);
+  assert.equal(ctx1.draws.length, 4);
+
+  // Simulate GPU reset: webglcontextlost invalidates ctx1 without calling deleteProgram on dead handles
+  lost = true;
+  let defaultPrevented = false;
+  for (const fn of canvasListeners.get("webglcontextlost") ?? []) {
+    fn({ preventDefault: () => { defaultPrevented = true; } } as unknown as Event);
+  }
+  assert.equal(defaultPrevented, true, "webglcontextlost must preventDefault so browser restores context");
+  assert.equal(controller.isRenderingCustom(), false, "custom 3D paused while WebGL context is lost");
+  assert.equal(ctx1.deletedResources.length, 0, "must not call gl.delete* on invalidated lost-context handles");
+
+  // Simulate webglcontextrestored on fresh WebGL2 context: programs re-link, chunk re-uploads, 4 passes draw again!
+  currentGl = ctx2.fakeGl;
+  for (const fn of canvasListeners.get("webglcontextrestored") ?? []) {
+    fn({} as Event);
+  }
+  assert.equal(controller.isRenderingCustom(), true, "custom 3D resumes automatically on webglcontextrestored");
+
+  added[0]!.prerender?.(currentGl, renderArgs);
+  added[0]!.render?.(currentGl, renderArgs);
+  added[1]!.render?.(currentGl, renderArgs);
+  assert.equal(ctx2.draws.length, 4, "restored context executes all 4 shadow + AO + composite + architectural passes");
+
+  controller.dispose();
+  assert.ok(ctx2.deletedResources.includes("program") && ctx2.deletedResources.includes("fbo"));
 });

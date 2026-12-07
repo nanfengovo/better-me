@@ -3,7 +3,6 @@ import assert from "node:assert/strict";
 import {
   resolveAdminBoundaryHighlight,
   ADMIN_BOUNDARY_COLORS,
-  calculateGeoJsonBounds,
 } from "../src/components/atlas/admin-boundary-service";
 
 test("admin-boundary-service assigns distinct colors by hierarchy level", () => {

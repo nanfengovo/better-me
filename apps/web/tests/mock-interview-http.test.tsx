@@ -37,7 +37,7 @@ const personalStatements: readonly PersonalStatement[] = [{
   evidence: [{ id: "synthetic-answer", hash: "synthetic-hash", label: "本人确认", kind: "user_statement", excerpt: "我在测试环境复查过异常重试。" }],
 }];
 const job={title:"接口测试工程师",company:"合成企业",description:"岗位要求\n熟悉 C# 与 .NET 接口测试。\n了解异常重试。"};
-const config={provider:"ollama" as const,baseUrl:"http://127.0.0.1:1/v1",model:"synthetic-interview-ui",apiKey:""},runtime=understandingModelRuntime(config);
+const config={provider:"ollama" as const,baseUrl:"http://127.0.0.1:1/v1",model:"synthetic-interview-ui",apiKey:"",temperature:0.3},runtime=understandingModelRuntime(config);
 
 test("actual Workspace defense button -> production task client -> authenticated kernel -> answer/follow-up/manual receipt; reload only reads and retains independent drafts",async t=>{
   const directory=await mkdtemp(path.join(os.tmpdir(),"betterme-interview-web-"));let server:http.Server|undefined,root:ReturnType<typeof createRoot>|undefined,drawerRoot:ReturnType<typeof createRoot>|undefined,calls=0,builds=0;

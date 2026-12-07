@@ -9,7 +9,7 @@ import os from "node:os";
 import path from "node:path";
 import { mkdtemp, rm } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
-import { careerRuntimeBinding, FreeChatTaskCreateSchema, isCareerTask, type FreeChatTask, type FreeChatTaskCreate } from "@better-me/agent-contracts";
+import { careerRuntimeBinding, FreeChatTaskCreateSchema, FreeChatTaskSchema, type FreeChatTask, type FreeChatTaskCreate } from "@better-me/agent-contracts";
 import { AgentTaskKernel, type CareerTaskRuntime } from "../src/kernel/service.js";
 import { readPrivateJson } from "../src/identity/private-json.js";
 
@@ -18,7 +18,7 @@ const binding=careerRuntimeBinding({kind:"native",runtimeId:"codex"});
 const input=(key="synthetic-free-chat-1"):FreeChatTaskCreate=>({kind:"free_chat",workspaceKey:"synthetic-conversation",objective:"讨论职业方向，不写入简历。",runtimeBinding:binding,consent:true,idempotencyKey:key,
   conversation:{messages:[{id:"user-1",role:"user",content:"我只参与缓存测试，不负责上线。请帮我梳理如何表达。"}]}});
 const command=(task:FreeChatTask)=>({expectedRevision:task.revision,sourceFingerprint:task.sourceFingerprint,runtimeBinding:task.runtimeBinding,consent:true as const});
-async function read(kernel:AgentTaskKernel,id:string){const task=await kernel.readTask(id);assert.ok(!isCareerTask(task));return task;}
+async function read(kernel:AgentTaskKernel,id:string){return FreeChatTaskSchema.parse(await kernel.readTask(id));}
 async function settled(kernel:AgentTaskKernel,id:string){for(let i=0;i<300;i++){const task=await read(kernel,id);if(task.status!=="running")return task;await delay(5);}throw Error("synthetic chat did not settle");}
 const reply=(content="先保留参与测试的职责，缺少结果时先补充可观察行为。")=>JSON.stringify({kind:"reply",content});
 
@@ -43,7 +43,7 @@ test("all historical images are transported intact outside text JSON, and unsupp
   const directory=await mkdtemp(path.join(os.tmpdir(),"betterme-free-chat-images-")),kernel=new AgentTaskKernel({ownerId:"synthetic-owner",directory});
   try{
     const data=input("synthetic-image-conversation"),image={name:"synthetic.png",mimeType:"image/png",dataUrl:"data:image/png;base64,AAAA"};
-    data.conversation.messages[0]!.attachments=[image];let task=await kernel.createTask(data,access),calls=0;
+    data.conversation.messages[0]!.attachments=[image];let task=FreeChatTaskSchema.parse(await kernel.createTask(data,access)),calls=0;
     const reasoner:CareerTaskRuntime["reasoner"]=async(prompt,_signal,phase,images)=>{calls++;assert.equal(phase,"free_chat");assert.equal(prompt.includes(image.dataUrl),false);assert.equal(images?.[0]?.dataUrl,image.dataUrl);assert.equal(images?.[0]?.messageId,"user-1");return reply(`image answer ${calls}`);};
     await assert.rejects(kernel.run(task.id,"start",command(task),{runtimeFingerprint:"fixture",reasoner},access),/task_images_not_supported/);
     assert.equal((await read(kernel,task.id)).usage.modelCalls,0);
@@ -222,7 +222,8 @@ test("configured provider observations bind to each returned wire and stay out o
     }
     assert.equal(requests.length, 4);
     const repair = requests.find(r => r.objective === "repair" && r.observations.length);
-    assert.ok(repair?.observations.some(row => row.output === "invalid fixed candidate"));
+    assert.ok(repair);
+    assert.ok(repair.observations.some(row => row.output === "invalid fixed candidate"));
     assert.ok(repair.observations.every(row => !("providerObservation" in row) && !("providerCallOrdinal" in row)));
   } finally {
     resolver.close();

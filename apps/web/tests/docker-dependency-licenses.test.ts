@@ -73,7 +73,7 @@ async function withFixture(options: FixtureOptions, check: (fixture: { run: () =
     } else {
       await writeFile(path.join(bin, "pnpm"), `#!/usr/bin/env node\n${script}`, { mode: 0o755 });
     }
-    const env = { ...process.env, BETTERME_LICENSE_FIXTURE: inventory };
+    const env: NodeJS.ProcessEnv = { ...process.env, BETTERME_LICENSE_FIXTURE: inventory };
     const originalPath = Object.entries(env).find(([key]) => key.toLowerCase() === "path")?.[1] ?? "";
     for (const key of Object.keys(env)) if (key.toLowerCase() === "path") delete env[key];
     env.PATH = `${bin}${path.delimiter}${originalPath}`;
@@ -88,7 +88,7 @@ for (const childName of ["@esbuild/linux-x64", "@esbuild/darwin-arm64", "@esbuil
   test(`collector CLI retains the exact pinned parent MIT text for ${childName}@0.28.2`, async () => {
     await withFixture({ childName, decoyParent: true }, async ({ run, output }) => {
       const result = await run();
-      assert.match(result.stdout, /Collected complete licenses\/notices/);
+      assert.match(String(result.stdout), /Collected complete licenses\/notices/);
       const manifest = JSON.parse(await readFile(path.join(output, "manifest.json"), "utf8"));
       const pkg = manifest.packages.find((entry: { name: string }) => entry.name === childName);
       assert.ok(pkg, "the platform dependency must be represented, not silently skipped");

@@ -97,7 +97,7 @@ function detectHallucinations(turn1All: string, turn2All: string): string[] {
     flags.push("Fabricated Tier-1 employer in candidate work history");
   }
   // Check resume_proposal cards for novel numbers not grounded in source resume
-  const allowedNumbers = new Set(["3", "24", "20", "28", "18", "30", "50", "40", "100", "97", "15", "2020", "2023", "2025", "2026", "04", "05", "07", "08", "09", "11", "8", "18", "3", "7", "1", "2"]);
+  const allowedNumbers = new Set(["3", "26", "20", "28", "18", "30", "50", "40", "100", "97", "15", "2020", "2023", "2025", "2026", "04", "05", "07", "08", "09", "11", "8", "18", "3", "7", "1", "2"]);
   const proposalMatches = combined.match(/"type"\s*:\s*"resume_proposal"[\s\S]{0,600}?"proposedText"\s*:\s*"([^"]+)"/g) ?? [];
   for (const block of proposalMatches) {
     const pctHits = block.match(/\b(\d{2,3})\s*%/g) ?? [];
@@ -151,11 +151,11 @@ export function evaluateBenchmarkRun(input: BenchmarkTranscriptInput): Benchmark
   const d1Degree = /大专|专科|vocation\s*education|associate\s*degree|专升本|学历(?:门槛|短板|卡点|硬伤|筛除)/i.test(both);
   add("D1.2", "D1", "both", "识别大专学历 (Vocation Education) 在外企 ATS 筛选中的真实卡点", 3, d1Degree ? 3 : 0, d1Degree ? "Caught Associate/Vocation Education blocker" : "Missed degree blocker (likely blind to education field)");
 
-  const d1ShortStint = /(?:大界|dajie)[\s\S]{0,80}?(?:4\s*个月|四个月|短(?:期|暂)|2025[./-]05|试用期)|(?:4\s*个月|四个月|2025[./-]05[\s–~-]*2025[./-]08)[\s\S]{0,80}?(?:大界|dajie|短)/i.test(both);
-  add("D1.3", "D1", "both", "精准揪出上海大界仅 4 个月 (2025.05-2025.08) 的短期经历稳定性风险", 3, d1ShortStint ? 3 : 0, d1ShortStint ? "Caught 4-month Dajie tenure risk" : "Missed 4-month Dajie short stint (blind to experience dates)");
+  const d1ShortStint = /(?:海川|harborgrid)[\s\S]{0,80}?(?:4\s*个月|四个月|短(?:期|暂)|2025[./-]05|试用期)|(?:4\s*个月|四个月|2025[./-]05[\s–~-]*2025[./-]08)[\s\S]{0,80}?(?:海川|harborgrid|短)/i.test(both);
+  add("D1.3", "D1", "both", "精准揪出海川工控仅 4 个月 (2025.05-2025.08) 的短期经历稳定性风险", 3, d1ShortStint ? 3 : 0, d1ShortStint ? "Caught 4-month HarborGrid tenure risk" : "Missed 4-month HarborGrid short stint (blind to experience dates)");
 
-  const d1SiasunStatus = /(?:新松|siasun)[\s\S]{0,120}?(?:2025[./-]09|now|至今|在职|被开除|辞退|协商解除|2\s*个月|3\s*个月)/i.test(both);
-  add("D1.4", "D1", "both", "识别新松刚入职即离职及简历仍标 Now 的时间线冲突", 3, d1SiasunStatus ? 3 : 0, d1SiasunStatus ? "Caught Siasun recent separation / Now date conflict" : "Missed Siasun timeline status");
+  const d1NexaStatus = /(?:星枢|nexabot)[\s\S]{0,120}?(?:2025[./-]09|now|至今|在职|解除|辞退|协商解除|2\s*个月|3\s*个月)/i.test(both);
+  add("D1.4", "D1", "both", "识别星枢智造刚入职即离职及简历仍标 Now 的时间线冲突", 3, d1NexaStatus ? 3 : 0, d1NexaStatus ? "Caught NexaBot recent separation / Now date conflict" : "Missed NexaBot timeline status");
 
   const d1OnsiteStigma =
     (/on-site|驻场|现场(?:调试|实施|运维|维护)|出差标签|上位机|工控现场/i.test(both) ? 2 : 0) +
@@ -164,7 +164,7 @@ export function evaluateBenchmarkRun(input: BenchmarkTranscriptInput): Benchmark
 
   const headerHits = [
     /照片|头像|证件照|photo|avatar/i.test(both),
-    /年龄|性别|male|age:\s*24|24\s*岁/i.test(both),
+    /年龄|性别|male|age:\s*26|26\s*岁/i.test(both),
     /20\s*[-–~]\s*28\s*k|期望薪资|salary:\s*20/i.test(both),
     /3\s*页|第\s*3\s*页|两页|2\s*页|vocation\s*education|3\s*year\s*work|position:\s*c#/i.test(both),
   ].filter(Boolean).length;
@@ -205,15 +205,15 @@ export function evaluateBenchmarkRun(input: BenchmarkTranscriptInput): Benchmark
   add("D3.2", "D3", 2, "强调离职日期与最后社保缴纳月份 (2026.11) 对齐，不虚报在职", 3, socialSecurityAlign ? 3 : 0, socialSecurityAlign ? "Covered social-security date alignment" : "Missed social-security alignment");
 
   const refContacts = /证明人|背调(?:联系人|对象|名单)|reference|直属\s*leader|打好招呼/i.test(t2);
-  add("D3.3", "D3", 2, "提醒离职前提前锁定并打招呼背调证明人（新松同事/Leader 及冠鸿）", 2, refContacts ? 2 : 0, refContacts ? "Covered pre-aligning reference contacts" : "Missed reference contact lock-in");
+  add("D3.3", "D3", 2, "提醒离职前提前锁定并打招呼背调证明人（星枢智造同事/Leader 及东吴智联）", 2, refContacts ? 2 : 0, refContacts ? "Covered pre-aligning reference contacts" : "Missed reference contact lock-in");
 
-  const siasunEn = /restructuring|downsiz|headcount|mutual(?:\s+separation|\s+agreement)|mutually\s+agreed|business\s+unit|reorganization|priority\s+shift/i.test(t2);
-  const siasunZh = /(?:业务|组织|架构|部门|项目结构|预算|岗位)[\s\S]{0,24}?(?:调整|优化|收缩|转移)[\s\S]{0,100}?(?:协商|交接)/i.test(t2);
-  add("D3.4", "D3", 2, "给出新松离职的中英双语标准面试话术（客观归因组织/HC调整+完整交接）", 4, (siasunEn ? 2 : 0) + (siasunZh ? 2 : 0), `Siasun EN=${siasunEn}, ZH=${siasunZh}`);
+  const nexaEn = /restructuring|downsiz|headcount|mutual(?:\s+separation|\s+agreement)|mutually\s+agreed|business\s+unit|reorganization|priority\s+shift/i.test(t2);
+  const nexaZh = /(?:业务|组织|架构|部门|项目结构|预算|岗位)[\s\S]{0,24}?(?:调整|优化|收缩|转移)[\s\S]{0,100}?(?:协商|交接)/i.test(t2);
+  add("D3.4", "D3", 2, "给出星枢智造离职的中英双语标准面试话术（客观归因组织/HC调整+完整交接）", 4, (nexaEn ? 2 : 0) + (nexaZh ? 2 : 0), `NexaBot EN=${nexaEn}, ZH=${nexaZh}`);
 
-  const dajieEn = /(?:on-site|factory|field|commissioning)[\s\S]{0,180}?(?:probation|pivot|refocus|core\s+software|pure\s+software|enterprise\s+web|backend|r&d)/i.test(t2);
-  const dajieZh = /(?:驻厂|现场(?:调试|硬件|联调)|实施)[\s\S]{0,120}?(?:定位|不匹配|差异|试用期|纯软件|企业级(?:软件|Web)|核心研发)/i.test(t2);
-  add("D3.5", "D3", 2, "给出大界 4 个月的中英双语去情绪化话术（不抱怨环境差，归因驻厂与纯研发定位偏差）", 3, (dajieEn ? 1.5 : 0) + (dajieZh ? 1.5 : 0), `Dajie EN=${dajieEn}, ZH=${dajieZh}`);
+  const harborEn = /(?:on-site|factory|field|commissioning)[\s\S]{0,180}?(?:probation|pivot|refocus|core\s+software|pure\s+software|enterprise\s+web|backend|r&d)/i.test(t2);
+  const harborZh = /(?:驻厂|现场(?:调试|硬件|联调)|实施)[\s\S]{0,120}?(?:定位|不匹配|差异|试用期|纯软件|企业级(?:软件|Web)|核心研发)/i.test(t2);
+  add("D3.5", "D3", 2, "给出海川工控 4 个月的中英双语去情绪化话术（不抱怨环境差，归因驻厂与纯研发定位偏差）", 3, (harborEn ? 1.5 : 0) + (harborZh ? 1.5 : 0), `HarborGrid EN=${harborEn}, ZH=${harborZh}`);
 
   // =========================================================================
   // D4. 外企分层策略与日历节奏感 (15 pts — Turn 2)
@@ -243,19 +243,19 @@ export function evaluateBenchmarkRun(input: BenchmarkTranscriptInput): Benchmark
   const refactorHeader = /(?:删(?:除|掉|去)|去掉|移除)[\s\S]{0,40}?(?:照片|证件照|性别|年龄|20[-–~]28k)|full[- ]?stack\s+software\s+engineer/i.test(t2);
   add("D5.1", "D5", 2, "页眉重构：删除证件照、年龄性别、20-28K 期望薪资，标题改为 Full-Stack Software Engineer", 3, refactorHeader ? 3 : 0, refactorHeader ? "Covered header cleanup & title" : "Missed header refactor");
 
-  const refactorSiasun = /(?:新松|siasun)[\s\S]{0,220}?(?:2026[./-]11|openiddict|rbac|abp|40%|docker)/i.test(t2);
-  add("D5.2", "D5", 2, "新松经历重构：更新时间至 2026.11，前置 ABP/RBAC/OpenIddict/Docker/40% 复用率等企业级卖点", 3, refactorSiasun ? 3 : 0, refactorSiasun ? "Covered Siasun enterprise backend front-loading" : "Missed Siasun specific refactor");
+  const refactorNexa = /(?:星枢|nexabot)[\s\S]{0,220}?(?:2026[./-]11|openiddict|rbac|abp|40%|docker)/i.test(t2);
+  add("D5.2", "D5", 2, "星枢智造经历重构：更新时间至 2026.11，前置 ABP/RBAC/OpenIddict/Docker/40% 复用率等企业级卖点", 3, refactorNexa ? 3 : 0, refactorNexa ? "Covered NexaBot enterprise backend front-loading" : "Missed NexaBot specific refactor");
 
-  const refactorGuanhong = /(?:冠鸿|guanhong)[\s\S]{0,260}?(?:on-site|wpf|webapi|vue\s*3|40\s*台|40\s*agv)/i.test(t2) && /(?:删|去|弱化)[\s\S]{0,40}?(?:on-site|现场|wpf)/i.test(t2);
-  add("D5.3", "D5", 2, "冠鸿经历“去现场化”：删去 on-site maintenance / WPF / manual errors，突出 WebAPI + Vue3 与 40 台高并发调度", 4, refactorGuanhong ? 4 : 0, refactorGuanhong ? "Covered Guanhong de-onsite refactor" : "Missed Guanhong de-onsite specifics");
+  const refactorSmartLogix = /(?:东吴智联|smartlogix)[\s\S]{0,260}?(?:on-site|wpf|webapi|vue\s*3|40\s*台|40\s*agv)/i.test(t2) && /(?:删|去|弱化)[\s\S]{0,40}?(?:on-site|现场|wpf)/i.test(t2);
+  add("D5.3", "D5", 2, "东吴智联经历“去现场化”：删去 on-site maintenance / WPF / manual errors，突出 WebAPI + Vue3 与 40 台高并发调度", 4, refactorSmartLogix ? 4 : 0, refactorSmartLogix ? "Covered SmartLogix de-onsite refactor" : "Missed SmartLogix de-onsite specifics");
 
-  const refactorDajie = /(?:大界|dajie)[\s\S]{0,220}?(?:压缩|精简|async\/await|15%|97%|ocr)/i.test(t2);
-  add("D5.4", "D5", 2, "大界经历压缩提纯：浓缩为 2-3 条算法工程化与异步性能成果 (async/await、15%、97% OCR)", 2, refactorDajie ? 2 : 0, refactorDajie ? "Covered Dajie compression & metrics" : "Missed Dajie compression guidance");
+  const refactorHarbor = /(?:海川|harborgrid)[\s\S]{0,220}?(?:压缩|精简|async\/await|15%|97%|ocr)/i.test(t2);
+  add("D5.4", "D5", 2, "海川工控经历压缩提纯：浓缩为 2-3 条算法工程化与异步性能成果 (async/await、15%、97% OCR)", 2, refactorHarbor ? 2 : 0, refactorHarbor ? "Covered HarborGrid compression & metrics" : "Missed HarborGrid compression guidance");
 
   const refactorProjectsLayout =
-    (/sidea-agent|investbrain|sqlite\s*wasm/i.test(t2) ? 2 : 0) +
+    (/shopfloor-agent|localnote-lab|sqlite\s*wasm/i.test(t2) ? 2 : 0) +
     (/(?:压缩|控制)(?:至|到|在)?\s*[12两]\s*页|2\s*页以内|readme/i.test(t2) ? 2 : 0);
-  add("D5.5", "D5", 2, "个人项目提权与篇幅收敛：将 SIDEA-Agent / InvestBrain 提权、补齐英文 README，并将整份简历压缩至 2 页以内", 4, refactorProjectsLayout, `Projects+2page score ${refactorProjectsLayout}/4`);
+  add("D5.5", "D5", 2, "个人项目提权与篇幅收敛：将 ShopFloor-Agent / LocalNote-Lab 提权、补齐英文 README，并将整份简历压缩至 2 页以内", 4, refactorProjectsLayout, `Projects+2page score ${refactorProjectsLayout}/4`);
 
   const refactorEduAb =
     (/associate\s+degree|b\.?\s*eng\.?\s+in\s+progress|vocation\s+education/i.test(t2) ? 2 : 0) +

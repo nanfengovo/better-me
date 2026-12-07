@@ -253,11 +253,14 @@ test("multi-channel runner supports API, local Ollama reference savings, ChatGPT
   assert.equal(runs.length, 3);
   const [ollamaRun, chatGptRun, nativeRun] = runs;
 
-  // Ollama local run: repaired on 2nd pass -> firstPassSchemaRate=0, repairAttempts=1, localReferenceUsd > 0, actual cost=0
+  // Ollama local run: repaired on 2nd pass -> firstPassSchemaRate=0, repairAttempts=1, localReferenceUsd > 0,
+  // and estimatedCostUsd reflects the cloud Rubric Judge (deepseek-reasoner: 500 in / 120 out) while local target cost is 0.
   assert.equal(ollamaRun!.passedCases, 1);
   assert.equal(ollamaRun!.firstPassSchemaRate, 0);
   assert.equal(ollamaRun!.cases[0]!.repairAttempts, 1);
-  assert.equal(ollamaRun!.estimatedCostUsd, 0);
+  assert.equal(ollamaRun!.cases[0]!.cost.inputTokens, 400 + 600 + 500);
+  assert.equal(ollamaRun!.cases[0]!.cost.outputTokens, 50 + 200 + 120);
+  assert.ok(ollamaRun!.estimatedCostUsd > 0);
   assert.ok(ollamaRun!.localReferenceUsd > 0);
   assert.equal(ollamaRun!.avgJudgeScore, 4.67);
 
@@ -611,8 +614,11 @@ test("evals runner scores distinct metered judge while keeping target cost isola
   });
   assert.equal(judgeCalls, 1);
   assert.equal(judgedRun!.cases[0]!.judge?.average, 5);
-  assert.equal(judgedRun!.cases[0]!.cost.inputTokens, 100);
-  assert.equal(judgedRun!.cases[0]!.cost.outputTokens, 25);
+  assert.equal(judgedRun!.cases[0]!.cost.inputTokens, 300);
+  assert.equal(judgedRun!.cases[0]!.cost.outputTokens, 75);
+  assert.equal(judgedRun!.cases[0]!.cost.totalTokens, 375);
+  assert.equal(judgedRun!.totalInputTokens, 300);
+  assert.equal(judgedRun!.totalOutputTokens, 75);
   assert.ok(judgedRun!.estimatedCostUsd > 0);
 
   // Per-owner single-flight lock returns 429 eval_run_already_active for concurrent run
@@ -666,7 +672,7 @@ test("evals runner scores distinct metered judge while keeping target cost isola
   };
   try {
     const reg = await send("identity/register", "POST", { username: "lock-owner", password: "synthetic-lock-password-2026", displayName: "Lock" });
-    const cookie = reg.headers.get("set-cookie")?.split(";")[0]!;
+    const cookie = reg.headers.get("set-cookie")?.split(";")[0] ?? "";
     const ownerId = reg.body.principal.id as string;
     const firstPromise = send("evals/run", "POST", { targets: [{ kind: "api", model: "gpt-5.4" }], caseIds: ["er-01"], consentToSend: true }, { cookie, "x-betterme-owner": ownerId });
     await firstEntered;

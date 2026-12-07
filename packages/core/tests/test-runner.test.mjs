@@ -7,17 +7,22 @@ import { discoverUnitTests, pdfParserTest, planUnitTests, runUnitTests, unitTest
 
 test("unit plan isolates the bounded PDF worker without omitting or duplicating any original test glob", () => {
   assert.deepEqual(unitTestPatterns, [
-    "packages/core/tests/*.test.mjs", "packages/core/tests/*.test.ts", "packages/storage/tests/*.test.ts",
-    "packages/opportunities/tests/*.test.ts", "packages/source-adapters/tests/*.test.ts",
-    "apps/desktop/tests/*.test.ts",
-    "apps/job-service/tests/*.test.ts", "apps/agent-host/tests/*.test.ts",
-    "apps/web/tests/*.test.ts", "apps/web/tests/*.test.tsx",
+    "packages/core/tests/**/*.test.mjs",
+    "packages/core/tests/**/*.test.ts",
+    "packages/storage/tests/**/*.test.ts",
+    "packages/opportunities/tests/**/*.test.ts",
+    "packages/source-adapters/tests/**/*.test.ts",
+    "apps/desktop/tests/**/*.test.ts",
+    "apps/job-service/tests/**/*.test.ts",
+    "apps/agent-host/tests/**/*.test.ts",
+    "apps/web/tests/**/*.test.ts",
+    "apps/web/tests/**/*.test.tsx",
   ]);
   const root = fileURLToPath(new URL("../../../", import.meta.url));
   const files = discoverUnitTests(root), plan = planUnitTests(files);
   const discoveredByExt = [
-    ...globSync("packages/*/tests/*.test.{mjs,ts,tsx}", { cwd: root }),
-    ...globSync("apps/*/tests/*.test.{mjs,ts,tsx}", { cwd: root }),
+    ...globSync("packages/*/tests/**/*.test.{mjs,ts,tsx}", { cwd: root }),
+    ...globSync("apps/*/tests/**/*.test.{mjs,ts,tsx}", { cwd: root }),
   ].map(file => file.split(path.sep).join("/")).sort();
   assert.deepEqual(files, discoveredByExt, "every packages/*/tests and apps/*/tests *.test.{mjs,ts,tsx} file must be discovered");
   assert.equal(plan.length, 2);

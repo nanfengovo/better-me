@@ -66,16 +66,22 @@ test("production Studio caller -> authenticated tasks -> kernel uses the previou
   assert.equal(calls, 2); assert.equal(f.wire.filter(row => row.method === "POST").length, posts);
 });
 
-test("a conflicting root model and forged scope/runtime cannot create independent generation or change old records", async t => {
-  let calls = 0; const f = await fixture(t, async () => async () => { calls++; return JSON.stringify({ kind: "reply", content: "existing" }); });
-  await createFreeChatTaskClient({ fetch: f.fetcher, pollMs: 5 }).send({ workspaceKey: "prior", rootScopeKey: scope, runtime: studioAnalysisRuntime("another-model"), messages: [{ id: "message", role: "user", content: "合成" }] });
-  const before = JSON.stringify(await f.tasks()); await assert.rejects(f.studio.request("/model", request(f.context.id)), error => error instanceof Error && "code" in error && error.code === "root_runtime_binding_changed");
-  assert.equal(JSON.stringify(await f.tasks()), before); assert.equal(calls, 1); assert.equal(f.localCalls(), 0);
+test("a conflicting root model shares the existing workspace root ledger without changing old records, while forged scope/runtime is refused", async t => {
+  let calls = 0; const f = await fixture(t, async () => async (_prompt, _signal, phase) => { calls++; return phase === "free_chat" ? JSON.stringify({ kind: "reply", content: "existing" }) : JSON.stringify({ text: "shared-root-analysis" }); });
+  const prior = await createFreeChatTaskClient({ fetch: f.fetcher, pollMs: 5 }).send({ workspaceKey: "prior", rootScopeKey: scope, runtime: studioAnalysisRuntime("another-model"), messages: [{ id: "message", role: "user", content: "合成" }] });
+  const priorRow = (await f.tasks()).find(row => row.id === prior.meta?.taskId);
+  const priorRecord = JSON.stringify(priorRow && "conversation" in priorRow ? priorRow.conversation : undefined);
+  const result = await f.studio.request("/model", request(f.context.id)) as { output: { text: string } };
+  assert.equal(result.output.text, "shared-root-analysis");
+  const allAfter = await f.tasks(), analysisTask = allAfter.find(row => row.kind === "studio_analysis")!;
+  assert.equal(analysisTask.rootTaskId, prior.meta?.taskId); assert.equal(analysisTask.rootLedger?.usage.modelCalls, 2);
+  const priorAfter = allAfter.find(row => row.id === prior.meta?.taskId);
+  assert.equal(JSON.stringify(priorAfter && "conversation" in priorAfter ? priorAfter.conversation : undefined), priorRecord); assert.equal(calls, 2); assert.equal(f.localCalls(), 0);
   const forged = { kind: "studio_analysis", workspaceKey: "studio-analysis:forged", rootScopeKey: "forged", objective: "合成", request: request(f.context.id), runtimeBinding: careerRuntimeBinding(runtime), consent: true, idempotencyKey: "forged-task-scope" };
   const response = await f.fetcher(f.base + "/api/v1/agent/tasks", { method: "POST", body: JSON.stringify(forged) }); assert.equal(response.status, 403); assert.equal((await response.json()).error, "studio_task_scope_mismatch");
   const other = await registerTestIdentity(f.base, "synthetic-studio-token", "synthetic-other-owner"), headers = { ...other.headers, Authorization: "Bearer synthetic-studio-token", "Content-Type": "application/json" };
   const foreign = await fetch(f.base + "/api/v1/agent/tasks", { method: "POST", headers, body: JSON.stringify({ ...forged, workspaceKey: `studio-analysis:${scope}`, rootScopeKey: scope }) });
-  assert.equal(foreign.status, 409); assert.equal((await foreign.json()).error, "studio_context_stale"); assert.equal(calls, 1);
+  assert.equal(foreign.status, 409); assert.equal((await foreign.json()).error, "studio_context_stale"); assert.equal(calls, 2);
 });
 
 test("unknown committed create is reconciled with one stable task; old model HTTP is 410 and never reaches complete", async t => {
@@ -103,7 +109,7 @@ test("context revocation/digest drift blocks late results with full wire retaine
   const forged = await f.fetcher(f.base + `/api/v1/agent/tasks/${next.id}/start`, { method: "POST", body: JSON.stringify({ expectedRevision: next.revision, sourceFingerprint: next.sourceFingerprint, runtimeBinding: next.runtimeBinding, consent: true, runtime: { ...runtime, modelSettings: { ...runtime.modelSettings, temperature: 1 } } }) });
   assert.equal(forged.status, 422); assert.equal((await forged.json()).error, "studio_task_runtime_mismatch"); assert.equal(calls, 1);
   f.changeDigest();
-  await assert.rejects(f.studio.request("/model", request(other.context.id)), /HTTP 409/); assert.equal(calls, 1);
+  await assert.rejects(f.studio.request("/model", request(other.context.id)), error => error instanceof Error && "code" in error && error.code === "local_runtime_changed" && /模型权重.*发生变化/.test(error.message)); assert.equal(calls, 1);
 });
 
 test("real layout rewrite/review and architecture ask/review callers plus skill mapping all execute as distinct tasks on one root/adapter", async t => {

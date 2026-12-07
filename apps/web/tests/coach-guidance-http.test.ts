@@ -37,7 +37,7 @@ test("production coaching client uses authenticated tasks for six modes, one ada
     await assert.rejects(client.generate({...params,request:{...request,input:"changed"},resume:true,resumeTaskId:id}),/原任务与/);assert.equal(calls,8);
     const resumed=await client.generate({...params,resume:true,resumeTaskId:id});assert.equal(resumed.task.id,id);assert.equal(calls,9);assert.equal((await client.get(id)).usage.modelCalls,2);
     const all=(await (await fetcher(baseUrl+"/api/v1/agent/tasks")).json()).tasks.map((item:unknown)=>AgentTaskSchema.parse(item));assert.equal(all.length,8);for(const task of all)assert.equal(task.rootLedger?.usage.modelCalls,9);
-    await assert.rejects(client.generate({...params,runtime:{...runtime,modelSettings:{...runtime.modelSettings,model:"other"}}}),/底座已变化/);assert.equal(calls,9);
+    await assert.rejects(client.generate({...params,runtime:{...runtime,modelSettings:{...runtime.modelSettings,model:"other"}}}),error=>error instanceof Error&&"code" in error&&error.code==="runtime_binding_changed"&&/固定使用原模型/.test(error.message));assert.equal(calls,9);
     const other=await registerTestIdentity(baseUrl,token,"synthetic-coach-other-owner");activatePrincipal(other.principal);const denied=await fetch(baseUrl+`/api/v1/agent/tasks/${id}`,{headers:{...other.headers,Authorization:`Bearer ${token}`}});assert.equal(denied.status,404);activatePrincipal(undefined);await assert.rejects(client.get(id),/请先登录/);assert.equal(calls,9);
   }finally{activatePrincipal(undefined);await new Promise<void>(resolve=>server.close(()=>resolve()));await rm(directory,{recursive:true,force:true});}
 });

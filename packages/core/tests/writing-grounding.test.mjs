@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { hasUncitedWritingNumber, parseChineseInteger } from "../dist/ai/writing-grounding.js";
+import {
+  hasUnbackedStrongerClaims,
+  hasUnbackedWritingScope,
+  hasUncitedWritingNumber,
+  parseChineseInteger,
+} from "../dist/ai/writing-grounding.js";
 
 const plainSource = ["负责订单服务后端开发，参与接口设计与联调。"];
 const uncited = draft => hasUncitedWritingNumber(draft, plainSource, plainSource);
@@ -70,4 +75,25 @@ test("parseChineseInteger handles positional and colloquial forms", () => {
   for (const [text, value] of cases) assert.equal(parseChineseInteger(text), value, text);
   assert.equal(parseChineseInteger("二〇二四"), undefined);
   assert.equal(parseChineseInteger("一二"), undefined);
+});
+
+test("hasUnbackedWritingScope and hasUnbackedStrongerClaims apply NFKC normalization before comparison", () => {
+  // Full-width punctuation and ASCII in source vs half-width quote should still recognize coverage.
+  const fullWidthSource = ["主导了核心服务重构，并实现了Ｓｉｇｎｉｆｉｃａｎｔｌｙ性能提升。"];
+  const halfWidthQuote = ["主导了核心服务重构,并实现了Significantly性能提升。"];
+  assert.equal(hasUnbackedWritingScope("主导核心服务重构", fullWidthSource, halfWidthQuote), false);
+  assert.equal(hasUnbackedStrongerClaims("Significantly improved service throughput", fullWidthSource, halfWidthQuote), false);
+
+  // Full-width unbacked claims in draft must still be rejected.
+  assert.equal(hasUnbackedWritingScope("ｌｅｄ core platform migration", ["Participated in service refactor."], ["Participated in service refactor."]), true);
+  assert.equal(hasUnbackedStrongerClaims("ｓｉｇｎｉｆｉｃａｎｔｌｙ improved throughput", ["Refactored service handler."], ["Refactored service handler."]), true);
+});
+
+test("Chinese 翻N番 (2^n) and 翻N倍 (linear) are distinguished and 翻三倍 never grounds 8x", () => {
+  assert.equal(citedBy("订单量翻三倍", "订单量翻了三倍"), true);
+  assert.equal(citedBy("订单量翻两倍", "订单量翻了两倍"), true);
+  assert.equal(citedBy("订单量提升 8 倍", "订单量翻三倍"), false);
+  assert.equal(citedBy("订单量提升 8 倍", "订单量翻三番"), true);
+  assert.equal(citedBy("订单量提升 4 倍", "订单量翻两番"), true);
+  assert.equal(uncited("订单量翻三倍"), true);
 });

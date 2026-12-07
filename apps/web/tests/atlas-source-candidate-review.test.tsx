@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import test, { after, afterEach, mock } from "node:test";
-import { Window, type HTMLButtonElement, type HTMLAnchorElement } from "happy-dom";
+import { Window } from "happy-dom";
 import { SourceDefinitionSchema } from "@better-me/opportunities";
 import type { SourceJobRecord } from "@better-me/source-adapters/browser-contracts";
 import type { AtlasSourceCandidateReviewProps } from "../src/components/atlas/AtlasSourceCandidateReview.tsx";

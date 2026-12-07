@@ -53,8 +53,9 @@ function isolatedGrowthLoop(origin: string, clock?: () => number, advanceWeek?: 
         const allowed = pathname.startsWith("/api/v1/agent/identity/") || pathname.startsWith("/api/v1/agent/growth/")
           || pathname === "/api/v1/agent/tasks" && request.method === "GET";
         if (!allowed) { response.statusCode = 404; response.setHeader("Content-Type", "application/json"); response.end(JSON.stringify({ error: "fixture_route_denied" })); return; }
-        const proxy = http.request({ hostname: "127.0.0.1", port: address.port, path: request.url, method: request.method,
-          headers: { ...request.headers, host: `127.0.0.1:${address.port}` } }, upstream => { response.writeHead(upstream.statusCode ?? 502, upstream.headers); upstream.pipe(response); });
+        const upstreamPort = typeof address === "object" && address ? address.port : 0;
+        const proxy = http.request({ hostname: "127.0.0.1", port: upstreamPort, path: request.url, method: request.method,
+          headers: { ...request.headers, host: `127.0.0.1:${upstreamPort}` } }, upstream => { response.writeHead(upstream.statusCode ?? 502, upstream.headers); upstream.pipe(response); });
         proxy.on("error", () => { response.statusCode = 502; response.end(); }); request.pipe(proxy);
       });
     },

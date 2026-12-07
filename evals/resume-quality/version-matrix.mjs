@@ -14,7 +14,7 @@ const read = async file => JSON.parse(await readRegular(file));
 const here = fileURLToPath(new URL(".", import.meta.url));
 const repository = path.resolve(here, "../..");
 const sourcePaths = ["apps/agent-host/src/kernel/evidence-retrieval.ts", "apps/agent-host/src/kernel/evidence-vectors.ts",
-  "evals/resume-quality/version-matrix.mjs",
+  "apps/agent-host/src/kernel/evidence-bilingual.ts", "evals/resume-quality/version-matrix.mjs",
   "evals/resume-quality/version-matrix/experiment.mjs", "evals/resume-quality/runtime-quality.mjs"];
 async function write(file, value) {
   const stage = file + "." + randomUUID() + ".tmp";
@@ -40,7 +40,8 @@ function cellsFor(plan) {
     cells.push({cell:"cell-"+String(cells.length+1).padStart(3,"0"), model:model.id, revision:model.revision,
       modelKey:model.key, prompt:prompt.id, agent:agent.id, taskId:plan.fixture.id, taskInputSha256:sha([plan.fixture.query,plan.fixture.sources]),
       promptSha256:sha(prompt), agentSha256:sha([agent,plan.sourceHashes["apps/agent-host/src/kernel/evidence-retrieval.ts"],
-        agent.id === "hybrid-tfidf-v2" ? plan.sourceHashes["apps/agent-host/src/kernel/evidence-vectors.ts"] : null,
+        agent.id === "bm25-v1" ? null : plan.sourceHashes["apps/agent-host/src/kernel/evidence-vectors.ts"],
+        agent.id === "bilingual-tfidf-v3" ? (plan.sourceHashes["apps/agent-host/src/kernel/evidence-bilingual.ts"] ?? null) : null,
         plan.sourceHashes["evals/resume-quality/version-matrix/experiment.mjs"]])});
   }
   return cells;

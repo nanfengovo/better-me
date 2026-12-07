@@ -96,9 +96,9 @@ test("真实隔离Chromium通过实际网络事件记录51job验证传输，HTTP
     const deviceScript = network.requests.find(request => request.host === deviceHost && request.type === "script");
     assert.ok(deviceFetch); assert.ok(uploadFetch); assert.ok(deviceScript);
     for (const request of [deviceFetch, deviceScript]) {
-      const events = network.events.filter(event => event.requestId === request.id);
-      assert.deepEqual(events.map(event => event.phase), ["request", "response", "finished"]);
-      assert.equal(events[1].status, 200);
+      const matchedEvents: Array<{ phase: string; status?: number }> = network.events.filter((event: { requestId: number }) => event.requestId === request.id);
+      assert.deepEqual(matchedEvents.map((event) => event.phase), ["request", "response", "finished"]);
+      assert.equal(matchedEvents[1]!.status, 200);
     }
     assert.deepEqual(network.events.filter(event => event.requestId === uploadFetch.id).map(event => event.phase), ["request", "failed"]);
     for (const [index, event] of network.events.entries()) {

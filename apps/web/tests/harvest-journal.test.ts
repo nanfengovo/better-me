@@ -547,7 +547,7 @@ test("corrupt and unknown-version records fail closed without initiating a netwo
   const journal = createHarvestJournalAdapter(database.open(), "a".repeat(64));
   const run = await journal.create(runInput);
   const row = database.rows("runs")[0]!;
-  database.corrupt("runs", run.id, { ...row, record: { ...Reflect.get(row, "record"), schemaVersion: 99 } });
+  database.corrupt("runs", run.id, { ...row, record: { ...(Reflect.get(row, "record") as Record<string, unknown>), schemaVersion: 99 } } as { id: string });
   await assert.rejects(journal.findResumable(), /损坏或版本/);
   await assert.rejects(run.read(), /损坏或版本/);
   assert.equal(fetch.mock.callCount(), 0);

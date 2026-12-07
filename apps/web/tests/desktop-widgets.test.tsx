@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import test, { after, afterEach } from "node:test";
 import { setImmediate as nextTurn } from "node:timers/promises";
-import { Window, type HTMLButtonElement, type HTMLElement } from "happy-dom";
+import { Window } from "happy-dom";
 import type { FactBase } from "@better-me/core";
 
 type MockStatusSnapshot = {
@@ -355,7 +355,8 @@ test("DesktopWidgetLayer eliminates all fabricated strings, guards .invalid weat
     assert.match(text, /0 项/);
     assert.match(text, /待续接队列/);
     assert.match(text, /--°/);
-    assert.match(text, /暂无实时天气 · 点击重试/);
+    assert.match(text, /开启实时天气/);
+    assert.match(text, /离线城市卡片 · 默认不联网/);
     assert.match(text, /2\/3 服务在线/);
     assert.match(text, /0 次 · 0 tok/);
     assert.match(text, /\$0\.00/);
@@ -414,7 +415,7 @@ test("DesktopWidgetLayer eliminates all fabricated strings, guards .invalid weat
     };
 
     dom.happyDOM.setURL("http://localhost:5173/");
-    assert.equal(canFetchLiveWeather(), true);
+    assert.equal(canFetchLiveWeather(), false, "live weather stays off on localhost until explicit opt-in");
 
     const liveTelemetry = {
       displayName: "林知行",
@@ -442,12 +443,13 @@ test("DesktopWidgetLayer eliminates all fabricated strings, guards .invalid weat
       ),
     );
 
-    const refreshBtn = dom.document.querySelector<HTMLButtonElement>(
-      '[aria-label="刷新实时天气"]',
+    const enableWeatherBtn = dom.document.querySelector<HTMLButtonElement>(
+      '[aria-label="开启实时天气"]',
     );
-    assert.ok(refreshBtn);
-    await flush(() => refreshBtn.click());
+    assert.ok(enableWeatherBtn);
+    await flush(() => enableWeatherBtn.click());
     await flush();
+    assert.equal(canFetchLiveWeather(), true);
 
     const updatedText = dom.document.body.textContent ?? "";
     assert.equal(fetchCalls.length, 1);
@@ -457,7 +459,7 @@ test("DesktopWidgetLayer eliminates all fabricated strings, guards .invalid weat
     assert.match(updatedText, /5 项/);
     assert.match(updatedText, /23°/);
     assert.match(updatedText, /小雨/);
-    assert.match(updatedText, /高\/低 18° \/ 25° · 湿度 58%/);
+    assert.match(updatedText, /高\/低 25° \/ 18° · 湿度 58%/);
     assert.match(updatedText, /今日 15k tok/);
     assert.match(updatedText, /claude-sonnet-4/);
     assert.match(updatedText, /15k tok · 4 次/);
@@ -1062,4 +1064,58 @@ test("deliberate dead-center merge (< 42px), Unstack, Expand all, hover toolbar 
   assert.match(widgetCss, /\.os-widget-hover-tools::before\s*\{/);
   assert.match(widgetCss, /\.os-widget-stack\[data-tools-placement="bottom"\]\s+\.os-widget-hover-tools\s*\{[^}]*top:\s*calc\(100%\s*\+\s*5px\)/);
   assert.doesNotMatch(widgetCss, /transition:\s*all\b/);
+});
+
+test("DesktopWidgetLayer scopes widget layout and weather cache by active ownerId on account switch", async () => {
+  const { activatePrincipal } = await import("../src/lib/identity");
+  const ownerA = {
+    id: "11111111-1111-4111-8111-111111111111",
+    username: "alpha",
+    displayName: "Alpha",
+  };
+  const ownerB = {
+    id: "22222222-2222-4222-8222-222222222222",
+    username: "beta",
+    displayName: "Beta",
+  };
+
+  try {
+    activatePrincipal(ownerA);
+    const host = dom.document.createElement("div");
+    dom.document.body.append(host);
+    root = createRoot(host as unknown as Element);
+    await flush(() =>
+      root!.render(
+        <UiPreferencesProvider>
+          <DesktopWidgetLayer open={true} onNavigate={() => {}} />
+        </UiPreferencesProvider>,
+      ),
+    );
+
+    const cityBtn = dom.document.querySelector<HTMLButtonElement>('[aria-label="切换城市定位"]');
+    assert.ok(cityBtn);
+    assert.match(cityBtn.textContent ?? "", /Shanghai/);
+    await flush(() => cityBtn.click());
+    assert.match(
+      dom.document.querySelector('[aria-label="切换城市定位"]')?.textContent ?? "",
+      /Beijing/,
+    );
+    assert.ok(
+      dom.localStorage.getItem(`betterme.owner.v1:${ownerA.id}:${WIDGET_STORAGE_KEY}`),
+      "ownerA widget layout is scoped under ownerA namespace",
+    );
+    assert.equal(
+      dom.localStorage.getItem(`betterme.owner.v1:${ownerB.id}:${WIDGET_STORAGE_KEY}`),
+      null,
+    );
+
+    await flush(() => activatePrincipal(ownerB));
+    assert.match(
+      dom.document.querySelector('[aria-label="切换城市定位"]')?.textContent ?? "",
+      /Shanghai/,
+      "switching to ownerB resets widget city to ownerB's clean default without leaking ownerA's city",
+    );
+  } finally {
+    await flush(() => activatePrincipal(undefined));
+  }
 });

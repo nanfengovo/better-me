@@ -164,7 +164,7 @@ test(
       assert.deepEqual(JSON.parse(await fs.readFile(path.join(data.directory, "assets/fonts/mode.json"), "utf8")), { mode: "success" });
       assert.ok(path.basename(child.cwd).startsWith("betterme-pdf2zh-job-"));
       await assert.rejects(fs.stat(child.cwd), { code: "ENOENT" });
-      assert.throws(() => process.kill(child.pid, 0), { code: "ESRCH" });
+      assert.throws(() => process.kill(child!.pid, 0), { code: "ESRCH" });
     } finally {
       delete process.env.BETTERME_FIXTURE_PRIVATE_SENTINEL;
       context.mock.restoreAll();

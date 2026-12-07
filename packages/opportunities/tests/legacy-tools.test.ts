@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { z } from "zod";
 import { previewLegacyImport, applyLegacyBindings, resolveLegacyCountryCode, LegacyImportError, type LegacyImportPreview } from "../src/legacy.ts";
-import { defineTool, createToolRegistry, ToolError, type ToolDefinition, type TrustedToolContext, type ToolEffect, type ToolResult } from "../src/tools.ts";
+import { defineTool, createToolRegistry, markImmutableToolOutput, ToolError, type ToolDefinition, type TrustedToolContext, type ToolEffect, type ToolResult } from "../src/tools.ts";
 import { AtlasDatasetSchema } from "../src/schema.ts";
 
 const AT = "2026-10-17T02:00:00.000Z";
@@ -328,4 +328,63 @@ test("concurrent identical writes share one execution while each caller can canc
   resolve({ total: 2 });
   assert.equal((await first).ok, true); assert.equal(calls, 1);
   assert.equal((await registry.execute("jobs.count", { count: 2 }, base)).ok, true); assert.equal(calls, 1);
+});
+
+test("receipts cache uses bounded LRU/FIFO eviction instead of throwing a permanent DoS budget-exceeded error", async () => {
+  let calls = 0;
+  const registry = createToolRegistry([tool("local-write", ({ count }) => { calls++; return { total: count }; })], { maxReceipts: 3 });
+  const runWrite = (key: string, count = 1) =>
+    registry.execute("jobs.count", { count }, context({ allowedEffects: ["local-write"], idempotencyKey: key }));
+
+  assert.equal((await runWrite("k1", 1)).ok, true);
+  assert.equal((await runWrite("k2", 2)).ok, true);
+  assert.equal((await runWrite("k3", 3)).ok, true);
+  assert.equal(calls, 3);
+
+  // Touch k1 via replay so k2 becomes least-recently-used.
+  assert.equal((await runWrite("k1", 1)).ok, true);
+  assert.equal(calls, 3);
+
+  // Adding k4 and k5 must evict oldest settled entries (k2, k3) instead of throwing budget-exceeded.
+  assert.equal((await runWrite("k4", 4)).ok, true);
+  assert.equal((await runWrite("k5", 5)).ok, true);
+  assert.equal(calls, 5);
+
+  // k1 and k5 remain cached; k2 was evicted and executes cleanly if submitted again.
+  assert.equal((await runWrite("k1", 1)).ok, true);
+  assert.equal((await runWrite("k5", 5)).ok, true);
+  assert.equal(calls, 5);
+  assert.equal((await runWrite("k2", 2)).ok, true);
+  assert.equal(calls, 6);
+});
+
+test("B10: markImmutableToolOutput only skips outputSchema.safeParseAsync when prevalidatedSchema === tool.outputSchema", async () => {
+  const SchemaA = z.object({ total: z.number().int() }).strict();
+  const SchemaB = z.object({ total: z.number().int().min(10) }).strict();
+  const shared = markImmutableToolOutput({ total: 2 }, { prevalidatedSchema: SchemaA });
+  const registry = createToolRegistry([
+    defineTool({
+      name: "jobs.read-b",
+      version: 1,
+      description: "Read with stricter schema",
+      effect: "read-index",
+      inputSchema: z.object({}).strict(),
+      outputSchema: SchemaB,
+      execute: () => shared,
+    }),
+    defineTool({
+      name: "jobs.read-a",
+      version: 1,
+      description: "Read with matching schema",
+      effect: "read-index",
+      inputSchema: z.object({}).strict(),
+      outputSchema: SchemaA,
+      execute: () => shared,
+    }),
+  ]);
+  const rejected = await registry.execute("jobs.read-b", {}, context());
+  assert.equal(rejected.ok, false);
+  assert.equal(errorCode(rejected), "invalid-output");
+  const accepted = await registry.execute("jobs.read-a", {}, context());
+  assert.equal(accepted.ok, true);
 });

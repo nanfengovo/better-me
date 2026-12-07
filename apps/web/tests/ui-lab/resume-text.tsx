@@ -12,7 +12,7 @@ import "../../src/theme.css";
 import "../../src/themes/workspace-theme.css";
 
 const at="2026-11-14T00:00:00.000Z",l=(text:string)=>({zh:text,en:text});
-const factBase:FactBase={schemaVersion:1,updatedAt:at,profile:{displayName:l("合成验收人"),headline:l("维护缓存测试。"),links:[],traits:[],targetRoles:[]},experiences:[{id:"synthetic-project",type:"other",org:l("原创合成项目"),title:l("资料整理"),start:"2025-01",end:null,techStack:[],claims:[{id:"synthetic-old",kind:"action",text:l("整理旧资料。"),tags:[]}]}]};
+const factBase:FactBase={schemaVersion:1,updatedAt:at,profile:{displayName:l("合成验收人"),headline:l("维护缓存测试。"),links:[],traits:[],targetRoles:[],constraints:[]},experiences:[{id:"synthetic-project",type:"other",org:l("原创合成项目"),title:l("资料整理"),start:"2025-01",end:null,techStack:[],claims:[{id:"synthetic-old",kind:"action",text:l("整理旧资料。"),tags:[]}]}]};
 const view={...createDefaultResumeView(factBase,at),id:"synthetic-original",name:"合成原稿",locale:"zh" as const};
 const original:BetterMeDocument=DocumentSchema.parse({documentId:"synthetic-text-workspace",factBase,activeResumeId:view.id,resumeViews:[view]});
 

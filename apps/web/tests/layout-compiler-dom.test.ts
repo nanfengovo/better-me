@@ -41,8 +41,7 @@ function fixture(zoom = 0.8, text = "实现可靠并发机制") {
 
 function measured(result: LayoutMeasurement) {
   assert.equal(result.status, "measured");
-  if (result.status !== "measured") assert.fail(result.detail);
-  return result;
+  return result as Extract<LayoutMeasurement, { status: "measured" }>;
 }
 
 test("real Range boxes are normalized from preview zoom into print-content coordinates with Claim anchors", async () => {
@@ -68,7 +67,7 @@ test("real Range boxes are normalized from preview zoom into print-content coord
 
 test("a genuine single-line CSS heading box is not overflow merely because its font Range em box extends above the line box", async () => {
   const { root, claim, window, box, margin } = fixture(1, "候选人");
-  const heading = window.document.createElement("h1"); heading.textContent = claim.textContent; heading.dataset.previewAnchor = "profile:displayName";
+  const heading = window.document.createElement("h1"); heading.textContent = claim.textContent ?? ""; heading.dataset.previewAnchor = "profile:displayName";
   heading.style.lineHeight = "44.8px"; heading.style.fontSize = "37.3333px"; claim.replaceWith(heading as unknown as Node);
   heading.getBoundingClientRect = () => box(margin, margin, 672.75, 44.8);
   const prototype = window.Range.prototype as unknown as { getClientRects(): DOMRectList };

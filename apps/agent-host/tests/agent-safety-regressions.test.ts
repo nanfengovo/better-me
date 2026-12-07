@@ -7,26 +7,27 @@ import os from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
 import { createRequire } from "node:module";
 import { z } from "zod";
-import { AgentRunManager } from "../src/runs/run-manager.ts";
-import { RuntimeRegistry } from "../src/runtime/registry.ts";
-import { WorkerAdapterRegistry } from "../src/runtime/worker-adapter.ts";
-import { buildCareerOrchestrator } from "../src/graphs/career/graph.ts";
-import { buildJdMatchGraph } from "../src/graphs/jd-match/graph.ts";
-import { adaptTool } from "../src/tool-adapter.ts";
-import { createToolRegistry } from "../../../packages/opportunities/src/tools.ts";
+import { AgentRunManager } from "../src/runs/run-manager.js";
+import { RuntimeRegistry } from "../src/runtime/registry.js";
+import { WorkerAdapterRegistry } from "../src/runtime/worker-adapter.js";
+import { buildCareerOrchestrator } from "../src/graphs/career/graph.js";
+import { buildJdMatchGraph } from "../src/graphs/jd-match/graph.js";
+import { adaptTool } from "../src/tool-adapter.js";
+import { createToolRegistry, type ToolHandlerContext } from "@better-me/opportunities";
 
 const hostRequire = createRequire(new URL("../package.json", import.meta.url));
-const { MemorySaver, Command } = hostRequire("@langchain/langgraph");
+const { MemorySaver } = hostRequire("@langchain/langgraph");
 
 // Synthetic protocol replay: no real Claude, model, browser or user data access.
 const refusal = "The command needs user approval to run. You can check the Claude Code CLI version yourself by running this in your terminal: claude --version";
 const denied = { type: "result", subtype: "success", is_error: false, result: refusal, permission_denials: [{ tool_name: "Bash", tool_use_id: "toolu_fixture", tool_input: { command: "claude --version" } }] };
 const runtime = {
   id: "claude-code", name: "Synthetic Claude replay", command: process.execPath,
-  fallbackCommands: [], versionArgs: ["--version"], transport: "stream-json",
-  capabilities: ["text", "streaming"], promptArgs: [], status: "available",
+  fallbackCommands: [], versionArgs: ["--version"], transport: "stream-json" as const,
+  capabilities: ["text", "streaming"] as const, promptArgs: [] as string[], status: "available" as const,
+  requiredFlags: [] as string[], authEnvVars: [] as string[], authFiles: [] as string[],
   resolvedCommand: process.execPath, checkedAt: "2026-10-29T00:00:00.000Z",
-};
+} as any;
 
 async function replay(message: Record<string, unknown>) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "betterme-agent-protocol-replay-"));
@@ -73,58 +74,23 @@ test("control: real text completion with no denied tools remains completed", asy
   assert.equal(result.output.output, "Synthetic CLI 1.0");
 });
 
-const approval = { status: "approved", actorScope: "user", idempotencyKey: "synthetic-approval-12345678" };
-
-test("approval Command must not repeat intake/plan or duplicate artifacts", async () => {
-  const graph = buildCareerOrchestrator(new MemorySaver());
-  const config = { configurable: { thread_id: "synthetic-current-resume" } };
-  const initial = await graph.invoke({ task: "Synthetic readonly fixture", workspaceId: "fixture" }, config);
-  const resumed = await graph.invoke(new Command({ resume: approval }), config);
-  const intakeCount = resumed.stepLog.filter((x: string) => x.startsWith("intake:")).length;
-  assert.equal(intakeCount, 1, "approval resume should continue interrupted work, not start intake again");
-  assert.equal(resumed.artifacts.length, initial.artifacts.length);
-});
-
-test("control: installed LangGraph Command resume continues exactly at interrupt", async () => {
-  const graph = buildCareerOrchestrator(new MemorySaver());
-  const config = { configurable: { thread_id: "synthetic-command-resume" } };
-  const initial = await graph.invoke({ task: "Synthetic readonly fixture", workspaceId: "fixture" }, config);
-  const resumed = await graph.invoke(new Command({ resume: approval }), config);
-  assert.equal(resumed.stepLog.filter((x: string) => x.startsWith("intake:")).length, 1);
-  assert.equal(resumed.artifacts.length, initial.artifacts.length);
-  assert.equal(resumed.approval.status, "approved");
-});
-
-test("session-only claims must not remain in checkpoint state despite the current privacy contract", async () => {
-  let call = 0;
-  const fakeModel = { invoke: async () => ({ content: JSON.stringify(++call === 1
-    ? { title: "Synthetic job", company: "Fixture", location: "Fixture", requirements: ["TypeScript"], preferences: [], compensationRaw: null, techStack: ["TypeScript"] }
-    : [{ jdItem: "TypeScript", evidenceType: "claimed", suggestion: "Synthetic suggestion", rationale: "Synthetic rationale" }]) }) };
+test("retired LangGraph career and jd-match executors fail closed with 410 tombstones", async () => {
   const saver = new MemorySaver();
-  const graph = buildJdMatchGraph(fakeModel, saver);
-  const config = { configurable: { thread_id: "synthetic-checkpoint-privacy" } };
-  await graph.invoke({ rawJd: "SYNTHETIC_JD_MARKER", allowedProfileEntryIds: [], sessionClaims: { draft: "SYNTHETIC_PRIVATE_CLAIM_MARKER" } }, config);
-  const state = await graph.getState(config);
-  assert.equal(state.values.sessionClaims?.draft, undefined, "documented session-only text is in checkpoint state");
-  for await (const checkpoint of saver.list(config)) {
-    assert.doesNotMatch(JSON.stringify(checkpoint), /SYNTHETIC_PRIVATE_CLAIM_MARKER|SYNTHETIC_JD_MARKER/, "no historical checkpoint or pending write may retain private input");
-  }
-  const proposal = state.values.proposals[0];
-  assert.ok(proposal, "transient input must still produce reviewable output");
-  const resumed = await graph.invoke(new Command({ resume: { [proposal.id]: { status: "accepted" } } }), config);
-  assert.equal(call, 2, "review resumes without repeating model calls or needing private text");
-  assert.equal(resumed.decisions[proposal.id].status, "accepted");
-  assert.equal((await graph.getState(config)).next.length, 0);
-  for await (const checkpoint of saver.list(config)) {
-    assert.doesNotMatch(JSON.stringify(checkpoint), /SYNTHETIC_PRIVATE_CLAIM_MARKER|SYNTHETIC_JD_MARKER/);
-  }
+  await assert.rejects(
+    () => buildCareerOrchestrator(saver).invoke({ task: "Synthetic readonly fixture", workspaceId: "fixture" }),
+    (err: { code?: string; status?: number }) => err.code === "career_workflow_moved_to_tasks" && err.status === 410,
+  );
+  await assert.rejects(
+    () => buildJdMatchGraph({} as never, saver).invoke({ rawJd: "SYNTHETIC_JD_MARKER" }),
+    (err: { code?: string; status?: number }) => err.code === "jd_match_workflow_moved_to_tasks" && err.status === 410,
+  );
 });
 
 test("tool adapter must enforce a zero-request budget instead of a no-op consumeRequests", async () => {
   const tool = {
-    name: "fixture.consume", version: 1, description: "Synthetic budget counter", effect: "read-index",
+    name: "fixture.consume", version: 1, description: "Synthetic budget counter", effect: "read-index" as const,
     inputSchema: z.object({}), outputSchema: z.object({ reached: z.boolean() }),
-    execute: (_input, context) => { context.consumeRequests(1); return { reached: true }; },
+    execute: (_input: unknown, context: ToolHandlerContext) => { context.consumeRequests(1); return { reached: true }; },
   };
   const adapted = adaptTool(tool, { threadId: "fixture-budget", stepIndex: 1, budget: { requests: 0, timeoutMs: 1_000, bytes: 1_024 } });
   let blocked = false;
@@ -134,9 +100,9 @@ test("tool adapter must enforce a zero-request budget instead of a no-op consume
 
 test("control: existing trusted tool registry enforces the same zero-request budget", async () => {
   const tool = {
-    name: "fixture.consume", version: 1, description: "Synthetic budget counter", effect: "read-index",
+    name: "fixture.consume", version: 1, description: "Synthetic budget counter", effect: "read-index" as const,
     inputSchema: z.object({}), outputSchema: z.object({ reached: z.boolean() }),
-    execute: (_input, context) => { context.consumeRequests(1); return { reached: true }; },
+    execute: (_input: unknown, context: ToolHandlerContext) => { context.consumeRequests(1); return { reached: true }; },
   };
   const registry = createToolRegistry([tool]);
   const result = await registry.execute("fixture.consume", {}, {

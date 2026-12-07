@@ -89,7 +89,7 @@ async function mount(options: { current?: BetterMeDocument; selected?: BetterMeD
       if (options.fieldPolicy && !(await options.fieldPolicy(selectedVersion, change))) return false;
       const applied = applyDocumentFieldChange(current, change, "2026-10-18T02:00:00.000Z");
       assert.equal(applied.ok, true, "synthetic field restore must apply");
-      if (!applied.ok) throw new Error(applied.message);
+      if (!applied.ok) throw new Error("synthetic field restore failed");
       current = applied.document;
       persistenceStatus = options.nextPersistenceStatus;
       if (persistenceStatus?.kind !== "draft" && !persistenceStatus?.historyError) await history.append(current, "恢复合成单项", "restore");

@@ -3,7 +3,7 @@ import test, { after } from "node:test";
 import { Window } from "happy-dom";
 import { selectAgentTaskRuntime, useAgentTaskRuntime } from "../src/lib/agent-task-runtime";
 
-const config={provider:"ollama" as const,model:"configured-only",baseUrl:"http://127.0.0.1:1/v1",apiKey:""};
+const config={provider:"ollama" as const,model:"configured-only",baseUrl:"http://127.0.0.1:1/v1",apiKey:"",temperature:0};
 const account={kind:"chatgpt" as const,profileId:"fixture-profile",model:"fixture-gpt",ready:true};
 // Complete async DOM setup before registering even the pure tests, so Node
 // cannot run the file's teardown while react-dom is still importing.

@@ -29,7 +29,7 @@ test("fresh workspaces have independent settings and no records or adopted plan"
   assert.equal(a.workspaceKey, "workspace-a"); assert.equal(b.workspaceKey, "workspace-b");
   assert.equal(a.revision, 0); assert.equal(a.updatedAt, AT);
   assert.deepEqual(a.settings, DEFAULT_COACH_SETTINGS);
-  assert.deepEqual(a.records, []); assert.deepEqual(a.submissions, []); assert.equal(a.activePlan, undefined);
+  assert.deepEqual(a.records as typeof a.records, []); assert.deepEqual(a.submissions, []); assert.equal(a.activePlan, undefined);
   a.settings.goal = "只修改甲"; a.records.push(planRecord());
   assert.equal(b.settings.goal, ""); assert.deepEqual(b.records, []); assert.equal(DEFAULT_COACH_SETTINGS.goal, "");
 });

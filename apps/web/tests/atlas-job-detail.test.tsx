@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import test, { after, afterEach } from "node:test";
-import { Window, type HTMLButtonElement, type HTMLAnchorElement } from "happy-dom";
+import { Window } from "happy-dom";
 import { queryJobs } from "@better-me/opportunities";
 import { createAtlasDemo } from "../src/components/atlas/demo.ts";
 import { createMapReferenceFixture } from "./fixtures/atlas-map-references.ts";

@@ -18,9 +18,8 @@ const TOKEN = "synthetic-reconciliation-http-token-1234567890";
 const ORIGIN = "http://localhost:5173";
 const headers = { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json", Origin: ORIGIN };
 const writeOptions = (idempotencyKey: string, expectedRevision: number) => ({ actorScope: ACTOR, idempotencyKey, expectedRevision });
-function value<T>(result: ToolResult<unknown>): T {
+function value<T = any>(result: ToolResult<any>): T {
   assert.equal(result.ok, true, JSON.stringify(result));
-  if (!result.ok) throw new Error(result.error.code);
   return result.value as T;
 }
 function context(idempotencyKey?: string): TrustedToolContext {

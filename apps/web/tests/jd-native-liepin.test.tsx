@@ -882,9 +882,9 @@ test("native root document protocol permits only fixed top-level reads on attach
     reply({ sessionId: "owned-session" }); await attach;
     await read();
     for (const params of [{}, { depth: 0 }, { pierce: false }, { depth: 1, pierce: false }, { depth: -1, pierce: false }, { depth: 0, pierce: true }, { depth: "0", pierce: false }, { depth: 0, pierce: false, includeWhitespace: "all" }]) {
-      const count = socket.sent.length;
+      const sentBefore: number = socket.sent.length;
       await assert.rejects(cdp.send("DOM.getDocument", params, "owned-session"), isFailure("browser_unavailable"));
-      assert.equal(socket.sent.length, count);
+      assert.equal(socket.sent.length, sentBefore);
     }
     for (const method of ["DOM.enable", "DOM.getNodeForLocation", "DOM.requestNode", "Runtime.enable", "Runtime.evaluate"]) await assert.rejects(cdp.send(method, fixed, "owned-session"), isFailure("browser_unavailable"));
     socket.receive({ method: "Target.detachedFromTarget", params: { sessionId: "owned-session" } });

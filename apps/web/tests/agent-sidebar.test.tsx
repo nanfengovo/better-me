@@ -38,9 +38,9 @@ function FixtureSettings() {
   const sidebar = useAgentSidebar();
   return <AgentSettingsPanel active={Boolean(sidebar?.open && sidebar.tab === "settings")} />;
 }
-async function render(understandingClient?: UnderstandingClient) {
+async function render(understandingClient?: UnderstandingClient, hideLauncher = false) {
   if (!root) { const element = dom.document.createElement("div"); dom.document.body.append(element); root = createRoot(element as unknown as Element); }
-  await act(async () => root!.render(<UiPreferencesProvider><BetterMeAgentProvider workspaceKey="isolated-sidebar" repository={repository}><AgentSidebarProvider understandingClient={understandingClient}>
+  await act(async () => root!.render(<UiPreferencesProvider><BetterMeAgentProvider workspaceKey="isolated-sidebar" repository={repository}><AgentSidebarProvider understandingClient={understandingClient} hideLauncher={hideLauncher}>
     <div hidden={!active} id="resume-page"><ResumeWritingCopilot sessionKey="sidebar" active={active} sources={[source]} config={config} onFocus={() => {}} onApply={async () => ({ ok: true, message: "isolated" })}
       generate={async (_config, _source, _answer, signal, _fetch, _context, shared) => { writingSignal = signal; writingMemory = shared; return new Promise(resolve => { resolveWriting = resolve; }); }}><div className="fixture-paper">纸张</div></ResumeWritingCopilot></div>
     <AgentTopBarStatus config={null} active={false} onNavigateToAgent={() => assert.fail("must open the single sidebar")} onOpenAiConfig={() => assert.fail("must not open a separate modal")} />
@@ -172,7 +172,7 @@ test("running writing preserves the exact supplement through route, tab, hide an
   await act(async () => [...dom.document.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')].find(item => item.parentElement?.textContent?.includes("我确认这段补充"))!.click());
   await click("请 Agent 整理候选表达");
   await click("模型与工具"); await click("共识与进度"); active = false; await render(); await click("收起 BetterMe Agent");
-  assert.equal(writingSignal?.aborted, false); assert.ok(dom.document.querySelector("#writing-answer") === answer);
+  assert.equal(writingSignal?.aborted, false); assert.equal(dom.document.querySelector("#writing-answer"), answer);
   assert.equal(answer.value, supplement);
   await act(async () => resolveWriting({ questions: ["如何验证接口重试？"], rationale: "隔离返回", evidenceQuotes: [] }));
   assert.equal(dom.document.querySelector<HTMLElement>(".agent-sidebar")?.hidden, true);
@@ -284,7 +284,7 @@ test("an active writing task completes behind a tutorial and keeps the exact sub
   assert.equal(writingSignal?.aborted, false); active = false; await render(); await click("收起 BetterMe Agent");
   assert.equal(answer.value, supplement);
   await act(async () => resolveWriting({ questions: ["测试已完成，继续核对"], rationale: "隔离返回", evidenceQuotes: [] }));
-  assert.ok(dom.document.querySelector("#writing-answer") === answer);
+  assert.equal(dom.document.querySelector("#writing-answer"), answer);
   assert.equal(answer.value, "", "the composer is ready for the next draft");
   assert.equal(dom.document.querySelector(".writing-supplement-details > p")?.textContent, supplement);
   assert.equal((await repository.load("isolated-sidebar"))?.tasks.at(-1)?.status, "completed");
@@ -342,10 +342,19 @@ test("reader choice is explicit, scoped and disabled during a task without chang
 
 test("formal App installs the stable shell and its CSS never reserves a vertical conversation track", () => {
   const app = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8");
-  assert.match(app, /<AgentSidebarProvider><DesktopShell\b/);
+  assert.match(app, /<AgentSidebarProvider(?:\s+hideLauncher=\{page === "agent"\})?><DesktopShell\b/);
   assert.match(app, /<DesktopShell[^\n]*><div className="studio-app compact-chrome">/);
-  assert.equal((app.match(/<AgentSidebarProvider>/g) ?? []).length, 1);
+  assert.equal((app.match(/<AgentSidebarProvider\b/g) ?? []).length, 1);
   assert.match(app, /<\/DesktopShell>\s*<div className="no-print">\s*<NetworkSettingsModal/);
   const css = readFileSync(new URL("../src/components/agent-sidebar.css", import.meta.url), "utf8");
   assert.match(css, /\.writing-shell\.is-docked\{[^}]*grid-template-rows:auto minmax\(0,1fr\)/);
+});
+
+test("hideLauncher omits floating pet launcher on full Agent Workspace while keeping sidebar shell intact", async () => {
+  await render(undefined, false);
+  assert.ok(dom.document.querySelector(".agent-sidebar-launcher"), "launcher renders by default outside full Agent Workspace");
+
+  await render(undefined, true);
+  assert.equal(dom.document.querySelector(".agent-sidebar-launcher"), null, "hideLauncher hides floating pet launcher so it never occludes AgentWorkspace composer");
+  assert.ok(dom.document.querySelector(".agent-sidebar"), "sidebar shell remains mounted");
 });

@@ -24,6 +24,9 @@ function definition(overrides: Partial<RuntimeAgentDef> = {}): RuntimeAgentDef {
     transport: "stdio",
     capabilities: ["text"],
     promptArgs: [],
+    requiredFlags: [],
+    authEnvVars: [],
+    authFiles: [],
     ...overrides,
   };
 }

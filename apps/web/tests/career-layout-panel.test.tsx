@@ -35,7 +35,7 @@ const blockSelector = "h1,h2,h3,p,li";
 function metrics(element: InstanceType<typeof win.HTMLElement>) {
   const sheet = element.closest(".resume-sheet");
   const margin = sheet ? mmToCssPx(Number.parseFloat((sheet as InstanceType<typeof win.HTMLElement>).style.padding) || 16) : 0;
-  const index = sheet ? [...sheet.querySelectorAll(blockSelector)].indexOf(element) : 0;
+  const index = sheet ? ([...sheet.querySelectorAll(blockSelector)] as unknown[]).indexOf(element) : 0;
   const font = sheet ? Number.parseFloat((sheet as InstanceType<typeof win.HTMLElement>).style.fontSize) || 10 : 10;
   const count = element.textContent?.length ?? 0, lines = Math.max(1, Math.ceil(count / 31));
   return { x: margin, y: margin + 40 + Math.max(0, index) * 44, width: Math.min(31, count) * font * 0.7, height: lines * 14, font };

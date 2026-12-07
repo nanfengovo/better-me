@@ -22,7 +22,7 @@ function fixture(platform: keyof typeof inputs) {
   let closed = false, releaseFails = false; let releaseWait: Promise<void> | undefined;
   const timers = new Map<number, { callback: () => void; ms: number }>();
   const setTimer = ((callback: () => void, ms: number) => { const id = ++serial; timers.set(id, { callback, ms }); return id as unknown as ReturnType<typeof setTimeout>; }) as typeof setTimeout;
-  const clearTimer = (timer: ReturnType<typeof setTimeout>) => { timers.delete(timer as unknown as number); };
+  const clearTimer = ((timer?: ReturnType<typeof setTimeout> | string | number) => { timers.delete(timer as unknown as number); }) as typeof clearTimeout;
   const getOperation = async () => ({ fetch, routeFor: () => ({ mode: "direct" as const, source: "extension fixture" }) });
   const release = async () => { releases++; if (releaseWait) await releaseWait; if (releaseFails) throw new Error("retained fixture page"); closed = true; };
   const snapshot = { html: "<html><body>请完成安全验证</body></html>", url: inputs[platform], title: "访问验证", gate: "verification_required" as const };
@@ -102,7 +102,7 @@ for (const platform of ["51JOB", "猎聘", "BOSS直聘"] as const) {
       assert.equal(Date.parse(extended.expiresAt), f.now() + ttl);
       f.advance(-200_000);
       const same = await f.manager.extend("owner", info.sessionId); assert.equal(same.expiresAt, extended.expiresAt);
-      if (platform === "51JOB") f.page.evaluate = async () => { entered.resolve(); return pending.promise; };
+      if (platform === "51JOB") f.page.evaluate = async () => { entered.resolve(); return pending.promise as Promise<any>; };
       else f.nativePage.capture = async () => { entered.resolve(); await pending.promise; return { state: "failed" }; };
       const inspecting = f.manager.inspect("owner", info.sessionId); await entered.promise;
       await assert.rejects(f.manager.extend("owner", info.sessionId), isFailure("browser_unavailable"));

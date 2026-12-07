@@ -1,12 +1,19 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { registerHooks } from "node:module";
 import test from "node:test";
 import { Window } from "happy-dom";
 import { act, createElement, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { parseFactBase } from "@better-me/core";
-import { RequirementEvidencePanel } from "../src/components/RequirementEvidencePanel";
 import type { EvidenceWorkspace } from "../src/lib/requirement-evidence";
+
+registerHooks({
+  load(url, context, next) {
+    return url.endsWith(".css") ? { format: "module", source: "", shortCircuit: true } : next(url, context);
+  },
+});
+const { RequirementEvidencePanel } = await import("../src/components/RequirementEvidencePanel");
 
 const evidenceCss = readFileSync(new URL("../src/components/requirement-evidence.css", import.meta.url), "utf8");
 const compactCss = readFileSync(new URL("../src/components/advisor-compact.css", import.meta.url), "utf8");

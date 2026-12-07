@@ -19,24 +19,24 @@ function sampleFactBase(): FactBase {
     schemaVersion: 1,
     updatedAt: "2026-11-30T10:00:00.000Z",
     profile: {
-      displayName: { zh: "张海东", en: "Haidong Zhang" },
+      displayName: { zh: "林知行", en: "Zhixing Lin" },
       headline: { zh: "C# 开发工程师", en: "C# Developer" },
-      traits: ["服务 SanDisk 与 NXP 等半导体客户"],
+      traits: ["服务 HeliosSemi 与 NordicChip 等工业客户"],
       traitTranslations: {
-        "服务 SanDisk 与 NXP 等半导体客户": "Served SanDisk and NXP semiconductor clients",
+        "服务 HeliosSemi 与 NordicChip 等工业客户": "Served HeliosSemi and NordicChip industrial clients",
       },
-      links: [{ label: "GitHub", url: "https://github.com/nanfengovo" }],
+      links: [{ label: "GitHub", url: "https://github.com/example/sample-portfolio" }],
       targetRoles: [],
       constraints: ["不出差"],
     },
     experiences: [
       {
-        id: "exp-siasun",
+        id: "exp-starriver",
         type: "work",
-        org: { zh: "中科新松有限公司", en: "SIASUN" },
+        org: { zh: "星河智控有限公司", en: "StarRiver Automation" },
         title: { zh: "全栈开发工程师", en: "Full-Stack Engineer" },
-        start: "2025-09",
-        end: "2026-11",
+        start: "2024-06",
+        end: "2026-08",
         techStack: ["ASP.NET Core 8", "ABP vNext", "Vue 3"],
         claims: [
           {
@@ -48,8 +48,8 @@ function sampleFactBase(): FactBase {
           {
             id: "c-verified",
             kind: "metric",
-            text: { zh: "稳定支撑最多 40 台不同类型 AGV 并发调度运行。" },
-            metric: { value: 40, unit: "台", confirmed: true },
+            text: { zh: "稳定支撑最多 24 台不同类型调度节点并发运行。" },
+            metric: { value: 24, unit: "台", confirmed: true },
             tags: [],
           },
         ],
@@ -81,12 +81,12 @@ test("buildProactiveResumeIntake flags unverified percentages as audit items ins
   const projected = projectResume(fb, view);
   const intake = buildProactiveResumeIntake(fb, view, projected, t, {
     sensitiveRules: [
-      { id: "r-nxp", term: "NXP", policy: "redact_all" },
-      { id: "r-sandisk", term: "SanDisk", policy: "allow_zh_public_redact_en" },
+      { id: "r-nordic", term: "NordicChip", policy: "redact_all" },
+      { id: "r-helios", term: "HeliosSemi", policy: "allow_zh_public_redact_en" },
     ],
   });
 
-  // Only the 1 confirmed metric (40 台) counts as verified strength; unconfirmed 30%/40% enters findings + factAuditItems!
+  // Only the 1 confirmed metric (24 台) counts as verified strength; unconfirmed 30%/40% enters findings + factAuditItems!
   assert.ok(intake.strengths.some((s) => s.includes("1 条经你本人确认基线")));
   assert.ok(intake.findings.some((f) => f.id === "unverified-metrics"));
   assert.ok(intake.findings.some((f) => f.id === "nda-sensitive-terms"));
@@ -111,11 +111,11 @@ test("buildProactiveResumeIntake flags unverified percentages as audit items ins
   assert.match(summary, /ai-assisted-spec/);
 });
 
-test("scanResumeSensitiveTerms supports allow_zh_public_redact_en split policy for SanDisk vs redact_all for NXP", () => {
+test("scanResumeSensitiveTerms supports allow_zh_public_redact_en split policy for HeliosSemi vs redact_all for NordicChip", () => {
   const fb = sampleFactBase();
   const rules: SensitiveTermRule[] = [
-    { id: "r-sandisk", term: "SanDisk", policy: "allow_zh_public_redact_en", replacementEn: "Tier-1 global semiconductor clients" },
-    { id: "r-nxp", term: "NXP", policy: "redact_all" },
+    { id: "r-helios", term: "HeliosSemi", policy: "allow_zh_public_redact_en", replacementEn: "Tier-1 global industrial clients" },
+    { id: "r-nordic", term: "NordicChip", policy: "redact_all" },
   ];
 
   const zhView = createDefaultResumeView(fb, fb.updatedAt);
@@ -124,13 +124,13 @@ test("scanResumeSensitiveTerms supports allow_zh_public_redact_en split policy f
   const zhHits = scanResumeSensitiveTerms(projectResume(fb, zhView), rules);
   const enHits = scanResumeSensitiveTerms(projectResume(fb, enView), rules);
 
-  // In ZH: NXP is flagged, SanDisk is allowed
-  assert.equal(zhHits.some((h) => h.term === "NXP"), true);
-  assert.equal(zhHits.some((h) => h.term === "SanDisk"), false);
+  // In ZH: NordicChip is flagged, HeliosSemi is allowed
+  assert.equal(zhHits.some((h) => h.term === "NordicChip"), true);
+  assert.equal(zhHits.some((h) => h.term === "HeliosSemi"), false);
 
-  // In EN: BOTH SanDisk and NXP are flagged!
-  assert.equal(enHits.some((h) => h.term === "NXP"), true);
-  assert.equal(enHits.some((h) => h.term === "SanDisk"), true);
+  // In EN: BOTH HeliosSemi and NordicChip are flagged!
+  assert.equal(enHits.some((h) => h.term === "NordicChip"), true);
+  assert.equal(enHits.some((h) => h.term === "HeliosSemi"), true);
 });
 
 test("applyResumeProposal and compileAndVerifyRefactorPlan save ownership & companion interview notes privately (excluded from exports)", () => {
@@ -145,7 +145,7 @@ test("applyResumeProposal and compileAndVerifyRefactorPlan save ownership & comp
 
   // 1. Single proposal approval with ownership + companionInterviewNote
   const singleApplied = applyResumeProposal(doc, {
-    targetRef: { kind: "claim_text", experienceId: "exp-siasun", claimId: "c-estimate", locale: "zh" },
+    targetRef: { kind: "claim_text", experienceId: "exp-starriver", claimId: "c-estimate", locale: "zh" },
     originalText: "设计设备适配层，新设备接入周期降低 30%，代码复用率提升 40%。",
     proposedText: "设计并落地 Adapter 设备适配层，隔离外围协议差异并支撑多产线复用。",
     ownership: "hand-coded",

@@ -50,7 +50,7 @@ async function flush(action: () => void = () => {}) {
 function makeStatus(overrides: Partial<CuaStatusResponse> = {}): CuaStatusResponse {
   return {
     installed: true,
-    binaryPath: "/Users/feng/.local/bin/cua-driver",
+    binaryPath: "/usr/local/bin/cua-driver",
     version: "cua-driver 0.73.0",
     mcpReady: true,
     tools: [
@@ -132,7 +132,7 @@ test("renders Cua Driver status, tools, permissions hint, and Antigravity cua-dr
 
   const pre = container.querySelector("pre");
   assert.ok(pre?.textContent?.includes('"cua-driver"'));
-  assert.ok(pre?.textContent?.includes('"/Users/feng/.local/bin/cua-driver"'));
+  assert.ok(pre?.textContent?.includes('"/usr/local/bin/cua-driver"'));
   assert.ok(pre?.textContent?.includes('"betterme"'));
 
   const checkboxes = Array.from(container.querySelectorAll('input[type="checkbox"]')) as HTMLInputElement[];

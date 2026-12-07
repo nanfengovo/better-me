@@ -357,7 +357,7 @@ async function evaluate(html: string, url = fixtures.BOSS直聘.search, script =
     for (const field of ["localStorage", "sessionStorage"] as const) Object.defineProperty(dom, field, { get() { throw new Error("capture cannot read storage"); } });
     Object.defineProperty(dom.document, "cookie", { get() { throw new Error("capture cannot read cookies"); } });
     dom.fetch = async () => { throw new Error("capture cannot perform network requests"); };
-    dom.XMLHttpRequest = class { constructor() { throw new Error("capture cannot perform XHR"); } } as typeof dom.XMLHttpRequest;
+    Object.defineProperty(dom, "XMLHttpRequest", { configurable: true, writable: true, value: class { constructor() { throw new Error("capture cannot perform XHR"); } } });
     return dom.eval(script) as JobSearchSnapshot;
   } finally { await dom.happyDOM.abort(); }
 }

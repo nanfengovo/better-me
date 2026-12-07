@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { decomposeJdText, alignJdWithResume } from "../dist/index.js";
 
-test("E2E闭环验证: 张海东真实履历 × 梅特勒托利多真实工控JD", () => {
-  // 1. 目标职位 JD 原文（梅特勒托利多 软件工程师 - 上海徐汇漕河泾）
+test("E2E闭环验证: 合成候选人履历 × 合成工业软件JD", () => {
+  // 1. 合成目标职位 JD 原文（100% 虚构公司与园区，无真实个人信息）
   const jdRaw = `岗位1：
 主要职责：
 • 负责工厂MES制造执行系统相关配套软件开发与维护，涵盖上位机客户端开发与设备嵌入式程序开发，对接生产车间各类自动化设备，实现设备数据采集，通讯交互，工艺控制，生产联动等核心功能。
@@ -23,7 +23,7 @@ test("E2E闭环验证: 张海东真实履历 × 梅特勒托利多真实工控JD
 • 有AGV/AMR调度系统(RCS)、智能仓储(WCS/WMS)或现场软硬件调试经验者优先
 • 具备良好的团队协作与抗压能力，能配合现场实施与技术攻关`;
 
-  // 2. 候选人张海东真实履历投影 (大专 3年经验 C#/.NET 工业自动化)
+  // 2. 合成候选人履历投影 (100% 虚构测试人物，验证学历门槛防编造与技术栈证据链)
   const candidateResume = {
     locale: "zh-CN",
     templateId: "default",
@@ -33,40 +33,40 @@ test("E2E闭环验证: 张海东真实履历 × 梅特勒托利多真实工控JD
       "RCS", "WCS", "WMS", "AGV/AMR调度", "MES对接", "工控机上位机",
       "ABP vNext", "EF Core", "Dapper", "SQL Server", "MySQL", "Redis"
     ],
-    educationSummary: "江苏电子信息职业学院 · 电子信息工程技术 · 大专 (2020.09 - 2023.06)",
+    educationSummary: "合成测试理工职业学院 · 电子信息工程技术 · 大专 (2021.09 - 2024.06)",
     profile: {
-      displayName: "张海东",
+      displayName: "林明远",
       headline: "3年经验 | C# 软件工程师 | 工业自动化与调度系统",
-      education: "江苏电子信息职业学院 · 大专 · 电子信息工程技术",
-      location: "上海",
+      education: "合成测试理工职业学院 · 大专 · 电子信息工程技术",
+      location: "合成测试市",
       links: [],
       targetRoles: ["C# 软件工程师", "上位机软件工程师", "MES系统开发工程师"],
       traits: ["工业协议互联", "上位机高并发", "软硬件现场调试"]
     },
     experiences: [
       {
-        id: "exp-xinsong",
+        id: "exp-synth-1",
         type: "work",
-        org: "中科新松有限公司 (新松机器人华东基地)",
+        org: "星河智能装备有限公司（合成测试）",
         title: "软件开发工程师 (全栈开发)",
-        start: "2025-09",
+        start: "2024-09",
         end: null,
         techStack: ["C#", ".NET 8", "ABP vNext", "WPF", "Vue3", "Modbus TCP", "西门子 S7", "SQL Server", "Redis"],
         claims: [
           {
-            id: "claim-xs-1",
+            id: "claim-s1-1",
             kind: "achievement",
-            text: "负责中科新松工厂RCS机器人控制系统上位机开发，对接车间西门子S7与Modbus TCP协议PLC及工控机，采集100+台设备传感器状态与生产工艺数据，实现毫秒级数据同步与设备生产联动控制。",
+            text: "负责合成示例工厂RCS机器人控制系统上位机开发，对接车间西门子S7与Modbus TCP协议PLC及工控机，采集100+台设备传感器状态与生产工艺数据，实现毫秒级数据同步与设备生产联动控制。",
             tags: ["上位机", "工控协议", "PLC", "数据采集"]
           },
           {
-            id: "claim-xs-2",
+            id: "claim-s1-2",
             kind: "achievement",
             text: "主导设计多AGV/AMR交通管制与动态避障算法，通过Redis分布式锁与状态机机制解决死锁卡顿，提升车间综合调度流转效率达25%，并在生产现场完成稳定部署运行。",
             tags: ["AGV调度", "高并发", "性能优化"]
           },
           {
-            id: "claim-xs-3",
+            id: "claim-s1-3",
             kind: "responsibility",
             text: "主导编写完整的上位机软件架构设计说明书、PLC接口通讯协议规范与现场调试技术手册，独立完成单元测试与异常容错排查，保障软件系统零致命故障交付。",
             tags: ["文档规范", "单元测试", "系统稳定性"]
@@ -74,22 +74,22 @@ test("E2E闭环验证: 张海东真实履历 × 梅特勒托利多真实工控JD
         ]
       },
       {
-        id: "exp-dajie",
+        id: "exp-synth-2",
         type: "work",
-        org: "上海大界机器人科技有限公司",
+        org: "启航工业软件有限公司（合成测试）",
         title: "后端开发工程师",
-        start: "2025-05",
-        end: "2025-08",
+        start: "2024-03",
+        end: "2024-08",
         techStack: ["C#", ".NET 8", "WPF", "Dapper", "MySQL", "OpenCV", "串口通讯", "TCP/IP"],
         claims: [
           {
-            id: "claim-dj-1",
+            id: "claim-s2-1",
             kind: "achievement",
             text: "基于C# .NET 8与WPF开发钢结构激光切割机器人上位机人机交互系统，完成工控机与激光传感器、工控PLC硬件对接，实现实时工控指令下发与切割轨迹闭环控制。",
             tags: ["上位机", "WPF", "工控硬件", "PLC"]
           },
           {
-            id: "claim-dj-2",
+            id: "claim-s2-2",
             kind: "responsibility",
             text: "深入车间一线参与软硬件系统现场调试部署与试运行，解决多工位传感器电磁干扰导致的偶发通讯丢包问题，建立通信心跳检测与断线自动重连机制。",
             tags: ["现场调试", "软硬件通讯", "容错机制"]
@@ -102,8 +102,8 @@ test("E2E闭环验证: 张海东真实履历 × 梅特勒托利多真实工控JD
   // --- 步骤 1: 运行 JD 原句确定性拆解 ---
   const decomposed = decomposeJdText(jdRaw, {
     title: "软件工程师",
-    company: "梅特勒托利多科技（中国）有限公司",
-    location: "上海徐汇漕河泾"
+    company: "海蓝精密仪器有限公司（合成测试）",
+    location: "合成高新园区"
   });
 
   assert.ok(decomposed.responsibilities.length >= 5, "应成功拆解出至少5项核心职责");
@@ -118,7 +118,7 @@ test("E2E闭环验证: 张海东真实履历 × 梅特勒托利多真实工控JD
 
   // 断言强有力匹配项
   assert.ok(report.metrics.verifiedCount >= 6, `强有力匹配项应至少6项，实际为 ${report.metrics.verifiedCount}`);
-  
+
   // 断言弱表达项 (存在可采纳建议)
   assert.ok(report.metrics.weakCount >= 1, `应识别出弱表达待强化项，实际为 ${report.metrics.weakCount}`);
   const weakItem = report.alignments.find(a => a.status === "weak_expression");
@@ -153,11 +153,11 @@ test("E2E闭环验证: 张海东真实履历 × 梅特勒托利多真实工控JD
       id: `custom-claim-${idx}`,
       kind: "action",
       text: p.suggestion,
-      tags: ["AI定制", "梅特勒托利多"]
+      tags: ["AI定制", "海蓝精密仪器"]
     }))
   ];
 
   // 校验生成后的定制版履历
   assert.ok(customResumeClaims.length > candidateResume.experiences[0].claims.length, "定制简历成功合成了采纳的增强内容");
-  assert.equal(candidateResume.profile.education, "江苏电子信息职业学院 · 大专 · 电子信息工程技术", "防编造保护：候选人原始大专事实未被篡改");
+  assert.equal(candidateResume.profile.education, "合成测试理工职业学院 · 大专 · 电子信息工程技术", "防编造保护：候选人原始大专事实未被篡改");
 });

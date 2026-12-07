@@ -8,7 +8,7 @@ const input = {
 } as const;
 
 test("company click freezes the new employer and city/district for configured and platform routes", () => {
-  const state = { ...input, keyword: "Java", chinaSelection: { ...input.chinaSelection } };
+  const state = { ...input, keyword: "Java", chinaSelection: { ...input.chinaSelection, districtCode: input.chinaSelection.districtCode as string } };
   const company = "西门子";
   const plan = createAtlasSearchPlan({ ...state, keyword: company, companyName: company, sourceId: "synthetic-source" });
   state.keyword = "Python";

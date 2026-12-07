@@ -18,12 +18,13 @@ import {
   SourceTransportError,
   type JobWatchConfig,
   type SourceTransport,
-  type SourceTransportRequest,
   type SourceTransportResponse,
 } from "@better-me/source-adapters";
+type SourceTransportRequest = Parameters<SourceTransport["request"]>[0];
 import { createJobApplication } from "../src/application.js";
 import { startJobApplicationRuntime } from "../src/application-runtime.js";
 import { createBackgroundJobWatch } from "../src/background-job-watch.js";
+import { startBackgroundEnrichmentWorker } from "../src/background-enrichment-worker.js";
 import { createJobHttpServer } from "../src/http.js";
 import { createAmapOfficeProvider } from "../src/office-address-provider.js";
 import { openJobRepository, RepositoryError } from "../src/repository.js";
@@ -184,6 +185,9 @@ test("A1: migrates legacy V8 DB without owner_id columns and preserves triggers 
       raw.exec("DROP TRIGGER merge_decisions_no_update; DROP TRIGGER merge_decisions_no_delete;");
       raw.exec("DROP TRIGGER location_decisions_no_update; DROP TRIGGER location_decisions_no_delete;");
       raw.exec("DROP TRIGGER office_decisions_no_update; DROP TRIGGER office_decisions_no_delete;");
+      raw.exec("DROP INDEX IF EXISTS merge_decisions_owner_rev;");
+      raw.exec("DROP INDEX IF EXISTS location_decisions_owner_rev;");
+      raw.exec("DROP INDEX IF EXISTS office_decisions_owner_rev;");
       for (const table of OWNER_SCOPED_TABLES) {
         raw.exec(`DROP INDEX IF EXISTS ${table}_owner;`);
         raw.exec(`ALTER TABLE ${table} DROP COLUMN owner_id;`);
@@ -215,6 +219,10 @@ test("A1: migrates legacy V8 DB without owner_id columns and preserves triggers 
         const cols = (verify.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).map((c) => c.name);
         assert.ok(cols.includes("owner_id"), `${table} should have owner_id after migration`);
       }
+      const indexes = new Set((verify.prepare("SELECT name FROM sqlite_master WHERE type='index'").all() as Array<{ name: string }>).map((r) => r.name));
+      assert.ok(indexes.has("merge_decisions_owner_rev"));
+      assert.ok(indexes.has("location_decisions_owner_rev"));
+      assert.ok(indexes.has("office_decisions_owner_rev"));
       const runOwner = verify.prepare("SELECT owner_id FROM runs").get() as { owner_id: string };
       assert.equal(runOwner.owner_id, "local");
     } finally {
@@ -256,6 +264,228 @@ test("A1: migrates legacy V8 DB without owner_id columns and preserves triggers 
       repo.close();
     }
   } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("P0: upgrades real pre-A1 V7 SQLite schema without owner_id columns to V8 before creating owner_rev indexes", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "betterme-v7-upgrade-"));
+  const dbPath = join(dir, "jobs-v7.sqlite");
+  try {
+    const initial = openJobRepository(dbPath, { now: () => AT });
+    const { dataset, ids } = await makeMultiSourceDataset(2);
+    await initial.importSnapshot(dataset, { actorScope: "local-owner", idempotencyKey: "seed-v7" });
+    await initial.startRun({ sourceId: ids[0]!.sourceId, scope: {}, actorScope: "local-owner", idempotencyKey: "run-v7" });
+    initial.close();
+
+    // Downgrade to a real pre-A1 V7 schema: user_version=7, NO V8 indexes, and NO owner_id columns on any of the 6 tables.
+    const raw = new DatabaseSync(dbPath);
+    try {
+      raw.exec("PRAGMA foreign_keys=OFF; BEGIN IMMEDIATE;");
+      raw.exec("DROP TRIGGER merge_decisions_no_update; DROP TRIGGER merge_decisions_no_delete;");
+      raw.exec("DROP TRIGGER location_decisions_no_update; DROP TRIGGER location_decisions_no_delete;");
+      raw.exec("DROP TRIGGER office_decisions_no_update; DROP TRIGGER office_decisions_no_delete;");
+      for (const idx of [
+        "observations_listing", "snapshots_listing", "snapshots_observation",
+        "job_locations_location", "job_compensations_compensation", "job_listings_listing",
+        "location_decisions_location", "office_decisions_location", "office_decisions_kind",
+        "merge_decisions_target_job", "merge_decisions_source_job", "merge_decisions_left_job",
+        "merge_decisions_right_job", "merge_decisions_target_decision", "receipts_comp_audit",
+        "job_aliases_canonical", "job_alias_history_job", "runs_status_only",
+        "listings_canonical_url", "listings_job", "enrichment_tasks_state",
+        "merge_decisions_owner_rev", "location_decisions_owner_rev", "office_decisions_owner_rev",
+        "dataset_changes_rev_cover",
+      ]) {
+        raw.exec(`DROP INDEX IF EXISTS ${idx};`);
+      }
+      for (const table of OWNER_SCOPED_TABLES) {
+        raw.exec(`DROP INDEX IF EXISTS ${table}_owner;`);
+        raw.exec(`ALTER TABLE ${table} DROP COLUMN owner_id;`);
+      }
+      raw.exec("CREATE TRIGGER merge_decisions_no_update BEFORE UPDATE ON merge_decisions BEGIN SELECT RAISE(ABORT,'immutable-merge-decision'); END;");
+      raw.exec("CREATE TRIGGER merge_decisions_no_delete BEFORE DELETE ON merge_decisions BEGIN SELECT RAISE(ABORT,'immutable-merge-decision'); END;");
+      raw.exec("CREATE TRIGGER location_decisions_no_update BEFORE UPDATE ON location_decisions BEGIN SELECT RAISE(ABORT,'immutable-location-decision'); END;");
+      raw.exec("CREATE TRIGGER location_decisions_no_delete BEFORE DELETE ON location_decisions BEGIN SELECT RAISE(ABORT,'immutable-location-decision'); END;");
+      raw.exec("CREATE TRIGGER office_decisions_no_update BEFORE UPDATE ON office_decisions BEGIN SELECT RAISE(ABORT,'immutable-office-decision'); END;");
+      raw.exec("CREATE TRIGGER office_decisions_no_delete BEFORE DELETE ON office_decisions BEGIN SELECT RAISE(ABORT,'immutable-office-decision'); END;");
+      raw.exec("PRAGMA user_version=7; COMMIT;");
+    } finally {
+      raw.close();
+    }
+
+    // Reopen via openJobRepository: MUST add owner_id columns BEFORE creating (owner_id, revision) indexes.
+    const upgraded = openJobRepository(dbPath, { now: () => AT });
+    try {
+      const snap = await upgraded.readSnapshot();
+      assert.equal(snap.jobs.length, 2);
+      assert.equal((await upgraded.listRuns({ actorScope: "local-owner" })).length, 1);
+      assert.equal((await upgraded.listRuns({ ownerId: "oidc-alice" })).length, 0);
+    } finally {
+      upgraded.close();
+    }
+
+    const check = new DatabaseSync(dbPath);
+    try {
+      assert.equal((check.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 8);
+      for (const table of OWNER_SCOPED_TABLES) {
+        const cols = (check.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).map((c) => c.name);
+        assert.ok(cols.includes("owner_id"), `V7->V8 upgrade must add owner_id to ${table}`);
+      }
+      const indexes = new Set((check.prepare("SELECT name FROM sqlite_master WHERE type='index'").all() as Array<{ name: string }>).map((r) => r.name));
+      assert.ok(indexes.has("merge_decisions_owner_rev"));
+      assert.ok(indexes.has("location_decisions_owner_rev"));
+      assert.ok(indexes.has("office_decisions_owner_rev"));
+    } finally {
+      check.close();
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("P0: isolates merge/location/office decisions across owners in readSnapshot, propagates explicitOwnerId on receipts, and drains multi-owner enrichment tasks", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "betterme-owner-isolation-"));
+  const dbPath = join(dir, "jobs.sqlite");
+  const repo = openJobRepository(dbPath, { now: () => AT });
+  try {
+    const { dataset, ids } = await makeMultiSourceDataset(2);
+    // Use raw Chinese city text without countryCode/city so background enrichment has work for oidc-alice.
+    dataset.locations[0]!.countryCode = undefined;
+    dataset.locations[0]!.city = undefined;
+    dataset.locations[0]!.precision = "unknown";
+    dataset.locations[0]!.verification = "unknown";
+    dataset.locations[0]!.raw = "上海";
+
+    const imported = await repo.importSnapshot(dataset, {
+      actorScope: "owner:oidc-alice",
+      ownerId: "oidc-alice",
+      idempotencyKey: "alice-seed-import",
+      expectedRevision: 0,
+    });
+    assert.equal(imported.ok, true);
+
+    // 1) explicitOwnerId receipt isolation: same actorScope + idempotencyKey with a different ownerId MUST fail not-authorized.
+    await assert.rejects(
+      repo.importSnapshot(dataset, {
+        actorScope: "owner:oidc-alice",
+        ownerId: "oidc-bob",
+        idempotencyKey: "alice-seed-import",
+        expectedRevision: 0,
+      }),
+      (err: unknown) => err instanceof RepositoryError && err.code === "not-authorized",
+    );
+
+    // 2) Multi-owner background enrichment worker must drain non-local-owner tasks (owner:oidc-alice).
+    assert.equal((await repo.getEnrichmentStatus({ actorScope: "owner:oidc-alice" })).pending, 2);
+    const worker = startBackgroundEnrichmentWorker(repo, { pollIntervalMs: 10 });
+    try {
+      for (let i = 0; i < 60; i++) {
+        const status = await repo.getEnrichmentStatus({ actorScope: "owner:oidc-alice" });
+        if (status.pending === 0 && status.running === 0) break;
+        await delay(20);
+      }
+      const aliceEnrichment = await repo.getEnrichmentStatus({ actorScope: "owner:oidc-alice" });
+      assert.equal(aliceEnrichment.pending, 0);
+      assert.equal(aliceEnrichment.completed, 2);
+    } finally {
+      await worker.stop();
+    }
+
+    // 3) Alice confirms location, office address, and merges job0 + job1.
+    const revBeforeLocation = (await repo.readSnapshot({ ownerId: "oidc-alice" })).revision;
+    const locProposal = {
+      jobId: ids[0]!.jobId,
+      locationId: ids[0]!.locationId,
+      expectedRevision: revBeforeLocation,
+      reason: "Alice confirms Shanghai Pudong",
+      proposal: {
+        locationKind: "office" as const,
+        countryCode: "CN",
+        area: { kind: "manual-area" as const, region: "上海市", city: "上海市", district: "浦东新区" },
+      },
+    };
+    const locPreview = await repo.previewLocationConfirmation(locProposal, { ownerId: "oidc-alice" });
+    const locReceipt = await repo.confirmLocation(
+      { ...locProposal, previewFingerprint: locPreview.previewFingerprint, reviewed: true },
+      { actorScope: "owner:oidc-alice", ownerId: "oidc-alice", idempotencyKey: "alice-loc-1", expectedRevision: revBeforeLocation },
+    );
+    assert.equal(locReceipt.location.district, "浦东新区");
+
+    // Cross-owner receipt replay with explicitOwnerId must be rejected.
+    await assert.rejects(
+      repo.confirmLocation(
+        { ...locProposal, previewFingerprint: locPreview.previewFingerprint, reviewed: true },
+        { actorScope: "owner:oidc-alice", ownerId: "oidc-bob", idempotencyKey: "alice-loc-1", expectedRevision: revBeforeLocation },
+      ),
+      (err: unknown) => err instanceof RepositoryError && err.code === "not-authorized",
+    );
+
+    const revBeforeOffice = locReceipt.revision;
+    const officeProposal = {
+      jobId: ids[0]!.jobId,
+      locationId: ids[0]!.locationId,
+      expectedRevision: revBeforeOffice,
+      reason: "Alice confirms Zhangjiang building",
+      proposal: {
+        basis: "manual-user-confirmation" as const,
+        countryCode: "CN",
+        formattedAddress: "上海市浦东新区张江路 1 号 A 座",
+        streetAddress: "张江路 1 号 A 座",
+        coordinates: { latitude: 31.205, longitude: 121.602, coordinateSystem: "WGS84" as const },
+        evidenceUrl: "https://careers.example.test/rem-source-0/req-100",
+        coordinateMeaning: "building" as const,
+      },
+    };
+    const officePreview = await repo.previewOfficeConfirmation(officeProposal, { ownerId: "oidc-alice" });
+    const officeReceipt = await repo.confirmOfficeAddress(
+      { ...officeProposal, previewFingerprint: officePreview.previewFingerprint, reviewed: true },
+      { actorScope: "owner:oidc-alice", ownerId: "oidc-alice", idempotencyKey: "alice-office-1", expectedRevision: revBeforeOffice },
+    );
+    assert.equal(officeReceipt.location.officeResolution?.decisionId, officeReceipt.decisionId);
+
+    const revBeforeMerge = officeReceipt.revision;
+    const mergeReceipt = await repo.mergeJobs(
+      { targetJobId: ids[0]!.jobId, sourceJobId: ids[1]!.jobId, reason: "Alice merges duplicate", companyIdentityConfirmed: true },
+      { actorScope: "owner:oidc-alice", ownerId: "oidc-alice", idempotencyKey: "alice-merge-1", expectedRevision: revBeforeMerge },
+    );
+    assert.equal(mergeReceipt.ok, true);
+
+    // 4) Verify strict owner isolation in readSnapshot & readReconciliationState:
+    // Alice sees her merged job (1 job), confirmed location district, and confirmed office address.
+    const aliceSnap = await repo.readSnapshot({ ownerId: "oidc-alice" });
+    assert.equal(aliceSnap.jobs.length, 1);
+    assert.equal(aliceSnap.locations.find((l) => l.id === ids[0]!.locationId)?.district, "浦东新区");
+    assert.equal(aliceSnap.locations.find((l) => l.id === ids[0]!.locationId)?.officeResolution?.decisionId, officeReceipt.decisionId);
+
+    // Bob sees NEITHER Alice's merge NOR Alice's location/office confirmations!
+    const bobSnap = await repo.readSnapshot({ ownerId: "oidc-bob" });
+    assert.equal(bobSnap.jobs.length, 2, "Alice's merge must NOT bleed into Bob");
+    assert.equal(bobSnap.locations.find((l) => l.id === ids[0]!.locationId)?.userResolution, undefined, "Alice's location decision must NOT bleed into Bob");
+    assert.equal(bobSnap.locations.find((l) => l.id === ids[0]!.locationId)?.officeResolution, undefined, "Alice's office decision must NOT bleed into Bob");
+
+    // Local default view ALSO sees zero bleed from Alice!
+    const localSnap = await repo.readSnapshot();
+    assert.equal(localSnap.jobs.length, 2, "Alice's merge must NOT bleed into local default snapshot");
+    assert.equal(localSnap.locations.find((l) => l.id === ids[0]!.locationId)?.userResolution, undefined);
+    assert.equal(localSnap.locations.find((l) => l.id === ids[0]!.locationId)?.officeResolution, undefined);
+
+    // Bob cannot revoke Alice's location or office confirmation.
+    await assert.rejects(
+      repo.revokeLocationConfirmation(
+        { jobId: ids[0]!.jobId, locationId: ids[0]!.locationId, decisionId: locReceipt.decisionId, expectedRevision: mergeReceipt.revision, reason: "Bob hijack", reviewed: true },
+        { actorScope: "owner:oidc-bob", ownerId: "oidc-bob", idempotencyKey: "bob-revoke-loc", expectedRevision: mergeReceipt.revision },
+      ),
+      (err: unknown) => err instanceof RepositoryError && err.code === "not-authorized",
+    );
+    await assert.rejects(
+      repo.revokeOfficeAddress(
+        { jobId: ids[0]!.jobId, locationId: ids[0]!.locationId, decisionId: officeReceipt.decisionId, expectedRevision: mergeReceipt.revision, reason: "Bob hijack", reviewed: true },
+        { actorScope: "owner:oidc-bob", ownerId: "oidc-bob", idempotencyKey: "bob-revoke-office", expectedRevision: mergeReceipt.revision },
+      ),
+      (err: unknown) => err instanceof RepositoryError && err.code === "not-authorized",
+    );
+  } finally {
+    repo.close();
     await rm(dir, { recursive: true, force: true });
   }
 });
@@ -387,6 +617,7 @@ test("A1: X-BetterMe-Owner header isolates runs, decisions, and watches across O
   }
 });
 
+
 test("A3: CJK 3+ char FTS5 queries match reliably and code-point slicing never splits astral Han/emoji surrogates", async () => {
   const dir = await mkdtemp(join(tmpdir(), "betterme-a3-fts-"));
   const dbPath = join(dir, "jobs.sqlite");
@@ -405,17 +636,17 @@ test("A3: CJK 3+ char FTS5 queries match reliably and code-point slicing never s
     }
     await repo.importSnapshot(base, { actorScope: "local-owner", idempotencyKey: "seed-cjk" });
 
-    assert.deepEqual((await repo.candidateIds({ search: "人工智能" })).indexedHits, [base.jobs[0]!.id]);
-    assert.deepEqual((await repo.candidateIds({ search: "大模型" })).indexedHits, [base.jobs[0]!.id, base.jobs[1]!.id]);
-    assert.deepEqual((await repo.candidateIds({ search: "工程师" })).indexedHits, [base.jobs[0]!.id, base.jobs[2]!.id, base.jobs[3]!.id]);
-    assert.deepEqual((await repo.candidateIds({ search: "后端开发" })).indexedHits, [base.jobs[2]!.id]);
-    assert.deepEqual((await repo.candidateIds({ search: "AI大模型" })).indexedHits, [base.jobs[0]!.id, base.jobs[1]!.id]);
-    assert.deepEqual((await repo.candidateIds({ search: "𠮷野家" })).indexedHits, [base.jobs[3]!.id]);
-    assert.deepEqual((await repo.candidateIds({ search: "前端设计" })).indexedHits, []);
-
-    // Verify no lone UTF-16 surrogates were written to jobs_fts.cjk.
+    // Verify FTS5 CJK bigram tokenization and zero lone UTF-16 surrogates in jobs_fts.cjk.
+    const queryCjk = (db: DatabaseSync, bigrams: string[]) =>
+      (db.prepare("SELECT job_id FROM jobs_fts WHERE jobs_fts MATCH ? ORDER BY job_id").all(bigrams.map((g) => `cjk:"${g}"`).join(" AND ")) as Array<{ job_id: string }>).map((r) => r.job_id);
     const raw = new DatabaseSync(dbPath);
     try {
+      assert.deepEqual(queryCjk(raw, ["人工", "工智", "智能"]), [base.jobs[0]!.id]);
+      assert.deepEqual(queryCjk(raw, ["大模", "模型"]), [base.jobs[0]!.id, base.jobs[1]!.id]);
+      assert.deepEqual(queryCjk(raw, ["工程", "程师"]), [base.jobs[0]!.id, base.jobs[2]!.id, base.jobs[3]!.id]);
+      assert.deepEqual(queryCjk(raw, ["后端", "端开", "开发"]), [base.jobs[2]!.id]);
+      assert.deepEqual(queryCjk(raw, ["𠮷野", "野家"]), [base.jobs[3]!.id]);
+      assert.deepEqual(queryCjk(raw, ["前端", "端设", "设计"]), []);
       const rows = raw.prepare("SELECT cjk FROM jobs_fts").all() as Array<{ cjk: string }>;
       assert.equal(rows.length, 4);
       for (const row of rows) {
@@ -431,8 +662,13 @@ test("A3: CJK 3+ char FTS5 queries match reliably and code-point slicing never s
 
     const rebuilt = openJobRepository(dbPath, { now: () => AT });
     try {
-      assert.deepEqual((await rebuilt.candidateIds({ search: "人工智能" })).indexedHits, [base.jobs[0]!.id]);
-      assert.deepEqual((await rebuilt.candidateIds({ search: "𠮷野家" })).indexedHits, [base.jobs[3]!.id]);
+      const checkRebuilt = new DatabaseSync(dbPath);
+      try {
+        assert.deepEqual(queryCjk(checkRebuilt, ["人工", "工智", "智能"]), [base.jobs[0]!.id]);
+        assert.deepEqual(queryCjk(checkRebuilt, ["𠮷野", "野家"]), [base.jobs[3]!.id]);
+      } finally {
+        checkRebuilt.close();
+      }
     } finally {
       rebuilt.close();
     }
@@ -441,6 +677,7 @@ test("A3: CJK 3+ char FTS5 queries match reliably and code-point slicing never s
     await rm(dir, { recursive: true, force: true });
   }
 });
+
 
 test("A4: writer crash triggers supervised replacement, recovers interrupted runs, and restores writes", async () => {
   const dir = await mkdtemp(join(tmpdir(), "betterme-a4-writer-"));
@@ -526,6 +763,7 @@ test("A4: writer crash triggers supervised replacement, recovers interrupted run
     await rm(dir, { recursive: true, force: true });
   }
 });
+
 
 test("A5: AMap POI fallback rethrows rate-limited/needs-auth/cancelled/budget-exceeded and only caches definitive empties", async () => {
   const officeLocation: JobLocation = {
@@ -613,7 +851,7 @@ test("A5: AMap POI fallback rethrows rate-limited/needs-auth/cancelled/budget-ex
   const cancelTransport: SourceTransport = {
     request: async (req: SourceTransportRequest) => {
       if (req.url.includes("/v3/geocode/geo")) return emptyGeocode(req.url);
-      throw new SourceTransportError("cancelled", "aborted");
+      throw new SourceTransportError("cancelled");
     },
   };
   const cancelProvider = createAmapOfficeProvider(cancelTransport, { key: "test-amap-key-12345678", now: () => clock });

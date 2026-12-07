@@ -253,7 +253,7 @@ class MockWebSocket {
 
   emitOpen() {
     this.readyState = MockWebSocket.OPEN;
-    this.onopen?.(new dom.Event("open"));
+    this.onopen?.(new dom.Event("open") as unknown as Event);
   }
 
   emitJson(payload: unknown) {
@@ -395,7 +395,7 @@ test("phone-stream-decoder parses Annex-B NAL/SPS avc1 strings, gates delta fram
   const dimUpdates: Array<{ width: number; height: number }> = [];
   const errors: Error[] = [];
   const decoder = new PhoneStreamDecoder({
-    canvas,
+    canvas: canvas as unknown as HTMLCanvasElement,
     onFrameDimensions: (d) => dimUpdates.push(d),
     onError: (e) => errors.push(e),
   });
@@ -469,7 +469,9 @@ test("Apple 1:1 borderless bare-screen invariants: zero .os-iphone-notch, hover-
   assert.match(cssSource, /background:\s*#14161b/);
   assert.match(cssSource, /padding:\s*3px/);
   assert.match(cssSource, /border-radius:\s*44px/);
-  assert.match(cssSource, /z-index:\s*600/);
+  const mirrorZMatch = cssSource.match(/\.os-iphone-mirror\s*\{[\s\S]*?z-index:\s*(\d+)/);
+  assert.ok(mirrorZMatch, "iphone-mirror.css must declare .os-iphone-mirror z-index");
+  assert.ok(Number(mirrorZMatch[1]) < 70, `mirror z-index (${mirrorZMatch[1]}) must stay below OS overlays (< 70)`);
   assert.match(cssSource, /max-height:\s*calc\(100%\s*-\s*32px\)/);
   assert.match(cssSource, /--mirror-width:\s*294px/);
   assert.match(cssSource, /--mirror-height:\s*640px/);
@@ -684,7 +686,7 @@ test("iOS Continuity auto-connects seamlessly over WebSocket, decodes 60fps H.26
           clientY: 40 + 317,
           deltaX: 0,
           deltaY: 96,
-        }),
+        } as never),
       );
       // ASCII key
       imeInput.dispatchEvent(new dom.KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "b", code: "KeyB" }));
@@ -769,7 +771,7 @@ test("Android scrcpy 60fps flow, Wi-Fi adb connect form, F9 native <canvas> PNG 
     iphoneMirroringWindowFound: false,
     iphoneMirroringBundleId: "com.apple.ScreenContinuity",
     quickTimeInstalled: true,
-    usbIosDevices: [{ name: "Feng's iPhone", serialSuffix: "9C4E", productId: "0x12a8" }],
+    usbIosDevices: [{ name: "Alex's iPhone", serialSuffix: "9C4E", productId: "0x12a8" }],
     permissions: { screenRecording: "denied", accessibility: "unknown" },
     iosStreamEngine: {
       screenCaptureKitAvailable: true,
@@ -882,7 +884,7 @@ test("Android scrcpy 60fps flow, Wi-Fi adb connect form, F9 native <canvas> PNG 
   });
 
   const toasts: GlassToastPayload[] = [];
-  const onToast = (e: Event) => toasts.push((e as CustomEvent<GlassToastPayload>).detail);
+  const onToast = ((e: Event) => toasts.push((e as CustomEvent<GlassToastPayload>).detail)) as unknown as Parameters<typeof dom.addEventListener>[1];
   dom.addEventListener(GLASS_TOAST_EVENT, onToast);
 
   try {
@@ -979,7 +981,7 @@ test("Android scrcpy 60fps flow, Wi-Fi adb connect form, F9 native <canvas> PNG 
     const usbSelect = dom.document.querySelector<HTMLSelectElement>('select[aria-label="选择 USB 视频输入设备"]')!;
     assert.equal(usbSelect.value, "ios-usb-1");
     assert.match(usbSelect.options[0]!.textContent!, /★ iPhone Continuity USB Video/);
-    assert.match(dom.document.querySelector(".os-iphone-usb-panel")!.textContent!, /Feng's iPhone ···9C4E/);
+    assert.match(dom.document.querySelector(".os-iphone-usb-panel")!.textContent!, /Alex's iPhone ···9C4E/);
 
     await flush(() => findButton("连接 USB 画面").click());
     assert.deepEqual((lastUsbConstraints?.video as MediaTrackConstraints)?.deviceId, { exact: "ios-usb-1" });
@@ -1022,7 +1024,7 @@ test("Offline agent-host degrades gracefully on standby with zero crashes and ho
   }) as typeof fetch;
 
   const toasts: GlassToastPayload[] = [];
-  const onToast = (e: Event) => toasts.push((e as CustomEvent<GlassToastPayload>).detail);
+  const onToast = ((e: Event) => toasts.push((e as CustomEvent<GlassToastPayload>).detail)) as unknown as Parameters<typeof dom.addEventListener>[1];
   dom.addEventListener(GLASS_TOAST_EVENT, onToast);
 
   try {
@@ -1327,7 +1329,7 @@ test("Phase 17: STREAM_FLAG_LOSSLESS_PNG (4) draws 4:4:4 RGB sharpen frame at na
   const origCreateImageBitmap = globalThis.createImageBitmap;
   Reflect.deleteProperty(globalThis as Record<string, unknown>, "createImageBitmap");
   try {
-    const noBitmapDecoder = new PhoneStreamDecoder({ canvas });
+    const noBitmapDecoder = new PhoneStreamDecoder({ canvas: canvas as unknown as HTMLCanvasElement });
     assert.equal(noBitmapDecoder.feedBinaryPacket(buildBinaryPacket(STREAM_FLAG_LOSSLESS_PNG, 10, PNG_MAGIC_BYTES)), false);
     assert.equal(noBitmapDecoder.getStats().losslessFrames, 0);
     noBitmapDecoder.destroy();
@@ -1346,7 +1348,7 @@ test("Phase 17: STREAM_FLAG_LOSSLESS_PNG (4) draws 4:4:4 RGB sharpen frame at na
   const dimEvents: Array<{ width: number; height: number }> = [];
 
   const decoder = new PhoneStreamDecoder({
-    canvas,
+    canvas: canvas as unknown as HTMLCanvasElement,
     onFirstFrame: (d) => firstFrames.push(d),
     onFrameDimensions: (d) => dimEvents.push(d),
     createImageBitmapFn: (blob) =>
@@ -1561,7 +1563,7 @@ test("Phase 17: ios-continuity single-bezel data-live-source, exact 1:1 Retina s
 
     // Direct check of computeMirrorScreenAnchor (empty synthetic vs valid screen rect)
     const emptyEl = dom.document.createElement("div");
-    assert.equal(computeMirrorScreenAnchor(emptyEl), null);
+    assert.equal(computeMirrorScreenAnchor(emptyEl as unknown as HTMLElement), null);
     assert.deepEqual(computeMirrorScreenAnchor(mirrorEl), {
       screenX: 920,
       screenY: 16,
@@ -2221,25 +2223,27 @@ test("Phase 20: non-passive native wheel listener normalizes deltaMode (pixel/li
   let wheelRemovals = 0;
 
   dom.HTMLElement.prototype.addEventListener = function (
+    this: unknown,
     type: string,
-    listener: EventListenerOrEventListenerObject,
-    options?: boolean | AddEventListenerOptions,
+    listener: Parameters<typeof origAddEventListener>[1],
+    options?: Parameters<typeof origAddEventListener>[2],
   ) {
-    if (type === "wheel" && (this as HTMLElement).classList?.contains("os-iphone-remote-surface")) {
+    if (type === "wheel" && (this as unknown as HTMLElement).classList?.contains("os-iphone-remote-surface")) {
       wheelRegistrations.push({ options });
     }
-    return origAddEventListener.call(this, type, listener, options);
-  };
+    return origAddEventListener.call(this as typeof dom.HTMLElement.prototype, type, listener, options);
+  } as unknown as typeof origAddEventListener;
   dom.HTMLElement.prototype.removeEventListener = function (
+    this: unknown,
     type: string,
-    listener: EventListenerOrEventListenerObject,
-    options?: boolean | EventListenerOptions,
+    listener: Parameters<typeof origRemoveEventListener>[1],
+    _options?: Parameters<typeof origRemoveEventListener>[2],
   ) {
-    if (type === "wheel" && (this as HTMLElement).classList?.contains("os-iphone-remote-surface")) {
+    if (type === "wheel" && (this as unknown as HTMLElement).classList?.contains("os-iphone-remote-surface")) {
       wheelRemovals += 1;
     }
-    return origRemoveEventListener.call(this, type, listener, options);
-  };
+    return origRemoveEventListener.call(this as typeof dom.HTMLElement.prototype, type, listener);
+  } as unknown as typeof origRemoveEventListener;
 
   Object.defineProperty(dom.HTMLCanvasElement.prototype, "getContext", {
     configurable: true,
@@ -2325,7 +2329,7 @@ test("Phase 20: non-passive native wheel listener normalizes deltaMode (pixel/li
       deltaX: 0,
       deltaY: 3,
       deltaMode: 1,
-    });
+    } as never);
     const pageWheel = new dom.WheelEvent("wheel", {
       bubbles: true,
       cancelable: true,
@@ -2334,7 +2338,7 @@ test("Phase 20: non-passive native wheel listener normalizes deltaMode (pixel/li
       deltaX: 0,
       deltaY: 1,
       deltaMode: 2,
-    });
+    } as never);
 
     await flush(() => {
       surface.dispatchEvent(lineWheel);
@@ -2729,5 +2733,141 @@ test("Smoothness & anti-misoperation regression: isolates pointer/drag/wheel eve
       configurable: true,
       value: origGetContext,
     });
+  }
+});
+
+test("P0 Regression: teardown/unmount restores hidden native iPhone Mirroring window, WS connect failure disposes VideoDecoder, and preferences isolate per ownerId", async () => {
+  const mockWc = installMockWebCodecs({ width: 588, height: 1298 });
+  globalThis.WebSocket = MockWebSocket as unknown as typeof WebSocket;
+
+  const fetchCalls: string[] = [];
+  const hostStatus: HostDeviceMirrorStatus = {
+    platform: "darwin",
+    iphoneMirroringAppInstalled: true,
+    iphoneMirroringRunning: true,
+    iphoneMirroringWindowFound: true,
+    iphoneMirroringBundleId: "com.apple.ScreenContinuity",
+    quickTimeInstalled: true,
+    usbIosDevices: [],
+    permissions: { screenRecording: "granted", accessibility: "granted" },
+    iosStreamEngine: {
+      screenCaptureKitAvailable: true,
+      helperBinaryReady: true,
+      windowBounds: { width: 294, height: 649 },
+    },
+    android: {
+      adbInstalled: false,
+      scrcpyInstalled: false,
+      scrcpyVersion: null,
+      scrcpyServerPath: null,
+      devices: [],
+    },
+    checkedAt: Date.now(),
+  };
+
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    fetchCalls.push(url);
+    if (url.endsWith("/api/v1/agent/device-mirror/status")) {
+      return new Response(JSON.stringify(hostStatus), { status: 200, headers: { "Content-Type": "application/json" } });
+    }
+    if (url.endsWith("/api/v1/agent/device-mirror/stream-ticket")) {
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          ticket: "p0-restore-ticket",
+          wsPath: "/api/v1/agent/device-mirror/stream?ticket=p0-restore-ticket",
+          wsUrl: "ws://127.0.0.1:5179/api/v1/agent/device-mirror/stream?ticket=p0-restore-ticket",
+          deviceType: "ios-continuity",
+          expiresAt: Date.now() + 30_000,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    if (url.endsWith("/api/v1/agent/device-mirror/hide-native") || url.endsWith("/api/v1/agent/device-mirror/show-native")) {
+      return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "Content-Type": "application/json" } });
+    }
+    return new Response("{}", { status: 404 });
+  }) as typeof fetch;
+
+  const { activatePrincipal } = await import("../src/lib/identity");
+  const ownerA = { id: "11111111-1111-4111-8111-111111111111", username: "alpha", displayName: "Alpha" };
+  const ownerB = { id: "22222222-2222-4222-8222-222222222222", username: "beta", displayName: "Beta" };
+
+  try {
+    activatePrincipal(ownerA);
+    const host = dom.document.createElement("div");
+    dom.document.body.append(host);
+    root = createRoot(host);
+
+    await flush(() =>
+      root!.render(
+        h(
+          UiPreferencesProvider,
+          null,
+          h(IPhoneMirrorWindow, {
+            open: true,
+            onClose() {},
+            onNavigate() {},
+          }),
+        ),
+      ),
+    );
+
+    const ws = MockWebSocket.instances[0]!;
+    await flush(() => {
+      ws.emitOpen();
+      ws.emitJson({
+        type: "meta",
+        deviceType: "ios-continuity",
+        deviceName: "iPhone 16 Pro",
+        width: 588,
+        height: 1298,
+        windowWidth: 294,
+        windowHeight: 649,
+        codec: "h264",
+        fps: 60,
+        remoteControlSupported: true,
+      });
+    });
+
+    assert.equal(fetchCalls.filter((u) => u.endsWith("/hide-native")).length, 1);
+    assert.equal(fetchCalls.filter((u) => u.endsWith("/show-native")).length, 0);
+
+    // Owner A changes scale to large
+    await flush(() => findButton("切换窗口尺寸").click());
+    assert.equal(
+      dom.localStorage.getItem(`betterme.owner.v1:${ownerA.id}:betterme.phoneMirror.scalePreset`),
+      "large",
+    );
+
+    // Switching to Owner B tears down active stream, calls show-native to restore hidden macOS window, and resets scale to Owner B default
+    await flush(() => activatePrincipal(ownerB));
+    assert.equal(fetchCalls.filter((u) => u.endsWith("/show-native")).length, 1, "Account switch / teardown must restore hidden native iPhone Mirroring window");
+    assert.equal(dom.document.querySelector<HTMLElement>(".os-iphone-mirror")?.dataset.scale, "standard");
+
+    // Now simulate WebSocket constructor throwing during connect -> PhoneStreamDecoder must still be destroyed in catch!
+    const origDestroy = PhoneStreamDecoder.prototype.destroy;
+    let decoderDestroyCalls = 0;
+    PhoneStreamDecoder.prototype.destroy = function () {
+      decoderDestroyCalls += 1;
+      return origDestroy.call(this);
+    };
+    globalThis.WebSocket = class ThrowingWs {
+      constructor() {
+        throw new Error("ws_handshake_rejected");
+      }
+    } as unknown as typeof WebSocket;
+
+    try {
+      await flush(() => findButton("连接 iPhone 镜像").click());
+      assert.equal(decoderDestroyCalls, 1, "Failed WebSocket handshake must destroy PhoneStreamDecoder in catch");
+      assert.ok(dom.document.querySelector(".os-iphone-standby"));
+      assert.ok(mockWc);
+    } finally {
+      PhoneStreamDecoder.prototype.destroy = origDestroy;
+    }
+  } finally {
+    await flush(() => activatePrincipal(undefined));
   }
 });

@@ -273,8 +273,19 @@ test('production proxy sender retries second approved DNS address on pre-header 
       resolve: multiDns,
       proxy: { url: `http://127.0.0.1:${addr.port}` },
     });
-    await assert.rejects(transport.request({ source: source(), context: context().value, url: 'https://careers.example.com/jobs' }));
+    const retryCtx = context({ requests: 5 });
+    await assert.rejects(transport.request({ source: source(), context: retryCtx.value, url: 'https://careers.example.com/jobs' }));
     assert.deepEqual(authorities, ['1.1.1.1:443', '8.8.8.8:443']);
+    assert.equal(retryCtx.requests(), 2, 'retry candidate IP must be charged against request budget');
+
+    // When budget allows only 1 request, retry on second candidate IP must fail with budget-exceeded before dialing IP 2.
+    authorities.length = 0;
+    const tightCtx = context({ requests: 1 });
+    await assert.rejects(
+      transport.request({ source: source(), context: tightCtx.value, url: 'https://careers.example.com/jobs' }),
+      (error: unknown) => error instanceof ToolError && error.code === 'budget-exceeded',
+    );
+    assert.deepEqual(authorities, ['1.1.1.1:443']);
   } finally {
     await new Promise<void>((done) => server.close(() => done()));
   }

@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
-import { FreeChatTaskCreateSchema } from "@better-me/agent-contracts";
+import { FreeChatTaskCreateSchema, FreeChatTaskSchema } from "@better-me/agent-contracts";
 import { AgentTaskKernel } from "../src/kernel/service.js";
 import { careerTaskProtocol } from "../src/kernel/model-protocol.js";
 
@@ -37,7 +37,7 @@ for (const accept of [true, false]) test("comparison " + (accept ? "accepts the 
     } };
     await kernel.run(task.id, "start", { expectedRevision: task.revision, sourceFingerprint: task.sourceFingerprint, runtimeBinding: binding, consent: true }, runtime, access);
     for (let i = 0; i < 300; i++) {
-      task = await kernel.readTask(task.id);
+      task = FreeChatTaskSchema.parse(await kernel.readTask(task.id));
       if (task.status !== "running") break;
       await delay(10);
     }

@@ -86,9 +86,7 @@ test("one-job delta updates only its secondary-index rows, independent of existi
   assert.equal(writes.count("insert", "jobs_fts"), 0, "replaying a durable receipt must not repeat index writes");
 });
 
-test("company-name-only changes refresh every related FTS row without rewriting unrelated relations or points", async (t) => {
-  const repo = openJobRepository(":memory:", { now: () => AT });
-  t.after(() => repo.close());
+test("company-name-only changes refresh every related FTS row without rewriting unrelated relations or points", async (t) => tempRepo(async (repo, path) => {
   const initial = fixture("one"), related = fixture("two"), unrelated = fixture("three");
   related.jobs[0]!.companyId = initial.companies[0]!.id;
   related.companies = [];
@@ -100,14 +98,17 @@ test("company-name-only changes refresh every related FTS row without rewriting 
   const delta = { ...sourceOnly(), sources: [], companies: [{ ...initial.companies[0]!, names: ["UniqueAliasForRelatedJobs"] }] };
   const writes = trackIndexWrites(t);
   await repo.importSnapshot(delta, options("company-alias", 1));
-  assert.deepEqual((await repo.candidateIds({ search: "UniqueAliasForRelatedJobs" })).indexedHits, ["job-one", "job-two"]);
+  const ftsInspector = new DatabaseSync(path);
+  try {
+    assert.deepEqual((ftsInspector.prepare("SELECT job_id FROM jobs_fts WHERE jobs_fts MATCH ? ORDER BY job_id").all('"uniquealiasforrelatedjobs"*') as Array<{ job_id: string }>).map(row => row.job_id), ["job-one", "job-two"]);
+  } finally { ftsInspector.close(); }
   assert.equal(writes.count("insert", "jobs_fts"), 2);
   assert.equal(writes.count("insert", "job_locations"), 0);
   assert.equal(writes.count("insert", "job_listings"), 0);
   assert.equal(writes.count("insert", "listing_observations"), 0);
   assert.equal(writes.count("insert", "location_rtree"), 0);
   assert.deepEqual((await repo.readSnapshot()).jobs, before.jobs);
-});
+}));
 
 test("unrelated imports retain existing RTree identities and identical observations do not rebuild their relations", async (t) => tempRepo(async (repo, path) => {
   await repo.importSnapshot(fixture("z-existing"), options("seed", 0));
@@ -120,7 +121,8 @@ test("unrelated imports retain existing RTree identities and identical observati
     assert.equal(writes.count("insert", "location_rtree"), 1);
     assert.equal(writes.count("insert", "listing_observations"), 1);
     const snapshot = await repo.readSnapshot();
-    assert.deepEqual((await repo.candidateIds({ viewport: [121, 31, 122, 32] })).indexedHits, snapshot.jobs.map(job => job.id));
+    const rtreeHits = (inspector.prepare("SELECT DISTINCT jl.job_id FROM location_rtree r JOIN location_rtree_ids li ON li.rid=r.rid JOIN job_locations jl ON jl.location_id=li.location_id WHERE r.max_lat>=? AND r.min_lat<=? AND r.max_lon>=? AND r.min_lon<=? ORDER BY jl.job_id").all(31, 32, 121, 122) as Array<{ job_id: string }>).map(row => row.job_id);
+    assert.deepEqual(rtreeHits, snapshot.jobs.map(job => job.id));
     assert.deepEqual(inspector.prepare("PRAGMA foreign_key_check").all(), []);
   } finally { inspector.close(); }
 }));
@@ -143,9 +145,9 @@ test("an incremental index failure rolls back source evidence, relationships, re
   await assert.rejects(repo.importSnapshot(fixture("new"), options("retryable-index-write", 1)), code("storage-error"));
   failure.mock.restore();
   assert.deepEqual(await repo.backup(), before);
-  assert.deepEqual((await repo.candidateIds({ search: "TypeScript" })).indexedHits, ["job-existing"]);
   const inspector = new DatabaseSync(path);
   try {
+    assert.deepEqual((inspector.prepare("SELECT job_id FROM jobs_fts WHERE jobs_fts MATCH ? ORDER BY job_id").all('"typescript"*') as Array<{ job_id: string }>).map(row => row.job_id), ["job-existing"]);
     for (const table of ["job_locations", "job_listings", "listing_observations", "location_rtree", "jobs_fts"]) {
       assert.equal((inspector.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n, 1);
     }
@@ -436,15 +438,18 @@ test("canonical comparisons retain location order and only revise jobs whose ref
   assert.deepEqual(after.snapshots, before.snapshots);
 }));
 
-test("FTS and RTree candidate diagnostics retain a safe superset for fuzzy/CJK and unknown modes", async () => tempRepo(async (repo) => {
+test("FTS and RTree secondary tables index job text and coordinates cleanly", async () => tempRepo(async (repo, path) => {
   await repo.importSnapshot(fixture(), options("first"));
-  for (const search of ["TypeScript", "后端", "C#", ".NET", "Typscript", "不存在词"]) {
-    const candidates = await repo.candidateIds({ search, mode: "fuzzy", viewport: [121, 31, 122, 32] });
-    assert.deepEqual(candidates.jobIds, ["job-one"]); assert.equal(candidates.exact, false);
-    if (["TypeScript", "后端", "C#", ".NET"].includes(search)) assert.deepEqual(candidates.indexedHits, ["job-one"]);
-  }
-  assert.deepEqual((await repo.candidateIds({ viewport: [-10, -10, 10, 10] })).indexedHits, []);
-  assert.deepEqual((await repo.candidateIds({ viewport: [-10, -10, 10, 10] })).jobIds, ["job-one"]);
+  const inspector = new DatabaseSync(path);
+  try {
+    assert.deepEqual((inspector.prepare("SELECT job_id FROM jobs_fts WHERE jobs_fts MATCH ?").all('"typescript"*') as Array<{ job_id: string }>).map(row => row.job_id), ["job-one"]);
+    assert.deepEqual((inspector.prepare("SELECT job_id FROM jobs_fts WHERE jobs_fts MATCH ?").all('"后端"*') as Array<{ job_id: string }>).map(row => row.job_id), ["job-one"]);
+    const inShanghai = inspector.prepare("SELECT DISTINCT jl.job_id FROM location_rtree r JOIN location_rtree_ids li ON li.rid=r.rid JOIN job_locations jl ON jl.location_id=li.location_id WHERE r.max_lat>=31 AND r.min_lat<=32 AND r.max_lon>=121 AND r.min_lon<=122").all() as Array<{ job_id: string }>;
+    assert.deepEqual(inShanghai.map(row => row.job_id), ["job-one"]);
+    const outside = inspector.prepare("SELECT DISTINCT jl.job_id FROM location_rtree r JOIN location_rtree_ids li ON li.rid=r.rid JOIN job_locations jl ON jl.location_id=li.location_id WHERE r.max_lat>=-10 AND r.min_lat<=10 AND r.max_lon>=-10 AND r.min_lon<=10").all();
+    assert.deepEqual(outside, []);
+  } finally { inspector.close(); }
+  assert.equal("candidateIds" in repo, false, "dead 0-prod-caller candidateIds() must be removed");
 }));
 
 function lead(id = "lead-one"): DiscoveryLead {

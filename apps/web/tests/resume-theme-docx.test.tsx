@@ -139,7 +139,7 @@ test("unvalidated drafts cannot inject colors, fonts or XML into themed DOCX att
   resume.themeOverrides = {
     colors: { paper: '"/><w:injected/>' }, typography: { bodyFamily: 'InjectedFont" bad="true' }, decoration: { sectionHeading: "background:url(https://unsafe.invalid)" },
   } as unknown as ResumeThemeOverrides;
-  resume.layout = { fontFamily: 'InjectedFont"' } as ProjectedResume["layout"];
+  resume.layout = { fontFamily: 'InjectedFont"' } as unknown as ProjectedResume["layout"];
   const resolved = resolveResumeTheme(resume), output = await unpack(resume);
   assert.match(output.document, new RegExp(`<w:background w:color="${hex(resolved.tokens.colors.paper)}"`));
   for (const forbidden of ["w:injected", "InjectedFont", "unsafe.invalid", "background:url"]) {

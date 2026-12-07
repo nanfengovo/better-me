@@ -6,7 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { goldFileList, verifyGold } from "./gold/verify.mjs";
 import { digest, piiFindings, jobLinkFindings, sourceSpan } from "./gold/extract.mjs";
-import { resumes, jobs } from "./gold/sources.mjs";
+import { resumes, jobs, forbiddenPersonalTermSalt, forbiddenPersonalTermSha256s } from "./gold/sources.mjs";
 import { buildGold } from "./gold/build.mjs";
 import { goldModelMaterial } from "./gold/material.mjs";
 import { judgeResumeQuality, ResumeQualityRunSchema, validateResumeQualityCase } from "../../packages/core/src/career-intelligence/resume-quality.js";
@@ -43,8 +43,20 @@ test("five distinct licensed real-source pairs have complete derived hashes, sou
   assert.equal(new Set(resumes.map(s => s.author)).size, 5); assert.equal(new Set(resumes.map(s => s.originalSha256)).size, 5);
   assert.equal(new Set(jobs.map(s => s.originalSha256)).size, 5);
 });
-test("candidate contact URLs/identity are rejected; official JD links are allowlisted instead of blanket bypassed", () => {
-  assert.ok(piiFindings("https://github.com/person user@example.com 132-6262-0332").length >= 3);
+test("candidate contact URLs/identity are rejected; official JD links are allowlisted instead of blanket bypassed", async () => {
+  assert.ok(piiFindings("https://github.com/person user@example.com 138-0000-0000").length >= 3);
+  assert.equal(forbiddenPersonalTermSalt, "betterme-gold-pii-guard-v1:");
+  assert.equal(forbiddenPersonalTermSha256s.length, 3);
+  for (const hash of forbiddenPersonalTermSha256s) assert.match(hash, /^[a-f0-9]{64}$/);
+  const sourcesText = await fs.readFile(new URL("./gold/sources.mjs", import.meta.url), "utf8");
+  assert.doesNotMatch(sourcesText, /\b\d{3}[- ]\d{3,4}[- ]\d{4}\b/);
+  assert.doesNotMatch(sourcesText, /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i);
+  assert.doesNotMatch(sourcesText, /\b19\d{2}\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sept?|Oct|Nov|Dec)\./i);
+  assert.ok(
+    piiFindings("synthetic birth 1999 Jan.", {
+      forbiddenSha256s: [digest(`${forbiddenPersonalTermSalt}1999 jan.`)],
+    }).some(finding => finding.startsWith("personal-hash:")),
+  );
   assert.deepEqual(jobLinkFindings("[runbooks](https://gitlab.com/gitlab-com/runbooks)"), []);
   assert.ok(jobLinkFindings("[contact](https://personal.example/contact)").includes("unapproved_jd_url"));
   assert.ok(jobLinkFindings("https://gitlab.com.evil.example/data").includes("unapproved_jd_url"));

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createElectronCredentialEncryption } from "../src/main/credential-encryption.js";
 
-test("Electron safeStorage credential encryption round-trips plaintext when backend is available", () => {
+test("Electron safeStorage credential encryption round-trips plaintext when backend is available", async () => {
   const encryption = createElectronCredentialEncryption(
     {
       isEncryptionAvailable: () => true,
@@ -20,9 +20,9 @@ test("Electron safeStorage credential encryption round-trips plaintext when back
 
   assert.equal(encryption.id, "electron-safe-storage-v1");
   assert.equal(encryption.isAvailable(), true);
-  const cipher = encryption.encrypt('{"accessToken":"secret-token"}');
-  assert.equal(cipher.toString("utf8").includes("enc:"), true);
-  assert.equal(encryption.decrypt(cipher), '{"accessToken":"secret-token"}');
+  const cipher = (await encryption.encrypt('{"accessToken":"secret-token"}')) as Buffer;
+  assert.equal(Buffer.from(cipher).toString("utf8").includes("enc:"), true);
+  assert.equal(await encryption.decrypt(cipher), '{"accessToken":"secret-token"}');
 });
 
 test("Electron safeStorage refuses Linux basic_text plaintext fallback", () => {

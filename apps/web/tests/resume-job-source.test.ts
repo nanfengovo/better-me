@@ -85,7 +85,7 @@ test("duplicate hits across skills do not suppress the other-area fallback", asy
 
 test("unrecognized location text never forwards a private street address to index search", async context => {
   const resume = structuredClone(fixtureResume);
-  resume.profile.location = { en: "123 Example Street, London" };
+  resume.profile.location = { zh: "123 Example Street, London", en: "123 Example Street, London" };
   const bodies: string[] = [];
   context.mock.method(globalThis, "fetch", async (_input: unknown, init: RequestInit) => {
     bodies.push(String(init.body)); return reply(JSON.parse(String(init.body)));

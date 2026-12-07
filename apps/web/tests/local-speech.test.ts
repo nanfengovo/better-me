@@ -91,3 +91,78 @@ test("stopping a passage while its permission is pending cannot start late or au
   await new Promise<void>(resolve => setImmediate(resolve));
   assert.equal(f.utterances.length, 0); assert.equal(f.speech.snapshot().phase, "idle");
 });
+
+test("cold Chromium voice list waits for voiceschanged once on explicit click and prefers natural local voices", () => {
+  const utterances: SpeechSynthesisUtterance[] = [];
+  const listeners = new Map<string, Set<() => void>>();
+  let voices: SpeechSynthesisVoice[] = [];
+  const engine = {
+    getVoices: () => voices,
+    cancel: () => {},
+    speak: (utterance: SpeechSynthesisUtterance) => {
+      utterances.push(utterance);
+      utterance.onstart?.call(utterance, {} as SpeechSynthesisEvent);
+    },
+    addEventListener: (type: string, cb: () => void) => {
+      if (!listeners.has(type)) listeners.set(type, new Set());
+      listeners.get(type)!.add(cb);
+    },
+    removeEventListener: (type: string, cb: () => void) => {
+      listeners.get(type)?.delete(cb);
+    },
+  } as unknown as SpeechSynthesis;
+
+  const speech = new LocalSpeech({ engine: () => engine, utterance: text => ({ text } as SpeechSynthesisUtterance) });
+  speech.read("owner", reply("Google", "你好。 Hello."));
+  assert.equal(speech.snapshot().phase, "starting");
+  assert.equal(utterances.length, 0);
+
+  voices = [
+    { lang: "en-US", localService: true, name: "Albert" } as SpeechSynthesisVoice,
+    { lang: "en-US", localService: true, name: "Samantha" } as SpeechSynthesisVoice,
+    { lang: "zh_CN", localService: true, name: "Tingting" } as SpeechSynthesisVoice,
+    { lang: "zh-CN", localService: false, name: "Google 普通话", default: true } as SpeechSynthesisVoice,
+  ];
+  for (const cb of [...(listeners.get("voiceschanged") ?? [])]) cb();
+
+  assert.equal(speech.snapshot().phase, "speaking");
+  assert.equal(utterances.length, 1);
+  assert.equal(utterances[0]!.voice?.name, "Tingting");
+  assert.equal(utterances[0]!.voice?.localService, true);
+  utterances[0]!.onend?.call(utterances[0]!, {} as SpeechSynthesisEvent);
+  assert.equal(utterances.length, 2);
+  assert.equal(utterances[1]!.voice?.name, "Samantha", "natural local English voice beats novelty voice Albert");
+  speech.stop();
+});
+
+test("stopping while awaiting voiceschanged cancels the wait and dismissIssue clears idle errors", () => {
+  const listeners = new Map<string, Set<() => void>>();
+  const utterances: SpeechSynthesisUtterance[] = [];
+  let voices: SpeechSynthesisVoice[] = [];
+  const engine = {
+    getVoices: () => voices,
+    cancel: () => {},
+    speak: (u: SpeechSynthesisUtterance) => { utterances.push(u); },
+    addEventListener: (type: string, cb: () => void) => {
+      if (!listeners.has(type)) listeners.set(type, new Set());
+      listeners.get(type)!.add(cb);
+    },
+    removeEventListener: (type: string, cb: () => void) => {
+      listeners.get(type)?.delete(cb);
+    },
+  } as unknown as SpeechSynthesis;
+
+  const speech = new LocalSpeech({ engine: () => engine, utterance: text => ({ text } as SpeechSynthesisUtterance) });
+  speech.read("owner", reply("Google", "你好。"));
+  assert.equal(speech.snapshot().phase, "starting");
+  speech.stop("owner");
+  voices = [{ lang: "zh-CN", localService: true, name: "Tingting" } as SpeechSynthesisVoice];
+  for (const cb of [...(listeners.get("voiceschanged") ?? [])]) cb();
+  assert.equal(utterances.length, 0, "stopping during voice wait must prevent late start");
+
+  const f = fixture(["en-US"]);
+  f.speech.read("owner", reply());
+  assert.equal(f.speech.snapshot().issue, "voice_missing");
+  f.speech.dismissIssue("owner");
+  assert.equal(f.speech.snapshot().issue, undefined);
+});

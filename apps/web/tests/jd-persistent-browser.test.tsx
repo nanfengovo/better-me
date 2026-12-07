@@ -20,8 +20,8 @@ const operation = (proxyUrl: string | undefined = "http://127.0.0.1:17891"): Net
 const allowedResource = (input: string, platform: JobPlatform): boolean => {
   try {
     const url = new URL(input);
-    const domain = { "51JOB": "51job.com", BOSS直聘: "zhipin.com", 猎聘: "liepin.com", LinkedIn: "linkedin.com" }[platform];
-    return url.protocol === "https:" && !url.username && !url.password && (!url.port || url.port === "443") && (url.hostname === domain || url.hostname.endsWith(`.${domain}`));
+    const domain = ({ "51JOB": "51job.com", BOSS直聘: "zhipin.com", 猎聘: "liepin.com", LinkedIn: "linkedin.com" } as Partial<Record<JobPlatform, string>>)[platform];
+    return Boolean(domain) && url.protocol === "https:" && !url.username && !url.password && (!url.port || url.port === "443") && (url.hostname === domain || url.hostname.endsWith(`.${domain}`));
   } catch { return false; }
 };
 const isUnavailable = (error: unknown) => error instanceof JdExtractionError && error.failure.code === "browser_unavailable";

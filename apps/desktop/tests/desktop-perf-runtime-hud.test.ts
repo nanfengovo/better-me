@@ -191,10 +191,13 @@ test("STAR Prompter HUD defers BrowserWindow creation until invoked, avoids doub
     focused: boolean;
     destroyed: boolean;
     loadedUrls: string[];
+    sentMessages: Array<{ channel: string; payload: unknown }>;
     throttlingHistory: boolean[];
-    webContents: {
+    webContents: EventEmitter & {
       mainFrame: object;
       setBackgroundThrottling: (allowed: boolean) => void;
+      setWindowOpenHandler: () => void;
+      send: (channel: string, payload: unknown) => void;
     };
   }
 
@@ -206,6 +209,7 @@ test("STAR Prompter HUD defers BrowserWindow creation until invoked, avoids doub
     focused = false;
     destroyed = false;
     loadedUrls: string[] = [];
+    sentMessages: Array<{ channel: string; payload: unknown }> = [];
     throttlingHistory: boolean[] = [];
     webContents: MockHudWin["webContents"];
 
@@ -213,12 +217,17 @@ test("STAR Prompter HUD defers BrowserWindow creation until invoked, avoids doub
       super();
       this.options = options;
       const history = this.throttlingHistory;
-      this.webContents = {
+      const messages = this.sentMessages;
+      this.webContents = Object.assign(new EventEmitter(), {
         mainFrame: {},
         setBackgroundThrottling(allowed: boolean) {
           history.push(allowed);
         },
-      };
+        setWindowOpenHandler() {},
+        send(channel: string, payload: unknown) {
+          messages.push({ channel, payload });
+        },
+      });
       createdWindows.push(this);
     }
     setAlwaysOnTop() {}
@@ -297,30 +306,39 @@ test("STAR Prompter HUD defers BrowserWindow creation until invoked, avoids doub
   assert.equal(createdWindows.length, 0, "open: false must not allocate a BrowserWindow");
   assert.equal(hud.getStarHudStateSnapshot().cards.length, 1);
 
-  // 3. First toggle creates hidden window (show: false) and shows only after ready-to-show, with single loadURL
-  const win = hud.toggleStarHud("/mock/preload.cjs");
+  // 3. First toggle creates hidden window (show: false) and shows only after ready-to-show, with single loadURL and strict script-src 'none' CSP
+  const win = hud.toggleStarHud("/mock/hud.cjs");
   assert.equal(createdWindows.length, 1);
   assert.equal(win.options.show, false);
   assert.equal(win.options.backgroundColor, "#00000000");
+  assert.equal((win.options.webPreferences as Record<string, unknown>).preload, "/mock/hud.cjs");
+  assert.equal((win.options.webPreferences as Record<string, unknown>).sandbox, true);
   assert.equal((win.options.webPreferences as Record<string, unknown>).backgroundThrottling, true);
   assert.equal(win.loadedUrls.length, 1, "must load HUD HTML once, never double-load");
+  const decodedHtml = decodeURIComponent(win.loadedUrls[0]!.replace(/^data:text\/html;charset=utf-8,/, ""));
+  assert.match(decodedHtml, /script-src 'none'/);
+  assert.doesNotMatch(decodedHtml, /script-src[^;]*'unsafe-inline'/);
+  assert.doesNotMatch(decodedHtml, /<script[\s>]/i);
   assert.equal(win.visible, false, "waits for ready-to-show before revealing");
   win.emit("ready-to-show");
   assert.equal(win.visible, true);
 
-  // 4. Hiding HUD throttles background timers and defers DOM reloads until shown again
-  hud.toggleStarHud("/mock/preload.cjs");
+  // 4. Hiding HUD throttles background timers and defers state pushes until shown again
+  hud.toggleStarHud("/mock/hud.cjs");
   assert.equal(win.visible, false);
   assert.equal(win.throttlingHistory.at(-1), true);
 
-  hud.syncStarHud("/mock/preload.cjs", { cards: [{ ...sampleCard, id: "card-2" }], open: false });
+  hud.syncStarHud("/mock/hud.cjs", { cards: [{ ...sampleCard, id: "card-2" }], open: false });
   assert.equal(win.loadedUrls.length, 1, "hidden HUD must not reload DOM while invisible");
+  assert.equal(win.sentMessages.length, 0, "hidden HUD must defer IPC state push until shown");
   assert.equal(hud.getStarHudStateSnapshot().dirtyWhenHidden, true);
 
-  // 5. Re-showing flushes deferred update cleanly
-  hud.toggleStarHud("/mock/preload.cjs");
+  // 5. Re-showing flushes deferred update via hud:state IPC without reloading the document
+  hud.toggleStarHud("/mock/hud.cjs");
   assert.equal(win.visible, true);
-  assert.equal(win.loadedUrls.length, 2);
+  assert.equal(win.loadedUrls.length, 1);
+  assert.equal(win.sentMessages.length, 1);
+  assert.equal(win.sentMessages[0]!.channel, "hud:state");
   assert.equal(hud.getStarHudStateSnapshot().dirtyWhenHidden, false);
 
   // 6. clearStarHud closes and releases window

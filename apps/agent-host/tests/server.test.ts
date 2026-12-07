@@ -171,6 +171,9 @@ describe("agent-host runtime HTTP API", () => {
         transport: "stdio",
         capabilities: ["text", "streaming"],
         promptArgs: ["-e", "process.stdout.write('http-ok\\n')"],
+        requiredFlags: [],
+        authEnvVars: [],
+        authFiles: [],
       }],
     });
     await new Promise((resolve) => server.once("listening", resolve));
@@ -202,7 +205,7 @@ describe("agent-host runtime HTTP API", () => {
     for (let i = 0; i < 50; i++) {
       const status = await fetch(`${baseUrl}/api/v1/agent/runs/${runId}`, { headers: { ...identityHeaders, Authorization: `Bearer ${token}` } });
       finalStatus = await status.json();
-      if (finalStatus.run.status !== "running") break;
+      if (finalStatus!.run.status !== "running") break;
       await new Promise((resolve) => setTimeout(resolve, 20));
     }
     assert.equal(finalStatus?.run.status, "completed");

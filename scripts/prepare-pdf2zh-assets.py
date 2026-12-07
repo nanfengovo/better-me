@@ -1,8 +1,10 @@
 """Explicit operator-only preparation; never called by a document request.
 
-Run with the dedicated PDF2zh interpreter. --plan is offline and is the default.
---download retrieves public, hash-pinned assets only; it never imports the
-converter, touches Path.home(), opens a PDF or calls a language model.
+Run with the dedicated PDF2zh interpreter (pinned in
+`extensions/optional-pdf2zh/pdf2zh-runtime-macos14-arm64-py312.lock`).
+--plan is offline and is the default. --download retrieves public, hash-pinned
+assets only; it never imports the converter, touches Path.home(), opens a PDF
+or calls a language model.
 """
 import argparse
 import concurrent.futures
@@ -19,6 +21,14 @@ import urllib.error
 import urllib.request
 
 LIMIT = 512 * 1024 * 1024
+REPO_ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_RUNTIME_LOCKFILE = (
+    REPO_ROOT / "extensions" / "optional-pdf2zh" / "pdf2zh-runtime-macos14-arm64-py312.lock"
+)
+
+
+def runtime_lockfile_path():
+    return DEFAULT_RUNTIME_LOCKFILE
 
 
 def plan(model_upstream="huggingface"):
@@ -159,7 +169,8 @@ def main():
     known = sum(item["size"] or 0 for item in entries)
     print(json.dumps({"engine": "PDF2zh-next 2.10.2 / BabelDOC 0.7.1", "files": len(entries),
                       "knownBytes": known, "unknownSizeFiles": sum(item["size"] is None for item in entries),
-                      "maxBytes": LIMIT, "download": args.download}), flush=True)
+                      "maxBytes": LIMIT, "download": args.download,
+                      "lockfile": str(DEFAULT_RUNTIME_LOCKFILE.relative_to(REPO_ROOT))}), flush=True)
     if not args.download:
         return
     root = args.assets

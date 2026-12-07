@@ -464,3 +464,53 @@ test("installPerfMonitor records a fallback LCP once a hidden-boot window become
     }
   }
 });
+
+test("PerfMonitorOverlay suppresses live-wallpaper warning when wallpaper is static or occluded, and isolates job-service tab from agent-host routes", async () => {
+  const perf = installPerfMonitor();
+  setPerfWorkspace("agent");
+
+  const wallpaperEl = dom.document.createElement("div");
+  wallpaperEl.className = "os-wallpaper";
+  wallpaperEl.setAttribute("data-video-live", "true");
+  wallpaperEl.setAttribute("data-occluded", "true");
+  dom.document.body.append(wallpaperEl);
+
+  const host = dom.document.createElement("div");
+  dom.document.body.append(host);
+  root = createRoot(host as unknown as Element);
+
+  await act(async () => {
+    root!.render(
+      <UiPreferencesProvider>
+        <PerfMonitorOverlay />
+      </UiPreferencesProvider>,
+    );
+    perf.open();
+    await new Promise((resolve) => setTimeout(resolve, 40));
+  });
+
+  const hud = dom.document.querySelector('[data-testid="perf-monitor-hud"]');
+  assert.ok(hud);
+  assert.equal(
+    dom.document.querySelector('[data-recommendation-id="pause-live-wallpaper"]'),
+    null,
+    "occluded wallpaper behind maximized window must not trigger pause-live-wallpaper warning",
+  );
+
+  // Switch to job-service tab when jobsPerf is unavailable: must not leak agent-host routes
+  const jobsTab = [...dom.document.querySelectorAll<HTMLButtonElement>('button[role="tab"]')].find(
+    (btn) => btn.textContent?.trim() === "job-service",
+  );
+  assert.ok(jobsTab);
+  const prevDevCalls = mockDevJobIndexCalls;
+  await act(async () => {
+    jobsTab!.click();
+    await new Promise((resolve) => setTimeout(resolve, 40));
+  });
+  assert.ok(mockDevJobIndexCalls > prevDevCalls, "selecting job-service tab retries telemetry discovery");
+  assert.equal(
+    (hud.textContent ?? "").includes("/api/v1/agent/tasks"),
+    false,
+    "job-service tab must not display agent-host route metrics when jobsPerf is null",
+  );
+});

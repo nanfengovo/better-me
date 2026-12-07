@@ -58,8 +58,8 @@ function inputByLabel(zh: string, en: string) {
   if (direct) return direct;
   const label = [...palette()!.querySelectorAll<HTMLLabelElement>("label")].find((item) => item.textContent?.trim() === name);
   const input = label?.htmlFor ? dom.document.getElementById(label.htmlFor) : label?.querySelector("input");
-  assert.ok(input instanceof dom.HTMLInputElement, `Input labeled ${name} exists`);
-  return input;
+  assert.ok((input as unknown) instanceof dom.HTMLInputElement, `Input labeled ${name} exists`);
+  return input as unknown as HTMLInputElement;
 }
 function customHex() { return inputByLabel("自定义高亮颜色", "Custom highlight color"); }
 function nativeColor() { return inputByLabel("拾取高亮颜色", "Pick highlight color"); }

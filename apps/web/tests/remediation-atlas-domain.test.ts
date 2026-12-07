@@ -350,7 +350,7 @@ test("A2: confirmReversedOfficeCandidate retries Step 2 on stale-version after S
     countryCode: "CN",
     city: "上海市",
     district: "浦东新区",
-    evidence: [{ sourceId: "src-1", sourceUrl: "https://www.zhipin.com/job_detail/demo-1.html", observedAt: "2026-11-26T10:00:00.000Z" }],
+    evidence: [{ observationId: "obs-1", sourceUrl: "https://www.zhipin.com/job_detail/demo-1.html", observedAt: "2026-11-26T10:00:00.000Z" }],
   };
 
   const step1Keys: string[] = [];

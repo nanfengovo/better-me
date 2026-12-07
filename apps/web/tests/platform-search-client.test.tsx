@@ -16,7 +16,7 @@ test("background collection capabilities are acknowledged exactly and cleanup ha
   const other = "245083a7-594e-43fa-897c-d901ad334ca5";
   let returned = id;
   const calls: RequestInit[] = [];
-  mock.method(globalThis, "fetch", async (_url, init) => {
+  mock.method(globalThis, "fetch", async (_url: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
     calls.push(init!);
     const body = JSON.parse(String(init?.body));
     return Response.json(body.action === "release-live-search-tabs" ? { closed: true }
@@ -36,7 +36,7 @@ test("background collection capabilities are acknowledged exactly and cleanup ha
 
 test("job collection capability distinguishes static deployments, missing browser configuration and service failure", async () => {
   let reply = new Response("<html/>", { headers: { "Content-Type": "text/html" } });
-  mock.method(globalThis, "fetch", async (_url, init) => {
+  mock.method(globalThis, "fetch", async (_url: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
     assert.deepEqual(JSON.parse(String(init?.body)), { action: "capabilities" });
     return reply;
   });
@@ -52,7 +52,7 @@ test("job collection capability distinguishes static deployments, missing browse
 test("platform client preserves exact search input and validates the returned session", async () => {
   const calls: unknown[] = [];
   const requestId = createJdStartRequestId();
-  mock.method(globalThis, "fetch", async (url, options) => { assert.equal(url, "/api/jd/search-session"); calls.push(JSON.parse(String(options.body))); return Response.json(session); });
+  mock.method(globalThis, "fetch", async (url: Parameters<typeof fetch>[0], options?: Parameters<typeof fetch>[1]) => { assert.equal(url, "/api/jd/search-session"); calls.push(JSON.parse(String(options?.body))); return Response.json(session); });
   assert.deepEqual(await startPlatformSearch(input, undefined, requestId), session);
   assert.deepEqual(calls, [{ action: "start", input, requestId }]);
 });

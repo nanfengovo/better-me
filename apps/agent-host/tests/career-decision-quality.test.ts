@@ -90,7 +90,7 @@ test("closing decision refuses costly exploration, keeps evidence, and explicitl
   const config={...input,idempotencyKey:"closing-resume",materials:[{id:"notes",label:"合成说明",kind:"user_statement" as const,text:"本人参与测试。"}],budget:{maxModelCalls:3,maxToolCalls:4,maxActiveMs:60_000}};
   let task=CareerTaskSchema.parse(await kernel.createTask(config,access)),calls=0;
   const runtimeFingerprint="closing-resume-fixture";
-  const request=()=>({expectedRevision:task.revision,sourceFingerprint:task.resume.sourceFingerprint,consent:true,runtimeBinding:binding});
+  const request=()=>({expectedRevision:task.revision,sourceFingerprint:task.resume.sourceFingerprint,consent:true as const,runtimeBinding:binding});
   await kernel.run(task.id,"start",request(),{runtimeFingerprint,reasoner:async prompt=>{
     const ctx=JSON.parse(prompt.split("\n\n").at(-1)!);calls++;
     if(calls===3){assert.equal(ctx.decisionState.closingPlan.closingOnly,true);assert.equal(ctx.decisionState.groundingInputs.minimumPresent,true);}

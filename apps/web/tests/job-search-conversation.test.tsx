@@ -248,7 +248,7 @@ test("unbound legacy receipts recover from their indexed snapshots and retain un
 
 test("multiple directions persist independently, stale or late reads cannot restore a previous conversation", async () => {
   let finish: ((value: Response) => void) | undefined, signal: AbortSignal | undefined;
-  mock.method(globalThis, "fetch", (_url, init: RequestInit) => { signal = init.signal!; return new Promise<Response>(resolve => { finish = resolve; }); });
+  mock.method(globalThis, "fetch", (_url: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => { signal = init?.signal ?? undefined; return new Promise<Response>(resolve => { finish = resolve; }); });
   await mount("帮我找上海的后端工程师");
   assert.ok(finish);
   await click("新建方向");

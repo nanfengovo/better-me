@@ -9,6 +9,7 @@ import test, { type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import {
+  CareerTaskSchema,
   careerRuntimeBinding,
   GROWTH_PRACTICE_STARTER_SOURCE,
   type LearningCommandInput,
@@ -466,7 +467,7 @@ test("A8: text workflow checks 126000 size cap before persisting into stored.rec
       },
       access,
     );
-    lateTask = await service.run(
+    lateTask = CareerTaskSchema.parse(await service.run(
       lateTask.id,
       "start",
       { expectedRevision: lateTask.revision, sourceFingerprint: lateTask.resume.sourceFingerprint, runtimeBinding: binding, consent: true },
@@ -479,7 +480,7 @@ test("A8: text workflow checks 126000 size cap before persisting into stored.rec
         },
       },
       access,
-    );
+    ));
     await entered.promise;
     await service.stop(lateTask.id, lateTask.revision);
     release.resolve();

@@ -23,9 +23,8 @@ function context(idempotencyKey?: string): TrustedToolContext {
     signal: new AbortController().signal, budget: { requests: 20, bytes: 1_000_000, timeoutMs: 5000 },
     ...(idempotencyKey ? { idempotencyKey } : {}) };
 }
-function value<T>(result: ToolResult<unknown>): T {
+function value<T = any>(result: ToolResult<any>): T {
   assert.equal(result.ok, true, JSON.stringify(result));
-  if (!result.ok) throw new Error(result.error.code);
   return result.value as T;
 }
 function listing(id: string, name: string) {
@@ -124,8 +123,7 @@ test("default application resolves missing list links from bounded same-tenant d
     assert.equal(projection.locations.length, 1);
     assert.equal(projection.locations[0]!.countryCode, "CN");
     assert.equal(projection.locations[0]!.city, "Suzhou");
-    assert.equal(projection.locations[0]!.latitude, undefined, "SmartRecruiters city centroid is never stored as an office coordinate");
-    assert.equal(projection.locations[0]!.longitude, undefined);
+    assert.equal(projection.locations[0]!.coordinates, undefined, "SmartRecruiters city centroid is never stored as an office coordinate");
     assert.ok(!snapshot.listings.some((item) => [IRRELEVANT_ID, NO_LINK_ID, UNREAD_ID].includes(item.sourceRecordId!)),
       "unrelated, matching-but-unlinked and unread candidates never enter SQLite");
 

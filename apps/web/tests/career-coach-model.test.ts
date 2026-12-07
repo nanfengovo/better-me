@@ -94,13 +94,15 @@ test("local Ollama receives a strict per-operation output schema, not only a pro
     return { content: JSON.stringify(plan()), finishReason: "stop" };
   });
   await generate(request("plan"), { ...config, provider: "ollama", baseUrl: "http://localhost:11434/v1", apiKey: "", model: "gemma4:e2b-it-qat" });
-  assert.equal(options?.responseFormat?.type, "json_schema");
-  const schema = JSON.stringify(options?.responseFormat);
+  const firstOptions = options as Parameters<CoachTransport>[2];
+  assert.equal(firstOptions?.responseFormat?.type, "json_schema");
+  const schema = JSON.stringify(firstOptions?.responseFormat);
   assert.match(schema, /"risks":\{"type":"array","items":\{"type":"string"/);
   assert.match(schema, /"additionalProperties":false/);
   options = undefined;
   await generate(request("plan"), { ...config, provider: "ollama", model: "gemma4:31b-cloud" });
-  assert.equal(options?.responseFormat, undefined, "Ollama cloud does not advertise schema support");
+  const secondOptions = options as Parameters<CoachTransport>[2];
+  assert.equal(secondOptions?.responseFormat, undefined, "Ollama cloud does not advertise schema support");
 });
 
 test("decoder contracts constrain the actual budget and exact interview phase while application validation remains mandatory", async () => {
@@ -378,7 +380,7 @@ test("a late cancellation cannot publish a valid model result", async () => {
 test("the explicit isolated transport seam forwards cancellation to fetch", async () => {
   let fetchSignal: AbortSignal | null | undefined;
   let endpoint = "";
-  mock.method(globalThis, "fetch", async (input, init) => {
+  mock.method(globalThis, "fetch", async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
     endpoint = String(input); fetchSignal = init?.signal;
     return new Promise<Response>((_resolve, reject) => {
       fetchSignal?.addEventListener("abort", () => reject(new DOMException("cancelled", "AbortError")), { once: true });

@@ -26,7 +26,7 @@ test("cancelled crop results and errors cannot update a closed cropper or anothe
   runner.cancel();
   finish("old-file-image");
   assert.equal(await pending, false);
-  assert.deepEqual(applied, []);
+  assert.deepEqual(applied as string[], []);
   let fail: (error: Error) => void = () => {};
   const oldError = runner.run(() => new Promise<string>((_resolve, reject) => { fail = reject; }), (value) => applied.push(value));
   runner.cancel();

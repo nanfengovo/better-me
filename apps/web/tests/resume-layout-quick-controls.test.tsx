@@ -31,7 +31,7 @@ const hooks = registerHooks({
 });
 
 const { createRoot } = await import("react-dom/client");
-const { createDefaultResumeView } = await import("@better-me/core");
+const { createDefaultResumeView, createDemoFactBase } = await import("@better-me/core");
 const { UiPreferencesProvider } = await import("../src/lib/ui-preferences");
 const { A4_PAGE_HEIGHT_PX, ResumeLayoutQuickControls } = await import(
   "../src/components/ResumeLayoutQuickControls"
@@ -61,15 +61,15 @@ after(() => {
 });
 
 test("ResumeLayoutQuickControls applies density presets, steppers, and deterministic page-fit", async () => {
-  let currentView = createDefaultResumeView("zh");
+  let currentView: import("@better-me/core").ResumeView = { ...createDefaultResumeView(createDemoFactBase("2026-01-01T00:00:00.000Z"), "2026-01-01T00:00:00.000Z"), locale: "zh" };
   const updates: typeof currentView[] = [];
   const onViewChange = (next: typeof currentView) => {
     currentView = next;
     updates.push(next);
   };
-  const measureHeight = () => {
-    const size = currentView.layout?.bodyFontSize ?? 10;
-    return size <= 9.5 ? A4_PAGE_HEIGHT_PX * 0.94 : A4_PAGE_HEIGHT_PX * 1.22;
+  const measureHeight = (candidate?: { bodyFontSize?: number }) => {
+    const size = candidate?.bodyFontSize ?? currentView.layout?.bodyFontSize ?? 10;
+    return size <= 9.2 ? A4_PAGE_HEIGHT_PX * 0.94 : A4_PAGE_HEIGHT_PX * 1.22;
   };
 
   const host = dom.document.createElement("main");
@@ -110,8 +110,9 @@ test("ResumeLayoutQuickControls applies density presets, steppers, and determini
   assert.equal(currentView.layout?.sectionSpacing, 16);
   assert.equal(currentView.layout?.pageMargin, 14);
 
-  // Reset to standard and run deterministic "一键压缩到 1 页"
+  // Reset to standard and run deterministic "一键压缩到 1 页" (must commit in 1 single state update even across multiple ladder steps!)
   currentView = { ...currentView, layout: { bodyFontSize: 10, lineHeight: 1.6, sectionSpacing: 22, pageMargin: 16 } };
+  updates.length = 0;
   const autoFitBtn = popover.querySelector<HTMLButtonElement>(".bm-layout-autofit-btn");
   assert.ok(autoFitBtn, "auto-fit button should exist when pageCount > 1");
   await act(async () => {
@@ -119,6 +120,7 @@ test("ResumeLayoutQuickControls applies density presets, steppers, and determini
     await new Promise((r) => setTimeout(r, 80));
   });
 
-  assert.ok((currentView.layout?.bodyFontSize ?? 10) <= 9.5, "auto-fit should reduce typography to fit 1 page");
+  assert.equal(updates.length, 1, "fitToPages must commit the winning layout in 1 single state update");
+  assert.ok((currentView.layout?.bodyFontSize ?? 10) <= 9.2, "auto-fit should reduce typography to fit 1 page");
   assert.match(popover.textContent ?? "", /已自动压进 1 页/);
 });

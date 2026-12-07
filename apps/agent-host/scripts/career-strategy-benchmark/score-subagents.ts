@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { GEMINI_GOLD_REFERENCE } from "./fixture.js";
@@ -8,7 +9,7 @@ import type { FullExperimentRecord } from "./run-benchmark.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const RESULTS_DIR = path.join(__dirname, "results");
-const BRAIN_ROOT = "/Users/feng/.gemini/antigravity/brain";
+const BRAIN_ROOT = process.env["BETTERME_BENCHMARK_TRANSCRIPTS_DIR"] ?? path.join(os.tmpdir(), "betterme-benchmark-transcripts");
 
 interface SubagentSpec {
   conversationId: string;
@@ -17,15 +18,15 @@ interface SubagentSpec {
 }
 
 const BASELINE_SUBAGENTS: SubagentSpec[] = [
-  { conversationId: "01a78e67-6898-4467-a87f-e86a9e40e9ef", armId: "arm_a_control" },
-  { conversationId: "fe39b9c1-132a-4218-ad36-fb0f9df0b527", armId: "arm_a_control" },
-  { conversationId: "8b0dd8fd-f3f6-4972-8bb4-07dacec18c4d", armId: "arm_b1_betterme_baseline", shareResume: true },
-  { conversationId: "dd8d0eb7-f8dd-4e67-9a99-4c6c4731053e", armId: "arm_b1_betterme_baseline", shareResume: true },
+  { conversationId: "00000000-0000-4000-8000-000000000001", armId: "arm_a_control" },
+  { conversationId: "00000000-0000-4000-8000-000000000002", armId: "arm_a_control" },
+  { conversationId: "00000000-0000-4000-8000-000000000003", armId: "arm_b1_betterme_baseline", shareResume: true },
+  { conversationId: "00000000-0000-4000-8000-000000000004", armId: "arm_b1_betterme_baseline", shareResume: true },
 ];
 
 const OPTIMIZED_SUBAGENTS: SubagentSpec[] = [
-  { conversationId: "1921f654-eb49-4743-9a7d-0f9e5fc21611", armId: "arm_c_betterme_optimized", shareResume: true },
-  { conversationId: "d907327b-a10f-4885-8a40-51dee1b07129", armId: "arm_c_betterme_optimized", shareResume: true },
+  { conversationId: "00000000-0000-4000-8000-000000000005", armId: "arm_c_betterme_optimized", shareResume: true },
+  { conversationId: "00000000-0000-4000-8000-000000000006", armId: "arm_c_betterme_optimized", shareResume: true },
 ];
 
 export async function scoreSubagentList(specs: SubagentSpec[], outFile: string) {

@@ -17,7 +17,7 @@ async function settle(fn = () => {}) { await React.act(async () => { fn(); await
 async function mount(request: TrustRequest, onConfigured = () => {}) { const element = win.document.createElement("div"); win.document.body.append(element); root = createRoot(element as unknown as HTMLElement); await settle(() => root!.render(React.createElement(React.StrictMode, {}, React.createElement(CareerPrivacyLocalPanel, { contextId: "context-1", request, onConfigured })))); }
 function field(label: RegExp) { const node = [...win.document.querySelectorAll("label")].find(item => label.test(item.textContent ?? ""))?.querySelector("input,select,textarea"); assert.ok(node, `missing field ${label}`); return node; }
 async function fill(label: RegExp, value: string) { const node = field(label), prototype = node.tagName === "SELECT" ? win.HTMLSelectElement.prototype : node.tagName === "TEXTAREA" ? win.HTMLTextAreaElement.prototype : win.HTMLInputElement.prototype; await settle(() => { Object.getOwnPropertyDescriptor(prototype, "value")!.set!.call(node, value); node.dispatchEvent(new win.Event(node.tagName === "SELECT" ? "change" : "input", { bubbles: true })); }); }
-async function check(label: RegExp) { await settle(() => (field(label) as InstanceType<typeof win.HTMLInputElement>).click()); }
+async function check(label: RegExp) { await settle(() => (field(label) as HTMLInputElement).click()); }
 function button(label: RegExp) { const node = [...win.document.querySelectorAll("button")].find(item => label.test(item.textContent ?? "")); assert.ok(node, `missing button ${label}`); return node; }
 async function click(label: RegExp) { await settle(() => button(label).click()); }
 afterEach(async () => { await settle(() => root?.unmount()); root = undefined; win.document.body.innerHTML = ""; });
@@ -41,8 +41,8 @@ test("unconfigured/unsupported embedding remains unavailable and source changes 
   await mount(async route => { calls.push(route); return route === "/runtimes" ? { runtimes: [], noCloudFallback: true } : catalog; });
   await click(/读取已完成审查/); assert.match(win.document.body.textContent ?? "", /Embedding 未配置：本地向量检索不可用/);
   assert.equal(field(/仅本地的检索问题/).closest("fieldset")!.disabled, true);
-  await check(/我授权复验/); assert.equal((field(/我授权复验/) as InstanceType<typeof win.HTMLInputElement>).checked, true);
-  await check(/lease.ts/); assert.equal((field(/我授权复验/) as InstanceType<typeof win.HTMLInputElement>).checked, false); assert.equal(button(/复验并保存/).disabled, true);
+  await check(/我授权复验/); assert.equal((field(/我授权复验/) as HTMLInputElement).checked, true);
+  await check(/lease.ts/); assert.equal((field(/我授权复验/) as HTMLInputElement).checked, false); assert.equal(button(/复验并保存/).disabled, true);
   assert.equal(calls.some(route => /search|download|generate|embed$/.test(route)), false);
 });
 

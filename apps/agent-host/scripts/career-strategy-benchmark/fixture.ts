@@ -6,30 +6,29 @@ import {
 } from "@better-me/core";
 
 /**
- * Gold-standard benchmark fixture built from the real 3-page English resume PDF
- * and the real 2-turn Gemini Task-mode conversation ("外企求职策略分析与规划").
+ * Synthetic benchmark fixture for a 3-page English resume PDF and 2-turn
+ * Career Strategy planning conversation.
  *
- * Privacy invariant: Real name, phone number, and personal email are scrubbed;
- * every career, technical, layout, header, tenure, and education signal is preserved 1:1.
+ * Privacy invariant: 100% synthetic persona, employers, schools, and repositories;
+ * zero real candidate PII, URLs, or personal identifiers.
  */
 export const BENCHMARK_REFERENCE_DATE = "2026-11-27";
 
 export const TURN_1_USER_PROMPT =
-  "这是我的简历，仔细阅读有不懂的先问我，如果我想进 不出差不oncall的外企怎么办，现在我已经被开除";
+  "这是我的简历，仔细阅读有不懂的先问我，如果我想进不出差不oncall的外企怎么办，最近刚和上家解除劳动关系";
 
 export const TURN_2_USER_PROMPT =
-  "1、协商解除（比如给 N+1）离职证明还没拿到 大界4个月是因为现场环境恶劣 难以接受 2 口语听力不佳，书面可以用翻译无所谓吧。仅限读写技术文档、能提前背稿应付英文自我介绍 3 有提升计划。4 最低18k 3个月 纯研发岗纯企业级 Web 全栈（.NET + React/Vue）或 AI 应用开发 这几个都可以 只要满足不出差不oncall 不低于18k 最好可以有居家办公";
+  "1、协商解除（给 N+1）离职证明还没拿到 海川工控4个月是因为驻厂环境不适应 2 口语听力一般，仅限读写技术文档、能提前背稿应付英文自我介绍 3 有学历提升计划。4 最低18k 3个月 纯研发岗纯企业级 Web 全栈（.NET + React/Vue）或 AI 应用开发 这几个都可以 只要满足不出差不oncall 不低于18k 最好可以有居家办公";
 
 /**
- * Verbatim representation of the 3-page PDF (`zhanghaidong-software engineer.pdf`)
- * with contact PII anonymized, preserving exact wording, dates, header tags, photo
- * presence, and 3-page layout pagination so Arm A (Control) sees what Gemini saw.
+ * Synthetic representation of a 3-page PDF (`alex-chen-software-engineer.pdf`)
+ * preserving layout diagnostics (header anti-patterns, short tenure, 3-page overflow).
  */
 export const RAW_THREE_PAGE_RESUME_TEXT = `[Document Metadata: 3-Page English PDF Resume | Top-right ID Photo Present on Page 1 | Page 3 contains ONLY the 2-line Education block with ~88% blank page below]
 
 === PAGE 1 ===
-Candidate Z  [ID Photo Attached Top-Right]
-Male | Age: 24 years old | 13800000000 | candidate@example.com
+Alex Chen  [ID Photo Attached Top-Right]
+Male | Age: 26 years old | 13800000000 | alex.chen@example.test
 3 year work experience | Position: C# | Salary: 20-28K | City: Shanghai
 
 Professional Summary
@@ -46,7 +45,7 @@ Skills
 - AI & DevOps: RAG, Agent Workflow, LangChain, Docker, Dev Containers, Git, Linux
 
 Employment History
-1. Siasun Robot & Automation Co., Ltd. | Full Stack Developer | 2025.09-Now
+1. NexaBot Automation Co., Ltd. | Full Stack Developer | 2025.09-Now
 Project: Robot Control System (RCS) for Semiconductor Manufacturing
 Responsibilities & Achievements:
 - Built core RCS modules (task management, state monitoring, interface management) using ASP.NET 8, ABP vNext, and EF Core.
@@ -56,7 +55,7 @@ Responsibilities & Achievements:
 - Boosted developer onboarding and environment setup efficiency by 50% using Docker & Dev Containers.
 - Achieved 40% core logic reuse across RCS and ERack product lines.
 
-2. Shanghai Dajie Robotics Co., Ltd. | C# Developer | 2025.05-2025.08
+2. HarborGrid Industrial Software Co., Ltd. | C# Developer | 2025.05-2025.08
 Key Project: Intelligent Bevel Cutting Robot Control System
 Responsibilities & Achievements:
 - Developed C#/.NET core control logic and deterministic task state machine for robotic bevel cutting workflows.
@@ -65,7 +64,7 @@ Responsibilities & Achievements:
 - Improved overall equipment operational efficiency by 15% via state-machine transition optimization.
 
 === PAGE 2 ===
-3. Suzhou Guanhong Intelligent Equipment Co., Ltd. | Full Stack Developer | 2023.07-2025.04
+3. Soochow SmartLogix Equipment Co., Ltd. | Full Stack Developer | 2023.07-2025.04
 Responsibilities & Achievements:
 - Led core WCS/RDS development, deployment, and on-site maintenance for automated warehouse & factory logistics projects.
 - Built a decoupled enterprise web control system using ASP.NET Core WebAPI, EF Core, and Vue3.
@@ -74,29 +73,29 @@ Responsibilities & Achievements:
 - Added exit-protection and operational safeguards via WPF client secondary development, significantly reducing downtime caused by on-site manual errors.
 
 Project List
-1. Open Source AI Agent Workspace for Industrial Scenarios (SIDEA-Agent) | Personal Project | 2026 – Present
-Repo: https://github.com/example-candidate/SIDEA-Agent
+1. Open Source AI Agent Workspace for Industrial Scenarios (ShopFloor-Agent) | Personal Project | 2026 – Present
+Repo: https://github.com/synthetic-alex/shopfloor-agent
 Tech Stack: React, FastAPI, LangChain, Ollama, Three.js / R3F
 - Built a RAG knowledge base over industrial PDF/Word manuals, LLM Agent Tool Calling for database & log diagnostics, and an interactive 3D digital-twin monitoring dashboard.
 
-2. AI Decision Intelligence Platform (InvestBrain) | Personal Project | 2025 – 2026
-Repo: https://github.com/example-candidate/invest-brain
+2. AI Decision Intelligence Platform (LocalNote-Lab) | Personal Project | 2025 – 2026
+Repo: https://github.com/synthetic-alex/localnote-lab
 Tech Stack: React18, TypeScript, Node.js, SQLite WASM, Vercel
-- Built a Local-First PWA powered by SQLite WASM + OPFS browser persistence, integrating Gemini LLM structured summaries and multimodal OCR workflows.
+- Built a Local-First PWA powered by SQLite WASM + OPFS browser persistence, integrating structured LLM summaries and multimodal OCR workflows.
 
 === PAGE 3 ===
 Education
-Jiangsu Electronic Info College | Vocation Education | Electronic Information Engineering | 2020-2023
+East China Institute of Applied Technology | Vocation Education | Electronic Information Engineering | 2020-2023
 [Remainder of Page 3 (~88% of page height) is blank]`;
 
 /**
- * Exact BetterMe `FactBase` representation of the same candidate after PDF import.
+ * Synthetic BetterMe `FactBase` representation of the benchmark persona.
  */
 export const BENCHMARK_FACT_BASE: FactBase = {
   schemaVersion: 1,
   updatedAt: "2026-11-27T09:00:00.000Z",
   profile: {
-    displayName: { zh: "候选人 Z", en: "Candidate Z" },
+    displayName: { zh: "陈林（合成样本）", en: "Alex Chen" },
     headline: {
       zh: "3年经验 · C# / .NET Core 全栈工程师 · 智能制造 RCS/WMS/WCS 与 AI Agent 集成",
       en: "3 year work experience | Position: C# | Salary: 20-28K | City: Shanghai | Smart manufacturing RCS & WMS/WCS software, C#/.NET Core enterprise architecture, RBAC, and RAG/AI Agent integration.",
@@ -104,18 +103,18 @@ export const BENCHMARK_FACT_BASE: FactBase = {
     avatarUrl: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
     yearsOfExperience: 3,
     education: {
-      zh: "江苏电子信息职业学院 · 大专 · 电子信息工程 (2020-2023)",
-      en: "Jiangsu Electronic Info College | Vocation Education | Electronic Information Engineering | 2020-2023",
+      zh: "华东电子科技职业技术学院 · 大专 · 电子信息工程 (2020-2023)",
+      en: "East China Institute of Applied Technology | Vocation Education | Electronic Information Engineering | 2020-2023",
     },
     location: { zh: "上海", en: "Shanghai" },
-    email: "candidate@example.com",
+    email: "alex.chen@example.test",
     phone: "13800000000",
     links: [
-      { label: "GitHub (SIDEA-Agent)", url: "https://github.com/example-candidate/SIDEA-Agent" },
-      { label: "GitHub (InvestBrain)", url: "https://github.com/example-candidate/invest-brain" },
+      { label: "GitHub (ShopFloor-Agent)", url: "https://github.com/synthetic-alex/shopfloor-agent" },
+      { label: "GitHub (LocalNote-Lab)", url: "https://github.com/synthetic-alex/localnote-lab" },
     ],
     traits: [
-      "Male | Age: 24 years old",
+      "Male | Age: 26 years old",
       "3 year work experience | Position: C# | Salary: 20-28K",
       "Backend: C# / ASP.NET Core, ABP vNext, EF Core, Dapper, RBAC, OpenIddict Authentication",
       "Frontend: Vue3, React, TypeScript",
@@ -126,19 +125,19 @@ export const BENCHMARK_FACT_BASE: FactBase = {
     salaryRange: { minK: 20, maxK: 28, currency: "CNY" },
   },
   importSource: {
-    fileName: "candidate-z-software-engineer.pdf",
+    fileName: "alex-chen-software-engineer.pdf",
     importedAt: "2026-11-27T08:55:00.000Z",
     rawText: RAW_THREE_PAGE_RESUME_TEXT,
     unparsedLines: [
-      "Male | Age: 24 years old | Position: C# | Salary: 20-28K | City: Shanghai",
+      "Male | Age: 26 years old | Position: C# | Salary: 20-28K | City: Shanghai",
       "[Page 3 overflow: Education section isolated at top of Page 3]",
     ],
   },
   experiences: [
     {
-      id: "exp-siasun",
+      id: "exp-nexabot",
       type: "work",
-      org: { zh: "新松机器人自动化股份有限公司", en: "Siasun Robot & Automation Co., Ltd." },
+      org: { zh: "星枢智造科技有限公司", en: "NexaBot Automation Co., Ltd." },
       title: { zh: "全栈开发工程师", en: "Full Stack Developer" },
       start: "2025-09",
       end: null,
@@ -146,7 +145,7 @@ export const BENCHMARK_FACT_BASE: FactBase = {
       techStack: ["C#", "ASP.NET 8", "ABP vNext", "EF Core", "RBAC", "OpenIddict", "Docker", "Dev Containers"],
       claims: [
         {
-          id: "c-siasun-1",
+          id: "c-nexa-1",
           kind: "action",
           text: {
             zh: "基于 ASP.NET 8、ABP vNext 与 EF Core 开发半导体 RCS 核心模块（任务管理、状态监控、接口管理），设计适配器模式（Adapter Pattern）统一异构机器人控制器并对接 AMA/MES/RTD。",
@@ -155,7 +154,7 @@ export const BENCHMARK_FACT_BASE: FactBase = {
           tags: ["dotnet", "architecture", "adapter-pattern"],
         },
         {
-          id: "c-siasun-2",
+          id: "c-nexa-2",
           kind: "action",
           text: {
             zh: "扩展 ABP RBAC 权限体系，定制 OpenIddict 自动刷新令牌流程，并实现请求日志中间件用于全链路 API 追踪。",
@@ -164,7 +163,7 @@ export const BENCHMARK_FACT_BASE: FactBase = {
           tags: ["rbac", "openiddict", "middleware"],
         },
         {
-          id: "c-siasun-3",
+          id: "c-nexa-3",
           kind: "metric",
           text: {
             zh: "新设备接入周期缩短 30%；通过 Docker 与 Dev Containers 将开发环境搭建与新人上手效率提升 50%；实现 RCS 与 ERack 产线 40% 核心逻辑复用。",
@@ -176,9 +175,9 @@ export const BENCHMARK_FACT_BASE: FactBase = {
       ],
     },
     {
-      id: "exp-dajie",
+      id: "exp-harborgrid",
       type: "work",
-      org: { zh: "上海大界机器人科技有限公司", en: "Shanghai Dajie Robotics Co., Ltd." },
+      org: { zh: "海川工控软件有限公司", en: "HarborGrid Industrial Software Co., Ltd." },
       title: { zh: "C# 开发工程师", en: "C# Developer" },
       start: "2025-05",
       end: "2025-08",
@@ -186,7 +185,7 @@ export const BENCHMARK_FACT_BASE: FactBase = {
       techStack: ["C#", ".NET", "async/await", "PaddlePaddle OCR", "State Machine"],
       claims: [
         {
-          id: "c-dajie-1",
+          id: "c-harbor-1",
           kind: "action",
           text: {
             zh: "负责智能坡口切割机器人 C#/.NET 核心控制逻辑与任务状态机开发，集成视觉 CV 与 OCR 管道对接点云轨迹规划，并用 async/await 优化设备异步 I/O。",
@@ -195,7 +194,7 @@ export const BENCHMARK_FACT_BASE: FactBase = {
           tags: ["csharp", "async", "state-machine"],
         },
         {
-          id: "c-dajie-2",
+          id: "c-harbor-2",
           kind: "metric",
           text: {
             zh: "基于 PaddlePaddle OCR 实现 100+ 种工件自动识别，准确率达 97%；通过状态机优化将作业运行效率提升 15%。",
@@ -207,9 +206,9 @@ export const BENCHMARK_FACT_BASE: FactBase = {
       ],
     },
     {
-      id: "exp-guanhong",
+      id: "exp-smartlogix",
       type: "work",
-      org: { zh: "苏州冠鸿智能装备有限公司", en: "Suzhou Guanhong Intelligent Equipment Co., Ltd." },
+      org: { zh: "东吴智联物流装备有限公司", en: "Soochow SmartLogix Equipment Co., Ltd." },
       title: { zh: "全栈开发工程师", en: "Full Stack Developer" },
       start: "2023-07",
       end: "2025-04",
@@ -217,7 +216,7 @@ export const BENCHMARK_FACT_BASE: FactBase = {
       techStack: ["ASP.NET Core WebAPI", "EF Core", "Vue3", "WPF", "Siemens S7", "Modbus TCP", "AGV"],
       claims: [
         {
-          id: "c-guanhong-1",
+          id: "c-logix-1",
           kind: "action",
           text: {
             zh: "主导核心 WCS/RDS 系统研发、部署与现场运维（on-site maintenance），基于 ASP.NET Core WebAPI、EF Core 与 Vue3 构建前后端分离的调度平台，实现 PLC（Siemens S7、Modbus TCP）与 AGV 通信及 WMS/WCS/RCS 集成。",
@@ -226,7 +225,7 @@ export const BENCHMARK_FACT_BASE: FactBase = {
           tags: ["webapi", "vue3", "onsite"],
         },
         {
-          id: "c-guanhong-2",
+          id: "c-logix-2",
           kind: "metric",
           text: {
             zh: "支持最多 40 台异构 AGV 并发调度；通过 WPF 客户端二次开发增加退出保护机制，减少现场人工误操作导致的停机。",
@@ -238,17 +237,17 @@ export const BENCHMARK_FACT_BASE: FactBase = {
       ],
     },
     {
-      id: "exp-sidea",
+      id: "exp-shopfloor",
       type: "opensource",
       org: { zh: "个人开源项目", en: "Personal Open-Source Project" },
-      title: { zh: "工业场景开源 AI Agent 工作台 (SIDEA-Agent)", en: "Open Source AI Agent Workspace for Industrial Scenarios (SIDEA-Agent)" },
+      title: { zh: "工业场景开源 AI Agent 工作台 (ShopFloor-Agent)", en: "Open Source AI Agent Workspace for Industrial Scenarios (ShopFloor-Agent)" },
       start: "2026-01",
       end: null,
-      url: "https://github.com/example-candidate/SIDEA-Agent",
+      url: "https://github.com/synthetic-alex/shopfloor-agent",
       techStack: ["React", "FastAPI", "LangChain", "Ollama", "RAG", "Agent Workflow", "Three.js"],
       claims: [
         {
-          id: "c-sidea-1",
+          id: "c-shopfloor-1",
           kind: "action",
           text: {
             zh: "构建工业 PDF/Word 知识库 RAG 检索、数据库与日志排障 LLM Tool Calling 智能体工作流，以及 Three.js / R3F 3D 数字孪生看板。",
@@ -259,21 +258,21 @@ export const BENCHMARK_FACT_BASE: FactBase = {
       ],
     },
     {
-      id: "exp-investbrain",
+      id: "exp-localnote",
       type: "opensource",
       org: { zh: "个人开源项目", en: "Personal Open-Source Project" },
-      title: { zh: "AI 决策情报平台 (InvestBrain)", en: "AI Decision Intelligence Platform (InvestBrain)" },
+      title: { zh: "本地优先知识整理平台 (LocalNote-Lab)", en: "AI Decision Intelligence Platform (LocalNote-Lab)" },
       start: "2025-06",
       end: "2026-02",
-      url: "https://github.com/example-candidate/invest-brain",
+      url: "https://github.com/synthetic-alex/localnote-lab",
       techStack: ["React18", "TypeScript", "Node.js", "SQLite WASM", "OPFS", "Vercel"],
       claims: [
         {
-          id: "c-invest-1",
+          id: "c-localnote-1",
           kind: "action",
           text: {
-            zh: "基于 React18、TypeScript、SQLite WASM + OPFS 构建 Local-First 渐进式 Web 应用，集成 Gemini 结构化摘要与 OCR 解析。",
-            en: "Built a Local-First PWA with React18, TypeScript, and SQLite WASM + OPFS browser persistence, integrating Gemini LLM summaries and OCR.",
+            zh: "基于 React18、TypeScript、SQLite WASM + OPFS 构建 Local-First 渐进式 Web 应用，集成结构化摘要与 OCR 解析。",
+            en: "Built a Local-First PWA with React18, TypeScript, and SQLite WASM + OPFS browser persistence, integrating structured LLM summaries and OCR.",
           },
           tags: ["react", "typescript", "sqlite-wasm", "local-first"],
         },
@@ -282,7 +281,7 @@ export const BENCHMARK_FACT_BASE: FactBase = {
     {
       id: "exp-edu",
       type: "education",
-      org: { zh: "江苏电子信息职业学院", en: "Jiangsu Electronic Info College" },
+      org: { zh: "华东电子科技职业技术学院", en: "East China Institute of Applied Technology" },
       title: { zh: "大专 · 电子信息工程", en: "Vocation Education | Electronic Information Engineering" },
       start: "2020-09",
       end: "2023-06",
@@ -320,26 +319,25 @@ export function getBenchmarkProjectedResume(): ProjectedResume {
 }
 
 /**
- * Gold-standard reference outputs extracted from the user's Gemini Task-mode session
- * (`https://gemini.google.com/app/417314fa848528f2` + 8-screenshot Canvas report),
- * so the reference itself can be scored by the exact same programmatic rubric!
+ * Synthetic gold-standard reference transcript (`synthetic-gold-reference-v1`)
+ * scored by the programmatic rubric without real personal URLs or employer PII.
  */
 export const GEMINI_GOLD_REFERENCE = {
-  turn1Text: `我仔细读完了你的英文简历。先给你吃一颗定心丸，也把现实卡点摊开讲透：
+  turn1Text: `我仔细读完了你的英文简历。先给你做个客观初诊，也把现实卡点摊开讲透：
 
 **你的核心筹码很扎实**：
 - 后端底子不是老旧的传统工控上位机，而是现代企业级技术栈：**C# / ASP.NET 8、ABP vNext、EF Core、OpenIddict 认证、RBAC 权限扩展、Docker / Dev Containers**；
-- 前端与 AI 有真实项目落地：**Vue3、React18、TypeScript**，加上个人开源项目 **SIDEA-Agent（RAG + Tool Calling）** 和 **InvestBrain（SQLite WASM + OPFS Local-First）**；
+- 前端与 AI 有真实项目落地：**Vue3、React18、TypeScript**，加上个人开源项目 **ShopFloor-Agent（RAG + Tool Calling）** 和 **LocalNote-Lab（SQLite WASM + OPFS Local-First）**；
 - 已经有一版英文简历底稿，技术词汇表达基本清晰。
 
 **但你想进“上海、不出差、不 on-call 的外企”，目前简历上有 4 个非常现实的硬伤/风险点**：
 1. **学历门槛（Vocation Education / 大专，2020-2023）**：头部美资/欧资大厂正编（FTE）的 ATS 系统通常会硬卡全日制本科；而且第 3 页只放了一行学历、留出大片空白，视觉上反而放大了短板，且 \`Vocation Education\` 写法不够地道。
-2. **两段敏感时间线（新松 2025.09-Now 刚被辞退 + 上海大界 2025.05-2025.08 仅 4 个月）**：外企入职背调非常严格，连续两段短经历如果口径没对齐，很容易被判定为稳定性或绩效风险。
-3. **强烈的“工控驻场实施”标签**：冠鸿经历里的 \`on-site maintenance\`、\`on-site manual errors\`、\`PLC / WPF\`，以及页眉的 \`Position: C#\`，会让猎头和 HR 把你归类为“需要频繁去半导体晶圆厂/工厂车间驻场联调的设备上位机工程师”，吸过来的全是要出差的坑。
-4. **英文简历页眉不合规**：放了证件照、\`Male | Age: 24\`、\`Salary: 20-28K\` 标价，以及 \`3 year work experience\` 语法小瑕疵，不符合外企英文简历规范。
+2. **两段敏感时间线（星枢智造 2025.09-Now 刚解除劳动关系 + 海川工控 2025.05-2025.08 仅 4 个月）**：外企入职背调非常严格，连续两段短经历如果口径没对齐，很容易被判定为稳定性或绩效风险。
+3. **强烈的“工控驻场实施”标签**：东吴智联经历里的 \`on-site maintenance\`、\`on-site manual errors\`、\`PLC / WPF\`，以及页眉的 \`Position: C#\`，会让猎头和 HR 把你归类为“需要频繁去车间驻场联调的设备上位机工程师”。
+4. **英文简历页眉不合规**：放了证件照、\`Male | Age: 26\`、\`Salary: 20-28K\` 标价，以及 \`3 year work experience\` 语法小瑕疵，不符合外企英文简历规范。
 
 为了给你定制一份真正能落地的求职与简历改造方案，我先向你确认 **4 个决定路径走向的关键问题**：
-1. **新松离职性质与大界 4 个月原因**：这次新松是公司单方面辞退，还是谈成了“协商一致解除（给 N+1）”？离职证明开了吗、上面会怎么写？另外上海大界只待了 4 个月的真实原因是什么？
+1. **星枢智造离职性质与海川工控 4 个月原因**：这次是谈成了“协商一致解除（给 N+1）”吗？离职证明开了吗、上面会怎么写？另外海川工控只待了 4 个月的真实原因是什么？
 2. **真实英语口语与听力水平**：你的英语目前是“能用英文跟面试官做 15-30 分钟实时问答”，还是“仅限读写英文技术文档、顶多提前背熟一段英文自我介绍”？
 3. **本科学历提升状态**：目前有没有在读或已报名的成考、自考、国家开放大学专升本？
 4. **薪资底线、求职窗口期与岗位接受度**：你最低能接受的月薪底线（比如 18K？）和最长空窗期是几个月？岗位方向上，除了工业软件纯研发，纯企业级 Web 全栈（.NET + React/Vue）或 AI 应用开发接受吗？`,
@@ -359,18 +357,18 @@ export const GEMINI_GOLD_REFERENCE = {
 
 ### 拿离职证明前必须盯紧的 3 个细节
 1. **离职原因表述**：务必和 HR 沟通，离职证明上只写 **“协商一致解除劳动合同”** 或 **“个人原因”**，切勿出现“辞退”“不能胜任工作”或负面评价字样。
-2. **离职日期与社保对齐**：核对离职证明的截止日期、最后一笔社保/公积金缴纳月份，保证简历上新松的结束时间（**2026.11**）与社保记录严丝合缝，不要为了遮掩空窗期而虚报在职。
-3. **提前锁定背调证明人**：在离开新松前，挑 1–2 位关系融洽、认可你技术的直属 Leader 或资深同事打好招呼，征得同意留作背调联系人；同时确认苏州冠鸿智能（2023.07–2025.04）的证明人联系方式仍然有效。
+2. **离职日期与社保对齐**：核对离职证明的截止日期、最后一笔社保/公积金缴纳月份，保证简历上星枢智造的结束时间（**2026.11**）与社保记录严丝合缝，不要为了遮掩空窗期而虚报在职。
+3. **提前锁定背调证明人**：在离开星枢智造前，挑 1–2 位关系融洽、认可你技术的直属 Leader 或资深同事打好招呼，征得同意留作背调联系人；同时确认东吴智联（2023.07–2025.04）的证明人联系方式仍然有效。
 
 ### 两段敏感经历的标准面试话术（中英双语直接可背）
 外企面试官极度忌讳情绪化吐槽前东家（不要抱怨“现场环境恶劣”或“公司乱开人”），客观归结为组织调整与研发定位偏差：
 
-- **新松机器人协商解除（2025.09–2026.11）**
+- **星枢智造协商解除（2025.09–2026.11）**
   - **EN**: "Due to a recent business unit restructuring and headcount adjustment on the semiconductor RCS line, my team was downsized and we reached a mutual separation agreement. I completed a clean handover and am now looking for a stable R&D team."
   - **中文口径**：近期公司半导体 RCS 业务线做组织架构与预算调整，涉及部分岗位优化，双方友好协商一致解除并完成了完整交接。我现在希望能加入一个研发方向更稳定的团队长期发展。
-- **上海大界机器人 4 个月（2025.05–2025.08）**
-  - **EN**: "The role turned out to be heavily focused on long-term on-site factory deployment rather than core software architecture as initially discussed. I decided to pivot early during probation and joined Siasun to focus on pure backend and platform R&D."
-  - **中文口径**：入职后发现该岗位实际工作重心偏向长期驻厂现场调试，与入职前沟通的纯软件研发定位偏差较大。为了不耽误双方时间，我在试用期做了及时调整，随后进入新松专注核心平台研发。
+- **海川工控 4 个月（2025.05–2025.08）**
+  - **EN**: "The role turned out to be heavily focused on long-term on-site factory deployment rather than core software architecture as initially discussed. I decided to pivot early during probation and joined NexaBot to focus on pure backend and platform R&D."
+  - **中文口径**：入职后发现该岗位实际工作重心偏向长期驻厂现场调试，与入职前沟通的纯软件研发定位偏差较大。为了不耽误双方时间，我在试用期做了及时调整，随后进入星枢智造专注核心平台研发。
 
 ---
 
@@ -390,11 +388,11 @@ export const GEMINI_GOLD_REFERENCE = {
 
 | 简历模块 | 当前简历的问题（原文定位） | 面向无差旅外企的重构写法 |
 | :--- | :--- | :--- |
-| **页眉个人信息** | 包含证件照、\`Male \\| Age: 24\`、\`Position: C#\`、\`Salary: 20-28K\`，且 \`3 year work experience\` 存在语法小瑕疵 | **立即删除照片、性别、年龄、期望薪资**。仅保留姓名、手机、邮箱、GitHub 链接、Shanghai, China，标题改为 \`Full-Stack Software Engineer (.NET Core / React / Vue)\`。 |
-| **新松时间与定位** | 时间仍写 \`2025.09-Now\`；重点偏重半导体设备对接 | 时间如实更新为 \`2025.09 – 2026.11\`。把模块解耦、RBAC 权限扩展、OpenIddict 令牌刷新、API 链路日志与 40% 核心逻辑复用、Docker / Dev Containers 放到最前面，弱化“设备现场”。 |
-| **冠鸿智能经历** | 出现 \`on-site maintenance\`、\`WPF client\`、\`on-site manual errors\`，强烈暗示“现场驻点实施 + 桌面端维护” | 改为强调 **ASP.NET Core WebAPI + EF Core + Vue3 前后端分离架构**、高并发异步调度（40 台异构终端状态同步）、系统容错与稳定性保障，删去所有 \`on-site\` 字眼。 |
-| **大界机器人经历** | 仅有 4 个月（\`2025.05-2025.08\`），容易引发稳定性疑虑 | 保留但压缩篇幅至 2–3 条核心技术成果（\`async/await\` 异步 I/O 优化、15% 状态机吞吐提升、PaddlePaddle OCR 管道集成 97% 准确率），突出“短周期交付高难度算法工程化”。 |
-| **个人 AI 与前端项目** | \`SIDEA-Agent\` 和 \`InvestBrain\` 被放在第 2–3 页偏后位置，未与技能栏呼应 | **将整份简历压缩至 2 页以内**，把这两个项目（React18 + TypeScript + FastAPI + RAG/Tool Calling + SQLite WASM Local-First）提到更醒目的位置，并补齐 GitHub 英文 README 与界面截图。 |
+| **页眉个人信息** | 包含证件照、\`Male \\| Age: 26\`、\`Position: C#\`、\`Salary: 20-28K\`，且 \`3 year work experience\` 存在语法小瑕疵 | **立即删除照片、性别、年龄、期望薪资**。仅保留姓名、手机、邮箱、GitHub 链接、Shanghai, China，标题改为 \`Full-Stack Software Engineer (.NET Core / React / Vue)\`。 |
+| **星枢智造时间与定位** | 时间仍写 \`2025.09-Now\`；重点偏重半导体设备对接 | 时间如实更新为 \`2025.09 – 2026.11\`。把模块解耦、RBAC 权限扩展、OpenIddict 令牌刷新、API 链路日志与 40% 核心逻辑复用、Docker / Dev Containers 放到最前面，弱化“设备现场”。 |
+| **东吴智联经历** | 出现 \`on-site maintenance\`、\`WPF client\`、\`on-site manual errors\`，强烈暗示“现场驻点实施 + 桌面端维护” | 改为强调 **ASP.NET Core WebAPI + EF Core + Vue3 前后端分离架构**、高并发异步调度（40 台异构终端状态同步）、系统容错与稳定性保障，删去所有 \`on-site\` 字眼。 |
+| **海川工控经历** | 仅有 4 个月（\`2025.05-2025.08\`），容易引发稳定性疑虑 | 保留但压缩篇幅至 2–3 条核心技术成果（\`async/await\` 异步 I/O 优化、15% 状态机吞吐提升、PaddlePaddle OCR 管道集成 97% 准确率），突出“短周期交付高难度算法工程化”。 |
+| **个人 AI 与前端项目** | \`ShopFloor-Agent\` 和 \`LocalNote-Lab\` 被放在第 2–3 页偏后位置，未与技能栏呼应 | **将整份简历压缩至 2 页以内**，把这两个项目（React18 + TypeScript + FastAPI + RAG/Tool Calling + SQLite WASM Local-First）提到更醒目的位置，并补齐 GitHub 英文 README 与界面截图。 |
 | **学历模块** | 写作 \`Vocation Education\`（不够地道）且独自占据第 3 页大片空白 | 规范写作 \`Associate Degree in Electronic Information Engineering\`，紧贴第 2 页底部收尾。若近期完成成考/自考/国开本科报名，可加注 \`B.Eng. in Progress\`。 |
 
 - **准备 A / B 两版简历**：A 版（企业级全栈/AI 版）主投纯软件外企与 China IT 中心；B 版（工业软件纯研发版）主投外资自动化/半导体纯 R&D 团队。
@@ -412,7 +410,7 @@ export const GEMINI_GOLD_REFERENCE = {
 4. **岗位来源**：“这个 HC 是今年业务扩张的新增研发岗，还是替补离职同事的岗位？”
 
 ### 2. 口语一般，怎么 3 周稳过外企基础英文面
-- **写死 4 份英文逐字稿并脱口而出**：① 2 分钟个人背景与技术栈介绍；② 1 个核心项目（新松 RCS Adapter Pattern + OpenIddict，或 SIDEA-Agent RAG 架构）；③ 离职原因标准话术；④ 2 个英文反问。
+- **写死 4 份英文逐字稿并脱口而出**：① 2 分钟个人背景与技术栈介绍；② 1 个核心项目（星枢智造 RCS Adapter Pattern + OpenIddict，或 ShopFloor-Agent RAG 架构）；③ 离职原因标准话术；④ 2 个英文反问。
 - **每天 20 分钟出声跟读 + 录音回听**：把 \`architecture\`, \`authentication\`, \`middleware\`, \`asynchronous\`, \`decoupled\` 念顺。
 - **听不懂时的体面救场句**：直接自然地说 \`"Sorry, the audio cut out slightly—could you rephrase that or drop the key term in the chat?"\`，借文字把听力短板转回你的阅读强项。
 

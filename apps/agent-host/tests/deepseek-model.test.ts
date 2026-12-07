@@ -22,7 +22,7 @@ test("agent request validation preserves DeepSeek controls and rejects invalid l
 
 test("DeepSeek model sends thinking parameters and preserves reasoning across a real SDK tool round trip", async t => {
   const calls: Record<string, any>[] = [];
-  t.mock.method(globalThis, "fetch", async (_url, init) => {
+  t.mock.method(globalThis, "fetch", async (_url: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
     const body = JSON.parse(String(init?.body));
     calls.push(body);
     const message = calls.length === 1
@@ -49,7 +49,7 @@ test("DeepSeek model sends thinking parameters and preserves reasoning across a 
 
 test("fast mode omits reasoning effort and unrelated providers keep generic transport", async t => {
   const bodies: Record<string, any>[] = [];
-  t.mock.method(globalThis, "fetch", async (_url, init) => {
+  t.mock.method(globalThis, "fetch", async (_url: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
     bodies.push(JSON.parse(String(init?.body)));
     return Response.json({ id: "synthetic", object: "chat.completion", created: 1, model: settings.model, choices: [{ index: 0, message: { role: "assistant", content: "OK" }, finish_reason: "stop" }] });
   });
@@ -79,7 +79,7 @@ test("DeepSeek SDK errors are sanitized, classified and not retried", async t =>
 
 test("pasted official DeepSeek endpoint paths resolve to the same model transport", async t => {
   const urls: string[] = [];
-  t.mock.method(globalThis, "fetch", async (url, init) => {
+  t.mock.method(globalThis, "fetch", async (url: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
     urls.push(String(url));
     assert.deepEqual(JSON.parse(String(init?.body)).thinking, { type: "enabled" });
     return Response.json({ id: "synthetic", object: "chat.completion", created: 1, model: settings.model, choices: [{ index: 0, message: { role: "assistant", content: "OK" }, finish_reason: "stop" }] });
@@ -93,7 +93,7 @@ test("pasted official DeepSeek endpoint paths resolve to the same model transpor
 test("authenticated task chat honors DeepSeek controls and persists only safe provider failure codes", async t => {
   const originalFetch = globalThis.fetch;
   let calls = 0;
-  t.mock.method(globalThis, "fetch", async (url, init) => {
+  t.mock.method(globalThis, "fetch", async (url: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
     if (!String(url).startsWith("https://api.deepseek.com/")) return originalFetch(url, init);
     calls++;
     const body = JSON.parse(String(init?.body));
@@ -104,7 +104,7 @@ test("authenticated task chat honors DeepSeek controls and persists only safe pr
       : Response.json({ error: { message: settings.apiKey } }, { status: 402 });
   });
   const directory = await mkdtemp(path.join(os.tmpdir(), "betterme-deepseek-http-"));
-  const server = createAgentServer({ host: "127.0.0.1", port: 0, authToken: "synthetic-host-token", allowedOrigins: ["http://127.0.0.1:5173"], checkpointer: new MemorySaver(), runsDirectory: directory });
+  const server = createAgentServer({ host: "127.0.0.1", port: 0, authToken: "synthetic-host-token", allowedOrigins: ["http://127.0.0.1:5173"], checkpointer: new MemorySaver() as never, runsDirectory: directory });
   await once(server, "listening");
   try {
     const address = server.address();

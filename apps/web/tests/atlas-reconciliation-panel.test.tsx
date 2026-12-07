@@ -29,14 +29,14 @@ function side(id: string): MergeReviewPreview["target"] {
 }
 const reason = "已核对两个合成来源的岗位编号与雇主身份。";
 function preview(input: PreviewMergeReviewInput): MergeReviewPreview {
-  return { snapshotRevision: 11, expectedRevision: 11, previewFingerprint: fp, input, target: side(input.targetJobId), source: side(input.sourceJobId), candidate, warnings: [] };
+  return { snapshotRevision: 11, expectedRevision: 11, previewFingerprint: fp, input: { ...input, companyIdentityConfirmed: input.companyIdentityConfirmed === true }, target: side(input.targetJobId), source: side(input.sourceJobId), candidate, warnings: [] };
 }
 function decision(kind: "merge" | "reject", input: Record<string, unknown>): MergeDecision {
   const common = { id: `synthetic-${kind}-decision`, actorScope: "synthetic-reviewer", at, revision: 12, reason: String(input.reason), candidate };
   return kind === "merge" ? { ...common, kind, targetJobId: String(input.targetJobId), sourceJobId: String(input.sourceJobId), companyIdentityConfirmed: input.companyIdentityConfirmed === true }
     : { ...common, kind, leftJobId: candidate.leftJobId, rightJobId: candidate.rightJobId };
 }
-const mergedDecision: MergeDecision = { ...decision("merge", { targetJobId: a.id, sourceJobId: b.id, reason, companyIdentityConfirmed: true }), revision: 10, candidate: { ...candidate, snapshotRevision: 9 } };
+const mergedDecision: MergeDecision = { ...(decision("merge", { targetJobId: a.id, sourceJobId: b.id, reason, companyIdentityConfirmed: true }) as Extract<MergeDecision, { kind: "merge" }>), revision: 10, candidate: { ...candidate, snapshotRevision: 9 } };
 const receipt = (kind: "merge" | "reject", input: Record<string, unknown>): ReconciliationReceipt => ({ ok: true, revision: 12, decision: decision(kind, input), aliases: kind === "merge" ? [{ jobId: b.id, canonicalJobId: a.id }] : [] });
 const candidates = { snapshotRevision: 11, candidates: [candidate], limit: 50, scannedCandidateLimit: 1000, truncated: false, warnings: [] };
 const history = { snapshotRevision: 11, items: [{ decision: mergedDecision, status: "active" }], totalAvailable: 1, limit: 50, truncated: false, warnings: [] };
@@ -110,7 +110,7 @@ test("editing reason or swapping direction invalidates the prior preview and rev
   assert.ok(!calls.some(call => call.path === "merge"));
 });
 test("unknown write outcome preserves original body and key even after the external revision advances", async () => {
-  let attempt = 0; const calls = installFetch(call => { if (call.path === "merge" && attempt++ === 0) throw new TypeError("Synthetic response lost"); });
+  let attempt = 0; const calls = installFetch(call => { if (call.path === "merge" && attempt++ === 0) throw new TypeError("Synthetic response lost"); return undefined; });
   const props = fixture(); await render(props); await prepare(); await check("已审阅岗位归并预览"); await click("确认合并岗位");
   await render({ ...props, data: { ...base, revision: 20 } }); assert.equal(button("读取候选与记录").disabled, true);
   await click("重试本次处理 · 核对回执"); const writes = calls.filter(call => call.path === "merge");
@@ -122,7 +122,7 @@ test("definitive stale-version clears write retry and requires a fresh preview",
   assert.equal(dom.document.querySelector(".atlas-merge-preview"), null); assert.ok(!dom.document.body.textContent!.includes("重试本次处理 · 核对回执")); assert.match(dom.document.body.textContent!, /stale-version/);
 });
 test("saved receipt plus snapshot failure offers read recovery without resubmitting the write", async () => {
-  let merged = false; const calls = installFetch(call => { if (call.path === "merge") merged = true; if (call.path === "export" && merged) throw new TypeError("Synthetic read unavailable"); });
+  let merged = false; const calls = installFetch(call => { if (call.path === "merge") merged = true; if (call.path === "export" && merged) throw new TypeError("Synthetic read unavailable"); return undefined; });
   await render(); await prepare(); await check("已审阅岗位归并预览"); await click("确认合并岗位");
   assert.match(dom.document.body.textContent!, /已保存到索引版本 12，页面读取尚未完成/); assert.ok(button("重新读取索引"));
   await click("重新读取索引"); assert.equal(calls.filter(call => call.path === "merge").length, 1);

@@ -106,4 +106,22 @@ test("desktop runtime server wires BUILTIN_RUNTIME_DEFINITIONS (without echo), p
   assert.match(webRuntimeServer, /pricingDbPath:\s*resolve\(data,\s*"agent",\s*"model-pricing\.sqlite"\)/);
   assert.match(webRuntimeServer, /pricingNetworkSettingsPath:\s*resolve\(data,\s*"network-settings\.json"\)/);
   assert.match(webRuntimeServer, /networkSettingsFile:\s*resolve\(data,\s*"network-settings\.json"\)/);
+
+  // Desktop Electron security hardening assertions
+  assert.match(desktopServer, /sandboxMode:\s*"auto"/);
+  assert.doesNotMatch(desktopServer, /sandboxMode:\s*"disabled"/);
+  assert.match(packagedSrc, /DYLD_\.\*/);
+  assert.match(packagedSrc, /LD_PRELOAD/);
+  assert.match(packagedSrc, /\.\.\/preload\/hud\.cjs/);
+  assert.match(mainIndexSrc, /\.\.\/preload\/hud\.cjs/);
+
+  const [windowSrc, hudPreloadSrc] = await Promise.all([
+    readFile(path.resolve(here, "../src/main/window.ts"), "utf8"),
+    readFile(path.resolve(here, "../src/preload/hud.ts"), "utf8"),
+  ]);
+  assert.match(windowSrc, /sandbox:\s*true/);
+  assert.match(windowSrc, /will-attach-webview/);
+  assert.match(windowSrc, /will-frame-navigate/);
+  assert.match(hudPreloadSrc, /exposeInMainWorld\("starHudApi"/);
+  assert.doesNotMatch(hudPreloadSrc, /desktop:get-agent-info|iphone-mirror|desktop:open-external|desktop:export-pdf/);
 });

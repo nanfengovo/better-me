@@ -272,9 +272,15 @@ test("JdMatchDrawer handles proposal actions and triggers onApplyToResume", asyn
   await flush(() => accept.click());
   assert.equal(applyButton.disabled, false);
   await flush(() => applyButton.click());
-  assert.ok(appliedPayload !== null);
-  assert.equal(appliedPayload.targetCompany, "创新工坊");
-  assert.equal(appliedPayload.targetJobTitle, "全栈架构师");
+  const capturedPayload = appliedPayload as {
+    acceptedProposals: MatchProposal[];
+    customResumeName: string;
+    targetJobTitle: string;
+    targetCompany: string;
+  } | null;
+  assert.ok(capturedPayload !== null);
+  assert.equal(capturedPayload.targetCompany, "创新工坊");
+  assert.equal(capturedPayload.targetJobTitle, "全栈架构师");
 });
 
 test("JdMatchDrawer renders in modeless copilot mode with non-blocking left-side and width toggle", async () => {
@@ -313,7 +319,7 @@ test("JdMatchDrawer renders in modeless copilot mode with non-blocking left-side
   // Test width toggle button
   const buttons = Array.from(dom.document.querySelectorAll("button"));
   const widthToggle = buttons.find((b) => b.getAttribute("title")?.includes("展开更宽视窗"));
-  assert.ok(widthToggle !== null, "Width toggle button should exist");
+  assert.ok(widthToggle, "Width toggle button should exist");
 
   await flush(() => {
     widthToggle.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
@@ -334,7 +340,8 @@ test("JdMatchDrawer dispatches agent guided interaction when Locate is clicked",
     guideEventFired = true;
     receivedTarget = (e as CustomEvent).detail;
   };
-  dom.window.addEventListener("betterme:agent-guide", guideHandler);
+  const guideListener = guideHandler as unknown as Parameters<typeof dom.window.addEventListener>[1];
+  dom.window.addEventListener("betterme:agent-guide", guideListener);
 
   await mount(
     h(JdMatchDrawer, {
@@ -351,7 +358,7 @@ test("JdMatchDrawer dispatches agent guided interaction when Locate is clicked",
   const locateButton = Array.from(dom.document.querySelectorAll("button")).find((b) =>
     b.textContent?.includes("定位")
   );
-  assert.ok(locateButton !== null, "Locate button should exist on proposal cards");
+  assert.ok(locateButton, "Locate button should exist on proposal cards");
 
   await flush(() => {
     locateButton.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
@@ -361,7 +368,7 @@ test("JdMatchDrawer dispatches agent guided interaction when Locate is clicked",
   assert.ok(receivedTarget !== null, "Target detail should be attached");
   assert.equal(receivedTarget.actionType, "suggest");
 
-  dom.window.removeEventListener("betterme:agent-guide", guideHandler);
+  dom.window.removeEventListener("betterme:agent-guide", guideListener);
 });
 
 test("JdMatchDrawer renders target job setup form and loads sample JD when opened without a job", async () => {
@@ -408,6 +415,7 @@ test("JdMatchDrawer displays warning banner when API key is missing and provides
     baseUrl: "https://api.openai.com/v1",
     apiKey: "",
     model: "gpt-4o-mini",
+    temperature: 0.3,
   };
 
   await mount(

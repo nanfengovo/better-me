@@ -34,7 +34,7 @@ const { createRoot } = await import("react-dom/client");
 const { UiPreferencesProvider } = await import("../src/lib/ui-preferences");
 const { CareerCoachWorkspace } = await import("../src/components/CareerCoachWorkspace");
 const fixtureKey = "synthetic-coach-ui";
-const config: LlmConfig = { provider: "ollama", baseUrl: "https://synthetic-model.invalid/v1", model: "fixture-only", apiKey: "" };
+const config: LlmConfig = { provider: "ollama", baseUrl: "https://synthetic-model.invalid/v1", model: "fixture-only", apiKey: "", temperature: 0 };
 const resume: ResumeEditContext = { locale: "zh", profile: { skills: ["TypeScript"], headline: {
   text: "负责内部工具的前端维护。", targetRef: { kind: "profile_headline", locale: "zh" },
 } }, experiences: [] };
@@ -170,8 +170,8 @@ test("the unified Agent keeps growth requests alive across internal modes and hi
     .map(name => readFileSync(new URL(`../src/components/${name}`, import.meta.url), "utf8")).join("\n");
   dom.document.head.append(style);
   try {
-    assert.equal(dom.getComputedStyle(consent).width, "16px", "checkbox must not stretch across the workspace");
-    assert.equal(dom.getComputedStyle(agentBar.querySelector('.betterme-agent-consent')!).display, "block");
+    assert.equal(dom.getComputedStyle(consent as unknown as Parameters<typeof dom.getComputedStyle>[0]).width, "16px", "checkbox must not stretch across the workspace");
+    assert.equal(dom.getComputedStyle(agentBar.querySelector('.betterme-agent-consent')! as unknown as Parameters<typeof dom.getComputedStyle>[0]).display, "block");
   } finally { style.remove(); }
   await click(/开始规划分析/); await click(/学习方案/); body().hidden = true;
   assert.equal(signal?.aborted, false);
@@ -315,10 +315,10 @@ test("a selected JD requirement binds an adopted task to the workshop and return
     t.mock.method(defaultLearningClient.training, "list", async () => kit?.saved ? [{
       id: kit.id, ownerId, title: kit.title, version, origin: "example", stage: kit.stage, career: kit.career,
     }] : []);
-    t.mock.method(defaultLearningClient.training, "plan", async input => {
+    t.mock.method(defaultLearningClient.training, "plan", async (input: { careerTarget?: unknown; goal?: string; evidence?: string }) => {
       const saved = (await repository.load(fixtureKey))!;
       assert.ok(input.careerTarget);
-      linked = resolveCareerTrainingTarget(saved, input.careerTarget!);
+      linked = resolveCareerTrainingTarget(saved, input.careerTarget as NonNullable<Parameters<typeof resolveCareerTrainingTarget>[1]>);
       assert.equal(linked?.requirement.quote, quote);
       assert.equal(linked?.requirement.itemId, "req-2");
       const start = selectedJob.description.lastIndexOf(quote);
@@ -341,12 +341,12 @@ test("a selected JD requirement binds an adopted task to the workshop and return
           ] } };
       return kit;
     });
-    t.mock.method(defaultLearningClient.training, "command", async (_id, command) => {
+    t.mock.method(defaultLearningClient.training, "command", async (_id: string, command: { action: string; answer?: { parts: Record<string, string> } }) => {
       if (command.action === "submit") {
         assert.deepEqual(command.answer, { parts: { part1:"并发冲突，重新读取", part2:"余量不足，拒绝第二次扣减", part3:"4" } });
         const feedback = { met: true, detail: "余量为 4" };
         kit = { ...kit!, stage: "waiting", revision: 1, dueAt: new Date(Date.now() + 86400000).toISOString(),
-          attempts: [{ round: "practice", at: new Date().toISOString(), answer: command.answer, usedPreview: false, feedback, questionVersion, question: kit!.screen }] };
+          attempts: [{ round: "practice", at: new Date().toISOString(), answer: command.answer!, usedPreview: false, feedback, questionVersion, question: kit!.screen }] };
         return { kit, feedback };
       }
       assert.equal(command.action, "keep");
@@ -652,7 +652,7 @@ test("missing model configuration opens settings rather than starting a request"
   const repository = await configuredRepository();
   let opened = 0;
   const beforeRequests = externalRequests;
-  await mount({ repository, llmConfig: { provider: "openai-compatible", baseUrl: "https://synthetic-model.invalid/v1", model: "fixture-only", apiKey: "" },
+  await mount({ repository, llmConfig: { provider: "openai-compatible", baseUrl: "https://synthetic-model.invalid/v1", model: "fixture-only", apiKey: "", temperature: 0.3 },
     onOpenConfig: () => { opened++; }, generate: undefined });
   const start = body().querySelector<HTMLButtonElement>('[data-testid="coach-generate"]') ?? buttons(/生成.*分析|开始.*分析|分析.*方向/)[0];
   if (start) await flush(() => start.click());

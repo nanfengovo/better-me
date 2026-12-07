@@ -26,7 +26,7 @@ function context(effects: TrustedToolContext["allowedEffects"] = ["read-index", 
   return { requestId: "synthetic-career-discovery", actorScope: "local-owner", signal: new AbortController().signal,
     allowedEffects: effects, budget: { requests: 10, bytes: 4_000_000, timeoutMs: 5000 } };
 }
-function value(result: ToolResult) { assert.equal(result.ok, true, JSON.stringify(result)); if (!result.ok) throw new Error(result.error.code); return result.value; }
+function value<T = any>(result: ToolResult<any>): T { assert.equal(result.ok, true, JSON.stringify(result)); return result.value as T; }
 function errorCode(result: ToolResult) { assert.equal(result.ok, false, JSON.stringify(result)); return result.ok ? undefined : result.error.code; }
 async function fixture(run: (repo: JobRepository, app: ReturnType<typeof createJobApplication>) => Promise<void>, options: Omit<JobApplicationOptions, "repository"> = {}) {
   const repo = openJobRepository(":memory:", { now: () => at });

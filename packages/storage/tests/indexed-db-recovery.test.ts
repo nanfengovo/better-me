@@ -3,7 +3,6 @@ import assert from "node:assert/strict";
 import {
   IndexedDbVersionRepository,
   LocalDocumentHistory,
-  type DocumentVersion,
 } from "../src/document-history.js";
 import { createInitialDocument } from "../src/index.js";
 
@@ -67,8 +66,10 @@ class MockIDBRequest {
 
 class MockIDBObjectStore {
   data = new Map<string, unknown>();
+  getAllCalls = 0;
 
   getAll() {
+    this.getAllCalls++;
     const req = new MockIDBRequest();
     queueMicrotask(() => {
       req.resolve(Array.from(this.data.values()));
@@ -203,6 +204,46 @@ test("LocalDocumentHistory reset() invalidates connection so retry reopens datab
     history.reset();
     await history.list();
     assert.equal(openCount, 2);
+  } finally {
+    (globalThis as unknown as { indexedDB: unknown }).indexedDB = originalIndexedDB;
+  }
+});
+
+test("LocalDocumentHistory.append performs only one getAll() scan per append against IndexedDbVersionRepository", async () => {
+  const store = new MockIDBObjectStore();
+  const fakeIndexedDB = {
+    open: () => {
+      const req = new MockIDBRequest();
+      const db = {
+        onversionchange: null,
+        onclose: null,
+        onerror: null,
+        close: () => {},
+        transaction: (_name: string, mode: IDBTransactionMode) => new MockIDBTransaction(store, mode),
+      };
+      queueMicrotask(() => {
+        req.result = db;
+        if (req.onsuccess) req.onsuccess();
+      });
+      return req;
+    },
+  };
+
+  const originalIndexedDB = globalThis.indexedDB;
+  (globalThis as unknown as { indexedDB: unknown }).indexedDB = fakeIndexedDB;
+
+  try {
+    const history = new LocalDocumentHistory(new IndexedDbVersionRepository());
+    const doc = createInitialDocument("2026-10-18T00:00:00.000Z");
+    await history.append(doc, "单次扫描保存", "checkpoint");
+    assert.equal(store.getAllCalls, 1, "append must perform a single getAll() scan instead of double getAll()");
+    assert.equal(store.data.size, 1);
+
+    // Repeating identical automatic append also uses a single getAll() scan and skips writing a duplicate
+    store.getAllCalls = 0;
+    await history.append(doc, "重复自动保存", "automatic");
+    assert.equal(store.getAllCalls, 1);
+    assert.equal(store.data.size, 1);
   } finally {
     (globalThis as unknown as { indexedDB: unknown }).indexedDB = originalIndexedDB;
   }

@@ -88,7 +88,7 @@ test("concurrent project tasks finish out of order across logout without crossin
   });
   t.after(() => { resultA.resolve(reply("ALICE-ONLY")); resultB.resolve(reply("BOB-ONLY")); });
   const tasks=(headers:Record<string,string>)=>projectTaskHttp((route,body)=>call(headers,route,body));
-  const runtime:UnderstandingRuntime={kind:"model",modelSettings:{provider:"ollama",model:"deterministic-no-network",baseUrl:"http://127.0.0.1:1/v1"}};
+  const runtime:UnderstandingRuntime={kind:"model",modelSettings:{provider:"ollama",model:"deterministic-no-network",baseUrl:"http://127.0.0.1:1/v1",apiKey:"ollama-key"}};
   const sessions = await Promise.all([alice, bob].map(async account => {
     const marker = account === alice ? "ALICE-ONLY-SOURCE" : "BOB-ONLY-SOURCE";
     return tasks(account.headers).create({

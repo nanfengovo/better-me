@@ -184,11 +184,11 @@ test("navigation, inline handlers, disabled/editable controls and hidden ancesto
     { target: "_blank" }, { download: "" }, { ping: "https://outside.invalid" }, { onclick: "expand()" }, { onpointerdown: "expand()" },
     { disabled: "" }, { inert: "" }, { hidden: "" }, { contenteditable: "false" }, { "aria-disabled": "true" }, { "aria-hidden": "true" }, { "aria-busy": "true" },
     { "aria-label": "打开APP" }, { title: "登录查看" }, { role: "menuitem" }, { "aria-controls": "other-description" },
-  ]) { const f = fixture(); f.attrs(f.control, { class: "link-all", ...attrs }); assert.equal(f.plan(), undefined, JSON.stringify(attrs)); }
+  ]) { const f = fixture(); f.attrs(f.control, { class: "link-all", ...attrs } as unknown as Record<string, string>); assert.equal(f.plan(), undefined, JSON.stringify(attrs)); }
   for (const href of [undefined, "", "#"]) { const f = fixture(); f.attrs(f.control, { class: "link-all", ...(href === undefined ? {} : { href }), "aria-controls": "original-description" }); assert.ok(f.plan()); }
   const ancestor = fixture(); ancestor.attrs(ancestor.rec, { class: "rec-detail", inert: "" }); assert.equal(ancestor.plan(), undefined);
-  for (const attrs of [{ role: "button" }, { role: "link" }, { onclick: "navigate()" }]) { const f = fixture(); f.attrs(f.rec, { class: "rec-detail", ...attrs }); assert.equal(f.plan(), undefined); }
-  for (const attrs of [{ role: "button" }, { tabindex: "0" }, { onclick: "navigate()" }, { "aria-hidden": "true" }]) { const f = fixture({ wrapped: true }); f.attrs(f.span!, attrs); assert.equal(f.plan(), undefined); }
+  for (const attrs of [{ role: "button" }, { role: "link" }, { onclick: "navigate()" }]) { const f = fixture(); f.attrs(f.rec, { class: "rec-detail", ...attrs } as unknown as Record<string, string>); assert.equal(f.plan(), undefined); }
+  for (const attrs of [{ role: "button" }, { tabindex: "0" }, { onclick: "navigate()" }, { "aria-hidden": "true" }]) { const f = fixture({ wrapped: true }); f.attrs(f.span!, attrs as unknown as Record<string, string>); assert.equal(f.plan(), undefined); }
 });
 
 test("control, descendants and ancestors require supported opaque unclipped geometry", () => {

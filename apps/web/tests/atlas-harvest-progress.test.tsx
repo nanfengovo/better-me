@@ -173,7 +173,7 @@ test("platform failures, verification gates and limited coverage remain distinct
 
 test("settled acquisition gives one plain-language summary instead of repeating platform diagnostics above the fold", () => {
   const providers: LiveHarvestProvider[] = ["ABB 官网", "Arbe itnow", "Bosch 官网"].map((platform, index) => ({
-    provider: `source-${index}` as LiveHarvestProvider["provider"], platform, status: "error", cardCount: 0,
+    provider: `source-${index}` as LiveHarvestProvider["provider"], platform: platform as LiveHarvestProvider["platform"], status: "error", cardCount: 0,
     pagesVisited: 0, scrollSteps: 0, warnings: ["原始岗位链接：timeout"], error: "timeout",
     coverage: { pagesVisited: 0, scrollSteps: 0, scrollLimit: 0, pageLimit: 10, cardLimit: 100, stopReason: "error", partial: true },
   }));

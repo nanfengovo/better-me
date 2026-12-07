@@ -88,7 +88,7 @@ test("the scroll region owns all form content while footer actions remain outsid
   await mount();
   const scroll = dom.document.querySelector(".ai-config-scroll")!;
   const footer = dom.document.querySelector(".ai-config-footer")!;
-  assert.ok(scroll.contains(modelSelect()));
+  assert.ok(scroll.contains(modelSelect() as unknown as Node));
   assert.ok(scroll.querySelector(".ai-config-checks"));
   assert.ok(scroll.querySelector(".ai-config-privacy"));
   assert.equal(scroll.contains(footer), false);
@@ -99,7 +99,8 @@ test("the scroll region owns all form content while footer actions remain outsid
 test("配置弹窗置顶；不测试也能保存，并明确区分保存连接和选择 Agent 来源", async () => {
   const { calls, saved } = await mount();
   const dialog = dom.document.querySelector("dialog.ai-config-modal");
-  assert.ok(dialog?.hasAttribute("open"), "settings must enter the browser's modal top layer");
+  assert.ok(dialog);
+  assert.ok(dialog.hasAttribute("open"), "settings must enter the browser's modal top layer");
   assert.match(dialog.textContent ?? "", /保存.*不会切换/);
   await click("保存配置");
   assert.equal(saved.length, 1);

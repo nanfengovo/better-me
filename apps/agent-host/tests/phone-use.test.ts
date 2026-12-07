@@ -1132,6 +1132,8 @@ describe("Phase 21 Autonomy: Screen-State Classifier, Multi-OS Discovery, Launch
           android: {
             adbInstalled: true,
             scrcpyInstalled: true,
+            scrcpyVersion: "3.1",
+            scrcpyServerPath: "/mock/scrcpy-server",
             devices: [{ serial: "emulator-5554", state: "device", model: "Pixel_8", transport: "usb" }],
           },
         }),
@@ -1855,12 +1857,17 @@ describe("Phase 22 Regressions: Strict Card Gate, Verified Launch & Multi-Path H
       await driver.key({ key: "clear" });
       await driver.type({ text: "BOSS", mode: "unicode", submit: false });
 
-      assert.deepEqual(daemonCommands[0], { type: "action", action: "spotlight", activate: true });
-      assert.deepEqual(daemonCommands[1], { type: "action", action: "home", activate: true });
-      assert.deepEqual(daemonCommands[2], { type: "key", key: "Enter", activate: true });
-      assert.deepEqual(daemonCommands[3], { type: "key", key: "Escape", activate: true });
-      assert.deepEqual(daemonCommands[4], { type: "action", action: "clear", activate: true });
-      assert.deepEqual(daemonCommands[5], { type: "text", text: "BOSS", mode: "unicode" });
+      const stripId = (cmd: Record<string, unknown>) => {
+        assert.equal(typeof cmd.id, "number");
+        const { id: _id, ...rest } = cmd;
+        return rest;
+      };
+      assert.deepEqual(stripId(daemonCommands[0]!), { type: "action", action: "spotlight", activate: true });
+      assert.deepEqual(stripId(daemonCommands[1]!), { type: "action", action: "home", activate: true });
+      assert.deepEqual(stripId(daemonCommands[2]!), { type: "key", key: "Enter", activate: true });
+      assert.deepEqual(stripId(daemonCommands[3]!), { type: "key", key: "Escape", activate: true });
+      assert.deepEqual(stripId(daemonCommands[4]!), { type: "action", action: "clear", activate: true });
+      assert.deepEqual(stripId(daemonCommands[5]!), { type: "text", text: "BOSS", mode: "unicode" });
 
       await driver.close();
     } finally {
@@ -3196,34 +3203,41 @@ describe("Phase 24 Upgrades: Anchor Sync, In-App Spotlight, Jiggle Exit, 16-Page
         },
       });
 
+      const stripId = (cmd: Record<string, unknown>) => {
+        assert.equal(typeof cmd.id, "number");
+        const { id: _id, ...rest } = cmd;
+        return rest;
+      };
       // 1. First tap sends anchor first, then tap
       await driver.tap({ x: 0.4, y: 0.3 });
-      assert.deepEqual(daemonCommands[0], {
+      assert.deepEqual(stripId(daemonCommands[0]!), {
         type: "anchor",
         screenX: 120,
         screenY: 88,
         width: 340,
         height: 736,
       });
+      assert.equal(typeof daemonCommands[1]!.id, "number");
       assert.equal(daemonCommands[1]!.type, "tap");
 
       // 2. Swipe with SAME anchor skips redundant anchor message
       await driver.swipe({ from: [0.5, 0.8], to: [0.5, 0.2], durationMs: 260 });
       assert.equal(daemonCommands.length, 3);
+      assert.equal(typeof daemonCommands[2]!.id, "number");
       assert.equal(daemonCommands[2]!.type, "swipe");
 
       // 3. Moving anchor rect triggers fresh anchor sync before key("back")
       currentAnchor = { screenX: 460, screenY: 100, width: 340, height: 736 };
       await driver.key({ key: "back" });
       assert.equal(daemonCommands.length, 5);
-      assert.deepEqual(daemonCommands[3], {
+      assert.deepEqual(stripId(daemonCommands[3]!), {
         type: "anchor",
         screenX: 460,
         screenY: 100,
         width: 340,
         height: 736,
       });
-      assert.deepEqual(daemonCommands[4], { type: "action", action: "back", activate: true });
+      assert.deepEqual(stripId(daemonCommands[4]!), { type: "action", action: "back", activate: true });
 
       await driver.close();
       assert.equal(visionCloseCalled, true, "driver.close() must call vision.close?.()");

@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { mkdtemp, mkdir, rm, readFile, writeFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
-import { CAREER_TASK_DEFAULT_BUDGET, careerRuntimeBinding, type CareerTask, type CareerTaskBudget, type CareerTaskCreate, type CareerTaskEvidence, type UnderstandingReasoner } from "@better-me/agent-contracts";
+import { CAREER_TASK_DEFAULT_BUDGET, CareerTaskSchema, careerRuntimeBinding, type CareerTask, type CareerTaskBudget, type CareerTaskCreate, type CareerTaskEvidence, type UnderstandingReasoner } from "@better-me/agent-contracts";
 import { CareerTaskService } from "../src/tasks/service.js";
 import { evidence, validateDraft } from "../src/tasks/evidence.js";
 import { writePrivateJson } from "../src/identity/private-json.js";
@@ -26,7 +26,7 @@ async function fixture(fn:(service:CareerTaskService,dir:string)=>Promise<void>,
   const dir=await mkdtemp(path.join(os.tmpdir(),"betterme-career-synthetic-"));const s=new CareerTaskService({ownerId:"synthetic-A",directory:path.join(dir,"owner"),...(legacy?{storageMode:"legacy-json" as const}:{})});
   try{await fn(s,dir);}finally{await s.close();await rm(dir,{recursive:true,force:true});}
 }
-async function settled(s:CareerTaskService,id:string){for(let i=0;i<400;i++){const t=await s.get(id);if(t.status!=="running")return t;await delay(4);}throw Error("synthetic wait expired");}
+async function settled(s:CareerTaskService,id:string){for(let i=0;i<400;i++){const t=await s.get(id);if(t.status!=="running")return CareerTaskSchema.parse(t);await delay(4);}throw Error("synthetic wait expired");}
 
 test("observe selected job and resume, ask for a personal fact, repair forged number, await approval, save reported receipt once",()=>fixture(async(s,dir)=>{
   let t=await s.create(sample(),access);assert.deepEqual(t,(await s.create(sample(),access)));
@@ -37,7 +37,7 @@ test("observe selected job and resume, ask for a personal fact, repair forged nu
     if(calls===3)return tool("search_materials",{query:"缓存"});
     const e=state(p).evidence;return JSON.stringify({kind:"ask_user",question:"你本人具体维护了哪一部分？",evidenceIds:e.map(x=>x.id)});
   });
-  t=await s.run(t.id,"start",cmd(t),first,access);t=await settled(s,t.id);assert.equal(t.status,"awaiting_answer");assert.equal(t.usage.toolCalls,3);
+  t=CareerTaskSchema.parse(await s.run(t.id,"start",cmd(t),first,access));t=await settled(s,t.id);assert.equal(t.status,"awaiting_answer");assert.equal(t.usage.toolCalls,3);
   const waiting=t.usage.activeMs;await delay(35);assert.equal((await s.get(t.id)).usage.activeMs,waiting);
   await assert.rejects(s.run(t.id,"answer",{...cmd(t),sourceFingerprint:"changed",answer:"fixture"},options(async()=>"bad"),access),/source_changed/);
   await assert.rejects(s.run(t.id,"answer",{...cmd(t),answer:"fixture"},options(async()=>"bad","different endpoint"),access),/runtime_authorization_changed/);
@@ -65,7 +65,7 @@ test("each action gates its own hard ceiling; synthesis need not have a spare to
   let n=0;const model=options(async()=>{n++;return tool("read_job");});
   await s.run(t.id,"start",cmd(t),model,access);t=await settled(s,t.id);
   assert.deepEqual([t.status,t.usage.modelCalls,t.usage.toolCalls,n],["budget_exhausted",1,1,1]);
-  t=await s.budget(t.id,t.revision,{...t.budget,maxModelCalls:5},access);
+  t=CareerTaskSchema.parse(await s.budget(t.id,t.revision,{...t.budget,maxModelCalls:5},access));
   await s.run(t.id,"resume",cmd(t),model,access);t=await settled(s,t.id);
   assert.deepEqual([t.status,t.usage.modelCalls,t.usage.toolCalls,n],["budget_exhausted",2,1,2]);assert.equal(t.evidence.length,1);
   assert.equal(t.error,"tool_call_budget");
@@ -73,7 +73,7 @@ test("each action gates its own hard ceiling; synthesis need not have a spare to
   // tool quota left, but its request for one more actual tool is still denied.
   await s.run(t.id,"resume",cmd(t),model,access);t=await settled(s,t.id);
   assert.deepEqual([t.status,t.usage.modelCalls,t.usage.toolCalls,n],["budget_exhausted",3,1,3]);assert.equal(t.error,"tool_call_budget");
-  t=await s.budget(t.id,t.revision,{...t.budget,maxModelCalls:3},access);
+  t=CareerTaskSchema.parse(await s.budget(t.id,t.revision,{...t.budget,maxModelCalls:3},access));
   await assert.rejects(s.run(t.id,"resume",cmd(t),model,access),/model_call_budget/);
 }));
 
@@ -81,15 +81,15 @@ test("pause and account revocation reject late answers and stale stop never canc
   let t=await s.create(sample());const ready=Promise.withResolvers<void>(),late=Promise.withResolvers<string>();let releases=0;
   const pending={...options(async()=>{ready.resolve();return late.promise;}),release:()=>releases++};
   const old=await s.run(t.id,"start",cmd(t),pending,access);await ready.promise;
-  t=await s.stop(t.id,old.revision);assert.equal(t.status,"paused");assert.equal(releases,1);
+  t=CareerTaskSchema.parse(await s.stop(t.id,old.revision));assert.equal(t.status,"paused");assert.equal(releases,1);
   const entered=Promise.withResolvers<void>(),finish=Promise.withResolvers<string>();
-  t=await s.run(t.id,"resume",cmd(t),options(async()=>{entered.resolve();return finish.promise;}),access);await entered.promise;
+  t=CareerTaskSchema.parse(await s.run(t.id,"resume",cmd(t),options(async()=>{entered.resolve();return finish.promise;}),access));await entered.promise;
   await assert.rejects(s.stop(t.id,old.revision),/task_revision_conflict/);
   await s.cancelActive(t.id,old.revision);assert.equal((await s.get(t.id)).status,"running","stale native watcher cannot pause the replacement");
   late.resolve(tool("read_job"));await s.invalidateSession(access.session);finish.resolve(tool("read_resume",{id:"f1"}));await delay(20);
-  t=await s.get(t.id);assert.equal(t.status,"paused");assert.equal(t.evidence.length,0);assert.equal(t.usage.modelCalls,2);assert.equal(t.usage.toolCalls,0);
+  t=CareerTaskSchema.parse(await s.get(t.id));assert.equal(t.status,"paused");assert.equal(t.evidence.length,0);assert.equal(t.usage.modelCalls,2);assert.equal(t.usage.toolCalls,0);
   await assert.rejects(s.run(t.id,"resume",cmd(t),options(async()=>"{}"),access),/interaction_lease_invalid/);
-  t=await s.stop(t.id,t.revision,true,{session:"new-session",valid:async()=>true});assert.equal(t.status,"revoked");
+  t=CareerTaskSchema.parse(await s.stop(t.id,t.revision,true,{session:"new-session",valid:async()=>true}));assert.equal(t.status,"revoked");
   await assert.rejects(s.run(t.id,"resume",cmd(t),options(async()=>"{}"),{session:"new-session",valid:async()=>true}),/not_runnable/);
 }));
 
@@ -103,7 +103,7 @@ test("deadline aborts a noncooperative provider, malformed decisions have bounde
   assert.ok(dispatched<=admitted&&admitted<=1,"each provider invocation needs a distinct admission");
   if(dispatched)assert.equal(providerSignal?.aborted,true);
   assert.equal(t.status,"budget_exhausted");assert.equal(t.error,"active_time_budget");assert.equal(t.usage.toolCalls,0);await delay(4);assert.equal((await s.get(t.id)).evidence.length,0);
-  t=await s.budget(t.id,t.revision,{...CAREER_TASK_DEFAULT_BUDGET},access);let repairs=0;
+  t=CareerTaskSchema.parse(await s.budget(t.id,t.revision,{...CAREER_TASK_DEFAULT_BUDGET},access));let repairs=0;
   await s.run(t.id,"resume",cmd(t),options(async()=>{repairs++;return "not JSON";}),access);t=await settled(s,t.id);
   assert.equal(t.status,"failed");assert.equal(t.error,"decision_repair_exhausted");assert.equal(repairs,3);assert.equal(t.usage.modelCalls,admitted+3);
 }));

@@ -2,6 +2,7 @@
   "name": "better-me",
   "private": true,
   "version": "1.5.0",
+  "license": "Apache-2.0",
   "description": "迈向更好 / BetterMe — local-first growth & career workstation",
   "type": "module",
   "scripts": {
@@ -19,7 +20,7 @@
     "dev:capabilities:adoption": "node scripts/capability-lab.mjs --adoption",
     "build": "turbo run build",
     "typecheck": "turbo run typecheck",
-    "lint": "eslint apps/web/src apps/web/server apps/web/vite.config.ts packages/core/src packages/storage/src packages/opportunities/src packages/source-adapters/src apps/job-service/src apps/agent-host/src --max-warnings 0",
+    "lint": "eslint apps/web/src apps/web/server apps/web/tests apps/web/vite.config.ts packages/agent-contracts/src packages/core/src packages/core/tests packages/storage/src packages/storage/tests packages/opportunities/src packages/opportunities/tests packages/source-adapters/src packages/source-adapters/tests apps/desktop/src apps/desktop/tests apps/job-service/src apps/job-service/tests apps/agent-host/src apps/agent-host/tests --max-warnings 0",
     "test": "pnpm run test:unit && pnpm run test:resume-quality",
     "test:unit": "turbo run build --filter=./packages/* && node scripts/run-unit-tests.mjs",
     "test:opportunities": "tsx --test packages/opportunities/tests/*.test.ts",

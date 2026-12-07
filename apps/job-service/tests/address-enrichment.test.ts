@@ -37,7 +37,7 @@ async function seed(repository: JobRepository, source: SourceDefinition, records
   return receipt.jobIds;
 }
 function value(result: ToolResult): AddressEnrichmentPlan {
-  assert.equal(result.ok, true, JSON.stringify(result)); if (!result.ok) throw new Error(result.error.code);
+  assert.equal(result.ok, true, JSON.stringify(result));
   return AddressEnrichmentPlanSchema.parse(result.value);
 }
 function failure(result: ToolResult, code: string) { assert.equal(result.ok, false, JSON.stringify(result)); if (!result.ok) assert.equal(result.error.code, code); }

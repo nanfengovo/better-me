@@ -405,10 +405,12 @@ test("recommendation reacts to the latest independent retest, missing evidence a
 });
 
 test("anonymous aggregate counts new independent results once, distinguishes unknown feedback and resets consent after correction", () => {
-  let { library, job } = addOpportunity(emptyOpportunityLibrary(), { company: "A", title: "Role", description: "Test workflow", status: "open" }, AT);
+  const initialAdded = addOpportunity(emptyOpportunityLibrary(), { company: "A", title: "Role", description: "Test workflow", status: "open" }, AT);
+  let library = initialAdded.library;
+  const { job } = initialAdded;
   const base = { total: 2, supported: 0, partial: 0, independentRetests: [] };
   const newRetest = { kitId: "same-independent-attempt", questionVersion: "a".repeat(64), capabilityId: "b".repeat(64), sourceVersion: "c".repeat(64), completedAt: LATER, result: "met" as const };
-  const action = { action: "practice", reason: "I chose to practise", feedback: "interpretation", observation: "My guess", outcome: "positive", afterEvidence: { ...base, independentRetests: [newRetest] } } as const;
+  const action = { action: "practice" as const, reason: "I chose to practise", feedback: "interpretation" as const, observation: "My guess", outcome: "positive" as const, afterEvidence: { ...base, independentRetests: [newRetest] } };
   for (let i = 0; i < 2; i++) {
     library = captureOpportunityDecision(library, job.id, base, undefined, AT);
     const decision = library.jobs[0]!.decisions!.at(-1)!;

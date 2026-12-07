@@ -35,7 +35,7 @@ test("skill links require personal implementation plus indexed persisted exact o
 test("unavailable/revoked renderer and caller-tampered scenes never launch", async () => {
   const badge = compileEvidenceBadge(input());
   await assert.rejects(renderEvidenceBadge(badge, { binaryPath: "/synthetic-no-vork", ownerId: "owner", signal: new AbortController().signal, isCurrent: async () => true }), /badge_renderer_unavailable/);
-  await assert.rejects(renderEvidenceBadge({ ...badge, scene: { nodes: [{ file: "/private/no" }] } }, { binaryPath: "/synthetic-no-vork", ownerId: "owner", signal: new AbortController().signal, isCurrent: async () => true }), /badge_scene_changed/);
+  await assert.rejects(renderEvidenceBadge({ ...badge, scene: { nodes: [{ file: "/private/no" }] } as unknown as typeof badge.scene }, { binaryPath: "/synthetic-no-vork", ownerId: "owner", signal: new AbortController().signal, isCurrent: async () => true }), /badge_scene_changed/);
 });
 test("artifact SQLite persists CAS revisions across instances without a memory fallback", async t => {
   const directory = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "betterme-studio-store-"))), store = new StudioArtifactStore("owner", directory);

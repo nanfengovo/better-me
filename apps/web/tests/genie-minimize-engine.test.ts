@@ -553,7 +553,7 @@ test("captureWindowTexture enforces CORS taint immunity, paints real DOM primiti
 
     // Zoomed-out A4 resume preview container (CSS zoom: 0.75 scales 20px -> 15.00px)
     const zoomedSheet = dom.document.createElement("div");
-    (zoomedSheet.style as CSSStyleDeclaration & { zoom: string }).zoom = "0.75";
+    (zoomedSheet.style as unknown as { zoom: string }).zoom = "0.75";
     Object.defineProperty(zoomedSheet, "getBoundingClientRect", {
       value: () => new dom.DOMRect(480, 110, 340, 440),
     });
@@ -605,7 +605,7 @@ test("captureWindowTexture enforces CORS taint immunity, paints real DOM primiti
 
     dom.document.body.append(winEl);
 
-    const snap = captureWindowTexture(winEl, { key: "atlas", theme: "dark" });
+    const snap = captureWindowTexture(winEl as unknown as HTMLElement, { key: "atlas", theme: "dark" });
     assert.ok(snap);
     assert.equal(snap.logicalWidth, 800);
     assert.equal(snap.logicalHeight, 600);
@@ -646,8 +646,8 @@ test("captureWindowTexture enforces CORS taint immunity, paints real DOM primiti
 
     // Cloaked root window (opacity: 0) skipped unless ignoreRootOpacity: true
     winEl.style.opacity = "0";
-    assert.equal(captureWindowTexture(winEl, { key: "resume", theme: "dark" }), null);
-    const cloakedSnap = captureWindowTexture(winEl, {
+    assert.equal(captureWindowTexture(winEl as unknown as HTMLElement, { key: "resume", theme: "dark" }), null);
+    const cloakedSnap = captureWindowTexture(winEl as unknown as HTMLElement, {
       key: "resume",
       theme: "dark",
       ignoreRootOpacity: true,
@@ -661,7 +661,7 @@ test("captureWindowTexture enforces CORS taint immunity, paints real DOM primiti
 
     const keys = ["home", "resume", "agent", "opportunities", "growth", "resources", "autopilot"] as const;
     for (const key of keys) {
-      captureWindowTexture(winEl, { key, theme: "light" });
+      captureWindowTexture(winEl as unknown as HTMLElement, { key, theme: "light" });
     }
     // 7 distinct keys inserted after 'atlas'; oldest ('atlas' and 'home') evicted, latest 6 retained
     assert.equal(getCachedWindowTexture("atlas"), null);
@@ -731,15 +731,15 @@ test("GenieMinimizeOverlay paints Frame 0 synchronously, emits start/flight/impa
     const id = nextRafId++;
     rafCallbacks.set(id, cb);
     return id;
-  }) as typeof dom.requestAnimationFrame;
+  }) as unknown as typeof dom.requestAnimationFrame;
   const mockCancelRaf = ((id: number) => {
     rafCallbacks.delete(id);
-  }) as typeof dom.cancelAnimationFrame;
+  }) as unknown as typeof dom.cancelAnimationFrame;
 
   dom.requestAnimationFrame = mockRaf;
   dom.cancelAnimationFrame = mockCancelRaf;
-  globalThis.requestAnimationFrame = mockRaf;
-  globalThis.cancelAnimationFrame = mockCancelRaf;
+  globalThis.requestAnimationFrame = mockRaf as unknown as typeof globalThis.requestAnimationFrame;
+  globalThis.cancelAnimationFrame = mockCancelRaf as unknown as typeof globalThis.cancelAnimationFrame;
   performance.now = () => fakeNow;
 
   const stepRaf = async (advanceMs: number) => {
@@ -755,7 +755,7 @@ test("GenieMinimizeOverlay paints Frame 0 synchronously, emits start/flight/impa
   const onChoreo = (e: Event) => {
     choreoEvents.push((e as CustomEvent<GenieFrameEvent>).detail);
   };
-  dom.addEventListener("betterme:minimize-choreo", onChoreo);
+  dom.addEventListener("betterme:minimize-choreo", onChoreo as unknown as Parameters<typeof dom.addEventListener>[1]);
 
   const host = dom.document.createElement("div");
   dom.document.body.append(host);
@@ -885,15 +885,41 @@ test("GenieMinimizeOverlay paints Frame 0 synchronously, emits start/flight/impa
     assert.equal(choreoEvents[choreoEvents.length - 1]?.phase, "complete", "Enabling reduceMotion mid-flight must emit complete");
     assert.deepEqual(reducedDone, [15, "minimize"]);
   } finally {
-    dom.removeEventListener("betterme:minimize-choreo", onChoreo);
+    dom.removeEventListener("betterme:minimize-choreo", onChoreo as unknown as Parameters<typeof dom.removeEventListener>[1]);
     await act(async () => {
       root.unmount();
     });
     dom.HTMLCanvasElement.prototype.getContext = origGetContext;
     dom.requestAnimationFrame = origRaf;
     dom.cancelAnimationFrame = origCancelRaf;
-    globalThis.requestAnimationFrame = origRaf;
-    globalThis.cancelAnimationFrame = origCancelRaf;
+    globalThis.requestAnimationFrame = origRaf as unknown as typeof globalThis.requestAnimationFrame;
+    globalThis.cancelAnimationFrame = origCancelRaf as unknown as typeof globalThis.cancelAnimationFrame;
     performance.now = origPerfNow;
+  }
+});
+
+test("canRunGenieCanvas memoizes probe context and calls WEBGL_lose_context.loseContext()", () => {
+  const origGetContext = dom.HTMLCanvasElement.prototype.getContext;
+  let webglCreations = 0;
+  let loseContextCalls = 0;
+  try {
+    dom.HTMLCanvasElement.prototype.getContext = function (type: string) {
+      if (type === "webgl2") {
+        webglCreations++;
+        return {
+          getExtension: (ext: string) =>
+            ext === "WEBGL_lose_context" ? { loseContext: () => { loseContextCalls++; } } : null,
+        } as unknown as RenderingContext;
+      }
+      return null;
+    } as typeof dom.HTMLCanvasElement.prototype.getContext;
+
+    assert.equal(canRunGenieCanvas(), true);
+    assert.equal(canRunGenieCanvas(), true);
+    assert.equal(canRunGenieCanvas(), true);
+    assert.equal(webglCreations, 1, "canRunGenieCanvas must only create one probe WebGL2 context");
+    assert.equal(loseContextCalls, 1, "canRunGenieCanvas must immediately release its probe WebGL2 context");
+  } finally {
+    dom.HTMLCanvasElement.prototype.getContext = origGetContext;
   }
 });

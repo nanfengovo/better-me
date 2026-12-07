@@ -78,7 +78,7 @@ test("proposal source lookup only resolves targets included in the consented con
   const target = context.experiences[0]!.claims[0]!.targetRef;
 
   assert.equal(findResumeContextSource(context, target), context.experiences[0]!.claims[0]!.text);
-  assert.equal(findResumeContextSource(context, { ...target, claimId: "not-shared" }), undefined);
+  assert.equal(findResumeContextSource(context, { ...target, claimId: "not-shared" } as typeof target), undefined);
 });
 
 test("approved proposal writes only after exact-source CAS and preserves other document data", () => {
@@ -104,13 +104,13 @@ test("approved proposal writes only after exact-source CAS and preserves other d
   assert.equal(findResumeContextSource(createResumeAgentContext(result.document.factBase, other), claim.targetRef), claim.text);
   assert.equal(edition.personalStatements, undefined);
   assert.notEqual(edition.profile, document.factBase.profile);
-  const written = edition.experiences.find((item) => item.id === experience.id)!.claims.find((item) => item.id === claim.targetRef.claimId)!;
+  const written = edition.experiences.find((item) => item.id === experience.id)!.claims.find((item) => item.id === (claim.targetRef as { claimId: string }).claimId)!;
   assert.equal(written.text[claim.targetRef.locale], `${claim.text}（经用户审阅的表达）`);
   assert.equal(result.document.factBase.profile.email, document.factBase.profile.email);
   assert.equal(result.document.resumeViews[0]!.id, document.resumeViews[0]!.id);
 
   const changedDocument = structuredClone(document);
-  const changedClaim = changedDocument.factBase.experiences.find((item) => item.id === experience.id)!.claims.find((item) => item.id === claim.targetRef.claimId)!;
+  const changedClaim = changedDocument.factBase.experiences.find((item) => item.id === experience.id)!.claims.find((item) => item.id === (claim.targetRef as { claimId: string }).claimId)!;
   changedClaim.text[claim.targetRef.locale] = "另一处已修改的文本";
   const conflict = applyResumeProposal(changedDocument, {
     targetRef: claim.targetRef,
@@ -162,8 +162,9 @@ test("agent edits and evidence lookup on a job edition use its frozen source, ev
 test("a reviewed sentence never updates two ambiguous claims, even when they have identical source text", () => {
   const doc = createInitialDocument("2026-01-01T00:00:00.000Z"), active = doc.resumeViews[0]!;
   const first = createResumeAgentContext(doc.factBase, active).experiences.flatMap(e => e.claims)[0]!;
-  const experience = doc.factBase.experiences.find(e => e.id === first.targetRef.experienceId)!;
-  experience.claims.push(structuredClone(experience.claims.find(c => c.id === first.targetRef.claimId)!));
+  const target = first.targetRef as Extract<typeof first.targetRef, { kind: "claim_text" }>;
+  const experience = doc.factBase.experiences.find(e => e.id === target.experienceId)!;
+  experience.claims.push(structuredClone(experience.claims.find(c => c.id === target.claimId)!));
   assert.deepEqual(applyResumeProposal(doc, { targetRef: first.targetRef, originalText: first.text, proposedText: "虚构候选" }), { ok: false, reason: "conflict" });
   assert.equal(active.isolatedFactBase, undefined);
 });

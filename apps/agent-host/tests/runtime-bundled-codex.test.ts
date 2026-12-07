@@ -13,7 +13,7 @@ async function fixture(t: { mock: { method: typeof test.mock.method } }) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "betterme-bundled-codex-"));
   const applications = path.join(root, "Applications"), home = path.join(root, "home");
   const access = fs.access.bind(fs);
-  t.mock.method(fs, "access", async (file, mode) => {
+  t.mock.method(fs, "access", async (file: Parameters<typeof fs.access>[0], mode?: Parameters<typeof fs.access>[1]) => {
     if (!String(file).startsWith(root + path.sep)) throw Object.assign(new Error("outside synthetic installation"), { code: "ENOENT" });
     return access(file, mode);
   });

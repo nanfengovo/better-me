@@ -13,13 +13,13 @@ import { socialIdp } from "./fixtures/social-idp.js";
 async function createHarness(t: TestContext) {
   const frontend = "http://localhost:5383", callback = frontend + "/api/v1/agent/identity/oidc/callback";
   const directory = await mkdtemp(path.join(os.tmpdir(), "betterme-social-http-"));
-  let idp: Awaited<ReturnType<typeof socialIdp>> | undefined, server: ReturnType<typeof createAgentServer> | undefined;
+  const state: { idp?: Awaited<ReturnType<typeof socialIdp>>; server?: ReturnType<typeof createAgentServer> } = {};
   t.after(async () => {
-    if (server) { server.closeAllConnections(); await new Promise<void>(resolve => server!.close(() => resolve())); }
-    await idp?.close(); await rm(directory, { recursive: true, force: true });
+    if (state.server) { state.server.closeAllConnections(); await new Promise<void>(resolve => state.server!.close(() => resolve())); }
+    await state.idp?.close(); await rm(directory, { recursive: true, force: true });
   });
-  idp = await socialIdp(callback);
-  server = createAgentServer({ port: 0, host: "127.0.0.1", allowedOrigins: [frontend], authToken: "fixture", identityDirectory: directory,
+  const idp = state.idp = await socialIdp(callback);
+  const server = state.server = createAgentServer({ port: 0, host: "127.0.0.1", allowedOrigins: [frontend], authToken: "fixture", identityDirectory: directory,
     checkpointer: new MemorySaver() as never, runtimeDefinitions: [], oidc: idp.options });
   await once(server, "listening"); const address = server.address(); assert.ok(address && typeof address !== "string");
   const origin = `http://127.0.0.1:${address.port}`;

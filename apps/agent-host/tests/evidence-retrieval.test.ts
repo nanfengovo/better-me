@@ -4,8 +4,9 @@ import os from "node:os";
 import path from "node:path";
 import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import type { CareerTask } from "@better-me/agent-contracts";
-import { EVIDENCE_RETRIEVAL_POLICY, evidenceManifest, evidencePassages, evidenceTerms, rankEvidence } from "../src/kernel/evidence-retrieval.js";
+import { EVIDENCE_RETRIEVAL_POLICY, evidenceManifest, evidencePassages, evidenceTerms, expandBilingualQuery, rankEvidence } from "../src/kernel/evidence-retrieval.js";
 import { taskContext } from "../src/kernel/context.js";
+import { jdMatchContext, jdMatchEvidence, structureMatchJd } from "../src/kernel/jd-match.js";
 import { executeTaskTool } from "../src/kernel/tools.js";
 import { evidence, observe, requireEvidence } from "../src/tasks/evidence.js";
 import { EvidenceBroker } from "../src/understanding/evidence-broker.js";
@@ -34,8 +35,11 @@ test("versioned cosine retrieval finds related word forms outside the BM25 vocab
   assert.equal(old.policy, "bm25-v1");
   assert.equal(old.selected[0]!.evidence.id, layout.id);
   assert.equal(old.selected[0]!.score, 0);
+  const v2 = rankEvidence(sources, "replaying", 1, "hybrid-tfidf-v2");
+  assert.equal(v2.policy, "hybrid-tfidf-v2");
+  assert.deepEqual(v2.selected[0]!.evidence, replay);
   const current = rankEvidence(sources, "replaying", 1);
-  assert.equal(current.policy, "hybrid-tfidf-v2");
+  assert.equal(current.policy, "bilingual-tfidf-v3");
   assert.deepEqual(current.selected[0]!.evidence, replay);
   assert.equal(current.selected[0]!.coarseScore, 0);
   assert.ok(current.selected[0]!.vectorCosine! > 0);
@@ -157,4 +161,58 @@ test("legacy line-only file records require exact reread, never fabricated zero-
     assert.equal(reread.evidence[0]!.startOffset,"first\r\nsecond\r\n".length);
     assert.equal(reread.evidence[0]!.endOffset,full.length);assert.deepEqual(current.evidence,before);
   }finally{await rm(root,{recursive:true,force:true});}
+});
+
+test("bilingual-tfidf-v3 bridges English MNC JD requirements to Chinese project evidence and vice versa without false-positive substring bleed",()=>{
+  const unrelatedA=evidence("source","a-admin","管理后台","负责企业内部人事考勤报表导出、静态表单页面样式微调与菜单配置。");
+  const unrelatedB=evidence("source","b-report","统计脚本","维护月度汇总表格格式与打印页眉。");
+  const targetZh=evidence("source","z-order","履约核心","在交易履约链路实现消息幂等消费，结合令牌桶限流、服务熔断降级与死信队列兜底重试。");
+  const items=[unrelatedA,unrelatedB,targetZh];
+  const enJdQuery="Design idempotent message consumers with rate limiting, circuit breaker, and dead letter queue fallback.";
+
+  const legacyV2=rankEvidence(items,enJdQuery,1,"hybrid-tfidf-v2");
+  assert.equal(legacyV2.selected[0]!.score,0,"pure lexical v2 has zero recall across EN->ZH gap");
+
+  const v3=rankEvidence(items,enJdQuery,1);
+  assert.equal(v3.policy,"bilingual-tfidf-v3");
+  assert.equal(v3.selected[0]!.evidence.id,targetZh.id);
+  assert.ok(v3.selected[0]!.coarseScore>0);
+  assert.ok(v3.selected[0]!.queryCoverage>0.5&&v3.selected[0]!.queryCoverage<=1);
+  assert.ok(v3.selected[0]!.vectorCosine!>0);
+
+  // Reverse direction: Chinese task objective retrieving English source code
+  const unrelatedCode=evidence("source","a-format.ts","format.ts","export function formatCurrencyLabel(amount: number) { return amount.toFixed(2); }");
+  const targetCode=evidence("source","z-worker.ts","worker.ts","export async function acquireDistributedLock(idempotencyKey: string) { /* graceful shutdown connection draining */ }");
+  const zhQuery="核对分布式锁、幂等防重与优雅停机实现";
+  assert.equal(rankEvidence([unrelatedCode,targetCode],zhQuery,1,"hybrid-tfidf-v2").selected[0]!.score,0);
+  const zhToEn=rankEvidence([unrelatedCode,targetCode],zhQuery,1);
+  assert.equal(zhToEn.selected[0]!.evidence.id,targetCode.id);
+  assert.ok(zhToEn.selected[0]!.coarseScore>0);
+  assert.ok(zhToEn.selected[0]!.vectorCosine!>0);
+
+  // Word-boundary guard: short English acronyms (cas/wal/sla/ttl) must not fire inside unrelated words
+  const noiseExpansion=expandBilingualQuery("cascade walk island little",evidenceTerms);
+  assert.equal(noiseExpansion.bridges.length,0);
+  assert.equal(noiseExpansion.bridgeQueryText,"");
+
+  // End-to-end JD match context mounts top Chinese resume claims for an English MNC JD
+  const rawJd="Senior Backend Engineer\nRequirements:\n- Experience with cache stampede protection, sharding, and slow query optimization";
+  const matching={
+    rawJd,
+    allowedProfileEntryIds:["c0","c1","c2","c3","c4","c5","c6","c7"],
+    sessionClaims:Object.fromEntries([
+      ...Array.from({length:7},(_,i)=>[`c${i}`,"负责静态宣传页文案校对与图片裁剪。"]),
+      ["c7","负责核心库分库分表演进、慢查询索引优化与热点缓存击穿互斥重建。"],
+    ]),
+  };
+  const allClaims=jdMatchEvidence(matching);
+  const matchCtx=jdMatchContext({
+    id:"jm_bilingual",kind:"jd_match",ownerId:"synthetic",workspaceKey:"synthetic",objective:"Match MNC JD",
+    status:"ready",revision:1,createdAt:"now",updatedAt:"now",
+    matching,structuredJd:structureMatchJd(rawJd),evidence:allClaims,
+    runtimeBinding:{id:"synthetic",label:"synthetic",location:"local"},
+    budget:{maxModelCalls:4,maxToolCalls:8,maxActiveMs:30000},usage:{modelCalls:0,toolCalls:0,activeMs:0},events:[],
+  } as any,[]);
+  assert.equal(matchCtx.retrieval.version,"bilingual-tfidf-v3");
+  assert.equal(matchCtx.evidence[0]!.sourceId,"claim:c7");
 });

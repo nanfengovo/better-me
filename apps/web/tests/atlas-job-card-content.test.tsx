@@ -56,11 +56,11 @@ after(() => {
 test("English badges distinguish missing, conflicting and normalized amounts without changing source data", async () => {
   const { formatCardSalaryRMB, formatCardDistance, formatCardPublication } = await import("../src/components/atlas/card-badges");
   const { item } = await fixture();
-  const missing = { ...item, salary: undefined, salarySelection: undefined, salaryCandidates: [] };
+  const missing = { ...item, salary: undefined, salarySelection: undefined, salaryCandidates: [] } as unknown as typeof item;
   assert.equal(formatCardSalaryRMB(missing, "en").label, "Salary undisclosed");
   assert.equal(formatCardDistance({ ...item, distance: undefined }, false, "en").label, "Home not set");
   assert.equal(formatCardPublication(missing, [], undefined, "en").label, "Publication unknown");
-  const disclosed = { ...item, salary: { ...item.salary!, cnyAnnual: { min: 120000, max: 240000 } } };
+  const disclosed = { ...item, salary: { ...item.salary!, cnyAnnual: { currency: "CNY" as const, min: 120000, max: 240000 } } };
   const before = JSON.stringify(disclosed);
   assert.equal(formatCardSalaryRMB(disclosed, "en").label, "CNY 120,000–240,000/year");
   assert.equal(formatCardSalaryRMB(disclosed).label, "¥12–24万/年");
@@ -121,20 +121,20 @@ test("immutable item, data, anchor and publication changes remain visible while 
   let props: AtlasJobCardContentProps = await fixture();
   const card = await render(props);
   assert.equal(card.querySelector(".atlas-badge-distance"), null, "distance is hidden until a reference point is chosen");
-  assert.match(card.querySelector(".atlas-card-hint")!.textContent, /非已核验办公点/);
+  assert.match(card.querySelector(".atlas-card-hint")!.textContent ?? "", /非已核验办公点/);
   props = { ...props, hasAnchor: true };
   await render(props);
-  assert.match(card.querySelector(".atlas-badge-distance")!.textContent, /距家 待定位/);
+  assert.match(card.querySelector(".atlas-badge-distance")!.textContent ?? "", /距家 待定位/);
   props = { ...props, item: { ...props.item,
     job: { ...props.item.job, title: { ...props.item.job.title, value: "更新后的岗位" } },
     company: { ...props.item.company, names: ["更新后的公司"] },
     locations: props.item.locations.map(location => ({ ...location, streetAddress: "合成测试路 66 号" })),
-    salary: { ...props.item.salary!, cnyAnnual: { min: 860_000, max: 960_000 } },
+    salary: { ...props.item.salary!, cnyAnnual: { currency: "CNY" as const, min: 860_000, max: 960_000 } },
   } };
   await render(props);
   assert.equal(card.querySelector("strong")!.textContent, "更新后的岗位");
-  assert.match(card.querySelector(".atlas-company-line")!.textContent, /更新后的公司/);
-  assert.match(card.querySelector(".atlas-job-meta")!.textContent, /合成测试路 66 号/);
+  assert.match(card.querySelector(".atlas-company-line")!.textContent ?? "", /更新后的公司/);
+  assert.match(card.querySelector(".atlas-job-meta")!.textContent ?? "", /合成测试路 66 号/);
   assert.equal(card.querySelector(".atlas-job-salary")!.textContent, "¥86–96万/年");
   props = { ...props, data: { ...props.data!, observations: props.data!.observations.map(observation => ({ ...observation, sourcePublishedAt: "2025-01-12T00:00:00Z" })) } };
   await render(props);
@@ -142,9 +142,9 @@ test("immutable item, data, anchor and publication changes remain visible while 
   const present = createAtlasListingPresenter(props.data!);
   props = { ...props, presentListing: item => present(item).map(presentation => ({ ...presentation, publication: { ...presentation.publication, label: "已更新来源日期" } })), countryName: () => "更新后的国家名称" };
   await render(props);
-  assert.match(card.querySelector(".job-publication-badge")!.textContent, /已更新来源日期/);
+  assert.match(card.querySelector(".job-publication-badge")!.textContent ?? "", /已更新来源日期/);
   assert.equal(card.querySelector(".atlas-job-classification"), null, "classification belongs in the detail view");
-  assert.match(card.querySelector(".atlas-card-hint")!.textContent, /来源、精度及风险见详情/);
+  assert.match(card.querySelector(".atlas-card-hint")!.textContent ?? "", /来源、精度及风险见详情/);
 });
 
 test("foreign decision signal badges render with verbatim quote tooltips without recomputing on keyword changes", async () => {

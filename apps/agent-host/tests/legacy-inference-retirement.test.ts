@@ -16,7 +16,7 @@ import {BUILTIN_RUNTIME_DEFINITIONS} from "../src/runtime/registry.js";
 import {FixtureNativeProcess} from "./fixtures/native-process.js";
 import {AgentRunManager} from "../src/runs/run-manager.js";
 
-const runtime={kind:"model" as const,modelSettings:{provider:"ollama" as const,model:"synthetic-fixed",baseUrl:"http://127.0.0.1:1/v1"}},binding=careerRuntimeBinding(runtime);
+const runtime={kind:"model" as const,modelSettings:{provider:"ollama" as const,model:"synthetic-fixed",baseUrl:"http://127.0.0.1:1/v1",apiKey:"ollama-key"}},binding=careerRuntimeBinding(runtime);
 const retired=[
   ["/chat","free_chat_moved_to_tasks"],
   ["/chatgpt/response","chatgpt_response_moved_to_tasks"],
@@ -36,7 +36,7 @@ test("all seven retired execution routes reject before dispatch; auth, policy, l
   const server=createAgentServer({host:"127.0.0.1",port:0,authToken:"synthetic-retired-token",allowedOrigins:["http://fixture.invalid"],identityDirectory:path.join(directory,"identity"),runtimeDefinitions:BUILTIN_RUNTIME_DEFINITIONS.filter(item=>item.id==="codex").map(item=>({...item,command:process.execPath,fallbackCommands:[]})),nativeProcessRunner:new FixtureNativeProcess(),checkpointer:new MemorySaver() as never,
     careerTaskReasoner:async()=>async(prompt,_signal,phase)=>{modelCalls++;assert.equal(phase,"free_chat");assert.ok(prompt.includes(JSON.stringify(raw).slice(1,-1)),"full escaped source reaches the real task protocol");return JSON.stringify({kind:"reply",content:answer});}});
   await once(server,"listening");const address=server.address();assert.ok(address&&typeof address!=="string");const origin=`http://127.0.0.1:${address.port}`,originalFetch=globalThis.fetch;
-  t.mock.method(globalThis,"fetch",async(input,init)=>{if(!String(input).startsWith(origin+"/")){external++;throw Error("outside isolated Host");}return originalFetch(input,init);});
+  t.mock.method(globalThis,"fetch",async(input:Parameters<typeof fetch>[0],init?:Parameters<typeof fetch>[1])=>{if(!String(input).startsWith(origin+"/")){external++;throw Error("outside isolated Host");}return originalFetch(input,init);});
   const identity=await registerTestIdentity(origin,"synthetic-retired-token","synthetic-retirement","http://fixture.invalid");
   const request=(route:string,body?:unknown,method?:string)=>fetch(origin+"/api/v1/agent"+route,{method:method??(body===undefined?"GET":"POST"),headers:{...identity.headers,Authorization:"Bearer synthetic-retired-token",Origin:"http://fixture.invalid","Content-Type":"application/json"},...(body===undefined?{}:{body:JSON.stringify(body)})});
   try{

@@ -66,7 +66,7 @@ test("Natural Earth WGS84 fallback retains its original coordinates", async () =
   assert.deepEqual(feature.geometry, original.geometry);
 });
 
-test("remote DataV response is normalized before caching and does not refetch or reconvert", async (t) => {
+test("default lookup makes zero remote fetches and explicit remoteBoundaryBaseUrl normalizes before caching without refetching", async (t) => {
   const raw = asset("shanghai-districts.geojson").features[0]!;
   const expected = normalizeBoundaryGeometry({ geoJson: raw, coordinateSystem: "GCJ-02" }).geoJson;
   const requests: string[] = [];
@@ -75,9 +75,17 @@ test("remote DataV response is normalized before caching and does not refetch or
     return new Response(JSON.stringify({ type: "FeatureCollection", features: [raw] }), { status: 200 });
   });
   const selection = { provinceCode: "51", cityCode: "5101", districtCode: "510104" };
-  const first = await resolveAdminBoundaryHighlight(selection);
-  const cached = await resolveAdminBoundaryHighlight(selection);
-  assert.deepEqual(requests, ["https://geo.datav.aliyun.com/areas_v3/bound/510104.json"]);
+  const withoutOptIn = await resolveAdminBoundaryHighlight(selection);
+  assert.deepEqual(requests, []);
+  assert.equal(withoutOptIn?.level, "province");
+
+  const remoteOptions = {
+    remoteBoundaryBaseUrl: "https://boundaries.example.test/areas",
+    remoteCoordinateSystem: "GCJ-02" as const,
+  };
+  const first = await resolveAdminBoundaryHighlight(selection, "dark", undefined, remoteOptions);
+  const cached = await resolveAdminBoundaryHighlight(selection, "dark", undefined, remoteOptions);
+  assert.deepEqual(requests, ["https://boundaries.example.test/areas/510104.json"]);
   assert.equal(first?.geoJson.type, "FeatureCollection");
   assert.equal(cached?.geoJson.type, "FeatureCollection");
   if (first?.geoJson.type !== "FeatureCollection" || cached?.geoJson.type !== "FeatureCollection") return;

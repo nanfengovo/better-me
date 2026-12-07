@@ -47,6 +47,7 @@ test("bundled importer reads Chinese CMaps offline and routes mixed PDFs without
         output: { paths: id => pathToFileURL(require.resolve(id)).href } } },
   });
   const output = Array.isArray(built) ? built[0] : built;
+  assert.ok(output && "output" in output);
   const module = output.output.find(item => item.type === "chunk" && item.isEntry);
   assert.ok(module?.type === "chunk");
   const { extractTextFromFile } = await import("data:text/javascript;base64," + Buffer.from(module.code).toString("base64"));

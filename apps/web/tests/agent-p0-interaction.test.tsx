@@ -85,11 +85,14 @@ async function mount(children: React.ReactNode) {
 }
 
 const dummyResume: ProjectedResume = {
+  locale: "zh",
+  templateId: "zh-classic",
   profile: {
     displayName: "林明",
     headline: ".NET 8 & React 全栈工程师",
     education: "大专",
     location: "上海",
+    links: [],
     targetRoles: ["全栈工程师"],
     traits: ["工程化"],
   },
@@ -102,14 +105,11 @@ const dummyResume: ProjectedResume = {
       start: "2025.09",
       end: "2026.11",
       type: "work",
-      claims: [{ id: "claim-1", text: "负责 .NET 8 后端与 React 工作台开发" }],
+      claims: [{ id: "claim-1", kind: "responsibility", text: "负责 .NET 8 后端与 React 工作台开发", tags: [] }],
       techStack: [".NET 8", "React", "TypeScript"],
     },
   ],
   skills: [".NET 8", "React", "Vue3", "Docker"],
-  projects: [],
-  educations: [],
-  activities: [],
 };
 
 const dummyLlmConfig: LlmConfig = {
@@ -423,21 +423,21 @@ test("createResumeAgentContext projects PII-free career diagnostics, consent ban
     schemaVersion: 1 as const,
     updatedAt: "2026-11-27T09:00:00.000Z",
     profile: {
-      displayName: { zh: "测试人", en: "Secret Candidate" },
+      displayName: { zh: "合成候选人", en: "Synthetic Candidate" },
       headline: {
         zh: "全栈开发",
-        en: "3 year work experience | Position: C# | Salary: 20-28K | City: Shanghai",
+        en: "4 years experience | Full-Stack Engineer | Salary: 22-30K | City: Hangzhou",
       },
       avatarUrl: "data:image/png;base64,AAAA",
-      yearsOfExperience: 3,
-      location: { zh: "上海", en: "Shanghai" },
-      email: "secret@private-mail.invalid",
-      phone: "13912345678",
+      yearsOfExperience: 4,
+      location: { zh: "杭州", en: "Hangzhou" },
+      email: "synthetic@example.invalid",
+      phone: "13800000001",
       links: [{ label: "GitHub", url: "https://github.com/example/demo" }],
-      traits: ["Male | Age: 24 years old"],
-      targetRoles: [{ zh: "全栈", en: "Position: C#" }],
+      traits: ["Male | Age: 27 years old"],
+      targetRoles: [{ zh: "全栈开发", en: "Full-Stack Software Engineer" }],
       constraints: ["外企优先", "不出差"],
-      salaryRange: { minK: 20, maxK: 28, currency: "CNY" },
+      salaryRange: { minK: 22, maxK: 30, currency: "CNY" },
     },
     importSource: {
       fileName: "resume.pdf",
@@ -449,33 +449,33 @@ test("createResumeAgentContext projects PII-free career diagnostics, consent ban
       {
         id: "exp-now",
         type: "work" as const,
-        org: { zh: "新松", en: "Siasun" },
-        title: { zh: "全栈", en: "Full Stack Developer" },
-        start: "2025-09",
+        org: { zh: "星云科技", en: "Nebula Systems" },
+        title: { zh: "全栈工程师", en: "Full Stack Developer" },
+        start: "2024-07",
         end: null,
-        techStack: ["ASP.NET 8", "ABP vNext"],
+        techStack: ["TypeScript", "Node.js", "React"],
         claims: [
           {
             id: "c1",
             kind: "action",
-            text: { zh: "构建核心模块", en: "Built core modules with ASP.NET 8 and ABP vNext." },
-            tags: ["dotnet"],
+            text: { zh: "构建核心服务模块", en: "Built core service modules with TypeScript and React." },
+            tags: ["fullstack"],
           },
         ],
       },
       {
         id: "exp-short",
         type: "work" as const,
-        org: { zh: "大界", en: "Dajie Robotics" },
-        title: { zh: "开发", en: "C# Developer" },
-        start: "2025-05",
-        end: "2025-08",
-        techStack: ["C#"],
+        org: { zh: "启明智造", en: "Qiming Tech" },
+        title: { zh: "后端工程师", en: "Backend Developer" },
+        start: "2024-02",
+        end: "2024-05",
+        techStack: ["Go", "PostgreSQL"],
         claims: [
           {
             id: "c2",
             kind: "action",
-            text: { zh: "现场运维", en: "Handled on-site maintenance and WPF client safeguards." },
+            text: { zh: "现场运维", en: "Handled on-site maintenance and field support safeguards." },
             tags: ["onsite"],
           },
         ],
@@ -483,10 +483,10 @@ test("createResumeAgentContext projects PII-free career diagnostics, consent ban
       {
         id: "exp-edu",
         type: "education" as const,
-        org: { zh: "江苏电子信息职业学院", en: "Jiangsu Electronic Info College" },
-        title: { zh: "大专", en: "Vocation Education | Electronic Information Engineering" },
-        start: "2020-09",
-        end: "2023-06",
+        org: { zh: "示例理工学院", en: "Example Polytechnic College" },
+        title: { zh: "大专", en: "Associate Degree | Software Engineering" },
+        start: "2019-09",
+        end: "2022-06",
         techStack: [],
         claims: [],
       },
@@ -502,7 +502,7 @@ test("createResumeAgentContext projects PII-free career diagnostics, consent ban
     includedExperienceIds: [],
     claimSelection: "all" as const,
     includedClaimIds: [],
-    sectionOrder: ["summary", "experience", "education"] as const,
+    sectionOrder: ["summary", "experience", "education"] as ("summary" | "experience" | "education")[],
     profileVisibility: { photo: true, headline: true, education: true, location: true },
     layout: {},
     updatedAt: "2026-11-27T09:00:00.000Z",
@@ -513,18 +513,18 @@ test("createResumeAgentContext projects PII-free career diagnostics, consent ban
   const serialized = JSON.stringify(ctx);
 
   // Strict PII redaction invariant
-  assert.equal(serialized.includes("secret@private-mail.invalid"), false, "email must never leak into ResumeEditContext");
-  assert.equal(serialized.includes("13912345678"), false, "phone must never leak into ResumeEditContext");
-  assert.equal(serialized.includes("Secret Candidate"), false, "displayName must never leak into ResumeEditContext");
+  assert.equal(serialized.includes("synthetic@example.invalid"), false, "email must never leak into ResumeEditContext");
+  assert.equal(serialized.includes("13800000001"), false, "phone must never leak into ResumeEditContext");
+  assert.equal(serialized.includes("Synthetic Candidate"), false, "displayName must never leak into ResumeEditContext");
 
   // Rich diagnostic signal projection
   assert.equal(ctx.experiences.find((e) => e.id === "exp-short")?.tenureMonths, 4);
   assert.equal(ctx.diagnostics?.hasPhotoVisible, true);
   assert.equal(ctx.diagnostics?.sparseTrailingPageWarning, true);
-  assert.ok(ctx.diagnostics?.headerAntiPatterns.some((s) => s.includes("Salary: 20-28K")));
+  assert.ok(ctx.diagnostics?.headerAntiPatterns.some((s) => s.includes("Salary: 22-30K")));
   assert.ok(ctx.diagnostics?.timelineSignals.some((s) => s.includes("4 个月")));
   assert.ok(ctx.diagnostics?.onsiteStigmaSignals.some((s) => s.includes("on-site maintenance")));
-  assert.ok(ctx.diagnostics?.educationSignals.some((s) => s.includes("Vocation Education")));
+  assert.ok(ctx.diagnostics?.educationSignals.some((s) => s.includes("Associate Degree")));
 
   // Mount AgentWorkspace with resumeEditContext -> check consent banner + StrategyBriefingCanvas dual-pane auto-open
   replyQueue.push(() => ({
@@ -534,43 +534,43 @@ test("createResumeAgentContext projects PII-free career diagnostics, consent ban
     actions: [
       {
         type: "strategy_briefing",
-        title: "上海无差旅外企 90 天求职方案",
-        subtitle: "先锁死背调，再分三层突破",
-        executiveSummary: "围绕 .NET 8 + React 全栈定位，避开头部纯美资 ATS 卡点。",
+        title: "华东研发岗位 90 天求职方案",
+        subtitle: "先校准定位，再分三层推进",
+        executiveSummary: "围绕 TypeScript + React 全栈定位，分层次推进目标团队投递。",
         anchors: [
-          { label: "现实底线", value: "18K+", detail: "移除简历高标价" },
-          { label: "窗口期", value: "90 天", detail: "横跨圣诞与春节" },
+          { label: "现实底线", value: "22K+", detail: "移除简历高标价" },
+          { label: "窗口期", value: "90 天", detail: "按月复盘转化率" },
         ],
-        riskChecklist: ["离职证明只写协商一致解除劳动合同"],
+        riskChecklist: ["核对过往经历起止月份与在职证明一致"],
         bilingualScripts: [
           {
-            scenario: "新松协商解除口径",
+            scenario: "上一段经历离职口径",
             en: "Due to business unit restructuring, we reached a mutual separation agreement.",
             zh: "因业务线调整，双方友好协商一致解除。",
           },
         ],
         pathMatrix: [
           {
-            tier: "① 中小型欧美外企",
-            targetProfile: "上海 20-200 人研发团队",
-            salaryRange: "18-24K",
+            tier: "① 中小型产品研发团队",
+            targetProfile: "20-200 人研发中心",
+            salaryRange: "22-28K",
             workMode: "不出差 · 每周 1-2 天居家",
-            tactic: "技术官直接筛简历",
+            tactic: "技术负责人直接评估作品与简历",
           },
         ],
         resumeRefactor: [
           {
             section: "页眉",
-            issue: "含照片与 20-28K 标价",
+            issue: "含照片与 22-30K 标价",
             action: "删除照片与薪资，改标题为 Full-Stack Software Engineer",
           },
         ],
         phases: [
           {
             window: "第 1-2 周",
-            title: "止损与重构",
-            actions: "敲定离职证明并改出 2 页英文简历",
-            gate: "1 月 15 日无终面则启动 Vendor 保底",
+            title: "校准与重构",
+            actions: "完成双语简历重构与目标岗位分层",
+            gate: "第 6 周无终面则调整岗位池范围",
           },
         ],
       },
@@ -612,7 +612,7 @@ test("createResumeAgentContext projects PII-free career diagnostics, consent ban
   assert.ok(sentRequests[0]!.context?.resumeEditContext, "consented request must include enriched resumeEditContext");
   const canvas = fixture.querySelector('[data-testid="strategy-briefing-canvas"]');
   assert.ok(canvas, "StrategyBriefingCanvas must automatically open in the right split pane when strategy_briefing arrives");
-  assert.ok(canvas.textContent?.includes("上海无差旅外企 90 天求职方案"));
-  assert.ok(canvas.textContent?.includes("18K+"));
+  assert.ok(canvas.textContent?.includes("华东研发岗位 90 天求职方案"));
+  assert.ok(canvas.textContent?.includes("22K+"));
   assert.ok(canvas.textContent?.includes("Due to business unit restructuring"));
 });

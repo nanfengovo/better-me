@@ -227,8 +227,14 @@ test("OpportunitySourcePanel switches hiring systems via segmented control, vali
   assert.equal(host.querySelector(".opportunity-source-field-badge")?.textContent, "careers.tencent.com");
 });
 
+function readOpportunityStylesheet(url: URL): string {
+  return readFileSync(url, "utf8").replace(/@import\s+["'](.+?)["'];/g, (_match, imported: string) =>
+    imported.startsWith("./Opportunity") ? readOpportunityStylesheet(new URL(imported, url)) : _match,
+  );
+}
+
 test("OpportunitySourcePanel CSS preserves 120Hz scroll-perf invariants (no backdrop-filter, no transition: all, opaque list backing)", () => {
-  const css = readFileSync(new URL("../src/components/opportunities.css", import.meta.url), "utf8");
+  const css = readOpportunityStylesheet(new URL("../src/components/opportunities.css", import.meta.url));
   const start = css.indexOf("/* ── 7. Public Career Source Panel");
   const end = css.indexOf("/* Follow-up Queue */", start);
   assert.ok(start >= 0 && end > start);

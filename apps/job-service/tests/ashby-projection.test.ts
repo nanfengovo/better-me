@@ -27,9 +27,8 @@ function context(key?: string): TrustedToolContext {
   return { requestId: randomUUID(), actorScope: "local-owner", allowedEffects: ["read-index", "external-read", "local-write"],
     signal: new AbortController().signal, budget: { requests: 10, bytes: 1_000_000, timeoutMs: 5000 }, ...(key ? { idempotencyKey: key } : {}) };
 }
-function value<T>(result: ToolResult<unknown>): T {
+function value<T = any>(result: ToolResult<any>): T {
   assert.equal(result.ok, true, JSON.stringify(result));
-  if (!result.ok) throw new Error(result.error.code);
   return result.value as T;
 }
 function posting() {

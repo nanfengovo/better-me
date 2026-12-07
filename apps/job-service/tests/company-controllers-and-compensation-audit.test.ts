@@ -7,7 +7,6 @@ import {
   type SourceDefinition,
   type CompanyControllerOverrideProposal,
   type CompensationAuditProposal,
-  type TrustedToolContext,
   type CompensationAuditPreview,
 } from "@better-me/opportunities";
 import type { SourceJobRecord } from "@better-me/source-adapters";
@@ -22,7 +21,7 @@ const opts = (idempotencyKey: string, expectedRevision: number, actorScope = "ow
   idempotencyKey,
   expectedRevision,
 });
-const code = (value: string) => (error: unknown) =>
+const _code = (value: string) => (error: unknown) =>
   error instanceof RepositoryError && error.code === value;
 
 const source: SourceDefinition = {
@@ -304,7 +303,7 @@ test("application registry exposes compensation and company controller tools", a
       const observation = data.observations[0]!;
 
       // Execute preview via tool registry
-      const preview = await app.registry.execute(
+      const preview = await app.registry.execute<any>(
         "compensations.preview-audit",
         {
           jobId: job.id,
