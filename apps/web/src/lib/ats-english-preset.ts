@@ -1,4 +1,5 @@
 import type { Locale, ResumeView } from "@better-me/core";
+import { currentPrincipal, privateStorage } from "./identity";
 
 export interface AtsEnglishPresetSnapshot {
   locale: Locale;
@@ -16,10 +17,14 @@ export interface AtsEnglishPresetStore {
 
 const PRESET_RESTORE_STORAGE_KEY = "betterme.ats-en-preset-restore.v1";
 
+function scopedMemoryKey(viewId: string): string {
+  return `${currentPrincipal()?.id ?? "__anon__"}::${viewId}`;
+}
+
 function readStorageSnapshots(): Record<string, AtsEnglishPresetSnapshot> {
   try {
     if (typeof localStorage === "undefined") return {};
-    const raw = localStorage.getItem(PRESET_RESTORE_STORAGE_KEY);
+    const raw = privateStorage.getItem(PRESET_RESTORE_STORAGE_KEY);
     if (!raw) return {};
     const parsed: unknown = JSON.parse(raw);
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
@@ -33,8 +38,8 @@ function writeStorageSnapshots(snapshots: Record<string, AtsEnglishPresetSnapsho
   try {
     if (typeof localStorage === "undefined") return;
     const keys = Object.keys(snapshots);
-    if (keys.length === 0) localStorage.removeItem(PRESET_RESTORE_STORAGE_KEY);
-    else localStorage.setItem(PRESET_RESTORE_STORAGE_KEY, JSON.stringify(snapshots));
+    if (keys.length === 0) privateStorage.removeItem(PRESET_RESTORE_STORAGE_KEY);
+    else privateStorage.setItem(PRESET_RESTORE_STORAGE_KEY, JSON.stringify(snapshots));
   } catch {
     /* Storage failure must never block view updates. */
   }
@@ -57,23 +62,33 @@ const memorySnapshots = new Map<string, AtsEnglishPresetSnapshot>();
 
 export const defaultAtsEnglishPresetStore: AtsEnglishPresetStore = {
   get(viewId) {
-    const cached = memorySnapshots.get(viewId);
+    const memKey = scopedMemoryKey(viewId);
+    const cached = memorySnapshots.get(memKey);
     if (cached) return cached;
     const stored = readStorageSnapshots()[viewId];
     if (stored && (stored.locale === "zh" || stored.locale === "en") && typeof stored.templateId === "string") {
-      memorySnapshots.set(viewId, stored);
+      if (memorySnapshots.size >= 128) {
+        const oldest = memorySnapshots.keys().next().value;
+        if (oldest !== undefined) memorySnapshots.delete(oldest);
+      }
+      memorySnapshots.set(memKey, stored);
       return stored;
     }
     return undefined;
   },
   set(viewId, snapshot) {
-    memorySnapshots.set(viewId, snapshot);
+    const memKey = scopedMemoryKey(viewId);
+    if (memorySnapshots.size >= 128 && !memorySnapshots.has(memKey)) {
+      const oldest = memorySnapshots.keys().next().value;
+      if (oldest !== undefined) memorySnapshots.delete(oldest);
+    }
+    memorySnapshots.set(memKey, snapshot);
     const all = readStorageSnapshots();
     all[viewId] = snapshot;
     writeStorageSnapshots(all);
   },
   delete(viewId) {
-    memorySnapshots.delete(viewId);
+    memorySnapshots.delete(scopedMemoryKey(viewId));
     const all = readStorageSnapshots();
     if (Object.hasOwn(all, viewId)) {
       delete all[viewId];

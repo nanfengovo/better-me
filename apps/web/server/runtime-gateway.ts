@@ -562,15 +562,22 @@ export function createRuntimeGateway(options: GatewayOptions) {
       if (sessionGatedMode) {
         const session = await checkGatewaySession(req.headers.cookie);
         if (!session) return sendRuntimeJson(res, 401, { error: "identity_required" });
-        // Global egress/API-key mutations require owner/admin privilege in docker/OIDC/public mode.
-        if (req.method === "PUT" && (url.pathname === "/api/network/settings" || url.pathname === "/api/network/amap-key") && !session.isAdmin) {
+        // Global egress/API-key mutations and proxy probing/detection require admin privilege in docker/OIDC/public mode.
+        const isAdminOnlyNetworkRoute =
+          (req.method === "PUT" && (url.pathname === "/api/network/settings" || url.pathname === "/api/network/amap-key"))
+          || (req.method === "POST" && url.pathname === "/api/network/test")
+          || (req.method === "GET" && url.pathname === "/api/network/detect");
+        if (isAdminOnlyNetworkRoute && !session.isAdmin) {
           return sendRuntimeJson(res, 403, { error: "admin_required" });
         }
+        req.headers["x-betterme-owner"] = session.principal.id;
       }
       let handled = true;
       await networkMiddleware(req, res, () => { handled = false; });
       if (handled) return;
-      const locationResponse = await handleLocalLocationRoute(url.pathname, url.searchParams, req.method);
+      const locationResponse = await handleLocalLocationRoute(url.pathname, url.searchParams, req.method, {
+        ownerId: typeof req.headers["x-betterme-owner"] === "string" ? req.headers["x-betterme-owner"] : undefined,
+      });
       if (locationResponse) {
         return sendRuntimeJson(res, locationResponse.status, locationResponse.body);
       }
@@ -598,13 +605,24 @@ export function createRuntimeGateway(options: GatewayOptions) {
       }
       if (sessionGatedMode) {
         if (oidcCallback || (agent && isPublicIdentityBootstrap(req.method, url.pathname))) {
-          return proxy(req, res, options.agentEndpoint, agentOrigin, options.agentToken, expectedAgentAuth, options.ollamaEndpoint, true);
+          const existingSession = req.headers.cookie ? await checkGatewaySession(req.headers.cookie) : null;
+          return proxy(
+            req,
+            res,
+            options.agentEndpoint,
+            agentOrigin,
+            options.agentToken,
+            expectedAgentAuth,
+            options.ollamaEndpoint,
+            true,
+            existingSession ? existingSession.principal.id : "",
+          );
         }
         const session = await checkGatewaySession(req.headers.cookie);
         if (session) {
-          // Validated session cookie: inject internal Bearer token server-side so raw tokens never touch the browser.
-          // For job-service routes (!agent), unconditionally overwrite X-BetterMe-Owner with the validated session principal ID
-          // to prevent owner spoofing and prevent omitting the header from colliding in "local".
+          // Validated session cookie: inject internal Bearer token server-side so raw tokens never touch the browser,
+          // and unconditionally bind X-BetterMe-Owner to session.principal.id across BOTH agent-host and job-service
+          // to eliminate multi-tenant header spoofing.
           return proxy(
             req,
             res,
@@ -614,7 +632,7 @@ export function createRuntimeGateway(options: GatewayOptions) {
             agent ? expectedAgentAuth : expectedJobAuth,
             agent ? options.ollamaEndpoint : undefined,
             true,
-            agent ? undefined : session.principal.id,
+            session.principal.id,
           );
         }
         // Only allow explicit internal Bearer auth for non-OIDC loopback health/service calls; reject all unauthenticated requests.
@@ -628,7 +646,12 @@ export function createRuntimeGateway(options: GatewayOptions) {
     }
     if (url.pathname.startsWith("/api/") || url.pathname === "/api") return sendRuntimeJson(res, 501, { error: "host_browser_required", message: "此操作需要宿主机可交互的招聘浏览器。请使用本机 pnpm dev，或粘贴岗位原文；容器不会接管你的个人浏览器。" });
     if (!["GET", "HEAD"].includes(req.method ?? "")) return sendRuntimeJson(res, 405, { error: "method_not_allowed" });
-    const pathname = decodeURIComponent(url.pathname);
+    let pathname: string;
+    try {
+      pathname = decodeURIComponent(url.pathname);
+    } catch {
+      return sendRuntimeJson(res, 400, { error: "invalid_path" });
+    }
     if (pathname.split("/").some(part => part.startsWith("."))) return sendRuntimeJson(res, 404, { error: "not_found" });
     const isImmutableAsset = HASHED_ASSET_RE.test(pathname);
     const cachedAsset = isImmutableAsset ? immutableAssetCache.get(pathname) : undefined;

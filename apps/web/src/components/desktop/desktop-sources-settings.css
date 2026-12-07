@@ -180,6 +180,33 @@
   gap: 6px;
 }
 
+@container desktop-content (max-width: 560px) {
+  .sources-card {
+    padding: 12px;
+  }
+  .sources-form-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .sources-form-grid .sources-span-2 {
+    grid-column: span 1;
+  }
+  .sources-form-grid input,
+  .sources-form-grid select {
+    width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+  }
+  .sources-form-footer button {
+    width: 100%;
+    justify-content: center;
+  }
+  .sources-item-actions {
+    width: 100%;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+}
+
 @media (max-width: 560px) {
   .sources-card {
     padding: 12px;

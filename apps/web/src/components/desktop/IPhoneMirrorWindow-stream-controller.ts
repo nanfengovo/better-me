@@ -1,0 +1,584 @@
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type Dispatch,
+  type MutableRefObject,
+  type RefObject,
+  type SetStateAction,
+} from "react";
+import { subscribeIdentityChange } from "../../lib/identity";
+import {
+  PhoneMirrorWsSession,
+  createFallbackMirrorStatus,
+  getDesktopIphoneMirrorApi,
+  hideNativeMirrorWindow,
+  launchHostDeviceMirrorApp,
+  requestDeviceMirrorStreamTicket,
+  resolveMirrorWebSocketUrl,
+  showNativeMirrorWindow,
+  type MirrorConnectionKind,
+  type MirrorCropMode,
+  type MirrorDeviceType,
+  type MirrorStreamMetaMessage,
+  type UnifiedMirrorEnvironmentStatus,
+} from "../../services/iphone-mirror-client";
+import { PhoneStreamDecoder, isWebCodecsSupported } from "../../services/phone-stream-decoder";
+import { dispatchGlassToast } from "./DesktopToastStack";
+import { useMirrorDeviceConnectors } from "./IPhoneMirrorWindow-device-connectors";
+import {
+  computeMirrorScreenAnchor,
+  isMirrorDocumentVisible,
+  readStoredPreferredDevice,
+  readStoredScalePreset,
+  readStoredSingleWindowMode,
+  stopMediaStream,
+  writeStoredPreferredDevice,
+  type LiveTransport,
+  type MirrorScalePreset,
+  type MirrorScreenAnchor,
+  type StandbyTab,
+  type ViewportScreenOffset,
+} from "./IPhoneMirrorWindow-geometry-storage";
+
+export function useMirrorStreamController({
+  open,
+  windowRef,
+  videoRef,
+  remoteControlActive,
+  onSetRemoteControl,
+  onToggleRemoteControl,
+  clearTopBarHoverTimer,
+  setTopBarRevealed,
+  setCollectorOpen,
+  resetRemotePointerState,
+  composingRef,
+  viewportScreenOffsetRef,
+  t,
+}: {
+  open: boolean;
+  windowRef: RefObject<HTMLDivElement | null>;
+  videoRef: RefObject<HTMLVideoElement | null>;
+  remoteControlActive?: boolean;
+  onSetRemoteControl?: (active: boolean) => void;
+  onToggleRemoteControl?: () => void;
+  clearTopBarHoverTimer: () => void;
+  setTopBarRevealed: Dispatch<SetStateAction<boolean>>;
+  setCollectorOpen: Dispatch<SetStateAction<boolean>>;
+  resetRemotePointerState: () => void;
+  composingRef: MutableRefObject<boolean>;
+  viewportScreenOffsetRef: MutableRefObject<ViewportScreenOffset | null>;
+  t: (zh: string, en: string) => string;
+}) {
+  const [scalePreset, setScalePreset] = useState<MirrorScalePreset>(() => readStoredScalePreset());
+  const [singleWindowMode, setSingleWindowMode] = useState<boolean>(() => readStoredSingleWindowMode());
+  const [internalRemote, setInternalRemote] = useState(false);
+  const [statusPill, setStatusPill] = useState<string | null>(null);
+
+  const [standbyTab, setStandbyTab] = useState<StandbyTab>(() =>
+    readStoredPreferredDevice() === "android-scrcpy" ? "android" : "ios",
+  );
+  const [envStatus, setEnvStatus] = useState<UnifiedMirrorEnvironmentStatus>(() => createFallbackMirrorStatus());
+  const [connectingTarget, setConnectingTarget] = useState<string | null>(null);
+  const [inlineNotice, setInlineNotice] = useState<string | null>(null);
+  const [accessibilityPromptNeeded, setAccessibilityPromptNeeded] = useState(false);
+  const [screenRecPromptNeeded, setScreenRecPromptNeeded] = useState(false);
+
+  const [liveTransport, setLiveTransport] = useState<LiveTransport>("none");
+  const [connectionKind, setConnectionKind] = useState<MirrorConnectionKind>("ws-ios");
+  const [wsPhase, setWsPhase] = useState<"idle" | "connecting" | "streaming" | "reconnecting">("idle");
+  const [streamMeta, setStreamMeta] = useState<MirrorStreamMetaMessage | null>(null);
+  const [hasDecodedFrame, setHasDecodedFrame] = useState(false);
+  const [frameDims, setFrameDims] = useState<{ width: number; height: number }>({ width: 0, height: 0 });
+  const [activeStream, setActiveStream] = useState<MediaStream | null>(null);
+  const [cropMode, setCropMode] = useState<MirrorCropMode>("fit");
+  const [videoDims, setVideoDims] = useState<{ width: number; height: number }>({ width: 0, height: 0 });
+
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const activeStreamRef = useRef<MediaStream | null>(null);
+  const wsSessionRef = useRef<PhoneMirrorWsSession | null>(null);
+  const decoderRef = useRef<PhoneStreamDecoder | null>(null);
+  const nativeMirrorHiddenRef = useRef(false);
+  const connectAttemptIdRef = useRef(0);
+  const mountedRef = useRef(true);
+  const openRef = useRef(open);
+  openRef.current = open;
+  const userDisconnectedRef = useRef(false);
+  const autoConnectAttemptedRef = useRef(false);
+  const pillTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const anchorSyncRafRef = useRef<number>(0);
+  const singleWindowModeRef = useRef(singleWindowMode);
+  singleWindowModeRef.current = singleWindowMode;
+  const lastSyncedAnchorRef = useRef<MirrorScreenAnchor | null>(null);
+
+  const isWsLive = liveTransport === "ws";
+  const isWsLiveRef = useRef(isWsLive);
+  isWsLiveRef.current = isWsLive;
+  const connectionKindRef = useRef(connectionKind);
+  connectionKindRef.current = connectionKind;
+
+  const releaseCanvasMemory = useCallback(() => {
+    if (canvasRef.current) {
+      canvasRef.current.width = 0;
+      canvasRef.current.height = 0;
+    }
+  }, []);
+
+  const restoreHiddenNativeMirrorWindow = useCallback(() => {
+    if (!nativeMirrorHiddenRef.current) return;
+    nativeMirrorHiddenRef.current = false;
+    void showNativeMirrorWindow().catch(() => {});
+  }, []);
+
+  const commitRemoteState = useCallback(
+    (next: boolean) => {
+      if (onSetRemoteControl) onSetRemoteControl(next);
+      else if (onToggleRemoteControl && next !== (remoteControlActive ?? internalRemote)) onToggleRemoteControl();
+      setInternalRemote(next);
+    },
+    [internalRemote, onSetRemoteControl, onToggleRemoteControl, remoteControlActive],
+  );
+
+  const pulseStatus = useCallback((label: string) => {
+    setStatusPill(label);
+    clearTimeout(pillTimerRef.current);
+    pillTimerRef.current = setTimeout(() => setStatusPill(null), 1900);
+  }, []);
+
+  const handleCanvasRef = useCallback((el: HTMLCanvasElement | null) => {
+    canvasRef.current = el;
+    decoderRef.current?.attachCanvas(el);
+  }, []);
+
+  const scheduleAnchorSync = useCallback(() => {
+    if (anchorSyncRafRef.current) cancelAnimationFrame(anchorSyncRafRef.current);
+    anchorSyncRafRef.current = requestAnimationFrame(() => {
+      anchorSyncRafRef.current = 0;
+      if (!mountedRef.current || !openRef.current || !singleWindowModeRef.current) return;
+      if (!isWsLiveRef.current || connectionKindRef.current !== "ws-ios") return;
+      if (!isMirrorDocumentVisible()) return;
+      const session = wsSessionRef.current;
+      if (!session) return;
+      const anchor = computeMirrorScreenAnchor(windowRef.current, viewportScreenOffsetRef.current);
+      if (anchor) {
+        lastSyncedAnchorRef.current = anchor;
+        session.send({ type: "syncAnchor", ...anchor });
+      }
+    });
+  }, [viewportScreenOffsetRef, windowRef]);
+
+  const teardownAll = useCallback(
+    (options: { notifyEndedToast?: boolean; userInitiated?: boolean; keepNotice?: boolean } = {}) => {
+      const { notifyEndedToast = false, userInitiated = false, keepNotice = false } = options;
+      connectAttemptIdRef.current += 1;
+      if (userInitiated) userDisconnectedRef.current = true;
+
+      wsSessionRef.current?.close();
+      wsSessionRef.current = null;
+      decoderRef.current?.destroy();
+      decoderRef.current = null;
+      releaseCanvasMemory();
+      restoreHiddenNativeMirrorWindow();
+
+      const currentMedia = activeStreamRef.current;
+      activeStreamRef.current = null;
+      stopMediaStream(currentMedia);
+
+      setLiveTransport("none");
+      setActiveStream(null);
+      setWsPhase("idle");
+      setStreamMeta(null);
+      setHasDecodedFrame(false);
+      setFrameDims({ width: 0, height: 0 });
+      setVideoDims({ width: 0, height: 0 });
+      setConnectingTarget(null);
+      clearTopBarHoverTimer();
+      setTopBarRevealed(false);
+      setCollectorOpen(false);
+      if (!keepNotice) setInlineNotice(null);
+      setAccessibilityPromptNeeded(false);
+      setScreenRecPromptNeeded(false);
+
+      resetRemotePointerState();
+      lastSyncedAnchorRef.current = null;
+      composingRef.current = false;
+      if (anchorSyncRafRef.current) {
+        cancelAnimationFrame(anchorSyncRafRef.current);
+        anchorSyncRafRef.current = 0;
+      }
+
+      const bridge = getDesktopIphoneMirrorApi();
+      bridge?.disarmCapture();
+      if (bridge && (remoteControlActive ?? internalRemote)) void bridge.setRemoteControl(false).catch(() => {});
+      if (remoteControlActive ?? internalRemote) commitRemoteState(false);
+
+      if (notifyEndedToast) {
+        pulseStatus(t("镜像已断开", "Disconnected"));
+        dispatchGlassToast({
+          id: "iphone-mirror-disconnected",
+          title: t("手机镜像已断开", "Phone Mirror Disconnected"),
+          body: t("实时视频流已结束，可随时一键重新连接。", "Live video stream ended. Reconnect anytime."),
+          tone: "amber",
+        });
+      }
+    },
+    [
+      clearTopBarHoverTimer,
+      commitRemoteState,
+      composingRef,
+      internalRemote,
+      pulseStatus,
+      releaseCanvasMemory,
+      remoteControlActive,
+      resetRemotePointerState,
+      restoreHiddenNativeMirrorWindow,
+      setCollectorOpen,
+      setTopBarRevealed,
+      t,
+    ],
+  );
+
+  const teardownAllRef = useRef(teardownAll);
+  teardownAllRef.current = teardownAll;
+
+  useEffect(() => {
+    return subscribeIdentityChange(() => {
+      autoConnectAttemptedRef.current = false;
+      userDisconnectedRef.current = false;
+      teardownAllRef.current({ notifyEndedToast: false });
+      const nextScale = readStoredScalePreset();
+      const nextSingle = readStoredSingleWindowMode();
+      singleWindowModeRef.current = nextSingle;
+      setScalePreset(nextScale);
+      setSingleWindowMode(nextSingle);
+      setStandbyTab(readStoredPreferredDevice() === "android-scrcpy" ? "android" : "ios");
+    });
+  }, []);
+
+  const connectWebSocketStream = useCallback(
+    async (
+      deviceType: MirrorDeviceType,
+      options?: { serial?: string; autoLaunchIos?: boolean; silentAuto?: boolean },
+    ) => {
+      const attemptId = ++connectAttemptIdRef.current;
+      userDisconnectedRef.current = false;
+      setInlineNotice(null);
+      setAccessibilityPromptNeeded(false);
+      setScreenRecPromptNeeded(false);
+      setConnectingTarget(options?.serial ?? deviceType);
+
+      if (!isWebCodecsSupported()) {
+        setConnectingTarget(null);
+        if (!options?.silentAuto) {
+          setInlineNotice(
+            t(
+              "当前浏览器不支持 WebCodecs 硬件解码，请点击下方「浏览器选窗兜底」。",
+              "WebCodecs VideoDecoder is unavailable in this browser. Use browser window picker fallback.",
+            ),
+          );
+        }
+        return false;
+      }
+
+      wsSessionRef.current?.close();
+      wsSessionRef.current = null;
+      decoderRef.current?.destroy();
+      decoderRef.current = null;
+      restoreHiddenNativeMirrorWindow();
+      stopMediaStream(activeStreamRef.current);
+      activeStreamRef.current = null;
+      setActiveStream(null);
+
+      let createdDecoder: PhoneStreamDecoder | null = null;
+      try {
+        if (deviceType === "ios-continuity" && options?.autoLaunchIos) {
+          const bridge = getDesktopIphoneMirrorApi();
+          if (bridge) {
+            const launched = await bridge.launchMirroringApp("iphone-mirroring");
+            if (!mountedRef.current || !openRef.current || attemptId !== connectAttemptIdRef.current) return false;
+            if (!launched.ok && launched.error) throw new Error(launched.error);
+          } else {
+            const launched = await launchHostDeviceMirrorApp("iphone-mirroring");
+            if (!mountedRef.current || !openRef.current || attemptId !== connectAttemptIdRef.current) return false;
+            if (launched.status) setEnvStatus((prev) => ({ ...prev, ...launched.status, hostReachable: true }));
+            if (!launched.ok && launched.error) throw new Error(launched.error);
+          }
+        }
+
+        const ticket = await requestDeviceMirrorStreamTicket({
+          deviceType,
+          serial: options?.serial,
+          maxDim: deviceType === "ios-continuity" ? 2160 : 1280,
+          fps: 60,
+        });
+        if (!mountedRef.current || !openRef.current || attemptId !== connectAttemptIdRef.current) return false;
+
+        const wsUrl = resolveMirrorWebSocketUrl(ticket);
+        const decoder = new PhoneStreamDecoder({
+          canvas: canvasRef.current,
+          onFrameDimensions: (dims) => {
+            if (attemptId === connectAttemptIdRef.current) setFrameDims(dims);
+          },
+          onFirstFrame: (dims) => {
+            if (attemptId !== connectAttemptIdRef.current) return;
+            setHasDecodedFrame(true);
+            setFrameDims(dims);
+            setWsPhase("streaming");
+          },
+          onError: (err) => {
+            if (attemptId === connectAttemptIdRef.current) {
+              pulseStatus(err.message || t("视频解码异常，等待关键帧恢复", "Decoder resyncing…"));
+            }
+          },
+        });
+        createdDecoder = decoder;
+        decoderRef.current = decoder;
+
+        setConnectionKind(deviceType === "android-scrcpy" ? "ws-android" : "ws-ios");
+        connectionKindRef.current = deviceType === "android-scrcpy" ? "ws-android" : "ws-ios";
+        setLiveTransport("ws");
+        isWsLiveRef.current = true;
+        setWsPhase("connecting");
+        setHasDecodedFrame(false);
+        setStreamMeta(null);
+        writeStoredPreferredDevice(deviceType);
+
+        let receivedAnyFrameOrMeta = false;
+        let singleWindowSyncedOnConnect = false;
+        lastSyncedAnchorRef.current = null;
+
+        const applyIosSingleWindowOnConnect = () => {
+          if (deviceType !== "ios-continuity") return;
+          const activeWs = wsSessionRef.current;
+          if (!activeWs) return;
+          if (!singleWindowSyncedOnConnect) {
+            singleWindowSyncedOnConnect = true;
+            if (singleWindowModeRef.current) {
+              activeWs.send({ type: "setSingleWindow", enabled: true });
+              if (isMirrorDocumentVisible()) {
+                const anchor = computeMirrorScreenAnchor(windowRef.current, viewportScreenOffsetRef.current);
+                nativeMirrorHiddenRef.current = true;
+                if (anchor) {
+                  lastSyncedAnchorRef.current = anchor;
+                  activeWs.send({ type: "syncAnchor", ...anchor });
+                  void hideNativeMirrorWindow({ parkX: anchor.screenX, parkY: anchor.screenY });
+                } else {
+                  void hideNativeMirrorWindow();
+                  scheduleAnchorSync();
+                }
+              }
+            } else {
+              activeWs.send({ type: "setSingleWindow", enabled: false });
+            }
+          } else if (singleWindowModeRef.current && isMirrorDocumentVisible()) {
+            scheduleAnchorSync();
+          }
+        };
+
+        const session = new PhoneMirrorWsSession(wsUrl, {
+          onOpen: () => { if (attemptId === connectAttemptIdRef.current) setConnectingTarget(null); },
+          onMeta: (meta) => {
+            if (attemptId !== connectAttemptIdRef.current) return;
+            receivedAnyFrameOrMeta = true;
+            setStreamMeta(meta);
+            if (meta.width > 0 && meta.height > 0) setFrameDims({ width: meta.width, height: meta.height });
+            setWsPhase("streaming");
+            commitRemoteState(Boolean(meta.remoteControlSupported));
+            if (meta.permissions?.accessibility === "denied") setAccessibilityPromptNeeded(true);
+            if (meta.permissions?.screenRecording === "denied") setScreenRecPromptNeeded(true);
+            applyIosSingleWindowOnConnect();
+          },
+          onStatus: (statusMsg) => {
+            if (attemptId !== connectAttemptIdRef.current) return;
+            if (statusMsg.state === "streaming") {
+              receivedAnyFrameOrMeta = true;
+              setWsPhase("streaming");
+              setInlineNotice(null);
+              applyIosSingleWindowOnConnect();
+            } else if (statusMsg.state === "reconnecting") {
+              setWsPhase("reconnecting");
+              pulseStatus(statusMsg.message || t("正在重连真机画面…", "Reconnecting stream…"));
+            } else if (statusMsg.state === "error") {
+              if (statusMsg.errorCode === "accessibility_denied") {
+                setAccessibilityPromptNeeded(true);
+                pulseStatus(t("请先授权辅助功能", "Grant Accessibility"));
+                return;
+              }
+              if (statusMsg.errorCode === "screen_recording_denied") setScreenRecPromptNeeded(true);
+              setInlineNotice(statusMsg.message || t("实时镜像引擎返回错误，请重试。", "Mirror stream reported an error."));
+              if (!receivedAnyFrameOrMeta) teardownAllRef.current({ notifyEndedToast: false, keepNotice: true });
+            } else if (statusMsg.state === "ended") {
+              teardownAllRef.current({ notifyEndedToast: receivedAnyFrameOrMeta });
+            }
+          },
+          onControlAck: (ack) => {
+            if (attemptId !== connectAttemptIdRef.current || ack.ok) return;
+            if (ack.error === "accessibility_denied") {
+              setAccessibilityPromptNeeded(true);
+              pulseStatus(t("请先授权辅助功能", "Grant Accessibility"));
+            } else if (ack.error) {
+              pulseStatus(ack.error);
+            }
+          },
+          onBinaryFrame: (buffer) => {
+            if (attemptId !== connectAttemptIdRef.current) return;
+            receivedAnyFrameOrMeta = true;
+            if (canvasRef.current) decoder.attachCanvas(canvasRef.current);
+            decoder.feedBinaryPacket(buffer);
+          },
+          onError: (err) => { if (attemptId === connectAttemptIdRef.current) setInlineNotice(err.message); },
+          onClose: (closeEvt) => {
+            if (attemptId !== connectAttemptIdRef.current) return;
+            if (closeEvt.reason && !receivedAnyFrameOrMeta) {
+              setInlineNotice(closeEvt.reason);
+              teardownAllRef.current({ notifyEndedToast: false, keepNotice: true });
+            } else {
+              teardownAllRef.current({ notifyEndedToast: receivedAnyFrameOrMeta });
+            }
+          },
+        });
+
+        wsSessionRef.current = session;
+        return true;
+      } catch (err: unknown) {
+        createdDecoder?.destroy();
+        if (attemptId !== connectAttemptIdRef.current) return false;
+        wsSessionRef.current?.close();
+        wsSessionRef.current = null;
+        if (decoderRef.current && decoderRef.current !== createdDecoder) {
+          decoderRef.current.destroy();
+        }
+        decoderRef.current = null;
+        releaseCanvasMemory();
+        restoreHiddenNativeMirrorWindow();
+        isWsLiveRef.current = false;
+        setConnectingTarget(null);
+        setLiveTransport("none");
+        setWsPhase("idle");
+        if (!options?.silentAuto) {
+          const msg = err instanceof Error ? err.message : String(err ?? "");
+          setInlineNotice(msg || t("无法建立 60fps 镜像通道，请重试。", "Could not start 60fps mirror stream."));
+        }
+        return false;
+      }
+    },
+    [
+      commitRemoteState,
+      pulseStatus,
+      releaseCanvasMemory,
+      restoreHiddenNativeMirrorWindow,
+      scheduleAnchorSync,
+      t,
+      viewportScreenOffsetRef,
+      windowRef,
+    ],
+  );
+
+  const connectWebSocketStreamRef = useRef(connectWebSocketStream);
+  connectWebSocketStreamRef.current = connectWebSocketStream;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      connectAttemptIdRef.current += 1;
+      clearTimeout(pillTimerRef.current);
+      if (anchorSyncRafRef.current) cancelAnimationFrame(anchorSyncRafRef.current);
+      wsSessionRef.current?.close();
+      wsSessionRef.current = null;
+      decoderRef.current?.destroy();
+      decoderRef.current = null;
+      releaseCanvasMemory();
+      restoreHiddenNativeMirrorWindow();
+      const current = activeStreamRef.current;
+      activeStreamRef.current = null;
+      stopMediaStream(current);
+      const bridge = getDesktopIphoneMirrorApi();
+      bridge?.disarmCapture();
+      void bridge?.setRemoteControl(false).catch(() => {});
+    };
+  }, [releaseCanvasMemory, restoreHiddenNativeMirrorWindow]);
+
+  const connectors = useMirrorDeviceConnectors({
+    open,
+    windowRef,
+    videoRef,
+    envStatus,
+    setEnvStatus,
+    setStandbyTab,
+    setInlineNotice,
+    setConnectingTarget,
+    setAccessibilityPromptNeeded,
+    setScreenRecPromptNeeded,
+    setConnectionKind,
+    setCropMode,
+    setLiveTransport,
+    activeStream,
+    setActiveStream,
+    activeStreamRef,
+    wsSessionRef,
+    decoderRef,
+    nativeMirrorHiddenRef,
+    connectAttemptIdRef,
+    mountedRef,
+    openRef,
+    userDisconnectedRef,
+    autoConnectAttemptedRef,
+    singleWindowMode,
+    setSingleWindowMode,
+    singleWindowModeRef,
+    setScalePreset,
+    isWsLive,
+    connectionKind,
+    viewportScreenOffsetRef,
+    lastSyncedAnchorRef,
+    connectWebSocketStreamRef,
+    teardownAllRef,
+    releaseCanvasMemory,
+    restoreHiddenNativeMirrorWindow,
+    pulseStatus,
+    scheduleAnchorSync,
+    t,
+  });
+
+  return {
+    ...connectors,
+    scalePreset,
+    singleWindowMode,
+    singleWindowModeRef,
+    internalRemote,
+    statusPill,
+    standbyTab,
+    setStandbyTab,
+    envStatus,
+    connectingTarget,
+    inlineNotice,
+    setInlineNotice,
+    accessibilityPromptNeeded,
+    setAccessibilityPromptNeeded,
+    screenRecPromptNeeded,
+    liveTransport,
+    connectionKind,
+    connectionKindRef,
+    wsPhase,
+    streamMeta,
+    hasDecodedFrame,
+    frameDims,
+    activeStream,
+    cropMode,
+    setCropMode,
+    videoDims,
+    setVideoDims,
+    canvasRef,
+    wsSessionRef,
+    isWsLive,
+    isWsLiveRef,
+    lastSyncedAnchorRef,
+    commitRemoteState,
+    pulseStatus,
+    handleCanvasRef,
+    scheduleAnchorSync,
+    teardownAll,
+  };
+}

@@ -85,6 +85,7 @@ export interface FrontendPerfSnapshot {
     lcpMs: number | null;
     lcpElement: string;
     cls: number;
+    clsElement?: string;
     inpMaxMs: number;
     inpP95Ms: number;
     interactionCount: number;
@@ -222,6 +223,8 @@ let clsMaxSessionValue = 0;
 let clsSessionValue = 0;
 let clsSessionFirstTs = 0;
 let clsSessionPrevTs = 0;
+let clsLargestShiftValue = 0;
+let clsElement = "";
 
 let longTaskCount = 0;
 let longTaskMaxMs = 0;
@@ -548,13 +551,14 @@ export function parseServerTimingHeader(raw: string | null | undefined): ServerT
 
 function formatElementTag(el: Element | null | undefined): string {
   if (!el) return "";
-  const tag = el.tagName || "NODE";
-  const id = el.id ? `#${el.id.slice(0, 24)}` : "";
-  const cls =
-    typeof el.className === "string" && el.className.trim()
-      ? `.${el.className.trim().split(/\s+/).slice(0, 2).join(".")}`.slice(0, 36)
-      : "";
-  return `${tag}${id}${cls}`;
+  const id = el.id ? `#${el.id.slice(0, 18)}` : "";
+  if (id) return id;
+  if (typeof el.className === "string" && el.className.trim()) {
+    const tokens = el.className.trim().split(/\s+/);
+    const primary = tokens.find(tok => tok !== "os-window") ?? tokens[0]!;
+    return `.${primary.slice(0, 18)}`;
+  }
+  return (el.tagName || "NODE").toLowerCase();
 }
 
 function readNavigationTtfbMs(): number | null {
@@ -763,6 +767,7 @@ export function getPerfSnapshot(): FrontendPerfSnapshot {
       lcpMs,
       lcpElement,
       cls: Math.round(clsMaxSessionValue * 10000) / 10000,
+      ...(clsElement ? { clsElement } : {}),
       inpMaxMs,
       inpP95Ms,
       interactionCount: interactionDurations.length,
@@ -794,6 +799,8 @@ export function resetPerfCounters(): void {
   clsSessionValue = 0;
   clsSessionFirstTs = 0;
   clsSessionPrevTs = 0;
+  clsLargestShiftValue = 0;
+  clsElement = "";
   longTaskCount = 0;
   longTaskMaxMs = 0;
   totalBlockingTimeMs = 0;
@@ -1020,6 +1027,18 @@ export function installPerfMonitor(): BetterMePerfGlobal {
         clsSessionValue = entry.value;
       }
       clsSessionPrevTs = entry.startTime;
+      if (entry.value > clsLargestShiftValue && entry.sources?.length) {
+        for (const source of entry.sources) {
+          const node = source.node;
+          const el = node && node.nodeType === 1 ? (node as Element) : node?.parentElement;
+          const tag = formatElementTag(el);
+          if (tag) {
+            clsLargestShiftValue = entry.value;
+            clsElement = tag;
+            break;
+          }
+        }
+      }
       if (clsSessionValue > clsMaxSessionValue) {
         clsMaxSessionValue = clsSessionValue;
         updatedMax = true;

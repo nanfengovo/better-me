@@ -6,7 +6,17 @@ import { mergeAgentBackup, parseAgentBackup } from "./backup";
 import { captureIdentityLease, IdentityBoundaryError } from "../identity";
 
 type SessionReader = (id: string, signal?: AbortSignal) => Promise<UnderstandingSession>;
-export type AgentSnapshot = { data: AgentState; ready: boolean; error: string; storageIssue?: AgentStorageIssue; saving: boolean; centerOpen: boolean; chatGptReady: boolean };
+export type AgentSnapshot = {
+  data: AgentState;
+  ready: boolean;
+  error: string;
+  storageIssue?: AgentStorageIssue;
+  saving: boolean;
+  centerOpen: boolean;
+  chatGptReady: boolean;
+  antigravityReady: boolean;
+  nativeReady: boolean;
+};
 export type AgentContext = { text: string; memoryIds: string[] };
 type TaskInput = { origin: AgentOrigin; label: string; destination: string; input: string; shareMemories?: boolean; resumeShared?: boolean; id?: string; execution?: "model" | "local"; messageIds?:{input:string;reply?:string} };
 const now = () => new Date().toISOString();
@@ -29,7 +39,7 @@ export class BetterMeAgent {
   constructor(readonly workspaceKey: string, private repository: AgentRepository, private getSession: SessionReader, readonly ownerId?: string) {
     this.identity.assert();
     if (ownerId !== undefined && ownerId !== this.identity.ownerId) throw new IdentityBoundaryError();
-    this.snapshot = { data: emptyAgentState(workspaceKey, ownerId), ready: false, error: "", saving: false, centerOpen: false, chatGptReady: false };
+    this.snapshot = { data: emptyAgentState(workspaceKey, ownerId), ready: false, error: "", saving: false, centerOpen: false, chatGptReady: false, antigravityReady: false, nativeReady: false };
     this.ready = this.load();
   }
   getSnapshot = () => this.snapshot;
@@ -103,10 +113,24 @@ export class BetterMeAgent {
   }
   setCenterOpen = (centerOpen: boolean) => this.publish({ centerOpen });
   setChatGptReady = (chatGptReady: boolean) => this.publish({ chatGptReady });
+  setAntigravityReady = (antigravityReady: boolean) => this.publish({ antigravityReady });
+  setNativeReady = (nativeReady: boolean) => this.publish({ nativeReady });
   setSelection(selection: AgentState["selection"]) {
-    if (JSON.stringify(selection) === JSON.stringify(this.snapshot.data.selection)) return;
-    this.publish({ chatGptReady: false });
-    this.change(state => { state.selection = selection; });
+    const normalized: AgentState["selection"] = {
+      kind: selection.kind,
+      ...(selection.providerId !== undefined ? { providerId: selection.providerId } : {}),
+      profileId: selection.profileId,
+      model: selection.model,
+      ...(selection.effort !== undefined ? { effort: selection.effort } : {}),
+      ...(selection.permissionMode !== undefined ? { permissionMode: selection.permissionMode } : {}),
+    };
+    if (JSON.stringify(normalized) === JSON.stringify(this.snapshot.data.selection)) return;
+    this.publish({
+      chatGptReady: false,
+      ...(normalized.kind !== "antigravity" ? { antigravityReady: false } : {}),
+      ...(normalized.kind !== "native" ? { nativeReady: false } : {}),
+    });
+    this.change(state => { state.selection = normalized; });
   }
   cancelModelOperations() {
     for (const operation of this.operations.values()) if (operation.model) operation.controller.abort("destination-changed");
@@ -274,9 +298,31 @@ export class BetterMeAgent {
       clearTimeout(timeout); this.operations.delete(id);
     }
   }
+  /** Archive active companion turns so a fresh conversation can begin without erasing audit history. */
+  archiveCompanionHistory() {
+    this.identity.assert();
+    if (!this.snapshot.ready || this.blocked) return;
+    const hasActive = this.snapshot.data.messages.some(message => message.origin === "companion" && !message.archived);
+    if (!hasActive) return;
+    this.change(state => {
+      for (const message of state.messages) {
+        if (message.origin === "companion" && !message.archived) message.archived = true;
+      }
+    });
+  }
   /** Historical results derived from revoked context remain visible, never silently resent. */
   reusableCompanionHistory(includeShared = false, includeResume = false): AgentMessage[] {
     this.identity.assert();
-    return this.snapshot.data.messages.filter(message => !message.archived && message.origin === "companion" && message.role !== "event" && (!message.resumeShared || includeResume) && (message.contextRevision === undefined || includeShared && message.contextRevision === this.snapshot.data.contextRevision) && (!message.memoryIds.length || includeShared && message.memoryIds.every(id => this.snapshot.data.memories.some(memory => memory.id === id && memory.valid && memory.shared))));
+    const taskStatus = new Map(this.snapshot.data.tasks.map(task => [task.id, task.status]));
+    return this.snapshot.data.messages.filter(message => {
+      if (message.archived || message.origin !== "companion" || message.role === "event") return false;
+      if (message.taskId) {
+        const status = taskStatus.get(message.taskId);
+        if (status === "failed" || status === "cancelled" || status === "interrupted") return false;
+      }
+      return (!message.resumeShared || includeResume)
+        && (message.contextRevision === undefined || includeShared && message.contextRevision === this.snapshot.data.contextRevision)
+        && (!message.memoryIds.length || includeShared && message.memoryIds.every(id => this.snapshot.data.memories.some(memory => memory.id === id && memory.valid && memory.shared)));
+    });
   }
 }

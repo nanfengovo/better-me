@@ -67,10 +67,12 @@ function normalizeRuns(items: readonly PdfTextItem[]): TextRun[] {
  * contact rows do not qualify; a full-width body also closes their gutter.
  * Whitespace-only PDF items are excluded because their widths can cross columns.
  */
-function splitColumns(runs: TextRun[]): TextRun[][] {
-  if (runs.length < 16) return [runs];
+function findPersistentGutterSplit(runs: TextRun[]): [TextRun[], TextRun[]] | null {
+  if (runs.length < 16) return null;
   const left = Math.min(...runs.map((run) => run.x));
   const right = Math.max(...runs.map((run) => run.x + run.width));
+  const span = right - left;
+  if (span <= 0) return null;
   const fontHeight = median(runs.map((run) => run.height));
   const intervals = runs
     .map((run) => ({ left: run.x, right: run.x + run.width }))
@@ -81,23 +83,112 @@ function splitColumns(runs: TextRun[]): TextRun[][] {
     const width = interval.left - coveredRight;
     if (width >= Math.max(8, fontHeight * 0.7)) {
       const x = (coveredRight + interval.left) / 2;
-      if (x - left >= (right - left) * 0.2 && right - x >= (right - left) * 0.2) {
+      if (x - left >= span * 0.2 && right - x >= span * 0.2) {
         gutters.push({ x, width });
       }
     }
     coveredRight = Math.max(coveredRight, interval.right);
   }
   for (const gutter of gutters.sort((a, b) => b.width - a.width)) {
-    const columns = [runs.filter((run) => run.x < gutter.x), runs.filter((run) => run.x >= gutter.x)];
-    if (columns.some((column) => column.length < 8)) continue;
-    const bounds = columns.map((column) => ({
-      top: Math.max(...column.map((run) => run.y)),
-      bottom: Math.min(...column.map((run) => run.y)),
-    }));
-    const sharedHeight = Math.min(bounds[0]!.top, bounds[1]!.top) - Math.max(bounds[0]!.bottom, bounds[1]!.bottom);
-    if (sharedHeight >= fontHeight * 8) return columns.flatMap(splitColumns);
+    const leftCol = runs.filter((run) => run.x < gutter.x);
+    const rightCol = runs.filter((run) => run.x >= gutter.x);
+    if (leftCol.length < 8 || rightCol.length < 8) continue;
+    const leftTop = Math.max(...leftCol.map((run) => run.y));
+    const leftBottom = Math.min(...leftCol.map((run) => run.y));
+    const rightTop = Math.max(...rightCol.map((run) => run.y));
+    const rightBottom = Math.min(...rightCol.map((run) => run.y));
+    const sharedHeight = Math.min(leftTop, rightTop) - Math.max(leftBottom, rightBottom);
+    if (sharedHeight >= fontHeight * 8) return [leftCol, rightCol];
   }
-  return [runs];
+  return null;
+}
+
+function isFullWidthSpanningLine(line: TextLine, pageLeft: number, pageRight: number): boolean {
+  const pageSpan = pageRight - pageLeft;
+  if (pageSpan <= 0 || line.runs.length === 0) return false;
+  // A single wide banner/subtitle run crossing the central [35%, 65%] zone directly bridges any column gutter
+  const midStart = pageLeft + pageSpan * 0.35;
+  const midEnd = pageLeft + pageSpan * 0.65;
+  if (line.runs.some((r) => r.x <= midStart && r.x + r.width >= midEnd)) {
+    return true;
+  }
+  const sorted = [...line.runs].sort((a, b) => a.x - b.x);
+  const lineLeft = sorted[0]!.x;
+  const lineRight = Math.max(...sorted.map((r) => r.x + r.width));
+  if (lineRight - lineLeft < pageSpan * 0.62) return false;
+
+  // Distinguish a genuinely connected multi-run banner from a two-column row (which has a wide empty central gutter)
+  const centralLeft = pageLeft + pageSpan * 0.2;
+  const centralRight = pageRight - pageSpan * 0.2;
+  const maxBannerWordGap = Math.max(22, line.height * 2);
+  let coveredRight = sorted[0]!.x + sorted[0]!.width;
+  for (let i = 1; i < sorted.length; i++) {
+    const next = sorted[i]!;
+    const gap = next.x - coveredRight;
+    const gapMid = (coveredRight + next.x) / 2;
+    if (gap >= maxBannerWordGap && gapMid >= centralLeft && gapMid <= centralRight) {
+      return false;
+    }
+    coveredRight = Math.max(coveredRight, next.x + next.width);
+  }
+  return true;
+}
+
+/**
+ * XY-Cut++ layout column splitter:
+ * 1. Attempts direct persistent vertical gutter split.
+ * 2. Pre-masks full-width spanning header/footer banners (top <=28% / bottom <=16% of page height)
+ *    before X-gutter projection so a wide name/contact banner never collapses two-column resumes,
+ *    while preserving single-column pages whose body itself is full-width.
+ */
+function splitColumns(runs: TextRun[]): TextRun[][] {
+  if (runs.length < 16) return [runs];
+  const directSplit = findPersistentGutterSplit(runs);
+  if (directSplit) {
+    return directSplit.flatMap(splitColumns);
+  }
+
+  const lines = buildOrderedLines(runs);
+  if (lines.length < 6) return [runs];
+  const pageLeft = Math.min(...runs.map((r) => r.x));
+  const pageRight = Math.max(...runs.map((r) => r.x + r.width));
+  const pageTop = lines[0]!.y;
+  const pageBottom = lines[lines.length - 1]!.y;
+  const pageVerticalSpan = pageTop - pageBottom;
+  if (pageVerticalSpan <= 0) return [runs];
+
+  let headerLineCount = 0;
+  const maxHeaderLines = Math.min(5, Math.floor(lines.length * 0.35));
+  while (headerLineCount < maxHeaderLines) {
+    const candidate = lines[headerLineCount]!;
+    if (pageTop - candidate.y > pageVerticalSpan * 0.3) break;
+    if (!isFullWidthSpanningLine(candidate, pageLeft, pageRight)) break;
+    headerLineCount++;
+  }
+
+  let footerLineCount = 0;
+  const maxFooterLines = Math.min(3, Math.floor(lines.length * 0.2));
+  while (footerLineCount < maxFooterLines && headerLineCount + footerLineCount < lines.length - 4) {
+    const candidate = lines[lines.length - 1 - footerLineCount]!;
+    if (candidate.y - pageBottom > pageVerticalSpan * 0.18) break;
+    if (!isFullWidthSpanningLine(candidate, pageLeft, pageRight)) break;
+    footerLineCount++;
+  }
+
+  if (headerLineCount === 0 && footerLineCount === 0) return [runs];
+
+  const headerRuns = lines.slice(0, headerLineCount).flatMap((l) => l.runs);
+  const bodyRuns = lines.slice(headerLineCount, lines.length - footerLineCount).flatMap((l) => l.runs);
+  const footerRuns = footerLineCount > 0 ? lines.slice(lines.length - footerLineCount).flatMap((l) => l.runs) : [];
+
+  const bodySplit = findPersistentGutterSplit(bodyRuns);
+  if (!bodySplit) return [runs];
+
+  return [
+    ...(headerRuns.length > 0 ? [headerRuns] : []),
+    ...bodySplit.flatMap(splitColumns),
+    ...(footerRuns.length > 0 ? [footerRuns] : []),
+  ];
 }
 
 function sameBaseline(line: TextLine, run: TextRun): boolean {
@@ -132,7 +223,7 @@ function joinLine(runs: TextRun[]): string {
   return text;
 }
 
-function columnText(runs: TextRun[]): string {
+function buildOrderedLines(runs: TextRun[]): TextLine[] {
   const lines: TextLine[] = [];
   // Keep source ordering while assigning lines so overlapping text blocks retain
   // their document order rather than being fused by a loose Y-only threshold.
@@ -156,7 +247,11 @@ function columnText(runs: TextRun[]): string {
     }
     start = end;
   }
-  return ordered.map((line) => joinLine(line.runs)).join("\n");
+  return ordered;
+}
+
+function columnText(runs: TextRun[]): string {
+  return buildOrderedLines(runs).map((line) => joinLine(line.runs)).join("\n");
 }
 
 /** Rebuild a full page without discarding text or inventing spaces per PDF item. */

@@ -1,6 +1,6 @@
 /** @jsxRuntime automatic */
 import { useEffect, useState } from "react";
-import { RotateCcw } from "lucide-react";
+import { RotateCcw, Search } from "lucide-react";
 import { useUiPreferences } from "../../lib/ui-preferences";
 import {
   SHORTCUT_DEFINITIONS,
@@ -25,6 +25,7 @@ export function DesktopShortcutSettings() {
   const { shortcuts, updateShortcut, resetShortcut, resetAll } = useShortcuts();
   const [recordingId, setRecordingId] = useState<ShortcutId | null>(null);
   const [conflictMsg, setConflictMsg] = useState<string | null>(null);
+  const [filterQuery, setFilterQuery] = useState("");
   const mac = isMacPlatform();
 
   useEffect(() => {
@@ -61,19 +62,35 @@ export function DesktopShortcutSettings() {
   }, [recordingId, shortcuts, mac, locale, t, updateShortcut, resetShortcut]);
 
   const hasCustom = SHORTCUT_DEFINITIONS.some((def) => shortcuts[def.id] !== def.defaultSpec);
+  const normalizedFilter = filterQuery.trim().toLowerCase();
 
   return (
     <>
-      <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
-        <p className="os-setting-intro" style={{ margin: 0, flex: "1 1 220px", minWidth: 0 }}>
-          {t("点击任意键帽后按下新的组合键即可修改，全局实时生效。按 Esc 取消，Backspace 恢复默认。", "Click any keycap and press a new key combination. Changes apply globally right away. Press Esc to cancel or Backspace to reset.")}
-        </p>
-        {hasCustom && (
-          <Button variant="secondary" size="xs" onClick={() => { resetAll(); setConflictMsg(null); }}>
+      <div className="bm-shortcut-toolbar">
+        <label className="bm-shortcut-filter">
+          <Search size={13} aria-hidden="true" />
+          <input
+            type="text"
+            value={filterQuery}
+            onChange={(e) => setFilterQuery(e.target.value)}
+            placeholder={t("筛选动作名称或键位…", "Filter shortcuts...")}
+            aria-label={t("筛选快捷键", "Filter shortcuts")}
+          />
+        </label>
+        <div style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+          <small style={{ fontSize: 11, color: "var(--os-muted)" }}>
+            {t("Esc 取消 · Backspace 恢复单项默认", "Esc to cancel · Backspace to reset item")}
+          </small>
+          <Button
+            variant="secondary"
+            size="xs"
+            disabled={!hasCustom}
+            onClick={() => { resetAll(); setConflictMsg(null); }}
+          >
             <RotateCcw size={12} aria-hidden="true" />
             {t("全部恢复默认", "Reset all")}
           </Button>
-        )}
+        </div>
       </div>
 
       {conflictMsg && (
@@ -83,7 +100,13 @@ export function DesktopShortcutSettings() {
       )}
 
       {CATEGORIES.map((category) => {
-        const items = SHORTCUT_DEFINITIONS.filter((def) => def.category === category.id);
+        const items = SHORTCUT_DEFINITIONS.filter((def) => {
+          if (def.category !== category.id) return false;
+          if (!normalizedFilter) return true;
+          const haystack = `${def.zh} ${def.en} ${def.descZh} ${def.descEn} ${shortcuts[def.id]}`.toLowerCase();
+          return haystack.includes(normalizedFilter);
+        });
+        if (items.length === 0) return null;
         return (
           <section key={category.id}>
             <h2>{locale === "en" ? category.en : category.zh}</h2>
@@ -94,9 +117,9 @@ export function DesktopShortcutSettings() {
                 const tokens = formatShortcutTokens(shortcuts[def.id], mac);
                 return (
                   <div key={def.id} className="os-setting-row">
-                    <div>
-                      <div style={{ fontWeight: 550 }}>{locale === "en" ? def.en : def.zh}</div>
-                      <small style={{ color: "var(--os-muted)", fontSize: 11 }}>{locale === "en" ? def.descEn : def.descZh}</small>
+                    <div className="os-setting-row-copy">
+                      <span>{locale === "en" ? def.en : def.zh}</span>
+                      <small>{locale === "en" ? def.descEn : def.descZh}</small>
                     </div>
                     <div className="flex items-center gap-1.5">
                       {isModified && (
@@ -115,6 +138,7 @@ export function DesktopShortcutSettings() {
                         type="button"
                         className="bm-shortcut-recorder"
                         data-recording={isRecording ? "true" : undefined}
+                        title={t("点击后按下新组合键", "Click and press new shortcut")}
                         aria-label={t(`修改「${def.zh}」快捷键`, `Edit "${def.en}" shortcut`)}
                         onClick={() => { setRecordingId(isRecording ? null : def.id); setConflictMsg(null); }}
                       >

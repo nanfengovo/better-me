@@ -180,17 +180,12 @@ export function scheduleIdleWorkspaceWarmup(initialDelayMs = 15_000): () => void
   let idleId: number | undefined;
   let index = 0;
 
-  const ric = (
-    window as Window & {
-      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
-      cancelIdleCallback?: (id: number) => void;
-    }
-  ).requestIdleCallback;
-  const cic = (
-    window as Window & {
-      cancelIdleCallback?: (id: number) => void;
-    }
-  ).cancelIdleCallback;
+  const win = window as Window & {
+    requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+    cancelIdleCallback?: (id: number) => void;
+  };
+  const ric = typeof win.requestIdleCallback === "function" ? win.requestIdleCallback.bind(window) : undefined;
+  const cic = typeof win.cancelIdleCallback === "function" ? win.cancelIdleCallback.bind(window) : undefined;
 
   const scheduleNextStep = (delayMs: number) => {
     timerId = setTimeout(() => {

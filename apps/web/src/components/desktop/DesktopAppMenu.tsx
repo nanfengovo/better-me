@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, type AnimationEvent } from "react";
 import { ChevronDown, Check } from "lucide-react";
-import { desktopIcons, type DesktopPage } from "./DesktopDock";
+import { APP_MENU_MANIFESTS, type DesktopPage } from "./desktop-app-registry";
 import { useReducedMotion, useUiPreferences } from "../../lib/ui-preferences";
 import { shouldSkipExitAnimation } from "../../lib/useAnimatedPresence";
 import { preloadWorkspacePage } from "../../app-shell/workspace-preload";
@@ -32,16 +32,11 @@ export function DesktopAppMenu({
   const { t } = useUiPreferences();
   const reduceMotion = useReducedMotion();
 
-  const apps = [
-    { id: "resume", label: t("简历工作室", "Resume studio") },
-    { id: "agent", label: t("AI 顾问", "AI workspace") },
-    { id: "opportunities", label: t("岗位与投递", "Jobs & applications") },
-    { id: "atlas", label: t("岗位地图", "Opportunity atlas") },
-    { id: "home", label: t("今日与目标", "Today & goals") },
-    { id: "growth", label: t("成长工坊", "Growth studio") },
-    { id: "resources", label: t("知识与资料库", "Knowledge & resources") },
-    { id: "autopilot", label: t("自动化工坊", "Autopilot studio") },
-  ] as const;
+  const apps = APP_MENU_MANIFESTS.map((m) => ({
+    id: m.page,
+    iconSrc: m.iconSrc,
+    label: t(m.appMenuLabel.zh, m.appMenuLabel.en),
+  }));
 
   const cancelClosing = useCallback(() => {
     if (closeTimerRef.current !== undefined) {
@@ -190,7 +185,7 @@ export function DesktopAppMenu({
               onNavigate(app.id);
             }}
           >
-            <img src={desktopIcons[app.id]} alt="" width={28} height={28} />
+            <img src={app.iconSrc} alt="" width={28} height={28} />
             <span>{app.label}</span>
             {page === app.id && <Check size={14} aria-hidden="true" />}
           </button>

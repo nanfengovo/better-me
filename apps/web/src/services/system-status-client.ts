@@ -77,6 +77,14 @@ export type RecentModelCall = {
   cachedInputTokens?: number;
 };
 
+export type ProviderDailyUsage = {
+  calls: number;
+  failures: number;
+  inputTokens: number;
+  outputTokens: number;
+  estimatedCostUsd?: number;
+};
+
 export type DailyUsageHistory = {
   day: string;
   estimatedCostUsd?: number;
@@ -84,6 +92,18 @@ export type DailyUsageHistory = {
   failures: number;
   inputTokens: number;
   outputTokens: number;
+  providers?: Record<string, ProviderDailyUsage>;
+};
+
+export type AccountBudgetSnapshot = {
+  day: string;
+  maxCallsPerDay: number | null;
+  admittedCalls: number;
+  remainingCalls: number | null;
+  maxToolCallsPerDay?: number | null;
+  admittedToolCalls?: number;
+  remainingToolCalls?: number | null;
+  revision: number;
 };
 
 export type UsageSnapshot = {
@@ -96,10 +116,13 @@ export type UsageSnapshot = {
   telemetry?: Record<string, ModelTelemetry>;
   recentCalls?: RecentModelCall[];
   history?: DailyUsageHistory[];
+  budget?: AccountBudgetSnapshot;
 };
 
 const token = () => readRuntimeConnection()?.agentToken ?? "better-me-agent-token";
 const nonNegative = (value: unknown) => typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : 0;
+const nullableNonNegative = (value: unknown): number | null =>
+  value === null ? null : typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
 const compactHost = (raw: string) => {
   try { return new URL(raw).host || raw; } catch { return raw; }
 };
@@ -560,16 +583,51 @@ async function fetchUsageUncached(): Promise<UsageSnapshot | null> {
     : [];
 
   const history: DailyUsageHistory[] = Array.isArray(data.history)
-    ? data.history.map((h) => ({
-        day: String(h.day ?? ""),
-        ...(typeof h.estimatedCostUsd === "number" && Number.isFinite(h.estimatedCostUsd) && h.estimatedCostUsd >= 0
-          ? { estimatedCostUsd: h.estimatedCostUsd } : {}),
-        calls: nonNegative(h.calls),
-        failures: nonNegative(h.failures),
-        inputTokens: nonNegative(h.inputTokens),
-        outputTokens: nonNegative(h.outputTokens),
-      }))
+    ? data.history.map((h) => {
+        let providers: Record<string, ProviderDailyUsage> | undefined;
+        if (h.providers && typeof h.providers === "object") {
+          const parsedProviders: Record<string, ProviderDailyUsage> = {};
+          for (const [pKey, pVal] of Object.entries(h.providers)) {
+            if (!pKey || !pVal || typeof pVal !== "object") continue;
+            parsedProviders[pKey] = {
+              calls: nonNegative(pVal.calls),
+              failures: nonNegative(pVal.failures),
+              inputTokens: nonNegative(pVal.inputTokens),
+              outputTokens: nonNegative(pVal.outputTokens),
+              ...(typeof pVal.estimatedCostUsd === "number" && Number.isFinite(pVal.estimatedCostUsd) && pVal.estimatedCostUsd >= 0
+                ? { estimatedCostUsd: pVal.estimatedCostUsd } : {}),
+            };
+          }
+          if (Object.keys(parsedProviders).length > 0) providers = parsedProviders;
+        }
+        return {
+          day: String(h.day ?? ""),
+          ...(typeof h.estimatedCostUsd === "number" && Number.isFinite(h.estimatedCostUsd) && h.estimatedCostUsd >= 0
+            ? { estimatedCostUsd: h.estimatedCostUsd } : {}),
+          calls: nonNegative(h.calls),
+          failures: nonNegative(h.failures),
+          inputTokens: nonNegative(h.inputTokens),
+          outputTokens: nonNegative(h.outputTokens),
+          ...(providers ? { providers } : {}),
+        };
+      })
     : [];
+
+  const rawBudget = (data as { budget?: unknown }).budget;
+  let budget: AccountBudgetSnapshot | undefined;
+  if (rawBudget && typeof rawBudget === "object") {
+    const b = rawBudget as Record<string, unknown>;
+    budget = {
+      day: typeof b.day === "string" ? b.day : String(data.day ?? ""),
+      maxCallsPerDay: nullableNonNegative(b.maxCallsPerDay),
+      admittedCalls: nonNegative(b.admittedCalls),
+      remainingCalls: nullableNonNegative(b.remainingCalls),
+      ...(b.maxToolCallsPerDay !== undefined ? { maxToolCallsPerDay: nullableNonNegative(b.maxToolCallsPerDay) } : {}),
+      ...(typeof b.admittedToolCalls === "number" ? { admittedToolCalls: nonNegative(b.admittedToolCalls) } : {}),
+      ...(b.remainingToolCalls !== undefined ? { remainingToolCalls: nullableNonNegative(b.remainingToolCalls) } : {}),
+      revision: nonNegative(b.revision),
+    };
+  }
 
   return {
     receivedAt: new Date().toISOString(),
@@ -590,6 +648,7 @@ async function fetchUsageUncached(): Promise<UsageSnapshot | null> {
     telemetry,
     recentCalls,
     history,
+    ...(budget ? { budget } : {}),
   };
 }
 
@@ -639,6 +698,7 @@ export function worstHealth(items: StatusItem[]): Health {
 }
 
 export function formatTokens(value: number) {
+  if (value >= 1_000_000_000) return `${(value / 1_000_000_000).toFixed(1)}B`;
   if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(value >= 10_000_000 ? 0 : 1)}M`;
   if (value >= 1_000) return `${(value / 1_000).toFixed(value >= 10_000 ? 0 : 1)}k`;
   return String(value);

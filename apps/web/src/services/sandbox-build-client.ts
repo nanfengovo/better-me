@@ -27,6 +27,7 @@ export interface SandboxVerificationCheck {
 
 export interface SandboxVerificationResult {
   profile?: string;
+  verificationMode?: "host_verified" | "offline_template";
   passed: boolean;
   timestamp: string;
   checks: SandboxVerificationCheck[];
@@ -844,6 +845,7 @@ export const PRESET_MICRO_APP_TEMPLATES: Record<string, MicroAppTemplate> = {
 /** Only the owner's running Host can issue a verification result for a reviewed preset. */
 const presetAudit = z.object({
   profile: z.literal("reviewed-builtin-v2"),
+  verificationMode: z.enum(["host_verified", "offline_template"]).optional(),
   passed: z.boolean(),
   timestamp: z.string().min(1),
   checks: z
@@ -862,6 +864,7 @@ export function presetCanRun(artifact: Pick<BuiltMicroAppArtifact, "verification
   const audit = presetAudit.safeParse(artifact.verification);
   return (
     audit.success &&
+    audit.data.verificationMode !== "offline_template" &&
     audit.data.passed &&
     audit.data.checks.every((check) => check.passed) &&
     ["template-integrity", "compile"].every((id) => audit.data.checks.some((check) => check.id === id))
@@ -952,5 +955,13 @@ export async function buildSandboxedMicroApp(input: SandboxBuildInput): Promise<
   ) {
     throw new Error("宿主回执与请求不符或有检查未通过；禁止运行或固定到 Dock。");
   }
-  return { ...app, pinnedToDock: false, installedAt: app.compiledAt };
+  return {
+    ...app,
+    verification: {
+      ...app.verification,
+      verificationMode: app.verification.verificationMode ?? "host_verified",
+    },
+    pinnedToDock: false,
+    installedAt: app.compiledAt,
+  };
 }

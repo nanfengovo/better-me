@@ -27,7 +27,7 @@ import {
 } from "../../lib/preset-wallpapers";
 import { VorkStudioCard } from "./VorkStudioCard";
 
-export function DesktopWallpaperSettings() {
+export function DesktopWallpaperSettings({ panelActive = true }: { panelActive?: boolean } = {}) {
   const {
     t,
     locale,
@@ -68,7 +68,7 @@ export function DesktopWallpaperSettings() {
   };
 
   const isLocalVideo = data?.mediaKind === "video";
-  const shouldPlayPreview = Boolean(isLocalVideo && url && livePlay && !reduceMotion);
+  const shouldPlayPreview = Boolean(panelActive && isLocalVideo && url && livePlay && !reduceMotion);
 
   useEffect(() => {
     const preview = previewVideoRef.current;
@@ -169,8 +169,9 @@ export function DesktopWallpaperSettings() {
             2. 8K 超高清精选壁纸卡片瀑布网格 (8K Preset Grid)
            ==================================================================== */}
         <div className="os-wallpaper-grid" role="group" aria-label={t("预设壁纸", "Built-in wallpapers")}>
-          {filteredWallpapers.map((item) => {
+          {filteredWallpapers.map((item, index) => {
             const active = isWallpaperActive(item);
+            const imgLoading = index < 9 ? "eager" : "lazy";
             return (
               <button
                 key={item.id}
@@ -187,14 +188,14 @@ export function DesktopWallpaperSettings() {
                       <img
                         src={publicAssetUrl(item.thumb)}
                         alt=""
-                        loading="lazy"
+                        loading={imgLoading}
                         decoding="async"
                         className="os-wallpaper-card-img os-wallpaper-split-day"
                       />
                       <img
                         src={publicAssetUrl(item.darkThumb)}
                         alt=""
-                        loading="lazy"
+                        loading={imgLoading}
                         decoding="async"
                         className="os-wallpaper-card-img os-wallpaper-split-night"
                       />
@@ -203,7 +204,7 @@ export function DesktopWallpaperSettings() {
                     <img
                       src={publicAssetUrl(item.thumb)}
                       alt={item.title[locale]}
-                      loading="lazy"
+                      loading={imgLoading}
                       decoding="async"
                       className="os-wallpaper-card-img"
                     />
@@ -242,17 +243,16 @@ export function DesktopWallpaperSettings() {
               <Sliders size={14} />
               <strong>{t("壁纸质感与透明度调节", "Wallpaper Opacity & Glass Density")}</strong>
             </div>
-            {(wallpaperOpacity !== 1 || wallpaperBlur !== 0) && (
-              <button
-                type="button"
-                className="os-effects-reset"
-                onClick={handleResetEffects}
-                title="重置透明度与模糊度为默认"
-              >
-                <RotateCcw size={12} />
-                <span>{t("恢复默认", "Reset")}</span>
-              </button>
-            )}
+            <button
+              type="button"
+              className="os-effects-reset"
+              disabled={wallpaperOpacity === 1 && wallpaperBlur === 0}
+              onClick={handleResetEffects}
+              title={t("重置壁纸透明度与虚化度为默认值", "Reset wallpaper opacity and blur to default")}
+            >
+              <RotateCcw size={12} />
+              <span>{t("恢复默认", "Reset")}</span>
+            </button>
           </div>
 
           {/* 动态航拍壁纸播放开关 (Live Aerial Playback Switch) */}
@@ -355,17 +355,16 @@ export function DesktopWallpaperSettings() {
               <Sliders size={14} />
               <strong>{t("窗口与菜单毛玻璃质感", "Window & Menu Glass Density")}</strong>
             </div>
-            {(windowOpacity !== 0.92 || windowBlur !== 24 || menuOpacity !== 0.90) && (
-              <button
-                type="button"
-                className="os-effects-reset"
-                onClick={handleResetWindowMenuEffects}
-                title="恢复窗口与菜单默认质感"
-              >
-                <RotateCcw size={12} />
-                <span>{t("恢复默认", "Reset")}</span>
-              </button>
-            )}
+            <button
+              type="button"
+              className="os-effects-reset"
+              disabled={windowOpacity === 0.92 && windowBlur === 24 && menuOpacity === 0.90}
+              onClick={handleResetWindowMenuEffects}
+              title={t("恢复窗口与菜单默认质感", "Reset window and menu glass density")}
+            >
+              <RotateCcw size={12} />
+              <span>{t("恢复默认", "Reset")}</span>
+            </button>
           </div>
 
           {/* 全局窗口不透明度 (Window Opacity) */}
@@ -486,15 +485,19 @@ export function DesktopWallpaperSettings() {
               onClick={() => void change(async () => ({ ...data, enabled: true }))}
             >
               {isLocalVideo ? (
-                <video
-                  ref={previewVideoRef}
-                  src={url}
-                  muted
-                  autoPlay={shouldPlayPreview}
-                  loop
-                  playsInline
-                  preload="auto"
-                />
+                panelActive ? (
+                  <video
+                    ref={previewVideoRef}
+                    src={url}
+                    muted
+                    autoPlay={shouldPlayPreview}
+                    loop
+                    playsInline
+                    preload="metadata"
+                  />
+                ) : (
+                  <span className="os-local-wallpaper-video-standby" aria-hidden="true" />
+                )
               ) : (
                 <img src={url} alt="已选择的本地壁纸预览" />
               )}

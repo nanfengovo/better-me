@@ -91,6 +91,56 @@
   border-radius: 999px;
 }
 
+@media screen and (max-width: 960px) {
+  .bm-perf-hud:not(.is-compact) {
+    width: min(444px, calc(100vw - 20px));
+    right: 10px;
+  }
+
+  .bm-perf-hud:not(.is-compact) .bm-perf-hud-header {
+    padding: 8px 10px;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+
+  .bm-perf-hud:not(.is-compact) .bm-perf-hud-title-group {
+    gap: 5px;
+  }
+
+  .bm-perf-hud:not(.is-compact) .bm-perf-hud-title {
+    font-size: 12px;
+  }
+
+  .bm-perf-hud:not(.is-compact) .bm-perf-hud-workspace-chip {
+    padding: 1px 5px;
+    font-size: 9.5px;
+  }
+
+  .bm-perf-hud:not(.is-compact) .bm-perf-hud-actions {
+    gap: 3px;
+    margin-left: auto;
+  }
+
+  .bm-perf-hud:not(.is-compact) .bm-perf-btn:not(.bm-perf-btn-icon) {
+    padding: 3.5px 6px;
+    font-size: 10.5px;
+    gap: 3px;
+  }
+
+  .bm-perf-hud:not(.is-compact) .bm-perf-btn-icon {
+    padding: 3.5px 5px;
+  }
+}
+
+.bm-perf-hud-header.is-draggable {
+  cursor: grab;
+  touch-action: none;
+}
+
+.bm-perf-hud-header.is-draggable:active {
+  cursor: grabbing;
+}
+
 /* Dark Mode + Workspace Palette Overrides */
 :root[data-theme="dark"] .bm-perf-hud {
   --perf-panel-bg: color-mix(in srgb, var(--ui-surface, #111827) 91%, #080c15);
@@ -193,6 +243,7 @@
 }
 
 .bm-perf-hud-workspace-chip {
+  flex-shrink: 0;
   padding: 1px 6px;
   border-radius: 999px;
   background: var(--perf-accent-soft);
@@ -202,6 +253,7 @@
   font-weight: 650;
   text-transform: uppercase;
   letter-spacing: 0.03em;
+  white-space: nowrap;
 }
 
 .bm-perf-compact-metrics {
@@ -335,7 +387,8 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 3px 6px;
   min-width: 0;
 }
 
@@ -361,11 +414,10 @@
 }
 
 .bm-perf-budget-thresholds {
-  font-size: 9.5px;
+  font-size: 9.25px;
+  letter-spacing: -0.01em;
   color: var(--perf-ink-muted);
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .bm-perf-baseline-meta {
@@ -733,7 +785,8 @@
 }
 
 .bm-perf-card-sub {
-  font-size: 10px;
+  font-size: 9.5px;
+  letter-spacing: -0.01em;
   color: var(--perf-ink-muted);
   white-space: nowrap;
   overflow: hidden;

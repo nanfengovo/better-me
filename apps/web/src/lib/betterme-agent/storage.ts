@@ -1,4 +1,9 @@
 import { z } from "zod";
+import {
+  AntigravityEffortLevelSchema,
+  AntigravityPermissionModeSchema,
+  NativeProviderIdSchema,
+} from "@better-me/agent-contracts";
 import { createOwnedRecords } from "../../services/owned-records";
 import { currentPrincipal } from "../identity";
 
@@ -29,7 +34,14 @@ export const AgentStateSchema = z.object({
   ownerId: z.string().uuid().optional(),
   messages: z.array(Message), memories: z.array(Memory), tasks: z.array(Task), events: z.array(GrowthEvent),
   tracking: z.boolean(), goal: z.string().default(""), contextRevision: z.number().int().default(0),
-  selection: z.object({ kind: z.enum(["current", "chatgpt"]), profileId: z.string(), model: z.string() }).strict(),
+  selection: z.object({
+    kind: z.enum(["current", "chatgpt", "antigravity", "native"]),
+    providerId: NativeProviderIdSchema.optional(),
+    profileId: z.string(),
+    model: z.string(),
+    effort: AntigravityEffortLevelSchema.optional(),
+    permissionMode: AntigravityPermissionModeSchema.optional(),
+  }).strict(),
 }).strict();
 export type AgentState = z.infer<typeof AgentStateSchema>;
 export type AgentMessage = AgentState["messages"][number];

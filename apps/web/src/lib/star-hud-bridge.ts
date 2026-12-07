@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { captureIdentityLease } from "./identity";
+import { captureIdentityLease, subscribeIdentityChange } from "./identity";
 import type { VerifiedStarCardProjection } from "./micro-app-registry";
 
 export interface StarHudSessionState {
@@ -32,6 +32,7 @@ function ensureLeaseMatches(): string | null {
   const lease = captureIdentityLease();
   const currentOwner = lease.signal.aborted ? null : lease.ownerId ?? null;
   if (state.ownerId !== currentOwner) {
+    const hadSession = state.ownerId !== null || state.open || state.cards.length > 0;
     state = {
       ownerId: currentOwner,
       open: false,
@@ -40,6 +41,9 @@ function ensureLeaseMatches(): string | null {
       lang: "zh",
       cueOnly: false,
     };
+    if (hadSession && typeof window !== "undefined" && window.desktopApi?.syncStarPrompterHud) {
+      void window.desktopApi.syncStarPrompterHud({ cards: [], close: true }).catch(() => {});
+    }
   }
   return currentOwner;
 }
@@ -150,12 +154,23 @@ export function useStarHudSession(): StarHudSessionState {
   useEffect(() => {
     const sync = () => setSnapshot({ ...readStarHudSession() });
     window.addEventListener(STAR_HUD_EVENT, sync);
-    const lease = captureIdentityLease();
+    let activeLease = captureIdentityLease();
     const onAbort = () => clearStarHudSession();
-    lease.signal.addEventListener("abort", onAbort);
+    activeLease.signal.addEventListener("abort", onAbort);
+    const unsubIdentity = subscribeIdentityChange(() => {
+      activeLease.signal.removeEventListener("abort", onAbort);
+      activeLease = captureIdentityLease();
+      if (activeLease.signal.aborted) {
+        clearStarHudSession();
+      } else {
+        activeLease.signal.addEventListener("abort", onAbort);
+        sync();
+      }
+    });
     return () => {
       window.removeEventListener(STAR_HUD_EVENT, sync);
-      lease.signal.removeEventListener("abort", onAbort);
+      activeLease.signal.removeEventListener("abort", onAbort);
+      unsubIdentity();
     };
   }, []);
   return snapshot;

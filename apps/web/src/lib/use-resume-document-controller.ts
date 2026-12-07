@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState, type ChangeEvent, type MutableRefObject } from "react";
+import { useCallback, useEffect, useRef, useState, type ChangeEvent, type MutableRefObject } from "react";
 import {
   createDefaultResumeView,
   factBaseToJsonResume,
@@ -42,7 +42,32 @@ function stringArraysEqual(a: readonly string[], b: readonly string[]): boolean 
   return true;
 }
 
-function stabilizeSyncedResumeViews(prevViews: ResumeView[], nextViews: ResumeView[]): ResumeView[] {
+function shallowRecordsEqual(
+  a: Record<string, unknown> | undefined,
+  b: Record<string, unknown> | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  const keysA = Object.keys(a);
+  const keysB = Object.keys(b);
+  if (keysA.length !== keysB.length) return false;
+  for (let i = 0; i < keysA.length; i++) {
+    const key = keysA[i]!;
+    if (!Object.hasOwn(b, key) || a[key] !== b[key]) return false;
+  }
+  return true;
+}
+
+function optionalStringArraysEqual(
+  a: readonly string[] | undefined,
+  b: readonly string[] | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return stringArraysEqual(a, b);
+}
+
+export function stabilizeSyncedResumeViews(prevViews: ResumeView[], nextViews: ResumeView[]): ResumeView[] {
   if (prevViews === nextViews) return prevViews;
   if (prevViews.length !== nextViews.length) return nextViews;
   let changed = false;
@@ -51,12 +76,35 @@ function stabilizeSyncedResumeViews(prevViews: ResumeView[], nextViews: ResumeVi
     if (!prevView || prevView === nextView) return nextView;
     const prevClaimsAll = prevView.claimSelection === "all" || (!prevView.claimSelection && prevView.includedClaimIds.length === 0);
     const prevExpsAll = prevView.experienceSelection === "all" || (!prevView.experienceSelection && prevView.includedExperienceIds.length === 0);
+    const prevRec = prevView as unknown as Record<string, unknown>;
+    const nextRec = nextView as unknown as Record<string, unknown>;
     if (
       prevView.id === nextView.id &&
       prevView.name === nextView.name &&
       prevView.updatedAt === nextView.updatedAt &&
       prevView.locale === nextView.locale &&
       prevView.templateId === nextView.templateId &&
+      prevView.themeId === nextView.themeId &&
+      shallowRecordsEqual(
+        prevView.themeOverrides as Record<string, unknown> | undefined,
+        nextView.themeOverrides as Record<string, unknown> | undefined,
+      ) &&
+      shallowRecordsEqual(
+        prevView.layout as Record<string, unknown> | undefined,
+        nextView.layout as Record<string, unknown> | undefined,
+      ) &&
+      optionalStringArraysEqual(prevView.sectionOrder, nextView.sectionOrder) &&
+      shallowRecordsEqual(
+        prevView.sectionVisibility as Record<string, unknown> | undefined,
+        nextView.sectionVisibility as Record<string, unknown> | undefined,
+      ) &&
+      shallowRecordsEqual(
+        prevView.profileVisibility as Record<string, unknown> | undefined,
+        nextView.profileVisibility as Record<string, unknown> | undefined,
+      ) &&
+      prevView.resumePreset === nextView.resumePreset &&
+      prevView.targetJdId === nextView.targetJdId &&
+      prevRec.careerTaskReceipt === nextRec.careerTaskReceipt &&
       prevView.isolatedFactBase === nextView.isolatedFactBase &&
       (prevView.claimSelection === nextView.claimSelection || (prevClaimsAll && nextView.claimSelection === "all")) &&
       (prevView.experienceSelection === nextView.experienceSelection || (prevExpsAll && nextView.experienceSelection === "all")) &&
@@ -142,6 +190,25 @@ export function useResumeDocumentController(params: UseResumeDocumentControllerP
   const [undoFeedback, setUndoFeedback] = useState<string | null>(null);
   const undoTimerRef = useRef<number | null>(null);
   const restoreOperationRef = useRef(0);
+
+  const clearDocumentUndo = useCallback(() => {
+    docUndo.clear();
+    if (undoTimerRef.current !== null && typeof window !== "undefined") {
+      window.clearTimeout(undoTimerRef.current);
+      undoTimerRef.current = null;
+    }
+    setUndoFeedback(null);
+  }, [docUndo]);
+
+  useEffect(
+    () => () => {
+      if (undoTimerRef.current !== null && typeof window !== "undefined") {
+        window.clearTimeout(undoTimerRef.current);
+        undoTimerRef.current = null;
+      }
+    },
+    [],
+  );
 
   const showUndoFeedback = useCallback((label: string) => {
     setUndoFeedback(label);
@@ -373,6 +440,7 @@ export function useResumeDocumentController(params: UseResumeDocumentControllerP
           ),
         );
       }
+      clearDocumentUndo();
       onImportedRecommendationRef.current(documentId, factBase);
       setInventoryReview(null);
       setInventoryOpen(false);
@@ -381,7 +449,7 @@ export function useResumeDocumentController(params: UseResumeDocumentControllerP
       setWorkspaceTab("content");
       setPage("resume");
     },
-    [t, replace, setInventoryReview, setInventoryOpen, setInventoryInvite, setIssueNavigation, setWorkspaceTab, setPage],
+    [t, replace, clearDocumentUndo, setInventoryReview, setInventoryOpen, setInventoryInvite, setIssueNavigation, setWorkspaceTab, setPage],
   );
 
   const handleExportBackup = useCallback(() => {
@@ -458,7 +526,10 @@ export function useResumeDocumentController(params: UseResumeDocumentControllerP
               t(`导入 JSON Resume · ${file.name}`, `Import JSON Resume · ${file.name}`),
               "import",
             );
-            if (saved) setIssueNavigation(null);
+            if (saved) {
+              clearDocumentUndo();
+              setIssueNavigation(null);
+            }
             if (operation === restoreOperationRef.current && !saved) {
               setActionError(t("JSON Resume 导入未能保存，当前简历已保留。", "Could not save the JSON Resume import. Your current resume is preserved."));
             }
@@ -469,9 +540,12 @@ export function useResumeDocumentController(params: UseResumeDocumentControllerP
           const saved = await replace(
             preserveRequirementReviews(restored, docRef.current),
             t(`恢复备份 · ${file.name}`, `Restore backup · ${file.name}`),
-            "import",
+            "restore",
           );
-          if (saved) setIssueNavigation(null);
+          if (saved) {
+            clearDocumentUndo();
+            setIssueNavigation(null);
+          }
           if (operation === restoreOperationRef.current && !saved) {
             setActionError(t("备份未能保存，当前简历已保留。", "Could not save the backup. Your current resume is preserved."));
           }
@@ -490,7 +564,7 @@ export function useResumeDocumentController(params: UseResumeDocumentControllerP
         });
       setIsMenuOpen(false);
     },
-    [docRef, replace, setIssueNavigation, setIsMenuOpen, t],
+    [docRef, replace, clearDocumentUndo, setIssueNavigation, setIsMenuOpen, t],
   );
 
   const resetDemo = useCallback(async () => {
@@ -508,8 +582,11 @@ export function useResumeDocumentController(params: UseResumeDocumentControllerP
     }
     restoreOperationRef.current += 1;
     setIsRestoring(false);
-    if (await replace(createInitialDocument(), t("恢复演示简历", "Reset demo resume"), "import")) setIssueNavigation(null);
-  }, [setIsMenuOpen, confirm, t, replace, setIssueNavigation]);
+    if (await replace(createInitialDocument(), t("恢复演示简历", "Reset demo resume"), "import")) {
+      clearDocumentUndo();
+      setIssueNavigation(null);
+    }
+  }, [setIsMenuOpen, confirm, t, replace, clearDocumentUndo, setIssueNavigation]);
 
   const deleteResumeView = useCallback(
     async (id: string) => {
@@ -540,10 +617,13 @@ export function useResumeDocumentController(params: UseResumeDocumentControllerP
       setActionError("");
       const restored = preserveRequirementReviews(version.document, docRef.current);
       const saved = await replace(restored, t(`恢复 · ${version.label}`, `Restore · ${version.label}`), "restore");
-      if (saved) setIssueNavigation(null);
+      if (saved) {
+        clearDocumentUndo();
+        setIssueNavigation(null);
+      }
       return saved;
     },
-    [docRef, replace, t, setIssueNavigation],
+    [docRef, replace, clearDocumentUndo, t, setIssueNavigation],
   );
 
   const restoreVersionField = useCallback(

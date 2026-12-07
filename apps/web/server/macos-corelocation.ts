@@ -30,7 +30,8 @@ export type MacosCoreLocationResult =
       error: string;
     };
 
-const HELPER_BUNDLE_ID = "io.github.nanfengovo.betterme.location";
+const HELPER_BUNDLE_ID =
+  process.env.BETTERME_LOCATION_BUNDLE_ID?.trim() || "app.betterme.agent-os.location";
 const HELPER_APP_NAME = "BetterMeLocation.app";
 const HELPER_BINARY_NAME = "BetterMeLocation";
 
@@ -102,7 +103,7 @@ final class HelperDelegate: NSObject, CLLocationManagerDelegate {
             }
             scheduleDeadline(seconds: 11.0, timeoutStatus: "not_determined_timeout")
             manager.requestWhenInUseAuthorization()
-        case .authorizedAlways:
+        case .authorizedAlways, .authorizedWhenInUse:
             scheduleDeadline(seconds: 5.5, timeoutStatus: "timeout")
             manager.startUpdatingLocation()
         @unknown default:
@@ -116,7 +117,7 @@ final class HelperDelegate: NSObject, CLLocationManagerDelegate {
             finish(["ok": false, "status": "denied", "error": "macOS 定位权限已被拒绝"])
             return
         }
-        if auth == .authorizedAlways {
+        if auth == .authorizedAlways || auth == .authorizedWhenInUse {
             deadlineTimer?.cancel()
             scheduleDeadline(seconds: 5.5, timeoutStatus: "timeout")
             manager.startUpdatingLocation()

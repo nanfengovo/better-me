@@ -141,6 +141,7 @@ export interface PhoneVisionModelSettings {
   baseUrl?: string;
   model: string;
   apiKey?: string;
+  consent?: boolean;
 }
 
 export interface PhoneUseStatus {
@@ -189,6 +190,7 @@ export interface PhoneAppDiscoveryRequest {
   platforms?: PhonePlatform[];
   deviceType?: PhoneDeviceType;
   serial?: string;
+  visionConsent?: boolean;
 }
 
 export interface PhoneAppDiscoveryResult {
@@ -208,6 +210,7 @@ export interface PhoneAppLaunchRequest {
   platform: PhonePlatform;
   deviceType?: PhoneDeviceType;
   serial?: string;
+  visionConsent?: boolean;
 }
 
 export interface PhoneAppLaunchResult {
@@ -230,6 +233,7 @@ export interface PhoneAppSearchRequest {
   city?: string;
   deviceType?: PhoneDeviceType;
   serial?: string;
+  visionConsent?: boolean;
 }
 
 export interface PhoneAppSearchResult {
@@ -314,6 +318,7 @@ export interface StartPhoneCollectionRequest {
   autoRun?: boolean;
   deviceType?: PhoneDeviceType;
   serial?: string;
+  visionConsent?: boolean;
 }
 
 export type PhoneCollectStartOptions = StartPhoneCollectionRequest;
@@ -498,7 +503,19 @@ function normalizeDiscoveryMethod(raw: unknown): PhoneAppDiscoveryMethod {
   return "none";
 }
 
-function readOptionalVisionModelSettings(): PhoneVisionModelSettings | undefined {
+export const PHONE_USE_VISION_CLOUD_CONSENT_KEY = "phoneUseVisionCloudConsent";
+
+function isLoopbackVisionBaseUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl.trim());
+    const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+    return host === "127.0.0.1" || host === "localhost" || host === "::1";
+  } catch {
+    return false;
+  }
+}
+
+function readOptionalVisionModelSettings(visionConsent?: boolean): PhoneVisionModelSettings | undefined {
   if (typeof window === "undefined") return undefined;
   try {
     const raw = privateStorage.getItem("better-me:llm-config");
@@ -511,17 +528,26 @@ function readOptionalVisionModelSettings(): PhoneVisionModelSettings | undefined
     if (/^(?:deepseek-chat|deepseek-reasoner|deepseek-coder|qwen2\.5:(?!vl)|llama3)/i.test(model)) {
       return undefined;
     }
-    if (cfg.baseUrl && /^https:\/\/api\.deepseek\.com/i.test(cfg.baseUrl.trim())) {
+    const baseUrl = cfg.baseUrl?.trim();
+    if (baseUrl && /^https:\/\/api\.deepseek\.com/i.test(baseUrl)) {
       return undefined;
     }
-    if (cfg.provider !== "ollama" && !cfg.apiKey?.trim()) {
+    const apiKey = cfg.apiKey?.trim();
+    if (cfg.provider !== "ollama" && !apiKey) {
+      return undefined;
+    }
+    const isLocalLoopbackOllama = cfg.provider === "ollama" && (!baseUrl || isLoopbackVisionBaseUrl(baseUrl));
+    const hasCloudConsent =
+      visionConsent === true || privateStorage.getItem(PHONE_USE_VISION_CLOUD_CONSENT_KEY) === "true";
+    if (!isLocalLoopbackOllama && !hasCloudConsent) {
       return undefined;
     }
     return {
       ...(cfg.provider ? { provider: cfg.provider } : {}),
-      ...(cfg.baseUrl?.trim() ? { baseUrl: cfg.baseUrl.trim() } : {}),
+      ...(baseUrl ? { baseUrl } : {}),
       model,
-      ...(cfg.apiKey?.trim() ? { apiKey: cfg.apiKey.trim() } : {}),
+      ...((!isLocalLoopbackOllama || hasCloudConsent) && apiKey ? { apiKey } : {}),
+      ...(!isLocalLoopbackOllama && hasCloudConsent ? { consent: true } : {}),
     };
   } catch {
     return undefined;
@@ -993,8 +1019,9 @@ export async function discoverPhoneApps(
   signal?: AbortSignal,
   fetcher?: typeof fetch,
 ): Promise<PhoneAppDiscoveryResult> {
-  const visionModel = readOptionalVisionModelSettings();
-  const payload = visionModel ? { ...options, visionModel } : options;
+  const { visionConsent, ...restOptions } = options;
+  const visionModel = readOptionalVisionModelSettings(visionConsent);
+  const payload = visionModel ? { ...restOptions, visionModel } : restOptions;
   let res: Response;
   try {
     res = await ownedFetch(
@@ -1050,8 +1077,9 @@ export async function launchPhoneApp(
   signal?: AbortSignal,
   fetcher?: typeof fetch,
 ): Promise<PhoneAppLaunchResult> {
-  const visionModel = readOptionalVisionModelSettings();
-  const payload = visionModel ? { ...options, visionModel } : options;
+  const { visionConsent, ...restOptions } = options;
+  const visionModel = readOptionalVisionModelSettings(visionConsent);
+  const payload = visionModel ? { ...restOptions, visionModel } : restOptions;
   let res: Response;
   try {
     res = await ownedFetch(
@@ -1111,11 +1139,12 @@ export async function searchPhoneJobs(
   signal?: AbortSignal,
   fetcher?: typeof fetch,
 ): Promise<PhoneAppSearchResult> {
-  const visionModel = readOptionalVisionModelSettings();
+  const { visionConsent, ...restOptions } = options;
+  const visionModel = readOptionalVisionModelSettings(visionConsent);
   const payload = {
-    ...options,
-    keyword: options.keyword.trim(),
-    ...(options.city?.trim() ? { city: options.city.trim() } : { city: undefined }),
+    ...restOptions,
+    keyword: restOptions.keyword.trim(),
+    ...(restOptions.city?.trim() ? { city: restOptions.city.trim() } : { city: undefined }),
     ...(visionModel ? { visionModel } : {}),
   };
   const res = await ownedFetch(
@@ -1265,12 +1294,13 @@ export async function startPhoneCollection(
   signal?: AbortSignal,
   fetcher?: typeof fetch,
 ): Promise<PhoneCollectSessionState> {
-  const visionModel = readOptionalVisionModelSettings();
+  const { visionConsent, ...restParams } = params;
+  const visionModel = readOptionalVisionModelSettings(visionConsent);
   const payload = {
-    ...params,
-    keyword: params.keyword?.trim() ? params.keyword.trim() : undefined,
-    city: params.city?.trim() ? params.city.trim() : undefined,
-    ...(params.autoNavigate !== undefined ? { autoNavigate: params.autoNavigate } : {}),
+    ...restParams,
+    keyword: restParams.keyword?.trim() ? restParams.keyword.trim() : undefined,
+    city: restParams.city?.trim() ? restParams.city.trim() : undefined,
+    ...(restParams.autoNavigate !== undefined ? { autoNavigate: restParams.autoNavigate } : {}),
     ...(visionModel ? { visionModel } : {}),
   };
   const res = await ownedFetch(

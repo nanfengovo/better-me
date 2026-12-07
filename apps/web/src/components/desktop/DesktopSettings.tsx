@@ -1,6 +1,21 @@
 import { useEffect, useState, type ReactNode } from "react";
+import { LlmConfigSchema, type LlmConfig } from "@better-me/core";
 import { AgentSettingsPanel } from "../AgentSidebar";
-import { Accessibility, ArrowUpRight, ChevronLeft, FlaskConical, Globe, Keyboard, Link2, Monitor, Palette, Plug, Search, SlidersHorizontal } from "lucide-react";
+import {
+  Accessibility,
+  ChevronLeft,
+  FlaskConical,
+  Globe,
+  Keyboard,
+  Link2,
+  Monitor,
+  Palette,
+  Plug,
+  Search,
+  ShieldCheck,
+  SlidersHorizontal,
+  X,
+} from "lucide-react";
 import { isAgentPetAccessory, isAgentPetId, useUiPreferences } from "../../lib/ui-preferences";
 import { AGENT_PET_ACCESSORY_CATALOG, AGENT_PET_CATALOG } from "../AgentPetLauncher";
 import { WORKSPACE_THEMES } from "../../themes/workspace-theme";
@@ -12,9 +27,43 @@ import { DesktopSourcesSettings } from "./DesktopSourcesSettings";
 import { ProductMark } from "../ProductMark";
 import { SelectMenu } from "../../design-system";
 import { useBetterMeAgent } from "../../lib/betterme-agent/react";
+import { agentBaseLabel, useAgentRouting } from "../../lib/agent-routing";
+import { formatAntigravitySelectionLabel, formatNativeSelectionLabel } from "../../lib/agent-task-runtime";
 import { useMinimizeEffect, type MinimizeEffectKind } from "../../lib/desktop-minimize-effect";
-import { ChatGptAgentControls } from "../ChatGptAgentControls";
 import { KeepAliveSlot } from "../../app-shell/KeepAliveSlot";
+import {
+  DesktopSettingsAccessibilitySection,
+  DesktopSettingsConnectionsSection,
+  DesktopSettingsResearchSection,
+} from "./DesktopSettings-sections";
+import { privateStorage } from "../../lib/identity";
+import { upgradeGeminiDefault } from "../../lib/llm-config";
+import {
+  WALLPAPER_LIVE_CHANGED_EVENT,
+  readWallpaperLivePlay,
+  writeWallpaperLivePlay,
+} from "../../lib/desktop-wallpaper";
+import {
+  PERF_LITE_CHANGED_EVENT,
+  enablePerfLiteMode,
+  getPerfRemediationState,
+  restoreStandardPerfMode,
+} from "../../lib/perf-remediation";
+import "./desktop-settings-polish.css";
+
+const LLM_CONFIG_KEY = "better-me:llm-config";
+
+function readSavedLlmSummary(): LlmConfig | undefined {
+  if (typeof window === "undefined") return undefined;
+  try {
+    const raw = privateStorage.getItem(LLM_CONFIG_KEY);
+    if (!raw) return undefined;
+    const parsed = LlmConfigSchema.safeParse(JSON.parse(raw));
+    return parsed.success ? upgradeGeminiDefault(parsed.data) : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 function SettingRow({ label, children }: { label: string; children: ReactNode }) {
   return <div className="os-setting-row"><span>{label}</span><div>{children}</div></div>;
@@ -22,7 +71,18 @@ function SettingRow({ label, children }: { label: string; children: ReactNode })
 function Toggle({ label, value, onChange }: { label: string; value: boolean; onChange: (value: boolean) => void }) {
   return <button className="os-switch" type="button" role="switch" aria-label={label} aria-checked={value} onClick={() => onChange(!value)}><span /></button>;
 }
-export function DesktopSettings({ onAiConfig, onNetwork, request }: { onAiConfig: () => void; onNetwork: () => void; request?: { section: string; id: number } }) {
+export function DesktopSettings({
+  open = true,
+  onAiConfig,
+  onNetwork,
+  request,
+}: {
+  open?: boolean;
+  onAiConfig: () => void;
+  onNetwork: () => void;
+  request?: { section: string; id: number };
+}) {
+  const uiPrefs = useUiPreferences();
   const {
     t,
     locale,
@@ -45,13 +105,32 @@ export function DesktopSettings({ onAiConfig, onNetwork, request }: { onAiConfig
     agentPetAccessory = "none",
     setDesktopPreferences,
     persistenceError,
-  } = useUiPreferences();
+  } = uiPrefs;
   const { agent, snapshot } = useBetterMeAgent();
+  const routing = useAgentRouting();
   const [minimizeEffect, setMinimizeEffect] = useMinimizeEffect();
   const [tab, setTab] = useState("appearance");
   const [visitedTabs, setVisitedTabs] = useState<Record<string, boolean>>({ appearance: true });
   const [query, setQuery] = useState("");
   const [mobileDetail, setMobileDetail] = useState(false);
+  const [savedLlm, setSavedLlm] = useState<LlmConfig | undefined>(() => readSavedLlmSummary());
+  const [liveWallpaperOn, setLiveWallpaperOn] = useState(() => readWallpaperLivePlay(true));
+  const [perfLiteActive, setPerfLiteActive] = useState(() => getPerfRemediationState().tier === "lite");
+
+  useEffect(() => {
+    const syncLlm = () => setSavedLlm(readSavedLlmSummary());
+    const syncLive = () => setLiveWallpaperOn(readWallpaperLivePlay(true));
+    const syncLite = () => setPerfLiteActive(getPerfRemediationState().tier === "lite");
+    window.addEventListener("betterme:llm-config-changed", syncLlm);
+    window.addEventListener(WALLPAPER_LIVE_CHANGED_EVENT, syncLive);
+    window.addEventListener(PERF_LITE_CHANGED_EVENT, syncLite);
+    return () => {
+      window.removeEventListener("betterme:llm-config-changed", syncLlm);
+      window.removeEventListener(WALLPAPER_LIVE_CHANGED_EVENT, syncLive);
+      window.removeEventListener(PERF_LITE_CHANGED_EVENT, syncLite);
+    };
+  }, []);
+
   const activateTab = (nextTab: string, openMobileDetail = false) => {
     setVisitedTabs(prev => (prev[nextTab] ? prev : { ...prev, [nextTab]: true }));
     setTab(nextTab);
@@ -61,50 +140,136 @@ export function DesktopSettings({ onAiConfig, onNetwork, request }: { onAiConfig
     if (request) { activateTab(request.section, true); }
   }, [request]);
   const tabs = [
-    { id: "appearance", name: t("外观", "Appearance"), keywords: "深色 浅色 主题 语言 萌宠 配色 dark light theme locale pet", icon: Palette },
-    { id: "desktop", name: t("桌面与 Dock", "Desktop & Dock"), keywords: "壁纸 dock 透明度 菜单栏 最小化 神奇 缩放 wallpaper opacity blur minimize genie scale", icon: Monitor },
-    { id: "shortcuts", name: t("快捷键", "Keyboard shortcuts"), keywords: "hotkey keybinding 快捷键 组合键", icon: Keyboard },
-    { id: "mcp", name: t("MCP 本地连接", "MCP Connector"), keywords: "mcp server stdio ide claude cursor 本地连接", icon: Plug },
-    { id: "accessibility", name: t("辅助功能", "Accessibility"), keywords: "motion contrast 动效 减弱 无障碍", icon: Accessibility },
-    { id: "connections", name: t("模型与推理", "Models & inference"), keywords: "ai key api 模型 chatgpt openai claude gemini 推理", icon: SlidersHorizontal },
-    { id: "tools", name: t("工具与授权", "Tools & permissions"), keywords: "agent tools permission 授权 路由", icon: Accessibility },
-    { id: "sources", name: t("外部来源与凭据", "Remote sources & tokens"), keywords: "github gitlab token 凭据 来源", icon: Link2 },
-    { id: "evals", name: t("领域基准评测", "Domain Evals"), keywords: "benchmark eval 评测 基准", icon: FlaskConical },
-    { id: "research", name: t("联网与外部协作", "Research & handoff"), keywords: "网络 代理 联网 协作 高德 proxy network amap", icon: Globe },
+    { id: "appearance", name: t("外观", "Appearance"), intro: t("让工作空间，成为你喜欢的样子。", "Make this space feel like yours."), keywords: "深色 浅色 主题 语言 萌宠 配色 dark light theme locale pet", icon: Palette, groupStart: false },
+    { id: "desktop", name: t("桌面与 Dock", "Desktop & Dock"), intro: t("留出空间，专注眼前。", "More space for what matters."), keywords: "壁纸 dock 透明度 菜单栏 最小化 神奇 缩放 wallpaper opacity blur minimize genie scale", icon: Monitor, groupStart: false },
+    { id: "shortcuts", name: t("快捷键", "Keyboard shortcuts"), intro: t("点击任意键帽即可重新录制，全局实时生效。", "Click any keycap to record a new combination globally."), keywords: "hotkey keybinding 快捷键 组合键", icon: Keyboard, groupStart: false },
+    { id: "accessibility", name: t("辅助功能", "Accessibility"), intro: t("按你的节奏与视觉舒适度使用。", "Move at your own pace and visual comfort."), keywords: "motion contrast lite 动效 减弱 无障碍 降级", icon: Accessibility, groupStart: false },
+    { id: "connections", name: t("模型与推理", "Models & inference"), intro: t("统一管理 API 接口、本地 Ollama 或 ChatGPT 订阅套餐。", "Configure API endpoints, local Ollama, or sign in with your ChatGPT plan."), keywords: "ai key api 模型 chatgpt openai claude gemini 推理", icon: SlidersHorizontal, groupStart: true },
+    { id: "tools", name: t("工具与授权", "Tools & permissions"), intro: t("选择任务执行方式与推理模型。资料按每轮授权使用。", "Choose an execution source and model. Material access is granted per turn."), keywords: "agent tools permission 授权 路由", icon: ShieldCheck, groupStart: false },
+    { id: "mcp", name: t("MCP 本地连接", "MCP Connector"), intro: t("通过本地 stdio MCP 安全开放事实库与机会库，或连接后台桌面自动化。", "Expose FactBase & Opportunities over local stdio MCP, or connect Cua background automation."), keywords: "mcp server stdio ide claude cursor 本地连接", icon: Plug, groupStart: false },
+    { id: "sources", name: t("外部来源与凭据", "Remote sources & tokens"), intro: t("只读凭据仅在本机系统钥匙串加密保存，绝不进入日志或模型上下文。", "Read-only tokens are encrypted in OS storage and never logged or sent to models."), keywords: "github gitlab token 凭据 来源", icon: Link2, groupStart: true },
+    { id: "evals", name: t("领域基准评测", "Domain Evals"), intro: t("基于 100% 合成材料执行多通道评测与回归对比，零真实简历外发。", "Run multi-channel domain benchmarks on synthetic data with zero private PII exposure."), keywords: "benchmark eval 评测 基准", icon: FlaskConical, groupStart: false },
+    { id: "research", name: t("联网与外部协作", "Research & handoff"), intro: t("推理不等于检索，来源与时效需要单独核对。", "Inference is not retrieval. Verify sources and freshness separately."), keywords: "网络 代理 联网 协作 高德 proxy network amap", icon: Globe, groupStart: false },
   ];
   const normalizedQuery = query.trim().toLowerCase();
   const filteredTabs = normalizedQuery
     ? tabs.filter(item => item.name.toLowerCase().includes(normalizedQuery) || item.keywords.toLowerCase().includes(normalizedQuery))
     : tabs;
-  const title = tabs.find(item => item.id === tab)!.name;
+  const activeTabItem = tabs.find(item => item.id === tab) ?? tabs[0]!;
+  const title = activeTabItem.name;
+  const ActiveIcon = activeTabItem.icon;
+
+  const activeLlmBadge = savedLlm?.model?.trim()
+    ? `${savedLlm.provider === "ollama" ? "Ollama" : savedLlm.provider.toUpperCase()} · ${savedLlm.model.trim()}`
+    : t("待配置", "Not set");
+  const activeAgentSourceBadge = routing?.enabled
+    ? agentBaseLabel(routing.policy, t)
+    : snapshot?.data.selection.kind === "antigravity"
+      ? formatAntigravitySelectionLabel(snapshot.data.selection.model, snapshot.data.selection.effort)
+      : snapshot?.data.selection.kind === "native"
+        ? formatNativeSelectionLabel(snapshot.data.selection)
+        : snapshot?.data.selection.kind === "chatgpt"
+          ? t("ChatGPT 套餐", "ChatGPT plan")
+          : savedLlm?.model?.trim() || t("默认 API 模型", "Configured API");
+
   return <div className="os-settings" data-detail={mobileDetail}>
     <aside className="os-settings-sidebar">
       <div className="os-settings-identity"><ProductMark size={38} /><div><strong>BetterMe</strong><small>{t("你的职业工作空间", "Your career workspace")}</small></div></div>
-      <label className="os-settings-search"><Search size={14} /><input value={query} onChange={e => setQuery(e.target.value)} aria-label={t("搜索设置分类", "Search settings categories")} placeholder={t("搜索分类名称", "Search category names")} /></label>
-      <nav aria-label={t("设置分类", "Settings categories")}>{filteredTabs.map(item => <button key={item.id} type="button" aria-current={tab === item.id ? "page" : undefined} onClick={() => activateTab(item.id, true)}><span className={`os-category-icon ${item.id}`}><item.icon size={15} /></span>{item.name}</button>)}</nav>
+      <label className="os-settings-search">
+        <Search size={14} aria-hidden="true" />
+        <input value={query} onChange={e => setQuery(e.target.value)} aria-label={t("搜索设置分类", "Search settings categories")} placeholder={t("搜索分类名称", "Search category names")} />
+        {query && (
+          <button
+            type="button"
+            className="os-settings-search-clear"
+            aria-label={t("清空分类搜索", "Clear search")}
+            onClick={() => setQuery("")}
+          >
+            <X size={10} aria-hidden="true" />
+          </button>
+        )}
+      </label>
+      <nav aria-label={t("设置分类", "Settings categories")}>
+        {filteredTabs.map(item => (
+          <button
+            key={item.id}
+            type="button"
+            data-group-start={!normalizedQuery && item.groupStart ? "true" : undefined}
+            aria-current={tab === item.id ? "page" : undefined}
+            onClick={() => activateTab(item.id, true)}
+          >
+            <span className={`os-category-icon ${item.id}`}><item.icon size={14} /></span>
+            {item.name}
+          </button>
+        ))}
+      </nav>
       {normalizedQuery && filteredTabs.length === 0 && <p className="os-setting-note">{t("没有匹配的设置分类", "No matching settings")}</p>}
     </aside>
     <div className="os-settings-content">
-      <button type="button" className="os-settings-back" onClick={() => setMobileDetail(false)}><ChevronLeft size={17} />{t("设置", "Settings")}</button>
-      <h1>{title}</h1>
+      <div className="os-settings-narrow-nav">
+        <button type="button" className="os-settings-back" onClick={() => setMobileDetail(false)}>
+          <ChevronLeft size={16} aria-hidden="true" />
+          <span>{t("全部设置", "Settings")}</span>
+        </button>
+        <div className="os-settings-quick-pills" role="tablist" aria-label={t("快速切换设置分类", "Quick settings categories")}>
+          {tabs.map(item => (
+            <button
+              key={item.id}
+              type="button"
+              role="tab"
+              aria-selected={tab === item.id}
+              className={tab === item.id ? "is-active" : undefined}
+              onClick={() => activateTab(item.id, true)}
+            >
+              {item.name}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <header className="os-settings-page-head">
+        <span className={`os-category-icon os-settings-page-badge ${activeTabItem.id}`} aria-hidden="true">
+          <ActiveIcon size={18} />
+        </span>
+        <div className="os-settings-page-copy">
+          <h1>{title}</h1>
+          <p className="os-setting-intro">{activeTabItem.intro}</p>
+        </div>
+      </header>
+
       {tab === "appearance" && <>
-        <p className="os-setting-intro">{t("让工作空间，成为你喜欢的样子。", "Make this space feel like yours.")}</p>
         <div className="os-settings-card os-appearance-options" role="group" aria-label={t("界面主题", "Workspace theme")}>
           {(["light", "dark"] as const).map(mode => <button key={mode} type="button" aria-pressed={theme === mode} onClick={() => setTheme(mode)}><span className={`os-appearance-preview ${mode}`}><i /><b /></span><span>{mode === "light" ? t("浅色", "Light") : t("深色", "Dark")}</span></button>)}
         </div>
         <h2>{t("个性化", "Personalization")}</h2>
         <div className="os-settings-card" style={{ overflow: "visible" }}>
           <SettingRow label={t("工作台配色", "Workspace palette")}>
-            <SelectMenu
-              align="right"
-              ariaLabel={t("工作台配色", "Workspace palette")}
-              value={workspaceThemeId}
-              options={WORKSPACE_THEMES.map(item => ({ value: item.id, label: item.name[locale] }))}
-              onChange={(nextId) => {
-                const item = WORKSPACE_THEMES.find(value => value.id === nextId);
-                if (item) setWorkspaceThemeId(item.id);
-              }}
-            />
+            <div className="os-palette-control">
+              <div className="os-palette-swatches" role="group" aria-label={t("配色色板快速预览", "Quick palette swatches")}>
+                {WORKSPACE_THEMES.map(item => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className="os-palette-dot"
+                    data-palette={item.id}
+                    aria-label={item.name[locale]}
+                    title={item.name[locale]}
+                    aria-pressed={workspaceThemeId === item.id}
+                    onClick={() => setWorkspaceThemeId(item.id)}
+                  />
+                ))}
+              </div>
+              <SelectMenu
+                align="right"
+                ariaLabel={t("工作台配色", "Workspace palette")}
+                value={workspaceThemeId}
+                options={WORKSPACE_THEMES.map(item => ({ value: item.id, label: item.name[locale] }))}
+                onChange={(nextId) => {
+                  const item = WORKSPACE_THEMES.find(value => value.id === nextId);
+                  if (item) setWorkspaceThemeId(item.id);
+                }}
+              />
+            </div>
           </SettingRow>
           <SettingRow label={t("界面语言", "Interface language")}>
             <SelectMenu
@@ -141,21 +306,17 @@ export function DesktopSettings({ onAiConfig, onNetwork, request }: { onAiConfig
             />
           </SettingRow>
         </div>
-        <p className="os-setting-note">{t("仅改变工作空间外观，简历纸张与导出保持不变。", "Resume paper and exports keep their own design.")}</p>
+        <p className="os-setting-note">{t("仅改变工作空间外观，简历纸张版式与导出文件保持不变。", "Only changes workspace chrome; resume paper templates and exports keep their own design.")}</p>
       </>}
       {(visitedTabs.desktop || tab === "desktop") && <KeepAliveSlot active={tab === "desktop"}>
-        <p className="os-setting-intro">{t("留出空间，专注眼前。", "More space for what matters.")}</p>
         <h2>{t("桌面壁纸", "Wallpaper")}</h2>
-        <DesktopWallpaperSettings />
-        <h2>Dock</h2>
+        <DesktopWallpaperSettings panelActive={open && tab === "desktop"} />
+        <h2>Dock &amp; {t("菜单栏", "Menu Bar")}</h2>
         <div className="os-settings-card" style={{ overflow: "visible" }}>
-          {/* 1. 屏幕上的位置 (Position on screen) */}
           <div className="os-setting-row">
-            <div>
-              <span style={{ fontWeight: 600 }}>{t("屏幕上的位置", "Position on screen")}</span>
-              <small style={{ display: "block", color: "var(--os-muted)", fontSize: 11, marginTop: 2 }}>
-                {t("选择 Dock 栏停靠在屏幕的哪个边缘", "Choose which screen edge to pin the Dock")}
-              </small>
+            <div className="os-setting-row-copy">
+              <span>{t("屏幕上的位置", "Position on screen")}</span>
+              <small>{t("选择 Dock 停靠边缘", "Choose which screen edge to pin the Dock")}</small>
             </div>
             <div className="os-dock-position-switch" role="radiogroup" aria-label={t("Dock 屏幕位置", "Dock position")}>
               {([
@@ -187,19 +348,12 @@ export function DesktopSettings({ onAiConfig, onNetwork, request }: { onAiConfig
             </div>
           </div>
 
-          {/* 2. Dock 大小 (Icon Size) */}
           <div className="os-setting-row">
-            <div style={{ flex: 1, minWidth: 0 }}>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                <span style={{ fontWeight: 600 }}>{t("大小", "Size")}</span>
-                <b style={{ fontVariantNumeric: "tabular-nums", fontSize: 11 }}>{dockSize}px</b>
-              </div>
-              <small style={{ display: "block", color: "var(--os-muted)", fontSize: 11, marginTop: 2 }}>
-                {t("调整 Dock 栏和图标的显示尺寸", "Adjust the icon and Dock size")}
-              </small>
+            <div className="os-setting-row-copy">
+              <span>{t("图标大小", "Icon size")}</span>
+              <small>{t("调整 Dock 栏与图标显示尺寸", "Adjust the icon and Dock bar size")}</small>
             </div>
             <div className="os-setting-slider-group">
-              <span style={{ fontSize: 10, color: "var(--os-muted)" }}>{t("小", "Small")}</span>
               <input
                 type="range"
                 min="36"
@@ -208,14 +362,14 @@ export function DesktopSettings({ onAiConfig, onNetwork, request }: { onAiConfig
                 value={dockSize}
                 onChange={(e) => setDesktopPreferences({ dockSize: parseInt(e.target.value, 10) })}
                 className="os-effect-slider"
-                aria-label={t("Dock 大小", "Dock size")} aria-valuetext={`${dockSize} px`}
+                aria-label={t("Dock 大小", "Dock size")}
+                aria-valuetext={`${dockSize} px`}
               />
-              <span style={{ fontSize: 10, color: "var(--os-muted)" }}>{t("大", "Large")}</span>
+              <span className="os-slider-readout">{dockSize}px</span>
             </div>
           </div>
 
-          {/* 3. 悬浮放大效果 (Magnification) */}
-          <SettingRow label={t("放大效果", "Magnification")}>
+          <SettingRow label={t("悬浮放大效果", "Magnification")}>
             <Toggle
               label={t("开启 Dock 悬浮放大", "Enable Dock magnification")}
               value={dockMagnification}
@@ -223,16 +377,13 @@ export function DesktopSettings({ onAiConfig, onNetwork, request }: { onAiConfig
             />
           </SettingRow>
 
-          {/* 放大倍率微调 */}
           {dockMagnification && (
-            <div className="os-setting-row" style={{ paddingLeft: 16, background: "rgba(255, 255, 255, 0.03)" }}>
-              <div style={{ flex: 1, minWidth: 0 }}>
-                <span style={{ fontSize: 11.5 }}>{t("放大倍率", "Magnification scale")}</span>
-                <small style={{ display: "block", color: "var(--os-muted)", fontSize: 10, marginTop: 1 }}>
-                  {t("鼠标悬停在图标上方时的缩放幅度", "Scale factor when pointer hovers over an icon")}
-                </small>
+            <div className="os-setting-row is-subrow">
+              <div className="os-setting-row-copy">
+                <span>{t("放大倍率", "Magnification scale")}</span>
+                <small>{t("指针悬停在图标上时的缩放幅度", "Scale factor when pointer hovers over an icon")}</small>
               </div>
-              <div className="os-setting-slider-group" style={{ gap: 8 }}>
+              <div className="os-setting-slider-group">
                 <input
                   type="range"
                   min="1.1"
@@ -241,25 +392,18 @@ export function DesktopSettings({ onAiConfig, onNetwork, request }: { onAiConfig
                   value={dockMagScale}
                   onChange={(e) => setDesktopPreferences({ dockMagScale: parseFloat(e.target.value) })}
                   className="os-effect-slider"
-                  aria-label={t("Dock 放大倍率", "Dock magnification")} aria-valuetext={t(`${dockMagScale} 倍`, `${dockMagScale} times`)}
+                  aria-label={t("Dock 放大倍率", "Dock magnification")}
+                  aria-valuetext={t(`${dockMagScale} 倍`, `${dockMagScale} times`)}
                 />
-                <span style={{ fontSize: 11, fontWeight: 700, minWidth: 32, textAlign: "right" }}>
-                  {dockMagScale.toFixed(2)}x
-                </span>
+                <span className="os-slider-readout">{dockMagScale.toFixed(2)}×</span>
               </div>
             </div>
           )}
 
-          {/* 4. Dock 不透明度 (Opacity) */}
           <div className="os-setting-row">
-            <div style={{ flex: 1, minWidth: 0 }}>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                <span style={{ fontWeight: 600 }}>{t("Dock 不透明度", "Dock Opacity")}</span>
-                <b style={{ fontVariantNumeric: "tabular-nums", fontSize: 11 }}>{Math.round(dockOpacity * 100)}%</b>
-              </div>
-              <small style={{ display: "block", color: "var(--os-muted)", fontSize: 11, marginTop: 2 }}>
-                {t("调节底座透光度，展现 8K 壁纸与晶莹亚克力质感", "Adjust transparency to reveal the 8K wallpaper")}
-              </small>
+            <div className="os-setting-row-copy">
+              <span>{t("Dock 不透明度", "Dock opacity")}</span>
+              <small>{t("调节底座亚克力透光质感", "Adjust translucent glass density")}</small>
             </div>
             <div className="os-setting-slider-group">
               <input
@@ -270,13 +414,14 @@ export function DesktopSettings({ onAiConfig, onNetwork, request }: { onAiConfig
                 value={dockOpacity}
                 onChange={(e) => setDesktopPreferences({ dockOpacity: parseFloat(e.target.value) })}
                 className="os-effect-slider"
-                aria-label={t("Dock 不透明度", "Dock opacity")} aria-valuetext={`${Math.round(dockOpacity * 100)}%`}
+                aria-label={t("Dock 不透明度", "Dock opacity")}
+                aria-valuetext={`${Math.round(dockOpacity * 100)}%`}
               />
+              <span className="os-slider-readout">{Math.round(dockOpacity * 100)}%</span>
             </div>
           </div>
 
-          {/* Dock 透明度预设挡位 */}
-          <div className="os-opacity-presets" role="group" aria-label={t("Dock 透明度预设", "Dock opacity presets")} style={{ padding: "0 15px 12px", marginTop: -4 }}>
+          <div className="os-opacity-presets" role="group" aria-label={t("Dock 透明度预设", "Dock opacity presets")} style={{ padding: "0 15px 12px", marginTop: -2 }}>
             {[
               { val: 0.65, label: t("65% 深色", "65% Deep") },
               { val: 0.45, label: t("45% 毛玻璃", "45% Frosted") },
@@ -295,16 +440,10 @@ export function DesktopSettings({ onAiConfig, onNetwork, request }: { onAiConfig
             ))}
           </div>
 
-          {/* 5. Dock 毛玻璃景深虚化 (Blur) */}
           <div className="os-setting-row">
-            <div style={{ flex: 1, minWidth: 0 }}>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                <span style={{ fontWeight: 600 }}>{t("Dock 毛玻璃景深虚化", "Dock Glass Blur")}</span>
-                <b style={{ fontVariantNumeric: "tabular-nums", fontSize: 11 }}>{dockBlur}px</b>
-              </div>
-              <small style={{ display: "block", color: "var(--os-muted)", fontSize: 11, marginTop: 2 }}>
-                {t("底座后方壁纸的光学弥散半径", "Optical dispersion radius behind the Dock")}
-              </small>
+            <div className="os-setting-row-copy">
+              <span>{t("Dock 毛玻璃景深虚化", "Dock glass blur")}</span>
+              <small>{t("底座后方壁纸光学弥散半径", "Optical blur radius behind the Dock")}</small>
             </div>
             <div className="os-setting-slider-group">
               <input
@@ -315,18 +454,17 @@ export function DesktopSettings({ onAiConfig, onNetwork, request }: { onAiConfig
                 value={dockBlur}
                 onChange={(e) => setDesktopPreferences({ dockBlur: parseInt(e.target.value, 10) })}
                 className="os-effect-slider"
-                aria-label={t("Dock 虚化度", "Dock blur")} aria-valuetext={`${dockBlur} px`}
+                aria-label={t("Dock 虚化度", "Dock blur")}
+                aria-valuetext={`${dockBlur} px`}
               />
-              <span style={{ fontSize: 11, fontWeight: 700, minWidth: 32, textAlign: "right" }}>{dockBlur}px</span>
+              <span className="os-slider-readout">{dockBlur}px</span>
             </div>
           </div>
 
           <div className="os-setting-row">
-            <div style={{ flex: 1 }}>
-              <span style={{ fontWeight: 600 }}>{t("最小化窗口时使用", "Minimize windows using")}</span>
-              <small style={{ display: "block", color: "var(--os-muted)", fontSize: 11, marginTop: 2 }}>
-                {t("Shift + 点击最小化或 Dock 图标可触发 3.2× 慢动作", "Shift + click Minimize or Dock icon for 3.2× slow motion")}
-              </small>
+            <div className="os-setting-row-copy">
+              <span>{t("最小化窗口时使用", "Minimize windows using")}</span>
+              <small>{t("Shift + 点击最小化或 Dock 图标可触发 3.2× 慢动作", "Shift + click Minimize or Dock icon for 3.2× slow motion")}</small>
             </div>
             <div>
               <SelectMenu
@@ -351,7 +489,6 @@ export function DesktopSettings({ onAiConfig, onNetwork, request }: { onAiConfig
           <SettingRow label={t("台前调度工作区侧栏", "Stage Manager workspace rail")}>
             <Toggle label={t("开启台前调度侧栏", "Enable Stage Manager rail")} value={stageRailOpen} onChange={value => setDesktopPreferences({ stageRailOpen: value })} />
           </SettingRow>
-          {/* 6. 自动隐藏与显示 Dock */}
           <SettingRow label={t("自动隐藏与显示 Dock", "Automatically hide Dock")}>
             <Toggle
               label={t("自动隐藏 Dock", "Auto-hide Dock")}
@@ -360,13 +497,8 @@ export function DesktopSettings({ onAiConfig, onNetwork, request }: { onAiConfig
             />
           </SettingRow>
         </div>
-        <p className="os-setting-note">{t("菜单栏隐藏后，鼠标移到顶部或按 F10 唤出；也可右击菜单栏切换。触屏和窄屏保持常显。", "Reveal the hidden menu bar at the top edge or press F10. Right-click it to toggle. It stays visible on touch and narrow screens.")}</p>
         <p className="os-setting-note">
-          {dockPosition === "left"
-            ? t("鼠标靠近屏幕左边缘时唤出。支持毛玻璃质感、悬浮放大和图标大小任意调节。", "Hover near left screen edge to reveal. Supports acrylic glass, magnification, and sizing.")
-            : dockPosition === "right"
-            ? t("鼠标靠近屏幕右边缘时唤出。支持毛玻璃质感、悬浮放大和图标大小任意调节。", "Hover near right screen edge to reveal. Supports acrylic glass, magnification, and sizing.")
-            : t("鼠标靠近屏幕底部中央时唤出。支持毛玻璃质感、悬浮放大和图标大小任意调节。", "Hover near bottom edge to reveal. Supports acrylic glass, magnification, and sizing.")}
+          {t("菜单栏隐藏后移至屏幕顶部或按 F10 唤出；触屏与窄屏默认常显。", "Move pointer to the top edge or press F10 to reveal the menu bar; touch and narrow screens keep it visible.")}
         </p>
       </KeepAliveSlot>}
       {(visitedTabs.shortcuts || tab === "shortcuts") && (
@@ -379,32 +511,44 @@ export function DesktopSettings({ onAiConfig, onNetwork, request }: { onAiConfig
           <DesktopMcpSettings />
         </KeepAliveSlot>
       )}
-      {tab === "accessibility" && <>
-        <p className="os-setting-intro">{t("按你的节奏使用。", "Move at your own pace.")}</p>
-        <div className="os-settings-card"><SettingRow label={t("减少动态效果", "Reduce motion")}><Toggle label={t("减少动态效果", "Reduce motion")} value={reduceMotion} onChange={value => setDesktopPreferences({ reduceMotion: value })} /></SettingRow></div>
-        <p className="os-setting-note">{t("关闭窗口过渡、Dock 放大与回弹；始终尊重设备的减少动态设置。", "Disables window transitions and Dock magnification. Your device’s reduced-motion preference is always respected.")}</p>
-      </>}
-      {tab === "connections" && <>
-        <p className="os-setting-intro">{t("填写服务地址和 Key，请打开「模型与 AI 配置」，或直接登录 ChatGPT 使用你的订阅套餐。", "Open Models & AI configuration to enter an endpoint and key, or sign in with ChatGPT to use your ChatGPT plan.")}</p>
-        <div className="os-settings-card os-settings-links"><button type="button" onClick={onAiConfig}><SlidersHorizontal size={18} /><span>{t("模型与 AI 配置", "Models & AI configuration")}</span><ArrowUpRight size={16} /></button><button type="button" onClick={()=>activateTab("tools", true)}><Accessibility size={18}/><span>{t("选择 Agent 来源","Choose Agent source")}</span><ArrowUpRight size={16}/></button><button type="button" onClick={onNetwork}><Globe size={18} /><span>{t("网络与代理", "Network & proxy")}</span><ArrowUpRight size={16} /></button></div>
-        {agent && snapshot && <>
-          <h2>{t("使用 ChatGPT 套餐", "Sign in with ChatGPT")}</h2>
-          <ChatGptAgentControls
-            context="setup"
-            active={tab === "connections"}
-            value={snapshot.data.selection.kind === "chatgpt" ? snapshot.data.selection : { profileId: "", model: "" }}
-            onChange={choice => {
-              if (choice.profileId || choice.model || snapshot.data.selection.kind === "chatgpt") {
-                agent.setSelection({ kind: "chatgpt", ...choice });
-              }
-            }}
-            onReady={ready => {
-              if (snapshot.data.selection.kind === "chatgpt") agent.setChatGptReady(ready);
-            }}
-          />
-        </>}
-      </>}
-      <section className="os-agent-settings" hidden={tab !== "tools"}><p className="os-setting-intro">{t("选择任务执行方式与推理模型。资料按每轮授权使用。", "Choose an execution source and model. Material access is granted per turn.")}</p><AgentSettingsPanel active={tab === "tools"} /></section>
+      {tab === "accessibility" && (
+        <DesktopSettingsAccessibilitySection
+          reduceMotion={reduceMotion}
+          liveWallpaperOn={liveWallpaperOn}
+          perfLiteActive={perfLiteActive}
+          t={t}
+          ToggleComponent={Toggle}
+          onToggleReduceMotion={(value) => setDesktopPreferences({ reduceMotion: value })}
+          onTogglePauseLiveWallpaper={(paused) => {
+            writeWallpaperLivePlay(!paused);
+            setLiveWallpaperOn(!paused);
+          }}
+          onTogglePerfLite={(enable) => {
+            if (enable) {
+              enablePerfLiteMode({ currentPrefs: uiPrefs, applyDesktopPreferences: setDesktopPreferences });
+            } else {
+              restoreStandardPerfMode({ applyDesktopPreferences: setDesktopPreferences });
+            }
+            setPerfLiteActive(enable);
+          }}
+          onActivateTab={(next) => activateTab(next, true)}
+        />
+      )}
+      {tab === "connections" && (
+        <DesktopSettingsConnectionsSection
+          savedLlm={savedLlm}
+          activeLlmBadge={activeLlmBadge}
+          activeAgentSourceBadge={activeAgentSourceBadge}
+          agent={agent}
+          selection={snapshot?.data.selection}
+          active={open && tab === "connections"}
+          t={t}
+          onAiConfig={onAiConfig}
+          onNetwork={onNetwork}
+          onActivateTab={(next) => activateTab(next, true)}
+        />
+      )}
+      <section className="os-agent-settings" hidden={tab !== "tools"}><AgentSettingsPanel active={open && tab === "tools"} /></section>
       {(visitedTabs.sources || tab === "sources") && (
         <KeepAliveSlot active={tab === "sources"}>
           <DesktopSourcesSettings />
@@ -415,16 +559,13 @@ export function DesktopSettings({ onAiConfig, onNetwork, request }: { onAiConfig
           <DesktopEvalSettings onAiConfig={onAiConfig} />
         </KeepAliveSlot>
       )}
-      {tab === "research" && <>
-        <p className="os-setting-intro">{t("推理不等于检索，来源与时效需要单独核对。", "Inference is not retrieval. Verify sources and freshness separately.")}</p>
-        <div className="os-settings-card">
-          <SettingRow label={t("岗位网页读取", "Job page extraction")}><span>{t("使用现有读取服务", "Existing extraction service")}</span></SettingRow>
-          <SettingRow label={t("实时搜索 API", "Live search API")}><span>{t("尚未接入", "Not connected")}</span></SettingRow>
-          <SettingRow label={t("网页模型协作", "Web model handoff")}><span>{t("手动任务包 · 本人确认", "Manual, reviewed task package")}</span></SettingRow>
-        </div>
-        <p className="os-setting-note">{t("GPT / Claude / Gemini / DeepSeek 网页账号不等于 API 权限。在顾问工作区预览任务包后手动分享，结果带回后仍需核对。", "Web accounts do not grant API access. Review a task package before sharing and verify returned results.")}</p>
-        <div className="os-settings-card os-settings-links"><button type="button" onClick={onNetwork}><Globe size={18} /><span>{t("网络与代理", "Network & proxy")}</span><ArrowUpRight size={16} /></button></div>
-      </>}
+      {tab === "research" && (
+        <DesktopSettingsResearchSection
+          t={t}
+          onNetwork={onNetwork}
+          onActivateTab={(next) => activateTab(next, true)}
+        />
+      )}
       {persistenceError && <p role="status" className="os-preference-error">{t("本次设置已生效，但浏览器未能保存偏好。", "Applied for this session, but preferences could not be saved.")}</p>}
     </div>
   </div>;

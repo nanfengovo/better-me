@@ -1,6 +1,7 @@
 import { lazy, startTransition, StrictMode, Suspense, useEffect, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { RecoverableModule } from "./components/atlas/RecoverableModule";
+import { RecoverableModule, WorkspaceErrorBoundary } from "./components/atlas/RecoverableModule";
+import { classifyModuleError, clearRecoveryQueryParam, tryAutoRecoverStaleChunk } from "./components/atlas/module-recovery";
 import { IdentityGate } from "./components/IdentityGate";
 import { RecoverySpaceGate } from "./components/RecoveryArchives";
 import { ConfirmationProvider } from "./components/ConfirmationDialog";
@@ -121,7 +122,9 @@ const noopPrepare = () => {};
 function shouldMountEarlyFirstRunGuide(): boolean {
   if (readPublicViewFromLocation() !== null || !isFirstRunGuidePending()) return false;
   try {
-    const ws = new URLSearchParams(window.location.search).get("workspace")?.trim().toLowerCase();
+    const params = new URLSearchParams(window.location.search);
+    if (params.has("recovery") || params.has("recoverySession")) return false;
+    const ws = params.get("workspace")?.trim().toLowerCase();
     return !ws || ws === "resume";
   } catch {
     return false;
@@ -176,7 +179,10 @@ function App() {
       .then(() => {
         if (active) startTransition(() => setAppLoaded(true));
       })
-      .catch(() => {
+      .catch((error) => {
+        if (classifyModuleError(error) === "stale_chunk" && tryAutoRecoverStaleChunk()) {
+          return;
+        }
         if (active) setAppLoadFailed(true);
       });
     return () => {
@@ -196,13 +202,21 @@ function App() {
       {!appReady ? (
         <StudioBootShell hint={loadingHint} />
       ) : ResolvedApp ? (
-        <ResolvedApp />
+        <WorkspaceErrorBoundary
+          label={t("工作区", "Workspace")}
+          fullViewport
+          autoReloadOnStaleChunk
+        >
+          <ResolvedApp />
+        </WorkspaceErrorBoundary>
       ) : appLoadFailed ? (
         <RecoverableModule
           load={loadApp}
           componentProps={{}}
           label={t("工作区", "Workspace")}
           loadingHint={loadingHint}
+          fullViewport
+          autoReloadOnStaleChunk
         />
       ) : (
         <StudioBootShell hint={loadingHint} />
@@ -213,6 +227,14 @@ function App() {
 
 installPerfMonitor();
 initializePerfRemediation();
+clearRecoveryQueryParam();
+if (typeof window !== "undefined") {
+  window.addEventListener("vite:preloadError", (event) => {
+    if (tryAutoRecoverStaleChunk()) {
+      event.preventDefault();
+    }
+  });
+}
 const uiPreferences = initializeUiAppearance();
 if (shouldMountEarlyFirstRunGuide()) {
   void loadFirstRunGuide().catch(() => {

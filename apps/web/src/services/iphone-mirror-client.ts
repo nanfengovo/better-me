@@ -1,4 +1,4 @@
-import { agentOrigin, ownedFetch } from "../lib/identity";
+import { agentOrigin, captureIdentityLease, ownedFetch } from "../lib/identity";
 import { readRuntimeConnection } from "../lib/runtime-connection";
 import { AGENT_HOST_DEV_TOKEN } from "./vork-client";
 import { captureCanvasFramePng, encodeCanvasToPngBlob } from "./phone-stream-decoder";
@@ -571,11 +571,14 @@ export class PhoneMirrorWsSession {
   private ws: WebSocket | null = null;
   private pingTimer: ReturnType<typeof setInterval> | undefined;
   private closedByClient = false;
+  private blobDecodeChain: Promise<void> = Promise.resolve();
+  private identityAbortCleanup: (() => void) | undefined;
 
   constructor(
     readonly url: string,
     private readonly callbacks: PhoneMirrorWsSessionCallbacks,
   ) {
+    const lease = captureIdentityLease();
     const WsCtor = callbacks.WebSocketCtor ?? globalThis.WebSocket;
     if (typeof WsCtor !== "function") {
       throw new Error("当前环境不支持 WebSocket 实时镜像通道");
@@ -583,6 +586,18 @@ export class PhoneMirrorWsSession {
     const ws = new WsCtor(url);
     ws.binaryType = "arraybuffer";
     this.ws = ws;
+
+    const onIdentityAbort = () => {
+      this.close();
+    };
+    if (lease.signal.aborted) {
+      this.close();
+    } else {
+      lease.signal.addEventListener("abort", onIdentityAbort, { once: true });
+      this.identityAbortCleanup = () => {
+        lease.signal.removeEventListener("abort", onIdentityAbort);
+      };
+    }
 
     ws.onopen = () => {
       if (this.closedByClient) return;
@@ -608,11 +623,16 @@ export class PhoneMirrorWsSession {
         return;
       }
       if (typeof Blob !== "undefined" && data instanceof Blob) {
-        void data.arrayBuffer().then((buf) => {
-          if (!this.closedByClient) {
-            this.callbacks.onBinaryFrame?.(buf);
-          }
-        });
+        this.blobDecodeChain = this.blobDecodeChain
+          .then(() => data.arrayBuffer())
+          .then((buf) => {
+            if (!this.closedByClient) {
+              this.callbacks.onBinaryFrame?.(buf);
+            }
+          })
+          .catch(() => {
+            /* Keep H.264 Blob decode queue intact if a single Blob read fails. */
+          });
       }
     };
 
@@ -651,6 +671,8 @@ export class PhoneMirrorWsSession {
 
   close(): void {
     this.closedByClient = true;
+    this.identityAbortCleanup?.();
+    this.identityAbortCleanup = undefined;
     this.stopHeartbeat();
     const ws = this.ws;
     this.ws = null;

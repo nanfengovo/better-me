@@ -30,9 +30,11 @@ import {
   Square,
   X,
 } from "lucide-react";
+import { privateStorage, subscribeIdentityChange } from "../../lib/identity";
 import { useUiPreferences } from "../../lib/ui-preferences";
 import {
   PHONE_PLATFORM_OPTIONS,
+  PHONE_USE_VISION_CLOUD_CONSENT_KEY,
   buildPhoneJobDedupKey,
   describeHumanGateReason,
   describePhoneCollectPhase,
@@ -217,6 +219,9 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
   const [city, setCity] = useState<string>("");
   const [maxJobs, setMaxJobs] = useState<number>(25);
   const [openDetail, setOpenDetail] = useState<boolean>(false);
+  const [visionCloudConsent, setVisionCloudConsent] = useState<boolean>(
+    () => typeof window !== "undefined" && privateStorage.getItem(PHONE_USE_VISION_CLOUD_CONSENT_KEY) === "true",
+  );
 
   const [discovering, setDiscovering] = useState(false);
   const [launching, setLaunching] = useState(false);
@@ -256,6 +261,8 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
   const mountedRef = useRef(true);
   const userSelectedPlatformRef = useRef(false);
   const copyResetTimerRef = useRef<number | null>(null);
+  const runningSessionRef = useRef<{ running: boolean; sessionId?: string }>({ running: false });
+  const abortedSessionKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -433,6 +440,58 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
 
   const isRunning = session?.status === "running";
   const activeSessionId = session?.sessionId;
+  runningSessionRef.current = { running: isRunning, sessionId: activeSessionId };
+
+  const abortRunningCollection = useCallback(() => {
+    const current = runningSessionRef.current;
+    if (!current.running) return;
+    const sessionKey = current.sessionId ?? "__active__";
+    if (abortedSessionKeyRef.current === sessionKey) return;
+    abortedSessionKeyRef.current = sessionKey;
+    runningSessionRef.current = { running: false, sessionId: current.sessionId };
+    void stopPhoneCollection({ sessionId: current.sessionId })
+      .then((stopped) => {
+        if (mountedRef.current && stopped) {
+          syncSessionSnapshot(stopped);
+        }
+      })
+      .catch(() => {
+        /* Best-effort backend hardware abort when drawer closes or unmounts. */
+      });
+  }, [syncSessionSnapshot]);
+
+  // Abort headless phone swipes whenever the drawer closes (open: true -> false) or unmounts
+  const prevOpenRef = useRef(open);
+  useEffect(() => {
+    if (prevOpenRef.current && !open) {
+      abortRunningCollection();
+    }
+    prevOpenRef.current = open;
+  }, [abortRunningCollection, open]);
+
+  useEffect(() => {
+    return () => {
+      const current = runningSessionRef.current;
+      const sessionKey = current.sessionId ?? "__active__";
+      if (current.running && abortedSessionKeyRef.current !== sessionKey) {
+        abortedSessionKeyRef.current = sessionKey;
+        runningSessionRef.current = { running: false, sessionId: current.sessionId };
+        void stopPhoneCollection({ sessionId: current.sessionId }).catch(() => {});
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    return subscribeIdentityChange(() => {
+      abortRunningCollection();
+      setSession(null);
+      setJobListState({ jobs: [], selectedIds: new Set() });
+      setImportedReceipt(null);
+      setVisionCloudConsent(
+        typeof window !== "undefined" && privateStorage.getItem(PHONE_USE_VISION_CLOUD_CONSENT_KEY) === "true",
+      );
+    });
+  }, [abortRunningCollection]);
 
   // Poll collection progress every 1100ms while session.status === "running"
   useEffect(() => {
@@ -478,7 +537,7 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
     setTraceSource("action");
     setActionPhase("discovering");
     try {
-      const res = await discoverPhoneApps({ strategy: "auto" });
+      const res = await discoverPhoneApps({ strategy: "auto", ...(visionCloudConsent ? { visionConsent: true } : {}) });
       if (!mountedRef.current) return;
       if (res.apps.length > 0) {
         setDiscoveredApps(res.apps);
@@ -526,7 +585,7 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
     } finally {
       if (mountedRef.current) setDiscovering(false);
     }
-  }, [discovering, isRunning, launching, t]);
+  }, [discovering, isRunning, launching, t, visionCloudConsent]);
 
   const handleLaunchApp = useCallback(async () => {
     if (launching || isRunning || discovering) return;
@@ -537,7 +596,7 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
     setTraceSource("action");
     setActionPhase("launching_app");
     try {
-      const res = await launchPhoneApp({ platform });
+      const res = await launchPhoneApp({ platform, ...(visionCloudConsent ? { visionConsent: true } : {}) });
       if (!mountedRef.current) return;
       setScreenState(res.screenState);
       if (res.trace.length > 0) {
@@ -583,7 +642,7 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
     } finally {
       if (mountedRef.current) setLaunching(false);
     }
-  }, [activePlatform, discovering, isRunning, launching, platform, t, updatePlatformAppState]);
+  }, [activePlatform, discovering, isRunning, launching, platform, t, updatePlatformAppState, visionCloudConsent]);
 
   const handleObserveCurrentScreen = useCallback(async () => {
     setErrorBanner(null);
@@ -632,6 +691,7 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
         if (!mountedRef.current) return;
         syncSessionSnapshot(stopped);
       } else {
+        abortedSessionKeyRef.current = null;
         setObserveGate(null);
         setActionGate(null);
         const trimmedKeyword = keyword.trim();
@@ -644,6 +704,7 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
           maxJobs,
           openDetail,
           autoRun: true,
+          ...(visionCloudConsent ? { visionConsent: true } : {}),
         });
         if (!mountedRef.current) return;
         syncSessionSnapshot(started);
@@ -654,7 +715,7 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
     } finally {
       if (mountedRef.current) setStartingOrStopping(false);
     }
-  }, [city, isRunning, keyword, maxJobs, openDetail, platform, session?.sessionId, syncSessionSnapshot, t]);
+  }, [city, isRunning, keyword, maxJobs, openDetail, platform, session?.sessionId, syncSessionSnapshot, t, visionCloudConsent]);
 
   const activeHumanGate: PhoneHumanGate | null = useMemo(() => {
     if (session?.humanGate) return session.humanGate;
@@ -672,6 +733,7 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
     setResuming(true);
     try {
       if (session && session.status === "paused_for_human") {
+        abortedSessionKeyRef.current = null;
         const resumed = await resumePhoneCollection({ sessionId: session.sessionId });
         if (!mountedRef.current) return;
         setObserveGate(null);
@@ -944,7 +1006,10 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
             type="button"
             className="os-phone-collector-close"
             aria-label={t("关闭岗位采集面板", "Close job collector")}
-            onClick={onClose}
+            onClick={() => {
+              abortRunningCollection();
+              onClose();
+            }}
           >
             <X size={12} />
           </button>
@@ -1217,6 +1282,21 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
                 onChange={(e) => setOpenDetail(e.target.checked)}
               />
               <span>{t("详情页补全 JD", "Fetch Full JD")}</span>
+            </label>
+
+            <label className="os-phone-collector-detail-toggle">
+              <input
+                type="checkbox"
+                checked={visionCloudConsent}
+                disabled={isRunning}
+                onChange={(e) => {
+                  const next = e.target.checked;
+                  setVisionCloudConsent(next);
+                  if (next) privateStorage.setItem(PHONE_USE_VISION_CLOUD_CONSENT_KEY, "true");
+                  else privateStorage.removeItem(PHONE_USE_VISION_CLOUD_CONSENT_KEY);
+                }}
+              />
+              <span>{t("允许云端视觉模型", "Cloud Vision VLM")}</span>
             </label>
           </div>
 

@@ -1,0 +1,408 @@
+import { AgentTaskClientError } from "../services/agent-task-transport";
+
+export type CompanionRecoveryAction =
+  | "retry_send"
+  | "open_sidebar_models"
+  | "start_new_chat"
+  | "sync_task"
+  | "resume_task"
+  | "open_budget"
+  | "open_settings";
+
+export interface CompanionTaskGuidance {
+  code: string;
+  taskId?: string;
+  title: string;
+  detail: string;
+  codeTag?: string;
+  tone: "warning" | "danger";
+  actions: CompanionRecoveryAction[];
+  primaryAction?: CompanionRecoveryAction;
+}
+
+/** Unwrap BetterMeAgent.run's Error({ cause }) wrapper to inspect the original AgentTaskClientError. */
+export function extractTaskClientError(error: unknown): AgentTaskClientError | undefined {
+  let current: unknown = error;
+  for (let depth = 0; depth < 4 && current; depth++) {
+    if (current instanceof AgentTaskClientError) return current;
+    if (current instanceof Error && "cause" in current) {
+      current = (current as Error & { cause?: unknown }).cause;
+    } else {
+      break;
+    }
+  }
+  return undefined;
+}
+
+function inferProviderCodeFromMessage(rawMessage: string): string | undefined {
+  if (/antigravity_quota_exceeded/i.test(rawMessage)) return "antigravity_quota_exceeded";
+  if (/subscription_sharing_usage_limit_exceeded/i.test(rawMessage)) return "subscription_sharing_usage_limit_exceeded";
+  if (/\brate_limited\b/i.test(rawMessage)) return "rate_limited";
+  const httpMatch = /\bHTTP\s*(\d{3})\b/i.exec(rawMessage);
+  if (httpMatch) return `model_provider_${httpMatch[1]}`;
+  if (/超时|timed?\s*out/i.test(rawMessage)) return "model_provider_timeout";
+  if (/无法连接|ECONNREFUSED|Failed to fetch|network/i.test(rawMessage)) return "model_provider_network";
+  return undefined;
+}
+
+function buildModelProviderGuidance(
+  code: string,
+  rawMessage: string,
+  taskId: string | undefined,
+  t: (zh: string, en: string) => string,
+): CompanionTaskGuidance {
+  switch (code) {
+    case "model_provider_503":
+    case "model_provider_500":
+    case "model_provider_502":
+    case "model_provider_504": {
+      const httpCode = code.slice("model_provider_".length);
+      return {
+        code,
+        taskId,
+        tone: "warning",
+        codeTag: t(`服务波动 · ${httpCode}`, `Upstream ${httpCode}`),
+        title: t("模型服务商暂时繁忙，稍等几秒再试", "Model service is temporarily busy"),
+        detail: t(
+          "这是模型服务商瞬时拥堵或维护导致的，不是你的配置问题。你刚才写的内容已安全留在输入框里：等 10～20 秒点「再试一次」，或在下方模型菜单临时换一个模型即可继续。",
+          "The provider is experiencing brief congestion or maintenance—your configuration is fine and your draft is safely preserved. Wait a moment and click Try again, or switch to another model below.",
+        ),
+        actions: ["retry_send", "open_sidebar_models", "open_settings"],
+        primaryAction: "retry_send",
+      };
+    }
+
+    case "model_provider_429":
+    case "antigravity_quota_exceeded":
+    case "rate_limited":
+    case "subscription_sharing_usage_limit_exceeded": {
+      const title =
+        code === "antigravity_quota_exceeded"
+          ? t("当前 Antigravity 账号额度已用尽（429）", "Antigravity account quota exhausted (429)")
+          : code === "rate_limited"
+            ? t("当前 CLI 账号触发限流或额度已用尽（429）", "CLI account rate limited or quota exhausted (429)")
+            : code === "subscription_sharing_usage_limit_exceeded"
+              ? t("当前 ChatGPT 套餐账号额度已用尽（429）", "ChatGPT plan usage limit reached (429)")
+              : t("当前模型请求过于频繁，或额度已用尽（429）", "Model rate limit or quota exhausted (429)");
+      return {
+        code,
+        taskId,
+        tone: "warning",
+        codeTag: t("限流 / 额度 · 429", "Quota / Rate limit · 429"),
+        title,
+        detail: t(
+          "当前账号额度已用尽或触发 429 限流。输入保留，没有自动重发；可直接在下方切换其他可用账号/通道，或稍后重试。",
+          "Quota exhausted or HTTP 429 rate limit reached. Your draft is preserved and was not resent automatically; switch to another healthy account below or retry later.",
+        ),
+        actions: ["open_sidebar_models", "retry_send", "open_settings"],
+        primaryAction: "open_sidebar_models",
+      };
+    }
+
+    case "model_provider_401":
+      return {
+        code,
+        taskId,
+        tone: "danger",
+        codeTag: t("密钥校验 · 401", "Auth · 401"),
+        title: t("API Key 验证未通过", "API key could not be verified"),
+        detail: t(
+          "服务商未能识别当前密钥，可能是 Key 已过期、失效或粘贴时带了多余空格。草稿已保留，打开模型配置重新核对 Key 后再发送即可。",
+          "The provider rejected the API key—it may be expired, invalid, or contain extra spaces. Your draft is saved; check your key in Model settings.",
+        ),
+        actions: ["open_settings", "open_sidebar_models"],
+        primaryAction: "open_settings",
+      };
+
+    case "model_provider_402":
+      return {
+        code,
+        taskId,
+        tone: "warning",
+        codeTag: t("余额 / 计费 · 402", "Billing · 402"),
+        title: t("当前模型账号余额不足或未开通计费", "Provider account balance or billing required"),
+        detail: t(
+          "草稿已保留，本次未扣费。请到服务商后台核对余额，或点击「切换模型」改用其他已配置的模型继续。",
+          "Your draft is saved. Check billing on your provider dashboard or switch to another configured model.",
+        ),
+        actions: ["open_sidebar_models", "open_settings"],
+        primaryAction: "open_sidebar_models",
+      };
+
+    case "model_provider_403":
+      return {
+        code,
+        taskId,
+        tone: "warning",
+        codeTag: t("访问受限 · 403", "Access · 403"),
+        title: t("当前账号或网络地区暂不支持访问该模型", "Model access restricted for this key or region"),
+        detail: t(
+          "可能是该模型需要单独开通权限，或当前代理地区受限。草稿已保留：建议先切换其他可用模型，或检查代理与 Key 权限。",
+          "This model may require separate access or be unavailable in your current network region. Switch models or check your proxy and API permissions.",
+        ),
+        actions: ["open_sidebar_models", "open_settings"],
+        primaryAction: "open_sidebar_models",
+      };
+
+    case "model_provider_404":
+      return {
+        code,
+        taskId,
+        tone: "warning",
+        codeTag: t("模型未找到 · 404", "Not found · 404"),
+        title: t("当前服务地址下找不到这个模型", "Selected model was not found at this endpoint"),
+        detail: t(
+          "模型名称可能已更名、下线或仅限内测。草稿已保留，点击「切换模型」刷新列表并选择可用模型即可。",
+          "This model may be renamed, retired, or gated. Your draft is safe—open Model settings to refresh the list and choose an available model.",
+        ),
+        actions: ["open_sidebar_models", "open_settings"],
+        primaryAction: "open_sidebar_models",
+      };
+
+    case "model_provider_408":
+    case "model_provider_timeout":
+      return {
+        code,
+        taskId,
+        tone: "warning",
+        codeTag: code === "model_provider_408" ? t("响应超时 · 408", "Timeout · 408") : t("连接超时", "Timed out"),
+        title: t("等待模型响应超时了", "Model response timed out"),
+        detail: t(
+          "刚才网络或代理链路响应较慢，未能及时收到回复。你的草稿已完整保留，建议直接点「再试一次」；如果连续超时，可切换轻量模型或检查网络代理。",
+          "The network or proxy was too slow to finish the reply. Your draft is safe—try again, or switch to a faster model / check your proxy.",
+        ),
+        actions: ["retry_send", "open_sidebar_models", "open_settings"],
+        primaryAction: "retry_send",
+      };
+
+    case "model_provider_network":
+      return {
+        code,
+        taskId,
+        tone: "warning",
+        codeTag: t("网络连接异常", "Network error"),
+        title: t("暂时连不上模型服务", "Could not reach the model service"),
+        detail: t(
+          "草稿已保留。若使用本地 Ollama，请确认本地服务正在运行；若使用云端 API，请核对接口地址与网络代理是否通畅。",
+          "Your draft is saved. If using local Ollama, make sure the local server is running; for cloud APIs, check your endpoint URL and proxy.",
+        ),
+        actions: ["retry_send", "open_settings"],
+        primaryAction: "retry_send",
+      };
+
+    case "model_provider_400":
+    case "model_provider_422": {
+      const httpCode = code.slice("model_provider_".length);
+      return {
+        code,
+        taskId,
+        tone: "warning",
+        codeTag: t(`参数不兼容 · ${httpCode}`, `Request · ${httpCode}`),
+        title: t("所选模型暂不支持这次对话格式", "Selected model rejected this request format"),
+        detail: t(
+          "部分模型不支持当前结构化输出、较长上下文或图片附件。草稿已保留：建议点击「切换模型」改用常规主力对话模型重试。",
+          "Some models do not support this structured format, context size, or image attachment. Switch to a standard chat model and try again.",
+        ),
+        actions: ["open_sidebar_models", "open_settings"],
+        primaryAction: "open_sidebar_models",
+      };
+    }
+
+    case "root_runtime_authorization_changed":
+      return {
+        code,
+        taskId,
+        tone: "warning",
+        codeTag: t("授权通道变更", "Auth changed"),
+        title: t("工作区原先绑定的模型授权已变化", "Previously bound model authorization changed"),
+        detail: t(
+          "为避免静默切换计费通道，本次暂未发送。请到「模型与工具」核对当前模型来源，或开启新对话用当前模型继续（草稿已保留）。",
+          "Sending was paused to prevent silently switching billing channels. Check Models & tools or start a new chat with your preserved draft.",
+        ),
+        actions: ["open_sidebar_models", "start_new_chat"],
+        primaryAction: "open_sidebar_models",
+      };
+
+    default: {
+      const httpMatch = /^model_provider_(\d{3})$/.exec(code);
+      return {
+        code,
+        taskId,
+        tone: "warning",
+        codeTag: httpMatch ? t(`服务异常 · ${httpMatch[1]}`, `HTTP ${httpMatch[1]}`) : t("调用异常", "Request failed"),
+        title: t("这次未能成功拿到模型回复", "Couldn’t complete the model request"),
+        detail: t(
+          "你的输入草稿已安全保留。常见原因是当前模型暂时不可用、配额受限或网络代理波动；可以先点「再试一次」，或切换其他可用模型。",
+          rawMessage || "Your draft is preserved. Try again or switch to another available model.",
+        ),
+        actions: ["retry_send", "open_sidebar_models", "open_settings"],
+        primaryAction: "retry_send",
+      };
+    }
+  }
+}
+
+/**
+ * Translate structured conversation/task errors into plain-language guidance
+ * with concrete next-step buttons instead of opaque internal jargon.
+ */
+export function buildCompanionTaskGuidance(
+  error: unknown,
+  t: (zh: string, en: string) => string,
+): CompanionTaskGuidance | undefined {
+  const taskError = extractTaskClientError(error);
+  const rawMessage = error instanceof Error ? error.message : String(error ?? "");
+  const code = taskError?.code
+    ?? (/任务历史不一致|对话记录未对齐/.test(rawMessage)
+      ? "conversation_history_changed"
+      : /共享范围或项目共识已变化|不能混用旧上下文/.test(rawMessage)
+        ? "conversation_scope_changed"
+        : /固定使用原模型/.test(rawMessage)
+          ? "runtime_binding_changed"
+          : inferProviderCodeFromMessage(rawMessage));
+
+  if (!code) return undefined;
+  const taskId = taskError?.taskId;
+
+  switch (code) {
+    case "conversation_history_changed":
+      return {
+        code,
+        taskId,
+        tone: "warning",
+        title: t("当前对话记录与后台未对齐", "Conversation history is out of sync"),
+        detail: t(
+          "通常是切换窗口、重读记录或上一次发送失败导致的。你的输入草稿已保留：可先同步原对话记录，或直接开启新对话继续（旧记录仍保存在「共识与进度」）。",
+          "This usually happens after syncing across tabs or a failed send. Your draft is safe: sync the saved thread or start a new chat (past messages stay in Shared Memory).",
+        ),
+        actions: taskId ? ["sync_task", "start_new_chat"] : ["start_new_chat"],
+        primaryAction: taskId ? "sync_task" : "start_new_chat",
+      };
+
+    case "conversation_scope_changed":
+      return {
+        code,
+        taskId,
+        tone: "warning",
+        title: t("简历授权或内容已变动，请开启新对话", "Sharing scope or resume changed — start a new chat"),
+        detail: t(
+          "你切换了「简历授权」、修改了简历字段或变更了共享共识。为保护隐私，旧对话不能混用新范围；点「开启新对话」即可带上当前草稿立即发送，旧记录不会丢失。",
+          "You changed Resume sharing, edited resume fields, or updated shared context. Start a new chat to send your preserved draft under the new scope without losing history.",
+        ),
+        actions: ["start_new_chat"],
+        primaryAction: "start_new_chat",
+      };
+
+    case "runtime_binding_changed":
+    case "runtime_authorization_changed_new_task_required":
+      return {
+        code,
+        taskId,
+        tone: "warning",
+        title: t("已切换模型或通道，请开启新对话继续", "Model changed — start a new chat to continue"),
+        detail: t(
+          "当前这条对话绑定了之前选择的模型。点「开启新对话」即可用现在选中的模型继续发送（输入草稿保留，旧对话自动归档）。",
+          "This thread is bound to the previous model. Start a new chat to send your draft with the newly selected model (prior messages remain archived).",
+        ),
+        actions: ["start_new_chat"],
+        primaryAction: "start_new_chat",
+      };
+
+    case "task_not_runnable":
+    case "task_revision_conflict":
+      return {
+        code,
+        taskId,
+        tone: "warning",
+        title: t("上一轮对话任务已暂停或状态已更新", "Previous conversation task paused or updated"),
+        detail: t(
+          "后台任务当前未处于可继续回复状态，因此暂未发出新消息。可同步最新结果、继续原对话，或直接开启新对话。",
+          "The background chat task is not currently waiting for input. Sync its latest state, resume it, or start a new chat with your draft.",
+        ),
+        actions: taskId ? ["sync_task", "resume_task", "start_new_chat"] : ["start_new_chat"],
+        primaryAction: taskId ? "sync_task" : "start_new_chat",
+      };
+
+    case "conversation_task_unresolved":
+      return {
+        code,
+        taskId,
+        tone: "warning",
+        title: t("找不到对应的历史对话任务", "Could not match the original conversation task"),
+        detail: t(
+          "当前页面的旧对话无法与后台唯一对应。点「开启新对话」即可用当前草稿正常提问，原有历史记录仍保留在「共识与进度」。",
+          "This local thread can no longer match a single backend task. Start a new chat to send your draft cleanly while keeping past history intact.",
+        ),
+        actions: ["start_new_chat"],
+        primaryAction: "start_new_chat",
+      };
+
+    case "model_call_budget":
+      return {
+        code,
+        taskId,
+        tone: "warning",
+        title: t("当前工作区对话次数已达上限", "Workspace model call budget reached"),
+        detail: t(
+          "为避免超额消耗，本次消息暂未发出。前往「共识与进度 → 任务」查看并调高共享额度即可继续（新建对话不会清零用量）。",
+          "Sending was paused to protect your workspace budget. Open Shared Memory → Tasks to review or raise the shared limit.",
+        ),
+        actions: ["open_budget"],
+        primaryAction: "open_budget",
+      };
+
+    case "outcome_unknown":
+      return {
+        code,
+        taskId,
+        tone: "warning",
+        title: t("暂未收到本机 Agent 服务响应", "No response from local Agent Host yet"),
+        detail: t(
+          "刚才的请求可能超时或仍在后台执行，未自动重发以免重复扣费。请先同步原对话查看结果，或稍后重试。",
+          "The request timed out or may still be running. Sync the thread first to check for a result before retrying.",
+        ),
+        actions: taskId ? ["sync_task", "open_settings"] : ["retry_send", "open_settings"],
+        primaryAction: taskId ? "sync_task" : "retry_send",
+      };
+
+    case "model_output_incomplete":
+      return {
+        code,
+        taskId,
+        tone: "warning",
+        title: t("模型输出达到长度上限，未能完整返回", "Model reply hit its output length limit"),
+        detail: t(
+          "原始片段已保留在后台任务里。建议开启新对话，把需求拆成更聚焦的一小步再发送。",
+          "The partial output is saved in the task. Start a new chat and ask for a smaller, more focused section.",
+        ),
+        actions: taskId ? ["sync_task", "start_new_chat"] : ["start_new_chat"],
+        primaryAction: "start_new_chat",
+      };
+
+    case "identity_required":
+      return {
+        code,
+        taskId,
+        tone: "danger",
+        title: t("登录状态已失效，请重新登录 BetterMe", "Sign-in required"),
+        detail: t(
+          "当前页面未检测到有效账号会话，暂未发出请求。重新登录后可直接发送草稿。",
+          "Your local BetterMe session is no longer active. Sign back in to send your preserved draft.",
+        ),
+        actions: [],
+      };
+
+    default:
+      if (
+        code.startsWith("model_provider_") ||
+        code === "operation_failed" ||
+        code === "root_runtime_authorization_changed" ||
+        code === "antigravity_quota_exceeded" ||
+        code === "rate_limited" ||
+        code === "subscription_sharing_usage_limit_exceeded"
+      ) {
+        return buildModelProviderGuidance(code, taskError?.message || rawMessage, taskId, t);
+      }
+      return undefined;
+  }
+}

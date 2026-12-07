@@ -317,11 +317,15 @@ async function readPdfPageText(page: PDFPageProxy) {
   try {
     const content = await page.getTextContent();
     const text = reflowPdfText(content.items.filter(item => "str" in item)).trim();
-    if (text.replace(/\s/g, "").length >= 50) return { text, needsVision: false };
+    const nonWsLen = text.replace(/\s/g, "").length;
+    const lineCount = text ? text.split("\n").filter(Boolean).length : 0;
+    // Rich digital-text pages (>= 120 non-ws chars or >= 50 chars across >= 3 distinct lines) need no vision pass.
+    if (nonWsLen >= 120 || (nonWsLen >= 50 && lineCount >= 3)) return { text, needsVision: false };
     const operators = await page.getOperatorList();
-    // Short text-only pages remain eligible for offline import. A page with
-    // outlines but no extractable text also needs a visual read.
-    const needsVision = text ? operators.fnArray.some(op => imageOperators.has(op)) : operators.fnArray.length > 0;
+    // Mixed scanned PDFs per page: sparse header/watermark text (< 120 chars on <= 2 lines) accompanied by
+    // raster image operators still flags this specific page for vision recognition while retaining extracted text.
+    const hasRasterImage = operators.fnArray.some(op => imageOperators.has(op));
+    const needsVision = text ? hasRasterImage : operators.fnArray.length > 0;
     return { text, needsVision };
   } catch {
     return { text: "", needsVision: true };
@@ -342,9 +346,9 @@ async function extractPdfPages(pdf: PDFDocumentProxy, fileName: string): Promise
     if (text) textChunks.push(text);
     if (needsVision) visionPageNumbers.push(pageNum);
 
-    // Render page as image thumbnail for preview, avatar extraction, or vision OCR
+    // Render page as image thumbnail for preview, avatar extraction, or high-DPI vision OCR on scanned pages
     try {
-      const scale = pageNum === 1 ? 1.5 : 1.0;
+      const scale = pageNum === 1 || needsVision ? 1.5 : 1.0;
       const viewport = page.getViewport({ scale });
       const canvas = document.createElement("canvas");
       canvas.width = viewport.width;
@@ -388,16 +392,81 @@ async function extractPdfPages(pdf: PDFDocumentProxy, fileName: string): Promise
   };
 }
 
+function decodeBasicHtmlEntities(value: string): string {
+  return value
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&#(\d+);/g, (_m, dec) => String.fromCodePoint(Number(dec)))
+    .replace(/&#x([0-9a-f]+);/gi, (_m, hex) => String.fromCodePoint(Number.parseInt(hex, 16)));
+}
+
 /**
- * Word DOCX extraction via Mammoth with embedded image extraction
+ * Converts Mammoth HTML output into structured plain text while preserving `<table>`
+ * row/cell topology (`cell1 | cell2 | cell3`), bullet lists, and block boundaries
+ * without requiring browser DOMParser (safe in both browser and Node runtimes).
+ */
+export function docxHtmlToStructuredText(html: string): string {
+  if (!html.trim()) return "";
+  const stripInlineTags = (fragment: string) =>
+    decodeBasicHtmlEntities(
+      fragment
+        .replace(/<br\s*\/?>/gi, "\n")
+        .replace(/<\/(?:p|div|li|h[1-6])>/gi, "\n")
+        .replace(/<li\b[^>]*>/gi, "• ")
+        .replace(/<[^>]+>/g, ""),
+    )
+      .split("\n")
+      .map((s) => s.replace(/\s+/g, " ").trim())
+      .filter(Boolean);
+
+  const withTablesFormatted = html.replace(/<table\b[^>]*>([\s\S]*?)<\/table>/gi, (_tableMatch, tableInner: string) => {
+    const rows: string[] = [];
+    const trRe = /<tr\b[^>]*>([\s\S]*?)<\/tr>/gi;
+    let trMatch: RegExpExecArray | null;
+    while ((trMatch = trRe.exec(tableInner)) !== null) {
+      const rowInner = trMatch[1] ?? "";
+      const cells: string[] = [];
+      const cellRe = /<t[hd]\b[^>]*>([\s\S]*?)<\/t[hd]>/gi;
+      let cellMatch: RegExpExecArray | null;
+      while ((cellMatch = cellRe.exec(rowInner)) !== null) {
+        const lines = stripInlineTags(cellMatch[1] ?? "");
+        if (lines.length > 0) {
+          cells.push(lines.join(" "));
+        }
+      }
+      if (cells.length > 0) {
+        rows.push(cells.join(" | "));
+      }
+    }
+    return `\n${rows.join("\n")}\n`;
+  });
+
+  const blocks = withTablesFormatted
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, "")
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, "")
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<li\b[^>]*>/gi, "\n• ")
+    .replace(/<\/(?:p|div|section|article|h[1-6]|ul|ol|tr|blockquote)>/gi, "\n");
+
+  return decodeBasicHtmlEntities(blocks.replace(/<[^>]+>/g, ""))
+    .split("\n")
+    .map((line) => line.replace(/[ \t]+/g, " ").trim())
+    .filter(Boolean)
+    .join("\n");
+}
+
+/**
+ * Word DOCX extraction via single-pass Mammoth HTML conversion (preserving `<table>` rows/cells + embedded avatars)
  */
 async function extractFromDocx(file: File): Promise<ExtractedFileResult> {
   const arrayBuffer = await file.arrayBuffer();
   try {
-    const result = await mammoth.extractRawText({ arrayBuffer });
-    const rawText = result.value.trim();
-
     const detectedAvatars: string[] = [];
+    let rawText = "";
     try {
       type MammothImageInput = { contentType: string; read(encoding: "base64"): Promise<string> };
       const mammothWithHtml = mammoth as unknown as {
@@ -425,8 +494,14 @@ async function extractFromDocx(file: File): Promise<ExtractedFileResult> {
           detectedAvatars.push(m[1]);
         }
       }
+      rawText = docxHtmlToStructuredText(htmlResult.value);
     } catch (e) {
-      console.warn("DOCX 图片提取跳过:", e);
+      console.warn("DOCX HTML 提取回退至纯文本:", e);
+    }
+
+    if (!rawText) {
+      const fallback = await mammoth.extractRawText({ arrayBuffer });
+      rawText = fallback.value.trim();
     }
 
     return {

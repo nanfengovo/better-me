@@ -3,6 +3,9 @@ import { readRuntimeConnection } from "../lib/runtime-connection";
 import { agentOrigin, ownedFetch as fetch, captureIdentity } from "../lib/identity";
 import type {
   AgentChatContext,
+  AgentExecutionEvent,
+  AgentExecutionSummary,
+  AgentMessageReasoningEffort,
   CompanionInterviewNote,
   FactOwnershipLevel,
   FreeChatTask,
@@ -19,6 +22,10 @@ import type {
   StrategyResumeRefactorItem,
 } from "@better-me/agent-contracts";
 import { findResumeContextSource } from "../lib/resume-agent-context";
+import {
+  formatAntigravitySelectionLabel,
+  formatNativeSelectionLabel,
+} from "../lib/agent-task-runtime";
 import { createFreeChatTaskClient, defaultFreeChatTaskClient } from "./free-chat-task-client";
 import { understandingModelRuntime, type UnderstandingRuntime } from "./understanding-client";
 import { createJdMatchTaskClient,defaultJdMatchTaskClient } from "./jd-match-task-client";
@@ -136,7 +143,7 @@ export type AgentResponseStatus = "ready" | "fallback" | "error" | "truncated";
 
 /** Safe, non-secret provenance shown beside every assistant response. */
 export interface AgentMessageMeta {
-  provider: LlmConfig["provider"];
+  provider: LlmConfig["provider"] | "antigravity";
   providerLabel: string;
   model: string;
   source: AgentResponseSource;
@@ -146,6 +153,9 @@ export interface AgentMessageMeta {
   finishReason?: string;
   taskId?: string;
   warning?: string;
+  effort?: AgentMessageReasoningEffort;
+  durationMs?: number;
+  executionSummary?: AgentExecutionSummary;
 }
 
 export interface ChatMessage {
@@ -526,14 +536,67 @@ export async function resumeJdMatch(params: {
   };
 }
 
-export async function sendAgentChat(params: {
-  messages:ChatMessage[];llmConfig:LlmConfig;signal?:AbortSignal;context?:AgentChatContext;baseUrl?:string;
-  workspaceKey?:string;rootScopeKey?:string;parentTaskId?:string;runtime?:UnderstandingRuntime;preferredRuntimeId?:string;onTask?:(task:FreeChatTask)=>void;
-}):Promise<ChatMessage>{
-  const client=params.baseUrl?createFreeChatTaskClient({baseUrl:params.baseUrl}):defaultFreeChatTaskClient;
-  const reply=await client.send({...params,workspaceKey:params.workspaceKey??"advisor",runtime:params.runtime??understandingModelRuntime(params.llmConfig)});
-  return bindResumeProposalSources({...reply,meta:{...reply.meta,provider:reply.meta?.provider??"custom",providerLabel:reply.meta?.providerLabel??"Agent Host",model:reply.meta?.model??"selected runtime",
-    source:"agent-host",status:reply.meta?.status??"ready",observedAt:reply.meta?.observedAt??new Date().toISOString()}},params.context?.resumeEditContext);
+export interface AgentChatRequest {
+  messages: ChatMessage[];
+  llmConfig: LlmConfig;
+  signal?: AbortSignal;
+  context?: AgentChatContext;
+  baseUrl?: string;
+  workspaceKey?: string;
+  rootScopeKey?: string;
+  parentTaskId?: string;
+  runtime?: UnderstandingRuntime;
+  preferredRuntimeId?: string;
+  onTask?: (task: FreeChatTask) => void;
+  onExecutionEvent?: (event: AgentExecutionEvent) => void;
+}
+
+export async function sendAgentChat(params: AgentChatRequest): Promise<ChatMessage> {
+  const client = params.baseUrl ? createFreeChatTaskClient({ baseUrl: params.baseUrl }) : defaultFreeChatTaskClient;
+  const effectiveRuntime = params.runtime ?? understandingModelRuntime(params.llmConfig);
+  const reply = await client.send({
+    ...params,
+    workspaceKey: params.workspaceKey ?? "advisor",
+    runtime: effectiveRuntime,
+  });
+  const fallbackProvider: AgentMessageMeta["provider"] =
+    effectiveRuntime.kind === "antigravity" ? "antigravity" : "custom";
+  const fallbackProviderLabel =
+    effectiveRuntime.kind === "antigravity"
+      ? formatAntigravitySelectionLabel(effectiveRuntime.model, effectiveRuntime.effort)
+      : effectiveRuntime.kind === "native"
+        ? formatNativeSelectionLabel({
+            profileId: effectiveRuntime.runtimeId,
+            model: effectiveRuntime.model,
+            effort: effectiveRuntime.effort,
+          })
+        : "Agent Host";
+  const fallbackModel =
+    effectiveRuntime.kind === "antigravity"
+      ? effectiveRuntime.model
+      : effectiveRuntime.kind === "native"
+        ? (effectiveRuntime.model || effectiveRuntime.runtimeId)
+        : "selected runtime";
+  const fallbackEffort =
+    effectiveRuntime.kind === "antigravity" || effectiveRuntime.kind === "native"
+      ? effectiveRuntime.effort
+      : undefined;
+  return bindResumeProposalSources(
+    {
+      ...reply,
+      meta: {
+        ...reply.meta,
+        provider: reply.meta?.provider ?? fallbackProvider,
+        providerLabel: reply.meta?.providerLabel ?? fallbackProviderLabel,
+        model: reply.meta?.model ?? fallbackModel,
+        ...(reply.meta?.effort ?? fallbackEffort ? { effort: reply.meta?.effort ?? fallbackEffort } : {}),
+        source: "agent-host",
+        status: reply.meta?.status ?? "ready",
+        observedAt: reply.meta?.observedAt ?? new Date().toISOString(),
+      },
+    },
+    params.context?.resumeEditContext,
+  );
 }
 export const pauseAgentChatTask=(id:string)=>defaultFreeChatTaskClient.pause(id);
 

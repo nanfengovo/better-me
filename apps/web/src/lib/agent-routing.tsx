@@ -1,6 +1,6 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import type { AgentRoutingPolicy, AgentRoutingTrace } from "@better-me/agent-contracts";
-import { currentPrincipal } from "./identity";
+import { currentPrincipal, identityGenerationSnapshot, subscribeIdentityChange } from "./identity";
 import { isStaticPublicPreview } from "./runtime-mode";
 import { AgentRoutingClientError, defaultAgentRoutingClient, type AgentRoutingClient } from "../services/agent-routing-client";
 import { buildProbeCacheKey, invalidateProbeCache, runDedupedProbe } from "../services/probe-cache";
@@ -14,11 +14,15 @@ type RoutingContext = {
 };
 const Context = createContext<RoutingContext | undefined>(undefined);
 export function AgentRoutingProvider({ children, client = defaultAgentRoutingClient, onSelectionChange, deferInitialProbe = false }: { children: ReactNode; client?: AgentRoutingClient; onSelectionChange?: () => void; deferInitialProbe?: boolean }) {
+  const identityGen = useSyncExternalStore(subscribeIdentityChange, identityGenerationSnapshot, () => "0:anon");
+  const activePrincipal = currentPrincipal();
+  const principalId = activePrincipal?.id;
   const [policy, setPolicy] = useState<AgentRoutingPolicy>(), [trace, setTrace] = useState<AgentRoutingTrace>();
   const [error, setError] = useState(""), [busy, setBusy] = useState(false);
   const current = useRef(policy); current.current = policy;
   const currentJson = useRef<string | undefined>(undefined);
   const traceJson = useRef<string | undefined>(undefined);
+  const lastPrincipalIdRef = useRef<string | undefined>(principalId);
   const busyRef = useRef(busy); busyRef.current = busy;
   const onSelectionChangeRef = useRef(onSelectionChange); onSelectionChangeRef.current = onSelectionChange;
   const lifetime = useRef(new AbortController());
@@ -62,7 +66,17 @@ export function AgentRoutingProvider({ children, client = defaultAgentRoutingCli
   }, [client, adopt, setTraceIfChanged]);
   useEffect(() => {
     const controller = new AbortController(); lifetime.current = controller;
-    if ((!currentPrincipal() || isStaticPublicPreview()) && client === defaultAgentRoutingClient) return () => controller.abort();
+    if (lastPrincipalIdRef.current !== principalId) {
+      lastPrincipalIdRef.current = principalId;
+      current.current = undefined;
+      currentJson.current = undefined;
+      traceJson.current = undefined;
+      setPolicy(undefined);
+      setTrace(undefined);
+      setError("");
+      setBusy(false);
+    }
+    if ((!principalId || isStaticPublicPreview()) && client === defaultAgentRoutingClient) return () => controller.abort();
     let idleId: number | null = null;
     if (deferInitialProbe && client === defaultAgentRoutingClient && typeof window !== "undefined" && typeof window.requestIdleCallback === "function") {
       idleId = window.requestIdleCallback(() => {
@@ -89,9 +103,7 @@ export function AgentRoutingProvider({ children, client = defaultAgentRoutingCli
       clearInterval(timer);
       if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibility);
     };
-    // One provider per authenticated app scope; no browser persistence.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [client, deferInitialProbe]);
+  }, [client, deferInitialProbe, principalId, identityGen, refresh]);
   const update = useCallback(async (next: AgentRoutingPolicy) => {
     if (busyRef.current) return; setBusy(true); setError(""); const signal = lifetime.current.signal;
     try {
@@ -114,7 +126,7 @@ export function AgentRoutingProvider({ children, client = defaultAgentRoutingCli
       setTraceIfChanged(result.trace); return { text: result.text, runtimeId: result.trace.runtimeId! };
     } catch (failure) { if (!combined.aborted && failure instanceof AgentRoutingClientError && failure.trace) setTraceIfChanged(failure.trace); throw failure; }
   }, [client, policy, setTraceIfChanged]);
-  const routingActive = Boolean(currentPrincipal() && !isStaticPublicPreview());
+  const routingActive = Boolean(principalId && !isStaticPublicPreview());
   const assertSelected = useCallback(() => {
     if (routingActive && !policy || current.current?.revision !== policy?.revision) throw new AgentRoutingClientError("routing_revision_conflict");
   }, [routingActive, policy]);

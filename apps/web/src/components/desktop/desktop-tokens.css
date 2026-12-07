@@ -1,0 +1,59 @@
+.os-desktop { --os-text:#0f172a;--os-muted:#52627a;--os-panel:#f6f9fded;--os-line:#0f172a18;--os-accent:#137cef;background:#090d16;position:relative;isolation:isolate;width:100%;height:100dvh;min-height:480px;overflow:hidden;overflow:clip;color:var(--os-text);font-family:var(--font-sans,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif);-webkit-font-smoothing:antialiased }
+:root[data-theme=dark] .os-desktop { --os-text:#f8fafc;--os-muted:#94a3b8;--os-panel:#171e27;--os-line:#ffffff1f;--os-accent:#53cdef;background:#070a12 }
+.os-wallpaper { position:absolute;inset:0;z-index:-1;overflow:hidden;background-color:#1b2e4b;background-image:var(--os-scenic-default,url('./assets/wallpaper.webp')),url('./assets/wallpaper.webp');background-position:center;background-size:cover;transition:opacity .25s cubic-bezier(0.16, 1, 0.3, 1), filter .25s cubic-bezier(0.16, 1, 0.3, 1), transform .25s cubic-bezier(0.16, 1, 0.3, 1) }
+.os-desktop[data-wallpaper=midnight] .os-wallpaper { filter:brightness(.58) saturate(.8) }
+.os-desktop[data-wallpaper=warm] .os-wallpaper { filter:hue-rotate(155deg) saturate(.65) }
+.os-desktop .os-wallpaper[data-custom=true] { background:#151922;filter:none;transition:none }
+.os-wallpaper>img { position:relative;z-index:1;display:block;width:100%;height:100%;object-position:center;image-rendering:auto;pointer-events:none }
+.os-wallpaper-video { position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:center;pointer-events:none;z-index:1;opacity:0;transition:opacity 240ms cubic-bezier(.23,1,.32,1) }
+.os-wallpaper-video[data-ready="true"] { opacity:1 }
+.os-desktop button:focus-visible,.os-desktop select:focus-visible { outline:2px solid var(--os-accent);outline-offset:4px }
+.os-menubar button:focus-visible,.os-dock button:focus-visible { outline-color:#fff }
+.os-desktop { --os-glass:linear-gradient(155deg,#ffffffcf,#eef3fa9e);--os-glass-edge:#ffffffb8;--os-glass-highlight:#ffffffcc;--os-card:#ffffffa8 }
+:root[data-theme=dark] .os-desktop { --os-glass:linear-gradient(180deg,#1e232d 0%,#11171e 100%);--os-glass-edge:#ffffff24;--os-glass-highlight:#ffffff1a;--os-card:#1e232d }
+.os-desktop[data-reduced-motion=true], html:is([data-reduce-motion="true"],[data-reduced-motion="true"]) .os-desktop { scroll-behavior:auto!important }
+.os-desktop[data-reduced-motion=true] *,.os-desktop[data-reduced-motion=true] *::before,.os-desktop[data-reduced-motion=true] *::after, html:is([data-reduce-motion="true"],[data-reduced-motion="true"]) .os-desktop *, html:is([data-reduce-motion="true"],[data-reduced-motion="true"]) .os-desktop *::before, html:is([data-reduce-motion="true"],[data-reduced-motion="true"]) .os-desktop *::after { animation-duration:0.01ms!important;animation-iteration-count:1!important;scroll-behavior:auto!important }
+.os-desktop[data-reduced-motion=true] :is(.os-window,.os-dock,.os-dock>button,.os-stage-card-window,.os-cc-orb,.os-wallpaper-card,.os-wallpaper-card-img,.os-appearance-preview,.os-dock-companion-pill,.os-tray-btn,.os-vork-scene-card,.os-vork-scene-thumb,.os-glass-toast-stack), html:is([data-reduce-motion="true"],[data-reduced-motion="true"]) .os-desktop :is(.os-window,.os-dock,.os-dock>button,.os-stage-card-window,.os-cc-orb,.os-wallpaper-card,.os-wallpaper-card-img,.os-appearance-preview,.os-dock-companion-pill,.os-tray-btn,.os-vork-scene-card,.os-vork-scene-thumb,.os-glass-toast-stack) { transition-property:opacity,color,background-color,border-color,box-shadow!important;transition-duration:150ms!important;transition-timing-function:cubic-bezier(.23,1,.32,1)!important }
+.os-desktop[data-reduced-motion=true] :is(.os-wallpaper-card:hover,.os-wallpaper-card:hover .os-wallpaper-card-img,.os-appearance-options button:hover .os-appearance-preview,.os-dock-companion-pill:hover,.os-dock-companion-pill:active,.os-menubar .os-tray-btn:hover,.os-cc-orb-item:hover .os-cc-orb,.os-cc-orb-item:active .os-cc-orb,.os-menubar button:active,.os-window-actions button:active,.os-cc-switch-row:active,.os-cc-mini-pill:active,.os-glass-toast-close:active), html:is([data-reduce-motion="true"],[data-reduced-motion="true"]) .os-desktop :is(.os-wallpaper-card:hover,.os-wallpaper-card:hover .os-wallpaper-card-img,.os-appearance-options button:hover .os-appearance-preview,.os-dock-companion-pill:hover,.os-dock-companion-pill:active,.os-menubar .os-tray-btn:hover,.os-cc-orb-item:hover .os-cc-orb,.os-cc-orb-item:active .os-cc-orb,.os-menubar button:active,.os-window-actions button:active,.os-cc-switch-row:active,.os-cc-mini-pill:active,.os-glass-toast-close:active) { transform:none!important }
+@media(prefers-reduced-motion:reduce) {
+  .os-desktop,.os-desktop *,.os-desktop *::before,.os-desktop *::after { animation-duration:0.01ms!important;animation-iteration-count:1!important;scroll-behavior:auto!important }
+  .os-desktop :is(.os-window,.os-dock,.os-dock>button,.os-stage-card-window,.os-cc-orb,.os-wallpaper-card,.os-wallpaper-card-img,.os-appearance-preview,.os-dock-companion-pill,.os-tray-btn,.os-vork-scene-card,.os-vork-scene-thumb,.os-glass-toast-stack) { transition-property:opacity,color,background-color,border-color,box-shadow!important;transition-duration:150ms!important;transition-timing-function:cubic-bezier(.23,1,.32,1)!important }
+  .os-desktop :is(.os-wallpaper-card:hover,.os-wallpaper-card:hover .os-wallpaper-card-img,.os-appearance-options button:hover .os-appearance-preview,.os-dock-companion-pill:hover,.os-dock-companion-pill:active,.os-menubar .os-tray-btn:hover,.os-cc-orb-item:hover .os-cc-orb,.os-cc-orb-item:active .os-cc-orb,.os-menubar button:active,.os-window-actions button:active,.os-cc-switch-row:active,.os-cc-mini-pill:active,.os-glass-toast-close:active) { transform:none!important }
+}
+@supports not (backdrop-filter:blur(1px)) {
+  .os-window,.os-window-toolbar,.os-settings-window .os-window-toolbar { background:var(--os-panel) }
+  .os-dock:before { background:#a9bad6 }
+  :root[data-theme=dark] .os-dock:before { background:#0a0a0a }
+  .os-settings-sidebar { background:#e8edf5 }
+  :root[data-theme=dark] .os-settings-sidebar { background:#0a0a0a }
+}
+/* Electron Desktop Native Window Integration */
+.os-desktop[data-electron="true"] .os-menubar { -webkit-app-region: no-drag; padding-left: 84px; }
+.os-desktop[data-electron=true] .os-menubar-native-drag { display:block;position:absolute;inset:0 0 auto 84px;height:3px;-webkit-app-region:drag }
+.os-desktop[data-electron=true] .os-menubar-system[data-auto-hide=true]~.os-stage>.os-business-window.is-maximized>.os-window-toolbar { padding-left:84px }
+.os-desktop[data-electron="true"] .os-menubar button, .os-desktop[data-electron="true"] .os-menubar a, .os-desktop[data-electron="true"] .os-menubar input, .os-desktop[data-electron="true"] .os-menubar select, .os-desktop[data-electron="true"] .os-menubar time { -webkit-app-region: no-drag; }
+/* Phase 5 — True iOS 26 Ice-Crystal Liquid Glass Optics, Native Menu Bar, Colorful Squircle Tray, Bidirectional 3D Stage FLIP & 220-Slice Genie */
+/* 1. 420ms Live Scenic Wallpaper Crossfade + Authentic macOS Sequoia Living-Forest Motion */
+.os-wallpaper[data-sequoia-live="true"]:not([data-video-live="true"])::before { content: ""; position: absolute; inset: 0; z-index: 0; background-image: var(--os-scenic-default, url('./assets/wallpaper.webp')); background-position: center; background-size: cover; transform-origin: 50% 42%; will-change: transform; pointer-events: none; animation: os-sequoia-canopy-breathe 42s ease-in-out infinite alternate; }
+.os-wallpaper[data-sequoia-live="true"]:not([data-video-live="true"]) > img { transform-origin: 50% 42%; will-change: transform; animation: os-sequoia-canopy-breathe 42s ease-in-out infinite alternate; }
+.os-wallpaper[data-video-live="true"]::before, .os-wallpaper[data-video-live="true"] > img, .os-wallpaper[data-video-live="true"] .os-wallpaper-sequoia-rays { animation: none !important; transform: none !important; }
+@keyframes os-sequoia-canopy-breathe { 0% { transform: scale(1.03) translate3d(0, 0, 0); } 100% { transform: scale(1.065) translate3d(-0.6%, -0.4%, 0); } }
+.os-wallpaper-sequoia-rays { position: absolute; inset: -6%; z-index: 1; pointer-events: none; mix-blend-mode: screen; opacity: 0.22; will-change: opacity, transform; }
+.os-wallpaper[data-sequoia-mode="sunrise"] .os-wallpaper-sequoia-rays { background: linear-gradient( 124deg, transparent 16%, rgba(255, 245, 214, 0.26) 26%, transparent 36%, rgba(255, 236, 179, 0.22) 49%, transparent 59%, rgba(254, 243, 199, 0.18) 72%, transparent 84% ), radial-gradient(64% 52% at 62% 28%, rgba(255, 248, 220, 0.22), transparent 72%); }
+.os-wallpaper[data-sequoia-mode="twilight"] .os-wallpaper-sequoia-rays { background: radial-gradient(70% 56% at 54% 26%, rgba(125, 211, 252, 0.18), transparent 68%), linear-gradient( 132deg, transparent 18%, rgba(147, 197, 253, 0.14) 36%, transparent 52%, rgba(129, 140, 248, 0.14) 68%, transparent 84% ); opacity: 0.18; }
+.os-wallpaper[data-sequoia-live="true"][data-sequoia-mode="sunrise"] .os-wallpaper-sequoia-rays { animation: os-sequoia-rays-sunrise 18s ease-in-out infinite alternate; }
+.os-wallpaper[data-sequoia-live="true"][data-sequoia-mode="twilight"] .os-wallpaper-sequoia-rays { animation: os-sequoia-rays-twilight 22s ease-in-out infinite alternate; }
+@keyframes os-sequoia-rays-sunrise { 0% { opacity: 0.18; transform: translate3d(-0.6%, 0.4%, 0) scale(1); } 100% { opacity: 0.32; transform: translate3d(0.8%, -0.5%, 0) scale(1.03); } }
+@keyframes os-sequoia-rays-twilight { 0% { opacity: 0.16; transform: translate3d(0.5%, -0.4%, 0) scale(1); } 100% { opacity: 0.28; transform: translate3d(-0.7%, 0.5%, 0) scale(1.025); } }
+.os-desktop[data-reduced-motion="true"] :is(.os-wallpaper::before, .os-wallpaper > img, .os-wallpaper-sequoia-rays), html:is([data-reduce-motion="true"], [data-reduced-motion="true"]) .os-desktop :is(.os-wallpaper::before, .os-wallpaper > img, .os-wallpaper-sequoia-rays) { animation: none !important; transform: none !important; }
+@media (prefers-reduced-motion: reduce) {
+  .os-desktop :is(.os-wallpaper::before, .os-wallpaper > img, .os-wallpaper-sequoia-rays) { animation: none !important; transform: none !important; }
+}
+.os-wallpaper-fade { position: absolute; inset: 0; z-index: 2; background-position: center; background-size: cover; pointer-events: none; animation: os-wallpaper-crossfade 420ms cubic-bezier(0.22, 1, 0.36, 1) forwards; }
+@keyframes os-wallpaper-crossfade { from { opacity: 1; } to { opacity: 0; } }
+/* 2. True iOS 26 135° Diagonal Gradient Refractive Prism Border Mask */
+.bm-prism-rim::before, .os-control-center::before, .os-menubar-dropdown::before, .os-app-menu > nav::before, .os-glass-toast::before, .os-window:not(.is-maximized)::before, .os-desktop[data-stage-rail="true"]:not([data-focused="true"]) .os-business-window.is-maximized::before, .os-dock::after { content: ""; position: absolute; inset: 0; border-radius: inherit; padding: 1px; background: linear-gradient( 135deg, rgba(255, 255, 255, 0.84) 0%, rgba(186, 230, 253, 0.38) 32%, rgba(255, 255, 255, 0.08) 66%, rgba(255, 255, 255, 0.40) 100% ); -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0); -webkit-mask-composite: xor; mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0); mask-composite: exclude; pointer-events: none; z-index: 2; }
+.os-dock::after { border-radius: 22px; transform: scaleX(var(--dock-bg-scale, 1)); }
+.os-dock.is-left::after, .os-dock.is-right::after { transform: scaleY(var(--dock-bg-scale, 1)); }
+.os-glass-toast { position: relative; }
+html[data-theme="light"] .os-desktop :is(.os-control-center, .os-glass-toast)::before { background: linear-gradient( 135deg, rgba(255, 255, 255, 0.96) 0%, rgba(186, 230, 253, 0.45) 36%, rgba(15, 23, 42, 0.08) 72%, rgba(255, 255, 255, 0.72) 100% ); }

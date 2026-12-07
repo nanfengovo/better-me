@@ -1,7 +1,14 @@
 import { z } from "zod";
 import { ChatGptStateSchema, ChatGptModelSchema, ChatGptIssueSchema, type ChatGptIssue, type ChatGptResponseRequest } from "@better-me/agent-contracts";
 import { readRuntimeConnection } from "../lib/runtime-connection";
-import { agentOrigin, ownedFetch, IdentityBoundaryError } from "../lib/identity";
+import {
+  agentOrigin,
+  captureIdentityLease,
+  currentPrincipal,
+  IdentityBoundaryError,
+  identityGenerationSnapshot,
+  ownedFetch,
+} from "../lib/identity";
 
 export type ChatGptChoice = { profileId: string; model: string };
 export type ChatGptSignInOptions = {
@@ -64,7 +71,10 @@ export function onChatGptStateChanged(refresh: () => void) {
 }
 
 export function createChatGptClient(options: { baseUrl?: string; fetch?: typeof fetch } = {}) {
-  let inflightState: { promise: Promise<z.output<typeof ChatGptStateSchema>>; controller: AbortController; waiters: number } | null = null;
+  const inflightStates = new Map<
+    string,
+    { promise: Promise<z.output<typeof ChatGptStateSchema>>; controller: AbortController; waiters: number }
+  >();
   const inflightModels = new Map<
     string,
     { promise: Promise<Array<z.output<typeof ChatGptModelSchema>>>; controller: AbortController; waiters: number }
@@ -73,6 +83,7 @@ export function createChatGptClient(options: { baseUrl?: string; fetch?: typeof 
   function attachCallerSignal<T>(
     shared: { promise: Promise<T>; controller: AbortController; waiters: number },
     callerSignal?: AbortSignal,
+    assertLease?: () => void,
   ): Promise<T> {
     if (callerSignal?.aborted) {
       return Promise.reject(callerSignal.reason ?? new DOMException("The operation was aborted.", "AbortError"));
@@ -88,7 +99,12 @@ export function createChatGptClient(options: { baseUrl?: string; fetch?: typeof 
       }
     };
     if (!callerSignal) {
-      return shared.promise.finally(() => release(false));
+      return shared.promise
+        .then((val) => {
+          assertLease?.();
+          return val;
+        })
+        .finally(() => release(false));
     }
     return new Promise<T>((resolve, reject) => {
       const onAbort = () => {
@@ -100,7 +116,12 @@ export function createChatGptClient(options: { baseUrl?: string; fetch?: typeof 
         (val) => {
           callerSignal.removeEventListener("abort", onAbort);
           release(false);
-          resolve(val);
+          try {
+            assertLease?.();
+            resolve(val);
+          } catch (err) {
+            reject(err);
+          }
         },
         (err) => {
           callerSignal.removeEventListener("abort", onAbort);
@@ -136,19 +157,23 @@ export function createChatGptClient(options: { baseUrl?: string; fetch?: typeof 
   }
   return {
     state: (signal?: AbortSignal) => {
-      if (!inflightState) {
+      const lease = captureIdentityLease();
+      const dedupKey = `${currentPrincipal()?.id ?? "anon"}:${identityGenerationSnapshot()}`;
+      let entry = inflightStates.get(dedupKey);
+      if (!entry) {
         const controller = new AbortController();
-        const entry = {
+        const created = {
           controller,
           waiters: 0,
           promise: request("/state", ChatGptStateSchema, undefined, controller.signal).finally(() => {
-            if (inflightState === entry) inflightState = null;
+            if (inflightStates.get(dedupKey) === created) inflightStates.delete(dedupKey);
           }),
         };
-        void entry.promise.catch(() => undefined);
-        inflightState = entry;
+        void created.promise.catch(() => undefined);
+        inflightStates.set(dedupKey, created);
+        entry = created;
       }
-      return attachCallerSignal(inflightState, signal);
+      return attachCallerSignal(entry, signal, lease.assert);
     },
     signIn: (input?: string | ChatGptSignInOptions, signal?: AbortSignal) => {
       const body = typeof input === "string"
@@ -166,7 +191,9 @@ export function createChatGptClient(options: { baseUrl?: string; fetch?: typeof 
     models: async (profileId: string, signal?: AbortSignal) => {
       const trimmedId = profileId.trim();
       if (!trimmedId) return [];
-      let entry = inflightModels.get(trimmedId);
+      const lease = captureIdentityLease();
+      const dedupKey = `${currentPrincipal()?.id ?? "anon"}:${identityGenerationSnapshot()}:${trimmedId}`;
+      let entry = inflightModels.get(dedupKey);
       if (!entry) {
         const controller = new AbortController();
         const created = {
@@ -175,14 +202,14 @@ export function createChatGptClient(options: { baseUrl?: string; fetch?: typeof 
           promise: request("/models", z.object({ models: z.array(ChatGptModelSchema) }), { profileId: trimmedId }, controller.signal)
             .then((res) => res.models)
             .finally(() => {
-              if (inflightModels.get(trimmedId) === created) inflightModels.delete(trimmedId);
+              if (inflightModels.get(dedupKey) === created) inflightModels.delete(dedupKey);
             }),
         };
         void created.promise.catch(() => undefined);
-        inflightModels.set(trimmedId, created);
+        inflightModels.set(dedupKey, created);
         entry = created;
       }
-      return attachCallerSignal(entry, signal);
+      return attachCallerSignal(entry, signal, lease.assert);
     },
     signOut: (profileId: string, signal?: AbortSignal) => request("/sign-out", z.object({ remoteRevoked: z.boolean(), state: ChatGptStateSchema }), { profileId }, signal),
     removeProfile: (profileId: string, signal?: AbortSignal) => request("/remove-profile", z.object({ revocation: z.enum(["revoked", "unconfirmed", "no-local-session"]), state: ChatGptStateSchema }), { profileId }, signal),

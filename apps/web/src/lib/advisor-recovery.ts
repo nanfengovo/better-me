@@ -1,5 +1,14 @@
 import { z } from "zod";
-import { careerJobSnapshotVersion, inventoryDigest, ResumeProposalTargetSchema } from "@better-me/agent-contracts";
+import {
+  AgentExecutionSummarySchema,
+  AgentMessageReasoningEffortSchema,
+  careerJobSnapshotVersion,
+  CompanionInterviewNoteSchema,
+  FactOwnershipLevelSchema,
+  inventoryDigest,
+  ResumeProposalTargetSchema,
+  ResumeRefactorModuleItemSchema,
+} from "@better-me/agent-contracts";
 import { LlmConfigSchema, type PersonalStatement, type ProjectedResume } from "@better-me/core";
 import type { ChatMessage, MatchProposal, ProposalDecision, StructuredJd } from "../services/agent-client";
 import { jdMatchResumeMaterial } from "../services/jd-match-task-client";
@@ -32,27 +41,53 @@ const RecoveryResumeRefactorSchema = z.object({
 const RecoveryStrategyPhaseSchema = z.object({
   window: z.string(), title: z.string(), actions: z.string(), gate: z.string().optional(),
 }).strict();
+const RecoveryHeadlineProposalSchema = z.object({
+  originalText: z.string().optional(),
+  zh: z.string(),
+  en: z.string().optional(),
+  rationale: z.string(),
+}).strict();
+const RecoveryBoundRefactorModuleSchema = ResumeRefactorModuleItemSchema.extend({
+  sourceVerified: z.boolean().optional(),
+  sourceIssue: z.enum(["missing_target", "not_shared", "original_mismatch"]).optional(),
+}).strict();
 export const RecoveryMessageSchema: z.ZodType<ChatMessage> = z.object({
   id: z.string(), role: z.enum(["user", "assistant", "system"]), content: z.string(), createdAt: z.string().optional(),
   attachments: z.array(RecoveryImageSchema).optional(), references: z.array(RecoveryReferenceSchema).optional(),
-  actions: z.array(z.object({ type: z.enum(["company_card", "resume_proposal", "job_match", "interview_defense", "badge_3d", "clarification_bundle", "next_steps", "strategy_briefing"]),
+  actions: z.array(z.object({ type: z.enum(["company_card", "resume_proposal", "job_match", "interview_defense", "badge_3d", "clarification_bundle", "next_steps", "strategy_briefing", "resume_refactor_plan"]),
     targetRef: ResumeProposalTargetSchema.optional(), sourceVerified: z.boolean().optional(),
     sourceIssue: z.enum(["missing_target", "not_shared", "original_mismatch"]).optional(),
     style: z.enum(["quantum_prism", "cyber_neon", "sunset_solitude"]).optional(),
-    companyName: z.string().optional(), ownership: z.string().optional(), jurisdiction: z.string().optional(), summary: z.string().optional(),
+    companyName: z.string().optional(), ownership: z.string().optional(),
+    claimOwnership: FactOwnershipLevelSchema.optional(), companionInterviewNote: CompanionInterviewNoteSchema.optional(),
+    jurisdiction: z.string().optional(), summary: z.string().optional(),
     verified: z.boolean().optional(), officialUrl: z.string().optional(), targetSection: z.string().optional(), originalText: z.string().optional(),
     proposedText: z.string().optional(), rationale: z.string().optional(), jobId: z.string().optional(), title: z.string().optional(),
     subtitle: z.string().optional(), executiveSummary: z.string().optional(),
     anchors: z.array(RecoveryStrategyAnchorSchema).optional(), riskChecklist: z.array(z.string()).optional(),
     bilingualScripts: z.array(RecoveryBilingualScriptSchema).optional(), pathMatrix: z.array(RecoveryPathTierSchema).optional(),
     resumeRefactor: z.array(RecoveryResumeRefactorSchema).optional(), phases: z.array(RecoveryStrategyPhaseSchema).optional(),
+    targetPageBudget: z.number().optional(), headlineProposal: RecoveryHeadlineProposalSchema.optional(),
+    modules: z.array(RecoveryBoundRefactorModuleSchema).optional(),
     company: z.string().optional(), salary: z.string().optional(), location: z.string().optional(), highlight: z.string().optional(),
     gapItem: z.string().optional(), strategy: z.string().optional(), sampleAnswer: z.string().optional(), imageUrl: z.string().optional(), renderDurationMs: z.number().optional(),
     questions: z.array(RecoveryClarificationQuestionSchema).optional(), submitLabel: z.string().optional(), items: z.array(RecoveryNextStepItemSchema).optional(),
   }).strict()).optional(),
-  meta: z.object({ provider: LlmConfigSchema.shape.provider.removeDefault(), providerLabel: z.string(), model: z.string(),
-    source: z.enum(["agent-host", "browser-direct"]), status: z.enum(["ready", "fallback", "error", "truncated"]),
-    completeness: z.enum(["complete", "truncated", "empty"]).optional(), observedAt: z.string(), finishReason: z.string().optional(), warning: z.string().optional(), taskId:z.string().regex(/^ct_[a-f0-9]{32}$/).optional() }).strict().optional(),
+  meta: z.object({
+    provider: z.union([LlmConfigSchema.shape.provider.removeDefault(), z.literal("antigravity")]),
+    providerLabel: z.string(),
+    model: z.string(),
+    source: z.enum(["agent-host", "browser-direct"]),
+    status: z.enum(["ready", "fallback", "error", "truncated"]),
+    completeness: z.enum(["complete", "truncated", "empty"]).optional(),
+    observedAt: z.string(),
+    finishReason: z.string().optional(),
+    warning: z.string().optional(),
+    taskId: z.string().regex(/^ct_[a-f0-9]{32}$/).optional(),
+    effort: AgentMessageReasoningEffortSchema.optional(),
+    durationMs: z.number().nonnegative().optional(),
+    executionSummary: AgentExecutionSummarySchema.optional(),
+  }).strict().optional(),
 }).strict();
 const ProposalSchema: z.ZodType<MatchProposal> = z.object({ id: z.string(), jdItem: z.string(), evidenceType: z.enum(["verified", "claimed", "gap"]),
   profileEntryId: z.string().optional(), suggestion: z.string(), rationale: z.string(),evidenceIds:z.array(z.string()).optional() }).strict();

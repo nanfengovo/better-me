@@ -1,3 +1,4 @@
+import { subscribeIdentityChange } from "../../lib/identity";
 import type { DesktopPage } from "./DesktopDock";
 
 export type WindowCaptureKey = DesktopPage | "settings" | "iphone";
@@ -111,13 +112,26 @@ export function isCanvasSafeUrl(
   }
 }
 
+function releaseCanvasBuffer(canvas: HTMLCanvasElement): void {
+  try {
+    canvas.width = 0;
+    canvas.height = 0;
+  } catch {
+    /* Ignore synthetic canvas stubs with readonly width/height. */
+  }
+}
+
 export function cacheWindowTexture(snapshot: WindowTextureSnapshot): void {
-  if (textureCache.has(snapshot.key)) {
+  const prev = textureCache.get(snapshot.key);
+  if (prev) {
+    if (prev.canvas !== snapshot.canvas) releaseCanvasBuffer(prev.canvas);
     textureCache.delete(snapshot.key);
   }
   while (textureCache.size >= MAX_CACHE_ENTRIES) {
     const oldest = textureCache.keys().next().value;
     if (oldest === undefined) break;
+    const evicted = textureCache.get(oldest);
+    if (evicted && evicted.canvas !== snapshot.canvas) releaseCanvasBuffer(evicted.canvas);
     textureCache.delete(oldest);
   }
   textureCache.set(snapshot.key, snapshot);
@@ -136,8 +150,15 @@ export function getCachedWindowTexture(
 }
 
 export function clearWindowTextureCache(): void {
+  for (const entry of textureCache.values()) {
+    releaseCanvasBuffer(entry.canvas);
+  }
   textureCache.clear();
 }
+
+subscribeIdentityChange(() => {
+  clearWindowTextureCache();
+});
 
 function roundRectPath(
   ctx: CanvasRenderingContext2D,

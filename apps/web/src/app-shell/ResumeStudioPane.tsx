@@ -124,6 +124,7 @@ const LiveFactEditorSlot = memo(function LiveFactEditorSlot({
   handlePreviewTargetChange,
   issueNavigation,
   onDismissIssue,
+  onEditorViewModeChange,
 }: {
   liveDocStore: LiveDocumentStore | undefined;
   fallbackDoc: BetterMeDocument;
@@ -138,6 +139,7 @@ const LiveFactEditorSlot = memo(function LiveFactEditorSlot({
   handlePreviewTargetChange: ResumeStudioPaneProps["handlePreviewTargetChange"];
   issueNavigation: ResumeStudioPaneProps["issueNavigation"];
   onDismissIssue: ResumeStudioPaneProps["onDismissIssue"];
+  onEditorViewModeChange: (mode: "zh" | "en" | "bilingual") => void;
 }) {
   const { liveActiveResume, liveVisibleFacts } = useLiveEditorDocument(
     liveDocStore,
@@ -158,6 +160,8 @@ const LiveFactEditorSlot = memo(function LiveFactEditorSlot({
       onPreviewTargetChange={handlePreviewTargetChange}
       issueNavigation={issueNavigation}
       onDismissIssue={onDismissIssue}
+      resumeLocale={liveActiveResume.locale}
+      onViewModeChange={onEditorViewModeChange}
     />
   );
 });
@@ -456,6 +460,7 @@ function ResumeStudioPaneImpl(props: ResumeStudioPaneProps) {
   const isBrowserWithIdle = typeof window !== "undefined" && typeof window.requestIdleCallback === "function";
   const [editorMounted, setEditorMounted] = useState(() => !isBrowserWithIdle);
   const [previewMounted, setPreviewMounted] = useState(() => !isBrowserWithIdle);
+  const [editorLocaleMode, setEditorLocaleMode] = useState<"zh" | "en" | "bilingual">(() => previewResume.locale);
 
   useEffect(() => {
     if (editorMounted || !active) return;
@@ -663,7 +668,7 @@ function ResumeStudioPaneImpl(props: ResumeStudioPaneProps) {
     <>
       {previewMounted && (
         <Suspense fallback={null}>
-          <ResumeThemeStyles />
+          <ResumeThemeStyles templateId={previewResume.templateId} />
         </Suspense>
       )}
       {resumeSelectionReference && (
@@ -864,6 +869,7 @@ function ResumeStudioPaneImpl(props: ResumeStudioPaneProps) {
                 handlePreviewTargetChange={handlePreviewTargetChange}
                 issueNavigation={issueNavigation}
                 onDismissIssue={onDismissIssue}
+                onEditorViewModeChange={setEditorLocaleMode}
               />
             ) : (
               <div aria-hidden="true" style={{ width: "100%", minHeight: "100%" }} />
@@ -877,7 +883,13 @@ function ResumeStudioPaneImpl(props: ResumeStudioPaneProps) {
             childActive={shouldMountDesignPanel}
           >
             {shouldMountDesignPanel && (
-              <Suspense fallback={null}>
+              <Suspense
+                fallback={
+                  <div className="resume-design-panel flex items-center justify-center p-8 text-xs text-[var(--ui-text-secondary)]">
+                    {t("正在加载版式与设计…", "Loading layout & design…")}
+                  </div>
+                }
+              >
                 <LiveDesignPanelSlot
                   liveDocStore={liveDocStore}
                   fallbackDoc={doc}
@@ -909,6 +921,8 @@ function ResumeStudioPaneImpl(props: ResumeStudioPaneProps) {
                 sessionKey={copilotSessionKey}
                 isolatedResumeId={previewResume.isolatedFactBase ? previewResume.id : undefined}
                 sources={copilotSources}
+                resumeLocale={previewResume.locale}
+                editorLocaleMode={editorLocaleMode}
                 inventorySession={currentInventorySession}
                 inventoryControl={inventoryWriting}
                 editorialFindings={editorialFindings}

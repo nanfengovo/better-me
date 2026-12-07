@@ -292,27 +292,90 @@ function scrollPreviewRect(canvas: HTMLElement | null, rect: DOMRect, anchor: st
   { anchor, source: "focus" });
   return true;
 }
+const editorialLocateTimers = new WeakMap<HTMLElement, ReturnType<typeof setTimeout>>();
+const writingLocateTimers = new WeakMap<HTMLElement, ReturnType<typeof setTimeout>>();
+
+function prefersReducedMotion(): boolean {
+  return typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
+}
+
+function pulseLocatedAttribute(element: HTMLElement, attr: "editorialLocated" | "writingLocated", timers: WeakMap<HTMLElement, ReturnType<typeof setTimeout>>, durationMs = 1900) {
+  const previousTimer = timers.get(element);
+  if (previousTimer !== undefined) clearTimeout(previousTimer);
+  element.dataset[attr] = "true";
+  const timer = setTimeout(() => {
+    delete element.dataset[attr];
+    timers.delete(element);
+  }, durationMs);
+  (timer as { unref?: () => void }).unref?.();
+  timers.set(element, timer);
+}
+
+export function highlightWritingField(input: HTMLTextAreaElement) {
+  pulseLocatedAttribute(input, "writingLocated", writingLocateTimers, 2000);
+  const fieldContainer = input.closest<HTMLElement>("[data-issue-field], [data-editor-anchor]");
+  if (fieldContainer && fieldContainer !== input) {
+    pulseLocatedAttribute(fieldContainer, "writingLocated", writingLocateTimers, 2000);
+  }
+}
+
+export function focusWritingField(input: HTMLTextAreaElement) {
+  if (!input.isConnected || input.closest('[data-collapsed="true"], [inert]')) return;
+  input.focus({ preventScroll: true });
+  const behavior: ScrollBehavior = prefersReducedMotion() ? "instant" : "smooth";
+  const scroller = input.closest<HTMLElement>(".fact-editor-scroller");
+  if (scroller && scroller.clientHeight > 0 && scroller.scrollHeight > scroller.clientHeight) {
+    const fieldTarget = input.closest<HTMLElement>("[data-issue-field]") ?? input;
+    const scrollerRect = scroller.getBoundingClientRect();
+    const targetRect = fieldTarget.getBoundingClientRect();
+    const rawTop = scroller.scrollTop + (targetRect.top - scrollerRect.top) - (scroller.clientHeight - targetRect.height) / 2;
+    const clampedTop = Math.max(0, Math.min(scroller.scrollHeight - scroller.clientHeight, rawTop));
+    if (typeof scroller.scrollTo === "function") {
+      try {
+        scroller.scrollTo({ top: clampedTop, behavior });
+      } catch {
+        scroller.scrollTop = clampedTop;
+      }
+    } else {
+      scroller.scrollTop = clampedTop;
+    }
+  } else {
+    try {
+      input.scrollIntoView({ block: "center", behavior });
+    } catch {
+      input.scrollIntoView({ block: "nearest", behavior: "instant" });
+    }
+  }
+  highlightWritingField(input);
+}
+
 export function revealEditionPreview(root: HTMLElement, key: string): boolean {
   const canvas = root.querySelector<HTMLElement>(".resume-preview-canvas");
   const anchor = [...(canvas?.querySelectorAll<HTMLElement>("[data-preview-anchor]") ?? [])].find(el => el.dataset.previewAnchor === key);
-  return !!anchor && scrollPreviewRect(canvas, anchor.getBoundingClientRect(), key);
+  if (!anchor || !scrollPreviewRect(canvas, anchor.getBoundingClientRect(), key)) return false;
+  pulseLocatedAttribute(anchor, "editorialLocated", editorialLocateTimers, 1800);
+  return true;
 }
-export function revealWritingPreview(root: HTMLElement, source: WritingSource): boolean {
+export function revealWritingPreview(root: HTMLElement, source: WritingSource, options?: { flash?: boolean }): boolean {
   const canvas = root.querySelector<HTMLElement>(".resume-preview-canvas");
   const anchor = [...root.querySelectorAll<HTMLElement>("[data-preview-anchor]")].find(element => element.dataset.previewAnchor === writingPreviewAnchor(source) && element.textContent === source.text);
   if (!canvas || !anchor || canvas.clientHeight <= 0) return false;
   const quote = source.quote ? resolveWritingQuote(source.text, source.quote) : undefined;
   if (source.quote && !quote) return false;
   const rect = (quote && writingTextRange(anchor, quote.start, quote.end)?.getBoundingClientRect()) || anchor.getBoundingClientRect();
-  return scrollPreviewRect(canvas, rect, writingPreviewAnchor(source));
+  const scrolled = scrollPreviewRect(canvas, rect, writingPreviewAnchor(source));
+  if (scrolled && options?.flash) {
+    pulseLocatedAttribute(anchor, "writingLocated", writingLocateTimers, 1900);
+  }
+  return scrolled;
 }
 
 export function focusWritingSource(source: WritingSource) {
   showResumeEditor();
   const key = writingTargetKey(source.targetRef);
   const input = [...document.querySelectorAll<HTMLTextAreaElement>("textarea[data-writing-key]")].find(el => el.dataset.writingKey === key);
-  if (input) {
-    const focus = () => { if (input.isConnected) { input.focus({ preventScroll: true }); input.scrollIntoView({ block: "nearest", behavior: "instant" }); } };
+  if (input && !input.closest('[data-collapsed="true"], [inert]')) {
+    const focus = () => focusWritingField(input);
     if (input.closest("[hidden]")) requestAnimationFrame(focus); else focus();
     return true;
   }

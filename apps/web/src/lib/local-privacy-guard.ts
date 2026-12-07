@@ -1,4 +1,5 @@
 import type { Locale, ProjectedResume } from "@better-me/core";
+import { privateStorage } from "./private-storage";
 
 export type SensitiveTermPolicy = "redact_all" | "allow_zh_public_redact_en";
 
@@ -24,7 +25,7 @@ const STORAGE_KEY = "betterme:local-sensitive-terms:v1";
 function safeReadStorage(): string | null {
   try {
     if (typeof window === "undefined" || !window.localStorage) return null;
-    return window.localStorage.getItem(STORAGE_KEY);
+    return privateStorage.getItem(STORAGE_KEY);
   } catch {
     return null;
   }
@@ -33,7 +34,7 @@ function safeReadStorage(): string | null {
 function safeWriteStorage(raw: string): void {
   try {
     if (typeof window === "undefined" || !window.localStorage) return;
-    window.localStorage.setItem(STORAGE_KEY, raw);
+    privateStorage.setItem(STORAGE_KEY, raw);
   } catch {
     // Ignore private-mode storage quota errors.
   }
@@ -75,12 +76,14 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-function buildTermRegex(term: string): RegExp {
-  const escaped = escapeRegExp(term.trim());
-  if (/^[A-Za-z0-9_.-]+$/.test(term.trim())) {
-    return new RegExp(`\\b${escaped}\\b`, "i");
+function buildTermRegex(term: string, global = false): RegExp {
+  const trimmed = term.trim();
+  const escaped = escapeRegExp(trimmed);
+  const flags = global ? "gi" : "i";
+  if (/^[A-Za-z0-9_.-]+$/.test(trimmed)) {
+    return new RegExp(`\\b${escaped}\\b`, flags);
   }
-  return new RegExp(escaped, "i");
+  return new RegExp(escaped, flags);
 }
 
 export function scanResumeSensitiveTerms(
@@ -149,7 +152,7 @@ export function scrubSensitiveTerms(
     const replacement = locale === "en"
       ? (rule.replacementEn || "[Tier-1 Client]")
       : (rule.replacementZh || "[客户已脱敏]");
-    output = output.replace(new RegExp(escapeRegExp(rule.term.trim()), "gi"), replacement);
+    output = output.replace(buildTermRegex(rule.term, true), replacement);
   }
   return output;
 }

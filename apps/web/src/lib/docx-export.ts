@@ -1,4 +1,4 @@
-import { getHighlightColor, getResumeLayout, getResumeSectionOrder, resolveResumeTheme, splitStyledText, type ProjectedExperience, type ProjectedResume, type ResumeThemeFontFamily } from "@better-me/core";
+import { getHighlightColor, getResumeLayout, hasTerminalPunctuation, getResumeSectionOrder, resolveResumeTheme, splitStyledText, type ProjectedExperience, type ProjectedResume, type ResumeThemeFontFamily } from "@better-me/core";
 import type { IParagraphOptions, IRunOptions, Paragraph, ParagraphChild } from "docx";
 
 export type DocxExportResult = { blob: Blob; filename: string; diagnostics: string[] };
@@ -168,7 +168,14 @@ export async function projectedResumeToDocx(resume: ProjectedResume, { includePh
     if (resume.sectionVisibility?.[section] === false) continue;
     if (section === "summary") {
       if (resume.profile.targetRoles.length) { heading(zh ? "目标方向" : "Target Roles"); for (const role of resume.profile.targetRoles) bullet(role); }
-      if (resume.profile.traits.length) { heading(zh ? "核心优势与专长" : "Key Competencies"); plain(resume.profile.traits.join(" · ")); }
+      if (resume.profile.traits.length) {
+        heading(zh ? "核心优势与专长" : "Key Competencies");
+        if (resume.profile.traits.some(hasTerminalPunctuation)) {
+          for (const trait of resume.profile.traits) plain(trait);
+        } else {
+          plain(resume.profile.traits.join(" · "));
+        }
+      }
     } else if (section === "skills") {
       const skills = resume.skills ?? [...new Set(resume.experiences.flatMap((entry) => entry.techStack))];
       if (skills.length) { heading(zh ? "专业技能" : "Technical Skills"); if (theme) paragraph(keywordRuns(skills)); else plain(skills.join(" · ")); }

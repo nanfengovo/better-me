@@ -1,4 +1,5 @@
 import type { AgentPetId } from "./ui-preferences";
+import { ownerDatabase } from "./private-storage";
 import { publicAssetUrl } from "./public-assets";
 
 export type AgentPetState =
@@ -42,75 +43,75 @@ export interface PetPromptProfile {
 
 export const PET_PROMPT_PROFILES: Record<AgentPetId, PetPromptProfile> = {
   "pixar-corgi": {
-    subjectZh: "迪士尼皮克斯 3D 风格柯基小狗",
-    subjectEn: "Disney Pixar 3D Pembroke Welsh Corgi puppy",
+    subjectZh: "原创立体 3D 风格柯基小狗",
+    subjectEn: "Original 3D studio animated Pembroke Welsh Corgi puppy",
     outfitZh: "豆绿色复古麻花针织毛衣",
     outfitEn: "sage-green cable-knit sweater",
     imagePrompt: {
-      zh: "生成一只迪士尼皮克斯 3D 风格的柯基小狗，身穿豆绿色复古麻花针织毛衣，乖巧端正地坐着，正面视角，双耳竖起，拥有清澈水润的大眼睛与淡淡桃粉腮红，背景干净纯白无阴影，电影级毛发与针织纹理，8K 高细节画质，无文字和数字，无多余道具。",
-      en: "A Disney Pixar 3D Pembroke Welsh Corgi puppy wearing a cozy sage-green cable-knit sweater, sitting neatly upright in strict front view, perked fluffy ears, big glossy expressive brown eyes, soft rosy cheeks, pure clean shadowless white background, cinematic fur and knit wool detail, 8K studio render, no text, no numbers, no props.",
+      zh: "生成一只原创立体动画 3D 风格的柯基小狗，身穿豆绿色复古麻花针织毛衣，乖巧端正地坐着，正面视角，双耳竖起，拥有清澈水润的大眼睛与淡淡桃粉腮红，背景干净纯白无阴影，柔和立体毛发与针织纹理，8K 高细节画质，无文字和数字，无多余道具。",
+      en: "An original 3D studio animated Pembroke Welsh Corgi puppy wearing a cozy sage-green cable-knit sweater, sitting neatly upright in strict front view, perked fluffy ears, big glossy expressive brown eyes, soft rosy cheeks, pure clean shadowless white background, soft fur and knit wool detail, 8K studio render, no text, no numbers, no props.",
     },
   },
   "wisdom-sheep": {
-    subjectZh: "《喜羊羊与灰太狼》官方经典 3D 风格「慢羊羊村长」",
-    subjectEn: "Official Pleasant Goat and Big Big Wolf 3D Village Chief Slowy",
+    subjectZh: "原创立体 3D 风格「智慧绵羊」",
+    subjectEn: "Original 3D studio animated Wisdom Sheep",
     outfitZh: "蓬松雪白云朵羊毛身子与双侧大耳云团羊毛、棕褐条纹小弯角、细黑框泛白光圆眼镜、浓密白眉、八字白胡须与垂至胸口的尖尾雪白大胡子、手里拄着棕色曲节木拐杖、脚穿深棕椭圆小皮鞋（无毛衣）",
     outfitEn: "fluffy snow-white cloud wool body and wide side wool puffs, short curved striped brown horns, sleek black-rimmed round spectacles with pale icy-white reflective lenses, bushy white bean eyebrows, two-wing white mustache, long tapered snow-white V-beard over chest, gnarled brown wooden walking cane in right hand, and dark espresso-brown shoes (no sweater)",
     imagePrompt: {
-      zh: "生成一只高度还原《喜羊羊与灰太狼》官方动画形象的 3D「慢羊羊村长」（相似度 95%+），宽圆暖米桃色大脸蛋、头顶戴着 6-7 朵云团般蓬松雪白羊毛发冠、脑袋左右两侧蓬起宽大的雪白云朵状侧鬓羊毛、一对短粗微弯带横纹的深棕色羊角与暖桃色小尖耳，浓密雪白豆形八字眉，鼻梁架着细黑圆框泛冰白微光的经典眼镜（无夸张大瞳孔），深棕油亮椭圆形小鼻头，鼻下留着八字形蓬松白胡须与温和微笑的嘴巴，下巴垂着长长尖尾状雪白大胡子覆盖在蓬松雪白的云朵羊毛身子上（不穿毛衣），细长暖桃色四指手臂，右手稳稳拄着一根深棕色曲节木拐杖，脚穿深棕椭圆小皮鞋，正面站姿，头顶留足 28% 空白供后续思考长出智慧草，背景干净纯白无阴影，干净电影级 3D 卡通轮廓与柔和体积光，无文字和数字。",
-      en: "A 3D character render faithfully recreating Village Chief Slowy from Pleasant Goat and Big Big Wolf (95%+ official cartoon likeness): wide warm biscuit-peach oval face, puffy scalloped snow-white cloud wool crown on top of forehead and wide cloud-like white side wool puffs framing both cheeks, two short sturdy curved brown horns with subtle horizontal rings, small pointed warm-peach ears below the horns, bushy white bean-shaped eyebrows, sleek thin black-rimmed round spectacles with iconic opaque pale icy-white reflective lenses, glossy dark-brown oval bean nose, puffy two-wing white mustache, friendly smiling mouth, long smooth tapered V-shaped snow-white beard draping down over his compact fluffy white cloud-wool torso (no sweater), slender warm-peach 4-fingered arms with his right hand holding a gnarled walnut-brown wooden walking cane, slender peach legs and dark espresso-brown rounded oval shoes, front standing view, leaving generous 28% clean headroom above his white wool crown for thinking grass growth, pure clean shadowless white background, clean 3D cartoon-Pixar volume and crisp outlines, no text, no numbers.",
+      zh: "生成一只原创立体动画 3D 风格的学者型「智慧绵羊」角色，宽圆暖米桃色脸蛋、头顶蓬松雪白云朵状羊毛发冠与双侧云团侧鬓羊毛、一对短粗微弯带横纹的深棕色羊角与暖桃色小尖耳，浓密雪白八字眉，鼻梁架着细黑圆框反光学者眼镜，温和微笑，下巴留有雪白长胡须覆盖在蓬松雪白羊毛身子上，右手拄着深棕色木手杖，正面站姿，头顶留足 28% 空白供后续思考长出智慧草，背景干净纯白无阴影，柔和 3D 体积光，无文字和数字。",
+      en: "An original 3D studio animated scholarly Wisdom Sheep mascot: warm peach oval face, puffy snow-white cloud wool crown and side wool puffs, short curved brown horns, bushy white eyebrows, thin black-rimmed round scholar spectacles, friendly smiling expression, tapered snow-white beard over a fluffy white cloud-wool torso, holding a walnut-brown wooden walking cane, front standing view with 28% clean headroom above the wool crown for thinking sprout animations, pure clean shadowless white background, soft 3D studio volume lighting, no text, no numbers.",
     },
-    thinkingNoteZh: "思考时头顶正中央从光洁白羊毛里「啵」地冒出两片翠绿小叶芽，再一节一节「咻咻咻」疯长成垂落摇曳的智慧绿藤（仅慢羊羊独有彩蛋）",
-    thinkingNoteEn: "when thinking, an iconic two-leaf bright-green sprout pops out of the top-center of his white wool crown and shoots upward segment-by-segment into cascading leafy green vines (exclusive to Slowy)",
+    thinkingNoteZh: "思考时头顶正中央从光洁白羊毛里「啵」地冒出两片翠绿小叶芽，再一节一节「咻咻咻」疯长成垂落摇曳的智慧绿藤（智慧绵羊专属彩蛋）",
+    thinkingNoteEn: "when thinking, a two-leaf bright-green sprout pops out of the top-center of its white wool crown and grows segment-by-segment into cascading leafy green vines (exclusive to Wisdom Sheep)",
   },
   "mochi-cat": {
-    subjectZh: "迪士尼皮克斯 3D 风格奶糖布偶小猫咪",
-    subjectEn: "Disney Pixar 3D Mochi Ragdoll kitten",
+    subjectZh: "原创立体 3D 风格奶糖布偶小猫咪",
+    subjectEn: "Original 3D studio animated Mochi Ragdoll kitten",
     outfitZh: "蜜桃粉麻花针织毛衣",
     outfitEn: "warm blush-pink cable-knit sweater",
     imagePrompt: {
-      zh: "生成一只迪士尼皮克斯 3D 风格的奶糖焦糖色布偶小猫咪，奶白色蓬松毛发搭配焦糖色双耳与额头花纹，清澈宝石蓝大眼睛，粉嫩小鼻头与淡淡腮红，身穿温柔蜜桃粉麻花针织毛衣，乖巧端正地坐着，正面视角，背景干净纯白无阴影，8K 电影级绒毛与针织纹理，无文字和数字。",
-      en: "A Disney Pixar 3D cream-and-caramel Ragdoll kitten with velvety caramel ear markings, big glossy sapphire-blue eyes, tiny pink enamel nose, rosy cheeks, wearing a soft blush-pink cable-knit sweater, sitting neatly upright in strict front view, pure clean shadowless white background, 8K cinematic fur and knit texture, no text, no numbers.",
+      zh: "生成一只原创立体动画 3D 风格的奶糖焦糖色布偶小猫咪，奶白色蓬松毛发搭配焦糖色双耳与额头花纹，清澈宝石蓝大眼睛，粉嫩小鼻头与淡淡腮红，身穿温柔蜜桃粉麻花针织毛衣，乖巧端正地坐着，正面视角，背景干净纯白无阴影，8K 柔和绒毛与针织纹理，无文字和数字。",
+      en: "An original 3D studio animated cream-and-caramel Ragdoll kitten with velvety caramel ear markings, big glossy sapphire-blue eyes, tiny pink enamel nose, rosy cheeks, wearing a soft blush-pink cable-knit sweater, sitting neatly upright in strict front view, pure clean shadowless white background, 8K fur and knit texture, no text, no numbers.",
     },
   },
   "luna-cat": {
-    subjectZh: "迪士尼皮克斯 3D 风格星夜黑猫",
-    subjectEn: "Disney Pixar 3D midnight velvet black kitten",
+    subjectZh: "原创立体 3D 风格星夜黑猫",
+    subjectEn: "Original 3D studio animated midnight velvet black kitten",
     outfitZh: "深海青灰麻花针织毛衣",
     outfitEn: "deep midnight-teal cable-knit sweater",
     imagePrompt: {
-      zh: "生成一只迪士尼皮克斯 3D 风格的星夜黑猫，丝绒质感曜石黑短毛带柔和星蓝边缘光，额头有精致金色弯月印记，明亮琥珀金大眼睛，身穿深海青灰麻花针织毛衣，乖巧端正坐着，正面视角，背景干净纯白无阴影，8K 电影级皮毛与眼神光细节，无文字和数字。",
-      en: "A Disney Pixar 3D velvety obsidian-black kitten with subtle indigo rim sheen, tiny golden crescent mark on forehead, big luminous amber-gold eyes, wearing a deep midnight-teal cable-knit sweater, sitting neatly upright in strict front view, pure clean shadowless white background, 8K cinematic fur detail, no text, no numbers.",
+      zh: "生成一只原创立体动画 3D 风格的星夜黑猫，丝绒质感曜石黑短毛带柔和星蓝边缘光，额头有精致金色弯月印记，明亮琥珀金大眼睛，身穿深海青灰麻花针织毛衣，乖巧端正坐着，正面视角，背景干净纯白无阴影，8K 皮毛与眼神光细节，无文字和数字。",
+      en: "An original 3D studio animated velvety obsidian-black kitten with subtle indigo rim sheen, tiny golden crescent mark on forehead, big luminous amber-gold eyes, wearing a deep midnight-teal cable-knit sweater, sitting neatly upright in strict front view, pure clean shadowless white background, 8K fur detail, no text, no numbers.",
     },
   },
   "shiba-pup": {
-    subjectZh: "迪士尼皮克斯 3D 风格元气小豆柴",
-    subjectEn: "Disney Pixar 3D honey-gold Mame Shiba puppy",
+    subjectZh: "原创立体 3D 风格元气小豆柴",
+    subjectEn: "Original 3D studio animated honey-gold Mame Shiba puppy",
     outfitZh: "暖焦糖赤陶色麻花针织毛衣",
     outfitEn: "warm terracotta cable-knit sweater",
     imagePrompt: {
-      zh: "生成一只迪士尼皮克斯 3D 风格的元气赤柴小豆柴，暖蜂蜜金毛色配奶油白脸颊与标志性白色豆豆眉，明亮深棕大眼睛，身穿暖赤陶色麻花针织毛衣，乖巧端正坐着微笑，正面视角，背景干净纯白无阴影，8K 电影级毛发质感，无文字和数字。",
-      en: "A Disney Pixar 3D honey-gold Mame Shiba puppy with cream urajiro cheeks, adorable white mame eyebrow beans, glossy dark-espresso eyes, wearing a warm terracotta cable-knit sweater, sitting neatly upright with a cheerful smile in strict front view, pure clean shadowless white background, 8K cinematic fur detail, no text, no numbers.",
+      zh: "生成一只原创立体动画 3D 风格的元气赤柴小豆柴，暖蜂蜜金毛色配奶油白脸颊与标志性白色豆豆眉，明亮深棕大眼睛，身穿暖赤陶色麻花针织毛衣，乖巧端正坐着微笑，正面视角，背景干净纯白无阴影，8K 毛发质感，无文字和数字。",
+      en: "An original 3D studio animated honey-gold Mame Shiba puppy with cream urajiro cheeks, adorable white mame eyebrow beans, glossy dark-espresso eyes, wearing a warm terracotta cable-knit sweater, sitting neatly upright with a cheerful smile in strict front view, pure clean shadowless white background, 8K fur detail, no text, no numbers.",
     },
   },
   "cloud-bunny": {
-    subjectZh: "迪士尼皮克斯 3D 风格雪团垂耳小兔",
-    subjectEn: "Disney Pixar 3D snow-white lop-eared bunny",
+    subjectZh: "原创立体 3D 风格雪团垂耳小兔",
+    subjectEn: "Original 3D studio animated snow-white lop-eared bunny",
     outfitZh: "柔雾薰衣草紫麻花针织毛衣",
     outfitEn: "soft dusty-lavender cable-knit sweater",
     imagePrompt: {
-      zh: "生成一只迪士尼皮克斯 3D 风格的雪团垂耳小兔，珠光雪白绒毛与一对长长软萌的粉里垂耳，水润琥珀玫红大眼睛与暖粉腮红，身穿柔雾薰衣草紫麻花针织毛衣，乖巧端正坐着，正面视角，背景干净纯白无阴影，8K 电影级绒毛与针织纹理，无文字和数字。",
-      en: "A Disney Pixar 3D snow-white lop-eared bunny with long velvety pink-lined hanging ears, glossy ruby-hazel eyes, rosy peach cheeks, wearing a soft dusty-lavender cable-knit sweater, sitting neatly upright in strict front view, pure clean shadowless white background, 8K cinematic plush fur detail, no text, no numbers.",
+      zh: "生成一只原创立体动画 3D 风格的雪团垂耳小兔，珠光雪白绒毛与一对长长软萌的粉里垂耳，水润琥珀玫红大眼睛与暖粉腮红，身穿柔雾薰衣草紫麻花针织毛衣，乖巧端正坐着，正面视角，背景干净纯白无阴影，8K 绒毛与针织纹理，无文字和数字。",
+      en: "An original 3D studio animated snow-white lop-eared bunny with long velvety pink-lined hanging ears, glossy ruby-hazel eyes, rosy peach cheeks, wearing a soft dusty-lavender cable-knit sweater, sitting neatly upright in strict front view, pure clean shadowless white background, 8K plush fur detail, no text, no numbers.",
     },
   },
   "cyber-bot": {
-    subjectZh: "迪士尼皮克斯 3D 风格圆润珍珠白迷你伴侣机器人",
-    subjectEn: "Disney Pixar 3D pearl-titanium mini companion robot",
+    subjectZh: "原创立体 3D 风格圆润珍珠白迷你伴侣机器人",
+    subjectEn: "Original 3D studio animated pearl-titanium mini companion robot",
     outfitZh: "流线珍珠白机身与冰蓝全息表情屏",
     outfitEn: "anodized pearl-white chassis with glowing cyan holo visor",
     imagePrompt: {
-      zh: "生成一个迪士尼皮克斯 3D 风格的圆润可爱迷你 AI 机器人，陶瓷珍珠白机身与天蓝发光表情屏幕，乖巧坐在柔和悬浮光环上，正面视角，背景干净纯白无阴影，8K 电影级金属与玻璃质感，无文字和数字。",
-      en: "A Disney Pixar 3D cute rounded pearl-white mini AI companion robot with glowing cyan glass visor eyes, sitting neatly in strict front view, pure clean shadowless white background, 8K studio render, no text, no numbers.",
+      zh: "生成一个原创立体动画 3D 风格的圆润可爱迷你 AI 机器人，陶瓷珍珠白机身与天蓝发光表情屏幕，乖巧坐在柔和悬浮光环上，正面视角，背景干净纯白无阴影，8K 金属与玻璃质感，无文字和数字。",
+      en: "An original 3D studio animated cute rounded pearl-white mini AI companion robot with glowing cyan glass visor eyes, sitting neatly in strict front view, pure clean shadowless white background, 8K studio render, no text, no numbers.",
     },
   },
 };
@@ -160,22 +161,22 @@ const STATE_ACTION_PROMPTS: Record<AgentPetState, { zh: string; en: string }> = 
   },
 };
 
-const SLOWY_GRASS_ACTION_PROMPTS: Partial<Record<AgentPetState, { zh: string; en: string }>> = {
+const WISDOM_SHEEP_GRASS_ACTION_PROMPTS: Partial<Record<AgentPetState, { zh: string; en: string }>> = {
   happy: {
-    zh: "只动画渲染慢羊羊开心大笑、脸颊泛起暖粉红晕、双眉高扬、左手欢快微抬，同时头顶白羊毛正中央「啵」地冒出一株嫩绿两叶小草并开出一朵灵光小花，",
-    en: "animating Slowy bouncing joyfully with a wide warm smile, rosy cheeks, raised white eyebrows, and a cheerful baby two-leaf green sprout blooming a tiny daisy on top of his wool crown, ",
+    zh: "只动画渲染智慧绵羊开心微笑、脸颊泛起暖粉红晕、双眉高扬、左手欢快微抬，同时头顶白羊毛正中央「啵」地冒出一株嫩绿两叶小草并开出一朵灵光小花，",
+    en: "animating Wisdom Sheep bouncing joyfully with a wide warm smile, rosy cheeks, raised white eyebrows, and a cheerful baby two-leaf green sprout blooming a tiny daisy on top of its wool crown, ",
   },
   thinking: {
-    zh: "只动画渲染慢羊羊微微歪头、白眉一高一低、嘟起标志性「3」字思考小嘴，第 0 帧头顶羊毛完全干净，随后正中央「啵」地冒出两片翠绿小芽，再一节一节「咻—咻」往上抽高长出对生绿叶并微微晃动，",
-    en: "animating Slowy tilting his head with quizzical asymmetric white eyebrows and his iconic puckered '3' thinking mouth; starting from a 100% clean white wool crown on frame 0, a bright-green two-leaf sprout pops out ('bo!') and stretches upward segment-by-segment ('whoosh!') with gentle swaying leaves, ",
+    zh: "只动画渲染智慧绵羊微微歪头、白眉一高一低认真推演，第 0 帧头顶羊毛完全干净，随后正中央「啵」地冒出两片翠绿小芽，再一节一节「咻—咻」往上抽高长出对生绿叶并微微晃动，",
+    en: "animating Wisdom Sheep tilting its head with quizzical asymmetric white eyebrows; starting from a 100% clean white wool crown on frame 0, a bright-green two-leaf sprout pops out and stretches upward segment-by-segment with gentle swaying leaves, ",
   },
   deep_thinking: {
-    zh: "只动画渲染慢羊羊紧皱白眉、嘟起「3」字小嘴、细黑框圆眼镜刷地闪过一道雪白反光；第 0 帧头顶完全干净无草，随后正中央「啵」地破毛冒出两叶嫩芽，接着像按了快进键般「咻！咻！咻！」一节节疯狂蹿高并分杈涌出多株翠绿叶藤，长到极限后受重力优雅弯垂如翠绿柳藤拂过羊角两侧并飘落两片小绿叶，",
-    en: "animating Slowy furrowing his white eyebrows with his cute '3' thinking mouth as his black-rimmed round spectacles flash a bright white reflection; starting from a completely clean white wool crown on frame 0, a tender two-leaf green sprout pops out, shoots sky-high segment-by-segment in rapid staggered bursts of leafy green vines, and then bends gracefully downward under gravity draping around his horns with two fluttering falling leaves, ",
+    zh: "只动画渲染智慧绵羊紧皱白眉、细黑框圆眼镜刷地闪过一道雪白反光；第 0 帧头顶完全干净无草，随后正中央「啵」地破毛冒出两叶嫩芽，接着一节节蹿高并分杈涌出多株翠绿叶藤，长到极限后受重力优雅弯垂如翠绿柳藤拂过羊角两侧并飘落两片小绿叶，",
+    en: "animating Wisdom Sheep furrowing its white eyebrows as its black-rimmed round spectacles flash a bright white reflection; starting from a completely clean white wool crown on frame 0, a tender two-leaf green sprout pops out, shoots upward segment-by-segment in staggered bursts of leafy green vines, and bends gracefully downward under gravity with two fluttering falling leaves, ",
   },
   tired: {
-    zh: "只动画渲染慢羊羊眼皮困倦下垂、细黑圆框眼镜微微滑落鼻尖、双耳放松低垂，头顶刚长出的那株智慧绿草也失去水分般从翠绿变枯黄并软绵绵弯垂倒伏下来，",
-    en: "animating Slowy looking exhausted with his black-rimmed glasses sliding slightly down his nose and his crown wisdom sprout losing vigor, turning weary olive-yellow and wilting limply downward, ",
+    zh: "只动画渲染智慧绵羊眼皮困倦下垂、细黑圆框眼镜微微滑落鼻尖、双耳放松低垂，头顶刚长出的那株智慧绿草也失去水分般从翠绿变枯黄并软绵绵弯垂倒伏下来，",
+    en: "animating Wisdom Sheep looking exhausted with its black-rimmed glasses sliding slightly down its nose and its crown wisdom sprout losing vigor, turning weary olive-yellow and wilting limply downward, ",
   },
 };
 
@@ -189,7 +190,7 @@ export function getPetImagePrompt(petId: AgentPetId, locale: "zh" | "en"): strin
 
 export function getPetVideoPrompt(petId: AgentPetId, state: AgentPetState, locale: "zh" | "en"): string {
   const profile = PET_PROMPT_PROFILES[petId] ?? PET_PROMPT_PROFILES["pixar-corgi"];
-  const action = (isGrassPet(petId) && SLOWY_GRASS_ACTION_PROMPTS[state]) || STATE_ACTION_PROMPTS[state];
+  const action = (isGrassPet(petId) && WISDOM_SHEEP_GRASS_ACTION_PROMPTS[state]) || STATE_ACTION_PROMPTS[state];
   if (locale === "en") {
     return `Using this ${profile.subjectEn} (${profile.outfitEn}) reference image ${LOCKED_CAMERA_BASE_EN}${action.en}${PINGPONG_TAIL_EN}`;
   }
@@ -215,18 +216,18 @@ export function getPetStateSpeech(petId: AgentPetId, state: AgentPetState, local
     }
     if (state === "thinking") {
       return locale === "zh"
-        ? "啵！慢羊羊正在绞尽脑汁思考，头上冒出智慧草啦…"
-        : "Pop! Chief Slowy is thinking hard—a wisdom sprout popped out…";
+        ? "啵！智慧绵羊正在绞尽脑汁思考，头上冒出智慧草啦…"
+        : "Pop! Wisdom Sheep is thinking hard—a wisdom sprout popped out…";
     }
     if (state === "deep_thinking") {
       return locale === "zh"
-        ? "咻咻咻！深度推理中，慢羊羊头上的草疯狂暴长弯垂啦…"
-        : "Whoosh! Deep reasoning—Slowy's crown vines are growing wild…";
+        ? "咻咻咻！深度推理中，智慧绵羊头上的草疯狂暴长弯垂啦…"
+        : "Whoosh! Deep reasoning—Wisdom Sheep's crown vines are growing wild…";
     }
     if (state === "tired") {
       return locale === "zh"
-        ? "哎呀…累到慢羊羊头上的智慧草都蔫耷拉了，点我看看吧"
-        : "Oof… Slowy is so tired even his wisdom grass wilted, click to check";
+        ? "哎呀…累到智慧绵羊头上的智慧草都蔫耷拉了，点我看看吧"
+        : "Oof… Wisdom Sheep is so tired even its wisdom grass wilted, click to check";
     }
   }
   return AGENT_PET_STATE_META[state].speech[locale];
@@ -388,7 +389,7 @@ function openMediaDb(): Promise<IDBDatabase | null> {
   if (typeof indexedDB === "undefined") return Promise.resolve(null);
   return new Promise((resolve) => {
     try {
-      const req = indexedDB.open(DB_NAME, 1);
+      const req = indexedDB.open(ownerDatabase(DB_NAME), 1);
       req.onupgradeneeded = () => {
         const db = req.result;
         if (!db.objectStoreNames.contains(STORE_NAME)) {
@@ -413,6 +414,8 @@ export async function loadCustomPetMedia(
       const tx = db.transaction(STORE_NAME, "readonly");
       const store = tx.objectStore(STORE_NAME);
       const req = store.getAll();
+      tx.oncomplete = () => { try { db.close(); } catch { /* ignore */ } };
+      tx.onabort = () => { try { db.close(); } catch { /* ignore */ } };
       req.onsuccess = () => {
         const result: Partial<Record<AgentPetState, PetCustomMediaItem>> = {};
         const rows = (req.result as StoredPetMediaRecord[] | undefined) ?? [];
@@ -432,8 +435,9 @@ export async function loadCustomPetMedia(
         }
         resolve(result);
       };
-      req.onerror = () => resolve({});
+      req.onerror = () => { try { db.close(); } catch { /* ignore */ } resolve({}); };
     } catch {
+      try { db.close(); } catch { /* ignore */ }
       resolve({});
     }
   });
@@ -471,9 +475,10 @@ export async function saveCustomPetMedia(
       try {
         const tx = db.transaction(STORE_NAME, "readwrite");
         tx.objectStore(STORE_NAME).put(record);
-        tx.oncomplete = () => resolve(true);
-        tx.onerror = () => resolve(false);
+        tx.oncomplete = () => { try { db.close(); } catch { /* ignore */ } resolve(true); };
+        tx.onerror = () => { try { db.close(); } catch { /* ignore */ } resolve(false); };
       } catch {
+        try { db.close(); } catch { /* ignore */ }
         resolve(false);
       }
     });
@@ -502,9 +507,10 @@ export async function deleteCustomPetMedia(petId: AgentPetId, state: AgentPetSta
     try {
       const tx = db.transaction(STORE_NAME, "readwrite");
       tx.objectStore(STORE_NAME).delete(makeKey(petId, state));
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => resolve();
+      tx.oncomplete = () => { try { db.close(); } catch { /* ignore */ } resolve(); };
+      tx.onerror = () => { try { db.close(); } catch { /* ignore */ } resolve(); };
     } catch {
+      try { db.close(); } catch { /* ignore */ }
       resolve();
     }
   });

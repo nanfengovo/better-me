@@ -1,10 +1,12 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { lookup as dnsLookup } from "node:dns/promises";
 import { readFile, mkdir, rename, stat, writeFile, unlink } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import net from "node:net";
 import path from "node:path";
 import { promisify } from "node:util";
+import { isPublicAddress } from "@better-me/source-adapters";
 import { Agent, ProxyAgent, type Dispatcher } from "undici";
 import type { Plugin } from "vite";
 import {
@@ -200,6 +202,43 @@ function transportReason(error: unknown): string {
   return "无法建立连接，请检查网络、代理规则与目标网站限制";
 }
 
+const RESERVED_PROXY_HOST_RE = /(?:^|\.)(?:localhost|local|internal|lan|invalid|test|corp|home\.arpa)$/i;
+const METADATA_PROXY_HOSTS = new Set([
+  "metadata",
+  "metadata.google.internal",
+  "metadata.goog",
+  "instance-data",
+  "instance-data.ec2.internal",
+]);
+
+async function assertSafeProxyProbeUrl(
+  rawProxyUrl: string,
+  resolveDns?: (hostname: string) => Promise<ReadonlyArray<{ address: string }>>,
+): Promise<void> {
+  const normalized = normalizeProxyUrl(rawProxyUrl);
+  const parsed = new URL(normalized);
+  const bareHost = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
+  if (!bareHost || RESERVED_PROXY_HOST_RE.test(bareHost) || METADATA_PROXY_HOSTS.has(bareHost)) {
+    throw new Error("禁止使用回环或内网保留地址进行代理连接探测。");
+  }
+  if (net.isIP(bareHost) !== 0) {
+    if (!isPublicAddress(bareHost)) {
+      throw new Error("禁止使用回环、局域网（RFC1918）或云元数据 IP 进行代理连接探测。");
+    }
+    return;
+  }
+  const resolver = resolveDns ?? ((host: string) => dnsLookup(host, { all: true, verbatim: true }));
+  let records: ReadonlyArray<{ address: string }>;
+  try {
+    records = await resolver(bareHost);
+  } catch {
+    throw new Error("代理主机域名无法解析，已拒绝连接探测。");
+  }
+  if (!records.length || records.some((entry) => !isPublicAddress(entry.address))) {
+    throw new Error("禁止使用解析至回环或内网（RFC1918）地址的代理域名进行连接探测。");
+  }
+}
+
 export function createNetworkRuntime(options: RuntimeOptions) {
   const dispatchers = new Map<string, Dispatcher>();
   let saves = Promise.resolve();
@@ -355,9 +394,20 @@ export function createNetworkRuntime(options: RuntimeOptions) {
     catch { autoRoute = { mode: "auto", source: "已发现代理配置，但格式不受支持；请改用手动代理" }; }
     return { candidates, warnings: [...new Set(context.warnings)], autoRoute };
   }
-  async function testConnection(input: unknown, target: unknown): Promise<NetworkTestResult> {
+  async function testConnection(
+    input: unknown,
+    target: unknown,
+    probeOptions?: { resolveDns?: (hostname: string) => Promise<ReadonlyArray<{ address: string }>> },
+  ): Promise<NetworkTestResult> {
     if (typeof target !== "string" || !Object.hasOwn(TEST_URLS, target)) throw new Error("请选择支持的连接测试目标。");
-    const { settings, context } = await prepare(validateNetworkSettings(input));
+    const validatedInput = validateNetworkSettings(input);
+    if (validatedInput.proxyUrl.trim()) {
+      await assertSafeProxyProbeUrl(validatedInput.proxyUrl, probeOptions?.resolveDns);
+    }
+    if (validatedInput.domesticProxyUrl?.trim()) {
+      await assertSafeProxyProbeUrl(validatedInput.domesticProxyUrl, probeOptions?.resolveDns);
+    }
+    const { settings, context } = await prepare(validatedInput);
     const url = TEST_URLS[target as NetworkTestTarget];
     const route = resolveNetworkRoute(settings, new URL(url), context);
     const start = Date.now();
@@ -490,11 +540,13 @@ export function createNetworkMiddleware(
     try {
       if (pathname === "/api/network/settings" && request.method === "GET") { send(200, { settings: await runtime.readSettings() }); return; }
       if (pathname === "/api/network/detect" && request.method === "GET") { send(200, await runtime.detect()); return; }
+      const rawOwner = typeof request.headers["x-betterme-owner"] === "string" ? request.headers["x-betterme-owner"].trim() : undefined;
       const locationResponse = await handleLocalLocationRoute(pathname, parsedUrl.searchParams, request.method, {
         geolocate: runGeolocate,
         reverseGeocode: options?.reverseGeocode,
         searchLocations: options?.searchLocations,
         nearbyCompanies: options?.nearbyCompanies,
+        ...(rawOwner ? { ownerId: rawOwner } : {}),
       });
       if (locationResponse) {
         send(locationResponse.status, locationResponse.body);

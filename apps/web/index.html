@@ -10,9 +10,48 @@
     <title>迈向更好 · BetterMe</title>
     <link rel="icon" type="image/png" href="/brand/betterme-icon.png" />
     <link rel="apple-touch-icon" href="/brand/betterme-icon.png" />
+    <style id="bm-boot-shell-css">
+      html, body { margin: 0; padding: 0; background: #eef2f8; color: #0f172a; }
+      .bm-boot-shell {
+        width: 100%;
+        min-height: 100dvh;
+        box-sizing: border-box;
+        display: flex;
+        flex-direction: column;
+        font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
+      }
+      .bm-boot-menubar {
+        height: 34px;
+        flex-shrink: 0;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 0 14px;
+        font-size: 12px;
+        font-weight: 600;
+        background: rgba(255, 255, 255, 0.86);
+        border-bottom: 1px solid rgba(148, 163, 184, 0.22);
+      }
+      .bm-boot-stage { flex: 1 1 auto; min-height: 0; }
+      @media (prefers-color-scheme: dark) {
+        html, body { background: #0c111b; color: #f8fafc; }
+        .bm-boot-menubar {
+          background: rgba(15, 23, 42, 0.84);
+          border-bottom-color: rgba(148, 163, 184, 0.16);
+        }
+      }
+    </style>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <div class="bm-boot-shell">
+        <div class="bm-boot-menubar">
+          <span>BetterMe</span>
+          <span style="opacity: 0.58; font-weight: 500">迈向更好</span>
+        </div>
+        <div class="bm-boot-stage"></div>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

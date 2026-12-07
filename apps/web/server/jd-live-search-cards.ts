@@ -356,7 +356,7 @@ export async function extractCardsViaEvaluate(
               if (title && company && (location || salary || href)) {
                 cards.push({
                   platform: "51JOB",
-                  url: href || ("${pageUrl}#" + cards.length),
+                  url: href || (${JSON.stringify(pageUrl)} + "#" + cards.length),
                   title,
                   company,
                   salaryText: salary || undefined,
@@ -394,7 +394,7 @@ export async function extractCardsViaEvaluate(
               if (title && company && (location || salary || href)) {
                 cards.push({
                   platform: "BOSS直聘",
-                  url: href || ("${pageUrl}#" + cards.length),
+                  url: href || (${JSON.stringify(pageUrl)} + "#" + cards.length),
                   title,
                   company,
                   salaryText: salary || undefined,
@@ -439,7 +439,7 @@ export async function extractCardsViaEvaluate(
               if (title && company && (salary || href)) {
                 cards.push({
                   platform: "猎聘",
-                  url: href || ("${pageUrl}#" + cards.length),
+                  url: href || (${JSON.stringify(pageUrl)} + "#" + cards.length),
                   title,
                   company,
                   salaryText: salary || undefined,

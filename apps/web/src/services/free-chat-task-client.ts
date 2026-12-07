@@ -1,10 +1,11 @@
 import { z } from "zod";
-import { FreeChatTaskSchema, FreeChatTaskCreateSchema, ChatMessageSchema, AgentChatContextSchema, careerRuntimeBinding, type FreeChatTask, type AgentChatContext } from "@better-me/agent-contracts";
+import { FreeChatTaskSchema, FreeChatTaskCreateSchema, ChatMessageSchema, AgentChatContextSchema, careerRuntimeBinding, type AgentExecutionEvent, type FreeChatTask, type AgentChatContext } from "@better-me/agent-contracts";
 import { captureIdentityLease, IdentityBoundaryError } from "../lib/identity";
 import type { UnderstandingRuntime } from "./understanding-client";
 import type { ChatMessage } from "./agent-client";
 import { assertTaskScope, taskCreatePayload } from "./agent-task-scope";
-import { AgentTaskClientError as FreeChatTaskError, createTaskTransport, sha256Json, taskIssueText as issueText } from "./agent-task-transport";
+import { AgentTaskClientError as FreeChatTaskError, createTaskTransport, describeTaskStatus, sha256Json, taskIssueText as issueText } from "./agent-task-transport";
+import { streamTaskExecutionEvents } from "./acp-client";
 
 export { AgentTaskClientError as FreeChatTaskError } from "./agent-task-transport";
 
@@ -37,6 +38,30 @@ export function createFreeChatTaskClient(options: { fetch?: typeof fetch; baseUr
     return matches[0];
   }
 
+  async function observeWithStream(
+    task: FreeChatTask,
+    signal?: AbortSignal,
+    onTask?: (task: FreeChatTask) => void,
+    onExecutionEvent?: (event: AgentExecutionEvent) => void,
+  ): Promise<FreeChatTask> {
+    if (!onExecutionEvent || task.status !== "running") {
+      return observe(task, signal, onTask);
+    }
+    const streamAbort = new AbortController();
+    const streamSignal = signal ? AbortSignal.any([signal, streamAbort.signal]) : streamAbort.signal;
+    void streamTaskExecutionEvents(task.id, onExecutionEvent, {
+      after: 0,
+      signal: streamSignal,
+      baseUrl: options.baseUrl,
+      fetch: options.fetch,
+    }).catch(() => undefined);
+    try {
+      return await observe(task, signal, onTask);
+    } finally {
+      streamAbort.abort();
+    }
+  }
+
   /** Explicit reauthorization of the exact saved task, never a new task/budget. */
   async function resume(params: {
     task: FreeChatTask;
@@ -45,6 +70,7 @@ export function createFreeChatTaskClient(options: { fetch?: typeof fetch; baseUr
     preferredRuntimeId?: string;
     signal?: AbortSignal;
     onTask?: (task: FreeChatTask) => void;
+    onExecutionEvent?: (event: AgentExecutionEvent) => void;
   }) {
     const lease = captureIdentityLease();
     lease.assert();
@@ -57,7 +83,7 @@ export function createFreeChatTaskClient(options: { fetch?: typeof fetch; baseUr
     if (!["paused", "interrupted", "budget_exhausted", "failed"].includes(task.status)) {
       throw new FreeChatTaskError("请先读取并核对任务状态；未自动恢复。", "task_not_runnable", task.id);
     }
-    return observe(
+    return observeWithStream(
       await read(
         task.id,
         params.signal,
@@ -66,6 +92,7 @@ export function createFreeChatTaskClient(options: { fetch?: typeof fetch; baseUr
       ),
       params.signal,
       params.onTask,
+      params.onExecutionEvent,
     );
   }
 
@@ -80,6 +107,7 @@ export function createFreeChatTaskClient(options: { fetch?: typeof fetch; baseUr
     preferredRuntimeId?: string;
     signal?: AbortSignal;
     onTask?: (task: FreeChatTask) => void;
+    onExecutionEvent?: (event: AgentExecutionEvent) => void;
   }) {
     const lease = captureIdentityLease();
     lease.assert();
@@ -137,26 +165,27 @@ export function createFreeChatTaskClient(options: { fetch?: typeof fetch; baseUr
     }
     if (!same(task.runtimeBinding, binding)) throw new FreeChatTaskError(issueText.runtime_binding_changed!, "runtime_binding_changed", task.id);
     if (!same(task.conversation.context ?? {}, context ?? {})) {
-      throw new FreeChatTaskError("共享范围或项目共识已变化，请先核对原对话；未重发旧授权资料，也未新建任务清账。", "conversation_scope_changed", task.id);
+      throw new FreeChatTaskError("简历授权、简历内容或共享背景已变化，当前对话不能混用旧上下文。请开启新对话继续（旧记录会保留）。", "conversation_scope_changed", task.id);
     }
     const known = new Map(task.conversation.messages.map(message => [message.id, message]));
     for (const message of messages) {
       const old = known.get(message.id);
       if (old && !same(inputIdentity(old), inputIdentity(message))) {
-        throw new FreeChatTaskError("已登记的消息原文发生变化，未覆盖旧历史。", "conversation_history_changed", task.id);
+        throw new FreeChatTaskError("早期已发送的消息内容与后台记录不一致，未覆盖旧历史。请同步原对话或开启新对话。", "conversation_history_changed", task.id);
       }
     }
     const duplicate = known.get(latest.id);
     if (!duplicate) {
       const prior = messages.slice(0, -1);
       if (!same(prior.map(inputIdentity), task.conversation.messages.map(inputIdentity))) {
-        throw new FreeChatTaskError("当前页面与任务历史不一致，请先读取任务结果；没有丢弃历史或自动另开对话。", "conversation_history_changed", task.id);
+        throw new FreeChatTaskError("当前页面与后台对话记录未对齐，暂未发送。可先同步原对话记录，或开启新对话继续（草稿会保留）。", "conversation_history_changed", task.id);
       }
       if (task.status !== "awaiting_answer") {
-        throw new FreeChatTaskError(`原任务处于 ${task.status}，请先核对后明确恢复；未自动重放。`, task.error ?? "task_not_runnable", task.id);
+        const statusLabel = describeTaskStatus(task.status, zh => zh);
+        throw new FreeChatTaskError(`上一轮对话任务当前处于「${statusLabel}」，请先恢复原任务或开启新对话。`, task.error ?? "task_not_runnable", task.id);
       }
     } else if (duplicate.role !== "user") {
-      throw new FreeChatTaskError("消息标识冲突。", "conversation_history_changed", task.id);
+      throw new FreeChatTaskError("消息编号冲突，请开启新对话后重新发送。", "conversation_history_changed", task.id);
     }
     if (!duplicate || task.status === "ready") {
       task = await read(
@@ -175,7 +204,7 @@ export function createFreeChatTaskClient(options: { fetch?: typeof fetch; baseUr
       params.onTask?.(task);
       lease.assert();
     }
-    task = await observe(task, params.signal, params.onTask);
+    task = await observeWithStream(task, params.signal, params.onTask, params.onExecutionEvent);
     lease.assert();
     params.signal?.throwIfAborted();
     if (task.status !== "awaiting_answer" || !task.reply || task.conversation.messages.at(-2)?.id !== latest.id) {
@@ -192,3 +221,4 @@ export function createFreeChatTaskClient(options: { fetch?: typeof fetch; baseUr
 }
 
 export const defaultFreeChatTaskClient = createFreeChatTaskClient();
+export const runFreeChatTask = defaultFreeChatTaskClient.send;

@@ -502,8 +502,9 @@ export type LocalLocationRouteDeps = {
   nearbyCompanies?: (
     longitude: number,
     latitude: number,
-    options?: { radiusMeters?: number; streetHints?: NearbyStreetHints },
+    options?: { radiusMeters?: number; streetHints?: NearbyStreetHints; ownerId?: string },
   ) => Promise<NearbyCompaniesResponse>;
+  ownerId?: string;
 };
 
 const GEOLOCATE_CACHE_TTL_MS = 30_000;
@@ -617,6 +618,7 @@ export async function handleLocalLocationRoute(
     const result = await discover(lon, lat, {
       radiusMeters,
       ...(streetHints ? { streetHints } : {}),
+      ...(deps.ownerId ? { ownerId: deps.ownerId } : {}),
     });
     return { status: 200, body: result };
   }

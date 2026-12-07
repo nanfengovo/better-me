@@ -159,6 +159,7 @@ export function CommandPalette({
                   event.preventDefault();
                   setActiveIndex((prev) => (prev - 1 + flatEnabled.length) % flatEnabled.length);
                 } else if (event.key === "Enter" && activeItem) {
+                  if (event.nativeEvent.isComposing || event.keyCode === 229) return;
                   event.preventDefault();
                   run(activeItem);
                 }

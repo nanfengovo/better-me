@@ -105,7 +105,7 @@ function readCommuteCache(cacheFile: string): Record<string, CommuteCacheEntry> 
 
 const commuteCacheWriteQueue = new Map<string, Promise<void>>();
 
-function writeCommuteCache(cacheFile: string, cache: Record<string, CommuteCacheEntry>): void {
+function writeCommuteCache(cacheFile: string, cache: Record<string, CommuteCacheEntry>): Promise<void> {
   const entries = Object.entries(cache);
   const trimmed = entries.length > COMMUTE_MAX_CACHE_ENTRIES
     ? Object.fromEntries(entries.slice(entries.length - COMMUTE_MAX_CACHE_ENTRIES))
@@ -122,6 +122,7 @@ function writeCommuteCache(cacheFile: string, cache: Record<string, CommuteCache
       // Cache persistence is best-effort.
     });
   commuteCacheWriteQueue.set(cacheFile, next);
+  return next;
 }
 
 function buildCacheKey(
@@ -819,7 +820,7 @@ export async function resolveCommuteRoutesBatch(
   await Promise.all(Array.from({ length: workerCount }, () => worker()));
 
   if (cacheDirty && !deps.disableCache) {
-    writeCommuteCache(cacheFile, cache);
+    await writeCommuteCache(cacheFile, cache);
   }
 
   return CommuteBatchResponseSchema.parse({

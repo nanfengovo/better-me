@@ -8,6 +8,22 @@ export type BetterMePrincipal = z.infer<typeof Principal>;
 let principal: BetterMePrincipal | undefined;
 let epoch = 0;
 let lifetime = new AbortController();
+const identityListeners = new Set<() => void>();
+
+function notifyIdentityListeners() {
+  for (const listener of [...identityListeners]) {
+    try { listener(); } catch { /* Listener errors must never block identity boundary updates. */ }
+  }
+}
+
+export function subscribeIdentityChange(listener: () => void): () => void {
+  identityListeners.add(listener);
+  return () => { identityListeners.delete(listener); };
+}
+
+export function identityGenerationSnapshot(): string {
+  return `${epoch}:${principal?.id ?? "anon"}`;
+}
 
 const identityFetchIds = new WeakMap<object, number>();
 let nextIdentityFetchId = 1;
@@ -42,9 +58,10 @@ export function activatePrincipal(next: BetterMePrincipal | undefined) {
   clearIdentityReadCaches();
   principal = next ? Principal.parse(next) : undefined;
   activateStorageOwner(principal?.id);
+  notifyIdentityListeners();
 }
 /** Lock transports without changing storage scope while the old App still has pending cleanup. */
-export function invalidateIdentity() { lifetime.abort(); epoch++; clearIdentityReadCaches(); }
+export function invalidateIdentity() { lifetime.abort(); epoch++; clearIdentityReadCaches(); notifyIdentityListeners(); }
 export function agentOrigin() {
   return readRuntimeConnection()?.origin ?? (typeof window === "undefined" ? "http://127.0.0.1:5179" : window.location.origin);
 }
@@ -65,7 +82,7 @@ async function identityRequestUncached(route: string, body?: unknown) {
     headers: { ...transportHeaders(), "Content-Type": "application/json", ...(principal ? { "X-BetterMe-Owner": principal.id } : {}) },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }), signal: AbortSignal.timeout(15_000),
   });
-  const payload: unknown = await response.json();
+  const payload: unknown = await response.json().catch(() => undefined);
   if (!response.ok) {
     const code = z.object({ error: z.string() }).safeParse(payload);
     const messages: Record<string, string> = {
@@ -167,8 +184,9 @@ export async function ownedFetch(input: RequestInfo | URL, init: RequestInit = {
     if (!shared) {
       const headers = new Headers(init.headers);
       if (owner) headers.set("X-BetterMe-Owner", owner.id);
+      const sharedSignal = AbortSignal.any([signal, AbortSignal.timeout(20_000)]);
       shared = (async () => {
-        const res = await fetcher(input, { headers, credentials: "include", cache: "no-store", signal });
+        const res = await fetcher(input, { headers, credentials: "include", cache: "no-store", signal: sharedSignal });
         if (version !== epoch) {
           void res.body?.cancel().catch(() => undefined);
           throw new IdentityBoundaryError();
@@ -181,6 +199,10 @@ export async function ownedFetch(input: RequestInfo | URL, init: RequestInit = {
           bodyText,
         };
         if (res.ok && version === epoch) {
+          if (summaryGetCache.size >= 128) {
+            const oldestKey = summaryGetCache.keys().next().value;
+            if (oldestKey !== undefined) summaryGetCache.delete(oldestKey);
+          }
           summaryGetCache.set(summaryKey, { value: snap, expiresAt: Date.now() + cacheTtlMs });
         }
         return snap;

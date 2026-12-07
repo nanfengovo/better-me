@@ -1,0 +1,110 @@
+@media screen {
+/* ── 3. Custom SelectMenu (Eliminates native double-arrow bug) ── */
+.bm-select-wrap {
+  position: relative; display: inline-flex; align-items: center; min-width: 0; max-width: 100%;}
+.bm-select-wrap[data-full-width="true"] {
+  display: flex; width: 100%;}
+.bm-select-wrap[data-full-width="true"] > .bm-select-trigger {
+  width: 100%; justify-content: space-between;}
+.bm-select-wrap[data-full-width="true"] > .bm-select-popover {
+  width: 100%; min-width: 100%;}
+.bm-select-trigger {
+  display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; border: 0; background: transparent; color: var(--ui-text); font-family: var(--font-sans); cursor: pointer; border-radius: var(--bm-radius-control); transition: background-color var(--bm-dur-hover) var(--bm-ease-out), box-shadow var(--bm-dur-hover) var(--bm-ease-out), transform var(--bm-dur-press) var(--bm-ease-out);}
+.bm-select-trigger[data-appearance="title"] {
+  padding: 4px 8px 4px 6px; margin-left: -6px; font-size: 17px; font-weight: 650; letter-spacing: -0.015em; line-height: 1.3; max-width: min(32vw, 340px); border: 0; background: transparent; box-shadow: none;}
+html .os-desktop[data-studio="true"] .resume-view-picker .bm-select-trigger[data-appearance="title"] {
+  border: 0; background: transparent; box-shadow: none; color: var(--ui-text);}
+.bm-select-trigger[data-appearance="control"] {
+  height: 30px; padding: 0 9px; font-size: 12px; font-weight: 500; background: var(--ui-surface); box-shadow: var(--bm-highlight-top), var(--bm-shadow-btn);}
+.bm-select-trigger[data-appearance="ghost"] {
+  height: 28px; padding: 0 8px; font-size: 11.5px; font-weight: 500; color: var(--ui-text-secondary); background: transparent;}
+@media (hover: hover) and (pointer: fine) {
+  html .os-desktop[data-studio="true"] .resume-view-picker .bm-select-trigger[data-appearance="title"]:hover {
+  background: color-mix(in srgb, var(--ui-text) 5%, transparent); border-color: transparent; color: var(--ui-text);}
+.bm-select-trigger[data-appearance="control"]:hover {
+  background: var(--ui-surface-raised); box-shadow: var(--bm-highlight-top), var(--bm-shadow-btn-hover);}
+.bm-select-trigger[data-appearance="ghost"]:hover {
+  color: var(--ui-text); background: color-mix(in srgb, var(--ui-text) 6%, transparent);}}
+.bm-select-trigger:active:not(:disabled) {
+  transform: scale(0.97);}
+.bm-select-trigger:focus-visible {
+  outline: none; box-shadow: var(--bm-focus-ring);}
+.bm-select-label {
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;}
+.bm-select-chevron {
+  flex-shrink: 0; color: var(--ui-text-muted); transition: transform var(--bm-dur-hover) var(--bm-ease-out);}
+html .os-desktop[data-studio="true"] .fact-editor > div:first-child button.bm-select-trigger > svg {
+  display: inline-flex;}
+.bm-select-trigger[aria-expanded="true"] .bm-select-chevron {
+  transform: rotate(180deg); color: var(--ui-text);}
+.bm-select-popover {
+  position: absolute; left: 0; top: calc(100% + 6px); z-index: 60; width: max-content; min-width: max(180px, 100%); max-width: min(360px, calc(100vw - 32px)); max-height: min(320px, 50dvh); overflow: auto; padding: 5px; border: 1px solid color-mix(in srgb, var(--ui-border-strong) 82%, rgba(255, 255, 255, 0.45)); border-radius: 13px; background: color-mix(in srgb, var(--ui-surface-raised, var(--ui-surface)) 94%, transparent); -webkit-backdrop-filter: blur(24px) saturate(1.6); backdrop-filter: blur(24px) saturate(1.6); box-shadow: var(--bm-highlight-top), var(--bm-shadow-float); transform-origin: top left; animation: bm-pop-in 175ms cubic-bezier(0.22, 1, 0.36, 1) both;}
+.bm-select-popover[data-align="right"] {
+  left: auto; right: 0; transform-origin: top right;}
+.bm-select-popover[data-side="top"] {
+  top: auto; bottom: calc(100% + 6px); transform-origin: bottom left; animation: bm-pop-in-up 175ms cubic-bezier(0.22, 1, 0.36, 1) both;}
+.bm-select-popover[data-align="right"][data-side="top"] {
+  transform-origin: bottom right;}
+.bm-select-popover[data-state="closing"] {
+  pointer-events: none; animation: bm-pop-out 140ms cubic-bezier(0.23, 1, 0.32, 1) forwards;}
+.bm-select-popover[data-side="top"][data-state="closing"] {
+  pointer-events: none; animation: bm-pop-out-up 140ms cubic-bezier(0.23, 1, 0.32, 1) forwards;}
+.bm-select-group + .bm-select-group {
+  margin-top: 4px; padding-top: 4px; border-top: 1px solid var(--ui-border);}
+.bm-select-group-label {
+  padding: 4px 10px 3px; font-size: 10px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--ui-text-muted);}
+/* ── 7. Tactile Keycaps & Shortcut Recorder ── */
+.bm-shortcut-recorder {
+  display: inline-flex; align-items: center; gap: 4px; min-height: 30px; padding: 3px 6px; border: 0; border-radius: var(--bm-radius-control); background: transparent; cursor: pointer; transition: background-color var(--bm-dur-hover) var(--bm-ease-out), box-shadow var(--bm-dur-hover) var(--bm-ease-out), transform var(--bm-dur-press) var(--bm-ease-out);}
+@media (hover: hover) and (pointer: fine) {
+  .bm-shortcut-recorder:hover {
+  background: color-mix(in srgb, var(--ui-text) 5%, transparent);}}
+.bm-shortcut-recorder:active:not(:disabled) {
+  transform: scale(0.97);}
+.bm-shortcut-recorder:focus-visible {
+  outline: none; box-shadow: var(--bm-focus-ring);}
+.bm-shortcut-recorder[data-recording="true"] {
+  background: color-mix(in srgb, var(--ui-accent) 12%, var(--ui-surface)); box-shadow: inset 0 0 0 1.5px var(--ui-accent); padding: 3px 10px;}
+.bm-shortcut-prompt {
+  font-size: 11.5px; font-weight: 600; color: var(--ui-accent); white-space: nowrap;}
+.bm-kbd {
+  display: inline-flex; align-items: center; justify-content: center; min-width: 24px; height: 24px; padding: 0 6px; border-radius: 6px; font-family: var(--font-sans); font-size: 11.5px; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1; color: var(--ui-text); background: var(--ui-surface); box-shadow: var(--bm-highlight-top), 0 1px 0 var(--ui-border-strong), 0 1px 2px rgba(15, 23, 42, 0.08), 0 0 0 1px var(--ui-border);}
+.bm-shortcut-conflict {
+  margin-bottom: 12px; padding: 8px 12px; border-radius: var(--bm-radius-control); font-size: 12px; font-weight: 500; color: var(--ui-danger); background: color-mix(in srgb, var(--ui-danger) 10%, var(--ui-surface)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ui-danger) 28%, transparent);}
+.bm-undo-feedback {
+  color: var(--ui-accent); font-weight: 600;}
+.bm-filter-bar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 12px; margin: 12px 0 16px; border-radius: var(--bm-radius-card); background: var(--ui-surface); box-shadow: var(--bm-highlight-top), 0 1px 2px rgba(15, 23, 42, 0.04), 0 0 0 1px var(--ui-border);}
+.bm-filter-search {
+  display: flex; align-items: center; gap: 8px; flex: 1 1 210px; min-width: 170px; height: 32px; padding: 0 10px; border-radius: var(--bm-radius-control); background: var(--ui-input, var(--ui-surface-soft)); box-shadow: inset 0 0 0 1px var(--ui-border); color: var(--ui-text-muted); transition: box-shadow 140ms var(--bm-ease-out), background-color 140ms var(--bm-ease-out);}
+.bm-filter-search:focus-within {
+  box-shadow: inset 0 0 0 1px var(--ui-accent), var(--bm-focus-ring); background: var(--ui-surface);}
+.bm-filter-search-icon {
+  flex-shrink: 0;}
+.bm-filter-search input {
+  flex: 1; min-width: 0; border: 0; background: transparent; color: var(--ui-text); font-size: 12.5px; outline: none !important; box-shadow: none !important;}
+.bm-filter-search input::placeholder {
+  color: var(--ui-text-muted);}
+.bm-filter-search-clear {
+  display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; border: 0; border-radius: 999px; background: color-mix(in srgb, var(--ui-text) 9%, transparent); color: var(--ui-text-secondary); cursor: pointer; flex-shrink: 0; transition: background-color 140ms var(--bm-ease-out), color 140ms var(--bm-ease-out), transform 120ms var(--bm-ease-out);}
+@media (hover: hover) and (pointer: fine) {
+  .bm-filter-search-clear:hover {
+  background: color-mix(in srgb, var(--ui-text) 16%, transparent); color: var(--ui-text);}}
+.bm-filter-search-clear:active:not(:disabled) {
+  transform: scale(0.95);}
+.bm-filter-controls {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px;}
+.bm-filter-controls select {
+  height: 32px; padding: 0 10px; border: 1px solid var(--ui-border); border-radius: var(--bm-radius-control); background: var(--ui-surface-raised, var(--ui-surface)); color: var(--ui-text); font-size: 12px; font-weight: 500;}
+.bm-filter-meta {
+  font-size: 11.5px; color: var(--ui-text-muted); font-variant-numeric: tabular-nums;}
+.bm-filter-actions {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-left: auto;}
+/* Unified Form Inputs & Textareas (excluding resume paper & inline borderless search bars) */
+html[data-theme] :is(.career-coach, .career-studio, .advisor-handoff-panel, .training-kit, .learning-workspace, .opportunity-form, .opportunity-followup) :is(input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="file"]), textarea, select) {
+  border-radius: var(--bm-radius-control, 8px); border: 1px solid var(--ui-border); background-color: var(--ui-input); color: var(--ui-text); font-family: var(--bm-font-ui, var(--font-sans)); font-size: var(--bm-text-body, 13.5px); transition: border-color var(--bm-dur-hover) var(--bm-ease-out), box-shadow var(--bm-dur-hover) var(--bm-ease-out);}
+html[data-theme] :is(.career-coach, .career-studio, .advisor-handoff-panel, .training-kit, .learning-workspace, .opportunity-form, .opportunity-followup) :is(input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="file"]), select) {
+  min-height: var(--bm-btn-h-md, 36px);}
+html[data-theme] :is(.career-coach, .career-studio, .advisor-handoff-panel, .training-kit, .learning-workspace, .opportunity-form, .opportunity-followup) :is(input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="file"]), textarea, select):focus {
+  outline: none; border-color: var(--ui-focus); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ui-focus) 14%, transparent);}
+}

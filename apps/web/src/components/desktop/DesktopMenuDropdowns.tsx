@@ -3,7 +3,7 @@ import { Check } from "lucide-react";
 import { useUiPreferences } from "../../lib/ui-preferences";
 import { useAnimatedPresence } from "../../lib/useAnimatedPresence";
 import { emitShellEvent } from "../../lib/shell-bus";
-import { desktopIcons, type DesktopPage } from "./DesktopDock";
+import { GO_MENU_MANIFESTS, type DesktopPage } from "./desktop-app-registry";
 import type { SnapMode } from "./DesktopWindow";
 import { OPEN_STATUS_EVENT } from "./DynamicIsland";
 import { dispatchGlassToast } from "./DesktopToastStack";
@@ -157,17 +157,14 @@ export function DesktopMenuDropdowns({
     });
   }, [wallpaper, setDesktopPreferences, t]);
 
-  const goWorkspaces: ReadonlyArray<{ id: DesktopPage; label: string; shortcut: string }> = useMemo(
-    () => [
-      { id: "home", label: t("今日与目标", "Today & Goals"), shortcut: "⌘1" },
-      { id: "resume", label: t("简历工作室", "Resume Studio"), shortcut: "⌘2" },
-      { id: "agent", label: t("AI 职业顾问", "AI Career Coach"), shortcut: "⌘3" },
-      { id: "opportunities", label: t("机会与投递", "Opportunities"), shortcut: "⌘4" },
-      { id: "atlas", label: t("岗位地图", "Opportunity Atlas"), shortcut: "⌘5" },
-      { id: "growth", label: t("成长工坊", "Growth Studio"), shortcut: "⌘6" },
-      { id: "resources", label: t("知识与资料库", "Knowledge & Sources"), shortcut: "⌘7" },
-      { id: "autopilot", label: t("自动化工坊", "Autopilot Studio"), shortcut: "⌘8" },
-    ],
+  const goWorkspaces = useMemo(
+    () =>
+      GO_MENU_MANIFESTS.map((m) => ({
+        id: m.page,
+        iconSrc: m.iconSrc,
+        label: t(m.goMenuLabel.zh, m.goMenuLabel.en),
+        shortcut: m.shortcut,
+      })),
     [t],
   );
 
@@ -302,57 +299,37 @@ export function DesktopMenuDropdowns({
                   role="menuitemcheckbox"
                   aria-checked={desktopWidgetsOpen}
                   className="os-menubar-dropdown-item"
-                  onClick={() => {
-                    onToggleDesktopWidgets();
-                    closeMenu();
-                  }}
+                  onClick={() => { onToggleDesktopWidgets(); closeMenu(); }}
                 >
-                  <span className="os-menubar-check" aria-hidden="true">
-                    {desktopWidgetsOpen && <Check size={13} />}
-                  </span>
+                  <span className="os-menubar-check" aria-hidden="true">{desktopWidgetsOpen && <Check size={13} />}</span>
                   <span className="os-menubar-item-label">{t("显示桌面小组件", "Show Desktop Widgets")}</span>
                   <kbd className="os-menubar-kbd">⌘⇧W</kbd>
                 </button>
-
                 <button
                   type="button"
                   role="menuitemcheckbox"
                   aria-checked={desktopWidgetsPinTop}
                   className="os-menubar-dropdown-item"
-                  onClick={() => {
-                    onToggleDesktopWidgetsPinTop();
-                    closeMenu();
-                  }}
+                  onClick={() => { onToggleDesktopWidgetsPinTop(); closeMenu(); }}
                 >
-                  <span className="os-menubar-check" aria-hidden="true">
-                    {desktopWidgetsPinTop && <Check size={13} />}
-                  </span>
+                  <span className="os-menubar-check" aria-hidden="true">{desktopWidgetsPinTop && <Check size={13} />}</span>
                   <span className="os-menubar-item-label">{t("小组件置顶悬浮", "Keep Widgets Above Windows")}</span>
                 </button>
-
                 <button
                   type="button"
                   role="menuitem"
                   className="os-menubar-dropdown-item"
-                  onClick={() => {
-                    onResetDesktopWidgets();
-                    closeMenu();
-                  }}
+                  onClick={() => { onResetDesktopWidgets(); closeMenu(); }}
                 >
                   <span className="os-menubar-check" aria-hidden="true" />
                   <span className="os-menubar-item-label">{t("重置小组件默认叠放", "Reset Smart Widget Stacks")}</span>
                 </button>
-
                 <div className="os-menubar-divider" role="separator" />
-
                 <button
                   type="button"
                   role="menuitem"
                   className="os-menubar-dropdown-item"
-                  onClick={() => {
-                    cycleScenicWallpaper();
-                    closeMenu();
-                  }}
+                  onClick={() => { cycleScenicWallpaper(); closeMenu(); }}
                 >
                   <span className="os-menubar-check" aria-hidden="true" />
                   <span className="os-menubar-item-label">{t("切换雪山 / 镜湖冰晶壁纸", "Cycle 8K Alpine & Lake Wallpapers")}</span>
@@ -464,120 +441,65 @@ export function DesktopMenuDropdowns({
                   <span className="os-menubar-item-label">{t("最小化窗口", "Minimize Window")}</span>
                   <kbd className="os-menubar-kbd">⌘M</kbd>
                 </button>
-
-                <button
-                  type="button"
-                  role="menuitemcheckbox"
-                  aria-checked={!mainHidden && windowSnapMode === "maximized"}
-                  className="os-menubar-dropdown-item"
-                  onClick={() => {
-                    onSelectWindowSnap("maximized");
-                    closeMenu();
-                  }}
-                >
-                  <span className="os-menubar-check" aria-hidden="true">
-                    {!mainHidden && windowSnapMode === "maximized" && <Check size={13} />}
-                  </span>
-                  <span className="os-menubar-item-label">{t("铺满工作区", "Fill Workspace Stage")}</span>
-                </button>
-
-                <button
-                  type="button"
-                  role="menuitemcheckbox"
-                  aria-checked={!mainHidden && windowSnapMode === "centered"}
-                  className="os-menubar-dropdown-item"
-                  onClick={() => {
-                    onSelectWindowSnap("centered");
-                    closeMenu();
-                  }}
-                >
-                  <span className="os-menubar-check" aria-hidden="true">
-                    {!mainHidden && windowSnapMode === "centered" && <Check size={13} />}
-                  </span>
-                  <span className="os-menubar-item-label">{t("居中冰晶浮动视窗 (75%)", "Centered Ice-Crystal Window (75%)")}</span>
-                </button>
-
-                <button
-                  type="button"
-                  role="menuitemcheckbox"
-                  aria-checked={!mainHidden && windowSnapMode === "split-left"}
-                  className="os-menubar-dropdown-item"
-                  onClick={() => {
-                    onSelectWindowSnap("split-left");
-                    closeMenu();
-                  }}
-                >
-                  <span className="os-menubar-check" aria-hidden="true">
-                    {!mainHidden && windowSnapMode === "split-left" && <Check size={13} />}
-                  </span>
-                  <span className="os-menubar-item-label">{t("左半屏分屏", "Tile Window to Left")}</span>
-                </button>
-
-                <button
-                  type="button"
-                  role="menuitemcheckbox"
-                  aria-checked={!mainHidden && windowSnapMode === "split-right"}
-                  className="os-menubar-dropdown-item"
-                  onClick={() => {
-                    onSelectWindowSnap("split-right");
-                    closeMenu();
-                  }}
-                >
-                  <span className="os-menubar-check" aria-hidden="true">
-                    {!mainHidden && windowSnapMode === "split-right" && <Check size={13} />}
-                  </span>
-                  <span className="os-menubar-item-label">{t("右半屏分屏", "Tile Window to Right")}</span>
-                </button>
-
+                {(
+                  [
+                    ["maximized", t("铺满工作区", "Fill Workspace Stage")],
+                    ["centered", t("居中冰晶浮动视窗 (75%)", "Centered Ice-Crystal Window (75%)")],
+                    ["split-left", t("左半屏分屏", "Tile Window to Left")],
+                    ["split-right", t("右半屏分屏", "Tile Window to Right")],
+                  ] as const
+                ).map(([snapId, snapLabel]) => {
+                  const snapActive = !mainHidden && windowSnapMode === snapId;
+                  return (
+                    <button
+                      key={snapId}
+                      type="button"
+                      role="menuitemcheckbox"
+                      aria-checked={snapActive}
+                      className="os-menubar-dropdown-item"
+                      onClick={() => {
+                        onSelectWindowSnap(snapId);
+                        closeMenu();
+                      }}
+                    >
+                      <span className="os-menubar-check" aria-hidden="true">
+                        {snapActive && <Check size={13} />}
+                      </span>
+                      <span className="os-menubar-item-label">{snapLabel}</span>
+                    </button>
+                  );
+                })}
                 <div className="os-menubar-divider" role="separator" />
-
                 <button
                   type="button"
                   role="menuitemcheckbox"
                   aria-checked={iphoneMirrorOpen}
                   className="os-menubar-dropdown-item"
-                  onClick={() => {
-                    onToggleIphoneMirror();
-                    closeMenu();
-                  }}
+                  onClick={() => { onToggleIphoneMirror(); closeMenu(); }}
                 >
-                  <span className="os-menubar-check" aria-hidden="true">
-                    {iphoneMirrorOpen && <Check size={13} />}
-                  </span>
+                  <span className="os-menubar-check" aria-hidden="true">{iphoneMirrorOpen && <Check size={13} />}</span>
                   <span className="os-menubar-item-label">{t("iPhone 16 Pro 镜像", "iPhone 16 Pro Mirroring")}</span>
                   <kbd className="os-menubar-kbd">F8</kbd>
                 </button>
-
                 <button
                   type="button"
                   role="menuitemcheckbox"
                   aria-checked={windowedLaunchpadOpen}
                   className="os-menubar-dropdown-item"
-                  onClick={() => {
-                    onToggleWindowedLaunchpad();
-                    closeMenu();
-                  }}
+                  onClick={() => { onToggleWindowedLaunchpad(); closeMenu(); }}
                 >
-                  <span className="os-menubar-check" aria-hidden="true">
-                    {windowedLaunchpadOpen && <Check size={13} />}
-                  </span>
+                  <span className="os-menubar-check" aria-hidden="true">{windowedLaunchpadOpen && <Check size={13} />}</span>
                   <span className="os-menubar-item-label">{t("窗口化毛玻璃启动台", "Windowed Glass Launchpad")}</span>
                   <kbd className="os-menubar-kbd">⌘K</kbd>
                 </button>
-
                 <button
                   type="button"
                   role="menuitemcheckbox"
                   aria-checked={mainHidden}
                   className="os-menubar-dropdown-item"
-                  onClick={() => {
-                    onToggleShowDesktop();
-                    closeMenu();
-                  }}
+                  onClick={() => { onToggleShowDesktop(); closeMenu(); }}
                 >
-                  <span className="os-menubar-check" aria-hidden="true">
-                    {mainHidden && <Check size={13} />}
-                  </span>
+                  <span className="os-menubar-check" aria-hidden="true">{mainHidden && <Check size={13} />}</span>
                   <span className="os-menubar-item-label">{t("显示桌面 (收起全部窗口)", "Show Desktop")}</span>
                 </button>
               </div>
@@ -614,7 +536,7 @@ export function DesktopMenuDropdowns({
                         {active && <Check size={13} />}
                       </span>
                       <span className="os-menubar-go-icon" aria-hidden="true">
-                        <img src={desktopIcons[ws.id]} alt="" draggable={false} />
+                        <img src={ws.iconSrc} alt="" draggable={false} />
                       </span>
                       <span className="os-menubar-item-label">{ws.label}</span>
                       <kbd className="os-menubar-kbd">{ws.shortcut}</kbd>

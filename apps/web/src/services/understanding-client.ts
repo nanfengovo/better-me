@@ -1,6 +1,7 @@
 import type { LlmConfig } from "@better-me/core";
 import {
   UnderstandingCreateSchema, UnderstandingSessionSchema,
+  type AntigravityEffortLevel, type AntigravityPermissionMode, type AntigravityProfileId,
   type UnderstandingCapability, type UnderstandingSession, type UnderstandingTurnInput, type CareerRuntimeBinding, type RemoteGrantRequest,
 } from "@better-me/agent-contracts";
 import { z } from "zod";
@@ -23,10 +24,42 @@ const NativeLoginResponse = z.object({ state: z.enum(["pending", "complete", "fa
 export type NativeLoginState = z.infer<typeof NativeLoginResponse>;
 export type NativeApiAuthorization = { mode: "api-key"; apiKey: string; model: string; endpoint?: string; consent: true };
 
-export type UnderstandingRuntime = { kind: "model"; modelSettings: {
-  provider: LlmConfig["provider"]; model: string; baseUrl: string; apiKey?: string; temperature?: number;
-  thinkingMode?: "enabled" | "disabled"; reasoningEffort?: "low" | "high" | "max"; maxTokens?: number;
-} } | { kind: "native"; runtimeId: string } | { kind: "chatgpt"; profileId: string; model: string } | { kind: "unified"; expectedRevision: number };
+export type UnderstandingRuntime =
+  | {
+      kind: "model";
+      modelSettings: {
+        provider: LlmConfig["provider"];
+        model: string;
+        baseUrl: string;
+        apiKey?: string;
+        temperature?: number;
+        thinkingMode?: "enabled" | "disabled";
+        reasoningEffort?: "low" | "medium" | "high" | "xhigh" | "max";
+        maxTokens?: number;
+      };
+    }
+  | {
+      kind: "native";
+      runtimeId: string;
+      model?: string;
+      effort?: AntigravityEffortLevel;
+    }
+  | {
+      kind: "chatgpt";
+      profileId: string;
+      model: string;
+    }
+  | {
+      kind: "antigravity";
+      profileId?: AntigravityProfileId;
+      model: string;
+      effort?: AntigravityEffortLevel;
+      permissionMode?: AntigravityPermissionMode;
+    }
+  | {
+      kind: "unified";
+      expectedRevision: number;
+    };
 export type UnderstandingCreateInput = z.infer<typeof UnderstandingCreateSchema>&{runtimeBinding?:CareerRuntimeBinding;parentTaskId?:string;rootScopeKey?:string};
 export type UnderstandingTurnRequest = UnderstandingTurnInput & { runtime: UnderstandingRuntime; preferredRuntimeId?:string };
 export class UnderstandingClientError extends Error {

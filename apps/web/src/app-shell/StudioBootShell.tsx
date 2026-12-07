@@ -20,7 +20,7 @@ const SHELL_STYLE: CSSProperties = {
 };
 
 const MENUBAR_STYLE: CSSProperties = {
-  height: 28,
+  height: 34,
   flexShrink: 0,
   display: "flex",
   alignItems: "center",

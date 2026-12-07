@@ -12,7 +12,7 @@ import {
 import { AppWindow, Search, X } from "lucide-react";
 import { useReducedMotion, useUiPreferences } from "../../lib/ui-preferences";
 import { useAnimatedPresence } from "../../lib/useAnimatedPresence";
-import { desktopIcons, type DesktopPage } from "./DesktopDock";
+import { DESKTOP_APP_MANIFESTS, type DesktopPage } from "./desktop-app-registry";
 import "./windowed-launchpad.css";
 
 interface LaunchpadEntry {
@@ -25,96 +25,15 @@ interface LaunchpadEntry {
   page?: DesktopPage;
 }
 
-const LAUNCHPAD_ENTRIES: readonly LaunchpadEntry[] = [
-  {
-    id: "home",
-    labelZh: "今日中枢",
-    labelEn: "Today Hub",
-    keywords: ["jrzx", "jr", "jrymb", "jinri", "today", "home", "dashboard"],
-    iconSrc: desktopIcons.home,
-    kind: "page",
-    page: "home",
-  },
-  {
-    id: "resume",
-    labelZh: "简历工作室",
-    labelEn: "Resume Studio",
-    keywords: ["jlgzs", "jl", "jianli", "resume", "cv", "studio"],
-    iconSrc: desktopIcons.resume,
-    kind: "page",
-    page: "resume",
-  },
-  {
-    id: "agent",
-    labelZh: "AI 顾问",
-    labelEn: "AI Coach",
-    keywords: ["aigw", "gw", "guwen", "ai", "agent", "coach", "chatgpt", "deepseek"],
-    iconSrc: desktopIcons.agent,
-    kind: "page",
-    page: "agent",
-  },
-  {
-    id: "opportunities",
-    labelZh: "机会与投递",
-    labelEn: "Opportunities",
-    keywords: ["jhytd", "jh", "td", "jihui", "toudi", "gangwei", "jobs", "opportunities"],
-    iconSrc: desktopIcons.opportunities,
-    kind: "page",
-    page: "opportunities",
-  },
-  {
-    id: "atlas",
-    labelZh: "岗位地图",
-    labelEn: "Job Atlas",
-    keywords: ["gwdt", "dt", "ditu", "atlas", "map", "globe"],
-    iconSrc: desktopIcons.atlas,
-    kind: "page",
-    page: "atlas",
-  },
-  {
-    id: "growth",
-    labelZh: "成长工坊",
-    labelEn: "Growth Studio",
-    keywords: ["czgf", "cz", "chengzhang", "shuati", "mianshi", "growth"],
-    iconSrc: desktopIcons.growth,
-    kind: "page",
-    page: "growth",
-  },
-  {
-    id: "resources",
-    labelZh: "资料取证",
-    labelEn: "Knowledge Hub",
-    keywords: ["zlqz", "zl", "zlk", "ziliao", "quzheng", "resources", "knowledge", "docs"],
-    iconSrc: desktopIcons.resources,
-    kind: "page",
-    page: "resources",
-  },
-  {
-    id: "autopilot",
-    labelZh: "自动化工坊",
-    labelEn: "Autopilot",
-    keywords: ["zdhgf", "zdh", "zidonghua", "xunhang", "autopilot", "workflow"],
-    iconSrc: desktopIcons.autopilot,
-    kind: "page",
-    page: "autopilot",
-  },
-  {
-    id: "mirror",
-    labelZh: "iPhone 镜像",
-    labelEn: "iPhone Mirror",
-    keywords: ["iphonejx", "ip", "jx", "jingxiang", "shouji", "iphone", "mirror", "airplay"],
-    iconSrc: desktopIcons.mirror,
-    kind: "mirror",
-  },
-  {
-    id: "settings",
-    labelZh: "系统设置",
-    labelEn: "System Settings",
-    keywords: ["xtsz", "sz", "xitong", "shezhi", "settings", "preferences", "config"],
-    iconSrc: desktopIcons.settings,
-    kind: "settings",
-  },
-];
+const LAUNCHPAD_ENTRIES: readonly LaunchpadEntry[] = DESKTOP_APP_MANIFESTS.map((m) => ({
+  id: m.id,
+  labelZh: m.launchpadLabel.zh,
+  labelEn: m.launchpadLabel.en,
+  keywords: m.keywords,
+  iconSrc: m.iconSrc,
+  kind: m.kind,
+  ...(m.page ? { page: m.page } : {}),
+}));
 
 export function WindowedLaunchpad(props: {
   open: boolean;

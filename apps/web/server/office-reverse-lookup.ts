@@ -484,11 +484,10 @@ export function parseJobLocationHints(input: {
 
   let countryCode = input.countryCode?.toUpperCase() || "";
   if (!countryCode) {
-    if (city === "香港市" || raw.includes("香港")) countryCode = "HK";
-    else if (city === "澳门市" || raw.includes("澳门")) countryCode = "MO";
-    else if (city === "台北市" || raw.includes("台湾")) countryCode = "TW";
-    else if (/[\u4e00-\u9fa5]/.test(`${raw}${city}${district}`)) countryCode = "CN";
-    else countryCode = "CN";
+    if (city === "香港市" || raw.includes("香港") || /\bhong\s*kong\b/i.test(raw)) countryCode = "HK";
+    else if (city === "澳门市" || raw.includes("澳门") || /\bmacau\b|\bmacao\b/i.test(raw)) countryCode = "MO";
+    else if (city === "台北市" || raw.includes("台湾") || /\btaiwan\b|\btaipei\b/i.test(raw)) countryCode = "TW";
+    else if (/[\u4e00-\u9fa5]/.test(`${raw}${city}${district}`) || /\bchina\b/i.test(raw)) countryCode = "CN";
   }
 
   const normalizedCity = city
@@ -1719,13 +1718,15 @@ export async function reverseLookupJobOffice(
   const uniqueWarnings = [...new Set(warnings)];
   const providerList = [...providersUsed];
 
+  const resolvedCountryCode = hints.countryCode || rankedCandidates[0]?.countryCode || "";
+
   if (!deps.disableCache && (rankedCandidates.length > 0 || addressLeads.length > 0)) {
     const cache = readDiskCache(dataDir);
     cache[cacheKey] = {
       updatedAt: now(),
       resolvedCity: hints.city,
       resolvedDistrict: hints.district,
-      resolvedCountryCode: hints.countryCode,
+      resolvedCountryCode,
       candidates: rankedCandidates.filter((c) => c.tier !== "same-company-index"),
       addressLeads,
       warnings: uniqueWarnings,
@@ -1745,7 +1746,7 @@ export async function reverseLookupJobOffice(
     companyName: input.companyName,
     resolvedCity: hints.city,
     resolvedDistrict: hints.district,
-    resolvedCountryCode: hints.countryCode,
+    resolvedCountryCode,
     status,
     candidates: rankedCandidates,
     addressLeads,
@@ -1806,7 +1807,7 @@ export async function reverseLookupJobOfficesBatch(
         results[idx] = {
           jobId: item.jobId,
           companyName: item.companyName,
-          resolvedCountryCode: item.countryCode ?? "CN",
+          resolvedCountryCode: item.countryCode?.toUpperCase() ?? "",
           status: "not-found",
           candidates: [],
           addressLeads: [],

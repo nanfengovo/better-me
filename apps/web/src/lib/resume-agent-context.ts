@@ -119,7 +119,7 @@ function scrubContactTokens(text: string, resolved: FactBase): string {
 export function buildCareerDiagnosticSnapshot(
   resolved: FactBase,
   view: ResumeView,
-  projected: ProjectedResume,
+  projected: ProjectedResume = projectResume(resolved, view),
   referenceDate = new Date().toISOString().slice(0, 10),
 ): CareerDiagnosticSnapshot {
   const referenceYm = /^\d{4}-(0[1-9]|1[0-2])/.test(referenceDate)
@@ -155,11 +155,8 @@ export function buildCareerDiagnosticSnapshot(
   if (salaryTagMatch) {
     headerAntiPatterns.push(`简历抬头直接印有期望薪资标价 (${salaryTagMatch[0]})，易触发初筛价格倒挂淘汰或锁死议价空间，建议从简历正文移除`);
   }
-  if (/\bposition\s*[:：]\s*c#\b|^c#$/i.test(combinedHeaderText)) {
-    headerAntiPatterns.push("目标职位头衔过窄 (如 Position: C#)，易被当作单一语言上位机工具人，建议升级为 Full-Stack Software Engineer (.NET / React / Vue)");
-  }
-  if (/\b\d+\s+year\s+work\s+experience\b/i.test(combinedHeaderText)) {
-    headerAntiPatterns.push("英文页眉存在语法瑕疵 ('3 year work experience' 缺少复数 s 或不够地道)");
+  if (/\b[2-9]\d*\s+year\s+work\s+experience\b/i.test(combinedHeaderText)) {
+    headerAntiPatterns.push("英文页眉存在单复数语法瑕疵（year 缺少复数 s）");
   }
 
   // Page count & trailing sparse page estimation
@@ -169,10 +166,7 @@ export function buildCareerDiagnosticSnapshot(
   const estimatedPages = pageMarkers && pageMarkers.length >= 2
     ? pageMarkers.length
     : totalClaims > 14 ? 3 : totalClaims >= 6 ? 2 : 1;
-  const sparseTrailingPageWarning =
-    /page\s*3[\s\S]{0,260}?(?:blank|only|education)/i.test(rawImport) ||
-    (resolved.importSource?.unparsedLines ?? []).some((line) => /page\s*3/i.test(line)) ||
-    estimatedPages >= 3;
+  const sparseTrailingPageWarning = estimatedPages >= 3;
 
   for (const exp of projected.experiences) {
     const months = computeTenureMonths(exp.start, exp.end, referenceYm);
@@ -192,12 +186,12 @@ export function buildCareerDiagnosticSnapshot(
       const expText = [exp.title, exp.projectName ?? "", ...exp.techStack, ...exp.claims.map((c) => c.text)].join(" ");
       const onsiteHits = [
         ...new Set(
-          (expText.match(/\bon-site\s+maintenance\b|\bon-site\s+manual\s+errors\b|\bon-site\b|\bfield\s+support\b|\bcommissioning\b|\bplc\b|\bsiemens\s+s7\b|\bmodbus(?:\s+tcp)?\b|\bwpf\b|驻场|现场运维|现场调试|上位机/gi) ?? [])
+          (expText.match(/\bon-site\s+maintenance\b|\bfield\s+support\b|\bon-site\s+deployment\b|驻场|现场运维|现场支持|外派驻点/gi) ?? [])
             .map((hit) => hit.trim()),
         ),
       ];
       if (onsiteHits.length > 0) {
-        onsiteStigmaSignals.push(`${exp.org}: 出现强工控/现场交付信号词 [${onsiteHits.join(", ")}]，极易被归类为需高频出差驻厂的实施/上位机岗`);
+        onsiteStigmaSignals.push(`${exp.org}: 出现现场支持/驻场交付信号词 [${onsiteHits.join(", ")}]，若目标岗位偏好低出差纯研发建议突出架构与工程交付职责`);
       }
     } else if (exp.type === "opensource" || exp.type === "other") {
       portfolioAssets.push(
@@ -205,11 +199,8 @@ export function buildCareerDiagnosticSnapshot(
       );
     } else if (exp.type === "education") {
       const eduNotes: string[] = [];
-      if (/vocation\s+education|大专|专科|职业学院|college/i.test(`${exp.org} ${exp.title}`)) {
-        eduNotes.push("大专学历：头部纯美资/欧资大厂正编 ATS 常设统招本科硬筛线，需避开大厂官网盲投，主攻中小外企、外企 China IT 内推/猎头及优质外企驻场");
-      }
-      if (/vocation\s+education/i.test(exp.title)) {
-        eduNotes.push("英文写作 'Vocation Education' 不地道，建议规范改为 'Associate Degree in ...'");
+      if (/大专|专科|职业学院|\bassociate\s+degree\b/i.test(`${exp.org} ${exp.title}`)) {
+        eduNotes.push("大专学历：部分大型企业网申 ATS 设有统招本科硬筛线，建议优先匹配看重工程实操与作品集的团队或内推渠道");
       }
       educationSignals.push(`${exp.org} | ${exp.title} | ${periodLabel}${eduNotes.length ? ` — ${eduNotes.join("；")}` : ""}`);
     }
@@ -737,77 +728,106 @@ export function compileAndVerifyRefactorPlan(
   } = {},
 ): { candidateDoc: BetterMeDocument; report: RefactorCompileGateReport } {
   const now = options.now ?? new Date().toISOString();
-  const baseSource = structuredClone(currentDoc.factBase);
-  let companionNotesAdded = 0;
+  const applyRefactorModulesToFactBase = (
+    targetFacts: FactBase,
+    requireCasMatch: boolean,
+  ): { nextFacts: FactBase; notesAdded: number } => {
+    const draft = structuredClone(targetFacts);
+    let notesAdded = 0;
 
-  if (plan.headlineProposal && selectedModuleIds.has("__headline__")) {
-    const prevHeadline = baseSource.profile.headline ?? { zh: "" };
-    baseSource.profile.headline = {
-      zh: plan.headlineProposal.zh.trim() || prevHeadline.zh,
-      ...(plan.headlineProposal.en?.trim() ? { en: plan.headlineProposal.en.trim() } : prevHeadline.en ? { en: prevHeadline.en } : {}),
-    };
-  }
-
-  for (const mod of plan.modules) {
-    if (!selectedModuleIds.has(mod.id) || !mod.targetRef) continue;
-    if (mod.targetRef.kind === "profile_headline") {
-      const prevHeadline = baseSource.profile.headline ?? { zh: "" };
-      baseSource.profile.headline = {
-        zh: mod.proposedZh.trim() || prevHeadline.zh,
-        ...(mod.proposedEn?.trim() ? { en: mod.proposedEn.trim() } : prevHeadline.en ? { en: prevHeadline.en } : {}),
-      };
-      continue;
-    }
-    const targetRef = mod.targetRef;
-    baseSource.experiences = baseSource.experiences.map((exp) => {
-      if (exp.id !== targetRef.experienceId) return exp;
-      const nextClaims = exp.claims.map((claim) => {
-        if (claim.id !== targetRef.claimId) return claim;
-        return {
-          ...claim,
-          kind: claim.kind === "metric" && !/\d/.test(mod.proposedZh) ? ("action" as const) : claim.kind,
-          ...(claim.metric && !/\d/.test(mod.proposedZh) ? { metric: undefined } : {}),
-          text: {
-            zh: mod.proposedZh.trim(),
-            ...(mod.proposedEn?.trim() ? { en: mod.proposedEn.trim() } : claim.text.en ? { en: claim.text.en } : {}),
-          },
-          ...(mod.ownership ? { ownership: mod.ownership } : {}),
-          updatedAt: now,
-        };
-      });
-      if (mod.companionInterviewNote?.zh.trim()) {
-        const defenseId = `interview-defense-${targetRef.claimId}`;
-        const noteText = {
-          zh: mod.companionInterviewNote.zh.trim(),
-          ...(mod.companionInterviewNote.en?.trim() ? { en: mod.companionInterviewNote.en.trim() } : {}),
-        };
-        const exists = nextClaims.some((c) => c.id === defenseId);
-        companionNotesAdded += 1;
-        return {
-          ...exp,
-          claims: exists
-            ? nextClaims.map((c) => (c.id === defenseId ? { ...c, kind: "interview" as const, text: noteText, updatedAt: now } : c))
-            : [
-                ...nextClaims,
-                {
-                  id: defenseId,
-                  kind: "interview" as const,
-                  text: noteText,
-                  tags: ["companion-defense", targetRef.claimId],
-                  createdAt: now,
-                  updatedAt: now,
-                },
-              ],
+    if (plan.headlineProposal && selectedModuleIds.has("__headline__")) {
+      const prevHeadline = draft.profile.headline ?? { zh: "" };
+      if (!requireCasMatch || !plan.headlineProposal.originalText || prevHeadline.zh === plan.headlineProposal.originalText || prevHeadline.en === plan.headlineProposal.originalText) {
+        draft.profile.headline = {
+          zh: plan.headlineProposal.zh.trim() || prevHeadline.zh,
+          ...(plan.headlineProposal.en?.trim() ? { en: plan.headlineProposal.en.trim() } : prevHeadline.en ? { en: prevHeadline.en } : {}),
         };
       }
-      return { ...exp, claims: nextClaims };
-    });
-  }
-  baseSource.updatedAt = now;
+    }
 
-  // Ensure both a Chinese view and an English Foreign-MNC ATS view (`en-ats`, photo hidden) exist.
+    for (const mod of plan.modules) {
+      if (!selectedModuleIds.has(mod.id) || !mod.targetRef) continue;
+      if (mod.targetRef.kind === "profile_headline") {
+        const prevHeadline = draft.profile.headline ?? { zh: "" };
+        if (!requireCasMatch || !mod.originalText || prevHeadline.zh === mod.originalText || prevHeadline.en === mod.originalText) {
+          draft.profile.headline = {
+            zh: mod.proposedZh.trim() || prevHeadline.zh,
+            ...(mod.proposedEn?.trim() ? { en: mod.proposedEn.trim() } : prevHeadline.en ? { en: prevHeadline.en } : {}),
+          };
+        }
+        continue;
+      }
+      const targetRef = mod.targetRef;
+      draft.experiences = draft.experiences.map((exp) => {
+        if (exp.id !== targetRef.experienceId) return exp;
+        let matchedClaim = false;
+        const nextClaims = exp.claims.map((claim) => {
+          if (claim.id !== targetRef.claimId) return claim;
+          if (requireCasMatch && mod.originalText && claim.text.zh !== mod.originalText && claim.text.en !== mod.originalText) {
+            return claim;
+          }
+          matchedClaim = true;
+          const nextZh = mod.proposedZh.trim();
+          const metricStillPresent = claim.metric
+            ? nextZh.includes(String(claim.metric.value)) || (mod.proposedEn ?? "").includes(String(claim.metric.value))
+            : false;
+          return {
+            ...claim,
+            kind: claim.kind === "metric" && !/\d/.test(nextZh) ? ("action" as const) : claim.kind,
+            ...(claim.metric && (!/\d/.test(nextZh) || !metricStillPresent) ? { metric: undefined } : {}),
+            text: {
+              zh: nextZh,
+              ...(mod.proposedEn?.trim() ? { en: mod.proposedEn.trim() } : claim.text.en ? { en: claim.text.en } : {}),
+            },
+            ...(mod.ownership ? { ownership: mod.ownership } : {}),
+            updatedAt: now,
+          };
+        });
+        if (matchedClaim && mod.companionInterviewNote?.zh.trim()) {
+          const defenseId = `interview-defense-${targetRef.claimId}`;
+          const noteText = {
+            zh: mod.companionInterviewNote.zh.trim(),
+            ...(mod.companionInterviewNote.en?.trim() ? { en: mod.companionInterviewNote.en.trim() } : {}),
+          };
+          const exists = nextClaims.some((c) => c.id === defenseId);
+          if (!exists) notesAdded += 1;
+          return {
+            ...exp,
+            claims: exists
+              ? nextClaims.map((c) => (c.id === defenseId ? { ...c, kind: "interview" as const, text: noteText, updatedAt: now } : c))
+              : [
+                  ...nextClaims,
+                  {
+                    id: defenseId,
+                    kind: "interview" as const,
+                    text: noteText,
+                    tags: ["companion-defense", targetRef.claimId],
+                    createdAt: now,
+                    updatedAt: now,
+                  },
+                ],
+          };
+        }
+        return { ...exp, claims: nextClaims };
+      });
+    }
+    draft.updatedAt = now;
+    return { nextFacts: draft, notesAdded };
+  };
+
+  const compiledBase = applyRefactorModulesToFactBase(currentDoc.factBase, false);
+  const baseSource = compiledBase.nextFacts;
+  const companionNotesAdded = compiledBase.notesAdded;
+
+  // Preserve view-level `isolatedFactBase` across all resumeViews (applying CAS-matched refactor edits without wiping custom JD tailoring).
   let views = currentDoc.resumeViews.map((v) =>
-    v.isolatedFactBase ? { ...v, isolatedFactBase: undefined, updatedAt: now } : { ...v, updatedAt: now },
+    v.isolatedFactBase
+      ? {
+          ...v,
+          isolatedFactBase: applyRefactorModulesToFactBase(v.isolatedFactBase, v.id !== currentDoc.activeResumeId).nextFacts,
+          updatedAt: now,
+        }
+      : { ...v, updatedAt: now },
   );
   let zhView = views.find((v) => v.locale === "zh");
   if (!zhView) {
@@ -887,10 +907,12 @@ export function compileAndVerifyRefactorPlan(
   };
 
   const schemaValid = DocumentSchema.safeParse(candidateDoc).success;
-  const zhProjected = projectResume(candidateDoc.factBase, zhView);
-  const enProjected = projectResume(candidateDoc.factBase, enView);
-  const zhDiag = buildCareerDiagnosticSnapshot(candidateDoc.factBase, zhView, zhProjected);
-  const enDiag = buildCareerDiagnosticSnapshot(candidateDoc.factBase, enView, enProjected);
+  const zhFacts = resolveResumeFactBase(candidateDoc.factBase, zhView);
+  const enFacts = resolveResumeFactBase(candidateDoc.factBase, enView);
+  const zhProjected = projectResume(zhFacts, zhView);
+  const enProjected = projectResume(enFacts, enView);
+  const zhDiag = buildCareerDiagnosticSnapshot(zhFacts, zhView, zhProjected);
+  const enDiag = buildCareerDiagnosticSnapshot(enFacts, enView, enProjected);
 
   const zhClaimCount = zhProjected.experiences.reduce((n, e) => n + e.claims.length, 0);
   const enClaimCount = enProjected.experiences.reduce((n, e) => n + e.claims.length, 0);

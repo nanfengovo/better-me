@@ -21,7 +21,7 @@ export function getModelImageCapability(config: Pick<LlmConfig, "provider" | "ba
 
   if (config.provider === "gemini") {
     if (/^(?:text-)?embedding(?:-|$)|^gemini-embedding\b|^aqa\b/.test(model)) return "unsupported";
-    if (/^gemini-(?:1\.|2\.|2-|2\.5-|3-|pro|flash)/.test(model)) return "supported";
+    if (/^gemini-(?:[1-9](?:[.-]|$)|pro|flash)/.test(model)) return "supported";
     return "unknown";
   }
 

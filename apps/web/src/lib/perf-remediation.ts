@@ -1,3 +1,4 @@
+import { privateStorage, subscribeIdentityChange } from "./identity";
 import {
   readWallpaperLivePlay,
   writeWallpaperLivePlay,
@@ -75,6 +76,19 @@ let currentState: PerfRemediationState | null = null;
 const listeners = new Set<() => void>();
 let lowFpsStreak = 0;
 
+subscribeIdentityChange(() => {
+  currentState = readStoredState();
+  lowFpsStreak = 0;
+  syncDomDataset(currentState);
+  for (const listener of listeners) {
+    try {
+      listener();
+    } catch {
+      /* Listener errors must never interrupt identity transitions. */
+    }
+  }
+});
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -122,7 +136,7 @@ export function parsePerfRemediationState(raw: string | null): PerfRemediationSt
 function readStoredState(): PerfRemediationState {
   if (typeof window === "undefined") return { ...DEFAULT_STATE };
   try {
-    return parsePerfRemediationState(window.localStorage?.getItem(PERF_REMEDIATION_STORAGE_KEY) ?? null);
+    return parsePerfRemediationState(privateStorage.getItem(PERF_REMEDIATION_STORAGE_KEY) ?? null);
   } catch {
     return { ...DEFAULT_STATE };
   }
@@ -142,7 +156,7 @@ function persistAndNotify(next: PerfRemediationState, emitRuntimeEvent = false):
   syncDomDataset(next);
   if (typeof window !== "undefined") {
     try {
-      window.localStorage?.setItem(PERF_REMEDIATION_STORAGE_KEY, JSON.stringify(next));
+      privateStorage.setItem(PERF_REMEDIATION_STORAGE_KEY, JSON.stringify(next));
     } catch {
       /* Ignore storage quota or sandbox restrictions. */
     }
@@ -348,7 +362,7 @@ export function resetPerfRemediationForTests(): void {
   syncDomDataset(currentState);
   if (typeof window !== "undefined") {
     try {
-      window.localStorage?.removeItem(PERF_REMEDIATION_STORAGE_KEY);
+      privateStorage.removeItem(PERF_REMEDIATION_STORAGE_KEY);
     } catch {
       /* Ignore storage cleanup errors in test environments. */
     }

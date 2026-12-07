@@ -246,19 +246,49 @@ function nowMs(): number {
     : Date.now();
 }
 
+let cachedGenieCanvasProbe: {
+  createElRef: unknown;
+  getContextRef: unknown;
+  supported: boolean;
+} | null = null;
+
 export function canRunGenieCanvas(): boolean {
   if (typeof window === "undefined" || typeof document === "undefined") return false;
+  const createElRef = document.createElement;
+  const getContextRef = (
+    window as unknown as { HTMLCanvasElement?: { prototype?: { getContext?: unknown } } }
+  ).HTMLCanvasElement?.prototype?.getContext;
+  if (
+    cachedGenieCanvasProbe &&
+    cachedGenieCanvasProbe.createElRef === createElRef &&
+    cachedGenieCanvasProbe.getContextRef === getContextRef
+  ) {
+    return cachedGenieCanvasProbe.supported;
+  }
+  let supported: boolean;
   try {
     const probe = document.createElement("canvas");
     probe.width = 1;
     probe.height = 1;
     const gl2 = probe.getContext("webgl2");
-    if (gl2) return true;
-    const ctx2d = probe.getContext("2d");
-    return Boolean(ctx2d && typeof ctx2d.drawImage === "function");
+    if (gl2) {
+      supported = true;
+      try {
+        (gl2 as WebGL2RenderingContext).getExtension("WEBGL_lose_context")?.loseContext();
+      } catch {
+        /* Ignore synthetic WebGL mock missing getExtension. */
+      }
+    } else {
+      const ctx2d = probe.getContext("2d");
+      supported = Boolean(ctx2d && typeof ctx2d.drawImage === "function");
+    }
+    probe.width = 0;
+    probe.height = 0;
   } catch {
-    return false;
+    supported = false;
   }
+  cachedGenieCanvasProbe = { createElRef, getContextRef, supported };
+  return supported;
 }
 
 function compileShader(
@@ -402,13 +432,23 @@ function initWebGL2Renderer(canvas: HTMLCanvasElement): WebGL2RendererState | nu
 function disposeWebGL2Renderer(state: WebGL2RendererState | null): void {
   if (!state) return;
   state.detachContextListeners();
-  if (state.lost || state.gl.isContextLost()) return;
-  const { gl } = state;
-  gl.deleteTexture(state.texture);
-  gl.deleteBuffer(state.vbo);
-  gl.deleteBuffer(state.ibo);
-  gl.deleteVertexArray(state.vao);
-  gl.deleteProgram(state.program);
+  if (!state.lost && !state.gl.isContextLost()) {
+    const { gl } = state;
+    gl.deleteTexture(state.texture);
+    gl.deleteBuffer(state.vbo);
+    gl.deleteBuffer(state.ibo);
+    gl.deleteVertexArray(state.vao);
+    gl.deleteProgram(state.program);
+    try {
+      gl.getExtension("WEBGL_lose_context")?.loseContext();
+    } catch {
+      /* Ignore synthetic WebGL contexts without WEBGL_lose_context. */
+    }
+  }
+  state.lost = true;
+  state.uploadedSource = null;
+  state.canvas.width = 0;
+  state.canvas.height = 0;
 }
 
 function uploadSnapshotTexture(state: WebGL2RendererState, sourceCanvas: HTMLCanvasElement): boolean {

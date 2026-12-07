@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type CSSProperties,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
 import {
   Activity,
   AlertTriangle,
@@ -212,6 +220,22 @@ function readSnapshotStore(): FrontendPerfSnapshot {
   return cachedSnapshotRef;
 }
 
+function isLiveWallpaperActuallyActive(prefEnabled: boolean): boolean {
+  if (!prefEnabled) return false;
+  if (typeof document === "undefined" || typeof document.querySelector !== "function") {
+    return prefEnabled;
+  }
+  const wallpaperHost = document.querySelector(".os-wallpaper");
+  if (!wallpaperHost) {
+    // Standalone test harness without DesktopShell mounted
+    return prefEnabled;
+  }
+  return (
+    wallpaperHost.getAttribute("data-video-live") === "true" &&
+    wallpaperHost.getAttribute("data-occluded") !== "true"
+  );
+}
+
 export function PerfMonitorOverlay() {
   const uiPrefs = useUiPreferences();
   const { t, setDesktopPreferences } = uiPrefs;
@@ -229,7 +253,18 @@ export function PerfMonitorOverlay() {
   const [agentUnsupported, setAgentUnsupported] = useState(false);
   const [jobsUnsupported, setJobsUnsupported] = useState(false);
   const [pollingBackend, setPollingBackend] = useState(false);
-  const [liveWallpaperPlaying, setLiveWallpaperPlaying] = useState(() => readWallpaperLivePlay(true));
+  const [liveWallpaperPref, setLiveWallpaperPref] = useState(() => readWallpaperLivePlay(true));
+  const [hudOffset, setHudOffset] = useState<{ x: number; y: number } | null>(null);
+  const hudRef = useRef<HTMLElement>(null);
+  const dragStateRef = useRef<{
+    pointerId: number;
+    startClientX: number;
+    startClientY: number;
+    originX: number;
+    originY: number;
+    width: number;
+    height: number;
+  } | null>(null);
 
   const devJobsConnRef = useRef<CachedDevJobsConn | "unavailable" | null>(null);
   const pollInFlightRef = useRef(false);
@@ -237,7 +272,7 @@ export function PerfMonitorOverlay() {
   uiPrefsRef.current = uiPrefs;
 
   useEffect(() => {
-    const syncLive = () => setLiveWallpaperPlaying(readWallpaperLivePlay(true));
+    const syncLive = () => setLiveWallpaperPref(readWallpaperLivePlay(true));
     const onStorage = (event: StorageEvent) => {
       if (!event.key || event.key === WALLPAPER_LIVE_PLAY_KEY) syncLive();
     };
@@ -247,6 +282,55 @@ export function PerfMonitorOverlay() {
       window.removeEventListener(WALLPAPER_LIVE_CHANGED_EVENT, syncLive);
       window.removeEventListener("storage", onStorage);
     };
+  }, []);
+
+  const handleHeaderPointerDown = useCallback((event: ReactPointerEvent<HTMLElement>) => {
+    if (event.button !== 0) return;
+    const target = event.target as Element | null;
+    if (target?.closest("button, a, input, select, [role='tab']")) return;
+    const hudEl = hudRef.current;
+    if (!hudEl) return;
+    const rect = hudEl.getBoundingClientRect();
+    event.preventDefault();
+    try {
+      event.currentTarget.setPointerCapture(event.pointerId);
+    } catch {
+      /* Ignore synthetic pointer capture constraints. */
+    }
+    dragStateRef.current = {
+      pointerId: event.pointerId,
+      startClientX: event.clientX,
+      startClientY: event.clientY,
+      originX: rect.left,
+      originY: rect.top,
+      width: rect.width || 460,
+      height: rect.height || 400,
+    };
+  }, []);
+
+  const handleHeaderPointerMove = useCallback((event: ReactPointerEvent<HTMLElement>) => {
+    const drag = dragStateRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    const vw = typeof window !== "undefined" ? window.innerWidth : 1280;
+    const vh = typeof window !== "undefined" ? window.innerHeight : 800;
+    const maxX = Math.max(8, vw - drag.width - 8);
+    const maxY = Math.max(36, vh - Math.min(drag.height, 72) - 8);
+    const nextX = Math.min(maxX, Math.max(8, Math.round(drag.originX + (event.clientX - drag.startClientX))));
+    const nextY = Math.min(maxY, Math.max(36, Math.round(drag.originY + (event.clientY - drag.startClientY))));
+    setHudOffset({ x: nextX, y: nextY });
+  }, []);
+
+  const handleHeaderPointerEnd = useCallback((event: ReactPointerEvent<HTMLElement>) => {
+    const drag = dragStateRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    dragStateRef.current = null;
+    try {
+      if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
+        event.currentTarget.releasePointerCapture(event.pointerId);
+      }
+    } catch {
+      /* Already released. */
+    }
   }, []);
 
   useEffect(() => {
@@ -413,7 +497,7 @@ export function PerfMonitorOverlay() {
     ? formatBaselineDelta(snap.runtime.jsHeapUsedMB, baseline.jsHeapUsedMB, "mb")
     : null;
 
-  const activeBackend = selectedService === "agent" ? agentPerf : jobsPerf ?? agentPerf;
+  const activeBackend = selectedService === "agent" ? agentPerf : jobsPerf;
   const eventLoopRating = activeBackend ? rateMetric(activeBackend.eventLoop.p95Ms, 20, 60) : "neutral";
   const topRoutes = activeBackend
     ? [...activeBackend.routes].sort((a, b) => b.p95Ms - a.p95Ms).slice(0, 5)
@@ -423,6 +507,10 @@ export function PerfMonitorOverlay() {
     (uiPrefs.windowBlur ?? 24) > 0 ||
     (uiPrefs.dockBlur ?? 24) > 0 ||
     (uiPrefs.wallpaperBlur ?? 0) > 0;
+  const liveWallpaperPlaying = isLiveWallpaperActuallyActive(liveWallpaperPref);
+  const hudPositionStyle: CSSProperties | undefined = hudOffset
+    ? { left: `${hudOffset.x}px`, top: `${hudOffset.y}px`, right: "auto" }
+    : undefined;
 
   const recommendations = derivePerfRecommendations({
     frontend: snap,
@@ -496,12 +584,21 @@ export function PerfMonitorOverlay() {
   if (compact) {
     return (
       <aside
+        ref={hudRef}
         className="bm-perf-hud is-compact no-print"
+        style={hudPositionStyle}
         role="region"
         aria-label={t("实时性能监测面板", "Live Performance Monitor")}
         data-testid="perf-monitor-hud"
       >
-        <header className="bm-perf-hud-header">
+        <header
+          className="bm-perf-hud-header is-draggable"
+          onPointerDown={handleHeaderPointerDown}
+          onPointerMove={handleHeaderPointerMove}
+          onPointerUp={handleHeaderPointerEnd}
+          onPointerCancel={handleHeaderPointerEnd}
+          onDoubleClick={() => setHudOffset(null)}
+        >
           <div className="bm-perf-hud-title-group">
             <span className="bm-perf-hud-live-dot" data-status={snap.status} aria-hidden="true" />
             <span className="bm-perf-compact-metrics">
@@ -554,12 +651,22 @@ export function PerfMonitorOverlay() {
 
   return (
     <aside
+      ref={hudRef}
       className="bm-perf-hud no-print"
+      style={hudPositionStyle}
       role="region"
       aria-label={t("实时性能监测面板", "Live Performance Monitor")}
       data-testid="perf-monitor-hud"
     >
-      <header className="bm-perf-hud-header">
+      <header
+        className="bm-perf-hud-header is-draggable"
+        onPointerDown={handleHeaderPointerDown}
+        onPointerMove={handleHeaderPointerMove}
+        onPointerUp={handleHeaderPointerEnd}
+        onPointerCancel={handleHeaderPointerEnd}
+        onDoubleClick={() => setHudOffset(null)}
+        title={t("按住标题栏可自由拖拽位置，双击归位", "Drag header to move HUD; double-click to reset")}
+      >
         <div className="bm-perf-hud-title-group">
           <span className="bm-perf-hud-live-dot" data-status={snap.status} aria-hidden="true" />
           <Activity size={14} aria-hidden="true" />
@@ -656,7 +763,7 @@ export function PerfMonitorOverlay() {
               </span>
             ) : (
               <span className="bm-perf-budget-thresholds">
-                FCP&lt;800 · LCP&lt;1500 · INP≤200 · CLS≤0.1 · LT&lt;250
+                FCP&lt;0.8s · LCP&lt;1.5s · INP≤200 · CLS≤0.1 · LT&lt;250
               </span>
             )}
           </div>
@@ -824,7 +931,18 @@ export function PerfMonitorOverlay() {
               </span>
             </div>
             <div className="bm-perf-card-value">{snap.webVitals.cls.toFixed(3)}</div>
-            <div className="bm-perf-card-sub">{t("目标 ≤ 0.10", "Target ≤ 0.10")}</div>
+            <div
+              className="bm-perf-card-sub"
+              title={
+                snap.webVitals.clsElement
+                  ? t(`最大偏移节点: ${snap.webVitals.clsElement}`, `Top shift node: ${snap.webVitals.clsElement}`)
+                  : undefined
+              }
+            >
+              {snap.webVitals.cls > 0.1 && snap.webVitals.clsElement
+                ? snap.webVitals.clsElement
+                : t("目标 ≤ 0.10", "Target ≤ 0.10")}
+            </div>
           </div>
 
           <div className="bm-perf-card">
@@ -878,13 +996,13 @@ export function PerfMonitorOverlay() {
               title={
                 snap.longTasks.session
                   ? t(
-                      `本次会话累计 ${snap.longTasks.session.count} 次 · ${Math.round(snap.longTasks.session.totalBlockingTimeMs)}ms`,
-                      `Session ${snap.longTasks.session.count} tasks · ${Math.round(snap.longTasks.session.totalBlockingTimeMs)}ms`,
+                      `近 ${snap.longTasks.windowSec ?? 60}s 峰值 ${formatMs(snap.longTasks.maxMs)} · 本次会话累计 ${snap.longTasks.session.count} 次 (${Math.round(snap.longTasks.session.totalBlockingTimeMs)}ms)`,
+                      `Last ${snap.longTasks.windowSec ?? 60}s Max ${formatMs(snap.longTasks.maxMs)} · Session ${snap.longTasks.session.count} tasks (${Math.round(snap.longTasks.session.totalBlockingTimeMs)}ms)`,
                     )
                   : undefined
               }
             >
-              {t(`近 ${snap.longTasks.windowSec ?? 60}s`, `Last ${snap.longTasks.windowSec ?? 60}s`)} · Max {formatMs(snap.longTasks.maxMs)}
+              {`${snap.longTasks.windowSec ?? 60}s · Max ${Math.round(snap.longTasks.maxMs)}ms`}
             </div>
           </div>
 
@@ -971,7 +1089,10 @@ export function PerfMonitorOverlay() {
                   role="tab"
                   className="bm-perf-service-tab"
                   aria-selected={selectedService === "jobs"}
-                  onClick={() => setSelectedService("jobs")}
+                  onClick={() => {
+                    setSelectedService("jobs");
+                    if (!jobsPerf) void pollBackendHealth(true);
+                  }}
                 >
                   job-service
                 </button>

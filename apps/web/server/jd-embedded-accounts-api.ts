@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { z } from "zod";
 import { JdExtractionError } from "../src/lib/jd-errors";
 import { isTrustedLocalRequest } from "./network-proxy";
+import { resolveTrustedRequestOwner } from "./jd-extractor";
 
 import {
   embeddedRecruitmentProviders, type EmbeddedAccountAction, type EmbeddedAccountReceipt,
@@ -60,7 +61,7 @@ export async function embeddedAccountMiddleware(request: IncomingMessage, respon
     if (!options.success || (options.data.action === "resize" && !options.data.bounds)) {
       send(response, 400, { error: "招聘平台或窗口参数无效。" }); return;
     }
-    const owner = `${request.headers.origin}\n${request.headers.host}`;
+    const owner = resolveTrustedRequestOwner(request);
     const input = options.data;
     const accounts = input.action === "list"
       ? await Promise.all(embeddedRecruitmentProviders.map(async provider => {

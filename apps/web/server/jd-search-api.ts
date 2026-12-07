@@ -3,6 +3,7 @@ import { PlatformSearchInputSchema } from "@better-me/source-adapters/platform-s
 import type { JobSessionBackend } from "./jd-session-router";
 import { isVerifiedPreviewSearch } from "./atlas-preview";
 import { isTrustedLocalRequest } from "./network-proxy";
+import { resolveTrustedRequestOwner } from "./jd-extractor";
 import { JdExtractionError } from "../src/lib/jd-errors";
 import { isJdStartRequestId } from "../src/lib/jd-start-request";
 import { z } from "zod";
@@ -161,7 +162,7 @@ export async function jobSearchMiddleware(
       body = parsed as Record<string, unknown>;
     } catch { send(response, 400, { error: "搜索请求必须是有效 JSON。" }); return; }
     operation.signal.throwIfAborted();
-    const owner = `${request.headers.origin}\n${request.headers.host}`;
+    const owner = resolveTrustedRequestOwner(request);
     if (body.action === "capabilities") {
       send(response, 200, {
         batch: runtime.embedded || managedJobBrowserAvailable() ? "ready" : "not-configured",

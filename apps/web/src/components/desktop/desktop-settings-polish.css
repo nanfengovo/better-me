@@ -1,0 +1,1486 @@
+/* ==========================================================================
+   macOS Sequoia System Settings — Unified Visual Hierarchy & Control Polish
+   Covers all 10 DesktopSettings subpages in Light & Dark modes and all
+   Workspace Palettes (atelier, navy, plum, graphite).
+   Zero `transition: all`; hover gated by `(hover: hover) and (pointer: fine)`;
+   strict `prefers-reduced-motion` compliance.
+   ========================================================================== */
+
+/* ── 1. Window & Two-Pane Chrome ── */
+.os-window.os-settings-window {
+  --os-set-ease: cubic-bezier(0.23, 1, 0.32, 1);
+  --os-set-card-bg: color-mix(in srgb, var(--ui-surface, #ffffff) 94%, transparent);
+  --os-set-card-raised: var(--ui-surface-raised, #ffffff);
+  --os-set-card-soft: color-mix(in srgb, var(--ui-surface-soft, #f1f5f9) 72%, transparent);
+  --os-set-border: color-mix(in srgb, var(--ui-border, rgba(15, 23, 42, 0.1)) 92%, rgba(15, 23, 42, 0.06));
+  --os-set-border-strong: color-mix(in srgb, var(--ui-border-strong, rgba(15, 23, 42, 0.18)) 90%, rgba(15, 23, 42, 0.1));
+  --os-set-divider: color-mix(in srgb, var(--ui-border, rgba(15, 23, 42, 0.09)) 72%, transparent);
+  --os-set-input-bg: color-mix(in srgb, var(--ui-surface, #ffffff) 96%, var(--ui-canvas, #f8fafc));
+  --os-set-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%23475569' stroke-width='2.1' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  width: min(880px, 94%);
+  height: min(650px, calc(100% - 54px));
+}
+
+:root[data-theme="dark"] .os-window.os-settings-window {
+  --os-set-card-bg: color-mix(in srgb, var(--ui-surface-raised, #1e2430) 90%, rgba(255, 255, 255, 0.03));
+  --os-set-card-raised: color-mix(in srgb, var(--ui-surface-raised, #242b38) 95%, rgba(255, 255, 255, 0.05));
+  --os-set-card-soft: rgba(255, 255, 255, 0.04);
+  --os-set-border: rgba(255, 255, 255, 0.09);
+  --os-set-border-strong: rgba(255, 255, 255, 0.16);
+  --os-set-divider: rgba(255, 255, 255, 0.07);
+  --os-set-input-bg: rgba(15, 20, 28, 0.68);
+  --os-set-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%2394a3b8' stroke-width='2.1' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+}
+
+/* ── 2. Sidebar Navigation, Frosted Search & Jewel-Toned Squircle Icons ── */
+.os-settings-sidebar {
+  width: 216px;
+  padding: 18px 11px 20px;
+  background: color-mix(in srgb, var(--ui-canvas, #eef2f8) 78%, rgba(255, 255, 255, 0.55));
+  border-right: 1px solid var(--os-set-border);
+}
+
+:root[data-theme="dark"] .os-settings-sidebar {
+  background: linear-gradient(180deg, rgba(24, 30, 41, 0.92) 0%, rgba(17, 22, 31, 0.95) 100%);
+  border-right-color: rgba(255, 255, 255, 0.08);
+}
+
+.os-settings-identity {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 2px 8px 14px;
+}
+
+.os-settings-identity strong {
+  font-size: 13.5px;
+  font-weight: 660;
+  letter-spacing: -0.015em;
+  color: var(--ui-text, var(--os-text));
+}
+
+.os-settings-identity small {
+  font-size: 11px;
+  color: var(--ui-text-muted, var(--os-muted));
+  margin-top: 2px;
+}
+
+/* Override global workspace-theme input background inside sidebar search */
+html[data-workspace-theme][data-theme] .os-settings-search,
+.os-settings-search {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 32px;
+  box-sizing: border-box;
+  padding: 0 9px;
+  margin: 0 2px 14px;
+  border-radius: 9px;
+  border: 1px solid var(--os-set-border);
+  background: color-mix(in srgb, var(--ui-text, #0f172a) 5%, var(--ui-surface, rgba(255, 255, 255, 0.55)));
+  box-shadow: inset 0 1px 1.5px rgba(15, 23, 42, 0.05);
+  color: var(--ui-text-muted, var(--os-muted));
+  transition:
+    border-color 150ms var(--os-set-ease),
+    background-color 150ms var(--os-set-ease),
+    box-shadow 150ms var(--os-set-ease);
+}
+
+:root[data-theme="dark"] .os-settings-search {
+  background: rgba(0, 0, 0, 0.28);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.32);
+}
+
+.os-settings-search:focus-within {
+  outline: none;
+  border-color: var(--os-accent, #137cef);
+  background: var(--os-set-input-bg);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--os-accent, #137cef) 18%, transparent);
+}
+
+html[data-workspace-theme][data-theme] .os-settings-search input,
+.os-settings-search input {
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
+  height: 100%;
+  min-height: 0 !important;
+  padding: 0 !important;
+  margin: 0;
+  border: 0 !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  background-color: transparent !important;
+  box-shadow: none !important;
+  outline: none !important;
+  font-size: 12px;
+  color: var(--ui-text, var(--os-text));
+}
+
+.os-settings-search input::placeholder {
+  color: var(--ui-text-muted, var(--os-muted));
+  opacity: 0.85;
+}
+
+.os-settings-search-clear {
+  display: inline-grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ui-text, #0f172a) 14%, transparent);
+  color: var(--ui-text-secondary, var(--os-muted));
+  font-size: 10px;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.os-settings-sidebar nav {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.os-settings-sidebar nav button {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 33px;
+  padding: 5px 9px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ui-text, var(--os-text));
+  font-size: 12.5px;
+  font-weight: 500;
+  letter-spacing: -0.006em;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background-color 140ms var(--os-set-ease),
+    color 140ms var(--os-set-ease),
+    transform 110ms var(--os-set-ease);
+}
+
+.os-settings-sidebar nav button[data-group-start="true"] {
+  margin-top: 9px;
+}
+
+.os-settings-sidebar nav button[data-group-start="true"]::before {
+  content: "";
+  position: absolute;
+  top: -5px;
+  left: 9px;
+  right: 9px;
+  height: 1px;
+  background: var(--os-set-divider);
+  pointer-events: none;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .os-settings-sidebar nav button:hover:not([aria-current="page"]) {
+    background: color-mix(in srgb, var(--ui-text, #0f172a) 6%, transparent);
+  }
+}
+
+.os-settings-sidebar nav button:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+.os-settings-sidebar nav button[aria-current="page"] {
+  background: linear-gradient(180deg, #2b82f6 0%, #1769e0 100%);
+  color: #ffffff;
+  font-weight: 580;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.28),
+    0 2px 6px -1px rgba(23, 105, 224, 0.34);
+}
+
+/* 10 Distinct Apple Sequoia Jewel-Toned Category Icons */
+.os-category-icon {
+  width: 23px;
+  height: 23px;
+  flex: 0 0 23px;
+  display: grid;
+  place-items: center;
+  border-radius: 6.5px;
+  color: #ffffff;
+  box-shadow:
+    inset 0 1px 0.5px rgba(255, 255, 255, 0.42),
+    0 1px 2.5px rgba(15, 23, 42, 0.22);
+}
+
+.os-category-icon.appearance {
+  background: linear-gradient(145deg, #ec4899 0%, #8b5cf6 52%, #3b82f6 100%);
+}
+.os-category-icon.desktop {
+  background: linear-gradient(145deg, #38bdf8 0%, #0284c7 100%);
+}
+.os-category-icon.shortcuts {
+  background: linear-gradient(145deg, #64748b 0%, #334155 100%);
+}
+.os-category-icon.mcp {
+  background: linear-gradient(145deg, #a855f7 0%, #6d28d9 100%);
+}
+.os-category-icon.accessibility {
+  background: linear-gradient(145deg, #3b82f6 0%, #1d4ed8 100%);
+}
+.os-category-icon.connections {
+  background: linear-gradient(145deg, #10b981 0%, #047857 100%);
+}
+.os-category-icon.tools {
+  background: linear-gradient(145deg, #f59e0b 0%, #d97706 100%);
+}
+.os-category-icon.sources {
+  background: linear-gradient(145deg, #22c55e 0%, #15803d 100%);
+}
+.os-category-icon.evals {
+  background: linear-gradient(145deg, #6366f1 0%, #4338ca 100%);
+}
+.os-category-icon.research {
+  background: linear-gradient(145deg, #06b6d4 0%, #0e7490 100%);
+}
+
+/* ── 3. Content Pane, Page Header Banner & Section Rhythm ── */
+.os-settings-content {
+  padding: 24px 28px 36px;
+  background: color-mix(in srgb, var(--ui-canvas, #f4f6fb) 82%, var(--ui-surface, #ffffff));
+  scroll-behavior: smooth;
+}
+
+:root[data-theme="dark"] .os-settings-content {
+  background: #121720;
+}
+
+.os-settings-content > * {
+  max-width: 720px;
+}
+
+.os-settings-page-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  margin: 0 0 18px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--os-set-divider);
+}
+
+.os-settings-page-badge {
+  width: 34px;
+  height: 34px;
+  flex: 0 0 34px;
+  border-radius: 9.5px;
+  margin-top: 1px;
+}
+
+.os-settings-page-copy {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.os-settings-content h1 {
+  font-size: 19.5px;
+  font-weight: 680;
+  line-height: 1.25;
+  letter-spacing: -0.022em;
+  color: var(--ui-text, var(--os-text));
+  margin: 0;
+}
+
+.os-settings-page-copy .os-setting-intro,
+.os-settings-content .os-setting-intro {
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--ui-text-muted, var(--os-muted));
+  margin: 3px 0 0;
+}
+
+.os-settings-content > section > .os-setting-intro,
+.os-settings-content > div > .os-setting-intro {
+  margin: -6px 0 14px;
+}
+
+.os-settings-content h2,
+.unified-agent-settings h3 {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  font-weight: 650;
+  letter-spacing: -0.005em;
+  color: var(--ui-text-secondary, var(--os-muted));
+  margin: 20px 2px 8px;
+}
+
+.os-settings-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 20px 2px 8px;
+}
+
+.os-settings-section-head h2 {
+  margin: 0;
+}
+
+/* ── 4. Grouped Inset Cards & Setting Rows ── */
+.os-settings-card {
+  border-radius: 13px;
+  border: 1px solid var(--os-set-border);
+  background: var(--os-set-card-bg);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.55),
+    0 1px 3px rgba(15, 23, 42, 0.04);
+}
+
+:root[data-theme="dark"] .os-settings-card {
+  background: var(--os-set-card-bg);
+  border-color: var(--os-set-border);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.05),
+    0 4px 14px -6px rgba(0, 0, 0, 0.42);
+}
+
+.os-setting-row {
+  margin: 0 15px;
+  min-height: 48px;
+  padding: 10px 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  font-size: 13px;
+  color: var(--ui-text, var(--os-text));
+}
+
+.os-setting-row + .os-setting-row {
+  border-top: 1px solid var(--os-set-divider);
+}
+
+.os-setting-row > span:first-child {
+  font-size: 13px;
+  font-weight: 530;
+  color: var(--ui-text, var(--os-text));
+}
+
+.os-setting-row-copy {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.os-setting-row-copy > span,
+.os-setting-row-copy > strong {
+  font-size: 13px;
+  font-weight: 560;
+  color: var(--ui-text, var(--os-text));
+  line-height: 1.35;
+}
+
+.os-setting-row-copy > small {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--ui-text-muted, var(--os-muted));
+}
+
+.os-setting-row.is-subrow {
+  margin-left: 28px;
+  padding: 9px 0;
+}
+
+.os-setting-note {
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--ui-text-muted, var(--os-muted));
+  margin: 9px 4px 0;
+}
+
+/* ── 5. Unified Controls: Custom Select, Thin Slider, Switch & Inputs ── */
+html[data-workspace-theme][data-theme] .os-settings select:not(.chatgpt-agent-fields select),
+.os-settings select:not(.chatgpt-agent-fields select) {
+  appearance: none;
+  -webkit-appearance: none;
+  display: inline-block;
+  box-sizing: border-box;
+  min-height: 32px;
+  height: 32px;
+  line-height: 30px;
+  padding: 0 30px 0 11px;
+  border-radius: 8px;
+  border: 1px solid var(--os-set-border-strong);
+  background-color: var(--os-set-input-bg);
+  background-image: var(--os-set-chevron);
+  background-repeat: no-repeat;
+  background-position: right 8px center;
+  background-size: 13px 13px;
+  color: var(--ui-text, var(--os-text));
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 520;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 1px 2px rgba(15, 23, 42, 0.04);
+  transition:
+    border-color 140ms var(--os-set-ease),
+    box-shadow 140ms var(--os-set-ease),
+    background-color 140ms var(--os-set-ease);
+}
+
+:root[data-theme="dark"] .os-settings select:not(.chatgpt-agent-fields select) {
+  color-scheme: dark;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .os-settings select:not(.chatgpt-agent-fields select):hover:not(:disabled) {
+    border-color: color-mix(in srgb, var(--os-accent, #137cef) 45%, var(--os-set-border-strong));
+  }
+}
+
+.os-settings select:not(.chatgpt-agent-fields select):focus-visible {
+  outline: none;
+  border-color: var(--os-accent, #137cef);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--os-accent, #137cef) 18%, transparent);
+}
+
+/* macOS Sequoia Capsule Switch */
+.os-switch {
+  display: inline-block;
+  flex-shrink: 0;
+  width: 38px;
+  height: 22px;
+  padding: 2px;
+  border: 0;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ui-text, #0f172a) 22%, transparent);
+  cursor: pointer;
+  box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.16);
+  transition:
+    background-color 160ms var(--os-set-ease),
+    transform 120ms var(--os-set-ease);
+}
+
+:root[data-theme="dark"] .os-switch {
+  background: rgba(255, 255, 255, 0.22);
+}
+
+.os-switch > span {
+  display: block;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.28), 0 0 0 0.5px rgba(0, 0, 0, 0.06);
+  transition: transform 170ms var(--os-set-ease);
+}
+
+.os-switch[aria-checked="true"] {
+  background: #2b7de9;
+}
+
+:root[data-theme="dark"] .os-switch[aria-checked="true"] {
+  background: #3b82f6;
+}
+
+.os-switch[aria-checked="true"] > span {
+  transform: translateX(16px);
+}
+
+/* macOS Sequoia Thin Precision Range Slider */
+.os-setting-slider-group,
+.os-effect-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.os-slider-readout,
+.os-effect-val {
+  min-width: 38px;
+  text-align: right;
+  font-size: 11.5px;
+  font-weight: 620;
+  font-variant-numeric: tabular-nums;
+  color: var(--ui-text-secondary, var(--os-muted));
+}
+
+.os-effect-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 148px;
+  height: 4px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ui-text, #0f172a) 16%, transparent);
+  outline: none;
+  cursor: pointer;
+}
+
+:root[data-theme="dark"] .os-effect-slider {
+  background: rgba(255, 255, 255, 0.18);
+}
+
+.os-effect-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #ffffff;
+  border: 0.5px solid rgba(15, 23, 42, 0.16);
+  box-shadow:
+    0 1px 3px rgba(15, 23, 42, 0.26),
+    0 2px 6px rgba(15, 23, 42, 0.12);
+  transition: transform 120ms var(--os-set-ease), box-shadow 120ms var(--os-set-ease);
+}
+
+.os-effect-slider:active::-webkit-slider-thumb {
+  transform: scale(1.1);
+}
+
+.os-effect-slider:focus-visible::-webkit-slider-thumb {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--os-accent, #137cef) 28%, transparent);
+}
+
+/* Fix StatusPill inner SVG + text inline alignment everywhere in Settings */
+.os-settings .bm-status-pill > span:last-child,
+.eval-panel .bm-status-pill > span:last-child {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* ── 6. Tab 1: Appearance (Theme Cards + Palette Swatches) ── */
+.os-appearance-options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  padding: 16px;
+}
+
+.os-appearance-options > button {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 9px;
+  padding: 10px 10px 8px;
+  border-radius: 11px;
+  border: 1.5px solid transparent;
+  background: var(--os-set-card-soft);
+  color: var(--ui-text, var(--os-text));
+  font-size: 12.5px;
+  font-weight: 560;
+  cursor: pointer;
+  transition:
+    border-color 150ms var(--os-set-ease),
+    background-color 150ms var(--os-set-ease),
+    transform 120ms var(--os-set-ease);
+}
+
+.os-appearance-options > button[aria-pressed="true"] {
+  border-color: var(--os-accent, #137cef);
+  background: color-mix(in srgb, var(--os-accent, #137cef) 8%, var(--os-set-card-raised));
+  font-weight: 640;
+}
+
+.os-appearance-options > button[aria-pressed="true"] .os-appearance-preview {
+  outline: none;
+  box-shadow: 0 6px 16px -6px rgba(15, 23, 42, 0.25);
+}
+
+.os-appearance-preview {
+  width: 100%;
+  height: 88px;
+  margin-bottom: 0;
+  border-radius: 8px;
+}
+
+.os-palette-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.os-palette-swatches {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.os-palette-dot {
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1.5px solid rgba(255, 255, 255, 0.8);
+  box-shadow: 0 0 0 1px rgba(15, 23, 42, 0.16);
+  cursor: pointer;
+  transition: transform 140ms var(--os-set-ease), box-shadow 140ms var(--os-set-ease);
+}
+
+.os-palette-dot[data-palette="atelier"] { background: linear-gradient(135deg, #2d5a47, #6fa388); }
+.os-palette-dot[data-palette="navy"] { background: linear-gradient(135deg, #1d4ed8, #60a5fa); }
+.os-palette-dot[data-palette="plum"] { background: linear-gradient(135deg, #7e22ce, #c084fc); }
+.os-palette-dot[data-palette="graphite"] { background: linear-gradient(135deg, #334155, #94a3b8); }
+
+.os-palette-dot[aria-pressed="true"] {
+  transform: scale(1.16);
+  box-shadow: 0 0 0 2px var(--os-accent, #137cef);
+}
+
+/* ── 7. Tab 2: Desktop & Dock + Vork 2×2 Scene Grid ── */
+.os-settings .os-vork-scene-grid {
+  display: grid !important;
+  grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  gap: 12px !important;
+}
+
+.os-settings .os-vork-quick-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.os-settings .os-effects-reset:disabled {
+  opacity: 0.42;
+  cursor: default;
+}
+
+/* ── 8. Tab 3: Keyboard Shortcuts — Tactile Keycaps & Filter Bar ── */
+.bm-shortcut-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.bm-shortcut-filter {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex: 1 1 200px;
+  max-width: 280px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--os-set-border);
+  background: var(--os-set-input-bg);
+  color: var(--ui-text-muted, var(--os-muted));
+}
+
+html[data-workspace-theme][data-theme] .bm-shortcut-filter input,
+.bm-shortcut-filter input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  min-height: 0 !important;
+  border: 0 !important;
+  padding: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  outline: none !important;
+  font-size: 12px;
+  color: var(--ui-text, var(--os-text));
+}
+
+.bm-shortcut-recorder {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 30px;
+  padding: 3px 7px;
+  border-radius: 8px;
+  border: 1px solid var(--os-set-border);
+  background: var(--os-set-card-soft);
+  cursor: pointer;
+  transition:
+    border-color 140ms var(--os-set-ease),
+    background-color 140ms var(--os-set-ease),
+    box-shadow 140ms var(--os-set-ease),
+    transform 110ms var(--os-set-ease);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .bm-shortcut-recorder:hover {
+    border-color: color-mix(in srgb, var(--os-accent, #137cef) 48%, var(--os-set-border));
+    background: color-mix(in srgb, var(--os-accent, #137cef) 6%, var(--os-set-card-raised));
+  }
+}
+
+.bm-shortcut-recorder:active {
+  transform: scale(0.97);
+}
+
+.bm-shortcut-recorder[data-recording="true"] {
+  border-color: var(--os-accent, #137cef);
+  background: color-mix(in srgb, var(--os-accent, #137cef) 11%, var(--os-set-card-raised));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--os-accent, #137cef) 18%, transparent);
+}
+
+.bm-shortcut-recorder .bm-kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 5.5px;
+  border: 1px solid var(--os-set-border-strong);
+  background: var(--os-set-card-raised);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.7),
+    0 1.5px 0 var(--os-set-border-strong);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ui-text, var(--os-text));
+}
+
+:root[data-theme="dark"] .bm-shortcut-recorder .bm-kbd {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.12),
+    0 1.5px 0 rgba(0, 0, 0, 0.55);
+}
+
+.bm-shortcut-prompt {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--os-accent, #137cef);
+  padding: 0 4px;
+}
+
+/* ── 9. Tab 4: MCP Connector — Aligned Form Grid & Tool Chips ── */
+.mcp-tool-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 2px;
+}
+
+.mcp-tool-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--os-set-border);
+  background: var(--os-set-card-soft);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 10.5px;
+  color: var(--ui-text-secondary, var(--os-text));
+}
+
+.mcp-cua-grid {
+  display: grid;
+  grid-template-columns: minmax(194px, 1.18fr) minmax(146px, 0.91fr) minmax(154px, 0.95fr);
+  gap: 10px;
+  align-items: end;
+}
+
+html[data-workspace-theme][data-theme] .mcp-cua-grid input,
+.mcp-cua-grid input {
+  min-height: 35px !important;
+  height: 35px;
+  padding: 6px 9px !important;
+  font-size: 11.5px !important;
+  border-radius: 8px !important;
+}
+
+.mcp-field-label {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 5px;
+  font-size: 11.5px;
+  font-weight: 530;
+  color: var(--ui-text-secondary, var(--os-text));
+  min-width: 0;
+}
+
+/* ── 10. Tab 6: Models & Inference + Link Card Icons & Status Meta ── */
+.os-settings-links button {
+  padding: 13px 15px;
+  gap: 12px;
+}
+
+.os-settings-links button > .os-settings-link-icon,
+.os-settings-links button > .os-category-icon {
+  flex: 0 0 32px !important;
+  width: 32px;
+  height: 32px;
+  border-radius: 8.5px;
+  display: grid;
+  place-items: center;
+  color: #ffffff;
+  box-shadow:
+    inset 0 1px 0.5px rgba(255, 255, 255, 0.38),
+    0 1px 3px rgba(15, 23, 42, 0.22);
+}
+
+.os-settings-links button .os-settings-link-icon.appearance {
+  background: linear-gradient(145deg, #ec4899 0%, #8b5cf6 52%, #3b82f6 100%);
+}
+.os-settings-links button .os-settings-link-icon.shortcuts {
+  background: linear-gradient(145deg, #64748b 0%, #334155 100%);
+}
+.os-settings-links button .os-settings-link-icon.connections {
+  background: linear-gradient(145deg, #10b981 0%, #047857 100%);
+}
+.os-settings-links button .os-settings-link-icon.tools {
+  background: linear-gradient(145deg, #f59e0b 0%, #d97706 100%);
+}
+.os-settings-links button .os-settings-link-icon.sources {
+  background: linear-gradient(145deg, #22c55e 0%, #15803d 100%);
+}
+.os-settings-links button .os-settings-link-icon.research {
+  background: linear-gradient(145deg, #06b6d4 0%, #0e7490 100%);
+}
+
+.os-settings-links button > .os-settings-link-meta,
+.os-settings-link-meta {
+  flex: 0 0 auto !important;
+  display: inline-flex;
+  align-items: center;
+  max-width: 248px;
+  padding: 2.5px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--os-set-border);
+  background: var(--os-set-card-soft);
+  color: var(--ui-text-secondary, var(--os-muted));
+  font-size: 11px;
+  font-weight: 540;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex-shrink: 0;
+}
+
+.os-settings-link-meta.is-ready {
+  color: #059669;
+  border-color: color-mix(in srgb, #10b981 32%, var(--os-set-border));
+  background: color-mix(in srgb, #10b981 10%, transparent);
+}
+
+:root[data-theme="dark"] .os-settings-link-meta.is-ready {
+  color: #34d399;
+}
+
+/* Make @siwc/react secondary recovery card compact inside Models & Inference */
+.os-settings-content .chatgpt-agent-controls.is-setup .siwc-recovery,
+.os-settings-content .chatgpt-agent-controls.is-setup [class*="siwc-recovery"] {
+  padding: 12px 15px !important;
+  border-radius: 12px !important;
+}
+
+/* ── 11. Tab 7: Tools & Permissions (`unified-agent-settings` + `AgentReaderTools` + `NativeToolConnections`) ── */
+.os-agent-settings .unified-agent-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 0 0 12px !important;
+}
+
+.os-agent-settings .unified-agent-settings > h3 {
+  margin: 14px 2px 2px !important;
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--ui-text-secondary, var(--os-muted));
+}
+
+.os-agent-settings .agent-sidebar-slot:empty,
+.unified-agent-settings > h3:has(+ .agent-sidebar-slot-writing-settings:empty) {
+  display: none !important;
+}
+
+.os-agent-settings .agent-sidebar-slot-companion-settings,
+.os-agent-settings .agent-sidebar-slot-tools {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.os-agent-settings .agent-companion-shared-settings {
+  border: 1px solid var(--os-set-border);
+  border-radius: 13px;
+  background: var(--os-set-card-bg);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.55), 0 1px 3px rgba(15, 23, 42, 0.04);
+}
+
+:root[data-theme="dark"] .os-agent-settings .agent-companion-shared-settings {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 4px 14px -6px rgba(0, 0, 0, 0.42);
+}
+
+.os-agent-settings .agent-companion-shared-settings-body,
+.os-agent-settings .writing-settings-body {
+  padding: 14px 16px !important;
+  border-radius: 13px !important;
+  border: 1px solid var(--os-set-border) !important;
+  background: var(--os-set-card-bg) !important;
+  gap: 12px !important;
+}
+
+.os-agent-settings .agent-companion-shared-settings .agent-companion-shared-settings-body {
+  border: 0 !important;
+  background: transparent !important;
+}
+
+.os-agent-settings .writing-settings-body > label:not(.writing-check):not(.betterme-agent-consent) {
+  display: flex !important;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  font-size: 13px;
+  font-weight: 550;
+  color: var(--ui-text, var(--os-text));
+}
+
+.os-agent-settings .writing-settings-body > label:not(.writing-check):not(.betterme-agent-consent) select {
+  width: auto !important;
+  min-width: 196px;
+  max-width: 260px;
+}
+
+.os-agent-settings .betterme-agent-consent {
+  font-size: 12.5px !important;
+  font-weight: 530;
+  color: var(--ui-text, var(--os-text));
+  padding-top: 11px !important;
+  border-top: 1px solid var(--os-set-divider) !important;
+}
+
+.os-agent-settings .betterme-agent-consent > span {
+  display: block;
+  font-size: 11.5px;
+  font-weight: 450;
+  line-height: 1.5;
+  margin-top: 4px !important;
+}
+
+/* AgentReaderTools — Clean Sequoia Card (fixes 58px 2-line select & 0px glued buttons!) */
+.agent-reader-tools {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 15px 16px !important;
+  border-radius: 13px !important;
+  border: 1px solid var(--os-set-border) !important;
+  background: var(--os-set-card-bg) !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.55), 0 1px 3px rgba(15, 23, 42, 0.04);
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
+:root[data-theme="dark"] .agent-reader-tools {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 4px 14px -6px rgba(0, 0, 0, 0.42);
+}
+
+.agent-reader-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.agent-reader-head-copy {
+  flex: 1 1 240px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.agent-reader-head-copy > strong {
+  font-size: 13.5px;
+  font-weight: 640;
+  color: var(--ui-text, var(--os-text));
+}
+
+.agent-reader-head-copy > p,
+.agent-reader-tools > p {
+  margin: 0 !important;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--ui-text-muted, var(--os-muted));
+}
+
+.agent-reader-select-row {
+  display: flex !important;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  margin: 0 !important;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--os-set-border);
+  background: var(--os-set-card-soft);
+  font-size: 12.5px;
+  font-weight: 560;
+  color: var(--ui-text, var(--os-text));
+}
+
+.agent-reader-select-row select {
+  display: inline-block !important;
+  width: auto !important;
+  min-width: 220px;
+  max-width: 100%;
+  margin: 0 !important;
+}
+
+.agent-reader-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.agent-reader-status {
+  margin: 0 !important;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  font-weight: 530;
+  color: var(--ui-text-secondary, var(--os-muted));
+}
+
+.agent-reader-status-dot {
+  width: 6.5px;
+  height: 6.5px;
+  border-radius: 50%;
+  background: #10b981;
+  flex-shrink: 0;
+}
+
+.agent-reader-status[data-tone="offline"] .agent-reader-status-dot {
+  background: #ef4444;
+}
+
+.agent-reader-status[data-tone="none"] .agent-reader-status-dot {
+  background: #f59e0b;
+}
+
+.agent-reader-actions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.agent-reader-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 29px;
+  padding: 0 11px;
+  border-radius: 7.5px;
+  border: 1px solid var(--os-set-border-strong);
+  background: var(--os-set-card-raised);
+  color: var(--ui-text, var(--os-text));
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 550;
+  cursor: pointer;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.5), 0 1px 2px rgba(15, 23, 42, 0.04);
+  transition:
+    background-color 140ms var(--os-set-ease),
+    border-color 140ms var(--os-set-ease),
+    transform 110ms var(--os-set-ease);
+}
+
+.agent-reader-btn.is-ghost {
+  background: transparent;
+  border-color: var(--os-set-border);
+  color: var(--ui-text-secondary, var(--os-muted));
+  box-shadow: none;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .agent-reader-btn:hover:not(:disabled) {
+    border-color: color-mix(in srgb, var(--os-accent, #137cef) 45%, var(--os-set-border-strong));
+    color: var(--ui-text, var(--os-text));
+  }
+}
+
+.agent-reader-btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.agent-reader-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* Custom Sequoia Disclosure (`本账号工具授权与状态`) */
+.agent-reader-disclosure {
+  border: 1px solid var(--os-set-border);
+  border-radius: 11px;
+  background: var(--os-set-card-soft);
+  overflow: hidden;
+}
+
+.agent-reader-disclosure > summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 13px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ui-text, var(--os-text));
+  cursor: pointer;
+  user-select: none;
+  transition: background-color 140ms var(--os-set-ease);
+}
+
+.agent-reader-disclosure > summary::-webkit-details-marker {
+  display: none;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .agent-reader-disclosure > summary:hover {
+    background: color-mix(in srgb, var(--ui-text, #0f172a) 4%, transparent);
+  }
+}
+
+.agent-reader-summary-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.agent-reader-summary-chevron {
+  color: var(--ui-text-muted, var(--os-muted));
+  transition: transform 170ms var(--os-set-ease);
+  flex-shrink: 0;
+}
+
+.agent-reader-disclosure[open] > summary .agent-reader-summary-chevron {
+  transform: rotate(90deg);
+}
+
+.agent-reader-summary-badge {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  background: color-mix(in srgb, var(--os-accent, #137cef) 11%, transparent);
+  color: var(--os-accent, #137cef);
+}
+
+.agent-reader-disclosure > .native-tool-connections {
+  padding: 12px 13px 13px;
+  border-top: 1px solid var(--os-set-divider);
+}
+
+/* NativeToolConnections — Brand Icons, Status Badges & Action Hierarchy */
+.native-tool-connections > p:first-child {
+  font-size: 11.5px;
+  color: var(--ui-text-muted, var(--os-muted));
+  line-height: 1.5;
+}
+
+.native-tool-connections > ul {
+  gap: 8px !important;
+}
+
+.native-tool-connections > ul > li {
+  gap: 7px !important;
+  padding: 11px 13px !important;
+  border-radius: 10.5px !important;
+  border: 1px solid var(--os-set-border) !important;
+  background: var(--os-set-card-raised) !important;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+}
+
+.native-tool-connections > ul > li[data-state="not_installed"] {
+  padding: 8px 13px !important;
+  background: transparent !important;
+  box-shadow: none;
+  opacity: 0.78;
+}
+
+.native-tool-heading {
+  align-items: center !important;
+  gap: 8px !important;
+}
+
+.native-tool-identity {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.native-tool-brand {
+  width: 24px;
+  height: 24px;
+  flex: 0 0 24px;
+  display: grid;
+  place-items: center;
+  border-radius: 6.5px;
+  border: 1px solid var(--os-set-border);
+  background: var(--os-set-card-soft);
+  color: var(--ui-text, var(--os-text));
+}
+
+.native-tool-heading strong {
+  font-size: 13px;
+  font-weight: 630;
+  color: var(--ui-text, var(--os-text));
+}
+
+.native-tool-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 10.5px !important;
+  font-weight: 600;
+  line-height: 1.4 !important;
+  border: 1px solid var(--os-set-border);
+  background: var(--os-set-card-soft);
+  color: var(--ui-text-muted, var(--os-muted)) !important;
+}
+
+.native-tool-badge[data-tone="ready"] {
+  color: #047857 !important;
+  background: rgba(16, 185, 129, 0.12);
+  border-color: rgba(16, 185, 129, 0.28);
+}
+
+:root[data-theme="dark"] .native-tool-badge[data-tone="ready"] {
+  color: #34d399 !important;
+}
+
+.native-tool-badge[data-tone="pending"] {
+  color: #b45309 !important;
+  background: rgba(245, 158, 11, 0.12);
+  border-color: rgba(245, 158, 11, 0.28);
+}
+
+:root[data-theme="dark"] .native-tool-badge[data-tone="pending"] {
+  color: #fbbf24 !important;
+}
+
+.native-tool-reason {
+  font-size: 11.5px;
+  color: var(--ui-text-muted, var(--os-muted));
+  line-height: 1.5 !important;
+}
+
+.native-tool-actions button {
+  min-height: 30px !important;
+  padding: 4px 11px !important;
+  border-radius: 7.5px !important;
+  font-size: 11.5px !important;
+  font-weight: 560;
+  background: var(--os-set-card-soft) !important;
+  border-color: var(--os-set-border-strong) !important;
+  transition:
+    background-color 140ms var(--os-set-ease),
+    border-color 140ms var(--os-set-ease),
+    color 140ms var(--os-set-ease),
+    transform 110ms var(--os-set-ease);
+}
+
+.native-tool-actions button:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.native-tool-actions button[data-tone="primary"] {
+  color: var(--os-accent, #137cef) !important;
+  background: color-mix(in srgb, var(--os-accent, #137cef) 11%, var(--os-set-card-raised)) !important;
+  border-color: color-mix(in srgb, var(--os-accent, #137cef) 32%, transparent) !important;
+  font-weight: 610;
+}
+
+.native-tool-actions button[data-tone="danger"] {
+  color: #dc2626 !important;
+  background: transparent !important;
+  border-color: color-mix(in srgb, #dc2626 28%, var(--os-set-border)) !important;
+}
+
+:root[data-theme="dark"] .native-tool-actions button[data-tone="danger"] {
+  color: #f87171 !important;
+}
+
+.native-tool-form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 8px;
+}
+
+.agent-reader-footnote {
+  font-size: 11px !important;
+  color: var(--ui-text-muted, var(--os-muted));
+  padding-top: 8px;
+  border-top: 1px solid var(--os-set-divider);
+}
+
+/* ── 12. Tab 8: Remote Sources & Tokens (`DesktopSourcesSettings`) ── */
+.sources-settings .sources-form-grid input,
+.sources-settings .sources-form-grid select {
+  min-height: 34px;
+  height: 34px;
+  box-sizing: border-box;
+  border-radius: 8px;
+  border: 1px solid var(--os-set-border-strong);
+  background-color: var(--os-set-input-bg) !important;
+  color: var(--ui-text, var(--os-text));
+  font-size: 12.5px;
+}
+
+.sources-settings .sources-empty-box {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px dashed var(--os-set-border-strong);
+  background: var(--os-set-card-soft);
+  color: var(--ui-text-muted, var(--os-muted));
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.sources-settings .sources-primary-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 13px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--os-accent, #137cef) 36%, transparent);
+  background: color-mix(in srgb, var(--os-accent, #137cef) 12%, var(--os-set-card-raised));
+  color: var(--os-accent, #137cef);
+  font-weight: 600;
+  font-size: 12px;
+  cursor: pointer;
+  transition: background-color 140ms var(--os-set-ease), opacity 140ms ease, transform 110ms var(--os-set-ease);
+}
+
+.sources-settings .sources-primary-btn:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+/* ── 13. Tab 10: Research & External Handoff Capability Matrix ── */
+.os-capability-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0 15px;
+  padding: 12px 0;
+}
+
+.os-capability-row + .os-capability-row {
+  border-top: 1px solid var(--os-set-divider);
+}
+
+.os-capability-left {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-width: 0;
+}
+
+.os-capability-icon {
+  width: 28px;
+  height: 28px;
+  flex: 0 0 28px;
+  display: grid;
+  place-items: center;
+  border-radius: 7.5px;
+  background: var(--os-set-card-soft);
+  border: 1px solid var(--os-set-border);
+  color: var(--os-accent, #137cef);
+}
+
+.os-capability-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 1.5px;
+  min-width: 0;
+}
+
+.os-capability-copy strong {
+  font-size: 13px;
+  font-weight: 570;
+  color: var(--ui-text, var(--os-text));
+}
+
+.os-capability-copy small {
+  font-size: 11px;
+  color: var(--ui-text-muted, var(--os-muted));
+}
+
+.os-capability-pill {
+  flex-shrink: 0;
+  padding: 2.5px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 590;
+  border: 1px solid var(--os-set-border);
+  background: var(--os-set-card-soft);
+  color: var(--ui-text-secondary, var(--os-muted));
+}
+
+.os-capability-pill[data-tone="active"] {
+  color: #047857;
+  background: rgba(16, 185, 129, 0.11);
+  border-color: rgba(16, 185, 129, 0.26);
+}
+
+:root[data-theme="dark"] .os-capability-pill[data-tone="active"] {
+  color: #34d399;
+}
+
+.os-capability-pill[data-tone="review"] {
+  color: var(--os-accent, #137cef);
+  background: color-mix(in srgb, var(--os-accent, #137cef) 10%, transparent);
+  border-color: color-mix(in srgb, var(--os-accent, #137cef) 26%, transparent);
+}
+
+/* ── 14. Narrow Container & Reduced Motion Overrides ── */
+@container desktop-content (max-width: 560px) {
+  .os-settings .os-vork-scene-grid,
+  .mcp-cua-grid {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+  .agent-reader-select-row select,
+  .os-agent-settings .writing-settings-body > label:not(.writing-check):not(.betterme-agent-consent) select {
+    width: 100% !important;
+    min-width: 0;
+  }
+  .os-capability-row {
+    flex-wrap: wrap;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .os-settings *,
+  .os-settings *::before,
+  .os-settings *::after {
+    transition-duration: 0.01ms !important;
+  }
+}

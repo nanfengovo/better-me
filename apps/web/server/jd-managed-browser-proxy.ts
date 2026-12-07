@@ -8,9 +8,10 @@ import path from "node:path";
 const exec = promisify(execFile);
 const PROXY = "http://127.0.0.1:17891";
 const CONFIG_SHA = "ab39c59d8efe8669239223e227225fed3481c006172ec27762f1106e9704caac";
+const DEFAULT_PROXY_BIN = "mihomo-windows-amd64-compatible.exe";
 // Derived from the sole executable in the official v1.19.32 archive whose pinned
 // SHA256 is 974a4d7ad69aed27aa2e8f91d61113573c14dadb14562c63e58effabf59816f0.
-const EXE_SHA = "04f8d7fc2b314771e1ecbf15951d59f0e1cb7914503c88cfb6972ff6a824e314";
+const DEFAULT_EXE_SHA = "04f8d7fc2b314771e1ecbf15951d59f0e1cb7914503c88cfb6972ff6a824e314";
 const sha = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 const samePath = (first: string, second: string) => path.win32.resolve(first).toLowerCase() === path.win32.resolve(second).toLowerCase();
 const object = (value: unknown): Record<string, unknown> | undefined => value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
@@ -39,7 +40,12 @@ export function createManagedDomesticBrowserProxyVerifier(options: ManagedProxyV
   const suppliedRoot = options.rootDirectory ?? path.join(import.meta.dirname, "../../..");
   const root = /^[A-Za-z]:[\\/]|^\\\\/.test(suppliedRoot) ? path.win32.resolve(suppliedRoot) : path.resolve(suppliedRoot);
   const directory = path.join(root, "data/domestic-route");
-  const executable = path.join(directory, "mihomo-windows-amd64-compatible.exe");
+  const configuredExe = process.env.BETTERME_MANAGED_PROXY_BIN?.trim() || DEFAULT_PROXY_BIN;
+  const configuredExeSha = (process.env.BETTERME_MANAGED_PROXY_SHA256?.trim() || DEFAULT_EXE_SHA).toLowerCase();
+  const isCustomProxyBinary = Boolean(
+    process.env.BETTERME_MANAGED_PROXY_BIN?.trim() || process.env.BETTERME_MANAGED_PROXY_SHA256?.trim(),
+  );
+  const executable = path.isAbsolute(configuredExe) ? configuredExe : path.join(directory, configuredExe);
   const configuration = path.join(directory, "config.yaml");
   const processFile = path.join(directory, "process.json");
   const manifestDirectory = path.join(directory, "candidates");
@@ -59,7 +65,9 @@ export function createManagedDomesticBrowserProxyVerifier(options: ManagedProxyV
   };
   const readEvidence = options.readEvidence ?? (async (): Promise<ManagedProxyEvidence> => {
     const before = await fileIdentity(executable);
-    if (before.size !== 61_276_672) throw new Error("invalid executable");
+    if (isCustomProxyBinary ? (before.size < 1 || before.size > 256 * 1024 * 1024) : before.size !== 61_276_672) {
+      throw new Error("invalid executable");
+    }
     if (executableCache?.identity !== before.identity) {
       const hash = createHash("sha256");
       for await (const chunk of createReadStream(executable)) hash.update(chunk as Buffer);
@@ -110,9 +118,10 @@ export function createManagedDomesticBrowserProxyVerifier(options: ManagedProxyV
   return async function verify(proxyUrl: string | undefined): Promise<boolean> {
     if (proxyUrl !== PROXY || (!options.readMachine && process.platform !== "win32")) return false;
     try {
+      if (!/^[a-f0-9]{64}$/.test(configuredExeSha)) return false;
       const before = await readEvidence();
       const state = object(before.state), manifest = object(before.manifest);
-      if (!state || !manifest || sha(before.config) !== CONFIG_SHA || before.executableSha256 !== EXE_SHA) return false;
+      if (!state || !manifest || sha(before.config) !== CONFIG_SHA || before.executableSha256 !== configuredExeSha) return false;
       // The pinned bytes include the complete existing allow rules, final
       // MATCH,REJECT, loopback-only binding, disabled TUN/controller, and DNS.
       // Any extra bypass, domain, port, rule provider or changed setting fails.
@@ -139,7 +148,7 @@ export function createManagedDomesticBrowserProxyVerifier(options: ManagedProxyV
         || manifestCreated > created || activated < started) return false;
       const after = await readEvidence();
       return before.identity === after.identity && sha(after.config) === CONFIG_SHA
-        && after.executableSha256 === EXE_SHA && JSON.stringify(before.state) === JSON.stringify(after.state)
+        && after.executableSha256 === configuredExeSha && JSON.stringify(before.state) === JSON.stringify(after.state)
         && JSON.stringify(before.manifest) === JSON.stringify(after.manifest);
     } catch { return false; }
   };

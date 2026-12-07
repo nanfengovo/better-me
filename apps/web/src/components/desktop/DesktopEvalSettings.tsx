@@ -10,7 +10,7 @@ import {
   type EvalTargetSpec,
 } from "@better-me/agent-contracts";
 import { formatUsdCost, LlmConfigSchema, type LlmConfig } from "@better-me/core";
-import { GitCompareArrows, Play, RefreshCw, ShieldCheck, Trash2 } from "lucide-react";
+import { GitCompareArrows, Play, RefreshCw, Trash2 } from "lucide-react";
 import { Button, SelectMenu, StatusPill } from "../../design-system";
 import { privateStorage } from "../../lib/identity";
 import { upgradeGeminiDefault } from "../../lib/llm-config";
@@ -303,19 +303,11 @@ export function DesktopEvalSettings({
 
   return (
     <div className="eval-panel">
-      <p className="os-setting-intro">
-        {t(
-          "使用合成材料运行 BetterMe 生产校验器与多轮任务内核。支持离线 Meta-Eval、API / Ollama、已登录 ChatGPT 账号及本机 CLI 的回归对比。",
-          "Run BetterMe production validators and multi-turn tasks on synthetic inputs. Compare offline Meta-Eval, API/Ollama, signed-in ChatGPT accounts, and local CLI runs.",
-        )}
-      </p>
-
       {/* Hero quick meta-eval bar */}
       <div className="os-settings-card eval-hero-card">
         <div className="eval-hero-top">
           <div className="eval-hero-badges">
             <StatusPill tone="accent">
-              <ShieldCheck size={12} aria-hidden="true" />
               {t(`${caseCount} 道领域基准题`, `${caseCount} domain cases`)}
             </StatusPill>
             <StatusPill tone="neutral">{t(`${suiteCount} 大核心套件`, `${suiteCount} core suites`)}</StatusPill>
@@ -344,12 +336,11 @@ export function DesktopEvalSettings({
             </Button>
           </div>
         </div>
-        <p className="eval-subnote">
-          {t(
-            "CLI 同样可用：pnpm eval:meta（离线自检）、pnpm eval:run --target ollama:gemma4:e2b-it-qat、pnpm eval:diff <runA> <runB>。",
-            "CLI also available: pnpm eval:meta, pnpm eval:run --target ollama:gemma4:e2b-it-qat, pnpm eval:diff <runA> <runB>.",
-          )}
-        </p>
+        <div className="mcp-tool-chips" aria-label={t("评测 CLI 命令", "Eval CLI commands")}>
+          <code className="mcp-tool-chip">pnpm eval:meta</code>
+          <code className="mcp-tool-chip">pnpm eval:run --target ollama:&lt;model&gt;</code>
+          <code className="mcp-tool-chip">pnpm eval:diff &lt;runA&gt; &lt;runB&gt;</code>
+        </div>
       </div>
 
       {statusMessage && (
@@ -447,7 +438,11 @@ export function DesktopEvalSettings({
                     />
                     <span className="eval-target-meta">
                       <span className="eval-target-title">
-                        {item.label}
+                        {item.kind === "chatgpt"
+                          ? item.label
+                              .replace(/\s*·\s*[0-9a-f]{5,}\b/gi, "")
+                              .replace(/\s*·\s*prof-[\w-]+/gi, "")
+                          : item.label}
                         <StatusPill tone={item.ready ? "accent" : "warn"}>
                           {item.ready ? t("就绪", "Ready") : t("未就绪", "Unavailable")}
                         </StatusPill>

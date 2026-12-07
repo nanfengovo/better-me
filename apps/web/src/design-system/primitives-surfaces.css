@@ -1,0 +1,210 @@
+@media screen {
+/* ── 4. Compact Notice / Import Source Bar ── */
+.bm-notice-bar {
+  border-radius: var(--bm-radius-card); background: var(--ui-surface); color: var(--ui-text-secondary); box-shadow: var(--bm-highlight-top), 0 1px 2px rgba(15, 23, 42, 0.04), 0 0 0 1px var(--ui-border); padding: 7px 12px; font-size: 12px; transition: box-shadow var(--bm-dur-hover) var(--bm-ease-out);}
+@media (hover: hover) and (pointer: fine) {
+  .bm-notice-bar:hover {
+  box-shadow: var(--bm-highlight-top), 0 2px 6px rgba(15, 23, 42, 0.06), 0 0 0 1px var(--ui-border-strong);}}
+.bm-notice-bar > summary {
+  display: flex; align-items: center; gap: 8px; list-style: none; cursor: pointer; font-weight: 550; color: var(--ui-text); font-variant-numeric: tabular-nums;}
+.bm-notice-bar > summary::-webkit-details-marker {
+  display: none;}
+.bm-notice-dot {
+  width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; background: var(--ui-warning); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ui-warning) 18%, transparent);}
+.bm-notice-dot[data-tone="clean"] {
+  background: var(--ui-accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ui-accent) 16%, transparent);}
+.bm-notice-chevron {
+  margin-left: auto; color: var(--ui-text-muted); transition: transform var(--bm-dur-hover) var(--bm-ease-out);}
+.bm-notice-bar[open] > summary .bm-notice-chevron {
+  transform: rotate(180deg);}
+.bm-notice-body {
+  margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--ui-border); display: flex; flex-direction: column; gap: 10px;}
+.bm-notice-action-strip {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 10px; border-radius: var(--bm-radius-control); background: color-mix(in srgb, var(--ui-accent) 7%, var(--ui-surface)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ui-accent) 18%, transparent); color: var(--ui-text);}
+.bm-notice-pre {
+  margin-top: 6px; max-height: 192px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; border-radius: var(--bm-radius-control); padding: 10px 12px; font-size: 11.5px; line-height: 1.65; background: var(--ui-surface-soft); box-shadow: inset 0 0 0 1px var(--ui-border); color: var(--ui-text);}
+.bm-notice-pre[data-tone="warn"] {
+  background: color-mix(in srgb, var(--ui-warning) 7%, var(--ui-surface)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ui-warning) 24%, transparent);}
+/* ── 5. Resume Studio Workbench Harmonization (Phase 2 & 9) ── */
+html .os-desktop[data-studio="true"] .studio-document-bar {
+  min-height: 46px; padding: 8px 14px; gap: 10px;}
+html .os-desktop[data-studio="true"] .document-actions {
+  gap: 5px; align-items: center;}
+/* Unify IssuesPanel trigger into 28px Status Pill aesthetic */
+html .os-desktop[data-studio="true"] .studio-issues-popover .issues-summary > button {
+  height: 28px; min-height: 28px; padding: 0 9px; border: 0; border-radius: 999px; background: color-mix(in srgb, var(--ui-warning) 11%, var(--ui-surface)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ui-warning) 26%, transparent); color: var(--ui-warning); font-size: 11.5px; font-weight: 560; font-variant-numeric: tabular-nums; transition: background-color var(--bm-dur-hover) var(--bm-ease-out), transform var(--bm-dur-press) var(--bm-ease-out);}
+@media (hover: hover) and (pointer: fine) {
+  html .os-desktop[data-studio="true"] .studio-issues-popover .issues-summary > button:hover {
+  background: color-mix(in srgb, var(--ui-warning) 17%, var(--ui-surface));}}
+html .os-desktop[data-studio="true"] .studio-issues-popover .issues-summary > button:active:not(:disabled) {
+  transform: scale(0.97);}
+/* Primary Split Button for Export (Sole Primary Anchor on Resume Studio) */
+html .os-desktop[data-studio="true"] .preview-export-split {
+  display: inline-flex; align-items: stretch; border-radius: var(--bm-radius-pill, 9999px); overflow: hidden; box-shadow: var(--bm-shadow-primary); transition: box-shadow var(--bm-dur-hover) var(--bm-ease-out), transform var(--bm-dur-press) var(--bm-ease-out);}
+@media (hover: hover) and (pointer: fine) {
+  html .os-desktop[data-studio="true"] .preview-export-split:hover {
+  box-shadow: var(--bm-shadow-primary-hover);}}
+html .os-desktop[data-studio="true"] .preview-export-primary, html .os-desktop[data-studio="true"] .preview-export-toggle {
+  border: 0; border-radius: 0; height: 28px; min-height: 28px; color: var(--ui-on-action); background: linear-gradient(180deg, color-mix(in srgb, var(--ui-action) 90%, #ffffff) 0%, var(--ui-action) 100%); box-shadow: var(--bm-highlight-primary); transition: background var(--bm-dur-hover) var(--bm-ease-out);}
+html .os-desktop[data-studio="true"] .preview-export-primary {
+  padding: 0 11px; font-size: 12px; font-weight: 600;}
+html .os-desktop[data-studio="true"] .preview-export-toggle {
+  width: 28px; border-left: 1px solid rgba(255, 255, 255, 0.22);}
+@media (hover: hover) and (pointer: fine) {
+  html .os-desktop[data-studio="true"] .preview-export-primary:hover:not(:disabled), html .os-desktop[data-studio="true"] .preview-export-toggle:hover:not(:disabled) {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--ui-action-hover) 92%, #ffffff) 0%, var(--ui-action-hover) 100%);}}
+/* Preview bottom controls: crisp tactile pills (excluding .bm-segmented-item so .bm-segmented-thumb renders cleanly) */
+html .os-desktop[data-studio="true"] .preview-bottom .preview-display-controls button:not(.bm-segmented-item) {
+  height: 24px; min-height: 24px; padding: 0 7px; border: 0; border-radius: var(--bm-radius-pill); background: transparent; color: var(--ui-text-secondary); font-size: 10.5px; font-weight: 520; font-variant-numeric: tabular-nums; transition: background-color var(--bm-dur-hover) var(--bm-ease-out), color var(--bm-dur-hover) var(--bm-ease-out), box-shadow var(--bm-dur-hover) var(--bm-ease-out), transform var(--bm-dur-press) var(--bm-ease-out);}
+@media (hover: hover) and (pointer: fine) {
+  html .os-desktop[data-studio="true"] .preview-bottom .preview-display-controls button:not(.bm-segmented-item):hover:not(:disabled) {
+  color: var(--ui-text); background: color-mix(in srgb, var(--ui-text) 6%, transparent);}}
+html .os-desktop[data-studio="true"] .preview-bottom .preview-display-controls button:not(.bm-segmented-item)[aria-pressed="true"] {
+  color: var(--ui-accent); background: color-mix(in srgb, var(--ui-accent) 11%, var(--ui-surface)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ui-accent) 26%, transparent); font-weight: 550;}
+html .os-desktop[data-studio="true"] .preview-bottom .preview-display-controls button:not(.bm-segmented-item):active:not(:disabled) {
+  transform: scale(0.97);}
+/* Focus-Reveal Formatting Toolbar & Auto-Grow Compact Claim Layout */
+html .os-desktop[data-studio="true"] .fact-editor [data-editor-anchor^="claim:"] {
+  padding: 10px 0; gap: 6px;}
+html .os-desktop[data-studio="true"] .fact-editor [data-editor-anchor^="claim:"] > :not([hidden]) ~ :not([hidden]) {
+  margin-top: 6px;}
+html .os-desktop[data-studio="true"] .formatted-field {
+  border-radius: var(--bm-radius-card); border-color: var(--ui-border); box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03); transition: border-color var(--bm-dur-hover) var(--bm-ease-out), box-shadow var(--bm-dur-hover) var(--bm-ease-out);}
+html .os-desktop[data-studio="true"] .formatted-field textarea {
+  min-height: 36px; padding: 8px 11px; font-size: 13px; line-height: 1.55; resize: none; overflow: hidden; field-sizing: content;}
+html .os-desktop[data-studio="true"] .formatted-field:focus-within {
+  border-color: color-mix(in srgb, var(--ui-accent) 55%, var(--ui-border)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ui-accent) 10%, transparent);}
+html .os-desktop[data-studio="true"] .formatted-field:focus-within .text-format-toolbar {
+  display: flex; block-size: auto; padding-top: 4px; padding-bottom: 4px; border-bottom-width: 1px; opacity: 1;}
+html .os-desktop[data-studio="true"] .formatted-field .format-selection-hint {
+  display: none;}
+/* Compact target job selector in ResumeReplacementEditor */
+.rr-job-field {
+  display: flex; flex-direction: column; gap: 5px;}
+.rr-field-label {
+  font-size: 11px; font-weight: 550; color: var(--ui-text-secondary);}
+/* ── 12. Calm Craft App Shell Skeleton (PageHeader / FilterBar / EmptyState) ── */
+.bm-page-header {
+  display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 14px 20px; padding-bottom: 16px; margin-bottom: 18px; border-bottom: 1px solid var(--ui-border);}
+.bm-page-header[data-compact="true"] {
+  align-items: center; gap: 10px 14px; padding: 12px 16px; margin-bottom: 0;}
+.bm-page-header-main {
+  display: flex; align-items: flex-start; gap: 12px; min-width: 0; flex: 1 1 260px;}
+.bm-page-header[data-compact="true"] .bm-page-header-main {
+  align-items: center; gap: 10px;}
+.bm-page-header-icon {
+  display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; border-radius: 10px; background: color-mix(in srgb, var(--ui-accent) 11%, var(--ui-surface)); color: var(--ui-accent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ui-accent) 18%, transparent); flex-shrink: 0;}
+.bm-page-header[data-compact="true"] .bm-page-header-icon {
+  width: 28px; height: 28px; border-radius: 8px;}
+.bm-page-header-copy {
+  min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 3px;}
+.bm-page-header-eyebrow {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 10.5px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--ui-text-muted);}
+.bm-page-header-title-row {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; min-width: 0;}
+.bm-page-header-title {
+  margin: 0; font-family: var(--bm-font-ui, var(--font-sans)); font-size: var(--bm-text-page, 20px); font-weight: 650; line-height: var(--bm-leading-tight, 1.3); letter-spacing: -0.02em; color: var(--ui-text);}
+.bm-page-header[data-compact="true"] .bm-page-header-title {
+  font-family: var(--bm-font-ui, var(--font-sans)); font-size: 15px; font-weight: 620; letter-spacing: -0.015em;}
+.bm-page-header-meta {
+  display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; font-variant-numeric: tabular-nums;}
+.bm-page-header-desc {
+  margin: 2px 0 0; max-width: 680px; font-size: var(--bm-text-caption, 12px); line-height: 1.5; color: var(--ui-text-secondary);}
+.bm-page-header[data-compact="true"] .bm-page-header-desc {
+  margin: 0; font-size: 11.5px; color: var(--ui-text-muted);}
+.bm-page-header-actions {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px; flex-shrink: 0;}
+.bm-empty-state {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; gap: 10px; min-height: 240px; padding: 32px 24px; border-radius: var(--bm-radius-panel); background: var(--ui-surface); border: 1px dashed var(--ui-border-strong, var(--ui-border)); color: var(--ui-text);}
+.bm-empty-state[data-align="start"] {
+  align-items: flex-start; text-align: left;}
+.bm-empty-state[data-compact="true"] {
+  min-height: 0; padding: 18px 18px; gap: 8px; border-radius: var(--bm-radius-card);}
+.bm-empty-icon {
+  display: inline-flex; align-items: center; justify-content: center; width: 48px; height: 48px; border-radius: 14px; background: color-mix(in srgb, var(--ui-accent) 10%, var(--ui-surface-soft)); color: var(--ui-accent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ui-accent) 16%, transparent); margin-bottom: 4px;}
+.bm-empty-state[data-compact="true"] .bm-empty-icon {
+  width: 34px; height: 34px; border-radius: 10px; margin-bottom: 0;}
+.bm-empty-title {
+  margin: 0; font-family: var(--bm-font-ui, var(--font-sans)); font-size: 16px; font-weight: 620; line-height: 1.35; letter-spacing: -0.015em; color: var(--ui-text);}
+.bm-empty-state[data-compact="true"] .bm-empty-title {
+  font-family: var(--bm-font-ui, var(--font-sans)); font-size: 14px;}
+.bm-empty-desc {
+  margin: 0; max-width: 480px; font-size: var(--bm-text-caption, 12px); line-height: 1.6; color: var(--ui-text-secondary);}
+.bm-empty-state[data-compact="true"] .bm-empty-desc {
+  font-size: 11.5px; line-height: 1.55;}
+.bm-empty-actions {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 6px;}
+.bm-empty-actions :is(.bm-btn, button) {
+  height: var(--bm-ctrl-lg, 36px); min-height: var(--bm-ctrl-lg, 36px); border-radius: var(--bm-radius-pill, 9999px);}
+/* ── 12. Global Cross-Workspace Normalization (Typography · Buttons · Inputs · Spacing) ──
+     Screen-only; strictly excludes .a4-sheet, .resume-document, and .template-mini paper. */
+html[data-theme] .resource-workspace {
+  padding: var(--bm-space-page-top, 16px) var(--bm-space-page-x, 24px) var(--bm-space-page-bottom, 48px); background: var(--ui-canvas); color: var(--ui-text);}
+html[data-theme] .resource-workspace .resource-tabs {
+  display: inline-flex; flex-wrap: wrap; align-items: center; gap: 2px; margin: 0; padding: 3px; border-radius: 9px; background: var(--ui-surface-soft); border: 1px solid var(--ui-border);}
+html[data-theme] .resource-workspace .resource-tabs button {
+  height: 28px; min-height: 28px; padding: 0 11px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--ui-text-secondary); font-size: 12px; font-weight: 520; transition: background-color var(--bm-dur-hover) var(--bm-ease-out), color var(--bm-dur-hover) var(--bm-ease-out), transform var(--bm-dur-press) var(--bm-ease-out);}
+@media (hover: hover) and (pointer: fine) {
+  html[data-theme] .resource-workspace .resource-tabs button:hover:not([aria-pressed="true"]) {
+  color: var(--ui-text);}}
+html[data-theme] .resource-workspace .resource-tabs button:active:not(:disabled) {
+  transform: scale(0.97);}
+html[data-theme] .resource-workspace .resource-tabs button[aria-pressed="true"] {
+  background: var(--ui-surface); border-color: color-mix(in srgb, var(--ui-border) 80%, transparent); color: var(--ui-accent); font-weight: 600; box-shadow: var(--bm-shadow-segmented);}
+html[data-theme="dark"] .resource-workspace .resource-tabs button[aria-pressed="true"] {
+  background: var(--bm-nav-pill-active-bg, #1b3f65); border-color: rgba(125, 211, 252, 0.28); color: #f8fafc; box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 2px 6px rgba(4, 8, 18, 0.36);}
+html[data-theme] .resource-workspace .resource-grid {
+  gap: var(--bm-space-section, 16px);}
+html[data-theme] .resource-workspace .resource-card {
+  padding: var(--bm-space-card, 18px 20px); border-radius: var(--bm-radius-panel, 14px); box-shadow: var(--bm-shadow-card);}
+html[data-theme] .resource-workspace .resource-card > span {
+  font-size: var(--bm-text-micro, 11px); font-weight: 600; letter-spacing: 0.04em; color: var(--ui-accent);}
+html[data-theme] .resource-workspace .resource-card h2 {
+  margin: 6px 0 8px; font-size: var(--bm-text-section, 15px); font-weight: 620; line-height: 1.35; color: var(--ui-text);}
+html[data-theme] .resource-workspace .resource-card p {
+  font-size: var(--bm-text-body, 13.5px); line-height: var(--bm-leading-body, 1.55); color: var(--ui-text-secondary);}
+html[data-theme] .resource-workspace .resource-card details {
+  margin: 10px 0 12px; font-size: var(--bm-text-caption, 12px); color: var(--ui-text-muted);}
+html[data-theme] .resource-workspace .resource-card details summary {
+  cursor: pointer; font-weight: 520; color: var(--ui-text-secondary);}
+html[data-theme] .resource-workspace .resource-card a {
+  font-size: var(--bm-text-caption, 12px); font-weight: 560; color: var(--ui-accent);}
+/* Unified System Settings typography & spacing */
+html[data-theme] .os-settings-content {
+  padding: 20px var(--bm-space-page-x, 24px) var(--bm-space-page-bottom, 48px);}
+html[data-theme] .os-settings-content h1 {
+  font-family: var(--bm-font-ui, var(--font-sans)); font-size: var(--bm-text-page, 20px); font-weight: 650; letter-spacing: -0.02em; line-height: var(--bm-leading-tight, 1.3);}
+html[data-theme] .os-settings-content h2 {
+  font-size: var(--bm-text-caption, 12px); font-weight: 600; color: var(--ui-text-secondary); letter-spacing: 0.01em;}
+html[data-theme] .os-settings-card {
+  border-radius: var(--bm-radius-panel, 14px); box-shadow: var(--bm-shadow-card);}
+/* Unified Legacy Primary CTAs -> Calm Craft Primary Spec */
+html[data-theme] :is(.studio-button.primary, .career-coach .coach-primary, .career-studio .cs-primary, .training-kit .training-primary, .advisor-card .advisor-primary, .network-button.is-primary, .confirmation-actions .confirm) {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: var(--bm-btn-h-md, 36px); padding: 0 14px; border: 0; border-radius: var(--bm-radius-control, 8px); font-family: var(--bm-font-ui, var(--font-sans)); font-size: var(--bm-text-control, 13px); font-weight: 560; line-height: 1; color: var(--ui-on-action); background: linear-gradient(180deg, color-mix(in srgb, var(--ui-action) 90%, #ffffff) 0%, var(--ui-action) 100%); box-shadow: var(--bm-highlight-primary), var(--bm-shadow-primary); transition: background-color var(--bm-dur-hover) var(--bm-ease-out), box-shadow var(--bm-dur-hover) var(--bm-ease-out), transform var(--bm-dur-press) var(--bm-ease-out), opacity var(--bm-dur-hover) var(--bm-ease-out);}
+@media (hover: hover) and (pointer: fine) {
+  html[data-theme] :is(.studio-button.primary, .career-coach .coach-primary, .career-studio .cs-primary, .training-kit .training-primary, .advisor-card .advisor-primary, .network-button.is-primary, .confirmation-actions .confirm):hover:not(:disabled) {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--ui-action-hover) 92%, #ffffff) 0%, var(--ui-action-hover) 100%); box-shadow: var(--bm-highlight-primary), var(--bm-shadow-primary-hover);}}
+html[data-theme] :is(.studio-button.primary, .career-coach .coach-primary, .career-studio .cs-primary, .training-kit .training-primary, .advisor-card .advisor-primary, .network-button.is-primary, .confirmation-actions .confirm):active:not(:disabled) {
+  transform: scale(0.97);}
+/* Unified Legacy Secondary Buttons -> Calm Craft Secondary Spec */
+html[data-theme] :is(.studio-button:not(.primary):not(.subtle):not(.icon-button), .career-coach .coach-header-actions button, .career-studio .cs-setup button:not(.cs-primary), .training-kit button:not(.training-primary), .agent-base-controls > button, .workspace-notice button) {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: var(--bm-btn-h-sm, 32px); padding: 0 12px; border: 1px solid var(--ui-border); border-radius: var(--bm-radius-control, 8px); background: var(--ui-surface); color: var(--ui-text); font-family: var(--bm-font-ui, var(--font-sans)); font-size: 12.5px; font-weight: 520; line-height: 1; box-shadow: var(--bm-highlight-top), 0 1px 2px rgba(15, 23, 42, 0.04); transition: background-color var(--bm-dur-hover) var(--bm-ease-out), border-color var(--bm-dur-hover) var(--bm-ease-out), color var(--bm-dur-hover) var(--bm-ease-out), transform var(--bm-dur-press) var(--bm-ease-out);}
+@media (hover: hover) and (pointer: fine) {
+  html[data-theme] :is(.studio-button:not(.primary):not(.subtle):not(.icon-button), .career-coach .coach-header-actions button, .career-studio .cs-setup button:not(.cs-primary), .training-kit button:not(.training-primary), .agent-base-controls > button, .workspace-notice button):hover:not(:disabled) {
+  background: var(--ui-surface-raised); border-color: var(--ui-border-strong);}}
+html[data-theme] :is(.studio-button:not(.primary):not(.subtle):not(.icon-button), .career-coach .coach-header-actions button, .career-studio .cs-setup button:not(.cs-primary), .training-kit button:not(.training-primary), .agent-base-controls > button, .workspace-notice button):active:not(:disabled) {
+  transform: scale(0.97);}
+/* Unified Card Radii & Elevation Across All Workspaces */
+html[data-theme] :is(.career-coach .coach-compose, .career-coach .coach-result, .career-coach .coach-setup, .career-coach .coach-agent-bar, .career-studio .cs-step-card, .advisor-handoff-panel .advisor-card, .training-kit, .opportunity-workspace .opportunity-stats > div) {
+  border-radius: var(--bm-radius-panel, 14px); box-shadow: var(--bm-shadow-card);}
+/* Calm floating Agent launcher */
+html .agent-sidebar-launcher {
+  border: 0; background: var(--bm-glass-bg); -webkit-backdrop-filter: blur(20px) saturate(1.4); backdrop-filter: blur(20px) saturate(1.4); box-shadow: var(--bm-highlight-top), var(--bm-shadow-float);}
+/* Comprehension-Preserving Reduced-Motion Layer:
+     Suppresses spatial transforms & infinite loops while keeping 150ms opacity/color state transitions. */
+html:is([data-reduce-motion="true"], [data-reduced-motion="true"]) :is(.bm-border-beam::after, .bm-cmd-backdrop, .bm-cmd-dialog, .bm-select-popover, .bm-split-menu), [data-reduce-motion="true"] .bm-border-beam::after, .bm-border-beam[data-reduce-motion="true"]::after {
+  animation: none !important;}
+html:is([data-reduce-motion="true"], [data-reduced-motion="true"]) :is(.bm-segmented-thumb, .bm-split-chevron), html:is([data-reduce-motion="true"], [data-reduced-motion="true"]) .os-desktop[data-studio="true"] .formatted-field .text-format-toolbar {
+  transition: none !important;}
+@media (prefers-reduced-motion: reduce) { .bm-inline-bubble { animation: none !important; } }
+}

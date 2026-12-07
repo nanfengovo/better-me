@@ -17,7 +17,7 @@ import {
 type McpClientKind = "claude" | "cursor" | "antigravity";
 
 const LLM_CONFIG_KEY = "better-me:llm-config";
-const DEFAULT_CUA_BINARY_PATH = "/Users/feng/.local/bin/cua-driver";
+const DEFAULT_CUA_BINARY_PATH = "cua-driver";
 const DEFAULT_CUA_GEMINI_MODEL = "gemini-2.5-pro";
 
 function readSavedGeminiKey(): string {
@@ -229,25 +229,24 @@ export function DesktopMcpSettings({ client: cuaClient = defaultCuaClient }: { c
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-      <p className="os-setting-intro">
-        {t(
-          "通过本地 stdio MCP 协议，将你的 BetterMe 事实库（FactBase）与机会库安全开放给 Claude Desktop、Cursor 或 Antigravity 调用。",
-          "Expose your verified BetterMe FactBase and Opportunity Library locally over stdio MCP to Claude Desktop, Cursor, or Antigravity.",
-        )}
-      </p>
-
-      <div className="os-settings-card" style={{ padding: "11px 14px", display: "flex", flexDirection: "column", gap: 6 }}>
+      <div className="os-settings-card" style={{ padding: "13px 16px", display: "flex", flexDirection: "column", gap: 8 }}>
         <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
           <StatusPill tone="accent">{t("默认脱敏邮箱与电话", "Contact PII redacted by default")}</StatusPill>
           <StatusPill tone="neutral">{t("未核实指标自动过滤", "Unverified metrics withheld")}</StatusPill>
           <StatusPill tone="neutral">{t("绝不覆写主档 / 绝不自动投递", "Read-only master · No auto-apply")}</StatusPill>
         </div>
-        <small style={{ color: "var(--os-muted)", fontSize: 11.5, lineHeight: 1.5 }}>
-          {t(
-            "内置 6 项工具：get_fact_base_summary、list_verified_claims、list_opportunities、check_rewrite_grounding（_novel_numbers 防编造守卫）、score_resume_against_jd、save_tailored_draft（仅写隔离草稿目录）。",
-            "Exposes 6 tools: get_fact_base_summary, list_verified_claims, list_opportunities, check_rewrite_grounding (_novel_numbers guard), score_resume_against_jd, and isolated save_tailored_draft.",
-          )}
-        </small>
+        <div className="mcp-tool-chips" aria-label={t("内置 MCP 工具列表", "Built-in MCP tools")}>
+          {[
+            "get_fact_base_summary",
+            "list_verified_claims",
+            "list_opportunities",
+            "check_rewrite_grounding",
+            "score_resume_against_jd",
+            "save_tailored_draft",
+          ].map(name => (
+            <code key={name} className="mcp-tool-chip">{name}</code>
+          ))}
+        </div>
       </div>
 
       <div className="os-settings-card" style={{ padding: "11px 14px", display: "flex", flexDirection: "column", gap: 8 }}>
@@ -276,12 +275,12 @@ export function DesktopMcpSettings({ client: cuaClient = defaultCuaClient }: { c
           <span>{t("简历 JSON 备份路径（简历工作室 ··· → 下载 JSON 备份）", "Resume JSON backup path (Resume Studio ··· → Download JSON backup)")}</span>
           <input value={resumePath} onChange={(e) => setResumePath(e.target.value)} style={inputStyle} />
         </label>
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: 8 }}>
-          <label style={{ display: "grid", gap: 4, fontSize: 11.5, minWidth: 0 }}>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: 10 }}>
+          <label className="mcp-field-label">
             <span>{t("机会库备份路径（可选）", "Opportunities JSON (optional)")}</span>
             <input value={opportunitiesPath} onChange={(e) => setOpportunitiesPath(e.target.value)} style={inputStyle} />
           </label>
-          <label style={{ display: "grid", gap: 4, fontSize: 11.5, minWidth: 0 }}>
+          <label className="mcp-field-label">
             <span>{t("隔离草稿输出目录（可选）", "Isolated drafts dir (optional)")}</span>
             <input value={draftsDir} onChange={(e) => setDraftsDir(e.target.value)} style={inputStyle} />
           </label>
@@ -442,9 +441,9 @@ export function DesktopMcpSettings({ client: cuaClient = defaultCuaClient }: { c
               style={inputStyle}
             />
           </label>
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: 8 }}>
-            <label style={{ display: "grid", gap: 4, fontSize: 11.5, minWidth: 0 }}>
-              <span>{t("目标应用 / 窗口过滤（可选）", "Target app filter (optional)")}</span>
+          <div className="mcp-cua-grid">
+            <label className="mcp-field-label">
+              <span>{t("目标应用过滤（可选）", "Target app filter (optional)")}</span>
               <input
                 value={targetApp}
                 onChange={(e) => setTargetApp(e.target.value)}
@@ -452,7 +451,7 @@ export function DesktopMcpSettings({ client: cuaClient = defaultCuaClient }: { c
                 style={inputStyle}
               />
             </label>
-            <label style={{ display: "grid", gap: 4, fontSize: 11.5, minWidth: 0 }}>
+            <label className="mcp-field-label">
               <span>{t("Gemini 模型", "Gemini model")}</span>
               <input
                 value={geminiModel}
@@ -460,8 +459,8 @@ export function DesktopMcpSettings({ client: cuaClient = defaultCuaClient }: { c
                 style={inputStyle}
               />
             </label>
-            <label style={{ display: "grid", gap: 4, fontSize: 11.5, minWidth: 0 }}>
-              <span>{t("Gemini API Key（可选，优先读取本地配置）", "Gemini API Key (optional, pre-filled from local config)")}</span>
+            <label className="mcp-field-label">
+              <span>{t("Gemini API Key（可选）", "Gemini API Key (optional)")}</span>
               <input
                 type="password"
                 value={geminiApiKey}
@@ -469,7 +468,7 @@ export function DesktopMcpSettings({ client: cuaClient = defaultCuaClient }: { c
                   apiKeyEditedRef.current = true;
                   setGeminiApiKey(e.target.value);
                 }}
-                placeholder={t("已配置则自动预填，或使用服务端环境变量", "Pre-filled if configured, or uses server env")}
+                placeholder={t("默认读取本机已存配置", "Pre-filled from local config")}
                 style={inputStyle}
               />
             </label>

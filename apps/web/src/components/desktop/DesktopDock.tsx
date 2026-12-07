@@ -6,29 +6,10 @@ import { publicAssetUrl } from "../../lib/public-assets";
 import { subscribeMinimizeChoreo, type MinimizeChoreoDetail } from "../../lib/desktop-minimize-effect";
 import type { InstalledMicroApp } from "../../lib/micro-app-registry";
 import { preloadDesktopTarget } from "../../app-shell/workspace-preload";
+import { DOCK_APP_MANIFESTS, desktopIcons, type DesktopPage } from "./desktop-app-registry";
+import { useDockMagnificationPhysics } from "./useDockMagnificationPhysics";
 
-export type DesktopPage = "home" | "resume" | "agent" | "opportunities" | "growth" | "resources" | "atlas" | "autopilot";
-
-export const desktopIcons = {
-  home: new URL("./assets/icon-home.png", import.meta.url).href,
-  atlas: new URL("./assets/icon-atlas.png", import.meta.url).href,
-  resume: new URL("./assets/icon-resume.png", import.meta.url).href,
-  agent: new URL("./assets/icon-agent.png", import.meta.url).href,
-  opportunities: new URL("./assets/icon-opportunities.png", import.meta.url).href,
-  growth: new URL("./assets/icon-growth.png", import.meta.url).href,
-  resources: new URL("./assets/icon-files.png", import.meta.url).href,
-  autopilot: new URL("./assets/icon-autopilot.png", import.meta.url).href,
-  mirror: new URL("./assets/icon-mirror.png", import.meta.url).href,
-  microapp: new URL("./assets/icon-microapp.png", import.meta.url).href,
-  settings: new URL("./assets/icon-settings.png", import.meta.url).href,
-};
-
-function smoothstep(edge0: number, edge1: number, x: number): number {
-  const span = edge1 - edge0;
-  if (span <= 0) return x >= edge1 ? 1 : 0;
-  const t = Math.max(0, Math.min(1, (x - edge0) / span));
-  return t * t * (3 - 2 * t);
-}
+export { desktopIcons, type DesktopPage };
 
 interface DockRippleState {
   id: number;
@@ -103,15 +84,28 @@ export function DesktopDock({
   const [compactViewport, setCompactViewport] = useState(
     () => typeof window !== "undefined" && Boolean(window.matchMedia?.("(max-width: 640px)").matches),
   );
+  const [alwaysVisibleDockViewport, setAlwaysVisibleDockViewport] = useState(
+    () =>
+      typeof window !== "undefined" &&
+      Boolean(window.matchMedia?.("(max-width: 940px), (hover: none), (pointer: coarse)").matches),
+  );
   const isVertical = (dockPosition === "left" || dockPosition === "right") && !compactViewport;
 
   useEffect(() => {
     if (typeof window === "undefined" || !window.matchMedia) return;
-    const mql = window.matchMedia("(max-width: 640px)");
-    const sync = () => setCompactViewport(mql.matches);
+    const compactMql = window.matchMedia("(max-width: 640px)");
+    const visibleMql = window.matchMedia("(max-width: 940px), (hover: none), (pointer: coarse)");
+    const sync = () => {
+      setCompactViewport(compactMql.matches);
+      setAlwaysVisibleDockViewport(visibleMql.matches);
+    };
     sync();
-    mql.addEventListener("change", sync);
-    return () => mql.removeEventListener("change", sync);
+    compactMql.addEventListener("change", sync);
+    visibleMql.addEventListener("change", sync);
+    return () => {
+      compactMql.removeEventListener("change", sync);
+      visibleMql.removeEventListener("change", sync);
+    };
   }, []);
 
   const triggerRestoreLaunch = useCallback(
@@ -166,43 +160,28 @@ export function DesktopDock({
         clearTimeout(timer.current);
         clearTimeout(choreoHideTimer.current);
         clearTimeout(peekHideTimer.current);
-        if (dockAutoHide) {
-          setVisible(true);
-        }
-        if (detail.mode === "restore" && !reduceMotion) {
-          triggerRestoreLaunch(detail.targetAppId);
-        }
-        if (!reduceMotion) {
-          animate.current();
-        }
+        if (dockAutoHide) setVisible(true);
+        if (detail.mode === "restore" && !reduceMotion) triggerRestoreLaunch(detail.targetAppId);
+        if (!reduceMotion) animate.current();
         return;
       }
-
       if (detail.phase === "flight") {
         choreoRef.current = detail;
         choreoActiveRef.current = true;
-        if (!reduceMotion) {
-          animate.current();
-        }
+        if (!reduceMotion) animate.current();
         return;
       }
-
       if (detail.phase === "impact") {
         choreoRef.current = detail;
         choreoActiveRef.current = true;
         triggerImpact(detail.targetAppId);
-        if (!reduceMotion) {
-          animate.current();
-        }
+        if (!reduceMotion) animate.current();
         return;
       }
-
       if (detail.phase === "complete") {
         choreoRef.current = null;
         choreoActiveRef.current = false;
-        if (!reduceMotion) {
-          animate.current();
-        }
+        if (!reduceMotion) animate.current();
         if (dockAutoHide) {
           clearTimeout(choreoHideTimer.current);
           choreoHideTimer.current = setTimeout(() => {
@@ -244,285 +223,21 @@ export function DesktopDock({
     };
   }, [dockAutoHide, dockSize, reduceMotion, triggerRestoreLaunch]);
 
-  const items = [
-    { id: "home", label: t("今日", "Today") },
-    { id: "resume", label: t("简历", "Resume") },
-    { id: "agent", label: "Agent" },
-    { id: "opportunities", label: t("岗位", "Jobs") },
-    { id: "atlas", label: t("岗位地图", "Atlas") },
-    { id: "growth", label: t("成长", "Growth") },
-    { id: "resources", label: t("资料", "Resources") },
-    { id: "autopilot", label: t("自动化", "Autopilot") },
-    { id: "settings", label: t("系统设置", "System settings") },
-  ] as const;
+  useEffect(() => () => clearTimeout(timer.current), []);
 
-  useEffect(() => {
-    const element = dock.current;
-    if (!element) return;
-    const buttons = Array.from(
-      element.querySelectorAll<HTMLButtonElement>("button[data-dock-app], button[data-dock-microapp]"),
-    );
-    const icons = buttons.map((btn) => btn.querySelector<HTMLElement>(".os-app-icon"));
-    const states = buttons.map(() => ({ value: 1, velocity: 0 }));
-    const extras = new Float64Array(buttons.length);
-    const media = window.matchMedia("(prefers-reduced-motion: reduce)");
-    const fine = window.matchMedia("(hover: hover) and (pointer: fine) and (min-width: 941px)");
-    let frame = 0, previous = 0;
-    let dockOrigin = 0;
-    let dockBaseLength = 0;
-    let offsets = buttons.map(() => 0);
-    let dimensions = buttons.map(() => dockSize);
-    let geometryDirty = true;
-
-    // Smooth pointer & hover envelope for liquid, jump-free entry/exit
-    let smoothPointer: number | null = null;
-    let envelope = 0;
-    let envelopeVelocity = 0;
-
-    // Beat 1 approach welcome & neighbor parting state
-    let welcomeValue = 0;
-    let welcomeTargetIdx = -1;
-
-    // Critically damped spring constants (ζ ≈ 0.97) with fixed 4ms physics sub-steps
-    const ITEM_STIFFNESS = 310;
-    const ITEM_DAMPING = 34.2;
-    const ENVELOPE_STIFFNESS = 250;
-    const ENVELOPE_DAMPING = 30.8;
-    const MAX_SUBSTEP = 0.004;
-
-    function measureGeometry() {
-      if (!element) return;
-      const rect = element.getBoundingClientRect();
-      dockOrigin = isVertical ? rect.top : rect.left;
-      dockBaseLength = (isVertical ? element.offsetHeight : element.offsetWidth) || Math.max(1, buttons.length * (dockSize + 12) + 28);
-      offsets = buttons.map(btn => (isVertical ? btn.offsetTop : btn.offsetLeft));
-      dimensions = buttons.map(btn => (isVertical ? btn.offsetHeight : btn.offsetWidth) || dockSize);
-      geometryDirty = false;
-    }
-
-    function markGeometryDirty() {
-      geometryDirty = true;
-    }
-
-    function reset() {
-      cancelAnimationFrame(frame);
-      frame = 0;
-      pointer.current = null;
-      smoothPointer = null;
-      envelope = 0;
-      envelopeVelocity = 0;
-      welcomeValue = 0;
-      welcomeTargetIdx = -1;
-      buttons.forEach((button, i) => {
-        states[i] = { value: 1, velocity: 0 };
-        button.style.removeProperty("transform");
-        button.style.removeProperty("--dock-item-scale");
-        button.style.removeProperty("--dock-dot-offset");
-        icons[i]?.style.removeProperty("--dock-welcome-glow");
-      });
-      element?.style.setProperty("--dock-expansion", "0px");
-      element?.style.setProperty("--dock-bg-scale", "1");
-      geometryDirty = true;
-    }
-
-    function tick(now: number) {
-      if (geometryDirty) measureGeometry();
-      const rawDt = Math.min(Math.max((now - previous) / 1000 || 1 / 60, 0.001), 1 / 24);
-      previous = now;
-
-      const hasPointer = pointer.current !== null;
-      if (hasPointer) {
-        if (smoothPointer === null) {
-          smoothPointer = pointer.current;
-        } else {
-          // Frame-rate independent low-pass pointer smoothing eliminates micro-step mouse jitter
-          const alpha = 1 - Math.exp(-34 * rawDt);
-          smoothPointer += (pointer.current! - smoothPointer) * alpha;
-        }
-      }
-
-      // Beat 1: Compute approach welcome envelope from live minimize progress p ∈ [0.42, 0.86]
-      const activeChoreo = choreoRef.current;
-      let welcomeTarget = 0;
-      if (activeChoreo && activeChoreo.mode === "minimize") {
-        const idx = buttons.findIndex((b) => b.dataset.dockApp === activeChoreo.targetAppId);
-        if (idx >= 0) {
-          welcomeTargetIdx = idx;
-          welcomeTarget = smoothstep(0.42, 0.82, activeChoreo.p) * (1 - smoothstep(0.84, 0.96, activeChoreo.p));
-        }
-      }
-      const welcomeAlpha = 1 - Math.exp(-26 * rawDt);
-      welcomeValue += (welcomeTarget - welcomeValue) * welcomeAlpha;
-      if (welcomeTarget === 0 && welcomeValue < 0.002) {
-        welcomeValue = 0;
-        welcomeTargetIdx = -1;
-      }
-
-      const effectiveMaxScale = dockMagnification
-        ? 1 + Math.min(0.22, Math.max(0, dockMagScale - 1) * 0.45)
-        : 1;
-      const maxBoost = effectiveMaxScale - 1;
-      const envelopeTarget = hasPointer && maxBoost > 0 ? 1 : 0;
-      const sigma = Math.max(82, dockSize * 1.75);
-      const cutoff = sigma * 3.1;
-      const twoSigmaSq = 2 * sigma * sigma;
-
-      // Sub-stepped semi-implicit spring integration for identical smoothness at 60Hz/120Hz/144Hz
-      const steps = Math.max(1, Math.ceil(rawDt / MAX_SUBSTEP));
-      const dt = rawDt / steps;
-
-      for (let step = 0; step < steps; step++) {
-        envelopeVelocity += ((envelopeTarget - envelope) * ENVELOPE_STIFFNESS - envelopeVelocity * ENVELOPE_DAMPING) * dt;
-        envelope += envelopeVelocity * dt;
-        if (envelope < 0) {
-          envelope = 0;
-          if (envelopeVelocity < 0) envelopeVelocity = 0;
-        }
-
-        for (let i = 0; i < states.length; i++) {
-          const state = states[i]!;
-          let target = 1;
-          if (smoothPointer !== null && envelope > 0.0005 && maxBoost > 0) {
-            const center = dockOrigin + offsets[i]! + dimensions[i]! / 2;
-            const d = Math.abs(smoothPointer - center);
-            if (d < cutoff) {
-              // Smooth Gaussian bell multiplied by gentle boundary taper for zero edge discontinuity
-              const gauss = Math.exp(-(d * d) / twoSigmaSq);
-              const edgeRatio = d / cutoff;
-              const windowFade = 1 - edgeRatio * edgeRatio;
-              target = 1 + maxBoost * envelope * gauss * windowFade;
-            }
-          }
-          state.velocity += ((target - state.value) * ITEM_STIFFNESS - state.velocity * ITEM_DAMPING) * dt;
-          state.value += state.velocity * dt;
-          if (state.value < 1 && target >= 1) {
-            state.value = 1;
-            if (state.velocity < 0) state.velocity = 0;
-          }
-        }
-      }
-
-      let moving =
-        Math.abs(envelope - envelopeTarget) > 0.0008 ||
-        Math.abs(envelopeVelocity) > 0.003 ||
-        (hasPointer && smoothPointer !== null && Math.abs(pointer.current! - smoothPointer) > 0.25) ||
-        welcomeValue > 0.002 ||
-        welcomeTarget > 0.002;
-
-      let expansionSum = 0;
-      for (let i = 0; i < states.length; i++) {
-        const state = states[i]!;
-        if (!hasPointer && Math.abs(state.value - 1) < 0.0006 && Math.abs(state.velocity) < 0.003) {
-          state.value = 1;
-          state.velocity = 0;
-        } else if (Math.abs(state.velocity) > 0.003 || (hasPointer && Math.abs(state.value - 1) > 0.0006)) {
-          moving = true;
-        }
-        const extra = (state.value - 1) * dimensions[i]!;
-        extras[i] = extra;
-        expansionSum += extra;
-      }
-
-      if (!moving && !hasPointer) {
-        smoothPointer = null;
-        envelope = 0;
-        envelopeVelocity = 0;
-      }
-
-      const expansion = expansionSum / 2;
-      const bgScale = dockBaseLength > 0 ? (dockBaseLength + expansion * 2) / dockBaseLength : 1;
-
-      if (isVertical) {
-        let y = -expansion;
-        for (let i = 0; i < states.length; i++) {
-          const s = states[i]!;
-          const extra = extras[i]!;
-          const lift = (s.value - 1) * 14;
-          const reach = i === welcomeTargetIdx ? 2.5 * welcomeValue : 0;
-          const partOffset =
-            welcomeTargetIdx >= 0 && welcomeValue > 0.002
-              ? i === welcomeTargetIdx - 1
-                ? -2.5 * welcomeValue
-                : i === welcomeTargetIdx + 1
-                  ? 2.5 * welcomeValue
-                  : 0
-              : 0;
-          const popX = dockPosition === "left" ? lift + reach : -(lift + reach);
-          const button = buttons[i]!;
-          button.style.transform = `translate3d(${popX.toFixed(2)}px,${(y + extra / 2 + partOffset).toFixed(2)}px,0) scale(${s.value.toFixed(4)})`;
-          button.style.setProperty("--dock-item-scale", s.value.toFixed(4));
-          button.style.setProperty("--dock-dot-offset", `${(-popX / s.value).toFixed(2)}px`);
-          const iconEl = icons[i];
-          if (iconEl) {
-            if (i === welcomeTargetIdx && welcomeValue > 0.002) {
-              iconEl.style.setProperty("--dock-welcome-glow", welcomeValue.toFixed(3));
-            } else if (iconEl.style.getPropertyValue("--dock-welcome-glow")) {
-              iconEl.style.removeProperty("--dock-welcome-glow");
-            }
-          }
-          y += extra;
-        }
-      } else {
-        let x = -expansion;
-        for (let i = 0; i < states.length; i++) {
-          const s = states[i]!;
-          const extra = extras[i]!;
-          const lift = (s.value - 1) * 14;
-          const reach = i === welcomeTargetIdx ? 2.5 * welcomeValue : 0;
-          const partOffset =
-            welcomeTargetIdx >= 0 && welcomeValue > 0.002
-              ? i === welcomeTargetIdx - 1
-                ? -2.5 * welcomeValue
-                : i === welcomeTargetIdx + 1
-                  ? 2.5 * welcomeValue
-                  : 0
-              : 0;
-          const totalLift = lift + reach;
-          const button = buttons[i]!;
-          button.style.transform = `translate3d(${(x + extra / 2 + partOffset).toFixed(2)}px,${(-totalLift).toFixed(2)}px,0) scale(${s.value.toFixed(4)})`;
-          button.style.setProperty("--dock-item-scale", s.value.toFixed(4));
-          button.style.setProperty("--dock-dot-offset", `${(totalLift / s.value).toFixed(2)}px`);
-          const iconEl = icons[i];
-          if (iconEl) {
-            if (i === welcomeTargetIdx && welcomeValue > 0.002) {
-              iconEl.style.setProperty("--dock-welcome-glow", welcomeValue.toFixed(3));
-            } else if (iconEl.style.getPropertyValue("--dock-welcome-glow")) {
-              iconEl.style.removeProperty("--dock-welcome-glow");
-            }
-          }
-          x += extra;
-        }
-      }
-      element!.style.setProperty("--dock-expansion", `${expansion.toFixed(2)}px`);
-      element!.style.setProperty("--dock-bg-scale", bgScale.toFixed(5));
-
-      frame = moving ? requestAnimationFrame(tick) : 0;
-    }
-
-    animate.current = () => {
-      if (reduceMotion || media.matches || !fine.matches) {
-        reset();
-        return;
-      }
-      if (!frame) {
-        measureGeometry();
-        previous = performance.now();
-        frame = requestAnimationFrame(tick);
-      }
-    };
-
-    window.addEventListener("resize", markGeometryDirty, { passive: true });
-    media.addEventListener("change", reset);
-    fine.addEventListener("change", reset);
-    return () => {
-      reset();
-      clearTimeout(timer.current);
-      window.removeEventListener("resize", markGeometryDirty);
-      media.removeEventListener("change", reset);
-      fine.removeEventListener("change", reset);
-      animate.current = () => {};
-    };
-  }, [reduceMotion, pinnedMicroApps.length, isVertical, dockPosition, dockMagnification, dockMagScale, dockSize]);
+  useDockMagnificationPhysics({
+    dockRef: dock,
+    pointerRef: pointer,
+    choreoRef,
+    animateRef: animate,
+    reduceMotion,
+    pinnedMicroAppsCount: pinnedMicroApps.length,
+    isVertical,
+    dockPosition,
+    dockMagnification,
+    dockMagScale,
+    dockSize,
+  });
 
   function reveal() {
     clearTimeout(timer.current);
@@ -563,7 +278,7 @@ export function DesktopDock({
     launchTimer.current = setTimeout(() => setLaunching((current) => (current === id ? null : current)), 620);
   }
 
-  function activate(id: typeof items[number]["id"], event: MouseEvent<HTMLButtonElement>) {
+  function activate(id: DesktopPage | "settings", event: MouseEvent<HTMLButtonElement>) {
     const shiftKey = Boolean(event.shiftKey);
     if (id === "settings") {
       if (settingsOpen) {
@@ -630,7 +345,9 @@ export function DesktopDock({
             />
           </span>
         )}
-        {items.map((item) => {
+        {DOCK_APP_MANIFESTS.map((manifest) => {
+          const item = { id: manifest.id as DesktopPage | "settings" };
+          const label = t(manifest.dockLabel.zh, manifest.dockLabel.en);
           const isMinimized = item.id !== "settings" && page === item.id && mainHidden;
           return (
             <button
@@ -641,7 +358,7 @@ export function DesktopDock({
               data-absorbing={absorbing?.appId === item.id ? "true" : undefined}
               data-minimized={isMinimized ? "true" : undefined}
               data-restoring-launch={restoringLaunch === item.id ? "true" : undefined}
-              aria-label={item.label}
+              aria-label={label}
               aria-pressed={item.id === "settings" ? settingsOpen : page === item.id && !mainHidden}
               onPointerEnter={() => preloadDesktopTarget(item.id)}
               onPointerDown={() => preloadDesktopTarget(item.id)}
@@ -650,17 +367,17 @@ export function DesktopDock({
               style={{ width: dockSize, height: dockSize + 4 }}
             >
               <span className="os-app-icon" style={{ width: dockSize, height: dockSize }}>
-                <img src={desktopIcons[item.id]} width={256} height={256} alt="" draggable={false} />
+                <img src={manifest.iconSrc} width={256} height={256} alt="" draggable={false} />
               </span>
               <span className="os-dock-label">
-                <span>{item.label}</span>
+                <span>{label}</span>
                 {isMinimized && <small className="os-dock-label-hint">{t("已最小化", "Minimized")}</small>}
               </span>
               <span className="os-running-dot" />
             </button>
           );
         })}
-        {pinnedMicroApps.map(microApp => (
+        {pinnedMicroApps.map((microApp) => (
           <button
             key={microApp.appId}
             type="button"
@@ -701,7 +418,9 @@ export function DesktopDock({
               }}
             >
               <span className="os-dock-companion-avatar" aria-hidden="true">
-                {(!dockAutoHide || visible) && <img src={petThumbSrc} alt="" decoding="async" draggable={false} />}
+                {(!dockAutoHide || visible || alwaysVisibleDockViewport) && (
+                  <img src={petThumbSrc} alt="" decoding="async" draggable={false} />
+                )}
               </span>
               <span className="os-dock-companion-copy">
                 <strong>BetterMe Agent</strong>

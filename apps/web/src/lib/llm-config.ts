@@ -12,9 +12,14 @@ export const DEFAULT_LLM_CONFIG: LlmConfig = {
 
 /** Upgrade only the former official default when reading an existing configuration. */
 export function upgradeGeminiDefault(config: LlmConfig): LlmConfig {
-  if (config.provider === "gemini" && config.model === "gemini-1.5-flash"
-      && new URL(config.baseUrl).origin === "https://generativelanguage.googleapis.com") {
-    return { ...config, model: DEFAULT_GEMINI_MODEL };
+  if (config.provider === "gemini" && config.model === "gemini-1.5-flash") {
+    try {
+      if (new URL(config.baseUrl).origin === "https://generativelanguage.googleapis.com") {
+        return { ...config, model: DEFAULT_GEMINI_MODEL };
+      }
+    } catch {
+      return config;
+    }
   }
   return config;
 }

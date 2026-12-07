@@ -8,7 +8,7 @@ import {
   ChatGPTUsageIndicator,
   type ChatGPTConnectionStatus,
   type ChatGPTRecoveryKind,
-} from "@siwc/react";
+} from "./composer/siwc-ui-adapter";
 import {
   defaultChatGptClient,
   ChatGptClientError,
@@ -515,44 +515,93 @@ export function ChatGptAgentControls({
               <UserRound size={14} aria-hidden="true" />
               {t("ChatGPT 账号", "ChatGPT account")}
             </label>
-            <div className="chatgpt-agent-field-row">
-              <div className="chatgpt-agent-select-wrap">
-                <select
-                  id={`${uid}-profile`}
-                  disabled={busy || waiting}
-                  value={profile?.id ?? ""}
-                  onChange={event => {
-                    const nextId = event.target.value;
-                    if (!nextId) return;
-                    void perform("select-profile", async () => {
-                      const nextState = await client.selectProfile(nextId);
-                      if (!alive.current) return;
-                      setState(nextState);
-                      onChange({ profileId: nextId, model: "" });
-                      notifyChatGptStateChanged();
-                    });
-                  }}
+            <div className="chatgpt-agent-field-stack">
+              {savedProfiles.length >= 2 && (
+                <div
+                  className="chatgpt-agent-account-grid"
+                  role="group"
+                  aria-label={t("已连接的 ChatGPT 账号并排切换", "Connected ChatGPT accounts")}
                 >
-                  <option value="" disabled>{t("请选择账号", "Select an account")}</option>
-                  {savedProfiles.map(item => (
-                    <option key={item.id} value={item.id}>
-                      {item.label}{item.state !== "connected" ? t(" · 需授权", " · needs sign-in") : ""}
-                    </option>
-                  ))}
-                </select>
-                <ChevronDown size={15} className="chatgpt-agent-select-chevron" aria-hidden="true" />
+                  {savedProfiles.map(item => {
+                    const isCurrent = item.id === profile?.id;
+                    const isLimited = item.issue?.kind === "limit";
+                    const shortName = item.name || item.email?.split("@")[0] || item.label.split("·")[0]!.trim();
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        aria-pressed={isCurrent}
+                        aria-label={t(`切换到 ${item.label}`, `Switch to ${item.label}`)}
+                        disabled={busy || waiting}
+                        className={`chatgpt-agent-account-pill ${isCurrent ? "is-active" : ""} ${isLimited ? "is-limited" : ""}`}
+                        onClick={() => {
+                          if (isCurrent) return;
+                          void perform("select-profile", async () => {
+                            const nextState = await client.selectProfile(item.id);
+                            if (!alive.current) return;
+                            setState(nextState);
+                            onChange({ profileId: item.id, model: "" });
+                            notifyChatGptStateChanged();
+                          });
+                        }}
+                      >
+                        <span
+                          className={`chatgpt-agent-account-dot ${
+                            isLimited ? "is-limited" : item.state === "connected" ? "is-ready" : "is-pending"
+                          }`}
+                          aria-hidden="true"
+                        />
+                        <span className="chatgpt-agent-account-name">{shortName}</span>
+                        {isLimited ? (
+                          <span className="chatgpt-agent-account-tag is-limited">{t("限额", "Limit")}</span>
+                        ) : item.state !== "connected" ? (
+                          <span className="chatgpt-agent-account-tag">{t("需授权", "Auth")}</span>
+                        ) : null}
+                        {isCurrent && <Check size={12} strokeWidth={2.4} className="chatgpt-agent-account-check" aria-hidden="true" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+              <div className="chatgpt-agent-field-row">
+                <div className="chatgpt-agent-select-wrap">
+                  <select
+                    id={`${uid}-profile`}
+                    disabled={busy || waiting}
+                    value={profile?.id ?? ""}
+                    onChange={event => {
+                      const nextId = event.target.value;
+                      if (!nextId) return;
+                      void perform("select-profile", async () => {
+                        const nextState = await client.selectProfile(nextId);
+                        if (!alive.current) return;
+                        setState(nextState);
+                        onChange({ profileId: nextId, model: "" });
+                        notifyChatGptStateChanged();
+                      });
+                    }}
+                  >
+                    <option value="" disabled>{t("请选择账号", "Select an account")}</option>
+                    {savedProfiles.map(item => (
+                      <option key={item.id} value={item.id}>
+                        {item.label}{item.state !== "connected" ? t(" · 需授权", " · needs sign-in") : ""}
+                      </option>
+                    ))}
+                  </select>
+                  <ChevronDown size={15} className="chatgpt-agent-select-chevron" aria-hidden="true" />
+                </div>
+                <button
+                  type="button"
+                  className="chatgpt-agent-inline-btn"
+                  disabled={busy || waiting || !state || Boolean(state.authorizationUnavailableReason)}
+                  onClick={() => signIn({ newProfile: true })}
+                  title={t("添加新的 ChatGPT 账号", "Add another ChatGPT account")}
+                >
+                  <Plus size={14} aria-hidden="true" />
+                  <span>{t("添加账号", "Add account")}</span>
+                </button>
+                {profile && removeButton(profile)}
               </div>
-              <button
-                type="button"
-                className="chatgpt-agent-inline-btn"
-                disabled={busy || waiting || !state || Boolean(state.authorizationUnavailableReason)}
-                onClick={() => signIn({ newProfile: true })}
-                title={t("添加新的 ChatGPT 账号", "Add another ChatGPT account")}
-              >
-                <Plus size={14} aria-hidden="true" />
-                <span>{t("添加账号", "Add account")}</span>
-              </button>
-              {profile && removeButton(profile)}
             </div>
           </div>
           <div className="chatgpt-agent-field-item">

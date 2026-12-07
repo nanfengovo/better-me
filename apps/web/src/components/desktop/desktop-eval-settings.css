@@ -457,6 +457,45 @@
   color: #fca5a5;
 }
 
+@container desktop-content (max-width: 560px) {
+  .eval-hero-card,
+  .eval-section-card {
+    padding: 12px;
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
+  }
+  .eval-section-head {
+    flex-wrap: wrap;
+  }
+  .eval-target-controls {
+    width: 100%;
+    flex-wrap: wrap;
+    justify-content: flex-start;
+  }
+  .eval-target-controls .bm-select-wrap,
+  .eval-diff-controls .bm-select-wrap {
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+  }
+  .eval-target-controls .bm-select-trigger,
+  .eval-diff-controls .bm-select-trigger {
+    width: 100%;
+    min-height: 38px;
+    justify-content: space-between;
+  }
+  .eval-diff-controls {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .eval-text-input {
+    width: 100%;
+    flex: 1 1 100%;
+    box-sizing: border-box;
+  }
+}
+
 @media (max-width: 560px) {
   .eval-hero-card,
   .eval-section-card {

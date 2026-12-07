@@ -102,7 +102,13 @@ const trustedDevProxyOrigins = new Set([...trustedLocalDevOrigins, ...trustedHtt
 export default defineConfig({
   plugins: [simpleIconsSubsetPlugin(), react(), tailwindcss(), atlasAssetsPlugin(), cesiumAssetsPlugin(), agentHostDevPlugin(), atlasDevIndexPlugin({ previewOrigin }), networkProxyPlugin(), jdExtractorPlugin({ useNativeLiepin: isWin, useNativeBoss: isWin, useNative51Job: isWin }), opportunitySourcesPlugin()],
   optimizeDeps: {
-    exclude: ["simple-icons"],
+    exclude: [
+      "simple-icons",
+      "@better-me/core",
+      "@better-me/agent-contracts",
+      "@better-me/opportunities",
+      "@better-me/storage",
+    ],
     include: [
       "react",
       "react-dom",
@@ -110,10 +116,7 @@ export default defineConfig({
       "lucide-react",
       "zod",
       "swr",
-      "@better-me/core",
-      "@better-me/agent-contracts",
-      "@better-me/opportunities",
-      "@better-me/storage",
+      "@better-me/agent-contracts > hash.js",
     ],
   },
   resolve: {

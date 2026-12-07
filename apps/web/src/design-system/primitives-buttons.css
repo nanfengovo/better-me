@@ -1,0 +1,267 @@
+@media screen {
+/* ── 1. Button Primitive (6 Semantic Variants × 4 Sizes) ── */
+.bm-btn {
+  position: relative; display: inline-flex; align-items: center; justify-content: center; gap: 6px; flex-shrink: 0; border: 0; border-radius: var(--bm-radius-control); font-family: var(--font-sans); font-weight: 550; letter-spacing: -0.005em; line-height: 1; white-space: nowrap; cursor: pointer; user-select: none; font-variant-numeric: tabular-nums; transition: background-color var(--bm-dur-hover) var(--bm-ease-out), color var(--bm-dur-hover) var(--bm-ease-out), box-shadow var(--bm-dur-hover) var(--bm-ease-out), opacity var(--bm-dur-hover) var(--bm-ease-out), transform var(--bm-dur-hover) var(--bm-ease-out);}
+.bm-btn svg {
+  flex-shrink: 0; stroke-width: 1.75;}
+.bm-btn:focus-visible {
+  outline: none; box-shadow: var(--bm-focus-ring);}
+.bm-btn:active:not(:disabled) {
+  transform: scale(0.97); transition-duration: var(--bm-dur-press, 90ms);}
+.agent-btn-press {
+  transition: transform var(--bm-dur-hover, 150ms) var(--bm-ease-out, cubic-bezier(0.23, 1, 0.32, 1));}
+.agent-btn-press:active:not(:disabled) {
+  transform: scale(0.97); transition-duration: var(--bm-dur-press, 90ms);}
+.bm-btn:disabled {
+  opacity: 0.45; cursor: not-allowed;}
+/* Sizes */
+.bm-btn[data-size="xs"] {
+  height: var(--bm-btn-h-xs, 28px); padding: 0 9px; font-size: 11.5px; border-radius: 7px; gap: 4px;}
+.bm-btn[data-size="sm"] {
+  height: var(--bm-btn-h-sm, 32px); padding: 0 11px; font-size: 12.5px; border-radius: var(--bm-radius-control, 8px); gap: 5px;}
+.bm-btn[data-size="md"] {
+  height: var(--bm-btn-h-md, 36px); padding: 0 14px; font-size: var(--bm-text-control, 13px); border-radius: var(--bm-radius-control, 8px); gap: 6px;}
+.bm-btn[data-size="lg"] {
+  height: var(--bm-btn-h-lg, 40px); padding: 0 18px; font-size: 14px; border-radius: var(--bm-radius-card, 10px); gap: 7px; font-weight: 600;}
+.bm-btn[data-icon-only="true"] {
+  padding: 0;}
+.bm-btn[data-icon-only="true"][data-size="xs"] {
+  width: var(--bm-btn-h-xs, 28px);}
+.bm-btn[data-icon-only="true"][data-size="sm"] {
+  width: var(--bm-btn-h-sm, 32px);}
+.bm-btn[data-icon-only="true"][data-size="md"] {
+  width: var(--bm-btn-h-md, 36px);}
+.bm-btn[data-icon-only="true"][data-size="lg"] {
+  width: var(--bm-btn-h-lg, 40px);}
+/* Variant: Primary (≤ 1 per viewport — iOS 26 Capsule / Specular Gradient) */
+.bm-btn[data-variant="primary"] {
+  color: var(--ui-on-action); border-radius: var(--bm-radius-pill, 9999px); background: var(--bm-cta-gradient, linear-gradient(90deg, #137CEF 0%, #3D69E6 52%, #525BDD 100%)); box-shadow: var(--bm-cta-shadow, var(--bm-highlight-primary), var(--bm-shadow-primary));}
+.bm-btn[data-icon-only="true"][data-variant="primary"] {
+  border-radius: var(--bm-radius-control, 9px);}
+@media (hover: hover) and (pointer: fine) {
+  .bm-btn[data-variant="primary"]:hover:not(:disabled) {
+  background: var(--bm-cta-gradient-hover, linear-gradient(90deg, #1D86F7 0%, #4874EE 52%, #5E67E6 100%)); box-shadow: var(--bm-cta-shadow-hover, var(--bm-highlight-primary), var(--bm-shadow-primary-hover));}}
+.bm-btn[data-variant="primary"]:active:not(:disabled) {
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.22);}
+/* Variant: Tinted (Key secondary / AI progression) */
+.bm-btn[data-variant="tinted"] {
+  color: var(--ui-accent); background: color-mix(in srgb, var(--ui-accent) 10%, var(--ui-surface)); box-shadow: var(--bm-highlight-top), inset 0 0 0 1px color-mix(in srgb, var(--ui-accent) 22%, transparent);}
+@media (hover: hover) and (pointer: fine) {
+  .bm-btn[data-variant="tinted"]:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--ui-accent) 16%, var(--ui-surface)); box-shadow: var(--bm-highlight-top), inset 0 0 0 1px color-mix(in srgb, var(--ui-accent) 34%, transparent);}}
+/* Variant: Secondary (Tactile physical key) */
+.bm-btn[data-variant="secondary"] {
+  color: var(--ui-text); background: var(--ui-surface); box-shadow: var(--bm-highlight-top), var(--bm-shadow-btn);}
+@media (hover: hover) and (pointer: fine) {
+  .bm-btn[data-variant="secondary"]:hover:not(:disabled) {
+  background: var(--ui-surface-raised); box-shadow: var(--bm-highlight-top), var(--bm-shadow-btn-hover);}}
+.bm-btn[data-variant="secondary"][aria-pressed="true"] {
+  color: var(--ui-accent); background: color-mix(in srgb, var(--ui-accent) 9%, var(--ui-surface)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ui-accent) 32%, transparent);}
+/* Variant: Ghost (Quiet utility) */
+.bm-btn[data-variant="ghost"] {
+  color: var(--ui-text-secondary); background: transparent; box-shadow: none;}
+@media (hover: hover) and (pointer: fine) {
+  .bm-btn[data-variant="ghost"]:hover:not(:disabled) {
+  color: var(--ui-text); background: color-mix(in srgb, var(--ui-text) 6%, transparent);}}
+.bm-btn[data-variant="ghost"][aria-pressed="true"] {
+  color: var(--ui-accent); background: color-mix(in srgb, var(--ui-accent) 11%, transparent);}
+/* Variant: Status (Live signal pill) */
+.bm-btn[data-variant="status"] {
+  color: var(--ui-warning); background: color-mix(in srgb, var(--ui-warning) 10%, var(--ui-surface)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ui-warning) 24%, transparent); border-radius: 999px;}
+@media (hover: hover) and (pointer: fine) {
+  .bm-btn[data-variant="status"]:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--ui-warning) 16%, var(--ui-surface)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ui-warning) 36%, transparent);}}
+/* Variant: Destructive */
+.bm-btn[data-variant="destructive"] {
+  color: var(--ui-text-muted); background: transparent;}
+@media (hover: hover) and (pointer: fine) {
+  .bm-btn[data-variant="destructive"]:hover:not(:disabled) {
+  color: var(--ui-danger); background: color-mix(in srgb, var(--ui-danger) 10%, transparent);}}
+/* ── 2. Segmented Control (GPU Sliding Pill + Dual-Polarity Contrast) ── */
+.bm-segmented {--seg-pad: 3px; --seg-gap: 2px; position: relative; display: inline-flex; align-items: center; gap: var(--seg-gap); padding: var(--seg-pad); border-radius: var(--bm-radius-pill, 9999px); background: color-mix(in srgb, var(--ui-text) 6%, transparent); box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.06); flex-shrink: 0;}
+.bm-segmented[data-has-thumb="true"] {
+  display: inline-grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); isolation: isolate;}
+.bm-segmented-thumb {
+  position: absolute; top: var(--seg-pad, 3px); bottom: var(--seg-pad, 3px); left: var(--seg-pad, 3px); width: calc((100% - 2 * var(--seg-pad, 3px) - (var(--seg-count, 1) - 1) * var(--seg-gap, 2px)) / var(--seg-count, 1)); border-radius: var(--bm-radius-pill, 9999px); background: var(--ui-surface); box-shadow: var(--bm-shadow-segmented); transform: translate3d(calc(var(--seg-index, 0) * 100% + var(--seg-index, 0) * var(--seg-gap, 2px)), 0, 0); transition: transform 180ms var(--bm-ease-out), background-color var(--bm-dur-hover) var(--bm-ease-out), box-shadow var(--bm-dur-hover) var(--bm-ease-out); z-index: 0; pointer-events: none;}
+.bm-segmented-item {
+  position: relative; z-index: 1; display: inline-flex; align-items: center; justify-content: center; gap: 4px; height: 26px; padding: 0 11px; border: 0; border-radius: var(--bm-radius-pill, 9999px); background: transparent; color: var(--ui-text-secondary); font-family: var(--font-sans); font-size: 11.5px; font-weight: 500; line-height: 1; white-space: nowrap; cursor: pointer; font-variant-numeric: tabular-nums; transition: background-color var(--bm-dur-hover) var(--bm-ease-out), color var(--bm-dur-hover) var(--bm-ease-out), box-shadow var(--bm-dur-hover) var(--bm-ease-out), transform var(--bm-dur-press) var(--bm-ease-out);}
+.bm-segmented-item:active:not(:disabled) {
+  transform: scale(0.97);}
+@media (hover: hover) and (pointer: fine) {
+  .bm-segmented-item:hover:not([aria-pressed="true"]) {
+  color: var(--ui-text);}}
+.bm-segmented-item[aria-pressed="true"] {
+  background: var(--ui-surface); color: var(--ui-text); font-weight: 600; box-shadow: var(--bm-shadow-segmented);}
+.bm-segmented[data-has-thumb="true"] .bm-segmented-item[aria-pressed="true"] {
+  background: transparent; box-shadow: none;}
+html[data-theme="dark"] .bm-segmented {
+  background: rgba(10, 15, 24, 0.56); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.10);}
+html[data-theme="dark"] .bm-segmented-thumb {
+  background: var(--bm-nav-pill-active-bg, #1b3f65); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 2px 6px rgba(4, 8, 18, 0.36);}
+html[data-theme="dark"] .bm-segmented-item[aria-pressed="true"] {
+  background: var(--bm-nav-pill-active-bg, #1b3f65); color: #f8fafc; box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 2px 6px rgba(4, 8, 18, 0.36);}
+html[data-theme="dark"] .bm-segmented[data-has-thumb="true"] .bm-segmented-item[aria-pressed="true"] {
+  background: transparent; color: #f8fafc; box-shadow: none;}
+.bm-segmented-item:focus-visible {
+  outline: none; box-shadow: var(--bm-focus-ring);}
+/* ── 3b. SplitButton Primitive ── */
+.bm-split-wrap {
+  position: relative; display: inline-flex; align-items: center; flex-shrink: 0;}
+.bm-split {
+  display: inline-flex; align-items: stretch; border-radius: var(--bm-radius-control); overflow: hidden; transition: box-shadow var(--bm-dur-hover) var(--bm-ease-out);}
+.bm-split[data-variant="primary"] {
+  box-shadow: var(--bm-shadow-primary);}
+.bm-split[data-variant="secondary"] {
+  box-shadow: var(--bm-shadow-btn);}
+@media (hover: hover) and (pointer: fine) {
+  .bm-split[data-variant="primary"]:hover {
+  box-shadow: var(--bm-shadow-primary-hover);}
+.bm-split[data-variant="secondary"]:hover {
+  box-shadow: var(--bm-shadow-btn-hover);}}
+.bm-split-primary, .bm-split-toggle {
+  display: inline-flex; align-items: center; justify-content: center; gap: 5px; border: 0; font-family: var(--font-sans); font-weight: 600; line-height: 1; white-space: nowrap; cursor: pointer; user-select: none; transition: background var(--bm-dur-hover) var(--bm-ease-out), transform var(--bm-dur-press) var(--bm-ease-out);}
+.bm-split-primary:active:not(:disabled), .bm-split-toggle:active:not(:disabled) {
+  transform: scale(0.97);}
+.bm-split[data-size="sm"] .bm-split-primary, .bm-split[data-size="sm"] .bm-split-toggle {
+  height: 30px; font-size: 12px;}
+.bm-split[data-size="md"] .bm-split-primary, .bm-split[data-size="md"] .bm-split-toggle {
+  height: 34px; font-size: 12.5px;}
+.bm-split-primary {
+  padding: 0 11px;}
+.bm-split-toggle {
+  width: 28px; padding: 0;}
+.bm-split[data-variant="primary"] .bm-split-primary, .bm-split[data-variant="primary"] .bm-split-toggle {
+  color: var(--ui-on-action); background: linear-gradient(180deg, color-mix(in srgb, var(--ui-action) 90%, #ffffff) 0%, var(--ui-action) 100%); box-shadow: var(--bm-highlight-primary);}
+.bm-split[data-variant="primary"] .bm-split-toggle {
+  border-left: 1px solid rgba(255, 255, 255, 0.22);}
+@media (hover: hover) and (pointer: fine) {
+  .bm-split[data-variant="primary"] .bm-split-primary:hover:not(:disabled), .bm-split[data-variant="primary"] .bm-split-toggle:hover:not(:disabled) {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--ui-action-hover) 92%, #ffffff) 0%, var(--ui-action-hover) 100%);}}
+.bm-split[data-variant="secondary"] .bm-split-primary, .bm-split[data-variant="secondary"] .bm-split-toggle {
+  color: var(--ui-text); background: var(--ui-surface); box-shadow: var(--bm-highlight-top);}
+.bm-split[data-variant="secondary"] .bm-split-toggle {
+  border-left: 1px solid var(--ui-border);}
+.bm-split-primary:focus-visible, .bm-split-toggle:focus-visible {
+  outline: 2px solid var(--ui-focus); outline-offset: -2px;}
+.bm-split-primary:disabled, .bm-split-toggle:disabled {
+  opacity: 0.5; cursor: not-allowed;}
+.bm-split-chevron {
+  flex-shrink: 0; transition: transform 180ms cubic-bezier(0.23, 1, 0.32, 1);}
+.bm-split-toggle[aria-expanded="true"] .bm-split-chevron {
+  transform: rotate(180deg);}
+.bm-split-menu {
+  position: absolute; right: 0; top: calc(100% + 8px); z-index: 60; width: 284px; max-width: calc(100vw - 24px); padding: 6px; border: 1px solid color-mix(in srgb, var(--ui-border) 78%, rgba(255, 255, 255, 0.5)); border-radius: 16px; background: color-mix(in srgb, var(--ui-surface) 92%, transparent); -webkit-backdrop-filter: blur(28px) saturate(1.75); backdrop-filter: blur(28px) saturate(1.75); box-shadow: 0 20px 48px -12px rgba(15, 23, 42, 0.24), 0 4px 12px rgba(15, 23, 42, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.65); transform-origin: top right; animation: bm-pop-in 180ms cubic-bezier(0.22, 1, 0.36, 1) both;}
+html[data-theme="dark"] .bm-split-menu {
+  background: color-mix(in srgb, var(--ui-surface-raised, #1a2130) 90%, transparent); border-color: rgba(255, 255, 255, 0.14); box-shadow: 0 24px 56px -12px rgba(0, 0, 0, 0.62), 0 6px 16px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.12);}
+.bm-split-menu[data-align="left"] {
+  right: auto; left: 0; transform-origin: top left;}
+.bm-split-menu[data-state="closing"] {
+  pointer-events: none; animation: bm-pop-out 140ms cubic-bezier(0.23, 1, 0.32, 1) forwards;}
+.bm-split-menu-heading {
+  padding: 6px 10px 5px; font-size: 10.5px; font-weight: 620; letter-spacing: 0.03em; color: var(--ui-text-muted);}
+.bm-split-menu-divider {
+  height: 1px; margin: 5px 8px; background: color-mix(in srgb, var(--ui-border) 82%, transparent);}
+.bm-split-menu-item {
+  display: flex; align-items: center; gap: 10px; width: 100%; padding: 9px 10px; border: 0; border-radius: 11px; background: transparent; color: var(--ui-text); font-family: var(--font-sans); text-align: left; cursor: pointer; transition: background-color 140ms var(--bm-ease-out), color 140ms var(--bm-ease-out), transform 110ms var(--bm-ease-out);}
+.bm-split-menu-item:focus-visible {
+  outline: none; background: color-mix(in srgb, var(--ui-accent) 9%, transparent); color: var(--ui-text); box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--ui-focus) 65%, transparent);}
+@media (hover: hover) and (pointer: fine) {
+  .bm-split-menu-item:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--ui-accent) 9%, transparent); color: var(--ui-text);}}
+.bm-split-menu-item:active:not(:disabled) {
+  transform: scale(0.985);}
+.bm-split-menu-item:disabled {
+  opacity: 0.48; cursor: not-allowed;}
+.bm-split-menu-icon {
+  display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; border-radius: 8px; flex-shrink: 0; background: color-mix(in srgb, var(--ui-accent) 10%, var(--ui-surface-subtle, var(--ui-surface-soft))); border: 1px solid color-mix(in srgb, var(--ui-accent) 16%, transparent); color: var(--ui-accent); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.45); transition: background-color 140ms var(--bm-ease-out), border-color 140ms var(--bm-ease-out), color 140ms var(--bm-ease-out);}
+html[data-theme="dark"] .bm-split-menu-icon {
+  background: color-mix(in srgb, var(--ui-accent) 16%, rgba(15, 23, 42, 0.55)); border-color: color-mix(in srgb, var(--ui-accent) 26%, transparent); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);}
+.bm-split-menu-item:focus-visible .bm-split-menu-icon {
+  background: color-mix(in srgb, var(--ui-accent) 16%, var(--ui-surface-subtle, var(--ui-surface-soft))); border-color: color-mix(in srgb, var(--ui-accent) 30%, transparent);}
+@media (hover: hover) and (pointer: fine) {
+  .bm-split-menu-item:hover:not(:disabled) .bm-split-menu-icon {
+  background: color-mix(in srgb, var(--ui-accent) 16%, var(--ui-surface-subtle, var(--ui-surface-soft))); border-color: color-mix(in srgb, var(--ui-accent) 30%, transparent);}}
+.bm-split-menu-copy {
+  display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1;}
+.bm-split-menu-copy strong {
+  font-size: 13px; font-weight: 560; line-height: 1.25; color: var(--ui-text);}
+.bm-split-menu-copy small {
+  font-size: 11.5px; color: var(--ui-text-muted); line-height: 1.35;}
+.bm-split-menu-badge {
+  font-size: 10px; font-weight: 600; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums; padding: 2px 6px; border-radius: 6px; border: 1px solid color-mix(in srgb, var(--ui-border) 82%, transparent); background: color-mix(in srgb, var(--ui-surface-soft) 80%, transparent); color: var(--ui-text-muted); flex-shrink: 0;}
+/* ── 3c. StatusPill Primitive ── */
+.bm-status-pill {
+  display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px; border: 0; border-radius: 999px; font-family: var(--font-sans); font-size: 12px; font-weight: 550; font-variant-numeric: tabular-nums; white-space: nowrap; cursor: pointer; transition: background-color var(--bm-dur-hover) var(--bm-ease-out), color var(--bm-dur-hover) var(--bm-ease-out), box-shadow var(--bm-dur-hover) var(--bm-ease-out), transform var(--bm-dur-hover) var(--bm-ease-out);}
+.bm-status-pill[data-tone="warn"] {
+  color: var(--ui-warning); background: color-mix(in srgb, var(--ui-warning) 11%, var(--ui-surface)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ui-warning) 26%, transparent);}
+@media (hover: hover) and (pointer: fine) {
+  .bm-status-pill[data-tone="warn"]:hover {
+  background: color-mix(in srgb, var(--ui-warning) 17%, var(--ui-surface));}}
+.bm-status-pill[data-tone="accent"] {
+  color: var(--ui-accent); background: color-mix(in srgb, var(--ui-accent) 11%, var(--ui-surface)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ui-accent) 26%, transparent);}
+.bm-status-pill[data-tone="danger"] {
+  color: var(--ui-danger); background: color-mix(in srgb, var(--ui-danger) 11%, var(--ui-surface)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ui-danger) 26%, transparent);}
+.bm-status-pill[data-tone="neutral"] {
+  color: var(--ui-text-secondary); background: var(--ui-surface-soft); box-shadow: inset 0 0 0 1px var(--ui-border);}
+.bm-status-pill:active:not(:disabled) {
+  transform: scale(0.97); transition-duration: var(--bm-dur-press, 120ms);}
+.bm-status-pill:focus-visible {
+  outline: none; box-shadow: var(--bm-focus-ring);}
+.bm-status-pill-dot {
+  width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex-shrink: 0;}
+.bm-select-option {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; padding: 7px 10px; border: 0; border-radius: 7px; background: transparent; color: var(--ui-text); font-family: var(--font-sans); font-size: 12.5px; font-weight: 500; text-align: left; cursor: pointer; transition: background-color 140ms var(--bm-ease-out), color 140ms var(--bm-ease-out), transform 120ms var(--bm-ease-out);}
+.bm-select-option:focus-visible {
+  outline: none; background: color-mix(in srgb, var(--ui-accent) 11%, transparent); color: var(--ui-accent);}
+@media (hover: hover) and (pointer: fine) {
+  .bm-select-option:hover {
+  background: color-mix(in srgb, var(--ui-accent) 11%, transparent); color: var(--ui-accent);}}
+.bm-select-option:active:not(:disabled) {
+  transform: scale(0.985);}
+.bm-select-option[aria-selected="true"] {
+  font-weight: 600; color: var(--ui-accent);}
+/* ── 9. HoldButton (Press-and-Hold Destructive Confirmation) ── */
+.bm-hold-btn {
+  overflow: hidden; isolation: isolate;}
+.bm-hold-fill {
+  position: absolute; inset: 0; z-index: -1; background: color-mix(in srgb, var(--ui-danger) 24%, transparent); transform: scaleX(0); transform-origin: left center; transition: transform 140ms var(--bm-ease-out);}
+.bm-hold-btn[data-holding="true"] {
+  color: var(--ui-danger); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ui-danger) 42%, transparent);}
+.bm-hold-btn[data-holding="true"] .bm-hold-fill {
+  transform: scaleX(1); transition: transform var(--bm-hold-ms, 750ms) linear;}
+.bm-hold-content {
+  display: inline-flex; align-items: center; gap: 5px; position: relative;}
+.bm-pill-cta {
+  display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: var(--bm-btn-h-md, 36px); padding: 0 18px; border-radius: var(--bm-radius-pill, 9999px); background: var(--bm-cta-gradient); border: 1px solid var(--bm-cta-border); box-shadow: var(--bm-cta-shadow); color: #ffffff; font-family: var(--bm-font-ui, var(--font-sans)); font-size: var(--bm-text-control, 13px); font-weight: 600; line-height: 1; white-space: nowrap; cursor: pointer; transition: background var(--bm-dur-hover) var(--bm-ease-out), box-shadow var(--bm-dur-hover) var(--bm-ease-out), transform var(--bm-dur-press) var(--bm-ease-out);}
+@media (hover: hover) and (pointer: fine) {
+  .bm-pill-cta:hover:not(:disabled) {
+  background: var(--bm-cta-gradient-hover); box-shadow: var(--bm-cta-shadow-hover);}}
+.bm-pill-cta:active:not(:disabled) {
+  transform: scale(0.97);}
+.bm-pill-cta:focus-visible {
+  outline: none; box-shadow: var(--bm-focus-ring);}
+.bm-context-pill {
+  display: inline-flex; align-items: center; gap: 7px; min-height: 30px; padding: 0 11px; border: 1px solid transparent; border-radius: var(--bm-radius-nav-pill, 7px); background: transparent; color: var(--ui-text-secondary); font-family: var(--bm-font-ui, var(--font-sans)); font-size: 12.5px; font-weight: 540; cursor: pointer; transition: background-color var(--bm-dur-hover) var(--bm-ease-out), color var(--bm-dur-hover) var(--bm-ease-out), border-color var(--bm-dur-hover) var(--bm-ease-out), transform var(--bm-dur-press) var(--bm-ease-out);}
+@media (hover: hover) and (pointer: fine) {
+  .bm-context-pill:hover:not(:disabled):not([data-active="true"]) {
+  background: var(--ui-hover); color: var(--ui-text);}}
+.bm-context-pill:active:not(:disabled) {
+  transform: scale(0.97);}
+.bm-context-pill[data-active="true"], .bm-context-pill[aria-pressed="true"], .bm-context-pill[aria-selected="true"] {
+  background: var(--bm-nav-pill-active-bg); color: var(--bm-nav-pill-active-text); border-color: color-mix(in srgb, var(--bm-nav-pill-active-text) 22%, transparent); font-weight: 600;}
+.bm-context-pill[data-tone="warm"][data-active="true"], .bm-context-pill[data-tone="warm"][aria-pressed="true"], .bm-context-pill[data-tone="warm"][aria-selected="true"] {
+  background: var(--bm-nav-pill-warm-bg); color: var(--bm-nav-pill-warm-text); border-color: color-mix(in srgb, var(--bm-nav-pill-warm-text) 24%, transparent);}
+@media (prefers-reduced-motion: reduce) {
+  .bm-border-beam::after, .bm-cmd-backdrop, .bm-cmd-dialog, .bm-select-popover, .bm-split-menu {
+  animation: none !important;}
+.bm-segmented-thumb, .bm-split-chevron, html .os-desktop[data-studio="true"] .formatted-field .text-format-toolbar {
+  transition: none !important;}
+.bm-btn, .bm-pill-cta, .bm-bento-card, .bm-card-interactive, .bm-icon-well, .bm-spotlight-card, .bm-spotlight-card::before, .bm-spotlight-card::after, .bm-holo-card, .bm-context-pill, .bm-cmd-tile, .bm-select-trigger, .bm-segmented-item, .bm-status-pill, .agent-btn-press {
+  transition-property: opacity, color, background-color, border-color, box-shadow !important; transition-duration: 150ms !important; transition-timing-function: ease !important;}
+.bm-btn:active, .bm-pill-cta:active, .bm-split-primary:active, .bm-split-toggle:active, .bm-select-option:active, .bm-shortcut-recorder:active, .bm-cmd-mode-pill:active, .bm-cmd-item:active, .bm-filter-search-clear:active, .bm-context-pill:active, .bm-cmd-tile:hover, .bm-cmd-tile:active, .bm-card-interactive:hover, .bm-bento-card[data-interactive="true"]:hover, .bm-select-trigger:active, .bm-segmented-item:active, .bm-status-pill:active, .agent-btn-press:active {
+  transform: none !important;}}
+html:is([data-reduce-motion="true"], [data-reduced-motion="true"]) :is(.bm-btn, .bm-pill-cta, .bm-bento-card, .bm-card-interactive, .bm-icon-well, .bm-spotlight-card, .bm-spotlight-card::before, .bm-spotlight-card::after, .bm-holo-card, .bm-context-pill, .bm-cmd-tile, .bm-select-trigger, .bm-segmented-item, .bm-status-pill, .agent-btn-press) {
+  transition-property: opacity, color, background-color, border-color, box-shadow !important; transition-duration: 150ms !important; transition-timing-function: ease !important;}
+html:is([data-reduce-motion="true"], [data-reduced-motion="true"]) :is(.bm-btn:active, .bm-pill-cta:active, .bm-split-primary:active, .bm-split-toggle:active, .bm-select-option:active, .bm-shortcut-recorder:active, .bm-cmd-mode-pill:active, .bm-cmd-item:active, .bm-filter-search-clear:active, .bm-context-pill:active, .bm-cmd-tile:hover, .bm-cmd-tile:active, .bm-card-interactive:hover, .bm-bento-card[data-interactive="true"]:hover, .bm-select-trigger:active, .bm-segmented-item:active, .bm-status-pill:active, .agent-btn-press:active) {
+  transform: none !important;}
+}

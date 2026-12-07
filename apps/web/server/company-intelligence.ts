@@ -265,12 +265,12 @@ export async function lookupCompanyIntelligence(
             { name: `${input.companyName}（中方合资股东）`, jurisdictionCode: "CN", kind: "joint" },
             {
               name: `${input.companyName}（外方合资股东）`,
-              jurisdictionCode: matchedForeign?.code ?? "US",
+              jurisdictionCode: matchedForeign?.code ?? "UNKNOWN",
               kind: "joint",
             },
           ],
           categoryLabel: "中外合资 · 共同控制",
-          reason: `联网公开企业信息检索核实：中外合资企业（${matchedForeign?.label ?? "外方合资"}）。`,
+          reason: `联网公开企业信息检索核实：中外合资企业（${matchedForeign?.label ?? "外方国别待披露"}）。`,
         };
         sourceMethod = "live-web-search";
       } else {

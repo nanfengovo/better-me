@@ -113,25 +113,19 @@ export function DesktopSourcesSettings() {
 
   return (
     <div className="sources-settings">
-      <p className="os-setting-intro">
-        {t(
-          "按账号统一管理你的 GitHub / Gitee / GitLab、云端笔记、学术论文与个人作品来源。只读凭据仅在本机 OS 加密保存，绝不进入日志或模型上下文。",
-          "Manage your GitHub / Gitee / GitLab, cloud notes, papers, and portfolio sources per account. Read-only tokens are OS-encrypted locally and never logged or sent to models.",
-        )}
-      </p>
-
-      <div className="sources-toolbar">
-        <button type="button" disabled={loading} onClick={() => void loadAll()}>
-          <RefreshCw size={13} />
-          {t("刷新状态", "Refresh")}
-        </button>
-      </div>
-
       {error && <div className="sources-banner is-error" role="alert"><AlertCircle size={15} /><span>{error}</span></div>}
       {notice && <div className="sources-banner is-ok" role="status"><ShieldCheck size={15} /><span>{notice}</span></div>}
 
       {/* 1. Account Source Library */}
-      <h2><BookOpen size={15} /> {t(`我的外部来源库 (${library.length})`, `Account source library (${library.length})`)}</h2>
+      <div className="os-settings-section-head">
+        <h2><BookOpen size={15} /> {t(`我的外部来源库 (${library.length})`, `Account source library (${library.length})`)}</h2>
+        <div className="sources-toolbar">
+          <button type="button" disabled={loading} onClick={() => void loadAll()}>
+            <RefreshCw size={12} />
+            {t("刷新状态", "Refresh")}
+          </button>
+        </div>
+      </div>
       <div className="os-settings-card sources-card">
         <p className="sources-note">
           {t(
@@ -140,7 +134,10 @@ export function DesktopSourcesSettings() {
           )}
         </p>
         {library.length === 0 ? (
-          <p className="sources-empty">{t("尚未保存外部来源。在项目理解的「资料范围 → 远程链接」中预览授权时可一键加入来源库。", "No saved sources yet. Preview and attach any remote URL in Project Understanding to save it here.")}</p>
+          <div className="sources-empty-box">
+            <BookOpen size={15} aria-hidden="true" style={{ flexShrink: 0 }} />
+            <span>{t("尚未保存外部来源。在项目理解的「资料范围 → 远程链接」中预览授权时可一键加入来源库。", "No saved sources yet. Preview and attach any remote URL in Project Understanding to save it here.")}</span>
+          </div>
         ) : (
           <ul className="sources-list">
             {library.map(item => (
@@ -240,7 +237,7 @@ export function DesktopSourcesSettings() {
           </label>
           <label>
             <span>{t("平台登录名 / 账号标识", "Platform account login")}</span>
-            <input value={credLogin} onChange={e => setCredLogin(e.target.value)} placeholder={t("如：nanfengovo", "e.g. nanfengovo")} />
+            <input value={credLogin} onChange={e => setCredLogin(e.target.value)} placeholder={t("如：octocat", "e.g. octocat")} />
           </label>
           <label className="sources-span-2">
             <span>{t("只读 Token / PAT（仅写入加密存储，不回显明文）", "Read-only token / PAT (encrypted at rest, never displayed again)")}</span>
@@ -250,6 +247,7 @@ export function DesktopSourcesSettings() {
         <div className="sources-form-footer">
           <button
             type="button"
+            className="sources-primary-btn"
             disabled={savingCred || !credLabel.trim() || !credOrigin.trim() || !credLogin.trim() || !credToken.trim()}
             onClick={() => void handleSaveCredential()}
           >
@@ -321,7 +319,7 @@ export function DesktopSourcesSettings() {
           </label>
         </div>
         <div className="sources-form-footer">
-          <button type="button" disabled={savingInst || !instLabel.trim() || !instOrigin.trim()} onClick={() => void handleRegisterInstance()}>
+          <button type="button" className="sources-primary-btn" disabled={savingInst || !instLabel.trim() || !instOrigin.trim()} onClick={() => void handleRegisterInstance()}>
             <Plus size={13} />
             {savingInst ? t("登记中…", "Registering…") : t("登记受信内网实例", "Register intranet instance")}
           </button>

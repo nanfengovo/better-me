@@ -173,62 +173,68 @@ function dateOnly(value: unknown): string | undefined {
   return date(value, "申请截止日期");
 }
 
-/** Legacy timezone-less records are interpreted as Asia/Shanghai, never as the host timezone. */
-function shanghaiEpoch(value: string): number {
-  return Date.parse(/^\d{4}-\d{2}-\d{2}$/.test(value) ? `${value}T00:00:00+08:00` : /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/.test(value) ? `${value}+08:00` : value);
+/** Timezone-less records are interpreted in the local system timezone; explicit offsets stay intact. */
+function parseLocalEpoch(value: string): number {
+  const dateOnlyMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (dateOnlyMatch) {
+    return new Date(Number(dateOnlyMatch[1]), Number(dateOnlyMatch[2]) - 1, Number(dateOnlyMatch[3]), 0, 0, 0, 0).getTime();
+  }
+  const localDtMatch = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?$/.exec(value);
+  if (localDtMatch) {
+    const ms = localDtMatch[7] ? Number(localDtMatch[7].slice(0, 3).padEnd(3, "0")) : 0;
+    return new Date(
+      Number(localDtMatch[1]),
+      Number(localDtMatch[2]) - 1,
+      Number(localDtMatch[3]),
+      Number(localDtMatch[4]),
+      Number(localDtMatch[5]),
+      Number(localDtMatch[6] ?? 0),
+      ms,
+    ).getTime();
+  }
+  return Date.parse(value);
 }
-
-const SHANGHAI_MINUTE_FORMATTER = new Intl.DateTimeFormat("en-CA", {
-  timeZone: "Asia/Shanghai",
-  year: "numeric",
-  month: "2-digit",
-  day: "2-digit",
-  hour: "2-digit",
-  minute: "2-digit",
-  hourCycle: "h23",
-});
-const SHANGHAI_SECOND_FORMATTER = new Intl.DateTimeFormat("en-CA", {
-  timeZone: "Asia/Shanghai",
-  year: "numeric",
-  month: "2-digit",
-  day: "2-digit",
-  hour: "2-digit",
-  minute: "2-digit",
-  second: "2-digit",
-  hourCycle: "h23",
-});
 
 export function opportunityDateTimeInput(value?: string, precision: "minute" | "second" = "minute"): string {
   if (!value) return "";
-  const formatter = precision === "second" ? SHANGHAI_SECOND_FORMATTER : SHANGHAI_MINUTE_FORMATTER;
-  const parts = formatter.formatToParts(shanghaiEpoch(value));
-  const part = (type: Intl.DateTimeFormatPartTypes) => parts.find((entry) => entry.type === type)!.value;
-  return `${part("year")}-${part("month")}-${part("day")}T${part("hour")}:${part("minute")}${precision === "second" ? `:${part("second")}` : ""}`;
+  const d = new Date(parseLocalEpoch(value));
+  const pad2 = (n: number) => String(n).padStart(2, "0");
+  const base = `${String(d.getFullYear()).padStart(4, "0")}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}T${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  return precision === "second" ? `${base}:${pad2(d.getSeconds())}` : base;
 }
 
 /** Unchanged minute-only UI values retain their original seconds/precision and source representation. */
 export function parseOpportunityDateTimeInput(value: string, originalValue?: string): string | undefined {
   if (!value) return undefined;
-  if (!/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/.test(value)) throw new Error("请填写有效的北京时间。");
-  date(value, "北京时间");
-  const precision = value.length > 16 ? "second" : "minute";
+  const match = /^(\d{4})-(\d{2})-(\d{2})T([01]\d|2[0-3]):([0-5]\d)(?::([0-5]\d))?$/.exec(value);
+  if (!match) throw new Error("请填写有效的本地日期时间（如北京时间）。");
+  date(value, "本地时间");
+  const precision = match[6] !== undefined ? "second" : "minute";
   if (originalValue && value === opportunityDateTimeInput(originalValue, precision)) return originalValue;
-  return new Date(`${value}${precision === "minute" ? ":00" : ""}+08:00`).toISOString();
+  return new Date(
+    Number(match[1]),
+    Number(match[2]) - 1,
+    Number(match[3]),
+    Number(match[4]),
+    Number(match[5]),
+    Number(match[6] ?? 0),
+    0,
+  ).toISOString();
 }
 
 export type ApplicationFollowupQueues = { overdue: Opportunity[]; today: Opportunity[]; upcoming: Opportunity[] };
 /** The same filtered records feed all queues. Offers may still need negotiation; only rejected/withdrawn are terminal. */
 export function applicationFollowupQueues(jobs: Opportunity[], now = new Date().toISOString()): ApplicationFollowupQueues {
-  const nowAt = shanghaiEpoch(currentTime(now));
+  const nowAt = parseLocalEpoch(currentTime(now));
   const today = opportunityDateTimeInput(now).slice(0, 10);
   const queues: ApplicationFollowupQueues = { overdue: [], today: [], upcoming: [] };
   for (const job of jobs) {
     const next = job.application.nextActionAt;
     if (!next || ["rejected", "withdrawn"].includes(job.application.stage)) continue;
-    const key = shanghaiEpoch(next) < nowAt ? "overdue" : opportunityDateTimeInput(next).slice(0, 10) === today ? "today" : "upcoming";
+    const key = parseLocalEpoch(next) < nowAt ? "overdue" : opportunityDateTimeInput(next).slice(0, 10) === today ? "today" : "upcoming";
     queues[key].push(job);
   }
-  for (const group of Object.values(queues)) group.sort((a, b) => shanghaiEpoch(a.application.nextActionAt!) - shanghaiEpoch(b.application.nextActionAt!) || a.id.localeCompare(b.id));
+  for (const group of Object.values(queues)) group.sort((a, b) => parseLocalEpoch(a.application.nextActionAt!) - parseLocalEpoch(b.application.nextActionAt!) || a.id.localeCompare(b.id));
   return queues;
 }
 
@@ -288,8 +294,8 @@ function latestRetests(refs: OpportunityRetestRef[]): OpportunityRetestRef[] {
   for (const ref of refs) groups.set(ref.capabilityId, [...groups.get(ref.capabilityId) ?? [], ref]);
   return [...groups.values()].flatMap(group => {
     if (group.some(ref => !ref.completedAt)) return group;
-    const latest = Math.max(...group.map(ref => shanghaiEpoch(ref.completedAt!)));
-    return group.filter(ref => shanghaiEpoch(ref.completedAt!) === latest);
+    const latest = Math.max(...group.map(ref => parseLocalEpoch(ref.completedAt!)));
+    return group.filter(ref => parseLocalEpoch(ref.completedAt!) === latest);
   });
 }
 export function recommendOpportunityAction(evidence: OpportunityDecisionEvidence, status: OpportunityStatus = "unknown"): Pick<OpportunityDecisionReceipt, "action" | "reasonCode"> {
@@ -323,7 +329,7 @@ function parseDecision(value: unknown): OpportunityDecisionReceipt {
   const evidence = parseEvidence(row.evidence);
   const status = choice(row.status, OPPORTUNITY_STATUSES, "建议时的岗位状态");
   const createdAt = date(row.createdAt, "建议时间")!;
-  if (evidence.independentRetests.some(ref => ref.completedAt && shanghaiEpoch(ref.completedAt) > shanghaiEpoch(createdAt))) throw new Error("历史建议包含尚未发生的独立复测。");
+  if (evidence.independentRetests.some(ref => ref.completedAt && parseLocalEpoch(ref.completedAt) > parseLocalEpoch(createdAt))) throw new Error("历史建议包含尚未发生的独立复测。");
   const recommendation = recommendOpportunityAction(evidence, status);
   if (row.action !== recommendation.action || choice(row.reasonCode, DECISION_REASONS, "建议依据类型") !== recommendation.reasonCode) throw new Error("历史建议与所记录的依据不一致。");
   return { id: text(row.id, "建议号", 150, true), policyVersion: 1, jdSnapshotId: text(row.jdSnapshotId, "岗位版本编号", 150, true), jobVersion: parseDigest(row.jobVersion, "岗位版本摘要"), status, createdAt, evidence, ...recommendation,
@@ -339,7 +345,7 @@ function parseReview(value: unknown): OpportunityEventReview {
   const feedback = choice(row.feedback, FEEDBACK_KINDS, "反馈来源");
   const reviewedAt = date(row.reviewedAt, "复盘时间")!;
   const afterEvidence = row.afterEvidence === undefined ? undefined : parseEvidence(row.afterEvidence);
-  if (afterEvidence?.independentRetests.some(ref => ref.completedAt && shanghaiEpoch(ref.completedAt) > shanghaiEpoch(reviewedAt))) throw new Error("复盘包含尚未发生的独立复测。");
+  if (afterEvidence?.independentRetests.some(ref => ref.completedAt && parseLocalEpoch(ref.completedAt) > parseLocalEpoch(reviewedAt))) throw new Error("复盘包含尚未发生的独立复测。");
   return {
     action: choice(row.action, OPPORTUNITY_ACTIONS, "行动"), feedback,
     reason: text(row.reason, "行动理由", 2000, true), observation: feedback === "unobserved" ? "" : text(row.observation, "已记录的反馈或推测", 2000, true),
@@ -399,7 +405,7 @@ function parseApplication(value: unknown): OpportunityApplication {
     const item = record(entry, "实际沟通记录");
     const occurredAt = date(item.occurredAt, "实际沟通时间")!;
     const recordedAt = date(item.recordedAt, "沟通补录时间")!;
-    if (!/(?:Z|[+-]\d{2}:\d{2})$/.test(occurredAt) || !/(?:Z|[+-]\d{2}:\d{2})$/.test(recordedAt) || shanghaiEpoch(occurredAt) > shanghaiEpoch(recordedAt)) throw new Error("实际沟通时间必须包含时区，且不能晚于补录时间。");
+    if (!/(?:Z|[+-]\d{2}:\d{2})$/.test(occurredAt) || !/(?:Z|[+-]\d{2}:\d{2})$/.test(recordedAt) || parseLocalEpoch(occurredAt) > parseLocalEpoch(recordedAt)) throw new Error("实际沟通时间必须包含时区，且不能晚于补录时间。");
     return {
       ...eventContext(item), id: text(item.id, "沟通编号", 150, true),
       direction: choice(item.direction, ["outbound", "inbound"], "沟通方向"),
@@ -418,7 +424,7 @@ function parseApplication(value: unknown): OpportunityApplication {
       const row = record(entry, "已确认的实际行动");
       const review = parseReview(row.review);
       const occurredAt = date(row.occurredAt, "实际行动时间")!;
-      if (shanghaiEpoch(occurredAt) > shanghaiEpoch(review.reviewedAt)) throw new Error("实际行动晚于复盘时间。");
+      if (parseLocalEpoch(occurredAt) > parseLocalEpoch(review.reviewedAt)) throw new Error("实际行动晚于复盘时间。");
       if (row.previousReviews !== undefined && (!Array.isArray(row.previousReviews) || row.previousReviews.length > 200)) throw new Error("历史复盘格式不正确或超过上限。");
       let sourceEvent: OpportunityActionRecord["sourceEvent"];
       if (row.sourceEvent !== undefined) {
@@ -470,7 +476,7 @@ function parseOpportunity(value: unknown): Opportunity {
     if (new Set(decisions.map(row => row.id)).size !== decisions.length) throw new Error("建议编号重复。");
     for (const decision of decisions) {
       const snapshot = jdSnapshots?.find(row => row.id === decision.jdSnapshotId);
-      if (!snapshot || snapshotVersion(snapshot) !== decision.jobVersion || shanghaiEpoch(snapshot.capturedAt) > shanghaiEpoch(decision.createdAt)) throw new Error("建议关联的岗位版本不属于此机会或发生在建议以后。");
+      if (!snapshot || snapshotVersion(snapshot) !== decision.jobVersion || parseLocalEpoch(snapshot.capturedAt) > parseLocalEpoch(decision.createdAt)) throw new Error("建议关联的岗位版本不属于此机会或发生在建议以后。");
     }
   }
   for (const event of [...application.history, ...application.communications, ...(application.actions ?? [])]) {
@@ -480,7 +486,7 @@ function parseOpportunity(value: unknown): Opportunity {
   const linkedEvents = new Set<string>(), evaluatedDecisions = new Set<string>();
   for (const action of application.actions ?? []) {
     const decision = decisions?.find(row => row.id === action.decisionId);
-    if (!decision || decision.jdSnapshotId !== action.jdSnapshotId || shanghaiEpoch(action.occurredAt) < shanghaiEpoch(decision.createdAt)) throw new Error("实际行动与历史建议不一致。");
+    if (!decision || decision.jdSnapshotId !== action.jdSnapshotId || parseLocalEpoch(action.occurredAt) < parseLocalEpoch(decision.createdAt)) throw new Error("实际行动与历史建议不一致。");
     if (action.sourceEvent) {
       const sourceKey = `${action.sourceEvent.kind}:${action.sourceEvent.id}`;
       if (linkedEvents.has(sourceKey)) throw new Error("同一实际记录不能重复关联。");
@@ -488,15 +494,15 @@ function parseOpportunity(value: unknown): Opportunity {
       const source = action.sourceEvent.kind === "stage" ? application.history.find(row => row.id === action.sourceEvent!.id) : application.communications.find(row => row.id === action.sourceEvent!.id);
       if (!source || source.jdSnapshotId !== action.jdSnapshotId || ("changedAt" in source ? source.changedAt : source.occurredAt) !== action.occurredAt) throw new Error("行动关联的已有记录不一致。");
     }
-    let previousTime = shanghaiEpoch(action.occurredAt);
+    let previousTime = parseLocalEpoch(action.occurredAt);
     for (const review of [...action.previousReviews ?? [], action.review]) {
-      if (shanghaiEpoch(review.reviewedAt) < previousTime) throw new Error("历史复盘时间顺序不一致。");
-      previousTime = shanghaiEpoch(review.reviewedAt);
+      if (parseLocalEpoch(review.reviewedAt) < previousTime) throw new Error("历史复盘时间顺序不一致。");
+      previousTime = parseLocalEpoch(review.reviewedAt);
       const material = materials.find(row => row.id === review.materialId);
       if (review.materialId && (!material || JSON.stringify(material.officialVersion) !== JSON.stringify(review.officialVersion))) throw new Error("行动关联的正式简历版本不一致。");
       if (!review.feedbackCommunicationId) continue;
       const feedback = application.communications.find(row => row.id === review.feedbackCommunicationId);
-      if (!feedback || feedback.direction !== "inbound" || shanghaiEpoch(feedback.occurredAt) < shanghaiEpoch(action.occurredAt) || shanghaiEpoch(feedback.occurredAt) > shanghaiEpoch(review.reviewedAt)) throw new Error("引用的反馈沟通记录不属于此机会或发生时间不一致。");
+      if (!feedback || feedback.direction !== "inbound" || parseLocalEpoch(feedback.occurredAt) < parseLocalEpoch(action.occurredAt) || parseLocalEpoch(feedback.occurredAt) > parseLocalEpoch(review.reviewedAt)) throw new Error("引用的反馈沟通记录不属于此机会或发生时间不一致。");
     }
     if (action.evaluationSample) {
       if (evaluatedDecisions.has(action.decisionId)) throw new Error("同一建议只能授权一条评审样本。");
@@ -710,10 +716,10 @@ export function recordApplicationCommunication(library: OpportunityLibrary, id: 
   if (!job) throw new Error("岗位不存在，请重新载入机会库。");
   const at = currentTime(options.now);
   const occurredAt = date(input.occurredAt, "实际沟通时间")!;
-  if (!/(?:Z|[+-]\d{2}:\d{2})$/.test(occurredAt) || shanghaiEpoch(occurredAt) > shanghaiEpoch(at)) throw new Error("实际沟通时间必须已发生且包含时区；未来计划请写入下一步。");
+  if (!/(?:Z|[+-]\d{2}:\d{2})$/.test(occurredAt) || parseLocalEpoch(occurredAt) > parseLocalEpoch(at)) throw new Error("实际沟通时间必须已发生且包含时区；未来计划请写入下一步。");
   // For a backfilled event we only know which JD existed if the saved job
   // already had that version by the interaction time.
-  const capture = shanghaiEpoch(job.updatedAt) <= shanghaiEpoch(occurredAt) ? captureJd(job, at) : undefined;
+  const capture = parseLocalEpoch(job.updatedAt) <= parseLocalEpoch(occurredAt) ? captureJd(job, at) : undefined;
   const communications = [...job.application.communications, { direction: input.direction, method: input.method, contact: input.contact,
     summary: input.summary, occurredAt, id: crypto.randomUUID(), recordedAt: at, jdSnapshotId: capture?.jdSnapshotId }];
 
@@ -750,7 +756,7 @@ export function recordOpportunityDecisionAction(library: OpportunityLibrary, job
 }
 function evaluationRetests(decision: OpportunityDecisionReceipt, event: OpportunityActionRecord): OpportunityRetestRef[] {
   const before = new Set(decision.evidence.independentRetests.map(ref => JSON.stringify([ref.kitId, ref.questionVersion, ref.capabilityId])));
-  return latestRetests(event.review.afterEvidence?.independentRetests.filter(ref => ref.completedAt && shanghaiEpoch(ref.completedAt) >= shanghaiEpoch(event.occurredAt) && shanghaiEpoch(ref.completedAt) <= shanghaiEpoch(event.review.reviewedAt) && !before.has(JSON.stringify([ref.kitId, ref.questionVersion, ref.capabilityId]))) ?? []);
+  return latestRetests(event.review.afterEvidence?.independentRetests.filter(ref => ref.completedAt && parseLocalEpoch(ref.completedAt) >= parseLocalEpoch(event.occurredAt) && parseLocalEpoch(ref.completedAt) <= parseLocalEpoch(event.review.reviewedAt) && !before.has(JSON.stringify([ref.kitId, ref.questionVersion, ref.capabilityId]))) ?? []);
 }
 function projectOpportunityEvaluation(decision: OpportunityDecisionReceipt, event: OpportunityActionRecord, retests = evaluationRetests(decision, event)): OpportunityEvaluationSample {
   const independentRetest = retests.some(ref => ref.result === "missed") ? "missed" : retests.some(ref => ref.result === "recorded") ? "unreviewed" : retests.some(ref => ref.result === "met") ? "met" : "unknown";
@@ -769,7 +775,7 @@ function consentedEvaluationReceipts(library: OpportunityLibrary) {
   const receipts = parseLibrary(library).jobs.flatMap(job => (job.application.actions ?? []).flatMap(action => {
     const decision = job.decisions?.find(row => row.id === action.decisionId);
     return action.evaluationSample && decision ? [{ jobId: job.id, action, decision }] : [];
-  })).sort((a, b) => shanghaiEpoch(a.action.review.reviewedAt) - shanghaiEpoch(b.action.review.reviewedAt) || a.action.id.localeCompare(b.action.id));
+  })).sort((a, b) => parseLocalEpoch(a.action.review.reviewedAt) - parseLocalEpoch(b.action.review.reviewedAt) || a.action.id.localeCompare(b.action.id));
   const counted = new Set<string>();
   const countedAttempts = new Set<string>();
   const attemptKey = (ref: OpportunityRetestRef) => JSON.stringify([ref.kitId, ref.questionVersion]);

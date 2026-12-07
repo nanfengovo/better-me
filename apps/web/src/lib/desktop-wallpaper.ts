@@ -1,3 +1,5 @@
+import { ownerDatabase, privateKey } from "./identity";
+
 export type WallpaperFit = "cover" | "contain" | "none";
 export type WallpaperMediaKind = "image" | "video";
 
@@ -34,7 +36,7 @@ export function detectWallpaperMediaKind(file: Blob): WallpaperMediaKind | null 
 export function readWallpaperLivePlay(fallback = true): boolean {
   if (typeof window === "undefined") return fallback;
   try {
-    const raw = window.localStorage?.getItem(WALLPAPER_LIVE_PLAY_KEY);
+    const raw = window.localStorage?.getItem(privateKey(WALLPAPER_LIVE_PLAY_KEY));
     if (raw === "true") return true;
     if (raw === "false") return false;
     return fallback;
@@ -46,7 +48,7 @@ export function readWallpaperLivePlay(fallback = true): boolean {
 export function writeWallpaperLivePlay(enabled: boolean): void {
   if (typeof window === "undefined") return;
   try {
-    window.localStorage?.setItem(WALLPAPER_LIVE_PLAY_KEY, enabled ? "true" : "false");
+    window.localStorage?.setItem(privateKey(WALLPAPER_LIVE_PLAY_KEY), enabled ? "true" : "false");
   } catch {
     /* Storage restrictions must never interrupt desktop interactions. */
   }
@@ -159,9 +161,9 @@ export async function prepareWallpaper(file: File): Promise<LocalWallpaper> {
   }
 }
 
-function openDatabase(): Promise<IDBDatabase> {
+function openDatabase(dbName = ownerDatabase("betterme-desktop-wallpaper")): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
-    const request = indexedDB.open("betterme-desktop-wallpaper", 1);
+    const request = indexedDB.open(dbName, 1);
     request.onupgradeneeded = () => request.result.createObjectStore("wallpaper");
     request.onerror = () => reject(new Error("无法打开本地图片存储。请检查浏览器隐私设置。"));
     request.onblocked = () => reject(new Error("图片存储暂被其他标签页占用，请关闭其他页面后重试。"));
@@ -170,11 +172,12 @@ function openDatabase(): Promise<IDBDatabase> {
 }
 
 export async function readWallpaper(): Promise<LocalWallpaper | null> {
+  const storeKey = privateKey("current");
   const db = await openDatabase();
   try {
     return await new Promise<LocalWallpaper | null>((resolve, reject) => {
       const tx = db.transaction("wallpaper", "readonly");
-      const request = tx.objectStore("wallpaper").get("current");
+      const request = tx.objectStore("wallpaper").get(storeKey);
       tx.oncomplete = () => resolve(request.result ?? null);
       tx.onabort = () => reject(new Error("读取本地壁纸失败，请重试。"));
     });
@@ -184,12 +187,13 @@ export async function readWallpaper(): Promise<LocalWallpaper | null> {
 }
 
 export async function writeWallpaper(value: LocalWallpaper | null): Promise<void> {
+  const storeKey = privateKey("current");
   const db = await openDatabase();
   try {
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction("wallpaper", "readwrite");
-      if (value) tx.objectStore("wallpaper").put(value, "current");
-      else tx.objectStore("wallpaper").delete("current");
+      if (value) tx.objectStore("wallpaper").put(value, storeKey);
+      else tx.objectStore("wallpaper").delete(storeKey);
       tx.oncomplete = () => resolve();
       tx.onabort = () => reject(new Error("保存失败，可能是浏览器空间不足。原壁纸保持不变。"));
     });

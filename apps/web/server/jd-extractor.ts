@@ -6,6 +6,7 @@ import { load } from "cheerio";
 import { allowedJobUrl, normalizeJobShare, jobPostingPublication, readJdPublicationFields, zhaopinDetailId, type JdImportResult, type JdSourcePublication, type JobPlatform } from "../src/lib/jd-source";
 import { JdExtractionError, type JdFailureCode } from "../src/lib/jd-errors";
 import { getNetworkFetch, isTrustedLocalRequest } from "./network-proxy";
+import { assertPublicDns, validateControlledEgressUrl, type EgressDnsResolver } from "./controlled-egress";
 import { browserSessionManager } from "./jd-browser-session";
 import type { JobSessionBackend } from "./jd-session-router";
 import { isJdStartRequestId } from "../src/lib/jd-start-request";
@@ -476,7 +477,28 @@ export async function readLimitedJobPage(response: Response, signal: AbortSignal
   pageFailure("unsupported_page", "岗位页面编码无法可靠读取，请打开原页面核对文字，或使用截图识别。");
 }
 
-export async function fetchPublicJd(input: string, request: typeof fetch = fetch, externalSignal?: AbortSignal): Promise<JdImportResult> {
+export function resolveTrustedRequestOwner(request: IncomingMessage): string {
+  const headerOwner = typeof request.headers["x-betterme-owner"] === "string"
+    ? request.headers["x-betterme-owner"].trim()
+    : "";
+  if (headerOwner && isTrustedLocalRequest(request)) {
+    return headerOwner;
+  }
+  return `${request.headers.origin}\n${request.headers.host}`;
+}
+
+export type FetchPublicJdOptions = {
+  resolveDns?: EgressDnsResolver;
+  allowFakeIp?: boolean;
+  enforceDns?: boolean;
+};
+
+export async function fetchPublicJd(
+  input: string,
+  request: typeof fetch = fetch,
+  externalSignal?: AbortSignal,
+  options?: FetchPublicJdOptions,
+): Promise<JdImportResult> {
   let initial: ReturnType<typeof normalizeJobShare>;
   try { initial = normalizeJobShare(input); }
   catch (error) { throw new JdExtractionError({ code: "invalid_link", stage: "link", message: error instanceof Error ? error.message : "岗位链接格式不正确。" }, { cause: error }); }
@@ -492,6 +514,10 @@ export async function fetchPublicJd(input: string, request: typeof fetch = fetch
     for (let redirects = 0; redirects <= 4; redirects += 1) {
       const source = allowedJobUrl(target);
       if (source.platform === "智联招聘") pageFailure("unsupported_page", "智联招聘请使用专用浏览器读取。");
+      const validatedSource = validateControlledEgressUrl(source.url, { allowHttp: false });
+      if (request === fetch || options?.resolveDns || options?.enforceDns) {
+        await assertPublicDns(validatedSource.hostname, options?.resolveDns, { allowFakeIp: options?.allowFakeIp });
+      }
       let response: Response;
       try {
         response = await request(source.url, {
@@ -663,7 +689,7 @@ export async function jdExtractionMiddleware(
       }
       const body = JSON.parse(Buffer.concat(chunks).toString("utf-8")) as { input?: unknown };
       if (typeof body.input !== "string") { sendJson(response, 400, { error: "请提供岗位分享链接。" }); return; }
-      const owner = embedded ? `${request.headers.origin}\n${request.headers.host}` : undefined;
+      const owner = embedded ? resolveTrustedRequestOwner(request) : undefined;
       const result = await autoExtractWithBrowser(body.input, operation.signal, sessions, owner);
       sendJson(response, 200, result);
     } catch (error) {
@@ -744,6 +770,7 @@ export async function jdExtractionMiddleware(
   if (request.url?.split("?")[0] === "/api/jd/search-session") { const { jobSearchMiddleware } = await import("./jd-search-api"); await jobSearchMiddleware(request, response, browserSessionManager); return; }
   if (request.url?.split("?")[0] === "/api/jd/browser-session") { await browserSessionMiddleware(request, response); return; }
   if (request.url?.split("?")[0] !== "/api/jd/extract") { next(); return; }
+  if (!isTrustedLocalRequest(request)) { sendJson(response, 403, { error: "岗位提取仅允许本机工作台访问。" }); return; }
   await jdExtractRequest(request, response, sessions);
 }
 
@@ -776,9 +803,9 @@ export async function jdExtractRequest(request: IncomingMessage, response: Serve
     if (body.mode === "browser") {
       if (!sessions) { sendJson(response, 501, { error: "host_browser_required" }); return; }
       if (!isTrustedLocalRequest(request) || !request.headers.origin || !request.headers.host) { sendJson(response, 403, { error: "浏览器读取仅允许本机工作台同源访问。" }); return; }
-      const owner = `${request.headers.origin}\n${request.headers.host}`;
+      const owner = resolveTrustedRequestOwner(request);
       sendJson(response, 200, await sessions.readOnce(owner, body.input, operation.signal));
-    } else sendJson(response, 200, await fetchPublicJd(body.input, await getNetworkFetch(), operation.signal));
+    } else sendJson(response, 200, await fetchPublicJd(body.input, await getNetworkFetch(), operation.signal, { enforceDns: true }));
   } catch (error) {
     const failure = error instanceof JdExtractionError ? error.failure : { code: "service_unavailable", stage: "service", message: error instanceof Error ? error.message : "岗位正文读取失败，请使用截图识别。" };
     sendJson(response, 422, { error: failure.message, failure });
@@ -793,7 +820,7 @@ export async function browserSessionMiddleware(request: IncomingMessage, respons
   const closed = () => { if (!response.writableEnded) abort(); };
   request.on("aborted", abort); response.on("close", closed);
   const timer = setTimeout(() => { abort(); request.destroy(); }, 5_000);
-  const owner = `${request.headers.origin}\n${request.headers.host}`;
+  const owner = resolveTrustedRequestOwner(request);
   try {
     const chunks: Buffer[] = [];
     let size = 0;
@@ -873,10 +900,24 @@ export function jdExtractorPlugin(options: { useNativeLiepin?: boolean; useNativ
     cleanup = () => { stop(); process.off("beforeExit", stop); process.off("SIGINT", interrupt); process.off("SIGTERM", terminate); server.watcher?.off("change", change); };
     server.httpServer?.once("close", cleanup);
   };
+  const handleViteJdRequest = (request: IncomingMessage, response: ServerResponse, next: () => void) => {
+    const pathname = request.url?.split("?")[0] ?? "";
+    if (
+      pathname.startsWith("/api/jd/")
+      && pathname !== "/api/jd/bridge-grant"
+      && pathname !== "/api/jd/sync-extension"
+      && pathname !== "/api/jd/search-session"
+      && !isTrustedLocalRequest(request)
+    ) {
+      sendJson(response, 403, { error: "岗位接口仅允许本机工作台访问。" });
+      return;
+    }
+    void jdExtractionMiddleware(request, response, next);
+  };
   return {
     name: "betterme-public-jd-extractor",
-    configureServer(server) { server.middlewares.use((request, response, next) => { void jdExtractionMiddleware(request, response, next); }); attachCleanup(server); },
-    configurePreviewServer(server) { server.middlewares.use((request, response, next) => { void jdExtractionMiddleware(request, response, next); }); attachCleanup(server); },
+    configureServer(server) { server.middlewares.use(handleViteJdRequest); attachCleanup(server); },
+    configurePreviewServer(server) { server.middlewares.use(handleViteJdRequest); attachCleanup(server); },
     closeBundle() { cleanup?.(); return shutdown(); },
   };
 }

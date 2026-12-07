@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { resolveJobAtlasCacheFile } from "./job-atlas-paths";
 import {
   classifyEnterpriseOwnershipAndOrigin,
@@ -87,21 +87,25 @@ type CachedIntelEntry = {
 };
 
 let cachedIntelMap: Record<string, CachedIntelEntry> | null = null;
+let cachedIntelMtimeMs = -1;
 
 function readCompanyIntelCache(): Record<string, CachedIntelEntry> {
-  if (cachedIntelMap) return cachedIntelMap;
   try {
     const file = resolveJobAtlasCacheFile("company-intelligence-cache.json");
     if (existsSync(file)) {
+      const mtimeMs = statSync(file).mtimeMs;
+      if (cachedIntelMap && cachedIntelMtimeMs === mtimeMs) {
+        return cachedIntelMap;
+      }
       const parsed = JSON.parse(readFileSync(file, "utf8"));
       if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
         cachedIntelMap = parsed as Record<string, CachedIntelEntry>;
+        cachedIntelMtimeMs = mtimeMs;
         return cachedIntelMap;
       }
     }
   } catch { /* Non-fatal: continue with structural classification. */ }
-  cachedIntelMap = {};
-  return cachedIntelMap;
+  return cachedIntelMap ?? {};
 }
 
 function resolveOwnershipDisplay(
@@ -662,10 +666,20 @@ async function fetchAmapNearbyEmployers(
 type AtlasReadOnlyHandle = {
   dbFile: string;
   db: import("node:sqlite").DatabaseSync;
+  hasJobOwnerId: boolean;
+  hasRunOwnerId: boolean;
   rtreeStmt?: import("node:sqlite").StatementSync;
   scanStmt: import("node:sqlite").StatementSync;
+  ownerRtreeStmt?: import("node:sqlite").StatementSync;
+  ownerScanStmt?: import("node:sqlite").StatementSync;
 };
 let cachedAtlasDb: AtlasReadOnlyHandle | null = null;
+
+function normalizeNearbyOwnerScope(ownerId?: string): string {
+  const trimmed = ownerId?.trim();
+  if (!trimmed || trimmed === "local-owner") return "local";
+  return trimmed;
+}
 
 async function getAtlasReadOnlyHandle(dbFile: string): Promise<AtlasReadOnlyHandle> {
   if (cachedAtlasDb && cachedAtlasDb.dbFile === dbFile) return cachedAtlasDb;
@@ -676,7 +690,17 @@ async function getAtlasReadOnlyHandle(dbFile: string): Promise<AtlasReadOnlyHand
   const { DatabaseSync } = await import("node:sqlite");
   const db = new DatabaseSync(dbFile, { readOnly: true });
   db.exec("PRAGMA temp_store=MEMORY; PRAGMA cache_size=-16000; PRAGMA mmap_size=134217728;");
+  const jobCols = (db.prepare("PRAGMA table_info(jobs)").all() as Array<{ name: string }>).map((col) => col.name);
+  const runCols = (db.prepare("PRAGMA table_info(runs)").all() as Array<{ name: string }>).map((col) => col.name);
+  const hasJobOwnerId = jobCols.includes("owner_id");
+  const hasRunOwnerId = runCols.includes("owner_id");
+  const ownerClause = hasJobOwnerId
+    ? "AND j.owner_id = ?"
+    : hasRunOwnerId
+      ? "AND EXISTS (SELECT 1 FROM job_listings jlist JOIN listings lst ON lst.id = jlist.listing_id JOIN runs rn ON rn.source_id = lst.source_id WHERE jlist.job_id = j.id AND rn.owner_id = ?)"
+      : "";
   let rtreeStmt: import("node:sqlite").StatementSync | undefined;
+  let ownerRtreeStmt: import("node:sqlite").StatementSync | undefined;
   try {
     rtreeStmt = db.prepare(`
       SELECT loc.id AS locId, loc.latitude AS lat, loc.longitude AS lon, loc.document AS locDoc, comp.document AS compDoc
@@ -691,8 +715,25 @@ async function getAtlasReadOnlyHandle(dbFile: string): Promise<AtlasReadOnlyHand
       GROUP BY loc.id, comp.id
       LIMIT 80
     `);
+    if (ownerClause) {
+      ownerRtreeStmt = db.prepare(`
+        SELECT loc.id AS locId, loc.latitude AS lat, loc.longitude AS lon, loc.document AS locDoc, comp.document AS compDoc
+        FROM location_rtree r
+        JOIN location_rtree_ids li ON li.rid = r.rid
+        JOIN locations loc ON loc.id = li.location_id
+        JOIN job_locations jl ON jl.location_id = loc.id
+        JOIN jobs j ON j.id = jl.job_id
+        JOIN companies comp ON comp.id = j.company_id
+        WHERE r.max_lat >= ? AND r.min_lat <= ?
+          AND r.max_lon >= ? AND r.min_lon <= ?
+          ${ownerClause}
+        GROUP BY loc.id, comp.id
+        LIMIT 80
+      `);
+    }
   } catch {
     rtreeStmt = undefined;
+    ownerRtreeStmt = undefined;
   }
   const scanStmt = db.prepare(`
     SELECT loc.id AS locId, loc.latitude AS lat, loc.longitude AS lon, loc.document AS locDoc, comp.document AS compDoc
@@ -705,18 +746,34 @@ async function getAtlasReadOnlyHandle(dbFile: string): Promise<AtlasReadOnlyHand
     GROUP BY loc.id, comp.id
     LIMIT 80
   `);
-  cachedAtlasDb = { dbFile, db, rtreeStmt, scanStmt };
+  const ownerScanStmt = ownerClause
+    ? db.prepare(`
+      SELECT loc.id AS locId, loc.latitude AS lat, loc.longitude AS lon, loc.document AS locDoc, comp.document AS compDoc
+      FROM locations loc
+      JOIN job_locations jl ON jl.location_id = loc.id
+      JOIN jobs j ON j.id = jl.job_id
+      JOIN companies comp ON comp.id = j.company_id
+      WHERE loc.latitude BETWEEN ? AND ?
+        AND loc.longitude BETWEEN ? AND ?
+        ${ownerClause}
+      GROUP BY loc.id, comp.id
+      LIMIT 80
+    `)
+    : undefined;
+  cachedAtlasDb = { dbFile, db, hasJobOwnerId, hasRunOwnerId, rtreeStmt, scanStmt, ownerRtreeStmt, ownerScanStmt };
   return cachedAtlasDb;
 }
 
-async function fetchLocalIndexedNearbyEmployers(
+export async function fetchLocalIndexedNearbyEmployers(
   centerLon: number,
   centerLat: number,
   radiusMeters: number,
+  options?: { ownerId?: string; dbFile?: string },
 ): Promise<NearbyCompanyResult[]> {
   try {
-    const dbFile = resolveJobAtlasCacheFile("jobs.sqlite");
+    const dbFile = options?.dbFile ?? resolveJobAtlasCacheFile("jobs.sqlite");
     if (!existsSync(dbFile)) return [];
+    const ownerScope = normalizeNearbyOwnerScope(options?.ownerId);
     const cosLat = Math.max(0.15, Math.cos((centerLat * Math.PI) / 180));
     const dLat = (radiusMeters * 1.15) / 111_320;
     const dLon = (radiusMeters * 1.15) / (111_320 * cosLat);
@@ -727,6 +784,10 @@ async function fetchLocalIndexedNearbyEmployers(
       cachedAtlasDb = null;
       return [];
     }
+    const mustFilterOwner = handle.hasJobOwnerId || ownerScope !== "local";
+    if (mustFilterOwner && !handle.ownerScanStmt && !handle.ownerRtreeStmt) {
+      return [];
+    }
     let rows: Array<{
       locId: string;
       lat: number;
@@ -735,8 +796,13 @@ async function fetchLocalIndexedNearbyEmployers(
       compDoc: string;
     }>;
     try {
-      const stmt = handle.rtreeStmt ?? handle.scanStmt;
-      rows = stmt.all(centerLat - dLat, centerLat + dLat, centerLon - dLon, centerLon + dLon) as typeof rows;
+      if (mustFilterOwner) {
+        const stmt = handle.ownerRtreeStmt ?? handle.ownerScanStmt!;
+        rows = stmt.all(centerLat - dLat, centerLat + dLat, centerLon - dLon, centerLon + dLon, ownerScope) as typeof rows;
+      } else {
+        const stmt = handle.rtreeStmt ?? handle.scanStmt;
+        rows = stmt.all(centerLat - dLat, centerLat + dLat, centerLon - dLon, centerLon + dLon) as typeof rows;
+      }
     } catch {
       try { handle.db.close(); } catch { /* ignore */ }
       if (cachedAtlasDb === handle) cachedAtlasDb = null;
@@ -826,11 +892,13 @@ export async function discoverNearbyCompanies(
     bypassCache?: boolean;
     streetHints?: NearbyStreetHints;
     amapKey?: string;
+    ownerId?: string;
   } = {},
 ): Promise<NearbyCompaniesResponse> {
   const radiusMeters = Math.max(500, Math.min(5_000, Math.round(options.radiusMeters ?? 2_500)));
+  const ownerScope = normalizeNearbyOwnerScope(options.ownerId);
   const roadCacheTag = cleanText(options.streetHints?.road || options.streetHints?.suburb).slice(0, 24);
-  const cacheKey = `${latitude.toFixed(3)},${longitude.toFixed(3)},${Math.round(radiusMeters / 500) * 500}${roadCacheTag ? `:${roadCacheTag}` : ""}`;
+  const cacheKey = `${ownerScope}:${latitude.toFixed(3)},${longitude.toFixed(3)},${Math.round(radiusMeters / 500) * 500}${roadCacheTag ? `:${roadCacheTag}` : ""}`;
   const now = Date.now();
 
   if (!options.bypassCache) {
@@ -1010,7 +1078,7 @@ export async function discoverNearbyCompanies(
   const osmCompanies = parseNearbyCompaniesFromNominatim([...merged.values()], longitude, latitude, radiusMeters);
   const webCompanies = convertStreetWebCandidates(webHits, longitude, latitude, radiusMeters);
   const localIndexedCompanies = !options.fetchImpl
-    ? await fetchLocalIndexedNearbyEmployers(longitude, latitude, radiusMeters)
+    ? await fetchLocalIndexedNearbyEmployers(longitude, latitude, radiusMeters, { ownerId: options.ownerId })
     : [];
   let amapCompanies: NearbyCompanyResult[] = [];
   const nonParkCount =
