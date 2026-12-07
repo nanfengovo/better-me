@@ -74,7 +74,13 @@ export function resolveResumeFactBase(base: FactBase, view: ResumeView): FactBas
 
 /** Private edition content, never raw imports or the long-term statement ledger. */
 export function snapshotResumeFacts(base: FactBase, updatedAt = base.updatedAt): FactBase {
-  return { schemaVersion: 1, updatedAt, profile: structuredClone(base.profile), experiences: structuredClone(base.experiences) };
+  return {
+    schemaVersion: 1,
+    updatedAt,
+    profile: structuredClone(base.profile),
+    ...(base.skills ? { skills: structuredClone(base.skills) } : {}),
+    experiences: structuredClone(base.experiences),
+  };
 }
 
 /** Surviving original text keeps its style; inserted/replaced text starts plain. */
@@ -167,7 +173,9 @@ export function projectResume(
     layout: view.themeId ? view.layout : getResumeLayout(view.layout),
     textStyles,
     educationSummary: isResumeSectionVisible(view, "education") && base.profile.education ? pickLocale(base.profile.education, locale) : undefined,
-    skills: isResumeSectionVisible(view, "skills") ? [...new Set(visibleExperiences.flatMap((experience) => experience.techStack))] : [],
+    skills: isResumeSectionVisible(view, "skills")
+      ? [...new Set([...(base.skills ?? []), ...visibleExperiences.flatMap((experience) => experience.techStack)])]
+      : [],
     profile: {
       displayName: pickLocale(base.profile.displayName, locale),
       headline: isResumeProfileVisible(view, "headline") && base.profile.headline

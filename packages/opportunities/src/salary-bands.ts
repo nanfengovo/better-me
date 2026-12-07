@@ -87,7 +87,7 @@ export function parseSalaryToMonthlyK(item: JobSearchItem): {
     if (!explicitMonthly && !explicitAnnual && highUnit === "元" && high < 1) {
       return { isNegotiable: false };
     }
-    const inferredAnnualWan = !explicitMonthly && !explicitAnnual && /万/.test(highUnit) && low >= 120;
+    const inferredAnnualWan = !explicitMonthly && !explicitAnnual && /万/.test(highUnit) && low >= 80;
     if (explicitAnnual || inferredAnnualWan) {
       low = Math.round((low / 12) * 10) / 10;
       high = Math.round((high / 12) * 10) / 10;
@@ -102,7 +102,7 @@ export function parseSalaryToMonthlyK(item: JobSearchItem): {
     let val = scaleAmountToK(parseFloat(plusMatch[1]), unit);
     if (!Number.isFinite(val)) return { isNegotiable: false };
     if (!explicitMonthly && !explicitAnnual && unit === "元" && val < 1) return { isNegotiable: false };
-    const inferredAnnualWan = !explicitMonthly && !explicitAnnual && /万/.test(unit) && val >= 120;
+    const inferredAnnualWan = !explicitMonthly && !explicitAnnual && /万/.test(unit) && val >= 80;
     if (explicitAnnual || inferredAnnualWan) val = Math.round((val / 12) * 10) / 10;
     return { minK: val, isNegotiable: false };
   }
@@ -135,7 +135,7 @@ export function matchCardSalary(item: JobSearchItem, filter: string): boolean {
     case "30-50k":
       return !(maxK < 30 || minK > 50);
     case ">50k":
-      return maxK >= 50 || minK >= 50;
+      return maxK > 50;
     default:
       return true;
   }

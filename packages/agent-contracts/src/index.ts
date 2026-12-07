@@ -1,9 +1,14 @@
 import { z } from "zod";
+export { HttpUrlSchema } from "./http-url.js";
 export * from "./chatgpt-plan.js";
+export * from "./antigravity-acp.js";
+export * from "./multi-account-hub.js";
+export * from "./agent-execution-stream.js";
 export * from "./social-login.js";
 export * from "./career-inventory.js";
 export * from "./agent-routing.js";
 export * from "./remote-sources.js";
+export * from "./credential-encryption.js";
 
 /** JSON values accepted at process and persistence boundaries. */
 export const JsonValueSchema: z.ZodType<JsonValue> = z.lazy(() =>
@@ -221,7 +226,18 @@ export const CompanyBackcheckEvidenceSchema = z.object({
   id: z.string().min(1),
   tier: CompanyBackcheckEvidenceTierSchema,
   sourceName: z.string().min(1),
-  sourceUrl: z.string().url().optional(),
+  sourceUrl: z
+    .string()
+    .url()
+    .refine((value) => {
+      try {
+        const parsed = new URL(value);
+        return (parsed.protocol === "http:" || parsed.protocol === "https:") && !parsed.username && !parsed.password;
+      } catch {
+        return false;
+      }
+    }, "sourceUrl must use http: or https: without embedded credentials")
+    .optional(),
   observedAt: z.string().datetime(),
   confidence: z.enum(["high", "medium", "low"]),
   summary: z.string().min(1),
@@ -294,3 +310,5 @@ export * from "./task-scope.js";
 export * from "./studio-committee.js";
 export * from "./evals.js";
 export * from "./job-search-preview.js";
+export * from "./agent-plan.js";
+export * from "./task-plugin-registry.js";

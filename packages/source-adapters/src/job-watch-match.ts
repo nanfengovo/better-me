@@ -29,8 +29,10 @@ export function assessJobWatchMatch(job: OfficialJobDiscoveryCandidate, input: D
     if (section !== "required" && !experienceLanguage.test(line)) continue;
     for (const skill of primary) {
       if (includesSearchText(line, skill) && !evidence.has(skill)) {
-        const start = Math.max(0, line.toLowerCase().indexOf(skill.toLowerCase()) - 180);
-        evidence.set(skill, line.slice(start, start + 500));
+        const normalizedLine = line.normalize("NFKC");
+        const hitIndex = normalizedLine.toLowerCase().indexOf(skill.normalize("NFKC").toLowerCase());
+        const start = hitIndex >= 0 ? Math.max(0, hitIndex - 180) : 0;
+        evidence.set(skill, normalizedLine.slice(start, start + 500));
       }
     }
   }

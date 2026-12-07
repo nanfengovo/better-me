@@ -144,6 +144,7 @@ export const FactBaseSchema = z.object({
   schemaVersion: z.literal(1),
   updatedAt: z.string().datetime(),
   profile: ProfileSchema,
+  skills: z.array(z.string()).optional(),
   experiences: z.array(ExperienceSchema).default([]),
   importSource: ResumeImportSourceSchema.optional(),
   personalStatements: z.array(PersonalStatementSchema).max(2000).optional(),

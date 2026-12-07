@@ -86,7 +86,7 @@ export function inventoryJobSignals(profile:InventoryProfile, jd:string) {
     const term=e.matchTerm?.trim(), matches=term ? lines.filter(s=>s.toLowerCase().includes(term.toLowerCase())) : [];
     const positive=matches.find(s=>!/(?:不|无|免|可选|视情况|协商|并非|非必|without|optional|not\b|no\b)/iu.test(s) &&
       /(?:需|必须|要求|每周|每月|接受|负责|must|required|mandatory)/iu.test(s));
-    const conflict=(e.topic==="redline"||e.topic==="avoid") && positive && matches.length===1;
+    const conflict=(e.topic==="redline"||e.topic==="avoid") && Boolean(positive) && matches.length>=1;
     return {id:e.id, preference:e.quote, quote:positive??matches[0], state:conflict?"conflict" as const : matches.length?"check" as const:"unknown" as const};
   });
 }

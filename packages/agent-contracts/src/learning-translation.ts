@@ -19,14 +19,30 @@ export const PDF_CLOUD_BACKEND = "pdf2zh-deepseek-v1" as const;
 export const PDF_CLOUD_ORIGIN = "https://api.deepseek.com" as const;
 export const PDF_CLOUD_LIMIT = 12;
 export const PdfCloudModelName = z.enum(["deepseek-v4-pro", "deepseek-flash"]);
-export function pdfCloudModel(name: z.infer<typeof PdfCloudModelName>) {
+export const TranslationCloudModelName = z.string().trim().min(1).max(200);
+export const TranslationRecipientOriginSchema = z
+  .string()
+  .url()
+  .refine((value) => {
+    try {
+      const parsed = new URL(value);
+      return (parsed.protocol === "http:" || parsed.protocol === "https:") && !parsed.username && !parsed.password;
+    } catch {
+      return false;
+    }
+  }, "recipientOrigin must use http: or https: without embedded credentials");
+export function pdfCloudModel(name: string) {
   // A fingerprint of the requested provider route, NOT a remote weight digest.
   return { name, digest: hash.sha256().update(JSON.stringify([PDF_CLOUD_BACKEND, PDF_CLOUD_ORIGIN, "/chat/completions", name])).digest("hex") };
 }
+export function translationCloudModel(name: string, origin = PDF_CLOUD_ORIGIN, backendId = PDF_CLOUD_BACKEND) {
+  return { name, digest: hash.sha256().update(JSON.stringify([backendId, origin, "/chat/completions", name])).digest("hex") };
+}
 const cloudGrant = z.object({
-  recipientOrigin: z.literal(PDF_CLOUD_ORIGIN), model: PdfCloudModelName, materialHash: LearningHash,
+  recipientOrigin: TranslationRecipientOriginSchema, model: TranslationCloudModelName, materialHash: LearningHash,
   scope: z.literal("document_text_and_glossary"), maxCalls:z.number().int().min(1).max(PDF_CLOUD_LIMIT),
 }).strict();
+export const TranslationLanguageSchema = z.enum(["zh", "en"]);
 export const TranslationBackendSchema = z
   .object({
     id: LearningId,
@@ -35,10 +51,11 @@ export const TranslationBackendSchema = z
     reason: z.string().max(300).optional(),
     simulation: z.boolean(),
     location: z.enum(["local","cloud"]),
-    recipientOrigin: z.literal(PDF_CLOUD_ORIGIN).optional(),
+    recipientOrigin: TranslationRecipientOriginSchema.optional(),
     models: z.array(TranslationModelSchema).max(20),
   })
-  .strict().refine(b => b.location === "cloud" ? b.id === PDF_CLOUD_BACKEND && b.recipientOrigin === PDF_CLOUD_ORIGIN
+  .strict().refine(b => b.location === "cloud"
+    ? (b.id === PDF_CLOUD_BACKEND ? b.recipientOrigin === PDF_CLOUD_ORIGIN : b.recipientOrigin !== undefined)
     : b.id !== PDF_CLOUD_BACKEND && b.recipientOrigin === undefined, "translation_recipient_mismatch");
 export type TranslationBackend = z.infer<typeof TranslationBackendSchema>;
 export const TranslationCreateSchema = z
@@ -51,8 +68,8 @@ export const TranslationCreateSchema = z
     backendId: LearningId,
     model: TranslationModelSchema,
     cloudGrant: cloudGrant.optional(),
-    sourceLanguage: z.literal("zh"),
-    targetLanguage: z.literal("en"),
+    sourceLanguage: TranslationLanguageSchema.default("zh"),
+    targetLanguage: TranslationLanguageSchema.default("en"),
     bilingual: z.boolean(),
     glossary: z
       .array(
@@ -65,9 +82,21 @@ export const TranslationCreateSchema = z
       )
       .max(32),
   })
-  .strict().refine(r => r.backendId === PDF_CLOUD_BACKEND
-    ? !!r.cloudGrant && r.cloudGrant.model === r.model.name && r.cloudGrant.materialHash === r.materialHash &&
-      r.model.digest === pdfCloudModel(r.cloudGrant.model).digest : r.cloudGrant === undefined, "translation_cloud_grant_required");
+  .strict()
+  .refine((r) => r.sourceLanguage !== r.targetLanguage, "translation_same_language")
+  .refine((r) => {
+    if (r.backendId === PDF_CLOUD_BACKEND) {
+      return !!r.cloudGrant &&
+        r.cloudGrant.recipientOrigin === PDF_CLOUD_ORIGIN &&
+        r.cloudGrant.model === r.model.name &&
+        r.cloudGrant.materialHash === r.materialHash &&
+        r.model.digest === pdfCloudModel(r.cloudGrant.model).digest;
+    }
+    if (r.cloudGrant) {
+      return r.cloudGrant.model === r.model.name && r.cloudGrant.materialHash === r.materialHash;
+    }
+    return true;
+  }, "translation_cloud_grant_required");
 export type TranslationCreate = z.infer<typeof TranslationCreateSchema>;
 export const TranslationCheckIds = [
   "pages",

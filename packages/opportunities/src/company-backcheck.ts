@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { HttpUrlSchema } from "./schema.js";
 
 export const CompanyBackcheckEvidenceTierSchema = z.enum(["tier1_compliance", "tier2_business", "tier3_sentiment"]);
 export type CompanyBackcheckEvidenceTier = z.infer<typeof CompanyBackcheckEvidenceTierSchema>;
@@ -7,7 +8,7 @@ export const CompanyBackcheckEvidenceSchema = z.object({
   id: z.string().min(1),
   tier: CompanyBackcheckEvidenceTierSchema,
   sourceName: z.string().min(1),
-  sourceUrl: z.string().url().optional(),
+  sourceUrl: HttpUrlSchema.optional(),
   observedAt: z.string().datetime(),
   confidence: z.enum(["high", "medium", "low"]),
   summary: z.string().min(1),
@@ -153,7 +154,8 @@ export function buildCompanyBackcheckReport(input: RawPublicBackcheckInput): Com
 
   const evidences: CompanyBackcheckEvidence[] = input.rawEvidences.map((item) => {
     const sanitized = sanitizeUntrustedPublicText(item.rawExcerpt);
-    const cleanSummary = sanitizeUntrustedPublicText(item.summary).cleanText || item.summary;
+    const sanitizedSummary = sanitizeUntrustedPublicText(item.summary);
+    const cleanSummary = sanitizedSummary.cleanText || "(已被反注入护栏净化的空白摘要)";
     return {
       id: item.id,
       tier: item.tier,
@@ -163,13 +165,19 @@ export function buildCompanyBackcheckReport(input: RawPublicBackcheckInput): Com
       confidence: item.confidence,
       summary: cleanSummary,
       sanitizedExcerpt: sanitized.cleanText || "(已被反注入护栏净化的空白摘录)",
-      strippedInjectionFragments: sanitized.strippedCount,
+      strippedInjectionFragments: sanitized.strippedCount + sanitizedSummary.strippedCount,
     };
   });
 
-  const tier1 = evidences.filter((e) => e.tier === "tier1_compliance").map((e) => e.summary).join("；") || "签约主体合规核验通过";
-  const tier2 = evidences.filter((e) => e.tier === "tier2_business").map((e) => e.summary).join("；") || "业务线处于常规迭代周期";
-  const tier3 = evidences.filter((e) => e.tier === "tier3_sentiment").map((e) => e.summary).join("；") || "公开社区样本已交叉核验";
+  const tier1 =
+    evidences.filter((e) => e.tier === "tier1_compliance").map((e) => e.summary).join("；") ||
+    "暂无公开合规核验证据（unknown）";
+  const tier2 =
+    evidences.filter((e) => e.tier === "tier2_business").map((e) => e.summary).join("；") ||
+    "暂无公开业务线核验证据（unknown）";
+  const tier3 =
+    evidences.filter((e) => e.tier === "tier3_sentiment").map((e) => e.summary).join("；") ||
+    "暂无公开社区口碑样本证据（unknown）";
 
   let overallRecommendation: CompanyBackcheckReport["overallRecommendation"] = "strongly_recommended";
   if (weeklyHours > maxHours + 10 || input.bonusRealizationRate < 0.6) {
@@ -233,7 +241,7 @@ export function compareOffersWithBackcheck(
       const effectiveMonths =
         item.guaranteedMonths +
         item.bonusMonths * item.backcheck.bonusRealizationRate +
-        12 * item.providentFundRate * 2;
+        12 * item.providentFundRate;
       const realisticAnnualWan = Number(((item.monthlyBaseK * effectiveMonths) / 10).toFixed(1));
       const weeklyWorkHours = item.backcheck.estimatedWeeklyHours;
       const workDays = Number(item.backcheck.estimatedSchedule.split("-")[2]) || 5;

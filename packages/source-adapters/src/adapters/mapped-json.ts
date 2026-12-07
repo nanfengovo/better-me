@@ -19,8 +19,12 @@ function verifiedNextPageUrl(candidate: unknown, entryUrl: string, policy: Sourc
   const entry = new URL(entryUrl);
   const next = new URL(urlText);
   if (next.origin !== entry.origin || next.username || next.password || next.hash) return undefined;
-  if (!policy.allowedHosts.includes(next.hostname)) return undefined;
-  if (!policy.allowedPathPrefixes.some((prefix) => next.pathname.startsWith(prefix))) return undefined;
+  const nextHost = next.hostname.toLowerCase();
+  if (!policy.allowedHosts.some((allowed) => allowed.toLowerCase() === nextHost)) return undefined;
+  let pathname: string;
+  try { pathname = decodeURIComponent(next.pathname); } catch { return undefined; }
+  if (!policy.allowedPathPrefixes.some((prefix) =>
+    pathname === prefix || (prefix.endsWith('/') ? pathname.startsWith(prefix) : pathname.startsWith(`${prefix}/`)))) return undefined;
   return next.toString();
 }
 

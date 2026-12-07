@@ -135,8 +135,16 @@ export async function discoverWorkableJobs(input: DiscoverOfficialJobsInput, exe
       }
       let organization = organizations.get(item.company.id);
       if (!organization) {
-        organization = fetchJson(new URL("companies/" + item.company.id, endpoint)).then(data => companyPage.parse(data));
-        organizations.set(item.company.id, organization);
+        const pending = fetchJson(new URL("companies/" + item.company.id, endpoint))
+          .then(data => companyPage.parse(data))
+          .catch((error) => {
+            if (organizations.get(item.company.id) === pending) {
+              organizations.delete(item.company.id);
+            }
+            throw error;
+          });
+        organizations.set(item.company.id, pending);
+        organization = pending;
       }
       const org = await organization;
       if (org.isHidden || org.id !== item.company.id || org.workableUid !== org.id || org.url !== item.company.url || org.title !== item.company.title || !text) {

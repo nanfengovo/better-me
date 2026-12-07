@@ -416,7 +416,8 @@ function extractArabicQuantities(text: string, options: GroundingExtractOptions)
 }
 
 const cnPercent = new RegExp(String.raw`百分之(${CN_NUMERAL}+)(?:点(${CN_DIGIT}+))?`, "gu");
-const cnDoubling = /翻(?:了)?(一|两|兩|三)?(?:倍|番)/gu;
+const cnDoublingFan = /翻(?:了)?([一两兩三四])?番/gu;
+const cnDoublingBei = /翻(?:了)?([一两兩三四])?倍/gu;
 const cnHalf = /一半|减半|半数/gu;
 const cnMagnitudeLevel = new RegExp(String.raw`(?<!${CN_DIGIT})([十百千万萬亿億]+)级`, "gu");
 const cnQuantity = new RegExp(String.raw`(第)?(几|数|上)?(${CN_NUMERAL}+)(?:点(${CN_DIGIT}+))?(余|多|几)?([万萬亿億])?`, "gu");
@@ -446,11 +447,31 @@ function extractChineseQuantities(text: string, options: GroundingExtractOptions
     }
   }
 
-  for (const match of text.matchAll(cnDoubling)) {
-    const factor = match[1] === "两" || match[1] === "兩" ? 4 : match[1] === "三" ? 8 : 2;
+  for (const match of text.matchAll(cnDoublingFan)) {
+    const n = match[1] === "四" ? 4 : match[1] === "三" ? 3 : match[1] === "两" || match[1] === "兩" ? 2 : 1;
+    const factor = 2 ** n;
     found.push({
       index: match.index!,
       end: match.index! + match[0].length,
+      raw: match[0],
+      value: factor,
+      kind: "x",
+      approx: false,
+      ordinal: false,
+      key: buildQuantityKey(factor, "x", false, false),
+      displayUnit: "倍",
+    });
+  }
+
+  for (const match of text.matchAll(cnDoublingBei)) {
+    const start = match.index!;
+    const end = start + match[0].length;
+    if (overlaps(start, end)) continue;
+    const n = match[1] === "四" ? 4 : match[1] === "三" ? 3 : match[1] === "两" || match[1] === "兩" ? 2 : 1;
+    const factor = 1 + n;
+    found.push({
+      index: start,
+      end,
       raw: match[0],
       value: factor,
       kind: "x",
@@ -719,7 +740,7 @@ function mentions(text: string, patterns: readonly RegExp[]) {
 }
 
 export function claimsWritingImplementation(draft: string): boolean {
-  return mentions(draft, implementation).some((m) => m.polarity === "positive");
+  return mentions(draft.normalize("NFKC"), implementation).some((m) => m.polarity === "positive");
 }
 
 /**
@@ -727,7 +748,7 @@ export function claimsWritingImplementation(draft: string): boolean {
  * a design-only / non-implementation scope without any positive implementation statement.
  */
 export function isDesignOnlyContribution(sources: readonly string[]): boolean {
-  const nonEmpty = sources.filter(Boolean);
+  const nonEmpty = sources.filter(Boolean).map((src) => src.normalize("NFKC"));
   if (!nonEmpty.length) return false;
   const allMentions = nonEmpty.flatMap((src) => mentions(src, implementation));
   const hasPositiveImpl = allMentions.some((m) => m.polarity === "positive" && !m.otherOwner);
@@ -738,11 +759,14 @@ export function isDesignOnlyContribution(sources: readonly string[]): boolean {
 }
 
 export function hasUnbackedWritingScope(draft: string, sources: readonly string[], quotes: readonly string[]): boolean {
-  const requested = mentions(draft, stages).filter((m) => m.polarity !== "unknown");
+  const normalizedDraft = draft.normalize("NFKC");
+  const requested = mentions(normalizedDraft, stages).filter((m) => m.polarity !== "unknown");
   if (!requested.length) return false;
+  const normalizedQuotes = quotes.filter(Boolean).map((q) => q.normalize("NFKC"));
   const supported = sources.flatMap((source) => {
-    const ends = coverage(source, quotes);
-    return mentions(source, stages).filter((m) => ends[m.start]! >= m.end);
+    const normalizedSource = source.normalize("NFKC");
+    const ends = coverage(normalizedSource, normalizedQuotes);
+    return mentions(normalizedSource, stages).filter((m) => ends[m.start]! >= m.end);
   });
   return requested.some(
     (d) => !supported.some((s) => s.group === d.group && s.polarity === d.polarity && s.otherOwner === d.otherOwner),
@@ -773,14 +797,35 @@ export function hasUnbackedStrongerClaims(
   sources: readonly string[],
   quotes: readonly string[],
 ): boolean {
-  const requested = mentions(draft, STRONGER_CLAIM_PATTERNS).filter((m) => m.polarity === "positive");
+  const normalizedDraft = draft.normalize("NFKC");
+  const requested = mentions(normalizedDraft, STRONGER_CLAIM_PATTERNS).filter((m) => m.polarity === "positive");
   if (!requested.length) return false;
+  const normalizedQuotes = quotes.filter(Boolean).map((q) => q.normalize("NFKC"));
   const supported = sources.flatMap((source) => {
-    const ends = coverage(source, quotes);
-    return mentions(source, STRONGER_CLAIM_PATTERNS).filter((m) => m.polarity === "positive" && ends[m.start]! >= m.end);
+    const normalizedSource = source.normalize("NFKC");
+    const ends = coverage(normalizedSource, normalizedQuotes);
+    return mentions(normalizedSource, STRONGER_CLAIM_PATTERNS).filter((m) => m.polarity === "positive" && ends[m.start]! >= m.end);
   });
   return requested.some((d) => !supported.some((s) => s.group === d.group));
 }
+
+export {
+  decomposeAtomicClaims,
+  detectCrossExperienceMisattribution,
+  locateUtf16EvidenceSpans,
+  type AlternateExperienceSource,
+  type AtomicClaim,
+  type CrossExperienceMisattributionInput,
+  type CrossExperienceMisattributionItem,
+  type CrossExperienceMisattributionResult,
+  type Utf16EvidenceSpan,
+} from "./claim-decomposition.js";
+import {
+  decomposeAtomicClaims,
+  detectCrossExperienceMisattribution,
+  type AtomicClaim,
+  type CrossExperienceMisattributionResult,
+} from "./claim-decomposition.js";
 
 export interface GroundedRewriteCheckResult {
   ok: boolean;
@@ -788,6 +833,10 @@ export interface GroundedRewriteCheckResult {
   unbackedScope: boolean;
   unbackedImplementation: boolean;
   unbackedStrongerClaims: boolean;
+  advisory?: {
+    atomicClaims: AtomicClaim[];
+    crossExperienceMisattribution?: CrossExperienceMisattributionResult;
+  };
 }
 
 /**
@@ -798,6 +847,7 @@ export function verifyGroundedRewrite(
   candidateText: string,
   sources: readonly string[],
   quotes: readonly string[] = sources,
+  options?: { alternateSources?: readonly string[]; includeAdvisory?: boolean },
 ): GroundedRewriteCheckResult {
   const uncited = findUncitedQuantities(candidateText, sources, quotes, {
     ignoreVersionsAndDates: true,
@@ -806,11 +856,27 @@ export function verifyGroundedRewrite(
   const unbackedScope = hasUnbackedWritingScope(candidateText, sources, quotes);
   const unbackedImplementation = isDesignOnlyContribution(sources) && claimsWritingImplementation(candidateText);
   const unbackedStrongerClaims = hasUnbackedStrongerClaims(candidateText, sources, quotes);
+  const includeAdvisory = Boolean(options?.includeAdvisory || options?.alternateSources?.length);
+  const advisory = includeAdvisory
+    ? {
+        atomicClaims: decomposeAtomicClaims(candidateText),
+        ...(options?.alternateSources?.length
+          ? {
+              crossExperienceMisattribution: detectCrossExperienceMisattribution({
+                draft: candidateText,
+                citedSource: sources.join("\n"),
+                alternateSources: options.alternateSources,
+              }),
+            }
+          : {}),
+      }
+    : undefined;
   return {
     ok: uncited.length === 0 && !unbackedScope && !unbackedImplementation && !unbackedStrongerClaims,
     uncitedNumbers: [...new Set(uncited.map((q) => q.raw))],
     unbackedScope,
     unbackedImplementation,
     unbackedStrongerClaims,
+    ...(advisory ? { advisory } : {}),
   };
 }

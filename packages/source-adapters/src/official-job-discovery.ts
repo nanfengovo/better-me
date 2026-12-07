@@ -21,6 +21,8 @@ export type OfficialJobDiscoveryExecution = {
   webDiscoveryNow?: () => number;
   /** Already assigned to the separate CXS search in this sweep. */
   workdaySearchBoardHomes?: ReadonlySet<string>;
+  /** Caller-approved third-party hostnames allowed for dynamic discovery requests. */
+  allowedDiscoveryHosts?: readonly string[];
   onWebDiscoveryCheckpoint?: (state: WebJobDiscoveryState, result: OfficialJobDiscoveryResult) => void | Promise<void>;
 };
 const MAX_SEARCH_RESULTS = 12, MAX_DETAILS = 14;

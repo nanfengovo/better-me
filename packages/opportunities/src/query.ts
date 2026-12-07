@@ -904,9 +904,17 @@ async function computeMatches(dataset: AtlasDataset, query: JobQuery, options: z
     };
     if (query.salaryBand && !matchCardSalary(item, query.salaryBand)) continue;
     if (query.publication && publicationObservations) {
-      const listing = item.sources[0] && listings.get(item.sources[0].listingId);
-      const disclosure = listing && latestListingPublication(listing, publicationObservations);
-      if (!disclosure || disclosure.conflicting || !matchPublicationAgeDays(publicationAgeDays(disclosure, publicationTime), query.publication)) continue;
+      let freshestAge: number | undefined;
+      for (const source of item.sources) {
+        const listing = listings.get(source.listingId);
+        const disclosure = listing && latestListingPublication(listing, publicationObservations);
+        if (!disclosure || disclosure.conflicting) continue;
+        const age = publicationAgeDays(disclosure, publicationTime);
+        if (age !== undefined && (freshestAge === undefined || age < freshestAge)) {
+          freshestAge = age;
+        }
+      }
+      if (freshestAge === undefined || !matchPublicationAgeDays(freshestAge, query.publication)) continue;
     }
     items.push(item);
   }

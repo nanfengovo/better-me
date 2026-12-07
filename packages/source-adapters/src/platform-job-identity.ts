@@ -56,8 +56,12 @@ export function reviewedCardIdentity(input: string, provider: PlatformSearchProv
   const url = reviewedPlatformUrl(input, provider);
   if (!url) return;
   if (provider === "indeed") {
-    const jk = url.searchParams.get("jk");
-    if (jk && /^[a-z\d_-]+$/i.test(jk)) return { id: jk, url: url.toString() };
+    if (/^\/(?:viewjob|rc\/clk)\/?$/i.test(url.pathname)) {
+      const jk = url.searchParams.get("jk");
+      return jk && /^[a-z\d_-]+$/i.test(jk) ? { id: jk, url: url.toString() } : undefined;
+    }
+    const id = url.pathname.match(/^\/jobs\/view\/(?:[^/]*-)?([a-z\d_-]+)\/?$/i)?.[1];
+    return id ? { id, url: url.toString() } : undefined;
   }
   if (provider === "zhaopin") {
     const id = zhaopinDetailId(url);

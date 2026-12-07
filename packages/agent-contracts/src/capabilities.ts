@@ -22,8 +22,8 @@ export type EvidenceReviewInput = z.infer<typeof EvidenceReviewInput>;
 export const CapabilityTaskRequest = z.object({ input: JobComparisonInput, idempotencyKey: z.string().min(8).max(120),
   expectedCatalogRevision: z.number().int().nonnegative(), consent: z.literal(true),
   intent: z.enum(["compare-job-exports", "prepare-evidence-review"]).optional(), evidence: EvidenceReviewInput.optional(),
-  // M1 is intentionally local-only, no URL/key/provider sent by a model or client.
-  model: z.literal("gemma4:e2b-it-qat").default("gemma4:e2b-it-qat") }).strict().superRefine((value, context) => {
+  // M1 defaults to local gemma4:e2b-it-qat while allowing configurable local model tags.
+  model: z.string().trim().min(1).max(200).default("gemma4:e2b-it-qat") }).strict().superRefine((value, context) => {
     if ((value.intent === "prepare-evidence-review") !== Boolean(value.evidence))
       context.addIssue({ code: z.ZodIssueCode.custom, message: "evidence_requires_its_own_task_scope" });
   });

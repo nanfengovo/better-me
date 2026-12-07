@@ -1,4 +1,4 @@
-import { includesSearchText, normalizeSourceUrl, type SourceDefinition } from "@better-me/opportunities";
+import { includesSearchText, type SourceDefinition } from "@better-me/opportunities";
 import { plainText, publicUrl } from "./adapters/common.js";
 import { companyBoardFromOfficialJob } from "./career-discovery.js";
 import {
@@ -7,7 +7,6 @@ import {
   interleaveEmployers,
   mapDiscoveryItems,
   matchedOfficialSkills,
-  officialQuerySkills,
   relatedOfficialSkills,
 } from "./official-discovery-coverage.js";
 import type { OfficialJobDiscoveryExecution } from "./official-job-discovery.js";
@@ -21,6 +20,8 @@ import {
   sourceFromCustomAtsUrl,
   type RecognizedPublicAtsBoard,
 } from "./boutique-employer-catalog.js";
+import { discoverLiveHiringThreadLeads, type LiveHiringBoardTarget } from "./boutique-ats-hiring-threads.js";
+import { assertAllowedDiscoveryHost } from "./discovery-host-policy.js";
 
 export {
   parseRecognizedAtsUrl,
@@ -28,17 +29,10 @@ export {
   type RecognizedPublicAtsBoard,
 };
 
-type BoardTarget = {
-  company: string;
-  adapterId: "greenhouse" | "ashby" | "lever" | "smartrecruiters";
-  slug: string;
-  apiUrl: string;
-  homeUrl: string;
-  registeredSourceId?: string;
-  discoveryEvidenceUrl?: string;
-};
+type BoardTarget = LiveHiringBoardTarget;
 
-function boardPolicy(apiUrl: URL, label: string): SourceDefinition {
+function boardPolicy(apiUrl: URL, label: string, allowedDiscoveryHosts?: readonly string[]): SourceDefinition {
+  assertAllowedDiscoveryHost(apiUrl.hostname, allowedDiscoveryHosts);
   return {
     sourceId: "discovery-boutique-ats-direct",
     name: label.slice(0, 240) || "公开招聘接口",
@@ -136,129 +130,6 @@ function selectRegisteredBoards(input: DiscoverOfficialJobsInput, registered: re
     if (targets.length >= 10) break;
   }
   return targets;
-}
-
-function decodeHnHtml(raw: string): string {
-  return raw
-    .replace(/&#x2F;/gi, "/")
-    .replace(/&#x27;/gi, "'")
-    .replace(/&quot;/gi, '"')
-    .replace(/&amp;/gi, "&")
-    .replace(/&lt;/gi, "<")
-    .replace(/&gt;/gi, ">");
-}
-
-function guessCompanyFromHiringHeader(commentHtml: string, fallbackSlug: string): string {
-  const firstLine = plainText(commentHtml.split(/<p>|\n/i)[0] ?? "").trim();
-  const pipeLead = firstLine.split("|")[0]?.replace(/\(https?:\/\/[^)]+\)/gi, "").trim() ?? "";
-  if (pipeLead && pipeLead.length >= 2 && pipeLead.length <= 80 && !/^(?:location|remote|http|update\b|i just\b)/i.test(pipeLead)) {
-    return pipeLead;
-  }
-  return fallbackSlug;
-}
-
-/**
- * Dynamically discovers real boutique engineering ATS boards & direct career links from the
- * live monthly "Ask HN: Who is hiring?" threads via the official Algolia JSON API — 100% driven
- * by the user's resume skills/role, with zero hardcoded employer lists.
- */
-async function discoverLiveHiringThreadLeads(
-  input: DiscoverOfficialJobsInput,
-  execution: OfficialJobDiscoveryExecution,
-  queriesOut: string[],
-): Promise<{ boards: BoardTarget[]; pageUrls: Array<{ url: URL; evidenceUrl: string }> }> {
-  const { context, transport } = execution;
-  const boards: BoardTarget[] = [];
-  const pageUrls: Array<{ url: URL; evidenceUrl: string }> = [];
-  if (!input.preferBoutiqueEmployer) return { boards, pageUrls };
-
-  try {
-    const storiesUrl = new URL("https://hn.algolia.com/api/v1/search_by_date");
-    storiesUrl.searchParams.set("tags", "story,author_whoishiring");
-    storiesUrl.searchParams.set("query", "Who is hiring");
-    storiesUrl.searchParams.set("hitsPerPage", "4");
-    const storiesRes = await transport.request({
-      url: storiesUrl.href,
-      source: boardPolicy(storiesUrl, "HN Who is hiring"),
-      context,
-      headers: { accept: "application/json" },
-    });
-    if (storiesRes.status !== 200) return { boards, pageUrls };
-    const storiesJson = JSON.parse(storiesRes.text) as { hits?: Array<{ objectID?: string; title?: string }> };
-    const storyIds = (storiesJson.hits ?? [])
-      .filter(hit => typeof hit.objectID === "string" && /^\d+$/.test(hit.objectID) && /who is hiring/i.test(String(hit.title ?? "")))
-      .slice(0, 2)
-      .map(hit => `story_${hit.objectID!}`);
-    if (!storyIds.length) return { boards, pageUrls };
-
-    const terms = [...new Set([...officialQuerySkills(input), input.role].filter(Boolean))].slice(0, 3);
-    const seenBoards = new Set<string>();
-    const seenPages = new Set<string>();
-
-    await mapDiscoveryItems(terms, 2, async term => {
-      context.throwIfCancelled();
-      const commentUrl = new URL("https://hn.algolia.com/api/v1/search_by_date");
-      commentUrl.searchParams.set("tags", `comment,(${storyIds.join(",")})`);
-      commentUrl.searchParams.set("query", term);
-      commentUrl.searchParams.set("hitsPerPage", "25");
-      queriesOut.push(`全球精品工程社区直招 · ${term}`);
-      const res = await transport.request({
-        url: commentUrl.href,
-        source: boardPolicy(commentUrl, "HN Who is hiring comments"),
-        context,
-        headers: { accept: "application/json" },
-      });
-      if (res.status !== 200) return;
-      const parsed = JSON.parse(res.text) as { hits?: Array<{ objectID?: string; comment_text?: string }> };
-      for (const hit of parsed.hits ?? []) {
-        const rawHtml = typeof hit.comment_text === "string" ? hit.comment_text : "";
-        if (!rawHtml || /\bposition has been filled\b|\bno longer hiring\b/i.test(rawHtml)) continue;
-        const decoded = decodeHnHtml(rawHtml);
-        const evidenceUrl = hit.objectID && /^\d+$/.test(hit.objectID)
-          ? `https://news.ycombinator.com/item?id=${hit.objectID}`
-          : commentUrl.href;
-        const matches = decoded.matchAll(/https:\/\/[^\s"<>)\]]+/gi);
-        for (const match of matches) {
-          const cleanHref = match[0].replace(/[.,;:!?]+$/, "");
-          const safe = publicUrl(cleanHref);
-          if (!safe) continue;
-          const recognized = parseRecognizedAtsUrl(safe);
-          if (recognized) {
-            const key = `${recognized.adapterId}:${recognized.slug.toLowerCase()}`;
-            if (!seenBoards.has(key) && boards.length < 8) {
-              seenBoards.add(key);
-              boards.push({
-                company: guessCompanyFromHiringHeader(decoded, recognized.slug),
-                adapterId: recognized.adapterId,
-                slug: recognized.slug,
-                apiUrl: recognized.apiUrl,
-                homeUrl: recognized.homeUrl,
-                discoveryEvidenceUrl: evidenceUrl,
-              });
-            }
-            continue;
-          }
-          const parsedUrl = new URL(safe);
-          if (/(?:^|\.)(?:news\.ycombinator\.com|github\.com|linkedin\.com|twitter\.com|x\.com|youtube\.com|google\.com|docs\.google\.com)$/i.test(parsedUrl.hostname)) {
-            continue;
-          }
-          const looksLikeJobPage = /^(?:apply\.workable\.com|jobs\.workable\.com)$/i.test(parsedUrl.hostname)
-            || /\.(?:jobs\.personio\.(?:de|com)|recruitee\.com|teamtailor\.com|bamboohr\.com)$/i.test(parsedUrl.hostname)
-            || /\/(?:careers?|jobs?|openings|positions|roles)(?:\/|$)/i.test(parsedUrl.pathname);
-          if (looksLikeJobPage) {
-            const norm = normalizeSourceUrl(parsedUrl.href);
-            if (!seenPages.has(norm) && pageUrls.length < 8) {
-              seenPages.add(norm);
-              pageUrls.push({ url: parsedUrl, evidenceUrl });
-            }
-          }
-        }
-      }
-    });
-  } catch {
-    context.throwIfCancelled();
-  }
-  return { boards, pageUrls };
 }
 
 const COMPACT_FIRST_GREENHOUSE_BOARDS = new Set(["gitlab", "jetbrains", "grafanalabs", "vercel", "airbnb", "figma", "stripe", "cloudflare", "datadog"]);
@@ -601,7 +472,7 @@ export async function discoverBoutiqueAtsJobs(
   const pageCandidates = await mapDiscoveryItems(liveLeads.pageUrls, 3, async ({ url, evidenceUrl }): Promise<OfficialJobDiscoveryCandidate | undefined> => {
     context.throwIfCancelled();
     try {
-      const res = await detailReader.request({ url: url.href, source: boardPolicy(url, url.hostname), context, headers: { accept: "text/html,application/xhtml+xml" } });
+      const res = await detailReader.request({ url: url.href, source: boardPolicy(url, url.hostname, execution.allowedDiscoveryHosts), context, headers: { accept: "text/html,application/xhtml+xml" } });
       if (res.status !== 200 || res.url !== url.href || Buffer.byteLength(res.text) > 2 * 1024 * 1024) return undefined;
       const parsed = inspectOfficialJobPage(res.text, url, input, registered, result.observedAt);
       if (!parsed || parsed === "different-region" || "closure" in parsed || parsed.verification !== "official-detail") return undefined;

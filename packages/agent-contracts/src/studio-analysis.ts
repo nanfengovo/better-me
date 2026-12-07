@@ -20,7 +20,8 @@ export function studioAnalysisOutputSchema(contract: Record<string, unknown>): z
       object: ["properties", "required", "additionalProperties"], array: ["items", "minItems", "maxItems", "uniqueItems"],
       string: ["minLength", "maxLength"], number: ["minimum", "maximum"], integer: ["minimum", "maximum"], boolean: [], null: [],
     };
-    const type = String(schema.type);
+    if (typeof schema.type !== "string") throw new Error("invalid_studio_output_contract");
+    const type = schema.type;
     if (!Object.hasOwn(extras, type) || Object.keys(schema).some(key => ![...common, ...extras[type]!].includes(key))) throw new Error("invalid_studio_output_contract");
     const bound = (name: string) => {
       const value = schema[name];

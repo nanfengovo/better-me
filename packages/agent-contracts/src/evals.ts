@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { HttpUrlSchema } from "./http-url.js";
 
 export const EVAL_SUITE_IDS = [
   "experience_refine",
@@ -30,7 +31,7 @@ export const EvalTargetSpecSchema = z.discriminatedUnion("kind", [
     kind: z.literal("api"),
     label: z.string().trim().min(1).max(120).optional(),
     provider: z.enum(["openai-compatible", "gemini", "ollama", "custom"]).optional(),
-    baseUrl: z.string().url().optional(),
+    baseUrl: HttpUrlSchema.optional(),
     apiKey: z.string().max(4000).optional(),
     model: z.string().trim().min(1).max(160),
     temperature: z.number().min(0).max(2).optional(),

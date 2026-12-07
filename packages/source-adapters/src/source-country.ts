@@ -104,12 +104,37 @@ function resolveExtendedCountryToken(value: string): string | undefined {
   return resolveSourceCountryCode(value) ?? NATIVE_COUNTRY_SYNONYMS.get(normalizeGeographicName(value));
 }
 
+const US_STATE_CODES = new Set([
+  "AK", "AL", "AR", "AZ", "CA", "CO", "CT", "DC", "FL", "GA",
+  "HI", "IA", "ID", "IL", "IN", "KS", "KY", "LA", "MA", "MD",
+  "ME", "MI", "MN", "MO", "MS", "MT", "NC", "ND", "NE", "NH",
+  "NJ", "NM", "NV", "NY", "OH", "OK", "OR", "PA", "RI", "SC",
+  "SD", "TN", "TX", "UT", "VA", "VT", "WA", "WI", "WV", "WY",
+]);
+
 /** Resolve only separately named countries and exact aliases of catalogued cities. */
 export function sourcePlace(raw: string, primaryCountry?: string): SourceRecordLocation {
   const parts = raw.split(/[,，]/).map(part => part.trim()).filter(Boolean);
   const name = parts[0];
   const trailing = parts.at(-1);
-  let explicit = trailing && !/^[A-Za-z]{2}$/.test(trailing) ? resolveExtendedCountryToken(trailing) : undefined;
+  const area = name && !resolveExtendedCountryToken(name) ? resolvePlatformSearchRegion(name) : undefined;
+  const local = name && disclosedChinaCity(name);
+  const globalCity = name && !local && !area ? UNAMBIGUOUS_GLOBAL_CITIES.get(normalizeGeographicName(name)) : undefined;
+  let explicit: string | undefined;
+  if (trailing) {
+    if (parts.length >= 2 && /^[A-Za-z]{2}$/.test(trailing)) {
+      const code = trailing.toUpperCase();
+      if (globalCity && globalCity.countryCode === code) {
+        explicit = code;
+      } else if (US_STATE_CODES.has(code)) {
+        explicit = "US";
+      } else {
+        explicit = resolveExtendedCountryToken(trailing);
+      }
+    } else if (!/^[A-Za-z]{2}$/.test(trailing)) {
+      explicit = resolveExtendedCountryToken(trailing);
+    }
+  }
   if (!explicit && parts.length === 1) {
     const remoteMatch = /^(?:remote|hybrid)\s*[-–—:(（]\s*([A-Za-z]{2}|[A-Za-z\s]{3,32})[)）]?$/i.exec(raw.trim());
     if (remoteMatch?.[1]) explicit = resolveSourceCountryCode(remoteMatch[1].trim());
@@ -121,9 +146,6 @@ export function sourcePlace(raw: string, primaryCountry?: string): SourceRecordL
       }
     }
   }
-  const area = name && !resolveExtendedCountryToken(name) ? resolvePlatformSearchRegion(name) : undefined;
-  const local = name && disclosedChinaCity(name);
-  const globalCity = name && !local && !area ? UNAMBIGUOUS_GLOBAL_CITIES.get(normalizeGeographicName(name)) : undefined;
   const countryCode = explicit ?? (primaryCountry ? resolveSourceCountryCode(primaryCountry) : undefined)
     ?? area?.countryCode ?? (local ? "CN" : undefined)
     ?? (globalCity && (!explicit || explicit === globalCity.countryCode) ? globalCity.countryCode : undefined);

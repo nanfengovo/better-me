@@ -8,6 +8,7 @@ export function leverSalary(value: unknown): SourceRecordCompensation | undefine
   const salary = record(value);
   const min = typeof salary.min === 'number' && Number.isFinite(salary.min) && salary.min >= 0 ? salary.min : undefined;
   const max = typeof salary.max === 'number' && Number.isFinite(salary.max) && salary.max >= 0 ? salary.max : undefined;
+  if (min !== undefined && max !== undefined && min > max) return undefined;
   if (min !== undefined || max !== undefined) {
     const periods: Record<string, SourceRecordCompensation['period']> = { 'per-year-salary': 'year', 'per-month-salary': 'month', 'per-hour-wage': 'hour', 'per-week-wage': 'week', 'per-day-wage': 'day' };
     const period = typeof salary.interval === 'string' && Object.hasOwn(periods, salary.interval) ? periods[salary.interval]! : 'unknown';

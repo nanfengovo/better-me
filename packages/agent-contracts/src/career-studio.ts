@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { HttpUrlSchema } from "./http-url.js";
 
 /** Content selection for isolated Career Studio analyses. These schemas grant
  * neither filesystem access nor direct Fact/Resume/Job mutation. */
@@ -14,7 +15,7 @@ export const StudioComparableSalarySchema = z.object({ min: z.number().finite().
   currency: z.string().regex(/^[A-Z]{3}$/), period: z.literal("annual"), tax: z.literal("gross"), kind: z.literal("base"), disclosedAt: z.string().datetime() }).strict()
   .refine(value => value.min <= value.max, "Salary bounds are reversed.");
 export const StudioJobSchema = z.object({ id: StudioIdSchema, title: z.string().min(1).max(1000), company: z.string().max(500),
-  description: z.string().max(50_000), sourceUrl: z.string().url().max(2000).nullable(), platform: z.string().max(100),
+  description: z.string().max(50_000), sourceUrl: HttpUrlSchema.max(2000).nullable(), platform: z.string().max(100),
   capturedAt: z.string().datetime(), firstSeenAt: z.string().datetime().nullable(), lastSeenAt: z.string().datetime().nullable(), publishedAt: z.string().datetime().nullable(),
   availability: z.enum(["active", "closed", "unknown"]), verifiedAt: z.string().datetime().nullable(),
   companyKey: StudioIdSchema.nullable(), locationKey: StudioIdSchema.nullable(), roleKey: StudioIdSchema.nullable(),

@@ -131,21 +131,52 @@ export function mergeMapReferences(batches: readonly MapReferencesResult[], tota
   });
 }
 
+const sharedTextEncoder = new TextEncoder();
+const frozenLocationDigestCache = new WeakMap<JobLocation, Promise<string>>();
+
 function canonical(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(canonical);
   if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([key, item]) => [key, canonical(item)]));
   return value;
 }
+
+function isDeeplyFrozenLocation(location: JobLocation): boolean {
+  return (
+    Object.isFrozen(location) &&
+    Array.isArray(location.evidence) &&
+    Object.isFrozen(location.evidence) &&
+    (location.coordinates === undefined || Object.isFrozen(location.coordinates)) &&
+    (location.userResolution === undefined || Object.isFrozen(location.userResolution)) &&
+    (location.officeResolution === undefined || Object.isFrozen(location.officeResolution))
+  );
+}
+
 /** Shared browser/server binding. A changed source, local decision or coordinate invalidates its reference.
  * Excerpt-only fields omitted from browse views (quote, selector) do not alter location identity. */
 export async function fingerprintMapReferenceLocation(location: JobLocation): Promise<string> {
-  const parsed = JobLocationSchema.parse(location);
+  if (location && typeof location === "object" && isDeeplyFrozenLocation(location)) {
+    const cached = frozenLocationDigestCache.get(location);
+    if (cached) return cached;
+    const compute = computeLocationFingerprint(location, true);
+    frozenLocationDigestCache.set(location, compute);
+    void compute.catch(() => {
+      if (frozenLocationDigestCache.get(location) === compute) {
+        frozenLocationDigestCache.delete(location);
+      }
+    });
+    return compute;
+  }
+  return computeLocationFingerprint(location, false);
+}
+
+async function computeLocationFingerprint(location: JobLocation, prevalidatedFrozen: boolean): Promise<string> {
+  const parsed = prevalidatedFrozen ? location : JobLocationSchema.parse(location);
   const normalized: JobLocation = {
     ...parsed,
     evidence: parsed.evidence.map(({ quote: _quote, selector: _selector, ...reference }) => reference),
   };
   const value = canonical(normalized);
-  const bytes = new TextEncoder().encode(JSON.stringify(["better-me/map-reference-location", 1, value]));
+  const bytes = sharedTextEncoder.encode(JSON.stringify(["better-me/map-reference-location", 1, value]));
   const digest = await globalThis.crypto.subtle.digest("SHA-256", bytes);
   return [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, "0")).join("");
 }

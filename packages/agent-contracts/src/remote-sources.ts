@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { HttpUrlSchema, RemoteSourceUrlSchema } from "./http-url.js";
 
 const id = z.string().trim().min(1).max(200);
 const shortText = (max = 300) => z.string().trim().min(1).max(max);
@@ -79,7 +80,7 @@ export const ContentEgressPolicySchema = z.discriminatedUnion("mode", [
 export type ContentEgressPolicy = z.infer<typeof ContentEgressPolicySchema>;
 
 export const RemoteSourceScopeSchema = z.object({
-  url: z.string().url().max(2000),
+  url: RemoteSourceUrlSchema.max(2000),
   branch: z.string().trim().min(1).max(200).optional(),
   pinnedCommitSha: z.string().regex(/^[a-f0-9]{7,64}$/i).optional(),
   instanceId: z.string().trim().min(1).max(120).optional(),
@@ -97,7 +98,7 @@ export const RemoteSourceScopeSchema = z.object({
 export type RemoteSourceScope = z.infer<typeof RemoteSourceScopeSchema>;
 
 export const RemoteGrantRequestSchema = z.object({
-  url: z.string().url().max(2000),
+  url: RemoteSourceUrlSchema.max(2000),
   label: shortText(300).optional(),
   branch: z.string().trim().min(1).max(200).optional(),
   pinnedCommitSha: z.string().regex(/^[a-f0-9]{7,64}$/i).optional(),
@@ -113,7 +114,7 @@ export const RemoteGrantRequestSchema = z.object({
 export type RemoteGrantRequest = z.infer<typeof RemoteGrantRequestSchema>;
 
 export const SourceInspectRequestSchema = z.object({
-  url: z.string().url().max(2000),
+  url: RemoteSourceUrlSchema.max(2000),
   branch: z.string().trim().min(1).max(200).optional(),
   credentialRefId: z.string().trim().min(1).max(120).optional(),
   instanceId: z.string().trim().min(1).max(120).optional(),
@@ -136,7 +137,7 @@ export const SourceInspectRepoItemSchema = z.object({
 export type SourceInspectRepoItem = z.infer<typeof SourceInspectRepoItemSchema>;
 
 export const SourceInspectResultSchema = z.object({
-  url: z.string().url(),
+  url: RemoteSourceUrlSchema,
   label: z.string(),
   sourceKind: SourceKindSchema,
   provider: SourceProviderSchema,
@@ -177,7 +178,7 @@ export type CredentialPlatform = z.infer<typeof CredentialPlatformSchema>;
 export const SourceCredentialSaveSchema = z.object({
   label: shortText(160),
   platform: CredentialPlatformSchema,
-  instanceOrigin: z.string().url().max(500),
+  instanceOrigin: HttpUrlSchema.max(500),
   platformAccountLogin: z.string().trim().min(1).max(200),
   token: z.string().min(1).max(4096),
 }).strict();
@@ -200,7 +201,7 @@ export type SourceCredentialSummary = z.infer<typeof SourceCredentialSummarySche
 export const TrustedIntranetInstanceCreateSchema = z.object({
   label: shortText(160),
   provider: z.enum(["gitlab", "gitee", "git_generic", "feishu", "yuque", "web"]),
-  origin: z.string().url().max(500),
+  origin: HttpUrlSchema.max(500),
 }).strict();
 export type TrustedIntranetInstanceCreate = z.infer<typeof TrustedIntranetInstanceCreateSchema>;
 
@@ -219,7 +220,7 @@ export type TrustedIntranetInstance = z.infer<typeof TrustedIntranetInstanceSche
 
 export const AccountSourceLibraryCreateSchema = z.object({
   label: shortText(300),
-  url: z.string().url().max(2000),
+  url: HttpUrlSchema.max(2000),
   sourceKind: SourceKindSchema,
   provider: SourceProviderSchema,
   visibility: SourceVisibilitySchema,

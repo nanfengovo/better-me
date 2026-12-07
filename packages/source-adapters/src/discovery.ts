@@ -161,8 +161,9 @@ function csvRows(body: string, maxRecords: number): { rows: Record<string, strin
     } else cell += char;
     if (cell.length > 20_000 || row.length > 100) throw new ToolError("budget-exceeded");
   }
-  const header = rows.shift(); if (!header || !header.length || header.length > 100 || new Set(header).size !== header.length) throw new ToolError("source-changed");
-  return { rows: rows.slice(0, maxRecords).map((values) => Object.fromEntries(header.map((key, index) => [key.trim(), values[index] ?? ""]))), truncated: rows.length > maxRecords };
+  const header = rows.shift()?.map((key) => key.trim());
+  if (!header || !header.length || header.length > 100 || new Set(header).size !== header.length) throw new ToolError("source-changed");
+  return { rows: rows.slice(0, maxRecords).map((values) => Object.fromEntries(header.map((key, index) => [key, values[index] ?? ""]))), truncated: rows.length > maxRecords };
 }
 function markdownRows(body: string, maxRecords: number): { rows: Record<string, string>[]; truncated: boolean } {
   const lines = body.split(/\r?\n/).slice(0, 20_000); let header: string[] | undefined; const rows: Record<string, string>[] = [];

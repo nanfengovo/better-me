@@ -457,9 +457,6 @@ export function createControlledSourceTransport(options: ControlledTransportOpti
           !isPublicAddress(entry.address, { allowFakeIp: allowFakeIp && !useProxy }) || isIP(entry.address) !== entry.family)) {
           throw new SourceTransportError('unsafe-endpoint');
         }
-        context.throwIfCancelled();
-        await waitForRateSlot(parsedUrl.hostname);
-        context.consumeRequests(1);
         const dialTargets = !options.send && !workdaySearchBody
           ? addresses.length >= 2
             ? [addresses[0]!, addresses[1]!]
@@ -469,6 +466,9 @@ export function createControlledSourceTransport(options: ControlledTransportOpti
           : [addresses[0]!];
         for (let attempt = 0; attempt < dialTargets.length; attempt++) {
           const address = dialTargets[attempt]!;
+          context.throwIfCancelled();
+          await waitForRateSlot(parsedUrl.hostname);
+          context.consumeRequests(1);
           try {
             const dispatch = proxyUrl && !options.send
               ? nodeProxySender({ url: parsedUrl, address, proxyUrl, workdaySearchBody, headers, signal: controller.signal })
@@ -605,7 +605,8 @@ export function createGoogleDohResolver(options: { send?: PinnedSender; timeoutM
   const cacheMaxTtlMs = options.cacheMaxTtlMs && options.cacheMaxTtlMs > 0 ? Math.min(options.cacheMaxTtlMs, 300_000) : 0;
   const now = options.now ?? Date.now;
   const cache = new Map<string, { addresses: readonly DnsAddress[]; expiresAt: number }>();
-  const inFlight = new Map<string, { promise: Promise<readonly DnsAddress[]>; waiters: number; controller: AbortController }>();
+  type DohWaiter = { context: SourceAdapterContext; signal: AbortSignal };
+  const inFlight = new Map<string, { promise: Promise<readonly DnsAddress[]>; waiters: Set<DohWaiter>; controller: AbortController }>();
 
   async function resolveUncached(hostname: string, context: SourceAdapterContext, signal: AbortSignal): Promise<{ addresses: readonly DnsAddress[]; minTtlSeconds?: number }> {
     const response = await dnsTransport.request({
@@ -640,13 +641,46 @@ export function createGoogleDohResolver(options: { send?: PinnedSender; timeoutM
       return cached.addresses;
     }
     if (cached) cache.delete(normalizedHost);
+    if (signal.aborted) throw new SourceTransportError('cancelled');
+    context.throwIfCancelled();
 
     let active = inFlight.get(normalizedHost);
+    const waiter: DohWaiter = { context, signal };
     if (!active) {
       const sharedController = new AbortController();
+      const waiters = new Set<DohWaiter>([waiter]);
+      const chargeLiveWaiter = (charge: (waiterContext: SourceAdapterContext) => void) => {
+        if (sharedController.signal.aborted) throw new SourceTransportError('cancelled');
+        let lastBudgetError: unknown;
+        let sawLiveWaiter = false;
+        for (const candidate of waiters) {
+          if (candidate.signal.aborted || candidate.context.signal.aborted) continue;
+          sawLiveWaiter = true;
+          try {
+            charge(candidate.context);
+            return;
+          } catch (error) {
+            if (candidate.signal.aborted || candidate.context.signal.aborted) continue;
+            if (error instanceof SourceTransportError && error.code === 'cancelled') continue;
+            if (error instanceof ToolError && error.code === 'cancelled') continue;
+            lastBudgetError = error;
+          }
+        }
+        if (lastBudgetError !== undefined) throw lastBudgetError;
+        if (!sawLiveWaiter) throw new SourceTransportError('cancelled');
+      };
       const sharedContext: SourceAdapterContext = {
-        ...context,
+        observedAt: context.observedAt,
+        requestId: context.requestId,
+        actorScope: context.actorScope,
+        budget: {
+          requests: Math.max(context.budget.requests, 1),
+          bytes: Math.max(context.budget.bytes, 64 * 1024),
+          timeoutMs: options.timeoutMs ?? 5000,
+        },
         signal: sharedController.signal,
+        consumeRequests: (count = 1) => chargeLiveWaiter((w) => w.consumeRequests(count)),
+        consumeBytes: (count: number) => chargeLiveWaiter((w) => w.consumeBytes(count)),
         throwIfCancelled: () => {
           if (sharedController.signal.aborted) throw new SourceTransportError('cancelled');
         },
@@ -665,11 +699,12 @@ export function createGoogleDohResolver(options: { send?: PinnedSender; timeoutM
         inFlight.delete(normalizedHost);
       });
       void promise.catch(() => undefined);
-      active = { promise, waiters: 0, controller: sharedController };
+      active = { promise, waiters, controller: sharedController };
       inFlight.set(normalizedHost, active);
+    } else {
+      active.waiters.add(waiter);
     }
 
-    active.waiters++;
     let onCallerAbort: (() => void) | undefined;
     const callerAborted = new Promise<never>((_resolve, reject) => {
       onCallerAbort = () => reject(new SourceTransportError('cancelled'));
@@ -681,8 +716,8 @@ export function createGoogleDohResolver(options: { send?: PinnedSender; timeoutM
       return await Promise.race([active.promise, callerAborted]);
     } finally {
       if (onCallerAbort) signal.removeEventListener('abort', onCallerAbort);
-      active.waiters--;
-      if (active.waiters === 0 && !active.controller.signal.aborted) {
+      active.waiters.delete(waiter);
+      if (active.waiters.size === 0 && !active.controller.signal.aborted) {
         // Cancel upstream DoH only when all waiting callers have aborted.
         active.controller.abort();
       }

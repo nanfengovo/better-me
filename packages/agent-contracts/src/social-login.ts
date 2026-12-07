@@ -1,5 +1,14 @@
 import { z } from "zod";
 
+const SocialHttpUrlSchema = z.string().url().refine((value) => {
+  try {
+    const parsed = new URL(value);
+    return (parsed.protocol === "http:" || parsed.protocol === "https:") && !parsed.username && !parsed.password;
+  } catch {
+    return false;
+  }
+}, "URL must use http: or https: without embedded credentials");
+
 export const SocialProviderIdSchema = z.enum(["wechat", "qq", "github", "google", "microsoft", "gitlab", "discord"]);
 export type SocialProviderId = z.infer<typeof SocialProviderIdSchema>;
 export const SOCIAL_PROVIDERS = [
@@ -27,13 +36,15 @@ export const SocialLoginCatalogSchema = z.object({
   casdoor: z.boolean(),
   service: z.enum(["ready", "offline", "not_configured"]),
   message: z.string().max(300),
-  authorizeOrigin: z.string().url().optional(),
+  authorizeOrigin: SocialHttpUrlSchema.optional(),
   unifiedLoginAvailable: z.boolean(),
-  // Keep accepting the original four-channel response during a rolling local reload.
-  channels: z.array(SocialChannelSchema).min(4).max(SOCIAL_PROVIDERS.length).superRefine((channels, context) => {
+  // Accept self-hosted deployments with >= 1 available OIDC provider (e.g., GitHub/Google only)
+  // while preserving legacy four-channel requirement when no channel is available.
+  channels: z.array(SocialChannelSchema).min(1).max(SOCIAL_PROVIDERS.length).superRefine((channels, context) => {
     const ids = new Set(channels.map(channel => channel.id));
-    if (ids.size !== channels.length || SOCIAL_PROVIDERS.some(provider => provider.primary && !ids.has(provider.id))) {
-      context.addIssue({ code: z.ZodIssueCode.custom, message: "Login catalog must include each primary channel once and contain no duplicate channels" });
+    const hasEnabledProvider = channels.some(channel => channel.state === "available");
+    if (ids.size !== channels.length || (!hasEnabledProvider && SOCIAL_PROVIDERS.some(provider => provider.primary && !ids.has(provider.id)))) {
+      context.addIssue({ code: z.ZodIssueCode.custom, message: "Login catalog must include unique channels (and each primary channel when none are available)" });
     }
   }),
 }).strict();

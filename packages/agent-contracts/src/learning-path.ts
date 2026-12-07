@@ -92,11 +92,16 @@ const command = {
   expectedRevision: z.number().int().positive(),
   consent: z.literal(true),
 };
-export const LearningQuestionIdSchema = z.enum([
+export const LearningSlugSchema = z
+  .string()
+  .regex(/^[a-z0-9][a-z0-9_-]{1,63}$/);
+export const BUILTIN_LEARNING_QUESTION_IDS = [
   "receipt-present-v1",
   "receipt-missing-v1",
   "receipt-transfer-v1",
-]);
+] as const;
+export const LearningQuestionIdSchema = LearningSlugSchema;
+export const LearningSkillSchema = LearningSlugSchema.default("recoverable-agent");
 export const LearningCommandSchema = z.discriminatedUnion("kind", [
   z
     .object({
@@ -216,7 +221,7 @@ export const LearningPathSchema = z
     title: prose(1000),
     createdAt: z.string().datetime(),
     updatedAt: z.string().datetime(),
-    skill: z.literal("recoverable-agent"),
+    skill: LearningSkillSchema,
     citation: LearningCitationSchema.optional(),
     sourceRevoked: z.boolean(),
     stage: z.enum([

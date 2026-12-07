@@ -1,8 +1,8 @@
-import { parse, type DefaultTreeAdapterTypes } from "parse5";
 import { deriveEntityId, includesSearchText, normalizeSourceUrl, type SourceDefinition } from "@better-me/opportunities";
-import { publicUrl } from "./adapters/common.js";
 import { CareerWebSearchResultSchema } from "./career-discovery-contracts.js";
 import { companyBoardFromOfficialJob } from "./career-discovery.js";
+import { assertAllowedDiscoveryHost } from "./discovery-host-policy.js";
+import { extractCareerLinks, safeDiscoveryLink, type CareerLink } from "./web-career-links.js";
 import { discoveryRegion, discoveryRoleScore, interleaveEmployers, mapDiscoveryItems, officialQuerySkills } from "./official-discovery-coverage.js";
 import type { OfficialJobDiscoveryExecution } from "./official-job-discovery.js";
 import { rankOfficialJob } from "./official-job-discovery.js";
@@ -23,7 +23,7 @@ const maxRounds = 16;
 const maxAttempts = 3;
 const directoryOrigin = "https://jobseveryhour.com";
 
-type Link = { url: string; label: string; id?: string; company?: string };
+type Link = CareerLink;
 type Retry = { attempts?: number; lastErrorCode?: WebDiscoveryFailureCode; nextAttemptAt?: number };
 type Lead = Retry & { url: string; label: string; depth: number; priority: number; evidenceUrl?: string; company?: string };
 type SearchRequest = Retry & { query: string; page: number };
@@ -60,23 +60,11 @@ const companyKey = (company?: string) => company?.normalize("NFKC").trim().toLow
 const employerKey = (lead: Lead) => lead.company ? companyKey(lead.company) : new URL(lead.url).origin;
 const isDirectory = (url: string) => new URL(url).origin === directoryOrigin;
 
-function safeLink(value: string, base?: string): string | undefined {
-  if (!value || value.length > 4096 || /[\\\s\p{Cc}]/u.test(value) || /%(?:25|2e|2f|5c)/i.test(value.split(/[?#]/, 1)[0]!)) return;
-  try {
-    const url = new URL(value, base);
-    url.hash = "";
-    if (url.username || url.password || url.hostname.endsWith(".") || /\.(?:test|invalid)$/i.test(url.hostname)) return;
-    // Collect and navigate to public vacancy pages only. Do not visit application
-    // forms, sign-in routes, arbitrary downloads or executable URL schemes.
-    if (/\/(?:login|signin|sign-in|register|apply|application|account|unsubscribe)(?:\/|$)/i.test(url.pathname)
-      || /\.(?:zip|exe|dmg|pdf|docx|xlsx|png|jpg|js|css)$/i.test(url.pathname)) return;
-    decodeURIComponent(url.pathname);
-    return publicUrl(normalizeSourceUrl(url.href));
-  } catch { return undefined; }
-}
+const safeLink = safeDiscoveryLink;
 
-function policy(url: string): SourceDefinition {
+function policy(url: string, allowedDiscoveryHosts?: readonly string[]): SourceDefinition {
   const target = new URL(url);
+  assertAllowedDiscoveryHost(target.hostname, allowedDiscoveryHosts);
   return {
     sourceId: "agent-public-careers", name: "公开招聘网页", adapterId: "agent-public-careers", adapterVersion: "1",
     capabilities: ["discover-sources"], entityType: "company-directory", runtime: ["local-service"], status: "active", enabled: true,
@@ -86,44 +74,19 @@ function policy(url: string): SourceDefinition {
   };
 }
 
-export function readCareerLinks(html: string, pageUrl: string): Link[] {
-  if (Buffer.byteLength(html) > 2 * 1024 * 1024) return [];
-  const root = parse(html, { scriptingEnabled: true });
-  const skip = new Set(["script", "style", "template", "noscript", "svg", "iframe", "object", "textarea"]);
-  type Node = DefaultTreeAdapterTypes.Node;
-  type Element = DefaultTreeAdapterTypes.Element;
-  const attr = (el: Element, name: string) => el.attrs.find(a => a.name === name)?.value;
-  const ignored = (node: Node) => "tagName" in node && (skip.has(node.tagName) || attr(node, "hidden") !== undefined || attr(node, "aria-hidden") === "true");
-  const content = (root: Node) => {
-    const pending = [root], parts: string[] = [];
-    for (let count = 0; pending.length && count < 300; count++) {
-      const node = pending.pop()!;
-      if (ignored(node)) continue;
-      if ("value" in node && node.nodeName === "#text") parts.push(node.value);
-      else if ("childNodes" in node) pending.push(...[...node.childNodes].reverse());
-    }
-    return parts.join(" ").replace(/\s+/g, " ").trim().slice(0, 1200);
+function searchProviderPolicy(): SourceDefinition {
+  const target = new URL("https://html.duckduckgo.com/html/");
+  return {
+    sourceId: "agent-public-careers", name: "公开招聘网页", adapterId: "agent-public-careers", adapterVersion: "1",
+    capabilities: ["discover-sources"], entityType: "company-directory", runtime: ["local-service"], status: "active", enabled: true,
+    remoteFilters: [], endpointPolicy: { allowedHosts: [target.hostname], allowedPathPrefixes: [target.pathname], requireHttps: true, allowRedirects: false, maxRedirects: 0 },
+    attribution: { label: target.hostname, usage: "link-only", requiresAttribution: true },
+    refreshPolicy: { mode: "manual", minIntervalSeconds: 0, maxRecords: 100, maxPages: 1, requestsPerMinute: 30 },
   };
-  const result: Link[] = [], pending = [root as Node], seen = new Set<string>();
-  for (let count = 0; pending.length && count < 50_000 && result.length < 1600; count++) {
-    const node = pending.pop()!;
-    if (ignored(node)) continue;
-    if ("tagName" in node && node.tagName === "link" && attr(node, "rel")?.toLowerCase() === "sitemap") {
-      const href = attr(node, "href"), url = href && safeLink(href, pageUrl);
-      if (url && !seen.has(url)) { seen.add(url); result.push({ url, label: "sitemap" }); }
-    } else if ("tagName" in node && node.tagName === "a") {
-      const href = attr(node, "href"), url = href && safeLink(href, pageUrl);
-      if (url && !seen.has(url)) {
-        seen.add(url);
-        const label = content(node), id = attr(node, "id");
-        // The public directory supplies its employer in a separate visible span.
-        const company = isDirectory(pageUrl) && node.childNodes.flatMap(child => "childNodes" in child ? child.childNodes : [])
-          .find(child => "tagName" in child && attr(child, "class")?.split(/\s+/).includes("js"));
-        result.push({ url, label, ...(id ? { id } : {}), ...(company ? { company: content(company).split("·")[0]?.trim() } : {}) });
-      }
-    } else if ("childNodes" in node) pending.push(...[...node.childNodes].reverse());
-  }
-  return result;
+}
+
+export function readCareerLinks(html: string, pageUrl: string): Link[] {
+  return extractCareerLinks(html, pageUrl, directoryOrigin);
 }
 
 const careerWords = /careers?|\bjobs?\b|vacanc|openings|opportunit|recruit|招聘|岗位|职位|加入我们/i;
@@ -269,7 +232,7 @@ async function readPage(lead: Lead, execution: OfficialJobDiscoveryExecution) {
   const transport = isDirectory(lead.url) ? execution.transport : execution.detailTransport;
   if (!transport) throw new WebDiscoveryRequestError("transport-unavailable", "failed");
   const sitemap = /\.xml$/i.test(new URL(lead.url).pathname);
-  const response = await transport.request({ url: lead.url, source: policy(lead.url), context: scoped, headers: { accept: sitemap ? "application/xml,text/xml" : "text/html,application/xhtml+xml" } });
+  const response = await transport.request({ url: lead.url, source: policy(lead.url, execution.allowedDiscoveryHosts), context: scoped, headers: { accept: sitemap ? "application/xml,text/xml" : "text/html,application/xhtml+xml" } });
   context.throwIfCancelled();
   return requireDiscoveryResponse(response, lead.url, (execution.webDiscoveryNow ?? Date.now)(), sitemap ? ["application/xml", "text/xml"] : ["text/html", "application/xhtml+xml"]);
 }
@@ -455,7 +418,7 @@ export async function expandWebJobDiscovery(input: DiscoverOfficialJobsInput, st
     try {
       const signal = AbortSignal.any([context.signal, AbortSignal.timeout(6500)]);
       const response = CareerWebSearchResultSchema.parse(await execution.searchProvider.search({ query: planned.query, page: planned.page, limit: 15, companyName: "",
-        source: policy("https://html.duckduckgo.com/html/"), transport: execution.transport,
+        source: searchProviderPolicy(), transport: execution.transport,
         context: { ...context, signal, throwIfCancelled() { context.throwIfCancelled(); signal.throwIfAborted(); } } }));
       searchSucceeded = true;
       searchPartial = response.partial;

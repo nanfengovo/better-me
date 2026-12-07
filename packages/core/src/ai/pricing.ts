@@ -254,9 +254,25 @@ function modelId(label: string): string {
   return rawTail(label).replace(modelPrefix, "");
 }
 
+const claudeCliShorthands: Readonly<Record<string, string>> = {
+  opus: "claude-opus-5-5",
+  sonnet: "claude-sonnet-5-5",
+  haiku: "claude-haiku-5-5",
+};
+
 function pricingId(id: string): string {
   const normalized = id.startsWith("claude-") ? id.replace(/(\d)\.(?=\d)/g, "$1-") : id;
-  return normalized.replace(/(?:-(?:preview|latest|\d{4}-\d{2}-\d{2}|\d{8}|\d{2}-\d{2}))+$/, "");
+  const stripped = normalized
+    .replace(/(?:-(?:preview|latest|\d{4}-\d{2}-\d{2}|\d{8}|\d{2}-\d{2}))+$/, "")
+    .replace(/-(?:low|medium|high|xhigh)$/, "");
+  return Object.hasOwn(claudeCliShorthands, stripped) ? claudeCliShorthands[stripped]! : stripped;
+}
+
+const antigravityLabelPrefix = /^antigravity(?:\s*\([^)]*\)|:[a-z0-9_-]+)?\s*·\s*/i;
+const antigravityPlanModelPattern = /^(?:gemini-4-[a-z0-9-]+|gemini-pro-orchestrator(?:-[a-z0-9-]+)?)$/;
+
+function isAntigravityPlanLabel(label: string, normalizedModel: string): boolean {
+  return antigravityLabelPrefix.test(label.trim()) && antigravityPlanModelPattern.test(normalizedModel);
 }
 
 const cloudTag = /(?:[-:]cloud)(?:$|[-:])/;
@@ -332,7 +348,7 @@ function inferredProvider(label: string) {
   if (isLocal(label)) return "local";
   const qualified = qualifiedProvider(label);
   if (qualified) return qualified;
-  const id = modelId(label);
+  const id = pricingId(modelId(label));
   if (/^(?:gpt-|o[134](?:-|$))/.test(id)) return "openai";
   if (/^gemini-/.test(id)) return "gemini";
   if (/^claude-/.test(id)) return "anthropic";
@@ -350,19 +366,20 @@ function resolvePrice(label: string, catalog?: PricingCatalogSnapshot): { rate: 
   if (cloudTag.test(id)) return match(openWeightPrice(label, catalog), "normalized");
   const exact = match(index.get(prefix + id), "exact");
   if (exact) return exact;
-  const normalized = match(index.get(prefix + pricingId(id)), "normalized");
+  const normalizedId = pricingId(id);
+  const normalized = match(index.get(prefix + normalizedId), "normalized");
   if (normalized) return normalized;
   const openWeight = match(openWeightPrice(label, catalog), "normalized");
   if (openWeight) return openWeight;
   for (const aliases of [catalog?.aliases ?? [], BUILT_IN_PRICING_ALIASES]) {
-    const alias = aliases.find(item => item.aliasId === id)
-      ?? aliases.find(item => item.aliasId.endsWith("*") && id.startsWith(item.aliasId.slice(0, -1)));
+    const alias = aliases.find(item => item.aliasId === id || item.aliasId === normalizedId)
+      ?? aliases.find(item => item.aliasId.endsWith("*") && (id.startsWith(item.aliasId.slice(0, -1)) || normalizedId.startsWith(item.aliasId.slice(0, -1))));
     if (!alias || (prefix && prefix !== `${alias.targetProvider}/`)) continue;
     const result = match(index.get(`${alias.targetProvider}/${alias.targetModelId}`),
       alias.matchKind === "exact" ? "normalized" : "family_fallback");
     if (result) return result;
   }
-  const family = familyRules.find(([pattern, target]) => (!prefix || prefix === `${target}/`) && pattern.test(id));
+  const family = familyRules.find(([pattern, target]) => (!prefix || prefix === `${target}/`) && (pattern.test(id) || pattern.test(normalizedId)));
   return family && match(index.get(`${family[1]}/${family[2]}`), "family_fallback");
 }
 
@@ -431,7 +448,10 @@ export function estimateModelCost(usage: ModelUsage, catalog?: PricingCatalogSna
     };
   }
   const match = resolvePrice(usage.label, catalog);
-  if (!match) return { billingMode: cloudTag.test(id) || usage.kind !== "chatgpt" ? "unknown" : "plan", costUsd: null, normalizedModel, matchQuality: "none", freshness: "unknown" };
+  if (!match) {
+    const isPlan = !cloudTag.test(id) && (usage.kind === "chatgpt" || isAntigravityPlanLabel(usage.label, normalizedModel));
+    return { billingMode: isPlan ? "plan" : "unknown", costUsd: null, normalizedModel, matchQuality: "none", freshness: "unknown" };
+  }
 
   const { rate, matchQuality } = match;
   const sourceStatus = statusForRate(rate, catalog);
@@ -471,7 +491,7 @@ export function summarizeUsageCost(
     if (freshnessOrder.indexOf(current) > freshnessOrder.indexOf(freshness)) freshness = current;
     if (estimate.matchQuality === "family_fallback") hasFamilyFallback = true;
     const provider = estimate.rate?.provider
-      ?? (current === "unknown" && model.metered !== false ? inferredProvider(model.label) : undefined);
+      ?? (current === "unknown" && estimate.billingMode !== "plan" && model.metered !== false ? inferredProvider(model.label) : undefined);
     const providerStatus = provider ? catalog?.sources?.[provider] : undefined;
     for (const source of [estimate.sourceStatus, providerStatus]) {
       if (source?.status === "failed") failedProviders.add(source.provider);

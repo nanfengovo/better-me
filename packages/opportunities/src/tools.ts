@@ -238,7 +238,7 @@ async function awaitReceipt(pending: Promise<ToolResult>, context: TrustedToolCo
 }
 
 const immutableToolOutputs = new WeakSet<object>();
-const immutableValidatedJson = new WeakMap<object, { text: string; bytes: number; utf8?: Uint8Array }>();
+const immutableValidatedJson = new WeakMap<object, { text: string; bytes: number; utf8?: Uint8Array; schema?: z.ZodTypeAny }>();
 const utf8ByteEncoder = new TextEncoder();
 
 function deepFreezeValue(value: object, seen = new Set<object>()): void {
@@ -270,7 +270,7 @@ export function markImmutableToolOutput<T extends object>(value: T, options?: { 
   if (options?.prevalidatedSchema && !immutableValidatedJson.has(value)) {
     const text = JSON.stringify(value);
     const bytes = utf8ByteEncoder.encode(text).byteLength;
-    immutableValidatedJson.set(value, { text, bytes });
+    immutableValidatedJson.set(value, { text, bytes, schema: options.prevalidatedSchema });
   }
   return value;
 }
@@ -279,11 +279,37 @@ export function isImmutableToolOutput(value: unknown): value is object {
   return Boolean(value && typeof value === "object" && immutableToolOutputs.has(value));
 }
 
+const DEFAULT_MAX_RECEIPTS = 10_000;
+
 /** Shared runtime for HTTP, UI and future Agent wrappers; it never performs network or storage itself. */
-export function createToolRegistry(definitions: readonly ToolDefinition<any, any>[]) {
+export function createToolRegistry(
+  definitions: readonly ToolDefinition<any, any>[],
+  options: { maxReceipts?: number } = {},
+) {
+  const maxReceipts =
+    options.maxReceipts !== undefined && Number.isSafeInteger(options.maxReceipts) && options.maxReceipts >= 1
+      ? options.maxReceipts
+      : DEFAULT_MAX_RECEIPTS;
   const tools = new Map<string, ToolDefinition<any, any>>();
   const serializedOutputCache = new Map<string, WeakMap<object, { text: string; bytes: number; utf8?: Uint8Array }>>();
-  const receipts = new Map<string, { signature: string; pending: Promise<ToolResult> }>();
+  const receipts = new Map<string, { signature: string; pending: Promise<ToolResult>; settled: boolean }>();
+  const evictReceiptsIfFull = (incomingKey: string) => {
+    if (receipts.has(incomingKey)) return;
+    while (receipts.size >= maxReceipts) {
+      let evictKey: string | undefined;
+      for (const [key, entry] of receipts) {
+        if (entry.settled) {
+          evictKey = key;
+          break;
+        }
+      }
+      if (evictKey === undefined) {
+        evictKey = receipts.keys().next().value;
+      }
+      if (evictKey === undefined) break;
+      receipts.delete(evictKey);
+    }
+  };
   for (const raw of definitions) {
     const tool = defineTool(raw);
     if (tools.has(tool.name)) throw new ToolError("invalid-input");
@@ -334,6 +360,9 @@ export function createToolRegistry(definitions: readonly ToolDefinition<any, any
           const existing = receipts.get(receiptKey);
           if (!existing) break;
           if (existing.signature !== signature) throw new ToolError("idempotency-conflict");
+          // Refresh LRU position for active receipts before awaiting.
+          receipts.delete(receiptKey);
+          receipts.set(receiptKey, existing);
           const result = await awaitReceipt(existing.pending, context, deadline);
           if (context.signal.aborted) throw new ToolError("cancelled");
           if (Date.now() >= deadline) throw new ToolError("timeout");
@@ -348,7 +377,7 @@ export function createToolRegistry(definitions: readonly ToolDefinition<any, any
           return { result: detached };
         }
       }
-      if (receiptKey && !receipts.has(receiptKey) && receipts.size >= 10_000) throw new ToolError("budget-exceeded");
+      if (receiptKey) evictReceiptsIfFull(receiptKey);
 
       let directSerializedValue: string | undefined;
       let directSerializedEntry: { text: string; bytes: number; utf8?: Uint8Array } | undefined;
@@ -394,6 +423,7 @@ export function createToolRegistry(definitions: readonly ToolDefinition<any, any
             const cachedOutput = toolCache && isImmutableToolOutput(output)
               ? (toolCache.get(output) ?? (immutableValidatedJson.has(output) ? (() => {
                   const pre = immutableValidatedJson.get(output)!;
+                  if (pre.schema !== tool.outputSchema) return undefined;
                   toolCache.set(output, pre);
                   return pre;
                 })() : undefined))
@@ -442,7 +472,10 @@ export function createToolRegistry(definitions: readonly ToolDefinition<any, any
       };
       const pending = run();
       if (receiptKey) {
-        receipts.set(receiptKey, { signature, pending });
+        evictReceiptsIfFull(receiptKey);
+        const entry = { signature, pending, settled: false };
+        receipts.set(receiptKey, entry);
+        void pending.finally(() => { entry.settled = true; });
         // Mutations never rerun here. Only an explicitly supplied read-only recovery callback
         // can replace an interrupted result with its durable receipt under the original key/body.
       }

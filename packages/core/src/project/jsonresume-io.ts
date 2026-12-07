@@ -206,7 +206,7 @@ function parseYearMonth(raw: unknown): { value?: string; yearOnly?: boolean } {
   return {};
 }
 
-function parseOptionalEnd(raw: unknown, start: string): { end: string | null; valid: boolean } {
+function parseOptionalEnd(raw: unknown, start: string): { end: string | null; valid: boolean; yearOnly?: boolean } {
   if (raw === undefined || raw === null) return { end: null, valid: true };
   if (typeof raw !== "string") return { end: null, valid: false };
   const trimmed = raw.trim();
@@ -214,7 +214,7 @@ function parseOptionalEnd(raw: unknown, start: string): { end: string | null; va
   const parsed = parseYearMonth(trimmed);
   if (!parsed.value) return { end: null, valid: false };
   if (parsed.value < start) return { end: null, valid: false };
-  return { end: parsed.value, valid: true };
+  return { end: parsed.value, valid: true, ...(parsed.yearOnly ? { yearOnly: true } : {}) };
 }
 
 function toLoc(value: string): LocalizedString {
@@ -304,15 +304,16 @@ export function jsonResumeToFactBaseWithDiagnostics(
       if (parsedStart.yearOnly) {
         warnings.push(`work[${idx}] (${org}) 仅提供年份 "${String(w.startDate)}"，暂按 ${parsedStart.value} 导入，请核对真实月份。`);
       }
+      if (parsedEnd.yearOnly && parsedEnd.end) {
+        warnings.push(`work[${idx}] (${org}) 结束时间仅提供年份 "${String(w.endDate)}"，暂按 ${parsedEnd.end} 导入，请核对真实月份。`);
+      }
       const highlights = [
         ...(typeof w.summary === "string" && w.summary.trim() ? [w.summary.trim()] : []),
         ...(Array.isArray(w.highlights) ? w.highlights.filter((h): h is string => typeof h === "string" && Boolean(h.trim())).map((h) => h.trim()) : []),
       ];
       const keywords = Array.isArray(w.keywords)
         ? w.keywords.filter((k): k is string => typeof k === "string" && Boolean(k.trim())).map((k) => k.trim())
-        : idx === 0
-          ? [...new Set(skillKeywords)]
-          : [];
+        : [];
       experiences.push({
         id: `exp-jr-work-${idx + 1}`,
         type: "work",
@@ -345,6 +346,9 @@ export function jsonResumeToFactBaseWithDiagnostics(
       }
       if (parsedStart.yearOnly) {
         warnings.push(`projects[${idx}] (${nameStr}) 仅提供年份 "${String(p.startDate)}"，暂按 ${parsedStart.value} 导入，请核对真实月份。`);
+      }
+      if (parsedEnd.yearOnly && parsedEnd.end) {
+        warnings.push(`projects[${idx}] (${nameStr}) 结束时间仅提供年份 "${String(p.endDate)}"，暂按 ${parsedEnd.end} 导入，请核对真实月份。`);
       }
       const highlights = [
         ...(typeof p.description === "string" && p.description.trim() ? [p.description.trim()] : []),
@@ -385,6 +389,12 @@ export function jsonResumeToFactBaseWithDiagnostics(
         unparsedLines.push(`education[${idx}] 结束日期无效，未自动补造：${JSON.stringify(e)}`);
         return;
       }
+      if (parsedStart.yearOnly) {
+        warnings.push(`education[${idx}] (${inst}) 仅提供年份 "${String(e.startDate)}"，暂按 ${parsedStart.value} 导入，请核对真实月份。`);
+      }
+      if (parsedEnd.yearOnly && parsedEnd.end) {
+        warnings.push(`education[${idx}] (${inst}) 结束时间仅提供年份 "${String(e.endDate)}"，暂按 ${parsedEnd.end} 导入，请核对真实月份。`);
+      }
       if (!educationSummary) educationSummary = `${inst} · ${title}`;
       experiences.push({
         id: `exp-jr-edu-${idx + 1}`,
@@ -399,6 +409,7 @@ export function jsonResumeToFactBaseWithDiagnostics(
     });
   }
 
+  const uniqueSkills = [...new Set(skillKeywords)];
   const factBase = FactBaseSchema.parse({
     schemaVersion: 1,
     updatedAt: now,
@@ -414,6 +425,7 @@ export function jsonResumeToFactBaseWithDiagnostics(
       targetRoles: label ? [toLoc(label)] : [],
       constraints: [],
     },
+    ...(uniqueSkills.length ? { skills: uniqueSkills } : {}),
     experiences,
   });
 

@@ -158,24 +158,30 @@ export async function findMergeCandidates(dataset: AtlasDataset, options: { limi
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000) throw new TypeError("Candidate limit must be 1-1000.");
   const lookup = createDatasetLookup(parsed);
   const jobByListingId = new Map<string, CanonicalJob>();
-  const pairs = new Set<string>(); const groups = new Map<string, Set<string>>();
-  const add = (key: string, jobId: string) => { const group = groups.get(key) ?? new Set<string>(); group.add(jobId); groups.set(key, group); };
+  const pairs = new Set<string>();
+  const strongGroups = new Map<string, Set<string>>();
+  const weakGroups = new Map<string, Set<string>>();
+  const addTo = (map: Map<string, Set<string>>, key: string, jobId: string) => {
+    const group = map.get(key) ?? new Set<string>();
+    group.add(jobId);
+    map.set(key, group);
+  };
   for (const job of parsed.jobs) {
     const company = lookup.companiesById.get(job.companyId)!;
     const normalizedTitle = name(job.title.value);
-    for (const companyName of company.names) add(`weak:${JSON.stringify([name(companyName), normalizedTitle])}`, job.id);
+    for (const companyName of company.names) addTo(weakGroups, `weak:${JSON.stringify([name(companyName), normalizedTitle])}`, job.id);
     for (const listingId of job.listingIds) {
       if (!jobByListingId.has(listingId)) jobByListingId.set(listingId, job);
       const listing = lookup.listingsById.get(listingId);
-      if (listing?.applicationUrl) { const url = jobSpecificApplicationUrl(listing.applicationUrl); if (url) add(`url:${url}`, job.id); }
+      if (listing?.applicationUrl) { const url = jobSpecificApplicationUrl(listing.applicationUrl); if (url) addTo(strongGroups, `url:${url}`, job.id); }
     }
   }
   const validatedLinks = (options.requisitionLinks ?? []).map((input) => OfficialRequisitionLinkSchema.parse(input));
   for (const link of validatedLinks) {
     const job = jobByListingId.get(link.listingId);
-    if (job) add(`req:${JSON.stringify([normalizeSourceUrl(link.namespace), link.value])}`, job.id);
+    if (job) addTo(strongGroups, `req:${JSON.stringify([normalizeSourceUrl(link.namespace), link.value])}`, job.id);
   }
-  for (const group of groups.values()) {
+  for (const group of [...strongGroups.values(), ...weakGroups.values()]) {
     if (group.size < 2) continue;
     const ids = [...group].sort(compare);
     for (let a = 0; a < ids.length && pairs.size < limit * 10; a++) for (let b = a + 1; b < ids.length && pairs.size < limit * 10; b++) pairs.add(JSON.stringify([ids[a], ids[b]]));

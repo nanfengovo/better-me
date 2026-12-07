@@ -116,7 +116,12 @@ export function inspectOfficialJobPage(html: string, url: URL, input: DiscoverOf
   OfficialJobDiscoveryCandidate | { closure: OfficialJobClosureEvidence } | "different-region" | undefined {
   const document = parse(html, { scriptingEnabled: true });
   const rendered = readable(document);
-  const job = readJobPostingJsonLd(html, url.href, now, document).record;
+  let job: ReturnType<typeof readJobPostingJsonLd>["record"];
+  try {
+    job = readJobPostingJsonLd(html, url.href, now, document).record;
+  } catch {
+    job = undefined;
+  }
   const nativeId = atsPostingId(url) ?? job?.sourceRecordId;
   const explicitPageClosure = !rendered.apply && rendered.text.length <= 500
     && /(?:jobs?|positions?|postings?|vacanc|招聘|职位)/i.test(url.pathname)

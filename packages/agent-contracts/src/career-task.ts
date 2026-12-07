@@ -2,6 +2,20 @@ import { z } from "zod";
 import hash from "hash.js";
 import { ResumeProposalTargetSchema, type ResumeProposalTarget } from "./index.js";
 import {
+  AntigravityEffortLevelSchema,
+  AntigravityPermissionModeSchema,
+  AntigravityProfileIdSchema,
+  formatAntigravityRuntimeSlot,
+  resolveAntigravityModelSlug,
+  type AntigravityEffortLevel,
+  type AntigravityPermissionMode,
+  type AntigravityProfileId,
+} from "./antigravity-acp.js";
+import {
+  NativeRuntimeModelSchema,
+  type NativeRuntimeModel,
+} from "./multi-account-hub.js";
+import {
   ReadCoverageSchema,
   RemoteGrantRequestSchema,
   SnapshotStatusSchema,
@@ -28,13 +42,53 @@ export const CareerTaskBudgetSchema = z.object({
 export type CareerTaskBudget = z.infer<typeof CareerTaskBudgetSchema>;
 export const TaskRootLedgerSchema=z.object({rootTaskId:id,budget:CareerTaskBudgetSchema,usage:z.object({modelCalls:z.number().int().nonnegative(),toolCalls:z.number().int().nonnegative(),activeMs:z.number().int().nonnegative()}),memberCount:z.number().int().positive()}).strict();
 export type TaskLineage={rootScopeKey?:string;rootTaskId?:string;parentTaskId?:string;rootLedger?:z.infer<typeof TaskRootLedgerSchema>};
-export const CareerRuntimeBindingSchema = z.object({ id, label: text(300), location: z.enum(["local", "cloud", "unknown"]) }).strict();
+export const CareerRuntimeBindingSchema = z.object({
+  id,
+  label: text(300),
+  location: z.enum(["local", "cloud", "unknown"]),
+  model: NativeRuntimeModelSchema.optional(),
+  effort: AntigravityEffortLevelSchema.optional(),
+}).strict();
 export type CareerRuntimeBinding = z.infer<typeof CareerRuntimeBindingSchema>;
-type PublicRuntime = { kind:"model";modelSettings:{provider?:string;model:string;baseUrl?:string} } | {kind:"native";runtimeId:string} | {kind:"chatgpt";profileId:string;model:string} | {kind:"unified";expectedRevision:number};
+export type PublicRuntime =
+  | { kind: "model"; modelSettings: { provider?: string; model: string; baseUrl?: string } }
+  | { kind: "native"; runtimeId: string; model?: NativeRuntimeModel; effort?: AntigravityEffortLevel }
+  | { kind: "chatgpt"; profileId: string; model: string }
+  | { kind: "antigravity"; profileId?: AntigravityProfileId; model: string; effort?: AntigravityEffortLevel; permissionMode?: AntigravityPermissionMode }
+  | { kind: "unified"; expectedRevision: number };
 /** Display/consent identity only. Host must separately pin actual endpoint/account/auth generation. Local CLI does not mean local inference. */
 export function careerRuntimeBinding(runtime: PublicRuntime, preferredRuntimeId?: string): CareerRuntimeBinding {
-  if (runtime.kind === "native") return {id:`native:${runtime.runtimeId}`,label:runtime.runtimeId,location:"unknown"};
+  if (runtime.kind === "native") {
+    const model = runtime.model !== undefined ? NativeRuntimeModelSchema.parse(runtime.model) : undefined;
+    const effort = runtime.effort !== undefined ? AntigravityEffortLevelSchema.parse(runtime.effort) : undefined;
+    if (!model && !effort) {
+      return { id: `native:${runtime.runtimeId}`, label: runtime.runtimeId, location: "unknown" };
+    }
+    const suffix = `${model ? `:${model}` : ""}${effort ? `:${effort}` : ""}`;
+    const label = model ? `${runtime.runtimeId} · ${model}`.slice(0, 300) : runtime.runtimeId;
+    return {
+      id: `native:${runtime.runtimeId}${suffix}`.slice(0, 300),
+      label,
+      location: "unknown",
+      ...(model ? { model } : {}),
+      ...(effort ? { effort } : {}),
+    };
+  }
   if (runtime.kind === "chatgpt") return {id:`chatgpt:${runtime.profileId}:${runtime.model}`,label:runtime.model,location:"cloud"};
+  if (runtime.kind === "antigravity") {
+    const model = runtime.model.trim();
+    if (!model || model.length > 120 || !/^[A-Za-z0-9][A-Za-z0-9._:-]*$/.test(model)) {
+      throw Object.assign(new Error("invalid_antigravity_model"), { code: "invalid_antigravity_model", status: 400 });
+    }
+    const profileId = runtime.profileId !== undefined ? AntigravityProfileIdSchema.parse(runtime.profileId) : undefined;
+    const effort = runtime.effort ? AntigravityEffortLevelSchema.parse(runtime.effort) : undefined;
+    const permissionMode = runtime.permissionMode ? AntigravityPermissionModeSchema.parse(runtime.permissionMode) : undefined;
+    const resolvedSlug = resolveAntigravityModelSlug(model, effort);
+    const modeSuffix = permissionMode && permissionMode !== "plan" ? `:${permissionMode}` : "";
+    const runtimeId = formatAntigravityRuntimeSlot(profileId);
+    const labelPrefix = profileId && profileId !== "default" ? `Antigravity (${profileId})` : "Antigravity";
+    return { id: `${runtimeId}:${resolvedSlug}${modeSuffix}`, label: `${labelPrefix} · ${resolvedSlug}`.slice(0, 300), location: "cloud" };
+  }
   if (runtime.kind === "unified") {
     if (!preferredRuntimeId) throw new Error("explicit_selected_runtime_required");
     return {id:`unified:${preferredRuntimeId}:${runtime.expectedRevision}`,label:preferredRuntimeId,location:"unknown"};

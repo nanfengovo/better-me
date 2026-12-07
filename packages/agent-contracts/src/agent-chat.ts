@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { AgentExecutionSummarySchema } from "./agent-execution-stream.js";
 import { FactOwnershipLevelSchema, ResumeEditContextSchema, ResumeProposalTargetSchema, type ResumeEditContext, type ResumeProposalTarget } from "./index.js";
 const target:z.ZodType<ResumeProposalTarget>=z.lazy(()=>ResumeProposalTargetSchema);
 const editContext:z.ZodType<ResumeEditContext>=z.lazy(()=>ResumeEditContextSchema);
@@ -159,11 +160,16 @@ export const AgentActionCardSchema = z.discriminatedUnion("type", [
   ResumeRefactorPlanCardSchema,
 ]);
 export type AgentActionCard = z.infer<typeof AgentActionCardSchema>;
+export const AgentMessageReasoningEffortSchema = z.enum(["low", "medium", "high", "xhigh", "max"]);
+export type AgentMessageReasoningEffort = z.infer<typeof AgentMessageReasoningEffortSchema>;
 export const AgentMessageMetaSchema = z.object({
-  provider:z.enum(["openai-compatible","gemini","ollama","custom"]), providerLabel:z.string().optional(), model:z.string().min(1),
+  provider:z.enum(["openai-compatible","gemini","ollama","antigravity","custom"]), providerLabel:z.string().optional(), model:z.string().min(1),
   source:z.enum(["agent-host","browser-direct"]), status:z.enum(["ready","fallback","error","truncated"]),
   completeness:z.enum(["complete","truncated","empty"]).optional(), observedAt:z.string().datetime().optional(), finishReason:z.string().optional(), warning:z.string().optional(),
   taskId:z.string().regex(/^ct_[a-f0-9]{32}$/).optional(),
+  effort:AgentMessageReasoningEffortSchema.optional(),
+  durationMs:z.number().nonnegative().optional(),
+  executionSummary:AgentExecutionSummarySchema.optional(),
 });
 export type AgentMessageMeta = z.infer<typeof AgentMessageMetaSchema>;
 export const ChatMessageSchema = z.object({
