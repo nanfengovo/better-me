@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { EvalJudgeScore, EvalJudgeSelfPreferenceRisk, EvalJudgeSkip, EvalTargetPublic } from "@better-me/agent-contracts";
 import type { EvalBenchmarkCase, EvalExecutionAttempt, EvalExecutor } from "../types.js";
+import { estimateRoganGladen, type RoganGladenEstimate } from "../rogan-gladen.js";
 import { parseJsonLenient } from "./hard-gates.js";
 
 const JudgePayloadSchema = z.object({
@@ -150,4 +151,20 @@ export async function runRubricJudge(
   evaluatedTarget?: EvalTargetPublic,
 ): Promise<EvalJudgeScore | undefined> {
   return (await runRubricJudgeWithAttempt(evalCase, candidateRawOutput, sourceContext, judgeExecutor, evaluatedTargetKey, signal, evaluatedTarget))?.score;
+}
+
+/** R-08: Debias observed rubric-judge pass rate via Rogan-Gladen estimator. */
+export function calibrateJudgePassRate(
+  scores: readonly EvalJudgeScore[],
+  calibration: { sensitivity: number; specificity: number; passThreshold?: number },
+): RoganGladenEstimate {
+  const threshold = calibration.passThreshold ?? 3.5;
+  const n = scores.length;
+  const positives = scores.filter((s) => s.average >= threshold).length;
+  return estimateRoganGladen({
+    rawPositiveRate: n > 0 ? positives / n : 0,
+    sensitivity: calibration.sensitivity,
+    specificity: calibration.specificity,
+    sampleSize: Math.max(1, n),
+  });
 }

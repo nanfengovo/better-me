@@ -5,6 +5,7 @@ import type {
   EvalRunSummary,
 } from "@better-me/agent-contracts";
 import { formatUsdCost } from "@better-me/core";
+import type { RoganGladenEstimate } from "./rogan-gladen.js";
 
 const pct = (value: number) => `${(value * 100).toFixed(1)}%`;
 const signedPct = (delta: number) => `${delta >= 0 ? "+" : ""}${(delta * 100).toFixed(1)}%`;
@@ -180,7 +181,17 @@ export function formatDiffText(diff: EvalDiffReport): string {
   return lines.join("\n");
 }
 
-export function formatMarkdownReport(runs: readonly EvalRunDetail[], diff?: EvalDiffReport): string {
+export function formatRoganGladenSummary(estimate: RoganGladenEstimate): string {
+  const ci = `[${pct(estimate.ci95[0])}, ${pct(estimate.ci95[1])}]`;
+  const warn = estimate.warning ? ` | warning=${estimate.warning}` : "";
+  return `Rogan-Gladen: raw=${pct(estimate.rawPositiveRate)} -> adjusted=${pct(estimate.adjustedRate)} (95% CI ${ci}, q1=${estimate.sensitivity.toFixed(2)}, q0=${estimate.specificity.toFixed(2)}, n=${estimate.sampleSize})${warn}`;
+}
+
+export function formatMarkdownReport(
+  runs: readonly EvalRunDetail[],
+  diff?: EvalDiffReport,
+  frontier?: { roganGladen?: RoganGladenEstimate; passPowerK?: { k: number; score: number } },
+): string {
   const lines: string[] = [
     "# BetterMe Domain Eval Report",
     "",
@@ -232,6 +243,16 @@ export function formatMarkdownReport(runs: readonly EvalRunDetail[], diff?: Eval
 
   if (diff) {
     lines.push("", "## Regression Diff", "", "```text", formatDiffText(diff), "```");
+  }
+
+  if (frontier?.passPowerK || frontier?.roganGladen) {
+    lines.push("", "## Frontier Reliability & Judge Calibration", "");
+    if (frontier.passPowerK) {
+      lines.push(`- **pass^${frontier.passPowerK.k}**: ${(frontier.passPowerK.score * 100).toFixed(2)}%`);
+    }
+    if (frontier.roganGladen) {
+      lines.push(`- ${formatRoganGladenSummary(frontier.roganGladen)}`);
+    }
   }
 
   return `${lines.join("\n")}\n`;

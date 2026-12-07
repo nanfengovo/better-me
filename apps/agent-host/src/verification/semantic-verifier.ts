@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { SEMANTIC_ISSUE_CATEGORIES, type SemanticIssue } from "@better-me/agent-contracts";
+import { decomposeAtomicClaims, detectCrossExperienceMisattribution } from "@better-me/core";
 import { createLocalOllamaClient, type LocalCallBudget, type LocalOllamaClient } from "../privacy/local-ollama.js";
 
 /** A local second opinion after the deterministic guards. It judges whether a
@@ -11,9 +12,19 @@ export const DEFAULT_SEMANTIC_VERIFIER_MODEL = "gemma4:e2b-it-qat";
 export const MAX_SEMANTIC_PREMISE_BYTES = 24_000;
 export const MAX_SEMANTIC_CLAIM_BYTES = 4_000;
 
-export type SemanticVerdict = { verdict: "supported" | "not_supported" | "contradicted"; issues: SemanticIssue[] };
+export type SemanticVerdict = {
+  verdict: "supported" | "not_supported" | "contradicted";
+  issues: SemanticIssue[];
+  advisoryIssues?: SemanticIssue[];
+};
 export type SemanticVerifierIdentity = { adapter: "instruct-json" | "minicheck"; model: string; modelDigest: string; promptVersion: string };
-export type SemanticCheckInput = { premise: string; claim: string; original?: string; signal: AbortSignal };
+export type SemanticCheckInput = {
+  premise: string;
+  claim: string;
+  original?: string;
+  alternateSources?: readonly string[];
+  signal: AbortSignal;
+};
 export interface SemanticVerifier {
   /** Verifies the exact local model binding; throws SemanticVerifierError when unavailable. */
   identity(signal: AbortSignal): Promise<SemanticVerifierIdentity>;
@@ -99,6 +110,26 @@ export function normalizeMinicheckVerdict(raw: string, input: Pick<SemanticCheck
   throw new SemanticVerifierError("verifier_invalid_output");
 }
 
+export function collectAdvisoryClaimIssues(input: Pick<SemanticCheckInput, "premise" | "claim" | "alternateSources">): SemanticIssue[] {
+  const advisory: SemanticIssue[] = [];
+  const atomicClaims = decomposeAtomicClaims(input.claim);
+  if (input.alternateSources?.length) {
+    const misattribution = detectCrossExperienceMisattribution({
+      draft: input.claim,
+      citedSource: input.premise,
+      alternateSources: input.alternateSources,
+    });
+    for (const item of misattribution.items) {
+      const atomicMatch = atomicClaims.find((c) => c.text.includes(item.token));
+      advisory.push({
+        claimText: (atomicMatch?.text ?? item.token).slice(0, 2000),
+        category: item.kind === "metric" ? "outcome" : "skill",
+      });
+    }
+  }
+  return advisory;
+}
+
 export function createSemanticVerifier(options: { adapter: SemanticVerifierIdentity["adapter"]; model: string; client: LocalOllamaClient }): SemanticVerifier {
   const { adapter, model, client } = options;
   return {
@@ -122,7 +153,9 @@ export function createSemanticVerifier(options: { adapter: SemanticVerifierIdent
           ? await client.complete({ prompt: minicheckPrompt(input), signal: input.signal, budget: CALL_BUDGET })
           : await client.complete({ prompt: instructPrompt(input), jsonSchema: INSTRUCT_JSON_SCHEMA, signal: input.signal, budget: CALL_BUDGET });
       } catch { input.signal.throwIfAborted(); throw new SemanticVerifierError("verifier_failed"); }
-      return adapter === "minicheck" ? normalizeMinicheckVerdict(raw, input) : normalizeInstructVerdict(raw, input);
+      const verdict = adapter === "minicheck" ? normalizeMinicheckVerdict(raw, input) : normalizeInstructVerdict(raw, input);
+      const advisoryIssues = collectAdvisoryClaimIssues(input);
+      return advisoryIssues.length ? { ...verdict, advisoryIssues } : verdict;
     },
   };
 }

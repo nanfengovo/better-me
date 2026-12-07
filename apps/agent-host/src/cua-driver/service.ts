@@ -3,6 +3,8 @@ import { existsSync as nodeExistsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
+import type { HostHardwareLeaseManager } from "../hardware/lease-manager.js";
+import { providerTokenUsage, type ModelUsageMeter } from "../tasks/usage-meter.js";
 
 const execFileAsync = promisify(nodeExecFile);
 
@@ -14,6 +16,47 @@ const DEFAULT_TOOL_CALL_TIMEOUT_MS = 20_000;
 const DEFAULT_RPC_TIMEOUT_MS = 10_000;
 const DEFAULT_GEMINI_MODEL = "gemini-2.5-pro";
 const DEFAULT_MAX_STEPS = 8;
+export const MAX_CUA_STDIO_BUFFER_BYTES = 8 * 1024 * 1024;
+
+const SAFE_CUA_ENV_KEYS = [
+  "PATH",
+  "HOME",
+  "USER",
+  "LOGNAME",
+  "TMPDIR",
+  "TEMP",
+  "TMP",
+  "LANG",
+  "LC_ALL",
+  "LC_CTYPE",
+  "TERM",
+  "DISPLAY",
+  "WAYLAND_DISPLAY",
+  "XDG_RUNTIME_DIR",
+  "XDG_CONFIG_HOME",
+  "XDG_CACHE_HOME",
+  "SYSTEMROOT",
+  "COMSPEC",
+  "WINDIR",
+  "PATHEXT",
+  "USERPROFILE",
+  "APPDATA",
+  "LOCALAPPDATA",
+] as const;
+
+export function buildSafeCuaSubprocessEnv(baseEnv: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const clean: NodeJS.ProcessEnv = {
+    NO_COLOR: "1",
+    DO_NOT_TRACK: "1",
+  };
+  for (const key of SAFE_CUA_ENV_KEYS) {
+    const val = baseEnv[key];
+    if (typeof val === "string" && val.length > 0) {
+      clean[key] = val;
+    }
+  }
+  return clean;
+}
 
 export class CuaDriverError extends Error {
   constructor(
@@ -46,6 +89,9 @@ export interface CuaDriverInvokeInput {
   tool: string;
   args?: Record<string, unknown>;
   consent: boolean;
+  ownerId?: string;
+  sessionDigest?: string;
+  signal?: AbortSignal;
 }
 
 export interface CuaDriverInvokeResult {
@@ -63,6 +109,10 @@ export interface CuaDriverRunInput {
   targetApp?: string;
   maxSteps?: number;
   consent: boolean;
+  ownerId?: string;
+  sessionDigest?: string;
+  signal?: AbortSignal;
+  allowAmbientEnvApiKey?: boolean;
 }
 
 export interface CuaDriverRunStep {
@@ -87,9 +137,15 @@ export interface CuaDriverServiceOptions {
   idleTimeoutMs?: number;
   statusCacheMs?: number;
   toolCallTimeoutMs?: number;
+  maxStdoutBufferBytes?: number;
+  env?: NodeJS.ProcessEnv;
   fetchFn?: typeof fetch;
   existsSync?: (target: string) => boolean;
   execVersion?: (binaryPath: string) => Promise<string | null>;
+  hardwareLeases?: HostHardwareLeaseManager;
+  usageMeter?: ModelUsageMeter;
+  /** Only allow ambient GEMINI_API_KEY fallback when explicitly enabled for single-user local dev. */
+  allowAmbientEnvApiKey?: boolean;
 }
 
 interface JsonRpcPending {
@@ -295,6 +351,8 @@ class StdioMcpConnection {
     private readonly command: string,
     private readonly args: readonly string[],
     private readonly idleTimeoutMs: number,
+    private readonly maxStdoutBufferBytes = MAX_CUA_STDIO_BUFFER_BYTES,
+    private readonly baseEnv: NodeJS.ProcessEnv = process.env,
   ) {}
 
   private resetIdleTimer(): void {
@@ -336,6 +394,21 @@ class StdioMcpConnection {
   }
 
   private handleStdoutChunk(chunk: Buffer): void {
+    if (Buffer.byteLength(this.buffer, "utf8") + chunk.byteLength > this.maxStdoutBufferBytes) {
+      for (const [id, entry] of this.pending) {
+        clearTimeout(entry.timer);
+        entry.reject(
+          new CuaDriverError(
+            502,
+            "mcp_stdout_limit_exceeded",
+            `cua-driver MCP stdout exceeded ${this.maxStdoutBufferBytes} bytes.`,
+          ),
+        );
+        this.pending.delete(id);
+      }
+      this.teardownChild("stdout_buffer_overflow");
+      return;
+    }
     this.buffer += chunk.toString("utf8");
     const lines = this.buffer.split("\n");
     this.buffer = lines.pop() ?? "";
@@ -401,6 +474,8 @@ class StdioMcpConnection {
     this.initPromise = (async () => {
       const child = nodeSpawn(this.command, [...this.args], {
         stdio: ["pipe", "pipe", "pipe"],
+        windowsHide: true,
+        env: buildSafeCuaSubprocessEnv(this.baseEnv),
       });
       this.child = child;
       child.stdout.on("data", (chunk: Buffer) => this.handleStdoutChunk(chunk));
@@ -477,7 +552,11 @@ export class CuaDriverService {
       options.execVersion ??
       (async (binPath: string) => {
         try {
-          const { stdout } = await execFileAsync(binPath, ["--version"], { timeout: 5000 });
+          const { stdout } = await execFileAsync(binPath, ["--version"], {
+            timeout: 5000,
+            windowsHide: true,
+            env: buildSafeCuaSubprocessEnv(options.env ?? process.env),
+          });
           const text = stdout.trim();
           return text || null;
         } catch {
@@ -513,7 +592,13 @@ export class CuaDriverService {
     }
     this.connection?.close();
     this.connectionBinary = binaryPath;
-    this.connection = new StdioMcpConnection(binaryPath, this.binaryArgs, this.idleTimeoutMs);
+    this.connection = new StdioMcpConnection(
+      binaryPath,
+      this.binaryArgs,
+      this.idleTimeoutMs,
+      this.options.maxStdoutBufferBytes ?? MAX_CUA_STDIO_BUFFER_BYTES,
+      this.options.env ?? process.env,
+    );
     return this.connection;
   }
 
@@ -597,35 +682,77 @@ export class CuaDriverService {
     }
   }
 
+  private async withGovernedLease<T>(
+    input: { ownerId?: string; sessionDigest?: string; signal?: AbortSignal },
+    fn: (assertActive: () => void) => Promise<T>,
+  ): Promise<T> {
+    if (input.signal?.aborted) {
+      throw new CuaDriverError(499, "cua_aborted", "CUA operation was aborted.");
+    }
+    const manager = this.options.hardwareLeases;
+    if (!manager) {
+      return fn(() => {
+        if (input.signal?.aborted) {
+          throw new CuaDriverError(499, "cua_aborted", "CUA operation was aborted.");
+        }
+      });
+    }
+    const ownerId = input.ownerId?.trim() || "local-cua-owner";
+    return manager.withExclusiveControl(
+      {
+        ownerId,
+        ...(input.sessionDigest ? { sessionDigest: input.sessionDigest } : {}),
+        channel: "device-mirror",
+      },
+      async (lease) => {
+        const assertActive = () => {
+          if (input.signal?.aborted) {
+            throw new CuaDriverError(499, "cua_aborted", "CUA operation was aborted.");
+          }
+          const snap = manager.snapshot();
+          if (!snap || snap.ownerId !== ownerId || snap.leaseId !== lease.leaseId) {
+            throw new CuaDriverError(409, "hardware_lease_revoked", "Hardware lease was revoked during CUA execution.");
+          }
+        };
+        assertActive();
+        return fn(assertActive);
+      },
+    );
+  }
+
   async invokeTool(input: CuaDriverInvokeInput): Promise<CuaDriverInvokeResult> {
     if (input.consent !== true) {
       throw new CuaDriverError(403, "consent_required", "Explicit consent=true is required to invoke cua-driver tools.");
     }
-    const binaryPath = this.resolveBinaryPath();
-    if (!binaryPath) {
-      throw new CuaDriverError(503, "cua_driver_not_installed", "cua-driver binary was not found on this machine.");
-    }
+    return this.withGovernedLease(input, async (assertActive) => {
+      const binaryPath = this.resolveBinaryPath();
+      if (!binaryPath) {
+        throw new CuaDriverError(503, "cua_driver_not_installed", "cua-driver binary was not found on this machine.");
+      }
 
-    const { tools } = await this.ensureTools(binaryPath);
-    if (!tools.some((t) => t.name === input.tool)) {
-      throw new CuaDriverError(400, "unknown_tool", `Tool "${input.tool}" is not exposed by cua-driver MCP.`);
-    }
+      const { tools } = await this.ensureTools(binaryPath);
+      assertActive();
+      if (!tools.some((t) => t.name === input.tool)) {
+        throw new CuaDriverError(400, "unknown_tool", `Tool "${input.tool}" is not exposed by cua-driver MCP.`);
+      }
 
-    const conn = this.getConnection(binaryPath);
-    const startMs = Date.now();
-    const result = await conn.request(
-      "tools/call",
-      { name: input.tool, arguments: input.args ?? {} },
-      this.toolCallTimeoutMs,
-    );
-    const durationMs = Math.max(0, Date.now() - startMs);
-    const isError = Boolean(result && typeof result === "object" && (result as Record<string, unknown>).isError === true);
-    return {
-      ok: !isError,
-      tool: input.tool,
-      result,
-      durationMs,
-    };
+      const conn = this.getConnection(binaryPath);
+      const startMs = Date.now();
+      const result = await conn.request(
+        "tools/call",
+        { name: input.tool, arguments: input.args ?? {} },
+        this.toolCallTimeoutMs,
+      );
+      assertActive();
+      const durationMs = Math.max(0, Date.now() - startMs);
+      const isError = Boolean(result && typeof result === "object" && (result as Record<string, unknown>).isError === true);
+      return {
+        ok: !isError,
+        tool: input.tool,
+        result,
+        durationMs,
+      };
+    });
   }
 
   async runGeminiLoop(input: CuaDriverRunInput): Promise<CuaDriverRunResult> {
@@ -637,9 +764,20 @@ export class CuaDriverService {
       throw new CuaDriverError(400, "invalid_goal", "goal must be a non-empty string of at most 2000 characters.");
     }
 
-    const apiKey = (input.apiKey?.trim() || process.env.GEMINI_API_KEY?.trim() || process.env.GOOGLE_API_KEY?.trim() || "");
+    const env = this.options.env ?? process.env;
+    const allowAmbient =
+      this.options.allowAmbientEnvApiKey === true ||
+      input.allowAmbientEnvApiKey === true ||
+      env.BETTERME_SINGLE_USER_LOCAL_DEV === "1";
+    const apiKey =
+      input.apiKey?.trim() ||
+      (allowAmbient ? (env.GEMINI_API_KEY?.trim() || env.GOOGLE_API_KEY?.trim() || "") : "");
     if (!apiKey) {
-      throw new CuaDriverError(400, "missing_api_key", "Gemini API key is required (pass apiKey or set GEMINI_API_KEY).");
+      throw new CuaDriverError(
+        400,
+        "missing_api_key",
+        "Explicit Gemini apiKey is required (ambient environment fallback is disabled unless single-user local dev is explicitly authorized).",
+      );
     }
 
     const model = input.model?.trim() || DEFAULT_GEMINI_MODEL;
@@ -656,162 +794,185 @@ export class CuaDriverService {
       ? validateGeminiEndpoint(input.endpoint)
       : `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
 
-    const binaryPath = this.resolveBinaryPath();
-    if (!binaryPath) {
-      throw new CuaDriverError(503, "cua_driver_not_installed", "cua-driver binary was not found on this machine.");
-    }
-
-    const { tools } = await this.ensureTools(binaryPath);
-    const toolNames = new Set(tools.map((t) => t.name));
-    const functionDeclarations = toGeminiFunctionDeclarations(tools);
-    const conn = this.getConnection(binaryPath);
-
-    const systemInstructionText = [
-      "You are a macOS background desktop automation agent powered by cua-driver MCP.",
-      "Operate ONLY in the background on target windows using Accessibility tree reads (list_windows, get_window_state, get_accessibility_tree) and background actions (click, type_text, set_value, run_steps, get_browser_state, browser_click, browser_type).",
-      "NEVER hijack the user's active mouse or keyboard focus (avoid bring_to_front or foreground delivery unless explicitly unavoidable).",
-      "Verify state at key checkpoints with verify_state. When the goal is complete or blocked by permissions/user action, stop calling tools and explain clearly.",
-    ].join(" ");
-
-    const userPrompt = input.targetApp?.trim()
-      ? `Target App: ${input.targetApp.trim()}\nGoal: ${goal}`
-      : goal;
-
-    const contents: Array<{ role: "user" | "model"; parts: unknown[] }> = [
-      { role: "user", parts: [{ text: userPrompt }] },
-    ];
-    const steps: CuaDriverRunStep[] = [];
-    let finalAnswer = "";
-
-    while (steps.length < maxSteps) {
-      const response = await this.fetchFn(endpoint, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-goog-api-key": apiKey,
-        },
-        body: JSON.stringify({
-          systemInstruction: { parts: [{ text: systemInstructionText }] },
-          contents,
-          ...(functionDeclarations.length > 0 ? { tools: [{ functionDeclarations }] } : {}),
-        }),
-        signal: AbortSignal.timeout(30_000),
-      });
-
-      if (!response.ok) {
-        const errText = await response.text().catch(() => "");
-        throw new CuaDriverError(
-          502,
-          "gemini_api_error",
-          `Gemini API returned HTTP ${response.status}${errText ? `: ${errText.slice(0, 200)}` : ""}`,
-        );
+    return this.withGovernedLease(input, async (assertActive) => {
+      const binaryPath = this.resolveBinaryPath();
+      if (!binaryPath) {
+        throw new CuaDriverError(503, "cua_driver_not_installed", "cua-driver binary was not found on this machine.");
       }
 
-      const payload = (await response.json()) as {
-        candidates?: Array<{ content?: { parts?: GeminiCandidatePart[] } }>;
-      };
-      const parts = payload.candidates?.[0]?.content?.parts ?? [];
-      const functionCalls = parts.filter(
-        (part): part is { functionCall: { name: string; args?: Record<string, unknown> } } =>
-          Boolean(part?.functionCall && typeof part.functionCall.name === "string"),
-      );
+      const { tools } = await this.ensureTools(binaryPath);
+      assertActive();
+      const toolNames = new Set(tools.map((t) => t.name));
+      const functionDeclarations = toGeminiFunctionDeclarations(tools);
+      const conn = this.getConnection(binaryPath);
 
-      if (functionCalls.length === 0) {
-        finalAnswer = parts
-          .map((part) => (typeof part?.text === "string" ? part.text : ""))
-          .filter(Boolean)
-          .join("\n")
-          .trim();
-        return {
-          ok: true,
-          model,
-          steps,
-          finalAnswer: finalAnswer || "Completed.",
+      const systemInstructionText = [
+        "You are a macOS background desktop automation agent powered by cua-driver MCP.",
+        "Operate ONLY in the background on target windows using Accessibility tree reads (list_windows, get_window_state, get_accessibility_tree) and background actions (click, type_text, set_value, run_steps, get_browser_state, browser_click, browser_type).",
+        "NEVER hijack the user's active mouse or keyboard focus (avoid bring_to_front or foreground delivery unless explicitly unavoidable).",
+        "Verify state at key checkpoints with verify_state. When the goal is complete or blocked by permissions/user action, stop calling tools and explain clearly.",
+      ].join(" ");
+
+      const userPrompt = input.targetApp?.trim()
+        ? `Target App: ${input.targetApp.trim()}\nGoal: ${goal}`
+        : goal;
+
+      const contents: Array<{ role: "user" | "model"; parts: unknown[] }> = [
+        { role: "user", parts: [{ text: userPrompt }] },
+      ];
+      const steps: CuaDriverRunStep[] = [];
+      let finalAnswer = "";
+
+      while (steps.length < maxSteps) {
+        assertActive();
+        const finishUsage = this.options.usageMeter?.begin(`gemini:${model}`, "model");
+        const timeoutSignal = AbortSignal.timeout(30_000);
+        const callSignal = input.signal ? AbortSignal.any([input.signal, timeoutSignal]) : timeoutSignal;
+        let payload: {
+          candidates?: Array<{ content?: { parts?: GeminiCandidatePart[] } }>;
+          usageMetadata?: unknown;
         };
-      }
-
-      contents.push({ role: "model", parts });
-      const responseParts: Array<{ functionResponse: { name: string; response: { ok: boolean; result: unknown } } }> = [];
-
-      for (const call of functionCalls) {
-        if (steps.length >= maxSteps) break;
-        const toolName = call.functionCall.name;
-        const toolArgs = call.functionCall.args ?? {};
-        const stepNumber = steps.length + 1;
-        const startMs = Date.now();
-
-        if (!toolNames.has(toolName)) {
-          const durationMs = Math.max(0, Date.now() - startMs);
-          const errPayload = { error: `Unknown tool "${toolName}".` };
-          steps.push({
-            step: stepNumber,
-            tool: toolName,
-            args: toolArgs,
-            ok: false,
-            summary: errPayload.error,
-            durationMs,
-          });
-          responseParts.push({
-            functionResponse: {
-              name: toolName,
-              response: { ok: false, result: errPayload },
-            },
-          });
-          continue;
-        }
-
         try {
-          const result = await conn.request(
-            "tools/call",
-            { name: toolName, arguments: toolArgs },
-            this.toolCallTimeoutMs,
-          );
-          const durationMs = Math.max(0, Date.now() - startMs);
-          const isError = Boolean(result && typeof result === "object" && (result as Record<string, unknown>).isError === true);
-          steps.push({
-            step: stepNumber,
-            tool: toolName,
-            args: toolArgs,
-            ok: !isError,
-            summary: summarizeToolResult(result),
-            durationMs,
-          });
-          responseParts.push({
-            functionResponse: {
-              name: toolName,
-              response: { ok: !isError, result },
+          const response = await this.fetchFn(endpoint, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "x-goog-api-key": apiKey,
             },
+            body: JSON.stringify({
+              systemInstruction: { parts: [{ text: systemInstructionText }] },
+              contents,
+              ...(functionDeclarations.length > 0 ? { tools: [{ functionDeclarations }] } : {}),
+            }),
+            signal: callSignal,
           });
+
+          if (!response.ok) {
+            finishUsage?.({ ok: false });
+            const errText = await response.text().catch(() => "");
+            throw new CuaDriverError(
+              502,
+              "gemini_api_error",
+              `Gemini API returned HTTP ${response.status}${errText ? `: ${errText.slice(0, 200)}` : ""}`,
+            );
+          }
+
+          payload = (await response.json()) as {
+            candidates?: Array<{ content?: { parts?: GeminiCandidatePart[] } }>;
+            usageMetadata?: unknown;
+          };
+          finishUsage?.({ ok: true, usage: providerTokenUsage(payload.usageMetadata) });
         } catch (err) {
-          const durationMs = Math.max(0, Date.now() - startMs);
-          const msg = err instanceof Error ? err.message : "Tool execution failed.";
-          steps.push({
-            step: stepNumber,
-            tool: toolName,
-            args: toolArgs,
-            ok: false,
-            summary: msg.slice(0, 400),
-            durationMs,
-          });
-          responseParts.push({
-            functionResponse: {
-              name: toolName,
-              response: { ok: false, result: { error: msg } },
-            },
-          });
+          finishUsage?.({ ok: false });
+          throw err;
         }
+        assertActive();
+        const parts = payload.candidates?.[0]?.content?.parts ?? [];
+        const functionCalls = parts.filter(
+          (part): part is { functionCall: { name: string; args?: Record<string, unknown> } } =>
+            Boolean(part?.functionCall && typeof part.functionCall.name === "string"),
+        );
+
+        if (functionCalls.length === 0) {
+          finalAnswer = parts
+            .map((part) => (typeof part?.text === "string" ? part.text : ""))
+            .filter(Boolean)
+            .join("\n")
+            .trim();
+          return {
+            ok: true,
+            model,
+            steps,
+            finalAnswer: finalAnswer || "Completed.",
+          };
+        }
+
+        contents.push({ role: "model", parts });
+        const responseParts: Array<{ functionResponse: { name: string; response: { ok: boolean; result: unknown } } }> = [];
+
+        for (const call of functionCalls) {
+          if (steps.length >= maxSteps) break;
+          assertActive();
+          const toolName = call.functionCall.name;
+          const toolArgs = call.functionCall.args ?? {};
+          const stepNumber = steps.length + 1;
+          const startMs = Date.now();
+
+          if (!toolNames.has(toolName)) {
+            const durationMs = Math.max(0, Date.now() - startMs);
+            const errPayload = { error: `Unknown tool "${toolName}".` };
+            steps.push({
+              step: stepNumber,
+              tool: toolName,
+              args: toolArgs,
+              ok: false,
+              summary: errPayload.error,
+              durationMs,
+            });
+            responseParts.push({
+              functionResponse: {
+                name: toolName,
+                response: { ok: false, result: errPayload },
+              },
+            });
+            continue;
+          }
+
+          try {
+            const result = await conn.request(
+              "tools/call",
+              { name: toolName, arguments: toolArgs },
+              this.toolCallTimeoutMs,
+            );
+            assertActive();
+            const durationMs = Math.max(0, Date.now() - startMs);
+            const isError = Boolean(result && typeof result === "object" && (result as Record<string, unknown>).isError === true);
+            steps.push({
+              step: stepNumber,
+              tool: toolName,
+              args: toolArgs,
+              ok: !isError,
+              summary: summarizeToolResult(result),
+              durationMs,
+            });
+            responseParts.push({
+              functionResponse: {
+                name: toolName,
+                response: { ok: !isError, result },
+              },
+            });
+          } catch (err) {
+            if (err instanceof CuaDriverError && err.code === "hardware_lease_revoked") throw err;
+            const durationMs = Math.max(0, Date.now() - startMs);
+            const msg = err instanceof Error ? err.message : "Tool execution failed.";
+            steps.push({
+              step: stepNumber,
+              tool: toolName,
+              args: toolArgs,
+              ok: false,
+              summary: msg.slice(0, 400),
+              durationMs,
+            });
+            responseParts.push({
+              functionResponse: {
+                name: toolName,
+                response: { ok: false, result: { error: msg } },
+              },
+            });
+          }
+        }
+
+        contents.push({ role: "user", parts: responseParts });
       }
 
-      contents.push({ role: "user", parts: responseParts });
-    }
-
-    const lastStep = steps.at(-1);
-    return {
-      ok: true,
-      model,
-      steps,
-      finalAnswer: finalAnswer || (lastStep ? `Reached maxSteps (${maxSteps}). Last step (${lastStep.tool}): ${lastStep.summary}` : `Reached maxSteps (${maxSteps}).`),
-    };
+      const lastStep = steps.at(-1);
+      return {
+        ok: true,
+        model,
+        steps,
+        finalAnswer: finalAnswer || (lastStep ? `Reached maxSteps (${maxSteps}). Last step (${lastStep.tool}): ${lastStep.summary}` : `Reached maxSteps (${maxSteps}).`),
+      };
+    });
   }
 
   async close(): Promise<void> {

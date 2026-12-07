@@ -1,9 +1,15 @@
 import { createHash } from "node:crypto";
 import type { CareerTaskEvidence } from "@better-me/agent-contracts";
+import { BILINGUAL_CONCEPTS, expandBilingualQuery, type BilingualQueryExpansion } from "./evidence-bilingual.js";
 import { passageCosines } from "./evidence-vectors.js";
 
-export type RetrievalVersion = "bm25-v1" | "hybrid-tfidf-v2";
-export const EVIDENCE_RETRIEVAL_POLICY = { version: "hybrid-tfidf-v2", topK: 6, passageChars: 2400 } as const;
+export { BILINGUAL_CONCEPTS, expandBilingualQuery, type BilingualQueryExpansion };
+export type RetrievalVersion = "bm25-v1" | "hybrid-tfidf-v2" | "bilingual-tfidf-v3" | "hybrid-rrf-v4";
+export const EVIDENCE_RETRIEVAL_POLICY = { version: "bilingual-tfidf-v3", topK: 6, passageChars: 2400 } as const;
+export const RRF_K = 60;
+export const RRF_LEX_WEIGHT = 0.65;
+export const RRF_VEC_WEIGHT = 0.35;
+const BILINGUAL_SYNONYM_WEIGHT = 0.85;
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 function lineCount(text: string): number {
   let count = 0;
@@ -111,12 +117,13 @@ function compilePassageDoc(passage: CareerTaskEvidence) {
   return { passage, frequencies, size: tokens.length, sourceKey: sk };
 }
 
-/** Both versions use the same eligible exact spans, BM25 weights and stable ties.
- * V2 adds the cosine between the query and each passage in a character TF-IDF space. */
-export function rankEvidence(items: CareerTaskEvidence[], query: string, topK: number = EVIDENCE_RETRIEVAL_POLICY.topK,
-  version: RetrievalVersion = EVIDENCE_RETRIEVAL_POLICY.version) {
-  if (!Number.isSafeInteger(topK) || topK < 1 || topK > 40) throw new Error("invalid_retrieval_top_k");
-  if (version !== "bm25-v1" && version !== "hybrid-tfidf-v2") throw new Error("invalid_retrieval_version");
+/** All versions use the same eligible exact spans, BM25 weights and stable ties.
+ * V2 adds character TF-IDF cosine; V3 adds deterministic EN<->ZH concept expansion. */
+function scoreEvidencePassages(
+  items: CareerTaskEvidence[],
+  query: string,
+  version: "bm25-v1" | "hybrid-tfidf-v2" | "bilingual-tfidf-v3",
+) {
   const passages = new Map<string, CareerTaskEvidence>();
   const unlocatedSet = new Set<string>();
   const unlocatedEvidenceIds: string[] = [];
@@ -136,36 +143,104 @@ export function rankEvidence(items: CareerTaskEvidence[], query: string, topK: n
   }
   const documents = [...passages.values()].map(compilePassageDoc);
   const terms = [...new Set(evidenceTerms(query))];
+  const termsSet = new Set(terms);
+  const expansion = version === "bilingual-tfidf-v3" ? expandBilingualQuery(query, evidenceTerms) : undefined;
+  const allScoringTerms = new Set(terms);
+  if (expansion) {
+    for (const bridge of expansion.bridges) {
+      for (const alias of bridge.targetAliases) {
+        for (const tok of alias.tokens) allScoringTerms.add(tok);
+      }
+    }
+  }
   const df = new Map<string, number>();
-  for (const term of terms) df.set(term, 0);
+  for (const term of allScoringTerms) df.set(term, 0);
   for (const doc of documents) {
-    for (const term of terms) {
+    for (const term of allScoringTerms) {
       if (doc.frequencies.has(term)) df.set(term, df.get(term)! + 1);
     }
   }
-  const idf = terms.map(term => {
+  const idfByTerm = new Map<string, number>();
+  for (const term of allScoringTerms) {
     const count = df.get(term) ?? 0;
-    return Math.log(1 + (documents.length - count + 0.5) / (count + 0.5));
-  });
+    idfByTerm.set(term, Math.log(1 + (documents.length - count + 0.5) / (count + 0.5)));
+  }
   let totalSize = 0;
   for (const doc of documents) totalSize += doc.size;
   const averageSize = totalSize / (documents.length || 1) || 1;
-  const cosines = version === "hybrid-tfidf-v2" ? passageCosines(documents.map(doc => doc.passage.excerpt), query) : undefined;
+  const excerpts = version === "bm25-v1" ? undefined : documents.map(doc => doc.passage.excerpt);
+  const cosines = excerpts ? passageCosines(excerpts, query) : undefined;
+  const bridgeCosines = excerpts && expansion?.bridgeQueryText
+    ? passageCosines(excerpts, expansion.bridgeQueryText)
+    : undefined;
   const termCount = terms.length || 1;
   const ranked = documents.map(({ passage, frequencies, size, sourceKey: sk }, index) => {
     let coarseScore = 0, matches = 0;
     const normFactor = 1.2 * (0.25 + 0.75 * size / averageSize);
+    const directMatched = expansion?.bridges.length ? new Set<string>() : undefined;
     for (let t = 0; t < terms.length; t++) {
-      const frequency = frequencies.get(terms[t]!) ?? 0;
+      const term = terms[t]!;
+      const frequency = frequencies.get(term) ?? 0;
       if (!frequency) continue;
       matches++;
-      coarseScore += idf[t]! * frequency * 2.2 / (frequency + normFactor);
+      directMatched?.add(term);
+      coarseScore += idfByTerm.get(term)! * frequency * 2.2 / (frequency + normFactor);
+    }
+    if (expansion && expansion.bridges.length > 0 && directMatched && directMatched.size < terms.length) {
+      const bestBridgeByToken = new Map<string, number>();
+      for (const bridge of expansion.bridges) {
+        let hasUnmatchedTrigger = false;
+        for (const trigger of bridge.triggerTokens) {
+          if (termsSet.has(trigger) && !directMatched.has(trigger)) {
+            hasUnmatchedTrigger = true;
+            break;
+          }
+        }
+        if (!hasUnmatchedTrigger) continue;
+        let bestUnitScore = 0;
+        for (const alias of bridge.targetAliases) {
+          let minFreq = Infinity;
+          let maxIdf = 0;
+          for (const tok of alias.tokens) {
+            const f = frequencies.get(tok) ?? 0;
+            if (f === 0) {
+              minFreq = 0;
+              break;
+            }
+            if (f < minFreq) minFreq = f;
+            const tokIdf = idfByTerm.get(tok) ?? 0;
+            if (tokIdf > maxIdf) maxIdf = tokIdf;
+          }
+          if (minFreq > 0 && minFreq !== Infinity) {
+            const unitScore = maxIdf * minFreq * 2.2 / (minFreq + normFactor);
+            if (unitScore > bestUnitScore) bestUnitScore = unitScore;
+          }
+        }
+        if (bestUnitScore > 0) {
+          for (const trigger of bridge.triggerTokens) {
+            if (termsSet.has(trigger) && !directMatched.has(trigger)) {
+              const prev = bestBridgeByToken.get(trigger) ?? 0;
+              if (bestUnitScore > prev) bestBridgeByToken.set(trigger, bestUnitScore);
+            }
+          }
+        }
+      }
+      for (const unitScore of bestBridgeByToken.values()) {
+        matches++;
+        coarseScore += BILINGUAL_SYNONYM_WEIGHT * unitScore;
+      }
     }
     const queryCoverage = matches / termCount;
     const lexicalScore = coarseScore * (1 + 0.25 * queryCoverage);
-    const vectorCosine = cosines?.[index];
+    const rawCosine = cosines?.[index];
+    const vectorCosine = rawCosine === undefined
+      ? undefined
+      : bridgeCosines
+        ? Math.max(rawCosine, BILINGUAL_SYNONYM_WEIGHT * bridgeCosines[index]!)
+        : rawCosine;
     return {
       sourceKey: sk,
+      lexicalScore,
       item: {
         evidence: passage, coarseScore, queryCoverage, ...(vectorCosine === undefined ? {} : { vectorCosine }),
         score: lexicalScore + (vectorCosine ?? 0),
@@ -173,6 +248,22 @@ export function rankEvidence(items: CareerTaskEvidence[], query: string, topK: n
     };
   }).sort((a, b) => b.item.score - a.item.score || a.sourceKey.localeCompare(b.sourceKey)
     || (a.item.evidence.startOffset ?? 0) - (b.item.evidence.startOffset ?? 0) || a.item.evidence.id.localeCompare(b.item.evidence.id));
+  return { ranked, totalPassages: documents.length, unlocatedEvidenceIds };
+}
+
+/** All versions use the same eligible exact spans, BM25 weights and stable ties.
+ * V2 adds character TF-IDF cosine; V3 adds deterministic EN<->ZH concept expansion;
+ * V4 fuses lexical & semantic ranks via Weighted RRF (k = 60). */
+export function rankEvidence(items: CareerTaskEvidence[], query: string, topK: number = EVIDENCE_RETRIEVAL_POLICY.topK,
+  version: RetrievalVersion = EVIDENCE_RETRIEVAL_POLICY.version) {
+  if (!Number.isSafeInteger(topK) || topK < 1 || topK > 40) throw new Error("invalid_retrieval_top_k");
+  if (version === "hybrid-rrf-v4") {
+    return rankEvidenceWithWeightedRrf(items, query, topK);
+  }
+  if (version !== "bm25-v1" && version !== "hybrid-tfidf-v2" && version !== "bilingual-tfidf-v3") {
+    throw new Error("invalid_retrieval_version");
+  }
+  const { ranked, totalPassages, unlocatedEvidenceIds } = scoreEvidencePassages(items, query, version);
   const selected: Array<(typeof ranked)[number]["item"]> = [];
   for (const entry of ranked) {
     if (entry.item.evidence.excerpt.trim()) {
@@ -180,5 +271,107 @@ export function rankEvidence(items: CareerTaskEvidence[], query: string, topK: n
       if (selected.length >= topK) break;
     }
   }
-  return { policy: version, selected, totalPassages: documents.length, unlocatedEvidenceIds };
+  return { policy: version, selected, totalPassages, unlocatedEvidenceIds };
+}
+
+export interface WeightedRrfRankedItem {
+  evidence: CareerTaskEvidence;
+  coarseScore: number;
+  queryCoverage: number;
+  vectorCosine?: number;
+  lexRank?: number;
+  vecRank?: number;
+  score: number;
+}
+
+/**
+ * R-02: Weighted Reciprocal Rank Fusion (k = 60) over lexical rank r_lex(d)
+ * (BM25 + bilingual bridge) and semantic rank r_vec(d):
+ *   score_RRF(d) = 0.65 * (1 / (60 + r_lex(d))) + 0.35 * (1 / (60 + r_vec(d)))
+ * Eliminates BM25 vs cosine scale mismatch while preserving deterministic ties.
+ */
+export function rankEvidenceWithWeightedRrf(
+  items: CareerTaskEvidence[],
+  query: string,
+  topK: number = EVIDENCE_RETRIEVAL_POLICY.topK,
+  options: { semanticCosines?: ReadonlyMap<string, number> | readonly number[] } = {},
+): {
+  policy: "hybrid-rrf-v4";
+  selected: WeightedRrfRankedItem[];
+  totalPassages: number;
+  unlocatedEvidenceIds: string[];
+} {
+  if (!Number.isSafeInteger(topK) || topK < 1 || topK > 40) throw new Error("invalid_retrieval_top_k");
+  const base = scoreEvidencePassages(items, query, "bilingual-tfidf-v3");
+  const pool = base.ranked;
+  if (pool.length === 0) {
+    return { policy: "hybrid-rrf-v4", selected: [], totalPassages: base.totalPassages, unlocatedEvidenceIds: base.unlocatedEvidenceIds };
+  }
+
+  const cmpTie = (a: (typeof pool)[number], b: (typeof pool)[number]) =>
+    a.sourceKey.localeCompare(b.sourceKey)
+    || (a.item.evidence.startOffset ?? 0) - (b.item.evidence.startOffset ?? 0)
+    || a.item.evidence.id.localeCompare(b.item.evidence.id);
+
+  const entries = pool.map((row, idx) => {
+    const overrideCosine = Array.isArray(options.semanticCosines)
+      ? options.semanticCosines[idx]
+      : options.semanticCosines instanceof Map
+        ? options.semanticCosines.get(row.item.evidence.id)
+        : undefined;
+    const vectorCosine = overrideCosine ?? row.item.vectorCosine ?? 0;
+    return { row, entry: row.item, lexicalScore: row.lexicalScore, vectorCosine };
+  });
+
+  const lexOrder = entries
+    .filter((item) => item.lexicalScore > 0)
+    .sort((a, b) => b.lexicalScore - a.lexicalScore || cmpTie(a.row, b.row));
+  const lexRankById = new Map<string, number>(lexOrder.map((item, idx) => [item.entry.evidence.id, idx + 1]));
+
+  const vecOrder = entries
+    .filter((item) => item.vectorCosine > 0)
+    .sort((a, b) => b.vectorCosine - a.vectorCosine || cmpTie(a.row, b.row));
+  const vecRankById = new Map<string, number>(vecOrder.map((item, idx) => [item.entry.evidence.id, idx + 1]));
+
+  const fused = entries
+    .map(({ entry, vectorCosine }) => {
+      const lexRank = lexRankById.get(entry.evidence.id);
+      const vecRank = vecRankById.get(entry.evidence.id);
+      const rrfScore =
+        (lexRank !== undefined ? RRF_LEX_WEIGHT * (1 / (RRF_K + lexRank)) : 0) +
+        (vecRank !== undefined ? RRF_VEC_WEIGHT * (1 / (RRF_K + vecRank)) : 0);
+      return {
+        sourceKey: sourceKey(entry.evidence),
+        item: {
+          evidence: entry.evidence,
+          coarseScore: entry.coarseScore,
+          queryCoverage: entry.queryCoverage,
+          vectorCosine,
+          ...(lexRank !== undefined ? { lexRank } : {}),
+          ...(vecRank !== undefined ? { vecRank } : {}),
+          score: rrfScore,
+        } satisfies WeightedRrfRankedItem,
+      };
+    })
+    .sort(
+      (a, b) =>
+        b.item.score - a.item.score
+        || a.sourceKey.localeCompare(b.sourceKey)
+        || (a.item.evidence.startOffset ?? 0) - (b.item.evidence.startOffset ?? 0)
+        || a.item.evidence.id.localeCompare(b.item.evidence.id),
+    );
+
+  const selected: WeightedRrfRankedItem[] = [];
+  for (const row of fused) {
+    if (row.item.evidence.excerpt.trim()) {
+      selected.push(row.item);
+      if (selected.length >= topK) break;
+    }
+  }
+  return {
+    policy: "hybrid-rrf-v4",
+    selected,
+    totalPassages: base.totalPassages,
+    unlocatedEvidenceIds: base.unlocatedEvidenceIds,
+  };
 }

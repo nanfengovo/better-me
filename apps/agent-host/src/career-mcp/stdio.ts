@@ -7,6 +7,13 @@ import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { createSandboxPlan } from "../runs/sandbox.js";
 import { privacyDigest } from "../privacy/content-guard.js";
 import { CareerMcpError } from "./grants.js";
+import {
+  computeMcpManifestDigest,
+  verifyPinnedMcpManifest,
+  type McpToolManifestEntry,
+} from "./security-guard.js";
+
+export { computeMcpManifestDigest, verifyPinnedMcpManifest, type McpToolManifestEntry };
 
 export type ReviewedStdioSpec = {
   command: string; args: string[]; executableHash: string;
@@ -24,7 +31,14 @@ const profileLiteral = (value: string) => value.replace(/\\/g, "\\\\").replace(/
  * reads. No supported OS sandbox means UNAVAILABLE, never process-only fallback.
  * OS sandbox is not a semantic guarantee that an MCP tool is safe; tool calls
  * still require the separate manifest/toolset/input authorization gates. */
-export async function createReviewedStdioTransport(input: { spec: ReviewedStdioSpec; approvedSpecHash: string; maxMessageBytes?: number }): Promise<{ transport: Transport; isolation: "os-sandbox"; provider: string; close(): Promise<void> }> {
+export async function createReviewedStdioTransport(input: { spec: ReviewedStdioSpec; approvedSpecHash: string; maxMessageBytes?: number; pinnedToolManifest?: { serverId: string; tools: readonly McpToolManifestEntry[]; pinnedSha256: string } }): Promise<{ transport: Transport; isolation: "os-sandbox"; provider: string; close(): Promise<void> }> {
+  if (input.pinnedToolManifest) {
+    verifyPinnedMcpManifest(
+      input.pinnedToolManifest.serverId,
+      input.pinnedToolManifest.tools,
+      input.pinnedToolManifest.pinnedSha256,
+    );
+  }
   const spec = structuredClone(input.spec), maxBytes = input.maxMessageBytes ?? 64_000;
   if (reviewedStdioHash(spec) !== input.approvedSpecHash || !path.isAbsolute(spec.command) || /^(?:ba|z|fi|k|c)?sh(?:\.exe)?$|^(?:cmd|powershell|pwsh)(?:\.exe)?$/i.test(path.basename(spec.command)) || spec.args.length > 100 || spec.args.some(arg => typeof arg !== "string" || arg.length > 4000 || arg.includes("\0") || /[\r\n]/.test(arg)) || !/^[a-f0-9]{64}$/.test(spec.executableHash) || !spec.artifacts.length || spec.artifacts.length > 200 || spec.allowedReadPaths.length > 100 || !Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > 256_000) throw new CareerMcpError("mcp_stdio_review_invalid");
   let command: string, reads: string[];

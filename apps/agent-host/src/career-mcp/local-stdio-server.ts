@@ -3,6 +3,12 @@ import path from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import {
+  DeferredMcpToolCatalog,
+  computeMcpManifestDigest,
+  verifyPinnedMcpManifest,
+  type McpToolManifestEntry,
+} from "./security-guard.js";
+import {
   activePersonalStatements,
   alignJdWithResume,
   checkRewriteFactPreservation,
@@ -27,6 +33,8 @@ export interface LocalCareerMcpOptions {
   /** Optional in-memory loaders for testing without touching disk. */
   loadFactBase?: () => Promise<FactBase | null>;
   loadOpportunities?: () => Promise<LocalOpportunityRecord[]>;
+  /** Optional SHA-256 manifest pin enforced against local tool definitions. */
+  pinnedManifestSha256?: string;
 }
 
 export interface LocalOpportunityRecord {
@@ -204,8 +212,22 @@ export function createLocalCareerMcpServer(options: LocalCareerMcpOptions = {}):
     { enforceStrictCapabilities: true },
   );
 
+  const catalog = new DeferredMcpToolCatalog();
+  const manifestEntries: McpToolManifestEntry[] = [];
+  const registerCatalogedTool: McpServer["registerTool"] = ((name: string, config: any, cb: any) => {
+    const entry: McpToolManifestEntry = {
+      name,
+      description: config?.description,
+      annotations: config?.annotations,
+      deferLoading: name !== "search_available_tools",
+    };
+    catalog.register(entry);
+    manifestEntries.push(entry);
+    return (server.registerTool as (...args: any[]) => any)(name, config, cb);
+  }) as McpServer["registerTool"];
+
   // ── 1. get_fact_base_summary ──
-  server.registerTool(
+  registerCatalogedTool(
     "get_fact_base_summary",
     {
       description:
@@ -229,7 +251,7 @@ export function createLocalCareerMcpServer(options: LocalCareerMcpOptions = {}):
   );
 
   // ── 2. list_verified_claims ──
-  server.registerTool(
+  registerCatalogedTool(
     "list_verified_claims",
     {
       description:
@@ -312,7 +334,7 @@ export function createLocalCareerMcpServer(options: LocalCareerMcpOptions = {}):
   );
 
   // ── 3. list_opportunities ──
-  server.registerTool(
+  registerCatalogedTool(
     "list_opportunities",
     {
       description:
@@ -352,7 +374,7 @@ export function createLocalCareerMcpServer(options: LocalCareerMcpOptions = {}):
   );
 
   // ── 4. check_rewrite_grounding ──
-  server.registerTool(
+  registerCatalogedTool(
     "check_rewrite_grounding",
     {
       description:
@@ -371,7 +393,7 @@ export function createLocalCareerMcpServer(options: LocalCareerMcpOptions = {}):
   );
 
   // ── 5. score_resume_against_jd ──
-  server.registerTool(
+  registerCatalogedTool(
     "score_resume_against_jd",
     {
       description:
@@ -405,7 +427,7 @@ export function createLocalCareerMcpServer(options: LocalCareerMcpOptions = {}):
   );
 
   // ── 6. save_tailored_draft ──
-  server.registerTool(
+  registerCatalogedTool(
     "save_tailored_draft",
     {
       description:
@@ -608,6 +630,25 @@ export function createLocalCareerMcpServer(options: LocalCareerMcpOptions = {}):
       };
     },
   );
+
+  // ── 7. search_available_tools (R-05 BM25 catalog meta-tool) ──
+  const metaTool = catalog.toMetaToolDefinition();
+  server.registerTool(
+    metaTool.name,
+    {
+      description: metaTool.description,
+      inputSchema: metaTool.inputSchema,
+      annotations: metaTool.annotations,
+    },
+    async ({ query, topK }) => textResult({
+      manifestSha256: computeMcpManifestDigest(manifestEntries),
+      matches: catalog.searchTools(query, topK),
+    }),
+  );
+
+  if (options.pinnedManifestSha256) {
+    verifyPinnedMcpManifest("betterme-local-mcp", manifestEntries, options.pinnedManifestSha256);
+  }
 
   return server;
 }

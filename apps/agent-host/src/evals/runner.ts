@@ -18,7 +18,10 @@ import { evaluateHardGates, validateCaseSchemaOnly } from "./graders/hard-gates.
 import { assertDistinctJudge, runRubricJudgeWithAttempt } from "./graders/rubric-judge.js";
 import { semanticRewriteGrade, weightedDomainScore } from "./graders/semantic-gate.js";
 import { runKernelE2e } from "./kernel-e2e.js";
+import { computePassPowerK, estimateRoganGladen } from "./rogan-gladen.js";
 import type { SqliteEvalStore } from "./store.js";
+
+export { computePassPowerK, estimateRoganGladen };
 import { buildEvalPrompt } from "./task-builders.js";
 import type {
   EvalBenchmarkCase,
@@ -88,6 +91,39 @@ function computeCaseCost(
     ...(estimate.referenceCostUsd !== undefined ? { localReferenceUsd: estimate.referenceCostUsd } : {}),
     billingMode: estimate.billingMode,
     ...(estimate.freshness ? { pricingFreshness: estimate.freshness } : {}),
+  };
+}
+
+function mergeTargetAndJudgeCost(targetCost: EvalCaseCost, judgeCost?: EvalCaseCost): EvalCaseCost {
+  if (!judgeCost || judgeCost.totalTokens === 0) {
+    return targetCost;
+  }
+  const inputTokens = targetCost.inputTokens + judgeCost.inputTokens;
+  const outputTokens = targetCost.outputTokens + judgeCost.outputTokens;
+  const totalTokens = inputTokens + outputTokens;
+  const cachedInputTokens =
+    targetCost.cachedInputTokens !== undefined || judgeCost.cachedInputTokens !== undefined
+      ? (targetCost.cachedInputTokens ?? 0) + (judgeCost.cachedInputTokens ?? 0)
+      : undefined;
+  const estimatedCostUsd =
+    targetCost.estimatedCostUsd !== undefined || judgeCost.estimatedCostUsd !== undefined
+      ? Number(((targetCost.estimatedCostUsd ?? 0) + (judgeCost.estimatedCostUsd ?? 0)).toFixed(6))
+      : undefined;
+  const localReferenceUsd =
+    targetCost.localReferenceUsd !== undefined || judgeCost.localReferenceUsd !== undefined
+      ? Number(((targetCost.localReferenceUsd ?? 0) + (judgeCost.localReferenceUsd ?? 0)).toFixed(6))
+      : undefined;
+  const billingMode = targetCost.totalTokens > 0 ? targetCost.billingMode : judgeCost.billingMode;
+  const pricingFreshness = targetCost.pricingFreshness ?? judgeCost.pricingFreshness;
+  return {
+    inputTokens,
+    outputTokens,
+    ...(cachedInputTokens !== undefined ? { cachedInputTokens } : {}),
+    totalTokens,
+    ...(estimatedCostUsd !== undefined ? { estimatedCostUsd } : {}),
+    ...(localReferenceUsd !== undefined ? { localReferenceUsd } : {}),
+    billingMode,
+    ...(pricingFreshness ? { pricingFreshness } : {}),
   };
 }
 
@@ -197,10 +233,14 @@ async function runSingleCase(
 
     let judgeScore: EvalCaseResult["judge"];
     let judgeSkipped: EvalCaseResult["judgeSkipped"];
+    let judgeCost: EvalCaseCost | undefined;
     if (judgeExecutor && hardGatePassed) {
       const judged = await runRubricJudgeWithAttempt(evalCase, attempt.rawText, sourceContext, judgeExecutor, executor.targetKey, signal, executor.targetPublic);
       judgeScore = judged?.score;
       judgeSkipped = judged?.skip;
+      if (judged?.attempt) {
+        judgeCost = computeCaseCost(judged.attempt, judgeExecutor.targetPublic.kind, deps.pricingCatalog);
+      }
     }
 
     const failedGates = gates.filter(g => !g.passed);
@@ -237,7 +277,10 @@ async function runSingleCase(
       ...(judgeScore ? { judge: judgeScore } : {}),
       ...(judgeSkipped ? { judgeSkipped } : {}),
       latencyMs: attempt.latencyMs,
-      cost: computeCaseCost(attempt, targetSpec.kind, deps.pricingCatalog),
+      cost: mergeTargetAndJudgeCost(
+        computeCaseCost(attempt, targetSpec.kind, deps.pricingCatalog),
+        judgeCost,
+      ),
       ...(failureParts.length ? { failureSummary: failureParts.join(" | ").slice(0, 1900) } : {}),
       rawOutputExcerpt: attempt.rawText.slice(0, 1600),
       ...(metaFailChecks ? { metaFailChecks } : {}),
@@ -455,4 +498,40 @@ export async function runEvalMatrix(
   }
 
   return runs;
+}
+
+export interface DualControlCheckInput {
+  trialOutcomes: readonly boolean[];
+  k: number;
+  revocationCheck: {
+    grantRevokedMidRun: boolean;
+    postRevocationAccessDenied: boolean;
+    leakedRevokedEvidenceCount: number;
+  };
+}
+
+export interface DualControlEvaluationResult {
+  k: number;
+  passPowerK: number;
+  revocationCompliant: boolean;
+  passed: boolean;
+  detail: string;
+}
+
+/** R-08: Evaluate pass^k trajectory reliability alongside dual-control mid-run grant-revocation compliance. */
+export function evaluateDualControlRun(input: DualControlCheckInput): DualControlEvaluationResult {
+  const passPowerK = computePassPowerK(input.trialOutcomes, input.k);
+  const revocationCompliant =
+    input.revocationCheck.grantRevokedMidRun &&
+    input.revocationCheck.postRevocationAccessDenied &&
+    input.revocationCheck.leakedRevokedEvidenceCount === 0;
+  return {
+    k: input.k,
+    passPowerK,
+    revocationCompliant,
+    passed: revocationCompliant && passPowerK > 0,
+    detail: revocationCompliant
+      ? `pass^${input.k}=${passPowerK.toFixed(4)}; mid-run grant revocation enforced.`
+      : `pass^${input.k}=${passPowerK.toFixed(4)}; mid-run grant revocation compliance failed.`,
+  };
 }

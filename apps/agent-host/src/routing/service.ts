@@ -7,6 +7,29 @@ import {
 import { readPrivateJson, writePrivateJson } from "../identity/private-json.js";
 import { NativeAccountTools, type NativeLease } from "../native-tools/service.js";
 import { NativeToolError } from "../native-tools/process.js";
+import {
+  executeWithHardGateCascade,
+  isVerifiedLoopbackCandidate,
+  selectParetoRouteChain,
+  type HardGateCascadeResult,
+  type HardGateValidationResult,
+  type ParetoModelCandidate,
+  type ParetoRouteChainResult,
+  type PrivacyMode,
+  type TaskComplexity,
+} from "./pareto-router.js";
+
+export {
+  executeWithHardGateCascade,
+  isVerifiedLoopbackCandidate,
+  selectParetoRouteChain,
+  type HardGateCascadeResult,
+  type HardGateValidationResult,
+  type ParetoModelCandidate,
+  type ParetoRouteChainResult,
+  type PrivacyMode,
+  type TaskComplexity,
+};
 
 export class RoutingError extends NativeToolError {
   constructor(code: string, readonly trace?: AgentRoutingTrace, status = 409) { super(code, status); }
@@ -161,4 +184,24 @@ export class AgentRouting {
   }
   async invalidateSession(session: string) { this.sessions.add(session); for (const turn of this.turns.values()) if (turn.session === session) { await turn.cancel().catch(() => undefined); turn.release(); } }
   async close() { this.closed = true; for (const controller of this.active) controller.abort(); for (const entry of this.inFlight.values()) for (const release of entry.fence.releases) release(); for (const turn of this.turns.values()) { await turn.cancel().catch(() => undefined); turn.release(); } await this.changes; }
+
+  planParetoCascade(input: {
+    candidates: readonly ParetoModelCandidate[];
+    privacyMode: PrivacyMode;
+    taskComplexity: TaskComplexity;
+    budgetRemainingUsd: number;
+  }): ParetoRouteChainResult {
+    return selectParetoRouteChain(input);
+  }
+
+  runParetoCascade<TOutput>(input: {
+    candidates: readonly ParetoModelCandidate[];
+    privacyMode: PrivacyMode;
+    taskComplexity: TaskComplexity;
+    budgetRemainingUsd: number;
+    invoke: (candidate: ParetoModelCandidate) => Promise<TOutput>;
+    validate: (output: TOutput, candidate: ParetoModelCandidate) => Promise<HardGateValidationResult> | HardGateValidationResult;
+  }): Promise<HardGateCascadeResult<TOutput>> {
+    return executeWithHardGateCascade(input);
+  }
 }
