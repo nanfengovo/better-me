@@ -1,5 +1,6 @@
 /** @jsxRuntime automatic */
-import { CheckCircle2, ClipboardCheck, FileDiff, FolderGit2, ShieldCheck, Sparkles } from "lucide-react";
+import { useState } from "react";
+import { CheckCircle2, ChevronDown, ClipboardCheck, FileDiff, FolderGit2, ShieldCheck, Sparkles } from "lucide-react";
 import type { TranslateFn } from "./AgentReplyActionsCard";
 
 export type AgentWorkflowStageId = "intake" | "audit" | "refactor" | "verify";
@@ -14,6 +15,7 @@ export interface AgentWorkflowStepperProps {
   hasRefactorPlan: boolean;
   interviewNotesCount: number;
   estimatedPages?: number;
+  collapsible?: boolean;
   onSelectStage: (stage: AgentWorkflowStageId) => void;
 }
 
@@ -27,8 +29,11 @@ export function AgentWorkflowStepper({
   hasRefactorPlan,
   interviewNotesCount,
   estimatedPages,
+  collapsible = true,
   onSelectStage,
 }: AgentWorkflowStepperProps) {
+  const [collapsed, setCollapsed] = useState(false);
+
   const activeStage: AgentWorkflowStageId = !hasIntake && !intakeSubmitted
     ? "intake"
     : pendingFactAudits > 0 && !intakeSubmitted
@@ -63,9 +68,11 @@ export function AgentWorkflowStepper({
       label: t("证据核查", "Fact audit"),
       sub: mountedProjectsCount > 0
         ? t(`${mountedProjectsCount} 项代码证据`, `${mountedProjectsCount} repo(s)`)
-        : pendingFactAudits > 0
-          ? t(`${pendingFactAudits} 项待核`, `${pendingFactAudits} to verify`)
-          : t("指标已清", "Clean"),
+        : !hasIntake && !intakeSubmitted
+          ? t("待初诊扫描", "After scan")
+          : pendingFactAudits > 0
+            ? t(`${pendingFactAudits} 项待核`, `${pendingFactAudits} to verify`)
+            : t("指标已清", "Clean"),
       done: pendingFactAudits === 0 && (intakeSubmitted || mountedProjectsCount > 0),
       icon: mountedProjectsCount > 0 ? FolderGit2 : ClipboardCheck,
     },
@@ -93,34 +100,63 @@ export function AgentWorkflowStepper({
     },
   ];
 
+  const activeItem = stages.find((stage) => stage.id === activeStage) ?? stages[0]!;
+  const doneCount = stages.filter((stage) => stage.done).length;
+
   return (
     <nav
-      className={`agent-workflow-stepper ${isDark ? "is-dark" : ""}`}
+      className={`agent-workflow-stepper ${isDark ? "is-dark" : ""} ${collapsed ? "is-collapsed" : ""}`}
       aria-label={t("证据驱动简历重构四阶段进度轨", "4-stage evidence-grounded resume workflow")}
       data-testid="agent-workflow-stepper"
     >
-      {stages.map((stage) => {
-        const isActive = stage.id === activeStage;
-        const Icon = stage.done ? CheckCircle2 : stage.icon;
-        return (
-          <button
-            key={stage.id}
-            type="button"
-            data-stage={stage.id}
-            data-active={isActive ? "true" : undefined}
-            data-done={stage.done ? "true" : undefined}
-            onClick={() => onSelectStage(stage.id)}
-            className="agent-workflow-step-btn"
-            title={`${stage.stepNum}. ${stage.label} (${stage.sub})`}
-          >
-            <span className="agent-workflow-step-top">
-              <Icon size={11} className="agent-workflow-step-icon" aria-hidden="true" />
-              <span className="agent-workflow-step-label">{stage.stepNum}.{stage.label}</span>
+      {collapsible && (
+        <div className="agent-workflow-header">
+          <span className="agent-workflow-header-title">
+            <strong>{t("简历重构流程", "Resume workflow")}</strong>
+            <span className="agent-workflow-header-summary">
+              {collapsed
+                ? t(`当前：${activeItem.stepNum}. ${activeItem.label}`, `Next: ${activeItem.stepNum}. ${activeItem.label}`)
+                : `${doneCount}/4`}
             </span>
-            <small className="agent-workflow-step-sub">{stage.sub}</small>
+          </span>
+          <button
+            type="button"
+            className="agent-workflow-collapse-btn"
+            aria-expanded={!collapsed}
+            aria-label={collapsed ? t("展开四阶段流程", "Expand workflow stages") : t("收起四阶段流程", "Collapse workflow stages")}
+            onClick={() => setCollapsed((current) => !current)}
+          >
+            <span>{collapsed ? t("展开", "Expand") : t("收起", "Hide")}</span>
+            <ChevronDown size={12} className={collapsed ? "" : "is-expanded"} aria-hidden="true" />
           </button>
-        );
-      })}
+        </div>
+      )}
+      {!collapsed && (
+        <div className="agent-workflow-grid">
+          {stages.map((stage) => {
+            const isActive = stage.id === activeStage;
+            const Icon = stage.done ? CheckCircle2 : stage.icon;
+            return (
+              <button
+                key={stage.id}
+                type="button"
+                data-stage={stage.id}
+                data-active={isActive ? "true" : undefined}
+                data-done={stage.done ? "true" : undefined}
+                onClick={() => onSelectStage(stage.id)}
+                className="agent-workflow-step-btn"
+                title={`${stage.stepNum}. ${stage.label} (${stage.sub})`}
+              >
+                <span className="agent-workflow-step-top">
+                  <Icon size={12} className="agent-workflow-step-icon" aria-hidden="true" />
+                  <span className="agent-workflow-step-label">{stage.stepNum}. {stage.label}</span>
+                </span>
+                <small className="agent-workflow-step-sub">{stage.sub}</small>
+              </button>
+            );
+          })}
+        </div>
+      )}
     </nav>
   );
 }

@@ -1,0 +1,531 @@
+/* ── 8. Opportunity Detail & Create Dialog ── */
+@keyframes opportunity-dialog-enter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes opportunity-backdrop-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+.opportunity-dialog {
+  margin: auto;
+  width: min(860px, calc(100vw - 32px));
+  max-height: 90dvh;
+  padding: 0;
+  border: 1px solid var(--bm-bento-border);
+  border-radius: var(--bm-radius-lg, 20px);
+  background: var(--ui-surface);
+  color: var(--ui-text);
+  box-shadow: var(--bm-specular-rim), var(--ui-shadow);
+  overflow: auto;
+  font-family: var(--bm-font-ui, var(--font-sans));
+}
+
+.opportunity-dialog[open] {
+  animation: opportunity-dialog-enter 220ms var(--bm-ease-out, cubic-bezier(0.23, 1, 0.32, 1)) both;
+}
+
+.opportunity-dialog::backdrop {
+  background: rgba(6, 10, 18, 0.48);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+
+.opportunity-dialog[open]::backdrop {
+  animation: opportunity-backdrop-fade 180ms ease both;
+}
+
+.opportunity-dialog-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  padding: 20px 24px;
+  border-bottom: 1px solid var(--ui-border);
+  background: var(--ui-surface-raised);
+}
+
+.opportunity-dialog-header small {
+  font-family: var(--bm-font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ui-text-muted);
+}
+
+.opportunity-dialog-header h2 {
+  font-size: 20px;
+  font-family: var(--bm-font-ui, var(--font-sans));
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--ui-text);
+  margin: 4px 0 0;
+}
+
+.opportunity-form,
+.opportunity-detail {
+  padding: 22px 24px;
+}
+
+.opportunity-form label,
+.opportunity-followup label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 560;
+  color: var(--ui-text-secondary);
+  margin-bottom: 14px;
+}
+
+.opportunity-form label > small {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--ui-text-muted);
+  line-height: 1.5;
+}
+
+.opportunity-form input,
+.opportunity-form select,
+.opportunity-form textarea,
+.opportunity-followup input,
+.opportunity-followup select,
+.opportunity-followup textarea {
+  border: 1px solid var(--ui-border);
+  background: var(--ui-input);
+  border-radius: var(--bm-radius-sm, 10px);
+  padding: 8px 11px;
+  font: inherit;
+  font-size: 13px;
+  color: var(--ui-text);
+  outline: 0;
+  width: 100%;
+  min-width: 0;
+}
+
+.opportunity-form :is(input, textarea, select):focus,
+.opportunity-followup :is(input, textarea, select):focus {
+  border-color: var(--ui-focus);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ui-focus) 14%, transparent);
+}
+
+.opportunity-form textarea,
+.opportunity-followup textarea {
+  resize: vertical;
+  line-height: 1.65;
+}
+
+.opportunity-form-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0 16px;
+}
+
+.opportunity-dialog details {
+  border-top: 1px solid var(--ui-border);
+  padding: 14px 0;
+  font-size: 12.5px;
+  color: var(--ui-text-secondary);
+}
+
+.opportunity-dialog summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  list-style: none;
+  cursor: pointer;
+  color: var(--ui-text);
+  font-weight: 620;
+}
+
+.opportunity-dialog summary::-webkit-details-marker {
+  display: none;
+}
+
+.opportunity-disclosure-chevron {
+  flex-shrink: 0;
+  color: var(--ui-text-secondary);
+  transition: transform 160ms var(--bm-ease-out, cubic-bezier(0.23, 1, 0.32, 1)), color 150ms ease;
+}
+
+details[open] > summary .opportunity-disclosure-chevron {
+  transform: rotate(90deg);
+  color: var(--ui-accent);
+}
+
+.opportunity-form-footer {
+  border-top: 1px solid var(--ui-border);
+  padding-top: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
+.opportunity-form-footer > span {
+  flex: 1;
+  color: var(--ui-text-muted);
+  font-size: 11.5px;
+}
+
+.opportunity-form-error,
+.opportunity-dialog-status {
+  padding: 10px 24px;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.opportunity-dialog-status {
+  color: var(--ui-accent);
+  background: var(--ui-accent-soft);
+}
+
+.opportunity-muted {
+  color: var(--ui-text-muted);
+  font-size: 11.5px;
+  line-height: 1.65;
+  margin: 10px 0;
+}
+
+.opportunity-detail-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 14px 0 18px;
+}
+
+.opportunity-detail-badges {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.opportunity-detail-badges span {
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--ui-surface-soft);
+  border: 1px solid var(--ui-border);
+  color: var(--ui-text-secondary);
+  font-size: 11.5px;
+  font-weight: 540;
+}
+
+.application-deadline {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 12px 0 0;
+  font-size: 12px;
+  color: var(--ui-warning);
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+
+.application-deadline svg {
+  flex-shrink: 0;
+  margin-top: 3px;
+}
+
+.opportunity-remote,
+.opportunity-linked {
+  padding: 10px 0 0;
+  color: var(--ui-text-secondary);
+  font-size: 12px;
+  line-height: 1.65;
+}
+
+.opportunity-followup {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0 16px;
+  padding: 18px;
+  border: 1px solid var(--ui-border);
+  background: var(--ui-surface-raised);
+  border-radius: 14px;
+  margin: 18px 0;
+}
+
+.opportunity-followup label:last-of-type {
+  grid-column: 1 / -1;
+}
+
+.opportunity-followup .studio-button {
+  justify-self: start;
+}
+
+.opportunity-detail h3 {
+  color: var(--ui-text);
+  font-size: 13.5px;
+  font-weight: 660;
+  margin: 18px 0 8px;
+}
+
+.opportunity-jd {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--ui-text-secondary);
+  font-size: 13px;
+  line-height: 1.75;
+  margin-bottom: 22px;
+}
+
+.opportunity-provenance dl {
+  display: grid;
+  grid-template-columns: 140px minmax(0, 1fr);
+  gap: 9px 12px;
+  padding: 14px 0 4px;
+}
+
+.opportunity-provenance dt {
+  color: var(--ui-text-muted);
+}
+
+.opportunity-provenance dd {
+  margin: 0;
+  color: var(--ui-text);
+  overflow-wrap: anywhere;
+}
+
+.opportunity-provenance a {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--ui-accent);
+  text-decoration: underline;
+}
+
+.opportunity-timeline {
+  padding: 12px 0 0;
+  margin: 0;
+  list-style: none;
+}
+
+.opportunity-timeline li {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 0;
+  font-size: 12px;
+}
+
+.opportunity-timeline span {
+  color: var(--ui-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.opportunity-material {
+  margin: 12px 0;
+  padding: 13px 14px;
+  border: 1px solid var(--ui-border);
+  border-radius: 12px;
+  background: var(--ui-surface-raised);
+}
+
+.opportunity-material > strong {
+  display: block;
+  color: var(--ui-text);
+  font-size: 13px;
+}
+
+.opportunity-material > small {
+  display: block;
+  color: var(--ui-text-muted);
+  font-size: 11px;
+  margin: 5px 0 8px;
+}
+
+.opportunity-material > div {
+  display: flex;
+  gap: 7px;
+}
+
+.opportunity-material pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: var(--bm-font-mono);
+  font-size: 11.5px;
+  line-height: 1.7;
+  padding: 10px 0 0;
+  margin: 0;
+}
+
+/* Communications Log */
+.application-communications {
+  margin: 20px 0;
+  padding: 18px;
+  border: 1px solid var(--ui-border);
+  border-radius: 14px;
+  background: var(--ui-surface-raised);
+}
+
+.application-communications-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.application-communications-heading h3 {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0;
+}
+
+.application-communications-heading h3 span {
+  font-size: 11px;
+  color: var(--ui-text-muted);
+  font-weight: 500;
+}
+
+.application-communication-form {
+  padding: 15px;
+  background: var(--ui-surface);
+  border: 1px solid var(--ui-border);
+  border-radius: 12px;
+  margin: 12px 0;
+}
+
+.application-communication-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--ui-text-secondary);
+  margin-bottom: 13px;
+}
+
+.application-communication-form input:not([type="checkbox"]),
+.application-communication-form select,
+.application-communication-form textarea {
+  width: 100%;
+  min-width: 0;
+  border: 1px solid var(--ui-border);
+  border-radius: 9px;
+  padding: 8px 11px;
+  font: inherit;
+  font-size: 13px;
+  color: var(--ui-text);
+  background: var(--ui-input);
+}
+
+.application-communication-form textarea {
+  resize: vertical;
+  line-height: 1.65;
+}
+
+.application-communication-form label.application-communication-confirm {
+  flex-direction: row;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.application-communication-confirm input {
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+  accent-color: var(--ui-accent);
+}
+
+.application-communication-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.application-communication-error {
+  color: var(--ui-warning);
+  font-size: 12px;
+  line-height: 1.6;
+  margin: 10px 0;
+}
+
+.application-communication-empty {
+  color: var(--ui-text-muted);
+  font-size: 12px;
+  line-height: 1.6;
+  padding: 10px 0 0;
+}
+
+.application-communication-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.application-communication-list li {
+  padding: 14px 0;
+  border-top: 1px solid var(--ui-border);
+}
+
+.application-communication-list li > div {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.application-communication-list strong {
+  color: var(--ui-text);
+  font-size: 12.5px;
+  font-weight: 650;
+}
+
+.application-communication-list time {
+  color: var(--ui-text-muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.application-communication-list p {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--ui-text-secondary);
+  font-size: 12.5px;
+  line-height: 1.7;
+  margin: 8px 0;
+}
+
+.application-communication-list p.application-communication-contact {
+  font-size: 11.5px;
+  color: var(--ui-text-muted);
+  margin-bottom: 4px;
+}
+
+.application-communication-list footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+}
+
+.application-communication-list footer small {
+  color: var(--ui-text-muted);
+  font-size: 11px;
+}
+
+.application-communication-list footer button {
+  background: transparent;
+  border: 0;
+  color: var(--ui-danger);
+  font-size: 11.5px;
+  cursor: pointer;
+  text-decoration: underline;
+}

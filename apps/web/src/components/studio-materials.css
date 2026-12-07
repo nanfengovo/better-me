@@ -41,11 +41,6 @@
   }
   html .os-desktop[data-studio=true] .studio-mode-switch button {
     border-radius: 9999px;
-    transition:
-      background-color 150ms cubic-bezier(0.23, 1, 0.32, 1),
-      color 150ms cubic-bezier(0.23, 1, 0.32, 1),
-      box-shadow 150ms cubic-bezier(0.23, 1, 0.32, 1),
-      transform 120ms cubic-bezier(0.23, 1, 0.32, 1);
   }
   html .os-desktop[data-studio=true] .studio-mode-switch button:active:not(:disabled) {
     transform: scale(0.97);
@@ -119,7 +114,7 @@
   }
   .agent-layout:has(.os-desktop[data-studio=true]) .agent-sidebar {
     background: var(--ui-surface-raised);
-    border-radius: 20px 0 0 20px;
+    border-radius: 0;
     box-shadow: -4px 0 20px rgba(15, 23, 42, 0.08);
   }
   .agent-layout:has(.os-desktop[data-studio=true]) .agent-sidebar-header {
@@ -128,11 +123,11 @@
     backdrop-filter: blur(24px) saturate(1.5);
   }
   .agent-layout:has(.os-desktop[data-studio=true]) .agent-sidebar-tabs {
-    border-radius: 14px;
+    border-radius: 11px;
     border: 1px solid var(--ui-border);
   }
   .agent-layout:has(.os-desktop[data-studio=true]) .agent-sidebar-tabs button {
-    border-radius: 10px;
+    border-radius: 8px;
   }
   .agent-layout:has(.os-desktop[data-studio=true]) .agent-sidebar-tabs [aria-selected=true] {
     box-shadow: var(--studio-control-shadow);
@@ -141,29 +136,16 @@
     border-radius: 16px;
     box-shadow: 0 4px 16px rgba(15, 23, 42, 0.08);
   }
-  .agent-layout:has(.os-desktop[data-studio=true]) .agent-sidebar .writing-note button {
+  .agent-layout:has(.os-desktop[data-studio=true]) .agent-sidebar .writing-note-actions > button {
     border-radius: 10px;
-  }
-  :root[data-perf-lite="true"] :is(
-    .os-desktop[data-studio=true] .os-window-toolbar,
-    .os-desktop[data-studio=true] .studio-document-bar,
-    .os-desktop[data-studio=true] .preview-toolbar,
-    .os-desktop[data-studio=true] .preview-bottom,
-    .os-desktop[data-studio=true] .document-dropdown,
-    .studio-issues-portal-popover,
-    .preview-export-menu,
-    .preview-help-panel,
-    .rtp-popover,
-    .bm-layout-popover,
-    .autosave-popover
-  ) {
-    -webkit-backdrop-filter: none !important;
-    backdrop-filter: none !important;
   }
 }
 @media screen and (max-width:600px) {
   html .os-desktop[data-studio=true] .studio-main[data-workspace-layout] { padding:6px; }
   html .os-desktop[data-studio=true] .fact-editor>div:first-child button { padding:4px 7px; }
+}
+@media screen and (max-width:940px), screen and (max-height:500px) {
+  .agent-layout:has(.os-desktop[data-studio=true]) .agent-sidebar { border-radius:0; }
 }
 @media screen and (max-width:840px), screen and (max-height:500px) {
   .agent-layout:has(.os-desktop[data-studio=true]) .agent-sidebar { border-radius:0; }

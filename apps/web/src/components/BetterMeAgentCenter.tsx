@@ -12,6 +12,10 @@ import { openProjectSource } from "../lib/agent-navigation";
 import { CareerCapabilityTask } from "./CareerCapabilityTask";
 import { AgentBaseControls } from "./AgentBaseControls";
 import { useAgentRouting } from "../lib/agent-routing";
+import {
+  formatAntigravitySelectionLabel,
+  formatNativeSelectionLabel,
+} from "../lib/agent-task-runtime";
 import { AgentTaskLedger } from "./AgentTaskLedger";
 import { useConfirmOrFallback } from "./ConfirmationDialog";
 
@@ -37,8 +41,8 @@ export function AgentModelControls({ config, disabled, client = defaultChatGptCl
   const { agent, snapshot } = useBetterMeAgent();
   const routing = useAgentRouting();
   if (!agent || !snapshot) return null;
-  if (!editable) return <span className="agent-model-summary">{routing?.enabled ? "使用统一 Agent 策略" : snapshot.data.selection.kind === "chatgpt" ? "使用已选 ChatGPT" : config.model || "推理尚未配置"}</span>;
-  return <div className="betterme-agent-model"><AgentBaseControls legacy={snapshot.data.selection.kind} model={config.model} chatGptModel={snapshot.data.selection.model} disabled={disabled || !snapshot.ready || Boolean(snapshot.error)} onLegacy={kind => agent.setSelection({ kind, profileId: "", model: "" })} />
+  if (!editable) return <span className="agent-model-summary">{routing?.enabled ? "使用统一 Agent 策略" : snapshot.data.selection.kind === "chatgpt" ? "使用已选 ChatGPT" : snapshot.data.selection.kind === "antigravity" ? formatAntigravitySelectionLabel(snapshot.data.selection.model, snapshot.data.selection.effort) : snapshot.data.selection.kind === "native" ? formatNativeSelectionLabel(snapshot.data.selection) : config.model || "推理尚未配置"}</span>;
+  return <div className="betterme-agent-model"><AgentBaseControls legacy={snapshot.data.selection.kind === "chatgpt" ? "chatgpt" : "current"} model={config.model} chatGptModel={snapshot.data.selection.model} disabled={disabled || !snapshot.ready || Boolean(snapshot.error)} onLegacy={kind => agent.setSelection({ kind, profileId: "", model: "" })} />
     {!routing?.enabled && snapshot.data.selection.kind === "chatgpt" && <ChatGptAgentControls context="setup" value={snapshot.data.selection} onChange={choice => agent.setSelection({ kind: "chatgpt", ...choice })} onReady={agent.setChatGptReady} client={client} disabled={disabled} />}
   </div>;
 }

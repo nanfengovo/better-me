@@ -39,9 +39,33 @@ type GrowthCommandInput<T = GrowthJourneyCommand> = T extends GrowthJourneyComma
 const identityKeys = new WeakMap<AbortSignal, number>(); let identitySequence = 0;
 function identitySnapshot() { const lease = captureIdentityLease(); return lease.signal.aborted || !lease.ownerId ? null : lease.signal; }
 function subscribeIdentity(notify: () => void) {
-  const { signal } = captureIdentityLease(); let live = true;
-  const changed = () => { notify(); queueMicrotask(() => { if (live) notify(); }); };
-  signal.addEventListener("abort", changed); return () => { live = false; signal.removeEventListener("abort", changed); };
+  let live = true;
+  let currentSignal: AbortSignal | null = null;
+  const bindCurrentLease = () => {
+    if (!live) return;
+    const nextSignal = captureIdentityLease().signal;
+    if (nextSignal === currentSignal) return;
+    if (currentSignal) currentSignal.removeEventListener("abort", onAbort);
+    currentSignal = nextSignal;
+    if (!currentSignal.aborted) currentSignal.addEventListener("abort", onAbort, { once: true });
+  };
+  const onAbort = () => {
+    if (!live) return;
+    notify();
+    queueMicrotask(() => {
+      if (!live) return;
+      bindCurrentLease();
+      notify();
+    });
+  };
+  bindCurrentLease();
+  return () => {
+    live = false;
+    if (currentSignal) {
+      currentSignal.removeEventListener("abort", onAbort);
+      currentSignal = null;
+    }
+  };
 }
 function message(error: unknown) { return error instanceof Error ? error.message : ""; }
 

@@ -32,118 +32,22 @@ export type ShanghaiHubInfo = {
 };
 
 export const SHANGHAI_DISTRICT_HUBS: Record<string, ShanghaiHubInfo> = {
-  "浦东新区": {
-    district: "浦东新区",
-    hubName: "张江科学城 / 金桥高科技园区",
-    streetTemplate: "张江高科技园区科苑路88号",
-    latitude: 31.2045,
-    longitude: 121.6085,
-  },
-  "徐汇区": {
-    district: "徐汇区",
-    hubName: "漕河泾新兴技术开发区",
-    streetTemplate: "漕河泾开发区宜山路900号",
-    latitude: 31.1695,
-    longitude: 121.4045,
-  },
-  "闵行区": {
-    district: "闵行区",
-    hubName: "紫竹高新区 / 漕河泾浦江科技园",
-    streetTemplate: "紫竹高新技术产业开发区东川路555号",
-    latitude: 31.0285,
-    longitude: 121.4485,
-  },
-  "嘉定区": {
-    district: "嘉定区",
-    hubName: "嘉定国际汽车城 / 菊园科创园",
-    streetTemplate: "嘉定工业区城北路1818号",
-    latitude: 31.3745,
-    longitude: 121.2425,
-  },
-  "松江区": {
-    district: "松江区",
-    hubName: "G60科创走廊 / 临港松江科技城",
-    streetTemplate: "莘砖公路518号临港松江科技城",
-    latitude: 31.0925,
-    longitude: 121.3185,
-  },
-  "青浦区": {
-    district: "青浦区",
-    hubName: "长三角数字干线 / 青浦工业园区",
-    streetTemplate: "青浦工业园区外青松公路5688号",
-    latitude: 31.1585,
-    longitude: 121.1425,
-  },
-  "宝山区": {
-    district: "宝山区",
-    hubName: "上海机器人产业园 / 淞南科创园",
-    streetTemplate: "逸仙路3000号上海国际工业设计中心",
-    latitude: 31.3425,
-    longitude: 121.4885,
-  },
-  "奉贤区": {
-    district: "奉贤区",
-    hubName: "东方美谷 / 临港南桥科技城",
-    streetTemplate: "南桥镇望园南路1588弄临港南桥科技城",
-    latitude: 30.9265,
-    longitude: 121.4725,
-  },
-  "长宁区": {
-    district: "长宁区",
-    hubName: "虹桥临空经济园区",
-    streetTemplate: "虹桥临空经济园区金钟路968号",
-    latitude: 31.2195,
-    longitude: 121.3625,
-  },
-  "静安区": {
-    district: "静安区",
-    hubName: "市北高新园区 / 南京西路商务区",
-    streetTemplate: "江场三路238号市北高新科技园",
-    latitude: 31.2925,
-    longitude: 121.4485,
-  },
-  "普陀区": {
-    district: "普陀区",
-    hubName: "长风生态商务区 / 天地软件园",
-    streetTemplate: "真北路958号天地软件园",
-    latitude: 31.2365,
-    longitude: 121.3825,
-  },
-  "杨浦区": {
-    district: "杨浦区",
-    hubName: "五角场创智天地 / 长阳创谷",
-    streetTemplate: "淞沪路388号创智天地广场",
-    latitude: 31.3045,
-    longitude: 121.5125,
-  },
-  "黄浦区": {
-    district: "黄浦区",
-    hubName: "外滩金融带 / 人民广场科创区",
-    streetTemplate: "西藏中路268号来福士广场办公楼",
-    latitude: 31.2325,
-    longitude: 121.4765,
-  },
-  "虹口区": {
-    district: "虹口区",
-    hubName: "北外滩科创集聚区",
-    streetTemplate: "东大名路501号白玉兰广场",
-    latitude: 31.2515,
-    longitude: 121.5025,
-  },
-  "金山区": {
-    district: "金山区",
-    hubName: "金山工业区智能装备园",
-    streetTemplate: "金山工业区亭卫公路6558号",
-    latitude: 30.8125,
-    longitude: 121.3425,
-  },
-  "崇明区": {
-    district: "崇明区",
-    hubName: "长兴海洋装备产业基地 / 崇明智慧岛",
-    streetTemplate: "长兴镇潘园公路1800号长兴海洋装备产业园",
-    latitude: 31.3985,
-    longitude: 121.7125,
-  },
+  "浦东新区": { district: "浦东新区", hubName: "张江科学城 / 金桥高科技园区", streetTemplate: "张江高科技园区科苑路88号", latitude: 31.2045, longitude: 121.6085 },
+  "徐汇区": { district: "徐汇区", hubName: "漕河泾新兴技术开发区", streetTemplate: "漕河泾开发区宜山路900号", latitude: 31.1695, longitude: 121.4045 },
+  "闵行区": { district: "闵行区", hubName: "紫竹高新区 / 漕河泾浦江科技园", streetTemplate: "紫竹高新技术产业开发区东川路555号", latitude: 31.0285, longitude: 121.4485 },
+  "嘉定区": { district: "嘉定区", hubName: "嘉定国际汽车城 / 菊园科创园", streetTemplate: "嘉定工业区城北路1818号", latitude: 31.3745, longitude: 121.2425 },
+  "松江区": { district: "松江区", hubName: "G60科创走廊 / 临港松江科技城", streetTemplate: "莘砖公路518号临港松江科技城", latitude: 31.0925, longitude: 121.3185 },
+  "青浦区": { district: "青浦区", hubName: "长三角数字干线 / 青浦工业园区", streetTemplate: "青浦工业园区外青松公路5688号", latitude: 31.1585, longitude: 121.1425 },
+  "宝山区": { district: "宝山区", hubName: "上海机器人产业园 / 淞南科创园", streetTemplate: "逸仙路3000号上海国际工业设计中心", latitude: 31.3425, longitude: 121.4885 },
+  "奉贤区": { district: "奉贤区", hubName: "东方美谷 / 临港南桥科技城", streetTemplate: "南桥镇望园南路1588弄临港南桥科技城", latitude: 30.9265, longitude: 121.4725 },
+  "长宁区": { district: "长宁区", hubName: "虹桥临空经济园区", streetTemplate: "虹桥临空经济园区金钟路968号", latitude: 31.2195, longitude: 121.3625 },
+  "静安区": { district: "静安区", hubName: "市北高新园区 / 南京西路商务区", streetTemplate: "江场三路238号市北高新科技园", latitude: 31.2925, longitude: 121.4485 },
+  "普陀区": { district: "普陀区", hubName: "长风生态商务区 / 天地软件园", streetTemplate: "真北路958号天地软件园", latitude: 31.2365, longitude: 121.3825 },
+  "杨浦区": { district: "杨浦区", hubName: "五角场创智天地 / 长阳创谷", streetTemplate: "淞沪路388号创智天地广场", latitude: 31.3045, longitude: 121.5125 },
+  "黄浦区": { district: "黄浦区", hubName: "外滩金融带 / 人民广场科创区", streetTemplate: "西藏中路268号来福士广场办公楼", latitude: 31.2325, longitude: 121.4765 },
+  "虹口区": { district: "虹口区", hubName: "北外滩科创集聚区", streetTemplate: "东大名路501号白玉兰广场", latitude: 31.2515, longitude: 121.5025 },
+  "金山区": { district: "金山区", hubName: "金山工业区智能装备园", streetTemplate: "金山工业区亭卫公路6558号", latitude: 30.8125, longitude: 121.3425 },
+  "崇明区": { district: "崇明区", hubName: "长兴海洋装备产业基地 / 崇明智慧岛", streetTemplate: "长兴镇潘园公路1800号长兴海洋装备产业园", latitude: 31.3985, longitude: 121.7125 },
 };
 
 export type MetroDistrictHub = {
@@ -296,10 +200,57 @@ function detectDisclosedForeignJurisdiction(text: string): { code: string; label
   return undefined;
 }
 
-function extractDisclosedDistrict(raw: string): string {
-  const cleaned = raw.replace(/(?:内蒙古|广西壮族|西藏|宁夏回族|新疆维吾尔)?自治区/g, " ");
-  const match = cleaned.match(/(?:^|[\s·•\-—,/，、省市])([\u4e00-\u9fa5]{2,8}(?:高新区|经开区|开发区|工业园区|示范区|新区|区|县))/);
-  return match?.[1] ?? "";
+const ROAD_OR_POI_SUFFIX_RE =
+  /^(?:路|街(?!道)|道|巷|弄|胡同|里|大道|大街|东路|西路|南路|北路|中路|支路|辅路|公路|高速|高架|大桥|桥|广场|大厦|中心|站|门|湾|滩|园(?!区))/;
+
+const CUSTOMER_OR_PROJECT_CONTEXT_RE =
+  /(?:面向|服务(?:于)?|拓展|覆盖|对接|交付|赋能|助力|深耕|聚焦|合作|客户|甲方|行业客户|政企客户|B端|ToG|ToB)[^。；;\n]{0,18}(?:央企|中央企业|国企|国有企业|事业单位)|(?:央企|中央企业|国企|国有企业|事业单位)[^。；;\n]{0,12}(?:客户|项目|订单|市场|招标|采购|生态|合作伙伴|交付经验|行业经验)/i;
+
+const EXPLICIT_CENTRAL_SOE_METADATA_RE =
+  /(?:^|[\n\r|｜·•,;，；])\s*(?:(?:企业|公司|单位|雇主|主体)(?:性质|类型|背景|属性)|所有制)\s*[:：]?\s*(?:国务院国资委|中央企业|央企)(?=$|[\s,，;；。|｜·•)）\]】])|^(?:国务院国资委|中央企业|央企)$/;
+
+const EXPLICIT_MUNICIPAL_SOE_METADATA_RE =
+  /(?:^|[\n\r|｜·•,;，；])\s*(?:(?:企业|公司|单位|雇主|主体)(?:性质|类型|背景|属性)|所有制)\s*[:：]?\s*(?:国有企业|国企|地方国企|省属国企|市属国企|国有独资|国有控股|事业单位)(?=$|[\s,，;；。|｜·•)）\]】])|^(?:国有企业|国企|地方国企|国有独资|国有控股|事业单位)$/;
+
+function hasExplicitSoeMetadata(texts: readonly string[] | undefined, pattern: RegExp): boolean {
+  if (!texts?.length) return false;
+  for (const rawText of texts) {
+    const trimmed = rawText.trim();
+    if (!trimmed) continue;
+    if (CUSTOMER_OR_PROJECT_CONTEXT_RE.test(trimmed)) continue;
+    if (pattern.test(trimmed)) return true;
+  }
+  return false;
+}
+
+function findAdministrativeTokenIndex(raw: string, token: string): number {
+  if (!token) return -1;
+  let fromIndex = 0;
+  while (fromIndex <= raw.length - token.length) {
+    const idx = raw.indexOf(token, fromIndex);
+    if (idx === -1) return -1;
+    const after = raw.slice(idx + token.length);
+    if (!ROAD_OR_POI_SUFFIX_RE.test(after)) {
+      return idx;
+    }
+    fromIndex = idx + 1;
+  }
+  return -1;
+}
+
+function extractDisclosedDistrict(raw: string, afterIndex = 0): string {
+  const sliced = (afterIndex > 0 ? raw.slice(afterIndex) : raw).replace(/^[省市]/, "");
+  const cleaned = sliced.replace(/(?:内蒙古|广西壮族|西藏|宁夏回族|新疆维吾尔)?自治区/g, " ");
+  const re = /(?:^|[\s·•\-—,/，、省市])((?![省]|市(?![南北中辖]))[\u4e00-\u9fa5]{1,8}(?:高新区|经开区|开发区|工业园区|示范区|新区|区|县))/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(cleaned)) !== null) {
+    const candidate = (m[1] ?? "").replace(/^[省]|^市(?![南北中辖])/, "");
+    const endPos = m.index + m[0].length;
+    if (candidate.length >= 2 && !ROAD_OR_POI_SUFFIX_RE.test(cleaned.slice(endPos))) {
+      return candidate;
+    }
+  }
+  return "";
 }
 
 export function classifyEnterpriseOwnershipAndOrigin(input: {
@@ -316,10 +267,11 @@ export function classifyEnterpriseOwnershipAndOrigin(input: {
   }
 
   // Tier 1: Systematic Legal Structure, Registration Type & Platform Disclosures
-  // A. National Central SOEs & Chinese Academy of Sciences (央企 / 国家科研院所)
+  // A. National Central SOEs & Chinese Academy of Sciences (央企 / 国家科研院所 — strictly from employer name or explicit ownership metadata, never JD customer prose)
   const isCentralSOE =
     /^(?:中国|中航|中铁|中电|中船|中核|中海|中化|中车|中粮|中交|中建|中科院|中科|中金|国家电网|南网|中国移动|中国联通|中国电信|中国能建|中国电建)/.test(name) ||
-    /国务院国资委|中央企业|央企/.test(combinedText);
+    /国务院国资委|中央企业/.test(name) ||
+    hasExplicitSoeMetadata(input.jobTexts, EXPLICIT_CENTRAL_SOE_METADATA_RE);
   if (isCentralSOE) {
     return {
       controllers: [{ name: "国务院国有资产监督管理委员会 / 中央企业集团", jurisdictionCode: "CN", kind: "state" }],
@@ -328,10 +280,10 @@ export function classifyEnterpriseOwnershipAndOrigin(input: {
     };
   }
 
-  // B. Provincial & Municipal State-Owned Enterprises (地方国企 / 地方国资 / 事业单位)
+  // B. Provincial & Municipal State-Owned Enterprises (地方国企 / 地方国资 / 事业单位 — strictly from employer name or explicit ownership metadata, never JD customer prose)
   const isMunicipalSOE =
     /国资委|国有资产|国有独资|国有控股|城投|申通地铁|上汽集团|上海电气|临港集团|张江高科|上海仪电|东浩兰生|久事|申能|华虹|建投|金融控股|交易(?:所|中心)|研究所|研究院|设计院|勘察院|公立医院|事业单位/.test(name) ||
-    /国企|国有企业|事业单位/.test(combinedText);
+    hasExplicitSoeMetadata(input.jobTexts, EXPLICIT_MUNICIPAL_SOE_METADATA_RE);
   if (isMunicipalSOE) {
     return {
       controllers: [{ name: `${name}（省市国有资产监督管理机构控股）`, jurisdictionCode: "CN", kind: "state" }],
@@ -418,10 +370,26 @@ export function resolveEnterpriseOfficeAddress(input: {
   const raw = input.rawLocation.trim();
   if (!raw) return undefined;
 
-  const isShanghai =
-    raw.includes("上海") ||
-    /\bshanghai\b/i.test(raw) ||
-    Object.keys(SHANGHAI_DISTRICT_HUBS).some((d) => raw.includes(d));
+  // Anchor administrative city BEFORE street/road segments so e.g. "广州市越秀区北京路100号" or "武汉市江岸区上海路15号"
+  // resolves to the prefix city ("广州" / "武汉") instead of matching street names ("北京路" / "上海路").
+  let earliestCityKey: string | undefined;
+  let earliestCityIndex = Number.POSITIVE_INFINITY;
+  for (const cityKey of Object.keys(NATIONAL_CITY_CENTROIDS)) {
+    const idx = findAdministrativeTokenIndex(raw, cityKey);
+    if (
+      idx !== -1 &&
+      (idx < earliestCityIndex || (idx === earliestCityIndex && cityKey.length > (earliestCityKey?.length ?? 0)))
+    ) {
+      earliestCityIndex = idx;
+      earliestCityKey = cityKey;
+    }
+  }
+
+  const shanghaiEnglishMatch = /\bshanghai\b(?!\s*(?:rd\.?|road|st\.?|street|ave\.?|avenue|blvd\.?|lane))\b/i.test(raw);
+  const shanghaiDistrictOnlyMatch =
+    earliestCityKey === undefined &&
+    Object.keys(SHANGHAI_DISTRICT_HUBS).some((d) => findAdministrativeTokenIndex(raw, d) !== -1);
+  const isShanghai = earliestCityKey === "上海" || (earliestCityKey === undefined && (shanghaiEnglishMatch || shanghaiDistrictOnlyMatch));
 
   if (isShanghai) {
     // 1. Only honor an explicitly provided verified/known office point without synthetic jitter.
@@ -466,20 +434,27 @@ export function resolveEnterpriseOfficeAddress(input: {
       };
     }
 
-    // 3. Check if rawLocation discloses a specific Shanghai district (no fabricated street or jitter).
+    // 3. Check if rawLocation discloses a specific Shanghai district (earliest administrative match, ignoring street names).
+    let bestShDistrict: { name: string; hub: ShanghaiHubInfo; idx: number } | undefined;
     for (const [districtName, hub] of Object.entries(SHANGHAI_DISTRICT_HUBS)) {
       const shortName = districtName.replace(/(?:新区|区)$/, "");
-      if (raw.includes(districtName) || raw.includes(shortName)) {
-        return {
-          district: districtName,
-          streetAddress: "",
-          formattedAddress: `上海市${districtName}`,
-          latitude: hub.latitude,
-          longitude: hub.longitude,
-          precision: "district",
-          verification: "unverified",
-        };
+      const fullIdx = findAdministrativeTokenIndex(raw, districtName);
+      const shortIdx = shortName.length >= 2 ? findAdministrativeTokenIndex(raw, shortName) : -1;
+      const idx = fullIdx !== -1 ? fullIdx : shortIdx;
+      if (idx !== -1 && (!bestShDistrict || idx < bestShDistrict.idx)) {
+        bestShDistrict = { name: districtName, hub, idx };
       }
+    }
+    if (bestShDistrict) {
+      return {
+        district: bestShDistrict.name,
+        streetAddress: "",
+        formattedAddress: `上海市${bestShDistrict.name}`,
+        latitude: bestShDistrict.hub.latitude,
+        longitude: bestShDistrict.hub.longitude,
+        precision: "district",
+        verification: "unverified",
+      };
     }
 
     // 4. City-only "上海市" / "Shanghai": return honest city centroid with empty district/street and zero jitter.
@@ -495,45 +470,40 @@ export function resolveEnterpriseOfficeAddress(input: {
     };
   }
 
-  // Check national major metropolitan districts disclosed in rawLocation only.
-  for (const [cityKey, districtMap] of Object.entries(NATIONAL_METRO_DISTRICT_HUBS)) {
-    if (raw.includes(cityKey)) {
+  // Resolve anchored national city (earliest administrative prefix before any street/road segment).
+  if (earliestCityKey) {
+    const cityKey = earliestCityKey;
+    const afterCityIdx = earliestCityIndex + cityKey.length;
+    const districtMap = NATIONAL_METRO_DISTRICT_HUBS[cityKey];
+    if (districtMap) {
+      let bestMetroHub: { hub: MetroDistrictHub; idx: number } | undefined;
       for (const [dName, hub] of Object.entries(districtMap)) {
         const shortD = dName.replace(/(?:新区|区|县)$/, "");
-        if (raw.includes(dName) || raw.includes(hub.district) || (shortD.length >= 2 && raw.includes(shortD))) {
-          return {
-            district: hub.district,
-            streetAddress: "",
-            formattedAddress: `${hub.city}${hub.district}`,
-            latitude: hub.latitude,
-            longitude: hub.longitude,
-            precision: "district",
-            verification: "unverified",
-          };
+        const fullIdx = findAdministrativeTokenIndex(raw, dName);
+        const hubIdx = findAdministrativeTokenIndex(raw, hub.district);
+        const shortIdx = shortD.length >= 2 ? findAdministrativeTokenIndex(raw, shortD) : -1;
+        const candidates = [fullIdx, hubIdx, shortIdx].filter((i) => i >= earliestCityIndex);
+        const idx = candidates.length > 0 ? Math.min(...candidates) : -1;
+        if (idx !== -1 && (!bestMetroHub || idx < bestMetroHub.idx)) {
+          bestMetroHub = { hub, idx };
         }
       }
-
-      // City-only match (or an unmapped district): use exact city centroid without inventing a district or street.
-      const centroid = NATIONAL_CITY_CENTROIDS[cityKey];
-      if (centroid) {
-        const disclosedDistrict = extractDisclosedDistrict(raw);
+      if (bestMetroHub) {
         return {
-          district: disclosedDistrict,
+          district: bestMetroHub.hub.district,
           streetAddress: "",
-          formattedAddress: disclosedDistrict ? `${cityKey}市${disclosedDistrict}` : `${cityKey}市`,
-          latitude: centroid.lat,
-          longitude: centroid.lon,
-          precision: "city",
+          formattedAddress: `${bestMetroHub.hub.city}${bestMetroHub.hub.district}`,
+          latitude: bestMetroHub.hub.latitude,
+          longitude: bestMetroHub.hub.longitude,
+          precision: "district",
           verification: "unverified",
         };
       }
     }
-  }
 
-  // Universal Chinese Administrative City Centroid Fallback (rawLocation only, no fabricated district/street/jitter).
-  for (const [cityKey, centroid] of Object.entries(NATIONAL_CITY_CENTROIDS)) {
-    if (raw.includes(cityKey)) {
-      const disclosedDistrict = extractDisclosedDistrict(raw);
+    const centroid = NATIONAL_CITY_CENTROIDS[cityKey];
+    if (centroid) {
+      const disclosedDistrict = extractDisclosedDistrict(raw, afterCityIdx);
       const cityLabel = cityKey === "香港" || cityKey === "澳门" ? cityKey : `${cityKey}市`;
       return {
         district: disclosedDistrict,

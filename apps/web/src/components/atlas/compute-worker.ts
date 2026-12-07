@@ -1,11 +1,10 @@
-import { mergeMapReferences, prepareCityMapReferences, type AtlasDataset, type MapReferencesResult } from "@better-me/opportunities";
+import { datasetEntityId, mergeMapReferences, prepareCityMapReferences, type AtlasDataset, type MapReferencesResult } from "@better-me/opportunities";
 import { queryAtlasPageDirect, type AtlasPageResult } from "./client";
 import { createAtlasSnapshotSynchronizer } from "./snapshot-sync";
 import { getAtlasDataCoverage } from "./coverage";
 import { analyzeAiJobRelevance } from "./ai-job-relevance";
 import { prepareAtlasMapGeometry } from "./prototypes/map-performance";
 import { ATLAS_CHUNK_SIZE, ATLAS_TABLES, emptyComputeSnapshot, type ComputeRequest, type ComputeResponse, type AtlasTable } from "./compute-protocol";
-import { datasetEntityId } from "../../../../job-service/src/dataset-sync-contract";
 import { createAtlasBrowseReader } from "./browse-reader";
 import { AtlasSourceServiceError, createAtlasSourceClient } from "./service-client";
 
@@ -104,7 +103,7 @@ export function startAtlasComputeWorker(port: WorkerPort) {
       if (operation.kind === "snapshot") {
         let previewKey: string | undefined;
         const relayed = new Map(ATLAS_TABLES.map(table => [table, new Set<string>()]));
-        const browseResult = operation.view === "browse" ? await browse.read(operation.endpoint, operation.token, { signal: controller.signal, maxBytes: operation.maxBytes }) : undefined;
+        const browseResult = operation.view === "browse" ? await browse.read(operation.endpoint, operation.token, { signal: controller.signal, maxBytes: operation.maxBytes, ...(operation.ownerId ? { ownerId: operation.ownerId } : {}) }) : undefined;
         const { dataset, base, delta } = browseResult ?? await synchronizer.read(operation.endpoint, operation.token, { signal: controller.signal, maxBytes: operation.maxBytes,
           onProgress: async (partial, progress) => {
             controller.signal.throwIfAborted();

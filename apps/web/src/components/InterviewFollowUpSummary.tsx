@@ -11,12 +11,16 @@ type RetestItem = {
 export function InterviewFollowUpSummary({ items }: { items: readonly RetestItem[] }) {
   const [now, setNow] = useState(Date.now);
   const scheduled = items.filter(item => item.path === "practice" && item.retestDueAt);
-  const due = scheduled.filter(item => Date.parse(item.retestDueAt!) <= now);
+  const parsedDueTimes = scheduled.map(item => Date.parse(item.retestDueAt!));
+  const due = scheduled.filter((_, index) => {
+    const parsed = parsedDueTimes[index]!;
+    return Number.isFinite(parsed) && parsed <= now;
+  });
   const completed = due.filter(item => item.retestAt);
   const met = completed.filter(item => item.assessment === "met");
   const independent = met.filter(item => item.independent === true).length;
   const pending = completed.filter(item => item.assessment === null).length;
-  const hasFuture = scheduled.length > due.length;
+  const hasFuture = parsedDueTimes.some(parsed => Number.isFinite(parsed) && parsed > now);
   useEffect(() => {
     if (!hasFuture) return;
     const timer = window.setInterval(() => setNow(Date.now()), 60_000);

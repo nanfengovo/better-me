@@ -1,8 +1,17 @@
-/* LPPL-1.3c native CSS adaptations, maintained by BetterMe contributors.
-   These are renamed HTML/CSS translations, not drop-in LaTeX classes.
-   Original copyrights, full license, source revisions, exact download URLs
-   and change logs: templates/licenses/{geekplux,resume-ng,liweitianux}/NOTICE.md.
-   No upstream support/endorsement is implied; no fonts or facts are bundled. */
+/* ============================================================================
+   SPDX-License-Identifier: LPPL-1.3c
+   Standalone LaTeX Project Public License v1.3c Stylesheet Family
+   - Native HTML/CSS adaptations maintained by BetterMe contributors (not
+     drop-in LaTeX classes); isolated from BetterMe's Apache-2.0 core code.
+   - Upstream sources:
+     1) geekplux/cv_resume (template_cn_blue.tex / Xavier Danaux LPPL notice)
+     2) fky2015/resume-ng
+     3) liweitianux/resume
+   - Original copyrights, full LPPL-1.3c license, pinned revisions, exact
+     download URLs, and change logs:
+     templates/licenses/{geekplux,resume-ng,liweitianux}/{LICENSE,NOTICE.md}
+   - No upstream support/endorsement is implied; no fonts or facts bundled.
+   ============================================================================ */
 
 /* geekplux/cv_resume: template_cn_blue.tex retains Xavier Danaux's LPPL notice. */
 .resume-sheet.resume-template-community-geekplux .resume-header { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, .85fr); align-items: end; border: 0; padding-bottom: 4mm; }
@@ -33,6 +42,8 @@
 .resume-template-community-resume-ng .resume-keywords { display: block; }
 .resume-template-community-resume-ng .resume-keywords li { display: inline; }
 .resume-template-community-resume-ng .resume-keywords li + li::before { content: " / "; }
+.resume-template-community-resume-ng .resume-keywords li + li[data-after-sentence="true"]::before { content: " "; }
+.resume-template-community-resume-ng:lang(zh-CN) .resume-keywords li + li[data-after-sentence="true"]::before { content: ""; }
 
 /* liweitianux/resume: left date rail, vertical entry rule and outlined tags. */
 .resume-sheet.resume-template-community-liweitianux .resume-header { border: 0; padding-bottom: 3mm; gap: 3mm; }

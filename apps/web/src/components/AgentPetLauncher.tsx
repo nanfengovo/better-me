@@ -47,8 +47,8 @@ export const AGENT_PET_CATALOG: readonly PetCatalogItem[] = [
   {
     id: "pixar-corgi",
     mode: "media",
-    name: { zh: "皮克斯柯基", en: "Pixar Corgi" },
-    badge: { zh: "3D 动图", en: "3D Pixar" },
+    name: { zh: "立体柯基", en: "3D Corgi" },
+    badge: { zh: "3D 动图", en: "3D Clip" },
     greeting: { zh: "汪～点我打开 BetterMe Agent", en: "Woof~ Click to open BetterMe Agent" },
     purrText: { zh: "摇尾巴～好喜欢被摸摸头 ♡", en: "Tail wagging~ Love head pats ♡" },
     workingText: { zh: "正在认真帮你推演分析任务汪…", en: "Carefully reasoning through your task…" },
@@ -56,11 +56,11 @@ export const AGENT_PET_CATALOG: readonly PetCatalogItem[] = [
   {
     id: "wisdom-sheep",
     mode: "media",
-    name: { zh: "慢羊羊村长", en: "Chief Slowy" },
+    name: { zh: "智慧绵羊", en: "Wisdom Sheep" },
     badge: { zh: "思考长草", en: "Sprout" },
     greeting: { zh: "咩～思考时长智慧草，点我打开 Agent", en: "Baa~ My head sprouts when thinking! Click me" },
     purrText: { zh: "咩嘿嘿～有了好主意，头上智慧草开花啦 ♡", en: "Baa~ Eureka! My wisdom sprout bloomed ♡" },
-    workingText: { zh: "慢羊羊正在长草深度思考中…", en: "Chief Slowy is sprouting wisdom while thinking…" },
+    workingText: { zh: "智慧绵羊正在长草深度思考中…", en: "Wisdom Sheep is sprouting ideas while thinking…" },
   },
   {
     id: "mochi-cat",
@@ -807,7 +807,7 @@ export const AgentPetLauncher = forwardRef<HTMLButtonElement, AgentPetLauncherPr
       };
     }, [open, reducedMotion]);
 
-    // Periodic Pixar Ping-Pong head turn every ~14s while idle
+    // Periodic 3D Ping-Pong head turn every ~14s while idle
     useEffect(() => {
       if (open || reducedMotion || running > 0 || hasError || isResting || hovered || wardrobeOpen) {
         setAutoHeadTurn(false);
@@ -883,7 +883,7 @@ export const AgentPetLauncher = forwardRef<HTMLButtonElement, AgentPetLauncherPr
       }
     }, [currentPet.id, effectiveState]);
 
-    // Resolve media source: custom clip for active state > built-in Pixar media pack > vector fallback
+    // Resolve media source: custom clip for active state > built-in 3D media pack > vector fallback
     const activeCustomClip = customMedia[effectiveState];
     const resolvedMedia: ResolvedMediaSource | null = activeCustomClip
       ? {
@@ -1042,7 +1042,7 @@ export const AgentPetLauncher = forwardRef<HTMLButtonElement, AgentPetLauncherPr
         delete next[studioSelectedState];
         return next;
       });
-      showFeedback(t("已恢复默认皮克斯动图", "Restored built-in Pixar clip"));
+      showFeedback(t("已恢复默认 3D 动图", "Restored built-in 3D clip"));
     }
 
     async function handleCopyImagePrompt() {
@@ -1277,7 +1277,7 @@ export const AgentPetLauncher = forwardRef<HTMLButtonElement, AgentPetLauncherPr
                   {selectedCustomClip
                     ? selectedCustomClip.fileName
                     : builtInPack
-                      ? t("内置皮克斯 3D Ping-Pong 动图", "Built-in Pixar 3D Ping-Pong clip")
+                      ? t("内置 3D Ping-Pong 动图", "Built-in 3D Ping-Pong clip")
                       : t("可导入 MP4 / WebM / WebP / GIF 覆盖", "Import MP4 / WebM / WebP / GIF")}
                 </small>
               </div>
@@ -1305,7 +1305,7 @@ export const AgentPetLauncher = forwardRef<HTMLButtonElement, AgentPetLauncherPr
                   type="button"
                   className="agent-pet-tool-btn"
                   onClick={handleCopyImagePrompt}
-                  title={t("复制当前角色 8K 皮克斯 3D 首帧生图提示词", "Copy 8K Pixar 3D anchor image prompt")}
+                  title={t("复制当前角色 8K 立体 3D 首帧生图提示词", "Copy 8K stylized 3D anchor image prompt")}
                 >
                   {copiedKind === "image" ? <Check size={12} /> : <ImageIcon size={12} />}
                   <span>{copiedKind === "image" ? t("已复制", "Copied") : t("生图提示词", "Img prompt")}</span>
@@ -1374,10 +1374,9 @@ export const AgentPetLauncher = forwardRef<HTMLButtonElement, AgentPetLauncherPr
           title={t("切换 3D 萌宠 / 预览状态 / 导入视频素材（也可右击萌宠）", "Customize 3D pet, preview states, or import clips (or right-click pet)")}
           onClick={(event) => {
             event.stopPropagation();
-            setWardrobeOpen((current) => {
-              if (current) setStudioPreviewState(null);
-              return !current;
-            });
+            const nextOpen = !wardrobeOpen;
+            if (!nextOpen) setStudioPreviewState(null);
+            setWardrobeOpen(nextOpen);
           }}
         >
           <Sparkles size={11} />

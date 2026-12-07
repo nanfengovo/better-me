@@ -10,6 +10,7 @@ import {
   type AtlasDataset,
 } from "@better-me/opportunities";
 import { isAllowedAtlasOrigin } from "./preview-origin";
+import { currentPrincipal } from "../../lib/identity";
 
 export const ATLAS_BROWSE_CACHE_DB = "betterme-atlas-browse-cache-v1";
 export const ATLAS_BROWSE_CACHE_STORE = "snapshots";
@@ -23,6 +24,7 @@ const LRU_TOUCH_MIN_AGE_MS = 60_000;
 
 export type CachedAtlasBrowseEntry = {
   endpoint: string;
+  ownerId?: string;
   snapshot: string;
   epoch: string;
   savedAt: number;
@@ -41,7 +43,7 @@ type StoredAtlasBrowseRecord = {
 };
 
 export type AtlasBrowseCache = {
-  read(endpoint: string): Promise<CachedAtlasBrowseEntry | undefined>;
+  read(endpoint: string, ownerId?: string): Promise<CachedAtlasBrowseEntry | undefined>;
   write(entry: CachedAtlasBrowseEntry): Promise<void>;
 };
 
@@ -49,13 +51,23 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value && typeof value === "object" && !Array.isArray(value));
 }
 
-function validateBoundaryRows<T>(
+function validateTableRows<T>(
   rows: unknown[],
   schema: { safeParse: (v: unknown) => { success: boolean } },
 ): rows is T[] {
   if (rows.length === 0) return true;
+  if (rows.length <= LARGE_DATASET_JSON_MIN_JOBS) {
+    for (let i = 0; i < rows.length; i++) {
+      if (!schema.safeParse(rows[i]).success) return false;
+    }
+    return true;
+  }
   if (!schema.safeParse(rows[0]).success) return false;
-  if (rows.length > 1 && !schema.safeParse(rows[rows.length - 1]).success) return false;
+  if (!schema.safeParse(rows[rows.length - 1]).success) return false;
+  const step = Math.max(1, Math.floor(rows.length / 16));
+  for (let i = step; i < rows.length - 1; i += step) {
+    if (!schema.safeParse(rows[i]).success) return false;
+  }
   return true;
 }
 
@@ -77,6 +89,21 @@ export function normalizeBrowseCacheEndpoint(endpoint: string): string | null {
   }
   const normalizedPath = url.pathname.replace(/\/+$/, "");
   return normalizedPath ? `${url.origin}${normalizedPath}` : url.origin;
+}
+
+export function resolveBrowseCacheStorageKey(endpoint: string, explicitOwnerId?: string): { normalizedEndpoint: string; storageKey: string; ownerScopePrefix: string } | null {
+  const normalizedEndpoint = normalizeBrowseCacheEndpoint(endpoint);
+  if (!normalizedEndpoint) return null;
+  const resolvedOwner = (explicitOwnerId ?? currentPrincipal()?.id)?.trim();
+  if (!resolvedOwner) {
+    return { normalizedEndpoint, storageKey: normalizedEndpoint, ownerScopePrefix: "" };
+  }
+  const ownerScopePrefix = `owner:${resolvedOwner}::`;
+  return {
+    normalizedEndpoint,
+    storageKey: `${ownerScopePrefix}${normalizedEndpoint}`,
+    ownerScopePrefix,
+  };
 }
 
 export function validateBrowseDatasetShape(dataset: unknown): dataset is AtlasDataset {
@@ -112,6 +139,10 @@ export function validateBrowseDatasetShape(dataset: unknown): dataset is AtlasDa
       typeof job.id !== "string" ||
       !job.id ||
       typeof job.companyId !== "string" ||
+      !job.companyId ||
+      !isPlainRecord(job.title) ||
+      typeof job.title.value !== "string" ||
+      typeof job.status !== "string" ||
       typeof job.description !== "string" ||
       job.description.length > 0 ||
       job.selectedSnapshotId !== undefined ||
@@ -144,7 +175,14 @@ export function validateBrowseDatasetShape(dataset: unknown): dataset is AtlasDa
     }
   }
 
-  for (const table of [companies, locations, compensations, listings]) {
+  for (let i = 0; i < companies.length; i++) {
+    const company = companies[i];
+    if (!isPlainRecord(company) || typeof company.id !== "string" || !company.id || !Array.isArray(company.names)) {
+      return false;
+    }
+  }
+
+  for (const table of [locations, compensations, listings]) {
     for (let i = 0; i < table.length; i++) {
       const row = table[i];
       if (!isPlainRecord(row) || typeof row.id !== "string" || !row.id) {
@@ -154,13 +192,13 @@ export function validateBrowseDatasetShape(dataset: unknown): dataset is AtlasDa
   }
 
   if (
-    !validateBoundaryRows(sources, SourceDefinitionSchema) ||
-    !validateBoundaryRows(companies, CompanySchema) ||
-    !validateBoundaryRows(jobs, CanonicalJobSchema) ||
-    !validateBoundaryRows(locations, JobLocationSchema) ||
-    !validateBoundaryRows(compensations, CompensationSchema) ||
-    !validateBoundaryRows(listings, SourceListingSchema) ||
-    !validateBoundaryRows(observations, SourceObservationSchema)
+    !validateTableRows(sources, SourceDefinitionSchema) ||
+    !validateTableRows(companies, CompanySchema) ||
+    !validateTableRows(jobs, CanonicalJobSchema) ||
+    !validateTableRows(locations, JobLocationSchema) ||
+    !validateTableRows(compensations, CompensationSchema) ||
+    !validateTableRows(listings, SourceListingSchema) ||
+    !validateTableRows(observations, SourceObservationSchema)
   ) {
     return false;
   }
@@ -171,7 +209,8 @@ export function validateBrowseDatasetShape(dataset: unknown): dataset is AtlasDa
 
 function parseValidCachedEntry(
   raw: unknown,
-  expectedEndpoint: string,
+  expectedStorageKey: string,
+  normalizedEndpoint: string,
 ): { entry: CachedAtlasBrowseEntry; stored: StoredAtlasBrowseRecord } | null {
   if (!isPlainRecord(raw)) return null;
   const keys = Object.keys(raw);
@@ -179,7 +218,7 @@ function parseValidCachedEntry(
     return null;
   }
   if (
-    raw.endpoint !== expectedEndpoint ||
+    raw.endpoint !== expectedStorageKey ||
     typeof raw.snapshot !== "string" ||
     !BROWSE_ID_RE.test(raw.snapshot) ||
     typeof raw.epoch !== "string" ||
@@ -207,7 +246,7 @@ function parseValidCachedEntry(
     return null;
   }
   const entry: CachedAtlasBrowseEntry = {
-    endpoint: expectedEndpoint,
+    endpoint: normalizedEndpoint,
     snapshot: raw.snapshot,
     epoch: raw.epoch,
     savedAt: raw.savedAt,
@@ -215,7 +254,7 @@ function parseValidCachedEntry(
     dataset: parsedDataset,
   };
   const stored: StoredAtlasBrowseRecord = {
-    endpoint: expectedEndpoint,
+    endpoint: expectedStorageKey,
     snapshot: raw.snapshot,
     epoch: raw.epoch,
     savedAt: raw.savedAt,
@@ -319,16 +358,17 @@ export function createAtlasBrowseIdbCache(
   };
 
   return {
-    async read(endpoint: string): Promise<CachedAtlasBrowseEntry | undefined> {
-      const normalized = normalizeBrowseCacheEndpoint(endpoint);
-      if (!normalized) return undefined;
+    async read(endpoint: string, ownerId?: string): Promise<CachedAtlasBrowseEntry | undefined> {
+      const resolvedKey = resolveBrowseCacheStorageKey(endpoint, ownerId);
+      if (!resolvedKey) return undefined;
+      const { normalizedEndpoint, storageKey } = resolvedKey;
       const db = await openCacheDatabase(idbFactory);
       if (!db) return undefined;
       try {
         const raw = await new Promise<unknown>((resolve) => {
           try {
             const tx = db.transaction(ATLAS_BROWSE_CACHE_STORE, "readonly");
-            const req = tx.objectStore(ATLAS_BROWSE_CACHE_STORE).get(normalized);
+            const req = tx.objectStore(ATLAS_BROWSE_CACHE_STORE).get(storageKey);
             req.onsuccess = () => resolve(req.result);
             req.onerror = () => resolve(undefined);
             tx.onabort = () => resolve(undefined);
@@ -344,9 +384,9 @@ export function createAtlasBrowseIdbCache(
           }
           return undefined;
         }
-        const parsed = parseValidCachedEntry(raw, normalized);
+        const parsed = parseValidCachedEntry(raw, storageKey, normalizedEndpoint);
         if (!parsed) {
-          await deleteCorrupted(db, normalized);
+          await deleteCorrupted(db, storageKey);
           try {
             db.close();
           } catch {
@@ -396,9 +436,9 @@ export function createAtlasBrowseIdbCache(
     },
 
     async write(entry: CachedAtlasBrowseEntry): Promise<void> {
-      const normalized = normalizeBrowseCacheEndpoint(entry.endpoint);
+      const resolvedKey = resolveBrowseCacheStorageKey(entry.endpoint, entry.ownerId);
       if (
-        !normalized ||
+        !resolvedKey ||
         !BROWSE_ID_RE.test(entry.snapshot) ||
         !BROWSE_ID_RE.test(entry.epoch) ||
         !("view" in entry.dataset) ||
@@ -406,8 +446,9 @@ export function createAtlasBrowseIdbCache(
       ) {
         return;
       }
+      const { storageKey, ownerScopePrefix } = resolvedKey;
       const record: StoredAtlasBrowseRecord = {
-        endpoint: normalized,
+        endpoint: storageKey,
         snapshot: entry.snapshot,
         epoch: entry.epoch,
         savedAt: Number.isFinite(entry.savedAt) ? entry.savedAt : Date.now(),
@@ -428,17 +469,25 @@ export function createAtlasBrowseIdbCache(
             void (async () => {
               await idbRequest(store.put(record));
               const all = await idbRequest(store.getAll());
-              if (Array.isArray(all) && all.length > ATLAS_BROWSE_CACHE_MAX_ENTRIES) {
-                const sorted = [...all].sort((a, b) => {
-                  const ta = isPlainRecord(a) && typeof a.savedAt === "number" ? a.savedAt : 0;
-                  const tb = isPlainRecord(b) && typeof b.savedAt === "number" ? b.savedAt : 0;
-                  return ta - tb;
+              if (Array.isArray(all)) {
+                const sameScope = all.filter((item) => {
+                  if (!isPlainRecord(item) || typeof item.endpoint !== "string") return false;
+                  return ownerScopePrefix
+                    ? item.endpoint.startsWith(ownerScopePrefix)
+                    : !item.endpoint.startsWith("owner:");
                 });
-                const evictCount = sorted.length - ATLAS_BROWSE_CACHE_MAX_ENTRIES;
-                for (let i = 0; i < evictCount; i++) {
-                  const candidate = sorted[i];
-                  if (isPlainRecord(candidate) && typeof candidate.endpoint === "string" && candidate.endpoint !== normalized) {
-                    await idbRequest(store.delete(candidate.endpoint));
+                if (sameScope.length > ATLAS_BROWSE_CACHE_MAX_ENTRIES) {
+                  const sorted = [...sameScope].sort((a, b) => {
+                    const ta = isPlainRecord(a) && typeof a.savedAt === "number" ? a.savedAt : 0;
+                    const tb = isPlainRecord(b) && typeof b.savedAt === "number" ? b.savedAt : 0;
+                    return ta - tb;
+                  });
+                  const evictCount = sorted.length - ATLAS_BROWSE_CACHE_MAX_ENTRIES;
+                  for (let i = 0; i < evictCount; i++) {
+                    const candidate = sorted[i];
+                    if (isPlainRecord(candidate) && typeof candidate.endpoint === "string" && candidate.endpoint !== storageKey) {
+                      await idbRequest(store.delete(candidate.endpoint));
+                    }
                   }
                 }
               }

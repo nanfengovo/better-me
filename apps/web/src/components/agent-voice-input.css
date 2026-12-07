@@ -1,0 +1,354 @@
+/* Local offline voice dictation controls inside Agent Companion composer */
+
+.agent-companion-chat-compose-bar .agent-voice-btn,
+.agent-sidebar .agent-companion-chat-compose-bar .agent-voice-btn {
+  display: grid;
+  width: 30px;
+  height: 30px;
+  min-height: 30px;
+  padding: 0;
+  flex: 0 0 auto;
+  place-items: center;
+  color: var(--ui-text-secondary, #555f58);
+  background: var(--ui-surface-soft, #efeee9);
+  border: 1px solid var(--ui-border, #deded6);
+  border-radius: 9999px;
+  box-shadow: none;
+  cursor: pointer;
+  transition: color 140ms ease, background-color 140ms ease, border-color 140ms ease, transform 120ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.agent-companion-chat-compose-bar .agent-voice-btn.is-open,
+.agent-sidebar .agent-companion-chat-compose-bar .agent-voice-btn.is-open,
+.agent-sidebar .agent-companion-chat-compose-bar .agent-voice-btn[aria-pressed="true"] {
+  color: var(--ui-accent, #245345);
+  background: color-mix(in srgb, var(--ui-accent, #245345) 13%, var(--ui-surface, #ffffff));
+  border-color: color-mix(in srgb, var(--ui-accent, #245345) 45%, var(--ui-border, #deded6));
+}
+
+.agent-companion-chat-compose-bar .agent-voice-btn.is-listening,
+.agent-sidebar .agent-companion-chat-compose-bar .agent-voice-btn.is-listening {
+  color: var(--ui-danger, #b91c1c);
+  background: color-mix(in srgb, var(--ui-danger, #ef4444) 12%, var(--ui-surface, #ffffff));
+  border-color: color-mix(in srgb, var(--ui-danger, #ef4444) 48%, var(--ui-border, #deded6));
+}
+
+.agent-companion-chat-compose-bar .agent-voice-btn:active:not(:disabled) {
+  transform: scale(0.95);
+}
+
+.agent-companion-chat-compose-bar .agent-voice-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+.agent-voice-btn:focus-visible,
+.agent-voice-tray-close:focus-visible,
+.agent-voice-action:focus-visible,
+.agent-voice-hold:focus-visible,
+.agent-voice-mark-chip:focus-visible {
+  outline: 2px solid var(--ui-focus, var(--ui-accent, #245345));
+  outline-offset: 2px;
+}
+
+.agent-voice-tray {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 9px 10px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--ui-accent, #245345) 26%, var(--ui-border, #deded6));
+  background: color-mix(in srgb, var(--ui-accent, #245345) 5%, var(--ui-surface, #ffffff));
+}
+
+.agent-voice-tray.is-listening {
+  border-color: color-mix(in srgb, var(--ui-danger, #dc2626) 40%, var(--ui-border, #deded6));
+  background: color-mix(in srgb, var(--ui-danger, #dc2626) 5%, var(--ui-surface, #ffffff));
+}
+
+.agent-voice-tray.is-error {
+  border-color: color-mix(in srgb, var(--ui-warning, #b78338) 38%, var(--ui-border, #deded6));
+  background: color-mix(in srgb, var(--ui-warning, #b78338) 7%, var(--ui-surface, #ffffff));
+}
+
+.agent-voice-tray-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.agent-voice-tray-title {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  min-width: 0;
+  color: var(--ui-text, #1e293b);
+  font-size: 11px;
+  font-weight: 660;
+}
+
+.agent-voice-tray-title > svg {
+  color: var(--ui-accent, #245345);
+  flex: 0 0 auto;
+}
+
+.agent-voice-privacy-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--bm-emerald, #10b981) 30%, var(--ui-border, #cbd5e1));
+  background: color-mix(in srgb, var(--bm-emerald, #10b981) 10%, var(--ui-surface, #ffffff));
+  color: var(--bm-emerald, #047857);
+  font-size: 9.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+html[data-theme="dark"] .agent-voice-privacy-pill {
+  color: #6ee7b7;
+  border-color: rgba(110, 231, 183, 0.3);
+  background: rgba(16, 185, 129, 0.14);
+}
+
+.agent-voice-tray-close,
+.agent-sidebar .agent-voice-tray-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  min-height: 22px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ui-text-muted, #64748b);
+  cursor: pointer;
+}
+
+.agent-voice-tray-status {
+  margin: 0;
+  color: var(--ui-text-secondary, #475569);
+  font-size: 11px;
+  line-height: 1.48;
+}
+
+.agent-voice-tray-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.agent-voice-hold,
+.agent-sidebar .agent-voice-hold {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  flex: 1 1 160px;
+  min-height: 32px;
+  padding: 5px 12px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--ui-accent, #245345) 40%, var(--ui-border, #cbd5e1));
+  background: var(--ui-surface, #ffffff);
+  color: var(--ui-accent, #245345);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 640;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, transform 110ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.agent-voice-hold.is-holding,
+.agent-sidebar .agent-voice-hold.is-holding,
+.agent-sidebar .agent-voice-hold[aria-pressed="true"] {
+  background: var(--ui-danger, #dc2626);
+  border-color: transparent;
+  color: #ffffff;
+}
+
+.agent-voice-action,
+.agent-sidebar .agent-voice-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 28px;
+  padding: 4px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--ui-border, #cbd5e1);
+  background: var(--ui-surface, #ffffff);
+  color: var(--ui-text-secondary, #475569);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 580;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, transform 110ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.agent-voice-action.is-primary,
+.agent-sidebar .agent-voice-action.is-primary {
+  background: var(--ui-action, #244f42);
+  border-color: transparent;
+  color: var(--ui-on-action, #ffffff);
+  font-weight: 640;
+}
+
+.agent-voice-busy-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--ui-accent, #245345);
+  font-size: 11px;
+  font-weight: 580;
+}
+
+.agent-voice-review {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.agent-voice-review-field {
+  width: 100%;
+  min-height: 52px;
+  max-height: 110px;
+  padding: 7px 9px;
+  border-radius: 9px;
+  border: 1px solid var(--ui-border, #cbd5e1);
+  background: var(--ui-input, var(--ui-surface, #ffffff));
+  color: var(--ui-text, #1e293b);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.agent-voice-review-field:focus {
+  outline: none;
+  border-color: var(--ui-focus, var(--ui-accent, #245345));
+}
+
+.agent-voice-marks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.agent-voice-mark-chip,
+.agent-sidebar .agent-voice-mark-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 22px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--ui-warning, #b78338) 36%, var(--ui-border, #cbd5e1));
+  background: color-mix(in srgb, var(--ui-warning, #b78338) 10%, var(--ui-surface, #ffffff));
+  color: var(--ui-text, #1e293b);
+  font-size: 10px;
+  line-height: 1.25;
+  cursor: pointer;
+}
+
+.agent-voice-mark-chip span {
+  color: var(--ui-warning, #9a6700);
+  font-weight: 600;
+}
+
+.agent-voice-spin {
+  animation: agentVoiceSpin 0.85s linear infinite;
+}
+
+@keyframes agentVoiceSpin {
+  to { transform: rotate(360deg); }
+}
+
+.agent-voice-wave {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 1.5px;
+  height: 11px;
+}
+
+.agent-voice-wave i {
+  display: block;
+  width: 2px;
+  height: 11px;
+  border-radius: 999px;
+  background: currentColor;
+  transform-origin: bottom center;
+  animation: agentVoiceBars 0.72s ease-in-out infinite;
+}
+
+.agent-voice-wave i:nth-child(2) { animation-delay: 120ms; }
+.agent-voice-wave i:nth-child(3) { animation-delay: 240ms; }
+
+@keyframes agentVoiceBars {
+  0%, 100% { transform: scaleY(0.32); }
+  50% { transform: scaleY(1); }
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .agent-companion-chat-compose-bar .agent-voice-btn:hover:not(:disabled),
+  .agent-sidebar .agent-companion-chat-compose-bar .agent-voice-btn:hover:not(:disabled) {
+    color: var(--ui-accent, #245345);
+    background: var(--ui-accent-soft, #e7eee7);
+    border-color: color-mix(in srgb, var(--ui-accent, #245345) 32%, var(--ui-border, #deded6));
+  }
+  .agent-voice-hold:hover:not(:disabled):not(.is-holding),
+  .agent-sidebar .agent-voice-hold:hover:not(:disabled):not(.is-holding) {
+    background: var(--ui-accent-soft, #e7eee7);
+    border-color: var(--ui-accent, #245345);
+  }
+  .agent-voice-action:hover:not(:disabled),
+  .agent-sidebar .agent-voice-action:hover:not(:disabled) {
+    color: var(--ui-text, #1e293b);
+    background: var(--ui-hover, var(--ui-surface-soft, #f1f5f9));
+    border-color: var(--ui-border-strong, var(--ui-border, #cbd5e1));
+  }
+  .agent-voice-action.is-primary:hover:not(:disabled),
+  .agent-sidebar .agent-voice-action.is-primary:hover:not(:disabled) {
+    background: var(--ui-action-hover, var(--ui-action, #244f42));
+    color: var(--ui-on-action, #ffffff);
+    border-color: transparent;
+  }
+  .agent-voice-tray-close:hover,
+  .agent-sidebar .agent-voice-tray-close:hover {
+    color: var(--ui-text, #1e293b);
+    background: color-mix(in srgb, var(--ui-text, #1e293b) 8%, transparent);
+  }
+}
+
+@media (max-width: 700px) {
+  .agent-companion-chat-compose-bar .agent-voice-btn,
+  .agent-sidebar .agent-companion-chat-compose-bar .agent-voice-btn {
+    width: 36px;
+    height: 36px;
+    min-height: 36px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .agent-voice-spin,
+  .agent-voice-wave i { animation: none; }
+  .agent-voice-btn,
+  .agent-voice-hold,
+  .agent-voice-action { transition: none; transform: none; }
+}
+
+:is(html[data-reduce-motion="true"], html[data-reduced-motion="true"], .os-desktop[data-reduced-motion="true"]) :is(.agent-voice-spin, .agent-voice-wave i) {
+  animation: none !important;
+}
+:is(html[data-reduce-motion="true"], html[data-reduced-motion="true"], .os-desktop[data-reduced-motion="true"]) :is(.agent-voice-btn, .agent-voice-hold, .agent-voice-action) {
+  transition: none !important;
+  transform: none !important;
+}

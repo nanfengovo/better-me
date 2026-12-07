@@ -1,12 +1,25 @@
-import type { AgentRoutingPolicy, AgentRoutingTrace } from "@better-me/agent-contracts";
+import type {
+  AgentRoutingPolicy,
+  AgentRoutingTrace,
+  AntigravityEffortLevel,
+  NativeProviderId,
+} from "@better-me/agent-contracts";
 import type { LlmConfig } from "@better-me/core";
 import type { LocalRuntimeInfo } from "../../services/agent-client";
+import {
+  NATIVE_PROVIDER_DISPLAY_NAMES,
+  formatAntigravitySelectionLabel,
+  formatNativeSelectionLabel,
+  resolveNativeSelectionSlot,
+} from "../../lib/agent-task-runtime";
 import { AGENT_KERNELS, type AgentKernelConfig } from "./AutopilotAgentSprites";
 import type { SettingsSection } from "../../lib/settings-navigation";
 
 export type StudioAgentSourceKind =
   | "native-routing"
+  | "native-cli"
   | "chatgpt-plan"
+  | "antigravity-acp"
   | "configured-api"
   | "local-ollama"
   | "unconfigured"
@@ -22,9 +35,11 @@ export interface StudioAgentResolverInput {
     error?: string;
   };
   accountSelection?: {
-    kind: "current" | "chatgpt";
+    kind: "current" | "chatgpt" | "antigravity" | "native";
+    providerId?: NativeProviderId;
     profileId: string;
     model: string;
+    effort?: AntigravityEffortLevel;
     ready: boolean;
   };
   llmConfig?: LlmConfig;
@@ -336,6 +351,103 @@ export function resolveStudioActiveAgent(input: StudioAgentResolverInput): Resol
       sourceDescription,
       ready,
       settingsSection: "connections",
+      lightAccentHex,
+      kernel,
+    };
+  }
+
+  // 3b. Antigravity ACP selected in BetterMeAgent
+  if (accountSelection?.kind === "antigravity") {
+    const modelTag = compactModelLabel(accountSelection.model);
+    const formattedLabel = modelTag
+      ? formatAntigravitySelectionLabel(accountSelection.model, accountSelection.effort)
+      : "Antigravity";
+    const ready = Boolean(modelTag);
+    const cardName = "Antigravity";
+    const consoleTitle = formattedLabel;
+    const shortLabel = formattedLabel;
+    const statusLabel = ready
+      ? t("ACP 已就绪", "ACP ready")
+      : t("待选择模型", "Pick model");
+    const cardSub = modelTag
+      ? `${modelTag} · ${statusLabel}`
+      : t(`Antigravity ACP · ${statusLabel}`, `Antigravity ACP · ${statusLabel}`);
+    const detailSpec = modelTag
+      ? `BetterMe Agent + ${formattedLabel}`
+      : t("BetterMe Agent + Antigravity ACP", "BetterMe Agent + Antigravity ACP");
+    const sourceDescription = t(
+      "BetterMe Agent 编排任务 · 本机 Antigravity ACP 提供推理",
+      "BetterMe Agent orchestrates tasks · Local Antigravity ACP provides reasoning",
+    );
+    const { kernel, lightAccentHex } = buildKernel("ollama-qwen3", {
+      iconId: "antigravity",
+      shortLabel,
+      consoleTitle,
+      detailSpec,
+      statusLabel,
+      sourceDescription,
+      t,
+    });
+    return {
+      sourceKind: "antigravity-acp",
+      iconId: "antigravity",
+      cardName,
+      cardSub,
+      consoleTitle,
+      shortLabel,
+      statusLabel,
+      detailSpec,
+      sourceDescription,
+      ready,
+      settingsSection: "tools",
+      lightAccentHex,
+      kernel,
+    };
+  }
+
+  // 3c. Native multi-account CLI selected directly in BetterMeAgent
+  if (accountSelection?.kind === "native") {
+    const resolved = resolveNativeSelectionSlot(accountSelection);
+    const providerId = resolved.providerId;
+    const providerName = providerId
+      ? NATIVE_PROVIDER_DISPLAY_NAMES[providerId]
+      : (KNOWN_RUNTIME_NAMES[resolved.runtimeId] ?? (resolved.runtimeId || "CLI"));
+    const formattedLabel = formatNativeSelectionLabel(accountSelection);
+    const modelTag = compactModelLabel(accountSelection.model);
+    const ready = Boolean(resolved.runtimeId);
+    const iconId = providerId ?? (resolved.runtimeId || "betterme");
+    const statusLabel = ready
+      ? t("本机 CLI 就绪", "Local CLI ready")
+      : t("待选择引擎", "Pick engine");
+    const cardSub = modelTag
+      ? `${modelTag} · ${statusLabel}`
+      : t(`本机 CLI · ${statusLabel}`, `Local CLI · ${statusLabel}`);
+    const detailSpec = `BetterMe Agent + ${formattedLabel}`;
+    const sourceDescription = t(
+      `BetterMe Agent 编排任务 · 本机 ${providerName} 授权通道提供推理`,
+      `BetterMe Agent orchestrates tasks · Local ${providerName} CLI provides reasoning`,
+    );
+    const { kernel, lightAccentHex } = buildKernel(runtimePaletteKey(iconId), {
+      iconId,
+      shortLabel: formattedLabel,
+      consoleTitle: formattedLabel,
+      detailSpec,
+      statusLabel,
+      sourceDescription,
+      t,
+    });
+    return {
+      sourceKind: "native-cli",
+      iconId,
+      cardName: providerName,
+      cardSub,
+      consoleTitle: formattedLabel,
+      shortLabel: formattedLabel,
+      statusLabel,
+      detailSpec,
+      sourceDescription,
+      ready,
+      settingsSection: "tools",
       lightAccentHex,
       kernel,
     };

@@ -1,7 +1,7 @@
 import { downloadResumeMarkdown } from "../lib/resume-markdown-download";
 import { useUiPreferences } from "../lib/ui-preferences";
 import { memo, useState, useRef, useLayoutEffect, useEffect, useCallback, useId, useMemo, useDeferredValue } from "react";
-import { projectResume, projectedResumeToMarkdown, projectedResumeToRenderCvYaml, type FactBase, type ProjectedResume, type ResumeView } from "@better-me/core";
+import { getResumeLayout, projectResume, projectedResumeToMarkdown, projectedResumeToRenderCvYaml, resolveResumeTheme, type FactBase, type ProjectedResume, type ResumeLayout, type ResumeView } from "@better-me/core";
 import { buildEnglishAtsChecklist } from "../lib/ats-diagnostics";
 import { isAtsEnglishPreset } from "../lib/ats-english-preset";
 import { needsResumeTranslation, resumeTranslationFields } from "../lib/resume-translation";
@@ -16,6 +16,7 @@ import { getTemplateUiMetadata } from "./template-catalog";
 import { ResumeTemplatePicker } from "./ResumeTemplatePicker";
 import { ExportCompliancePrecheckPopover } from "./ExportCompliancePrecheckPopover";
 import { getFitPreviewZoom, getPreviewScrollTop, resolvePreviewAnchor, type PreviewFollowChannel, type PreviewFollowTarget } from "../lib/preview-follow";
+import { SHOW_RESUME_PREVIEW_EVENT } from "../lib/agent-navigation";
 import "../design-system/tokens.css";
 import "../design-system/primitives.css";
 import "./preview-toolbar.css";
@@ -108,9 +109,62 @@ export const ResumePreview = memo(function ResumePreview({ resume, onTemplateCha
   resumeRef.current = resume;
   const viewRef = useRef(view);
   viewRef.current = view;
-  const measureSheetHeight = useCallback(() => {
+  const measureSheetHeight = useCallback((candidate?: Partial<ResumeLayout>) => {
     const sheet = paperRef.current?.querySelector<HTMLElement>(".resume-sheet") ?? paperRef.current;
-    return sheet ? (sheet.scrollHeight || sheet.offsetHeight) : 0;
+    if (!sheet) return 0;
+    if (!candidate) return sheet.scrollHeight || sheet.offsetHeight;
+
+    const style = sheet.style;
+    const saved = [
+      ["--resume-body-size", style.getPropertyValue("--resume-body-size")],
+      ["--resume-name-size", style.getPropertyValue("--resume-name-size")],
+      ["--resume-heading-size", style.getPropertyValue("--resume-heading-size")],
+      ["--resume-line-height", style.getPropertyValue("--resume-line-height")],
+      ["--resume-section-spacing", style.getPropertyValue("--resume-section-spacing")],
+      ["--resume-margin", style.getPropertyValue("--resume-margin")],
+      ["font-size", style.getPropertyValue("font-size")],
+      ["line-height", style.getPropertyValue("line-height")],
+      ["padding", style.getPropertyValue("padding")],
+    ] as const;
+
+    try {
+      if (candidate.bodyFontSize !== undefined) {
+        const val = `${candidate.bodyFontSize}pt`;
+        style.setProperty("--resume-body-size", val);
+        style.setProperty("font-size", val);
+      }
+      if (candidate.nameFontSize !== undefined) {
+        style.setProperty("--resume-name-size", `${candidate.nameFontSize}pt`);
+      }
+      if (candidate.headingFontSize !== undefined) {
+        style.setProperty("--resume-heading-size", `${candidate.headingFontSize}pt`);
+      }
+      if (candidate.lineHeight !== undefined) {
+        const val = String(candidate.lineHeight);
+        style.setProperty("--resume-line-height", val);
+        style.setProperty("line-height", val);
+      }
+      if (candidate.sectionSpacing !== undefined) {
+        style.setProperty("--resume-section-spacing", `${candidate.sectionSpacing}px`);
+      }
+      if (candidate.pageMargin !== undefined) {
+        const val = `${candidate.pageMargin}mm`;
+        style.setProperty("--resume-margin", val);
+        style.setProperty("padding", val);
+      }
+      return sheet.scrollHeight || sheet.offsetHeight;
+    } finally {
+      for (const [prop, prev] of saved) {
+        if (prev) style.setProperty(prop, prev);
+        else style.removeProperty(prop);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    const switchToVisual = () => setPreviewMode("visual");
+    window.addEventListener(SHOW_RESUME_PREVIEW_EVENT, switchToVisual);
+    return () => window.removeEventListener(SHOW_RESUME_PREVIEW_EVENT, switchToVisual);
   }, []);
 
   useLayoutEffect(() => {
@@ -567,8 +621,24 @@ export const ResumePreview = memo(function ResumePreview({ resume, onTemplateCha
     }
   }
 
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  const printCss = useMemo(() => getResumePrintCss(resume), [resume.templateId, resume.themeId, resume.layout, resume.locale]);
+  const pageMarginMm = Math.max(
+    12,
+    Math.min(
+      28,
+      (resume.themeId ? resolveResumeTheme(resume).layout : getResumeLayout(resume.layout)).pageMargin,
+    ),
+  );
+  const pageMarginPx = (pageMarginMm * 96) / 25.4;
+  const printablePageHeightPx = Math.max(120, A4_PAGE_HEIGHT_PX - 2 * pageMarginPx);
+  const printCss = useMemo(
+    () =>
+      getResumePrintCss({
+        layout: resume.layout,
+        themeId: resume.themeId,
+        themeOverrides: resume.themeOverrides,
+      }),
+    [resume.layout, resume.themeId, resume.themeOverrides],
+  );
   const atsSnapshot = useMemo(() => {
     if (previewMode !== "ats") return null;
     const plain = toAtsPlainText(projectedResumeToMarkdown(resume));
@@ -782,7 +852,7 @@ export const ResumePreview = memo(function ResumePreview({ resume, onTemplateCha
                       key={index + 1}
                       className="bm-page-break-line"
                       data-page-break={index + 1}
-                      style={{ top: `${Math.round((index + 1) * A4_PAGE_HEIGHT_PX)}px` }}
+                      style={{ top: `${Math.round(pageMarginPx + (index + 1) * printablePageHeightPx)}px` }}
                     >
                       <span
                         className="bm-page-break-label"

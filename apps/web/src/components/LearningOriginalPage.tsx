@@ -31,6 +31,7 @@ export function LearningOriginalPage({
     return (
       <LearningPdfPreview
         readBytes={readBytes}
+        cacheKey={`${material.id}:${material.hash}`}
         number={page.number}
         caption={caption}
         ariaLabel={`原 PDF 第 ${page.number} 页${blockId ? `，高亮 ${blockId}` : ""}`}
@@ -51,6 +52,7 @@ export function LearningOriginalPage({
  * caller supplies its own authenticated, byte/hash-verified artifact reader. */
 export function LearningPdfPreview({
   readBytes,
+  cacheKey,
   number,
   caption,
   ariaLabel = caption,
@@ -58,6 +60,7 @@ export function LearningPdfPreview({
   showText = false,
 }: {
   readBytes: (signal: AbortSignal) => Promise<Uint8Array>;
+  cacheKey?: string;
   number: number;
   caption: string;
   ariaLabel?: string;
@@ -65,8 +68,16 @@ export function LearningPdfPreview({
   showText?: boolean;
 }) {
   const canvas = useRef<HTMLCanvasElement>(null);
+  const readBytesRef = useRef(readBytes);
+  readBytesRef.current = readBytes;
+  const pdfCacheRef = useRef<{ key: string; doc: pdfjs.PDFDocumentProxy; loading: pdfjs.PDFDocumentLoadingTask } | null>(null);
   const [status, setStatus] = useState("正在核对字节并绘制本页…");
   const [text, setText] = useState("");
+  useEffect(() => () => {
+    const cached = pdfCacheRef.current;
+    pdfCacheRef.current = null;
+    if (cached) void cached.loading.destroy();
+  }, []);
   useEffect(() => {
     let live = true,
       loading: pdfjs.PDFDocumentLoadingTask | undefined,
@@ -75,20 +86,37 @@ export function LearningPdfPreview({
     setStatus("正在核对字节并绘制本页…");
     setText("");
     void (async () => {
-      const bytes = await readBytes(abort.signal);
-      if (!live) return;
-      pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
-      loading = pdfjs.getDocument({
-        data: bytes,
-        useWorkerFetch: false,
-        BinaryDataFactory: PdfLocalBinaryDataFactory,
-        useWasm: false,
-        stopAtErrors: true,
-        maxImageSize: 16_000_000,
-        canvasMaxAreaInBytes: 32_000_000,
-      });
-      const pdf = await loading.promise,
-        original = await pdf.getPage(number);
+      if (pdfCacheRef.current && (!cacheKey || pdfCacheRef.current.key !== cacheKey)) {
+        const stale = pdfCacheRef.current;
+        pdfCacheRef.current = null;
+        void stale.loading.destroy();
+      }
+      let pdf: pdfjs.PDFDocumentProxy;
+      if (cacheKey && pdfCacheRef.current?.key === cacheKey) {
+        pdf = pdfCacheRef.current.doc;
+      } else {
+        const bytes = await readBytesRef.current(abort.signal);
+        if (!live) return;
+        pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
+        loading = pdfjs.getDocument({
+          data: bytes,
+          useWorkerFetch: false,
+          BinaryDataFactory: PdfLocalBinaryDataFactory,
+          useWasm: false,
+          stopAtErrors: true,
+          maxImageSize: 16_000_000,
+          canvasMaxAreaInBytes: 32_000_000,
+        });
+        pdf = await loading.promise;
+        if (!live) {
+          void loading.destroy();
+          return;
+        }
+        if (cacheKey) {
+          pdfCacheRef.current = { key: cacheKey, doc: pdf, loading };
+        }
+      }
+      const original = await pdf.getPage(number);
       if (!live || !canvas.current) return;
       const dimensions = original.getViewport({ scale: 1 });
       const scale = Math.min(
@@ -151,9 +179,11 @@ export function LearningPdfPreview({
       live = false;
       abort.abort();
       rendering?.cancel();
-      void loading?.destroy();
+      if (loading && pdfCacheRef.current?.loading !== loading) {
+        void loading.destroy();
+      }
     };
-  }, [readBytes, number, box, showText]);
+  }, [cacheKey, number, box, showText, readBytes]);
   return (
     <figure className="learning-original">
       <figcaption>{caption}</figcaption>

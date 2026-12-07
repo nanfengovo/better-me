@@ -57,6 +57,36 @@ export const RESUME_TEMPLATES = [
 ] as const satisfies readonly TemplateDefinition[];
 
 export type ResumeTemplateId = (typeof RESUME_TEMPLATES)[number]["id"];
+export type TemplateCatalogListingOptions = {
+  source?: TemplateSourceId | "all";
+  includeNonCommercialTemplates?: boolean;
+};
+
+export function isNonCommercialTemplate(
+  template: Pick<TemplateDefinition, "id" | "licenseLabel" | "usageRestriction">,
+): boolean {
+  return (
+    template.id === "jsonresume-rickosborne" ||
+    Boolean(template.usageRestriction) ||
+    /\bNC\b/i.test(template.licenseLabel ?? "")
+  );
+}
+
+/**
+ * Lists catalog templates for open-source distributions; non-commercial themes
+ * (such as `CC BY-NC-SA 4.0` `jsonresume-rickosborne`) are excluded unless
+ * `includeNonCommercialTemplates: true` is explicitly passed.
+ */
+export function listResumeTemplates(
+  options: TemplateCatalogListingOptions = {},
+): readonly TemplateDefinition[] {
+  const { source = "all", includeNonCommercialTemplates = false } = options;
+  return RESUME_TEMPLATES.filter((template) => {
+    if (!includeNonCommercialTemplates && isNonCommercialTemplate(template)) return false;
+    return source === "all" || template.source === source;
+  });
+}
+
 export function resolveResumeTemplate(id: string): ResumeTemplateId {
   return RESUME_TEMPLATES.some((template) => template.id === id) ? id as ResumeTemplateId : "zh-classic";
 }

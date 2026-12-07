@@ -1296,20 +1296,22 @@ html[data-theme="dark"] .learning-workspace .bm-icon-well {
     flex-wrap: nowrap;
     width: 100%;
     max-width: 100%;
-    padding: 4px;
-    border-radius: 16px;
+    padding: 4px 18px 4px 4px;
+    border-radius: 14px;
     overflow-x: auto;
     scrollbar-width: none;
     -webkit-overflow-scrolling: touch;
     overscroll-behavior-x: contain;
+    -webkit-mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 16px), transparent 100%);
+    mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 16px), transparent 100%);
   }
   .learning-tabs::-webkit-scrollbar {
     display: none;
   }
   .learning-tabs button {
     flex: 0 0 auto;
-    min-height: 40px;
-    height: 40px;
+    min-height: 32px;
+    height: 32px;
     white-space: nowrap;
   }
   .learning-heading,
@@ -1356,7 +1358,7 @@ html[data-theme="dark"] .learning-workspace .bm-icon-well {
   .learning-workspace button,
   .learning-workspace .learning-primary,
   .learning-file {
-    min-height: 44px;
+    min-height: 36px;
     height: auto;
   }
   .learning-selection,
@@ -1389,8 +1391,13 @@ html[data-theme="dark"] .learning-workspace .bm-icon-well {
 
 @media (pointer: coarse) {
   .learning-tabs button {
+    min-height: 40px;
+    height: 40px;
+  }
+  .learning-workspace button,
+  .learning-workspace .learning-primary,
+  .learning-file {
     min-height: 44px;
-    height: 44px;
   }
 }
 
@@ -1416,4 +1423,52 @@ html[data-theme="dark"] .learning-workspace .bm-icon-well {
 }
 :is(html[data-reduce-motion="true"], html[data-reduced-motion="true"], .os-desktop[data-reduced-motion="true"]) :is(.learning-workspace button:not(:disabled):active, .learning-tabs button:active:not(:disabled)) {
   transform: none !important;
+}
+
+/* Container-aware adaptation when Agent Sidebar narrows the desktop window */
+@container desktop-content (max-width: 740px) {
+  .growth-workspace {
+    padding: 14px 14px 40px;
+  }
+  .learning-workspace {
+    padding: 12px 0 0;
+    gap: 14px;
+  }
+  .learning-tabs {
+    display: flex;
+    flex-wrap: nowrap;
+    width: 100%;
+    max-width: 100%;
+    padding: 4px 18px 4px 4px;
+    border-radius: 14px;
+    overflow-x: auto;
+    scrollbar-width: none;
+    overscroll-behavior-x: contain;
+    -webkit-mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 16px), transparent 100%);
+    mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 16px), transparent 100%);
+  }
+  .learning-tabs::-webkit-scrollbar {
+    display: none;
+  }
+  .learning-tabs button {
+    flex: 0 0 auto;
+    white-space: nowrap;
+  }
+  .learning-heading,
+  .learning-section-heading,
+  .learning-next {
+    flex-direction: column;
+    gap: 10px;
+    align-items: stretch;
+  }
+  .learning-heading.bm-holo-card,
+  .learning-completed.bm-holo-card {
+    padding: 15px;
+    border-radius: 18px;
+  }
+  .learning-heading-badges {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+  }
 }

@@ -1,12 +1,12 @@
 import { lazy, Suspense, useCallback, useEffect, useId, useImperativeHandle, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
 import { createPortal } from "react-dom";
-import { Bot, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, LocateFixed, Pause, RotateCcw, Settings2, ShieldAlert, Sparkles, Square, X } from "lucide-react";
+import { ArrowDown, ArrowRight, ArrowUp, Bot, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, LocateFixed, Pause, RotateCcw, Settings2, ShieldAlert, Sparkles, Square, X } from "lucide-react";
 import { checkRewriteFactPreservation, type LlmConfig } from "@better-me/core";
 import { projectSourceHistory, projectSourceUpdatePrefix, type InventorySession, type ExperienceRefineTask, type ResumeProposalTarget, type UnderstandingSession } from "@better-me/agent-contracts";
 import { inventoryRefinements } from "../lib/inventory-refinements";
 import { choiceLabels } from "../lib/inventory-interview";
 import {
-  generateWritingReply, inspectWriting, isLocalWritingModel, newWritingNote, readWritingSession, reconcileWritingNotes,
+  formatWritingSourceLabel, generateWritingReply, inspectWriting, isLocalWritingModel, localizeWritingIssue, newWritingNote, readWritingSession, reconcileWritingNotes,
   saveWritingSession, writingTargetKey, writingProjectSourceKey, writingOriginal, writingProposal, WritingReplyError, confirmedWritingProjectContext, writingDraft, writingAnswerWithDraft,
   type ConfirmedWritingProjectContext, type WritingMode, type WritingNote, type WritingSource,
 } from "../lib/resume-copilot";
@@ -43,7 +43,7 @@ import { useBetterMeAgent } from "../lib/betterme-agent/react";
 import { AgentContinuityButton, AgentMemoryConsent } from "./BetterMeAgentCenter";
 import { AgentSurface, useAgentSidebar } from "./AgentSidebar";
 import { openSystemSettings } from "../lib/settings-navigation";
-import { OPEN_PROJECT_EVENT } from "../lib/agent-navigation";
+import { OPEN_PROJECT_EVENT, showResumePreview } from "../lib/agent-navigation";
 import { useUiPreferences } from "../lib/ui-preferences";
 import { agentBaseLabel, useAgentRouting } from "../lib/agent-routing";
 import { AgentRoutingClientError } from "../services/agent-routing-client";
@@ -53,6 +53,8 @@ import { AgentExecutionLog } from "./AgentExecutionLog";
 export type InventoryWritingControl = { openField: (field: WritingSource) => void };
 type Props = {
   sessionKey: string; sources: WritingSource[]; config: LlmConfig; active: boolean; children: ReactNode;
+  resumeLocale?: "zh" | "en";
+  editorLocaleMode?: "zh" | "en" | "bilingual";
   editorialFindings?: EditorialFinding[];
   inventorySession?: InventorySession;
   inventoryControl?: Ref<InventoryWritingControl>;
@@ -88,8 +90,8 @@ function sameExperienceTargetKey(aKey: string | undefined, bKey: string | undefi
   } catch { return false; }
 }
 
-function WritingCopilotSession({ sessionKey, isolatedResumeId, sources, editorialFindings, inventorySession, inventoryControl, config, active, onApply, onFocus, children, careerTask, generate, refinementClient = defaultExperienceRefineTaskClient, understandingClient = defaultUnderstandingClient, chatGptClient = defaultChatGptClient }: Props) {
-  const { t } = useUiPreferences();
+function WritingCopilotSession({ sessionKey, isolatedResumeId, sources, resumeLocale, editorLocaleMode, editorialFindings, inventorySession, inventoryControl, config, active, onApply, onFocus, children, careerTask, generate, refinementClient = defaultExperienceRefineTaskClient, understandingClient = defaultUnderstandingClient, chatGptClient = defaultChatGptClient }: Props) {
+  const { t, locale: uiLocale } = useUiPreferences();
   const { agent, snapshot: agentSnapshot } = useBetterMeAgent();
   const routing = useAgentRouting();
   const sidebar = useAgentSidebar();
@@ -115,6 +117,9 @@ function WritingCopilotSession({ sessionKey, isolatedResumeId, sources, editoria
   const [busy, setBusy] = useState(false);
   const [applying, setApplying] = useState(false);
   const [message, setMessage] = useState("");
+  const [locatedNoteId, setLocatedNoteId] = useState<string | null>(null);
+  const locatedTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const locateVerifyFrame = useRef(0);
   const [storageError, setStorageError] = useState("");
   const [confirmedAnswer, setConfirmedAnswer] = useState(false);
   const [confirmedProposal, setConfirmedProposal] = useState(false);
@@ -138,27 +143,49 @@ function WritingCopilotSession({ sessionKey, isolatedResumeId, sources, editoria
   const [understandingRunning, setUnderstandingRunning] = useState(false);
   const [activity, setActivity] = useState<WritingActivity>();
   const shell = useRef<HTMLDivElement>(null), card = useRef<HTMLElement>(null), understandingCard = useRef<HTMLDivElement>(null);
-  const latest = useRef({ session, sources, config, active }); latest.current = { session, sources, config, active };
+  const [scopeLocale, setScopeLocale] = useState<"zh" | "en">(() => resumeLocale ?? sources[0]?.targetRef.locale ?? "zh");
+  const prevResumeLocaleRef = useRef(resumeLocale);
+  const prevEditorModeRef = useRef(editorLocaleMode);
+  const hasBilingualSources = useMemo(() => new Set(sources.map(item => item.targetRef.locale)).size > 1, [sources]);
+  const enforceLocaleScope = resumeLocale !== undefined || hasBilingualSources;
+  const scopedSources = useMemo(() => {
+    if (!enforceLocaleScope) return sources;
+    // An empty scope stays empty: checking the other locale here would mislabel its notes.
+    return sources.filter(item => item.targetRef.locale === scopeLocale);
+  }, [enforceLocaleScope, sources, scopeLocale]);
+  const latest = useRef({ session, sources, scopedSources, scopeLocale, uiLocale, config, active });
+  latest.current = { session, sources, scopedSources, scopeLocale, uiLocale, config, active };
   const request = useRef<{ controller: AbortController; id: number; noteId: string } | null>(null);
   const autoAsk = useRef<(note: WritingNote, open: boolean) => Promise<void>>(async () => {});
   const autoBudget = useRef(new Map<string, number>());
   const epoch = useRef(0), timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const writeLock = useRef(false), alive = useRef(true);
+  const currentCheck = useRef<(keys?: string[]) => void>(() => {});
   const pendingExpand = useRef<string | undefined>(undefined);
   const revealFrame = useRef(0);
   const noteIndex = useRef<HTMLElement>(null);
-  const notes = useMemo(() => deduplicateWritingNotes(session.notes.filter(n => n.state === "open"), sources), [session.notes, sources]);
-  const annotations = useMemo(() => writingAnnotations(notes, sources), [notes, sources]);
-  const firstSourceWithNote = sources.find(source => notes.some(note => writingTargetKey(note.source.targetRef) === writingTargetKey(source.targetRef)));
+  const notes = useMemo(() => deduplicateWritingNotes(
+    session.notes.filter(n => n.state === "open" && (!enforceLocaleScope || n.source.targetRef.locale === scopeLocale)),
+    scopedSources,
+  ), [session.notes, scopedSources, enforceLocaleScope, scopeLocale]);
+  const otherLocaleOpenCount = useMemo(() => enforceLocaleScope
+    ? deduplicateWritingNotes(
+        session.notes.filter(n => n.state === "open" && n.source.targetRef.locale !== scopeLocale),
+        sources,
+      ).length
+    : 0, [enforceLocaleScope, session.notes, scopeLocale, sources]);
+  const annotations = useMemo(() => writingAnnotations(notes, scopedSources), [notes, scopedSources]);
+  const firstSourceWithNote = scopedSources.find(source => notes.some(note => writingTargetKey(note.source.targetRef) === writingTargetKey(source.targetRef)));
   const focusedNote = notes.find(n => n.id === selected) ?? notes.find(n => writingTargetKey(n.source.targetRef) === activity?.key)
     ?? notes.find(n => firstSourceWithNote && writingTargetKey(n.source.targetRef) === writingTargetKey(firstSourceWithNote.targetRef)) ?? notes[0];
+  const localizedIssue = focusedNote ? localizeWritingIssue(focusedNote.issue, uiLocale) : null;
   const focusedAnnotation = annotations.find(annotation => annotation.id === focusedNote?.id);
   const inventoryLinks = useMemo(() => inventoryRefinements(inventorySession, sources), [inventorySession, sources]);
   const focusedTarget = focusedNote && writingTargetKey(focusedNote.source.targetRef);
   const linkedMaterial = [...inventoryLinks.values()].find(group => group.fields.some(f =>
     writingTargetKey(f.targetRef) === focusedTarget && f.text === focusedNote?.source.text));
-  const applied = session.notes.find(n => n.state === "applied" && sources.some(s => writingTargetKey(s.targetRef) === writingTargetKey(n.source.targetRef) && s.text === writingProposal(n)?.proposedText));
-  const archived = session.notes.filter(n => n.state !== "open");
+  const applied = session.notes.find(n => n.state === "applied" && (!enforceLocaleScope || n.source.targetRef.locale === scopeLocale) && sources.some(s => writingTargetKey(s.targetRef) === writingTargetKey(n.source.targetRef) && s.text === writingProposal(n)?.proposedText));
+  const archived = session.notes.filter(n => n.state !== "open" && (!enforceLocaleScope || n.source.targetRef.locale === scopeLocale));
   const selectionSource = activity && sources.find(s => writingTargetKey(s.targetRef) === activity.key && s.text === activity.text);
   const selectionQuote = selectionSource && activity && quoteWritingText(selectionSource.text, activity.start, activity.end);
   const visible = session.mode !== "paused";
@@ -207,7 +234,11 @@ function WritingCopilotSession({ sessionKey, isolatedResumeId, sources, editoria
     end: connectorEndRef,
   }), []);
   const geometry = useWritingGeometry(shell, understandingSource ? understandingCard : card, active && visible && showAgentPane ? liveUnderstandingSource ?? focusedNote?.source : undefined, annotations, focusedNote?.id, connectorRefs);
-  useEffect(() => () => cancelAnimationFrame(revealFrame.current), []);
+  useEffect(() => () => {
+    cancelAnimationFrame(revealFrame.current);
+    cancelAnimationFrame(locateVerifyFrame.current);
+    clearTimeout(locatedTimer.current);
+  }, []);
   useEffect(() => {
     const index = noteIndex.current;
     if (!index) return;
@@ -231,8 +262,9 @@ function WritingCopilotSession({ sessionKey, isolatedResumeId, sources, editoria
       const source = latest.current.sources.find(item => writingProjectSourceKey(item.targetRef, isolatedResumeId) === key);
       if (!source) { setMessage("此共识对应的原文未载入或已移除，请先核对当前简历；没有使用旧理解生成内容。"); return; }
       const existing = latest.current.session.notes.find(note => note.state === "open" && writingProjectSourceKey(note.source.targetRef, isolatedResumeId) === key && note.source.text === source.text);
-      const note = existing ?? newWritingNote(source, inspectWriting(source, latest.current.sources) ?? { kind: "selection", title: "一起打磨这段表达", question: "哪些动作是你本人完成的？" });
+      const note = existing ?? newWritingNote(source, inspectWriting(source, latest.current.sources, latest.current.uiLocale) ?? { kind: "selection", title: "一起打磨这段表达", question: "哪些动作是你本人完成的？" });
       if (!existing) setSession(value => ({ ...value, notes: [note, ...value.notes] }));
+      setScopeLocale(source.targetRef.locale);
       setSelected(note.id); setUnderstandingSource(source); setExpanded(true); setAgentCollapsed(false);
       navigation.current.onFocus(source);
     };
@@ -259,16 +291,42 @@ function WritingCopilotSession({ sessionKey, isolatedResumeId, sources, editoria
     stop(); setUnderstandingSource(undefined); setUnderstandingSessions({}); setProjectContexts({});
     setShareProjectContext(false); setShareAgentMemory(false);
   }, [isolatedResumeId, stop]);
+  useEffect(() => {
+    if (!resumeLocale || prevResumeLocaleRef.current === resumeLocale) return;
+    prevResumeLocaleRef.current = resumeLocale;
+    stop();
+    setUnderstandingSource(current => (current && current.targetRef.locale !== resumeLocale ? undefined : current));
+    setExpanded(false);
+    setScopeLocale(resumeLocale);
+  }, [resumeLocale, stop]);
+
+  useEffect(() => {
+    if (prevEditorModeRef.current === editorLocaleMode) return;
+    prevEditorModeRef.current = editorLocaleMode;
+    if (editorLocaleMode === "zh" || editorLocaleMode === "en") {
+      stop();
+      setExpanded(false);
+      setScopeLocale(editorLocaleMode);
+    }
+  }, [editorLocaleMode, stop]);
+
   function changeNote(id: string, change: Partial<WritingNote>) {
     setSession(current => ({ ...current, notes: current.notes.map(n => n.id === id ? { ...n, ...change, updatedAt: Date.now() } : n) }));
   }
-  function check(keys?: string[]) {
+  function check(keys?: string[], explainEmptyScope = false) {
     const current = latest.current;
     if (current.session.mode === "paused") return;
+    const targetSources = keys ? current.sources : current.scopedSources;
+    if (!keys && !targetSources.length) {
+      if (explainEmptyScope) setMessage(current.scopeLocale === "en"
+        ? t("英文简历还没有可检查的内容；中文内容不受影响。请先填写英文字段，或切换到「中文」。", "The English resume has nothing to review yet. Chinese content is unchanged. Add English fields first, or switch to 中文.")
+        : t("中文简历还没有可检查的内容；英文内容不受影响。请先填写中文字段，或切换到「EN」。", "The Chinese resume has nothing to review yet. English content is unchanged. Add Chinese fields first, or switch to EN."));
+      return;
+    }
     setSession(state => {
       const next = deduplicateWritingNotes(reconcileWritingNotes(state.notes, current.sources), current.sources);
-      for (const source of current.sources.filter(s => !keys || keys.includes(writingTargetKey(s.targetRef))).reverse()) {
-        const issue = inspectWriting(source, current.sources);
+      for (const source of targetSources.filter(s => !keys || keys.includes(writingTargetKey(s.targetRef))).reverse()) {
+        const issue = inspectWriting(source, targetSources, current.uiLocale);
         if (!issue) continue;
         const sourceId = writingSourceIdentity(source);
         if (next.some(n => !n.source.quote && (writingTargetKey(n.source.targetRef) === writingTargetKey(source.targetRef) || writingSourceIdentity(n.source) === sourceId) && n.source.text === source.text && n.issue.kind === issue.kind)) continue;
@@ -277,13 +335,16 @@ function WritingCopilotSession({ sessionKey, isolatedResumeId, sources, editoria
       return { ...state, notes: next };
     });
   }
+  // Timers call through the ref so they always see the current closure, matching `latest` above.
+  useEffect(() => { currentCheck.current = check; });
   function checkSelection() {
     if (!selectionSource || !selectionQuote || session.mode === "paused") return;
     stop();
     const source = { ...selectionSource, quote: selectionQuote };
     const existing = session.notes.find(n => n.state === "open" && writingTargetKey(n.source.targetRef) === writingTargetKey(source.targetRef) && n.source.text === source.text && n.source.quote?.start === selectionQuote.start && n.source.quote.exact === selectionQuote.exact);
-    const note = existing ?? newWritingNote(source, inspectWriting(source, sources) ?? { kind: "selection", title: "一起打磨这段表达", question: "这段话中，哪些是你亲手做的动作？当时为什么这样处理？有没有可观察的结果或用途？" });
+    const note = existing ?? newWritingNote(source, inspectWriting(source, sources.filter(s => s.targetRef.locale === source.targetRef.locale), uiLocale) ?? { kind: "selection", title: t("针对选中原句精炼", "Refine selected phrase"), question: t("想强调这句中的哪个动作或取舍？可以用你自己的话先补充细节，再整理成更精准的表达。", "Which action or tradeoff in this phrase do you want to emphasize? Share the factual details first.") });
     if (!existing) setSession(s => ({ ...s, notes: [note, ...s.notes] }));
+    setScopeLocale(source.targetRef.locale);
     pendingExpand.current = note.id; setSelected(note.id); setExpanded(true); setAgentCollapsed(false);
     sidebar?.show("conversation", "writing");
   }
@@ -295,11 +356,12 @@ function WritingCopilotSession({ sessionKey, isolatedResumeId, sources, editoria
     if (!source || matches.length !== 1 || source.targetRef.kind !== "claim_text" || source.text !== field.text)
       throw Error("这条原句已经变化，请重新核对后选择。");
     const existing = session.notes.find(n => n.state === "open" && !n.source.quote && writingTargetKey(n.source.targetRef) === key && n.source.text === source.text);
-    const note = existing ?? newWritingNote(source, inspectWriting(source, sources) ?? {
+    const note = existing ?? newWritingNote(source, inspectWriting(source, sources, uiLocale) ?? {
       kind: "context", title: "结合盘点精修这条原句", question: "结合这条原句，盘点中的哪些动作是你亲自做的？哪些不属于你的职责？",
     });
     // Picking a field is navigation, even if the user previously enabled automatic local questions.
     setSession(s => ({ ...s, notes: existing ? s.notes.map(n => n.id === note.id ? { ...n, autoAsked: true } : n) : [{ ...note, autoAsked: true }, ...s.notes] }));
+    setScopeLocale(source.targetRef.locale);
     pendingExpand.current = note.id; setSelected(note.id); setExpanded(true); setAgentCollapsed(false); setShowEditionReview(false);
     setUnderstandingSource(undefined); setConfirmedAnswer(false); setConfirmedProposal(false); setShareProjectContext(false); setShareAgentMemory(false); setMessage("");
     sidebar?.show("conversation", "writing"); onFocus(source);
@@ -341,6 +403,10 @@ function WritingCopilotSession({ sessionKey, isolatedResumeId, sources, editoria
     if (!editor || !active || session.mode === "paused") return;
     return observeResumeWriting(editor, (next, shouldCheck) => {
       setActivity(next);
+      const matched = latest.current.sources.find(item => writingTargetKey(item.targetRef) === next.key);
+      if (matched && matched.targetRef.locale !== latest.current.scopeLocale) {
+        setScopeLocale(matched.targetRef.locale);
+      }
       // Locating a quote focuses its whole textarea. That focus must not replace
       // the explicitly selected quote with the first note for the same field.
       setSelected(current => {
@@ -349,14 +415,14 @@ function WritingCopilotSession({ sessionKey, isolatedResumeId, sources, editoria
       });
       if (!shouldCheck) return;
       clearTimeout(timer.current);
-      timer.current = setTimeout(() => { if (latest.current.active && latest.current.session.mode === "proactive") check([next.key]); }, 1800);
+      timer.current = setTimeout(() => { if (latest.current.active && latest.current.session.mode === "proactive") currentCheck.current([next.key]); }, 1800);
     });
   }, [active, session.mode]);
   useEffect(() => {
     if (!active || session.mode !== "proactive") return;
-    const initial = setTimeout(() => check(), 1800);
+    const initial = setTimeout(() => currentCheck.current(), 1800);
     return () => clearTimeout(initial);
-  }, [active, session.mode]);
+  }, [active, session.mode, scopeLocale]);
   useEffect(() => { if (session.mode === "paused") stop(); if (!active || session.mode === "paused") clearTimeout(timer.current); }, [active, session.mode, stop]);
   useEffect(() => { stop(); setShareAgentMemory(false); }, [config.provider, config.baseUrl, config.model, config.apiKey, stop]);
   useEffect(() => { stop(); setConfirmedAnswer(false); setShareProjectContext(false); setShareAgentMemory(false); }, [agentKind, chatGptChoice.profileId, chatGptChoice.model, routing?.policy?.revision, stop]);
@@ -371,7 +437,7 @@ function WritingCopilotSession({ sessionKey, isolatedResumeId, sources, editoria
   useEffect(() => { alive.current = true; const generation = epoch; return () => { alive.current = false; generation.current++; request.current?.controller.abort(); clearTimeout(timer.current); }; }, []);
   useEffect(() => {
     if (request.current && request.current.noteId !== focusedNote?.id) stop();
-    setConfirmedAnswer(false); setConfirmedProposal(false); setShareProjectContext(false); setExpanded(pendingExpand.current === focusedNote?.id && !!focusedNote?.id); pendingExpand.current = undefined; setMessage("");
+    setConfirmedAnswer(false); setConfirmedProposal(false); setShareProjectContext(false); setExpanded(pendingExpand.current === focusedNote?.id && !!focusedNote?.id); pendingExpand.current = undefined; setMessage(""); setLocatedNoteId(null); clearTimeout(locatedTimer.current);
   }, [focusedNote?.id, stop]);
 
   function mode(value: WritingMode) { stop(); setSession(s => ({ ...s, mode: value })); }
@@ -469,32 +535,76 @@ function WritingCopilotSession({ sessionKey, isolatedResumeId, sources, editoria
     const targetKey = writingTargetKey(source.targetRef);
     const existingOpen = session.notes.find(n => n.state === "open" && writingTargetKey(n.source.targetRef) === targetKey && !n.source.quote);
     if (existingOpen) {
+      setScopeLocale(source.targetRef.locale);
       pendingExpand.current = existingOpen.id; setSelected(existingOpen.id); setExpanded(true); setAgentCollapsed(false);
       sidebar?.show("conversation", "writing");
       return;
     }
     const prior = fallbackNote ?? session.notes.find(n => writingTargetKey(n.source.targetRef) === targetKey);
-    const restored = newWritingNote(source, inspectWriting(source, sources) ?? prior?.issue ?? { kind: "context", title: "继续打磨或补充这条经历", question: "基于已有表达，还有哪些具体场景、职责边界或可观察结果想要补充？" });
+    const restored = newWritingNote(source, inspectWriting(source, sources, uiLocale) ?? prior?.issue ?? { kind: "context", title: "继续打磨或补充这条经历", question: "基于已有表达，还有哪些具体场景、职责边界或可观察结果想要补充？" });
     if (prior?.answer) restored.answer = prior.answer;
     if (prior?.questions?.length) restored.questions = prior.questions;
     if (prior?.rationale) restored.rationale = prior.rationale;
+    setScopeLocale(source.targetRef.locale);
     pendingExpand.current = restored.id;
     setSession(s => ({ ...s, notes: [restored, ...s.notes.filter(item => item.id !== prior?.id)] }));
     setSelected(restored.id); setExpanded(true); setAgentCollapsed(false);
     sidebar?.show("conversation", "writing");
   }
-  function revealPreview(note: WritingNote) {
+  function markLocated(noteId: string) {
+    clearTimeout(locatedTimer.current);
+    setLocatedNoteId(noteId);
+    locatedTimer.current = setTimeout(() => {
+      if (alive.current) setLocatedNoteId(current => (current === noteId ? null : current));
+    }, 1800);
+    (locatedTimer.current as { unref?: () => void }).unref?.();
+  }
+  function revealPreview(note: WritingNote, flash = false) {
     cancelAnimationFrame(revealFrame.current);
     // Wait for a selected card or revealed workspace to commit its layout.
-    revealFrame.current = requestAnimationFrame(() => { if (shell.current) revealWritingPreview(shell.current, note.source); });
+    revealFrame.current = requestAnimationFrame(() => { if (shell.current) revealWritingPreview(shell.current, note.source, { flash }); });
   }
   function locate(note: WritingNote) {
+    setMessage("");
     onFocus(note.source);
     revealPreview(note);
+    markLocated(note.id);
     if (sidebar && window.matchMedia("(max-width: 840px), (max-height: 500px)").matches) {
       sidebar.hide(); requestAnimationFrame(() => focusWritingSource(note.source)); return;
     }
-    if (!focusWritingSource(note.source)) setMessage("已定位到对应经历；如果要点已折叠，请展开后编辑。");
+    cancelAnimationFrame(locateVerifyFrame.current);
+    if (focusWritingSource(note.source)) return;
+    // Editor may be switching tabs, locale mode, or expanding a collapsed experience via onFocus.
+    const verify = (remainingFrames: number) => {
+      locateVerifyFrame.current = requestAnimationFrame(() => {
+        if (!alive.current) return;
+        if (focusWritingSource(note.source)) return;
+        if (remainingFrames > 0) { verify(remainingFrames - 1); return; }
+        setMessage(t("已定位到对应经历；如果要点已折叠，请展开后编辑。", "Located the matching experience; expand the bullet if it is collapsed."));
+      });
+    };
+    verify(2);
+  }
+  function locateInPreview(note: WritingNote) {
+    setMessage("");
+    if (sidebar && window.matchMedia("(max-width: 840px), (max-height: 500px)").matches) sidebar.hide();
+    showResumePreview();
+    cancelAnimationFrame(revealFrame.current);
+    const attemptReveal = (remainingFrames: number) => {
+      revealFrame.current = requestAnimationFrame(() => {
+        if (!alive.current || !shell.current) return;
+        if (revealWritingPreview(shell.current, note.source, { flash: true })) {
+          markLocated(note.id);
+          return;
+        }
+        if (remainingFrames > 0) {
+          attemptReveal(remainingFrames - 1);
+          return;
+        }
+        locate(note);
+      });
+    };
+    attemptReveal(1);
   }
   function selectNote(note: WritingNote, keyboard: boolean) {
     if (busy || understandingRunning || applying) return;
@@ -529,9 +639,35 @@ function WritingCopilotSession({ sessionKey, isolatedResumeId, sources, editoria
       <AgentMemoryConsent scope="writing" checked={shareAgentMemory} onChange={value => { if (!value) stop(); setShareAgentMemory(value); }} />
       </div>
       </details></AgentSurface>
-      <button data-agent-guide="writing-check" onClick={() => { check(); setShowEditionReview(true); setExpanded(false); setAgentCollapsed(false); sidebar?.show("conversation", "writing"); }} disabled={session.mode === "paused"}><Sparkles size={13} />{t("检查当前简历", "Review resume")}</button>
+      {enforceLocaleScope && (
+        <div className="writing-locale-scope" role="group" aria-label={t("伴写检查语言范围", "Writing check language scope")}>
+          {(["zh", "en"] as const).map(lang => {
+            const activeLang = scopeLocale === lang;
+            const badgeCount = lang === scopeLocale ? 0 : otherLocaleOpenCount;
+            return (
+              <button
+                key={lang}
+                type="button"
+                data-locale-scope={lang}
+                aria-pressed={activeLang}
+                onClick={() => {
+                  if (activeLang) return;
+                  if (busy) stop();
+                  setExpanded(false);
+                  setScopeLocale(lang);
+                }}
+                title={lang === "zh" ? t("查看与检查中文简历内容", "Inspect Chinese resume fields") : t("查看与检查英文简历内容", "Inspect English resume fields")}
+              >
+                <span>{lang === "zh" ? t("中文", "ZH") : "EN"}</span>
+                {badgeCount > 0 && <b className="writing-locale-scope-count">{badgeCount}</b>}
+              </button>
+            );
+          })}
+        </div>
+      )}
+      <button data-agent-guide="writing-check" onClick={() => { check(undefined, true); setShowEditionReview(true); setExpanded(false); setAgentCollapsed(false); sidebar?.show("conversation", "writing"); }} disabled={session.mode === "paused"}><Sparkles size={13} />{t("检查当前简历", "Review resume")}</button>
       {selectionQuote && <button onClick={checkSelection} disabled={session.mode === "paused"}>{t("完善选中文字", "Polish selection")}</button>}
-      {!selectionQuote && selectionSource && !notes.some(n => writingTargetKey(n.source.targetRef) === writingTargetKey(selectionSource.targetRef)) && <button onClick={() => reopenSourceNote(selectionSource)} disabled={session.mode === "paused"}>{t(`打开/补充批注 · ${selectionSource.label}`, `Open/refine · ${selectionSource.label}`)}</button>}
+      {!selectionQuote && selectionSource && !notes.some(n => writingTargetKey(n.source.targetRef) === writingTargetKey(selectionSource.targetRef)) && <button onClick={() => reopenSourceNote(selectionSource)} disabled={session.mode === "paused"}>{t(`打开/补充批注 · ${formatWritingSourceLabel(selectionSource.label, uiLocale)}`, `Open/refine · ${formatWritingSourceLabel(selectionSource.label, uiLocale)}`)}</button>}
       <span className="writing-count">{session.mode === "paused" ? <><Pause size={13} />{t("已暂停", "Paused")}</> : t(`${notes.length} 条待完善`, `${notes.length} to refine`)}</span>
       {(busy || understandingRunning) && <span className="writing-running" role="status">{understandingRunning ? t("项目理解中", "Understanding project") : t("伴写分析中", "Analyzing")}</span>}
       {!sidebar && understandingSource && <button type="button" disabled={understandingRunning} onClick={() => setUnderstandingSource(undefined)}>{t("返回伴写建议", "Back to suggestions")}</button>}
@@ -551,15 +687,29 @@ function WritingCopilotSession({ sessionKey, isolatedResumeId, sources, editoria
         {editorialFindings.map(finding => <article key={finding.kind}>
           <strong>{finding.title}</strong><p>{finding.advice}</p>
           {finding.previewAnchor && <button type="button" onClick={() => {
+            setMessage("");
             if (sidebar && window.matchMedia("(max-width: 840px), (max-height: 500px)").matches) sidebar.hide();
+            showResumePreview();
+            const anchorKey = finding.previewAnchor!;
             cancelAnimationFrame(revealFrame.current);
-            revealFrame.current = requestAnimationFrame(() => { if (shell.current && !revealEditionPreview(shell.current, finding.previewAnchor!)) setMessage(t("本版预览中找不到这个位置，请核对内容或版式。", "The location wasn’t found in this preview. Check the content or layout.")); });
+            const attemptReveal = (remainingRetries: number) => {
+              revealFrame.current = requestAnimationFrame(() => {
+                if (!shell.current) return;
+                if (revealEditionPreview(shell.current, anchorKey)) return;
+                if (remainingRetries > 0) {
+                  attemptReveal(remainingRetries - 1);
+                  return;
+                }
+                setMessage(t("本版预览中找不到这个位置，请核对内容或版式。", "The location wasn’t found in this preview. Check the content or layout."));
+              });
+            };
+            attemptReveal(1);
           }}>{t("在预览中定位", "Locate in preview")}</button>}
         </article>)}
       </details>}
-      {understandingSource && liveUnderstandingSource && understandingOriginal !== undefined && <div ref={understandingCard} className="writing-understanding-anchor"><nav className="writing-understanding-navigation" aria-label={t("当前项目导航", "Current project navigation")}>{sidebar && <button type="button" className="writing-return" disabled={understandingRunning} onClick={() => setUnderstandingSource(undefined)}><ChevronLeft size={14} />{t("返回伴写建议", "Back to suggestions")}</button>}<button type="button" onClick={() => { onFocus(liveUnderstandingSource); if (sidebar && window.matchMedia("(max-width: 840px), (max-height: 500px)").matches) sidebar.hide(); focusWritingSource(liveUnderstandingSource); }} className="writing-source">{t("定位原文", "Locate source")} · {liveUnderstandingSource.label}</button></nav><Suspense fallback={null}><LazyProjectUnderstandingPanel
+      {understandingSource && liveUnderstandingSource && understandingOriginal !== undefined && <div ref={understandingCard} className="writing-understanding-anchor"><nav className="writing-understanding-navigation" aria-label={t("当前项目导航", "Current project navigation")}>{sidebar && <button type="button" className="writing-return" disabled={understandingRunning} onClick={() => setUnderstandingSource(undefined)}><ChevronLeft size={14} />{t("返回伴写建议", "Back to suggestions")}</button>}<button type="button" onClick={() => { onFocus(liveUnderstandingSource); if (sidebar && window.matchMedia("(max-width: 840px), (max-height: 500px)").matches) sidebar.hide(); focusWritingSource(liveUnderstandingSource); }} className="writing-source">{t("定位原文", "Locate source")} · {formatWritingSourceLabel(liveUnderstandingSource.label, uiLocale)}</button></nav><Suspense fallback={null}><LazyProjectUnderstandingPanel
         key={writingProjectSourceKey(understandingSource.targetRef, isolatedResumeId)} workspaceKey={sessionKey} projectKey={writingProjectSourceKey(understandingSource.targetRef, isolatedResumeId)}
-        label={liveUnderstandingSource.label} sourceText={understandingOriginal} config={config} client={understandingClient}
+        label={formatWritingSourceLabel(liveUnderstandingSource.label, uiLocale)} sourceText={understandingOriginal} config={config} client={understandingClient}
         chatGpt={agentKind === "chatgpt" ? { ...chatGptChoice, ready: chatGptReady } : undefined}
         onRunningChange={setUnderstandingRunning}
         onSessionChange={uSession => {
@@ -628,7 +778,10 @@ function WritingCopilotSession({ sessionKey, isolatedResumeId, sources, editoria
         const adoptedText = note.state === "applied" ? note.proposedText || (current && current.text !== writingOriginal(note.source) ? current.text : undefined) : undefined;
         return <article key={note.id} data-note-state={note.state}>
           <header className="writing-archive-header">
-            <strong>{note.source.label}</strong>
+            <strong style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
+              <b className="writing-lang-badge" data-lang={note.source.targetRef.locale}>{note.source.targetRef.locale === "en" ? "EN" : t("中", "ZH")}</b>
+              <span>{formatWritingSourceLabel(note.source.label, uiLocale)}</span>
+            </strong>
             <span className={`writing-state-badge is-${note.state}`}>
               {note.state === "applied" ? t("✓ 已采用", "✓ Applied") : note.state === "stale" ? t("↻ 原文已变化", "↻ Source changed") : t("✕ 已收起", "✕ Dismissed")}
             </span>
@@ -656,16 +809,73 @@ function WritingCopilotSession({ sessionKey, isolatedResumeId, sources, editoria
     </div>
     {visible && !understandingSource && annotations.length > 1 && <nav ref={noteIndex} className="writing-note-index" data-compact={expanded ? "true" : undefined} aria-label={t("按颜色与编号定位批注", "Locate notes by color and number")}>
       {annotations.map(annotation => <button type="button" key={annotation.id} data-annotation-id={annotation.id} data-annotation-tone={annotation.tone}
-        aria-label={t(`批注 ${annotation.number}：${annotation.source.label}`, `Note ${annotation.number}: ${annotation.source.label}`)} title={`${annotation.number} · ${annotation.source.label}`}
+        aria-label={t(`批注 ${annotation.number}：${formatWritingSourceLabel(annotation.source.label, uiLocale)}`, `Note ${annotation.number}: ${formatWritingSourceLabel(annotation.source.label, uiLocale)}`)} title={`${annotation.number} · ${formatWritingSourceLabel(annotation.source.label, uiLocale)}`}
         aria-pressed={annotation.id === focusedNote?.id} disabled={busy || understandingRunning || applying}
         onClick={event => { const note = notes.find(item => item.id === annotation.id); if (note) selectNote(note, event.detail === 0); }}>{annotation.number}</button>)}
     </nav>}
     {visible && focusedNote && <aside ref={card} tabIndex={-1} className="writing-note no-print" data-agent-guide="writing-note" data-annotation-tone={focusedAnnotation?.tone} data-has-proposal={focusedNote.proposedText ? "true" : undefined} data-keyboard={keyboardNavigation ? "true" : undefined} aria-label={t("Agent 伴写批注", "Agent writing note")} key={focusedNote.id} hidden={Boolean(understandingSource)}>
       <div className="writing-note-context">
       <header><span><span className="writing-note-number">{focusedAnnotation?.number}</span><Bot size={14} />{busy ? t("正在分析这条内容", "Analyzing this entry") : t("当前批注", "Current note")}</span>{sidebar && <button type="button" className="writing-guide-trigger" onClick={() => sidebar.learn("annotation")}>{t("旁批协作教程", "Note guide")}</button>}{busy && <button aria-label={t("停止当前伴写分析", "Stop current analysis")} onClick={() => { stop(); setMessage("已停止分析，补充内容留在输入框中。"); }}><Square size={12} />{t("停止", "Stop")}</button>}<button aria-label={t("本条不再提示", "Dismiss this note")} onClick={() => dismiss(focusedNote)}><X size={14} /></button></header>
-      <button className="writing-source" onClick={() => locate(focusedNote)} title={focusedNote.source.label}><span>{focusedNote.source.label}</span><LocateFixed size={13} />{t("定位", "Locate")}</button>
-      {geometry && geometry.visibility !== "visible" && <button type="button" className="writing-source-location" onClick={() => locate(focusedNote)}><LocateFixed size={13} />{geometry.visibility === "above" ? t("原文在预览上方 · 点击定位", "Source above · Locate") : geometry.visibility === "below" ? t("原文在预览下方 · 点击定位", "Source below · Locate") : t("原文未在当前预览显示 · 定位编辑字段", "Source outside this preview · Locate editor")}</button>}
-      <nav className="agent-flow-status" aria-label={t("伴写协作进度", "Writing workflow")}><span>{t("项目共识", "Project context")}</span><span aria-current={!focusedNote.proposedText ? "step" : undefined}>{t("本人补充", "Your input")}</span><span aria-current={focusedNote.proposedText ? "step" : undefined}>{t("核对候选", "Review draft")}</span><span>{t("采用与撤销", "Apply & undo")}</span></nav><h3>{focusedNote.issue.title}</h3>
+      <button type="button" className="writing-source" data-located={locatedNoteId === focusedNote.id ? "true" : undefined} onClick={() => locate(focusedNote)} title={formatWritingSourceLabel(focusedNote.source.label, uiLocale)}>
+        <b className="writing-lang-badge" data-lang={focusedNote.source.targetRef.locale}>{focusedNote.source.targetRef.locale === "en" ? "EN" : t("中", "ZH")}</b>
+        <span className="writing-source-label">{formatWritingSourceLabel(focusedNote.source.label, uiLocale)}</span>
+        <span className="writing-source-action">
+          {locatedNoteId === focusedNote.id ? <Check size={12} aria-hidden="true" /> : <LocateFixed size={12} aria-hidden="true" />}
+          {locatedNoteId === focusedNote.id ? t("已定位", "Located") : t("定位", "Locate")}
+        </span>
+      </button>
+      {geometry && geometry.visibility !== "visible" && (() => {
+        const isPreviewOffscreen = geometry.visibility === "above" || geometry.visibility === "below";
+        const isLocated = locatedNoteId === focusedNote.id;
+        return (
+          <button
+            type="button"
+            className="writing-source-location"
+            data-visibility={geometry.visibility}
+            data-located={isLocated ? "true" : undefined}
+            onClick={() => (isPreviewOffscreen ? locateInPreview(focusedNote) : locate(focusedNote))}
+          >
+            <span className="writing-source-location-lead">
+              <span className="writing-source-location-icon" aria-hidden="true">
+                {geometry.visibility === "above"
+                  ? <ArrowUp size={12} />
+                  : geometry.visibility === "below"
+                    ? <ArrowDown size={12} />
+                    : <LocateFixed size={12} />}
+              </span>
+              <span className="writing-source-location-text">
+                {geometry.visibility === "above"
+                  ? t("原文在预览上方", "Source above in preview")
+                  : geometry.visibility === "below"
+                    ? t("原文在预览下方", "Source below in preview")
+                    : resumeLocale && focusedNote.source.targetRef.locale !== resumeLocale
+                      ? focusedNote.source.targetRef.locale === "en"
+                        ? t("当前为英文字段批注（预览正显示中文版）", "English field note (preview is in Chinese)")
+                        : t("当前为中文字段批注（预览正显示英文版）", "Chinese field note (preview is in English)")
+                      : t("原文未在当前预览显示", "Not shown in current preview")}
+              </span>
+            </span>
+            <span className="writing-source-location-cta">
+              {isLocated ? (
+                <>
+                  <Check size={11} aria-hidden="true" />
+                  <span>{t("已定位", "Located")}</span>
+                </>
+              ) : (
+                <>
+                  <span>{isPreviewOffscreen ? t("滚动定位", "Scroll to view") : t("定位编辑字段", "Locate editor")}</span>
+                  {geometry.visibility === "above"
+                    ? <ArrowUp size={11} aria-hidden="true" />
+                    : geometry.visibility === "below"
+                      ? <ArrowDown size={11} aria-hidden="true" />
+                      : <ArrowRight size={11} aria-hidden="true" />}
+                </>
+              )}
+            </span>
+          </button>
+        );
+      })()}
+      <nav className="agent-flow-status" aria-label={t("伴写协作进度", "Writing workflow")}><span>{t("项目共识", "Project context")}</span><span aria-current={!focusedNote.proposedText ? "step" : undefined}>{t("本人补充", "Your input")}</span><span aria-current={focusedNote.proposedText ? "step" : undefined}>{t("核对候选", "Review draft")}</span><span>{t("采用与撤销", "Apply & undo")}</span></nav><h3>{localizedIssue?.title}</h3>
       <blockquote>{writingOriginal(focusedNote.source).slice(0, 180) || t("这条要点还是空白，可以先描述一件实际做过的事。", "This bullet is still empty—start by describing something you actually did.")}{writingOriginal(focusedNote.source).length > 180 ? "…" : ""}</blockquote>
       {focusedNote.source.quote && <small>{t("只完善所选片段，周围内容保持不变", "Only refines the selected phrase; surrounding text stays unchanged")}</small>}
       <div className="writing-note-actions"><button type="button" data-agent-guide="understanding-start" onClick={() => { stop(); setUnderstandingSource(focusedNote.source); }}>{t("先对齐项目理解", "Align project context")}</button>{!expanded && <button className="writing-primary" onClick={() => setExpanded(true)}>{t("一起完善这条经历", "Refine this entry together")}</button>}</div>
@@ -700,7 +910,7 @@ function WritingCopilotSession({ sessionKey, isolatedResumeId, sources, editoria
             if (linkedAgentMemory && !linkedAgentMemory.shared) { agent?.shareMemory(linkedAgentMemory.id, true); setShareAgentMemory(true); }
           }}>引用相关补充与共识（需核对）</button>}
         </section>}
-        {(focusedNote.questions?.length ? focusedNote.questions : [focusedNote.issue.question]).map((question, index) => <p className="writing-question" key={index}>{question}</p>)}
+        {(focusedNote.questions?.length ? focusedNote.questions : localizedIssue ? [localizedIssue.question] : []).map((question, index) => <p className="writing-question" key={index}>{question}</p>)}
         <ResumeWritingExamples />
         <details className="writing-send-details"><summary>本次发送范围与授权</summary><small>{hostWriting?"原句与本人补充仅交接到同一岗位任务面板，核对资料、底座和预算后再启动；不借用旧项目共识、记忆或目录授权。已有任务不会重置预算或自动扩大范围。":<>发送本条原文、本人补充{shareProjectContext && usableContext ? "及已确认项目术语背景" : ""}。不自动附带姓名、联系方式或其他简历字段；共享记忆由「模型与工具」中的简历伴写开关单独控制。项目共识、文件只读授权、本人贡献确认不能互相代替。请勿填入敏感信息。</>}</small></details>
         {focusedNote.rationale && <section className="writing-agent-output"><strong><Bot size={15} /> Agent 整理与下一步</strong><p>{focusedNote.rationale}</p></section>}

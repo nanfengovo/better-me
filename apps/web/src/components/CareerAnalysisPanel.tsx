@@ -6,6 +6,7 @@ import type { ResumeProposalTarget } from "@better-me/agent-contracts";
 import { careerStudioError, type StudioRequest } from "../services/career-studio-client";
 import { AgentTaskClientError } from "../services/agent-task-transport";
 import type { SkillConstellationBinding } from "../lib/skill-constellation";
+import { toSafeHttpUrl } from "./agent-workspace/safe-url";
 const AtlasSkillConstellation = lazy(() => import("./AtlasSkillConstellation"));
 
 export interface CareerAnalysisPanelProps {
@@ -69,7 +70,7 @@ export function CareerAnalysisPanel(props: CareerAnalysisPanelProps) {
       return send(pendingCommittee.current.body);
     }
     const code = root.trim() ? [{ root: root.trim(), files: [{ path: sourceFile.trim(), startLine: Number(firstLine), endLine: Number(lastLine) }] }] : [];
-    if (code.length && (!sourceFile.trim() || !Number.isSafeInteger(Number(firstLine)) || !Number.isSafeInteger(Number(lastLine)) || Number(lastLine) < Number(firstLine) || Number(lastLine) - Number(firstLine) >= 80)) throw new Error("请选择正序、最多80行的明确源码文件范围。");
+    if (code.length && (!sourceFile.trim() || !Number.isSafeInteger(Number(firstLine)) || !Number.isSafeInteger(Number(lastLine)) || Number(firstLine) < 1 || Number(lastLine) < Number(firstLine) || Number(lastLine) - Number(firstLine) >= 80)) throw new Error("请选择正序、最多80行的明确源码文件范围。");
     const statements = context.claims.filter(c => c.confirmedByUser).map(c => ({ kind: "user_statement", label: "本人已确认的陈述（非独立核验）", text: c.text }));
     if (statement.trim()) statements.push({ kind: "user_statement", label: "本次补充的本人陈述", text: statement });
     if (context.claims.length > 40 || statements.length > 20) throw new Error("本次最多选择40句、20份陈述；请重新明确选择资料，不会截取后发送。");
@@ -138,7 +139,7 @@ export function CareerAnalysisPanel(props: CareerAnalysisPanelProps) {
       <button type="button" disabled={busy || !url.trim() || !consent} onClick={() => void run(async () => { const result = z.object({ id: z.string(), sourceUrl: z.string(), sourceHash: z.string(), capturedAt: z.string(), text: z.string() }).passthrough().parse(await request("/sources/read", { contextId: context.id, url, purpose: "public_technical_evidence", consent: true })); setPublicSources(previous => [...previous, result]); })}>读取并保存本次公开观察</button>
       {publicSources.map(s => <details key={s.id}><summary>{s.sourceUrl} · {new Date(s.capturedAt).toLocaleString()} · {s.sourceHash.slice(0, 12)}</summary><pre>{s.text}</pre><p>该页面没有自动证明所选公司/部门或岗位；请自行核对分组与技术文本。</p></details>)}
       <button type="button" disabled={busy || !context.jobs.length || operation?.status === "running"} onClick={() => void run(() => request("/forensics/start", { contextId: context.id, idempotencyKey: crypto.randomUUID(), consent: true, publicObservations: companyKey.trim() && techSkills.trim() ? publicSources.map(s => ({ sourceId: s.id, companyKey: companyKey.trim(), scope: "company", departmentKey: null, skillIds: techSkills.split(/[,，]/).map(x => x.trim()).filter(Boolean) })) : [] }), true)}>对账冻结岗位观察</button>
-      {forensics && <div className="cs-report"><h3>可解释信号，不是幽灵岗判决</h3>{forensics.signals.map((s, i) => <article key={i}><h4>{s.code} · {s.strength === "medium" ? "中等异常" : "弱信号"}</h4><p>{s.summary}</p>{list(s.uncertainty)}{s.sourceRefs.map(ref => <p key={ref.id}>{ref.url ? <a href={ref.url} target="_blank" rel="noreferrer">来源披露</a> : ref.id} · {ref.capturedAt} · {ref.hash.slice(0, 16)}</p>)}</article>)}{!forensics.signals.length && <p>所选观察没有产生规则信号；这不等于岗位真实在招。</p>}<h4>未知项</h4>{list(forensics.unknowns)}<h4>同岗归并建议（不自动改库）</h4>{forensics.mergeProposals.map(p => <p key={p.id}>待审：{p.memberObservationIds.join("、")}；原始记录仍分别保留。</p>)}{list(forensics.limitations)}</div>}
+      {forensics && <div className="cs-report"><h3>可解释信号，不是幽灵岗判决</h3>{forensics.signals.map((s, i) => <article key={i}><h4>{s.code} · {s.strength === "medium" ? "中等异常" : "弱信号"}</h4><p>{s.summary}</p>{list(s.uncertainty)}{s.sourceRefs.map(ref => { const safeRefUrl = toSafeHttpUrl(ref.url); return <p key={ref.id}>{safeRefUrl ? <a href={safeRefUrl} target="_blank" rel="noopener noreferrer">来源披露</a> : ref.id} · {ref.capturedAt} · {ref.hash.slice(0, 16)}</p>; })}</article>)}{!forensics.signals.length && <p>所选观察没有产生规则信号；这不等于岗位真实在招。</p>}<h4>未知项</h4>{list(forensics.unknowns)}<h4>同岗归并建议（不自动改库）</h4>{forensics.mergeProposals.map(p => <p key={p.id}>待审：{p.memberObservationIds.join("、")}；原始记录仍分别保留。</p>)}{list(forensics.limitations)}</div>}
     </>}
     {kind === "spatial" && <>
       <header><h2>回执徽章与技能星图</h2><p>视觉只编码受信回执覆盖的观测，不以复杂度、行数或华丽程度推导能力、算力PoW或录用概率。</p></header>

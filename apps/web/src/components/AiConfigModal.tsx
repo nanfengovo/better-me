@@ -117,7 +117,16 @@ const PRESETS = [
       if (existing?.state === status.state && existing.reason === status.reason) return prev;
       return { ...prev, [status.model]: { state: status.state, reason: status.reason } };
     });
-  }, []);
+    setTesting(false);
+    setTestResult({
+      success: status.state === "verified",
+      kind: "generation",
+      message:
+        status.state === "verified"
+          ? t(`模型 ${status.model} 已完成文本生成测试。`, `Text generation verified for ${status.model}.`)
+          : status.reason || t("文本生成测试未通过，请检查配置或权限后重试。", "Text generation check did not pass."),
+    });
+  }, [t]);
   useLayoutEffect(() => {
     if (!isOpen) { setSavedModel(null); return; }
     const dialog = dialogRef.current;
@@ -168,6 +177,7 @@ const PRESETS = [
 
   const updateDraft = (changes: Partial<LlmConfig>) => {
     setProbeConfig(undefined);
+    if (testKind === "generation") setTesting(false);
     setFormData((prev) => ({ ...prev, ...changes }));
     setSaveError(null);
     setTestResult(null);
@@ -180,6 +190,7 @@ const PRESETS = [
 
   const handleApplyPreset = (preset: (typeof PRESETS)[0]) => {
     setProbeConfig(undefined);
+    if (testKind === "generation") setTesting(false);
     setFormData((prev) => ({
       ...prev,
       provider: preset.provider,
@@ -228,9 +239,11 @@ const PRESETS = [
     setTestKind(kind);
     setTestResult(null);
     setAvailableModels([]);
+    let handedOffToGenerationProbe = false;
     try {
       const checkedConfig=validatedConfig();
       if(kind==="generation"){
+        handedOffToGenerationProbe = true;
         setProbeConfig(checkedConfig);
         return;
       }
@@ -255,7 +268,7 @@ const PRESETS = [
     } finally {
       if (version === requestVersion.current) {
         requestController.current = null;
-        setTesting(false);
+        if (!handedOffToGenerationProbe) setTesting(false);
       }
     }
   };
@@ -565,7 +578,7 @@ const PRESETS = [
                     availableModels={availableModels}
                     provider={formData.provider}
                     probeOutcomes={probeOutcomes}
-                    disabled={saving || testing}
+                    disabled={saving || (testing && testKind !== "generation")}
                     portalContainerRef={dialogRef}
                     triggerRef={modelTriggerRef}
                     onChange={(model) => updateDraft({ model })}
@@ -693,7 +706,7 @@ const PRESETS = [
           <button
             type="button"
             onClick={handleSave}
-            disabled={saving || testing}
+            disabled={saving || (testing && testKind !== "generation")}
             className="ai-config-save bm-pill-cta flex min-h-[42px] sm:min-h-0 items-center justify-center gap-1.5 px-4 py-2 sm:py-1.5 text-xs font-semibold transition-colors"
           >
             <Check className="h-3.5 w-3.5" />

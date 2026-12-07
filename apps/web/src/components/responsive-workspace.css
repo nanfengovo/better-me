@@ -4,9 +4,6 @@
   html .studio-app.compact-chrome .document-actions { gap: 8px; }
   html .studio-app.compact-chrome .document-actions .studio-button { min-height: 40px; border-radius: 10px; }
   html .studio-app.compact-chrome .output-language { border-radius: 11px; padding: 3px; }
-  html .studio-app.compact-chrome .workspace-view-tabs { gap: 4px; }
-  html .studio-app.compact-chrome .workspace-view-tabs button { min-height: 44px; border-radius: 10px; transition: background-color 180ms ease, color 180ms ease, box-shadow 180ms ease; }
-  html .studio-app.compact-chrome .workspace-view-tabs [aria-selected=true] { box-shadow: 0 2px 6px #0000000a; }
   html .studio-app.compact-chrome .fact-editor article { transition: border-color 180ms ease, box-shadow 180ms ease; }
   html .studio-app.compact-chrome .fact-editor article:focus-within { border-color: var(--ui-border-strong); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ui-accent) 6%, transparent); }
   html .studio-app.compact-chrome .jd-workspace-invite { flex-shrink: 0; }
@@ -32,23 +29,23 @@
   html .studio-app.compact-chrome .studio-brand strong span { display: none; }
   html .studio-app.compact-chrome .header-location { display: none; }
   html .studio-app.compact-chrome .header-actions { flex: 0 0 auto; gap: 6px; }
-  html .studio-app.compact-chrome .agent-top-bar-main-btn { min-height: 44px; padding: 8px; gap: 5px; }
+  html .studio-app.compact-chrome .agent-top-bar-main-btn { min-height: 34px; padding: 6px 8px; gap: 5px; }
   html .studio-app.compact-chrome .agent-top-bar-main-btn > span:not(.agent-status-dot-wrapper) { display: none; }
-  html .studio-app.compact-chrome .agent-top-bar-toggle-btn { min-width: 44px; min-height: 44px; }
-  html .studio-app.compact-chrome .workspace-menu-trigger { min-width: 44px; min-height: 44px; }
+  html .studio-app.compact-chrome .agent-top-bar-toggle-btn { min-width: 34px; min-height: 34px; }
+  html .studio-app.compact-chrome .workspace-menu-trigger { min-width: 34px; min-height: 32px; }
   html .studio-app.compact-chrome .studio-document-bar { padding: 14px 16px 12px; gap: 8px; }
   html .studio-app.compact-chrome .document-heading { min-width: 0; flex: 0 0 auto; }
   html .studio-app.compact-chrome .document-title-row { gap: 0 8px; }
   html .studio-app.compact-chrome .resume-view-picker { width: 100%; }
-  html .studio-app.compact-chrome .resume-view-picker select { min-height: 44px; font-size: 24px; width: auto; max-width: 100%; }
+  html .studio-app.compact-chrome .resume-view-picker select { min-height: 36px; font-size: 24px; width: auto; max-width: 100%; }
   html .studio-app.compact-chrome .document-badge { display: none; }
-  html .studio-app.compact-chrome .save-status-trigger { min-height: 44px; padding: 4px 0; }
+  html .studio-app.compact-chrome .save-status-trigger { min-height: 32px; padding: 4px 8px; }
   html .studio-app.compact-chrome .save-status-trigger .save-indicator { font-size: 11px; line-height: 1.5; }
   html .studio-app.compact-chrome .document-actions { display: flex; flex-wrap: wrap; gap: 6px; }
-  html .studio-app.compact-chrome .document-actions .studio-button { min-width: 44px; min-height: 44px; padding: 8px 10px; font-size: 12px; }
+  html .studio-app.compact-chrome .document-actions .studio-button { min-width: 34px; min-height: 34px; padding: 6px 10px; font-size: 12px; }
   html .studio-app.compact-chrome .output-language { margin-right: auto; padding: 2px; }
   html .studio-app.compact-chrome .output-language > :is(svg,span) { display: none; }
-  html .studio-app.compact-chrome .output-language button { min-width: 44px; min-height: 40px; padding: 6px 10px; font-size: 12px; }
+  html .studio-app.compact-chrome .output-language button { min-width: 36px; min-height: 30px; padding: 4px 10px; font-size: 12px; }
   html .studio-app.compact-chrome .document-match-action { display: none; }
   html .studio-app.compact-chrome .mobile-match-action { display: flex; }
   html .studio-app.compact-chrome .studio-notices { max-height: none; overflow: visible; padding: 12px 16px 0; }
@@ -58,18 +55,18 @@
   html .studio-app.compact-chrome .issues-summary-copy > span:last-child { flex-basis: 100%; padding-left: 22px; line-height: 1.6; }
   html .studio-app.compact-chrome .issues-summary > button { min-height: 44px; padding: 0 4px; }
   html .studio-app.compact-chrome .studio-main[data-workspace-layout=single] { padding: 12px 16px 0; gap: 12px; }
-  html .studio-app.compact-chrome .workspace-view-tabs { position: sticky; top: 0; z-index: 15; padding: 4px; border: 1px solid var(--ui-border); border-radius: 14px; background: var(--ui-surface-soft); box-shadow: 0 4px 12px #00000008; }
-  html .studio-app.compact-chrome .workspace-view-tabs button { flex: 1; font-size: 13px; }
+  html .studio-app.compact-chrome .workspace-view-tabs { position: sticky; top: 0; z-index: 15; justify-self: stretch; display: flex; width: 100%; margin: 0; gap: 4px; padding: 4px; border: 1px solid var(--ui-border); border-radius: 14px; background: var(--ui-surface-soft); box-shadow: 0 4px 12px #00000008; }
+  html .studio-app.compact-chrome .workspace-view-tabs button { flex: 1; min-height: 44px; border-radius: 10px; font-size: 13px; }
   html .studio-app.compact-chrome .fact-editor { border: 0; box-shadow: none; border-radius: 16px; }
   html .studio-app.compact-chrome .fact-editor > div:first-child { padding: 12px; gap: 10px; border-radius: 16px 16px 0 0; }
   html .studio-app.compact-chrome .fact-editor > div:first-child > div { width: 100%; }
   html .studio-app.compact-chrome .fact-editor > div:first-child > div:first-child > div { width: 100%; }
-  html .studio-app.compact-chrome .fact-editor > div:first-child button { min-height: 44px; flex: 1; font-size: 12px; }
+  html .studio-app.compact-chrome .fact-editor > div:first-child button { min-height: 34px; flex: 1; font-size: 12px; }
   html .studio-app.compact-chrome .editor-language-switch { flex: 1; }
   html .studio-app.compact-chrome #editor-fields-help { font-size: 11px; line-height: 1.6; margin: 0; }
   html .studio-app.compact-chrome .fact-editor .fact-editor-scroller { padding: 16px 12px; }
-  html .studio-app.compact-chrome .studio-editor-pane :is(input:not([type=checkbox]):not([type=radio]),textarea,select) { font-size: 16px; min-height: 44px; }
-  html .studio-app.compact-chrome .studio-editor-pane button { min-height: 44px; }
+  html .studio-app.compact-chrome .studio-editor-pane :is(input:not([type=checkbox]):not([type=radio]),textarea,select) { font-size: 16px; min-height: 38px; }
+  html .studio-app.compact-chrome .studio-editor-pane button { min-height: 34px; }
   html .studio-app.compact-chrome .jd-workspace-invite { margin: 0 12px 12px; padding: 14px 12px; border-radius: 12px; }
   html .studio-app.compact-chrome .jd-workspace-invite strong { font-size: 13px; }
   html .studio-app.compact-chrome .jd-workspace-invite small { font-size: 11px; }
@@ -79,7 +76,13 @@
   html .studio-app.compact-chrome .document-dropdown { position: fixed; top: 72px; left: 16px; right: 16px; width: auto; max-height: calc(100dvh - 164px); z-index: 50; }
   html .studio-app.compact-chrome .document-dropdown :is(button,input) { min-height: 44px; }
   html .studio-app.compact-chrome .document-dropdown input { font-size: 16px; }
-  html .agent-layout .agent-sidebar-launcher { bottom: calc(88px + env(safe-area-inset-bottom, 0px)); right: 16px; min-height: 48px; min-width: 48px; }
+  html .agent-layout .agent-sidebar-launcher:not(.is-3d-pet) { bottom: calc(88px + env(safe-area-inset-bottom, 0px)); right: 16px; min-height: 48px; min-width: 48px; }
+}
+
+@media screen and (max-width: 940px) and (pointer: coarse) {
+  html .studio-app.compact-chrome .document-actions .studio-button { min-width: 40px; min-height: 40px; }
+  html .studio-app.compact-chrome .fact-editor > div:first-child button,
+  html .studio-app.compact-chrome .studio-editor-pane button { min-height: 40px; }
 }
 
 @media screen and (max-width: 640px) {

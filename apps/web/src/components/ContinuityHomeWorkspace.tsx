@@ -530,21 +530,23 @@ export function ContinuityHomeWorkspace(props: ContinuityHomeWorkspaceProps) {
   const verifiedRatio =
     factBulletCount > 0
       ? Math.max(0, Math.min(100, Math.round(((factBulletCount - Math.min(factBulletCount, issues.length)) / factBulletCount) * 100)))
-      : issues.length === 0
-        ? 100
-        : 0;
-  const readinessScore = Math.max(
-    12,
-    Math.min(
-      100,
-      Math.round(
-        verifiedRatio * 0.55 +
-          (totalFactEntries > 0 ? 25 : 0) +
-          (opportunities.length > 0 ? 10 : 0) +
-          (trainingShelf.length > 0 ? 10 : 0),
-      ),
-    ),
-  );
+      : 0;
+  const hasAnyWorkspaceAsset =
+    totalFactEntries > 0 || factBulletCount > 0 || opportunities.length > 0 || trainingShelf.length > 0;
+  const readinessScore = hasAnyWorkspaceAsset
+    ? Math.max(
+        0,
+        Math.min(
+          100,
+          Math.round(
+            verifiedRatio * 0.55 +
+              (totalFactEntries > 0 ? 25 : 0) +
+              (opportunities.length > 0 ? 10 : 0) +
+              (trainingShelf.length > 0 ? 10 : 0),
+          ),
+        ),
+      )
+    : 0;
   const ringRadius = 42;
   const ringCircumference = 2 * Math.PI * ringRadius;
   const ringDashOffset = ringCircumference * (1 - readinessScore / 100);

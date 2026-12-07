@@ -765,12 +765,40 @@ html[data-theme="dark"] .growth-journey .bm-icon-well {
   .growth-journey button,
   .growth-journey .growth-primary,
   .growth-journey summary {
-    min-height: 44px;
+    min-height: 36px;
     height: auto;
-    padding: 8px 14px;
+    padding: 7px 13px;
+  }
+}
+
+@media (max-width: 720px) and (pointer: coarse) {
+  .growth-journey button,
+  .growth-journey .growth-primary,
+  .growth-journey summary {
+    min-height: 44px;
   }
 }
 
 @media (max-width: 400px) {
+  .growth-steps { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* Container-aware adaptation when Agent Sidebar narrows the desktop window */
+@container desktop-content (max-width: 720px) {
+  .growth-holo-badge { justify-self: start; white-space: normal; max-width: 100%; }
+  .growth-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .growth-steps li { padding: 9px 11px; gap: 8px; font-size: 12px; }
+  .growth-card,
+  .growth-citation,
+  .growth-goal-summary,
+  .growth-complete,
+  .growth-source-list article { padding: 15px; border-radius: 18px; }
+  .growth-bounds,
+  .growth-source-list { grid-template-columns: minmax(0, 1fr); }
+  .growth-card-heading,
+  .growth-goal-summary { align-items: flex-start; flex-direction: column; gap: 10px; }
+}
+
+@container desktop-content (max-width: 460px) {
   .growth-steps { grid-template-columns: minmax(0, 1fr); }
 }

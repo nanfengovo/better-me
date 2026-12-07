@@ -1792,42 +1792,42 @@ html[data-workspace-theme]:not([data-workspace-theme="atelier"]) .continuity-ass
   }
   .continuity-pillars { grid-template-columns: minmax(0, 1fr); gap: 12px; }
 
-  /* 44px touch targets across all interactive controls on mobile */
+  /* Balanced mobile/narrow button heights (44px touch targets live in @media (pointer: coarse) below) */
   .continuity-cta-primary,
   .continuity-cta-glass {
-    min-height: 44px;
+    min-height: 36px;
     height: auto;
-    padding: 8px 16px;
+    padding: 7px 14px;
   }
   .continuity-cta-icon {
-    width: 44px;
-    height: 44px;
-    min-height: 44px;
+    width: 36px;
+    height: 36px;
+    min-height: 36px;
     flex-shrink: 0;
   }
   .continuity-inbox-segments {
     min-width: 0;
     max-width: 100%;
-    min-height: 44px;
+    min-height: 36px;
   }
   .continuity-inbox-segments .bm-segmented-item {
-    min-height: 38px;
-    height: 38px;
+    min-height: 30px;
+    height: 30px;
     padding: 0 10px;
   }
   .continuity-inbox-jump,
   .continuity-inbox-more,
   .continuity-telemetry-foot {
-    min-height: 44px;
+    min-height: 34px;
     height: auto;
-    padding: 8px 14px;
+    padding: 6px 12px;
   }
   .continuity-empty-actions .bm-btn,
   .continuity-inbox-btns .bm-btn,
   .continuity-pillar-links button {
-    min-height: 44px;
+    min-height: 36px;
     height: auto;
-    padding: 8px 14px;
+    padding: 7px 13px;
     max-width: 100%;
     white-space: normal;
     line-height: 1.3;
@@ -1963,4 +1963,38 @@ html[data-reduce-motion="true"] .continuity-home .continuity-pillar-card::after,
 .os-desktop[data-reduced-motion="true"] .continuity-home .continuity-pillar-card::after {
   opacity: 0 !important;
   transition: none !important;
+}
+
+/* Container-aware adaptation when Agent Sidebar narrows the desktop window */
+@container desktop-content (max-width: 960px) {
+  .continuity-home { padding: 18px 18px 64px; gap: 16px; }
+  .continuity-hero { grid-template-columns: minmax(0, 1fr); }
+  .continuity-hero-gauge { justify-content: flex-start; width: fit-content; max-width: 100%; box-sizing: border-box; }
+  .continuity-gauge-stats { flex: 1 1 auto; min-width: 0; }
+  .continuity-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .continuity-cockpit-split { grid-template-columns: minmax(0, 1fr); }
+  .continuity-pillars { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@container desktop-content (max-width: 640px) {
+  .continuity-empty-readiness { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .continuity-home { padding: 14px 14px 44px; gap: 14px; }
+  .continuity-hero { padding: 16px 14px; gap: 14px; border-radius: 18px; }
+  .continuity-hero-gauge { width: 100%; box-sizing: border-box; padding: 12px; gap: 12px; }
+  .continuity-metrics { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .continuity-metric-card,
+  .continuity-inbox,
+  .continuity-credential-card,
+  .continuity-telemetry-panel,
+  .continuity-pillar-card { padding: 14px; border-radius: 18px; }
+  .continuity-credential-head,
+  .continuity-telemetry-head,
+  .continuity-pillar-top { flex-wrap: wrap; gap: 8px; }
+  .continuity-inbox-item { grid-template-columns: auto minmax(0, 1fr); padding: 12px; gap: 8px 10px; }
+  .continuity-inbox-btns { grid-column: 1 / -1; justify-content: flex-end; flex-wrap: wrap; padding-top: 2px; }
+  .continuity-hero-actions { gap: 7px; }
+  .continuity-cta-primary,
+  .continuity-cta-glass { height: 34px; min-height: 34px; padding: 0 13px; font-size: 12px; }
+  .continuity-cta-icon { width: 34px; height: 34px; min-height: 34px; }
+  .continuity-pillars { grid-template-columns: minmax(0, 1fr); gap: 10px; }
 }

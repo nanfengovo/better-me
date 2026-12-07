@@ -39,8 +39,12 @@ export function FirstRunGuide({ eligible, onPrepare, renderTrigger }: Props) {
     if (!eligible || attempted.current) return;
     const timer = window.setTimeout(() => {
       attempted.current = true;
+      try {
+        const params = new URLSearchParams(window.location.search);
+        if (params.has("recovery") || params.has("recoverySession")) return;
+      } catch { /* Ignore restricted URL environments. */ }
       try { if (!shouldShowGuide(window.localStorage)) return; } catch { /* A blocked preference must not break the workspace. */ }
-      if (document.querySelector("dialog[open]")) return;
+      if (document.querySelector("dialog[open], .recovery-screen")) return;
       // A late-loaded tour must not interrupt someone who has already started typing.
       if (document.activeElement?.matches("input, textarea, select, [contenteditable=true]")) return;
       previousFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;

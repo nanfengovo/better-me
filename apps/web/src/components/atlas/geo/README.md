@@ -2,7 +2,26 @@
 
 Read [NOTICE.md](NOTICE.md) for source, license and geographic scope. No runtime
 map service, API key, token, remote tile server, Python or build-tool download is
-needed to display these two committed GeoJSON files.
+needed to display these committed GeoJSON files.
+
+## Runtime provenance & zero unprompted remote fetch
+
+By default, `admin-boundary-service.ts` resolves boundaries strictly from local
+bundled GeoJSON assets (Natural Earth 1:110m world / 1:10m China provinces, public
+domain, plus the local bundled municipal/district GeoJSON snapshots) and never
+issues unprompted runtime requests to `geo.datav.aliyun.com` or other third-party
+endpoints. Any remote lookup requires an explicit caller-supplied
+`remoteBoundaryBaseUrl` override.
+
+### Open-source replacement path for legacy detail snapshots
+
+For clean open-source distribution without legacy DataV-derived detail snapshots,
+replace those snapshots with open-licensed datasets:
+- **Province & country outlines**: Natural Earth Vector (`public domain`, reproduced
+  via `build-assets.py` from pinned commit `ca96624a56bd078437bca8184e78163e5039ad19`).
+- **Sub-provincial city/district boundaries**: geoBoundaries (`CC BY 4.0`, WGS84)
+  or OpenStreetMap administrative relations (`ODbL`, WGS84) paired with GB/T 2260
+  administrative division codes in `config/geography/china-administrative/`.
 
 | Asset | Features | Polygon parts | Coordinates | Bytes | Local gzip estimate |
 | --- | ---: | ---: | ---: | ---: | ---: |

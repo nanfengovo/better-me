@@ -171,6 +171,8 @@ export type OpportunityHarvestClientPipelineOptions = {
   signal?: AbortSignal;
   onLiveResults?: (receipt: LiveBatchSearchReceipt, query: LiveHarvestQuery) => void;
   onLiveProgress?: (event: LiveBatchSearchStreamEvent, receipt: LiveBatchSearchReceipt, query: LiveHarvestQuery) => void;
+  /** Opt in to SSE streaming commits even when `onLiveProgress` is omitted. */
+  streamCommits?: boolean;
   onCardsCommitted?: (snapshot: AtlasDataset, stats: { totalAdded: number; totalUpdated: number }, jobIds: readonly string[]) => void;
   onSnapshotAvailable?: (snapshot: AtlasDataset) => void;
   /** Includes durable per-card conflicts even if a later platform is stopped. */
@@ -230,6 +232,7 @@ export class OpportunityHarvestChainedClientPipeline {
   private onSnapshotAvailableCallback?: (snapshot: AtlasDataset) => void;
   private onLiveResultsCallback?: OpportunityHarvestClientPipelineOptions["onLiveResults"];
   private onLiveProgressCallback?: OpportunityHarvestClientPipelineOptions["onLiveProgress"];
+  private streamCommits: boolean;
   private onImportFailuresCallback?: OpportunityHarvestClientPipelineOptions["onImportFailures"];
 
   constructor(options: OpportunityHarvestClientPipelineOptions) {
@@ -253,6 +256,7 @@ export class OpportunityHarvestChainedClientPipeline {
     this.onSnapshotAvailableCallback = options.onSnapshotAvailable;
     this.onLiveResultsCallback = options.onLiveResults;
     this.onLiveProgressCallback = options.onLiveProgress;
+    this.streamCommits = options.streamCommits === true;
     this.onImportFailuresCallback = options.onImportFailures;
     if (this.initialSnapshot) {
       this.currentSnapshot = this.initialSnapshot;
@@ -577,7 +581,7 @@ export class OpportunityHarvestChainedClientPipeline {
             maxPages: this.maxPages ?? (this.depth === "deep" ? 50 : this.depth === "standard" ? 20 : 5),
           },
           this.signal,
-          this.onLiveProgressCallback ? { onEvent: publishStreamProgress } : undefined,
+          this.onLiveProgressCallback || this.streamCommits ? { onEvent: publishStreamProgress } : undefined,
         );
         if (receipt.collectionSessionId === collectionSessionId) acknowledge();
         for (const result of receipt.results) {

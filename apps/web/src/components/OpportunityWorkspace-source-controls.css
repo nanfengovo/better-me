@@ -1,0 +1,536 @@
+/* ── 7. Public Career Source Panel & Follow-up Queues ── */
+@keyframes opportunity-disclosure-reveal {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -4px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+html[data-theme] .opportunity-workspace.opportunity-workspace .opportunity-source-panel,
+html .opportunity-workspace .opportunity-source-panel,
+.opportunity-source-panel {
+  --src-ctrl-h: 38px;
+  margin: 0 auto 18px;
+  border: 1px solid var(--bm-bento-border, var(--ui-border));
+  border-radius: var(--bm-radius-lg, 20px);
+  background: color-mix(in srgb, var(--ui-surface) 92%, var(--ui-canvas));
+  box-shadow: var(--bm-specular-rim), var(--bm-shadow-card);
+  padding: 0;
+  overflow: hidden;
+  color: var(--ui-text);
+  interpolate-size: allow-keywords;
+  transition: border-color 150ms ease, box-shadow 150ms ease;
+}
+
+html[data-theme="dark"] .opportunity-workspace.opportunity-workspace .opportunity-source-panel {
+  background: color-mix(in srgb, var(--ui-surface) 94%, var(--ui-canvas));
+  border-color: color-mix(in srgb, var(--ui-border-strong) 48%, var(--ui-border));
+}
+
+@media (hover: hover) and (pointer: fine) {
+  html[data-theme] .opportunity-workspace.opportunity-workspace .opportunity-source-panel:not([open]):hover,
+  .opportunity-source-panel:not([open]):hover {
+    border-color: color-mix(in srgb, var(--ui-accent) 32%, var(--bm-bento-border, var(--ui-border)));
+  }
+}
+
+html[data-theme] .opportunity-workspace.opportunity-workspace .application-queues,
+.application-queues {
+  margin: 0 auto 16px;
+  border: 1px solid var(--bm-bento-border);
+  border-radius: var(--bm-radius-lg, 20px);
+  background: var(--bm-bento-bg);
+  box-shadow: var(--bm-specular-rim), var(--bm-shadow-card);
+  padding: 14px 18px;
+  color: var(--ui-text);
+}
+
+html .opportunity-workspace .opportunity-source-panel::details-content {
+  block-size: 0;
+  opacity: 0;
+  overflow: clip;
+  transition:
+    block-size 240ms var(--bm-ease-drawer, cubic-bezier(0.32, 0.72, 0, 1)),
+    opacity 180ms ease,
+    content-visibility 240ms allow-discrete;
+}
+
+html .opportunity-workspace .opportunity-source-panel[open]::details-content {
+  block-size: auto;
+  opacity: 1;
+}
+
+html .opportunity-workspace .opportunity-source-panel[open] {
+  padding-bottom: 0;
+}
+
+html .opportunity-workspace .opportunity-source-panel[open] > :not(summary) {
+  margin: 0;
+  animation: opportunity-disclosure-reveal 220ms var(--bm-ease-drawer, cubic-bezier(0.32, 0.72, 0, 1)) both;
+}
+
+.opportunity-source-body {
+  padding: 14px 18px 16px;
+}
+
+html[data-theme] .opportunity-workspace.opportunity-workspace .opportunity-source-panel > summary,
+html .opportunity-workspace .opportunity-source-panel > summary,
+.opportunity-source-panel > summary {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  min-height: 52px;
+  padding: 11px 18px;
+  list-style: none;
+  cursor: pointer;
+  user-select: none;
+  background: transparent;
+  color: var(--ui-text);
+  font-size: 13.5px;
+  font-weight: 650;
+  transition: background-color 150ms ease;
+}
+
+html .opportunity-workspace .opportunity-source-panel > summary::-webkit-details-marker,
+.opportunity-source-panel > summary::-webkit-details-marker {
+  display: none;
+}
+
+html .opportunity-workspace .opportunity-source-panel > summary::before,
+.opportunity-source-panel > summary::before {
+  content: none !important;
+  display: none !important;
+}
+
+html .opportunity-workspace .opportunity-source-panel[open] > summary {
+  background: transparent;
+  border-bottom: 0;
+}
+
+html .opportunity-workspace .opportunity-source-panel[open] > summary::after,
+.opportunity-source-panel[open] > summary::after {
+  content: "";
+  position: absolute;
+  left: 18px;
+  right: 18px;
+  bottom: 0;
+  height: 1px;
+  background: color-mix(in srgb, var(--ui-border) 78%, transparent);
+  pointer-events: none;
+}
+
+html .opportunity-workspace .opportunity-source-panel > summary:hover {
+  background: transparent;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  html .opportunity-workspace .opportunity-source-panel > summary:hover {
+    background: color-mix(in srgb, var(--ui-hover) 46%, transparent);
+  }
+}
+
+.opportunity-source-heading {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  min-width: 0;
+}
+
+.opportunity-source-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  flex-shrink: 0;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--ui-accent) 12%, var(--ui-surface));
+  color: var(--ui-accent);
+  box-shadow:
+    var(--bm-highlight-top),
+    inset 0 0 0 1px color-mix(in srgb, var(--ui-accent) 22%, transparent);
+}
+
+.opportunity-source-title {
+  font-size: 13.5px;
+  font-weight: 660;
+  letter-spacing: -0.012em;
+  line-height: 1.3;
+  color: var(--ui-text);
+}
+
+.opportunity-source-providers {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.opportunity-source-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 21px;
+  padding: 0 8.5px;
+  border-radius: var(--bm-radius-pill, 9999px);
+  border: 1px solid color-mix(in srgb, var(--ui-border) 88%, transparent);
+  background: color-mix(in srgb, var(--ui-surface-raised) 82%, var(--ui-surface-soft));
+  color: var(--ui-text-secondary);
+  font-size: 11px;
+  font-weight: 560;
+  letter-spacing: 0.004em;
+  line-height: 1;
+}
+
+.opportunity-source-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+.opportunity-source-summary-note {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--ui-text-muted);
+}
+
+.opportunity-source-count-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 9px;
+  border-radius: var(--bm-radius-pill, 9999px);
+  background: color-mix(in srgb, var(--ui-accent) 12%, var(--ui-surface));
+  border: 1px solid color-mix(in srgb, var(--ui-accent) 26%, transparent);
+  color: var(--ui-accent);
+  font-size: 11px;
+  font-weight: 620;
+  font-variant-numeric: tabular-nums;
+}
+
+.opportunity-source-chevron {
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: var(--bm-radius-pill, 9999px);
+  border: 1px solid color-mix(in srgb, var(--ui-border) 80%, transparent);
+  background: color-mix(in srgb, var(--ui-surface-raised) 76%, transparent);
+  color: var(--ui-text-secondary);
+  transition:
+    transform 180ms var(--bm-ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
+    background-color 150ms ease,
+    border-color 150ms ease,
+    color 150ms ease;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .opportunity-source-panel > summary:hover .opportunity-source-chevron {
+    background: var(--ui-hover);
+    border-color: var(--ui-border-strong);
+    color: var(--ui-text);
+  }
+}
+
+.opportunity-source-panel[open] .opportunity-source-chevron {
+  transform: rotate(180deg);
+  color: var(--ui-accent);
+  border-color: color-mix(in srgb, var(--ui-accent) 28%, var(--ui-border));
+  background: color-mix(in srgb, var(--ui-accent) 10%, var(--ui-surface));
+}
+
+/* Unified 38px Control Deck */
+.opportunity-source-form {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.opportunity-source-segmented.bm-segmented {
+  --seg-pad: 3px;
+  --seg-gap: 2px;
+  height: var(--src-ctrl-h, 38px);
+  border-radius: var(--bm-radius-pill, 9999px);
+  border: 1px solid var(--ui-border);
+  background: var(--ui-surface-soft);
+  box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.05);
+}
+
+html[data-theme="dark"] .opportunity-source-segmented.bm-segmented {
+  background: color-mix(in srgb, var(--ui-input) 88%, #090d14);
+  border-color: var(--ui-border);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.28);
+}
+
+.opportunity-source-segmented .bm-segmented-item {
+  height: calc(var(--src-ctrl-h, 38px) - 8px);
+  padding: 0 14px;
+  font-size: 12.5px;
+  font-weight: 560;
+}
+
+.opportunity-source-segmented .bm-segmented-item[aria-pressed="true"] {
+  color: var(--ui-accent);
+  font-weight: 650;
+}
+
+html[data-theme="dark"] .opportunity-source-segmented .bm-segmented-item[aria-pressed="true"] {
+  color: #f8fafc;
+}
+
+.opportunity-source-field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 280px;
+  min-width: 220px;
+  height: var(--src-ctrl-h, 38px);
+  padding: 0 8px 0 13px;
+  border-radius: var(--bm-radius-pill, 9999px);
+  border: 1px solid var(--ui-border);
+  background: var(--ui-input);
+  box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.03);
+  transition: border-color 150ms ease, box-shadow 150ms ease, background-color 150ms ease;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .opportunity-source-field:hover:not(:focus-within) {
+    border-color: var(--ui-border-strong);
+  }
+}
+
+.opportunity-source-field:focus-within {
+  border-color: var(--ui-focus);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ui-focus) 15%, transparent);
+}
+
+.opportunity-source-field-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--ui-accent);
+}
+
+html[data-theme] .opportunity-workspace.opportunity-workspace .opportunity-source-field > input,
+html .opportunity-workspace .opportunity-source-field > input,
+.opportunity-source-field > input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  min-height: 0;
+  padding: 0;
+  border: 0 !important;
+  border-radius: 0;
+  background: transparent !important;
+  box-shadow: none !important;
+  outline: none !important;
+  color: var(--ui-text);
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 1.3;
+}
+
+.opportunity-source-field > input::placeholder {
+  color: var(--ui-text-muted);
+  opacity: 0.88;
+}
+
+.opportunity-source-field-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8.5px;
+  border-radius: var(--bm-radius-pill, 9999px);
+  background: color-mix(in srgb, var(--ui-surface-soft) 86%, transparent);
+  border: 1px solid color-mix(in srgb, var(--ui-border) 78%, transparent);
+  color: var(--ui-text-muted);
+  font-family: var(--bm-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 10.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
+  pointer-events: none;
+}
+
+.opportunity-source-clear {
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  flex-shrink: 0;
+  border: 0;
+  border-radius: var(--bm-radius-pill, 9999px);
+  background: color-mix(in srgb, var(--ui-text) 8%, transparent);
+  color: var(--ui-text-secondary);
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, transform 120ms ease-out;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .opportunity-source-clear:hover {
+    background: color-mix(in srgb, var(--ui-text) 15%, transparent);
+    color: var(--ui-text);
+  }
+}
+
+.opportunity-source-clear:active {
+  transform: scale(0.92);
+}
+
+/* Submit CTA Capsule */
+html[data-theme] .opportunity-workspace.opportunity-workspace .opportunity-source-submit,
+.opportunity-source-submit {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: var(--src-ctrl-h, 38px);
+  min-height: var(--src-ctrl-h, 38px);
+  padding: 0 18px;
+  flex-shrink: 0;
+  border-radius: var(--bm-radius-pill, 9999px);
+  border: 1px solid color-mix(in srgb, var(--ui-action) 30%, var(--ui-border));
+  background: color-mix(in srgb, var(--ui-action) 12%, var(--ui-surface));
+  color: var(--ui-accent);
+  box-shadow:
+    var(--bm-highlight-top),
+    0 1px 2px rgba(15, 23, 42, 0.05);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 630;
+  letter-spacing: -0.005em;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 150ms ease,
+    border-color 150ms ease,
+    color 150ms ease,
+    box-shadow 150ms ease,
+    transform 150ms var(--bm-ease-out, cubic-bezier(0.23, 1, 0.32, 1));
+}
+
+html[data-theme="dark"] .opportunity-workspace.opportunity-workspace .opportunity-source-submit {
+  background: color-mix(in srgb, var(--ui-action) 28%, var(--ui-surface-raised));
+  border-color: color-mix(in srgb, var(--ui-accent) 40%, var(--ui-border));
+  color: var(--ui-text);
+}
+
+html[data-theme] .opportunity-workspace.opportunity-workspace .opportunity-source-submit:disabled,
+.opportunity-source-submit:disabled {
+  background: color-mix(in srgb, var(--ui-surface-soft) 74%, var(--ui-surface));
+  border-color: var(--ui-border);
+  color: var(--ui-text-muted);
+  box-shadow: none;
+  cursor: not-allowed;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  html[data-theme] .opportunity-workspace.opportunity-workspace .opportunity-source-submit:hover:not(:disabled),
+  .opportunity-source-submit:hover:not(:disabled) {
+    background: var(--ui-action);
+    border-color: var(--ui-action);
+    color: var(--ui-on-action, #ffffff);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.28),
+      0 6px 16px -4px color-mix(in srgb, var(--ui-action) 38%, transparent);
+    transform: translate3d(0, -1px, 0);
+  }
+}
+
+html[data-theme] .opportunity-workspace.opportunity-workspace .opportunity-source-submit:active:not(:disabled),
+.opportunity-source-submit:active:not(:disabled) {
+  transform: scale(0.97);
+  transition-duration: var(--bm-dur-press, 90ms);
+}
+
+html[data-theme] .opportunity-workspace.opportunity-workspace .opportunity-source-hint,
+.opportunity-source-hint {
+  margin: 9px 4px 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--ui-text-muted);
+}
+
+/* Alert & Status Callouts */
+.opportunity-source-alert {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  margin-top: 12px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--ui-border);
+  background: var(--ui-surface-raised);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.opportunity-source-alert[data-tone="error"] {
+  background: var(--ui-warning-soft);
+  border-color: var(--ui-warning-border);
+  color: var(--ui-warning);
+}
+
+.opportunity-source-alert[data-tone="success"] {
+  background: color-mix(in srgb, var(--bm-emerald, #10b981) 11%, var(--ui-surface));
+  border-color: color-mix(in srgb, var(--bm-emerald, #10b981) 30%, var(--ui-border));
+  color: var(--ui-text);
+}
+
+.opportunity-source-alert[data-tone="success"] .opportunity-source-alert-icon {
+  color: var(--bm-emerald, #10b981);
+}
+
+.opportunity-source-alert-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 240px;
+}
+
+.opportunity-source-alert-icon {
+  flex-shrink: 0;
+}
+
+.opportunity-source-alert-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 12px;
+  border-radius: var(--bm-radius-pill, 9999px);
+  border: 1px solid color-mix(in srgb, currentColor 28%, var(--ui-border));
+  background: color-mix(in srgb, var(--ui-surface) 84%, transparent);
+  color: inherit;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, transform 120ms ease-out;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .opportunity-source-alert-btn:hover {
+    background: var(--ui-surface);
+    border-color: currentColor;
+  }
+}
+
+.opportunity-source-alert-btn:active {
+  transform: scale(0.97);
+}

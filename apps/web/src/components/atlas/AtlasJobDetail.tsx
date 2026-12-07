@@ -12,6 +12,7 @@ import {
 } from "@better-me/opportunities";
 import { useUiPreferences, type UiTranslator } from "../../lib/ui-preferences";
 import { AtlasListingBadges } from "./JobSourceBadges";
+import { safeUrlHostname } from "./safe-url";
 import type { AtlasListingPresentation } from "./presentation";
 import { validMapFocus } from "./map-focus";
 import { analyzeAiJobRelevance } from "./ai-job-relevance";
@@ -284,7 +285,7 @@ export function AtlasJobDetail({ item, data, demo, originalCurrency, presentatio
         {rawPay.length > 0 && <div className="atlas-job-detail-raw-pay">{rawPay.map((raw, index) => <p key={`${index}:${raw}`}>{raw}</p>)}</div>}
         {item.salarySelection === "ambiguous" && <p className="atlas-job-detail-caption">{t("多地或多种薪资披露，当前没有单一可比较金额。", "Multiple pay disclosures have no single comparable amount.")}</p>}
         {item.salary?.fx && <p className="atlas-job-detail-caption">{t("汇率", "Exchange rate")}：{item.salary.fx.provider} / {item.salary.fx.date}</p>}
-        {!demo && primary?.url ? <a className="atlas-job-detail-original" href={primary.url} target="_blank" rel="noopener noreferrer">{t("打开岗位原文", "Open original job posting")}<ArrowUpRight size={17} /><small>{primary.label} · {new URL(primary.url).hostname}</small></a>
+        {!demo && primary?.url ? <a className="atlas-job-detail-original" href={primary.url} target="_blank" rel="noopener noreferrer">{t("打开岗位原文", "Open original job posting")}<ArrowUpRight size={17} /><small>{primary.label} · {safeUrlHostname(primary.url, primary.url)}</small></a>
           : <p className="atlas-job-detail-source-missing">{demo ? t("演示内容没有真实招聘原文。", "Synthetic demo has no real job posting.") : t("当前来源尚未提供可核对的岗位原文链接。", "No verifiable original job link is available.")}</p>}
         <div className="atlas-job-detail-sources"><AtlasListingBadges presentations={sources} link={!demo} /></div>
       </section>

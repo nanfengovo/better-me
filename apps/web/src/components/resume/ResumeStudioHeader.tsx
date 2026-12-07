@@ -345,10 +345,12 @@ export function ResumeStudioHeader(props: ResumeStudioHeaderProps) {
           size="sm"
           className="studio-focus-button"
           aria-pressed={focused}
+          aria-label={focused ? t("退出专注", "Exit focus") : t("专注", "Focus")}
+          title={focused ? t("退出专注", "Exit focus") : t("专注", "Focus")}
           onClick={() => setFocused(value => !value)}
         >
           <Maximize2 size={13} />
-          {focused ? t("退出专注", "Exit focus") : t("专注", "Focus")}
+          <span className="studio-focus-label">{focused ? t("退出专注", "Exit focus") : t("专注", "Focus")}</span>
         </Button>
 
         {!autoSaveSettings.enabled && (

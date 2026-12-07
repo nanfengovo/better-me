@@ -71,6 +71,13 @@
     box-shadow: none !important;
   }
 
+  html body .os-desktop[data-stage-rail="true"]:not([data-focused="true"]) .os-business-window,
+  html body .os-desktop[data-stage-rail="true"]:not([data-focused="true"]) .os-business-window.is-maximized {
+    top: 56px !important;
+    height: calc(100% - 128px - env(safe-area-inset-bottom, 0px)) !important;
+    max-height: calc(100% - 128px - env(safe-area-inset-bottom, 0px)) !important;
+  }
+
   /* Hide desktop snap/opacity popovers on phone; keep close button ONLY on Settings & MicroApp modals */
   .os-desktop .os-window-toolbar .os-toolbar-control-wrap,
   .os-desktop .os-business-window:not([data-layout-key^="microapp-"]) > .os-window-toolbar > .os-traffic {
@@ -121,7 +128,7 @@
    * `.os-dock-system .os-dock` (0,3,2). Slot size scales with the viewport so all
    * 8 apps + Settings + Agent fit on 360–440px phones without horizontal clipping. */
   html body .os-desktop .os-dock-system .os-dock {
-    --m-dock-slot: clamp(28px, calc((100vw - 104px) / 10), 36px);
+    --m-dock-slot: clamp(29px, calc((100vw - 102px) / 10), 36px);
     pointer-events: auto;
     left: 50% !important;
     right: auto !important;
@@ -141,8 +148,8 @@
     -webkit-overflow-scrolling: touch;
     scrollbar-width: none;
     gap: 4px !important;
-    padding: 6px 7px !important;
-    border-radius: 20px !important;
+    padding: 6px 8px 8px !important;
+    border-radius: 21px !important;
   }
 
   html body .os-desktop .os-dock-system .os-dock::-webkit-scrollbar {
@@ -156,20 +163,20 @@
   html body .os-desktop .os-dock-system .os-dock > button {
     flex: 0 0 auto !important;
     width: var(--m-dock-slot) !important;
-    height: calc(var(--m-dock-slot) + 6px) !important;
+    height: calc(var(--m-dock-slot) + 4px) !important;
     min-width: var(--m-dock-slot) !important;
     margin: 0 !important;
     padding: 0 !important;
   }
 
   html body .os-desktop .os-dock-system .os-dock > button[data-dock-app="settings"] {
-    margin-left: 3px !important;
+    margin-left: 4px !important;
   }
 
   html body .os-desktop .os-dock-system .os-dock > button[data-dock-app="settings"]:before {
     left: -4px !important;
     height: 60% !important;
-    top: 20% !important;
+    top: 18% !important;
   }
 
   html body .os-desktop .os-dock-system .os-app-icon {
@@ -179,16 +186,26 @@
   }
 
   html body .os-desktop .os-dock-system .os-running-dot {
-    bottom: -1px !important;
+    bottom: -2px !important;
     left: 50% !important;
+    width: 4px !important;
+    height: 4px !important;
     transform: translateX(-50%) !important;
   }
 
   html body .os-desktop .os-dock-system .os-dock-companion {
     display: inline-flex !important;
     flex: 0 0 auto !important;
+    align-items: flex-start !important;
+    height: calc(var(--m-dock-slot) + 4px) !important;
+    gap: 4px !important;
     margin-left: 2px !important;
     padding: 0 !important;
+  }
+
+  html body .os-desktop .os-dock-system .os-dock-companion-sep {
+    height: calc(var(--m-dock-slot) - 10px) !important;
+    margin-top: 4px !important;
   }
 
   html body .os-desktop .os-dock-system .os-dock-companion-copy,
@@ -197,13 +214,20 @@
   }
 
   html body .os-desktop .os-dock-system .os-dock-companion-pill {
-    padding: 0 !important;
-    width: var(--m-dock-slot) !important;
-    height: var(--m-dock-slot) !important;
-    min-width: var(--m-dock-slot) !important;
-    min-height: var(--m-dock-slot) !important;
+    padding: 2px !important;
+    width: calc(var(--m-dock-slot) - 2px) !important;
+    height: calc(var(--m-dock-slot) - 2px) !important;
+    min-width: calc(var(--m-dock-slot) - 2px) !important;
+    min-height: calc(var(--m-dock-slot) - 2px) !important;
     justify-content: center !important;
     border-radius: 24% !important;
+  }
+
+  html body .os-desktop .os-dock-system .os-dock-companion-avatar {
+    width: 100% !important;
+    height: 100% !important;
+    border-radius: 20% !important;
+    border: 0 !important;
   }
 
   /* Hide floating desktop 3D pet on narrow phones so it never blocks primary CTAs or Dock */
@@ -386,8 +410,8 @@
 
   .atlas-map-card,
   .atlas-scene {
-    max-height: min(52dvh, 420px) !important;
-    min-height: 300px !important;
+    max-height: min(46dvh, 368px) !important;
+    min-height: 256px !important;
   }
 
   /* Scroll clearance so bottom CTAs & cards never sit obscured behind floating Dock */
@@ -476,7 +500,7 @@
     backdrop-filter: none !important;
   }
 
-  html body .os-desktop .resume-workspace-body .studio-main[data-workspace-layout="single"] :is(.studio-editor-pane, .studio-panel-slot, .fact-editor) {
+  html body .os-desktop .resume-workspace-body .studio-main[data-workspace-layout="single"] :is(.studio-editor-pane, .studio-panel-slot, .fact-editor, .resume-design-panel) {
     height: auto !important;
     max-height: none !important;
     min-height: 0 !important;

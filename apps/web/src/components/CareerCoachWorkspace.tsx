@@ -434,7 +434,7 @@ function CareerCoachSession({ workspaceKey, embedded = false, onOpenResume, mode
   };
   const exportState = () => {
     const url = URL.createObjectURL(new Blob([JSON.stringify(stateRef.current, null, 2)], { type: "application/json" }));
-    const link = document.createElement("a"); link.href = url; link.download = `better-me-career-${new Date().toISOString().slice(0, 10)}.json`; link.click(); URL.revokeObjectURL(url);
+    const link = document.createElement("a"); link.href = url; link.download = `better-me-career-${new Date().toISOString().slice(0, 10)}.json`; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
     setNotice("已发起 JSON 备份下载。备份可能包含个人信息，请妥善保管。");
   };
   const reset = async () => {

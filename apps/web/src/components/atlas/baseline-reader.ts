@@ -1,7 +1,17 @@
-import { validateAtlasDatasetReferences, type AtlasDataset } from "@better-me/opportunities";
-import { BaselineResponseSchema, BASELINE_MAX_ENTITIES, BASELINE_MAX_ROW_BYTES, type BaselineProgress, type BaselinePage } from "../../../../job-service/src/dataset-baseline-contract";
-import { DATASET_TABLES, datasetEntityId, sameDatasetCursor, type DatasetCursor } from "../../../../job-service/src/dataset-sync-contract";
-import { DATASET_ENTITY_LIMITS } from "../../../../job-service/src/dataset-tables";
+import {
+  BaselineResponseSchema,
+  BASELINE_MAX_ENTITIES,
+  BASELINE_MAX_ROW_BYTES,
+  DATASET_ENTITY_LIMITS,
+  DATASET_TABLES,
+  datasetEntityId,
+  sameDatasetCursor,
+  validateAtlasDatasetReferences,
+  type AtlasDataset,
+  type BaselinePage,
+  type BaselineProgress,
+  type DatasetCursor,
+} from "@better-me/opportunities";
 import { readAtlasEnvelope, atlasConnection, type SnapshotOptions } from "./snapshot-transport";
 import { AtlasClientError } from "./client-error";
 

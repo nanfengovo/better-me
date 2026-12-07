@@ -39,6 +39,13 @@
   "nonCommercialTemplateIds": [
     "jsonresume-rickosborne"
   ],
+  "defaultOpenSourceListing": {
+    "includeNonCommercialTemplates": false,
+    "openSourceTemplateCount": 118,
+    "excludedByDefault": [
+      "jsonresume-rickosborne"
+    ]
+  },
   "templates": [
     {
       "id": "zh-classic",
@@ -2290,6 +2297,8 @@
         "noticeFile": "templates/licenses/jsonresume-rickosborne/NOTICE.md",
         "classification": "source-available-noncommercial",
         "nonCommercial": true,
+        "optInFlag": "includeNonCommercialTemplates",
+        "defaultListingIncluded": false,
         "attribution": {
           "text": "Rick Osborne · jsonresume-theme-rickosborne · modified BetterMe adaptation",
           "url": "https://github.com/rickosborne/jsonresume-theme-rickosborne",

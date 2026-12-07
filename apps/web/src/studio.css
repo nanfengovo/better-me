@@ -160,6 +160,12 @@
 .format-divider { width:1px; height:12px; background:#e1e6d7; margin:0 4px; }
 .format-selection-hint { font-size:9px; color:#a5af99; margin-left:auto; padding-right:4px; }
 .studio-loading,.recovery-screen { display:flex; align-items:center; justify-content:center; min-height:100dvh; gap:15px; color:#638259; font-size:13px; }
+.secondary-workspace .studio-loading, .os-window-content .studio-loading, .cs-advisor-slot .studio-loading, .cs-growth-slot .studio-loading, .cs-studio-slot .studio-loading { flex:1 1 auto; width:100%; height:100%; min-height:0; box-sizing:border-box; }
+@media screen and (min-width:641px) and (max-width:940px) {
+  .os-desktop:not([data-page="resume"]) .studio-app.compact-chrome,
+  .os-desktop:not([data-page="resume"]) .studio-workspace { height:100%; min-height:0; overflow:hidden; }
+  .os-desktop:not([data-page="resume"]) .secondary-workspace { flex:1 1 auto; height:auto; min-height:0; overflow:hidden; }
+}
 .recovery-card { max-width:650px; padding:35px; border:1px solid #dfe6d7; background:white; border-radius:20px; box-shadow:0 5px 20px #31452a08; }
 .recovery-card h1 { font-size:25px; margin:15px 0; color:#34513b; }
 .recovery-card p { font-size:12px; line-height:1.8; margin:12px 0 20px; }

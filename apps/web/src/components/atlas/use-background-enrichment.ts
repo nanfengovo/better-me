@@ -132,8 +132,10 @@ export function useBackgroundEnrichment(input: BackgroundEnrichmentInput): Backg
       if (statusError) return Math.min(30_000, 3_000 * 2 ** Math.min(failedPolls - 1, 4));
       if (status && status.pending + status.running > 0) { idleRounds = 0; return 1_500; }
       const idleDelay = Math.min(30_000, 5_000 * 2 ** Math.min(idleRounds++, 3));
-      const retryAt = status?.nextRetryAt ? Date.parse(status.nextRetryAt) - Date.now() : Infinity;
-      return Math.min(idleDelay, Math.max(1_500, retryAt));
+      const parsedRetryMs = status?.nextRetryAt ? Date.parse(status.nextRetryAt) : Number.NaN;
+      const retryAt = Number.isFinite(parsedRetryMs) ? parsedRetryMs - Date.now() : Number.POSITIVE_INFINITY;
+      const candidateDelay = Math.min(idleDelay, Math.max(1_500, retryAt));
+      return Number.isFinite(candidateDelay) && candidateDelay >= 1_500 ? candidateDelay : idleDelay;
     }
 
     async function poll() {

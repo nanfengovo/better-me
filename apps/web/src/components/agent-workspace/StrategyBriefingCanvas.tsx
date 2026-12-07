@@ -1,3 +1,4 @@
+import { useMemo } from "react";
 import {
   Calendar,
   Check,
@@ -33,6 +34,7 @@ export interface StrategyBriefingData {
   pathMatrix?: StrategyPathTier[];
   resumeRefactor?: StrategyResumeRefactorItem[];
   phases?: StrategyPhaseItem[];
+  suggestedSearchQuery?: string;
 }
 
 export function formatStrategyBriefingMarkdown(data: StrategyBriefingData): string {
@@ -79,7 +81,7 @@ export function formatStrategyBriefingMarkdown(data: StrategyBriefingData): stri
   }
 
   if (data.resumeRefactor?.length) {
-    lines.push("## 简历去现场化重构对照表", "");
+    lines.push("## 简历重构对照表", "");
     lines.push("| 简历模块 | 当前问题信号 | 重构改写动作 |");
     lines.push("| :--- | :--- | :--- |");
     for (const row of data.resumeRefactor) {
@@ -125,7 +127,12 @@ export function StrategyBriefingCanvas({
   onSendFollowUp,
   chatBusy = false,
 }: StrategyBriefingCanvasProps) {
-  const fullMarkdown = formatStrategyBriefingMarkdown(briefing);
+  const fullMarkdown = useMemo(() => formatStrategyBriefingMarkdown(briefing), [briefing]);
+  const derivedSearchQuery = useMemo(() => {
+    const explicit = briefing.suggestedSearchQuery?.trim();
+    if (explicit) return explicit;
+    return undefined;
+  }, [briefing.suggestedSearchQuery]);
 
   const handleDownloadMarkdown = () => {
     const blob = new Blob([fullMarkdown], { type: "text/markdown;charset=utf-8" });
@@ -263,7 +270,7 @@ export function StrategyBriefingCanvas({
             {onOpenJobSearch && (
               <button
                 type="button"
-                onClick={() => onOpenJobSearch("上海 外企 不出差 全栈 .NET React Vue")}
+                onClick={() => onOpenJobSearch(derivedSearchQuery)}
                 className={`agent-btn-press inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-[11px] font-semibold transition cursor-pointer ${
                   isDark
                     ? "border-emerald-400/35 bg-[var(--ui-surface,#27282f)] text-emerald-200 hover:border-emerald-400"
@@ -271,7 +278,7 @@ export function StrategyBriefingCanvas({
                 }`}
               >
                 <Search size={12} />
-                <span>{t("去求职地图筛上海外企岗", "Filter foreign roles in Atlas")}</span>
+                <span>{t("去求职地图筛选目标岗位", "Explore matching roles in Atlas")}</span>
               </button>
             )}
             {onNavigateToResume && (
@@ -285,7 +292,7 @@ export function StrategyBriefingCanvas({
                 }`}
               >
                 <FileEdit size={12} />
-                <span>{t("打开简历工坊改 2 页英文版", "Open Resume Studio")}</span>
+                <span>{t("打开简历工坊同步修改", "Open Resume Studio")}</span>
               </button>
             )}
             {onSendFollowUp && (
@@ -295,8 +302,8 @@ export function StrategyBriefingCanvas({
                 onClick={() =>
                   onSendFollowUp(
                     t(
-                      "请按这套方案，直接写出我的 4 段外企面试必背英文逐字稿（含 2 分钟自我介绍、核心架构项目、离职口径与英文反问）。",
-                      "Write the 4 ready-to-memorize English interview scripts based on this strategy.",
+                      "请按这套方案，直接写出我的 4 段核心面试中英双语逐字稿（含 2 分钟自我介绍、核心架构项目、求职动机与反问清单）。",
+                      "Write 4 ready-to-practice bilingual interview scripts based on this strategy.",
                     ),
                   )
                 }
@@ -307,7 +314,7 @@ export function StrategyBriefingCanvas({
                 }`}
               >
                 <Mic size={12} />
-                <span>{t("生成 4 段英文面试逐字稿", "Draft 4 English scripts")}</span>
+                <span>{t("生成 4 段面试逐字稿", "Draft 4 interview scripts")}</span>
               </button>
             )}
           </section>
@@ -403,7 +410,7 @@ export function StrategyBriefingCanvas({
           <section className="space-y-2.5">
             <h3 className={`flex items-center gap-1.5 text-sm font-bold ${isDark ? "text-white" : "text-slate-900"}`}>
               <Layers size={15} className="text-blue-500 shrink-0" />
-              <span>{t("目标外企分层与破局打法", "Target Employer Tier Matrix")}</span>
+              <span>{t("目标路径分层与推进策略", "Target Employer Tier Matrix")}</span>
             </h3>
             <div className={`overflow-x-auto rounded-2xl border ${isDark ? "border-[var(--ui-border,#484b58)]" : "border-slate-200"}`}>
               <table className="w-full border-collapse text-left text-xs">
@@ -437,7 +444,7 @@ export function StrategyBriefingCanvas({
           <section className="space-y-2.5">
             <h3 className={`flex items-center gap-1.5 text-sm font-bold ${isDark ? "text-white" : "text-slate-900"}`}>
               <FileEdit size={15} className="text-teal-500 shrink-0" />
-              <span>{t("简历模块“去现场化”重构对照表", "Resume Refactor Matrix")}</span>
+              <span>{t("简历模块重构对照表", "Resume Refactor Matrix")}</span>
             </h3>
             <div className={`overflow-x-auto rounded-2xl border ${isDark ? "border-[var(--ui-border,#484b58)]" : "border-slate-200"}`}>
               <table className="w-full border-collapse text-left text-xs">

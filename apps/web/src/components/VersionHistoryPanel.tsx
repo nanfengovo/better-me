@@ -1,7 +1,7 @@
 /** @jsxRuntime automatic */
 import { useUiPreferences } from "../lib/ui-preferences";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { projectResume } from "@better-me/core";
+import { projectResume, resolveResumeFactBase } from "@better-me/core";
 import {
   HISTORY_LIMIT,
   describeDocumentChanges,
@@ -96,8 +96,8 @@ export function VersionHistoryPanel({ history, currentDocument, persistenceStatu
   const fieldChanges = useMemo(() => selected ? getDocumentFieldChanges(currentDocument, selected.document) : [], [currentDocument, selected]);
   const preview = useMemo(() => {
     if (!selected) return null;
-    const view = selected.document.resumeViews.find((item) => item.id === selected.document.activeResumeId);
-    return view ? projectResume(selected.document.factBase, view) : null;
+    const view = selected.document.resumeViews.find((item) => item.id === selected.document.activeResumeId) ?? selected.document.resumeViews[0];
+    return view ? projectResume(resolveResumeFactBase(selected.document.factBase, view), view) : null;
   }, [selected]);
 
   function beginOperation(): boolean {

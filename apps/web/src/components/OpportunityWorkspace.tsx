@@ -104,11 +104,13 @@ const VirtualizedOpportunityList = memo(function VirtualizedOpportunityList({
       const listWidth = listEl.clientWidth || scroller.clientWidth || 640;
       const cols = compact ? 1 : Math.max(1, Math.floor((listWidth + 14) / 310));
       colsRef.current = cols;
-      const sampleCard = listEl.querySelector<HTMLElement>(".opportunity-card-3d, [data-opportunity-card]");
+      const sampleCard = listEl.querySelector<HTMLElement>(
+        ".opportunity-3d-card, .opportunity-card-3d, [data-opportunity-card]",
+      );
       if (sampleCard && sampleCard.offsetHeight > 48) {
         rowStrideRef.current = sampleCard.offsetHeight + 14;
       } else {
-        rowStrideRef.current = compact ? 96 : 248;
+        rowStrideRef.current = compact ? 96 : 294;
       }
 
       const stride = rowStrideRef.current;

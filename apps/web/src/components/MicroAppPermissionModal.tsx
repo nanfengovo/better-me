@@ -46,6 +46,7 @@ export function MicroAppPermissionModal({
   if (!isOpen || !artifact) return null;
 
   const isDark = theme === "dark";
+  const isOfflineTemplate = artifact.verification.verificationMode === "offline_template";
   const canRun = presetCanRun(artifact);
   const checks = artifact.verification.checks;
 
@@ -130,19 +131,29 @@ export function MicroAppPermissionModal({
           {/* Security Digest Banner */}
           <div
             className={`p-3.5 rounded-xl border flex items-center justify-between gap-2 flex-wrap font-mono text-xs ${
-              isDark
-                ? "bg-emerald-950/20 border-emerald-500/30 text-emerald-300"
-                : "bg-emerald-50 border-emerald-200 text-emerald-800"
+              isOfflineTemplate
+                ? isDark
+                  ? "bg-amber-950/30 border-amber-500/30 text-amber-300"
+                  : "bg-amber-50 border-amber-200 text-amber-800"
+                : isDark
+                  ? "bg-emerald-950/20 border-emerald-500/30 text-emerald-300"
+                  : "bg-emerald-50 border-emerald-200 text-emerald-800"
             }`}
           >
             <div className="flex items-center gap-2 min-w-0">
-              <ShieldCheck className="w-4 h-4 text-emerald-500 shrink-0" />
+              {isOfflineTemplate ? (
+                <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0" />
+              ) : (
+                <ShieldCheck className="w-4 h-4 text-emerald-500 shrink-0" />
+              )}
               <span className="truncate">
                 SHA-256: <b>{artifact.codeHash}</b>
               </span>
             </div>
-            <span className="text-[10px] px-2 py-0.5 rounded bg-emerald-500/20 font-bold shrink-0">
-              {t("构建摘要，非发布签名", "Build digest, not a signature")}
+            <span className={`text-[10px] px-2 py-0.5 rounded font-bold shrink-0 ${isOfflineTemplate ? "bg-amber-500/20" : "bg-emerald-500/20"}`}>
+              {isOfflineTemplate
+                ? t("离线模板（未通过宿主构建检查）", "Offline template (unverified)")
+                : t("构建摘要，非发布签名", "Build digest, not a signature")}
             </span>
           </div>
 
@@ -309,6 +320,7 @@ export function MicroAppPermissionModal({
           <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
             <button
               type="button"
+              data-action="run-once"
               disabled={!canRun}
               onClick={() => {
                 if (canRun) onApprove(artifact, false, selectedIds);
@@ -319,10 +331,11 @@ export function MicroAppPermissionModal({
                   : "border-slate-300 text-slate-700 hover:bg-white"
               }`}
             >
-              {t("仅单次运行", "Run Once Only")}
+              {t("仅单次运行", "Run Once")}
             </button>
             <button
               type="button"
+              data-action="install-pin"
               disabled={!canRun}
               onClick={() => {
                 if (canRun) onApprove(artifact, true, selectedIds);
@@ -330,7 +343,7 @@ export function MicroAppPermissionModal({
               className="min-h-[42px] sm:min-h-0 px-5 py-2 rounded-xl text-xs font-bold bg-gradient-to-r from-emerald-500 to-cyan-500 text-slate-950 hover:brightness-110 shadow-lg flex items-center justify-center gap-1.5 transition-transform duration-150 active:scale-[0.97]"
             >
               <Pin size={13} />
-              <span>{t("批准并固定到 Dock", "Approve & Pin to Dock")}</span>
+              <span>{t("批准并固定到 Dock", "Install / Pin to Dock")}</span>
             </button>
           </div>
         </div>

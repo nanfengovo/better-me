@@ -68,7 +68,12 @@ export function parseDevJobIndexBootstrap(value: unknown): DevJobIndexBootstrap 
   if (keys.length !== 2 || typeof record.endpoint !== "string" || typeof record.token !== "string") return undefined;
   const session = parseAtlasConnectionSession({ schemaVersion: 1, dataMode: "live", endpoint: record.endpoint, token: record.token });
   if (!session || session.dataMode !== "live") return undefined;
-  const origin = new URL(session.endpoint).origin;
+  let origin: string;
+  try {
+    origin = new URL(session.endpoint).origin;
+  } catch {
+    return undefined;
+  }
   const allowedOrigin = isLoopbackHttpOrigin(origin)
     || [DEFAULT_ATLAS_ENDPOINT, readRuntimeConnection()?.origin, atlasPreviewOrigin()].includes(origin);
   if (!allowedOrigin) return undefined;

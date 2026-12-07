@@ -104,7 +104,7 @@
   html[data-theme="dark"] ::-webkit-scrollbar-thumb { background:var(--ui-border-strong); }
   html[data-theme="dark"] ::-webkit-scrollbar-thumb:hover { background:var(--ui-text-muted); }
   /* The tour paints its own SVG shade with a clear spotlight cutout; Liquid Glass shell popovers own their refractive surfaces. */
-  html[data-theme="dark"] :is(dialog,[role="dialog"]):not(.first-run-guide):not(.os-control-center):not(.bm-cmd-dialog):not(.os-window-opacity-popover):not(.star-hud) { color:var(--ui-text); background:var(--ui-surface); border-color:var(--ui-border); box-shadow:var(--ui-shadow); }
+  html[data-theme="dark"] :is(dialog,[role="dialog"]):not(.first-run-guide):not(.os-control-center):not(.bm-cmd-dialog):not(.os-window-opacity-popover):not(.star-hud):not(.bm-model-picker-popover) { color:var(--ui-text); background:var(--ui-surface); border-color:var(--ui-border); box-shadow:var(--ui-shadow); }
   html[data-theme="dark"] dialog:not(.first-run-guide)::backdrop { background:#040812b8; }
 
   /* Original workbench surfaces and text. These class names never occur in paper. */
@@ -714,7 +714,8 @@ html[data-theme] .opportunity-workspace .opportunity-3d-card:focus-within .oppor
 @media(max-width:620px) { .opportunity-workspace.opportunity-workspace { padding:18px 12px 30px; }.opportunity-workspace .opportunity-heading { padding:20px 17px; }.opportunity-workspace .opportunity-heading::before { left:17px; width:44px; box-shadow:48px 0 0 var(--op-red),96px 0 0 var(--op-yellow),144px 0 0 var(--op-green); }.opportunity-workspace .opportunity-heading h1 { font-size:20px; }.opportunity-workspace .opportunity-heading>div:first-child { min-width:0; }.opportunity-workspace .opportunity-actions { width:100%; }.opportunity-workspace .opportunity-actions .studio-button { flex:1 1 42%; }.opportunity-workspace .opportunity-stats>div { min-height:118px; padding:16px; } }
 .ai-config-modal button:disabled { cursor:not-allowed; }
 .ai-config-modal button[aria-busy=true] { cursor:wait; }
-@media(max-width:600px) { .ai-config-modal > div:first-child { padding:18px; }.ai-config-modal .ai-config-scroll { padding:0 8px 28px; }.ai-config-modal .ai-config-body { gap:20px; }.ai-config-modal .ai-config-footer { padding:14px 18px max(16px,env(safe-area-inset-bottom)); }.ai-config-modal .ai-config-footer button { flex:1; min-height:44px; }.ai-config-modal button { min-height:44px; } }
+@media(max-width:600px) { .ai-config-modal > div:first-child { padding:18px; }.ai-config-modal .ai-config-scroll { padding:0 8px 28px; }.ai-config-modal .ai-config-body { gap:20px; }.ai-config-modal .ai-config-footer { padding:14px 18px max(16px,env(safe-area-inset-bottom)); }.ai-config-modal .ai-config-footer button { flex:1; min-height:38px; }.ai-config-modal button:not(.ai-config-mode-pill):not(.ai-config-key-toggle):not([aria-label="关闭"]):not([aria-label="Close"]) { min-height:36px; } }
+@media(max-width:600px) and (pointer:coarse) { .ai-config-modal .ai-config-footer button { min-height:44px; } }
 @media (max-width:600px) {
   .ai-config-modal .ai-config-connection-card { padding-inline:14px; }
   html[data-theme] .ai-config-modal .ai-config-connection-card :is(.ai-config-connection-control,.ai-config-select-wrap),

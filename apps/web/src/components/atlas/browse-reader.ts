@@ -1,17 +1,18 @@
 import {
+  AtlasJobEvidenceSchema,
+  BROWSE_PROTOCOL,
+  BrowsePenetrationResultSchema,
+  BrowseQueryResultSchema,
+  BrowseResponseSchema,
+  DATASET_SYNC_PROTOCOL,
+  DATASET_TABLES,
+  applyDatasetTableDelta,
   validateAtlasDatasetReferences,
   type AtlasDataset,
+  type DatasetDelta,
   type JobQueryInput,
   type QueryOptions,
 } from "@better-me/opportunities";
-import {
-  BROWSE_PROTOCOL,
-  BrowseResponseSchema,
-  BrowseQueryResultSchema,
-  BrowsePenetrationResultSchema,
-  AtlasJobEvidenceSchema,
-} from "../../../../job-service/src/browse-contract";
-import { DATASET_TABLES, applyDatasetTableDelta, DATASET_SYNC_PROTOCOL, type DatasetDelta } from "../../../../job-service/src/dataset-sync-contract";
 import { readAtlasEnvelope, type SnapshotOptions } from "./snapshot-transport";
 import { AtlasClientError } from "./client-error";
 import {
@@ -21,6 +22,7 @@ import {
 } from "./browse-idb-cache";
 import type { AtlasPageOptions } from "./client";
 import type { SyncedSnapshot } from "./snapshot-sync";
+import { currentPrincipal } from "../../lib/identity";
 
 const invalid = () => new AtlasClientError("invalid-response", "岗位浏览投影或版本不一致，请重新读取索引；已入库数据不受影响。");
 export type AtlasBrowseBinding = { endpoint: string; token: string; id: string };
@@ -75,18 +77,19 @@ export function createAtlasBrowseReader(readerOptions: CreateAtlasBrowseReaderOp
   const jobIdsCache = new WeakMap<AtlasDataset, ReadonlySet<string>>();
   const pendingCacheWrites = new Map<string, ReturnType<typeof setTimeout>>();
   function scheduleCacheWrite(entry: Parameters<AtlasBrowseCache["write"]>[0]) {
-    const existing = pendingCacheWrites.get(entry.endpoint);
+    const timerKey = `${entry.ownerId ?? ""}::${entry.endpoint}`;
+    const existing = pendingCacheWrites.get(timerKey);
     if (existing !== undefined) clearTimeout(existing);
     if (entry.dataset.jobs.length <= FAST_VIEW_MIN_JOBS) {
-      pendingCacheWrites.delete(entry.endpoint);
+      pendingCacheWrites.delete(timerKey);
       void persistentCache.write(entry);
       return;
     }
     const timer = setTimeout(() => {
-      pendingCacheWrites.delete(entry.endpoint);
+      pendingCacheWrites.delete(timerKey);
       void persistentCache.write(entry);
     }, 1500);
-    pendingCacheWrites.set(entry.endpoint, timer);
+    pendingCacheWrites.set(timerKey, timer);
   }
   function getJobIdsSet(data: AtlasDataset): ReadonlySet<string> {
     let cached = jobIdsCache.get(data);
@@ -108,13 +111,14 @@ export function createAtlasBrowseReader(readerOptions: CreateAtlasBrowseReaderOp
       bindings.set(data, binding);
     },
     async read(endpoint: string, token: string, options: SnapshotOptions): Promise<SyncedSnapshot | undefined> {
-      const key = JSON.stringify([endpoint, token, options.maxBytes]);
+      const effectiveOwnerId = options.ownerId ?? currentPrincipal()?.id;
+      const key = JSON.stringify([endpoint, token, effectiveOwnerId ?? null, options.maxBytes]);
       const state = states.get(key) ?? { tail: Promise.resolve() };
       states.delete(key); states.set(key, state);
       while (states.size > 3) states.delete(states.keys().next().value!);
       const work = state.tail.then(async (): Promise<SyncedSnapshot | undefined> => {
         options.signal?.throwIfAborted();
-        const rawCached = !state.binding ? await persistentCache.read(endpoint) : undefined;
+        const rawCached = !state.binding ? await persistentCache.read(endpoint, effectiveOwnerId) : undefined;
         const cached =
           rawCached &&
           (options.maxBytes === undefined || rawCached.bytes === undefined || rawCached.bytes <= options.maxBytes)
@@ -142,6 +146,7 @@ export function createAtlasBrowseReader(readerOptions: CreateAtlasBrowseReaderOp
           bindings.set(data, binding); state.binding = binding; state.data = data; state.epoch ??= fastView.snapshot;
           scheduleCacheWrite({
             endpoint,
+            ...(effectiveOwnerId ? { ownerId: effectiveOwnerId } : {}),
             snapshot: fastView.snapshot,
             epoch: state.epoch,
             savedAt: Date.now(),
@@ -190,6 +195,7 @@ export function createAtlasBrowseReader(readerOptions: CreateAtlasBrowseReaderOp
         bindings.set(data, binding); state.binding = binding; state.data = data; state.epoch ??= value.snapshot;
         scheduleCacheWrite({
           endpoint,
+          ...(effectiveOwnerId ? { ownerId: effectiveOwnerId } : {}),
           snapshot: value.snapshot,
           epoch: state.epoch,
           savedAt: Date.now(),

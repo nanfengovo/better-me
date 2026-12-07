@@ -1,7 +1,6 @@
 import { memo, type Dispatch, type MutableRefObject, type ReactNode, type SetStateAction } from "react";
 import { AlertTriangle, ChevronDown, KeyRound, Loader2, MapPin, RefreshCw, Search, SlidersHorizontal, X } from "lucide-react";
-import type { AtlasDataset } from "@better-me/opportunities";
-import type { BaselineProgress } from "../../../../job-service/src/dataset-baseline-contract";
+import type { AtlasDataset, BaselineProgress } from "@better-me/opportunities";
 import { AtlasBaselineStatus } from "./AtlasBaselineStatus";
 import { AtlasSettingsDialog } from "./AtlasSettingsDialog";
 import { AtlasToolbarMenu } from "./AtlasToolbarMenu";

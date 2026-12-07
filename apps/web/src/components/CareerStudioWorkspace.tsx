@@ -240,10 +240,8 @@ export function CareerStudioWorkspace(props: CareerStudioWorkspaceProps) {
     ...(busy ? [t("正在处理当前操作，请等待回执。", "An operation is in progress. Wait for its receipt.")] : []),
   ];
   const activeStep = !runtime ? 1 : (!selected.length && !jobIds.length) ? 2 : 3;
-  if (props.active === false) {
-    return <div className="career-studio" data-testid="career-studio" hidden aria-hidden="true" />;
-  }
-  return <div className="career-studio" data-testid="career-studio"><header className="cs-header"><div><h1>{t("演练与证据", "Practice & evidence")}</h1><p>{t("基于简历经历与目标岗位开展模拟演练、项目复盘与证据沉淀。", "Run structured practice, project reviews and evidence collection around your material.")}</p></div></header>
+  const isInactive = props.active === false;
+  return <div className="career-studio" data-testid="career-studio" hidden={isInactive} aria-hidden={isInactive || undefined}><header className="cs-header"><div><h1>{t("演练与证据", "Practice & evidence")}</h1><p>{t("基于简历经历与目标岗位开展模拟演练、项目复盘与证据沉淀。", "Run structured practice, project reviews and evidence collection around your material.")}</p></div></header>
     {notice && <p className="cs-notice" role="status">{notice}</p>}{error && <p className="cs-error" role="alert">{error}</p>}
     {!context ? <section className="cs-setup" aria-label={t("选择本次资料和权限", "Choose material and permissions")}>
       <div className="cs-setup-intro"><h2>{t("选择本次范围", "Choose this session's scope")}</h2><p>{t("按步骤选择模型与材料，建立限时只读演练范围。", "Choose a local model and material to create a read-only practice scope.")}</p></div>
@@ -271,7 +269,7 @@ export function CareerStudioWorkspace(props: CareerStudioWorkspaceProps) {
       {tab === "layout" && scope && layoutSource.current && <CareerLayoutPanel resume={layoutSource.current.resume} scope={scope} getCurrentScope={getScope} model={layoutModel} onAdopt={props.onAdoptLayout ? adoptLayout : undefined} exportFinalArtifact={finalExporter} finalOperationTimeoutMs={120_000} />}
       {tab === "architecture" && architectureBinding && <CareerArchitectureLab binding={architectureBinding} getCurrentBinding={getArchitectureBinding} evidence={architectureEvidence.current?.evidence ?? []}
         importEvidence={architecture && operations.committee?.status === "completed" ? (binding, signal) => architecture.importEvidence(binding, operations.committee!.id, signal) : undefined}
-        onEvidenceInventoryChanged={updateArchitectureEvidence} interviewer={architecture?.interview} storage={architecture?.storage} onExport={artifact => { const blob = new Blob([artifact.text], { type: artifact.mime }), url = URL.createObjectURL(blob), anchor = document.createElement("a"); anchor.href = url; anchor.download = artifact.filename; anchor.click(); URL.revokeObjectURL(url); }} />}
+        onEvidenceInventoryChanged={updateArchitectureEvidence} interviewer={architecture?.interview} storage={architecture?.storage} onExport={artifact => { const blob = new Blob([artifact.text], { type: artifact.mime }), url = URL.createObjectURL(blob), anchor = document.createElement("a"); anchor.href = url; anchor.download = artifact.filename; anchor.click(); setTimeout(() => URL.revokeObjectURL(url), 1000); }} />}
       {tab === "trust" && runtime && <CareerTrustPanel contextId={context.id} runtime={runtime} request={scopedRequest} />}
       {tab === "replay" && runtime && <CareerReplayFeedbackPanel contextId={context.id} runtime={runtime} request={scopedRequest} />}
     </main></>}

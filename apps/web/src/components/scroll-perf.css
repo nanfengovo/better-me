@@ -133,6 +133,17 @@
   .agent-sidebar,
   .agent-status-dropdown,
   .workspace-menu-panel,
+  .os-desktop[data-studio=true] .os-window-toolbar,
+  .os-desktop[data-studio=true] .studio-document-bar,
+  .os-desktop[data-studio=true] .preview-toolbar,
+  .os-desktop[data-studio=true] .preview-bottom,
+  .os-desktop[data-studio=true] .document-dropdown,
+  .studio-issues-portal-popover,
+  .preview-export-menu,
+  .preview-help-panel,
+  .rtp-popover,
+  .bm-layout-popover,
+  .autosave-popover,
   .star-hud,
   .bm-perf-hud
 ) {

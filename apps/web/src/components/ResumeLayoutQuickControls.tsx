@@ -104,7 +104,7 @@ type Props = {
   onViewChange: (next: ResumeView) => void;
   pageCount: number;
   exactPages: number;
-  measureHeight: () => number;
+  measureHeight: (candidate?: Partial<ResumeLayout>) => number;
 };
 
 type SliderField = "bodyFontSize" | "lineHeight" | "sectionSpacing" | "pageMargin";
@@ -194,35 +194,46 @@ export function ResumeLayoutQuickControls({
         return;
       }
 
-      let lastApplied = FIT_LADDER[FIT_LADDER.length - 1]!;
+      // Probe layout candidates directly on DOM styles without intermediate React state/history commits
+      let chosen = FIT_LADDER[FIT_LADDER.length - 1]!;
+      let chosenHeight = initialHeight;
+      let fitted = false;
       for (const candidate of FIT_LADDER) {
         if (fitRunRef.current !== runId) return;
-        lastApplied = candidate;
-        applyLayout(candidate, false);
-        await nextFrame();
-        if (fitRunRef.current !== runId) return;
-        const height = measureHeight();
+        chosen = candidate;
+        const height = measureHeight(candidate);
+        chosenHeight = height;
         const pages = Math.max(1, Math.ceil((height - 10) / A4_PAGE_HEIGHT_PX));
         if (pages <= targetPages) {
-          setFitting(false);
-          setFeedback(
-            t(
-              `已自动压进 ${targetPages} 页（字号 ${candidate.bodyFontSize}pt · 行距 ${candidate.lineHeight}× · 边距 ${candidate.pageMargin}mm）`,
-              `Fitted into ${targetPages} page(s) (${candidate.bodyFontSize}pt · ${candidate.lineHeight}× · ${candidate.pageMargin}mm)`,
-            ),
-          );
-          return;
+          fitted = true;
+          break;
         }
       }
 
       if (fitRunRef.current !== runId) return;
-      const finalHeight = measureHeight();
+      // Commit the winning layout once in a single state/document update
+      applyLayout(chosen, false);
+      await nextFrame();
+      if (fitRunRef.current !== runId) return;
+
+      if (fitted) {
+        setFitting(false);
+        setFeedback(
+          t(
+            `已自动压进 ${targetPages} 页（字号 ${chosen.bodyFontSize}pt · 行距 ${chosen.lineHeight}× · 边距 ${chosen.pageMargin}mm）`,
+            `Fitted into ${targetPages} page(s) (${chosen.bodyFontSize}pt · ${chosen.lineHeight}× · ${chosen.pageMargin}mm)`,
+          ),
+        );
+        return;
+      }
+
+      const finalHeight = measureHeight(chosen) || chosenHeight;
       const overflowPct = Math.max(1, Math.round(((finalHeight / A4_PAGE_HEIGHT_PX) - targetPages) * 100));
       setFitting(false);
       setFeedback(
         t(
-          `已调至可读紧凑极限（${lastApplied.bodyFontSize}pt / ${lastApplied.lineHeight}×），仍超出约 ${overflowPct}%，建议精简少量要点。`,
-          `Reached readable limit (${lastApplied.bodyFontSize}pt / ${lastApplied.lineHeight}×), still ~${overflowPct}% over. Consider trimming a few bullets.`,
+          `已调至可读紧凑极限（${chosen.bodyFontSize}pt / ${chosen.lineHeight}×），仍超出约 ${overflowPct}%，建议精简少量要点。`,
+          `Reached readable limit (${chosen.bodyFontSize}pt / ${chosen.lineHeight}×), still ~${overflowPct}% over. Consider trimming a few bullets.`,
         ),
       );
     },

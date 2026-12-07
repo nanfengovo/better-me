@@ -11,6 +11,7 @@ import {
 import { useUiPreferences } from "../../lib/ui-preferences";
 import { createAtlasSourceClient } from "./service-client";
 import { sourceCatalogIdentity } from "./source-catalog";
+import { safeUrlHostname } from "./safe-url";
 
 export interface BoutiqueWatchlistPanelProps {
   endpoint: string;
@@ -68,7 +69,7 @@ export function BoutiqueWatchlistPanel({
       const company = item.company.trim();
       const key = company.toLowerCase();
       const recognized = parseRecognizedAtsUrl(item.url);
-      const adapterLabel = item.sourceProposal?.adapterId ?? recognized?.adapterId ?? new URL(item.url).hostname.replace(/^www\./, "");
+      const adapterLabel = item.sourceProposal?.adapterId ?? recognized?.adapterId ?? (safeUrlHostname(item.url).replace(/^www\./, "") || "external");
       const existing = byCompany.get(key);
       if (existing) {
         existing.jobCount++;

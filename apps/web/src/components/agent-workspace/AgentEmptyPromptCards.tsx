@@ -1,5 +1,7 @@
-import { Building2, Compass, FileText, Languages, PenLine, ShieldCheck, Sparkles } from "lucide-react";
+import { Building2, Compass, FileText, Languages, PenLine, ShieldCheck } from "lucide-react";
 import { Button, EmptyState } from "../../design-system";
+import { currentPrincipal } from "../../lib/identity";
+import { AntigravityArchMark } from "../composer/ModelPickerPopover";
 
 type Translate = (chinese: string, english: string) => string;
 
@@ -19,16 +21,22 @@ export function AgentEmptyPromptCards({
   onSendMessage,
   onTriggerGuide,
 }: AgentEmptyPromptCardsProps) {
+  const rawUser = currentPrincipal()?.displayName?.trim() ?? "";
+  const cleanUser = rawUser && !/^(local user|本地用户|guest|访客)$/i.test(rawUser) ? rawUser : "";
+  const greetingTitle = cleanUser
+    ? t(`接下来做什么, ${cleanUser}?`, `What's next, ${cleanUser}?`)
+    : t("接下来做什么？", "What's next?");
+
   if (mode === "global") {
     return (
       <EmptyState
         compact
         align="start"
-        icon={<Compass size={15} />}
-        title={t("全局职业顾问已就绪（无需先绑定 JD）", "Global Career Advisor Ready (No JD Required)")}
+        icon={<AntigravityArchMark size={16} />}
+        title={greetingTitle}
         description={t(
-          "可以直接聊求职策略、转型/离职应对、简历定位重构或英语面试准备；Agent 会先做诊断并用结构化问题卡收敛你的约束。",
-          "Discuss job-search strategy, career pivots, resume repositioning, or interview prep. The advisor diagnoses first and gathers constraints with structured clarification cards.",
+          "全局职业顾问已就绪（无需先绑定 JD）· 可直接聊求职策略、转型应对、简历定位重构或英文面试。",
+          "Global Career Advisor ready (no JD required) — discuss strategy, pivots, resume repositioning, or interview prep.",
         )}
         actions={
           <>
@@ -106,9 +114,9 @@ export function AgentEmptyPromptCards({
     <EmptyState
       compact
       align="start"
-      icon={<Sparkles size={15} />}
-      title={t("BetterMe 专属求职顾问已就绪", "BetterMe Career Copilot Ready")}
-      description={t("可以一起调研雇主、打磨一条项目经历，或准备面试追问。", "Research an employer, refine a project contribution, or prepare for interview questions.")}
+      icon={<AntigravityArchMark size={16} />}
+      title={greetingTitle}
+      description={t("专属求职顾问已就绪 · 可一起调研雇主、打磨项目经历，或准备面试追问。", "Career Copilot ready — research an employer, refine a project contribution, or prepare for interview questions.")}
       actions={
         <>
           <Button

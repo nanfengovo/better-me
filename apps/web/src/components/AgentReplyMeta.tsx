@@ -1,7 +1,9 @@
 /** @jsxRuntime automatic */
-import { AlertTriangle, CheckCircle2, CircleSlash2, Cloud, Cpu, HardDrive, Radio, XCircle } from "lucide-react";
+import { AlertTriangle, CheckCircle2, CircleSlash2, Clock, Cloud, Cpu, HardDrive, Orbit, Radio, Sparkles, XCircle } from "lucide-react";
+import type { AgentMessageReasoningEffort } from "@better-me/agent-contracts";
 import type { AgentMessageMeta } from "../services/agent-client";
 import { useUiPreferences } from "../lib/ui-preferences";
+import { formatCompactDuration } from "./agent-visualizer/execution-state";
 import "./agent-reply-meta.css";
 
 export interface AgentReplyMetaProps {
@@ -10,11 +12,105 @@ export interface AgentReplyMetaProps {
   compact?: boolean;
   isDark?: boolean;
 }
-function providerTone(provider: AgentMessageMeta["provider"]): string {
+function inferProviderTone(provider: AgentMessageMeta["provider"], providerLabel: string, model: string): string {
+  if (provider === "antigravity") return "antigravity";
   if (provider === "ollama") return "ollama";
   if (provider === "gemini") return "gemini";
   if (provider === "openai-compatible") return "openai";
+  const combined = `${providerLabel} ${model}`.toLowerCase();
+  if (/\bantigravity\b|\bagy\b/.test(combined)) return "antigravity";
+  if (/generativelanguage\.googleapis\.com|\bgemini\b/.test(combined)) return "gemini";
+  if (/localhost|127\.0\.0\.1|\[::1\]|\bollama\b/.test(combined)) return "ollama";
+  if (/api\.openai\.com|chatgpt|\bopenai\b|deepseek|openrouter|anthropic|claude/.test(combined)) return "openai";
   return "custom";
+}
+
+function formatEffortBadge(effort: AgentMessageReasoningEffort | undefined): string | null {
+  if (!effort) return null;
+  if (effort === "low") return "Low";
+  if (effort === "medium") return "Medium";
+  if (effort === "high") return "High";
+  if (effort === "xhigh") return "Extra";
+  return "Max";
+}
+
+const HOST_BRAND_LABELS: Array<[RegExp, string]> = [
+  [/generativelanguage\.googleapis\.com/i, "Gemini"],
+  [/api\.openai\.com/i, "OpenAI"],
+  [/api\.anthropic\.com/i, "Anthropic"],
+  [/api\.deepseek\.com/i, "DeepSeek"],
+  [/openrouter\.ai/i, "OpenRouter"],
+  [/dashscope\.aliyuncs\.com/i, "Qwen"],
+  [/^(?:localhost|127\.0\.0\.1|\[::1\])$/i, "Ollama · 本地"],
+];
+
+function prettifyEndpointBrand(raw: string): string {
+  const cleaned = raw.replace(/^https?:\/\//i, "").replace(/\/.*$/, "").trim();
+  const hostname = cleaned.replace(/:\d+$/, "");
+  for (const [pattern, label] of HOST_BRAND_LABELS) {
+    if (pattern.test(hostname)) return label;
+  }
+  return cleaned || raw;
+}
+
+export function normalizeReplyProvenance(meta: AgentMessageMeta): {
+  providerDisplay: string;
+  providerTitle: string;
+  modelDisplay: string | null;
+  modelTitle: string;
+  tone: string;
+} {
+  const rawProvider = meta.providerLabel.trim() || (meta.provider === "antigravity" ? "Antigravity" : "");
+  const rawModel = meta.model.trim();
+  const splitPair = (value: string): [string, string] | null => {
+    const idx = value.indexOf("·");
+    if (idx <= 0) return null;
+    const left = value.slice(0, idx).trim();
+    const right = value.slice(idx + 1).trim();
+    if (!left || !right) return null;
+    return [left, right];
+  };
+
+  let providerDisplay = rawProvider;
+  let modelDisplay: string | null = rawModel || null;
+
+  const providerPair = splitPair(rawProvider);
+  const modelPair = splitPair(rawModel);
+
+  if (providerPair && /^https?:\/\//i.test(providerPair[0])) {
+    providerDisplay = prettifyEndpointBrand(providerPair[0]);
+    if (!modelDisplay || rawModel === rawProvider || (modelPair && /^https?:\/\//i.test(modelPair[0]))) {
+      modelDisplay = modelPair && /^https?:\/\//i.test(modelPair[0]) ? modelPair[1] : providerPair[1];
+    }
+  } else if (providerPair && rawModel && providerPair[1].toLowerCase() === rawModel.toLowerCase()) {
+    providerDisplay = providerPair[0];
+    modelDisplay = rawModel;
+  } else if (/^https?:\/\//i.test(rawProvider)) {
+    providerDisplay = prettifyEndpointBrand(rawProvider);
+  }
+
+  if (modelPair && /^https?:\/\//i.test(modelPair[0])) {
+    modelDisplay = modelPair[1];
+  } else if (rawModel && rawModel === rawProvider) {
+    if (providerPair) {
+      providerDisplay = /^https?:\/\//i.test(providerPair[0]) ? prettifyEndpointBrand(providerPair[0]) : providerPair[0];
+      modelDisplay = providerPair[1];
+    } else {
+      modelDisplay = null;
+    }
+  }
+
+  if (modelDisplay && modelDisplay === providerDisplay) {
+    modelDisplay = null;
+  }
+
+  return {
+    providerDisplay,
+    providerTitle: rawProvider,
+    modelDisplay,
+    modelTitle: rawModel || providerDisplay,
+    tone: inferProviderTone(meta.provider, rawProvider, rawModel),
+  };
 }
 
 function sourceLabel(source: AgentMessageMeta["source"], t: (zh: string, en: string) => string): string {
@@ -58,16 +154,42 @@ export function AgentReplyMeta({ meta, compact = false, isDark = false }: AgentR
     ? observed.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
     : undefined;
 
+  const provenance = normalizeReplyProvenance(safeMeta);
+  const resolvedEffort = safeMeta.effort ?? safeMeta.executionSummary?.effort;
+  const effortLabel = formatEffortBadge(resolvedEffort);
+  const resolvedDurationMs = safeMeta.durationMs ?? safeMeta.executionSummary?.durationMs;
+  const durationLabel = formatCompactDuration(resolvedDurationMs);
+
   return (
     <div className={`agent-reply-meta ${compact ? "is-compact" : ""} ${isDark ? "is-dark" : ""}`} aria-label={t("回复来源与状态", "Reply provenance and status")}>
-      <span className={`agent-reply-badge agent-reply-provider tone-${providerTone(safeMeta.provider)}`} title={safeMeta.providerLabel}>
-        <Cpu aria-hidden="true" />
-        <span className="agent-reply-badge-label">{safeMeta.providerLabel}</span>
+      <span className={`agent-reply-badge agent-reply-provider tone-${provenance.tone}`} title={provenance.providerTitle}>
+        {provenance.tone === "antigravity" ? <Orbit aria-hidden="true" /> : <Cpu aria-hidden="true" />}
+        <span className="agent-reply-badge-label">{provenance.providerDisplay}</span>
       </span>
-      <span className="agent-reply-badge agent-reply-model" title={safeMeta.model}>
-        <span className="agent-reply-badge-kicker">{t("模型", "Model")}</span>
-        <span className="agent-reply-badge-label">{safeMeta.model}</span>
-      </span>
+      {provenance.modelDisplay && (
+        <span className="agent-reply-badge agent-reply-model" title={provenance.modelTitle}>
+          {!compact && <span className="agent-reply-badge-kicker">{t("模型", "Model")}</span>}
+          <span className="agent-reply-badge-label">{provenance.modelDisplay}</span>
+        </span>
+      )}
+      {effortLabel && resolvedEffort && (
+        <span
+          className={`agent-reply-badge agent-reply-effort effort-${resolvedEffort}`}
+          title={t(`思考强度：${effortLabel} (${resolvedEffort})`, `Thinking effort: ${effortLabel} (${resolvedEffort})`)}
+        >
+          <Sparkles aria-hidden="true" />
+          <span className="agent-reply-badge-label">{effortLabel}</span>
+        </span>
+      )}
+      {durationLabel && (
+        <span
+          className="agent-reply-badge agent-reply-duration"
+          title={t(`本轮耗时 ${durationLabel}`, `Duration ${durationLabel}`)}
+        >
+          <Clock aria-hidden="true" />
+          <span className="agent-reply-badge-label">{durationLabel}</span>
+        </span>
+      )}
       <span className="agent-reply-badge agent-reply-source" title={sourceLabel(safeMeta.source, t)}>
         {safeMeta.source === "agent-host" ? <HardDrive aria-hidden="true" /> : <Cloud aria-hidden="true" />}
         <span className="agent-reply-badge-label">{sourceLabel(safeMeta.source, t)}</span>

@@ -188,6 +188,10 @@
 .resume-template-newfuture-block .resume-keywords li { display: inline; padding: 0; border: 0; background: none; }
 .resume-template-newfuture-flex .resume-keywords li:not(:last-child)::after,
 .resume-template-newfuture-block .resume-keywords li:not(:last-child)::after { content: ", "; }
+.resume-template-newfuture-flex .resume-keywords li[data-sentence-end="true"]:not(:last-child)::after,
+.resume-template-newfuture-block .resume-keywords li[data-sentence-end="true"]:not(:last-child)::after { content: " "; }
+.resume-template-newfuture-flex:lang(zh-CN) .resume-keywords li[data-sentence-end="true"]:not(:last-child)::after,
+.resume-template-newfuture-block:lang(zh-CN) .resume-keywords li[data-sentence-end="true"]:not(:last-child)::after { content: ""; }
 .resume-template-newfuture-flex .resume-claims,
 .resume-template-newfuture-block .resume-claims { margin-top: 1mm; }
 .resume-template-newfuture-flex .resume-claims li + li,

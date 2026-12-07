@@ -44,14 +44,14 @@ export function IdentityGate({ children }: { children: ReactNode }) {
         setUser(result.principal);
       }
       setReady(true);
-    }).catch(() => { if (active) { setError("无法连接本机账号服务。请确认最新版 Agent Host 已启动；已有资料未改动。"); setReady(true); } });
+    }).catch(() => { if (active) { setError(t("无法连接本机账号服务。请确认最新版 Agent Host 已启动；已有资料未改动。", "Cannot connect to local identity service. Verify the latest Agent Host is running; existing data is untouched.")); setReady(true); } });
     const invalid = () => {
       setRegister(false); setExpired(true);
-      setError("身份已过期或在另一窗口切换。本页已锁定，草稿保留。重新登录后恢复，不会自动重发任务。");
+      setError(t("身份已过期或在另一窗口切换。本页已锁定，草稿保留。重新登录后恢复，不会自动重发任务。", "Session expired or switched in another window. This page is locked with drafts preserved. Sign back in to resume without resending tasks."));
     };
     window.addEventListener("betterme:identity-expired", invalid);
     return () => { active = false; window.removeEventListener("betterme:identity-expired", invalid); };
-  }, [staticPreview]);
+  }, [staticPreview, t]);
   useEffect(() => {
     if (staticPreview || !user || expired) return;
     let active = true, checking = false, lastCheckAt = 0;
@@ -91,12 +91,23 @@ export function IdentityGate({ children }: { children: ReactNode }) {
     try {
       const result = await identityRequest(register ? "register" : "sign-in", { username: data.get("username"), password: data.get("password"),
         ...(register ? { displayName: data.get("displayName") } : {}) });
-      if (!result.principal) throw new Error("未收到有效身份，未打开任何私人资料。");
+      if (!result.principal) throw new Error(t("未收到有效身份，未打开任何私人资料。", "No valid identity received; private workspace remains closed."));
       form.reset(); setRegister(false);
-      if (user) { window.location.reload(); return; }
+      if (user) {
+        if (result.principal.id !== user.id) {
+          window.location.reload();
+          return;
+        }
+        activatePrincipal(result.principal);
+        setUser(result.principal);
+        setExpired(false);
+        setBootDone(true);
+        window.requestAnimationFrame(() => workspace.current?.focus({ preventScroll: true }));
+        return;
+      }
       setBootDone(false);
       activatePrincipal(result.principal); setUser(result.principal); setExpired(false);
-    } catch (failure) { setError(failure instanceof Error ? failure.message : "登录未完成，请重试。"); }
+    } catch (failure) { setError(failure instanceof Error ? failure.message : t("登录未完成，请重试。", "Sign-in did not complete. Please try again.")); }
     finally { setBusy(false); }
   }
   const isElectron = typeof window !== "undefined" && Boolean(window.desktopApi?.isElectron);

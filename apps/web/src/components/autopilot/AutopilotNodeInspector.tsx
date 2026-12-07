@@ -1,6 +1,7 @@
 import { Activity, ArrowUpRight, CheckCircle2, Clock3, Cpu, FileText, Mic, PauseCircle, ShieldAlert } from "lucide-react";
 import { useUiPreferences } from "../../lib/ui-preferences";
-import type { StudioNode } from "../AutopilotStudioWorkspace";
+import type { StudioNode } from "./autopilot-nodes";
+import { toSafeHttpUrl } from "../agent-workspace/safe-url";
 import type { JobPipelineItem } from "./CyberJobCard3D";
 import { extractActiveJobSignalSlice, taskMatchesActiveJob } from "./autopilot-stage-projector";
 import { selectNodeKernelTasks, type AutopilotKernelTelemetry, type KernelTaskSummary } from "./autopilot-telemetry";
@@ -47,6 +48,7 @@ export function AutopilotNodeInspector({
   const totalTokens = telemetry.usage?.models.reduce((sum, item) => sum + item.inputTokens + item.outputTokens, 0) ?? 0;
   const signalSlice = extractActiveJobSignalSlice(activeJob ?? null);
   const isEn = locale === "en";
+  const safeSourceUrl = toSafeHttpUrl(activeJob?.sourceUrl);
 
   return (
     <div className={`p-4 rounded-xl border space-y-3 ${isLight ? "bg-slate-50 border-slate-200" : "bg-black/40 border-white/10"}`}>
@@ -163,12 +165,12 @@ export function AutopilotNodeInspector({
           <div className="text-[10.5px] opacity-85">
             {activeJob.nextAction}
           </div>
-          {activeJob.sourceUrl && (
+          {safeSourceUrl && (
             <div className="pt-0.5">
               <a
-                href={activeJob.sourceUrl}
+                href={safeSourceUrl}
                 target="_blank"
-                rel="noreferrer"
+                rel="noopener noreferrer"
                 className="text-[10.5px] font-mono text-cyan-500 hover:underline"
               >
                 {t("打开原申请页面（仅打开链接绝不自动标记已投递）↗", "Open official posting URL (human submit only) ↗")}

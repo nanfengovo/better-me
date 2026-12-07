@@ -135,6 +135,8 @@
 .resume-template-en-ats .resume-keywords { display: block; }
 .resume-template-en-ats .resume-keywords li { display: inline; }
 .resume-template-en-ats .resume-keywords li + li::before { content: "; "; }
+.resume-template-en-ats .resume-keywords li + li[data-after-sentence="true"]::before { content: " "; }
+.resume-template-en-ats:lang(zh-CN) .resume-keywords li + li[data-after-sentence="true"]::before { content: ""; }
 .resume-sheet.resume-template-en-ats .resume-section h2 { padding: 0 0 5px; border-color: #c9c9c9; color: #202020; }
 .resume-sheet.resume-template-en-ats:lang(en) .resume-section h2 { text-transform: uppercase; font-size: var(--resume-heading-size); letter-spacing: .065em; }
 .resume-template-en-ats .resume-experience-heading { display: block; }

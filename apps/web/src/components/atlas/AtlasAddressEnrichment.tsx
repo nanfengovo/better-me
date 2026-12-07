@@ -13,6 +13,7 @@ import {
   type ReverseOfficeLookupResult,
 } from "./reverse-office-lookup";
 import { AtlasSourceServiceError, createAtlasSourceClient } from "./service-client";
+import { safeUrlHostname } from "./safe-url";
 import "./AtlasAddressEnrichment.css";
 import "./AtlasReverseOfficePanel.css";
 
@@ -677,7 +678,7 @@ function EnrichmentSession({ endpoint, token, data, jobIds, batchJobIds, scope, 
         <small>读取时间：{result.observedAt} · 尚未保存或定位</small><a href={result.url} target="_blank" rel="noopener noreferrer">核对官网同岗位原文</a>
         {!!result.evidence.length && <details><summary>官网字段出处</summary>{result.evidence.map((evidence, index) => <p key={index}>{evidence.field} · {evidence.selector}<small>{evidence.quote}</small><a href={evidence.sourceUrl} target="_blank" rel="noopener noreferrer">查看出处</a></p>)}</details>}
       </div>)}
-      {row.company && <div className="atlas-enrichment-company"><strong>企业招聘入口 · 关联待核实</strong>{[...new Set([...row.company.matchedSources.flatMap(source => source.entryUrl ? [source.entryUrl] : []), ...row.company.candidates.map(candidate => candidate.candidate.homeUrl)])].map(url => <a key={url} href={url} target="_blank" rel="noopener noreferrer">{new URL(url).hostname} · 招聘入口线索</a>)}{row.company.warnings.map(warning => <p key={warning}>{warning}</p>)}<p>此处未确认同一岗位或办公地址。</p></div>}
+      {row.company && <div className="atlas-enrichment-company"><strong>企业招聘入口 · 关联待核实</strong>{[...new Set([...row.company.matchedSources.flatMap(source => source.entryUrl ? [source.entryUrl] : []), ...row.company.candidates.map(candidate => candidate.candidate.homeUrl)])].map(url => <a key={url} href={url} target="_blank" rel="noopener noreferrer">{safeUrlHostname(url, url)} · 招聘入口线索</a>)}{row.company.warnings.map(warning => <p key={warning}>{warning}</p>)}<p>此处未确认同一岗位或办公地址。</p></div>}
       {row.item.ownedOfficialTargets.map(target => <a key={target.listingId} href={target.url} target="_blank" rel="noopener noreferrer">{target.label} · 原官网岗位</a>)}
       <button type="button" disabled={!!busy} onClick={() => onReviewJob(row.item.jobId)}>打开原岗位继续核对</button>
     </article>)}</div>

@@ -1,16 +1,19 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { LlmConfig } from "@better-me/core";
 import {
   CAREER_TASK_DEFAULT_BUDGET, CareerTaskBudgetSchema, CareerTaskCreateSchema, careerRuntimeBinding, unacknowledgedSemanticPatchIds,
   type CareerTask, type CareerTaskBudget, type CareerTaskInput, type CareerToolArtifact, type RemoteGrantRequest, type ResumeEditContext,
 } from "@better-me/agent-contracts";
-import { BookOpen, ShieldCheck } from "lucide-react";
+import { BookOpen, Briefcase, CheckCircle2, ChevronDown, ChevronRight, FileText, RefreshCw, ShieldCheck, Sparkles } from "lucide-react";
 import { z } from "zod";
 import { captureIdentityLease, capturePrivateStorage, currentPrincipal } from "../lib/identity";
 import { useUiPreferences, type UiLocale, type UiTranslator } from "../lib/ui-preferences";
 import { useBetterMeAgent } from "../lib/betterme-agent/react";
 import { useAgentRouting } from "../lib/agent-routing";
-import { writingSources, writingTargetKey } from "../lib/resume-copilot";
+import { resolveNativeSelectionSlot } from "../lib/agent-task-runtime";
+import { formatWritingSourceLabel, writingSources, writingTargetKey } from "../lib/resume-copilot";
+import { computeCareerTaskMissingSteps, formatCompactRuntimeLabel, getObjectivePresets, groupCareerFields } from "../lib/career-task-ui";
+import { peekOpportunityLibrary } from "../lib/opportunities";
 import type { CareerWritingFocus } from "../lib/career-task-focus";
 import type { WorkspaceReceiptRequest, WorkspaceReceiptInspection } from "../lib/career-task-reconciliation";
 import { understandingModelRuntime, type UnderstandingRuntime } from "../services/understanding-client";
@@ -108,6 +111,7 @@ function Events({items}:{items:CareerTask["events"]}){
   const {t,locale}=useUiPreferences(),eventText=eventLabels(t);
   return <ol className="ct-events">{items.map(e=><li key={e.sequence}><strong>{eventText[e.kind]}</strong> {e.detail} <time dateTime={e.at}>{observedTime(e.at,locale,t)}</time></li>)}</ol>;
 }
+const ALLOWED_CAREER_NATIVE_PROVIDERS = new Set(["codex", "claude-code", "opencode", "gemini-cli"]);
 function useSelectedRuntime(config: LlmConfig|undefined) {
   const {t}=useUiPreferences(),routing=useAgentRouting(), {agent,snapshot}=useBetterMeAgent();
   let runtime:UnderstandingRuntime|undefined, endpoint:string|undefined, preferred:string|undefined;
@@ -116,10 +120,35 @@ function useSelectedRuntime(config: LlmConfig|undefined) {
     if(routing.policy.mode!=="manual") return {error:t("这项任务不接受自动切换模型。请在模型与工具中手动选定一个底座。","This task does not allow automatic model switching. Select a runtime manually in Models & Tools.")};
     // A generic routing ID is not necessarily an owner-isolated task adapter.
     // The host independently checks installation, isolation and the live authorization before dispatch.
-    if(!["codex","claude-code","opencode","gemini-cli"].includes(routing.policy.preferred))return {error:t("所选底座没有已识别的职业任务适配，不能发送资料，也不会改用其他通道。","The selected runtime has no recognized career-task adapter. Sources cannot be sent, and no alternate channel will be used.")};
+    if(!ALLOWED_CAREER_NATIVE_PROVIDERS.has(routing.policy.preferred))return {error:t("所选底座没有已识别的职业任务适配，不能发送资料，也不会改用其他通道。","The selected runtime has no recognized career-task adapter. Sources cannot be sent, and no alternate channel will be used.")};
     runtime={kind:"unified",expectedRevision:routing.policy.revision}; preferred=routing.policy.preferred;
   } else if(snapshot?.data.selection.kind==="chatgpt"){
     return {error:t("此任务支持已配置的模型或手动选定的账号隔离 CLI。ChatGPT 套餐独立通道尚未接入；不会自动改用 API。","This task supports configured models or a manually selected account-isolated CLI. The separate ChatGPT subscription channel is not connected; it will not fall back to an API.")};
+  } else if(snapshot?.data.selection.kind==="antigravity"){
+    const selection=snapshot.data.selection;
+    const trimmedModel=selection.model.trim();
+    if(!trimmedModel) return {error:t("请先选择 Antigravity 模型；不会改用当前 API 配置。","Select an Antigravity model first; BetterMe will not fall back to the API configuration.")};
+    const trimmedProfileId=selection.profileId.trim();
+    const explicitProfileId=trimmedProfileId && trimmedProfileId!=="default" ? trimmedProfileId : undefined;
+    runtime={
+      kind:"antigravity",
+      ...(explicitProfileId ? {profileId:explicitProfileId} : {}),
+      model:trimmedModel,
+      ...(selection.effort ? {effort:selection.effort} : {}),
+      ...(selection.permissionMode ? {permissionMode:selection.permissionMode} : {}),
+    };
+  } else if(snapshot?.data.selection.kind==="native"){
+    const selection=snapshot.data.selection;
+    const resolved=resolveNativeSelectionSlot(selection);
+    if(!resolved.runtimeId.trim()) return {error:t("请先选择本机 CLI 引擎与账号；不会改用当前 API 配置。","Select a local CLI engine and account first; BetterMe will not fall back to the API configuration.")};
+    if(!resolved.providerId || !ALLOWED_CAREER_NATIVE_PROVIDERS.has(resolved.providerId)) return {error:t("所选底座没有已识别的职业任务适配，不能发送资料，也不会改用其他通道。","The selected runtime has no recognized career-task adapter. Sources cannot be sent, and no alternate channel will be used.")};
+    const trimmedModel=selection.model.trim();
+    runtime={
+      kind:"native",
+      runtimeId:resolved.runtimeId,
+      ...(trimmedModel ? {model:trimmedModel} : {}),
+      ...(selection.effort ? {effort:selection.effort} : {}),
+    };
   } else if(config?.model.trim()&&config.baseUrl.trim()){
     try {
       const url=new URL(config.baseUrl);
@@ -129,10 +158,38 @@ function useSelectedRuntime(config: LlmConfig|undefined) {
       endpoint=url.origin+url.pathname; runtime=understandingModelRuntime(config);
     } catch { return {error:t("模型端点无法安全辨认，未启用任务。","The model endpoint could not be identified safely, so the task was not enabled.")}; }
   } else return {error:t("没有明确选择可用的模型；不会自动改用付费服务。","No available model was explicitly selected; BetterMe will not switch to a paid service automatically.")};
-  return {runtime,binding:careerRuntimeBinding(runtime,preferred),endpoint,error:undefined};
+  try {
+    return {runtime,binding:careerRuntimeBinding(runtime,preferred),endpoint,error:undefined};
+  } catch {
+    return {error:t("所选模型或槽位标识无效，请在模型与工具中重新选择。","The selected model or account slot is invalid. Reselect it in Models & Tools.")};
+  }
+}
+const taskIdentityKeys=new WeakMap<AbortSignal,number>(); let taskIdentitySeq=0;
+function taskIdentitySnapshot(){const lease=captureIdentityLease(); return lease.signal.aborted||!lease.ownerId?null:lease.signal;}
+function subscribeTaskIdentity(notify:()=>void){
+  let live=true;
+  let currentSignal:AbortSignal|null=null;
+  const bindCurrentLease=()=>{
+    if(!live)return;
+    const nextSignal=captureIdentityLease().signal;
+    if(nextSignal===currentSignal)return;
+    if(currentSignal)currentSignal.removeEventListener("abort",onAbort);
+    currentSignal=nextSignal;
+    if(!currentSignal.aborted)currentSignal.addEventListener("abort",onAbort,{once:true});
+  };
+  const onAbort=()=>{
+    if(!live)return;
+    notify();
+    queueMicrotask(()=>{if(!live)return;bindCurrentLease();notify();});
+  };
+  bindCurrentLease();
+  return ()=>{live=false;if(currentSignal){currentSignal.removeEventListener("abort",onAbort);currentSignal=null;}};
 }
 export default function CareerTaskPanel(props:CareerTaskPanelProps) {
-  return <TaskSession key={JSON.stringify([currentPrincipal()?.id,props.workspaceKey])} {...props}/>;
+  const signal=useSyncExternalStore(subscribeTaskIdentity,taskIdentitySnapshot,()=>null);
+  if(signal && !taskIdentityKeys.has(signal)) taskIdentityKeys.set(signal,++taskIdentitySeq);
+  const identityKey=signal ? taskIdentityKeys.get(signal) : (currentPrincipal()?.id ?? "anon");
+  return <TaskSession key={JSON.stringify([identityKey,props.workspaceKey])} {...props}/>;
 }
 export { CareerTaskPanel };
 function TaskSession({workspaceKey,job,resumeFields,sourceResumeId,sourceResumeName,sourceFingerprint,llmConfig,onSave,onCommitFact,onReconcile,initialObjective,initialFocus,initialTextWorkflow=true,
@@ -146,7 +203,21 @@ function TaskSession({workspaceKey,job,resumeFields,sourceResumeId,sourceResumeN
   const [list,setList]=useState<CareerTask[]>([]),[task,setTask]=useState<CareerTask>(),[loading,setLoading]=useState(true);
   const [working,setWorking]=useState(""),[error,setError]=useState(""),[uncertain,setUncertain]=useState(false),[notice,setNotice]=useState("");
   const [objective,setObjective]=useState(initialObjective?.trim()||t("核对岗位要求与我的经历，生成逐条有依据的定制简历草稿，列出仍缺少的事实。","Review the job requirements against my experience, draft an evidence-backed tailored resume item by item, and list the facts still missing."));
-  const fields=(resumeFields?writingSources(resumeFields):[]).filter(field=>field.text.trim()).map((field,i)=>({...field,id:`field-${i+1}`}));
+  const [localJob,setLocalJob]=useState<CareerTaskPanelProps["job"]>(undefined);
+  const [manualJobOpen,setManualJobOpen]=useState(false);
+  const [manualJobTitle,setManualJobTitle]=useState("");
+  const [manualJobCompany,setManualJobCompany]=useState("");
+  const [manualJobDesc,setManualJobDesc]=useState("");
+  const [collapsedGroups,setCollapsedGroups]=useState<Record<string,boolean>>({});
+  const activeJob=job??localJob;
+  const savedJobs=useMemo(()=>{
+    if(activeJob?.description?.trim())return [];
+    try { return peekOpportunityLibrary().library.jobs.filter(item=>Boolean(item.description?.trim())); }
+    catch { return []; }
+  },[activeJob]);
+  const fields=useMemo(()=>(resumeFields?writingSources(resumeFields):[]).filter(field=>field.text.trim()).map((field,i)=>({...field,id:`field-${i+1}`})),[resumeFields]);
+  const fieldGroups=useMemo(()=>groupCareerFields(fields,locale),[fields,locale]);
+  const objectivePresets=useMemo(()=>getObjectivePresets(locale),[locale]);
   const [selected,setSelected]=useState<string[]>([]),[materials,setMaterials]=useState<Material[]>([]);
   const [directoryLines,setDirectoryLines]=useState(""),[remoteSources,setRemoteSources]=useState<RemoteGrantRequest[]>([]),[answer,setAnswer]=useState("");
   const [ignoredFocus,setIgnoredFocus]=useState("");
@@ -169,7 +240,8 @@ function TaskSession({workspaceKey,job,resumeFields,sourceResumeId,sourceResumeN
   taskRef.current=task;
   useEffect(()=>{onTaskChange?.(task);},[task,onTaskChange]);
   useEffect(()=>{if(initialObjective?.trim()&&!taskRef.current&&!lock.current){setObjective(initialObjective.trim());setConsent("");}},[initialObjective]);
-  const sourceSignature=JSON.stringify([sourceResumeId,sourceFingerprint,job?.id,job?.title,job?.company,job?.description]);
+  const resumeSignature=JSON.stringify([sourceResumeId,sourceFingerprint]);
+  const sourceSignature=JSON.stringify([sourceResumeId,sourceFingerprint,activeJob?.id,activeJob?.title,activeJob?.company,activeJob?.description]);
   const credentials=useRef({key:llmConfig?.apiKey,generation:0});
   if(credentials.current.key!==llmConfig?.apiKey)credentials.current={key:llmConfig?.apiKey,generation:credentials.current.generation+1};
   const selectedRuntime=JSON.stringify([model.binding,model.endpoint,credentials.current.generation,llmConfig?.temperature,llmConfig?.thinkingMode,llmConfig?.reasoningEffort,llmConfig?.maxTokens]), scopeToken=JSON.stringify([sourceSignature,selectedRuntime,task?.id,task?.revision,
@@ -220,7 +292,8 @@ function TaskSession({workspaceKey,job,resumeFields,sourceResumeId,sourceResumeN
   const loadRef=useRef(load);loadRef.current=load;
   useEffect(()=>{alive.current=true;const get=new AbortController();void loadRef.current(get.signal).catch(e=>{if(!get.signal.aborted){setError(reason(e,t));setUncertain(true);}}).finally(()=>{if(!get.signal.aborted)setLoading(false);});
     return ()=>{alive.current=false;get.abort();};},[scope,client,t]);
-  useEffect(()=>{setConsent("");setSelected([]);},[sourceSignature]);
+  useEffect(()=>{setConsent("");},[sourceSignature]);
+  useEffect(()=>{setSelected([]);},[resumeSignature]);
   const focusSignature=JSON.stringify(focus);
   const focusFieldId=focusField?.id;
   useEffect(()=>{
@@ -257,21 +330,24 @@ function TaskSession({workspaceKey,job,resumeFields,sourceResumeId,sourceResumeN
     if(taskRef.current){const next=await client.get(taskRef.current.id,ctrl.signal);if(!ctrl.signal.aborted)adopt(next);}
     else await load(ctrl.signal);},false);
   const sourceMatches=!!task&&sourceResumeId===task.resume.id&&sourceFingerprint===task.resume.sourceFingerprint
-    &&!!job&&task.job.title===job.title&&task.job.company===(job.company??"")&&task.job.description===job.description&&task.job.id===job.id;
+    &&!!activeJob&&task.job.title===activeJob.title&&task.job.company===(activeJob.company??"")&&task.job.description===activeJob.description&&task.job.id===activeJob.id;
   const runtimeMatches=!task||!!model.binding&&(model.binding.id===task.runtimeBinding.id && model.binding.location===task.runtimeBinding.location && model.binding.label===task.runtimeBinding.label);
   const allowed=consent===scopeToken&&!!model.runtime&&!!model.binding&&runtimeMatches&&!uncertain&&!!scope.lease.ownerId;
   const selectedFields=fields.filter(field=>selected.includes(field.id)).map(({id,targetRef,text})=>({id,targetRef,originalText:text}));
   const directories=directoryLines.split(/\r?\n/).map(v=>v.trim()).filter(Boolean).map(path=>({path,label:path.split(/[\\/]/).filter(Boolean).at(-1)??path}));
-  const validSetup=!focusInvalid&&!!job?.title.trim()&&!!job.description.trim()&&!!sourceResumeId&&!!sourceFingerprint&&!!sourceResumeName?.trim()&&!!objective.trim()
-    &&selectedFields.length>0&&CareerTaskBudgetSchema.safeParse(budget).success&&materials.every(m=>m.text.trim()&&m.label.trim());
+  const hasJob=!!activeJob?.title.trim()&&!!activeJob.description.trim();
+  const hasValidBudget=CareerTaskBudgetSchema.safeParse(budget).success;
+  const hasValidMaterials=materials.every(m=>m.text.trim()&&m.label.trim());
+  const validSetup=!focusInvalid&&hasJob&&!!sourceResumeId&&!!sourceFingerprint&&!!sourceResumeName?.trim()&&!!objective.trim()
+    &&selectedFields.length>0&&hasValidBudget&&hasValidMaterials;
   const execute=()=>act(t("提交","submitting"),async()=>{
     if(!allowed || !model.runtime || !model.binding || !sourceFingerprint)throw Error("请先核对本次资料与模型并授权。");
     let current=taskRef.current;
     if(!current){
-      if(!validSetup || !job || !sourceResumeId || !sourceResumeName)throw Error("任务约定缺少岗位、源简历或选中的字段。");
+      if(!validSetup || !activeJob || !sourceResumeId || !sourceResumeName)throw Error("任务约定缺少岗位、源简历或选中的字段。");
       const same=candidate.current?.token===scopeToken;const key=same?candidate.current!.key:crypto.randomUUID();
       candidate.current={token:scopeToken,key};
-      const data=CareerTaskCreateSchema.safeParse({...(textWorkflow?{workflow:"text_v1"}:{}),workspaceKey,rootScopeKey,objective:objective.trim(),job:{id:job.id,title:job.title,company:job.company??"",description:job.description},
+      const data=CareerTaskCreateSchema.safeParse({...(textWorkflow?{workflow:"text_v1"}:{}),workspaceKey,rootScopeKey,objective:objective.trim(),job:{id:activeJob.id,title:activeJob.title,company:activeJob.company??"",description:activeJob.description},
         resume:{id:sourceResumeId,name:sourceResumeName,sourceFingerprint,fields:selectedFields},materials,directories,...(remoteSources.length?{remoteSources}:{}),runtimeBinding:model.binding,budget,toolPolicy:{allowBuild,installedVersionIds:toolVersions},consent:true,idempotencyKey:key});
       if(!data.success)throw Error("任务约定格式超限或存在重复资料；请检查字段、材料、目录和预算。");
       current=await client.create(taskCreatePayload(data.data,sharedRoot?undefined:budget));checkOwned(current);
@@ -288,7 +364,29 @@ function TaskSession({workspaceKey,job,resumeFields,sourceResumeId,sourceResumeN
   const choose=(next:CareerTask)=>{if(lock.current)return;observing.current++;setError("");setNotice("");adopt(next);};
   const reset=()=>{if(lock.current)return;observing.current++;persist(scope.key,undefined);taskRef.current=undefined;setTask(undefined);setPending(undefined);setPendingFacts([]);
     setChecked([]);setAcknowledged([]);setConsent("");setSelected([]);setMaterials([]);setDirectoryLines("");setRemoteSources([]);setAllowBuild(false);setToolVersions([]);setInstallApproval("");setAnswer("");setFactText("");setFactEvidence([]);setNotice("");setError("");setUncertain(false);candidate.current=undefined;};
-  const validBudget=CareerTaskBudgetSchema.safeParse(budget).success;
+  const validBudget=hasValidBudget;
+  const compactRuntime=model.binding?formatCompactRuntimeLabel(model.binding.label,model.endpoint):undefined;
+  const allFieldsSelected=fields.length>0&&selected.length===fields.length;
+  const extraMaterialsCount=materials.length+directories.length+remoteSources.length;
+  const missingSteps=computeCareerTaskMissingSteps({
+    hasJob,
+    selectedFieldCount:selectedFields.length,
+    hasObjective:Boolean(objective.trim()),
+    hasRuntime:Boolean(model.runtime&&model.binding),
+    hasConsent:consent===scopeToken,
+    hasValidBudget:validBudget,
+    hasValidMaterials,
+    focusInvalid,
+    uiLocale:locale,
+  });
+  const applyManualJob=()=>{
+    const desc=manualJobDesc.trim();
+    if(!desc)return;
+    const title=manualJobTitle.trim()||t("粘贴的目标岗位","Pasted target role");
+    setLocalJob({id:`manual-${Date.now()}`,title,company:manualJobCompany.trim(),description:desc});
+    setManualJobOpen(false);
+    setConsent("");
+  };
   const increased=task && validBudget && budget.maxModelCalls>=task.budget.maxModelCalls && budget.maxToolCalls>=task.budget.maxToolCalls && budget.maxActiveMs>=task.budget.maxActiveMs
     && (budget.maxModelCalls>task.budget.maxModelCalls||budget.maxToolCalls>task.budget.maxToolCalls||budget.maxActiveMs>task.budget.maxActiveMs);
   const budgetToken=JSON.stringify([task?.id,task?.revision,budget]);
@@ -363,15 +461,23 @@ function TaskSession({workspaceKey,job,resumeFields,sourceResumeId,sourceResumeN
     if(fact?.status!=="proposed"||next.status==="revoked")throw Error("当前工作区有此本人陈述，但宿主提案不同或已撤销；请人工核对。");
     const recorded=await client.fact(task.id,id,"approve",{expectedRevision:next.revision});if(!recorded.facts.some(f=>f.id===id&&f.status==="approved"))throw Error("事实回执尚未确认。");adopt(recorded);
   });
-  const consentBox=<label className="ct-check"><input type="checkbox" checked={consent===scopeToken} disabled={busy || !model.binding} onChange={e=>setConsent(e.target.checked?scopeToken:"")}/>
+  const consentBox=<label className="ct-check ct-consent-check"><input type="checkbox" checked={consent===scopeToken} disabled={busy || !model.binding} onChange={e=>setConsent(e.target.checked?scopeToken:"")}/>
     <span>{t("允许本任务将以上资料用于所选模型","Allow this task to use the sources above with the selected model")}{model.binding?.location!=="local"?t("（包括可能的云端处理）"," (including possible cloud processing)"):""}{t("，在所列预算内运行。不授权投递或修改原稿。"," within the listed budget. This does not authorize applications or changes to the source resume.")}</span></label>;
   return <section className="career-task-panel" aria-label={t("职业任务","Career task")} aria-busy={busy}>
-    <header className="ct-header"><div><span className="ct-kicker"><ShieldCheck size={15} aria-hidden="true"/>{t("职业任务","Career task")}</span><h2>{task?task.job.title:t("为所选岗位准备简历","Prepare a resume for the selected job")}</h2></div>
-      <button type="button" disabled={busy} onClick={()=>void refresh()}>{t("刷新状态","Refresh status")}</button></header>
-    {error&&<p role="alert" className="ct-alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
-    {working&&<p role="status">{t(`正在${working}，等待确认…`,`Currently ${working}; waiting for confirmation…`)}</p>}
-    {loading&&<p role="status">{t("正在读取本账号的任务记录…","Reading this account’s task records…")}</p>}
-    {focus&&<section className="ct-section" aria-label={t("当前经历交接","Current experience handoff")}><h3>{historicalFocus?t("任务原句（历史）","Task source (history)"):t("当前经历","Current experience")} · {focus.label}</h3>
+    <div className="ct-scroll">
+    <header className="ct-header">
+      <div className="ct-header-title">
+        <span className="ct-kicker"><ShieldCheck size={13} aria-hidden="true"/>{t("职业任务","Career task")}</span>
+        <h2>{task?task.job.title:t("为所选岗位准备简历","Prepare a resume for the selected job")}</h2>
+      </div>
+      <button type="button" className="ct-refresh-btn" disabled={busy} onClick={()=>void refresh()} title={t("刷新任务与回执状态","Refresh task and receipt status")}>
+        <RefreshCw size={12} aria-hidden="true"/><span>{t("刷新状态","Refresh status")}</span>
+      </button>
+    </header>
+    {error&&<p role="alert" className="ct-alert">{error}</p>}{notice&&<p role="status" className="ct-notice">{notice}</p>}
+    {working&&<p role="status" className="ct-notice">{t(`正在${working}，等待确认…`,`Currently ${working}; waiting for confirmation…`)}</p>}
+    {loading&&<p role="status" className="ct-notice">{t("正在读取本账号的任务记录…","Reading this account’s task records…")}</p>}
+    {focus&&<section className="ct-card ct-section" aria-label={t("当前经历交接","Current experience handoff")}><h3>{historicalFocus?t("任务原句（历史）","Task source (history)"):t("当前经历","Current experience")} · {focus.label}</h3>
       {focusInvalid&&!historicalFocus?<p role="alert">{t("旁写原稿已变化或不属于当前简历，未替换字段、发送补充或启动任务。请回到原文重新选择。","The writing source changed or does not belong to the current resume. No field was replaced, supplement sent, or task started. Return to the source and select it again.")}</p>:<>
         <blockquote>{focus.originalText}</blockquote>{focus.userStatement&&<p>{statementInTask?t("已收到的本人陈述","Received user statement"):t("待授权的本人陈述","User statement awaiting authorization")}：{focus.userStatement}</p>}
         {historicalFocus&&<p>{t("保留已完成任务当时的原句；当前新版本不继承旧任务的读取或执行许可。","The source text from the completed task is retained. The current version does not inherit the old task’s read or execution permissions.")}</p>}
@@ -380,51 +486,250 @@ function TaskSession({workspaceKey,job,resumeFields,sourceResumeId,sourceResumeN
       </>}
       <button type="button" onClick={()=>{setIgnoredFocus(focus.id);setConsent("");}}>{t("关闭本次经历定位","Close this experience handoff")}</button>
     </section>}
-    {!task && <><div className="ct-section"><h3>{t("任务约定","Task agreement")}</h3><label>{t("交付目标","Delivery objective")}<textarea value={objective} onChange={e=>setObjective(e.target.value)} maxLength={12000}/></label>
-      {job?.description?.trim()?<details><summary>{t("岗位快照","Job snapshot")} · {job.title} {job.company}</summary><blockquote>{job.description}</blockquote></details>:<p>{t("请先选择带岗位原文的职位。","Select a job with source text first.")}</p>}
-      <fieldset><legend>{t("允许读取的简历字段","Resume fields allowed for reading")} · {sourceResumeName??t("尚未选择简历","No resume selected")}</legend>
-        {fields.map(field=><label className="ct-check" key={field.id}><input type="checkbox" checked={selected.includes(field.id)} onChange={e=>setSelected(old=>e.target.checked?[...old,field.id]:old.filter(v=>v!==field.id))}/><span><strong>{field.label}</strong>{field.text}</span></label>)}
-        {!fields.length&&<p>{t("没有可选择的非联系资料字段。","No non-contact fields are available.")}</p>}</fieldset>
-      <details><summary>{t("可选项目资料与只读目录","Optional project sources and read-only directories")}</summary>
-        {materials.map(material=><fieldset key={material.id}><legend>{t("项目材料","Project material")}</legend><label>{t("材料名称","Material name")}<input maxLength={300} value={material.label} onChange={e=>setMaterials(old=>old.map(m=>m.id===material.id?{...m,label:e.target.value}:m))}/></label>
-          <label>{t("来源类型","Source type")}<select value={material.kind} onChange={e=>setMaterials(old=>old.map(m=>m.id===material.id?{...m,kind:e.target.value as Material["kind"]}:m))}>{(["source","design","user_statement"] as const).map(kind=><option key={kind} value={kind}>{kindText[kind]}</option>)}</select></label>
-          <label>{t("材料内容","Material content")}<textarea maxLength={64000} value={material.text} onChange={e=>setMaterials(old=>old.map(m=>m.id===material.id?{...m,text:e.target.value}:m))}/></label>
-          <button type="button" onClick={()=>setMaterials(old=>old.filter(m=>m.id!==material.id))}>{t("移除材料","Remove material")}</button></fieldset>)}
-        <button type="button" disabled={materials.length>=40} onClick={()=>setMaterials(old=>[...old,{id:`material-${crypto.randomUUID()}`,label:"",text:"",kind:"source"}])}>{t("添加项目材料","Add project material")}</button>
-        <label>{t("授权的项目目录（可不填，每行一个完整路径）","Authorized project directories (optional, one full path per line)")}<textarea value={directoryLines} onChange={e=>setDirectoryLines(e.target.value)}/></label>
-        <small>{t("只允许读取这些目录中的受支持资料；相关摘录可能会随任务进入所选模型。","Only supported sources in these directories may be read. Relevant excerpts may be sent to the selected model with this task.")}</small>
-        <RemoteSourceGrantControl
-          disabled={busy}
-          currentRuntimeBinding={model.binding}
-          submitLabel={t("加入本次任务来源","Add to this task")}
-          onAddRemoteGrant={async req => {
-            setRemoteSources(old => [...old.filter(x => !(x.url === req.url && x.branch === req.branch)), req]);
-            setConsent("");
-          }}
-        />
-        {remoteSources.length > 0 && (
-          <ul className="remote-grant-library-list">
-            {remoteSources.map((src, idx) => (
-              <li key={`${src.url}:${src.branch ?? ""}:${idx}`}>
-                <div><strong>{src.label ?? src.url}</strong><code>{src.url}{src.branch ? ` (${src.branch})` : ""}</code></div>
-                <button type="button" onClick={() => { setRemoteSources(old => old.filter((_, i) => i !== idx)); setConsent(""); }}>{t("移除","Remove")}</button>
-              </li>
-            ))}
-          </ul>
+    {!task && <>
+      <div className="ct-card ct-step-card">
+        <div className="ct-card-head">
+          <span className="ct-step-badge" aria-hidden="true">1</span>
+          <h3>{t("任务约定","Task agreement")}</h3>
+        </div>
+        <label className="ct-objective-field">
+          <span className="ct-label-text">{t("交付目标","Delivery objective")}</span>
+          <textarea value={objective} onChange={e=>setObjective(e.target.value)} maxLength={12000}/>
+        </label>
+        <div className="ct-preset-chips" role="group" aria-label={t("交付目标快捷预设","Objective presets")}>
+          {objectivePresets.map(preset=>(
+            <button key={preset.id} type="button" className="ct-chip-btn" data-active={objective.trim()===preset.value?"true":undefined} onClick={()=>{setObjective(preset.value);setConsent("");}}>
+              <Sparkles size={11} aria-hidden="true"/><span>{preset.label}</span>
+            </button>
+          ))}
+        </div>
+        {activeJob?.description?.trim() ? (
+          <div className="ct-job-card">
+            <div className="ct-job-card-head">
+              <Briefcase size={14} className="ct-job-icon" aria-hidden="true"/>
+              <div className="ct-job-meta">
+                <strong>{activeJob.title}</strong>
+                {activeJob.company && <span>{activeJob.company}</span>}
+              </div>
+              <span className="ct-pill-muted">{t(`JD · ${activeJob.description.trim().length} 字`,`JD · ${activeJob.description.trim().length} chars`)}</span>
+              {!job && localJob && (
+                <button type="button" className="ct-inline-btn" onClick={()=>{setLocalJob(undefined);setConsent("");}}>{t("更换","Change")}</button>
+              )}
+            </div>
+            <details className="ct-job-snapshot">
+              <summary>{t("岗位快照","Job snapshot")} · {activeJob.title} {activeJob.company}</summary>
+              <blockquote>{activeJob.description}</blockquote>
+            </details>
+          </div>
+        ) : (
+          <div className="ct-job-empty">
+            <div className="ct-job-empty-head">
+              <Briefcase size={14} aria-hidden="true"/>
+              <p>{t("请先选择带岗位原文的职位。","Select a job with source text first.")}</p>
+            </div>
+            {savedJobs.length > 0 && (
+              <label className="ct-job-select-label">
+                <span className="ct-sr-label">{t("从机会库选择岗位","Pick a saved job")}</span>
+                <select
+                  aria-label={t("从机会库选择岗位","Pick a saved job")}
+                  defaultValue=""
+                  onChange={e=>{
+                    const picked=savedJobs.find(item=>item.id===e.target.value);
+                    if(!picked)return;
+                    setLocalJob({id:picked.id,title:picked.title,company:picked.company,description:picked.description});
+                    setManualJobOpen(false);
+                    setConsent("");
+                  }}
+                >
+                  <option value="">{t(`从机会库选择（${savedJobs.length} 个带 JD 岗位）`,`Pick from Opportunities (${savedJobs.length} with JD)`)}</option>
+                  {savedJobs.map(item=>(
+                    <option key={item.id} value={item.id}>{item.title}{item.company?` · ${item.company}`:""}</option>
+                  ))}
+                </select>
+              </label>
+            )}
+            <div className="ct-job-empty-actions">
+              <button type="button" className="ct-secondary-btn" onClick={()=>setManualJobOpen(open=>!open)}>
+                <FileText size={13} aria-hidden="true"/>
+                <span>{manualJobOpen?t("收起 JD 输入","Hide JD input"):t("粘贴 JD 原文","Paste JD text")}</span>
+              </button>
+            </div>
+            {manualJobOpen && (
+              <div className="ct-manual-job-form">
+                <div className="ct-manual-job-row">
+                  <label>{t("岗位名称","Role title")}<input value={manualJobTitle} onChange={e=>setManualJobTitle(e.target.value)} placeholder={t("如：Senior Full-Stack Engineer","e.g. Senior Full-Stack Engineer")} maxLength={200}/></label>
+                  <label>{t("公司（选填）","Company (optional)")}<input value={manualJobCompany} onChange={e=>setManualJobCompany(e.target.value)} placeholder={t("如：Microsoft / Bosch","e.g. Microsoft / Bosch")} maxLength={160}/></label>
+                </div>
+                <label>{t("岗位原文 JD","Job description")}<textarea value={manualJobDesc} onChange={e=>setManualJobDesc(e.target.value)} placeholder={t("粘贴职位描述与任职要求原文…","Paste the job responsibilities and requirements…")} maxLength={24000}/></label>
+                <div className="ct-manual-job-actions">
+                  <button type="button" className="ct-primary-sm" disabled={!manualJobDesc.trim()} onClick={applyManualJob}>{t("使用此岗位","Use this job")}</button>
+                </div>
+              </div>
+            )}
+          </div>
         )}
-      </details></div>
-      <div className="ct-section"><h3>{t("执行与预算","Execution and budget")}</h3><p>{model.binding?<><strong>{model.binding.label}</strong> · {locText[model.binding.location]}{model.endpoint&&<> · <code>{model.endpoint}</code></>}</>:model.error}</p>
-        {model.binding?.location==="local"&&<small>{t("按你配置的回环地址识别；如果该端点代理到远程服务，资料仍可能离开本机。","Identified from your configured loopback address. If that endpoint proxies a remote service, sources may still leave this device.")}</small>}
-        {sharedRoot?<p>{t(`继承工作区根上限：模型 ${sharedRoot.budget.maxModelCalls} 次 · 读取 ${sharedRoot.budget.maxToolCalls} 次 · 主动 ${fmt(sharedRoot.budget.maxActiveMs,t)}。累计用量和调额见“共识与进度 → 工作区共享额度”，不另领预算。`,`Inherited workspace root limits: ${sharedRoot.budget.maxModelCalls} model calls · ${sharedRoot.budget.maxToolCalls} reads · ${fmt(sharedRoot.budget.maxActiveMs,t)} active. Review cumulative usage and adjustments under Consensus & progress → Shared workspace quota; this task receives no separate budget.`)}</p>:<BudgetFields value={budget} onChange={setBudget}/>}<small>{t("额度限制宿主发起的模型与读取次数，以及主动运行时间，等待回答不计时。CLI 内部步骤、重试和 token 用量不一定可见；费用未知，这不是账单上限。","Limits cover Host model calls, reads, and active runtime; waiting for answers does not count. Internal CLI steps, retries, and token usage may be unavailable. Cost is unknown; this is not a billing cap.")}</small>
-        <details><summary>{t("沙箱工具 · 默认不构建、不借用已安装版本","Sandbox tools · No builds or installed versions by default")}</summary>
-          <label className="ct-check"><input type="checkbox" checked={allowBuild} onChange={e=>setAllowBuild(e.target.checked)}/>{t("允许在本任务内构建纯 JSON 工具","Allow this task to build a JSON-only tool")}</label>
-          <small>{t("当前只支持材料逐行整理。使用同一底座和任务预算，最多 3 次构建、8 次调用；宿主固定测试与实际输入校验不可修改。无文件、网络、Shell 或凭据权限。通过仅代表此有限契约，不证明事实真实。","Only line-by-line material processing is supported. It shares this runtime and budget, with at most 3 builds and 8 calls. Host fixtures and real-input validation cannot be changed. No file, network, Shell, or credential access is granted. Passing proves only this limited contract, not factual truth.")}</small>
-          {installed.map(tool=><label className="ct-check" key={tool.versionId}><input type="checkbox" checked={toolVersions.includes(tool.versionId)} onChange={e=>setToolVersions(old=>e.target.checked?[...old,tool.versionId]:old.filter(id=>id!==tool.versionId))}/><span>{t("允许本任务调用：","Allow this task to call: ")}{tool.label}<code>{tool.versionId}</code></span></label>)}
-          {!installed.length&&<p>{t("当前账号没有可选择的已安装版本。","This account has no installed versions available for selection.")}</p>}
+      </div>
+
+      <fieldset className="ct-card ct-step-card ct-fields-card">
+        <div className="ct-card-head">
+          <span className="ct-step-badge" aria-hidden="true">2</span>
+          <legend className="ct-fields-legend">
+            <span>{t("允许读取的简历字段","Resume fields allowed for reading")} · {sourceResumeName??t("尚未选择简历","No resume selected")}</span>
+            {resumeFields && (
+              <b className="ct-lang-pill" data-lang={resumeFields.locale}>
+                {resumeFields.locale==="en"?"EN":t("中文","ZH")}
+              </b>
+            )}
+          </legend>
+        </div>
+        {fields.length > 0 && (
+          <div className="ct-fields-toolbar">
+            <span className="ct-selected-count" data-empty={selected.length===0?"true":undefined}>
+              {t(`已选 ${selected.length} / ${fields.length}`,`${selected.length} / ${fields.length} selected`)}
+            </span>
+            <div className="ct-fields-toolbar-actions">
+              <button type="button" className="ct-inline-btn" disabled={allFieldsSelected} onClick={()=>setSelected(fields.map(f=>f.id))}>{t("全选","Select all")}</button>
+              <button type="button" className="ct-inline-btn" disabled={selected.length===0} onClick={()=>setSelected([])}>{t("清空","Clear")}</button>
+            </div>
+          </div>
+        )}
+        <div className="ct-fields-scroll">
+          {fieldGroups.map(group=>{
+            const groupIds=group.items.map(item=>item.id);
+            const selectedInGroup=groupIds.filter(id=>selected.includes(id)).length;
+            const allGroupSelected=selectedInGroup===groupIds.length;
+            const isCollapsed=Boolean(collapsedGroups[group.key]);
+            return (
+              <div className="ct-field-group" key={group.key}>
+                {fieldGroups.length > 1 && (
+                  <div className="ct-field-group-header">
+                    <button
+                      type="button"
+                      className="ct-group-toggle"
+                      aria-expanded={!isCollapsed}
+                      onClick={()=>setCollapsedGroups(prev=>({...prev,[group.key]:!prev[group.key]}))}
+                    >
+                      {isCollapsed?<ChevronRight size={13} aria-hidden="true"/>:<ChevronDown size={13} aria-hidden="true"/>}
+                      <span className="ct-group-title">{group.title}</span>
+                      <span className="ct-group-count">{selectedInGroup}/{groupIds.length}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="ct-inline-btn"
+                      onClick={()=>setSelected(old=>allGroupSelected?old.filter(id=>!groupIds.includes(id)):[...new Set([...old,...groupIds])])}
+                    >
+                      {allGroupSelected?t("取消本段","Clear group"):t("全选本段","Select group")}
+                    </button>
+                  </div>
+                )}
+                <div className="ct-field-group-items" hidden={isCollapsed}>
+                  {group.items.map(field=>{
+                    const isChecked=selected.includes(field.id);
+                    const formattedLabel=formatWritingSourceLabel(field.label,locale);
+                    return (
+                      <label className="ct-check ct-field-row" data-selected={isChecked?"true":undefined} key={field.id} title={field.text}>
+                        <input type="checkbox" checked={isChecked} onChange={e=>setSelected(old=>e.target.checked?[...old,field.id]:old.filter(v=>v!==field.id))}/>
+                        <span className="ct-field-copy">
+                          <strong className="ct-field-label">
+                            <b className="ct-lang-pill is-xs" data-lang={field.targetRef.locale}>{field.targetRef.locale==="en"?"EN":t("中","ZH")}</b>
+                            <span>{formattedLabel}</span>
+                          </strong>
+                          <span className="ct-field-excerpt">{field.text}</span>
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })}
+          {!fields.length&&<p className="ct-empty-hint">{t("没有可选择的非联系资料字段。","No non-contact fields are available.")}</p>}
+        </div>
+      </fieldset>
+
+      <details className="ct-card ct-disclosure">
+        <summary>
+          <span>{t("可选项目资料与只读目录","Optional project sources and read-only directories")}</span>
+          {extraMaterialsCount > 0 && <b className="ct-pill-accent">{extraMaterialsCount}</b>}
+        </summary>
+        <div className="ct-disclosure-body">
+          {materials.map(material=><fieldset className="ct-material-item" key={material.id}><legend>{t("项目材料","Project material")}</legend><label>{t("材料名称","Material name")}<input maxLength={300} value={material.label} onChange={e=>setMaterials(old=>old.map(m=>m.id===material.id?{...m,label:e.target.value}:m))}/></label>
+            <label>{t("来源类型","Source type")}<select value={material.kind} onChange={e=>setMaterials(old=>old.map(m=>m.id===material.id?{...m,kind:e.target.value as Material["kind"]}:m))}>{(["source","design","user_statement"] as const).map(kind=><option key={kind} value={kind}>{kindText[kind]}</option>)}</select></label>
+            <label>{t("材料内容","Material content")}<textarea maxLength={64000} value={material.text} onChange={e=>setMaterials(old=>old.map(m=>m.id===material.id?{...m,text:e.target.value}:m))}/></label>
+            <button type="button" onClick={()=>setMaterials(old=>old.filter(m=>m.id!==material.id))}>{t("移除材料","Remove material")}</button></fieldset>)}
+          <button type="button" disabled={materials.length>=40} onClick={()=>setMaterials(old=>[...old,{id:`material-${crypto.randomUUID()}`,label:"",text:"",kind:"source"}])}>{t("添加项目材料","Add project material")}</button>
+          <label>{t("授权的项目目录（可不填，每行一个完整路径）","Authorized project directories (optional, one full path per line)")}<textarea value={directoryLines} onChange={e=>setDirectoryLines(e.target.value)}/></label>
+          <small>{t("只允许读取这些目录中的受支持资料；相关摘录可能会随任务进入所选模型。","Only supported sources in these directories may be read. Relevant excerpts may be sent to the selected model with this task.")}</small>
+          <RemoteSourceGrantControl
+            disabled={busy}
+            currentRuntimeBinding={model.binding}
+            submitLabel={t("加入本次任务来源","Add to this task")}
+            onAddRemoteGrant={async req => {
+              setRemoteSources(old => [...old.filter(x => !(x.url === req.url && x.branch === req.branch)), req]);
+              setConsent("");
+            }}
+          />
+          {remoteSources.length > 0 && (
+            <ul className="remote-grant-library-list">
+              {remoteSources.map((src, idx) => (
+                <li key={`${src.url}:${src.branch ?? ""}:${idx}`}>
+                  <div><strong>{src.label ?? src.url}</strong><code>{src.url}{src.branch ? ` (${src.branch})` : ""}</code></div>
+                  <button type="button" onClick={() => { setRemoteSources(old => old.filter((_, i) => i !== idx)); setConsent(""); }}>{t("移除","Remove")}</button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      </details>
+
+      <div className="ct-card ct-step-card ct-runtime-card">
+        <div className="ct-card-head">
+          <span className="ct-step-badge" aria-hidden="true">3</span>
+          <h3>{t("执行与预算","Execution and budget")}</h3>
+        </div>
+        {model.binding && compactRuntime ? (
+          <div className="ct-runtime-chip" title={compactRuntime.hostHint}>
+            <strong className="ct-runtime-name">{compactRuntime.primary}</strong>
+            <span className="ct-loc-badge" data-location={model.binding.location}>
+              {model.binding.location==="local"?t("本机","Local"):model.binding.location==="cloud"?t("云端","Cloud"):t("未证实","Unverified")}
+            </span>
+          </div>
+        ) : (
+          <p className="ct-alert" role="alert">{model.error}</p>
+        )}
+        <p className="ct-budget-summary">
+          {sharedRoot
+            ? t(`继承工作区根上限：模型 ${sharedRoot.budget.maxModelCalls} 次 · 读取 ${sharedRoot.budget.maxToolCalls} 次 · 主动 ${fmt(sharedRoot.budget.maxActiveMs,t)}`,`Inherited workspace root limits: ${sharedRoot.budget.maxModelCalls} calls · ${sharedRoot.budget.maxToolCalls} reads · ${fmt(sharedRoot.budget.maxActiveMs,t)}`)
+            : t(`预算上限：模型 ${budget.maxModelCalls} 次 · 读取 ${budget.maxToolCalls} 次 · 主动 ${Math.round(budget.maxActiveMs / 60_000)} 分钟`,`Budget: ${budget.maxModelCalls} model calls · ${budget.maxToolCalls} reads · ${Math.round(budget.maxActiveMs / 60_000)}m active`)}
+        </p>
+        <details className="ct-disclosure is-nested">
+          <summary>{t("调整预算、端点详情与沙箱工具","Adjust budget, endpoint & sandbox tools")}</summary>
+          <div className="ct-disclosure-body">
+            {model.binding && (
+              <small className="ct-endpoint-detail">
+                {locText[model.binding.location]}{model.endpoint&&<> · <code>{model.endpoint}</code></>}
+              </small>
+            )}
+            {model.binding?.location==="local"&&<small>{t("按你配置的回环地址识别；如果该端点代理到远程服务，资料仍可能离开本机。","Identified from your configured loopback address. If that endpoint proxies a remote service, sources may still leave this device.")}</small>}
+            {sharedRoot
+              ? <small>{t("累计用量和调额见「共识与进度 → 工作区共享额度」，本任务不另领预算。","Review cumulative usage and adjustments under Consensus & progress → Shared workspace quota; this task receives no separate budget.")}</small>
+              : <BudgetFields value={budget} onChange={setBudget}/>}
+            <small>{t("额度限制宿主发起的模型与读取次数，以及主动运行时间，等待回答不计时。CLI 内部步骤、重试和 token 用量不一定可见；费用未知，这不是账单上限。","Limits cover Host model calls, reads, and active runtime; waiting for answers does not count. Internal CLI steps, retries, and token usage may be unavailable. Cost is unknown; this is not a billing cap.")}</small>
+            <details className="ct-disclosure is-nested">
+              <summary>{t("沙箱工具 · 默认不构建、不借用已安装版本","Sandbox tools · No builds or installed versions by default")}</summary>
+              <div className="ct-disclosure-body">
+                <label className="ct-check"><input type="checkbox" checked={allowBuild} onChange={e=>setAllowBuild(e.target.checked)}/>{t("允许在本任务内构建纯 JSON 工具","Allow this task to build a JSON-only tool")}</label>
+                <small>{t("当前只支持材料逐行整理。使用同一底座和任务预算，最多 3 次构建、8 次调用；宿主固定测试与实际输入校验不可修改。无文件、网络、Shell 或凭据权限。通过仅代表此有限契约，不证明事实真实。","Only line-by-line material processing is supported. It shares this runtime and budget, with at most 3 builds and 8 calls. Host fixtures and real-input validation cannot be changed. No file, network, Shell, or credential access is granted. Passing proves only this limited contract, not factual truth.")}</small>
+                {installed.map(tool=><label className="ct-check" key={tool.versionId}><input type="checkbox" checked={toolVersions.includes(tool.versionId)} onChange={e=>setToolVersions(old=>e.target.checked?[...old,tool.versionId]:old.filter(id=>id!==tool.versionId))}/><span>{t("允许本任务调用：","Allow this task to call: ")}{tool.label}<code>{tool.versionId}</code></span></label>)}
+                {!installed.length&&<p className="ct-empty-hint">{t("当前账号没有可选择的已安装版本。","This account has no installed versions available for selection.")}</p>}
+              </div>
+            </details>
+            <button type="button" disabled={busy || !validBudget || !scope.lease.ownerId} onClick={()=>{if(persist("career-task.v1:budget",JSON.stringify(budget)))setNotice(t("预算已设为本账号默认值；未授权任何模型请求。","Budget saved as this account’s default; no model request was authorized."));}}>{t("设为本账号默认预算","Set as this account’s default budget")}</button>
+          </div>
         </details>
-        <button type="button" disabled={busy || !validBudget || !scope.lease.ownerId} onClick={()=>{if(persist("career-task.v1:budget",JSON.stringify(budget)))setNotice(t("预算已设为本账号默认值；未授权任何模型请求。","Budget saved as this account’s default; no model request was authorized."));}}>{t("设为本账号默认预算","Set as this account’s default budget")}</button>
-        <p>{textWorkflow?t("选材后确认本人事实，保留原文并逐条审核新增内容。","Review the source selection and confirm personal facts, then review additions while retaining the original wording."):t("本任务使用已授权的目录或工具取证；逐条审核后保存版本。","Use the authorized directories or tools to collect evidence and review each item before saving.")}</p>
-        {consentBox}<button className="ct-primary" type="button" disabled={busy || !allowed || !validSetup} onClick={()=>void execute()}>{t("授权并启动任务","Authorize and start task")}</button></div></>}
+        <small className="ct-workflow-hint">{textWorkflow?t("选材后确认本人事实，保留原文并逐条审核新增内容。","Review the source selection and confirm personal facts, then review additions while retaining the original wording."):t("本任务使用已授权的目录或工具取证；逐条审核后保存版本。","Use the authorized directories or tools to collect evidence and review each item before saving.")}</small>
+      </div>
+    </>}
     {task&&<><div className="ct-section">
       <div className="ct-status" role="status"><strong>{pending&&task.receipt&&!receiptMatches(task.receipt,pending)?t("两端回执冲突","Receipt conflict between workspace and Host"):phase[task.status]}</strong><span>{t(`根账累计 · 模型 ${(task.rootLedger?.usage??task.usage).modelCalls}/${task.budget.maxModelCalls} 次 · 读取 ${(task.rootLedger?.usage??task.usage).toolCalls}/${task.budget.maxToolCalls} 次 · 主动 ${fmt((task.rootLedger?.usage??task.usage).activeMs,t)}/${fmt(task.budget.maxActiveMs,t)}`,`Root ledger · Model ${(task.rootLedger?.usage??task.usage).modelCalls}/${task.budget.maxModelCalls} · Reads ${(task.rootLedger?.usage??task.usage).toolCalls}/${task.budget.maxToolCalls} · Active ${fmt((task.rootLedger?.usage??task.usage).activeMs,t)}/${fmt(task.budget.maxActiveMs,t)}`)}</span></div>
       <p>{task.objective}</p><p>{t("绑定底座：","Bound runtime: ")}<strong>{task.runtimeBinding.label}</strong> · {locText[task.runtimeBinding.location]}{t("。费用未知；宿主调用数不等于 CLI 内部用量或账单。",". Cost is unknown; Host call counts do not equal internal CLI usage or billing.")}</p>
@@ -502,7 +807,26 @@ function TaskSession({workspaceKey,job,resumeFields,sourceResumeId,sourceResumeN
         {task.events.length>8&&<details><summary>{t(`更早的 ${task.events.length-8} 项动作`,`${task.events.length-8} earlier actions`)}</summary><Events items={task.events.slice(0,-8)}/></details>}
         {task.evidence.length>0&&<details><summary>{t(`已读取证据（${task.evidence.length}）`,`Evidence read (${task.evidence.length})`)}</summary><Sources task={task} ids={task.evidence.map(e=>e.id)}/></details>}</div>
     </>}
-    {list.length>0&&<details className="ct-section"><summary>{t(`本工作区任务记录（${list.length}）`,`Workspace task records (${list.length})`)}</summary><ul className="ct-history">{list.map(item=><li key={item.id}><button type="button" disabled={busy||item.id===task?.id} onClick={()=>choose(item)}>{item.job.title} · {phase[item.status]} · <time dateTime={item.updatedAt}>{observedTime(item.updatedAt,locale,t)}</time></button></li>)}</ul></details>}
-    {installed.length>0&&<details className="ct-section"><summary>{t(`当前账号工具库（${installed.length}）`,`Current account tool library (${installed.length})`)}</summary>{installed.map(tool=><div className="ct-diff" key={tool.versionId}><strong>{tool.label}</strong><code>{tool.versionId}</code><small>{t("撤销后，使用此版本的活动任务会暂停，不会暗中换版本。","After revocation, active tasks using this version pause and never switch versions silently.")}</small><button type="button" disabled={busy||!client.revokeTool} onClick={()=>void act(t("撤销工具版本","revoking the tool version"),async()=>{setInstalled(await client.revokeTool!(tool.versionId,{sourceHash:tool.sourceHash,consent:true}));setToolVersions(old=>old.filter(id=>id!==tool.versionId));if(task)adopt(await client.get(task.id));})}>{t("撤销此已安装版本","Revoke installed version")}</button></div>)}</details>}
+    {list.length>0&&<details className="ct-card ct-section"><summary>{t(`本工作区任务记录（${list.length}）`,`Workspace task records (${list.length})`)}</summary><ul className="ct-history">{list.map(item=><li key={item.id}><button type="button" disabled={busy||item.id===task?.id} onClick={()=>choose(item)}>{item.job.title} · {phase[item.status]} · <time dateTime={item.updatedAt}>{observedTime(item.updatedAt,locale,t)}</time></button></li>)}</ul></details>}
+    {installed.length>0&&<details className="ct-card ct-section"><summary>{t(`当前账号工具库（${installed.length}）`,`Current account tool library (${installed.length})`)}</summary>{installed.map(tool=><div className="ct-diff" key={tool.versionId}><strong>{tool.label}</strong><code>{tool.versionId}</code><small>{t("撤销后，使用此版本的活动任务会暂停，不会暗中换版本。","After revocation, active tasks using this version pause and never switch versions silently.")}</small><button type="button" disabled={busy||!client.revokeTool} onClick={()=>void act(t("撤销工具版本","revoking the tool version"),async()=>{setInstalled(await client.revokeTool!(tool.versionId,{sourceHash:tool.sourceHash,consent:true}));setToolVersions(old=>old.filter(id=>id!==tool.versionId));if(task)adopt(await client.get(task.id));})}>{t("撤销此已安装版本","Revoke installed version")}</button></div>)}</details>}
+    </div>
+    {!task && (
+      <footer className="ct-footer-dock">
+        <div className="ct-readiness-strip" data-ready={missingSteps.length===0?"true":undefined} role="status">
+          {missingSteps.length === 0 ? (
+            <>
+              <CheckCircle2 size={13} aria-hidden="true"/>
+              <span>{t(`就绪 · 将读取 ${selectedFields.length} 条简历字段`,`Ready · ${selectedFields.length} resume fields selected`)}</span>
+            </>
+          ) : (
+            <span>{t(`启动前还差：${missingSteps.join(" · ")}`,`Needed to start: ${missingSteps.join(" · ")}`)}</span>
+          )}
+        </div>
+        {consentBox}
+        <button className="ct-primary ct-launch-btn" type="button" disabled={busy || !allowed || !validSetup} onClick={()=>void execute()}>
+          {t("授权并启动任务","Authorize and start task")}
+        </button>
+      </footer>
+    )}
   </section>;
 }

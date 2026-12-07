@@ -1,0 +1,517 @@
+@media screen {
+  /* Zero-specificity standalone harness bridge (e.g., tests/ui-lab/delivery.html)
+     Ensures --ui-* & --font-sans resolve cleanly even when theme.css is not loaded. */
+  :where(:root) {
+    --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Inter", "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", sans-serif;
+    --ui-canvas: var(--workspace-canvas, #eef2f8);
+    --ui-surface: var(--workspace-surface, #ffffff);
+    --ui-surface-raised: var(--workspace-surface-raised, #f6f9fd);
+    --ui-surface-soft: var(--workspace-surface-soft, #e5ecf6);
+    --ui-input: var(--workspace-input, #ffffff);
+    --ui-hover: var(--workspace-hover, #e1eaf6);
+    --ui-border: var(--workspace-border, #d5dfec);
+    --ui-border-strong: var(--workspace-border-strong, #9fb1c9);
+    --ui-text: var(--workspace-text, #0f172a);
+    --ui-text-secondary: var(--workspace-text-secondary, #334155);
+    --ui-text-muted: var(--workspace-text-muted, #52627a);
+    --ui-accent: var(--workspace-accent, #0b5cab);
+    --ui-accent-soft: var(--workspace-accent-soft, #e0eeff);
+    --ui-action: var(--workspace-action, #1368ce);
+    --ui-action-hover: var(--workspace-action-hover, #0f56ac);
+    --ui-on-action: var(--workspace-on-action, #ffffff);
+    --ui-focus: var(--workspace-focus, #137cef);
+    --ui-warning: var(--workspace-warning, #854d00);
+    --ui-warning-soft: var(--workspace-warning-soft, #fff4db);
+    --ui-warning-border: var(--workspace-warning-border, #e9c985);
+    --ui-danger: var(--workspace-danger, #b4232c);
+    --ui-danger-soft: var(--workspace-danger-soft, #ffebeb);
+    --ui-danger-border: var(--workspace-danger-border, #eaa8ac);
+    --ui-info: var(--workspace-info, #0e5a8a);
+    --ui-info-soft: var(--workspace-info-soft, #e6f4fe);
+    --ui-info-border: var(--workspace-info-border, #a8d5f7);
+    --ui-shadow: var(--workspace-dialog-shadow, 0 20px 52px rgba(15, 23, 42, 0.16));
+  }
+
+  :where(html[data-theme="dark"]) {
+    --ui-canvas: var(--workspace-canvas, #11171e);
+    --ui-surface: var(--workspace-surface, #171e27);
+    --ui-surface-raised: var(--workspace-surface-raised, #1e232d);
+    --ui-surface-soft: var(--workspace-surface-soft, #232936);
+    --ui-input: var(--workspace-input, #131922);
+    --ui-hover: var(--workspace-hover, #28303e);
+    --ui-border: var(--workspace-border, #262f3d);
+    --ui-border-strong: var(--workspace-border-strong, #4a586e);
+    --ui-text: var(--workspace-text, #f8fafc);
+    --ui-text-secondary: var(--workspace-text-secondary, #cbd5e1);
+    --ui-text-muted: var(--workspace-text-muted, #94a3b8);
+    --ui-accent: var(--workspace-accent, #67d4f6);
+    --ui-accent-soft: var(--workspace-accent-soft, #16334e);
+    --ui-action: var(--workspace-action, #1d6fe8);
+    --ui-action-hover: var(--workspace-action-hover, #2b7cf5);
+    --ui-on-action: var(--workspace-on-action, #ffffff);
+    --ui-focus: var(--workspace-focus, #53cdef);
+    --ui-warning: var(--workspace-warning, #ffd27d);
+    --ui-warning-soft: var(--workspace-warning-soft, #382b14);
+    --ui-warning-border: var(--workspace-warning-border, #785c2a);
+    --ui-danger: var(--workspace-danger, #ffb4b8);
+    --ui-danger-soft: var(--workspace-danger-soft, #3b1d22);
+    --ui-danger-border: var(--workspace-danger-border, #7d3e47);
+    --ui-info: var(--workspace-info, #93d5ff);
+    --ui-info-soft: var(--workspace-info-soft, #132b43);
+    --ui-info-border: var(--workspace-info-border, #2e5c8a);
+    --ui-shadow: var(--workspace-dialog-shadow, 0 24px 60px rgba(2, 6, 16, 0.62));
+  }
+
+  :where(body:has(.opportunity-workspace):not(:has(.os-desktop))) {
+    margin: 0;
+    background: var(--ui-canvas);
+    color: var(--ui-text);
+    font-family: var(--bm-font-ui, var(--font-sans));
+    -webkit-font-smoothing: antialiased;
+  }
+}
+
+/* ── 1. Workspace Canvas & Header Alignment ── */
+.opportunity-workspace {
+  flex: 1 1 auto;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+  padding: var(--bm-space-page-top, 22px) var(--bm-space-page-x, 28px) 96px;
+  overflow-y: auto;
+  overflow-x: clip;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-y: contain;
+  scrollbar-width: thin;
+  background:
+    radial-gradient(920px 380px at 8% -6%, color-mix(in srgb, var(--ui-accent) 11%, transparent), transparent 62%),
+    radial-gradient(840px 340px at 94% 2%, color-mix(in srgb, var(--ui-action) 9%, transparent), transparent 60%),
+    var(--ui-canvas);
+  background-attachment: local;
+  color: var(--ui-text);
+  font-family: var(--bm-font-ui, var(--font-sans));
+  -webkit-font-smoothing: antialiased;
+}
+
+.opportunity-workspace * {
+  box-sizing: border-box;
+}
+
+.opportunity-workspace > :not(dialog):not(input[type="file"]) {
+  max-width: 1400px;
+  margin-inline: auto;
+}
+
+.opportunity-heading,
+.opportunity-workspace > .bm-page-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 20px;
+  padding: 13px 18px;
+  margin: 0 auto 14px;
+  border-radius: var(--bm-radius-lg, 20px);
+  border: 1px solid color-mix(in srgb, var(--ui-border-strong) 22%, var(--bm-bento-border, var(--ui-border)));
+  background: color-mix(in srgb, var(--ui-surface) 94%, var(--ui-canvas));
+  box-shadow: var(--bm-highlight-top), var(--bm-shadow-card);
+}
+
+.opportunity-workspace > .bm-page-header .bm-page-header-icon {
+  width: 38px;
+  height: 38px;
+  border-radius: var(--bm-radius-sm, 10px);
+  background: color-mix(in srgb, var(--ui-accent) 12%, var(--ui-surface));
+  color: var(--ui-accent);
+  box-shadow: var(--bm-specular-rim), inset 0 0 0 1px color-mix(in srgb, var(--ui-accent) 24%, transparent);
+}
+
+html .opportunity-workspace > .bm-page-header .bm-page-header-title,
+html .opportunity-workspace .opportunity-heading h1 {
+  margin: 0;
+  font-family: var(--bm-font-ui, var(--font-sans));
+  font-size: var(--bm-type-page, var(--bm-text-page, 22px));
+  font-weight: 680;
+  letter-spacing: -0.022em;
+  line-height: 1.24;
+  color: var(--ui-text);
+}
+
+html .opportunity-workspace > .bm-page-header .bm-page-header-desc,
+html .opportunity-workspace .opportunity-heading p {
+  margin: 2px 0 0;
+  font-size: 13.5px;
+  line-height: 1.58;
+  color: var(--ui-text-secondary);
+}
+
+.opportunity-actions,
+.opportunity-workspace > .bm-page-header .bm-page-header-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Capsule Secondary & Primary CTA Geometry in Header, FilterBar & EmptyState */
+.opportunity-workspace > .bm-page-header .bm-btn[data-variant="secondary"],
+.opportunity-workspace > .bm-page-header .bm-btn[data-variant="ghost"],
+.opportunity-workspace .bm-filter-bar .bm-btn[data-variant="secondary"],
+.opportunity-workspace .bm-filter-bar .bm-btn[data-variant="ghost"] {
+  border-radius: var(--bm-radius-pill, 9999px);
+  height: var(--bm-ctrl-md, 32px);
+  padding: 0 13px;
+  border: 1px solid color-mix(in srgb, var(--ui-border-strong) 22%, var(--ui-border));
+  background: var(--ui-surface);
+  color: var(--ui-text);
+  box-shadow: var(--bm-highlight-top);
+}
+
+html[data-theme="dark"] .opportunity-workspace > .bm-page-header .bm-btn[data-variant="secondary"],
+html[data-theme="dark"] .opportunity-workspace > .bm-page-header .bm-btn[data-variant="ghost"],
+html[data-theme="dark"] .opportunity-workspace .bm-filter-bar .bm-btn[data-variant="secondary"],
+html[data-theme="dark"] .opportunity-workspace .bm-filter-bar .bm-btn[data-variant="ghost"] {
+  background: color-mix(in srgb, var(--ui-surface-raised) 88%, var(--ui-surface));
+  border-color: color-mix(in srgb, var(--ui-border-strong) 34%, var(--ui-border));
+  color: var(--ui-text);
+}
+
+html .opportunity-workspace .bm-btn:disabled,
+html .opportunity-workspace button:disabled {
+  opacity: 1 !important;
+  background: color-mix(in srgb, var(--ui-surface-soft) 72%, var(--ui-surface));
+  border: 1px solid var(--ui-border);
+  color: var(--ui-text-muted);
+  box-shadow: none;
+  cursor: not-allowed;
+}
+
+html[data-theme="dark"] .opportunity-workspace .bm-btn:disabled,
+html[data-theme="dark"] .opportunity-workspace button:disabled {
+  background: color-mix(in srgb, var(--ui-surface-soft) 78%, var(--ui-surface));
+  border-color: var(--ui-border);
+  color: var(--ui-text-muted);
+}
+
+.opportunity-workspace > .bm-page-header .bm-btn[data-variant="primary"],
+.opportunity-workspace .bm-empty-state .bm-btn[data-variant="primary"] {
+  border-radius: var(--bm-radius-pill, 9999px);
+  height: var(--bm-ctrl-lg, 36px);
+  padding: 0 18px;
+  font-size: 13px;
+  background: var(--bm-cta-gradient);
+  border: 1px solid var(--bm-cta-border);
+  box-shadow: var(--bm-cta-shadow);
+  color: #ffffff;
+  font-weight: 600;
+}
+
+/* Unified Empty-State Pill Parity (Primary + Secondary + Ghost) */
+.opportunity-workspace .bm-empty-state .bm-empty-actions .bm-btn {
+  height: var(--bm-ctrl-lg, 36px);
+  border-radius: var(--bm-radius-pill, 9999px);
+  padding: 0 16px;
+  font-size: 13px;
+}
+
+.opportunity-workspace .bm-empty-state .bm-empty-actions .bm-btn[data-variant="secondary"] {
+  border: 1px solid color-mix(in srgb, var(--ui-border-strong) 26%, var(--ui-border));
+  background: var(--ui-surface);
+  color: var(--ui-text);
+  box-shadow: var(--bm-highlight-top), 0 1px 2px rgba(15, 23, 42, 0.05);
+}
+
+html[data-theme="dark"] .opportunity-workspace .bm-empty-state .bm-empty-actions .bm-btn[data-variant="secondary"] {
+  background: color-mix(in srgb, var(--ui-surface-raised) 92%, var(--ui-surface));
+  border-color: color-mix(in srgb, var(--ui-border-strong) 42%, var(--ui-border));
+  color: var(--ui-text);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 2px 6px rgba(0, 0, 0, 0.24);
+}
+
+.opportunity-workspace .bm-empty-state .bm-empty-actions .bm-btn[data-variant="ghost"] {
+  border: 1px solid color-mix(in srgb, var(--ui-border) 88%, transparent);
+  background: color-mix(in srgb, var(--ui-surface) 55%, transparent);
+  color: var(--ui-text-secondary);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .opportunity-workspace > .bm-page-header .bm-btn[data-variant="primary"]:hover:not(:disabled),
+  .opportunity-workspace .bm-empty-state .bm-btn[data-variant="primary"]:hover:not(:disabled) {
+    background: var(--bm-cta-gradient-hover);
+    box-shadow: var(--bm-cta-shadow-hover);
+    transform: translate3d(0, -1px, 0);
+  }
+  .opportunity-workspace .bm-empty-state .bm-empty-actions .bm-btn[data-variant="secondary"]:hover:not(:disabled) {
+    background: var(--ui-hover);
+    border-color: var(--ui-border-strong);
+  }
+  .opportunity-workspace .bm-empty-state .bm-empty-actions .bm-btn[data-variant="ghost"]:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--ui-text) 6%, transparent);
+    border-color: var(--ui-border-strong);
+    color: var(--ui-text);
+  }
+}
+
+.opportunity-workspace .bm-btn:not(:disabled):active {
+  transform: scale(0.97);
+  transition-duration: var(--bm-dur-press, 90ms);
+}
+
+/* ── 2. 4 Tonal-Gradient + Fading-Grid KPI Cards (.opportunity-stats — Single Featured Border!) ── */
+.opportunity-stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+html[data-theme] .opportunity-workspace.opportunity-workspace .opportunity-stats > div,
+.opportunity-workspace.opportunity-workspace .opportunity-stats > div {
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 16px 20px;
+  border-radius: var(--bm-radius-bento, 24px);
+  border: 1px solid var(--bm-bento-border);
+  background: var(--bm-tonal-surface, var(--bm-bento-bg));
+  box-shadow: var(--bm-card-inner-rim), var(--bm-card-shadow-2tier);
+  transition:
+    transform var(--bm-dur-hover, 150ms) var(--bm-ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
+    border-color var(--bm-dur-hover, 150ms) ease,
+    box-shadow var(--bm-dur-hover, 150ms) ease;
+}
+
+html[data-theme] .opportunity-workspace.opportunity-workspace .opportunity-stats > div:hover,
+.opportunity-workspace.opportunity-workspace .opportunity-stats > div:hover {
+  border-color: var(--bm-bento-border);
+  transform: none;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  html[data-theme] .opportunity-workspace.opportunity-workspace .opportunity-stats > div:hover,
+  .opportunity-workspace.opportunity-workspace .opportunity-stats > div:hover {
+    border-color: color-mix(in srgb, var(--ui-accent) 38%, var(--bm-bento-border));
+    box-shadow: var(--bm-card-inner-rim), var(--bm-card-shadow-2tier-hover);
+    transform: translate3d(0, -2px, 0);
+  }
+}
+
+.opportunity-workspace.opportunity-workspace .opportunity-stats > div > * {
+  position: relative;
+  z-index: 1;
+}
+
+html[data-theme] .opportunity-workspace.opportunity-workspace .opportunity-stats > div[data-featured="true"],
+.opportunity-workspace.opportunity-workspace .opportunity-stats > div[data-featured="true"] {
+  border-color: color-mix(in srgb, var(--ui-accent) 34%, var(--bm-bento-border));
+  background:
+    radial-gradient(125% 100% at 0% 0%, color-mix(in srgb, var(--ui-accent) 14%, transparent) 0%, transparent 64%),
+    var(--bm-tonal-surface, var(--bm-bento-bg));
+}
+
+.opportunity-workspace .opportunity-stats > div[data-featured="true"] {
+  --kpi-color: var(--ui-accent);
+}
+
+/* Strictly 3 typographic tiers inside KPI cards: 12.5px label, 36px tabular numeral, 11.5px caption */
+.opportunity-stats span {
+  font-size: 12.5px;
+  font-weight: 620;
+  line-height: 1.3;
+  color: var(--ui-text-secondary);
+}
+
+.opportunity-workspace .opportunity-stats strong {
+  font-family: var(--bm-font-ui, var(--font-sans));
+  font-size: var(--bm-text-kpi, 36px);
+  font-weight: 740;
+  line-height: 1.08;
+  letter-spacing: -0.032em;
+  font-variant-numeric: tabular-nums;
+  color: var(--kpi-color, var(--ui-text));
+  margin: 2px 0;
+}
+
+.opportunity-stats small {
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: var(--ui-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── 3. Horizontal Market Capsule Bar & View Switcher (.opportunity-toolbar) ── */
+.opportunity-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  margin: 4px 0 12px;
+  padding: 0;
+  border: 0;
+}
+
+.opportunity-markets {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.opportunity-markets > button {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: var(--bm-ctrl-md, 32px);
+  padding: 0 13px;
+  border-radius: var(--bm-radius-pill, 9999px);
+  border: 1px solid var(--ui-border);
+  background: var(--ui-surface);
+  color: var(--ui-text-secondary);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 560;
+  cursor: pointer;
+  box-shadow: var(--bm-highlight-top);
+  transition:
+    background-color var(--bm-dur-hover, 150ms) ease,
+    color var(--bm-dur-hover, 150ms) ease,
+    border-color var(--bm-dur-hover, 150ms) ease,
+    box-shadow var(--bm-dur-hover, 150ms) ease,
+    transform 150ms var(--bm-ease-out, cubic-bezier(0.23, 1, 0.32, 1));
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .opportunity-markets > button:hover:not(.active):not(:disabled) {
+    background: var(--ui-hover);
+    color: var(--ui-text);
+    border-color: var(--ui-border-strong);
+  }
+}
+
+.opportunity-markets > button:active:not(:disabled) {
+  transform: scale(0.97);
+  transition-duration: var(--bm-dur-press, 90ms);
+}
+
+.opportunity-markets > button.active {
+  background: color-mix(in srgb, var(--ui-accent) 13%, var(--ui-surface));
+  color: var(--ui-accent);
+  border-color: color-mix(in srgb, var(--ui-accent) 42%, var(--ui-border));
+  font-weight: 650;
+  box-shadow: var(--bm-highlight-top), 0 1px 3px rgba(15, 23, 42, 0.05);
+}
+
+html[data-theme="dark"] .opportunity-markets > button.active {
+  background: color-mix(in srgb, var(--ui-action) 34%, var(--ui-surface-raised));
+  color: var(--ui-text);
+  border-color: color-mix(in srgb, var(--ui-accent) 48%, var(--ui-border));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 2px 8px rgba(0, 0, 0, 0.28);
+}
+
+.opportunity-markets > button span {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: var(--bm-radius-pill, 9999px);
+  background: color-mix(in srgb, currentColor 13%, transparent);
+  color: inherit;
+  font-size: 11px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+.opportunity-view-toggle {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: var(--bm-ctrl-md, 32px);
+  padding: 3px;
+  border-radius: var(--bm-radius-pill, 9999px);
+  border: 1px solid var(--ui-border);
+  background: var(--ui-surface-soft);
+  box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.06);
+}
+
+.opportunity-view-thumb {
+  display: none;
+  position: absolute;
+  inset: 0;
+  border-radius: var(--bm-radius-pill, 9999px);
+  background: var(--ui-surface);
+  box-shadow: var(--bm-shadow-segmented);
+  clip-path: inset(3px var(--thumb-right, 0px) 3px var(--thumb-left, 0px) round 9999px);
+  transition: clip-path 180ms var(--bm-ease-out, cubic-bezier(0.23, 1, 0.32, 1));
+  pointer-events: none;
+  z-index: 0;
+}
+
+.opportunity-view-toggle[data-thumb-ready="true"] .opportunity-view-thumb {
+  display: block;
+}
+
+html[data-theme="dark"] .opportunity-view-thumb {
+  background: color-mix(in srgb, var(--ui-action) 38%, var(--ui-surface-raised));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 2px 6px rgba(0, 0, 0, 0.35);
+}
+
+.opportunity-view-toggle button {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 26px;
+  min-height: 26px;
+  padding: 0 11px;
+  border: 0;
+  border-radius: var(--bm-radius-pill, 9999px);
+  background: transparent;
+  color: var(--ui-text-secondary);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 560;
+  cursor: pointer;
+  transition:
+    background-color var(--bm-dur-hover, 150ms) ease,
+    color var(--bm-dur-hover, 150ms) ease,
+    transform 150ms var(--bm-ease-out, cubic-bezier(0.23, 1, 0.32, 1));
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .opportunity-view-toggle button:hover:not(.active):not(:disabled) {
+    color: var(--ui-text);
+  }
+}
+
+.opportunity-view-toggle button:active:not(:disabled) {
+  transform: scale(0.97);
+  transition-duration: var(--bm-dur-press, 90ms);
+}
+
+html .opportunity-workspace .opportunity-view-toggle button.active {
+  background: var(--ui-surface);
+  color: var(--ui-accent);
+  border-color: transparent;
+  font-weight: 650;
+  box-shadow: var(--bm-shadow-segmented);
+}
+
+html[data-theme="dark"] .opportunity-workspace .opportunity-view-toggle button.active {
+  background: color-mix(in srgb, var(--ui-action) 38%, var(--ui-surface-raised));
+  color: var(--ui-text);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 2px 6px rgba(0, 0, 0, 0.35);
+}
+
+html .opportunity-workspace .opportunity-view-toggle[data-thumb-ready="true"] button.active {
+  background: transparent;
+  box-shadow: none;
+}

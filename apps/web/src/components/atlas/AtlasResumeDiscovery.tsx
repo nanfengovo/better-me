@@ -12,6 +12,7 @@ import { useUiPreferences } from "../../lib/ui-preferences";
 import { AtlasSourceServiceError } from "./service-client";
 import { createOfficialJobDiscoveryClient } from "./official-job-discovery-client";
 import { AtlasDiscoveredSourceReview } from "./AtlasDiscoveredSourceReview";
+import { safeUrlHostname } from "./safe-url";
 import { BoutiqueWatchlistPanel } from "./BoutiqueWatchlistPanel";
 import { sourceCatalogIdentity } from "./source-catalog";
 import { getChinaProvinces, matchDisclosedChinaCities } from "./china-regions";
@@ -584,7 +585,7 @@ function DiscoverySession(props: AtlasResumeDiscoveryProps) {
           <ChevronRight size={14} className="ard-disclosure-chevron" aria-hidden="true" />
         </summary>
         <ul>{leads.map(lead => <li key={lead.url}><a href={lead.url} target="_blank" rel="noopener noreferrer">{lead.title}<ExternalLink size={11} className="ard-ext-icon" aria-hidden="true" /></a>
-          <small>{lead.company || new URL(lead.url).hostname}{lead.location && ` · ${lead.location}`}</small></li>)}</ul>
+          <small>{lead.company || safeUrlHostname(lead.url, lead.url)}{lead.location && ` · ${lead.location}`}</small></li>)}</ul>
       </details>}
     </section>}
   </section>;

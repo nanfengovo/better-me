@@ -237,26 +237,43 @@ export function calculateGeoJsonBounds(
   return [west, south, east, north];
 }
 
-async function fetchOnlineBoundary(adcode: string | number): Promise<AdminGeoJson | null> {
+export type ResolveAdminBoundaryOptions = {
+  /**
+   * Explicit caller-supplied remote boundary endpoint base URL (opt-in only).
+   * When omitted, only local bundled GeoJSON / Natural Earth assets are used.
+   */
+  remoteBoundaryBaseUrl?: string;
+  remoteCoordinateSystem?: BoundaryCoordinateSystem;
+};
+
+async function fetchOnlineBoundary(
+  adcode: string | number,
+  options?: ResolveAdminBoundaryOptions
+): Promise<AdminGeoJson | null> {
+  const baseUrl = options?.remoteBoundaryBaseUrl?.trim().replace(/\/+$/, "");
+  if (!baseUrl) {
+    return null;
+  }
+
   const codeStr = String(adcode);
-  const cacheKey = `online:${codeStr}`;
+  const coordSystem = options?.remoteCoordinateSystem ?? "WGS84";
+  const cacheKey = `online:${baseUrl}:${coordSystem}:${codeStr}`;
   if (boundaryMemoryCache.has(cacheKey)) {
     return boundaryMemoryCache.get(cacheKey) as AdminGeoJson;
   }
 
   try {
-    const url = `https://geo.datav.aliyun.com/areas_v3/bound/${codeStr}.json`;
+    const url = `${baseUrl}/${codeStr}.json`;
     const res = await fetch(url, { signal: AbortSignal.timeout(3500) });
     if (!res.ok) return null;
     const data = (await res.json()) as AdminGeoJson;
     if (data && (data.type === "FeatureCollection" || data.type === "Feature")) {
-      // This endpoint is DataV GCJ-02, unlike Natural Earth's WGS84 fallback.
-      const normalized = normalizeBoundaryGeometry({ geoJson: data, coordinateSystem: "GCJ-02" }).geoJson;
+      const normalized = normalizeBoundaryGeometry({ geoJson: data, coordinateSystem: coordSystem }).geoJson;
       boundaryMemoryCache.set(cacheKey, normalized);
       return normalized;
     }
   } catch {
-    // Network or timeout: return null to let fallback handle it
+    // Network or timeout: return null to let local bundled fallback handle it
   }
   return null;
 }
@@ -271,7 +288,8 @@ async function fetchOnlineBoundary(adcode: string | number): Promise<AdminGeoJso
 export async function resolveAdminBoundaryHighlight(
   selection: ChinaRegionSelection,
   theme: "dark" | "light" = "dark",
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  options?: ResolveAdminBoundaryOptions
 ): Promise<AdminBoundaryHighlight | null> {
   if (!selection.provinceCode) {
     return null;
@@ -305,9 +323,9 @@ export async function resolveAdminBoundaryHighlight(
       if (match) feature = match;
     }
 
-    // Try online fetch if not found in bundled datasets
+    // Try optional caller-configured external endpoint only if explicitly opted in
     if (!feature && !signal?.aborted) {
-      const onlineData = await fetchOnlineBoundary(districtCode);
+      const onlineData = await fetchOnlineBoundary(districtCode, options);
       if (onlineData) {
         if (onlineData.type === "Feature") {
           feature = onlineData;
@@ -410,10 +428,10 @@ export async function resolveAdminBoundaryHighlight(
       if (match) feature = match;
     }
 
-    // Try online fetch for city boundary
+    // Try optional caller-configured external endpoint only if explicitly opted in
     if (!feature && !signal?.aborted) {
       const adcodeFull = cityCode.length === 4 ? `${cityCode}00` : cityCode;
-      const onlineData = await fetchOnlineBoundary(adcodeFull);
+      const onlineData = await fetchOnlineBoundary(adcodeFull, options);
       if (onlineData) {
         if (onlineData.type === "Feature") {
           feature = onlineData;
@@ -475,7 +493,7 @@ export async function resolveAdminBoundaryHighlight(
 
     if (!feature && !signal?.aborted) {
       const adcodeFull = `${provinceCode}0000`;
-      const onlineData = await fetchOnlineBoundary(adcodeFull);
+      const onlineData = await fetchOnlineBoundary(adcodeFull, options);
       if (onlineData) {
         if (onlineData.type === "Feature") {
           feature = onlineData;

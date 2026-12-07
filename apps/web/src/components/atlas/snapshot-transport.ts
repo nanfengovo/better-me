@@ -1,9 +1,8 @@
 import { atlasPreviewOrigin, atlasAuthHeaders, currentAtlasPageOrigin, isAllowedAtlasOrigin, isAtlasSessionAuth } from './preview-origin';
-import { AtlasDatasetSchema, type AtlasDataset } from "@better-me/opportunities";
+import { AtlasDatasetSchema, type AtlasDataset, type BaselineProgress } from "@better-me/opportunities";
 import { AtlasClientError } from "./client-error";
-import type { BaselineProgress } from "../../../../job-service/src/dataset-baseline-contract";
 
-export type SnapshotOptions = { signal?: AbortSignal; maxBytes?: number; view?: "browse"; onProgress?: (dataset: AtlasDataset, progress: BaselineProgress) => void | Promise<void> };
+export type SnapshotOptions = { signal?: AbortSignal; maxBytes?: number; view?: "browse"; ownerId?: string; onProgress?: (dataset: AtlasDataset, progress: BaselineProgress) => void | Promise<void> };
 const DEFAULT_MAX_BYTES = 96 * 1024 * 1024;
 async function readSmallToolError(response: Response): Promise<string | undefined> {
   const declared = response.headers.get("Content-Length");

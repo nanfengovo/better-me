@@ -193,6 +193,7 @@ export const OpportunityCard3D = memo(function OpportunityCard3D({
   return (
     <article
       ref={sceneRef}
+      data-opportunity-card="true"
       data-reduce-motion={reducedMotion}
       data-featured={featured && !compact ? "true" : undefined}
       className={`opportunity-row opportunity-3d-card stage-${job.application.stage}${flipped ? " is-flipped" : ""}`}

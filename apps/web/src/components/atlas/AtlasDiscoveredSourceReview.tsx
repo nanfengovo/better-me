@@ -1,6 +1,7 @@
 /** @jsxRuntime automatic */
 import { useEffect, useRef, useState } from "react";
 import { ChevronRight, Database } from "lucide-react";
+import { safeUrlHostname } from "./safe-url";
 import type { SourceDefinition } from "@better-me/opportunities";
 import { useUiPreferences } from "../../lib/ui-preferences";
 import { AtlasSourceServiceError, createAtlasSourceClient, type AtlasRegisterSource } from "./service-client";
@@ -83,7 +84,7 @@ export function AtlasDiscoveredSourceReview({ proposal, endpoint, token, disable
       <p>{t("采集范围", "Scope")} · {proposal.options?.countryCode && typeof proposal.options.countryCode === "string" ? proposal.options.countryCode + " · " : ""}
         {t(`此招聘板每次最多 ${proposal.refreshPolicy.maxPages} 页、${proposal.refreshPolicy.maxRecords} 条。`,
            `Up to ${proposal.refreshPolicy.maxPages} pages and ${proposal.refreshPolicy.maxRecords} records per run on this board.`)}</p>
-      {proposal.entryUrl && new URL(proposal.entryUrl).hostname.endsWith(".myworkdayjobs.com") && <p className="ard-hint">{t("此招聘板可能包含集团内其他招聘主体和地区的岗位。", "This careers board may include roles from other subsidiaries and locations.")}</p>}
+      {proposal.entryUrl && safeUrlHostname(proposal.entryUrl).endsWith(".myworkdayjobs.com") && <p className="ard-hint">{t("此招聘板可能包含集团内其他招聘主体和地区的岗位。", "This careers board may include roles from other subsidiaries and locations.")}</p>}
       {proposal.attribution.usage === "link-only" && <p>{t("来源使用范围 · 仅链接", "Source usage · links only")}</p>}
       <p className="ard-hint">{t("启用后由你在地图中发起岗位采集。", "Start collection from the map after enabling the source.")}</p>
       <button type="button" className={`ard-source-enable-btn${status === "enabled" ? " is-enabled" : ""}`} disabled={disabled || busy || status === "enabled" || status === "review"} onClick={() => void enable()}>

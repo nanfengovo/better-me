@@ -3,7 +3,8 @@ import { useCallback, useEffect, useRef, useState, useMemo } from "react";
 import { useUiPreferences } from "../lib/ui-preferences";
 import { useBetterMeAgent } from "../lib/betterme-agent/react";
 import { useAgentRouting } from "../lib/agent-routing";
-import { jdMatchResumeMaterial } from "../services/jd-match-task-client";
+import { defaultJdMatchTaskClient, jdMatchResumeMaterial } from "../services/jd-match-task-client";
+import { understandingModelRuntime } from "../services/understanding-client";
 import {
   type LlmConfig,
   type PersonalStatement,
@@ -47,8 +48,6 @@ import {
 import { triggerAgentGuide } from "../lib/agent-guide";
 import { safeHref, safeImageSrc } from "../lib/safe-href";
 import {
-  startJdMatch,
-  resumeJdMatch,
   sendAgentChat,
   checkAgentHostHealth,
   type MatchProposal,
@@ -284,13 +283,25 @@ function JdMatchDrawerSession({
     try {
       if(routing?.blocked)throw new Error("底座状态尚未确认；未使用旧 API 配置补发。");
       routing?.assertSelected();
-      const result=await startJdMatch({threadId:"explicit-jd-analysis",workspaceKey:agent?.workspaceKey??workspaceKey,rootScopeKey:agent?.workspaceKey??workspaceKey,
-        rawJd:jdText,...jdMatchResumeMaterial(resume, personalStatements),llmConfig,consent:true,signal:controller.signal,
-        ...(routing?.enabled&&routing.policy?{runtime:{kind:"unified" as const,expectedRevision:routing.policy.revision},preferredRuntimeId:routing.policy.preferred}:{}),
-        onTask:task=>{ if (!controller.signal.aborted) setThreadId(task.id); },
+      const canonicalWorkspace = agent?.workspaceKey ?? workspaceKey;
+      const runtime = routing?.enabled && routing.policy
+        ? { kind: "unified" as const, expectedRevision: routing.policy.revision }
+        : understandingModelRuntime(llmConfig);
+      const task = await defaultJdMatchTaskClient.match({
+        workspaceKey: canonicalWorkspace,
+        rootScopeKey: canonicalWorkspace,
+        matching: { rawJd: jdText, ...jdMatchResumeMaterial(resume, personalStatements) },
+        runtime,
+        ...(routing?.enabled && routing.policy ? { preferredRuntimeId: routing.policy.preferred } : {}),
+        consent: true,
+        signal: controller.signal,
+        onTask: (nextTask) => { if (!controller.signal.aborted) setThreadId(nextTask.id); },
       });
       if (controller.signal.aborted) return;
-      setThreadId(result.threadId);setProposals(result.proposals);if(result.structuredJd)setStructuredJd(result.structuredJd);setDecisions({});
+      setThreadId(task.id);
+      setProposals(task.result!.proposals);
+      if (task.structuredJd) setStructuredJd(task.structuredJd);
+      setDecisions({});
     } catch(error) {
       if (controller.signal.aborted) return;
       setErrorNotice(error instanceof Error?error.message:t("岗位分析未完成，原任务记录与用量保留。","Analysis not completed; task history and usage retained."));
@@ -430,14 +441,13 @@ function JdMatchDrawerSession({
     if(!acceptedList.length||resuming)return;
     if (/^ct_[a-f0-9]{32}$/.test(threadId)) {
       setResuming(true);
-      try{await resumeJdMatch({
-        threadId,
-        decisions,
-        currentProposals: proposals,
-        llmConfig,
-        matching:{rawJd:currentJob?.description??"",...jdMatchResumeMaterial(resume, personalStatements)},
-      });}catch(error){setErrorNotice(error instanceof Error?error.message:"任务选择未确认，未应用。");return;}
-      finally{setResuming(false);}
+      try {
+        await defaultJdMatchTaskClient.review(threadId, decisions, proposals, {
+          rawJd: currentJob?.description ?? "",
+          ...jdMatchResumeMaterial(resume, personalStatements),
+        });
+      } catch (error) { setErrorNotice(error instanceof Error ? error.message : "任务选择未确认，未应用。"); return; }
+      finally { setResuming(false); }
     }
 
     const company = currentJob?.company || job?.company || "目标公司";

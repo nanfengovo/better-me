@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   MAX_DAILY_COMMUTE_STRAIGHT_KM,
   buildCommuteIsochroneGeoJson,
@@ -22,9 +22,11 @@ import {
   type SweetSpotZone,
   type Wgs84Coordinate,
 } from "@better-me/opportunities";
+import { captureIdentityLease, currentPrincipal } from "../../lib/identity";
 import { formatCardCommute, type CardCommuteBadge } from "./card-badges";
 import { getDatasetIndex } from "./dataset-index";
 import {
+  clearCommuteHousingClientCache,
   fetchCommuteRoutesBatch,
   loadActiveAnchorId,
   loadAnchors,
@@ -107,11 +109,77 @@ export function filterDatasetJobIdsByCommute(
   return matched;
 }
 
+function subscribeCommuteOwner(notify: () => void): () => void {
+  let live = true;
+  let currentSignal: AbortSignal | undefined;
+  const onAbort = () => {
+    if (!live) return;
+    bind();
+    notify();
+    queueMicrotask(() => {
+      if (live) {
+        bind();
+        notify();
+      }
+    });
+  };
+  const bind = () => {
+    if (!live) return;
+    const { signal } = captureIdentityLease();
+    if (signal === currentSignal) return;
+    currentSignal?.removeEventListener("abort", onAbort);
+    currentSignal = signal;
+    if (signal.aborted) {
+      queueMicrotask(() => {
+        if (live) {
+          bind();
+          notify();
+        }
+      });
+      return;
+    }
+    signal.addEventListener("abort", onAbort, { once: true });
+  };
+  bind();
+  return () => {
+    live = false;
+    currentSignal?.removeEventListener("abort", onAbort);
+  };
+}
+
+function getCommuteOwnerSnapshot(): string {
+  return currentPrincipal()?.id ?? "__anon__";
+}
+
+function anchorIdentityKey(anchor: QueryOptions["anchor"] | undefined): string | undefined {
+  if (!anchor) return undefined;
+  return `${anchor.ref}@${anchor.latitude.toFixed(6)},${anchor.longitude.toFixed(6)}`;
+}
+
 export function useAtlasCommuteState() {
+  const ownerScope = useSyncExternalStore(subscribeCommuteOwner, getCommuteOwnerSnapshot, getCommuteOwnerSnapshot);
   const [lens, setLensState] = useState<AtlasMapLens>("jobs");
   const [anchors, setAnchors] = useState<PersonalAnchor[]>(() => loadAnchors());
   const [activeAnchorId, setActiveAnchorId] = useState<string | undefined>(() => loadActiveAnchorId(loadAnchors()));
   const [prefs, setPrefs] = useState<CommutePrefs>(() => loadCommutePrefs());
+
+  const reloadForOwner = useCallback(() => {
+    const nextAnchors = loadAnchors();
+    const nextActiveId = loadActiveAnchorId(nextAnchors);
+    const nextPrefs = loadCommutePrefs();
+    setAnchors(nextAnchors);
+    setActiveAnchorId(nextActiveId);
+    setPrefs(nextPrefs);
+    return { nextAnchors, nextActiveId, nextPrefs };
+  }, []);
+
+  const prevOwnerRef = useRef(ownerScope);
+  useEffect(() => {
+    if (prevOwnerRef.current === ownerScope) return;
+    prevOwnerRef.current = ownerScope;
+    clearCommuteHousingClientCache();
+    reloadForOwner();
+  }, [ownerScope, reloadForOwner]);
 
   const activeAnchor = useMemo(
     () => anchors.find((entry) => entry.id === activeAnchorId) ?? anchors[0],
@@ -129,6 +197,7 @@ export function useAtlasCommuteState() {
   }, []);
 
   return {
+    ownerScope,
     lens,
     setLensState,
     anchors,
@@ -138,6 +207,7 @@ export function useAtlasCommuteState() {
     activeAnchor,
     prefs,
     updatePrefs,
+    reloadForOwner,
   };
 }
 
@@ -171,6 +241,7 @@ export function useAtlasCommuteHousing({
   onFocusCoordinate,
 }: UseAtlasCommuteHousingOptions) {
   const {
+    ownerScope,
     lens,
     setLensState,
     anchors,
@@ -180,6 +251,7 @@ export function useAtlasCommuteHousing({
     activeAnchor,
     prefs,
     updatePrefs,
+    reloadForOwner,
   } = state;
   const [sortByCommute, setSortByCommute] = useState(false);
   const [housingCandidates, setHousingCandidates] = useState<HousingCandidate[]>(() => loadHousingShortlist());
@@ -237,10 +309,62 @@ export function useAtlasCommuteHousing({
 
   // Sync external legacy anchor changes (e.g. from Home modal or Nearby Radar "按距此排序") into multi-anchor list
   const syncingInternalRef = useRef(false);
+  const prevHousingOwnerRef = useRef(ownerScope);
+  const staleForeignAnchorKeyRef = useRef<string | undefined>(undefined);
+
+  const applyActiveAnchorToWorkspace = useCallback(
+    (nextActive: PersonalAnchor | undefined) => {
+      syncingInternalRef.current = true;
+      if (nextActive) {
+        setAnchor({
+          ref: nextActive.id,
+          latitude: nextActive.coordinates.latitude,
+          longitude: nextActive.coordinates.longitude,
+          coordinateSystem: "WGS84",
+        });
+        setLatitude(String(nextActive.coordinates.latitude));
+        setLongitude(String(nextActive.coordinates.longitude));
+      } else {
+        setAnchor(undefined);
+        setLatitude("");
+        setLongitude("");
+      }
+    },
+    [setAnchor, setLatitude, setLongitude],
+  );
+
   useEffect(() => {
+    if (prevHousingOwnerRef.current === ownerScope) return;
+    prevHousingOwnerRef.current = ownerScope;
+    clearCommuteHousingClientCache();
+    const { nextAnchors, nextActiveId } = reloadForOwner();
+    const nextActive = nextAnchors.find((entry) => entry.id === nextActiveId) ?? nextAnchors[0];
+    const currentKey = anchorIdentityKey(anchor);
+    const nextKey = nextActive
+      ? `${nextActive.id}@${nextActive.coordinates.latitude.toFixed(6)},${nextActive.coordinates.longitude.toFixed(6)}`
+      : undefined;
+    staleForeignAnchorKeyRef.current = currentKey && currentKey !== nextKey ? currentKey : undefined;
+    setHousingCandidates(loadHousingShortlist());
+    setSelectedHousingId(undefined);
+    setSelectedSweetSpotId(undefined);
+    setPickingMode(null);
+    setLastMapPickedCoord(null);
+    setL2QuotesMap(new Map());
+    applyActiveAnchorToWorkspace(nextActive);
+  }, [anchor, applyActiveAnchorToWorkspace, ownerScope, reloadForOwner]);
+
+  useEffect(() => {
+    if (prevHousingOwnerRef.current !== ownerScope) return;
     if (syncingInternalRef.current) {
       syncingInternalRef.current = false;
       return;
+    }
+    const currentKey = anchorIdentityKey(anchor);
+    if (staleForeignAnchorKeyRef.current) {
+      if (currentKey === staleForeignAnchorKeyRef.current) {
+        return;
+      }
+      staleForeignAnchorKeyRef.current = undefined;
     }
     if (!anchor) return;
     if (anchors.some((entry) => entry.id === anchor.ref)) {
@@ -265,28 +389,7 @@ export function useAtlasCommuteHousing({
     setAnchors(next);
     setActiveAnchorId(synced.id);
     saveActiveAnchorId(synced.id);
-  }, [anchor, anchors, activeAnchorId, setAnchors, setActiveAnchorId]);
-
-  const applyActiveAnchorToWorkspace = useCallback(
-    (nextActive: PersonalAnchor | undefined) => {
-      syncingInternalRef.current = true;
-      if (nextActive) {
-        setAnchor({
-          ref: nextActive.id,
-          latitude: nextActive.coordinates.latitude,
-          longitude: nextActive.coordinates.longitude,
-          coordinateSystem: "WGS84",
-        });
-        setLatitude(String(nextActive.coordinates.latitude));
-        setLongitude(String(nextActive.coordinates.longitude));
-      } else {
-        setAnchor(undefined);
-        setLatitude("");
-        setLongitude("");
-      }
-    },
-    [setAnchor, setLatitude, setLongitude],
-  );
+  }, [anchor, anchors, activeAnchorId, ownerScope, setAnchors, setActiveAnchorId]);
 
   const handleUpsertAnchor = useCallback(
     (candidate: PersonalAnchor, makeActive = true) => {

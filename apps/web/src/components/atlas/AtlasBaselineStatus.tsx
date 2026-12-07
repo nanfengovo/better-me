@@ -1,4 +1,4 @@
-import type { BaselineProgress } from "../../../../job-service/src/dataset-baseline-contract";
+import type { BaselineProgress } from "@better-me/opportunities";
 
 /** Functional loading state only. No motion, query policy, persistence or source writes. */
 export function AtlasBaselineStatus({ progress, loading, onRetry }: { progress: BaselineProgress; loading: boolean; onRetry(): void }) {

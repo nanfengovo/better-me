@@ -1,8 +1,9 @@
-import { lazy, startTransition, Suspense, useEffect, useRef, useState } from "react";
+import { lazy, startTransition, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import type { LlmConfig } from "@better-me/core";
 import type { TrainingMockInterviewSource } from "@better-me/agent-contracts";
 import { capturePrivateStorage } from "../lib/identity";
 import { useUiPreferences } from "../lib/ui-preferences";
+import { showResumeEditor } from "../lib/agent-navigation";
 import { LearningPathWorkspace } from "./LearningPathWorkspace";
 import { TrainingKitPanel } from "./TrainingKitPanel";
 import "./learning-path-workspace.css";
@@ -13,20 +14,28 @@ const Synthetic = lazy(() =>
   })),
 );
 
+const DualHorizonPlanner = lazy(() =>
+  import("./AgentPlannerWorkspace").then(module => ({
+    default: module.AgentPlannerWorkspace,
+  })),
+);
+
 /** Both paths use the existing entry. An unfinished legacy exercise stays intact. */
 export function GrowthWorkspace({
   cloudConfig,
   mockInterviewSeed,
   initialTab,
+  onNavigateToResume,
 }: {
   cloudConfig?: LlmConfig;
   mockInterviewSeed?: TrainingMockInterviewSource;
-  initialTab?: "materials" | "synthetic" | "workshop";
+  initialTab?: "materials" | "synthetic" | "workshop" | "planner";
+  onNavigateToResume?: () => void;
 } = {}) {
   const { t } = useUiPreferences();
   const hostRef = useRef<HTMLDivElement>(null);
   const [hibernated, setHibernated] = useState(false);
-  const [tab, setTab] = useState<"materials" | "synthetic" | "workshop">(() => {
+  const [tab, setTab] = useState<"materials" | "synthetic" | "workshop" | "planner">(() => {
     if (mockInterviewSeed) return "workshop";
     if (initialTab) return initialTab;
     try {
@@ -56,18 +65,31 @@ export function GrowthWorkspace({
     return () => obs.disconnect();
   }, []);
 
-  if (hibernated) {
-    return <div ref={hostRef} className="growth-workspace" aria-hidden="true" />;
-  }
+  const handlePlannerNavigate = useCallback((route: string, params?: Record<string, string>) => {
+    if (route === "/growth") {
+      const nextTab = params?.tab;
+      if (nextTab === "materials" || nextTab === "synthetic" || nextTab === "workshop" || nextTab === "planner") {
+        setTab(nextTab);
+      }
+      return;
+    }
+    if (route === "/resume") {
+      onNavigateToResume?.();
+      showResumeEditor();
+    }
+  }, [onNavigateToResume]);
 
   return (
-    <div ref={hostRef} className="growth-workspace">
+    <div ref={hostRef} className="growth-workspace" hidden={hibernated} aria-hidden={hibernated || undefined}>
       <nav className="learning-tabs" aria-label={t("成长练习方式", "Learning exercise type")}>
         <button type="button" className="bm-context-pill" aria-pressed={tab === "materials"} onClick={() => setTab("materials")}>
           {t("资料与隔时复测", "Materials & delayed retest")}
         </button>
         <button type="button" className="bm-context-pill" aria-pressed={tab === "workshop"} onClick={() => setTab("workshop")}>
           {t("按需训练工坊", "Personal training workshop")}
+        </button>
+        <button type="button" className="bm-context-pill" aria-pressed={tab === "planner"} onClick={() => setTab("planner")}>
+          {t("长短期规划", "Long & Short Plans")}
         </button>
         <button type="button" className="bm-context-pill" data-tone="warm" aria-pressed={tab === "synthetic"} onClick={() => setTab("synthetic")}>
           {t("演示练习（非掌握证明）", "Demo exercise (not proof of mastery)")}
@@ -84,6 +106,8 @@ export function GrowthWorkspace({
           <LearningPathWorkspace cloudConfig={cloudConfig} />
         ) : tab === "workshop" ? (
           <TrainingKitPanel mockInterviewSeed={mockInterviewSeed} />
+        ) : tab === "planner" ? (
+          <DualHorizonPlanner onNavigateRoute={handlePlannerNavigate} />
         ) : (
           <Synthetic />
         )}

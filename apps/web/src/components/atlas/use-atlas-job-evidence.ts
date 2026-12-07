@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import type { AtlasDataset } from "@better-me/opportunities";
-import type { AtlasJobEvidence } from "../../../../job-service/src/browse-contract";
+import type { AtlasDataset, AtlasJobEvidence } from "@better-me/opportunities";
 import { isAtlasBrowseDataset, readAtlasJobEvidence } from "./client";
 
 function mergeById<T extends { id: string }>(rows: readonly T[], incoming: readonly T[]): T[] {
@@ -60,7 +59,7 @@ export function useAtlasJobEvidence(data: AtlasDataset | null, jobId?: string) {
       compensations: mergeById(data.compensations, detail.compensations),
       listings: mergeById(data.listings, detail.listings),
       observations: mergeById(data.observations, detail.observations),
-      snapshots: detail.snapshots,
+      snapshots: mergeById(data.snapshots, detail.snapshots),
     };
   }, [data, current]);
   return { data: merged, detailData, loading: needsRead && !current, error: current?.error };

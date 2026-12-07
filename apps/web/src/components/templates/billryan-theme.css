@@ -82,6 +82,8 @@
 .resume-template-billryan .resume-keywords li { display: inline; }
 .resume-template-billryan .resume-keywords li + li::before { content: "; "; }
 .resume-template-billryan:lang(zh-CN) .resume-keywords li + li::before { content: "；"; }
+.resume-template-billryan .resume-keywords li + li[data-after-sentence="true"]::before { content: " "; }
+.resume-template-billryan:lang(zh-CN) .resume-keywords li + li[data-after-sentence="true"]::before { content: ""; }
 .resume-template-billryan .resume-experience + .resume-experience {
   margin-top: calc(var(--resume-section-spacing) * .65);
 }

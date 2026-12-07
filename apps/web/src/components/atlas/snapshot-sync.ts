@@ -1,8 +1,11 @@
-import type { AtlasDataset } from "@better-me/opportunities";
 import {
-  DatasetSyncResponseSchema, applyDatasetDelta, sameDatasetCursor,
-  type DatasetCursor, type DatasetDelta,
-} from "../../../../job-service/src/dataset-sync-contract";
+  DatasetSyncResponseSchema,
+  applyDatasetDelta,
+  sameDatasetCursor,
+  type AtlasDataset,
+  type DatasetCursor,
+  type DatasetDelta,
+} from "@better-me/opportunities";
 import { AtlasClientError } from "./client-error";
 import { atlasConnection, readAtlasEnvelope, readAtlasSnapshotLegacy, type SnapshotOptions } from "./snapshot-transport";
 import { readAtlasBaseline } from "./baseline-reader";

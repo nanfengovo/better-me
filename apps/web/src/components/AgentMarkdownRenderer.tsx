@@ -467,25 +467,27 @@ function CodeBlock({ lang, code, isDark }: { lang: string; code: string; isDark:
 }
 
 // ── Inline Markdown & Standard Highlight Tokenizer ──────────────────
-function renderInline(text: string, isDark: boolean): ReactNode[] {
+function renderInline(text: string, isDark: boolean, allowBold = true): ReactNode[] {
   if (!text) return [];
 
   // Match bold (**text**), inline code (`code`), markdown links ([label](url)), and special Chinese brackets (【tag】)
-  const regex = /(\*\*[^*]+?\*\*|`[^`]+?`|\[[^\]]+?\]\([^)]+?\)|【[^】]+?】)/g;
+  const regex = allowBold
+    ? /(\*\*[^*]+?\*\*|`[^`]+?`|\[[^\]]+?\]\([^)]+?\)|【[^】]+?】)/g
+    : /(`[^`]+?`|\[[^\]]+?\]\([^)]+?\)|【[^】]+?】)/g;
   const parts = text.split(regex);
 
   return parts.map((part, index) => {
     if (!part) return null;
 
-    // 1. **Bold text** -> readable inline emphasis, not a pill/tag.
-    if (part.startsWith("**") && part.endsWith("**") && part.length >= 4) {
+    // 1. **Bold text** -> readable inline emphasis, preserving nested inline code/links.
+    if (allowBold && part.startsWith("**") && part.endsWith("**") && part.length >= 4) {
       const inner = part.slice(2, -2);
       return (
         <strong
           key={index}
           className={`font-semibold ${isDark ? "text-emerald-300" : "text-emerald-800"}`}
         >
-          {inner}
+          {renderInline(inner, isDark, false)}
         </strong>
       );
     }

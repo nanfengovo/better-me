@@ -1,13 +1,22 @@
-import { JobQueryError, type AtlasDataset, type JobQueryInput, type MapReferencesResult, type QueryOptions } from "@better-me/opportunities";
+import {
+  JobQueryError,
+  applyDatasetTableDelta,
+  emptyDatasetUpserts,
+  type AtlasDataset,
+  type AtlasJobEvidence,
+  type BaselineProgress,
+  type DatasetDelta,
+  type DatasetUpserts,
+  type JobQueryInput,
+  type MapReferencesResult,
+  type QueryOptions,
+} from "@better-me/opportunities";
 import { AtlasClientError } from "./client-error";
 import type { AtlasPageOptions, AtlasPageResult, SnapshotOptions } from "./client";
 import type { AtlasCoverageOptions } from "./coverage";
 import { ATLAS_CHUNK_SIZE, ATLAS_TABLES, emptyComputeSnapshot, type AtlasMapReferencesHandle, type AtlasMetadata, type ComputeOperation, type ComputeRequest, type ComputeResponse } from "./compute-protocol";
-import { applyDatasetTableDelta, emptyDatasetUpserts, type DatasetDelta } from "../../../../job-service/src/dataset-sync-contract";
-import type { DatasetUpserts } from "../../../../job-service/src/dataset-sync-contract";
-import type { BaselineProgress } from "../../../../job-service/src/dataset-baseline-contract";
 import type { AtlasBrowseBinding } from "./browse-reader";
-import type { AtlasJobEvidence } from "../../../../job-service/src/browse-contract";
+import { currentPrincipal } from "../../lib/identity";
 
 export type AtlasComputePort = {
   postMessage(message: ComputeRequest): void;
@@ -218,9 +227,10 @@ export function createAtlasComputeClient(port: AtlasComputePort, options: { yiel
       }
     }
   }
-  function readSnapshot(endpoint: string, token: string, { signal, maxBytes, onProgress, view }: SnapshotOptions = {}): Promise<AtlasDataset> {
+  function readSnapshot(endpoint: string, token: string, { signal, maxBytes, onProgress, view, ownerId: explicitOwnerId }: SnapshotOptions = {}): Promise<AtlasDataset> {
     if (signal?.aborted) return Promise.reject(signal.reason);
-    const key = JSON.stringify([endpoint, token, maxBytes, view]);
+    const ownerId = explicitOwnerId ?? currentPrincipal()?.id;
+    const key = JSON.stringify([endpoint, token, ownerId ?? null, maxBytes, view]);
     let sharedRead = reads.get(key);
     if (!sharedRead) {
       const controller = new AbortController();
@@ -235,7 +245,7 @@ export function createAtlasComputeClient(port: AtlasComputePort, options: { yiel
           // A presentation callback cannot poison another observer's shared read.
           await Promise.all([...listeners].map(async listener => { try { await listener(data, progress); } catch { /* observer owns presentation failure */ } }));
         };
-        port.postMessage({ type: "run", id, operation: { kind: "snapshot", endpoint, token, maxBytes, view, knownSnapshots: [...known.keys()] } });
+        port.postMessage({ type: "run", id, operation: { kind: "snapshot", endpoint, token, ...(ownerId ? { ownerId } : {}), maxBytes, view, knownSnapshots: [...known.keys()] } });
       }, controller.signal);
       sharedRead = { promise, controller, observers: 0, settled: false, listeners }; reads.set(key, sharedRead);
       const captured = sharedRead;

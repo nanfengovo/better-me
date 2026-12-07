@@ -67,7 +67,7 @@ html[data-theme="dark"] .career-studio .bm-icon-well{background:color-mix(in srg
 .career-studio :is(p,label,button,input,select,textarea,summary,legend,table,.cs-check,.cs-operation,.cs-error,.cs-notice,.cs-app-switch button){font-size:var(--workspace-body-size,14px)}
 .career-studio :is(.cs-check small,.cs-snapshot-bar span,.cs-tabs button small,figcaption,.cs-footer){font-size:var(--workspace-caption-size,12px)}
 .career-studio details{border-radius:14px;padding:14px 16px;background:color-mix(in srgb,var(--cs-surface) 78%,transparent)}
-.career-studio .cs-primary{min-height:var(--workspace-control-height)!important;height:36px;border-radius:var(--bm-radius-pill,9999px);padding:0 18px;border:1px solid var(--bm-cta-border,transparent)!important;background:var(--bm-cta-gradient,var(--ui-action))!important;color:var(--ui-on-action,#ffffff)!important;box-shadow:var(--bm-cta-shadow,none)}
+.career-studio .cs-primary{min-height:var(--workspace-control-height,36px)!important;height:auto;border-radius:var(--bm-radius-pill,9999px);padding:6px 18px;border:1px solid var(--bm-cta-border,transparent)!important;background:var(--bm-cta-gradient,var(--ui-action))!important;color:var(--ui-on-action,#ffffff)!important;box-shadow:var(--bm-cta-shadow,none)}
 .career-studio .cs-primary:disabled{opacity:1;background:var(--ui-surface-soft)!important;border-color:var(--cs-border)!important;color:var(--cs-muted)!important;box-shadow:none}
 .cs-tabs{gap:4px;padding:4px;border-radius:var(--bm-radius-pill,9999px);background:var(--ui-surface-soft);border:1px solid var(--bm-bento-border,var(--cs-border))}
 .cs-tabs button{min-height:32px;height:32px;padding:0 13px;border-radius:var(--bm-radius-pill,9999px);background:transparent}
@@ -81,20 +81,40 @@ html[data-theme="dark"] .career-studio .bm-icon-well{background:color-mix(in srg
   .cs-content,.cs-setup{padding:14px 0}
   .cs-step-card,.cs-report,.cs-card,html[data-theme] .career-studio .cs-step-card{padding:14px;border-radius:16px}
   .cs-step-head{gap:10px}
-  .cs-tabs{border-radius:14px;flex-wrap:nowrap;overflow-x:auto;-webkit-overflow-scrolling:touch;overscroll-behavior-x:contain;scrollbar-width:none;padding:4px}
+  .cs-tabs{border-radius:14px;flex-wrap:nowrap;overflow-x:auto;-webkit-overflow-scrolling:touch;overscroll-behavior-x:contain;scrollbar-width:none;padding:4px 18px 4px 4px;-webkit-mask-image:linear-gradient(to right,#000 0,#000 calc(100% - 16px),transparent 100%);mask-image:linear-gradient(to right,#000 0,#000 calc(100% - 16px),transparent 100%)}
   .cs-tabs::-webkit-scrollbar{display:none}
-  .cs-tabs button{flex:0 0 auto;min-height:38px;height:auto;padding:6px 12px;white-space:nowrap}
+  .cs-tabs button{flex:0 0 auto;min-height:34px;height:auto;padding:5px 12px;white-space:nowrap}
   .cs-form-grid,.cs-card-grid{grid-template-columns:minmax(0,1fr)}
   .cs-snapshot-bar{align-items:flex-start;flex-direction:column;gap:10px}
   .cs-actions{width:100%}
-  .cs-actions>button{flex:1 1 auto;min-height:40px}
-  .career-studio input:not([type=checkbox]),.career-studio select,.career-studio textarea{font-size:16px;min-height:44px}
+  .cs-actions>button{flex:1 1 auto;min-height:36px}
+  .career-studio input:not([type=checkbox]),.career-studio select,.career-studio textarea{font-size:16px;min-height:40px}
   .career-studio fieldset{padding:12px}
-  .cs-app-switch{padding:7px 10px;overflow-x:auto;scrollbar-width:none}
+  .cs-app-switch{padding:7px 18px 7px 10px;overflow-x:auto;scrollbar-width:none;-webkit-mask-image:linear-gradient(to right,#000 0,#000 calc(100% - 16px),transparent 100%);mask-image:linear-gradient(to right,#000 0,#000 calc(100% - 16px),transparent 100%)}
   .cs-app-switch::-webkit-scrollbar{display:none}
-  .cs-app-switch button{flex:0 0 auto;white-space:nowrap;min-height:38px}
+  .cs-app-switch button{flex:0 0 auto;white-space:nowrap;min-height:34px}
 }
 
 @media(prefers-reduced-motion:reduce){.career-studio button,.career-studio .cs-step-card,.career-studio .bm-spotlight-card::after,.career-studio .bm-details-chevron,.career-studio details::details-content{transition:none}.career-studio button:active:not(:disabled){transform:none}}
 :is(html[data-reduce-motion="true"],html[data-reduced-motion="true"],.os-desktop[data-reduced-motion="true"]) :is(.career-studio button,.career-studio .cs-step-card,.career-studio .bm-details-chevron),:is(html[data-reduce-motion="true"],html[data-reduced-motion="true"],.os-desktop[data-reduced-motion="true"]) .career-studio .bm-spotlight-card::after,:is(html[data-reduce-motion="true"],html[data-reduced-motion="true"],.os-desktop[data-reduced-motion="true"]) .career-studio details::details-content{transition:none!important}
 :is(html[data-reduce-motion="true"],html[data-reduced-motion="true"],.os-desktop[data-reduced-motion="true"]) .career-studio button:active:not(:disabled){transform:none!important}
+
+/* Container-aware adaptation when Agent Sidebar narrows the desktop window */
+@container desktop-content (max-width: 720px){
+  .career-studio{padding:14px 14px 36px;overflow-x:clip}
+  .cs-header{align-items:flex-start;flex-direction:column;gap:10px;padding-bottom:14px}
+  .cs-boundary{white-space:normal;max-width:100%;font-size:11px}
+  .cs-content,.cs-setup{padding:14px 0}
+  .cs-step-card,.cs-report,.cs-card,html[data-theme] .career-studio .cs-step-card{padding:14px;border-radius:16px}
+  .cs-step-head{gap:10px}
+  .cs-tabs{border-radius:14px;flex-wrap:nowrap;overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:none;padding:4px 18px 4px 4px;-webkit-mask-image:linear-gradient(to right,#000 0,#000 calc(100% - 16px),transparent 100%);mask-image:linear-gradient(to right,#000 0,#000 calc(100% - 16px),transparent 100%)}
+  .cs-tabs::-webkit-scrollbar{display:none}
+  .cs-tabs button{flex:0 0 auto;min-height:32px;height:auto;padding:5px 11px;white-space:nowrap}
+  .cs-form-grid,.cs-card-grid{grid-template-columns:minmax(0,1fr)}
+  .cs-snapshot-bar{align-items:flex-start;flex-direction:column;gap:10px}
+  .cs-actions{width:100%}
+  .cs-actions>button{flex:1 1 auto}
+  .cs-app-switch{padding:7px 18px 7px 10px;overflow-x:auto;scrollbar-width:none;-webkit-mask-image:linear-gradient(to right,#000 0,#000 calc(100% - 16px),transparent 100%);mask-image:linear-gradient(to right,#000 0,#000 calc(100% - 16px),transparent 100%)}
+  .cs-app-switch::-webkit-scrollbar{display:none}
+  .cs-app-switch button{flex:0 0 auto;white-space:nowrap}
+}

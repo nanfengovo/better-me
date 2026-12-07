@@ -1,0 +1,273 @@
+import { useEffect, useRef, type MutableRefObject } from "react";
+import type { Map } from "maplibre-gl";
+import type { activeMapFocus } from "../../map-focus";
+import type { Building3DController } from "../building-3d-scene";
+import { writeFrameText } from "../map-performance";
+import { resolveZoomTelemetry, type MapLayerMode } from "../maplibre-styles";
+import type { AtlasPrototypeProps } from "../types";
+import { syncTerrainForLayerState } from "./layer-mode-controller";
+import { smoothZoomEase } from "./wheel-and-picking";
+
+export interface UseMapZoomHudOptions {
+  initialZoomValue: number;
+  initialPitchValue: number;
+  minSliderZoom: number;
+  maxSliderZoom: number;
+  flatViewMode: boolean;
+  basemapMaxZoom: number | undefined;
+  supportsRealImagery: boolean;
+  latest: MutableRefObject<AtlasPrototypeProps>;
+  mapInstanceRef: MutableRefObject<Map | null>;
+  building3dRef: MutableRefObject<Building3DController | null>;
+  layerModeRef: MutableRefObject<MapLayerMode>;
+  terrainBlockedRef: MutableRefObject<boolean>;
+}
+
+export function useMapZoomHudController(options: UseMapZoomHudOptions) {
+  const {
+    initialZoomValue,
+    initialPitchValue,
+    minSliderZoom,
+    maxSliderZoom,
+    flatViewMode,
+    basemapMaxZoom,
+    supportsRealImagery,
+    latest,
+    mapInstanceRef,
+    building3dRef,
+    layerModeRef,
+    terrainBlockedRef,
+  } = options;
+
+  const zoomStateRef = useRef({ zoom: initialZoomValue, pitch: initialPitchValue, zooming: false });
+  const zoomHudElRef = useRef<HTMLDivElement>(null);
+  const zoomTierRef = useRef<HTMLElement>(null);
+  const zoomValueRef = useRef<HTMLElement>(null);
+  const zoomDetailRef = useRef<HTMLSpanElement>(null);
+  const zoomPitchBtnRef = useRef<HTMLButtonElement>(null);
+  const zoomSliderRef = useRef<HTMLInputElement>(null);
+  const zoomPresetsRef = useRef<HTMLDivElement>(null);
+  const scrubbingRef = useRef(false);
+  const scrubTargetRef = useRef<number | null>(null);
+  const scrubFrameRef = useRef(0);
+  const scrubSettleTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const nudgeTargetRef = useRef<{ zoom: number; expiresAt: number } | null>(null);
+  const nudgeZoomRef = useRef<(delta: number) => void>(() => {});
+  const userForcedOverheadRef = useRef(false);
+  const lastHudCacheRef = useRef({
+    zooming: false,
+    tier: "",
+    zoomText: "",
+    hint: "",
+    clampedStr: "",
+    progressPct: "",
+    tilted: false,
+    pitchText: "",
+    presetIndex: -1,
+  });
+
+  const syncZoomHudDomRef = useRef<(zoom: number, pitch: number, zooming: boolean) => void>(() => {});
+  syncZoomHudDomRef.current = (zoom: number, pitch: number, zooming: boolean) => {
+    zoomStateRef.current = { zoom, pitch, zooming };
+    const { tier, hint, clamped, progress, presetIndex } = resolveZoomTelemetry(zoom, minSliderZoom, maxSliderZoom);
+    const cache = lastHudCacheRef.current;
+    if (zoomHudElRef.current && cache.zooming !== zooming) {
+      cache.zooming = zooming;
+      zoomHudElRef.current.classList.toggle("is-zooming", zooming);
+    }
+    if (zoomTierRef.current && cache.tier !== tier) {
+      cache.tier = tier;
+      writeFrameText(zoomTierRef.current, tier);
+    }
+    const zoomText = `z${zoom.toFixed(1)}`;
+    if (zoomValueRef.current && cache.zoomText !== zoomText) {
+      cache.zoomText = zoomText;
+      writeFrameText(zoomValueRef.current, zoomText);
+    }
+    if (zoomDetailRef.current && cache.hint !== hint) {
+      cache.hint = hint;
+      writeFrameText(zoomDetailRef.current, hint);
+    }
+    if (zoomSliderRef.current) {
+      const clampedVal = zooming && !scrubbingRef.current ? Math.round(clamped * 10) / 10 : clamped;
+      const clampedStr = clampedVal.toFixed(2);
+      if (!scrubbingRef.current && cache.clampedStr !== clampedStr) {
+        cache.clampedStr = clampedStr;
+        zoomSliderRef.current.value = clampedStr;
+      }
+      const progressPct = zooming && !scrubbingRef.current ? `${Math.round(progress)}%` : `${progress.toFixed(1)}%`;
+      if (cache.progressPct !== progressPct) {
+        cache.progressPct = progressPct;
+        zoomSliderRef.current.style.setProperty("--zoom-progress", progressPct);
+      }
+    }
+    const isFlat = latest.current.visual?.viewMode === "flat";
+    if (zoomPitchBtnRef.current) {
+      const tilted = !isFlat && pitch > 12;
+      if (cache.tilted !== tilted) {
+        cache.tilted = tilted;
+        zoomPitchBtnRef.current.classList.toggle("is-tilted", tilted);
+        zoomPitchBtnRef.current.setAttribute("aria-pressed", String(tilted));
+      }
+      const pitchText = isFlat ? "平面" : tilted ? `2.5D · ${Math.round(pitch)}°` : "俯视";
+      if (cache.pitchText !== pitchText) {
+        cache.pitchText = pitchText;
+        writeFrameText(zoomPitchBtnRef.current, pitchText);
+      }
+    }
+    if (zoomPresetsRef.current && cache.presetIndex !== presetIndex) {
+      cache.presetIndex = presetIndex;
+      const buttons = zoomPresetsRef.current.children;
+      for (let i = 0; i < buttons.length; i++) buttons[i]?.classList.toggle("is-active", i === presetIndex);
+    }
+  };
+
+  useEffect(() => {
+    syncZoomHudDomRef.current(zoomStateRef.current.zoom, flatViewMode ? 0 : zoomStateRef.current.pitch, zoomStateRef.current.zooming);
+  }, [flatViewMode]);
+
+  const flyToZoomPreset = (
+    targetZoom: number,
+    targetPitch: number,
+    visibleFocus: ReturnType<typeof activeMapFocus>,
+  ) => {
+    const ownedMap = mapInstanceRef.current;
+    if (!ownedMap) return;
+    const reduced = typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const maxZoom = basemapMaxZoom ?? 22;
+    const clampedTargetZoom = Math.min(maxZoom, targetZoom);
+    const zoomSpan = Math.abs(clampedTargetZoom - ownedMap.getZoom());
+    const duration = reduced ? 0 : Math.round(Math.min(620, Math.max(220, 180 + zoomSpan * 28)));
+    const curCenter = ownedMap.getCenter();
+    const center = visibleFocus
+      ? ([visibleFocus.longitude, visibleFocus.latitude] as [number, number])
+      : ([curCenter.lng, curCenter.lat] as [number, number]);
+    const lateralDeg = Math.hypot(center[0] - curCenter.lng, center[1] - curCenter.lat);
+    userForcedOverheadRef.current = targetPitch === 0 && clampedTargetZoom >= 12;
+    building3dRef.current?.setInteracting?.(true);
+    ownedMap.stop();
+    if (lateralDeg < 0.01) {
+      ownedMap.easeTo({
+        center,
+        zoom: clampedTargetZoom,
+        pitch: flatViewMode ? 0 : targetPitch,
+        duration,
+        easing: smoothZoomEase,
+      });
+    } else {
+      ownedMap.flyTo({
+        center,
+        zoom: clampedTargetZoom,
+        pitch: flatViewMode ? 0 : targetPitch,
+        curve: 1.35,
+        duration,
+      });
+    }
+  };
+
+  const scrubZoom = (nextZoom: number) => {
+    const ownedMap = mapInstanceRef.current;
+    if (!ownedMap) return;
+    const targetZoom = Math.max(minSliderZoom, Math.min(maxSliderZoom, nextZoom));
+    const wasScrubbing = scrubbingRef.current;
+    scrubbingRef.current = true;
+    building3dRef.current?.setInteracting?.(true);
+    if (!wasScrubbing) ownedMap.stop();
+    scrubTargetRef.current = targetZoom;
+    syncZoomHudDomRef.current(targetZoom, zoomStateRef.current.pitch, true);
+    const applyScrub = () => {
+      scrubFrameRef.current = 0;
+      const queuedZoom = scrubTargetRef.current;
+      scrubTargetRef.current = null;
+      if (queuedZoom === null || mapInstanceRef.current !== ownedMap) return;
+      ownedMap.jumpTo({ zoom: queuedZoom });
+    };
+    if (!scrubFrameRef.current) {
+      if (typeof requestAnimationFrame === "function") scrubFrameRef.current = requestAnimationFrame(applyScrub);
+      else applyScrub();
+    }
+    if (scrubSettleTimerRef.current) clearTimeout(scrubSettleTimerRef.current);
+    scrubSettleTimerRef.current = setTimeout(() => {
+      scrubSettleTimerRef.current = undefined;
+      scrubbingRef.current = false;
+      if (mapInstanceRef.current !== ownedMap) return;
+      building3dRef.current?.setInteracting?.(false);
+      if (ownedMap.getZoom() >= 13.1) building3dRef.current?.scheduleSync();
+      syncZoomHudDomRef.current(ownedMap.getZoom(), ownedMap.getPitch(), false);
+      const center = ownedMap.getCenter();
+      const bounds = ownedMap.getBounds();
+      latest.current.onViewChange?.({
+        zoom: ownedMap.getZoom(),
+        center: [center.lng, center.lat],
+        pitch: ownedMap.getPitch(),
+        bearing: ownedMap.getBearing(),
+        bounds: [bounds.getWest(), bounds.getSouth(), bounds.getEast(), bounds.getNorth()],
+      });
+      if (supportsRealImagery && layerModeRef.current === "satellite" && !flatViewMode && !terrainBlockedRef.current) {
+        syncTerrainForLayerState(ownedMap, layerModeRef.current, flatViewMode, terrainBlockedRef.current);
+      }
+    }, 160);
+  };
+
+  const nudgeZoom = (delta: number) => {
+    const ownedMap = mapInstanceRef.current;
+    if (!ownedMap) return;
+    const reduced = typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const now = performance.now();
+    const baseZoom = nudgeTargetRef.current && nudgeTargetRef.current.expiresAt > now
+      ? nudgeTargetRef.current.zoom
+      : ownedMap.getZoom();
+    const targetZoom = Math.max(minSliderZoom, Math.min(maxSliderZoom, baseZoom + delta));
+    const duration = reduced ? 0 : 140;
+    nudgeTargetRef.current = duration > 0 ? { zoom: targetZoom, expiresAt: now + duration + 60 } : null;
+    building3dRef.current?.setInteracting?.(true);
+    syncZoomHudDomRef.current(targetZoom, zoomStateRef.current.pitch, true);
+    ownedMap.easeTo({ zoom: targetZoom, duration, easing: smoothZoomEase });
+  };
+  nudgeZoomRef.current = nudgeZoom;
+
+  const togglePitch = () => {
+    const ownedMap = mapInstanceRef.current;
+    if (!ownedMap || flatViewMode) return;
+    const reduced = typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const tilted = ownedMap.getPitch() > 12;
+    userForcedOverheadRef.current = tilted;
+    const nextPitch = tilted ? 0 : ownedMap.getZoom() >= 14.5 ? 46 : 38;
+    ownedMap.stop();
+    ownedMap.easeTo({ pitch: nextPitch, bearing: tilted ? 0 : -12, duration: reduced ? 0 : 320 });
+  };
+
+  const cleanupZoomScrub = () => {
+    if (scrubFrameRef.current) {
+      cancelAnimationFrame(scrubFrameRef.current);
+      scrubFrameRef.current = 0;
+    }
+    if (scrubSettleTimerRef.current) {
+      clearTimeout(scrubSettleTimerRef.current);
+      scrubSettleTimerRef.current = undefined;
+    }
+    scrubbingRef.current = false;
+    scrubTargetRef.current = null;
+  };
+
+  return {
+    zoomStateRef,
+    zoomHudElRef,
+    zoomTierRef,
+    zoomValueRef,
+    zoomDetailRef,
+    zoomPitchBtnRef,
+    zoomSliderRef,
+    zoomPresetsRef,
+    scrubbingRef,
+    nudgeTargetRef,
+    nudgeZoomRef,
+    userForcedOverheadRef,
+    syncZoomHudDomRef,
+    flyToZoomPreset,
+    scrubZoom,
+    nudgeZoom,
+    togglePitch,
+    cleanupZoomScrub,
+  };
+}

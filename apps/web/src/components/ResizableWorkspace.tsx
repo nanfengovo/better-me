@@ -1,9 +1,9 @@
 import { useUiPreferences } from "../lib/ui-preferences";
 import { cloneElement, useEffect, useId, useRef, useState, type CSSProperties, type HTMLAttributes, type KeyboardEvent, type PointerEvent, type ReactElement } from "react";
-import { GripVertical } from "lucide-react";
+import { Eye, GripVertical, PenLine } from "lucide-react";
 import { clampWorkspaceSplit, DEFAULT_EDITOR_PERCENT, getWorkspaceSplitBounds, parseWorkspaceSplit, SPLIT_HANDLE_WIDTH, WORKSPACE_SPLIT_KEY, workspaceSplitFromPointer } from "../lib/workspace-split";
 import "./writing-workspace.css";
-import { SHOW_RESUME_EDITOR_EVENT } from "../lib/agent-navigation";
+import { SHOW_RESUME_EDITOR_EVENT, SHOW_RESUME_PREVIEW_EVENT } from "../lib/agent-navigation";
 import { useAgentSidebar } from "./AgentSidebar";
 
 type Props = { children: [ReactElement<HTMLAttributes<HTMLElement>>, ReactElement<HTMLAttributes<HTMLElement>>] };
@@ -36,9 +36,14 @@ export function ResizableWorkspace({ children: [editor, preview] }: Props) {
   }
 
   useEffect(() => {
-    const reveal = () => setView("editor");
-    window.addEventListener(SHOW_RESUME_EDITOR_EVENT, reveal);
-    return () => window.removeEventListener(SHOW_RESUME_EDITOR_EVENT, reveal);
+    const revealEditor = () => setView("editor");
+    const revealPreview = () => setView("preview");
+    window.addEventListener(SHOW_RESUME_EDITOR_EVENT, revealEditor);
+    window.addEventListener(SHOW_RESUME_PREVIEW_EVENT, revealPreview);
+    return () => {
+      window.removeEventListener(SHOW_RESUME_EDITOR_EVENT, revealEditor);
+      window.removeEventListener(SHOW_RESUME_PREVIEW_EVENT, revealPreview);
+    };
   }, []);
 
   useEffect(() => {
@@ -135,7 +140,7 @@ export function ResizableWorkspace({ children: [editor, preview] }: Props) {
       if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
       event.preventDefault(); const next = event.key === "Home" ? "editor" : event.key === "End" ? "preview" : view === "editor" ? "preview" : "editor";
       setView(next); event.currentTarget.querySelector<HTMLButtonElement>(`[data-view="${next}"]`)?.focus();
-    }}>{(["editor", "preview"] as const).map(item => <button key={item} id={`${viewId}-${item}`} data-view={item} type="button" role="tab" aria-selected={view === item} aria-controls={`resume-${item}-panel`} tabIndex={view === item ? 0 : -1} onClick={() => setView(item)}>{item === "editor" ? t("编辑简历", "Edit resume") : t("预览简历", "Preview resume")}</button>)}</div>
+    }}>{(["editor", "preview"] as const).map(item => <button key={item} id={`${viewId}-${item}`} data-view={item} type="button" role="tab" aria-selected={view === item} aria-controls={`resume-${item}-panel`} tabIndex={view === item ? 0 : -1} onClick={() => setView(item)}>{item === "editor" ? <><PenLine size={13} strokeWidth={1.9} aria-hidden="true" /><span>{t("编辑简历", "Edit resume")}</span></> : <><Eye size={13} strokeWidth={1.9} aria-hidden="true" /><span>{t("预览简历", "Preview resume")}</span></>}</button>)}</div>
     {cloneElement(editor, { hidden: !split && view !== "editor", role: split ? editor.props.role : "tabpanel", "aria-labelledby": split ? editor.props["aria-labelledby"] : `${viewId}-editor` })}
     <div ref={separatorRef} hidden={!split} className="studio-splitter no-print" role="separator" tabIndex={split ? 0 : -1} aria-label={t("调整编辑区与预览区宽度", "Resize editor and preview")} aria-orientation="vertical" aria-controls="resume-editor-panel resume-preview-panel" aria-valuemin={Math.round(bounds.min)} aria-valuemax={Math.round(bounds.max)} aria-valuenow={Math.round(percent)} aria-valuetext={t(`编辑区 ${Math.round(percent)}%，预览区 ${Math.round(100 - percent)}%`, `Editor ${Math.round(percent)}%, preview ${Math.round(100 - percent)}%`)} title={t("左右拖动调整宽度；双击恢复默认。方向键微调，Enter 重置。", "Drag left or right to resize; double-click to reset. Use arrow keys for small adjustments and Enter to reset.")} onPointerDown={startDrag} onPointerMove={moveDrag} onPointerUp={endDrag} onPointerCancel={endDrag} onLostPointerCapture={endDrag} onDoubleClick={reset} onKeyDown={handleKey}>
       <span className="studio-splitter-line"><GripVertical size={14} aria-hidden="true" /></span>

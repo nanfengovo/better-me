@@ -1,0 +1,575 @@
+/* ── ClaimOwnershipSelector: Refined macOS-grade Ownership Calibration Popover ── */
+
+.claim-ownership-root {
+  position: relative;
+  display: inline-block;
+  text-align: left;
+}
+
+.claim-ownership-root.is-full-width {
+  display: block;
+  width: 100%;
+}
+
+.claim-ownership-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 26px;
+  padding: 3px 8px 3px 7px;
+  border-radius: 8px;
+  border: 1px solid rgba(15, 23, 42, 0.12);
+  background: #ffffff;
+  color: #334155;
+  font-size: 12px;
+  font-weight: 520;
+  line-height: 1.3;
+  cursor: pointer;
+  user-select: none;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  transition:
+    background-color 140ms cubic-bezier(0.23, 1, 0.32, 1),
+    border-color 140ms cubic-bezier(0.23, 1, 0.32, 1),
+    color 140ms cubic-bezier(0.23, 1, 0.32, 1),
+    box-shadow 140ms cubic-bezier(0.23, 1, 0.32, 1),
+    transform 110ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.claim-ownership-root.is-full-width .claim-ownership-trigger {
+  width: 100%;
+  justify-content: space-between;
+}
+
+.claim-ownership-trigger:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.claim-ownership-trigger:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.claim-ownership-trigger:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2.5px rgba(15, 23, 42, 0.14);
+}
+
+.claim-ownership-trigger-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 5.5px;
+  min-width: 0;
+}
+
+.claim-ownership-trigger-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  letter-spacing: -0.01em;
+}
+
+.claim-ownership-chevron {
+  flex: none;
+  color: #94a3b8;
+  transition: transform 180ms cubic-bezier(0.23, 1, 0.32, 1), color 140ms ease;
+}
+
+.claim-ownership-trigger[data-open="true"] .claim-ownership-chevron {
+  transform: rotate(180deg);
+}
+
+/* Light trigger semantic tones */
+@media (hover: hover) and (pointer: fine) {
+  .claim-ownership-trigger[data-tone="neutral"]:hover:not(:disabled) {
+    border-color: rgba(15, 23, 42, 0.22);
+    background: #f8fafc;
+    color: #0f172a;
+  }
+}
+
+.claim-ownership-trigger[data-tone="neutral"][data-open="true"] {
+  border-color: rgba(15, 23, 42, 0.28);
+  background: #f8fafc;
+  color: #0f172a;
+  box-shadow: 0 0 0 2.5px rgba(15, 23, 42, 0.08);
+}
+
+.claim-ownership-trigger[data-tone="neutral"][data-open="true"] .claim-ownership-chevron {
+  color: #334155;
+}
+
+.claim-ownership-trigger[data-tone="emerald"] {
+  border-color: rgba(16, 185, 129, 0.28);
+  background: rgba(16, 185, 129, 0.08);
+  color: #065f46;
+}
+.claim-ownership-trigger[data-tone="emerald"]:hover:not(:disabled),
+.claim-ownership-trigger[data-tone="emerald"][data-open="true"] {
+  border-color: rgba(16, 185, 129, 0.45);
+  background: rgba(16, 185, 129, 0.12);
+}
+.claim-ownership-trigger[data-tone="emerald"][data-open="true"] {
+  box-shadow: 0 0 0 2.5px rgba(16, 185, 129, 0.14);
+}
+.claim-ownership-trigger[data-tone="emerald"][data-open="true"] .claim-ownership-chevron {
+  color: #059669;
+}
+
+.claim-ownership-trigger[data-tone="amber"] {
+  border-color: rgba(217, 119, 6, 0.28);
+  background: rgba(245, 158, 11, 0.09);
+  color: #92400e;
+}
+.claim-ownership-trigger[data-tone="amber"]:hover:not(:disabled),
+.claim-ownership-trigger[data-tone="amber"][data-open="true"] {
+  border-color: rgba(217, 119, 6, 0.46);
+  background: rgba(245, 158, 11, 0.14);
+}
+.claim-ownership-trigger[data-tone="amber"][data-open="true"] {
+  box-shadow: 0 0 0 2.5px rgba(245, 158, 11, 0.15);
+}
+.claim-ownership-trigger[data-tone="amber"][data-open="true"] .claim-ownership-chevron {
+  color: #d97706;
+}
+
+.claim-ownership-trigger[data-tone="sky"] {
+  border-color: rgba(2, 132, 199, 0.28);
+  background: rgba(14, 165, 233, 0.08);
+  color: #075985;
+}
+.claim-ownership-trigger[data-tone="sky"]:hover:not(:disabled),
+.claim-ownership-trigger[data-tone="sky"][data-open="true"] {
+  border-color: rgba(2, 132, 199, 0.45);
+  background: rgba(14, 165, 233, 0.13);
+}
+.claim-ownership-trigger[data-tone="sky"][data-open="true"] {
+  box-shadow: 0 0 0 2.5px rgba(14, 165, 233, 0.14);
+}
+.claim-ownership-trigger[data-tone="sky"][data-open="true"] .claim-ownership-chevron {
+  color: #0284c7;
+}
+
+/* Dark trigger semantic tones */
+:root[data-theme="dark"] .claim-ownership-trigger[data-tone="neutral"] {
+  border-color: rgba(255, 255, 255, 0.12);
+  background: rgba(39, 40, 47, 0.9);
+  color: #cbd5e1;
+}
+:root[data-theme="dark"] .claim-ownership-trigger[data-tone="neutral"]:hover:not(:disabled),
+:root[data-theme="dark"] .claim-ownership-trigger[data-tone="neutral"][data-open="true"] {
+  border-color: rgba(255, 255, 255, 0.24);
+  background: rgba(52, 54, 64, 0.96);
+  color: #f8fafc;
+}
+:root[data-theme="dark"] .claim-ownership-trigger[data-tone="neutral"][data-open="true"] {
+  box-shadow: 0 0 0 2.5px rgba(255, 255, 255, 0.10);
+}
+:root[data-theme="dark"] .claim-ownership-trigger[data-tone="neutral"][data-open="true"] .claim-ownership-chevron {
+  color: #e2e8f0;
+}
+
+:root[data-theme="dark"] .claim-ownership-trigger[data-tone="emerald"] {
+  border-color: rgba(52, 211, 153, 0.30);
+  background: rgba(16, 185, 129, 0.12);
+  color: #a7f3d0;
+}
+:root[data-theme="dark"] .claim-ownership-trigger[data-tone="amber"] {
+  border-color: rgba(251, 191, 36, 0.30);
+  background: rgba(245, 158, 11, 0.12);
+  color: #fde68a;
+}
+:root[data-theme="dark"] .claim-ownership-trigger[data-tone="sky"] {
+  border-color: rgba(56, 189, 248, 0.30);
+  background: rgba(14, 165, 233, 0.12);
+  color: #bae6fd;
+}
+
+/* Trigger icon accent */
+.claim-ownership-icon[data-tone="neutral"] { color: #64748b; }
+.claim-ownership-icon[data-tone="emerald"] { color: #059669; }
+.claim-ownership-icon[data-tone="amber"] { color: #d97706; }
+.claim-ownership-icon[data-tone="sky"] { color: #0284c7; }
+
+:root[data-theme="dark"] .claim-ownership-icon[data-tone="neutral"] { color: #94a3b8; }
+:root[data-theme="dark"] .claim-ownership-icon[data-tone="emerald"] { color: #34d399; }
+:root[data-theme="dark"] .claim-ownership-icon[data-tone="amber"] { color: #fbbf24; }
+:root[data-theme="dark"] .claim-ownership-icon[data-tone="sky"] { color: #38bdf8; }
+
+/* ── Portaled Floating Popover ── */
+.claim-ownership-popover {
+  position: fixed;
+  z-index: 120;
+  padding: 6px;
+  border-radius: 14px;
+  border: 1px solid rgba(15, 23, 42, 0.10);
+  background: rgba(255, 255, 255, 0.96);
+  backdrop-filter: blur(22px) saturate(1.45);
+  -webkit-backdrop-filter: blur(22px) saturate(1.45);
+  color: #0f172a;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.92),
+    0 4px 12px -2px rgba(15, 23, 42, 0.08),
+    0 18px 40px -10px rgba(15, 23, 42, 0.18);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  transform-origin: top left;
+  animation: claim-ownership-pop-in 140ms cubic-bezier(0.23, 1, 0.32, 1) both;
+}
+
+.claim-ownership-popover[data-side="top"] {
+  transform-origin: bottom left;
+}
+
+:root[data-theme="dark"] .claim-ownership-popover {
+  border-color: rgba(255, 255, 255, 0.13);
+  background: rgba(31, 34, 43, 0.96);
+  color: #f1f5f9;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.09),
+    0 6px 16px -2px rgba(0, 0, 0, 0.42),
+    0 20px 44px -10px rgba(0, 0, 0, 0.58);
+}
+
+:root[data-perf-lite="true"] .claim-ownership-popover {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  background: #ffffff;
+}
+
+:root[data-perf-lite="true"][data-theme="dark"] .claim-ownership-popover {
+  background: #1f222b;
+}
+
+@keyframes claim-ownership-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .claim-ownership-popover {
+    animation: none;
+  }
+}
+
+.claim-ownership-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px 8px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid rgba(15, 23, 42, 0.07);
+}
+
+:root[data-theme="dark"] .claim-ownership-head {
+  border-bottom-color: rgba(255, 255, 255, 0.08);
+}
+
+.claim-ownership-head-title {
+  font-size: 11px;
+  font-weight: 620;
+  letter-spacing: 0.01em;
+  color: #334155;
+  white-space: nowrap;
+}
+
+.claim-ownership-head-hint {
+  font-size: 10.5px;
+  font-weight: 450;
+  color: #64748b;
+  text-align: right;
+  white-space: nowrap;
+}
+
+:root[data-theme="dark"] .claim-ownership-head-title {
+  color: #cbd5e1;
+}
+
+:root[data-theme="dark"] .claim-ownership-head-hint {
+  color: #94a3b8;
+}
+
+.claim-ownership-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.claim-ownership-option {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background-color 130ms cubic-bezier(0.23, 1, 0.32, 1),
+    border-color 130ms cubic-bezier(0.23, 1, 0.32, 1),
+    transform 100ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.claim-ownership-option:active {
+  transform: scale(0.99);
+}
+
+.claim-ownership-option:focus-visible {
+  outline: none;
+  border-color: rgba(15, 23, 42, 0.24);
+  background: rgba(15, 23, 42, 0.045);
+}
+
+:root[data-theme="dark"] .claim-ownership-option:focus-visible {
+  border-color: rgba(255, 255, 255, 0.24);
+  background: rgba(255, 255, 255, 0.07);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .claim-ownership-option:hover:not([aria-selected="true"]) {
+    background: rgba(15, 23, 42, 0.038);
+  }
+  :root[data-theme="dark"] .claim-ownership-option:hover:not([aria-selected="true"]) {
+    background: rgba(255, 255, 255, 0.055);
+  }
+}
+
+/* Semantic selected states (light) */
+.claim-ownership-option[aria-selected="true"][data-tone="neutral"] {
+  background: rgba(15, 23, 42, 0.048);
+  border-color: rgba(15, 23, 42, 0.13);
+}
+.claim-ownership-option[aria-selected="true"][data-tone="emerald"] {
+  background: rgba(16, 185, 129, 0.085);
+  border-color: rgba(16, 185, 129, 0.28);
+}
+.claim-ownership-option[aria-selected="true"][data-tone="amber"] {
+  background: rgba(245, 158, 11, 0.095);
+  border-color: rgba(217, 119, 6, 0.28);
+}
+.claim-ownership-option[aria-selected="true"][data-tone="sky"] {
+  background: rgba(14, 165, 233, 0.085);
+  border-color: rgba(2, 132, 199, 0.28);
+}
+
+/* Semantic selected states (dark) */
+:root[data-theme="dark"] .claim-ownership-option[aria-selected="true"][data-tone="neutral"] {
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.16);
+}
+:root[data-theme="dark"] .claim-ownership-option[aria-selected="true"][data-tone="emerald"] {
+  background: rgba(16, 185, 129, 0.15);
+  border-color: rgba(52, 211, 153, 0.34);
+}
+:root[data-theme="dark"] .claim-ownership-option[aria-selected="true"][data-tone="amber"] {
+  background: rgba(245, 158, 11, 0.15);
+  border-color: rgba(251, 191, 36, 0.34);
+}
+:root[data-theme="dark"] .claim-ownership-option[aria-selected="true"][data-tone="sky"] {
+  background: rgba(14, 165, 233, 0.15);
+  border-color: rgba(56, 189, 248, 0.34);
+}
+
+.claim-ownership-option-body {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.claim-ownership-icon-well {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  margin-top: 1px;
+  border-radius: 8px;
+  flex: none;
+  border: 1px solid transparent;
+}
+
+.claim-ownership-icon-well[data-tone="neutral"] {
+  background: rgba(15, 23, 42, 0.055);
+  border-color: rgba(15, 23, 42, 0.06);
+  color: #475569;
+}
+.claim-ownership-icon-well[data-tone="emerald"] {
+  background: rgba(16, 185, 129, 0.10);
+  border-color: rgba(16, 185, 129, 0.14);
+  color: #059669;
+}
+.claim-ownership-icon-well[data-tone="amber"] {
+  background: rgba(245, 158, 11, 0.11);
+  border-color: rgba(217, 119, 6, 0.15);
+  color: #d97706;
+}
+.claim-ownership-icon-well[data-tone="sky"] {
+  background: rgba(14, 165, 233, 0.10);
+  border-color: rgba(2, 132, 199, 0.14);
+  color: #0284c7;
+}
+
+:root[data-theme="dark"] .claim-ownership-icon-well[data-tone="neutral"] {
+  background: rgba(255, 255, 255, 0.07);
+  border-color: rgba(255, 255, 255, 0.08);
+  color: #cbd5e1;
+}
+:root[data-theme="dark"] .claim-ownership-icon-well[data-tone="emerald"] {
+  background: rgba(16, 185, 129, 0.16);
+  border-color: rgba(52, 211, 153, 0.22);
+  color: #34d399;
+}
+:root[data-theme="dark"] .claim-ownership-icon-well[data-tone="amber"] {
+  background: rgba(245, 158, 11, 0.16);
+  border-color: rgba(251, 191, 36, 0.22);
+  color: #fbbf24;
+}
+:root[data-theme="dark"] .claim-ownership-icon-well[data-tone="sky"] {
+  background: rgba(14, 165, 233, 0.16);
+  border-color: rgba(56, 189, 248, 0.22);
+  color: #38bdf8;
+}
+
+.claim-ownership-copy {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.claim-ownership-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.claim-ownership-tier {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1px 5.5px;
+  border-radius: 5px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.4;
+  letter-spacing: 0.02em;
+  flex: none;
+}
+
+.claim-ownership-tier[data-tone="emerald"] {
+  background: rgba(16, 185, 129, 0.13);
+  color: #047857;
+}
+.claim-ownership-tier[data-tone="amber"] {
+  background: rgba(245, 158, 11, 0.15);
+  color: #b45309;
+}
+.claim-ownership-tier[data-tone="sky"] {
+  background: rgba(14, 165, 233, 0.14);
+  color: #0369a1;
+}
+
+:root[data-theme="dark"] .claim-ownership-tier[data-tone="emerald"] {
+  background: rgba(16, 185, 129, 0.22);
+  color: #6ee7b7;
+}
+:root[data-theme="dark"] .claim-ownership-tier[data-tone="amber"] {
+  background: rgba(245, 158, 11, 0.22);
+  color: #fcd34d;
+}
+:root[data-theme="dark"] .claim-ownership-tier[data-tone="sky"] {
+  background: rgba(14, 165, 233, 0.22);
+  color: #7dd3fc;
+}
+
+.claim-ownership-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: #0f172a;
+}
+
+:root[data-theme="dark"] .claim-ownership-title {
+  color: #f1f5f9;
+}
+
+.claim-ownership-desc {
+  margin: 2.5px 0 0;
+  font-size: 11px;
+  line-height: 1.48;
+  color: #64748b;
+  text-wrap: pretty;
+}
+
+:root[data-theme="dark"] .claim-ownership-desc {
+  color: #94a3b8;
+}
+
+.claim-ownership-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  margin-top: 4px;
+  border-radius: 50%;
+  flex: none;
+}
+
+.claim-ownership-check[data-tone="neutral"] {
+  background: rgba(15, 23, 42, 0.10);
+  color: #0f172a;
+}
+.claim-ownership-check[data-tone="emerald"] {
+  background: rgba(16, 185, 129, 0.16);
+  color: #059669;
+}
+.claim-ownership-check[data-tone="amber"] {
+  background: rgba(245, 158, 11, 0.18);
+  color: #d97706;
+}
+.claim-ownership-check[data-tone="sky"] {
+  background: rgba(14, 165, 233, 0.16);
+  color: #0284c7;
+}
+
+:root[data-theme="dark"] .claim-ownership-check[data-tone="neutral"] {
+  background: rgba(255, 255, 255, 0.16);
+  color: #f8fafc;
+}
+:root[data-theme="dark"] .claim-ownership-check[data-tone="emerald"] {
+  background: rgba(52, 211, 153, 0.22);
+  color: #6ee7b7;
+}
+:root[data-theme="dark"] .claim-ownership-check[data-tone="amber"] {
+  background: rgba(251, 191, 36, 0.22);
+  color: #fde68a;
+}
+:root[data-theme="dark"] .claim-ownership-check[data-tone="sky"] {
+  background: rgba(56, 189, 248, 0.22);
+  color: #7dd3fc;
+}
+
+@media (max-width: 480px) {
+  .claim-ownership-head {
+    flex-direction: column;
+    gap: 2px;
+  }
+  .claim-ownership-head-hint {
+    text-align: left;
+  }
+}

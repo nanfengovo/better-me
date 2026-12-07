@@ -1,0 +1,569 @@
+/* Review & Outcome Evaluation Panels */
+.opportunity-dialog > .opportunity-event-review,
+.opportunity-evaluation {
+  min-width: 0;
+  border: 1px solid var(--bm-bento-border);
+  border-radius: var(--bm-radius-lg, 20px);
+  background: var(--bm-bento-bg);
+  box-shadow: var(--bm-specular-rim), var(--bm-shadow-card);
+  color: var(--ui-text);
+  padding: 0;
+  font-size: 13px;
+  line-height: 1.6;
+  interpolate-size: allow-keywords;
+}
+
+.opportunity-dialog > .opportunity-event-review {
+  margin: 16px 24px 0;
+}
+
+.opportunity-evaluation {
+  margin: 0 auto 14px;
+}
+
+.opportunity-event-review > summary,
+.opportunity-evaluation > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 13px 18px;
+  color: var(--ui-text);
+  font-size: 13px;
+  font-weight: 640;
+  list-style: none;
+  cursor: pointer;
+}
+
+.opportunity-event-review > summary::-webkit-details-marker,
+.opportunity-evaluation > summary::-webkit-details-marker {
+  display: none;
+}
+
+.opportunity-event-review > summary::after {
+  content: "";
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  margin-left: auto;
+  flex-shrink: 0;
+  background-color: var(--ui-text-secondary);
+  -webkit-mask: no-repeat center / 14px 14px url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m9 18 6-6-6-6'/%3E%3C/svg%3E");
+  mask: no-repeat center / 14px 14px url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m9 18 6-6-6-6'/%3E%3C/svg%3E");
+  transform: rotate(0deg);
+  transition: transform 160ms var(--bm-ease-out, cubic-bezier(0.23, 1, 0.32, 1)), background-color 150ms ease;
+}
+
+.opportunity-event-review[open] > summary::after {
+  transform: rotate(90deg);
+  background-color: var(--ui-accent);
+}
+
+.opportunity-review-content,
+.opportunity-evaluation-content {
+  display: grid;
+  gap: 16px;
+  padding: 0 18px 18px;
+  min-width: 0;
+}
+
+.opportunity-decision-section,
+.opportunity-review-event,
+.opportunity-review-consent {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+
+.opportunity-decision-section + .opportunity-review-event,
+.opportunity-review-consent {
+  border-top: 1px solid var(--ui-border);
+  padding-top: 16px;
+}
+
+.opportunity-decision-summary,
+.opportunity-review-record {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  border-radius: 12px;
+  padding: 14px 16px;
+  background: var(--ui-surface-soft);
+}
+
+.opportunity-review-content p,
+.opportunity-evaluation-content p {
+  margin: 0;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+
+.opportunity-decision-title {
+  font-size: 14.5px;
+  color: var(--ui-accent);
+  font-weight: 660;
+  line-height: 1.4;
+}
+
+.opportunity-review-meta,
+.opportunity-review-record small {
+  font-size: 12px;
+  color: var(--ui-text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.opportunity-review-content label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  color: var(--ui-text-secondary);
+  font-size: 12.5px;
+  font-weight: 550;
+}
+
+.opportunity-review-content :is(select, input:not([type="checkbox"]), textarea) {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  min-height: 36px;
+  border: 1px solid var(--ui-border);
+  border-radius: 9px;
+  padding: 8px 10px;
+  background: var(--ui-input);
+  color: var(--ui-text);
+  font: inherit;
+}
+
+.opportunity-review-content textarea {
+  min-height: 80px;
+  resize: vertical;
+}
+
+.opportunity-review-content :is(input, select, textarea):focus-visible,
+.opportunity-event-review summary:focus-visible,
+.opportunity-evaluation summary:focus-visible {
+  outline: 2px solid var(--ui-focus);
+  outline-offset: 2px;
+}
+
+.opportunity-review-content label:is(.opportunity-decision-confirm, .application-communication-confirm) {
+  flex-direction: row;
+  align-items: flex-start;
+  gap: 9px;
+  line-height: 1.6;
+  font-weight: 400;
+}
+
+.opportunity-review-content input[type="checkbox"] {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  margin-top: 3px;
+  accent-color: var(--ui-accent);
+}
+
+.opportunity-review-actions,
+.opportunity-review-content .application-communication-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-start;
+}
+
+.opportunity-review-content .studio-button,
+.opportunity-evaluation-content .studio-button {
+  justify-self: start;
+  font-size: 12px;
+  min-height: 34px;
+}
+
+.opportunity-review-content .application-communication-form {
+  display: grid;
+  gap: 14px;
+  background: var(--ui-surface-raised);
+  border-color: var(--ui-border);
+  margin: 0;
+  padding: 16px;
+}
+
+.opportunity-review-content .application-communication-form > .application-communication-actions:last-child {
+  justify-content: flex-end;
+}
+
+.opportunity-event-review .opportunity-review-content details {
+  min-width: 0;
+  padding: 10px 0 0;
+  font-size: 13px;
+  color: var(--ui-text-secondary);
+  border-color: var(--ui-border);
+  line-height: 1.6;
+}
+
+.opportunity-review-content details > summary {
+  color: var(--ui-text-secondary);
+  cursor: pointer;
+}
+
+.opportunity-review-content details[open] > summary {
+  margin-bottom: 8px;
+}
+
+.opportunity-review-content details pre {
+  font-family: var(--bm-font-mono);
+  font-size: 12px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 260px;
+  overflow: auto;
+  padding: 12px;
+  border: 1px solid var(--ui-border);
+  border-radius: 9px;
+  margin: 8px 0;
+  background: var(--ui-surface-raised);
+}
+
+.opportunity-review-content details ul {
+  padding-inline-start: 18px;
+  display: grid;
+  gap: 6px;
+  overflow-wrap: anywhere;
+}
+
+.opportunity-evaluation-content > p:first-child {
+  font-weight: 600;
+  color: var(--ui-text);
+}
+
+.opportunity-evaluation-content > p {
+  color: var(--ui-text-secondary);
+}
+
+.opportunity-evaluation-table {
+  overflow-x: auto;
+  min-width: 0;
+  border: 1px solid var(--ui-border);
+  border-radius: 11px;
+}
+
+.opportunity-evaluation-table table {
+  width: 100%;
+  min-width: 345px;
+  border-collapse: collapse;
+  text-align: center;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.opportunity-evaluation-table thead {
+  background: var(--ui-surface-soft);
+  color: var(--ui-text-secondary);
+}
+
+.opportunity-evaluation-table th,
+.opportunity-evaluation-table td {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--ui-border);
+}
+
+.opportunity-evaluation-table tr > th:first-child {
+  text-align: left;
+}
+
+.opportunity-evaluation-table tbody th {
+  font-weight: 500;
+}
+
+.opportunity-evaluation-table tbody tr:last-child > * {
+  border-bottom: 0;
+}
+
+/* Studio buttons inside standalone Opportunity dialogs/panels */
+.opportunity-workspace .studio-button,
+.opportunity-dialog .studio-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: var(--bm-ctrl-md, 32px);
+  min-height: var(--bm-ctrl-md, 32px);
+  padding: 0 13px;
+  border: 1px solid var(--ui-border);
+  border-radius: var(--bm-radius-pill, 9999px);
+  background: var(--ui-surface);
+  color: var(--ui-text);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 560;
+  text-decoration: none;
+  cursor: pointer;
+  box-shadow: var(--bm-highlight-top);
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease,
+    box-shadow 150ms ease,
+    transform 150ms var(--bm-ease-out, cubic-bezier(0.23, 1, 0.32, 1));
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .opportunity-workspace .studio-button:hover:not(:disabled),
+  .opportunity-dialog .studio-button:hover:not(:disabled) {
+    background: var(--ui-hover);
+    border-color: var(--ui-border-strong);
+  }
+}
+
+.opportunity-workspace .studio-button:active:not(:disabled),
+.opportunity-dialog .studio-button:active:not(:disabled) {
+  transform: scale(0.97);
+  transition-duration: var(--bm-dur-press, 90ms);
+}
+
+.opportunity-workspace .studio-button.primary,
+.opportunity-dialog .studio-button.primary {
+  height: var(--bm-ctrl-lg, 36px);
+  min-height: var(--bm-ctrl-lg, 36px);
+  padding: 0 18px;
+  background: var(--bm-cta-gradient);
+  border-color: var(--bm-cta-border);
+  box-shadow: var(--bm-cta-shadow);
+  color: #ffffff;
+  font-weight: 600;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .opportunity-workspace .studio-button.primary:hover:not(:disabled),
+  .opportunity-dialog .studio-button.primary:hover:not(:disabled) {
+    background: var(--bm-cta-gradient-hover);
+    box-shadow: var(--bm-cta-shadow-hover);
+  }
+}
+
+.opportunity-dialog .studio-button.icon-button {
+  width: var(--bm-ctrl-md, 32px);
+  height: var(--bm-ctrl-md, 32px);
+  min-height: var(--bm-ctrl-md, 32px);
+  padding: 0;
+}
+
+.opportunity-workspace button:disabled,
+.opportunity-workspace select:disabled,
+.opportunity-dialog button:disabled,
+.opportunity-dialog select:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.opportunity-workspace button:focus-visible,
+.opportunity-workspace a:focus-visible,
+.opportunity-dialog button:focus-visible,
+.opportunity-dialog a:focus-visible {
+  outline: 2px solid var(--ui-focus);
+  outline-offset: 2px;
+}
+
+/* ── 9. Responsive & Reduced Motion ── */
+.opportunity-3d-card[data-reduce-motion="true"] .opportunity-card-scene,
+.opportunity-3d-card[data-reduce-motion="true"]:hover .opportunity-card-scene,
+.opportunity-3d-card[data-reduce-motion="true"] .opportunity-card-object,
+.opportunity-3d-card[data-reduce-motion="true"].is-flipped .opportunity-card-object,
+.opportunity-3d-card[data-reduce-motion="true"] .opportunity-card-front,
+.opportunity-3d-card[data-reduce-motion="true"] .opportunity-card-back,
+html[data-reduce-motion="true"] .opportunity-card-scene,
+html[data-reduce-motion="true"] .opportunity-card-object,
+html[data-reduce-motion="true"] .opportunity-3d-card.is-flipped .opportunity-card-object,
+html[data-reduce-motion="true"] .opportunity-card-front,
+html[data-reduce-motion="true"] .opportunity-card-back,
+.os-desktop[data-reduced-motion="true"] .opportunity-card-scene,
+.os-desktop[data-reduced-motion="true"] .opportunity-card-object,
+.os-desktop[data-reduced-motion="true"] .opportunity-3d-card.is-flipped .opportunity-card-object,
+.os-desktop[data-reduced-motion="true"] .opportunity-card-front,
+.os-desktop[data-reduced-motion="true"] .opportunity-card-back {
+  transform: none !important;
+  transition: none !important;
+}
+
+.opportunity-3d-card[data-reduce-motion="true"] .opportunity-card-face,
+html[data-reduce-motion="true"] .opportunity-card-face,
+.os-desktop[data-reduced-motion="true"] .opportunity-card-face {
+  backface-visibility: visible !important;
+  -webkit-backface-visibility: visible !important;
+  transition: opacity 150ms ease !important;
+}
+
+.opportunity-3d-card[data-reduce-motion="true"] .opportunity-card-face[aria-hidden="true"],
+html[data-reduce-motion="true"] .opportunity-card-face[aria-hidden="true"],
+.os-desktop[data-reduced-motion="true"] .opportunity-card-face[aria-hidden="true"] {
+  opacity: 0 !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+
+.opportunity-3d-card[data-reduce-motion="true"] .opportunity-card-face:not([aria-hidden="true"]),
+html[data-reduce-motion="true"] .opportunity-card-face:not([aria-hidden="true"]),
+.os-desktop[data-reduced-motion="true"] .opportunity-card-face:not([aria-hidden="true"]) {
+  opacity: 1 !important;
+  visibility: visible !important;
+  z-index: 2;
+}
+
+.opportunity-3d-card[data-reduce-motion="true"] .opportunity-card-sheen,
+html[data-reduce-motion="true"] .opportunity-card-sheen,
+.os-desktop[data-reduced-motion="true"] .opportunity-card-sheen {
+  display: none;
+}
+
+html[data-reduce-motion="true"] .opportunity-workspace :is(.opportunity-source-panel[open] > :not(summary), .opportunity-dialog[open], .opportunity-dialog[open]::backdrop),
+html[data-reduce-motion="true"] .opportunity-dialog[open],
+html[data-reduce-motion="true"] .opportunity-dialog[open]::backdrop,
+.os-desktop[data-reduced-motion="true"] .opportunity-workspace :is(.opportunity-source-panel[open] > :not(summary), .opportunity-dialog[open], .opportunity-dialog[open]::backdrop),
+.os-desktop[data-reduced-motion="true"] .opportunity-dialog[open],
+.os-desktop[data-reduced-motion="true"] .opportunity-dialog[open]::backdrop {
+  animation: none !important;
+}
+
+html[data-reduce-motion="true"] .opportunity-workspace :is(
+  .opportunity-view-thumb,
+  .opportunity-source-panel::details-content,
+  .opportunity-source-panel > summary::before,
+  .opportunity-source-chevron,
+  .opportunity-source-segmented .bm-segmented-thumb,
+  .application-queue-item svg,
+  .application-queue-chevron,
+  .opportunity-disclosure-chevron,
+  .opportunity-event-review > summary::after
+),
+html[data-reduce-motion="true"] .opportunity-dialog :is(
+  .opportunity-disclosure-chevron,
+  .opportunity-event-review > summary::after
+),
+.os-desktop[data-reduced-motion="true"] .opportunity-workspace :is(
+  .opportunity-view-thumb,
+  .opportunity-source-panel::details-content,
+  .opportunity-source-panel > summary::before,
+  .opportunity-source-chevron,
+  .opportunity-source-segmented .bm-segmented-thumb,
+  .application-queue-item svg,
+  .application-queue-chevron,
+  .opportunity-disclosure-chevron,
+  .opportunity-event-review > summary::after
+),
+.os-desktop[data-reduced-motion="true"] .opportunity-dialog :is(
+  .opportunity-disclosure-chevron,
+  .opportunity-event-review > summary::after
+) {
+  transition: none !important;
+}
+
+html[data-reduce-motion="true"] .opportunity-workspace :is(
+  .opportunity-stats > div:hover,
+  .opportunity-board-card:hover,
+  .opportunity-board-card:active,
+  .bm-btn:hover,
+  .bm-btn:active,
+  .studio-button:active,
+  .opportunity-source-submit:hover,
+  .opportunity-source-submit:active,
+  .opportunity-source-import-btn:hover,
+  .opportunity-source-import-btn:active,
+  .opportunity-source-clear:active,
+  .opportunity-markets > button:active,
+  .opportunity-view-toggle button:active,
+  .opportunity-card-flip:active,
+  .opportunity-card-detail:active,
+  .opportunity-card-remove:active,
+  .application-queue-item:hover svg
+),
+html[data-reduce-motion="true"] .opportunity-dialog .studio-button:active,
+.os-desktop[data-reduced-motion="true"] .opportunity-workspace :is(
+  .opportunity-stats > div:hover,
+  .opportunity-board-card:hover,
+  .opportunity-board-card:active,
+  .bm-btn:hover,
+  .bm-btn:active,
+  .studio-button:active,
+  .opportunity-source-submit:hover,
+  .opportunity-source-submit:active,
+  .opportunity-source-import-btn:hover,
+  .opportunity-source-import-btn:active,
+  .opportunity-source-clear:active,
+  .opportunity-markets > button:active,
+  .opportunity-view-toggle button:active,
+  .opportunity-card-flip:active,
+  .opportunity-card-detail:active,
+  .opportunity-card-remove:active,
+  .application-queue-item:hover svg
+),
+.os-desktop[data-reduced-motion="true"] .opportunity-dialog .studio-button:active {
+  transform: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .opportunity-card-scene,
+  .opportunity-3d-card:hover .opportunity-card-scene,
+  .opportunity-card-object,
+  .opportunity-3d-card.is-flipped .opportunity-card-object,
+  .opportunity-card-front,
+  .opportunity-card-back {
+    transform: none !important;
+    transition: none !important;
+  }
+  .opportunity-card-face {
+    backface-visibility: visible !important;
+    -webkit-backface-visibility: visible !important;
+    transition: opacity 150ms ease !important;
+  }
+  .opportunity-card-face[aria-hidden="true"] {
+    opacity: 0 !important;
+    visibility: hidden !important;
+    pointer-events: none !important;
+  }
+  .opportunity-card-face:not([aria-hidden="true"]) {
+    opacity: 1 !important;
+    visibility: visible !important;
+    z-index: 2;
+  }
+  .opportunity-card-sheen {
+    display: none;
+  }
+  .opportunity-source-panel[open] > :not(summary),
+  .opportunity-dialog[open],
+  .opportunity-dialog[open]::backdrop {
+    animation: none !important;
+  }
+  .opportunity-view-thumb,
+  .opportunity-source-panel::details-content,
+  .opportunity-source-panel > summary::before,
+  .opportunity-source-chevron,
+  .opportunity-source-segmented .bm-segmented-thumb,
+  .application-queue-item svg,
+  .application-queue-chevron,
+  .opportunity-disclosure-chevron,
+  .opportunity-event-review > summary::after {
+    transition: none !important;
+  }
+  .opportunity-workspace :is(
+    .opportunity-stats > div:hover,
+    .opportunity-board-card:hover,
+    .opportunity-board-card:active,
+    .bm-btn:hover,
+    .bm-btn:active,
+    .studio-button:active,
+    .opportunity-source-submit:hover,
+    .opportunity-source-submit:active,
+    .opportunity-source-import-btn:hover,
+    .opportunity-source-import-btn:active,
+    .opportunity-source-clear:active,
+    .opportunity-markets > button:active,
+    .opportunity-view-toggle button:active,
+    .opportunity-card-flip:active,
+    .opportunity-card-detail:active,
+    .opportunity-card-remove:active,
+    .application-queue-item:hover svg
+  ),
+  .opportunity-dialog .studio-button:active {
+    transform: none !important;
+  }
+}

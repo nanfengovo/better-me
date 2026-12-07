@@ -1,0 +1,508 @@
+/* ── 4. Horizontal Capsule FilterBar (.bm-filter-bar) ── */
+.opportunity-workspace .bm-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+  padding: 9px 13px;
+  margin: 0 auto 14px;
+  border-radius: var(--bm-radius-lg, 20px);
+  border: 1px solid var(--bm-bento-border);
+  background: var(--bm-bento-bg);
+  box-shadow: var(--bm-specular-rim), var(--bm-shadow-card);
+}
+
+.opportunity-workspace .bm-filter-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 220px;
+  min-width: 180px;
+  height: var(--bm-ctrl-md, 32px);
+  padding: 0 13px;
+  border-radius: var(--bm-radius-pill, 9999px);
+  background: var(--ui-input);
+  box-shadow: inset 0 0 0 1px var(--ui-border);
+  color: var(--ui-text-muted);
+}
+
+.opportunity-workspace .bm-filter-search:focus-within {
+  box-shadow: inset 0 0 0 1.5px var(--ui-focus), 0 0 0 3px color-mix(in srgb, var(--ui-focus) 14%, transparent);
+}
+
+.opportunity-workspace .bm-filter-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.opportunity-workspace .bm-filter-controls .bm-select-trigger[data-appearance="control"] {
+  height: var(--bm-ctrl-md, 32px);
+  padding: 0 13px;
+  border-radius: var(--bm-radius-pill, 9999px);
+  font-size: 12px;
+  font-weight: 550;
+  background: var(--ui-surface);
+  box-shadow: var(--bm-highlight-top), 0 0 0 1px var(--ui-border);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .opportunity-workspace .bm-filter-controls .bm-select-trigger[data-appearance="control"]:hover {
+    background: var(--ui-hover);
+    box-shadow: var(--bm-highlight-top), 0 0 0 1px var(--ui-border-strong);
+  }
+}
+
+.opportunity-workspace .bm-filter-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+/* ── 5. Results Layout, Context Bento & Notices ── */
+.opportunity-content {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 256px;
+  align-items: start;
+  gap: 20px;
+}
+
+.opportunity-content[data-board="true"] {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.opportunity-results {
+  min-width: 0;
+}
+
+.opportunity-context {
+  display: grid;
+  gap: 14px;
+}
+
+html[data-theme] .opportunity-workspace.opportunity-workspace .opportunity-context-card,
+.opportunity-context-card {
+  padding: 20px;
+  border-radius: var(--bm-radius-bento, 24px);
+  border: 1px solid var(--bm-bento-border);
+  background: var(--bm-bento-bg);
+  box-shadow: var(--bm-specular-rim), var(--bm-frost-sheen), var(--bm-shadow-bento);
+  color: var(--ui-text-secondary);
+}
+
+.opportunity-context-card > svg {
+  color: var(--ui-accent);
+}
+
+.opportunity-context h2 {
+  color: var(--ui-text);
+  font-size: 13.5px;
+  font-weight: 660;
+  letter-spacing: -0.01em;
+  margin: 10px 0 8px;
+}
+
+.opportunity-place {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--ui-border) 75%, transparent);
+  color: var(--ui-text-secondary);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.opportunity-place:last-child {
+  border-bottom: 0;
+}
+
+.opportunity-place strong {
+  font-family: var(--bm-font-ui, var(--font-sans));
+  font-weight: 680;
+  font-variant-numeric: tabular-nums;
+  color: var(--ui-text);
+}
+
+.opportunity-notice {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  justify-content: space-between;
+  padding: 11px 15px;
+  border: 1px solid color-mix(in srgb, var(--ui-accent) 28%, var(--ui-border));
+  border-radius: var(--bm-radius-md, 14px);
+  background: var(--ui-accent-soft);
+  color: var(--ui-accent);
+  font-size: 12.5px;
+  font-weight: 540;
+  margin-bottom: 16px;
+  flex-wrap: wrap;
+}
+
+.opportunity-notice.error,
+.opportunity-form-error {
+  background: var(--ui-warning-soft);
+  color: var(--ui-warning);
+  border-color: var(--ui-warning-border);
+}
+
+.opportunity-notice.error {
+  position: sticky;
+  top: 8px;
+  z-index: 20;
+  box-shadow: var(--bm-shadow-float);
+}
+
+.opportunity-notice button {
+  background: transparent;
+  border: 0;
+  color: inherit;
+  font: inherit;
+  font-weight: 650;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+/* ── 6. Refractive Specular 3D Job Cards (OpportunityCard3D) ── */
+.opportunity-list.opportunity-3d-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(282px, 1fr));
+  gap: 18px;
+  align-items: stretch;
+  justify-content: start;
+  overflow: visible;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  padding: 4px 0 28px;
+}
+
+.opportunity-3d-card {
+  --stage-accent: #0284c7;
+  --stage-glow: rgba(83, 205, 239, 0.14);
+  position: relative;
+  display: block;
+  min-width: 0;
+  height: auto;
+  min-height: 336px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.opportunity-3d-card:not(:hover):not(:focus-within):not(.is-flipped) {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 336px;
+}
+
+.is-compact .opportunity-3d-card:not(:hover):not(:focus-within):not(.is-flipped) {
+  contain-intrinsic-size: auto 108px;
+}
+
+.opportunity-3d-card.stage-evaluating,
+.opportunity-3d-card.stage-preparing {
+  --stage-accent: #b45309;
+  --stage-glow: rgba(255, 176, 39, 0.14);
+}
+
+.opportunity-3d-card.stage-applied {
+  --stage-accent: #1d4ed8;
+  --stage-glow: rgba(59, 130, 246, 0.14);
+}
+
+.opportunity-3d-card.stage-interview {
+  --stage-accent: #4f46e5;
+  --stage-glow: rgba(154, 157, 245, 0.15);
+}
+
+.opportunity-3d-card.stage-offer {
+  --stage-accent: #047857;
+  --stage-glow: rgba(108, 235, 162, 0.15);
+}
+
+.opportunity-3d-card.stage-rejected,
+.opportunity-3d-card.stage-withdrawn {
+  --stage-accent: #475569;
+  --stage-glow: rgba(148, 163, 184, 0.10);
+}
+
+html[data-theme="dark"] .opportunity-3d-card {
+  --stage-accent: #53cdef;
+  --stage-glow: rgba(83, 205, 239, 0.18);
+}
+
+html[data-theme="dark"] .opportunity-3d-card.stage-evaluating,
+html[data-theme="dark"] .opportunity-3d-card.stage-preparing {
+  --stage-accent: #ffb027;
+  --stage-glow: rgba(255, 176, 39, 0.18);
+}
+
+html[data-theme="dark"] .opportunity-3d-card.stage-applied {
+  --stage-accent: #60a5fa;
+  --stage-glow: rgba(96, 165, 250, 0.18);
+}
+
+html[data-theme="dark"] .opportunity-3d-card.stage-interview {
+  --stage-accent: #a5adff;
+  --stage-glow: rgba(154, 157, 245, 0.20);
+}
+
+html[data-theme="dark"] .opportunity-3d-card.stage-offer {
+  --stage-accent: #6ceba2;
+  --stage-glow: rgba(108, 235, 162, 0.18);
+}
+
+html[data-theme="dark"] .opportunity-3d-card.stage-rejected,
+html[data-theme="dark"] .opportunity-3d-card.stage-withdrawn {
+  --stage-accent: #94a3b8;
+  --stage-glow: rgba(148, 163, 184, 0.12);
+}
+
+.opportunity-card-scene {
+  height: 100%;
+  perspective: 1200px;
+  transition: transform 200ms var(--bm-ease-out, cubic-bezier(0.23, 1, 0.32, 1));
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .opportunity-3d-card:hover .opportunity-card-scene {
+    transform: translate3d(0, -4px, 0);
+  }
+}
+
+.opportunity-card-object {
+  --card-rotate-x: 0deg;
+  --card-rotate-y: 0deg;
+  --card-light-x: 50%;
+  --card-light-y: 12%;
+  position: relative;
+  display: grid;
+  min-height: 336px;
+  height: 100%;
+  transform-style: preserve-3d;
+  transform: rotateX(var(--card-rotate-x)) rotateY(var(--card-rotate-y));
+  transition: transform 260ms var(--bm-ease-out, cubic-bezier(0.23, 1, 0.32, 1));
+}
+
+.opportunity-card-object[data-tilting="true"] {
+  transition: none;
+}
+
+.opportunity-3d-card.is-flipped .opportunity-card-object {
+  --card-rotate-x: 0deg !important;
+  --card-rotate-y: 0deg !important;
+  transform: rotateY(180deg) !important;
+  transition: transform 360ms var(--bm-spring-morph, cubic-bezier(0.22, 1, 0.36, 1)) !important;
+}
+
+html[data-theme] .opportunity-workspace.opportunity-workspace .opportunity-3d-grid:not(.is-compact) .opportunity-card-face,
+html[data-theme] .opportunity-workspace.opportunity-workspace .opportunity-card-face,
+.opportunity-card-face {
+  grid-area: 1 / 1;
+  position: relative;
+  min-height: 336px;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 18px 18px 15px;
+  border-radius: var(--bm-radius-bento, 24px);
+  border: 1px solid var(--bm-bento-border);
+  background: var(--bm-bento-bg);
+  color: var(--ui-text);
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+  box-shadow: var(--bm-card-inner-rim), var(--bm-card-shadow-2tier);
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  transition:
+    border-color 180ms ease,
+    box-shadow 200ms ease;
+}
+
+/* Sole Featured Top-Match Card Gets Top Specular Rim + Gradient Border */
+.opportunity-card-rim {
+  display: none;
+}
+
+.opportunity-3d-card[data-featured="true"] .opportunity-card-rim {
+  display: block;
+  position: absolute;
+  top: 0;
+  left: 22px;
+  right: 22px;
+  height: 1.5px;
+  border-radius: var(--bm-radius-pill, 9999px);
+  background: linear-gradient(90deg, transparent 0%, var(--stage-accent) 50%, transparent 100%);
+  opacity: 0.78;
+  pointer-events: none;
+  z-index: 2;
+}
+
+/* Keyword 11: Cursor-Reactive 3D Specular Reflection Sheen */
+.opportunity-card-sheen {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background: radial-gradient(
+    260px circle at var(--card-light-x, 50%) var(--card-light-y, 12%),
+    rgba(255, 255, 255, 0.22),
+    transparent 56%
+  );
+  opacity: 0;
+  transition: opacity 180ms ease;
+  z-index: 1;
+}
+
+html[data-theme="dark"] .opportunity-card-sheen {
+  background: radial-gradient(
+    260px circle at var(--card-light-x, 50%) var(--card-light-y, 12%),
+    rgba(186, 230, 253, 0.14),
+    transparent 58%
+  );
+}
+
+.opportunity-card-face[aria-hidden="true"] {
+  /* Keep both faces mounted so backface-visibility performs the true 180deg 3D swap at 90deg. */
+  pointer-events: none;
+  user-select: none;
+}
+
+.opportunity-card-face:not([aria-hidden="true"]) {
+  pointer-events: auto;
+}
+
+/* Neutralize legacy theme.css:632 un-gated :hover on touch/coarse-pointer devices */
+html[data-theme] .opportunity-workspace.opportunity-workspace .opportunity-3d-grid:not(.is-compact) .opportunity-3d-card:hover .opportunity-card-face {
+  border-color: var(--bm-bento-border);
+  box-shadow: var(--bm-card-inner-rim), var(--bm-card-shadow-2tier);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .opportunity-3d-card:hover .opportunity-card-sheen {
+    opacity: 1;
+  }
+  html[data-theme] .opportunity-workspace.opportunity-workspace .opportunity-3d-grid:not(.is-compact) .opportunity-3d-card:hover .opportunity-card-face,
+  .opportunity-3d-card:hover .opportunity-card-face {
+    border-color: color-mix(in srgb, var(--ui-accent) 36%, var(--bm-bento-border));
+    box-shadow: var(--bm-card-inner-rim), var(--bm-card-shadow-2tier-hover);
+  }
+}
+
+.opportunity-card-front {
+  transform: rotateY(0deg) translateZ(1px);
+}
+
+.opportunity-card-back {
+  transform: rotateY(180deg) translateZ(1px);
+}
+
+.opportunity-card-body {
+  position: relative;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  min-width: 0;
+  flex: 1;
+}
+
+.opportunity-card-front .opportunity-row-main {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 11px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  color: inherit;
+  font: inherit;
+}
+
+.opportunity-card-top-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+}
+
+.company-crest-wrap {
+  position: relative;
+  width: 40px;
+  height: 40px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.company-initial {
+  border-radius: var(--bm-icon-well-r, 10px);
+  font-family: var(--bm-font-ui, var(--font-sans));
+  font-size: 13px;
+  font-weight: 740;
+  letter-spacing: -0.02em;
+}
+
+.opportunity-company-row {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 4px 7px;
+  flex-wrap: wrap;
+}
+
+.opportunity-company {
+  font-size: 12.5px;
+  font-weight: 620;
+  color: var(--ui-text-secondary);
+  margin: 0;
+}
+
+.opportunity-card-front .job-source-badges {
+  margin-top: 0;
+  gap: 4px;
+}
+
+.opportunity-card-front .job-source-badges :is(.job-source-badge, .job-publication-badge) {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  line-height: 1.4;
+  font-weight: 600;
+}
+
+.opportunity-card-heading {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.opportunity-card-front .opportunity-row-main .opportunity-title-text {
+  display: block;
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1.32;
+  letter-spacing: -0.016em;
+  color: var(--ui-text);
+  overflow-wrap: anywhere;
+  transition: color 150ms ease;
+}

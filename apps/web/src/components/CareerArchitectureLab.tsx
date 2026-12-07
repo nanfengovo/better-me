@@ -392,7 +392,7 @@ function ArchitectureSession(props: CareerArchitectureLabProps) {
     else {
       const url = URL.createObjectURL(new Blob([exportArtifact.text], { type: exportArtifact.mime }));
       const link = globalThis.document.createElement("a"); link.href = url; link.download = exportArtifact.filename; link.click();
-      setTimeout(() => URL.revokeObjectURL(url), 0);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
     }
     setNotice("已交付当前明确确认的导出快照。分享前仍请检查注释与回答中的私人信息。"); setExportArtifact(undefined);
   }

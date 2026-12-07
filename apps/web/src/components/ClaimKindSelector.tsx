@@ -1,6 +1,7 @@
-import { useState, useRef, useEffect, useId } from "react";
+import { useState, useRef, useEffect, useId, useSyncExternalStore } from "react";
 import { ChevronDown, Plus, Check, X, Sparkles, Tag, Trash2 } from "lucide-react";
 import { useUiPreferences } from "../lib/ui-preferences";
+import { captureIdentityLease, currentPrincipal, privateStorage } from "../lib/identity";
 
 export interface ClaimKindSelectorProps {
   value: string;
@@ -38,9 +39,52 @@ const PRESET_CUSTOM_KINDS: KindOption[] = [
 
 const STORAGE_KEY = "betterme_custom_claim_kinds";
 
+function subscribeClaimKindOwner(notify: () => void): () => void {
+  let live = true;
+  let currentSignal: AbortSignal | undefined;
+  const onAbort = () => {
+    if (!live) return;
+    bind();
+    notify();
+    queueMicrotask(() => {
+      if (live) {
+        bind();
+        notify();
+      }
+    });
+  };
+  const bind = () => {
+    if (!live) return;
+    const { signal } = captureIdentityLease();
+    if (signal === currentSignal) return;
+    currentSignal?.removeEventListener("abort", onAbort);
+    currentSignal = signal;
+    if (signal.aborted) {
+      queueMicrotask(() => {
+        if (live) {
+          bind();
+          notify();
+        }
+      });
+      return;
+    }
+    signal.addEventListener("abort", onAbort, { once: true });
+  };
+  bind();
+  return () => {
+    live = false;
+    currentSignal?.removeEventListener("abort", onAbort);
+  };
+}
+
+function getClaimKindOwnerSnapshot(): string {
+  return currentPrincipal()?.id ?? "__anon__";
+}
+
 function loadSavedCustomKinds(): string[] {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    if (typeof localStorage === "undefined") return [];
+    const raw = privateStorage.getItem(STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed)) return parsed.filter((s) => typeof s === "string" && s.trim());
@@ -51,7 +95,8 @@ function loadSavedCustomKinds(): string[] {
 
 function saveCustomKinds(kinds: string[]) {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(kinds));
+    if (typeof localStorage === "undefined") return;
+    privateStorage.setItem(STORAGE_KEY, JSON.stringify(kinds));
   } catch { /* Best-effort operation: preserve the surrounding fallback on failure. */ }
 }
 
@@ -62,8 +107,16 @@ export function ClaimKindSelector({
   disabled = false,
 }: ClaimKindSelectorProps) {
   const { t } = useUiPreferences();
+  const ownerScope = useSyncExternalStore(subscribeClaimKindOwner, getClaimKindOwnerSnapshot, () => "__anon__");
   const [isOpen, setIsOpen] = useState(false);
   const [userCustomKinds, setUserCustomKinds] = useState<string[]>(loadSavedCustomKinds);
+  const prevOwnerRef = useRef(ownerScope);
+
+  useEffect(() => {
+    if (prevOwnerRef.current === ownerScope) return;
+    prevOwnerRef.current = ownerScope;
+    setUserCustomKinds(loadSavedCustomKinds());
+  }, [ownerScope]);
   const [newKindInput, setNewKindInput] = useState("");
   const [isAddingCustom, setIsAddingCustom] = useState(false);
 

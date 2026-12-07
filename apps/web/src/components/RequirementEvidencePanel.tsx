@@ -9,6 +9,7 @@ import {
   requirementEvidenceAdvice, requirementSourceKey, summarizeRequirements, type EvidenceWorkspace, type RequirementReviewCommand,
 } from "../lib/requirement-evidence";
 import { useUiPreferences } from "../lib/ui-preferences";
+import "./requirement-evidence.css";
 
 const roles = {
   implementation: ["本人实施", "Implementation"], design: ["本人设计与取舍", "Design decisions"],

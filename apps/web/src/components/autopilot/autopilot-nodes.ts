@@ -41,38 +41,6 @@ export interface StudioNode {
   cmdDetail: string;
 }
 
-export function getNodeTagBadge(tag: string, theme: "light" | "dark") {
-  const isLight = theme === "light";
-  switch (tag) {
-    case "CORE":
-      return isLight ? "bg-amber-100 text-amber-900 border-amber-300" : "bg-amber-400/15 text-amber-300 border-amber-400/30";
-    case "SOURCING":
-      return isLight ? "bg-sky-100 text-sky-900 border-sky-300" : "bg-sky-400/15 text-sky-300 border-sky-400/30";
-    case "GUARD":
-      return isLight ? "bg-emerald-100 text-emerald-900 border-emerald-300" : "bg-emerald-400/15 text-emerald-300 border-emerald-400/30";
-    case "ANALYSIS":
-      return isLight ? "bg-purple-100 text-purple-900 border-purple-300" : "bg-purple-400/15 text-purple-300 border-purple-400/30";
-    case "TRIAGE":
-      return isLight ? "bg-indigo-100 text-indigo-900 border-indigo-300" : "bg-indigo-400/15 text-indigo-300 border-indigo-400/30";
-    case "TAILOR":
-      return isLight ? "bg-orange-100 text-orange-900 border-orange-300" : "bg-orange-400/15 text-orange-300 border-orange-400/30";
-    case "VERIFY":
-      return isLight ? "bg-teal-100 text-teal-900 border-teal-300" : "bg-teal-400/15 text-teal-300 border-teal-400/30";
-    case "DELIVERY":
-      return isLight ? "bg-blue-100 text-blue-900 border-blue-300" : "bg-blue-400/15 text-blue-300 border-blue-400/30";
-    case "TRACKING":
-      return isLight ? "bg-cyan-100 text-cyan-900 border-cyan-300" : "bg-cyan-400/15 text-cyan-300 border-cyan-400/30";
-    case "INTERVIEW":
-      return isLight ? "bg-rose-100 text-rose-900 border-rose-300" : "bg-rose-400/15 text-rose-300 border-rose-400/30";
-    case "DECISION":
-      return isLight ? "bg-amber-100 text-amber-900 border-amber-300" : "bg-amber-400/15 text-amber-300 border-amber-400/30";
-    case "SANDBOX":
-      return isLight ? "bg-fuchsia-100 text-fuchsia-900 border-fuchsia-300" : "bg-fuchsia-400/15 text-fuchsia-300 border-fuchsia-400/30";
-    default:
-      return isLight ? "bg-slate-100 text-slate-700 border-slate-300" : "bg-slate-800 text-slate-300 border-slate-700";
-  }
-}
-
 export const STUDIO_20_NODES: ReadonlyArray<StudioNode> = [
   {
     id: 1,
@@ -335,9 +303,6 @@ export const STUDIO_20_NODES: ReadonlyArray<StudioNode> = [
     cmdDetail: "Manual authorization required. Check the Host receipt for actual results.",
   },
 ];
-
-// Compatibility export
-export const AUTOPILOT_CARDS = STUDIO_20_NODES.map((n) => [n.tag, n.name, n.sub, `node-${n.code}`, n.vizType] as const);
 
 const STUDIO_NODE_EN: Record<number, { name: string; sub: string; latency?: string }> = {
   1: { name: "BetterMe Agent", sub: "Multi-kernel orchestration across all 20 capabilities" },

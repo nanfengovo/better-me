@@ -1,0 +1,681 @@
+import {
+  executionPhaseForToolKind,
+  inferAgentToolKind,
+  type AgentExecutionEvent,
+  type AgentExecutionPhase,
+  type AgentExecutionSummary,
+  type AgentMessageReasoningEffort,
+  type AgentPlanEntry,
+  type AgentToolCallRecord,
+} from "@better-me/agent-contracts";
+
+export interface AgentExecutionErrorState {
+  code: string;
+  message: string;
+  retryable?: boolean;
+}
+
+export interface AgentExecutionState {
+  taskId?: string;
+  lastSeq: number;
+  phase: AgentExecutionPhase;
+  phaseDetail?: string;
+  startedAtMs?: number;
+  finishedAtMs?: number;
+  durationMs?: number;
+  providerLabel?: string;
+  model?: string;
+  effort?: AgentMessageReasoningEffort;
+  thoughtText: string;
+  thoughtNodes: string[];
+  thoughtNodeCount: number;
+  thoughtSummary?: string;
+  thoughtStartedAtMs?: number;
+  thoughtFinishedAtMs?: number;
+  thoughtDurationMs?: number;
+  thoughtTokens?: number;
+  isThinkingActive: boolean;
+  hasStartedOutput: boolean;
+  toolCalls: AgentToolCallRecord[];
+  planEntries: AgentPlanEntry[];
+  usedTokens?: number;
+  contextWindow?: number;
+  inputTokens?: number;
+  outputTokens?: number;
+  cachedReadTokens?: number;
+  textLength: number;
+  stopReason?: string;
+  error?: AgentExecutionErrorState;
+}
+
+export interface InitialExecutionStateOptions {
+  taskId?: string;
+  phase?: AgentExecutionPhase;
+  phaseDetail?: string;
+  providerLabel?: string;
+  model?: string;
+  effort?: AgentMessageReasoningEffort;
+  startedAtMs?: number;
+}
+
+export interface ExecutionEventSink {
+  onExecutionEvent?: (event: AgentExecutionEvent) => void;
+}
+
+function parseTimestampMs(iso: string | undefined): number | undefined {
+  if (!iso) return undefined;
+  const parsed = Date.parse(iso);
+  return Number.isFinite(parsed) ? parsed : undefined;
+}
+
+/**
+ * Splits streaming reasoning text into discrete, readable thought steps
+ * without mutating the underlying raw text.
+ */
+export function extractThoughtNodes(rawText: string): string[] {
+  const trimmed = rawText.trim();
+  if (!trimmed) return [];
+
+  const normalized = trimmed.replace(/\r\n/g, "\n");
+  const blocks = normalized
+    .split(/\n\s*\n+|(?=\n\s*(?:[-*•]|\d+[.)])\s+)/)
+    .flatMap((block) => block.split(/\n+/))
+    .map((line) => line.replace(/^\s*(?:[-*•]|\d+[.)])\s+/, "").trim())
+    .filter((line) => line.length > 0);
+
+  return blocks.length > 0 ? blocks : [trimmed];
+}
+
+export function createInitialExecutionState(
+  options?: InitialExecutionStateOptions,
+): AgentExecutionState {
+  const phase = options?.phase ?? "idle";
+  return {
+    ...(options?.taskId ? { taskId: options.taskId } : {}),
+    lastSeq: 0,
+    phase,
+    ...(options?.phaseDetail ? { phaseDetail: options.phaseDetail } : {}),
+    ...(options?.startedAtMs !== undefined ? { startedAtMs: options.startedAtMs } : {}),
+    ...(options?.providerLabel ? { providerLabel: options.providerLabel } : {}),
+    ...(options?.model ? { model: options.model } : {}),
+    ...(options?.effort ? { effort: options.effort } : {}),
+    thoughtText: "",
+    thoughtNodes: [],
+    thoughtNodeCount: 0,
+    isThinkingActive: phase === "thinking",
+    hasStartedOutput: false,
+    toolCalls: [],
+    planEntries: [],
+    textLength: 0,
+  };
+}
+
+function finalizeThinkingWindow(
+  state: AgentExecutionState,
+  eventMs: number | undefined,
+): Pick<
+  AgentExecutionState,
+  "isThinkingActive" | "thoughtFinishedAtMs" | "thoughtDurationMs"
+> {
+  if (!state.isThinkingActive) {
+    return {
+      isThinkingActive: false,
+      ...(state.thoughtFinishedAtMs !== undefined
+        ? { thoughtFinishedAtMs: state.thoughtFinishedAtMs }
+        : {}),
+      ...(state.thoughtDurationMs !== undefined
+        ? { thoughtDurationMs: state.thoughtDurationMs }
+        : {}),
+    };
+  }
+  const finishedAtMs = state.thoughtFinishedAtMs ?? eventMs;
+  const computedDuration =
+    finishedAtMs !== undefined && state.thoughtStartedAtMs !== undefined
+      ? Math.max(0, finishedAtMs - state.thoughtStartedAtMs)
+      : undefined;
+  const thoughtDurationMs =
+    computedDuration !== undefined
+      ? Math.max(state.thoughtDurationMs ?? 0, computedDuration)
+      : state.thoughtDurationMs;
+
+  return {
+    isThinkingActive: false,
+    ...(finishedAtMs !== undefined ? { thoughtFinishedAtMs: finishedAtMs } : {}),
+    ...(thoughtDurationMs !== undefined ? { thoughtDurationMs } : {}),
+  };
+}
+
+function mergeToolCalls(
+  existing: readonly AgentToolCallRecord[],
+  incoming: readonly AgentToolCallRecord[],
+): AgentToolCallRecord[] {
+  if (incoming.length === 0) return [...existing];
+  if (existing.length === 0) return [...incoming];
+
+  const byId = new Map<string, AgentToolCallRecord>();
+  for (const item of existing) {
+    byId.set(item.toolCallId, item);
+  }
+  for (const item of incoming) {
+    const prev = byId.get(item.toolCallId);
+    if (!prev) {
+      byId.set(item.toolCallId, item);
+    } else {
+      byId.set(item.toolCallId, {
+        ...prev,
+        ...item,
+        ...(item.inputPreview ?? prev.inputPreview
+          ? { inputPreview: item.inputPreview ?? prev.inputPreview }
+          : {}),
+        ...(item.outputPreview ?? prev.outputPreview
+          ? { outputPreview: item.outputPreview ?? prev.outputPreview }
+          : {}),
+        ...(item.locations?.length
+          ? { locations: item.locations }
+          : prev.locations?.length
+            ? { locations: prev.locations }
+            : {}),
+      });
+    }
+  }
+  return Array.from(byId.values());
+}
+
+export function applyExecutionEvent(
+  state: AgentExecutionState,
+  event: AgentExecutionEvent,
+): AgentExecutionState {
+  if (
+    event.taskId &&
+    state.taskId &&
+    event.taskId === state.taskId &&
+    state.lastSeq > 0 &&
+    event.seq <= state.lastSeq
+  ) {
+    return state;
+  }
+
+  const eventMs = parseTimestampMs(event.timestamp);
+  const startedAtMs = state.startedAtMs ?? eventMs;
+  const nextSeq = Math.max(state.lastSeq, event.seq);
+  const taskId = event.taskId ?? state.taskId;
+
+  const base: AgentExecutionState = {
+    ...state,
+    ...(taskId ? { taskId } : {}),
+    lastSeq: nextSeq,
+    ...(startedAtMs !== undefined ? { startedAtMs } : {}),
+  };
+
+  switch (event.type) {
+    case "phase": {
+      if (event.phase === "thinking") {
+        const thoughtStartedAtMs = base.thoughtStartedAtMs ?? eventMs;
+        return {
+          ...base,
+          phase: "thinking",
+          ...(event.detail !== undefined ? { phaseDetail: event.detail } : {}),
+          isThinkingActive: !base.hasStartedOutput,
+          ...(thoughtStartedAtMs !== undefined ? { thoughtStartedAtMs } : {}),
+        };
+      }
+
+      const closedThinking = finalizeThinkingWindow(base, eventMs);
+      const isTerminal =
+        event.phase === "completed" ||
+        event.phase === "failed" ||
+        event.phase === "cancelled";
+      const finishedAtMs = isTerminal ? (eventMs ?? base.finishedAtMs) : base.finishedAtMs;
+      const durationMs =
+        isTerminal && finishedAtMs !== undefined && startedAtMs !== undefined
+          ? Math.max(base.durationMs ?? 0, finishedAtMs - startedAtMs)
+          : base.durationMs;
+
+      return {
+        ...base,
+        ...closedThinking,
+        phase: event.phase,
+        phaseDetail: event.detail,
+        hasStartedOutput:
+          base.hasStartedOutput ||
+          event.phase === "drafting" ||
+          event.phase === "completed",
+        ...(finishedAtMs !== undefined ? { finishedAtMs } : {}),
+        ...(durationMs !== undefined ? { durationMs } : {}),
+      };
+    }
+
+    case "thought_delta": {
+      if (!event.text) return base;
+      const thoughtText = base.thoughtText + event.text;
+      const thoughtNodes = extractThoughtNodes(thoughtText);
+      const thoughtStartedAtMs = base.thoughtStartedAtMs ?? eventMs;
+      const liveDuration =
+        eventMs !== undefined && thoughtStartedAtMs !== undefined
+          ? Math.max(base.thoughtDurationMs ?? 0, eventMs - thoughtStartedAtMs)
+          : base.thoughtDurationMs;
+      const canActivateThinking =
+        !base.hasStartedOutput &&
+        (base.phase === "idle" || base.phase === "thinking");
+
+      return {
+        ...base,
+        phase: canActivateThinking ? "thinking" : base.phase,
+        isThinkingActive: canActivateThinking ? true : base.isThinkingActive,
+        thoughtText,
+        thoughtNodes,
+        thoughtNodeCount: Math.max(base.thoughtNodeCount, thoughtNodes.length),
+        ...(thoughtStartedAtMs !== undefined ? { thoughtStartedAtMs } : {}),
+        ...(liveDuration !== undefined ? { thoughtDurationMs: liveDuration } : {}),
+      };
+    }
+
+    case "tool_call": {
+      const normalizedKind =
+        event.toolCall.kind || inferAgentToolKind(event.toolCall.name);
+      const incomingRecord: AgentToolCallRecord = {
+        ...event.toolCall,
+        kind: normalizedKind,
+      };
+      const existingIdx = base.toolCalls.findIndex(
+        (item) => item.toolCallId === incomingRecord.toolCallId,
+      );
+      const nextTools =
+        existingIdx >= 0
+          ? base.toolCalls.map((item, idx) =>
+              idx === existingIdx ? { ...item, ...incomingRecord } : item,
+            )
+          : [...base.toolCalls, incomingRecord];
+
+      const closedThinking = finalizeThinkingWindow(base, eventMs);
+      const toolPhase = executionPhaseForToolKind(normalizedKind);
+
+      return {
+        ...base,
+        ...closedThinking,
+        hasStartedOutput: true,
+        phase: toolPhase,
+        phaseDetail: incomingRecord.title,
+        toolCalls: nextTools,
+      };
+    }
+
+    case "tool_call_update": {
+      const existingIdx = base.toolCalls.findIndex(
+        (item) => item.toolCallId === event.toolCallId,
+      );
+      let updatedRecord: AgentToolCallRecord;
+      let nextTools: AgentToolCallRecord[];
+
+      if (existingIdx >= 0) {
+        const prev = base.toolCalls[existingIdx]!;
+        const startMs = parseTimestampMs(prev.startedAt);
+        const endMs = parseTimestampMs(event.finishedAt) ?? eventMs;
+        const derivedDuration =
+          event.durationMs ??
+          prev.durationMs ??
+          (event.status !== "pending" &&
+          event.status !== "in_progress" &&
+          startMs !== undefined &&
+          endMs !== undefined
+            ? Math.max(0, endMs - startMs)
+            : undefined);
+
+        updatedRecord = {
+          ...prev,
+          status: event.status,
+          ...(event.title !== undefined ? { title: event.title } : {}),
+          ...(event.kind !== undefined ? { kind: event.kind } : {}),
+          ...(event.finishedAt !== undefined ? { finishedAt: event.finishedAt } : {}),
+          ...(derivedDuration !== undefined ? { durationMs: derivedDuration } : {}),
+          ...(event.locations !== undefined ? { locations: event.locations } : {}),
+          ...(event.outputPreview !== undefined
+            ? { outputPreview: event.outputPreview }
+            : {}),
+        };
+        nextTools = base.toolCalls.map((item, idx) =>
+          idx === existingIdx ? updatedRecord : item,
+        );
+      } else {
+        const fallbackKind = event.kind ?? "other";
+        updatedRecord = {
+          toolCallId: event.toolCallId,
+          name: event.toolCallId,
+          title: event.title ?? event.toolCallId,
+          kind: fallbackKind,
+          status: event.status,
+          startedAt: event.timestamp,
+          ...(event.finishedAt !== undefined ? { finishedAt: event.finishedAt } : {}),
+          ...(event.durationMs !== undefined ? { durationMs: event.durationMs } : {}),
+          ...(event.locations !== undefined ? { locations: event.locations } : {}),
+          ...(event.outputPreview !== undefined
+            ? { outputPreview: event.outputPreview }
+            : {}),
+        };
+        nextTools = [...base.toolCalls, updatedRecord];
+      }
+
+      const activeRunningTool = [...nextTools]
+        .reverse()
+        .find((item) => item.status === "in_progress");
+      const nextPhase = activeRunningTool
+        ? executionPhaseForToolKind(activeRunningTool.kind)
+        : event.status === "in_progress"
+          ? executionPhaseForToolKind(updatedRecord.kind)
+          : base.phase;
+      const nextDetail = activeRunningTool
+        ? activeRunningTool.title
+        : updatedRecord.title;
+
+      return {
+        ...base,
+        ...finalizeThinkingWindow(base, eventMs),
+        hasStartedOutput: true,
+        phase: nextPhase,
+        phaseDetail: nextDetail,
+        toolCalls: nextTools,
+      };
+    }
+
+    case "plan_update": {
+      return {
+        ...base,
+        planEntries: [...event.entries],
+      };
+    }
+
+    case "usage_update": {
+      return {
+        ...base,
+        usedTokens: event.usedTokens,
+        contextWindow: event.contextWindow,
+        ...(event.thoughtTokens !== undefined
+          ? { thoughtTokens: event.thoughtTokens }
+          : {}),
+        ...(event.inputTokens !== undefined ? { inputTokens: event.inputTokens } : {}),
+        ...(event.outputTokens !== undefined
+          ? { outputTokens: event.outputTokens }
+          : {}),
+        ...(event.cachedReadTokens !== undefined
+          ? { cachedReadTokens: event.cachedReadTokens }
+          : {}),
+      };
+    }
+
+    case "text_delta": {
+      if (!event.text) return base;
+      const closedThinking = finalizeThinkingWindow(base, eventMs);
+      return {
+        ...base,
+        ...closedThinking,
+        hasStartedOutput: true,
+        phase: "drafting",
+        textLength: base.textLength + event.text.length,
+      };
+    }
+
+    case "completed": {
+      const closedThinking = finalizeThinkingWindow(base, eventMs);
+      const finishedAtMs = eventMs ?? base.finishedAtMs;
+      const fallbackDuration =
+        finishedAtMs !== undefined && startedAtMs !== undefined
+          ? Math.max(0, finishedAtMs - startedAtMs)
+          : undefined;
+      const summary = event.summary;
+      const thoughtText =
+        base.thoughtText || summary.thoughtPreview || "";
+      const extractedNodes = extractThoughtNodes(thoughtText);
+      const thoughtNodeCount = Math.max(
+        summary.thoughtNodeCount ?? 0,
+        base.thoughtNodeCount,
+        extractedNodes.length,
+      );
+      const mergedTools = mergeToolCalls(base.toolCalls, summary.toolCalls);
+      const durationMs = summary.durationMs ?? base.durationMs ?? fallbackDuration;
+      const thoughtDurationMs =
+        summary.thoughtDurationMs ?? closedThinking.thoughtDurationMs;
+      const thoughtTokens = summary.thoughtTokens ?? base.thoughtTokens;
+      const usedTokens = summary.contextUsedTokens ?? base.usedTokens;
+      const contextWindow = summary.contextWindowTokens ?? base.contextWindow;
+
+      return {
+        ...base,
+        ...closedThinking,
+        hasStartedOutput: true,
+        phase: event.stopReason === "cancelled" ? "cancelled" : "completed",
+        ...(event.stopReason ? { stopReason: event.stopReason } : {}),
+        ...(summary.providerLabel ?? base.providerLabel
+          ? { providerLabel: summary.providerLabel ?? base.providerLabel }
+          : {}),
+        ...(summary.model ?? base.model
+          ? { model: summary.model ?? base.model }
+          : {}),
+        ...(summary.effort ?? base.effort
+          ? { effort: summary.effort ?? base.effort }
+          : {}),
+        ...(finishedAtMs !== undefined ? { finishedAtMs } : {}),
+        ...(durationMs !== undefined ? { durationMs } : {}),
+        thoughtText,
+        thoughtNodes: extractedNodes,
+        thoughtNodeCount,
+        ...(summary.thoughtSummary ?? base.thoughtSummary
+          ? { thoughtSummary: summary.thoughtSummary ?? base.thoughtSummary }
+          : {}),
+        ...(thoughtDurationMs !== undefined ? { thoughtDurationMs } : {}),
+        ...(thoughtTokens !== undefined ? { thoughtTokens } : {}),
+        toolCalls: mergedTools,
+        ...(usedTokens !== undefined ? { usedTokens } : {}),
+        ...(contextWindow !== undefined ? { contextWindow } : {}),
+      };
+    }
+
+    case "error": {
+      const closedThinking = finalizeThinkingWindow(base, eventMs);
+      const finishedAtMs = eventMs ?? base.finishedAtMs;
+      const isCancelled =
+        event.code === "cancelled" ||
+        event.code === "aborted" ||
+        event.code === "task_cancelled";
+      const durationMs =
+        base.durationMs ??
+        (finishedAtMs !== undefined && startedAtMs !== undefined
+          ? Math.max(0, finishedAtMs - startedAtMs)
+          : undefined);
+
+      return {
+        ...base,
+        ...closedThinking,
+        phase: isCancelled ? "cancelled" : "failed",
+        phaseDetail: event.message,
+        ...(finishedAtMs !== undefined ? { finishedAtMs } : {}),
+        ...(durationMs !== undefined ? { durationMs } : {}),
+        error: {
+          code: event.code,
+          message: event.message,
+          ...(event.retryable !== undefined ? { retryable: event.retryable } : {}),
+        },
+      };
+    }
+  }
+}
+
+export function formatReasoningSummaryLine(
+  params: {
+    thoughtDurationMs?: number;
+    thoughtNodeCount: number;
+    thoughtTokens?: number;
+  },
+  locale: "zh" | "en" = "zh",
+): string {
+  const parts: string[] = [];
+  if (params.thoughtDurationMs !== undefined && params.thoughtDurationMs > 0) {
+    const sec = (params.thoughtDurationMs / 1000).toFixed(1);
+    parts.push(locale === "zh" ? `已深度思考 ${sec}s` : `Thought for ${sec}s`);
+  } else {
+    parts.push(locale === "zh" ? "已深度思考" : "Thought process");
+  }
+
+  if (params.thoughtNodeCount > 0) {
+    parts.push(
+      locale === "zh"
+        ? `${params.thoughtNodeCount} 个推理节点`
+        : `${params.thoughtNodeCount} reasoning ${params.thoughtNodeCount === 1 ? "node" : "nodes"}`,
+    );
+  }
+
+  if (params.thoughtTokens !== undefined && params.thoughtTokens > 0) {
+    parts.push(`${params.thoughtTokens} tok`);
+  }
+
+  return parts.join(" · ");
+}
+
+export function summarizeExecutionState(
+  state: AgentExecutionState,
+): AgentExecutionSummary {
+  const nodeCount = Math.max(state.thoughtNodeCount, state.thoughtNodes.length);
+  const hasThought =
+    state.thoughtText.trim().length > 0 ||
+    nodeCount > 0 ||
+    (state.thoughtTokens ?? 0) > 0;
+
+  const generatedSummary = hasThought
+    ? (state.thoughtSummary ??
+      formatReasoningSummaryLine({
+        thoughtDurationMs: state.thoughtDurationMs,
+        thoughtNodeCount: nodeCount,
+        thoughtTokens: state.thoughtTokens,
+      })).slice(0, 500)
+    : undefined;
+
+  const preview = state.thoughtText.trim()
+    ? state.thoughtText.trim().slice(0, 4000)
+    : undefined;
+
+  return {
+    ...(state.providerLabel ? { providerLabel: state.providerLabel.slice(0, 200) } : {}),
+    ...(state.model ? { model: state.model.slice(0, 200) } : {}),
+    ...(state.effort ? { effort: state.effort } : {}),
+    ...(state.durationMs !== undefined ? { durationMs: Math.max(0, state.durationMs) } : {}),
+    ...(state.thoughtDurationMs !== undefined
+      ? { thoughtDurationMs: Math.max(0, state.thoughtDurationMs) }
+      : {}),
+    ...(generatedSummary ? { thoughtSummary: generatedSummary } : {}),
+    ...(preview ? { thoughtPreview: preview } : {}),
+    ...(state.thoughtTokens !== undefined
+      ? { thoughtTokens: Math.max(0, Math.round(state.thoughtTokens)) }
+      : {}),
+    ...(hasThought ? { thoughtNodeCount: nodeCount } : {}),
+    toolCount: state.toolCalls.length,
+    toolCalls: state.toolCalls.slice(0, 100),
+    ...(state.usedTokens !== undefined
+      ? { contextUsedTokens: Math.max(0, Math.round(state.usedTokens)) }
+      : {}),
+    ...(state.contextWindow !== undefined && state.contextWindow > 0
+      ? { contextWindowTokens: Math.round(state.contextWindow) }
+      : {}),
+  };
+}
+
+export function executionStateFromSummary(
+  summary: AgentExecutionSummary,
+): AgentExecutionState {
+  const thoughtText = summary.thoughtPreview ?? "";
+  const extractedNodes = extractThoughtNodes(thoughtText);
+  const fallbackNodes =
+    extractedNodes.length === 0 && summary.thoughtSummary
+      ? [summary.thoughtSummary]
+      : extractedNodes;
+  const thoughtNodeCount = Math.max(
+    summary.thoughtNodeCount ?? 0,
+    fallbackNodes.length,
+  );
+
+  return {
+    lastSeq: 0,
+    phase: "completed",
+    ...(summary.providerLabel ? { providerLabel: summary.providerLabel } : {}),
+    ...(summary.model ? { model: summary.model } : {}),
+    ...(summary.effort ? { effort: summary.effort } : {}),
+    ...(summary.durationMs !== undefined ? { durationMs: summary.durationMs } : {}),
+    thoughtText,
+    thoughtNodes: fallbackNodes,
+    thoughtNodeCount,
+    ...(summary.thoughtSummary ? { thoughtSummary: summary.thoughtSummary } : {}),
+    ...(summary.thoughtDurationMs !== undefined
+      ? { thoughtDurationMs: summary.thoughtDurationMs }
+      : {}),
+    ...(summary.thoughtTokens !== undefined
+      ? { thoughtTokens: summary.thoughtTokens }
+      : {}),
+    isThinkingActive: false,
+    hasStartedOutput: true,
+    toolCalls: [...summary.toolCalls],
+    planEntries: [],
+    ...(summary.contextUsedTokens !== undefined
+      ? { usedTokens: summary.contextUsedTokens }
+      : {}),
+    ...(summary.contextWindowTokens !== undefined
+      ? { contextWindow: summary.contextWindowTokens }
+      : {}),
+    textLength: 0,
+  };
+}
+
+export function computeContextUsagePercent(
+  usedTokens?: number,
+  contextWindow?: number,
+): number | null {
+  if (
+    usedTokens === undefined ||
+    contextWindow === undefined ||
+    !Number.isFinite(usedTokens) ||
+    !Number.isFinite(contextWindow) ||
+    contextWindow <= 0
+  ) {
+    return null;
+  }
+  return Math.min(100, Math.max(0, Math.round((usedTokens / contextWindow) * 100)));
+}
+
+export type ContextPressureLevel = "normal" | "sweat" | "critical";
+
+export function getContextPressureLevel(
+  contextPercent: number | null,
+): ContextPressureLevel {
+  if (contextPercent !== null && contextPercent >= 95) return "critical";
+  if (contextPercent !== null && contextPercent >= 80) return "sweat";
+  return "normal";
+}
+
+export function hasMeaningfulExecutionTrace(state: AgentExecutionState): boolean {
+  return (
+    state.thoughtText.trim().length > 0 ||
+    state.thoughtNodeCount > 0 ||
+    (state.thoughtTokens ?? 0) > 0 ||
+    state.toolCalls.length > 0 ||
+    state.planEntries.length > 0
+  );
+}
+
+export function getMessageExecutionSummary(
+  meta: unknown,
+): AgentExecutionSummary | undefined {
+  if (!meta || typeof meta !== "object") return undefined;
+  const candidate = (meta as { executionSummary?: AgentExecutionSummary }).executionSummary;
+  if (!candidate || typeof candidate !== "object") return undefined;
+  if (!Array.isArray(candidate.toolCalls) || typeof candidate.toolCount !== "number") {
+    return undefined;
+  }
+  return candidate;
+}
+
+export function formatCompactDuration(ms: number | undefined): string | null {
+  if (ms === undefined || !Number.isFinite(ms) || ms < 0) return null;
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`;
+  const totalSeconds = Math.round(ms / 1000);
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  return `${minutes}m ${seconds}s`;
+}

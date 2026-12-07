@@ -1152,6 +1152,24 @@ html[data-theme="dark"] .resource-workspace .resource-tabs button[aria-pressed="
   .resource-workspace .bm-filter-meta {
     margin-left: 0;
   }
+  .resource-workspace .resource-tabs {
+    display: flex;
+    flex-wrap: nowrap;
+    width: 100%;
+    max-width: 100%;
+    overflow-x: auto;
+    scrollbar-width: none;
+    padding-right: 18px;
+    -webkit-mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 16px), transparent 100%);
+    mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 16px), transparent 100%);
+  }
+  .resource-workspace .resource-tabs::-webkit-scrollbar {
+    display: none;
+  }
+  .resource-workspace .resource-tabs button {
+    flex: 0 0 auto;
+    white-space: nowrap;
+  }
 }
 
 @media (max-width: 640px) {
@@ -1249,21 +1267,24 @@ html[data-theme="dark"] .resource-workspace .resource-tabs button[aria-pressed="
     -webkit-overflow-scrolling: touch;
     overscroll-behavior-x: contain;
     border-radius: 14px;
+    padding-right: 18px;
+    -webkit-mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 16px), transparent 100%);
+    mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 16px), transparent 100%);
   }
   .resource-workspace .resource-tabs::-webkit-scrollbar {
     display: none;
   }
   .resource-workspace .resource-tabs button {
     flex: 0 0 auto;
-    height: 38px;
-    min-height: 38px;
+    height: 32px;
+    min-height: 32px;
   }
   .resource-workspace .resource-card details summary {
-    min-height: 40px;
+    min-height: 34px;
   }
   .resource-workspace .resource-card a,
   html[data-theme] .resource-workspace .resource-card a {
-    min-height: 44px;
+    min-height: 36px;
   }
 }
 
@@ -1326,4 +1347,73 @@ html[data-theme="dark"] .resource-workspace .resource-tabs button[aria-pressed="
 }
 :is(html[data-reduce-motion="true"], html[data-reduced-motion="true"], .os-desktop[data-reduced-motion="true"]) :is(.knowledge-hub-stat:hover, .knowledge-hub-card:hover, .resource-workspace .resource-card:hover, .knowledge-hub-actions .bm-btn:active:not(:disabled), .knowledge-hub-quick-links .bm-btn:active:not(:disabled), .knowledge-hub-alert .bm-btn:active:not(:disabled), .knowledge-hub-empty-actions .bm-btn:active:not(:disabled), .knowledge-hub-card-footer a:active, .knowledge-hub-card-btns button:active:not(:disabled), .resource-workspace .bm-filter-search-clear:active:not(:disabled), .resource-workspace .resource-card a:active, .resource-workspace .resource-tabs button:active:not(:disabled)) {
   transform: none !important;
+}
+
+/* Container-aware adaptation when Agent Sidebar narrows the desktop window */
+@container desktop-content (max-width: 840px) {
+  .knowledge-hub-topbar {
+    padding: 16px 16px 0;
+  }
+  .knowledge-hub-sources {
+    padding: 14px 16px 32px;
+  }
+  .resource-workspace {
+    padding: 16px 16px 40px;
+  }
+  .knowledge-hub-stats-grid {
+    flex-basis: 100%;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .knowledge-hub-quick-links {
+    margin-left: 0;
+    width: 100%;
+  }
+}
+
+@container desktop-content (max-width: 640px) {
+  .knowledge-hub-topbar {
+    padding: 12px 12px 0;
+  }
+  .knowledge-hub-topbar > .bm-page-header {
+    padding: 14px;
+    border-radius: 16px;
+  }
+  .knowledge-hub-topbar > .bm-page-header .bm-page-header-actions,
+  .knowledge-hub-actions {
+    width: 100%;
+    min-width: 0;
+  }
+  .knowledge-hub-actions .bm-segmented {
+    width: 100%;
+    max-width: 100%;
+  }
+  .knowledge-hub-stats-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+  }
+  .knowledge-hub-stat {
+    padding: 13px 14px;
+    border-radius: 16px;
+  }
+  .resource-workspace .bm-filter-meta {
+    margin-left: 0;
+  }
+  .resource-workspace .resource-tabs {
+    display: flex;
+    flex-wrap: nowrap;
+    width: 100%;
+    max-width: 100%;
+    overflow-x: auto;
+    scrollbar-width: none;
+    padding-right: 18px;
+    -webkit-mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 16px), transparent 100%);
+    mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 16px), transparent 100%);
+  }
+  .resource-workspace .resource-tabs::-webkit-scrollbar {
+    display: none;
+  }
+  .resource-workspace .resource-tabs button {
+    flex: 0 0 auto;
+    white-space: nowrap;
+  }
 }

@@ -81,6 +81,18 @@ export function AgentSurface({ name, children }: { name: Surface; children: Reac
 export function AgentSettingsPanel({ understandingClient, active = true }: { understandingClient?: UnderstandingClient; active?: boolean }) {
   const { t } = useUiPreferences();
   const sidebar = useAgentSidebar();
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const win = window as Window & { __bettermeAgentSettingsActive?: boolean };
+    win.__bettermeAgentSettingsActive = active;
+    if (active) {
+      const EventCtor = (window as unknown as { Event?: typeof Event }).Event ?? Event;
+      window.dispatchEvent(new EventCtor("betterme:agent-settings-activated"));
+    }
+    return () => {
+      if (active) win.__bettermeAgentSettingsActive = false;
+    };
+  }, [active]);
   if (!sidebar) return null;
   understandingClient ??= sidebar.understandingClient;
   return <div className="agent-sidebar-settings unified-agent-settings">
@@ -95,7 +107,15 @@ function Slot({ name }: { name: Surface }) {
   return <div ref={ref} className={`agent-sidebar-slot agent-sidebar-slot-${name}`} />;
 }
 
-export function AgentSidebarProvider({ children, understandingClient }: { children: ReactNode; understandingClient?: UnderstandingClient }) {
+export function AgentSidebarProvider({
+  children,
+  understandingClient,
+  hideLauncher = false,
+}: {
+  children: ReactNode;
+  understandingClient?: UnderstandingClient;
+  hideLauncher?: boolean;
+}) {
   const { t } = useUiPreferences();
   const [open, setOpen] = useState(false), [mounted, setMounted] = useState(false), [tab, setTab] = useState<Tab>("conversation"), [conversation, setConversation] = useState<Conversation>("writing");
   const [sidebarWidth, setSidebarWidth] = useState(() => {
@@ -461,35 +481,55 @@ export function AgentSidebarProvider({ children, understandingClient }: { childr
           if (target) { event.preventDefault(); target.focus(); }
         }
       }}>
-      <header className="agent-sidebar-header"><div><strong><Bot size={18} />BetterMe Agent</strong><small role="status">{running ? t(`${running} 项任务运行中 · 收起不停止`, `${running} running · Hiding keeps tasks active`) : t("同一份记忆，继续当前对话", "Shared memory across your current conversation")}</small></div>
-        <div className="agent-sidebar-header-actions"><button ref={tutorialButton} type="button" className="agent-help-launcher" aria-label={t("打开 Agent 使用指南", "Open Agent guide")} aria-haspopup="dialog" title={t("指南", "Guide")} onClick={openHelp}><CircleHelp size={16} strokeWidth={1.9} /></button><button ref={close} type="button" className="agent-sidebar-collapse-btn" aria-label={t("收起 BetterMe Agent", "Collapse BetterMe Agent")} onClick={hide}><PanelRightClose size={16} strokeWidth={1.9} /></button></div></header>
+      {mounted && (
+        <header className="agent-sidebar-header"><div className="agent-sidebar-brand"><strong><Bot size={18} />BetterMe Agent</strong><span className={`agent-sidebar-live-badge${running ? " is-running" : ""}`} aria-hidden="true"><i />{running ? t(`${running} 运行中`, `${running} running`) : t("就绪", "Ready")}</span><small role="status">{running ? t(`${running} 项任务运行中 · 收起不停止`, `${running} running · Hiding keeps tasks active`) : t("同一份记忆，继续当前对话", "Shared memory across your current conversation")}</small></div>
+          <div className="agent-sidebar-header-actions"><button ref={tutorialButton} type="button" className="agent-help-launcher" aria-label={t("打开 Agent 使用指南", "Open Agent guide")} aria-haspopup="dialog" title={t("指南", "Guide")} onClick={openHelp}><CircleHelp size={16} strokeWidth={1.9} /></button><button ref={close} type="button" className="agent-sidebar-collapse-btn" aria-label={t("收起 BetterMe Agent", "Collapse BetterMe Agent")} onClick={hide}><PanelRightClose size={16} strokeWidth={1.9} /></button></div></header>
+      )}
       {helpOpen && open && <AgentHelpHome context={guideOrigin.current?.tab ?? tab} onLesson={learn} onClose={closeHelp} />}
       {guide !== null && <AgentWorkflowGuide key={guideKey} step={guide} active={open} storageKey={guideKey} onStep={prepareGuide} onDirectory={() => { setGuide(null); setHelpOpen(true); }} onClose={closeHelp} onAction={(destination, lesson) => { tutorialFocus.current = "coach"; setGuide(null); show(destination === "writing" ? "conversation" : destination, destination === "writing" ? "writing" : undefined); setCoach(lesson); }} />}
       <div className="agent-sidebar-work">
       {coach && <AgentGuideCoach lessonId={coach} active={guide === null && open && (AGENT_LESSONS.find(item => item.id === coach)!.destination === "writing" ? tab === "conversation" && conversation === "writing" : tab === AGENT_LESSONS.find(item => item.id === coach)!.destination)} onBack={() => learn(coach)} onClose={() => setCoach(null)} onNavigate={() => { const destination = AGENT_LESSONS.find(item => item.id === coach)!.destination; show(destination === "writing" ? "conversation" : destination, destination === "writing" ? "writing" : undefined); }} />}
-      {snapshot?.error && <button type="button" className="agent-sidebar-storage-warning" onClick={() => setTab("memory")}>{t("本地记录需要处理 · 查看恢复选项", "Local records need attention · View recovery options")}</button>}
-      <div role="tablist" aria-label={t("BetterMe Agent 视图", "BetterMe Agent views")} className="agent-sidebar-tabs" onKeyDown={event => {
-        const offset = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
-        if (!offset && event.key !== "Home" && event.key !== "End") return;
-        event.preventDefault(); const index = event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1 : (tabs.findIndex(([key]) => key === tab) + offset + tabs.length) % tabs.length;
-        setTab(tabs[index]![0]); event.currentTarget.querySelectorAll<HTMLButtonElement>("button")[index]?.focus();
-      }}>{tabs.map(([key, label]) => <button type="button" role="tab" key={key} id={`${id}-${key}`} aria-controls={`${id}-${key}-panel`} aria-selected={tab === key} tabIndex={tab === key ? 0 : -1} onClick={() => setTab(key)}>{label}</button>)}</div>
+      {mounted && snapshot?.error && tab !== "memory" && !(tab === "conversation" && conversation === "companion") && <button type="button" className="agent-sidebar-storage-warning" onClick={() => setTab("memory")}>{t("本地记录需要处理 · 查看恢复选项", "Local records need attention · View recovery options")}</button>}
+      {mounted && (
+        <div role="tablist" aria-label={t("BetterMe Agent 视图", "BetterMe Agent views")} className="agent-sidebar-tabs" onKeyDown={event => {
+          const offset = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
+          if (!offset && event.key !== "Home" && event.key !== "End") return;
+          event.preventDefault(); const index = event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1 : (tabs.findIndex(([key]) => key === tab) + offset + tabs.length) % tabs.length;
+          setTab(tabs[index]![0]); event.currentTarget.querySelectorAll<HTMLButtonElement>("button")[index]?.focus();
+        }}>{tabs.map(([key, label]) => <button type="button" role="tab" key={key} id={`${id}-${key}`} aria-controls={`${id}-${key}-panel`} aria-selected={tab === key} tabIndex={tab === key ? 0 : -1} onClick={() => setTab(key)}>{label}</button>)}</div>
+      )}
       <section role="tabpanel" id={`${id}-conversation-panel`} aria-labelledby={`${id}-conversation`} hidden={tab !== "conversation"} className="agent-sidebar-conversation">
-        <div className="agent-sidebar-context" role="group" aria-label={t("对话上下文", "Conversation context")}><button type="button" aria-pressed={conversation === "writing"} onClick={() => setConversation("writing")}>{t("当前经历", "Current experience")}</button><button type="button" aria-pressed={conversation === "task"} onClick={() => setConversation("task")}>{t("岗位任务", "Job task")}{taskState?.status==="awaiting_review"?" · 待审阅":taskState?.status==="running"?" · 执行中":""}</button><button type="button" aria-pressed={conversation === "companion"} onClick={() => setConversation("companion")}>{t("自由对话", "Free chat")}</button></div>
+        {mounted && (
+          <div className="agent-sidebar-context" role="group" aria-label={t("对话上下文", "Conversation context")}><button type="button" aria-pressed={conversation === "writing"} onClick={() => setConversation("writing")}>{t("当前经历", "Current experience")}</button><button type="button" aria-pressed={conversation === "task"} onClick={() => setConversation("task")}>{t("岗位任务", "Job task")}{taskState?.status==="awaiting_review"?" · 待审阅":taskState?.status==="running"?" · 执行中":""}</button><button type="button" aria-pressed={conversation === "companion"} onClick={() => setConversation("companion")}>{t("自由对话", "Free chat")}</button></div>
+        )}
         <div hidden={conversation !== "writing"} className="agent-sidebar-conversation-body"><Slot name="writing" /></div>
         <div hidden={conversation !== "companion"} className="agent-sidebar-conversation-body"><Slot name="companion" /></div>
         <div hidden={conversation !== "task"} className="agent-sidebar-conversation-body"><Slot name="task" /></div>
       </section>
       <section role="tabpanel" id={`${id}-memory-panel`} aria-labelledby={`${id}-memory`} hidden={tab !== "memory"} className="agent-sidebar-memory"><Slot name="memory" /></section>
-      <section role="tabpanel" id={`${id}-settings-panel`} aria-labelledby={`${id}-settings`} hidden={tab !== "settings"} className="agent-sidebar-settings">
-        <h3><Settings2 size={15} />{t("统一设置", "System settings")}</h3>
-        <p>{t("模型、工具与授权统一在系统设置管理。当前对话与任务会保持。", "Manage models, tools and permissions in system settings without losing this conversation.")}</p>
-        <button type="button" onClick={() => { hide(); openSystemSettings("tools"); }}>{t("打开系统设置", "Open system settings")}</button>
-        {preferenceError && <p role="status">{preferenceError}</p>}
-      </section>
+      {mounted && (
+        <section role="tabpanel" id={`${id}-settings-panel`} aria-labelledby={`${id}-settings`} hidden={tab !== "settings"} className="agent-sidebar-settings">
+          <div className="agent-sidebar-settings-card">
+            <div className="agent-sidebar-settings-head">
+              <span className="agent-sidebar-settings-icon" aria-hidden="true"><Settings2 size={16} /></span>
+              <div>
+                <h3>{t("统一设置", "System settings")}</h3>
+                <p>{t("模型、工具与授权统一在系统设置管理。当前对话与任务会保持。", "Manage models, tools and permissions in system settings without losing this conversation.")}</p>
+              </div>
+            </div>
+            <ul className="agent-sidebar-settings-pills" aria-hidden="true">
+              <li>{t("模型与供应商", "Models & providers")}</li>
+              <li>{t("MCP 与工具权限", "MCP & tool scopes")}</li>
+              <li>{t("保持当前任务", "Preserves active tasks")}</li>
+            </ul>
+            <button type="button" className="agent-sidebar-settings-cta" onClick={() => { hide(); openSystemSettings("tools"); }}>{t("打开系统设置", "Open system settings")}</button>
+            {preferenceError && <p role="status" className="agent-sidebar-settings-error">{preferenceError}</p>}
+          </div>
+        </section>
+      )}
       </div>
     </aside>
-    {!(typeof window !== "undefined" && window.innerWidth > 0 && window.innerWidth <= 640) && (
+    {!hideLauncher && !(typeof window !== "undefined" && window.innerWidth > 0 && window.innerWidth <= 640) && (
       <AgentPetLauncher
         ref={launcher}
         open={open}

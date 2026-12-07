@@ -209,9 +209,11 @@ function handleGrowthSpotLeave(event: PointerEvent<HTMLElement>) {
 export function LearningPathWorkspace({
   client = defaultLearningClient,
   cloudConfig,
+  active = true,
 }: {
   client?: LearningClient;
   cloudConfig?: import("@better-me/core").LlmConfig;
+  active?: boolean;
 }) {
   const { t } = useUiPreferences();
   const generation = useSyncExternalStore(
@@ -240,10 +242,10 @@ export function LearningPathWorkspace({
       </section>
     );
   if (!keys.has(generation)) keys.set(generation, ++sequence);
-  return <LearningSession key={keys.get(generation)} client={client} cloudConfig={cloudConfig} />;
+  return <LearningSession key={keys.get(generation)} client={client} cloudConfig={cloudConfig} active={active} />;
 }
 
-function LearningSession({ client,cloudConfig }: { client: LearningClient;cloudConfig?:import("@better-me/core").LlmConfig }) {
+function LearningSession({ client, cloudConfig, active }: { client: LearningClient; cloudConfig?: import("@better-me/core").LlmConfig; active: boolean }) {
   const { t } = useUiPreferences();
   const stageLabel = (stage: LearningPath["stage"]) => t(statusLabels[stage], { choose_source: "Choose material", practice: "Practicing", checkpoint_saved: "Checkpoint saved", pending_retest: "Awaiting delayed retest", retest_due: "Retest due", review: "Weekly review due", project: "Project review due", completed: "Learning project accepted", outcome_unknown: "Outcome needs reconciliation", source_revoked: "Material access revoked" }[stage]);
   const reducedMotion = useReducedMotion();
@@ -377,14 +379,23 @@ function LearningSession({ client,cloudConfig }: { client: LearningClient;cloudC
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [client, scope]);
   useEffect(() => {
-    if (!material) return;
+    if (!material || !active) return;
+    const isTerminal = (item: LearningMaterial) => {
+      const status = (item as { status?: string }).status;
+      return item.revoked || status === "ready" || status === "failed" ||
+        (item.pages.length > 0 && item.pages.every((pageItem) => pageItem.status === "text"));
+    };
     let live = true;
+    let timer: ReturnType<typeof setInterval> | undefined;
+    const stopPolling = () => { if (timer !== undefined) { clearInterval(timer); timer = undefined; } };
     const check = () => {
-      if (document.visibilityState === "hidden") return;
+      if (!active || document.visibilityState === "hidden") return;
       void client
         .material(material.id, scope.lease.signal)
         .then((next) => {
-          if (!live || !alive() || !next.revoked) return;
+          if (!live || !alive()) return;
+          if (isTerminal(next)) stopPolling();
+          if (!next.revoked) return;
           speech.stop();
           setShowOriginal(false);
           setMaterials((old) =>
@@ -396,16 +407,26 @@ function LearningSession({ client,cloudConfig }: { client: LearningClient;cloudC
           if (live) speech.stop();
         });
     };
-    const timer = setInterval(check, 3000);
-    window.addEventListener("focus", check);
+    const syncPolling = () => {
+      if (!live || !active || document.visibilityState === "hidden" || isTerminal(material)) {
+        stopPolling();
+        return;
+      }
+      if (timer === undefined) timer = setInterval(check, 3000);
+    };
+    const onFocus = () => { if (active) check(); };
+    syncPolling();
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", syncPolling);
     return () => {
       live = false;
-      clearInterval(timer);
-      window.removeEventListener("focus", check);
+      stopPolling();
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", syncPolling);
     };
     // Read permission only. No model, parser or practice execution on a timer.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [material?.id, client, scope]);
+  }, [material?.id, material?.revoked, material?.revision, active, client, scope]);
   async function guarded(action: () => Promise<void>) {
     if (lock.current) return;
     lock.current = true;

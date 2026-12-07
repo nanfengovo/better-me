@@ -1,10 +1,15 @@
-import type { AtlasDataset, JobQueryInput, MapReferencesResult, QueryOptions } from "@better-me/opportunities";
+import type {
+  AtlasDataset,
+  AtlasJobEvidence,
+  BaselineProgress,
+  DatasetDelta,
+  JobQueryInput,
+  MapReferencesResult,
+  QueryOptions,
+} from "@better-me/opportunities";
 import type { AtlasPageOptions, AtlasPageResult } from "./client";
 import type { AtlasCoverageOptions, AtlasDataCoverage } from "./coverage";
-import type { DatasetDelta } from "../../../../job-service/src/dataset-sync-contract";
-import type { BaselineProgress } from "../../../../job-service/src/dataset-baseline-contract";
 import type { AtlasBrowseBinding } from "./browse-reader";
-import type { AtlasJobEvidence } from "../../../../job-service/src/browse-contract";
 
 export const ATLAS_TABLES = ["sources", "companies", "jobs", "locations", "compensations", "listings", "observations", "snapshots"] as const;
 export type AtlasTable = typeof ATLAS_TABLES[number];
@@ -13,7 +18,7 @@ export type AtlasMetadata = { coverage: AtlasDataCoverage; penetratedIds: string
 export type AtlasMapReferencesHandle = { key: string; summary: MapReferencesResult };
 export type ComputeHeader = Pick<AtlasDataset, "schemaVersion" | "revision"> & { view?: "browse" };
 export type ComputeOperation =
-  | { kind: "snapshot"; endpoint: string; token: string; maxBytes?: number; view?: "browse"; knownSnapshots?: string[] }
+  | { kind: "snapshot"; endpoint: string; token: string; ownerId?: string; maxBytes?: number; view?: "browse"; knownSnapshots?: string[] }
   | { kind: "page"; snapshot: string; query: JobQueryInput; options: QueryOptions; mapReferencesKey?: string; page: Omit<AtlasPageOptions, "signal"> }
   | { kind: "detail"; snapshot: string; jobId: string }
   | { kind: "metadata"; snapshot: string; options: AtlasCoverageOptions; text: string }

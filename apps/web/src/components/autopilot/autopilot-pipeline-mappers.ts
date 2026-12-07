@@ -58,12 +58,36 @@ export function stageLabel(stage: string, t: Translate): string {
   return t(stage, STAGE_TEXT[stage]?.[0] ?? stage);
 }
 
+const UNDISCLOSED_SALARY_RE =
+  /^\s*(?:面议|薪资面议|未披露|不限|待定|undisclosed|not\s+disclosed|negotiable|tbd|n\/a|-|—)\s*$/i;
+
+export function isSavedApplicationStage(
+  job: Pick<JobPipelineItem, "stage3D" | "sourceJob"> | null | undefined,
+): boolean {
+  if (!job) return true;
+  if (job.sourceJob?.application?.stage) {
+    return job.sourceJob.application.stage === "saved";
+  }
+  const normalized = job.stage3D.trim().toLowerCase();
+  return normalized === "saved" || job.stage3D.trim() === STUDIO_STAGE_ZH.saved;
+}
+
+export function hasDisclosedSalary(
+  job: Pick<JobPipelineItem, "salary" | "sourceJob"> | null | undefined,
+): boolean {
+  if (!job) return false;
+  const rawSalary =
+    job.sourceJob !== undefined ? (job.sourceJob.salaryText ?? "").trim() : job.salary.trim();
+  if (!rawSalary) return false;
+  return !UNDISCLOSED_SALARY_RE.test(rawSalary);
+}
+
 export function opportunityToPipelineItem(job: Opportunity, index: number, t: Translate): JobPipelineItem {
   const palette = CARD_PALETTES[index % CARD_PALETTES.length]!;
   const city = [job.location.city, job.location.region, job.location.country].filter(Boolean).join(" · ") || t("地点未披露", "Location not disclosed");
-  const modePair = STUDIO_WORK_MODE_TEXT[job.workMode];
-  const empPair = STUDIO_EMP_TEXT[job.employmentType];
-  const stage3D = STUDIO_STAGE_ZH[job.application.stage];
+  const modePair = STUDIO_WORK_MODE_TEXT[job.workMode] ?? STUDIO_WORK_MODE_TEXT.unknown;
+  const empPair = STUDIO_EMP_TEXT[job.employmentType] ?? STUDIO_EMP_TEXT.unknown;
+  const stage3D = STUDIO_STAGE_ZH[job.application.stage] ?? STUDIO_STAGE_ZH.saved;
   return {
     id: job.id,
     queueRank: `#${index + 1}`,

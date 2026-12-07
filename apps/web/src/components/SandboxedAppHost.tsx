@@ -24,6 +24,14 @@ export interface SandboxedAppDecisionEvent {
   summary?: string;
 }
 
+interface PendingStarHudSync {
+  appId: string;
+  activeCardId?: string;
+  lang: "zh" | "en";
+  cueOnly: boolean;
+  cardCount: number;
+}
+
 export function SandboxedAppHost({
   app,
   offers,
@@ -48,6 +56,7 @@ export function SandboxedAppHost({
   const [bridgeStatus, setBridgeStatus] = useState<"connecting" | "connected">("connecting");
   const [pickerOpen, setPickerOpen] = useState(false);
   const [pendingDecision, setPendingDecision] = useState<SandboxedAppDecisionEvent | null>(null);
+  const [pendingStarHudSync, setPendingStarHudSync] = useState<PendingStarHudSync | null>(null);
 
   const candidatePool = useMemo(() => {
     const offerPool = availableOffers ?? offers ?? [];
@@ -61,18 +70,32 @@ export function SandboxedAppHost({
     return [];
   });
 
+  const authorizedIdsKey = app.authorizedRecordIds ? app.authorizedRecordIds.join("\u0000") : null;
+  const legacyOfferIdsKey =
+    app.authorizedRecordIds === undefined && offers !== undefined && availableOffers === undefined
+      ? offers.map((o) => o.id).join("\u0000")
+      : null;
+
   useEffect(() => {
     setPinned(app.pinnedToDock);
+  }, [app.appId, app.pinnedToDock]);
+
+  useEffect(() => {
     setPendingDecision(null);
+    setPendingStarHudSync(null);
     setPickerOpen(false);
-    if (app.authorizedRecordIds !== undefined) {
-      setSelectedIds(app.authorizedRecordIds);
-    } else if (offers !== undefined && availableOffers === undefined) {
-      setSelectedIds(offers.map((o) => o.id));
+    setBridgeStatus("connecting");
+  }, [app.appId]);
+
+  useEffect(() => {
+    if (authorizedIdsKey !== null) {
+      setSelectedIds(authorizedIdsKey ? authorizedIdsKey.split("\u0000") : []);
+    } else if (legacyOfferIdsKey !== null) {
+      setSelectedIds(legacyOfferIdsKey ? legacyOfferIdsKey.split("\u0000") : []);
     } else {
       setSelectedIds([]);
     }
-  }, [app.appId, app.authorizedRecordIds, app.pinnedToDock, availableOffers, offers]);
+  }, [app.appId, authorizedIdsKey, legacyOfferIdsKey]);
 
   const selectedOffers = useMemo(
     () => candidatePool.offerPool.filter((o) => selectedIds.includes(o.id)),
@@ -117,8 +140,9 @@ export function SandboxedAppHost({
 
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
-      // Strict source window verification (MCP-UI security boundary).
+      // Strict source window & sandboxed null-origin verification (MCP-UI security boundary).
       if (!iframeRef.current || event.source !== iframeRef.current.contentWindow) return;
+      if (event.origin && event.origin !== "null") return;
       const payload = event.data;
       if (!payload || payload.jsonrpc !== "2.0" || typeof payload.method !== "string") return;
 
@@ -139,7 +163,7 @@ export function SandboxedAppHost({
           typeof company === "string" &&
           typeof offerId === "string" &&
           app.grantedScopes.includes("selected_offers") &&
-          selectedOffers.slice(0, 20).some((o) => o.id === offerId && o.company === company)
+          selectedOffers.some((o) => o.id === offerId && o.company === company)
         ) {
           setPendingDecision({
             appId: app.appId,
@@ -160,12 +184,12 @@ export function SandboxedAppHost({
           cueOnly?: boolean;
         };
         const authorizedStarCards = sandboxStarCardProjection(app.grantedScopes, selectedStarCards);
-        void syncStarHudSession({
-          cards: authorizedStarCards,
+        setPendingStarHudSync({
+          appId: app.appId,
           activeCardId: typeof activeCardId === "string" ? activeCardId : undefined,
           lang: lang === "en" ? "en" : "zh",
           cueOnly: cueOnly === true,
-          open: true,
+          cardCount: authorizedStarCards.length,
         });
       }
     };
@@ -390,6 +414,55 @@ export function SandboxedAppHost({
               <button
                 type="button"
                 onClick={() => setPendingDecision(null)}
+                className="min-h-[38px] sm:min-h-0 px-3 py-1.5 sm:py-1 rounded-lg text-xs border border-current/25 opacity-80 hover:opacity-100"
+              >
+                {t("取消", "Cancel")}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {pendingStarHudSync && (
+          <div
+            role="status"
+            data-testid="sandbox-star-hud-confirm-bar"
+            className={`px-4 py-2.5 border-b flex items-center justify-between gap-3 flex-wrap text-xs shrink-0 ${
+              theme === "light"
+                ? "bg-cyan-50 border-cyan-200 text-cyan-950"
+                : "bg-cyan-950/35 border-cyan-500/35 text-cyan-100"
+            }`}
+          >
+            <div className="min-w-0 flex-1">
+              <span className="font-bold">
+                {t(
+                  `微应用请求同步 ${pendingStarHudSync.cardCount} 张已授权 STAR 卡片并打开宿主提词 HUD？`,
+                  `Allow this micro-app to sync ${pendingStarHudSync.cardCount} authorized STAR card(s) and open the host STAR HUD?`,
+                )}
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+              <button
+                type="button"
+                data-testid="confirm-star-hud-sync"
+                onClick={() => {
+                  const authorizedStarCards = sandboxStarCardProjection(app.grantedScopes, selectedStarCards);
+                  void syncStarHudSession({
+                    cards: authorizedStarCards,
+                    activeCardId: pendingStarHudSync.activeCardId,
+                    lang: pendingStarHudSync.lang,
+                    cueOnly: pendingStarHudSync.cueOnly,
+                    open: true,
+                  });
+                  setPendingStarHudSync(null);
+                }}
+                className="min-h-[38px] sm:min-h-0 px-3 py-1.5 sm:py-1 rounded-lg text-xs font-bold bg-cyan-500 text-slate-950 hover:bg-cyan-400 flex items-center justify-center gap-1"
+              >
+                <Check size={12} />
+                <span>{t("本人确认同步至提词 HUD", "Confirm & sync STAR HUD")}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setPendingStarHudSync(null)}
                 className="min-h-[38px] sm:min-h-0 px-3 py-1.5 sm:py-1 rounded-lg text-xs border border-current/25 opacity-80 hover:opacity-100"
               >
                 {t("取消", "Cancel")}

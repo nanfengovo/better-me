@@ -2,7 +2,7 @@ import { AGENT_TASK_STAGE_SUMMARY_LIMIT, AgentTaskListSummarySchema, type AgentT
 import { agentOrigin, captureIdentityLease, ownedFetch } from "../../lib/identity";
 import { readRuntimeConnection } from "../../lib/runtime-connection";
 import { fetchUsage, type UsageSnapshot } from "../../services/system-status-client";
-import type { StudioNode } from "../AutopilotStudioWorkspace";
+import type { StudioNode } from "./autopilot-nodes";
 
 export type KernelTaskSummary = AgentTaskSummary;
 

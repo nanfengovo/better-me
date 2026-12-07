@@ -1,0 +1,261 @@
+@media (hover: hover) and (pointer: fine) {
+  .opportunity-card-front .opportunity-row-main:hover .opportunity-title-text {
+    color: var(--stage-accent);
+  }
+}
+
+.opportunity-card-front .opportunity-row-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 1px;
+}
+
+.opportunity-meta-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ui-surface-soft) 72%, var(--ui-surface));
+  border: 1px solid var(--ui-border);
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--ui-text-secondary);
+}
+
+.opportunity-meta-item svg {
+  width: 12px;
+  height: 12px;
+  flex-shrink: 0;
+  opacity: 0.82;
+}
+
+.opportunity-salary {
+  font-weight: 560;
+  font-variant-numeric: tabular-nums;
+}
+
+.opportunity-salary.is-known {
+  background: color-mix(in srgb, var(--stage-accent) 11%, var(--ui-surface));
+  border-color: color-mix(in srgb, var(--stage-accent) 28%, var(--ui-border));
+  color: var(--stage-accent);
+  font-weight: 660;
+}
+
+.opportunity-card-next {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  width: 100%;
+  margin: auto 0 0;
+  padding: 9px 11px;
+  border-radius: var(--bm-icon-well-r, 10px);
+  border: 1px solid color-mix(in srgb, var(--ui-accent) 18%, var(--ui-border));
+  background: color-mix(in srgb, var(--ui-surface-raised) 84%, var(--ui-surface));
+  font-size: 12px;
+  line-height: 1.48;
+  color: var(--ui-text);
+}
+
+.opportunity-card-next svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: var(--ui-accent);
+}
+
+.opportunity-card-next.is-empty {
+  border-color: var(--ui-border);
+  background: color-mix(in srgb, var(--ui-surface-soft) 55%, var(--ui-surface));
+  color: var(--ui-text-muted);
+  font-size: 11.5px;
+}
+
+.opportunity-card-next.is-empty svg {
+  color: var(--ui-text-muted);
+  opacity: 0.72;
+}
+
+.opportunity-card-divider {
+  position: relative;
+  z-index: 3;
+}
+
+.opportunity-card-footer {
+  position: relative;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-top: 2px;
+}
+
+.opportunity-card-front .opportunity-row-side {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 0;
+  margin: 0;
+  max-width: none;
+}
+
+html[data-theme] .opportunity-workspace.opportunity-workspace .opportunity-card-front .job-status,
+.job-status,
+.opportunity-card-front .job-status {
+  display: inline-flex;
+  align-items: center;
+  height: var(--bm-ctrl-sm, 28px);
+  min-height: var(--bm-ctrl-sm, 28px);
+  padding: 0 9px;
+  border-radius: var(--bm-radius-pill, 9999px);
+  border: 1px solid var(--ui-border);
+  background: var(--ui-surface-soft);
+  color: var(--ui-text-secondary);
+  font-size: 11px;
+  font-weight: 620;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+html[data-theme] .opportunity-workspace.opportunity-workspace .opportunity-card-front .job-status.open,
+.job-status.open,
+.opportunity-card-front .job-status.open {
+  border-color: color-mix(in srgb, var(--stage-accent) 30%, var(--ui-border));
+  background: color-mix(in srgb, var(--stage-accent) 11%, var(--ui-surface));
+  color: var(--stage-accent);
+}
+
+html[data-theme] .opportunity-workspace.opportunity-workspace .opportunity-card-front .job-status.closed,
+.job-status.closed,
+.opportunity-card-front .job-status.closed {
+  border-color: var(--ui-danger-border);
+  background: var(--ui-danger-soft);
+  color: var(--ui-danger);
+}
+
+.opportunity-card-front .opportunity-row-side select,
+.opportunity-card-flip,
+.opportunity-card-detail,
+.opportunity-card-remove {
+  height: var(--bm-ctrl-sm, 28px);
+  min-height: var(--bm-ctrl-sm, 28px);
+  border-radius: var(--bm-radius-pill, 9999px);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+html .opportunity-workspace .opportunity-card-front .opportunity-row-side select,
+.opportunity-card-front .opportunity-row-side select {
+  height: var(--bm-ctrl-sm, 28px);
+  min-height: var(--bm-ctrl-sm, 28px);
+  line-height: normal;
+  padding: 0 10px;
+  border: 1px solid var(--ui-border);
+  background: var(--ui-input);
+  color: var(--ui-text);
+  cursor: pointer;
+}
+
+.opportunity-row-side small.application-deadline-list {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 560;
+  color: var(--ui-warning);
+}
+
+.opportunity-card-actions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-left: auto;
+}
+
+html[data-theme] .opportunity-workspace.opportunity-workspace .opportunity-card-flip,
+html[data-theme] .opportunity-workspace.opportunity-workspace .is-compact .opportunity-card-flip,
+.opportunity-card-flip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 0 11px;
+  border: 1px solid var(--ui-border);
+  background: var(--ui-surface);
+  color: var(--ui-text-secondary);
+  cursor: pointer;
+  box-shadow: var(--bm-highlight-top);
+  white-space: nowrap;
+  transition:
+    background-color 150ms ease,
+    border-color 150ms ease,
+    color 150ms ease,
+    transform 150ms var(--bm-ease-out, cubic-bezier(0.23, 1, 0.32, 1));
+}
+
+.opportunity-card-flip svg,
+.opportunity-card-detail svg,
+.opportunity-card-remove svg {
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
+}
+
+.opportunity-card-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 0 10px;
+  border: 1px solid color-mix(in srgb, var(--ui-danger-border) 72%, var(--ui-border));
+  background: color-mix(in srgb, var(--ui-danger-soft) 78%, var(--ui-surface));
+  color: var(--ui-danger);
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background-color 150ms ease,
+    border-color 150ms ease,
+    transform 150ms var(--bm-ease-out, cubic-bezier(0.23, 1, 0.32, 1));
+}
+
+.opportunity-card-remove-front {
+  padding: 0 9px;
+}
+
+/* Neutralize legacy theme.css:645-646 un-gated :hover on touch/coarse-pointer devices */
+html[data-theme] .opportunity-workspace.opportunity-workspace .opportunity-card-flip:hover,
+html[data-theme] .opportunity-workspace.opportunity-workspace .is-compact .opportunity-card-flip:hover {
+  background: var(--ui-surface);
+  border-color: var(--ui-border);
+  color: var(--ui-text-secondary);
+  box-shadow: var(--bm-highlight-top);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  html[data-theme] .opportunity-workspace.opportunity-workspace .opportunity-card-flip:hover,
+  html[data-theme] .opportunity-workspace.opportunity-workspace .is-compact .opportunity-card-flip:hover,
+  .opportunity-card-flip:hover {
+    background: var(--ui-hover);
+    border-color: color-mix(in srgb, var(--stage-accent) 45%, var(--ui-border-strong));
+    color: var(--ui-text);
+  }
+  .opportunity-card-remove:hover:not(:disabled) {
+    background: var(--ui-danger-soft);
+    border-color: var(--ui-danger);
+  }
+}
+
+.opportunity-card-flip:active,
+.opportunity-card-detail:active,
+.opportunity-card-remove:active {
+  transform: scale(0.97);
+  transition-duration: var(--bm-dur-press, 90ms);
+}

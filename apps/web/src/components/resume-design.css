@@ -16,9 +16,9 @@
   }
   .fact-section-title {
     margin: 0;
-    font-size: 12.5px;
+    font-size: 14px;
     font-weight: 650;
-    letter-spacing: -0.01em;
+    letter-spacing: -0.015em;
     color: var(--ui-text);
     white-space: nowrap;
   }
@@ -26,14 +26,14 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    min-width: 20px;
-    height: 18px;
-    padding: 0 6px;
+    min-width: 22px;
+    height: 20px;
+    padding: 0 7px;
     border-radius: 9999px;
     background: var(--studio-pill-bg, var(--ui-accent-soft));
     color: var(--studio-pill-text, var(--ui-accent));
     box-shadow: inset 0 0 0 1px var(--studio-pill-border, transparent);
-    font-size: 10.5px;
+    font-size: 11px;
     font-weight: 650;
     font-variant-numeric: tabular-nums;
   }
@@ -67,10 +67,10 @@
     margin-bottom: 10px;
   }
   .fact-add-claim-btn {
-    height: 26px;
-    padding: 0 10px;
+    height: 28px;
+    padding: 0 11px;
     border-radius: 9999px;
-    font-size: 11.5px;
+    font-size: 12px;
     white-space: nowrap;
   }
   .fact-quote-banner {
@@ -81,7 +81,7 @@
     border-bottom: 1px solid color-mix(in srgb, var(--ui-accent) 24%, var(--ui-border));
     background: color-mix(in srgb, var(--ui-accent) 8%, var(--ui-surface));
     color: var(--ui-text);
-    font-size: 11.5px;
+    font-size: 12px;
   }
   .fact-quote-banner-cta {
     flex-shrink: 0;
@@ -92,7 +92,7 @@
     background: var(--studio-pill-bg, var(--ui-accent-soft));
     color: var(--studio-pill-text, var(--ui-accent));
     box-shadow: inset 0 0 0 1px var(--studio-pill-border, transparent);
-    font-size: 11px;
+    font-size: 11.5px;
     font-weight: 600;
     cursor: pointer;
     transition:
@@ -215,7 +215,7 @@
     min-height: 28px;
     padding: 0 11px;
     border-radius: 7px;
-    font-size: 12px;
+    font-size: 12.5px;
     font-weight: 540;
     color: var(--ui-text-secondary);
     white-space: nowrap;
@@ -251,8 +251,8 @@
   .resume-design-panel { color: var(--ui-text); }
   .design-intro { padding: 6px 4px 18px; }
   .design-eyebrow {
-    font-size: 10px;
-    letter-spacing: .16em;
+    font-size: 11px;
+    letter-spacing: .14em;
     color: var(--ui-accent);
     font-weight: 650;
   }
@@ -264,7 +264,7 @@
     letter-spacing: -0.025em;
     color: var(--ui-text);
   }
-  .design-intro p { margin: 0; font-size: 12px; color: var(--ui-text-secondary); line-height: 1.7; }
+  .design-intro p { margin: 0; font-size: 12.5px; color: var(--ui-text-secondary); line-height: 1.7; }
   .design-card {
     border: 1px solid var(--ui-border);
     border-radius: 14px;
@@ -274,7 +274,7 @@
     box-shadow: var(--bm-highlight-top), var(--bm-shadow-card);
   }
   .design-card-title { display: flex; align-items: center; gap: 8px; margin-bottom: 14px; color: var(--ui-accent); }
-  .design-card-title h3, .design-card-title > span:first-of-type { margin: 0; font-size: 13px; font-weight: 650; color: var(--ui-text); }
+  .design-card-title h3, .design-card-title > span:first-of-type { margin: 0; font-size: 13.5px; font-weight: 650; color: var(--ui-text); }
   details.design-advanced > summary.design-card-title {
     cursor: pointer;
     list-style: none;
@@ -289,14 +289,14 @@
     border-radius: 9999px;
     background: var(--ui-surface-soft);
     border: 1px solid color-mix(in srgb, var(--ui-border) 72%, transparent);
-    font-size: 10px;
+    font-size: 11px;
     font-weight: 600;
-    letter-spacing: .04em;
+    letter-spacing: .03em;
     color: var(--ui-text-secondary);
     font-variant-numeric: tabular-nums;
   }
   .design-title-end { margin-left: auto; color: var(--ui-text-muted); }
-  .design-help { margin: 9px 0 0; font-size: 11px; color: var(--ui-text-muted); line-height: 1.75; }
+  .design-help { margin: 9px 0 0; font-size: 12px; color: var(--ui-text-secondary); line-height: 1.7; }
 
   /* Harmonize Template Library & Resume Theme pills across all 4 workspace palettes */
   .resume-design-panel .template-source-filters button {
@@ -350,8 +350,8 @@
   }
   .design-section-row.is-dragging { opacity: .4; }
   .design-grip { color: var(--ui-text-muted); cursor: grab; flex-shrink: 0; }
-  .design-section-number { color: var(--ui-text-muted); font-size: 10px; font-family: var(--bm-font-mono, monospace); font-variant-numeric: tabular-nums; }
-  .design-section-name { flex: 1; font-size: 12px; font-weight: 560; }
+  .design-section-number { color: var(--ui-text-muted); font-size: 11px; font-family: var(--bm-font-mono, monospace); font-variant-numeric: tabular-nums; }
+  .design-section-name { flex: 1; font-size: 12.5px; font-weight: 560; }
   .design-section-row button {
     display: grid;
     place-items: center;
@@ -375,10 +375,10 @@
   .design-presets button {
     border: 1px solid var(--ui-border);
     border-radius: 9999px;
-    padding: 6px 12px;
+    padding: 6px 13px;
     background: var(--ui-surface-raised);
     box-shadow: var(--bm-highlight-top);
-    font-size: 11px;
+    font-size: 12px;
     font-weight: 540;
     color: var(--ui-text-secondary);
     cursor: pointer;
@@ -401,20 +401,20 @@
   /* ── English ATS Checklist Strip ── */
   .bm-ats-checklist {
     flex: 0 0 auto;
-    padding: 8px 14px;
+    padding: 7px 14px;
     border-bottom: 1px solid var(--ui-border);
     background: color-mix(in srgb, var(--ui-surface-raised) 94%, var(--ui-surface));
     box-shadow: inset 0 1px 0 var(--studio-glass-edge, rgba(255, 255, 255, 0.08));
   }
   .bm-ats-checklist-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; flex-wrap: wrap; }
-  .bm-ats-checklist-title { display: inline-flex; align-items: center; gap: 7px; font-size: 11.5px; font-weight: 600; color: var(--ui-text); }
+  .bm-ats-checklist-title { display: inline-flex; align-items: center; gap: 7px; font-size: 12px; font-weight: 600; color: var(--ui-text); }
   .bm-ats-checklist-score {
     padding: 1.5px 8px;
     border-radius: 9999px;
     background: var(--studio-pill-bg, var(--ui-accent-soft));
     color: var(--studio-pill-text, var(--ui-accent));
     box-shadow: inset 0 0 0 1px var(--studio-pill-border, transparent);
-    font-size: 10.5px;
+    font-size: 11px;
     font-weight: 650;
     font-variant-numeric: tabular-nums;
   }
@@ -423,12 +423,12 @@
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    padding: 3.5px 9px;
+    padding: 3.5px 9.5px;
     border-radius: 9999px;
     border: 1px solid var(--ui-border);
     background: var(--ui-surface);
     box-shadow: var(--bm-highlight-top), 0 1px 2px rgba(15, 23, 42, 0.03);
-    font-size: 11px;
+    font-size: 11.5px;
     line-height: 1.3;
     color: var(--ui-text);
   }
@@ -443,10 +443,10 @@
   .bm-ats-checklist-item[data-status="warn"] .bm-ats-check-icon { color: var(--ui-warning); }
   .bm-ats-check-icon { flex-shrink: 0; }
   .bm-ats-check-label { font-weight: 560; }
-  .bm-ats-check-count { color: var(--ui-text-secondary); font-size: 10.5px; font-variant-numeric: tabular-nums; }
+  .bm-ats-check-count { color: var(--ui-text-secondary); font-size: 11px; font-variant-numeric: tabular-nums; }
 
   .design-toggle-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 14px; }
-  .design-toggle { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 0; font-size: 11.5px; color: var(--ui-text-secondary); cursor: pointer; position: relative; border-bottom: 1px solid var(--ui-border); }
+  .design-toggle { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 0; font-size: 12px; color: var(--ui-text-secondary); cursor: pointer; position: relative; border-bottom: 1px solid var(--ui-border); }
   .design-toggle input { position: absolute; right: 0; width: 30px; height: 18px; opacity: 0; margin: 0; cursor: pointer; }
   .design-switch {
     display: block;
@@ -474,7 +474,7 @@
   .design-toggle input:focus-visible + .design-switch { outline: 2px solid var(--ui-focus); outline-offset: 3px; }
   .design-toggle.is-disabled { opacity: .45; cursor: default; }
 
-  .design-color-row, .design-font-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; font-size: 11.5px; color: var(--ui-text-secondary); }
+  .design-color-row, .design-font-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; font-size: 12px; color: var(--ui-text-secondary); }
   .design-swatches { display: flex; align-items: center; gap: 7px; }
   .design-swatches button {
     width: 24px;
@@ -502,7 +502,7 @@
     border: 1px solid var(--ui-border);
     border-radius: 8px;
     padding: 6px 10px;
-    font-size: 11.5px;
+    font-size: 12px;
     background: var(--ui-input);
     color: var(--ui-text);
     outline: none;
@@ -515,8 +515,8 @@
     box-shadow: 0 0 0 3px color-mix(in srgb, var(--ui-focus) 14%, transparent);
   }
   .design-sliders { display: grid; grid-template-columns: 1fr 1fr; gap: 15px 20px; }
-  .design-slider>span { display: flex; justify-content: space-between; align-items: baseline; font-size: 11.5px; color: var(--ui-text-secondary); margin-bottom: 8px; }
-  .design-slider output { font-size: 10.5px; font-weight: 600; color: var(--ui-text); font-variant-numeric: tabular-nums; }
+  .design-slider>span { display: flex; justify-content: space-between; align-items: baseline; font-size: 12px; color: var(--ui-text-secondary); margin-bottom: 8px; }
+  .design-slider output { font-size: 11.5px; font-weight: 600; color: var(--ui-text); font-variant-numeric: tabular-nums; }
   .design-slider input[type="range"] {
     -webkit-appearance: none;
     appearance: none;
@@ -583,15 +583,15 @@
   }
   .design-fact-list { margin-top: 12px; }
   .design-experience-select { padding: 10px 0; border-top: 1px solid var(--ui-border); }
-  .design-experience-select summary { display: flex; align-items: center; gap: 9px; cursor: pointer; font-size: 11.5px; color: var(--ui-text); list-style: none; }
+  .design-experience-select summary { display: flex; align-items: center; gap: 9px; cursor: pointer; font-size: 12.5px; color: var(--ui-text); list-style: none; }
   .design-experience-select summary::-webkit-details-marker { display: none; }
   .design-experience-select summary>span:not(.design-claim-count) { flex: 1; line-height: 1.5; font-weight: 600; }
-  .design-experience-select summary small { display: block; font-size: 10.5px; color: var(--ui-text-muted); font-weight: 400; margin-top: 2px; }
-  .design-claim-count { font-size: 10.5px; color: var(--ui-text-muted); font-variant-numeric: tabular-nums; }
+  .design-experience-select summary small { display: block; font-size: 11.5px; color: var(--ui-text-muted); font-weight: 400; margin-top: 2px; }
+  .design-claim-count { font-size: 11.5px; color: var(--ui-text-muted); font-variant-numeric: tabular-nums; }
   .design-claim-select-list { padding: 8px 0 0 23px; }
-  .design-claim-select-list label { display: flex; align-items: flex-start; gap: 8px; padding: 6px 0; font-size: 11.5px; line-height: 1.65; color: var(--ui-text-secondary); }
-  .design-claim-select-list small { display: block; color: var(--ui-warning); font-size: 10px; }
-  .design-empty { color: var(--ui-text-muted); font-size: 11.5px; line-height: 1.7; margin: 9px 0; }
+  .design-claim-select-list label { display: flex; align-items: flex-start; gap: 8px; padding: 6px 0; font-size: 12px; line-height: 1.65; color: var(--ui-text-secondary); }
+  .design-claim-select-list small { display: block; color: var(--ui-warning); font-size: 11px; }
+  .design-empty { color: var(--ui-text-muted); font-size: 12px; line-height: 1.7; margin: 9px 0; }
 
   /* ── Protected Editor-Follow Preview Highlight (writing-annotations.test.ts) ── */
   .resume-preview-canvas [data-preview-followed="true"] {

@@ -4,6 +4,7 @@ import {
 } from "@better-me/opportunities";
 import type { StudioNode } from "./autopilot-nodes";
 import type { JobPipelineItem } from "./CyberJobCard3D";
+import { hasDisclosedSalary, isSavedApplicationStage, stageLabel } from "./autopilot-pipeline-mappers";
 import {
   selectNodeKernelTasks,
   type AutopilotKernelTelemetry,
@@ -54,9 +55,76 @@ export interface JdGuardScanResult {
 }
 
 const ZERO_WIDTH_RE = /[\u200B-\u200F\u202A-\u202E\u2060-\u2064\uFEFF]/g;
-const HTML_COMMENT_OR_BLOCK_RE = /<!--[\s\S]*?-->|<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi;
+const HTML_COMMENT_OR_BLOCK_RE = /<!--[\s\S]*?-->|<(script|style|noscript|template)\b[^>]*>[\s\S]*?<\/\1>/gi;
 const INVISIBLE_STYLE_RE =
-  /display\s*:\s*none|visibility\s*:\s*hidden|opacity\s*:\s*0(?![.\d])|font-size\s*:\s*0(?:px|em|rem|pt|%)?\b/gi;
+  /display\s*:\s*none|visibility\s*:\s*hidden|opacity\s*:\s*0(?![.\d])|font-size\s*:\s*0(?:px|em|rem|pt|%)?\b/i;
+const HIDDEN_ATTR_RE = /\bhidden(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?(?=\s|\/|>|$)/i;
+const VOID_HTML_TAGS = new Set([
+  "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr",
+]);
+const KNOWN_HTML_TAG_RE =
+  /<\/?(?:a|abbr|address|article|aside|audio|b|bdi|bdo|blockquote|body|br|button|canvas|caption|cite|code|col|colgroup|data|dd|del|details|dfn|dialog|div|dl|dt|em|fieldset|figcaption|figure|footer|form|h[1-6]|head|header|hr|html|i|iframe|img|input|ins|kbd|label|legend|li|link|main|map|mark|menu|meta|meter|nav|noscript|object|ol|optgroup|option|output|p|picture|pre|progress|q|rp|rt|ruby|s|samp|script|section|select|small|source|span|strong|style|sub|summary|sup|svg|table|tbody|td|template|textarea|tfoot|th|thead|time|title|tr|track|u|ul|var|video|wbr)(?:\s[^<>]*)?\/?>/gi;
+
+function stripHiddenHtmlElements(input: string): { text: string; strippedSamples: string[] } {
+  const strippedSamples: string[] = [];
+  const openTagRe = /<([a-z][a-z0-9-]*)(\s[^<>]*?)?(\/?)>/gi;
+  let output = "";
+  let cursor = 0;
+
+  while (cursor < input.length) {
+    openTagRe.lastIndex = cursor;
+    const match = openTagRe.exec(input);
+    if (!match) {
+      output += input.slice(cursor);
+      break;
+    }
+
+    const tagStart = match.index;
+    const tagEnd = openTagRe.lastIndex;
+    const tagName = match[1]!.toLowerCase();
+    const attrs = match[2] ?? "";
+    const selfClosing = match[3] === "/" || VOID_HTML_TAGS.has(tagName);
+    const isHidden = INVISIBLE_STYLE_RE.test(attrs) || HIDDEN_ATTR_RE.test(attrs);
+
+    if (!isHidden) {
+      output += input.slice(cursor, tagEnd);
+      cursor = tagEnd;
+      continue;
+    }
+
+    output += input.slice(cursor, tagStart) + " ";
+    strippedSamples.push(match[0]);
+
+    if (selfClosing) {
+      cursor = tagEnd;
+      continue;
+    }
+
+    // Walk matching nested <tagName> / </tagName> linearly to drop the hidden element's entire inner text.
+    const sameTagRe = new RegExp(`<(\\/)?${tagName}(?=[\\s/>])([^<>]*)>`, "gi");
+    sameTagRe.lastIndex = tagEnd;
+    let depth = 1;
+    let endCursor = input.length;
+    let nested: RegExpExecArray | null;
+    while ((nested = sameTagRe.exec(input)) !== null) {
+      const isClosing = Boolean(nested[1]);
+      const nestedAttrs = nested[2] ?? "";
+      const isNestedSelfClosing = /\/\s*$/.test(nestedAttrs);
+      if (isClosing) {
+        depth -= 1;
+        if (depth === 0) {
+          endCursor = sameTagRe.lastIndex;
+          break;
+        }
+      } else if (!isNestedSelfClosing) {
+        depth += 1;
+      }
+    }
+    cursor = endCursor;
+  }
+
+  return { text: output, strippedSamples };
+}
 const PROMPT_INJECTION_PATTERNS: ReadonlyArray<{ re: RegExp; nameZh: string; nameEn: string }> = [
   {
     re: /ignore\s+(?:all\s+)?(?:previous|prior|above)\s+(?:instructions?|prompts?|rules?)/gi,
@@ -113,25 +181,27 @@ export function scanAndSanitizeJdText(rawText: string): JdGuardScanResult {
     });
   }
 
-  const blockMatches = rawText.match(HTML_COMMENT_OR_BLOCK_RE) ?? [];
-  const styleMatches = rawText.match(INVISIBLE_STYLE_RE) ?? [];
-  const hiddenMarkupCount = blockMatches.length + styleMatches.length;
+  const withoutZeroWidth = rawText.replace(ZERO_WIDTH_RE, "");
+  const blockMatches = withoutZeroWidth.match(HTML_COMMENT_OR_BLOCK_RE) ?? [];
+  const afterBlocks = withoutZeroWidth.replace(HTML_COMMENT_OR_BLOCK_RE, " ");
+  const hiddenElResult = stripHiddenHtmlElements(afterBlocks);
+  const inlineInvisibleMatches = hiddenElResult.text.match(new RegExp(INVISIBLE_STYLE_RE.source, "gi")) ?? [];
+  const hiddenSamples = [...blockMatches, ...hiddenElResult.strippedSamples, ...inlineInvisibleMatches];
+  const hiddenMarkupCount = hiddenSamples.length;
   if (hiddenMarkupCount > 0) {
     findings.push({
       kind: "hidden-markup",
       labelZh: `检出并剥离 ${hiddenMarkupCount} 处隐藏 HTML 注释/脚本/0字号样式层`,
       labelEn: `Stripped ${hiddenMarkupCount} hidden HTML comment/script/invisible style block(s)`,
-      detail: [...blockMatches.slice(0, 1), ...styleMatches.slice(0, 2)]
+      detail: hiddenSamples
+        .slice(0, 3)
         .map((s) => s.slice(0, 48).replace(/\s+/g, " "))
         .join(" | "),
     });
   }
 
   let injectionCount = 0;
-  let cleaned = rawText
-    .replace(ZERO_WIDTH_RE, "")
-    .replace(HTML_COMMENT_OR_BLOCK_RE, " ")
-    .replace(/<[^>]+>/g, " ");
+  let cleaned = hiddenElResult.text.replace(KNOWN_HTML_TAG_RE, " ");
 
   for (const item of PROMPT_INJECTION_PATTERNS) {
     const hits = cleaned.match(item.re);
@@ -338,7 +408,7 @@ export function computeNodeStageStatus(
           ? "ready"
           : "idle";
     case 16:
-      return job && (job.communicationsCount > 0 || job.stage3D !== "saved")
+      return job && (job.communicationsCount > 0 || !isSavedApplicationStage(job))
         ? "verified"
         : job
           ? "ready"
@@ -354,7 +424,7 @@ export function computeNodeStageStatus(
         ? "verified"
         : "ready";
     case 19:
-      return job && !/面议|Undisclosed/i.test(job.salary) ? "verified" : "ready";
+      return job && hasDisclosedSalary(job) ? "verified" : "ready";
     case 20:
       return ctx.installedMicroAppsCount > 0 ? "verified" : "ready";
     default:
@@ -439,8 +509,8 @@ export function formatNodeFlowSummary(
     case 16:
       return job
         ? t(
-            `阶段：${job.stage3D} · 快照 ${job.materialsCount} 份 · 沟通记录 ${job.communicationsCount} 条`,
-            `Stage: ${job.stage3D} · ${job.materialsCount} snapshots · ${job.communicationsCount} comms`,
+            `阶段：${stageLabel(job.stage3D, t)} · 快照 ${job.materialsCount} 份 · 沟通记录 ${job.communicationsCount} 条`,
+            `Stage: ${stageLabel(job.stage3D, t)} · ${job.materialsCount} snapshots · ${job.communicationsCount} comms`,
           )
         : node.id === 14
           ? t("投递当下封存独立不可变 Markdown 简历快照，后续编辑主简历绝不污染存档", node.cmdDetail)

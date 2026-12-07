@@ -12,9 +12,29 @@ function isWrappedContinuationLine(prevText: string, nextText: string): boolean 
   if (!prev || !next) return false;
   if (/^(?:内容|个人职责|主要职责|工作职责|职责|业绩|主要业绩|项目业绩|成果|核心项目|项目名称|代码库|技术栈)\s*[：:]/.test(prev)) return false;
   if (/^(?:内容|个人职责|主要职责|工作职责|职责|业绩|主要业绩|项目业绩|成果|核心项目|项目名称|项目背景|项目简介|项目内容|代码库|技术栈)\s*[：:]/.test(next)) return false;
+  if (prev.includes("|") || /(?:19|20)\d{2}\s*[-–—~至到]\s*(?:(?:19|20)\d{2}(?:\s*[./年-]\s*\d{1,2})?|至今|现在|Present)\s*$/i.test(prev)) return false;
   if (next.includes("|") || /(?:19|20)\d{2}\s*[-–—~至到.]/.test(next)) return false;
   if (/[。！？；.!?;:：]$/.test(prev)) return false;
   return next.length <= 28;
+}
+
+function mergeEnglishContinuation(prevEn?: string, nextEn?: string): string | undefined {
+  const left = prevEn?.trim() ?? "";
+  const right = nextEn?.trim() ?? "";
+  if (left && right) {
+    return left.endsWith("-") ? `${left.slice(0, -1)}${right}` : `${left} ${right}`;
+  }
+  return left || right || undefined;
+}
+
+function shouldMergeWrappedClaims(prev: FactClaim, next: FactClaim): boolean {
+  if (prev.text.zh.trim() && next.text.zh.trim()) {
+    return isWrappedContinuationLine(prev.text.zh, next.text.zh);
+  }
+  if (!prev.text.zh.trim() && !next.text.zh.trim() && prev.text.en?.trim() && next.text.en?.trim()) {
+    return isWrappedContinuationLine(prev.text.en, next.text.en);
+  }
+  return false;
 }
 
 function mergeBrokenClaimsInExperiences(experiences: Experience[]): { experiences: Experience[]; mergedCount: number } {
@@ -23,13 +43,17 @@ function mergeBrokenClaimsInExperiences(experiences: Experience[]): { experience
     const mergedClaims: FactClaim[] = [];
     for (const claim of exp.claims) {
       const prev = mergedClaims[mergedClaims.length - 1];
-      if (prev && isWrappedContinuationLine(prev.text.zh, claim.text.zh)) {
+      if (prev && shouldMergeWrappedClaims(prev, claim)) {
+        const mergedEn = mergeEnglishContinuation(prev.text.en, claim.text.en);
         mergedClaims[mergedClaims.length - 1] = {
           ...prev,
           text: {
             ...prev.text,
             zh: `${prev.text.zh.trim()}${claim.text.zh.trim()}`,
+            ...(mergedEn !== undefined ? { en: mergedEn } : {}),
           },
+          tags: Array.from(new Set([...prev.tags, ...claim.tags])),
+          ...(prev.ownership || claim.ownership ? { ownership: prev.ownership ?? claim.ownership } : {}),
           metric: prev.metric ?? claim.metric,
         };
         mergedCount++;
@@ -64,9 +88,12 @@ export function supplementFactBaseFromImportSource(factBase: FactBase): FactBase
 
   let nextEducationProfile = factBase.profile.education;
   const addedExperiences: Experience[] = [];
+  const retainedUnparsedLines: string[] = [];
   let currentProject: Experience | null = null;
   const fallbackProjectStart =
-    wrapFixedExperiences.find((exp) => exp.type === "opensource" || exp.type === "other")?.start ?? "2024-01";
+    wrapFixedExperiences.find((exp) => exp.type === "opensource" || exp.type === "other")?.start ??
+    wrapFixedExperiences[0]?.start ??
+    new Date().toISOString().slice(0, 7);
 
   const flushProject = () => {
     if (currentProject) {
@@ -76,7 +103,7 @@ export function supplementFactBaseFromImportSource(factBase: FactBase): FactBase
   };
 
   for (const line of mergedLines) {
-    // Check Education line: e.g. "江苏电子信息职业学院 大专 电子信息工程技术 2020-2023"
+    // Check structured education line: e.g. "示例理工大学 本科 软件工程 2018-2022"
     const eduMatch = line.match(
       /^(\S+(?:大学|学院|学校|University|College))\s+(?:(本科|硕士|博士|大专|专科|学士|Master|Bachelor|PhD)\s+)?(\S+)?\s*((?:19|20)\d{2})\s*[-–—~至到]\s*((?:19|20)\d{2}|至今|现在|Present)$/i
     );
@@ -108,15 +135,16 @@ export function supplementFactBaseFromImportSource(factBase: FactBase): FactBase
       continue;
     }
 
-    // Skip personal profile metadata lines (e.g., "男 | 年龄：24岁", "电话：... | 邮箱：...")
+    // Preserve contact/demographic or unclassified lines in `unparsedLines` if not under an explicit project header
     if (
       /^(?:男|女|性别|年龄|出生|籍贯|民族|政治面貌|婚姻状况|现居|期望城市|电话|手机|邮箱|微信|GitHub|LinkedIn)\b/i.test(line) ||
       /(?:年龄\s*[：:]\s*\d+|性别\s*[：:]|岁\s*$)/.test(line)
     ) {
+      retainedUnparsedLines.push(line);
       continue;
     }
 
-    // Check Project header with pipe: e.g. "面向工业现场的开源 AI Agent 工作台 | 个人项目 | 2026 - 至今" or "AI Decision Intelligence Platform（InvestBrain） | 个人项目"
+    // Check explicit project header with pipe: e.g. "分布式任务编排引擎 | 开源项目 | 2024 - 至今"
     if (line.includes("|")) {
       const parts = line.split("|").map((item) => item.trim()).filter(Boolean);
       if (parts.length >= 2) {
@@ -147,18 +175,10 @@ export function supplementFactBaseFromImportSource(factBase: FactBase): FactBase
       }
     }
 
-    // Otherwise, attach to currentProject (or create one if none)
+    // Without an explicit structured project header, keep the line in `unparsedLines` for manual review instead of fabricating a project!
     if (!currentProject) {
-      currentProject = {
-        id: crypto.randomUUID(),
-        type: "opensource",
-        org: { zh: "补充项目经历" },
-        title: { zh: "个人项目" },
-        start: fallbackProjectStart,
-        end: null,
-        techStack: [],
-        claims: [],
-      };
+      retainedUnparsedLines.push(line);
+      continue;
     }
 
     const activeProject = currentProject;
@@ -201,7 +221,7 @@ export function supplementFactBaseFromImportSource(factBase: FactBase): FactBase
     experiences: [...filteredExisting, ...addedExperiences],
     importSource: {
       ...source,
-      unparsedLines: [],
+      unparsedLines: retainedUnparsedLines,
     },
   };
 }

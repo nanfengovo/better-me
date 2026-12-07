@@ -39,6 +39,8 @@ interface PopoverGeometry {
 }
 
 const GROUP_ORDER: ModelGroupId[] = ["recommended", "usable", "caution", "unavailable"];
+const isDomNode = (v: unknown): v is Node =>
+  typeof Node !== "undefined" ? v instanceof Node : Boolean(v && typeof (v as Node).nodeType === "number");
 
 export function AiModelSelect({
   id,
@@ -206,7 +208,7 @@ export function AiModelSelect({
   useLayoutEffect(() => {
     if (!open || typeof window === "undefined") return;
     const updatePosition = (event?: Event) => {
-      if (event?.target instanceof Node && popoverRef.current?.contains(event.target)) return;
+      if (isDomNode(event?.target) && popoverRef.current?.contains(event.target)) return;
       const trigger = triggerRef.current;
       if (!trigger) return;
       const rect = trigger.getBoundingClientRect();
@@ -251,7 +253,7 @@ export function AiModelSelect({
   useEffect(() => {
     if (!open) return;
     const onPointerDown = (event: PointerEvent) => {
-      const target = event.target as Node | null;
+      const target = isDomNode(event.target) ? event.target : null;
       if (!target) return;
       if (rootRef.current?.contains(target) || popoverRef.current?.contains(target)) return;
       setOpen(false);

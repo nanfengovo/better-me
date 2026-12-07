@@ -1,6 +1,6 @@
 /** @jsxRuntime automatic */
 import { memo, useMemo, type CSSProperties } from "react";
-import { getResumeLayout, getResumeThemeCssVariables, resolveResumeTheme, getResumeSectionOrder, type ProjectedResume, type ResumeSectionId, type TextStyleRange } from "@better-me/core";
+import { getResumeLayout, getResumeThemeCssVariables, resolveResumeTheme, getResumeSectionOrder, type ProjectedResume, type ResumeSectionId, type TextStyleRange, hasTerminalPunctuation } from "@better-me/core";
 import { RichResumeText } from "./RichResumeText";
 
 import { getResumeTemplate, type ResumeTemplateId } from "./template-catalog";
@@ -182,6 +182,9 @@ const ResumeHeaderBlock = memo(
     styleRangesEqual(prev.headlineRanges, next.headlineRanges),
 );
 
+// Re-exported for existing imports; the rule lives in @better-me/core.
+export { hasTerminalPunctuation };
+
 const ProfileSummary = memo(
   function ProfileSummary({
     targetRoles,
@@ -197,8 +200,8 @@ const ProfileSummary = memo(
     const isEnglish = locale === "en";
     if (!targetRoles.length && !traits.length) return null;
     return <div className="resume-summary" data-section="summary" {...previewAnchor("section:summary", decorative)}>
-      {targetRoles.length > 0 && <section className="resume-section resume-summary-section" {...previewAnchor("profile:targetRoles", decorative)}><h2>{isEnglish ? "Target Roles" : "目标方向"}</h2><ul className="resume-keywords">{targetRoles.map((role, index) => <li key={index}>{role}</li>)}</ul></section>}
-      {traits.length > 0 && <section className="resume-section resume-summary-section" {...previewAnchor("profile:traits", decorative)}><h2>{isEnglish ? "Key Competencies" : "核心优势与专长"}</h2><ul className="resume-keywords">{traits.map((trait, index) => <li key={index}>{trait}</li>)}</ul></section>}
+      {targetRoles.length > 0 && <section className="resume-section resume-summary-section" {...previewAnchor("profile:targetRoles", decorative)}><h2>{isEnglish ? "Target Roles" : "目标方向"}</h2><ul className="resume-keywords">{targetRoles.map((role, index) => <li key={index} data-after-sentence={index > 0 && hasTerminalPunctuation(targetRoles[index - 1]!) ? "true" : undefined} data-sentence-end={hasTerminalPunctuation(role) ? "true" : undefined}>{role}</li>)}</ul></section>}
+      {traits.length > 0 && <section className="resume-section resume-summary-section" {...previewAnchor("profile:traits", decorative)}><h2>{isEnglish ? "Key Competencies" : "核心优势与专长"}</h2><ul className="resume-keywords">{traits.map((trait, index) => <li key={index} data-after-sentence={index > 0 && hasTerminalPunctuation(traits[index - 1]!) ? "true" : undefined} data-sentence-end={hasTerminalPunctuation(trait) ? "true" : undefined}>{trait}</li>)}</ul></section>}
     </div>;
   },
   (prev, next) =>

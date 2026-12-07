@@ -63,8 +63,14 @@ export function isChinaMncPackEntry(entry: SourceCatalogEntry): boolean {
 /** Compare source endpoints, not labels; an existing configuration is never overwritten by a preset. */
 export function sourceCatalogIdentity(source: SourceDefinition): string {
   if (!source.entryUrl) return JSON.stringify([source.adapterId, source.sourceId]);
-  const url = new URL(source.entryUrl); url.hash = ""; url.searchParams.sort();
-  return JSON.stringify([source.adapterId, source.adapterVersion, url.href]);
+  try {
+    const url = new URL(source.entryUrl);
+    url.hash = "";
+    url.searchParams.sort();
+    return JSON.stringify([source.adapterId, source.adapterVersion, url.href]);
+  } catch {
+    return JSON.stringify([source.adapterId, source.adapterVersion, source.entryUrl]);
+  }
 }
 
 export function availableCatalogEntries(entries: readonly SourceCatalogEntry[], installed: readonly SourceDefinition[], filter = ""): SourceCatalogEntry[] {

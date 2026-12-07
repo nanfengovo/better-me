@@ -10,6 +10,7 @@ import {
   parseResumeHeuristicallyWithDiagnostics,
 } from "@better-me/core";
 import { parseResumeImportJson } from "../lib/resume-import-json";
+import { readRuntimeConnection } from "../lib/runtime-connection";
 import { createCropTaskRunner } from "../lib/resume-image";
 import {
   extractTextFromFile,
@@ -376,7 +377,19 @@ export function ResumeImportModal({
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
-  const canUseAi = llmConfig.provider !== "gemini" || Boolean(llmConfig.apiKey.trim());
+  const hasApiKey = Boolean(llmConfig.apiKey?.trim());
+  const isLoopbackOrLocalRuntime = (() => {
+    try {
+      const parsed = new URL(llmConfig.baseUrl.trim());
+      const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+      if (host === "127.0.0.1" || host === "localhost" || host === "::1") return true;
+      const runtime = readRuntimeConnection();
+      return Boolean(runtime && parsed.origin === runtime.origin);
+    } catch {
+      return false;
+    }
+  })();
+  const canUseAi = hasApiKey || isLoopbackOrLocalRuntime;
 
   return (
     <dialog ref={dialogRef} tabIndex={-1} data-compact={!extracted ? "true" : undefined} onKeyDown={trapDialogTab} aria-labelledby="resume-import-title" onCancel={event => { event.preventDefault(); if (!isImporting) onClose(); }} className="resume-import-dialog">

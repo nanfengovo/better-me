@@ -1,7 +1,16 @@
-/* Independent Creative Commons style units. Each block remains under its
-   original ShareAlike license; this does not relicense the application.
-   Exact attribution, source, modifications and full licenses are distributed
-   at repository-root templates/licenses/{pandoc-resume,mcc108}/. */
+/* ============================================================================
+   SPDX-License-Identifier: CC-BY-SA-3.0 OR CC-BY-SA-4.0
+   Standalone Creative Commons ShareAlike Stylesheet Family
+   - Blocks in this file remain licensed under CC BY-SA 3.0 / CC BY-SA 4.0 and
+     are isolated from BetterMe's Apache-2.0 application code; loading this
+     stylesheet does not relicense the host application.
+   - Upstream sources:
+     1) mszep/pandoc_resume (styles/chmduquesne.css) — CC BY-SA 3.0
+     2) CONGMIN / mcc108/resume — CC BY-SA 4.0
+   - Full license texts, pinned revisions, and change logs:
+     templates/licenses/pandoc-resume/{LICENSE,NOTICE.md}
+     templates/licenses/mcc108/{LICENSE,NOTICE.md}
+   ============================================================================ */
 
 /* CC-BY-SA-3.0: Christophe-Marie Duquesne, 2013 <chmd@chmd.fr>.
    Adapted from mszep/pandoc_resume/styles/chmduquesne.css at

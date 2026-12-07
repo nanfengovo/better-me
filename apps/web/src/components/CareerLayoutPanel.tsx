@@ -209,7 +209,7 @@ function LayoutSession(props: CareerLayoutPanelProps) {
     if (!isCurrent() || adoptionAttempted) { setError("当前来源已失效，请重新授权后下载对应版本。"); return; }
     try {
       const url = URL.createObjectURL(new Blob([new Uint8Array(artifact.bytes)], { type: format === "pdf" ? "application/pdf" : "application/vnd.openxmlformats-officedocument.wordprocessingml.document" }));
-      const link = document.createElement("a"); link.href = url; link.download = artifact.filename; link.click(); setTimeout(() => URL.revokeObjectURL(url), 0);
+      const link = document.createElement("a"); link.href = url; link.download = artifact.filename; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch { setError("浏览器未完成文件下载，请重新生成该格式后再试；没有将下载误记为保存回执。"); }
   }
   let previewProjection: ProjectedResume | undefined;

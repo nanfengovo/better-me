@@ -22,23 +22,23 @@
   }
   .preview-toolbar-main { justify-content: space-between; gap: 10px; }
   .preview-template-control { min-width: 0; gap: 6px; color: var(--ui-text-secondary); }
-  .preview-template-control label { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; font-weight: 550; letter-spacing: 0.01em; color: var(--ui-text-muted); white-space: nowrap; }
+  .preview-template-control label { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; font-weight: 550; letter-spacing: 0.01em; color: var(--ui-text-secondary); white-space: nowrap; }
   .preview-template-control label > svg { flex-shrink: 0; stroke-width: 1.65; }
   .preview-template-control select {
     min-width: 0; max-width: 210px; height: 28px; padding: 3px 24px 3px 8px;
     border: 0; border-radius: 9999px; background: transparent;
-    color: var(--ui-text); font-size: 12px; font-weight: 600; cursor: pointer;
+    color: var(--ui-text); font-size: 12.5px; font-weight: 600; cursor: pointer;
     text-overflow: ellipsis;
     transition: background-color 140ms cubic-bezier(.23,1,.32,1), color 140ms cubic-bezier(.23,1,.32,1);
   }
   .preview-template-control .rtp-trigger {
     height: 28px;
-    padding: 0 10px;
+    padding: 0 11px;
     border-radius: 9999px;
     border: 1px solid var(--ui-border);
     background: var(--ui-surface);
     box-shadow: var(--bm-highlight-top), 0 1px 2px rgba(15, 23, 42, 0.04);
-    font-size: 12px;
+    font-size: 12.5px;
     font-weight: 580;
     transition:
       background-color 140ms cubic-bezier(.23,1,.32,1),
@@ -57,8 +57,10 @@
   .preview-export-actions { gap: 6px; flex-shrink: 0; }
   .preview-help { position: static; }
   .preview-export { position: relative; }
-  .preview-icon-button {
-    display: grid; place-items: center; width: 28px; height: 28px;
+  .preview-icon-button,
+  .preview-toolbar .preview-export-actions .preview-icon-button,
+  .preview-toolbar .preview-export-actions .bm-btn[data-size="sm"].preview-icon-button {
+    display: grid; place-items: center; width: 28px; height: 28px; min-width: 28px; min-height: 28px;
     padding: 0; border: 1px solid transparent; border-radius: 9999px;
     color: var(--ui-text-secondary); background: transparent; cursor: pointer;
     transition:
@@ -91,6 +93,11 @@
   /* Primary Export CTA: sole high-emphasis capsule in Resume Studio */
   .preview-export-cta .bm-split[data-variant="primary"],
   .preview-export-split {
+    display: inline-flex;
+    align-items: stretch;
+    height: 28px;
+    overflow: hidden;
+    box-sizing: border-box;
     border-radius: var(--bm-radius-pill, 9999px);
     background: var(--bm-cta-gradient, linear-gradient(90deg, #137CEF 0%, #3D69E6 52%, #525BDD 100%));
     border: 1px solid var(--bm-cta-border, rgba(191, 219, 254, 0.45));
@@ -112,12 +119,17 @@
   }
   .preview-export-cta .bm-split[data-variant="primary"] .bm-split-primary,
   .preview-export-cta .bm-split[data-variant="primary"] .bm-split-toggle {
-    height: 28px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 100%;
+    min-height: 0;
     background: transparent;
     color: var(--ui-on-action, #ffffff);
     box-shadow: none;
     font-size: 12px;
     font-weight: 600;
+    line-height: 1;
     transition:
       background-color 140ms cubic-bezier(.23,1,.32,1),
       transform 120ms cubic-bezier(.23,1,.32,1);
@@ -163,18 +175,18 @@
     animation: preview-popover-out 140ms cubic-bezier(.23, 1, .32, 1) forwards;
   }
   .preview-export-menu { width: 272px; max-width: calc(100vw - 32px); }
-  .preview-menu-heading { padding: 6px 10px 7px; color: var(--ui-text-muted); font-size: 10px; letter-spacing: .06em; }
+  .preview-menu-heading { padding: 6px 10px 7px; color: var(--ui-text-muted); font-size: 11px; letter-spacing: .04em; }
   .preview-export-menu [role="menuitem"] {
     display: flex; align-items: center; gap: 11px; width: 100%; min-height: 48px;
     padding: 8px 10px; border: 0; border-radius: 10px; background: transparent;
-    color: var(--ui-text); text-align: left; font-size: 12px; cursor: pointer;
+    color: var(--ui-text); text-align: left; font-size: 12.5px; cursor: pointer;
     transition: background-color 140ms cubic-bezier(.23,1,.32,1), color 140ms cubic-bezier(.23,1,.32,1), transform 120ms cubic-bezier(.23,1,.32,1);
   }
   .preview-export-menu [role="menuitem"] > svg { flex-shrink: 0; color: var(--ui-text-secondary); stroke-width: 1.65; }
   .preview-export-menu [role="menuitem"] > span:not(.preview-format-extension) { flex: 1; min-width: 0; }
-  .preview-export-menu [role="menuitem"] small { display: block; margin-top: 2px; color: var(--ui-text-muted); font-size: 10.5px; line-height: 1.45; }
+  .preview-export-menu [role="menuitem"] small { display: block; margin-top: 2px; color: var(--ui-text-muted); font-size: 11.5px; line-height: 1.45; }
   .preview-export-menu [role="menuitem"]:focus-visible { outline: none; background: var(--ui-hover); color: var(--ui-accent); box-shadow: inset 0 0 0 2px var(--ui-focus); }
-  .preview-format-extension { font-size: 10px; font-family: var(--bm-font-mono, ui-monospace, monospace); color: var(--ui-text-muted); font-variant-numeric: tabular-nums; }
+  .preview-format-extension { font-size: 11px; font-family: var(--bm-font-mono, ui-monospace, monospace); color: var(--ui-text-muted); font-variant-numeric: tabular-nums; }
   .preview-menu-divider { height: 1px; margin: 5px 8px; background: var(--ui-border); }
   .preview-help-panel { right: 14px; width: 290px; max-width: calc(100% - 28px); padding: 16px; font-size: 12px; line-height: 1.7; }
   .preview-help-panel strong { display: block; margin-bottom: 4px; color: var(--ui-text); font-size: 13px; }
@@ -182,7 +194,7 @@
   .preview-help-panel p:last-child { margin-top: 10px; padding-top: 9px; border-top: 1px solid var(--ui-border); font-size: 11px; }
 
   .preview-toolbar-secondary { flex-wrap: wrap; gap: 6px 10px; margin-top: 8px; }
-  .preview-paper-spec { gap: 6px; margin-right: auto; font-size: 10.5px; color: var(--ui-text-muted); white-space: nowrap; }
+  .preview-paper-spec { gap: 6px; margin-right: auto; font-size: 11.5px; color: var(--ui-text-muted); white-space: nowrap; }
   .preview-live-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--bm-emerald-vivid, #38BB93); box-shadow: 0 0 8px rgba(56, 187, 147, 0.45); }
   .preview-spec-divider { height: 10px; width: 1px; margin: 0 2px; background: var(--ui-border-strong); }
   .preview-zoom-control {
@@ -203,7 +215,7 @@
     display: inline-flex; align-items: center; justify-content: center; gap: 4px;
     min-width: 22px; height: 22px; padding: 0 6px; border: 1px solid transparent;
     border-radius: 9999px; background: transparent; color: var(--ui-text-secondary);
-    font-size: 10.5px; cursor: pointer; white-space: nowrap;
+    font-size: 11.5px; cursor: pointer; white-space: nowrap;
     font-variant-numeric: tabular-nums;
     transition:
       background-color 140ms cubic-bezier(.23,1,.32,1),
@@ -230,7 +242,7 @@
     padding: 0 2px;
     text-align: center;
     color: var(--ui-text);
-    font-size: 11px;
+    font-size: 11.5px;
     font-weight: 620;
     letter-spacing: -0.01em;
     font-variant-numeric: tabular-nums;
@@ -288,32 +300,32 @@
   .preview-export-notes summary { cursor: pointer; }
   .preview-export-notes ul { margin: 6px 0 0; padding-left: 18px; }
 
-  /* Standalone & desktop slim 26px preview-bottom status bar */
+  /* Standalone & desktop slim 32px preview-bottom status bar */
   .studio-app .resume-preview .preview-bottom {
     display: flex;
     align-items: center;
     justify-content: space-between;
     flex: 0 0 auto;
     min-width: 0;
-    min-height: 26px;
+    min-height: 32px;
     gap: 8px;
-    padding: 3px 12px;
+    padding: 4px 12px;
     border-top: 1px solid var(--ui-border);
     background: color-mix(in srgb, var(--ui-surface) 90%, transparent);
     -webkit-backdrop-filter: blur(20px) saturate(1.4);
     backdrop-filter: blur(20px) saturate(1.4);
-    font-size: 10px;
-    color: var(--ui-text-muted);
+    font-size: 11.5px;
+    color: var(--ui-text-secondary);
   }
   .studio-app .resume-preview .preview-bottom .bm-segmented {
     --seg-pad: 2px;
     padding: 2px;
-    height: 24px;
+    height: 26px;
   }
   .studio-app .resume-preview .preview-bottom .bm-segmented-item {
-    height: 20px;
-    padding: 0 8px;
-    font-size: 10.5px;
+    height: 22px;
+    padding: 0 9px;
+    font-size: 11.5px;
   }
   .studio-app .resume-preview .resume-sheet {
     box-shadow: 0 2px 6px rgba(15, 23, 42, 0.06), 0 20px 48px -12px rgba(15, 23, 42, 0.16);
@@ -406,6 +418,9 @@
     }
     .os-desktop .studio-app .resume-preview .preview-bottom,
     html .os-desktop[data-studio="true"] .resume-preview .preview-bottom {
+      padding-right: 92px;
+    }
+    html .agent-layout.is-agent-open .os-desktop[data-studio="true"] .resume-preview .preview-bottom {
       padding-right: 12px;
     }
   }

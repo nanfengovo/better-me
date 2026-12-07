@@ -65,9 +65,33 @@ const SYNTHETIC_RECIPES: ReadonlyArray<{
 const identities=new WeakMap<AbortSignal,number>(); let sequence=0;
 function identitySnapshot(){const l=captureIdentityLease();return l.signal.aborted||!l.ownerId?null:l.signal;}
 function subscribeIdentity(notify:()=>void){
-  const {signal}=captureIdentityLease();let live=true;
-  const change=()=>{notify();queueMicrotask(()=>{if(live)notify();});};signal.addEventListener("abort",change);
-  return ()=>{live=false;signal.removeEventListener("abort",change);};
+  let live=true;
+  let currentSignal:AbortSignal|null=null;
+  const bindCurrentLease=()=>{
+    if(!live)return;
+    const nextSignal=captureIdentityLease().signal;
+    if(nextSignal===currentSignal)return;
+    if(currentSignal)currentSignal.removeEventListener("abort",onAbort);
+    currentSignal=nextSignal;
+    if(!currentSignal.aborted)currentSignal.addEventListener("abort",onAbort,{once:true});
+  };
+  const onAbort=()=>{
+    if(!live)return;
+    notify();
+    queueMicrotask(()=>{
+      if(!live)return;
+      bindCurrentLease();
+      notify();
+    });
+  };
+  bindCurrentLease();
+  return ()=>{
+    live=false;
+    if(currentSignal){
+      currentSignal.removeEventListener("abort",onAbort);
+      currentSignal=null;
+    }
+  };
 }
 export function SandboxCodingLab({client=sandboxCodingClient}:{client?:SandboxCodingClient}){
   const {t}=useUiPreferences();

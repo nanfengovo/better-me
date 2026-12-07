@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { Square, Volume2, VolumeX } from "lucide-react";
+import { Loader2, RotateCcw, Square, Volume2, VolumeX, X } from "lucide-react";
 import type { ChatMessage } from "../services/agent-client";
 import { canReadReply, LocalSpeech, type SpeechIssue } from "../lib/local-speech";
 import { useUiPreferences } from "../lib/ui-preferences";
@@ -21,6 +21,7 @@ export function useAgentSpeech(scope: string, active: boolean) {
   const state = useSyncExternalStore(speech.subscribe, speech.snapshot, speech.snapshot);
   useEffect(() => {
     if (!active) { speech.stop(scope); return; }
+    speech.warmVoices();
     const stop = () => speech.stop(scope);
     const visibility = () => { if (document.visibilityState === "hidden") stop(); };
     window.addEventListener("pagehide", stop);
@@ -31,11 +32,12 @@ export function useAgentSpeech(scope: string, active: boolean) {
     if (active && document.visibilityState !== "hidden") speech.read(scope, message);
   }, [active, scope, speech]);
   const stop = useCallback(() => speech.stop(scope), [scope, speech]);
+  const dismissIssue = useCallback(() => speech.dismissIssue(scope), [scope, speech]);
   return { state, read,
     readText: (id: string, text: string, authorize?: () => Promise<boolean>) => {
       if (active && document.visibilityState !== "hidden") speech.readText(scope, id, text, authorize);
     },
-    stop, scope };
+    stop, dismissIssue, scope };
 }
 
 /** Opt-in per-session auto-read toggle; never persisted and never replays restored history. */
@@ -94,10 +96,11 @@ export function useSessionAutoSpeech(
   return { enabled, toggle };
 }
 
-export function AgentAutoSpeechToggle({ enabled, onToggle, className = "" }: {
+export function AgentAutoSpeechToggle({ enabled, onToggle, className = "", compact = false }: {
   enabled: boolean;
   onToggle: () => void;
   className?: string;
+  compact?: boolean;
 }) {
   const { t } = useUiPreferences();
   const label = enabled
@@ -107,7 +110,7 @@ export function AgentAutoSpeechToggle({ enabled, onToggle, className = "" }: {
     <button
       type="button"
       data-testid="agent-auto-speech-toggle"
-      className={`agent-auto-speech-toggle ${enabled ? "is-enabled" : ""} ${className}`.trim()}
+      className={`agent-auto-speech-toggle ${enabled ? "is-enabled" : ""} ${compact ? "is-compact" : ""} ${className}`.trim()}
       aria-label={label}
       aria-pressed={enabled}
       title={t(
@@ -116,8 +119,8 @@ export function AgentAutoSpeechToggle({ enabled, onToggle, className = "" }: {
       )}
       onClick={onToggle}
     >
-      {enabled ? <Volume2 size={11} aria-hidden="true" /> : <VolumeX size={11} aria-hidden="true" />}
-      <span>{enabled ? t("自动朗读: 开", "Auto-read: On") : t("自动朗读", "Auto-read")}</span>
+      {enabled ? <Volume2 size={compact ? 13 : 11} aria-hidden="true" /> : <VolumeX size={compact ? 13 : 11} aria-hidden="true" />}
+      {!compact && <span>{enabled ? t("自动朗读: 开", "Auto-read: On") : t("自动朗读", "Auto-read")}</span>}
     </button>
   );
 }
@@ -133,15 +136,61 @@ export function AgentSpeechControl({ message, speech }: { message: ChatMessage; 
   const { t } = useUiPreferences();
   if (!canReadReply(message)) return null;
   const selected = speech.state.key === `${speech.scope}\0${message.id}`;
-  const playing = selected && speech.state.phase !== "idle";
+  const starting = selected && speech.state.phase === "starting";
+  const speaking = selected && speech.state.phase === "speaking";
+  const playing = starting || speaking;
   const label = playing ? t("停止朗读", "Stop reading") : t("本机朗读", "Read aloud locally");
+  const visibleLabel = starting ? t("准备朗读…", "Starting…") : label;
   const issue = selected && speech.state.issue;
-  return <span className="agent-speech-control">
-    <button type="button" className="agent-speech-button" aria-label={label} aria-pressed={playing}
-      title={playing ? label : t("只用本机音色朗读这条回复，不发送到云端", "Read this reply using local voices only; nothing is sent to the cloud")}
-      onClick={() => speech.read(message)}>
-      {playing ? <Square size={12} aria-hidden="true" /> : <Volume2 size={13} aria-hidden="true" />}<span>{label}</span>
-    </button>
-    {issue && <span className="agent-speech-issue" role="status">{t(...issues[issue])}</span>}
-  </span>;
+  return (
+    <>
+      <span className="agent-speech-control">
+        <button
+          type="button"
+          className={`agent-speech-button ${speaking ? "is-speaking" : starting ? "is-starting" : ""}`.trim()}
+          aria-label={label}
+          aria-pressed={playing}
+          title={playing ? label : t("只用本机音色朗读这条回复，不发送到云端", "Read this reply using local voices only; nothing is sent to the cloud")}
+          onClick={() => speech.read(message)}
+        >
+          {starting ? (
+            <Loader2 size={12} className="agent-speech-spin" aria-hidden="true" />
+          ) : speaking ? (
+            <>
+              <span className="agent-speech-bars" aria-hidden="true"><i /><i /><i /></span>
+              <Square size={10} aria-hidden="true" />
+            </>
+          ) : (
+            <Volume2 size={12} aria-hidden="true" />
+          )}
+          <span>{visibleLabel}</span>
+        </button>
+      </span>
+      {issue && (
+        <div className="agent-speech-issue" role="status">
+          <span className="agent-speech-issue-text">{t(...issues[issue])}</span>
+          <span className="agent-speech-issue-actions">
+            {(issue === "voice_missing" || issue === "failed") && (
+              <button
+                type="button"
+                className="agent-speech-issue-btn"
+                onClick={() => speech.read(message)}
+              >
+                <RotateCcw size={10} aria-hidden="true" />
+                <span>{t("重试", "Retry")}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              className="agent-speech-issue-dismiss"
+              aria-label={t("关闭朗读提示", "Dismiss speech notice")}
+              onClick={() => speech.dismissIssue()}
+            >
+              <X size={11} aria-hidden="true" />
+            </button>
+          </span>
+        </div>
+      )}
+    </>
+  );
 }

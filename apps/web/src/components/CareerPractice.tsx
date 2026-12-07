@@ -42,8 +42,9 @@ export function CareerPractice({ source, onSource, onReceipt, disabled }: {
       <div className="coach-inline-actions"><button type="button" onClick={download}>导出练习文件</button><label className="coach-import">导入本练习 JSON<input type="file" accept=".json,application/json" disabled={busy || disabled} onChange={event => {
         const file = event.target.files?.[0]; event.target.value = "";
         if (!file) return;
+        setConsent(false);
         if (file.size > 128000) { setError("练习文件超过 128 KB；没有读取或执行。"); return; }
-        void file.text().then(raw => { onSource(readPracticeBundle(raw)); setReceipt(undefined); setError(""); }).catch(failure => setError(failure instanceof Error ? failure.message : "练习文件无法读取。"));
+        void file.text().then(raw => { const imported = readPracticeBundle(raw); setConsent(false); onSource(imported); setReceipt(undefined); setError(""); }).catch(failure => { setConsent(false); setError(failure instanceof Error ? failure.message : "练习文件无法读取。"); });
       }} /></label></div>
       <label className="coach-consent"><input type="checkbox" checked={consent} disabled={busy} onChange={event => setConsent(event.target.checked)} />我确认这段代码是本次练习，关联到当前任务并仅在浏览器隔离沙盒运行</label>
       <small>无文件系统、业务项目或模型访问；禁用网络，执行上限 2 秒。仅支持小型 JavaScript 函数练习，不是本机 C# / 项目运行器；不支持时明确失败，不降级到主页面执行。</small>

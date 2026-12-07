@@ -4,7 +4,7 @@ import "./agent-task-workspace.css";
 import "./advisor-compact.css";
 
 export type AgentTaskView = "job" | "resume" | "career" | "learning" | "practice" | "handoff";
-export function AgentTaskNavigation({ active, onSelect, jobTitle, onBack, onEdit, needsConfig, onConfig, onOpenArea, onTailor, tailoring }: { active: AgentTaskView | "growth" | "studio"; onSelect: (view: AgentTaskView) => void; jobTitle?: string; onBack?: () => void; onEdit?: () => void; needsConfig?: boolean; onConfig?: () => void; onOpenArea?: (area: "growth" | "studio") => void; onTailor?: () => void; tailoring?: boolean }) {
+export function AgentTaskNavigation({ active, onSelect, jobTitle, modeLabel, onBack, onEdit, needsConfig, onConfig, onOpenArea, onTailor, tailoring }: { active: AgentTaskView | "growth" | "studio"; onSelect: (view: AgentTaskView) => void; jobTitle?: string; modeLabel?: string; onBack?: () => void; onEdit?: () => void; needsConfig?: boolean; onConfig?: () => void; onOpenArea?: (area: "growth" | "studio") => void; onTailor?: () => void; tailoring?: boolean }) {
   const { t } = useUiPreferences();
   const tasks = [
     { id: "job", icon: ScanText, label: t("岗位研判", "Job analysis") },
@@ -33,7 +33,10 @@ export function AgentTaskNavigation({ active, onSelect, jobTitle, onBack, onEdit
       <button type="button" className="advisor-handoff" aria-label={t("外部协作", "External collaboration")} title={t("外部协作", "External collaboration")} aria-pressed={active === "handoff"} onClick={() => onSelect("handoff")}><ArrowUpRight size={14} /><span>{t("协作", "Collaborate")}</span></button>
     </div>
     <div className="advisor-context">
-      <span className="advisor-target" title={jobTitle}>{jobTitle || t("未选择目标岗位", "No target role")}</span>
+      <span className="advisor-target" title={jobTitle || modeLabel}>
+        {!jobTitle && modeLabel && <span className="advisor-target-dot" aria-hidden="true" />}
+        <span>{jobTitle || modeLabel || t("未选择目标岗位", "No target role")}</span>
+      </span>
       <span className="advisor-context-spacer" />
       {onEdit && <button type="button" className="advisor-context-action" onClick={onEdit}><Pencil size={12} />{t("编辑岗位", "Edit role")}</button>}
       {onTailor && <button type="button" className="advisor-context-action" aria-pressed={tailoring} onClick={onTailor}><FileCheck2 size={14} />{t("定制简历", "Resume tailoring task")}</button>}
