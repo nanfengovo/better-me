@@ -53,7 +53,7 @@ campaign **local-8bc58fa0eba88496**；原目录 `/tmp/betterme-editorial-v5-UkA0
 - 最终定向Host/Eval回归100项、Desktop14项（文件集不重叠）；具体最终结果看 `/tmp/betterme-editorial-v5-final-regression.log`、`/tmp/betterme-editorial-v5-desktop-tests.log`。不是全仓全绿。采样器夹具同步新协议wire，未减少原丢回执/完整超量/失败分母断言。
 - Contracts/Host/Web类型、Host构建、定向ESLint零警告、完整 `pnpm desktop:build` 通过；日志 `/tmp/betterme-editorial-v5-{contract-types,host-types,web-types,host-build,lint,desktop-build}.log`。
 - 安装533资源逐路径/大小/SHA与构建0差异，DFS清单 **42da04e15aab31ffbf8b941c9fe5faeee008af94dfa911341d3ffe7dbdad5f73**，Web **950ed172d963753b1c84b8fbb109db6805aaa095ce307f85c332142b4ea2bd4c**；独立排序清单 **d1fab1550bc6646b9d893c6eb49b767acabe6cb6571723e1c088ed557fc14af9**。sync/独立核对同前缀 `sync.json` / `installed-manifest.json`。
-- 完整回退 `/Users/feng/Documents/Private/简历/简历Agent/.unified-agent-app-RzVJdg/previous-dist`（原59a76b93…）保留；未启动/刷新真实窗口，原5173 PID90086、5179 PID89415不变，source-linked Host下次正常启动加载新代码。
+- 完整回退 `<USER_HOME>/Documents/Private/简历/简历Agent/.unified-agent-app-RzVJdg/previous-dist`（原59a76b93…）保留；未启动/刷新真实窗口，原5173 PID90086、5179 PID89415不变，source-linked Host下次正常启动加载新代码。
 - 安装main/preload/React离线两个窗口smoke通过：`/tmp/betterme-editorial-v5-installed-smoke.log`，profile `/private/var/folders/hj/dq9kl7md40l2hhdwppqsbc_r0000gn/T/betterme-electron-offline-Hs84Dk/summary.json`。3 assets/4合成读取/0实际服务模型调用，非正式账号业务验收。
 
 旧v2/v3/v4完整collection回执离线重建哈希分别仍89bf7ad0… /52a5366e… /823d8719…，原v4全部181归档文件hash不变，四例所有分数/布局重算一致。新打印PDF自身二进制hash变化，故新完整质量receipt不是旧2bfb505f…；不能把“原件未改、分数/布局一致”表述为“重打印全部字节一致”。诊断 `/tmp/betterme-editorial-v5-old-v4-verification.json`；原始PDF/旧失败未改写。

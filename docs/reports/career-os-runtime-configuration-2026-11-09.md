@@ -252,7 +252,7 @@ MCP 公开语义修复另外通过 12/12 专项回归，包含生产 Studio 投�
 
 实际构建输入限定为生产 Web/Desktop 源码、公共构建素材、所依赖 packages/src、配置与 package/lock，不计入仍可能追加的测试/报告。前、后及同步前 744 个输入、122209909 bytes 指纹一致：`386122a4d6a284cb4817eba935da447a5a0bd09a50a278f5390a6f19ca786943`。
 
-仅刷新已核实的 `/Users/feng/Documents/Private/简历/简历Agent/BetterMe.app/Contents/Resources/app/dist`。先将全部旧 dist 同卷移动到独立 canonical mktemp 私有目录，再安装已逐文件验证的 `apps/web/dist` 与 `apps/desktop/dist/{main,preload}` 并集。旧版 556 文件、142896301 bytes 的原始 manifest 为 `06148e47c349a5aaf2243343893394c410e810f30b2bcde008388a5de0899869`，内容与事前 metadata 均未漂移，全部保留可恢复，未删除。
+仅刷新已核实的 `<USER_HOME>/Documents/Private/简历/简历Agent/BetterMe.app/Contents/Resources/app/dist`。先将全部旧 dist 同卷移动到独立 canonical mktemp 私有目录，再安装已逐文件验证的 `apps/web/dist` 与 `apps/desktop/dist/{main,preload}` 并集。旧版 556 文件、142896301 bytes 的原始 manifest 为 `06148e47c349a5aaf2243343893394c410e810f30b2bcde008388a5de0899869`，内容与事前 metadata 均未漂移，全部保留可恢复，未删除。
 
 首次安装结果为 532 文件、137249926 bytes，完整路径/字节/SHA-256 manifest 为 `818eabb59690f3da10a58d1bdb270ed844d4abcf6f1a5d958da27b70b2ec6cdf`。递归并集无多余文件或目录、无符号链接或特殊文件。入口 `index.html` 为 `16dd6b1c65d7acc2bf2c95fd5d56f16f79db78daf35cb3dd34395290dc9d79f4`；main 为 `ae122804c786110f69392870a4527da504ea1e713fc551a264970aa9785b1a20`；preload 为 `70cb32be239ff1f00c102248b1ea8cf9746365b76250c8246a41ea1c001c256e`。
 
@@ -266,7 +266,7 @@ Root 随后修复 active-adoption token 生命周期问题并重新冻结生产�
 
 补同步时生产输入为 744 文件、122211382 bytes，前后指纹同为 `0d53bd62536df6293b68c0f40e1998677f265c88a039d3059ca750d7f0e20588`。首先将现有首次安装结果与其原回执、完整 installed manifest 核对一致，然后固定本次 metadata，私有 staging 及同步前再次核对，无外部内容、目录、符号链接或特殊文件漂移。
 
-最终 `/Users/feng/Documents/Private/简历/简历Agent/BetterMe.app/Contents/Resources/app/dist` 为 532 文件、137250837 bytes，完整并集 manifest 为 `4f87794b2a88a7f94bd2a49a40e6294e6264db9a136ca9bd7a7a18e757f7a8aa`。最终入口 SHA-256 为 `93741411c2e047a3707f4a08a91750f6d8438c8dd332efa1a152502b86a7d6a3`；main/preload 与首次结果相同。全部文件、相对路径和目录集合与精确新产物并集相等，没有沿用过期 hashed chunks。
+最终 `<USER_HOME>/Documents/Private/简历/简历Agent/BetterMe.app/Contents/Resources/app/dist` 为 532 文件、137250837 bytes，完整并集 manifest 为 `4f87794b2a88a7f94bd2a49a40e6294e6264db9a136ca9bd7a7a18e757f7a8aa`。最终入口 SHA-256 为 `93741411c2e047a3707f4a08a91750f6d8438c8dd332efa1a152502b86a7d6a3`；main/preload 与首次结果相同。全部文件、相对路径和目录集合与精确新产物并集相等，没有沿用过期 hashed chunks。
 
 新的独立备份 `/private/var/folders/hj/dq9kl7md40l2hhdwppqsbc_r0000gn/T/betterme-app-dist-backup-rkgBlf/previous-dist` 保存首次 532 文件版本；原始 556 文件版本仍完整保存在 `betterme-app-dist-backup-Zw25FY/previous-dist`，两者均未覆盖或删除。最终新备份目录中 `sync-receipt.json` 的 SHA-256 为 `25592fd4c91c74687964d520387d28c1571d62ac49b01468fa41909a424f9e91`，另存 previous/expected/installed 完整 manifest；回执关联 Root 全量 build log 与首次同步回执。
 

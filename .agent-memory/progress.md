@@ -1,5 +1,109 @@
 # Progress
 
+## Era-IV Priorities 1–3（Wave 5 壳层/解耦/R-01–R-08 引擎 + 4 份正式 ADR + `BetterMe.app` 原子同步） · 2026-12-07
+
+- [x] **Wave 5 · `App.tsx` 瘦身（`409L`）、`@layer` CSS 级联与规范 `workspaceKey`（`w5-app-css-layers`）**：拆分 `apps/web/src/App.tsx` 至 `apps/web/src/app-shell/`（`useAppCareerOrchestration.ts` `513L`、`useAppNavigationAndShortcuts.ts` `506L`、`AppWorkspaceStage.tsx` `364L`、`AppStatusFooter.tsx` `227L`），统一共享 `GrowthJourneyWorkspace` `KeepAliveSlot` 与规范 `workspaceKey`；在 `apps/web/src/index.css:1` 声明 `@layer reset, tokens, primitives, shell, plugin, overrides;`，补齐 `workspace-theme.css` 暗黑桥接，并将三大样式单体（`primitives*.css`、`dynamic-island*.css`、`atlas-craft-*.css`）拆分为 `< 550L` 模块。
+- [x] **Wave 5 · 包边界解耦、全球化契约与开放任务插件注册表（`w5-plugin-decoupling`）**：在 `packages/agent-contracts/src/task-plugin-registry.ts`（`313L`）落地 `TaskKindPluginRegistry`（13 个受保护内置任务 + 可扩展领域插件）；将共享契约迁入 `@better-me/opportunities` 并清零 `apps/web/src -> job-service/src` 跨应用私密引用（`0` 处）；更新全球化 `LocalizedStringSchema`（兼容 `{ en }` 与 `DraftDocumentSchema` `ZodPipe`）、自托管 OIDC、可配置本地/翻译模型、可配置 learning slug 及前端轮询收敛/PDF 文档缓存/受管 JD 任务路由。
+- [x] **Wave 5 · 前沿引擎 `R-01`–`R-08` 全栈落地（`w5-frontier-engines`）**：实现 `R-01` XY-Cut++ 多栏 PDF 切分、`R-02` `SqliteHybridVectorStore`（FTS5 + int8 向量 + Weighted RRF `k=60`）、`R-03` 无损指针折叠 `compileMultiTurnTaskContext`（撤权全清）、`R-04` *Claimify*/*FullCite* UTF-16 锚点与跨经历错引守卫、`R-05` MCP SHA-256 防篡改钉扎 / `DeferredMcpToolCatalog` BM25 懒检索 / *CaMeL* 污点外发阻断、`R-06` 守隐私 3 层 Pareto 级联路由、`R-07` `HostHardwareLeaseManager` 围栏 `cua-driver` + `phone-use` 反射 FSM，以及 `R-08` `pass^k` 与 Rogan–Gladen 裁判无偏校准。
+- [x] **4 份正式 Era-IV 架构决策记录（`docs/adr/0001..0004-*.md`）**：完成 `0001-sequoia-desktop-os-shell-and-app-manifest.md`（`38L`）、`0002-hardware-lease-and-phone-use-safety-boundaries.md`（`37L`）、`0003-open-source-apache2-and-optional-siwc-isolation.md`（`39L`）与 `0004-frontier-engines-r01-to-r08-architecture.md`（`32L`），全部 `< 150L` 且零本机用户路径/个人邮箱字面量。
+- [x] **全门禁验证、桌面打包冒烟与 `BetterMe.app` 原子同步**：`pnpm perf:guard`（0 违规）、`pnpm typecheck`（18/18）、`pnpm lint`（0 告警）、`pnpm test:resume-quality`（98/98）、`pnpm test:desktop`（45/45）、`pnpm test:unit`（6,311 pass / 0 fail）、`pnpm perf:ci`（15/15）、`pnpm desktop:build && pnpm desktop:dist -- --dir && pnpm desktop:smoke`（`rendererMounted: true`, `recruitmentReady: true`, `code: 0`）、`../BetterMe.app` 原子同步（`app.asar` SHA-256 `113b1c03cb4c45e6b07105baba0328f51c6878f8611a46b0c8a8259477a78360`）、严格 `codesign` 与 `pnpm memory:check` 全部通过（备份保留 `output/.app-backups/era4-closure-20261207/BetterMe.app`）。
+
+## Phase 0 全栈 P0 治理、23 大单体深模块化拆分（`< 600L`）、全量单测清零与双端同步收口 · 2026-12-07
+
+- [x] **6 轨全栈 P0 安全、多租户与数据完整修复**：落地网关/SQLite/IDB/localStorage/Antigravity Profile 按 `ownerId` 严格隔离与 OIDC 绑定会话保护、V7→V8 `owner_id` 列先于索引迁移（`sqliteQueryPlanScans = 0`）、独占 `HostHardwareLeaseManager` 与前端 A→B→C 租约重绑、Ollama `>=0.5.0`/`0.40.15+` 与 `win32` 回环兼容、Electron 预编译 `iphone-mirror-helper` + 稳定 `canonicalBin` 保 TCC 权限 + Swift `O_NOFOLLOW`/`NSLock` + 独立 `preload/hud.ts`（`script-src 'none'` / `isStarHudSender` / `sandbox: true` / 32B 随机令牌 / 剥离 `DYLD_*`/`LD_PRELOAD`/`NODE_OPTIONS`）、锁屏草稿与 `isolatedFactBase`/`stabilizeSyncedResumeViews` 防覆写、双栏 PDF XY-Cut++ + DOCX 表格与扫描件检测、许可证隔离及全仓 PII/IP 脱敏。
+- [x] **23 巨型单体深模块拆分（全部严格 `< 600L`）与架构边界提纯**：引入 `TaskKindDescriptor` 任务分发表、声明式 `desktop-app-registry.ts` 与共享 `ProposalReviewPrimitive.tsx`，清零 `packages/* → apps/*` 及 `agent-host → web` 逆向导入，将 23 个核心巨型 `.ts/.tsx/.css` 文件全部拆解至 `< 600L` 且维持 `0` 环形分块。
+- [x] **清零全部 19 项历史 `pnpm test:unit` 失败（11 个测试套件）**：修复 `AiModelSelect.tsx` SSR/Node 环境 `Node is not defined`、在 `main.tsx` + `FirstRunGuide.tsx` 阻止紧急恢复页（`?recovery=` / `.recovery-screen`）自动弹出欢迎引导、分离 `studio-materials.css` 过渡/Lite 规则至 `desktop-window.css`/`scroll-perf.css`、补齐 `AutopilotStudioWorkspace.tsx` `.studio-live-summary` 事实库要点数无障碍读数，并对齐单任务模型绑定、`privateJournalOnly` 迟到归档 `revision` 保持、卡片地点回补与英文导入弹窗断言。
+- [x] **全仓零失败门禁与 `BetterMe.app` 原子同步**：`pnpm test:unit` **`6,293` 项 `0 fail`**（`6,273 pass / 0 fail / 20 skipped`）、`pnpm test:desktop` **45/45 PASS**、`pnpm typecheck` **20/20**、`pnpm lint` **0 告警**、`pnpm perf:guard` **0 违规**（1,489 文件）、`pnpm perf:ci` **15/15 PASS**、`pnpm desktop:build` + `pnpm desktop:dist -- --dir` + `pnpm desktop:smoke`（`rendererMounted: true`, `recruitmentReady: true`, `code: 0`）、严格 `codesign`、`<USER_HOME>/Documents/Private/简历/简历Agent/BetterMe.app` 原子同步（`app.asar` SHA-256 `f14d25affd760afa57f04a6eb57d411a57aa69b50d55847f24aac5ec5d997b46`，清理冗余历史 `.app` 备份并保留 `phase0-closure-20261207`）与 `pnpm memory:check` 全部通过。
+
+## 证据检索内核中英双语查询扩展层（`bilingual-tfidf-v3`） · 2026-12-07
+
+- [x] **确定性中英双语概念词表与单向桥接器（`apps/agent-host/src/kernel/evidence-bilingual.ts`）**：内置 24 组工程、架构、工控调度与外企 STAR 双语概念组，采用严格词边界正则与连字符/空格归一消除缩写词子串误报，并带有界 LRU 记忆化缓存。
+- [x] **版本化结构化双语检索与评测溯源兼容（`evidence-retrieval.ts` + `context.ts` + `evals/resume-quality/{version-matrix,capability-composition}.mjs`）**：将默认检索策略升级至 `bilingual-tfidf-v3`，完整保留 `bm25-v1` 与 `hybrid-tfidf-v2` 历史评测确定性；自动赋能 `CareerTask`、`JdMatchTask`、英文 `MockInterviewTask` 与 `ProjectStore` 跨语种证据挂载。
+- [x] **双向跨语种回归单测、桌面运行时重编与门禁校验（`evidence-retrieval.test.ts` + `agent-task-kernel.test.ts` + `agent-context-integrity.test.ts`）**：验证 EN→ZH 外企 JD 召回、ZH→EN 代码召回与短词防误触，内核与评测 **64/64 PASS**、`pnpm test:desktop` **43/43 PASS**、`pnpm perf:guard` **0 违规**、`pnpm lint` **0 告警**、`pnpm typecheck` **20/20**、桌面 `dist/runtime/server.mjs` 同步构建通过。
+
+## `ChatGPT & Codex` 选模弹窗 1px 垂线对齐、零跳动切换与级联用量精修 · 2026-12-07
+
+- [x] **人本身份展示、哈希剥离与页脚去重（`ChatGptComposerMenu.tsx` + `chatgpt-composer-menu.css` + `DesktopEvalSettings.tsx`）**：清理 `· c66683` 内部哈希泄露，单账号胶囊直观展示 `南枫 · <USER_EMAIL>` + `已过期`，页脚副行展示邮箱与 `PKCE 本机隔离会话 · 零静默付费回退`，消除三处文案重复。
+- [x] **1px 像素边缘对齐、右上分段器锚定、`Codex CLI` 去套娃与诚实 `用量` 置顶（`ModelPickerPopover.tsx` + `model-picker-popover.css`）**：对齐 `ChatGPT 账号`、授权舱、`查看用量明细` 与顶栏分段器左右垂线（`x=431..787`），将 CLI 刷新按钮移入槽位顶栏消除切换跳动，移除 `待登录` 单槽位矛盾 `✓` 与嵌套双层框，替换裸反引号为 `.bm-right-inline-code` 胶囊，并在 `ChatGPT/Claude` 页签置顶 `Claude 与 GPT 模型`（含 `ChatGPT 套餐直连 · 待重连` 行），通过 `pnpm perf:ci`（15/15 PASS）与 `BetterMe.app` 原子同步。
+
+## 系统设置（`DesktopSettings`）全部 10 个子页 macOS Sequoia 视觉与细节深度重构 · 2026-12-07
+
+- [x] **全局双栏壳层、10 色分类 Squircle 图标与通用控件归一（`desktop-settings-polish.css` + `DesktopSettings.tsx`）**：修复搜索框内嵌白底、补齐搜索清空键与侧栏逻辑分组线，为 10 个分类配备独立宝石渐变 Squircle 徽标（解决 `辅助功能` 与 `工具与授权` 图标重复），新增子页 `.os-settings-page-head` 头部身份栏，并将全设置页原生 `<select>` 统一升级为 `appearance: none` 单行自绘箭头控件（消除双行折行塌陷），统一 `4px` 精细滑杆、`38×22px` 开关与立体 `.bm-kbd` 键帽。
+- [x] **10 大设置子页逐页视觉与交互打磨（`DesktopSettings.tsx` + `DesktopWallpaperSettings.tsx` + `DesktopShortcutSettings.tsx` + `AgentReaderTools.tsx` + `NativeToolConnections.tsx` + `DesktopMcpSettings.tsx` + `DesktopSourcesSettings.tsx` + `DesktopEvalSettings.tsx` + `AgentSidebar.tsx` + `GlobalWorkspaceOverlays.tsx`）**：完成 `外观` 色点速览、`桌面与 Dock` vork `2×2` 网格 + 单一右端滑杆读数 + 首屏缩略图 `eager` 解码、`快捷键` 即时过滤工具栏、`辅助功能` 3 项舒适度开关 + 键盘/外观捷径、`模型与推理` 实时模型/底座胶囊、`工具与授权` 动作按钮解耦 + 折叠手风琴 + 7 款 CLI 品牌徽标与语义状态胶囊 + 冷启按需挂载、`MCP 本地连接` 工具芯片与 Cua 三列底对齐输入、`外部来源与凭据` 内联刷新与虚线空态卡、`领域基准评测` 单点胶囊修复与 CLI 芯片、以及 `联网与外部协作` 能力边界矩阵。
+- [x] **实机浏览器两轮全覆盖巡检、门禁验证与 `BetterMe.app` 原子同步**：在亮/暗双主题下逐页截图核验并自动修复 5 项微布局/裁切缺陷；`pnpm perf:guard`（0 违规 / 1,341 文件）、`pnpm typecheck`（20/20）、`pnpm lint`（0 告警）、8 组设置与外壳单测 + `pnpm test:desktop`（43/43）、`pnpm desktop:build` + `pnpm perf:ci`（15/15 PASS）、`pnpm desktop:dist -- --dir`（`1.5.0` darwin-arm64）+ `pnpm desktop:smoke`（`rendererMounted: true`, `recruitmentReady: true`, `code: 0`）、严格 `codesign` 与 `../BetterMe.app` 原子同步全部通过。
+
+## T3-Code 风格多平台与多账号额度中枢（Multi-Provider & Multi-Account Quota Hub） · 2026-12-06
+
+- [x] **共享多账号契约与定价归一（`packages/agent-contracts/src/{antigravity-acp,multi-account-hub,career-task}.ts` + `packages/core/src/ai/pricing.ts`）**：落地 `NativeProviderIdSchema` / `NativeProfileIdSchema`（`default | acct_*`）、`AntigravityProfileSchema`（`default | agy_*`）、`formatNativeRuntimeSlot` / `parseNativeRuntimeSlot`、`NATIVE_CLI_MODEL_CATALOGS` 与 `careerRuntimeBinding` 透传，并扩展 `pricing.ts` 支持 Claude CLI 简写与多账号标签定价（`pricing.test.mjs` 12/12 PASS）。
+- [x] **后端 Antigravity & Native CLI 多账号隔离池与 `--model`/`--effort` 透传（`apps/agent-host/src/{antigravity,native-tools,understanding,tasks}/*`）**：Antigravity 通过 `--gemini-dir .betterme-agy-profiles/agy_*` 实现多槽位隔离（零 OAuth 读/拷、`default` 禁删 `400`、`429` 标 `rate_limited`）；Native CLI 在 `<dir>/<id>/profiles/acct_*` 隔离并透传 `--model` / `--effort` / `-c model_reasoning_effort`；`#53` 修复 `IsolatedNativeProcess` 保留 `NativeToolError("rate_limited", 429)`（`multi-account-hub.test.ts` + 后端专项全绿）。
+- [x] **前端多账号客户端、7 通道 3 列 `ModelPickerPopover` 与 429 一键切号（`apps/web/src/services/{acp-client,native-accounts-client,agent-task-transport}.ts` + `lib/{agent-task-runtime,agent-guidance,quota-fallback}.ts` + `components/composer/*` + `ChatGptComposerMenu.tsx` + `AgentCompanion.tsx` + `AgentWorkspace.tsx`）**：新增 `native-accounts-client.ts` 与 `quota-fallback.ts`，升级 7 通道左轨 3 列选模弹窗与 `.bm-account-strip` 槽位条 + 内联 OAuth/设备码登录（`#55` 严格按槽位隔离 pending 登录态），并在 `#54` 补齐 4 类真实 429 错误码翻译及 `available: false` 时保留健康 Antigravity 副号，落地 `QuotaAccountSwitchBar` 一键切号且保留草稿不自动重发。
+- [x] **异构验收、性能门禁与双端原子同步（`#59`）**：`@mp-verifier` 签收 `[accepted]`（`pnpm typecheck` / `pnpm lint` / `pnpm build`、`pnpm perf:ci` 15/15 PASS、`App` `157.38 kB < 200 kB`、16 组单测 **179/179 PASS**、`F03` 1/1 PASS），完成 `pnpm desktop:build` + `pnpm_config_offline=true pnpm desktop:dist -- --dir`（`1.5.0` darwin-arm64）+ `pnpm desktop:smoke`（`rendererMounted: true`, `recruitmentReady: true`, `code: 0`）、严格 `codesign` 与 `../BetterMe.app` 原子同步（`app.asar` SHA-256 `f599500afe70654c447049bcc8f3b53ee8e3a011bb5cc71c114c31eb7d3adb40`）。
+
+## 全栈第四轮深度性能优化（HUD 实测告警清零、DOM -75%、SWR 亚毫秒后端与窄窗 HUD 自愈） · 2026-12-06
+
+- [x] **根治 `CLS 0.263 -> 0.012` 与冷启 `FCP -> 68.0ms`（`studio.css` + `App.tsx` + `StudioBootShell.tsx` + `index.html`）**：收敛工作区容器内 `.studio-loading` 的 `100dvh` 高度与 `641–940px` 视口锁定，补齐 `App.tsx` 首帧 `.cs-advisor-slot` 占位与 `shouldMountAgentGrowth` 门控，对齐 `34px` 顶栏并在 `index.html` 内联零脚本 Sequoia 首屏骨架。
+- [x] **活动 DOM 削减 75%（`4,043 -> 996`）、视频壁纸遮挡守卫与 Agent 会话降耗（`DynamicIsland.tsx` + `AgentSidebar.tsx` + `DesktopShell.tsx` + `AgentWorkspace.tsx` + `agent-task-workspace.css`）**：闭合态按需卸载 `DynamicIsland`（顶栏节点 `643 -> 137`）与 `AgentSidebar` 非 Portal 外壳（`317 -> 55`），修复遮挡态滚动误唤醒背景 `<video>` 解码；`AgentWorkspace` 落地 `React.memo(AdvisorChatMessageRow)`、最近 24 条消息窗口化 + `content-visibility: auto`，以及 `/api/jd/sync-extension` 自适应 `3.5s/8s/15s` 轮询。
+- [x] **后端慢路由 SWR 与 SQLite 只读快照加速（`antigravity/service.ts` + `server.ts` + `opportunities/map-references.ts` + `job-service/location-map-references.ts` + `browse.ts` + `application-runtime-worker.ts`）**：`AntigravityAcpService.state()` 落地 SWR、30s 快速态缓存与 `setImmediate` 后台 CLI 版本预热；补齐 `understandingRegistry` 扫描缓存与 15 分钟生产定价刷新冷却；落地 `JobLocation` `WeakMap` 摘要记忆化、`markImmutableToolOutput` 零拷贝缓存与只读 Worker 空闲快照预热。
+- [x] **HUD 遥测隔离与窄窗 UI 自动修复、全量门禁及双端同步（`PerfMonitorOverlay.tsx` + `perf-monitor.css` + `perf-monitor.ts`）**：修复遮挡壁纸误告警与 `job-service` 页签路由串台，支持 HUD 拖拽定位，消除窄窗 `AGENT` 胶囊遮挡、门禁阈值串/`TBT`/`CLS` 副标题截断；新增回归单测并通过 `pnpm perf:guard`（0 违规）、`pnpm typecheck`（20/20）、`pnpm lint`（0 告警）、`pnpm perf:ci`（15/15 PASS）、侧边浏览器实机验证（`预算门禁 · 全部达标`）及 `pnpm desktop:dist -- --dir` + `pnpm desktop:smoke` + 严格 `codesign` + `../BetterMe.app` 原子同步（`app.asar` SHA-256 `574bcadcd7213830b93bc921be1666edae2185c07f6a3296d6162e1f23cca35a`）。
+
+## 对标 Antigravity 2.0 截图全套 UI 视觉升级与双端同步 · 2026-12-06
+
+- [x] **紧凑单列 `ModelPickerPopover`（`336px`）、深空星芒 `ThinkingDepthSlider` 与级联 `用量` 侧浮窗（`apps/web/src/components/composer/*` + `ChatGptComposerMenu.tsx` + `theme.css` + `workspace-theme.css`）**：收敛为单列紧凑选模卡（右上 5 通道胶囊、即时搜索、`⌘1–⌘8`、行内彩色强度标签与 `新 / D` 徽章），内嵌 14 颗星尘 + 四角星芒 `✦` 的深紫星云 `推理等级` 滑杆，新增按需拉取真实用量的自适应左/右/内联 `用量` 圆环进度浮窗，并将底部触发胶囊升级为 `Gemini 4 Neon Extra High` 行内彩色强度样式（`antigravity-composer-picker.test.tsx` 5/5、`chatgpt-ui.test.tsx` 9/9 PASS）。
+- [x] **顶部灵动岛 Antigravity 2.0 `2×3` Bento 总览、钴蓝热力图与《浮士德》折算（`DynamicIsland.tsx` + `dynamic-island-analytics.ts` + `dynamic-island.css`）**：新增 `概览 | 模型 | 使用记录`、`全部项目 ⌄`、`全部 | 30 天 | 7 天`、`2×3` 真实遥测 KPI 卡片、钴蓝—靛紫 5 阶圆角方块热力图及 `你的 Token 用量相当于 X 本《浮士德》。`（`TOKENS_PER_FAUST = 53_596`），完整保留既有 `.os-island-*` DOM 合约（`dynamic-island-redesign.test.tsx` 5/5、`desktop-shell.test.tsx` 29/29、DynamicIsland 审计回归 6/6 PASS）。
+- [x] **Agent 对话空态问候标题（`AgentCompanion.tsx` + `agent-companion.css` + `AgentEmptyPromptCards.tsx`）**：在侧栏自由对话与完整 Agent 工作台空态统一呈现 `[AntigravityArchMark] 接下来做什么, <Name>?` / `接下来做什么？`（`agent-companion-redesign.test.tsx` 4/4 PASS）。
+- [x] **实机浏览器视觉巡检自动修复、性能门禁与双端原子同步**：在 Playwright 实机亮暗双主题巡检中自动修复 4 项 UI 显示缺陷（灵动岛底端半行裁切、`会话数: 0` 语义回退、级联用量浮窗 `overflow` 裁切、暗色全局对话框/输入框背景覆盖）；`pnpm typecheck` 20/20、`pnpm lint` 0 告警、`pnpm build` 11/11、`pnpm perf:ci` **15/15 PASS**、`pnpm test:desktop` 43/43、`pnpm desktop:dist -- --dir` + `pnpm desktop:smoke`（`rendererMounted: true`, `recruitmentReady: true`, `code: 0`）、严格 `codesign` 与 `../BetterMe.app` 原子同步（`app.asar` SHA-256 `2bf32e24f6b87d1ca2aa57b80c73d97e1253f5acc7b9aa9bfe72f10f5048423e`）全部通过。
+
+## Google Antigravity ACP 集成、3 列选模与横向思考强度滑杆及实时 Agent 执行可视化 · 2026-12-06
+
+- [x] **共享契约与计费基础（`packages/agent-contracts` + `packages/core`）**：新增 `antigravity-acp.ts`（`low/medium/high/xhigh`、`default/accept-edits/plan/auto` 严格禁 `yolo`、模型目录与 slug 编解码）与 `agent-execution-stream.ts`（`AgentExecutionEvent` / `AgentExecutionSummary`），扩展 `careerRuntimeBinding` / `AgentMessageMetaSchema`，升级 `pricing.ts` 剥离思考强度后缀并将 Antigravity Gemini 4 / Orchestrator 归为 `plan`（`pricing.test.mjs` 11/11 PASS）。
+- [x] **后端 Antigravity ACP 驱动、SSE 实时流与验收修复（`apps/agent-host/src/antigravity/*` + `tasks/execution-stream.ts` + `server.ts`）**：接入官方 `agy acp --stdio --process-per-session --disable-telemetry --include-default-customizations=false --sandbox` 与相对 `--app-data-dir betterme-acp-<ownerShortHash>`，新增 `/api/v1/agent/antigravity/{state,probe,models,login}` 与 `GET /api/v1/agent/tasks/:id/stream?after=<seq>`，接入 `ModelUsageMeter`（`"Antigravity · <slug>"` + `kind: "native"` 自动归入灵动岛），并修复验收缺陷 `#30`（多轮 `prepareTurn` 清缓冲、CORS `Last-Event-ID`、`chat/types.ts` 对齐与 clamped `completed.summary` 一致性）。
+- [x] **前端 ACP 客户端、3 列 `ModelPickerPopover` + 3 风格横向 `ThinkingDepthSlider`（`apps/web/src/services/acp-client.ts` + `components/composer/*` + `ChatGptComposerMenu.tsx` + `AgentTopBarStatus.tsx`）**：完成 ACP 客户端与 SSE 消费、选择态与顶栏同步；落地 3 列选模弹窗（Provider 左轨 + 即时搜索/`⌘1–⌘8` + 底部权限与 Google OAuth）及可切换 3 风格横向拖拽思考强度滑杆（`nebula` / `minimal` / `aurora`，支持 3 档上限橡皮筋阻尼与 Orchestrator `AUTO` 锁），并完成 `#29` 保留 `manual_terminal_required` 登录提示及 `#35` 浏览器巡检精修（双行右栏头、672px 防截断、`869px` 视口边界夹紧与宽态触发胶囊）。
+- [x] **实时 Agent 执行可视化与 `PixelCrabCompanion` 像素螃蟹 HUD（`apps/web/src/components/agent-visualizer/*` + `AgentReplyMeta.tsx` + `AgentCompanion.tsx` + `AgentWorkspace.tsx` + `AgentSidebar.tsx`）**：实现纯函数事件归约、自动折叠 `ReasoningTracePanel`、语义 `ToolCallTimeline` 与可开关 `PixelCrabCompanion`（响应思考/读档/敲键/子代理/完成及 80%/95% 上下文压力），并完成 `#36` 浏览器巡检修复（`?workspace=agent` 隐藏悬浮萌宠防遮挡、`AgentWorkspace` 发送报错保留用户输入草稿与引用）。
+- [x] **全仓验证、性能门禁与双端原子同步**：`pnpm typecheck` **20/20**、`pnpm lint` **0 告警**、`pnpm build` **11/11**、`pnpm perf:ci` **15/15 PASS**（`static-perf-guard` 0 违规、`App` `157.33 kB`、`preload` `773.9 kB`、0 环形分块）、13 组核心测试 **97/97 PASS**、`pnpm desktop:build` + `pnpm desktop:dist -- --dir`（`1.5.0` darwin-arm64）+ `pnpm desktop:smoke`（`rendererMounted: true`, `recruitmentReady: true`, `code: 0`）、严格 `codesign` 与 `../BetterMe.app` 原子同步（`app.asar` SHA-256 `da72498bd37767d452b19b8e0310a84f47c66e77302e79a0dcf6e080869f35c4`）全部通过。
+
+## 工作区静默自愈、Vite 强缓存根治与 Apple Sequoia 一键恢复重构 · 2026-12-06
+
+- [x] **根治 Vite 内部 workspace 包强缓存死锁（`apps/web/vite.config.ts`）**：将 `@better-me/core`、`@better-me/agent-contracts`、`@better-me/opportunities`、`@better-me/storage` 移出 `optimizeDeps.include` 并加入 `optimizeDeps.exclude`，保留 `@better-me/agent-contracts > hash.js`，彻底消除开发态 `?v=33bfff12` 1 年不可变缓存导致的导出失配。
+- [x] **静默破缓存自愈与 3 步一键修复/备份引擎（`apps/web/src/components/atlas/module-recovery.ts` + `main.tsx`）**：实现 `clearStaleBrowserCaches`（清 CacheStorage + 注销过期 SW）、`inspectLocalDataSummary`（只读核验本机 `localStorage` 与 `IndexedDB`）、`downloadSafeLocalBackup`（剔除 token/apiKey 等敏感键）、`runOneClickWorkspaceRecovery` 及带 15s 冷却锁的 `?_bm_recover` 破缓存自动恢复与启动清理。
+- [x] **Apple Sequoia 视觉重塑与默认隐藏异常源码（`RecoverableModule.tsx` + `module-recovery.css`）**：先交付可交互设计原型与方案审批，落地 Sequoia 柔光环境底、单层毛玻璃卡、52px 双层 Squircle 图标 + 进度环、单色高对比「一键修复并恢复」主按钮、3 步实时修复微轨、底部翡翠绿静默安全微点与按需弹出的脱敏「排查信息」抽屉（主页面默认 0 行异常代码）。
+- [x] **测试验证与双端原子同步**：`atlas-module-recovery.test.tsx`（6/6 PASS）、`identity-gate.test.tsx`（2/2 PASS）、`agent-companion-redesign.test.tsx`（1/1 PASS）、`pnpm typecheck` 20/20、`pnpm lint` 0 告警、`pnpm build` 11/11、`pnpm perf:ci` 15/15 PASS，并完成 `desktop:build` / `desktop:dist` / `desktop:smoke` / `codesign` 与 `../BetterMe.app` 原子同步。
+
+## Agent 侧栏「自由对话（AgentCompanion）」方案 A 重塑并双端同步 · 2026-12-06
+
+- [x] **底部双行输入卡与按需隐私提示（`AgentCompanion.tsx` + `agent-companion.css`）**：侧栏与悬浮态统一为上行全宽自适应 `textarea`（消除单行挤压与双层矩形聚焦框）+ 下行 `[+图片] [完整模型选择器] [发送]` 动作栏；`8px` 常驻图片隐私说明改为 `chatAttachments.length > 0` 时按需展示并提升至 `11px`。
+- [x] **顶部工具条瘦身与图标化语音开关（`AgentCompanion.tsx` + `AgentSpeechControl.tsx` + `agent-speech-control.css` + `agent-sidebar.css`）**：`<WorkspaceRecoveryNotice>` 改为仅 `recovery.error` 时显示，移除停靠态冗余标题行与底部 `42px` 工作台通栏，收敛为单行顶栏（左 `简历未共享 / 已授权` 显式隐私胶囊，右 `compact` 图标朗读开关 + `完整工作台` 入口）。
+- [x] **四阶段工作流 2×2 零截断、诚实状态与显式授权保护（`AgentWorkflowStepper.tsx` + `proactive-intake.css` + `AgentCompanion.tsx`）**：改为支持收起/展开的 `2×2` 容器响应式网格（`>= 540px` 回归 4 列），修正未初诊时第 2 步「待初诊扫描」状态，拦截未共享简历时点击第 3 步的静默外发改为草稿+提示；空态去重「本机初诊规划」并以 `2×2` + 全宽「对话寻岗」呈现且在对话开始后自动隐藏。
+- [x] **回归测试、浏览器复验与双端原子同步**：新增 `agent-companion-redesign.test.tsx`，关联单测 **14/14 PASS**、`pnpm typecheck` 20/20、`pnpm lint` 0 告警、`pnpm perf:ci` 15/15 PASS、实机浏览器截图复验通过，并完成 `pnpm desktop:build` / `desktop:dist` / `desktop:smoke` / `codesign` 与 `../BetterMe.app` 原子同步。
+
+## 近期改动双轴审查与异构多模型并行修复及双端同步 · 2026-12-06
+
+- [x] **Track 1（Codex 5.3 + 收口复核）：双层规划引擎数据安全与闭环修复**：修复 `upsert_milestone` 越界写盘、保留未传字段与写前 Schema 校验、`record.requests` 按序限 16 条并常驻 `createRequestId`、`add_action` 24 条上限与 `split_smaller` 工时守恒、`score` 门槛录分输入、`deadline_passed` 目标日重排、`runCommand`/StrictMode 竞态保护、`act.status` 本地化与 `GrowthWorkspace` `onNavigateRoute` 联动（`agent-plans.test.ts` 6/6、`agent-planner-workspace.test.tsx` 4/4 PASS）。
+- [x] **Track 2（Claude Opus 5.5 + 收口复核）：简历标点共享化与伴写语言守卫**：抽离 `@better-me/core` `hasTerminalPunctuation`（支持引号/括号句尾）、补齐 `newfuture-flex`/`newfuture-block` `::after` 抑制、修复 `ResumeWritingCopilot` 空语种回退全量/`reopenSourceNote` 切镜/`editorLocaleMode` `stop()`，并在 `parseWritingReply` 落地确定性语言守卫（放行纯技术栈列表，13/13 PASS）。
+- [x] **Track 3（Grok 4.7 + 收口复核）：灵动岛筛选隔离与准入配额口径**：新增 `providerIconId`、隔离单引擎今日与全账号历史口径、修复「最近调用」过滤后空态与角标、定时刷新重置倒计时、诚实呈现无上限 `∞` 与准入/观测区分（`dynamic-island-redesign.test.tsx` 4/4 PASS）。
+- [x] **跨模型独立复核（Claude Sonnet 5.5）+ 二轮复审收口与双端全量验证同步**：补充修复里程碑级 `deadline_passed` 重排顺延、`split_smaller` 300 字截断、`GrowthWorkspace` `onNavigateToResume` 真实路由回简历、今日聚焦 `score` 卡片录分与夹紧、`handleCreate` 竞态保护及 `CareerTaskPanel` 选岗保留已选简历字段；`pnpm typecheck` 20/20、`pnpm lint --max-warnings 0` 0 告警、`pnpm perf:guard` 0 违规（1,315 文件）、关联测试 58/58 PASS、`pnpm desktop:build` + `pnpm desktop:dist -- --dir` + `pnpm desktop:smoke`（`rendererMounted: true`, `recruitmentReady: true`, `code: 0`）、严格 `codesign` 与 `../BetterMe.app` 原子同步（`app.asar` SHA-256 `1d2657e84460e0507d68c653652a931e5c110bec395d06ecaed8373abaabd3f3`）全部通过。
+
+## 简历工作台视图切换胶囊打磨、中英文伴写防混乱适配与「在预览中定位」修复 · 2026-12-06
+
+- [x] **左上角 `编辑简历 / 预览简历` 分段胶囊重塑（`ResizableWorkspace.tsx` + `writing-workspace.css` + `responsive-workspace.css`）**：回收无媒体查询条件泄漏至桌面单栏态的 `min-height: 44px`，为桌面端提供带 `PenLine` / `Eye` 图标的左对齐 28px 分段胶囊，同时保留 `<= 940px` 移动端 `44px` 全宽粘性触控条。
+- [x] **编辑器与伴写中英文作用域同步与隔离（`FactEditor.tsx` + `ResumeStudioPane.tsx` + `ResumeWritingCopilot.tsx` + `resume-copilot.ts` + `packages/core/src/ai/experience-writing.ts`）**：实现 `FactEditor` `viewMode` 与 `previewResume.locale` 联动、`ResumeWritingCopilot` 工具栏 `中文 | EN` 作用域胶囊 + 异语种待处理数角标、`[中]/[EN]` 字段徽章、跨语种预览横幅提示、`localizeWritingIssue` 动态本地化历史持久化英文标题，以及 `writingMessages` 候选语言强约束。
+- [x] **全篇写作检查「在预览中定位」自动切回视觉预览与高亮（`agent-navigation.ts` + `ResizableWorkspace.tsx` + `ResumePreview.tsx` + `resume-writing-observer.ts` + `ResumeWritingCopilot.tsx` + `resume-writing-copilot.css`）**：新增 `SHOW_RESUME_PREVIEW_EVENT` / `showResumePreview()`，在单栏或 ATS 模式下点击定位先自动切回「预览简历 / 视觉」模式并重定位高亮 `data-editorial-located="true"`。
+- [x] **Agent 侧栏「岗位任务」方案 A（P0+P1+P2）卡片工作流重塑（`CareerTaskPanel.tsx` + `career-task-panel.css` + `career-task-ui.ts`）**：落地 3 步卡片流程（目标预设 + 就地选/贴 JD、字段全选/按经历分组/2 行截断/`[中文]/[EN]` 徽章、去重模型芯片 + 默认折叠预算与沙箱工具）及底部粘性授权启动栏与实时缺失项检查；`career-task-panel.test.tsx` + `career-task-panel-redesign.test.tsx` + `resume-studio-locale-and-tabs.test.tsx` 全绿（32/32 PASS），实机浏览器截图复验通过，并完成 `../BetterMe.app` 原子同步。
+
+## 简历 Key Competencies 句末 `.;` 双标点根因修复 · 2026-12-05
+
+- [x] **渲染层与导出层根因修复（`ResumeTemplate.tsx` + 3 套行内分隔模板 CSS + `markdown-export.ts` + `docx-export.ts`）**：识别前项末尾句号/分号/感叹号/问号并抑制行内 `; ` / `；` / ` / ` 与 ` · ` 叠字拼贴（`resume-punctuation-fix.test.tsx` 3/3 PASS）。
+
+## 领域无关 Agent 双层规划引擎与私有求职档案校准 · 2026-12-05
+
+- [x] **领域无关双层规划契约与确定性后端编译器（`agent-contracts/agent-plan.ts` + `agent-host/plans/*`）**：支持开放 `domain`、80% 周容量编译与每日 ≤3 聚焦、实证自动晋级里程碑、超期/过载/滞留偏差检测与乐观并发控制，并接入 `/api/v1/agent/plans` 路由。
+- [x] **Web 端懒加载双层规划台与私有求职校准（`AgentPlannerWorkspace.tsx` + `agent-plan-client.ts` + `.agent-memory/careerObjectives.md`）**：挂载于 `GrowthWorkspace` 的独立懒加载页签（长期路线图 ↔ 本周冲刺/今日聚焦），同步完成受 `.gitignore` 保护的 `12/05 → 01/31` 校准里程碑与英文口语实操初稿。
+
+## 顶部灵动岛 Obsidian Glass Bento UI 与用量分析升级 · 2026-12-04
+
+- [x] **180 天历史持久化与账户配额字段透传（`usage-meter.ts` / `system-status-client.ts`）**：将 `MAX_HISTORY_DAYS` 扩至 `180` 天；透传 `AccountBudgetSnapshot`（`maxCallsPerDay` / `remainingCalls` / `revision`）并支持 `B` 级 Token 缩写。
+- [x] **零编造分析助手与 Obsidian Bento 灵动岛深度重构（`dynamic-island-analytics.ts` / `DynamicIsland.tsx` / `dynamic-island.css`）**：实现 `总览/Codex/Claude Code/OpenCode/DeepSeek/Gemini` 等真实筛选条、真双视图切换（`usage` / `services`）、智能折叠今日明细条、修复每月 1 日周中月份刻度（`12月`）并输出活跃天数、Sparkline/热力图悬停实时读数与 5 阶强度图例、「核心链路 / AI 引擎与模型」分组及克制祖母绿徽章、高不透明度丝绒黑曜石玻璃表面（`0.955`）。
+- [x] **三态实时视觉巡检、回归验证与双端原子同步**：Playwright 实机验证 `rich` / `empty`（零滚动 `703px`） / `services`（零滚动 `287px`）三态截图，`dynamic-island-redesign.test.tsx` 2/2 PASS、既有 8 项 DynamicIsland 审计用例 8/8 PASS、`perf:guard` 0 违规、`pnpm typecheck` 20/20、`pnpm lint` 0 告警、`pnpm perf:ci` 15/15 预算全过、`pnpm desktop:dist -- --dir` + `pnpm desktop:smoke` 与 `../BetterMe.app` SHA-256 原子同步全部通过。
+
 ## Gemini 4 Neon Agent 团队编排配置（`@0xMovez` 8 步方案） · 2026-12-03
 
 - [x] **安装并验证 `gemini-api` CLI（Step 06）**：安装 `gemini-api v0.5.1` 至 `~/.local/bin/gemini-api`，保留订阅 / Orchestrator 默认配置并通过 `--dry-run` 校验。
@@ -799,8 +903,8 @@
 ## 远端优先本地合并 · 2026-11-15
 
 - [x] 按本人要求在现有agent-os从95256e2快进至39d4174，合入20个远端提交；5个冲突文件及2个依赖旧接口的调用/测试完整采用远端，无冲突本地改动保持未提交，无新分支/新提交/推送。
-- [x] 原56个已跟踪改动和60个新增文件保留于stash `86b0f02`；完整hash清单、Git行尾归一化前的vosk.js原始字节及恢复说明见 `/Users/feng/Documents/Private/简历/简历Agent/.remote-sync-backup-20261115-Bu8n9q/README.md`，历史stash不动。
-- [x] 类型16/16、双端构建9/9、桌面模块23/23、lint零warning及diff检查通过；596个安装资源同hash可回退同步，旧dist为 `/Users/feng/Documents/Private/简历/简历Agent/.unified-agent-app-dK85CC/previous-dist`。正式进程、窗口、账号/密钥/资料不动，真实模型调用0。
+- [x] 原56个已跟踪改动和60个新增文件保留于stash `86b0f02`；完整hash清单、Git行尾归一化前的vosk.js原始字节及恢复说明见 `<USER_HOME>/Documents/Private/简历/简历Agent/.remote-sync-backup-20261115-Bu8n9q/README.md`，历史stash不动。
+- [x] 类型16/16、双端构建9/9、桌面模块23/23、lint零warning及diff检查通过；596个安装资源同hash可回退同步，旧dist为 `<USER_HOME>/Documents/Private/简历/简历Agent/.unified-agent-app-dK85CC/previous-dist`。正式进程、窗口、账号/密钥/资料不动，真实模型调用0。
 - [ ] 定向133项131通过/2失败：远端Dock默认透明度与预设文案已改、旧断言未同步；保持远端行为，不改测试掩盖，未声称整仓测试通过。后续功能恢复与UI实测不属于本次代码同步。
 
 ## 机会卡片尺寸微调 · 2026-11-15

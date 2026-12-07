@@ -33,7 +33,7 @@
 
 ## 桌面与运行状态
 
-完整桌面重新构建后，现安装 App 与构建并集独立逐路径/大小/SHA 比较：533 文件、0 差异，因此没有重复替换成品。现安装 DFS SHA `7bdb7347f61e3dbb760d106457e087f7e767bc88ddb9395f48418108854ebf8f`，原回退 `9eb74f029a4848cc89166b19880909b5b031784a000202d7c44a09720497e486` 亦独立核验。可回退目录保持 `/Users/feng/Documents/Private/简历/简历Agent/.unified-agent-app-h6gVr5/previous-dist`。
+完整桌面重新构建后，现安装 App 与构建并集独立逐路径/大小/SHA 比较：533 文件、0 差异，因此没有重复替换成品。现安装 DFS SHA `7bdb7347f61e3dbb760d106457e087f7e767bc88ddb9395f48418108854ebf8f`，原回退 `9eb74f029a4848cc89166b19880909b5b031784a000202d7c44a09720497e486` 亦独立核验。可回退目录保持 `<USER_HOME>/Documents/Private/简历/简历Agent/.unified-agent-app-h6gVr5/previous-dist`。
 
 实际安装 main/preload/React 在独立离线 profile 启动与关窗重开两窗口通过，0 真实服务/模型请求。本项只证明成品可启动，不冒称真实用户账号完整业务验收。
 

@@ -43,7 +43,7 @@
 - 安装DFS：`9eb74f029a4848cc89166b19880909b5b031784a000202d7c44a09720497e486`
 - Web DFS：`84ef2669bc3421bacb21f5c4432e9d313ef4b44d85bbb570a3924e4d2cbc726b`
 - 紧邻前版DFS：`ca130f824018cf658de9b7dbb8b0b2a5685d8d8d8cc87db65a04c69511b43de7`
-- 回退：`/Users/feng/Documents/Private/简历/简历Agent/.unified-agent-app-BNNoOT/previous-dist`
+- 回退：`<USER_HOME>/Documents/Private/简历/简历Agent/.unified-agent-app-BNNoOT/previous-dist`
 - 独立核验：上述归档中的 `installed-verification.json`。
 
 同步成品实际 Electron34.2 main/preload/React启动和重开两窗口通过，3assets/4合成API读取/0真实服务或模型调用，exit0。GPU context警告未影响检查。这只证明成品可启动，不是委员会UI端到端验收。构建仍有既有Atlas Node外置化及大chunk提示。

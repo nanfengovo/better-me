@@ -50,7 +50,7 @@ campaign **local-cf65597d98dd26f0**；原件 `/tmp/betterme-attribution-v6-vamZQ
 - 最终106 Host/Eval +14 Desktop共120项通过（不是全仓）；完整实际HTTP三条原错挂→拒绝→同根修复/全文回执、单额度不重试、同组错引、重复真实支持、历史v3不升级、新冻结防绕过/失败保留均覆盖。最终 `/tmp/betterme-attribution-v6-final-regression.log`、`-desktop-tests.log`。中间恢复夹具曾因两个同时writer失败，先关闭原kernel后重开已修正，未放宽生产单writer。
 - Contracts/Host/Web类型、Host构建、定向ESLint零警告、完整 `pnpm desktop:build`通过，日志同前缀 `-contract-types/-host-types/-web-types/-host-build/-final-lint/-desktop-build.log`。
 - 安装533资源与构建逐路径/大小/SHA零差异；DFS **2afc50e0397b1ac3a71c208607b9bbc40d3262e974c9c4aa34590dfd90b774ac**，Web **f7cf6ed3b27285187eaaef924a811398ad48ee0500bac84ea2d89102ee2b130c**，独立排序 **46c74def22bbe4597dc110dea2ff4a9c157cbcb2ba692c70bfc83afa395cff51**。`/tmp/betterme-attribution-v6-sync.json` / `-installed-manifest.json`。
-- 完整可回退前版：`/Users/feng/Documents/Private/简历/简历Agent/.unified-agent-app-vFh2jk/previous-dist`，旧42da04e1…保留。成品main/preload/React离线两窗口退出0，3assets/4合成读取/0实际服务或模型调用，`/tmp/betterme-attribution-v6-installed-smoke.log`；profile `/private/var/folders/hj/dq9kl7md40l2hhdwppqsbc_r0000gn/T/betterme-electron-offline-cVygnj/summary.json`。GPU诊断非失败。
+- 完整可回退前版：`<USER_HOME>/Documents/Private/简历/简历Agent/.unified-agent-app-vFh2jk/previous-dist`，旧42da04e1…保留。成品main/preload/React离线两窗口退出0，3assets/4合成读取/0实际服务或模型调用，`/tmp/betterme-attribution-v6-installed-smoke.log`；profile `/private/var/folders/hj/dq9kl7md40l2hhdwppqsbc_r0000gn/T/betterme-electron-offline-cVygnj/summary.json`。GPU诊断非失败。
 - 原5173 PID90086、5179 PID89415仍在，无重启/刷新真实窗口；source-linked Host下次正常启动加载源码。真实草稿/简历/FactBase/凭据和dirty改动保留，未stage/提交/推送。
 
 ## 下一完成门

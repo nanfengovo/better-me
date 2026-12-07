@@ -63,7 +63,7 @@ campaign `local-5d649af757dd6e9d`；原运行 `/tmp/betterme-current-work-v7-yOZ
 - 新增四项 Host 反馈环覆盖源清单的确定/未知/多组/无据格式、单额度拒绝、原根两次完整修复和重启不重发、旧 v4 不升级；HTTP collector 另验证两份完整尝试及缺组拒绝归档。冻结层验证伪造接受不能绕过。
 - Contracts / Host / Web 类型、Host 构建、定向 ESLint、完整 pnpm desktop:build 通过，日志前缀 `/tmp/betterme-current-work-`。其中一次新评测测试的目录/返回值夹具错误已修正后重跑；没有修改生产逻辑来放宽断言。
 - 当前安装 `BetterMe.app/Contents/Resources/app/dist` 533 文件与构建逐路径/大小/SHA 无差异。安装 DFS `263ec7b02f33a2aadd79cbd16b5a67893932be4829209381fda5a262bc7dd146`，独立排序 manifest `386bc3a4ab71e6c071886368d1fbfa1deb268199f81b9745d1751bd0d5080fb1`，Web `f3fbbebbf0e467ac40e40d3579a74ff1e8c9fde6732e77195a9ce45860d03fa5`。
-- 可回退副本 `/Users/feng/Documents/Private/简历/简历Agent/.unified-agent-app-kCy52K/previous-dist`，紧邻前版 DFS `2afc50e0397b1ac3a71c208607b9bbc40d3262e974c9c4aa34590dfd90b774ac`。`/tmp/betterme-current-work-sync.json` 与 `-installed-manifest.json` 保存核对依据。
+- 可回退副本 `<USER_HOME>/Documents/Private/简历/简历Agent/.unified-agent-app-kCy52K/previous-dist`，紧邻前版 DFS `2afc50e0397b1ac3a71c208607b9bbc40d3262e974c9c4aa34590dfd90b774ac`。`/tmp/betterme-current-work-sync.json` 与 `-installed-manifest.json` 保存核对依据。
 - 安装成品 Electron 34.2 的 main/preload/React 离线两窗口完成，3 assets / 4 合成读取 / 0 实际服务或模型调用，退出 0。日志 `/tmp/betterme-current-work-installed-smoke.log`；隔离 profile `/private/var/folders/hj/dq9kl7md40l2hhdwppqsbc_r0000gn/T/betterme-electron-offline-zUx3fR/summary.json`，其中 GPU 诊断未使运行失败。
 - 真实窗口未强刷、原 Host 未重启，源码链接 Host 在下次正常启动加载新实现。个人原 PDF、FactBase、草稿、凭据与无关 dirty 改动保留，未 stage / 提交 / 推送。后续只读收尾没有再次替换 App。
 - 最后一次定向 ESLint（包含新增 HTTP 修复归档测试）退出 0，日志 `/tmp/betterme-current-work-final-lint-verified.log`；项目 Memory Bank 检查和 git diff --check 通过。收尾仅新增耐久核验产物及文档/项目停点，不需要再替换桌面资源。

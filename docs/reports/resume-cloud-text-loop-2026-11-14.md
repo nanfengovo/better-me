@@ -90,7 +90,7 @@
 | 双端构建 | `desktop-build-final.log` 9/9；仅原有大 chunk 提示，不掩盖告警。 |
 | 桌面模块测试 | `desktop-tests.log` 23/23；不是实际桌面文本流程验收。 |
 
-相邻 source-linked `BetterMe.app/Contents/Resources/app/dist` 已按 `scripts/sync-local-desktop-dist.mjs` 同清单核对同步，626 资源，hash `261ff0eea21952baa735092ade9ee06b4aeadaf4537bc245e2b79be8949b62e4`，Web hash `c028481c2de46c2fc1eeeedccedd8e14007c177fa02a4d27ba381895f0d74dd8`。同步前后资源 hash 相同；保留快照 `/Users/feng/Documents/Private/简历/简历Agent/.unified-agent-app-mzrkGV/previous-dist`，**它是同步前的同内容快照，不能声称用它即可撤销本功能**。没有启动默认 `.app` 或变更 userData；安装壳 plist 仍是 Electron 34.2.0，不是将开发依赖的 Electron 45.2.3 重新打包安装。没有新增 installed main/preload/React 实际启动结论。
+相邻 source-linked `BetterMe.app/Contents/Resources/app/dist` 已按 `scripts/sync-local-desktop-dist.mjs` 同清单核对同步，626 资源，hash `261ff0eea21952baa735092ade9ee06b4aeadaf4537bc245e2b79be8949b62e4`，Web hash `c028481c2de46c2fc1eeeedccedd8e14007c177fa02a4d27ba381895f0d74dd8`。同步前后资源 hash 相同；保留快照 `<USER_HOME>/Documents/Private/简历/简历Agent/.unified-agent-app-mzrkGV/previous-dist`，**它是同步前的同内容快照，不能声称用它即可撤销本功能**。没有启动默认 `.app` 或变更 userData；安装壳 plist 仍是 Electron 34.2.0，不是将开发依赖的 Electron 45.2.3 重新打包安装。没有新增 installed main/preload/React 实际启动结论。
 
 已关闭本片自有 5340 云端桥及 5341 文本 lab，所有云端原记录/合成任务和本机输出保留；未终止正式服务或 Ollama。个人三份 SSOT 与 Gold 的 `git status --short` 无改动，云端归档无 `apiKey` 属性。既有壁纸、设置、成长/盘点/翻译、地图、排版及其他并行 dirty work 原样保留。当前仍为 `agent-os`、HEAD `3a31cf29a34ad717ac22ef61fc43230a88b5549c`，未提交、推送或产生本片 Windows CI 结论。
 

@@ -8,7 +8,7 @@
 
 查询客户端兼容旧 workspace 构建：若运行中的包还没有 `createJobQueryIndex`，继续使用原 `queryJobs`，不因新增静态导出缺失而破坏现有服务。优化将在下次明确构建、启动时生效；**本报告不宣称当前打开页面已切换到新索引。**
 
-隔离构建目录：`/Users/feng/Documents/Private/简历/atlas-query-index-O3tW8v/workspace`。测试只使用合成岗位和 `.test` 来源，不向真实岗位库写入测试数据。
+隔离构建目录：`<USER_HOME>/Documents/Private/简历/atlas-query-index-O3tW8v/workspace`。测试只使用合成岗位和 `.test` 来源，不向真实岗位库写入测试数据。
 
 ## 实现
 

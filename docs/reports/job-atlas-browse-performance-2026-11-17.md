@@ -84,9 +84,9 @@ node --import tsx scripts/verify-atlas-browse-readonly.ts /absolute/path/to/jobs
 - 相关回归最终整批重跑：718 项，712 通过、0 失败、6 跳过，132.88 秒。范围是 `atlas-*.test.ts/tsx`、后台补全状态、关键词规则、新浏览 HTTP、只读通道隔离和共享 query 测试，不代表仓库全部测试。
 - 6 项跳过的是原有需显式启用的 5,000/15,000 岗基线/查询/主线程响应性压测；本轮另有上述真实 8,047 岗只读验证及原生 5,000→5,150 岗交互验证。
 - 最后调整只读通道负载计数后，4 项隔离运行时测试再次全部通过。最终 `desktop:build` 9/9 通过；Vite 原有的大 chunk 警告仍存在，不宣称解决 bundle 分拆。
-- 资源目录：`/Users/feng/Documents/Private/简历/简历Agent/BetterMe.app/Contents/Resources/app/dist`，598 个文件；安装 manifest SHA-256：`84af100e95aeda0bb51d6d294d3b4dcb9429c5a0b81f6ad0d49510d0d6e441ec`。
-- 首次本轮同步前的旧资源备份：`/Users/feng/Documents/Private/简历/简历Agent/.unified-agent-app-0MCjwN/previous-dist`，SHA-256：`effdde977b9b5b8fca5a375559ed387a8e476eef404bde9c55c815de4d3b8f98`。
-- 最后一次同步的再次备份：`/Users/feng/Documents/Private/简历/简历Agent/.unified-agent-app-NioPjS/previous-dist`，内容已与新版相同。回退本轮功能时应使用上面的首次旧资源备份，不是这次相同内容的再次备份。
+- 资源目录：`<USER_HOME>/Documents/Private/简历/简历Agent/BetterMe.app/Contents/Resources/app/dist`，598 个文件；安装 manifest SHA-256：`84af100e95aeda0bb51d6d294d3b4dcb9429c5a0b81f6ad0d49510d0d6e441ec`。
+- 首次本轮同步前的旧资源备份：`<USER_HOME>/Documents/Private/简历/简历Agent/.unified-agent-app-0MCjwN/previous-dist`，SHA-256：`effdde977b9b5b8fca5a375559ed387a8e476eef404bde9c55c815de4d3b8f98`。
+- 最后一次同步的再次备份：`<USER_HOME>/Documents/Private/简历/简历Agent/.unified-agent-app-NioPjS/previous-dist`，内容已与新版相同。回退本轮功能时应使用上面的首次旧资源备份，不是这次相同内容的再次备份。
 - 原生合成验收窗口与独立只读验证进程均已关闭；用户原 Electron 主进程及原岗位服务保持运行。上述功能验收阶段未删除任何用户数据，也尚未提交或推送 Git。
 
 ## 发布前复核（2026-11-17）

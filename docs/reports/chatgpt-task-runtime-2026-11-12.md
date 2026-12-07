@@ -27,12 +27,12 @@
 pnpm exec tsx --test apps/web/tests/{agent-task-runtime,chatgpt-task-facades-http,agent-companion-output,agent-workspace,resume-copilot,understanding-client,project-understanding-panel,mock-interview-http,free-chat-http,experience-refine-http,project-understanding-http,jd-match-http}.test.*
 ```
 
-账号双端夹具先启动 `pnpm exec tsx apps/web/node_modules/vite/bin/vite.js --config apps/web/tests/ui-lab/chatgpt-task-live.config.ts`，仅5299临时服务、签名合成 OAuth 和脚本回答。全新 Host 下运行 `node apps/desktop/tests/chatgpt-task-smoke.cjs '/Users/feng/Documents/Private/简历/简历Agent/BetterMe.app/Contents/Resources/app/dist'`。不得替换为原服务、原窗口或真实账号材料。
+账号双端夹具先启动 `pnpm exec tsx apps/web/node_modules/vite/bin/vite.js --config apps/web/tests/ui-lab/chatgpt-task-live.config.ts`，仅5299临时服务、签名合成 OAuth 和脚本回答。全新 Host 下运行 `node apps/desktop/tests/chatgpt-task-smoke.cjs '<USER_HOME>/Documents/Private/简历/简历Agent/BetterMe.app/Contents/Resources/app/dist'`。不得替换为原服务、原窗口或真实账号材料。
 
 ## 当前安装资源与保护范围
 
 - 最终 `BetterMe.app/Contents/Resources/app/dist`：533文件；独立只读比对构建并集按路径/大小/hash **0差异**；清单 SHA-256 `04e099f437f39b8ff3ee95166365e524e05dfc80ba79a63c88362b4da481bb4e`，Web清单 `c42b33d0927ed4d27218cc768c98dc5de0aa235a15eb122de48a87ac33691023`。
-- 紧邻最终版本的可回退备份：`/Users/feng/Documents/Private/简历/简历Agent/.unified-agent-app-Fy30xw/previous-dist`，清单 `cdea86cdefe579d30f98037aa2dac948e9b2e74cda3be00f7ec86d76a53e4cbf`。本轮开始前的 edc6ea98… 资源仍完整保存在 `.unified-agent-app-ZfzfMo/previous-dist`。中间重建分别用于真实模型名和完整输入修复，没有覆盖这些备份。
+- 紧邻最终版本的可回退备份：`<USER_HOME>/Documents/Private/简历/简历Agent/.unified-agent-app-Fy30xw/previous-dist`，清单 `cdea86cdefe579d30f98037aa2dac948e9b2e74cda3be00f7ec86d76a53e4cbf`。本轮开始前的 edc6ea98… 资源仍完整保存在 `.unified-agent-app-ZfzfMo/previous-dist`。中间重建分别用于真实模型名和完整输入修复，没有覆盖这些备份。
 - 最终成品 main/preload/React 离线 smoke 两窗口重开通过；摘要 `/private/var/folders/hj/dq9kl7md40l2hhdwppqsbc_r0000gn/T/betterme-electron-offline-7siiPV/summary.json`。这与账号链使用源码 React + 安装 preload 是两项独立证据，不混为运行中的原应用已刷新。
 - 外部 OpenAI/真实模型调用0；原5173/5179服务、真实简历/FactBase/凭据和用户页面未操作。仅停止自有5299/测试进程；没有提交、推送、发布或全局记忆写入。原页面需本人保护旧草稿后再手动重载。
 

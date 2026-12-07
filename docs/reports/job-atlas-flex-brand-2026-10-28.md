@@ -149,7 +149,7 @@ actions without keeping an empty third column permanently visible.
 ### Evidence
 
 Owned-browser evidence directory:
-`/Users/feng/Documents/Private/简历/atlas-flex-brand-qORHmm/`.
+`<USER_HOME>/Documents/Private/简历/atlas-flex-brand-qORHmm/`.
 
 - `desktop-15000-three-panes.jpg`, `medium-1024.jpg`.
 - `agent-3d-light.jpg`, `agent-3d-dark.jpg`.

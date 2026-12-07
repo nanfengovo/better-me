@@ -6,7 +6,7 @@
   "overallStatus": "implementation_complete_with_validation_limits",
   "progressSnapshot": {
     "phase": "bounded_validation_finished;implementation_complete_with_validation_limits",
-    "evidenceRoot": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance",
+    "evidenceRoot": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance",
     "authoritativeScope": "Current fields supersede historical* snapshots. Older evidence/requirements are retained, not claimed as current counts or pending work.",
     "activeRetests": [],
     "implementationComplete": true,
@@ -20,7 +20,7 @@
       "cancelled": 0,
       "exitCode": 1,
       "durationMs": 201058.814792,
-      "log": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/full-test-closure-final.log"
+      "log": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/full-test-closure-final.log"
     },
     "latestTargetedSuite": {
       "tests": 630,
@@ -30,7 +30,7 @@
       "cancelled": 0,
       "exitCode": 0,
       "actualRendererTests": 11,
-      "log": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/career-targeted-closure-final.log"
+      "log": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/career-targeted-closure-final.log"
     },
     "latestQualityAudit": "final-test-audit",
     "knownLimits": [
@@ -327,7 +327,7 @@
   ],
   "delivery": {
     "status": "verified_exact_final_derived_union",
-    "target": "/Users/feng/Documents/Private/简历/简历Agent/BetterMe.app/Contents/Resources/app/dist",
+    "target": "<USER_HOME>/Documents/Private/简历/简历Agent/BetterMe.app/Contents/Resources/app/dist",
     "installed": {
       "fileCount": 532,
       "directoryCount": 64,
@@ -338,7 +338,7 @@
       "path": "assets/index-BuI-q5WS.js",
       "sha256": "2657c02aff5ea36acf7eb5119860752b44dfbdd584ba1485dd03a63f98beba3c"
     },
-    "receipt": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/app-dist-sync-closure-final-2026-11-09-receipt.json",
+    "receipt": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/app-dist-sync-closure-final-2026-11-09-receipt.json",
     "receiptSha256": "bd50efb94d29429b0322cfb8cf626881116004697809aeec6ff5eee4c9594dc2",
     "latestBackup": "/private/var/folders/hj/dq9kl7md40l2hhdwppqsbc_r0000gn/T/betterme-app-dist-backup-fP7SZ3/previous-dist",
     "olderBackupsPreserved": [
@@ -362,7 +362,7 @@
       "cancelled": 0,
       "exitCode": 1,
       "durationMs": 201058.814792,
-      "log": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/full-test-closure-final.log"
+      "log": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/full-test-closure-final.log"
     },
     "targeted": {
       "tests": 630,
@@ -372,7 +372,7 @@
       "cancelled": 0,
       "exitCode": 0,
       "actualRendererTests": 11,
-      "log": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/career-targeted-closure-final.log"
+      "log": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/career-targeted-closure-final.log"
     },
     "typecheck": "13/13 tasks; exit0",
     "lint": "Root observed tracked serial session86656 exit0",
@@ -382,21 +382,21 @@
       "passed": 10,
       "failed": 0,
       "skipped": 0,
-      "log": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/desktop-closure-final.log"
+      "log": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/desktop-closure-final.log"
     },
     "golden": {
       "expectations": 36,
       "passed": 36,
       "scripted": true,
       "realModelQualityClaim": false,
-      "log": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/golden-closure-final.log"
+      "log": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/golden-closure-final.log"
     },
     "failureQualification": "Exact same 54 file+test names as strict snapshot. Documented bounded HEAD-source comparisons cover21; remaining33 JD-session failures lack individual HEAD execution proof. Not a clean-HEAD environment or all54proven preexisting.",
-    "audit": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/final-test-audit.json"
+    "audit": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/final-test-audit.json"
   },
   "historicalProgressSnapshot": {
     "phase": "production implemented;final strict-transport snapshots and specific Web/native positives verified;workspace notgreen,latest native committee/linked-PDF/remaining native acceptance pending",
-    "evidenceRoot": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance",
+    "evidenceRoot": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance",
     "protectedState": "agent-os branch and existing real services, credentials, account data, browser profiles and unrelated dirty changes preserved; no commit or push",
     "realModel": "Explicit local gemma4:e2b-it-qat only; remote cloud-tagged model excluded; no embedding model installed or downloaded",
     "verifiedFlows": [
@@ -428,7 +428,7 @@
       "cancelled": 0,
       "exitCode": 1,
       "durationMs": 210980.010625,
-      "log": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/full-test-strict-transport-final.log",
+      "log": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/full-test-strict-transport-final.log",
       "qualification": "Same named failure groups remain;bounded HEAD comparisons cover stated subset,not all54preexisting or a clean-HEAD environment."
     },
     "baselineComparisons": {
@@ -459,7 +459,7 @@
       "cancelled": 0,
       "exitCode": 0,
       "durationMs": 17701.940792,
-      "log": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/career-targeted-strict-transport-final.log",
+      "log": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/career-targeted-strict-transport-final.log",
       "actualRendererTests": 11,
       "qualification": "Final frozen strict Host source;skips/unconfigured capabilities are not runtime acceptance."
     },
@@ -529,23 +529,23 @@
       "evidence": [
         {
           "id": "career-targeted",
-          "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/career-targeted-strict-transport-final.log"
+          "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/career-targeted-strict-transport-final.log"
         },
         {
           "id": "committee-strict-operation",
-          "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/committee-strict-public-operation.json"
+          "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/committee-strict-public-operation.json"
         },
         {
           "id": "committee-strict-ui",
-          "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/committee-strict-completed-ui.txt"
+          "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/committee-strict-completed-ui.txt"
         },
         {
           "id": "committee-strict-image",
-          "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/committee-strict-completed.png"
+          "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/committee-strict-completed.png"
         },
         {
           "id": "source-scope",
-          "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/scope-setup-with-jobs.png"
+          "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/scope-setup-with-jobs.png"
         }
       ],
       "implementation": "implemented",
@@ -633,11 +633,11 @@
       "evidence": [
         {
           "id": "career-targeted",
-          "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/career-targeted-strict-transport-final.log"
+          "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/career-targeted-strict-transport-final.log"
         },
         {
           "id": "simulation",
-          "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/simulation-real-cohort.png"
+          "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/simulation-real-cohort.png"
         }
       ],
       "implementation": "implemented",
@@ -710,39 +710,39 @@
       "evidence": [
         {
           "id": "career-targeted",
-          "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/career-targeted-strict-transport-final.log"
+          "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/career-targeted-strict-transport-final.log"
         },
         {
           "id": "layout-adoption",
-          "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/layout-actual-adoption-receipt-fixed.png"
+          "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/layout-actual-adoption-receipt-fixed.png"
         },
         {
           "id": "native-layout",
-          "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/native-production-layout-measured.png"
+          "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/native-production-layout-measured.png"
         },
         {
           "id": "actual-pdf",
-          "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/actual-final-pdf.pdf"
+          "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/actual-final-pdf.pdf"
         },
         {
           "id": "actual-docx",
-          "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/actual-final-docx.docx"
+          "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/actual-final-docx.docx"
         },
         {
           "id": "docx-derived",
-          "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/actual-final-docx-rendered.pdf"
+          "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/actual-final-docx-rendered.pdf"
         },
         {
           "id": "pdf-page",
-          "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/final-production-pdf-page-1.png"
+          "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/final-production-pdf-page-1.png"
         },
         {
           "id": "docx-page1",
-          "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/final-production-docx-page-1.png"
+          "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/final-production-docx-page-1.png"
         },
         {
           "id": "docx-page2",
-          "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/final-production-docx-page-2.png"
+          "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/final-production-docx-page-2.png"
         }
       ],
       "implementation": "implemented",
@@ -851,27 +851,27 @@
       "evidence": [
         {
           "id": "career-targeted",
-          "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/career-targeted-strict-transport-final.log"
+          "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/career-targeted-strict-transport-final.log"
         },
         {
           "id": "badge-strict-operation",
-          "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/badge-strict-public-operation.json"
+          "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/badge-strict-public-operation.json"
         },
         {
           "id": "badge-strict-render",
-          "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/badge-strict-vork.png"
+          "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/badge-strict-vork.png"
         },
         {
           "id": "badge-strict-image",
-          "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/badge-strict-completed.png"
+          "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/badge-strict-completed.png"
         },
         {
           "id": "gpu-fixture",
-          "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/constellation-real-gpu-desktop.png"
+          "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/constellation-real-gpu-desktop.png"
         },
         {
           "id": "gpu-filter",
-          "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/constellation-filter-selected.png"
+          "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/constellation-filter-selected.png"
         }
       ],
       "implementation": "implemented",
@@ -965,39 +965,39 @@
       "evidence": [
         {
           "id": "career-targeted",
-          "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/career-targeted-strict-transport-final.log"
+          "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/career-targeted-strict-transport-final.log"
         },
         {
           "id": "architecture",
-          "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/architecture-chaos-desktop.png"
+          "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/architecture-chaos-desktop.png"
         },
         {
           "id": "native-smoke",
-          "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/native-production-smoke.json"
+          "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/native-production-smoke.json"
         },
         {
           "id": "native-architecture-restored",
-          "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/native-architecture-new-context-restored-ui.txt"
+          "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/native-architecture-new-context-restored-ui.txt"
         },
         {
           "id": "native-architecture-real-qa",
-          "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/native-architecture-real-qa-ui.txt"
+          "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/native-architecture-real-qa-ui.txt"
         },
         {
           "id": "native-architecture-real-save",
-          "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/native-architecture-real-qa-readback-ui.txt"
+          "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/native-architecture-real-qa-readback-ui.txt"
         },
         {
           "id": "native-architecture-review-image",
-          "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/native-architecture-real-review.png"
+          "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/native-architecture-real-review.png"
         },
         {
           "id": "architecture-strict-source-ui",
-          "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/architecture-strict-source-qa-ui.txt"
+          "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/architecture-strict-source-qa-ui.txt"
         },
         {
           "id": "architecture-strict-source-image",
-          "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/architecture-strict-source-review.png"
+          "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/architecture-strict-source-review.png"
         }
       ],
       "implementation": "implemented",
@@ -1101,19 +1101,19 @@
       "evidence": [
         {
           "id": "career-targeted",
-          "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/career-targeted-strict-transport-final.log"
+          "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/career-targeted-strict-transport-final.log"
         },
         {
           "id": "harvest-card",
-          "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/harvest-card-desktop.png"
+          "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/harvest-card-desktop.png"
         },
         {
           "id": "harvest-adopt",
-          "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/harvest-adoption-state-desktop.png"
+          "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/harvest-adoption-state-desktop.png"
         },
         {
           "id": "harvest-revoke",
-          "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/harvest-revoked-desktop.png"
+          "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/harvest-revoked-desktop.png"
         }
       ],
       "implementation": "implemented",
@@ -1196,11 +1196,11 @@
       "evidence": [
         {
           "id": "career-targeted",
-          "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/career-targeted-strict-transport-final.log"
+          "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/career-targeted-strict-transport-final.log"
         },
         {
           "id": "forensics",
-          "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/forensics-public-source-desktop.png"
+          "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/forensics-public-source-desktop.png"
         }
       ],
       "implementation": "implemented",
@@ -1275,43 +1275,43 @@
       "evidence": [
         {
           "id": "career-targeted",
-          "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/career-targeted-strict-transport-final.log"
+          "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/career-targeted-strict-transport-final.log"
         },
         {
           "id": "twin-strict-preview",
-          "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/twin-strict-preview-ui.txt"
+          "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/twin-strict-preview-ui.txt"
         },
         {
           "id": "twin-strict-public-qa",
-          "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/twin-strict-public-qa.json"
+          "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/twin-strict-public-qa.json"
         },
         {
           "id": "twin-strict-access-lifecycle",
-          "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/twin-strict-access-lifecycle.json"
+          "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/twin-strict-access-lifecycle.json"
         },
         {
           "id": "twin-strict-recipient",
-          "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/twin-strict-recipient-ui.txt"
+          "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/twin-strict-recipient-ui.txt"
         },
         {
           "id": "twin-strict-unknown-image",
-          "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/twin-strict-recipient-unknown.png"
+          "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/twin-strict-recipient-unknown.png"
         },
         {
           "id": "twin-strict-revocation",
-          "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/twin-strict-revocation-ui.txt"
+          "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/twin-strict-revocation-ui.txt"
         },
         {
           "id": "twin-strict-revoked-image",
-          "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/twin-strict-recipient-revoked.png"
+          "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/twin-strict-recipient-revoked.png"
         },
         {
           "id": "twin-strict-owner-revoked",
-          "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/twin-strict-owner-revoked-ui.txt"
+          "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/twin-strict-owner-revoked-ui.txt"
         },
         {
           "id": "runtime-report",
-          "path": "/Users/feng/Documents/Private/简历/简历Agent/better-me-agent-os/docs/reports/career-os-runtime-configuration-2026-11-09.md"
+          "path": "<USER_HOME>/Documents/Private/简历/简历Agent/better-me-agent-os/docs/reports/career-os-runtime-configuration-2026-11-09.md"
         }
       ],
       "implementation": "implemented",
@@ -1425,15 +1425,15 @@
       "evidence": [
         {
           "id": "career-targeted",
-          "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/career-targeted-strict-transport-final.log"
+          "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/career-targeted-strict-transport-final.log"
         },
         {
           "id": "mcp-unconfigured",
-          "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/mcp-unconfigured-desktop.png"
+          "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/mcp-unconfigured-desktop.png"
         },
         {
           "id": "runtime-report",
-          "path": "/Users/feng/Documents/Private/简历/简历Agent/better-me-agent-os/docs/reports/career-os-runtime-configuration-2026-11-09.md"
+          "path": "<USER_HOME>/Documents/Private/简历/简历Agent/better-me-agent-os/docs/reports/career-os-runtime-configuration-2026-11-09.md"
         }
       ],
       "implementation": "implemented",
@@ -1509,31 +1509,31 @@
       "evidence": [
         {
           "id": "career-targeted",
-          "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/career-targeted-strict-transport-final.log"
+          "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/career-targeted-strict-transport-final.log"
         },
         {
           "id": "privacy-draft",
-          "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/privacy-local-draft-desktop.png"
+          "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/privacy-local-draft-desktop.png"
         },
         {
           "id": "privacy-strict-source-ui",
-          "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/privacy-strict-original-grant-ui.txt"
+          "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/privacy-strict-original-grant-ui.txt"
         },
         {
           "id": "privacy-strict-source-image",
-          "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/privacy-strict-original-grant.png"
+          "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/privacy-strict-original-grant.png"
         },
         {
           "id": "runtime-report",
-          "path": "/Users/feng/Documents/Private/简历/简历Agent/better-me-agent-os/docs/reports/career-os-runtime-configuration-2026-11-09.md"
+          "path": "<USER_HOME>/Documents/Private/简历/简历Agent/better-me-agent-os/docs/reports/career-os-runtime-configuration-2026-11-09.md"
         },
         {
           "id": "privacy-strict-draft",
-          "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/privacy-strict-local-draft-ui.txt"
+          "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/privacy-strict-local-draft-ui.txt"
         },
         {
           "id": "privacy-strict-revoked",
-          "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/privacy-strict-local-revoked-ui.txt"
+          "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/privacy-strict-local-revoked-ui.txt"
         }
       ],
       "implementation": "implemented",
@@ -1632,15 +1632,15 @@
       "evidence": [
         {
           "id": "career-targeted",
-          "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/career-targeted-strict-transport-final.log"
+          "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/career-targeted-strict-transport-final.log"
         },
         {
           "id": "golden",
-          "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/golden-strict-transport-final.log"
+          "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/golden-strict-transport-final.log"
         },
         {
           "id": "replay",
-          "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/mobile-replay.png"
+          "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/mobile-replay.png"
         }
       ],
       "implementation": "implemented",
@@ -1718,19 +1718,19 @@
       "evidence": [
         {
           "id": "career-targeted",
-          "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/career-targeted-strict-transport-final.log"
+          "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/career-targeted-strict-transport-final.log"
         },
         {
           "id": "feedback",
-          "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/feedback-report-desktop.png"
+          "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/feedback-report-desktop.png"
         },
         {
           "id": "rules-applied",
-          "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/rules-applied-desktop.png"
+          "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/rules-applied-desktop.png"
         },
         {
           "id": "rules-reverted",
-          "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/rules-reverted-desktop.png"
+          "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/rules-reverted-desktop.png"
         }
       ],
       "implementation": "implemented",
@@ -1815,91 +1815,91 @@
   "globalEvidence": [
     {
       "id": "targeted-closure",
-      "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/career-targeted-closure-final.log",
+      "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/career-targeted-closure-final.log",
       "scope": "Final closure snapshot; synthetic isolated acceptance only",
       "result": "630tests626pass0fail4skip; actualrenderer11nonskip",
       "limitations": "Evidence proves only its stated scope; not universal production signoff."
     },
     {
       "id": "final-test-audit",
-      "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/final-test-audit.json",
+      "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/final-test-audit.json",
       "scope": "Final closure snapshot; synthetic isolated acceptance only",
       "result": "final quality and bounded historical-failure qualification",
       "limitations": "Evidence proves only its stated scope; not universal production signoff."
     },
     {
       "id": "committee-closure",
-      "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/committee-closure-operation.json",
+      "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/committee-closure-operation.json",
       "scope": "Final closure snapshot; synthetic isolated acceptance only",
       "result": "actual local Web14calls21reads115781ms18500chars completed",
       "limitations": "Evidence proves only its stated scope; not universal production signoff."
     },
     {
       "id": "native-committee-final",
-      "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/native-committee-strict-public-operation.json",
+      "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/native-committee-strict-public-operation.json",
       "scope": "Final closure snapshot; synthetic isolated acceptance only",
       "result": "actual compiled Native14calls21reads105744ms completed",
       "limitations": "Evidence proves only its stated scope; not universal production signoff."
     },
     {
       "id": "wording-closure",
-      "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/native-layout-wording-closure-proof.json",
+      "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/native-layout-wording-closure-proof.json",
       "scope": "Final closure snapshot; synthetic isolated acceptance only",
       "result": "partial:3empty real candidate responses; no fresh review/no adoption",
       "limitations": "Evidence proves only its stated scope; not universal production signoff."
     },
     {
       "id": "linked-pdf-closure",
-      "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/capsule-linked-pdf-proof.json",
+      "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/capsule-linked-pdf-proof.json",
       "scope": "Final closure snapshot; synthetic isolated acceptance only",
       "result": "actual final PDF exact capsule URI and zero-cookie read/revoke403",
       "limitations": "Evidence proves only its stated scope; not universal production signoff."
     },
     {
       "id": "diagram-closure",
-      "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/diagram-closure-proof.json",
+      "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/diagram-closure-proof.json",
       "scope": "Final closure snapshot; synthetic isolated acceptance only",
       "result": "actual UI saved graph projection/redaction/publish/SVG/no-cookie/revoke403",
       "limitations": "Evidence proves only its stated scope; not universal production signoff."
     },
     {
       "id": "rules-closure",
-      "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/rules-closure-proof.json",
+      "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/rules-closure-proof.json",
       "scope": "Final closure snapshot; synthetic isolated acceptance only",
       "result": "actual local analyses bind appliedv3/revertedv4 rule fingerprints",
       "limitations": "Evidence proves only its stated scope; not universal production signoff."
     },
     {
       "id": "native-minimum-closure",
-      "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/native-minimum-closure-proof.json",
+      "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/native-minimum-closure-proof.json",
       "scope": "Final closure snapshot; synthetic isolated acceptance only",
       "result": "compiled latest asset1180x760 no horizontal overflow",
       "limitations": "Evidence proves only its stated scope; not universal production signoff."
     },
     {
       "id": "golden-closure",
-      "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/golden-closure-final.log",
+      "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/golden-closure-final.log",
       "scope": "Final closure snapshot; synthetic isolated acceptance only",
       "result": "36scripted expectations, not real-model semantic quality",
       "limitations": "Evidence proves only its stated scope; not universal production signoff."
     },
     {
       "id": "app-sync-closure",
-      "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/app-dist-sync-closure-final-2026-11-09-receipt.json",
+      "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/app-dist-sync-closure-final-2026-11-09-receipt.json",
       "scope": "Final closure snapshot; synthetic isolated acceptance only",
       "result": "third recoverable exact union sync; old backups unchanged",
       "limitations": "Evidence proves only its stated scope; not universal production signoff."
     },
     {
       "id": "cleanup-closure",
-      "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/final-service-cleanup.json",
+      "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/final-service-cleanup.json",
       "scope": "Final closure snapshot; synthetic isolated acceptance only",
       "result": "owned QA closed; original services retained; daily activation still required",
       "limitations": "Evidence proves only its stated scope; not universal production signoff."
     },
     {
       "id": "career-targeted",
-      "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/career-targeted-strict-transport-final.log",
+      "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/career-targeted-strict-transport-final.log",
       "scope": "Final strict-transport scoped Career OS regression including11actual renderer tests",
       "result": "601tests/597pass/0fail/4skip/0cancelled;exit0;17701.940792ms",
       "limitations": [
@@ -1908,7 +1908,7 @@
     },
     {
       "id": "full-suite",
-      "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/full-test-strict-transport-final.log",
+      "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/full-test-strict-transport-final.log",
       "scope": "Final strict-transport full workspace regression",
       "result": "4406tests/4332pass/54fail/20skip/0cancelled;exit1;210980.010625ms",
       "limitations": [
@@ -1917,21 +1917,21 @@
     },
     {
       "id": "typecheck",
-      "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/typecheck-strict-transport-final.log",
+      "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/typecheck-strict-transport-final.log",
       "scope": "Full workspace TypeScript after final Host freeze",
       "result": "13/13tasks successful;exit0;4.295s",
       "limitations": []
     },
     {
       "id": "lint",
-      "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/lint-strict-transport-final.log",
+      "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/lint-strict-transport-final.log",
       "scope": "Full lint after final Host freeze",
       "result": "Root observed serial session16665 exit0;empty lint stdout is normal",
       "limitations": []
     },
     {
       "id": "build",
-      "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/build-strict-transport-final.log",
+      "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/build-strict-transport-final.log",
       "scope": "Full workspace production build after final Host freeze",
       "result": "9/9tasks successful;exit0;50.311s;7cached",
       "limitations": [
@@ -1940,7 +1940,7 @@
     },
     {
       "id": "desktop-tests",
-      "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/desktop-strict-transport-final.log",
+      "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/desktop-strict-transport-final.log",
       "scope": "Final Desktop isolation/manager regression",
       "result": "10/10pass;exit0;182.706708ms",
       "limitations": [
@@ -1949,7 +1949,7 @@
     },
     {
       "id": "golden",
-      "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/golden-strict-transport-final.log",
+      "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/golden-strict-transport-final.log",
       "scope": "36scripted protocol fixtures,not actual-model quality",
       "result": "36/36expected outcomes;expectationPassRate1;fixture faithfulness1;fixture citationPrecision1;431scripted calls;204tool steps;28ms",
       "limitations": [
@@ -1958,7 +1958,7 @@
     },
     {
       "id": "head-jd",
-      "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/head-jd-readonly-comparison-2026-11-09.log",
+      "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/head-jd-readonly-comparison-2026-11-09.log",
       "scope": "Six primary source/test files identical to HEAD; ten selected same-symptom failures",
       "result": "10 reproduced failures; current==HEAD 7674df22; log SHA d926d9755a1057ad24949dc29b5b01b015624bae31e266ade0fc1feae3b531b2",
       "limitations": [
@@ -1967,7 +1967,7 @@
     },
     {
       "id": "desktop-baseline",
-      "path": "/Users/feng/Documents/Private/简历/简历Agent/better-me-agent-os/docs/reports/career-os-existing-desktop-test-baseline-2026-11-09.md",
+      "path": "<USER_HOME>/Documents/Private/简历/简历Agent/better-me-agent-os/docs/reports/career-os-existing-desktop-test-baseline-2026-11-09.md",
       "scope": "Existing desktop six-failure HEAD-source comparison",
       "result": "Same six named failures with same actual/expected",
       "limitations": [
@@ -1976,7 +1976,7 @@
     },
     {
       "id": "native-smoke",
-      "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/native-production-smoke.json",
+      "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/native-production-smoke.json",
       "scope": "Actual compiled Desktop main + latest production preview; isolated profile; 0 selected claims and 0 jobs",
       "result": "Root viewed all nine tab screenshots; no alert smoke",
       "limitations": [
@@ -1985,7 +1985,7 @@
     },
     {
       "id": "native-layout",
-      "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/native-production-layout-measured.png",
+      "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/native-production-layout-measured.png",
       "scope": "Actual native DOM measurement in the empty selected scope",
       "result": "Root observed 1 page / 33 lines / 0 issues / 16% tail whitespace",
       "limitations": [
@@ -1994,7 +1994,7 @@
     },
     {
       "id": "source-scope",
-      "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/scope-setup-with-jobs.png",
+      "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/scope-setup-with-jobs.png",
       "scope": "Web explicit source/runtime/claim/job scope form",
       "result": "Root observed isolated scope setup",
       "limitations": [
@@ -2003,7 +2003,7 @@
     },
     {
       "id": "committee-partial",
-      "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/committee-third-public-operation.json",
+      "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/committee-third-public-operation.json",
       "scope": "Earlier captured real local-model committee",
       "result": "Earlier partial operation retained as diagnostic history;superseded by committee-strict-operation",
       "limitations": [
@@ -2012,7 +2012,7 @@
     },
     {
       "id": "simulation",
-      "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/simulation-real-cohort.png",
+      "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/simulation-real-cohort.png",
       "scope": "Frozen synthetic two-job cohort and conditional scenario comparison",
       "result": "Root observed actual UI comparison",
       "limitations": [
@@ -2021,7 +2021,7 @@
     },
     {
       "id": "layout-adoption",
-      "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/layout-actual-adoption-receipt-fixed.png",
+      "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/layout-actual-adoption-receipt-fixed.png",
       "scope": "Web explicit manual layout adoption and formal Workspace readback",
       "result": "Root observed lineHeight 1.6→1.4 with exact saved version readback",
       "limitations": [
@@ -2030,14 +2030,14 @@
     },
     {
       "id": "actual-pdf",
-      "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/actual-final-pdf.pdf",
+      "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/actual-final-pdf.pdf",
       "scope": "Latest actual UI final PDF",
       "result": "SHA256 e4a998dd88d9521bdcb8c4fce432ba47bce1a8f4b54455fcf0bd2d969f9de073; 1 page; Root viewed; body and links aligned",
       "limitations": []
     },
     {
       "id": "actual-docx",
-      "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/actual-final-docx.docx",
+      "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/actual-final-docx.docx",
       "scope": "Latest exact UI DOCX source bytes",
       "result": "SHA256 d7e57b770d7b3ee0f7f04b6710f8d35e7234724ebdcb8afeb5631f90f8ea3610",
       "limitations": [
@@ -2046,7 +2046,7 @@
     },
     {
       "id": "docx-derived",
-      "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/actual-final-docx-rendered.pdf",
+      "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/actual-final-docx-rendered.pdf",
       "scope": "Derived PDF from latest exact DOCX",
       "result": "SHA256 cb0080c63a64ae499368865017f86e58c8209b5d9e50f18bf18f3d29d6258bca; 2 pages; Root viewed both; Chinese readable",
       "limitations": [
@@ -2055,28 +2055,28 @@
     },
     {
       "id": "pdf-page",
-      "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/final-production-pdf-page-1.png",
+      "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/final-production-pdf-page-1.png",
       "scope": "Latest actual PDF page image",
       "result": "Root viewed independently",
       "limitations": []
     },
     {
       "id": "docx-page1",
-      "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/final-production-docx-page-1.png",
+      "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/final-production-docx-page-1.png",
       "scope": "Latest actual DOCX-derived page 1 image",
       "result": "Root viewed independently",
       "limitations": []
     },
     {
       "id": "docx-page2",
-      "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/final-production-docx-page-2.png",
+      "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/final-production-docx-page-2.png",
       "scope": "Latest actual DOCX-derived page 2 image",
       "result": "Root viewed independently; orphan page remains",
       "limitations": []
     },
     {
       "id": "gpu-fixture",
-      "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/constellation-real-gpu-desktop.png",
+      "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/constellation-real-gpu-desktop.png",
       "scope": "Actual Cesium WebGL using four synthetic fixture office points",
       "result": "Root observed real GPU render",
       "limitations": [
@@ -2085,7 +2085,7 @@
     },
     {
       "id": "gpu-filter",
-      "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/constellation-filter-selected.png",
+      "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/constellation-filter-selected.png",
       "scope": "Four-point GPU fixture filter, selection and revocation",
       "result": "Root observed controls",
       "limitations": [
@@ -2094,7 +2094,7 @@
     },
     {
       "id": "architecture",
-      "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/architecture-chaos-desktop.png",
+      "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/architecture-chaos-desktop.png",
       "scope": "Web editable architecture and simulated propagation",
       "result": "Root observed graph/chaos controls",
       "limitations": [
@@ -2103,14 +2103,14 @@
     },
     {
       "id": "harvest-card",
-      "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/harvest-card-desktop.png",
+      "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/harvest-card-desktop.png",
       "scope": "Fresh synthetic Git commit and explicit local-model micro-card",
       "result": "Root observed actual Git→local model→card",
       "limitations": []
     },
     {
       "id": "harvest-adopt",
-      "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/harvest-adoption-state-desktop.png",
+      "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/harvest-adoption-state-desktop.png",
       "scope": "Exact user-reviewed personal statement and formal Workspace version readback",
       "result": "Root observed adopted state",
       "limitations": [
@@ -2119,7 +2119,7 @@
     },
     {
       "id": "harvest-revoke",
-      "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/harvest-revoked-desktop.png",
+      "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/harvest-revoked-desktop.png",
       "scope": "Opt-in watcher revocation",
       "result": "Root observed revoked state",
       "limitations": [
@@ -2128,7 +2128,7 @@
     },
     {
       "id": "forensics",
-      "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/forensics-public-source-desktop.png",
+      "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/forensics-public-source-desktop.png",
       "scope": "Explicit public HTTPS, no-cookie read with timestamp/hash provenance",
       "result": "Root observed public source disclosure",
       "limitations": [
@@ -2137,7 +2137,7 @@
     },
     {
       "id": "mcp-unconfigured",
-      "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/mcp-unconfigured-desktop.png",
+      "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/mcp-unconfigured-desktop.png",
       "scope": "Unconfigured trusted MCP operator configuration",
       "result": "Root observed unavailable UI",
       "limitations": [
@@ -2146,7 +2146,7 @@
     },
     {
       "id": "privacy-draft",
-      "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/privacy-local-draft-desktop.png",
+      "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/privacy-local-draft-desktop.png",
       "scope": "Earlier local disclosure form/draft view",
       "result": "Observed UI state",
       "limitations": [
@@ -2155,7 +2155,7 @@
     },
     {
       "id": "replay",
-      "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/mobile-replay.png",
+      "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/mobile-replay.png",
       "scope": "Replay mobile UI plus durable timeline integration tests",
       "result": "Observed UI with persistent-fork feature exercised in Root flow",
       "limitations": [
@@ -2164,14 +2164,14 @@
     },
     {
       "id": "feedback",
-      "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/feedback-report-desktop.png",
+      "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/feedback-report-desktop.png",
       "scope": "Version-bound self-reported outcome and timestamped claim notes",
       "result": "Root observed analysis",
       "limitations": []
     },
     {
       "id": "rules-applied",
-      "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/rules-applied-desktop.png",
+      "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/rules-applied-desktop.png",
       "scope": "Explicit sidecar evolution patch approval",
       "result": "Root observed applied revision",
       "limitations": [
@@ -2180,7 +2180,7 @@
     },
     {
       "id": "rules-reverted",
-      "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/rules-reverted-desktop.png",
+      "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/rules-reverted-desktop.png",
       "scope": "Explicit rule export/revert",
       "result": "Root observed reverted revision",
       "limitations": [
@@ -2189,7 +2189,7 @@
     },
     {
       "id": "runtime-report",
-      "path": "/Users/feng/Documents/Private/简历/简历Agent/better-me-agent-os/docs/reports/career-os-runtime-configuration-2026-11-09.md",
+      "path": "<USER_HOME>/Documents/Private/简历/简历Agent/better-me-agent-os/docs/reports/career-os-runtime-configuration-2026-11-09.md",
       "scope": "Trusted operator settings, renderer, privacy, capsule/loopback limits, desktop isolation and exact sync receipts",
       "result": "Documented runtime interfaces and bounded verification",
       "limitations": [
@@ -2207,7 +2207,7 @@
     },
     {
       "id": "native-architecture-restored",
-      "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/native-architecture-new-context-restored-ui.txt",
+      "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/native-architecture-new-context-restored-ui.txt",
       "scope": "Actual native graph save, revoke, fresh same-hash grant and explicit restore",
       "result": "Root observed 2 nodes / 1 edge; SQLite moved to 620/250; disk-full simulated unknown; no old faults/Q&A restored",
       "limitations": [
@@ -2216,7 +2216,7 @@
     },
     {
       "id": "native-architecture-real-qa",
-      "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/native-architecture-real-qa-ui.txt",
+      "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/native-architecture-real-qa-ui.txt",
       "scope": "Actual native local Gemma question and answer review",
       "result": "Root observed successful native Gemma Q&A/review with implementation evidence unknown",
       "limitations": [
@@ -2225,7 +2225,7 @@
     },
     {
       "id": "native-architecture-real-save",
-      "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/native-architecture-real-qa-readback-ui.txt",
+      "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/native-architecture-real-qa-readback-ui.txt",
       "scope": "Actual native model Q&A/review formal save",
       "result": "Root observed formal save and same-scope reload preserving1fault,2turns and review",
       "limitations": [
@@ -2234,7 +2234,7 @@
     },
     {
       "id": "native-architecture-review-image",
-      "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/native-architecture-real-review.png",
+      "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/native-architecture-real-review.png",
       "scope": "Actual native model review image",
       "result": "Root independently viewed review with design distinguished from unknown implementation evidence",
       "limitations": [
@@ -2243,7 +2243,7 @@
     },
     {
       "id": "mobile-production",
-      "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/production-mobile-smoke.json",
+      "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/production-mobile-smoke.json",
       "scope": "Latest production Web at 390x844, nine tabs",
       "result": "Root viewed all nine screenshots; document width and scrollWidth 390; alerts 0",
       "limitations": [
@@ -2252,7 +2252,7 @@
     },
     {
       "id": "committee-strict-operation",
-      "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/committee-strict-public-operation.json",
+      "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/committee-strict-public-operation.json",
       "scope": "Final strict-transport real local Gemma committee; one explicitly authorized synthetic Lease claim",
       "result": "completed;14 model calls;21 reads;149113ms;7 role records;0 issues;1 supported low-risk claim",
       "sha256": "a1cf42a319ce48eee784841510589a2e797c4497692306eebc7634bc4efbce55",
@@ -2263,7 +2263,7 @@
     },
     {
       "id": "committee-strict-ui",
-      "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/committee-strict-completed-ui.txt",
+      "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/committee-strict-completed-ui.txt",
       "scope": "Production completed report and separate personal-contribution publication review",
       "result": "Root observed completed report and separately saved contribution review",
       "sha256": "828f80641a27d3da182912863fee9565017a5190ae27dba280baaf5588dc970b",
@@ -2274,7 +2274,7 @@
     },
     {
       "id": "committee-strict-image",
-      "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/committee-strict-completed.png",
+      "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/committee-strict-completed.png",
       "scope": "Actual completed production Web report image",
       "result": "Root independently viewed",
       "sha256": "0031fa56658648abf110105500ad4663418177ba44012014a13234bcc9384455",
@@ -2285,7 +2285,7 @@
     },
     {
       "id": "badge-strict-operation",
-      "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/badge-strict-public-operation.json",
+      "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/badge-strict-public-operation.json",
       "scope": "Actual receipt-bound Vork and exact-range static JSON metric",
       "result": "completed;transitions.json L1–1:3 declared entries;768x768 PNG;3719ms;hardware not_measured",
       "sha256": "9f14278a3fbc1b479a61d091cdf485db1b5acb29081cbd64cc3852b33045ddc1",
@@ -2296,7 +2296,7 @@
     },
     {
       "id": "badge-strict-render",
-      "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/badge-strict-vork.png",
+      "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/badge-strict-vork.png",
       "scope": "Exact actual Vork PNG",
       "result": "Root independently viewed;SHA c2819b7f755d276a3a5176ba39b59605bce8a1e35423c3f657c55d6d5dd68bc8",
       "sha256": "c2819b7f755d276a3a5176ba39b59605bce8a1e35423c3f657c55d6d5dd68bc8",
@@ -2307,7 +2307,7 @@
     },
     {
       "id": "badge-strict-image",
-      "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/badge-strict-completed.png",
+      "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/badge-strict-completed.png",
       "scope": "Production completed badge UI",
       "result": "Root independently viewed",
       "sha256": "ed90716d611ca5fc3b88e04c567813364c6383b172bd8ea2cc70e6a9521bd07a",
@@ -2318,7 +2318,7 @@
     },
     {
       "id": "privacy-strict-source-ui",
-      "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/privacy-strict-original-grant-ui.txt",
+      "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/privacy-strict-original-grant-ui.txt",
       "scope": "Original completed-committee grant/range local-only source configuration",
       "result": "Root observed lease.ts L1–25 revalidation;1local_only source+1explicit private term;embedding/cloud unavailable",
       "sha256": "b61025158c4315440dadd4b0a8cd5f42c94ee953826152dc25276fdb59fa5e90",
@@ -2329,7 +2329,7 @@
     },
     {
       "id": "privacy-strict-source-image",
-      "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/privacy-strict-original-grant.png",
+      "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/privacy-strict-original-grant.png",
       "scope": "Actual production original-grant source configuration image",
       "result": "Root independently viewed",
       "sha256": "bd1eccd28bd3f8cd2a48277b98e14f387c4f3379bb2ba3f93e87c92433f41581",
@@ -2340,7 +2340,7 @@
     },
     {
       "id": "twin-strict-preview",
-      "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/twin-strict-preview-ui.txt",
+      "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/twin-strict-preview-ui.txt",
       "scope": "Selected-field immutable/redacted capsule preview",
       "result": "Root observed true preview before explicit publish",
       "sha256": "bc235077d049d5291d952c03b034ad146a3428170f2655330ef304ff713027f2",
@@ -2351,7 +2351,7 @@
     },
     {
       "id": "twin-strict-public-qa",
-      "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/twin-strict-public-qa.json",
+      "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/twin-strict-public-qa.json",
       "scope": "Fresh0cookie recipient known/unknown/injection Q&A",
       "result": "Known answer has exact published-field citations;unknown/injection return unknown with0citations;fragment cleared",
       "sha256": "29329b9432eefe1b2f0c4498415c58cd19a4244b94cabed30a69e7554a56ff03",
@@ -2362,7 +2362,7 @@
     },
     {
       "id": "twin-strict-access-lifecycle",
-      "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/twin-strict-access-lifecycle.json",
+      "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/twin-strict-access-lifecycle.json",
       "scope": "Local QR decoding,recipient and access-revocation lifecycle",
       "result": "232SVG;CoreImage decoded1QR matching SHA;0cookies;token revoke403;capsule revoke confirmed/issue disabled",
       "sha256": "501ce1abc8f244880af7cfc4444a0dd2eed03d33760e4bf065888df7b2d76bd8",
@@ -2373,7 +2373,7 @@
     },
     {
       "id": "twin-strict-recipient",
-      "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/twin-strict-recipient-ui.txt",
+      "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/twin-strict-recipient-ui.txt",
       "scope": "Fresh recipient read-only capsule page",
       "result": "Root observed selected published content without owner cookies",
       "sha256": "c2234b89d7cd9f14af43ea9a83435352bcebb295bdaac4a73a02d2269d9cce41",
@@ -2384,7 +2384,7 @@
     },
     {
       "id": "twin-strict-unknown-image",
-      "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/twin-strict-recipient-unknown.png",
+      "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/twin-strict-recipient-unknown.png",
       "scope": "Actual recipient unknown-answer image",
       "result": "Root independently viewed",
       "sha256": "2389d56f46280bc6936598dc662964682601c037b8631f328b86a17c7fb15d49",
@@ -2395,7 +2395,7 @@
     },
     {
       "id": "twin-strict-revocation",
-      "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/twin-strict-revocation-ui.txt",
+      "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/twin-strict-revocation-ui.txt",
       "scope": "Same recipient after token revoke",
       "result": "Access denied403",
       "sha256": "5c51bce8dd919c8a2474e01087dd230a446829d783c4baf77eb3020226e6364b",
@@ -2406,7 +2406,7 @@
     },
     {
       "id": "twin-strict-revoked-image",
-      "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/twin-strict-recipient-revoked.png",
+      "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/twin-strict-recipient-revoked.png",
       "scope": "Actual revoked-recipient image",
       "result": "Root independently viewed",
       "sha256": "71d0f817743c62906ebf6ba45bbc3e3711fe8c22771f521712092b718a5cd755",
@@ -2417,7 +2417,7 @@
     },
     {
       "id": "twin-strict-owner-revoked",
-      "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/twin-strict-owner-revoked-ui.txt",
+      "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/twin-strict-owner-revoked-ui.txt",
       "scope": "Owner-side capsule revoke",
       "result": "Confirmed;issuance disabled",
       "sha256": "405b3a7c294e4bf3daf8b30ef976e3534711d353d29e9df9d75c022b75174c72",
@@ -2428,7 +2428,7 @@
     },
     {
       "id": "strict-app-comparison",
-      "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/strict-transport-app-bundle-comparison-2026-11-09.json",
+      "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/strict-transport-app-bundle-comparison-2026-11-09.json",
       "scope": "Two stable read-only full SHA scans after latest strict-transport desktop build",
       "result": "fresh union==App==installed pin;532files/137250837bytes/64dirs;0diff;no third refresh needed",
       "sha256": "a11804b6391b70537dfbc3577348da3c7e75b6f5622dd1cf7078cd820930a0e5",
@@ -2439,7 +2439,7 @@
     },
     {
       "id": "desktop-build",
-      "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/desktop-build-strict-transport-final.log",
+      "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/desktop-build-strict-transport-final.log",
       "scope": "Latest production Web+Desktop main/preload build",
       "result": "Root serial session16665 exit0;Web19.60s/main4ms/preload2ms",
       "limitations": [
@@ -2448,7 +2448,7 @@
     },
     {
       "id": "architecture-strict-source-ui",
-      "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/architecture-strict-source-qa-ui.txt",
+      "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/architecture-strict-source-qa-ui.txt",
       "scope": "Production source-backed architecture import,question/review and formal save",
       "result": "Original grant L1–25 fresh read;2inventory items explicitly confirmed;one service node carries source citation;actual local model question+review+save",
       "sha256": "7f254efee5ac88184dcc198dbb6cd26a9503565e918628510c9fa4be1547488e",
@@ -2459,7 +2459,7 @@
     },
     {
       "id": "architecture-strict-source-image",
-      "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/architecture-strict-source-review.png",
+      "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/architecture-strict-source-review.png",
       "scope": "Actual production source-backed architecture review image",
       "result": "Root independently viewed",
       "sha256": "63d186398f6cc357eca24d668106941e8f0a062e768023920916ea367b5c9163",
@@ -2470,7 +2470,7 @@
     },
     {
       "id": "privacy-strict-draft",
-      "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/privacy-strict-local-draft-ui.txt",
+      "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/privacy-strict-local-draft-ui.txt",
       "scope": "Actual strict local Gemma disclosure-draft preparation",
       "result": "2exact fields preserve synthetic Lease claim and not-deployed limit;1local_only source excluded from summary;0redactions/0repairs;cloud approval actually disabled",
       "sha256": "57e457ab3114d41de8e581ae20d4c89f0feef19dd8b8be7af34bbb1af0ca7d11",
@@ -2481,7 +2481,7 @@
     },
     {
       "id": "privacy-strict-revoked",
-      "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/privacy-strict-local-revoked-ui.txt",
+      "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/privacy-strict-local-revoked-ui.txt",
       "scope": "Actual local privacy-operation revoke",
       "result": "Root observed revoke confirmed",
       "sha256": "0e6566a723e1fdb1d485d085535f7d9b3edb41c9c7b6d8905b338460f9573261",
@@ -2600,7 +2600,7 @@
   ],
   "historicalDelivery": {
     "status": "verified_derived_bytes_not_native_signoff",
-    "target": "/Users/feng/Documents/Private/简历/简历Agent/BetterMe.app/Contents/Resources/app/dist",
+    "target": "<USER_HOME>/Documents/Private/简历/简历Agent/BetterMe.app/Contents/Resources/app/dist",
     "productionInputs": {
       "fileCount": 744,
       "bytes": 122211382,
@@ -2662,7 +2662,7 @@
       ]
     },
     "latestBundleRecheck": {
-      "path": "/Users/feng/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/strict-transport-app-bundle-comparison-2026-11-09.json",
+      "path": "<USER_HOME>/.codex/visualizations/2026/11/08/01a1bc03-ba43-72d1-9a16-1e39203205da/career-os-acceptance/strict-transport-app-bundle-comparison-2026-11-09.json",
       "sha256": "a11804b6391b70537dfbc3577348da3c7e75b6f5622dd1cf7078cd820930a0e5",
       "status": "byte_identical_no_third_refresh_needed",
       "files": 532,

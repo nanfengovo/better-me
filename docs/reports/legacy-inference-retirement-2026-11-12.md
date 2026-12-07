@@ -54,7 +54,7 @@ Electron 原始目录：`/private/var/folders/hj/dq9kl7md40l2hhdwppqsbc_r0000gn/
 ```sh
 pnpm exec tsx --test apps/web/tests/one-off-task-http.test.tsx apps/web/tests/agent-companion-output.test.tsx apps/web/tests/agent-client-run.test.ts apps/agent-host/tests/legacy-inference-retirement.test.ts apps/agent-host/tests/server.test.ts
 pnpm exec tsx apps/web/node_modules/vite/bin/vite.js --config apps/web/tests/ui-lab/chatgpt-task-live.config.ts
-node apps/desktop/tests/chatgpt-task-smoke.cjs '/Users/feng/Documents/Private/简历/简历Agent/BetterMe.app/Contents/Resources/app/dist'
+node apps/desktop/tests/chatgpt-task-smoke.cjs '<USER_HOME>/Documents/Private/简历/简历Agent/BetterMe.app/Contents/Resources/app/dist'
 ```
 
 日志：`/tmp/betterme-one-off-regression-final.log`（52）、`betterme-one-off-neighbor-final.log`（99）、`betterme-one-off-desktop-tests.log`（14）、`betterme-one-off-types-final.log`、`betterme-one-off-host-build.log`、`betterme-one-off-lint-final.log`、`betterme-one-off-desktop-build.log`、`betterme-one-off-electron-ready.log`、`betterme-one-off-offline.log`。
@@ -65,7 +65,7 @@ node apps/desktop/tests/chatgpt-task-smoke.cjs '/Users/feng/Documents/Private/�
 
 - 安装清单：`aa4220eb5fa283b69d765486867af7942a2555501a5ae9b1568adaa1ecbd0622`。
 - Web 清单：`40f3a78631276b8d68bb2a4d14fd3aa1f75186a8fc8dc59b4588134711e5c11b`。
-- 紧邻前版备份：`/Users/feng/Documents/Private/简历/简历Agent/.unified-agent-app-Wn9MHG/previous-dist`；前版清单 `20ce8653d79a269362600c05f49c8283ffa8ec6fcc7eb4e500dbc0d3f39d3ad9`，未覆盖旧备份。
+- 紧邻前版备份：`<USER_HOME>/Documents/Private/简历/简历Agent/.unified-agent-app-Wn9MHG/previous-dist`；前版清单 `20ce8653d79a269362600c05f49c8283ffa8ec6fcc7eb4e500dbc0d3f39d3ad9`，未覆盖旧备份。
 - 构建 Host `dist/server.js`：`63a8e0eb131cd5e86ba52593a57bc48df6df808f2f4a4a9f08ee94babe845ee9`；`dist/tasks/runtime.js`：`62bb7da26f56bfebd88f4b5d68fc389df3396c26d65dcb378f5d610c3eddd00c`。当前是 source-linked App，不把资源同步说成对旧运行中 Host 的热替换。
 
 真实窗口、原 5173 / 5179 服务、简历 / FactBase / 凭据 / 未发送草稿与无关 Git 改动未操作；没有强制刷新、提交、推送、换分支或发布。本批在已有大量脏改动的 `agent-os` 上 scoped 实现，不声称工作树干净。

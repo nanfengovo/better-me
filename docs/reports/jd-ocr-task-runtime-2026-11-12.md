@@ -32,7 +32,7 @@ Electron 原始目录：`/private/var/folders/hj/dq9kl7md40l2hhdwppqsbc_r0000gn/
 ```sh
 pnpm exec tsx --test apps/agent-host/tests/jd-ocr-task.test.ts apps/agent-host/tests/jd-intake-task.test.ts apps/agent-host/tests/career-task-runtime.test.ts apps/agent-host/tests/agent-task-kernel.test.ts apps/agent-host/tests/career-task-http.test.ts apps/web/tests/jd-ocr-http.test.ts apps/web/tests/jd-intake-http.test.ts apps/web/tests/jd-import.test.tsx apps/web/tests/jd-match-readiness-ui.test.tsx
 pnpm exec tsx apps/web/node_modules/vite/bin/vite.js --config apps/web/tests/ui-lab/jd-ocr-live.config.ts
-node apps/desktop/tests/jd-ocr-smoke.cjs '/Users/feng/Documents/Private/简历/简历Agent/BetterMe.app/Contents/Resources/app/dist'
+node apps/desktop/tests/jd-ocr-smoke.cjs '<USER_HOME>/Documents/Private/简历/简历Agent/BetterMe.app/Contents/Resources/app/dist'
 ```
 
 最终日志：`/tmp/betterme-jd-ocr-regression-final.log`（72）、`betterme-jd-ocr-neighbor-final.log`（28）、`betterme-jd-ocr-desktop-tests.log`（14）、`betterme-jd-ocr-electron-final.log`、`betterme-jd-ocr-desktop-build.log`、`betterme-jd-ocr-host-build.log`、`betterme-jd-ocr-lint-final.log`、`betterme-jd-ocr-offline.log`。
@@ -40,7 +40,7 @@ node apps/desktop/tests/jd-ocr-smoke.cjs '/Users/feng/Documents/Private/简历/�
 ## 当前安装资源与保护
 
 - 相邻 BetterMe.app 已可回退同步。最终独立按路径 / 大小 / SHA-256 比对：预期 533、安装 533、差异 0。安装清单 `20ce8653d79a269362600c05f49c8283ffa8ec6fcc7eb4e500dbc0d3f39d3ad9`，Web 清单 `61b08ccc8c30b5ddbbab67753fc635ae58930ce2d2fdb07b5092a0c0fb80c8a9`。
-- 紧邻前版完整备份：`/Users/feng/Documents/Private/简历/简历Agent/.unified-agent-app-PtUDXr/previous-dist`；前版清单 `54b8ec2a8762603d7228f420f907d46d7770df6651326108acc38ca791214d1c`。未覆盖原备份。
+- 紧邻前版完整备份：`<USER_HOME>/Documents/Private/简历/简历Agent/.unified-agent-app-PtUDXr/previous-dist`；前版清单 `54b8ec2a8762603d7228f420f907d46d7770df6651326108acc38ca791214d1c`。未覆盖原备份。
 - 安装 main / preload / React 的离线两窗口重开另行通过，摘要 `betterme-electron-offline-5Snigj/summary.json`：Electron 34.2.0、4 次合成读取、0 真实服务 / 模型调用；它不是上述 OCR 全链的替代证据。
 - 自有 5301 / 浏览器 / 测试进程已退出。真实窗口、原 5173 / 5179 服务、真实简历 / FactBase / 凭据 / 未发送草稿与无关 Git 改动未操作；没有强制刷新、提交、推送或发布。当前是已有脏工作区内的 scoped 实现，不声称整仓干净。
 

@@ -34,12 +34,12 @@
 
 截图与浏览器记录：
 
-- [桌面概览](/Users/feng/Documents/Private/简历/atlas-status-clarity-Eg9US0/verification/desktop-overview.png)
-- [600px 限高首屏](/Users/feng/Documents/Private/简历/atlas-status-clarity-Eg9US0/verification/desktop-600.png)
-- [窄屏深色](/Users/feng/Documents/Private/简历/atlas-status-clarity-Eg9US0/verification/mobile-dark.png)
-- [独立入库回执错误](/Users/feng/Documents/Private/简历/atlas-status-clarity-Eg9US0/verification/import-error.png)
-- [原因未知](/Users/feng/Documents/Private/简历/atlas-status-clarity-Eg9US0/verification/unknown-cause.png)
-- [浏览器验证记录](/Users/feng/Documents/Private/简历/atlas-status-clarity-Eg9US0/verification/browser-checks.json)
+- [桌面概览](<USER_HOME>/Documents/Private/简历/atlas-status-clarity-Eg9US0/verification/desktop-overview.png)
+- [600px 限高首屏](<USER_HOME>/Documents/Private/简历/atlas-status-clarity-Eg9US0/verification/desktop-600.png)
+- [窄屏深色](<USER_HOME>/Documents/Private/简历/atlas-status-clarity-Eg9US0/verification/mobile-dark.png)
+- [独立入库回执错误](<USER_HOME>/Documents/Private/简历/atlas-status-clarity-Eg9US0/verification/import-error.png)
+- [原因未知](<USER_HOME>/Documents/Private/简历/atlas-status-clarity-Eg9US0/verification/unknown-cause.png)
+- [浏览器验证记录](<USER_HOME>/Documents/Private/简历/atlas-status-clarity-Eg9US0/verification/browser-checks.json)
 
 截图中的 1220/1122/15 为独立合成回执，不是对用户本轮错误原因的推断。
 
@@ -52,11 +52,11 @@
 - 修改的独立组件、新 helper 和相关测试 ESLint：通过。AtlasWorkspace 原有 **6 个错误、1 个警告** 在修改前后相同，未将其算作本轮修复或声称全仓 lint 通过。
 - 本轮没有重新做 5000/15000 岗的 FPS、INP 或首次加载专项，不用上述测试替代性能指标。
 
-主要命令使用现有 Node/tsx/TypeScript，不安装依赖或重构建共享包。完整工作台输出位于 [status-clarity-workspace-tests.log](/Users/feng/Documents/Private/简历/atlas-status-clarity-Eg9US0/workspace/output/status-clarity-workspace-tests.log)。
+主要命令使用现有 Node/tsx/TypeScript，不安装依赖或重构建共享包。完整工作台输出位于 [status-clarity-workspace-tests.log](<USER_HOME>/Documents/Private/简历/atlas-status-clarity-Eg9US0/workspace/output/status-clarity-workspace-tests.log)。
 
 ## 安全接入
 
-修改先在 `/Users/feng/Documents/Private/简历/atlas-status-clarity-Eg9US0/workspace` 中完成。接入前核对主项目 765 个既有源文件哈希，没有并发改动，再以明确的 16 个文件清单应用补丁；未覆盖其他未提交修改。
+修改先在 `<USER_HOME>/Documents/Private/简历/atlas-status-clarity-Eg9US0/workspace` 中完成。接入前核对主项目 765 个既有源文件哈希，没有并发改动，再以明确的 16 个文件清单应用补丁；未覆盖其他未提交修改。
 
 接入前后只读校验：
 

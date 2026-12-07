@@ -57,7 +57,7 @@ PDF仅评测留样：`output/pdf/Gold_Backend_Local_v3_仅评测_不可投递.pd
 - 最终 **98/98 Host/Eval**：7条专用候选契约测试及普通聊天、原生/配置/账号runtime、认证HTTP、项目/根内核和完整Eval集；日志 `/tmp/betterme-candidate-v3-delivery-regression.log`。覆盖完整wire、错误schema、原账修复/单次上限、来源文字不切phase、partial/reopen/迟到、v1/v2/v3重建与成功/失败/未决的完整质量报告。不是整仓全绿或真实模型质量通过。
 - **14/14 Desktop**，日志 `/tmp/betterme-candidate-v3-desktop-tests.log`。Contracts/Web类型、Host构建、定向ESLint和完整 `pnpm desktop:build` 通过；日志 `/tmp/betterme-candidate-v3-{contract-types,web-types,host-build,final-lint,desktop-build}.log`。Vite大chunk/Node外置化提示保留，不称零警告。
 - 可恢复同步并独立逐路径/大小/SHA-256核对：预期533、安装533、差异0。当前安装 DFS 清单 **a93e1c46b395a97a60a38c09724a249501328fb0f267b543f796aa88d13a9ff1**；Web清单 **78b13561f25a982cf8ab59a9ab9380ff81680b18fa17fcbde3371ffb2a6a2829**。
-- 紧邻前版清单 c22309e2…，完整回退 `/Users/feng/Documents/Private/简历/简历Agent/.unified-agent-app-raAT2Z/previous-dist`。同步/独立核对 `/tmp/betterme-candidate-v3-{sync,installed-manifest}.json`。未重启用户原Host或刷新真实页面；源链接Host的下次正常启动才加载新代码。
+- 紧邻前版清单 c22309e2…，完整回退 `<USER_HOME>/Documents/Private/简历/简历Agent/.unified-agent-app-raAT2Z/previous-dist`。同步/独立核对 `/tmp/betterme-candidate-v3-{sync,installed-manifest}.json`。未重启用户原Host或刷新真实页面；源链接Host的下次正常启动才加载新代码。
 - 安装成品离线 main/preload/React 两窗口重开通过，3 assets/4合成读取/0实际服务或模型调用；`/tmp/betterme-candidate-v3-installed-smoke.log`，独立profile摘要 `/private/var/folders/hj/dq9kl7md40l2hhdwppqsbc_r0000gn/T/betterme-electron-offline-qKbtBa/summary.json`。GPU提示未阻止断言，登录smoke不冒充已登录业务链。
 
 ## 下一完成门

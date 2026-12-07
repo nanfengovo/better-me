@@ -2,7 +2,7 @@
 
 ## 完成内容
 
-在原 Mac 工作区 `/Users/feng/Documents/Private/简历/简历Agent/better-me-agent-os`、`agent-os` 分支接续本地未提交改动，四类任务接入 `bounded-model-executor.ts`。领域只提供输入准备、提示、解析/验证和交付；共享循环负责任务存储上限、模型准入、完整输出归档、完成原因检查、有限修复及交付检查点。
+在原 Mac 工作区 `<USER_HOME>/Documents/Private/简历/简历Agent/better-me-agent-os`、`agent-os` 分支接续本地未提交改动，四类任务接入 `bounded-model-executor.ts`。领域只提供输入准备、提示、解析/验证和交付；共享循环负责任务存储上限、模型准入、完整输出归档、完成原因检查、有限修复及交付检查点。
 
 主内核 `service.ts` 从 1785 行降至 1675 行，新增执行模块 109 行。收益是四处维护的流程集中，不据此声称性能或真实模型质量提升。
 

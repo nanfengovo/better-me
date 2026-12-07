@@ -41,7 +41,7 @@ pnpm desktop:build
 
 ## 本机 App
 
-最终同步到相邻源链接版 `/Users/feng/Documents/Private/简历/简历Agent/BetterMe.app`，533 个资源；清单摘要 `62e914088a6328c19ae62e4d07b513dd3da28e96b62f1295123ac6373f0814ae`。同步脚本校验构建源/目标并发变化、拒绝符号链接，替换前完整资源在 `../.unified-agent-app-jf4O2k/previous-dist`；本轮开始前的原资源在 `../.unified-agent-app-qm8k8s/previous-dist`，均保留可恢复。
+最终同步到相邻源链接版 `<USER_HOME>/Documents/Private/简历/简历Agent/BetterMe.app`，533 个资源；清单摘要 `62e914088a6328c19ae62e4d07b513dd3da28e96b62f1295123ac6373f0814ae`。同步脚本校验构建源/目标并发变化、拒绝符号链接，替换前完整资源在 `../.unified-agent-app-jf4O2k/previous-dist`；本轮开始前的原资源在 `../.unified-agent-app-qm8k8s/previous-dist`，均保留可恢复。
 
 安装资源的实际 Electron main/preload/React 离线启动、关窗重开通过，两个窗口，无真实服务或模型调用；回执 `/private/var/folders/hj/dq9kl7md40l2hhdwppqsbc_r0000gn/T/betterme-electron-offline-xpjAlc/summary.json`。软件渲染的 GPU 上下文日志仍存在，不宣称零错误日志。
 

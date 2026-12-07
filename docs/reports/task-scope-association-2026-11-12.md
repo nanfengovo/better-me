@@ -31,7 +31,7 @@
 
 - Contracts/Host/Web类型、Host构建、定向ESLint `--max-warnings 0`、完整 `pnpm desktop:build` 通过；日志 `/tmp/betterme-scope-association-{contract-types,host-types,web-types,host-build,lint,desktop-build}.log`。既有Vite Node外置/大chunk提示保留。
 - 最终sync `/tmp/betterme-scope-association-final-sync.json`；独立逐路径/大小/SHA核对 `/tmp/betterme-scope-association-final-installed-manifest.json`：533预期/533安装/0差异。DFS清单 **59a76b93a0a382f53493990fc659db7278053c4887286fc48f864b6447e29229**，Web **829a7422cc99fcdeaba50b86770c32440744e3eaaddf2efe483a96fc1b2473b1**。
-- 紧邻前版331bae19…回退 `/Users/feng/Documents/Private/简历/简历Agent/.unified-agent-app-4admfn/previous-dist`；本轮开始前2b0a7502…完整回退 `/Users/feng/Documents/Private/简历/简历Agent/.unified-agent-app-wihqJW/previous-dist`，两份均保留。
+- 紧邻前版331bae19…回退 `<USER_HOME>/Documents/Private/简历/简历Agent/.unified-agent-app-4admfn/previous-dist`；本轮开始前2b0a7502…完整回退 `<USER_HOME>/Documents/Private/简历/简历Agent/.unified-agent-app-wihqJW/previous-dist`，两份均保留。
 - 当前安装main/preload/React离线两窗口smoke进程0，3assets/4合成读取/0实际服务或模型；`/tmp/betterme-scope-association-final-installed-smoke.log`，profile `/private/var/folders/hj/dq9kl7md40l2hhdwppqsbc_r0000gn/T/betterme-electron-offline-s1Gz4v/summary.json`。GPU诊断不影响成功，不冒充正式业务链。
 - 原5173 PID90086、5179 PID89415仍在；未重启/刷新真实窗口。source-linked Host需本人下次正常启动加载新代码。真实简历/FactBase/原PDF/凭据/草稿及其他dirty改动未动，未stage/提交/推送/换分支。
 

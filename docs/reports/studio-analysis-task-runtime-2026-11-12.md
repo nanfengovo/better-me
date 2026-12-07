@@ -33,7 +33,7 @@
 - 安装 DFS：`ca130f824018cf658de9b7dbb8b0b2a5685d8d8d8cc87db65a04c69511b43de7`
 - Web DFS：`09d12fe16e31a23e06c5243e2456a0caaaa96b9dddd5458e9b447cebe4e57047`
 - 紧邻前版：`9212849fe1ebe892aa93af3cfd0ad170c9cf6c8f561f8e7a53cbc1325159ca72`
-- 回退：`/Users/feng/Documents/Private/简历/简历Agent/.unified-agent-app-OwlY14/previous-dist`
+- 回退：`<USER_HOME>/Documents/Private/简历/简历Agent/.unified-agent-app-OwlY14/previous-dist`
 - 完整独立核验：`output/agent-runs/studio-analysis-installed-verification-2026-11-12.json`
 
 已同步成品的隔离 Electron 34.2 main/preload/React 启动及两次开窗通过，3 assets/4合成API读取/0实际服务或模型调用。完整smoke日志亦归档。它是成品启动检查，不是五类分析的完整浏览器/Electron操作验收；五类链路当前证据为生产调用者的真实认证HTTP。

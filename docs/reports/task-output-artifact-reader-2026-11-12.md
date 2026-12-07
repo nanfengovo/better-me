@@ -51,7 +51,7 @@
 
 - 安装清单：`c22309e299dbc57dc9d80b8cbf196db140dd293875cded41eab372e0aced8543`。
 - Web清单：`4db7f49d45cfdb5a5ace83f4c57d95494fc2b1fab7fc9b03d3de1081ecaec8b4`。
-- 紧邻前版：`cdb867ee53adb69c67b4ee4da56dab31f94a8697c4d7f37d8e670fed931db8d1`，回退 `/Users/feng/Documents/Private/简历/简历Agent/.unified-agent-app-sLxtdG/previous-dist`。
+- 紧邻前版：`cdb867ee53adb69c67b4ee4da56dab31f94a8697c4d7f37d8e670fed931db8d1`，回退 `<USER_HOME>/Documents/Private/简历/简历Agent/.unified-agent-app-sLxtdG/previous-dist`。
 - 同步/独立核对日志 `/tmp/betterme-task-output-{sync,manifest}.json`。
 - 安装成品离线 Electron34.2.0 main/preload/React、两个窗口重开通过，3 assets/4 synthetic reads，独立profile、0实际服务/模型调用。摘要 `/private/var/folders/hj/dq9kl7md40l2hhdwppqsbc_r0000gn/T/betterme-electron-offline-DRDh03/summary.json`。GPU context 提示未阻止断言，不把登录页 smoke 当已登录业务证明。
 

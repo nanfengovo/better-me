@@ -59,7 +59,7 @@ STAR仅为来源标注的字面结构筛查，不是事实核准。后端两条�
 - 初次103项通过；增加容量回归的并行复跑有1项采样/报告测试触达30秒超时，日志 `/tmp/betterme-bound-v4-final-regression.log` 保留。实测结束后按原30秒门槛、并发1重跑105项全通过，无放宽断言/门槛，不把超时轮报成全绿。
 - Contracts/Web类型、Host构建、定向ESLint `--max-warnings 0`、完整 `pnpm desktop:build` 通过。日志 `/tmp/betterme-bound-v4-{contract-types,web-types,host-build,lint,eval-final-lint,desktop-build}.log`；既有Vite大chunk/Node外置化提示保留。
 - 独立逐路径/大小/SHA-256：预期533、安装533、差异0。当前DFS清单 **2b0a750246868fa30d1a67d149a7bef46813f96c5e782d2fb0eb54b0d66fc556**；Web **30f5aa0bd831288b08c2eafa2f2cd9d81d9f079ab9c19cd37a204a71f6e60e28**。
-- 紧邻前版a93e1c46…完整回退 `/Users/feng/Documents/Private/简历/简历Agent/.unified-agent-app-zdTxkg/previous-dist`；核对 `/tmp/betterme-bound-v4-{sync,installed-manifest}.json`。
+- 紧邻前版a93e1c46…完整回退 `<USER_HOME>/Documents/Private/简历/简历Agent/.unified-agent-app-zdTxkg/previous-dist`；核对 `/tmp/betterme-bound-v4-{sync,installed-manifest}.json`。
 - 安装Electron34.2 main/preload/React独立profile两窗口重开通过，3assets/4合成读取/0实际服务模型调用；`/tmp/betterme-bound-v4-installed-smoke.log`，profile摘要 `/private/var/folders/hj/dq9kl7md40l2hhdwppqsbc_r0000gn/T/betterme-electron-offline-okZEmy/summary.json`。GPU提示未阻止通过，不冒称正式账号业务链。
 - 原5173/5179服务及真实窗口未重启/刷新，源链接Host需本人下次正常启动才加载新代码。未stage、提交、推送、切分支或清理dirty worktree。
 

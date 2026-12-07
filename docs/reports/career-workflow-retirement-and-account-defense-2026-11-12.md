@@ -61,7 +61,7 @@ Playwright 会话 `betterme-account-defense-1112` 只接自有 5299。实际按�
 
 - 安装清单：`cdb867ee53adb69c67b4ee4da56dab31f94a8697c4d7f37d8e670fed931db8d1`。
 - Web 清单：`f6f9cce1340e58bbe22209fda2a55b78d5ecb29ab393ae983dbfd4f9581dbff0`。
-- 紧邻前版备份：`/Users/feng/Documents/Private/简历/简历Agent/.unified-agent-app-YnMbAd/previous-dist`；其清单 `de0c03b014aac6e65bb502cf7a3943a306b9a7314d8dfbcf1144329db713fe59`。本阶段首次 workflow 构建的前版另保留于 `.unified-agent-app-Jc1lRc/previous-dist`，未覆盖旧备份。
+- 紧邻前版备份：`<USER_HOME>/Documents/Private/简历/简历Agent/.unified-agent-app-YnMbAd/previous-dist`；其清单 `de0c03b014aac6e65bb502cf7a3943a306b9a7314d8dfbcf1144329db713fe59`。本阶段首次 workflow 构建的前版另保留于 `.unified-agent-app-Jc1lRc/previous-dist`，未覆盖旧备份。
 - Host `dist/server.js`：`33868c71e945b9ec5366c888e17a7f33afd0e87ca1fb1723f7074171b7181c60`；`dist/tasks/runtime.js`：`62bb7da26f56bfebd88f4b5d68fc389df3396c26d65dcb378f5d610c3eddd00c`；安装 preload：`70cb32be239ff1f00c102248b1ea8cf9746365b76250c8246a41ea1c001c256e`。
 - 最后安装成品离线检查：Electron34.2.0、实际 main/preload/React、两窗口重开、3 assets/4 synthetic reads、独立 profile、0 真实服务/模型调用。摘要 `betterme-electron-offline-ZsvBVe/summary.json`（系统临时目录）；既有 GPU context 提示未影响断言，不把登录页 smoke 当作已登录业务全链。
 

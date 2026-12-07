@@ -105,9 +105,9 @@ pnpm desktop:build
 
 ## 桌面资源与恢复
 
-本机源链接版 `/Users/feng/Documents/Private/简历/简历Agent/BetterMe.app` 已同步当前构建的 Web 资源与 Electron main/preload。逐路径文件大小和 SHA-256 对比为 533/533 一致。安装目录清单摘要为 `1090756141c49d866505f5c50d194b6803b905e1629e1bc3b7fb6d13384babd0`。
+本机源链接版 `<USER_HOME>/Documents/Private/简历/简历Agent/BetterMe.app` 已同步当前构建的 Web 资源与 Electron main/preload。逐路径文件大小和 SHA-256 对比为 533/533 一致。安装目录清单摘要为 `1090756141c49d866505f5c50d194b6803b905e1629e1bc3b7fb6d13384babd0`。
 
-同步脚本为 `scripts/sync-local-desktop-dist.mjs`，只处理明确的相邻 App 资源目录，拒绝符号链接、构建源变化或安装资源并发变化，保留整份旧资源供恢复。本轮备份为 `/Users/feng/Documents/Private/简历/简历Agent/.unified-agent-app-B31khI/previous-dist`；未删除旧资源或用户资料。这不是独立便携安装包，也没有更改 macOS 签名或发布远端版本。
+同步脚本为 `scripts/sync-local-desktop-dist.mjs`，只处理明确的相邻 App 资源目录，拒绝符号链接、构建源变化或安装资源并发变化，保留整份旧资源供恢复。本轮备份为 `<USER_HOME>/Documents/Private/简历/简历Agent/.unified-agent-app-B31khI/previous-dist`；未删除旧资源或用户资料。这不是独立便携安装包，也没有更改 macOS 签名或发布远端版本。
 
 实际 Electron 34.2 离线 smoke 使用安装后的 main、preload 和 React，私有 profile 启动成功、关窗重开得到两个窗口，真实服务/模型调用为零。回执为 `/private/var/folders/hj/dq9kl7md40l2hhdwppqsbc_r0000gn/T/betterme-electron-offline-iPpy2G/summary.json`，截图同目录 `desktop-login.png`。
 

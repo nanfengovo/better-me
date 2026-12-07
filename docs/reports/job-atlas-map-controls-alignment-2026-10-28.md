@@ -41,7 +41,7 @@
 - **性能限制：**15000 样本首次等待地址入口的 20 秒断言超时，随后观察到完整渲染并完成上述操作；部分 5000 样本初次等待也超过原 6 秒阈值。本轮只确认布局与交互，不把这些结果称为首屏时延、FPS 或 INP 验收通过。首次就绪等待需独立排查，不与本次 CSS/坐标修复耦合。
 - 独立 `tests/ui-lab/map-alignment.html` 使用真实 MapLibre 与生产边界服务，分别检查原始/转换后边界、上海西侧近景/全市范围、2D/3D；原始坐标按钮只存在于诊断页。
 
-本轮证据目录：`/Users/feng/Documents/Private/简历/atlas-map-controls-s09Xrx/verification/`。
+本轮证据目录：`<USER_HOME>/Documents/Private/简历/atlas-map-controls-s09Xrx/verification/`。
 
 - `before-map.png`、`before-layout.json`：遮挡红证据。
 - `after-map-controls.png`、`after-desktop-drawer.png`、`after-map-1024.png`、`after-map-390.png`、`after-narrow-dark.png`、`after-long-label-empty.png`：布局与状态。

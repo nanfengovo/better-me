@@ -52,11 +52,11 @@ pnpm exec tsx --tsconfig apps/web/tsconfig.json --test --test-name-pattern='actu
 
 ## 桌面同步与保护
 
-相邻安装成品：`/Users/feng/Documents/Private/简历/简历Agent/BetterMe.app/Contents/Resources/app/dist`。
+相邻安装成品：`<USER_HOME>/Documents/Private/简历/简历Agent/BetterMe.app/Contents/Resources/app/dist`。
 
 - 533 文件，安装完整 DFS SHA `7bdb7347f61e3dbb760d106457e087f7e767bc88ddb9395f48418108854ebf8f`。
 - Web DFS SHA `13c867d60769193de22ad0bc765c6c394da23a132aa72b62ef51c6fc821f0c7f`。
-- 上一安装 SHA `9eb74f029a4848cc89166b19880909b5b031784a000202d7c44a09720497e486`；完整可回退副本 `/Users/feng/Documents/Private/简历/简历Agent/.unified-agent-app-h6gVr5/previous-dist`。
+- 上一安装 SHA `9eb74f029a4848cc89166b19880909b5b031784a000202d7c44a09720497e486`；完整可回退副本 `<USER_HOME>/Documents/Private/简历/简历Agent/.unified-agent-app-h6gVr5/previous-dist`。
 - 同步后及最后一次完整构建后，独立逐路径/大小/内容比较均为 0 差异，备份 hash 独立重核。后一次构建与现安装相同，没有再次无意义替换。
 
 真实 5173 PID90086、5179 PID89415 保持，未重启、刷新或操作用户窗口；自有 5296、Playwright 会话和 Electron 测试进程已关闭。未修改真实 PDF、FactBase、个人草稿、账号凭据或旧 Gold/候选/PDF，未提交/推送。源码链接 Host 需要本人下次正常重启才加载新 Host 实现；资源同步不代表运行中的服务已切换。

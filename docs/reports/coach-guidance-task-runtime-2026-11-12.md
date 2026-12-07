@@ -34,7 +34,7 @@
 pnpm exec tsx --test apps/agent-host/tests/coach-guidance-task.test.ts apps/agent-host/tests/career-task-runtime.test.ts apps/web/tests/coach-guidance-http.test.ts apps/web/tests/chatgpt-task-facades-http.test.ts
 pnpm exec tsx --test apps/web/tests/career-coach-*.test.ts apps/web/tests/career-coach-*.test.tsx apps/web/tests/career-growth-loop.test.ts
 pnpm exec tsx apps/web/node_modules/vite/bin/vite.js --config apps/web/tests/ui-lab/chatgpt-task-live.config.ts
-node apps/desktop/tests/coach-guidance-smoke.cjs '/Users/feng/Documents/Private/简历/简历Agent/BetterMe.app/Contents/Resources/app/dist'
+node apps/desktop/tests/coach-guidance-smoke.cjs '<USER_HOME>/Documents/Private/简历/简历Agent/BetterMe.app/Contents/Resources/app/dist'
 ```
 
 最终日志：`/tmp/betterme-coach-kernel-http-final.log`、`betterme-coach-regression-final.log`、`betterme-coach-neighbor-regression.log`、`betterme-coach-desktop-tests.log`、`betterme-coach-electron-final.log`（均在 `/tmp/`）。Electron 日志 SHA-256 `8775eedc8f5ce2aaf8e141c869b3622906f949861242ca9dd1995a41c9c61058`。
@@ -42,7 +42,7 @@ node apps/desktop/tests/coach-guidance-smoke.cjs '/Users/feng/Documents/Private/
 ## 当前安装资源与保护范围
 
 - 完整桌面构建后可回退同步相邻 BetterMe.app，独立只读比较构建并集的路径/大小/hash：533 文件、0 差异。清单 `5df0ce5e8c952e4dad84cf72bb7f6b0acee1074e38c51abc0bae2eaaec21228d`；Web 清单 `6dbe7bbb4b92b588ae2308da35d3ea856e110ade0281aad2fa79ab13b632aedd`。
-- 紧邻最终版本备份：`/Users/feng/Documents/Private/简历/简历Agent/.unified-agent-app-CCuEz6/previous-dist`，清单 `e439beb142cd05876c0f528dc1addbd7d57ca0e680f9eea284968e1525bc9dd0`；本阶段开始前 `04e099f4…` 资源保留在 `.unified-agent-app-ToH91D/previous-dist`。未覆盖旧备份。
+- 紧邻最终版本备份：`<USER_HOME>/Documents/Private/简历/简历Agent/.unified-agent-app-CCuEz6/previous-dist`，清单 `e439beb142cd05876c0f528dc1addbd7d57ca0e680f9eea284968e1525bc9dd0`；本阶段开始前 `04e099f4…` 资源保留在 `.unified-agent-app-ToH91D/previous-dist`。未覆盖旧备份。
 - 最终安装 main/preload/React 离线两窗口 smoke 通过，摘要 `/private/var/folders/hj/dq9kl7md40l2hhdwppqsbc_r0000gn/T/betterme-electron-offline-jHl0Wt/summary.json`。与源码 React 的成长全链是两项独立证据；GPU context 提示未影响断言。
 - 自有 5299/测试进程已停止；原 5173/5179、真实窗口/简历/FactBase/凭据和并发 Git 改动保留，0 外部模型调用，未提交/推送/发布。运行中的原窗口未被强制刷新，保护旧草稿后由本人重载。
 

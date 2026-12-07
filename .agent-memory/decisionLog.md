@@ -1,5 +1,27 @@
 # Decision Log
 
+## 2026-12-07 | Era-IV & v2 正式架构决策基线（`docs/adr/0001..0004`：外壳清单与 CSS 分层、硬件租约与沙箱出网壁垒、Apache-2.0 与可选非商用隔离、`R-01`–`R-08` 前沿引擎）
+
+- **采用**：
+  1. **Sequoia 桌面外壳、层叠纪律与单一工作区身份（`ADR-0001`）**：以 `desktop-app-registry.ts`（`DESKTOP_APP_MANIFESTS`）作为 Dock/MenuBar/Launchpad/命令面板唯一清单源；窗口 z-index 严格收敛在 `[30, 65]`（iPhone 镜像悬浮窗固定 `66`），永不遮挡 `ControlCenter`（`70`）及顶栏系统层；在 `apps/web/src/index.css:1` 声明 `@layer reset, tokens, primitives, shell, plugin, overrides;` 并以 `workspace-theme.css` 桥接默认 `atelier` 暗色模式；将 `App.tsx` 收敛至 `409L` 并在 `AppWorkspaceStage.tsx` 统一 `GrowthJourneyWorkspace` 单 `KeepAliveSlot` 与规范 `workspaceKey = doc.documentId ?? "default"`。
+  2. **物理硬件互斥租约、最小沙箱与零信任出网（`ADR-0002`）**：由 `HostHardwareLeaseManager` 强制跨 `device-mirror`/`phone-use`/`cua-driver` 单租户排他控制；`PhoneMirrorPermit`（loopback + 15s TTL + 一次性消费）、单调 JSON-RPC `id` 与预编译稳定 `canonicalBin` `iphone-mirror-helper` 保留 macOS TCC 授权；Linux `bwrap` 仅挂载 `MINIMAL_LINUX_RO_MOUNTS` 并默认 `--unshare-net`；`assertSafeEgressUrl` 与 `pinnedAgent` 阻断 SSRF / DNS 重绑定，云端视觉调用严格要求 `visionModel.consent === true` 且私有来源默认锚定 `local_only`。
+  3. **纯 Apache-2.0 主干、非商用隔离与全球化开放契约（`ADR-0003`）**：根仓补全 `LICENSE`/`NOTICE`/`CONTRIBUTING.md`/`SECURITY.md`，通过 `@better-me/agent-contracts` `CredentialEncryption` 接口隔离 `extensions/siwc-{local,react}`（`Dockerfile` 默认 `INCLUDE_NONCOMMERCIAL_SIWC=0`）；`ResumeThemeStyles` 按需懒加载且 `listResumeTemplates` 默认排除 `CC BY-NC-SA 4.0`；以加盐 SHA-256 PII 守卫与 `check-memory.mjs` 守护仓内隐私卫生；经 `@better-me/opportunities` 清零 `apps/web/src -> job-service/src` 越界导入；落地英文兼容 `LocalizedStringSchema`（`DraftDocumentSchema` 适配 `ZodPipe`）与 `TaskKindPluginRegistry`。
+  4. **零重型外部依赖的 `R-01`–`R-08` 前沿智能引擎（`ADR-0004`）**：落地 XY-Cut++ 多栏 PDF 切分、租户隔离 `SqliteHybridVectorStore`（FTS5 + int8 向量 Weighted RRF `k=60`）、无损指针折叠与撤权清理、*Claimify*/*FullCite* UTF-16 锚点与跨经历错引守卫、MCP SHA-256 钉扎 + BM25 懒检索 + *CaMeL* 污点隔离、守隐私 3 层 Pareto 级联路由、租约围栏 `cua-driver` + 反射 FSM 与 `pass^k` / Rogan–Gladen 无偏校准。
+- **不选**：继续在 `App.tsx` 与关闭式 `TaskKind` 枚举上堆叠耦合特性；在主干 Apache-2.0 构建或默认容器镜像中默认打入 OpenAI Noncommercial / `CC BY-NC-SA` 资产；放任前端直接跨越边界引用 `job-service/src` 内部文件；为追求重型 RAG/向量服务而破坏 Local-First 零外部数据库约束。
+
+## 2026-12-07 | Phase 0 深模块化与安全隔离边界：声明式注册表、`TaskKindDescriptor`、预编译 TCC Helper 与恢复页静默守卫
+
+- **采用**：
+  1. **深模块 `< 600L` 与单向依赖**：后端任务内核以 `TaskKindDescriptor` 静态分发表替代巨型 `switch`/跨文件条件分支；桌面外壳以声明式 `desktop-app-registry.ts` 收拢窗口/Dock/菜单元数据；前端审阅卡片共享 `ProposalReviewPrimitive.tsx`；严格禁止 `packages/* → apps/*` 与 `agent-host → web` 逆向导入。
+  2. **多租户与物理硬件独占**：SQLite V8 迁移严格执行「先补 `owner_id` 列与回填、再建复合索引」保证旧库零全表扫描；真机/CUA 控制通过 `HostHardwareLeaseManager` 强制单租户物理互斥；Electron 打包预编译 `iphone-mirror-helper` 并固定 `canonicalBin` 路径保留 macOS ScreenCaptureKit/Accessibility TCC 授权，STAR HUD 使用独立零脚本 `preload/hud.ts`（`sandbox: true`、`script-src 'none'`、`isStarHudSender` 校验）与 32B 随机启动令牌。
+  3. **紧急恢复档案零打扰与静态材质层隔离**：当 URL 携带 `?recovery=` / `?recoverySession=` 或页面处于 `.recovery-screen` 时，禁止自动挂载或弹出 `FirstRunGuide` 模态框（保留手动点击重播），确保数据抢救下载与 JSON 备份恢复永不被新手引导遮挡；`studio-materials.css` 严格只承载静态表面与无障碍回退 Token，动效与 `[data-perf-lite="true"]` 合成器降级统一归口 `desktop-window.css` 与 `scroll-perf.css`。
+- **不选**：保留数千行巨型组件/内核文件继续堆叠特性；打包后在运行时调用 `swiftc` 动态生成临时路径二进制（会导致 macOS TCC 权限反复失效并依赖本机 Xcode CLT）；在多任务间放任工作区级 `root_runtime_binding_changed` 锁死新任务选模（改为单任务锁定原模型、同工作区新任务允许换模并继续累计原根账额度）；或在紧急数据恢复界面自动弹出新手引导。
+
+## 2026-12-07 | 证据检索跨语种召回：采用零依赖双语概念桥接（`bilingual-tfidf-v3`），不引入重型向量 RAG
+
+- **采用**：在 `apps/agent-host/src/kernel/evidence-bilingual.ts` 与 `evidence-retrieval.ts` 落地确定性中英双语查询扩展层（`bilingual-tfidf-v3`），保留原有无损段落坐标切分（`startOffset`/`endOffset`）、`read_evidence` 句柄按需翻页及 `bm25-v1` / `hybrid-tfidf-v2` 历史可重放策略。仅当查询单侧命中英文或中文概念且原语种词元未在段落直接命中时，按 `0.85` 阻尼系数聚合跨语种短语全部词元共现的 BM25 分值与 Trigram 余弦，保证单语查询 `queryCoverage` 与自余弦零稀释，同时解决英文外企 JD ↔ 中文项目材料及中文任务目标 ↔ 英文源码的词法断层。
+- **不选**：在当前个人求职资产规模下引入独立向量数据库（Milvus / Qdrant）或强制绑定外部 Embedding API / 打包数百 MB 本地嵌入模型（破坏 Local-First 零配置体验、膨胀桌面包体，且切片摘要易破坏 `@better-me/core/grounding` 精确坐标核验）；亦不直接把翻译词平铺拼接进原始查询词列表（会导致单语命中文档的 `queryCoverage` 被未出现的异语种词稀释折半）。
+
 ## 2026-11-28 | 北极星：国内外企 offer 优先，成长 Agent 第二；进入求职冲刺期
 
 - **采用**：第一目标为本人拿到满意的国内外企 offer，第二目标为长期可靠的个人成长 Agent；B 的首批成长目标来自 A 的 JD 差距。开发任务以「2 周内能否提高拿到满意 offer 的概率 / 能否让每日成长循环更可靠」为准入判断。切片顺序：A1 满意标准 + 目标公司清单（先私有 Markdown 跑通，再迁入机会库）→ B1 每日成长循环（复用训练工坊、模拟面试原答）。权威文档 `docs/planning/north-star-2026-11-28.md`。

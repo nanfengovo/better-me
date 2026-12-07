@@ -26,7 +26,7 @@
 复现（先以tsx启动`free-chat-live.config.ts`，须全新合成Host；脚本拒绝已有调用或任务写入）：
 
 ```sh
-node apps/desktop/tests/mock-interview-smoke.cjs '/Users/feng/Documents/Private/简历/简历Agent/BetterMe.app/Contents/Resources/app/dist'
+node apps/desktop/tests/mock-interview-smoke.cjs '<USER_HOME>/Documents/Private/简历/简历Agent/BetterMe.app/Contents/Resources/app/dist'
 ```
 
 ## 本轮客户端与 UI 交付

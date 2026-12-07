@@ -135,15 +135,15 @@ Event Timing 数值是实验室交互耗时代理，**不是线上用户 INP**�
 
 ## 验证证据
 
-- 隔离目录：`/Users/feng/Documents/Private/简历/atlas-ui-polish-3W1DxS/`
-- [浏览器原始测量与明确的通过/失败标记](/Users/feng/Documents/Private/简历/atlas-ui-polish-3W1DxS/verification/browser-measurements.json)
-- [浏览器功能检查](/Users/feng/Documents/Private/简历/atlas-ui-polish-3W1DxS/verification/browser-functional-qa.json)
-- [主项目只读复核](/Users/feng/Documents/Private/简历/atlas-ui-polish-3W1DxS/verification/main-integration-smoke.json)
-- [原有岗位 ID 保留检查](/Users/feng/Documents/Private/简历/atlas-ui-polish-3W1DxS/verification/data-preservation.json)
-- [最终只读安全记录](/Users/feng/Documents/Private/简历/atlas-ui-polish-3W1DxS/final-state.json)
-- [浅色工作台](/Users/feng/Documents/Private/简历/atlas-ui-polish-3W1DxS/verification/atlas-final-light.png)
-- [深色空状态](/Users/feng/Documents/Private/简历/atlas-ui-polish-3W1DxS/verification/atlas-final-dark-empty.png)
-- [触屏地图](/Users/feng/Documents/Private/简历/atlas-ui-polish-3W1DxS/verification/atlas-final-mobile.png)
+- 隔离目录：`<USER_HOME>/Documents/Private/简历/atlas-ui-polish-3W1DxS/`
+- [浏览器原始测量与明确的通过/失败标记](<USER_HOME>/Documents/Private/简历/atlas-ui-polish-3W1DxS/verification/browser-measurements.json)
+- [浏览器功能检查](<USER_HOME>/Documents/Private/简历/atlas-ui-polish-3W1DxS/verification/browser-functional-qa.json)
+- [主项目只读复核](<USER_HOME>/Documents/Private/简历/atlas-ui-polish-3W1DxS/verification/main-integration-smoke.json)
+- [原有岗位 ID 保留检查](<USER_HOME>/Documents/Private/简历/atlas-ui-polish-3W1DxS/verification/data-preservation.json)
+- [最终只读安全记录](<USER_HOME>/Documents/Private/简历/atlas-ui-polish-3W1DxS/final-state.json)
+- [浅色工作台](<USER_HOME>/Documents/Private/简历/atlas-ui-polish-3W1DxS/verification/atlas-final-light.png)
+- [深色空状态](<USER_HOME>/Documents/Private/简历/atlas-ui-polish-3W1DxS/verification/atlas-final-dark-empty.png)
+- [触屏地图](<USER_HOME>/Documents/Private/简历/atlas-ui-polish-3W1DxS/verification/atlas-final-mobile.png)
 
 验收与视觉样本均来自隔离合成夹具；没有把合成岗位写入用户数据库。真实平台长时间采集、线上 INP、GPU 呈现 FPS 与 15000 岗持续增量查询，均不在本轮“已通过”结论之内。
 

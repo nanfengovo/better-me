@@ -15,7 +15,7 @@
 
 ## 实际命令和结果
 
-工作目录均为 `/Users/feng/Documents/Private/简历/简历Agent/better-me-agent-os`，使用现有直接二进制，未执行 `pnpm exec`。
+工作目录均为 `<USER_HOME>/Documents/Private/简历/简历Agent/better-me-agent-os`，使用现有直接二进制，未执行 `pnpm exec`。
 
 ### 1. 当前工作树
 

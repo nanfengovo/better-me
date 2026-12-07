@@ -29,7 +29,7 @@
 ```sh
 pnpm exec tsx --test apps/agent-host/tests/jd-intake-task.test.ts apps/agent-host/tests/career-task-runtime.test.ts apps/web/tests/jd-intake-http.test.ts apps/web/tests/jd-link-parser.test.ts
 pnpm exec tsx apps/web/node_modules/vite/bin/vite.js --config apps/web/tests/ui-lab/chatgpt-task-live.config.ts
-node apps/desktop/tests/jd-intake-smoke.cjs '/Users/feng/Documents/Private/简历/简历Agent/BetterMe.app/Contents/Resources/app/dist'
+node apps/desktop/tests/jd-intake-smoke.cjs '<USER_HOME>/Documents/Private/简历/简历Agent/BetterMe.app/Contents/Resources/app/dist'
 ```
 
 最终日志在 `/tmp/`：`betterme-jd-intake-regression-final.log`（74）、`betterme-jd-intake-neighbor-final.log`（61）、`betterme-jd-intake-desktop-tests.log`（14）、`betterme-jd-intake-electron-final.log`、`betterme-jd-intake-desktop-final-build.log`、`betterme-jd-intake-offline.log`。26 项聚焦集合是 74 的子集，不另计。
@@ -37,7 +37,7 @@ node apps/desktop/tests/jd-intake-smoke.cjs '/Users/feng/Documents/Private/简�
 ## 当前安装资源与保护
 
 - 相邻 BetterMe.app 的 533 文件已可回退同步；最终构建后独立按路径/大小/hash 再比对 0 差异。安装清单 `54b8ec2a8762603d7228f420f907d46d7770df6651326108acc38ca791214d1c`，Web 清单 `eb82243221639e0866b821d3429bd81b39046a98afb52d72864e1a045c101e1d`。
-- 紧邻前版备份：`/Users/feng/Documents/Private/简历/简历Agent/.unified-agent-app-3uaKR9/previous-dist`，清单 `101d90131760daed4f950d82f959bb4995c6b29c416c08103b512b4ff8f18289`。本阶段前成长成品 `5df0ce5e…` 保留在 `.unified-agent-app-CRJjNW/previous-dist`，未覆盖。
+- 紧邻前版备份：`<USER_HOME>/Documents/Private/简历/简历Agent/.unified-agent-app-3uaKR9/previous-dist`，清单 `101d90131760daed4f950d82f959bb4995c6b29c416c08103b512b4ff8f18289`。本阶段前成长成品 `5df0ce5e…` 保留在 `.unified-agent-app-CRJjNW/previous-dist`，未覆盖。
 - 最终安装 main/preload/React 离线两窗口重开通过，摘要 `/private/var/folders/hj/dq9kl7md40l2hhdwppqsbc_r0000gn/T/betterme-electron-offline-Cbi0iP/summary.json`：Electron34.2.0、4 次合成读取、0 真实服务/模型调用。GPU context 提示没有影响断言。
 - 自有 5299 Host/浏览器和测试进程已关闭。真实窗口、5173/5179 原服务、简历/FactBase/凭据、未发送草稿与其他 Git 改动未操作；未提交/推送/发布。用户原窗口没有强制刷新。
 
