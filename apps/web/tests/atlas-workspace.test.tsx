@@ -633,6 +633,42 @@ function pagedOfficeFixture() {
   return AtlasDatasetSchema.parse(data);
 }
 
+test("the first pending page keeps loading controls until its cards and totals are available", async () => {
+  const data = pagedOfficeFixture();
+  installWorkspaceFetch(async () => sourceResponse(data));
+  await render(true, false);
+  await flush(() => button("连接本机服务").click());
+  await flush(() => changeInput(dom.document.querySelector<HTMLInputElement>('input[type="password"]')!, "synthetic-fixture-token"));
+  let release: (() => void) | undefined;
+  pauseSnapshotQuery = snapshot => snapshot.jobs.length ? new Promise<void>(resolve => { release = resolve; }) : Promise.resolve();
+  await act(async () => button("连接并读取索引").click());
+  await waitFor(() => Boolean(release), "the first index query");
+  const inserted: string[] = [];
+  const observer = new dom.MutationObserver(records => {
+    for (const record of records) {
+      for (const node of record.addedNodes) {
+        if (node instanceof dom.HTMLElement) inserted.push(node.className);
+      }
+    }
+  });
+  observer.observe(dom.document.querySelector(".atlas-job-list")!, { childList: true });
+  try {
+    assert.equal(dom.document.querySelector(".atlas-job-list")?.getAttribute("aria-busy"), "true");
+    assert.ok(dom.document.querySelector(".atlas-job-list .atlas-results-loading"));
+    assert.equal(dom.document.querySelector(".atlas-job-list .atlas-empty, .atlas-pager, .atlas-list-note"), null);
+  } finally {
+    pauseSnapshotQuery = undefined;
+    await act(async () => release!());
+  }
+  await waitFor(() => dom.document.querySelectorAll(".atlas-job-card").length === 30, "the populated first page");
+  await waitFor(() => inserted.includes("atlas-pager"), "the first pager insertion");
+  observer.disconnect();
+  const firstRow = inserted.findIndex(name => name.split(" ").includes("atlas-job-card-row"));
+  assert.ok(firstRow >= 0 && firstRow < inserted.indexOf("atlas-pager"), "the pager never paints above an empty first batch");
+  assert.ok(dom.document.querySelector(".atlas-pager"));
+  assert.ok(dom.document.querySelector(".atlas-list-note"));
+});
+
 test("background snapshot refresh keeps the current map, selected detail and page readable until the new query is ready", async () => {
   const data = pagedOfficeFixture();
   data.locations.forEach((location, index) => { location.precision = "address"; location.coordinates = { coordinateSystem: "WGS84", latitude: 31 + index / 1000, longitude: 121 }; });
@@ -951,6 +987,8 @@ test("background enrichment publishes its newer snapshot without manual actions 
   installWorkspaceFetch(async () => sourceResponse(data));
   await render(true, false); await connectFixture();
   assert.ok(reads > 0, "connecting must automatically discover background work");
+  assert.ok(dom.document.querySelector('[data-workbench-pane="jobs"] .atlas-list-status .atlas-background-enrichment'));
+  assert.equal(dom.document.querySelector(".atlas-results .atlas-background-enrichment"), null);
   await flush(() => pointerClick(jobCard(data.jobs[0]!.title.value), 0));
   const selectedJobId = mapProps!.selectedJobId;
   assert.equal(dom.document.querySelector<HTMLButtonElement>('.atlas-searchbar .atlas-source-search')?.disabled, false,
@@ -1136,6 +1174,7 @@ for (const savedState of ["running", "cancelled", "needs-attention"] as const) t
   if (savedState !== "running") {
     assert.equal(captures, 0, "stopped or failed work cannot silently restart after refresh");
     await waitFor(() => Boolean(dom.document.querySelector(".atlas-harvest-progress")?.textContent?.includes("可继续上次采集")), "retained checkpoint shown before a new search");
+    assert.ok(button("后台核对并继续").closest(".atlas-workbench-pane:not([hidden])"));
     await act(async () => button("后台核对并继续").click());
   }
   await waitFor(() => recoveryFixture?.saved.run.state === "completed", "the recovered bounded run to finish without a manual search");
@@ -2097,13 +2136,14 @@ test("the command area can fold while keeping map mounted and restoring the same
   assert.equal(input.value, "C#");
 });
 
-test("a live index with no exact office coordinates shows the coverage gap and an address action above the map", async () => {
+test("a live index with no exact office coordinates shows the coverage gap and an address action inside the visible pane", async () => {
   const data = searchFixture();
   installWorkspaceFetch(async () => new Response(JSON.stringify({ ok: true, requestId: "address-gap-fixture", value: data })));
   await render();
   await connectFixture();
   const coverage = dom.document.querySelector('[aria-label="地图地址覆盖"]');
   assert.ok(coverage);
+  assert.ok(coverage.closest(".atlas-workbench-pane:not([hidden])"));
   assert.match(coverage.textContent!, /22 个岗位/);
   assert.match(coverage.textContent!, /没有可验证的办公地址|暂无可验证办公地址/);
   assert.ok(coverage.querySelector("button")?.textContent?.includes("补全当前页办公地点"));
@@ -2325,6 +2365,20 @@ test("a nearby company's open-office action scopes the query to confirmed job an
   assert.deepEqual(mapProps!.buckets[0]!.locationIds, [office.id]);
   assert.ok(jobCard(job.title.value));
   assert.equal(dom.document.querySelector<HTMLInputElement>('[aria-label="搜索地图岗位"]')?.value, "");
+});
+
+test("the cold results pane uses the same wrapping MNC toolbar when detailed filters wake up", async () => {
+  await render(false, false, undefined, undefined, false);
+  const toolbar = dom.document.querySelector(".atlas-mnc-views");
+  assert.ok(toolbar);
+  const buttons = [...toolbar.querySelectorAll("button")];
+  assert.deepEqual(buttons.map(item => item.textContent?.trim()), ["在华外企", "可远程 APAC", "海外岗位"]);
+  assert.equal(dom.document.querySelector(".atlas-quick-filters-inner"), null);
+
+  await render(true, false, undefined, undefined, false);
+  await waitFor(() => Boolean(dom.document.querySelector(".atlas-quick-filters-inner")), "deferred filters");
+  assert.equal(dom.document.querySelector(".atlas-mnc-views"), toolbar);
+  buttons.forEach((item, index) => assert.equal(toolbar.querySelectorAll("button")[index], item));
 });
 
 test("MNC views, persistent region/country sub-filters, signal filters and honest empty controller state work end to end", async () => {

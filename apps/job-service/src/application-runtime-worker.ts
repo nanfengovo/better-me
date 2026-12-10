@@ -7,7 +7,7 @@ import { currentSqliteRequestStats, runWithSqliteRequestTiming, type SqliteSlowQ
 import { ToolError, type ToolErrorCode, type ToolResult } from "@better-me/opportunities";
 
 const port = parentPort!;
-const { databasePath, config, readOnly, recoverInterruptedRuns } = workerData as RuntimeConfig;
+const { databasePath, config, readOnly, warmSnapshotWhenIdle, recoverInterruptedRuns } = workerData as RuntimeConfig;
 const repository = openJobRepository(databasePath, { readOnly });
 if (!readOnly && recoverInterruptedRuns) {
   await repository.recoverInterruptedRuns();
@@ -17,7 +17,7 @@ const calls = new Map<number, AbortController>();
 const pending = new Set<Promise<void>>();
 const textEncoder = new TextEncoder();
 let closing = false;
-const idleSnapshotWarmupTimer = readOnly
+const idleSnapshotWarmupTimer = readOnly && warmSnapshotWhenIdle
   ? setTimeout(() => {
       if (!closing && pending.size === 0) {
         void repository.readSnapshot().catch(() => {});

@@ -98,6 +98,18 @@ html[data-theme="dark"] .atlas-pane-menu > div {
   color: var(--ui-accent, var(--color-accent));
 }
 
+.atlas-workbench-pane > .atlas-pane-connection-notice {
+  flex: 0 0 auto; margin: 0; padding: 4px 10px;
+}
+.atlas-workbench-pane > .atlas-harvest-progress,
+.atlas-workbench-pane > .atlas-address-coverage {
+  flex: 0 1 auto;
+  max-block-size: 35%; overflow: auto; overscroll-behavior: contain;
+}
+.atlas-workbench-pane-body > .atlas-list-status {
+  flex: 0 1 auto; max-block-size: 35%; overflow: auto; overscroll-behavior: contain;
+}
+.atlas-list-status:empty { display: none; }
 .atlas-workbench-pane-body { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; min-width: 0; overflow: hidden; }
 .atlas-workspace.atlas-experience[data-pane-layout] .atlas-workbench-pane-body > :is(.atlas-map-column,.atlas-results,.atlas-job-detail) {
   position: relative; inset: auto; display: flex; flex: 1 1 auto; flex-direction: column; align-self: stretch;
@@ -179,3 +191,15 @@ html[data-reduce-motion="true"] :is(.atlas-workspace .atlas-mobile-detail[open],
 .atlas-workspace .atlas-mobile-detail .atlas-settings-dialog-body { display: flex; flex: 1 1 auto; min-height: 0; padding: 0; overflow: auto; }
 .atlas-workspace .atlas-mobile-detail .atlas-job-detail { display: flex; flex-direction: column; position: static; width: 100%; min-width: 0; max-width: none; min-height: 0; height: 100%; max-height: none; border: 0; border-radius: 0; box-shadow: none; }
 .atlas-workspace .atlas-mobile-detail .atlas-job-detail-body { flex: 1 1 auto; min-height: 0; overflow: auto; }
+
+/* Keep the map usable while recovery and address notices arrive independently. */
+.atlas-workspace.atlas-experience[data-pane-layout="medium"] .atlas-map-pane-feed {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+.atlas-workspace.atlas-experience[data-pane-layout="medium"] .atlas-map-pane-feed > .atlas-map-column {
+  flex: 1 0 calc(100% - clamp(56px, 12%, 80px));
+}
+.atlas-map-pane-feed > :not(.atlas-map-column) { flex: none; }
+.atlas-query-progress-slot { display: inline-flex; flex: 0 0 16px; height: 16px; }

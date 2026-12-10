@@ -20,7 +20,7 @@ const initialViewportHeight = dom.innerHeight;
 let frameId = 0;
 const globals = { React, window: dom, document: dom.document, navigator: dom.navigator, localStorage: dom.localStorage,
   HTMLElement: dom.HTMLElement, Element: dom.Element, Node: dom.Node, IS_REACT_ACT_ENVIRONMENT: true,
-  ResizeObserver: WorkbenchResizeObserver,
+  ResizeObserver: WorkbenchResizeObserver, MutationObserver: dom.MutationObserver,
   requestAnimationFrame: (callback: FrameRequestCallback) => { frames.set(++frameId,callback); return frameId; },
   cancelAnimationFrame: (id: number) => { frames.delete(id); } };
 const descriptors = new Map(Object.keys(globals).map(key=>[key,Object.getOwnPropertyDescriptor(globalThis,key)]));
@@ -136,6 +136,36 @@ test("narrow atlas workspaces start on the map and switch without remounting or 
   assert.equal(mounts, 1);
   assert.equal(localStorage.getItem(WORKBENCH_LAYOUT_KEY), null);
   assert.equal(host.querySelector('[aria-label="调整地图高度"]'), null);
+});
+
+test("a narrow map without a selected job does not scan for dialogs on unrelated DOM updates", async t => {
+  const selector = "dialog[open]:not(.atlas-mobile-detail)";
+  const queries = t.mock.method(document, "querySelector");
+  await mount({ layout: "narrow", hasDetail: false });
+  for (let i = 0; i < 6; i++) {
+    await React.act(async () => {
+      host.appendChild(document.createElement("span"));
+      await dom.happyDOM.waitUntilComplete();
+    });
+  }
+  assert.equal(queries.mock.calls.filter(call => call.arguments[0] === selector).length, 0);
+});
+
+test("selected narrow detail waits for an existing dialog to close", async () => {
+  const other = document.createElement("dialog");
+  document.body.appendChild(other);
+  other.showModal();
+  try {
+    await mount({ layout: "narrow" });
+    assert.equal(host.querySelector(".atlas-mobile-detail"), null);
+    await React.act(async () => {
+      other.close();
+      await dom.happyDOM.waitUntilComplete();
+    });
+    assert.equal(host.querySelector<HTMLDialogElement>(".atlas-mobile-detail")?.open, true);
+  } finally {
+    other.remove();
+  }
 });
 
 test("narrow detail uses a native modal and Escape returns focus to the opener", async () => {
@@ -293,4 +323,38 @@ test("inactive workbenches stop observing and remeasure actual geometry when act
   await renderActive(true);
   assert.equal(grid().style.height, "670px");
   assert.equal(localStorage.getItem(WORKBENCH_LAYOUT_KEY), null);
+});
+
+test("narrow address actions follow map and job views without duplicating controls", async () => {
+  let reviewed = 0;
+  await mount({
+    layout: "narrow", hasDetail: false,
+    paneStatus: <button onClick={() => reviewed++}>补全当前页办公地点</button>,
+  });
+  const action = () => [...host.querySelectorAll("button")].filter(node => node.textContent === "补全当前页办公地点");
+  for (const [view, toggle] of [["map", "查看地图"], ["jobs", "岗位列表"], ["map", "查看地图"]]) {
+    const switcher = [...host.querySelectorAll(".atlas-mobile-views button")].find(node => node.textContent === toggle)!;
+    await click(switcher);
+    assert.equal(action().length, 1);
+    assert.equal(action()[0]!.closest(".atlas-workbench-pane:not([hidden])"), pane(view!));
+    await click(action()[0]!);
+  }
+  assert.equal(reviewed, 3);
+});
+
+test("medium two-column map keeps late recovery and coverage actions in its own scroll area", async () => {
+  let reviewed = 0;
+  await mount({ layout: "medium", hasDetail: false });
+  const feed = pane("map").querySelector(".atlas-map-pane-feed")!;
+  const renderedMap = feed.firstElementChild;
+  await React.act(async () => root!.render(<AtlasWorkbench layout="medium" hasDetail={false}
+    map={<p>Map content</p>} jobs={<p>Jobs content</p>} detail={<p>JD content</p>}
+    paneStatus={<><p>可继续上次采集</p><button onClick={() => reviewed++}>补全地址</button></>} />));
+  assert.equal(pane("map").querySelector(".atlas-map-pane-feed"), feed);
+  assert.equal(feed.firstElementChild, renderedMap);
+  assert.match(feed.textContent!, /Map content.*可继续上次采集/);
+  const action = feed.querySelector("button")!;
+  await click(action);
+  assert.equal(reviewed, 1);
+  assert.ok(!pane("jobs").contains(action));
 });

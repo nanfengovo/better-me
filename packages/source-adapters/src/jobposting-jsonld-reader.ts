@@ -19,7 +19,7 @@ const controls = (value: string, includeSpace = false) => {
   return false;
 };
 
-function jsonScripts(html: string, parsedDocument?: DefaultTreeAdapterTypes.Document): Array<{ text: string; index: number }> {
+function jsonScripts(html: string, parsedDocument?: DefaultTreeAdapterTypes.Document, embedded = false): Array<{ text: string; index: number }> {
   if (Buffer.byteLength(html, "utf8") > PAGE_BYTES) throw bounded();
   // WHATWG parsing preserves raw-text, script escaping and foreign-content boundaries without executing scripts.
   const document = parsedDocument ?? parse(html, { scriptingEnabled: true });
@@ -33,7 +33,8 @@ function jsonScripts(html: string, parsedDocument?: DefaultTreeAdapterTypes.Docu
     const excluded = ancestorExcluded || !!element && (element.namespaceURI !== "http://www.w3.org/1999/xhtml" || inert.has(element.tagName));
     if (element?.tagName === "script" && !excluded) {
       const attributes = Object.fromEntries(element.attrs.map(attribute => [attribute.name, attribute.value]));
-      if (attributes.type?.split(";")[0]?.trim().toLowerCase() === "application/ld+json") {
+      const type = attributes.type?.split(";")[0]?.trim().toLowerCase();
+      if (embedded ? type === "application/json" && attributes.id === "__NEXT_DATA__" : type === "application/ld+json") {
         if (++count > MAX_SCRIPTS) throw bounded();
         // External scripts are never fetched; only this page's inline structured data is eligible.
         if (!Object.hasOwn(attributes, "src")) {
@@ -118,12 +119,45 @@ function disclosedDeadline(value: unknown): number | undefined {
 
 /** Read one detail page's literal structured data; no script, context, reference or URL is fetched. */
 export function readJobPostingJsonLd(html: string, pageUrl: string, observedAt?: string, parsedDocument?: DefaultTreeAdapterTypes.Document): { record?: SourceJobRecord; warnings: string[] } {
-  if (typeof html !== "string" || typeof pageUrl !== "string" || publicUrl(pageUrl) !== pageUrl || new URL(pageUrl).hash) throw new ToolError("invalid-input");
-  const warnings: string[] = [], jobs = collectJobs(jsonScripts(html, parsedDocument), warnings);
+  const warnings: string[] = [];
+  assertPage(html, pageUrl);
+  return readPosting(collectJobs(jsonScripts(html, parsedDocument), warnings), pageUrl, observedAt, warnings);
+}
+
+/** Recover a typed public posting from the server's inert hydration snapshot. */
+export function readEmbeddedJobPosting(html: string, pageUrl: string, observedAt: string, document: DefaultTreeAdapterTypes.Document) {
+  assertPage(html, pageUrl);
+  const [script, conflicting] = jsonScripts(html, document, true);
+  if (!script || conflicting) return undefined;
+  let root: unknown;
+  try { root = JSON.parse(script.text); } catch { return undefined; }
+  const page = record(record(record(root).props).pageProps);
+  const jobs = ["jobPosting", "jobPostingJsonLd"].flatMap(key => {
+    const value = record(page[key]);
+    if (!isJob(value["@type"]) || typeof value.url !== "string") return [];
+    // A recommendation or generic state object must never become a posting for this URL.
+    try { pageIdentity(value.url, pageUrl, false); } catch { return []; }
+    return [{ value, path: `$.props.pageProps.${key}`, script: script.index }];
+  });
+  if (jobs.length !== 1) return undefined;
+  return readPosting(jobs, pageUrl, observedAt, [], "next-data-script").record;
+}
+
+function assertPage(html: string, pageUrl: string) {
+  if (typeof html !== "string" || typeof pageUrl !== "string" || publicUrl(pageUrl) !== pageUrl || new URL(pageUrl).hash) {
+    throw new ToolError("invalid-input");
+  }
+}
+
+function readPosting(jobs: Node[], pageUrl: string, observedAt: string | undefined, warnings: string[], provenance = "jsonld-script"): { record?: SourceJobRecord; warnings: string[] } {
   if (!jobs.length) return { warnings: [...new Set([...warnings, "No inline Schema.org JobPosting was found on this detail page."])] };
-  const unique = new Map(jobs.map(node => [JSON.stringify(stable(node.value)), node]));
-  if (unique.size !== 1) throw changed();
-  const node = unique.values().next().value!, input = node.value, prefix = `jsonld-script[${node.script}]${node.path}`;
+  let node = jobs[0]!;
+  if (jobs.length > 1) {
+    const unique = new Map(jobs.map(entry => [JSON.stringify(stable(entry.value)), entry]));
+    if (unique.size !== 1) throw changed();
+    node = unique.values().next().value!;
+  }
+  const input = node.value, prefix = `${provenance}[${node.script}]${node.path}`;
   const title = text(input.title, 1000); if (!title) throw changed();
   const job: SourceJobRecord = { entityType: "job-posting", url: pageUrl, title, locations: [], compensations: [], workMode: "unknown", employmentType: "unknown", remoteEligibleRegions: [], availability: "unknown", completeness: "excerpt", evidence: [], warnings: [] };
   function evidence(field: string, path: string, original: unknown) {

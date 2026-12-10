@@ -71,7 +71,6 @@ type AtlasPrimarySearchBarProps = {
   endpoint: string;
   token: string;
   onConnect: (credentials: { endpoint: string; token: string }, manual: boolean) => Promise<void>;
-  connectionNotice: string;
   sourceSearchError: string;
   sourceErrorDismissed?: boolean;
   onDismissSourceError?: () => void;
@@ -167,7 +166,6 @@ export const AtlasPrimarySearchBar = memo(function AtlasPrimarySearchBar({
   endpoint,
   token,
   onConnect,
-  connectionNotice,
   sourceSearchError,
   sourceErrorDismissed = false,
   onDismissSourceError,
@@ -323,7 +321,6 @@ export const AtlasPrimarySearchBar = memo(function AtlasPrimarySearchBar({
         </div>
       )}
       {dataMode === "live" && preview && !preview.progress.complete && <AtlasBaselineStatus progress={preview.progress} loading={connecting} onRetry={() => void onConnect({ endpoint, token }, true)} />}
-      {connectionNotice && <p role="status" className="atlas-small">{connectionNotice}</p>}
       {sourceStatusBanner && (
         <div className="atlas-source-status-banner" role="alert">
           <span className="atlas-source-status-icon" aria-hidden="true">

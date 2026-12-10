@@ -8,6 +8,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { Worker } from "node:worker_threads";
 import { openJobRepository, RepositoryError } from "../src/repository.ts";
 import { startJobApplicationRuntime } from "../src/application-runtime.ts";
+import { createAtlasBrowse } from "../src/browse.ts";
 import { createJobHttpServer } from "../src/http.ts";
 import { syntheticAtlas } from "./synthetic-atlas.ts";
 
@@ -26,6 +27,44 @@ test("WAL read-only lane reads a coherent committed snapshot while the writer ho
     await assert.rejects(reader.importSnapshot(syntheticAtlas(1, "forbidden"), { actorScope: "synthetic", idempotencyKey: "forbidden" }), error => error instanceof RepositoryError);
     assert.equal((await writer.readSnapshot()).jobs.length, 3);
   } finally { raw?.close(); reader?.close(); writer.close(); await rm(directory, { recursive: true, force: true }); }
+});
+
+test("browse captures its epoch, revision and rows together while a separate WAL writer keeps committing", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "better-me-browse-commits-"));
+  const path = join(directory, "jobs.sqlite"), writer = openJobRepository(path);
+  const reader = openJobRepository(path, { readOnly: true });
+  const sql = new DatabaseSync(path);
+  try {
+    await writer.importSnapshot(syntheticAtlas(3), { actorScope: "synthetic", idempotencyKey: "seed" });
+    let captures = 0;
+    const browse = createAtlasBrowse({
+      ...reader,
+      async syncSnapshot(input, paged) {
+        const before = await reader.syncSnapshot(input, paged);
+        sql.exec("UPDATE metadata SET value=CAST(value AS INTEGER)+1 WHERE key='revision'");
+        return before;
+      },
+      async captureBrowseSnapshot(filter) {
+        captures++;
+        const captured = await reader.captureBrowseSnapshot(filter);
+        assert.equal(captured.source.revision, captured.cursor.revision);
+        return captured;
+      },
+    });
+    const first = await browse.read({});
+    assert.equal(first.kind, "view");
+    if (first.kind !== "view") return;
+    assert.equal(first.dataset.revision, 2);
+    assert.equal(first.dataset.jobs.length, 3);
+    await writer.importSnapshot(syntheticAtlas(1, "next"), { actorScope: "synthetic", idempotencyKey: "next" });
+    const next = await browse.read({ snapshot: first.snapshot });
+    assert.equal(next.kind, "delta");
+    if (next.kind === "delta") {
+      assert.equal(next.revision, 4);
+      assert.equal(next.upserts.jobs.length, 1);
+    }
+    assert.equal(captures, 2);
+  } finally { sql.close(); reader.close(); writer.close(); await rm(directory, { recursive: true, force: true }); }
 });
 
 test("a one-job import writes only its changed base origins and leaves other source evidence intact", async () => {
@@ -81,6 +120,7 @@ test("runtime startup failure fails closed rather than opening an unisolated fal
 test("read worker failure degrades health, preserves the writer and replaces old snapshot handles", async () => {
   const directory = await mkdtemp(join(tmpdir(), "better-me-reader-recovery-"));
   const readers: Worker[] = [];
+  const warmup: boolean[] = [];
   const replacementPermit = new Int32Array(new SharedArrayBuffer(4));
   const token = "synthetic-reader-failure-token-1234567890";
   const allowedOrigins = ["http://localhost:5296"];
@@ -93,7 +133,7 @@ test("read worker failure degrades health, preserves the writer and replaces old
     const worker = replacing
       ? new Worker(new URL(`data:text/javascript,${encodeURIComponent(wrapper)}`), { ...options, workerData: { ...options.workerData, replacementPermit } })
       : new Worker(entry, options);
-    if (readOnly) readers.push(worker);
+    if (readOnly) { readers.push(worker); warmup.push(options.workerData.warmSnapshotWhenIdle); }
     return worker;
   });
   const http = createJobHttpServer({ ...runtime, token, allowedOrigins, port: 0 });
@@ -105,6 +145,7 @@ test("read worker failure degrades health, preserves the writer and replaces old
   });
   const allowReplacement = () => { Atomics.store(replacementPermit, 0, 1); Atomics.notify(replacementPermit, 0); };
   try {
+    assert.deepEqual(warmup, [true, false]);
     const firstImport = { dataset: syntheticAtlas(3), expectedRevision: 0 };
     const initial = await post("/api/v1/dataset/import", firstImport, "reader-recovery-seed");
     assert.equal(initial.status, 200);

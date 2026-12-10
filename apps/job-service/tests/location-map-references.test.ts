@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { createToolRegistry, MapReferencesResultSchema, JobQueryResultSchema, type AtlasDataset, type JobLocation, type SourceDefinition, type TrustedToolContext, type ToolResult } from "@better-me/opportunities";
+import { createToolRegistry, freezeValidatedAtlasSnapshot, MapReferencesResultSchema, JobQueryResultSchema, type AtlasDataset, type JobLocation, type SourceDefinition, type TrustedToolContext, type ToolResult } from "@better-me/opportunities";
 import { createLocalGazetteerProvider, type MapReferenceProvider } from "@better-me/source-adapters";
 import { createLocationMapReferencesTool } from "../src/location-map-references.js";
 import { createJobApplication } from "../src/application.js";
@@ -41,6 +41,40 @@ test("map reference tool reads one bound snapshot and derives deduplicated citie
   assert.equal(data.locations[0]!.coordinates, undefined); assert.equal(data.locations[0]!.kind, "unknown");
 });
 
+test("reference batches replay within a bounded owner and snapshot cache, including empty selections", async () => {
+  const ids = Array.from({ length: 18 }, (_, i) => `location-${i}`);
+  const ownerA = freezeValidatedAtlasSnapshot(dataset(ids.map(id => location(id))));
+  const ownerB = freezeValidatedAtlasSnapshot(dataset([location("foreign")]));
+  let lookups = 0, reads = 0, current = ownerA;
+  const tool = createLocationMapReferencesTool({ async readSnapshot(filter) {
+    reads++;
+    return filter?.actorScope === "owner:b" ? ownerB : current;
+  } }, { providerId: "synthetic", offline: true, async resolveMapReferences(rows) {
+    lookups++;
+    return { providerId: "synthetic", places: [], references: [], unresolved: rows.map(row => ({ locationId: row.id, reason: "no-exact-match" })), warnings: [] };
+  } }, { findCachedSnapshot(_revision, filter) { return filter.actorScope === "owner:a" ? current : undefined; } });
+  const registry = createToolRegistry([tool]);
+  const run = (locationIds: string[], actorScope = "owner:a", expectedRevision = 7) =>
+    registry.execute("locations.map-references", { expectedRevision, locationIds }, context({ actorScope }));
+  for (const id of ids.slice(0, 12)) value(await run([id]));
+  for (const id of ids.slice(0, 12)) value(await run([id]));
+  assert.equal(lookups, 12);
+  value(await run([])); value(await run([]));
+  assert.equal(lookups, 13);
+  failure(await registry.execute("locations.map-references", { expectedRevision: 7, locationIds: [] }, context({ actorScope: "owner:a", allowedEffects: [] })), "not-authorized");
+  assert.equal(reads, 0);
+  failure(await run([ids[0]!], "owner:b"), "invalid-input");
+  value(await run(["foreign"], "owner:b"));
+  assert.equal(reads, 2); assert.equal(lookups, 14);
+  for (const id of ids.slice(12)) value(await run([id]));
+  value(await run([ids[0]!])); // Evicted from the sixteen-batch LRU.
+  assert.equal(lookups, 21);
+  current = freezeValidatedAtlasSnapshot({ ...dataset([location(ids[0]!)]), revision: 8 });
+  failure(await run([ids[0]!]), "stale-version");
+  value(await run([ids[0]!], "owner:a", 8));
+  assert.equal(lookups, 22);
+});
+
 test("explicit subsets, bounded truncation and missing identities are reported faithfully", async () => {
   const f = fixture(dataset([location("location.b"), location("location.a"), location("location.c", { kind: "remote-region" })]));
   const limited = value(await f.registry.execute("locations.map-references", { expectedRevision: 7, limit: 1 }, context()));
@@ -73,9 +107,10 @@ test("stale revision, forbidden effects, private side inputs and exhausted outpu
 
 test("tool refuses a provider with wrong identity, location fingerprint or remote eligibility references", async () => {
   const data = dataset([location("one")]); const actual = localProvider();
-  for (const mode of ["provider", "fingerprint", "remote"] as const) {
+  for (const mode of ["provider", "fingerprint", "remote", "foreign-metadata"] as const) {
     const provider: MapReferenceProvider = { providerId: actual.providerId, offline: true, resolveMapReferences: async (locations, context) => {
       const projection = await actual.resolveMapReferences(locations, context);
+      if (mode === "foreign-metadata") return { ...projection, schemaVersion: 1 };
       if (mode === "provider") projection.providerId = "foreign-provider";
       else if (mode === "fingerprint") projection.references[0]!.locationFingerprint = "a".repeat(64);
       return projection;

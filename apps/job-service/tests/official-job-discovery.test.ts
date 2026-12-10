@@ -1,3 +1,6 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createToolRegistry, type TrustedToolContext, type ToolResult } from "@better-me/opportunities";
@@ -44,6 +47,65 @@ test("a continuation expands the same criteria and cannot be attached to another
     assert.equal(snapshot.jobs.length, 0);
     assert.equal(snapshot.sources.length, 0);
   } finally { repo.close(); }
+});
+
+test("human recheck resumes only the blocked public posting, then verifies its same-page JD and original city after the service storage reopens", async () => {
+  const observedAt = "2026-11-21T05:00:00Z";
+  const dir = await mkdtemp(join(tmpdir(), "betterme-official-resume-"));
+  const path = join(dir, "jobs.sqlite");
+  let repo = openJobRepository(path, { now: () => observedAt });
+  const reopen = () => { repo.close(); repo = openJobRepository(path, { now: () => observedAt }); };
+  const url = "https://apply.workable.com/orbit-example/j/NETFULLSTACK";
+  const other = "https://api.lever.co/jobs/wrong-region";
+  const hits: string[] = [];
+  let publicPage = false;
+  const transport: SourceTransport = { async request({ url: asked }) {
+    hits.push(asked);
+    if (asked === url && !publicPage) return { status: 200, headers: { "content-type": "text/html" }, url: asked, text: "<title>Verify you are human</title>" };
+    const data = { props: { pageProps: { jobPosting: {
+      "@type": "JobPosting", url: asked, title: ".NET Full Stack Engineer", description: "C# ASP.NET Core and Vue 3 product development.",
+      hiringOrganization: { name: asked === url ? "Orbit Example" : "Other Example", url: new URL(asked).origin },
+      jobLocation: { address: { addressLocality: asked === url ? "Shanghai" : "Shenzhen", addressCountry: "CN" } },
+    } } } };
+    return { status: 200, headers: { "content-type": "text/html" }, url: asked,
+      text: `<html><script id="__NEXT_DATA__" type="application/json">${JSON.stringify(data)}</script><body><div id="__next"></div></body></html>` };
+  } };
+  const application = () => createToolRegistry([...createOfficialJobDiscoveryTools({
+    repository: repo, now: () => observedAt, transport, detailTransport: transport,
+    searchProvider: { async search() { return { results: [{ url, title: ".NET Full Stack Engineer" }, { url: other, title: ".NET Full Stack Engineer" }], partial: false }; } },
+  }, async () => ({ observedAt, status: "partial", candidates: [], queries: [], warnings: [] }))]);
+  let app = application();
+  try {
+    const criteria = { role: ".NET Full Stack Engineer", skills: ["C#", ".NET"], region: "上海" };
+    const call = (args: unknown, actor?: string) => app.execute<OfficialJobDiscoveryResult>("jobs.discover-official", args, context(undefined, actor));
+    const first = success(await call(criteria));
+    const next = { ...criteria, continueDiscovery: first.discovery!.sessionId };
+    const blocked = success(await call(next));
+    assert.deepEqual(blocked.discovery?.blockedPages, [{ url, reason: "needs-human-verification", canRetry: true }]);
+    assert.equal(blocked.candidates.length, 0);
+    reopen();
+    app = application();
+    const before = hits.length;
+    assert.equal((await call({ ...next, resumeBlockedUrl: other })).ok, false);
+    assert.equal((await call({ ...next, resumeBlockedUrl: url }, "other-owner")).ok, false);
+    assert.equal(hits.length, before);
+    publicPage = true;
+    const recovered = success(await call({ ...next, resumeBlockedUrl: url }));
+    assert.equal(recovered.discovery?.sessionId, next.continueDiscovery);
+    const verified = recovered.candidates.find(job => job.url === url);
+    assert.equal(verified?.verification, "official-detail");
+    assert.match(verified?.description ?? "", /ASP.NET Core and Vue 3/);
+    assert.match(verified?.verificationEvidence ?? "", /同页的结构化发布数据/);
+    assert.equal(recovered.candidates.some(job => job.url === other), false);
+    assert.equal((await repo.readSnapshot()).jobs.length, 0);
+    assert.ok(verified?.candidateId);
+    reopen();
+    app = application();
+    const blockedOwner = await app.execute("jobs.import-discovered-official", { candidateId: verified.candidateId }, context("attempt", "another-owner"));
+    assert.ok(!blockedOwner.ok && blockedOwner.error.code === "stale-version");
+    const receipt = success(await app.execute<ImportReceipt>("jobs.import-discovered-official", { candidateId: verified.candidateId }, context("import")));
+    assert.equal(receipt.counts.newJobs, 1);
+  } finally { repo.close(); await rm(dir, { recursive: true, force: true }); }
 });
 
 test("role-led discovery accepts no client-supplied posting, keeps evidence separate, and reuses job and receipt", async () => {

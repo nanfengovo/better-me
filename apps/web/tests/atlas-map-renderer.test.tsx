@@ -140,10 +140,13 @@ test("window resizing is frame-coalesced, skips hidden geometry and cancels on u
     let width = 700;
     Object.defineProperties(element, { clientWidth: { configurable: true, get: () => width }, clientHeight: { configurable: true, get: () => 500 } });
     const initialResizes = map.resizes;
+    assert.equal(map.options.trackResize, false, "Atlas owns the container resize observer");
     observer.notify(); observer.notify(); observer.notify();
     assert.equal(map.resizes, initialResizes, "observer delivery must not synchronously write layout");
     assert.equal(frames.size, 1);
     await act(async () => flushFrames()); assert.equal(map.resizes, initialResizes + 1);
+    observer.notify(); await act(async () => flushFrames());
+    assert.equal(map.resizes, initialResizes + 1, "an unchanged viewport must not resize the canvas or emit map move events");
     width = 0; observer.notify(); await act(async () => flushFrames()); assert.equal(map.resizes, initialResizes + 1);
     width = 700; observer.notify(); await act(async () => flushFrames()); assert.equal(map.resizes, initialResizes + 2);
     observer.notify(); await act(async () => root.unmount());

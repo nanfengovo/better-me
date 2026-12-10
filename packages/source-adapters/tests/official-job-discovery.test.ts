@@ -517,3 +517,18 @@ test("boutique ATS direct scanner dynamically discovers boards from live hiring 
   assert.equal(ghMatch.educationGate, "friendly");
   assert.equal(ghMatch.companyScale, "boutique");
 });
+
+test("embedded recovery is limited to a single inert posting whose explicit URL matches the requested page", () => {
+  const posting = {
+    "@type": "JobPosting", url: detailUrl, title: "Backend Engineer", description: "C# systems and Vue",
+    hiringOrganization: { name: "Firgrove", url: "https://www.firgrove.com" },
+    jobLocation: { address: { addressLocality: "Shanghai", addressCountry: "CN" } },
+  };
+  const page = (pageProps: object, type = "application/json") =>
+    `<script id="__NEXT_DATA__" type="${type}">${JSON.stringify({ props: { pageProps } })}</script><div id="__next"></div>`;
+  const inspect = (html: string) => inspectOfficialJobPage(html, new URL(detailUrl), request, [], now);
+  assert.equal(inspect(page({ jobPosting: { ...posting, url: detailUrl + "-different" } })), undefined);
+  assert.equal(inspect(page({ recommendedJobs: [posting] })), undefined);
+  assert.equal(inspect(page({ jobPosting: posting, jobPostingJsonLd: posting })), undefined);
+  assert.equal(inspect(page({ jobPosting: posting }, "text/javascript")), undefined);
+});

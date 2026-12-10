@@ -1,10 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { AtlasDataset } from "@better-me/opportunities";
-import {
-  readBackgroundEnrichmentStatus,
-  type BackgroundEnrichmentStatus,
-} from "../../lib/background-enrichment-client";
+import type { BackgroundEnrichmentStatus } from "../../lib/background-enrichment-client";
+import { subscribeBackgroundEnrichment } from "./background-enrichment-poll";
 import { readAtlasBrowseSnapshot } from "./client";
+import { captureIdentityLease, identityGenerationSnapshot, subscribeIdentityChange } from "../../lib/identity";
 
 export type BackgroundEnrichmentState = {
   status?: BackgroundEnrichmentStatus;
@@ -30,18 +29,19 @@ const WORKER_ERROR = "后台补全暂不可用，将自动重试。";
 /** Observe server-owned tasks. Disposing this hook never cancels server work. */
 export function useBackgroundEnrichment(input: BackgroundEnrichmentInput): BackgroundEnrichmentState {
   const { endpoint, token, enabled } = input;
-  const connection = useMemo(() => ({ endpoint, token }), [endpoint, token]);
+  const generation = useSyncExternalStore(subscribeIdentityChange, identityGenerationSnapshot, identityGenerationSnapshot);
+  const connection = useMemo(() => ({ endpoint, token, generation }), [endpoint, token, generation]);
   const latest = useRef(input);
   latest.current = input;
   const [bound, setBound] = useState<{ connection: typeof connection; state: BackgroundEnrichmentState }>();
 
   useEffect(() => {
-    if (!enabled) return;
+    const lease = captureIdentityLease();
+    if (!enabled || lease.signal.aborted) return;
     const { endpoint, token } = connection;
     let disposed = false;
     let pageHidden = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let statusRequest: AbortController | undefined;
+    let unsubscribe: (() => void) | undefined;
     let snapshotRequest: AbortController | undefined;
     let status: BackgroundEnrichmentStatus | undefined;
     let loading = false;
@@ -50,10 +50,8 @@ export function useBackgroundEnrichment(input: BackgroundEnrichmentInput): Backg
     let reportedError: string | undefined;
     let wantedRevision = -1;
     let publishedRevision = -1;
-    let idleRounds = 0;
-    let failedPolls = 0;
 
-    const visible = () => !disposed && !pageHidden && document.visibilityState !== "hidden";
+    const visible = () => !disposed && !lease.signal.aborted && !pageHidden && document.visibilityState !== "hidden";
     const currentRevision = () => Math.max(publishedRevision, latest.current.currentRevision ?? -1);
 
     function publish() {
@@ -72,16 +70,10 @@ export function useBackgroundEnrichment(input: BackgroundEnrichmentInput): Backg
       reportedError = error;
     }
 
-    function clearPoll() {
-      if (timer !== undefined) clearTimeout(timer);
-      timer = undefined;
-    }
-
     function stopObserving() {
-      clearPoll();
-      statusRequest?.abort();
+      unsubscribe?.();
+      unsubscribe = undefined;
       snapshotRequest?.abort();
-      statusRequest = undefined;
       snapshotRequest = undefined;
       loading = false;
       publish();
@@ -128,54 +120,22 @@ export function useBackgroundEnrichment(input: BackgroundEnrichmentInput): Backg
       })();
     }
 
-    function nextDelay() {
-      if (statusError) return Math.min(30_000, 3_000 * 2 ** Math.min(failedPolls - 1, 4));
-      if (status && status.pending + status.running > 0) { idleRounds = 0; return 1_500; }
-      const idleDelay = Math.min(30_000, 5_000 * 2 ** Math.min(idleRounds++, 3));
-      const parsedRetryMs = status?.nextRetryAt ? Date.parse(status.nextRetryAt) : Number.NaN;
-      const retryAt = Number.isFinite(parsedRetryMs) ? parsedRetryMs - Date.now() : Number.POSITIVE_INFINITY;
-      const candidateDelay = Math.min(idleDelay, Math.max(1_500, retryAt));
-      return Number.isFinite(candidateDelay) && candidateDelay >= 1_500 ? candidateDelay : idleDelay;
-    }
-
-    async function poll() {
-      if (!visible() || statusRequest) return;
-      clearPoll();
-      const controller = new AbortController();
-      statusRequest = controller;
-      loading = !status;
-      let timedOut = false;
-      const timeout = setTimeout(() => { timedOut = true; controller.abort(); }, 10_000);
-      const clearDeadline = () => clearTimeout(timeout);
-      controller.signal.addEventListener("abort", clearDeadline, { once: true });
-      publish();
-      try {
-        const next = await readBackgroundEnrichmentStatus(endpoint, token, { signal: controller.signal });
-        if (!visible() || statusRequest !== controller || controller.signal.aborted) return;
-        if (!status || next.revision >= status.revision) status = next;
-        statusError = undefined;
-        failedPolls = 0;
-        wantedRevision = Math.max(wantedRevision, next.revision);
-        refreshSnapshot();
-      } catch {
-        if (!visible() || statusRequest !== controller || (controller.signal.aborted && !timedOut)) return;
-        statusError = STATUS_ERROR;
-        failedPolls++;
-      } finally {
-        clearTimeout(timeout);
-        controller.signal.removeEventListener("abort", clearDeadline);
-        if (statusRequest === controller) {
-          statusRequest = undefined;
-          loading = false;
-          publish();
-          if (visible()) timer = setTimeout(() => { void poll(); }, nextDelay());
-        }
-      }
-    }
-
     function visibilityChanged() {
-      if (visible()) void poll();
-      else stopObserving();
+      if (!visible()) { stopObserving(); return; }
+      if (unsubscribe) return;
+      loading = !status;
+      publish();
+      unsubscribe = subscribeBackgroundEnrichment(endpoint, token, next => {
+        if (!visible()) return;
+        loading = false;
+        if (next) {
+          if (!status || next.revision >= status.revision) status = next;
+          statusError = undefined;
+          wantedRevision = Math.max(wantedRevision, next.revision);
+          refreshSnapshot();
+        } else statusError = STATUS_ERROR;
+        publish();
+      });
     }
     function pageHide() { pageHidden = true; stopObserving(); }
     function pageShow() { pageHidden = false; visibilityChanged(); }
@@ -183,11 +143,12 @@ export function useBackgroundEnrichment(input: BackgroundEnrichmentInput): Backg
     document.addEventListener("visibilitychange", visibilityChanged);
     window.addEventListener("pagehide", pageHide);
     window.addEventListener("pageshow", pageShow);
-    if (visible()) void poll();
-    else publish();
+    lease.signal.addEventListener("abort", stopObserving, { once: true });
+    visibilityChanged();
     return () => {
       disposed = true;
       stopObserving();
+      lease.signal.removeEventListener("abort", stopObserving);
       document.removeEventListener("visibilitychange", visibilityChanged);
       window.removeEventListener("pagehide", pageHide);
       window.removeEventListener("pageshow", pageShow);

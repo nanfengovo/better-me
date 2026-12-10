@@ -107,8 +107,8 @@ export function useMapLibreEngine(options: UseMapLibreEngineOptions) {
       wheelSettleTimer: undefined,
       rotationResume: undefined,
       focusedFeatureIds: [],
-      hostWidth: element.clientWidth,
-      hostHeight: element.clientHeight,
+      hostWidth: 0,
+      hostHeight: 0,
     };
     let cancelHover = () => {};
     let focusMarker: Marker | undefined;
@@ -179,6 +179,8 @@ export function useMapLibreEngine(options: UseMapLibreEngineOptions) {
       if (flatView()) for (const layer of reliefLayers) layer.layout = { ...layer.layout, visibility: "none" };
       const lowPowerRender = maxDprRef.current <= 1;
       const basePixelRatio = Math.min(window.devicePixelRatio || 1, maxDprRef.current);
+      runtime.hostWidth = element.clientWidth;
+      runtime.hostHeight = element.clientHeight;
       map = new Map({
         container: element,
         center: mode === "global" ? [104, 26] : [104, 35],
@@ -198,6 +200,7 @@ export function useMapLibreEngine(options: UseMapLibreEngineOptions) {
         maxTileCacheZoomLevels: 12,
         refreshExpiredTiles: false,
         attributionControl: false,
+        trackResize: false, // Atlas coalesces container resizes and globe framing in one observer.
         cancelPendingTileRequestsWhileZooming: false,
         style: { version: 8, ...remote, projection: projection(), sources, layers },
       });
@@ -356,8 +359,8 @@ export function useMapLibreEngine(options: UseMapLibreEngineOptions) {
       const onMapReady = () => {
         if (runtime.stopped || mapLoadedRef.current) return;
         mapLoadedRef.current = true;
-        ownedMap.setProjection(projection());
-        ownedMap.resize();
+        const nextProjection = projection();
+        if (ownedMap.getProjection?.().type !== nextProjection.type) ownedMap.setProjection(nextProjection);
         applyCameraLightAndSky(ownedMap, layerModeRef.current, mode);
         if (sources["basemap:openmaptiles"]) {
           const resolveEffectiveMode = (): MapLayerMode => {
@@ -417,14 +420,20 @@ export function useMapLibreEngine(options: UseMapLibreEngineOptions) {
         });
 
         userLoc.maybeStartGrantedGeolocation(() => runtime.stopped);
+        let initialContainerFrame = true;
         observer = new ResizeObserver(() => {
           if (resizeFrame) cancelAnimationFrame(resizeFrame);
           resizeFrame = requestAnimationFrame(() => {
             resizeFrame = 0;
-            runtime.hostWidth = element.clientWidth;
-            runtime.hostHeight = element.clientHeight;
-            if (runtime.stopped || runtime.hostWidth <= 0 || runtime.hostHeight <= 0) return;
-            ownedMap.resize();
+            if (runtime.stopped) return;
+            const width = element.clientWidth;
+            const height = element.clientHeight;
+            const sizeChanged = width !== runtime.hostWidth || height !== runtime.hostHeight;
+            runtime.hostWidth = width;
+            runtime.hostHeight = height;
+            if (width <= 0 || height <= 0 || (!sizeChanged && !initialContainerFrame)) return;
+            initialContainerFrame = false;
+            if (sizeChanged) ownedMap.resize();
             if (runtime.userMoved || mode !== "global") return;
             const target = latest.current.bounds;
             if (target && !wideGlobeBounds([target[0], target[1], target[2], target[3]])) return;

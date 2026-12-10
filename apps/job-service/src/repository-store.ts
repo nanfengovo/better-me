@@ -347,6 +347,10 @@ export function createRepositoryStore(
       return transaction(() => (prep("SELECT document FROM sources ORDER BY id").all() as { document: string }[])
         .map(row => JSON.parse(row.document) as SourceDefinition), true);
     },
+    async captureBrowseSnapshot(filter?: OwnerFilterOptions) {
+      // Both reads see the same WAL snapshot even when enrichment commits on another connection.
+      return transaction(() => ({ cursor: datasetSync.currentCursor(), source: readSnapshotSync(filter) }), true);
+    },
     async readSnapshot(filter?: OwnerFilterOptions): Promise<AtlasDataset> {
       return transaction(() => readSnapshotSync(filter), true);
     },

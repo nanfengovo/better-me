@@ -243,6 +243,7 @@ test("local dev bootstrap reads the index without a typed token, and disconnect 
   mockLegacyAtlasFetch(async () => response());
   await mount(true, false, devJobIndex);
   await waitFor(() => bootstraps === 1 && !!dom.document.body.textContent?.includes("正在准备本机岗位索引"), "dev bootstrap started");
+  assert.match(dom.document.querySelector(".atlas-workbench-pane:not([hidden]) [role=status]")?.textContent ?? "", /正在准备本机岗位索引/);
   assert.equal(dom.document.querySelector('input[type="password"]'), null);
   assert.equal(view().value, "live");
   await act(async () => release!({ ok: true, endpoint: saved.endpoint, token: saved.token }));

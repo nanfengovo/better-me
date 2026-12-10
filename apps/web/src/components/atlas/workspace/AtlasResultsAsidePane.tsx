@@ -169,7 +169,9 @@ export function AtlasResultsAsidePane(p: AtlasResultsAsidePaneProps) {
     setRegion, setRegionText,
   } = filters;
 
-  return (
+  const loadingRows = dataLoading || querying || sourceSearching;
+
+  return (<>
     <aside ref={resultsScrollRef} className={`atlas-results ${showLiveCardList ? "is-live-source-results" : ""}`}>
       <div className="atlas-spatial-lens-bar" role="group" aria-label={t("空间决策模式", "Spatial decision lens")}>
         <button type="button" className={commuteHousing.lens === "jobs" ? "is-active" : ""} aria-pressed={commuteHousing.lens === "jobs"} onClick={() => commuteHousing.setLens("jobs")}>
@@ -283,7 +285,7 @@ export function AtlasResultsAsidePane(p: AtlasResultsAsidePaneProps) {
           )}
           {nearbySelection && <button type="button" className="atlas-city-clear-btn" onClick={() => setNearbySelection(undefined)}>清除附近办公点筛选</button>}
           {activeLiveHarvest && <button type="button" className="atlas-city-clear-btn" disabled={sourceSearching || stoppingHarvest} onClick={() => void searchLivePlatformsOnly()}>重新实时抓取</button>}
-          {querying && <Loader2 size={16} className="animate-spin text-emerald-500" />}
+          <span className="atlas-query-progress-slot" aria-hidden="true">{querying && <Loader2 size={16} className="animate-spin text-emerald-500" />}</span>
           {bucket && (
             <button type="button" className="atlas-city-clear-btn" aria-label="取消位置选择" onClick={() => setBucket(null)} title="返回全部位置">
               <X size={13} />
@@ -352,7 +354,6 @@ export function AtlasResultsAsidePane(p: AtlasResultsAsidePaneProps) {
         onResetFilters={resetFilters}
         t={t}
       />
-      <AtlasBackgroundEnrichmentStatus state={backgroundEnrichment} />
       {activeRadarTarget && (
         <AtlasNearbyRadar
           radarCenter={{
@@ -384,14 +385,6 @@ export function AtlasResultsAsidePane(p: AtlasResultsAsidePaneProps) {
           onHarvestCompanyJobs={onHarvestNearbyCompanyJobs}
           onSelectIndexedBucket={onSelectIndexedNearbyBucket}
         />
-      )}
-      {!showHarvestStatus && harvestRecovery.state.message && (
-        <div className="atlas-harvest-recovery" data-phase={harvestRecovery.state.phase} role={harvestRecovery.state.phase === "error" ? "alert" : "status"}>
-          <Database size={14} aria-hidden="true" />
-          <span>{sanitizeHarvestDiagnostic(harvestRecovery.state.message)}</span>
-          {canActOnHarvestRecovery && <button type="button" onClick={() => void harvestRecovery.continuePrevious().catch(() => {})}>继续上次采集</button>}
-          {canActOnHarvestRecovery && harvestRecovery.state.recoveryId && <button type="button" onClick={() => void discardHarvestRecovery()}>丢弃恢复记录</button>}
-        </div>
       )}
       {result && resultData !== data && <p className="atlas-small atlas-query-refresh" role="status">索引有更新，正在同步当前结果；可以继续阅读。</p>}
       {liveCardResults && (showLiveCardList ? liveCardResults : <details className="atlas-source-limits atlas-live-card-fold"><summary>原站卡片 · {activeLiveHarvest?.totalCards} 张</summary>{liveCardResults}</details>)}
@@ -460,10 +453,10 @@ export function AtlasResultsAsidePane(p: AtlasResultsAsidePaneProps) {
           </select>
         </div>
       </details>
-      <div ref={jobListRef} className="atlas-job-list" aria-busy={querying || sourceSearching}>
-        {(querying || sourceSearching) && !visibleItems.length && (
+      <div ref={jobListRef} className="atlas-job-list" aria-busy={loadingRows}>
+        {loadingRows && !visibleItems.length && (
           <div className="atlas-results-loading" role="status">
-            <span>{sourceSearching ? "正在从真实来源获取岗位…" : "正在匹配岗位…"}</span>
+            <span>{sourceSearching ? "正在从真实来源获取岗位…" : dataLoading ? "正在读取岗位索引…" : "正在匹配岗位…"}</span>
             {[0, 1, 2].map((n) => <div key={n} className="atlas-skeleton-card" aria-hidden="true"><i /><i /><i /></div>)}
           </div>
         )}
@@ -488,7 +481,7 @@ export function AtlasResultsAsidePane(p: AtlasResultsAsidePaneProps) {
             <button type="button" onClick={() => commuteHousing.setMaxCommuteMinutes(undefined)}>取消时长限制</button>
           </div>
         )}
-        {!activeLiveHarvest && !visibleItems.length && !querying && !sourceSearching && !(commuteHousing.lens === "commute" && commuteHousing.maxCommuteMinutes !== undefined && commuteHousing.activeAnchor) && (
+        {!activeLiveHarvest && !visibleItems.length && !loadingRows && !(commuteHousing.lens === "commute" && commuteHousing.maxCommuteMinutes !== undefined && commuteHousing.activeAnchor) && (
           foreignFilterMissingControllerEvidence && !emptyIndex && data ? (
             <div className="atlas-empty atlas-empty-controller-evidence" role="status">
               <strong>{t("暂无已核实外企岗位", "No verified foreign-employer jobs")}</strong>
@@ -530,7 +523,7 @@ export function AtlasResultsAsidePane(p: AtlasResultsAsidePaneProps) {
             />
           )
         )}
-        {result && (listPage?.totalJobs ?? 0) > pageSize && (
+        {effectiveRowsAwake && visibleItems.length > 0 && result && (listPage?.totalJobs ?? 0) > pageSize && (
           <nav className="atlas-pager" aria-label="岗位分页">
             <button type="button" disabled={pageIndex === 0 || querying} onClick={() => setPageIndex((index) => Math.max(0, index - 1))}>上一页</button>
             <span>第 {pageIndex * pageSize + 1}–{pageIndex * pageSize + visibleItems.length} 条，共 {listPage?.totalJobs ?? 0} 条</span>
@@ -538,10 +531,21 @@ export function AtlasResultsAsidePane(p: AtlasResultsAsidePaneProps) {
           </nav>
         )}
       </div>
-      <details className="atlas-list-note">
+      {result && listPage && <details className="atlas-list-note">
         <summary><span>薪资比较口径</span><ChevronDown size={13} aria-hidden="true" className="atlas-disclosure-chevron" /></summary>
         <p>统一比较税前固定年薪，奖金与股票不混入。未知薪资、缺少有效汇率和未知距离放在排序末尾。{result?.unknownSalaryCount ?? 0} 个岗位薪资暂不可比较。</p>
-      </details>
+      </details>}
     </aside>
-  );
+    <div className="atlas-list-status">
+      <AtlasBackgroundEnrichmentStatus state={backgroundEnrichment} />
+      {!showHarvestStatus && harvestRecovery.state.message && (
+        <div className="atlas-harvest-recovery" data-phase={harvestRecovery.state.phase} role={harvestRecovery.state.phase === "error" ? "alert" : "status"}>
+          <Database size={14} aria-hidden="true" />
+          <span>{sanitizeHarvestDiagnostic(harvestRecovery.state.message)}</span>
+          {canActOnHarvestRecovery && <button type="button" onClick={() => void harvestRecovery.continuePrevious().catch(() => {})}>继续上次采集</button>}
+          {canActOnHarvestRecovery && harvestRecovery.state.recoveryId && <button type="button" onClick={() => void discardHarvestRecovery()}>丢弃恢复记录</button>}
+        </div>
+      )}
+    </div>
+  </>);
 }

@@ -1,9 +1,12 @@
-import { MapReferencesInputSchema, MapReferencesResultSchema, MapReferenceProjectionSchema, ToolError, defineTool, fingerprintMapReferenceLocation, isValidatedAtlasSnapshot, markImmutableToolOutput, mergeMapReferences,
+import { MapReferencesInputSchema, MapReferencesResultSchema, ToolError, defineTool, fingerprintMapReferenceLocation, isValidatedAtlasSnapshot, markImmutableToolOutput, mergeMapReferences,
   type AtlasDataset, type MapReferencesResult, type ToolHandlerContext } from "@better-me/opportunities";
 import { GeocodingProviderError, type MapReferenceProvider } from "@better-me/source-adapters";
 import type { JobRepository } from "./repository.js";
+import type { OwnerFilterOptions } from "./repository-types.js";
 
 const MAP_REFERENCE_BATCH_SIZE = 1000;
+const CACHED_BATCHES_PER_SNAPSHOT = 16;
+const RESULT_METADATA = ["schemaVersion", "snapshotRevision", "totalLocations", "processedLocations", "truncated"];
 
 /** Derive references for an already captured snapshot without rereading the index. */
 export async function projectLocationMapReferences(
@@ -19,10 +22,14 @@ export async function projectLocationMapReferences(
   if (ids && selected.length !== ids.size) throw new ToolError("invalid-input");
   const locations = selected.slice(0, input.limit);
   try {
-    const projection = MapReferenceProjectionSchema.parse(await provider.resolveMapReferences(locations, context));
+    const raw = await provider.resolveMapReferences(locations, context);
     context.throwIfCancelled();
+    if (RESULT_METADATA.some(key => Object.hasOwn(raw, key))) throw new ToolError("invalid-output");
+    // This strict result schema validates both the provider projection and our batch metadata.
+    const projection = MapReferencesResultSchema.parse({ ...raw, schemaVersion: 1, snapshotRevision: snapshot.revision,
+      totalLocations: selected.length, processedLocations: locations.length, truncated: selected.length > locations.length });
     const byId = new Map(locations.map(location => [location.id, location]));
-    if (projection.providerId !== provider.providerId || projection.references.length + projection.unresolved.length !== locations.length
+    if (projection.providerId !== provider.providerId
       || [...projection.references, ...projection.unresolved].some(row => !byId.has(row.locationId))) throw new ToolError("invalid-output");
     const fingerprints = await Promise.all(
       projection.references.map(async reference => {
@@ -43,8 +50,7 @@ export async function projectLocationMapReferences(
     for (const [expectedFp, actualFp] of fingerprints) {
       if (actualFp !== expectedFp) throw new ToolError("invalid-output");
     }
-    return MapReferencesResultSchema.parse({ schemaVersion: 1, snapshotRevision: snapshot.revision, ...projection,
-      totalLocations: selected.length, processedLocations: locations.length, truncated: selected.length > locations.length });
+    return projection;
   } catch (error) {
     if (error instanceof ToolError) throw error;
     if (error instanceof GeocodingProviderError) throw new ToolError(error.code === "cancelled" ? "cancelled" : error.code === "invalid-request" ? "invalid-input" : "source-changed");
@@ -80,9 +86,11 @@ export async function projectAllCityMapReferences(
 export function createLocationMapReferencesTool(
   repository: Pick<JobRepository, "readSnapshot">,
   provider: MapReferenceProvider,
-  options?: { findCachedSnapshot?: (revision: number) => Pick<AtlasDataset, "revision" | "locations"> | undefined },
+  options?: { findCachedSnapshot?: (revision: number, filter: OwnerFilterOptions) => Pick<AtlasDataset, "revision" | "locations"> | undefined },
 ) {
-  const resultCache = new Map<string, { snapshotRef: object; result: MapReferencesResult }>();
+  // Snapshot identity binds the owner and revision. Eviction from browse releases the
+  // projections too, without this cache retaining the full source data.
+  const snapshotCaches = new WeakMap<object, Map<string, MapReferencesResult>>();
   return defineTool({
     name: "locations.map-references", version: 1, effect: "read-index",
     description: "从同版本岗位地点的明确国家和城市派生离线城市分布参考，保留地名来源和歧义；不核实办公地址、不写索引、不计算离家距离。",
@@ -91,14 +99,17 @@ export function createLocationMapReferencesTool(
     execute: async (input, context) => {
       context.throwIfCancelled();
       if (provider.offline !== true) throw new ToolError("unsupported-capability");
-      const snapshot = options?.findCachedSnapshot?.(input.expectedRevision) ?? await repository.readSnapshot();
+      const filter = { actorScope: context.actorScope };
+      const snapshot = options?.findCachedSnapshot?.(input.expectedRevision, filter) ?? await repository.readSnapshot(filter);
       context.throwIfCancelled();
       if (snapshot.revision !== input.expectedRevision) throw new ToolError("stale-version");
-      const idsKey = input.locationIds ? [...input.locationIds].sort().join(",") : "*";
-      const cacheKey = `${snapshot.revision}:${provider.providerId}:${input.limit}:${idsKey}`;
-      const cached = resultCache.get(cacheKey);
-      if (cached && cached.snapshotRef === snapshot) {
-        return cached.result;
+      const cacheKey = JSON.stringify([input.limit, input.locationIds ? [...input.locationIds].sort() : null]);
+      const cache = snapshotCaches.get(snapshot);
+      const cached = cache?.get(cacheKey);
+      if (cache && cached) {
+        cache.delete(cacheKey);
+        cache.set(cacheKey, cached);
+        return cached;
       }
       const computed = await projectLocationMapReferences(snapshot, provider, input, context);
       const validatedSnap = isValidatedAtlasSnapshot(snapshot as AtlasDataset);
@@ -106,10 +117,11 @@ export function createLocationMapReferencesTool(
         ? markImmutableToolOutput(computed, { prevalidatedSchema: MapReferencesResultSchema })
         : computed;
       if (validatedSnap) {
-        resultCache.set(cacheKey, { snapshotRef: snapshot, result: immutable });
-        while (resultCache.size > 4) {
-          resultCache.delete(resultCache.keys().next().value!);
-        }
+        // Another request may have populated other batches while the provider ran.
+        const batches = snapshotCaches.get(snapshot) ?? new Map<string, MapReferencesResult>();
+        snapshotCaches.set(snapshot, batches);
+        batches.set(cacheKey, immutable);
+        if (batches.size > CACHED_BATCHES_PER_SNAPSHOT) batches.delete(batches.keys().next().value!);
       }
       return immutable;
     },

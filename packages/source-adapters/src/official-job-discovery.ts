@@ -19,6 +19,8 @@ export type OfficialJobDiscoveryExecution = {
   detailTransport?: SourceTransport;
   registeredSources?: readonly SourceDefinition[];
   webDiscoveryNow?: () => number;
+  /** Host-provisioned offline renderer. It receives only a validated public response body. */
+  renderPublicPage?: (input: { html: string; signal: AbortSignal }) => Promise<string | undefined>;
   /** Already assigned to the separate CXS search in this sweep. */
   workdaySearchBoardHomes?: ReadonlySet<string>;
   /** Caller-approved third-party hostnames allowed for dynamic discovery requests. */

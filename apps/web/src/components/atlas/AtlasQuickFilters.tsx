@@ -122,25 +122,6 @@ export const AtlasQuickFilters = memo(function AtlasQuickFilters({
     setOrigin(origin === next ? "FOREIGN_ALL" : next);
   };
 
-  if (!active) {
-    return (
-      <>
-        {!hasLiveHarvest && (
-          <div className="atlas-mnc-views" aria-hidden="true" style={{ visibility: "hidden", pointerEvents: "none" }}>
-            <div className="atlas-filter-row" style={{ minHeight: "32px" }} />
-          </div>
-        )}
-        <div
-          id="atlas-quick-filters"
-          className={`atlas-quick-filters ${filtersCollapsed ? "is-collapsed" : ""}`}
-          hidden
-          role="group"
-          aria-label="岗位多维快捷筛选"
-        />
-      </>
-    );
-  }
-
   return (
     <>
       {!hasLiveHarvest && (
@@ -236,11 +217,11 @@ export const AtlasQuickFilters = memo(function AtlasQuickFilters({
       <div
         id="atlas-quick-filters"
         className={`atlas-quick-filters ${filtersCollapsed ? "is-collapsed" : ""}`}
-        hidden={filtersCollapsed || hasLiveHarvest}
+        hidden={!active || filtersCollapsed || hasLiveHarvest}
         role="group"
         aria-label="岗位多维快捷筛选"
       >
-        <div className="atlas-quick-filters-inner">
+        {active && <div className="atlas-quick-filters-inner">
         {(coverage.ownership.supported || coverage.controller.supported) && (
           <div className="atlas-filter-row">
             <span className="atlas-filter-label is-ownership"><i />性质</span>
@@ -439,7 +420,7 @@ export const AtlasQuickFilters = memo(function AtlasQuickFilters({
             </div>
           </div>
         )}
-        </div>
+        </div>}
       </div>
     </>
   );

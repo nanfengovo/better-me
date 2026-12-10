@@ -3,7 +3,7 @@ import { includesSearchText, type SourceDefinition } from "@better-me/opportunit
 import { publicUrl } from "./adapters/common.js";
 import { discoveryRegion, relatedOfficialSkills } from "./official-discovery-coverage.js";
 import { describeJobPreferences } from "./official-job-preferences.js";
-import { readJobPostingJsonLd } from "./jobposting-jsonld-reader.js";
+import { readEmbeddedJobPosting, readJobPostingJsonLd } from "./jobposting-jsonld-reader.js";
 import { workdayBoard } from "./workday-job-search.js";
 import type { DiscoverOfficialJobsInput, OfficialJobClosureEvidence, OfficialJobDiscoveryCandidate } from "./official-job-discovery-contracts.js";
 
@@ -117,8 +117,13 @@ export function inspectOfficialJobPage(html: string, url: URL, input: DiscoverOf
   const document = parse(html, { scriptingEnabled: true });
   const rendered = readable(document);
   let job: ReturnType<typeof readJobPostingJsonLd>["record"];
+  let embedded = false;
   try {
     job = readJobPostingJsonLd(html, url.href, now, document).record;
+    if (!job && !rendered.apply) {
+      job = readEmbeddedJobPosting(html, url.href, now, document);
+      embedded = Boolean(job);
+    }
   } catch {
     job = undefined;
   }
@@ -167,6 +172,7 @@ export function inspectOfficialJobPage(html: string, url: URL, input: DiscoverOf
     ...(job?.locations.length ? { locations: job.locations } : {}), ...(job && job.workMode !== "unknown" ? { workMode: job.workMode } : {}),
     ...(nativeId ? { jobId: nativeId } : {}), matchedSkills, ...(relatedSkills.length ? { relatedSkills } : {}), ...describeJobPreferences(description, company),
     verification: evidence ? "official-detail" : "unverified-lead", ...evidence,
+    ...(embedded && evidence ? { verificationEvidence: `${evidence.verificationEvidence} 职位正文来自同页的结构化发布数据。` } : {}),
     availability: rendered.apply && /(?:applications? (?:are )?(?:now )?open|currently (?:hiring|accepting applications)|正在招聘|正在招募)/i.test(rendered.text) ? "open" : "unknown",
   };
 }

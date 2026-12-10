@@ -1,5 +1,6 @@
 import { DATASET_TABLES as TABLES } from "./dataset-tables.js";
 import { openAndMigrateRepositoryDatabase } from "./repository-migrations.js";
+import { createOfficialDiscoveryStore } from "./official-discovery-store.js";
 import { createRepositoryStore } from "./repository-store.js";
 import { createRepositoryReceipts } from "./repository-receipts.js";
 import { createRepositoryIngest } from "./repository-ingest.js";
@@ -62,6 +63,7 @@ export function openJobRepository(path: string, options: { now?: () => string; r
   const backup = createRepositoryBackup(store, receipts);
 
   const repo = {
+    officialDiscovery: createOfficialDiscoveryStore(db, Boolean(options.readOnly)),
     listActiveEnrichmentScopes: receipts.listActiveEnrichmentScopes,
     getEnrichmentStatus: receipts.getEnrichmentStatus,
     processEnrichmentBatch: receipts.processEnrichmentBatch,
@@ -74,6 +76,7 @@ export function openJobRepository(path: string, options: { now?: () => string; r
       return store.readJobDetailDirect(jobId, filter);
     },
     syncSnapshot: store.syncSnapshot,
+    captureBrowseSnapshot: store.captureBrowseSnapshot,
     readBaselinePage: store.readBaselinePage,
     closeBaselineSession: store.closeBaselineSession,
     readProjectionSnapshot: store.readProjectionSnapshot,

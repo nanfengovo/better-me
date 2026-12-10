@@ -181,7 +181,7 @@ function DiscoverySession(props: AtlasResumeDiscoveryProps) {
     stopRead();
     setError(""); setNotice(""); setLocalResult(undefined); setNationalResult(undefined); setIncludeNational(false); setOnlyDisclosedEmployers(false); setHideStrictDegree(false);
   }
-  async function discover(national: boolean, continueSearch = false) {
+  async function discover(national: boolean, continueSearch = false, blockedUrl?: string) {
     openingSearchHandled.current = true;
     if (read.current || write.current || !props.token.trim()) return;
     const skills = uniqueSkills(main);
@@ -201,7 +201,8 @@ function DiscoverySession(props: AtlasResumeDiscoveryProps) {
       return;
     }
     const previous = national ? nationalResult : localResult;
-    if (continueSearch && !previous?.discovery?.canContinue) return;
+    if (continueSearch && !previous?.discovery?.canContinue && !blockedUrl) return;
+    if (blockedUrl && !previous?.discovery?.blockedPages?.some(page => page.url === blockedUrl && page.canRetry)) return;
     if (national || continueSearch) { setError(""); setNotice(""); }
     else edit();
     const controller = new AbortController();
@@ -211,10 +212,10 @@ function DiscoverySession(props: AtlasResumeDiscoveryProps) {
       // Start with the regular search, then make independent, cancellable reads
       // using the host's continuation. Each completed round is reviewable.
       const automaticRounds = props.autoSearchOnOpen ? 2 : 0;
-      const limit = continueSearch ? Math.max(1, automaticRounds) : 1 + automaticRounds;
+      const limit = blockedUrl ? 1 : continueSearch ? Math.max(1, automaticRounds) : 1 + automaticRounds;
       for (let index = 0; index < limit; index++) {
         const continuation = accumulated?.discovery;
-        if (accumulated && !continuation?.canContinue) break;
+        if (accumulated && !continuation?.canContinue && !blockedUrl) break;
         const retryUntil = continuation?.nextRetryAt ?? accumulated?.crawl?.nextRetryAt;
         if (accumulated && retryUntil !== undefined && retryUntil > Date.now()) {
           setCooldownNow(Date.now());
@@ -227,7 +228,7 @@ function DiscoverySession(props: AtlasResumeDiscoveryProps) {
           break;
         }
         if (continuation) setSearching("expanding");
-        const next = await client.discover({ ...checked.data, ...(continuation ? { continueDiscovery: continuation.sessionId } : {}) }, controller.signal);
+        const next = await client.discover({ ...checked.data, ...(continuation ? { continueDiscovery: continuation.sessionId } : {}), ...(blockedUrl ? { resumeBlockedUrl: blockedUrl } : {}) }, controller.signal);
         if (controller.signal.aborted || read.current !== controller) return;
         accumulated = accumulated ? combineScopes(accumulated, next) : next;
         setCooldownNow(Date.now());
@@ -411,6 +412,14 @@ function DiscoverySession(props: AtlasResumeDiscoveryProps) {
         <p className="ard-hint" role="status">{searching === "expanding" ? t("正在按简历关键词寻找此前未核对的招聘入口，结果会逐轮更新。", "Searching from resume terms for previously unreviewed hiring sites. Results update after each round.")
           : result.discovery.canContinue ? t(`本轮新增 ${result.discovery.newCompanies} 家公司 · 还有 ${result.discovery.pendingPages} 个已发现的链接待核对。`, `${result.discovery.newCompanies} new employers this round · ${result.discovery.pendingPages} discovered links to review.`)
             : t("本次探索已达到读取范围上限。", "This discovery session reached its reading limit.")}</p>
+        {result.discovery.blockedPages?.map(page => (
+          <div className="ard-scope" key={page.url}>
+            <a href={page.url} target="_blank" rel="noopener noreferrer">{new URL(page.url).hostname}</a>
+            <span className="ard-hint">{page.reason === "needs-auth" ? t("需要登录", "Sign-in required") : t("需要人工验证", "Verification required")}</span>
+            {page.canRetry && <button type="button" className="ard-scope-btn" disabled={Boolean(searching || collecting || retryRemainingMs > 0)}
+              onClick={() => void discover(includeNational, true, page.url)}>{t("重新核对公开页面", "Check public page again")}</button>}
+          </div>
+        ))}
         {result.discovery.canContinue && <button type="button" disabled={Boolean(searching || collecting || retryRemainingMs > 0)} onClick={() => void discover(includeNational, true)}>
           {retryRemainingMs > 0 ? t("站点限流冷却中，稍后可继续…", "Cooling down before continuing…") : t("继续发现更多官网", "Keep discovering career sites")}
         </button>}

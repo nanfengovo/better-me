@@ -290,3 +290,61 @@ test("a stuck status request times out, reports one safe error and retries witho
   await tick(1); assert.equal(reads, 2);
   assert.equal(state.error, undefined);
 });
+
+test("two simultaneous observers of the same background connection share each status round", async t => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  let calls = 0;
+  mockLegacyAtlasFetch(async () => { calls++; return response(status(10, { pending: 0 })); });
+  dom.document.body.innerHTML = "<main></main>";
+  root = createRoot(dom.document.querySelector("main")! as unknown as Element);
+  await act(async () => root!.render(h(React.Fragment, {}, h(Probe, fixture()), h(Probe, fixture()))));
+  await tick(5_000);
+  await tick(10_000);
+  t.diagnostic(`Two observers, three status rounds: ${calls} HTTP requests`);
+  assert.equal(calls, 3);
+});
+
+test("staggered subscribers share one timer while endpoint, token and identity changes keep their own reads", async () => {
+  const { subscribeBackgroundEnrichment } = await import("../src/components/atlas/background-enrichment-poll");
+  const { activatePrincipal } = await import("../src/lib/identity");
+  mock.timers.enable({ apis: ["setTimeout"] });
+  const calls: { url: string; token: string | null; signal: AbortSignal; result: ReturnType<typeof deferred<Response>> }[] = [];
+  mockLegacyAtlasFetch(async (input, init) => {
+    const result = deferred<Response>();
+    calls.push({ url: String(input), token: new Headers(init?.headers).get("Authorization"), signal: init!.signal!, result });
+    return result.promise;
+  });
+  const endpoint = "http://127.0.0.1:5178", token = "synthetic-token";
+  const values: number[] = [];
+  const release: Array<() => void> = [];
+  const observer = (v: { revision: number } | undefined) => { if (v) values.push(v.revision); };
+  try {
+    release.push(subscribeBackgroundEnrichment(endpoint, token, observer));
+    await act(async () => calls[0]!.result.resolve(response(status(10, { pending: 0 }))));
+    await tick(170);
+    release.push(subscribeBackgroundEnrichment(endpoint, token, value => observer(value)));
+    await act(async () => calls[1]!.result.resolve(response(status(11, { pending: 0 }))));
+    await tick(10_000);
+    assert.equal(calls.length, 3, "staggered mounts resynchronize after the joining subscriber's fresh read");
+    release[0]!();
+    assert.equal(calls[2]!.signal.aborted, false, "remaining subscriber keeps the shared HTTP request alive");
+    release.push(subscribeBackgroundEnrichment(endpoint, "another-synthetic-token", observer));
+    release.push(subscribeBackgroundEnrichment("http://127.0.0.1:5188", token, observer));
+    assert.deepEqual(calls.slice(2).map(call => [new URL(call.url).port, call.token]), [
+      ["5178", "Bearer synthetic-token"], ["5178", "Bearer another-synthetic-token"], ["5188", "Bearer synthetic-token"],
+    ]);
+    release[1]!();
+    assert.equal(calls[2]!.signal.aborted, true, "last subscriber cancels its request");
+    assert.equal(calls[3]!.signal.aborted, false);
+    activatePrincipal({ id: "00000000-0000-4000-8000-000000000022", username: "test", displayName: "Synthetic test" });
+    assert.equal(calls[3]!.signal.aborted, true);
+    assert.equal(calls[4]!.signal.aborted, true);
+    release.push(subscribeBackgroundEnrichment(endpoint, "another-synthetic-token", observer));
+    assert.equal(calls.length, 6);
+    await act(async () => {
+      for (const old of calls.slice(2, 5)) old.result.resolve(response(status(999)));
+      calls[5]!.result.resolve(response(status(12)));
+    });
+    assert.deepEqual(values, [10, 11, 11, 12], "old identity and unsubscribed observers cannot publish late results");
+  } finally { release.forEach(stop => stop()); activatePrincipal(undefined); }
+});

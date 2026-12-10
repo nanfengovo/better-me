@@ -100,7 +100,7 @@ function createLane(config: RuntimeConfig, onFailure: () => void, spawn: SpawnWo
 }
 
 /** Single writer + independent WAL read lane; neither runs CPU work on HTTP. */
-export async function startJobApplicationRuntime(config: Omit<RuntimeConfig, "readOnly" | "recoverInterruptedRuns">, spawn = spawnWorker) {
+export async function startJobApplicationRuntime(config: Omit<RuntimeConfig, "readOnly" | "warmSnapshotWhenIdle" | "recoverInterruptedRuns">, spawn = spawnWorker) {
   const { officeGeocoder: _office, careerSearch: _career, ...readConfig } = config.config;
   type Lane = ReturnType<typeof createLane>;
   type Slot = { lane?: Lane; failures: number; restartTimer?: NodeJS.Timeout };
@@ -146,7 +146,8 @@ export async function startJobApplicationRuntime(config: Omit<RuntimeConfig, "re
     slot.restartTimer.unref();
   }
   function openReader(slot: Slot) {
-    const lane = createLane({ ...config, config: readConfig, readOnly: true }, () => scheduleReaderReplacement(slot), spawn);
+    // The standby is ready for overlapping calls without duplicating an entire idle Atlas index.
+    const lane = createLane({ ...config, config: readConfig, readOnly: true, warmSnapshotWhenIdle: slot === readPool[primaryReaderIndex] }, () => scheduleReaderReplacement(slot), spawn);
     slot.lane = lane;
     return lane;
   }

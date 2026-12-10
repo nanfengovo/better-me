@@ -21,7 +21,9 @@ export function createDatasetSyncStore(db: DatabaseSync, publicSnapshot: () => A
   };
   const mark = prep("INSERT INTO dataset_changes(table_name,entity_id,revision,deleted) VALUES (?,?,?,?) ON CONFLICT(table_name,entity_id) DO UPDATE SET revision=excluded.revision,deleted=excluded.deleted");
   const metadata = (key: string) => (prep("SELECT value FROM metadata WHERE key=?").get(key) as { value: string }).value;
+  const currentCursor = () => ({ epoch: metadata("sync_epoch"), revision: Number(metadata("revision")) });
   return {
+    currentCursor,
     changed(table: DatasetTable, id: string, revision: number, deleted = false) { mark.run(table, id, revision, deleted ? 1 : 0); },
     finish(revision: number, reset = false) {
       if (reset) {
@@ -35,7 +37,7 @@ export function createDatasetSyncStore(db: DatabaseSync, publicSnapshot: () => A
     },
     /** Caller holds a read transaction, so cursor, documents and projection share a WAL revision. */
     read(input: DatasetSyncRequest, paged = false): DatasetSyncResponse {
-      const cursor = { epoch: metadata("sync_epoch"), revision: Number(metadata("revision")) };
+      const cursor = currentCursor();
       const snapshot = (reason: Extract<DatasetSyncResponse, { kind: "snapshot" }>["reason"]): DatasetSyncResponse =>
         paged ? { protocol: DATASET_SYNC_PROTOCOL, kind: "baseline-required", reason, cursor }
           : { protocol: DATASET_SYNC_PROTOCOL, kind: "snapshot", reason, cursor, dataset: publicSnapshot() };

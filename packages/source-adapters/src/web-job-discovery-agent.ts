@@ -162,6 +162,25 @@ export function webDiscoveryReadyAt(state: WebJobDiscoveryState, now: number, se
   return times.length ? Math.max(now, Math.min(...times)) : undefined;
 }
 
+export function blockedDiscoveryPages(state: WebJobDiscoveryState) {
+  return (state.requestFailures ?? []).flatMap(item => {
+    if (!item.lead || (item.errorCode !== "needs-auth" && item.errorCode !== "needs-human-verification") ||
+        item.outcome !== "blocked" || !safeLink(item.url)) return [];
+    return [{ url: item.url, reason: item.errorCode, canRetry: item.attempts < maxAttempts && canExpandWebDiscovery(state) }];
+  }).slice(-28);
+}
+
+export function retryBlockedDiscoveryPage(state: WebJobDiscoveryState, url: string) {
+  if (!blockedDiscoveryPages(state).some(page => page.url === url && page.canRetry) || state.queued.length >= maxQueued) return false;
+  const item = state.requestFailures?.find(item => item.url === url && item.outcome === "blocked");
+  if (!item?.lead || state.requestFailures?.some(other => other !== item && other.outcome === "blocked" &&
+      new URL(other.url).origin === new URL(url).origin)) return false;
+  state.requestFailures = state.requestFailures?.filter(failure => failure !== item);
+  state.visited.delete(url);
+  queue(state, [{ ...item.lead, attempts: item.attempts, nextAttemptAt: undefined }]);
+  return true;
+}
+
 export function resumeBlockedWebDiscovery(state: WebJobDiscoveryState) {
   const blocked = (state.requestFailures ?? []).filter(item => item.outcome === "blocked");
   state.requestFailures = (state.requestFailures ?? []).filter(item => item.outcome !== "blocked");
@@ -329,8 +348,33 @@ async function inspectLead(lead: Lead, input: DiscoverOfficialJobsInput, executi
   }
   const links = readCareerLinks(html, lead.url);
   if (isDirectory(lead.url)) return { related: directoryLeads(lead, links, input) };
-  const parsed = inspectOfficialJobPage(html, new URL(lead.url), input, execution.registeredSources ?? [], context.observedAt);
-  const related = linkedCareers(lead, links, input);
+  const registered = execution.registeredSources ?? [];
+  let parsed = inspectOfficialJobPage(html, target, input, registered, context.observedAt);
+  let rendered = false;
+  let renderedLinks: Link[] = [];
+  if (!parsed && execution.renderPublicPage && /<(?:script|main|body)\b/i.test(html) &&
+      /jobs?|career|position|posting|vacanc|招聘|职位/i.test(target.pathname)) {
+    // Do not invoke the guest for failed requests or verification walls:
+    // readPage has already vetted the status, origin, media type and wall markers.
+    const output = await execution.renderPublicPage({ html, signal: context.signal });
+    context.throwIfCancelled();
+    if (output && Buffer.byteLength(output) <= 2 * 1024 * 1024) {
+      try {
+        requireDiscoveryResponse({ text: output, status: 200, url: lead.url, headers: { "content-type": "text/html" } },
+          lead.url, Date.parse(context.observedAt), ["text/html"]);
+        renderedLinks = readCareerLinks(output, lead.url).filter(link => new URL(link.url).origin === target.origin);
+        const recovered = inspectOfficialJobPage(output, target, input, registered, context.observedAt);
+        // A recovered page does not synthesize a publisher closure or a recurring collection source.
+        if (recovered && (recovered === "different-region" || "verification" in recovered && recovered.verification === "official-detail")) {
+          parsed = recovered;
+          rendered = true;
+        }
+      } catch (error) {
+        if (error instanceof WebDiscoveryRequestError && error.recovery === "blocked") throw error;
+      }
+    }
+  }
+  const related = linkedCareers(lead, [...new Map([...links, ...renderedLinks].map(link => [link.url, link])).values()], input);
   if (parsed === "different-region") return { related };
   if (parsed && "closure" in parsed) return { related, closure: parsed.closure };
   if (!parsed) {
@@ -348,13 +392,16 @@ async function inspectLead(lead: Lead, input: DiscoverOfficialJobsInput, executi
   if (!relevant || agencyWords.test(parsed.company ?? "")) return { related };
   if (parsed.verification === "official-detail") {
     Object.assign(parsed, await companyBoardFromOfficialJob(parsed, execution.registeredSources));
-    return { candidate: parsed, related, structured: Boolean(readJobPostingJsonLd(html, lead.url).record) };
+    if (rendered) parsed.verificationEvidence += " 正文来自公开页面的离线浏览器渲染。";
+    return { candidate: parsed, related, structured: !rendered && Boolean(readJobPostingJsonLd(html, lead.url).record) };
   }
   return { related, candidate: parsed };
 }
 
 function nextAttemptAt(now: number, attempts: number, error: WebDiscoveryRequestError) {
-  return now + Math.max(Math.min(120_000, 15_000 * 2 ** (attempts - 1)), error.retryAfterMs ?? 0);
+  const base = Math.min(120_000, 15_000 * 2 ** (attempts - 1));
+  const jittered = Math.floor(base * (0.75 + Math.random() * 0.25));
+  return now + Math.max(jittered, error.retryAfterMs ?? 0);
 }
 
 function recordFailure(state: WebJobDiscoveryState, lead: Lead, now: number, error: WebDiscoveryRequestError) {
@@ -382,6 +429,11 @@ export async function expandWebJobDiscovery(input: DiscoverOfficialJobsInput, st
   state.postingChecks = [];
   if (state.originRetryAt) for (const [origin, retryAt] of Object.entries(state.originRetryAt)) if (retryAt <= now) delete state.originRetryAt[origin];
   const result: OfficialJobDiscoveryResult = { observedAt: context.observedAt, status: "partial", candidates: [], queries: [], warnings: [] };
+  const render = execution.renderPublicPage;
+  if (render) {
+    let attempts = 0;
+    execution = { ...execution, renderPublicPage: async input => attempts++ < 2 ? render(input) : undefined };
+  }
   let pages = 0, completed = 0, searchSucceeded = false, searchPartial = false;
   const newJobs = new Map<string, OfficialJobDiscoveryCandidate>();
   const searchWarnings: string[] = [];

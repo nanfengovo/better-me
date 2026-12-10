@@ -3,8 +3,8 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { constants } from "node:fs";
 import { existsSync } from "node:fs";
 import { lstat, open } from "node:fs/promises";
+import { request as httpRequest, type IncomingMessage, type ServerResponse } from "node:http";
 import { createRequire } from "node:module";
-import type { IncomingMessage, ServerResponse } from "node:http";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -15,6 +15,7 @@ import { resolveJobAtlasDataDirectory } from "./job-atlas-paths.js";
 
 /** Dev-server-only route. Production builds and `vite preview` never register it. */
 export const ATLAS_DEV_JOB_INDEX_PATH = "/__better-me/dev/local-job-index";
+export const ATLAS_DEV_JOB_INDEX_START_PATH = "/__better-me/dev/local-job-index/start";
 export const ATLAS_DEV_JOB_INDEX_ENDPOINT = "http://127.0.0.1:5178";
 export const ATLAS_DEV_PAGE_ORIGINS = ["http://127.0.0.1:5173", "http://localhost:5173", "http://127.0.0.1:5193"] as const;
 
@@ -129,7 +130,7 @@ export function createDevJobIndexBroker(options: {
   start?: (spec: JobServiceStartSpec) => Promise<StartedJobService> | StartedJobService;
   timeoutMs?: number;
   sleep?: (ms: number) => Promise<void>;
-} = {}): { ensure: () => Promise<EnsureResult>; close: () => Promise<void> } {
+} = {}) {
   const dataDirectory = options.dataDirectory ?? defaultJobAtlasDataDirectory();
   const endpoint = options.endpoint ?? ATLAS_DEV_JOB_INDEX_ENDPOINT;
   const origins = options.origins ?? ATLAS_DEV_PAGE_ORIGINS;
@@ -172,7 +173,7 @@ export function createDevJobIndexBroker(options: {
     throw new Error(`岗位服务在 ${timeoutMs} 毫秒内没有在 ${endpoint} 就绪。`);
   }
 
-  async function ensureOnce(): Promise<EnsureResult> {
+  async function ensureOnce(ensureOptions?: { forceRestartManaged?: boolean }): Promise<EnsureResult> {
     if (closing) throw new Error("Vite 开发服务已关闭，取消岗位索引启动。");
     const current = await readToken(dataDirectory);
     if (closing) throw new Error("Vite 开发服务已关闭，取消岗位索引启动。");
@@ -188,9 +189,21 @@ export function createDevJobIndexBroker(options: {
     }
     if (managed) {
       if (!managed.exited()) {
-        if (++unhealthyChecks < 2) throw new Error("岗位索引健康检查暂时失败，正在复核恢复状态。");
-        if (!stoppingUnhealthy) { stoppingUnhealthy = true; await managed.stop(); }
-        throw new Error("岗位索引未通过健康检查，正在等待受管理的进程退出后恢复。");
+        if (ensureOptions?.forceRestartManaged) {
+          if (!stoppingUnhealthy) { stoppingUnhealthy = true; await managed.stop(); }
+          const stopDeadline = Date.now() + 2_000;
+          while (!managed.exited() && Date.now() < stopDeadline) {
+            if (closing) throw new Error("Vite 开发服务已关闭，取消岗位索引启动。");
+            await sleep(50);
+          }
+          if (!managed.exited()) {
+            throw new Error("岗位服务旧进程正在退出，请稍候再试。");
+          }
+        } else {
+          if (++unhealthyChecks < 2) throw new Error("岗位索引健康检查暂时失败，正在复核恢复状态。");
+          if (!stoppingUnhealthy) { stoppingUnhealthy = true; await managed.stop(); }
+          throw new Error("岗位索引未通过健康检查，正在等待受管理的进程退出后恢复。");
+        }
       }
       managed = undefined;
       stoppingUnhealthy = false;
@@ -213,8 +226,21 @@ export function createDevJobIndexBroker(options: {
   }
 
   return {
+    probeOrigin: async (origin: string) => {
+      if (closing || inflight) return false;
+      const token = await readToken(dataDirectory);
+      if (!token || closing) return false;
+      const ready = await probe(endpoint, token, origin) === "ready";
+      if (ready) unhealthyChecks = 0;
+      return ready;
+    },
     ensure: () => {
       inflight ??= ensureOnce().finally(() => { inflight = undefined; });
+      return inflight;
+    },
+    startNow: async () => {
+      await inflight?.catch(() => undefined);
+      inflight ??= ensureOnce({ forceRestartManaged: true }).finally(() => { inflight = undefined; });
       return inflight;
     },
     close: async () => {
@@ -237,6 +263,74 @@ function loopbackHost(host: string | undefined): boolean {
   return name === "127.0.0.1" || name === "localhost";
 }
 
+function sameLoopbackOrigin(request: IncomingMessage): string | undefined {
+  const host = request.headers.host;
+  return host && loopbackHost(host) ? `http://${host}` : undefined;
+}
+
+const JOB_PROXY_PATH_RE = /^\/(?:healthz|api\/v1\/(?:jobs|atlas|dataset|sources|runs|leads|companies|locations|enrichment|compensations|perf)(?:\/.*)?)$/;
+const JOB_PROXY_REQ_HEADERS = [
+  "authorization",
+  "content-type",
+  "accept-encoding",
+  "idempotency-key",
+  "x-request-id",
+  "x-betterme-owner",
+  "x-betterme-owner-signature",
+] as const;
+const JOB_PROXY_RES_HEADERS = [
+  "content-type",
+  "content-encoding",
+  "content-length",
+  "cache-control",
+  "x-content-type-options",
+  "server-timing",
+] as const;
+
+export function createDevJobIndexProxyMiddleware(targetEndpoint = ATLAS_DEV_JOB_INDEX_ENDPOINT) {
+  return (request: IncomingMessage, response: ServerResponse, next: (error?: unknown) => void) => {
+    if (!loopbackPeer(request.socket.remoteAddress) || !loopbackHost(request.headers.host)) { next(); return; }
+    const pageOrigin = sameLoopbackOrigin(request);
+    if (!pageOrigin || (ATLAS_DEV_PAGE_ORIGINS as readonly string[]).includes(pageOrigin)) { next(); return; }
+    if (request.headers.origin !== undefined && request.headers.origin !== pageOrigin) { next(); return; }
+    const pathname = new URL(request.url ?? "/", "http://127.0.0.1").pathname;
+    if (!JOB_PROXY_PATH_RE.test(pathname)) { next(); return; }
+    const method = (request.method ?? "GET").toUpperCase();
+    if (!["GET", "POST"].includes(method)) { next(); return; }
+    const targetUrl = new URL(request.url ?? "/", targetEndpoint);
+    const headers: Record<string, string> = {
+      origin: "http://127.0.0.1:5173",
+      host: targetUrl.host,
+    };
+    for (const key of JOB_PROXY_REQ_HEADERS) {
+      const value = request.headers[key];
+      if (typeof value === "string") headers[key] = value;
+      else if (Array.isArray(value) && value.length > 0) headers[key] = value.join(", ");
+    }
+    const upstream = httpRequest(targetUrl, { method, headers }, (reply) => {
+      if (response.destroyed || response.writableEnded) { reply.resume(); return; }
+      const replyHeaders: Record<string, string | string[]> = {};
+      for (const key of JOB_PROXY_RES_HEADERS) {
+        const value = reply.headers[key];
+        if (value !== undefined) replyHeaders[key] = value;
+      }
+      response.writeHead(reply.statusCode ?? 502, replyHeaders);
+      reply.pipe(response);
+      reply.on("error", () => response.destroy());
+    });
+    response.once("close", () => { if (!response.writableEnded) upstream.destroy(); });
+    upstream.setTimeout(180_000, () => upstream.destroy());
+    upstream.on("error", () => {
+      if (!response.headersSent && !response.destroyed && !response.writableEnded) {
+        send(response, 503, { error: "job-service-unreachable" });
+      } else if (!response.destroyed) {
+        response.destroy();
+      }
+    });
+    request.pipe(upstream);
+  };
+}
+
 export function publicDevIndexError(error: unknown): string {
   const message = error instanceof Error && error.message.trim() ? error.message.trim() : "无法准备本机岗位索引。";
   return message.replace(/[A-Za-z0-9_-]{43,}/g, "[redacted]").replace(/\s+/g, " ").slice(0, 500);
@@ -253,30 +347,51 @@ function send(response: ServerResponse, status: number, value: unknown): void {
   response.end(JSON.stringify(value));
 }
 
-export function createDevJobIndexMiddleware(broker: { ensure: () => Promise<EnsureResult> }) {
+export function createDevJobIndexMiddleware(
+  broker: { ensure: () => Promise<EnsureResult>; startNow?: () => Promise<EnsureResult> },
+  options: { proxyFallbackLoopbackPort?: boolean } = {},
+) {
   return (request: IncomingMessage, response: ServerResponse, next: (error?: unknown) => void) => {
     const pathname = new URL(request.url ?? "/", "http://127.0.0.1").pathname;
-    if (pathname !== ATLAS_DEV_JOB_INDEX_PATH) { next(); return; }
+    const isStart = pathname === ATLAS_DEV_JOB_INDEX_START_PATH;
+    if (pathname !== ATLAS_DEV_JOB_INDEX_PATH && !isStart) { next(); return; }
     if (!loopbackPeer(request.socket.remoteAddress) || !loopbackHost(request.headers.host)) {
       send(response, 403, { error: "仅本机开发页可以读取岗位索引连接。" });
       return;
     }
     if (request.url?.includes("?")) { send(response, 400, { error: "岗位索引连接地址不接受查询参数。" }); return; }
-    if (!["GET", "HEAD"].includes(request.method ?? "GET")) { send(response, 405, { error: "仅支持读取岗位索引连接。" }); return; }
+    const method = (request.method ?? "GET").toUpperCase();
+    if (isStart) {
+      if (method !== "POST") { send(response, 405, { error: "仅支持 POST 启动本机岗位服务。" }); return; }
+      const expectedOrigin = sameLoopbackOrigin(request);
+      if (request.headers.origin !== undefined && request.headers.origin !== expectedOrigin) {
+        send(response, 403, { error: "仅当前本机开发页可以启动岗位服务。" });
+        return;
+      }
+    } else if (!["GET", "HEAD"].includes(method)) {
+      send(response, 405, { error: "仅支持读取岗位索引连接。" });
+      return;
+    }
     void (async () => {
       try {
-        const value = await broker.ensure();
+        const value = isStart
+          ? await (broker.startNow ? broker.startNow() : broker.ensure())
+          : await broker.ensure();
         if (response.destroyed || response.writableEnded) return;
         if (value.endpoint !== ATLAS_DEV_JOB_INDEX_ENDPOINT || !/^[A-Za-z0-9_-]{43,128}$/.test(value.token)) {
           send(response, 503, { error: "本机岗位服务没有返回可用的 loopback 连接。" });
           return;
         }
-        if (request.method === "HEAD") {
+        const pageOrigin = options.proxyFallbackLoopbackPort ? sameLoopbackOrigin(request) : undefined;
+        const resolvedEndpoint = pageOrigin && !(ATLAS_DEV_PAGE_ORIGINS as readonly string[]).includes(pageOrigin)
+          ? pageOrigin
+          : value.endpoint;
+        if (!isStart && method === "HEAD") {
           response.writeHead(200, { "cache-control": "no-store", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer" });
           response.end();
           return;
         }
-        send(response, 200, { endpoint: value.endpoint, token: value.token });
+        send(response, 200, { endpoint: resolvedEndpoint, token: value.token });
       } catch (error) {
         console.error(`[atlas-dev-index] ${publicDevIndexError(error)}`);
         send(response, 503, { error: publicDevIndexError(error) });
@@ -287,7 +402,7 @@ export function createDevJobIndexMiddleware(broker: { ensure: () => Promise<Ensu
 
 /** Registers the loopback helper on the Vite development server only. */
 export function atlasDevIndexPlugin(options: {
-  createBroker?: () => ReturnType<typeof createDevJobIndexBroker>;
+  createBroker?: () => { ensure: () => Promise<EnsureResult>; startNow?: () => Promise<EnsureResult>; close: () => Promise<void> };
   healthIntervalMs?: number;
   previewOrigin?: string;
 } = {}): Plugin {
@@ -297,8 +412,9 @@ export function atlasDevIndexPlugin(options: {
     configureServer(server) {
       const broker = options.createBroker?.() ?? createDevJobIndexBroker();
       if (options.previewOrigin) server.middlewares.use(atlasPreviewMiddleware(options.previewOrigin, broker));
-      server.middlewares.use(createDevJobIndexMiddleware(broker));
-      const watch = watchDevService(broker, options.healthIntervalMs ?? 10_000, (error) => {
+      server.middlewares.use(createDevJobIndexProxyMiddleware());
+      server.middlewares.use(createDevJobIndexMiddleware(broker, { proxyFallbackLoopbackPort: true }));
+      const watch = watchDevService(broker, ATLAS_DEV_PAGE_ORIGINS, options.healthIntervalMs ?? 10_000, (error) => {
         console.error(`[atlas-dev-index] ${publicDevIndexError(error)}`);
       });
       return () => { server.httpServer?.once("close", () => { void watch.close(); }); };

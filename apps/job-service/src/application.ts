@@ -89,6 +89,7 @@ export type JobApplicationOptions = {
   careerWebSearchProvider?: CareerWebSearchProvider;
   /** Dynamic official job pages always use public-address-pinned direct transport. */
   officialJobDetailTransport?: SourceTransport;
+  officialJobPageRenderer?: import("@better-me/source-adapters").OfficialJobDiscoveryExecution["renderPublicPage"];
 };
 
 /** One application service backs HTTP and future Agent tools. Private opportunity data stays outside. */
@@ -142,7 +143,7 @@ export function createJobApplication(options: JobApplicationOptions) {
   const geocodingTool = createGeocodingTool(options.geocodingProvider ?? localGazetteer);
   const mapReferenceProvider = options.mapReferenceProvider ?? localGazetteer;
   const mapReferenceTool = createLocationMapReferencesTool(repository, mapReferenceProvider, {
-    findCachedSnapshot: revision => browse.findSnapshotByRevision(revision),
+    findCachedSnapshot: (revision, filter) => browse.findSnapshotByRevision(revision, filter),
   });
   const addressEnrichmentTool = createAddressEnrichmentTool(repository, { canReadOfficialSource: source => {
     try { sources.resolve(source, "list-jobs", "local-service"); return true; } catch { return false; }
@@ -184,7 +185,7 @@ export function createJobApplication(options: JobApplicationOptions) {
       execute: (input: any, context: ToolHandlerContext) => guarded(async () => definition.execute(input, context)) })),
     ...createOfficialJobDiscoveryTools({
       repository, now, transport, searchProvider: options.careerWebSearchProvider,
-      detailTransport,
+      detailTransport, renderPublicPage: options.officialJobPageRenderer,
     }).map(definition => ({ ...definition, execute: (input: any, context: ToolHandlerContext) => guarded(async () => definition.execute(input, context)) })),
     ...createReviewedCardsTools({ repository, now }).map(definition => ({ ...definition,
       ...(definition.recoverInterrupted ? { recoverInterrupted: async (input: any, context: ToolHandlerContext) => (await guarded(async () => ({ receipt: await definition.recoverInterrupted!(input, context) }))).receipt } : {}),

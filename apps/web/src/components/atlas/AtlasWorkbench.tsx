@@ -154,8 +154,8 @@ function unscrolledTop(element: HTMLElement, top = element.getBoundingClientRect
 }
 
 /** Owns only presentation. Child nodes keep their keys/instances; no job/query dependencies. */
-export function AtlasWorkbench({ map, jobs, detail, hasDetail, layout, active = true, empty = false, modalSuspended = false, onCloseDetail, detailKey, mapFocusKey, pickingOnMap = false }: {
-  map: ReactNode; jobs: ReactNode; detail: ReactNode; hasDetail: boolean;
+export function AtlasWorkbench({ map, jobs, detail, paneStatus, hasDetail, layout, active = true, empty = false, modalSuspended = false, onCloseDetail, detailKey, mapFocusKey, pickingOnMap = false }: {
+  map: ReactNode; jobs: ReactNode; detail: ReactNode; paneStatus?: ReactNode; hasDetail: boolean;
   layout: AtlasPaneLayout; active?: boolean; empty?: boolean; modalSuspended?: boolean;
   onCloseDetail?: () => void; detailKey?: string | number; mapFocusKey?: string; pickingOnMap?: boolean;
 }) {
@@ -179,7 +179,7 @@ export function AtlasWorkbench({ map, jobs, detail, hasDetail, layout, active = 
   const [saveFailed, setSaveFailed] = useState(false);
   const [mobileView, setMobileView] = useState<"map" | "jobs">("map");
   const [detailHidden, setDetailHidden] = useState(false);
-  const [otherDialogOpen, setOtherDialogOpen] = useState(false);
+  const [canPresentDetail, setCanPresentDetail] = useState(false);
   const narrow = layout === "narrow";
   useEffect(() => { setDetailHidden(false); }, [hasDetail, detailKey]);
   const prevPickingOnMapRef = useRef(pickingOnMap);
@@ -197,18 +197,21 @@ export function AtlasWorkbench({ map, jobs, detail, hasDetail, layout, active = 
       setMobileView("jobs");
     }
   }, [pickingOnMap, narrow]);
-  useEffect(() => {
-    if (!narrow || !active) { setOtherDialogOpen(false); return; }
-    const check = () => {
-      setOtherDialogOpen(Boolean(document.querySelector("dialog[open]:not(.atlas-mobile-detail)")));
-    };
+  const wantsMobileDetail = narrow && active && hasDetail && !detailHidden && !modalSuspended;
+  useLayoutEffect(() => {
+    if (!wantsMobileDetail) {
+      setCanPresentDetail(false);
+      return;
+    }
+    const check = () => setCanPresentDetail(!document.querySelector("dialog[open]:not(.atlas-mobile-detail)"));
     check();
     const observer = typeof MutationObserver === "function" ? new MutationObserver(check) : undefined;
     observer?.observe(document.body, { subtree: true, attributes: true, attributeFilter: ["open"], childList: true });
     return () => observer?.disconnect();
-  }, [narrow, active]);
+  }, [wantsMobileDetail]);
   const labels = { map: t("地图", "Map"), jobs: t("岗位列表", "Jobs"), detail: t("JD / 详情", "JD / details") };
   const visible = preferences.order.filter(id => narrow ? id === mobileView : (id !== "detail" || hasDetail) && (!focused || focused === id));
+  const statusPane = visible.includes("map") ? "map" : visible[0];
   const columns = !focused && preferences.arrangement !== "rows" && layout !== "narrow"
     && width >= visible.reduce((n,id)=>n+PANE_MIN_WIDTH[id],0) + SPLITTER_SIZE * (visible.length-1);
   const sizes = allocatePaneSizes(visible, preferences.weights, width);
@@ -513,7 +516,17 @@ export function AtlasWorkbench({ map, jobs, detail, hasDetail, layout, active = 
                 onMove={(delta) => reorder(id, delta)}
               />
             </header>
-            <div className="atlas-workbench-pane-body">{content[id]}</div>
+            {id === "map" && layout === "medium" && columns ? (
+              <div className="atlas-workbench-pane-body atlas-map-pane-feed">
+                {map}
+                {paneStatus}
+              </div>
+            ) : (
+              <>
+                <div className="atlas-workbench-pane-body">{content[id]}</div>
+                {id === statusPane && paneStatus}
+              </>
+            )}
             {!narrow&&!columns&&!focused&&heightHandle(id)}
           </section>
           {shown&&columns&&index<visible.length-1&&<div className="atlas-workbench-divider" role="separator" tabIndex={0} aria-orientation="vertical"
@@ -527,7 +540,7 @@ export function AtlasWorkbench({ map, jobs, detail, hasDetail, layout, active = 
       })}
     </div>
     {!narrow&&(columns||focused)&&heightHandle()}
-    {narrow && active && hasDetail && !detailHidden && !modalSuspended && !otherDialogOpen && <AtlasSettingsDialog title="岗位详情" className="atlas-mobile-detail" closeLabel="返回岗位列表" onClose={() => { setDetailHidden(true); onCloseDetail?.(); }}>{detail}</AtlasSettingsDialog>}
+    {wantsMobileDetail && canPresentDetail && <AtlasSettingsDialog title="岗位详情" className="atlas-mobile-detail" closeLabel="返回岗位列表" onClose={() => { setDetailHidden(true); onCloseDetail?.(); }}>{detail}</AtlasSettingsDialog>}
     <div ref={ghost} className="atlas-workbench-drag-ghost" hidden aria-hidden="true" />
     <p className="atlas-workbench-sr" role="status" aria-live="polite">{status}</p>
   </div>;

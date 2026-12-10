@@ -323,7 +323,10 @@ export const AtlasVirtualizedJobRows = memo(function AtlasVirtualizedJobRows({
   }
 
   if (!useWindow) {
-    const visibleSlice = renderLimit < items.length ? items.slice(0, renderLimit) : items;
+    // A previous empty result can leave renderLimit at zero until the effect runs.
+    // Paint the first batch together with its pager when new results arrive.
+    const batchLimit = Math.max(progressiveBatchLimit, renderLimit);
+    const visibleSlice = items.length > batchLimit ? items.slice(0, batchLimit) : items;
     return (
       <>
         {visibleSlice.map((item) => (

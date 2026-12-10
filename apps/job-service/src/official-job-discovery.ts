@@ -5,8 +5,8 @@ import { defineTool, deriveEntityId, normalizeSourceUrl, SourceDefinitionSchema,
 import {
   createCareerWebSearchProvider, discoverOfficialJobs, discoverWorkableJobs, discoverSmartRecruitersJobs, discoverWorkdayJobs, discoverEightfoldJobs, discoverBoutiqueAtsJobs, withEmployerGroupEvidence,
   interleaveEmployers, rankOfficialJob, sourcePlaces, DiscoverOfficialJobsInputSchema, OfficialJobDiscoveryResultSchema,
-  createWebJobDiscoveryState, expandWebJobDiscovery, webDiscoveryReadyAt, workdaySearchBoards,
-  type CareerWebSearchProvider, type OfficialJobDiscoveryCandidate, type OfficialJobDiscoveryExecution, type DiscoverOfficialJobsInput, type WebJobDiscoveryState, type OfficialJobDiscoveryResult, type SourcePage, type SourceTransport,
+  createWebJobDiscoveryState, expandWebJobDiscovery, webDiscoveryReadyAt, blockedDiscoveryPages, retryBlockedDiscoveryPage, workdaySearchBoards,
+  type CareerWebSearchProvider, type OfficialJobDiscoveryCandidate, type OfficialJobDiscoveryExecution, type WebJobDiscoveryState, type OfficialJobDiscoveryResult, type SourcePage, type SourceTransport,
 } from "@better-me/source-adapters";
 import { emptyDelta, OFFICIAL_DISCOVERY_SOURCE_ID, projectSourcePage, sourceProjectionSelection } from "./projection.js";
 import { type ImportOptions, type JobRepository, RepositoryError } from "./repository.js";
@@ -14,7 +14,6 @@ import { ImportReceiptSchema, type ImportReceipt } from "./repository-schema.js"
 import { configuredOfficialListingIdentity, isOfficialDiscoveryNativeIdentity, officialDiscoveryListingIdentity, officialPublisherKey, officialSourceKey } from "./official-job-identity.js";
 
 const evidenceTtlMs = 60 * 60_000;
-const maxRemembered = 800;
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
 
 // This source preserves per-posting links. Saving a job grants no recurring fetch access.
@@ -27,7 +26,6 @@ const officialDetailSource = SourceDefinitionSchema.parse({
 });
 
 type OfficialJobEvidence = { observedAt: string; job: OfficialJobDiscoveryCandidate };
-type Evidence = OfficialJobEvidence & { actorScope: string; expiresAt: number };
 type OfficialImportCommand = ImportOptions & { requestFingerprint: string };
 function evidencePage({ job, observedAt }: OfficialJobEvidence): SourcePage {
   if (job.verification !== "official-detail" || !job.company || !job.description || !job.verificationEvidence) throw new ToolError("invalid-input");
@@ -225,19 +223,14 @@ export const discoverAcrossSources: typeof discoverOfficialJobs = async (input, 
 };
 
 export function createOfficialJobDiscoveryTools(options: {
+  renderPublicPage?: OfficialJobDiscoveryExecution["renderPublicPage"];
   repository: JobRepository; now: () => string; transport: SourceTransport; detailTransport: SourceTransport; searchProvider?: CareerWebSearchProvider; enableWebSearch?: boolean;
 }, discover = discoverAcrossSources) {
   const { repository, now } = options;
   const provider = options.searchProvider
     ?? (options.enableWebSearch === true ? createCareerWebSearchProvider({ provider: "duckduckgo-html" }) : undefined);
-  const remembered = new Map<string, Evidence>();
-  const sessions = new Map<string, { actorScope: string; criteria: DiscoverOfficialJobsInput; expiresAt: number; state: WebJobDiscoveryState; busy: boolean }>();
-
-  // Receipts survive restarts but unsaved discoveries are bounded and short-lived.
-  function prune(time: number) {
-    for (const [key, entry] of remembered) if (entry.expiresAt <= time) remembered.delete(key);
-    for (const [id, session] of sessions) if (!session.busy && session.expiresAt <= time) sessions.delete(id);
-  }
+  const active = new Set<string>();
+  const discoveryStore = repository.officialDiscovery;
 
   function importCommand(candidateId: string, context: ToolHandlerContext) {
     context.throwIfCancelled();
@@ -248,9 +241,8 @@ export function createOfficialJobDiscoveryTools(options: {
     const command = importCommand(candidateId, context);
     const prior = await repository.findImportReceipt(command);
     if (prior) return prior;
-    prune(Date.parse(now()));
-    const evidence = remembered.get(candidateId);
-    if (!evidence || evidence.actorScope !== context.actorScope) throw new ToolError("stale-version");
+    const evidence = discoveryStore.readEvidence(candidateId, context.actorScope, Date.parse(now()));
+    if (!evidence) throw new ToolError("stale-version");
     return (await saveOfficialJobEvidence(repository, evidence, command, context))!.receipt;
   }
 
@@ -260,64 +252,55 @@ export function createOfficialJobDiscoveryTools(options: {
       description: "按职位、技能和地区跨公司查找招聘原文，继续发现未登记的官网和招聘目录；保存前只展示候选和证据。",
       inputSchema: DiscoverOfficialJobsInputSchema, outputSchema: OfficialJobDiscoveryResultSchema,
       execute: async (input, context) => {
-        const { continueDiscovery, ...criteria } = input;
+        const { continueDiscovery, resumeBlockedUrl, ...criteria } = input;
         const time = Date.parse(now());
-        prune(time);
-        const execution = {
-          searchProvider: provider, transport: options.transport, detailTransport: options.detailTransport,
-          context: { ...context, observedAt: now() }, registeredSources: await repository.readSourceDefinitions(),
-          webDiscoveryNow: () => Date.parse(now()),
-        };
-        let result: OfficialJobDiscoveryResult;
-        if (continueDiscovery) {
-          const session = sessions.get(continueDiscovery);
-          if (!session || session.actorScope !== context.actorScope || session.expiresAt <= time || !isDeepStrictEqual(criteria, session.criteria)) throw new ToolError("stale-version");
-          const readyAt = webDiscoveryReadyAt(session.state, time);
-          if (session.busy || readyAt === undefined) throw new ToolError("invalid-context");
-          if (readyAt > time) throw new ToolError("rate-limited");
-          session.busy = true;
-          try {
-            const state = structuredClone(session.state);
-            const previousCompanies = state.knownCompanies.size;
+        if (continueDiscovery && active.has(continueDiscovery)) throw new ToolError("invalid-context");
+        const session = continueDiscovery ? discoveryStore.readSession(continueDiscovery, context.actorScope, time) : undefined;
+        if (continueDiscovery && (!session || !isDeepStrictEqual(criteria, session.criteria))) throw new ToolError("stale-version");
+        const sessionId = continueDiscovery ?? randomUUID();
+        active.add(sessionId);
+        try {
+          const execution = {
+            searchProvider: provider, transport: options.transport, detailTransport: options.detailTransport,
+            context: { ...context, observedAt: now() }, registeredSources: await repository.readSourceDefinitions(),
+            webDiscoveryNow: () => Date.parse(now()), renderPublicPage: options.renderPublicPage,
+          };
+          let result: OfficialJobDiscoveryResult;
+          let state: WebJobDiscoveryState;
+          const previousCompanies = session?.state.knownCompanies.size ?? 0;
+          if (session) {
+            state = session.state;
+            if (resumeBlockedUrl && !retryBlockedDiscoveryPage(state, resumeBlockedUrl)) throw new ToolError("stale-version");
+            const readyAt = webDiscoveryReadyAt(state, time, Boolean(provider));
+            if (readyAt === undefined) throw new ToolError("invalid-context");
+            if (readyAt > time) throw new ToolError("rate-limited");
             result = await expandWebJobDiscovery(criteria, state, execution);
-            context.throwIfCancelled();
-            const endTime = Date.parse(now());
-            const nextReadyAt = webDiscoveryReadyAt(state, endTime);
-            result.discovery = { sessionId: continueDiscovery, round: state.round, checkedPages: state.visited.size,
-              pendingPages: state.queued.length, newCompanies: state.knownCompanies.size - previousCompanies, canContinue: nextReadyAt !== undefined,
-              ...(nextReadyAt !== undefined && nextReadyAt > endTime ? { nextRetryAt: nextReadyAt } : {}) };
-            result = OfficialJobDiscoveryResultSchema.parse(result);
-            session.state = state;
-            session.expiresAt = endTime + evidenceTtlMs;
-          } finally { session.busy = false; }
-        } else {
-          result = OfficialJobDiscoveryResultSchema.parse(await discover(criteria, execution));
+          } else {
+            result = OfficialJobDiscoveryResultSchema.parse(await discover(criteria, execution));
+            state = createWebJobDiscoveryState(criteria, result);
+          }
           context.throwIfCancelled();
-          const sessionId = randomUUID();
-          const state = createWebJobDiscoveryState(criteria, result);
-          if (sessions.size >= 12) {
-            const oldest = [...sessions].find(([, session]) => !session.busy);
-            if (oldest) sessions.delete(oldest[0]);
-          }
-          if (sessions.size < 12) {
-            const endTime = Date.parse(now());
-            const nextReadyAt = webDiscoveryReadyAt(state, endTime);
-            sessions.set(sessionId, { actorScope: context.actorScope, criteria, expiresAt: endTime + evidenceTtlMs, state, busy: false });
-            result.discovery = { sessionId, round: 0, checkedPages: state.visited.size, pendingPages: state.queued.length,
-              newCompanies: state.knownCompanies.size, canContinue: nextReadyAt !== undefined,
-              ...(nextReadyAt !== undefined && nextReadyAt > endTime ? { nextRetryAt: nextReadyAt } : {}) };
-          }
+          const endTime = Date.parse(now());
+          const nextReadyAt = webDiscoveryReadyAt(state, endTime, Boolean(provider));
+          const blockedPages = blockedDiscoveryPages(state);
+          result.discovery = { sessionId, round: state.round, checkedPages: state.visited.size,
+            pendingPages: state.queued.length, newCompanies: state.knownCompanies.size - previousCompanies, canContinue: nextReadyAt !== undefined,
+            ...(nextReadyAt !== undefined && nextReadyAt > endTime ? { nextRetryAt: nextReadyAt } : {}),
+            ...(blockedPages.length ? { blockedPages } : {}) };
+          const evidence = result.candidates.flatMap(job => {
+            delete job.candidateId;
+            if (job.verification !== "official-detail") return [];
+            const id = randomUUID();
+            job.candidateId = id;
+            return [{ id, observedAt: result.observedAt, job }];
+          });
+          result = OfficialJobDiscoveryResultSchema.parse(result);
+          discoveryStore.checkpoint({ id: sessionId, actorScope: context.actorScope, revision: session?.revision ?? 0,
+            now: endTime, expiresAt: endTime + evidenceTtlMs, criteria, state, evidence });
+          return result;
+        } finally {
+          active.delete(sessionId);
         }
-        context.throwIfCancelled();
-        prune(Date.parse(now()));
-        for (const job of result.candidates) {
-          delete job.candidateId;
-          if (job.verification !== "official-detail") continue;
-          if (remembered.size >= maxRemembered) remembered.delete(remembered.keys().next().value!);
-          job.candidateId = randomUUID();
-          remembered.set(job.candidateId, { actorScope: context.actorScope, observedAt: result.observedAt, expiresAt: Date.parse(now()) + evidenceTtlMs, job: structuredClone(job) });
-        }
-        return result;
       },
     }),
     defineTool({

@@ -15,7 +15,9 @@ const criteriaFields = {
 };
 const hasCriteria = (input: { role: string; skills: string[] }) => Boolean(input.role || input.skills.length);
 export const OfficialJobCriteriaSchema = z.object(criteriaFields).strict().refine(hasCriteria, "Provide a target role or at least one primary skill.");
-export const DiscoverOfficialJobsInputSchema = z.object({ ...criteriaFields, continueDiscovery: z.uuid().optional() }).strict().refine(hasCriteria, "Provide a target role or at least one primary skill.");
+export const DiscoverOfficialJobsInputSchema = z.object({ ...criteriaFields, resumeBlockedUrl: HttpUrlSchema.optional(), continueDiscovery: z.uuid().optional() }).strict()
+  .refine(hasCriteria, "Provide a target role or at least one primary skill.")
+  .refine(input => !input.resumeBlockedUrl || Boolean(input.continueDiscovery), "Resume requires an existing discovery.");
 export type DiscoverOfficialJobsInput = z.infer<typeof DiscoverOfficialJobsInputSchema>;
 export const OfficialJobDiscoveryCandidateSchema = z.object({
   candidateId: z.string().min(1).max(100).optional(),
@@ -59,6 +61,10 @@ export const OfficialDiscoveryProgressSchema = z.object({
   sessionId: z.uuid(), round: z.number().int().nonnegative(), checkedPages: z.number().int().nonnegative(),
   newCompanies: z.number().int().nonnegative(), pendingPages: z.number().int().nonnegative(), canContinue: z.boolean(),
   nextRetryAt: z.number().int().nonnegative().optional(),
+  blockedPages: z.array(z.object({
+    url: HttpUrlSchema, reason: z.enum(["needs-auth", "needs-human-verification"]),
+    canRetry: z.boolean(),
+  }).strict()).max(28).optional(),
 }).strict();
 export const OfficialJobClosureEvidenceSchema = z.object({
   url: HttpUrlSchema, aliases: z.array(HttpUrlSchema).max(4).optional(), evidenceUrl: HttpUrlSchema, observedAt: TimestampSchema,

@@ -1,11 +1,11 @@
 /** @jsxRuntime automatic */
-import { useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Bell, BellRing, Briefcase, ChevronLeft, ChevronRight, Clock, ExternalLink, FileText, Globe, Info, Pause, Play, Radar, SlidersHorizontal, Sparkles, X } from "lucide-react";
 import { z } from "zod";
 import {
   JobWatchConfigSchema, JobWatchHandleSchema,
-  type JobWatchConfig, type JobWatchHit, type JobWatchStatus,
+  type JobWatchConfig, type JobWatchHandle, type JobWatchHit, type JobWatchStatus,
 } from "@better-me/source-adapters/browser-contracts";
 import { captureIdentityLease, capturePrivateStorage } from "../lib/identity";
 import { resolveResumeJobConnection } from "../lib/resume-job-connection";
@@ -27,6 +27,8 @@ const noticeKey = "betterme:background-job-watch-notice:";
 const changedEvent = "betterme:background-job-watch-changed";
 const recordSchema = z.object({ scopeKey: z.string(), name: z.string(), handle: JobWatchHandleSchema, config: JobWatchConfigSchema }).strict();
 type WatchRecord = z.infer<typeof recordSchema>;
+type PageSource = AtlasConnectionIdentity & { handle: JobWatchHandle };
+type PageStatus = { source: PageSource; status?: JobWatchStatus };
 type WatchEntry = { record: WatchRecord; status?: JobWatchStatus; error?: boolean };
 export type BackgroundWatchTarget = {
   scopeKey: string; name: string;
@@ -35,6 +37,16 @@ export type BackgroundWatchTarget = {
 };
 const pageSize = 30;
 const pollMs = 12_000;
+const idleInboxPollMs = 60_000;
+
+function nextInboxPollMs(status?: JobWatchStatus) {
+  if (status?.phase === "paused" || status?.phase === "blocked") return idleInboxPollMs;
+  if (status?.phase === "scheduled" || status?.phase === "retry") {
+    const untilRun = Date.parse(status.nextRunAt ?? "") - Date.now();
+    if (Number.isFinite(untilRun)) return Math.max(pollMs, Math.min(idleInboxPollMs, untilRun));
+  }
+  return pollMs;
+}
 
 function readRecords(storage: Storage): WatchRecord[] {
   const records = new Map<string, WatchRecord>();
@@ -52,6 +64,12 @@ function readRecords(storage: Storage): WatchRecord[] {
     try { accept(JSON.parse(storage.getItem(key) ?? "null")); } catch { /* Skip an unreadable record. */ }
   }
   return [...records.values()];
+}
+function sameHandle(left: JobWatchHandle, right?: JobWatchHandle) {
+  return left.watchId === right?.watchId && left.watchKey === right.watchKey;
+}
+function sameConnection(left: AtlasConnectionIdentity, right?: AtlasConnectionIdentity) {
+  return left.endpoint === right?.endpoint && left.token === right.token;
 }
 function putRecord(storage: Storage, record: WatchRecord) {
   // Separate durable handles prevent simultaneous starts in two windows from losing one task.
@@ -86,51 +104,91 @@ export function BackgroundJobWatchCenter({ target, onCloseTarget, onOpenMap, onA
   const localeRef = useRef(locale);
   localeRef.current = locale;
 
+  const pageSource = useRef<PageSource | undefined>(undefined);
+  const inboxConnection = useRef<AtlasConnectionIdentity | undefined>(undefined);
+  const observeNotice = useCallback((watchId: string, status: JobWatchStatus) => {
+    setNotice(previous => {
+      if (previous?.watchId !== watchId) return previous;
+      return status.unread ? { watchId, count: status.unread } : undefined;
+    });
+    if (!status.unread || !status.latestAlertAt) return;
+    const key = noticeKey + watchId;
+    const last = storage.getItem(key);
+    if (last && last >= status.latestAlertAt) return;
+    storage.setItem(key, status.latestAlertAt);
+    setNotice({ watchId, count: status.unread });
+    if (window.desktopApi?.notifyJobWatch && (document.hidden || !document.hasFocus())) {
+      void window.desktopApi.notifyJobWatch().catch(() => {});
+    } else if (typeof Notification !== "undefined" && Notification.permission === "granted" && document.hidden) {
+      const body = localeRef.current === "zh" ? "有新的官网岗位等待审阅。" : "New verified jobs are ready for review.";
+      try { new Notification("BetterMe", { body, tag: "betterme-job-watch" }); }
+      catch { /* The in-app inbox remains available. */ }
+    }
+  }, [storage]);
+
+  const receivePage = useCallback((page?: PageStatus) => {
+    pageSource.current = page?.source;
+    if (!page?.status || !sameConnection(page.source, inboxConnection.current)) return;
+    const { hits: _pageHits, ...summary } = page.status;
+    setEntries(previous => previous.map(entry => sameHandle(entry.record.handle, page.source.handle)
+      ? { record: entry.record, status: summary } : entry));
+    observeNotice(page.source.handle.watchId, summary);
+  }, [observeNotice]);
+
   useEffect(() => {
     const lease = captureIdentityLease();
     if (!lease.ownerId) return;
     const abort = new AbortController();
     const signal = AbortSignal.any([abort.signal, lease.signal]);
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const schedule = () => { if (!signal.aborted) timer = setTimeout(() => void poll(), pollMs); };
     const poll = async () => {
+      let delay = pollMs;
       try {
         lease.assert();
         const records = readRecords(storage);
-        if (!records.length) { setEntries([]); return; }
+        if (!records.length) {
+          delay = idleInboxPollMs;
+          setEntries(previous => previous.length ? [] : previous);
+          return;
+        }
+        // A visible page supplies this handle's inbox counters as well as its own hits.
+        // Keep all other watches on their existing independent background schedule.
         const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(25_000)]);
         const connection = await resolveResumeJobConnection(requestSignal);
         requestSignal.throwIfAborted();
-        const results = connection ? await Promise.all(records.map(async record => {
+        inboxConnection.current = connection;
+        const coveredByPage = (record: WatchRecord) => {
+          const page = pageSource.current;
+          return !!page && sameHandle(record.handle, page.handle) && sameConnection(page, connection);
+        };
+        const summaries = records.filter(record => !coveredByPage(record));
+        const results = await Promise.all(summaries.map(async (record): Promise<WatchEntry> => {
+          if (!connection) return { record, error: true };
           try { return { record, status: await createBackgroundJobWatchClient(connection).status(record.handle, requestSignal) }; }
           catch { return { record, error: true }; }
-        })) : records.map(record => ({ record, error: true }));
+        }));
         if (signal.aborted) return;
         lease.assert();
-        setEntries(previous => results.map(entry => "error" in entry ? { ...entry, status: previous.find(old => old.record.handle.watchId === entry.record.handle.watchId)?.status } : entry));
-        setNotice(previous => {
-          if (!previous) return;
-          const fresh = results.find(entry => entry.record.handle.watchId === previous.watchId);
-          return fresh && "status" in fresh && fresh.status ? fresh.status.unread ? { ...previous, count: fresh.status.unread } : undefined : previous;
-        });
-        for (const entry of results) {
-          if (!("status" in entry) || !entry.status?.unread || !entry.status.latestAlertAt) continue;
-          const key = noticeKey + entry.record.handle.watchId;
-          const last = storage.getItem(key);
-          if (last && last >= entry.status.latestAlertAt) continue;
-          storage.setItem(key, entry.status.latestAlertAt);
-          setNotice({ watchId: entry.record.handle.watchId, count: entry.status.unread });
-          const zh = localeRef.current === "zh";
-          if (window.desktopApi?.notifyJobWatch && (document.hidden || !document.hasFocus())) {
-            void window.desktopApi.notifyJobWatch().catch(() => {});
-          } else if (typeof Notification !== "undefined" && Notification.permission === "granted" && document.hidden) {
-            try { new Notification("BetterMe", { body: zh ? "有新的官网岗位等待审阅。" : "New verified jobs are ready for review.", tag: "betterme-job-watch" }); }
-            catch { /* The in-app inbox remains available. */ }
-          }
+        setEntries(previous => records.map(record => {
+          const old = previous.find(entry => sameHandle(entry.record.handle, record.handle));
+          const fresh = results.find(entry => sameHandle(entry.record.handle, record.handle));
+          if (!fresh || coveredByPage(record)) return old ?? { record };
+          return fresh.error ? { ...fresh, status: old?.status } : fresh;
+        }));
+        // Page ownership can change before the next tick. Keep checking its coverage
+        // on the normal interval, even when all remaining watches are idle.
+        delay = Math.min(
+          summaries.length < records.length ? pollMs : idleInboxPollMs,
+          ...results.map(entry => nextInboxPollMs(entry.status)),
+        );
+        for (const { record, status } of results) {
+          if (status && !coveredByPage(record)) observeNotice(record.handle.watchId, status);
         }
       } catch {
         if (!signal.aborted) setEntries(previous => previous.map(entry => ({ ...entry, error: true })));
-      } finally { schedule(); }
+      } finally {
+        if (!signal.aborted) timer = setTimeout(() => void poll(), delay);
+      }
     };
     const changed = () => { if (!signal.aborted) setRefresh(value => value + 1); };
     const onStorage = (event: StorageEvent) => { if (event.key?.endsWith(storageKey) || event.key?.includes(storageKey + ":")) changed(); };
@@ -139,7 +197,7 @@ export function BackgroundJobWatchCenter({ target, onCloseTarget, onOpenMap, onA
     window.addEventListener("focus", changed);
     void poll();
     return () => { abort.abort(); clearTimeout(timer); window.removeEventListener(changedEvent, changed); window.removeEventListener("storage", onStorage); window.removeEventListener("focus", changed); };
-  }, [storage, refresh]);
+  }, [storage, refresh, observeNotice]);
 
   useEffect(() => window.desktopApi?.onJobWatchNotice?.(() => { onCloseTarget(); setSelected(undefined); setOverview(true); setNotice(undefined); }), [onCloseTarget]);
 
@@ -173,15 +231,15 @@ export function BackgroundJobWatchCenter({ target, onCloseTarget, onOpenMap, onA
       {!target && entries.length > 1 && <label className="job-watch-switch">{t("查看任务", "View watch")}<select value={active?.record.handle.watchId} onChange={event => setSelected(event.target.value)}>
         {entries.map(entry => <option key={entry.record.handle.watchId} value={entry.record.handle.watchId}>{entry.record.name}{entry.status?.unread ? ` · ${entry.status.unread} ${t("新", "new")}` : ""}</option>)}
       </select></label>}
-      <WatchDetail key={target ? scopeKey : active?.record.handle.watchId} target={target} entry={active} onRecord={updateRecord}
+      <WatchDetail key={target ? scopeKey : active?.record.handle.watchId} target={target} entry={active} onPage={receivePage} onRecord={updateRecord}
         onChange={() => window.dispatchEvent(new Event(changedEvent))} onOpenMap={() => { close(); onOpenMap(); }}
         onAnalyzeJob={onAnalyzeJob ? job => { close(); onAnalyzeJob(job); } : undefined} />
     </AtlasSettingsDialog>, document.body)}
   </>;
 }
 
-function WatchDetail({ target, entry, onRecord, onChange, onOpenMap, onAnalyzeJob }: {
-  target?: BackgroundWatchTarget; entry?: WatchEntry; onRecord: (record: WatchRecord) => void; onChange: () => void; onOpenMap: () => void; onAnalyzeJob?: (job: DrawerJobContext) => void;
+function WatchDetail({ target, entry, onPage, onRecord, onChange, onOpenMap, onAnalyzeJob }: {
+  target?: BackgroundWatchTarget; entry?: WatchEntry; onPage: (page?: PageStatus) => void; onRecord: (record: WatchRecord) => void; onChange: () => void; onOpenMap: () => void; onAnalyzeJob?: (job: DrawerJobContext) => void;
 }) {
   const { t, locale } = useUiPreferences();
   const regionId = useId();
@@ -224,6 +282,7 @@ function WatchDetail({ target, entry, onRecord, onChange, onOpenMap, onAnalyzeJo
   useEffect(() => { const controller = new AbortController(); lifetime.current = controller; return () => { controller.abort(); activeRequest.current?.abort(); }; }, []);
   useEffect(() => {
     if (!watchId || !watchKey) return;
+    const handle = { watchId, watchKey };
     const lease = captureIdentityLease(), abort = new AbortController();
     const signal = AbortSignal.any([lease.signal, abort.signal]);
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -231,16 +290,21 @@ function WatchDetail({ target, entry, onRecord, onChange, onOpenMap, onAnalyzeJo
       try {
         const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(25_000)]);
         const session = await resolveResumeJobConnection(requestSignal);
+        requestSignal.throwIfAborted();
         if (!session) throw new Error();
-        const status = await createBackgroundJobWatchClient(session).status({ watchId, watchKey }, requestSignal, offset, view);
+        const source = { handle, endpoint: session.endpoint, token: session.token };
+        onPage({ source });
+        const status = await createBackgroundJobWatchClient(session).status(handle, requestSignal, offset, view);
         lease.assert(); signal.throwIfAborted();
-        setConnection(session); setDetail(status);
-      } catch { if (!signal.aborted) setConnection(undefined); }
+        setConnection(session); setDetail(status); onPage({ source, status });
+      } catch {
+        if (!signal.aborted) { setConnection(undefined); onPage(undefined); }
+      }
       finally { if (!signal.aborted) timer = setTimeout(() => void poll(), pollMs); }
     };
     void poll();
-    return () => { abort.abort(); clearTimeout(timer); };
-  }, [watchId, watchKey, offset, request, view]);
+    return () => { abort.abort(); clearTimeout(timer); onPage(undefined); };
+  }, [watchId, watchKey, offset, request, view, onPage]);
 
   const status = detail ?? entry?.status;
   const config = status?.config;

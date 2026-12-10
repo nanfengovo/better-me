@@ -296,3 +296,59 @@ test("A6: arbitrary unapproved third-party hosts are rejected with unsafe-endpoi
   assert.equal(called, 0, "unapproved third-party host must never reach transport");
   assert.equal(state.requestFailures?.[0]?.errorCode, "unsafe-endpoint");
 });
+
+test("official discovery renders only verified public responses and rechecks the recovered detail", async () => {
+  const root = "https://careers.render-example.com/jobs";
+  const job = root + "/verified";
+  const otherRegion = root + "/different-region";
+  const blocked = "https://careers.protected-render-example.com/jobs/login-wall";
+  const changed = new Map([
+    [job, '<html><body><script data-fixture="public-render"></script></body></html>'],
+    [otherRegion, '<html><body><script data-fixture="other-region"></script></body></html>'],
+    [blocked, '<html><head><title>Just a moment...</title></head><body><h1>Verify you are human</h1></body></html>'],
+  ]);
+  const seen: string[] = [];
+  const transport: SourceTransport = { async request({ url }) {
+    const text = changed.get(url);
+    assert.ok(text, url);
+    return { url, text, status: 200, headers: { "content-type": "text/html" } };
+  } };
+  const result = await expandWebJobDiscovery(input, createWebJobDiscoveryState(input, seed), {
+    context: context(), transport, detailTransport: transport, allowedDiscoveryHosts: ["careers.render-example.com", "careers.protected-render-example.com"],
+    searchProvider: { async search() { return { results: [blocked, job, otherRegion].map(url => ({ url, title: "C# Software Engineer" })), partial: false }; } },
+    async renderPublicPage({ html }) {
+      seen.push(html);
+      assert.ok(!html.includes("Verify you are human"));
+      return html.includes("other-region")
+        ? fixturePage(otherRegion, "Render Example").replace("Shanghai", "Shenzhen")
+        : fixturePage(job, "Render Example");
+    },
+  });
+  assert.equal(result.crawl?.blocked, 1, JSON.stringify(result.crawl));
+  assert.equal(seen.length, 2, JSON.stringify(seen));
+  assert.deepEqual(result.candidates.map(candidate => candidate.url), [job]);
+  assert.match(result.candidates[0]?.verificationEvidence ?? "", /离线浏览器/);
+  assert.equal(result.candidates[0]?.sourceProposal, undefined);
+});
+
+test("offline directory rendering contributes same-origin leads through the controlled transport", async () => {
+  const root = "https://careers.render-navigation-example.com/jobs";
+  const job = root + "/positions/engineer";
+  const seen: string[] = [];
+  const transport: SourceTransport = { async request({ url }) {
+    seen.push(url);
+    const html = url === root ? "<html><body><script></script></body></html>" : fixturePage(job, "Render Navigation Example");
+    return { url, text: html, status: 200, headers: { "content-type": "text/html" } };
+  } };
+  const result = await expandWebJobDiscovery(input, createWebJobDiscoveryState(input, seed), {
+    context: context(), transport, detailTransport: transport, allowedDiscoveryHosts: ["careers.render-navigation-example.com"],
+    searchProvider: { async search() { return { results: [{ url: root, title: "C# Software Engineer" }], partial: false }; } },
+    async renderPublicPage() {
+      return '<html><body><a href="/jobs/positions/engineer">C# Software Engineer</a>' +
+        '<a href="https://off-origin-render-example.com/jobs">Careers</a></body></html>';
+    },
+  });
+  assert.deepEqual(seen, [root, job]);
+  assert.equal(result.candidates[0]?.url, job);
+  assert.equal(result.candidates[0]?.sourceProposal, undefined);
+});

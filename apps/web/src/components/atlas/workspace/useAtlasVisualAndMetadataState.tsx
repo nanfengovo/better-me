@@ -215,13 +215,11 @@ export function AtlasTopHarvestBanners(p: {
   active: boolean;
   agentConfig?: LlmConfig;
   onAskAgentAboutHarvest?: (prompt: string) => void;
-  showHarvestStatus: boolean;
   allowVisualFallback: boolean;
   setAllowVisualFallback: Dispatch<SetStateAction<boolean>>;
   harvestStage: HarvestProgressState | null;
   liveHarvest: LiveHarvestView | null;
   activeLiveHarvest: LiveHarvestView | null;
-  scopedLiveHarvest: LiveHarvestView | null;
   harvestImportFailures: LivePlatformImportSummary["importFailures"];
   failureMessage?: string;
   sourceSearching: boolean;
@@ -236,9 +234,40 @@ export function AtlasTopHarvestBanners(p: {
   addressCoverage?: { indexedJobs: number; mappableJobs: number };
   canReviewLiveAddresses: boolean;
   liveAddressLoading: boolean;
-  liveAddressError: string;
   beginLiveAddressEnrichment: () => Promise<void>;
   openLiveCards: () => void;
+}) {
+  return (
+    <AtlasHarvestProgress
+      visualConsent={<HarvestVisualConsent checked={p.allowVisualFallback} onChange={p.setAllowVisualFallback} />}
+      agentConfig={p.agentConfig}
+      active={p.active}
+      onAskAgent={p.onAskAgentAboutHarvest}
+      progress={p.harvestStage}
+      discoveredCards={p.liveHarvest?.totalCards}
+      providers={p.liveHarvest?.providers}
+      importFailures={p.harvestImportFailures}
+      failureMessage={p.failureMessage}
+      busy={p.sourceSearching && !p.harvestCancelled && !p.harvestFailed && p.harvestStage?.stage !== "completed"}
+      cancelled={p.harvestCancelled}
+      failed={p.harvestFailed}
+      onCancel={p.sourceSearching && !p.harvestFailed && p.harvestStage?.stage !== "completed" ? p.cancelSourceSearch : undefined}
+      onOpenLogin={p.embeddedRecruitment ? p.openHarvestLogin : undefined}
+      onResume={p.canActOnHarvestRecovery ? () => void p.harvestRecovery.continuePrevious().catch(() => {}) : undefined}
+      onDiscardRecovery={p.canActOnHarvestRecovery && p.harvestRecovery.state.recoveryId ? () => void p.discardHarvestRecovery() : undefined}
+      recoveryMessage={p.harvestRecovery.state.message}
+      recoveryPhase={p.harvestRecovery.state.phase}
+      addressCoverage={p.addressCoverage}
+      onReviewAddresses={p.canReviewLiveAddresses && !p.liveAddressLoading ? () => void p.beginLiveAddressEnrichment() : undefined}
+      onViewLiveCards={p.activeLiveHarvest?.totalCards ? p.openLiveCards : undefined}
+    />
+  );
+}
+
+export function AtlasMapCoverageStatus(p: {
+  scopedLiveHarvest: LiveHarvestView | null;
+  liveAddressLoading: boolean;
+  liveAddressError: string;
   liveScopeActive: boolean;
   showingLiveRun: boolean;
   dataMode: AtlasDataMode;
@@ -257,31 +286,6 @@ export function AtlasTopHarvestBanners(p: {
 }) {
   return (
     <>
-      {p.showHarvestStatus && (
-        <AtlasHarvestProgress
-          visualConsent={<HarvestVisualConsent checked={p.allowVisualFallback} onChange={p.setAllowVisualFallback} />}
-          agentConfig={p.agentConfig}
-          active={p.active}
-          onAskAgent={p.onAskAgentAboutHarvest}
-          progress={p.harvestStage}
-          discoveredCards={p.liveHarvest?.totalCards}
-          providers={p.liveHarvest?.providers}
-          importFailures={p.harvestImportFailures}
-          failureMessage={p.failureMessage}
-          busy={p.sourceSearching && !p.harvestCancelled && !p.harvestFailed && p.harvestStage?.stage !== "completed"}
-          cancelled={p.harvestCancelled}
-          failed={p.harvestFailed}
-          onCancel={p.sourceSearching && !p.harvestFailed && p.harvestStage?.stage !== "completed" ? p.cancelSourceSearch : undefined}
-          onOpenLogin={p.embeddedRecruitment ? p.openHarvestLogin : undefined}
-          onResume={p.canActOnHarvestRecovery ? () => void p.harvestRecovery.continuePrevious().catch(() => {}) : undefined}
-          onDiscardRecovery={p.canActOnHarvestRecovery && p.harvestRecovery.state.recoveryId ? () => void p.discardHarvestRecovery() : undefined}
-          recoveryMessage={p.harvestRecovery.state.message}
-          recoveryPhase={p.harvestRecovery.state.phase}
-          addressCoverage={p.addressCoverage}
-          onReviewAddresses={p.canReviewLiveAddresses && !p.liveAddressLoading ? () => void p.beginLiveAddressEnrichment() : undefined}
-          onViewLiveCards={p.activeLiveHarvest?.totalCards ? p.openLiveCards : undefined}
-        />
-      )}
       {p.liveScopeActive && (
         <div className="atlas-address-coverage" aria-label="本轮与地图关联口径" role="status">
           <div>

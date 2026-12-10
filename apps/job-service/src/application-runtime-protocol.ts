@@ -9,7 +9,7 @@ export const READ_LANE_TOOLS: ReadonlySet<string> = new Set([
   "locations.map-references",
   "jobs.search", "jobs.export-public", "jobs.sync-public", "jobs.sync-pages", "jobs.baseline-page", "jobs.baseline-close", "jobs.read-detail", "enrichment.status", "sources.list", "runs.list", "runs.read", "leads.list",
 ]);
-export type RuntimeConfig = { databasePath: string; config: JobServiceConfig; readOnly: boolean; recoverInterruptedRuns?: boolean };
+export type RuntimeConfig = { databasePath: string; config: JobServiceConfig; readOnly: boolean; warmSnapshotWhenIdle?: boolean; recoverInterruptedRuns?: boolean };
 export type RuntimeCall = {
   type: "execute";
   id: number;

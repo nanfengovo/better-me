@@ -69,7 +69,11 @@ function ensureDetailIndex(entry: Entry): DetailIndex {
 
 /** One bounded, read-only browse module. Snapshot IDs bind page/metadata reads to the
  * exact captured object, not just a revision shared by independent stores. */
-export function createAtlasBrowse(repository: { readSnapshot(filter?: OwnerFilterOptions): Promise<AtlasDataset>; syncSnapshot(input: object, paged: boolean): Promise<DatasetSyncResponse> }) {
+export function createAtlasBrowse(repository: {
+  readSnapshot(filter?: OwnerFilterOptions): Promise<AtlasDataset>;
+  syncSnapshot(input: object, paged: boolean): Promise<DatasetSyncResponse>;
+  captureBrowseSnapshot?(filter?: OwnerFilterOptions): Promise<{ cursor: DatasetCursor; source: AtlasDataset }>;
+}) {
   const entries = new Map<string, Entry>();
   function get(id: string, filter?: OwnerFilterOptions) {
     const entry = entries.get(id);
@@ -87,6 +91,10 @@ export function createAtlasBrowse(repository: { readSnapshot(filter?: OwnerFilte
       const before = await repository.syncSnapshot({}, true);
       if (before.kind !== "baseline-required") throw new ToolError("internal-error");
       for (const entry of entries.values()) if (entry.ownerId === ownerId && sameDatasetCursor(entry.cursor, before.cursor)) return entry;
+      if (repository.captureBrowseSnapshot) {
+        ({ source, cursor } = await repository.captureBrowseSnapshot(filter));
+        break;
+      }
       const candidate = await repository.readSnapshot(filter);
       const after = await repository.syncSnapshot({}, true);
       if (after.kind === "baseline-required" && sameDatasetCursor(before.cursor, after.cursor) && candidate.revision === after.cursor.revision) { source = candidate; cursor = after.cursor; break; }

@@ -34,6 +34,7 @@ import { useAtlasIndexConnection } from "./atlas/workspace/useAtlasIndexConnecti
 import { useAtlasSearchQueryEngine } from "./atlas/workspace/useAtlasSearchQueryEngine";
 import { useAtlasSelectionAndRadar } from "./atlas/workspace/useAtlasSelectionAndRadar";
 import {
+  AtlasMapCoverageStatus,
   AtlasTopHarvestBanners,
   resolveCountryPickAction,
   useAtlasVisualAndMetadataState,
@@ -294,11 +295,10 @@ export default function AtlasWorkspace({
       <AtlasLiveHarvestResults view={activeLiveHarvest} compactHeading indexedUrls={harvest.indexedLiveUrls} onOpenIndexedJob={handleOpenIndexedLiveCard} busy={harvest.sourceSearching && (!activeLiveHarvest.providers.length || activeLiveHarvest.providers.some((p) => p.status === "queued" || p.status === "running"))} />
     </section>
   );
-  const showHarvestStatus = Boolean(
-    activeLiveHarvest || harvest.canActOnHarvestRecovery
-    || (harvest.harvestRecovery.state.phase === "error" && harvest.harvestRecovery.state.message)
-    || (harvest.harvestStage && (harvest.harvestStage.stage !== "intent-expansion" || harvest.sourceSearching || harvest.harvestFailed || harvest.harvestCancelled || Object.keys(harvest.harvestStage.stats ?? {}).length)),
-  );
+  const showCurrentHarvest = Boolean(activeLiveHarvest
+    || (harvest.harvestStage && (harvest.harvestStage.stage !== "intent-expansion" || harvest.sourceSearching || harvest.harvestFailed || harvest.harvestCancelled || Object.keys(harvest.harvestStage.stats ?? {}).length)));
+  const showHarvestStatus = showCurrentHarvest || harvest.canActOnHarvestRecovery
+    || Boolean(harvest.harvestRecovery.state.phase === "error" && harvest.harvestRecovery.state.message);
   function openLiveCards() {
     const regionEl = liveCardsRegion.current;
     if (!regionEl) return;
@@ -345,6 +345,20 @@ export default function AtlasWorkspace({
     ? embeddedRecruitment && !platformReady ? () => showRecruitmentAccounts() : () => void searchLivePlatformsOnly()
     : undefined;
 
+  const harvestBanner = showHarvestStatus && (
+    <AtlasTopHarvestBanners
+      active={active} agentConfig={agentConfig} onAskAgentAboutHarvest={onAskAgentAboutHarvest}
+      allowVisualFallback={harvest.allowVisualFallback} setAllowVisualFallback={harvest.setAllowVisualFallback}
+      harvestStage={harvest.harvestStage} liveHarvest={harvest.liveHarvest} activeLiveHarvest={activeLiveHarvest}
+      harvestImportFailures={harvest.harvestImportFailures} failureMessage={harvest.harvestFailureMessage}
+      sourceSearching={harvest.sourceSearching} harvestCancelled={harvest.harvestCancelled} harvestFailed={harvest.harvestFailed}
+      cancelSourceSearch={harvest.cancelSourceSearch} embeddedRecruitment={embeddedRecruitment} openHarvestLogin={harvest.openHarvestLogin}
+      canActOnHarvestRecovery={harvest.canActOnHarvestRecovery} harvestRecovery={harvest.harvestRecovery} discardHarvestRecovery={harvest.discardHarvestRecovery}
+      addressCoverage={sel.addressCoverage} canReviewLiveAddresses={sel.canReviewLiveAddresses} liveAddressLoading={sel.liveAddressLoading}
+      beginLiveAddressEnrichment={sel.beginLiveAddressEnrichment} openLiveCards={openLiveCards}
+    />
+  );
+
   return (
     <section ref={workspace} className="atlas-workspace atlas-experience atlas-command-center" data-pane-layout={layout} data-flexible-layout aria-label={t("岗位地图", "Opportunity atlas")}>
       <AtlasPrimarySearchBar
@@ -368,28 +382,25 @@ export default function AtlasWorkspace({
         connectionError={conn.connectionError} dataMode={conn.dataMode} liveData={conn.liveData}
         onRetryConnection={handleRetryConnection} onOpenConnectionSettings={() => setSettings("connection")}
         preview={conn.preview} endpoint={conn.endpoint} token={conn.token} onConnect={conn.connect}
-        connectionNotice={conn.connectionNotice} sourceSearchError={harvest.sourceSearchError}
+        sourceSearchError={harvest.sourceSearchError}
         sourceErrorDismissed={harvest.sourceErrorDismissed} onDismissSourceError={() => harvest.setSourceErrorDismissed(true)}
         indexError={conn.indexError} locale={locale} t={t}
       />
-      <AtlasTopHarvestBanners
-        active={active} agentConfig={agentConfig} onAskAgentAboutHarvest={onAskAgentAboutHarvest}
-        showHarvestStatus={showHarvestStatus} allowVisualFallback={harvest.allowVisualFallback} setAllowVisualFallback={harvest.setAllowVisualFallback}
-        harvestStage={harvest.harvestStage} liveHarvest={harvest.liveHarvest} activeLiveHarvest={activeLiveHarvest} scopedLiveHarvest={harvest.scopedLiveHarvest}
-        harvestImportFailures={harvest.harvestImportFailures} failureMessage={harvest.harvestFailureMessage}
-        sourceSearching={harvest.sourceSearching} harvestCancelled={harvest.harvestCancelled} harvestFailed={harvest.harvestFailed}
-        cancelSourceSearch={harvest.cancelSourceSearch} embeddedRecruitment={embeddedRecruitment} openHarvestLogin={harvest.openHarvestLogin}
-        canActOnHarvestRecovery={harvest.canActOnHarvestRecovery} harvestRecovery={harvest.harvestRecovery} discardHarvestRecovery={harvest.discardHarvestRecovery}
-        addressCoverage={sel.addressCoverage} canReviewLiveAddresses={sel.canReviewLiveAddresses} liveAddressLoading={sel.liveAddressLoading}
-        liveAddressError={sel.liveAddressError} beginLiveAddressEnrichment={sel.beginLiveAddressEnrichment} openLiveCards={openLiveCards}
-        liveScopeActive={harvest.liveScopeActive} showingLiveRun={showingLiveRun} dataMode={conn.dataMode} connected={conn.connected}
-        data={conn.data} resultData={queryEngine.resultData} result={queryEngine.result}
-        mappableCoordinateCount={queryEngine.mappableCoordinateCount} mappableLocationCount={queryEngine.mappableLocationCount}
-        mappableJobCount={queryEngine.mappableJobCount} noPreciseLocationJobCount={queryEngine.noPreciseLocationJobCount}
-        cityReferencesLength={queryEngine.cityReferences.length} cityReferenceJobCount={queryEngine.cityReferenceJobCount}
-        hasUnlocatedPageItems={sel.unlocatedPageItems.length > 0} beginAddressEnrichment={sel.beginAddressEnrichment}
-      />
+      {showCurrentHarvest && harvestBanner}
       <AtlasWorkbench
+        paneStatus={<>
+          {!showCurrentHarvest && harvestBanner}
+          {conn.connectionNotice && <p role="status" className="atlas-pane-connection-notice atlas-small">{conn.connectionNotice}</p>}
+          <AtlasMapCoverageStatus
+            scopedLiveHarvest={harvest.scopedLiveHarvest} liveAddressLoading={sel.liveAddressLoading} liveAddressError={sel.liveAddressError}
+            liveScopeActive={harvest.liveScopeActive} showingLiveRun={showingLiveRun} dataMode={conn.dataMode} connected={conn.connected}
+            data={conn.data} resultData={queryEngine.resultData} result={queryEngine.result}
+            mappableCoordinateCount={queryEngine.mappableCoordinateCount} mappableLocationCount={queryEngine.mappableLocationCount}
+            mappableJobCount={queryEngine.mappableJobCount} noPreciseLocationJobCount={queryEngine.noPreciseLocationJobCount}
+            cityReferencesLength={queryEngine.cityReferences.length} cityReferenceJobCount={queryEngine.cityReferenceJobCount}
+            hasUnlocatedPageItems={sel.unlocatedPageItems.length > 0} beginAddressEnrichment={sel.beginAddressEnrichment}
+          />
+        </>}
         detailKey={sel.readingRevision} mapFocusKey={sel.focus?.requestId} pickingOnMap={Boolean(sel.commuteHousing.pickingMode)}
         onCloseDetail={() => { sel.closeJob(); sel.setDetailReviewJobId(""); sel.setEnrichmentScope(null); }}
         active={active} layout={layout} modalSuspended={Boolean(commandOpen || harvest.authHubOpen || collectionOpen || settings || showingDiscovery)}
@@ -465,7 +476,7 @@ export default function AtlasWorkspace({
             onOpenOpportunitySources={onOpenOpportunitySources}
             searchLivePlatformsOnly={() => searchLivePlatformsOnly()} onLiveCaptureNow={onLiveCaptureNow}
             currentSearchPlan={harvest.currentSearchPlan} embeddedRecruitment={embeddedRecruitment}
-            emptyIndex={conn.emptyIndex} dataLoading={conn.dataLoading} dataMode={conn.dataMode}
+            emptyIndex={conn.emptyIndex} dataLoading={conn.dataLoading || Boolean(conn.data?.jobs.length && !queryEngine.listPage && !queryEngine.queryError)} dataMode={conn.dataMode}
             connected={conn.connected} hasSearchableSources={harvest.searchableSources.length > 0}
             handleCardOpen={handleCardOpen} handleCardLocate={handleCardLocate} t={t}
           />
