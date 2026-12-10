@@ -16,7 +16,11 @@ export async function listModels(accessToken: string, signal: AbortSignal, fetch
   const result: ChatGPTModel[] = [];
   const seen = new Set<string>();
   for (const model of body.models) {
-    if (!isObject(model) || model.visibility !== "list") continue;
+    // `visibility` is a presentation hint from the account catalog, not an
+    // availability check. The ChatGPT UI can return selectable models with
+    // `hidden`, `experimental`, or no visibility value; only the model's
+    // identity and display label determine whether it can be offered here.
+    if (!isObject(model)) continue;
     if (typeof model.slug !== "string" || !model.slug.trim() || model.slug.length > 200 ||
         typeof model.display_name !== "string" || !model.display_name.trim() || model.display_name.length > 200) {
       throw new ChatGPTError("invalid_model_catalog", "ChatGPT returned an incomplete model listing. Try again.", true, response.status);

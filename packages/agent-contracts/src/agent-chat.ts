@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { AgentExecutionSummarySchema } from "./agent-execution-stream.js";
+import { AgentExecutionEffortSchema, AgentExecutionSummarySchema } from "./agent-execution-stream.js";
 import { FactOwnershipLevelSchema, ResumeEditContextSchema, ResumeProposalTargetSchema, type ResumeEditContext, type ResumeProposalTarget } from "./index.js";
 const target:z.ZodType<ResumeProposalTarget>=z.lazy(()=>ResumeProposalTargetSchema);
 const editContext:z.ZodType<ResumeEditContext>=z.lazy(()=>ResumeEditContextSchema);
@@ -147,6 +147,39 @@ export const ResumeRefactorPlanCardSchema = z.object({
 });
 export type ResumeRefactorPlanCard = z.infer<typeof ResumeRefactorPlanCardSchema>;
 
+export const ResumeShareRequestCardSchema = z.object({
+  type: z.literal("resume_share_request"),
+  title: z.string().trim().min(1).max(160),
+  reason: z.string().trim().min(1).max(500),
+  fieldsSummary: z.string().trim().max(320).optional(),
+  continuePrompt: z.string().trim().min(1).max(800),
+});
+export type ResumeShareRequestCard = z.infer<typeof ResumeShareRequestCardSchema>;
+
+const VisualEvidenceIdSchema = z.string().regex(/^r[1-9]\d{0,4}$/);
+const VisualEvidenceAxisSchema = z.object({
+  label: z.string().trim().min(1).max(64),
+  evidenceIds: z.array(VisualEvidenceIdSchema).min(1).max(8),
+}).strict();
+const VisualArtifactEvidenceSchema = z.object({
+  id: VisualEvidenceIdSchema,
+  label: z.string().min(1).max(160),
+  text: z.string().min(1).max(1200),
+}).strict();
+
+/** Local render parameters. HTML, scripts, external resources and model-assigned scores are outside this contract. */
+export const VisualArtifactCardSchema = z.object({
+  type: z.literal("visual_artifact"),
+  title: z.string().trim().min(1).max(120),
+  chart: z.discriminatedUnion("kind", [
+    z.object({ kind: z.literal("radar"), metric: z.literal("resume_evidence_count"), axes: z.array(VisualEvidenceAxisSchema).min(3).max(8) }).strict(),
+    z.object({ kind: z.literal("bar"), metric: z.literal("resume_evidence_count"), axes: z.array(VisualEvidenceAxisSchema).min(1).max(8) }).strict(),
+  ]),
+  /** The Host rebuilds these references from the authorized source. */
+  evidence: z.array(VisualArtifactEvidenceSchema).min(1).max(24).optional(),
+}).strict();
+export type VisualArtifactCard = z.infer<typeof VisualArtifactCardSchema>;
+
 /** Shared data contract. Cards are proposals, never permission to execute an effect. */
 export const AgentActionCardSchema = z.discriminatedUnion("type", [
   z.object({ type:z.literal("company_card"), companyName:z.string(), ownership:z.string().optional(), jurisdiction:z.string().optional(), summary:z.string(), verified:z.boolean().default(false), officialUrl:HttpUrlSchema.optional() }),
@@ -158,9 +191,11 @@ export const AgentActionCardSchema = z.discriminatedUnion("type", [
   z.object({ type:z.literal("next_steps"), title:z.string().trim().max(160).optional(), items:z.array(NextStepItemSchema).min(1).max(4) }),
   StrategyBriefingCardSchema,
   ResumeRefactorPlanCardSchema,
+  ResumeShareRequestCardSchema,
+  VisualArtifactCardSchema,
 ]);
 export type AgentActionCard = z.infer<typeof AgentActionCardSchema>;
-export const AgentMessageReasoningEffortSchema = z.enum(["low", "medium", "high", "xhigh", "max"]);
+export const AgentMessageReasoningEffortSchema = AgentExecutionEffortSchema;
 export type AgentMessageReasoningEffort = z.infer<typeof AgentMessageReasoningEffortSchema>;
 export const AgentMessageMetaSchema = z.object({
   provider:z.enum(["openai-compatible","gemini","ollama","antigravity","custom"]), providerLabel:z.string().optional(), model:z.string().min(1),

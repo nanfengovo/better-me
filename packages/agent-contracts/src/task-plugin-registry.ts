@@ -1,6 +1,7 @@
 import { z } from "zod";
 import {
   CAREER_TASK_DEFAULT_BUDGET,
+  FREE_CHAT_DEFAULT_BUDGET,
   CareerTaskBudgetSchema,
   CareerTaskCreateSchema,
   CareerTaskSchema,
@@ -115,7 +116,7 @@ function buildBuiltinDescriptors(): TaskKindPluginDescriptor[] {
       displayName: "Free Chat",
       inputSchema: FreeChatTaskCreateSchema,
       outputSchema: FreeChatTaskSchema,
-      budgetPolicy: defaultPolicy,
+      budgetPolicy: { defaultBudget: { ...FREE_CHAT_DEFAULT_BUDGET } },
     },
     {
       kind: "experience_refine",

@@ -80,6 +80,7 @@ export const AntigravityModelDescriptorSchema = z.object({
   supportedEfforts: z.array(AntigravityEffortLevelSchema).max(4),
   defaultEffort: AntigravityEffortLevelSchema.optional(),
   isOrchestrator: z.boolean().default(false),
+  plannerLabel: z.string().trim().min(1).max(80).optional(),
   recommended: z.boolean().optional(),
   deprecated: z.boolean().optional(),
 }).strict();
@@ -119,6 +120,8 @@ export const AntigravityLoginResultSchema = z.object({
   authenticated: z.boolean(),
   profileId: AntigravityProfileIdSchema.optional(),
   profiles: z.array(AntigravityProfileSchema).max(16).optional(),
+  verificationUrl: z.string().url().max(2048).optional(),
+  expiresAt: z.number().int().positive().optional(),
   commandHint: z.string().trim().max(240).optional(),
   tier: AntigravityTierInfoSchema.optional(),
   message: z.string().trim().max(1000).optional(),

@@ -24,12 +24,14 @@ const RoundSchema = z.object({
   assessment: z.enum(["met", "retry"]).nullable(), nextAfterAssessment: z.string(),
 });
 export const InterviewFollowUpStateSchema = RoundSchema.extend({
+  kitMemoryRevision: z.number().int().positive().optional(),
   interviewObservation: z.string(), revision: z.number().int().nonnegative(),
   history: z.array(z.object({ at: timestamp, detail: z.string(), previousRound: RoundSchema.optional(), decisionHash: hash.optional() })).max(100),
 });
 export type InterviewFollowUpState = z.infer<typeof InterviewFollowUpStateSchema>;
 export const InterviewFollowUpSchema = InterviewFollowUpStateSchema.extend({
   id: hash, feedbackId: text(160), noteId: text(240), segmentId: text(240), quote: text(8000),
+  memory: z.object({ revision: z.number().int().positive(), status: z.enum(["active", "revoked"]) }).strict().optional(),
   versionId: text(240), applicationId: z.string().nullable(), happenedAt: timestamp,
 });
 export type InterviewFollowUp = z.infer<typeof InterviewFollowUpSchema>;

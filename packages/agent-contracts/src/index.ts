@@ -310,5 +310,9 @@ export * from "./task-scope.js";
 export * from "./studio-committee.js";
 export * from "./evals.js";
 export * from "./job-search-preview.js";
+export * from "./phone-search-stack.js";
 export * from "./agent-plan.js";
 export * from "./task-plugin-registry.js";
+export * from "./task-memory.js";
+
+export * from "./task-ag-ui.js";

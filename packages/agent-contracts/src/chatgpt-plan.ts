@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { AntigravityEffortLevelSchema } from "./antigravity-acp.js";
 
 /** Public metadata only. OAuth credentials never cross this boundary. */
 export const ChatGptIssueSchema = z.object({
@@ -34,11 +35,12 @@ export const ChatGptStateSchema = z.object({
   automaticBillingFallback: z.literal(false),
   authorizationUnavailableReason: z.string().max(1000).optional(),
 });
-export const ChatGptRuntimeSchema = z.object({ kind: z.literal("chatgpt"), profileId: z.string().min(1).max(100), model: z.string().min(1).max(200) }).strict();
+export const ChatGptRuntimeSchema = z.object({ kind: z.literal("chatgpt"), profileId: z.string().min(1).max(100), model: z.string().min(1).max(200), effort: AntigravityEffortLevelSchema.optional() }).strict();
 export const ChatGptResponseRequestSchema = z.object({
   profileId: z.string().min(1).max(100), model: z.string().min(1).max(200),
   instructions: z.string().max(20000),
   input: z.array(z.object({ role: z.enum(["user", "assistant"]), content: z.string().min(1).max(100000) }).strict()).min(1).max(50),
+  reasoningEffort: AntigravityEffortLevelSchema.optional(),
   consentToSend: z.literal(true),
 }).strict();
 export type ChatGptIssue = z.infer<typeof ChatGptIssueSchema>;

@@ -75,10 +75,12 @@ export const AgentPlanEntrySchema = z.object({
 }).strict();
 export type AgentPlanEntry = z.infer<typeof AgentPlanEntrySchema>;
 
+export const AgentExecutionEffortSchema = z.enum(["low", "medium", "high", "xhigh", "max"]);
+
 export const AgentExecutionSummarySchema = z.object({
   providerLabel: z.string().max(200).optional(),
   model: z.string().max(200).optional(),
-  effort: z.enum(["low", "medium", "high", "xhigh", "max"]).optional(),
+  effort: AgentExecutionEffortSchema.optional(),
   durationMs: z.number().nonnegative().optional(),
   thoughtDurationMs: z.number().nonnegative().optional(),
   thoughtSummary: z.string().max(500).optional(),
@@ -99,6 +101,12 @@ const eventEnvelope = {
 };
 
 export const AgentExecutionEventSchema = z.discriminatedUnion("type", [
+  z.object({
+    ...eventEnvelope,
+    type: z.literal("effort_applied"),
+    // Null denotes provider default or a transport without an observable override.
+    effort: AgentExecutionEffortSchema.nullable(),
+  }).strict(),
   z.object({
     ...eventEnvelope,
     type: z.literal("phase"),

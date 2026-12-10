@@ -123,21 +123,37 @@ export const PersonalStatementSchema = z.object({
   evidence: z.array(z.object({ id: z.string().min(1).max(300), hash: z.string().min(1).max(300),
     excerpt: z.string().max(12000), label: z.string().max(500), kind: z.enum(["job", "resume", "user_statement", "source", "design"]),
   }).strict()).min(1).max(40),
-  approvedAt: z.string().datetime(), supersedes: z.string().min(1).max(500).optional(),
+  approvedAt: z.string().datetime(),
+  validFrom: z.string().datetime().optional(), validUntil: z.string().datetime().optional(),
+  supersedes: z.string().min(1).max(500).optional(),
   inventoryBinding: z.object({
     documentId: z.string().min(1).max(512), resumeId: z.string().min(1).max(512),
     fingerprint: z.string().regex(/^[a-f0-9]{64}$/), groupId: z.string().min(1).max(512),
     experienceId: z.string().min(1).max(512).optional(),
   }).strict().optional(),
-}).strict();
+}).strict().refine(
+  row => row.validUntil === undefined || Date.parse(row.validUntil) > Date.parse(row.validFrom ?? row.approvedAt),
+  { message: "Statement validity must end after it begins", path: ["validUntil"] },
+);
 export type PersonalStatement = z.infer<typeof PersonalStatementSchema>;
 
-export function activePersonalStatements(statements: readonly PersonalStatement[] = []): PersonalStatement[] {
+/** Read what was known at recordedAt about facts effective at validAt.
+ * A correction closes the replaced assertion from its own effective date. */
+export function activePersonalStatements(
+  statements: readonly PersonalStatement[] = [],
+  point?: { validAt: string; recordedAt: string },
+): PersonalStatement[] {
+  const validAt = point ? Date.parse(point.validAt) : Date.now();
+  const recordedAt = point ? Date.parse(point.recordedAt) : validAt;
+  if (!Number.isFinite(validAt) || !Number.isFinite(recordedAt)) throw Error("invalid_fact_temporal_query");
+  const knownAndStarted = statements.filter(row =>
+    (!point || Date.parse(row.approvedAt) <= recordedAt) &&
+    (row.validFrom ? Date.parse(row.validFrom) <= validAt : !point || Date.parse(row.approvedAt) <= validAt));
   const superseded = new Set<string>();
-  for (const { id, supersedes } of statements) {
+  for (const { id, supersedes } of knownAndStarted) {
     if (supersedes && supersedes !== id) superseded.add(supersedes);
   }
-  return statements.filter(statement => !superseded.has(statement.id));
+  return knownAndStarted.filter(row => !superseded.has(row.id) && (!row.validUntil || Date.parse(row.validUntil) > validAt));
 }
 
 export const FactBaseSchema = z.object({

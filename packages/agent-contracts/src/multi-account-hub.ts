@@ -102,16 +102,6 @@ export const NativeAccountProfileSchema = z.object({
 }).strict();
 export type NativeAccountProfile = z.infer<typeof NativeAccountProfileSchema>;
 
-export const NativeProviderProfilesStateSchema = z.object({
-  providerId: NativeProviderIdSchema,
-  installed: z.boolean(),
-  supported: z.boolean(),
-  activeProfileId: NativeProfileIdSchema,
-  profiles: z.array(NativeAccountProfileSchema).max(16),
-  unavailableReason: z.string().max(500).optional(),
-}).strict();
-export type NativeProviderProfilesState = z.infer<typeof NativeProviderProfilesStateSchema>;
-
 export const NativeCliModelDescriptorSchema = z.object({
   id: NativeRuntimeModelSchema,
   name: z.string().trim().min(1).max(200),
@@ -122,11 +112,44 @@ export const NativeCliModelDescriptorSchema = z.object({
 }).strict();
 export type NativeCliModelDescriptor = z.infer<typeof NativeCliModelDescriptorSchema>;
 
+export const NativeProviderProfilesStateSchema = z.object({
+  providerId: NativeProviderIdSchema,
+  installed: z.boolean(),
+  supported: z.boolean(),
+  activeProfileId: NativeProfileIdSchema,
+  profiles: z.array(NativeAccountProfileSchema).max(16),
+  unavailableReason: z.string().max(500).optional(),
+  models: z.array(NativeCliModelDescriptorSchema).max(64).optional(),
+  cliVersion: z.string().max(80).optional(),
+}).strict();
+export type NativeProviderProfilesState = z.infer<typeof NativeProviderProfilesStateSchema>;
+
+export const LocalFreeModelSourceSchema = z.enum(["ollama", "lmstudio", "opencode-free"]);
+export type LocalFreeModelSource = z.infer<typeof LocalFreeModelSourceSchema>;
+
+export const LocalFreeModelDescriptorSchema = z.object({
+  id: z.string().min(1).max(200),
+  name: z.string().min(1).max(200),
+  source: LocalFreeModelSourceSchema,
+  baseUrl: z.string().max(300),
+  parameterSize: z.string().max(40).optional(),
+  quantization: z.string().max(40).optional(),
+  family: z.string().max(60).optional(),
+  isLocalWeights: z.boolean(),
+}).strict();
+export type LocalFreeModelDescriptor = z.infer<typeof LocalFreeModelDescriptorSchema>;
+
+export const LocalFreeModelsResponseSchema = z.object({
+  models: z.array(LocalFreeModelDescriptorSchema).max(64),
+  probedAt: z.string(),
+}).strict();
+export type LocalFreeModelsResponse = z.infer<typeof LocalFreeModelsResponseSchema>;
+
 const RAW_NATIVE_CLI_MODEL_CATALOGS: Record<NativeProviderId, NativeCliModelDescriptor[]> = {
   "claude-code": [
     {
       id: "opus",
-      name: "Claude Opus (Latest)",
+      name: "Claude Opus",
       shortName: "Claude Opus",
       supportedEfforts: ["low", "medium", "high", "xhigh"],
       defaultEffort: "high",
@@ -134,14 +157,14 @@ const RAW_NATIVE_CLI_MODEL_CATALOGS: Record<NativeProviderId, NativeCliModelDesc
     },
     {
       id: "sonnet",
-      name: "Claude Sonnet (Latest)",
+      name: "Claude Sonnet",
       shortName: "Claude Sonnet",
       supportedEfforts: ["low", "medium", "high", "xhigh"],
       defaultEffort: "high",
     },
     {
       id: "haiku",
-      name: "Claude Haiku (Fast)",
+      name: "Claude Haiku",
       shortName: "Claude Haiku",
       supportedEfforts: ["low", "medium", "high"],
       defaultEffort: "medium",
@@ -149,36 +172,50 @@ const RAW_NATIVE_CLI_MODEL_CATALOGS: Record<NativeProviderId, NativeCliModelDesc
   ],
   codex: [
     {
-      id: "gpt-5.4",
-      name: "GPT-5.4 (Codex)",
-      shortName: "GPT-5.4",
+      id: "gpt-6.2-sol",
+      name: "GPT-6.2-Sol",
+      shortName: "GPT-6.2-Sol",
       supportedEfforts: ["low", "medium", "high", "xhigh"],
-      defaultEffort: "high",
+      defaultEffort: "medium",
       recommended: true,
     },
     {
-      id: "o3",
-      name: "OpenAI o3",
-      shortName: "o3",
+      id: "gpt-6.2-astra",
+      name: "GPT-6.2-Astra",
+      shortName: "GPT-6.2-Astra",
       supportedEfforts: ["low", "medium", "high", "xhigh"],
-      defaultEffort: "high",
+      defaultEffort: "medium",
     },
     {
-      id: "o4-mini",
-      name: "OpenAI o4-mini",
-      shortName: "o4-mini",
+      id: "gpt-6.1-terra",
+      name: "GPT-6.1-Terra",
+      shortName: "GPT-6.1-Terra",
       supportedEfforts: ["low", "medium", "high"],
       defaultEffort: "medium",
     },
   ],
   "gemini-cli": [
     {
+      id: "gemini-3.1-pro-preview",
+      name: "Gemini 3.1 Pro",
+      shortName: "3.1 Pro",
+      supportedEfforts: ["low", "medium", "high"],
+      defaultEffort: "high",
+      recommended: true,
+    },
+    {
+      id: "gemini-3-flash-preview",
+      name: "Gemini 3 Flash",
+      shortName: "3 Flash",
+      supportedEfforts: ["low", "medium", "high"],
+      defaultEffort: "medium",
+    },
+    {
       id: "gemini-2.5-pro",
       name: "Gemini 2.5 Pro",
       shortName: "2.5 Pro",
       supportedEfforts: ["low", "medium", "high"],
       defaultEffort: "high",
-      recommended: true,
     },
     {
       id: "gemini-2.5-flash",

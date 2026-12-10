@@ -1,3 +1,4 @@
+import { TaskMemoryReference, WritingMemoryReceipt } from "./task-memory.js";
 import { z } from "zod";
 import hash from "hash.js";
 import { ResumeProposalTargetSchema, type ResumeProposalTarget } from "./index.js";
@@ -35,9 +36,10 @@ const id = z.string().trim().min(1).max(300);
 const target: z.ZodType<ResumeProposalTarget> = z.lazy(() => ResumeProposalTargetSchema);
 const text = (limit: number) => z.string().min(1).max(limit);
 export const CAREER_TASK_DEFAULT_BUDGET = { maxModelCalls: 12, maxToolCalls: 30, maxActiveMs: 600_000 } as const;
+export const FREE_CHAT_DEFAULT_BUDGET = { maxModelCalls: 120, maxToolCalls: 240, maxActiveMs: 7_200_000 } as const;
 export const CareerTaskBudgetSchema = z.object({
-  maxModelCalls: z.number().int().min(1).max(500), maxToolCalls: z.number().int().min(1).max(2000),
-  maxActiveMs: z.number().int().min(1).max(24 * 60 * 60_000),
+  maxModelCalls: z.number().int().min(1).max(10_000), maxToolCalls: z.number().int().min(1).max(50_000),
+  maxActiveMs: z.number().int().min(1).max(30 * 24 * 60 * 60_000),
 }).strict();
 export type CareerTaskBudget = z.infer<typeof CareerTaskBudgetSchema>;
 export const TaskRootLedgerSchema=z.object({rootTaskId:id,budget:CareerTaskBudgetSchema,usage:z.object({modelCalls:z.number().int().nonnegative(),toolCalls:z.number().int().nonnegative(),activeMs:z.number().int().nonnegative()}),memberCount:z.number().int().positive()}).strict();
@@ -53,7 +55,7 @@ export type CareerRuntimeBinding = z.infer<typeof CareerRuntimeBindingSchema>;
 export type PublicRuntime =
   | { kind: "model"; modelSettings: { provider?: string; model: string; baseUrl?: string } }
   | { kind: "native"; runtimeId: string; model?: NativeRuntimeModel; effort?: AntigravityEffortLevel }
-  | { kind: "chatgpt"; profileId: string; model: string }
+  | { kind: "chatgpt"; profileId: string; model: string; effort?: AntigravityEffortLevel }
   | { kind: "antigravity"; profileId?: AntigravityProfileId; model: string; effort?: AntigravityEffortLevel; permissionMode?: AntigravityPermissionMode }
   | { kind: "unified"; expectedRevision: number };
 /** Display/consent identity only. Host must separately pin actual endpoint/account/auth generation. Local CLI does not mean local inference. */
@@ -74,7 +76,15 @@ export function careerRuntimeBinding(runtime: PublicRuntime, preferredRuntimeId?
       ...(effort ? { effort } : {}),
     };
   }
-  if (runtime.kind === "chatgpt") return {id:`chatgpt:${runtime.profileId}:${runtime.model}`,label:runtime.model,location:"cloud"};
+  if (runtime.kind === "chatgpt") {
+    const effort = runtime.effort !== undefined ? AntigravityEffortLevelSchema.parse(runtime.effort) : undefined;
+    return {
+      id: effort ? `chatgpt:${runtime.profileId}:${runtime.model}:${effort}` : `chatgpt:${runtime.profileId}:${runtime.model}`,
+      label: runtime.model,
+      location: "cloud",
+      ...(effort ? { effort } : {}),
+    };
+  }
   if (runtime.kind === "antigravity") {
     const model = runtime.model.trim();
     if (!model || model.length > 120 || !/^[A-Za-z0-9][A-Za-z0-9._:-]*$/.test(model)) {
@@ -119,12 +129,23 @@ export const WritingMaterialPlanSchema=z.object({
 }).strict();
 export const WritingConfirmationSchema=z.object({planHash:id,selectedFieldIds:z.array(id).min(1).max(300),answers:z.array(z.object({questionId:id,text:text(4000)}).strict()).max(5),confirmed:z.literal(true)}).strict();
 export type WritingConfirmation=z.infer<typeof WritingConfirmationSchema>;
+export const CareerInvestigationRequestSchema = z.object({
+  workflowTaskId: id,
+  draftHash: id,
+  unverifiedIndexes: z.array(z.number().int().nonnegative()).min(1).max(12),
+}).strict();
+const CareerInvestigationSchema = CareerInvestigationRequestSchema.omit({ unverifiedIndexes: true }).extend({
+  questions: z.array(text(2000)).min(1).max(12),
+});
 export const CareerToolPolicySchema=z.object({allowBuild:z.boolean(),installedVersionIds:z.array(z.string().regex(/^tool_[a-f0-9]{32}$/)).max(20)}).strict();
 export const CareerToolArtifactSchema=z.object({versionId:z.string().regex(/^tool_[a-f0-9]{32}$/),recipeId:z.literal("material-lines-v1"),label:text(300),source:text(32000),sourceHash:z.string().regex(/^[a-f0-9]{64}$/),profile:z.literal("quickjs-wasm-json-v1"),status:z.literal("qualified"),testsPassed:z.number().int().positive(),testsTotal:z.number().int().positive(),createdAt:z.string()}).strict();
 export type CareerToolArtifact=z.infer<typeof CareerToolArtifactSchema>;
 export const CareerTaskCreateSchema = z.object({
   kind:z.literal("resume_tailor").optional(),
   workflow:z.literal("text_v1").optional(),
+  writingPolicy:z.literal("source_rewrite").optional(),
+  memoryReference: TaskMemoryReference.optional(),
+  investigation:CareerInvestigationRequestSchema.optional(),
   parentTaskId:id.optional(),rootScopeKey:id.optional(),
   workspaceKey: id, objective: text(12000), job: CareerJobSchema, resume: CareerResumeSchema,
   materials: z.array(CareerMaterialSchema).max(40).default([]),
@@ -135,6 +156,9 @@ export const CareerTaskCreateSchema = z.object({
   consent: z.literal(true), idempotencyKey: text(160).min(8),
 }).strict().superRefine((x, ctx) => {
   if (JSON.stringify(x).length > 500000) ctx.addIssue({ code: "custom", message: "task material size exceeded" });
+  if ((x.writingPolicy || x.memoryReference) && !x.workflow || x.investigation && x.workflow) {
+    ctx.addIssue({ code: "custom", message: "invalid execution mode for writing or investigation" });
+  }
   for (const ids of [x.materials.map(v => v.id), x.resume.fields.map(v => v.id), x.resume.fields.map(v => JSON.stringify(v.targetRef)), x.directories.map(v => v.path)]) {
     if (new Set(ids).size !== ids.length) ctx.addIssue({ code: "custom", message: "duplicate source or target" });
   }
@@ -229,6 +253,9 @@ export type CareerTaskEvent = { sequence: number; at: string; kind: "created"|"s
 export type CareerTask = TaskLineage & {
   kind?:"resume_tailor";
   workflow?:"text_v1";
+  writingPolicy?:"source_rewrite";
+  writingMemory?: WritingMemoryReceipt;
+  investigation?:z.infer<typeof CareerInvestigationSchema>;
   writingPlan?:(z.infer<typeof WritingMaterialPlanSchema>&{hash:string});
   writingConfirmation?:WritingConfirmation;
   id: string; ownerId: string; workspaceKey: string; objective: string; revision: number; status: CareerTaskStatus;
@@ -244,9 +271,14 @@ export type CareerTask = TaskLineage & {
 export const CareerTaskMutationSchema = z.object({expectedRevision:z.number().int().positive()}).strict();
 export const CareerTaskRunSchema = CareerTaskMutationSchema.extend({sourceFingerprint:id,runtimeBinding:CareerRuntimeBindingSchema,consent:z.literal(true),answer:text(12000).optional()}).strict();
 export const CareerTaskReceiptSchema = CareerTaskMutationSchema.extend({draftHash:id,versionId:id,receiptId:id.optional(),approvedPatchIds:z.array(id).min(1).max(100),acknowledgedSemanticPatchIds:z.array(id).max(100).optional()}).strict();
+/** Explicit, metered source check before the workspace saves these exact approved patches. */
+export const CareerTaskReviewCheckSchema = CareerTaskReceiptSchema.omit({ versionId: true, receiptId: true }).extend({ consent: z.literal(true) });
 export const CareerTaskSchema: z.ZodType<CareerTask> = z.object({
   kind:z.literal("resume_tailor").optional(),
   workflow:z.literal("text_v1").optional(),
+  writingPolicy:z.literal("source_rewrite").optional(),
+  writingMemory: WritingMemoryReceipt.optional(),
+  investigation:CareerInvestigationSchema.optional(),
   writingPlan:WritingMaterialPlanSchema.extend({hash:id}).optional(),writingConfirmation:WritingConfirmationSchema.optional(),
   rootScopeKey:id.optional(),rootTaskId:id.optional(),parentTaskId:id.optional(),rootLedger:TaskRootLedgerSchema.optional(),
   id, ownerId:id, workspaceKey:id, objective:text(12000), revision:z.number().int().positive(), status:CareerTaskStatusSchema,

@@ -13,11 +13,11 @@ import { CoachRequestSchema } from "./career-coach-protocol.js";
 import { JdIntakeRequestSchema, JdIntakeResultSchema, type JdIntakeRequest, type JdIntakeResult } from "./jd-intake.js";
 import { JdOcrRequestSchema, JdOcrResultSchema, type JdOcrRequest, type JdOcrResult } from "./jd-ocr.js";
 import { StudioAnalysisRequestSchema, type StudioAnalysisRequest } from "./studio-analysis.js";
-import { StudioCommitteeRequestSchema } from "./career-studio.js";
+import { StudioCommitteeBudgetRequirementSchema, StudioCommitteeRequestSchema, type StudioCommitteeBudgetRequirement } from "./career-studio.js";
 import { GrowthPracticeTaskCreateSchema, GrowthPracticeTaskSchema, type GrowthPracticeTask, type GrowthPracticeTaskCreate } from "./growth-practice.js";
 import { CommitteeReportSchema, type CommitteeReport } from "@better-me/core/career-intelligence";
 export * from "./studio-analysis.js";
-import { CAREER_TASK_DEFAULT_BUDGET, CareerTaskBudgetSchema, CareerTaskCreateSchema, CareerTaskRunSchema, CareerTaskSchema, CareerTaskEvidenceSchema, CareerTaskStatusSchema, CareerRuntimeBindingSchema, TaskRootLedgerSchema, type TaskLineage, type CareerTask } from "./career-task.js";
+import { CAREER_TASK_DEFAULT_BUDGET, FREE_CHAT_DEFAULT_BUDGET, CareerTaskBudgetSchema, CareerTaskCreateSchema, CareerTaskRunSchema, CareerTaskSchema, CareerTaskEvidenceSchema, CareerTaskStatusSchema, CareerRuntimeBindingSchema, TaskRootLedgerSchema, type TaskLineage, type CareerTask } from "./career-task.js";
 
 const id=z.string().trim().min(1).max(300);
 const conversationResponseContract = z.union([ResumeCandidateResponseContractSchema, z.enum(["resume_replacement_v1", "job_search_comparison_v1"])]);
@@ -28,7 +28,7 @@ export const FreeChatTaskCreateSchema=z.object({
   responseContract:conversationResponseContract.optional(),
   candidateSource:ResumeCandidateSourceBindingSchema.optional(),
   conversation:z.object({messages:z.array(ChatMessageSchema).min(1),context:AgentChatContextSchema.optional()}).strict(),
-  runtimeBinding:CareerRuntimeBindingSchema,budget:CareerTaskBudgetSchema.default(CAREER_TASK_DEFAULT_BUDGET),consent:z.literal(true),idempotencyKey:z.string().min(8).max(160),
+  runtimeBinding:CareerRuntimeBindingSchema,budget:CareerTaskBudgetSchema.default(FREE_CHAT_DEFAULT_BUDGET),consent:z.literal(true),idempotencyKey:z.string().min(8).max(160),
 }).strict().superRefine((value,ctx)=>{
   if(!value.conversation.messages.some(message=>message.role==="user"))ctx.addIssue({code:"custom",message:"user message required"});
   if(new Set(value.conversation.messages.map(message=>message.id)).size!==value.conversation.messages.length)ctx.addIssue({code:"custom",message:"duplicate message identity"});
@@ -44,10 +44,12 @@ export const FreeChatTaskCreateSchema=z.object({
 export type FreeChatTaskCreate=z.input<typeof FreeChatTaskCreateSchema>;
 export type FreeChatTaskInput=z.infer<typeof FreeChatTaskCreateSchema>;
 export const FreeChatReplyDecisionSchema=z.object({kind:z.literal("reply"),content:z.string().min(1),actions:z.array(AgentActionCardSchema).optional()}).strict();
+const FreeChatVisualArtifactBindingSchema = z.object({ messageId: id, sourceHash: z.string().regex(/^[a-f0-9]{64}$/) }).strict();
 export const TaskOutputArtifactSchema=z.object({id:z.string().regex(/^out_[a-f0-9]{32}$/),bytes:z.number().int().nonnegative(),hash:z.string().regex(/^[a-f0-9]{64}$/),createdAt:z.string()}).strict();
 export type TaskOutputArtifact=z.infer<typeof TaskOutputArtifactSchema>;
 export type FreeChatTask=TaskLineage & Pick<CareerTask,"id"|"ownerId"|"workspaceKey"|"objective"|"revision"|"status"|"createdAt"|"updatedAt"|"runtimeBinding"|"budget"|"usage"|"events"|"error"> & {
   kind:"free_chat";responseContract?:z.infer<typeof conversationResponseContract>;candidateSource?:z.infer<typeof ResumeCandidateSourceBindingSchema>;sourceFingerprint:string;conversation:FreeChatTaskInput["conversation"];turn:number;reply?:z.infer<typeof ChatMessageSchema>;partialOutput?:{text:string;finishReason?:string};outputArtifacts?:TaskOutputArtifact[];
+  lastVisualArtifact?: z.infer<typeof FreeChatVisualArtifactBindingSchema>;
 };
 const conversationTaskRecord=z.object({
   id,ownerId:id,workspaceKey:id,objective:z.string().min(1).max(12000),revision:z.number().int().positive(),status:CareerTaskStatusSchema,
@@ -59,7 +61,7 @@ const conversationTaskRecord=z.object({
   partialOutput:z.object({text:z.string(),finishReason:z.string().optional()}).optional(),
   outputArtifacts:z.array(TaskOutputArtifactSchema).optional(),
 });
-export const FreeChatTaskSchema:z.ZodType<FreeChatTask,unknown>=conversationTaskRecord.extend({responseContract:conversationResponseContract.optional(),candidateSource:ResumeCandidateSourceBindingSchema.optional()}).superRefine(validateResumeCandidateBinding);
+export const FreeChatTaskSchema:z.ZodType<FreeChatTask,unknown>=conversationTaskRecord.extend({responseContract:conversationResponseContract.optional(),candidateSource:ResumeCandidateSourceBindingSchema.optional(),lastVisualArtifact:FreeChatVisualArtifactBindingSchema.optional()}).superRefine(validateResumeCandidateBinding);
 export const ExperienceRefinementSchema=z.object({
   source:z.object({targetRef:z.lazy(()=>ResumeProposalTargetSchema),text:z.string(),label:z.string().max(2000),
     quote:z.object({exact:z.string().min(1),prefix:z.string().max(32),suffix:z.string().max(32),start:z.number().int().nonnegative(),end:z.number().int().positive()}).strict().optional(),
@@ -182,9 +184,9 @@ export const StudioAnalysisTaskSchema:z.ZodType<StudioAnalysisTask,unknown>=conv
   result:z.object({output:z.record(z.string(), z.unknown()),contextId:z.string(),inputHash:z.string(),runtime:StudioAnalysisRequestSchema.shape.runtime,adopted:z.literal(false)}).strict().optional()});
 export const StudioCommitteeTaskCreateSchema=StudioAnalysisTaskCreateSchema.extend({kind:z.literal("studio_committee"),request:StudioCommitteeRequestSchema});
 export type StudioCommitteeTaskCreate=z.input<typeof StudioCommitteeTaskCreateSchema>;
-export type StudioCommitteeTask=Omit<StudioAnalysisTask,"kind"|"request"|"result"> & {kind:"studio_committee";request:z.infer<typeof StudioCommitteeRequestSchema>;result?:CommitteeReport};
+export type StudioCommitteeTask=Omit<StudioAnalysisTask,"kind"|"request"|"result"> & {kind:"studio_committee";request:z.infer<typeof StudioCommitteeRequestSchema>;result?:CommitteeReport;budgetRequirement?:StudioCommitteeBudgetRequirement};
 export const StudioCommitteeTaskSchema:z.ZodType<StudioCommitteeTask,unknown>=conversationTaskRecord.omit({conversation:true,reply:true}).extend({
-  kind:z.literal("studio_committee"),request:StudioCommitteeRequestSchema,result:CommitteeReportSchema.optional(),
+  kind:z.literal("studio_committee"),request:StudioCommitteeRequestSchema,result:CommitteeReportSchema.optional(),budgetRequirement:StudioCommitteeBudgetRequirementSchema.optional(),
 });
 export const InventoryTaskCreateSchema=JdIntakeTaskCreateSchema.extend({kind:z.literal("career_inventory"),request:InventoryProbeRequestSchema});
 export type InventoryTaskCreate=z.input<typeof InventoryTaskCreateSchema>;
@@ -222,7 +224,13 @@ export const AgentTaskListSummarySchema = z.object({
 export type AgentTaskListSummary = z.infer<typeof AgentTaskListSummarySchema>;
 
 export const AgentTaskCreateSchema=z.union([CareerTaskCreateSchema,FreeChatTaskCreateSchema,ExperienceRefineTaskCreateSchema,ProjectUnderstandingTaskCreateSchema,JdMatchTaskCreateSchema,MockInterviewTaskCreateSchema,CoachGuidanceTaskCreateSchema,JdIntakeTaskCreateSchema,JdOcrTaskCreateSchema,StudioAnalysisTaskCreateSchema,StudioCommitteeTaskCreateSchema,GrowthPracticeTaskCreateSchema,InventoryTaskCreateSchema]);
-export const AgentTaskRunSchema=CareerTaskRunSchema.extend({message:ChatMessageSchema.optional(),supplementConfirmed:z.literal(true).optional(),projectTurn:UnderstandingTurnSchema.optional(),interviewAction:z.enum(["answer","finish"]).optional()}).strict();
+export const AgentTaskRunSchema=CareerTaskRunSchema.extend({
+  message:ChatMessageSchema.optional(),
+  contextUpdate:z.union([AgentChatContextSchema,z.null()]).optional(),
+  supplementConfirmed:z.literal(true).optional(),
+  projectTurn:UnderstandingTurnSchema.optional(),
+  interviewAction:z.enum(["answer","finish"]).optional(),
+}).strict();
 export function isCareerTask(task:AgentTask):task is CareerTask{return !task.kind || task.kind==="resume_tailor";}
 export function isConversationTask(task:AgentTask):task is ConversationTask{return task.kind==="free_chat"||task.kind==="experience_refine";}
 export function agentTaskSourceFingerprint(task:AgentTask){return isCareerTask(task)?task.resume.sourceFingerprint:task.sourceFingerprint;}

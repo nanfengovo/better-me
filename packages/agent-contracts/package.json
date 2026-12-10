@@ -6,6 +6,7 @@
   "main": "./dist/index.js",
   "types": "./src/index.ts",
   "exports": {
+    "./agent-character-art": { "types": "./src/agent-character-art.ts", "import": "./src/agent-character-art.ts", "default": "./dist/agent-character-art.js" },
     "./career-coach": { "types": "./src/career-coach.ts", "import": "./src/career-coach.ts", "default": "./dist/career-coach.js" },
     "./career-coach-output": { "types": "./src/career-coach-output.ts", "import": "./src/career-coach-output.ts", "default": "./dist/career-coach-output.js" },
     "./career-coach-protocol": { "types": "./src/career-coach-protocol.ts", "import": "./src/career-coach-protocol.ts", "default": "./dist/career-coach-protocol.js" },

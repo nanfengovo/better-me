@@ -10,7 +10,7 @@ export const TaskScopeAssociationRequestSchema=z.object({
 export type TaskScopeAssociationRequest=z.infer<typeof TaskScopeAssociationRequestSchema>;
 export const TaskScopeAssociationSchema=z.object({
   ownerId:z.string().min(1),rootTaskId:taskId,rootScopeKey:TaskRootScopeKeySchema,previewToken:hash,
-  associatedAt:z.string().datetime(),memberIds:z.array(taskId).min(1).max(100),
+  associatedAt:z.string().datetime(),memberIds:z.array(taskId).min(1).max(10_000),
   effect:z.literal("records_and_usage_only"),
 }).strict();
 export type TaskScopeAssociation=z.infer<typeof TaskScopeAssociationSchema>;

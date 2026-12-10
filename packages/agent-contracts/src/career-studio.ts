@@ -32,12 +32,20 @@ export type StudioAccess = { session: string; valid(): Promise<boolean> };
 export const StudioLocalRuntimeSchema = z.object({ model: z.string().min(1).max(200), modelDigest: StudioHashSchema }).strict();
 export type StudioLocalRuntime = z.infer<typeof StudioLocalRuntimeSchema>;
 export const StudioAnalysisRequestSchema = z.object({ contextId: StudioIdSchema, idempotencyKey: StudioIdSchema, consent: z.literal(true), runtime: StudioLocalRuntimeSchema }).strict();
+const StudioCommitteeCallBudgetSchema = z.object({ modelCalls: z.number().int().nonnegative(), toolCalls: z.number().int().nonnegative() });
+export const StudioCommitteeBudgetRequirementSchema = z.object({
+  required: StudioCommitteeCallBudgetSchema.extend({ activeMs: z.number().int().nonnegative().optional() }).strict(),
+  remaining: StudioCommitteeCallBudgetSchema.extend({ activeMs: z.number().int().nonnegative() }).strict(),
+}).strict();
+export type StudioCommitteeBudgetRequirement = z.infer<typeof StudioCommitteeBudgetRequirementSchema>;
 export type StudioOperation<T = unknown> = { id: string; contextId: string; kind: string; inputHash: string; status: "running" | "completed" | "partial" | "failed" | "cancelled" | "interrupted";
-  startedAt: string; updatedAt: string; taskStatus?: string; output?: T; errorCode?: string; usage?: { modelCalls?: number; toolCalls?: number; elapsedMs?: number } };
+  startedAt: string; updatedAt: string; taskStatus?: string; output?: T; errorCode?: string; budgetRequirement?: StudioCommitteeBudgetRequirement;
+  usage?: { modelCalls?: number; toolCalls?: number; elapsedMs?: number } };
 export const StudioOperationSchema = z.object({ id: z.string().regex(/^(?:[a-f0-9]{64}|ct_[a-f0-9]{32})$/), contextId: StudioIdSchema, kind: z.string().min(1).max(100), inputHash: StudioHashSchema,
   status: z.enum(["running", "completed", "partial", "failed", "cancelled", "interrupted"]), startedAt: z.string().datetime(), updatedAt: z.string().datetime(),
   taskStatus: z.enum(["ready", "running", "completed", "paused", "interrupted", "failed", "budget_exhausted", "revoked", "awaiting_answer", "awaiting_review"]).optional(),
-  output: z.unknown().optional(), errorCode: z.string().optional(), usage: z.object({ modelCalls: z.number().optional(), toolCalls: z.number().optional(), elapsedMs: z.number().optional() }).strict().optional() }).strict();
+  output: z.unknown().optional(), errorCode: z.string().optional(), budgetRequirement: StudioCommitteeBudgetRequirementSchema.optional(),
+  usage: z.object({ modelCalls: z.number().optional(), toolCalls: z.number().optional(), elapsedMs: z.number().optional() }).strict().optional() }).strict();
 export const StudioSourceSelectionSchema = z.object({ label: z.string().min(1).max(500), kind: z.enum(["user_statement", "design", "documentation"]), text: z.string().min(1).max(24_000) }).strict();
 export const StudioCodeSelectionSchema = z.object({ root: z.string().min(1).max(2000), files: z.array(z.object({ path: z.string().min(1).max(2000), startLine: z.number().int().positive(), endLine: z.number().int().positive() }).strict()).min(1).max(8) }).strict();
 export const StudioCommitteeRequestSchema = StudioAnalysisRequestSchema.extend({ claimIds: z.array(StudioIdSchema).min(1).max(40),

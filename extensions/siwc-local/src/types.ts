@@ -89,6 +89,7 @@ export interface StreamResponseOptions {
   model: string;
   input: string | ResponseInputMessage[];
   instructions?: string;
+  reasoningEffort?: "low" | "medium" | "high" | "xhigh";
   profileId?: string;
   signal?: AbortSignal;
   onDelta?: (delta: string) => void;

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { TaskMemoryReference } from "./task-memory.js";
 import { TrainingCareerContextSchema, TrainingCareerRefSchema } from "./career-training.js";
 import { MockInterviewLanguageSchema, MockInterviewTrackSchema } from "./mock-interview.js";
 
@@ -73,6 +74,7 @@ export const TrainingStart = z
     evidence: z.string().trim().max(800).default(""),
     careerTarget: TrainingCareerRefSchema.optional(),
     interviewRef,
+    memoryReference: TaskMemoryReference.optional(),
     mockInterviewRef: TrainingMockInterviewRefSchema.optional(),
     followFrom: TrainingFollowRef.optional(),
     transferFrom: TrainingTransferRef.optional(),
@@ -96,6 +98,7 @@ export const TrainingPlan = z
     evidence: z.string().trim().max(800),
     career: TrainingCareerContextSchema.optional(),
     interviewRef,
+    memoryReference: TaskMemoryReference.optional(),
     mockInterviewSource: TrainingMockInterviewSourceSchema.optional(),
     followFrom: TrainingFollowSource.optional(),
     transferFrom: TrainingTransferSource.optional(),
@@ -349,6 +352,7 @@ export const TrainingView = z
     goal: prose(600),
     career: TrainingCareerContextSchema.optional(),
     interviewRef,
+    memoryReference: TaskMemoryReference.optional(),
     mockInterviewSource: TrainingMockInterviewSourceSchema.optional(),
     followFrom: TrainingFollowSource.optional(),
     transferFrom: TrainingTransferSource.optional(),

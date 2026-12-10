@@ -88,7 +88,7 @@ export type BoundResumeRefactorModuleItem = ResumeRefactorModuleItem & {
 };
 
 export interface AgentActionCard {
-  type: "company_card" | "resume_proposal" | "job_match" | "interview_defense" | "badge_3d" | "clarification_bundle" | "next_steps" | "strategy_briefing" | "resume_refactor_plan";
+  type: "company_card" | "resume_proposal" | "job_match" | "interview_defense" | "badge_3d" | "clarification_bundle" | "next_steps" | "strategy_briefing" | "resume_refactor_plan" | "resume_share_request" | "visual_artifact";
   companyName?: string;
   ownership?: string;
   claimOwnership?: FactOwnershipLevel;
