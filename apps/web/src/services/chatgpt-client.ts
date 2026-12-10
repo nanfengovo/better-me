@@ -16,6 +16,7 @@ export type ChatGptSignInOptions = {
   newProfile?: boolean;
   reconsent?: boolean;
   label?: string;
+  openInSystemBrowser?: boolean;
 };
 
 export class ChatGptClientError extends Error {
@@ -183,8 +184,13 @@ export function createChatGptClient(options: { baseUrl?: string; fetch?: typeof 
             ...(input?.newProfile ? { newProfile: true } : {}),
             ...(input?.reconsent ? { reconsent: true } : {}),
             ...(input?.label ? { label: input.label } : {}),
+            ...(input?.openInSystemBrowser ? { openInSystemBrowser: true } : {}),
           };
-      return request("/sign-in", z.object({ attemptId: z.string(), authorizationUrl: z.string().url() }), body, signal);
+      return request("/sign-in", z.object({
+        attemptId: z.string(),
+        authorizationUrl: z.string().url(),
+        openedInSystemBrowser: z.boolean().optional(),
+      }), body, signal);
     },
     cancelSignIn: (attemptId: string, signal?: AbortSignal) => request("/cancel-sign-in", ChatGptStateSchema, { attemptId }, signal),
     selectProfile: (profileId: string, signal?: AbortSignal) => request("/select-profile", ChatGptStateSchema, { profileId }, signal),

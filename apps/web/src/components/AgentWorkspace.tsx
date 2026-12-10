@@ -30,8 +30,11 @@ import {
   advisorJobDraft,
   advisorJobKey,
   advisorMatchKey,
+  archiveAndStartNewThread,
   emptyAdvisorMatch,
   initialAdvisorRecovery,
+  removeArchivedThread,
+  selectArchivedThread,
   switchAdvisorConversation,
   switchAdvisorJob,
 } from "../lib/advisor-recovery";
@@ -244,10 +247,18 @@ function AgentWorkspaceSession({
   });
   setMatchErrorProxyRef.current = matching.setErrorNotice;
 
+  const scopedThreads = useMemo(
+    () => (recovery.value.threads ?? []).filter((th) => th.scopeTag === jobKey),
+    [recovery.value.threads, jobKey],
+  );
+  const startNewThreadProxyRef = useRef<() => void>(() => {});
+
   const imageCapability = getModelImageCapability(llmConfig);
   const chat = useAdvisorChatSession({
     workspaceKey,
     agentWorkspaceKey: agent?.workspaceKey,
+    activeThreadId: recovery.value.activeThreadId,
+    onStartNewThread: () => startNewThreadProxyRef.current(),
     jobKey,
     currentJob,
     llmConfig,
@@ -281,8 +292,92 @@ function AgentWorkspaceSession({
     nativeAccountsClient,
     t,
   });
-  const { handleSendMessage, leaveJobConversation } = chat;
+  const { handleSendMessage, leaveJobConversation, setChatNotice } = chat;
   leaveJobConversationRef.current = leaveJobConversation;
+  const handleStartNewThread = (resumeSharing?: boolean) => {
+    if (chat.chatLoading) return;
+    const scopeTag = liveContext.current.jobKey;
+    leaveJobConversation();
+    saveAdvisor((state) => ({
+      ...state,
+      ...archiveAndStartNewThread({
+        currentThreadId: state.activeThreadId,
+        scopeTag,
+        messages: state.messages,
+        inputMessage: state.inputMessage,
+        pendingReferences: state.pendingReferences,
+        pendingAttachments: state.pendingAttachments,
+        threads: state.threads ?? [],
+        preserveDraft: true,
+        continueLastUserText: resumeSharing === true,
+        fallbackTitle: t("顾问对话", "Advisor chat"),
+      }),
+      pendingChatId: undefined,
+    }));
+    if (resumeSharing !== undefined) chat.setShareResumeForEditing(resumeSharing);
+    setChatNotice(
+      resumeSharing === true ? t(
+        "已为本次简历授权开启新对话。请核对输入框里的请求后发送。",
+        "Resume access is ready in a fresh chat. Review the request in the composer and send it.",
+      ) : resumeSharing === false ? t(
+        "已撤销简历授权并开启干净新对话（含简历记录的原会话已保留在上方「会话」列表）。",
+        "Resume access revoked in a fresh chat (the earlier resume-shared thread is archived in Threads).",
+      ) : t(
+        "已开启新对话（原会话已保留在上方「会话」列表，当前草稿保留，模型上下文干净且拥有独立会话护栏）。",
+        "Started a new chat (previous thread archived in Threads; clean context & fresh session guard, draft kept).",
+      ),
+    );
+    queueMicrotask(() => chatComposerRef.current?.focus());
+  };
+  startNewThreadProxyRef.current = () => handleStartNewThread();
+  const handleToggleResumeSharing = () => {
+    if (chat.chatLoading) return;
+    const next = !chat.shareResumeForEditing;
+    if (next) {
+      chat.setShareResumeForEditing(true);
+      if (messages.length) {
+        setChatNotice(
+          t(
+            "已在本对话授权读取脱敏简历字段，可直接继续提问，无需重开对话。",
+            "Redacted resume fields are now shared in this conversation. Continue right here.",
+          ),
+        );
+      }
+      return;
+    }
+    if (messages.length) handleStartNewThread(false);
+    else chat.setShareResumeForEditing(false);
+  };
+
+  const handleSelectThread = (threadId: string) => {
+    if (chat.chatLoading) return;
+    const scopeTag = liveContext.current.jobKey;
+    leaveJobConversation();
+    saveAdvisor((state) => {
+      const next = selectArchivedThread({
+        targetThreadId: threadId,
+        currentThreadId: state.activeThreadId,
+        scopeTag,
+        messages: state.messages,
+        inputMessage: state.inputMessage,
+        pendingReferences: state.pendingReferences,
+        pendingAttachments: state.pendingAttachments,
+        threads: state.threads ?? [],
+        fallbackTitle: t("顾问对话", "Advisor chat"),
+      });
+      return next ? { ...state, ...next, pendingChatId: undefined } : state;
+    });
+    setChatNotice("");
+    queueMicrotask(() => chatComposerRef.current?.focus());
+  };
+
+  const handleDeleteThread = (threadId: string) => {
+    const scopeTag = liveContext.current.jobKey;
+    saveAdvisor((state) => ({
+      ...state,
+      threads: removeArchivedThread(state.threads ?? [], threadId, scopeTag),
+    }));
+  };
 
   const autoSpeech = useSessionAutoSpeech(messages, speech, active && !nav.showCareerCoach && nav.taskView !== "handoff" && !nav.showCareerTask, `${workspaceKey}:${jobKey}`);
   const onReferenceConsumedRef = useRef(onReferenceConsumed);
@@ -534,13 +629,13 @@ function AgentWorkspaceSession({
                   structuredJd={matching.structuredJd} proposals={matching.proposals} displayResponsibilities={matching.displayResponsibilities}
                   displayQualifications={matching.displayQualifications} isJobSpecFolded={isJobSpecFolded} onToggleFold={() => setIsJobSpecFolded(!isJobSpecFolded)}
                   copiedId={chat.copiedId} onCopy={chat.handleCopy} autoSpeechEnabled={autoSpeech.enabled} onToggleAutoSpeech={autoSpeech.toggle}
-                  resumeEditContext={resumeEditContext} shareResumeForEditing={chat.shareResumeForEditing} onToggleShareResume={() => chat.setShareResumeForEditing((v) => !v)}
+                  resumeEditContext={resumeEditContext} shareResumeForEditing={chat.shareResumeForEditing} onToggleShareResume={handleToggleResumeSharing}
                   onOpenJobSetupFromGlobal={() => { setGlobalAdvisorMode(false); if (recovery.value.messages.length > 0 || recovery.value.pendingReferences.length > 0) setIsEditingJob(true); }}
                   onOpenJobEdit={() => { setIsEditingJob(true); showLeftPage("jd"); }} onSaveOpportunity={onSaveOpportunity} onShowLeftPage={showLeftPage}
                   messagesCount={messages.length} visibleMessages={chat.visibleMessages} hiddenMessageCount={chat.hiddenMessageCount}
                   onShowMoreMessages={chat.showMoreMessages} lastAssistantMessageId={chat.lastAssistantMessageId} chatLoading={chat.chatLoading}
                   postRunSummaries={chat.postRunSummaries} speech={speech} resumeProposalStates={chat.resumeProposalStates}
-                  submittedClarifications={chat.submittedClarifications} chatRowCallbacksRef={chat.chatRowCallbacksRef} liveExecutionState={chat.liveExecutionState}
+                  submittedClarifications={chat.submittedClarifications} resumeShareRequestStates={chat.resumeShareRequestStates} chatRowCallbacksRef={chat.chatRowCallbacksRef} liveExecutionState={chat.liveExecutionState}
                   taskRuntimeLabel={taskRuntime.label} activeEffort={activeEffort} chatNotice={chat.chatNotice} pendingChatId={recovery.value.pendingChatId}
                   chatEndRef={chatEndRef} onOpenJobSearch={onOpenJobSearch}
                   onInsertGuidePrompt={(text) => { setInputMessage((cur) => (cur.trim() ? `${cur.trim()}\n\n${text}` : text)); chatComposerRef.current?.focus(); }}
@@ -552,6 +647,11 @@ function AgentWorkspaceSession({
                   attachmentError={chat.attachmentError} imageCapability={imageCapability} readingChatImages={chat.readingChatImages}
                   llmConfig={llmConfig} chatGptClient={chatGptClient} acpClient={acpClient} nativeAccountsClient={nativeAccountsClient}
                   onOpenConfig={onOpenConfig} onStopChat={chat.handleStopChat}
+                  activeThreadId={recovery.value.activeThreadId}
+                  threads={scopedThreads}
+                  onStartNewThread={() => handleStartNewThread()}
+                  onSelectThread={handleSelectThread}
+                  onDeleteThread={handleDeleteThread}
                 />
               )}
             </div>

@@ -139,7 +139,7 @@ export function AgentCompanionReply({
   onProgress: () => void;
 }) {
   const reducedMotion = usePrefersReducedMotion();
-  const preview = useMemo(() => toTypewriterPreview(content), [content]);
+  const preview = useMemo(() => animate && !reducedMotion ? toTypewriterPreview(content) : "", [animate, content, reducedMotion]);
   const [visibleText, setVisibleText] = useState(() => (animate && !reducedMotion ? "" : preview));
 
   useEffect(() => {
@@ -157,7 +157,7 @@ export function AgentCompanionReply({
 
     const steps = Math.min(120, characters.length);
     const chunkSize = Math.max(1, Math.ceil(characters.length / steps));
-    const delay = Math.max(12, Math.min(24, 1_800 / steps));
+    const delay = Math.max(10, Math.min(18, 420 / steps));
     let position = 0;
     let timer = 0;
     const revealNext = () => {

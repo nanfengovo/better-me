@@ -92,14 +92,31 @@ html[data-theme="dark"] .agent-continue-reply { color: var(--ui-warning); backgr
   html[data-theme="dark"] .agent-continue-reply:hover:not(:disabled) { background: color-mix(in srgb, var(--ui-warning) 20%, var(--ui-warning-soft)); border-color: color-mix(in srgb, var(--ui-warning) 56%, var(--ui-warning-border)); }
 }
 .agent-reply-meta.is-compact {
-  margin-bottom: 8px;
-  padding-bottom: 7px;
-  border-bottom: 1px solid color-mix(in srgb, var(--ui-border) 55%, transparent);
-  gap: 4px;
+  margin-bottom: 7px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid color-mix(in srgb, var(--ui-border) 50%, transparent);
+  gap: 3px 5px;
 }
-.agent-reply-meta.is-compact .agent-reply-badge { min-height: 19px; padding: 1.5px 6.5px; font-size: 9.5px; }
+.agent-reply-meta.is-compact .agent-reply-badge {
+  min-height: 18px;
+  padding: 1px 6px;
+  font-size: 9.5px;
+  box-shadow: none;
+}
 .agent-reply-meta.is-compact .agent-reply-badge svg { width: 10px; height: 10px; }
-.agent-reply-meta.is-compact .agent-reply-model { max-width: 165px; }
+.agent-reply-meta.is-compact .agent-reply-model { max-width: 158px; }
+.agent-reply-meta.is-compact .agent-reply-duration,
+.agent-reply-meta.is-compact .agent-reply-source {
+  border-color: transparent;
+  background: transparent;
+  padding: 0 2px;
+  color: var(--ui-text-muted);
+  font-weight: 500;
+}
+.agent-reply-meta.is-compact .agent-reply-observed {
+  margin-left: auto;
+  font-size: 9px;
+}
 
 @media (max-width: 480px) {
   .agent-reply-meta { align-items: flex-start; }

@@ -9,6 +9,7 @@ import {
   type AntigravityLoginResult,
 } from "@better-me/agent-contracts";
 import { readRuntimeConnection } from "../lib/runtime-connection";
+import { recordPetTaskEffort } from "../lib/pet-task-activity";
 import {
   agentOrigin,
   captureIdentity,
@@ -45,6 +46,8 @@ export interface AntigravityAcpClient {
     signal?: AbortSignal,
     options?: AntigravityLoginOptions,
   ): Promise<AntigravityLoginResult>;
+  loginStatus?(signal?: AbortSignal, profileId?: string): Promise<AntigravityLoginResult>;
+  cancelLogin?(signal?: AbortSignal): Promise<AntigravityLoginResult>;
   createProfile?(label: string, signal?: AbortSignal): Promise<AntigravityAcpState>;
   selectProfile?(profileId: string, signal?: AbortSignal): Promise<AntigravityAcpState>;
   deleteProfile?(profileId: string, signal?: AbortSignal): Promise<AntigravityAcpState>;
@@ -267,6 +270,13 @@ export function createAntigravityAcpClient(
         signal,
       });
     },
+    loginStatus: (signal?: AbortSignal, profileId?: string) => {
+      const trimmed = profileId?.trim() || "";
+      const route = trimmed ? `/login/status?profileId=${encodeURIComponent(trimmed)}` : "/login/status";
+      return request(route, AntigravityLoginResultSchema, { method: "GET", signal });
+    },
+    cancelLogin: (signal?: AbortSignal) =>
+      request("/login/cancel", AntigravityLoginResultSchema, { method: "POST", body: {}, signal }),
   };
 }
 
@@ -337,6 +347,10 @@ export async function streamTaskExecutionEvents(
   if (!response.ok || !response.body) return;
 
   const reader = response.body.getReader();
+  const observe = (event: AgentExecutionEvent) => {
+    if (event.type === "effort_applied") recordPetTaskEffort(taskId, event);
+    onEvent(event);
+  };
   const decoder = new TextDecoder();
   let buffer = "";
   try {
@@ -349,14 +363,14 @@ export async function streamTaskExecutionEvents(
       buffer = frames.pop() ?? "";
       for (const frame of frames) {
         assertIdentity();
-        emitExecutionSseFrame(frame, onEvent);
+        emitExecutionSseFrame(frame, observe);
         assertIdentity();
       }
     }
     buffer += decoder.decode();
     assertIdentity();
     if (buffer.trim()) {
-      emitExecutionSseFrame(buffer, onEvent);
+      emitExecutionSseFrame(buffer, observe);
     }
   } catch {
     // Aborted, identity-switched, or closed SSE stream ends cleanly.

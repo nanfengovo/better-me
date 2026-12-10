@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { ChevronUp, LogIn, Settings2, Shield } from "lucide-react";
+import { ExternalLink, ChevronUp, LogIn, Settings2, Shield, X } from "lucide-react";
+import { safeHref } from "../../lib/safe-href";
 import {
   ANTIGRAVITY_PERMISSION_MODES,
   type AntigravityAcpState,
@@ -29,6 +30,9 @@ export interface ModelPickerFooterBarProps {
   activeAcpProfile: AntigravityProfile;
   acpState?: AntigravityAcpState;
   acpLoginHint: string;
+  acpLoginPending?: boolean;
+  acpLoginUrl?: string;
+  onCancelAntigravityLogin?: () => Promise<void>;
   isAntigravityOrFavTab: boolean;
   permissionMode: AntigravityPermissionMode;
   isZh: boolean;
@@ -51,6 +55,9 @@ export function ModelPickerFooterBar({
   activeAcpProfile,
   acpState,
   acpLoginHint,
+  acpLoginPending,
+  acpLoginUrl,
+  onCancelAntigravityLogin,
   isAntigravityOrFavTab,
   permissionMode,
   isZh,
@@ -161,13 +168,35 @@ export function ModelPickerFooterBar({
           <div className="bm-picker-auth-actions">
             <button
               type="button"
-              disabled={busy}
+              disabled={busy || acpLoginPending}
               className="bm-picker-login-btn"
               onClick={() => void onLoginAntigravity(activeAcpProfile.id === "default" ? undefined : activeAcpProfile.id)}
             >
               <LogIn size={12} />
-              <span>{t("Google 账号登录", "Sign in with Google")}</span>
+              <span>{acpLoginPending ? t("等待 Google 登录…", "Waiting for Google…") : t("Google 账号登录", "Sign in with Google")}</span>
             </button>
+            {acpLoginPending && safeHref(acpLoginUrl) && (
+              <a
+                href={safeHref(acpLoginUrl)}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="bm-picker-login-btn"
+              >
+                <ExternalLink size={11} aria-hidden="true" />
+                <span>{t("重新打开", "Reopen")}</span>
+              </a>
+            )}
+            {acpLoginPending && onCancelAntigravityLogin && (
+              <button
+                type="button"
+                disabled={busy}
+                className="bm-picker-login-btn"
+                onClick={() => void onCancelAntigravityLogin()}
+              >
+                <X size={11} aria-hidden="true" />
+                <span>{t("取消", "Cancel")}</span>
+              </button>
+            )}
             {acpLoginHint && (
               <span className="bm-picker-login-hint" role="status" title={acpLoginHint}>
                 {acpLoginHint}

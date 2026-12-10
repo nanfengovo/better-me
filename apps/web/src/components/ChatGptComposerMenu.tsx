@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import { ChevronUp, Cpu, Loader2, Terminal } from "lucide-react";
 import type { LlmConfig } from "@better-me/core";
@@ -25,7 +25,6 @@ import {
   type PickerProviderTab,
 } from "./composer/ModelPickerPopover";
 import { ChatGptPillMark } from "./composer/ProviderBrandMarks";
-import { ChatGptDirectPane } from "./composer/ChatGptDirectPane";
 import { QuotaAccountSwitchBar, type QuotaAccountSwitchBarProps } from "./composer/QuotaAccountSwitchBar";
 import { effortDisplayLabel } from "./composer/ThinkingDepthSlider";
 import {
@@ -37,6 +36,7 @@ import {
   parseChatGptProfileIdentity,
   type ComposerPlacement,
 } from "./composer/composerPlacementAndHelpers";
+import { supportedChatGptDirectEfforts } from "./composer/modelPickerTypesAndHelpers";
 import { useComposerRuntimeControllers } from "./composer/useComposerRuntimeControllers";
 import "./siwc-theme.css";
 import "./chatgpt-composer-menu.css";
@@ -80,7 +80,6 @@ export function ChatGptComposerMenu({
   const [userChosenTab, setUserChosenTab] = useState<PickerProviderTab | null>(null);
   const [userChosenSubMode, setUserChosenSubMode] = useState<ChatGptSubMode | null>(null);
   const [placement, setPlacement] = useState<ComposerPlacement>();
-  const [showInfo, setShowInfo] = useState(false);
   const [limitDialogOpen, setLimitDialogOpen] = useState(false);
 
   const ctrl = useComposerRuntimeControllers({
@@ -129,6 +128,14 @@ export function ChatGptComposerMenu({
 
   const activeTab: PickerProviderTab = userChosenTab ?? defaultTab;
   const activeChatGptSubMode: ChatGptSubMode = userChosenSubMode ?? defaultSubMode;
+  const showLocalCatalog = open && (activeTab === "api" || activeTab === "favorites");
+  const { refreshLocalFreeModels, cancelPendingLocalModels } = ctrl;
+  useEffect(() => {
+    if (!showLocalCatalog) return;
+    void refreshLocalFreeModels();
+    return cancelPendingLocalModels;
+  }, [showLocalCatalog, refreshLocalFreeModels, cancelPendingLocalModels]);
+
   const preferredPopoverWidth = hasRightThinkingColumn(activeTab, activeChatGptSubMode)
     ? 672
     : (compact ? 396 : 428);
@@ -182,14 +189,12 @@ export function ChatGptComposerMenu({
     const onPointerDown = (event: PointerEvent) => {
       if (rootRef.current && !rootRef.current.contains(event.target as Node) && !popoverRef.current?.contains(event.target as Node)) {
         setOpen(false);
-        setShowInfo(false);
       }
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.stopPropagation();
         setOpen(false);
-        setShowInfo(false);
         triggerRef.current?.focus();
       }
     };
@@ -227,7 +232,8 @@ export function ChatGptComposerMenu({
   const nativeDisplay = useMemo(() => {
     if (!ctrl.isNativeSelected || !ctrl.resolvedNativeSelection?.providerId) return null;
     const pid = ctrl.resolvedNativeSelection.providerId;
-    const catalog = NATIVE_CLI_MODEL_CATALOGS[pid] ?? [];
+    const liveModels = ctrl.nativeProviders.find(p => p.providerId === pid)?.models;
+    const catalog = liveModels && liveModels.length > 0 ? liveModels : (NATIVE_CLI_MODEL_CATALOGS[pid] ?? []);
     const desc = catalog.find(item => item.id === ctrl.selection.model);
     const modelTitle = desc
       ? (compact ? desc.shortName : desc.name)
@@ -239,7 +245,7 @@ export function ChatGptComposerMenu({
       effort: eff,
       label: eff ? `${modelTitle} ${effortDisplayLabel(eff)}` : modelTitle,
     };
-  }, [compact, ctrl.isNativeSelected, ctrl.resolvedNativeSelection?.providerId, ctrl.selection.effort, ctrl.selection.model]);
+  }, [compact, ctrl.isNativeSelected, ctrl.nativeProviders, ctrl.resolvedNativeSelection?.providerId, ctrl.selection.effort, ctrl.selection.model]);
 
   const selectedModelDisplay = ctrl.models.find(item => item.slug === ctrl.selection.model)?.displayName ?? ctrl.selection.model;
   const triggerLabel = ctrl.isRoutingManaged
@@ -252,7 +258,8 @@ export function ChatGptComposerMenu({
           ? compactModelLabel(selectedModelDisplay || (ctrl.waiting ? t("连接中…", "Connecting…") : t("选择 ChatGPT 模型", "Select model")), compact ? 20 : 28)
           : compactModelLabel(llmConfig.model || t("模型", "Model"), compact ? 20 : 28);
 
-  const savedProfiles = ctrl.state?.profiles.filter(item => !item.pending) ?? [];
+  const profiles = ctrl.state?.profiles;
+  const savedProfiles = useMemo(() => profiles?.filter(item => !item.pending) ?? [], [profiles]);
   const hasAttention = ctrl.isChatGptSelected && (!ctrl.connectedWithSharing || ctrl.isLimitIssue || !ctrl.selection.model);
 
   const activeAccountChip = useMemo((): { label: string; fullLabel: string; limited: boolean; ready: boolean } | null => {
@@ -346,41 +353,39 @@ export function ChatGptComposerMenu({
     };
   }, [ctrl.activeProfile, ctrl.connectedWithSharing, ctrl.isChatGptSelected, ctrl.isLimitIssue, t]);
 
-  const chatGptPaneContent = (
-    <ChatGptDirectPane
-      locale={locale}
-      isDark={isDark}
-      t={t}
-      hasAgent={Boolean(ctrl.agent)}
-      selection={ctrl.selection}
-      isChatGptSelected={ctrl.isChatGptSelected}
-      state={ctrl.state}
-      savedProfiles={savedProfiles}
-      activeProfile={ctrl.activeProfile}
-      connectedWithSharing={Boolean(ctrl.connectedWithSharing)}
-      isLimitIssue={Boolean(ctrl.isLimitIssue)}
-      waiting={ctrl.waiting}
-      busy={ctrl.busy}
-      operation={ctrl.operation}
-      loadingModels={ctrl.loadingModels}
-      models={ctrl.models}
-      modelError={ctrl.modelError}
-      error={ctrl.error}
-      authorizationUrl={ctrl.authorizationUrl}
-      showInfo={showInfo}
-      onToggleInfo={() => setShowInfo(v => !v)}
-      onRefreshModels={() => void ctrl.runAction("refresh", async () => { await ctrl.refreshState(); ctrl.setRefreshTick(c => c + 1); })}
-      onStartSignIn={ctrl.startSignIn}
-      onSelectProfile={ctrl.handleSelectProfile}
-      onRemoveProfile={ctrl.handleRemoveProfile}
-      onSelectChatGptModel={ctrl.handleSelectChatGptModel}
-      onToggleChatGptPlan={ctrl.handleToggleChatGptPlan}
-      onManageUsage={handleManageUsage}
-      onOpenLimitDialog={() => setLimitDialogOpen(true)}
-      onRetryLimit={ctrl.handleRetryLimit}
-      onCancelSignIn={ctrl.handleCancelSignIn}
-    />
-  );
+  const chatGptDirect = useMemo(() => ({
+    isChatGptSelected: ctrl.isChatGptSelected,
+    chatGptState: ctrl.state,
+    savedProfiles,
+    activeProfile: ctrl.activeProfile,
+    connectedWithSharing: Boolean(ctrl.connectedWithSharing),
+    isLimitIssue: Boolean(ctrl.isLimitIssue),
+    waiting: ctrl.waiting,
+    operation: ctrl.operation,
+    loadingModels: ctrl.loadingModels,
+    models: ctrl.models,
+    modelError: ctrl.modelError,
+    error: ctrl.error,
+    authorizationUrl: ctrl.authorizationUrl,
+    selectedProfileId: ctrl.selection.profileId,
+    selectedModelSlug: ctrl.selection.model,
+    selectedEffort: ctrl.isChatGptSelected && ctrl.selection.effort ? ctrl.selection.effort : ctrl.stagedChatGptEffort,
+    onRefreshModels: () => void ctrl.runAction("refresh", async () => { await ctrl.refreshState(); ctrl.setRefreshTick(c => c + 1); }),
+    onStartSignIn: ctrl.startSignIn,
+    onSelectProfile: ctrl.handleSelectProfile,
+    onRemoveProfile: ctrl.handleRemoveProfile,
+    onSelectChatGptModel: ctrl.handleSelectChatGptModel,
+    onChangeEffort: ctrl.handleChangeChatGptEffort,
+    onToggleChatGptPlan: ctrl.handleToggleChatGptPlan,
+    onManageUsage: () => void openChatGptExternalUrl(ctrl.state?.usageUrl ?? "https://chatgpt.com/settings/usage"),
+    onOpenLimitDialog: () => setLimitDialogOpen(true),
+    onRetryLimit: ctrl.handleRetryLimit,
+    onCancelSignIn: ctrl.handleCancelSignIn,
+    onReopenSignIn: ctrl.handleReopenSignIn,
+  }), [
+    ctrl,
+    savedProfiles,
+  ]);
 
   return (
     <div className={`chatgpt-composer-menu ${compact ? "is-compact" : ""} ${open ? "is-open" : ""}`} ref={rootRef}>
@@ -436,6 +441,11 @@ export function ChatGptComposerMenu({
             {` ${effortDisplayLabel(nativeDisplay.effort)}`}
           </span>
         )}
+        {ctrl.isChatGptSelected && chatGptDirect.selectedEffort && supportedChatGptDirectEfforts(ctrl.selection.model).length > 0 && (
+          <span className="bm-trigger-effort-text" data-effort={chatGptDirect.selectedEffort}>
+            {` ${effortDisplayLabel(chatGptDirect.selectedEffort)}`}
+          </span>
+        )}
         {activeAccountChip && (
           <span
             className={`bm-trigger-account-chip ${activeAccountChip.limited ? "is-limited" : activeAccountChip.ready ? "is-ready" : "is-unready"}`}
@@ -454,9 +464,10 @@ export function ChatGptComposerMenu({
           menuId={menuId}
           align={align}
           side={placement.side}
-          style={{ left: placement.left, width: placement.width, maxHeight: placement.maxHeight, top: placement.top, bottom: placement.bottom }}
+          style={{ left: placement.left, width: placement.width, maxHeight: placement.maxHeight, top: placement.top, bottom: placement.bottom, "--bm-picker-avail-h": `${placement.maxHeight}px` } as CSSProperties}
           popoverRef={popoverRef}
           locale={locale}
+          isDark={isDark}
           t={t}
           busy={ctrl.busy}
           llmConfig={llmConfig}
@@ -467,11 +478,14 @@ export function ChatGptComposerMenu({
           acpState={ctrl.acpState}
           acpLoading={ctrl.acpLoading}
           acpLoginHint={ctrl.acpLoginHint}
+          acpLoginPending={ctrl.acpLoginPending}
+          acpLoginUrl={ctrl.acpLoginUrl}
+          onCancelAntigravityLogin={ctrl.handleCancelAntigravityLogin}
           selectedSelectionKind={ctrl.selection.kind}
           selectedAntigravityProfileId={ctrl.isAntigravitySelected ? ctrl.selection.profileId : ctrl.stagedAcpProfileId}
           selectedAntigravityModelId={ctrl.isAntigravitySelected ? ctrl.selection.model : ctrl.stagedModelId}
           selectedEffort={ctrl.isAntigravitySelected && ctrl.selection.effort ? ctrl.selection.effort : ctrl.stagedEffort}
-          permissionMode={ctrl.isAntigravitySelected && ctrl.selection.permissionMode ? ctrl.selection.permissionMode : ctrl.stagedPermissionMode}
+          permissionMode={ctrl.permissionMode}
           onSelectAntigravityProfile={ctrl.handleSelectAntigravityProfile}
           onCreateAntigravityProfile={ctrl.handleCreateAntigravityProfile}
           onDeleteAntigravityProfile={ctrl.handleDeleteAntigravityProfile}
@@ -499,6 +513,11 @@ export function ChatGptComposerMenu({
           onCancelNativeLogin={ctrl.handleCancelNativeLogin}
           onAuthorizeNativeApiKey={ctrl.handleAuthorizeNativeApiKey}
           onOpenExternalUrl={url => void openTrustedNativeAuthUrl(url)}
+          localFreeModels={ctrl.localFreeModels}
+          localFreeLoading={ctrl.localFreeLoading}
+          onRefreshLocalFreeModels={() => void refreshLocalFreeModels(true)}
+          onEnsureLocalFreeModels={refreshLocalFreeModels}
+          onSelectLocalFreeModel={item => ctrl.handleSelectLocalFreeModel(item, llmConfig)}
           isRoutingManaged={ctrl.isRoutingManaged}
           routingPolicy={ctrl.routing?.policy}
           onSelectConfiguredApi={() => { ctrl.switchToLegacyMode("current"); setOpen(false); }}
@@ -514,11 +533,14 @@ export function ChatGptComposerMenu({
           }}
           onOpenSettings={handleOpenSettings}
           onClosePopover={() => setOpen(false)}
+          selectionError={ctrl.selectionError}
+          agentStorageBlocked={ctrl.agentStorageBlocked}
+          onReloadAgentAndRetrySelection={ctrl.handleReloadAndRetrySelection}
           chatGptConnected={Boolean(ctrl.connectedWithSharing)}
           chatGptLimitReached={Boolean(ctrl.isLimitIssue)}
           chatGptProfilesCount={savedProfiles.length}
           chatGptFooterSummary={chatGptFooterSummary}
-          chatGptPaneContent={chatGptPaneContent}
+          chatGptDirect={chatGptDirect}
         />,
         document.body,
       )}

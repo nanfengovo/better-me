@@ -5,6 +5,7 @@ import {sendAgentChat} from "../src/services/agent-client";
 import {createFreeChatTaskClient,FreeChatTaskError} from "../src/services/free-chat-task-client";
 import {activatePrincipal,IdentityBoundaryError} from "../src/lib/identity";
 import {chatHost,chatOwner} from "./fixtures/free-chat-host";
+import { recordProviderObservation } from "../../agent-host/src/tasks/provider-observation.js";
 const config={provider:"ollama" as const,model:"synthetic",baseUrl:"http://127.0.0.1:1/v1",apiKey:"SYNTHETIC-NEVER-A-REAL-KEY",temperature:0};
 const user={id:"u1",role:"user" as const,content:"只参与测试，不负责上线。"};
 const answer=(content="请保留实际职责，缺少结果时先问。")=>JSON.stringify({kind:"reply",content});
@@ -20,6 +21,24 @@ test("real shared send interface uses only tasks, retains full prose and continu
   assert.equal(host.requests.filter(r=>r.path==="/api/v1/agent/tasks"&&r.body).length,1);
   assert.ok(host.requests.every(r=>r.path.startsWith("/api/v1/agent/tasks")));
   assert.ok(!JSON.stringify(await host.task()).includes(config.apiKey));
+});
+test("reply metadata uses the Host-observed effort and does not echo an unsupported picker choice", async t => {
+  let observed = false;
+  const host = await chatHost(t, async () => {
+    const output = { text: answer() };
+    if (observed) recordProviderObservation(output, { wallMs: 20, effort: "high" });
+    return output;
+  });
+  const runtime = { kind: "native" as const, runtimeId: "codex", model: "o3", effort: "xhigh" as const };
+  const first = await sendAgentChat({ messages: [user], llmConfig: config, runtime });
+  assert.equal(first.meta?.effort, undefined);
+  assert.equal((await host.task()).reply?.meta?.effort, undefined);
+  observed = true;
+  const second = await sendAgentChat({
+    messages: [user, first, { ...user, id: "u2", content: "继续。" }], llmConfig: config, runtime,
+  });
+  assert.equal(second.meta?.effort, "high");
+  assert.equal((await host.task()).reply?.meta?.effort, "high");
 });
 test("reconnecting the same input reads its existing result; budget exhaustion never opens a new task",async t=>{
   let calls=0;const host=await chatHost(t,async()=>{calls++;return answer();});
@@ -49,6 +68,29 @@ test("scope, endpoint and history changes are explicit conflicts, not budget-res
   await assert.rejects(sendAgentChat({messages,llmConfig:{...config,baseUrl:"http://127.0.0.1:2/v1"},context}),e=>e instanceof FreeChatTaskError&&e.code==="runtime_binding_changed");
   await assert.rejects(sendAgentChat({messages:[{...user,content:"偷偷改早期原文"},first,{...user,id:"u2"}],llmConfig:config,context}),e=>e instanceof FreeChatTaskError&&e.code==="conversation_history_changed");
   assert.equal(calls,1);assert.equal((await host.kernel.listTasks()).length,1);
+});
+test("allowContextUpdate=true updates shared context in-place on the same conversation task",async t=>{
+  let calls=0;const seenContexts:unknown[]=[];
+  const host=await chatHost(t,async prompt=>{
+    calls++;
+    const state=JSON.parse(prompt.split("\n\n").at(-1)!);
+    seenContexts.push(state.conversation.context);
+    return answer(`turn-${calls}`);
+  });
+  const first=await sendAgentChat({messages:[user],llmConfig:config});
+  assert.equal(seenContexts[0],undefined);
+  const upgradedContext={resumeSummary:{headline:"全栈工程师",skills:["React","Node.js"]}};
+  const second=await sendAgentChat({
+    messages:[user,first,{...user,id:"u2",content:"我已授权共享简历，请继续"}],
+    llmConfig:config,
+    context:upgradedContext,
+    allowContextUpdate:true,
+  });
+  assert.equal(second.content,"turn-2");
+  assert.equal(calls,2);
+  assert.equal((await host.kernel.listTasks()).length,1);
+  assert.deepEqual(seenContexts[1],upgradedContext);
+  assert.equal((await host.task()).conversation.messages.length,4);
 });
 test("observer cancellation does not cancel execution; explicit pause fences late output",async t=>{
   const entered=Promise.withResolvers<void>(),finish=Promise.withResolvers<string>(),controller=new AbortController();

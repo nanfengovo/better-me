@@ -9,12 +9,17 @@ import type { AntigravityAcpClient } from "../../services/acp-client";
 import type { NativeAccountsClient } from "../../services/native-accounts-client";
 import { isQuotaOrRateLimitError } from "../../lib/quota-fallback";
 import { AgentMarkdownRenderer } from "../AgentMarkdownRenderer";
+import { legacyAgentCardKind, recoverLegacyClarificationCard, sanitizeDuplicateCardJsonContent } from "../../lib/legacy-agent-card";
+import { LegacyAgentCardOutput } from "./LegacyAgentCardOutput";
 import { AgentSpeechControl, type useAgentSpeech } from "../AgentSpeechControl";
 import { QuotaAccountSwitchBar } from "../ChatGptComposerMenu";
+import { AntigravityQuickLoginBar } from "../composer/AntigravityQuickLoginBar";
+import { WorkspaceBudgetQuickExpandBar } from "../composer/WorkspaceBudgetQuickExpandBar";
 import { AgentReplyMeta } from "../AgentReplyMeta";
 import { AgentExecutionVisualizer } from "../agent-visualizer/AgentExecutionVisualizer";
 import { getMessageExecutionSummary } from "../agent-visualizer/execution-state";
 import { AgentReplyActionsCard } from "./AgentReplyActionsCard";
+import { buildFallbackResumeShareRequestCard, shouldSynthesizeResumeShareRequest } from "../../lib/resume-share-request";
 import type { StrategyBriefingData } from "./StrategyBriefingCanvas";
 import type { ProposalReviewStateMap } from "./ProposalReviewPrimitive";
 
@@ -27,12 +32,17 @@ export interface AdvisorChatRowCallbacks {
     approve: boolean,
   ) => Promise<void>;
   setSubmittedClarification: (key: string, formattedAnswer: string) => void;
+  approveResumeShareRequest?: (key: string, continuePrompt: string) => Promise<void>;
+  dismissResumeShareRequest?: (key: string) => void;
   openStrategyBriefing: (briefing: StrategyBriefingData) => void;
   chatGptClient?: ChatGptClient;
   acpClient?: AntigravityAcpClient;
   nativeAccountsClient?: NativeAccountsClient;
   handleQuotaSwitched: (summary: string) => void;
   openComposerModelPicker: () => void;
+  rootScopeKey?: string;
+  retrySendDraft?: () => Promise<boolean>;
+  startNewThread?: () => void;
 }
 
 export interface AdvisorChatMessageRowProps {
@@ -46,6 +56,9 @@ export interface AdvisorChatMessageRowProps {
   speech: ReturnType<typeof useAgentSpeech>;
   resumeProposalStates: ProposalReviewStateMap;
   submittedClarifications: Record<string, string>;
+  canShareResume?: boolean;
+  shareResumeEnabled?: boolean;
+  resumeShareRequestStates?: Record<string, "approved" | "dismissed">;
   callbacksRef: RefObject<AdvisorChatRowCallbacks>;
 }
 
@@ -60,14 +73,25 @@ export const AdvisorChatMessageRow = memo(function AdvisorChatMessageRow({
   speech,
   resumeProposalStates,
   submittedClarifications,
+  canShareResume = false,
+  shareResumeEnabled = false,
+  resumeShareRequestStates,
   callbacksRef,
 }: AdvisorChatMessageRowProps) {
+  const legacyCard = legacyAgentCardKind(msg);
+  const recoveredClarify = recoverLegacyClarificationCard(msg);
+  const displayContent = sanitizeDuplicateCardJsonContent(msg, recoveredClarify);
   const isCopied = copiedId === msg.id;
   const isLocalErrorNotice = msg.role === "assistant" && !msg.meta && msg.id.startsWith("msg-err-");
   const cleanErrorText = isLocalErrorNotice ? msg.content.replace(/^(?:⚠️\s*)+/, "").trim() : "";
   const isBudgetOrConflictError =
-    isLocalErrorNotice && /HTTP 409|预算|active_time_budget|未接受本次操作/i.test(cleanErrorText);
+    isLocalErrorNotice && /HTTP 409|预算|共享额度|主动运行时长|active_time_budget|未接受本次操作/i.test(cleanErrorText);
+  const hasSpecificBudgetDetail =
+    isBudgetOrConflictError && /主动运行时长|共享额度|共识与进度|一键扩容|active_time_budget/i.test(cleanErrorText);
   const isQuotaError = isLocalErrorNotice && isQuotaOrRateLimitError(cleanErrorText);
+  const isAntigravityAuthError =
+    isLocalErrorNotice &&
+    /antigravity_auth_required|Antigravity.*Google.*登录|Antigravity CLI.*Google/i.test(cleanErrorText);
   const resolvedExecSummary = getMessageExecutionSummary(msg.meta) ?? postRunSummary;
 
   return (
@@ -92,13 +116,25 @@ export const AdvisorChatMessageRow = memo(function AdvisorChatMessageRow({
             />
             <div className="min-w-0 space-y-1">
               <p className="font-medium leading-snug">{cleanErrorText}</p>
-              {isBudgetOrConflictError && (
+              {isBudgetOrConflictError && !hasSpecificBudgetDetail && (
                 <p className={`text-[11px] leading-snug ${isDark ? "text-amber-200/75" : "text-amber-800/80"}`}>
                   {t(
-                    "请求在调用模型前被本机任务守卫拦截（常见原因：当前工作区活动时长预算已达上限）。可点击顶部状态岛或在 Agent 侧栏「共识与进度」中查看并调整预算。",
-                    "Blocked by the local task guard before reaching the model (often due to workspace active-time budget). Inspect or raise the budget in the Agent sidebar Consensus & Progress tab.",
+                    "请求在调用模型前被本机任务守卫拦截（常见原因：当前工作区活动时长预算已达上限）。可直接使用下方一键扩容或在 Agent 侧栏「共识与进度」中调整预算。",
+                    "Blocked by the local task guard before reaching the model (often due to workspace active-time budget). Expand in one click below or adjust in the Agent sidebar Consensus & Progress tab.",
                   )}
                 </p>
+              )}
+              {isBudgetOrConflictError && (
+                <WorkspaceBudgetQuickExpandBar
+                  rootScopeKey={callbacksRef.current?.rootScopeKey}
+                  onRetrySend={
+                    callbacksRef.current?.retrySendDraft
+                      ? () => callbacksRef.current?.retrySendDraft?.()
+                      : undefined
+                  }
+                  onStartNewThread={callbacksRef.current?.startNewThread}
+                  compact
+                />
               )}
               {isQuotaError && (
                 <QuotaAccountSwitchBar
@@ -107,6 +143,18 @@ export const AdvisorChatMessageRow = memo(function AdvisorChatMessageRow({
                   nativeAccountsClient={callbacksRef.current?.nativeAccountsClient}
                   onSwitched={(summary) => callbacksRef.current?.handleQuotaSwitched(summary)}
                   onOpenModelPicker={() => callbacksRef.current?.openComposerModelPicker()}
+                />
+              )}
+              {isAntigravityAuthError && (
+                <AntigravityQuickLoginBar
+                  acpClient={callbacksRef.current?.acpClient}
+                  onRetrySend={
+                    callbacksRef.current?.retrySendDraft
+                      ? () => {
+                          void callbacksRef.current?.retrySendDraft?.();
+                        }
+                      : undefined
+                  }
                 />
               )}
             </div>
@@ -180,7 +228,15 @@ export const AdvisorChatMessageRow = memo(function AdvisorChatMessageRow({
               <AgentSpeechControl message={msg} speech={speech} />
               <AgentReplyMeta meta={msg.meta} compact isDark={isDark} />
               {resolvedExecSummary && (
-                <AgentExecutionVisualizer variant="wide" live={false} summary={resolvedExecSummary} isDark={isDark} />
+                <AgentExecutionVisualizer
+                  variant="wide"
+                  live={false}
+                  summary={resolvedExecSummary}
+                  provider={msg.meta?.provider}
+                  providerLabel={msg.meta?.providerLabel}
+                  modelLabel={msg.meta?.model}
+                  isDark={isDark}
+                />
               )}
               {isLastAssistant && msg.meta?.status === "truncated" && (
                 <button
@@ -200,39 +256,59 @@ export const AdvisorChatMessageRow = memo(function AdvisorChatMessageRow({
                   <span>{chatLoading ? t("正在补全…", "Continuing…") : t("继续补完", "Continue reply")}</span>
                 </button>
               )}
-              <AgentMarkdownRenderer content={msg.content} isDark={isDark} />
+              {legacyCard ? (
+                <LegacyAgentCardOutput kind={legacyCard} source={msg.content} shared={shareResumeEnabled} pending={chatLoading} t={t}
+                  retry={isLastAssistant ? prompt => void callbacksRef.current?.handleSendMessage(prompt) : undefined} />
+              ) : <AgentMarkdownRenderer content={displayContent} isDark={isDark} />}
             </>
           )}
         </div>
       )}
 
-      {msg.actions && msg.actions.length > 0 && (
-        <AgentReplyActionsCard
-          msgId={msg.id}
-          actions={msg.actions}
-          isDark={isDark}
-          t={t}
-          copiedId={copiedId}
-          onCopy={(text, id) => callbacksRef.current?.handleCopy(text, id)}
-          resumeProposalStates={resumeProposalStates}
-          onDecideResumeProposal={(key, action, approve) =>
-            callbacksRef.current?.decideResumeProposal(key, action, approve) ?? Promise.resolve()
-          }
-          chatBusy={chatLoading}
-          submittedClarifications={submittedClarifications}
-          onSubmitClarification={async (key, formattedAnswer) => {
-            const sent = (await callbacksRef.current?.handleSendMessage(formattedAnswer)) ?? false;
-            if (sent) callbacksRef.current?.setSubmittedClarification(key, formattedAnswer);
-            return sent;
-          }}
-          onSelectNextStep={async (nextPrompt) => {
-            await callbacksRef.current?.handleSendMessage(nextPrompt);
-          }}
-          onOpenStrategyBriefing={(briefing) => {
-            callbacksRef.current?.openStrategyBriefing(briefing);
-          }}
-        />
-      )}
+      {(() => {
+        const baseActions = recoveredClarify ? [...(msg.actions ?? []), recoveredClarify] : (msg.actions ?? []);
+        const effectiveActions =
+          isLastAssistant &&
+          canShareResume &&
+          !shareResumeEnabled &&
+          !baseActions.some((action) => action.type === "resume_share_request") &&
+          (legacyCard || shouldSynthesizeResumeShareRequest(msg.content))
+            ? [...baseActions, buildFallbackResumeShareRequestCard(t)]
+            : baseActions;
+        if (effectiveActions.length === 0) return null;
+        return (
+          <AgentReplyActionsCard
+            msgId={msg.id}
+            actions={effectiveActions}
+            isDark={isDark}
+            t={t}
+            copiedId={copiedId}
+            onCopy={(text, id) => callbacksRef.current?.handleCopy(text, id)}
+            resumeProposalStates={resumeProposalStates}
+            onDecideResumeProposal={(key, action, approve) =>
+              callbacksRef.current?.decideResumeProposal(key, action, approve) ?? Promise.resolve()
+            }
+            chatBusy={chatLoading}
+            submittedClarifications={submittedClarifications}
+            onSubmitClarification={async (key, formattedAnswer) => {
+              const sent = (await callbacksRef.current?.handleSendMessage(formattedAnswer)) ?? false;
+              if (sent) callbacksRef.current?.setSubmittedClarification(key, formattedAnswer);
+              return sent;
+            }}
+            onSelectNextStep={async (nextPrompt) => {
+              await callbacksRef.current?.handleSendMessage(nextPrompt);
+            }}
+            onOpenStrategyBriefing={(briefing) => {
+              callbacksRef.current?.openStrategyBriefing(briefing);
+            }}
+            canShareResume={canShareResume}
+            shareResumeEnabled={shareResumeEnabled}
+            resumeShareRequestStates={resumeShareRequestStates}
+            onApproveResumeShareRequest={(key, prompt) => callbacksRef.current?.approveResumeShareRequest?.(key, prompt)}
+            onDismissResumeShareRequest={(key) => callbacksRef.current?.dismissResumeShareRequest?.(key)}
+          />
+        );
+      })()}
     </div>
   );
 });

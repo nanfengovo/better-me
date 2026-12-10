@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ANTIGRAVITY_EFFORT_LEVELS, type AntigravityEffortLevel } from "@better-me/agent-contracts";
+import { AgentPetEffortBadge } from "../AgentPetEffortBadge";
+import type { AgentPetCharacterId } from "../../lib/agent-pet-characters";
+import { ThinkingCharacterPreview } from "./ThinkingCharacterPreview";
 
 export interface ThinkingDepthSliderProps {
   effort: AntigravityEffortLevel;
@@ -7,6 +10,7 @@ export interface ThinkingDepthSliderProps {
   defaultEffort?: AntigravityEffortLevel;
   isOrchestrator?: boolean;
   modelShortName?: string;
+  character: AgentPetCharacterId;
   disabled?: boolean;
   locale?: "zh" | "en";
   onChange: (nextEffort: AntigravityEffortLevel) => void;
@@ -18,7 +22,7 @@ interface TierSpec {
   key: AntigravityEffortLevel;
   /** Full inline label shown on model rows & composer trigger pill (e.g. "Extra High"). */
   inlineLabel: string;
-  /** Compact right-aligned badge in the slider card header (matching "Extra" in Antigravity). */
+  /** Label shared by the card header and the slider stops. */
   headerLabel: string;
   zhHint: string;
   enHint: string;
@@ -73,7 +77,7 @@ const TIER_SPECS: readonly TierSpec[] = [
     pos: 1,
     key: "xhigh",
     inlineLabel: "Extra High",
-    headerLabel: "Extra",
+    headerLabel: "Extra High",
     zhHint: "极限星云",
     enHint: "Max compute",
     inkVar: "var(--bm-tier-extra-ink)",
@@ -140,6 +144,7 @@ export function ThinkingDepthSlider({
   defaultEffort = "high",
   isOrchestrator = false,
   modelShortName = "",
+  character,
   disabled = false,
   locale = "zh",
   onChange,
@@ -147,15 +152,16 @@ export function ThinkingDepthSlider({
   const isZh = locale === "zh";
   const [dragging, setDragging] = useState(false);
 
-  const locked = Boolean(disabled || isOrchestrator || supportedEfforts.length === 0);
-  const allowedSpecs = locked
+  const managed = isOrchestrator || supportedEfforts.length === 0;
+  const locked = disabled || managed;
+  const allowedSpecs = managed
     ? [getTierSpec(defaultEffort)]
     : TIER_SPECS.filter(spec => supportedEfforts.includes(spec.key));
   const safeAllowed = allowedSpecs.length > 0 ? allowedSpecs : [TIER_SPECS[2]!];
   const minPos = safeAllowed[0]!.pos;
   const maxPos = safeAllowed[safeAllowed.length - 1]!.pos;
 
-  const resolvedEffort: AntigravityEffortLevel = locked
+  const resolvedEffort: AntigravityEffortLevel = managed
     ? defaultEffort
     : supportedEfforts.includes(effort)
       ? effort
@@ -386,17 +392,15 @@ export function ThinkingDepthSlider({
     }
   }
 
-  const badgeText = locked
-    ? (isOrchestrator ? "Auto" : "Instant")
-    : activeTier.headerLabel;
+  const previewForm = managed ? "default" : resolvedEffort;
+  const badgeText = managed ? (isZh ? "默认" : "Default") : activeTier.headerLabel;
 
   return (
     <div
       className="bm-thinking-pane bm-thinking-card"
-      data-effort={locked ? "auto" : resolvedEffort}
+      data-effort={managed ? "auto" : resolvedEffort}
       style={{
-        "--bm-card-accent-border": locked ? "rgba(148, 163, 184, 0.18)" : activeTier.cardBorder,
-        "--bm-card-accent-bg": locked ? "rgba(15, 23, 42, 0.28)" : activeTier.cardBg,
+        "--bm-card-accent-border": managed ? "rgba(148, 163, 184, 0.24)" : activeTier.cardBorder,
       } as React.CSSProperties}
     >
       <div className="bm-slider-header">
@@ -405,11 +409,16 @@ export function ThinkingDepthSlider({
         </span>
         <span
           className="bm-thinking-tier-value"
-          data-effort={locked ? "auto" : resolvedEffort}
-          title={locked && isOrchestrator
-            ? (isZh ? `${modelShortName || "Orchestrator"} 自动调配 Planner 与 Executor 推理强度` : "Auto-managed Planner & Executor effort")
-            : (isZh ? activeTier.zhHint : activeTier.enHint)}
+          data-effort={managed ? "auto" : resolvedEffort}
+          title={locked
+            ? isOrchestrator
+              ? (isZh ? `${modelShortName || "Orchestrator"} 自动调配 Planner 与 Executor 推理强度` : "Auto-managed Planner & Executor effort")
+              : disabled
+                ? (isZh ? "当前任务执行期间暂不可调整" : "Adjustment is unavailable during this run")
+                : (isZh ? "当前运行时采用默认推理强度" : "This runtime uses its default effort")
+            : (isZh ? `预览 · ${activeTier.zhHint}` : `Preview · ${activeTier.enHint}`)}
         >
+          <AgentPetEffortBadge form={previewForm} />
           {badgeText}
         </span>
       </div>
@@ -423,7 +432,7 @@ export function ThinkingDepthSlider({
           aria-valuemin={0}
           aria-valuemax={ANTIGRAVITY_EFFORT_LEVELS.length - 1}
           aria-valuenow={activeTier.index}
-          aria-valuetext={locked ? "Auto" : `${activeTier.inlineLabel} (${isZh ? activeTier.zhHint : activeTier.enHint})`}
+          aria-valuetext={locked ? badgeText : `${activeTier.inlineLabel} (${isZh ? activeTier.zhHint : activeTier.enHint})`}
           aria-disabled={locked}
           data-dragging={dragging}
           data-locked={locked}
@@ -503,7 +512,7 @@ export function ThinkingDepthSlider({
         <div className="bm-pill-labels-row" role="radiogroup" aria-label={isZh ? "推理等级档位选择" : "Reasoning level stops"}>
           {TIER_SPECS.map(spec => {
             const supported = !locked && supportedEfforts.includes(spec.key);
-            const checked = !locked && resolvedEffort === spec.key;
+            const checked = !managed && resolvedEffort === spec.key;
             return (
               <button
                 key={spec.key}
@@ -532,6 +541,18 @@ export function ThinkingDepthSlider({
           })}
         </div>
       </div>
+      <ThinkingCharacterPreview
+        key={character}
+        character={character}
+        effortForm={previewForm}
+        locale={locale}
+        supportedForms={locked ? [] : supportedEfforts}
+        onSelect={managed ? undefined : form => {
+          if (locked || form === "default" || form === resolvedEffort || !supportedEfforts.includes(form)) return;
+          onChange(form);
+          animateSpringTo(getTierSpec(form).pos, 0);
+        }}
+      />
     </div>
   );
 }

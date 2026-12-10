@@ -48,7 +48,7 @@ export interface BuildBackupAccountCandidatesInput {
 }
 
 const EXCLUDED_NON_QUOTA_RE =
-  /active_time_budget|tool_call_budget|model_call_budget|private_source_egress_denied/i;
+  /active_time_budget|tool_call_budget|model_call_budget|account_model_budget_exhausted|account_tool_budget_exhausted|private_source_egress_denied|工作区共享额度|Shared workspace budget/i;
 
 const QUOTA_OR_RATE_LIMIT_RE = new RegExp(
   [

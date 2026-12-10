@@ -1,6 +1,7 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Check, CheckCircle2, ListChecks, Loader2, Send, ShieldCheck, SkipForward } from "lucide-react";
 import type { ClarificationQuestion } from "../../services/agent-client";
+import { normalizeClarificationQuestions } from "../../lib/clarification-normalize";
 import type { TranslateFn } from "./AgentReplyActionsCard";
 import "./clarification-bundle.css";
 
@@ -80,15 +81,17 @@ export function ClarificationBundleCard({
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
 
+  const normalizedQuestions = useMemo(() => normalizeClarificationQuestions(questions), [questions]);
+
   const isSubmitted = Boolean(submittedSummary);
   const isQuestionAnswered = (question: ClarificationQuestion): boolean => {
     const hasChoice = (selectedIds[question.id]?.length ?? 0) > 0;
     const hasText = (freeTexts[question.id]?.trim().length ?? 0) > 0;
     return hasChoice || hasText;
   };
-  const answeredCount = questions.filter((q) => isQuestionAnswered(q) || Boolean(skipped[q.id])).length;
-  const progressRatio = questions.length > 0 ? Math.min(1, answeredCount / questions.length) : 0;
-  const allAnswered = questions.length > 0 && answeredCount === questions.length;
+  const answeredCount = normalizedQuestions.filter((q) => isQuestionAnswered(q) || Boolean(skipped[q.id])).length;
+  const progressRatio = normalizedQuestions.length > 0 ? Math.min(1, answeredCount / normalizedQuestions.length) : 0;
+  const allAnswered = normalizedQuestions.length > 0 && answeredCount === normalizedQuestions.length;
 
   const toggleOption = (question: ClarificationQuestion, optionId: string) => {
     if (disabled || submitting || isSubmitted) return;
@@ -129,7 +132,7 @@ export function ClarificationBundleCard({
 
   const handleSubmit = async () => {
     if (!onSubmit || disabled || submitting || isSubmitted || answeredCount === 0) return;
-    const formatted = formatClarificationResponse(questions, selectedIds, freeTexts, skipped, t);
+    const formatted = formatClarificationResponse(normalizedQuestions, selectedIds, freeTexts, skipped, t);
     setSubmitting(true);
     setSubmitError(null);
     try {
@@ -173,7 +176,7 @@ export function ClarificationBundleCard({
             <span>
               {isSubmitted
                 ? t("已提交澄清", "Submitted")
-                : t(`已答 ${answeredCount}/${questions.length}`, `${answeredCount}/${questions.length}`)}
+                : t(`已答 ${answeredCount}/${normalizedQuestions.length}`, `${answeredCount}/${normalizedQuestions.length}`)}
             </span>
           </span>
         </div>
@@ -199,7 +202,7 @@ export function ClarificationBundleCard({
       ) : (
         <>
           <div className="clarify-body">
-            {questions.map((question, idx) => {
+            {normalizedQuestions.map((question, idx) => {
               const currentChoices = selectedIds[question.id] ?? [];
               const isSkipped = Boolean(skipped[question.id]);
               const answered = isQuestionAnswered(question);
@@ -221,8 +224,12 @@ export function ClarificationBundleCard({
                       </span>
                       <span className="clarify-q-prompt-wrap">
                         <span>{question.prompt}</span>
-                        <span className={`clarify-q-mode ${isMultiple ? "is-multiple" : ""}`.trim()}>
-                          {isMultiple ? t("可多选", "Multi") : t("单选", "Single")}
+                        <span className={`clarify-q-mode ${question.options.length > 0 && isMultiple ? "is-multiple" : ""}`.trim()}>
+                          {question.options.length === 0
+                            ? t("简答", "Text")
+                            : isMultiple
+                              ? t("可多选", "Multi")
+                              : t("单选", "Single")}
                         </span>
                       </span>
                     </legend>

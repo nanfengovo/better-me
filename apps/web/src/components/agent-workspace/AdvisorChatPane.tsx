@@ -20,6 +20,8 @@ import { AgentActiveJobHeader } from "./AgentActiveJobHeader";
 import { AgentJdDetailsView } from "./AgentJdDetailsView";
 import { AgentEmptyPromptCards } from "./AgentEmptyPromptCards";
 import { AdvisorChatMessageRow, type AdvisorChatRowCallbacks } from "./AdvisorChatMessageRow";
+import { ContextLengthHintBar, ConversationThreadSwitcher } from "./ConversationThreadSwitcher";
+import type { ChatThreadSnapshot } from "../../lib/advisor-recovery";
 import type { ProposalReviewStateMap } from "./ProposalReviewPrimitive";
 import { Button } from "../../design-system";
 
@@ -60,6 +62,7 @@ export interface AdvisorChatPaneProps {
   speech: ReturnType<typeof useAgentSpeech>;
   resumeProposalStates: ProposalReviewStateMap;
   submittedClarifications: Record<string, string>;
+  resumeShareRequestStates?: Record<string, "approved" | "dismissed">;
   chatRowCallbacksRef: RefObject<AdvisorChatRowCallbacks>;
   liveExecutionState: AgentExecutionState | null;
   taskRuntimeLabel: string;
@@ -88,6 +91,11 @@ export interface AdvisorChatPaneProps {
   nativeAccountsClient?: NativeAccountsClient;
   onOpenConfig: () => void;
   onStopChat: () => void;
+  activeThreadId?: string;
+  threads?: readonly ChatThreadSnapshot[];
+  onStartNewThread?: () => void;
+  onSelectThread?: (threadId: string) => void;
+  onDeleteThread?: (threadId: string) => void;
 }
 
 const GUIDE_CHIPS = [
@@ -144,6 +152,7 @@ export function AdvisorChatPane({
   speech,
   resumeProposalStates,
   submittedClarifications,
+  resumeShareRequestStates,
   chatRowCallbacksRef,
   liveExecutionState,
   taskRuntimeLabel,
@@ -172,6 +181,11 @@ export function AdvisorChatPane({
   nativeAccountsClient,
   onOpenConfig,
   onStopChat,
+  activeThreadId,
+  threads = [],
+  onStartNewThread,
+  onSelectThread,
+  onDeleteThread,
 }: AdvisorChatPaneProps) {
   const quickChipClass = `agent-btn-press shrink-0 px-3 py-1 rounded-full border transition disabled:opacity-50 cursor-pointer shadow-xs ${
     isDark
@@ -206,6 +220,22 @@ export function AdvisorChatPane({
                 </span>
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
+                {onStartNewThread && (
+                  <ConversationThreadSwitcher
+                    threads={threads}
+                    activeThreadId={activeThreadId}
+                    currentMessages={visibleMessages}
+                    disabled={chatLoading}
+                    isDark={isDark}
+                    compact
+                    newButtonTestId="advisor-start-new-thread-btn"
+                    historyButtonTestId="advisor-thread-history-btn"
+                    onStartNewThread={onStartNewThread}
+                    onSelectThread={(threadId) => onSelectThread?.(threadId)}
+                    onDeleteThread={onDeleteThread}
+                    t={t}
+                  />
+                )}
                 <AgentAutoSpeechToggle enabled={autoSpeechEnabled} onToggle={onToggleAutoSpeech} />
                 {resumeEditContext && (
                   <button
@@ -309,6 +339,22 @@ export function AdvisorChatPane({
                   <h3 className={`text-xs font-bold ${isDark ? "text-[var(--ui-text,#edeef4)]" : "text-slate-900"}`}>{t("助理协同对话 (Career Copilot)", "Career Copilot Chat")}</h3>
                 </div>
                 <div className="flex items-center gap-2">
+                  {onStartNewThread && (
+                    <ConversationThreadSwitcher
+                      threads={threads}
+                      activeThreadId={activeThreadId}
+                      currentMessages={visibleMessages}
+                      disabled={chatLoading}
+                      isDark={isDark}
+                      compact
+                      newButtonTestId="advisor-start-new-thread-btn"
+                      historyButtonTestId="advisor-thread-history-btn"
+                      onStartNewThread={onStartNewThread}
+                      onSelectThread={(threadId) => onSelectThread?.(threadId)}
+                      onDeleteThread={onDeleteThread}
+                      t={t}
+                    />
+                  )}
                   <AgentAutoSpeechToggle enabled={autoSpeechEnabled} onToggle={onToggleAutoSpeech} />
                   {resumeEditContext && (
                     <button
@@ -373,9 +419,13 @@ export function AdvisorChatPane({
                   speech={speech}
                   resumeProposalStates={resumeProposalStates}
                   submittedClarifications={submittedClarifications}
+                  canShareResume={Boolean(resumeEditContext)}
+                  shareResumeEnabled={shareResumeForEditing}
+                  resumeShareRequestStates={resumeShareRequestStates}
                   callbacksRef={chatRowCallbacksRef}
                 />
               ))}
+
 
               {chatLoading && (
                 <div role="status" aria-live="polite" className="py-1.5">
@@ -427,6 +477,16 @@ export function AdvisorChatPane({
             </div>
 
             <div className={`px-3 py-2.5 border-t shrink-0 ${isDark ? "border-[var(--ui-border,#262f3d)] bg-[var(--ui-surface-raised,#1e232d)]" : "border-[var(--ui-border,#d5dfec)] bg-[var(--ui-surface-raised,#f6f9fd)]"}`}>
+              {onStartNewThread && (
+                <ContextLengthHintBar
+                  messagesCount={messagesCount}
+                  threadKey={activeThreadId ?? "legacy"}
+                  disabled={chatLoading}
+                  isDark={isDark}
+                  onStartNewThread={onStartNewThread}
+                  t={t}
+                />
+              )}
               <div ref={composerDeckRef} className={`agent-composer-deck rounded-2xl border px-3 py-2 space-y-1.5 transition-[border-color,box-shadow,background-color,transform] duration-[180ms] ease-[cubic-bezier(0.23,1,0.32,1)] shadow-[var(--bm-specular-rim),var(--bm-shadow-card)] ${isDark ? "bg-[var(--ui-input,#131922)] border-[var(--bm-bento-border,rgba(255,255,255,0.16))]" : "bg-[var(--ui-input,#ffffff)] border-[var(--bm-bento-border,rgba(148,163,184,0.3))]"}`}>
                 <input ref={chatImageInputRef} type="file" accept="image/png,image/jpeg,image/webp" multiple className="hidden" aria-label={t("上传图片给 Agent", "Upload images for Agent")} onChange={onChatImageSelection} />
                 {composerTextarea}

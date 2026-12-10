@@ -56,6 +56,8 @@
   gap: 8px;
   width: 100%;
   min-width: 0;
+  container-type: inline-size;
+  container-name: exec-visualizer;
   color: var(--bm-exec-text);
   font-size: 12px;
   line-height: 1.45;
@@ -362,6 +364,7 @@ html[data-theme="dark"] .bm-exec-model-pill.is-cosmic,
 }
 
 .bm-pixel-crab-theater {
+  position: relative;
   display: grid;
   place-items: center;
   width: 102px;
@@ -375,6 +378,13 @@ html[data-theme="dark"] .bm-exec-model-pill.is-cosmic,
 .bm-pixel-crab-stage.is-compact .bm-pixel-crab-theater {
   width: 92px;
   height: 64px;
+}
+
+.bm-pixel-crab-theater > .agent-pet-character {
+  position: absolute;
+  inset: 0;
+  inline-size: 100%;
+  block-size: 100%;
 }
 
 .bm-pixel-svg {
@@ -413,6 +423,111 @@ html[data-theme="dark"] .bm-exec-model-pill.is-cosmic,
 
 .bm-crab-paused {
   animation: none;
+}
+
+.bm-companion-svg {
+  overflow: visible;
+}
+
+.bm-companion-float {
+  animation: bmCompanionFloat 2.2s ease-in-out infinite;
+}
+
+@keyframes bmCompanionFloat {
+  0%,
+  100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-2.4px);
+  }
+}
+
+.bm-companion-orbit {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: bmCompanionOrbit 4.8s linear infinite;
+}
+
+@keyframes bmCompanionOrbit {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.bm-companion-twinkle {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: bmCompanionTwinkle 1.6s ease-in-out infinite;
+}
+
+@keyframes bmCompanionTwinkle {
+  0%,
+  100% {
+    opacity: 0.45;
+    transform: scale(0.82);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.22);
+  }
+}
+
+.bm-companion-pulse-opacity {
+  animation: bmCompanionPulseOpacity 1.5s ease-in-out infinite;
+}
+
+@keyframes bmCompanionPulseOpacity {
+  0%,
+  100% {
+    opacity: 0.35;
+  }
+  50% {
+    opacity: 0.92;
+  }
+}
+
+.bm-pixel-crab-stage.persona-antigravity {
+  border-color: rgba(56, 189, 248, 0.28);
+  background-image:
+    radial-gradient(rgba(56, 189, 248, 0.14) 1px, transparent 1px),
+    linear-gradient(135deg, #10192b 0%, #151926 58%, #1d1532 100%);
+  background-size: 10px 10px, 100% 100%;
+}
+
+.bm-pixel-crab-stage.persona-orchestrator {
+  border-color: rgba(129, 140, 248, 0.34);
+  background-image:
+    radial-gradient(rgba(167, 139, 250, 0.16) 1px, transparent 1px),
+    linear-gradient(135deg, #1b1535 0%, #161826 56%, #24192e 100%);
+  background-size: 10px 10px, 100% 100%;
+}
+
+.bm-pixel-crab-stage.persona-gemini {
+  border-color: rgba(96, 165, 250, 0.28);
+  background-image:
+    radial-gradient(rgba(96, 165, 250, 0.15) 1px, transparent 1px),
+    linear-gradient(135deg, #101c34 0%, #171928 60%, #26162d 100%);
+  background-size: 10px 10px, 100% 100%;
+}
+
+.bm-pixel-crab-stage.persona-codex {
+  border-color: rgba(52, 211, 153, 0.28);
+  background-image:
+    radial-gradient(rgba(52, 211, 153, 0.14) 1px, transparent 1px),
+    linear-gradient(135deg, #0d2022 0%, #111824 62%, #132234 100%);
+  background-size: 10px 10px, 100% 100%;
+}
+
+.bm-pixel-crab-stage.persona-local {
+  border-color: rgba(16, 185, 129, 0.3);
+  background-image:
+    radial-gradient(rgba(16, 185, 129, 0.14) 1px, transparent 1px),
+    linear-gradient(135deg, #0b1f19 0%, #121820 65%, #0e241d 100%);
+  background-size: 10px 10px, 100% 100%;
 }
 
 .bm-crab-scan-eyes {
@@ -1101,6 +1216,43 @@ html[data-theme="dark"] .bm-exec-model-pill.is-cosmic,
   font-size: 10.5px;
   font-weight: 600;
   color: var(--bm-exec-text-muted);
+}
+
+@container exec-visualizer (max-width: 340px) {
+  .bm-exec-phase-bar {
+    padding: 4px 7px;
+    gap: 6px;
+  }
+  .bm-pixel-crab-stage.is-compact {
+    padding: 8px 9px;
+  }
+  .bm-pixel-crab-stage.is-compact .bm-pixel-crab-layout {
+    gap: 8px;
+  }
+  .bm-pixel-crab-stage.is-compact .bm-pixel-crab-theater {
+    width: 68px;
+    height: 54px;
+  }
+  .bm-pixel-crab-stage.is-compact .bm-pixel-crab-theater svg {
+    width: 62px;
+    height: auto;
+  }
+  .bm-pixel-crab-stage.is-compact .bm-pixel-crab-headline {
+    font-size: 11px;
+  }
+  .bm-pixel-crab-stage.is-compact .bm-pixel-crab-model-tag {
+    font-size: 9.5px;
+    padding: 1px 5px;
+  }
+  .bm-reasoning-toggle {
+    padding: 6px 8px;
+    gap: 5px;
+    font-size: 10.5px;
+  }
+  .bm-reasoning-summary-text {
+    white-space: normal;
+    line-height: 1.35;
+  }
 }
 
 /* --------------------------------------------------------------------------

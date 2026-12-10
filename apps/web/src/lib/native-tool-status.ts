@@ -18,3 +18,33 @@ export function nativeToolStatus(item: UnderstandingCapability, t: Translate = c
   };
   return item.code ? labels[item.code] : !item.available ? t("未安装", "Not installed") : item.supported ? t("可用于受控取证", "Available for controlled evidence reading") : t("未通过兼容检查", "Failed the compatibility check");
 }
+
+export function describeNativeLoginFailure(errorCode: string | undefined, t: Translate = chineseOnly): string {
+  switch (errorCode) {
+    case "network_proxy_blocked":
+      return t(
+        "沙箱内网络未连接到可验证的代理出口（检测到 TUN 虚拟 IP，且未找到可用的本机 HTTP 代理）。请开启系统 HTTP 代理或在网络设置中填写手动 HTTP 代理后重试。",
+        "The isolated CLI resolved the provider to a TUN virtual IP without a reachable host HTTP proxy. Enable system HTTP proxy or set a manual HTTP proxy in Network Settings, then try again.",
+      );
+    case "managed_policy_unavailable":
+      return t(
+        "本地受控管理策略（Managed Preferences）限制了独立沙箱登录，未能完成认证。",
+        "Local managed preferences blocked the isolated CLI sign-in.",
+      );
+    case "sandbox_unavailable":
+      return t(
+        "当前系统隔离沙箱不可用，出于凭据边界保护未降级为非隔离运行。",
+        "OS sandbox isolation is unavailable; sign-in was halted rather than running unsandboxed.",
+      );
+    case "timeout":
+      return t(
+        "本次官方授权已超时，请重新点击发起设备码登录。",
+        "Authorization timed out. Click to start a new sign-in.",
+      );
+    default:
+      return t(
+        "本次登录未完成，未复用电脑上的共享登录。可以重新发起。",
+        "Sign-in did not finish and the shared sign-in on this computer was not reused. You can start again.",
+      );
+  }
+}

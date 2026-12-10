@@ -1,3 +1,5 @@
+import { lazy, Suspense } from "react";
+import { VisualArtifactCardSchema } from "@better-me/agent-contracts";
 import {
   ArrowRight,
   Building2,
@@ -20,6 +22,8 @@ import { ClarificationBundleCard } from "./ClarificationBundleCard";
 import { ProposalReviewCard, type ProposalReviewState } from "./ProposalReviewPrimitive";
 import type { ResumeRefactorPlanViewData } from "./ResumeRefactorCanvas";
 import { formatStrategyBriefingMarkdown, type StrategyBriefingData } from "./StrategyBriefingCanvas";
+
+const AgentVisualArtifact = lazy(() => import("./AgentVisualArtifact").then(module => ({ default: module.AgentVisualArtifact })));
 
 export type TranslateFn = (zh: string, en: string) => string;
 
@@ -45,6 +49,11 @@ export interface AgentReplyActionsCardProps {
   onSelectNextStep?: (prompt: string) => Promise<void> | void;
   onOpenStrategyBriefing?: (briefing: StrategyBriefingData) => void;
   onOpenRefactorPlan?: (plan: ResumeRefactorPlanViewData) => void;
+  canShareResume?: boolean;
+  shareResumeEnabled?: boolean;
+  resumeShareRequestStates?: Record<string, "approved" | "dismissed">;
+  onApproveResumeShareRequest?: (key: string, continuePrompt: string) => Promise<void> | void;
+  onDismissResumeShareRequest?: (key: string) => void;
 }
 
 export function AgentReplyActionsCard({
@@ -63,14 +72,35 @@ export function AgentReplyActionsCard({
   onSelectNextStep,
   onOpenStrategyBriefing,
   onOpenRefactorPlan,
+  canShareResume = false,
+  shareResumeEnabled = false,
+  resumeShareRequestStates,
+  onApproveResumeShareRequest,
+  onDismissResumeShareRequest,
 }: AgentReplyActionsCardProps) {
   if (actions.length === 0) return null;
   const scopedMessageId = (messageId ?? msgId)?.trim() || "reply";
 
   return (
     <div className="w-full space-y-2.5">
-      {actions.map((action, aIdx) =>
-        action.type === "clarification_bundle" && action.questions && action.questions.length > 0 ? (
+      {actions.map((action, aIdx) => {
+        if (action.type === "visual_artifact") {
+          if (!canShareResume || !shareResumeEnabled) return null;
+          const artifact = VisualArtifactCardSchema.safeParse(action);
+          const resolvedIds = new Set(artifact.success ? artifact.data.evidence?.map(source => source.id) : []);
+          if (!artifact.success || artifact.data.chart.axes.some(axis => axis.evidenceIds.some(id => !resolvedIds.has(id)))) {
+            return <p key={aIdx} role="status">{t("图表未通过证据核对，请重新生成。", "Chart evidence could not be verified. Generate the chart again.")}</p>;
+          }
+          return <Suspense key={aIdx} fallback={<p role="status">{t("正在打开图表…", "Opening chart…")}</p>}>
+            <AgentVisualArtifact activity={{
+              type: "ACTIVITY_SNAPSHOT",
+              messageId: `${scopedMessageId}:visual:${aIdx}`,
+              activityType: "visual_artifact",
+              content: artifact.data,
+            }} />
+          </Suspense>;
+        }
+        return action.type === "clarification_bundle" && action.questions && action.questions.length > 0 ? (
           <ClarificationBundleCard
             key={aIdx}
             cardKey={`${scopedMessageId}:clarify:${aIdx}`}
@@ -483,6 +513,116 @@ export function AgentReplyActionsCard({
             </div>
           )}
 
+          {/* Resume Share Request Consent Card */}
+          {action.type === "resume_share_request" && (() => {
+            const cardKey = `${scopedMessageId}:share:${aIdx}`;
+            const state = resumeShareRequestStates?.[cardKey];
+            const continuePrompt =
+              action.continuePrompt ||
+              t(
+                "我已在本对话授权读取当前脱敏简历字段，请直接结合上文已确认的目标与偏好，继续完成刚才的请求。",
+                "I have authorized reading my redacted resume fields in this conversation. Please continue fulfilling my previous request using the agreed goals and preferences.",
+              );
+            const fieldsSummary =
+              action.fieldsSummary ||
+              t(
+                "仅读取当前视图的脱敏简介、技能与可见经历要点；绝不发送姓名、联系方式、头像或原文全文。",
+                "Shares only redacted headline, skills, and visible highlights; never name, contact details, photo, or full document.",
+              );
+            return (
+              <div className="space-y-2.5" data-testid="resume-share-request-card">
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className={`font-bold flex min-w-0 items-center gap-1.5 ${isDark ? "text-emerald-300" : "text-emerald-900"}`}>
+                    <ShieldCheck size={14} className="text-emerald-500 shrink-0" />
+                    <span className="truncate">{action.title || t("申请读取当前脱敏简历", "Request to read redacted resume")}</span>
+                  </span>
+                  <span
+                    className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
+                      isDark ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-200" : "border-emerald-200 bg-emerald-50 text-emerald-800"
+                    }`}
+                  >
+                    {t("只读脱敏授权", "Read-only redacted")}
+                  </span>
+                </div>
+                {action.reason && (
+                  <p className={`text-xs leading-relaxed ${isDark ? "text-[var(--ui-text-secondary,#c7cad4)]" : "text-slate-600"}`}>
+                    {action.reason}
+                  </p>
+                )}
+                <div
+                  className={`rounded-xl border px-2.5 py-2 text-[11px] leading-relaxed ${
+                    isDark
+                      ? "border-[var(--ui-border,#484b58)] bg-[var(--ui-input,#22232a)] text-[var(--ui-text-muted,#a7adbd)]"
+                      : "border-slate-200/80 bg-slate-50/80 text-slate-600"
+                  }`}
+                >
+                  {fieldsSummary}
+                </div>
+                {state === "approved" ? (
+                  <p className={`text-[11px] font-semibold ${isDark ? "text-emerald-300" : "text-emerald-700"}`}>
+                    {t("✓ 已授权读取脱敏简历并继续当前对话", "✓ Redacted resume shared; continuing conversation")}
+                  </p>
+                ) : state === "dismissed" ? (
+                  <p className={`text-[11px] ${isDark ? "text-[var(--ui-text-muted,#a7adbd)]" : "text-slate-500"}`}>
+                    {t("已暂不共享 · 可随时点击上方「简历未共享」开启", "Skipped for now · You can enable Resume sharing above anytime.")}
+                  </p>
+                ) : !canShareResume ? (
+                  <p className={`text-[11px] ${isDark ? "text-[var(--ui-text-muted,#a7adbd)]" : "text-slate-500"}`}>
+                    {t("当前尚未加载简历，可先导入或打开简历，或直接粘贴核心经历。", "No resume is loaded yet. Import or open a resume, or paste key highlights directly.")}
+                  </p>
+                ) : shareResumeEnabled ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                    <span className={`text-[11px] font-medium ${isDark ? "text-emerald-300" : "text-emerald-700"}`}>
+                      {t("当前对话已授权读取脱敏简历", "Redacted resume already shared here")}
+                    </span>
+                    {onApproveResumeShareRequest && (
+                      <button
+                        type="button"
+                        data-testid="approve-resume-share-request"
+                        disabled={chatBusy}
+                        onClick={() => void onApproveResumeShareRequest(cardKey, continuePrompt)}
+                        className="agent-btn-press inline-flex h-8 items-center gap-1.5 rounded-xl bg-emerald-600 px-3 text-xs font-bold text-white shadow-xs transition-[background-color,border-color,color,transform] duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] hover:bg-emerald-500 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
+                      >
+                        <ArrowRight size={12} />
+                        <span>{t("立即继续生成", "Continue now")}</span>
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap items-center justify-end gap-2 pt-0.5">
+                    {onDismissResumeShareRequest && (
+                      <button
+                        type="button"
+                        data-testid="dismiss-resume-share-request"
+                        disabled={chatBusy}
+                        onClick={() => onDismissResumeShareRequest(cardKey)}
+                        className={`agent-btn-press inline-flex h-8 items-center rounded-xl border px-3 text-xs transition-[background-color,border-color,color,transform] duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] disabled:opacity-45 cursor-pointer ${
+                          isDark
+                            ? "border-[var(--ui-border,#484b58)] bg-[var(--ui-surface-raised,#2e3038)] text-[var(--ui-text-secondary,#c7cad4)] hover:text-white"
+                            : "border-slate-200 bg-white text-slate-600 hover:text-slate-900"
+                        }`}
+                      >
+                        {t("暂不共享", "Not now")}
+                      </button>
+                    )}
+                    {onApproveResumeShareRequest && (
+                      <button
+                        type="button"
+                        data-testid="approve-resume-share-request"
+                        disabled={chatBusy}
+                        onClick={() => void onApproveResumeShareRequest(cardKey, continuePrompt)}
+                        className="agent-btn-press inline-flex h-8 items-center gap-1.5 rounded-xl bg-emerald-600 px-3 text-xs font-bold text-white shadow-xs transition-[background-color,border-color,color,transform] duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] hover:bg-emerald-500 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
+                      >
+                        <ShieldCheck size={12} />
+                        <span>{t("授权共享脱敏简历并自动继续", "Share redacted resume & continue")}</span>
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
           {/* Next Steps Quick Chips Card */}
           {action.type === "next_steps" && action.items && action.items.length > 0 && (
             <div className="space-y-2.5" data-testid="next-steps-card">
@@ -525,8 +665,8 @@ export function AgentReplyActionsCard({
             </div>
           )}
         </div>
-        )
-      )}
+        );
+      })}
     </div>
   );
 }

@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { ChevronRight, CircleHelp, RefreshCw } from "lucide-react";
 import type { UnderstandingCapability } from "@better-me/agent-contracts";
+import { onAntigravityStateChanged } from "../services/acp-client";
+import { invalidateProbeCache } from "../services/probe-cache";
 import { defaultUnderstandingClient, type UnderstandingClient } from "../services/understanding-client";
 import { useAgentSidebar } from "./AgentSidebar";
 import { useBetterMeAgent } from "../lib/betterme-agent/react";
@@ -19,11 +21,19 @@ export function AgentReaderTools({ client = defaultUnderstandingClient, active =
   const [items, setItems] = useState<UnderstandingCapability[]>([]), [notice, setNotice] = useState<Notice>("");
   const [loading, setLoading] = useState(false), [version, setVersion] = useState(0);
   const refresh = useCallback(() => {
+    invalidateProbeCache("understanding:capabilities");
     setVersion(value => value + 1);
     const EventCtor = (window as unknown as { Event?: typeof Event }).Event ?? Event;
     window.dispatchEvent(new EventCtor("betterme:native-tools-changed"));
   }, []);
   const hasSidebar = Boolean(sidebar);
+  useEffect(() => {
+    if (!active || !hasSidebar) return;
+    return onAntigravityStateChanged(() => {
+      invalidateProbeCache("understanding:capabilities");
+      setVersion(value => value + 1);
+    });
+  }, [active, hasSidebar]);
   useEffect(() => {
     if (!active || !hasSidebar) return;
     const controller = new AbortController(); setLoading(true);

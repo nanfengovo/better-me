@@ -62,6 +62,8 @@ const { createElement: h, act } = React;
 const { createRoot } = await import("react-dom/client");
 const { UiPreferencesProvider } = await import("../src/lib/ui-preferences.tsx");
 const { AgentMarkdownRenderer } = await import("../src/components/AgentMarkdownRenderer.tsx");
+const { ClarificationBundleCard } = await import("../src/components/agent-workspace/ClarificationBundleCard.tsx");
+const { recoverLegacyClarificationCard, sanitizeDuplicateCardJsonContent } = await import("../src/lib/legacy-agent-card.ts");
 const { AgentWorkspace } = await import("../src/components/AgentWorkspace.tsx");
 const { AdvisorRecoverySchema, initialAdvisorRecovery } = await import("../src/lib/advisor-recovery.ts");
 
@@ -615,4 +617,125 @@ test("createResumeAgentContext projects PII-free career diagnostics, consent ban
   assert.ok(canvas.textContent?.includes("华东研发岗位 90 天求职方案"));
   assert.ok(canvas.textContent?.includes("22K+"));
   assert.ok(canvas.textContent?.includes("Due to business unit restructuring"));
+});
+
+test("ClarificationBundleCard isolates duplicate question IDs, extracts inline lettered options, and avoids misleading badges", async () => {
+  let submittedAnswer = "";
+  const duplicateQuestions = [
+    {
+      id: "q1",
+      prompt: "核心职业目标：请选择一个主要方向：A) 寻找全栈/AI工程岗位；B) 技术深度转型；C) 团队领导力；D) 其他（请具体描述）。",
+      selection: "multiple" as const,
+      options: [],
+      allowFreeText: true,
+      canSkip: true,
+    },
+    {
+      id: "q1",
+      prompt: "目标岗位类型（例如：AI应用架构师）",
+      selection: "multiple" as const,
+      options: [],
+      allowFreeText: true,
+      canSkip: true,
+    },
+    {
+      id: "q1",
+      prompt: "关键约束：例如：A) 上海本地/混合；B) 远程/纯线上；C) 无 on-call。",
+      selection: "single" as const,
+      options: [],
+      allowFreeText: true,
+      canSkip: true,
+    },
+  ];
+
+  await mount(
+    h(ClarificationBundleCard, {
+      cardKey: "dup-test",
+      title: "职业方向与目标收敛卡",
+      questions: duplicateQuestions,
+      isDark: false,
+      t: (zh: string) => zh,
+      onSubmit: (_key, formatted) => {
+        submittedAnswer = formatted;
+        return true;
+      },
+    }),
+  );
+
+  const fixture = dom.document.getElementById("fixture")!;
+  const fieldsets = fixture.querySelectorAll("fieldset.clarify-question");
+  assert.equal(fieldsets.length, 3);
+
+  // Q1 & Q3 should have extracted clickable options; Q2 should stay pure free-text ("简答")
+  assert.equal(fieldsets[0]!.querySelectorAll("button.clarify-option").length, 4);
+  assert.equal(fieldsets[1]!.querySelectorAll("button.clarify-option").length, 0);
+  assert.match(fieldsets[1]!.textContent!, /简答/);
+  assert.equal(fieldsets[2]!.querySelectorAll("button.clarify-option").length, 3);
+
+  const inputs = fixture.querySelectorAll<HTMLInputElement>("input.clarify-input");
+  assert.equal(inputs.length, 3);
+  await flush(() => {
+    Object.getOwnPropertyDescriptor(dom.HTMLInputElement.prototype, "value")!.set!.call(inputs[0], "AI 架构");
+    inputs[0]!.dispatchEvent(new dom.Event("input", { bubbles: true }));
+  });
+  assert.equal(inputs[0]!.value, "AI 架构");
+  assert.equal(inputs[1]!.value, "", "typing into question 1 must NOT overwrite question 2");
+  assert.equal(inputs[2]!.value, "", "typing into question 1 must NOT overwrite question 3");
+  assert.match(fixture.textContent!, /已答 1\/3/);
+
+  const optB = Array.from(fieldsets[2]!.querySelectorAll<HTMLButtonElement>("button.clarify-option")).find((b) =>
+    b.textContent?.includes("远程"),
+  )!;
+  await flush(() => optB.click());
+  assert.match(fixture.textContent!, /已答 2\/3/);
+
+  const submitBtn = fixture.querySelector<HTMLButtonElement>("button.clarify-submit")!;
+  await flush(() => submitBtn.click());
+  assert.match(submittedAnswer, /AI 架构/);
+  assert.match(submittedAnswer, /远程/);
+});
+
+test("AgentMarkdownRenderer renders over-escaped Ollama newlines as headings/tables while keeping code literals intact", async () => {
+  const raw = [
+    "好的。\\n\\n### 第一阶段\\n\\n* 架构定位\\n\\n| 模块 | 目标 |\\n| :--- | :--- |\\n| 简历 | 升级 |\\n\\n```js\\nconst s = \"a\\\\nb\";\\n```",
+  ].join("");
+
+  await mount(h(AgentMarkdownRenderer, { content: raw, isDark: false }));
+  const fixture = dom.document.getElementById("fixture")!;
+  assert.ok(fixture.querySelector("h4")?.textContent?.includes("第一阶段"));
+  assert.equal(fixture.querySelectorAll("table").length, 1);
+  assert.ok(fixture.querySelector("code")?.textContent?.includes('a\\nb') || fixture.textContent?.includes('a\\nb'));
+});
+
+test("legacy card sanitizer recovers raw local clarification JSON and strips duplicate raw JSON above cards", () => {
+  const rawMessage = {
+    id: "m-legacy-1",
+    role: "assistant" as const,
+    meta: {
+      provider: "ollama" as const, providerLabel: "Ollama", model: "gemma4",
+      source: "agent-host" as const, status: "ready" as const, observedAt: "2026-01-01T00:00:00.000Z",
+    },
+    content: JSON.stringify({
+      type: "clarification_bundle",
+      title: "职业方向与目标收敛卡",
+      description: "请确认以下 3 项：",
+      questions: [
+        { id: 1, question: "方向：A) 后端；B) 全栈", options: [] },
+        { id: 1, question: "城市要求？", options: [] },
+      ],
+    }),
+  };
+  const recovered = recoverLegacyClarificationCard(rawMessage);
+  assert.ok(recovered && recovered.type === "clarification_bundle");
+  assert.equal(recovered.summary, "请确认以下 3 项：");
+  assert.notEqual(recovered.questions[0]!.id, recovered.questions[1]!.id);
+  assert.equal(sanitizeDuplicateCardJsonContent(rawMessage, recovered), "请确认以下 3 项：");
+
+  const fencedExample = {
+    ...rawMessage,
+    id: "m-fenced-1",
+    content: "```json\n" + rawMessage.content + "\n```",
+  };
+  assert.equal(recoverLegacyClarificationCard(fencedExample), undefined);
+  assert.equal(sanitizeDuplicateCardJsonContent(fencedExample), fencedExample.content);
 });

@@ -17,6 +17,7 @@
     "@better-me/opportunities": "workspace:*",
     "@better-me/source-adapters": "workspace:*",
     "@better-me/storage": "workspace:*",
+    "@mermaid-js/tiny": "12.4.1",
     "cesium": "1.146.0",
     "cheerio": "^1.2.0",
     "class-variance-authority": "^0.7.1",

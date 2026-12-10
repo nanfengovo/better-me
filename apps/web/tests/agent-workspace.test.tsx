@@ -656,16 +656,18 @@ test("resume edits require explicit field sharing and a verified-source approval
 
   await flush(() => {
     Array.from(fixture.querySelectorAll("button")).find((button) => button.textContent?.includes("允许 Agent 读取简历字段"))?.click();
-    const setter = Object.getOwnPropertyDescriptor(dom.window.HTMLTextAreaElement.prototype, "value")?.set;
-    setter?.call(textarea, "请基于已授权简历字段润色个人简介");
-    textarea.dispatchEvent(new Event("input", { bubbles: true }));
   });
+  assert.equal(chatRequestBodies.length, 1, "granting access keeps dispatch behind an explicit send");
   await flush(() => {
+    const setter = Object.getOwnPropertyDescriptor(dom.window.HTMLTextAreaElement.prototype, "value")?.set;
+    setter?.call(textarea, "请基于已授权简历字段继续润色个人简介");
+    textarea.dispatchEvent(new Event("input", { bubbles: true }));
     Array.from(fixture.querySelectorAll("button")).find((button) => button.textContent?.includes("发送"))?.click();
   });
 
   assert.equal(chatRequestBodies.at(-1)?.context?.resumeEditContext?.profile?.headline?.text, "资深全栈工程师");
   assert.equal(chatRequestBodies.at(-1)?.context?.resumeSummary, undefined);
+  assert.equal(chatRequestBodies.at(-1)?.messages?.length, 3, "in-thread resume consent preserves prior conversation turns");
   assert.ok(fixture.textContent?.includes("模型返回的原文与当前简历字段不一致"));
   assert.ok(!fixture.textContent?.includes("模型伪造的旧原文"), "untrusted model source text must not be shown as fact");
   assert.equal(Array.from(fixture.querySelectorAll("button")).filter((button) => button.textContent?.includes("批准并写回简历")).length, 0, "mismatched model source must not be approvable");

@@ -1,3 +1,4 @@
+import { useLiveExecutionState } from "./useLiveExecutionState";
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type Dispatch, type RefObject, type SetStateAction } from "react";
 import type { LlmConfig } from "@better-me/core";
 import type { AgentExecutionSummary, ResumeEditContext, ResumeProposalTarget } from "@better-me/agent-contracts";
@@ -8,6 +9,8 @@ import { triggerAgentGuide } from "../../lib/agent-guide";
 import { isJobSearchRequest } from "../../lib/job-search-intent";
 import { isCareerTailoringRequest } from "../../lib/career-task-intent";
 import { modelImageCapabilityDescription, type ModelImageCapability } from "../../lib/model-image-capability";
+import { resolveSessionRootScopeKey, resolveSessionWorkspaceKey } from "../../lib/advisor-recovery";
+import { announceActiveSessionScope } from "../../services/agent-task-scope";
 import {
   sendAgentChat,
   pauseAgentChatTask,
@@ -16,28 +19,30 @@ import {
   type ResumeTextReference,
 } from "../../services/agent-client";
 import type { ChatGptClient } from "../../services/chatgpt-client";
-import type { AntigravityAcpClient } from "../../services/acp-client";
+import { notifyAntigravityStateChanged, type AntigravityAcpClient } from "../../services/acp-client";
+import { extractTaskClientError } from "../../lib/agent-guidance";
 import type { NativeAccountsClient } from "../../services/native-accounts-client";
 import type { DrawerJobContext } from "../JdMatchDrawer";
 import {
-  applyExecutionEvent,
   createInitialExecutionState,
   getMessageExecutionSummary,
   hasMeaningfulExecutionTrace,
   summarizeExecutionState,
-  type AgentExecutionState,
 } from "../agent-visualizer/execution-state";
 import { useProposalReview } from "./ProposalReviewPrimitive";
 import type { StrategyBriefingData } from "./StrategyBriefingCanvas";
 import type { AdvisorChatRowCallbacks } from "./AdvisorChatMessageRow";
 import type { useAgentTaskRuntime } from "../../lib/agent-task-runtime";
 import type { useAgentRouting } from "../../lib/agent-routing";
+import { isResumeSkillRadarRequest } from "../../lib/resume-skill-radar";
 
 export const DEFAULT_VISIBLE_CHAT_MESSAGES = 24;
 
 export interface UseAdvisorChatSessionArgs {
   workspaceKey: string;
   agentWorkspaceKey?: string;
+  activeThreadId?: string;
+  onStartNewThread?: () => void;
   jobKey: string;
   currentJob: DrawerJobContext | null;
   llmConfig: LlmConfig;
@@ -75,6 +80,8 @@ export interface UseAdvisorChatSessionArgs {
 export function useAdvisorChatSession({
   workspaceKey,
   agentWorkspaceKey,
+  activeThreadId,
+  onStartNewThread,
   jobKey,
   currentJob,
   llmConfig,
@@ -110,12 +117,12 @@ export function useAdvisorChatSession({
 }: UseAdvisorChatSessionArgs) {
   const [shareResumeForEditing, setShareResumeForEditing] = useState(false);
   const [submittedClarifications, setSubmittedClarifications] = useState<Record<string, string>>({});
+  const [resumeShareRequestStates, setResumeShareRequestStates] = useState<Record<string, "approved" | "dismissed">>({});
   const [visibleChatLimit, setVisibleChatLimit] = useState(DEFAULT_VISIBLE_CHAT_MESSAGES);
   const [selectedBriefing, setSelectedBriefing] = useState<StrategyBriefingData | null>(null);
   const [strategyCanvasDismissed, setStrategyCanvasDismissed] = useState(false);
   const [chatLoading, setChatLoading] = useState(false);
-  const [liveExecutionState, setLiveExecutionState] = useState<AgentExecutionState | null>(null);
-  const liveExecutionRef = useRef<AgentExecutionState | null>(null);
+  const { liveExecutionState, liveExecutionRef, setLiveExecutionState, appendExecutionEvent } = useLiveExecutionState();
   const [postRunSummaries, setPostRunSummaries] = useState<Record<string, AgentExecutionSummary>>({});
   const [chatNotice, setChatNotice] = useState("");
   const chatAbortRef = useRef<AbortController | null>(null);
@@ -249,7 +256,7 @@ export function useAdvisorChatSession({
     chatAbortRef.current = null;
     pendingChatRef.current = null;
     kernelChatId.current = undefined;
-    liveExecutionRef.current = null;
+
     setLiveExecutionState(null);
     setPostRunSummaries({});
     setChatLoading(false);
@@ -258,9 +265,10 @@ export function useAdvisorChatSession({
     setShareResumeForEditing(false);
     proposalReview.reset();
     setSubmittedClarifications({});
+    setResumeShareRequestStates({});
     setSelectedBriefing(null);
     setStrategyCanvasDismissed(false);
-  }, [proposalReview]);
+  }, [proposalReview, setLiveExecutionState]);
 
   const handleChatImageSelection = async (event: ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(event.currentTarget.files ?? []);
@@ -289,7 +297,10 @@ export function useAdvisorChatSession({
     }
   };
 
-  const handleSendMessage = async (customText?: string): Promise<boolean> => {
+  const handleSendMessage = async (
+    customText?: string,
+    options?: { authorizeResumeShare?: boolean },
+  ): Promise<boolean> => {
     if (chatImageRead.current) { setAttachmentError(t("图片尚未读取完成，本轮未发送。", "Images are still being read. Nothing was sent.")); return false; }
     const selectedAttachments = customText ? [] : pendingAttachments;
     if (selectedAttachments.length && taskRuntime.runtime.kind === "chatgpt") {
@@ -311,6 +322,16 @@ export function useAdvisorChatSession({
           : "";
     if ((!textToSend && selectedAttachments.length === 0 && selectedReferences.length === 0) || chatLoading || chatAbortRef.current) return false;
 
+    const effectiveShareResume = shareResumeForEditing || Boolean(options?.authorizeResumeShare);
+    if (options?.authorizeResumeShare && !shareResumeForEditing) {
+      setShareResumeForEditing(true);
+    }
+    if (!effectiveShareResume && !selectedAttachments.length && !selectedReferences.length && isResumeSkillRadarRequest(textToSend)) {
+      if (leftViewMode === "jd") showLeftPage("chat");
+      setChatNotice(t("授权当前简历后，可继续发送这条绘图请求。", "Share the current resume to send this chart request."));
+      if (customText) setInputMessage(current => current || textToSend);
+      return false;
+    }
     if (onOpenJobSearch && !selectedAttachments.length && !selectedReferences.length && isJobSearchRequest(textToSend)) {
       onOpenJobSearch(textToSend);
       if (!customText) setInputMessage("");
@@ -356,9 +377,10 @@ export function useAdvisorChatSession({
       phase: "thinking",
       startedAtMs: Date.now(),
       model: taskRuntime.label,
+      ...(taskRuntime.runtime.kind === "model" && taskRuntime.runtime.modelSettings.provider === "ollama" ? { providerLabel: "Ollama" } : {}),
       ...(activeEffort ? { effort: activeEffort } : {}),
     });
-    liveExecutionRef.current = initialExecState;
+
     setLiveExecutionState(initialExecState);
     setChatLoading(true);
     setChatNotice("");
@@ -366,24 +388,24 @@ export function useAdvisorChatSession({
     try {
       if (chatRouting?.blocked) throw new Error("底座状态尚未确认；未使用旧 API 配置补发。");
       taskRuntime.assertSelected();
+      const baseScopeKey = agentWorkspaceKey ?? workspaceKey;
       const reply = await sendChat({
-        workspaceKey: `advisor:${workspaceKey}:${jobKey}`,
-        rootScopeKey: agentWorkspaceKey ?? workspaceKey,
+        workspaceKey: resolveSessionWorkspaceKey(`advisor:${workspaceKey}:${jobKey}`, activeThreadId),
+        rootScopeKey: resolveSessionRootScopeKey(baseScopeKey, activeThreadId),
         runtime: taskRuntime.runtime,
         preferredRuntimeId: taskRuntime.preferredRuntimeId,
         onTask: (task) => { if (chatAbortRef.current === controller) kernelChatId.current = task.id; },
         onExecutionEvent: (execEvent) => {
           if (controller.signal.aborted || chatAbortRef.current !== controller) return;
-          const next = applyExecutionEvent(liveExecutionRef.current ?? initialExecState, execEvent);
-          liveExecutionRef.current = next;
-          setLiveExecutionState(next);
+          appendExecutionEvent(execEvent);
         },
         messages: chatMessagesForRequest([...messages, userMsg]),
         llmConfig,
         signal: controller.signal,
+        allowContextUpdate: true,
         context: {
           currentJob: currentJob ? { title: currentJob.title, company: currentJob.company, location: currentJob.location, description: currentJob.description } : undefined,
-          resumeEditContext: shareResumeForEditing ? resumeEditContext : undefined,
+          resumeEditContext: effectiveShareResume ? resumeEditContext : undefined,
           workspaceSignals: { referenceDate: new Date().toISOString().slice(0, 10) },
         },
       });
@@ -399,6 +421,9 @@ export function useAdvisorChatSession({
       return true;
     } catch (err) {
       if (controller.signal.aborted || chatAbortRef.current !== controller) return false;
+      if (extractTaskClientError(err)?.code === "antigravity_auth_required") {
+        notifyAntigravityStateChanged();
+      }
       const errMessage = err instanceof Error ? err.message : "";
       if (!customText) {
         setInputMessage((current) => current || typedText);
@@ -417,7 +442,7 @@ export function useAdvisorChatSession({
     } finally {
       if (chatAbortRef.current === controller) {
         chatAbortRef.current = null;
-        liveExecutionRef.current = null;
+
         setLiveExecutionState(null);
         setChatLoading(false);
       }
@@ -440,7 +465,7 @@ export function useAdvisorChatSession({
       setPendingAttachments((current) => (current.length ? current : pending.attachments ?? []));
     }
     setChatNotice(t("已停止。修改问题后可以重新发送。", "Stopped. Edit your question and send it again."));
-    liveExecutionRef.current = null;
+
     setLiveExecutionState(null);
     setChatLoading(false);
     queueMicrotask(() => chatComposerRef.current?.focus());
@@ -469,36 +494,69 @@ export function useAdvisorChatSession({
     [setRightPaneOpen],
   );
 
+  const baseRootScopeKey = agentWorkspaceKey ?? workspaceKey;
+  const resolvedRootScopeKey = resolveSessionRootScopeKey(baseRootScopeKey, activeThreadId);
+
+  useEffect(() => {
+    if (messages.length > 0 || activeThreadId) {
+      announceActiveSessionScope(baseRootScopeKey, resolvedRootScopeKey);
+    }
+  }, [baseRootScopeKey, resolvedRootScopeKey, messages.length, activeThreadId]);
+
+  const approveResumeShareRequest = async (cardKey: string, continuePrompt: string) => {
+    if (chatLoading || chatAbortRef.current || !resumeEditContext) return;
+    setShareResumeForEditing(true);
+    setResumeShareRequestStates((prev) => ({ ...prev, [cardKey]: "approved" }));
+    await handleSendMessage(continuePrompt, { authorizeResumeShare: true });
+  };
+
+  const dismissResumeShareRequest = (cardKey: string) => {
+    setResumeShareRequestStates((prev) => ({ ...prev, [cardKey]: "dismissed" }));
+  };
+
   const chatRowCallbacksRef = useRef<AdvisorChatRowCallbacks>({
     handleCopy: () => {},
     handleSendMessage: async () => false,
     decideResumeProposal: async () => {},
     setSubmittedClarification,
+    approveResumeShareRequest: async () => {},
+    dismissResumeShareRequest: () => {},
     openStrategyBriefing,
     chatGptClient,
     acpClient,
     nativeAccountsClient,
     handleQuotaSwitched,
     openComposerModelPicker,
+    rootScopeKey: resolvedRootScopeKey,
+    retrySendDraft: async () => false,
+    startNewThread: onStartNewThread,
   });
   chatRowCallbacksRef.current = {
     handleCopy,
     handleSendMessage,
     decideResumeProposal: proposalReview.decide,
     setSubmittedClarification,
+    approveResumeShareRequest,
+    dismissResumeShareRequest,
     openStrategyBriefing,
     chatGptClient,
     acpClient,
     nativeAccountsClient,
     handleQuotaSwitched,
     openComposerModelPicker,
+    rootScopeKey: resolvedRootScopeKey,
+    retrySendDraft: () => handleSendMessage(),
+    startNewThread: onStartNewThread,
   };
 
   return {
+    setChatNotice,
+    resolvedRootScopeKey,
     shareResumeForEditing,
     setShareResumeForEditing,
     resumeProposalStates: proposalReview.states,
     submittedClarifications,
+    resumeShareRequestStates,
     visibleMessages,
     hiddenMessageCount,
     showMoreMessages: () => setVisibleChatLimit((prev) => prev + DEFAULT_VISIBLE_CHAT_MESSAGES),

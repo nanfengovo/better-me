@@ -118,5 +118,6 @@ test("AgentReplyMeta normalizes raw URL runtime bindings into clean provider + m
   assert.equal(modelEl.textContent?.trim(), "gemini-4-hydrogen");
   assert.doesNotMatch(dom.document.getElementById("fixture")?.textContent ?? "", /https:\/\/generativelanguage/);
   assert.equal(providerEl.getAttribute("title"), "https://generativelanguage.googleapis.com · gemini-4-hydrogen");
+  assert.equal(dom.document.querySelector(".agent-reply-status")?.textContent?.trim(), "回复完成");
   await act(async () => root.unmount());
 });

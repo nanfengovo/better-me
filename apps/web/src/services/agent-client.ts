@@ -20,12 +20,10 @@ import type {
   StrategyPathTier,
   StrategyPhaseItem,
   StrategyResumeRefactorItem,
+  VisualArtifactCard,
 } from "@better-me/agent-contracts";
 import { findResumeContextSource } from "../lib/resume-agent-context";
-import {
-  formatAntigravitySelectionLabel,
-  formatNativeSelectionLabel,
-} from "../lib/agent-task-runtime";
+import { formatNativeSelectionLabel } from "../lib/agent-task-runtime";
 import { createFreeChatTaskClient, defaultFreeChatTaskClient } from "./free-chat-task-client";
 import { understandingModelRuntime, type UnderstandingRuntime } from "./understanding-client";
 import { createJdMatchTaskClient,defaultJdMatchTaskClient } from "./jd-match-task-client";
@@ -89,6 +87,8 @@ export type BoundResumeRefactorModuleItem = ResumeRefactorModuleItem & {
 
 export interface AgentActionCard {
   type: "company_card" | "resume_proposal" | "job_match" | "interview_defense" | "badge_3d" | "clarification_bundle" | "next_steps" | "strategy_briefing" | "resume_refactor_plan" | "resume_share_request" | "visual_artifact";
+  chart?: VisualArtifactCard["chart"];
+  evidence?: VisualArtifactCard["evidence"];
   companyName?: string;
   ownership?: string;
   claimOwnership?: FactOwnershipLevel;
@@ -136,6 +136,9 @@ export interface AgentActionCard {
   questions?: ClarificationQuestion[];
   submitLabel?: string;
   items?: NextStepItem[];
+  reason?: string;
+  fieldsSummary?: string;
+  continuePrompt?: string;
 }
 
 export type AgentResponseSource = "agent-host" | "browser-direct";
@@ -541,6 +544,7 @@ export interface AgentChatRequest {
   llmConfig: LlmConfig;
   signal?: AbortSignal;
   context?: AgentChatContext;
+  allowContextUpdate?: boolean;
   baseUrl?: string;
   workspaceKey?: string;
   rootScopeKey?: string;
@@ -563,12 +567,11 @@ export async function sendAgentChat(params: AgentChatRequest): Promise<ChatMessa
     effectiveRuntime.kind === "antigravity" ? "antigravity" : "custom";
   const fallbackProviderLabel =
     effectiveRuntime.kind === "antigravity"
-      ? formatAntigravitySelectionLabel(effectiveRuntime.model, effectiveRuntime.effort)
+      ? "Antigravity"
       : effectiveRuntime.kind === "native"
         ? formatNativeSelectionLabel({
             profileId: effectiveRuntime.runtimeId,
             model: effectiveRuntime.model,
-            effort: effectiveRuntime.effort,
           })
         : "Agent Host";
   const fallbackModel =
@@ -577,10 +580,6 @@ export async function sendAgentChat(params: AgentChatRequest): Promise<ChatMessa
       : effectiveRuntime.kind === "native"
         ? (effectiveRuntime.model || effectiveRuntime.runtimeId)
         : "selected runtime";
-  const fallbackEffort =
-    effectiveRuntime.kind === "antigravity" || effectiveRuntime.kind === "native"
-      ? effectiveRuntime.effort
-      : undefined;
   return bindResumeProposalSources(
     {
       ...reply,
@@ -589,7 +588,6 @@ export async function sendAgentChat(params: AgentChatRequest): Promise<ChatMessa
         provider: reply.meta?.provider ?? fallbackProvider,
         providerLabel: reply.meta?.providerLabel ?? fallbackProviderLabel,
         model: reply.meta?.model ?? fallbackModel,
-        ...(reply.meta?.effort ?? fallbackEffort ? { effort: reply.meta?.effort ?? fallbackEffort } : {}),
         source: "agent-host",
         status: reply.meta?.status ?? "ready",
         observedAt: reply.meta?.observedAt ?? new Date().toISOString(),

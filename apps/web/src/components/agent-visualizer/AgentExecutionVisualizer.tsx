@@ -13,7 +13,12 @@ import {
   formatCompactDuration,
   type AgentExecutionState,
 } from "./execution-state";
-import { PixelCrabCompanion } from "./PixelCrabCompanion";
+import {
+  PixelCrabCompanion,
+  companionPersonaGlyph,
+  companionPersonaToggleCopy,
+  resolveCompanionPersona,
+} from "./PixelCrabCompanion";
 import { ReasoningTracePanel } from "./ReasoningTracePanel";
 import { ToolCallTimeline } from "./ToolCallTimeline";
 import "./agent-execution-visualizer.css";
@@ -40,6 +45,8 @@ export interface AgentExecutionVisualizerProps {
   variant?: "compact" | "wide";
   live: boolean;
   isDark?: boolean;
+  provider?: string;
+  providerLabel?: string;
   modelLabel?: string;
   effort?: AgentMessageReasoningEffort;
   fallbackStatusText?: string;
@@ -51,7 +58,7 @@ function formatEffortDisplay(effort: AgentMessageReasoningEffort | undefined): s
   if (effort === "low") return "Low";
   if (effort === "medium") return "Medium";
   if (effort === "high") return "High";
-  if (effort === "xhigh") return "Extra";
+  if (effort === "xhigh") return "Extra High";
   return "Max";
 }
 
@@ -126,6 +133,8 @@ export function AgentExecutionVisualizer({
   variant = "compact",
   live,
   isDark = false,
+  provider,
+  providerLabel,
   modelLabel,
   effort,
   fallbackStatusText,
@@ -155,8 +164,21 @@ export function AgentExecutionVisualizer({
     return () => window.clearInterval(timer);
   }, [live, effectiveState.startedAtMs]);
 
-  const resolvedEffort = effort ?? effectiveState.effort;
-  const resolvedModel = modelLabel ?? effectiveState.model;
+  const resolvedEffort = live
+    ? effectiveState.appliedEffort ?? undefined
+    : effectiveState.effort ?? effort;
+  const visibleModel = effectiveState.model ?? modelLabel;
+  const resolvedModel = live
+    ? visibleModel?.replace(/ · (Default|Low|Medium|High|Extra(?: High)?|Max)$/i, "")
+    : visibleModel;
+  const resolvedProviderLabel = effectiveState.providerLabel ?? providerLabel;
+  const persona = resolveCompanionPersona({
+    provider,
+    providerLabel: resolvedProviderLabel,
+    modelLabel: resolvedModel,
+  });
+  const personaGlyph = companionPersonaGlyph(persona);
+  const toggleCopy = companionPersonaToggleCopy(persona, t);
   const effortBadgeText = formatEffortDisplay(resolvedEffort);
   const modelPillText = useMemo(() => {
     if (resolvedModel && effortBadgeText) return `${resolvedModel} · ${effortBadgeText}`;
@@ -283,16 +305,13 @@ export function AgentExecutionVisualizer({
             type="button"
             className="bm-exec-crab-toggle"
             data-testid="pixel-crab-toggle"
+            data-companion-persona={persona}
             aria-pressed={crabEnabled}
-            aria-label={t("切换像素小螃蟹陪伴精灵", "Toggle pixel crab companion")}
-            title={
-              crabEnabled
-                ? t("隐藏像素小螃蟹剧场", "Hide pixel crab companion")
-                : t("展开像素小螃蟹剧场", "Show pixel crab companion")
-            }
+            aria-label={toggleCopy.aria}
+            title={crabEnabled ? toggleCopy.hideTitle : toggleCopy.showTitle}
             onClick={handleToggleCrab}
           >
-            <span aria-hidden="true">🦀</span>
+            <span aria-hidden="true">{personaGlyph}</span>
             <span>
               {isCompact
                 ? crabEnabled
@@ -313,6 +332,8 @@ export function AgentExecutionVisualizer({
               phase={effectiveState.phase}
               live={live}
               effort={resolvedEffort}
+              provider={provider}
+              providerLabel={resolvedProviderLabel}
               modelLabel={resolvedModel}
               usedTokens={effectiveState.usedTokens}
               contextWindow={effectiveState.contextWindow}

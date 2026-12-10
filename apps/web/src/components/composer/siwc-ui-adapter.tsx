@@ -133,9 +133,9 @@ export const ContinueWithChatGPTButton = forwardRef<HTMLButtonElement, ContinueW
     }
     const {
       locale = "en",
-      loading: _loading,
+      loading = false,
       appearance: _appearance,
-      label: _label,
+      label = "continue",
       variant: _variant,
       logoSrc: _logoSrc,
       className,
@@ -143,15 +143,29 @@ export const ContinueWithChatGPTButton = forwardRef<HTMLButtonElement, ContinueW
       type = "button",
       ...rest
     } = props;
+    const isBusy = Boolean(loading);
+    const labelText = isBusy
+      ? (locale === "zh" ? "正在等待浏览器授权…" : "Waiting for browser sign-in…")
+      : disabled
+        ? (locale === "zh" ? "ChatGPT 登录暂不可用" : "ChatGPT sign-in unavailable")
+        : label === "sign-in"
+          ? (locale === "zh" ? "登录 ChatGPT" : "Sign in with ChatGPT")
+          : (locale === "zh" ? "使用 ChatGPT 登录" : "Continue with ChatGPT");
     return (
       <button
         {...rest}
         ref={ref}
         type={type}
-        disabled={disabled ?? true}
-        className={joinClasses("siwc", "siwc-continue", "siwc-continue--unavailable", className)}
+        disabled={disabled ?? false}
+        aria-busy={isBusy || undefined}
+        className={joinClasses(
+          "siwc",
+          "siwc-continue",
+          disabled && !isBusy ? "siwc-continue--unavailable" : undefined,
+          className,
+        )}
       >
-        <span>{locale === "zh" ? "ChatGPT 直连扩展未启用" : "ChatGPT extension unavailable"}</span>
+        <span>{labelText}</span>
       </button>
     );
   },

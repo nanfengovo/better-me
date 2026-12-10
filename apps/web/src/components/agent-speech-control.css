@@ -97,9 +97,9 @@
 
 .agent-auto-speech-toggle.is-compact,
 .agent-sidebar .agent-auto-speech-toggle.is-compact {
-  width: 28px;
-  height: 28px;
-  min-height: 28px;
+  width: 25px;
+  height: 25px;
+  min-height: 25px;
   padding: 0;
   justify-content: center;
   border-radius: 8px;

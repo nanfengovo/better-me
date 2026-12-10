@@ -232,16 +232,16 @@ test("ChatGptComposerMenu lists real models, toggles ChatGPT plan switch, render
   assert.match(options[0]!.textContent ?? "", /GPT-5 Mini/);
   assert.match(options[1]!.textContent ?? "", /GPT-5/);
 
-  // Official @siwc/react ChatGPTUsageIndicator must appear with localized Manage usage CTA
-  assert.match(dom.document.body.textContent ?? "", /正在使用 ChatGPT 套餐|Using ChatGPT plan/);
-  const manageBtn = [...dom.document.querySelectorAll("button")].find(btn => /(管理用量|Manage usage)/.test(btn.textContent ?? ""));
-  assert.ok(manageBtn, "Manage usage button from official @siwc/react must render");
+  assert.match(dom.document.body.textContent ?? "", /ChatGPT 套餐调度|ChatGPT plan routing/i);
+  const manageBtn = [...dom.document.querySelectorAll("button")].find(btn => /(查看用量明细|Manage usage|View usage)/i.test(btn.textContent ?? ""));
+  assert.ok(manageBtn, "The account usage link is available before selecting a model");
   await flush(() => manageBtn.click());
-  assert.deepEqual(openedUrls, ["https://chatgpt.com/settings/usage"]);
+  assert.equal(manageBtn.getAttribute("aria-expanded"), "true");
+  assert.deepEqual(openedUrls, [], "Reading BetterMe usage stays in the model picker");
 
   // Select GPT-5 -> switches BetterMeAgent selection to chatgpt + updates top bar without API key
   await flush(() => options[1]!.click());
-  assert.deepEqual(latestSelection, { kind: "chatgpt", profileId: "prof-1", model: "gpt-5" });
+  assert.deepEqual(latestSelection, { kind: "chatgpt", profileId: "prof-1", model: "gpt-5", effort: "medium" });
   assert.match(dom.document.querySelector(".agent-pill-badge")?.textContent ?? "", /ChatGPT · gpt-5/i);
 
   // Reopen and toggle ChatGPT plan switch off -> returns to configured model
@@ -525,6 +525,159 @@ test("AgentPetLauncher renders 3D Corgi media state machine, previews all 8 stat
   assert.equal(opened, 1);
 });
 
+test("AgentPetLauncher follows the current Agent and keeps a fixed character across Agent changes", async () => {
+  const host = dom.document.createElement("div");
+  dom.document.body.append(host);
+  root = createRoot(host as unknown as Element);
+  const render = (agentIdentity?: import("../src/lib/pet-agent-identity").PetAgentIdentity) => root!.render(
+    <UiPreferencesProvider initialPreferences={{ locale: "zh", theme: "light", agentPetId: "wisdom-sheep" }}>
+      <AgentPetLauncher followAgentAvailable agentIdentity={agentIdentity} open={false} running={0}
+        hasError={agentIdentity?.phase === "running"} controlsId="sidebar-1" onOpen={() => {}} />
+    </UiPreferencesProvider>,
+  );
+  const dock = () => host.querySelector(".agent-pet-dock");
+  const portrait = () => host.querySelector(".agent-sidebar-launcher .agent-pet-character");
+  const button = (name: string) => {
+    const found = [...host.querySelectorAll<HTMLButtonElement>("button")].find(candidate => candidate.textContent?.trim() === name);
+    assert.ok(found, `Missing button ${name}`);
+    return found;
+  };
+
+  await flush(() => render());
+  assert.equal(dock()?.getAttribute("data-pet-character"), "betterme");
+  assert.match(portrait()?.querySelector("img")?.getAttribute("src") ?? "", /agent-characters\/bundled\/betterme-v3\.webp$/);
+  await flush(() => render({ family: "claude", provider: "Claude Code", label: "Claude Code · sonnet", model: "sonnet", phase: "running" }));
+  assert.equal(portrait()?.getAttribute("data-character"), "claude");
+  assert.equal(portrait()?.getAttribute("data-state"), "working");
+  assert.match(portrait()?.querySelector("img")?.getAttribute("src") ?? "", /claude\/focus\.webp$/);
+  assert.match(host.querySelector(".agent-pet-role-indicator")?.textContent ?? "", /Claude Code.*执行中/);
+  await flush(() => host.querySelector<HTMLButtonElement>(".agent-pet-wardrobe-trigger")!.click());
+  assert.match(host.querySelector(".agent-pet-role-copy")?.textContent ?? "", /Claude Code.*sonnet/);
+
+  await flush(() => button("固定角色").click());
+  assert.equal(portrait()?.getAttribute("data-character"), "claude");
+  for (const id of ["betterme", "antigravity", "local"]) {
+    const thumb = host.querySelector(`.agent-pet-role-thumb [data-character="${id}"] img`);
+    assert.equal(thumb?.getAttribute("src"), `/agent-characters/bundled/${id}-v3.webp`);
+  }
+  await flush(() => button("智慧绵羊").click());
+  assert.equal(dock()?.getAttribute("data-pet-character"), null);
+  assert.equal(dock()?.getAttribute("data-pet-id"), "wisdom-sheep");
+  const characterCard = host.querySelector<HTMLButtonElement>(".agent-pet-role-grid button:has([data-character=gemini])");
+  assert.ok(characterCard);
+  await flush(() => characterCard.click());
+  assert.equal(portrait()?.getAttribute("data-character"), "gemini");
+  assert.match(dom.localStorage.getItem("betterme.ui.preferences.v1") ?? "", /"agentPetDisplay":"gemini"/);
+
+  await flush(() => render({ family: "codex", provider: "Codex CLI", label: "Codex CLI · gpt-5.4", model: "gpt-5.4", phase: "attention" }));
+  assert.equal(portrait()?.getAttribute("data-character"), "gemini");
+  assert.match(host.querySelector(".agent-pet-role-copy")?.textContent ?? "", /待关注.*Codex CLI.*gpt-5\.4/);
+  await flush(() => button("跟随 Agent").click());
+  assert.equal(portrait()?.getAttribute("data-character"), "codex");
+  assert.equal(portrait()?.getAttribute("data-state"), "attention");
+  assert.match(dom.localStorage.getItem("betterme.ui.preferences.v1") ?? "", /"agentPetDisplay":"follow-agent"/);
+  assert.match(portrait()?.querySelector("img")?.getAttribute("src") ?? "", /gpt\/wait\.webp$/);
+});
+
+test("the detached Agent stays tracked when its panel opens and can return to the application window", async (t) => {
+  type Command = import("../src/lib/agent-companion-bridge").AgentCompanionCommand;
+  type Snapshot = import("../src/lib/agent-companion-bridge").AgentCompanionSnapshot;
+  const snapshots: Array<Snapshot | null> = [];
+  let receive: ((value: Command) => void) | undefined;
+  Object.defineProperty(dom, "desktopApi", { configurable: true, value: {
+    platform: "darwin",
+    syncAgentCompanion: async (value: Snapshot | null) => {
+      snapshots.push(value);
+      return value?.surface === "desktop";
+    },
+    onAgentCompanionCommand: (callback: (value: Command) => void) => {
+      receive = callback;
+      return () => { receive = undefined; };
+    },
+  } });
+  t.after(() => Reflect.deleteProperty(dom, "desktopApi"));
+  const host = dom.document.createElement("div");
+  dom.document.body.append(host);
+  root = createRoot(host as unknown as Element);
+  let opens = 0;
+  const render = (open: boolean) => root!.render(
+    <UiPreferencesProvider initialPreferences={{ locale: "zh", theme: "light" }}>
+      <AgentPetLauncher followAgentAvailable open={open} running={0} controlsId="sidebar-1" onOpen={() => { opens += 1; }}
+        agentIdentity={{ family: "antigravity", provider: "Antigravity", label: "Antigravity · gemini-4-hydrogen",
+          model: "gemini-4-hydrogen", phase: "selected" }} />
+    </UiPreferencesProvider>,
+  );
+  const dock = () => host.querySelector<HTMLElement>(".agent-pet-dock");
+  await flush(() => render(false));
+  assert.equal(snapshots.at(-1)?.pack, null);
+  assert.equal(snapshots.at(-1)?.portrait, "antigravity");
+  assert.equal(snapshots.at(-1)?.name, "Antigravity");
+  assert.equal(dock()?.hidden, true);
+  await flush(() => receive?.({ type: "set-role", role: "antigravity" }));
+  assert.equal(snapshots.at(-1)?.pack, null);
+  assert.equal(snapshots.at(-1)?.portrait, "antigravity");
+  assert.equal(snapshots.at(-1)?.model, "gemini-4-hydrogen");
+  await flush(() => receive?.({ type: "set-role", role: "follow-agent" }));
+  assert.equal(snapshots.at(-1)?.portrait, "antigravity");
+  await flush(() => receive?.({ type: "open-agent" }));
+  assert.equal(opens, 1);
+  await flush(() => render(true));
+  assert.equal(snapshots.at(-1)?.surface, "desktop");
+  await flush(() => receive?.({ type: "set-surface", surface: "window" }));
+  assert.equal(snapshots.at(-1)?.surface, "window");
+  assert.equal(dock()?.hidden, true);
+  await flush(() => render(false));
+  assert.equal(dock()?.hidden, false);
+  await flush(() => receive?.({ type: "toggle-name" }));
+  assert.equal(dock()?.querySelector(".agent-pet-stage-label"), null);
+  await flush(() => receive?.({ type: "set-surface", surface: "hidden" }));
+  assert.equal(dock()?.hidden, true);
+  await flush(() => receive?.({ type: "set-surface", surface: "desktop" }));
+  assert.equal(snapshots.at(-1)?.surface, "desktop");
+});
+
+test("floating Agent artwork keeps the last decoded pose through an interrupted change", async (t) => {
+  const { AgentPetCharacter } = await import("../src/components/AgentPetCharacter");
+  const pending = new Map<string, () => void>();
+  const prototype = dom.HTMLImageElement.prototype;
+  const previous = Object.getOwnPropertyDescriptor(prototype, "decode");
+  Object.defineProperty(prototype, "decode", {
+    configurable: true,
+    value(this: HTMLImageElement) {
+      return new Promise<void>(resolve => pending.set(new URL(this.src).pathname.split("/").pop()!, resolve));
+    },
+  });
+  t.after(() => {
+    if (previous) Object.defineProperty(prototype, "decode", previous);
+    else Reflect.deleteProperty(prototype, "decode");
+  });
+  const host = dom.document.createElement("div");
+  dom.document.body.append(host);
+  root = createRoot(host as unknown as Element);
+  const render = (pose: "idle" | "focus" | "wait") => root!.render(
+    <UiPreferencesProvider initialPreferences={{ locale: "zh", theme: "light", reduceMotion: true }}>
+      <AgentPetCharacter character="codex" pose={pose} floating />
+    </UiPreferencesProvider>,
+  );
+  const visible = () => host.querySelector("img[data-visible=true]")?.getAttribute("src")?.split("/").pop();
+  const resolveDecode = (file: string) => {
+    const resolve = pending.get(file);
+    assert.ok(resolve, `missing decode for ${file}`);
+    resolve();
+  };
+  await flush(() => render("idle"));
+  await flush(() => resolveDecode("idle.webp"));
+  assert.equal(visible(), "idle.webp");
+  assert.equal(host.querySelector(".agent-pet-idle-layers"), null, "reduced motion skips the extra images");
+  await flush(() => render("focus"));
+  await flush(() => render("wait"));
+  await flush(() => resolveDecode("focus.webp"));
+  assert.equal(visible(), "idle.webp", "a superseded decode must not paint");
+  await flush(() => resolveDecode("wait.webp"));
+  assert.equal(visible(), "wait.webp");
+  assert.equal(host.querySelectorAll("img").length, 1, "reduced motion swaps without an outgoing frame");
+});
+
 test("ChatGptAgentControls preserves network error details and retries the model catalog", async () => {
   const message = "无法连接 ChatGPT 服务，请检查网络或代理设置；输入已保留，未切换付费 API。";
   const fake = makeFakeClient({
@@ -623,4 +776,102 @@ test("account picker waits for selection to commit and removes only the confirme
   await click('button[title="添加新的 ChatGPT 账号"]');
   assert.deepEqual(fake.calls.signIn, [{ newProfile: true }]);
   assert.doesNotMatch(host.textContent ?? "", /本机账号记录已删除/);
+});
+
+test("non-Electron ChatGPT sign-in requests openInSystemBrowser without popup and Reopen in browser cancels stale attempt before restarting", async () => {
+  const openCalls: unknown[][] = [];
+  const originalOpen = dom.open;
+  (dom as unknown as { open: (...args: unknown[]) => unknown }).open = (...args: unknown[]) => {
+    openCalls.push(args);
+    return null;
+  };
+  let attemptSeq = 0;
+  const cancelled: string[] = [];
+  const signInCalls: unknown[] = [];
+  let currentState: ChatGptState = {
+    activeProfileId: "prof-expired",
+    profiles: [{
+      id: "prof-expired",
+      label: "测试账号 · fixture-login@example.test",
+      name: "测试账号",
+      email: "fixture-login@example.test",
+      state: "reauth-required",
+      sharing: true,
+    }],
+    usageUrl: "https://chatgpt.com/settings/usage",
+    automaticBillingFallback: false,
+  };
+  const client: ChatGptClient = {
+    state: async () => currentState,
+    signIn: async (options) => {
+      signInCalls.push(options ?? {});
+      attemptSeq += 1;
+      const attemptId = `att-${attemptSeq}`;
+      currentState = {
+        ...currentState,
+        attempt: {
+          id: attemptId,
+          profileId: "prof-expired",
+          phase: "waiting",
+          expiresAt: "2099-01-01T00:00:00.000Z",
+        },
+      };
+      return {
+        attemptId,
+        authorizationUrl: `http://127.0.0.1:43210/auth/continue/${`tok${attemptSeq}_`.padEnd(43, "a")}`,
+        openedInSystemBrowser: true,
+      };
+    },
+    cancelSignIn: async (attemptId) => {
+      cancelled.push(attemptId);
+      currentState = { ...currentState, attempt: undefined };
+      return currentState;
+    },
+    selectProfile: async () => currentState,
+    signOut: async () => ({ state: currentState, remoteRevoked: true }),
+    removeProfile: async () => ({ state: currentState, revocation: "no-local-session" }),
+    models: async () => [],
+    retry: async () => currentState,
+    respond: async () => { throw new Error("not used in UI test"); },
+  };
+
+  try {
+    const host = dom.document.createElement("div");
+    dom.document.body.append(host);
+    root = createRoot(host as unknown as Element);
+
+    await flush(() => root!.render(
+      <UiPreferencesProvider>
+        <BetterMeAgentProvider workspaceKey="siwc-test-system-browser">
+          <ChatGptComposerMenu llmConfig={baseConfig} client={client} />
+        </BetterMeAgentProvider>
+      </UiPreferencesProvider>,
+    ));
+
+    const trigger = dom.document.querySelector(".chatgpt-composer-trigger") as HTMLButtonElement;
+    await flush(() => trigger.click());
+
+    const continueBtn = dom.document.querySelector("[data-oai-siwc-composer-button]") as HTMLButtonElement;
+    assert.ok(continueBtn, "continue button must render");
+    assert.equal(continueBtn.disabled, false, "continue button must remain clickable even when @siwc/react package is absent");
+    await flush(() => continueBtn.click());
+
+    assert.deepEqual(openCalls, [], "non-Electron signIn handled by host browser must not open eager popup");
+    assert.deepEqual(signInCalls, [{ profileId: "prof-expired", openInSystemBrowser: true }]);
+    assert.match(dom.document.body.textContent ?? "", /已改由本机默认浏览器完成授权/);
+
+    const reopenBtn = [...dom.document.querySelectorAll<HTMLButtonElement>(".chatgpt-composer-waiting-actions button")]
+      .find(b => /重新在浏览器打开授权页|Reopen in browser/.test(b.textContent ?? ""));
+    assert.ok(reopenBtn, "Reopen in browser button must render when waiting");
+    await flush(() => reopenBtn.click());
+
+    assert.deepEqual(cancelled, ["att-1"]);
+    assert.deepEqual(signInCalls, [
+      { profileId: "prof-expired", openInSystemBrowser: true },
+      { profileId: "prof-expired", openInSystemBrowser: true },
+    ]);
+    assert.deepEqual(openCalls, []);
+  } finally {
+    (dom as unknown as { open: typeof dom.open }).open = originalOpen;
+  }
 });

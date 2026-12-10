@@ -1,6 +1,8 @@
 /** @jsxRuntime automatic */
 import { memo, useMemo, useState, type ReactNode } from "react";
 import { Check, Copy, Terminal, Shield, Sparkles } from "lucide-react";
+import { normalizeDisplayMarkdown } from "../lib/clarification-normalize";
+import { AgentMermaidDiagram } from "./AgentMermaidDiagram";
 
 interface AgentMarkdownRendererProps {
   content: string;
@@ -12,7 +14,7 @@ interface AgentMarkdownRendererProps {
  * Highlights standards, bold technical terms, interview strategies, and code snippets.
  */
 export const AgentMarkdownRenderer = memo(function AgentMarkdownRenderer({ content, isDark = true }: AgentMarkdownRendererProps) {
-  const blocks = useMemo(() => (content ? parseBlocks(content) : []), [content]);
+  const blocks = useMemo(() => (content ? parseBlocks(normalizeDisplayMarkdown(content)) : []), [content]);
 
   if (!content) return null;
 
@@ -31,7 +33,7 @@ type TableAlignment = "left" | "center" | "right";
 type BlockType =
   | { type: "paragraph"; text: string }
   | { type: "header"; level: number; text: string }
-  | { type: "code"; lang: string; code: string }
+  | { type: "code"; lang: string; code: string; closed: boolean }
   | { type: "blockquote"; text: string }
   | { type: "ul"; items: string[] }
   | { type: "ol"; items: string[] }
@@ -135,7 +137,7 @@ function parseBlocks(markdown: string): BlockType[] {
         codeLines.push(cur);
         i++;
       }
-      blocks.push({ type: "code", lang, code: codeLines.join("\n") });
+      blocks.push({ type: "code", lang, code: codeLines.join("\n"), closed: /^`{3,}\s*$/.test(lines[i]?.trim() ?? "") });
       i++;
       continue;
     }
@@ -286,7 +288,7 @@ const BlockRenderer = memo(function BlockRenderer({ block, isDark }: { block: Bl
     case "paragraph": {
       return (
         <p className="leading-relaxed whitespace-pre-wrap">
-          {renderInline(block.text, isDark)}
+          {renderInline(block.text, isDark, true, true)}
         </p>
       );
     }
@@ -413,6 +415,9 @@ const BlockRenderer = memo(function BlockRenderer({ block, isDark }: { block: Bl
     }
 
     case "code": {
+      if (block.closed && /^mermaid(?:\s|$)/i.test(block.lang)) {
+        return <AgentMermaidDiagram source={block.code} isDark={isDark} sourceView={<CodeBlock lang="mermaid" code={block.code} isDark={isDark} />} />;
+      }
       return <CodeBlock lang={block.lang} code={block.code} isDark={isDark} />;
     }
 
@@ -467,7 +472,27 @@ function CodeBlock({ lang, code, isDark }: { lang: string; code: string; isDark:
 }
 
 // ── Inline Markdown & Standard Highlight Tokenizer ──────────────────
-function renderInline(text: string, isDark: boolean, allowBold = true): ReactNode[] {
+// Keep very long plain sections of a Markdown paragraph selectable and
+// searchable. Completed groups of actual lines can skip offscreen layout.
+function renderLongParagraphText(text: string) {
+  if (text.length < 16_384) return text;
+  const lines = text.split("\n");
+  if (lines.length < 130) return text;
+  const groups: ReactNode[] = [lines[0] + "\n"];
+  const linesPerGroup = 64;
+  for (let i = 1; i < lines.length - 1; i += linesPerGroup) {
+    const end = Math.min(i + linesPerGroup, lines.length - 1);
+    groups.push(
+      <span key={i} style={{ display: "block", contentVisibility: "auto", containIntrinsicBlockSize: `auto ${end - i}lh` }}>
+        {lines.slice(i, end).join("\n") + "\n"}
+      </span>,
+    );
+  }
+  groups.push(lines.at(-1));
+  return groups;
+}
+
+function renderInline(text: string, isDark: boolean, allowBold = true, paragraph = false): ReactNode[] {
   if (!text) return [];
 
   // Match bold (**text**), inline code (`code`), markdown links ([label](url)), and special Chinese brackets (【tag】)
@@ -573,6 +598,6 @@ function renderInline(text: string, isDark: boolean, allowBold = true): ReactNod
       );
     }
 
-    return part;
+    return paragraph ? renderLongParagraphText(part) : part;
   });
 }

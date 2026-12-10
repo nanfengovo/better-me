@@ -1,4 +1,4 @@
-import type { CSSProperties, ReactNode, RefObject } from "react";
+import type { CSSProperties, RefObject } from "react";
 import type {
   AgentRoutingPolicy,
   AntigravityAcpState,
@@ -6,11 +6,16 @@ import type {
   AntigravityLoginResult,
   AntigravityModelDescriptor,
   AntigravityPermissionMode,
+  ChatGptModel,
+  ChatGptProfile,
+  ChatGptState,
+  LocalFreeModelDescriptor,
   NativeProviderId,
   NativeProviderProfilesState,
 } from "@better-me/agent-contracts";
 import type { LlmConfig } from "@better-me/core";
 import type { NativeLoginStatus } from "../../services/native-accounts-client";
+import type { ChatGptSignInOptions } from "../../services/chatgpt-client";
 
 export type PickerProviderTab =
   | "favorites"
@@ -29,6 +34,37 @@ export interface ChatGptDirectFooterSummary {
   sub: string;
 }
 
+export interface ChatGptDirectPickerControllerProps {
+  isChatGptSelected: boolean;
+  chatGptState?: ChatGptState;
+  savedProfiles: readonly ChatGptProfile[];
+  activeProfile?: ChatGptProfile;
+  connectedWithSharing: boolean;
+  isLimitIssue: boolean;
+  waiting: boolean;
+  operation: string;
+  loadingModels: boolean;
+  models: readonly ChatGptModel[];
+  modelError: string;
+  error: string;
+  authorizationUrl: string;
+  selectedProfileId: string;
+  selectedModelSlug: string;
+  selectedEffort: AntigravityEffortLevel;
+  onRefreshModels: () => void;
+  onStartSignIn: (options?: ChatGptSignInOptions) => void;
+  onSelectProfile: (profileId: string) => void;
+  onRemoveProfile: (profileId: string) => void;
+  onSelectChatGptModel: (slug: string) => void;
+  onChangeEffort: (effort: AntigravityEffortLevel) => void;
+  onToggleChatGptPlan: () => void;
+  onManageUsage: () => void;
+  onOpenLimitDialog: () => void;
+  onRetryLimit: () => void;
+  onCancelSignIn: () => void;
+  onReopenSignIn?: () => void;
+}
+
 export interface ModelPickerPopoverProps {
   menuId: string;
   align: "left" | "right";
@@ -36,6 +72,7 @@ export interface ModelPickerPopoverProps {
   style: CSSProperties;
   popoverRef: RefObject<HTMLDivElement | null>;
   locale: "zh" | "en";
+  isDark?: boolean;
   t: (zh: string, en: string) => string;
   busy: boolean;
   llmConfig: LlmConfig;
@@ -48,6 +85,9 @@ export interface ModelPickerPopoverProps {
   acpState?: AntigravityAcpState;
   acpLoading: boolean;
   acpLoginHint: string;
+  acpLoginPending?: boolean;
+  acpLoginUrl?: string;
+  onCancelAntigravityLogin?: () => Promise<void>;
   selectedSelectionKind: "current" | "chatgpt" | "antigravity" | "native";
   selectedAntigravityProfileId: string;
   selectedAntigravityModelId: string;
@@ -93,7 +133,12 @@ export interface ModelPickerPopoverProps {
   ) => Promise<void>;
   onOpenExternalUrl: (url: string) => void;
 
-  /* Configured API & Unified Local CLI Actions */
+  /* Configured API & Unified Local CLI Actions + Auto-Discovered Local Free Models */
+  localFreeModels?: readonly LocalFreeModelDescriptor[];
+  localFreeLoading?: boolean;
+  onRefreshLocalFreeModels?: () => void;
+  onEnsureLocalFreeModels?: () => Promise<readonly LocalFreeModelDescriptor[] | undefined>;
+  onSelectLocalFreeModel?: (item: LocalFreeModelDescriptor) => void;
   isRoutingManaged: boolean;
   routingPolicy?: AgentRoutingPolicy;
   onSelectConfiguredApi: () => void;
@@ -101,15 +146,16 @@ export interface ModelPickerPopoverProps {
   onSelectLocalCli: (runtimeId: string) => void;
   onOpenSettings: () => void;
   onClosePopover?: () => void;
+  selectionError?: string;
+  agentStorageBlocked?: boolean;
+  onReloadAgentAndRetrySelection?: () => Promise<void>;
 
-  /* ChatGPT SIWC state summary for honest Quota Popover, Footer & Rail Badge */
+  /* ChatGPT SIWC state summary & unified Direct controller props */
   chatGptConnected?: boolean;
   chatGptLimitReached?: boolean;
   chatGptProfilesCount?: number;
   chatGptFooterSummary?: ChatGptDirectFooterSummary;
-
-  /* Existing ChatGPT SIWC Panel Content */
-  chatGptPaneContent: ReactNode;
+  chatGptDirect: ChatGptDirectPickerControllerProps;
 }
 
 export function getOtherLocalCliOptions(t: (zh: string, en: string) => string) {
@@ -136,6 +182,14 @@ export function compactTierBadge(tierName?: string): { text: string; tone: "ultr
   };
 }
 
+export function supportedChatGptDirectEfforts(modelSlug?: string): readonly AntigravityEffortLevel[] {
+  const trimmed = modelSlug?.trim() ?? "";
+  if (trimmed && /^(?:gpt-4o|gpt-4\.1|gpt-4-turbo|gpt-3\.5|chatgpt-4o)/i.test(trimmed)) {
+    return [];
+  }
+  return ["low", "medium", "high", "xhigh"];
+}
+
 export function clampEffortForDescriptor(
   descriptor: { isOrchestrator?: boolean; supportedEfforts: readonly AntigravityEffortLevel[]; defaultEffort?: AntigravityEffortLevel },
   desired: AntigravityEffortLevel,
@@ -145,25 +199,34 @@ export function clampEffortForDescriptor(
   return descriptor.supportedEfforts[descriptor.supportedEfforts.length - 1] ?? descriptor.defaultEffort ?? "high";
 }
 
+export function extractOrchestratorPlannerName(descriptor: AntigravityModelDescriptor): string {
+  if (descriptor.plannerLabel?.trim()) return descriptor.plannerLabel.trim();
+  const parenMatch = /\(([^)]+)\)/.exec(descriptor.name);
+  if (parenMatch?.[1]?.trim()) return parenMatch[1].trim();
+  const stripped = descriptor.name.replace(/^Orchestrator\b[\s:-]*/i, "").trim();
+  return stripped || descriptor.shortName || descriptor.id;
+}
+
+/**
+ * Formats official Antigravity catalog entries dynamically without hardcoded
+ * model overrides or synthetic "D" / "New" badges.
+ */
 export function formatModelRowDisplay(descriptor: AntigravityModelDescriptor): {
   title: string;
   orchestratorSub?: string;
-  isNew?: boolean;
-  capBadge?: string;
+  deprecated?: boolean;
 } {
-  if (descriptor.id === "gemini-pro-orchestrator-neon") {
-    return { title: "Orchestrator", orchestratorSub: "Gemini 4 Neon High", isNew: true };
+  if (descriptor.isOrchestrator) {
+    return {
+      title: "Orchestrator",
+      orchestratorSub: `Planner · ${extractOrchestratorPlannerName(descriptor)}`,
+      ...(descriptor.deprecated ? { deprecated: true } : {}),
+    };
   }
-  if (descriptor.id === "gemini-pro-orchestrator") {
-    return { title: "Orchestrator", orchestratorSub: "Gemini 4 Carbon High", isNew: true };
-  }
-  if (descriptor.family === "gemini") {
-    return { title: descriptor.name, isNew: true };
-  }
-  if (descriptor.family === "claude") {
-    return { title: descriptor.name, capBadge: "D" };
-  }
-  return { title: descriptor.name };
+  return {
+    title: descriptor.name,
+    ...(descriptor.deprecated ? { deprecated: true } : {}),
+  };
 }
 
 export function permissionMeta(mode: AntigravityPermissionMode, isZh: boolean): { icon: string; label: string } {
@@ -179,14 +242,9 @@ export function permissionMeta(mode: AntigravityPermissionMode, isZh: boolean): 
   }
 }
 
-export function hasRightThinkingColumn(tab: PickerProviderTab, chatGptSubMode: ChatGptSubMode): boolean {
-  return (
-    tab === "favorites"
-    || tab === "antigravity"
-    || tab === "claude"
-    || (tab === "chatgpt" && chatGptSubMode === "codex")
-    || tab === "gemini"
-  );
+export function hasRightThinkingColumn(_tab: PickerProviderTab, _chatGptSubMode: ChatGptSubMode): boolean {
+  // Keep every provider tab in the same balanced 3-column anatomy so switching never jumps popover width.
+  return true;
 }
 
 export function activeNativeProviderForTab(

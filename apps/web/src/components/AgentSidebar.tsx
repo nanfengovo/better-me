@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
+import { forwardRef, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Bot, CircleHelp, PanelRightClose, Settings2 } from "lucide-react";
+import type { LlmConfig } from "@better-me/core";
 import { useBetterMeAgent } from "../lib/betterme-agent/react";
 import "./agent-sidebar.css";
 import { AGENT_LESSONS, AgentWorkflowGuide, type AgentLesson } from "./AgentWorkflowGuide";
@@ -10,9 +11,12 @@ import { AgentHelpHome } from "./AgentHelpHome";
 import { readTutorial, tutorialKey, tutorialStorage } from "../lib/agent-tutorial";
 import { privateStorage as localStorage } from "../lib/private-storage";
 import { useUiPreferences } from "../lib/ui-preferences";
+import type { WorkspacePage } from "../lib/workspace-navigation";
 import { openSystemSettings } from "../lib/settings-navigation";
 import { useShellEvent } from "../lib/shell-bus";
-import { AgentPetLauncher } from "./AgentPetLauncher";
+import { usePetAgentSignal } from "../lib/pet-agent-signal";
+import { canUseDesktopAgentCompanion } from "../lib/agent-companion-bridge";
+import { AgentPetLauncher, type AgentPetLauncherProps } from "./AgentPetLauncher";
 import type { UnderstandingClient } from "../services/understanding-client";
 import {
   AgentSidebarContext as Context,
@@ -71,6 +75,24 @@ function formatAgentResizeHud(width: number, snappedLabel: ResizeSnapLabel, view
 }
 export { useAgentSidebar };
 
+const phoneQuery = "(max-width: 640px)";
+function subscribePhoneViewport(update: () => void) {
+  const media = window.matchMedia?.(phoneQuery);
+  media?.addEventListener?.("change", update);
+  return () => media?.removeEventListener?.("change", update);
+}
+const isPhoneViewport = () => window.matchMedia?.(phoneQuery).matches ?? (window.innerWidth > 0 && window.innerWidth <= 640);
+
+const FollowingPetLauncher = forwardRef<HTMLButtonElement, AgentPetLauncherProps>(
+  function FollowingPetLauncher(props, ref) {
+    const signal = usePetAgentSignal();
+    const { agentPetDisplay = "follow-agent" } = useUiPreferences();
+    const phone = useSyncExternalStore(subscribePhoneViewport, isPhoneViewport, () => false);
+    if (phone && (!signal.followAgentAvailable || agentPetDisplay === "classic")) return null;
+    return <AgentPetLauncher {...props} {...signal} ref={ref} />;
+  },
+);
+
 /** UI lifetime is separate from task lifetime. Stable portal targets never move on tab/route changes. */
 export function AgentSurface({ name, children }: { name: Surface; children: ReactNode }) {
   const sidebar = useAgentSidebar();
@@ -109,12 +131,20 @@ function Slot({ name }: { name: Surface }) {
 
 export function AgentSidebarProvider({
   children,
+  desktopPage,
+  viewportOverlay,
   understandingClient,
   hideLauncher = false,
+  llmConfig,
+  onOpenAiConfig,
 }: {
   children: ReactNode;
+  desktopPage?: WorkspacePage;
+  viewportOverlay?: ReactNode;
   understandingClient?: UnderstandingClient;
   hideLauncher?: boolean;
+  llmConfig?: LlmConfig;
+  onOpenAiConfig?: () => void;
 }) {
   const { t } = useUiPreferences();
   const [open, setOpen] = useState(false), [mounted, setMounted] = useState(false), [tab, setTab] = useState<Tab>("conversation"), [conversation, setConversation] = useState<Conversation>("writing");
@@ -456,7 +486,7 @@ export function AgentSidebarProvider({
   const displayedSnap = resizeStart.current ? resizeStart.current.snappedLabel : null;
   const layoutStyle = useMemo(() => ({ "--agent-sidebar-width": `${displayedWidth}px` }) as CSSProperties, [displayedWidth]);
 
-  return <Context.Provider value={value}><div ref={layoutRef} className={`agent-layout ${open ? "is-agent-open" : ""} ${resizing ? "is-agent-resizing" : ""}`} data-user-resized={userResized ? "true" : undefined} style={layoutStyle}>
+  return <Context.Provider value={value}><div ref={layoutRef} className={`agent-layout ${open ? "is-agent-open" : ""} ${resizing ? "is-agent-resizing" : ""}`} data-desktop-page={desktopPage} data-user-resized={userResized ? "true" : undefined} style={layoutStyle}>
     <div className="agent-layout-app" inert={open && coversApp} aria-hidden={open && coversApp ? true : undefined}>{children}</div>
     <div ref={resizerRef} className="agent-sidebar-resizer no-print" role="separator" aria-label={t("调节 Agent 面板宽度", "Resize Agent panel")} aria-orientation="vertical" aria-valuemin={AGENT_WIDTH_MIN} aria-valuemax={maxWidth} aria-valuenow={displayedWidth} tabIndex={open && !coversApp ? 0 : -1} hidden={!open || coversApp}
       title={t("拖动调节宽度（按住 Alt 取消吸附），双击或按 Enter 恢复默认", "Drag to resize (hold Alt to disable snap); double-click or press Enter to reset")}
@@ -529,8 +559,11 @@ export function AgentSidebarProvider({
       )}
       </div>
     </aside>
-    {!hideLauncher && !(typeof window !== "undefined" && window.innerWidth > 0 && window.innerWidth <= 640) && (
-      <AgentPetLauncher
+    {(!hideLauncher || canUseDesktopAgentCompanion()) && (
+      <FollowingPetLauncher
+        hideInline={hideLauncher}
+        llmConfig={llmConfig}
+        onOpenAiConfig={onOpenAiConfig}
         ref={launcher}
         open={open}
         running={running}
@@ -542,5 +575,8 @@ export function AgentSidebarProvider({
         onOpen={() => show()}
       />
     )}
-  </div></Context.Provider>;
+  </div>
+    {/* Keep telemetry outside the layout's descendant selectors and within the identity gate. */}
+    {viewportOverlay && <div className="no-print" hidden={open && coversApp} inert={open && coversApp}>{viewportOverlay}</div>}
+  </Context.Provider>;
 }

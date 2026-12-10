@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { RefreshCw, Search } from "lucide-react";
 import {
   DEFAULT_ANTIGRAVITY_MODEL_CATALOG,
@@ -11,11 +11,18 @@ import {
   type NativeCliModelDescriptor,
   type NativeProviderProfilesState,
 } from "@better-me/agent-contracts";
+import { useFavoriteModels, type FavoriteModelEntry } from "../../lib/favorite-models";
 import { fetchUsage, type UsageSnapshot } from "../../services/system-status-client";
 import { OPEN_STATUS_EVENT } from "../desktop/DynamicIsland";
 import { AntigravityAccountDeck } from "./AntigravityAccountDeck";
+import { ChatGptDirectPane } from "./ChatGptDirectPane";
 import { ModelPickerFooterBar } from "./ModelPickerFooterBar";
-import { ModelPickerModelCatalog } from "./ModelPickerModelCatalog";
+import {
+  ModelPickerModelCatalog,
+  buildAntigravityFavoriteEntry,
+  buildLocalFreeFavoriteEntry,
+  buildNativeFavoriteEntry,
+} from "./ModelPickerModelCatalog";
 import { ModelPickerProviderRail, ModelPickerThinkingColumn } from "./ModelPickerProviderRail";
 import { NativeCliAccountAuthDeck } from "./NativeCliAccountAuthDeck";
 import {
@@ -55,6 +62,7 @@ export function ModelPickerPopover({
   style,
   popoverRef,
   locale,
+  isDark = true,
   t,
   busy,
   llmConfig,
@@ -65,6 +73,9 @@ export function ModelPickerPopover({
   acpState,
   acpLoading,
   acpLoginHint,
+  acpLoginPending,
+  acpLoginUrl,
+  onCancelAntigravityLogin,
   selectedSelectionKind,
   selectedAntigravityProfileId,
   selectedAntigravityModelId,
@@ -97,6 +108,11 @@ export function ModelPickerPopover({
   onCancelNativeLogin,
   onAuthorizeNativeApiKey,
   onOpenExternalUrl,
+  localFreeModels = [],
+  localFreeLoading = false,
+  onRefreshLocalFreeModels,
+  onEnsureLocalFreeModels,
+  onSelectLocalFreeModel,
   isRoutingManaged,
   routingPolicy,
   onSelectConfiguredApi,
@@ -104,17 +120,21 @@ export function ModelPickerPopover({
   onSelectLocalCli,
   onOpenSettings,
   onClosePopover,
+  selectionError = "",
+  agentStorageBlocked = false,
+  onReloadAgentAndRetrySelection,
   chatGptConnected = false,
   chatGptLimitReached = false,
   chatGptProfilesCount = 0,
   chatGptFooterSummary,
-  chatGptPaneContent,
+  chatGptDirect,
 }: ModelPickerPopoverProps) {
   const isZh = locale === "zh";
   const [searchQuery, setSearchQuery] = useState("");
   const [quotaOpen, setQuotaOpen] = useState(false);
   const [usageSnap, setUsageSnap] = useState<UsageSnapshot | null>(null);
   const [instantSwitch, setInstantSwitch] = useState(false);
+  const [chatGptShowInfo, setChatGptShowInfo] = useState(false);
 
   const [addingAccountFor, setAddingAccountFor] = useState<string | null>(null);
   const [newAccountLabel, setNewAccountLabel] = useState("");
@@ -143,62 +163,173 @@ export function ModelPickerPopover({
     setApiKeyDraft("");
   }, [activeTab, chatGptSubMode]);
 
-  const catalog: readonly AntigravityModelDescriptor[] = useMemo(() => {
-    const raw = acpState?.models && acpState.models.length > 0
-      ? acpState.models
-      : DEFAULT_ANTIGRAVITY_MODEL_CATALOG;
-    return raw.filter(item => !item.deprecated || item.id === selectedAntigravityModelId);
-  }, [acpState?.models, selectedAntigravityModelId]);
+  const rawAcpCatalog: readonly AntigravityModelDescriptor[] = useMemo(
+    () => (acpState?.models && acpState.models.length > 0 ? acpState.models : DEFAULT_ANTIGRAVITY_MODEL_CATALOG),
+    [acpState?.models],
+  );
+
+  // Orchestrator planner choices returned by `agy acp` (filtering deprecated planners unless currently selected).
+  const orchestratorPlanners: readonly AntigravityModelDescriptor[] = useMemo(
+    () => rawAcpCatalog.filter(item => item.isOrchestrator && (!item.deprecated || item.id === selectedAntigravityModelId)),
+    [rawAcpCatalog, selectedAntigravityModelId],
+  );
+
+  // Collapse multiple Orchestrator planner models into one official unified `Orchestrator` row.
+  const unifiedAntigravityCatalog: readonly AntigravityModelDescriptor[] = useMemo(() => {
+    const standard = rawAcpCatalog.filter(item => !item.isOrchestrator && (!item.deprecated || item.id === selectedAntigravityModelId));
+    if (orchestratorPlanners.length === 0) return standard;
+    const activePlanner =
+      orchestratorPlanners.find(item => item.id === selectedAntigravityModelId)
+      ?? orchestratorPlanners.find(item => item.recommended && !item.deprecated)
+      ?? orchestratorPlanners.find(item => item.id === "gemini-pro-orchestrator-neon")
+      ?? orchestratorPlanners[0]!;
+    return [...standard, activePlanner];
+  }, [rawAcpCatalog, orchestratorPlanners, selectedAntigravityModelId]);
 
   const parsedSelected = useMemo(
-    () => parseAntigravityModelSlug(selectedAntigravityModelId || catalog[0]?.id || "gemini-4-neon", catalog),
-    [selectedAntigravityModelId, catalog],
+    () => parseAntigravityModelSlug(selectedAntigravityModelId || rawAcpCatalog[0]?.id || "gemini-4-neon", rawAcpCatalog),
+    [selectedAntigravityModelId, rawAcpCatalog],
   );
 
   const activeAntigravityDescriptor: AntigravityModelDescriptor = useMemo(
     () =>
-      catalog.find(item => item.id === parsedSelected.baseModelId)
-      ?? catalog[0]
+      rawAcpCatalog.find(item => item.id === parsedSelected.baseModelId)
+      ?? rawAcpCatalog[0]
       ?? DEFAULT_ANTIGRAVITY_MODEL_CATALOG[0]!,
-    [catalog, parsedSelected.baseModelId],
+    [rawAcpCatalog, parsedSelected.baseModelId],
   );
 
   const visibleAntigravityModels = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    const base = activeTab === "favorites"
-      ? catalog.filter(item =>
-          item.recommended
-          || item.id === "gemini-4-carbon"
-          || item.id === "claude-opus-5-5"
-          || item.id === "gemini-4-hydrogen",
-        )
-      : catalog;
-    if (!q) return base;
-    return base.filter(item =>
-      item.name.toLowerCase().includes(q)
-      || item.shortName.toLowerCase().includes(q)
-      || item.id.toLowerCase().includes(q),
-    );
-  }, [activeTab, catalog, searchQuery]);
+    if (!q) return unifiedAntigravityCatalog;
+    return unifiedAntigravityCatalog.filter(item => {
+      if (
+        item.name.toLowerCase().includes(q)
+        || item.shortName.toLowerCase().includes(q)
+        || item.id.toLowerCase().includes(q)
+      ) {
+        return true;
+      }
+      if (item.isOrchestrator) {
+        return (
+          "orchestrator".includes(q)
+          || orchestratorPlanners.some(p => p.name.toLowerCase().includes(q) || p.id.toLowerCase().includes(q))
+        );
+      }
+      return false;
+    });
+  }, [orchestratorPlanners, unifiedAntigravityCatalog, searchQuery]);
+
+  const activeNativeProviderState: NativeProviderProfilesState | undefined = useMemo(() => {
+    if (!activeNativeProvider) return undefined;
+    const found = nativeProviders.find(item => item.providerId === activeNativeProvider);
+    if (found && found.profiles.length > 0) return found;
+    return {
+      providerId: activeNativeProvider,
+      installed: found?.installed ?? true,
+      supported: found?.supported ?? true,
+      activeProfileId: found?.activeProfileId ?? "default",
+      profiles: [
+        {
+          id: "default",
+          providerId: activeNativeProvider,
+          label: isZh ? "默认主账号" : "Default",
+          isDefault: true,
+          authorized: false,
+          status: "needs_authorization",
+          createdAt: "",
+        },
+      ],
+      ...(found?.models ? { models: found.models } : {}),
+      ...(found?.unavailableReason ? { unavailableReason: found.unavailableReason } : {}),
+    };
+  }, [activeNativeProvider, isZh, nativeProviders]);
+
+  const fullNativeCatalog: readonly NativeCliModelDescriptor[] = useMemo(() => {
+    if (!activeNativeProvider) return [];
+    if (activeNativeProviderState?.models && activeNativeProviderState.models.length > 0) {
+      return activeNativeProviderState.models;
+    }
+    return NATIVE_CLI_MODEL_CATALOGS[activeNativeProvider] ?? [];
+  }, [activeNativeProvider, activeNativeProviderState?.models]);
 
   const activeNativeCatalog: readonly NativeCliModelDescriptor[] = useMemo(() => {
-    if (!activeNativeProvider) return [];
-    const base = NATIVE_CLI_MODEL_CATALOGS[activeNativeProvider] ?? [];
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return base;
-    return base.filter(item =>
+    if (!q) return fullNativeCatalog;
+    return fullNativeCatalog.filter(item =>
       item.name.toLowerCase().includes(q)
       || item.shortName.toLowerCase().includes(q)
       || item.id.toLowerCase().includes(q),
     );
-  }, [activeNativeProvider, searchQuery]);
+  }, [fullNativeCatalog, searchQuery]);
 
-  const activeNativeDescriptor: NativeCliModelDescriptor | undefined = useMemo(() => {
-    if (!activeNativeProvider) return undefined;
-    const full = NATIVE_CLI_MODEL_CATALOGS[activeNativeProvider] ?? [];
-    const chosenId = selectedNativeModelByProvider[activeNativeProvider];
-    return full.find(item => item.id === chosenId) ?? resolveNativeCliDefaultModel(activeNativeProvider);
-  }, [activeNativeProvider, selectedNativeModelByProvider]);
+  const effectiveRightNativeProvider: "claude-code" | "codex" | "gemini-cli" | null =
+    activeNativeProvider
+    ?? (activeTab === "favorites"
+      && selectedSelectionKind === "native"
+      && (selectedNativeProviderId === "claude-code"
+        || selectedNativeProviderId === "codex"
+        || selectedNativeProviderId === "gemini-cli")
+      ? selectedNativeProviderId
+      : null);
+
+  const effectiveRightNativeCatalog: readonly NativeCliModelDescriptor[] = useMemo(() => {
+    if (!effectiveRightNativeProvider) return [];
+    const found = nativeProviders.find(item => item.providerId === effectiveRightNativeProvider);
+    if (found?.models && found.models.length > 0) return found.models;
+    return NATIVE_CLI_MODEL_CATALOGS[effectiveRightNativeProvider] ?? [];
+  }, [effectiveRightNativeProvider, nativeProviders]);
+
+  const effectiveRightNativeDescriptor: NativeCliModelDescriptor | undefined = useMemo(() => {
+    if (!effectiveRightNativeProvider) return undefined;
+    const chosenId = selectedNativeModelByProvider[effectiveRightNativeProvider];
+    return (
+      effectiveRightNativeCatalog.find(item => item.id === chosenId)
+      ?? effectiveRightNativeCatalog.find(item => item.recommended)
+      ?? effectiveRightNativeCatalog[0]
+      ?? resolveNativeCliDefaultModel(effectiveRightNativeProvider)
+    );
+  }, [effectiveRightNativeCatalog, effectiveRightNativeProvider, selectedNativeModelByProvider]);
+
+  // Seed default Favorites lazily in memory from current catalogs (zero localStorage writes until user stars/unstars).
+  const defaultFavoriteEntries = useMemo<FavoriteModelEntry[]>(() => {
+    const entries: FavoriteModelEntry[] = [];
+    for (const item of unifiedAntigravityCatalog) {
+      if (item.recommended || item.id === "gemini-4-carbon" || item.id === "gemini-4-hydrogen" || item.id === "claude-opus-5-5" || item.isOrchestrator) {
+        entries.push(buildAntigravityFavoriteEntry(item));
+      }
+    }
+    const codexState = nativeProviders.find(p => p.providerId === "codex");
+    const codexFirst = codexState?.models?.find(m => m.recommended) ?? codexState?.models?.[0];
+    if (codexState?.installed && codexFirst) {
+      entries.push(buildNativeFavoriteEntry("codex", codexFirst));
+    }
+    if (localFreeModels[0]) {
+      entries.push(buildLocalFreeFavoriteEntry(localFreeModels[0]));
+    }
+    return entries;
+  }, [unifiedAntigravityCatalog, nativeProviders, localFreeModels]);
+
+  const {
+    favorites,
+    hasCustomized: hasCustomizedFavorites,
+    isFavorite,
+    toggleFavorite,
+    restoreDefaults: restoreDefaultFavorites,
+  } = useFavoriteModels(defaultFavoriteEntries);
+
+  async function togglePickerFavorite(entry: FavoriteModelEntry) {
+    if (hasCustomizedFavorites || !onEnsureLocalFreeModels) {
+      toggleFavorite(entry);
+      return;
+    }
+    // The first star persists the default list, including its discovered local model.
+    const models = await onEnsureLocalFreeModels();
+    if (!models) return;
+    const defaults = defaultFavoriteEntries.filter(item => item.kind !== "local-free");
+    if (models[0]) defaults.push(buildLocalFreeFavoriteEntry(models[0]));
+    toggleFavorite(entry, defaults);
+  }
 
   const antigravityProfiles: readonly AntigravityProfile[] = useMemo(() => {
     if (acpState?.profiles && acpState.profiles.length > 0) {
@@ -224,30 +355,6 @@ export function ModelPickerPopover({
   const activeAcpProfile =
     antigravityProfiles.find(item => item.id === resolvedAcpProfileId)
     ?? antigravityProfiles[0]!;
-
-  const activeNativeProviderState: NativeProviderProfilesState | undefined = useMemo(() => {
-    if (!activeNativeProvider) return undefined;
-    const found = nativeProviders.find(item => item.providerId === activeNativeProvider);
-    if (found && found.profiles.length > 0) return found;
-    return {
-      providerId: activeNativeProvider,
-      installed: found?.installed ?? true,
-      supported: found?.supported ?? true,
-      activeProfileId: found?.activeProfileId ?? "default",
-      profiles: [
-        {
-          id: "default",
-          providerId: activeNativeProvider,
-          label: isZh ? "默认主账号" : "Default",
-          isDefault: true,
-          authorized: false,
-          status: "needs_authorization",
-          createdAt: "",
-        },
-      ],
-      ...(found?.unavailableReason ? { unavailableReason: found.unavailableReason } : {}),
-    };
-  }, [activeNativeProvider, isZh, nativeProviders]);
 
   const resolvedNativeSlotId = useMemo(() => {
     if (!activeNativeProviderState) return "default";
@@ -281,6 +388,52 @@ export function ModelPickerPopover({
     };
   }, [antigravityProfiles.length, chatGptProfilesCount, nativeProviders]);
 
+  const handleSelectFavorite = (entry: FavoriteModelEntry) => {
+    if (entry.kind === "antigravity") {
+      const parsedFav = parseAntigravityModelSlug(entry.modelId, rawAcpCatalog);
+      const target = rawAcpCatalog.find(item => item.id === parsedFav.baseModelId) ?? activeAntigravityDescriptor;
+      onSelectAntigravityModel(
+        parsedFav.baseModelId,
+        clampEffortForDescriptor(target, parsedFav.effort ?? selectedEffort),
+      );
+      return;
+    }
+    if (entry.kind === "native-cli" && entry.providerId && entry.providerId !== "opencode") {
+      const pid = entry.providerId as "claude-code" | "codex" | "gemini-cli";
+      const nativeList =
+        nativeProviders.find(item => item.providerId === pid)?.models
+        ?? NATIVE_CLI_MODEL_CATALOGS[pid]
+        ?? [];
+      const desc = nativeList.find(item => item.id === entry.modelId);
+      const desiredEff = selectedNativeEffortByProvider[pid] ?? "high";
+      const clampedEff = (desc
+        ? clampEffortForDescriptor(desc, desiredEff) ?? desc.defaultEffort
+        : undefined) ?? desiredEff;
+      onSelectNativeModel(pid, entry.modelId, clampedEff);
+      return;
+    }
+    if (entry.kind === "chatgpt") {
+      if (!chatGptDirect.connectedWithSharing || !chatGptDirect.activeProfile) {
+        onSelectTab("chatgpt");
+        onChangeChatGptSubMode("direct");
+        return;
+      }
+      chatGptDirect.onSelectChatGptModel(entry.modelId);
+      return;
+    }
+    if (entry.kind === "local-free") {
+      onSelectLocalFreeModel?.({
+        id: entry.modelId,
+        name: entry.title,
+        source: entry.localSource ?? "ollama",
+        baseUrl: entry.baseUrl ?? "http://127.0.0.1:11434/v1",
+        isLocalWeights: entry.localSource !== "opencode-free",
+      });
+      return;
+    }
+    onSelectConfiguredApi();
+  };
+
   useEffect(() => {
     if (!quotaOpen) return;
     let cancelled = false;
@@ -292,48 +445,53 @@ export function ModelPickerPopover({
     return () => { cancelled = true; };
   }, [quotaOpen]);
 
+  const keyDownHandlerRef = useRef<(event: KeyboardEvent) => void>(() => {});
+  keyDownHandlerRef.current = (event: KeyboardEvent) => {
+    if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return;
+    const digit = Number(event.key);
+    if (!Number.isInteger(digit) || digit < 1 || digit > 8 || busy) return;
+    if (activeTab === "antigravity") {
+      const target = visibleAntigravityModels[digit - 1];
+      if (!target) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setInstantSwitch(true);
+      onSelectAntigravityModel(target.id, clampEffortForDescriptor(target, selectedEffort));
+      requestAnimationFrame(() => setInstantSwitch(false));
+      return;
+    }
+    if (activeTab === "favorites") {
+      const q = searchQuery.trim().toLowerCase();
+      const visibleFavs = q
+        ? favorites.filter(e => e.title.toLowerCase().includes(q) || (e.subtitle ?? "").toLowerCase().includes(q) || e.modelId.toLowerCase().includes(q))
+        : favorites;
+      const target = visibleFavs[digit - 1];
+      if (!target) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setInstantSwitch(true);
+      handleSelectFavorite(target);
+      requestAnimationFrame(() => setInstantSwitch(false));
+      return;
+    }
+    if (activeNativeProvider) {
+      const target = activeNativeCatalog[digit - 1];
+      if (!target) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setInstantSwitch(true);
+      const desiredEffort = selectedNativeEffortByProvider[activeNativeProvider];
+      const clamped = clampEffortForDescriptor(target, desiredEffort) ?? target.defaultEffort;
+      onSelectNativeModel(activeNativeProvider, target.id, clamped);
+      requestAnimationFrame(() => setInstantSwitch(false));
+    }
+  };
+
   useEffect(() => {
-    if (!isAntigravityOrFavTab && !activeNativeProvider) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return;
-      const digit = Number(event.key);
-      if (!Number.isInteger(digit) || digit < 1 || digit > 8 || busy) return;
-      if (isAntigravityOrFavTab) {
-        const target = visibleAntigravityModels[digit - 1];
-        if (!target) return;
-        event.preventDefault();
-        event.stopPropagation();
-        setInstantSwitch(true);
-        const clamped = clampEffortForDescriptor(target, selectedEffort);
-        onSelectAntigravityModel(target.id, clamped);
-        requestAnimationFrame(() => setInstantSwitch(false));
-        return;
-      }
-      if (activeNativeProvider) {
-        const target = activeNativeCatalog[digit - 1];
-        if (!target) return;
-        event.preventDefault();
-        event.stopPropagation();
-        setInstantSwitch(true);
-        const desiredEffort = selectedNativeEffortByProvider[activeNativeProvider];
-        const clamped = clampEffortForDescriptor(target, desiredEffort) ?? target.defaultEffort;
-        onSelectNativeModel(activeNativeProvider, target.id, clamped);
-        requestAnimationFrame(() => setInstantSwitch(false));
-      }
-    };
+    const onKeyDown = (event: KeyboardEvent) => keyDownHandlerRef.current(event);
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, [
-    activeNativeCatalog,
-    activeNativeProvider,
-    busy,
-    isAntigravityOrFavTab,
-    onSelectAntigravityModel,
-    onSelectNativeModel,
-    selectedEffort,
-    selectedNativeEffortByProvider,
-    visibleAntigravityModels,
-  ]);
+  }, []);
 
   const quotaPopoverSide: "right" | "left" | "inline" = useMemo(() => {
     if (typeof window === "undefined") return "right";
@@ -380,12 +538,12 @@ export function ModelPickerPopover({
 
   const headerLabel = (() => {
     switch (activeTab) {
-      case "favorites": return t("★ 常用精选模型", "★ Favorites");
+      case "favorites": return t("★ 收藏模型", "★ Favorites");
       case "antigravity": return "Google Antigravity";
       case "claude": return "Claude Code CLI";
       case "chatgpt": return "ChatGPT & Codex";
       case "gemini": return "Gemini CLI";
-      case "api": return t("API 与本地 Ollama", "API & Local Ollama");
+      case "api": return t("本机免费 & API", "Local Free & API");
       case "local": return t("其他 CLI 与路由策略", "Other CLI & Routing");
     }
   })();
@@ -448,119 +606,220 @@ export function ModelPickerPopover({
                   <RefreshCw size={12} className={acpLoading ? "is-spinning" : ""} />
                 </button>
               )}
+              {activeTab === "api" && onRefreshLocalFreeModels && (
+                <button
+                  type="button"
+                  className="bm-thinking-icon-btn"
+                  disabled={busy || localFreeLoading}
+                  aria-label={t("扫描本机免费模型", "Scan local free models")}
+                  title={t("扫描本机 Ollama / LM Studio", "Scan local Ollama / LM Studio")}
+                  onClick={onRefreshLocalFreeModels}
+                >
+                  <RefreshCw size={12} className={localFreeLoading ? "is-spinning" : ""} />
+                </button>
+              )}
             </div>
 
-            {activeTab === "chatgpt" && chatGptSubMode === "direct" ? (
-              <>
-                <div className="bm-picker-chatgpt-pane">{chatGptPaneContent}</div>
-                {quotaTriggerControl}
-              </>
-            ) : (
-              <>
-                {(activeTab === "antigravity" || (activeTab === "favorites" && antigravityProfiles.length > 1)) && (
-                  <AntigravityAccountDeck
-                    antigravityProfiles={antigravityProfiles}
-                    activeAcpProfile={activeAcpProfile}
-                    addingAccountFor={addingAccountFor}
-                    newAccountLabel={newAccountLabel}
-                    busy={busy}
-                    t={t}
-                    onSetAddingAccountFor={setAddingAccountFor}
-                    onSetNewAccountLabel={setNewAccountLabel}
-                    onSelectAntigravityProfile={onSelectAntigravityProfile}
-                    onCreateAntigravityProfile={onCreateAntigravityProfile}
-                    onDeleteAntigravityProfile={onDeleteAntigravityProfile}
-                  />
-                )}
-                {activeNativeProvider && activeNativeProviderState && activeNativeSlot && (
-                  <NativeCliAccountAuthDeck
-                    providerId={activeNativeProvider}
-                    activeNativeProviderState={activeNativeProviderState}
-                    activeNativeSlot={activeNativeSlot}
-                    activeNativeDescriptor={activeNativeDescriptor}
-                    nativeLoading={nativeLoading}
-                    nativeError={nativeError}
-                    nativeLoginByProvider={nativeLoginByProvider}
-                    addingAccountFor={addingAccountFor}
-                    newAccountLabel={newAccountLabel}
-                    claudeCodeInput={claudeCodeInput}
-                    showApiKeyFallbackFor={showApiKeyFallbackFor}
-                    apiKeyDraft={apiKeyDraft}
-                    busy={busy}
-                    t={t}
-                    onSetAddingAccountFor={setAddingAccountFor}
-                    onSetNewAccountLabel={setNewAccountLabel}
-                    onSetClaudeCodeInput={setClaudeCodeInput}
-                    onSetShowApiKeyFallbackFor={setShowApiKeyFallbackFor}
-                    onSetApiKeyDraft={setApiKeyDraft}
-                    onRefreshNativeProviders={onRefreshNativeProviders}
-                    onSelectNativeProfile={onSelectNativeProfile}
-                    onCreateNativeProfile={onCreateNativeProfile}
-                    onDeleteNativeProfile={onDeleteNativeProfile}
-                    onStartNativeLogin={onStartNativeLogin}
-                    onSubmitClaudeAuthCode={onSubmitClaudeAuthCode}
-                    onCancelNativeLogin={onCancelNativeLogin}
-                    onAuthorizeNativeApiKey={onAuthorizeNativeApiKey}
-                    onOpenExternalUrl={onOpenExternalUrl}
-                  />
-                )}
-
-                <div className="bm-picker-search-bar">
-                  <Search size={13} className="bm-picker-search-icon" aria-hidden="true" />
-                  <input
-                    type="text"
-                    value={searchQuery}
-                    onChange={event => setSearchQuery(event.target.value)}
-                    placeholder={t("筛选模型… (⌘1–⌘8 秒切)", "Filter models… (⌘1–⌘8)")}
-                    aria-label={t("搜索模型", "Search models")}
-                    className="bm-picker-search-input"
-                  />
-                </div>
-
-                <ModelPickerModelCatalog
-                  activeTab={activeTab}
-                  isAntigravityOrFavTab={isAntigravityOrFavTab}
-                  activeNativeProvider={activeNativeProvider}
-                  visibleAntigravityModels={visibleAntigravityModels}
-                  activeNativeCatalog={activeNativeCatalog}
-                  parsedSelectedBaseModelId={parsedSelected.baseModelId}
-                  selectedSelectionKind={selectedSelectionKind}
-                  selectedEffort={selectedEffort}
-                  selectedNativeProviderId={selectedNativeProviderId}
-                  selectedNativeModelByProvider={selectedNativeModelByProvider}
-                  selectedNativeEffortByProvider={selectedNativeEffortByProvider}
-                  searchQuery={searchQuery}
-                  llmConfig={llmConfig}
-                  isRoutingManaged={isRoutingManaged}
-                  routingPolicy={routingPolicy}
-                  busy={busy}
-                  isZh={isZh}
-                  t={t}
-                  onSelectAntigravityModel={onSelectAntigravityModel}
-                  onSelectNativeModel={onSelectNativeModel}
-                  onSelectConfiguredApi={onSelectConfiguredApi}
-                  onSelectOpenCodeSlot={onSelectOpenCodeSlot}
-                  onSelectLocalCli={onSelectLocalCli}
-                  onOpenSettings={onOpenSettings}
-                />
-
-                {!showRightColumn && quotaTriggerControl}
-              </>
+            {activeTab === "chatgpt" && chatGptSubMode === "direct" && (
+              <ChatGptDirectPane
+                locale={locale}
+                isDark={isDark}
+                t={t}
+                hasAgent
+                isChatGptSelected={chatGptDirect.isChatGptSelected}
+                state={chatGptDirect.chatGptState}
+                savedProfiles={chatGptDirect.savedProfiles}
+                activeProfile={chatGptDirect.activeProfile}
+                connectedWithSharing={chatGptDirect.connectedWithSharing}
+                isLimitIssue={chatGptDirect.isLimitIssue}
+                waiting={chatGptDirect.waiting}
+                busy={busy}
+                operation={chatGptDirect.operation}
+                loadingModels={chatGptDirect.loadingModels}
+                error={chatGptDirect.error}
+                authorizationUrl={chatGptDirect.authorizationUrl}
+                showInfo={chatGptShowInfo}
+                onToggleInfo={() => setChatGptShowInfo(v => !v)}
+                onRefreshModels={chatGptDirect.onRefreshModels}
+                onStartSignIn={chatGptDirect.onStartSignIn}
+                onSelectProfile={chatGptDirect.onSelectProfile}
+                onRemoveProfile={chatGptDirect.onRemoveProfile}
+                onToggleChatGptPlan={chatGptDirect.onToggleChatGptPlan}
+                onManageUsage={chatGptDirect.onManageUsage}
+                onOpenLimitDialog={chatGptDirect.onOpenLimitDialog}
+                onRetryLimit={chatGptDirect.onRetryLimit}
+                onCancelSignIn={chatGptDirect.onCancelSignIn}
+                onReopenSignIn={chatGptDirect.onReopenSignIn}
+              />
             )}
+
+            {activeTab === "antigravity" && (
+              <AntigravityAccountDeck
+                antigravityProfiles={antigravityProfiles}
+                activeAcpProfile={activeAcpProfile}
+                addingAccountFor={addingAccountFor}
+                newAccountLabel={newAccountLabel}
+                busy={busy}
+                t={t}
+                onSetAddingAccountFor={setAddingAccountFor}
+                onSetNewAccountLabel={setNewAccountLabel}
+                onSelectAntigravityProfile={onSelectAntigravityProfile}
+                onCreateAntigravityProfile={onCreateAntigravityProfile}
+                onDeleteAntigravityProfile={onDeleteAntigravityProfile}
+              />
+            )}
+
+            {activeTab === "favorites" && antigravityProfiles.length > 1 && (
+              <AntigravityAccountDeck
+                antigravityProfiles={antigravityProfiles}
+                activeAcpProfile={activeAcpProfile}
+                addingAccountFor={addingAccountFor}
+                newAccountLabel={newAccountLabel}
+                busy={busy}
+                t={t}
+                onSetAddingAccountFor={setAddingAccountFor}
+                onSetNewAccountLabel={setNewAccountLabel}
+                onSelectAntigravityProfile={onSelectAntigravityProfile}
+                onCreateAntigravityProfile={onCreateAntigravityProfile}
+                onDeleteAntigravityProfile={onDeleteAntigravityProfile}
+              />
+            )}
+
+            {activeNativeProvider && activeNativeProviderState && activeNativeSlot && (
+              <NativeCliAccountAuthDeck
+                providerId={activeNativeProvider}
+                activeNativeProviderState={activeNativeProviderState}
+                activeNativeSlot={activeNativeSlot}
+                activeNativeDescriptor={effectiveRightNativeDescriptor}
+                nativeLoading={nativeLoading}
+                nativeError={nativeError}
+                nativeLoginByProvider={nativeLoginByProvider}
+                addingAccountFor={addingAccountFor}
+                newAccountLabel={newAccountLabel}
+                claudeCodeInput={claudeCodeInput}
+                showApiKeyFallbackFor={showApiKeyFallbackFor}
+                apiKeyDraft={apiKeyDraft}
+                busy={busy}
+                t={t}
+                onSetAddingAccountFor={setAddingAccountFor}
+                onSetNewAccountLabel={setNewAccountLabel}
+                onSetClaudeCodeInput={setClaudeCodeInput}
+                onSetShowApiKeyFallbackFor={setShowApiKeyFallbackFor}
+                onSetApiKeyDraft={setApiKeyDraft}
+                onRefreshNativeProviders={onRefreshNativeProviders}
+                onSelectNativeProfile={onSelectNativeProfile}
+                onCreateNativeProfile={onCreateNativeProfile}
+                onDeleteNativeProfile={onDeleteNativeProfile}
+                onStartNativeLogin={onStartNativeLogin}
+                onSubmitClaudeAuthCode={onSubmitClaudeAuthCode}
+                onCancelNativeLogin={onCancelNativeLogin}
+                onAuthorizeNativeApiKey={onAuthorizeNativeApiKey}
+                onOpenExternalUrl={onOpenExternalUrl}
+              />
+            )}
+
+            <div className="bm-picker-search-bar">
+              <Search size={13} className="bm-picker-search-icon" aria-hidden="true" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={event => setSearchQuery(event.target.value)}
+                placeholder={t("筛选模型… (⌘1–⌘8 秒切)", "Filter models… (⌘1–⌘8)")}
+                aria-label={t("搜索模型", "Search models")}
+                className="bm-picker-search-input"
+              />
+            </div>
+
+            {(selectionError || agentStorageBlocked) && (
+              <div
+                className="bm-picker-selection-alert"
+                role="alert"
+                data-testid="picker-selection-error-banner"
+              >
+                <span className="bm-picker-selection-alert-text">
+                  {selectionError
+                    || t(
+                      "检测到另一窗口更新了记录，模型切换已暂挂以防覆盖数据。",
+                      "Another window updated Agent records; model switching is paused to avoid overwriting data.",
+                    )}
+                </span>
+                {agentStorageBlocked && onReloadAgentAndRetrySelection && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    data-testid="picker-reload-and-retry-selection"
+                    className="bm-picker-selection-alert-btn"
+                    onClick={() => void onReloadAgentAndRetrySelection()}
+                  >
+                    {t("同步并切换", "Sync & switch")}
+                  </button>
+                )}
+              </div>
+            )}
+
+            <ModelPickerModelCatalog
+              activeTab={activeTab}
+              chatGptSubMode={chatGptSubMode}
+              activeNativeProvider={activeNativeProvider}
+              visibleAntigravityModels={visibleAntigravityModels}
+              activeNativeCatalog={activeNativeCatalog}
+              parsedSelectedBaseModelId={parsedSelected.baseModelId}
+              selectedSelectionKind={selectedSelectionKind}
+              selectedEffort={selectedEffort}
+              selectedNativeProviderId={selectedNativeProviderId}
+              selectedNativeModelByProvider={selectedNativeModelByProvider}
+              selectedNativeEffortByProvider={selectedNativeEffortByProvider}
+              searchQuery={searchQuery}
+              llmConfig={llmConfig}
+              localFreeModels={localFreeModels}
+              localFreeLoading={localFreeLoading}
+              onRefreshLocalFreeModels={() => onRefreshLocalFreeModels?.()}
+              onSelectLocalFreeModel={item => onSelectLocalFreeModel?.(item)}
+              favorites={favorites}
+              hasCustomizedFavorites={hasCustomizedFavorites}
+              isFavorite={isFavorite}
+              onToggleFavorite={entry => void togglePickerFavorite(entry)}
+              onRestoreDefaultFavorites={restoreDefaultFavorites}
+              onSelectFavorite={handleSelectFavorite}
+              chatGptDirect={chatGptDirect}
+              isRoutingManaged={isRoutingManaged}
+              routingPolicy={routingPolicy}
+              busy={busy}
+              isZh={isZh}
+              t={t}
+              onSelectAntigravityModel={onSelectAntigravityModel}
+              onSelectNativeModel={onSelectNativeModel}
+              onSelectConfiguredApi={onSelectConfiguredApi}
+              onSelectOpenCodeSlot={onSelectOpenCodeSlot}
+              onSelectLocalCli={onSelectLocalCli}
+              onOpenSettings={onOpenSettings}
+            />
           </div>
 
           {showRightColumn && (
             <ModelPickerThinkingColumn
-              activeNativeProvider={activeNativeProvider}
-              activeNativeDescriptor={activeNativeDescriptor}
+              activeTab={activeTab}
+              chatGptSubMode={chatGptSubMode}
+              activeNativeProvider={effectiveRightNativeProvider}
+              activeNativeDescriptor={effectiveRightNativeDescriptor}
               activeAntigravityDescriptor={activeAntigravityDescriptor}
+              orchestratorPlanners={orchestratorPlanners}
+              activeOrchestratorId={activeAntigravityDescriptor.isOrchestrator ? activeAntigravityDescriptor.id : undefined}
+              selectedSelectionKind={selectedSelectionKind}
+              selectedNativeProviderId={selectedNativeProviderId}
               selectedNativeEffortByProvider={selectedNativeEffortByProvider}
               selectedEffort={selectedEffort}
+              chatGptDirect={chatGptDirect}
+              llmConfig={llmConfig}
+              routingPolicy={routingPolicy}
+              localFreeModels={localFreeModels}
               busy={busy}
               locale={locale}
               t={t}
+              onSelectAntigravityModel={onSelectAntigravityModel}
               onChangeNativeEffort={onChangeNativeEffort}
               onChangeEffort={onChangeEffort}
+              onOpenSettings={onOpenSettings}
               quotaTriggerControl={quotaTriggerControl}
             />
           )}
@@ -579,6 +838,9 @@ export function ModelPickerPopover({
         activeAcpProfile={activeAcpProfile}
         acpState={acpState}
         acpLoginHint={acpLoginHint}
+        acpLoginPending={acpLoginPending}
+        acpLoginUrl={acpLoginUrl}
+        onCancelAntigravityLogin={onCancelAntigravityLogin}
         isAntigravityOrFavTab={isAntigravityOrFavTab}
         permissionMode={permissionMode}
         isZh={isZh}

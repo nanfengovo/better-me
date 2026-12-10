@@ -26,6 +26,7 @@ export interface AgentExecutionState {
   providerLabel?: string;
   model?: string;
   effort?: AgentMessageReasoningEffort;
+  appliedEffort?: AgentMessageReasoningEffort | null;
   thoughtText: string;
   thoughtNodes: string[];
   thoughtNodeCount: number;
@@ -44,6 +45,15 @@ export interface AgentExecutionState {
   outputTokens?: number;
   cachedReadTokens?: number;
   textLength: number;
+  rawOutputText: string;
+  streamingPreviewText: string;
+  // Next unread UTF-16 index in a JSON reply string, or -1 once its closing quote arrived.
+  previewContentOffset?: number;
+  previewEscapeRemainder?: string;
+  previewIsPlain?: boolean;
+  previewHasText?: boolean;
+  previewBlocks?: readonly string[];
+  previewTail?: string;
   stopReason?: string;
   error?: AgentExecutionErrorState;
 }
@@ -86,6 +96,131 @@ export function extractThoughtNodes(rawText: string): string[] {
   return blocks.length > 0 ? blocks : [trimmed];
 }
 
+/**
+ * Incrementally extracts readable reply prose from a streaming `free_chat` JSON
+ * envelope (`{"kind":"reply","content":"...`) without flashing raw JSON syntax.
+ */
+export function extractStreamingReplyPreview(raw: string): string {
+  return appendStreamingReplyPreview(raw, raw, createInitialExecutionState()).streamingPreviewText;
+}
+
+// End at a real line break when possible so a completed block can keep its
+// own layout. Long unbroken lines keep inline boxes and wrap as normal.
+function appendPreviewText(previous: AgentExecutionState | undefined, addition: string) {
+  const streamingPreviewText = (previous?.streamingPreviewText ?? "") + addition;
+  let previewBlocks = previous?.previewBlocks;
+  let tail = (previous?.previewTail ?? "") + addition;
+  if (tail.length >= 2048) {
+    const complete: string[] = [];
+    let start = 0;
+    while (tail.length - start >= 2048) {
+      const boundary = tail.slice(start + 2047, start + 4096).indexOf("\n");
+      if (boundary < 0 && tail.length - start < 4096) break;
+      let end = start + (boundary >= 0 ? 2048 + boundary : 4096);
+      const lastCode = tail.charCodeAt(end - 1);
+      if (lastCode >= 0xd800 && lastCode <= 0xdbff) end--;
+      complete.push(tail.slice(start, end));
+      start = end;
+    }
+    if (complete.length) {
+      previewBlocks = [...(previewBlocks ?? []), ...complete];
+      tail = tail.slice(start);
+    }
+  }
+  return { streamingPreviewText, previewBlocks, previewTail: tail, previewHasText: previous?.previewHasText || /\S/.test(addition) };
+}
+
+function appendStreamingReplyPreview(raw: string, delta: string, base: AgentExecutionState) {
+  if (base.previewContentOffset === -1) return { streamingPreviewText: base.streamingPreviewText };
+  if (base.previewIsPlain) return appendPreviewText(base, delta);
+  let input: string;
+  let inputOffset: number;
+  let previous: AgentExecutionState | undefined = base;
+  if (base.previewContentOffset === undefined) {
+    const trimmed = raw.trimStart();
+    if (!trimmed || (!trimmed.startsWith("{") && !trimmed.startsWith("```"))) {
+      return {
+        ...appendPreviewText(undefined, trimmed ? raw : ""),
+        previewIsPlain: Boolean(trimmed) && !"```".startsWith(trimmed),
+      };
+    }
+    const match = /"content"\s*:\s*"/.exec(raw);
+    if (!match) return appendPreviewText(undefined, "");
+    inputOffset = match.index + match[0].length;
+    input = raw.slice(inputOffset);
+    previous = undefined;
+  } else {
+    input = (base.previewEscapeRemainder ?? "") + delta;
+    inputOffset = base.previewContentOffset;
+  }
+  const decoded = decodePreviewFragment(input);
+  return {
+    ...appendPreviewText(previous, decoded.text),
+    previewContentOffset: decoded.next < 0 ? -1 : inputOffset + decoded.next,
+    previewEscapeRemainder: decoded.next < 0 ? undefined : input.slice(decoded.next),
+  };
+}
+
+function decodePreviewFragment(raw: string) {
+  let out = "";
+  let i = 0;
+  for (; i < raw.length; i++) {
+    const ch = raw[i]!;
+    if (ch === "\"") {
+      return { text: out, next: -1 };
+    }
+    if (ch === "\\") {
+      const next = raw[i + 1];
+      if (next === undefined) break;
+      if (next === "n") {
+        out += "\n";
+        i += 1;
+        continue;
+      }
+      if (next === "r") {
+        out += "\r";
+        i += 1;
+        continue;
+      }
+      if (next === "t") {
+        out += "\t";
+        i += 1;
+        continue;
+      }
+      if (next === "\"" || next === "\\" || next === "/" || next === "|") {
+        out += next;
+        i += 1;
+        continue;
+      }
+      if (next === "b") {
+        out += "\b";
+        i += 1;
+        continue;
+      }
+      if (next === "f") {
+        out += "\f";
+        i += 1;
+        continue;
+      }
+      if (next === "u") {
+        const hex = raw.slice(i + 2, i + 6);
+        if (hex.length < 4) break;
+        const code = Number.parseInt(hex, 16);
+        if (Number.isFinite(code)) {
+          out += String.fromCharCode(code);
+          i += 5;
+          continue;
+        }
+      }
+      out += next;
+      i += 1;
+      continue;
+    }
+    out += ch;
+  }
+  return { text: out, next: i };
+}
+
 export function createInitialExecutionState(
   options?: InitialExecutionStateOptions,
 ): AgentExecutionState {
@@ -107,6 +242,8 @@ export function createInitialExecutionState(
     toolCalls: [],
     planEntries: [],
     textLength: 0,
+    rawOutputText: "",
+    streamingPreviewText: "",
   };
 }
 
@@ -208,6 +345,9 @@ export function applyExecutionEvent(
   };
 
   switch (event.type) {
+    case "effort_applied":
+      return { ...base, appliedEffort: event.effort };
+
     case "phase": {
       if (event.phase === "thinking") {
         const thoughtStartedAtMs = base.thoughtStartedAtMs ?? eventMs;
@@ -405,12 +545,15 @@ export function applyExecutionEvent(
     case "text_delta": {
       if (!event.text) return base;
       const closedThinking = finalizeThinkingWindow(base, eventMs);
+      const rawOutputText = base.rawOutputText + event.text;
       return {
         ...base,
         ...closedThinking,
         hasStartedOutput: true,
         phase: "drafting",
         textLength: base.textLength + event.text.length,
+        rawOutputText,
+        ...appendStreamingReplyPreview(rawOutputText, event.text, base),
       };
     }
 
@@ -450,9 +593,9 @@ export function applyExecutionEvent(
         ...(summary.model ?? base.model
           ? { model: summary.model ?? base.model }
           : {}),
-        ...(summary.effort ?? base.effort
-          ? { effort: summary.effort ?? base.effort }
-          : {}),
+        effort: base.appliedEffort !== undefined
+          ? base.appliedEffort ?? undefined
+          : summary.effort,
         ...(finishedAtMs !== undefined ? { finishedAtMs } : {}),
         ...(durationMs !== undefined ? { durationMs } : {}),
         thoughtText,
@@ -533,6 +676,9 @@ export function formatReasoningSummaryLine(
 export function summarizeExecutionState(
   state: AgentExecutionState,
 ): AgentExecutionSummary {
+  const effort = state.appliedEffort !== undefined
+    ? state.appliedEffort
+    : state.phase === "completed" ? state.effort : undefined;
   const nodeCount = Math.max(state.thoughtNodeCount, state.thoughtNodes.length);
   const hasThought =
     state.thoughtText.trim().length > 0 ||
@@ -555,7 +701,7 @@ export function summarizeExecutionState(
   return {
     ...(state.providerLabel ? { providerLabel: state.providerLabel.slice(0, 200) } : {}),
     ...(state.model ? { model: state.model.slice(0, 200) } : {}),
-    ...(state.effort ? { effort: state.effort } : {}),
+    ...(effort ? { effort } : {}),
     ...(state.durationMs !== undefined ? { durationMs: Math.max(0, state.durationMs) } : {}),
     ...(state.thoughtDurationMs !== undefined
       ? { thoughtDurationMs: Math.max(0, state.thoughtDurationMs) }
@@ -619,6 +765,8 @@ export function executionStateFromSummary(
       ? { contextWindow: summary.contextWindowTokens }
       : {}),
     textLength: 0,
+    rawOutputText: "",
+    streamingPreviewText: "",
   };
 }
 

@@ -342,7 +342,8 @@ test("reader choice is explicit, scoped and disabled during a task without chang
 
 test("formal App installs the stable shell and its CSS never reserves a vertical conversation track", () => {
   const app = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8");
-  assert.match(app, /<AgentSidebarProvider(?:\s+hideLauncher=\{page === "agent"\})?><DesktopShell\b/);
+  assert.match(app, /<AgentSidebarProvider\s+desktopPage=\{page\}\s+hideLauncher=\{page === "agent" && !mainWindowHidden\}[\s\S]*?>\s*<DesktopShell\b/);
+  assert.match(app, /<DesktopShell[^\n]*mainHidden=\{mainWindowHidden\} setMainHidden=\{setMainWindowHidden\}/);
   assert.match(app, /<DesktopShell[^\n]*><div className="studio-app compact-chrome">/);
   assert.equal((app.match(/<AgentSidebarProvider\b/g) ?? []).length, 1);
   assert.match(app, /<\/DesktopShell>\s*<div className="no-print">\s*<NetworkSettingsModal/);

@@ -473,7 +473,7 @@ test("selectAgentTaskRuntime and formatting helpers handle Antigravity & Native 
     model: "gpt-5.4",
     effort: "high",
   });
-  assert.equal(codexDefault.label, "Codex · GPT-5.4 · High");
+  assert.equal(codexDefault.label, "Codex · gpt-5.4 · High");
 
   // Native Gemini CLI without effort
   assert.equal(
@@ -596,4 +596,54 @@ test("createAntigravityAcpClient and createNativeAccountsClient issue expected m
     "http://127.0.0.1:5179/api/v1/agent/understanding/native/gemini-cli/authorization?profileId=acct_work9999",
   );
   assert.equal(calls.at(-1)?.method, "DELETE");
+});
+
+test("workspace and account budget error codes map cleanly without triggering quota-switch UI or generic HTTP 409", () => {
+  const workspaceCodes = [
+    "active_time_budget",
+    "active_time_budget_estimate",
+    "model_call_budget",
+    "tool_call_budget",
+  ] as const;
+  for (const code of workspaceCodes) {
+    const zh = taskIssueText[code];
+    const en = describeTaskIssue(code, (_z, e) => e);
+    assert.ok(zh, `taskIssueText should define ${code}`);
+    assert.ok(en, `describeTaskIssue en should define ${code}`);
+    assert.equal(isQuotaOrRateLimitError(code), false, `code should not match quota filter: ${code}`);
+    assert.equal(isQuotaOrRateLimitError(zh), false, `zh copy should not match quota filter: ${code}`);
+    assert.equal(isQuotaOrRateLimitError(en), false, `en copy should not match quota filter: ${code}`);
+
+    const err = new AgentTaskClientError(zh, code, "ct_0123456789abcdef0123456789abcdef");
+    const zhGuidance = buildCompanionTaskGuidance(err, (z) => z);
+    assert.ok(zhGuidance, `buildCompanionTaskGuidance should handle ${code}`);
+    assert.equal(zhGuidance.primaryAction, "open_budget");
+    assert.equal(isQuotaOrRateLimitError(zhGuidance.detail), false);
+    const enGuidance = buildCompanionTaskGuidance(err, (_z, e) => e);
+    assert.ok(enGuidance);
+    assert.equal(enGuidance.primaryAction, "open_budget");
+    assert.equal(isQuotaOrRateLimitError(enGuidance.detail), false);
+  }
+
+  const accountCodes = ["account_model_budget_exhausted", "account_tool_budget_exhausted"] as const;
+  for (const code of accountCodes) {
+    const zh = taskIssueText[code];
+    const en = describeTaskIssue(code, (_z, e) => e);
+    assert.ok(zh, `taskIssueText should define ${code}`);
+    assert.ok(en, `describeTaskIssue en should define ${code}`);
+    assert.equal(isQuotaOrRateLimitError(code), false);
+    assert.equal(isQuotaOrRateLimitError(zh), false);
+    assert.equal(isQuotaOrRateLimitError(en), false);
+
+    const err = new AgentTaskClientError(zh, code, "ct_0123456789abcdef0123456789abcdef");
+    const guidance = buildCompanionTaskGuidance(err, (z) => z);
+    assert.ok(guidance, `buildCompanionTaskGuidance should handle ${code}`);
+    assert.equal(guidance.primaryAction, "open_settings");
+    assert.equal(isQuotaOrRateLimitError(guidance.detail), false);
+  }
+
+  assert.equal(
+    buildCompanionTaskGuidance(new Error("任务未接受本次操作（HTTP 409）；输入保留，没有自动重发。"), (z) => z),
+    undefined,
+  );
 });

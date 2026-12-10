@@ -25,18 +25,18 @@ html[data-theme="dark"] .agent-sidebar{box-shadow:-10px 0 32px rgba(0,0,0,.38)}
 .agent-sidebar[data-state=open]{animation:agent-sidebar-enter 220ms var(--sidebar-ease) both}
 .agent-sidebar[data-state=closed]{pointer-events:none;animation:agent-sidebar-exit 180ms cubic-bezier(.4,0,.2,1) both}
 @media(min-width:941px) and (min-height:501px){
-  .agent-layout:has(>.agent-layout-app .os-desktop){position:relative;background:var(--ui-canvas) url('./desktop/assets/wallpaper.webp') center/cover}
-  .agent-layout:has(>.agent-layout-app .os-desktop)>.agent-sidebar{height:100dvh;margin:0;border:0;border-left:1px solid var(--ui-border);border-radius:0;background:color-mix(in srgb,var(--color-panel) 97%,transparent);box-shadow:none;backdrop-filter:blur(28px) saturate(1.4);-webkit-backdrop-filter:blur(28px) saturate(1.4)}
-  .agent-layout:has(>.agent-layout-app .os-desktop)>.agent-sidebar-resizer::before{inset:0 5.5px;background:var(--color-line);box-shadow:none}
-  .agent-layout:has(>.agent-layout-app .os-desktop)>.agent-sidebar-resizer:focus-visible::before,.agent-layout.is-agent-resizing:has(>.agent-layout-app .os-desktop)>.agent-sidebar-resizer::before{transform:scaleX(3);background:var(--color-accent)}
-  .agent-layout:has(>.agent-layout-app .os-desktop)>.agent-sidebar .agent-sidebar-header{min-height:44px;padding:6px 14px;border-radius:0;background:color-mix(in srgb,var(--ui-surface-raised,var(--color-panel)) 92%,transparent);border-bottom:1px solid var(--ui-border);box-shadow:var(--bm-highlight-top,inset 0 1px 0 rgba(255,255,255,0.85))}
-  html[data-theme="dark"] .agent-layout:has(>.agent-layout-app .os-desktop)>.agent-sidebar .agent-sidebar-header{background:color-mix(in srgb,var(--ui-surface-raised) 94%,transparent);box-shadow:var(--bm-highlight-top,inset 0 1px 0 rgba(255,255,255,0.12))}
+  .agent-layout[data-desktop-page]{position:relative;background:var(--ui-canvas) url('./desktop/assets/wallpaper.webp') center/cover}
+  .agent-layout[data-desktop-page]>.agent-sidebar{height:100dvh;margin:0;border:0;border-left:1px solid var(--ui-border);border-radius:0;background:color-mix(in srgb,var(--color-panel) 97%,transparent);box-shadow:none;backdrop-filter:blur(28px) saturate(1.4);-webkit-backdrop-filter:blur(28px) saturate(1.4)}
+  .agent-layout[data-desktop-page]>.agent-sidebar-resizer::before{inset:0 5.5px;background:var(--color-line);box-shadow:none}
+  .agent-layout[data-desktop-page]>.agent-sidebar-resizer:focus-visible::before,.agent-layout.is-agent-resizing[data-desktop-page]>.agent-sidebar-resizer::before{transform:scaleX(3);background:var(--color-accent)}
+  .agent-layout[data-desktop-page]>.agent-sidebar .agent-sidebar-header{min-height:44px;padding:6px 14px;border-radius:0;background:color-mix(in srgb,var(--ui-surface-raised,var(--color-panel)) 92%,transparent);border-bottom:1px solid var(--ui-border);box-shadow:var(--bm-highlight-top,inset 0 1px 0 rgba(255,255,255,0.85))}
+  html[data-theme="dark"] .agent-layout[data-desktop-page]>.agent-sidebar .agent-sidebar-header{background:color-mix(in srgb,var(--ui-surface-raised) 94%,transparent);box-shadow:var(--bm-highlight-top,inset 0 1px 0 rgba(255,255,255,0.12))}
 }
 @media(min-width:941px) and (min-height:501px) and (hover:hover) and (pointer:fine){
-  .agent-layout:has(>.agent-layout-app .os-desktop)>.agent-sidebar-resizer:hover::before{transform:scaleX(3);background:var(--color-accent)}
+  .agent-layout[data-desktop-page]>.agent-sidebar-resizer:hover::before{transform:scaleX(3);background:var(--color-accent)}
 }
 @media(prefers-reduced-transparency:reduce){
-  .agent-sidebar-resize-hud,.agent-layout:has(>.agent-layout-app .os-desktop)>.agent-sidebar{background:var(--color-panel);backdrop-filter:none;-webkit-backdrop-filter:none}
+  .agent-sidebar-resize-hud,.agent-layout[data-desktop-page]>.agent-sidebar{background:var(--color-panel);backdrop-filter:none;-webkit-backdrop-filter:none}
 }
 .agent-layout [hidden]{display:none!important}
 .agent-sidebar-header{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:44px;padding:6px 14px;flex-shrink:0}
@@ -143,9 +143,9 @@ html[data-theme="dark"] .agent-sidebar .agent-sidebar-tabs button[aria-selected=
 .agent-sidebar .agent-companion-panel{position:static;inset:auto;width:100%;height:100%;max-height:none;border:0;border-radius:0;box-shadow:none;backdrop-filter:none;-webkit-backdrop-filter:none;transform:none;opacity:1;animation:none;padding:0;display:flex;flex-direction:column}
 .agent-sidebar .agent-companion-panel-header,.agent-sidebar .agent-companion-panel>.betterme-agent-entry{display:none}
 .agent-sidebar .agent-companion-panel>.coach-note,.agent-sidebar .agent-companion-panel>.coach-alert{margin:0;padding:8px 12px 0;font-size:11px;line-height:1.45;color:var(--color-ink-muted)}
-.agent-sidebar .agent-companion-chat-heading{flex-wrap:nowrap;gap:6px}
+.agent-sidebar .agent-companion-chat-heading{position:relative;z-index:15;flex-wrap:wrap;gap:6px}
 .agent-sidebar .agent-companion-chat-heading-main{min-width:0}
-.agent-sidebar .agent-companion-chat-heading-actions{flex-wrap:nowrap;gap:6px}
+.agent-sidebar .agent-companion-chat-heading-actions{flex-wrap:wrap;gap:5px}
 .agent-sidebar .agent-companion-content{display:flex;flex:1;min-height:0;overflow:hidden;padding:10px 12px 12px}
 .agent-sidebar .agent-companion-chat{display:flex;flex-direction:column;flex:1;min-height:0;overflow:hidden;overscroll-behavior:contain;padding-top:0;border-top:0}
 .agent-sidebar .agent-companion-chat-thread{flex:1;min-height:0;max-height:none;overscroll-behavior:contain}
@@ -191,12 +191,15 @@ html[data-theme="dark"] .agent-sidebar .agent-sidebar-tabs button[aria-selected=
 }
 @container agent-sidebar (min-width: 600px){
   .agent-sidebar .agent-sidebar-tabs{width:min(520px,calc(100% - 24px));margin-inline:auto}
+  .agent-sidebar .agent-sidebar-context{justify-content:center;gap:8px;padding:3px 16px 10px}
+  .agent-sidebar .agent-companion-content{padding:12px 18px 14px}
 }
 @container agent-sidebar (min-width: 560px){
   .agent-sidebar .writing-note-actions{display:flex;align-items:center;justify-content:flex-end;gap:10px}
   .agent-sidebar .writing-note-actions>button{width:auto;min-width:148px;max-width:220px;flex:0 1 auto}
 }
 @container agent-sidebar (max-width: 350px){
+  .agent-sidebar .agent-companion-content{padding:8px 10px 10px}
   .agent-sidebar .agent-sidebar-tabs{margin:8px 8px 5px}
   .agent-sidebar .agent-sidebar-tabs button{padding:0 6px;font-size:11.5px}
   .agent-sidebar .agent-sidebar-context{padding:2px 8px 7px;gap:4px}

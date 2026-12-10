@@ -1,7 +1,7 @@
 /** @jsxRuntime automatic */
-import type { RefObject } from "react";
+import { memo, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import type { AgentExecutionSummary, AgentMessageReasoningEffort, HarvestedProjectEvidence } from "@better-me/agent-contracts";
-import { Bot, ChevronRight, FileText, X } from "lucide-react";
+import { BookOpenCheck, Bot, ChevronRight, Compass, FileText, Mic, PenLine, Search, X } from "lucide-react";
 import { currentPrincipal } from "../../lib/identity";
 import type { UiTranslator } from "../../lib/ui-preferences";
 import {
@@ -17,14 +17,19 @@ import {
   type ProactiveFactAuditItem,
   type ProactiveResumeIntake,
 } from "../../lib/proactive-resume-intake";
+import { buildFallbackResumeShareRequestCard, shouldSynthesizeResumeShareRequest } from "../../lib/resume-share-request";
 import type { ChatMessage, ResumeTextReference } from "../../services/agent-client";
 import type { ChatGptClient } from "../../services/chatgpt-client";
 import type { AntigravityAcpClient } from "../../services/acp-client";
 import type { NativeAccountsClient } from "../../services/native-accounts-client";
 import { AgentMarkdownRenderer } from "../AgentMarkdownRenderer";
+import { legacyAgentCardKind, recoverLegacyClarificationCard, sanitizeDuplicateCardJsonContent } from "../../lib/legacy-agent-card";
+import { LegacyAgentCardOutput } from "./LegacyAgentCardOutput";
 import { AgentReplyMeta } from "../AgentReplyMeta";
 import { AgentSpeechControl, type useAgentSpeech } from "../AgentSpeechControl";
 import { QuotaAccountSwitchBar } from "../ChatGptComposerMenu";
+import { AntigravityQuickLoginBar } from "../composer/AntigravityQuickLoginBar";
+import { WorkspaceBudgetQuickExpandBar } from "../composer/WorkspaceBudgetQuickExpandBar";
 import { AntigravityArchMark } from "../composer/ModelPickerPopover";
 import { AgentExecutionVisualizer } from "../agent-visualizer/AgentExecutionVisualizer";
 import { getMessageExecutionSummary, type AgentExecutionState } from "../agent-visualizer/execution-state";
@@ -34,9 +39,20 @@ import type { ResumeRefactorPlanViewData } from "./ResumeRefactorCanvas";
 import type { StrategyBriefingData } from "./StrategyBriefingCanvas";
 import { AgentCompanionReply, CHAT_GUIDES } from "./companion-helpers";
 
+const HISTORY_PAGE_SIZE = 40;
+
+const CompletedPreviewBlocks = memo(function CompletedPreviewBlocks({ blocks }: { blocks?: readonly string[] }) {
+  return blocks?.map((text, index) => (
+    <span
+      key={index}
+      className={text.endsWith("\n") && (!index || blocks[index - 1]!.endsWith("\n")) ? "agent-companion-preview-lines" : undefined}
+    >{text}</span>
+  ));
+});
+
 export interface AgentCompanionThreadProps {
   chatThreadRef: RefObject<HTMLDivElement | null>;
-  onScroll: () => void;
+  onScroll: () => boolean;
   isDark: boolean;
   t: UiTranslator;
   chatMessages: ChatMessage[];
@@ -71,6 +87,9 @@ export interface AgentCompanionThreadProps {
   onDecideProposal: (key: string, action: NonNullable<ChatMessage["actions"]>[number], approve: boolean) => void;
   submittedClarifications: Record<string, string>;
   onMarkClarificationSubmitted: (key: string, formattedAnswer: string) => void;
+  resumeShareRequestStates?: Record<string, "approved" | "dismissed">;
+  onApproveResumeShareRequest?: (key: string, continuePrompt: string) => Promise<void> | void;
+  onDismissResumeShareRequest?: (key: string) => void;
   onSendChat: (
     prompt?: string,
     options?: { authorizeResumeShare?: boolean; harvestedProjectsOverride?: HarvestedProjectEvidence[] },
@@ -87,6 +106,10 @@ export interface AgentCompanionThreadProps {
   nativeAccountsClient?: NativeAccountsClient;
   onQuotaSwitched: (summary: string) => void;
   onOpenModelPicker: () => void;
+  onRetrySend?: () => void;
+  onStartNewThread?: () => void;
+  onOpenBudget?: () => void;
+  rootScopeKey?: string;
 }
 
 export function AgentCompanionThread({
@@ -126,6 +149,9 @@ export function AgentCompanionThread({
   onDecideProposal,
   submittedClarifications,
   onMarkClarificationSubmitted,
+  resumeShareRequestStates,
+  onApproveResumeShareRequest,
+  onDismissResumeShareRequest,
   onSendChat,
   onOpenStrategyBriefing,
   onOpenRefactorPlan,
@@ -139,16 +165,56 @@ export function AgentCompanionThread({
   nativeAccountsClient,
   onQuotaSwitched,
   onOpenModelPicker,
+  onRetrySend,
+  onStartNewThread,
+  onOpenBudget,
+  rootScopeKey,
 }: AgentCompanionThreadProps) {
+  const [oldestRevealedId, setOldestRevealedId] = useState<string | null>(null);
+  const [readingFromId, setReadingFromId] = useState<string | null>(null);
+  const anchor = useRef<{ node: HTMLElement; top: number } | null>(null);
+  const start = useMemo(() => {
+    const latestPage = Math.max(0, chatMessages.length - HISTORY_PAGE_SIZE);
+    const pinnedId = oldestRevealedId ?? readingFromId;
+    if (pinnedId === null) return latestPage;
+    const revealed = chatMessages.findIndex(message => message.id === pinnedId);
+    return revealed < 0 ? latestPage : Math.min(revealed, latestPage);
+  }, [chatMessages, oldestRevealedId, readingFromId]);
+  const visible = useMemo(() => chatMessages.slice(start), [chatMessages, start]);
+  const revealEarlier = () => {
+    const next = chatMessages[Math.max(0, start - HISTORY_PAGE_SIZE)];
+    if (!next) return;
+    const node = chatThreadRef.current?.querySelector<HTMLElement>("article.agent-companion-chat-message");
+    if (node) anchor.current = { node, top: node.getBoundingClientRect().top };
+    setOldestRevealedId(next.id);
+  };
+  useLayoutEffect(() => {
+    const saved = anchor.current;
+    anchor.current = null;
+    const thread = chatThreadRef.current;
+    if (saved && thread?.contains(saved.node)) {
+      thread.scrollTop += saved.node.getBoundingClientRect().top - saved.top;
+    }
+  }, [oldestRevealedId, chatThreadRef]);
   const rawUser = currentPrincipal()?.displayName?.trim() ?? "";
   const cleanUser = rawUser && !/^(local user|本地用户|guest|访客)$/i.test(rawUser) ? rawUser : "";
+  const lastAssistantId = (() => {
+    for (let i = chatMessages.length - 1; i >= 0; i--) {
+      if (chatMessages[i]?.role === "assistant") return chatMessages[i]!.id;
+    }
+    return undefined;
+  })();
 
   return (
     <>
       <div
         className="agent-companion-chat-thread"
         ref={chatThreadRef}
-        onScroll={onScroll}
+        onScroll={() => {
+          const followsLatest = onScroll();
+          if (followsLatest && readingFromId !== null) setReadingFromId(null);
+          if (!followsLatest && readingFromId === null) setReadingFromId(visible[0]?.id ?? null);
+        }}
         data-testid="agent-companion-chat-thread"
         tabIndex={0}
         aria-label={t("对话记录", "Conversation history")}
@@ -178,7 +244,16 @@ export function AgentCompanionThread({
             }}
           />
         )}
-        {chatMessages.map((message) => (
+        {start > 0 && (
+          <button type="button" className="agent-companion-history-more" onClick={revealEarlier}>
+            {t(`查看更早的消息（剩余 ${start} 条）`, `Show earlier messages (${start} remaining)`)}
+          </button>
+        )}
+        {visible.map((message) => {
+          const legacyCard = legacyAgentCardKind(message);
+          const recoveredClarify = recoverLegacyClarificationCard(message);
+          const displayContent = sanitizeDuplicateCardJsonContent(message, recoveredClarify);
+          return (
           <article key={message.id} className={`agent-companion-chat-message ${message.role === "user" ? "is-user" : "is-assistant"}`}>
             {message.role === "user" ? (
               <>
@@ -219,12 +294,18 @@ export function AgentCompanionThread({
                     variant="compact"
                     live={false}
                     summary={getMessageExecutionSummary(message.meta) ?? postRunSummaries[message.id]}
+                    provider={message.meta?.provider}
+                    providerLabel={message.meta?.providerLabel}
+                    modelLabel={message.meta?.model}
                     isDark={isDark}
                   />
                 )}
-                {message.id === typingReplyId ? (
+                {legacyCard ? (
+                  <LegacyAgentCardOutput kind={legacyCard} source={message.content} shared={shareResumeContext} pending={chatLoading} t={t}
+                    retry={message.id === lastAssistantId ? prompt => void onSendChat(prompt) : undefined} />
+                ) : message.id === typingReplyId ? (
                   <AgentCompanionReply
-                    content={message.content}
+                    content={displayContent}
                     animate
                     isDark={isDark}
                     skipLabel={t("显示完整回复", "Show full reply")}
@@ -233,7 +314,7 @@ export function AgentCompanionThread({
                     onProgress={onTypingProgress}
                   />
                 ) : (
-                  <AgentMarkdownRenderer content={message.content} isDark={isDark} />
+                  <AgentMarkdownRenderer content={displayContent} isDark={isDark} />
                 )}
                 {!message.meta && message.id.startsWith("companion-error-") && isQuotaOrRateLimitError(message.content) && (
                   <QuotaAccountSwitchBar
@@ -244,36 +325,76 @@ export function AgentCompanionThread({
                     onOpenModelPicker={onOpenModelPicker}
                   />
                 )}
-                {message.id !== typingReplyId && message.actions && message.actions.length > 0 && (
-                  <div className="mt-2">
-                    <AgentReplyActionsCard
-                      msgId={message.id}
-                      actions={message.actions}
-                      isDark={isDark}
-                      t={t}
-                      copiedId={copiedActionId}
-                      onCopy={onCopyAction}
-                      resumeProposalStates={resumeProposalStates}
-                      onDecideResumeProposal={onDecideProposal}
-                      chatBusy={chatLoading}
-                      submittedClarifications={submittedClarifications}
-                      onSubmitClarification={async (key, formattedAnswer) => {
-                        const sent = await onSendChat(formattedAnswer);
-                        if (sent) onMarkClarificationSubmitted(key, formattedAnswer);
-                        return sent;
-                      }}
-                      onSelectNextStep={async (nextPrompt) => {
-                        await onSendChat(nextPrompt);
-                      }}
-                      onOpenStrategyBriefing={onOpenStrategyBriefing}
-                      onOpenRefactorPlan={onOpenRefactorPlan}
-                    />
-                  </div>
-                )}
+                {!message.meta &&
+                  message.id.startsWith("companion-error-") &&
+                  /antigravity_auth_required|Antigravity.*Google.*登录|Antigravity CLI.*Google/i.test(message.content) && (
+                    <div className="mt-2">
+                      <AntigravityQuickLoginBar acpClient={acpClient} onRetrySend={onRetrySend} />
+                    </div>
+                  )}
+                {!message.meta &&
+                  message.id.startsWith("companion-error-") &&
+                  /HTTP 409|主动运行时长|共享额度|active_time_budget|未接受本次操作/i.test(message.content) && (
+                    <div className="mt-2">
+                      <WorkspaceBudgetQuickExpandBar
+                        rootScopeKey={rootScopeKey}
+                        onRetrySend={onRetrySend}
+                        onStartNewThread={onStartNewThread}
+                        onOpenBudget={onOpenBudget}
+                        compact
+                      />
+                    </div>
+                  )}
+                {(() => {
+                  const baseActions = recoveredClarify
+                    ? [...(message.actions ?? []), recoveredClarify]
+                    : (message.actions ?? []);
+                  const effectiveActions =
+                    message.id === lastAssistantId &&
+                    hasResumeBundle &&
+                    !shareResumeContext &&
+                    !baseActions.some((action) => action.type === "resume_share_request") &&
+                    (legacyCard || shouldSynthesizeResumeShareRequest(message.content))
+                      ? [...baseActions, buildFallbackResumeShareRequestCard(t)]
+                      : baseActions;
+                  if (message.id === typingReplyId || effectiveActions.length === 0) return null;
+                  return (
+                    <div className="mt-2">
+                      <AgentReplyActionsCard
+                        msgId={message.id}
+                        actions={effectiveActions}
+                        isDark={isDark}
+                        t={t}
+                        copiedId={copiedActionId}
+                        onCopy={onCopyAction}
+                        resumeProposalStates={resumeProposalStates}
+                        onDecideResumeProposal={onDecideProposal}
+                        chatBusy={chatLoading}
+                        submittedClarifications={submittedClarifications}
+                        onSubmitClarification={async (key, formattedAnswer) => {
+                          const sent = await onSendChat(formattedAnswer);
+                          if (sent) onMarkClarificationSubmitted(key, formattedAnswer);
+                          return sent;
+                        }}
+                        onSelectNextStep={async (nextPrompt) => {
+                          await onSendChat(nextPrompt);
+                        }}
+                        onOpenStrategyBriefing={onOpenStrategyBriefing}
+                        onOpenRefactorPlan={onOpenRefactorPlan}
+                        canShareResume={hasResumeBundle}
+                        shareResumeEnabled={shareResumeContext}
+                        resumeShareRequestStates={resumeShareRequestStates}
+                        onApproveResumeShareRequest={onApproveResumeShareRequest}
+                        onDismissResumeShareRequest={onDismissResumeShareRequest}
+                      />
+                    </div>
+                  );
+                })()}
               </>
             )}
           </article>
-        ))}
+          );
+        })}
         {!chatMessages.length && !chatLoading && !proactiveIntake && (
           <div className="agent-companion-chat-empty">
             <div className="agent-companion-greeting-head" data-testid="agent-companion-greeting">
@@ -292,17 +413,28 @@ export function AgentCompanionThread({
                   : t("可直接提问，或从简历中引用内容开始对话。", "Ask a question or quote resume text to get started.")}
             </small>
             <div className="agent-companion-chat-guides" aria-label={t("引导对话", "Guided conversation")}>
-              {CHAT_GUIDES.map((guide) => (
-                <button
-                  key={guide.id}
-                  type="button"
-                  data-testid={`agent-guide-${guide.id}`}
-                  disabled={chatLoading}
-                  onClick={() => onSelectGuidePrompt(t(guide.promptZh, guide.promptEn))}
-                >
-                  {t(guide.zh, guide.en)}
-                </button>
-              ))}
+              {CHAT_GUIDES.map((guide) => {
+                const GuideIcon =
+                  guide.id === "plan"
+                    ? Compass
+                    : guide.id === "revise"
+                      ? PenLine
+                      : guide.id === "study"
+                        ? BookOpenCheck
+                        : Mic;
+                return (
+                  <button
+                    key={guide.id}
+                    type="button"
+                    data-testid={`agent-guide-${guide.id}`}
+                    disabled={chatLoading}
+                    onClick={() => onSelectGuidePrompt(t(guide.promptZh, guide.promptEn))}
+                  >
+                    <GuideIcon size={13} className="agent-companion-guide-icon" aria-hidden="true" />
+                    <span>{t(guide.zh, guide.en)}</span>
+                  </button>
+                );
+              })}
               {onOpenJobSearch && (
                 <button
                   type="button"
@@ -310,7 +442,10 @@ export function AgentCompanionThread({
                   disabled={chatLoading}
                   onClick={onOpenJobSearch}
                 >
-                  <span>{t("对话寻岗 · 匹配岗位与机会", "Find jobs in chat")}</span>
+                  <span className="agent-companion-guide-wide-main">
+                    <Search size={13} aria-hidden="true" />
+                    <span>{t("对话寻岗 · 匹配岗位与机会", "Find jobs in chat")}</span>
+                  </span>
                   <ChevronRight size={13} aria-hidden="true" />
                 </button>
               )}
@@ -337,6 +472,15 @@ export function AgentCompanionThread({
                 : t("正在生成回复…", "Generating a reply…")
             }
           />
+          {liveExecutionState && (liveExecutionState.previewHasText ?? Boolean(liveExecutionState.streamingPreviewText.trim())) && (
+            <div className="agent-companion-chat-message is-assistant is-streaming-preview" data-testid="agent-companion-live-stream">
+              <p className="agent-companion-chat-typewriter">
+                <CompletedPreviewBlocks blocks={liveExecutionState.previewBlocks} />
+                {liveExecutionState.previewTail ?? liveExecutionState.streamingPreviewText}
+                <span className="agent-companion-typewriter-caret" aria-hidden="true" />
+              </p>
+            </div>
+          )}
         </div>
       )}
 

@@ -7,6 +7,7 @@ import {
   AgentExecutionSummarySchema,
   type AgentExecutionEvent,
 } from "@better-me/agent-contracts";
+import { agentCharacterEffortAssetPath } from "@better-me/agent-contracts/agent-character-art";
 import type { LlmConfig } from "@better-me/core";
 
 registerHooks({
@@ -63,6 +64,7 @@ const { UiPreferencesProvider } = await import("../src/lib/ui-preferences.tsx");
 const {
   createInitialExecutionState,
   applyExecutionEvent,
+  extractStreamingReplyPreview,
   summarizeExecutionState,
   executionStateFromSummary,
 } = await import("../src/components/agent-visualizer/execution-state.ts");
@@ -70,9 +72,46 @@ const {
   AgentExecutionVisualizer,
   resetCrabCompanionPreferenceForTests,
 } = await import("../src/components/agent-visualizer/AgentExecutionVisualizer.tsx");
+const { resolveCompanionPersona } = await import("../src/components/agent-visualizer/PixelCrabCompanion.tsx");
 const { AgentReplyMeta } = await import("../src/components/AgentReplyMeta.tsx");
 const { AgentCompanion } = await import("../src/components/AgentCompanion.tsx");
 const { AgentWorkspace } = await import("../src/components/AgentWorkspace.tsx");
+
+test("incremental JSON preview preserves every prefix across fences, escapes and replayed sequence numbers", () => {
+  const expected = 'row\nquoted "text", backslash \\, slash /, Unicode 😀, tab\tend';
+  const encoded = JSON.stringify(expected).replace("😀", "\\ud83d\\ude00");
+  const wire = '```json\n{"kind":"reply","content":' + encoded + ',"actions":[]}\n```';
+  for (const width of [1, 2, 3, 5, 11, 23, 37]) {
+    let state = createInitialExecutionState();
+    for (let index = 0; index < wire.length; index += width) {
+      const event = { type: "text_delta" as const, taskId: "incremental", seq: index + 1,
+        timestamp: "2026-12-09T00:00:00Z", text: wire.slice(index, index + width) };
+      state = applyExecutionEvent(state, event);
+      assert.equal(state.streamingPreviewText, extractStreamingReplyPreview(wire.slice(0, index + width)));
+      assert.equal(applyExecutionEvent(state, event), state);
+    }
+    assert.equal(state.streamingPreviewText, expected);
+    assert.equal(state.rawOutputText, wire);
+  }
+});
+
+test("chunked stream retains every line, surrogate pair and JSON escape across boundaries", () => {
+  const expected = "a".repeat(4095) + "😀" + "b".repeat(4110) + "\n" + "line 😀\n".repeat(1800);
+  for (const wire of [expected, JSON.stringify({ kind: "reply", content: expected }).replaceAll("😀", "\\ud83d\\ude00")]) {
+    let state = createInitialExecutionState();
+    for (let i = 0; i < wire.length; i += 29) {
+      state = applyExecutionEvent(state, {
+        type: "text_delta", taskId: "long-stream", seq: i + 1,
+        timestamp: "2026-12-09T00:00:00Z", text: wire.slice(i, i + 29),
+      });
+      assert.equal((state.previewBlocks ?? []).join("") + state.previewTail, state.streamingPreviewText);
+    }
+    assert.equal(state.rawOutputText, wire);
+    assert.equal(state.streamingPreviewText, expected);
+    assert.ok((state.previewBlocks?.length ?? 0) > 3);
+    for (const block of state.previewBlocks ?? []) assert.ok(!/[\uD800-\uDBFF]$/.test(block));
+  }
+});
 
 const originalFetch = globalThis.fetch;
 
@@ -420,7 +459,8 @@ test("PixelCrabCompanion switches poses, activates cosmic nebula on xhigh, react
     effort: "high" | "xhigh" = "high",
   ) => {
     const state = {
-      ...createInitialExecutionState({ phase, effort, model: "4 Neon" }),
+      ...createInitialExecutionState({ phase, effort }),
+      appliedEffort: effort,
       usedTokens,
       contextWindow: 100_000,
     };
@@ -499,6 +539,33 @@ test("PixelCrabCompanion switches poses, activates cosmic nebula on xhigh, react
     assert.equal(crabToggle.getAttribute("aria-pressed"), "true");
     assert.ok(dom.document.querySelector('[data-testid="pixel-crab-companion"]'), "clicking 🦀 again restores stage strip");
     assert.equal(dom.localStorage.getItem("betterme.visualizer.crabCompanion"), "true");
+  } finally {
+    await flush(() => root.unmount());
+  }
+});
+
+test("the live character uses the streamed applied form and falls back to Default when unavailable", async () => {
+  dom.document.body.innerHTML = '<main id="fixture"></main>';
+  const fixture = dom.document.getElementById("fixture")!;
+  const root = createRoot(fixture);
+  let state = createInitialExecutionState({ phase: "thinking", model: "deepseek-reasoner", effort: "low" });
+  const render = () => flush(() => root.render(h(UiPreferencesProvider, { initialPreferences: { locale: "en", theme: "dark" } },
+    h(AgentExecutionVisualizer, { state, live: true, effort: "low" }),
+  )));
+  const art = () => fixture.querySelector(".agent-pet-character img")?.getAttribute("src");
+  const stamp = new Date().toISOString();
+
+  try {
+    await render();
+    assert.equal(art(), "/agent-characters/local/agent-speed/deepseek/think.webp");
+    state = applyExecutionEvent(state, { type: "effort_applied", seq: 1, timestamp: stamp, effort: "max" });
+    await render();
+    assert.equal(art(), `/${agentCharacterEffortAssetPath("deepseek", "xhigh")}`);
+    assert.equal(fixture.querySelector(".bm-exec-model-pill")?.textContent, "deepseek-reasoner · Max");
+    state = applyExecutionEvent(state, { type: "effort_applied", seq: 2, timestamp: stamp, effort: null });
+    await render();
+    assert.equal(art(), "/agent-characters/local/agent-speed/deepseek/think.webp");
+    assert.equal(fixture.querySelector(".bm-exec-model-pill")?.textContent, "deepseek-reasoner");
   } finally {
     await flush(() => root.unmount());
   }
@@ -729,6 +796,10 @@ test("AgentWorkspace preserves user draft and references in composer when sendCh
       "请结合岗位要求评估我的性能优化亮点",
       "composer restores user draft when send fails with HTTP 409",
     );
+    assert.equal(
+      dom.document.querySelector('[aria-label="待发送的上下文附件"]')?.textContent?.trim() !== "",
+      true,
+    );
     assert.match(
       dom.document.querySelector('[aria-label="待发送的上下文附件"]')?.textContent ?? "",
       /首屏体积缩减 38%/,
@@ -737,4 +808,130 @@ test("AgentWorkspace preserves user draft and references in composer when sendCh
   } finally {
     await flush(() => root.unmount());
   }
+});
+
+test("resolveCompanionPersona & AgentExecutionVisualizer match companion animation and icon to active provider/model", async () => {
+  assert.equal(resolveCompanionPersona({ provider: "antigravity", modelLabel: "gemini-4-hydrogen-low" }), "antigravity");
+  assert.equal(resolveCompanionPersona({ provider: "antigravity", modelLabel: "gemini-pro-orchestrator-neon" }), "orchestrator");
+  assert.equal(resolveCompanionPersona({ provider: "antigravity", modelLabel: "claude-opus-5-5" }), "claude");
+  assert.equal(resolveCompanionPersona({ provider: "gemini-cli", modelLabel: "gemini-3.1-pro-preview" }), "gemini");
+  assert.equal(resolveCompanionPersona({ provider: "codex", modelLabel: "gpt-6.2-sol" }), "codex");
+  assert.equal(resolveCompanionPersona({ provider: "ollama", modelLabel: "gemma4:e2b-it-qat" }), "local");
+
+  dom.document.body.innerHTML = '<main id="fixture"></main>';
+  const root = createRoot(dom.document.getElementById("fixture")!);
+  try {
+    const cases: Array<{
+      provider: string;
+      model: string;
+      expectedPersona: string;
+      expectedGlyph: string;
+      expectedHeadlineRe: RegExp;
+    }> = [
+      { provider: "antigravity", model: "gemini-4-hydrogen-low", expectedPersona: "antigravity", expectedGlyph: "🛸", expectedHeadlineRe: /反重力推理完成/ },
+      { provider: "antigravity", model: "gemini-pro-orchestrator-neon", expectedPersona: "orchestrator", expectedGlyph: "🪐", expectedHeadlineRe: /星群编排收敛完毕/ },
+      { provider: "antigravity", model: "claude-opus-5-5", expectedPersona: "claude", expectedGlyph: "🦀", expectedHeadlineRe: /举钳庆祝/ },
+      { provider: "gemini-cli", model: "gemini-3.1-pro-preview", expectedPersona: "gemini", expectedGlyph: "✦", expectedHeadlineRe: /双子星推理完成/ },
+      { provider: "codex", model: "gpt-6.2-sol", expectedPersona: "codex", expectedGlyph: "⚡", expectedHeadlineRe: /矩阵推理执行完毕/ },
+      { provider: "ollama", model: "gemma4:e2b-it-qat", expectedPersona: "local", expectedGlyph: "🧠", expectedHeadlineRe: /本机算力推理完成/ },
+    ];
+
+    for (const item of cases) {
+      const state = createInitialExecutionState({
+        phase: "completed",
+        providerLabel: item.provider,
+        model: item.model,
+      });
+      await flush(() => {
+        root.render(
+          h(
+            UiPreferencesProvider,
+            { initialPreferences: { locale: "zh", theme: "dark" } },
+            h(AgentExecutionVisualizer, { state, live: true, variant: "compact", provider: item.provider, modelLabel: item.model }),
+          ),
+        );
+      });
+      const stage = dom.document.querySelector<HTMLElement>('[data-testid="pixel-crab-companion"]')!;
+      const toggle = dom.document.querySelector<HTMLButtonElement>('[data-testid="pixel-crab-toggle"]')!;
+      assert.equal(stage.getAttribute("data-companion-persona"), item.expectedPersona);
+      assert.ok(toggle.textContent?.includes(item.expectedGlyph));
+      assert.match(stage.textContent ?? "", item.expectedHeadlineRe);
+    }
+  } finally {
+    await flush(() => root.unmount());
+  }
+});
+
+test("live execution uses the running model's character and respects the stage toggle", async () => {
+  dom.document.body.innerHTML = '<main id="fixture"></main>';
+  const fixture = dom.document.getElementById("fixture")!;
+  const root = createRoot(fixture);
+  const gemma = "betterme-eval-gemma4-e2b-ctx65536-20261112:latest";
+  const theater = () => fixture.querySelector(".bm-pixel-crab-theater");
+
+  async function render(model: string, phase: "thinking" | "executing", providerLabel?: string) {
+    await flush(() => {
+      root.render(h(UiPreferencesProvider, { initialPreferences: { locale: "zh", theme: "dark" } },
+        h(AgentExecutionVisualizer, {
+          state: createInitialExecutionState({ phase, model, providerLabel }),
+          live: true,
+          modelLabel: "gemini-4-hydrogen-low",
+        }),
+      ));
+    });
+  }
+
+  try {
+    await render(gemma, "thinking");
+    assert.equal(theater()?.querySelector("img")?.getAttribute("src"), "/agent-characters/bundled/local-v3.webp");
+    assert.equal(theater()?.querySelector("svg"), null);
+    assert.equal(fixture.querySelector(".bm-exec-model-pill")?.textContent, gemma);
+
+    await render("qwen3:8b", "executing", "Ollama");
+    assert.equal(theater()?.querySelector("img")?.getAttribute("src"), "/agent-characters/local/agent-speed/qwen/focus.webp");
+
+    await render("internal-opus", "executing", "Ollama");
+    assert.equal(theater()?.querySelector("img")?.getAttribute("src"), "/agent-characters/bundled/local-v3.webp");
+
+    await render("Antigravity · 4 Hydrogen · Low", "thinking");
+    assert.equal(theater()?.querySelector("img")?.getAttribute("src"), "/agent-characters/bundled/antigravity-v3.webp");
+
+    await render("gemini-4-hydrogen-low", "executing", "Antigravity (synthetic profile)");
+    assert.equal(theater()?.querySelector("img")?.getAttribute("src"), "/agent-characters/bundled/antigravity-v3.webp");
+
+    await render("claude-opus-5-5", "executing", "Antigravity");
+    assert.equal(theater()?.querySelector("img")?.getAttribute("src"), "/agent-characters/bundled/antigravity-v3.webp");
+
+    await render("Codex · 6.2 Sol", "thinking");
+    assert.equal(theater()?.querySelector("img")?.getAttribute("src"), "/agent-characters/local/agent-speed/gpt/think.webp");
+
+    await render("Claude Code · Opus 5.5", "thinking");
+    assert.equal(theater()?.querySelector("img")?.getAttribute("src"), "/agent-characters/local/agent-speed/claude/think.webp");
+
+    await render("Gemini CLI · 3.1 Pro", "executing");
+    assert.equal(theater()?.querySelector("img")?.getAttribute("src"), "/agent-characters/local/agent-speed/gemini/focus.webp");
+
+    await render("BetterMe Agent", "thinking");
+    assert.equal(theater()?.querySelector("img")?.getAttribute("src"), "/agent-characters/bundled/betterme-v3.webp");
+
+    await flush(() => fixture.querySelector<HTMLButtonElement>('[data-testid="pixel-crab-toggle"]')!.click());
+    assert.equal(theater(), null);
+    await render(gemma, "executing", "Ollama");
+    assert.equal(theater(), null);
+  } finally {
+    await flush(() => root.unmount());
+  }
+});
+
+test("extractStreamingReplyPreview incrementally decodes free_chat JSON replies without flashing raw JSON", () => {
+  assert.equal(extractStreamingReplyPreview('{"kind":"reply",'), "");
+  assert.equal(
+    extractStreamingReplyPreview('{"kind":"reply","content":"你好！\\n\\n我是 \\"Gemini\\"\\u4e2d'),
+    '你好！\n\n我是 "Gemini"中',
+  );
+  assert.equal(
+    extractStreamingReplyPreview('{"kind":"reply","content":"完整回复。","actions":[]}'),
+    "完整回复。",
+  );
+  assert.equal(extractStreamingReplyPreview("普通流式文本预览"), "普通流式文本预览");
 });

@@ -499,9 +499,10 @@ test("1. T3-style 7-provider left rail renders in 672px 3-column mode and select
   assert.equal((latestSelection as { effort?: string }).effort, "high");
   assert.equal((dom.document.querySelector('[data-effort-stop="xhigh"]') as HTMLButtonElement).disabled, true);
 
-  // Switch to ChatGPT & Codex tab -> toggle from `ChatGPT 直连` (2-col) to `Codex CLI` (3-col 672px)
+  // Switch to ChatGPT & Codex tab -> unified 3-col 672px layout across both `ChatGPT 直连` and `Codex CLI`
   await flush(() => dom.document.querySelector<HTMLButtonElement>('[data-provider-tab="chatgpt"]')!.click());
-  assert.equal(dialog.getAttribute("data-layout-columns"), "2");
+  assert.equal(dialog.getAttribute("data-layout-columns"), "3");
+  assert.equal(dialog.style.width, "672px");
   assert.ok(dom.document.querySelector("[data-oai-siwc-composer-button]"), "preserves @siwc/react direct PKCE pane");
 
   await flush(() => dom.document.querySelector<HTMLButtonElement>('[data-chatgpt-submode="codex"]')!.click());
@@ -509,26 +510,26 @@ test("1. T3-style 7-provider left rail renders in 672px 3-column mode and select
   assert.equal(dialog.style.width, "672px");
 
   const codexModels = [...dom.document.querySelectorAll<HTMLButtonElement>("[role='option']")];
-  assert.deepEqual(codexModels.map(m => m.getAttribute("data-model-id")), ["gpt-5.4", "o3", "o4-mini"]);
-  await flush(() => dom.document.querySelector<HTMLButtonElement>('[data-model-id="o3"]')!.click());
+  assert.deepEqual(codexModels.map(m => m.getAttribute("data-model-id")), ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra"]);
+  await flush(() => dom.document.querySelector<HTMLButtonElement>('[data-model-id="gpt-6.2-astra"]')!.click());
   await flush(() => dom.document.querySelector<HTMLButtonElement>('[data-effort-stop="xhigh"]')!.click());
   assert.deepEqual(latestSelection, {
     kind: "native",
     providerId: "codex",
     profileId: "",
-    model: "o3",
+    model: "gpt-6.2-astra",
     effort: "xhigh",
   });
 
-  // Switch to Gemini CLI tab -> 2.5 Pro & 2.5 Flash + ThinkingDepthSlider
+  // Switch to Gemini CLI tab -> dynamic default 3.1 Pro + 2.5 Pro + ThinkingDepthSlider
   await flush(() => dom.document.querySelector<HTMLButtonElement>('[data-provider-tab="gemini"]')!.click());
   assert.equal(dialog.getAttribute("data-layout-columns"), "3");
-  await flush(() => dom.document.querySelector<HTMLButtonElement>('[data-model-id="gemini-2.5-pro"]')!.click());
+  await flush(() => dom.document.querySelector<HTMLButtonElement>('[data-model-id="gemini-3.1-pro-preview"]')!.click());
   assert.deepEqual(latestSelection, {
     kind: "native",
     providerId: "gemini-cli",
     profileId: "",
-    model: "gemini-2.5-pro",
+    model: "gemini-3.1-pro-preview",
     effort: "high",
   });
 });

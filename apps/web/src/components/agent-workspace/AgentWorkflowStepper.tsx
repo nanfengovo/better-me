@@ -118,6 +118,15 @@ export function AgentWorkflowStepper({
                 ? t(`当前：${activeItem.stepNum}. ${activeItem.label}`, `Next: ${activeItem.stepNum}. ${activeItem.label}`)
                 : `${doneCount}/4`}
             </span>
+            <span className="agent-workflow-progress" aria-hidden="true">
+              {stages.map((stage) => (
+                <i
+                  key={stage.id}
+                  data-done={stage.done ? "true" : undefined}
+                  data-active={stage.id === activeStage ? "true" : undefined}
+                />
+              ))}
+            </span>
           </span>
           <button
             type="button"

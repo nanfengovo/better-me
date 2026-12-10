@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import test, { after, afterEach } from "node:test";
 import { registerHooks } from "node:module";
 import { Window } from "happy-dom";
-import type { UnderstandingCapability } from "@better-me/agent-contracts";
+import type { AntigravityAcpState, UnderstandingCapability } from "@better-me/agent-contracts";
+import type { AntigravityAcpClient, AntigravityLoginOptions } from "../src/services/acp-client";
 import type { UnderstandingClient, NativeApiAuthorization } from "../src/services/understanding-client";
 registerHooks({ load(url, context, next) { return url.endsWith(".css") ? { format: "module", source: "", shortCircuit: true } : next(url, context); } });
 const dom = new Window({ url: "https://native-synthetic.invalid" });
@@ -15,7 +16,11 @@ for (const [key, value] of Object.entries({ window: dom, document: dom.document,
 const { createElement: h, act, StrictMode } = React;
 const { createRoot } = await import("react-dom/client");
 const { NativeToolConnections } = await import("../src/components/NativeToolConnections");
-const { nativeToolStatus } = await import("../src/lib/native-tool-status");
+const { AntigravityQuickLoginBar } = await import("../src/components/composer/AntigravityQuickLoginBar");
+const { describeTaskIssue, AgentTaskClientError } = await import("../src/services/agent-task-transport");
+const { buildCompanionTaskGuidance } = await import("../src/lib/agent-guidance");
+const { isQuotaOrRateLimitError } = await import("../src/lib/quota-fallback");
+const { describeNativeLoginFailure, nativeToolStatus } = await import("../src/lib/native-tool-status");
 const { UiPreferencesProvider } = await import("../src/lib/ui-preferences");
 const items: UnderstandingCapability[] = [
   { id: "codex", name: "Codex", available: true, supported: false, code: "needs_authorization", authMethods: ["device", "api-key"], reason: "请为本账号单独登录。" },
@@ -68,6 +73,68 @@ test("F21: English UI shows no Chinese in tool status, actions or the API form",
   assert.doesNotMatch(dom.document.body.textContent!, /[\u4e00-\u9fff]/); assert.match(dom.document.body.textContent!, /Save authorization for this account/);
   assert.equal(f.loginStarts, 0); assert.equal(f.saved.length, 0);
 });
+test("native Codex login renders inline inside the Codex item, offers copy code, and surfaces failure guidance", async () => {
+  const f = fixture();
+  let copied = "";
+  const originalClipboard = Object.getOwnPropertyDescriptor(dom.navigator, "clipboard");
+  Object.defineProperty(dom.navigator, "clipboard", {
+    configurable: true,
+    value: { writeText: async (value: string) => { copied = value; } },
+  });
+  let pollFailed = false;
+  f.client.getNativeLogin = async () =>
+    pollFailed
+      ? { state: "failed", runtimeId: "codex", errorCode: "network_proxy_blocked" }
+      : { state: "pending", runtimeId: "codex", verificationUrl: "https://auth.openai.com/codex/device", userCode: "TEST-ONLY" };
+
+  try {
+    await render(f);
+    await flush(() => button("为本账号登录 Codex").click());
+    const listItems = [...dom.document.querySelectorAll(".native-tool-connections > ul > li")];
+    assert.ok(listItems[0], "Codex list item should exist");
+    assert.ok(listItems[0]!.querySelector("section.native-tool-device"), "device login section should render inline inside Codex <li>");
+    assert.ok(button("复制设备码"));
+    await flush(() => button("复制设备码").click());
+    assert.equal(copied, "TEST-ONLY");
+    assert.ok(button("已复制"));
+
+    pollFailed = true;
+    for (let i = 0; i < 15 && !listItems[0]!.querySelector('[role="status"]'); i++) {
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 100)); });
+    }
+    const statusBanner = listItems[0]!.querySelector('[role="status"]');
+    assert.ok(statusBanner, "failure status notice should render inside the Codex <li>");
+    assert.match(statusBanner!.textContent!, /TUN 虚拟 IP/);
+
+    const enMsg = describeNativeLoginFailure("network_proxy_blocked", (_zh, en) => en);
+    assert.doesNotMatch(enMsg, /[\u4e00-\u9fff]/);
+    assert.match(enMsg, /HTTP proxy/);
+  } finally {
+    if (originalClipboard) Object.defineProperty(dom.navigator, "clipboard", originalClipboard);
+    else Reflect.deleteProperty(dom.navigator, "clipboard");
+  }
+});
+
+test("native Codex login hydrates when authorization_pending is rendered and manual check completes transition", async () => {
+  const f = fixture();
+  let completed = false;
+  f.client.getNativeLogin = async () =>
+    completed
+      ? { state: "complete", runtimeId: "codex" }
+      : { state: "pending", runtimeId: "codex", verificationUrl: "https://auth.openai.com/codex/device", userCode: "HYDR-ATE01" };
+
+  await render(f, "alice", [
+    { ...items[0]!, code: "authorization_pending", reason: "等待本账号完成官方原生登录；尚未允许读取资料。" },
+  ]);
+  assert.match(dom.document.body.textContent!, /HYDR-ATE01/);
+  assert.ok(button("立即检查状态"));
+
+  completed = true;
+  await flush(() => button("立即检查状态").click());
+  assert.ok(f.changes >= 1);
+  assert.match(dom.document.body.textContent!, /本账号的原生登录已保存/);
+});
+
 test("native Codex login is explicit, scoped and cancellable under React StrictMode", async () => {
   const f = fixture(); await render(f); await flush(() => button("为本账号登录 Codex").click());
   assert.equal(f.loginStarts, 1); assert.match(dom.document.body.textContent!, /TEST-ONLY/);
@@ -119,4 +186,265 @@ test("Claude subscription native login shows the official code entry without cre
   await flush(() => dom.document.querySelector("form")!.dispatchEvent(new dom.Event("submit", { bubbles: true, cancelable: true })));
   assert.equal(submitted, "synthetic-code#synthetic-state"); assert.equal(dom.document.querySelector<HTMLInputElement>('input[type="password"]')!.value, ""); assert.equal(f.saved.length, 0);
   await flush(() => button("取消本次登录").click()); assert.equal(dom.document.querySelector('input[type="password"]'), null);
+});
+
+test("Antigravity card renders verified ACP status, probe action, isolated secondary slot form, and full English parity", async () => {
+  const f = fixture();
+  let probes = 0;
+  const logins: Array<{ method?: string; options?: AntigravityLoginOptions }> = [];
+  const acpState: AntigravityAcpState = {
+    available: true,
+    installed: true,
+    authenticated: true,
+    activeProfileId: "default",
+    profiles: [
+      {
+        id: "default",
+        label: "默认主账号",
+        isDefault: true,
+        authenticated: true,
+        status: "ready",
+        createdAt: "2026-12-08T00:00:00.000Z",
+        tier: { id: "pro", name: "Google AI Pro" },
+      },
+    ],
+    models: [
+      {
+        id: "gemini-4-neon",
+        name: "Gemini 4 Neon",
+        shortName: "4 Neon",
+        family: "gemini",
+        supportedEfforts: ["low", "medium", "high", "xhigh"],
+        isOrchestrator: false,
+      },
+    ],
+    defaultModelId: "gemini-4-neon",
+    defaultEffort: "high",
+    tier: { id: "pro", name: "Google AI Pro" },
+    checkedAt: "2026-12-08T00:00:00.000Z",
+  };
+  const acpClient: AntigravityAcpClient = {
+    state: async () => acpState,
+    probe: async () => { probes++; return acpState; },
+    models: async () => acpState,
+    login: async (method, _signal, options) => {
+      logins.push({ method, options });
+      return {
+        status: "completed",
+        authenticated: true,
+        profileId: options?.newProfile ? "agy_test01" : "default",
+        message: "ok",
+      };
+    },
+    selectProfile: async () => acpState,
+    deleteProfile: async () => acpState,
+  };
+  const agyItems: UnderstandingCapability[] = [
+    {
+      id: "antigravity",
+      name: "Antigravity",
+      available: true,
+      supported: true,
+      authorized: true,
+      authorizationMode: "native",
+      code: "ready",
+      authMethods: ["browser"],
+      model: "gemini-4-neon (high)",
+    },
+  ];
+
+  const main = dom.document.createElement("main");
+  dom.document.body.append(main);
+  root = createRoot(main as unknown as Element);
+  await flush(() => root!.render(h(StrictMode, {}, h(NativeToolConnections, { items: agyItems, client: f.client, acpClient, onChange: f.onChange }))));
+  assert.match(dom.document.body.textContent!, /已验证 · 本账号可用/);
+  assert.doesNotMatch(dom.document.body.textContent!, /尚未接入|为本账号登录 Claude 订阅/);
+
+  await flush(() => button("验证 ACP 协议").click());
+  assert.equal(probes, 1);
+  assert.match(dom.document.body.textContent!, /Antigravity ACP 协议握手通过/);
+
+  await flush(() => button("新建隔离副号").click());
+  await fill('input[placeholder*="个人副号"]', "个人副号");
+  await flush(() => button("创建隔离槽位并登录").click());
+  assert.equal(logins.length, 1);
+  assert.deepEqual(logins[0], { method: "oauth-personal", options: { newProfile: true, label: "个人副号" } });
+
+  await flush(() => root!.render(
+    h(UiPreferencesProvider, { initialPreferences: { locale: "en", theme: "light", reduceMotion: true } },
+      h(NativeToolConnections, { items: agyItems, client: f.client, acpClient, onChange: f.onChange })),
+  ));
+  assert.ok(button("Verify ACP protocol"));
+  assert.ok(button("New isolated slot"));
+  assert.doesNotMatch(dom.document.body.textContent!, /[\u4e00-\u9fff]/);
+});
+
+test("Antigravity card runs T3-style non-blocking browser OAuth flow, shows reopen URL, and auto-completes on poll", async () => {
+  const f = fixture();
+  let pollTicks = 0;
+  let currentAcp: AntigravityAcpState = {
+    available: false,
+    installed: true,
+    authenticated: false,
+    activeProfileId: "default",
+    profiles: [
+      {
+        id: "default",
+        label: "默认主账号",
+        isDefault: true,
+        authenticated: false,
+        status: "needs_login",
+        createdAt: "2026-12-08T00:00:00.000Z",
+      },
+    ],
+    models: [],
+    defaultModelId: "gemini-4-neon",
+    defaultEffort: "high",
+    checkedAt: "2026-12-08T00:00:00.000Z",
+  };
+  const acpClient: AntigravityAcpClient = {
+    state: async () => currentAcp,
+    probe: async () => currentAcp,
+    models: async () => currentAcp,
+    login: async () => ({
+      status: "pending",
+      authenticated: false,
+      profileId: "default",
+      verificationUrl: "https://accounts.google.com/o/oauth2/auth?client_id=synthetic-agy",
+      expiresAt: Date.now() + 60_000,
+    }),
+    loginStatus: async () => {
+      pollTicks += 1;
+      if (pollTicks >= 1) {
+        currentAcp = {
+          ...currentAcp,
+          available: true,
+          authenticated: true,
+          tier: { id: "g1-ultra-tier", name: "Google AI Ultra" },
+          profiles: [{ ...currentAcp.profiles![0]!, authenticated: true, status: "ready" }],
+        };
+        return {
+          status: "completed",
+          authenticated: true,
+          profileId: "default",
+          tier: { id: "g1-ultra-tier", name: "Google AI Ultra" },
+          message: "Antigravity Google 登录并自动验证完成。",
+        };
+      }
+      return { status: "pending", authenticated: false, profileId: "default" };
+    },
+    cancelLogin: async () => ({ status: "cancelled", authenticated: false }),
+  };
+  const pendingItems: UnderstandingCapability[] = [
+    {
+      id: "antigravity",
+      name: "Antigravity",
+      available: true,
+      supported: false,
+      authorized: false,
+      code: "needs_authorization",
+      authMethods: ["browser"],
+      reason: "已检测到本机 Antigravity CLI (agy)；点击「使用 Google 账号登录」即可自动打开浏览器完成授权并验证接入。",
+    },
+  ];
+  const main = dom.document.createElement("main");
+  dom.document.body.append(main);
+  root = createRoot(main as unknown as Element);
+  await flush(() => root!.render(h(StrictMode, {}, h(NativeToolConnections, { items: pendingItems, client: f.client, acpClient, onChange: f.onChange }))));
+  assert.doesNotMatch(dom.document.body.textContent!, /agy acp --login/);
+
+  await flush(() => button("使用 Google 账号登录").click());
+  const reopenLink = dom.document.querySelector('a[href^="https://accounts.google.com/"]');
+  assert.ok(reopenLink, "should render safe reopen link for Google OAuth page");
+  assert.ok(button("取消本次登录"));
+
+  for (let i = 0; i < 20 && pollTicks < 1; i++) {
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 100)); });
+  }
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
+  assert.ok(pollTicks >= 1);
+  assert.ok(f.changes >= 1);
+  assert.match(dom.document.body.textContent!, /Antigravity Google 登录并自动验证完成（Google AI Ultra）/);
+});
+
+test("antigravity_auth_required maps to clear guidance (not quota 429) and AntigravityQuickLoginBar supports 1-click OAuth & retry", async () => {
+  const issueZh = describeTaskIssue("antigravity_auth_required");
+  assert.ok(issueZh);
+  assert.match(issueZh, /使用 Google 账号登录/);
+  assert.equal(isQuotaOrRateLimitError("antigravity_auth_required"), false);
+
+  const guidance = buildCompanionTaskGuidance(
+    new AgentTaskClientError(issueZh, "antigravity_auth_required", "ct_demo_auth"),
+    (zh) => zh,
+  );
+  assert.ok(guidance);
+  assert.equal(guidance.code, "antigravity_auth_required");
+  assert.equal(guidance.tone, "warning");
+  assert.match(guidance.detail, /agy acp/);
+
+  let pollTicks = 0;
+  let retries = 0;
+  const acpClient: AntigravityAcpClient = {
+    state: async () => ({
+      available: false,
+      installed: true,
+      authenticated: false,
+      models: [],
+      defaultModelId: "gemini-4-neon",
+      defaultEffort: "high",
+      checkedAt: "2026-12-08T00:00:00.000Z",
+    }),
+    probe: async () => acpClient.state(),
+    models: async () => acpClient.state(),
+    login: async () => ({
+      status: "pending",
+      authenticated: false,
+      profileId: "default",
+      verificationUrl: "https://accounts.google.com/o/oauth2/auth?client_id=synthetic-quick",
+      expiresAt: Date.now() + 60_000,
+    }),
+    loginStatus: async () => {
+      pollTicks += 1;
+      return {
+        status: "completed",
+        authenticated: true,
+        profileId: "default",
+        tier: { id: "g1-pro-tier", name: "Google AI Pro" },
+      };
+    },
+    cancelLogin: async () => ({ status: "cancelled", authenticated: false }),
+  };
+
+  const main = dom.document.createElement("main");
+  dom.document.body.append(main);
+  root = createRoot(main as unknown as Element);
+  await flush(() =>
+    root!.render(
+      h(
+        StrictMode,
+        {},
+        h(AntigravityQuickLoginBar, {
+          acpClient,
+          canRetrySend: true,
+          onRetrySend: () => {
+            retries += 1;
+          },
+        }),
+      ),
+    ),
+  );
+
+  await flush(() => button("使用 Google 账号登录").click());
+  for (let i = 0; i < 20 && pollTicks < 1; i++) {
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    });
+  }
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  });
+  assert.ok(pollTicks >= 1);
+  assert.match(dom.document.body.textContent!, /Google AI Pro/);
+  await flush(() => button("立即发送草稿").click());
+  assert.equal(retries, 1);
 });

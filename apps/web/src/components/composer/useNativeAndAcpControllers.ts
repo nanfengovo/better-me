@@ -24,6 +24,7 @@ import {
 import type { useBetterMeAgent } from "../../lib/betterme-agent/react";
 import type { AgentState } from "../../lib/betterme-agent/storage";
 import { resolveNativeSelectionSlot } from "../../lib/agent-task-runtime";
+import { describeNativeLoginFailure } from "../../lib/native-tool-status";
 import { openTrustedNativeAuthUrl } from "./composerPlacementAndHelpers";
 
 type BetterMeAgentController = NonNullable<ReturnType<typeof useBetterMeAgent>["agent"]>;
@@ -39,7 +40,7 @@ export interface UseNativeAndAcpControllersParams {
   resolvedNativeSelection: ResolvedNativeSelection | undefined;
   acpClient: AntigravityAcpClient;
   nativeAccountsClient: NativeAccountsClient;
-  applySelectionWithLegacyGuard: (nextSelection: AgentState["selection"]) => void;
+  applySelectionWithLegacyGuard: (nextSelection: AgentState["selection"]) => boolean | void;
   runAction: (name: string, action: () => Promise<void>) => Promise<void>;
   setNativeError: (msg: string) => void;
 }
@@ -61,10 +62,14 @@ export function useNativeAndAcpControllers({
   const [acpState, setAcpState] = useState<AntigravityAcpState>();
   const [acpLoading, setAcpLoading] = useState(false);
   const [acpLoginHint, setAcpLoginHint] = useState("");
+  const [acpLoginPending, setAcpLoginPending] = useState(false);
+  const [acpLoginProfileId, setAcpLoginProfileId] = useState("");
+  const [acpLoginUrl, setAcpLoginUrl] = useState("");
   const [stagedAcpProfileId, setStagedAcpProfileId] = useState("");
   const [stagedModelId, setStagedModelId] = useState("gemini-4-neon");
   const [stagedEffort, setStagedEffort] = useState<AntigravityEffortLevel>("high");
   const [stagedPermissionMode, setStagedPermissionMode] = useState<AntigravityPermissionMode>("accept-edits");
+  const permissionMode = isAntigravitySelected ? selection.permissionMode ?? "plan" : stagedPermissionMode;
 
   const [nativeProviders, setNativeProviders] = useState<NativeProviderProfilesState[]>([]);
   const [nativeLoaded, setNativeLoaded] = useState(false);
@@ -85,17 +90,18 @@ export function useNativeAndAcpControllers({
     Record<"claude-code" | "codex" | "gemini-cli", string>
   >({
     "claude-code": "opus",
-    codex: "gpt-5.4",
-    "gemini-cli": "gemini-2.5-pro",
+    codex: "gpt-6.2-sol",
+    "gemini-cli": "gemini-3.1-pro-preview",
   });
   const [stagedNativeEffortByProvider, setStagedNativeEffortByProvider] = useState<
     Record<"claude-code" | "codex" | "gemini-cli", AntigravityEffortLevel>
   >({
     "claude-code": "high",
-    codex: "high",
+    codex: "medium",
     "gemini-cli": "high",
   });
 
+  const liveAcpCatalogSyncedRef = useRef(false);
   const shouldHydrateAcp = open || isAntigravitySelected;
   const shouldHydrateNative = open || isNativeSelected;
 
@@ -155,6 +161,21 @@ export function useNativeAndAcpControllers({
       setNativeProviders(list);
       setNativeLoaded(true);
       setNativeError("");
+      // Align default staged model/effort with dynamically discovered CLI catalog if current staged ID is absent.
+      setStagedNativeModelByProvider(prev => {
+        const next = { ...prev };
+        for (const p of list) {
+          if (p.providerId !== "claude-code" && p.providerId !== "codex" && p.providerId !== "gemini-cli") continue;
+          const discovered = p.models;
+          if (!discovered || discovered.length === 0) continue;
+          const curId = next[p.providerId];
+          if (!discovered.some(m => m.id === curId)) {
+            const preferred = discovered.find(m => m.recommended) ?? discovered[0]!;
+            next[p.providerId] = preferred.id;
+          }
+        }
+        return next;
+      });
       return list;
     } catch {
       return undefined;
@@ -166,10 +187,27 @@ export function useNativeAndAcpControllers({
   useEffect(() => {
     if (!shouldHydrateAcp) return;
     const controller = new AbortController();
-    void refreshAcpState(false, controller.signal);
-    const unsubscribe = onAntigravityStateChanged(() => void refreshAcpState(false, controller.signal));
+    void refreshAcpState(false, controller.signal).then(next => {
+      if (controller.signal.aborted || !next) return;
+      if (next.authenticated && !next.version && !next.tier) {
+        void refreshAcpState(true, controller.signal);
+      } else if (open && next.authenticated && !liveAcpCatalogSyncedRef.current && acpClient.models) {
+        liveAcpCatalogSyncedRef.current = true;
+        void acpClient.models(controller.signal)
+          .then(fresh => {
+            if (!controller.signal.aborted && alive.current && fresh?.models?.length) {
+              setAcpState(fresh);
+            }
+          })
+          .catch(() => undefined);
+      }
+    });
+    const unsubscribe = onAntigravityStateChanged(() => {
+      liveAcpCatalogSyncedRef.current = false;
+      void refreshAcpState(false, controller.signal);
+    });
     return () => { controller.abort(); unsubscribe(); };
-  }, [shouldHydrateAcp, refreshAcpState]);
+  }, [acpClient, alive, open, shouldHydrateAcp, refreshAcpState]);
 
   useEffect(() => {
     if (!shouldHydrateNative) return;
@@ -209,6 +247,8 @@ export function useNativeAndAcpControllers({
             if (nextStatus.state === "complete") {
               void refreshNativeProviders();
               notifyNativeAccountsChanged();
+            } else if (nextStatus.state === "failed") {
+              setNativeError(describeNativeLoginFailure(nextStatus.errorCode));
             }
           })
           .catch(() => undefined)
@@ -222,7 +262,47 @@ export function useNativeAndAcpControllers({
       clearInterval(timer);
       controller.abort();
     };
-  }, [alive, claudeLoginPending, codexLoginPending, nativeAccountsClient, open, refreshNativeProviders]);
+  }, [alive, claudeLoginPending, codexLoginPending, nativeAccountsClient, open, refreshNativeProviders, setNativeError]);
+
+  useEffect(() => {
+    if (!acpLoginPending || !acpClient.loginStatus) return;
+    const controller = new AbortController();
+    let inFlight = false;
+    const targetId = acpLoginProfileId || undefined;
+    const timer = setInterval(() => {
+      if (inFlight) return;
+      inFlight = true;
+      void acpClient
+        .loginStatus!(controller.signal, targetId)
+        .then(next => {
+          if (controller.signal.aborted || !alive.current) return;
+          if (next.status === "pending") {
+            if (next.verificationUrl) setAcpLoginUrl(next.verificationUrl);
+            return;
+          }
+          setAcpLoginPending(false);
+          setAcpLoginUrl("");
+          setAcpLoginProfileId("");
+          if (next.authenticated) {
+            setAcpLoginHint("");
+          } else if (next.status === "manual_terminal_required" && (next.message || next.commandHint)) {
+            setAcpLoginHint(next.commandHint ? `${next.message ?? ""} (${next.commandHint})`.trim() : (next.message ?? ""));
+          } else {
+            setAcpLoginHint(next.message ?? "");
+          }
+          void refreshAcpState(true, undefined, next.profileId ?? targetId);
+          notifyAntigravityStateChanged();
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          inFlight = false;
+        });
+    }, 1200);
+    return () => {
+      clearInterval(timer);
+      controller.abort();
+    };
+  }, [acpClient, acpLoginPending, acpLoginProfileId, alive, open, refreshAcpState]);
 
   function commitAntigravitySelection(
     modelId: string,
@@ -233,7 +313,7 @@ export function useNativeAndAcpControllers({
     const catalog = acpState?.models?.length ? acpState.models : DEFAULT_ANTIGRAVITY_MODEL_CATALOG;
     const parsed = parseAntigravityModelSlug(modelId, catalog);
     const descriptor = catalog.find(item => item.id === parsed.baseModelId);
-    const nextPerm = permOverride ?? stagedPermissionMode;
+    const nextPerm = permOverride ?? permissionMode;
     const rawProfile = profileIdOverride !== undefined
       ? profileIdOverride
       : (isAntigravitySelected ? selection.profileId : stagedAcpProfileId);
@@ -265,7 +345,7 @@ export function useNativeAndAcpControllers({
     const normalized = profileId === "default" ? "" : profileId;
     setStagedAcpProfileId(normalized);
     const targetModel = isAntigravitySelected && selection.model ? selection.model : stagedModelId;
-    commitAntigravitySelection(targetModel, stagedEffort, stagedPermissionMode, normalized);
+    commitAntigravitySelection(targetModel, stagedEffort, undefined, normalized);
     if (acpClient.selectProfile) {
       void runAction("acp-select-profile", async () => {
         const next = await acpClient.selectProfile!(profileId);
@@ -280,19 +360,30 @@ export function useNativeAndAcpControllers({
     await runAction("acp-create-profile", async () => {
       const result = await acpClient.login("oauth-personal", undefined, { newProfile: true, label });
       if (!alive.current) return;
-      if (result.message || result.commandHint) {
-        setAcpLoginHint(result.commandHint ? `${result.message ?? ""} (${result.commandHint})`.trim() : (result.message ?? ""));
-      }
       const createdId = result.profileId;
+      if (result.status === "pending") {
+        setAcpLoginPending(true);
+        setAcpLoginProfileId(createdId ?? "");
+        setAcpLoginUrl(result.verificationUrl ?? "");
+        setAcpLoginHint(result.message ?? "已在浏览器打开 Google 登录，正在等待授权完成…");
+      } else {
+        setAcpLoginPending(false);
+        setAcpLoginUrl("");
+        if (result.authenticated) {
+          setAcpLoginHint("");
+        } else if (result.message || result.commandHint) {
+          setAcpLoginHint(result.commandHint ? `${result.message ?? ""} (${result.commandHint})`.trim() : (result.message ?? ""));
+        }
+      }
       if (createdId && acpClient.selectProfile) {
         const next = await acpClient.selectProfile(createdId);
         if (alive.current) setAcpState(next);
       } else {
-        await refreshAcpState(true, undefined, createdId);
+        await refreshAcpState(result.status !== "pending", undefined, createdId);
       }
       if (createdId && alive.current) {
         const targetModel = isAntigravitySelected && selection.model ? selection.model : stagedModelId;
-        commitAntigravitySelection(targetModel, stagedEffort, stagedPermissionMode, createdId);
+        commitAntigravitySelection(targetModel, stagedEffort, undefined, createdId);
       }
       notifyAntigravityStateChanged();
     });
@@ -306,7 +397,7 @@ export function useNativeAndAcpControllers({
       setAcpState(next);
       if (stagedAcpProfileId === profileId || (isAntigravitySelected && selection.profileId === profileId)) {
         const targetModel = isAntigravitySelected && selection.model ? selection.model : stagedModelId;
-        commitAntigravitySelection(targetModel, stagedEffort, stagedPermissionMode, "");
+        commitAntigravitySelection(targetModel, stagedEffort, undefined, "");
       }
       notifyAntigravityStateChanged();
     });
@@ -315,7 +406,7 @@ export function useNativeAndAcpControllers({
   function handleChangeAntigravityEffort(nextEffort: AntigravityEffortLevel) {
     setStagedEffort(nextEffort);
     const targetModel = isAntigravitySelected && selection.model ? selection.model : stagedModelId;
-    commitAntigravitySelection(targetModel, nextEffort, stagedPermissionMode);
+    commitAntigravitySelection(targetModel, nextEffort);
   }
 
   function handleChangePermissionMode(nextMode: AntigravityPermissionMode) {
@@ -426,6 +517,7 @@ export function useNativeAndAcpControllers({
         await openTrustedNativeAuthUrl(loginStatus.verificationUrl);
       }
       if (loginStatus.state === "complete") await refreshNativeProviders();
+      else if (loginStatus.state === "failed") setNativeError(describeNativeLoginFailure(loginStatus.errorCode));
       notifyNativeAccountsChanged();
     });
   }
@@ -479,7 +571,19 @@ export function useNativeAndAcpControllers({
         ? await acpClient.login("oauth-personal", undefined, { profileId })
         : await acpClient.login("oauth-personal");
       if (!alive.current) return;
-      if (result.message || result.commandHint) {
+      if (result.status === "pending") {
+        setAcpLoginPending(true);
+        setAcpLoginProfileId(result.profileId ?? profileId ?? "default");
+        setAcpLoginUrl(result.verificationUrl ?? "");
+        setAcpLoginHint(result.message ?? "已在浏览器打开 Google 登录，正在等待授权完成…");
+        return;
+      }
+      setAcpLoginPending(false);
+      setAcpLoginUrl("");
+      setAcpLoginProfileId("");
+      if (result.authenticated) {
+        setAcpLoginHint("");
+      } else if (result.message || result.commandHint) {
         setAcpLoginHint(result.commandHint ? `${result.message ?? ""} (${result.commandHint})`.trim() : (result.message ?? ""));
       }
       await refreshAcpState(true, undefined, profileId);
@@ -488,14 +592,34 @@ export function useNativeAndAcpControllers({
     return result;
   }
 
+  async function handleCancelAntigravityLogin(): Promise<void> {
+    if (!acpClient.cancelLogin) {
+      setAcpLoginPending(false);
+      setAcpLoginUrl("");
+      setAcpLoginProfileId("");
+      setAcpLoginHint("");
+      return;
+    }
+    await runAction("acp-login-cancel", async () => {
+      await acpClient.cancelLogin!();
+      if (!alive.current) return;
+      setAcpLoginPending(false);
+      setAcpLoginUrl("");
+      setAcpLoginProfileId("");
+      setAcpLoginHint("");
+    });
+  }
+
   return {
     acpState,
     acpLoading,
     acpLoginHint,
+    acpLoginPending,
+    acpLoginUrl,
     stagedAcpProfileId,
     stagedModelId,
     stagedEffort,
-    stagedPermissionMode,
+    permissionMode,
     nativeProviders,
     nativeLoading,
     nativeLoginByProvider,
@@ -524,5 +648,6 @@ export function useNativeAndAcpControllers({
     handleCancelNativeLogin,
     handleAuthorizeNativeApiKey,
     handleLoginAntigravity,
+    handleCancelAntigravityLogin,
   };
 }

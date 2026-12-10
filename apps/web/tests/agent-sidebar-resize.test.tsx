@@ -39,6 +39,7 @@ for (const [key, value] of Object.entries({
   Element: dom.Element,
   Node: dom.Node,
   Event: dom.Event,
+  FormData: dom.FormData,
   CustomEvent: dom.CustomEvent,
   PointerEvent: dom.PointerEvent,
   KeyboardEvent: dom.KeyboardEvent,
@@ -88,7 +89,7 @@ function ProbeApp() {
   );
 }
 
-async function mountSidebar(viewportWidth = 1440) {
+async function mountSidebar(viewportWidth = 1440, viewportOverlay?: React.ReactNode) {
   setViewportWidth(viewportWidth);
   const repository = createMemoryAgentRepository();
   const container = dom.document.createElement("div");
@@ -98,7 +99,7 @@ async function mountSidebar(viewportWidth = 1440) {
     root!.render(
       <UiPreferencesProvider initialPreferences={{ locale: "zh", theme: "light" }}>
         <BetterMeAgentProvider workspaceKey="resize-fixture" repository={repository}>
-          <AgentSidebarProvider>
+          <AgentSidebarProvider viewportOverlay={viewportOverlay}>
             <ProbeApp />
           </AgentSidebarProvider>
         </BetterMeAgentProvider>
@@ -134,6 +135,69 @@ after(() => {
   for (const [key, value] of originals) {
     if (value) Object.defineProperty(globalThis, key, value);
     else Reflect.deleteProperty(globalThis, key);
+  }
+});
+
+test("live viewport overlays stay outside the workspace subtree and respect a covering sidebar", async t => {
+  dom.happyDOM.setViewport({ width: 640, height: 480 });
+  t.after(() => dom.happyDOM.setViewport({ width: 1440, height: 900 }));
+  const { layout } = await mountSidebar(640, <aside aria-label="Synthetic telemetry" />);
+  const telemetry = dom.document.querySelector('[aria-label="Synthetic telemetry"]')!;
+  assert.ok(telemetry);
+  assert.equal(layout.contains(telemetry), false);
+  assert.equal(telemetry.parentElement, layout.nextElementSibling);
+  assert.equal(telemetry.parentElement?.hidden, true);
+  assert.ok(telemetry.closest("[inert]"));
+});
+
+test("the open HUD stays inside the identity lock and resumes after the same account signs back in", async t => {
+  const { IdentityGate } = await import("../src/components/IdentityGate");
+  const { PerfMonitorOverlay } = await import("../src/app-shell/PerfMonitorOverlay");
+  const { openPerfMonitor, closePerfMonitor } = await import("../src/lib/perf-monitor");
+  const { activatePrincipal } = await import("../src/lib/identity");
+  const principal = { id: "11111111-1111-4111-8111-111111111111", username: "hud-test", displayName: "HUD fixture" };
+  t.mock.method(globalThis, "fetch", async (input: RequestInfo | URL) => {
+    const path = new URL(String(input), dom.location.href).pathname;
+    if (/\/identity\/(session|sign-in)$/.test(path)) return Response.json({ principal });
+    return Response.json({});
+  });
+
+  const container = dom.document.createElement("div");
+  dom.document.body.append(container);
+  root = createRoot(container as unknown as Element);
+  try {
+    await act(async () => {
+      openPerfMonitor();
+      root!.render(<UiPreferencesProvider><IdentityGate>
+        <BetterMeAgentProvider workspaceKey="hud-lock-fixture" repository={createMemoryAgentRepository()}>
+          <AgentSidebarProvider viewportOverlay={<PerfMonitorOverlay />}><ProbeApp /></AgentSidebarProvider>
+        </BetterMeAgentProvider>
+      </IdentityGate></UiPreferencesProvider>);
+    });
+    const button = dom.document.querySelector<HTMLButtonElement>('[data-testid="perf-toggle-compact"]');
+    assert.ok(button);
+    assert.equal(button.closest("[hidden], [inert]"), null);
+    await act(async () => { dom.dispatchEvent(new dom.Event("betterme:identity-expired")); });
+    assert.ok(dom.document.querySelector(".identity-screen"));
+    assert.ok(button.closest("[hidden]"), "the open HUD is hidden together with private workspace contents");
+    assert.ok(button.closest("[inert]"), "locked HUD controls are excluded from pointer, keyboard and accessibility interaction");
+
+    const form = dom.document.querySelector("form")!;
+    form.querySelector<HTMLInputElement>('[name="username"]')!.value = principal.username;
+    form.querySelector<HTMLInputElement>('[name="password"]')!.value = "synthetic-hud-test-password";
+    await act(async () => { form.dispatchEvent(new dom.Event("submit", { bubbles: true, cancelable: true })); });
+    assert.equal(dom.document.querySelector(".identity-screen"), null);
+    assert.equal(dom.document.querySelector('[data-testid="perf-toggle-compact"]'), button, "same-account reauthentication preserves the HUD");
+    assert.equal(button.closest("[hidden], [inert]"), null);
+    await act(async () => { button.click(); });
+    assert.ok(dom.document.querySelector(".bm-perf-hud.is-compact"), "HUD controls work after unlocking");
+  } finally {
+    await act(async () => {
+      closePerfMonitor();
+      root!.unmount();
+      root = undefined;
+    });
+    activatePrincipal(undefined);
   }
 });
 

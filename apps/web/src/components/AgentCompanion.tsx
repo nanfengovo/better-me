@@ -10,7 +10,6 @@ import {
   Loader2,
   Lock,
   MessageSquare,
-  MessageSquarePlus,
   RefreshCw,
   Send,
   ShieldCheck,
@@ -28,11 +27,13 @@ import { AgentCompanionToolsPanel } from "./agent-workspace/AgentCompanionToolsP
 import { AgentCompanionBanners } from "./agent-workspace/AgentCompanionBanners";
 import { AgentCompanionThread } from "./agent-workspace/AgentCompanionThread";
 import { AgentCompanionCanvasPortals } from "./agent-workspace/AgentCompanionCanvasPortals";
+import { ContextLengthHintBar, ConversationThreadSwitcher } from "./agent-workspace/ConversationThreadSwitcher";
 import { useCompanionStorageAndTasks } from "./agent-workspace/useCompanionStorageAndTasks";
 import { useCompanionChatSession } from "./agent-workspace/useCompanionChatSession";
 import "./agent-companion.css";
 import { useAgentTaskRuntime } from "../lib/agent-task-runtime";
 import { useAgentRouting } from "../lib/agent-routing";
+import { openSharedWorkspaceBudgetPanel } from "./composer/WorkspaceBudgetQuickExpandBar";
 import { AgentSurface, useAgentSidebar } from "./AgentSidebar";
 import { defaultChatGptClient, type ChatGptClient } from "../services/chatgpt-client";
 import type { AntigravityAcpClient } from "../services/acp-client";
@@ -114,6 +115,8 @@ function AgentCompanionSession({
     attachments: [],
     prompt: "",
     pending: false,
+    activeThreadId: undefined,
+    threads: [],
   }));
   const routing = useAgentRouting();
   const taskRuntime = useAgentTaskRuntime(llmConfig);
@@ -194,6 +197,14 @@ function AgentCompanionSession({
     setToolsExpanded,
     initialPending: recovery.value.pending,
     saveRecoveryField: recovery.field,
+    activeThreadId: recovery.value.activeThreadId,
+    threads: recovery.value.threads,
+    onApplyThreadPatch: (patch) => {
+      recovery.set((prev) => ({
+        ...prev,
+        ...patch,
+      }));
+    },
     chatMessages,
     setChatMessages,
     chatDraft,
@@ -231,6 +242,10 @@ function AgentCompanionSession({
   const openCompanionModelPicker = useCallback(() => {
     composeBarRef.current?.querySelector<HTMLButtonElement>(".chatgpt-composer-trigger")?.click();
   }, []);
+
+  const openSharedBudget = useCallback(() => {
+    openSharedWorkspaceBudgetPanel({ agent, sidebar });
+  }, [agent, sidebar]);
 
   const onReferenceConsumedRef = useRef(onReferenceConsumed);
   const onPromptConsumedRef = useRef(onPromptConsumed);
@@ -299,9 +314,18 @@ function AgentCompanionSession({
     input.click();
   }, []);
 
-  const lastAssistantMessage = [...chatMessages].reverse().find((message) => message.role === "assistant");
+  const lastAssistantMessage = useMemo(() => {
+    for (let i = chatMessages.length - 1; i >= 0; i--) {
+      if (chatMessages[i]?.role === "assistant") return chatMessages[i];
+    }
+    return undefined;
+  }, [chatMessages]);
   const keepChatAtBottom = useCallback(() => { const thread = chatThreadRef.current; if (chatAutoScrollRef.current && thread) thread.scrollTop = thread.scrollHeight; }, []);
-  const handleChatScroll = useCallback(() => { const thread = chatThreadRef.current; if (thread) chatAutoScrollRef.current = thread.scrollHeight - thread.scrollTop - thread.clientHeight < 36; }, []);
+  const handleChatScroll = useCallback(() => {
+    const thread = chatThreadRef.current;
+    if (thread) chatAutoScrollRef.current = thread.scrollHeight - thread.scrollTop - thread.clientHeight < 36;
+    return chatAutoScrollRef.current;
+  }, []);
   const sharedRunning = agentSnapshot?.data.tasks.filter((task) => task.status === "running").length ?? 0;
 
   return (
@@ -373,7 +397,7 @@ function AgentCompanionSession({
                         aria-pressed={session.shareResumeContext}
                         title={t("开启后仅发送当前简历视图中的简介、技能与可见经历要点；不发送姓名、联系方式、头像或简历全文。内容会发送到当前配置的模型服务。", "When enabled, only the current resume view’s headline, skills and visible experience highlights are sent to the configured model. Name, contact details, photo and the full resume are excluded.")}
                         disabled={chatLoading}
-                        onClick={() => { if (session.shareResumeContext) handleStopChat(); session.setShareResumeContext((v) => !v); }}
+                        onClick={session.handleToggleResumeSharing}
                       >
                         {session.shareResumeContext ? <ShieldCheck size={12} aria-hidden="true" /> : <Lock size={11} aria-hidden="true" />}
                         <span>{session.shareResumeContext ? t("简历已授权", "Resume shared") : t("简历未共享", "Resume private")}</span>
@@ -383,19 +407,33 @@ function AgentCompanionSession({
                     )}
                   </div>
                   <div className="agent-companion-chat-heading-actions">
-                    {chatMessages.length > 0 && (
-                      <button type="button" className="agent-companion-new-chat-btn" data-testid="agent-companion-new-chat" aria-label={t("开启新对话", "Start new conversation")} title={t("归档当前对话并开启新对话（旧记录保留在共识与进度，草稿保留）", "Archive current thread and start a new chat (keeps history & draft)")} disabled={chatLoading || taskRecoveryBusy} onClick={() => handleStartNewChat(true)}>
-                        <MessageSquarePlus size={12} aria-hidden="true" />
-                        <span>{t("新对话", "New chat")}</span>
-                      </button>
-                    )}
-                    <AgentAutoSpeechToggle enabled={autoSpeech.enabled} onToggle={autoSpeech.toggle} compact={Boolean(sidebar)} />
-                    {sidebar && (
-                      <button type="button" className="agent-companion-open-inline" aria-label={t("打开完整 Agent 工作台", "Open full Agent Workbench")} title={t("打开完整 Agent 工作台", "Open full Agent Workbench")} onClick={() => { setOpen(false); onOpenWorkspace(); }}>
-                        <span>{t("完整工作台", "Workbench")}</span>
-                        <ExternalLink size={12} aria-hidden="true" />
-                      </button>
-                    )}
+                    <div className="agent-companion-chat-heading-threads">
+                      <ConversationThreadSwitcher
+                        threads={recovery.value.threads ?? []}
+                        activeThreadId={recovery.value.activeThreadId}
+                        currentMessages={chatMessages}
+                        disabled={chatLoading || taskRecoveryBusy}
+                        isDark={theme === "dark"}
+                        compact
+                        popoverAlign={sidebar ? "stretch" : "right"}
+                        showNewWhenEmpty={false}
+                        newButtonTestId="agent-companion-new-chat"
+                        historyButtonTestId="agent-companion-thread-history"
+                        onStartNewThread={() => handleStartNewChat(true)}
+                        onSelectThread={session.handleSelectThread}
+                        onDeleteThread={session.handleDeleteThread}
+                        t={t}
+                      />
+                    </div>
+                    <div className="agent-companion-chat-heading-utils">
+                      <AgentAutoSpeechToggle enabled={autoSpeech.enabled} onToggle={autoSpeech.toggle} compact={Boolean(sidebar)} />
+                      {sidebar && (
+                        <button type="button" className="agent-companion-open-inline" aria-label={t("打开完整 Agent 工作台", "Open full Agent Workbench")} title={t("打开完整 Agent 工作台", "Open full Agent Workbench")} onClick={() => { setOpen(false); onOpenWorkspace(); }}>
+                          <span>{t("完整工作台", "Workbench")}</span>
+                          <ExternalLink size={12} aria-hidden="true" />
+                        </button>
+                      )}
+                    </div>
                   </div>
                 </div>
                 {factBase && resumeView && resume && (
@@ -403,6 +441,7 @@ function AgentCompanionSession({
                 )}
 
                 <AgentCompanionThread
+                  key={recovery.value.activeThreadId ?? "legacy-companion"}
                   chatThreadRef={chatThreadRef}
                   onScroll={handleChatScroll}
                   isDark={theme === "dark"}
@@ -439,6 +478,9 @@ function AgentCompanionSession({
                   onDecideProposal={(key, action, approve) => void session.proposalReview.decide(key, action, approve)}
                   submittedClarifications={session.submittedClarifications}
                   onMarkClarificationSubmitted={(key, formattedAnswer) => session.setSubmittedClarifications((prev) => ({ ...prev, [key]: formattedAnswer }))}
+                  resumeShareRequestStates={session.resumeShareRequestStates}
+                  onApproveResumeShareRequest={session.handleApproveResumeShareRequest}
+                  onDismissResumeShareRequest={session.handleDismissResumeShareRequest}
                   onSendChat={handleSendChat}
                   onOpenStrategyBriefing={session.setActiveBriefing}
                   onOpenRefactorPlan={resumeDoc && onApplyRefactorDocument ? session.setActiveRefactorPlan : undefined}
@@ -455,6 +497,10 @@ function AgentCompanionSession({
                   nativeAccountsClient={nativeAccountsClient}
                   onQuotaSwitched={session.handleQuotaSwitched}
                   onOpenModelPicker={openCompanionModelPicker}
+                  onRetrySend={() => void handleSendChat()}
+                  onStartNewThread={() => handleStartNewChat(true)}
+                  onOpenBudget={openSharedBudget}
+                  rootScopeKey={session.sessionRootScopeKey}
                 />
 
                 <AgentCompanionBanners
@@ -475,6 +521,7 @@ function AgentCompanionSession({
                   taskRecoveryBusy={taskRecoveryBusy}
                   chatLoading={chatLoading}
                   canRetrySend={Boolean(chatDraft.trim() || chatReferences.length > 0 || chatAttachments.length > 0)}
+                  rootScopeKey={session.sessionRootScopeKey}
                   chatGptClient={chatGptClient}
                   acpClient={acpClient}
                   nativeAccountsClient={nativeAccountsClient}
@@ -486,8 +533,17 @@ function AgentCompanionSession({
                   onSyncTaskHistory={(id) => void storageAndTasks.handleSyncTaskHistory(id)}
                   onResumeTask={(id) => void storageAndTasks.handleResumeTask(id)}
                   onStartNewChat={() => handleStartNewChat(true)}
-                  onOpenBudget={() => { if (sidebar) sidebar.show("memory"); else agent?.setCenterOpen(true); }}
+                  onOpenBudget={openSharedBudget}
                   onOpenAiConfig={onOpenAiConfig}
+                  t={t}
+                />
+
+                <ContextLengthHintBar
+                  messagesCount={chatMessages.length}
+                  threadKey={recovery.value.activeThreadId ?? "legacy-companion"}
+                  disabled={chatLoading || taskRecoveryBusy}
+                  isDark={theme === "dark"}
+                  onStartNewThread={() => handleStartNewChat(true)}
                   t={t}
                 />
 
@@ -528,7 +584,11 @@ function AgentCompanionSession({
                         void handleSendChat();
                       }
                     }}
-                    placeholder={t("向 Agent 提问…（Enter 发送，Shift+Enter 换行）", "Ask the Agent… (Enter to send, Shift+Enter for new line)")}
+                    placeholder={
+                      sidebar
+                        ? t("向 Agent 提问…（Enter 发送）", "Ask Agent… (Enter to send)")
+                        : t("向 Agent 提问…（Enter 发送，Shift+Enter 换行）", "Ask the Agent… (Enter to send, Shift+Enter for new line)")
+                    }
                     disabled={chatLoading || readingChatAttachments}
                   />
                   <div className="agent-companion-chat-compose-bar" ref={composeBarRef}>

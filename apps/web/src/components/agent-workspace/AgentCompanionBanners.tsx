@@ -19,6 +19,8 @@ import type { ChatGptClient } from "../../services/chatgpt-client";
 import type { AntigravityAcpClient } from "../../services/acp-client";
 import type { NativeAccountsClient } from "../../services/native-accounts-client";
 import { QuotaAccountSwitchBar } from "../ChatGptComposerMenu";
+import { AntigravityQuickLoginBar } from "../composer/AntigravityQuickLoginBar";
+import { WorkspaceBudgetQuickExpandBar } from "../composer/WorkspaceBudgetQuickExpandBar";
 
 export interface AgentCompanionBannersProps {
   hasAgent: boolean;
@@ -38,6 +40,7 @@ export interface AgentCompanionBannersProps {
   taskRecoveryBusy: boolean;
   chatLoading: boolean;
   canRetrySend: boolean;
+  rootScopeKey?: string;
   chatGptClient: ChatGptClient;
   acpClient?: AntigravityAcpClient;
   nativeAccountsClient?: NativeAccountsClient;
@@ -72,6 +75,7 @@ export function AgentCompanionBanners({
   taskRecoveryBusy,
   chatLoading,
   canRetrySend,
+  rootScopeKey,
   chatGptClient,
   acpClient,
   nativeAccountsClient,
@@ -199,7 +203,26 @@ export function AgentCompanionBanners({
               onOpenModelPicker={onOpenModelPicker}
             />
           )}
-          {taskGuidance.actions.length > 0 && (
+          {taskGuidance.code === "antigravity_auth_required" && (
+            <AntigravityQuickLoginBar
+              acpClient={acpClient}
+              canRetrySend={canRetrySend}
+              onRetrySend={onRetrySend}
+            />
+          )}
+          {taskGuidance.actions.includes("open_budget") && (
+            <WorkspaceBudgetQuickExpandBar
+              rootScopeKey={rootScopeKey}
+              canRetrySend={canRetrySend}
+              onRetrySend={onRetrySend}
+              onStartNewThread={onStartNewChat}
+              onOpenBudget={onOpenBudget}
+              compact
+            />
+          )}
+          {taskGuidance.actions.some(
+            (action) => action !== "open_budget" && !(action === "start_new_chat" && taskGuidance.actions.includes("open_budget")),
+          ) && (
             <div className="agent-companion-storage-actions">
               {taskGuidance.actions.includes("retry_send") && (
                 <button
@@ -245,7 +268,7 @@ export function AgentCompanionBanners({
                   <span>{t("继续原对话", "Resume thread")}</span>
                 </button>
               )}
-              {taskGuidance.actions.includes("start_new_chat") && (
+              {taskGuidance.actions.includes("start_new_chat") && !taskGuidance.actions.includes("open_budget") && (
                 <button
                   type="button"
                   className={taskGuidance.primaryAction === "start_new_chat" ? "is-primary" : undefined}
@@ -254,16 +277,6 @@ export function AgentCompanionBanners({
                 >
                   <MessageSquarePlus size={12} aria-hidden="true" />
                   <span>{t("开启新对话（保留草稿）", "Start new chat (keep draft)")}</span>
-                </button>
-              )}
-              {taskGuidance.actions.includes("open_budget") && (
-                <button
-                  type="button"
-                  className={taskGuidance.primaryAction === "open_budget" ? "is-primary" : undefined}
-                  onClick={onOpenBudget}
-                >
-                  <Settings2 size={12} aria-hidden="true" />
-                  <span>{t("调整共享额度", "Adjust shared budget")}</span>
                 </button>
               )}
               {taskGuidance.actions.includes("open_settings") && (

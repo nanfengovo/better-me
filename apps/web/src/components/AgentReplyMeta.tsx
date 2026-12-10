@@ -120,7 +120,7 @@ function sourceLabel(source: AgentMessageMeta["source"], t: (zh: string, en: str
 }
 
 function statusLabel(status: AgentMessageMeta["status"], t: (zh: string, en: string) => string): string {
-  if (status === "ready") return t("已完成", "Complete");
+  if (status === "ready") return t("回复完成", "Reply complete");
   if (status === "fallback") return t("已回退", "Fallback");
   if (status === "truncated") return t("回复不完整", "Incomplete reply");
   return t("失败", "Failed");

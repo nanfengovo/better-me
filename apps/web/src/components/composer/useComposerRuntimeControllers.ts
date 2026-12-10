@@ -1,9 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
+  AntigravityEffortLevel,
   ChatGptModel,
   ChatGptProfile,
   ChatGptState,
+  LocalFreeModelDescriptor,
 } from "@better-me/agent-contracts";
+import type { LlmConfig } from "@better-me/core";
+import { persistAndBroadcastLlmConfig } from "../../lib/llm-config";
+import { fetchLocalFreeModels } from "../../services/local-models-client";
 import {
   isChatGptSignInUrl,
   notifyChatGptStateChanged,
@@ -19,6 +24,10 @@ import { useBetterMeAgent } from "../../lib/betterme-agent/react";
 import { useAgentRouting } from "../../lib/agent-routing";
 import { resolveNativeSelectionSlot } from "../../lib/agent-task-runtime";
 import { DEFAULT_EMPTY_SELECTION } from "./composerPlacementAndHelpers";
+import {
+  clampEffortForDescriptor,
+  supportedChatGptDirectEfforts,
+} from "./modelPickerTypesAndHelpers";
 import { useNativeAndAcpControllers } from "./useNativeAndAcpControllers";
 
 export interface UseComposerRuntimeControllersParams {
@@ -53,13 +62,20 @@ export function useComposerRuntimeControllers({
   const [modelError, setModelError] = useState("");
   const [refreshTick, setRefreshTick] = useState(0);
   const [authorizationUrl, setAuthorizationUrl] = useState("");
+  const [localFreeModels, setLocalFreeModels] = useState<LocalFreeModelDescriptor[]>([]);
+  const [localFreeLoading, setLocalFreeLoading] = useState(false);
+  const [selectionError, setSelectionError] = useState("");
+  const [stagedChatGptEffort, setStagedChatGptEffort] = useState<AntigravityEffortLevel>("medium");
+  const pendingSelectionRef = useRef<AgentState["selection"] | null>(null);
 
   const alive = useRef(true);
   const lock = useRef(false);
   const ownedAttempt = useRef<string | undefined>(undefined);
+  const lastSignInOptionsRef = useRef<ChatGptSignInOptions | undefined>(undefined);
   const latestModelByProfile = useRef<Record<string, string>>({});
 
   const selection: AgentState["selection"] = snapshot?.data.selection ?? DEFAULT_EMPTY_SELECTION;
+  const agentStorageBlocked = Boolean(snapshot?.storageIssue || (snapshot?.ready && snapshot.error));
   const isRoutingManaged = Boolean(routing?.enabled);
   const isChatGptSelected = !isRoutingManaged && selection.kind === "chatgpt";
   const isAntigravitySelected = !isRoutingManaged && selection.kind === "antigravity";
@@ -77,6 +93,7 @@ export function useComposerRuntimeControllers({
   const connectedWithSharing = activeProfile?.state === "connected";
   const isLimitIssue = activeProfile?.issue?.kind === "limit";
   const blocked = Boolean(activeProfile?.issue && ["auth", "limit", "eligibility", "permission"].includes(activeProfile.issue.kind));
+  const busy = disabled || Boolean(operation);
 
   const ready = isChatGptSelected
     && connectedWithSharing
@@ -96,6 +113,12 @@ export function useComposerRuntimeControllers({
   }, []);
 
   useEffect(() => {
+    if (!open || !agentStorageBlocked) {
+      setSelectionError("");
+    }
+  }, [open, agentStorageBlocked]);
+
+  useEffect(() => {
     if (!isChatGptSelected || !agent || state === undefined) return;
     if (!connectedWithSharing || blocked || Boolean(error) || Boolean(modelError) || modelsLoadedFor === activeProfile?.id) {
       agent.setChatGptReady(ready);
@@ -103,10 +126,15 @@ export function useComposerRuntimeControllers({
   }, [agent, activeProfile?.id, blocked, connectedWithSharing, error, isChatGptSelected, modelError, modelsLoadedFor, ready, state]);
 
   useEffect(() => {
-    if (selection.kind === "chatgpt" && selection.profileId && selection.model) {
-      latestModelByProfile.current[selection.profileId] = selection.model;
+    if (selection.kind === "chatgpt") {
+      if (selection.profileId && selection.model) {
+        latestModelByProfile.current[selection.profileId] = selection.model;
+      }
+      if (selection.effort) {
+        setStagedChatGptEffort(selection.effort);
+      }
     }
-  }, [selection.kind, selection.profileId, selection.model]);
+  }, [selection.kind, selection.profileId, selection.model, selection.effort]);
 
   const runAction = useCallback(async (name: string, action: () => Promise<void>) => {
     if (lock.current) return;
@@ -127,20 +155,154 @@ export function useComposerRuntimeControllers({
     }
   }, [t]);
 
-  const applySelectionWithLegacyGuard = useCallback((nextSelection: AgentState["selection"]) => {
-    if (!agent) return;
+  const commitToAgent = useCallback((sel: AgentState["selection"]): boolean => {
+    if (!agent) {
+      setSelectionError(t("当前面板尚未连接 Agent 状态，暂时无法切换模型。", "Agent controller unavailable; cannot switch models."));
+      return false;
+    }
+    if (!snapshot?.ready) {
+      pendingSelectionRef.current = sel;
+      void agent.ready.then(() => {
+        if (!alive.current) return;
+        try {
+          agent.setSelection(sel);
+          pendingSelectionRef.current = null;
+          setSelectionError("");
+        } catch (err) {
+          setSelectionError(
+            err instanceof Error
+              ? err.message
+              : t("切换模型失败，请同步最新状态后重试。", "Failed to switch model; reload sync and retry."),
+          );
+        }
+      });
+      return true;
+    }
+    try {
+      agent.setSelection(sel);
+      pendingSelectionRef.current = null;
+      setSelectionError("");
+      return true;
+    } catch (err) {
+      pendingSelectionRef.current = sel;
+      setSelectionError(
+        err instanceof Error
+          ? err.message
+          : t("切换模型失败，请同步最新状态后重试。", "Failed to switch model; reload sync and retry."),
+      );
+      return false;
+    }
+  }, [agent, snapshot?.ready, t]);
+
+  const applySelectionWithLegacyGuard = useCallback((nextSelection: AgentState["selection"]): boolean => {
+    if (!agent) {
+      setSelectionError(t("当前面板尚未连接 Agent 状态，暂时无法切换模型。", "Agent controller unavailable; cannot switch models."));
+      return false;
+    }
     if (routing?.enabled && routing.policy) {
       void routing.update({ ...routing.policy, mode: "legacy" })
-        .then(() => agent.setSelection(nextSelection))
-        .catch(err => setError(err instanceof Error ? err.message : t("切换来源失败。", "Could not switch source.")));
-      return;
+        .then(() => {
+          commitToAgent(nextSelection);
+        })
+        .catch(err => {
+          pendingSelectionRef.current = nextSelection;
+          const msg = err instanceof Error ? err.message : t("切换来源失败。", "Could not switch source.");
+          setError(msg);
+          setSelectionError(msg);
+        });
+      return true;
     }
-    agent.setSelection(nextSelection);
-  }, [agent, routing, t]);
+    return commitToAgent(nextSelection);
+  }, [agent, commitToAgent, routing, t]);
 
-  const switchToLegacyMode = useCallback((kind: "current" | "chatgpt", profileId = "", model = "") => {
-    applySelectionWithLegacyGuard({ kind, profileId, model });
+  const switchToLegacyMode = useCallback((
+    kind: "current" | "chatgpt",
+    profileId = "",
+    model = "",
+    effort?: AntigravityEffortLevel,
+  ) => {
+    return applySelectionWithLegacyGuard({
+      kind,
+      profileId,
+      model,
+      ...(kind === "chatgpt" && effort ? { effort } : {}),
+    });
   }, [applySelectionWithLegacyGuard]);
+
+  const handleReloadAndRetrySelection = useCallback(async () => {
+    if (!agent) return;
+    await runAction("reload-agent-selection", async () => {
+      await agent.reload();
+      if (!alive.current) return;
+      setSelectionError("");
+      const pending = pendingSelectionRef.current;
+      pendingSelectionRef.current = null;
+      if (pending) {
+        agent.setSelection(pending);
+      }
+    });
+  }, [agent, runAction]);
+
+  const catalogRequest = useRef<{
+    controller: AbortController;
+    result: Promise<LocalFreeModelDescriptor[] | undefined>;
+    pending: boolean;
+  } | undefined>(undefined);
+  const refreshLocalFreeModels = useCallback((forceRefresh = false) => {
+    if (!forceRefresh && catalogRequest.current) return catalogRequest.current.result;
+    catalogRequest.current?.controller.abort();
+    const controller = new AbortController();
+    setLocalFreeLoading(true);
+    const result = fetchLocalFreeModels({ forceRefresh, signal: controller.signal }).then(models => {
+      if (controller.signal.aborted || !alive.current) return undefined;
+      setLocalFreeModels(models);
+      setLocalFreeLoading(false);
+      if (catalogRequest.current?.controller === controller) catalogRequest.current.pending = false;
+      return models;
+    });
+    catalogRequest.current = { controller, result, pending: true };
+    return result;
+  }, []);
+  const cancelPendingLocalModels = useCallback(() => {
+    if (catalogRequest.current?.pending) {
+      catalogRequest.current.controller.abort();
+      catalogRequest.current = undefined;
+    }
+  }, []);
+  useEffect(() => {
+    if (!open) return;
+    return () => {
+      catalogRequest.current?.controller.abort();
+      catalogRequest.current = undefined;
+    };
+  }, [open]);
+
+  const handleSelectLocalFreeModel = useCallback(
+    (item: LocalFreeModelDescriptor, currentLlmConfig: LlmConfig) => {
+      if (busy) return;
+      if (item.source === "opencode-free") {
+        const applied = applySelectionWithLegacyGuard({
+          kind: "native",
+          providerId: "opencode",
+          profileId: "",
+          model: item.id,
+        });
+        if (applied) onClosePopover();
+        return;
+      }
+      const switched = switchToLegacyMode("current");
+      if (!switched) return;
+      persistAndBroadcastLlmConfig({
+        ...currentLlmConfig,
+        provider: item.source === "ollama" ? "ollama" : "openai-compatible",
+        baseUrl: item.baseUrl || "http://127.0.0.1:11434/v1",
+        apiKey: "",
+        model: item.id,
+      });
+      onClosePopover();
+    },
+    [applySelectionWithLegacyGuard, busy, onClosePopover, switchToLegacyMode],
+  );
 
   const nativeAndAcp = useNativeAndAcpControllers({
     open,
@@ -233,42 +395,69 @@ export function useComposerRuntimeControllers({
     return () => { clearInterval(timer); controller.abort(); };
   }, [waiting, refreshState]);
 
-  const busy = disabled || Boolean(operation);
+  async function executeSignIn(options?: ChatGptSignInOptions) {
+    lastSignInOptionsRef.current = options;
+    const isElectron = Boolean(typeof window !== "undefined" && window.desktopApi?.openExternal);
+    const useSystemBrowser = options?.openInSystemBrowser ?? !isElectron;
+    const requestOptions: ChatGptSignInOptions | undefined = useSystemBrowser
+      ? { ...options, openInSystemBrowser: true }
+      : options;
+    const result = await client.signIn(requestOptions);
+    const url = new URL(result.authorizationUrl);
+    if (!isChatGptSignInUrl(url)) {
+      throw new Error(t("授权地址未通过官方来源校验，未打开。", "Authorization URL failed official origin check."));
+    }
+    ownedAttempt.current = result.attemptId;
+    if (alive.current) setAuthorizationUrl(url.href);
+    if (isElectron || !result.openedInSystemBrowser) {
+      await openChatGptExternalUrl(url.href);
+    }
+    await refreshState();
+    notifyChatGptStateChanged();
+  }
 
   function startSignIn(options?: ChatGptSignInOptions) {
     if (disabled || lock.current || state?.authorizationUnavailableReason) return;
-    const isElectron = Boolean(typeof window !== "undefined" && window.desktopApi?.openExternal);
-    const popup = !isElectron ? window.open("about:blank", "_blank") : null;
+    void runAction("sign-in", () => executeSignIn(options));
+  }
+
+  function handleReopenSignIn() {
+    if (disabled || lock.current || state?.authorizationUnavailableReason) return;
+    const fallbackOptions: ChatGptSignInOptions | undefined =
+      lastSignInOptionsRef.current
+      ?? (activeProfile?.state === "plan-disabled"
+        ? { profileId: activeProfile.id, reconsent: true }
+        : activeProfile?.state === "reauth-required" || activeProfile?.state === "signed-out"
+          ? { profileId: activeProfile.id }
+          : state?.attempt?.profileId
+            ? { profileId: state.attempt.profileId }
+            : { newProfile: true });
     void runAction("sign-in", async () => {
-      try {
-        const result = await client.signIn(options);
-        const url = new URL(result.authorizationUrl);
-        if (!isChatGptSignInUrl(url)) {
-          throw new Error(t("授权地址未通过官方来源校验，未打开。", "Authorization URL failed official origin check."));
-        }
-        ownedAttempt.current = result.attemptId;
-        if (alive.current) setAuthorizationUrl(url.href);
-        if (isElectron) await openChatGptExternalUrl(url.href);
-        else if (popup && !popup.closed) {
-          popup.location.href = url.href;
-          try { popup.opener = null; } catch { /* cross-origin already detached */ }
-        } else {
-          window.open(url.href, "_blank", "noopener,noreferrer");
-        }
-        await refreshState();
-        notifyChatGptStateChanged();
-      } catch (err) {
-        popup?.close();
-        throw err;
+      if (state?.attempt?.id) {
+        await client.cancelSignIn(state.attempt.id).catch(() => undefined);
       }
+      if (alive.current) setAuthorizationUrl("");
+      await executeSignIn(fallbackOptions);
     });
   }
 
   function handleSelectChatGptModel(slug: string) {
     if (!activeProfile || busy) return;
     latestModelByProfile.current[activeProfile.id] = slug;
-    switchToLegacyMode("chatgpt", activeProfile.id, slug);
+    const supported = supportedChatGptDirectEfforts(slug);
+    const nextEffort = clampEffortForDescriptor({ supportedEfforts: supported, defaultEffort: "medium" }, stagedChatGptEffort);
+    if (nextEffort) setStagedChatGptEffort(nextEffort);
+    switchToLegacyMode("chatgpt", activeProfile.id, slug, nextEffort);
     onClosePopover();
+  }
+
+  function handleChangeChatGptEffort(nextEffort: AntigravityEffortLevel) {
+    if (busy) return;
+    setStagedChatGptEffort(nextEffort);
+    if (isChatGptSelected && activeProfile) {
+      const activeSlug = selection.model || latestModelByProfile.current[activeProfile.id] || "";
+      switchToLegacyMode("chatgpt", activeProfile.id, activeSlug, nextEffort);
+    }
   }
 
   function handleToggleChatGptPlan() {
@@ -288,7 +477,9 @@ export function useComposerRuntimeControllers({
     }
     const remembered = latestModelByProfile.current[activeProfile.id];
     const validRemembered = remembered && models.some(item => item.slug === remembered) ? remembered : "";
-    switchToLegacyMode("chatgpt", activeProfile.id, validRemembered);
+    const supported = supportedChatGptDirectEfforts(validRemembered);
+    const nextEffort = clampEffortForDescriptor({ supportedEfforts: supported, defaultEffort: "medium" }, stagedChatGptEffort);
+    switchToLegacyMode("chatgpt", activeProfile.id, validRemembered, nextEffort);
   }
 
   function handleSelectProfile(nextProfileId: string) {
@@ -355,6 +546,12 @@ export function useComposerRuntimeControllers({
     nativeError,
     modelError,
     authorizationUrl,
+    localFreeModels,
+    localFreeLoading,
+    selectionError,
+    agentStorageBlocked,
+    agentStorageIssueTitle: snapshot?.storageIssue?.title ?? "",
+    handleReloadAndRetrySelection,
     activeProfile,
     waiting,
     connectedWithSharing,
@@ -362,10 +559,16 @@ export function useComposerRuntimeControllers({
     busy,
     runAction,
     refreshState,
+    refreshLocalFreeModels,
+    cancelPendingLocalModels,
+    handleSelectLocalFreeModel,
     setRefreshTick,
     startSignIn,
+    handleReopenSignIn,
     switchToLegacyMode,
     handleSelectChatGptModel,
+    stagedChatGptEffort,
+    handleChangeChatGptEffort,
     handleToggleChatGptPlan,
     handleSelectProfile,
     handleRemoveProfile,
