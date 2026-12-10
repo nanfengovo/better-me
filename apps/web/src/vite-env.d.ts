@@ -1,5 +1,7 @@
 /// <reference types="vite/client" />
 
+import type { AgentCompanionCommand, AgentCompanionSnapshot } from "./lib/agent-companion-bridge";
+
 export type MirrorDeviceType = "ios-continuity" | "android-scrcpy";
 
 export type MirrorActionKind = "home" | "back" | "switcher" | "spotlight";
@@ -109,6 +111,8 @@ export interface DesktopBridgeApi {
   };
   getAgentHostInfo?: () => Promise<{ endpoint: string; token: string; port: number }>;
   toggleStarPrompterHud?: () => Promise<void>;
+  syncAgentCompanion?: (snapshot: AgentCompanionSnapshot | null) => Promise<boolean>;
+  onAgentCompanionCommand?: (callback: (command: AgentCompanionCommand) => void) => () => void;
   syncStarPrompterHud?: (payload: unknown) => Promise<boolean>;
   notifyJobWatch?: () => Promise<void>;
   onJobWatchNotice?: (callback: () => void) => () => void;

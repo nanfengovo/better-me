@@ -6,7 +6,7 @@ import { spawn } from "node:child_process";
 import assert from "node:assert/strict";
 
 const root = fileURLToPath(new URL("../../..", import.meta.url));
-const output = path.join(root, "release", `${process.platform}-${process.arch}`);
+const output = path.join(root, process.argv.includes("--local-agent-art") ? "output/agent-speed/desktop" : "release", `${process.platform}-${process.arch}`);
 const executable = process.platform === "darwin" ? path.join(output, process.arch === "arm64" ? "mac-arm64" : "mac", "BetterMe.app/Contents/MacOS/BetterMe")
   : process.platform === "win32" ? path.join(output, "win-unpacked/BetterMe.exe") : path.join(output, "linux-unpacked/betterme");
 await stat(executable);

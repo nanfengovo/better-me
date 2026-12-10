@@ -106,7 +106,7 @@ test("four provider replies expose local-only read/stop controls; hide, page exi
 
 test("companion restores all saved turns and the unfinished question after remount without sending", async () => {
   const llmConfig: LlmConfig = { provider: "ollama", baseUrl: "https://synthetic.invalid", apiKey: "", model: "fixture", temperature: 0 };
-  const messages = Array.from({ length: 30 }, (_, index) => ({ id: `synthetic-${index}`, role: index % 2 ? "assistant" : "user", content: `保留的第${index}轮` }));
+  const messages = Array.from({ length: 90 }, (_, index) => ({ id: `synthetic-${index}`, role: index % 2 ? "assistant" : "user", content: `保留的第${index}轮` }));
   dom.localStorage.setItem("betterme.recovery.v1:companion:synthetic-reopen", JSON.stringify({ version: 1,
     value: { messages, draft: "尚未发送的伴侣草稿", references: [], attachments: [], prompt: "", pending: true } }));
   let calls = 0; let received: string[] = [];
@@ -120,16 +120,23 @@ test("companion restores all saved turns and the unfinished question after remou
   try {
     await flush(render);
     await flush(() => dom.document.querySelector<HTMLButtonElement>('[aria-label="打开 Agent 伴侣"]')!.click());
-    assert.match(dom.document.body.textContent ?? "", /保留的第0轮/);
-    assert.match(dom.document.body.textContent ?? "", /保留的第29轮/);
+    const thread = dom.document.querySelector('[data-testid="agent-companion-chat-thread"]')!;
+    assert.equal(thread.querySelectorAll("article").length, 40);
+    assert.doesNotMatch(thread.textContent ?? "", /保留的第0轮/);
+    assert.match(thread.textContent ?? "", /保留的第89轮/);
+    await flush(() => thread.querySelector<HTMLButtonElement>(".agent-companion-history-more")!.click());
+    assert.equal(thread.querySelectorAll("article").length, 80);
+    await flush(() => thread.querySelector<HTMLButtonElement>(".agent-companion-history-more")!.click());
+    assert.match(thread.textContent ?? "", /保留的第0轮/);
+    assert.equal(thread.querySelectorAll("article").length, 90);
     assert.match(dom.document.body.textContent ?? "", /上次请求已中断/);
     assert.ok([...dom.document.querySelectorAll("textarea")].some(field => field.value === "尚未发送的伴侣草稿"));
     assert.equal(calls, 0);
     await flush(() => dom.document.querySelector<HTMLButtonElement>('[aria-label="发送消息"]')!.click());
     assert.equal(calls, 1);
-    assert.equal(received.length, 31);
-    assert.deepEqual(received.slice(0, 30), messages.map(message => message.content));
-    assert.equal(received[30], "尚未发送的伴侣草稿");
+    assert.equal(received.length, 91);
+    assert.deepEqual(received.slice(0, 90), messages.map(message => message.content));
+    assert.equal(received[90], "尚未发送的伴侣草稿");
   } finally { await flush(() => root.unmount()); globalThis.fetch = originalFetch; }
 });
 
@@ -324,7 +331,8 @@ test("a stopped chat restores its prompt and quote, and guided prompts stay edit
   }
 });
 
-test("Companion sends no resume context by default and shares only the sanitized summary after consent", async () => {
+test("Companion carries the original request into a clean authorized chat as an unsent draft", async () => {
+  const originalRequest = "请根据当前简历整理三条面试自我介绍";
   const requests: Array<Record<string, unknown>> = [];
   globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = String(input);
@@ -334,7 +342,7 @@ test("Companion sends no resume context by default and shares only the sanitized
     if (url.endsWith("/ui-chat-fixture") && init?.method === "POST") {
       const body = JSON.parse(String(init.body)) as Record<string, unknown>;
       requests.push(body);
-      return Response.json({ reply: { id: `reply_${requests.length}`, role: "assistant", content: "收到。" } });
+      return Response.json({ reply: { id: `reply_${requests.length}`, role: "assistant", content: requests.length === 1 ? "当前尚未获得简历授权。" : "收到。" } });
     }
     return Response.json({ success: true, message: "ready" });
   }) as typeof fetch;
@@ -355,17 +363,18 @@ test("Companion sends no resume context by default and shares only the sanitized
     temperature: 0.3,
   };
 
-  async function send(text: string) {
+  async function send(text?: string) {
     const textarea = dom.document.querySelector<HTMLTextAreaElement>('textarea[aria-label="发送给 Agent"]');
     assert.ok(textarea);
-    await flush(() => {
+    if (text !== undefined) await flush(() => {
       Object.getOwnPropertyDescriptor(dom.HTMLTextAreaElement.prototype, "value")!.set!.call(textarea, text);
       textarea.dispatchEvent(new dom.Event("input", { bubbles: true }));
     });
+    const expectedCount = requests.length + 1;
     const sendButton = dom.document.querySelector<HTMLButtonElement>('button[aria-label="发送消息"]');
     assert.ok(sendButton);
     await flush(() => sendButton.click());
-    for (let attempt = 0; attempt < 10 && requests.length < (text === "普通问题" ? 1 : text === "授权后问题" ? 2 : 3); attempt += 1) await flush();
+    for (let attempt = 0; attempt < 10 && requests.length < expectedCount; attempt += 1) await flush();
   }
 
   try {
@@ -379,12 +388,19 @@ test("Companion sends no resume context by default and shares only the sanitized
     const consent = dom.document.querySelector<HTMLButtonElement>('[aria-label="允许 Agent 读取简历字段"]');
     assert.ok(consent);
     assert.equal(consent.getAttribute("aria-pressed"), "false");
-    await send("普通问题");
+    await send(originalRequest);
     assert.equal(requests[0]?.context, undefined, "ordinary chat sends no resume fields without consent");
 
     await flush(() => consent.click());
     assert.equal(dom.document.querySelector<HTMLButtonElement>('[aria-label="已授权 Agent 读取简历字段"]')?.getAttribute("aria-pressed"), "true");
-    await send("授权后问题");
+    assert.equal(requests.length, 1, "granting resume access must never dispatch a model request by itself");
+    assert.match(dom.document.querySelector(".agent-companion-chat-notice")?.textContent ?? "", /已在本对话授权读取脱敏简历/);
+    await send("请结合已授权简历继续整理三条面试自我介绍");
+    assert.deepEqual((requests[1]?.messages as Array<{ role: string; content: string }>).map(({ role, content }) => ({ role, content })), [
+      { role: "user", content: originalRequest },
+      { role: "assistant", content: "当前尚未获得简历授权。" },
+      { role: "user", content: "请结合已授权简历继续整理三条面试自我介绍" },
+    ]);
     const shared = requests[1]?.context as { resumeSummary?: Record<string, unknown> } | undefined;
     assert.ok(shared?.resumeSummary?.headline || shared?.resumeSummary?.skills || shared?.resumeSummary?.recentExperience);
     const serialized = JSON.stringify(shared);
@@ -397,7 +413,13 @@ test("Companion sends no resume context by default and shares only the sanitized
     const enabledConsent = dom.document.querySelector<HTMLButtonElement>('[aria-label="已授权 Agent 读取简历字段"]');
     assert.ok(enabledConsent);
     await flush(() => enabledConsent.click());
+    const history = dom.document.querySelector<HTMLButtonElement>('[data-testid="agent-companion-thread-history"]');
+    assert.ok(history, "revoking consent archives the resume-shared conversation into thread history");
+    await flush(() => history.click());
+    assert.match(dom.document.querySelector('[data-testid="thread-history-item-legacy"]')?.textContent ?? "", /4 条消息/);
+    await flush(() => history.click());
     await send("撤销后问题");
+    assert.equal(requests.length, 3);
     assert.equal(requests[2]?.context, undefined, "revoking consent takes effect on the next request");
   } finally {
     await flush(() => root.unmount());

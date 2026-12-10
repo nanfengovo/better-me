@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { registerHooks } from "node:module";
 import { after, test } from "node:test";
 import { Window } from "happy-dom";
@@ -49,6 +51,7 @@ const { createMemoryAgentRepository, emptyAgentState } = await import("../src/li
 const { FreeChatTaskError } = await import("../src/services/free-chat-task-client");
 const { AgentSidebarProvider } = await import("../src/components/AgentSidebar");
 const { AgentCompanion } = await import("../src/components/AgentCompanion");
+const { ContextLengthHintBar } = await import("../src/components/agent-workspace/ConversationThreadSwitcher");
 
 const h = React.createElement;
 const originalFetch = globalThis.fetch;
@@ -63,6 +66,57 @@ async function flush(work?: () => void) {
 
 after(() => {
   globalThis.fetch = originalFetch;
+});
+
+test("AgentCompanion holds a resume radar request until permission, then dispatches with authorized resume context", async () => {
+  globalThis.fetch = (async () => Response.json({ runtimes: [] })) as typeof fetch;
+  const doc = createInitialDocument("2026-12-06T07:00:00.000Z");
+  const view = doc.resumeViews[0]!;
+  const resume = projectResume(doc.factBase, view);
+  const request = "我这项目里有集成了3D的工具，你能根据我简历的情况帮我生成一个高级的3D技能雷达图吗";
+  const calls: Array<{ content: string; hasResumeSummary: boolean }> = [];
+  dom.document.body.innerHTML = '<div id="fixture"></div>';
+  const root = createRoot(dom.document.getElementById("fixture")! as unknown as Element);
+  try {
+    await flush(() => root.render(h(UiPreferencesProvider, { initialPreferences: { locale: "zh", theme: "light" } },
+      h(AgentSidebarProvider, null, h(AgentCompanion, {
+        workspaceKey: "model-visual-artifact-fixture",
+        llmConfig: { provider: "gemini", baseUrl: "https://example.invalid/v1", apiKey: "fixture-key", model: "fixture", temperature: 0 },
+        resume, factBase: doc.factBase, resumeView: view,
+        onOpenWorkspace: () => {}, onOpenAiConfig: () => {},
+        sendChat: async (params) => {
+          calls.push({
+            content: params.messages.at(-1)?.content ?? "",
+            hasResumeSummary: Boolean(params.context?.resumeSummary),
+          });
+          return { id: "authorized-model-reply", role: "assistant", content: "模型回复", createdAt: "2026-12-06T07:01:00Z" };
+        },
+      })))));
+    const composer = dom.document.querySelector<HTMLTextAreaElement>('textarea[aria-label="发送给 Agent"]')!;
+    const send = () => dom.document.querySelector<HTMLButtonElement>('[aria-label="发送消息"]')!.click();
+    const input = (value: string) => {
+      Object.getOwnPropertyDescriptor(dom.HTMLTextAreaElement.prototype, "value")!.set!.call(composer, value);
+      composer.dispatchEvent(new dom.Event("input", { bubbles: true }));
+    };
+    await flush(() => input(request));
+    await flush(send);
+    assert.deepEqual(calls, [], "the request is held locally before authorizing the resume");
+    assert.equal(composer.value, request);
+    await flush(() => dom.document.querySelector<HTMLButtonElement>('[aria-label="允许 Agent 读取简历字段"]')!.click());
+    assert.equal(composer.value, request);
+    await flush(send);
+    assert.deepEqual(calls, [{ content: request, hasResumeSummary: true }], "dispatches once authorized with resumeSummary");
+    await flush(() => dom.document.querySelector<HTMLButtonElement>('[data-testid="agent-companion-new-chat"]')!.click());
+    const grantSelector = '[aria-label="允许 Agent 读取简历字段"]';
+    assert.ok(dom.document.querySelector(grantSelector), "a new conversation starts without the old permission");
+    await flush(() => dom.document.querySelector<HTMLButtonElement>(grantSelector)!.click());
+    await flush(() => dom.document.querySelector<HTMLButtonElement>('[data-testid="agent-companion-thread-history"]')!.click());
+    await flush(() => dom.document.querySelector<HTMLButtonElement>('[data-testid^="thread-history-item-"]')!.click());
+    assert.ok(dom.document.querySelector(grantSelector), "opening archived history also requires a grant for this conversation");
+    assert.equal(calls.length, 1, "neither authorization nor navigation sends chat");
+  } finally {
+    await flush(() => root.unmount());
+  }
 });
 
 test("AgentCompanion slims chrome, keeps composer 2-row, fixes Step 2 state, and enforces explicit consent on Step 3", async () => {
@@ -510,6 +564,236 @@ test("AgentCompanion translates HTTP 503 into plain-language busy guidance with 
     assert.equal(attempt, 2, "clicking 再试一次 resends the preserved draft");
     assert.equal(dom.document.querySelector(".agent-companion-issue-banner"), null, "banner clears after successful retry");
     assert.match(dom.document.querySelector(".agent-companion-chat-thread")?.textContent ?? "", /重试成功，已拿到完整回复/);
+  } finally {
+    await flush(() => root.unmount());
+  }
+});
+
+test("AgentCompanion renders resume_share_request card (and synthesized fallback), approves in-place, and auto-continues without losing prior turns", async () => {
+  globalThis.fetch = (async () => Response.json({ runtimes: [] })) as typeof fetch;
+  const repo = createMemoryAgentRepository();
+  const doc = createInitialDocument("2026-12-06T09:15:00.000Z");
+  const view = doc.resumeViews[0]!;
+  const resume = projectResume(doc.factBase, view);
+  const requests: Array<{ messages: Array<{ role: string; content: string }>; context?: unknown; allowContextUpdate?: boolean }> = [];
+
+  dom.document.body.innerHTML = '<div id="fixture"></div>';
+  const root = createRoot(dom.document.getElementById("fixture")! as unknown as Element);
+
+  try {
+    await flush(() => {
+      root.render(
+        h(
+          UiPreferencesProvider,
+          { initialPreferences: { locale: "zh", theme: "light" } },
+          h(
+            BetterMeAgentProvider,
+            { workspaceKey: "resume-share-request-card-test", repository: repo },
+            h(
+              AgentSidebarProvider,
+              null,
+              h(AgentCompanion, {
+                workspaceKey: "resume-share-request-card-test",
+                llmConfig: {
+                  provider: "gemini",
+                  baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
+                  apiKey: "fixture-key",
+                  model: "gemini-4-hydrogen",
+                  temperature: 0.3,
+                },
+                resume,
+                factBase: doc.factBase,
+                resumeView: view,
+                document: doc,
+                onOpenWorkspace: () => {},
+                onOpenAiConfig: () => {},
+                sendChat: async (params) => {
+                  requests.push({
+                    messages: params.messages.map((m) => ({ role: m.role, content: m.content })),
+                    context: params.context,
+                    allowContextUpdate: params.allowContextUpdate,
+                  });
+                  if (requests.length === 1) {
+                    return {
+                      id: "reply-ask-resume",
+                      role: "assistant",
+                      content: "目前对话中还没有你的简历内容和技术栈清单，请先把简历发给我。",
+                      createdAt: "2026-12-06T09:16:00.000Z",
+                    };
+                  }
+                  return {
+                    id: "reply-with-resume",
+                    role: "assistant",
+                    content: "已读取你刚刚授权的脱敏简历，现在基于全栈工程师目标为你生成结果。",
+                    createdAt: "2026-12-06T09:17:00.000Z",
+                  };
+                },
+              }),
+            ),
+          ),
+        ),
+      );
+    });
+
+    const textarea = dom.document.querySelector<HTMLTextAreaElement>('textarea[aria-label="发送给 Agent"]')!;
+    await flush(() => {
+      Object.getOwnPropertyDescriptor(dom.HTMLTextAreaElement.prototype, "value")!.set!.call(textarea, "请帮我基于简历和全栈目标设计 3D 徽章");
+      textarea.dispatchEvent(new dom.Event("input", { bubbles: true }));
+    });
+    await flush(() => dom.document.querySelector<HTMLButtonElement>('[aria-label="发送消息"]')!.click());
+
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0]?.context, undefined);
+    const skipTypingBtn = dom.document.querySelector<HTMLButtonElement>(".agent-companion-chat-skip-typing");
+    if (skipTypingBtn) await flush(() => skipTypingBtn.click());
+    const shareCard = dom.document.querySelector<HTMLElement>('[data-testid="resume-share-request-card"]');
+    assert.ok(shareCard, "missing-resume reply synthesizes a 1-click resume_share_request card");
+    const approveBtn = shareCard.querySelector<HTMLButtonElement>('[data-testid="approve-resume-share-request"]')!;
+    assert.ok(approveBtn);
+
+    await flush(() => approveBtn.click());
+
+    assert.equal(requests.length, 2, "clicking approve automatically dispatches the follow-up turn");
+    assert.equal(requests[1]?.allowContextUpdate, true);
+    assert.ok((requests[1]?.context as { resumeSummary?: unknown })?.resumeSummary, "follow-up turn includes redacted resumeSummary");
+    assert.equal(requests[1]?.messages.length, 3, "all prior turns remain preserved in the same conversation");
+    assert.equal(
+      dom.document.querySelector<HTMLButtonElement>('[aria-label="已授权 Agent 读取简历字段"]')?.getAttribute("aria-pressed"),
+      "true",
+    );
+    assert.match(dom.document.querySelector(".agent-companion-chat-thread")?.textContent ?? "", /已读取你刚刚授权的脱敏简历/);
+  } finally {
+    await flush(() => root.unmount());
+  }
+});
+
+test("Companion replaces a legacy local chart caption with an explicit recovery control", async () => {
+  globalThis.fetch = (async () => Response.json({ runtimes: [] })) as typeof fetch;
+  const doc = createInitialDocument("2026-12-08T00:00:00.000Z");
+  const view = doc.resumeViews[0]!;
+  const resume = projectResume(doc.factBase, view);
+  const calls: string[] = [];
+  const ask = "根据我的简历生成技能雷达图";
+  dom.document.body.innerHTML = '<div id="fixture"></div>';
+  const root = createRoot(dom.document.getElementById("fixture")! as unknown as Element);
+  try {
+    await flush(() => root.render(h(UiPreferencesProvider, { initialPreferences: { locale: "zh", theme: "light" } },
+      h(AgentSidebarProvider, null, h(AgentCompanion, {
+        workspaceKey: "synthetic-local-visual-recovery",
+        resume, factBase: doc.factBase, resumeView: view,
+        llmConfig: { provider: "ollama", baseUrl: "http://127.0.0.1:11434/v1", apiKey: "fixture", model: "synthetic-local", temperature: 0 },
+        onOpenWorkspace: () => {},
+        onOpenAiConfig: () => {},
+        sendChat: async request => {
+          calls.push(request.messages.at(-1)?.content ?? "");
+          return {
+            id: `legacy-local-reply-${calls.length}`,
+            role: "assistant",
+            content: calls.length === 1 ? JSON.stringify({
+              type: "visual_artifact", title: "合成图表",
+              chart: { kind: "radar", metric: "resume_evidence_count", axes: [{ label: "合成技能", evidenceIds: ["unissued-1"] }] },
+            }) : "已收到重新生成请求",
+            meta: { source: "agent-host", provider: "ollama", providerLabel: "Ollama", model: "synthetic-local", status: "ready", observedAt: "2026-12-08T00:00:00.000Z" },
+          };
+        },
+      })))));
+    await flush(() => dom.document.querySelector<HTMLButtonElement>('[aria-label="允许 Agent 读取简历字段"]')!.click());
+    const composer = dom.document.querySelector<HTMLTextAreaElement>('textarea[aria-label="发送给 Agent"]')!;
+    await flush(() => {
+      Object.getOwnPropertyDescriptor(dom.HTMLTextAreaElement.prototype, "value")!.set!.call(composer, ask);
+      composer.dispatchEvent(new dom.Event("input", { bubbles: true }));
+    });
+    await flush(() => dom.document.querySelector<HTMLButtonElement>('[aria-label="发送消息"]')!.click());
+    const legacy = dom.document.querySelector('[data-testid="agent-unverified-visual-reply"]');
+    assert.ok(legacy);
+    assert.match(legacy.textContent ?? "", /证据未通过宿主核对/);
+    assert.equal(legacy.querySelector("svg"), null);
+    assert.equal(legacy.querySelector("details")?.hasAttribute("open"), false);
+    assert.deepEqual(calls, [ask]);
+    await flush(() => legacy.querySelector("button")!.click());
+    assert.equal(calls.length, 2);
+    assert.match(calls[1]!, /只使用当前已授权简历的证据编号/);
+  } finally {
+    await flush(() => root.unmount());
+  }
+});
+
+test("Sidebar Agent chat groups heading actions, renders compact context hint and 4-segment stepper progress, and keeps CSS contracts", async () => {
+  globalThis.fetch = (async () => Response.json({ runtimes: [] })) as typeof fetch;
+  const doc = createInitialDocument("2026-12-09T00:00:00.000Z");
+  const view = doc.resumeViews[0]!;
+  const resume = projectResume(doc.factBase, view);
+  dom.document.body.innerHTML = '<div id="fixture"></div>';
+  const root = createRoot(dom.document.getElementById("fixture")! as unknown as Element);
+  try {
+    await flush(() => root.render(h(UiPreferencesProvider, { initialPreferences: { locale: "zh", theme: "light" } },
+      h(AgentSidebarProvider, null, h(AgentCompanion, {
+        workspaceKey: "sidebar-polish-contract",
+        resume, factBase: doc.factBase, resumeView: view,
+        llmConfig: { provider: "ollama", baseUrl: "http://127.0.0.1:11434/v1", apiKey: "fixture", model: "synthetic-local", temperature: 0 },
+        onOpenWorkspace: () => {},
+        onOpenAiConfig: () => {},
+      })))));
+
+    assert.ok(dom.document.querySelector(".agent-companion-chat-heading-threads"), "threads control group must exist");
+    assert.ok(dom.document.querySelector(".agent-companion-chat-heading-utils"), "utils control group must exist");
+    assert.ok(dom.document.querySelector(".agent-companion-open-inline"), "inline workbench button must remain inside utils group");
+    assert.equal(dom.document.querySelectorAll(".agent-workflow-progress i").length, 4, "workflow stepper renders 4 progress segments");
+
+    await flush(() => root.render(h(ContextLengthHintBar, {
+      messagesCount: 18,
+      threadKey: "t-hint",
+      isDark: false,
+      onStartNewThread: () => {},
+      t: (zh) => zh,
+    })));
+    const hint = dom.document.querySelector('[data-testid="context-length-hint-bar"]');
+    assert.ok(hint?.classList.contains("agent-context-hint"), "context hint uses semantic card class");
+    assert.ok(hint?.querySelector(".agent-context-hint-cta"));
+    assert.ok(hint?.querySelector(".agent-context-hint-dismiss"));
+
+    const compDir = resolve(import.meta.dirname, "../src/components");
+    const companionCss = readFileSync(resolve(compDir, "agent-companion.css"), "utf8");
+    const stepperCss = readFileSync(resolve(compDir, "agent-workspace/proactive-intake.css"), "utf8");
+    assert.match(companionCss, /@container companion-chat \(max-width: 390px\)/);
+    assert.match(companionCss, /@container companion-chat \(max-width: 380px\)/);
+    assert.match(companionCss, /max-width:\s*calc\(100% - 92px\)/);
+    assert.match(stepperCss, /\.agent-workflow-progress\s*\{/);
+  } finally {
+    await flush(() => root.unmount());
+  }
+});
+
+test("AgentSidebar hides floating pet dock when open and empty welcome state renders icons on all guided cards", async () => {
+  globalThis.fetch = (async () => Response.json({ runtimes: [] })) as typeof fetch;
+  const doc = createInitialDocument("2026-12-09T01:00:00.000Z");
+  const view = doc.resumeViews[0]!;
+  const resume = projectResume(doc.factBase, view);
+  dom.document.body.innerHTML = '<div id="fixture"></div>';
+  const root = createRoot(dom.document.getElementById("fixture")! as unknown as Element);
+  try {
+    await flush(() => root.render(h(UiPreferencesProvider, { initialPreferences: { locale: "zh", theme: "light", agentPetDisplay: "follow-agent" } },
+      h(AgentSidebarProvider, null, h(AgentCompanion, {
+        workspaceKey: "sidebar-mascot-overlap-guard",
+        resume, factBase: doc.factBase, resumeView: view,
+        llmConfig: { provider: "gemini", baseUrl: "https://example.invalid/v1", apiKey: "fixture", model: "gemini-3.1-flash-lite-preview", temperature: 0 },
+        onOpenWorkspace: () => {},
+        onOpenAiConfig: () => {},
+        onOpenJobSearch: () => {},
+      })))));
+
+    const openBtn = dom.document.querySelector<HTMLButtonElement>(".agent-sidebar-launcher");
+    assert.ok(openBtn, "floating pet launcher renders while sidebar is closed");
+    assert.equal(dom.document.querySelector(".agent-pet-dock")?.hasAttribute("hidden"), false);
+
+    await flush(() => openBtn.click());
+    assert.equal(dom.document.querySelector(".agent-pet-dock")?.hasAttribute("hidden"), true, "floating mascot must hide when Agent sidebar opens so Send button stays unobstructed");
+
+    const guideButtons = [...dom.document.querySelectorAll<HTMLButtonElement>(".agent-companion-chat-guides button")];
+    assert.equal(guideButtons.length, 5, "renders 4 guided cards + 1 wide job search card");
+    for (const btn of guideButtons) {
+      assert.ok(btn.querySelector("svg"), `guide card "${btn.textContent}" should include an icon`);
+    }
   } finally {
     await flush(() => root.unmount());
   }

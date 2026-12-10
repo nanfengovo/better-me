@@ -1,5 +1,7 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from "electron";
 
+import type { AgentCompanionCommand, AgentCompanionSnapshot } from "../main/agent-companion-contract.js";
+
 export interface UsbIosDevice {
   name: string;
   serialSuffix?: string;
@@ -77,6 +79,8 @@ export interface DesktopApi {
   getAgentHostInfo: () => Promise<{ endpoint: string; token: string; port: number }>;
   toggleStarPrompterHud: () => Promise<void>;
   syncStarPrompterHud: (payload: unknown) => Promise<boolean>;
+  syncAgentCompanion: (snapshot: AgentCompanionSnapshot | null) => Promise<boolean>;
+  onAgentCompanionCommand: (callback: (command: AgentCompanionCommand) => void) => () => void;
   notifyJobWatch: () => Promise<void>;
   onJobWatchNotice: (callback: () => void) => () => void;
   openExternal: (url: string) => Promise<void>;
@@ -98,6 +102,12 @@ const desktopApi: DesktopApi = {
   getAgentHostInfo: () => ipcRenderer.invoke("desktop:get-agent-info"),
   toggleStarPrompterHud: () => ipcRenderer.invoke("desktop:toggle-hud"),
   syncStarPrompterHud: (payload: unknown) => ipcRenderer.invoke("desktop:sync-hud", payload),
+  syncAgentCompanion: snapshot => ipcRenderer.invoke("desktop:sync-agent-companion", snapshot),
+  onAgentCompanionCommand: callback => {
+    const listener = (_event: IpcRendererEvent, command: AgentCompanionCommand) => callback(command);
+    ipcRenderer.on("desktop:agent-companion-command", listener);
+    return () => ipcRenderer.removeListener("desktop:agent-companion-command", listener);
+  },
   notifyJobWatch: () => ipcRenderer.invoke("desktop:notify-job-watch"),
   onJobWatchNotice: callback => { const listener = () => callback(); ipcRenderer.on("desktop:open-job-watch", listener); return () => ipcRenderer.removeListener("desktop:open-job-watch", listener); },
   openExternal: (url: string) => ipcRenderer.invoke("desktop:open-external", url),

@@ -14,12 +14,16 @@ const pkg = JSON.parse(await readFile(path.join(desktop, "package.json"), "utf8"
 const rootPkg = JSON.parse(await readFile(path.join(root, "package.json"), "utf8"));
 if (pkg.version !== rootPkg.version) throw new Error("Desktop and repository versions differ.");
 const args = process.argv.slice(2).filter(arg => arg !== "--");
-if (args.some(arg => !["--dir", "--x64", "--arm64"].includes(arg))) throw new Error("Usage: pnpm desktop:dist [--dir] [--x64|--arm64]; build on each target OS.");
+const localAgentArt = args.includes("--local-agent-art");
+if (args.some(arg => !["--dir", "--x64", "--arm64", "--local-agent-art"].includes(arg))) throw new Error("Usage: pnpm desktop:dist [--dir] [--x64|--arm64] [--local-agent-art]; build on each target OS.");
+if (localAgentArt && !args.includes("--dir")) throw new Error("Use --dir for a local Agent artwork application.");
 const arch = args.includes("--x64") ? "x64" : args.includes("--arm64") ? "arm64" : process.arch;
 if (arch !== process.arch) throw new Error("Use a native runner for each architecture; cross-built native dependencies are not release-validated.");
 if (!["darwin", "win32", "linux"].includes(process.platform)) throw new Error("Unsupported desktop platform.");
 for (const file of ["dist/main/index.cjs", "dist/preload/index.cjs", "dist/runtime/server.mjs", "dist/runtime/application-runtime-worker.js", "resources/icon.png"]) await stat(path.join(desktop, file));
 await stat(path.join(root, "apps/web/dist/index.html"));
+const localPack = path.join(root, "output/agent-speed/pack");
+if (localAgentArt) await stat(path.join(localPack, "credits.json"));
 const stage = await mkdtemp(path.join(tmpdir(), "betterme-distribution-"));
 const appDir = path.join(stage, "app"), runtime = path.join(stage, "runtime");
 try {
@@ -39,6 +43,18 @@ command(process.execPath, [pnpm, "--filter", "@better-me/desktop", "deploy", "--
 command(process.execPath, [pnpm, "install", "--offline", "--frozen-lockfile"]);
 await mkdir(runtime, { recursive: true });
 await cp(path.join(root, "apps/web/dist"), path.join(runtime, "web"), { recursive: true });
+if (localAgentArt) {
+  const local = path.join(runtime, "web/agent-characters/local");
+  await cp(localPack, path.join(local, "agent-speed"), { recursive: true });
+  const sample = path.join(root, "output/agent-3d");
+  const hasSample = await stat(path.join(sample, "Codex.glb")).catch(error => {
+    if (error.code !== "ENOENT") throw error;
+  });
+  if (hasSample?.isFile()) {
+    await cp(path.join(sample, "Codex-CREDITS.txt"), path.join(local, "Codex-CREDITS.txt"));
+    await cp(path.join(sample, "Codex.glb"), path.join(local, "codex.glb"));
+  }
+}
 await cp(path.join(desktop, "resources/icon.png"), path.join(runtime, "icon.png"));
 const legal = path.join(runtime, "web/legal");
 await mkdir(legal, { recursive: true });
@@ -52,7 +68,7 @@ const config = JSON.parse(await readFile(path.join(desktop, "electron-builder.js
 // Do not rebuild them against Electron headers or mutate pnpm's source store;
 // each native runner's packaged startup must still load the actual addon.
 if (pkg.dependencies["better-sqlite3"] !== "13.0.0" || config.npmRebuild !== false) throw new Error("Revisit the native-addon packaging contract before changing SQLite.");
-const output = path.join(root, "release", `${process.platform}-${arch}`);
+const output = path.join(root, localAgentArt ? "output/agent-speed/desktop" : "release", `${process.platform}-${arch}`);
 for (const key of ["CSC_LINK", "CSC_KEY_PASSWORD", "WIN_CSC_LINK", "WIN_CSC_KEY_PASSWORD"]) delete process.env[key];
 process.env.CSC_IDENTITY_AUTO_DISCOVERY = "false";
 const platform = process.platform === "darwin" ? Platform.MAC : process.platform === "win32" ? Platform.WINDOWS : Platform.LINUX;

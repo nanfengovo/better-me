@@ -4,6 +4,7 @@ import { randomBytes } from "node:crypto";
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { createMainWindow, setupNativeMenu } from "./window.js";
+import { registerAgentCompanion } from "./agent-companion-window.js";
 import { clearStarHud, closeStarHudWindow, getStarHudState, isStarHudSender, syncStarHud, toggleStarHud } from "./hud-window.js";
 import { externalUrl, validateSmokeProfile } from "./launch-policy.js";
 import { exportWindowToPdf } from "./pdf-export.js";
@@ -45,6 +46,7 @@ export function startPackagedApp() {
   const resources = path.join(process.resourcesPath, "runtime");
   const preloadPath = path.resolve(__dirname, "../preload/index.cjs");
   const hudPreloadPath = path.resolve(__dirname, "../preload/hud.cjs");
+  const companion = registerAgentCompanion(path.resolve(__dirname, "../preload/agent-companion.cjs"));
   const trusted = (event: Electron.IpcMainInvokeEvent) => !!window && event.sender === window.webContents && event.senderFrame === window.webContents.mainFrame;
   ipcMain.handle("desktop:get-agent-info", event => {
     if (!trusted(event) || !ready) throw new Error("Workspace is not ready.");
@@ -178,14 +180,16 @@ export function startPackagedApp() {
       initialRuntimeBoot = undefined;
     }
     trace("window-create");
-    setupNativeMenu(openOrToggleHud);
+    setupNativeMenu(openOrToggleHud, () => { companion.reveal(); if (!window) void bootstrap(); });
+    const workspaceUrl = ready!.origin + "/?workspace=resume";
     window = createMainWindow({
       preloadPath,
-      workspaceUrl: ready!.origin + "/?workspace=resume",
+      workspaceUrl,
       restrictOrigin: true,
       iconPath: path.join(resources, "icon.png"),
       onMirrorWindowDisarmOrClose: () => iphoneMirror.stopRemoteControl(),
     });
+    companion.attach(window, workspaceUrl);
     window.on("closed", () => { iphoneMirror.stopRemoteControl(); closeStarHudWindow(); window = null; });
     if (smoke) {
       const current = window;
@@ -267,6 +271,7 @@ export function startPackagedApp() {
     try { globalShortcut?.unregisterAll?.(); } catch { /* ignore */ }
     iphoneMirror.stopRemoteControl();
     clearStarHud();
+    companion.close();
     if (stopped) return;
     event.preventDefault(); if (quitting) return; quitting = true;
     trace("runtime-shutdown");

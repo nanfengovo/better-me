@@ -1,0 +1,186 @@
+.bm-thinking-character {
+  display: grid;
+  gap: 8px;
+  min-inline-size: 0;
+}
+
+.bm-thinking-character-stage {
+  min-inline-size: 0;
+  overflow: hidden;
+  border: 1px solid var(--bm-picker-border, rgba(148, 163, 184, 0.22));
+  border-radius: 10px;
+  background: radial-gradient(ellipse at 50% 72%, color-mix(in srgb, var(--bm-picker-row-selected, #dfe6f5) 80%, transparent), transparent 76%);
+}
+
+.bm-thinking-character-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-inline-size: 0;
+  height: 24px;
+  margin: 7px 9px 0;
+  padding: 0;
+}
+
+.bm-thinking-character-stage-art {
+  block-size: 136px;
+  padding: 2px 8px 6px;
+}
+
+.bm-thinking-character-caption {
+  display: flex;
+  gap: 6px;
+  flex-wrap: nowrap;
+  align-items: baseline;
+  min-inline-size: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--bm-picker-muted, #61718a);
+}
+
+.bm-thinking-character-caption strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--bm-picker-text, #182643);
+  font-size: 12.5px;
+  line-height: 1.25;
+}
+
+.bm-thinking-character-caption span {
+  flex: none;
+}
+
+.bm-character-detail-button {
+  inline-size: 24px;
+  block-size: 24px;
+  min-inline-size: 24px;
+  min-block-size: 24px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 1px solid var(--bm-picker-border, #9cabc2);
+  border-radius: 7px;
+  background: var(--bm-picker-row-hover, #edf1f9);
+  color: var(--bm-picker-text, #182643);
+  cursor: pointer;
+}
+
+.bm-thinking-forms {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 3px;
+}
+
+.bm-thinking-form {
+  display: grid;
+  grid-template-rows: 42px 22px;
+  align-items: center;
+  min-inline-size: 0;
+  height: 68px;
+  min-block-size: 68px;
+  gap: 2px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  padding: 2px 1px;
+  background: transparent;
+  color: var(--bm-picker-text, #182643);
+  font: inherit;
+  font-size: 9px;
+  line-height: 1.05;
+  text-align: center;
+  cursor: pointer;
+}
+
+.bm-thinking-form-art {
+  inline-size: 100%;
+  block-size: 100%;
+  min-inline-size: 0;
+}
+
+.bm-thinking-form-label {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 22px;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.bm-thinking-form:enabled:hover,
+.bm-character-detail-button:hover {
+  background: var(--bm-picker-row-hover, #edf1f9);
+}
+
+.bm-thinking-form[aria-pressed="true"] {
+  border-color: var(--bm-card-accent-border, var(--bm-picker-border, #8594af));
+  background: var(--bm-picker-row-selected, #e3e9f8);
+  font-weight: 650;
+}
+
+.bm-thinking-form:disabled {
+  color: var(--bm-picker-muted, #69788f);
+  cursor: default;
+}
+
+.bm-thinking-form:disabled .bm-thinking-form-art { opacity: .73; }
+
+.bm-thinking-form:focus-visible,
+.bm-character-detail-button:focus-visible {
+  outline: 2px solid var(--bm-tier-high-ink, #6f5be8);
+  outline-offset: -2px;
+}
+
+.bm-character-detail {
+  box-sizing: border-box;
+  inset: 0;
+  margin: auto;
+  padding: 0;
+  inline-size: min(92vw, 650px);
+  max-block-size: calc(100dvh - 28px);
+  overflow: auto;
+  border: 1px solid var(--bm-picker-border, #bbc5d8);
+  border-radius: 17px;
+  background: var(--bm-picker-bg, var(--ui-surface, #f5f7fc));
+  color: var(--bm-picker-text, #182643);
+  box-shadow: 0 18px 70px #0a143244;
+}
+
+.bm-character-detail::backdrop {
+  background: #0e172c91;
+}
+
+.bm-character-detail-content {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+}
+
+.bm-character-detail-content .bm-thinking-character-toolbar {
+  padding: 0 0 2px;
+}
+
+.bm-character-detail-art {
+  block-size: min(66dvh, 610px);
+  min-block-size: 160px;
+  min-inline-size: 0;
+  padding: 10px 9px;
+  border-radius: 13px;
+  background: radial-gradient(ellipse at 50% 65%, var(--bm-picker-row-selected, #e4eaff), transparent 70%);
+}
+
+.bm-character-detail-art > .agent-pet-character {
+  aspect-ratio: auto;
+}
+
+.bm-character-detail .bm-thinking-form {
+  grid-template-rows: 51px minmax(2.25em, auto);
+  font-size: 10px;
+}
+
+@media (max-width: 620px) {
+  .bm-thinking-character-stage-art { block-size: 122px; }
+  .bm-character-detail-art { block-size: min(62dvh, 480px); }
+}

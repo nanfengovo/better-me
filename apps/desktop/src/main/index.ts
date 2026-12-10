@@ -3,6 +3,7 @@ import path from "node:path";
 import { AgentHostManager } from "./agent-host-manager.js";
 import { WebServerManager } from "./web-server-manager.js";
 import { createMainWindow, setupNativeMenu } from "./window.js";
+import { registerAgentCompanion } from "./agent-companion-window.js";
 import { clearStarHud, closeStarHudWindow, getStarHudState, isStarHudSender, syncStarHud, toggleStarHud } from "./hud-window.js";
 import { exportWindowToPdf } from "./pdf-export.js";
 import { prepareDesktopQaProfile, resolveDesktopQaConfig } from "./isolated-qa-config.js";
@@ -30,6 +31,7 @@ const hudPreloadPath = path.resolve(__dirname, "../preload/hud.cjs");
 const agentHostManager = new AgentHostManager(qaConfig ? { ...qaConfig.host, externalOnly: true } : undefined);
 const webServerManager = new WebServerManager(qaConfig ? { ...qaConfig.web, externalOnly: true } : undefined);
 let mainWindow: BrowserWindow | null = null;
+const companion = registerAgentCompanion(path.resolve(__dirname, "../preload/agent-companion.cjs"));
 let opening: Promise<void> | undefined;
 
 function parseExternalHttpUrl(input: unknown): string | undefined {
@@ -110,7 +112,7 @@ async function openWorkspace() {
   ]);
 
   // 2. Setup Native Menu
-  setupNativeMenu(openOrToggleHud);
+  setupNativeMenu(openOrToggleHud, () => { companion.reveal(); if (!mainWindow) void bootstrap(); });
 
   // 3. Create Main Window
   // Vite root assets and the Agent API proxy require the same HTTP origin.
@@ -124,6 +126,7 @@ async function openWorkspace() {
     onMirrorWindowDisarmOrClose: () => iphoneMirror.stopRemoteControl(),
   });
 
+  companion.attach(mainWindow, workspaceUrl);
   mainWindow.on("closed", () => {
     iphoneMirror.stopRemoteControl();
     closeStarHudWindow();
@@ -157,6 +160,7 @@ app.on("before-quit", () => {
   } catch { /* ignore shortcut cleanup error */ }
   iphoneMirror.stopRemoteControl();
   clearStarHud();
+  companion.close();
   agentHostManager.stop();
   webServerManager.stop();
 });

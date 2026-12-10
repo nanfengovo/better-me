@@ -1,0 +1,42 @@
+.agent-workspace-character-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 1 auto;
+  min-inline-size: 0;
+  max-inline-size: min(100%, 300px);
+  min-block-size: 26px;
+  color: var(--ui-text-secondary);
+}
+
+.agent-workspace-character-portrait {
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 26px;
+  inline-size: 26px;
+  block-size: 26px;
+}
+
+.agent-workspace-character-portrait > img {
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: contain;
+}
+
+.agent-workspace-character-label {
+  overflow: hidden;
+  color: var(--ui-text);
+  font-weight: 560;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-workspace-character-phase {
+  flex: none;
+  color: var(--ui-text-secondary);
+  white-space: nowrap;
+}
+
+.agent-workspace-character-status[data-phase="attention"] .agent-workspace-character-phase {
+  color: color-mix(in srgb, var(--ui-warning, #b26616) 65%, var(--ui-text));
+}

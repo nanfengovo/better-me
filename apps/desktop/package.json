@@ -12,7 +12,7 @@
   "scripts": {
     "dev": "node --import tsx src/main/dev-runner.ts",
     "build:main": "esbuild src/main/index.ts --bundle --platform=node --target=node22 --outfile=dist/main/index.cjs --format=cjs --external:electron",
-    "build:preload": "esbuild src/preload/index.ts --bundle --platform=node --target=node22 --outfile=dist/preload/index.cjs --format=cjs --external:electron && esbuild src/preload/hud.ts --bundle --platform=node --target=node22 --outfile=dist/preload/hud.cjs --format=cjs --external:electron",
+    "build:preload": "esbuild src/preload/index.ts --bundle --platform=node --target=node22 --outfile=dist/preload/index.cjs --format=cjs --external:electron && esbuild src/preload/hud.ts --bundle --platform=node --target=node22 --outfile=dist/preload/hud.cjs --format=cjs --external:electron && esbuild src/preload/agent-companion.ts --bundle --platform=node --target=node22 --outfile=dist/preload/agent-companion.cjs --format=cjs --external:electron",
     "build": "pnpm build:main && pnpm build:preload && node scripts/build-runtime.mjs",
     "start": "electron dist/main/index.cjs",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.test.json"

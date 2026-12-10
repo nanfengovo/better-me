@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { DEFAULT_WORKSPACE_THEME_ID, getWorkspaceTheme, isWorkspaceThemeId, workspaceThemeVariables, type WorkspaceThemeId } from "../themes/workspace-theme";
+import { isAgentPetCharacter, type AgentPetCharacterId } from "./agent-pet-characters";
 
 export function useReducedMotion() {
   const { reduceMotion } = useUiPreferences();
@@ -20,6 +21,12 @@ export type UiTheme = "light" | "dark";
 export type DockPosition = "bottom" | "left" | "right";
 export type AgentPetId = "pixar-corgi" | "wisdom-sheep" | "mochi-cat" | "luna-cat" | "shiba-pup" | "cloud-bunny" | "cyber-bot";
 export type AgentPetAccessory = "none" | "glasses" | "crown" | "bow" | "headset";
+export type AgentPetDisplay = "follow-agent" | "classic" | AgentPetCharacterId;
+export type AgentCompanionSurface = "desktop" | "window" | "hidden";
+
+export function isAgentCompanionSurface(value: unknown): value is AgentCompanionSurface {
+  return value === "desktop" || value === "window" || value === "hidden";
+}
 export const AGENT_PET_IDS: readonly AgentPetId[] = ["pixar-corgi", "wisdom-sheep", "mochi-cat", "luna-cat", "shiba-pup", "cloud-bunny", "cyber-bot"] as const;
 export const AGENT_PET_ACCESSORIES: readonly AgentPetAccessory[] = ["none", "glasses", "crown", "bow", "headset"] as const;
 export function isAgentPetId(value: unknown): value is AgentPetId {
@@ -27,6 +34,9 @@ export function isAgentPetId(value: unknown): value is AgentPetId {
 }
 export function isAgentPetAccessory(value: unknown): value is AgentPetAccessory {
   return typeof value === "string" && (AGENT_PET_ACCESSORIES as readonly string[]).includes(value);
+}
+export function isAgentPetDisplay(value: unknown): value is AgentPetDisplay {
+  return value === "follow-agent" || value === "classic" || isAgentPetCharacter(value);
 }
 export type DesktopPreferences = {
   menuBarAutoHide?: boolean;
@@ -45,6 +55,10 @@ export type DesktopPreferences = {
   windowBlur?: number;
   menuOpacity?: number;
   agentPetId?: AgentPetId;
+  agentPetDisplay?: AgentPetDisplay;
+  agentCompanionSurface?: AgentCompanionSurface;
+  agentCompanionShowName?: boolean;
+  agentCompanionMotion?: boolean;
   agentPetAccessory?: AgentPetAccessory;
   stageRailOpen?: boolean;
 };
@@ -97,6 +111,10 @@ export function parseUiPreferences(raw: string | null): UiPreferences {
       ...(typeof saved.windowBlur === "number" && saved.windowBlur >= 0 && saved.windowBlur <= 40 ? { windowBlur: saved.windowBlur } : {}),
       ...(typeof saved.menuOpacity === "number" && saved.menuOpacity >= 0.2 && saved.menuOpacity <= 1 ? { menuOpacity: saved.menuOpacity } : {}),
       ...(isAgentPetId(saved.agentPetId) ? { agentPetId: saved.agentPetId } : {}),
+      ...(isAgentPetDisplay(saved.agentPetDisplay) ? { agentPetDisplay: saved.agentPetDisplay } : {}),
+      ...(isAgentCompanionSurface(saved.agentCompanionSurface) ? { agentCompanionSurface: saved.agentCompanionSurface } : {}),
+      ...(typeof saved.agentCompanionShowName === "boolean" ? { agentCompanionShowName: saved.agentCompanionShowName } : {}),
+      ...(typeof saved.agentCompanionMotion === "boolean" ? { agentCompanionMotion: saved.agentCompanionMotion } : {}),
       ...(isAgentPetAccessory(saved.agentPetAccessory) ? { agentPetAccessory: saved.agentPetAccessory } : {}),
       ...(typeof saved.stageRailOpen === "boolean" ? { stageRailOpen: saved.stageRailOpen } : {}),
     };
@@ -243,6 +261,10 @@ export function UiPreferencesProvider({ children, initialPreferences }: { childr
         && preferencesRef.current.windowBlur === next.windowBlur
         && preferencesRef.current.menuOpacity === next.menuOpacity
         && preferencesRef.current.agentPetId === next.agentPetId
+        && preferencesRef.current.agentPetDisplay === next.agentPetDisplay
+        && preferencesRef.current.agentCompanionSurface === next.agentCompanionSurface
+        && preferencesRef.current.agentCompanionShowName === next.agentCompanionShowName
+        && preferencesRef.current.agentCompanionMotion === next.agentCompanionMotion
         && preferencesRef.current.agentPetAccessory === next.agentPetAccessory
         && preferencesRef.current.stageRailOpen === next.stageRailOpen) return;
       preferencesRef.current = next;
@@ -306,6 +328,12 @@ export function UiPreferencesProvider({ children, initialPreferences }: { childr
     }
     if (isAgentPetId(patch.agentPetId)) {
       desktop.agentPetId = patch.agentPetId;
+    }
+    if (isAgentCompanionSurface(patch.agentCompanionSurface)) desktop.agentCompanionSurface = patch.agentCompanionSurface;
+    if (typeof patch.agentCompanionShowName === "boolean") desktop.agentCompanionShowName = patch.agentCompanionShowName;
+    if (typeof patch.agentCompanionMotion === "boolean") desktop.agentCompanionMotion = patch.agentCompanionMotion;
+    if (isAgentPetDisplay(patch.agentPetDisplay)) {
+      desktop.agentPetDisplay = patch.agentPetDisplay;
     }
     if (isAgentPetAccessory(patch.agentPetAccessory)) {
       desktop.agentPetAccessory = patch.agentPetAccessory;
