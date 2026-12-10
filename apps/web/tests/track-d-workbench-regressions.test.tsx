@@ -230,7 +230,12 @@ test("LoginGlobe survives negative first-frame timestamp, balances save/restore 
     await flush(() => {
       root!.render(React.createElement(LoginGlobe, { paused: false }));
     });
-    // Allow dynamic import("cobe") to settle
+    // Initialization waits for two paint opportunities and an idle delay.
+    assert.ok(rafQueue.length, "first initialization frame scheduled");
+    rafQueue.shift()!(100);
+    assert.ok(rafQueue.length, "second initialization frame scheduled");
+    rafQueue.shift()!(116);
+    await new Promise<void>(resolve => setTimeout(resolve, 90));
     await flush();
 
     const globeCanvas = showcase.querySelector<HTMLElement>(".login-globe-canvas")!;
