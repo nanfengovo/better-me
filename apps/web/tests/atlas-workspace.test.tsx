@@ -1626,23 +1626,24 @@ test("details occupy a third grid pane while the list, map instance and keyboard
   await render();
   const card = dom.document.querySelector<HTMLButtonElement>(".atlas-job-card")!;
   const grid = dom.document.querySelector(".atlas-main-grid")!;
+  await waitFor(() => Boolean(grid.querySelector("[data-map-probe]")), "the deferred map mount");
   const map = grid.querySelector("[data-map-probe]");
   const list = grid.querySelector(".atlas-results");
   const before = mapMounts;
   card.focus();
   await act(async () => pointerClick(card, 0));
   const detail = dom.document.querySelector('[aria-label="地图岗位详情"]')!;
-  assert.equal(detail.closest('[data-workbench-pane="detail"]')?.parentElement, grid, "the reading pane must stay inline instead of floating over the map");
+  assert.ok(detail.closest('[data-workbench-pane="detail"]')?.parentElement === grid, "the reading pane must stay inline instead of floating over the map");
   assert.deepEqual([...grid.querySelectorAll<HTMLElement>('[data-workbench-pane]:not([hidden])')].map(element => element.dataset.workbenchPane), ["map", "jobs", "detail"]);
   assert.equal(grid.classList.contains("has-detail"), true);
-  assert.equal(grid.querySelector("[data-map-probe]"), map); assert.equal(grid.querySelector(".atlas-results"), list);
+  assert.ok(grid.querySelector("[data-map-probe]") === map, "the map DOM instance stays present"); assert.ok(grid.querySelector(".atlas-results") === list, "the list DOM instance stays present");
   assert.equal(mapMounts, before, "opening the right column resizes the existing map without remounting its camera");
-  assert.equal(dom.document.activeElement, card);
+  assert.ok(dom.document.activeElement === card, "the job card retains keyboard focus");
   await act(async () => pointerDoubleClick(card));
   assert.ok(mapProps!.focus?.requestId); assert.equal(mapProps!.selectedJobId, mapProps!.focus?.jobId);
   await act(async () => dom.dispatchEvent(new dom.KeyboardEvent("keydown", { key: "Escape" })));
   assert.equal(grid.classList.contains("has-detail"), false); assert.equal(grid.querySelectorAll('[data-workbench-pane]:not([hidden])').length, 2);
-  assert.equal(grid.querySelector("[data-map-probe]"), map); assert.equal(dom.document.activeElement, card);
+  assert.ok(grid.querySelector("[data-map-probe]") === map, "the map DOM instance stays present"); assert.ok(dom.document.activeElement === card, "the job card retains keyboard focus");
 });
 
 test("desktop keeps the reading pane collapsed until a job is selected", async () => {

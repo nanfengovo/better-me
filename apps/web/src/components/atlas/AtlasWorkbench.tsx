@@ -494,6 +494,7 @@ export function AtlasWorkbench({ map, jobs, detail, paneStatus, hasDetail, layou
       style={{gridTemplateColumns:columns ? paneGridTemplate(sizes) : "minmax(0, 1fr)",height:narrow ? undefined : columns||focused ? height : "auto"}}>
       {preferences.order.map(id=>{
         const Icon = icons[id], index = visible.indexOf(id), shown = index >= 0;
+        const mapPaneFeed = id === "map" && layout === "medium" && columns;
         return <Fragment key={id}>
           <section ref={element=>{if(element)panes.current.set(id,element);else panes.current.delete(id);}}
             id={prefix+"-"+id} data-workbench-pane={id} className="atlas-workbench-pane" hidden={!shown}
@@ -516,17 +517,11 @@ export function AtlasWorkbench({ map, jobs, detail, paneStatus, hasDetail, layou
                 onMove={(delta) => reorder(id, delta)}
               />
             </header>
-            {id === "map" && layout === "medium" && columns ? (
-              <div className="atlas-workbench-pane-body atlas-map-pane-feed">
-                {map}
-                {paneStatus}
-              </div>
-            ) : (
-              <>
-                <div className="atlas-workbench-pane-body">{content[id]}</div>
-                {id === statusPane && paneStatus}
-              </>
-            )}
+            <div className={mapPaneFeed ? "atlas-workbench-pane-body atlas-map-pane-feed" : "atlas-workbench-pane-body"}>
+              {content[id]}
+              {mapPaneFeed && paneStatus}
+            </div>
+            {!mapPaneFeed && id === statusPane && paneStatus}
             {!narrow&&!columns&&!focused&&heightHandle(id)}
           </section>
           {shown&&columns&&index<visible.length-1&&<div className="atlas-workbench-divider" role="separator" tabIndex={0} aria-orientation="vertical"
