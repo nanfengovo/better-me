@@ -46,3 +46,22 @@ test("oversized output remains a full private artifact and stopping fences late 
   stopped=JdIntakeTaskSchema.parse(await kernel.readTask(stopped.id));await kernel.stop(stopped.id,stopped.revision,false,access);late.resolve(JSON.stringify(metadataResult(completeMetadataText)));await delay(10);
   stopped=JdIntakeTaskSchema.parse(await kernel.readTask(stopped.id));assert.equal(stopped.status,"paused");assert.equal(stopped.result,undefined);assert.equal(stopped.usage.modelCalls,1);
 });
+
+test("clear structured jobs finish by rule, while ambiguous labeled values enter the bounded model workflow", async t => {
+  const { kernel } = await fixture(t);
+  const text = "岗位名称：合成接口测试工程师\r\n招聘公司：合成设备企业\r\n薪资范围：20k-30k\r\n工作地点：上海浦东";
+  let rules = await kernel.createTask({ ...input("synthetic-rule-pass"), request: { mode: "metadata", text } }, access);
+  const runtime: CareerTaskRuntime = { runtimeFingerprint: "same", reasoner: async () => JSON.stringify(metadataResult(text)) };
+  await kernel.run(rules.id, "start", command(rules), runtime, access);
+  rules = await settled(kernel, rules.id);
+  assert.equal(rules.status, "completed", rules.error);
+  assert.equal(rules.usage.modelCalls, 0);
+  assert.deepEqual(rules.result, metadataResult(text));
+
+  const ambiguousText = text + "\r\n工作地点：北京";
+  let ambiguous = await kernel.createTask({ ...input("synthetic-ambiguous-fallback"), request: { mode: "metadata", text: ambiguousText } }, access);
+  await kernel.run(ambiguous.id, "start", command(ambiguous), runtime, access);
+  ambiguous = await settled(kernel, ambiguous.id);
+  assert.equal(ambiguous.status, "completed", ambiguous.error);
+  assert.equal(ambiguous.usage.modelCalls, 1);
+});

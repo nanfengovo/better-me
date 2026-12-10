@@ -21,7 +21,10 @@ test("text writing uses two explicit task turns, confirms the exact plan, and re
     calls++;
     const own=state.evidence.find((e:{sourceId:string})=>e.sourceId==="resume:f");
     const omitted=state.evidence.find((e:{sourceId:string})=>e.sourceId==="resume:g");
-    const output=state.writingPhase==="plan"?{kind:"material_plan",selections:[
+    const output=state.rewriteSources ? {kind:"source_rewrites",selectedIds:[],rewrites:[
+      {fieldId:"f",sentenceIndex:0,text:"维护既有缓存测试。"},
+      {fieldId:"g",sentenceIndex:0,text:"整理旧资料，耗时减少 98%。"},
+    ]}:state.writingPhase==="plan"?{kind:"material_plan",selections:[
       {fieldId:"f",include:true,reason:"缓存测试与岗位直接相关。",evidenceIds:[own.id]},
       {fieldId:"g",include:false,reason:"旧资料未体现本岗位关注点，保留原稿不删除。",evidenceIds:[omitted.id]},
     ],questions:[{id:"q1",fieldId:"f",question:"缓存测试中你实际补了什么？没有记录的指标可以说未知。",evidenceIds:[own.id]}]}:
@@ -42,6 +45,15 @@ test("text writing uses two explicit task turns, confirms the exact plan, and re
   try{
     await open();identity=await registerTestIdentity(base,"text-token","text-only-synthetic");
     const input={workflow:"text_v1",idempotencyKey:"text-loop-stable-command-1",workspaceKey:"synthetic-text",objective:"先选材与追问，确认后成稿。",runtimeBinding,consent:true,budget:{maxModelCalls:2,maxToolCalls:1,maxActiveMs:300000},job:{title:"合成测试岗位",company:"",description:"缓存测试与异常分支。"},resume:{id:"synthetic-r",name:"合成简历",sourceFingerprint:"synthetic-version-1",fields:[{id:"f",targetRef:{kind:"profile_headline",locale:"zh"},originalText:"维护缓存测试。"},{id:"g",targetRef:{kind:"claim_text",experienceId:"synthetic-e",claimId:"synthetic-c",locale:"zh"},originalText:"整理旧资料。"}]}};
+    for (const toolPolicy of [
+      { allowBuild: true, installedVersionIds: [] },
+      { allowBuild: false, installedVersionIds: [`tool_${"a".repeat(32)}`] },
+    ]) {
+      const response = await call("", { ...input, toolPolicy });
+      assert.equal(response.status, 422);
+      assert.equal((await response.json()).error, "writing_text_only_no_tools");
+      assert.equal(calls, 0);
+    }
     let t=await task(await call("",input));assert.equal(calls,0);
     assert.equal((await call(`/${t.id}/start`,command(t))).status,202);t=await poll(t.id);
     assert.equal(t.status,"awaiting_answer");assert.equal(calls,1);assert.ok(t.writingPlan?.hash);assert.equal(t.writingPlan?.selections.length,2);assert.equal(t.draft,undefined);
@@ -65,5 +77,29 @@ test("text writing uses two explicit task turns, confirms the exact plan, and re
       {wallMs:timings[0],inputTokens:37,outputTokens:11},{wallMs:timings[1]},
     ]);
     assert.doesNotMatch(JSON.stringify(t),/providerObservation|providerCallOrdinal/);
+
+    const rewriteInput={...input,writingPolicy:"source_rewrite",idempotencyKey:"synthetic-source-rewrite"};
+    let rewrite=await task(await call("",rewriteInput));
+    assert.equal((await call(`/${rewrite.id}/start`,command(rewrite))).status,202);
+    rewrite=await poll(rewrite.id);
+    assert.equal(rewrite.status,"awaiting_answer");
+    const useExisting={planHash:rewrite.writingPlan!.hash,selectedFieldIds:["f","g"],confirmed:true,
+      answers:rewrite.writingPlan!.questions.map(q=>({questionId:q.id,text:"没有补充"}))};
+    assert.equal((await call(`/${rewrite.id}/answer`,{...command(rewrite),answer:JSON.stringify(useExisting)})).status,202);
+    rewrite=await poll(rewrite.id);
+    assert.equal(rewrite.status,"awaiting_review");
+    assert.deepEqual(rewrite.draft?.patches.map(item=>item.proposedText),["维护既有缓存测试。"]);
+    assert.match(rewrite.draft!.unknowns[0]!,/字段「g」.*保留原文/);
+    assert.equal(rewrite.evidence.some(item=>item.sourceId.startsWith("answer:")),false);
+    assert.ok(rewrite.draft?.semanticReview?.flaggedPatchIds.includes(rewrite.draft.patches[0]!.id));
+
+    const {workflow:_workflow,...followUp}=input;
+    const request={...followUp,idempotencyKey:"synthetic-follow-up",investigation:{workflowTaskId:rewrite.id,draftHash:rewrite.draft!.hash,unverifiedIndexes:[0]}};
+    assert.equal((await call("",{...request,investigation:{...request.investigation,draftHash:"outdated-hash"}})).status,409);
+    assert.equal((await call("",{...request,investigation:{...request.investigation,unverifiedIndexes:[1]}})).status,422);
+    const investigation=await task(await call("",request));
+    assert.deepEqual(investigation.investigation,{workflowTaskId:rewrite.id,draftHash:rewrite.draft!.hash,questions:rewrite.draft!.unknowns});
+    assert.equal(investigation.status,"ready");
+    assert.equal(calls,4,"preparing an investigation does not dispatch a model");
   }finally{await close();await new Promise<void>(resolve=>provider.close(()=>resolve()));}
 });

@@ -26,7 +26,7 @@ import {
   pathPresentation,
 } from "./learning-path-state.js";
 import { LearningTranslations, type LearningTranslationEngine } from "./learning-translations.js";
-import { TrainingKits, type TrainingMockInterviewResolver, type TrainingTargetResolver } from "./training-kits.js";
+import { TrainingKits, type TrainingMemoryResolver, type TrainingMockInterviewResolver, type TrainingTargetResolver } from "./training-kits.js";
 import type { TrainingAuthor } from "./training-model.js";
 
 export class LearningPaths {
@@ -50,6 +50,7 @@ export class LearningPaths {
       trainingAuthor?: TrainingAuthor;
       trainingCareerTarget?: TrainingTargetResolver;
       trainingMockInterviewSource?: TrainingMockInterviewResolver;
+      trainingMemory?: TrainingMemoryResolver;
     },
   ) {
     this.store = new LearningStore(options.ownerId, options.directory);
@@ -59,6 +60,7 @@ export class LearningPaths {
       options.clock,
       options.trainingCareerTarget,
       options.trainingMockInterviewSource,
+      options.trainingMemory,
     );
     this.translations = new LearningTranslations(this.store, options.translationEngine);
   }

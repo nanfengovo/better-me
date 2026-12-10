@@ -9,6 +9,7 @@ import {
   scanLocalProjectDirectory,
 } from "../local-repo-harvester/service.js";
 import { handleCapabilities } from "../capabilities/http.js";
+import { discoverLocalFreeModels } from "../capabilities/local-free-models.js";
 import { CareerCapabilities } from "../capabilities/service.js";
 import { handleEvalsHttp } from "../evals/http.js";
 import { handleGrowthJourneys } from "../growth/http.js";
@@ -198,6 +199,15 @@ export async function handleOwnerDomainRoutes(
     return true;
   }
 
+  if (req.method === "GET" && pathname === "/api/v1/agent/local-models") {
+    const force = url.searchParams.get("refresh") === "1";
+    const models = await discoverLocalFreeModels({ forceRefresh: force });
+    jsonResponse(res, 200, {
+      models,
+      probedAt: new Date().toISOString(),
+    });
+    return true;
+  }
   if (await owner.handleChatGpt(req, res, pathname)) return true;
   if (await owner.handleAntigravity(req, res, pathname, lease)) return true;
   if (await owner.handleSources(req, res, pathname, lease)) return true;

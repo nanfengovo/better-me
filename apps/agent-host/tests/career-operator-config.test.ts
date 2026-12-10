@@ -95,3 +95,13 @@ test("operator cloud endpoint/version/config drift and cancellation after dispat
   const other = await loadCareerOperatorConfig({ configPath: g.filename, reviewWindowsAcl: g.reviewWindowsAcl, resolvePrivacyProvider: async () => ({ binding: async () => binding, dispatch: async () => { cancel.abort(); return "LATE"; } }) });
   await assert.rejects(other.configuredCloud!.dispatch(envelope, cancel.signal), /privacy_cancelled/);
 });
+
+test("operator exposes only configured A2A peers and revokes them on configuration edits", async t => {
+  const peer = { id: "reviewed-peer", endpoint: "https://synthetic-a2a.invalid/rpc", tokenEnvironment: "BETTERME_A2A_PEER_TEST_TOKEN" };
+  const f = await fixture(t, { version: 1, revision: "v1", mcpServers: [], a2aPeers: [peer] });
+  const config = await loadCareerOperatorConfig({ configPath: f.filename, reviewWindowsAcl: f.reviewWindowsAcl });
+  assert.deepEqual(await config.getA2aPeers(), [peer]);
+  await f.write({ version: 1, revision: "v2", a2aPeers: [peer, peer] });
+  await assert.rejects(config.getA2aPeers(), /operator_configuration_changed_reload_required/);
+  await assert.rejects(loadCareerOperatorConfig({ configPath: f.filename, reviewWindowsAcl: f.reviewWindowsAcl }), /operator_duplicate_a2a_peer/);
+});

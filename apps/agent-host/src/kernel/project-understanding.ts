@@ -1,9 +1,10 @@
+import { searchAuthorizedEvidence } from "./authorized-evidence-search.js";
 import { randomUUID } from "node:crypto";
 import { ProjectUnderstandingTaskDecisionSchema, type ProjectUnderstandingTaskDecision, type ProjectUnderstandingTask, type UnderstandingEvidence, type UnderstandingTurnInput, type ProjectUnderstanding, type CareerTaskEvidence } from "@better-me/agent-contracts";
 import { UnderstandingProtocol, canonicalUnderstanding, type UnderstandingProtocolState } from "../understanding/protocol.js";
 import { UnderstandingError } from "../understanding/errors.js";
 import { CareerTaskError, digest } from "../tasks/evidence.js";
-import { EVIDENCE_RETRIEVAL_POLICY, evidenceManifest, rankEvidence, resolveEvidenceHandle } from "./evidence-retrieval.js";
+import { EVIDENCE_RETRIEVAL_POLICY, evidenceManifest, resolveEvidenceHandle } from "./evidence-retrieval.js";
 import { asksForProjectQuotes, buildProjectQuoteCatalog, mentionedProjectFiles } from "./project-quote-review.js";
 import { investigationSnapshot } from "./project-investigation.js";
 import type { JournalProjection } from "./project-context-compiler.js";
@@ -94,7 +95,7 @@ export function collectProjectEvidence(s:ProjectStore,item:UnderstandingEvidence
 export function projectContext(s:ProjectStore){
   const eligible=activeProjectEvidence(s),files=eligible.filter(item=>item.grantId!=="conversation").map(careerEvidence);
   const session=s.task.project,lastUser=projectProtocol(s).contextMessages(protocolState(s)).filter(message=>message.role==="user").at(-1)?.text??"";
-  const ranked=rankEvidence(files,[session.label,session.sourceText,lastUser].join("\n"));
+  const ranked=searchAuthorizedEvidence(files,[session.label,session.sourceText,lastUser].join("\n"));
   // Verification receipts are Host diagnostics, not a new requested page or
   // material observation. Leave the last explicit read_evidence page pinned.
   const recent=s.recent.slice(projectPrivate(s).recentContextFloor).filter(item=>{
@@ -103,7 +104,7 @@ export function projectContext(s:ProjectStore){
   const last=recent.at(-1) as {operation?:string;evidenceIds?:string[]}|undefined;
   const requested=last?.operation==="read_evidence"?eligible.filter(item=>last.evidenceIds?.includes(item.id)):[];
   const mounted=[...new Map([...eligible.filter(item=>item.grantId==="conversation"),...requested,...ranked.selected.map(item=>understandingEvidence(item.evidence))].map(item=>[item.id,item])).values()];
-  return {evidence:mounted,evidenceManifest:evidenceManifest(eligible.map(careerEvidence)),retrieval:{...EVIDENCE_RETRIEVAL_POLICY,totalPassages:ranked.totalPassages,coordinateRereadRequired:ranked.unlocatedEvidenceIds,selected:ranked.selected.map(({evidence,...score})=>({id:evidence.id,...score})),requestedPageEvidenceIds:requested.map(item=>item.id)}};
+  return {evidence:mounted,evidenceManifest:evidenceManifest(eligible.map(careerEvidence)),retrieval:{...EVIDENCE_RETRIEVAL_POLICY,version:ranked.policy,totalPassages:ranked.totalPassages,coordinateRereadRequired:ranked.unlocatedEvidenceIds,selected:ranked.selected.map(({evidence,...score})=>({id:evidence.id,...score})),requestedPageEvidenceIds:requested.map(item=>item.id)}};
 }
 export function mountProjectContext(s:ProjectStore){
   const projection=projectContext(s);for(const item of projection.evidence)collectProjectEvidence(s,item);

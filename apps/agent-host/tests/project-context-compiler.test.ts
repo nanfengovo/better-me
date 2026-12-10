@@ -64,3 +64,19 @@ test("only exact active directory inventory receipts become lossless references;
   assert.equal(compileProjectContext(store,render,"schema",tight).receipt.journal?.includedReceipts,6);
   assert.ok(compileProjectContext(store,render,"schema",{...tight,directoryReceipts:"expanded"}).receipt.journal!.includedReceipts<6);
 });
+
+test("project context advances its optional journal window in batches and preserves the underlying receipts", () => {
+  const recent = Array.from({ length: 11 }, (_, index) => receipt(index + 1, `item-${index + 1}.txt`));
+  const policy = { maxTextBytes: 10_000, maxEstimatedInputTokens: 10_000, maxJournalReceipts: 8 };
+  function calls(count: number) {
+    const store = fixture(recent.slice(0, count));
+    const result = compileProjectContext(store, rows => JSON.stringify(rows), "schema", policy);
+    assert.equal(store.recent.length, count);
+    assert.ok(result.prompt);
+    return (JSON.parse(result.prompt) as Array<{ call: number }>).map(row => row.call);
+  }
+  assert.deepEqual(calls(8), [1, 2, 3, 4, 5, 6, 7, 8]);
+  assert.deepEqual(calls(9), [3, 4, 5, 6, 7, 8, 9]);
+  assert.deepEqual(calls(10), [3, 4, 5, 6, 7, 8, 9, 10]);
+  assert.deepEqual(calls(11), [5, 6, 7, 8, 9, 10, 11]);
+});

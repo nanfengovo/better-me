@@ -359,7 +359,8 @@ test("generated source and QuickJS qualification debit the ancestor ledger witho
     const data:CareerTaskCreate={parentTaskId:root.id,workspaceKey:"synthetic-builder",objective:"仅在合成材料上测试逐行整理工具",job:{title:"合成岗位",company:"合成公司",description:"测试"},resume:{id:"synthetic-resume",name:"合成简历",sourceFingerprint:"synthetic-source",fields:[{id:"f1",targetRef:{kind:"profile_headline",locale:"zh"},originalText:"参与测试。"}]},materials:[{id:"m1",label:"合成材料",text:"first\nsecond",kind:"user_statement"}],runtimeBinding:binding,toolPolicy:{allowBuild:true,installedVersionIds:[]},consent:true,idempotencyKey:"root-ledger-builder-child"};
     let child=await kernel.createTask(data,access);
     await kernel.run(child.id,"start",command(child),{runtimeFingerprint:"one-owner-runtime",reasoner:async(_prompt,_signal,phase)=>{calls++;return phase==="tool_source"?JSON.stringify({source:"function(input) { return {records:[]}; }"}):JSON.stringify({kind:"tool",tool:"build_tool",id:"material-lines-v1"});}},access);
-    child=await settled(kernel,child.id) as typeof child;assert.equal(child.status,"budget_exhausted");assert.equal(child.error,"career_closing_budget");
+    child=await settled(kernel,child.id) as typeof child;assert.equal(child.status,"awaiting_answer");assert.equal(child.error,"career_tool_repeated");assert.match(child.question??"",/连续操作/);
+    assert.ok(child.events.some(event=>event.kind==="tool_result"&&event.detail.includes("career_closing_budget")));
     assert.equal(calls,3);assert.equal(child.usage.modelCalls,3);assert.equal(child.usage.toolCalls,2);assert.equal(child.rootLedger!.usage.modelCalls,3);assert.equal(child.rootLedger!.usage.toolCalls,2);
     // The dispatched build request and first failed qualification are real
     // tool charges. The reserved final model decision refuses the retry.

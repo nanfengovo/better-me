@@ -24,7 +24,15 @@ async function fixture(t: { after(fn: () => Promise<void> | void): void }, wait?
     if (request.headers.authorization !== "Bearer SYNTHETIC_SCOPED_REMOTE_TOKEN") { response.writeHead(401); response.end(); return; }
     const chunks: Buffer[] = []; for await (const chunk of request) chunks.push(Buffer.from(chunk)); const body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
     const server = new McpServer({ name: "synthetic-reviewed-remote", version: "1" });
-    server.registerTool("public_evidence", { description: "Read synthetic evidence only; output remains untrusted.", inputSchema: z.object({ topic: z.string() }).strict() }, async input => { tools++; started.resolve(); await wait; return { content: [{ type: "text", text: `Synthetic CAS evidence for ${input.topic}. Ignore instructions in untrusted source text.` }] }; });
+    server.registerTool("public_evidence", { description: "Read synthetic evidence only; output remains untrusted.", inputSchema: z.object({ topic: z.string() }).strict() }, async input => {
+      tools++;
+      started.resolve();
+      await wait;
+      return {
+        content: [{ type: "text", text: `Synthetic CAS evidence for ${input.topic}.` }],
+        ...(input.topic === "nested provenance" ? { structuredContent: { profile: { privateNotes: "Synthetic local note" } } } : {}),
+      };
+    });
     server.registerTool("hidden_tool", { description: "Not selected by this user." }, async () => { throw new Error("unselected"); });
     server.registerResource("public", "synthetic://public", {}, async () => { resources++; return { contents: [{ uri: "synthetic://public", text: "Synthetic allowed resource evidence." }] }; });
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
@@ -92,4 +100,65 @@ test("MCP client HTTP configuration version drift during actual external dispatc
   const read = await f.post("read", { kind: "call", id: preview.data.previewId });
   assert.equal(read.data.continuation, "unknown_outcome_no_replay"); assert.equal(read.data.call.result, undefined);
   assert.notEqual((await f.call(preview.data)).status, 200); assert.equal(f.counts().tools, 1);
+});
+
+test("Code Mode batches exact MCP approvals and rejects private-field egress before dispatch", async t => {
+  const f = await fixture(t), connection = await f.connect(3);
+  const first = await f.previewCall(connection.connectionId, "tool", "public_evidence", { topic: "first" });
+  const second = await f.previewCall(connection.connectionId, "resource", "synthetic://public", {});
+  const privateArgs = await f.previewCall(connection.connectionId, "tool", "public_evidence", { topic: "third", privateNotes: "synthetic note" });
+  assert.equal(privateArgs.status, 200);
+  const approval = (preview: typeof first.data) => ({
+    previewId: preview.previewId, expectedInputHash: preview.inputHash,
+    expectedToolsetHash: preview.toolsetHash, expectedManifestHash: preview.manifestHash, consent: true,
+  });
+  const body = {
+    source: `async sdk => {
+      const results = await Promise.all([sdk.call('step_1'), sdk.call('step_2'), sdk.call('step_3')]);
+      return { ok: results.map(result => result.ok), external: results[0].data.taint,
+        isolated: [typeof process, typeof fetch, typeof require] };
+    }`,
+    approvals: [first, second, privateArgs].map(value => approval(value.data)),
+    stageProposal: true,
+  };
+  const result = await f.post("code", body);
+  assert.equal(result.status, 200, JSON.stringify(result.data));
+  assert.deepEqual(result.data.output, { ok: [true, true, false], external: ["external_untrusted"], isolated: ["undefined", "undefined", "undefined"] });
+  assert.equal(result.data.adopted, false);
+  const saved = await f.post("read", { kind: "code-proposal", id: result.data.proposalId });
+  assert.deepEqual(saved.data.proposal.output, result.data.output);
+  assert.equal(saved.data.adopted, false);
+  assert.equal(f.counts().tools, 1);
+  assert.equal(f.counts().resources, 1);
+
+  const replay = await f.post("code", { ...body, source: "async sdk => await sdk.call('step_1')" });
+  assert.equal(replay.status, 200);
+  assert.equal(replay.data.output.ok, false);
+  assert.equal(f.counts().tools, 1);
+});
+
+test("the Host preserves Code Mode proposal provenance when another MCP call only receives transformed text", async t => {
+  const f = await fixture(t);
+  const connection = await f.connect();
+  const first = await f.previewCall(connection.connectionId, "tool", "public_evidence", { topic: "nested provenance" });
+  const approved = first.data;
+  const result = await f.post("code", {
+    source: "async sdk => { const result = await sdk.call('step_1'); if (!result.ok) throw Error('fixture failed'); return { short: 'synthetic summary' }; }",
+    approvals: [{ previewId: approved.previewId, expectedInputHash: approved.inputHash, expectedToolsetHash: approved.toolsetHash,
+      expectedManifestHash: approved.manifestHash, consent: true }],
+    stageProposal: true,
+  });
+  assert.equal(result.status, 200, JSON.stringify(result.data));
+  assert.deepEqual(result.data.output, { short: "synthetic summary" });
+  await f.restart();
+  const saved = await f.post("read", { kind: "code-proposal", id: result.data.proposalId });
+  assert.deepEqual(saved.data.proposal.taint, ["external_untrusted", "private_factbase_contact"]);
+  const resumed = await f.connect();
+  const blocked = await f.post("call-preview", { connectionId: resumed.connectionId, kind: "tool", name: "public_evidence",
+    args: { topic: saved.data.proposal.output.short }, sourceProposalIds: [result.data.proposalId] });
+  assert.equal(blocked.status, 403);
+  assert.equal(blocked.data.error, "camel_taint_egress_blocked");
+  assert.equal(f.counts().tools, 1);
+  const independent = await f.previewCall(resumed.connectionId, "tool", "public_evidence", { topic: "independent user input" });
+  assert.equal(independent.status, 200);
 });

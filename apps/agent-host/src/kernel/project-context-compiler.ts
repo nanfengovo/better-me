@@ -87,11 +87,25 @@ function tokenDensity(store: ProjectStore) {
   return { ratio:Math.max(.5,...ratios), method:ratios.length?"provider-calibrated-estimate" as const:"offline-byte-estimate" as const };
 }
 
+/** Compare the Host-authored input only. Provider-injected content and token
+ * rendering are outside this byte measurement. */
+export function sharedProjectInputPrefixBytes(previous: Buffer | undefined, current: Buffer) {
+  if (!previous) return undefined;
+  const limit = Math.min(previous.byteLength, current.byteLength);
+  let index = 0;
+  while (index < limit && previous[index] === current[index]) index++;
+  return index;
+}
+
 export function compileProjectContext(store: ProjectStore, render: (rows: JournalRow[], metadata: JournalProjection)=>string, overhead: string,
   policy: ProjectContextBudget=DEFAULT_PROJECT_CONTEXT_BUDGET, standalone?:string) {
   if(!Number.isSafeInteger(policy.maxTextBytes)||policy.maxTextBytes<1||!Number.isSafeInteger(policy.maxEstimatedInputTokens)||policy.maxEstimatedInputTokens<1||!Number.isSafeInteger(policy.maxJournalReceipts)||policy.maxJournalReceipts<0||policy.directoryReceipts!==undefined&&!['compact','expanded'].includes(policy.directoryReceipts))throw Error("invalid_project_context_budget");
   const history=contextJournal(store),density=tokenDensity(store);
-  const rows=standalone===undefined?history.rows.slice(Math.max(0,history.rows.length-policy.maxJournalReceipts)):[];
+  const cap = policy.maxJournalReceipts;
+  const batch = Math.max(1, Math.floor(cap / 4));
+  const length = history.rows.length;
+  const first = length > cap ? Math.min(length, batch * Math.ceil((length - cap) / batch)) : 0;
+  const rows = standalone === undefined && cap > 0 ? history.rows.slice(first) : [];
   const metadata=():JournalProjection=>({includedReceipts:rows.length,omittedReceipts:history.rows.length-rows.length,priorTurnReceipts:history.priorTurnReceipts,archivedModelOutputs:history.archivedModelOutputs});
   const overheadBytes=Buffer.byteLength(overhead);
   for(;;){
@@ -115,6 +129,6 @@ export function compileProjectContext(store: ProjectStore, render: (rows: Journa
     if(fits||!rows.length)return {prompt:fits?prompt:undefined,receipt};
     // Whole optional receipts only. No clipping or generated summary of user
     // messages, source evidence, manifest, output schema or prior understanding.
-    rows.shift();
+    rows.splice(0, Math.min(batch, rows.length === 1 ? 1 : rows.length - 1));
   }
 }

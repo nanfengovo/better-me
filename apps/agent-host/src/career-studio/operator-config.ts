@@ -6,7 +6,9 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { CloudRuntimeBindingSchema, PrivacyError, privacyDigest, privacyRuntimeFingerprint } from "../privacy/index.js";
 import type { CloudPrivacyAdapter, CloudRuntimeBinding } from "../privacy/index.js";
+import { createConfiguredPrivacyProviderFromEnvironment } from "./operator-provider.js";
 import { disclosureViolations } from "../privacy/content-guard.js";
+import { A2aPeerSchema } from "../tasks/a2a-delegation.js";
 import type { ConfiguredCareerMcpServer } from "./mcp-client-http.js";
 
 const id = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}$/), hash = z.string().regex(/^[a-f0-9]{64}$/);
@@ -16,8 +18,8 @@ const server = z.object({ id, version: id, transport: z.discriminatedUnion("kind
 export const CareerOperatorConfigSchema = z.object({
   version: z.literal(1), revision: id,
   mcpServers: z.array(z.object({ id, label: z.string().min(1).max(200), server }).strict()).max(50).default([]),
-  /** This is a reference to an existing owner-bound Host provider, not a key,
-   * endpoint override, credential discovery request or a default API. */
+  a2aPeers: z.array(A2aPeerSchema).max(12).optional(),
+  /** Reference to an explicitly configured operator-owned Host provider. */
   privacyCloud: z.object({ providerId: id }).strict().optional(),
   vork: z.object({ binaryPath: selectedPath, sha256: hash }).strict().optional(),
 }).strict();
@@ -91,6 +93,8 @@ export async function loadCareerOperatorConfig(options: {
     } catch (error) { if (error instanceof CareerOperatorConfigError) throw error; throw new CareerOperatorConfigError("operator_artifact_unavailable"); }
   }
   async function verifyArtifacts() {
+    const peers = configuration.a2aPeers ?? [];
+    if (new Set(peers.map(peer => peer.id)).size !== peers.length) throw new CareerOperatorConfigError("operator_duplicate_a2a_peer");
     for (const registered of configuration.mcpServers) {
       const spec = registered.server;
       if (new Set(spec.allowedTools).size !== spec.allowedTools.length || new Set(spec.allowedResources).size !== spec.allowedResources.length) throw new CareerOperatorConfigError("operator_duplicate_mcp_scope");
@@ -153,9 +157,21 @@ export async function loadCareerOperatorConfig(options: {
     revision: configuration.revision, configHash: initial.hash, configured: supplied !== undefined, configuredCloud,
     status: { mcpServerCount: configuration.mcpServers.length, cloudReferenced: !!configuration.privacyCloud, cloudAdapterAvailable: !!configuredCloud, vorkConfigured: !!configuration.vork },
     assertCurrent,
+    async getA2aPeers() { await assertCurrent(); return structuredClone(configuration.a2aPeers ?? []); },
     async getMcpServers(): Promise<ConfiguredCareerMcpServer[]> { await assertCurrent(); return structuredClone(configuration.mcpServers); },
     async getVorkBinary(): Promise<string | undefined> { await assertCurrent(); return configuration.vork ? verifyFile(configuration.vork.binaryPath, configuration.vork.sha256, true) : undefined; },
     /** Invoke from Host logout/remount; no operation is retried or migrated. */
     close(): void { closed = true; },
   };
+}
+
+
+/** An optional operator file must not prevent the Host from starting. */
+export async function loadOptionalCareerOperatorConfig(configPath = process.env.BETTERME_CAREER_OPERATOR_CONFIG) {
+  if (!configPath) return;
+  try {
+    return await loadCareerOperatorConfig({ configPath, resolvePrivacyProvider: createConfiguredPrivacyProviderFromEnvironment() });
+  } catch {
+    console.error("[career-studio] Operator configuration is unavailable or invalid; optional integrations were not enabled.");
+  }
 }

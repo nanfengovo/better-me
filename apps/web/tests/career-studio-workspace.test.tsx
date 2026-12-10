@@ -18,7 +18,9 @@ const calls: FetchCall[] = [];
 const fetcher: typeof fetch = async (input, init = {}) => {
   const route = new URL(String(input)).pathname.replace("/api/v1/agent/career-studio", ""), call: FetchCall = { route,
     body: init.body ? JSON.parse(String(init.body)) as Record<string, unknown> : {}, owner: new Headers(init.headers).get("X-BetterMe-Owner"), method: init.method ?? "GET", signal: init.signal };
-  calls.push(call); return new Response(JSON.stringify(await transport(call)), { headers: { "Content-Type": "application/json" } });
+  calls.push(call);
+  const response = await transport(call);
+  return response instanceof Response ? response : Response.json(response);
 };
 for (const [key, value] of Object.entries({ window: win, document: win.document, navigator: win.navigator, localStorage: win.localStorage,
   HTMLElement: win.HTMLElement, HTMLInputElement: win.HTMLInputElement, HTMLSelectElement: win.HTMLSelectElement, HTMLTextAreaElement: win.HTMLTextAreaElement,
@@ -88,7 +90,7 @@ function basicTransport() {
         status: "ready", revision: 1, createdAt: asOf, updatedAt: asOf, budget: { maxModelCalls: 12, maxToolCalls: 30, maxActiveMs: 600000 }, usage: { modelCalls: 0, toolCalls: 0, activeMs: 0 }, events: [], turn: 1,
       }); return { task };
     }
-    if (task && call.route === `${taskPath}/${task.id}/start`) { task = { ...task, status: "running", revision: task.revision + 1 }; return { task }; }
+    if (task && [`${taskPath}/${task.id}/start`, `${taskPath}/${task.id}/resume`].includes(call.route)) { task = { ...task, status: "running", revision: task.revision + 1 }; return { task }; }
     if (task && call.route === `${taskPath}/${task.id}/pause`) { task = { ...task, status: "paused", revision: task.revision + 1 }; return { task }; }
     if (task && call.route === `${taskPath}/${task.id}`) return { task };
     throw Error(`unhandled fixture route ${call.route}`);
@@ -112,7 +114,7 @@ test("normal form explicitly selects local runtime and claims, pins the scope, p
   assert.equal(selected.claims[0]!.contribution, "implementation"); assert.equal(selected.jobs.length, 0);
   assert.equal(JSON.stringify(selected).includes("不应发送的合成联系人"), false); assert.ok(!("factBase" in selected));
   assert.deepEqual(calls.find(call => call.route === "/runtime/select")!.body, { contextId: "context-ui", runtime, consent: true });
-  await fill(/^补充本人陈述/, "仅参与租约实现，未核实生产规模。"); await check(/^确认仅授权以上目录/); await click(/^开始有界抗压测试$/);
+  await fill(/^补充本人陈述/, "仅参与租约实现，未核实生产规模。"); await check(/^确认仅授权以上目录/); await click(/^授权并开始复核$/);
   await waitFor(() => !!win.document.querySelector(".cs-operation"));
   const started = calls.find(isCreate)!.body.request as Record<string, unknown>;
   assert.deepEqual(started.runtime, runtime); assert.deepEqual(started.statements, [{ kind: "user_statement", label: "本人已确认的陈述（非独立核验）", text: claimText }, { kind: "user_statement", label: "本次补充的本人陈述", text: "仅参与租约实现，未核实生产规模。" }]);
@@ -121,6 +123,83 @@ test("normal form explicitly selects local runtime and claims, pins the scope, p
   assert.equal(calls.filter(isCreate).length, 1); assert.ok(calls.every(call => call.owner === ownerA));
   assert.equal(calls.some(call => call.route === "/committee/start"), false);
   assert.equal(calls.some(call => /handoff|publication\/review|apply|adopt/.test(call.route)), false);
+});
+
+test("an uncertain create survives tab changes and lookup of a ready task dispatches nothing", async () => {
+  const fallback = basicTransport();
+  let loseReceipt = true;
+  transport = async call => {
+    const response = await fallback(call);
+    if (isCreate(call) && loseReceipt) {
+      loseReceipt = false;
+      throw Error("synthetic create response lost after commit");
+    }
+    return response;
+  };
+  await mounted(); await selectScope();
+  await fill(/^补充本人陈述/, "冻结的原始说明");
+  await check(/^确认仅授权以上目录/); await click(/^授权并开始复核$/);
+  await waitFor(() => win.document.body.textContent!.includes("上次创建回执待核对"));
+  await click(/^技能推演$/);
+  await click(/^多角色复核$/);
+  assert.match(win.document.body.textContent!, /上次创建回执待核对/);
+  await fill(/^补充本人陈述/, "不同的新草稿");
+  assert.equal(button(/^授权并开始复核$/).disabled, true);
+  await click(/^查找上次任务$/);
+  await waitFor(() => win.document.body.textContent!.includes("分析状态：ready"));
+  const runCalls = () => calls.filter(call => /\/tasks\/ct_[a-f0-9]+\/(start|resume)$/.test(call.route));
+  assert.equal(calls.filter(isCreate).length, 1);
+  assert.equal(runCalls().length, 0);
+  await click(/^查看原任务授权$/); await waitFor(() => win.document.body.textContent!.includes("冻结的原始说明"));
+  assert.equal(button(/^确认并恢复原任务$/).disabled, true);
+  await check(/^确认仅使用上述冻结资料/); await click(/^确认并恢复原任务$/);
+  await waitFor(() => runCalls().length === 1);
+  assert.match(runCalls()[0]!.route, /\/start$/);
+  assert.equal(runCalls()[0]!.body.expectedRevision, 1);
+  assert.equal(calls.filter(isCreate).length, 1);
+});
+
+test("a refused first dispatch retains the authenticated create receipt for inspection", async () => {
+  const fallback = basicTransport();
+  const taskRoute = `${taskPath}/ct_${"c".repeat(32)}`;
+  transport = call => call.route === `${taskRoute}/start`
+    ? Promise.resolve(Response.json({ error: "task_revision_conflict" }, { status: 409 }))
+    : fallback(call);
+  await mounted(); await selectScope();
+  await check(/^确认仅授权以上目录/); await click(/^授权并开始复核$/);
+  await waitFor(() => win.document.body.textContent!.includes("上次创建回执待核对"));
+  const before = calls.length;
+  await click(/^查找上次任务$/);
+  await waitFor(() => win.document.body.textContent!.includes("分析状态：ready"));
+  assert.deepEqual(calls.slice(before).map(({ route, method }) => ({ route, method })), [{ route: taskRoute, method: "GET" }]);
+});
+
+test("resuming a paused review explicitly authorizes the frozen source range, separately from the editable draft", async () => {
+  await mounted(); await selectScope();
+  await fill(/^授权源码目录/, "/synthetic-original");
+  await fill(/^目录内源码文件/, "src/lease.ts");
+  await fill(/^起始行/, "3");
+  await fill(/^结束行/, "9");
+  await check(/^确认仅授权以上目录/); await click(/^授权并开始复核$/);
+  await waitFor(() => win.document.body.textContent!.includes("本地有界分析运行中"));
+  await click(/^取消本次分析$/);
+  await waitFor(() => win.document.body.textContent!.includes("分析状态：paused"));
+  await fill(/^授权源码目录/, "/synthetic-new-draft");
+  await fill(/^起始行/, "7");
+  await check(/^确认仅授权以上目录/);
+  assert.equal(win.document.body.textContent!.includes("确认并恢复原任务"), false);
+  await click(/^查看原任务授权$/);
+  await waitFor(() => win.document.body.textContent!.includes("恢复原任务的冻结资料"));
+  const frozen = [...win.document.querySelectorAll("fieldset")].find(node => node.querySelector("legend")?.textContent === "恢复原任务的冻结资料")!;
+  assert.match(frozen.textContent!, /\/synthetic-original.*src\/lease.ts.*第 3–9 行/s);
+  assert.doesNotMatch(frozen.textContent!, /synthetic-new-draft/);
+  assert.equal(button(/^确认并恢复原任务$/).disabled, true);
+  await check(/^确认仅使用上述冻结资料/); await click(/^确认并恢复原任务$/);
+  await waitFor(() => calls.some(call => call.route.endsWith("/resume")));
+  const resumed = calls.find(call => call.route.endsWith("/resume"))!;
+  assert.equal(resumed.body.expectedRevision, 3);
+  assert.equal(JSON.stringify(resumed.body).includes("synthetic-new-draft"), false);
+  assert.equal(calls.filter(isCreate).length, 1);
 });
 
 test("a source change while runtime pinning is pending revokes the new context and cannot expose an old locked scope", async () => {
@@ -137,7 +216,7 @@ test("a source change while runtime pinning is pending revokes the new context a
 test("changing source after dispatch revokes the context, aborts the client wait and refuses a late old-branch analysis", async () => {
   const pending = deferred<unknown>(), fallback = basicTransport();
   transport = async call => { if (isCreate(call)) await pending.promise; return fallback(call); };
-  await mounted(); await selectScope(); await check(/^确认仅授权以上目录/); await click(/^开始有界抗压测试$/);
+  await mounted(); await selectScope(); await check(/^确认仅授权以上目录/); await click(/^授权并开始复核$/);
   await waitFor(() => calls.some(isCreate));
   await mounted({ sourceFingerprint: "f".repeat(64) });
   assert.ok(calls.find(isCreate)!.signal?.aborted);
@@ -150,7 +229,7 @@ test("changing source after dispatch revokes the context, aborts the client wait
 test("an account generation change discards an in-flight response and never relays old claims to the new owner", async () => {
   const pending = deferred<unknown>(), fallback = basicTransport();
   transport = async call => { if (isCreate(call)) await pending.promise; return fallback(call); };
-  await mounted(); await selectScope(); await check(/^确认仅授权以上目录/); await click(/^开始有界抗压测试$/);
+  await mounted(); await selectScope(); await check(/^确认仅授权以上目录/); await click(/^授权并开始复核$/);
   await waitFor(() => calls.some(isCreate));
   activatePrincipal({ id: ownerB, username: "synthetic-b", displayName: "Synthetic B" });
   await settle(() => pending.resolve({ ...operation("context-ui", "completed"), output: { status: "completed", roles: [], claims: [], usage: { modelCalls: 1, toolCalls: 0, elapsedMs: 1 }, limitations: ["OLD_OWNER_SENTINEL"] } }));
@@ -162,9 +241,9 @@ test("an account generation change discards an in-flight response and never rela
 
 test("source range is an ordinary bounded form and invalid or oversized ranges never reach the Host", async () => {
   await mounted(); await selectScope(); await fill(/^授权源码目录/, "/synthetic-explicit-project"); await fill(/^目录内源码文件/, "src/lease.ts");
-  await fill(/^起始行/, "2"); await fill(/^结束行/, "82"); await check(/^确认仅授权以上目录/); await click(/^开始有界抗压测试$/);
+  await fill(/^起始行/, "2"); await fill(/^结束行/, "82"); await check(/^确认仅授权以上目录/); await click(/^授权并开始复核$/);
   assert.match(win.document.querySelector('[role="alert"]')!.textContent!, /最多80行/); assert.equal(calls.some(isCreate), false);
-  await fill(/^结束行/, "81"); await check(/^确认仅授权以上目录/); await click(/^开始有界抗压测试$/); await waitFor(() => calls.some(isCreate));
+  await fill(/^结束行/, "81"); await check(/^确认仅授权以上目录/); await click(/^授权并开始复核$/); await waitFor(() => calls.some(isCreate));
   assert.deepEqual((calls.find(isCreate)!.body.request as Record<string, unknown>).code, [{ root: "/synthetic-explicit-project", files: [{ path: "src/lease.ts", startLine: 2, endLine: 81 }] }]);
 });
 

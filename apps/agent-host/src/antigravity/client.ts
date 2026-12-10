@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { spawn, type ChildProcessByStdio } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -15,6 +16,7 @@ import {
   type AgentToolLocation,
   type AgentToolStatus,
   type AntigravityAuthMethod,
+  type AntigravityAuthMethodId,
   type AntigravityEffortLevel,
   type AntigravityModelDescriptor,
   type AntigravityModelFamily,
@@ -28,6 +30,7 @@ import type { TaskExecutionRunRecorder } from "../tasks/execution-stream.js";
 export const MAX_ACP_LINE_BYTES = 4 * 1024 * 1024;
 const DEFAULT_RPC_TIMEOUT_MS = 30_000;
 const DEFAULT_PROMPT_TIMEOUT_MS = 180_000;
+const STANDBY_TTL_MS = 120_000;
 const RELATIVE_APP_DATA_DIR_RE = /^[a-z0-9][a-z0-9._-]{0,80}$/i;
 const RELATIVE_GEMINI_DIR_RE = /^\.betterme-agy-profiles\/(?:owners\/[a-f0-9]{12}\/)?agy_[a-z0-9]{4,24}$/;
 
@@ -90,6 +93,7 @@ export interface AntigravityPromptInput {
   signal?: AbortSignal;
   timeoutMs?: number;
   recorder?: TaskExecutionRunRecorder;
+  onEffortApplied?: (effort: AntigravityEffortLevel) => void;
 }
 
 export interface AntigravityPromptOutput {
@@ -178,6 +182,13 @@ export function validateAntigravityPermissionMode(mode: unknown): AntigravityPer
 function classifyRpcFailure(rawMessage: string, rpcCode?: number): AntigravityAcpError {
   const lower = rawMessage.toLowerCase();
   if (
+    lower.includes("sign-in was cancelled") ||
+    lower.includes("signin was cancelled") ||
+    rpcCode === -32800
+  ) {
+    return new AntigravityAcpError("cancelled", "cancelled", "Google 登录授权已取消。", 409);
+  }
+  if (
     lower.includes("not logged in") ||
     lower.includes("not authenticated") ||
     lower.includes("login required") ||
@@ -189,7 +200,7 @@ function classifyRpcFailure(rawMessage: string, rpcCode?: number): AntigravityAc
     return new AntigravityAcpError(
       "auth",
       "antigravity_auth_required",
-      "Antigravity 尚未完成官方登录授权，请先点击「使用 Google 登录」或在终端执行 agy acp --login。",
+      "Antigravity 尚未完成 Google 官方授权，请点击「使用 Google 账号登录」自动打开浏览器完成授权并接入。",
       401,
     );
   }
@@ -308,6 +319,10 @@ export function extractCatalogFromSessionResult(result: Record<string, unknown>)
         : fallbackEfforts.includes("high")
           ? "high"
           : fallbackEfforts.at(-1);
+      const plannerMatch = /\(([^)]+)\)/.exec(name);
+      const extractedPlanner = isOrchestrator
+        ? (plannerMatch?.[1]?.trim() || name.replace(/^Orchestrator\b[\s:-]*/i, "").trim() || name).slice(0, 80)
+        : undefined;
       models.push({
         id,
         name: name.slice(0, 200),
@@ -316,6 +331,7 @@ export function extractCatalogFromSessionResult(result: Record<string, unknown>)
         supportedEfforts: [...fallbackEfforts],
         ...(defaultEffort ? { defaultEffort } : {}),
         isOrchestrator,
+        ...(extractedPlanner ? { plannerLabel: extractedPlanner } : {}),
         ...(meta.recommended ? { recommended: true } : {}),
         ...(meta.deprecated ? { deprecated: true } : {}),
       });
@@ -401,8 +417,23 @@ function buildCleanAcpEnv(extraEnv?: NodeJS.ProcessEnv, homeDirectory?: string):
     DISABLE_TELEMETRY: "1",
     ...(process.platform === "darwin" ? { SSL_CERT_FILE: baseEnv["SSL_CERT_FILE"] ?? "/private/etc/ssl/cert.pem" } : {}),
   };
-  // Preserve explicit proxy or Gemini API key / Vertex env vars when configured on the host.
+  // Preserve explicit proxy, browser launch helpers, or Gemini API / Vertex env vars when configured.
   for (const key of [
+    "USER",
+    "LOGNAME",
+    "TMPDIR",
+    "TEMP",
+    "TMP",
+    "DISPLAY",
+    "WAYLAND_DISPLAY",
+    "XDG_RUNTIME_DIR",
+    "BROWSER",
+    "SYSTEMROOT",
+    "COMSPEC",
+    "WINDIR",
+    "PATHEXT",
+    "APPDATA",
+    "LOCALAPPDATA",
     "HTTP_PROXY",
     "HTTPS_PROXY",
     "ALL_PROXY",
@@ -436,7 +467,26 @@ export interface AntigravityAcpClientOptions {
   homeDirectory?: string;
   env?: NodeJS.ProcessEnv;
   spawnProcess?: AntigravitySpawnFn;
+  /** Whether to isolate each session into its own worker (`--process-per-session`, default `true`). */
+  processPerSession?: boolean;
+  /** Whether to run with `--sandbox` (default `true`). */
+  sandbox?: boolean;
+  /** Whether to maintain a single-use pre-warmed standby ACP session between turns. */
+  enableWarmSession?: boolean;
   rpcTimeoutMs?: number;
+}
+
+interface StandbySessionEntry {
+  sessionId: string;
+  sessionCwd: string;
+  catalog: AntigravitySessionCatalog;
+  configOptions: Record<string, unknown>[];
+  systemAppendHash: string;
+  createdAtMs: number;
+}
+
+function hashSystemAppend(text?: string): string {
+  return text ? createHash("sha256").update(text).digest("hex") : "";
 }
 
 /**
@@ -462,6 +512,9 @@ export class AntigravityAcpClientProcess {
     }
   >();
   private readonly sessionHandlers = new Map<string, ActiveSessionHandler>();
+  private readonly pendingCleanups = new Set<Promise<void>>();
+  private standby?: StandbySessionEntry;
+  private standbyPromise?: Promise<void>;
 
   constructor(private readonly options: AntigravityAcpClientOptions) {
     this.appDataDir = validateRelativeAppDataDir(options.appDataDir);
@@ -498,10 +551,10 @@ export class AntigravityAcpClientProcess {
       "acp",
       ...(this.geminiDir ? ["--gemini-dir", this.geminiDir] : []),
       "--stdio",
-      "--process-per-session",
+      ...(this.options.processPerSession !== false ? ["--process-per-session"] : []),
       "--disable-telemetry",
       "--include-default-customizations=false",
-      "--sandbox",
+      ...(this.options.sandbox !== false ? ["--sandbox"] : []),
       "--app-data-dir",
       this.appDataDir,
     ];
@@ -567,6 +620,15 @@ export class AntigravityAcpClientProcess {
       authMethods,
       supportsImages,
     };
+  }
+
+  async authenticate(
+    methodId: AntigravityAuthMethodId = "oauth-personal",
+    timeoutMs = 300_000,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    await this.ensureInitialized();
+    await this.sendRequest("authenticate", { methodId }, timeoutMs, signal);
   }
 
   private handleStdoutChunk(chunk: string): void {
@@ -761,6 +823,231 @@ export class AntigravityAcpClientProcess {
     return { init, catalog };
   }
 
+  private trackCleanup(job: Promise<void>): void {
+    const tracked = job.catch(() => undefined).finally(() => {
+      this.pendingCleanups.delete(tracked);
+    });
+    this.pendingCleanups.add(tracked);
+  }
+
+  private scheduleSessionCleanup(sessionId: string | undefined, sessionCwd?: string): void {
+    if (sessionId) {
+      this.sessionHandlers.delete(sessionId);
+    }
+    const closePromise =
+      sessionId && !this.closed && this.isAlive
+        ? this.sendRequest("session/close", { sessionId }, 3_000).catch(() => undefined)
+        : Promise.resolve();
+    const rmPromise = sessionCwd
+      ? fs.rm(sessionCwd, { recursive: true, force: true }).catch(() => undefined)
+      : Promise.resolve();
+    this.trackCleanup(Promise.all([closePromise, rmPromise]).then(() => undefined));
+  }
+
+  private takeMatchingStandby(systemAppendHash: string): StandbySessionEntry | undefined {
+    const entry = this.standby;
+    if (!entry) return undefined;
+    this.standby = undefined;
+    if (
+      this.closed ||
+      !this.isAlive ||
+      entry.systemAppendHash !== systemAppendHash ||
+      Date.now() - entry.createdAtMs >= STANDBY_TTL_MS
+    ) {
+      this.scheduleSessionCleanup(entry.sessionId, entry.sessionCwd);
+      return undefined;
+    }
+    return entry;
+  }
+
+  private async applySessionConfig(params: {
+    sessionId: string;
+    rawConfigOptions: Record<string, unknown>[];
+    catalog: AntigravitySessionCatalog;
+    model: string;
+    effort?: AntigravityEffortLevel;
+    permissionMode: AntigravityPermissionMode;
+    signal?: AbortSignal;
+  }): Promise<{
+    baseModelId: string;
+    effectiveEffort?: AntigravityEffortLevel;
+    confirmedEffort?: AntigravityEffortLevel;
+    currentConfigOptions: Record<string, unknown>[];
+  }> {
+    const parsedModel = parseAntigravityModelSlug(params.model, params.catalog.models);
+    const baseModelId = parsedModel.baseModelId;
+    const desiredEffort = params.effort ?? parsedModel.effort;
+
+    let currentConfigOptions = params.rawConfigOptions;
+    const modelConfig = currentConfigOptions.find((opt) => opt["id"] === "model");
+    let modelConfigConfirmed = modelConfig?.["currentValue"] === baseModelId;
+    if (!modelConfigConfirmed) {
+      const setModelRes = await this.sendRequest(
+        "session/set_config_option",
+        { sessionId: params.sessionId, configId: "model", value: baseModelId },
+        this.rpcTimeoutMs,
+        params.signal,
+      );
+      if (isRecord(setModelRes) && Array.isArray(setModelRes["configOptions"])) {
+        currentConfigOptions = setModelRes["configOptions"].filter(isRecord);
+        modelConfigConfirmed = currentConfigOptions.find((opt) => opt["id"] === "model")?.["currentValue"] === baseModelId;
+      }
+    }
+
+    let effectiveEffort: AntigravityEffortLevel | undefined;
+    let confirmedEffort: AntigravityEffortLevel | undefined;
+    const parallelUpdates: Array<Promise<unknown>> = [];
+    const thoughtConfig = currentConfigOptions.find((opt) => opt["id"] === "thought_level");
+    if (thoughtConfig) {
+      const rawThoughtOptions = Array.isArray(thoughtConfig["options"])
+        ? (thoughtConfig["options"] as unknown[]).filter(isRecord)
+        : [];
+      const advertisedEfforts = rawThoughtOptions
+        .map((opt) => AntigravityEffortLevelSchema.safeParse(opt["value"]))
+        .filter((p): p is { success: true; data: AntigravityEffortLevel } => p.success)
+        .map((p) => p.data);
+      const currentThought = AntigravityEffortLevelSchema.safeParse(thoughtConfig["currentValue"]);
+      const target = desiredEffort ?? (currentThought.success ? currentThought.data : "high");
+      effectiveEffort =
+        advertisedEfforts.length === 0
+          ? target
+          : advertisedEfforts.includes(target)
+            ? target
+            : advertisedEfforts.includes("high")
+              ? "high"
+              : advertisedEfforts.at(-1)!;
+      if (currentThought.success && currentThought.data === effectiveEffort) {
+        if (modelConfigConfirmed) confirmedEffort = currentThought.data;
+      } else {
+        parallelUpdates.push(
+          this.sendRequest(
+            "session/set_config_option",
+            { sessionId: params.sessionId, configId: "thought_level", value: effectiveEffort },
+            this.rpcTimeoutMs,
+            params.signal,
+          ).then((res) => {
+            if (isRecord(res) && Array.isArray(res["configOptions"])) {
+              currentConfigOptions = res["configOptions"].filter(isRecord);
+              const confirmed = AntigravityEffortLevelSchema.safeParse(
+                currentConfigOptions.find((option) => option["id"] === "thought_level")?.["currentValue"],
+              );
+              if (confirmed.success && modelConfigConfirmed) confirmedEffort = confirmed.data;
+            }
+          }),
+        );
+      }
+    }
+
+    const modeConfig = currentConfigOptions.find((opt) => opt["id"] === "mode");
+    if (!modeConfig || modeConfig["currentValue"] !== params.permissionMode) {
+      parallelUpdates.push(
+        this.sendRequest(
+          "session/set_config_option",
+          { sessionId: params.sessionId, configId: "mode", value: params.permissionMode },
+          this.rpcTimeoutMs,
+          params.signal,
+        ).then((res) => {
+          if (isRecord(res) && Array.isArray(res["configOptions"])) {
+            currentConfigOptions = res["configOptions"].filter(isRecord);
+          }
+        }),
+      );
+    }
+
+    if (parallelUpdates.length > 0) {
+      await Promise.all(parallelUpdates);
+    }
+
+    return { baseModelId, effectiveEffort, confirmedEffort, currentConfigOptions };
+  }
+
+  async warmStandbySession(opts: {
+    systemAppend?: string;
+    model?: string;
+    effort?: AntigravityEffortLevel;
+    permissionMode?: AntigravityPermissionMode;
+  } = {}): Promise<void> {
+    if (!this.options.enableWarmSession || this.closed) return;
+    if (this.standbyPromise) return this.standbyPromise;
+
+    const systemAppendHash = hashSystemAppend(opts.systemAppend);
+    if (
+      this.standby &&
+      this.standby.systemAppendHash === systemAppendHash &&
+      Date.now() - this.standby.createdAtMs < STANDBY_TTL_MS &&
+      this.isAlive
+    ) {
+      return;
+    }
+    if (this.standby) {
+      const old = this.standby;
+      this.standby = undefined;
+      this.scheduleSessionCleanup(old.sessionId, old.sessionCwd);
+    }
+
+    const job = (async () => {
+      await this.ensureInitialized();
+      if (this.closed) return;
+      const standbyCwd = await fs.mkdtemp(path.join(this.workspaceTempDir ?? os.tmpdir(), "turn-"));
+      await fs.chmod(standbyCwd, 0o700).catch(() => {});
+      let standbySessionId: string | undefined;
+      try {
+        const rawNew = await this.sendRequest(
+          "session/new",
+          {
+            cwd: standbyCwd,
+            mcpServers: [],
+            ...(opts.systemAppend
+              ? { _meta: { antigravity: { systemPrompt: { append: opts.systemAppend } } } }
+              : {}),
+          },
+          this.rpcTimeoutMs,
+        );
+        if (this.closed || !isRecord(rawNew)) {
+          await fs.rm(standbyCwd, { recursive: true, force: true }).catch(() => undefined);
+          return;
+        }
+        const catalog = extractCatalogFromSessionResult(rawNew);
+        standbySessionId = catalog.sessionId;
+        let rawConfigOptions = Array.isArray(rawNew["configOptions"])
+          ? rawNew["configOptions"].filter(isRecord)
+          : [];
+        if (opts.model) {
+          const applied = await this.applySessionConfig({
+            sessionId: standbySessionId,
+            rawConfigOptions,
+            catalog,
+            model: opts.model,
+            effort: opts.effort,
+            permissionMode: opts.permissionMode ?? "plan",
+          });
+          rawConfigOptions = applied.currentConfigOptions;
+        }
+        if (this.closed || !this.isAlive) {
+          this.scheduleSessionCleanup(standbySessionId, standbyCwd);
+          return;
+        }
+        this.standby = {
+          sessionId: standbySessionId,
+          sessionCwd: standbyCwd,
+          catalog,
+          configOptions: rawConfigOptions,
+          systemAppendHash,
+          createdAtMs: Date.now(),
+        };
+      } catch {
+        this.scheduleSessionCleanup(standbySessionId, standbyCwd);
+      }
+    })().finally(() => {
+      if (this.standbyPromise === job) {
+        this.standbyPromise = undefined;
+      }
+    });
+
+    this.standbyPromise = job;
+    return job;
+  }
+
   async runPrompt(input: AntigravityPromptInput): Promise<AntigravityPromptOutput> {
     input.signal?.throwIfAborted();
     const effectiveMode = validateAntigravityPermissionMode(input.permissionMode ?? "plan");
@@ -776,96 +1063,68 @@ export class AntigravityAcpClientProcess {
       throw new AntigravityAcpError("protocol", "task_images_not_supported", "当前 Antigravity ACP 版本不支持图片输入。", 422);
     }
 
-    const sessionCwd = await fs.mkdtemp(path.join(this.workspaceTempDir ?? os.tmpdir(), "turn-"));
-    await fs.chmod(sessionCwd, 0o700).catch(() => {});
+    const systemAppendHash = hashSystemAppend(input.systemAppend);
+    const warmEntry = this.takeMatchingStandby(systemAppendHash);
+    const sessionCwd =
+      warmEntry?.sessionCwd ??
+      (await fs.mkdtemp(path.join(this.workspaceTempDir ?? os.tmpdir(), "turn-")));
+    if (!warmEntry) {
+      await fs.chmod(sessionCwd, 0o700).catch(() => {});
+    }
 
-    let sessionId: string | undefined;
+    let sessionId: string | undefined = warmEntry?.sessionId;
+    let promptSucceeded = false;
+    let lastBaseModelId: string | undefined;
+    let lastEffectiveEffort: AntigravityEffortLevel | undefined;
     try {
-      input.recorder?.phase("thinking", "Connecting to Antigravity ACP session");
-      const rawNew = await this.sendRequest(
-        "session/new",
-        {
-          cwd: sessionCwd,
-          mcpServers: [],
-          ...(input.systemAppend
-            ? { _meta: { antigravity: { systemPrompt: { append: input.systemAppend } } } }
-            : {}),
-        },
-        this.rpcTimeoutMs,
-        input.signal,
-      );
-      if (!isRecord(rawNew)) {
-        throw new AntigravityAcpError("protocol", "acp_invalid_session", "Antigravity ACP 未能建立会话。", 502);
+      let catalog: AntigravitySessionCatalog;
+      let rawConfigOptions: Record<string, unknown>[];
+      if (warmEntry) {
+        input.recorder?.phase("thinking", "Using warmed Antigravity ACP session");
+        catalog = warmEntry.catalog;
+        rawConfigOptions = warmEntry.configOptions;
+      } else {
+        input.recorder?.phase("thinking", "Connecting to Antigravity ACP session");
+        const rawNew = await this.sendRequest(
+          "session/new",
+          {
+            cwd: sessionCwd,
+            mcpServers: [],
+            ...(input.systemAppend
+              ? { _meta: { antigravity: { systemPrompt: { append: input.systemAppend } } } }
+              : {}),
+          },
+          this.rpcTimeoutMs,
+          input.signal,
+        );
+        if (!isRecord(rawNew)) {
+          throw new AntigravityAcpError("protocol", "acp_invalid_session", "Antigravity ACP 未能建立会话。", 502);
+        }
+        catalog = extractCatalogFromSessionResult(rawNew);
+        rawConfigOptions = Array.isArray(rawNew["configOptions"])
+          ? rawNew["configOptions"].filter(isRecord)
+          : [];
       }
-      const catalog = extractCatalogFromSessionResult(rawNew);
       sessionId = catalog.sessionId;
 
-      const parsedModel = parseAntigravityModelSlug(input.model, catalog.models);
-      const baseModelId = parsedModel.baseModelId;
-      const desiredEffort = input.effort ?? parsedModel.effort;
-
-      // 1. Select base model via `session/set_config_option` and read updated `configOptions`
-      let currentConfigOptions = Array.isArray(rawNew["configOptions"])
-        ? rawNew["configOptions"].filter(isRecord)
-        : [];
-      const modelConfig = currentConfigOptions.find((opt) => opt["id"] === "model");
-      if (!modelConfig || modelConfig["currentValue"] !== baseModelId) {
-        const setModelRes = await this.sendRequest(
-          "session/set_config_option",
-          { sessionId, configId: "model", value: baseModelId },
-          this.rpcTimeoutMs,
-          input.signal,
-        );
-        if (isRecord(setModelRes) && Array.isArray(setModelRes["configOptions"])) {
-          currentConfigOptions = setModelRes["configOptions"].filter(isRecord);
-        }
-      }
-
-      // 2. Dynamically apply `thought_level` ONLY if exposed by the selected model
-      // (Orchestrator models omit `thought_level`; 3-tier models omit `xhigh`).
-      let effectiveEffort: AntigravityEffortLevel | undefined;
-      const thoughtConfig = currentConfigOptions.find((opt) => opt["id"] === "thought_level");
-      if (thoughtConfig) {
-        const rawThoughtOptions = Array.isArray(thoughtConfig["options"])
-          ? (thoughtConfig["options"] as unknown[]).filter(isRecord)
-          : [];
-        const advertisedEfforts = rawThoughtOptions
-          .map((opt) => AntigravityEffortLevelSchema.safeParse(opt["value"]))
-          .filter((p): p is { success: true; data: AntigravityEffortLevel } => p.success)
-          .map((p) => p.data);
-        const currentThought = AntigravityEffortLevelSchema.safeParse(thoughtConfig["currentValue"]);
-        const target = desiredEffort ?? (currentThought.success ? currentThought.data : "high");
-        effectiveEffort =
-          advertisedEfforts.length === 0
-            ? target
-            : advertisedEfforts.includes(target)
-              ? target
-              : (advertisedEfforts.includes("high") ? "high" : advertisedEfforts.at(-1)!);
-        if (!currentThought.success || currentThought.data !== effectiveEffort) {
-          const setEffortRes = await this.sendRequest(
-            "session/set_config_option",
-            { sessionId, configId: "thought_level", value: effectiveEffort },
-            this.rpcTimeoutMs,
-            input.signal,
-          );
-          if (isRecord(setEffortRes) && Array.isArray(setEffortRes["configOptions"])) {
-            currentConfigOptions = setEffortRes["configOptions"].filter(isRecord);
-          }
-        }
-      }
-
-      // 3. Apply validated permission mode (`default | accept-edits | plan | auto`)
-      const modeConfig = currentConfigOptions.find((opt) => opt["id"] === "mode");
-      if (!modeConfig || modeConfig["currentValue"] !== effectiveMode) {
-        await this.sendRequest(
-          "session/set_config_option",
-          { sessionId, configId: "mode", value: effectiveMode },
-          this.rpcTimeoutMs,
-          input.signal,
-        );
-      }
+      const applied = await this.applySessionConfig({
+        sessionId: catalog.sessionId,
+        rawConfigOptions,
+        catalog,
+        model: input.model,
+        effort: input.effort,
+        permissionMode: effectiveMode,
+        signal: input.signal,
+      });
+      const { baseModelId, effectiveEffort } = applied;
+      lastBaseModelId = baseModelId;
+      lastEffectiveEffort = effectiveEffort;
+      input.recorder?.effortApplied(applied.confirmedEffort ?? null);
+      if (applied.confirmedEffort) input.onEffortApplied?.(applied.confirmedEffort);
 
       let assembledText = "";
+      let latestUsedTokens: number | undefined;
+      let latestContextWindow: number | undefined;
       this.sessionHandlers.set(sessionId, {
         onPermissionDenied: (toolCallId, title) => {
           input.recorder?.toolCall({
@@ -947,6 +1206,10 @@ export class AntigravityAcpClientProcess {
             const used = typeof update["used"] === "number" ? update["used"] : undefined;
             const size = typeof update["size"] === "number" && update["size"] > 0 ? update["size"] : 1_048_576;
             if (used !== undefined && Number.isFinite(used)) {
+              if (used > 0) {
+                latestUsedTokens = Math.max(0, Math.trunc(used));
+                latestContextWindow = size;
+              }
               input.recorder?.usageUpdate({ usedTokens: used, contextWindow: size });
             }
           }
@@ -991,13 +1254,29 @@ export class AntigravityAcpClientProcess {
       const resultObj = isRecord(rawPromptResult) ? rawPromptResult : {};
       const stopReason = typeof resultObj["stopReason"] === "string" ? resultObj["stopReason"] : "end_turn";
       const rawUsage = isRecord(resultObj["usage"]) ? resultObj["usage"] : undefined;
-      const usage: AntigravityTokenUsage | undefined =
-        rawUsage &&
-        typeof rawUsage["inputTokens"] === "number" &&
-        typeof rawUsage["outputTokens"] === "number"
+      const rawIn = rawUsage
+        ? (typeof rawUsage["inputTokens"] === "number"
+            ? rawUsage["inputTokens"]
+            : typeof rawUsage["promptTokens"] === "number"
+              ? rawUsage["promptTokens"]
+              : typeof rawUsage["input_tokens"] === "number"
+                ? rawUsage["input_tokens"]
+                : undefined)
+        : undefined;
+      const rawOut = rawUsage
+        ? (typeof rawUsage["outputTokens"] === "number"
+            ? rawUsage["outputTokens"]
+            : typeof rawUsage["completionTokens"] === "number"
+              ? rawUsage["completionTokens"]
+              : typeof rawUsage["output_tokens"] === "number"
+                ? rawUsage["output_tokens"]
+                : undefined)
+        : undefined;
+      let usage: AntigravityTokenUsage | undefined =
+        rawUsage && typeof rawIn === "number" && typeof rawOut === "number"
           ? {
-              inputTokens: Math.max(0, Math.trunc(rawUsage["inputTokens"])),
-              outputTokens: Math.max(0, Math.trunc(rawUsage["outputTokens"])),
+              inputTokens: Math.max(0, Math.trunc(rawIn)),
+              outputTokens: Math.max(0, Math.trunc(rawOut)),
               ...(typeof rawUsage["cachedReadTokens"] === "number"
                 ? { cachedReadTokens: Math.max(0, Math.trunc(rawUsage["cachedReadTokens"])) }
                 : {}),
@@ -1013,10 +1292,20 @@ export class AntigravityAcpClientProcess {
             }
           : undefined;
 
+      if (!usage && latestUsedTokens !== undefined && latestUsedTokens > 0) {
+        const estOut = Math.min(latestUsedTokens, Math.max(1, Math.ceil(assembledText.length / 3)));
+        const estIn = Math.max(0, latestUsedTokens - estOut);
+        usage = {
+          inputTokens: estIn,
+          outputTokens: estOut,
+          totalTokens: latestUsedTokens,
+        };
+      }
+
       if (usage) {
         input.recorder?.usageUpdate({
           usedTokens: usage.totalTokens ?? usage.inputTokens + usage.outputTokens,
-          contextWindow: 1_048_576,
+          contextWindow: latestContextWindow ?? 1_048_576,
           thoughtTokens: usage.thoughtTokens,
           inputTokens: usage.inputTokens,
           outputTokens: usage.outputTokens,
@@ -1024,26 +1313,36 @@ export class AntigravityAcpClientProcess {
         });
       }
 
-      const resolvedModelSlug = resolveAntigravityModelSlug(baseModelId, effectiveEffort, catalog.models);
+      const resolvedModelSlug = resolveAntigravityModelSlug(baseModelId, applied.confirmedEffort ?? effectiveEffort, catalog.models);
+      promptSucceeded = true;
       return {
         text: assembledText,
         resolvedModelSlug,
         baseModelId,
-        ...(effectiveEffort ? { effort: effectiveEffort } : {}),
+        ...(applied.confirmedEffort ? { effort: applied.confirmedEffort } : {}),
         stopReason,
         ...(usage ? { usage } : {}),
         ...(catalog.tier ? { tier: catalog.tier } : {}),
       };
     } finally {
-      if (sessionId) {
-        this.sessionHandlers.delete(sessionId);
-        await this.sendRequest("session/close", { sessionId }, 3_000).catch(() => undefined);
+      this.scheduleSessionCleanup(sessionId, sessionCwd);
+      if (promptSucceeded && this.options.enableWarmSession && !this.closed && this.isAlive) {
+        void this.warmStandbySession({
+          systemAppend: input.systemAppend,
+          model: lastBaseModelId,
+          effort: lastEffectiveEffort,
+          permissionMode: effectiveMode,
+        }).catch(() => undefined);
       }
-      await fs.rm(sessionCwd, { recursive: true, force: true }).catch(() => undefined);
     }
   }
 
   private async terminateProcess(): Promise<void> {
+    if (this.standby) {
+      const leftover = this.standby;
+      this.standby = undefined;
+      await fs.rm(leftover.sessionCwd, { recursive: true, force: true }).catch(() => undefined);
+    }
     const child = this.child;
     this.child = undefined;
     this.initPromise = undefined;
@@ -1097,6 +1396,13 @@ export class AntigravityAcpClientProcess {
       new AntigravityAcpError("cancelled", "acp_client_closed", "Antigravity ACP 服务已关闭。", 409),
     );
     this.sessionHandlers.clear();
+    await this.standbyPromise?.catch(() => undefined);
+    if (this.standby) {
+      const leftover = this.standby;
+      this.standby = undefined;
+      this.trackCleanup(fs.rm(leftover.sessionCwd, { recursive: true, force: true }).catch(() => undefined));
+    }
+    await Promise.allSettled([...this.pendingCleanups]);
     await this.terminateProcess();
   }
 }

@@ -223,7 +223,7 @@ export function createTaskExecutors(host: TaskKindDescriptorHost) {
         broker: host.broker,
         validate: (task) => validateStudioCommitteeTask(host, task, a.access),
         planRequired: (s, minimum, withExploration) =>
-          host.lineageBudget.planRequiredDecision(s, "studio_committee", minimum, withExploration),
+          host.lineageBudget.planCommitteeDecision(s, minimum, withExploration),
         archiveReturned: (receipt) =>
           host.atomic(async () => {
             const s = committeeStore(await host.loadAny(id));

@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { AgentTask } from "@better-me/agent-contracts";
 import { agentOrigin, captureIdentityLease, IdentityBoundaryError, ownedFetch } from "../lib/identity";
+import { isPetTaskRunOperation, recordPetTaskActivity } from "../lib/pet-task-activity";
 import { readRuntimeConnection } from "../lib/runtime-connection";
 
 export class AgentTaskClientError extends Error {
@@ -23,7 +24,11 @@ export const taskIssueText: Record<string, string> = {
   project_checkpoint_changed: "保存的断点或本轮输入已变化，请刷新后核对；未重新提交资料。",
   project_model_outcome_unknown: "上次模型调用的提交结果尚未确认。可以明确选择仅整理已取得证据，不会自动重发上一次调用。",
   tool_call_budget: "工具额度不足以执行下一步或完成来源核验。已有证据与用量保留，请在共识与进度调整根额度后恢复。",
-  model_call_budget: "这个工作区的模型调用额度已用尽。打开「共识与进度 → 任务 → 工作区共享额度」查看用量；需要更多次数时，可在那里确认调整。新建对话不会清零。",
+  model_call_budget: "这个工作区的模型调用额度已用尽。可点击下方「+ 新建对话」开启独立干净会话（草稿保留），或在「共识与进度 → 任务 → 工作区共享额度」扩容后继续。",
+  active_time_budget: "当前会话的主动运行时长已达单会话护栏。可点下方「+ 新建对话」切换干净会话，或直接一键扩容后继续；输入已保留，没有自动重发。",
+  active_time_budget_estimate: "当前会话剩余主动运行时长不足以完成下一次模型推理。可点「+ 新建对话」开启新会话，或打开「共识与进度 → 任务 → 工作区共享额度」扩容后继续；输入保留，没有自动重发。",
+  account_model_budget_exhausted: "当前 BetterMe 账号的模型调用总预算已达上限。可在「系统设置」查看并调整账号预算上限；输入保留，没有自动重发。",
+  account_tool_budget_exhausted: "当前 BetterMe 账号的工具调用总预算已达上限。可在「系统设置」查看并调整账号预算上限；输入保留，没有自动重发。",
   root_runtime_binding_changed: "当前本机 Agent Host 仍使用旧版工作区模型锁定规则。更新服务后可在保留共享额度的情况下使用其他模型。未发送模型请求。",
   root_scope_changed: "父任务与工作区根账不一致，未继续或迁移旧授权。",
   root_scope_ambiguous: "工作区存在不唯一的根账，已停止派送；历史和用量保留。",
@@ -38,7 +43,12 @@ export const taskIssueText: Record<string, string> = {
   pause_before_adjusting_budget: "请先停止整组运行，再核对根上限；没有自动中止或调额。",
   budget_below_usage: "根上限不能小于整组已经发生的用量；没有清零历史或修改额度。",
   task_revision_conflict: "任务状态已变化，请先读取现有结果；没有自动重发。",
+  committee_wording_changed: "复核资料、报告或已批准措辞发生变化。请重新核对后再采用。",
+  studio_source_changed: "引用的项目资料已变化。请重新复核后再采用。",
+  studio_source_check_timeout: "引用的项目资料未在时限内完成核对。请确认资料仍可读取后再采用。",
   runtime_binding_changed: "此任务已固定使用原模型；请选回原模型继续，或明确创建新任务。工作区累计用量和原记录保留。",
+  task_memory_invalidated: "训练复盘的授权、关联复测或来源版本已变化。请重新选择有效的记录。",
+  task_memory_field_required: "请在本次写作的简历要点中选中这条面试追问关联的原文，然后重新授权。",
   runtime_authorization_changed_new_task_required: "模型端点或账号授权已变化，本任务未继续。",
   root_runtime_authorization_changed: "此工作区原先使用的模型连接或账号授权已变化，本次没有发送。请在「共识与进度 → 任务 → 工作区共享额度」查看原模型，再到「系统设置 → 工具与授权」核对来源。重新保存 Key 不会改绑旧任务。",
   task_images_not_supported: "所选底座不支持图片；图片完整保留，未丢弃或换用其他通道。",
@@ -73,9 +83,34 @@ export const taskIssueText: Record<string, string> = {
   model_provider_504: "模型服务商网关超时（HTTP 504），请稍后重试或检查网络代理。",
   model_provider_timeout: "连接模型服务商超时。请检查本机网络与代理设置，或确认目标 API 地址可访问。",
   model_provider_network: "无法连接到模型服务商接口。请检查 API Base URL、代理设置（若使用本地 Ollama，请先确认本地服务已启动）。",
+  antigravity_auth_required: "Antigravity CLI（agy acp）尚未完成一次性 Google 浏览器登录授权（它与 BetterMe 账号登录、Antigravity 桌面端或 Gemini CLI 凭据互不共用）。输入草稿已保留，未自动重试；请点击下方「使用 Google 账号登录」完成授权后即可继续发送。",
+  antigravity_not_installed: "未检测到本机 Antigravity CLI（agy），请先安装 Antigravity 应用或 CLI，或切换其他可用模型。",
+  antigravity_runtime_unavailable: "当前本机 Agent Host 未启用 Antigravity ACP 服务，请重启本地服务或切换其他可用模型。",
+  antigravity_acp_timeout: "Antigravity ACP 响应超时（timeout），输入草稿已保留，未自动重试；请稍后再试或切换其他模型。",
+  antigravity_acp_error: "Antigravity ACP 服务未能完成当前请求，输入草稿已保留；请检查登录状态、网络代理或稍后重试。",
+  antigravity_process_exited: "Antigravity ACP 子进程意外退出，输入草稿已保留，未自动重试；请重试或切换其他模型。",
+  antigravity_spawn_failed: "无法启动本机 Antigravity ACP 进程，请检查 agy CLI 是否可正常执行，或切换其他模型。",
+  acp_method_unsupported: "当前本机 Antigravity CLI 版本不支持该 ACP 协议方法，请升级 agy CLI 后重试。",
+  acp_invalid_session: "Antigravity ACP 未能返回有效会话标识，输入草稿已保留；请重试或重新授权。",
+  acp_invalid_initialize: "Antigravity ACP 初始化响应无效，请检查 agy CLI 状态后重试。",
+  acp_stdin_closed: "Antigravity ACP 标准输入通道已关闭，输入草稿已保留；请重试。",
+  acp_frame_too_large: "Antigravity ACP 单帧数据超出安全上限，请缩短单次输入后重试。",
+  acp_client_closed: "Antigravity ACP 连接已关闭，请重试。",
+  acp_service_closed: "Antigravity 服务已关闭，请刷新或重启本地 Agent 服务后重试。",
+  invalid_free_chat_reply: "模型未能按结构化协议返回完整答复，输入草稿已保留，未自动重试；请再试一次或开启新对话。",
+  decision_repair_exhausted: "模型连续多次未按结构化回复格式返回内容，输入草稿已保留，未自动重试；请再试一次或切换其他模型。",
 };
 
 const taskIssueTextEn: Record<string, string> = {
+  committee_wording_changed: "The review input, report or approved wording has changed. Review the proposal again before applying it.",
+  studio_source_changed: "The cited project source has changed. Run a new review before applying the wording.",
+  studio_source_check_timeout: "The cited project source could not be checked in time. Confirm that the source is still available before applying the wording.",
+  tool_call_budget: "This workspace has reached its tool-read budget limit. Open Shared Memory → Tasks → Shared workspace budget to review usage and raise the limit; your draft is preserved and was not resent automatically.",
+  model_call_budget: "This session has reached its model-call limit. Start a new chat below for a fresh session with clean context (your draft is preserved), or expand the limit under Shared Memory → Tasks → Shared workspace budget.",
+  active_time_budget: "This session reached its active runtime guard. Start a new chat below for a clean session, or expand the budget in 1 click; your draft is preserved and was not resent automatically.",
+  active_time_budget_estimate: "Remaining active runtime in this session is too low for the next model call. Start a new chat or raise the limit under Shared Memory → Tasks → Shared workspace budget; your draft is preserved and was not resent automatically.",
+  account_model_budget_exhausted: "Your BetterMe account model-call budget limit has been reached. Review or raise your account budget in System Settings; your draft is preserved and was not resent automatically.",
+  account_tool_budget_exhausted: "Your BetterMe account tool-call budget limit has been reached. Review or raise your account budget in System Settings; your draft is preserved and was not resent automatically.",
   operation_failed: "The model request failed or was rejected by the provider. Common causes: the model does not support this chat endpoint, lacks access/quota, or network/proxy failed. Try switching to a recommended chat model above.",
   model_provider_400: "The provider rejected the request parameters (HTTP 400). This model may not support standard chat or structured output; try a standard chat model.",
   model_provider_401: "Authentication failed (HTTP 401). Check that your API key is valid and has no extra spaces.",
@@ -94,6 +129,22 @@ const taskIssueTextEn: Record<string, string> = {
   model_provider_504: "Provider gateway timed out (HTTP 504). Retry shortly or check your network.",
   model_provider_timeout: "Connection to the model provider timed out. Check your network, proxy settings, or API Base URL.",
   model_provider_network: "Could not reach the model provider endpoint. Check the API Base URL, proxy settings, or local Ollama server.",
+  antigravity_auth_required: "Antigravity CLI (agy acp) needs its own one-time Google browser sign-in (separate from BetterMe login, Antigravity Desktop IDE, or Gemini CLI). Your draft is preserved; click Sign in with Google below and retry.",
+  antigravity_not_installed: "Antigravity CLI (agy) was not found on this machine. Install Antigravity CLI or switch to another model.",
+  antigravity_runtime_unavailable: "Antigravity ACP service is unavailable on Agent Host. Restart the local server or switch models.",
+  antigravity_acp_timeout: "Antigravity ACP request timed out. Your draft is preserved and was not retried automatically; retry or switch models.",
+  antigravity_acp_error: "Antigravity ACP could not complete this request. Your draft is preserved; check sign-in status, proxy, or retry.",
+  antigravity_process_exited: "Antigravity ACP process exited unexpectedly. Your draft is preserved and was not retried automatically; retry or switch models.",
+  antigravity_spawn_failed: "Could not start the local Antigravity ACP process. Check your agy CLI installation or switch models.",
+  acp_method_unsupported: "Your installed Antigravity CLI does not support this ACP method. Update agy CLI and try again.",
+  acp_invalid_session: "Antigravity ACP did not return a valid session ID. Your draft is preserved; retry or re-authorize.",
+  acp_invalid_initialize: "Antigravity ACP returned an invalid initialization response. Check agy CLI and retry.",
+  acp_stdin_closed: "Antigravity ACP input stream closed unexpectedly. Your draft is preserved; please retry.",
+  acp_frame_too_large: "Antigravity ACP message exceeded the safe frame limit. Shorten the input and try again.",
+  acp_client_closed: "Antigravity ACP connection is closed. Please retry.",
+  acp_service_closed: "Antigravity service is closed. Refresh or restart the local agent host and try again.",
+  invalid_free_chat_reply: "The model did not return a valid structured reply. Your draft is preserved and was not retried; try again or start a new chat.",
+  decision_repair_exhausted: "The model repeatedly failed to match the structured reply format. Your draft is preserved; try again or switch models.",
 };
 
 export function describeTaskIssue(code: string | undefined, t?: (zh: string, en: string) => string): string | undefined {
@@ -230,6 +281,7 @@ export function createTaskTransport<T extends AgentTask>(schema: z.ZodType<T, un
       throw new AgentTaskClientError("任务回执不完整或标识不匹配，未采用。", "invalid_response", id);
     }
     if (parsed.data.ownerId !== result.ownerId) throw new IdentityBoundaryError();
+    recordPetTaskActivity(parsed.data, body !== undefined && isPetTaskRunOperation(suffix));
     return parsed.data;
   }
 
@@ -237,25 +289,35 @@ export function createTaskTransport<T extends AgentTask>(schema: z.ZodType<T, un
     initialTask: T,
     signal?: AbortSignal,
     onTask?: (task: T) => void,
-    optionsOverride?: { emitInitial?: boolean; throwOnFinalAbort?: boolean },
+    optionsOverride?: { emitInitial?: boolean; throwOnFinalAbort?: boolean; onRegisterWake?: (wake: () => void) => void },
   ): Promise<T> {
     const lease = captureIdentityLease();
     lease.assert();
     let task = initialTask;
+    recordPetTaskActivity(task, false);
     if (optionsOverride?.emitInitial) onTask?.(task);
     while (task.status === "running") {
       await new Promise<void>((resolve, reject) => {
+        let settled = false;
+        const wake = () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          signal?.removeEventListener("abort", abort);
+          resolve();
+        };
         const abort = () => {
+          if (settled) return;
+          settled = true;
           clearTimeout(timer);
           reject(signal?.reason ?? new DOMException("Observer stopped", "AbortError"));
         };
-        const timer = setTimeout(() => {
-          signal?.removeEventListener("abort", abort);
-          resolve();
-        }, options.pollMs ?? 400);
+        const timer = setTimeout(wake, options.pollMs ?? 400);
+        optionsOverride?.onRegisterWake?.(wake);
         signal?.addEventListener("abort", abort, { once: true });
         if (signal?.aborted) abort();
       });
+      optionsOverride?.onRegisterWake?.(() => {});
       lease.assert();
       task = await read(task.id, signal);
       onTask?.(task);

@@ -54,34 +54,39 @@ function profilePathLiteral(value: string): string {
 async function macosPlan(input: SandboxPlanInput, sandboxExecutable: string): Promise<SandboxPlan> {
   const runDirectory = await fs.realpath(input.runDirectory).catch(() => path.resolve(input.runDirectory));
   const commandPath = await fs.realpath(input.command).catch(() => path.resolve(input.command));
-  const readable = [...new Set([
-    runDirectory,
-    ...input.allowedReadPaths,
-    path.dirname(commandPath),
-    "/System",
-    "/Library",
-    "/usr",
-    "/bin",
-    "/sbin",
-    "/dev",
-    "/private/tmp",
-  ])];
-  const readRules = readable.map((item) => `(allow file-read* (subpath "${profilePathLiteral(item)}"))`).join("\n");
+  const offline = input.allowNetwork === false;
+  const system = offline
+    ? ["/System/Library", "/System/Cryptexes/OS/System", "/System/Volumes/Preboot/Cryptexes/OS/System",
+       "/System/Cryptexes/OS/usr/lib", "/System/Volumes/Preboot/Cryptexes/OS/usr/lib", "/usr/lib", "/usr/share", "/usr/bin", "/usr/libexec", "/bin", "/sbin"]
+    : ["/System", "/Library", "/usr", "/bin", "/sbin", "/dev", "/private/tmp", path.dirname(commandPath)];
+  const readable = [...new Set([runDirectory, ...input.allowedReadPaths, ...system])];
+  // dyld reads the root entry during startup; this literal grants no descendant access.
+  const literals = ["/", commandPath, "/dev/null", "/dev/random", "/dev/urandom"];
+  const ancestors = new Set(["/", "/var", "/tmp"]);
+  for (const entry of [...readable, ...literals]) {
+    for (let parent = path.dirname(entry); !ancestors.has(parent); parent = path.dirname(parent)) ancestors.add(parent);
+  }
   const profile = [
     "(version 1)",
     "(deny default)",
     "(allow process*)",
-    readRules,
+    "(allow sysctl-read)",
+    "(allow process-info* (target self))",
+    "(allow signal (target self))",
+    ...[...ancestors].map(item => `(allow file-read-metadata (literal "${profilePathLiteral(item)}"))`),
+    ...readable.map(item => `(allow file-read* (subpath "${profilePathLiteral(item)}"))`),
+    ...literals.map(item => `(allow file-read* (literal "${profilePathLiteral(item)}"))`),
     `(allow file-write* (subpath "${profilePathLiteral(runDirectory)}"))`,
-    "(allow file-write* (subpath \"/dev\"))",
-    "(allow file-write* (subpath \"/private/tmp\"))",
-    "(allow network-outbound)",
+    ...(offline ? ['(allow file-write* (literal "/dev/null"))'] : [
+      '(allow file-write* (subpath "/dev"))', '(allow file-write* (subpath "/private/tmp"))',
+    ]),
+    offline ? "(deny network*)" : "(allow network-outbound)",
   ].join("\n");
   const profilePath = path.join(input.runDirectory, "input", "sandbox.sb");
   await fs.writeFile(profilePath, `${profile}\n`, { mode: 0o600 });
   return {
     command: sandboxExecutable,
-    args: ["-f", profilePath, input.command, ...input.args],
+    args: ["-f", profilePath, commandPath, ...input.args],
     isolation: "os-sandbox",
     provider: "macos-sandbox-exec",
     detail: "macOS sandbox-exec: writes limited to the run directory; reads limited to declared paths and runtime system paths",
@@ -131,17 +136,19 @@ async function linuxPlan(input: SandboxPlanInput, bubblewrapExecutable: string):
 
 /**
  * Build a shell-free launch plan. `auto` deliberately falls back to process
- * isolation unless BETTER_ME_ENABLE_OS_SANDBOX=1, so an installation is never
- * silently treated as a production permission boundary.
+ * isolation unless BETTER_ME_ENABLE_OS_SANDBOX=1 or an explicit network
+ * denial requires an OS boundary.
  */
 export async function createSandboxPlan(input: SandboxPlanInput): Promise<SandboxPlan> {
   const mode = input.mode ?? "auto";
+  const requiresIsolation = input.allowNetwork === false || mode === "required";
+  if (mode === "disabled" && requiresIsolation) throw new Error("os_sandbox_required_for_network_denial");
   if (mode === "disabled") {
     return { command: input.command, args: [...input.args], isolation: "none", provider: "none", detail: "OS sandbox disabled by request" };
   }
 
   const env = input.env ?? process.env;
-  const optIn = env["BETTER_ME_ENABLE_OS_SANDBOX"] === "1" || mode === "required";
+  const optIn = env["BETTER_ME_ENABLE_OS_SANDBOX"] === "1" || requiresIsolation;
   if (!optIn) {
     return { command: input.command, args: [...input.args], isolation: "process", provider: "none", detail: "shell-free process isolation only; OS sandbox is opt-in" };
   }
@@ -155,6 +162,6 @@ export async function createSandboxPlan(input: SandboxPlanInput): Promise<Sandbo
     if (bubblewrapExecutable) return linuxPlan(input, bubblewrapExecutable);
   }
 
-  if (mode === "required") throw new Error(`os_sandbox_unavailable:${platform}`);
+  if (requiresIsolation) throw new Error(`os_sandbox_unavailable:${platform}`);
   return { command: input.command, args: [...input.args], isolation: "process", provider: "none", detail: `OS sandbox unavailable on ${platform}; using shell-free process isolation` };
 }

@@ -1,4 +1,5 @@
 import { jobServiceRuntimeDefaults } from "../../job-service/src/runtime-defaults.js";
+import { loadOptionalCareerOperatorConfig } from "../../agent-host/src/career-studio/operator-config.js";
 import { createLoopbackVerifiedJobResolver } from "../../agent-host/src/career-studio/verified-jobs.js";
 import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
@@ -34,7 +35,8 @@ const job = await startLocalJobService({ ...jobServiceRuntimeDefaults(jobDirecto
 const jobToken = (await readFile(job.tokenPath, "utf8")).trim();
 const checkpointer = createCheckpointer(resolve(data, "agent", "checkpoints.sqlite"));
 const agentEndpoint = "http://127.0.0.1:" + agentPort;
-const agent = createAgentServer({ careerVerifiedJobResolver: createLoopbackVerifiedJobResolver({ endpoint: job.url, token: jobToken }), host: "127.0.0.1", port: agentPort, allowedOrigins: origins, authToken: agentToken, checkpointer, runsDirectory: resolve(data, "agent", "runs"), runtimeDefinitions: BUILTIN_RUNTIME_DEFINITIONS.filter((def) => def.id !== "echo"), sandboxMode: "disabled",
+const careerOperator = await loadOptionalCareerOperatorConfig();
+const agent = createAgentServer({ careerOperator, careerVerifiedJobResolver: createLoopbackVerifiedJobResolver({ endpoint: job.url, token: jobToken }), host: "127.0.0.1", port: agentPort, allowedOrigins: origins, authToken: agentToken, checkpointer, runsDirectory: resolve(data, "agent", "runs"), runtimeDefinitions: BUILTIN_RUNTIME_DEFINITIONS.filter((def) => def.id !== "echo"), sandboxMode: "disabled",
   oidc: identity.oidc,
   pricingDbPath: resolve(data, "agent", "model-pricing.sqlite"),
   pricingNetworkSettingsPath: resolve(data, "network-settings.json"),

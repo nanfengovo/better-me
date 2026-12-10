@@ -1,3 +1,4 @@
+import type { TaskMemoryReference, TaskMemoryScope, WritingMemoryReceipt } from "@better-me/agent-contracts";
 import { randomUUID } from "node:crypto";
 import {
   CareerTaskCreateSchema,
@@ -23,16 +24,18 @@ import {
   type ProjectUnderstandingTaskCreate,
   type UnderstandingGrant,
 } from "@better-me/agent-contracts";
+import { containsGitEvidenceSecret } from "../evidence-harvester/git-source.js";
 import { CompositeEvidenceBroker } from "../sources/composite-broker.js";
 import { digest } from "../tasks/evidence.js";
 import type { EvidenceBroker } from "../understanding/evidence-broker.js";
 import type { TaskCloudConsentStore } from "./cloud-consent-store.js";
+import { withoutVisualArtifactCards } from "./free-chat.js";
 import { jdMatchEvidence, jdMatchItems, structureMatchJd } from "./jd-match.js";
 import { date, event, fail, interviewStore, jdStore, projectStore, type CareerTaskAccess, type Store } from "./kernel-helpers.js";
 import type { TaskLineageAndBudgetController } from "./lineage-and-budget.js";
 import type { KernelDomainMutationHost } from "./project-lifecycle-mutations.js";
 import { projectPrivate } from "./project-understanding.js";
-import { writingEvidence } from "./resume-text.js";
+import { writingEvidence, writingMemoryFields } from "./resume-text.js";
 import type { TaskToolLibraryStore } from "./store-and-summary.js";
 import type { TaskJournalStore } from "./task-journal-store.js";
 
@@ -44,6 +47,7 @@ export interface TaskFactoryHost extends KernelDomainMutationHost {
   readonly cloudConsents: TaskCloudConsentStore;
   readonly toolLibrary: TaskToolLibraryStore;
   loadCareer: (id: string) => Promise<Store>;
+  resolveWritingMemory?: (reference: TaskMemoryReference, scope: TaskMemoryScope, access: CareerTaskAccess) => Promise<WritingMemoryReceipt | undefined>;
 }
 
 export async function createResumeTailorTask(
@@ -64,6 +68,10 @@ export async function createResumeTailorTask(
       if (previous.inputHash !== inputHash) fail("idempotency_conflict");
       return host.lineageBudget.view(await host.loadCareer(id));
     }
+    if (data.workflow === "text_v1" && (data.toolPolicy.allowBuild || data.toolPolicy.installedVersionIds.length > 0)) {
+      fail("writing_text_only_no_tools", 422);
+    }
+    const investigation = data.investigation ? await bindCareerInvestigation(host, data) : undefined;
     const lineage = await host.lineageBudget.lineage(id, data.parentTaskId, input.budget, data.rootScopeKey);
     const grants: UnderstandingGrant[] = [];
     for (const versionId of data.toolPolicy.installedVersionIds) {
@@ -86,6 +94,11 @@ export async function createResumeTailorTask(
       }
     }
     await host.assertAccess(access);
+    const writingMemory = data.memoryReference && access ? await host.resolveWritingMemory?.(data.memoryReference, {
+      workspaceKey: data.workspaceKey, resumeId: data.resume.id, sourceFingerprint: data.resume.sourceFingerprint,
+    }, access) : undefined;
+    if (data.memoryReference && !writingMemory) fail("task_memory_invalidated", 409);
+    if (writingMemory && !writingMemoryFields({ writingMemory, resume: data.resume }).length) fail("task_memory_field_required", 422);
     const now = date();
     const task: CareerTask = {
       id, ownerId: host.ownerId, kind: "resume_tailor", workspaceKey: data.workspaceKey, objective: data.objective,
@@ -103,6 +116,9 @@ export async function createResumeTailorTask(
       usage: { modelCalls: 0, toolCalls: 0, activeMs: 0 }, evidence: [], events: [], facts: [],
       toolPolicy: data.toolPolicy, tools: [], toolUsage: { builds: 0, executions: 0 },
       ...(data.workflow ? { workflow: data.workflow } : {}),
+      ...(data.writingPolicy ? { writingPolicy: data.writingPolicy } : {}),
+      ...(writingMemory ? { writingMemory } : {}),
+      ...(investigation ? { investigation } : {}),
     };
     if (task.workflow) task.evidence = writingEvidence(task);
     event(task, "created", "Task and exact material scope granted. No model call yet.");
@@ -110,6 +126,29 @@ export async function createResumeTailorTask(
     await host.save(stored);
     return host.lineageBudget.view(stored);
   });
+}
+
+async function bindCareerInvestigation(
+  host: TaskFactoryHost,
+  data: ReturnType<typeof CareerTaskCreateSchema.parse>,
+): Promise<NonNullable<CareerTask["investigation"]>> {
+  const request = data.investigation!;
+  const { task: source } = await host.loadCareer(request.workflowTaskId);
+  if (source.ownerId !== host.ownerId || source.workspaceKey !== data.workspaceKey
+    || source.rootScopeKey !== data.rootScopeKey || !source.workflow
+    || !["awaiting_review", "completed"].includes(source.status) || source.draft?.hash !== request.draftHash
+    || source.resume.id !== data.resume.id || source.resume.sourceFingerprint !== data.resume.sourceFingerprint
+    || digest(source.job) !== digest(data.job)) {
+    fail("career_investigation_source_changed", 409);
+  }
+  const questions = request.unverifiedIndexes.flatMap(index => {
+    const question = source.draft?.unknowns[index];
+    return question?.trim() && question.length <= 2000 && !containsGitEvidenceSecret(question) ? [question] : [];
+  });
+  if (questions.length !== request.unverifiedIndexes.length || new Set(request.unverifiedIndexes).size !== questions.length) {
+    fail("career_investigation_questions_invalid", 422);
+  }
+  return { workflowTaskId: source.id, draftHash: request.draftHash, questions };
 }
 
 export async function createProjectUnderstandingTask(
@@ -207,18 +246,21 @@ export async function createConversationTask(
       ...(contract ? { responseContract: contract } : {}),
       ...(candidateSource ? { candidateSource } : {}),
     };
+    const conversation = data.kind === "free_chat"
+      ? { ...data.conversation, messages: data.conversation.messages.map(withoutVisualArtifactCards) }
+      : data.conversation;
     const now = date();
     const task: ConversationTask = {
       id, ownerId: host.ownerId,
       ...(data.kind === "experience_refine" ? { kind: data.kind, refinement: data.refinement } : { kind: data.kind, ...contractData }),
       workspaceKey: data.workspaceKey, objective: data.objective, status: "ready", revision: 0, createdAt: now, updatedAt: now,
-      conversation: data.conversation,
+      conversation,
       sourceFingerprint: digest(
         data.kind === "experience_refine"
           ? data.refinement
           : contract
-            ? { conversation: data.conversation, ...contractData }
-            : data.conversation,
+            ? { conversation, ...contractData }
+            : conversation,
       ),
       turn: 1, runtimeBinding: data.runtimeBinding, budget: data.budget, ...lineage,
       usage: { modelCalls: 0, toolCalls: 0, activeMs: 0 }, events: [],

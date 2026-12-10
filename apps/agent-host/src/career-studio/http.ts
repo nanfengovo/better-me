@@ -163,6 +163,7 @@ export function createCareerStudioHttp(options: {
     "/replay/get": (b, a) => { const i = z.object({ runId: id, contextId: id }).strict().parse(b); return replay.replayGet(i.runId, i.contextId, a); },
     "/feedback/identity": (b, a) => replay.feedbackIdentity(contextInput.parse(b).contextId, a),
     "/feedback/follow-ups": replay.followUps, "/feedback/follow-up/decide": replay.decideFollowUp,
+    "/memory/interview": replay.changeMemory, "/memory/writing": replay.writingMemories,
     "/feedback/save": replay.feedbackSave, "/feedback/analyze": replay.feedbackAnalyze,
     "/rules/propose": replay.rulePropose, "/rules/apply": replay.ruleApply, "/rules/revert": replay.ruleRevert, "/rules/export": replay.ruleExport,
     "/rules/runtime": (b, a) => replay.runtimeRules(contextInput.parse(b).contextId, a),

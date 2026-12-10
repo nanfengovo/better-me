@@ -1,7 +1,7 @@
 import {
   CareerTaskReceiptSchema, GrowthPracticeStepSchema, growthPracticeVerificationHash, JdMatchReviewSchema,
   JdOcrUploadSchema, unacknowledgedSemanticPatchIds, type GrowthPracticeStep, type JdOcrUpload,
-  type StudioAnalysisTask, type StudioCommitteeTask,
+  type StudioAnalysisTask, type StudioCommitteeTask, type StudioCommitteeWordingCheck,
 } from "@better-me/agent-contracts";
 import type { StudioContext } from "@better-me/agent-contracts/career-studio";
 import { validateCommitteeSnapshot } from "@better-me/core/career-intelligence";
@@ -46,7 +46,12 @@ export async function loadCommitteeCurrent(
   access: CareerTaskAccess,
   requireCompleted: boolean,
   readSources = true,
+  wordingCheck?: StudioCommitteeWordingCheck,
 ) {
+  const sourceSignal = wordingCheck ? AbortSignal.timeout(12_000) : new AbortController().signal;
+  const checkSourceDeadline = () => {
+    if (sourceSignal.aborted) fail("studio_source_check_timeout", 422);
+  };
   return host.atomic(async () => {
     await host.assertAccess(access);
     const stored = await host.loadAny(id);
@@ -77,20 +82,43 @@ export async function loadCommitteeCurrent(
       ) {
         fail("invalid_committee_checkpoint", 503);
       }
+      if (wordingCheck) {
+        const report = stored.task.result;
+        const claim = report?.claims.find(item => item.claimId === wordingCheck.claimId);
+        if (
+          wordingCheck.contextId !== context.id || wordingCheck.workspaceKey !== context.workspaceKey ||
+          wordingCheck.resumeId !== context.resumeId || wordingCheck.sourceFingerprint !== context.sourceFingerprint ||
+          wordingCheck.snapshotFingerprint !== snapshot.fingerprint || claim?.claimHash !== wordingCheck.claimHash ||
+          claim.rewriteProposal?.originalText !== wordingCheck.originalText || claim.rewriteProposal?.proposedText !== wordingCheck.proposedText
+        ) fail("committee_wording_changed");
+        checkSourceDeadline();
+        const remaining = await host.lineageBudget.effectiveAvailable(stored);
+        if (remaining.toolCalls < prepared.sources.length) {
+          fail((remaining.account?.remainingToolCalls ?? Infinity) < prepared.sources.length ? "account_tool_budget_exhausted" : "tool_call_budget");
+        }
+      }
       if (readSources) {
-        reads = await revalidateCommitteeSources(
-          prepared.sources,
-          host.broker,
-          new AbortController().signal,
-          async (detail) => {
-            await host.lineageBudget.reserve(stored, "tool");
-            event(stored.task, "tool_call", detail);
-            await host.save(stored);
-          },
-        );
+        try {
+          reads = await revalidateCommitteeSources(
+            prepared.sources,
+            host.broker,
+            sourceSignal,
+            async (detail) => {
+              checkSourceDeadline();
+              if (wordingCheck) await host.assertAccess(access);
+              await host.lineageBudget.reserve(stored, "tool");
+              event(stored.task, "tool_call", detail);
+              await host.save(stored);
+            },
+          );
+        } catch (error) {
+          checkSourceDeadline();
+          throw error;
+        }
       }
     }
     await validateStudioCommitteeTask(host, stored.task, access);
+    checkSourceDeadline();
     return {
       task: await host.lineageBudget.view(stored as Store<StudioCommitteeTask>),
       snapshot: prepared?.snapshot,

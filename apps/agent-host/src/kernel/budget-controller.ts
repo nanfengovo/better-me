@@ -25,11 +25,26 @@ export function pagedDecisionPlan(remaining:Usage,estimatedModelMs?:number){
 }
 
 /** The committee wire requires an initial fixed evidence request followed by
- * an assessment. Every real model wire also needs pre/post source checks;
- * the final role must leave its independent final source revalidation. */
-export function committeeDecisionCost(sourceVersions:number,mandatoryPages:number,finalRole=false):ClosingReservation{
+ * an assessment. Every real model wire also needs pre/post source checks. */
+export function committeeDecisionCost(sourceVersions:number,mandatoryPages:number):ClosingReservation{
   const modelCalls=mandatoryPages>0?2:1;
-  return {modelCalls,toolCalls:2*sourceVersions*modelCalls+mandatoryPages+(finalRole?sourceVersions:0)};
+  return {modelCalls,toolCalls:2*sourceVersions*modelCalls+mandatoryPages};
+}
+
+export function committeeRemainingCost(
+  sourceVersions: number,
+  roleCost: ClosingReservation,
+  futureRoles: number,
+  current: ClosingReservation,
+  readSourcesAtEntry: boolean,
+): ClosingReservation {
+  // In addition to the live role wires, the Host verifies the report before
+  // completion and the normal client readback verifies it once more.
+  const boundaryReads = sourceVersions * (readSourcesAtEntry ? 3 : 2);
+  return {
+    modelCalls: current.modelCalls + futureRoles * roleCost.modelCalls,
+    toolCalls: current.toolCalls + futureRoles * roleCost.toolCalls + boundaryReads,
+  };
 }
 
 /** Reservations are derived from the existing task journal, not a second usage counter. */

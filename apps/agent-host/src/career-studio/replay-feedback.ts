@@ -212,7 +212,7 @@ export function createReplayFeedback(options: ReplayFeedbackOptions) {
     ...createInterviewFollowUps({ store: options.store, readKit: options.readInterviewKit, scope: async (id, access) => {
       const selected = await context(id, access);
       const claims = await Promise.all(selected.claims.map(async c => ({ id: c.id, hash: await hashCommitteeText(c.text) })));
-      return { fingerprint: fingerprint(selected), workspaceKey: selected.workspaceKey, resumeId: selected.resumeId, claims, ...resumeVersion(selected) };
+      return { fingerprint: fingerprint(selected), workspaceKey: selected.workspaceKey, resumeId: selected.resumeId, sourceFingerprint: selected.sourceFingerprint, claims, ...resumeVersion(selected) };
     } }),
     replayStore,
     async replayCreate(body: unknown, access: StudioAccess) {

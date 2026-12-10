@@ -2,12 +2,12 @@ import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent } 
 import { z } from "zod";
 import { ChevronRight, Cpu, FileCheck2, ShieldCheck, GitBranch, ScanLine, Swords, Orbit, Telescope, Boxes, Share2, History, Loader2 } from "lucide-react";
 import type { ProjectedResume } from "@better-me/core";
-import type { ResumeEditContext, ResumeProposalTarget } from "@better-me/agent-contracts";
+import type { ResumeEditContext } from "@better-me/agent-contracts";
 import { StudioOperationSchema, type StudioContext, type StudioLocalRuntime, type StudioOperation, type StudioClaimSchema } from "@better-me/agent-contracts/career-studio";
 import { captureIdentityLease } from "../lib/identity";
 import { readOpportunityLibrary, type Opportunity } from "../lib/opportunities";
 import { createCareerStudioClient, careerStudioError, type StudioRequest } from "../services/career-studio-client";
-import { CareerAnalysisPanel } from "./CareerAnalysisPanel";
+import { CareerAnalysisPanel, type CommitteeAttempt } from "./CareerAnalysisPanel";
 import { CareerEvidenceInbox } from "./CareerEvidenceInbox";
 import { CareerJobObservationEditor, emptyCareerJobObservation, parseCareerJobObservation, type CareerJobObservationDraft } from "./CareerJobObservationEditor";
 import { CareerArchitectureLab } from "./CareerArchitectureLab";
@@ -18,6 +18,7 @@ import { createCareerArchitectureAdapters } from "../services/career-architectur
 import { createCareerLayoutModelAdapter } from "../services/career-layout-model";
 import type { ArchitectureBinding, ArchitectureEvidence } from "../lib/architecture-lab";
 import type { CareerLayoutAdoptionContext, CareerLayoutAdoptionReceipt } from "../lib/career-studio-layout";
+import type { CommitteeWordingApproval } from "../lib/studio-committee-adoption";
 import { sameLayoutScope, type LayoutCandidate, type LayoutScope } from "../lib/layout-compiler";
 import "./CareerStudioWorkspace.css";
 import { useUiPreferences } from "../lib/ui-preferences";
@@ -26,11 +27,11 @@ type Tab = "committee" | "simulation" | "layout" | "architecture" | "harvest" | 
 type Claim = z.infer<typeof StudioClaimSchema>;
 export interface CareerStudioWorkspaceProps {
   active: boolean; workspaceKey: string; resumeId: string; sourceFingerprint: string; resume: ProjectedResume; resumeEditContext?: ResumeEditContext;
-  onApplyWording?(proposal: { targetRef: ResumeProposalTarget; originalText: string; proposedText: string }): Promise<{ ok: boolean; message?: string }>;
+  onApplyWording?(proposal: CommitteeWordingApproval): Promise<{ ok: boolean; message?: string }>;
   onAdoptLayout?(candidate: LayoutCandidate, context: CareerLayoutAdoptionContext): Promise<CareerLayoutAdoptionReceipt>;
   onAdoptEvidence?(entryId: string, expectedReviewHash: string): Promise<{ versionId: string; statementId: string }>;
 }
-const tabs = [{ id: "committee", label: "抗压测试", detail: "01", icon: Swords }, { id: "simulation", label: "技能推演", detail: "02", icon: GitBranch }, { id: "layout", label: "排版闭环", detail: "03", icon: ScanLine },
+const tabs = [{ id: "committee", label: "多角色复核", detail: "01", icon: Swords }, { id: "simulation", label: "技能推演", detail: "02", icon: GitBranch }, { id: "layout", label: "排版闭环", detail: "03", icon: ScanLine },
   { id: "spatial", label: "证据星图", detail: "04", icon: Orbit }, { id: "architecture", label: "面试白板", detail: "05", icon: Boxes }, { id: "harvest", label: "高光收件箱", detail: "06", icon: Telescope },
   { id: "forensics", label: "岗位取证", detail: "07", icon: ShieldCheck }, { id: "trust", label: "公开与隐私", detail: "08–10", icon: Share2 }, { id: "replay", label: "面试复盘与回放", detail: "11–12", icon: History }] as const;
 const client = createCareerStudioClient();
@@ -80,6 +81,7 @@ export function CareerStudioWorkspace(props: CareerStudioWorkspaceProps) {
   const [context, setContext] = useState<StudioContext>(), [claims, setClaims] = useState<Claim[]>([]), [selected, setSelected] = useState<string[]>([]), [library, setLibrary] = useState<Opportunity[]>([]), [jobIds, setJobIds] = useState<string[]>([]), [jobSkills, setJobSkills] = useState<Record<string, string>>({});
   const [jobObservations, setJobObservations] = useState<Record<string, CareerJobObservationDraft>>({});
   const [consent, setConsent] = useState(false), [busy, setBusy] = useState(false), [error, setError] = useState(""), [notice, setNotice] = useState(""), [operations, setOperations] = useState<Record<string, StudioOperation>>({});
+  const [committeeAttempt, setCommitteeAttempt] = useState<CommitteeAttempt>();
   const lifetime = useRef<AbortController>(new AbortController()), contextRef = useRef(context), latest = useRef(props), sessionGeneration = useRef(1);
   const adopting = useRef<{ contextId: string } | undefined>(undefined), pendingInvalidation = useRef<string | undefined>(undefined);
   const lease = useRef(captureIdentityLease()); latest.current = props; contextRef.current = context;
@@ -101,7 +103,7 @@ export function CareerStudioWorkspace(props: CareerStudioWorkspaceProps) {
   useEffect(() => { setConsent(false); }, [selected, jobIds, claims, jobSkills, jobObservations, runtime]);
   const invalidate = useCallback(() => {
     adopting.current = undefined; pendingInvalidation.current = undefined;
-    const previous = contextRef.current; lifetime.current.abort(); lifetime.current = new AbortController(); setContext(undefined); setOperations({}); setConsent(false);
+    const previous = contextRef.current; contextRef.current = undefined; lifetime.current.abort(); lifetime.current = new AbortController(); setContext(undefined); setOperations({}); setCommitteeAttempt(undefined); setConsent(false);
     if (previous) void client.request("/context/revoke", { contextId: previous.id }).catch(() => {});
   }, []);
   useEffect(() => {
@@ -128,9 +130,12 @@ export function CareerStudioWorkspace(props: CareerStudioWorkspaceProps) {
     return result;
   }, []);
   const onOperation = useCallback((operation: StudioOperation) => { if (operation.contextId === contextRef.current?.id) setOperations(previous => ({ ...previous, [operation.kind]: operation })); }, []);
+  const onCommitteeAttempt = useCallback((contextId: string, attempt: CommitteeAttempt | undefined) => {
+    if (contextRef.current?.id === contextId && !lifetime.current.signal.aborted && !lease.current.signal.aborted) setCommitteeAttempt(attempt);
+  }, []);
   useEffect(() => {
     if (!context || !props.active) return;
-    const running = Object.values(operations).filter(o => o.status === "running"); if (!running.length) return;
+    const running = Object.values(operations).filter(o => o.status === "running" && o.taskStatus !== "ready"); if (!running.length) return;
     const controller = new AbortController(); let timer: ReturnType<typeof setTimeout>;
     const poll = async () => {
       try { for (const operation of running) { const result = StudioOperationSchema.parse(await scopedRequest("/operation/read", { contextId: context.id, operationId: operation.id }, controller.signal)); if (!controller.signal.aborted) onOperation(result); } }
@@ -262,8 +267,8 @@ export function CareerStudioWorkspace(props: CareerStudioWorkspaceProps) {
         {missingSetup.length > 0 && <div id="career-setup-missing" className="workspace-notice" role="status"><ul>{missingSetup.map(item => <li key={item}>{item}</li>)}</ul></div>}
         <label className="cs-check"><input type="checkbox" checked={consent} onChange={e => setConsent(e.target.checked)} />{t("同意创建当前账号30分钟的冻结内容快照，供下面明确发起的分析使用；不授权自动投递、发布或事实写入", "Create a 30-minute frozen snapshot for explicitly requested analysis. This does not authorize applications, publishing or fact changes.")}</label><button type="button" className="cs-primary" aria-describedby={missingSetup.length ? "career-setup-missing" : undefined} disabled={missingSetup.length > 0} onClick={() => void run(createContext)}>{busy ? <Loader2 size={16} className="animate-spin" /> : <ShieldCheck size={16} />}{t("建立本次演练范围", "Create this practice scope")}</button>
       </div>
-    </section> : <><div className="cs-snapshot-bar"><div><strong>{t("只读快照已锁定", "Read-only snapshot locked")}</strong><span>{t(`${context.claims.length}句 · ${context.jobs.length}岗`, `${context.claims.length} entries · ${context.jobs.length} jobs`)} · {runtime?.model} · {context.sourceFingerprint.slice(0, 12)} · {t(`${new Date(context.expiresAt).toLocaleTimeString()}到期`, `Expires ${new Date(context.expiresAt).toLocaleTimeString()}`)}</span></div><button type="button" onClick={invalidate}>{t("撤销本次范围并重新选择", "Revoke scope and choose again")}</button></div><nav className="cs-tabs" aria-label={t("职业实验能力", "Career practice tools")}>{tabs.map(({ id, label, icon: Icon }) => <button type="button" key={id} aria-current={tab === id ? "page" : undefined} onClick={() => setTab(id)}><Icon size={17} /><span>{t(label, { committee: "Stress test", simulation: "Skill practice", layout: "Layout", spatial: "Evidence map", architecture: "Whiteboard", harvest: "Evidence inbox", forensics: "Job research", trust: "Privacy", replay: "Interview review & replay" }[id])}</span></button>)}</nav><main className="cs-content" key={context.id}>
-      {runtime && ["committee", "simulation", "forensics", "spatial"].includes(tab) && <CareerAnalysisPanel key={tab} kind={tab as "committee" | "simulation" | "forensics" | "spatial"} context={context} runtime={runtime} request={scopedRequest} operation={operations[tab === "spatial" ? "badge" : tab]} onOperation={onOperation} claimTargets={targets} onApplyWording={props.onApplyWording}
+    </section> : <><div className="cs-snapshot-bar"><div><strong>{t("只读快照已锁定", "Read-only snapshot locked")}</strong><span>{t(`${context.claims.length}句 · ${context.jobs.length}岗`, `${context.claims.length} entries · ${context.jobs.length} jobs`)} · {runtime?.model} · {context.sourceFingerprint.slice(0, 12)} · {t(`${new Date(context.expiresAt).toLocaleTimeString()}到期`, `Expires ${new Date(context.expiresAt).toLocaleTimeString()}`)}</span></div><button type="button" onClick={invalidate}>{t("撤销本次范围并重新选择", "Revoke scope and choose again")}</button></div><nav className="cs-tabs" aria-label={t("职业实验能力", "Career practice tools")}>{tabs.map(({ id, label, icon: Icon }) => <button type="button" key={id} aria-current={tab === id ? "page" : undefined} onClick={() => setTab(id)}><Icon size={17} /><span>{t(label, { committee: "Multi-role review", simulation: "Skill practice", layout: "Layout", spatial: "Evidence map", architecture: "Whiteboard", harvest: "Evidence inbox", forensics: "Job research", trust: "Privacy", replay: "Interview review & replay" }[id])}</span></button>)}</nav><main className="cs-content" key={context.id}>
+      {runtime && ["committee", "simulation", "forensics", "spatial"].includes(tab) && <CareerAnalysisPanel key={tab} kind={tab as "committee" | "simulation" | "forensics" | "spatial"} context={context} runtime={runtime} request={scopedRequest} operation={operations[tab === "spatial" ? "badge" : tab]} onOperation={onOperation} claimTargets={targets} onApplyWording={props.onApplyWording} committeeAttempt={committeeAttempt} onCommitteeAttempt={onCommitteeAttempt}
         spatialBinding={{ ownerId: context.ownerId, sessionGeneration: sessionGeneration.current, contextId: context.id, revision: context.sourceFingerprint }} getSpatialBinding={() => { const current = getScope(), ctx = contextRef.current; if (!ctx) throw new Error("星图授权已失效。"); return { ownerId: current.ownerId, sessionGeneration: current.sessionGeneration, contextId: ctx.id, revision: current.revision }; }} />}
       {tab === "harvest" && runtime && <CareerEvidenceInbox runtime={runtime} request={scopedRequest} onAdoptEvidence={props.onAdoptEvidence ? adoptEvidence : undefined} />}
       {tab === "layout" && scope && layoutSource.current && <CareerLayoutPanel resume={layoutSource.current.resume} scope={scope} getCurrentScope={getScope} model={layoutModel} onAdopt={props.onAdoptLayout ? adoptLayout : undefined} exportFinalArtifact={finalExporter} finalOperationTimeoutMs={120_000} />}

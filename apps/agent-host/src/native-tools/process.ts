@@ -7,6 +7,7 @@ import dns from "node:dns/promises";
 import { randomBytes } from "node:crypto";
 import { spawn, execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { connectViaUpstreamHttpProxy, resolveNativeUpstreamProxy } from "./upstream-proxy.js";
 
 export class NativeToolError extends Error {
   constructor(readonly code: string, readonly status = 422) { super(code); }
@@ -121,7 +122,7 @@ export function nativeSandboxProfile(directory: string, readable: string[], prox
     // to user data. Only immutable system runtime/framework locations belong here.
     ...roots
       .map(value => `(allow file-read* (subpath ${quote(value)}))`),
-    ...["/", "/dev/null", "/dev/urandom", "/dev/random", "/private/etc/localtime", "/private/etc/hosts", "/private/etc/resolv.conf", "/private/etc/ssl/cert.pem"]
+    ...["/", "/dev/null", "/dev/urandom", "/dev/random", "/private/etc/localtime", "/private/etc/hosts", "/private/etc/resolv.conf", "/private/etc/ssl/cert.pem", "/private/var/select/sh"]
       .map(value => `(allow file-read* (literal ${quote(value)}))`),
     `(allow file-write* (subpath ${quote(directory)}))`, "(allow file-write* (literal \"/dev/null\"))",
     "(allow mach-lookup (global-name \"com.apple.trustd.agent\") (global-name \"com.apple.trustd\") (global-name \"com.apple.system.logger\"))",
@@ -162,31 +163,60 @@ export function isPublicProviderAddress(address: string): boolean {
  * CONNECT destinations are exact HTTPS provider hosts; no arbitrary proxying,
  * redirects to LAN, DNS rebinding, cookies or credentials from another run. */
 type ProviderConnector = (host: string) => Promise<net.Socket>;
-async function providerProxy(hosts: string[], connector?: ProviderConnector) {
+type UpstreamProxyResolver = () => Promise<URL | undefined>;
+async function providerProxy(
+  hosts: string[],
+  connector?: ProviderConnector,
+  resolveUpstreamProxy?: UpstreamProxyResolver,
+  idleTimeoutMs = 120_000,
+) {
   const token = randomBytes(32).toString("hex");
   const authorization = `Basic ${Buffer.from(`betterme:${token}`).toString("base64")}`;
   const allowed = new Set(hosts.map(host => host.toLowerCase()));
   const sockets = new Set<net.Socket>();
   let closed = false;
+  let blockedByNonPublicAddress = false;
   const server = http.createServer((_req, res) => { res.writeHead(403); res.end(); });
   server.on("connect", (req, client, head) => {
     const denied = () => { client.end("HTTP/1.1 403 Forbidden\r\n\r\n"); };
     const match = req.url?.match(/^([a-z0-9.-]+):443$/i);
     if (req.headers["proxy-authorization"] !== authorization || !match || !allowed.has(match[1]!.toLowerCase())) { denied(); return; }
     void (async () => {
-      let upstream: net.Socket;
-      if (connector) upstream = await connector(match[1]!);
-      else {
-        const addresses = await dns.lookup(match[1]!, { all: true });
-        if (!addresses.length || addresses.some(item => !isPublicProviderAddress(item.address)) || closed || client.destroyed) { denied(); return; }
-        upstream = net.connect({ host: addresses[0]!.address, port: 443 });
+      let upstream: net.Socket | undefined;
+      let upstreamHead: Buffer | undefined;
+      if (connector) {
+        upstream = await connector(match[1]!);
+      } else {
+        const upstreamProxy = await resolveUpstreamProxy?.().catch(() => undefined);
+        if (upstreamProxy) {
+          const tunneled = await connectViaUpstreamHttpProxy(upstreamProxy, match[1]!, 443).catch(() => undefined);
+          if (tunneled) {
+            upstream = tunneled.socket;
+            upstreamHead = tunneled.head;
+          }
+        }
+        if (!upstream) {
+          const addresses = await dns.lookup(match[1]!, { all: true });
+          const hasNonPublicAddress = addresses.some(item => !isPublicProviderAddress(item.address));
+          if (!addresses.length || hasNonPublicAddress || closed || client.destroyed) {
+            if (hasNonPublicAddress) blockedByNonPublicAddress = true;
+            denied();
+            return;
+          }
+          upstream = net.connect({ host: addresses[0]!.address, port: 443 });
+        }
       }
       if (closed || client.destroyed) { upstream.destroy(); return; }
-      sockets.add(upstream); upstream.on("close", () => sockets.delete(upstream));
+      sockets.add(upstream);
+      upstream.on("close", hadError => {
+        sockets.delete(upstream);
+        if (hadError || !client.writableEnded) client.destroy();
+      });
       upstream.on("error", () => client.destroy()); client.on("error", () => upstream.destroy());
-      upstream.setTimeout(120_000, () => upstream.destroy());
+      upstream.setTimeout(idleTimeoutMs, () => upstream.destroy());
       const connected = () => {
         client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+        if (upstreamHead?.length) client.write(upstreamHead);
         if (head.length) upstream.write(head);
         client.pipe(upstream); upstream.pipe(client);
       };
@@ -199,6 +229,7 @@ async function providerProxy(hosts: string[], connector?: ProviderConnector) {
   const address = server.address();
   if (!address || typeof address === "string") throw new NativeToolError("sandbox_unavailable");
   return { port: address.port, url: `http://betterme:${token}@127.0.0.1:${address.port}`,
+    wasBlockedByNonPublicAddress() { return blockedByNonPublicAddress; },
     async close() { closed = true; for (const socket of sockets) socket.destroy(); await new Promise<void>(resolve => server.close(() => resolve())); } };
 }
 
@@ -249,8 +280,12 @@ function execute(input: NativeProcessInput, command: string, args: string[], env
 export class IsolatedNativeProcess implements NativeProcessRunner {
   /** Trusted in-process acceptance seam only. Still enforces the same OS sandbox,
    * per-run proxy authentication and exact provider-host allowlist. Never exposed
-   * from HTTP or installation settings; production always performs public DNS validation. */
-  constructor(private readonly acceptance?: { connectProvider?: ProviderConnector }) {}
+   * from HTTP or installation settings; direct connections always validate public DNS. */
+  constructor(private readonly acceptance?: {
+    connectProvider?: ProviderConnector;
+    networkSettingsPath?: string;
+    resolveUpstreamProxy?: UpstreamProxyResolver;
+  }) {}
   private checked?: Promise<boolean>;
   isolation(): Promise<boolean> {
     return this.checked ??= this.check();
@@ -281,12 +316,24 @@ export class IsolatedNativeProcess implements NativeProcessRunner {
     for (const name of ["tmp", "config", "cache", "data", "state", "codex", "claude", ".gemini"]) {
       await fs.mkdir(path.join(directory, name), { recursive: true, mode: 0o700 });
     }
-    const proxy = await providerProxy(input.hosts, this.acceptance?.connectProvider);
+    const resolveProxy = this.acceptance?.resolveUpstreamProxy
+      ?? (this.acceptance?.connectProvider ? undefined : () => resolveNativeUpstreamProxy(this.acceptance?.networkSettingsPath));
+    const proxy = await providerProxy(
+      input.hosts,
+      this.acceptance?.connectProvider,
+      resolveProxy,
+      Math.max(120_000, input.timeoutMs ?? 120_000),
+    );
     try {
       const environment = { ...nativeEnvironment(directory), ...input.environment,
         HTTP_PROXY: proxy.url, HTTPS_PROXY: proxy.url, ALL_PROXY: proxy.url, NO_PROXY: "" };
       return await execute({ ...input, directory }, "/usr/bin/sandbox-exec",
         ["-p", nativeSandboxProfile(directory, plan.readable, proxy.port, input.loopbackLoginListener, input.codexManagedPreferences), plan.command, ...plan.prefix, ...input.args], environment);
+    } catch (error) {
+      if (error instanceof NativeToolError && error.code === "process_failed" && proxy.wasBlockedByNonPublicAddress()) {
+        throw new NativeToolError("network_proxy_blocked");
+      }
+      throw error;
     } finally { await proxy.close(); }
   }
 }

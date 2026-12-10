@@ -151,3 +151,19 @@ test("a superseded model catalog failure cannot publish an issue against a repla
   assert.equal((await account.state()).profiles[0]!.issue, undefined);
   assert.equal((await account.models(id))[0]?.slug, "fixture-gpt");
 });
+
+test("ChatGPT Direct forwards explicit reasoningEffort through Responses API and runtimeBinding", async t => {
+  const f = await fixture(t);
+  const effortRuntime = { kind: "chatgpt" as const, profileId: f.profileId, model: "fixture-gpt", effort: "high" as const };
+  const effortBinding = careerRuntimeBinding(effortRuntime);
+  assert.equal(effortBinding.effort, "high");
+  assert.match(effortBinding.id, /:high$/);
+
+  const resolved = await f.resolve(effortRuntime, lease, { id: "synthetic-effort-task", runtimeBinding: effortBinding }, async () => {});
+  const output = await resolved.reasoner("Evaluate system architecture", new AbortController().signal, "free_chat");
+  assert.equal(modelOutputText(output), f.provider.settings.responseText);
+
+  const wire = JSON.parse(String(f.provider.calls.filter(call => call.url.endsWith("/responses")).at(-1)!.init?.body));
+  assert.equal(wire.model, "fixture-gpt");
+  assert.deepEqual(wire.reasoning, { effort: "high" });
+});

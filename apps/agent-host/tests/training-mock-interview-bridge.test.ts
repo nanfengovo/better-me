@@ -204,3 +204,31 @@ test("English behavioral interview gaps carry their mode through plan, build and
     await fs.rm(dir, { recursive: true, force: true });
   }
 });
+
+test("a linked interview practice reads the approved original and checks access again before reuse", async t => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "bm-interview-memory-"));
+  const store = new LearningStore("interview-memory-owner", directory);
+  t.after(async () => { await store.close(); await fs.rm(directory, { recursive: true, force: true }); });
+  const access = { session: "session", valid: async () => true };
+  const author = createScriptedAuthor(), diagnose = author.diagnose.bind(author);
+  const quote = "面试官追问合成项目中如何防止重复扣款。", goal = "核对本人职责";
+  const reference = { id: "e".repeat(64), revision: 1 };
+  let granted = true, seen = "";
+  author.diagnose = (...args) => { seen = args[3]; return diagnose(...args); };
+  const training = new TrainingKits(store, author, undefined, undefined, undefined, async ref => {
+    if (!granted || ref.id !== reference.id || ref.revision !== reference.revision) throw Error("task_memory_invalidated");
+    return { goal, quote };
+  });
+  const input = { goal, interviewRef: reference.id, memoryReference: reference,
+    consent: true as const, engine: { type: "local" as const, model: "synthetic" } };
+  await assert.rejects(training.plan({ ...input, requestId: randomUUID(), evidence: "client replacement" }, access), /training_interview_source_changed/);
+  assert.equal(seen, "");
+  const plan = await training.plan({ ...input, requestId: randomUUID() }, access);
+  assert.equal(seen, quote);
+  const built = await training.build({ planId: plan.id, requestId: randomUUID(), consent: true }, access);
+  assert.deepEqual(built.memoryReference, reference);
+  const kept = (await training.command(built.id, { action: "keep", revision: built.revision }, access)).kit!;
+  granted = false;
+  await assert.rejects(training.get(kept.id, access), /task_memory_invalidated/);
+  await assert.rejects(training.command(kept.id, { action: "keep", revision: kept.revision }, access), /task_memory_invalidated/);
+});

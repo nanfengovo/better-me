@@ -38,6 +38,28 @@ describe("run sandbox plans", () => {
     );
   });
 
+  it("enforces an explicit deny-network contract even in auto mode", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "better-me-seatbelt-"));
+    const provider = path.join(root, "sandbox-exec");
+    try {
+      await fs.mkdir(path.join(root, "input"));
+      await fs.writeFile(provider, "#!/bin/sh\n", { mode: 0o700 });
+      const input = {
+        command: process.execPath, args: [], cwd: root, runDirectory: root, allowedReadPaths: [],
+        platform: "darwin" as const, mode: "auto" as const, allowNetwork: false, env: { PATH: root },
+      };
+      const plan = await createSandboxPlan(input);
+      assert.equal(plan.provider, "macos-sandbox-exec");
+      const profile = await fs.readFile(plan.profilePath!, "utf8");
+      assert.match(profile!, /\(deny network\*\)/);
+      assert.doesNotMatch(profile!, /\(allow network\*\)/);
+      await assert.rejects(createSandboxPlan({ ...input, platform: "freebsd" }), /os_sandbox_unavailable/);
+      await assert.rejects(createSandboxPlan({ ...input, mode: "disabled" }), /os_sandbox_required_for_network_denial/);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
   it("builds a Linux read-only-root plan from a discovered bwrap binary", async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), "better-me-bwrap-"));
     const bwrap = path.join(root, "bwrap");

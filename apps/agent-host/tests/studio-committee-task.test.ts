@@ -78,7 +78,7 @@ test("a committee does not start the mandatory initial page decision if no asses
   assert.equal(task.status,"completed",task.error);assert.equal(calls,14);assert.equal(task.usage.modelCalls,14);assert.equal(task.usage.toolCalls,7);
 });
 
-test("committee inherits the prior chat root's ceiling, cannot spend a fresh allowance and stops before the next role call", async t => {
+test("committee inherits the prior chat root ceiling and preflights the whole run without spending a fresh allowance", async t => {
   const f = await fixture(t), data = input();
   const parent = await f.kernel.createTask({ kind: "free_chat", workspaceKey: "prior-chat", rootScopeKey: context.workspaceKey, objective: "已有会话",
     conversation: { messages: [{ id: "user-first", role: "user", content: "不共享给委员会的私有旧聊天" }] }, runtimeBinding: data.runtimeBinding, budget: { maxModelCalls: 4, maxToolCalls: 50, maxActiveMs: fixtureActiveBudgetMs }, consent: true, idempotencyKey: "synthetic-prior-chat" }, access);
@@ -86,13 +86,22 @@ test("committee inherits the prior chat root's ceiling, cannot spend a fresh all
   for (let i = 0; i < 300 && (await f.kernel.readTask(parent.id)).status === "running"; i++) await delay(5);
   delete data.budget; let task = await f.kernel.createTask(data, access), calls = 0;
   assert.equal(task.rootTaskId, parent.id); assert.equal(task.budget.maxModelCalls, 4);
-  await f.kernel.run(task.id, "start", command(task), execution(async (...args) => { calls++; assert.ok(!args[0].includes("不共享给委员会的私有旧聊天")); return scripted(...args); }), access);
-  task = await settled(f.kernel, task.id); assert.equal(task.status, "budget_exhausted"); assert.equal(task.error, "model_call_budget"); assert.equal(calls, 2); assert.equal(task.rootLedger?.usage.modelCalls, 3);
+  const run = execution(async (...args) => { calls++; assert.ok(!args[0].includes("不共享给委员会的私有旧聊天")); return scripted(...args); });
+  await f.kernel.run(task.id, "start", command(task), run, access);
+  task = await settled(f.kernel, task.id); assert.equal(task.status, "budget_exhausted"); assert.equal(task.error, "model_call_budget"); assert.equal(calls, 0); assert.equal(task.rootLedger?.usage.modelCalls, 1);
+  assert.equal(task.budgetRequirement?.required.modelCalls, 14); assert.equal(task.budgetRequirement?.remaining.modelCalls, 3);
   assert.notEqual(task.result?.status, "completed");
-  // One slot remains, but another mandatory page/assessment pair does not fit.
+  // A separate committee task shares the same root and gets the same shortfall.
   const another=await f.kernel.createTask({...input("another-committee"),budget:undefined},access);
-  await f.kernel.run(another.id,"start",command(another),execution(async(...args)=>{calls++;return scripted(...args);}),access);
-  const stopped=await settled(f.kernel,another.id);assert.equal(stopped.status,"budget_exhausted");assert.equal(stopped.usage.modelCalls,0);assert.equal(calls,2);assert.equal(stopped.rootLedger?.usage.modelCalls,3);
+  await f.kernel.run(another.id,"start",command(another),run,access);
+  const stopped=await settled(f.kernel,another.id);assert.equal(stopped.status,"budget_exhausted");assert.equal(stopped.usage.modelCalls,0);assert.equal(calls,0);assert.equal(stopped.rootLedger?.usage.modelCalls,1);
+
+  const root = await f.kernel.readTask(parent.id);
+  await f.kernel.budget(root.id, root.revision, { ...root.budget, maxModelCalls: 15 }, access);
+  task = StudioCommitteeTaskSchema.parse(await f.kernel.readTask(task.id));
+  await f.kernel.run(task.id, "resume", command(task), run, access);
+  task = await settled(f.kernel, task.id);
+  assert.equal(task.status, "completed", task.error); assert.equal(calls, 14); assert.equal(task.rootLedger?.usage.modelCalls, 15);
 });
 
 test("explicit resume replays complete wire and paid pages, charging the incomplete model call again", async t => {
@@ -109,7 +118,7 @@ test("explicit resume replays complete wire and paid pages, charging the incompl
 });
 
 test("resuming a cached committee page request still charges pages deferred before admission", async t => {
-  const f = await fixture(t), data = input("committee-replay-unpaid-pages"); data.budget!.maxToolCalls = 1;
+  const f = await fixture(t), data = input("committee-replay-unpaid-pages"); data.budget!.maxToolCalls = 7;
   let task = await f.kernel.createTask(data, access), calls = 0;
   const run = execution(async (...args) => {
     if (++calls === 1) return JSON.stringify({ kind: "request_evidence", requests: [
@@ -120,6 +129,7 @@ test("resuming a cached committee page request still charges pages deferred befo
   await f.kernel.run(task.id, "start", command(task), run, access); task = await settled(f.kernel, task.id);
   assert.equal(task.status, "budget_exhausted"); assert.equal(task.error, "tool_call_budget");
   assert.equal(calls, 1); assert.equal(task.usage.toolCalls, 0);
+  assert.equal(task.budgetRequirement?.required.toolCalls, 8); assert.equal(task.budgetRequirement?.remaining.toolCalls, 7);
 
   task = StudioCommitteeTaskSchema.parse(await f.kernel.budget(task.id, task.revision, { ...task.budget, maxToolCalls: 8 }, access));
   await f.kernel.run(task.id, "resume", command(task), run, access); task = await settled(f.kernel, task.id);
@@ -127,9 +137,12 @@ test("resuming a cached committee page request still charges pages deferred befo
 });
 
 test("denied frozen reads still spend the root tool budget and cannot expand evidence scope", async t => {
-  const f = await fixture(t), data = input(); data.budget!.maxToolCalls = 1; let task = await f.kernel.createTask(data, access), calls = 0;
+  const f = await fixture(t), data = input(); data.budget!.maxToolCalls = 7; let task = await f.kernel.createTask(data, access), calls = 0;
   await f.kernel.run(task.id, "start", command(task), execution(async () => { calls++; return JSON.stringify({ kind: "request_evidence", requests: [{ evidenceId: "ungranted", startLine: 1, endLine: 1 }] }); }), access);
   task = await settled(f.kernel, task.id); assert.equal(task.status, "budget_exhausted"); assert.equal(task.error, "tool_call_budget"); assert.equal(task.usage.toolCalls, 1); assert.equal(calls, 2); assert.notEqual(task.result?.status, "completed");
+  assert.equal(task.budgetRequirement?.required.toolCalls, 7); assert.equal(task.budgetRequirement?.remaining.toolCalls, 6);
+  const stored = await readPrivateJson(path.join(f.directory, `${task.id}.json`)) as { committeeState: { snapshot: { authorization: { evidenceIds: string[] } } } };
+  assert.deepEqual(stored.committeeState.snapshot.authorization.evidenceIds, ["statement-1"]);
 });
 
 test("after the initial eight reads the kernel grammar still permits exact additional authorized evidence, charged to the same root", async t => {
@@ -150,9 +163,9 @@ test("after the initial eight reads the kernel grammar still permits exact addit
 
 test("malformed output stays complete and its repair cannot escape the exhausted original root", async t => {
   const f = await fixture(t), data = input();
-  // Archive the full malformed output and persist the resumed roles even on
-  // slow disks. This fixture exhausts the original model-call budget.
-  const budget = { maxModelCalls: 2, maxToolCalls: 50, maxActiveMs: fixtureActiveBudgetMs };
+  // The normal run fits exactly. Two malformed responses leave too few
+  // calls to repair the current role and complete all remaining roles.
+  const budget = { maxModelCalls: 14, maxToolCalls: 50, maxActiveMs: fixtureActiveBudgetMs };
   data.budget = budget;
   let task = await f.kernel.createTask(data, access), calls = 0; const malformed = "  非JSON完整回复😀\r\n" + "保留".repeat(20000) + "TAIL  ";
   const run = execution(async (...args) => { calls++; return calls <= 2 ? malformed : scripted(...args); });
@@ -204,7 +217,7 @@ test("source grant/read/revalidation are real charged broker operations and a ch
   task = await settled(f.kernel, task.id); assert.equal(task.error, "studio_source_changed"); assert.equal(calls, 1); assert.equal(task.usage.modelCalls, 1); assert.ok(task.usage.toolCalls >= 5); assert.notEqual(task.result?.status, "completed");
 });
 
-test("committee setup does not read source files unless its first role and mandatory revalidation fit",async t=>{
+test("committee setup does not read source files unless all roles and mandatory revalidation fit",async t=>{
   const project=await realpath(await mkdtemp(path.join(os.tmpdir(),"betterme-committee-minimum-source-")));t.after(()=>rm(project,{recursive:true,force:true}));
   const {writeFile}=await import("node:fs/promises");await writeFile(path.join(project,"source.ts"),"export const synthetic = true;\n");
   const f=await fixture(t,new EvidenceBroker()),data=input("committee-tool-minimum");data.request.code=[{root:project,files:[{path:"source.ts",startLine:1,endLine:1}]}];data.budget!.maxToolCalls=8;

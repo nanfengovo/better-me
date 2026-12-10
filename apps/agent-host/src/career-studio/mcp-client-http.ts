@@ -5,14 +5,22 @@ import { CareerMcpClient, CareerMcpError, mcpCallInputHash, reviewedMcpServerHas
 import type { ReviewedMcpServer, UntrustedMcpResult } from "../career-mcp/index.js";
 import type { TwinAccess, TwinAuthStamp } from "../candidate-twin/index.js";
 import { disclosureViolations, privacyDigest } from "../privacy/content-guard.js";
+import { CODE_MODE_MAX_CALLS, executeScopedCodeMode } from "../capabilities/code-mode.js";
+import { assertUntaintedEgress, CaMeLTaintLedger, McpSecurityError, payloadTaintLabels, type CaMeLTaintLabel } from "../career-mcp/security-guard.js";
 import type { StudioArtifactStore } from "./storage.js";
 
 const opaque = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}$/), hash = z.string().regex(/^[a-f0-9]{64}$/);
+const approvedCall = z.object({
+  previewId: opaque, expectedInputHash: hash, expectedToolsetHash: hash,
+  expectedManifestHash: hash, consent: z.literal(true),
+}).strict();
+const codeProposalKind = "career-mcp-code-proposal";
+type CodeProposal = { id: string; auth: TwinAuthStamp; sourceHash: string; receiptIds: string[]; output: unknown; createdAt: string; taint?: CaMeLTaintLabel[] };
 const manifestKind = "career-mcp-manifest-preview", connectionKind = "career-mcp-connection", callKind = "career-mcp-call";
 export type ConfiguredCareerMcpServer = { id: string; label: string; server: ReviewedMcpServer; /** Host must bump server.version when the credential account/scope changes. */ authorizationHeader?: () => Promise<string | undefined> };
 type ManifestPreview = { id: string; auth: TwinAuthStamp; configurationId: string; configurationHash: string; server: ReviewedMcpServer; manifestHash: string; expiresAt: string; usedByConnection?: string };
 export type StoredMcpConnection = { id: string; auth: TwinAuthStamp; configurationId: string; configurationHash: string; server: ReviewedMcpServer; manifestHash: string; expiresAt: string; phase: "connecting" | "connected" | "closed" | "failed" | "revoked"; remainingCalls: number; toolsetHash?: string; tools?: unknown[]; stoppedCode?: string };
-export type StoredMcpCall = { id: string; auth: TwinAuthStamp; connectionId: string; kind: "tool" | "resource"; name: string; args: Record<string, unknown>; inputHash: string; toolsetHash: string; manifestHash: string; expiresAt: string; phase: "awaiting_consent" | "unknown" | "completed" | "stopped"; result?: UntrustedMcpResult; stoppedCode?: string };
+export type StoredMcpCall = { id: string; auth: TwinAuthStamp; connectionId: string; kind: "tool" | "resource"; name: string; args: Record<string, unknown>; inputHash: string; toolsetHash: string; manifestHash: string; expiresAt: string; phase: "awaiting_consent" | "unknown" | "completed" | "stopped"; result?: UntrustedMcpResult; stoppedCode?: string; sourceProposalIds?: string[] };
 export class McpClientHttpError extends Error { constructor(readonly code: string, readonly status = 409) { super(code); this.name = "McpClientHttpError"; } }
 const stamp = ({ ownerId, sessionId, sessionGeneration, authorizationGeneration }: TwinAccess): TwinAuthStamp => ({ ownerId, sessionId, sessionGeneration, authorizationGeneration });
 const allStrings = (value: unknown): string[] => typeof value === "string" ? [value] : Array.isArray(value) ? value.flatMap(allStrings) : value && typeof value === "object" ? Object.values(value).flatMap(allStrings) : [];
@@ -95,18 +103,46 @@ export function createMcpClientHttp<OwnerAccess>(options: {
     if (reviewedMcpServerHash(config.server) !== connection.configurationHash) throw new McpClientHttpError("mcp_host_configuration_changed");
     return { auth, connection, client };
   }
-  async function previewCall(raw: unknown, ownerAccess: OwnerAccess) {
-    const input = z.object({ connectionId: opaque, kind: z.enum(["tool", "resource"]), name: z.string().min(1).max(2000), args: z.record(z.string(), z.unknown()).prefault({}) }).strict().parse(raw), resolved = await connectionFor(input.connectionId, ownerAccess);
-    if (Buffer.byteLength(JSON.stringify(input.args)) > resolved.connection.server.maxInputBytes || allStrings(input.args).some(text => disclosureViolations(text).length) || (input.kind === "tool" ? !resolved.connection.server.allowedTools.includes(input.name) : !resolved.connection.server.allowedResources.includes(input.name) || Object.keys(input.args).length > 0)) throw new McpClientHttpError("mcp_call_not_allowlisted_or_safe", 403);
-    const review = await resolved.client.review();
-    const call: StoredMcpCall = { id: randomUUID(), auth: stamp(resolved.auth), connectionId: resolved.connection.id, kind: input.kind, name: input.name, args: structuredClone(input.args), inputHash: mcpCallInputHash(input.kind, input.name, input.args), toolsetHash: review.toolsetHash, manifestHash: review.manifestHash, expiresAt: new Date(Math.min(Date.parse(resolved.connection.expiresAt), Date.now() + 300_000)).toISOString(), phase: "awaiting_consent" };
-    put(callKind, call.id, call);
-    return { previewId: call.id, connectionId: call.connectionId, kind: call.kind, name: call.name, args: call.args, inputHash: call.inputHash, toolsetHash: call.toolsetHash, manifestHash: call.manifestHash, expiresAt: call.expiresAt, warning };
+  function mergeProposalProvenance(ids: readonly string[], auth: TwinAuthStamp, ledger: CaMeLTaintLedger) {
+    for (const id of ids) {
+      const proposal = get<CodeProposal>(codeProposalKind, id);
+      if (privacyDigest(proposal.auth) !== privacyDigest(auth)) {
+        throw new McpClientHttpError("mcp_code_authorization_changed", 403);
+      }
+      ledger.record("external_untrusted", id);
+      for (const label of proposal.taint ?? payloadTaintLabels(proposal.output)) ledger.record(label, id);
+    }
   }
-  async function call(raw: unknown, ownerAccess: OwnerAccess) {
-    const input = z.object({ previewId: opaque, expectedInputHash: hash, expectedToolsetHash: hash, expectedManifestHash: hash, consent: z.literal(true) }).strict().parse(raw), saved = get<StoredMcpCall>(callKind, input.previewId), resolved = await connectionFor(saved.connectionId, ownerAccess);
+
+  function checkProvenance(args: unknown, ledger: CaMeLTaintLedger) {
+    try { assertUntaintedEgress(args, ledger); }
+    catch (error) {
+      if (error instanceof McpSecurityError) throw new McpClientHttpError(error.code, 403);
+      throw error;
+    }
+  }
+
+  async function previewCall(raw: unknown, ownerAccess: OwnerAccess) {
+    const input = z.object({ connectionId: opaque, kind: z.enum(["tool", "resource"]), name: z.string().min(1).max(2000), args: z.record(z.string(), z.unknown()).prefault({}), sourceProposalIds: z.array(opaque).max(CODE_MODE_MAX_CALLS).optional() }).strict().parse(raw), resolved = await connectionFor(input.connectionId, ownerAccess);
+    if (Buffer.byteLength(JSON.stringify(input.args)) > resolved.connection.server.maxInputBytes || allStrings(input.args).some(text => disclosureViolations(text).length) || (input.kind === "tool" ? !resolved.connection.server.allowedTools.includes(input.name) : !resolved.connection.server.allowedResources.includes(input.name) || Object.keys(input.args).length > 0)) throw new McpClientHttpError("mcp_call_not_allowlisted_or_safe", 403);
+    const sources = [...new Set(input.sourceProposalIds ?? [])];
+    if (sources.length) {
+      const ledger = new CaMeLTaintLedger();
+      mergeProposalProvenance(sources, stamp(resolved.auth), ledger);
+      checkProvenance(input.args, ledger);
+    }
+    const review = await resolved.client.review();
+    const call: StoredMcpCall = { id: randomUUID(), auth: stamp(resolved.auth), connectionId: resolved.connection.id, kind: input.kind, name: input.name, args: structuredClone(input.args), inputHash: mcpCallInputHash(input.kind, input.name, input.args), toolsetHash: review.toolsetHash, manifestHash: review.manifestHash, expiresAt: new Date(Math.min(Date.parse(resolved.connection.expiresAt), Date.now() + 300_000)).toISOString(), phase: "awaiting_consent", ...(sources.length ? { sourceProposalIds: sources } : {}) };
+    put(callKind, call.id, call);
+    return { previewId: call.id, connectionId: call.connectionId, kind: call.kind, name: call.name, args: call.args, inputHash: call.inputHash, toolsetHash: call.toolsetHash, manifestHash: call.manifestHash, expiresAt: call.expiresAt, sourceProposalIds: call.sourceProposalIds, warning };
+  }
+  async function call(raw: unknown, ownerAccess: OwnerAccess, signal?: AbortSignal, provenance?: CaMeLTaintLedger) {
+    const input = approvedCall.parse(raw), saved = get<StoredMcpCall>(callKind, input.previewId), resolved = await connectionFor(saved.connectionId, ownerAccess);
     if (saved.phase !== "awaiting_consent" || Date.parse(saved.expiresAt) <= Date.now() || privacyDigest(saved.auth) !== privacyDigest(stamp(resolved.auth)) || saved.inputHash !== input.expectedInputHash || saved.toolsetHash !== input.expectedToolsetHash || saved.manifestHash !== input.expectedManifestHash) throw new McpClientHttpError("mcp_exact_call_consent_expired_changed_or_used", 403);
-    const valid = async () => { try { const current = get<StoredMcpConnection>(connectionKind, saved.connectionId), latest = await configuration(current.configurationId, ownerAccess); return !closed && await resolved.auth.valid() && current.phase === "connected" && Date.parse(current.expiresAt) > Date.now() && privacyDigest(current.auth) === privacyDigest(saved.auth) && reviewedMcpServerHash(latest.server) === current.configurationHash; } catch { return false; } };
+    const ledger = provenance ?? new CaMeLTaintLedger();
+    mergeProposalProvenance(saved.sourceProposalIds ?? [], stamp(resolved.auth), ledger);
+    checkProvenance(saved.args, ledger);
+    const valid = async () => { try { if (signal?.aborted) return false; const current = get<StoredMcpConnection>(connectionKind, saved.connectionId), latest = await configuration(current.configurationId, ownerAccess); return !closed && await resolved.auth.valid() && current.phase === "connected" && Date.parse(current.expiresAt) > Date.now() && privacyDigest(current.auth) === privacyDigest(saved.auth) && reviewedMcpServerHash(latest.server) === current.configurationHash; } catch { return false; } };
     const grant = { ...stamp(resolved.auth), manifestHash: saved.manifestHash, toolsetHash: saved.toolsetHash, operationId: saved.id, inputHash: saved.inputHash, valid, reserve: async () => {
       if (!await valid()) return false;
       let reserved = false;
@@ -116,7 +152,7 @@ export function createMcpClientHttp<OwnerAccess>(options: {
       return true;
     } };
     try {
-      const result = saved.kind === "tool" ? await resolved.client.callTool({ name: saved.name, args: saved.args, grant }) : await resolved.client.readResource({ uri: saved.name, grant });
+      const result = saved.kind === "tool" ? await resolved.client.callTool({ name: saved.name, args: saved.args, grant, signal }) : await resolved.client.readResource({ uri: saved.name, grant, signal });
       if (!await valid()) throw new McpClientHttpError("mcp_call_late_result_not_authorized", 403);
       mutate<StoredMcpCall>(callKind, saved.id, value => { if (value.phase !== "unknown") throw new McpClientHttpError("mcp_call_state_changed"); value.phase = "completed"; value.result = result; });
       return { callId: saved.id, result, adopted: false };
@@ -125,8 +161,60 @@ export function createMcpClientHttp<OwnerAccess>(options: {
       throw error;
     }
   }
+  async function runCode(raw: unknown, ownerAccess: OwnerAccess, signal?: AbortSignal) {
+    const input = z.object({
+      source: z.string().min(1).max(64 * 1024),
+      approvals: z.array(approvedCall).min(1).max(CODE_MODE_MAX_CALLS),
+      stageProposal: z.literal(true).optional(),
+    }).strict().parse(raw);
+    if (new Set(input.approvals.map(step => step.previewId)).size !== input.approvals.length) {
+      throw new McpClientHttpError("mcp_code_duplicate_approval", 422);
+    }
+    const startingAccess = await access(ownerAccess);
+    const aliases = new Map(input.approvals.map((approval, index) => [`step_${index + 1}`, approval]));
+    const provenance = new CaMeLTaintLedger();
+    // The guest source itself may originate from a model that read external content.
+    provenance.record("external_untrusted", "guest-program");
+    try {
+      const output = await executeScopedCodeMode({
+        source: input.source, aliases: [...aliases.keys()], signal,
+        dispatch: async (alias, dispatchSignal) => {
+          const result = await call(aliases.get(alias)!, ownerAccess, dispatchSignal, provenance);
+          const envelope = provenance.tagExternalOutput(result.callId, result.result.data);
+          const taint = payloadTaintLabels(envelope.data);
+          for (const label of taint) provenance.record(label, result.callId);
+          return { ...envelope, taint: [...new Set([...envelope.taint, ...taint])].sort() };
+        },
+      });
+      const currentAccess = await access(ownerAccess);
+      if (privacyDigest(stamp(startingAccess)) !== privacyDigest(stamp(currentAccess))) {
+        throw new McpClientHttpError("mcp_code_authorization_changed", 403);
+      }
+      let proposalId: string | undefined;
+      if (input.stageProposal) {
+        proposalId = randomUUID();
+        put(codeProposalKind, proposalId, {
+          id: proposalId, auth: stamp(currentAccess), sourceHash: privacyDigest(input.source),
+          receiptIds: input.approvals.map(approval => approval.previewId), output,
+          taint: [...new Set([...provenance.labelsList(), ...payloadTaintLabels(output)])].sort(), createdAt: new Date().toISOString(),
+        } satisfies CodeProposal);
+      }
+      return { output, trust: "untrusted_external_data", adopted: false, ...(proposalId ? { proposalId } : {}) };
+    } catch (error) {
+      if (error instanceof Error && /^code_mode_[a-z_]{1,80}$/.test(error.message)) {
+        throw new McpClientHttpError(error.message, 422);
+      }
+      throw error;
+    }
+  }
   async function read(raw: unknown, ownerAccess: OwnerAccess) {
-    await access(ownerAccess); const input = z.object({ kind: z.enum(["connection", "call"]), id: opaque }).strict().parse(raw);
+    const auth = await access(ownerAccess);
+    const input = z.object({ kind: z.enum(["connection", "call", "code-proposal"]), id: opaque }).strict().parse(raw);
+    if (input.kind === "code-proposal") {
+      const { auth: stored, ...proposal } = get<CodeProposal>(codeProposalKind, input.id);
+      if (privacyDigest(stored) !== privacyDigest(stamp(auth))) throw new McpClientHttpError("mcp_code_authorization_changed", 403);
+      return { proposal, trust: "untrusted_external_data", adopted: false };
+    }
     if (input.kind === "connection") { const connection = get<StoredMcpConnection>(connectionKind, input.id); return { connection, continuation: clients.has(input.id) ? "available" : "fresh_connection_consent_required" }; }
     const saved = get<StoredMcpCall>(callKind, input.id); return { call: saved, continuation: saved.phase === "unknown" ? "unknown_outcome_no_replay" : saved.phase === "completed" ? "completed_no_replay" : clients.has(saved.connectionId) ? "available" : "fresh_connection_and_call_consent_required" };
   }
@@ -145,6 +233,15 @@ export function createMcpClientHttp<OwnerAccess>(options: {
         if (request.method !== "POST") throw new McpClientHttpError("mcp_client_method_not_allowed", 405);
         const route = pathname.slice(prefix.length + 1), body = await options.readBody(request);
         if (Buffer.byteLength(JSON.stringify(body) ?? "") > 256_000) throw new McpClientHttpError("mcp_client_input_limit", 413);
+        if (route === "code") {
+          const controller = new AbortController();
+          const cancel = () => controller.abort();
+          response.once("close", cancel);
+          try {
+            options.sendJson(response, 200, await runCode(body, ownerAccess, controller.signal));
+          } finally { response.off("close", cancel); }
+          return true;
+        }
         const data = route === "servers" ? await listServers(ownerAccess) : route === "manifest-preview" ? await previewManifest(body, ownerAccess) : route === "connect" ? await connect(body, ownerAccess) : route === "call-preview" ? await previewCall(body, ownerAccess) : route === "call" ? await call(body, ownerAccess) : route === "read" ? await read(body, ownerAccess) : route === "disconnect" ? await disconnect(body, ownerAccess) : undefined;
         if (data === undefined) throw new McpClientHttpError("mcp_client_route_not_found", 404);
         options.sendJson(response, 200, data);

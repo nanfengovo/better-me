@@ -9,10 +9,12 @@ import {
   type FactBase,
 } from "@better-me/core";
 import { DocumentSchema, documentFingerprint, type BetterMeDocument, type DocumentVersion } from "@better-me/storage";
-import { unacknowledgedSemanticPatchIds, type CareerTask, type ResumeProposalTarget } from "@better-me/agent-contracts";
+import { unacknowledgedSemanticPatchIds, type CareerTask } from "@better-me/agent-contracts";
 import { captureIdentityLease } from "./identity";
 import type { EditionReadbackNotice } from "../components/ResumeReplacementEditor";
-import { applyResumeProposal } from "./resume-agent-context";
+import { applyResumeProposal, createResumeAgentContext } from "./resume-agent-context";
+import { writingTargetKey } from "./resume-copilot";
+import { checkCommitteeWordingSources, type CommitteeWordingApproval } from "./studio-committee-adoption";
 import { approveCareerTaskStatement } from "./career-task-facts";
 import { inspectCareerTaskWorkspace, resumeSaveCommand, type WorkspaceReceiptInspection, type WorkspaceReceiptRequest } from "./career-task-reconciliation";
 import { defaultCareerTaskClient } from "../services/career-task-client";
@@ -115,24 +117,51 @@ export function useCareerTaskBridge(params: UseCareerTaskBridgeParams) {
   );
 
   const handleStudioWording = useCallback(
-    async (proposal: { targetRef: ResumeProposalTarget; originalText: string; proposedText: string }) => {
+    async (proposal: CommitteeWordingApproval) => {
       const identity = captureIdentityLease();
       identity.assert();
       const current = docRef.current;
-      if (!current || statusExternalConflict) return { ok: false, message: "当前文档有冲突，未采用旧措辞。" };
+      const { context } = proposal;
+      const view = current?.resumeViews.find(item => item.id === current.activeResumeId);
+      if (!current || !view || statusExternalConflict || identity.ownerId !== context.ownerId
+        || (current.documentId ?? "default") !== context.workspaceKey || view.id !== context.resumeId
+        || await careerTaskSourceFingerprint(current, view.id) !== context.sourceFingerprint) {
+        return { ok: false, message: "本次复核绑定的账号或原稿版本已变化，请重新复核。" };
+      }
+      identity.assert();
+      const target = createResumeAgentContext(current.factBase, view).experiences
+        .flatMap((experience, ei) => experience.claims.map((claim, ci) => ({ id: `claim-${ei}-${ci}`, claim })))
+        .find(item => item.id === proposal.claimId)?.claim;
+      if (!target || writingTargetKey(target.targetRef) !== writingTargetKey(proposal.targetRef) || target.text !== proposal.originalText) {
+        return { ok: false, message: "已批准的复核要点与当前原句不匹配，请重新复核。" };
+      }
       const result = applyResumeProposal(current, proposal);
       if (!result.ok) return { ok: false, message: "原句已变化，未采用旧提案。" };
-      const verify = () => {
+      const assertLocalVersion = () => {
         identity.assert();
         const latest = docRef.current;
         if (!latest || (latest !== current && documentFingerprint(latest) !== documentFingerprint(result.document))) {
           throw new Error("保存期间文档有新编辑，未覆盖。");
         }
       };
+      let checked = false;
+      let verificationError: unknown;
+      const verify = async () => {
+        assertLocalVersion();
+        // The first authorization check runs under the business write lock.
+        // Its follow-up check is readback, so never charge another source read there.
+        if (!checked) {
+          try { await checkCommitteeWordingSources(proposal, identity.signal); }
+          catch (error) { verificationError = error; throw error; }
+          checked = true;
+          assertLocalVersion();
+        }
+      };
       if (!(await saveReviewedVersion(result.document, current, "委员会措辞 · 逐句确认", verify))) {
+        if (verificationError) throw verificationError;
         return { ok: false, message: "正式版本尚未回读确认，请先查看历史；没有自动重试。" };
       }
-      verify();
+      assertLocalVersion();
       const versionId = await studioSavedVersion(result.document);
       return { ok: true, message: `已保存并回读正式版本 ${versionId}；只改变当前简历的措辞，不改变共享事实库。` };
     },
@@ -360,7 +389,26 @@ export function useCareerTaskBridge(params: UseCareerTaskBridgeParams) {
       if (result.editionState === "edited_since_save") {
         throw new Error("此任务的岗位版本此前已保存，之后又有编辑。本次未覆盖，也未把现稿冒充原批准稿；请先核对版本历史和回执。");
       }
-      if (!(await saveReviewedVersion(result.document, current, `岗位定制 · ${task.job.title} · ${task.id}`, verify))) {
+      let checked = false;
+      let verificationError: unknown;
+      const verifyForSave = async () => {
+        await verify();
+        // An exact edition already persisted only needs receipt reconciliation.
+        if (checked || result.reused) return;
+        try {
+          await defaultCareerTaskClient.checkDraftSources(task.id, {
+            consent: true, expectedRevision: task.revision, draftHash: task.draft!.hash,
+            approvedPatchIds, acknowledgedSemanticPatchIds,
+          }, identity.signal);
+        } catch (error) {
+          verificationError = error;
+          throw error;
+        }
+        checked = true;
+        identity.assert();
+      };
+      if (!(await saveReviewedVersion(result.document, current, `岗位定制 · ${task.job.title} · ${task.id}`, verifyForSave))) {
+        if (verificationError) throw verificationError;
         throw new Error("版本保存或回读未确认；未记为完成。请保留任务并检查保存状态后重试。");
       }
       identity.assert();

@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import fs from "node:fs/promises";
+import http from "node:http";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { RuntimeRegistry, BUILTIN_RUNTIME_DEFINITIONS } from "../src/runtime/registry.js";
 import { NativeAccountTools, type NativeLease } from "../src/native-tools/service.js";
+import { AntigravityAcpService } from "../src/antigravity/service.js";
 import { NativeOutput } from "../src/native-tools/adapters.js";
 import { IsolatedNativeProcess, NativeToolError, isPublicProviderAddress, nativeEnvironment, nativeSandboxProfile } from "../src/native-tools/process.js";
 import { FixtureNativeProcess, nativeFrames } from "./fixtures/native-process.js";
@@ -343,4 +346,216 @@ test("output decoders reject tools, duplicate completion, truncation and malform
   assert.doesNotMatch(profile, /subpath "\/private\/tmp"|subpath "\/Users"|subpath "\/System"|allow network-outbound\)/);
   assert.doesNotMatch(profile, /\(allow file-read-metadata\)/);
   assert.match(profile, /localhost:12345/);
+});
+
+test("NativeAccountTools reports Antigravity ACP readiness and authorization fingerprint when AntigravityAcpService is wired", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "betterme-native-agy-"));
+  const tempHome = path.join(dir, "home");
+  await fs.mkdir(tempHome, { recursive: true });
+  let clockMs = 1_700_000_000_000;
+  const acp = new AntigravityAcpService({
+    ownerId: "owner-agy-test",
+    directory: path.join(dir, "agy"),
+    storageDirectory: path.join(dir, "agy"),
+    homeDirectory: tempHome,
+    appDataDir: "antigravity-cli",
+    binaryPath: process.execPath,
+    now: () => new Date(clockMs),
+  });
+  const registry = new RuntimeRegistry({
+    definitions: BUILTIN_RUNTIME_DEFINITIONS.map((def) => ({
+      ...def,
+      command: process.execPath,
+      fallbackCommands: [],
+    })),
+  });
+  await registry.discoverExecutables();
+  const native = new NativeAccountTools({
+    directory: path.join(dir, "native"),
+    registry,
+    runner: new FixtureNativeProcess(),
+    antigravity: acp,
+  });
+  try {
+    const before = (await native.capabilities()).find((item) => item.id === "antigravity");
+    assert.equal(before?.code, "needs_authorization");
+    assert.equal(before?.supported, false);
+    assert.equal(before?.authorized, false);
+
+    await fs.mkdir(path.join(tempHome, ".gemini", "antigravity-cli"), { recursive: true });
+    await fs.writeFile(path.join(tempHome, ".gemini", "antigravity-cli", "oauth_creds.json"), "{}", "utf8");
+    clockMs += 31_000;
+
+    const after = (await native.capabilities()).find((item) => item.id === "antigravity");
+    assert.equal(after?.code, "ready");
+    assert.equal(after?.supported, true);
+    assert.equal(after?.authorized, true);
+    assert.equal(after?.authorizationMode, "native");
+
+    const pin = await native.authorizationFingerprint("antigravity", lease());
+    assert.match(pin, /^[a-f0-9]{64}$/);
+  } finally {
+    await native.close();
+    await acp.close();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("IsolatedNativeProcess tunnels allowlisted hosts via upstream HTTP CONNECT proxy while rejecting non-allowlisted hosts", async () => {
+  const connectedTargets: string[] = [];
+  const echoServer = net.createServer(socket => {
+    socket.once("data", chunk => socket.end(chunk));
+  });
+  await new Promise<void>(resolve => echoServer.listen(0, "127.0.0.1", resolve));
+  const echoAddress = echoServer.address();
+  assert.ok(echoAddress && typeof echoAddress === "object");
+
+  const proxyServer = http.createServer((_req, res) => {
+    res.writeHead(403);
+    res.end();
+  });
+  proxyServer.on("connect", (req, client, head) => {
+    connectedTargets.push(req.url ?? "");
+    const target = net.connect({ host: "127.0.0.1", port: echoAddress.port });
+    target.once("connect", () => {
+      client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+      if (head.length) target.write(head);
+      client.pipe(target);
+      target.pipe(client);
+    });
+    target.on("error", () => client.destroy());
+    client.on("error", () => target.destroy());
+  });
+  await new Promise<void>(resolve => proxyServer.listen(0, "127.0.0.1", resolve));
+  const proxyAddress = proxyServer.address();
+  assert.ok(proxyAddress && typeof proxyAddress === "object");
+
+  const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "betterme-native-proxy-test-"));
+  try {
+    const runner = new IsolatedNativeProcess({
+      resolveUpstreamProxy: async () => new URL(`http://127.0.0.1:${proxyAddress.port}`),
+    });
+    if (!(await runner.isolation())) return;
+
+    const childScript = `
+      const net = require("node:net");
+      const proxyUrl = new URL(process.env.HTTPS_PROXY);
+      const auth = Buffer.from(decodeURIComponent(proxyUrl.username) + ":" + decodeURIComponent(proxyUrl.password)).toString("base64");
+      function sendConnect(host) {
+        return new Promise((resolve, reject) => {
+          const sock = net.connect({ host: proxyUrl.hostname, port: Number(proxyUrl.port) });
+          sock.once("connect", () => {
+            sock.write("CONNECT " + host + ":443 HTTP/1.1\\r\\nHost: " + host + ":443\\r\\nProxy-Authorization: Basic " + auth + "\\r\\n\\r\\n");
+          });
+          let buf = "";
+          sock.on("data", chunk => {
+            buf += chunk.toString();
+            if (buf.includes("200 Connection Established")) {
+              sock.write("PING_ALLOWLISTED");
+            } else if (buf.includes("403 Forbidden")) {
+              sock.destroy();
+              resolve("DENIED");
+            }
+            if (buf.includes("PING_ALLOWLISTED")) {
+              sock.destroy();
+              resolve("TUNNELED");
+            }
+          });
+          sock.once("error", reject);
+        });
+      }
+      Promise.all([sendConnect("auth.openai.com"), sendConnect("evil.example.com")]).then(([a, b]) => {
+        process.stdout.write(a + "," + b);
+      });
+    `;
+    const stdout = await runner.run({
+      command: process.execPath,
+      args: ["-e", childScript],
+      directory: tempDir,
+      hosts: ["auth.openai.com"],
+      timeoutMs: 10_000,
+    });
+    assert.equal(stdout.trim(), "TUNNELED,DENIED");
+    assert.deepEqual(connectedTargets, ["auth.openai.com:443"]);
+  } finally {
+    await fs.rm(tempDir, { recursive: true, force: true });
+    await new Promise<void>(resolve => proxyServer.close(() => resolve()));
+    await new Promise<void>(resolve => echoServer.close(() => resolve()));
+  }
+});
+
+test("startDeviceLogin sets runtimeId codex, allows Codex login hosts, and preserves safe errorCode on failure", async () => {
+  const f = await setup();
+  try {
+    const originalRun = f.runner.run.bind(f.runner);
+    let seenHosts: string[] = [];
+    f.runner.run = async input => {
+      if (input.args.includes("--device-auth")) {
+        seenHosts = [...input.hosts];
+        throw new NativeToolError("network_proxy_blocked");
+      }
+      return originalRun(input);
+    };
+    const started = await f.a.startDeviceLogin(lease());
+    assert.equal(started.runtimeId, "codex");
+    for (let i = 0; i < 100 && (await f.a.loginStatus(lease())).state === "pending"; i++) {
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
+    const status = await f.a.loginStatus(lease());
+    assert.equal(status.state, "failed");
+    assert.equal(status.runtimeId, "codex");
+    assert.equal(status.errorCode, "network_proxy_blocked");
+    assert.deepEqual(seenHosts, ["auth.openai.com", "chatgpt.com", "api.openai.com"]);
+  } finally {
+    await f.close();
+  }
+});
+
+test("providerProxy tears down the client tunnel immediately when an upstream connection resets", async () => {
+  const dropServer = net.createServer(socket => {
+    socket.once("data", () => socket.resetAndDestroy());
+  });
+  await new Promise<void>(resolve => dropServer.listen(0, "127.0.0.1", resolve));
+  const dropAddress = dropServer.address();
+  assert.ok(dropAddress && typeof dropAddress === "object");
+
+  const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "betterme-native-drop-test-"));
+  try {
+    const runner = new IsolatedNativeProcess({
+      connectProvider: async () => net.connect({ host: "127.0.0.1", port: dropAddress.port }),
+    });
+    if (!(await runner.isolation())) return;
+
+    const childScript = `
+      const net = require("node:net");
+      const proxyUrl = new URL(process.env.HTTPS_PROXY);
+      const auth = Buffer.from(decodeURIComponent(proxyUrl.username) + ":" + decodeURIComponent(proxyUrl.password)).toString("base64");
+      const sock = net.connect({ host: proxyUrl.hostname, port: Number(proxyUrl.port) });
+      sock.once("connect", () => {
+        sock.write("CONNECT auth.openai.com:443 HTTP/1.1\\r\\nHost: auth.openai.com:443\\r\\nProxy-Authorization: Basic " + auth + "\\r\\n\\r\\n");
+      });
+      let established = false;
+      sock.on("data", chunk => {
+        if (!established && chunk.toString().includes("200 Connection Established")) {
+          established = true;
+          sock.write("HELLO");
+        }
+      });
+      sock.on("close", () => {
+        process.stdout.write("CLOSED");
+        process.exit(0);
+      });
+    `;
+    const stdout = await runner.run({
+      command: process.execPath,
+      args: ["-e", childScript],
+      directory: tempDir,
+      hosts: ["auth.openai.com"],
+      timeoutMs: 5_000,
+    });
+    assert.equal(stdout.trim(), "CLOSED");
+  } finally {
+    await fs.rm(tempDir, { recursive: true, force: true });
+    await new Promise<void>(resolve => dropServer.close(() => resolve()));
+  }
 });

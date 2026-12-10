@@ -1,5 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
+import type { IncomingMessage, ServerResponse } from "node:http";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -7,6 +8,7 @@ import type { Plugin } from "vite";
 import { watchDevService } from "./dev-service-watch.js";
 
 /** Development-only Agent Host. Its token is shared with the local browser client. */
+export const AGENT_HOST_DEV_START_PATH = "/__better-me/dev/agent-host/start";
 export const AGENT_HOST_DEV_ENDPOINT = "http://127.0.0.1:5179";
 export const AGENT_HOST_DEV_TOKEN = "better-me-agent-token";
 export const AGENT_HOST_DEV_ORIGINS = ["http://127.0.0.1:5173", "http://localhost:5173", "http://127.0.0.1:5193"] as const;
@@ -31,9 +33,9 @@ export function agentHostLaunchArgs(spec: { cliPath: string; tsxLoader: string; 
 
 export type AgentHostProbeStatus = "ready" | "down" | "unauthorized" | "origin-rejected" | "unavailable";
 
-export async function probeAgentHost(endpoint = AGENT_HOST_DEV_ENDPOINT, fetchImpl: typeof fetch = fetch): Promise<AgentHostProbeStatus> {
+export async function probeAgentHost(endpoint = AGENT_HOST_DEV_ENDPOINT, fetchImpl: typeof fetch = fetch, origins: readonly string[] = AGENT_HOST_DEV_ORIGINS): Promise<AgentHostProbeStatus> {
   try {
-    for (const origin of AGENT_HOST_DEV_ORIGINS) {
+    for (const origin of origins) {
       const response = await fetchImpl(new URL("/api/v1/agent/health", endpoint), {
         headers: { Authorization: `Bearer ${AGENT_HOST_DEV_TOKEN}`, Origin: origin },
         redirect: "error",
@@ -85,13 +87,13 @@ function startupError(status: Exclude<AgentHostProbeStatus, "ready" | "down">, e
 
 export function createDevAgentHostBroker(options: {
   endpoint?: string;
-  probe?: (endpoint: string) => Promise<AgentHostProbeStatus>;
+  probe?: (endpoint: string, origins: readonly string[]) => Promise<AgentHostProbeStatus>;
   start?: (spec: AgentHostStartSpec) => Promise<StartedAgentHost> | StartedAgentHost;
   timeoutMs?: number;
   sleep?: (ms: number) => Promise<void>;
-} = {}): { ensure: () => Promise<{ endpoint: string }>; close: () => Promise<void> } {
+} = {}) {
   const endpoint = options.endpoint ?? AGENT_HOST_DEV_ENDPOINT;
-  const probe = options.probe ?? ((value: string) => probeAgentHost(value));
+  const probe = options.probe ?? ((value, origins) => probeAgentHost(value, fetch, origins));
   const start = options.start ?? launchAgentHost;
   const timeoutMs = options.timeoutMs ?? 30_000;
   const sleep = options.sleep ?? ((ms: number) => new Promise((resolve) => setTimeout(resolve, ms)));
@@ -101,18 +103,30 @@ export function createDevAgentHostBroker(options: {
   let stoppingUnhealthy = false;
   let unhealthyChecks = 0;
 
-  async function ensureOnce(): Promise<{ endpoint: string }> {
+  async function ensureOnce(ensureOptions?: { forceRestartManaged?: boolean }): Promise<{ endpoint: string }> {
     if (closing) throw new Error("Vite 开发服务已关闭，取消 Agent Host 启动。");
-    const current = await probe(endpoint);
+    const current = await probe(endpoint, AGENT_HOST_DEV_ORIGINS);
     if (closing) throw new Error("Vite 开发服务已关闭，取消 Agent Host 启动。");
     if (current === "ready") { unhealthyChecks = 0; return { endpoint }; }
     if (current !== "down") throw startupError(current, endpoint);
 
     if (managed) {
       if (!managed.exited()) {
-        if (++unhealthyChecks < 2) throw new Error("Agent Host 健康检查暂时失败，正在复核恢复状态。");
-        if (!stoppingUnhealthy) { stoppingUnhealthy = true; await managed.stop(); }
-        throw new Error("Agent Host 未通过健康检查，正在等待受管理的进程退出后恢复。");
+        if (ensureOptions?.forceRestartManaged) {
+          if (!stoppingUnhealthy) { stoppingUnhealthy = true; await managed.stop(); }
+          const stopDeadline = Date.now() + 2_000;
+          while (!managed.exited() && Date.now() < stopDeadline) {
+            if (closing) throw new Error("Vite 开发服务已关闭，取消 Agent Host 启动。");
+            await sleep(50);
+          }
+          if (!managed.exited()) {
+            throw new Error("Agent Host 旧进程正在退出，请稍候再试。");
+          }
+        } else {
+          if (++unhealthyChecks < 2) throw new Error("Agent Host 健康检查暂时失败，正在复核恢复状态。");
+          if (!stoppingUnhealthy) { stoppingUnhealthy = true; await managed.stop(); }
+          throw new Error("Agent Host 未通过健康检查，正在等待受管理的进程退出后恢复。");
+        }
       }
       managed = undefined;
       stoppingUnhealthy = false;
@@ -130,7 +144,7 @@ export function createDevAgentHostBroker(options: {
       while (Date.now() < deadline) {
         if (closing) throw new Error("Vite 开发服务已关闭，取消 Agent Host 启动。");
         if (service.exited()) throw new Error(service.exitError() || "Agent Host 进程已退出。");
-        const status = await probe(endpoint);
+        const status = await probe(endpoint, AGENT_HOST_DEV_ORIGINS);
         if (closing) throw new Error("Vite 开发服务已关闭，取消 Agent Host 启动。");
         if (status === "ready") return { endpoint };
         if (status !== "down") throw startupError(status, endpoint);
@@ -145,8 +159,19 @@ export function createDevAgentHostBroker(options: {
   }
 
   return {
+    probeOrigin: async (origin: string) => {
+      if (closing || inflight) return false;
+      const ready = await probe(endpoint, [origin]) === "ready";
+      if (ready) unhealthyChecks = 0;
+      return ready;
+    },
     ensure: () => {
       inflight ??= ensureOnce().finally(() => { inflight = undefined; });
+      return inflight;
+    },
+    startNow: async () => {
+      await inflight?.catch(() => undefined);
+      inflight ??= ensureOnce({ forceRestartManaged: true }).finally(() => { inflight = undefined; });
       return inflight;
     },
     close: async () => {
@@ -157,9 +182,80 @@ export function createDevAgentHostBroker(options: {
   };
 }
 
+function loopbackPeer(address: string | undefined): boolean {
+  return address === "127.0.0.1" || address === "::1" || address === "::ffff:127.0.0.1";
+}
+
+function loopbackHost(host: string | undefined): boolean {
+  if (!host) return false;
+  const value = host.toLowerCase();
+  if (value.startsWith("[")) return value.startsWith("[::1]");
+  const name = value.split(":")[0];
+  return name === "127.0.0.1" || name === "localhost";
+}
+
+function sameLoopbackOrigin(request: IncomingMessage): string | undefined {
+  const host = request.headers.host;
+  return host && loopbackHost(host) ? `http://${host}` : undefined;
+}
+
+function sendJson(response: ServerResponse, status: number, value: unknown): void {
+  if (response.destroyed || response.writableEnded) return;
+  response.writeHead(status, {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store",
+    "x-content-type-options": "nosniff",
+    "referrer-policy": "no-referrer",
+  });
+  response.end(JSON.stringify(value));
+}
+
+function sanitizeAgentHostError(error: unknown): string {
+  const message = error instanceof Error && error.message.trim() ? error.message.trim() : "Agent Host 启动失败。";
+  return message.replace(/\s+/g, " ").slice(0, 500);
+}
+
+export function createDevAgentHostMiddleware(broker: {
+  ensure: () => Promise<{ endpoint: string }>;
+  startNow?: () => Promise<{ endpoint: string }>;
+}) {
+  return (request: IncomingMessage, response: ServerResponse, next: (error?: unknown) => void) => {
+    const pathname = new URL(request.url ?? "/", "http://127.0.0.1").pathname;
+    if (pathname !== AGENT_HOST_DEV_START_PATH) { next(); return; }
+    if (!loopbackPeer(request.socket.remoteAddress) || !loopbackHost(request.headers.host)) {
+      sendJson(response, 403, { ok: false, error: "仅本机开发页可以启动 Agent Host。" });
+      return;
+    }
+    if (request.url?.includes("?")) {
+      sendJson(response, 400, { ok: false, error: "Agent Host 启动接口不接受查询参数。" });
+      return;
+    }
+    if ((request.method ?? "GET").toUpperCase() !== "POST") {
+      sendJson(response, 405, { ok: false, error: "仅支持 POST 启动本机 Agent Host。" });
+      return;
+    }
+    const expectedOrigin = sameLoopbackOrigin(request);
+    if (request.headers.origin !== undefined && request.headers.origin !== expectedOrigin) {
+      sendJson(response, 403, { ok: false, error: "仅当前本机开发页可以启动 Agent Host。" });
+      return;
+    }
+    void (async () => {
+      try {
+        const value = await (broker.startNow ? broker.startNow() : broker.ensure());
+        if (response.destroyed || response.writableEnded) return;
+        sendJson(response, 200, { ok: true, endpoint: value.endpoint });
+      } catch (error) {
+        const message = sanitizeAgentHostError(error);
+        console.error(`[agent-host-dev] ${message}`);
+        sendJson(response, 503, { ok: false, error: message });
+      }
+    })().catch((error) => next(error));
+  };
+}
+
 /** Starts or reuses Agent Host only in Vite dev, and closes only a child it owns. */
 export function agentHostDevPlugin(options: {
-  createBroker?: () => ReturnType<typeof createDevAgentHostBroker>;
+  createBroker?: () => { ensure: () => Promise<{ endpoint: string }>; startNow?: () => Promise<{ endpoint: string }>; close: () => Promise<void> };
   healthIntervalMs?: number;
 } = {}): Plugin {
   return {
@@ -167,9 +263,9 @@ export function agentHostDevPlugin(options: {
     apply: "serve",
     configureServer(server) {
       const broker = options.createBroker?.() ?? createDevAgentHostBroker();
-      const watch = watchDevService(broker, options.healthIntervalMs ?? 10_000, (error) => {
-        const message = error instanceof Error && error.message.trim() ? error.message.trim() : "Agent Host 启动失败。";
-        console.error(`[agent-host-dev] ${message.replace(/\s+/g, " ").slice(0, 500)}`);
+      server.middlewares?.use?.(createDevAgentHostMiddleware(broker));
+      const watch = watchDevService(broker, AGENT_HOST_DEV_ORIGINS, options.healthIntervalMs ?? 10_000, (error) => {
+        console.error(`[agent-host-dev] ${sanitizeAgentHostError(error)}`);
       });
       return () => { server.httpServer?.once("close", () => { void watch.close(); }); };
     },

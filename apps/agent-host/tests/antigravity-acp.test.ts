@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { EventEmitter, once } from "node:events";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
@@ -20,6 +20,7 @@ import {
 import {
   AntigravityAcpClientProcess,
   AntigravityAcpError,
+  extractCatalogFromSessionResult,
   validateAntigravityPermissionMode,
   validateRelativeAppDataDir,
   type AntigravitySpawnFn,
@@ -114,12 +115,16 @@ function createMockAcpSpawner(options: {
   emitOversizedCommandsFrame?: boolean;
   replyJsonText?: string;
   promptStartDelayMs?: number;
-} = {}): { spawnProcess: AntigravitySpawnFn; record: SyntheticAcpRecord } {
+  authenticateDelayMs?: number;
+  requireAuthenticateFirst?: boolean;
+  failAuthenticateWhenProcessPerSession?: boolean;
+} = {}): { spawnProcess: AntigravitySpawnFn; record: SyntheticAcpRecord; isAuthenticated: () => boolean } {
   const record: SyntheticAcpRecord = {
     spawnArgs: [],
     rpcMethods: [],
     permissionResponses: [],
   };
+  let authenticated = !options.requireAuthenticateFirst;
 
   const spawnProcess: AntigravitySpawnFn = (_command, args) => {
     record.spawnArgs.push([...args]);
@@ -186,7 +191,32 @@ function createMockAcpSpawner(options: {
           continue;
         }
 
+        if (method === "authenticate") {
+          if (options.failAuthenticateWhenProcessPerSession && args.includes("--process-per-session")) {
+            sendLine({
+              jsonrpc: "2.0",
+              id,
+              error: { code: -32800, message: "Sign-in was cancelled." },
+            });
+            continue;
+          }
+          const waitMs = options.authenticateDelayMs ?? 0;
+          setTimeout(() => {
+            authenticated = true;
+            sendLine({ jsonrpc: "2.0", id, result: {} });
+          }, waitMs);
+          continue;
+        }
+
         if (method === "session/new") {
+          if (!authenticated) {
+            sendLine({
+              jsonrpc: "2.0",
+              id,
+              error: { code: -32000, message: "Authentication required" },
+            });
+            continue;
+          }
           const appDataIdx = args.indexOf("--app-data-dir");
           const appDataVal = appDataIdx >= 0 ? args[appDataIdx + 1] : "";
           if (appDataVal && path.isAbsolute(appDataVal)) {
@@ -468,7 +498,7 @@ function createMockAcpSpawner(options: {
     return proc;
   };
 
-  return { spawnProcess, record };
+  return { spawnProcess, record, isAuthenticated: () => authenticated };
 }
 
 test("Antigravity ACP validates relative --app-data-dir, rejects yolo mode, narrows/omits thought_level dynamically, tolerates >140KB frames, and auto-denies permission prompts", async () => {
@@ -888,8 +918,11 @@ test("Private-source egress policy blocks Antigravity ACP by default and allows 
       executionStreams: streamHub,
     });
     const replayedClamp = streamHub.replay(`ct_${"b".repeat(32)}`, 0).events;
+    const appliedEffort = replayedClamp.find((event) => event.type === "effort_applied");
+    assert.equal(appliedEffort?.effort, "high");
     const completedEv = replayedClamp.find((e) => e.type === "completed");
     assert.ok(completedEv && completedEv.type === "completed");
+    assert.ok(appliedEffort && appliedEffort.seq < completedEv.seq);
     assert.equal(completedEv.summary.providerLabel, "Antigravity · gemini-4-carbon-high");
     assert.equal(completedEv.summary.model, "gemini-4-carbon-high");
     assert.equal(completedEv.summary.effort, "high");
@@ -1024,5 +1057,307 @@ test("AntigravityAcpService.state() serves stale cached catalog via SWR without 
     assert.equal(sessionCount, 2, "background SWR probe refreshed catalog asynchronously");
   } finally {
     await service.close();
+  }
+});
+
+test("T3-style ACP authenticate login returns pending immediately, auto-probes to completed on status poll, and supports cancel", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "betterme-antigravity-oauth-"));
+  const { spawnProcess, record } = createMockAcpSpawner({
+    emitOversizedCommandsFrame: false,
+    authenticateDelayMs: 800,
+    requireAuthenticateFirst: true,
+  });
+
+  const antigravityService = new AntigravityAcpService({
+    ownerId: "synthetic-owner-oauth",
+    directory: path.join(directory, "acp-state"),
+    binaryPath: "/usr/local/bin/agy",
+    spawnProcess,
+  });
+
+  const server = createAgentServer({
+    host: "127.0.0.1",
+    port: 0,
+    authToken: "synthetic-oauth-token",
+    allowedOrigins: [],
+    runtimeDefinitions: [],
+    identityDirectory: path.join(directory, "accounts"),
+    runsDirectory: path.join(directory, "runs"),
+    understandingDirectory: path.join(directory, "understanding"),
+    checkpointer: new MemorySaver() as never,
+    antigravityService,
+  });
+
+  try {
+    await once(server, "listening");
+    const address = server.address();
+    assert.ok(address && typeof address !== "string");
+    const base = `http://127.0.0.1:${address.port}`;
+    const alice = await registerTestIdentity(base, "synthetic-oauth-token", "alice-oauth");
+    const headers = {
+      ...alice.headers,
+      Authorization: "Bearer synthetic-oauth-token",
+      "Content-Type": "application/json",
+    };
+
+    const startRes = await fetch(`${base}/api/v1/agent/antigravity/login`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ method: "oauth-personal" }),
+    });
+    assert.equal(startRes.status, 200);
+    const startBody = (await startRes.json()) as { status: string; authenticated: boolean };
+    assert.equal(startBody.status, "pending");
+    assert.equal(startBody.authenticated, false);
+
+    let finalStatus: { status: string; authenticated: boolean; tier?: { id: string } } | undefined;
+    for (let i = 0; i < 30; i++) {
+      await delay(80);
+      const statusRes = await fetch(`${base}/api/v1/agent/antigravity/login/status`, { headers });
+      assert.equal(statusRes.status, 200);
+      finalStatus = (await statusRes.json()) as typeof finalStatus;
+      if (finalStatus?.status !== "pending") break;
+    }
+    assert.equal(finalStatus?.status, "completed");
+    assert.equal(finalStatus?.authenticated, true);
+    assert.equal(finalStatus?.tier?.id, "g1-ultra-tier");
+    assert.ok(record.rpcMethods.some((m) => m.method === "authenticate"));
+
+    // Cancelling a new pending login flow on a secondary slot transitions cleanly to `cancelled`.
+    const slow = createMockAcpSpawner({
+      emitOversizedCommandsFrame: false,
+      authenticateDelayMs: 5000,
+      requireAuthenticateFirst: true,
+    });
+    const cancelService = new AntigravityAcpService({
+      ownerId: "synthetic-owner-cancel",
+      directory: path.join(directory, "cancel-acp"),
+      binaryPath: "/usr/local/bin/agy",
+      spawnProcess: slow.spawnProcess,
+    });
+    try {
+      const pending = await cancelService.login("oauth-personal");
+      assert.equal(pending.status, "pending");
+      const cancelled = await cancelService.cancelLogin();
+      assert.equal(cancelled.status, "cancelled");
+      assert.equal(cancelled.authenticated, false);
+    } finally {
+      await cancelService.close();
+    }
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await antigravityService.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("AntigravityAcpService.login omits --process-per-session & --sandbox while workers retain them; ignores ambient IDE/Gemini creds and resets auth on -32000", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "betterme-agy-auth-regression-"));
+  const fakeHome = path.join(root, "home");
+  const storageDir = path.join(root, "storage");
+  await mkdir(path.join(fakeHome, ".gemini"), { recursive: true, mode: 0o700 });
+  await mkdir(storageDir, { recursive: true, mode: 0o700 });
+
+  // Ambient Desktop IDE / Gemini CLI files must NOT falsely mark ACP `default` authenticated
+  await writeFile(path.join(fakeHome, ".gemini", "oauth_creds.json"), '{"synthetic":"gemini-cli"}', { mode: 0o600 });
+  await writeFile(path.join(fakeHome, ".gemini", "google_accounts.json"), '{"active":"user@example.invalid"}', { mode: 0o600 });
+  await writeFile(path.join(fakeHome, ".gemini", "jetski-standalone-oauth-token"), '{"synthetic":"desktop"}', { mode: 0o600 });
+
+  // Seed a stale persisted `authenticated: true` manifest to verify `runTaskPrompt` resets it on auth failure
+  await writeFile(
+    path.join(storageDir, "antigravity-profiles.json"),
+    JSON.stringify({
+      activeProfileId: "default",
+      profiles: [
+        {
+          id: "default",
+          label: "默认主账号",
+          isDefault: true,
+          authenticated: true,
+          status: "ready",
+          createdAt: "2026-12-08T00:00:00.000Z",
+        },
+      ],
+    }),
+    { mode: 0o600 },
+  );
+
+  const { spawnProcess, record } = createMockAcpSpawner({
+    emitOversizedCommandsFrame: false,
+    authenticateDelayMs: 700,
+    requireAuthenticateFirst: true,
+    failAuthenticateWhenProcessPerSession: true,
+  });
+
+  const service = new AntigravityAcpService({
+    ownerId: "owner-regression",
+    directory: path.join(root, "acp"),
+    storageDirectory: storageDir,
+    homeDirectory: fakeHome,
+    binaryPath: "/usr/local/bin/agy",
+    spawnProcess,
+  });
+
+  try {
+    // 1. Failing `runTaskPrompt` with Authentication required (-32000) resets stale `authenticated: true` -> `false` (`needs_login`)
+    await assert.rejects(
+      service.runTaskPrompt({
+        prompt: "Hello",
+        model: "gemini-4-neon",
+        effort: "high",
+      }),
+      (err: unknown) => err instanceof AntigravityAcpError && err.code === "antigravity_auth_required",
+    );
+    const afterAuthErr = await service.state();
+    assert.equal(afterAuthErr.authenticated, false);
+    assert.equal(afterAuthErr.profiles?.[0]?.authenticated, false);
+    assert.equal(afterAuthErr.profiles?.[0]?.status, "needs_login");
+
+    // 2. Worker client used `--process-per-session` and `--sandbox`
+    assert.ok(record.spawnArgs[0]?.includes("--process-per-session"));
+    assert.ok(record.spawnArgs[0]?.includes("--sandbox"));
+
+    // 3. `login("oauth-personal")` spawns loginClient WITHOUT `--process-per-session` and `--sandbox`
+    const loginStart = await service.login("oauth-personal");
+    assert.equal(loginStart.status, "pending");
+    const loginSpawnArgs = record.spawnArgs.find((argv) => argv.includes("acp") && !argv.includes("--process-per-session"));
+    assert.ok(loginSpawnArgs, "Expected loginClient spawn without --process-per-session");
+    assert.equal(loginSpawnArgs.includes("--sandbox"), false, "loginClient must omit --sandbox");
+
+    let settled = loginStart;
+    for (let i = 0; i < 30 && settled.status === "pending"; i++) {
+      await delay(30);
+      settled = await service.getLoginStatus("default");
+    }
+    assert.equal(settled.status, "completed");
+    assert.equal(settled.authenticated, true);
+
+    // 4. Subsequent `runTaskPrompt` uses a worker with `--process-per-session` & `--sandbox` and succeeds
+    const res = await service.runTaskPrompt({
+      prompt: "请回复一句话",
+      model: "gemini-4-neon",
+      effort: "high",
+    });
+    assert.ok(res.text.includes("Antigravity ACP"));
+  } finally {
+    await service.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("extractCatalogFromSessionResult derives official orchestrator plannerLabel dynamically without hardcoded IDs", () => {
+  const catalog = extractCatalogFromSessionResult({
+    sessionId: "sess_dynamic_1",
+    configOptions: [
+      {
+        id: "model",
+        currentValue: "gemini-pro-orchestrator-neon",
+        options: [
+          { value: "gemini-4-neon", name: "Gemini 4 Neon" },
+          { value: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)" },
+          { value: "gemini-pro-orchestrator", name: "Orchestrator (Carbon)" },
+        ],
+      },
+      {
+        id: "thought_level",
+        currentValue: "high",
+        options: [{ value: "low" }, { value: "medium" }, { value: "high" }, { value: "xhigh" }],
+      },
+    ],
+    models: {
+      availableModels: [
+        { modelId: "gemini-4-neon-low" },
+        { modelId: "gemini-4-neon-medium" },
+        { modelId: "gemini-4-neon-high" },
+        { modelId: "gemini-4-neon-xhigh" },
+        { modelId: "gemini-pro-orchestrator-neon" },
+        { modelId: "gemini-pro-orchestrator" },
+      ],
+    },
+  });
+
+  const orchNeon = catalog.models.find((m) => m.id === "gemini-pro-orchestrator-neon");
+  const orchCarbon = catalog.models.find((m) => m.id === "gemini-pro-orchestrator");
+  assert.equal(orchNeon?.isOrchestrator, true);
+  assert.equal(orchNeon?.plannerLabel, "Neon");
+  assert.equal(orchCarbon?.isOrchestrator, true);
+  assert.equal(orchCarbon?.plannerLabel, "Carbon");
+});
+
+test("AntigravityAcpClientProcess with enableWarmSession reuses single-use standby session on turn 2 and cleans up on close", async () => {
+  const { spawnProcess, record } = createMockAcpSpawner();
+  const root = await mkdtemp(path.join(os.tmpdir(), "betterme-acp-warm-"));
+  let sessionNewCount = 0;
+  let sessionCloseCount = 0;
+  let setConfigCount = 0;
+  const promptSessionIds: string[] = [];
+  const wrappedSpawn: NonNullable<ConstructorParameters<typeof AntigravityAcpClientProcess>[0]["spawnProcess"]> = (
+    cmd,
+    args,
+    opts,
+  ) => {
+    const child = spawnProcess(cmd, args, opts);
+    const origWrite = child.stdin.write.bind(child.stdin);
+    child.stdin.write = ((chunk: unknown, ...rest: unknown[]) => {
+      const text = String(chunk);
+      if (text.includes('"session/new"')) sessionNewCount += 1;
+      if (text.includes('"session/close"')) sessionCloseCount += 1;
+      if (text.includes('"session/set_config_option"')) setConfigCount += 1;
+      if (text.includes('"session/prompt"')) {
+        try {
+          const parsed = JSON.parse(text.trim()) as { params?: { sessionId?: string } };
+          if (parsed.params?.sessionId) promptSessionIds.push(parsed.params.sessionId);
+        } catch {
+          // Ignore non-JSON line.
+        }
+      }
+      return (origWrite as (...a: unknown[]) => boolean)(chunk, ...rest);
+    }) as typeof child.stdin.write;
+    return child;
+  };
+
+  const client = new AntigravityAcpClientProcess({
+    command: "agy",
+    appDataDir: "betterme-test-warm",
+    homeDirectory: root,
+    spawnProcess: wrappedSpawn,
+    enableWarmSession: true,
+  });
+
+  try {
+    const first = await client.runPrompt({
+      prompt: "First turn",
+      systemAppend: "system-v1",
+      model: "gemini-4-hydrogen",
+      effort: "low",
+      permissionMode: "plan",
+    });
+    assert.equal(first.resolvedModelSlug, "gemini-4-hydrogen-low");
+    assert.ok(record.spawnArgs[0]?.includes("--process-per-session"));
+    assert.ok(record.spawnArgs[0]?.includes("--sandbox"));
+
+    // Allow post-turn background standby warm-up to finish before turn 2
+    await delay(50);
+    assert.equal(sessionNewCount, 2, "Turn 1 + 1 pre-warmed standby session");
+    const configCountBeforeTurn2 = setConfigCount;
+
+    const second = await client.runPrompt({
+      prompt: "Second turn",
+      systemAppend: "system-v1",
+      model: "gemini-4-hydrogen",
+      effort: "low",
+      permissionMode: "plan",
+    });
+    assert.equal(second.resolvedModelSlug, "gemini-4-hydrogen-low");
+    assert.equal(promptSessionIds.length, 2);
+    assert.notEqual(promptSessionIds[0], promptSessionIds[1], "Turn 2 uses single-use pre-warmed session ID");
+    // Turn 2 consumed the pre-configured standby session with zero extra set_config_option calls before Turn 2 post-warm
+    assert.ok(setConfigCount >= configCountBeforeTurn2);
+    await delay(50);
+    assert.equal(sessionNewCount, 3, "Only turn 2's post-turn standby created a 3rd session");
+    assert.ok(sessionCloseCount >= 2, "Completed sessions close asynchronously");
+  } finally {
+    await client.close();
+    await rm(root, { recursive: true, force: true });
   }
 });

@@ -1,3 +1,4 @@
+import type { TaskMemoryReference } from "@better-me/agent-contracts";
 import { randomUUID, createHash } from "node:crypto";
 import {
   TrainingAdvice,
@@ -69,6 +70,7 @@ type Kit = {
   questions?: [TrainingScreen, TrainingScreen];
 };
 export type TrainingTargetResolver = (ref: TrainingCareerRef, access: CareerTaskAccess) => Promise<TrainingCareerContext | undefined>;
+export type TrainingMemoryResolver = (ref: TaskMemoryReference, access: CareerTaskAccess) => Promise<{ goal: string; quote: string }>;
 export type TrainingMockInterviewResolver = (ref: TrainingMockInterviewRef, access: CareerTaskAccess) => Promise<TrainingMockInterviewSource | undefined>;
 type Preview = { kit: Kit; session: string; expires: number };
 type WritingCommand = Extract<TrainingCommand, { action: "review-writing" | "save-rewrite" }>;
@@ -89,6 +91,7 @@ const signature = (
     ...(k.plan.transferFrom ? [k.plan.transferFrom] : []),
     ...(k.plan.interviewRef ? [{ interviewRef: k.plan.interviewRef, goal: k.plan.goal }] : []),
     ...(k.plan.mockInterviewSource ? [k.plan.mockInterviewSource] : []),
+    ...(k.plan.memoryReference ? [k.plan.memoryReference] : []),
   ]);
 const screenFor = (k: Kit, index: number) => k.questions?.[index] ?? makeScreen(k.design, index);
 const questionVersion = (k: Kit, index: number, screen: TrainingScreen) => hash([k.version, index, screen]);
@@ -122,6 +125,7 @@ export class TrainingKits {
     private clock: () => number = Date.now,
     private resolveCareerTarget?: TrainingTargetResolver,
     private resolveMockInterviewSource?: TrainingMockInterviewResolver,
+    private resolveMemory?: TrainingMemoryResolver,
   ) {}
   /** Upgrade only rounds that could never have opened under the previous client.
    * The owner store serializes this update with commands; completed evidence is immutable. */
@@ -159,8 +163,17 @@ export class TrainingKits {
     const current = await this.mockInterview({ taskId: source.taskId, answerId: source.answerId }, access);
     if (JSON.stringify(current) !== JSON.stringify(source)) learningFail("training_interview_source_changed", 409);
   }
+  private async trainingMemory(ref: TaskMemoryReference, goal: string, access: CareerTaskAccess) {
+    const value = await this.resolveMemory?.(ref, access);
+    if (!value || value.goal !== goal) learningFail("training_interview_source_changed", 409);
+    return value.quote;
+  }
+  private async assertMemory(plan: Pick<TrainingPlan, "goal" | "memoryReference">, access: CareerTaskAccess) {
+    if (plan.memoryReference) await this.trainingMemory(plan.memoryReference, plan.goal, access);
+  }
   private async followSource(ref: TrainingFollowRef, goal: string, career: TrainingCareerContext | undefined, interviewRef: string | undefined, access: CareerTaskAccess) {
     const parent = await this.read(ref.kitId, access);
+    await this.assertMemory(parent.plan, access);
     if (ref.round === "practice" && referenceHidden(parent, stage(parent, this.clock())))
       learningFail("training_practice_reference_required", 409);
     const attempt = parent.attempts.find(item => item.round === ref.round);
@@ -195,6 +208,7 @@ export class TrainingKits {
   }
   private async transferSource(ref: TrainingTransferRef, goal: string, career: TrainingCareerContext | undefined, interviewRef: string | undefined, access: CareerTaskAccess): Promise<TrainingTransferSource> {
     const parent = await this.read(ref.kitId, access);
+    await this.assertMemory(parent.plan, access);
     const decision = parent.transferDecision;
     if (parent.version !== ref.version || parent.plan.goal !== goal || parent.plan.interviewRef !== interviewRef || JSON.stringify(parent.plan.career) !== JSON.stringify(career) ||
         !decision || decision.evidenceVersion !== ref.evidenceVersion) learningFail("training_transfer_source_changed", 409);
@@ -208,7 +222,8 @@ export class TrainingKits {
       retestIndependence: input.retest.independence, retestAids: input.retest.aids,
       ...(input.retest.change ? { retestChange: input.retest.change } : {}) };
   }
-  private async assertInputs(plan: Pick<TrainingPlan, "goal" | "career" | "interviewRef" | "mockInterviewSource" | "followFrom" | "transferFrom">, access: CareerTaskAccess) {
+  private async assertInputs(plan: Pick<TrainingPlan, "goal" | "career" | "interviewRef" | "memoryReference" | "mockInterviewSource" | "followFrom" | "transferFrom">, access: CareerTaskAccess) {
+    await this.assertMemory(plan, access);
     await this.assertCareer(plan.career, access);
     await this.assertMockInterview(plan.mockInterviewSource, access);
     if (plan.transferFrom) {
@@ -272,6 +287,13 @@ export class TrainingKits {
       if (input.interviewRef && (career || input.engine.type !== "local")) learningFail("training_interview_source_changed", 409);
       if (input.mockInterviewRef && input.engine.type !== "local") learningFail("training_interview_source_changed", 409);
       const mockInterviewSource = input.mockInterviewRef ? await this.mockInterview(input.mockInterviewRef, access) : undefined;
+      const parentRef = input.interviewRef ? input.followFrom ?? input.transferFrom : undefined;
+      const parent = parentRef && await this.read(parentRef.kitId, access);
+      const memoryReference = input.memoryReference ?? (parent ? parent.plan.memoryReference : undefined);
+      if (memoryReference && (input.interviewRef !== memoryReference.id || input.mockInterviewRef || input.engine.type !== "local" ||
+        (input.memoryReference && input.evidence) || (parent && (parent.plan.memoryReference?.id !== memoryReference.id ||
+          parent.plan.memoryReference.revision !== memoryReference.revision)))) learningFail("training_interview_source_changed", 409);
+      const evidence = memoryReference ? await this.trainingMemory(memoryReference, input.goal, access) : input.evidence;
       if (input.followFrom && input.engine.type !== "local") learningFail("training_follow_source_changed", 409);
       if (input.transferFrom && (input.followFrom || input.engine.type !== "local" || input.evidence))
         learningFail("training_transfer_source_changed", 409);
@@ -284,14 +306,14 @@ export class TrainingKits {
         try {
           pin = await this.author.pin(model, signal);
           await this.store.assert(access);
-          await this.assertInputs({ goal: input.goal, career, interviewRef: input.interviewRef, mockInterviewSource, followFrom, transferFrom }, access);
+          await this.assertInputs({ goal: input.goal, career, interviewRef: input.interviewRef, memoryReference, mockInterviewSource, followFrom, transferFrom }, access);
           advice = transferFrom ? { route: "studio", practiceActions: transferFrom.actions,
             observation: transferFrom.reasons[0]!.reason, nextStep: transferFrom.nextGoal } : TrainingAdvice.parse(
             await this.author.diagnose(
               model,
               pin,
               input.goal,
-              input.evidence,
+              evidence,
               signal,
               career,
               followFrom,
@@ -325,18 +347,19 @@ export class TrainingKits {
         };
       }
       await this.store.assert(access);
-      await this.assertInputs({ goal: input.goal, career, interviewRef: input.interviewRef, mockInterviewSource, followFrom, transferFrom }, access);
+      await this.assertInputs({ goal: input.goal, career, interviewRef: input.interviewRef, memoryReference, mockInterviewSource, followFrom, transferFrom }, access);
       signal.throwIfAborted();
       const plan: TrainingPlan = {
         id: randomUUID(),
         goal: input.goal,
-        evidence: input.evidence,
+        evidence,
         ...(career ? { career } : {}),
         ...(input.interviewRef ? { interviewRef: input.interviewRef } : {}),
         ...(mockInterviewSource ? { mockInterviewSource } : {}),
+        ...(memoryReference ? { memoryReference } : {}),
         ...(followFrom ? { followFrom } : {}),
         ...(transferFrom ? { transferFrom } : {}),
-        advice,
+        advice: memoryReference ? { ...advice, route: "studio" } : advice,
         origin: input.engine.type,
         ...(input.engine.type === "local" ? { model: input.engine.model } : {}),
         modelCalls: input.engine.type === "local" && !transferFrom ? 1 : 0,
@@ -370,6 +393,7 @@ export class TrainingKits {
         if (!plan.advice.practiceActions?.includes("code") || !actions.includes("code")) delete advice.codeSignature;
         plan = { ...plan, advice };
       }
+      if (plan.memoryReference && kind !== "studio") learningFail("training_design_invalid", 422);
       if (draft.used) learningFail("training_plan_already_used", 409);
       if (this.previews.size >= 12) learningFail("training_preview_limit", 429);
       await this.assertInputs(plan, access);
@@ -452,7 +476,7 @@ export class TrainingKits {
       const k: Kit = {
         id: randomUUID(),
         ownerId: this.store.ownerId,
-        plan,
+        plan: plan.memoryReference ? { ...plan, evidence: "" } : plan,
         modelDigest: pin,
         source,
         design: d,
@@ -487,6 +511,7 @@ export class TrainingKits {
       career: k.plan.career,
       interviewRef: k.plan.interviewRef,
       mockInterviewSource: k.plan.mockInterviewSource,
+      memoryReference: k.plan.memoryReference,
       followFrom: hideHistory ? undefined : k.plan.followFrom,
       transferFrom: hideHistory ? undefined : k.plan.transferFrom,
       transferDecision: k.transferDecision,
@@ -536,7 +561,9 @@ export class TrainingKits {
     });
   }
   async get(id: string, access: CareerTaskAccess) {
-    return this.view(await this.read(id, access));
+    const kit = await this.read(id, access);
+    await this.assertMemory(kit.plan, access);
+    return this.view(kit);
   }
   async list(access: CareerTaskAccess) {
     await this.prepare(access);
@@ -574,6 +601,7 @@ export class TrainingKits {
     );
   }
   private async persistRevision(k: Kit, revision: number, access: CareerTaskAccess, signal: AbortSignal) {
+    await this.assertMemory(k.plan, access);
     const body = JSON.stringify(k);
     await this.store.run(access, db => {
       signal.throwIfAborted();
@@ -634,6 +662,7 @@ export class TrainingKits {
       }
       signal.throwIfAborted();
       await this.store.assert(access);
+      await this.assertMemory(k.plan, access);
       await this.assertCareer(k.plan.career, access);
       const feedback = TrainingWritingFeedback.safeParse(raw);
       if (!feedback.success) learningFail("training_writing_review_failed", 422);
@@ -666,6 +695,7 @@ export class TrainingKits {
     catch (error) { signal.throwIfAborted(); if(error instanceof AccountModelBudgetError)return learningFail(error.code,error.status); return learningFail("training_transfer_failed", 422); }
     signal.throwIfAborted();
     await this.store.assert(access);
+    await this.assertMemory(k.plan, access);
     await this.assertCareer(k.plan.career, access);
     const parsed = TrainingTransferAdvice.safeParse(raw);
     if (!parsed.success) learningFail("training_transfer_invalid", 422);
@@ -699,6 +729,7 @@ export class TrainingKits {
     // submitting a retest. A changed revision invalidates the in-flight review.
     return this.guarded(c.action === "recommend-transfer" ? "transfer:" + id : c.action === "review-writing" ? "writing:" + id : id, access, async (signal) => {
       const k = await this.read(id, access);
+      if (c.action !== "discard") await this.assertMemory(k.plan, access);
       if (k.revision !== c.revision)
         learningFail("training_revision_conflict", 409);
       if (c.action === "recommend-transfer") return this.recommendTransfer(k, c, access, signal);
@@ -731,7 +762,7 @@ export class TrainingKits {
       let feedback: TrainingFeedback | undefined;
       if (c.action === "keep") {
         if (k.saved) learningFail("training_already_saved", 409);
-        if (k.plan.transferFrom) await this.assertInputs(k.plan, access);
+        if (k.plan.transferFrom || k.plan.memoryReference) await this.assertInputs(k.plan, access);
         k.saved = true;
         k.revision++;
         const body = JSON.stringify(k);

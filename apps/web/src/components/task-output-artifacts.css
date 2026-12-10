@@ -15,3 +15,12 @@
 .task-output-artifact pre { max-height: min(480px, 60dvh); overflow: auto; overscroll-behavior: contain; white-space: pre-wrap; overflow-wrap: anywhere; word-break: normal; font-size: 12px; line-height: 1.65; padding: 10px; border-radius: 8px; background: var(--ui-canvas, #f5f6f8); }
 .task-output-artifact p { font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
 @media (max-width:840px),(pointer:coarse) { .task-output-artifact :is(button,summary) { min-height: 44px; } }
+
+.agent-visual-artifact { padding: clamp(12px, 2vw, 18px); }
+.agent-visual-artifact-bars { display: grid; gap: 5px; margin-block: 12px; }
+.agent-visual-artifact-bar { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr) 2ch; gap: 8px; align-items: center; padding: 7px; text-align: start; border: 1px solid transparent; border-radius: 6px; color: inherit; background: transparent; overflow-wrap: anywhere; }
+.agent-visual-artifact-bar[aria-pressed="true"] { border-color: var(--ui-border, #8498af); background: var(--ui-surface-soft, #818cf81b); }
+.agent-visual-artifact-bar-track { display: block; border-radius: 5px; overflow: hidden; background: var(--ui-surface-soft, #818cf81b); }
+.agent-visual-artifact-bar-track > span { display: block; height: 7px; border-radius: inherit; background: var(--ui-accent, #3c72a7); }
+.agent-visual-artifact-evidence { margin-block-start: 10px; padding-block-start: 8px; border-block-start: 1px solid var(--ui-border, #8498af); font-size: 13px; overflow-wrap: anywhere; }
+.agent-visual-artifact-evidence blockquote { margin: 2px 0 8px; color: var(--ui-text-muted, #667085); }

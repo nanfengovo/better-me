@@ -44,7 +44,7 @@ test("understanding HTTP authenticates, keeps consensus separate and guards exac
     const first=await taskApi.start(session.id,initial);assert.equal(first.status,202,await first.clone().text());
     session = await taskApi.settled(session.id);
     assert.equal(session.phase, "awaiting-answer"); assert.ok(session.question);
-    assert.equal((await taskApi.start(session.id,initial)).status, 200);
+    assert.equal((await taskApi.start(session.id,initial)).status, 202);
     assert.equal(calls, 1, "retrying delivery is not a new model run");
     const next = { expectedRevision: session.revision, idempotencyKey: "second-turn-key", answer: "准确，仅任务编排。", selectedOptionIds: ["orchestration"], consentToSend: true, runtime };
     assert.equal((await taskApi.start(session.id,next)).status, 202);
@@ -81,9 +81,7 @@ test("understanding HTTP discovers unsupported runtimes without legacy probes an
   });
   const server = createAgentServer({ port: 0, host: "127.0.0.1", authToken: "isolated-discovery-token", allowedOrigins: ["http://fixture.invalid"],
     checkpointer: new MemorySaver() as never, runsDirectory: path.join(dir, "runs"), understandingDirectory: path.join(dir, "sessions"),
-    // This hermetic single-owner fixture separately exercises the native compatibility gate.
-    // Default multi-account rejection is covered by identity-http.test.ts.
-    runtimeDefinitions: [definition], trustedSingleUserRuntimeExecution: true,
+    runtimeDefinitions: [definition],
   });
   try {
     await once(server, "listening");

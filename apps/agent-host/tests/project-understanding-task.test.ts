@@ -187,12 +187,19 @@ test("project-understanding is a real root-linked kind; reads, two turns, exact 
     if(calls===1)return JSON.stringify({kind:"read",requests:[{grantId:grant.id,operation:"read",path:"Task.cs"}]});
     const item=ctx.context.evidence[0];assert.ok(item);assert.equal(item.excerpt,"class Task {\r\n  void Receipt() {}\r\n}\r\n");assert.equal(item.startOffset,0);assert.equal(item.endOffset,item.excerpt.length);assert.ok(ctx.citableEvidenceIds.includes(item.id));
     if(calls===3){assert.ok(prompt.includes("  本人只排查回执。  "));assert.ok(prompt.includes("设备完成动作"));}
-    return reply(prompt,calls===3,item.id);
+    const output = { text: reply(prompt,calls===3,item.id) };
+    recordProviderObservation(output, { wallMs: 125, inputTokens: 1500, outputTokens: 120, cachedInputTokens: 1024 });
+    return output;
   }};
   const first=command(task,"project-first-turn");await kernel.run(task.id,"start",first,runtime,access);task=await settled(kernel,task.id);assert.equal(task.status,"awaiting_answer",task.error);assert.equal(task.usage.modelCalls,2);assert.equal(task.usage.toolCalls,2);
   assert.ok(task.events.some(event=>event.kind==="tool_call"&&event.detail.includes("Task.cs")),"journal identifies the actual file sent to the broker");
   assert.ok(task.events.some(event=>event.kind==="tool_result"&&event.detail.includes("Task.cs:1–")),"journal identifies the actual returned evidence coordinates");
   assert.ok(task.events.some(event=>event.kind==="model"&&event.detail.includes("有效消息")),"model dispatch records the real prepared context count");
+  const saved = JSON.parse(await readFile(path.join(directory, "tasks", `${task.id}.json`), "utf8"));
+  const contextReceipts = saved.recent.filter((row: { kind?: string }) => row.kind === "project_context_receipt");
+  assert.equal(contextReceipts[0].hostInputPrefixBytes, undefined);
+  assert.ok(contextReceipts[1].hostInputPrefixBytes > 400);
+  assert.ok(task.events.some(event => event.kind === "receipt" && event.detail.includes("供应方缓存命中 1024")));
   assert.equal((await kernel.run(task.id,"start",first,runtime,access)).id,task.id);assert.equal(calls,2,"same receipt never replays even with old revision");
   await assert.rejects(kernel.run(task.id,"answer",command(task,"invalid-option-key","",["forged"]),runtime,access),error=>(error as {code?:string}).code==="invalid_input");assert.equal(calls,2);
   await kernel.run(task.id,"answer",command(task,"project-second-turn","  本人只排查回执。  ",["done"]),runtime,access);task=await settled(kernel,task.id);assert.equal(task.status,"awaiting_review",task.error);assert.equal(task.usage.modelCalls,3);assert.equal(task.rootLedger!.usage.modelCalls,3);assert.equal(task.project.confirmation,undefined);

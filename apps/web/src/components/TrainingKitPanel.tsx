@@ -113,6 +113,7 @@ const starters = {
 };
 const problems: Record<string, [string, string]> = {
   training_retest_repeated: ["复测题与首题过于相似。请调整练习描述，重新分析并生成换情境题。", "The retest repeats the first exercise. Adjust the description and generate a new pair."],
+  task_memory_invalidated: ["面试记忆的授权或来源版本已变化。请回到面试复盘核对。", "The interview memory access or source version changed. Review it in interview feedback."],
   training_interview_source_changed: ["练习与原面试问题或验收标准不匹配。请从面试复盘重新打开。", "The exercise and the interview criterion do not match. Reopen it from interview feedback."],
   training_career_target_changed: [
     "目标、计划或岗位关联已变化，或尚未保存。请回到当前任务核对后再开始。",
@@ -202,7 +203,7 @@ function describeAnswer(a: TrainingAnswer, screen?: TrainingScreen) {
     readableStudioAnswer(screen?.fields.find(field => field.key === key), value)).join(" · ");
   return "answer" in a ? a.answer : `+${a.delay} → ${a.prediction}`;
 }
-type InterviewPractice = { followUpId: string; criterion: string; evidence: string; savedKit?: { id: string; version: string } };
+type InterviewPractice = { followUpId: string; criterion: string; evidence: string; memoryReference?: TrainingStart["memoryReference"]; savedKit?: { id: string; version: string } };
 
 export function TrainingKitPanel({
   confirmedGoal,
@@ -384,7 +385,8 @@ function Workshop({
         {
           requestId: crypto.randomUUID(),
           goal: g,
-          evidence: e,
+          evidence: interview?.memoryReference && !continuation ? "" : e,
+          ...(interview?.memoryReference && !continuation ? { memoryReference: interview.memoryReference } : {}),
           ...(interviewRef ? { interviewRef } : {}),
           ...(mockInterviewSeed && !example
             ? { mockInterviewRef: { taskId: mockInterviewSeed.taskId, answerId: mockInterviewSeed.answerId } }

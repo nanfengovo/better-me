@@ -19,6 +19,8 @@ import {
 } from "@better-me/agent-contracts";
 import type { RuntimeRegistry } from "../runtime/registry.js";
 import { privateDirectory, readPrivateJson, writePrivateJson } from "../identity/private-json.js";
+import { AntigravityAcpError } from "../antigravity/client.js";
+import type { AntigravityAcpService } from "../antigravity/service.js";
 import {
   ApiAuthorization,
   ClaudeAuthorizationCode,
@@ -30,8 +32,10 @@ import {
   nativeLaunch,
 } from "./adapters.js";
 import { IsolatedNativeProcess, NativeToolError, type NativeProcessRunner } from "./process.js";
+import { discoverNativeCliModels } from "./model-discovery.js";
 import type { ProviderTokenUsage } from "../tasks/usage-meter.js";
 import type { NativeDispatchReceipt } from "../tasks/provider-observation.js";
+import type { ReportAppliedEffort } from "../kernel/model-protocol.js";
 
 export type NativeLease = { session: string; valid: () => Promise<boolean> };
 export type NativeCapability = UnderstandingCapability & {
@@ -49,7 +53,25 @@ export type NativeLogin = {
   runtimeId?: string;
   profileId?: string;
   acceptsCode?: boolean;
+  errorCode?: string;
 };
+
+const SAFE_LOGIN_ERROR_CODES = new Set([
+  "network_proxy_blocked",
+  "managed_policy_unavailable",
+  "sandbox_unavailable",
+  "timeout",
+  "authorization_failed",
+  "runtime_terminated",
+  "process_failed",
+]);
+
+function safeLoginErrorCode(error: unknown): string {
+  if (error instanceof NativeToolError && SAFE_LOGIN_ERROR_CODES.has(error.code)) {
+    return error.code;
+  }
+  return "process_failed";
+}
 
 type Pending = {
   lease: NativeLease;
@@ -67,6 +89,9 @@ type Pending = {
 const MAX_PROFILES = 16;
 const DEFAULT_PROFILE_CREATED_AT = "2026-01-01T00:00:00.000Z";
 const supportedIds = new Set<string>(NativeId.options);
+type ProtocolProbeResult = "passed" | "protocol_incompatible" | "managed_policy_unavailable" | "runtime_terminated";
+const MAX_SHARED_PROTOCOL_PROBES = 64;
+const sharedDefaultRunnerProbes = new Map<string, Promise<ProtocolProbeResult>>();
 
 const PersistedNativeProfileMetaSchema = z
   .object({
@@ -93,10 +118,8 @@ type PersistedNativeProfilesManifest = z.infer<typeof PersistedNativeProfilesMan
  * created in this owner's private directory. No ambient auth-file discovery. */
 export class NativeAccountTools {
   private readonly runner: NativeProcessRunner;
-  private probes = new Map<
-    string,
-    Promise<"passed" | "protocol_incompatible" | "managed_policy_unavailable" | "runtime_terminated">
-  >();
+  private readonly usesDefaultRunner: boolean;
+  private probes = new Map<string, Promise<ProtocolProbeResult>>();
   private generation = new Map<string, string>();
   private pending?: Pending;
   private active = new Map<string, Set<AbortController>>();
@@ -116,9 +139,12 @@ export class NativeAccountTools {
       directory: string;
       registry: RuntimeRegistry;
       runner?: NativeProcessRunner;
+      antigravity?: AntigravityAcpService;
+      networkSettingsPath?: string;
     },
   ) {
-    this.runner = options.runner ?? new IsolatedNativeProcess();
+    this.usesDefaultRunner = !options.runner;
+    this.runner = options.runner ?? new IsolatedNativeProcess({ networkSettingsPath: options.networkSettingsPath });
   }
 
   private filename(id: NativeId, name = "connection.json", profileId: NativeProfileId = "default") {
@@ -244,11 +270,10 @@ export class NativeAccountTools {
   private async checkProtocol(id: NativeId, command: string) {
     const stat = await fs.stat(command).catch(() => undefined);
     const key = `${id}:${command}:${stat?.mtimeMs}:${stat?.size}`;
-    let probe = this.probes.get(key);
+    const cache = this.usesDefaultRunner ? sharedDefaultRunnerProbes : this.probes;
+    let probe = cache.get(key);
     if (!probe) {
-      probe = (async (): Promise<
-        "passed" | "protocol_incompatible" | "managed_policy_unavailable" | "runtime_terminated"
-      > => {
+      probe = (async (): Promise<ProtocolProbeResult> => {
         await privateDirectory(this.options.directory);
         const directory = await fs.mkdtemp(path.join(this.options.directory, "probe-"));
         try {
@@ -315,7 +340,11 @@ export class NativeAccountTools {
           await fs.rm(directory, { recursive: true, force: true });
         }
       })();
-      this.probes.set(key, probe);
+      if (this.usesDefaultRunner && cache.size >= MAX_SHARED_PROTOCOL_PROBES) {
+        const oldestKey = cache.keys().next().value;
+        if (oldestKey !== undefined) cache.delete(oldestKey);
+      }
+      cache.set(key, probe);
     }
     return probe;
   }
@@ -324,6 +353,60 @@ export class NativeAccountTools {
     const isolated = await this.runner.isolation();
     return Promise.all(
       this.options.registry.list().map(async (runtime) => {
+        if (runtime.id === "antigravity" && this.options.antigravity) {
+          const acp = await this.options.antigravity.state();
+          const installed = acp.installed || (runtime.status === "available" && Boolean(runtime.resolvedCommand));
+          if (!installed) {
+            return {
+              id: runtime.id,
+              name: runtime.name,
+              available: false,
+              supported: false,
+              authorized: false,
+              authMethods: [],
+              code: "not_installed" as const,
+              reason: "未找到本机可执行文件；不会自动安装。",
+            };
+          }
+          const activeId = acp.activeProfileId ?? "default";
+          const activeProfile = acp.profiles?.find((p) => p.id === activeId);
+          const tierName = (acp.tier?.name ?? activeProfile?.tier?.name)?.trim();
+          const slotLabel = activeProfile?.label
+            ? `${activeProfile.label}${tierName ? ` · ${tierName}` : ""}`
+            : tierName || (activeId === "default" ? "默认主账号" : activeId);
+          const modelSummary = `${acp.defaultModelId || "gemini-4-neon"} (${acp.defaultEffort || "high"})`;
+          if (!acp.authenticated) {
+            return {
+              id: runtime.id,
+              name: runtime.name,
+              available: true,
+              supported: false,
+              authorized: false,
+              authMethods: ["browser"] as NativeCapability["authMethods"],
+              code: "needs_authorization" as const,
+              reason:
+                acp.error ||
+                "已检测到本机 Antigravity CLI (agy)；点击「使用 Google 账号登录」即可自动打开浏览器完成授权并验证接入。",
+            };
+          }
+          const degradedError = !acp.available && activeProfile?.status === "error";
+          return {
+            id: runtime.id,
+            name: runtime.name,
+            available: true,
+            supported: !degradedError,
+            authorized: true,
+            authorizationMode: "native" as const,
+            authMethods: ["browser"] as NativeCapability["authMethods"],
+            model: modelSummary,
+            code: degradedError ? ("needs_verification" as const) : ("ready" as const),
+            reason: degradedError
+              ? acp.error || "已检测到登录态，但上次 ACP 会话探测未通过；请点击验证 ACP 协议重新核对。"
+              : activeProfile?.status === "rate_limited"
+                ? `已接入 Antigravity ACP（当前槽位：${slotLabel} 触发 429 限流）；可切换或新建其他隔离副号槽位。`
+                : `已接入官方 Antigravity ACP 协议（当前槽位：${slotLabel}）；每轮资料仍需单独授权。`,
+          };
+        }
         const parsed = NativeId.safeParse(runtime.id);
         const credential = parsed.success ? await this.current(parsed.data, "default") : undefined;
         const base = {
@@ -433,7 +516,12 @@ export class NativeAccountTools {
       }
     }
 
-    const { manifest } = await this.readManifest(id);
+    const [models, { manifest }] = await Promise.all([
+      installed && runtime?.resolvedCommand
+        ? discoverNativeCliModels(id, runtime.resolvedCommand)
+        : Promise.resolve(undefined),
+      this.readManifest(id),
+    ]);
     const profiles: NativeAccountProfile[] = await Promise.all(
       manifest.profiles.map(async (meta: PersistedNativeProfileMeta): Promise<NativeAccountProfile> => {
         const credential = await this.current(id, meta.id);
@@ -481,6 +569,8 @@ export class NativeAccountTools {
       activeProfileId: manifest.activeProfileId,
       profiles,
       ...(unavailableReason ? { unavailableReason } : {}),
+      ...(models && models.length > 0 ? { models: [...models] } : {}),
+      ...(runtime?.version ? { cliVersion: runtime.version.slice(0, 80) } : {}),
     });
   }
 
@@ -710,6 +800,7 @@ export class NativeAccountTools {
         slotKey,
         public: {
           state: "pending",
+          runtimeId: "codex",
           expiresAt: Date.now() + 10 * 60_000,
           ...(profileId !== "default" ? { profileId } : {}),
         },
@@ -723,7 +814,7 @@ export class NativeAccountTools {
             command,
             args: ["-c", 'cli_auth_credentials_store="file"', "login", "--device-auth"],
             directory,
-            hosts: ["auth.openai.com"],
+            hosts: ["auth.openai.com", "chatgpt.com", "api.openai.com"],
             codexManagedPreferences: true,
             signal: controller.signal,
             timeoutMs: 10 * 60_000,
@@ -740,16 +831,19 @@ export class NativeAccountTools {
             },
           });
           const auth = await readPrivateJson(path.join(directory, "codex", "auth.json"));
+          const authMode = auth && typeof auth === "object" && "auth_mode" in auth ? auth.auth_mode : undefined;
+          const validAuthMode =
+            authMode === undefined || authMode === "chatgpt" || authMode === "chatgpt_auth_tokens";
           if (
             !auth ||
             typeof auth !== "object" ||
-            !("auth_mode" in auth) ||
-            auth.auth_mode !== "chatgpt" ||
+            !validAuthMode ||
             !("tokens" in auth) ||
             !auth.tokens ||
             typeof auth.tokens !== "object" ||
             !("access_token" in auth.tokens) ||
-            typeof auth.tokens.access_token !== "string"
+            typeof auth.tokens.access_token !== "string" ||
+            !auth.tokens.access_token.trim()
           ) {
             throw new NativeToolError("authorization_failed");
           }
@@ -765,12 +859,15 @@ export class NativeAccountTools {
             });
             pending.public = {
               state: "complete",
+              runtimeId: "codex",
               ...(profileId !== "default" ? { profileId } : {}),
             };
           });
-        } catch {
+        } catch (error) {
           pending.public = {
             state: "failed",
+            runtimeId: "codex",
+            errorCode: safeLoginErrorCode(error),
             ...(profileId !== "default" ? { profileId } : {}),
           };
           if (this.generation.get(slotKey) === generation) {
@@ -888,10 +985,11 @@ export class NativeAccountTools {
               ...(profileId !== "default" ? { profileId } : {}),
             };
           });
-        } catch {
+        } catch (error) {
           pending.public = {
             state: "failed",
             runtimeId: id,
+            errorCode: safeLoginErrorCode(error),
             ...(profileId !== "default" ? { profileId } : {}),
           };
           if (this.generation.get(slotKey) === generation) {
@@ -965,6 +1063,7 @@ export class NativeAccountTools {
 
   async invalidateSession(session: string): Promise<void> {
     this.revokedSessions.add(session);
+    this.options.antigravity?.invalidateSession(session);
     for (const controller of this.sessionProcesses.get(session) ?? []) controller.abort();
     if (this.pending?.lease.session === session) {
       this.pending.controller.abort();
@@ -997,6 +1096,33 @@ export class NativeAccountTools {
     }
   }
 
+  private parseAntigravitySlot(
+    idValue: string,
+  ): { isAntigravity: true; profileId?: string } | { isAntigravity: false } {
+    if (idValue === "antigravity") return { isAntigravity: true };
+    if (idValue.startsWith("antigravity@")) {
+      const rawSlot = idValue.slice("antigravity@".length).trim();
+      return { isAntigravity: true, profileId: rawSlot && rawSlot !== "default" ? rawSlot : undefined };
+    }
+    return { isAntigravity: false };
+  }
+
+  private mapAntigravityError(error: unknown): never {
+    if (error instanceof AntigravityAcpError) {
+      if (error.kind === "auth" || error.code === "antigravity_auth_required") {
+        throw new NativeToolError("authorization_required", 403);
+      }
+      if (error.code === "antigravity_not_installed") {
+        throw new NativeToolError("not_installed", 422);
+      }
+      if (error.kind === "limit" || error.status === 429) {
+        throw new NativeToolError("rate_limited", 429);
+      }
+      throw new NativeToolError(error.code, error.status);
+    }
+    throw error;
+  }
+
   async reasoner(
     idValue: string,
     lease: NativeLease,
@@ -1007,8 +1133,63 @@ export class NativeAccountTools {
       signal: AbortSignal,
       onUsage?: (usage: ProviderTokenUsage) => void,
       onReceipt?: (receipt: NativeDispatchReceipt) => void,
+      onEffortApplied?: ReportAppliedEffort,
     ) => Promise<string>
   > {
+    const agySlot = this.parseAntigravitySlot(idValue);
+    if (agySlot.isAntigravity && this.options.antigravity) {
+      const acp = this.options.antigravity;
+      const overrideModel =
+        options?.model !== undefined ? NativeRuntimeModelSchema.parse(options.model) : undefined;
+      const effort =
+        options?.effort !== undefined ? AntigravityEffortLevelSchema.parse(options.effort) : undefined;
+      await this.assertLease(lease);
+      const initialPin = await this.authorizationFingerprint(idValue, lease);
+      const state = await acp.state(undefined, agySlot.profileId).catch((error) => this.mapAntigravityError(error));
+      if (!state.installed) throw new NativeToolError("not_installed", 422);
+      if (!state.authenticated) throw new NativeToolError("authorization_required", 403);
+      const model = overrideModel ?? (state.defaultModelId || "gemini-4-neon");
+      const resolvedEffort = effort ?? (state.defaultEffort || "high");
+      return async (prompt, signal, onUsage, onReceipt, onEffortApplied) => {
+        signal.throwIfAborted();
+        await this.assertLease(lease);
+        if (!prompt.trim() || Buffer.byteLength(prompt) > 1_000_000) throw new NativeToolError("prompt_limit");
+        if ((await this.authorizationFingerprint(idValue, lease)) !== initialPin) {
+          throw new NativeToolError("authorization_changed", 409);
+        }
+        try {
+          const result = await acp.runTaskPrompt(
+            {
+              ...(agySlot.profileId ? { profileId: agySlot.profileId } : {}),
+              prompt,
+              model,
+              effort: resolvedEffort,
+              permissionMode: "plan",
+              signal,
+              onEffortApplied,
+            },
+            lease.session,
+          );
+          if (result.usage) {
+            onUsage?.({
+              inputTokens: result.usage.inputTokens,
+              outputTokens: result.usage.outputTokens,
+              ...(result.usage.cachedReadTokens !== undefined
+                ? { cachedInputTokens: result.usage.cachedReadTokens }
+                : {}),
+            });
+          }
+          onReceipt?.({
+            dispatchId: randomUUID(),
+            mode: "one-shot-isolated",
+            providerSessionObserved: true,
+          });
+          return result.text;
+        } catch (error) {
+          return this.mapAntigravityError(error);
+        }
+      };
+    }
     const slot = parseNativeRuntimeSlot(idValue);
     if (!slot) throw new NativeToolError("runtime_identity_isolation_required", 403);
     const id = NativeId.parse(slot.providerId);
@@ -1027,7 +1208,7 @@ export class NativeAccountTools {
     if (this.generation.get(slotKey) !== initial.generation) {
       throw new NativeToolError("authorization_changed", 409);
     }
-    return (prompt, signal, onUsage, onReceipt) => {
+    return (prompt, signal, onUsage, onReceipt, onEffortApplied) => {
       if (signal.aborted) return Promise.reject(signal.reason);
       const previous = this.execution.get(slotKey) ?? Promise.resolve();
       let waiting = true;
@@ -1037,7 +1218,7 @@ export class NativeAccountTools {
         const result = await this.execute(id, profileId, slotKey, command, initial.generation, prompt, signal, lease, {
           overrideModel,
           effort,
-        });
+        }, onEffortApplied);
         if (result.usage) onUsage?.(result.usage);
         onReceipt?.(result.receipt);
         return result.text;
@@ -1067,6 +1248,14 @@ export class NativeAccountTools {
   async authorizationFingerprint(idValue: string, lease: NativeLease): Promise<string> {
     await this.changes;
     await this.assertLease(lease);
+    const agySlot = this.parseAntigravitySlot(idValue);
+    if (agySlot.isAntigravity && this.options.antigravity) {
+      try {
+        return await this.options.antigravity.authorizationFingerprint(agySlot.profileId);
+      } catch (error) {
+        return this.mapAntigravityError(error);
+      }
+    }
     const slot = parseNativeRuntimeSlot(idValue);
     if (!slot) {
       NativeId.parse(idValue);
@@ -1124,6 +1313,7 @@ export class NativeAccountTools {
     signal: AbortSignal,
     lease: NativeLease,
     launchOptions?: { overrideModel?: string; effort?: AntigravityEffortLevel },
+    onEffortApplied?: ReportAppliedEffort,
   ): Promise<{ text: string; usage?: ProviderTokenUsage; receipt: NativeDispatchReceipt }> {
     signal.throwIfAborted();
     await this.assertLease(lease);
@@ -1164,7 +1354,7 @@ export class NativeAccountTools {
           auth,
         );
       }
-      const launch = await nativeLaunch(id, credential, directory, launchOptions);
+      const { requestEffort, ...launch } = await nativeLaunch(id, credential, directory, launchOptions);
       const decoder = new NativeOutput(id);
       combined.throwIfAborted();
       await this.assertLease(lease);
@@ -1173,6 +1363,13 @@ export class NativeAccountTools {
       }
       combined.throwIfAborted();
       const dispatchId = randomUUID();
+      let effortReported = false;
+      const reportStartedEffort = () => {
+        if (requestEffort && !effortReported && decoder.dispatchStarted) {
+          effortReported = true;
+          onEffortApplied?.(requestEffort);
+        }
+      };
       try {
         await this.runner.run({
           command,
@@ -1180,7 +1377,10 @@ export class NativeAccountTools {
           directory,
           stdin: prompt,
           signal: combined,
-          onOutput: (chunk) => decoder.feed(chunk),
+          onOutput: (chunk) => {
+            decoder.feed(chunk);
+            reportStartedEffort();
+          },
         });
       } catch (runError) {
         if (runError instanceof NativeToolError && runError.code === "rate_limited") {
@@ -1194,6 +1394,7 @@ export class NativeAccountTools {
         throw runError;
       }
       const answer = decoder.finish();
+      reportStartedEffort();
       const refreshed =
         credential.mode === "native"
           ? await readPrivateJson(

@@ -1,3 +1,4 @@
+import { TaskMemoryReferences } from "../src/memory/references.js";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -42,6 +43,18 @@ async function applyReviewedRule(helper: ReturnType<typeof createReplayFeedback>
     initialContent: "用户审查的原有规则。", patchIds: analyzed.report.evolutionPatches.map(patch => patch.id) }, access);
   return helper.ruleApply({ contextId: "context-1", consent: true, proposalId: proposed.proposal.id, decisionId: `apply-${sidecarId}`, expectedRevision: 0, confirmed: true }, access);
 }
+
+test("scoped memory can see an older reference beneath many updates in other workspaces", async t => {
+  const env = await setup(t);
+  const references = new TaskMemoryReferences<{ text: string }>(env.open());
+  const selected = { workspaceKey: "older", resumeId: "resume", sourceFingerprint: "v1" };
+  const other = { ...selected, workspaceKey: "other" };
+  references.change("z-target", selected, { text: "synthetic correct scope" }, 0, "grant");
+  for (let i = 0; i < 120; i++) references.change(`a-${i}`, other, { text: "unrelated" }, 0, "grant");
+  assert.deepEqual(references.list(selected), [{ id: "z-target", revision: 1 }]);
+  references.change("z-target", selected, { text: "synthetic correct scope" }, 1, "revoke");
+  assert.deepEqual(references.list(selected), []);
+});
 
 test("a reviewed-rule revert during replay discards the late model result and makes the old run ineligible for continuation", async t => {
   const env = await setup(t), selected = makeContext(), store = env.open();
@@ -345,4 +358,63 @@ test("training progress and assessment use the owner store's linked version, due
   const observed = await helper.decideFollowUp({ ...cmd, expectedRevision: 5, decision: { kind: "interview", observation: "下次追问提到了验证方法" } }, access);
   assert.equal(observed.item.assessment, "retry");
   assert.equal(observed.item.interviewObservation, "下次追问提到了验证方法");
+});
+
+test("an authorized interview source survives restart, scopes a writing task, and cannot be reused after revocation", async t => {
+  const { directory, open } = await setup(t);
+  const selected = makeContext();
+  const goal = "能说明本人负责的边界";
+  const version = "f".repeat(64), kitId = "233f72b7-2dbb-44ef-aa5b-390157f0740d";
+  const retestAt = "2026-12-07T10:00:00.000Z";
+  const reopen = (): ReturnType<typeof createReplayFeedback> => createReplayFeedback({ store: open(), ownerId: selected.ownerId, getContext: async () => selected,
+    readInterviewKit: async id => ({ id, ownerId: selected.ownerId, saved: true, goal, version,
+      interviewRef: reference.id, memoryReference: reference, dueAt: retestAt,
+      attempts: [{ at: retestAt, round: "retest", usedPreview: false }] }) });
+  const first = reopen();
+  await first.feedbackSave({ contextId: selected.id, consent: true, idempotencyKey: "global-memory-source", payload: await payloadFor(first) }, access);
+  const source = (await first.followUps({ contextId: selected.id }, access)).items[0]!;
+  const base = { contextId: selected.id, feedbackId: source.feedbackId, id: source.id, consent: true };
+  await first.decideFollowUp({ ...base, expectedRevision: 0, decision: { kind: "plan", plan: { path: "practice", standard: goal, nextAction: "换题",
+    dueAt: retestAt } } }, access);
+  await first.changeMemory({ ...base, expectedRevision: 0, action: "grant" }, access);
+  const reference = { id: source.id, revision: 1 };
+  const helper = reopen();
+  assert.deepEqual(await helper.trainingMemory(reference, access), { goal, quote: source.quote });
+  const scope = { workspaceKey: selected.workspaceKey, resumeId: selected.resumeId, sourceFingerprint: selected.sourceFingerprint };
+  assert.deepEqual(await helper.writingMemories(scope, access), { items: [] });
+  await helper.decideFollowUp({ ...base, expectedRevision: 1, decision: { kind: "training", kitId, kitVersion: version } }, access);
+  await helper.decideFollowUp({ ...base, expectedRevision: 2, decision: { kind: "assess", assessment: "met", observation: "本人已核对", nextAction: "核对履历原文" } }, access);
+  const [option] = (await helper.writingMemories(scope, access)).items;
+  assert.equal(option?.receipt.assessment, "met");
+
+  const { AgentTaskKernel } = await import("../src/kernel/service.js");
+  const { writingPlan, writingPrompt } = await import("../src/kernel/resume-text.js");
+  const kernel = new AgentTaskKernel({ ownerId: selected.ownerId, directory: path.join(directory, "career-tasks"),
+    resolveWritingMemory: async (...args) => (await helper.writingOption(...args))?.receipt });
+  t.after(() => kernel.close());
+  const binding = { id: "fixture", label: "fixture", location: "local" as const };
+  const input = { workflow: "text_v1" as const, writingPolicy: "source_rewrite" as const,
+    workspaceKey: scope.workspaceKey, objective: "核对履历", job: { title: "合成岗位", company: "", description: "SQLite 测试" },
+    resume: { id: scope.resumeId, name: "合成简历", sourceFingerprint: scope.sourceFingerprint, fields: [
+      { id: "field-1", targetRef: { kind: "claim_text" as const, claimId: "cl1", experienceId: "exp1", locale: "zh" as const }, originalText: selected.claims[0]!.text },
+    ] }, idempotencyKey: "task-with-memory", memoryReference: reference, consent: true as const, runtimeBinding: binding };
+  const task = await kernel.create(input, access);
+  assert.deepEqual(task.writingMemory?.reference, reference);
+  assert.ok(task.evidence.every(entry => entry.excerpt !== source.quote));
+  assert.ok(!writingPrompt(task).includes(source.quote));
+  const materials = writingPlan(task, { kind: "field_plan", selections: [{ fieldId: "field-1", include: true, reason: "相关" }], questions: [] });
+  assert.deepEqual(materials.questions.map(q => q.fieldId), ["field-1"]);
+  await assert.rejects(kernel.create({ ...input, workspaceKey: "other-workspace", idempotencyKey: "wrong-workspace" }, access), /task_memory_invalidated/);
+  await helper.changeMemory({ ...base, expectedRevision: 1, action: "revoke" }, access);
+  await assert.rejects(helper.trainingMemory(reference, access), /task_memory_invalidated/);
+  let calls = 0;
+  await assert.rejects(kernel.run(task.id, "start", { expectedRevision: task.revision,
+    sourceFingerprint: input.resume.sourceFingerprint, runtimeBinding: binding, consent: true }, {
+    runtimeFingerprint: "isolated-fixture", reasoner: async () => { calls++; throw Error("unexpected model call"); },
+  }, access), /task_memory_invalidated/);
+  assert.equal(calls, 0);
+  assert.deepEqual(await helper.writingMemories(scope, access), { items: [] });
+  await helper.changeMemory({ ...base, expectedRevision: 2, action: "grant" }, access);
+  await assert.rejects(helper.trainingMemory(reference, access), /task_memory_invalidated/);
+  assert.deepEqual(await helper.writingMemories(scope, access), { items: [] });
 });

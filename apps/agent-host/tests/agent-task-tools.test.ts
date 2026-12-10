@@ -121,7 +121,7 @@ test("discovery sees root and account availability after pending reservations wi
     return JSON.stringify({kind:"tool",tool:"discover_tools",id:"material-lines-v1"});
   }},access);
   task=await settled(kernel,task.id);assert.equal(task.status,"budget_exhausted",task.error);assert.equal(calls,1);assert.equal(task.usage.modelCalls,1);assert.equal(task.usage.toolCalls,1);
-  const archived=JSON.parse(await readFile(path.join(tasks,task.id+".json"),"utf8")),result=archived.recent.at(-1).result.capabilityDiscovery;
+  const archived=JSON.parse(await readFile(path.join(tasks,task.id+".json"),"utf8")),result=archived.recent.findLast((entry: { result?: { capabilityDiscovery?: unknown } }) => entry.result?.capabilityDiscovery)?.result.capabilityDiscovery;
   assert.equal(result.assessment,"budget_limited");assert.equal(result.available.modelCalls,0);assert.equal(result.available.toolCalls,4);
   const usage=await account.snapshot();assert.equal(usage.admittedCalls,1);assert.equal(usage.admittedToolCalls,1);assert.equal(task.toolUsage?.builds,0);
 });

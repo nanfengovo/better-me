@@ -27,6 +27,7 @@ export function createChatGptHandler(deps: {
           newProfile: z.boolean().optional(),
           reconsent: z.boolean().optional(),
           label: z.string().min(1).max(100).optional(),
+          openInSystemBrowser: z.boolean().optional(),
         }).strict().parse(await deps.readBody(req));
         deps.sendJson(res, 200, await deps.service.startSignIn(input));
       } else if (req.method === "POST" && route === "/cancel-sign-in") {

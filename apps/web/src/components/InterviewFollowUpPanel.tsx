@@ -35,7 +35,9 @@ function PlanEditor({ item, onSave, onCancel }: {
   </form>;
 }
 
-function FollowUpCard({ item, decide }: { item: InterviewFollowUp; decide: Decide }) {
+function FollowUpCard({ item, decide, changeMemory }: { item: InterviewFollowUp; decide: Decide;
+  changeMemory: (item: InterviewFollowUp, action: "grant" | "revoke", signal: AbortSignal) => Promise<void>;
+}) {
   const [editing, setEditing] = useState(false), [workshop, setWorkshop] = useState(false);
   const [form, setForm] = useState<"observe" | "assess" | "interview" | null>(null);
   const [observation, setObservation] = useState(""), [next, setNext] = useState("");
@@ -56,6 +58,20 @@ function FollowUpCard({ item, decide }: { item: InterviewFollowUp; decide: Decid
       if (outer) throw cause;
     } finally { saving.current = false; if (!life.current.signal.aborted) setBusy(false); }
   }
+  async function setMemory(action: "grant" | "revoke") {
+    if (saving.current) return;
+    saving.current = true; setBusy(true); setError("");
+    const signal = life.current.signal;
+    try {
+      await changeMemory(item, action, signal);
+      if (!signal.aborted) setWorkshop(action === "grant");
+    } catch {
+      if (!signal.aborted) setError("授权状态未确认，请刷新问题后重试。");
+    } finally {
+      saving.current = false;
+      if (!signal.aborted) setBusy(false);
+    }
+  }
   function openForm(kind: typeof form) { setForm(kind); setObservation(""); setNext(""); }
   const plan = item.plan;
   return <article className="ifu-card" aria-busy={busy}>
@@ -71,9 +87,13 @@ function FollowUpCard({ item, decide }: { item: InterviewFollowUp; decide: Decid
           {item.interviewObservation && <div><dt>后续面试</dt><dd>{item.interviewObservation}</dd></div>}
         </dl>
         <div className="crfp-actions">
-          {plan.path === "practice" && <button className="crfp-primary" type="button" onClick={() => setWorkshop(!workshop)}>{workshop ? "收起训练工坊" : "进入训练工坊"}</button>}
+          {plan.path === "practice" && (item.memory?.status === "active"
+            ? <button className="crfp-primary" type="button" onClick={() => setWorkshop(!workshop)}>{workshop ? "收起训练工坊" : "进入训练工坊"}</button>
+            : <button className="crfp-primary" type="button" onClick={() => void setMemory("grant")}>授权原问用于专项训练</button>)}
+          {item.memory?.status === "active" && <button type="button" onClick={() => void setMemory("revoke")}>撤回记忆授权</button>}
+          {item.memory?.status === "revoked" && <span role="status">记忆授权已撤回</span>}
           {plan.path === "facts" && <button className="crfp-primary" type="button" onClick={() => openForm("observe")}>记录核对结果</button>}
-          {item.retestAt && <button type="button" onClick={() => openForm("assess")}>记录复测判断</button>}
+          {item.retestAt && (!item.memory || item.memory.status === "active" && item.memory.revision === item.kitMemoryRevision) && <button type="button" onClick={() => openForm("assess")}>记录复测判断</button>}
           <button type="button" onClick={() => { setEditing(true); setWorkshop(false); openForm(null); }}>调整安排</button>
           <button type="button" onClick={() => openForm("interview")}>记录后续面试反馈</button>
         </div>
@@ -90,9 +110,10 @@ function FollowUpCard({ item, decide }: { item: InterviewFollowUp; decide: Decid
         </form>}
       </>}
     </fieldset>
-    {plan?.path === "practice" && workshop && <Suspense fallback={<p>正在打开训练工坊…</p>}>
-      <TrainingKitPanel interview={{ followUpId: item.id, criterion: plan.standard, evidence: item.quote,
-        ...(item.kitId && item.kitVersion ? { savedKit: { id: item.kitId, version: item.kitVersion } } : {}) }}
+    {plan?.path === "practice" && workshop && item.memory?.status === "active" && <Suspense fallback={<p>正在打开训练工坊…</p>}>
+      <TrainingKitPanel key={item.memory.revision} interview={{ followUpId: item.id, criterion: plan.standard, evidence: item.quote,
+        memoryReference: { id: item.id, revision: item.memory.revision },
+        ...(item.kitId && item.kitVersion && item.kitMemoryRevision === item.memory.revision ? { savedKit: { id: item.kitId, version: item.kitVersion } } : {}) }}
         onReview={(kit, signal) => save({ kind: "training", kitId: kit.id, kitVersion: kit.version }, signal)} />
     </Suspense>}
     {!!item.history.length && <details><summary>跟进历史 · {item.history.length}</summary><ol>{item.history.map((h,i) => <li key={i}>{dateLabel(h.at)} · {h.detail}</li>)}</ol></details>}
@@ -125,12 +146,21 @@ export function InterviewFollowUpPanel({ contextId, savedFeedbackId, request }: 
     ++generation.current;
     setList(old => old && ({ ...old, items: old.items.map(existing => existing.id === updated.id && existing.revision <= updated.revision ? updated : existing) }));
   };
+  const changeMemory = async (item: InterviewFollowUp, action: "grant" | "revoke", signal: AbortSignal) => {
+    const result = await request("/memory/interview", { contextId, consent: true, feedbackId: item.feedbackId, id: item.id,
+      expectedRevision: item.memory?.revision ?? 0, action }, signal);
+    const { memory } = z.object({ memory: InterviewFollowUpSchema.shape.memory.unwrap() }).parse(result);
+    if (signal.aborted || memory.status !== (action === "grant" ? "active" : "revoked")) throw new Error("task_memory_receipt_mismatch");
+    ++generation.current;
+    setList(old => old && ({ ...old, items: old.items.map(existing => existing.id === item.id &&
+      (existing.memory?.revision ?? 0) <= memory.revision ? { ...existing, memory } : existing) }));
+  };
   return <section className="crfp-card ifu" aria-label="面试问题跟进"><div className="crfp-subhead"><h3>面试问题跟进</h3>
     <button type="button" disabled={loading} onClick={() => {setOpen(true); setOffset(0); setReload(n => n + 1);}}>{loading ? "读取中…" : list ? "刷新问题" : "查看已存面试问题"}</button></div>
     {error && <p role="alert">{error}</p>}
     {list && <><InterviewFollowUpSummary items={list.items.flatMap(item => item.plan ? [{ ...item, path: item.plan.path }] : [])}/>
       {list.items.length === 0 && <p className="crfp-muted">保存含面试原问的复盘笔记后，可以在这里安排下一步。</p>}
-      {list.items.map(item => <FollowUpCard item={item} decide={decide} key={item.id}/>)}
+      {list.items.map(item => <FollowUpCard item={item} decide={decide} changeMemory={changeMemory} key={item.id}/>)}
       {(offset > 0 || list.hasMore) && <nav className="crfp-actions" aria-label="面试问题分页">
         <button type="button" disabled={loading || offset === 0} onClick={() => setOffset(n => Math.max(0, n - 12))}>上一页</button>
         <button type="button" disabled={loading || !list.hasMore} onClick={() => setOffset(n => n + 12)}>下一页</button>

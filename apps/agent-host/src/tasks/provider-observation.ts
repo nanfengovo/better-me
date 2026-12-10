@@ -1,6 +1,6 @@
 import type {
   AgentExecutionSummary,
-  AntigravityEffortLevel,
+  AgentMessageReasoningEffort,
 } from "@better-me/agent-contracts";
 import type { CareerTaskModelOutput } from "../kernel/model-protocol.js";
 import type { ProviderTokenUsage } from "./usage-meter.js";
@@ -16,7 +16,7 @@ export type ProviderObservation = Readonly<{
   wallMs: number;
   durationMs?: number;
   thoughtTokens?: number;
-  effort?: AntigravityEffortLevel;
+  effort?: AgentMessageReasoningEffort;
   executionSummary?: AgentExecutionSummary;
   nativeDispatch?: NativeDispatchReceipt;
 } & Partial<ProviderTokenUsage>>;

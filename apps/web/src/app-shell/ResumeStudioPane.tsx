@@ -12,7 +12,7 @@ import "../components/resume-writing-copilot.css";
 import type { InventoryWritingControl } from "../components/ResumeWritingCopilot";
 import { OPEN_PROJECT_EVENT } from "../lib/agent-navigation";
 import { privateStorage } from "../lib/identity";
-import type { EditionReadbackNotice } from "../components/ResumeReplacementEditor";
+import { ResumeReplacementEditor, type EditionReadbackNotice } from "../components/ResumeReplacementEditor";
 import type { DrawerJobContext } from "../components/JdMatchDrawer";
 import type { ResumeTextReference } from "../services/agent-client";
 import type { EditorialFinding } from "../lib/resume-editorial-review";
@@ -27,14 +27,7 @@ import { careerJobSnapshotVersion } from "@better-me/agent-contracts";
 import { KeepAliveSlot } from "./KeepAliveSlot";
 import { loadResumeDesignPanel, msSinceLastUserActivity } from "./workspace-preload";
 
-const ResumeReplacementEditor = lazy(() =>
-  import("../components/ResumeReplacementEditor").then(module => ({ default: module.ResumeReplacementEditor })),
-);
-const MemoResumeReplacementEditor = memo(function MemoResumeReplacementEditor(
-  props: ComponentProps<typeof ResumeReplacementEditor>,
-) {
-  return <ResumeReplacementEditor {...props} />;
-});
+const MemoResumeReplacementEditor = memo(ResumeReplacementEditor);
 const ResumeDesignPanel = lazy(loadResumeDesignPanel);
 const ResumeThemeStyles = lazy(() => import("../components/resume/ResumeThemeStyles"));
 const MemoFactEditor = memo(FactEditor);
@@ -564,7 +557,9 @@ function ResumeStudioPaneImpl(props: ResumeStudioPaneProps) {
   const handleHeaderSelectResumeView = useCallback(
     (nextId: string) => {
       const current = docRef.current;
-      if (current) edit({ ...current, activeResumeId: nextId });
+      if (current && nextId !== current.activeResumeId && current.resumeViews.some(view => view.id === nextId)) {
+        edit({ ...current, activeResumeId: nextId });
+      }
     },
     [docRef, edit],
   );
@@ -831,28 +826,26 @@ function ResumeStudioPaneImpl(props: ResumeStudioPaneProps) {
             active={workspaceTab === "content"}
           >
             {editorMounted && workspaceTab === "content" && (
-              <Suspense fallback={null}>
-                <MemoResumeReplacementEditor
-                  key={JSON.stringify([doc.documentId, previewResume.id, editorJob && careerJobSnapshotVersion(editorJob)])}
-                  facts={previewFacts}
-                  view={previewResume}
-                  projected={projected}
-                  fingerprint={careerSourceFingerprint}
-                  initialJob={editorJob}
-                  onCheckReadback={handleCheckReplacementReadback}
-                  readback={
-                    editionReadback &&
-                    !editionReadback.identitySignal.aborted &&
-                    editionReadback.workspaceKey === (doc.documentId ?? "default") &&
-                    (previewResume.id === editionReadback.editionId || previewResume.id === editionReadback.receipt.sourceResumeId)
-                      ? editionReadback
-                      : undefined
-                  }
-                  workspaceKey={doc.documentId ?? "default"}
-                  config={llmConfig}
-                  onSave={saveReplacementEdition}
-                />
-              </Suspense>
+              <MemoResumeReplacementEditor
+                key={JSON.stringify([doc.documentId, previewResume.id, editorJob && careerJobSnapshotVersion(editorJob)])}
+                facts={previewFacts}
+                view={previewResume}
+                projected={projected}
+                fingerprint={careerSourceFingerprint}
+                initialJob={editorJob}
+                onCheckReadback={handleCheckReplacementReadback}
+                readback={
+                  editionReadback &&
+                  !editionReadback.identitySignal.aborted &&
+                  editionReadback.workspaceKey === (doc.documentId ?? "default") &&
+                  (previewResume.id === editionReadback.editionId || previewResume.id === editionReadback.receipt.sourceResumeId)
+                    ? editionReadback
+                    : undefined
+                }
+                workspaceKey={doc.documentId ?? "default"}
+                config={llmConfig}
+                onSave={saveReplacementEdition}
+              />
             )}
             {editorMounted ? (
               <LiveFactEditorSlot

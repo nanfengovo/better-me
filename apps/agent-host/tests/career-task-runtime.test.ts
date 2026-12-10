@@ -17,6 +17,7 @@ import { ModelUsageMeter } from "../src/tasks/usage-meter.js";
 import { AccountModelBudget } from "../src/tasks/account-dispatch.js";
 import { careerTaskProtocol, RejectedTaskModelOutput } from "../src/kernel/model-protocol.js";
 import { BUILTIN_RUNTIME_DEFINITIONS } from "../src/runtime/definitions.js";
+import { TaskExecutionStreamHub } from "../src/tasks/execution-stream.js";
 
 const lease={session:"test-session",valid:async()=>true};
 const model=(baseUrl:string):Extract<UnderstandingRuntime,{kind:"model"}>=>({kind:"model",modelSettings:{provider:"custom",model:"fixture-model",baseUrl,apiKey:"never-a-real-key"}});
@@ -58,6 +59,40 @@ test("text writing uses JSON-object mode only for the explicitly selected offici
     assert.deepEqual(sent.map(s=>s.format),[{type:"json_object"},{type:"json_object"},undefined,undefined,undefined,undefined]);
     assert.ok(sent.every(s=>s.model==="fixture-model"));
   }finally{resolve.close();}
+});
+test("live effort comes from the configured adapter's request, never a generic model setting", async t => {
+  const executionStreams = new TaskExecutionStreamHub();
+  const resolve = createCareerTaskRuntimeResolver({
+    nativeTools: {} as NativeAccountTools, routing: {} as AgentRouting, scan: none, executionStreams,
+  });
+  t.after(() => { resolve.close(); executionStreams.close(); });
+  const requests: Array<{ wire: unknown; live: unknown }> = [];
+  t.mock.method(globalThis, "fetch", async (_url: unknown, init?: { body?: unknown }) => {
+    const body = JSON.parse(String(init?.body));
+    const live = executionStreams.replay("synthetic").events.find(event => event.type === "effort_applied");
+    requests.push({ wire: body.reasoning_effort, live: live?.effort });
+    return Response.json({ id: "synthetic", object: "chat.completion", model: body.model, choices: [{
+      index: 0, message: { role: "assistant", content: '{"kind":"reply","content":"fixture"}' }, finish_reason: "stop",
+    }] });
+  });
+  for (const settings of [
+    { baseUrl: "https://api.deepseek.com/v1", thinkingMode: "enabled", expected: "max" },
+    { baseUrl: "https://api.deepseek.com/v1", thinkingMode: "disabled", expected: undefined },
+    { baseUrl: "https://cloud.fixture.invalid/v1", thinkingMode: "enabled", expected: undefined },
+  ] as const) {
+    const rt = model(settings.baseUrl);
+    Object.assign(rt.modelSettings, { thinkingMode: settings.thinkingMode, reasoningEffort: "max" });
+    const binding = await resolve(rt, lease, sample(rt), none);
+    try {
+      await binding.reasoner("Full authorized JSON text.", new AbortController().signal, "free_chat");
+      assert.deepEqual(requests.at(-1), { wire: settings.expected, live: settings.expected });
+      const completed = executionStreams.replay("synthetic").events.find(event => event.type === "completed");
+      assert.ok(completed);
+      assert.equal(completed.summary.effort, settings.expected);
+    } finally {
+      binding.release?.();
+    }
+  }
 });
 test("cloud task messages carry the Host schema and preserve each provider's response format", async t => {
   const requests: Array<{ messages: Array<{ role: string; content: string }>; response_format?: unknown }> = [];
@@ -509,4 +544,29 @@ test("a length-limited local project response preserves the original bytes and p
     assert.equal(usage?.outputTokens,2045);
     assert.equal(current.kind==="project_understanding" && current.project.understanding,undefined);
   } finally { await service.close(); resolve.close(); await rm(temporary,{recursive:true,force:true}); }
+});
+
+test("local free chat returns a length-limited structured response to the kernel", async t => {
+  const selected: UnderstandingRuntime = {
+    kind: "model", modelSettings: { provider: "ollama", baseUrl: "http://127.0.0.1:11434/v1", model: "synthetic-gemma", apiKey: "fixture" },
+  };
+  const fragment = '{"kind":"reply","content":"未完成的图表';
+  let sends = 0;
+  t.mock.method(globalThis, "fetch", async (_url: unknown, init?: { body?: unknown }) => {
+    sends++;
+    const sent = JSON.parse(String(init?.body));
+    assert.equal(sent.response_format.json_schema.name, "agent_free_chat_reply");
+    assert.equal(sent.messages[1].content, "生成图表");
+    return Response.json({
+      id: "synthetic-length", object: "chat.completion", created: 1, model: "synthetic-gemma",
+      choices: [{ index: 0, message: { role: "assistant", content: fragment }, finish_reason: "length" }],
+    });
+  });
+  const resolve = createCareerTaskRuntimeResolver({ nativeTools: {} as NativeAccountTools, routing: {} as AgentRouting, scan: none });
+  try {
+    const runtime = await resolve(selected, lease, sample(selected), none);
+    const result = await runtime.reasoner("生成图表", new AbortController().signal, "free_chat");
+    assert.deepEqual(result, { text: fragment, finishReason: "length" });
+    assert.equal(sends, 1);
+  } finally { resolve.close(); }
 });

@@ -1,5 +1,6 @@
 import { BookOpen, Compass, FileCheck2, MessagesSquare, ScanText, ArrowUpRight, ArrowLeft, Settings2, Pencil } from "lucide-react";
 import { useUiPreferences } from "../lib/ui-preferences";
+import { AgentWorkspaceCharacterStatus } from "./agent-workspace/AgentWorkspaceCharacterStatus";
 import "./agent-task-workspace.css";
 import "./advisor-compact.css";
 
@@ -38,6 +39,7 @@ export function AgentTaskNavigation({ active, onSelect, jobTitle, modeLabel, onB
         <span>{jobTitle || modeLabel || t("未选择目标岗位", "No target role")}</span>
       </span>
       <span className="advisor-context-spacer" />
+      <AgentWorkspaceCharacterStatus />
       {onEdit && <button type="button" className="advisor-context-action" onClick={onEdit}><Pencil size={12} />{t("编辑岗位", "Edit role")}</button>}
       {onTailor && <button type="button" className="advisor-context-action" aria-pressed={tailoring} onClick={onTailor}><FileCheck2 size={14} />{t("定制简历", "Resume tailoring task")}</button>}
       {needsConfig && <button type="button" className="advisor-context-action advisor-config-state" onClick={onConfig}><Settings2 size={12} />{t("配置模型", "Configure model")}</button>}

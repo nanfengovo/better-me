@@ -8,6 +8,8 @@ import {
   inventoryDigest,
   ResumeProposalTargetSchema,
   ResumeRefactorModuleItemSchema,
+  ResumeShareRequestCardSchema,
+  VisualArtifactCardSchema,
 } from "@better-me/agent-contracts";
 import { LlmConfigSchema, type PersonalStatement, type ProjectedResume } from "@better-me/core";
 import type { ChatMessage, MatchProposal, ProposalDecision, StructuredJd } from "../services/agent-client";
@@ -54,7 +56,7 @@ const RecoveryBoundRefactorModuleSchema = ResumeRefactorModuleItemSchema.extend(
 export const RecoveryMessageSchema: z.ZodType<ChatMessage> = z.object({
   id: z.string(), role: z.enum(["user", "assistant", "system"]), content: z.string(), createdAt: z.string().optional(),
   attachments: z.array(RecoveryImageSchema).optional(), references: z.array(RecoveryReferenceSchema).optional(),
-  actions: z.array(z.object({ type: z.enum(["company_card", "resume_proposal", "job_match", "interview_defense", "badge_3d", "clarification_bundle", "next_steps", "strategy_briefing", "resume_refactor_plan"]),
+  actions: z.array(z.union([VisualArtifactCardSchema, ResumeShareRequestCardSchema, z.object({ type: z.enum(["company_card", "resume_proposal", "job_match", "interview_defense", "badge_3d", "clarification_bundle", "next_steps", "strategy_briefing", "resume_refactor_plan"]),
     targetRef: ResumeProposalTargetSchema.optional(), sourceVerified: z.boolean().optional(),
     sourceIssue: z.enum(["missing_target", "not_shared", "original_mismatch"]).optional(),
     style: z.enum(["quantum_prism", "cyber_neon", "sunset_solitude"]).optional(),
@@ -72,7 +74,7 @@ export const RecoveryMessageSchema: z.ZodType<ChatMessage> = z.object({
     company: z.string().optional(), salary: z.string().optional(), location: z.string().optional(), highlight: z.string().optional(),
     gapItem: z.string().optional(), strategy: z.string().optional(), sampleAnswer: z.string().optional(), imageUrl: z.string().optional(), renderDurationMs: z.number().optional(),
     questions: z.array(RecoveryClarificationQuestionSchema).optional(), submitLabel: z.string().optional(), items: z.array(RecoveryNextStepItemSchema).optional(),
-  }).strict()).optional(),
+  }).strict()])).optional(),
   meta: z.object({
     provider: z.union([LlmConfigSchema.shape.provider.removeDefault(), z.literal("antigravity")]),
     providerLabel: z.string(),
@@ -112,6 +114,17 @@ const AdvisorConversationSchema = z.object({
   messages: z.array(RecoveryMessageSchema), inputMessage: z.string(), pendingReferences: z.array(RecoveryReferenceSchema),
   pendingAttachments: z.array(RecoveryImageSchema), pendingChatId: z.string().optional(),
 }).strict();
+export const ChatThreadSnapshotSchema = z.object({
+  id: z.string(),
+  scopeTag: z.string().default("unassigned"),
+  title: z.string(),
+  updatedAt: z.string(),
+  messages: z.array(RecoveryMessageSchema),
+  inputMessage: z.string().default(""),
+  pendingReferences: z.array(RecoveryReferenceSchema).default([]),
+  pendingAttachments: z.array(RecoveryImageSchema).default([]),
+}).strict();
+export type ChatThreadSnapshot = z.infer<typeof ChatThreadSnapshotSchema>;
 const emptyConversation: z.infer<typeof AdvisorConversationSchema> = {
   messages: [], inputMessage: "", pendingReferences: [], pendingAttachments: [], pendingChatId: undefined,
 };
@@ -123,6 +136,9 @@ export const AdvisorRecoverySchema = z.object({
   lastBrowserSyncAt: z.number().finite().optional(),
   ...AdvisorConversationSchema.shape,
   conversations: z.record(z.string(), AdvisorConversationSchema).default({}),
+  activeThreadId: z.string().optional(),
+  activeThreadIds: z.record(z.string(), z.string()).default({}),
+  threads: z.array(ChatThreadSnapshotSchema).default([]),
   // Keep pre-scope records recoverable in the journal. Their JD and résumé provenance cannot be proven.
   ...AdvisorMatchSchema.shape,
   matches: z.record(z.string(), AdvisorMatchSchema).default({}),
@@ -175,13 +191,19 @@ export function switchAdvisorConversation(state: z.infer<typeof AdvisorRecoveryS
   if (conversation.messages.length || conversation.inputMessage || conversation.pendingReferences.length || conversation.pendingAttachments.length || conversation.pendingChatId) {
     conversations[outgoing] = conversation;
   }
+  const activeThreadIds = { ...(state.activeThreadIds ?? {}) };
+  if (state.activeThreadId) activeThreadIds[outgoing] = state.activeThreadId;
+  else delete activeThreadIds[outgoing];
+  const nextThreadId = activeThreadIds[incoming];
+  delete activeThreadIds[incoming];
   const next = conversations[incoming] ?? emptyConversation;
   delete conversations[incoming];
-  return { ...state, ...next, pendingChatId: next.pendingChatId, conversations };
+  return { ...state, ...next, pendingChatId: next.pendingChatId, activeThreadId: nextThreadId, activeThreadIds, conversations };
 }
 
 export function initialAdvisorRecovery(job: RecoveryJob | null): z.infer<typeof AdvisorRecoverySchema> {
   return { jobSeed: job, currentJob: job, ...advisorJobDraft(job), jobDrafts: {}, ...emptyConversation, conversations: {},
+    activeThreadId: undefined, activeThreadIds: {}, threads: [],
     ...emptyAdvisorMatch, matches: {}, taskView: "job", showCareerCoach: false, globalAdvisorMode: false };
 }
 
@@ -189,4 +211,129 @@ export function captureAdvisorJobDraft(state: z.infer<typeof AdvisorRecoverySche
   return JobDraftFieldsSchema.strip().parse(state);
 }
 export const CompanionRecoverySchema = z.object({ messages: z.array(RecoveryMessageSchema), draft: z.string(),
-  references: z.array(RecoveryReferenceSchema), attachments: z.array(RecoveryImageSchema), prompt: z.string(), pending: z.boolean() }).strict();
+  references: z.array(RecoveryReferenceSchema), attachments: z.array(RecoveryImageSchema), prompt: z.string(), pending: z.boolean(),
+  activeThreadId: z.string().optional(),
+  threads: z.array(ChatThreadSnapshotSchema).default([]) }).strict();
+
+export const MAX_SAVED_CHAT_THREADS = 30;
+
+export function createChatThreadId(): string {
+  return `th_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+}
+
+export function deriveChatThreadTitle(messages: readonly ChatMessage[], fallback = "新对话"): string {
+  const firstUser = messages.find((msg) => msg.role === "user" && msg.content.trim().length > 0);
+  const raw = firstUser?.content ?? messages.find((msg) => msg.content.trim().length > 0)?.content ?? "";
+  const compact = raw.replace(/\s+/g, " ").trim();
+  if (!compact) return fallback;
+  return compact.length > 28 ? `${compact.slice(0, 28)}…` : compact;
+}
+
+export function resolveSessionRootScopeKey(baseScopeKey: string, threadId?: string): string {
+  return threadId && threadId !== "legacy" ? `${baseScopeKey}:session:${threadId}` : baseScopeKey;
+}
+
+export function resolveSessionWorkspaceKey(prefix: string, threadId?: string): string {
+  return threadId && threadId !== "legacy" ? `${prefix}:${threadId}` : prefix;
+}
+
+function upsertThreadSnapshot(
+  threads: ChatThreadSnapshot[],
+  snapshot: ChatThreadSnapshot,
+): ChatThreadSnapshot[] {
+  const filtered = threads.filter((item) => !(item.id === snapshot.id && item.scopeTag === snapshot.scopeTag));
+  return [snapshot, ...filtered].slice(0, MAX_SAVED_CHAT_THREADS);
+}
+
+export function archiveAndStartNewThread(params: {
+  currentThreadId?: string;
+  scopeTag: string;
+  messages: ChatMessage[];
+  inputMessage: string;
+  pendingReferences: ChatMessage["references"];
+  pendingAttachments: ChatMessage["attachments"];
+  threads: ChatThreadSnapshot[];
+  preserveDraft?: boolean;
+  continueLastUserText?: boolean;
+  fallbackTitle?: string;
+  nextThreadId?: string;
+}) {
+  const preserveDraft = params.preserveDraft ?? true;
+  let nextDraft = preserveDraft ? params.inputMessage : "";
+  if (preserveDraft && params.continueLastUserText && !nextDraft.trim() && !params.pendingReferences?.length && !params.pendingAttachments?.length) {
+    const lastUser = params.messages.slice().reverse().find((message) => message.role === "user");
+    // Copy only the user's text for review. Archived quotes, attachments, and replies stay in the old scope.
+    nextDraft = lastUser?.content ?? nextDraft;
+  }
+  let nextThreads = params.threads;
+  if (params.messages.length > 0) {
+    nextThreads = upsertThreadSnapshot(nextThreads, {
+      id: params.currentThreadId ?? "legacy",
+      scopeTag: params.scopeTag,
+      title: deriveChatThreadTitle(params.messages, params.fallbackTitle),
+      updatedAt: new Date().toISOString(),
+      messages: params.messages,
+      inputMessage: preserveDraft ? "" : params.inputMessage,
+      pendingReferences: preserveDraft ? [] : (params.pendingReferences ?? []),
+      pendingAttachments: preserveDraft ? [] : (params.pendingAttachments ?? []),
+    });
+  }
+  return {
+    activeThreadId: params.nextThreadId ?? createChatThreadId(),
+    messages: [] as ChatMessage[],
+    inputMessage: nextDraft,
+    pendingReferences: preserveDraft ? (params.pendingReferences ?? []) : [],
+    pendingAttachments: preserveDraft ? (params.pendingAttachments ?? []) : [],
+    threads: nextThreads,
+  };
+}
+
+export function selectArchivedThread(params: {
+  targetThreadId: string;
+  currentThreadId?: string;
+  scopeTag: string;
+  messages: ChatMessage[];
+  inputMessage: string;
+  pendingReferences: ChatMessage["references"];
+  pendingAttachments: ChatMessage["attachments"];
+  threads: ChatThreadSnapshot[];
+  fallbackTitle?: string;
+}) {
+  const activeId = params.currentThreadId ?? "legacy";
+  if (params.targetThreadId === activeId) return undefined;
+  const target = params.threads.find(
+    (item) => item.id === params.targetThreadId && item.scopeTag === params.scopeTag,
+  );
+  if (!target) return undefined;
+  let nextThreads = params.threads.filter(
+    (item) => !(item.id === target.id && item.scopeTag === params.scopeTag),
+  );
+  if (params.messages.length > 0) {
+    nextThreads = upsertThreadSnapshot(nextThreads, {
+      id: activeId,
+      scopeTag: params.scopeTag,
+      title: deriveChatThreadTitle(params.messages, params.fallbackTitle),
+      updatedAt: new Date().toISOString(),
+      messages: params.messages,
+      inputMessage: params.inputMessage,
+      pendingReferences: params.pendingReferences ?? [],
+      pendingAttachments: params.pendingAttachments ?? [],
+    });
+  }
+  return {
+    activeThreadId: target.id === "legacy" ? undefined : target.id,
+    messages: target.messages,
+    inputMessage: target.inputMessage || params.inputMessage,
+    pendingReferences: target.pendingReferences.length ? target.pendingReferences : (params.pendingReferences ?? []),
+    pendingAttachments: target.pendingAttachments.length ? target.pendingAttachments : (params.pendingAttachments ?? []),
+    threads: nextThreads,
+  };
+}
+
+export function removeArchivedThread(
+  threads: ChatThreadSnapshot[],
+  targetThreadId: string,
+  scopeTag: string,
+): ChatThreadSnapshot[] {
+  return threads.filter((item) => !(item.id === targetThreadId && item.scopeTag === scopeTag));
+}

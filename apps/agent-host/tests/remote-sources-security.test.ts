@@ -561,3 +561,24 @@ test("win32 inspectLoopbackOllamaDaemon verifies local ollama.exe listener + OLL
   });
   assert.deepEqual(cloudEnabled, { confirmed: false, reason: "ollama_cloud_not_disabled" });
 });
+
+test("read-only transport retries transient failures but respects Retry-After and avoids replay of POST", async () => {
+  const requests: string[] = [];
+  const transport = new ControlledRemoteTransport({
+    resolveDns: async () => [{ address: "93.184.216.34", family: 4 }],
+    send: async ({ method, url }) => {
+      requests.push(`${method} ${url.pathname}`);
+      const headers: Record<string, string> = {};
+      if (url.pathname === "/wait") {
+        headers["retry-after"] = "30";
+        return { status: 429, headers, bytes: Buffer.alloc(0) };
+      }
+      return { status: requests.filter(row => row === `${method} ${url.pathname}`).length === 1 ? 503 : 200,
+        headers, bytes: Buffer.alloc(0) };
+    },
+  });
+  assert.equal((await transport.request({ url: "https://example.com/read", timeoutMs: 2000 })).status, 200);
+  assert.equal((await transport.request({ url: "https://example.com/wait", timeoutMs: 2000 })).status, 429);
+  assert.equal((await transport.request({ url: "https://example.com/write", method: "POST" })).status, 503);
+  assert.deepEqual(requests, ["GET /read", "GET /read", "GET /wait", "POST /write"]);
+});

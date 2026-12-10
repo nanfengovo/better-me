@@ -60,6 +60,39 @@ test("observe selected job and resume, ask for a personal fact, repair forged nu
   assert.ok(!(await readFile(path.join(dir,"owner",`${t.id}.json`),"utf8")).includes("faked-public-destination"));
 }));
 
+test("repeated exact reads pause the running career task before exhausting the model budget", () => fixture(async service => {
+  let task = await service.create(sample(), access);
+  let calls = 0;
+  await service.run(task.id, "start", cmd(task), options(async () => {
+    return ++calls === 2 ? tool("read_resume", { id: "f1" }) : tool("read_job");
+  }), access);
+  task = await settled(service, task.id);
+  assert.equal(task.status, "awaiting_answer", task.error);
+  assert.equal(task.error, "career_tool_repeated");
+  assert.equal(task.usage.modelCalls, 4);
+  assert.equal(task.usage.toolCalls, 2);
+  assert.equal(task.evidence.length, 2);
+}));
+
+test("ordinary tools return actionable errors and stop after two semantic repair attempts", () => fixture(async service => {
+  let task = await service.create(sample(), access);
+  let calls = 0;
+  await service.run(task.id, "start", cmd(task), options(async prompt => {
+    ++calls;
+    if (calls > 1) {
+      const last = state(prompt).recentObservations.at(-1) as { result?: { error_type?: string; recovery_hint?: string } };
+      assert.equal(typeof last?.result?.error_type, "string");
+      assert.match(last!.result!.recovery_hint!, /source|material/i);
+    }
+    return tool("read_material", { id: `absent-material-${calls}` });
+  }), access);
+  task = await settled(service, task.id);
+  assert.equal(task.status, "awaiting_answer", task.error);
+  assert.equal(task.error, "career_tool_repair_exhausted");
+  assert.equal(task.usage.modelCalls, 3);
+  assert.equal(task.usage.toolCalls, 3);
+}));
+
 test("each action gates its own hard ceiling; synthesis need not have a spare tool and increasing limits never resets usage",()=>fixture(async s=>{
   let t=await s.create(sample({maxModelCalls:1,maxToolCalls:1,maxActiveMs:600000}));
   let n=0;const model=options(async()=>{n++;return tool("read_job");});
@@ -121,6 +154,54 @@ test("explicit broker scope and current source hash are rechecked before a resum
   // Three requested reads + three pre-send version checks + one failed resume check.
   assert.equal(t.usage.toolCalls,7);
   assert.equal(t.events.filter(event=>event.kind==="tool_call"&&event.detail==="Revalidate previously cited file").length,4);
+}));
+
+test("precommit checks each cited file once and rejects a changed citation without consuming model calls", () => fixture(async (service, dir) => {
+  const source = path.join(dir, "source");
+  const cited = path.join(source, "cited.ts"), unrelated = path.join(source, "unrelated.ts");
+  await mkdir(source);
+  await writeFile(cited, "export const cache = 'fixture';");
+  await writeFile(unrelated, "export const other = 'fixture';");
+  let task = await service.create({
+    ...sample({ maxModelCalls: 8, maxToolCalls: 30, maxActiveMs: 600_000 }),
+    directories: [{ path: source, label: "selected synthetic source" }],
+  }, access);
+  let calls = 0;
+  const reasoner = options(async prompt => {
+    const current = state(prompt);
+    switch (++calls) {
+      case 1: return tool("read_job");
+      case 2: return tool("read_resume", { id: "f1" });
+      case 3: return tool("read_file", { id: current.directoryManifest[0]!.id, path: "cited.ts" });
+      case 4: return tool("read_file", { id: current.directoryManifest[0]!.id, path: "unrelated.ts" });
+      default:
+        return JSON.stringify({ kind: "draft", unknowns: [], patches: [{
+          fieldId: "f1", targetRef: target, originalText: original, proposedText: "维护缓存模块的测试。",
+          rationale: "聚焦岗位的测试要求。",
+          evidenceIds: current.evidence.filter(item => item.kind === "resume" || item.path === "cited.ts").map(item => item.id),
+        }] });
+    }
+  });
+  await service.run(task.id, "start", cmd(task), reasoner, access);
+  task = await settled(service, task.id);
+  assert.equal(task.status, "awaiting_review", task.error);
+  const expectedRevision = task.revision, checked = {
+    expectedRevision, draftHash: task.draft!.hash, approvedPatchIds: [task.draft!.patches[0]!.id], consent: true as const,
+  };
+  await writeFile(unrelated, "export const other = 'changed';");
+  assert.deepEqual(await service.checkDraftSources(task.id, checked, access), { checked: true });
+  let current = await service.get(task.id);
+  assert.equal(current.revision, expectedRevision);
+  assert.equal(current.usage.toolCalls, task.usage.toolCalls + 1);
+  await writeFile(cited, "export const cache = 'changed';");
+  await assert.rejects(service.checkDraftSources(task.id, checked, access), /source_changed_new_comparison_required/);
+  current = await service.get(task.id);
+  assert.equal(current.status, "awaiting_review");
+  assert.equal(current.receipt, undefined);
+  assert.equal(current.revision, expectedRevision);
+  assert.equal(current.usage.toolCalls, task.usage.toolCalls + 2);
+  assert.equal(current.usage.modelCalls, task.usage.modelCalls);
+  assert.equal(calls, 5);
 }));
 
 test("crash orphan is recoverable but not running, bounded active-time charge; concurrent writer cannot steal the task",()=>fixture(async(s,dir)=>{

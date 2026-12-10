@@ -9,8 +9,9 @@ import os from "node:os";
 import path from "node:path";
 import { mkdtemp, rm } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
-import { careerRuntimeBinding, FreeChatTaskCreateSchema, FreeChatTaskSchema, type FreeChatTask, type FreeChatTaskCreate } from "@better-me/agent-contracts";
+import { AgentChatContextSchema, CAREER_TASK_DEFAULT_BUDGET, CareerTaskBudgetSchema, FREE_CHAT_DEFAULT_BUDGET, careerRuntimeBinding, FreeChatTaskCreateSchema, FreeChatTaskSchema, getTaskKindPlugin, VisualArtifactCardSchema, type FreeChatTask, type FreeChatTaskCreate } from "@better-me/agent-contracts";
 import { AgentTaskKernel, type CareerTaskRuntime } from "../src/kernel/service.js";
+import { normalizeOverEscapedMarkdown } from "../src/kernel/free-chat.js";
 import { readPrivateJson } from "../src/identity/private-json.js";
 
 const access={session:"synthetic-chat-session",valid:async()=>true};
@@ -36,6 +37,27 @@ test("free_chat is a native kernel task with no invented JD/resume or implicit t
     assert.equal(FreeChatTaskCreateSchema.safeParse(withImage).success,true,"image transport is represented without dropping bytes");
     withImage.conversation.messages[0]!.attachments![0]!.mimeType="image/jpeg";
     assert.equal(FreeChatTaskCreateSchema.safeParse(withImage).success,false,"mismatched declared MIME is rejected");assert.deepEqual(data,original);
+  }finally{await kernel.close();await rm(directory,{recursive:true,force:true});}
+});
+
+test("free_chat defaults to FREE_CHAT_DEFAULT_BUDGET without raising career task default ceiling",async()=>{
+  const directory=await mkdtemp(path.join(os.tmpdir(),"betterme-free-chat-budget-")),kernel=new AgentTaskKernel({ownerId:"synthetic-owner",directory});
+  try{
+    assert.deepEqual(CAREER_TASK_DEFAULT_BUDGET,{maxModelCalls:12,maxToolCalls:30,maxActiveMs:600_000});
+    assert.deepEqual(FREE_CHAT_DEFAULT_BUDGET,{maxModelCalls:120,maxToolCalls:240,maxActiveMs:7_200_000});
+    assert.deepEqual(getTaskKindPlugin("free_chat")?.budgetPolicy?.defaultBudget,FREE_CHAT_DEFAULT_BUDGET);
+    assert.equal(CareerTaskBudgetSchema.safeParse({maxModelCalls:2000,maxToolCalls:5000,maxActiveMs:7*24*60*60_000}).success,true);
+    const data=input("synthetic-free-chat-default-budget");
+    assert.deepEqual(FreeChatTaskCreateSchema.parse(data).budget,FREE_CHAT_DEFAULT_BUDGET);
+    const task=await kernel.createTask(data,access);
+    assert.deepEqual(task.budget,FREE_CHAT_DEFAULT_BUDGET);
+    assert.deepEqual(task.rootLedger?.budget,FREE_CHAT_DEFAULT_BUDGET);
+    // Verify historical sibling tasks above 100 are no longer rejected when concurrency cap is respected.
+    const scope="synthetic-high-history-scope";
+    for(let i=0;i<105;i++){
+      const sibling=await kernel.createTask({...input(`synthetic-member-${i}`),workspaceKey:`advisor:${i}`,rootScopeKey:scope},access);
+      assert.equal(sibling.rootScopeKey,scope);
+    }
   }finally{await kernel.close();await rm(directory,{recursive:true,force:true});}
 });
 
@@ -95,6 +117,165 @@ test("ungranted editable anchors are rejected with bounded charged repair, while
     assert.ok(company?.type==="company_card");assert.equal(company.verified,false);assert.ok(badge?.type==="badge_3d");assert.equal(badge.imageUrl,undefined);assert.equal(badge.renderDurationMs,undefined);
     await assert.rejects(kernel.fact(task.id,task.revision,"invalid",["not-an-evidence"],access),/task_kind_not_supported_by_operation/);
   }finally{await kernel.close();await rm(directory,{recursive:true,force:true});}
+});
+
+test("known standalone or exact wrapped proposal JSON becomes a card without interpreting ordinary JSON examples", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "betterme-standalone-chat-card-"));
+  const kernel = new AgentTaskKernel({ ownerId: "synthetic-owner", directory });
+  const card = { type: "resume_share_request", title: "共享经历", reason: "图表需要引用实际经历。", continuePrompt: "按授权经历生成证据图表。" };
+  const wire = JSON.stringify(card);
+  const examples = [`\`\`\`json\n${wire}\n\`\`\``, `这是 JSON 示例：\n${wire}`, JSON.stringify({ type: "custom", example: card })];
+  const outputs = [wire, reply(wire), JSON.stringify({ kind: "reply", content: card }), ...examples.map(reply)];
+  const runtime: CareerTaskRuntime = { runtimeFingerprint: "synthetic-runtime", reasoner: async () => outputs.shift() ?? reply() };
+  try {
+    let task = await kernel.createTask(input("synthetic-standalone-chat-card"), access);
+    await kernel.run(task.id, "start", command(task), runtime, access);
+    task = await settled(kernel, task.id);
+    for (let index = 0; index < 3; index++) {
+      assert.deepEqual(task.reply?.actions, [card], task.error ?? `known wire variant ${index + 1} should be normalized`);
+      assert.equal(task.reply?.content, card.reason);
+      assert.equal(task.usage.modelCalls, index + 1);
+      await kernel.run(task.id, "answer", { ...command(task), message: { id: `request-${index}`, role: "user", content: "请继续。" } }, runtime, access);
+      task = await settled(kernel, task.id);
+    }
+    for (const [index, example] of examples.entries()) {
+      assert.equal(task.reply?.content, example);
+      assert.equal(task.reply?.actions, undefined);
+      if (index + 1 === examples.length) break;
+      await kernel.run(task.id, "answer", { ...command(task), message: { id: `example-${index}`, role: "user", content: "请给代码示例。" } }, runtime, access);
+      task = await settled(kernel, task.id);
+    }
+  } finally {
+    await kernel.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("unrepaired aliases in standalone, wrapped and action visual cards fail without publishing a reply", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "betterme-invalid-visual-handle-"));
+  const kernel = new AgentTaskKernel({ ownerId: "synthetic-owner", directory });
+  const card = {
+    type: "visual_artifact", title: "示例",
+    chart: { kind: "bar", metric: "resume_evidence_count", axes: [{ label: "示例类别", evidenceIds: ["fictional-organization-1"] }] },
+  };
+  const outputs = [JSON.stringify(card), reply(JSON.stringify(card)), JSON.stringify({ kind: "reply", content: "示例", actions: [card] })];
+  try {
+    let task = await kernel.createTask(input("synthetic-invalid-visual-handle"), access);
+    const runtime: CareerTaskRuntime = { runtimeFingerprint: "synthetic-runtime", reasoner: async () => outputs.shift() ?? reply() };
+    await kernel.run(task.id, "start", command(task), runtime, access);
+    task = await settled(kernel, task.id);
+    assert.equal(task.error, "decision_repair_exhausted");
+    assert.equal(task.status, "failed");
+    assert.equal(task.reply, undefined);
+    assert.equal(task.lastVisualArtifact, undefined);
+    assert.equal(task.usage.modelCalls, 3);
+    const decisions = task.events.filter(event => event.detail.includes("Rejected conversational output:"));
+    assert.equal(decisions.length, 3);
+    for (const event of decisions) assert.match(event.detail, /visual_artifact_invalid_evidence_id/);
+  } finally {
+    await kernel.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("free chat publishes one source-backed visual artifact and carries only its validated chart into an authorized follow-up", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "betterme-visual-artifact-"));
+  let kernel = new AgentTaskKernel({ ownerId: "synthetic-owner", directory });
+  const data = input("synthetic-visual-artifact");
+  const sourceTexts = ["在测试环境排查接口超时", "维护控制台组件", "补全持续集成校验"];
+  data.conversation.context = { resumeEditContext: {
+    locale: "zh", profile: { skills: [] }, experiences: [{
+      id: "synthetic-exp", type: "work", organization: "合成机构", title: "合成岗位",
+      claims: sourceTexts.map((text, index) => ({
+        targetRef: { kind: "claim_text", experienceId: "synthetic-exp", claimId: `claim-${index}`, locale: "zh" }, kind: "action", text, tags: [],
+      })),
+    }],
+  } };
+  data.conversation.messages = [{ id: "visual-request", role: "user", content: "把这段履历按证据画成交互雷达图。" }];
+  let calls = 0;
+  const artifact = (kind: "radar" | "bar", firstId = "r1") => ({
+    type: "visual_artifact", title: "可追溯履历证据",
+    chart: { kind, metric: "resume_evidence_count", axes: [
+      { label: "排查", evidenceIds: [firstId] }, { label: "维护", evidenceIds: ["r2"] }, { label: "持续集成", evidenceIds: ["r3"] },
+    ] },
+    evidence: [{ id: "r1", label: "模型伪造组织名", text: "模型伪造引文" }],
+  });
+  assert.equal(VisualArtifactCardSchema.safeParse({ ...artifact("radar"), html: "<article>Injected</article>" }).success, false);
+  assert.equal(VisualArtifactCardSchema.safeParse({ ...artifact("bar"), chart: { ...artifact("bar").chart, metric: "model_skill_score" } }).success, false);
+  data.conversation.messages.unshift({
+    id: "client-history-card", role: "assistant", content: "客户端附带的历史文字。",
+    actions: [VisualArtifactCardSchema.parse({ ...artifact("bar"), title: "未验证的客户端图表" })],
+  }, { id: "legacy-raw-chart", role: "assistant", content: JSON.stringify(artifact("bar", "legacy-role-1")) });
+  const runtime: CareerTaskRuntime = { runtimeFingerprint: "synthetic-runtime", reasoner: async prompt => {
+    const material = JSON.parse(prompt.split("\n\n").at(-1)!);
+    assert.ok(!JSON.stringify(material.observations).includes("模型伪造引文"), "only approved chart metadata should leave the journal");
+    assert.ok(!prompt.includes("未验证的客户端图表"));
+    assert.ok(!prompt.includes("legacy-role-1"), "a prior raw chart cannot reintroduce unissued aliases");
+    assert.ok(!prompt.includes("模型伪造引文"), "a prior raw chart cannot reintroduce untrusted quotes");
+    if (++calls === 1) return reply(JSON.stringify(artifact("radar", "invented-role-1")));
+    if (calls === 2) {
+      assert.match(prompt, /visual_artifact_invalid_evidence_id/);
+      assert.deepEqual(material.visualArtifactEvidence.map((item: { id: string }) => item.id), ["r1", "r2", "r3"]);
+      assert.equal(material.previousVisualArtifact, undefined);
+      return JSON.stringify({ kind: "reply", content: "提议", actions: [artifact("radar", "r99")] });
+    }
+    if (calls === 3) {
+      assert.match(prompt, /visual_artifact_evidence_not_granted/);
+      assert.deepEqual(material.visualArtifactEvidence.map((item: { id: string }) => item.id), ["r1", "r2", "r3"]);
+      assert.equal(material.previousVisualArtifact, undefined);
+      return reply(JSON.stringify(artifact("radar")));
+    }
+    if (calls === 4) {
+      assert.equal(material.previousVisualArtifact.chart.kind, "radar");
+      assert.ok(!JSON.stringify(material.previousVisualArtifact).includes("模型伪造"));
+      return JSON.stringify({ kind: "reply", content: "随旧图保留的私人引文", actions: [artifact("bar")] });
+    }
+    assert.equal(material.previousVisualArtifact, undefined);
+    assert.equal(material.visualArtifactEvidence, undefined);
+    assert.ok(!prompt.includes("随旧图保留的私人引文"));
+    assert.ok(material.conversation.messages.every((message: { actions?: { type: string }[] }) =>
+      !message.actions?.some(action => action.type === "visual_artifact")));
+    if (calls === 5) return JSON.stringify(artifact("bar"));
+    assert.match(prompt, /visual_artifact_evidence_not_granted/);
+    return JSON.stringify({ kind: "reply", content: "需要先授权当前履历。", actions: [{ type: "resume_share_request", title: "请求引用履历", reason: "本轮未共享", continuePrompt: "继续当前图表任务" }] });
+  } };
+  try {
+    let task = FreeChatTaskSchema.parse(await kernel.createTask(data, access));
+    assert.equal(task.conversation.messages[0]?.actions, undefined, "caller chart actions are not authoritative attachments");
+    await kernel.run(task.id, "start", command(task), runtime, access);
+    task = await settled(kernel, task.id);
+    assert.equal(task.status, "awaiting_answer", task.error);
+    const first = task.reply?.actions?.[0];
+    assert.ok(first?.type === "visual_artifact");
+    const firstMessageId = task.reply?.id;
+    assert.equal(first.chart.kind, "radar");
+    assert.deepEqual(first.evidence?.map(item => item.text), sourceTexts);
+    assert.equal(calls, 3);
+    await kernel.close();
+    kernel = new AgentTaskKernel({ ownerId: "synthetic-owner", directory });
+    task = await read(kernel, task.id);
+    const source = AgentChatContextSchema.parse(data.conversation.context).resumeEditContext;
+    assert.ok(source);
+    const contextUpdate = AgentChatContextSchema.parse({ resumeEditContext: {
+      ...source, diagnostics: { referenceDate: "2026-12-09" },
+    } });
+    await kernel.run(task.id, "answer", { ...command(task), contextUpdate, message: { id: "visual-follow-up", role: "user", content: "改成柱状图" } }, runtime, access);
+    task = await settled(kernel, task.id);
+    const updated = task.reply?.actions?.[0];
+    assert.ok(updated?.type === "visual_artifact");
+    assert.equal(updated.chart.kind, "bar");
+    assert.deepEqual(task.conversation.messages.find(message => message.id === firstMessageId)?.actions?.[0], first);
+    await kernel.run(task.id, "answer", { ...command(task), contextUpdate: null, message: { id: "visual-revoked", role: "user", content: "只看当前有权限的内容更新这张图" } }, runtime, access);
+    task = await settled(kernel, task.id);
+    assert.equal(calls, 6);
+    assert.equal(task.reply?.actions?.[0]?.type, "resume_share_request");
+    assert.equal(task.usage.toolCalls, 0);
+    const stored = await readPrivateJson(path.join(directory, `${task.id}.json`));
+    assert.ok(JSON.stringify(stored).includes("模型伪造引文"), "transport output remains on disk for diagnostics only");
+  } finally {
+    await kernel.close();
+    await rm(directory, { recursive: true, force: true });
+  }
 });
 
 test("a transport length limit cannot pass as a complete reply even if its JSON parses",async()=>{
@@ -327,6 +508,184 @@ test("free_chat repairs Markdown pipe escapes in JSON strings and accepts strate
     const briefing = task.reply!.actions!.find((card) => card.type === "strategy_briefing");
     assert.ok(briefing && briefing.type === "strategy_briefing");
     assert.equal(briefing.anchors[0]!.value, "18K+");
+  } finally {
+    await kernel.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("free_chat /answer with explicit contextUpdate updates shared context in-place and accepts resume_share_request cards", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "betterme-free-chat-context-update-"));
+  const kernel = new AgentTaskKernel({ ownerId: "synthetic-owner", directory });
+  try {
+    let task = await kernel.createTask(input("synthetic-chat-context-update"), access);
+    const seenContexts: Array<unknown> = [];
+    let calls = 0;
+    const runtime: CareerTaskRuntime = {
+      runtimeFingerprint: "same-native-generation",
+      reasoner: async (prompt) => {
+        calls++;
+        const state = JSON.parse(prompt.split("\n\n").at(-1)!);
+        seenContexts.push(state.conversation.context);
+        if (calls === 1) {
+          return JSON.stringify({
+            kind: "reply",
+            content: "我目前尚未读取你的脱敏简历字段。请授权共享脱敏简历，我将直接结合已确认偏好继续。",
+            actions: [
+              {
+                type: "resume_share_request",
+                title: "申请读取脱敏简历并继续",
+                reason: "需要读取脱敏技能与项目经历以提炼技能雷达维度。",
+                fieldsSummary: "仅简介、技能与可见经历要点",
+                continuePrompt: "我已授权读取当前脱敏简历字段，请继续生成技能维度。",
+              },
+            ],
+          });
+        }
+        return reply("已读取脱敏简历并完成技能维度分析。");
+      },
+    };
+    await kernel.run(task.id, "start", command(task), runtime, access);
+    task = await settled(kernel, task.id);
+    assert.equal(task.status, "awaiting_answer", task.error);
+    assert.equal(task.reply?.actions?.[0]?.type, "resume_share_request");
+    assert.equal(seenContexts[0], undefined);
+
+    const updatedContext = { resumeSummary: { headline: "全栈工程师", skills: ["TypeScript", "React"] } };
+    await kernel.run(
+      task.id,
+      "answer",
+      {
+        ...command(task),
+        message: { id: "user-2", role: "user", content: "我已授权读取当前脱敏简历字段，请继续生成技能维度。" },
+        contextUpdate: updatedContext,
+      },
+      runtime,
+      access,
+    );
+    task = await settled(kernel, task.id);
+    assert.equal(task.status, "awaiting_answer", task.error);
+    assert.equal(task.turn, 2);
+    assert.equal(task.usage.modelCalls, 2);
+    assert.deepEqual(seenContexts[1], updatedContext);
+    assert.deepEqual(task.conversation.context, updatedContext);
+    assert.equal(task.conversation.messages.length, 4);
+    assert.ok(task.events.some((ev) => ev.kind === "answer" && ev.detail.includes("shared context")));
+
+    // contextUpdate is rejected on single-turn responseContract tasks
+    const contractTask = await kernel.createTask(
+      {
+        kind: "free_chat",
+        workspaceKey: "synthetic-contract",
+        responseContract: "resume_replacement_v1",
+        objective: "单轮合同测试",
+        runtimeBinding: binding,
+        consent: true,
+        idempotencyKey: "synthetic-contract-no-context-update",
+        conversation: { messages: [{ id: "c-1", role: "user", content: "只返回单条建议" }] },
+      },
+      access,
+    );
+    await assert.rejects(
+      kernel.run(
+        contractTask.id,
+        "start",
+        {
+          ...command(contractTask),
+          contextUpdate: updatedContext,
+        } as never,
+        runtime,
+        access,
+      ),
+      /task_kind_not_supported_by_operation|task_not_runnable|answer_required_or_unexpected/,
+    );
+  } finally {
+    await kernel.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("free_chat repairs over-escaped Ollama Markdown newlines while keeping code fences intact, and normalizes loose clarification bundles", async () => {
+  const codePreserved = normalizeOverEscapedMarkdown(
+    '说明：\\n\\n### 第一阶段\\n\\n* 核心定位\\n\\n```js\\nconst literal = "a\\\\nb\\\\nc";\\n```',
+  );
+  assert.ok(codePreserved.includes("\n\n### 第一阶段\n\n* 核心定位"));
+  assert.ok(codePreserved.includes('const literal = "a\\nb\\nc";'));
+
+  const directory = await mkdtemp(path.join(os.tmpdir(), "betterme-free-chat-ollama-"));
+  const kernel = new AgentTaskKernel({ ownerId: "synthetic-owner", directory });
+  try {
+    let task = await kernel.createTask(input("synthetic-chat-ollama-fix"), access);
+    let calls = 0;
+    await kernel.run(
+      task.id,
+      "start",
+      command(task),
+      {
+        runtimeFingerprint: "same-native-generation",
+        reasoner: async () => {
+          calls++;
+          if (calls === 1) {
+            return JSON.stringify({
+              kind: "reply",
+              content: JSON.stringify({
+                type: "clarification_bundle",
+                title: "职业方向与目标收敛卡",
+                description: "请聚焦以下约束：",
+                questions: [
+                  {
+                    id: 1,
+                    question: "核心职业目标：请选择一个主要方向：A) 全栈/AI 工程；B) Agent 架构；C) 团队领导力；D) 其他",
+                    options: [],
+                  },
+                  {
+                    id: 1,
+                    question: "目标岗位类型？（例如：AI应用架构师）",
+                    options: [],
+                  },
+                ],
+              }),
+              actions: [],
+            });
+          }
+          return JSON.stringify({
+            kind: "reply",
+            content: "好的。\\n\\n### 阶段一\\n\\n| 模块 | 动作 |\\n| --- | --- |\\n| 简介 | 保留 |",
+          });
+        },
+      },
+      access,
+    );
+    task = await settled(kernel, task.id);
+    assert.equal(task.status, "awaiting_answer", task.error);
+    assert.equal(task.reply?.content, "请聚焦以下约束：");
+    const clarify = task.reply?.actions?.find((card) => card.type === "clarification_bundle");
+    assert.ok(clarify && clarify.type === "clarification_bundle");
+    assert.equal(clarify.questions.length, 2);
+    assert.notEqual(clarify.questions[0]!.id, clarify.questions[1]!.id);
+    assert.deepEqual(
+      clarify.questions[0]!.options.map((opt) => opt.id),
+      ["A", "B", "C", "D"],
+    );
+    assert.equal(clarify.questions[1]!.options.length, 0);
+
+    await kernel.run(
+      task.id,
+      "answer",
+      { ...command(task), message: { id: "user-2", role: "user", content: "继续输出规划" } },
+      {
+        runtimeFingerprint: "same-native-generation",
+        reasoner: async () =>
+          JSON.stringify({
+            kind: "reply",
+            content: "好的。\\n\\n### 阶段一\\n\\n| 模块 | 动作 |\\n| --- | --- |\\n| 简介 | 保留 |",
+          }),
+      },
+      access,
+    );
+    task = await settled(kernel, task.id);
+    assert.equal(task.status, "awaiting_answer", task.error);
+    assert.ok(task.reply?.content.includes("\n\n### 阶段一\n\n| 模块 | 动作 |"));
   } finally {
     await kernel.close();
     await rm(directory, { recursive: true, force: true });

@@ -13,6 +13,8 @@ export class CareerStudioClientError extends Error {
 export type StudioRequest = (route: string, body?: unknown, signal?: AbortSignal) => Promise<unknown>;
 const contextResponse = z.object({ context: StudioContextInputSchema.omit({ consent: true }).extend({ id: z.string(), ownerId: z.string(), session: z.string(),
   createdAt: z.string().datetime(), expiresAt: z.string().datetime(), revoked: z.boolean(), hostGeneration: z.string().optional() }).strict(), revision: z.number().int().positive(), claimHashes: z.record(z.string(), z.string()), limitations: z.array(z.string()) }).strict();
+const committeeOperationId = z.string().regex(/^ct_[a-f0-9]{32}$/);
+const committeeOperation = z.object({ contextId: z.string(), operationId: committeeOperationId });
 
 /** Fixed paired Host only. No browser-stored token/context, arbitrary endpoint,
  * owner override, retry or alternate paid-model fallback. */
@@ -21,13 +23,26 @@ export function createCareerStudioClient(fetcher: typeof fetch = fetch) {
   const request: StudioRequest = async (route, body, signal) => {
     if (!/^\/[a-z][a-z0-9/-]*$/.test(route)) throw new CareerStudioClientError("invalid_studio_route");
     const lease = captureIdentityLease(); lease.assert(); if (!lease.ownerId) throw new CareerStudioClientError("identity_required", 401);
-    if (route === "/committee/start" || route === "/committee/resume" || ["/operation/read", "/operation/cancel"].includes(route) && z.object({ operationId: z.string().startsWith("ct_") }).safeParse(body).success) {
-      const input = z.object({ contextId: z.string(), operationId: z.string().optional(), runtime: StudioLocalRuntimeSchema.optional(), consent: z.boolean().optional() }).passthrough().parse(body), context = contexts.get(input.contextId);
+    if (["/committee/start", "/committee/resume", "/committee/recover", "/committee/frozen-scope"].includes(route)
+      || ["/operation/read", "/operation/cancel"].includes(route) && z.object({ operationId: committeeOperationId }).safeParse(body).success) {
+      const input = z.object({ contextId: z.string() }).parse(body), context = contexts.get(input.contextId);
       if (!context || context.ownerId !== lease.ownerId || context.revoked) throw new CareerStudioClientError("studio_context_stale", 409);
-      const result = route === "/committee/start" ? await committee.start(body, context, signal)
-        : route === "/operation/read" ? await committee.get(input.operationId!, context, signal)
-        : route === "/operation/cancel" ? await committee.pause(input.operationId!, context)
-        : input.consent === true ? await committee.resume(input.operationId!, context, input.runtime, signal) : (() => { throw new CareerStudioClientError("explicit_committee_resume_consent_required", 422); })();
+      let result: unknown;
+      if (route === "/committee/start") result = await committee.start(body, context, signal);
+      else if (route === "/committee/recover") {
+        const recovery = z.object({ contextId: z.string(), idempotencyKey: z.string().min(1).max(160), operationId: committeeOperationId.optional() }).strict().parse(body);
+        result = await committee.recover(context, recovery.idempotencyKey, recovery.operationId, signal);
+      } else {
+        const { operationId } = committeeOperation.parse(body);
+        if (route === "/operation/read") result = await committee.get(operationId, context, signal);
+        else if (route === "/operation/cancel") result = await committee.pause(operationId, context);
+        else if (route === "/committee/frozen-scope") result = await committee.frozenScope(operationId, context, signal);
+        else {
+          const resume = committeeOperation.extend({ runtime: StudioLocalRuntimeSchema, expectedRevision: z.number().int().nonnegative(), consent: z.literal(true) }).strict().safeParse(body);
+          if (!resume.success) throw new CareerStudioClientError("explicit_committee_resume_consent_required", 422);
+          result = await committee.resume(operationId, context, resume.data.runtime, resume.data.expectedRevision, signal);
+        }
+      }
       lease.assert(); return result;
     }
     if (route === "/model") {
@@ -73,6 +88,7 @@ export function careerStudioError(error: unknown): string {
     explicit_local_runtime_required: "请明确选择已安装的本地模型；没有换用云端。", local_models_unavailable: "本地 Ollama 暂不可用；没有创建云端请求。",
     studio_source_changed_new_review_required: "源码已变化，旧证据不能采用。请创建新审查。", studio_publication_evidence_ineligible: "这条陈述尚无足够的受支持证据，不能生成公开核对记录。",
     badge_renderer_unavailable: "Vork 渲染器未配置或不可用；尚未渲染图片。", studio_operation_busy: "已有有界分析在运行，请先完成或取消。",
-    studio_sensitive_or_large_input: "资料含疑似秘密或超出预算；请缩小选择，不会发送给模型。" };
+    studio_sensitive_or_large_input: "资料含疑似秘密或超出预算；请缩小选择，不会发送给模型。",
+    explicit_committee_resume_consent_required: "请重新读取并确认原任务的冻结资料。" };
   return labels[code] ?? `操作未确认（${code.slice(0, 180)}）。没有自动重试、改写事实或切换模型。`;
 }

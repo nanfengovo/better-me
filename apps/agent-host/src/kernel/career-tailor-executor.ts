@@ -11,7 +11,8 @@ import {
   type ClosingReservation,
 } from "./budget-controller.js";
 import { resolveScopedCapabilityVersions, type ScopedCapabilityDiscovery, type ScopedCapabilityVersion } from "./capability-discovery.js";
-import { bindCareerAnchoredDraft, CareerOrdinaryDecisionInputSchema, reusableCareerObservation } from "./career-decision.js";
+import { bindCareerAnchoredDraft, CareerOrdinaryDecisionInputSchema, careerToolError, reusableCareerObservation } from "./career-decision.js";
+import { guardCareerToolRequest, recordCareerToolProgress } from "./career-progress-guard.js";
 import { taskContext } from "./context.js";
 import { reviewCareerEvidence } from "./evidence-composition.js";
 import { collectEvidence, event, fail, hold, prompt, type Change, type Store } from "./kernel-helpers.js";
@@ -24,6 +25,7 @@ import {
   type CareerTaskReasoner,
 } from "./model-protocol.js";
 import { writingDraft, writingModelContract, writingPlan, writingPrompt } from "./resume-text.js";
+import { finalizeSourceRewrite } from "./resume-source-rewrite.js";
 import {
   failOnSemanticContradiction,
   runSemanticReview,
@@ -399,7 +401,9 @@ export async function executeCareerTailorTask(host: CareerTailorExecutionHost, i
       }
       if (state.task.writingConfirmation) {
         if (!writing || !writingReview) fail("writing_draft_changed");
-        state.task.draft = { ...writing!, semanticReview: writingReview! };
+        state.task.draft = state.task.writingPolicy === "source_rewrite"
+          ? finalizeSourceRewrite(state.task, writing!, writingReview!)
+          : { ...writing!, semanticReview: writingReview! };
         hold(state, "awaiting_review");
         event(state.task, "draft", "Confirmed text draft ready; original resume, jobs and long-term facts unchanged.");
         event(state.task, "tool_result", semanticDraftEvent(writingReview!));
@@ -510,6 +514,10 @@ export async function executeCareerTailorTask(host: CareerTailorExecutionHost, i
     let deferred = false;
     let maxEvidenceFiles: number | undefined;
     const reserved = await host.checked(async current => {
+      if (!guardCareerToolRequest(current, request)) {
+        markCareerDecision(current, modelCall, "rejected");
+        return;
+      }
       reused = reusableCareerObservation(current, request);
       const remaining = await host.effectiveAvailable(current);
       const sourceVersions = careerSourceVersions(current.task.evidence);
@@ -556,6 +564,8 @@ export async function executeCareerTailorTask(host: CareerTailorExecutionHost, i
           deferred = true;
           hold(current, "budget_exhausted", code);
           event(current.task, "stopped", "Required JD/resume evidence is still missing and no new tool call is available; retained the existing observation for explicit resumption.");
+        } else {
+          recordCareerToolProgress(current, request, "unchanged");
         }
         return;
       }
@@ -565,11 +575,8 @@ export async function executeCareerTailorTask(host: CareerTailorExecutionHost, i
       current.recent.push({ request, call: current.task.usage.toolCalls, status: "reserved", runGeneration: current.runGeneration });
       event(current.task, "tool_call", request.tool);
     });
-    if (deferred) {
-      if (reserved.task.status !== "running") return;
-      continue;
-    }
-    if (reused) continue;
+    if (reserved.task.status !== "running") return;
+    if (deferred || reused) continue;
     const observationIndex = reserved.recent.length - 1;
     let result: Awaited<ReturnType<typeof executeTaskTool>>;
     try {
@@ -591,15 +598,15 @@ export async function executeCareerTailorTask(host: CareerTailorExecutionHost, i
     } catch (e) {
       host.signal.throwIfAborted();
       if (["source_changed_new_comparison_required", "tool_version_revoked", "interaction_lease_invalid"].includes(safeCode(e))) throw e;
-      result = { evidence: [], detail: { error: safeCode(e) } };
+      result = { evidence: [], detail: careerToolError(safeCode(e)) };
     }
-    await host.checked(async state => {
+    const observed = await host.checked(async state => {
       if (request.tool === "review_evidence") {
         try {
           const { versions } = await resolveScopedCapabilityVersions(state.task, versionId => host.toolRecord(versionId));
           result = reviewCareerEvidence(state.task, state.recent, state.exposedEvidenceIds ?? [], state.statements ?? {}, versions, request);
         } catch (error) {
-          result = { evidence: [], detail: { error: safeCode(error) } };
+          result = { evidence: [], detail: careerToolError(safeCode(error)) };
         }
       }
       if (
@@ -612,6 +619,15 @@ export async function executeCareerTailorTask(host: CareerTailorExecutionHost, i
         const current = await host.authorizedToolArtifact(state, result.detail.versionId);
         if (!("sourceHash" in result.detail) || current.sourceHash !== result.detail.sourceHash) fail("tool_artifact_changed", 409);
       }
+      const before = state.task.evidence.length;
+      const failed = result.detail && typeof result.detail === "object" && "error" in result.detail;
+      const requestHash = digest(request);
+      const resultHash = digest(result.detail ?? null);
+      const sameResult = state.recent.some(value => {
+        const observation = value as { runGeneration?: number; status?: string; request?: unknown; result?: unknown };
+        return observation?.runGeneration === state.runGeneration && observation.status === "observed" &&
+          observation.request !== undefined && digest(observation.request) === requestHash && digest(observation.result ?? null) === resultHash;
+      });
       for (const item of result.evidence) collectEvidence(state.task, item);
       state.recent[observationIndex] = {
         request,
@@ -622,6 +638,9 @@ export async function executeCareerTailorTask(host: CareerTailorExecutionHost, i
         evidenceIds: result.evidence.map(item => item.id),
         result: result.detail,
       };
+      const advanced = !failed && (state.task.evidence.length > before ||
+        !sameResult && ["build_tool", "use_tool", "review_evidence", "decompose_job", "list_evidence", "discover_tools"].includes(request.tool));
+      recordCareerToolProgress(state, request, failed ? "contract_error" : advanced ? "advanced" : "unchanged");
       event(
         state.task,
         "tool_result",
@@ -630,5 +649,6 @@ export async function executeCareerTailorTask(host: CareerTailorExecutionHost, i
         }`,
       );
     });
+    if (observed.task.status !== "running") return;
   }
 }

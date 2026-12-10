@@ -9,7 +9,7 @@ import type {defaultTaskLedgerClient} from "../src/services/agent-task-scope";
 registerHooks({load(url,context,next){return url.endsWith(".css")?{format:"module",source:"",shortCircuit:true}:next(url,context);}});
 const dom=new Window({url:"http://synthetic-ledger.invalid"}),React=await import("react"),originals=new Map<string,PropertyDescriptor|undefined>();
 for(const [key,value]of Object.entries({window:dom,document:dom.document,navigator:dom.navigator,HTMLElement:dom.HTMLElement,Element:dom.Element,Node:dom.Node,Event:dom.Event,React,IS_REACT_ACT_ENVIRONMENT:true})){originals.set(key,Object.getOwnPropertyDescriptor(globalThis,key));Object.defineProperty(globalThis,key,{configurable:true,writable:true,value});}
-const {createRoot}=await import("react-dom/client"),{AgentTaskLedger}=await import("../src/components/AgentTaskLedger"),{act}=React;
+const {createRoot}=await import("react-dom/client"),{AgentTaskLedger}=await import("../src/components/AgentTaskLedger"),{WorkspaceBudgetQuickExpandBar}=await import("../src/components/composer/WorkspaceBudgetQuickExpandBar"),{archiveAndStartNewThread,selectArchivedThread,resolveSessionRootScopeKey}=await import("../src/lib/advisor-recovery"),{announceActiveSessionScope}=await import("../src/services/agent-task-scope"),{act}=React;
 let mounted:ReturnType<typeof createRoot>|undefined;
 const ownerId="11111111-1111-4111-8111-111111111111",budget={maxModelCalls:3,maxToolCalls:5,maxActiveMs:60000};
 const noAssociation={legacy:async()=>assert.fail("legacy preview requires explicit click"),associate:async()=>assert.fail("association requires explicit confirmation")};
@@ -78,4 +78,97 @@ test("a late ledger refresh cannot publish the former workspace after a scope ch
   await render(client);await act(async()=>button("刷新根账（不推理）").click());
   await act(async()=>mounted!.render(<AgentTaskLedger rootScopeKey="new-scope" client={client}/>));assert.match(dom.document.querySelector("summary")!.textContent!,/模型 0\/3/);
   pending.resolve({root:old,members:[old]});await act(async()=>{await pending.promise;});assert.match(dom.document.querySelector("summary")!.textContent!,/模型 0\/3/);assert.equal(reads,3);
+});
+
+test("summary surfaces active runtime ratio and open-task-ledger event expands details",async()=>{
+  const root=fixture();
+  const client:typeof defaultTaskLedgerClient={...noAssociation,read:async()=>({root,members:[root]}),budget:async()=>assert.fail("no budget"),pause:async()=>assert.fail("no pause")};
+  await render(client);
+  const details=dom.document.querySelector("details")! as unknown as HTMLDetailsElement;
+  assert.equal(details.open,false);
+  assert.match(dom.document.querySelector("summary")!.textContent!,/主动 1\/60 秒/);
+  await act(async()=>{window.dispatchEvent(new dom.Event("betterme:open-task-ledger"));});
+  assert.equal(details.open,true);
+});
+
+test("exhausted fields are marked and quick preset button expands root budget cleanly",async()=>{
+  let root=fixture(),changes=0;
+  const client:typeof defaultTaskLedgerClient={...noAssociation,read:async()=>({root,members:[root]}),budget:async(before,next)=>{changes++;assert.equal(before.revision,1);root={...root,budget:next,revision:2,rootLedger:{...root.rootLedger!,budget:next}};return root;},pause:async()=>assert.fail("no pause")};
+  await render(client);
+  await act(async()=>dom.document.querySelector("summary")!.click());
+  const exhausted=[...dom.document.querySelectorAll('label[data-exhausted="true"]')];
+  assert.equal(exhausted.length,1);
+  assert.match(exhausted[0]!.textContent!,/模型调用（已满）/);
+  const quick30=dom.document.querySelector('[data-testid="agent-task-ledger-quick-30m"]') as unknown as HTMLButtonElement;
+  assert.ok(quick30);
+  await act(async()=>{quick30.click();});
+  assert.equal(changes,1);
+  assert.equal(root.budget.maxModelCalls,33);
+  assert.equal(root.budget.maxToolCalls,65);
+  assert.equal(root.budget.maxActiveMs,31*60_000);
+  assert.equal(root.rootLedger!.usage.modelCalls,3);
+});
+
+test("WorkspaceBudgetQuickExpandBar expands above active overtime usage, syncs ledger, and never auto-resends",async()=>{
+  let root:FreeChatTask={...fixture(),budget:{maxModelCalls:12,maxToolCalls:30,maxActiveMs:600_000},rootLedger:{rootTaskId:"ct_synthetic_root",budget:{maxModelCalls:12,maxToolCalls:30,maxActiveMs:600_000},usage:{modelCalls:9,toolCalls:0,activeMs:601_000},memberCount:8}};
+  let changes=0,retries=0;
+  const client:typeof defaultTaskLedgerClient={...noAssociation,read:async()=>({root,members:[root]}),budget:async(before,next)=>{changes++;assert.equal(before.revision,1);root={...root,budget:next,revision:2,rootLedger:{...root.rootLedger!,budget:next}};return root;},pause:async()=>assert.fail("no pause")};
+  activatePrincipal({id:ownerId,username:"synthetic",displayName:"Synthetic"});
+  const host=dom.document.createElement("div");dom.document.body.append(host);mounted=createRoot(host as unknown as Element);
+  await act(async()=>mounted!.render(<>
+    <WorkspaceBudgetQuickExpandBar rootScopeKey="synthetic-ledger" client={client} onRetrySend={()=>{retries++;}}/>
+    <AgentTaskLedger rootScopeKey="synthetic-ledger" client={client}/>
+  </>));
+  const expand30=dom.document.querySelector('[data-testid="workspace-budget-expand-30m"]') as unknown as HTMLButtonElement;
+  assert.ok(expand30);
+  await act(async()=>{expand30.click();});
+  assert.equal(changes,1);
+  assert.equal(retries,0);
+  assert.equal(root.budget.maxModelCalls,42);
+  assert.equal(root.budget.maxActiveMs,41*60_000);
+  await act(async()=>{await new Promise(resolve=>setTimeout(resolve,0));});
+  assert.match(dom.document.querySelector(".agent-task-ledger summary")!.textContent!,/模型 9\/42 · 主动 601\/2460 秒/);
+  const retryBtn=dom.document.querySelector('[data-testid="workspace-budget-retry-send"]') as unknown as HTMLButtonElement;
+  assert.ok(retryBtn);
+  await act(async()=>{retryBtn.click();});
+  assert.equal(retries,1);
+});
+
+test("WorkspaceBudgetQuickExpandBar triggers new thread and AgentTaskLedger tracks session switch + resume overview",async()=>{
+  const sessionRoot:FreeChatTask={...fixture(),rootScopeKey:"resume-base:session:th_next",budget:{maxModelCalls:120,maxToolCalls:240,maxActiveMs:7_200_000},rootLedger:{rootTaskId:"ct_session",budget:{maxModelCalls:120,maxToolCalls:240,maxActiveMs:7_200_000},usage:{modelCalls:2,toolCalls:1,activeMs:5000},memberCount:1}};
+  let newThreads=0;
+  const client:typeof defaultTaskLedgerClient={
+    ...noAssociation,
+    read:async(scope)=>scope==="resume-base:session:th_next"?{root:sessionRoot,members:[sessionRoot]}:undefined,
+    overview:async(base)=>({baseScopeKey:base,sessionCount:3,taskCount:9,usage:{modelCalls:18,toolCalls:7,activeMs:140_000}}),
+    budget:async()=>assert.fail("no budget"),
+    pause:async()=>assert.fail("no pause"),
+  };
+  activatePrincipal({id:ownerId,username:"synthetic",displayName:"Synthetic"});
+  const host=dom.document.createElement("div");dom.document.body.append(host);mounted=createRoot(host as unknown as Element);
+  await act(async()=>mounted!.render(<>
+    <WorkspaceBudgetQuickExpandBar rootScopeKey="resume-base:session:th_next" client={client} onStartNewThread={()=>{newThreads++;}}/>
+    <AgentTaskLedger rootScopeKey="resume-base" client={client}/>
+  </>));
+  await act(async()=>{announceActiveSessionScope("resume-base","resume-base:session:th_next");});
+  await act(async()=>dom.document.querySelector(".agent-task-ledger summary")!.click());
+  assert.match(dom.document.querySelector('[data-testid="workspace-cumulative-usage"]')!.textContent!,/共 3 个会话 \/ 9 项任务 · 累计模型 18 次/);
+  assert.match(dom.document.querySelector(".agent-task-ledger summary")!.textContent!,/模型 2\/120/);
+  const newBtn=dom.document.querySelector('[data-testid="workspace-budget-new-thread-btn"]') as unknown as HTMLButtonElement;
+  assert.ok(newBtn);
+  await act(async()=>{newBtn.click();});
+  assert.equal(newThreads,1);
+
+  // Verify thread archive/restore helpers isolate session scope keys and preserve draft.
+  const firstMessages=[{id:"m1",role:"user" as const,content:"诊断我的后端经历"}];
+  const archived=archiveAndStartNewThread({currentThreadId:undefined,scopeTag:"unassigned",messages:firstMessages,inputMessage:"未发送的新问题草稿",pendingReferences:[],pendingAttachments:[],threads:[],preserveDraft:true,nextThreadId:"th_clean"});
+  assert.equal(archived.activeThreadId,"th_clean");
+  assert.equal(archived.messages.length,0);
+  assert.equal(archived.inputMessage,"未发送的新问题草稿");
+  assert.equal(resolveSessionRootScopeKey("doc-1",archived.activeThreadId),"doc-1:session:th_clean");
+  const switchedBack=selectArchivedThread({targetThreadId:"legacy",currentThreadId:archived.activeThreadId,scopeTag:"unassigned",messages:[],inputMessage:archived.inputMessage,pendingReferences:[],pendingAttachments:[],threads:archived.threads});
+  assert.ok(switchedBack);
+  assert.equal(switchedBack!.activeThreadId,undefined);
+  assert.equal(switchedBack!.messages[0]!.content,"诊断我的后端经历");
+  assert.equal(switchedBack!.inputMessage,"未发送的新问题草稿");
 });

@@ -85,7 +85,7 @@ test("HTTP revocation and logout stop native turns before ignored late output ca
       const session = await f.create(identity.headers), before = f.runner.executions.length;
       f.runner.gate = new Promise<void>(resolve => { release = resolve; });
       assert.equal((await f.tasks(identity.headers).start(session.id,f.turn(session,"opencode"))).status,202);
-      assert.equal((await f.tasks(identity.headers).start(session.id,f.turn(session,"opencode"))).status,200,"delivery retry keeps the original revocation watcher");
+      assert.equal((await f.tasks(identity.headers).start(session.id,f.turn(session,"opencode"))).status,202,"delivery retry keeps the original revocation watcher");
       for (let i = 0; i < 100 && f.runner.executions.length === before; i++) await new Promise(resolve => setTimeout(resolve, 2));
       const response = action === "revoke" ? await f.call(identity.headers, "/understanding/native/opencode/authorization", undefined, "DELETE") : await f.call(identity.headers, "/identity/sign-out", {});
       assert.equal(response.status, 200); release();
@@ -163,7 +163,7 @@ test("unified broker turn retains its cancellation fence across idempotent retri
       f.runner.gate = new Promise<void>(resolve => { release = resolve; });
       const input = { ...f.turn(before, "opencode"), runtime: { kind: "unified" as const, expectedRevision: policy.policy.revision } };
       assert.equal((await f.tasks(f.a.headers).start(before.id,input)).status,202);
-      assert.equal((await f.tasks(f.a.headers).start(before.id,input)).status,200);
+      assert.equal((await f.tasks(f.a.headers).start(before.id,input)).status,202);
       for (let countWait = 0; countWait < 100 && f.runner.executions.length === count; countWait++) await new Promise(resolve => setTimeout(resolve, 2));
       assert.equal(f.runner.executions.length, count + 1);
       const stopped = action === "revoke" ? await f.call(f.a.headers, "/understanding/native/opencode/authorization", undefined, "DELETE")

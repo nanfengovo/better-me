@@ -8,11 +8,21 @@ import { ChatGptError } from "../src/chatgpt/errors.js";
 import { createTestCredentialEncryption } from "../src/chatgpt/credential-encryption.js";
 import { chatGptProviderFixture } from "./fixtures/chatgpt-provider.js";
 
-async function fixture(t: { after: (fn: () => Promise<void>) => void }, timeoutMs?: number) {
+async function fixture(
+  t: { after: (fn: () => Promise<void>) => void },
+  timeoutMs?: number,
+  extra?: { openSystemBrowser?: (url: string) => Promise<boolean> },
+) {
   const directory = await mkdtemp(path.join(os.tmpdir(), "betterme-chatgpt-test-"));
   const provider = await chatGptProviderFixture();
   const encryption = createTestCredentialEncryption();
-  const service = new ChatGptPlanService({ directory, fetch: provider.fetch, authorizationTimeoutMs: timeoutMs, credentialEncryption: encryption });
+  const service = new ChatGptPlanService({
+    directory,
+    fetch: provider.fetch,
+    authorizationTimeoutMs: timeoutMs,
+    credentialEncryption: encryption,
+    openSystemBrowser: extra?.openSystemBrowser,
+  });
   t.after(async () => { await service.dispose(); await rm(directory, { recursive: true, force: true }); });
   return { directory, provider, service, encryption };
 }
@@ -223,4 +233,35 @@ test("a workspace denial returned to the callback preserves its actual code and 
   assert.equal(state.attempt?.issue?.requestId, "req_fixture_denied");
   assert.equal(state.profiles.length, 0);
   assert.equal(provider.authCount, 0);
+});
+
+test("startSignIn({ openInSystemBrowser: true }) validates the minted URL, fails closed by default in test env, and invokes injected launcher", async t => {
+  const defaultFx = await fixture(t);
+  const noLauncher = await defaultFx.service.startSignIn({ newProfile: true, openInSystemBrowser: true });
+  assert.equal(noLauncher.openedInSystemBrowser, false);
+  defaultFx.service.cancelSignIn(noLauncher.attemptId);
+
+  const opened: string[] = [];
+  const injectedFx = await fixture(t, undefined, {
+    openSystemBrowser: async url => {
+      opened.push(url);
+      return true;
+    },
+  });
+  const first = await injectedFx.service.startSignIn({ newProfile: true, openInSystemBrowser: true });
+  assert.equal(first.openedInSystemBrowser, true);
+  assert.deepEqual(opened, [first.authorizationUrl]);
+  assert.equal(new URL(first.authorizationUrl).hostname, "auth.openai.com");
+  injectedFx.service.cancelSignIn(first.attemptId);
+
+  const login = await injectedFx.provider.login(injectedFx.service);
+  const existingId = login.state.profiles[0]!.id;
+  const second = await injectedFx.service.startSignIn({ profileId: existingId, openInSystemBrowser: true });
+  assert.notEqual(second.attemptId, first.attemptId);
+  assert.notEqual(second.authorizationUrl, first.authorizationUrl);
+  assert.equal(new URL(second.authorizationUrl).hostname, "127.0.0.1");
+  assert.match(new URL(second.authorizationUrl).pathname, /^\/auth\/continue\/[A-Za-z0-9_-]{43}$/);
+  assert.equal(second.openedInSystemBrowser, true);
+  assert.deepEqual(opened, [first.authorizationUrl, second.authorizationUrl]);
+  injectedFx.service.cancelSignIn(second.attemptId);
 });

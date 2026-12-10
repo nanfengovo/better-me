@@ -177,7 +177,7 @@ async function inspectAuth(definition: RuntimeAgentDef, options: RuntimeProbeOpt
   if (definition.id === "antigravity") {
     return hasAuthFile
       ? { state: "configured" }
-      : { state: "missing", detail: "已检测到 Antigravity CLI (`agy`)，请运行 `agy acp --login` 完成 Google 官方登录授权。" };
+      : { state: "missing", detail: "已检测到 Antigravity CLI (agy)，点击「使用 Google 账号登录」即可自动打开浏览器完成授权。" };
   }
   return hasAuthFile ? { state: "configured" } : { state: "missing" };
 }

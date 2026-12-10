@@ -4,6 +4,7 @@ import type { CareerTask } from "@better-me/agent-contracts";
 import { CareerTaskSchema } from "@better-me/agent-contracts";
 import { writingAnswerEvidence, writingConfirmation, writingDraft, writingEvidence, writingModelContract, writingPlan } from "../src/kernel/resume-text.js";
 import { groundedEditChoices } from "../src/kernel/resume-text-grounded.js";
+import { finalizeSourceRewrite } from "../src/kernel/resume-source-rewrite.js";
 
 const original = "记录缓存复测。\r\n原有测试范围仅限本机。";
 const supplement = "我在本机使用回放脚本核对缓存失效，未上线。";
@@ -70,6 +71,29 @@ test("an unknown, unconfirmed multi-sentence report or conflicting choices canno
   assert.equal(writingDraft(task,{kind:"grounded_edits",selectedIds:[]}).patches.length,0);
   assert.equal(writingDraft(task,{kind:"grounded_edits",selectedIds:["E2"]}).patches.length,1);
   assert.throws(()=>writingDraft(task,{kind:"grounded_edits",selectedIds:["E1","E2"]}),/duplicate_patch_target/);
+});
+test("source rewriting can improve existing wording without a supplement and keeps source-only citations", () => {
+  const task=confirm({...fixture(),writingPolicy:"source_rewrite"},[{fieldId:"cache",question:"有额外事实吗？"}],["没有补充"]);
+  assert.deepEqual(writingModelContract(task),{mode:"resume_source_rewrites",ids:[],fieldIds:["cache"]});
+  assert.ok(!task.evidence.some(item=>item.sourceId.startsWith("answer:")));
+  const draft=writingDraft(task,{kind:"source_rewrites",selectedIds:[],rewrites:[{fieldId:"cache",sentenceIndex:0,text:"记录缓存复测过程。"}]});
+  assert.equal(draft.patches[0]?.proposedText,"记录缓存复测过程。\r\n原有测试范围仅限本机。");
+  assert.deepEqual(draft.patches[0]?.evidenceIds,[task.evidence.find(item=>item.sourceId==="resume:cache")!.id]);
+  assert.deepEqual(draft.unknowns,[]);
+  const kept=writingDraft(task,{kind:"source_rewrites",selectedIds:[],rewrites:[{fieldId:"cache",sentenceIndex:1,text:"测试也覆盖生产环境。"}]});
+  assert.equal(kept.patches.length,0);
+  assert.match(kept.unknowns[0]!,/保留原文/);
+
+  const check={version:"semantic-review-v1" as const,draftHash:draft.hash,status:"partial" as const,flaggedPatchIds:[],
+    findings:[{patchId:draft.patches[0]!.id,sentenceIndex:0,claim:"记录缓存复测过程。",verdict:"unchecked" as const,issues:[]}]};
+  assert.deepEqual(finalizeSourceRewrite(task,draft,check).semanticReview?.flaggedPatchIds,[draft.patches[0]!.id]);
+  const blocked=finalizeSourceRewrite(task,draft,{...check,findings:check.findings.map(item=>({...item,verdict:"contradicted" as const}))});
+  assert.equal(blocked.patches.length,0);
+  assert.notEqual(blocked.hash,draft.hash);
+  assert.equal(blocked.semanticReview?.draftHash,blocked.hash);
+
+  const preserved=confirm({...fixture(),writingPolicy:"source_rewrite"},[{fieldId:"cache",question:"可以调整吗？"}],["保留原文"]);
+  assert.throws(()=>writingDraft(preserved,{kind:"source_rewrites",selectedIds:[],rewrites:[{fieldId:"cache",sentenceIndex:0,text:"整理缓存复测。"}]}),/invalid_source_rewrite/);
 });
 test("legacy output missing original evidence cannot substitute project capabilities or fabricated results", () => {
   const task=confirm(fixture(),[],[supplement]), field=task.resume.fields[0]!, material=task.evidence.find(e=>e.sourceId==="material:team")!;

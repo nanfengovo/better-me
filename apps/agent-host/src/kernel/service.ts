@@ -1,8 +1,9 @@
+import type { TaskFactoryHost } from "./core-task-factories.js";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import {
-  agentTaskSourceFingerprint, AgentTaskRunSchema, canBindPreparedProject, CareerTaskReceiptSchema,
+  agentTaskSourceFingerprint, AgentTaskRunSchema, canBindPreparedProject, CareerTaskReceiptSchema, CareerTaskReviewCheckSchema,
   isCareerTask, JdMatchReviewSchema, PROJECT_PREPARATION_RUNTIME, TaskRootScopeKeySchema,
   type AgentTask, type AgentTaskCreate, type AgentTaskListSummary, type CareerTask, type CareerTaskBudget,
   type CareerTaskCreate, type CoachGuidanceTask, type CoachGuidanceTaskCreate, type ExperienceRefineTask,
@@ -11,7 +12,7 @@ import {
   type JdIntakeTask, type JdIntakeTaskCreate, type JdMatchTask, type JdMatchTaskCreate, type JdOcrTask,
   type JdOcrTaskCreate, type JdOcrUpload, type MockInterviewTask, type MockInterviewTaskCreate,
   type ProjectUnderstandingTask, type ProjectUnderstandingTaskCreate, type RemoteGrantRequest,
-  type StudioAnalysisTask, type StudioCommitteeTask, type StudioCommitteeTaskCreate,
+  type StudioAnalysisTask, type StudioCommitteeTask, type StudioCommitteeTaskCreate, type StudioCommitteeWordingCheck,
   type TaskScopeAssociationRequest, type UnderstandingTurnInput,
 } from "@better-me/agent-contracts";
 import type { StudioContext } from "@better-me/agent-contracts/career-studio";
@@ -42,6 +43,7 @@ import {
   revokeProjectSourceGrant, updateProjectUnderstandingSource, type KernelDomainMutationHost,
 } from "./project-lifecycle-mutations.js";
 import { projectExecution, syncProjectCheckpoint } from "./project-understanding.js";
+import { checkCareerDraftForAdoption } from "./resume-adoption-guard.js";
 import {
   preserveTaskOverflowOutput, readTaskOverflowOutput, TaskSummaryScanner, TaskToolLibraryStore,
   validateCheckedPrivateStore,
@@ -64,6 +66,7 @@ export interface AgentTaskKernelOptions {
   ownerId: string;
   directory: string;
   storageMode?: TaskStorageMode;
+  resolveWritingMemory?: TaskFactoryHost["resolveWritingMemory"];
   broker?: EvidenceBroker;
   accountBudget?: AccountModelBudget;
   validateStudioAnalysis?: (task: StudioAnalysisTask, access: CareerTaskAccess) => Promise<void>;
@@ -143,7 +146,7 @@ export class AgentTaskKernel {
       cloudConsents: this.cloudConsents, toolLibrary: this.toolLibrary, lineageBudget: this.lineageBudget,
       lifecycle: this.lifecycle, validateStudioAnalysisOption: opts.validateStudioAnalysis,
       validateStudioCommitteeOption: opts.validateStudioCommittee, growthPracticeLookupOption: opts.growthPracticeLookup,
-      semanticVerifier: opts.semanticVerifier,
+      semanticVerifier: opts.semanticVerifier, resolveWritingMemory: opts.resolveWritingMemory,
       atomic: (fn) => this.atomic(fn), assertAccess: (access) => this.assertAccess(access),
       loadAny: (id) => this.loadAny(id), loadCareer: (id) => this.load(id),
       save: (s, privateJournalOnly) => this.save(s, privateJournalOnly),
@@ -198,6 +201,14 @@ export class AgentTaskKernel {
     const q = this.writes.then(run, run);
     this.writes = q.catch(() => {});
     return q;
+  }
+
+  private async checkWritingMemory(task: CareerTask, access?: CareerTaskAccess) {
+    if (!task.writingMemory) return;
+    const current = access && await this.opts.resolveWritingMemory?.(task.writingMemory.reference, {
+      workspaceKey: task.workspaceKey, resumeId: task.resume.id, sourceFingerprint: task.resume.sourceFingerprint,
+    }, access);
+    if (!current || digest(current) !== digest(task.writingMemory)) fail("task_memory_invalidated", 409);
   }
 
   private assertAccess(access?: CareerTaskAccess) { return this.lifecycle.assertAccess(access); }
@@ -271,6 +282,7 @@ export class AgentTaskKernel {
       const s = await this.loadAny(id);
       this.lifecycle.assertOwned(s, a);
       await this.assertAccess(a.access);
+      if (isCareerTask(s.task)) await this.checkWritingMemory(s.task, a.access);
       this.lifecycle.assertOwned(s, a);
       charge(s);
       await this.lineageBudget.checkRoot(s, digest(a.runtime.runtimeFingerprint));
@@ -387,6 +399,7 @@ export class AgentTaskKernel {
           if (replayed) return replayed;
         }
         checkRevision(s, data.expectedRevision);
+        if (isCareerTask(t)) await this.checkWritingMemory(t, access);
         const bindPrepared =
           (op === "start" && canBindPreparedProject(t) && !s.runtimeHash) ||
           Boolean(s.allowRuntimeRebind && t.kind === "project_understanding" && op === "start");
@@ -413,6 +426,7 @@ export class AgentTaskKernel {
         }
         if (t.kind !== "project_understanding" && data.projectTurn) fail("task_kind_not_supported_by_operation", 422);
         if (t.kind !== "mock_interview" && data.interviewAction) fail("task_kind_not_supported_by_operation", 422);
+        if (t.kind !== "free_chat" && data.contextUpdate !== undefined) fail("task_kind_not_supported_by_operation", 422);
         await descriptor.validateRun?.({ store: s as never, op, data, runtime, access });
         await this.lineageBudget.checkRoot(s, digest(runtime.runtimeFingerprint), true);
         await descriptor.applyRunInput?.({ store: s as never, op, data, runtime, access });
@@ -456,6 +470,10 @@ export class AgentTaskKernel {
 
   async currentStudioCommittee(id: string, access: CareerTaskAccess) {
     return (await loadCommitteeCurrent(this.domainHost, id, access, false)).task;
+  }
+  async checkStudioCommitteeWording(id: string, approval: StudioCommitteeWordingCheck, access: CareerTaskAccess) {
+    await loadCommitteeCurrent(this.domainHost, id, access, true, true, approval);
+    return { checked: true as const };
   }
   async describeStudioCommittee(id: string, access: CareerTaskAccess) {
     const current = await loadCommitteeCurrent(this.domainHost, id, access, true, false);
@@ -540,6 +558,9 @@ export class AgentTaskKernel {
   }
   receipt(id: string, input: z.infer<typeof CareerTaskReceiptSchema>, access?: CareerTaskAccess) {
     return recordCareerDraftReceipt(this.domainHost, id, input, access);
+  }
+  checkDraftSources(id: string, input: z.infer<typeof CareerTaskReviewCheckSchema>, access: CareerTaskAccess) {
+    return checkCareerDraftForAdoption(this.domainHost, id, input, access, undefined, task => this.checkWritingMemory(task, access));
   }
   fact(id: string, revision: number, text: string, refs: string[], access?: CareerTaskAccess) {
     return proposeCareerStatementFact(this.domainHost, id, revision, text, refs, access);

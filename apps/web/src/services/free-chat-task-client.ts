@@ -27,8 +27,13 @@ export function createFreeChatTaskClient(options: { fetch?: typeof fetch; baseUr
     return listOwnedTasks({ kind: "free_chat", workspaceKey, signal, invalidMessage: "任务列表无法核对，未新建或执行。" });
   }
 
-  function observe(task: FreeChatTask, signal?: AbortSignal, onTask?: (task: FreeChatTask) => void) {
-    return observeUntilSettled(task, signal, onTask, { emitInitial: true });
+  function observe(
+    task: FreeChatTask,
+    signal?: AbortSignal,
+    onTask?: (task: FreeChatTask) => void,
+    onRegisterWake?: (wake: () => void) => void,
+  ) {
+    return observeUntilSettled(task, signal, onTask, { emitInitial: true, onRegisterWake });
   }
 
   /** Reconcile an unknown create using the original stable message ID. GET only. */
@@ -49,15 +54,33 @@ export function createFreeChatTaskClient(options: { fetch?: typeof fetch; baseUr
     }
     const streamAbort = new AbortController();
     const streamSignal = signal ? AbortSignal.any([signal, streamAbort.signal]) : streamAbort.signal;
-    void streamTaskExecutionEvents(task.id, onExecutionEvent, {
-      after: 0,
-      signal: streamSignal,
-      baseUrl: options.baseUrl,
-      fetch: options.fetch,
-    }).catch(() => undefined);
+    let settledFromStream = false;
+    let wakePoll: (() => void) | null = null;
+    void streamTaskExecutionEvents(
+      task.id,
+      (event) => {
+        onExecutionEvent(event);
+        if (event.type === "completed" || event.type === "error") {
+          settledFromStream = true;
+          wakePoll?.();
+        }
+      },
+      {
+        after: 0,
+        signal: streamSignal,
+        baseUrl: options.baseUrl,
+        fetch: options.fetch,
+      },
+    ).catch(() => undefined);
     try {
-      return await observe(task, signal, onTask);
+      return await observe(task, signal, onTask, (wake) => {
+        wakePoll = wake;
+        if (settledFromStream) {
+          queueMicrotask(wake);
+        }
+      });
     } finally {
+      wakePoll = null;
       streamAbort.abort();
     }
   }
@@ -100,6 +123,7 @@ export function createFreeChatTaskClient(options: { fetch?: typeof fetch; baseUr
     messages: ChatMessage[];
     responseContract?: "resume_replacement_v1" | "job_search_comparison_v1";
     context?: AgentChatContext;
+    allowContextUpdate?: boolean;
     workspaceKey: string;
     rootScopeKey?: string;
     parentTaskId?: string;
@@ -164,7 +188,8 @@ export function createFreeChatTaskClient(options: { fetch?: typeof fetch; baseUr
       throw new FreeChatTaskError("原任务的回复协议不同，本次未重发资料。", "conversation_scope_changed", task.id);
     }
     if (!same(task.runtimeBinding, binding)) throw new FreeChatTaskError(issueText.runtime_binding_changed!, "runtime_binding_changed", task.id);
-    if (!same(task.conversation.context ?? {}, context ?? {})) {
+    const contextChanged = !same(task.conversation.context ?? {}, context ?? {});
+    if (contextChanged && (!params.allowContextUpdate || Boolean(task.responseContract))) {
       throw new FreeChatTaskError("简历授权、简历内容或共享背景已变化，当前对话不能混用旧上下文。请开启新对话继续（旧记录会保留）。", "conversation_scope_changed", task.id);
     }
     const known = new Map(task.conversation.messages.map(message => [message.id, message]));
@@ -175,6 +200,9 @@ export function createFreeChatTaskClient(options: { fetch?: typeof fetch; baseUr
       }
     }
     const duplicate = known.get(latest.id);
+    if (contextChanged && duplicate) {
+      throw new FreeChatTaskError("简历授权、简历内容或共享背景已变化，当前对话不能混用旧上下文。请开启新对话继续（旧记录会保留）。", "conversation_scope_changed", task.id);
+    }
     if (!duplicate) {
       const prior = messages.slice(0, -1);
       if (!same(prior.map(inputIdentity), task.conversation.messages.map(inputIdentity))) {
@@ -198,6 +226,7 @@ export function createFreeChatTaskClient(options: { fetch?: typeof fetch; baseUr
           consent: true,
           runtime: params.runtime,
           ...(!duplicate ? { message: latest } : {}),
+          ...(!duplicate && contextChanged ? { contextUpdate: context ?? null } : {}),
         },
         duplicate ? "/start" : "/answer",
       );

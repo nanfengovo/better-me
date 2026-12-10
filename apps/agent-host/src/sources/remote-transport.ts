@@ -2,6 +2,7 @@ import { lookup } from "node:dns/promises";
 import { request as httpRequest, type IncomingHttpHeaders } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { isIP } from "node:net";
+import { setTimeout as delay } from "node:timers/promises";
 import { createBrotliDecompress, createGunzip, createInflate } from "node:zlib";
 import { isPublicAddress } from "@better-me/source-adapters";
 import { normalizeOriginPort, RemoteSourceError } from "./errors.js";
@@ -273,6 +274,35 @@ export class ControlledRemoteTransport {
   }
 
   async request(input: RemoteHttpRequest): Promise<RemoteHttpResponse> {
+    if (input.method === "POST") return this.requestOnce(input);
+    const deadline = performance.now() + (input.timeoutMs ?? this.defaultTimeoutMs);
+    for (let attempt = 0; ; attempt++) {
+      let waitMs = Math.floor(150 * 2 ** attempt * (0.75 + Math.random() * 0.25));
+      let transientResponse: RemoteHttpResponse | undefined;
+      let transientError: RemoteSourceError | undefined;
+      try {
+        const response = await this.requestOnce({ ...input, timeoutMs: Math.max(1, Math.floor(deadline - performance.now())) });
+        if (![429, 502, 503, 504].includes(response.status)) return response;
+        transientResponse = response;
+        const retryAfter = response.headers["retry-after"]?.trim();
+        if (retryAfter) {
+          const parsed = /^\d+$/.test(retryAfter) ? Number(retryAfter) * 1000 : Date.parse(retryAfter) - Date.now();
+          if (Number.isFinite(parsed)) waitMs = Math.max(waitMs, parsed);
+        }
+      } catch (error) {
+        if (!(error instanceof RemoteSourceError) || !["remote_timeout", "remote_transport_error"].includes(error.code)) throw error;
+        transientError = error;
+      }
+      input.signal?.throwIfAborted();
+      if (attempt >= 2 || performance.now() + waitMs >= deadline) {
+        if (transientError) throw transientError;
+        return transientResponse!;
+      }
+      await delay(waitMs, undefined, { signal: input.signal });
+    }
+  }
+
+  private async requestOnce(input: RemoteHttpRequest): Promise<RemoteHttpResponse> {
     const method = input.method ?? "GET";
     const maxResponseBytes = input.maxResponseBytes ?? this.defaultMaxBytes;
     const timeoutMs = input.timeoutMs ?? this.defaultTimeoutMs;

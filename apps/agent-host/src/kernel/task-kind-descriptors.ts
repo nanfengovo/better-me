@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { validChatMaterial, type AgentTask } from "@better-me/agent-contracts";
-import { evidence } from "../tasks/evidence.js";
+import { digest, evidence } from "../tasks/evidence.js";
 import { resolveRefinementProject } from "./conversation-executor.js";
 import {
   createConversationTask,
@@ -10,7 +10,7 @@ import {
   createResumeTailorTask,
 } from "./core-task-factories.js";
 import { validateStudioAnalysisTask, validateStudioCommitteeTask } from "./domain-task-mutations.js";
-import { freeChatImages } from "./free-chat.js";
+import { freeChatImages, withoutVisualArtifactCards } from "./free-chat.js";
 import { careerStore, collectEvidence, event, fail, projectStore } from "./kernel-helpers.js";
 import { interviewSources } from "./mock-interview.js";
 import { beginProjectTurn, projectPrivate, projectReplay, resumeProjectTurn } from "./project-understanding.js";
@@ -156,14 +156,31 @@ function appendConversationMessageOnRun(
   if (task.conversation.messages.some((message) => message.id === data.message!.id)) {
     fail("duplicate_message_identity", 422);
   }
-  if (!validChatMaterial({ ...task.conversation, messages: [...task.conversation.messages, data.message] })) {
+  const hasContextUpdate = task.kind === "free_chat" && data.contextUpdate !== undefined;
+  const nextContext = hasContextUpdate
+    ? (data.contextUpdate === null ? undefined : data.contextUpdate)
+    : task.conversation.context;
+  if (!validChatMaterial({ ...(nextContext ? { context: nextContext } : {}), messages: [...task.conversation.messages, data.message] })) {
     fail("conversation_material_budget", 422);
   }
-  task.conversation.messages.push(data.message);
+  task.conversation.messages.push(task.kind === "free_chat" ? withoutVisualArtifactCards(data.message) : data.message);
+  if (hasContextUpdate) {
+    if (nextContext === undefined) delete task.conversation.context;
+    else task.conversation.context = nextContext;
+    task.sourceFingerprint = digest(task.conversation);
+  }
   task.turn++;
   delete task.reply;
   if (task.kind === "experience_refine") delete task.refinementReply;
-  event(task, "answer", "User explicitly continued this same conversation; root usage retained.");
+  event(
+    task,
+    "answer",
+    hasContextUpdate
+      ? nextContext === undefined
+        ? "User explicitly cleared shared context in this same conversation; prior turns and root usage retained."
+        : "User explicitly granted or updated shared context in this same conversation; prior turns and root usage retained."
+      : "User explicitly continued this same conversation; root usage retained.",
+  );
 }
 
 export function buildTaskKindDescriptors(host: TaskKindDescriptorHost): TaskKindDescriptorTable {
@@ -262,8 +279,9 @@ export function buildTaskKindDescriptors(host: TaskKindDescriptorHost): TaskKind
         validateRun: ({ store, op, data, runtime }) => {
           const t = store.task;
           if (
-            (t.responseContract === "resume_replacement_v1" || t.responseContract === "job_search_comparison_v1") &&
-            (op === "answer" || data.message || data.answer)
+            ((t.responseContract === "resume_replacement_v1" || t.responseContract === "job_search_comparison_v1") &&
+              (op === "answer" || data.message || data.answer)) ||
+            (data.contextUpdate !== undefined && (op !== "answer" || Boolean(t.responseContract)))
           ) {
             fail("task_kind_not_supported_by_operation", 422);
           }

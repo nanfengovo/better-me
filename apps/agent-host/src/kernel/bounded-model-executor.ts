@@ -1,5 +1,5 @@
 import { jdIntakePrompt, parseJdIntakeResult, jdOcrPrompt, parseJdOcrResult, studioAnalysisPrompt, studioAnalysisOutputSchema,
-  type CoachGuidanceTask, type JdIntakeTask, type JdOcrTask, type StudioAnalysisTask } from "@better-me/agent-contracts";
+  JD_METADATA_FIELDS, type JdIntakeResult, type CoachGuidanceTask, type JdIntakeTask, type JdOcrTask, type StudioAnalysisTask } from "@better-me/agent-contracts";
 import { buildCoachMessages, parseCoachPayload } from "@better-me/agent-contracts/career-coach-protocol";
 import { containsGitEvidenceSecret } from "../evidence-harvester/git-source.js";
 import { digest } from "../tasks/evidence.js";
@@ -87,7 +87,41 @@ const coach:Definition<CoachGuidanceTask,ReturnType<typeof parseCoachPayload>>={
     delete task.partialOutput;hold(s,"completed");event(task,"receipt","Complete coaching reference ready; no plan adopted, resume written or fact certified.");},
 };
 
-export const executeJdIntake=(host:BoundedModelHost<JdIntakeTask>)=>executeBoundedModel(host,intake);
+const metadataLabels = {
+  title: /^(?:岗位名称|职位名称|Job title)$/iu,
+  company: /^(?:招聘公司|公司名称|Hiring company|Company)$/iu,
+  salary: /^(?:薪资范围|薪资待遇|Salary range|Salary)$/iu,
+  location: /^(?:工作地点|岗位地点|Work location|Location)$/iu,
+} satisfies Record<(typeof JD_METADATA_FIELDS)[number], RegExp>;
+
+function labeledIntake(task: JdIntakeTask): JdIntakeResult | undefined {
+  const text = task.request.text;
+  const fields: JdIntakeResult["fields"] = { title: null, company: null, salary: null, location: null };
+  for (const match of text.matchAll(/^[ \t]*([^:：\r\n]{1,32})[:：][ \t]*([^\r\n]{1,2000})$/gmu)) {
+    const field = JD_METADATA_FIELDS.find(key => metadataLabels[key].test(match[1]!.trim()));
+    if (!field) continue;
+    const raw = match[2]!, value = raw.trim();
+    if (!value || /^(?:未知|待定|unknown|n\/a)$/iu.test(value)) return undefined;
+    if (fields[field] && fields[field]?.value !== value) return undefined;
+    const start = match.index + match[0].length - raw.length + (raw.length - raw.trimStart().length);
+    fields[field] ??= { value, start, end: start + value.length };
+  }
+  if (!JD_METADATA_FIELDS.every(field => fields[field])) return undefined;
+  return parseJdIntakeResult(JSON.stringify({ kind: "metadata", fields }), task.request);
+}
+
+export async function executeJdIntake(host: BoundedModelHost<JdIntakeTask>) {
+  let completedByRules = false;
+  await host.checkpoint(state => {
+    const result = labeledIntake(state.task);
+    completedByRules = Boolean(result);
+    if (result) {
+      event(state.task, "decision", "All four labeled job fields passed exact-span verification without a model.");
+      intake.accept(state, result);
+    }
+  });
+  if (!completedByRules) await executeBoundedModel(host, intake);
+}
 export const executeCoachGuidance=(host:BoundedModelHost<CoachGuidanceTask>)=>executeBoundedModel(host,coach);
 export function executeJdOcr(host:BoundedModelHost<JdOcrTask>&{readImages(task:JdOcrTask):Promise<TaskImage[]>}){
   return executeBoundedModel(host,{

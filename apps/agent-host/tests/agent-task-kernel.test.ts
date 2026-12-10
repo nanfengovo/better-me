@@ -115,7 +115,7 @@ test("kernel persists every ranked passage before citation and pages omitted sou
     let current=CareerTaskSchema.parse(await kernel.createTask(data,access)),calls=0,retrievals=0;
     await kernel.run(current.id,"start",runInput(current),{runtimeFingerprint:"synthetic-runtime",reasoner:async prompt=>{
       const state=JSON.parse(prompt.split("\n\n").at(-1)!);
-      assert.equal(state.retrieval.version,"bilingual-tfidf-v3");assert.ok(state.retrieval.selected.length<=6);
+      assert.ok(["sqlite-fts5-int8-rrf", "bilingual-tfidf-v3"].includes(state.retrieval.version));assert.ok(state.retrieval.selected.length<=6);
       if(++calls===1)return JSON.stringify({kind:"tool",tool:"read_job"});
       if(calls===2)return JSON.stringify({kind:"tool",tool:"read_resume"});
       if(calls<=11)return JSON.stringify({kind:"tool",tool:"read_material",id:`m${calls-3}`});
@@ -131,7 +131,8 @@ test("kernel persists every ranked passage before citation and pages omitted sou
       assert.ok(state.evidence.some((item:{sourceId:string;startOffset:number;excerpt:string})=>item.sourceId==="material:m0"&&item.startOffset===5000&&item.excerpt===data.materials![0]!.text.slice(5000,5100)));
       return JSON.stringify({kind:"draft",patches:[],unknowns:["设计不等于个人上线实绩。"]});
     }},access);
-    current=await settled(kernel,current.id);assert.equal(current.status,"awaiting_review",current.error);
+    current=await settled(kernel,current.id);
+    assert.equal(current.status,"awaiting_review",current.error);
     assert.equal(current.usage.modelCalls,13);assert.equal(current.usage.toolCalls,12);
     for(const material of data.materials)assert.ok(current.evidence.some(item=>item.sourceId===`material:${material.id}`&&item.excerpt===material.text),"complete collected text stays stored alongside mounted passages");
   }finally{await kernel.close();await rm(directory,{recursive:true,force:true});}

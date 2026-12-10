@@ -10,6 +10,7 @@
 import { ChatOpenAI, ChatOpenAICompletions, convertMessagesToCompletionsMessageParams, convertCompletionsMessageToBaseMessage } from "@langchain/openai";
 import type { BaseChatModel } from "@langchain/core/language_models/chat_models";
 import { isAIMessage } from "@langchain/core/messages";
+import { AgentMessageReasoningEffortSchema } from "@better-me/agent-contracts";
 import { z } from "zod";
 
 export const ModelSettingsSchema = z.object({
@@ -85,6 +86,13 @@ class DeepSeekChatModel extends ChatOpenAICompletions {
     });
     return { generations };
   }
+}
+
+/** Only the dedicated adapter sends this field in the Host's model requests. */
+export function configuredModelRequestEffort(model: BaseChatModel) {
+  if (!(model instanceof DeepSeekChatModel)) return undefined;
+  const effort = AgentMessageReasoningEffortSchema.safeParse(model.modelKwargs?.["reasoning_effort"]);
+  return effort.success ? effort.data : undefined;
 }
 
 export function buildModel(settings: ModelSettings, options: { maxRetries?: number } = {}): BaseChatModel {

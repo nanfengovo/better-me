@@ -275,32 +275,33 @@ export class DocumentPersistenceController {
       operation === this.operation &&
       (autoSaveRevision === undefined || autoSaveRevision === this.autoSaveRevision) &&
       (!review || (this.state.doc === review.expected && !this.state.status.externalConflict));
+    const checkBaseline = async () => {
+      const baseline = review ? review.baseline : this.persistedDocument;
+      let actual: BetterMeDocument | null;
+      try { actual = await this.store.load(); }
+      catch (error) {
+        const raw = this.state.status.rawOfficialRecovery;
+        if (!recoverCorrupt || review || baseline !== null || raw === undefined || this.storage.getItem(this.storageKey) !== raw) throw error;
+        actual = null;
+      }
+      if (!current()) return false;
+      if (sameOfficial(actual, baseline)) return true;
+      this.handleStorageChange(this.storageKey, actual && JSON.stringify(actual));
+      return false;
+    };
     const write = async () => {
       if (!current()) return false;
-      if (review) {
-        try { await review.assertAuthorized?.(); } catch { return false; }
-        if (!current()) return false;
-      }
-      if (this.commitLock) {
-        const baseline = review ? review.baseline : this.persistedDocument;
-        let actual: BetterMeDocument | null;
-        try { actual = await this.store.load(); }
-        catch (error) {
-          const raw = this.state.status.rawOfficialRecovery;
-          if (!recoverCorrupt || review || baseline !== null || raw === undefined || this.storage.getItem(this.storageKey) !== raw) throw error;
-          actual = null;
-        }
-        if (!current()) return false;
-        if (!sameOfficial(actual, baseline)) {
-          this.handleStorageChange(this.storageKey, actual && JSON.stringify(actual));
-          return false;
-        }
-      }
+      if (this.commitLock && !(await checkBaseline())) return false;
       if (restoringFrom !== undefined) {
         await retainRequirementReviewsForRestore({ storage: this.storage, history: this.history, target: document, previous: restoringFrom, current });
         if (!current()) return false;
         await retainPersonalStatementsForRestore({ storage: this.storage, history: this.history, target: document, previous: restoringFrom, current });
         if (!current()) return false;
+      }
+      if (review?.assertAuthorized) {
+        try { await review.assertAuthorized(); } catch { return false; }
+        // An external writer may have bypassed this controller's lock during the asynchronous check.
+        if (!current() || !(await checkBaseline()) || !current()) return false;
       }
       await this.store.save(document);
       if (review) {

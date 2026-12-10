@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import type { ClaimIssue, FactBase, LlmConfig, Locale, ResumeView } from "@better-me/core";
 import type { BetterMeDocument } from "@better-me/storage";
 import {
+  ArrowLeft,
   BookOpenCheck,
   Check,
   ChevronDown,
@@ -130,6 +131,10 @@ export function ResumeStudioHeader(props: ResumeStudioHeaderProps) {
   const toolsPresence = useAnimatedPresence(toolsOpen, 140);
   const menuPresence = useAnimatedPresence(isMenuOpen, 140);
   const atsEnActive = isAtsEnglishPreset(activeResume);
+  const sourceResumeId = activeResume.careerTaskReceipt?.sourceResumeId;
+  const sourceResume = sourceResumeId && sourceResumeId !== activeResume.id
+    ? doc.resumeViews.find(view => view.id === sourceResumeId)
+    : undefined;
   const menuRef = useRef<HTMLDivElement>(null);
   const toolsRef = useRef<HTMLDivElement>(null);
 
@@ -212,6 +217,12 @@ export function ResumeStudioHeader(props: ResumeStudioHeaderProps) {
               onChange={onSelectResumeView}
             />
           </div>
+          {sourceResume && (
+            <Button variant="ghost" size="xs" onClick={() => onSelectResumeView(sourceResume.id)}>
+              <ArrowLeft size={14} aria-hidden="true" />
+              {t("返回原稿", "Back to source resume")}
+            </Button>
+          )}
           <div data-onboarding="save">
             <AutoSaveControls
               settings={autoSaveSettings}

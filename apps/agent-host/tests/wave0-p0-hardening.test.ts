@@ -315,6 +315,7 @@ describe("Phase 0 Track 2 P0 Security, Multi-Tenant Hardware Lease & Kernel Regr
         platform: "darwin",
         activeDeviceType: "android-scrcpy",
         ready: true,
+        androidDevices: [],
         android: { adbAvailable: true, scrcpyAvailable: true, devices: [] },
         ios: { supported: false, windowFound: false, controlReady: false },
       }),

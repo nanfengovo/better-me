@@ -1,4 +1,7 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { taskAgUiInterruptId } from "@better-me/agent-contracts";
+import { WritingMemoryOption, type TaskMemoryReference } from "@better-me/agent-contracts";
+import { createCareerStudioClient } from "../services/career-studio-client";
+import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { LlmConfig } from "@better-me/core";
 import {
   CAREER_TASK_DEFAULT_BUDGET, CareerTaskBudgetSchema, CareerTaskCreateSchema, careerRuntimeBinding, unacknowledgedSemanticPatchIds,
@@ -22,6 +25,52 @@ import { assertTaskScope, taskCreatePayload } from "../services/agent-task-scope
 import { WritingPlanReview } from "./WritingPlanReview";
 import { RemoteSourceGrantControl } from "./RemoteSourceGrantControl";
 import "./career-task-panel.css";
+
+type WritingMemory = z.infer<typeof WritingMemoryOption>;
+const memoryClient = createCareerStudioClient();
+
+function WritingMemoryPicker({ workspaceKey, resumeId, sourceFingerprint, value, onSelect, disabled }: {
+  workspaceKey: string; resumeId: string; sourceFingerprint: string; value?: TaskMemoryReference;
+  onSelect: (reference: TaskMemoryReference | undefined) => void; disabled: boolean;
+}) {
+  const { t } = useUiPreferences();
+  const [items, setItems] = useState<WritingMemory[]>();
+  const [status, setStatus] = useState<"loading" | "error">();
+  const active = useRef<AbortController | undefined>(undefined);
+  useEffect(() => () => active.current?.abort(), []);
+  async function load() {
+    active.current?.abort();
+    const controller = new AbortController();
+    active.current = controller;
+    setStatus("loading");
+    onSelect(undefined);
+    try {
+      const raw = await memoryClient.request("/memory/writing", { workspaceKey, resumeId, sourceFingerprint }, controller.signal);
+      if (!controller.signal.aborted) {
+        setItems(z.object({ items: z.array(WritingMemoryOption) }).parse(raw).items);
+        setStatus(undefined);
+      }
+    } catch {
+      if (!controller.signal.aborted) { setItems(undefined); setStatus("error"); }
+    }
+  }
+  return <fieldset className="ct-material-item" disabled={disabled}>
+    <legend>{t("面试复盘参考", "Interview follow-up")}</legend>
+    <button type="button" className="ct-inline-btn" onClick={() => void load()} disabled={status === "loading"}>
+      {status === "loading" ? t("正在核对…", "Checking…") : t("读取本简历的训练复盘", "Load reviewed practice for this resume")}
+    </button>
+    {status === "error" && <p role="alert">{t("未能读取授权，重试前请核对当前账号。", "Could not verify access. Check the current account before retrying.")}</p>}
+    {items && !items.length && <p>{t("当前版本暂无已授权且完成复测判断的面试记录。", "This version has no authorized, reviewed retest records.")}</p>}
+    {!!items?.length && <>
+      <p>{t("写作将据此提示核对本人经历。简历仍引用已有材料与本人确认的事实。", "Writing uses this to prompt an evidence check. Resume citations come from source materials and confirmed experience.")}</p>
+      {items.map(({ receipt, quote, happenedAt }) => <label className="ct-check" key={receipt.reference.id}>
+        <input type="checkbox" checked={value?.id === receipt.reference.id && value?.revision === receipt.reference.revision}
+          onChange={event => onSelect(event.target.checked ? receipt.reference : undefined)} />
+        <span>{new Date(happenedAt).toLocaleDateString()} · {quote} · {receipt.assessment === "met" ? t("复测达标", "Retest met target") : t("复测需再练", "Further practice needed")}</span>
+      </label>)}
+    </>}
+  </fieldset>;
+}
 
 export interface CareerTaskPanelProps {
   workspaceKey:string; job?:{ id?:string; title:string; company?:string; description:string } | null; resumeFields?:ResumeEditContext;
@@ -203,6 +252,7 @@ function TaskSession({workspaceKey,job,resumeFields,sourceResumeId,sourceResumeN
   const [list,setList]=useState<CareerTask[]>([]),[task,setTask]=useState<CareerTask>(),[loading,setLoading]=useState(true);
   const [working,setWorking]=useState(""),[error,setError]=useState(""),[uncertain,setUncertain]=useState(false),[notice,setNotice]=useState("");
   const [objective,setObjective]=useState(initialObjective?.trim()||t("核对岗位要求与我的经历，生成逐条有依据的定制简历草稿，列出仍缺少的事实。","Review the job requirements against my experience, draft an evidence-backed tailored resume item by item, and list the facts still missing."));
+  const [memorySelection, setMemorySelection] = useState<{ fingerprint: string; resumeId: string; reference: TaskMemoryReference }>();
   const [localJob,setLocalJob]=useState<CareerTaskPanelProps["job"]>(undefined);
   const [manualJobOpen,setManualJobOpen]=useState(false);
   const [manualJobTitle,setManualJobTitle]=useState("");
@@ -220,6 +270,11 @@ function TaskSession({workspaceKey,job,resumeFields,sourceResumeId,sourceResumeN
   const objectivePresets=useMemo(()=>getObjectivePresets(locale),[locale]);
   const [selected,setSelected]=useState<string[]>([]),[materials,setMaterials]=useState<Material[]>([]);
   const [directoryLines,setDirectoryLines]=useState(""),[remoteSources,setRemoteSources]=useState<RemoteGrantRequest[]>([]),[answer,setAnswer]=useState("");
+  const modeGroup = useId();
+  const [textWorkflow, setTextWorkflow] = useState(initialTextWorkflow);
+  const [followUp, setFollowUp] = useState<{ original: CareerTask; indexes: number[] }>();
+  const workflowLabel = t("定制工作流", "Tailoring workflow");
+  const agentLabel = t("Agent 取证", "Agent investigation");
   const [ignoredFocus,setIgnoredFocus]=useState("");
   const focus=initialFocus?.id===ignoredFocus?undefined:initialFocus;
   const focusField=focus&&focus.sourceResumeId===sourceResumeId&&focus.sourceFingerprint===sourceFingerprint
@@ -229,7 +284,23 @@ function TaskSession({workspaceKey,job,resumeFields,sourceResumeId,sourceResumeN
   const historicalFocus=task?.status==="completed"&&focusInTask;
   const statementInTask=!!(task&&focus?.userStatement&&(task.materials.some(m=>m.kind==="user_statement"&&m.text===focus.userStatement)||task.evidence.some(e=>e.kind==="user_statement"&&e.excerpt===focus.userStatement)));
   const [allowBuild,setAllowBuild]=useState(false),[installed,setInstalled]=useState<CareerToolArtifact[]>([]),[toolVersions,setToolVersions]=useState<string[]>([]),[installApproval,setInstallApproval]=useState("");
-  const textWorkflow=initialTextWorkflow&&!directoryLines.trim()&&!remoteSources.length&&!allowBuild&&!toolVersions.length;
+  const activeDirectoryLines = textWorkflow ? "" : directoryLines;
+  const activeRemoteSources = textWorkflow ? [] : remoteSources;
+  const toolPolicy = textWorkflow
+    ? { allowBuild: false, installedVersionIds: [] }
+    : { allowBuild, installedVersionIds: toolVersions };
+  const activeFollowUp = textWorkflow ? undefined : followUp;
+  const investigation = activeFollowUp && activeFollowUp.original.draft ? {
+    workflowTaskId: activeFollowUp.original.id,
+    draftHash: activeFollowUp.original.draft.hash,
+    unverifiedIndexes: activeFollowUp.indexes,
+  } : undefined;
+  const followUpMatches = !activeFollowUp || activeFollowUp.original.resume.id === sourceResumeId
+    && activeFollowUp.original.resume.sourceFingerprint === sourceFingerprint
+    && activeFollowUp.original.job.id === activeJob?.id
+    && activeFollowUp.original.job.title === activeJob?.title
+    && activeFollowUp.original.job.company === (activeJob?.company ?? "")
+    && activeFollowUp.original.job.description === activeJob?.description;
   const [consent,setConsent]=useState(""),[budgetConsent,setBudgetConsent]=useState(""),[checked,setChecked]=useState<string[]>([]),[acknowledged,setAcknowledged]=useState<string[]>([]);
   const [budget,setBudget]=useState<CareerTaskBudget>(()=>{
     const parsed=scope.lease.ownerId && CareerTaskBudgetSchema.safeParse(readJson(scope.storage,"career-task.v1:budget"));
@@ -241,11 +312,13 @@ function TaskSession({workspaceKey,job,resumeFields,sourceResumeId,sourceResumeN
   useEffect(()=>{onTaskChange?.(task);},[task,onTaskChange]);
   useEffect(()=>{if(initialObjective?.trim()&&!taskRef.current&&!lock.current){setObjective(initialObjective.trim());setConsent("");}},[initialObjective]);
   const resumeSignature=JSON.stringify([sourceResumeId,sourceFingerprint]);
+  const memoryReference = textWorkflow && memorySelection && memorySelection.fingerprint === sourceFingerprint &&
+    memorySelection.resumeId === sourceResumeId ? memorySelection.reference : undefined;
   const sourceSignature=JSON.stringify([sourceResumeId,sourceFingerprint,activeJob?.id,activeJob?.title,activeJob?.company,activeJob?.description]);
   const credentials=useRef({key:llmConfig?.apiKey,generation:0});
   if(credentials.current.key!==llmConfig?.apiKey)credentials.current={key:llmConfig?.apiKey,generation:credentials.current.generation+1};
-  const selectedRuntime=JSON.stringify([model.binding,model.endpoint,credentials.current.generation,llmConfig?.temperature,llmConfig?.thinkingMode,llmConfig?.reasoningEffort,llmConfig?.maxTokens]), scopeToken=JSON.stringify([sourceSignature,selectedRuntime,task?.id,task?.revision,
-    task?undefined:[objective,selected,materials,directoryLines,remoteSources,budget,allowBuild,toolVersions,textWorkflow],task?.status==="awaiting_answer"?answer:undefined]);
+  const selectedRuntime=JSON.stringify([model.binding,model.endpoint,credentials.current.generation,llmConfig?.temperature,llmConfig?.thinkingMode,llmConfig?.reasoningEffort,llmConfig?.maxTokens]), scopeToken=JSON.stringify([sourceSignature,selectedRuntime,task?.id,task?.revision,memoryReference,
+    task?undefined:[objective,selected,materials,textWorkflow,activeDirectoryLines,activeRemoteSources,budget,toolPolicy,investigation],task?.status==="awaiting_answer"?answer:undefined]);
   const latestToken=useRef(scopeToken);latestToken.current=scopeToken;
   const candidate=useRef<{token:string;key:string} | undefined>(undefined);
   const observing=useRef(0);
@@ -311,13 +384,30 @@ function TaskSession({workspaceKey,job,resumeFields,sourceResumeId,sourceResumeN
     void client.installedTools(ctrl.signal).then(items=>{if(!ctrl.signal.aborted){scope.lease.assert();setInstalled(items);}}).catch(e=>{if(!ctrl.signal.aborted)setNotice(t("工具库未载入，未授权任何已安装工具。","The tool library did not load; no installed tools were authorized. ")+reason(e,t));});
     return ()=>ctrl.abort();},[client,scope,t]);
   const observedId=task?.id, observedStatus=task?.status;
+  const confirmedInterrupt = useRef<string | null>(null);
   useEffect(()=>{
-    if(!observedId || observedStatus!=="running")return;
-    const id=observedId, ctrl=new AbortController();let timer:ReturnType<typeof setTimeout>;
-    const tick=async()=>{try{const next=await client.get(id,ctrl.signal);if(!ctrl.signal.aborted && taskRef.current?.id===id)adoptRef.current(next);}
-      catch(e){if(!ctrl.signal.aborted){setError(reason(e,t));setUncertain(true);}}finally{if(!ctrl.signal.aborted)timer=setTimeout(tick,pollIntervalMs);}};
-    timer=setTimeout(tick,pollIntervalMs);return ()=>{clearTimeout(timer);ctrl.abort();};
-  },[observedId,observedStatus,client,pollIntervalMs,t]); // restarting the view never restarts a task
+    if(!observedId || (observedStatus !== "running" && observedStatus !== "awaiting_answer"))return;
+    const id=observedId, ctrl=new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const read=async()=>{const next=await client.get(id,ctrl.signal);if(!ctrl.signal.aborted && taskRef.current?.id===id)adoptRef.current(next);};
+    const tick=async()=>{try{await read();}
+      catch(e){if(!ctrl.signal.aborted){setError(reason(e,t));setUncertain(true);}}finally{if(!ctrl.signal.aborted && taskRef.current?.status === "running")timer=setTimeout(tick,pollIntervalMs);}};
+    const observe = async () => {
+      try {
+        await client.observe?.(id, ctrl.signal, async state => {
+          if (ctrl.signal.aborted) return;
+          if (state.status === "awaiting_answer") confirmedInterrupt.current = taskAgUiInterruptId({ id, revision: state.revision, status: state.status });
+          if (state.status !== taskRef.current?.status || state.cursor !== (taskRef.current?.events.at(-1)?.sequence ?? 0) ||
+              state.revision !== taskRef.current?.revision) await read();
+        });
+      } catch {
+        // The view can always reconcile against the durable task.
+      }
+      if (!ctrl.signal.aborted && taskRef.current?.status === "running") timer=setTimeout(tick,pollIntervalMs);
+    };
+    void observe();
+    return ()=>{if(timer)clearTimeout(timer);ctrl.abort();};
+  },[observedId,observedStatus,client,pollIntervalMs,t]);
   async function act(label:string, action:()=>Promise<void>, mutates=true){
     if(lock.current)return;lock.current=true;setWorking(label);setError("");setNotice("");
     try {scope.lease.assert();await action();}
@@ -334,12 +424,12 @@ function TaskSession({workspaceKey,job,resumeFields,sourceResumeId,sourceResumeN
   const runtimeMatches=!task||!!model.binding&&(model.binding.id===task.runtimeBinding.id && model.binding.location===task.runtimeBinding.location && model.binding.label===task.runtimeBinding.label);
   const allowed=consent===scopeToken&&!!model.runtime&&!!model.binding&&runtimeMatches&&!uncertain&&!!scope.lease.ownerId;
   const selectedFields=fields.filter(field=>selected.includes(field.id)).map(({id,targetRef,text})=>({id,targetRef,originalText:text}));
-  const directories=directoryLines.split(/\r?\n/).map(v=>v.trim()).filter(Boolean).map(path=>({path,label:path.split(/[\\/]/).filter(Boolean).at(-1)??path}));
+  const directories=activeDirectoryLines.split(/\r?\n/).map(v=>v.trim()).filter(Boolean).map(path=>({path,label:path.split(/[\\/]/).filter(Boolean).at(-1)??path}));
   const hasJob=!!activeJob?.title.trim()&&!!activeJob.description.trim();
   const hasValidBudget=CareerTaskBudgetSchema.safeParse(budget).success;
   const hasValidMaterials=materials.every(m=>m.text.trim()&&m.label.trim());
   const validSetup=!focusInvalid&&hasJob&&!!sourceResumeId&&!!sourceFingerprint&&!!sourceResumeName?.trim()&&!!objective.trim()
-    &&selectedFields.length>0&&hasValidBudget&&hasValidMaterials;
+    &&selectedFields.length>0&&hasValidBudget&&hasValidMaterials&&followUpMatches&&(!investigation||investigation.unverifiedIndexes.length>0);
   const execute=()=>act(t("提交","submitting"),async()=>{
     if(!allowed || !model.runtime || !model.binding || !sourceFingerprint)throw Error("请先核对本次资料与模型并授权。");
     let current=taskRef.current;
@@ -347,8 +437,9 @@ function TaskSession({workspaceKey,job,resumeFields,sourceResumeId,sourceResumeN
       if(!validSetup || !activeJob || !sourceResumeId || !sourceResumeName)throw Error("任务约定缺少岗位、源简历或选中的字段。");
       const same=candidate.current?.token===scopeToken;const key=same?candidate.current!.key:crypto.randomUUID();
       candidate.current={token:scopeToken,key};
-      const data=CareerTaskCreateSchema.safeParse({...(textWorkflow?{workflow:"text_v1"}:{}),workspaceKey,rootScopeKey,objective:objective.trim(),job:{id:activeJob.id,title:activeJob.title,company:activeJob.company??"",description:activeJob.description},
-        resume:{id:sourceResumeId,name:sourceResumeName,sourceFingerprint,fields:selectedFields},materials,directories,...(remoteSources.length?{remoteSources}:{}),runtimeBinding:model.binding,budget,toolPolicy:{allowBuild,installedVersionIds:toolVersions},consent:true,idempotencyKey:key});
+      const data=CareerTaskCreateSchema.safeParse({...(textWorkflow?{workflow:"text_v1",writingPolicy:"source_rewrite"}:investigation?{investigation}:{}),workspaceKey,rootScopeKey,objective:objective.trim(),job:{id:activeJob.id,title:activeJob.title,company:activeJob.company??"",description:activeJob.description},
+        ...(memoryReference ? { memoryReference } : {}),
+        resume:{id:sourceResumeId,name:sourceResumeName,sourceFingerprint,fields:selectedFields},materials,directories,...(activeRemoteSources.length?{remoteSources:activeRemoteSources}:{}),runtimeBinding:model.binding,budget,toolPolicy,consent:true,idempotencyKey:key});
       if(!data.success)throw Error("任务约定格式超限或存在重复资料；请检查字段、材料、目录和预算。");
       current=await client.create(taskCreatePayload(data.data,sharedRoot?undefined:budget));checkOwned(current);
       if(!alive.current)return;
@@ -359,15 +450,37 @@ function TaskSession({workspaceKey,job,resumeFields,sourceResumeId,sourceResumeN
     const action=current.status==="ready"?"start":current.status==="awaiting_answer"?"answer":"resume";
     if(action==="answer"&&!answer.trim())throw Error("请先填写对这一个问题的回答。");
     const next=await client.run(current.id,action,{expectedRevision:current.revision,sourceFingerprint,runtimeBinding:model.binding,runtime:model.runtime,consent:true,
-      ...(action==="answer"?{answer:answer.trim()}:{})});if(alive.current)adopt(next);
+      ...(action==="answer"?{answer:answer.trim(), ...(confirmedInterrupt.current === taskAgUiInterruptId(current) ? { interruptId: confirmedInterrupt.current } : {})}:{})});if(alive.current)adopt(next);
   });
   const choose=(next:CareerTask)=>{if(lock.current)return;observing.current++;setError("");setNotice("");adopt(next);};
+  const chooseMode = (workflow: boolean) => {
+    setTextWorkflow(workflow);
+    setConsent("");
+  };
   const reset=()=>{if(lock.current)return;observing.current++;persist(scope.key,undefined);taskRef.current=undefined;setTask(undefined);setPending(undefined);setPendingFacts([]);
-    setChecked([]);setAcknowledged([]);setConsent("");setSelected([]);setMaterials([]);setDirectoryLines("");setRemoteSources([]);setAllowBuild(false);setToolVersions([]);setInstallApproval("");setAnswer("");setFactText("");setFactEvidence([]);setNotice("");setError("");setUncertain(false);candidate.current=undefined;};
+    setChecked([]);setAcknowledged([]);setConsent("");setSelected([]);setMaterials([]);setDirectoryLines("");setRemoteSources([]);setAllowBuild(false);setToolVersions([]);setTextWorkflow(initialTextWorkflow);setFollowUp(undefined);setInstallApproval("");setAnswer("");setFactText("");setFactEvidence([]);setNotice("");setError("");setUncertain(false);candidate.current=undefined;};
+  const prepareInvestigation = () => {
+    if (lock.current || !task?.workflow || !sourceMatches || task.status !== "awaiting_review" || pending || uncertain) return;
+    const confirmed = task.writingConfirmation?.selectedFieldIds;
+    const originalFields = new Map(task.resume.fields
+      .filter(field => !confirmed || confirmed.includes(field.id))
+      .map(field => [writingTargetKey(field.targetRef), field.originalText]));
+    const fieldIds = fields.filter(field => originalFields.get(writingTargetKey(field.targetRef)) === field.text).map(field => field.id);
+    reset();
+    setTextWorkflow(false);
+    setObjective(task.objective);
+    setSelected(fieldIds);
+    setFollowUp({ original: task, indexes: [] });
+  };
+  const openOriginalDraft = (id: string) => act(t("读取原待审稿", "loading original draft"), async () => {
+    const original = await client.get(id);
+    checkOwned(original);
+    if (alive.current) adopt(original);
+  }, false);
   const validBudget=hasValidBudget;
   const compactRuntime=model.binding?formatCompactRuntimeLabel(model.binding.label,model.endpoint):undefined;
   const allFieldsSelected=fields.length>0&&selected.length===fields.length;
-  const extraMaterialsCount=materials.length+directories.length+remoteSources.length;
+  const extraMaterialsCount=materials.length+directories.length+activeRemoteSources.length;
   const missingSteps=computeCareerTaskMissingSteps({
     hasJob,
     selectedFieldCount:selectedFields.length,
@@ -379,6 +492,8 @@ function TaskSession({workspaceKey,job,resumeFields,sourceResumeId,sourceResumeN
     focusInvalid,
     uiLocale:locale,
   });
+  if (investigation && !investigation.unverifiedIndexes.length) missingSteps.push(t("选择待核实项", "Select a question to investigate"));
+  if (!followUpMatches) missingSteps.push(t("原岗位或简历已变化，请从待审稿重新选择", "The source changed. Open the original draft and review the scope again."));
   const applyManualJob=()=>{
     const desc=manualJobDesc.trim();
     if(!desc)return;
@@ -492,6 +607,43 @@ function TaskSession({workspaceKey,job,resumeFields,sourceResumeId,sourceResumeN
           <span className="ct-step-badge" aria-hidden="true">1</span>
           <h3>{t("任务约定","Task agreement")}</h3>
         </div>
+        <fieldset className="ct-mode" disabled={busy}>
+          <legend>{t("执行方式", "Execution mode")}</legend>
+          <div className="ct-mode-options">
+            <label>
+              <input name={modeGroup} type="radio" checked={textWorkflow} onChange={() => chooseMode(true)} />
+              <span>
+                <strong>{workflowLabel}</strong>
+                <small>{t("材料已齐。确认选材后起草，逐条审阅并另存岗位版。", "For ready sources. Confirm the selection, review the draft, and save a separate version.")}</small>
+              </span>
+            </label>
+            <label>
+              <input name={modeGroup} type="radio" checked={!textWorkflow} onChange={() => chooseMode(false)} />
+              <span>
+                <strong>{agentLabel}</strong>
+                <small>{t("材料分散或有事实缺口。按授权查找证据，必要时向你提问。", "For scattered or incomplete sources. Search within your authorization and ask when evidence is missing.")}</small>
+              </span>
+            </label>
+          </div>
+        </fieldset>
+        {textWorkflow && sourceResumeId && sourceFingerprint && <WritingMemoryPicker key={resumeSignature} workspaceKey={workspaceKey}
+          resumeId={sourceResumeId} sourceFingerprint={sourceFingerprint} value={memoryReference} disabled={busy}
+          onSelect={reference => { setMemorySelection(reference ? { fingerprint: sourceFingerprint, resumeId: sourceResumeId, reference } : undefined); setConsent(""); }} />}
+        {activeFollowUp?.original.draft&&<fieldset className="ct-material-item" disabled={busy}>
+          <legend>{t("本次要查的待核实项", "Questions to investigate")}</legend>
+          {activeFollowUp.original.draft.unknowns.map((question,index)=>{
+            const selectedQuestion=activeFollowUp.indexes.includes(index);
+            return <label className="ct-check" key={index}><input type="checkbox" checked={selectedQuestion}
+              disabled={!selectedQuestion&&activeFollowUp.indexes.length>=12} onChange={e=>{
+                setFollowUp({original:activeFollowUp.original,indexes:e.target.checked
+                  ? [...activeFollowUp.indexes,index] : activeFollowUp.indexes.filter(item=>item!==index)});
+                setConsent("");
+              }}/>{question}</label>;
+          })}
+          <button type="button" className="ct-inline-btn" onClick={()=>void openOriginalDraft(activeFollowUp.original.id)}>
+            {t("查看原待审稿", "Open original draft")}
+          </button>
+        </fieldset>}
         <label className="ct-objective-field">
           <span className="ct-label-text">{t("交付目标","Delivery objective")}</span>
           <textarea value={objective} onChange={e=>setObjective(e.target.value)} maxLength={12000}/>
@@ -649,7 +801,7 @@ function TaskSession({workspaceKey,job,resumeFields,sourceResumeId,sourceResumeN
 
       <details className="ct-card ct-disclosure">
         <summary>
-          <span>{t("可选项目资料与只读目录","Optional project sources and read-only directories")}</span>
+          <span>{textWorkflow?t("可选项目资料","Optional project materials"):t("可选项目资料与只读目录","Optional project sources and read-only directories")}</span>
           {extraMaterialsCount > 0 && <b className="ct-pill-accent">{extraMaterialsCount}</b>}
         </summary>
         <div className="ct-disclosure-body">
@@ -658,6 +810,7 @@ function TaskSession({workspaceKey,job,resumeFields,sourceResumeId,sourceResumeN
             <label>{t("材料内容","Material content")}<textarea maxLength={64000} value={material.text} onChange={e=>setMaterials(old=>old.map(m=>m.id===material.id?{...m,text:e.target.value}:m))}/></label>
             <button type="button" onClick={()=>setMaterials(old=>old.filter(m=>m.id!==material.id))}>{t("移除材料","Remove material")}</button></fieldset>)}
           <button type="button" disabled={materials.length>=40} onClick={()=>setMaterials(old=>[...old,{id:`material-${crypto.randomUUID()}`,label:"",text:"",kind:"source"}])}>{t("添加项目材料","Add project material")}</button>
+          {!textWorkflow&&<>
           <label>{t("授权的项目目录（可不填，每行一个完整路径）","Authorized project directories (optional, one full path per line)")}<textarea value={directoryLines} onChange={e=>setDirectoryLines(e.target.value)}/></label>
           <small>{t("只允许读取这些目录中的受支持资料；相关摘录可能会随任务进入所选模型。","Only supported sources in these directories may be read. Relevant excerpts may be sent to the selected model with this task.")}</small>
           <RemoteSourceGrantControl
@@ -679,6 +832,7 @@ function TaskSession({workspaceKey,job,resumeFields,sourceResumeId,sourceResumeN
               ))}
             </ul>
           )}
+          </>}
         </div>
       </details>
 
@@ -703,7 +857,7 @@ function TaskSession({workspaceKey,job,resumeFields,sourceResumeId,sourceResumeN
             : t(`预算上限：模型 ${budget.maxModelCalls} 次 · 读取 ${budget.maxToolCalls} 次 · 主动 ${Math.round(budget.maxActiveMs / 60_000)} 分钟`,`Budget: ${budget.maxModelCalls} model calls · ${budget.maxToolCalls} reads · ${Math.round(budget.maxActiveMs / 60_000)}m active`)}
         </p>
         <details className="ct-disclosure is-nested">
-          <summary>{t("调整预算、端点详情与沙箱工具","Adjust budget, endpoint & sandbox tools")}</summary>
+          <summary>{textWorkflow?t("调整预算与查看端点","Adjust budget and view endpoint"):t("调整预算、端点详情与沙箱工具","Adjust budget, endpoint & sandbox tools")}</summary>
           <div className="ct-disclosure-body">
             {model.binding && (
               <small className="ct-endpoint-detail">
@@ -715,7 +869,7 @@ function TaskSession({workspaceKey,job,resumeFields,sourceResumeId,sourceResumeN
               ? <small>{t("累计用量和调额见「共识与进度 → 工作区共享额度」，本任务不另领预算。","Review cumulative usage and adjustments under Consensus & progress → Shared workspace quota; this task receives no separate budget.")}</small>
               : <BudgetFields value={budget} onChange={setBudget}/>}
             <small>{t("额度限制宿主发起的模型与读取次数，以及主动运行时间，等待回答不计时。CLI 内部步骤、重试和 token 用量不一定可见；费用未知，这不是账单上限。","Limits cover Host model calls, reads, and active runtime; waiting for answers does not count. Internal CLI steps, retries, and token usage may be unavailable. Cost is unknown; this is not a billing cap.")}</small>
-            <details className="ct-disclosure is-nested">
+            {!textWorkflow&&<details className="ct-disclosure is-nested">
               <summary>{t("沙箱工具 · 默认不构建、不借用已安装版本","Sandbox tools · No builds or installed versions by default")}</summary>
               <div className="ct-disclosure-body">
                 <label className="ct-check"><input type="checkbox" checked={allowBuild} onChange={e=>setAllowBuild(e.target.checked)}/>{t("允许在本任务内构建纯 JSON 工具","Allow this task to build a JSON-only tool")}</label>
@@ -723,17 +877,27 @@ function TaskSession({workspaceKey,job,resumeFields,sourceResumeId,sourceResumeN
                 {installed.map(tool=><label className="ct-check" key={tool.versionId}><input type="checkbox" checked={toolVersions.includes(tool.versionId)} onChange={e=>setToolVersions(old=>e.target.checked?[...old,tool.versionId]:old.filter(id=>id!==tool.versionId))}/><span>{t("允许本任务调用：","Allow this task to call: ")}{tool.label}<code>{tool.versionId}</code></span></label>)}
                 {!installed.length&&<p className="ct-empty-hint">{t("当前账号没有可选择的已安装版本。","This account has no installed versions available for selection.")}</p>}
               </div>
-            </details>
+            </details>}
             <button type="button" disabled={busy || !validBudget || !scope.lease.ownerId} onClick={()=>{if(persist("career-task.v1:budget",JSON.stringify(budget)))setNotice(t("预算已设为本账号默认值；未授权任何模型请求。","Budget saved as this account’s default; no model request was authorized."));}}>{t("设为本账号默认预算","Set as this account’s default budget")}</button>
           </div>
         </details>
-        <small className="ct-workflow-hint">{textWorkflow?t("选材后确认本人事实，保留原文并逐条审核新增内容。","Review the source selection and confirm personal facts, then review additions while retaining the original wording."):t("本任务使用已授权的目录或工具取证；逐条审核后保存版本。","Use the authorized directories or tools to collect evidence and review each item before saving.")}</small>
       </div>
     </>}
     {task&&<><div className="ct-section">
-      <div className="ct-status" role="status"><strong>{pending&&task.receipt&&!receiptMatches(task.receipt,pending)?t("两端回执冲突","Receipt conflict between workspace and Host"):phase[task.status]}</strong><span>{t(`根账累计 · 模型 ${(task.rootLedger?.usage??task.usage).modelCalls}/${task.budget.maxModelCalls} 次 · 读取 ${(task.rootLedger?.usage??task.usage).toolCalls}/${task.budget.maxToolCalls} 次 · 主动 ${fmt((task.rootLedger?.usage??task.usage).activeMs,t)}/${fmt(task.budget.maxActiveMs,t)}`,`Root ledger · Model ${(task.rootLedger?.usage??task.usage).modelCalls}/${task.budget.maxModelCalls} · Reads ${(task.rootLedger?.usage??task.usage).toolCalls}/${task.budget.maxToolCalls} · Active ${fmt((task.rootLedger?.usage??task.usage).activeMs,t)}/${fmt(task.budget.maxActiveMs,t)}`)}</span></div>
-      <p>{task.objective}</p><p>{t("绑定底座：","Bound runtime: ")}<strong>{task.runtimeBinding.label}</strong> · {locText[task.runtimeBinding.location]}{t("。费用未知；宿主调用数不等于 CLI 内部用量或账单。",". Cost is unknown; Host call counts do not equal internal CLI usage or billing.")}</p>
-      <small>{t("工具约定：","Tool agreement: ")}{task.toolPolicy?.allowBuild?t("允许受限构建","limited builds allowed"):t("不允许构建","builds not allowed")} · {t(`明确授权已安装版本 ${task.toolPolicy?.installedVersionIds.length??0} 个。生成与修复、测试及实际调用共用上述预算。`,`${task.toolPolicy?.installedVersionIds.length??0} installed versions explicitly authorized. Generation, repair, tests, and real calls share the budget above.`)}</small>
+      {task.writingMemory && <p className="ct-muted">{t("已绑定训练复盘，用于核对本人经历", "Reviewed practice linked for an experience check")} ·
+        <time dateTime={task.writingMemory.retestAt}>{observedTime(task.writingMemory.retestAt,locale,t)}</time> ·
+        {t("引用版本", "Reference revision")} {task.writingMemory.reference.revision}</p>}
+      <div className="ct-status" role="status"><span className="ct-pill-muted">{task.workflow==="text_v1"?workflowLabel:agentLabel}</span><strong>{pending&&task.receipt&&!receiptMatches(task.receipt,pending)?t("两端回执冲突","Receipt conflict between workspace and Host"):phase[task.status]}</strong><span>{t(`根账累计 · 模型 ${(task.rootLedger?.usage??task.usage).modelCalls}/${task.budget.maxModelCalls} 次 · 读取 ${(task.rootLedger?.usage??task.usage).toolCalls}/${task.budget.maxToolCalls} 次 · 主动 ${fmt((task.rootLedger?.usage??task.usage).activeMs,t)}/${fmt(task.budget.maxActiveMs,t)}`,`Root ledger · Model ${(task.rootLedger?.usage??task.usage).modelCalls}/${task.budget.maxModelCalls} · Reads ${(task.rootLedger?.usage??task.usage).toolCalls}/${task.budget.maxToolCalls} · Active ${fmt((task.rootLedger?.usage??task.usage).activeMs,t)}/${fmt(task.budget.maxActiveMs,t)}`)}</span></div>
+      <p>{task.objective}</p>
+      {task.investigation&&<div>
+        <strong>{t("本次要查的待核实项", "Questions to investigate")}</strong>
+        <ul>{task.investigation.questions.map((question,index)=><li key={index}>{question}</li>)}</ul>
+        <button type="button" className="ct-inline-btn" disabled={busy} onClick={()=>void openOriginalDraft(task.investigation!.workflowTaskId)}>
+          {t("查看原待审稿", "Open original draft")}
+        </button>
+      </div>}
+      <p>{t("绑定底座：","Bound runtime: ")}<strong>{task.runtimeBinding.label}</strong> · {locText[task.runtimeBinding.location]}{t("。费用未知；宿主调用数不等于 CLI 内部用量或账单。",". Cost is unknown; Host call counts do not equal internal CLI usage or billing.")}</p>
+      {!task.workflow&&<small>{t("工具约定：","Tool agreement: ")}{task.toolPolicy?.allowBuild?t("允许受限构建","limited builds allowed"):t("不允许构建","builds not allowed")} · {t(`明确授权已安装版本 ${task.toolPolicy?.installedVersionIds.length??0} 个。生成与修复、测试及实际调用共用上述预算。`,`${task.toolPolicy?.installedVersionIds.length??0} installed versions explicitly authorized. Generation, repair, tests, and real calls share the budget above.`)}</small>}
       {task.error&&<p className="ct-alert" role="alert">{task.error==="career_closing_budget"?t(`已保存 ${task.evidence.length} 段证据。剩余额度不足以继续调查并完成核验，未生成未经核验的结果。调整共享额度后，可确认继续原任务。`,`${task.evidence.length} evidence passages saved. There is not enough capacity for further investigation and verification. No unverified result was produced. Adjust the shared budget, then explicitly resume this task.`):task.error}</p>}
       {task.status==="revoked"&&pendingFacts.length>0&&<p className="ct-alert">{t(`工作区已保存过 ${pendingFacts.length} 条本人陈述，但宿主回执尚未核对。撤销只停止后续运行，不会删除先前保存的内容。`,`The workspace saved ${pendingFacts.length} user statements, but Host receipts are still unverified. Revoking stops future execution; it does not delete previously saved content.`)}</p>}
       <details><summary>{t("已授权资料","Authorized sources")} · {task.resume.name} · {t(`${task.resume.fields.length} 个字段`,`${task.resume.fields.length} fields`)}</summary>
@@ -754,24 +918,29 @@ function TaskSession({workspaceKey,job,resumeFields,sourceResumeId,sourceResumeN
         {model.runtime&&model.binding&&<p>{t("本次接收资料：","Sources will be sent to: ")}{model.binding.label} · {locText[model.binding.location]}{model.endpoint&&<> · <code>{model.endpoint}</code></>}</p>}
         {consentBox}<button className="ct-primary" type="button" disabled={busy||!allowed||!sourceMatches||(task.rootLedger?.usage??task.usage).modelCalls>=task.budget.maxModelCalls||(task.rootLedger?.usage??task.usage).activeMs>=task.budget.maxActiveMs||(task.status==="awaiting_answer"&&!answer.trim())} onClick={()=>void execute()}>
           {task.status==="awaiting_answer"?t("确认回答并继续","Confirm answer and continue"):t("确认资料与底座并继续","Confirm sources and runtime, then continue")}</button></div>}
-      {task.parentTaskId?<p>{t("本任务继承根额度；请在“共识与进度 → 工作区共享额度”核对或调整整组上限。","This task inherits the root quota. Review or adjust the group limit under Consensus & progress → Shared workspace quota.")}</p>:["paused","budget_exhausted","interrupted","ready","awaiting_answer","failed"].includes(task.status)&&<details className="ct-section"><summary>{t("调整预算上限","Adjust budget limits")}</summary><BudgetFields value={budget} onChange={setBudget}/>
+      {task.parentTaskId?<p>{t("本任务继承根额度；请在“共识与进度 → 工作区共享额度”核对或调整整组上限。","This task inherits the root quota. Review or adjust the group limit under Consensus & progress → Shared workspace quota.")}</p>:["paused","budget_exhausted","interrupted","ready","awaiting_answer","awaiting_review","failed"].includes(task.status)&&<details className="ct-section"><summary>{t("调整预算上限","Adjust budget limits")}</summary><BudgetFields value={budget} onChange={setBudget}/>
         <label className="ct-check"><input type="checkbox" checked={budgetConsent===budgetToken} onChange={e=>setBudgetConsent(e.target.checked?budgetToken:"")}/>{t("我确认增加此任务额度；费用未知，此操作不会启动模型。","I confirm the increased quota. Cost is unknown, and this action will not start the model.")}</label>
         <button type="button" disabled={busy||uncertain||!increased||budgetConsent!==budgetToken} onClick={()=>void act(t("增加额度","increasing the quota"),async()=>adopt(await client.budget(task.id,{expectedRevision:task.revision,budget,consent:true})))}>{t("确认增加预算","Confirm budget increase")}</button></details>}
       {task.draft && <div className="ct-section"><h3>{t("定制版本 · 逐条审阅","Tailored version · Item-by-item review")}</h3>
-        {task.draft.unknowns.length>0&&<div><strong>{t("仍待核实","Still unverified")}</strong><ul>{task.draft.unknowns.map((v,i)=><li key={i}>{v}</li>)}</ul></div>}
-        {!task.draft.patches.length&&<p>{t("没有可批准的改写，未生成简历版本。可以补齐材料后发起新任务。","There are no rewrites to approve, so no resume version was created. Add the missing material and start a new task.")}</p>}
+        {task.draft.unknowns.length>0&&<div><strong>{t("仍待核实","Still unverified")}</strong><ul>{task.draft.unknowns.map((v,i)=><li key={i}>{v}</li>)}</ul>
+          {task.workflow&&task.status==="awaiting_review"&&!pending&&sourceMatches&&<button type="button" disabled={busy||uncertain} onClick={prepareInvestigation}>
+            {t("为待核实项新建 Agent 取证","Prepare an Agent investigation for unverified items")}
+          </button>}
+        </div>}
+        {!task.draft.patches.length&&<p>{t("本轮保留原文，未生成简历版本。","The original wording is kept. No resume version was created.")}</p>}
         {task.draft.semanticReview?.status==="unavailable"&&task.draft.patches.length>0&&<p className="ct-alert">{t(`未做本地语义核查（${semanticReasonText(t,task.draft.semanticReview.reason)}），以下改写只经过确定性守卫，请逐句核对。`,`No local semantic check ran (${semanticReasonText(t,task.draft.semanticReview.reason)}). These rewrites passed only the deterministic guards; check each sentence.`)}</p>}
         {task.draft.semanticReview?.status==="partial"&&<p className="ct-alert">{t(`本地语义核查未覆盖 ${task.draft.semanticReview.findings.filter(f=>f.verdict==="unchecked").length} 句（${semanticReasonText(t,task.draft.semanticReview.findings.find(f=>f.verdict==="unchecked")?.reason)}），请自行核对。`,`The local semantic check did not cover ${task.draft.semanticReview.findings.filter(f=>f.verdict==="unchecked").length} sentence(s) (${semanticReasonText(t,task.draft.semanticReview.findings.find(f=>f.verdict==="unchecked")?.reason)}). Check them yourself.`)}</p>}
         {task.draft.patches.map((patch,i)=>{
           const supported=patch.evidenceIds.length>0&&patch.evidenceIds.every(id=>task.evidence.some(e=>e.id===id));
           const review=task.draft!.semanticReview,flagged=!!review?.flaggedPatchIds.includes(patch.id),acked=acknowledged.includes(patch.id);
           const findings=review?.findings.filter(f=>f.patchId===patch.id&&(f.verdict==="not_supported"||f.verdict==="contradicted"))??[];
+          const needsWordingCheck=flagged&&task.writingPolicy==="source_rewrite"&&!findings.length;
           return <div className="ct-diff" key={patch.id}><strong>{t(`第 ${i+1} 条`,`Item ${i+1}`)} · {patch.rationale}</strong><p>{t("原文：","Source: ")}{patch.originalText}</p><p>{t("建议：","Proposal: ")}{patch.proposedText}</p>
             <details><summary>{t(`依据（${patch.evidenceIds.length}）`,`Evidence (${patch.evidenceIds.length})`)}</summary><Sources task={task} ids={patch.evidenceIds}/>
               {patch.sentences?.map((s,n)=><p key={n}>{s.text} · {s.evidenceIds.join("、")}</p>)}</details>
-            {flagged&&<div className="ct-alert" role="note"><strong>{t("本地语义核查：原始事实推不出以下表述","Local semantic check: your source facts do not support")}</strong>
-              <ul>{findings.flatMap(f=>f.issues.map((issue,n)=><li key={`${f.sentenceIndex}-${n}`}>{issueLabels(t)[issue.category]} · “{issue.claimText}”{f.verdict==="contradicted"&&issue.premiseQuote?t(` 与原文“${issue.premiseQuote}”冲突`,` conflicts with “${issue.premiseQuote}”`):""}</li>))}</ul>
-              <small>{t("本机小模型可能误判；确认前请核对依据。","A small local model can be wrong; review the evidence before confirming.")}</small>
+            {flagged&&<div className="ct-alert" role="note"><strong>{needsWordingCheck?t("请核对换写是否忠实原句","Check that the rewrite preserves the original meaning"):t("本地语义核查：原始事实推不出以下表述","Local semantic check: your source facts do not support")}</strong>
+              {findings.length>0&&<ul>{findings.flatMap(f=>f.issues.map((issue,n)=><li key={`${f.sentenceIndex}-${n}`}>{issueLabels(t)[issue.category]} · “{issue.claimText}”{f.verdict==="contradicted"&&issue.premiseQuote?t(` 与原文“${issue.premiseQuote}”冲突`,` conflicts with “${issue.premiseQuote}”`):""}</li>))}</ul>}
+              {!needsWordingCheck&&<small>{t("本机小模型可能误判；确认前请核对依据。","A small local model can be wrong; review the evidence before confirming.")}</small>}
               {task.status==="awaiting_review"&&<label className="ct-check"><input type="checkbox" disabled={busy||!!pending} checked={acked}
                 onChange={e=>{const on=e.target.checked;setAcknowledged(old=>on?[...old,patch.id]:old.filter(v=>v!==patch.id));if(!on)setChecked(old=>old.filter(v=>v!==patch.id));}}/>{t(`我已核对第 ${i+1} 条，这些表述确有依据`,`I checked item ${i+1}; these phrases are accurate`)}</label>}</div>}
             {task.status==="awaiting_review"&&<label className="ct-check"><input type="checkbox" disabled={busy||!!pending||!supported||(flagged&&!acked)} checked={checked.includes(patch.id)}

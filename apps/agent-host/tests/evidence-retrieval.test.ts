@@ -213,6 +213,6 @@ test("bilingual-tfidf-v3 bridges English MNC JD requirements to Chinese project 
     runtimeBinding:{id:"synthetic",label:"synthetic",location:"local"},
     budget:{maxModelCalls:4,maxToolCalls:8,maxActiveMs:30000},usage:{modelCalls:0,toolCalls:0,activeMs:0},events:[],
   } as any,[]);
-  assert.equal(matchCtx.retrieval.version,"bilingual-tfidf-v3");
+  assert.equal(matchCtx.retrieval.version,"sqlite-fts5-int8-rrf");
   assert.equal(matchCtx.evidence[0]!.sourceId,"claim:c7");
 });

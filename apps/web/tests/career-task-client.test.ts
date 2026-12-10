@@ -42,3 +42,33 @@ test("the career view filters shared task kinds only after checking every return
   tasks=[task,{...chat,ownerId:b}];await assert.rejects(client.list(),IdentityBoundaryError);
   tasks=[{...task,status:"completed"},chat];await assert.rejects(client.list(),error=>error instanceof CareerTaskError&&error.code==="invalid_response");
 });
+
+test("AG-UI observes a task interrupt and submits one revision-bound answer without replay", async () => {
+  sign(a);
+  const waiting = { ...task, revision: 2, status: "awaiting_answer" as const, question: "What changed?" };
+  const projection = { taskId: task.id, revision: waiting.revision, status: waiting.status,
+    usage: task.usage, cursor: 0, action: "answer" as const };
+  const requests: string[] = [];
+  const interruptId = `${task.id}:2:awaiting_answer`;
+  const client = createCareerTaskClient(async (url, init) => {
+    const path = String(url);
+    requests.push(`${init?.method} ${path.split("/").at(-1)}`);
+    if (!path.endsWith("/ag-ui")) return Response.json({ task: { ...waiting, revision: 3, status: "running" } });
+    if (init?.method === "POST") {
+      const body = JSON.parse(String(init.body));
+      assert.equal(body.threadId, task.id);
+      assert.equal(body.forwardedProps.expectedRevision, waiting.revision);
+      assert.deepEqual(body.resume, [{ interruptId, status: "resolved", payload: "Confirmed" }]);
+    }
+    return new Response(`data: ${JSON.stringify({ type: "STATE_SNAPSHOT", snapshot: projection })}\n\n`, {
+      headers: { "Content-Type": "text/event-stream" },
+    });
+  });
+  const seen: unknown[] = [];
+  await client.observe!(task.id, new AbortController().signal, async state => { seen.push(state); });
+  assert.deepEqual(seen, [projection]);
+  const result = await client.run(task.id, "answer", { expectedRevision: 2, sourceFingerprint: "fp",
+    runtimeBinding: task.runtimeBinding, runtime: { kind: "native", runtimeId: "fixture" }, consent: true, answer: "Confirmed", interruptId });
+  assert.equal(result.revision, 3);
+  assert.deepEqual(requests, ["GET ag-ui", "POST ag-ui", "GET ct_fixture"]);
+});

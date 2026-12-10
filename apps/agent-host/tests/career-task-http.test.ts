@@ -55,6 +55,10 @@ test("authenticated main-task HTTP detaches from its browser, fences owners, and
     assert.equal((await fetch(unified+"/start",{method:"POST",headers:headers(a.headers),body:JSON.stringify(command(t))})).status,409,"another entry cannot launch a second turn");
     observer.destroy();work.resolve();
     t=await poll(a.headers,t.id);assert.equal(t.status,"awaiting_review");assert.equal(t.draft?.patches.length,1);assert.equal(calls,3);
+    const review={expectedRevision:t.revision,draftHash:t.draft!.hash,approvedPatchIds:[t.draft!.patches[0]!.id],consent:true};
+    assert.equal((await call(b.headers,`/${t.id}/review-check`,review)).status,404);
+    assert.equal((await call(a.headers,`/${t.id}/review-check`,{...review,consent:false})).status,400);
+    const proof=await call(a.headers,`/${t.id}/review-check`,review);assert.ok(proof.ok);assert.deepEqual(await proof.json(),{checked:true});
     assert.equal((await call(b.headers,`/${t.id}/receipt`,{expectedRevision:t.revision,draftHash:t.draft!.hash,versionId:"forged",approvedPatchIds:[t.draft!.patches[0]!.id]})).status,404);
     assert.equal((await task(await call(a.headers,`/${t.id}`))).receipt,undefined);
     const stored=await readFile(path.join(dir,"accounts","owners",a.principal.id,"career-tasks-v1",`${t.id}.json`),"utf8");assert.ok(!stored.includes(runtime.modelSettings.apiKey));assert.ok(!stored.includes(runtime.modelSettings.baseUrl));

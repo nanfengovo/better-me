@@ -5,6 +5,7 @@ import {
   type AgentTask,
   type CareerTaskBudget,
   type LegacyTaskScopeCandidate,
+  type StudioCommitteeTask,
   type TaskScopeAssociation,
   type TaskScopeAssociationRequest,
 } from "@better-me/agent-contracts";
@@ -37,6 +38,9 @@ import { projectPrivate } from "./project-understanding.js";
 import type { TaskJournalStore } from "./task-journal-store.js";
 import type { TaskRunLifecycle } from "./task-run-lifecycle.js";
 import type { TaskScopeAssociations } from "./task-scope-associations.js";
+
+const MAX_ROOT_HISTORICAL_MEMBERS = 10_000;
+const MAX_ROOT_CONCURRENT_RUNNING = 16;
 
 export interface RootLineageState {
   root: AnyStore;
@@ -191,7 +195,10 @@ export class TaskLineageAndBudgetController {
     } else {
       await this.checkRoot(parent);
     }
-    if (members.size >= 100) fail("root_task_capacity", 422);
+    const runningMembers = [...members.values()].filter((m) => m.task.status === "running").length;
+    if (members.size >= MAX_ROOT_HISTORICAL_MEMBERS || runningMembers >= MAX_ROOT_CONCURRENT_RUNNING) {
+      fail("root_task_capacity", 422);
+    }
     if (root.task.status === "revoked" || parent.task.status === "revoked") fail("root_task_revoked", 403);
     if (requestedBudget && digest(requestedBudget) !== digest(root.task.budget)) {
       fail("child_budget_must_inherit_root");
@@ -328,7 +335,7 @@ export class TaskLineageAndBudgetController {
     if (candidate.blockedBy) fail(candidate.blockedBy, candidate.blockedBy === "root_task_revoked" ? 403 : 409);
     if (candidate.previewToken !== parsed.previewToken) fail("scope_association_preview_changed");
     const { members } = await this.rootState(current);
-    if (members.size > 100) fail("root_task_capacity", 422);
+    if (members.size > MAX_ROOT_HISTORICAL_MEMBERS) fail("root_task_capacity", 422);
     const association: TaskScopeAssociation = {
       ownerId: this.deps.ownerId,
       rootTaskId: id,
@@ -451,16 +458,25 @@ export class TaskLineageAndBudgetController {
     return plan.hint;
   }
 
-  async planRequiredDecision(
-    s: AnyStore,
-    kind: DecisionLoopKind,
+  async planCommitteeDecision(
+    s: Store<StudioCommitteeTask>,
     minimum: ClosingReservation,
     withExploration?: ClosingReservation,
   ) {
     const available = await this.effectiveAvailable(s);
-    const estimate = decisionTimeEstimate(s.recent, kind);
+    const estimate = decisionTimeEstimate(s.recent, "studio_committee");
     const missing = decisionBudgetShortfall(available, minimum, estimate);
-    if (missing) fail(this.decisionBudgetCode(available, missing, minimum));
+    if (missing) {
+      const error = this.decisionBudgetCode(available, missing, minimum);
+      const activeMs = estimate === undefined ? undefined : minimum.modelCalls * estimate;
+      s.task.budgetRequirement = {
+        required: { ...minimum, ...(activeMs !== undefined ? { activeMs } : {}) },
+        remaining: { modelCalls: available.modelCalls, toolCalls: available.toolCalls, activeMs: available.activeMs },
+      };
+      event(s.task, "budget", "Committee paused before the next admission. Remaining limits cannot cover all mandatory stages and source checks.");
+      return { available, estimate, explore: false, error };
+    }
+    delete s.task.budgetRequirement;
     const explore = withExploration !== undefined && !decisionBudgetShortfall(available, withExploration, estimate);
     await this.holdDecisionResources(s, explore ? withExploration! : minimum);
     return { available, estimate, explore };

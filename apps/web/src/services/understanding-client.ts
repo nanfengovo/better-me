@@ -20,6 +20,7 @@ const NativeLoginResponse = z.object({ state: z.enum(["pending", "complete", "fa
   verificationUrl: z.string().max(6000).refine(value => { const url = new URL(value); return /^https:\/\/auth\.openai\.com\/(?:codex\/)?device$/.test(value) || url.protocol === "https:" && !url.username && !url.password && !url.hash && !url.port && (url.hostname === "claude.ai" && url.pathname === "/oauth/authorize" || url.hostname === "claude.com" && url.pathname === "/cai/oauth/authorize"); }).optional(),
   userCode: z.string().regex(/^[A-Z0-9]{4,6}-[A-Z0-9]{4,6}$/).optional(), expiresAt: z.number().optional(),
   runtimeId: z.enum(["codex", "claude-code"]).optional(), acceptsCode: z.boolean().optional(),
+  errorCode: z.string().max(80).optional(),
 });
 export type NativeLoginState = z.infer<typeof NativeLoginResponse>;
 export type NativeApiAuthorization = { mode: "api-key"; apiKey: string; model: string; endpoint?: string; consent: true };
@@ -48,6 +49,7 @@ export type UnderstandingRuntime =
       kind: "chatgpt";
       profileId: string;
       model: string;
+      effort?: AntigravityEffortLevel;
     }
   | {
       kind: "antigravity";
@@ -170,7 +172,11 @@ export function createUnderstandingClient(options: { baseUrl?: string; fetch?: t
       invalidateProbeCache("understanding:capabilities");
       return result;
     },
-    getNativeLogin: (signal, id = "codex") => request(`/native/${id}/login`, NativeLoginResponse, "GET", undefined, signal),
+    getNativeLogin: async (signal, id = "codex") => {
+      const result = await request(`/native/${id}/login`, NativeLoginResponse, "GET", undefined, signal);
+      if (result.state !== "pending") invalidateProbeCache("understanding:capabilities");
+      return result;
+    },
     cancelNativeLogin: async (signal, id = "codex") => {
       const result = await request(`/native/${id}/login`, z.object({ cancelled: z.literal(true) }), "DELETE", undefined, signal);
       invalidateProbeCache("understanding:capabilities");

@@ -1,5 +1,9 @@
+import { execFile } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import path from "node:path";
+import { promisify } from "node:util";
+
+const execFileAsync = promisify(execFile);
 import type {
   ChatGptIssue,
   ChatGptModel,
@@ -30,7 +34,23 @@ export type AccountOutput = {
   usage?: SdkResponseUsage;
 };
 
-type SignInInput = string | { profileId?: string; newProfile?: boolean; reconsent?: boolean; label?: string };
+type SignInInput =
+  | string
+  | { profileId?: string; newProfile?: boolean; reconsent?: boolean; label?: string; openInSystemBrowser?: boolean };
+
+function isAllowedSystemBrowserLaunchUrl(rawUrl: string): string | null {
+  try {
+    const parsed = new URL(rawUrl);
+    const isLoopbackLaunch =
+      parsed.protocol === "http:"
+      && (parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost" || parsed.hostname === "[::1]")
+      && parsed.pathname.startsWith("/auth/continue/");
+    const isOfficialAuth = parsed.protocol === "https:" && parsed.hostname === "auth.openai.com";
+    return isLoopbackLaunch || isOfficialAuth ? parsed.href : null;
+  } catch {
+    return null;
+  }
+}
 
 type ActiveAttempt = NonNullable<ChatGptState["attempt"]> & {
   controller: AbortController;
@@ -81,6 +101,8 @@ export class ChatGptPlanService {
     credentialEncryption?: CredentialEncryption;
     redirectPort?: number;
     sendHostId?: boolean;
+    /** Optional test hook for opening the validated launch URL in the host browser. */
+    openSystemBrowser?: (url: string) => Promise<boolean>;
   }) {
     const encryption = options.credentialEncryption
       ?? (options.fetch ? testEncryptionForDirectory(options.directory) : createOsCredentialEncryption(options.directory));
@@ -183,7 +205,35 @@ export class ChatGptPlanService {
     };
   }
 
-  async startSignIn(input?: SignInInput): Promise<{ attemptId: string; authorizationUrl: string }> {
+  private async launchInHostBrowser(url: string): Promise<boolean> {
+    const safeUrl = isAllowedSystemBrowserLaunchUrl(url);
+    if (!safeUrl) return false;
+    if (this.options.openSystemBrowser) {
+      try {
+        return Boolean(await this.options.openSystemBrowser(safeUrl));
+      } catch {
+        return false;
+      }
+    }
+    if (process.env.NODE_ENV === "test" || Boolean(process.env.NODE_TEST_CONTEXT)) {
+      return false;
+    }
+    try {
+      if (process.platform === "darwin") {
+        await execFileAsync("/usr/bin/open", [safeUrl]);
+        return true;
+      }
+      if (process.platform === "linux") {
+        await execFileAsync("xdg-open", [safeUrl]);
+        return true;
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  }
+
+  async startSignIn(input?: SignInInput): Promise<{ attemptId: string; authorizationUrl: string; openedInSystemBrowser: boolean }> {
     if (this.options.authorizationUnavailableReason) {
       throw failure("protocol", "interactive_authorization_unavailable", this.options.authorizationUnavailableReason, 422);
     }
@@ -300,7 +350,8 @@ export class ChatGptPlanService {
       settled.then(() => { if (this.activeSignIn === settled) this.activeSignIn = undefined; }, () => { if (this.activeSignIn === settled) this.activeSignIn = undefined; });
 
       const authorizationUrl = await urlReady;
-      return { attemptId, authorizationUrl };
+      const openedInSystemBrowser = opts.openInSystemBrowser ? await this.launchInHostBrowser(authorizationUrl) : false;
+      return { attemptId, authorizationUrl, openedInSystemBrowser };
     } catch (error) {
       this.browserUrlSink = undefined;
       throw safeFailure(error);
@@ -418,6 +469,7 @@ export class ChatGptPlanService {
         profileId: input.profileId,
         model: input.model,
         instructions: input.instructions,
+        ...(input.reasoningEffort ? { reasoningEffort: input.reasoningEffort } : {}),
         input: input.input,
         signal: combined,
         onDelta: (delta) => { partialText += delta; },

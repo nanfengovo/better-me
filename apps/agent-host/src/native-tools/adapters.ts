@@ -58,6 +58,9 @@ export async function nativeLaunch(
     options?.overrideModel !== undefined ? NativeRuntimeModelSchema.parse(options.overrideModel) : undefined;
   const effort =
     options?.effort !== undefined ? AntigravityEffortLevelSchema.parse(options.effort) : undefined;
+  const requestEffort = id === "codex" && effort === "xhigh" ? "high"
+    : id === "codex" || id === "claude-code" ? effort
+    : undefined;
   const model = overrideModel ?? credential.model;
   const hosts = credential.mode === "native" ? id === "claude-code" ? ["api.anthropic.com", "platform.claude.com", "claude.ai"] : ["auth.openai.com", "chatgpt.com", "api.openai.com"] : [new URL(endpoint).hostname];
   const environment: Record<string, string> = {};
@@ -78,7 +81,7 @@ export async function nativeLaunch(
       "-c", "cli_auth_credentials_store=\"file\"", "-c", "approval_policy=\"never\"", "-c", "web_search=\"disabled\"",
       "-c", "project_root_markers=[]", "-c", "mcp_servers={}", ...disabled.flatMap(feature => ["-c", `features.${feature}=false`]), "-c", `developer_instructions=${JSON.stringify(instructions)}`,
       ...(model ? ["--model", model] : []),
-      ...(effort ? ["-c", `model_reasoning_effort=${JSON.stringify(effort === "xhigh" ? "high" : effort)}`] : []),
+      ...(requestEffort ? ["-c", `model_reasoning_effort=${JSON.stringify(requestEffort)}`] : []),
       ...(credential.mode === "api-key" ? ["-c", "model_provider=\"betterme\"", "-c", "model_providers.betterme.name=\"BetterMe\"",
         "-c", `model_providers.betterme.base_url=${JSON.stringify(endpoint)}`, "-c", "model_providers.betterme.env_key=\"BETTERME_NATIVE_API_KEY\"",
         "-c", "model_providers.betterme.wire_api=\"responses\"", "-c", "model_providers.betterme.request_max_retries=0"] : []), "-"];
@@ -91,7 +94,7 @@ export async function nativeLaunch(
     // isolated native credential file, retaining every tool/config boundary.
     args = [...(credential.mode === "api-key" ? ["--bare"] : []), "--print", "--input-format", "text", "--output-format", "stream-json", "--verbose",
       ...(model ? ["--model", model] : []),
-      ...(effort ? ["--effort", effort] : []),
+      ...(requestEffort ? ["--effort", requestEffort] : []),
       "--tools", "", "--disallowedTools", "*", "--permission-mode", "dontAsk", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
       "--setting-sources", "", "--settings", '{"disableAllHooks":true,"autoMemoryEnabled":false}',
       "--disable-slash-commands", "--no-session-persistence", "--no-chrome", "--system-prompt", instructions];
@@ -123,7 +126,7 @@ export async function nativeLaunch(
     await fs.writeFile(policy, '[[rule]]\ntoolName = "*"\ndecision = "deny"\npriority = 999\n', { mode: 0o600 });
     args = ["--output-format", "stream-json", "--model", model, "--approval-mode", "default", "--policy", policy, "--prompt", instructions];
   }
-  return { args, environment, hosts, codexManagedPreferences: id === "codex" };
+  return { args, environment, hosts, codexManagedPreferences: id === "codex", requestEffort };
 }
 
 /** Fail closed on native tool/hook/plugin events, duplicate completion, bad
@@ -136,6 +139,7 @@ export class NativeOutput {
   usage?: ProviderTokenUsage;
   constructor(private readonly id: NativeId) {}
   get providerSessionObserved() { return this.sessionId !== undefined; }
+  get dispatchStarted() { return this.id === "codex" ? this.turnStarted : this.initialized; }
   feed(chunk: string): void {
     this.pending += chunk;
     const lines = this.pending.split(/\r?\n/); this.pending = lines.pop() ?? "";

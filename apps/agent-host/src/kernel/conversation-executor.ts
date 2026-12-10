@@ -20,7 +20,7 @@ import type { EvidenceBroker, EvidenceResult } from "../understanding/evidence-b
 import { CareerTaskError, digest, safeCode } from "../tasks/evidence.js";
 import { providerJournalFields } from "../tasks/provider-observation.js";
 import { experienceRefinePrompt, experienceRefineReply } from "./experience-refine.js";
-import { freeChatActions, freeChatImages, freeChatPrompt, repairFreeChatJsonEnvelope } from "./free-chat.js";
+import { freeChatActions, freeChatImages, freeChatPrompt, freeChatVisualSourceHash, parseFreeChatReply } from "./free-chat.js";
 import { date, event, fail, hold, projectStore, type AnyChange, type AnyStore, type Store } from "./kernel-helpers.js";
 import { modelFinishReason, modelOutputIncomplete, modelOutputText, type CareerTaskModelOutput, type CareerTaskReasoner } from "./model-protocol.js";
 import { projectFiles } from "./project-executor.js";
@@ -204,9 +204,7 @@ export async function executeConversationTask(id: string, host: ConversationExec
         // Preserve the exact full wire, including whitespace. No exporter repairs.
         decision = { kind: "reply", content: output };
       } else {
-        const clean = repairFreeChatJsonEnvelope(output);
-        const parsed = FreeChatReplyDecisionSchema.safeParse(JSON.parse(clean));
-        const reply = parsed.success ? parsed.data : fail("invalid_free_chat_reply", 422);
+        const reply = parseFreeChatReply(output);
         decision = { ...reply, actions: freeChatActions(task, reply) };
       }
     } catch (error) {
@@ -266,17 +264,13 @@ export async function executeConversationTask(id: string, host: ConversationExec
         meta: {
           provider: inferredProvider,
           providerLabel: rawRight ? rawLeft : current.runtimeBinding.label,
-          model: rawRight || current.runtimeBinding.label,
+          model: observation?.executionSummary?.model ?? (rawRight || current.runtimeBinding.label),
           source: "agent-host",
           status: "ready",
           observedAt: date(),
           taskId: current.id,
           ...(finishReason ? { finishReason, ...(["stop", "end_turn"].includes(finishReason) ? { completeness: "complete" as const } : {}) } : {}),
-          ...(isAntigravity && observation?.effort
-            ? { effort: observation.effort }
-            : current.runtimeBinding.effort
-              ? { effort: current.runtimeBinding.effort }
-              : {}),
+          ...(observation?.effort ? { effort: observation.effort } : {}),
           ...(isAntigravity && effectiveDurationMs !== undefined ? { durationMs: effectiveDurationMs } : {}),
           ...(isAntigravity && observation?.executionSummary ? { executionSummary: observation.executionSummary } : {}),
         },
@@ -284,6 +278,10 @@ export async function executeConversationTask(id: string, host: ConversationExec
       if (current.conversation.messages.some(message => message.id === reply.id)) fail("duplicate_message_identity", 422);
       current.conversation.messages.push(reply);
       current.reply = reply;
+      if (current.kind === "free_chat" && reply.actions?.some(card => card.type === "visual_artifact")) {
+        const sourceHash = freeChatVisualSourceHash(current);
+        if (sourceHash) current.lastVisualArtifact = { messageId: reply.id, sourceHash };
+      }
       if (current.kind === "experience_refine") current.refinementReply = refinementReply;
       delete current.partialOutput;
       hold(s, "awaiting_answer");

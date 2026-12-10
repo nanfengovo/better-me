@@ -16,6 +16,55 @@ export function taskCreatePayload<T extends {budget?:unknown}>(parsed:T,requeste
   const body={...parsed};if(requestedBudget===undefined)delete body.budget;return body;
 }
 
+export const ACTIVE_SESSION_SCOPE_EVENT = "betterme:active-session-scope";
+const activeSessionScopes = new Map<string, string>();
+
+export function announceActiveSessionScope(baseScopeKey: string, sessionScopeKey: string) {
+  if (!baseScopeKey) return;
+  const resolved = sessionScopeKey || baseScopeKey;
+  if (activeSessionScopes.get(baseScopeKey) === resolved) return;
+  activeSessionScopes.set(baseScopeKey, resolved);
+  if (typeof window === "undefined") return;
+  const CustomEventCtor = (window as unknown as { CustomEvent?: typeof CustomEvent }).CustomEvent;
+  if (typeof CustomEventCtor === "function") {
+    window.dispatchEvent(new CustomEventCtor(ACTIVE_SESSION_SCOPE_EVENT, { detail: { baseScopeKey, sessionScopeKey: resolved } }));
+    return;
+  }
+  const EventCtor = (window as unknown as { Event?: typeof Event }).Event ?? Event;
+  window.dispatchEvent(new EventCtor(ACTIVE_SESSION_SCOPE_EVENT));
+}
+
+export function getActiveSessionScope(baseScopeKey: string): string {
+  return activeSessionScopes.get(baseScopeKey) ?? baseScopeKey;
+}
+
+export interface WorkspaceUsageOverview {
+  baseScopeKey: string;
+  sessionCount: number;
+  taskCount: number;
+  usage: { modelCalls: number; toolCalls: number; activeMs: number };
+}
+
+export function selectWorkspaceUsageOverview(tasks: AgentTask[], baseScopeKey: string): WorkspaceUsageOverview {
+  const matched = tasks.filter(
+    (task) => task.rootScopeKey === baseScopeKey || Boolean(task.rootScopeKey?.startsWith(`${baseScopeKey}:session:`)),
+  );
+  const rootIds = new Set<string>();
+  const usage = { modelCalls: 0, toolCalls: 0, activeMs: 0 };
+  for (const task of matched) {
+    rootIds.add(task.rootTaskId ?? task.id);
+    usage.modelCalls += task.usage.modelCalls;
+    usage.toolCalls += task.usage.toolCalls;
+    usage.activeMs += task.usage.activeMs;
+  }
+  return {
+    baseScopeKey,
+    sessionCount: rootIds.size,
+    taskCount: matched.length,
+    usage,
+  };
+}
+
 export function selectTaskRoot(tasks:AgentTask[],rootScopeKey:string){
   const members=tasks.filter(task=>task.rootScopeKey===rootScopeKey);
   if(!members.length)return undefined;
@@ -24,7 +73,25 @@ export function selectTaskRoot(tasks:AgentTask[],rootScopeKey:string){
   return {root:roots[0]!,members};
 }
 
-export function createTaskLedgerClient(options:TaskClientOptions={}){
+export interface TaskLedgerClient {
+  legacy: (rootScopeKey: string, signal?: AbortSignal) => Promise<LegacyTaskScopePreview>;
+  associate: (
+    rootScopeKey: string,
+    candidate: LegacyTaskScopeCandidate,
+    signal?: AbortSignal,
+  ) => Promise<{ task: AgentTask; association: TaskScopeAssociation }>;
+  read: (
+    rootScopeKey: string,
+    signal?: AbortSignal,
+  ) => Promise<{ root: AgentTask; members: AgentTask[] } | undefined>;
+  overview?: (baseScopeKey: string, signal?: AbortSignal) => Promise<WorkspaceUsageOverview>;
+  budget: (root: AgentTask, budget: CareerTaskBudget, signal?: AbortSignal) => Promise<AgentTask>;
+  pause: (root: AgentTask, signal?: AbortSignal) => Promise<AgentTask>;
+}
+
+import type { LegacyTaskScopePreview, TaskScopeAssociation } from "@better-me/agent-contracts";
+
+export function createTaskLedgerClient(options:TaskClientOptions={}):TaskLedgerClient{
   const transport=createTaskTransport(AgentTaskSchema,options);
   return {
     async legacy(rootScopeKey:string,signal?:AbortSignal){
@@ -48,6 +115,12 @@ export function createTaskLedgerClient(options:TaskClientOptions={}){
       const rows=z.object({tasks:z.array(AgentTaskSchema)}).parse((await transport.request("",undefined,signal)).raw);lease.assert();
       if(rows.tasks.some(task=>task.ownerId!==lease.ownerId))throw new IdentityBoundaryError();
       return selectTaskRoot(rows.tasks,rootScopeKey);
+    },
+    async overview(baseScopeKey:string,signal?:AbortSignal){
+      const lease=captureIdentityLease();lease.assert();
+      const rows=z.object({tasks:z.array(AgentTaskSchema)}).parse((await transport.request("",undefined,signal)).raw);lease.assert();
+      if(rows.tasks.some(task=>task.ownerId!==lease.ownerId))throw new IdentityBoundaryError();
+      return selectWorkspaceUsageOverview(rows.tasks,baseScopeKey);
     },
     async budget(root:AgentTask,budget:CareerTaskBudget,signal?:AbortSignal){
       if(root.parentTaskId||!root.rootScopeKey)throw new AgentTaskClientError("只能调整已核对的工作区根账。","adjust_root_budget_only");

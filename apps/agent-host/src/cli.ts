@@ -12,7 +12,7 @@
  *   --runs-dir <path>         Override isolated Agent run directory
  *   --sandbox <mode>          OS sandbox mode: auto, required, or disabled
  *   --token <string>          Bearer token (falls back to AGENT_HOST_TOKEN env)
- *   --career-config <path>    Explicit private operator MCP/cloud/Vork manifest
+ *   --career-config <path>    Explicit private operator MCP/A2A/cloud/Vork manifest
  */
 
 import { resolveCheckpointPath, createCheckpointer } from "./checkpointer.js";
@@ -21,8 +21,7 @@ import { projectContextBudgetFromEnvironment } from "./kernel/project-context-co
 import path from "node:path";
 import { loadIdentityDeployment, publicOrigins } from "./identity/deployment.js";
 import { ConfiguredOidcUnavailableError, ensureBuiltinOrConfiguredOidc } from "./identity/builtin-idp.js";
-import { loadCareerOperatorConfig } from "./career-studio/operator-config.js";
-import { createConfiguredPrivacyProviderFromEnvironment } from "./career-studio/operator-provider.js";
+import { loadOptionalCareerOperatorConfig } from "./career-studio/operator-config.js";
 import { careerExportRendererFromEnvironment } from "./career-studio/export-config.js";
 import { createLoopbackVerifiedJobResolver, type VerifiedJobResolver } from "./career-studio/verified-jobs.js";
 
@@ -70,11 +69,7 @@ function parseArgs(argv: string[]): {
 const { port, host, origins, checkpointDir, runsDirectory, sandboxMode, token, careerConfigPath } = parseArgs(process.argv);
 // No implicit provider, key discovery or community executable installation.
 // Invalid optional integrations stay unavailable without disabling old flows.
-let careerOperator: Awaited<ReturnType<typeof loadCareerOperatorConfig>> | undefined;
-if (careerConfigPath) {
-  try { careerOperator = await loadCareerOperatorConfig({ configPath: careerConfigPath, resolvePrivacyProvider: createConfiguredPrivacyProviderFromEnvironment() }); }
-  catch { console.error("[career-studio] Operator configuration is unavailable or invalid; optional MCP/cloud/Vork integrations were not enabled."); }
-}
+const careerOperator = await loadOptionalCareerOperatorConfig(careerConfigPath);
 const cpPath = resolveCheckpointPath(checkpointDir);
 let careerFinalExportRenderer: ReturnType<typeof careerExportRendererFromEnvironment>;
 try { careerFinalExportRenderer = careerExportRendererFromEnvironment(); }

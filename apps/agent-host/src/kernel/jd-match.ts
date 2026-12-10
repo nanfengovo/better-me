@@ -1,10 +1,11 @@
+import { searchAuthorizedEvidence } from "./authorized-evidence-search.js";
 import { decomposeJdText,type JdMatchReport } from "@better-me/core";
 import { hasUnbackedWritingScope, hasUncitedWritingNumber } from "@better-me/core/writing-grounding";
 import { JdMatchDecisionSchema, type CareerTaskEvidence, type JdMatchMaterial, type JdMatchTask } from "@better-me/agent-contracts";
 import { resumeWritingMethod } from "@better-me/core/resume-writing-method";
 import { CareerTaskError, digest, evidence } from "../tasks/evidence.js";
 import { observationsForModel } from "../tasks/provider-observation.js";
-import { EVIDENCE_RETRIEVAL_POLICY, evidenceManifest, rankEvidence, resolveEvidenceHandle } from "./evidence-retrieval.js";
+import { EVIDENCE_RETRIEVAL_POLICY, evidenceManifest, resolveEvidenceHandle } from "./evidence-retrieval.js";
 
 export function structureMatchJd(raw:string){
   const lines=raw.split(/\r?\n/).filter(line=>!/^\s*(?:https?:\/\/|www\.|\/\/|@)/i.test(line)).flatMap(line=>{
@@ -25,7 +26,7 @@ export function jdMatchEvidence(material:JdMatchMaterial){
       : evidence("resume",`claim:${key}`,key,text));
 }
 export function jdMatchContext(task:JdMatchTask,recent:unknown[]){
-  const ranking=rankEvidence(task.evidence,task.matching.rawJd);
+  const ranking=searchAuthorizedEvidence(task.evidence,task.matching.rawJd);
   let requestedId:string|undefined;
   for(let index=recent.length-1;index>=0;index--){
     const row=recent[index] as {kind?:string;evidenceId?:string}|null;
@@ -34,7 +35,7 @@ export function jdMatchContext(task:JdMatchTask,recent:unknown[]){
   const requested=requestedId?task.evidence.filter(item=>item.id===requestedId):[];
   const mounted=[...new Map([...ranking.selected.map(item=>item.evidence),...requested].map(item=>[item.id,item])).values()];
   return {evidence:mounted,evidenceManifest:evidenceManifest(jdMatchEvidence(task.matching)),
-    retrieval:{...EVIDENCE_RETRIEVAL_POLICY,totalPassages:ranking.totalPassages,selected:ranking.selected.map(({evidence,...score})=>({id:evidence.id,...score}))}};
+    retrieval:{...EVIDENCE_RETRIEVAL_POLICY,version:ranking.policy,totalPassages:ranking.totalPassages,selected:ranking.selected.map(({evidence,...score})=>({id:evidence.id,...score}))}};
 }
 export function jdMatchPrompt(task:JdMatchTask,recent:unknown[],exposedIds:string[],executionBudget?:import("./budget-controller.js").DecisionBudgetHint){
   return [

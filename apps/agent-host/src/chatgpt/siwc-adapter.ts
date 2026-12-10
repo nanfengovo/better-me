@@ -66,6 +66,7 @@ export interface SdkStreamResponseOptions {
   model: string;
   input: string | SdkResponseInputMessage[];
   instructions?: string;
+  reasoningEffort?: "low" | "medium" | "high" | "xhigh";
   profileId?: string;
   signal?: AbortSignal;
   onDelta?: (delta: string) => void;

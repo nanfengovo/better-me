@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { execFile, spawn as nodeSpawn } from "node:child_process";
+import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -81,6 +81,7 @@ export interface AntigravityLoginOptions {
   profileId?: string;
   newProfile?: boolean;
   label?: string;
+  session?: string;
 }
 
 export interface AntigravityTaskDispatchInput {
@@ -94,6 +95,7 @@ export interface AntigravityTaskDispatchInput {
   images?: TaskImage[];
   signal?: AbortSignal;
   executionStreams?: TaskExecutionStreamHub;
+  onEffortApplied?: (effort: AntigravityEffortLevel) => void;
 }
 
 export interface AntigravityTaskDispatchResult {
@@ -119,7 +121,8 @@ export function antigravityOwnerProfileRelDir(
   );
 }
 
-const DEFAULT_LOGIN_TIMEOUT_MS = 15_000;
+const DEFAULT_LOGIN_TIMEOUT_MS = 300_000;
+const INITIAL_LOGIN_WAIT_MS = 600;
 const SAFE_LOGIN_ENV_KEYS = [
   "PATH",
   "USER",
@@ -203,6 +206,7 @@ async function hasProfileAntigravityAuth(
   profileId: AntigravityProfileId,
   options: {
     ownerId: string;
+    appDataDir: string;
     homeDirectory?: string;
     customProfileRoot?: string;
     env?: NodeJS.ProcessEnv;
@@ -213,9 +217,9 @@ async function hasProfileAntigravityAuth(
   if (profileId === "default") {
     if (env["GEMINI_API_KEY"]?.trim()) return true;
     const candidates = [
-      path.join(home, ".gemini", "oauth_creds.json"),
-      path.join(home, ".gemini", "antigravity-cli", "oauth_creds.json"),
-      path.join(home, ".gemini", "google_accounts.json"),
+      path.join(home, ".gemini", options.appDataDir, "settings.json"),
+      path.join(home, ".gemini", options.appDataDir, "jetski-standalone-oauth-token"),
+      path.join(home, ".gemini", options.appDataDir, "oauth_creds.json"),
     ];
     for (const file of candidates) {
       if (await fileExists(file)) return true;
@@ -226,6 +230,9 @@ async function hasProfileAntigravityAuth(
   const rootDir = options.customProfileRoot ?? home;
   const profileBase = path.join(rootDir, ...relDir.split("/"));
   const candidates = [
+    path.join(profileBase, options.appDataDir, "settings.json"),
+    path.join(profileBase, "jetski-standalone-oauth-token"),
+    path.join(profileBase, "antigravity-cli", "jetski-standalone-oauth-token"),
     path.join(profileBase, "oauth_creds.json"),
     path.join(profileBase, "antigravity-cli", "oauth_creds.json"),
     path.join(profileBase, "google_accounts.json"),
@@ -252,6 +259,18 @@ export class AntigravityAcpService {
   private cachedCliVersion?: { binaryPath: string; version: string | undefined };
   private inflightVersionWarmup?: Promise<void>;
   private readonly sessionControllers = new Map<string, Set<AbortController>>();
+  private pendingLogin?: {
+    id: string;
+    session?: string;
+    profileId: AntigravityProfileId;
+    commandHint: string;
+    expiresAt: number;
+    verificationUrl?: string;
+    urlFile?: string;
+    controller: AbortController;
+    result?: AntigravityLoginResult;
+    done: Promise<AntigravityLoginResult>;
+  };
   private memoryManifest?: PersistedProfilesManifest;
   private manifestLoaded = false;
   private manifestMutation: Promise<unknown> = Promise.resolve();
@@ -479,6 +498,7 @@ export class AntigravityAcpService {
         homeDirectory: this.homeDirForProfile(profileId),
         env: this.options.env,
         spawnProcess: this.options.spawnProcess,
+        enableWarmSession: !this.options.spawnProcess,
         rpcTimeoutMs: this.options.rpcTimeoutMs,
       });
       this.clients.set(profileId, client);
@@ -570,7 +590,7 @@ export class AntigravityAcpService {
           defaultModelId: "gemini-4-neon",
           defaultEffort: "high",
           checkedAt: this.now().toISOString(),
-          error: "未检测到本机 Antigravity CLI (`agy`)。安装后可在终端运行 `agy acp --login` 登录。",
+          error: "未检测到本机 Antigravity CLI (`agy`)，请先安装 Antigravity 应用或 CLI。",
         });
         this.cachedQuickStates.set(targetId, { atMs: this.now().getTime(), state: notInstalled });
         return notInstalled;
@@ -578,19 +598,31 @@ export class AntigravityAcpService {
 
       const markerAuth = await hasProfileAntigravityAuth(targetId, {
         ownerId: this.options.ownerId,
+        appDataDir: this.appDataDirFor(targetId),
         homeDirectory: this.options.homeDirectory,
         customProfileRoot: this.customProfileRootDir(),
         env: this.options.env,
       });
-      const hasAuth = entry.authenticated || markerAuth;
-      if (markerAuth && !entry.authenticated) {
+      const wasPersistedAuth = entry.authenticated;
+      const hasAuth = wasPersistedAuth || markerAuth;
+      if (markerAuth && !wasPersistedAuth) {
         await this.mutateManifest(async () => {
           const latest = await this.loadManifest();
           const current = latest.profiles.find((p) => p.id === targetId);
           if (current && !current.authenticated) {
             current.authenticated = true;
             if (current.status === "needs_login") current.status = "ready";
+            delete current.lastError;
             if (this.options.storageDirectory) await this.saveManifest(latest);
+          }
+        });
+      }
+
+      // Cold-start stale manifest self-heal: verify persisted `authenticated: true` via live ACP probe.
+      if (wasPersistedAuth && !this.cachedStates.has(targetId) && !this.inflightProbes.has(targetId) && !this.closed) {
+        setImmediate(() => {
+          if (!this.closed && !this.inflightProbes.has(targetId)) {
+            void this.probe(undefined, targetId).catch(() => undefined);
           }
         });
       }
@@ -613,7 +645,7 @@ export class AntigravityAcpService {
         defaultModelId: "gemini-4-neon",
         defaultEffort: "high",
         checkedAt: this.now().toISOString(),
-        ...(hasAuth ? {} : { error: "已检测到 Antigravity CLI，请完成 Google 官方登录授权后使用。" }),
+        ...(hasAuth ? {} : { error: "已检测到 Antigravity CLI，点击「使用 Google 账号登录」即可自动打开浏览器完成授权并接入。" }),
       });
       this.cachedQuickStates.set(targetId, { atMs: this.now().getTime(), state: quickState });
       return quickState;
@@ -701,11 +733,12 @@ export class AntigravityAcpService {
         const message =
           error instanceof AntigravityAcpError
             ? error.message
-            : "Antigravity ACP 会话探测未通过，请确认已在终端完成 `agy acp --login`。";
+            : "Antigravity ACP 会话探测未通过，请点击「使用 Google 账号登录」重新完成浏览器授权。";
         const hasAuth =
           !isAuth &&
           (await hasProfileAntigravityAuth(targetId, {
             ownerId: this.options.ownerId,
+            appDataDir: this.appDataDirFor(targetId),
             homeDirectory: this.options.homeDirectory,
             customProfileRoot: this.customProfileRootDir(),
             env: this.options.env,
@@ -873,11 +906,127 @@ export class AntigravityAcpService {
     return this.state(undefined, manifest.activeProfileId);
   }
 
+  private async createBrowserUrlCaptureShim(baseEnv: NodeJS.ProcessEnv): Promise<{
+    env: NodeJS.ProcessEnv;
+    urlFile?: string;
+    cleanup: () => Promise<void>;
+  }> {
+    if (this.options.spawnProcess || (process.platform !== "darwin" && process.platform !== "linux")) {
+      return { env: baseEnv, cleanup: async () => undefined };
+    }
+    const openerName = process.platform === "darwin" ? "open" : "xdg-open";
+    let realOpener = process.platform === "darwin" ? "/usr/bin/open" : "/usr/bin/xdg-open";
+    if (process.platform === "linux") {
+      const pathEntries = (baseEnv["PATH"] ?? "/usr/local/bin:/usr/bin:/bin").split(path.delimiter);
+      for (const dir of pathEntries) {
+        if (!dir) continue;
+        const candidate = path.join(dir, openerName);
+        if (await fileExists(candidate)) {
+          realOpener = candidate;
+          break;
+        }
+      }
+    }
+    const shimDir = await fs.mkdtemp(path.join(os.tmpdir(), "betterme-agy-open-"));
+    await fs.chmod(shimDir, 0o700).catch(() => undefined);
+    const urlFile = path.join(shimDir, "oauth-url.txt");
+    const esc = (val: string) => val.replace(/'/g, "'\\''");
+    const script = [
+      "#!/bin/sh",
+      'for arg in "$@"; do',
+      '  case "$arg" in',
+      "    https://accounts.google.com/*)",
+      `      printf '%s' "$arg" > '${esc(urlFile)}'`,
+      "      ;;",
+      "  esac",
+      "done",
+      'if [ "${BETTERME_NO_BROWSER_OPEN:-0}" = "1" ]; then',
+      "  exit 0",
+      "fi",
+      `exec '${esc(realOpener)}' "$@"`,
+      "",
+    ].join("\n");
+    await fs.writeFile(path.join(shimDir, openerName), script, { mode: 0o700 });
+    return {
+      env: {
+        ...baseEnv,
+        PATH: `${shimDir}${path.delimiter}${baseEnv["PATH"] ?? "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin"}`,
+      },
+      urlFile,
+      cleanup: () => fs.rm(shimDir, { recursive: true, force: true }).catch(() => undefined),
+    };
+  }
+
+  private async readCapturedOAuthUrl(urlFile?: string): Promise<string | undefined> {
+    if (!urlFile) return undefined;
+    try {
+      const raw = (await fs.readFile(urlFile, "utf8")).trim();
+      if (!raw) return undefined;
+      const parsed = new URL(raw);
+      if (parsed.protocol !== "https:" || parsed.hostname !== "accounts.google.com") return undefined;
+      return parsed.href;
+    } catch {
+      return undefined;
+    }
+  }
+
+  async getLoginStatus(profileId?: string): Promise<AntigravityLoginResult> {
+    const active = this.pendingLogin;
+    if (active && (!profileId || active.profileId === profileId)) {
+      if (active.result) {
+        return active.result;
+      }
+      if (!active.verificationUrl && active.urlFile) {
+        active.verificationUrl = await this.readCapturedOAuthUrl(active.urlFile);
+      }
+      const manifest = await this.loadManifest();
+      return AntigravityLoginResultSchema.parse({
+        status: "pending",
+        authenticated: false,
+        profileId: active.profileId,
+        profiles: manifest.profiles,
+        ...(active.verificationUrl ? { verificationUrl: active.verificationUrl } : {}),
+        expiresAt: active.expiresAt,
+        commandHint: active.commandHint,
+        message: "已在浏览器打开 Google 登录页，完成授权后将自动验证并接入…",
+      });
+    }
+
+    const current = await this.state(undefined, profileId);
+    return AntigravityLoginResultSchema.parse({
+      status: current.authenticated ? "completed" : "cancelled",
+      authenticated: current.authenticated,
+      profileId: current.activeProfileId ?? "default",
+      ...(current.profiles ? { profiles: current.profiles } : {}),
+      ...(current.tier ? { tier: current.tier } : {}),
+      message: current.authenticated ? "Antigravity Google 登录已完成。" : "当前没有进行中的登录流程。",
+    });
+  }
+
+  async cancelLogin(): Promise<AntigravityLoginResult> {
+    const active = this.pendingLogin;
+    if (active && !active.result) {
+      active.controller.abort();
+      const settled = await active.done.catch(() => undefined);
+      if (this.pendingLogin === active) this.pendingLogin = undefined;
+      if (settled) return settled;
+    }
+    const manifest = await this.loadManifest();
+    return AntigravityLoginResultSchema.parse({
+      status: "cancelled",
+      authenticated: false,
+      profileId: manifest.activeProfileId,
+      profiles: manifest.profiles,
+      message: "已取消本次 Google 登录授权。",
+    });
+  }
+
   /**
-   * Triggers official `agy acp [--gemini-dir <dir>] --login` without scraping or reading OAuth tokens.
+   * Triggers T3-style official Antigravity ACP JSON-RPC `authenticate` (opening browser OAuth
+   * with loopback callback) and automatically probes & connects upon completion.
    */
   async login(
-    _method: AntigravityAuthMethodId = "oauth-personal",
+    method: AntigravityAuthMethodId = "oauth-personal",
     signal?: AbortSignal,
     options?: AntigravityLoginOptions,
   ): Promise<AntigravityLoginResult> {
@@ -908,14 +1057,85 @@ export class AntigravityAcpService {
         profileId: targetId,
         profiles: manifest.profiles,
         commandHint,
-        message: "未检测到本机 Antigravity CLI (`agy`)，请先安装 Antigravity CLI。",
+        message: "未检测到本机 Antigravity CLI (`agy`)，请先安装 Antigravity 应用或 CLI。",
       });
     }
 
     await this.ensureProfileDirectory(targetId);
 
     const baseEnv = this.options.env ?? process.env;
-    if (!this.options.loginRunner && isHeadlessLoginEnvironment(baseEnv)) {
+    const loginTimeoutMs = Math.max(
+      500,
+      Math.min(this.options.loginTimeoutMs ?? DEFAULT_LOGIN_TIMEOUT_MS, 600_000),
+    );
+
+    // Test hook compatibility: explicit `loginRunner` executes synchronously as injected.
+    if (this.options.loginRunner) {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), loginTimeoutMs);
+      timeout.unref();
+      const combined = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
+      try {
+        const profileHome = this.homeDirForProfile(targetId);
+        const env = buildSafeAntigravityLoginEnv(baseEnv, profileHome);
+        const loginArgs = [
+          ...(this.options.extraArgs ?? []),
+          "acp",
+          ...(geminiDir ? ["--gemini-dir", geminiDir] : []),
+          "--login",
+        ];
+        const res = await this.options.loginRunner(binaryPath, loginArgs, env, combined);
+        if (res.exitCode !== 0) {
+          const manifest = await this.loadManifest();
+          return AntigravityLoginResultSchema.parse({
+            status: "manual_terminal_required",
+            authenticated: false,
+            profileId: targetId,
+            profiles: manifest.profiles,
+            commandHint,
+            message: `请在终端运行 \`${commandHint}\` 完成 Google 官方交互授权，完成后点击刷新。`,
+          });
+        }
+        this.bumpGeneration(targetId);
+        this.cachedStates.delete(targetId);
+        this.cachedQuickStates.delete(targetId);
+        this.cachedBinary = undefined;
+        const prev = this.clients.get(targetId);
+        if (prev) {
+          this.clients.delete(targetId);
+          await prev.close().catch(() => undefined);
+        }
+        const refreshed = await this.probe(signal, targetId);
+        const tier: AntigravityTierInfo | undefined = refreshed.tier;
+        return AntigravityLoginResultSchema.parse({
+          status: refreshed.authenticated ? "completed" : "manual_terminal_required",
+          authenticated: refreshed.authenticated,
+          profileId: targetId,
+          ...(refreshed.profiles ? { profiles: refreshed.profiles } : {}),
+          commandHint,
+          ...(tier ? { tier } : {}),
+          message: refreshed.authenticated
+            ? "Antigravity 官方登录已完成。"
+            : `请在终端执行 \`${commandHint}\` 完成授权后重试。`,
+        });
+      } catch {
+        const manifest = await this.loadManifest();
+        return AntigravityLoginResultSchema.parse({
+          status: signal?.aborted ? "cancelled" : "manual_terminal_required",
+          authenticated: false,
+          profileId: targetId,
+          profiles: manifest.profiles,
+          commandHint,
+          message: signal?.aborted
+            ? "登录流程已取消。"
+            : `请在终端运行 \`${commandHint}\` 完成 Google 登录。`,
+        });
+      } finally {
+        clearTimeout(timeout);
+      }
+    }
+
+    if (!this.options.spawnProcess && isHeadlessLoginEnvironment(baseEnv)) {
       const manifest = await this.loadManifest();
       return AntigravityLoginResultSchema.parse({
         status: "manual_terminal_required",
@@ -927,133 +1147,151 @@ export class AntigravityAcpService {
       });
     }
 
-    const loginTimeoutMs = Math.max(
-      500,
-      Math.min(this.options.loginTimeoutMs ?? DEFAULT_LOGIN_TIMEOUT_MS, 120_000),
-    );
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), loginTimeoutMs);
-    timeout.unref();
-    const combined = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
-
-    try {
-      const profileHome = this.homeDirForProfile(targetId);
-      const env = buildSafeAntigravityLoginEnv(baseEnv, profileHome);
-      const loginArgs = [
-        ...(this.options.extraArgs ?? []),
-        "acp",
-        ...(geminiDir ? ["--gemini-dir", geminiDir] : []),
-        "--login",
-      ];
-      let exitCode = 0;
-      if (this.options.loginRunner) {
-        const res = await this.options.loginRunner(binaryPath, loginArgs, env, combined);
-        exitCode = res.exitCode;
-      } else {
-        exitCode = await new Promise<number>((resolve, reject) => {
-          const child = nodeSpawn(binaryPath, loginArgs, {
-            cwd: profileHome,
-            env,
-            shell: false,
-            windowsHide: true,
-            stdio: ["ignore", "pipe", "pipe"],
-          });
-          child.stdout.on("data", () => {
-            // Drain pipe buffer without retaining sensitive auth URLs/output.
-          });
-          child.stderr.on("data", () => {
-            // Drain pipe buffer.
-          });
-          let killEscalation: ReturnType<typeof setTimeout> | undefined;
-          const onAbort = () => {
-            try {
-              child.kill("SIGTERM");
-            } catch { /* ignore */ }
-            killEscalation = setTimeout(() => {
-              try {
-                child.kill("SIGKILL");
-              } catch { /* ignore */ }
-            }, 1_000);
-            killEscalation.unref();
-          };
-          if (combined.aborted) {
-            onAbort();
-          } else {
-            combined.addEventListener("abort", onAbort, { once: true });
-          }
-          child.once("error", (err) => {
-            if (killEscalation) clearTimeout(killEscalation);
-            combined.removeEventListener("abort", onAbort);
-            reject(err);
-          });
-          child.once("close", (code, sig) => {
-            if (killEscalation) clearTimeout(killEscalation);
-            combined.removeEventListener("abort", onAbort);
-            if (combined.aborted) {
-              reject(new Error(`login_aborted:${sig ?? "timeout"}`));
-              return;
-            }
-            resolve(code ?? 1);
-          });
-        });
+    if (this.pendingLogin && !this.pendingLogin.result) {
+      if (this.pendingLogin.profileId === targetId) {
+        return this.getLoginStatus(targetId);
       }
-      if (exitCode !== 0) {
-        const manifest = await this.loadManifest();
-        return AntigravityLoginResultSchema.parse({
-          status: "manual_terminal_required",
-          authenticated: false,
-          profileId: targetId,
-          profiles: manifest.profiles,
-          commandHint,
-          message: `请在终端运行 \`${commandHint}\` 完成 Google 官方交互授权，完成后点击刷新。`,
-        });
-      }
-      this.bumpGeneration(targetId);
-      this.cachedStates.delete(targetId);
-      this.cachedQuickStates.delete(targetId);
-      this.cachedBinary = undefined;
-      // Reset warm client for this profile so it picks up fresh credentials cleanly.
-      const prev = this.clients.get(targetId);
-      if (prev) {
-        this.clients.delete(targetId);
-        await prev.close().catch(() => undefined);
-      }
-      const refreshed = await this.probe(signal, targetId);
-      const tier: AntigravityTierInfo | undefined = refreshed.tier;
-      return AntigravityLoginResultSchema.parse({
-        status: refreshed.authenticated ? "completed" : "manual_terminal_required",
-        authenticated: refreshed.authenticated,
-        profileId: targetId,
-        ...(refreshed.profiles ? { profiles: refreshed.profiles } : {}),
-        commandHint,
-        ...(tier ? { tier } : {}),
-        message: refreshed.authenticated
-          ? "Antigravity 官方登录已完成。"
-          : `请在终端执行 \`${commandHint}\` 完成授权后重试。`,
-      });
-    } catch {
-      const manifest = await this.loadManifest();
-      if (signal?.aborted) {
-        return AntigravityLoginResultSchema.parse({
-          status: "cancelled",
-          authenticated: false,
-          profileId: targetId,
-          profiles: manifest.profiles,
-          commandHint,
-          message: "登录流程已取消。",
-        });
-      }
-      return AntigravityLoginResultSchema.parse({
-        status: "manual_terminal_required",
-        authenticated: false,
-        profileId: targetId,
-        profiles: manifest.profiles,
-        commandHint,
-        message: `当前后台环境无法直接弹出交互终端，请在终端运行 \`${commandHint}\` 完成 Google 登录。`,
-      });
-    } finally {
-      clearTimeout(timeout);
+      await this.cancelLogin();
     }
+
+    const existingWarm = this.clients.get(targetId);
+    if (existingWarm) {
+      this.clients.delete(targetId);
+      await existingWarm.close().catch(() => undefined);
+    }
+
+    const pendingController = new AbortController();
+    const timeout = setTimeout(() => pendingController.abort(), loginTimeoutMs);
+    timeout.unref();
+
+    const shim = await this.createBrowserUrlCaptureShim(baseEnv);
+    const loginClient = new AntigravityAcpClientProcess({
+      command: binaryPath,
+      appDataDir: this.appDataDirFor(targetId),
+      geminiDir,
+      extraArgs: this.options.extraArgs,
+      homeDirectory: this.homeDirForProfile(targetId),
+      env: shim.env,
+      spawnProcess: this.options.spawnProcess,
+      processPerSession: false,
+      sandbox: false,
+      rpcTimeoutMs: loginTimeoutMs,
+    });
+
+    const pendingEntry: NonNullable<AntigravityAcpService["pendingLogin"]> = {
+      id: randomUUID(),
+      session: options?.session,
+      profileId: targetId,
+      commandHint,
+      expiresAt: this.now().getTime() + loginTimeoutMs,
+      urlFile: shim.urlFile,
+      controller: pendingController,
+      done: undefined as never,
+    };
+
+    const urlPollTimer = shim.urlFile
+      ? setInterval(() => {
+          if (pendingEntry.verificationUrl || pendingEntry.result) return;
+          void this.readCapturedOAuthUrl(shim.urlFile).then((url) => {
+            if (url && !pendingEntry.verificationUrl) pendingEntry.verificationUrl = url;
+          });
+        }, 100)
+      : undefined;
+    urlPollTimer?.unref();
+
+    pendingEntry.done = (async (): Promise<AntigravityLoginResult> => {
+      try {
+        await loginClient.authenticate(method, loginTimeoutMs, pendingController.signal);
+        await loginClient.close().catch(() => undefined);
+
+        this.bumpGeneration(targetId);
+        this.cachedStates.delete(targetId);
+        this.cachedQuickStates.delete(targetId);
+        this.cachedBinary = undefined;
+        const staleClient = this.clients.get(targetId);
+        if (staleClient) {
+          this.clients.delete(targetId);
+          await staleClient.close().catch(() => undefined);
+        }
+
+        const refreshed = await this.probe(undefined, targetId);
+        const tier: AntigravityTierInfo | undefined = refreshed.tier;
+        const result = AntigravityLoginResultSchema.parse({
+          status: refreshed.authenticated ? "completed" : "manual_terminal_required",
+          authenticated: refreshed.authenticated,
+          profileId: targetId,
+          ...(refreshed.profiles ? { profiles: refreshed.profiles } : {}),
+          commandHint,
+          ...(tier ? { tier } : {}),
+          message: refreshed.authenticated
+            ? "Antigravity Google 登录并自动验证完成。"
+            : `Google 授权后仍未通过 ACP 验证，必要时可在终端运行 \`${commandHint}\` 检查。`,
+        });
+        pendingEntry.result = result;
+        return result;
+      } catch (error) {
+        const manifest = await this.loadManifest();
+        let result: AntigravityLoginResult;
+        if (
+          pendingController.signal.aborted ||
+          (error instanceof AntigravityAcpError && error.kind === "cancelled")
+        ) {
+          result = AntigravityLoginResultSchema.parse({
+            status: "cancelled",
+            authenticated: false,
+            profileId: targetId,
+            profiles: manifest.profiles,
+            commandHint,
+            message: "已取消本次 Google 登录授权。",
+          });
+        } else if (error instanceof AntigravityAcpError && error.code === "acp_method_unsupported") {
+          result = AntigravityLoginResultSchema.parse({
+            status: "manual_terminal_required",
+            authenticated: false,
+            profileId: targetId,
+            profiles: manifest.profiles,
+            commandHint,
+            message: `当前 Antigravity CLI 版本需在终端运行 \`${commandHint}\` 完成 Google 登录。`,
+          });
+        } else {
+          result = AntigravityLoginResultSchema.parse({
+            status: "failed",
+            authenticated: false,
+            profileId: targetId,
+            profiles: manifest.profiles,
+            commandHint,
+            message: error instanceof Error ? error.message : "Google 登录未完成，请重试。",
+          });
+        }
+        pendingEntry.result = result;
+        return result;
+      } finally {
+        clearTimeout(timeout);
+        if (urlPollTimer) clearInterval(urlPollTimer);
+        await loginClient.close().catch(() => undefined);
+        await shim.cleanup();
+      }
+    })();
+
+    this.pendingLogin = pendingEntry;
+
+    // Wait briefly so fast synchronous/mock completions or early captured OAuth URLs return smoothly.
+    const startedAt = Date.now();
+    while (!pendingEntry.result && Date.now() - startedAt < Math.min(INITIAL_LOGIN_WAIT_MS, loginTimeoutMs)) {
+      if (shim.urlFile && !pendingEntry.verificationUrl) {
+        pendingEntry.verificationUrl = await this.readCapturedOAuthUrl(shim.urlFile);
+      }
+      if (pendingEntry.verificationUrl && Date.now() - startedAt >= 150) break;
+      await Promise.race([
+        pendingEntry.done.then(() => undefined),
+        new Promise<void>((resolve) => setTimeout(resolve, 60)),
+      ]);
+    }
+
+    if (pendingEntry.result) {
+      return pendingEntry.result;
+    }
+    return this.getLoginStatus(targetId);
   }
 
   /**
@@ -1080,6 +1318,7 @@ export class AntigravityAcpService {
       ) ||
       (await hasProfileAntigravityAuth(targetId, {
         ownerId: this.options.ownerId,
+        appDataDir: this.appDataDirFor(targetId),
         homeDirectory: this.options.homeDirectory,
         customProfileRoot: this.customProfileRootDir(),
         env: this.options.env,
@@ -1147,7 +1386,6 @@ export class AntigravityAcpService {
         ? input.executionStreams.beginTurn(input.taskId, {
             providerLabel: `${providerPrefix} · ${input.model}`,
             model: input.model,
-            effort: input.effort,
           })
         : undefined;
 
@@ -1164,6 +1402,7 @@ export class AntigravityAcpService {
         images: input.images,
         signal: combined,
         recorder,
+        onEffortApplied: input.onEffortApplied,
       });
 
       await this.mutateManifest(async () => {
@@ -1222,7 +1461,25 @@ export class AntigravityAcpService {
       };
     } catch (error) {
       const cancelled = combined.aborted;
-      if (!cancelled && isRateLimitFailure(error)) {
+      if (!cancelled && error instanceof AntigravityAcpError && error.kind === "auth") {
+        const errMsg = error.message.slice(0, 500);
+        await this.mutateManifest(async () => {
+          const latest = await this.loadManifest();
+          const current = latest.profiles.find((p) => p.id === targetId);
+          if (current) {
+            current.authenticated = false;
+            current.status = "needs_login";
+            current.lastError = errMsg;
+            delete current.rateLimitedAt;
+            if (this.options.storageDirectory || latest.profiles.length > 1) {
+              await this.saveManifest(latest);
+            }
+          }
+        });
+        this.cachedStates.delete(targetId);
+        this.cachedQuickStates.delete(targetId);
+        this.bumpGeneration(targetId);
+      } else if (!cancelled && isRateLimitFailure(error)) {
         const errMsg =
           error instanceof Error ? error.message.slice(0, 500) : "当前账号额度已达上限（429）。";
         const limitedAt = this.now().toISOString();
@@ -1264,6 +1521,9 @@ export class AntigravityAcpService {
   }
 
   invalidateSession(session: string): void {
+    if (this.pendingLogin && this.pendingLogin.session === session && !this.pendingLogin.result) {
+      this.pendingLogin.controller.abort();
+    }
     const controllers = this.sessionControllers.get(session);
     if (!controllers) return;
     this.sessionControllers.delete(session);
@@ -1272,6 +1532,11 @@ export class AntigravityAcpService {
 
   async close(): Promise<void> {
     this.closed = true;
+    if (this.pendingLogin && !this.pendingLogin.result) {
+      this.pendingLogin.controller.abort();
+      await this.pendingLogin.done.catch(() => undefined);
+    }
+    this.pendingLogin = undefined;
     for (const set of this.sessionControllers.values()) {
       for (const c of set) c.abort();
     }

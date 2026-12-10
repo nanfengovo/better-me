@@ -141,7 +141,32 @@ export function createAntigravityHandler(deps: {
           profileId: parsed?.profileId,
           newProfile: parsed?.newProfile,
           label: parsed?.label,
+          session: lease.session,
         });
+        if (!(await lease.valid())) {
+          deps.sendJson(res, 403, { error: "interaction_lease_invalid" });
+          return true;
+        }
+        deps.sendJson(res, 200, result);
+        return true;
+      }
+
+      if (req.method === "GET" && route === "/login/status") {
+        const rawProfileId = url.searchParams.get("profileId") ?? undefined;
+        const profileId =
+          rawProfileId !== undefined ? AntigravityProfileIdSchema.parse(rawProfileId) : undefined;
+        const result = await deps.service.getLoginStatus(profileId);
+        if (!(await lease.valid())) {
+          deps.sendJson(res, 403, { error: "interaction_lease_invalid" });
+          return true;
+        }
+        deps.sendJson(res, 200, result);
+        return true;
+      }
+
+      if (req.method === "POST" && route === "/login/cancel") {
+        await deps.readBody(req, 1024, true);
+        const result = await deps.service.cancelLogin();
         if (!(await lease.valid())) {
           deps.sendJson(res, 403, { error: "interaction_lease_invalid" });
           return true;

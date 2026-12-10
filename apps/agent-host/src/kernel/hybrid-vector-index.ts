@@ -167,7 +167,7 @@ export class SqliteHybridVectorStore {
     }
     this.sqliteVecLoaded = vecLoaded;
 
-    this.db.exec(`
+    try { this.db.exec(`
       PRAGMA busy_timeout=3000;
       PRAGMA trusted_schema=OFF;
       ${target !== ":memory:" ? "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;" : ""}
@@ -191,7 +191,7 @@ export class SqliteHybridVectorStore {
         content,
         tokenize='unicode61'
       );
-    `);
+    `); } catch (error) { this.db.close(); throw error; }
   }
 
   private prep(sql: string): StatementSync {
@@ -259,7 +259,7 @@ export class SqliteHybridVectorStore {
           metaJson,
         );
         delFts.run(owner, doc.chunkId);
-        insFts.run(owner, doc.chunkId, doc.content);
+        insFts.run(owner, doc.chunkId, evidenceTerms(doc.content).join(" "));
       }
       this.db.exec("COMMIT");
       return docs.length;

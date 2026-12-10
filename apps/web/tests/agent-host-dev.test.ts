@@ -1,13 +1,17 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
 import test from "node:test";
 import {
   AGENT_HOST_DEV_ENDPOINT,
   AGENT_HOST_DEV_ORIGINS,
+  AGENT_HOST_DEV_START_PATH,
   AGENT_HOST_DEV_TOKEN,
   agentHostDevPlugin,
   agentHostLaunchArgs,
   createDevAgentHostBroker,
+  createDevAgentHostMiddleware,
   probeAgentHost,
 } from "../server/agent-host-dev.ts";
 
@@ -41,6 +45,39 @@ test("Agent Host probe sends the expected development bearer token and distingui
     return new Response(null, { status: 200, headers: origin.endsWith(":5193") ? {} : { "Access-Control-Allow-Origin": origin } });
   }), "origin-rejected", "a healthy Host without preview CORS must not look reusable");
   assert.equal(await probeAgentHost(AGENT_HOST_DEV_ENDPOINT, async () => { throw new Error("connection refused"); }), "down");
+});
+
+test("Agent Host watchdog revalidates every origin after a failed maintenance probe", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const calls: string[][] = [];
+  let rejected: string | undefined;
+  const broker = createDevAgentHostBroker({
+    probe: async (_endpoint, origins) => {
+      calls.push([...origins]);
+      return rejected && origins.includes(rejected) ? "origin-rejected" : "ready";
+    },
+    start: () => { throw new Error("unexpected launch"); },
+  });
+  const httpServer = new EventEmitter();
+  const plugin = agentHostDevPlugin({ healthIntervalMs: 10, createBroker: () => broker });
+  const log = t.mock.method(console, "error", () => {});
+  const cleanup = (plugin.configureServer as (server: unknown) => () => void)({ httpServer });
+  cleanup();
+  t.after(() => { httpServer.emit("close"); });
+  const flush = () => new Promise<void>(resolve => setImmediate(resolve));
+  await flush();
+  const [first, second] = AGENT_HOST_DEV_ORIGINS;
+  t.mock.timers.tick(10);
+  await flush();
+  rejected = second;
+  t.mock.timers.tick(10);
+  await flush();
+  assert.deepEqual(calls, [[...AGENT_HOST_DEV_ORIGINS], [first], [second], [...AGENT_HOST_DEV_ORIGINS]]);
+  assert.equal(log.mock.callCount(), 1);
+  rejected = undefined;
+  t.mock.timers.tick(10);
+  await flush();
+  assert.deepEqual(calls.at(-1), [...AGENT_HOST_DEV_ORIGINS]);
 });
 
 test("dev Agent Host broker reuses an existing instance, starts once, and only stops owned processes", async () => {
@@ -157,4 +194,95 @@ test("Agent Host watcher keeps checking and stops checks on Vite close", async (
   await new Promise((resolve) => setTimeout(resolve, 28));
   assert.equal(checks, atClose);
   assert.equal(stops, 1);
+});
+
+test("dev Agent Host broker.startNow recovers an unresponsive owned child in one call while refusing foreign listeners", async () => {
+  let status: "ready" | "down" = "down";
+  let starts = 0;
+  let stops = 0;
+  let exited = false;
+  const broker = createDevAgentHostBroker({
+    sleep: async () => {},
+    probe: async () => status,
+    start: () => {
+      starts += 1;
+      status = "ready";
+      exited = false;
+      return { exited: () => exited, exitError: () => "exit", stop: async () => { stops += 1; exited = true; status = "down"; } };
+    },
+  });
+  await broker.ensure();
+  assert.equal(starts, 1);
+  status = "down";
+  const restarted = await broker.startNow();
+  assert.equal(stops, 1);
+  assert.equal(starts, 2);
+  assert.deepEqual(restarted, { endpoint: AGENT_HOST_DEV_ENDPOINT });
+  await broker.close();
+  assert.equal(stops, 2);
+
+  let foreignStarts = 0;
+  const unauthorized = createDevAgentHostBroker({
+    probe: async () => "unauthorized",
+    start: () => { foreignStarts += 1; throw new Error("must not replace"); },
+  });
+  await assert.rejects(unauthorized.startNow(), /开发令牌不匹配/);
+  assert.equal(foreignStarts, 0);
+});
+
+test("dev Agent Host start middleware validates loopback/CSRF and surfaces startup errors", async () => {
+  let startCalls = 0;
+  const middleware = createDevAgentHostMiddleware({
+    ensure: async () => ({ endpoint: AGENT_HOST_DEV_ENDPOINT }),
+    startNow: async () => { startCalls += 1; return { endpoint: AGENT_HOST_DEV_ENDPOINT }; },
+  });
+  const invoke = (remoteAddress: string, method: string, host: string, origin?: string) =>
+    new Promise<{ status: number; body: string }>((resolve, reject) => {
+      const headers: Record<string, string> = { host };
+      if (origin !== undefined) headers.origin = origin;
+      const req = { method, url: AGENT_HOST_DEV_START_PATH, headers, socket: { remoteAddress }, destroyed: false } as IncomingMessage;
+      const res = {
+        destroyed: false, writableEnded: false, statusCode: 0,
+        writeHead(status: number) { this.statusCode = status; },
+        end(body?: string) { this.writableEnded = true; resolve({ status: this.statusCode, body: body ?? "" }); },
+      };
+      try { middleware(req, res as unknown as ServerResponse, () => reject(new Error("next"))); }
+      catch (error) { reject(error); }
+    });
+
+  assert.equal((await invoke("203.0.113.8", "POST", "127.0.0.1:5174", "http://127.0.0.1:5174")).status, 403);
+  assert.equal((await invoke("127.0.0.1", "POST", "127.0.0.1:5174", "https://evil.example")).status, 403);
+  assert.equal((await invoke("127.0.0.1", "GET", "127.0.0.1:5174")).status, 405);
+
+  const server = createServer((req, res) => middleware(req, res, () => { res.statusCode = 404; res.end(); }));
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  try {
+    const port = (server.address() as AddressInfo).port;
+    const ok = await fetch(`http://localhost:${port}${AGENT_HOST_DEV_START_PATH}`, {
+      method: "POST",
+      headers: { Origin: `http://localhost:${port}` },
+    });
+    assert.equal(ok.status, 200);
+    assert.equal(startCalls, 1);
+    assert.deepEqual(await ok.json(), { ok: true, endpoint: AGENT_HOST_DEV_ENDPOINT });
+  } finally {
+    await new Promise((resolve) => server.close(() => resolve(undefined)));
+  }
+
+  const failing = createDevAgentHostMiddleware({
+    ensure: async () => ({ endpoint: AGENT_HOST_DEV_ENDPOINT }),
+    startNow: async () => { throw new Error("端口 5179 被占用"); },
+  });
+  const failRes = await new Promise<{ status: number; body: string }>((resolve, reject) => {
+    const req = { method: "POST", url: AGENT_HOST_DEV_START_PATH, headers: { host: "127.0.0.1:5174" }, socket: { remoteAddress: "127.0.0.1" }, destroyed: false } as IncomingMessage;
+    const res = {
+      destroyed: false, writableEnded: false, statusCode: 0,
+      writeHead(status: number) { this.statusCode = status; },
+      end(body?: string) { this.writableEnded = true; resolve({ status: this.statusCode, body: body ?? "" }); },
+    };
+    try { failing(req, res as unknown as ServerResponse, () => reject(new Error("next"))); }
+    catch (error) { reject(error); }
+  });
+  assert.equal(failRes.status, 503);
+  assert.deepEqual(JSON.parse(failRes.body), { ok: false, error: "端口 5179 被占用" });
 });

@@ -1,3 +1,4 @@
+import { changePhonePreference, phonePreferenceChange, readPhonePreference } from "./phone-use/search-preference.js";
 /**
  * server.ts — Modular HTTP/WS Gateway for `@better-me/agent-host`.
  *
@@ -39,6 +40,7 @@ import { handleJobSearchHttp } from "./job-search/http.js";
 import type { CareerTaskReasoner } from "./kernel/model-protocol.js";
 import type { ProjectContextBudget } from "./kernel/project-context-compiler.js";
 import type { NativeProcessRunner } from "./native-tools/process.js";
+import { PhoneCollectionMemory } from "./phone-use/collection-memory.js";
 import { createPhoneUseService, type PhoneUseService } from "./phone-use/index.js";
 import { SqlitePricingStore } from "./pricing/sqlite-store.js";
 import { PricingSyncService } from "./pricing/sync-service.js";
@@ -150,7 +152,10 @@ export function createAgentServer(opts: ServerOptions): http.Server {
 
   const sandboxBuildService = new SandboxBuildService();
   const activeDeviceMirror = opts.deviceMirrorService ?? defaultDeviceMirrorService;
-  const activePhoneUse = opts.phoneUseService ?? createPhoneUseService({ deviceMirrorService: activeDeviceMirror });
+  const phoneMemory = new PhoneCollectionMemory(path.join(identityRoot, "owners"));
+  const activePhoneUse = opts.phoneUseService ?? createPhoneUseService({
+    deviceMirrorService: activeDeviceMirror, memory: phoneMemory,
+  });
   const activeCuaDriver = opts.cuaDriverService ?? createCuaDriverService();
   const hardwareLeases = opts.hardwareLeaseManager ?? new HostHardwareLeaseManager();
   const mirrorTicketStore = new StreamTicketStore({ ttlMs: 30_000 });
@@ -315,6 +320,14 @@ export function createAgentServer(opts: ServerOptions): http.Server {
           return;
         }
 
+        if (pathname === "/api/v1/agent/phone-use/search-preference" && (req.method === "GET" || req.method === "POST")) {
+          res.setHeader("Cache-Control", "no-store");
+          if (req.method === "GET") return jsonResponse(res, 200, readPhonePreference(phoneMemory.database(principal.id, false)));
+          const change = phonePreferenceChange.parse(await readBody(req, 4096));
+          if (!await isCurrentOwner()) return jsonResponse(res, 409, { error: "identity_changed" });
+          return jsonResponse(res, 200, changePhonePreference(phoneMemory.database(principal.id, true)!, change));
+        }
+
         if (
           await handleDeviceAndAutomationRoutes(req, res, pathname, url, {
             ownerId: principal.id,
@@ -403,13 +416,27 @@ export function createAgentServer(opts: ServerOptions): http.Server {
     },
   });
 
+  let warmupTimer: ReturnType<typeof setTimeout> | undefined;
+  if (opts.trustedSingleUserRuntimeExecution !== undefined) {
+    warmupTimer = setTimeout(() => {
+      warmupTimer = undefined;
+      void ensureRuntimeScan().catch(() => {});
+    }, 350);
+    warmupTimer.unref();
+  }
+
   let draining: Promise<void> | undefined;
   const drain = () =>
     (draining ??= (async () => {
+      if (warmupTimer !== undefined) {
+        clearTimeout(warmupTimer);
+        warmupTimer = undefined;
+      }
       telemetry.close();
       hardwareLeases.clear();
       mirrorWsRef.current?.closeAll();
       await activePhoneUse.close().catch(() => {});
+      phoneMemory.close();
       await activeCuaDriver.close().catch(() => {});
       codingLeases.close();
       for (const streams of ownerStreams.values()) {

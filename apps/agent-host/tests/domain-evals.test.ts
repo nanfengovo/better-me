@@ -59,9 +59,9 @@ test("project decision cases send production investigation instructions and moun
   const project = singleTurnCases.find(item => item.id === "pu-02");
   assert.ok(project?.payload.kind === "project_understanding");
   const prompt = buildEvalPrompt(project);
-  assert.match(prompt.systemPrompt, /Only currently or previously mounted citableEvidenceIds/);
+  assert.match(prompt.combinedPrompt, /Only currently or previously mounted citableEvidenceIds/);
   assert.match(prompt.combinedPrompt, /Choose the next evidence gap yourself/);
-  const source = JSON.parse(prompt.userPrompt.split("\n\n")[0]!);
+  const source = JSON.parse(prompt.userPrompt.split("\n\n").find(part => part.startsWith('{"project":'))!);
   assert.deepEqual(source.grants, [{ id: "grant-agv-repo", label: "agv-dispatch-lite (.NET 8)" }]);
   assert.deepEqual(source.context.messages.map((item: { text: string }) => item.text), [
     project.payload.sourceText,

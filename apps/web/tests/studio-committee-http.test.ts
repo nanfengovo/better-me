@@ -14,13 +14,14 @@ import { MemorySaver } from "../../agent-host/tests/fixtures/checkpointer";
 import { registerTestIdentity } from "../../agent-host/tests/fixtures/identity";
 import { activatePrincipal } from "../src/lib/identity";
 import { createCareerStudioClient } from "../src/services/career-studio-client";
+import { checkCommitteeWordingSources } from "../src/lib/studio-committee-adoption";
 
 const dom = new Window({ url: "http://synthetic-committee.invalid" });
 for (const [key, value] of Object.entries({ window: dom, document: dom.document, navigator: dom.navigator, localStorage: dom.localStorage })) Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
 const scope = "synthetic-committee-client", selected = { model: "synthetic-committee-client-model", modelDigest: "a".repeat(64) }, runtime = studioAnalysisRuntime(selected.model);
 // Synthetic committee scenarios verify HTTP ownership and model/tool ceilings.
 const fixtureActiveBudgetMs = 180_000;
-const claim = "本人实现本地租约检查；生产部署未知。", statement = "  完整自述😀\r\n" + claim.repeat(40) + "\r\nTAIL  ";
+const claim = "本人实现本地租约检查；生产部署未知。", approvedWording = "实现本地租约检查，生产部署未知。", statement = "  完整自述😀\r\n" + claim.repeat(40) + "\r\nTAIL  ";
 const scripted: CareerTaskReasoner = async (prompt, _signal, phase, _images, _source, schema) => {
   if (phase === "free_chat") return JSON.stringify({ kind: "reply", content: "已有根，不共享聊天资料。" });
   assert.equal(phase, "studio_committee"); assert.ok(schema); assert.ok(!prompt.includes("PRIVATE-PRIOR-CHAT"));
@@ -29,7 +30,7 @@ const scripted: CareerTaskReasoner = async (prompt, _signal, phase, _images, _so
   if (properties.kind!.const === "request_evidence") return JSON.stringify({ kind: "request_evidence", requests: properties.requests!.prefixItems!.map(item => Object.fromEntries(Object.entries(item.properties).map(([key, value]) => [key, value.const]))) });
   const snapshot = JSON.parse(prompt.match(/^SELECTED_SNAPSHOT=(.*)$/m)![1]!), citations = JSON.parse(prompt.match(/^HOST_CITATION_CATALOG=(.*)$/m)![1]!);
   return JSON.stringify({ kind: "assessment", role: prompt.match(/Role=(\w+);/)![1], summary: "合成判断，不认证真实经历。", claims: snapshot.claims.map((item: { id: string }) => ({ claimId: item.id, support: "supported", citations,
-    counterCitations: [], risks: [], missing: [], questions: ["哪些行为已经实际验证？"], defense: [] })) });
+    counterCitations: [], risks: [], missing: [], questions: ["哪些行为已经实际验证？"], defense: [], rewrite: approvedWording })) });
 };
 async function fixture(t: TestContext, override?: CareerTaskReasoner, maxModelCalls = 30) {
   const directory = await realpath(await mkdtemp(path.join(os.tmpdir(), "betterme-committee-client-"))), source = path.join(directory, "synthetic-source");
@@ -45,10 +46,10 @@ async function fixture(t: TestContext, override?: CareerTaskReasoner, maxModelCa
   const wire: Array<{ path: string; method: string; body?: unknown }> = [], original = globalThis.fetch;
   const fixtureSignal = AbortSignal.any([t.signal, AbortSignal.timeout(fixtureActiveBudgetMs + 60_000)]);
   const fetcher: typeof fetch = async (url, init) => {
-    const pathname = new URL(String(url)).pathname, method = init?.method ?? "GET"; wire.push({ path: pathname, method, ...(init?.body ? { body: JSON.parse(String(init.body)) } : {}) });
+    const { pathname, search } = new URL(String(url)), method = init?.method ?? "GET"; wire.push({ path: pathname, method, ...(init?.body ? { body: JSON.parse(String(init.body)) } : {}) });
     const headers = new Headers(init?.headers); for (const [key, value] of Object.entries(identity.headers)) headers.set(key, value); headers.set("Authorization", "Bearer synthetic-committee-client-token");
     const signal = init?.signal ? AbortSignal.any([fixtureSignal, init.signal]) : fixtureSignal;
-    const response = await original(base + pathname, { ...init, headers, signal });
+    const response = await original(base + pathname + search, { ...init, headers, signal });
     if (lost && pathname === "/api/v1/agent/tasks" && method === "POST") { lost = false; throw Error("synthetic committed create response lost"); } return response;
   };
   const post = async (route: string, body: unknown) => { const response = await fetcher(base + "/api/v1/agent" + route, { method: "POST", body: JSON.stringify(body), headers: { "Content-Type": "application/json" } }); const data = await response.json(); assert.ok(response.ok, `${response.status}:${JSON.stringify(data)}`); return data; };
@@ -68,7 +69,7 @@ async function fixture(t: TestContext, override?: CareerTaskReasoner, maxModelCa
       await delay(25, undefined, { signal: fixtureSignal });
     }
   };
-  return { studio, context, parent, body, tasks, post, read, settled, wire, directory, sourceFile, originalText: text, counts: () => ({ calls, adapters, legacy }), loseCreate: () => { lost = true; }, changeDigest: () => { digest = "d".repeat(64); } };
+  return { studio, context, parent, body, tasks, post, read, settled, wire, fetcher, directory, sourceFile, originalText: text, counts: () => ({ calls, adapters, legacy }), loseCreate: () => { lost = true; }, changeDigest: () => { digest = "d".repeat(64); } };
 }
 
 test("production committee client -> authenticated task -> same owner/root; publication and whiteboard reuse metered fresh kernel evidence", async t => {
@@ -88,7 +89,21 @@ test("production committee client -> authenticated task -> same owner/root; publ
   const posts = f.wire.filter(row => row.method === "POST" && row.path.includes("/tasks")).length;
   await f.studio.request("/committee/start", f.body); assert.equal(f.wire.filter(row => row.method === "POST" && row.path.includes("/tasks")).length, posts);
   assert.ok(!f.wire.some(row => row.path.endsWith("/career-studio/committee/start"))); assert.equal(f.counts().calls, 15);
+  const wording = {
+    context: f.context, operationId: task.id, snapshotFingerprint: task.result!.snapshotFingerprint,
+    claimId: review.claimId, claimHash: review.claimHash, targetRef: { kind: "profile_headline", locale: "zh" } as const,
+    originalText: claim, proposedText: approvedWording,
+  };
+  assert.equal(review.rewriteProposal?.proposedText, approvedWording);
+  const beforeWordingCheck = (await f.tasks()).find(row => row.id === task.id)!.usage.toolCalls;
+  await assert.rejects(checkCommitteeWordingSources({ ...wording, proposedText: "无该精确提案的合成措辞" }, undefined, f.fetcher),
+    error => error instanceof Error && "code" in error && error.code === "committee_wording_changed");
+  assert.equal((await f.tasks()).find(row => row.id === task.id)!.usage.toolCalls, beforeWordingCheck);
+  await checkCommitteeWordingSources(wording, undefined, f.fetcher);
+  assert.equal((await f.tasks()).find(row => row.id === task.id)!.usage.toolCalls, beforeWordingCheck + 1);
   await writeFile(f.sourceFile, "changed\n// changed\n");
+  await assert.rejects(checkCommitteeWordingSources(wording, undefined, f.fetcher),
+    error => error instanceof Error && "code" in error && error.code === "studio_source_changed");
   await assert.rejects(f.read(task.id), error => error instanceof Error && "code" in error && error.code === "studio_source_changed");
   await assert.rejects(f.studio.request("/architecture/evidence", { contextId: f.context.id, operationId: task.id, consent: true }), /studio_source_changed/); assert.equal(f.counts().calls, 15);
   await writeFile(f.sourceFile, f.originalText);
@@ -99,37 +114,112 @@ test("production committee client -> authenticated task -> same owner/root; publ
 });
 
 test("unknown create reconciles once; paused task never resumes from start/read and explicit resume retains original ID/budget", async t => {
-  let sent = 0; const f = await fixture(t, async (...args) => { if (args[2] === "studio_committee" && ++sent === 4) return { text: "  完整部分回复😀\r\nTAIL  ", finishReason: "length" }; return scripted(...args); });
+  let sent = 0; const f = await fixture(t, async (...args) => { if (args[2] === "studio_committee" && ++sent === 4) return { text: "  完整部分回复😀\r\nTAIL  ", finishReason: "length" }; return scripted(...args); }, 15);
   f.loseCreate(); await assert.rejects(f.studio.request("/committee/start", f.body), /未收到任务服务回执/);
   let task = (await f.tasks()).find(row => row.kind === "studio_committee") as StudioCommitteeTask; assert.equal(task.status, "ready"); assert.equal(f.counts().calls, 1);
-  await f.studio.request("/committee/start", f.body); const paused = await f.settled(task.id); assert.equal(paused.taskStatus, "paused");
+  const recoveryAt = f.wire.length;
+  const recovered = await f.studio.request("/committee/recover", { contextId: f.context.id, idempotencyKey: f.body.idempotencyKey }) as { operation: StudioOperation };
+  assert.equal(recovered.operation.id, task.id); assert.equal(recovered.operation.taskStatus, "ready");
+  assert.ok(f.wire.slice(recoveryAt).every(row => row.method === "GET")); assert.equal(f.counts().calls, 1);
+  const original = await f.studio.request("/committee/frozen-scope", { contextId: f.context.id, operationId: task.id }) as { revision: number; request: typeof f.body };
+  assert.deepEqual(original.request, f.body);
+  await f.studio.request("/committee/resume", { contextId: f.context.id, operationId: task.id, runtime: selected, expectedRevision: original.revision, consent: true });
+  const paused = await f.settled(task.id); assert.equal(paused.taskStatus, "paused");
   const posts = f.wire.filter(row => row.method === "POST" && row.path.includes("/tasks")).length;
   await f.studio.request("/committee/start", f.body); await f.read(task.id); assert.equal(f.counts().calls, 5); assert.equal(f.wire.filter(row => row.method === "POST" && row.path.includes("/tasks")).length, posts);
   await assert.rejects(f.studio.request("/committee/resume", { contextId: f.context.id, operationId: task.id, runtime: selected, consent: false }), /explicit_committee_resume_consent_required/);
-  await f.studio.request("/committee/resume", { contextId: f.context.id, operationId: task.id, runtime: selected, consent: true });
+  await assert.rejects(f.studio.request("/committee/resume", { contextId: f.context.id, operationId: task.id, runtime: selected, expectedRevision: original.revision, consent: true }), /任务已变更/);
+  assert.equal(f.counts().calls, 5);
+  const frozen = await f.studio.request("/committee/frozen-scope", { contextId: f.context.id, operationId: task.id }) as { revision: number };
+  const beforeResume = (await f.tasks()).find(row => row.id === task.id)!;
+  await f.studio.request("/committee/resume", { contextId: f.context.id, operationId: task.id, runtime: selected, expectedRevision: frozen.revision, consent: true });
+  const blocked = await f.settled(task.id);
+  assert.equal(blocked.taskStatus, "budget_exhausted");
+  assert.equal(blocked.errorCode, "model_call_budget");
+  assert.equal(blocked.budgetRequirement?.required.modelCalls, 11);
+  assert.equal(blocked.budgetRequirement?.remaining.modelCalls, 10);
+  assert.equal(f.counts().calls, 5);
+  assert.equal((await f.tasks()).find(row => row.id === task.id)?.usage.toolCalls, beforeResume.usage.toolCalls);
+
+  const root = (await f.tasks()).find(row => row.id === f.parent.id)!;
+  await f.post(`/tasks/${root.id}/budget`, { expectedRevision: root.revision, consent: true, budget: { ...root.rootLedger!.budget, maxModelCalls: 16 } });
+  const revised = await f.studio.request("/committee/frozen-scope", { contextId: f.context.id, operationId: task.id }) as { revision: number };
+  await f.studio.request("/committee/resume", { contextId: f.context.id, operationId: task.id, runtime: selected, expectedRevision: revised.revision, consent: true });
   const result = await f.settled(task.id); assert.equal(result.status, "completed", result.errorCode); task = (await f.tasks()).find(row => row.id === task.id) as StudioCommitteeTask;
   assert.equal(task.usage.modelCalls, 15); assert.equal(task.rootLedger?.usage.modelCalls, 16); assert.equal(task.rootTaskId, f.parent.id);
   assert.equal(f.wire.filter(row => row.method === "POST" && row.path === "/api/v1/agent/tasks").length, 2); assert.equal(f.counts().adapters, 1); assert.equal(f.counts().legacy, 0);
 });
 
-test("root exhaustion remains visible and current adoption cannot bypass its tool ceiling or metadata authority", async t => {
-  const maxModelCalls = 4;
+test("the default root ceiling reports all required committee calls before spending, and blocked reports cannot be adopted", async t => {
+  const maxModelCalls = 12;
   const f = await fixture(t, undefined, maxModelCalls);
   const start = StudioOperationSchema.parse(await f.studio.request("/committee/start", f.body));
   const result = await f.settled(start.id);
   assert.equal(result.taskStatus, "budget_exhausted");
   assert.equal(result.errorCode, "model_call_budget");
-  // Prior chat costs one call. Each committee role reserves its evidence request
-  // and assessment together, so the remaining single call cannot start a role.
-  const admittedModelCalls = 3;
+  assert.deepEqual(result.budgetRequirement?.required, { modelCalls: 14, toolCalls: 47 });
+  assert.equal(result.budgetRequirement?.remaining.modelCalls, 11);
+  const admittedModelCalls = 1; // Only the prior chat was charged.
   const task = (await f.tasks()).find(row => row.id === start.id);
+  assert.equal(task?.usage.modelCalls, 0);
+  assert.equal(task?.usage.toolCalls, 0);
   assert.equal(task?.rootLedger?.budget.maxModelCalls, maxModelCalls);
   assert.equal(task?.rootLedger?.usage.modelCalls, admittedModelCalls);
   assert.equal(f.counts().calls, admittedModelCalls);
   await f.studio.request("/committee/start", f.body); assert.equal(f.counts().calls, admittedModelCalls);
   const before = f.wire.length; await assert.rejects(f.studio.request("/committee/start", { ...f.body, statements: [] }), /另一份完整资料/); assert.ok(f.wire.slice(before).every(row => row.method === "GET"));
   await assert.rejects(f.studio.request("/architecture/evidence", { contextId: f.context.id, operationId: start.id, consent: true }), /studio_committee_completed_required/);
-  f.changeDigest(); await assert.rejects(f.studio.request("/committee/resume", { contextId: f.context.id, operationId: start.id, runtime: selected, consent: true })); assert.equal(f.counts().calls, admittedModelCalls);
+  const { revision } = await f.studio.request("/committee/frozen-scope", { contextId: f.context.id, operationId: start.id }) as { revision: number };
+  f.changeDigest();
+  await assert.rejects(f.studio.request("/committee/resume", { contextId: f.context.id, operationId: start.id, runtime: selected, expectedRevision: revision, consent: true }), { code: "local_runtime_changed" });
+  assert.equal(f.counts().calls, admittedModelCalls);
+});
+
+test("committee reserves frozen evidence setup, rereads, mandatory pages, and first report readback before spending", async t => {
+  const f = await fixture(t);
+  const rootBudget = { ...f.parent.rootLedger!.budget, maxToolCalls: 46 };
+  await f.post(`/tasks/${f.parent.id}/budget`, { expectedRevision: f.parent.revision, consent: true, budget: rootBudget });
+  const start = StudioOperationSchema.parse(await f.studio.request("/committee/start", f.body));
+  const blocked = await f.settled(start.id);
+  assert.equal(blocked.taskStatus, "budget_exhausted");
+  assert.equal(blocked.errorCode, "tool_call_budget");
+  assert.deepEqual(blocked.budgetRequirement?.required, { modelCalls: 14, toolCalls: 47 });
+  assert.equal(blocked.budgetRequirement?.remaining.toolCalls, 46);
+  const task = (await f.tasks()).find(row => row.id === start.id)!;
+  assert.equal(task.usage.modelCalls, 0);
+  assert.equal(task.usage.toolCalls, 0);
+
+  const root = (await f.tasks()).find(row => row.id === f.parent.id)!;
+  await f.post(`/tasks/${root.id}/budget`, { expectedRevision: root.revision, consent: true, budget: { ...rootBudget, maxModelCalls: 15, maxToolCalls: 47 } });
+  const { revision } = await f.studio.request("/committee/frozen-scope", { contextId: f.context.id, operationId: start.id }) as { revision: number };
+  await f.studio.request("/committee/resume", { contextId: f.context.id, operationId: start.id, runtime: selected, expectedRevision: revision, consent: true });
+  const result = await f.settled(start.id);
+  assert.equal(result.taskStatus, "completed", result.errorCode);
+  assert.equal(result.budgetRequirement, undefined);
+  const complete = (await f.tasks()).find(row => row.id === start.id)!;
+  assert.equal(complete.usage.modelCalls, 14);
+  assert.equal(complete.usage.toolCalls, 47);
+  assert.equal(complete.rootLedger?.usage.modelCalls, 15);
+  assert.equal(complete.rootLedger?.usage.toolCalls, 47);
+});
+
+test("the account daily cap can block a committee even when the Workspace budget fits", async t => {
+  const f = await fixture(t);
+  const response = await f.fetcher("http://synthetic-committee.invalid/api/v1/agent/usage/budget", {
+    method: "PUT", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ expectedRevision: 0, maxCallsPerDay: 13, maxToolCallsPerDay: null, consent: true }),
+  });
+  assert.ok(response.ok, await response.text());
+  const start = StudioOperationSchema.parse(await f.studio.request("/committee/start", f.body));
+  const blocked = await f.settled(start.id);
+  assert.equal(blocked.taskStatus, "budget_exhausted");
+  assert.equal(blocked.errorCode, "account_model_budget_exhausted");
+  assert.equal(blocked.budgetRequirement?.required.modelCalls, 14);
+  assert.ok(blocked.budgetRequirement!.remaining.modelCalls <= 13);
+  const task = (await f.tasks()).find(row => row.id === start.id)!;
+  assert.equal(task.usage.modelCalls, 0);
+  assert.equal(task.usage.toolCalls, 0);
+  assert.equal(f.counts().calls, 1);
 });
 
 for (const oversized of [false,true]) test(`actual owner runtime preserves a full late committee ${oversized?"artifact":"reply"} after the production client explicitly pauses`, async t => {

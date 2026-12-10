@@ -92,6 +92,19 @@ export class StudioArtifactStore {
       return this.decodeRow<T>(kind, id, row);
     });
   }
+  activeMemoryReferences(kind: string, scope: { workspaceKey: string; resumeId: string; sourceFingerprint: string }) {
+    if (this.closed) throw new StudioError("studio_store_closed", 503);
+    keySchema.parse(kind);
+    const rows = this.prep(`SELECT id,revision,hash,payload,updated_at FROM artifacts
+      WHERE kind=? AND json_extract(payload,'$.revoked')=0
+        AND json_extract(payload,'$.scope.workspaceKey')=? AND json_extract(payload,'$.scope.resumeId')=?
+        AND json_extract(payload,'$.scope.sourceFingerprint')=? ORDER BY updated_at DESC,id`)
+      .all(kind, scope.workspaceKey, scope.resumeId, scope.sourceFingerprint);
+    return rows.map(row => {
+      const { id, revision } = this.decodeRow(kind, keySchema.parse(row["id"]), row);
+      return { id, revision };
+    });
+  }
   interviewSources(scope: InterviewSourceScope, limit: number, offset: number) {
     if (this.closed) throw new StudioError("studio_store_closed", 503);
     return this.prep(`WITH allowed AS MATERIALIZED (

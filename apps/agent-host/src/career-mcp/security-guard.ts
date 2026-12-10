@@ -271,46 +271,36 @@ const PRIVATE_FACTBASE_KEYS = new Set([
   "links",
 ]);
 
-function inspectPayloadForTaintAndPrivateFields(
-  value: unknown,
-  foundLabels: Set<CaMeLTaintLabel>,
-  depth = 0,
-): boolean {
-  if (depth > 12 || value === null || value === undefined) return false;
-  if (typeof value !== "object") return false;
-  if (Array.isArray(value)) {
-    let hasPrivate = false;
-    for (const item of value) {
-      if (inspectPayloadForTaintAndPrivateFields(item, foundLabels, depth + 1)) hasPrivate = true;
+/** Carry conservative, Host-derived provenance across transformations. */
+export function payloadTaintLabels(value: unknown): CaMeLTaintLabel[] {
+  const labels = new Set<CaMeLTaintLabel>();
+  const visited = new WeakSet<object>();
+  const pending: unknown[] = [value];
+  let inspected = 0;
+  while (pending.length) {
+    if (++inspected > 100_000) throw new McpSecurityError("camel_taint_egress_blocked", "Payload exceeds the provenance inspection limit.");
+    const item = pending.pop();
+    if (!item || typeof item !== "object" || visited.has(item)) continue;
+    visited.add(item);
+    if (Array.isArray(item)) {
+      for (const value of item) pending.push(value);
+      continue;
     }
-    return hasPrivate;
-  }
-
-  const record = value as Record<string, unknown>;
-  if (Array.isArray(record.taint)) {
-    for (const tag of record.taint) {
-      if (
-        tag === "external_untrusted" ||
-        tag === "private_factbase_contact" ||
-        tag === "private_factbase_nda"
-      ) {
-        foundLabels.add(tag);
+    const record = item as Record<string, unknown>;
+    if (Array.isArray(record.taint)) {
+      for (const tag of record.taint) {
+        if (tag === "external_untrusted" || tag === "private_factbase_contact" || tag === "private_factbase_nda") labels.add(tag);
       }
     }
-  }
-
-  let hasPrivateField = false;
-  for (const [key, child] of Object.entries(record)) {
-    const normKey = key.toLowerCase().replace(/[_-]/g, "");
-    if (PRIVATE_FACTBASE_KEYS.has(normKey) && child !== undefined && child !== null && child !== "") {
-      hasPrivateField = true;
-      foundLabels.add(normKey.includes("nda") || normKey.includes("confidential") ? "private_factbase_nda" : "private_factbase_contact");
-    }
-    if (inspectPayloadForTaintAndPrivateFields(child, foundLabels, depth + 1)) {
-      hasPrivateField = true;
+    for (const [key, child] of Object.entries(record)) {
+      const normKey = key.toLowerCase().replace(/[_-]/g, "");
+      if (PRIVATE_FACTBASE_KEYS.has(normKey) && child !== undefined && child !== null && child !== "") {
+        labels.add(normKey.includes("nda") || normKey.includes("confidential") ? "private_factbase_nda" : "private_factbase_contact");
+      }
+      pending.push(child);
     }
   }
-  return hasPrivateField;
+  return [...labels].sort();
 }
 
 /**
@@ -323,12 +313,10 @@ export function assertUntaintedEgress(
   taintLedger: CaMeLTaintLedger,
   options: { humanApprovalReceipt?: string } = {},
 ): void {
-  const combinedLabels = new Set<CaMeLTaintLabel>(taintLedger.labelsList());
-  const payloadHasPrivateField = inspectPayloadForTaintAndPrivateFields(payload, combinedLabels);
+  const combinedLabels = new Set<CaMeLTaintLabel>([...taintLedger.labelsList(), ...payloadTaintLabels(payload)]);
 
   const hasUntrustedTrigger = combinedLabels.has("external_untrusted");
   const hasPrivateFactBase =
-    payloadHasPrivateField ||
     combinedLabels.has("private_factbase_contact") ||
     combinedLabels.has("private_factbase_nda");
 

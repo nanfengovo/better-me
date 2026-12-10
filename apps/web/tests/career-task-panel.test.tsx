@@ -44,11 +44,21 @@ after(() => { win.happyDOM.abort(); for(const [key,desc] of original){if(desc) O
 function button(pattern:RegExp) { const item = [...win.document.querySelectorAll("button")].find(node => pattern.test(node.textContent??"")); assert.ok(item,`missing button ${pattern}`); return item; }
 async function click(pattern:RegExp) { await settle(()=>button(pattern).click()); }
 async function check(pattern:RegExp) { const label = [...win.document.querySelectorAll("label")].find(node=>pattern.test(node.textContent??"") && node.querySelector('input[type=checkbox]')); assert.ok(label,`missing choice ${pattern}`); await settle(()=>label.querySelector("input")!.click()); }
+async function chooseMode(pattern: RegExp) {
+  const label = [...win.document.querySelectorAll(".ct-mode-options label")].find(node => pattern.test(node.textContent ?? ""));
+  assert.ok(label, `missing mode ${pattern}`);
+  await settle(() => label.querySelector("input")!.click());
+}
 async function fill(label:RegExp,value:string){
   const wrapper=[...win.document.querySelectorAll("label")].find(e=>label.test(e.textContent??"")&&e.querySelector("textarea,input"));
   const el=wrapper?.querySelector("textarea,input");assert.ok(el,`missing field ${label}`);
   await settle(()=>{const proto=el.tagName==="TEXTAREA"?win.HTMLTextAreaElement.prototype:win.HTMLInputElement.prototype;
     Object.getOwnPropertyDescriptor(proto,"value")!.set!.call(el,value);el.dispatchEvent(new win.Event("input",{bubbles:true}));});
+}
+
+function resumeFixtureInput({ investigation, ...input }: CareerTaskInput) {
+  assert.equal(investigation, undefined);
+  return input;
 }
 
 test("English locale covers the career task setup and service states", async () => {
@@ -64,7 +74,7 @@ test("opening a task never starts a model: only the individually selected fields
   let input: CareerTaskInput | undefined, ran = 0; let task: CareerTask;
   const client: Partial<CareerTaskClient> = { list:async()=>[],create:async body=>{
     input=body as CareerTaskInput;
-    task={...input,revision:1,status:"ready",id:"fixture-task",ownerId:owner,createdAt:"2026-01-01T00:00:00Z",updatedAt:"2026-01-01T00:00:00Z",
+    task={...resumeFixtureInput(input),revision:1,status:"ready",id:"fixture-task",ownerId:owner,createdAt:"2026-01-01T00:00:00Z",updatedAt:"2026-01-01T00:00:00Z",
       directories:[],usage:{modelCalls:0,toolCalls:0,activeMs:0},events:[],evidence:[],facts:[]};return task;
   },run:async()=>{ran++;return {...task,status:"paused",revision:2};} };
   await mount(client); assert.equal(input,undefined); assert.equal(ran,0); assert.equal(button(/授权并启动/).disabled,true);
@@ -80,7 +90,7 @@ test("text workflow reviews the full inventory and sends only confirmed field-sp
   let input:CareerTaskInput|undefined,server:CareerTask,submitted:unknown;
   const client:Partial<CareerTaskClient>={list:async()=>[],create:async body=>{
     input=body as CareerTaskInput;
-    server={...input,id:"ct_grounded_review",ownerId:owner,revision:1,status:"ready",createdAt:"now",updatedAt:"now",directories:[],
+    server={...resumeFixtureInput(input),id:"ct_grounded_review",ownerId:owner,revision:1,status:"ready",createdAt:"now",updatedAt:"now",directories:[],
       usage:{modelCalls:0,toolCalls:0,activeMs:0},events:[],evidence:[],facts:[]};return server;
   },run:async(_id,action,body)=>{
     if(action==="start"){
@@ -112,7 +122,7 @@ test("text workflow reviews the full inventory and sends only confirmed field-sp
 
 test("writing handoff prepares exactly one anchored field and attributed statement, never carrying old grants",async()=>{
   let input:CareerTaskInput|undefined,runs=0;let server:CareerTask;
-  const client:Partial<CareerTaskClient>={list:async()=>[],create:async body=>{input=body as CareerTaskInput;server={...input,id:"ct_writing",ownerId:owner,revision:1,status:"ready",createdAt:"now",updatedAt:"now",directories:[],usage:{modelCalls:0,toolCalls:0,activeMs:0},events:[],evidence:[],facts:[]};return server;},run:async()=>{runs++;return {...server,status:"paused",revision:2};}};
+  const client:Partial<CareerTaskClient>={list:async()=>[],create:async body=>{input=body as CareerTaskInput;server={...resumeFixtureInput(input),id:"ct_writing",ownerId:owner,revision:1,status:"ready",createdAt:"now",updatedAt:"now",directories:[],usage:{modelCalls:0,toolCalls:0,activeMs:0},events:[],evidence:[],facts:[]};return server;},run:async()=>{runs++;return {...server,status:"paused",revision:2};}};
   await mount(client,{initialFocus:{id:"synthetic-focus",sourceResumeId:props.sourceResumeId!,sourceFingerprint:props.sourceFingerprint!,targetRef:context.profile.headline!.targetRef,originalText:"合成标题",label:"合成标题",userStatement:"我只负责接口测试，未负责上线。"}});
   assert.equal(input,undefined);assert.equal(runs,0);assert.equal(button(/授权并启动/).disabled,true);
   assert.equal([...win.document.querySelectorAll('input[type=checkbox]')].filter(i=>(i as unknown as {checked:boolean}).checked).length,1,"only the requested field is selected, not the authorization");
@@ -131,10 +141,51 @@ test("stale writing anchors do not select a replacement field or authorize a req
 test("opting into task-local tool building invalidates prior consent without dispatching anything",async()=>{
   let runs=0;
   await mount({list:async()=>[],run:async()=>{runs++;throw Error("must not run");}});
+  await chooseMode(/Agent 取证/);
   await check(/合成标题/);await check(/允许本任务将以上资料/);assert.equal(button(/授权并启动/).disabled,false);
   await check(/允许在本任务内构建纯 JSON 工具/);
   assert.equal(button(/授权并启动/).disabled,true,"tool policy is part of the immutable consent snapshot");assert.equal(runs,0);
 });
+
+for (const startAgent of [false, true]) {
+  test(`explicit mode switch grants only the selected path (startAgent=${startAgent})`, async () => {
+    let input: CareerTaskInput | undefined;
+    let hosted: CareerTask;
+    let runs = 0;
+    await mount({
+      list: async () => [],
+      create: async body => {
+        input = body as CareerTaskInput;
+        hosted = reviewFixture({ ...resumeFixtureInput(input), status: "ready", revision: 1, directories: [], draft: undefined });
+        return hosted;
+      },
+      run: async () => {
+        runs++;
+        return { ...hosted, status: "paused", revision: 2 };
+      },
+    });
+    await check(/合成标题/);
+    await check(/允许本任务/);
+    await chooseMode(/Agent 取证/);
+    assert.equal(button(/授权并启动/).disabled, true);
+    await fill(/授权的项目目录/, "/synthetic-project");
+    await check(/允许在本任务内构建纯 JSON 工具/);
+    await check(/允许本任务/);
+    if (!startAgent) {
+      await chooseMode(/定制工作流/);
+      assert.equal(button(/授权并启动/).disabled, true);
+      assert.doesNotMatch(win.document.body.textContent!, /授权的项目目录|允许在本任务内构建纯 JSON 工具/);
+      await check(/允许本任务/);
+    }
+    assert.equal(runs, 0);
+    await click(/授权并启动/);
+    assert.equal(runs, 1);
+    assert.equal(input?.workflow, startAgent ? undefined : "text_v1");
+    assert.deepEqual(input?.directories.map(item => item.path), startAgent ? ["/synthetic-project"] : []);
+    assert.deepEqual(input?.toolPolicy, { allowBuild: startAgent, installedVersionIds: [] });
+    assert.match(win.document.querySelector(".ct-status")!.textContent!, startAgent ? /Agent 取证/ : /定制工作流/);
+  });
+}
 
 function reviewFixture(overrides:Partial<CareerTask>={}):CareerTask{
   const at="2026-01-01T00:01:02Z";
@@ -151,6 +202,53 @@ function reviewFixture(overrides:Partial<CareerTask>={}):CareerTask{
     ...overrides};
 }
 async function openHistory(client:Partial<CareerTaskClient>,changes:Partial<CareerTaskPanelProps>={}){await mount(client,changes);await click(/演示岗位 ·/);}
+test("opening a saved workflow uses its persisted mode, regardless of the new-task mode", async () => {
+  const workflow = reviewFixture({ workflow: "text_v1" });
+  await mount({ list: async () => [workflow] });
+  await chooseMode(/Agent 取证/);
+  await click(/演示岗位 ·/);
+  assert.match(win.document.querySelector(".ct-status")!.textContent!, /定制工作流/);
+  assert.equal(win.document.querySelector(".ct-mode-options"), null);
+});
+
+test("workflow handoff binds selected unverified items and can reopen the exact original draft", async () => {
+  const workflow = reviewFixture({
+    workflow: "text_v1",
+    materials: [{ id: "old", label: "旧任务材料", kind: "source", text: "前一项任务的合成材料" }],
+  });
+  workflow.draft!.unknowns.push("本人投入范围未知");
+  let created: CareerTaskInput | undefined, active: CareerTask;
+  await openHistory({
+    list: async () => [workflow],
+    get: async id => { assert.equal(id, workflow.id); return workflow; },
+    create: async body => {
+      created = body as CareerTaskInput;
+      active = reviewFixture({id:"ct_follow_up",status:"ready",revision:1,draft:undefined,materials:created.materials,
+        investigation:{workflowTaskId:workflow.id,draftHash:workflow.draft!.hash,questions:[workflow.draft!.unknowns[1]!]}})
+      return active;
+    },
+    run: async () => ({...active,status:"paused",revision:2}),
+  });
+  await click(/为待核实项新建 Agent 取证/);
+  const agent = [...win.document.querySelectorAll(".ct-mode-options label")].find(node => /Agent 取证/.test(node.textContent ?? ""));
+  assert.equal(agent?.querySelector("input")?.checked, true);
+  assert.equal(button(/授权并启动/).disabled, true);
+  assert.equal(win.document.querySelectorAll(".ct-field-row[data-selected=true]").length, 1);
+  assert.doesNotMatch(win.document.body.textContent!, /前一项任务的合成材料/);
+  await check(/允许本任务/);
+  assert.equal(button(/授权并启动/).disabled, true);
+  await check(/本人投入范围未知/);
+  assert.equal(button(/授权并启动/).disabled, true);
+  assert.equal(created,undefined);
+  await check(/允许本任务/);
+  await click(/授权并启动/);
+  assert.deepEqual((created as CareerTaskInput|undefined)?.investigation, {workflowTaskId:workflow.id,draftHash:workflow.draft!.hash,unverifiedIndexes:[1]});
+  assert.deepEqual((created as CareerTaskInput|undefined)?.materials,[]);
+  assert.doesNotMatch(win.document.body.textContent!,/是否上线仍未知/);
+  await click(/查看原待审稿/);
+  assert.match(win.document.querySelector(".ct-status")!.textContent!, /定制工作流/);
+  assert.match(win.document.body.textContent!, /是否上线仍未知/);
+});
 test("returning from writing retains the original task, ledger and checked review; reload with a focus cannot hide its saved pointer",async()=>{
   const server=reviewFixture();let mutations=0;
   const client:Partial<CareerTaskClient>={list:async()=>[server],get:async()=>server,create:async()=>{mutations++;throw Error("must not create");},run:async()=>{mutations++;return server;}};

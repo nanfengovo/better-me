@@ -482,14 +482,16 @@ test("Native multi-account profiles isolate OAuth/device credentials across acct
     await fs.stat(path.join(tempRoot, "native", "codex", "auth.json"));
     await fs.stat(path.join(tempRoot, "native", "codex", "profiles", codexSubId, "auth.json"));
 
-    // 4. Verify --model & --effort argv pass-through on claude-code, codex, and gemini-cli
+    // 4. Verify requested model and effort against the option used by the running CLI.
     runner.executions.length = 0;
+    const reportedEfforts: string[] = [];
+    const onEffortApplied = (effort: string) => { reportedEfforts.push(effort); };
     const claudeSubSlot = formatNativeRuntimeSlot("claude-code", claudeSubId);
     const runClaude = await native.reasoner(claudeSubSlot, lease(), {
       model: "opus",
       effort: "xhigh",
     });
-    await runClaude("Analyze architecture trade-offs", new AbortController().signal);
+    await runClaude("Analyze architecture trade-offs", new AbortController().signal, undefined, undefined, onEffortApplied);
     const claudeExec = runner.executions.at(-1)!;
     assert.ok(claudeExec.args.includes("--model") && claudeExec.args[claudeExec.args.indexOf("--model") + 1] === "opus");
     assert.ok(claudeExec.args.includes("--effort") && claudeExec.args[claudeExec.args.indexOf("--effort") + 1] === "xhigh");
@@ -499,7 +501,7 @@ test("Native multi-account profiles isolate OAuth/device credentials across acct
       model: "o3",
       effort: "xhigh",
     });
-    await runCodex("Review concurrency invariants", new AbortController().signal);
+    await runCodex("Review concurrency invariants", new AbortController().signal, undefined, undefined, onEffortApplied);
     const codexExec = runner.executions.at(-1)!;
     assert.ok(codexExec.args.includes("--model") && codexExec.args[codexExec.args.indexOf("--model") + 1] === "o3");
     assert.ok(codexExec.args.includes('model_reasoning_effort="high"'), "xhigh maps to Codex reasoning effort high");
@@ -518,13 +520,15 @@ test("Native multi-account profiles isolate OAuth/device credentials across acct
     );
     const runGemini = await native.reasoner(formatNativeRuntimeSlot("gemini-cli", geminiSubId), lease(), {
       model: "gemini-2.5-pro",
+      effort: "xhigh",
     });
-    await runGemini("Summarize JD signals", new AbortController().signal);
+    await runGemini("Summarize JD signals", new AbortController().signal, undefined, undefined, onEffortApplied);
     const geminiExec = runner.executions.at(-1)!;
     assert.ok(
       geminiExec.args.includes("--model") &&
         geminiExec.args[geminiExec.args.indexOf("--model") + 1] === "gemini-2.5-pro",
     );
+    assert.deepEqual(reportedEfforts, ["xhigh", "high"]);
 
     // 5. Reject deleting default; deleting secondary preserves default credentials
     await assert.rejects(

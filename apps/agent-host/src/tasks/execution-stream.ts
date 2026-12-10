@@ -8,6 +8,7 @@ import {
   type AgentExecutionPhase,
   type AgentExecutionSummary,
   type AgentPlanEntry,
+  type AgentMessageReasoningEffort,
   type AgentToolCallRecord,
   type AgentToolKind,
   type AgentToolLocation,
@@ -60,6 +61,7 @@ export class TaskExecutionRunRecorder {
   private cachedReadTokens?: number;
   private contextUsedTokens?: number;
   private contextWindowTokens?: number;
+  private appliedEffort?: AgentMessageReasoningEffort | null;
   private currentPhase: AgentExecutionPhase = "idle";
   private readonly toolMap = new Map<string, { record: AgentToolCallRecord; startedMs: number }>();
   private finalized = false;
@@ -101,6 +103,12 @@ export class TaskExecutionRunRecorder {
       phase,
       ...(detail ? { detail: detail.slice(0, 400) } : {}),
     });
+  }
+
+  effortApplied(effort: AgentMessageReasoningEffort | null): void {
+    if (this.finalized || this.appliedEffort === effort) return;
+    this.appliedEffort = effort;
+    this.hub.publish(this.taskId, { type: "effort_applied", effort });
   }
 
   thoughtDelta(delta: string): void {
@@ -286,7 +294,11 @@ export class TaskExecutionRunRecorder {
     const thoughtTokens = overrides?.thoughtTokens ?? this.thoughtTokens;
     const providerLabel = overrides?.providerLabel ?? this.meta.providerLabel;
     const model = overrides?.model ?? this.meta.model;
-    const effort = overrides?.effort === null ? undefined : (overrides?.effort ?? this.meta.effort);
+    const effort = overrides?.effort !== undefined
+      ? overrides.effort
+      : this.appliedEffort !== undefined
+        ? this.appliedEffort
+        : this.meta.effort;
     const thoughtDurationMs = this.thoughtStartedMs !== undefined
       ? Math.max(0, Math.round((this.thoughtFinishedMs ?? this.nowMs()) - this.thoughtStartedMs))
       : (thoughtTokens && thoughtTokens > 0 ? Math.min(durationMs, Math.max(200, Math.round(durationMs * 0.35))) : undefined);

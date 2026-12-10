@@ -110,6 +110,13 @@ const careerRecoveryHints: Readonly<Record<string, string>> = {
   file_too_large: "Choose a smaller authorized source file or use already mounted evidence. The file size limit applies before paging.",
 };
 
+export function careerToolError(code: string) {
+  const hint = Object.hasOwn(careerRecoveryHints, code) ? careerRecoveryHints[code]! :
+    "Check the task's granted tools and exact source IDs. Change the request, use an authorized alternative, or ask the user.";
+  return { ok: false as const, error: code, error_type: code.toUpperCase(), reason: code, recovery_hint: hint };
+}
+
+
 export function careerDecisionState(s:Store,discovery:ScopedCapabilityDiscovery,manifests=careerSourceManifests(s)){
   const rows=s.recent.filter(row=>row&&typeof row==="object") as {kind?:string;runGeneration?:number;status?:string;call?:number;tool?:string;decisionRejected?:string;modelCall?:number;originalCall?:number;result?:{error?:unknown}}[];
   const current=rows.filter(row=>row.runGeneration===s.runGeneration);

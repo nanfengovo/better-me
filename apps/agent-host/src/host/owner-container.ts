@@ -41,6 +41,7 @@ import { SnapshotStore } from "../sources/snapshot-store.js";
 import { AccountModelBudget } from "../tasks/account-dispatch.js";
 import { CareerTaskError } from "../tasks/evidence.js";
 import { TaskExecutionStreamHub } from "../tasks/execution-stream.js";
+import { createA2aDelegationHandler } from "../tasks/a2a-delegation.js";
 import { createCareerTaskHandler } from "../tasks/http.js";
 import {
   meteredCloudPrivacyAdapter,
@@ -150,6 +151,8 @@ export function createOwnerContext(principal: Principal, deps: OwnerContainerDep
     directory: path.join(root, "native-tools-v1"),
     registry: understandingRegistry,
     runner: opts.nativeProcessRunner,
+    antigravity: antigravityProvider,
+    networkSettingsPath: opts.pricingNetworkSettingsPath,
   });
   const routing = new AgentRouting({
     directory: path.join(root, "routing-v1"),
@@ -185,6 +188,17 @@ export function createOwnerContext(principal: Principal, deps: OwnerContainerDep
     ownerId: principal.id,
     directory: path.join(root, "career-tasks-v1"),
     accountBudget,
+    resolveWritingMemory: async (reference, scope, access) => {
+      try {
+        return (await getStudioHttp().replay.writingOption(reference, scope, access))?.receipt;
+      } catch (error) {
+        if (error instanceof StudioError || (error instanceof Error &&
+            ["training_kit_not_found", "training_interview_source_changed"].includes(error.message))) {
+          throw new CareerTaskError("task_memory_invalidated", 409);
+        }
+        throw error;
+      }
+    },
     ...(semanticVerifier ? { semanticVerifier } : {}),
     validateStudioAnalysis: async (task, access) => {
       try {
@@ -312,6 +326,7 @@ export function createOwnerContext(principal: Principal, deps: OwnerContainerDep
         const state = CoachStateSchema.safeParse(saved?.value);
         return state.success && (await access.valid()) ? resolveCareerTrainingTarget(state.data, ref) : undefined;
       },
+      trainingMemory: (reference, access) => getStudioHttp().replay.trainingMemory(reference, access),
       trainingMockInterviewSource: async (ref, access) => {
         if (!(await access.valid())) return undefined;
         let task;
@@ -450,6 +465,12 @@ export function createOwnerContext(principal: Principal, deps: OwnerContainerDep
     accountBudget,
     handleCareerTasks: createCareerTaskHandler({
       ownerId: principal.id,
+      serverOrigin: deps.serverOrigin,
+      a2aDelegations: () => getStudioHttp().studio.store,
+      a2aPeerTool: createA2aDelegationHandler({
+        peers: () => opts.careerOperator?.getA2aPeers() ?? Promise.resolve([]),
+        transport: sourceTransport, store: () => getStudioHttp().studio.store, readBody, sendJson: jsonResponse,
+      }),
       service: careerTasks,
       readBody,
       sendJson: jsonResponse,

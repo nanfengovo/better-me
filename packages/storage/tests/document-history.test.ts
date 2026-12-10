@@ -89,9 +89,11 @@ test("two tabs approving different editions from one baseline cannot both write 
   };
   const a = first.saveReviewedVersion(nextA, beforeA, "task A");
   await writing.promise;
-  const b = second.saveReviewedVersion(nextB, beforeB, "task B");
+  const authorizeStale = t.mock.fn();
+  const b = second.saveReviewedVersion(nextB, beforeB, "task B", authorizeStale);
   await secondEntered.promise; releaseFirst.release();
   assert.deepEqual(await Promise.all([a, b]), [true, false]);
+  assert.equal(authorizeStale.mock.callCount(), 0, "discard a stale baseline before checking its external sources");
   assert.deepEqual(writes, ["approved A"]);
   assert.equal((await store.load())?.resumeViews[0]?.name, "approved A");
   assert.equal(first.getState().doc?.resumeViews[0]?.name, "approved A");

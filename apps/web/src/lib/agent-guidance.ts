@@ -35,6 +35,18 @@ export function extractTaskClientError(error: unknown): AgentTaskClientError | u
 }
 
 function inferProviderCodeFromMessage(rawMessage: string): string | undefined {
+  if (/任务未接受本次操作（HTTP\s*409）/i.test(rawMessage)) return undefined;
+  if (/antigravity_auth_required|Antigravity CLI（agy acp）尚未完成一次性 Google 浏览器登录授权/i.test(rawMessage)) {
+    return "antigravity_auth_required";
+  }
+  if (/antigravity_not_installed|未检测到本机 Antigravity CLI/i.test(rawMessage)) return "antigravity_not_installed";
+  if (/antigravity_runtime_unavailable/i.test(rawMessage)) return "antigravity_runtime_unavailable";
+  if (/antigravity_acp_timeout/i.test(rawMessage)) return "antigravity_acp_timeout";
+  if (/antigravity_acp_error/i.test(rawMessage)) return "antigravity_acp_error";
+  if (/antigravity_process_exited/i.test(rawMessage)) return "antigravity_process_exited";
+  if (/antigravity_spawn_failed/i.test(rawMessage)) return "antigravity_spawn_failed";
+  if (/invalid_free_chat_reply/i.test(rawMessage)) return "invalid_free_chat_reply";
+  if (/decision_repair_exhausted/i.test(rawMessage)) return "decision_repair_exhausted";
   if (/antigravity_quota_exceeded/i.test(rawMessage)) return "antigravity_quota_exceeded";
   if (/subscription_sharing_usage_limit_exceeded/i.test(rawMessage)) return "subscription_sharing_usage_limit_exceeded";
   if (/\brate_limited\b/i.test(rawMessage)) return "rate_limited";
@@ -223,6 +235,77 @@ function buildModelProviderGuidance(
         primaryAction: "open_sidebar_models",
       };
 
+    case "antigravity_auth_required":
+      return {
+        code,
+        taskId,
+        tone: "warning",
+        codeTag: t("待 Google 授权 · ACP", "Google Sign-In · ACP"),
+        title: t("Antigravity CLI 需要单独完成一次 Google 授权", "Antigravity CLI needs a one-time Google sign-in"),
+        detail: t(
+          "你已登录 BetterMe 账号（或桌面端 IDE / Gemini CLI），但本机 `agy acp` CLI 使用独立凭据，两者互不共用。输入草稿已完整保留：点击下方「使用 Google 账号登录」在浏览器完成授权后即可直接发送。",
+          "Your BetterMe sign-in (and Antigravity Desktop IDE / Gemini CLI sessions) are separate from `agy acp` CLI credentials. Your draft is preserved: click Sign in with Google below, complete browser authorization, and resend.",
+        ),
+        actions: ["open_sidebar_models", "open_settings"],
+      };
+
+    case "antigravity_not_installed":
+    case "antigravity_runtime_unavailable":
+    case "antigravity_spawn_failed":
+      return {
+        code,
+        taskId,
+        tone: "danger",
+        codeTag: t("Antigravity CLI 不可用", "ACP unavailable"),
+        title: t("本机无法启动 Antigravity CLI（agy acp）", "Unable to start local Antigravity CLI (agy acp)"),
+        detail: t(
+          "未检测到可运行的 `agy` CLI 或 Agent Host 尚未启用 ACP 通道。草稿已保留：可先切换其他已授权模型，或在「系统设置 → 工具与授权」核对本机 CLI 状态。",
+          "The local `agy` CLI could not be started or ACP is disabled on Agent Host. Your draft is preserved—switch to another model or check Tool authorization in Settings.",
+        ),
+        actions: ["open_sidebar_models", "open_settings"],
+        primaryAction: "open_sidebar_models",
+      };
+
+    case "antigravity_acp_timeout":
+    case "antigravity_process_exited":
+    case "antigravity_acp_error":
+    case "acp_invalid_session":
+    case "acp_invalid_initialize":
+    case "acp_method_unsupported":
+    case "acp_stdin_closed":
+    case "acp_frame_too_large":
+    case "acp_client_closed":
+    case "acp_service_closed":
+      return {
+        code,
+        taskId,
+        tone: "warning",
+        codeTag: t("Antigravity ACP 异常", "ACP error"),
+        title: t("Antigravity ACP 调用中断或响应异常", "Antigravity ACP request was interrupted"),
+        detail: t(
+          "你的输入草稿已安全保留，后台没有自动重试。可直接点「再试一次」；若反复出现，请在模型菜单重新核对 Antigravity 登录状态或切换其他模型。",
+          "Your draft is safely preserved and was not retried automatically. Click Try again, or verify Antigravity sign-in status / switch models below.",
+        ),
+        actions: ["retry_send", "open_sidebar_models", "open_settings"],
+        primaryAction: "retry_send",
+      };
+
+    case "invalid_free_chat_reply":
+    case "decision_repair_exhausted":
+      return {
+        code,
+        taskId,
+        tone: "warning",
+        codeTag: t("格式解析失败", "Format error"),
+        title: t("模型回复未按结构化格式返回，未能采用", "Model output did not match the expected format"),
+        detail: t(
+          "输入草稿已保留，未自动重试。可点击「再试一次」重新生成，或开启新对话 / 切换其他模型继续。",
+          "Your draft is preserved and was not retried automatically. Click Try again, start a new chat, or switch models.",
+        ),
+        actions: ["retry_send", "start_new_chat", "open_sidebar_models"],
+        primaryAction: "retry_send",
+      };
+
     default: {
       const httpMatch = /^model_provider_(\d{3})$/.exec(code);
       return {
@@ -342,13 +425,61 @@ export function buildCompanionTaskGuidance(
         code,
         taskId,
         tone: "warning",
-        title: t("当前工作区对话次数已达上限", "Workspace model call budget reached"),
+        codeTag: t("单会话次数护栏", "Call guard"),
+        title: t("当前会话对话次数已达护栏上限", "Current session call limit reached"),
         detail: t(
-          "为避免超额消耗，本次消息暂未发出。前往「共识与进度 → 任务」查看并调高共享额度即可继续（新建对话不会清零用量）。",
-          "Sending was paused to protect your workspace budget. Open Shared Memory → Tasks to review or raise the shared limit.",
+          "为避免单会话失控消耗，本次消息暂未发出。可直接点「+ 新建对话」开启独立干净会话，或一键扩容后继续（草稿完整保留）。",
+          "Sending was paused at this session's call guard. Start a new chat below for a clean session or expand the limit in 1 click (draft preserved).",
+        ),
+        actions: ["open_budget", "start_new_chat"],
+        primaryAction: "open_budget",
+      };
+
+    case "active_time_budget":
+    case "active_time_budget_estimate":
+      return {
+        code,
+        taskId,
+        tone: "warning",
+        codeTag: t("单会话时长护栏", "Runtime guard"),
+        title: t("当前会话主动运行时长已达护栏上限", "Current session active-time limit reached"),
+        detail: t(
+          "本会话累计模型推理时长已达单次会话保护上限，输入草稿完整保留。建议直接「+ 新建对话」切换干净上下文与新护栏，或使用下方一键扩容后继续。",
+          "Cumulative active inference time in this session reached the guard limit and your draft is preserved. Start a new chat for clean context & a fresh guard, or expand in 1 click below.",
+        ),
+        actions: ["open_budget", "start_new_chat"],
+        primaryAction: "open_budget",
+      };
+
+    case "tool_call_budget":
+      return {
+        code,
+        taskId,
+        tone: "warning",
+        codeTag: t("共享工具上限", "Tool budget"),
+        title: t("当前工作区工具读取次数已达上限", "Workspace tool-read budget reached"),
+        detail: t(
+          "为避免超额消耗，本次操作暂未继续，输入草稿完整保留。点「调整共享额度」前往「共识与进度 → 任务 → 工作区共享额度」调高「工具读取」上限即可继续。",
+          "Sending was paused to protect your workspace tool budget, and your draft is preserved. Click Adjust shared budget to raise Tool reads under Shared Memory → Tasks.",
         ),
         actions: ["open_budget"],
         primaryAction: "open_budget",
+      };
+
+    case "account_model_budget_exhausted":
+    case "account_tool_budget_exhausted":
+      return {
+        code,
+        taskId,
+        tone: "warning",
+        codeTag: t("账号预算上限", "Account budget"),
+        title: t("当前账号总调用预算已达上限", "Account total budget limit reached"),
+        detail: t(
+          "当前 BetterMe 账号设置的模型或工具总预算已达上限，输入草稿完整保留。请前往「系统设置」查看或调高账号预算上限后再试。",
+          "Your BetterMe account budget cap has been reached and your draft is preserved. Open System Settings to review or raise the account budget limit.",
+        ),
+        actions: ["open_settings"],
+        primaryAction: "open_settings",
       };
 
     case "outcome_unknown":
@@ -395,11 +526,14 @@ export function buildCompanionTaskGuidance(
     default:
       if (
         code.startsWith("model_provider_") ||
+        code.startsWith("antigravity_") ||
+        code.startsWith("acp_") ||
         code === "operation_failed" ||
         code === "root_runtime_authorization_changed" ||
-        code === "antigravity_quota_exceeded" ||
         code === "rate_limited" ||
-        code === "subscription_sharing_usage_limit_exceeded"
+        code === "subscription_sharing_usage_limit_exceeded" ||
+        code === "invalid_free_chat_reply" ||
+        code === "decision_repair_exhausted"
       ) {
         return buildModelProviderGuidance(code, taskError?.message || rawMessage, taskId, t);
       }

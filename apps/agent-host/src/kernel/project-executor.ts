@@ -7,7 +7,7 @@ import { providerJournalFields } from "../tasks/provider-observation.js";
 import { decisionTimeEstimate, projectClosingPlan, projectReadAllowance, type ClosingReservation } from "./budget-controller.js";
 import { date, event, fail, hold, type Store } from "./kernel-helpers.js";
 import { careerTaskProtocol, modelFinishReason, modelOutputIncomplete, modelOutputText, type CareerTaskReasoner } from "./model-protocol.js";
-import { compileProjectContext, type ProjectContextBudget } from "./project-context-compiler.js";
+import { sharedProjectInputPrefixBytes, compileProjectContext, type ProjectContextBudget } from "./project-context-compiler.js";
 import { reusableProjectObservation } from "./project-investigation.js";
 import { checkQuoteProvenance, verifyProjectQuoteReview, type ProjectQuoteReview } from "./project-quote-review.js";
 import {
@@ -146,6 +146,7 @@ async function verifyProjectQuoteFiles(host: ProjectExecutionHost, rows: Project
 }
 
 export async function executeProjectTask(host: ProjectExecutionHost): Promise<void> {
+  let previousModelInput: Buffer | undefined;
   for (;;) {
     const initial = await host.checkedProject(() => {});
     if (!projectExecution(initial).batch || projectExecution(initial).forceSynthesis) {
@@ -190,7 +191,7 @@ export async function executeProjectTask(host: ProjectExecutionHost): Promise<vo
       });
       if (planned.task.status !== "running") return;
       await recheckProjectFiles(host);
-      let prepared: { prompt: string; quotation: ReturnType<typeof projectQuoteTurn>; contract: Record<string, unknown> | undefined } | undefined;
+      let prepared: { prompt: string; modelInput: Buffer; quotation: ReturnType<typeof projectQuoteTurn>; contract: Record<string, unknown> | undefined } | undefined;
       const state = await host.checkedProject(async s => {
         if (Buffer.byteLength(JSON.stringify(s)) > 8 * 1024 * 1024) fail("task_storage_budget");
         if (host.checkEgress) await host.checkEgress(s.grants, host.signal);
@@ -229,12 +230,14 @@ export async function executeProjectTask(host: ProjectExecutionHost): Promise<vo
         }
         await host.reserve(s, "model");
         const available = await host.effectiveAvailable(s);
-        prepared = { prompt: compiled.prompt, quotation, contract };
+        const modelInput = Buffer.from(overhead + "\n\n" + compiled.prompt);
+        prepared = { prompt: compiled.prompt, modelInput, quotation, contract };
         s.recent.push({
           kind: "project_context_receipt",
           turn: s.task.project.turnCount,
           modelCall: s.task.usage.modelCalls,
           planned: true,
+          hostInputPrefixBytes: sharedProjectInputPrefixBytes(previousModelInput, modelInput),
           ...compiled.receipt,
         });
         execution.modelPending = true;
@@ -255,7 +258,7 @@ export async function executeProjectTask(host: ProjectExecutionHost): Promise<vo
       });
       if (state.task.status !== "running") return;
       const synthesisOnly = projectExecution(state).forceSynthesis;
-      const { quotation, contract, prompt: compiledPrompt } = prepared!;
+      const { quotation, contract, prompt: compiledPrompt, modelInput: attemptedModelInput } = prepared!;
       if (quotation?.kind === "review") {
         await host.checkedProject(s => {
           s.recent.push({
@@ -276,6 +279,7 @@ export async function executeProjectTask(host: ProjectExecutionHost): Promise<vo
           });
         });
       }
+      previousModelInput = attemptedModelInput;
       const modelStarted = performance.now();
       const response = await host.reasoner(compiledPrompt, host.signal, "project_understanding", undefined, undefined, contract);
       const output = modelOutputText(response);
@@ -289,7 +293,7 @@ export async function executeProjectTask(host: ProjectExecutionHost): Promise<vo
           "receipt",
           `模型已返回 · ${
             observation?.inputTokens !== undefined && observation.outputTokens !== undefined
-              ? `输入 ${observation.inputTokens} / 输出 ${observation.outputTokens} tokens`
+              ? `输入 ${observation.inputTokens} / 输出 ${observation.outputTokens} tokens${observation.cachedInputTokens === undefined ? "" : ` · 供应方缓存命中 ${observation.cachedInputTokens}`}`
               : "未上报 token"
           } · 校验下一步决策`,
         );

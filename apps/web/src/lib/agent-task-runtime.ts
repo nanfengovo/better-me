@@ -112,7 +112,12 @@ export function selectAgentTaskRuntime(config: LlmConfig, routing?: RoutingSelec
   if (routing?.enabled) {
     runtime = { kind: "unified", expectedRevision: routing.policy?.revision ?? 0 };
   } else if (account?.kind === "chatgpt") {
-    runtime = { kind: "chatgpt", profileId: account.profileId, model: account.model };
+    runtime = {
+      kind: "chatgpt",
+      profileId: account.profileId,
+      model: account.model,
+      ...(account.effort ? { effort: account.effort } : {}),
+    };
   } else if (account?.kind === "antigravity") {
     const trimmedProfileId = account.profileId.trim();
     const explicitProfileId = trimmedProfileId && trimmedProfileId !== "default" ? trimmedProfileId : undefined;
